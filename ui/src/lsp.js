@@ -37,12 +37,12 @@ export { SERVERS };
 
 /// Is each of `names` installed on `conn`'s host (null: here) — cached for
 /// the run per host, since the answer only changes when the user installs
-/// something (probeFresh is for then). Locally one nav_probe answers the
-/// batch; on an ssh host each name is a `command -v` under a login shell
-/// (lsp_probe), issued together.
+/// something (probeFresh is for then). One call answers the batch: nav_probe
+/// here, lsp_install_probe on an ssh host's hut-server — the same
+/// hut_core::toolpath search either way, the one the launch makes.
 const probes = createProbeCache((names, conn) =>
   conn?.host
-    ? Promise.all(names.map((bin) => invoke("lsp_probe", { bin, conn })))
+    ? invoke("lsp_install_probe", { names, conn })
     : invoke("nav_probe", { names }),
 );
 export const probe = (names, conn = null) => probes.probe(names, conn);
@@ -293,11 +293,13 @@ export async function updateLspHint(path, { force = false } = {}) {
   const auto = hintFor(getUiState().lspAutoInstall, s.id, SESSION);
   if (auto?.kind === "handling" && !force) return hideBar();
 
-  const [hasBin, hasBrew, hasBun] = await probe([s.bin, "brew", "bun"], activeConn());
+  // os:macos: whether the file's host is a Mac, which decides the Xcode
+  // servers' route and whether Homebrew is worth suggesting at all.
+  const [hasBin, hasBrew, hasBun, mac] = await probe([s.bin, "brew", "bun", "os:macos"], activeConn());
   if (hasBin && !force) return hideBar();
-  const options = installOptions(s, { hasBrew, hasBun });
+  const options = installOptions(s, { hasBrew, hasBun, mac });
   if (!options.length && !force) return hideBar(); // bunx runs it on demand
-  const plan = installPlan(s, { hasBrew, hasBun });
+  const plan = installPlan(s, { hasBrew, hasBun, mac });
 
   // The file may have changed while probing; only paint if still relevant.
   if (!s.exts.includes(extOf(path))) return;

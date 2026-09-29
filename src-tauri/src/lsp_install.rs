@@ -21,10 +21,15 @@
 //     and streams its output as `lsp://install` events:
 //       { id, server, state: "running", line }           throttled, ≤10/s
 //       { id, server, state: "done" | "failed", code, detail }
-//     Through `/bin/zsh -lc`, because a GUI app's environment has no
-//     Homebrew or bun on PATH and a login shell is what puts them there.
-//     NONINTERACTIVE=1 is set so Homebrew's own installer doesn't wait on a
-//     keypress nobody can give it.
+//     Through `hut_core::toolpath::install`: `/bin/sh -c` with the login
+//     shell's environment (a GUI app's has no Homebrew or bun on PATH), the
+//     user-writable install dirs first on PATH, and NONINTERACTIVE=1 so
+//     Homebrew's own installer doesn't wait on a keypress nobody can give
+//     it. The same environment the probe after it searches — the reason an
+//     install can no longer "finish" into a dir the probe never looks in —
+//     and the same code hut-server runs on an SSH host. `/bin/sh` rather
+//     than the login shell itself: that may be fish, and the recipes are sh
+//     (it was `/bin/zsh`, which a Linux machine often doesn't have).
 //
 // Why the throttle keeps the *last* line rather than the first: a brew run
 // prints a few hundred lines and the frontend shows one — the one that is
@@ -131,11 +136,6 @@ fn workspace_langs(root: &str) -> Value {
 }
 
 // --- How the install is run ----------------------------------------------------------
-
-/// The local install's argv: a login shell, so brew and bun are on PATH.
-pub fn local_argv(command: &str) -> Vec<String> {
-    vec!["/bin/zsh".into(), "-lc".into(), command.to_string()]
-}
 
 pub enum InstallState<'a> {
     Running { line: &'a str },
@@ -285,30 +285,21 @@ fn final_event(id: &str, server: &str, code: Option<i32>, cancelled: bool, last:
     }
 }
 
-/// Spawn `argv` locally and stream its output through `sink` as
+/// Spawn `cmd` locally and stream its output through `sink` as
 /// lsp://install events until it exits. The returned handle joins when the
 /// final done/failed event has been sent.
 pub fn run_local(
     installs: &Installs,
     id: &str,
     server: &str,
-    argv: Vec<String>,
+    mut cmd: std::process::Command,
     sink: Sink,
 ) -> Result<std::thread::JoinHandle<()>, String> {
     installs.claim(id, "local")?;
-    let Some((bin, args)) = argv.split_first() else {
-        installs.release(id);
-        return Err("empty command".into());
-    };
-    let mut cmd = std::process::Command::new(bin);
-    cmd.args(args)
-        .stdin(std::process::Stdio::null())
+    let bin = cmd.get_program().to_string_lossy().into_owned();
+    cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        // Homebrew's installer script prompts for Return unless told not to;
-        // brew itself stays quiet about env hints nobody will read here.
-        .env("NONINTERACTIVE", "1")
-        .env("HOMEBREW_NO_ENV_HINTS", "1")
         .process_group(0);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
@@ -348,6 +339,9 @@ pub fn run_local(
             let _ = r.join();
         }
         let code = child.wait().ok().and_then(|s| s.code());
+        // Whatever it installed may have moved this machine's dirs (a first
+        // bun, a new GOPATH): the probe that follows reads them afresh.
+        hut_core::toolpath::invalidate();
         let cancelled = installs.was_cancelled(&id);
         sink(final_event(&id, &server, code, cancelled, last.as_deref()));
         installs.release(&id);
@@ -410,7 +404,8 @@ pub fn lsp_install_start(
 ) -> Result<(), String> {
     crate::remote::local_only(conn.as_ref())?;
     let sink: Sink = Arc::new(move |v| crate::web::emit_all(&app, EVENT, v));
-    run_local(&installs, &id, &server, local_argv(&command), sink).map(|_| ())
+    crate::nav::tool_host();
+    run_local(&installs, &id, &server, hut_core::toolpath::install(&command), sink).map(|_| ())
 }
 
 #[tauri::command]
@@ -457,11 +452,14 @@ mod tests {
     }
 
     #[test]
-    fn local_argv_is_a_login_zsh() {
-        assert_eq!(
-            local_argv("brew install pyright"),
-            vec!["/bin/zsh", "-lc", "brew install pyright"]
-        );
+    fn the_install_runs_under_sh_with_the_install_dirs_first() {
+        let cmd = hut_core::toolpath::install("brew install pyright");
+        assert_eq!(cmd.get_program(), "/bin/sh");
+        let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(args[0], "-c");
+        assert!(args[1].starts_with("PATH=\"$HOME/.local/bin:"), "{}", args[1]);
+        assert!(args[1].ends_with("brew install pyright"));
+        assert!(cmd.get_envs().any(|(k, v)| k == "NONINTERACTIVE" && v == Some("1".as_ref())));
     }
 
     #[test]
@@ -537,8 +535,9 @@ mod tests {
         let got: Arc<Mutex<Vec<Value>>> = Arc::default();
         let sink_got = got.clone();
         let sink: Sink = Arc::new(move |v| sink_got.lock().unwrap().push(v));
-        let h = run_local(&inst, id, "sh", argv.iter().map(|s| s.to_string()).collect(), sink)
-            .expect("spawn");
+        let mut cmd = std::process::Command::new(argv[0]);
+        cmd.args(&argv[1..]);
+        let h = run_local(&inst, id, "sh", cmd, sink).expect("spawn");
         h.join().unwrap();
         assert!(!inst.is_running(id), "released after exit");
         let v = got.lock().unwrap().clone();
@@ -575,7 +574,11 @@ mod tests {
     fn a_duplicate_id_is_refused_while_the_first_runs() {
         let inst = Installs::default();
         let sink: Sink = Arc::new(|_| {});
-        let argv = |s: &str| vec!["/bin/sh".to_string(), "-c".to_string(), s.to_string()];
+        let argv = |s: &str| {
+            let mut c = std::process::Command::new("/bin/sh");
+            c.arg("-c").arg(s);
+            c
+        };
         let h = run_local(&inst, "dup", "sh", argv("sleep 0.3"), sink.clone()).unwrap();
         assert!(run_local(&inst, "dup", "sh", argv("true"), sink.clone()).is_err());
         assert!(inst.cancel("dup"));

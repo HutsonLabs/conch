@@ -17,7 +17,9 @@
 // status service and worktree watcher (`git_watch`) and the language-server
 // auto-install (`lsp_install`) push the same way. The rest of the agents
 // capability answers without pushing: the context card (`agent_context`)
-// and the CLI's workspace trust (`claude_cli`).
+// and the CLI's workspace trust (`claude_cli`). `toolpath` is where a
+// host's tools are found: the one search a language server's install,
+// probe and launch share, here and on every SSH host.
 
 pub mod agent_context;
 pub mod agents;
@@ -32,6 +34,7 @@ pub mod lsp_install;
 pub mod pty;
 pub mod repo;
 pub mod search;
+pub mod toolpath;
 pub mod watch;
 
 pub use error::CoreError;

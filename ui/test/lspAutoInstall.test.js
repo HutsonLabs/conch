@@ -5,10 +5,11 @@
 // workspace from being scanned twice and a failed install from being
 // retried until the next launch.
 import { test, expect } from "bun:test";
-import { SERVERS, installPlan, installCommand } from "../src/lspStatus.js";
+import { SERVERS, BREW_INSTALL, installPlan, installCommand } from "../src/lspStatus.js";
 import {
   serversForWorkspace,
   planInstalls,
+  unattended,
   EMPTY,
   nextQueue,
   currentStep,
@@ -72,12 +73,25 @@ test("planInstalls: the brew/bun policy is lspStatus.js's, not a copy", () => {
 });
 
 test("planInstalls: nothing that needs a person is run unattended", () => {
-  // No brew, no bun: the plan would start with the Homebrew installer, which
-  // stops at a sudo prompt nobody is there to answer. Left to the hint bar.
-  expect(planInstalls([PY], have(), { hasBrew: false, hasBun: false })).toEqual([]);
-  // A toolchain server means xcode-select's GUI dialog. Also not ours to pop.
-  expect(planInstalls([CPP], have(), { hasBrew: true, hasBun: true })).toEqual([]);
-  // The same servers are installable once the prerequisite is there.
+  // The Homebrew installer stops at a sudo prompt nobody is there to
+  // answer: a plan that starts with it is left to the hint bar.
+  expect(unattended([BREW_INSTALL, "brew install pyright"])).toBe(false);
+  // A toolchain server on a Mac means xcode-select's GUI dialog. Also not
+  // ours to pop.
+  expect(planInstalls([CPP], have(), { hasBrew: true, hasBun: true, mac: true })).toEqual([]);
+  // Off a Mac it's a download, which is.
+  expect(planInstalls([CPP], have(), { hasBrew: true, hasBun: true, mac: false })).toEqual([
+    { server: CPP, command: installCommand(installPlan(CPP, { hasBrew: true, hasBun: true, mac: false })) },
+  ]);
+  // No brew and no bun is no longer a dead end: bun's installer and the
+  // package, unattended, on a Linux host or a brew-less Mac alike.
+  for (const mac of [true, false]) {
+    const [step] = planInstalls([PY], have(), { hasBrew: false, hasBun: false, mac });
+    expect(step.command).toMatch(/bun install -g pyright'$/);
+    const [rs] = planInstalls([RUST], have(), { hasBrew: false, hasBun: false, mac });
+    expect(rs.command).toMatch(/rustup component add rust-analyzer/);
+  }
+  // With brew, brew.
   expect(planInstalls([PY], have(), { hasBrew: true, hasBun: false })).toEqual([
     { server: PY, command: "brew install pyright" },
   ]);

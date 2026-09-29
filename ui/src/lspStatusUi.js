@@ -157,11 +157,11 @@ async function follow(path) {
   let plan = [];
   const root = rootFor(path, activePath());
   if (server && enabled) {
-    const [hasBin, hasBun, hasBrew] = await probe([server.bin, "bun", "brew"], conn);
+    const [hasBin, hasBun, hasBrew, mac] = await probe([server.bin, "bun", "brew", "os:macos"], conn);
     if (token !== seq) return;
     probed = { [server.bin]: hasBin, bun: hasBun };
     cmd = launchFor(server, ext, { hasBin, hasBun });
-    plan = installPlan(server, { hasBrew, hasBun });
+    plan = installPlan(server, { hasBrew, hasBun, mac });
     if (cmd) {
       key = launchKey(cmd, root, conn);
       if (!states.has(key)) {
@@ -200,9 +200,17 @@ async function install(server, path) {
   // The file's host is where the server has to land, so the plan is drawn
   // from — and run on, and polled on — that host.
   const conn = activeConn();
-  const [hasBrew, hasBun] = await probeFresh(["brew", "bun"], conn);
-  const plan = installPlan(server, { hasBrew, hasBun });
-  if (!plan.length) return toast(`${server.name} needs nothing installed — bun runs it`, "info");
+  const [hasBrew, hasBun, mac] = await probeFresh(["brew", "bun", "os:macos"], conn);
+  const plan = installPlan(server, { hasBrew, hasBun, mac });
+  if (!plan.length) {
+    // Nothing to run means either bun already runs it, or there is no
+    // install this app can do on that host (sourcekit-lsp off a Mac comes
+    // only with a Swift toolchain).
+    return server.bunLaunch && hasBun
+      ? toast(`${server.name} needs nothing installed — bun runs it`, "info")
+      : toast(`${server.name} can't be installed automatically on this host — ${
+        server.id === "swift" ? "it comes with the Swift toolchain (swift.org/install)" : "install it with the system's package manager"}`, "info");
+  }
   const cmd = installCommand(plan);
 
   // A tab of its own (on the active workspace, which is the file's host), so

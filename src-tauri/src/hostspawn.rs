@@ -166,10 +166,29 @@ pub fn command<S: AsRef<std::ffi::OsStr>>(prog: S) -> std::process::Command {
 /// -- which is what keeps a host-session `$TMUX` from making tmux refuse to
 /// nest. Outside a Flatpak this is the identity function.
 pub fn wrap_command(cmd: std::process::Command) -> std::process::Command {
+    wrap(cmd, false)
+}
+
+/// `wrap_command`, with the host process tied to this side's
+/// flatpak-spawn (`--watch-bus`): killing flatpak-spawn — a timeout, a
+/// cancelled install — ends the host process too, where a signal alone
+/// only reaches it if it can be caught and forwarded. For the
+/// language-server tooling (hut_core::toolpath), whose every command is
+/// ours to end. Not for tmux: its server outlives the client it was
+/// started by.
+pub fn wrap_command_watched(cmd: std::process::Command) -> std::process::Command {
+    wrap(cmd, true)
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+fn wrap(cmd: std::process::Command, watch: bool) -> std::process::Command {
     #[cfg(target_os = "linux")]
     if under_flatpak() {
         let mut out = std::process::Command::new(FLATPAK_SPAWN);
         out.arg("--host");
+        if watch {
+            out.arg("--watch-bus");
+        }
         if let Some(dir) = cmd.get_current_dir() {
             let mut flag = std::ffi::OsString::from("--directory=");
             flag.push(dir);

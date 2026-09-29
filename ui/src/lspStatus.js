@@ -12,16 +12,27 @@
 // a second needs feedback), and the click on it is the fix for each.
 //
 // Install policy (the hint bar's, moved here so both surfaces share it): brew
-// is the primary route; when a server is also an npm package that `bun x` can
-// run by name, bun already installed means nothing to install. npm/npx is
-// never suggested. A missing prerequisite is what gets installed first —
-// Homebrew, then `brew install bun` for bun-only servers. clangd and
-// sourcekit-lsp ship with the Xcode toolchain, so their fix is
-// `xcode-select --install`, never `brew install llvm`. A bunx package whose
-// binary is NOT its package name (pyright → pyright-langserver, the
-// vscode-langservers bundle) can't be run through `bun x`; it gets a global
-// `bun install -g` instead, which puts the binary on ~/.bun/bin where the
-// backend looks.
+// is the primary route where there is a brew; when a server is also an npm
+// package that `bun x` can run by name, bun already installed means nothing
+// to install. npm/npx is never suggested. clangd and sourcekit-lsp ship with
+// the Xcode toolchain on a Mac, so there their fix is `xcode-select
+// --install`, never `brew install llvm`. A bunx package whose binary is NOT
+// its package name (pyright → pyright-langserver, the vscode-langservers
+// bundle) can't be run through `bun x`; it gets a global `bun install -g`,
+// and the backend finds the binary wherever bun put it (hut_core::toolpath
+// asks bun, and reads the same login environment the install ran in).
+//
+// No Homebrew is not a dead end, and not a reason to install one: on a
+// Linux host (or a Mac without brew) every server has a `portable` route
+// that needs no sudo and no package manager — the toolchain's own installer
+// where the server belongs to one (rustup, `go install`), else the
+// project's release build for this OS and CPU (uname, at run time, so one
+// recipe serves arm64 and x86_64), unpacked under ~/.local and linked into
+// ~/.local/bin; npm-packaged servers get bun from bun.sh's installer (into
+// ~/.bun) and then the package. Each is one `sh -c '…'` line: the same text
+// runs unattended through the backend and pasted into whatever shell the
+// user's terminal is (fish included), and says what's missing when a
+// prerequisite (Go, Zig, a JDK) isn't there.
 //
 // Remote (ssh) workspaces are not a lesser mode: their server runs on the
 // host (lsp.rs spawns it over the connection), so the chip reports the same
@@ -32,7 +43,101 @@ import { hostKey } from "./hostPaths.js";
 export const BREW_INSTALL =
   '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"';
 
-// bin: what to probe for (xcrun: prefix = Xcode toolchain lookup); args: how
+// A portable recipe as a step: one `sh -c` line. The recipes are written
+// without single quotes so this quoting is the only one they need.
+const sh = (lines) => `sh -c '${lines.join("; ")}'`;
+
+// A tool the recipe can't do without, named with where to get it.
+const need = (bin, what) =>
+  `command -v ${bin} >/dev/null 2>&1 || { echo "${what}" >&2; exit 1; }`;
+
+// Unpack a release archive into ~/.local/share/<name> and put a launcher
+// for its binary in ~/.local/bin (a wrapper, not a link: these servers find
+// their own files relative to where they really live). `fetch` leaves the
+// unpacked tree in "$t"; `inner` is the tree's path to the directory that
+// holds bin/.
+const unpackTo = (name, bin, fetch, inner = "") => [
+  `d="$HOME/.local/share/${name}"`,
+  `t=$(mktemp -d)`,
+  `${fetch} || exit 1`,
+  `rm -rf "$d" && mkdir -p "$HOME/.local/share" "$HOME/.local/bin" && mv "$t"${inner} "$d" || exit 1`,
+  `printf "#!/bin/sh\\nexec \\"%s/${bin}\\" \\"\\$@\\"\\n" "$d" > "$HOME/.local/bin/${name}"`,
+  `chmod +x "$d/${bin}" "$HOME/.local/bin/${name}" && rm -rf "$t" && echo "installed ${name} in $d"`,
+];
+
+// The latest GitHub release asset matching `pattern` (a grep -o regex).
+const ghAsset = (repo, pattern) =>
+  `u=$(curl -fsSL https://api.github.com/repos/${repo}/releases/latest | grep -o "https://github.com/${repo}/releases/download/[^\\"]*${pattern}" | head -n 1)`;
+
+// bun, from bun.sh's own installer (into $BUN_INSTALL or ~/.bun, no sudo),
+// when there isn't one — and on PATH for the step after it.
+export const BUN_BOOTSTRAP = [
+  // Fetched first, then run: piping curl straight into bash runs an empty
+  // script "successfully" when the download fails.
+  `command -v bun >/dev/null 2>&1 || { s=$(curl -fsSL https://bun.sh/install) || { echo "could not download the bun installer from https://bun.sh/install" >&2; exit 1; }; printf "%s\\n" "$s" | bash || exit 1; PATH="\${BUN_INSTALL:-$HOME/.bun}/bin:$PATH"; }`,
+];
+
+export const PORTABLE = {
+  // rustup's own component when rustup manages this Rust (it matches the
+  // toolchain); else the release build, gnu or musl as the libc is.
+  rust: sh([
+    `if command -v rustup >/dev/null 2>&1; then exec rustup component add rust-analyzer; fi`,
+    `case "$(uname -s)-$(uname -m)" in Linux-x86_64) t=x86_64-unknown-linux-gnu; ldd --version 2>&1 | grep -qi musl && t=x86_64-unknown-linux-musl;; Linux-aarch64|Linux-arm64) t=aarch64-unknown-linux-gnu;; Darwin-x86_64) t=x86_64-apple-darwin;; Darwin-arm64) t=aarch64-apple-darwin;; *) echo "no rust-analyzer build for $(uname -sm)" >&2; exit 1;; esac`,
+    `mkdir -p "$HOME/.local/bin" && curl -fsSL "https://github.com/rust-lang/rust-analyzer/releases/latest/download/rust-analyzer-$t.gz" | gunzip > "$HOME/.local/bin/rust-analyzer.part" && chmod +x "$HOME/.local/bin/rust-analyzer.part" && mv "$HOME/.local/bin/rust-analyzer.part" "$HOME/.local/bin/rust-analyzer" && echo "installed rust-analyzer in $HOME/.local/bin"`,
+  ]),
+  // gopls is built by the Go it serves; `go install` puts it in GOBIN or
+  // GOPATH/bin, which the backend searches.
+  go: sh([
+    need("go", "gopls needs Go on PATH: install it from https://go.dev/dl"),
+    `exec go install golang.org/x/tools/gopls@latest`,
+  ]),
+  // jdtls's launcher is a Python script, and it needs Java 21+.
+  java: sh([
+    need("java", "jdtls needs a JDK (21 or newer) on PATH"),
+    `v=$(java -version 2>&1 | grep -o "version \\"[0-9]*" | grep -o "[0-9]*$")`,
+    `[ "\${v:-0}" -ge 21 ] || { echo "jdtls needs Java 21 or newer (found \${v:-none})" >&2; exit 1; }`,
+    need("python3", "jdtls needs python3 on PATH (its launcher is a Python script)"),
+    ...unpackTo("jdtls", "bin/jdtls",
+      `curl -fsSL https://download.eclipse.org/jdtls/snapshots/jdt-language-server-latest.tar.gz | tar -xzf - -C "$t"`),
+  ]),
+  // zls must match the Zig it serves: zigtools' own index picks the build.
+  zig: sh([
+    need("zig", "zls needs Zig on PATH: install it from https://ziglang.org/download"),
+    `case "$(uname -s)" in Darwin) o=macos;; *) o=linux;; esac`,
+    `case "$(uname -m)" in arm64|aarch64) a=aarch64;; x86_64|amd64) a=x86_64;; *) a=$(uname -m);; esac`,
+    // The index gives each build's sha256 beside its URL; checked, since
+    // the tarball comes from a different host than the index.
+    `j=$(curl -fsSL "https://releases.zigtools.org/v1/zls/select-version?zig_version=$(zig version)&compatibility=only-runtime" | tr "," "\\n" | grep -A1 "\\"$a-$o\\":")`,
+    `u=$(printf "%s\\n" "$j" | grep -o "https://[^\\"]*" | head -n 1)`,
+    `s=$(printf "%s\\n" "$j" | grep -o "[0-9a-f]\\{64\\}" | head -n 1)`,
+    `[ -n "$u" ] || { echo "no zls build for zig $(zig version) on $a-$o" >&2; exit 1; }`,
+    `t=$(mktemp -d)`,
+    `curl -fsSL -o "$t/zls.tar.xz" "$u" || exit 1`,
+    `h=$( (sha256sum "$t/zls.tar.xz" 2>/dev/null || shasum -a 256 "$t/zls.tar.xz") | cut -d" " -f1)`,
+    `[ -z "$s" ] || [ "$h" = "$s" ] || { echo "zls download failed its checksum ($h, expected $s)" >&2; exit 1; }`,
+    `mkdir -p "$HOME/.local/bin" && tar -xJf "$t/zls.tar.xz" -C "$HOME/.local/bin" zls && rm -rf "$t" && echo "installed zls in $HOME/.local/bin"`,
+  ]),
+  lua: sh([
+    `case "$(uname -s)" in Darwin) o=darwin;; *) o=linux;; esac`,
+    `case "$(uname -m)" in arm64|aarch64) a=arm64;; x86_64|amd64) a=x64;; *) echo "no lua-language-server build for $(uname -m)" >&2; exit 1;; esac`,
+    ghAsset("LuaLS/lua-language-server", "-$o-$a\\.tar\\.gz"),
+    `[ -n "$u" ] || { echo "no lua-language-server download found for $o-$a" >&2; exit 1; }`,
+    ...unpackTo("lua-language-server", "bin/lua-language-server", `curl -fsSL "$u" | tar -xzf - -C "$t"`),
+  ]),
+  // Off a Mac, clangd isn't the Xcode toolchain's: the LLVM project's
+  // release build, which exists for x86_64 Linux only.
+  cpp: sh([
+    `[ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] || { echo "no prebuilt clangd for $(uname -sm): install it with the package manager (apt install clangd, dnf install clang-tools-extra)" >&2; exit 1; }`,
+    ghAsset("clangd/clangd", "/clangd-linux-[0-9.]*\\.zip"),
+    `[ -n "$u" ] || { echo "no clangd download found" >&2; exit 1; }`,
+    ...unpackTo("clangd", "bin/clangd",
+      `curl -fsSL -o "$t/clangd.zip" "$u" && { if command -v unzip >/dev/null 2>&1; then unzip -q "$t/clangd.zip" -d "$t"; else python3 -m zipfile -e "$t/clangd.zip" "$t"; fi; } && rm -f "$t/clangd.zip"`,
+      "/clangd_*"),
+  ]),
+};
+
+// bin: what to probe for (xcrun: prefix = the Xcode toolchain on a Mac, the
+// plain name on PATH anywhere else); args: how
 // to launch it in stdio mode. bunLaunch: fallback launch through an installed
 // bun for npm-packaged servers whose binary name equals the package name
 // (that's what `bun x` can resolve). pkg: the npm package, when it differs
@@ -40,19 +145,23 @@ export const BREW_INSTALL =
 // the two-package brew formula.
 export const SERVERS = [
   { id: "rust", exts: ["rs"], name: "rust-analyzer", bin: "rust-analyzer",
-    brew: "brew install rust-analyzer" },
+    brew: "brew install rust-analyzer", portable: PORTABLE.rust },
   { id: "go", exts: ["go"], name: "gopls", bin: "gopls",
-    brew: "brew install gopls" },
+    brew: "brew install gopls", portable: PORTABLE.go },
   { id: "java", exts: ["java"], name: "jdtls", bin: "jdtls",
-    brew: "brew install openjdk jdtls" },
+    brew: "brew install openjdk jdtls", portable: PORTABLE.java },
   { id: "zig", exts: ["zig"], name: "zls", bin: "zls",
-    brew: "brew install zls" },
+    brew: "brew install zls", portable: PORTABLE.zig },
   { id: "lua", exts: ["lua"], name: "lua-language-server", bin: "lua-language-server",
-    brew: "brew install lua-language-server" },
+    brew: "brew install lua-language-server", portable: PORTABLE.lua },
   { id: "python", exts: ["py", "pyi"], name: "pyright", bin: "pyright-langserver",
     args: ["--stdio"], brew: "brew install pyright", bunx: true },
   { id: "ts", exts: ["ts", "tsx", "js", "jsx", "mjs", "cjs"],
+    // typescript@5 beside it: the server drives classic tsserver, which the
+    // TypeScript 7 package no longer ships, and a project without its own
+    // typescript falls back to the one installed next to the server.
     name: "typescript-language-server", bin: "typescript-language-server",
+    pkg: "typescript-language-server typescript@5",
     args: ["--stdio"], bunLaunch: ["bun", "x", "typescript-language-server", "--stdio"],
     brew: "brew install typescript-language-server", bunx: true },
   { id: "yaml", exts: ["yaml", "yml"], name: "yaml-language-server", bin: "yaml-language-server",
@@ -69,7 +178,7 @@ export const SERVERS = [
     launchBins: { html: "vscode-html-language-server", css: "vscode-css-language-server",
       json: "vscode-json-language-server" } },
   { id: "cpp", exts: ["c", "h", "cc", "cpp", "cxx", "hpp", "m", "mm"],
-    name: "clangd", bin: "xcrun:clangd", xcode: true },
+    name: "clangd", bin: "xcrun:clangd", xcode: true, portable: PORTABLE.cpp },
   { id: "swift", exts: ["swift"], name: "sourcekit-lsp", bin: "xcrun:sourcekit-lsp", xcode: true },
 ];
 
@@ -164,7 +273,7 @@ export function createOpenDocs() {
 /// probe is a round trip — an ssh exec, on a remote — and the answer only
 /// changes when something gets installed, which is what probeFresh is for.
 /// `fetch(names, conn)` is the backend call (lsp.js wires it to nav_probe /
-/// lsp_probe); the cache never sees a name it already holds unless asked.
+/// lsp_install_probe); the cache never sees a name it already holds unless asked.
 export function createProbeCache(fetch) {
   const cache = new Map(); // `${connTag}|${name}` -> bool
   const keyOf = (conn, n) => `${connTag(conn)}|${n}`;
@@ -172,14 +281,16 @@ export function createProbeCache(fetch) {
     async probe(names, conn = null) {
       const missing = names.filter((n) => !cache.has(keyOf(conn, n)));
       if (missing.length) {
+        // A reply that isn't a list (a host that answered nothing) is a
+        // "no" for each name, not a crash in every caller.
         const got = await fetch(missing, conn);
-        missing.forEach((n, i) => cache.set(keyOf(conn, n), !!got[i]));
+        missing.forEach((n, i) => cache.set(keyOf(conn, n), !!got?.[i]));
       }
       return names.map((n) => cache.get(keyOf(conn, n)));
     },
     async probeFresh(names, conn = null) {
       const got = await fetch(names, conn);
-      names.forEach((n, i) => cache.set(keyOf(conn, n), !!got[i]));
+      names.forEach((n, i) => cache.set(keyOf(conn, n), !!got?.[i]));
       return names.map((n) => cache.get(keyOf(conn, n)));
     },
   };
@@ -304,42 +415,58 @@ function serverStatus(server, probe, serverState) {
 
 const globalBunInstall = (s) => `bun install -g ${s.pkg ?? s.name}`;
 
+/// bun (from its own installer when missing) and then the package, as one
+/// portable step: what an npm-packaged server needs where there's no brew.
+const bunPortable = (s) => sh([...BUN_BOOTSTRAP, `exec bun install -g ${s.pkg ?? s.name}`]);
+
 /// The ordered shell steps that make `server` runnable, for the one-click
-/// install; empty when nothing needs doing. Each step depends on the one
-/// before, so installCommand chains them with &&.
-export function installPlan(server, { hasBrew, hasBun }) {
+/// install; empty when nothing needs doing (or nothing can be done here).
+/// Each step depends on the one before, so installCommand chains them with
+/// &&. `mac` is whether the host is a Mac (the `os:macos` probe): the Xcode
+/// servers are the toolchain's there and a download anywhere else.
+export function installPlan(server, { hasBrew, hasBun, mac = true }) {
   if (!server) return [];
-  if (server.xcode) return ["xcode-select --install"];
+  if (server.xcode) {
+    if (mac) return ["xcode-select --install"];
+    return server.portable ? [server.portable] : [];
+  }
   if (server.bunLaunch && hasBun) return []; // bun x runs it on demand
   if (server.brew && hasBrew) return [server.brew];
   if (server.bunx && hasBun) return [globalBunInstall(server)];
+  // The npm-only bundle with a brew to get bun from.
+  if (server.bunx && hasBrew) return ["brew install bun", globalBunInstall(server)];
+  // No brew: the no-sudo route, never the Homebrew installer.
+  if (server.portable) return [server.portable];
+  if (server.bunx) return [bunPortable(server)];
   if (server.brew) return [BREW_INSTALL, server.brew];
-  // bun-only server, no bun: Homebrew (if needed), bun, then the package
-  // unless bun can launch it by name.
-  const steps = hasBrew ? [] : [BREW_INSTALL];
-  steps.push("brew install bun");
-  if (!server.bunLaunch) steps.push(globalBunInstall(server));
-  return steps;
+  return [];
 }
 
 /// The alternatives the hint bar offers as paste-able snippets, in display
-/// order — the brew route beside the bun route, since either gets there.
-/// [{ cmd, label? }], label when the command needs a word of explanation.
-export function installOptions(server, { hasBrew, hasBun }) {
+/// order — the brew route beside the bun route, since either gets there,
+/// and the no-Homebrew route where there's no brew. [{ cmd, label? }],
+/// label when the command needs a word of explanation.
+export function installOptions(server, { hasBrew, hasBun, mac = true }) {
   if (!server) return [];
-  if (server.xcode) return [{ cmd: "xcode-select --install" }];
+  if (server.xcode) {
+    if (mac) return [{ cmd: "xcode-select --install" }];
+    return server.portable ? [{ cmd: server.portable, label: `download ${server.name} to ~/.local` }] : [];
+  }
   if (server.bunLaunch && hasBun) return []; // bun x runs it on demand
   const out = [];
-  if (server.brew) {
-    out.push(hasBrew ? { cmd: server.brew } : { cmd: BREW_INSTALL, label: "install Homebrew first" });
-  }
+  if (server.brew && hasBrew) out.push({ cmd: server.brew });
   if (server.bunx && !hasBun) {
     // One bun covers every npm-packaged server via bunx, no per-server step.
     if (hasBrew) out.push({ cmd: "brew install bun", label: "brew install bun (runs it via bunx)" });
-    else if (!server.brew) out.push({ cmd: BREW_INSTALL, label: "install Homebrew first" });
+    else out.push({ cmd: bunPortable(server), label: `install bun, then ${server.name}` });
   } else if (server.bunx && hasBun && !server.bunLaunch) {
     out.push({ cmd: globalBunInstall(server) });
   }
+  if (!hasBrew && server.portable) {
+    out.push({ cmd: server.portable, label: `install ${server.name} without Homebrew` });
+  }
+  // Homebrew itself only where it's the platform's usual answer.
+  if (!hasBrew && mac && server.brew) out.push({ cmd: BREW_INSTALL, label: "install Homebrew first" });
   return out;
 }
 

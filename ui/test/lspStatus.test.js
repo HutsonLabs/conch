@@ -5,6 +5,7 @@
 import { test, expect } from "bun:test";
 import {
   SERVERS,
+  PORTABLE,
   BREW_INSTALL,
   serverForExt,
   extOf,
@@ -364,11 +365,14 @@ test("nextState: null and unknown events are harmless", () => {
 
 // --- install policy -------------------------------------------------------
 
-test("installPlan: brew-only server — the formula, with Homebrew first when it's missing", () => {
+test("installPlan: brew-only server — the formula; without brew the no-sudo route, never the Homebrew installer", () => {
   expect(installPlan(RUST, { hasBrew: true, hasBun: false })).toEqual(["brew install rust-analyzer"]);
   expect(installPlan(RUST, { hasBrew: true, hasBun: true })).toEqual(["brew install rust-analyzer"]);
-  expect(installPlan(RUST, { hasBrew: false, hasBun: true }))
-    .toEqual([BREW_INSTALL, "brew install rust-analyzer"]);
+  expect(installPlan(RUST, { hasBrew: false, hasBun: true })).toEqual([PORTABLE.rust]);
+  expect(installPlan(GO, { hasBrew: false, hasBun: false, mac: false })).toEqual([PORTABLE.go]);
+  for (const s of SERVERS.filter((x) => x.brew && !x.bunx)) {
+    expect(installPlan(s, { hasBrew: false, hasBun: false, mac: false })).not.toContain(BREW_INSTALL);
+  }
 });
 
 test("installPlan: bunx-capable server — brew when there, bun when there, nothing when bun already runs it", () => {
@@ -378,13 +382,16 @@ test("installPlan: bunx-capable server — brew when there, bun when there, noth
   expect(installPlan(TS, { hasBrew: false, hasBun: true })).toEqual([]);
   expect(installPlan(TS, { hasBrew: true, hasBun: true }))
     .toEqual([]);
-  expect(installPlan(TS, { hasBrew: false, hasBun: false }))
-    .toEqual([BREW_INSTALL, "brew install typescript-language-server"]);
+  // Neither: bun from its own installer, then the server (and the
+  // typescript@5 it drives), in one portable step.
+  const [step] = installPlan(TS, { hasBrew: false, hasBun: false });
+  expect(step).toMatch(/^sh -c '.*bun\.sh\/install.*bun install -g typescript-language-server typescript@5'$/);
 });
 
 test("installPlan: a bunx server bun can't launch by name gets a global bun install", () => {
   // pyright's binary is pyright-langserver, not the package name, so `bun x`
-  // can't resolve it; installing the package puts the binary on ~/.bun/bin.
+  // can't resolve it; installing the package puts the binary in bun's
+  // global bin dir, which the backend asks bun for.
   expect(installPlan(PY, { hasBrew: false, hasBun: true })).toEqual(["bun install -g pyright"]);
   expect(installPlan(PY, { hasBrew: true, hasBun: true })).toEqual(["brew install pyright"]);
 });
@@ -394,28 +401,52 @@ test("installPlan: the npm-only web servers — bun is the whole route", () => {
     .toEqual(["bun install -g vscode-langservers-extracted"]);
   expect(installPlan(WEB, { hasBrew: true, hasBun: false }))
     .toEqual(["brew install bun", "bun install -g vscode-langservers-extracted"]);
-  expect(installPlan(WEB, { hasBrew: false, hasBun: false }))
-    .toEqual([BREW_INSTALL, "brew install bun", "bun install -g vscode-langservers-extracted"]);
+  const [step, ...rest] = installPlan(WEB, { hasBrew: false, hasBun: false });
+  expect(rest).toEqual([]);
+  // The installer is fetched before it runs: a failed download stops the
+  // install with a reason instead of piping nothing into bash.
+  expect(step).toMatch(/s=\$\(curl -fsSL https:\/\/bun\.sh\/install\) \|\| \{ echo "could not download/);
+  expect(step).toMatch(/exec bun install -g vscode-langservers-extracted'$/);
 });
 
-test("installPlan: the Xcode servers are always the toolchain install", () => {
+test("installPlan: the Xcode servers are the toolchain on a Mac, a download or nothing elsewhere", () => {
   for (const s of [CPP, SWIFT]) {
     expect(installPlan(s, { hasBrew: true, hasBun: true })).toEqual(["xcode-select --install"]);
-    expect(installPlan(s, { hasBrew: false, hasBun: false })).toEqual(["xcode-select --install"]);
+    expect(installPlan(s, { hasBrew: false, hasBun: false, mac: true })).toEqual(["xcode-select --install"]);
+  }
+  expect(installPlan(CPP, { hasBrew: true, hasBun: true, mac: false })).toEqual([PORTABLE.cpp]);
+  // sourcekit-lsp comes with a Swift toolchain; there is no server-only build.
+  expect(installPlan(SWIFT, { hasBrew: true, hasBun: true, mac: false })).toEqual([]);
+});
+
+test("portable recipes: one sh -c line each, no inner single quotes, no sudo", () => {
+  for (const [id, cmd] of Object.entries(PORTABLE)) {
+    expect(cmd.startsWith("sh -c '") && cmd.endsWith("'")).toBe(true);
+    expect(cmd.slice(7, -1)).not.toContain("'");
+    expect(cmd).not.toContain("\n");
+    expect(cmd).not.toMatch(/\bsudo\b/);
+    expect(id in PORTABLE).toBe(true);
   }
 });
 
 test("installOptions keeps the hint bar's alternatives: brew route beside the bun route", () => {
   expect(installOptions(PY, { hasBrew: true, hasBun: false }).map((o) => o.cmd))
     .toEqual(["brew install pyright", "brew install bun"]);
-  expect(installOptions(PY, { hasBrew: false, hasBun: false }).map((o) => o.cmd))
-    .toEqual([BREW_INSTALL]);
-  expect(installOptions(WEB, { hasBrew: false, hasBun: false }).map((o) => o.cmd))
-    .toEqual([BREW_INSTALL]);
+  // No brew on a Mac: bun's own installer first, Homebrew as the fallback.
+  const noBrew = installOptions(PY, { hasBrew: false, hasBun: false }).map((o) => o.cmd);
+  expect(noBrew[0]).toMatch(/bun install -g pyright'$/);
+  expect(noBrew.slice(1)).toEqual([BREW_INSTALL]);
+  // Not on Linux, where Homebrew isn't the usual answer.
+  expect(installOptions(PY, { hasBrew: false, hasBun: false, mac: false }).map((o) => o.cmd))
+    .not.toContain(BREW_INSTALL);
+  expect(installOptions(RUST, { hasBrew: false, hasBun: false, mac: false }).map((o) => o.cmd))
+    .toEqual([PORTABLE.rust]);
   expect(installOptions(WEB, { hasBrew: false, hasBun: true }).map((o) => o.cmd))
     .toEqual(["bun install -g vscode-langservers-extracted"]);
   expect(installOptions(CPP, { hasBrew: true, hasBun: true }).map((o) => o.cmd))
     .toEqual(["xcode-select --install"]);
+  expect(installOptions(CPP, { hasBrew: true, hasBun: true, mac: false }).map((o) => o.cmd))
+    .toEqual([PORTABLE.cpp]);
   // Nothing to install when bun already runs it.
   expect(installOptions(TS, { hasBrew: true, hasBun: true })).toEqual([]);
 });

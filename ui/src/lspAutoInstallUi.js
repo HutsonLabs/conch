@@ -22,9 +22,11 @@
 // event) forces a fresh scan.
 //
 // Where it runs: on the workspace's host. A remote anchor's scan, probe and
-// install all go through `conn`; the servers land there, ready for a remote
-// LSP client whenever one is wired up (the local client doesn't reach
-// across yet — lsp.js serverFor returns null for a remote root).
+// install all go through `conn` to that host's hut-server, which runs the
+// same hut_core code the app runs here — so a Linux box over ssh gets the
+// same servers, by the same no-sudo recipes, found by the same search, as
+// a Linux laptop would. The servers land where the remote LSP client
+// (lsp.js, over the same `conn`) launches them.
 //
 // Sequencing: the backend runs one install at a time per host (it refuses a
 // second), and this file queues them anyway — the loop awaits each step's
@@ -104,16 +106,17 @@ async function scan(anchor) {
   }
   const needed = serversForWorkspace(langs?.exts);
   if (!needed.length) return [];
-  const names = [...new Set([...needed.map((s) => s.bin), "bun", "brew"])];
+  const names = [...new Set([...needed.map((s) => s.bin), "bun", "brew", "os:macos"])];
   let got;
   try {
     got = conn ? await invoke("lsp_install_probe", { names, conn }) : await probeFresh(names);
   } catch {
     return []; // can't tell what's there, so nothing to plan
   }
-  const probed = Object.fromEntries(names.map((n, i) => [n, !!got[i]]));
+  const probed = Object.fromEntries(names.map((n, i) => [n, !!got?.[i]]));
   const skip = skipSet(record(), SESSION, getUiState().lspHintDismissed);
-  return planInstalls(needed, (n) => probed[n], { hasBrew: probed.brew, hasBun: probed.bun }, { skip });
+  return planInstalls(needed, (n) => probed[n],
+    { hasBrew: probed.brew, hasBun: probed.bun, mac: probed["os:macos"] }, { skip });
 }
 
 /// Run `items` in order on the host `conn` names, painting as events come.

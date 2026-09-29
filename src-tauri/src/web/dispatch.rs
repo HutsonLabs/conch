@@ -925,7 +925,7 @@ mod tests {
     ];
 
     /// Web-only commands: arms with no registry entry, by design.
-    const WEB_ONLY: &[&str] = &["pty_replay"];
+    const WEB_ONLY: &[&str] = &["pty_replay", "app_version"];
 
     /// Every `name` in main.rs's `generate_handler![…]`, path prefix stripped.
     fn registered_commands() -> Vec<String> {

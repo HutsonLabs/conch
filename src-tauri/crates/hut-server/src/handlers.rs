@@ -147,6 +147,9 @@ pub struct Services {
 impl Services {
     /// Nothing started yet; everything started later pushes to `sink`.
     pub fn new(sink: Arc<dyn EventSink>) -> Services {
+        // The host's tool environment (its login shell's PATH) is read now,
+        // in the background, so the first probe doesn't wait on it.
+        hut_core::toolpath::warm();
         Services {
             watches: Watches::new(sink.clone()),
             statuses: Statuses::new(sink.clone()),

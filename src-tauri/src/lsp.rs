@@ -34,7 +34,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -163,10 +163,22 @@ impl StatusBook {
     }
 }
 
-#[derive(Default)]
 pub struct LspState {
     servers: Mutex<HashMap<String, Arc<Server>>>,
     book: StatusBook,
+}
+
+impl Default for LspState {
+    /// Made once, at startup: which is when this machine's tool
+    /// environment starts being read (in the background), so the first
+    /// probe or launch finds it ready rather than waiting on a login shell.
+    fn default() -> LspState {
+        std::thread::spawn(|| {
+            nav::tool_host();
+            hut_core::toolpath::env();
+        });
+        LspState { servers: Mutex::default(), book: StatusBook::default() }
+    }
 }
 
 fn to_uri(path: &str) -> String {
@@ -555,20 +567,32 @@ fn server_key(cmd: &[String], root: &str, conn: Option<&SshConn>) -> String {
     }
 }
 
-/// Spawn the target's server. Reports `starting` on success and `failed`
-/// (with the reason — most often "<bin> not found") when it can't; the
-/// caller still gets the Err for its own reply.
+/// How the target's server is launched: resolved and given its environment
+/// exactly as the probe and the install see this machine
+/// (hut_core::toolpath), and run on the host when that is across a Flatpak
+/// sandbox. Blocking — the first resolution reads the login shell — so
+/// callers on the async runtime run it on a blocking thread.
+fn resolve_launch(target: &Target<'_>) -> Result<std::process::Command, String> {
+    match target.conn {
+        Some(conn) => Err(crate::remote::unrouted(conn)),
+        None => {
+            nav::tool_host();
+            hut_core::toolpath::launch(target.cmd, target.root)
+        }
+    }
+}
+
+/// Spawn the target's server from its resolved `launch`. Reports `starting`
+/// on success and `failed` (with the reason — most often "<bin> not
+/// found") when it can't; the caller still gets the Err for its own reply.
 fn spawn_server(
     target: &Target<'_>,
+    launch: Result<std::process::Command, String>,
     app: Option<AppHandle>,
     book: &StatusBook,
 ) -> Result<Arc<Server>, String> {
     let key = target.key();
-    let spawned = match target.conn {
-        Some(conn) => Err(crate::remote::unrouted(conn)),
-        None => spawn_local(target.cmd, target.root, app.clone(), book, &key),
-    };
-    match spawned {
+    match launch.and_then(|c| spawn_local(c, &target.cmd[0], app.clone(), book, &key)) {
         Ok(server) => {
             book.set(app.as_ref(), &key, ServerStatus::Starting, None);
             Ok(server)
@@ -581,34 +605,18 @@ fn spawn_server(
 }
 
 fn spawn_local(
-    cmd: &[String],
-    root: &str,
+    mut launch: std::process::Command,
+    name: &str,
     app: Option<AppHandle>,
     book: &StatusBook,
     key: &str,
 ) -> Result<Arc<Server>, String> {
-    // "xcrun:tool" launches through the Xcode toolchain; anything else is
-    // resolved against the widened search dirs (GUI PATH misses brew/bun).
-    let (program, extra): (std::path::PathBuf, Vec<&str>) =
-        if let Some(tool) = cmd[0].strip_prefix("xcrun:") {
-            ("/usr/bin/xcrun".into(), vec![tool])
-        } else {
-            let p = nav::resolve_bin(&cmd[0]).ok_or_else(|| format!("{} not found", cmd[0]))?;
-            (p, vec![])
-        };
-    let path_env = std::env::join_paths(nav::search_dirs())
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let mut child = Command::new(program)
-        .args(extra)
-        .args(&cmd[1..])
-        .current_dir(root)
-        .env("PATH", path_env)
+    let mut child = launch
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("failed to start {}: {e}", cmd[0]))?;
+        .map_err(|e| format!("failed to start {name}: {e}"))?;
     let stdin = child.stdin.take().ok_or("no stdin")?;
     let stdout = child.stdout.take().ok_or("no stdout")?;
     Ok(Server::over(
@@ -620,9 +628,17 @@ fn spawn_local(
     ))
 }
 
+fn live(state: &LspState, key: &str) -> Option<Arc<Server>> {
+    state.servers.lock().unwrap().get(key).filter(|s| s.alive.load(Ordering::SeqCst)).cloned()
+}
+
+/// The live server under the target's key, else one spawned from `launch`
+/// (resolved by the caller, outside this lock). A racer that spawned
+/// meanwhile wins, and `launch` is dropped unspawned.
 fn get_or_spawn(
     state: &LspState,
     target: &Target<'_>,
+    launch: Result<std::process::Command, String>,
     app: Option<AppHandle>,
 ) -> Result<Arc<Server>, String> {
     let key = target.key();
@@ -633,7 +649,7 @@ fn get_or_spawn(
         }
         map.remove(&key); // died — reap and respawn below
     }
-    let server = spawn_server(target, app, &state.book)?;
+    let server = spawn_server(target, launch, app, &state.book)?;
     map.insert(key, server.clone());
     Ok(server)
 }
@@ -653,7 +669,21 @@ async fn ready_server(
         return Err("no server command".into());
     }
     let key = target.key();
-    let server = get_or_spawn(state, target, Some(app.clone()))?;
+    let server = match live(state, &key) {
+        Some(s) => s,
+        None => {
+            // Resolved off the async workers and before the map lock: a
+            // login-shell read here must stall neither.
+            let (root, cmd, conn) = (target.root.to_string(), target.cmd.to_vec(), target.conn.cloned());
+            let launch = tauri::async_runtime::spawn_blocking(move || {
+                resolve_launch(&Target { root: &root, cmd: &cmd, conn: conn.as_ref() })
+            })
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r);
+            get_or_spawn(state, target, launch, Some(app.clone()))?
+        }
+    };
     match server.ensure_init(target.root).await {
         Ok(true) => state.book.set(Some(&app), &key, ServerStatus::Ready, None),
         Ok(false) => {}
@@ -665,13 +695,14 @@ async fn ready_server(
     Ok(server)
 }
 
-/// Is `bin` installed on this machine: nav_probe's answer (PATH widened for
-/// brew/bun, `xcrun:` through the toolchain). An SSH host's is its
+/// Is `bin` installed on this machine: nav_probe's answer (the launch's own
+/// search, `xcrun:` through the toolchain). An SSH host's is its
 /// hut-server's; one handed here reads as not installed. ui/src/lsp.js
 /// caches the answer per (host, binary) for the run.
 #[tauri::command(async)]
 pub fn lsp_probe(bin: String, conn: Option<SshConn>) -> bool {
-    conn.is_none() && hut_core::lsp::probe(&bin)
+    nav::tool_host();
+    conn.is_none() && hut_core::toolpath::probe(&bin)
 }
 
 /// The last reported state for the target — { key, state, detail? } — or
@@ -1164,14 +1195,14 @@ mod tests {
     /// so the fixture is a temp workspace with one installed via bun.
     #[tokio::test(flavor = "multi_thread")]
     async fn definition_via_bun_tsserver() {
-        let Some(bun) = nav::resolve_bin("bun") else {
+        let Some(bun) = hut_core::toolpath::resolve("bun") else {
             eprintln!("skipping: bun not installed");
             return;
         };
         let dir = std::env::temp_dir().join(format!("termhut-lsp-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let installed = Command::new(&bun)
+        let installed = std::process::Command::new(&bun)
             // Pinned to 5.x: typescript-language-server needs classic tsserver,
             // which the TS 7 (tsgo) package no longer ships.
             .args(["add", "typescript@5"])
@@ -1194,7 +1225,7 @@ mod tests {
             .to_vec();
         let book = StatusBook::default();
         let target = Target { root: &root, cmd: &cmd, conn: None };
-        let server = spawn_server(&target, None, &book).unwrap();
+        let server = spawn_server(&target, resolve_launch(&target), None, &book).unwrap();
         assert_eq!(book.get(&server.key).unwrap()["state"], "starting");
         assert!(server.ensure_init(&root).await.unwrap());
         server.sync_doc(&path, "typescript", text).unwrap();

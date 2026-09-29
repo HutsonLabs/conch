@@ -9,9 +9,10 @@
 //   outside a repo an `ignore` walk capped at WALK_CAP. Both skip the dirs
 //   nobody wants counted (node_modules, target, .git, vendor).
 // - `probe(names)` → one bool per name: would it launch here.
-// - `Installs::start(id, server, command)` runs one install command in the
-//   host's login shell (`"$SHELL" -lc`, as the app's SSH arm does, so the
-//   host's brew and bun dirs are on PATH) and streams it as `lsp://install`
+// - `Installs::start(id, server, command)` runs one install command under
+//   `/bin/sh -c` with the host's login environment (`toolpath::install`:
+//   the same PATH the probe and the launch search, the user-writable
+//   install dirs first) and streams it as `lsp://install`
 //   events: `{ id, server, state: "running", line }` throttled to ten a
 //   second (the pending line is the latest, so a final "Error: …" is never
 //   lost), then `{ id, server, state: "done" | "failed", code, detail }`.
@@ -23,14 +24,14 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
 use crate::git::run;
-use crate::{lsp, CoreError, EventSink};
+use crate::{lsp, toolpath, CoreError, EventSink};
 
 /// Directory names never worth counting: dependency trees, build output,
 /// git's own store, vendored copies.
@@ -199,23 +200,17 @@ impl Installs {
             }
             g.insert(id.to_string(), Running { cancelled: false, pgid: None });
         }
-        let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
-        let spawned = Command::new(&shell)
-            .arg("-lc")
-            .arg(command)
+        let spawned = toolpath::install(command)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            // Homebrew's installer prompts for Return unless told not to.
-            .env("NONINTERACTIVE", "1")
-            .env("HOMEBREW_NO_ENV_HINTS", "1")
             .process_group(0)
             .spawn();
         let mut child = match spawned {
             Ok(c) => c,
             Err(e) => {
                 self.running.lock().unwrap().remove(id);
-                return Err(CoreError::Process(format!("{shell}: {e}")));
+                return Err(CoreError::Process(format!("/bin/sh: {e}")));
             }
         };
         if let Some(r) = self.running.lock().unwrap().get_mut(id) {
@@ -250,6 +245,9 @@ impl Installs {
                 let _ = r.join();
             }
             let code = child.wait().ok().and_then(|s| s.code());
+            // Whatever it installed may have moved the host's dirs (a first
+            // bun, a new GOPATH): the probe that follows reads them afresh.
+            toolpath::invalidate();
             let cancelled = running.lock().unwrap().remove(&id).is_some_and(|r| r.cancelled);
             let state = if cancelled {
                 InstallState::Failed { code, detail: Some("cancelled") }

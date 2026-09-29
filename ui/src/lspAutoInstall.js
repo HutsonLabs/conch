@@ -16,8 +16,9 @@
 // the × is the veto — a declined server stays declined.
 //
 // The install policy — brew first, bun when the server is an npm package,
-// never npm/npx, Homebrew before either when missing — is lspStatus.js's
-// installPlan / installCommand; this module only decides who gets it.
+// never npm/npx, the no-sudo portable route when there's no brew — is
+// lspStatus.js's installPlan / installCommand; this module only decides
+// who gets it.
 //
 // Sessions: SESSION is minted once per module load, i.e. per app run. A
 // failure is recorded with it, so "don't retry a failed install" holds for
@@ -59,12 +60,12 @@ export function serversForWorkspace(exts, servers = SERVERS) {
 export const unattended = (steps) =>
   steps.every((s) => s !== BREW_INSTALL && !s.startsWith("xcode-select"));
 
-export function planInstalls(needed, probe, { hasBrew, hasBun }, { skip } = {}) {
+export function planInstalls(needed, probe, { hasBrew, hasBun, mac = true }, { skip } = {}) {
   const out = [];
   for (const server of needed ?? []) {
     if (skip?.has(server.id)) continue;
     if (runnable(server, { hasBin: !!probe?.(server.bin), hasBun })) continue;
-    const steps = installPlan(server, { hasBrew, hasBun });
+    const steps = installPlan(server, { hasBrew, hasBun, mac });
     if (!steps.length || !unattended(steps)) continue;
     out.push({ server, command: installCommand(steps) });
   }

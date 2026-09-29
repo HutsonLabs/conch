@@ -10,37 +10,35 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-/// Resolve each probe to "is it runnable on this machine". Plain names are
-/// searched on PATH plus the dirs a GUI app's launchd PATH misses (brew and
-/// bun live outside /usr/bin); "xcrun:<tool>" asks the Xcode toolchain, which
-/// is where clangd/sourcekit-lsp come from on macOS. One bool per probe,
-/// each decided by `hut_core::lsp::probe`.
+/// Resolve each probe to "is it runnable on this machine": the search the
+/// launch makes (hut_core::toolpath — the login shell's PATH and the dirs
+/// the usual installers write to), plus its `xcrun:` and `os:` pseudo-names.
+/// One bool per probe.
 #[tauri::command(async)]
 pub fn nav_probe(names: Vec<String>) -> Vec<bool> {
-    names.iter().map(|n| hut_core::lsp::probe(n)).collect()
+    tool_host();
+    names.iter().map(|n| hut_core::toolpath::probe(n)).collect()
 }
 
-/// The dirs we search binaries in: PATH plus the places a GUI app's launchd
-/// PATH misses. Also used to widen PATH for spawned language servers (lsp.rs),
-/// whose own helpers (java, node-less bun) live in the same places.
-pub fn search_dirs() -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect())
-        .unwrap_or_default();
-    dirs.push("/opt/homebrew/bin".into());
-    dirs.push("/usr/local/bin".into());
-    if let Some(home) = std::env::var_os("HOME") {
-        dirs.push(Path::new(&home).join(".bun/bin"));
-    }
-    dirs
-}
-
-/// Absolute path of `name` if it exists in any search dir.
-pub fn resolve_bin(name: &str) -> Option<PathBuf> {
-    search_dirs()
-        .into_iter()
-        .map(|d| d.join(name))
-        .find(|p| p.is_file())
+/// Tell hut_core::toolpath where this machine's tools are, once, before
+/// its first use: under Flatpak they are the host's, across the sandbox
+/// (hostspawn); everywhere else this process's own machine, the default.
+pub fn tool_host() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if crate::hostspawn::under_flatpak() {
+            hut_core::toolpath::configure(hut_core::toolpath::Host {
+                // Watched: a timed-out env read or a cancelled install
+                // kills flatpak-spawn, and the host side must go with it.
+                wrap: crate::hostspawn::wrap_command_watched,
+                shell: crate::hostspawn::login_shell(),
+                // `--filesystem=host` shows the host's /usr under /run/host;
+                // the sandbox's own /usr is the runtime's.
+                sysroot: Some("/run/host".into()),
+                own_path: false,
+            });
+        }
+    });
 }
 
 fn is_ident(b: u8) -> bool {

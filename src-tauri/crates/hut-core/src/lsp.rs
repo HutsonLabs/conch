@@ -33,7 +33,6 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc;
@@ -249,14 +248,23 @@ impl Lsp {
     }
 
     fn get_or_spawn(&self, key: &str, root: &str, cmd: &[String]) -> Result<Arc<Server>, CoreError> {
-        let mut map = self.servers.lock().unwrap();
-        if let Some(s) = map.get(key) {
-            if s.alive.load(Ordering::SeqCst) {
-                return Ok(s.clone());
-            }
-            map.remove(key); // died: reap and respawn below
+        let live = |map: &HashMap<String, Arc<Server>>| {
+            map.get(key).filter(|s| s.alive.load(Ordering::SeqCst)).cloned()
+        };
+        if let Some(s) = live(&self.servers.lock().unwrap()) {
+            return Ok(s);
         }
-        match Server::spawn(key, root, cmd, self.report.clone()) {
+        // Resolved outside the map lock: the first resolution on a host
+        // reads its login shell, and every other server's requests would
+        // wait on it. A racer that spawned meanwhile wins; ours is dropped
+        // unspawned.
+        let launch = crate::toolpath::launch(cmd, root);
+        let mut map = self.servers.lock().unwrap();
+        if let Some(s) = live(&map) {
+            return Ok(s);
+        }
+        map.remove(key); // died: reap and respawn below
+        match launch.and_then(|c| Server::spawn(key, c, &cmd[0], self.report.clone())) {
             Ok(server) => {
                 self.report.set(key, Status::Starting, None);
                 map.insert(key.to_string(), server.clone());
@@ -303,58 +311,23 @@ struct Server {
     report: Arc<Report>,
 }
 
-/// Whether `bin` would launch here: `xcrun:tool` asks the Xcode toolchain,
-/// anything else is looked up the way a launch resolves it (PATH widened
-/// with the usual install prefixes).
+/// Whether `bin` would launch here — the same search the launch makes
+/// (see [`crate::toolpath`]; `xcrun:` and `os:` pseudo-names included).
 pub fn probe(bin: &str) -> bool {
-    if let Some(tool) = bin.strip_prefix("xcrun:") {
-        return Command::new("/usr/bin/xcrun").args(["--find", tool]).output().is_ok_and(|o| o.status.success());
-    }
-    !bin.is_empty() && resolve(&[bin.to_string()]).is_ok()
-}
-
-/// The launch program: `xcrun:tool` runs through the Xcode toolchain;
-/// anything else is resolved against PATH widened with the usual install
-/// prefixes (a GUI launch's PATH misses brew and bun).
-fn resolve(cmd: &[String]) -> Result<(PathBuf, Vec<String>), String> {
-    if let Some(tool) = cmd[0].strip_prefix("xcrun:") {
-        return Ok(("/usr/bin/xcrun".into(), vec![tool.to_string()]));
-    }
-    let found = search_dirs().into_iter().map(|d| d.join(&cmd[0])).find(|p| p.is_file());
-    found.map(|p| (p, vec![])).ok_or_else(|| format!("{} not found", cmd[0]))
-}
-
-/// PATH, then the prefixes the usual installers use.
-fn search_dirs() -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect())
-        .unwrap_or_default();
-    dirs.push("/opt/homebrew/bin".into());
-    dirs.push("/usr/local/bin".into());
-    if let Some(home) = std::env::var_os("HOME") {
-        dirs.push(Path::new(&home).join(".bun/bin"));
-    }
-    dirs
+    crate::toolpath::probe(bin)
 }
 
 impl Server {
-    /// Spawn the process in `root` and start its reader. Errors are the
-    /// status detail ("<bin> not found", "failed to start …").
-    fn spawn(key: &str, root: &str, cmd: &[String], report: Arc<Report>) -> Result<Arc<Server>, String> {
-        let (program, extra) = resolve(cmd)?;
-        let path_env = std::env::join_paths(search_dirs())
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let mut child = Command::new(program)
-            .args(extra)
-            .args(&cmd[1..])
-            .current_dir(root)
-            .env("PATH", path_env)
+    /// Spawn `launch` — resolved, and given its environment, exactly as the
+    /// probe and the install see the host (toolpath::launch) — and start
+    /// its reader. Errors are the status detail ("failed to start …").
+    fn spawn(key: &str, mut launch: Command, name: &str, report: Arc<Report>) -> Result<Arc<Server>, String> {
+        let mut child = launch
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| format!("failed to start {}: {e}", cmd[0]))?;
+            .map_err(|e| format!("failed to start {name}: {e}"))?;
         let stdin = child.stdin.take().ok_or("no stdin")?;
         let stdout = child.stdout.take().ok_or("no stdout")?;
         let server = Arc::new(Server {
