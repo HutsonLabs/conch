@@ -20,6 +20,7 @@ import { invoke, listen } from "./tauri.js";
 import { copyText } from "./clipboard.js";
 import { activePath, activeConn, connKey, onAnchorChange, addFolder } from "./anchors.js";
 import { openInEditor, openDiffInEditor } from "./editor.js";
+import { createDrawing } from "./newDrawing.js";
 import { fileIcon, folderIcon, iconsReady } from "./icons.js";
 import { showMenu, showMenuBelow } from "./menu.js";
 import { el } from "./dom.js";
@@ -1536,18 +1537,34 @@ async function expandDir(path) {
   await dirOpeners.get(path)?.();
 }
 
-async function startCreate(dirPath, isDir) {
+/// An inline name row for a new entry in `dirPath`: `kind` "file", "dir" or
+/// "drawing" (an .excalidraw file that starts as the empty scene and opens in
+/// the drawing editor; newDrawing.js).
+async function startCreate(dirPath, kind) {
   await expandDir(dirPath);
   const container = dirContainers.get(dirPath);
   if (!container) return;
+  const isDir = kind === "dir";
   inlineEdit({
     container,
     // Append at the bottom of the target's entries, below existing children.
     before: null,
-    icon: isDir ? folderIcon("", false) : fileIcon(""),
+    icon: isDir ? folderIcon("", false) : fileIcon(kind === "drawing" ? "x.excalidraw" : ""),
     commit: async (name) => {
-      await invoke("fs_create", { path: `${dirPath}/${name}`, isDir, conn: activeConn() });
+      if (kind !== "drawing") {
+        await invoke("fs_create", { path: `${dirPath}/${name}`, isDir, conn: activeConn() });
+        return reloadDir(dirPath);
+      }
+      let path;
+      try {
+        path = await createDrawing(dirPath, name, { invoke, conn: activeConn(), source: location.origin });
+      } catch (e) {
+        if (!e?.created) throw e; // the create's refusal: fix the name
+        toast(e.message, "err");
+        return reloadDir(dirPath);
+      }
       await reloadDir(dirPath);
+      openFileInEditor(path);
     },
   });
 }
@@ -1562,7 +1579,7 @@ export function newTreeEntry(isDir) {
   const row = rowIndex.get(sel.anchor ?? "");
   const path = row?.dataset.path;
   const dir = !path ? rootPath : row.classList.contains("dir") ? path : parentOf(path);
-  startCreate(dir, isDir);
+  startCreate(dir, isDir ? "dir" : "file");
 }
 
 function startRename(item) {
@@ -1614,8 +1631,9 @@ function menuForItem(ev, item) {
   // only for local files.
   const canOpenExternally = !isDir && !activeConn();
   showMenu(ev.clientX, ev.clientY, [
-    { label: "New file", run: () => startCreate(dir, false) },
-    { label: "New folder", run: () => startCreate(dir, true) },
+    { label: "New file", run: () => startCreate(dir, "file") },
+    { label: "New drawing", run: () => startCreate(dir, "drawing") },
+    { label: "New folder", run: () => startCreate(dir, "dir") },
     "-",
     { label: n("Cut"), run: () => setClip("cut", item) },
     { label: n("Copy"), run: () => setClip("copy", item) },
@@ -2082,8 +2100,9 @@ export function initTree() {
     if (!rootPath) return;
     ev.preventDefault();
     showMenu(ev.clientX, ev.clientY, [
-      { label: "New file", run: () => startCreate(rootPath, false) },
-      { label: "New folder", run: () => startCreate(rootPath, true) },
+      { label: "New file", run: () => startCreate(rootPath, "file") },
+      { label: "New drawing", run: () => startCreate(rootPath, "drawing") },
+      { label: "New folder", run: () => startCreate(rootPath, "dir") },
       "-",
       ...(clip?.paths.length ? [{ label: "Paste", run: () => pasteInto(null) }, "-"] : []),
       { label: "Copy path", run: () => copyToClipboard(rootPath) },
@@ -2210,7 +2229,7 @@ export function initTree() {
   // Toolbar: creates at the tree root, plus the view tools.
   document.getElementById("tree-toolbar")?.addEventListener("click", (ev) => {
     const kind = ev.target.closest("[data-tree-new]")?.dataset.treeNew;
-    if (kind && rootPath) startCreate(rootPath, kind === "dir");
+    if (kind && rootPath) startCreate(rootPath, kind);
   });
   // The tree's own options, behind one "⋯". Four icons for four settings
   // people touch once a session left no room for the buttons the toolbar is
