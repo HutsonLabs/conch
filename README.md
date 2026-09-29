@@ -109,7 +109,13 @@ autosaves through `fs_write_text` (⌘S saves at once), leaving the tab saves
 it, and the file is watched, so a change on disk reloads a clean drawing and
 puts the code editor's conflict bar (reload, or keep mine) over unsaved edits.
 Every save also checks the file against what was loaded, which is what catches
-a change on an SSH workspace, where files are not watched.
+a change on a remote server, where files are not watched.
+
+The file tree's right-click menu has **New drawing** beside New file and New
+folder: the typed name gets `.excalidraw` if it lacks it, the file is created
+(never over an existing one) as Excalidraw's own empty scene, and it opens in
+the editor. Deleting a drawing is the tree's Delete, with the same confirm and
+the same trash guard as any file.
 
 *Settings ▸ Editor ▸ Read-only drawings* shows the old read-only canvas instead:
 the scene drawn with [Rough.js](https://roughjs.com) plus perfect-freehand for
