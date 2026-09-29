@@ -587,7 +587,10 @@ describe.skipIf(!ready)(".excalidraw saves through fs_write_text", () => {
       status: "published",
       created: 1,
       name: id,
-      elements: [shape(`${id}-el`, "rectangle", 40 + i)],
+      // With its fractional index, as a library upstream saved has it: an
+      // element without one is re-indexed on restore (syncInvalidIndices),
+      // which re-versions it, so it would never match a stored copy.
+      elements: [{ ...shape(`${id}-el`, "rectangle", 40 + i), index: "a0" }],
     })),
   }, null, 2);
   const libIds = (text) => JSON.parse(text).libraryItems.map((i) => i.id);
@@ -614,6 +617,12 @@ describe.skipIf(!ready)(".excalidraw saves through fs_write_text", () => {
     try {
       await ui.open(F);
       await until(() => ui.editorState());
+      // The editor opens with the stored library.
+      const opened = await until(() => ui.page.evaluate(() => {
+        const ids = JSON.parse(document.querySelector("#preview-host excali-editor").exportLibrary()).libraryItems.map((i) => i.id);
+        return ids.length ? ids : null;
+      }));
+      expect(opened).toEqual(["mine"]);
       await pasteLink(ui, ADD_LINK);
       const w = await until(() => libWrites(ui)[0]);
       expect(fetched).toEqual([RAW]);
