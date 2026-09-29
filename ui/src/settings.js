@@ -73,6 +73,11 @@ export const DEFAULTS = {
   // the caret (breadcrumbs.js). Hidden on its own for prose and for files
   // with no symbols; this switches it off everywhere.
   editorBreadcrumbs: true,
+  // .excalidraw opens in the drawing editor (excalidrawEditor.js). On, it
+  // opens on the read-only canvas instead (excalidrawView.js), the view that
+  // predates the editor — for a machine where the editor misbehaves, or for
+  // someone who only ever looks at drawings.
+  excalidrawReadOnly: false,
   // Completion with no language server: the buffer's own words and the
   // per-language snippet set (completion.js). LSP completions are governed by
   // lspEnabled, not this: this is only the fallback tier behind them.
