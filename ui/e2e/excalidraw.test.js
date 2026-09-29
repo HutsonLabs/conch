@@ -132,6 +132,9 @@ describe.skipIf(!ready)(".excalidraw in the browser", () => {
       const toggle = await ui.page.$("#editor-render");
       expect(await toggle.isHidden()).toBe(false);
       expect(await toggle.getAttribute("title")).toBe("Show the source");
+      // Its icon says where it goes: code brackets back to the source…
+      expect(await toggle.$eval(".when-rendered", (e) => e.checkVisibility())).toBe(true);
+      expect(await toggle.$eval(".when-source", (e) => e.checkVisibility())).toBe(false);
       await toggle.click();
       const src = await until(async () => {
         const b = await ui.buffer();
@@ -140,6 +143,9 @@ describe.skipIf(!ready)(".excalidraw in the browser", () => {
       expect(JSON.parse(src).elements.map((e) => e.id)).toEqual(["r1", "e1"]);
       expect(await ui.page.$("#preview-host excali-editor")).toBe(null);
       expect(await toggle.getAttribute("title")).toBe("Show the drawing");
+      // …a monitor back to the rendered view.
+      expect(await toggle.$eval(".when-source", (e) => e.checkVisibility())).toBe(true);
+      expect(await toggle.$eval(".when-rendered", (e) => e.checkVisibility())).toBe(false);
       await toggle.click();
       expect(await until(() => ui.editorState())).toMatchObject({ elementCount: 2 });
       expect(ui.errors).toEqual([]);

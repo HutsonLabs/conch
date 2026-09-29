@@ -1762,6 +1762,8 @@
       #editor-wrap.on { color: var(--text); }
       #editor-render.on { color: var(--text); }
       #editor-render[hidden] { display: none; }
+      #editor-render .when-rendered, #editor-render.on .when-source { display: none; }
+      #editor-render.on .when-rendered { display: block; }
       /* The open view's own controls (src/viewActions.js). They sit in the
          header with the rest — same .pane-btn skin — so a diagram or a drawing
          costs the pane no extra row. */
@@ -2303,12 +2305,13 @@
                (src/editor.js toggleRendered). -->
           <button id="editor-render" class="pane-btn" hidden title="Show the image"
             aria-label="Show the image" aria-pressed="false">
-            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path stroke="none" d="M0 0h24v24H0z" fill="none" />
-              <path d="M15 8h.01" />
-              <path d="M3 6a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v12a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3v-12z" />
-              <path d="M3 16l5 -5c.928 -.893 2.072 -.893 3 0l5 5" />
-              <path d="M14 14l1 -1c.928 -.893 2.072 -.893 3 0l3 3" />
+            <!-- Source showing: a monitor, "show it rendered". -->
+            <svg class="when-source" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 5a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zm4 15h10m-8-4v4m6-4v4" />
+            </svg>
+            <!-- Rendered: code brackets, "show the source". -->
+            <svg class="when-rendered" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="m7 8l-4 4l4 4m10-8l4 4l-4 4M14 4l-4 16" />
             </svg>
           </button>
           <button id="editor-new" class="pane-btn" title="Open a file in a new tab (⌘T)"
