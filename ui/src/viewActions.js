@@ -92,6 +92,7 @@ function make(a) {
 function paint(e, a) {
   if (a.kind === "status") {
     e.textContent = a.text ?? "";
+    e.title = a.text ?? ""; // whole, for when the row has ellipsized it
     e.className = `view-status${a.tone ? ` ${a.tone}` : ""}`;
     return;
   }

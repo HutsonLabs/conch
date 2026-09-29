@@ -1659,12 +1659,19 @@
       #terminal-pane .pane-header .pane-tabs { margin: 0; flex: 1 1 auto;
         min-width: 0; }
       #terminal-pane .pane-header[data-tabs="many"] .pane-title { display: none; }
+      /* The left half of the row: history, name, crumbs, tallies, save state,
+         a view's readouts. Its max-width stops it short of the centre grip
+         (.pane-grip, ~1.9rem wide at the pane's 50%): half the content box,
+         less half the grip and a gap. With one pane there is no grip. When it
+         runs short the readouts and the name ellipsize (the name down to a
+         stub); the save state stays whole, and the clip is only a backstop. */
+      #editor-lead { flex: 0 1 auto; min-width: 0; display: flex; align-items: center;
+        gap: 0.5rem; max-width: calc(50% - 1.25rem); overflow: hidden; }
+      #panes[data-count="1"] #editor-lead { max-width: none; }
       #editor-path { color: var(--text-alt); white-space: nowrap; overflow: hidden;
-        text-overflow: ellipsis; }
-      /* The row's text — name, crumbs, tallies, save state, a view's
-         readouts — runs left to right from the history buttons; the view's
-         buttons open the right-hand cluster and carry its auto margin, which
-         #editor-wrap takes over when the view has none. */
+        text-overflow: ellipsis; min-width: 3rem; }
+      /* The view's buttons open the right-hand cluster and carry its auto
+         margin, which #editor-wrap takes over when the view has none. */
       #editor-status { flex: none; }
       #editor-status.saving { color: var(--yellow); }
       #editor-status.saved { color: var(--green); }
@@ -1734,16 +1741,18 @@
       .cm-sticky .cm-sticky-code { flex: 1; min-width: 0; }
       /* Narrow pane. Three panels side by side in a small window leave the
          editor around 12.5rem, and its header is the busiest in the app: nav
-         pair, render, file name, breadcrumbs, diagnostics, save state, view
-         readouts, view actions, wrap, new tab, close. The breadcrumbs go first — the caret's
+         pair, file name, breadcrumbs, diagnostics, save state, view
+         readouts, view actions, wrap, render, new tab, close. The breadcrumbs go first — the caret's
          enclosing chain is the least of what the row says about the file —
          then the history buttons, whose ⌃- / ⌃⇧- shortcuts are unaffected.
          The name, the save state and close always stay. Thresholds are
          .pane-header's content box, so 2rem narrower than the pane. */
-      /* A view's readouts (zoom %, element count) are the first thing out of
-         the row: they're its least load-bearing content, and its buttons are
-         the reason it exists. */
-      @container (max-width: 15.625rem) { #editor-notes { display: none; } }
+      /* A view's readouts (zoom %, element count, a remote page's missing
+         assets) are the first thing out of the row: they're its least
+         load-bearing content, and in a pane this narrow the half-row left of
+         the grip would only show a sliver of one. Each keeps its text in its
+         title. */
+      @container (max-width: 30rem) { #editor-notes { display: none; } }
       @container (max-width: 11.875rem) { #editor-header .pane-btn.nav { display: none; } }
       .pane-btn { flex: none; display: flex; align-items: center; border: 0;
         background: transparent; color: var(--subtext); padding: 0.125rem;
@@ -1766,9 +1775,9 @@
          header with the rest — same .pane-btn skin — so a diagram or a drawing
          costs the pane no extra row. */
       #editor-actions { flex: none; display: flex; align-items: center; gap: 0.25rem; }
-      /* Readouts give way before the file name does: one ellipsized line
-         that shrinks far faster than #editor-path. */
-      #editor-notes { flex: 0 100 auto; min-width: 0; overflow: hidden;
+      /* Readouts share the squeeze with the file name, giving twice as fast:
+         one ellipsized line. */
+      #editor-notes { flex: 0 2 auto; min-width: 0; overflow: hidden;
         white-space: nowrap; text-overflow: ellipsis; }
       #editor-notes .view-status + .view-status { margin-left: 0.5rem; }
       #editor-actions[hidden], #editor-notes[hidden] { display: none; }
@@ -2271,22 +2280,51 @@
       </section>
       <section id="editor-pane" aria-label="Editor">
         <div id="editor-header" class="pane-header">
-          <button id="editor-back" class="pane-btn nav" title="Back (⌃-)" disabled>
+          <!-- History and the row's text, left-aligned and fenced off at the
+               pane's centre grip so a long name truncates short of it. -->
+          <div id="editor-lead">
+            <button id="editor-back" class="pane-btn nav" title="Back (⌃-)" disabled>
+              <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+                <path d="M15 6l-6 6l6 6" />
+              </svg>
+            </button>
+            <button id="editor-fwd" class="pane-btn nav" title="Forward (⌃⇧-)" disabled>
+              <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
+                <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+                <path d="M9.707 5.293l6 6a1 1 0 0 1 0 1.414l-6 6a1 1 0 1 1 -1.414 -1.414l5.293 -5.293l-5.293 -5.293a1 1 0 0 1 1.414 -1.414" />
+              </svg>
+            </button>
+            <!-- The file's name only; its path is the element's title, and
+                 its right-click menu copies either form (src/editor.js). -->
+            <span id="editor-path"></span>
+            <!-- › Class › method for the caret (src/breadcrumbs.js); hidden
+                 until there is a chain to show. -->
+            <span id="editor-crumbs" hidden></span>
+            <span id="editor-diag" hidden></span>
+            <!-- Save state (src/editor.js setStatus). Empty when the file is
+                 saved — the row only spends words on what has gone wrong or is
+                 still happening. -->
+            <span id="editor-status">no file open</span>
+            <!-- What the open view contributes to this row (src/viewActions.js):
+                 its readouts (the drawing's zoom, a remote page's missing
+                 assets) here with the rest of the text, its buttons (fit/save,
+                 the page's script switch) in the right cluster. Empty — and out
+                 of the layout — for a text buffer. -->
+            <span id="editor-notes" hidden></span>
+          </div>
+          <span id="editor-actions" hidden></span>
+          <button id="editor-wrap" class="pane-btn" title="Word wrap">
             <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path stroke="none" d="M0 0h24v24H0z" fill="none" />
-              <path d="M15 6l-6 6l6 6" />
-            </svg>
-          </button>
-          <button id="editor-fwd" class="pane-btn nav" title="Forward (⌃⇧-)" disabled>
-            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
-              <path stroke="none" d="M0 0h24v24H0z" fill="none" />
-              <path d="M9.707 5.293l6 6a1 1 0 0 1 0 1.414l-6 6a1 1 0 1 1 -1.414 -1.414l5.293 -5.293l-5.293 -5.293a1 1 0 0 1 1.414 -1.414" />
+              <path d="M4 6l16 0" />
+              <path d="M4 18l5 0" />
+              <path d="M4 12h13a3 3 0 0 1 0 6h-4l2 -2m0 4l-2 -2" />
             </svg>
           </button>
           <!-- Shown only for files that read two ways (an SVG, a notebook):
                flips the open tab between its source and its rendered view
-               (src/editor.js toggleRendered). Leftmost after history, so the
-               row's text starts right of it. -->
+               (src/editor.js toggleRendered). -->
           <button id="editor-render" class="pane-btn" hidden title="Show the image"
             aria-label="Show the image" aria-pressed="false">
             <!-- Source showing: a monitor, "show it rendered". -->
@@ -2296,32 +2334,6 @@
             <!-- Rendered: code brackets, "show the source". -->
             <svg class="when-rendered" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="m7 8l-4 4l4 4m10-8l4 4l-4 4M14 4l-4 16" />
-            </svg>
-          </button>
-          <!-- The file's name only; its path is the element's title, and
-               its right-click menu copies either form (src/editor.js). -->
-          <span id="editor-path"></span>
-          <!-- › Class › method for the caret (src/breadcrumbs.js); hidden
-               until there is a chain to show. -->
-          <span id="editor-crumbs" hidden></span>
-          <span id="editor-diag" hidden></span>
-          <!-- Save state (src/editor.js setStatus). Empty when the file is
-               saved — the row only spends words on what has gone wrong or is
-               still happening. -->
-          <span id="editor-status">no file open</span>
-          <!-- What the open view contributes to this row (src/viewActions.js):
-               its readouts (the drawing's zoom, a remote page's missing
-               assets) here with the rest of the text, its buttons (fit/save,
-               the page's script switch) in the right cluster. Empty — and out
-               of the layout — for a text buffer. -->
-          <span id="editor-notes" hidden></span>
-          <span id="editor-actions" hidden></span>
-          <button id="editor-wrap" class="pane-btn" title="Word wrap">
-            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path stroke="none" d="M0 0h24v24H0z" fill="none" />
-              <path d="M4 6l16 0" />
-              <path d="M4 18l5 0" />
-              <path d="M4 12h13a3 3 0 0 1 0 6h-4l2 -2m0 4l-2 -2" />
             </svg>
           </button>
           <button id="editor-new" class="pane-btn" title="Open a file in a new tab (⌘T)"
