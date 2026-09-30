@@ -1,0 +1,8 @@
+# `bun test ui/test` runs every file in one process with one module cache, in
+# directory order, which differs between macOS and Linux. The vendored
+# CodeMirror reads `document.documentElement` once at load, and several suites
+# put up a stub `document` without one, so whichever suite imports it first
+# under a stub breaks it for the rest of the run. Load it once, before any
+# stub, so the order no longer matters.
+[test]
+preload = ["./ui/test/preload.js"]
