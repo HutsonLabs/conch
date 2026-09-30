@@ -42,6 +42,9 @@ import { attachPathLinks } from "./termLinks.js";
 import { xtversionReply } from "./xtversion.js";
 import { cleanTitle } from "./termTitle.js";
 import { makeResizeGate } from "./ptyResize.js";
+import { createLinkWatch, linkCopy } from "./linkWatch.js";
+import { connLabel } from "./hostPaths.js";
+import { connKey } from "./anchors.js";
 import { el, mkBtn } from "./dom.js";
 import { toast } from "./toast.js";
 import { TabStrip } from "./tabstrip.js";
@@ -445,6 +448,13 @@ function makePane(tab, { id, n }) {
     osc7: null, // { host, path } from the shell's last OSC 7 cwd report
   });
 
+  // A remote shell whose connection died: the automatic reconnects and the
+  // card over the pane that reports them (linkWatch.js).
+  pane.link = createLinkWatch({
+    attempt: () => reattach(pane),
+    onChange: (state) => paintLink(tab, pane, state),
+  });
+
   // Serve-web output sequencing (dedup / gap replay / respawn epochs). The
   // webview transport sends unsequenced frames that pass straight through.
   pane.cursor = createOutputCursor({
@@ -597,7 +607,17 @@ function makePane(tab, { id, n }) {
     ]);
   });
 
-  term.onData((data) => invoke("pty_write", { termId: id, data }));
+  term.onData((data) => {
+    // While the link is down there is no shell to type into. Return is the
+    // card's default button and Escape its cancel, so the keyboard never has
+    // to leave the terminal to answer it.
+    if (pane.link.active) {
+      if (data === "\r") pane.link.retry();
+      else if (data === "\x1b") pane.link.cancel();
+      return;
+    }
+    invoke("pty_write", { termId: id, data });
+  });
   // The xterm reflows on every frame; the PTY only hears the size the drag
   // settled on. See ptyResize.js for why that difference matters.
   pane.resizeGate = makeResizeGate((cols, rows) =>
@@ -987,7 +1007,7 @@ export function closeSplit(tab, paneId) {
 /// `preamble` (restart's scrollback replay) is written right after the screen
 /// reset, so the new shell's first bytes — which can beat the invoke reply —
 /// land below it: xterm queues writes in order.
-async function spawn(pane, preamble = null) {
+async function spawn(pane, preamble = null, { at = anchor, rethrow = false } = {}) {
   // begin() raises the gate's gen guard BEFORE the invoke: the backend hangs
   // up the old shell first thing in pty_spawn, and its reader keeps emitting
   // output — and finally an exit — tagged with the old gen during the whole
@@ -1020,13 +1040,16 @@ async function spawn(pane, preamble = null) {
       // Losing the replay must not lose the respawn.
     }
   }
+  // Which workspace this shell belongs to — a reconnect must reach the same
+  // one even if the pane has been parked behind another since.
+  pane.anchor = at;
   try {
     const gen = await invoke("pty_spawn", {
       termId: pane.id,
-      cwd: anchor?.path ?? null,
+      cwd: at?.path ?? null,
       cols: pane.term.cols,
       rows: pane.term.rows,
-      conn: anchor?.connection ?? null,
+      conn: at?.connection ?? null,
       // Tier 3a. When tmux is available this makes the backend put a tmux
       // client on the PTY instead of a login shell, pinned to this pane's
       // window (`hut_<paneKey>`) in the project's session — which CREATES
@@ -1041,14 +1064,16 @@ async function spawn(pane, preamble = null) {
       // the window behind it (window-size latest). That assumes we are the
       // window's only viewer; a second client on the same window from
       // outside term.hut will fight it.
-      session: sessionFor(pane.id, { conn: anchor?.connection ?? null }),
+      session: sessionFor(pane.id, { conn: at?.connection ?? null }),
       // The session that window belongs to: the project's, named after its
       // folder. `tmux -L hut attach -t <this>` from any terminal joins it.
-      project: projectFor(anchor),
+      project: projectFor(at),
     });
     pane.gate.settle(token, gen);
   } catch (e) {
-    if (pane.gate.isCurrent(token)) pane.term.write(`\r\n[terminal error: ${e}]\r\n`);
+    if (!pane.gate.isCurrent(token)) return;
+    if (rethrow) throw e;
+    pane.term.write(`\r\n[terminal error: ${e}]\r\n`);
   }
 }
 
@@ -1106,6 +1131,15 @@ async function wire(tab, pane) {
       // Ignore the exit from a shell we deliberately replaced — including one
       // whose exit lands during the respawn's invoke window.
       if (!pane.gate.passesExit(e.payload?.gen)) return;
+      // The connection died, not the shell: keep the split, keep the screen,
+      // and go get it back (linkWatch.js). Only the first report of a dead
+      // link captures the screen — a failed attempt's own exit must not
+      // capture the half-drawn one it left behind.
+      if (e.payload?.lost) {
+        if (!pane.link.active) pane.lostKept = captureBuffer(pane.term);
+        pane.link.lost();
+        return;
+      }
       // A split whose shell ends collapses back into its sibling; the last
       // shell of a tab keeps the banner instead (today's single-terminal
       // behavior — the pane must show something).
@@ -1278,6 +1312,7 @@ export async function runInNewTab(command) {
 ///     losing that workspace's shells and jobs outright; now it costs
 ///     nothing but the xterm.
 function destroyPane(pane, { keepSession = false } = {}) {
+  pane.link?.clear();
   invoke("pty_kill", { termId: pane.id });
   if (!keepSession) dropShell(pane.id, anchor?.connection ?? null);
   pane.unlisten?.();
@@ -1356,6 +1391,7 @@ function captureBuffer(term) {
 /// scrollback is captured here first and replayed (plain text) above a
 /// "── restarted ──" divider, so the fresh shell starts with its history.
 async function restart(tab, pane) {
+  pane.link.clear(); // a restart supersedes any reconnect in progress
   const kept = captureBuffer(pane.term); // before spawn resets the screen
   setTitle(pane, tab, `Shell ${pane.n}`); // the old shell's OSC title is no longer true
   if (tab === active) fitNow(); // spawn reads term.cols/rows
@@ -1370,6 +1406,116 @@ async function restart(tab, pane) {
   // scrollback above the new shell, and that is still what happens here.
   await resetSession(pane.id, anchor?.connection ?? null);
   await spawn(pane, preamble);
+}
+
+/// One reconnect attempt for a pane whose link died: spawn again in the
+/// workspace it belongs to. Unlike restart() the tmux window is left alone,
+/// so with a persistent shell behind the pane this RE-ATTACHES — the same
+/// shell, its job still running — and without one it's a fresh login shell,
+/// which the divider says. The screen from the moment the link died goes
+/// back up above it either way. Throws when the host is still unreachable;
+/// linkWatch decides what happens next.
+async function reattach(pane) {
+  const at = pane.anchor ?? anchor;
+  const kept = pane.lostKept ?? [];
+  const same = !!sessionFor(pane.id, { conn: at?.connection ?? null });
+  const mark = same ? "reconnected" : "reconnected · new shell";
+  const preamble = kept.length
+    ? kept.join("\r\n") + `\r\n\x1b[2m── ${mark} ──\x1b[0m\r\n`
+    : null;
+  if (tabs.some((t) => t === active && t.panes.get(pane.id) === pane)) fitNow();
+  try {
+    await spawn(pane, preamble, { at, rethrow: true });
+  } catch (e) {
+    // Still down: spawn already reset the screen and wrote the divider. Put
+    // back what was there when the link died — a "reconnected" rule under a
+    // card that says otherwise would be a lie.
+    try {
+      pane.term.reset();
+      if (kept.length) pane.term.write(kept.join("\r\n"));
+    } catch {
+      // Cosmetic; the card carries the news either way.
+    }
+    throw e;
+  }
+  pane.lostKept = null;
+}
+
+/// Draw (or clear) the reconnect card over a pane. The card is a small .modal
+/// scoped to the pane rather than the window: the terminal behind it stays
+/// visible (dimmed) so you can still read what you were doing, and every other
+/// tab and pane — local shells, the editor — carries on unblocked.
+function paintLink(tab, pane, state) {
+  clearInterval(pane.linkTick);
+  pane.linkTick = null;
+  const at = pane.anchor ?? anchor;
+  const host = at?.connection ? connLabel(at.connection) : "the host";
+  const copy = linkCopy(state, host);
+  if (!copy) {
+    pane.linkCard?.remove();
+    pane.linkCard = null;
+    return;
+  }
+  if (!pane.linkCard) {
+    const card = el("div", "link-lost");
+    // Clicking the dim area keeps the keyboard in the terminal (Return /
+    // Escape answer the card from there) instead of dropping focus to <body>.
+    card.addEventListener("mousedown", (e) => {
+      if (e.target.closest("button")) return;
+      e.preventDefault();
+      pane.term.focus();
+    });
+    pane.host.appendChild(card);
+    pane.linkCard = card;
+  }
+  const card = pane.linkCard;
+  card.replaceChildren();
+  const panel = el("div", "modal link-card");
+  panel.setAttribute("role", "alertdialog");
+  panel.setAttribute("aria-live", "polite");
+  const head = el("div", "link-head");
+  const dot = el("span", "link-dot");
+  dot.dataset.tone = copy.busy ? "busy" : "bad";
+  head.append(dot, el("span", "modal-title link-title", copy.title));
+  panel.append(head, el("div", "link-status", copy.status));
+  if (copy.detail) panel.append(el("div", "link-detail", copy.detail));
+  const actions = el("div", "modal-actions");
+  const act = (fn) => () => {
+    fn();
+    pane.term.focus();
+  };
+  if (copy.busy) {
+    actions.append(mkBtn("Cancel", "modal-btn", act(() => pane.link.cancel())));
+    const now = mkBtn("Reconnect now", "modal-btn primary", act(() => pane.link.retry()));
+    now.disabled = state.phase === "trying";
+    actions.append(now);
+  } else {
+    actions.append(
+      mkBtn(tab.panes.size > 1 ? "Close split" : "Close tab", "modal-btn",
+        () => closeSplit(tab, pane.id)),
+      mkBtn("Reconnect", "modal-btn primary", act(() => pane.link.retry())),
+    );
+  }
+  panel.append(actions);
+  panel.append(el("div", "link-hint",
+    copy.busy ? "⏎ reconnect now · esc stop" : "⏎ reconnect"));
+  card.append(panel);
+  // The countdown only: tick the status line once a second until it fires.
+  if (state.phase === "waiting") {
+    const status = panel.querySelector(".link-status");
+    pane.linkTick = setInterval(() => {
+      const c = linkCopy(pane.link.state(), host);
+      if (c) status.textContent = c.status;
+    }, 1000);
+  }
+}
+
+/// Every pane still waiting on a dead link, across the active and parked
+/// workspaces — for the "the network is back, try now" nudges.
+function* lostPanes() {
+  for (const t of [...tabs, ...[...retained.values()].flatMap((r) => r.tabs)]) {
+    for (const p of t.panes.values()) if (p.link?.active) yield p;
+  }
 }
 
 /// Restart just the focused split of the tab in front — the narrow "this one
@@ -1616,6 +1762,19 @@ export function initTerminals() {
       // sessions and snapshots go too rather than idling until some later
       // launch's orphan sweep notices them.
       evictRetained(key, { forget: true });
+    }
+  });
+  // A dead link's panes don't wait out their backoff when there's news the
+  // network is back: the OS says we're online again, or something else (the
+  // workspace's server session, another pane) just got through to the host.
+  window.addEventListener("online", () => {
+    for (const p of lostPanes()) p.link.nudge();
+  });
+  listen("ssh://state", (e) => {
+    if (!e.payload?.up) return;
+    for (const p of lostPanes()) {
+      const c = p.anchor?.connection;
+      if (c && connKey(c) === e.payload.key) p.link.nudge();
     }
   });
   renderStrip();

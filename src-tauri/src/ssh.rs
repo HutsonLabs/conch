@@ -110,11 +110,14 @@ impl RemotePty {
 // silent. Without these, `Handle::is_closed()` stays false forever, the pool
 // keeps handing out the corpse, every reader parks in `wait()` with no exit
 // event, and the whole workspace wedges with nothing on screen to say why.
-// Three missed 15s probes (~45-60s) is the point at which we call it dead: the
-// session task ends, `is_closed()` flips, the pool self-heals on the next call,
-// and the exit events actually fire so the UI can report it.
-const KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
-const KEEPALIVE_MAX: usize = 3;
+// A fifth unanswered 5s probe (~25s of silence, Zed's remote heartbeat budget) is
+// the point at which we call it dead: the session task ends, `is_closed()`
+// flips, the pool self-heals on the next call, and the terminals' exit events
+// fire with `lost` so each one can put up its reconnect card. Until then a
+// dead link looks exactly like a frozen terminal, so this is kept short; the
+// probes only go out on a quiet link, so they cost nothing while it's busy.
+const KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+const KEEPALIVE_MAX: usize = 4;
 
 // Cap on one whole fresh dial: TCP connect + handshake + every auth attempt
 // (`dial` wraps its entire body in this, so nothing runs unbounded). russh
@@ -466,7 +469,12 @@ impl SshManager {
             let (mut read, write) = channel.split();
             // Reader task: forward raw remote bytes to the webview, then emit the
             // replaced/exited signal keyed by generation (frontend filters stale).
+            // `lost` tells the two endings apart: the shell exited (EOF/close),
+            // or the connection under it died — the UI offers a reconnect for
+            // the second instead of a "[process exited]" banner.
+            let key = conn.key();
             tauri::async_runtime::spawn(async move {
+                let mut lost = false;
                 loop {
                     match read.wait().await {
                         Some(ChannelMsg::Data { data }) => {
@@ -481,11 +489,26 @@ impl SshManager {
                                 serde_json::json!({ "gen": my_gen, "bytes": data.to_vec() }),
                             );
                         }
-                        Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => break,
+                        Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) => break,
+                        // No EOF, no close: the channel was dropped under us —
+                        // the session ended (keepalives gave up, the pool let go
+                        // of the handle). The shell may well still be running on
+                        // the far side; it's the link that's gone.
+                        None => {
+                            lost = true;
+                            break;
+                        }
                         Some(_) => {}
                     }
                 }
-                let _ = crate::web::emit_all(&app, &exit_event, serde_json::json!({ "gen": my_gen }));
+                if lost {
+                    // Announce the dead link now rather than on the next command
+                    // that trips over it: the titlebar badge and the terminal's
+                    // reconnect card should agree from the same moment.
+                    use tauri::Manager;
+                    let _ = app.state::<SshManager>().pooled(&key);
+                }
+                let _ = crate::web::emit_all(&app, &exit_event, serde_json::json!({ "gen": my_gen, "lost": lost }));
             });
 
             Ok(RemotePty { write })

@@ -1415,6 +1415,31 @@
       .term-tab { position: absolute; inset: 0; display: none; }
       .term-tab.active { display: block; }
       .term-split { position: absolute; overflow: hidden; }
+      /* A remote shell whose connection died (terminals.js paintLink,
+         linkWatch.js): Zed's "Disconnected" modal, scoped to the one pane it
+         is about. The screen behind stays readable under the scrim; the card
+         is a .modal, its dot the titlebar server badge's tones — yellow and
+         breathing while it reconnects, red once it has stopped. */
+      .link-lost { position: absolute; inset: 0; z-index: 5; display: flex;
+        align-items: center; justify-content: center; padding: 0.75rem;
+        background: var(--scrim); backdrop-filter: blur(0.0625rem); }
+      .link-card { width: 21.25rem; max-width: 100%; }
+      .link-head { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.375rem; }
+      .link-head .modal-title { margin: 0; overflow: hidden; text-overflow: ellipsis;
+        white-space: nowrap; }
+      .link-dot { flex: none; width: 0.5rem; height: 0.5rem; border-radius: 50%;
+        background: var(--red); }
+      .link-dot[data-tone="busy"] { background: var(--yellow);
+        animation: conn-busy 1.1s ease-in-out infinite alternate; }
+      .link-status { font-size: 0.6875rem; color: var(--text-alt); }
+      .link-detail { margin-top: 0.375rem; font: 0.625rem var(--font-mono);
+        color: var(--subtext); white-space: pre-wrap; word-break: break-word;
+        max-height: 4.5rem; overflow: hidden; }
+      .link-hint { margin-top: 0.5rem; text-align: right; font-size: 0.625rem;
+        color: var(--subtext); }
+      @media (prefers-reduced-motion: reduce) {
+        .link-dot[data-tone="busy"] { animation: none; }
+      }
       /* The focused split — the one ⌘F / ⌘K / restart act on — wears a subtle
          accent edge, and only once the tab actually holds splits: a lone
          terminal with a permanent border would just be noise. */
