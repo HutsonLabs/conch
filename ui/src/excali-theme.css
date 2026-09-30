@@ -1,0 +1,206 @@
+/* The drawing editor in the app's colors — an override sheet for excali-rust's
+   <excali-editor>, injected right after vendor/excali/excali.css by
+   src/excalidrawEditor.js.
+ *
+ * Why a file and not a block in index.html: the editor's module and stylesheet
+ * load the first time a drawing opens (excalidrawEditor.js ensureStyles), and
+ * these overrides arrive with them. The vendored sheet is upstream
+ * Excalidraw's own theme.scss, compiled as-is; the element also injects the
+ * rest of upstream's stylesheet at the top of <head>. Both are left untouched
+ * (ui/test/excaliVendor.test.js holds them to their checksums) — everything
+ * term.hut changes is here.
+ *
+ * Three mechanisms, in the order the editor uses them:
+ *
+ *   1. Upstream's custom properties. Excalidraw declares its whole palette on
+ *      `.excalidraw` and again, for the dark appearance, on
+ *      `.excalidraw.theme--dark`; every surface its chrome draws (islands, tool
+ *      buttons, menus, dialogs, text fields, the library sidebar) resolves
+ *      through them. Re-pointing them at the app's tokens themes the chrome
+ *      wholesale. The selector is tripled (`.excalidraw.excalidraw.excalidraw`)
+ *      purely for specificity: it has to beat the two-class dark rule however
+ *      the sheets are ordered. Modals and popovers the editor portals out of
+ *      the element still carry `.excalidraw`, so the same rule reaches them.
+ *
+ *      ONE rule set serves both appearances. The app's tokens already flip
+ *      with the theme (themes.js rewrites them on :root), so `--bg` is the
+ *      dark base on Mocha and the light one on Latte; the values below are
+ *      written relative to them ("a wash of the accent over the panel", "ink
+ *      mixed toward the text"), never as a light or dark literal. Upstream's
+ *      absolute grey scale (--color-gray-10 … -100) is not re-pointed as a
+ *      scale, because its steps mean the same lightness in both of upstream's
+ *      themes; the tokens built on it (borders, muted, disabled, keybindings)
+ *      are re-pointed directly instead, and only the two steps the chrome
+ *      paints icons with are named.
+ *
+ *   2. Rules for the few surfaces upstream colors with literals rather than
+ *      its own properties (a dark-only hover, the tooltip).
+ *
+ *   3. The canvas. Two properties the element reads at every paint:
+ *      `--excali-canvas-background`, the on-screen background behind a scene
+ *      whose background is the default white (so a drawing sits in the pane
+ *      rather than on a sheet of paper laid over it), and `--color-selection`,
+ *      the interactive canvas's selection outlines. What the element's `theme`
+ *      attribute picks — "light" or "dark", from the app theme's appearance
+ *      (excalidrawEditor.js) — is upstream's colour transform for the scene's
+ *      own ink: the drawing's colours are the file's, and nothing here touches
+ *      them or `--theme-filter`. Exports keep the scene's own background.
+ *
+ * Nothing here needs JS on a theme switch — except the canvas, which holds
+ * concrete pixels: excalidrawEditor.js re-sets `theme` on "theme-changed", and
+ * the element repaints, reading the two properties again. */
+
+/* --- 1. upstream's palette, re-pointed at the app's tokens --------------- */
+
+.excalidraw.excalidraw.excalidraw {
+  /* Surfaces. Islands (the toolbar, the style panel, menus) are the app's
+     panels; the page behind a dialog is the app's own background. */
+  --default-bg-color: var(--bg);
+  --island-bg-color: var(--bg-alt);
+  --island-bg-color-alt: var(--bg-alt);
+  --popup-bg-color: var(--bg-alt);
+  --popup-secondary-bg-color: var(--surface);
+  --popup-text-color: var(--text);
+  --popup-text-inverted-color: var(--bg);
+  --sidebar-bg-color: var(--bg-alt);
+  --sidebar-border-color: var(--border);
+  --overlay-bg-color: var(--scrim);
+
+  /* Upstream's Material-style surface ladder, low to high. "Lowest" is also
+     the ink on a filled primary button, so it is the page color — which is
+     what reads on the accent in either appearance. */
+  --color-surface-lowest: var(--bg);
+  --color-surface-low: var(--bg);
+  --color-surface-mid: var(--bg-alt);
+  --color-surface-high: var(--surface);
+  --color-surface-primary-container: color-mix(in srgb, var(--accent) 25%, var(--bg-alt));
+  --color-on-primary-container: var(--text);
+  --color-on-surface: var(--text);
+  --text-primary-color: var(--text);
+  --icon-fill-color: var(--text);
+  --color-icon-white: var(--bg);
+  --color-border-outline: var(--border-strong);
+  --color-border-outline-variant: var(--border);
+
+  /* Edges. */
+  --default-border-color: var(--border);
+  --dialog-border-color: var(--border);
+  --avatar-border-color: var(--border);
+  --ExcTextField--border: var(--border-strong);
+
+  /* The accent is the app's. "Darker" in upstream means "further from the
+     page" — lighter on dark, darker on light — which is exactly a mix toward
+     the text color, so the steps follow the appearance by themselves. */
+  --color-primary: var(--accent);
+  --color-primary-darker: color-mix(in srgb, var(--accent) 85%, var(--text));
+  --color-primary-darkest: color-mix(in srgb, var(--accent) 70%, var(--text));
+  --color-primary-hover: color-mix(in srgb, var(--accent) 85%, var(--text));
+  --color-primary-light: color-mix(in srgb, var(--accent) 22%, var(--bg-alt));
+  --color-primary-light-darker: color-mix(in srgb, var(--accent) 30%, var(--bg-alt));
+  --color-brand-hover: color-mix(in srgb, var(--accent) 85%, var(--text));
+  --color-brand-active: color-mix(in srgb, var(--accent) 70%, var(--text));
+  --color-promo: var(--accent);
+  --color-logo-icon: var(--accent);
+  --color-logo-text: var(--text);
+  --focus-highlight-color: var(--accent);
+  --select-highlight-color: var(--accent);
+  --color-slider-track: color-mix(in srgb, var(--accent) 35%, var(--bg-alt));
+  --color-slider-thumb: var(--text);
+
+  /* Buttons and inputs. */
+  --button-gray-1: var(--surface);
+  --button-gray-2: var(--border);
+  --button-gray-3: var(--border-strong);
+  --button-hover-bg: var(--surface);
+  --button-active-bg: var(--surface);
+  --button-active-border: var(--accent);
+  --button-destructive-bg-color: color-mix(in srgb, var(--red) 18%, var(--bg-alt));
+  --button-destructive-color: var(--red);
+  --button-special-active-bg-color: color-mix(in srgb, var(--green) 18%, var(--bg-alt));
+  --icon-green-fill-color: var(--green);
+  --input-bg-color: var(--bg);
+  --input-border-color: var(--border-strong);
+  --input-hover-bg-color: var(--surface);
+  --input-label-color: var(--subtext);
+  --mobile-action-button-bg: var(--bg-alt);
+  --scrollbar-thumb: var(--scroll-thumb);
+  --scrollbar-thumb-hover: var(--scroll-thumb-hover);
+
+  /* Secondary ink: keybinding hints, disabled controls, muted text. */
+  --keybinding-color: var(--subtext);
+  --color-disabled: var(--border-strong);
+  --color-muted: var(--border);
+  --color-muted-darker: var(--subtext);
+  --color-muted-darkest: var(--text);
+  --color-muted-background: var(--border-strong);
+  --color-muted-background-darker: var(--text);
+  /* The two grey steps the chrome paints icons with directly (a text field's
+     icon, a dialog's close button and its hover). */
+  --color-gray-40: var(--subtext);
+  --color-gray-60: var(--text);
+
+  /* Links, warnings, errors: the app's own hues, as washes over the panel
+     where upstream has a pale fill, so nothing glows on a dark theme. */
+  --link-color: var(--blue);
+  --link-color-hover: color-mix(in srgb, var(--blue) 80%, var(--text));
+  --link-color-active: var(--blue);
+  --color-warning: color-mix(in srgb, var(--yellow) 22%, var(--bg-alt));
+  --color-warning-dark: var(--yellow);
+  --color-text-warning: var(--text);
+  --color-warning-color: var(--text);
+  --color-warning-icon-color: var(--bg);
+  --color-danger: var(--red);
+  --color-danger-dark: color-mix(in srgb, var(--red) 40%, var(--bg-alt));
+  --color-danger-darker: color-mix(in srgb, var(--red) 55%, var(--bg-alt));
+  --color-danger-darkest: color-mix(in srgb, var(--red) 70%, var(--bg-alt));
+  --color-danger-text: var(--red);
+  --color-danger-background: color-mix(in srgb, var(--red) 14%, var(--bg-alt));
+  --color-danger-icon-background: color-mix(in srgb, var(--red) 25%, var(--bg-alt));
+  --color-danger-color: var(--red);
+  --color-danger-icon-color: var(--red);
+  --color-success: color-mix(in srgb, var(--green) 22%, var(--bg-alt));
+  --color-success-text: var(--green);
+
+  /* Floating things get the app's soft edge: a hairline in the border color
+     (the islands sit on a canvas close to their own color on a dark theme)
+     and a drop in the scrim. */
+  --shadow-island: 0 0 0 1px var(--border), 0 0.25rem 0.75rem var(--scrim);
+  --shadow-island-stronger: 0 0 0 1px var(--border), 0 0.5rem 1.5rem var(--scrim);
+  --modal-shadow: 0 0.75rem 2rem var(--scrim);
+  --sidebar-shadow: 0 0.75rem 2rem var(--scrim);
+  --library-dropdown-shadow: 0 0.25rem 0.75rem var(--scrim);
+
+  /* The chrome's typeface is the app's UI face; the scene's text keeps its own
+     fonts (Excalifont, Nunito, …), because a label's font is the document's. */
+  --ui-font: var(--font-ui);
+
+  /* 3. The interactive canvas's selection outlines, read at every paint. */
+  --color-selection: var(--accent);
+}
+
+/* --- 2. surfaces upstream colors literally ------------------------------- */
+
+/* A menu button's hover on the dark appearance is a literal (#363541) at four
+   classes of specificity; five here, and the same surface as its resting
+   state's hover everywhere else. */
+.excalidraw.excalidraw.excalidraw.excalidraw.excalidraw .dropdown-menu-button:hover {
+  --background: var(--color-surface-high);
+}
+
+/* The tooltip lives outside `.excalidraw` (it is positioned on the page) and is
+   black with white text in both of upstream's themes. */
+.excalidraw-tooltip.excalidraw-tooltip {
+  --ui-font: var(--font-ui);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 0 0 1px var(--border), 0 0.25rem 0.75rem var(--scrim);
+}
+
+/* --- 3. the canvas ------------------------------------------------------- */
+
+/* The on-screen background of a scene with the default white background:
+   the pane's own. Unfiltered (the element does not run it through the dark
+   transform), so it is the app's color exactly. */
+excali-editor {
+  --excali-canvas-background: var(--bg);
+}

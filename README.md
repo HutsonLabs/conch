@@ -120,6 +120,13 @@ the same trash guard as any file.
 The editor is the only drawing view: there is no read-only mode. If its module
 can't load, the pane says why and the header's toggle still opens the JSON.
 
+The editor follows the app's theme, light or dark: its toolbar, menus and
+dialogs take the theme's colors (`ui/src/excali-theme.css`), a scene with the
+default white background sits on the pane's own background, and a switch in
+*Settings ▸ Appearance* repaints an open drawing. The drawing's own colors are
+the file's; on a dark theme they go through Excalidraw's dark-mode transform,
+as they do in Excalidraw.
+
 The point is agent-facing. Claude writes `.excalidraw` JSON perfectly well, so a
 diagram it draws or edits renders in a tab instead of being an opaque blob — the
 anchored-workspace model applied to pictures — and a change it makes while the

@@ -2,7 +2,8 @@
 // the vendored <excali-editor> (ui/vendor/excali, excalidrawEditor.js), the
 // header's toggle still flips it to its JSON and back, a module that fails to
 // load leaves the reason in the pane and the toggle working (there is no
-// read-only drawing view to fall back to). The routing rules are pinned by
+// read-only drawing view to fall back to), and the editor follows the app's
+// theme, light and dark (excali-theme.css). The routing rules are pinned by
 // ui/test/preview.test.js; this suite pins the wiring.
 //
 // The backend is harness.js's fake: one local workspace whose files live in a
@@ -225,6 +226,100 @@ describe.skipIf(!ready)(".excalidraw in the browser", () => {
         return b?.includes('"type": "excalidraw"') ? b : null;
       });
       expect(JSON.parse(src).elements.map((e) => e.id)).toEqual(["r1", "e1"]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("the editor follows the app's theme, light and dark", async () => {
+    const ui = await boot();
+    try {
+      await ui.open(F);
+      await until(() => ui.editorState());
+      /// The element's `theme`, the app's appearance, and the colors the
+      /// editor's chrome and the app's tokens resolve to right now — each
+      /// painted onto a probe, so both sides are in the same rgb() spelling.
+      const look = () => ui.page.evaluate(() => {
+        const ed = document.querySelector("#preview-host excali-editor");
+        const island = ed.querySelector(".Island");
+        const resolve = (value, prop = "backgroundColor") => {
+          const probe = document.createElement("div");
+          probe.style[prop] = value;
+          document.body.appendChild(probe);
+          const got = getComputedStyle(probe)[prop];
+          probe.remove();
+          return got;
+        };
+        const container = ed.closest(".excalidraw") ?? ed.querySelector(".excalidraw");
+        return {
+          theme: ed.getAttribute("theme"),
+          appearance: document.documentElement.dataset.appearance,
+          island: getComputedStyle(island).backgroundColor,
+          panel: resolve("var(--bg-alt)"),
+          selection: resolve(getComputedStyle(container).getPropertyValue("--color-selection")),
+          accent: resolve("var(--accent)"),
+          canvasBg: resolve(getComputedStyle(ed).getPropertyValue("--excali-canvas-background")),
+          bg: resolve("var(--bg)"),
+        };
+      });
+      const check = (got, appearance) => {
+        expect(got.theme).toBe(appearance);
+        expect(got.appearance).toBe(appearance);
+        expect(got.island).toBe(got.panel);
+        expect(got.selection).toBe(got.accent);
+        expect(got.canvasBg).toBe(got.bg);
+      };
+      // The shipped default, Catppuccin Mocha, is dark.
+      const dark = await look();
+      check(dark, "dark");
+      // A switch to a light theme flips the attribute and repaints the chrome.
+      await ui.set({ theme: "catppuccin-latte" });
+      await until(async () => (await look()).theme === "light");
+      const light = await look();
+      check(light, "light");
+      expect(light.island).not.toBe(dark.island);
+      // Dark to dark changes no attribute value, but the chrome still follows
+      // the new tokens.
+      await ui.set({ theme: "neutral-dark" });
+      await until(async () => (await look()).appearance === "dark");
+      const neutral = await look();
+      check(neutral, "dark");
+      expect(neutral.island).not.toBe(dark.island);
+      // The editor is still the same live editor, with the scene intact.
+      expect(await ui.editorState()).toMatchObject({ elementCount: 2, dirty: false });
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("closing a drawing stops it following the theme", async () => {
+    const ui = await boot();
+    try {
+      // Count the element's theme writes: a closed drawing's editor must not
+      // be touched by a theme switch.
+      await ui.page.evaluate(() => {
+        window.__themeSets = 0;
+        const set = Element.prototype.setAttribute;
+        Element.prototype.setAttribute = function (name, value) {
+          if (this.localName === "excali-editor" && name === "theme") window.__themeSets++;
+          return set.call(this, name, value);
+        };
+      });
+      await ui.open(F);
+      await until(() => ui.editorState());
+      const before = await ui.page.evaluate(() => window.__themeSets);
+      expect(before).toBeGreaterThan(0);
+      await ui.set({ theme: "catppuccin-latte" });
+      expect(await until(async () => (await ui.page.evaluate(() => window.__themeSets)) > before)).toBe(true);
+      // Flip to the JSON: the editor goes, and with it its listener.
+      await ui.page.click("#editor-render");
+      await until(async () => (await ui.buffer())?.includes('"type": "excalidraw"'));
+      const after = await ui.page.evaluate(() => window.__themeSets);
+      await ui.set({ theme: "catppuccin-mocha" });
+      await sleep(200);
+      expect(await ui.page.evaluate(() => window.__themeSets)).toBe(after);
+      expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
     }

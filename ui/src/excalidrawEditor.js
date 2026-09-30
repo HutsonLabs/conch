@@ -14,6 +14,14 @@
 // load (a webview without WebAssembly, a broken vendor directory) the pane
 // says why, and the header's toggle still opens the file's JSON.
 //
+// The editor follows the app's theme: `theme` is the active theme's
+// appearance (themes.js puts it on <html data-appearance>), and
+// src/excali-theme.css re-points the editor's own CSS properties at the app's
+// tokens — the chrome, the canvas background behind a white scene, the
+// selection color. A theme switch rewrites those tokens and fires
+// "theme-changed"; the chrome follows by itself, and the canvas, which holds
+// pixels, is asked to repaint by setting `theme` again.
+//
 // The element owns the drawing; this module only mounts it and carries its
 // side effects to the host, which is the contract on excali-rust's term.hut
 // integration page: the editor never touches the file system, so a save is a
@@ -34,15 +42,40 @@ import { LIBRARY_REL, importLibraryInto, fetchLibraryText } from "./excaliLibrar
 
 const VENDOR = "../vendor/excali/";
 
-/// The stylesheet goes in with the module, the first time a drawing opens.
+/// The stylesheets go in with the module, the first time a drawing opens:
+/// upstream's, then the app's overrides (excali-theme.css), in that order.
+/// The overrides also outrank upstream's rules on specificity, since the
+/// element puts the rest of upstream's stylesheet first in <head>; the order
+/// is what settles anything that ties.
 let styleLoaded = false;
 function ensureStyles() {
   if (styleLoaded) return;
   styleLoaded = true;
-  const link = el("link");
-  link.rel = "stylesheet";
-  link.href = "vendor/excali/excali.css";
-  document.head.appendChild(link);
+  for (const href of ["vendor/excali/excali.css", "src/excali-theme.css"]) {
+    const link = el("link");
+    link.rel = "stylesheet";
+    link.href = href;
+    document.head.appendChild(link);
+  }
+}
+
+/// The app theme's appearance, as the editor's `theme` wants it. themes.js
+/// applyTheme sets it before anything paints; "dark" is the shipped default
+/// theme's, for a page that never ran it.
+export const appearance = () =>
+  document.documentElement.dataset.appearance === "light" ? "light" : "dark";
+
+/// Keep `ed`'s `theme` on the app's appearance. Setting it again even when it
+/// hasn't changed is the point: the element repaints its canvas, which reads
+/// the canvas background and selection color from the tokens just rewritten.
+/// "theme-changed" is the window's event, not the element's, so calling into
+/// the element from it is not the re-entrancy renderDrawing warns about.
+/// Returns the listener's removal.
+export function followTheme(ed) {
+  ed.setAttribute("theme", appearance());
+  const on = () => ed.setAttribute("theme", appearance());
+  window.addEventListener("theme-changed", on);
+  return () => window.removeEventListener("theme-changed", on);
 }
 
 /// init() and defineExcaliEditor(), once per page. A failure is not cached:
@@ -120,6 +153,7 @@ async function importLibraryFlow(ed, library) {
 export function renderDrawing(host, text, { onSave, onDirty, onActions, onReady, library, unsaved: startUnsaved = false } = {}) {
   let disposed = false;
   let ed = null;
+  let unfollow = null;
   let state = "";
   let error = "";
   // The last scene handed to onSave hasn't landed (in flight, held by a
@@ -228,8 +262,9 @@ export function renderDrawing(host, text, { onSave, onDirty, onActions, onReady,
     }
     if (disposed) return;
     ed = document.createElement("excali-editor");
-    // term.hut is dark-only (PRODUCT.md), and the pane is desktop-sized.
-    ed.setAttribute("theme", "dark");
+    // The app's appearance, before the element connects (it reads `theme`
+    // then), and again on every theme switch. The pane is desktop-sized.
+    unfollow = followTheme(ed);
     ed.setAttribute("ui", "full");
     ed.className = "drawing-editor";
     host.appendChild(ed);
@@ -240,6 +275,8 @@ export function renderDrawing(host, text, { onSave, onDirty, onActions, onReady,
       // A scene the editor refuses must not become a blank canvas one save
       // away from overwriting the file: the editor goes, the reason stays,
       // and the header's toggle is right there to open the JSON.
+      unfollow();
+      unfollow = null;
       ed.remove();
       ed = null;
       onActions?.([]);
@@ -290,6 +327,8 @@ export function renderDrawing(host, text, { onSave, onDirty, onActions, onReady,
       Promise.resolve(onSave(out, {})).catch(() => {});
     }
     disposed = true;
+    unfollow?.();
+    unfollow = null;
     ed?.remove();
     ed = null;
   };
