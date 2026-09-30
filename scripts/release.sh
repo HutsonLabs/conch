@@ -74,6 +74,25 @@ if [[ -f "$SIGNING_KEYCHAIN" && -n "${SIGNING_KEYCHAIN_PASSWORD:-}" ]]; then
   echo "==> unlocked term-hut-signing keychain"
 fi
 
+# The Developer ID identity is not pinned in tauri.conf.json, so a plain
+# `cargo tauri build` is an unsigned dev build; the release supplies it here, at
+# build time. It must be a valid codesigning identity in the keychain search
+# list (after the unlock above): without this check a missing identity would
+# fail late in the bundle step, or not at all. APPLE_SIGNING_IDENTITY (from the
+# environment or .env) names a different one — Tauri honors that variable too.
+SIGNING_IDENTITY="${APPLE_SIGNING_IDENTITY:-FE9B9ADD91CB67176BFE80FF725F77539D75BD96}"
+IDENTITIES="$(security find-identity -v -p codesigning 2>&1 || true)"
+if ! grep -qF -- "$SIGNING_IDENTITY" <<<"$IDENTITIES"; then
+  echo "error: signing identity $SIGNING_IDENTITY is not a valid codesigning identity" >&2
+  echo "       (security find-identity -v -p codesigning lists:" >&2
+  echo "       ${IDENTITIES//$'\n'/$'\n'       }" >&2
+  echo "       ) Provision it with scripts/setup-signing-keychain.sh and set" >&2
+  echo "       SIGNING_KEYCHAIN_PASSWORD in .env, or set APPLE_SIGNING_IDENTITY" >&2
+  echo "       to an identity this machine has." >&2
+  exit 1
+fi
+echo "==> signing with $SIGNING_IDENTITY"
+
 # bundle_dmg.sh drives Finder over AppleEvents to lay out the dmg window. An
 # SSH session can't reach Finder — the send times out (-1712) and the bundle
 # step dies — and TCC can't grant it, so `launchctl asuser` doesn't help either.
@@ -98,7 +117,7 @@ export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
 # floor, macOS 26, is declared by LSMinimumSystemVersion in src-tauri/Info.plist
 # (whose keys win over the generated ones). Restore minimumSystemVersion to
 # 26.0 once a fixed linker ships.
-(cd "$ROOT/src-tauri" && cargo tauri build)
+(cd "$ROOT/src-tauri" && cargo tauri build --config "{\"bundle\":{\"macOS\":{\"signingIdentity\":\"$SIGNING_IDENTITY\"}}}")
 
 # --- stage the dmg -----------------------------------------------------------
 DMG="$ROOT/src-tauri/target/release/bundle/dmg/term.hut_${VERSION}_aarch64.dmg"

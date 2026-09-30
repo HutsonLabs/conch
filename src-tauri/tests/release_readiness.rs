@@ -17,6 +17,10 @@
 //!   before anything is signed. Run in a scratch copy against stub tools
 //!   (`cargo`, `security`, `codesign`, `xcrun`, `spctl`), so nothing is
 //!   built, signed or notarized for real.
+//! - **Signing identity.** The Developer ID identity is not pinned in
+//!   `src-tauri/tauri.conf.json` (a plain `cargo tauri build` is an unsigned
+//!   dev build); release.sh supplies it at build time with `--config`, and
+//!   stops before building when the keychain doesn't hold it.
 //! - **Docs.** The README's "Remote development" section, and
 //!   docs/remote-server.md, which explains every remedy button the incident
 //!   message can show.
@@ -548,6 +552,10 @@ fn publish_refuses_unknown_options_and_extra_arguments() {
 
 // --- (3) release.sh ordering ----------------------------------------------------
 
+/// The Developer ID Application identity (its SHA-1) release.sh signs with
+/// unless APPLE_SIGNING_IDENTITY names another.
+const PINNED_IDENTITY: &str = "FE9B9ADD91CB67176BFE80FF725F77539D75BD96";
+
 /// A scratch copy of the files release.sh edits and runs, at this checkout's
 /// version, with every tool that builds, signs or notarizes stubbed: each
 /// logs `name args` to `calls.log`. The stub `cargo` fails every call when
@@ -604,7 +612,26 @@ impl ReleaseFixture {
             format!("#!/bin/sh\necho \"cargo $*\" >> '{}'\nexit 101\n", log.display())
         };
         write_exec(&bin.join("cargo"), &cargo_body);
-        for tool in ["security", "codesign", "xcrun", "spctl"] {
+        // `security find-identity` prints the identities in `identities`
+        // (the pinned one by default); every other `security` call answers
+        // with a placeholder secret.
+        let identities = s.path("identities");
+        fs::write(
+            &identities,
+            format!("  1) {PINNED_IDENTITY} \"Developer ID Application: Stub (TEAM)\"\n     1 valid identities found\n"),
+        )
+        .unwrap();
+        write_exec(
+            &bin.join("security"),
+            &format!(
+                "#!/bin/sh\necho \"security $*\" >> '{log}'\n\
+                 if [ \"$1\" = find-identity ]; then cat '{ids}'; exit 0; fi\n\
+                 echo stub-secret\nexit 0\n",
+                log = log.display(),
+                ids = identities.display()
+            ),
+        );
+        for tool in ["codesign", "xcrun", "spctl"] {
             write_exec(
                 &bin.join(tool),
                 &format!("#!/bin/sh\necho \"{tool} $*\" >> '{}'\necho stub-secret\nexit 0\n", log.display()),
@@ -617,11 +644,22 @@ impl ReleaseFixture {
         self.s.path("repo")
     }
 
+    /// Make `security find-identity` list no valid identity.
+    fn without_identities(&self) {
+        fs::write(self.s.path("identities"), "     0 valid identities found\n").unwrap();
+    }
+
     fn release(&self, version: &str) -> Output {
+        self.release_with(version, &[])
+    }
+
+    fn release_with(&self, version: &str, envs: &[(&str, &str)]) -> Output {
         Command::new("bash")
             .arg(self.root().join("scripts/release.sh"))
             .arg(version)
             .current_dir(self.root())
+            .env_remove("APPLE_SIGNING_IDENTITY")
+            .envs(envs.iter().copied())
             .env("PATH", format!("{}:/usr/bin:/bin", self.s.path("stub-bin").display()))
             .env("HOME", self.s.path("home"))
             .env("CARGO_TARGET_DIR", self.s.path("target"))
@@ -685,7 +723,92 @@ fn release_builds_the_server_after_the_bump_and_before_the_app() {
     assert!(server < key && key < app, "server build, then signing key, then app build: {calls:?}");
 }
 
-// --- (4) docs ---------------------------------------------------------------------
+// --- (4) the signing identity ---------------------------------------------------
+
+/// The `--config` override that makes `cargo tauri build` sign with `id`.
+fn signing_config(id: &str) -> String {
+    format!("{{\"bundle\":{{\"macOS\":{{\"signingIdentity\":\"{id}\"}}}}}}")
+}
+
+#[test]
+fn tauri_conf_does_not_pin_a_signing_identity() {
+    let conf: serde_json::Value = serde_json::from_str(&read_doc("src-tauri/tauri.conf.json")).unwrap();
+    let macos = &conf["bundle"]["macOS"];
+    assert!(macos.is_object(), "tauri.conf.json keeps its bundle.macOS settings");
+    assert!(
+        macos.get("signingIdentity").is_none(),
+        "the Developer ID identity is supplied at build time, not pinned in tauri.conf.json: {macos}"
+    );
+    assert_eq!(macos["entitlements"], "entitlements.plist", "the entitlements stay in tauri.conf.json");
+    assert!(
+        !read_doc("src-tauri/tauri.conf.json").contains(PINNED_IDENTITY),
+        "tauri.conf.json does not name the identity anywhere"
+    );
+}
+
+#[test]
+fn release_passes_the_signing_identity_to_tauri_build() {
+    let f = ReleaseFixture::new("release-identity", true);
+    let out = f.release(&next_version());
+    let calls = f.calls();
+    let build = calls
+        .iter()
+        .find(|c| c.starts_with("cargo tauri build"))
+        .unwrap_or_else(|| panic!("the app build ran: {calls:?}\n{}", describe(&out)));
+    assert_eq!(
+        build,
+        &format!("cargo tauri build --config {}", signing_config(PINNED_IDENTITY)),
+        "release.sh signs with the pinned identity by default"
+    );
+    let check = call_index(&calls, "security find-identity -v -p codesigning").expect("the identity was checked");
+    let app = call_index(&calls, "cargo tauri").unwrap();
+    assert!(check < app, "the identity is checked before the app build: {calls:?}");
+}
+
+#[test]
+fn release_signs_with_apple_signing_identity_when_set() {
+    let f = ReleaseFixture::new("release-identity-env", true);
+    let other = "0123456789ABCDEF0123456789ABCDEF01234567";
+    fs::write(
+        f.s.path("identities"),
+        format!("  1) {other} \"Developer ID Application: Other (TEAM)\"\n     1 valid identities found\n"),
+    )
+    .unwrap();
+    let out = f.release_with(&next_version(), &[("APPLE_SIGNING_IDENTITY", other)]);
+    let calls = f.calls();
+    assert!(
+        calls.contains(&format!("cargo tauri build --config {}", signing_config(other))),
+        "APPLE_SIGNING_IDENTITY overrides the pinned identity: {calls:?}\n{}",
+        describe(&out)
+    );
+}
+
+#[test]
+fn release_stops_before_building_when_the_identity_is_missing() {
+    let f = ReleaseFixture::new("release-no-identity", true);
+    f.without_identities();
+    let out = f.release(&next_version());
+    let calls = f.calls();
+    assert!(!out.status.success(), "a missing identity fails the release:\n{}", describe(&out));
+    assert!(call_index(&calls, "cargo tauri").is_none(), "nothing is built unsigned: {calls:?}");
+    for signer in ["codesign", "xcrun", "spctl"] {
+        assert!(call_index(&calls, signer).is_none(), "{signer} ran without an identity: {calls:?}");
+    }
+    let err = text(&out.stderr);
+    assert!(err.contains(PINNED_IDENTITY), "the error names the identity:\n{err}");
+    assert!(err.contains("APPLE_SIGNING_IDENTITY"), "the error says how to choose another:\n{err}");
+}
+
+#[test]
+fn readme_says_how_to_sign_a_build() {
+    let readme = read_doc("README.md");
+    let body = section(&readme, "## Build a .app / .dmg").expect("README.md has a `## Build a .app / .dmg` section");
+    for needle in ["unsigned", "signingIdentity", "--config", "APPLE_SIGNING_IDENTITY", "scripts/release.sh"] {
+        assert!(body.contains(needle), "the build section mentions {needle}:\n{body}");
+    }
+}
+
+// --- (5) docs ---------------------------------------------------------------------
 
 fn read_doc(rel: &str) -> String {
     fs::read_to_string(repo_root().join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
