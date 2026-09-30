@@ -8,7 +8,7 @@
 // no bare imports. Fonts are fetched relative to the module, by unicode range,
 // only when a scene uses them.
 //
-// The module is ~0.85 MB of gzip wasm that most sessions never need, so it is
+// The module is ~1.5 MB of gzip wasm that most sessions never need, so it is
 // imported the first time a drawing opens, not from index.html. It is the only
 // drawing view (owner decision 2026-09-30: no read-only mode). If it fails to
 // load (a webview without WebAssembly, a broken vendor directory) the pane

@@ -16,7 +16,7 @@
 //
 // Every decode but the drawings is the webview's own, which is why the app's
 // install size barely moves for any of it; the exception is the drawing
-// editor, whose vendored release (ui/vendor/excali, scripts/vendor-excali.sh) is 3 MB
+// editor, whose vendored release (ui/vendor/excali, scripts/vendor-excali.sh) is 4.8 MB
 // on disk, fonts included, and loads only when a drawing opens. That also sets the
 // platform floor honestly: WKWebView plays H.264/AAC out of the box, while
 // WebKitGTK depends on the system's GStreamer plugins, so a video that plays
@@ -34,7 +34,7 @@ import { humanSize } from "./treeMeta.js";
 import { renderMarkdown } from "./markdown.js";
 import { highlightInto } from "./codeBlocks.js";
 // The drawing editor is loaded on demand too (excalidrawEditor.js imports its
-// ~0.85 MB module the first time a drawing opens).
+// ~1.5 MB module the first time a drawing opens).
 // Loaded on demand: the bpmn-js bundle is 586 KB, and most sessions never open
 // a .bpmn file. renderPreview awaits it only on that branch.
 
