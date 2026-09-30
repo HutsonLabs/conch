@@ -46,12 +46,16 @@ class FakeElement {
   get textContent() { return this.childNodes.map((c) => c.textContent).join(""); }
 }
 
+// Imported before the stub goes up: markdown.js pulls in the vendored
+// CodeMirror (codeBlocks.js), which reads `document.documentElement` once at
+// load. Loaded under this stub it would throw, and bun's module cache would
+// hand the broken module to every later test file in the same run.
+const { renderMarkdown } = await import("../src/markdown.js");
+
 globalThis.document = {
   createElement: (tag) => new FakeElement(tag),
   createTextNode: (text) => new FakeText(text),
 };
-
-const { renderMarkdown } = await import("../src/markdown.js");
 
 function collect(el, tag, out = []) {
   for (const c of el.children ?? []) {
