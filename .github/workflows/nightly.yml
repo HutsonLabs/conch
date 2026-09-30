@@ -90,7 +90,12 @@ jobs:
           fetch-depth: 0
 
       # release.sh reads signing/notarization creds from the repo-root .env,
-      # which lives in the human clone on this machine, not in the runner
+      # and passes the Developer ID identity to `cargo tauri build --config`
+      # (the pinned hash, or APPLE_SIGNING_IDENTITY from .env) — tauri.conf.json
+      # no longer names it. It fails the job before building if
+      # `security find-identity -v -p codesigning` doesn't list the identity,
+      # so a nightly can't ship an unsigned app.
+      # The .env lives in the human clone on this machine, not in the runner
       # workspace. APPLE_API_KEY_PATH inside it is absolute, so a symlink is
       # enough.
       - name: link .env

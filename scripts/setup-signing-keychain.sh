@@ -10,8 +10,10 @@
 # known password sidesteps that entirely.
 #
 # It holds both secrets a release needs:
-#   * the Developer ID Application identity pinned by src-tauri/tauri.conf.json
-#     (signingIdentity FE9B9ADD91CB67176BFE80FF725F77539D75BD96)
+#   * the Developer ID Application identity release.sh signs with
+#     (FE9B9ADD91CB67176BFE80FF725F77539D75BD96, or APPLE_SIGNING_IDENTITY
+#     from .env; it is passed to `cargo tauri build --config` at build time,
+#     not pinned in src-tauri/tauri.conf.json)
 #   * the minisign updater key (generic password term.hut-updater-key), which
 #     signs the in-place-update artifact — see docs/updates.md
 #
@@ -26,7 +28,7 @@
 # To mint the .p12 on a machine that already has the identity:
 #   security export -k ~/Library/Keychains/login.keychain-db \
 #     -t identities -f pkcs12 -P "<p12pw>" -o all.p12
-#   (then narrow it to the one identity, or import all — the config pins by hash)
+#   (then narrow it to the one identity, or import all — release.sh picks by hash)
 #
 # Re-running is safe and idempotent: the keychain is rebuilt from these files.
 # That is the point — keep .signing/ backed up and the machine is reproducible.
@@ -41,7 +43,8 @@ set -a; . ./.env; set +a
 KC="$HOME/Library/Keychains/term-hut-signing.keychain-db"
 P12="${SIGNING_P12_PATH:-.signing/term-hut-devid.p12}"
 UPDATER_KEY_FILE="${SIGNING_UPDATER_KEY_PATH:-.signing/updater.key}"
-PINNED="FE9B9ADD91CB67176BFE80FF725F77539D75BD96"
+# Keep in step with SIGNING_IDENTITY in scripts/release.sh.
+PINNED="${APPLE_SIGNING_IDENTITY:-FE9B9ADD91CB67176BFE80FF725F77539D75BD96}"
 
 [ -f "$P12" ] || { echo "missing $P12 — see the header of this script" >&2; exit 1; }
 : "${SIGNING_KEYCHAIN_PASSWORD:?set SIGNING_KEYCHAIN_PASSWORD in .env}"
@@ -86,6 +89,6 @@ security find-identity -v -p codesigning "$KC"
 if security find-identity -v -p codesigning "$KC" | grep -q "$PINNED"; then
   echo "==> OK: pinned identity $PINNED is present"
 else
-  echo "==> FAIL: tauri.conf.json pins $PINNED but it is not in this keychain" >&2
+  echo "==> FAIL: release.sh signs with $PINNED but it is not in this keychain" >&2
   exit 1
 fi

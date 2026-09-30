@@ -34,7 +34,6 @@
     "createUpdaterArtifacts": true,
     "macOS": {
       "minimumSystemVersion": "11.0",
-      "signingIdentity": "FE9B9ADD91CB67176BFE80FF725F77539D75BD96",
       "entitlements": "entitlements.plist"
     }
   },

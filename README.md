@@ -296,6 +296,20 @@ Generate icons once (`cargo tauri icon path/to/icon.png`), then:
 cd src-tauri && cargo tauri build
 ```
 
+That is an unsigned dev build: `src-tauri/tauri.conf.json` does not pin a
+signing identity. To sign with a Developer ID identity from your keychain
+(`security find-identity -v -p codesigning` lists them), supply it at build
+time:
+
+```sh
+cd src-tauri && cargo tauri build \
+  --config '{"bundle":{"macOS":{"signingIdentity":"<SHA-1 or name>"}}}'
+```
+
+Releases go through `scripts/release.sh`, which does this with the release
+identity (or `APPLE_SIGNING_IDENTITY` from the environment or `.env`), refuses
+to build if the keychain doesn't hold it, then notarizes.
+
 ## Agent-awareness roadmap
 
 - Enable shell integration (zsh emits OSC 133 with Ghostty/iTerm-style
