@@ -1,8 +1,8 @@
 // .excalidraw in a real browser engine (excali-rust ex-601): a scene opens in
 // the vendored <excali-editor> (ui/vendor/excali, excalidrawEditor.js), the
-// header's toggle still flips it to its JSON and back, the read-only canvas
-// (excalidrawView.js) is what excalidrawReadOnly asks for, and it is also what
-// a module that fails to load falls back to. The routing rules are pinned by
+// header's toggle still flips it to its JSON and back, a module that fails to
+// load leaves the reason in the pane and the toggle working (there is no
+// read-only drawing view to fall back to). The routing rules are pinned by
 // ui/test/preview.test.js; this suite pins the wiring.
 //
 // The backend is harness.js's fake: one local workspace whose files live in a
@@ -101,8 +101,6 @@ async function boot(files = { [F]: SCENE }, { connection = null } = {}) {
       return null;
     }
   });
-  ui.canvasView = () => page.evaluate(() =>
-    !!document.querySelector("#preview-host canvas") && !document.querySelector("#preview-host excali-editor"));
   ui.buffer = () => page.evaluate(async () =>
     (await import("/src/editor.js")).activeEditorView()?.state.doc.toString() ?? null);
   /// Drag in the editor from one scene point to another (scroll 0, zoom 1).
@@ -207,32 +205,26 @@ describe.skipIf(!ready)(".excalidraw in the browser", () => {
     }
   }, T);
 
-  test("excalidrawReadOnly opens the read-only canvas, with the same toggle", async () => {
-    const ui = await boot();
-    try {
-      await ui.set({ excalidrawReadOnly: true });
-      await ui.open(F);
-      expect(await until(() => ui.canvasView())).toBe(true);
-      expect(await until(async () => (await ui.page.textContent("#editor-status"))?.includes("read-only"))).toBe(true);
-      const toggle = await ui.page.$("#editor-render");
-      expect(await toggle.isHidden()).toBe(false);
-      await toggle.click();
-      expect(await until(async () => (await ui.buffer())?.includes('"type": "excalidraw"'))).toBe(true);
-      expect(ui.errors).toEqual([]);
-    } finally {
-      await ui.close();
-    }
-  }, T);
-
-  test("a module that fails to load falls back to the read-only canvas", async () => {
+  test("a module that fails to load says why, and the toggle still opens the JSON", async () => {
     const ui = await boot();
     try {
       // Registered after the harness's route, so it wins for the module.
       await ui.page.route("**/vendor/excali/excali_editor.js", (r) => r.fulfill({ status: 404, body: "" }));
       await ui.open(F);
-      expect(await until(() => ui.canvasView())).toBe(true);
       expect(await until(async () =>
         (await ui.page.textContent("#preview-host"))?.includes("The drawing editor failed to load"))).toBe(true);
+      // The note is all there is: no editor, and no other drawing view.
+      expect(await ui.page.$("#preview-host excali-editor")).toBe(null);
+      expect(await ui.page.$("#preview-host canvas")).toBe(null);
+      const toggle = await ui.page.$("#editor-render");
+      expect(await toggle.isHidden()).toBe(false);
+      expect(await toggle.getAttribute("title")).toBe("Show the source");
+      await toggle.click();
+      const src = await until(async () => {
+        const b = await ui.buffer();
+        return b?.includes('"type": "excalidraw"') ? b : null;
+      });
+      expect(JSON.parse(src).elements.map((e) => e.id)).toEqual(["r1", "e1"]);
     } finally {
       await ui.close();
     }

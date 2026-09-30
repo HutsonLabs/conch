@@ -842,12 +842,9 @@ const makePreviewTab = (path, view) => ({
 /// The tab a path wants: extension decides, so a .png never takes the trip
 /// through fs_read_text just to be rejected. Binaries with no viewer of their
 /// own still open as file tabs and fall back through recoverFailedOpen.
-/// What previewKind and dualView need to know about this client: whether it
-/// is the desktop app (PDFs), and whether drawings open read-only.
-const viewOpts = () => ({
-  gui: !!window.__TAURI__,
-  drawingReadOnly: !!getSetting("excalidrawReadOnly"),
-});
+/// What previewKind needs to know about this client: whether it is the
+/// desktop app (PDFs).
+const viewOpts = () => ({ gui: !!window.__TAURI__ });
 
 const makeTab = (path) => {
   const view = previewKind(path, viewOpts());
@@ -1374,7 +1371,7 @@ let renderBtn = null;
 function paintRenderToggle() {
   if (!renderBtn) return;
   const tab = core.activeTab;
-  const dual = tab && (tab.kind === "file" || tab.kind === "preview") && dualView(tab.path, viewOpts());
+  const dual = tab && (tab.kind === "file" || tab.kind === "preview") && dualView(tab.path);
   renderBtn.hidden = !dual;
   if (!dual) return;
   const rendered = tab.kind === "preview";
@@ -1400,7 +1397,7 @@ function becomeSource(tab) {
 /// Flip the active tab between its source and its rendered view.
 export function toggleRendered() {
   const tab = core.activeTab;
-  const dual = tab && dualView(tab.path, viewOpts());
+  const dual = tab && dualView(tab.path);
   if (!dual) return;
   if (isDrawing(tab)) {
     // The source is the file, so the drawing's edits go there first; edits

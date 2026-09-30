@@ -117,10 +117,8 @@ folder: the typed name gets `.excalidraw` if it lacks it, the file is created
 the editor. Deleting a drawing is the tree's Delete, with the same confirm and
 the same trash guard as any file.
 
-*Settings ▸ Editor ▸ Read-only drawings* shows the old read-only canvas instead:
-the scene drawn with [Rough.js](https://roughjs.com) plus perfect-freehand for
-pencil strokes (32 KB together, vendored), which is also the fallback when the
-editor's module can't load.
+The editor is the only drawing view: there is no read-only mode. If its module
+can't load, the pane says why and the header's toggle still opens the JSON.
 
 The point is agent-facing. Claude writes `.excalidraw` JSON perfectly well, so a
 diagram it draws or edits renders in a tab instead of being an opaque blob — the
@@ -145,9 +143,9 @@ Revisit libghostty if this ever moves to a fully native (non-webview) shell.
 - `src-tauri/` — Rust app: PTY spawn/read/write/resize, events to the webview
   (`pty://output` as raw bytes, `pty://exit`).
 - `ui/` — no-build static frontend: `index.html` + `src/*.js` + `vendor/`
-  (xterm.js and its addons, a prebuilt CodeMirror 6 bundle, the Catppuccin icon
-  set, and Rough.js + perfect-freehand for the drawing view — each with its own
-  README naming the version and the refresh command).
+  (xterm.js and its addons, a prebuilt CodeMirror 6 bundle, bpmn-js, the
+  Catppuccin icon set, and excali-rust's drawing editor — each with its own
+  README or source record naming the version and the refresh command).
   No package manager, no bundler, no node_modules — Tauri's API comes in via
   `withGlobalTauri` (`window.__TAURI__`). To upgrade xterm, replace the files
   in `ui/vendor/xterm/` with the `lib/*.js` + `css/xterm.css` from the new

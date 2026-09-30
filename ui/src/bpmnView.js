@@ -3,9 +3,8 @@
 // This is the one embedded editor in the app that isn't ours. bpmn-js is
 // framework-free (diagram-js underneath), so the whole modeller — palette,
 // context pad, direct editing, its own undo stack — mounts into a plain div,
-// and a BPMN file gets a real editor rather than a rendering of one. That's
-// the difference from excalidrawView.js, whose format is portable but whose
-// editor is a React application.
+// and a BPMN file gets a real editor rather than a rendering of one. (The
+// .excalidraw editor is ours by way of a port: excali-rust, excalidrawEditor.js.)
 //
 // Saving mirrors the CodeMirror pane: bpmn-js fires `commandStack.changed` on
 // every edit, and an idle debounce exports the XML and writes it. What must

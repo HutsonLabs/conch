@@ -35,7 +35,7 @@ export const iconsReady = fetch(DATA_URL)
 /// here rather than patched into icons.data.json, which is generated —
 /// scripts/vendor-catppuccin-icons.sh would overwrite it on the next refresh.
 const EXTRA_EXT = {
-  // A drawing we render (excalidrawView.js); draw.io's icon is the same idea.
+  // A drawing we edit (excalidrawEditor.js); draw.io's icon is the same idea.
   excalidraw: "drawio",
 };
 

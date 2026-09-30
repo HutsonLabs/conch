@@ -198,9 +198,6 @@ const SECTIONS = [
       { key: "editorBreadcrumbs", type: "toggle", label: "Breadcrumbs",
         hint: "Show file › class › method for the caret in the editor header; " +
           "click a crumb to pick among its siblings. ⌘⇧O lists every symbol." },
-      { key: "excalidrawReadOnly", type: "toggle", label: "Read-only drawings",
-        hint: "Open .excalidraw files as a picture you can pan and zoom, instead of in " +
-          "the drawing editor. The header toggle still shows the JSON." },
       { key: "editorCompletion", type: "toggle", label: "Words and snippets",
         hint: "Complete from the words already in the file and a snippet set per " +
           "language, whether or not a language server is installed. In prose " +

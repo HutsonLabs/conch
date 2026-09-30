@@ -2,17 +2,17 @@
 //
 // excali-rust (HutsonLabs/excali-rust) ports Excalidraw to Rust and WASM, and
 // its release is vendored as-is under ui/vendor/excali (scripts/vendor-excali.sh
-// writes it; ui/test/excaliVendor.test.js holds it to its checksums). That
-// answers what vendor/roughjs/README.md says ruled out Excalidraw itself: the
-// module is one plain ES module plus its wasm, no React, no bare imports, no
-// build step. Fonts are fetched relative to the module, by unicode range, only
-// when a scene uses them.
+// writes it; ui/test/excaliVendor.test.js holds it to its checksums).
+// Excalidraw itself is a React application, which a frontend with no build
+// step can't carry; the port is one plain ES module plus its wasm, no React,
+// no bare imports. Fonts are fetched relative to the module, by unicode range,
+// only when a scene uses them.
 //
 // The module is ~0.85 MB of gzip wasm that most sessions never need, so it is
-// imported the first time a drawing opens, not from index.html. If it fails to
-// load (a webview without WebAssembly, a broken vendor directory) the caller's
-// fallback — the read-only canvas, excalidrawView.js — draws the scene instead
-// and the pane says why, so a drawing is never a blank pane.
+// imported the first time a drawing opens, not from index.html. It is the only
+// drawing view (owner decision 2026-09-30: no read-only mode). If it fails to
+// load (a webview without WebAssembly, a broken vendor directory) the pane
+// says why, and the header's toggle still opens the file's JSON.
 //
 // The element owns the drawing; this module only mounts it and carries its
 // side effects to the host, which is the contract on excali-rust's term.hut
@@ -116,13 +116,10 @@ async function importLibraryFlow(ed, library) {
 /// `library` is the personal library: `{ store, pickFile, host }`
 /// (excaliLibrary.js's store, a file picker, the SSH host's name or null);
 /// without it the header has no Import library.
-/// `fallback(host, reason)` draws the scene another way when the module can't
-/// load, and returns its own dispose.
 /// Returns a dispose function.
-export function renderDrawing(host, text, { onSave, onDirty, onActions, onReady, library, unsaved: startUnsaved = false, fallback } = {}) {
+export function renderDrawing(host, text, { onSave, onDirty, onActions, onReady, library, unsaved: startUnsaved = false } = {}) {
   let disposed = false;
   let ed = null;
-  let disposeFallback = null;
   let state = "";
   let error = "";
   // The last scene handed to onSave hasn't landed (in flight, held by a
@@ -224,8 +221,9 @@ export function renderDrawing(host, text, { onSave, onDirty, onActions, onReady,
       await loadExcaliModule();
     } catch (e) {
       if (disposed) return;
-      host.appendChild(div("preview-note", `The drawing editor failed to load, so this is the read-only view: ${e?.message ?? e}`));
-      disposeFallback = fallback?.(host) ?? null;
+      // No other drawing view to fall back to: the reason stays in the pane,
+      // and the header's toggle is right there to open the JSON.
+      host.appendChild(div("preview-note", `The drawing editor failed to load: ${e?.message ?? e}`));
       return;
     }
     if (disposed) return;
@@ -294,7 +292,5 @@ export function renderDrawing(host, text, { onSave, onDirty, onActions, onReady,
     disposed = true;
     ed?.remove();
     ed = null;
-    disposeFallback?.();
-    disposeFallback = null;
   };
 }

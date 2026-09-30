@@ -59,20 +59,13 @@ test("an .excalidraw scene opens in the editor, on a remote anchor too", () => {
   expect(mimeFor("flow.excalidraw")).toBe("application/json");
 });
 
-test("the read-only canvas stays one setting away", () => {
-  // excalidrawReadOnly (settings.js) routes a scene to the old canvas view,
-  // and the header's toggle flips between it and the JSON, as before.
-  const ro = { drawingReadOnly: true };
-  expect(previewKind("/d/flow.excalidraw", ro)).toBe("canvas");
-  expect(previewKind("/d/flow.excalidraw", { gui: false, ...ro })).toBe("canvas");
-  expect(dualView("flow.excalidraw", ro)).toBe("canvas");
-  // The flag is about drawings only: every other type routes as it did.
-  expect(previewKind("/w/analysis.ipynb", ro)).toBe("notebook");
-  expect(dualView("logo.svg", ro)).toBe("image");
-  expect(previewKind("/flows/order.bpmn", ro)).toBe("bpmn");
-  // Off is the default, and the same as passing nothing.
-  expect(previewKind("flow.excalidraw", { drawingReadOnly: false })).toBe("drawing");
-  expect(dualView("flow.excalidraw", {})).toBe("drawing");
+test("a drawing has one view: the editor, with the JSON behind the toggle", () => {
+  // The read-only canvas is gone (owner decision 2026-09-30), and no option
+  // brings it back: a stale excalidrawReadOnly passed through is ignored.
+  expect(previewKind("/d/flow.excalidraw", { drawingReadOnly: true })).toBe("drawing");
+  expect(dualView("flow.excalidraw", { drawingReadOnly: true })).toBe("drawing");
+  expect(readsText("canvas")).toBe(false);
+  expect(viewLabel("canvas")).toBe("the rendered view");
 });
 
 test("blob types are named so the webview will accept the object URL", () => {
@@ -152,17 +145,16 @@ test("views backed by text are read as text, not as bytes", () => {
   expect(readsText("markdown")).toBe(true);
   expect(readsText("html")).toBe(true);
   expect(readsText("notebook")).toBe(true);
-  expect(readsText("canvas")).toBe(true);
   expect(readsText("image")).toBe(false);
   expect(readsText("media")).toBe(false);
   expect(readsText("hex")).toBe(false);
 });
 
 test("every dual view names itself for the toggle's tooltip", () => {
-  // The header button says "Show the drawing", not "Show the canvas".
+  // The header button says "Show the drawing", not "Show the rendered view".
   expect(viewLabel("image")).toBe("the image");
   expect(viewLabel("notebook")).toBe("the rendered notebook");
-  expect(viewLabel("canvas")).toBe("the drawing");
+  expect(viewLabel("drawing")).toBe("the drawing");
   // Markdown has no row: the toggle never sees a markdown tab (dualView is
   // null for one), so the label would only be there to drift.
   expect(viewLabel("markdown")).toBe("the rendered view");
