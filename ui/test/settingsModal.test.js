@@ -703,21 +703,22 @@ test("breadcrumbs ship on, and the editor pane has the toggle", () => {
   });
 });
 
-// ---- Read-only drawings ----------------------------------------------------
+// ---- no read-only drawings ---------------------------------------------------
+// The read-only drawing view was removed (owner decision 2026-09-30): the
+// drawing editor is the only drawing view. A user who had switched it on still
+// has `excalidrawReadOnly: true` in their stored settings; like the retired
+// experiments it is ignored, not migrated, and must bring nothing back.
 
-test("drawings open in the editor by default, and the editor pane can make them read-only", () => {
-  // excalidrawReadOnly routes .excalidraw back to the canvas view (preview.js).
-  expect(settingsMod.DEFAULTS.excalidrawReadOnly).toBe(false);
+test("there is no read-only drawings switch, even for a user whose stored settings switch it on", () => {
+  expect(Object.keys(settingsMod.DEFAULTS).filter((k) => /excalidraw|drawing/i.test(k))).toEqual([]);
+  settingsMod.setSettings({ excalidrawReadOnly: true });
   withModal("editor", () => {
-    const rows = [...openPane().querySelectorAll(".settings-row")];
-    const row = rows.find((r) => /drawings/i.test(r.querySelector(".settings-label")?.textContent ?? ""));
-    expect(row).toBeDefined();
-    const box = row.querySelector("input");
-    expect(box.type).toBe("checkbox");
-    expect(box.checked).toBe(false);
-    box.checked = true;
-    fire(box, "change");
-    expect(settingsMod.getSetting("excalidrawReadOnly")).toBe(true);
+    const labels = [...openPane().querySelectorAll(".settings-label")].map((l) => l.textContent);
+    expect(labels.filter((l) => /drawing|read-only/i.test(l))).toEqual([]);
+  });
+  withModal(undefined, () => {
+    type("read-only drawings");
+    expect(shownTabs().map((t) => t.id)).toEqual([]);
   });
 });
 

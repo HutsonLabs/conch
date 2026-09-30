@@ -1,9 +1,13 @@
 // .excalidraw in a real browser engine (excali-rust ex-601): a scene opens in
 // the vendored <excali-editor> (ui/vendor/excali, excalidrawEditor.js), the
-// header's toggle still flips it to its JSON and back, the read-only canvas
-// (excalidrawView.js) is what excalidrawReadOnly asks for, and it is also what
-// a module that fails to load falls back to. The routing rules are pinned by
-// ui/test/preview.test.js; this suite pins the wiring.
+// header's toggle still flips it to its JSON and back, a module that fails to
+// load leaves the reason in the pane and the toggle working (there is no
+// read-only drawing view to fall back to), and the editor follows the app's
+// theme, light and dark (excali-theme.css and the element's `theme`): the
+// chrome, the canvas behind a default-background scene, and nothing of the
+// element's own theme toggle, while exports keep the scene's background. The
+// routing rules are pinned by ui/test/preview.test.js; this suite pins the
+// wiring.
 //
 // The backend is harness.js's fake: one local workspace whose files live in a
 // Map. Needs ui/e2e's `bun install` (playwright-core) and a Chromium in
@@ -101,8 +105,6 @@ async function boot(files = { [F]: SCENE }, { connection = null } = {}) {
       return null;
     }
   });
-  ui.canvasView = () => page.evaluate(() =>
-    !!document.querySelector("#preview-host canvas") && !document.querySelector("#preview-host excali-editor"));
   ui.buffer = () => page.evaluate(async () =>
     (await import("/src/editor.js")).activeEditorView()?.state.doc.toString() ?? null);
   /// Drag in the editor from one scene point to another (scroll 0, zoom 1).
@@ -127,6 +129,16 @@ async function boot(files = { [F]: SCENE }, { connection = null } = {}) {
     if (event) backend.emit("fs://file-changed", { paths: [path] });
   };
   await page.waitForFunction(() => document.getElementById("editor-host"));
+  // The workspace's first emit empties the editor pane (editor.js
+  // followWorkspace → clearEditor), so a drawing opened before it has run is
+  // closed again under it — on a slow runner, mid-test. Wait for the anchor
+  // to be active and its listeners settled, as openWith.js does.
+  await until(() => page.evaluate(async (root) => {
+    const anchors = await import("/src/anchors.js");
+    if (anchors.activePath() !== root) return false;
+    await anchors.anchorsSettled();
+    return true;
+  }, ROOT));
   return ui;
 }
 
@@ -207,32 +219,249 @@ describe.skipIf(!ready)(".excalidraw in the browser", () => {
     }
   }, T);
 
-  test("excalidrawReadOnly opens the read-only canvas, with the same toggle", async () => {
+  test("a module that fails to load says why, and the toggle still opens the JSON", async () => {
     const ui = await boot();
     try {
-      await ui.set({ excalidrawReadOnly: true });
+      // Registered after the harness's route, so it wins for the module.
+      await ui.page.route("**/vendor/excali/excali_editor.js", (r) => r.fulfill({ status: 404, body: "" }));
       await ui.open(F);
-      expect(await until(() => ui.canvasView())).toBe(true);
-      expect(await until(async () => (await ui.page.textContent("#editor-status"))?.includes("read-only"))).toBe(true);
+      expect(await until(async () =>
+        (await ui.page.textContent("#preview-host"))?.includes("The drawing editor failed to load"))).toBe(true);
+      // The note is all there is: no editor, and no other drawing view.
+      expect(await ui.page.$("#preview-host excali-editor")).toBe(null);
+      expect(await ui.page.$("#preview-host canvas")).toBe(null);
       const toggle = await ui.page.$("#editor-render");
       expect(await toggle.isHidden()).toBe(false);
+      expect(await toggle.getAttribute("title")).toBe("Show the source");
       await toggle.click();
-      expect(await until(async () => (await ui.buffer())?.includes('"type": "excalidraw"'))).toBe(true);
+      const src = await until(async () => {
+        const b = await ui.buffer();
+        return b?.includes('"type": "excalidraw"') ? b : null;
+      });
+      expect(JSON.parse(src).elements.map((e) => e.id)).toEqual(["r1", "e1"]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("the editor follows the app's theme, light and dark", async () => {
+    const ui = await boot();
+    try {
+      await ui.open(F);
+      await until(() => ui.editorState());
+      /// The element's `theme`, the app's appearance, and the colors the
+      /// editor's chrome and the app's tokens resolve to right now — each
+      /// painted onto a probe, so both sides are in the same rgb() spelling.
+      const look = () => ui.page.evaluate(() => {
+        const ed = document.querySelector("#preview-host excali-editor");
+        const island = ed.querySelector(".Island");
+        const resolve = (value, prop = "backgroundColor") => {
+          const probe = document.createElement("div");
+          probe.style[prop] = value;
+          document.body.appendChild(probe);
+          const got = getComputedStyle(probe)[prop];
+          probe.remove();
+          return got;
+        };
+        const container = ed.closest(".excalidraw") ?? ed.querySelector(".excalidraw");
+        return {
+          theme: ed.getAttribute("theme"),
+          appearance: document.documentElement.dataset.appearance,
+          island: getComputedStyle(island).backgroundColor,
+          panel: resolve("var(--bg-alt)"),
+          selection: resolve(getComputedStyle(container).getPropertyValue("--color-selection")),
+          accent: resolve("var(--accent)"),
+          canvasBg: resolve(getComputedStyle(ed).getPropertyValue("--excali-canvas-background")),
+          bg: resolve("var(--bg)"),
+        };
+      });
+      const check = (got, appearance) => {
+        expect(got.theme).toBe(appearance);
+        expect(got.appearance).toBe(appearance);
+        expect(got.island).toBe(got.panel);
+        expect(got.selection).toBe(got.accent);
+        expect(got.canvasBg).toBe(got.bg);
+      };
+      // The shipped default, Catppuccin Mocha, is dark.
+      const dark = await look();
+      check(dark, "dark");
+      // A switch to a light theme flips the attribute and repaints the chrome.
+      await ui.set({ theme: "catppuccin-latte" });
+      await until(async () => (await look()).theme === "light");
+      const light = await look();
+      check(light, "light");
+      expect(light.island).not.toBe(dark.island);
+      // Dark to dark changes no attribute value, but the chrome still follows
+      // the new tokens.
+      await ui.set({ theme: "neutral-dark" });
+      await until(async () => (await look()).appearance === "dark");
+      const neutral = await look();
+      check(neutral, "dark");
+      expect(neutral.island).not.toBe(dark.island);
+      // The editor is still the same live editor, with the scene intact.
+      expect(await ui.editorState()).toMatchObject({ elementCount: 2, dirty: false });
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
     }
   }, T);
 
-  test("a module that fails to load falls back to the read-only canvas", async () => {
+  test("the canvas behind a default-background scene is the app's background, and follows a switch", async () => {
     const ui = await boot();
     try {
-      // Registered after the harness's route, so it wins for the module.
-      await ui.page.route("**/vendor/excali/excali_editor.js", (r) => r.fulfill({ status: 404, body: "" }));
       await ui.open(F);
-      expect(await until(() => ui.canvasView())).toBe(true);
-      expect(await until(async () =>
-        (await ui.page.textContent("#preview-host"))?.includes("The drawing editor failed to load"))).toBe(true);
+      await until(() => ui.editorState());
+      /// A pixel of the static canvas near its bottom-right corner, well away
+      /// from the two shapes, and the app's --bg painted the same way (a 2D
+      /// context's fillStyle, read back), so both are rgb triplets.
+      const sample = () => ui.page.evaluate(() => {
+        const c = document.querySelector("#preview-host excali-editor canvas.excalidraw__canvas.static");
+        const [r, g, b] = c.getContext("2d").getImageData(c.width - 24, c.height - 24, 1, 1).data;
+        const probe = document.createElement("canvas").getContext("2d");
+        probe.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
+        probe.fillRect(0, 0, 1, 1);
+        const [br, bg, bb] = probe.getImageData(0, 0, 1, 1).data;
+        // The rectangle's left edge (x 40, scroll 0, zoom 1): its lightest
+        // and darkest pixels across the stroke.
+        const d = devicePixelRatio;
+        const row = [];
+        for (let x = 34; x < 48; x++) {
+          const [pr, pg, pb] = c.getContext("2d").getImageData(Math.round(x * d), Math.round(80 * d), 1, 1).data;
+          row.push(pr + pg + pb);
+        }
+        return { canvas: [r, g, b], bg: [br, bg, bb], ink: { max: Math.max(...row) / 3, min: Math.min(...row) / 3 } };
+      });
+      // Catppuccin Mocha's base, unfiltered: the dark transform is for the
+      // scene's own ink, not for the host's background.
+      const mocha = await until(async () => {
+        const got = await sample();
+        return String(got.canvas) === String(got.bg) ? got : null;
+      });
+      expect(mocha).toBeTruthy();
+      // The file's #1e1e1e ink goes through the dark transform, so it reads
+      // light on the dark background from the first paint on.
+      expect(mocha.ink.max).toBeGreaterThan(150);
+      await ui.set({ theme: "catppuccin-latte" });
+      const latte = await until(async () => {
+        const got = await sample();
+        return String(got.canvas) === String(got.bg) && String(got.bg) !== String(mocha.bg) ? got : null;
+      });
+      expect(latte).toBeTruthy();
+      expect(latte.canvas).not.toEqual(mocha.canvas);
+      expect(latte.ink.min).toBeLessThan(60); // and dark on the light one
+      // Mocha to Neutral Dark keeps the attribute's value; setting it again
+      // is what repaints, so the canvas still follows.
+      await ui.set({ theme: "catppuccin-mocha" });
+      await until(async () => String((await sample()).canvas) === String(mocha.bg));
+      await ui.set({ theme: "neutral-dark" });
+      const neutral = await until(async () => {
+        const got = await sample();
+        return String(got.canvas) === String(got.bg) && String(got.bg) !== String(mocha.bg) ? got : null;
+      });
+      expect(neutral).toBeTruthy();
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("the theme is the app's: no theme item in the main menu, and Alt+Shift+D does nothing", async () => {
+    const ui = await boot();
+    try {
+      await ui.open(F);
+      await until(() => ui.editorState());
+      const page = ui.page;
+      const ed = "#preview-host excali-editor";
+      await page.click(`${ed} .main-menu-trigger`);
+      const items = await until(async () => {
+        const n = await page.$$eval(`${ed} .dropdown-menu-item`, (els) => els.map((e) => e.textContent.trim()));
+        return n.length ? n : null;
+      });
+      // The menu opened (it lists its other items), and none is the theme's.
+      expect(items.length).toBeGreaterThan(2);
+      expect(items.filter((t) => /dark mode|light mode|theme/i.test(t))).toEqual([]);
+      expect(await page.$(`${ed} [data-testid="toggle-dark-mode"]`)).toBe(null);
+      await page.keyboard.press("Escape");
+      // Upstream's shortcut for the toggle, pressed in the editor's canvas.
+      const box = await page.locator(ed).boundingBox();
+      await page.mouse.click(box.x + box.width - 40, box.y + box.height - 80);
+      await page.keyboard.press("Alt+Shift+D");
+      await sleep(200);
+      const after = await page.$eval(ed, (e) => ({
+        attr: e.getAttribute("theme"),
+        dark: e.querySelector(".excalidraw").classList.contains("theme--dark"),
+      }));
+      expect(after).toEqual({ attr: "dark", dark: true });
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("exports and saves keep the scene's own background", async () => {
+    const ui = await boot();
+    try {
+      await ui.open(F);
+      await until(() => ui.editorState());
+      // An edit, autosaved: the written file keeps its white background.
+      await ui.drag([40, 80], [100, 80]);
+      const w = await until(() => ui.writes()[0]);
+      expect(rectX(w.contents)).toBe(100);
+      expect(JSON.parse(w.contents).appState.viewBackgroundColor).toBe("#ffffff");
+      const out = await ui.page.evaluate(async () => {
+        const ed = document.querySelector("#preview-host excali-editor");
+        const svg = await ed.export("svg");
+        const png = await ed.export("png");
+        const bmp = await createImageBitmap(png);
+        const c = document.createElement("canvas");
+        c.width = bmp.width;
+        c.height = bmp.height;
+        const ctx = c.getContext("2d");
+        ctx.drawImage(bmp, 0, 0);
+        return {
+          svgWhite: /fill="#ffffff"|fill="#fff"|fill="white"/i.test(svg),
+          svgBg: /hsl\(|rgb\(30, 30, 46\)|#1e1e2e/i.test(svg),
+          corner: [...ctx.getImageData(1, 1, 1, 1).data],
+        };
+      });
+      // On Mocha, with the canvas on the app's background: the SVG and the
+      // PNG are still white.
+      expect(out.svgWhite).toBe(true);
+      expect(out.svgBg).toBe(false);
+      expect(out.corner).toEqual([255, 255, 255, 255]);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("closing a drawing stops it following the theme", async () => {
+    const ui = await boot();
+    try {
+      // Count the element's theme writes: a closed drawing's editor must not
+      // be touched by a theme switch.
+      await ui.page.evaluate(() => {
+        window.__themeSets = 0;
+        const set = Element.prototype.setAttribute;
+        Element.prototype.setAttribute = function (name, value) {
+          if (this.localName === "excali-editor" && name === "theme") window.__themeSets++;
+          return set.call(this, name, value);
+        };
+      });
+      await ui.open(F);
+      await until(() => ui.editorState());
+      const before = await ui.page.evaluate(() => window.__themeSets);
+      expect(before).toBeGreaterThan(0);
+      await ui.set({ theme: "catppuccin-latte" });
+      expect(await until(async () => (await ui.page.evaluate(() => window.__themeSets)) > before)).toBe(true);
+      // Flip to the JSON: the editor goes, and with it its listener.
+      await ui.page.click("#editor-render");
+      await until(async () => (await ui.buffer())?.includes('"type": "excalidraw"'));
+      const after = await ui.page.evaluate(() => window.__themeSets);
+      await ui.set({ theme: "catppuccin-mocha" });
+      await sleep(200);
+      expect(await ui.page.evaluate(() => window.__themeSets)).toBe(after);
+      expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
     }

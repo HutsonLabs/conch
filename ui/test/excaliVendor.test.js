@@ -36,9 +36,11 @@ test("the release records where it was built from", () => {
 
 test("the vendored release stays in the dmg's class", () => {
   // PRODUCT.md: ~5.4 MB and should stay there. The wasm compresses to about
-  // 0.85 MB; the fonts are woff2 already.
+  // 1.47 MB (0.85 MB at 26.9.1; 26.9.3 brought the styles panel, the link
+  // editor and the shortcut actions, 4.76 MB on disk); the fonts are woff2
+  // already. A release past this budget is a decision, not a vendor bump.
   const size = walk(DIR).reduce((n, f) => n + statSync(join(DIR, f)).size, 0);
-  expect(size).toBeLessThan(4_000_000);
+  expect(size).toBeLessThan(5_000_000);
 });
 
 test("every file is the one vendor-excali.sh wrote, and nothing else is there", () => {

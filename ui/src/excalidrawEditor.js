@@ -2,17 +2,25 @@
 //
 // excali-rust (HutsonLabs/excali-rust) ports Excalidraw to Rust and WASM, and
 // its release is vendored as-is under ui/vendor/excali (scripts/vendor-excali.sh
-// writes it; ui/test/excaliVendor.test.js holds it to its checksums). That
-// answers what vendor/roughjs/README.md says ruled out Excalidraw itself: the
-// module is one plain ES module plus its wasm, no React, no bare imports, no
-// build step. Fonts are fetched relative to the module, by unicode range, only
-// when a scene uses them.
+// writes it; ui/test/excaliVendor.test.js holds it to its checksums).
+// Excalidraw itself is a React application, which a frontend with no build
+// step can't carry; the port is one plain ES module plus its wasm, no React,
+// no bare imports. Fonts are fetched relative to the module, by unicode range,
+// only when a scene uses them.
 //
-// The module is ~0.85 MB of gzip wasm that most sessions never need, so it is
-// imported the first time a drawing opens, not from index.html. If it fails to
-// load (a webview without WebAssembly, a broken vendor directory) the caller's
-// fallback — the read-only canvas, excalidrawView.js — draws the scene instead
-// and the pane says why, so a drawing is never a blank pane.
+// The module is ~1.5 MB of gzip wasm that most sessions never need, so it is
+// imported the first time a drawing opens, not from index.html. It is the only
+// drawing view (owner decision 2026-09-30: no read-only mode). If it fails to
+// load (a webview without WebAssembly, a broken vendor directory) the pane
+// says why, and the header's toggle still opens the file's JSON.
+//
+// The editor follows the app's theme: `theme` is the active theme's
+// appearance (themes.js puts it on <html data-appearance>), and
+// src/excali-theme.css re-points the editor's own CSS properties at the app's
+// tokens — the chrome, the canvas background behind a white scene, the
+// selection color. A theme switch rewrites those tokens and fires
+// "theme-changed"; the chrome follows by itself, and the canvas, which holds
+// pixels, is asked to repaint by setting `theme` again.
 //
 // The element owns the drawing; this module only mounts it and carries its
 // side effects to the host, which is the contract on excali-rust's term.hut
@@ -34,15 +42,43 @@ import { LIBRARY_REL, importLibraryInto, fetchLibraryText } from "./excaliLibrar
 
 const VENDOR = "../vendor/excali/";
 
-/// The stylesheet goes in with the module, the first time a drawing opens.
+/// The stylesheets go in with the module, the first time a drawing opens:
+/// upstream's, then the app's overrides (excali-theme.css), in that order.
+/// The overrides also outrank upstream's rules on specificity, since the
+/// element puts the rest of upstream's stylesheet first in <head>; the order
+/// is what settles anything that ties.
 let styleLoaded = false;
 function ensureStyles() {
   if (styleLoaded) return;
   styleLoaded = true;
-  const link = el("link");
-  link.rel = "stylesheet";
-  link.href = "vendor/excali/excali.css";
-  document.head.appendChild(link);
+  for (const href of ["vendor/excali/excali.css", "src/excali-theme.css"]) {
+    const link = el("link");
+    link.rel = "stylesheet";
+    link.href = href;
+    document.head.appendChild(link);
+  }
+}
+
+/// The app theme's appearance, as the editor's `theme` wants it. themes.js
+/// applyTheme sets it before anything paints; "dark" is the shipped default
+/// theme's, for a page that never ran it.
+export const appearance = () =>
+  document.documentElement.dataset.appearance === "light" ? "light" : "dark";
+
+/// Put `ed`'s `theme` on the app's appearance. Setting it again even when it
+/// hasn't changed is the point: the element repaints its canvas, which reads
+/// the canvas background and selection color from the tokens just rewritten.
+export const retheme = (ed) => ed.setAttribute("theme", appearance());
+
+/// Keep `ed`'s `theme` on the app's appearance, now and on every switch.
+/// "theme-changed" is the window's event, not the element's, so calling into
+/// the element from it is not the re-entrancy renderDrawing warns about.
+/// Returns the listener's removal.
+export function followTheme(ed) {
+  retheme(ed);
+  const on = () => retheme(ed);
+  window.addEventListener("theme-changed", on);
+  return () => window.removeEventListener("theme-changed", on);
 }
 
 /// init() and defineExcaliEditor(), once per page. A failure is not cached:
@@ -116,13 +152,11 @@ async function importLibraryFlow(ed, library) {
 /// `library` is the personal library: `{ store, pickFile, host }`
 /// (excaliLibrary.js's store, a file picker, the SSH host's name or null);
 /// without it the header has no Import library.
-/// `fallback(host, reason)` draws the scene another way when the module can't
-/// load, and returns its own dispose.
 /// Returns a dispose function.
-export function renderDrawing(host, text, { onSave, onDirty, onActions, onReady, library, unsaved: startUnsaved = false, fallback } = {}) {
+export function renderDrawing(host, text, { onSave, onDirty, onActions, onReady, library, unsaved: startUnsaved = false } = {}) {
   let disposed = false;
   let ed = null;
-  let disposeFallback = null;
+  let unfollow = null;
   let state = "";
   let error = "";
   // The last scene handed to onSave hasn't landed (in flight, held by a
@@ -211,6 +245,8 @@ export function renderDrawing(host, text, { onSave, onDirty, onActions, onReady,
     clearTimeout(timer);
     timer = null;
     await ed.load(String(next ?? ""));
+    if (disposed || !ed) return;
+    retheme(ed); // see the first load's
     held = false;
     edDirty = false;
     setStatus("");
@@ -224,14 +260,16 @@ export function renderDrawing(host, text, { onSave, onDirty, onActions, onReady,
       await loadExcaliModule();
     } catch (e) {
       if (disposed) return;
-      host.appendChild(div("preview-note", `The drawing editor failed to load, so this is the read-only view: ${e?.message ?? e}`));
-      disposeFallback = fallback?.(host) ?? null;
+      // No other drawing view to fall back to: the reason stays in the pane,
+      // and the header's toggle is right there to open the JSON.
+      host.appendChild(div("preview-note", `The drawing editor failed to load: ${e?.message ?? e}`));
       return;
     }
     if (disposed) return;
     ed = document.createElement("excali-editor");
-    // term.hut is dark-only (PRODUCT.md), and the pane is desktop-sized.
-    ed.setAttribute("theme", "dark");
+    // The app's appearance, before the element connects (it reads `theme`
+    // then), and again on every theme switch. The pane is desktop-sized.
+    unfollow = followTheme(ed);
     ed.setAttribute("ui", "full");
     ed.className = "drawing-editor";
     host.appendChild(ed);
@@ -242,6 +280,8 @@ export function renderDrawing(host, text, { onSave, onDirty, onActions, onReady,
       // A scene the editor refuses must not become a blank canvas one save
       // away from overwriting the file: the editor goes, the reason stays,
       // and the header's toggle is right there to open the JSON.
+      unfollow();
+      unfollow = null;
       ed.remove();
       ed = null;
       onActions?.([]);
@@ -249,6 +289,12 @@ export function renderDrawing(host, text, { onSave, onDirty, onActions, onReady,
       return;
     }
     if (disposed) return;
+    // Once more after the scene is in. excali-rust 26.9.3's load() takes the
+    // theme from the file's app state (none, so light), host-controlled or
+    // not: the first paint drew a dark theme's ink unfiltered (#1e1e1e on
+    // Mocha's base) and the next chrome render dropped `theme--dark`.
+    // Setting it again after load puts both back; harmless once fixed there.
+    retheme(ed);
     ed.addEventListener("change", (e) => {
       edDirty = !!e.detail?.dirty;
       report();
@@ -292,9 +338,9 @@ export function renderDrawing(host, text, { onSave, onDirty, onActions, onReady,
       Promise.resolve(onSave(out, {})).catch(() => {});
     }
     disposed = true;
+    unfollow?.();
+    unfollow = null;
     ed?.remove();
     ed = null;
-    disposeFallback?.();
-    disposeFallback = null;
   };
 }

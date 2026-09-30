@@ -109,7 +109,11 @@ Durable constraints — future design work must not violate these:
   and should stay in that class.
 - **Catppuccin Mocha is the binding palette.** The `--ctp-*` token set authored
   in `index.html`'s `:root` is the single color identity across terminal,
-  editor, and chrome. Dark-only. Colors are authored as `hsl()`/`hsla()`; JS
+  editor, and chrome. Mocha is the default; `ui/src/themes.js` fills the same
+  tokens for the other built-in themes, dark and light (Macchiato, Frappé,
+  Latte, Neutral Dark and Light), and every surface — the embedded diagram and
+  drawing editors included — follows them rather than assuming a dark
+  appearance. Colors are authored as `hsl()`/`hsla()`; JS
   consumers read them through `ui/src/theme.js`, which normalizes to
   comma-form `rgba()` because xterm cannot parse anything else with alpha.
 - **Native macOS feel.** Overlay titlebar, real traffic lights, system window
