@@ -80,7 +80,10 @@ export async function playwright() {
 /// throw a string for the `{ err }` reply); unscripted commands answer null.
 /// `emit(event, payload)` pushes a backend event; `calls` logs every invoke.
 function fakeBackend() {
-  const handlers = new Map();
+  // font_faces is asked at boot for a UI or mono family the machine doesn't
+  // have (always, on a CI runner), and a real backend answers a list; a null
+  // would stop main.js before the editor exists.
+  const handlers = new Map([["font_faces", () => []]]);
   const sockets = new Set();
   const calls = [];
   return {
