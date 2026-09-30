@@ -9,8 +9,10 @@
 // real host won't produce on cue — a link cut mid-save, a slow keep-mine —
 // and never touches the user's real ~/.term-hut, ~/.ssh or hosts.
 //
-// Chromium comes from Playwright's cache (~/Library/Caches/ms-playwright);
-// `browserPath()` is null when there is none, and the suites skip.
+// Chromium comes from Playwright's cache (~/Library/Caches/ms-playwright on
+// macOS, ~/.cache/ms-playwright on Linux); `browserPath()` is null when there
+// is none, and the suites skip. HUT_E2E_REQUIRED=1 (CI, .github/workflows/ui.yml)
+// turns a missing playwright-core or Chromium into a failure instead.
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -35,8 +37,14 @@ const TYPES = {
 /// Playwright's cached Chromium (the newest headless shell, else the newest
 /// full build), or $HUT_CHROMIUM; null when neither exists.
 export function browserPath() {
+  const path = findBrowser();
+  if (!path && process.env.HUT_E2E_REQUIRED) throw new Error("ui/e2e: HUT_E2E_REQUIRED is set and no Chromium was found");
+  return path;
+}
+
+function findBrowser() {
   if (process.env.HUT_CHROMIUM) return existsSync(process.env.HUT_CHROMIUM) ? process.env.HUT_CHROMIUM : null;
-  const cache = join(homedir(), "Library/Caches/ms-playwright");
+  const cache = join(homedir(), process.platform === "darwin" ? "Library/Caches/ms-playwright" : ".cache/ms-playwright");
   if (!existsSync(cache)) return null;
   const pick = (prefix, rel) =>
     readdirSync(cache)
@@ -62,7 +70,8 @@ export function browserPath() {
 export async function playwright() {
   try {
     return await import("playwright-core");
-  } catch {
+  } catch (e) {
+    if (process.env.HUT_E2E_REQUIRED) throw e;
     return null;
   }
 }

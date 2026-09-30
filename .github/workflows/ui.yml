@@ -1,0 +1,44 @@
+# The UI suites on a GitHub-hosted runner: `bun test ui/test` (the unit tests)
+# and `bun test ui/e2e` (the Playwright suites, headless Chromium against
+# harness.js's fake backend). Both need nothing from the self-hosted boxes, so
+# they run on every pull request and push to main. HUT_E2E_REQUIRED makes a
+# missing playwright-core or Chromium fail the job instead of skipping it.
+#
+# ui/e2e/excalidraw.test.js is excali-rust's criterion D4 (its milestone M6):
+# a drawing is created, opened, edited, saved and deleted from the tree, and a
+# library is imported from a libraries.excalidraw.com link or a file, with the
+# editor loaded from ui/vendor/excali and no build step.
+name: ui
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ui-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      HUT_E2E_REQUIRED: 1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - name: unit
+        run: bun test ui/test
+      - name: e2e dependencies
+        working-directory: ui/e2e
+        run: |
+          bun install --frozen-lockfile
+          bunx playwright-core install --with-deps chromium-headless-shell
+      - name: e2e
+        run: bun test ui/e2e
