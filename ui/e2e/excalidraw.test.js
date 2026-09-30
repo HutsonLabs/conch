@@ -3,8 +3,11 @@
 // header's toggle still flips it to its JSON and back, a module that fails to
 // load leaves the reason in the pane and the toggle working (there is no
 // read-only drawing view to fall back to), and the editor follows the app's
-// theme, light and dark (excali-theme.css). The routing rules are pinned by
-// ui/test/preview.test.js; this suite pins the wiring.
+// theme, light and dark (excali-theme.css and the element's `theme`): the
+// chrome, the canvas behind a default-background scene, and nothing of the
+// element's own theme toggle, while exports keep the scene's background. The
+// routing rules are pinned by ui/test/preview.test.js; this suite pins the
+// wiring.
 //
 // The backend is harness.js's fake: one local workspace whose files live in a
 // Map. Needs ui/e2e's `bun install` (playwright-core) and a Chromium in
@@ -287,6 +290,135 @@ describe.skipIf(!ready)(".excalidraw in the browser", () => {
       expect(neutral.island).not.toBe(dark.island);
       // The editor is still the same live editor, with the scene intact.
       expect(await ui.editorState()).toMatchObject({ elementCount: 2, dirty: false });
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("the canvas behind a default-background scene is the app's background, and follows a switch", async () => {
+    const ui = await boot();
+    try {
+      await ui.open(F);
+      await until(() => ui.editorState());
+      /// A pixel of the static canvas near its bottom-right corner, well away
+      /// from the two shapes, and the app's --bg painted the same way (a 2D
+      /// context's fillStyle, read back), so both are rgb triplets.
+      const sample = () => ui.page.evaluate(() => {
+        const c = document.querySelector("#preview-host excali-editor canvas.excalidraw__canvas.static");
+        const [r, g, b] = c.getContext("2d").getImageData(c.width - 24, c.height - 24, 1, 1).data;
+        const probe = document.createElement("canvas").getContext("2d");
+        probe.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
+        probe.fillRect(0, 0, 1, 1);
+        const [br, bg, bb] = probe.getImageData(0, 0, 1, 1).data;
+        // The rectangle's left edge (x 40, scroll 0, zoom 1): its lightest
+        // and darkest pixels across the stroke.
+        const d = devicePixelRatio;
+        const row = [];
+        for (let x = 34; x < 48; x++) {
+          const [pr, pg, pb] = c.getContext("2d").getImageData(Math.round(x * d), Math.round(80 * d), 1, 1).data;
+          row.push(pr + pg + pb);
+        }
+        return { canvas: [r, g, b], bg: [br, bg, bb], ink: { max: Math.max(...row) / 3, min: Math.min(...row) / 3 } };
+      });
+      // Catppuccin Mocha's base, unfiltered: the dark transform is for the
+      // scene's own ink, not for the host's background.
+      const mocha = await until(async () => {
+        const got = await sample();
+        return String(got.canvas) === String(got.bg) ? got : null;
+      });
+      expect(mocha).toBeTruthy();
+      // The file's #1e1e1e ink goes through the dark transform, so it reads
+      // light on the dark background from the first paint on.
+      expect(mocha.ink.max).toBeGreaterThan(150);
+      await ui.set({ theme: "catppuccin-latte" });
+      const latte = await until(async () => {
+        const got = await sample();
+        return String(got.canvas) === String(got.bg) && String(got.bg) !== String(mocha.bg) ? got : null;
+      });
+      expect(latte).toBeTruthy();
+      expect(latte.canvas).not.toEqual(mocha.canvas);
+      expect(latte.ink.min).toBeLessThan(60); // and dark on the light one
+      // Mocha to Neutral Dark keeps the attribute's value; setting it again
+      // is what repaints, so the canvas still follows.
+      await ui.set({ theme: "catppuccin-mocha" });
+      await until(async () => String((await sample()).canvas) === String(mocha.bg));
+      await ui.set({ theme: "neutral-dark" });
+      const neutral = await until(async () => {
+        const got = await sample();
+        return String(got.canvas) === String(got.bg) && String(got.bg) !== String(mocha.bg) ? got : null;
+      });
+      expect(neutral).toBeTruthy();
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("the theme is the app's: no theme item in the main menu, and Alt+Shift+D does nothing", async () => {
+    const ui = await boot();
+    try {
+      await ui.open(F);
+      await until(() => ui.editorState());
+      const page = ui.page;
+      const ed = "#preview-host excali-editor";
+      await page.click(`${ed} .main-menu-trigger`);
+      const items = await until(async () => {
+        const n = await page.$$eval(`${ed} .dropdown-menu-item`, (els) => els.map((e) => e.textContent.trim()));
+        return n.length ? n : null;
+      });
+      // The menu opened (it lists its other items), and none is the theme's.
+      expect(items.length).toBeGreaterThan(2);
+      expect(items.filter((t) => /dark mode|light mode|theme/i.test(t))).toEqual([]);
+      expect(await page.$(`${ed} [data-testid="toggle-dark-mode"]`)).toBe(null);
+      await page.keyboard.press("Escape");
+      // Upstream's shortcut for the toggle, pressed in the editor's canvas.
+      const box = await page.locator(ed).boundingBox();
+      await page.mouse.click(box.x + box.width - 40, box.y + box.height - 80);
+      await page.keyboard.press("Alt+Shift+D");
+      await sleep(200);
+      const after = await page.$eval(ed, (e) => ({
+        attr: e.getAttribute("theme"),
+        dark: e.querySelector(".excalidraw").classList.contains("theme--dark"),
+      }));
+      expect(after).toEqual({ attr: "dark", dark: true });
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("exports and saves keep the scene's own background", async () => {
+    const ui = await boot();
+    try {
+      await ui.open(F);
+      await until(() => ui.editorState());
+      // An edit, autosaved: the written file keeps its white background.
+      await ui.drag([40, 80], [100, 80]);
+      const w = await until(() => ui.writes()[0]);
+      expect(rectX(w.contents)).toBe(100);
+      expect(JSON.parse(w.contents).appState.viewBackgroundColor).toBe("#ffffff");
+      const out = await ui.page.evaluate(async () => {
+        const ed = document.querySelector("#preview-host excali-editor");
+        const svg = await ed.export("svg");
+        const png = await ed.export("png");
+        const bmp = await createImageBitmap(png);
+        const c = document.createElement("canvas");
+        c.width = bmp.width;
+        c.height = bmp.height;
+        const ctx = c.getContext("2d");
+        ctx.drawImage(bmp, 0, 0);
+        return {
+          svgWhite: /fill="#ffffff"|fill="#fff"|fill="white"/i.test(svg),
+          svgBg: /hsl\(|rgb\(30, 30, 46\)|#1e1e2e/i.test(svg),
+          corner: [...ctx.getImageData(1, 1, 1, 1).data],
+        };
+      });
+      // On Mocha, with the canvas on the app's background: the SVG and the
+      // PNG are still white.
+      expect(out.svgWhite).toBe(true);
+      expect(out.svgBg).toBe(false);
+      expect(out.corner).toEqual([255, 255, 255, 255]);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
