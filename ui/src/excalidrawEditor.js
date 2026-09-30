@@ -65,15 +65,18 @@ function ensureStyles() {
 export const appearance = () =>
   document.documentElement.dataset.appearance === "light" ? "light" : "dark";
 
-/// Keep `ed`'s `theme` on the app's appearance. Setting it again even when it
+/// Put `ed`'s `theme` on the app's appearance. Setting it again even when it
 /// hasn't changed is the point: the element repaints its canvas, which reads
 /// the canvas background and selection color from the tokens just rewritten.
+export const retheme = (ed) => ed.setAttribute("theme", appearance());
+
+/// Keep `ed`'s `theme` on the app's appearance, now and on every switch.
 /// "theme-changed" is the window's event, not the element's, so calling into
 /// the element from it is not the re-entrancy renderDrawing warns about.
 /// Returns the listener's removal.
 export function followTheme(ed) {
-  ed.setAttribute("theme", appearance());
-  const on = () => ed.setAttribute("theme", appearance());
+  retheme(ed);
+  const on = () => retheme(ed);
   window.addEventListener("theme-changed", on);
   return () => window.removeEventListener("theme-changed", on);
 }
@@ -242,6 +245,8 @@ export function renderDrawing(host, text, { onSave, onDirty, onActions, onReady,
     clearTimeout(timer);
     timer = null;
     await ed.load(String(next ?? ""));
+    if (disposed || !ed) return;
+    retheme(ed); // see the first load's
     held = false;
     edDirty = false;
     setStatus("");
@@ -284,6 +289,12 @@ export function renderDrawing(host, text, { onSave, onDirty, onActions, onReady,
       return;
     }
     if (disposed) return;
+    // Once more after the scene is in. excali-rust 26.9.3's load() takes the
+    // theme from the file's app state (none, so light), host-controlled or
+    // not: the first paint drew a dark theme's ink unfiltered (#1e1e1e on
+    // Mocha's base) and the next chrome render dropped `theme--dark`.
+    // Setting it again after load puts both back; harmless once fixed there.
+    retheme(ed);
     ed.addEventListener("change", (e) => {
       edDirty = !!e.detail?.dirty;
       report();
