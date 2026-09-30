@@ -129,6 +129,16 @@ async function boot(files = { [F]: SCENE }, { connection = null } = {}) {
     if (event) backend.emit("fs://file-changed", { paths: [path] });
   };
   await page.waitForFunction(() => document.getElementById("editor-host"));
+  // The workspace's first emit empties the editor pane (editor.js
+  // followWorkspace → clearEditor), so a drawing opened before it has run is
+  // closed again under it — on a slow runner, mid-test. Wait for the anchor
+  // to be active and its listeners settled, as openWith.js does.
+  await until(() => page.evaluate(async (root) => {
+    const anchors = await import("/src/anchors.js");
+    if (anchors.activePath() !== root) return false;
+    await anchors.anchorsSettled();
+    return true;
+  }, ROOT));
   return ui;
 }
 
