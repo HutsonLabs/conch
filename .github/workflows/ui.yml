@@ -4,6 +4,10 @@
 # they run on every pull request and push to main. HUT_E2E_REQUIRED makes a
 # missing playwright-core or Chromium fail the job instead of skipping it.
 #
+# macOS, because the suites drive macOS shortcuts (⌘S, Meta+ArrowUp for the
+# start of a document, Meta+Backspace), which CodeMirror and the app bind to
+# Ctrl on Linux.
+#
 # ui/e2e/excalidraw.test.js is excali-rust's criterion D4 (its milestone M6):
 # a drawing is created, opened, edited, saved and deleted from the tree, and a
 # library is imported from a libraries.excalidraw.com link or a file, with the
@@ -24,7 +28,7 @@ permissions:
 
 jobs:
   ui:
-    runs-on: ubuntu-latest
+    runs-on: macos-latest
     timeout-minutes: 20
     env:
       HUT_E2E_REQUIRED: 1
@@ -39,6 +43,6 @@ jobs:
         working-directory: ui/e2e
         run: |
           bun install --frozen-lockfile
-          bunx playwright-core install --with-deps chromium-headless-shell
+          bunx playwright-core install chromium-headless-shell
       - name: e2e
         run: bun test ui/e2e
