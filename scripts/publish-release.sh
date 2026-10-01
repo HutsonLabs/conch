@@ -123,6 +123,9 @@ jq -n \
   --arg url "$DOWNLOADS/$(basename "$UPDATER")" \
   '{version: $version, pub_date: $pub_date,
     platforms: {"darwin-aarch64": {signature: $sig, url: $url}}}' > "$LATEST"
+# The debs' entries, if CI has already signed them; otherwise CI adds them
+# when it does (scripts/latest-json-linux.sh).
+"$ROOT/scripts/latest-json-linux.sh" "$VERSION" "$LATEST"
 
 # Get-or-create. The CI deb job races us to the create from the linux side;
 # both are get-then-create on the same tag, so whoever loses just finds the
@@ -156,8 +159,8 @@ GH_BODY="### Downloads
   \`& ([scriptblock]::Create((irm https://github.com/$GH_REPO/releases/latest/download/termhut-wsl.ps1)))\`
 - **Container** (web mode) — \`docker pull ghcr.io/hutsonlabs/term.hut:${VERSION}\`
 
-The in-place updater fetches \`latest.json\` and the signed \`.app.tar.gz\` from
-this release; neither is meant to be downloaded by hand.
+The in-place updater fetches \`latest.json\`, the signed \`.app.tar.gz\` and the debs'
+\`.sig\` files from this release; none of those is meant to be downloaded by hand.
 
 Licensed under the [PolyForm Noncommercial License 1.0.0](https://github.com/HutsonLabs/term.hut/blob/main/LICENSE) —
 free for personal, research, educational, and nonprofit use; commercial use needs a license from Hutson Labs."

@@ -1244,7 +1244,7 @@ fn uninstall_login_launchd() -> Result<(), String> {
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-const SYSTEMD_UNIT: &str = "termhut-web.service";
+pub(crate) const SYSTEMD_UNIT: &str = "termhut-web.service";
 
 /// Quote one ExecStart word for systemd: plain words pass through; anything
 /// else is double-quoted with `\` and `"` escaped. `%` (a unit specifier) and

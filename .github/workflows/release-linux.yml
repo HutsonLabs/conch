@@ -110,13 +110,22 @@ jobs:
       # (hut_proto::manifest, via include_str!), which release.sh wrote and the
       # release commit includes, so the deb built at this tag carries the same
       # server hashes as the dmg. The server assets come from publish-release.sh.
+      #
+      # Signed for the in-place updater: tauri.conf's createUpdaterArtifacts
+      # makes the CLI write <deb>.sig with this key (its password is empty,
+      # which the CLI assumes under CI). The public half is the pubkey in
+      # tauri.conf.json; the private one is the Mac release keychain's
+      # term.hut-updater-key.
       - name: build deb
         working-directory: src-tauri
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
-          # Updater artifacts are macOS-only; without this override the CLI
-          # sees the updater pubkey and demands TAURI_SIGNING_PRIVATE_KEY.
-          bunx @tauri-apps/cli build --bundles deb \
-            --config '{"bundle":{"createUpdaterArtifacts":false}}'
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::the TAURI_SIGNING_PRIVATE_KEY secret is not set — a deb without its .sig can't be installed by the updater"
+            exit 1
+          fi
+          bunx @tauri-apps/cli build --bundles deb
 
       # Get-or-create the release for this tag on the public mirror, then
       # upload. publish-release.sh races us to the create from the mac side;
@@ -129,6 +138,7 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           DEB="src-tauri/target/release/bundle/deb/term.hut_${VERSION}_${{ matrix.arch }}.deb"
           test -f "$DEB"
+          test -f "$DEB.sig"
           API="https://api.github.com/repos/${RELEASES_REPO}"
           AUTH="Authorization: token $TOKEN"
           REL_ID="$(curl -s -H "$AUTH" "$API/releases/tags/$GITHUB_REF_NAME" | jq -r '.id // empty')"
@@ -140,25 +150,28 @@ jobs:
               "$API/releases" | jq -r .id)"
           fi
           test -n "$REL_ID"
-          # Idempotent: GitHub rejects a duplicate asset name with a 422, which
-          # would fail an otherwise-fine re-run of this job.
-          NAME="$(basename "$DEB")"
-          if curl -s -H "$AUTH" "$API/releases/$REL_ID/assets" \
-               | jq -e --arg n "$NAME" 'any(.[]; .name == $n)' >/dev/null; then
-            echo "$NAME already uploaded — nothing to do"
-            exit 0
-          fi
-          # The status is checked by hand rather than trusting `curl -f | jq`:
-          # under `sh -e` a pipeline's status is jq's, and jq on an empty
-          # body exits 0 — so a failed upload used to pass this step in
-          # silence and only surface as a 404 in the docker job (26.9.6).
-          CODE="$(curl -sS -o /tmp/asset.json -w '%{http_code}' -H "$AUTH" \
-            -H 'Content-Type: application/octet-stream' --data-binary "@$DEB" \
-            "https://uploads.github.com/repos/${RELEASES_REPO}/releases/$REL_ID/assets?name=$NAME")"
-          if [ "$CODE" != "201" ]; then
-            echo "upload of $NAME failed: HTTP $CODE"; cat /tmp/asset.json; exit 1
-          fi
-          jq -r '"uploaded \(.name) (\(.size) bytes)"' /tmp/asset.json
+          # The deb, and its .sig for latest.json (scripts/latest-json-linux.sh).
+          for FILE in "$DEB" "$DEB.sig"; do
+            # Idempotent: GitHub rejects a duplicate asset name with a 422, which
+            # would fail an otherwise-fine re-run of this job.
+            NAME="$(basename "$FILE")"
+            if curl -s -H "$AUTH" "$API/releases/$REL_ID/assets" \
+                 | jq -e --arg n "$NAME" 'any(.[]; .name == $n)' >/dev/null; then
+              echo "$NAME already uploaded — nothing to do"
+              continue
+            fi
+            # The status is checked by hand rather than trusting `curl -f | jq`:
+            # under `sh -e` a pipeline's status is jq's, and jq on an empty
+            # body exits 0 — so a failed upload used to pass this step in
+            # silence and only surface as a 404 in the docker job (26.9.6).
+            CODE="$(curl -sS -o /tmp/asset.json -w '%{http_code}' -H "$AUTH" \
+              -H 'Content-Type: application/octet-stream' --data-binary "@$FILE" \
+              "https://uploads.github.com/repos/${RELEASES_REPO}/releases/$REL_ID/assets?name=$NAME")"
+            if [ "$CODE" != "201" ]; then
+              echo "upload of $NAME failed: HTTP $CODE"; cat /tmp/asset.json; exit 1
+            fi
+            jq -r '"uploaded \(.name) (\(.size) bytes)"' /tmp/asset.json
+          done
 
       # Hand the deb to the flatpak job directly rather than making it
       # re-download from the release: same bytes, no dependency on the asset
@@ -170,6 +183,48 @@ jobs:
           name: deb-${{ matrix.arch }}
           path: src-tauri/target/release/bundle/deb/*.deb
           retention-days: 1
+
+  # The debs' entries in latest.json, once both arches have had their turn
+  # (always(): one arch failing still publishes the other's). If
+  # publish-release.sh hasn't written latest.json yet, it adds them itself
+  # when it does — see scripts/latest-json-linux.sh.
+  updater-manifest:
+    needs: deb
+    if: always() && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: add the debs to latest.json
+        env:
+          TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          API="https://api.github.com/repos/${RELEASES_REPO}"
+          AUTH="Authorization: token $TOKEN"
+          if ! curl -fsSL -o latest.json \
+               "https://github.com/${RELEASES_REPO}/releases/download/$GITHUB_REF_NAME/latest.json"; then
+            echo "no latest.json on $GITHUB_REF_NAME yet — publish-release.sh will add the debs"
+            exit 0
+          fi
+          cp latest.json latest.before.json
+          scripts/latest-json-linux.sh "$VERSION" latest.json
+          if cmp -s latest.json latest.before.json; then
+            echo "latest.json unchanged"; exit 0
+          fi
+          # Replace, as publish-release.sh does: an asset name can't be
+          # uploaded twice.
+          REL_ID="$(curl -sf -H "$AUTH" "$API/releases/tags/$GITHUB_REF_NAME" | jq -r .id)"
+          OLD_ID="$(curl -sf -H "$AUTH" "$API/releases/$REL_ID/assets" \
+            | jq -r '.[] | select(.name == "latest.json") | .id')"
+          [ -z "$OLD_ID" ] || curl -sf -H "$AUTH" -X DELETE "$API/releases/assets/$OLD_ID"
+          CODE="$(curl -sS -o /tmp/asset.json -w '%{http_code}' -H "$AUTH" \
+            -H 'Content-Type: application/octet-stream' --data-binary @latest.json \
+            "https://uploads.github.com/repos/${RELEASES_REPO}/releases/$REL_ID/assets?name=latest.json")"
+          if [ "$CODE" != "201" ]; then
+            echo "upload of latest.json failed: HTTP $CODE"; cat /tmp/asset.json; exit 1
+          fi
+          echo "latest.json platforms: $(jq -r '.platforms | keys | join(", ")' latest.json)"
 
   # Wrap each deb in a Flatpak and attach the single-file bundle to the same
   # release. Runs on the bare runner, not in a container: flatpak-builder needs

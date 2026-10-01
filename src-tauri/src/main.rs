@@ -21,6 +21,8 @@ mod remote;
 mod scratch;
 mod shells;
 mod ssh;
+#[cfg(target_os = "linux")]
+mod update_linux;
 mod web;
 mod workspace;
 mod worktrees;
@@ -1967,7 +1969,7 @@ fn create_main_window(app: &tauri::AppHandle) {
     // single-instance callback — so the update watcher starts here, not in
     // setup. Once per process: the swap keeps close-and-reopen from stacking
     // polling loops.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         use std::sync::atomic::AtomicBool;
         static UPDATE_WATCH_STARTED: AtomicBool = AtomicBool::new(false);
@@ -2025,25 +2027,79 @@ fn create_main_window(app: &tauri::AppHandle) {
 #[derive(Default)]
 struct UpdateAvailable(Mutex<Option<String>>);
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn fetch_update(
     app: &tauri::AppHandle,
 ) -> Result<Option<tauri_plugin_updater::Update>, String> {
-    use tauri_plugin_updater::UpdaterExt;
-    let updater = app.updater().map_err(|e| e.to_string())?;
-    updater.check().await.map_err(|e| e.to_string())
+    use tauri_plugin_updater::{Error, UpdaterExt};
+    #[allow(unused_mut)]
+    let mut builder = app.updater_builder();
+    #[cfg(target_os = "linux")]
+    if let Some(target) = update_linux::lookup_target(update_linux::delivery()) {
+        builder = builder.target(target);
+    }
+    let updater = builder.build().map_err(|e| e.to_string())?;
+    match updater.check().await {
+        Ok(update) => Ok(update),
+        // latest.json doesn't name this platform (yet): the linux entries
+        // land when the deb CI finishes, a while after the dmg's. That's
+        // nothing to install, not a failed check.
+        Err(Error::TargetsNotFound(_) | Error::TargetNotFound(_)) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Can this install replace itself? Only a deb can (see update_linux.rs);
+/// every macOS install can, so there's no macOS twin.
+#[cfg(target_os = "linux")]
+fn installs_in_place() -> bool {
+    update_linux::delivery() == update_linux::Delivery::Deb
+}
+
+/// Restart on the new build once it's installed.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn relaunch_updated(app: &tauri::AppHandle) {
+    #[cfg(target_os = "linux")]
+    update_linux::relaunch(app);
+    #[cfg(not(target_os = "linux"))]
+    app.restart();
+}
+
+/// For an install that can't replace itself: say what's new and how to get
+/// it, with a way to the release page.
+#[cfg(target_os = "linux")]
+fn show_manual_update(app: &tauri::AppHandle, version: &str, current: &str) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+    use tauri_plugin_opener::OpenerExt;
+    let steps = update_linux::manual_steps(update_linux::delivery(), version);
+    let url = update_linux::release_url(version);
+    let opener = app.clone();
+    app.dialog()
+        .message(format!("term.hut {version} is available (you have {current}).\n\n{steps}"))
+        .title("Update available")
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Open Release Page".into(),
+            "Later".into(),
+        ))
+        .show(move |open| {
+            if open {
+                if let Err(e) = opener.opener().open_url(&url, None::<&str>) {
+                    eprintln!("open release page: {e}");
+                }
+            }
+        });
 }
 
 /// Note a discovered version and tell the webview. Idempotent — the periodic
 /// loop re-reports the same version every cycle and the pill just re-renders.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn record_available(app: &tauri::AppHandle, version: &str) {
     let state: State<UpdateAvailable> = app.state();
     *state.0.lock().unwrap() = Some(version.to_string());
     web::emit_all(app, "update://available", serde_json::json!({ "version": version }));
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn spawn_update_watch(app: &tauri::AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -2061,7 +2117,7 @@ fn spawn_update_watch(app: &tauri::AppHandle) {
 /// The explicit path ("Check for Updates…" in the app menu, or the
 /// `update_check` command). Unlike the background watcher, silence here would
 /// read as a broken menu item, so up-to-date and failure get dialogs too.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn spawn_manual_update_check(app: &tauri::AppHandle) {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
     let app = app.clone();
@@ -2088,6 +2144,11 @@ fn spawn_manual_update_check(app: &tauri::AppHandle) {
         };
         // Keep the pill in sync even if the user picks Later here.
         record_available(&app, &update.version);
+        #[cfg(target_os = "linux")]
+        if !installs_in_place() {
+            show_manual_update(&app, &update.version, &update.current_version);
+            return;
+        }
         // The dialog callback fires on the main thread; bridge it back into
         // this task instead of blocking a runtime worker on blocking_show().
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -2109,9 +2170,13 @@ fn spawn_manual_update_check(app: &tauri::AppHandle) {
         }
         if let Err(e) = update.download_and_install(|_, _| {}, || {}).await {
             eprintln!("update install: {e}");
+            app.dialog()
+                .message(format!("Couldn't install term.hut {}: {e}", update.version))
+                .title("Update failed")
+                .show(|_| {});
             return;
         }
-        app.restart();
+        relaunch_updated(&app);
     });
 }
 
@@ -2119,9 +2184,9 @@ fn spawn_manual_update_check(app: &tauri::AppHandle) {
 /// arrives as a native dialog, so there's nothing to return.
 #[tauri::command]
 fn update_check(app: tauri::AppHandle) {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     spawn_manual_update_check(&app);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let _ = app;
 }
 
@@ -2132,24 +2197,31 @@ fn update_status(state: State<UpdateAvailable>) -> Option<String> {
 }
 
 /// The pill's click: re-fetch (the Update handle isn't kept across events),
-/// swap the .app, relaunch. An error returns to the pill, which resets.
+/// install, relaunch. An error returns to the pill, which resets — as does an
+/// install that can't replace itself, after saying how to update it.
 #[tauri::command]
 async fn update_install(app: tauri::AppHandle) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         let update = fetch_update(&app)
             .await?
             .ok_or_else(|| "no update available".to_string())?;
+        #[cfg(target_os = "linux")]
+        if !installs_in_place() {
+            show_manual_update(&app, &update.version, &update.current_version);
+            return Err("this install updates by hand".into());
+        }
         update
             .download_and_install(|_, _| {}, || {})
             .await
             .map_err(|e| e.to_string())?;
-        app.restart()
+        relaunch_updated(&app);
+        Ok(())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = app;
-        Err("in-app updates are macOS-only".into())
+        Err("in-app updates are macOS and Linux only".into())
     }
 }
 
