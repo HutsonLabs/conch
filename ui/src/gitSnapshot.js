@@ -42,11 +42,19 @@ export function snapshotMaps(snap) {
   return { entries, files, dirs, stats, dirStats: rollUpDirStats(stats) };
 }
 
+/// The snapshot of a folder that isn't in a git repo at all — git's own
+/// "fatal: not a git repository (or any of the parent directories): .git".
+/// Not trouble to report: the sidebar disables its git view instead.
+export function isNotRepo(snap) {
+  return /not a git repository/i.test(snap?.error ?? "");
+}
+
 /// What the sidebar banner should show for a snapshot: a git failure wins
 /// (the last good state stays on screen behind it — a broken repo must not
 /// read as "clean"), then an in-progress merge/rebase/cherry-pick, else
-/// nothing.
+/// nothing. No repo at all is not a failure (isNotRepo).
 export function bannerFor(snap) {
+  if (isNotRepo(snap)) return null;
   if (snap?.error) return { kind: "err", text: snap.error };
   if (snap?.op) return { kind: "op", text: `${snap.op} in progress` };
   return null;

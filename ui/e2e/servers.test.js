@@ -166,6 +166,61 @@ describe.skipIf(!ready)("remote servers", () => {
     }
   }, T);
 
+  test("a server row's × forgets it without selecting it first", async () => {
+    const anchor = { id: "a1", path: APP, connection: BOX };
+    const ui = await boot({ anchors: [anchor], activeAnchorId: null, servers: [BOX] });
+    try {
+      await openServerMenu(ui);
+      expect(await ui.page.getAttribute("#status-server", "data-location")).toBe("local");
+      const x = ui.page.locator(`#server-menu .loc-item:has(.loc-row[data-location="${BOX_KEY}"]) .loc-forget`);
+      expect(await x.isVisible()).toBe(true);
+      expect(await ui.page.locator('#server-menu .loc-row[data-location="local"] ~ .loc-forget').count()).toBe(0);
+      await x.click();
+      const confirm = ui.page.locator(".confirm-overlay");
+      await confirm.waitFor();
+      await confirm.getByRole("button", { name: "Forget server" }).click();
+      await confirm.waitFor({ state: "detached" });
+      expect(ui.ops()).toContainEqual({ op: "removeServer", server: BOX });
+      expect(ui.ops()).not.toContainEqual(expect.objectContaining({ op: "setActive", id: "a1" }));
+      expect(await ui.page.locator(`#server-menu .loc-row[data-location="${BOX_KEY}"]`).count()).toBe(0);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("outside a git repo the git tab is disabled with a tooltip, not a banner", async () => {
+    const anchor = { id: "a1", path: APP, connection: BOX };
+    const ui = await boot({ anchors: [anchor], activeAnchorId: "a1", servers: [BOX] });
+    try {
+      const tab = ui.page.locator("#git-toggle");
+      await tab.click();
+      await ui.page.waitForFunction(() => document.getElementById("sidebar").dataset.view === "git");
+      ui.backend.emit("git://status", {
+        root: APP,
+        snapshot: { error: "fatal: not a git repository (or any of the parent directories): .git" },
+      });
+      await ui.page.waitForSelector('#git-toggle[aria-disabled="true"]');
+      // Back on the files, with no banner, and the tab stays inert.
+      expect(await ui.page.evaluate(() => document.getElementById("sidebar").dataset.view)).toBe("files");
+      expect(await ui.page.locator("#git-banner").isHidden()).toBe(true);
+      await tab.hover();
+      const tip = tab.locator(".hut-tip");
+      await ui.page.waitForFunction(() =>
+        getComputedStyle(document.querySelector("#git-toggle .hut-tip")).opacity === "1");
+      expect(await tip.textContent()).toContain("git init");
+      await tab.click({ force: true }); // aria-disabled: Playwright won't click it otherwise
+      expect(await ui.page.evaluate(() => document.getElementById("sidebar").dataset.view)).toBe("files");
+      // A repo again (git init ran): the tab comes back.
+      ui.backend.emit("git://status", { root: APP, snapshot: { branch: "main", entries: [] } });
+      await ui.page.waitForSelector('#git-toggle[aria-disabled="false"]');
+      expect(await tip.isHidden()).toBe(true);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("the stats button carries ahead/behind and churn, and opens the git view", async () => {
     const anchor = { id: "a1", path: APP, connection: BOX };
     const ui = await boot({ anchors: [anchor], activeAnchorId: "a1", servers: [BOX] });

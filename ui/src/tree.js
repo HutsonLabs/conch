@@ -27,7 +27,7 @@ import { el } from "./dom.js";
 import { toast, confirmDialog, choiceDialog } from "./toast.js";
 import { setPressed, asDialog } from "./a11y.js";
 import { refPills, commitTitle, relDate } from "./gitFormat.js";
-import { snapshotMaps, bannerFor } from "./gitSnapshot.js";
+import { snapshotMaps, bannerFor, isNotRepo } from "./gitSnapshot.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import { diffEntries } from "./treeReconcile.js";
 import {
@@ -232,7 +232,23 @@ function clearGitState() {
   stashes = [];
   gitRootEl.textContent = "";
   setGitBanner(null, "");
+  setGitAvailable(true); // until the new root's first snapshot says otherwise
   updateCommitBox();
+}
+
+/// Enable or disable the git view's tab. A folder outside any repo has no git
+/// view to show: the tab stays in place but inert (aria-disabled, not
+/// `disabled`, so it still gets the hover its tooltip needs), its tooltip
+/// says to run git init, and a sidebar already on the git view goes back to
+/// the files.
+function setGitAvailable(ok) {
+  const tab = document.getElementById("git-toggle");
+  if (!tab || (tab.getAttribute("aria-disabled") !== "true") === ok) return;
+  tab.setAttribute("aria-disabled", String(!ok));
+  tab.title = ok ? "Git changes" : "";
+  if (!ok && document.getElementById("sidebar")?.dataset.view === "git") {
+    document.getElementById("files-view")?.click();
+  }
 }
 
 // --- Submodule pills (#72) --------------------------------------------------
@@ -274,6 +290,7 @@ async function applySnapshot(snap) {
   await iconsReady; // icon data is fetched, not imported — don't paint rows blank
   const banner = bannerFor(snap);
   setGitBanner(banner?.kind ?? null, banner?.text ?? "");
+  setGitAvailable(!isNotRepo(snap));
   // On failure keep the last-good entries/badges on screen rather than
   // blanking the view into a fake "no changes".
   if (snap?.error) return;
@@ -2133,7 +2150,9 @@ export function initTree() {
     }
   };
   filesView.addEventListener("click", () => setView("files"));
-  gitToggle.addEventListener("click", () => setView("git"));
+  gitToggle.addEventListener("click", () => {
+    if (gitToggle.getAttribute("aria-disabled") !== "true") setView("git");
+  });
   // Stage everything at once — `git add -- .` via the per-path stage command.
   document.getElementById("git-stage-all")?.addEventListener("click", () => {
     if (rootPath) gitAction("git_stage", ".");

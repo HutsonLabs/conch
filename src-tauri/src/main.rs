@@ -1860,6 +1860,11 @@ fn main_window_config(app: &tauri::AppHandle) -> tauri::utils::config::WindowCon
     // minimize/maximize/close on the right (html.csd, #win-controls). tao
     // keeps an undecorated GTK window resizable by hit-testing a 5px border
     // itself, so nothing is lost by dropping the frame.
+    //
+    // On Wayland this needs tao 0.37+ (tauri 2.12+). Older tao only called
+    // gtk_window_set_decorated(false) after mapping the window, and the
+    // compositor then drew server-side decorations of its own — the desktop's
+    // titlebar above ours despite `decorations = false`.
     #[cfg(not(target_os = "macos"))]
     {
         config.decorations = false;
@@ -2217,7 +2222,21 @@ fn main() {
         // Only main's frame is remembered. A New Window cascades off the
         // one in front (open_window); restoring a closed `win-3`'s old frame
         // onto whichever window next gets that number would be arbitrary.
-        .plugin(tauri_plugin_window_state::Builder::default().with_filter(|l| l == MAIN_WINDOW).build())
+        //
+        // Never DECORATIONS. The plugin restores on its own the moment the
+        // window is ready, before create_main_window's restore_state runs, and
+        // with the default flags it put back the `decorated: true` saved by
+        // every Linux session before the window went undecorated — the
+        // desktop's titlebar above ours again, then saved again on exit.
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_filter(|l| l == MAIN_WINDOW)
+                .with_state_flags(
+                    tauri_plugin_window_state::StateFlags::all()
+                        - tauri_plugin_window_state::StateFlags::DECORATIONS,
+                )
+                .build(),
+        )
         // Serves the user's own installed font files to the webview, which can't
         // see ~/Library/Fonts as system fonts (see fonts.rs). Only paths the
         // font index actually found are served, so this reads nothing else.

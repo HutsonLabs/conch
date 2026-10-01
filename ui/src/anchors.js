@@ -669,7 +669,7 @@ function renderServerMenu() {
       sep.setAttribute("role", "separator");
       root.appendChild(sep);
     } else if (e.kind === "location") {
-      root.appendChild(locationRow(e));
+      root.appendChild(e.conn ? serverItem(e) : locationRow(e));
     } else {
       const item = mkBtn(e.label, "srv-action" + (e.danger ? " danger" : ""), () =>
         SERVER_ACTIONS[e.action](e.conn));
@@ -702,6 +702,25 @@ function locationRow(e) {
   row.appendChild(el("span", "loc-name", e.name));
   row.appendChild(el("span", "loc-detail", e.detail));
   return row;
+}
+
+/// A server's row with its × beside it: forgetting a server must not first
+/// mean selecting it, which connects (or opens its folder picker) — and the
+/// selected server's "Forget server…" was the only way out before. A sibling
+/// of the row, not inside it (no button in a button), and outside the menu's
+/// arrow-key items: keyboard users have Forget server… for the same thing.
+function serverItem(e) {
+  const item = el("div", "loc-item");
+  item.appendChild(locationRow(e));
+  const del = mkBtn("×", "loc-forget", (ev) => {
+    ev.stopPropagation();
+    forgetServer(e.conn);
+  });
+  del.tabIndex = -1;
+  del.title = `Forget ${e.conn.host}`;
+  del.setAttribute("aria-label", `Forget ${e.conn.host}`);
+  item.appendChild(del);
+  return item;
 }
 
 /// What local means where this page runs: this Mac in the app there, the

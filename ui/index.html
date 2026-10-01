@@ -682,6 +682,15 @@
       .loc-row[data-tone="bad"] .loc-name { color: var(--red); }
       .loc-row .loc-detail { flex: 1; min-width: 0; color: var(--ctp-overlay1); font-size: 0.625rem;
         overflow: hidden; text-overflow: ellipsis; }
+      /* A server row and its ×. Always shown, dim until pointed at: there is
+         no hover anywhere to discover it by (touch, a pen, a first look). */
+      .loc-item { display: flex; align-items: center; }
+      .loc-item .loc-row { flex: 1; min-width: 0; }
+      #server-menu .loc-forget { flex: none; width: auto; margin-left: 0.125rem;
+        padding: 0.125rem 0.375rem; color: var(--subtext); font-size: 0.875rem; line-height: 1;
+        opacity: 0.55; }
+      .loc-item:hover .loc-forget { opacity: 1; }
+      #server-menu .loc-forget:hover { color: var(--red); opacity: 1; }
       #server-menu .srv-action { padding-left: 1.6875rem; }
       #server-menu .srv-action.danger:hover, #server-menu .srv-action.danger:focus-visible {
         color: var(--red); }
@@ -1115,10 +1124,26 @@
       #tree-toolbar button:hover { background: var(--surface); color: var(--text); }
       /* Files/git view switcher — one bordered pill with two segments, so it
          reads as a mutually-exclusive tab pair rather than loose buttons. */
+      /* No overflow: hidden to round the pill: it would clip #git-toggle's
+         tooltip, so the end buttons round their own outer corners. */
       #tree-tabs { display: flex; margin-right: auto;
         border: 1px solid var(--bg);
-        border-radius: 0.3125rem; overflow: hidden; }
+        border-radius: 0.3125rem; }
       #tree-tabs button { border-radius: 0; padding: 0.125rem 0.375rem; }
+      #tree-tabs button:first-child { border-radius: 0.25rem 0 0 0.25rem; }
+      #tree-tabs button:last-child { border-radius: 0 0.25rem 0.25rem 0; }
+      /* Outside a repo (tree.js setGitAvailable): dimmed, inert, and the
+         tooltip says why. It opens rightward — the tab sits at the sidebar's
+         left edge — and wraps, since the sidebar can be narrow. */
+      #git-toggle { position: relative; }
+      #git-toggle > .hut-tip { display: block; right: auto; left: -1.75rem; width: max-content;
+        max-width: 11rem; white-space: normal; line-height: 1.5; text-align: left; }
+      #git-toggle > .hut-tip kbd { white-space: nowrap; }
+      #git-toggle:not([aria-disabled="true"]) > .hut-tip { display: none; }
+      #tree-toolbar #git-toggle[aria-disabled="true"] { cursor: default; }
+      #tree-toolbar #git-toggle[aria-disabled="true"]:hover { background: transparent;
+        color: var(--subtext); }
+      #git-toggle[aria-disabled="true"] svg { opacity: 0.35; }
       #tree-tabs button + button {
         border-left: 1px solid var(--bg); }
       #files-view.active, #git-toggle.active { background: var(--bg-alt-2);
@@ -2233,7 +2258,7 @@
         <div id="tree-toolbar">
           <div id="tree-tabs">
           <button id="files-view" class="active" title="File tree"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-list-tree"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M9 6h11" /><path d="M12 12h8" /><path d="M15 18h5" /><path d="M5 6v.01" /><path d="M8 12v.01" /><path d="M11 18v.01" /></svg></button>
-          <button id="git-toggle" title="Git changes"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-git-branch"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M7 18m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M7 6m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M17 6m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M7 8l0 8" /><path d="M9 18h6a2 2 0 0 0 2 -2v-5" /><path d="M14 14l3 -3l3 3" /></svg></button>
+          <button id="git-toggle" title="Git changes"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-git-branch"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M7 18m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M7 6m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M17 6m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M7 8l0 8" /><path d="M9 18h6a2 2 0 0 0 2 -2v-5" /><path d="M14 14l3 -3l3 3" /></svg><span class="hut-tip">Not a git repository. Run <kbd>git init</kbd> in this folder to track changes.</span></button>
           </div>
           <button data-tree-new="file" title="New file"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-file-plus"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M14 3v4a1 1 0 0 0 1 1h4" /><path d="M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2" /><path d="M12 11l0 6" /><path d="M9 14l6 0" /></svg></button>
           <button data-tree-new="dir" title="New folder"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-folder-plus"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M12 19h-7a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2h4l3 3h7a2 2 0 0 1 2 2v3.5" /><path d="M16 19h6" /><path d="M19 16v6" /></svg></button>

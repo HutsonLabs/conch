@@ -2,7 +2,7 @@
 // git://status payload is the backend's one source of truth now, so getting
 // these folds wrong would corrupt every git readout at once.
 import { describe, expect, test } from "bun:test";
-import { snapshotMaps, rollUpDirStats, bannerFor, aheadBehind } from "../src/gitSnapshot.js";
+import { snapshotMaps, rollUpDirStats, bannerFor, isNotRepo, aheadBehind } from "../src/gitSnapshot.js";
 
 const entry = (path, status, extra = {}) => ({
   path,
@@ -65,6 +65,14 @@ describe("bannerFor", () => {
   });
   test("op alone reads as in-progress", () => {
     expect(bannerFor({ error: null, op: "merge" })).toEqual({ kind: "op", text: "merge in progress" });
+  });
+  test("a folder outside any repo is no banner — the git view is disabled instead", () => {
+    const error = "fatal: not a git repository (or any of the parent directories): .git";
+    expect(bannerFor({ error, op: null })).toBeNull();
+    expect(isNotRepo({ error })).toBe(true);
+    expect(isNotRepo({ error: "fatal: unable to read tree" })).toBe(false);
+    expect(isNotRepo({ error: null })).toBe(false);
+    expect(isNotRepo(null)).toBe(false);
   });
   test("clean snapshot means no banner", () => {
     expect(bannerFor({ error: null, op: null })).toBeNull();
