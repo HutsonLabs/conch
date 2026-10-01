@@ -83,8 +83,9 @@
   --color-black-opacity-10: color-mix(in srgb, var(--text) 10%, transparent);
   --color-black-opacity-30: color-mix(in srgb, var(--text) 30%, transparent);
 
-  /* The canvas is the pane's own background, so the diagram sits in the app
-     rather than on a sheet of paper laid over it. */
+  /* The canvas is the pane card's background (--bg-alt, like the editor and
+     terminal), so the diagram sits in the app rather than on a sheet of paper
+     laid over it. */
   --canvas-fill-color: var(--bpmn-canvas-fill);
 
   /* Chrome the base palette can't reach on its own. */
@@ -174,7 +175,9 @@
    the area outside the diagram in some builds, so both are named. */
 .bpmn-canvas {
   background: var(--bpmn-canvas-fill);
-  --bpmn-canvas-fill: var(--bg);
+  /* The pane card's color, not the page's: --bg is a step lighter and shows
+     as a lighter slab inside the pane. */
+  --bpmn-canvas-fill: var(--bg-alt);
   /* Shape ink and paper — see part 3. Kept as named properties so a future
      view (a read-only .bpmn preview, say) can re-point them in one place. */
   --bpmn-shape-stroke: var(--text);

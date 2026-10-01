@@ -272,7 +272,7 @@ describe.skipIf(!ready)(".excalidraw in the browser", () => {
           selection: resolve(getComputedStyle(container).getPropertyValue("--color-selection")),
           accent: resolve("var(--accent)"),
           canvasBg: resolve(getComputedStyle(ed).getPropertyValue("--excali-canvas-background")),
-          bg: resolve("var(--bg)"),
+          bg: resolve("var(--bg-alt)"),
         };
       });
       const check = (got, appearance) => {
@@ -306,19 +306,19 @@ describe.skipIf(!ready)(".excalidraw in the browser", () => {
     }
   }, T);
 
-  test("the canvas behind a default-background scene is the app's background, and follows a switch", async () => {
+  test("the canvas behind a default-background scene is the pane's background, and follows a switch", async () => {
     const ui = await boot();
     try {
       await ui.open(F);
       await until(() => ui.editorState());
       /// A pixel of the static canvas near its bottom-right corner, well away
-      /// from the two shapes, and the app's --bg painted the same way (a 2D
+      /// from the two shapes, and the app's --bg-alt painted the same way (a 2D
       /// context's fillStyle, read back), so both are rgb triplets.
       const sample = () => ui.page.evaluate(() => {
         const c = document.querySelector("#preview-host excali-editor canvas.excalidraw__canvas.static");
         const [r, g, b] = c.getContext("2d").getImageData(c.width - 24, c.height - 24, 1, 1).data;
         const probe = document.createElement("canvas").getContext("2d");
-        probe.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
+        probe.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--bg-alt").trim();
         probe.fillRect(0, 0, 1, 1);
         const [br, bg, bb] = probe.getImageData(0, 0, 1, 1).data;
         // The rectangle's left edge (x 40, scroll 0, zoom 1): its lightest
@@ -331,7 +331,7 @@ describe.skipIf(!ready)(".excalidraw in the browser", () => {
         }
         return { canvas: [r, g, b], bg: [br, bg, bb], ink: { max: Math.max(...row) / 3, min: Math.min(...row) / 3 } };
       });
-      // Catppuccin Mocha's base, unfiltered: the dark transform is for the
+      // Catppuccin Mocha's mantle, unfiltered: the dark transform is for the
       // scene's own ink, not for the host's background.
       const mocha = await until(async () => {
         const got = await sample();

@@ -48,6 +48,12 @@ test("the canvas and shape colors are named properties, not literals", () => {
   }
 });
 
+test("the canvas is the pane card's color, like the editor and terminal", () => {
+  // --bg is a step lighter than the pane card (--bg-alt) and reads as a slab
+  // inside the pane.
+  expect(css).toContain("--bpmn-canvas-fill: var(--bg-alt);");
+});
+
 test("every color in the sheet comes from a theme token", () => {
   // Every var() the sheet *reads* is a property the app actually defines:
   // a token themes.js rewrites on a switch, one of the chrome aliases

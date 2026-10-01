@@ -199,8 +199,9 @@
 /* --- 3. the canvas ------------------------------------------------------- */
 
 /* The on-screen background of a scene with the default white background:
-   the pane's own. Unfiltered (the element does not run it through the dark
-   transform), so it is the app's color exactly. */
+   the pane card's (--bg-alt, like the editor and terminal — --bg is a step
+   lighter and shows as a slab inside the pane). Unfiltered (the element does
+   not run it through the dark transform), so it is the app's color exactly. */
 excali-editor {
-  --excali-canvas-background: var(--bg);
+  --excali-canvas-background: var(--bg-alt);
 }

@@ -76,7 +76,7 @@ test("the key chrome tokens map to the app's", () => {
     expect([name, got.get(name)]).toEqual([name, value]);
   }
   // The canvas background is set on the element, where it reads it.
-  expect(declared(rule(css, "excali-editor")).get("--excali-canvas-background")).toBe("var(--bg)");
+  expect(declared(rule(css, "excali-editor")).get("--excali-canvas-background")).toBe("var(--bg-alt)");
   // The scene's own colors are the file's: the dark-mode transform is
   // upstream's to pick from `theme`, never the sheet's.
   expect(noComments(css)).not.toContain("--theme-filter");
