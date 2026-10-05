@@ -6,9 +6,10 @@
 //! and runs `dpkg -i` (`rpm -U`) behind pkexec. Everything else is told where
 //! the new version is instead:
 //!
-//! - the AUR package (term-hut-bin) is the deb's contents, binary and bundle
-//!   marker included, but pacman owns the files — its update is the AUR
-//!   helper's job, and a `dpkg -i` there would be wrong even if dpkg existed;
+//! - the Arch package (term-hut-bin) is the deb's contents, binary and bundle
+//!   marker included, but pacman owns the files — termhut-install.sh (or an
+//!   AUR helper, once it's on the AUR) updates it, and a `dpkg -i` there would
+//!   be wrong even if dpkg existed;
 //! - the Flatpak is a single-file bundle with no remote, so `flatpak update`
 //!   has nothing to pull — the next bundle comes from the release page;
 //! - WSL runs that same Flatpak, installed by termhut-wsl, which is also what
@@ -20,6 +21,8 @@ use tauri::AppHandle;
 
 const RELEASES: &str = "https://github.com/HutsonLabs/termhut.hutsonlabs.com/releases";
 const AUR_PACKAGE: &str = "term-hut-bin";
+const INSTALLER: &str =
+    "https://github.com/HutsonLabs/termhut.hutsonlabs.com/releases/latest/download/termhut-install.sh";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Delivery {
@@ -51,7 +54,7 @@ impl Delivery {
     }
 }
 
-/// The AUR package is installed: pacman keeps a `<name>-<ver>-<rel>` directory
+/// The Arch package is installed: pacman keeps a `<name>-<ver>-<rel>` directory
 /// per installed package.
 fn pacman_owns() -> bool {
     std::fs::read_dir("/var/lib/pacman/local")
@@ -92,7 +95,7 @@ pub fn manual_steps(d: Delivery, version: &str) -> String {
             "Download term.hut_{version}_{arch}.flatpak from the release page and install it over this one:\n\nflatpak install --user ./term.hut_{version}_{arch}.flatpak"
         ),
         Delivery::Aur => format!(
-            "Update {AUR_PACKAGE} with your AUR helper, e.g.\n\nyay -Syu {AUR_PACKAGE}"
+            "Update by running the installer again:\n\ncurl -fsSL {INSTALLER} | sh"
         ),
         Delivery::Deb | Delivery::Rpm | Delivery::Unpackaged => {
             "This copy wasn't installed from a package, so it can't update itself. The release page has the deb, the rpm and the Flatpak."
@@ -166,8 +169,8 @@ mod tests {
     }
 
     #[test]
-    fn the_aur_steps_name_the_package() {
-        assert!(manual_steps(Delivery::Aur, "26.10.1").contains("yay -Syu term-hut-bin"));
+    fn the_arch_steps_rerun_the_installer() {
+        assert!(manual_steps(Delivery::Aur, "26.10.1").contains("termhut-install.sh | sh"));
     }
 
     #[test]

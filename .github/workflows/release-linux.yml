@@ -233,9 +233,11 @@ jobs:
           fi
           echo "latest.json platforms: $(jq -r '.platforms | keys | join(", ")' latest.json)"
 
-  # term-hut-bin on the AUR: both debs repackaged (packaging/aur/PKGBUILD),
-  # installed and run once in a current Arch, then pushed. Needs both arches'
-  # debs on the release, since the PKGBUILD checksums both.
+  # term-hut-bin for Arch: both debs repackaged (packaging/aur/PKGBUILD),
+  # installed and run once in a current Arch, attached to the release as a
+  # pacman package (what termhut-install.sh installs on Arch), then pushed to
+  # the AUR. Needs both arches' debs on the release, since the PKGBUILD
+  # checksums both.
   #
   # Publishing needs the AUR_SSH_KEY secret: the private half of an SSH key
   # registered to the AUR account that owns the package. Without it the job
@@ -255,7 +257,7 @@ jobs:
       - name: arch tooling
         run: |
           sed -i 's/^#DisableSandboxSyscalls/DisableSandboxSyscalls/' /etc/pacman.conf
-          pacman -Syu --noconfirm --needed base-devel git openssh pacman-contrib sudo >/dev/null
+          pacman -Syu --noconfirm --needed base-devel git openssh pacman-contrib sudo jq >/dev/null
           useradd -m builder
           echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/builder
 
@@ -277,7 +279,32 @@ jobs:
             echo "::warning::AUR_SSH_KEY is not set — building and testing term-hut-bin without publishing it"
           fi
           chmod -R a+rX "$GITHUB_WORKSPACE"
-          su builder -c "'$GITHUB_WORKSPACE/scripts/aur-publish.sh' '${GITHUB_REF_NAME#v}' $PUSH"
+          install -d -o builder /pkgdest
+          su builder -c "PKGDEST=/pkgdest '$GITHUB_WORKSPACE/scripts/aur-publish.sh' '${GITHUB_REF_NAME#v}' $PUSH"
+
+      # Same get-then-upload shape as the deb job; the release exists by now.
+      - name: attach pacman package to release
+        env:
+          TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          PKG="$(ls /pkgdest/term-hut-bin-*-x86_64.pkg.tar.zst)"
+          NAME="$(basename "$PKG")"
+          API="https://api.github.com/repos/${RELEASES_REPO}"
+          AUTH="Authorization: token $TOKEN"
+          REL_ID="$(curl -sf -H "$AUTH" "$API/releases/tags/$GITHUB_REF_NAME" | jq -r .id)"
+          test -n "$REL_ID"
+          if curl -s -H "$AUTH" "$API/releases/$REL_ID/assets" \
+               | jq -e --arg n "$NAME" 'any(.[]; .name == $n)' >/dev/null; then
+            echo "$NAME already uploaded — nothing to do"
+            exit 0
+          fi
+          CODE="$(curl -sS -o /tmp/asset.json -w '%{http_code}' -H "$AUTH" \
+            -H 'Content-Type: application/octet-stream' --data-binary "@$PKG" \
+            "https://uploads.github.com/repos/${RELEASES_REPO}/releases/$REL_ID/assets?name=$NAME")"
+          if [ "$CODE" != "201" ]; then
+            echo "upload of $NAME failed: HTTP $CODE"; cat /tmp/asset.json; exit 1
+          fi
+          jq -r '"uploaded \(.name) (\(.size) bytes)"' /tmp/asset.json
 
   # Wrap each deb in a Flatpak and attach the single-file bundle to the same
   # release. Runs on the bare runner, not in a container: flatpak-builder needs

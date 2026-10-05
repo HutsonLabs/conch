@@ -251,12 +251,17 @@ cd src-tauri && cargo tauri dev
 
 ### Linux
 
-Every release ships a deb (Debian 12+, Ubuntu 22.04+), an rpm (Fedora,
-openSUSE Tumbleweed) and a Flatpak bundle, for x86_64 and aarch64; Arch and
-Omarchy get it from the AUR as `term-hut-bin` (`yay -S term-hut-bin`), which
-CI publishes from the same debs ([`packaging/aur/PKGBUILD`](packaging/aur/PKGBUILD)).
-The deb and rpm update themselves in place; the AUR package updates with your
-AUR helper.
+```sh
+curl -fsSL https://github.com/HutsonLabs/termhut.hutsonlabs.com/releases/latest/download/termhut-install.sh | sh
+```
+
+[`termhut-install.sh`](scripts/termhut-install.sh) installs the release's
+package with apt, dnf, zypper or pacman. Every release ships a deb (Debian 12+,
+Ubuntu 22.04+), an rpm (Fedora, openSUSE Tumbleweed) and a Flatpak bundle, for
+x86_64 and aarch64, and for Arch and Omarchy an x86_64 pacman package,
+`term-hut-bin`, which CI builds from the deb
+([`packaging/aur/PKGBUILD`](packaging/aur/PKGBUILD)). The deb and rpm update
+themselves in place; on Arch, run the installer again.
 
 ### Container (web mode)
 

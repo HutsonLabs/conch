@@ -85,6 +85,8 @@ ASSETS+=("${SERVER_ASSETS[@]}" "$SERVER_MANIFEST")
 # releases/latest/download, so all three ride along on every release
 # (scripts/wsl/).
 ASSETS+=("$ROOT/scripts/wsl/termhut-wsl.cmd" "$ROOT/scripts/wsl/termhut-wsl.ps1" "$ROOT/scripts/wsl/termhut-wsl.sh")
+# Linux: the one-liner installer, fetched from releases/latest/download too.
+ASSETS+=("$ROOT/scripts/termhut-install.sh")
 DEB="$ROOT/releases/term.hut_${VERSION}_amd64.deb"
 if [[ -f "$DEB" ]]; then ASSETS+=("$DEB"); else
   echo "==> no local deb staged — the linux runner attaches it in CI"
@@ -152,10 +154,11 @@ fi
 GH_BODY="### Downloads
 
 - **macOS** (Apple silicon) — \`term.hut_${VERSION}_aarch64.dmg\`
+- **Linux, any of the below** — \`curl -fsSL https://github.com/$GH_REPO/releases/latest/download/termhut-install.sh | sh\`
 - **Linux deb** (Debian 12+ / Ubuntu 22.04+) — \`term.hut_${VERSION}_amd64.deb\`, \`term.hut_${VERSION}_arm64.deb\`
 - **Linux rpm** (Fedora, openSUSE Tumbleweed) — \`term.hut-${VERSION}-1.x86_64.rpm\`, \`term.hut-${VERSION}-1.aarch64.rpm\`
   (\`sudo dnf install ./term.hut-${VERSION}-1.x86_64.rpm\`)
-- **Arch / Omarchy** (AUR) — \`yay -S term-hut-bin\`
+- **Arch / Omarchy** (x86_64) — \`term-hut-bin-${VERSION}-1-x86_64.pkg.tar.zst\` (\`sudo pacman -U\` it, or use the installer above)
 - **Linux Flatpak** (any distro) — \`term.hut_${VERSION}_x86_64.flatpak\`, \`term.hut_${VERSION}_aarch64.flatpak\`
   (\`flatpak install --user ./term.hut_${VERSION}_x86_64.flatpak\`)
 - **Windows** (via WSL 2) — download and run \`termhut-wsl.cmd\`, or in PowerShell:

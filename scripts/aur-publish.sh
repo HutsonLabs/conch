@@ -14,6 +14,10 @@
 # binary still loads against Arch's current libraries. The checksums cover both
 # arches' debs, so both have to be on the release first.
 #
+# The built package is left in $PKGDEST when that's set (makepkg's own
+# variable), for the release: termhut-install.sh installs it on Arch while the
+# AUR itself is out of reach.
+#
 # --push needs an SSH key registered to the AUR account that owns the package
 # (in CI: the AUR_SSH_KEY secret, loaded by the workflow). The first push
 # creates the package. Re-running for a version that's already up is a no-op.
@@ -45,7 +49,7 @@ updpkgsums
 makepkg --printsrcinfo > .SRCINFO
 
 makepkg -sf --noconfirm
-sudo pacman -U --noconfirm ./"$PKG-$VERSION"-1-*.pkg.tar.*
+sudo pacman -U --noconfirm "${PKGDEST:-.}/$PKG-$VERSION"-1-*.pkg.tar.*
 got="$(term-hut --version)"
 echo "==> $got"
 [[ "$got" == *"$VERSION"* ]] || { echo "installed binary reports '$got', not $VERSION" >&2; exit 1; }
