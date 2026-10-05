@@ -1,10 +1,14 @@
 //! The Linux side of in-place updates; main.rs owns the shared flow (the
 //! watcher, the pill, the "Check for Updates…" dialogs).
 //!
-//! Only a deb install can replace itself: the updater downloads the signed
-//! deb named by latest.json's `linux-<arch>-deb` entry and runs `dpkg -i`
-//! behind pkexec. Everything else is told where the new version is instead:
+//! Only a deb or an rpm install can replace itself: the updater downloads the
+//! signed package named by latest.json's `linux-<arch>-deb` (or `-rpm`) entry
+//! and runs `dpkg -i` (`rpm -U`) behind pkexec. Everything else is told where
+//! the new version is instead:
 //!
+//! - the AUR package (term-hut-bin) is the deb's contents, binary and bundle
+//!   marker included, but pacman owns the files — its update is the AUR
+//!   helper's job, and a `dpkg -i` there would be wrong even if dpkg existed;
 //! - the Flatpak is a single-file bundle with no remote, so `flatpak update`
 //!   has nothing to pull — the next bundle comes from the release page;
 //! - WSL runs that same Flatpak, installed by termhut-wsl, which is also what
@@ -15,10 +19,13 @@
 use tauri::AppHandle;
 
 const RELEASES: &str = "https://github.com/HutsonLabs/termhut.hutsonlabs.com/releases";
+const AUR_PACKAGE: &str = "term-hut-bin";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Delivery {
     Deb,
+    Rpm,
+    Aur,
     Flatpak { wsl: bool },
     Unpackaged,
 }
@@ -30,16 +37,36 @@ pub fn delivery() -> Delivery {
         return Delivery::Flatpak { wsl: under_wsl() };
     }
     match tauri::utils::platform::bundle_type() {
+        Some(tauri::utils::config::BundleType::Deb) if pacman_owns() => Delivery::Aur,
         Some(tauri::utils::config::BundleType::Deb) => Delivery::Deb,
+        Some(tauri::utils::config::BundleType::Rpm) => Delivery::Rpm,
         _ => Delivery::Unpackaged,
     }
 }
 
-/// The latest.json entry to read. A deb leaves it to the updater, which looks
-/// up `linux-<arch>-deb` from the bundle marker; the others never install, but
-/// have no marker to look up by, so they read the deb's entry for its version.
+impl Delivery {
+    /// Can the updater install over this copy itself?
+    pub fn installs_in_place(self) -> bool {
+        matches!(self, Delivery::Deb | Delivery::Rpm)
+    }
+}
+
+/// The AUR package is installed: pacman keeps a `<name>-<ver>-<rel>` directory
+/// per installed package.
+fn pacman_owns() -> bool {
+    std::fs::read_dir("/var/lib/pacman/local")
+        .map(|dir| {
+            dir.flatten()
+                .any(|e| e.file_name().to_string_lossy().starts_with(&format!("{AUR_PACKAGE}-")))
+        })
+        .unwrap_or(false)
+}
+
+/// The latest.json entry to read. A deb or rpm leaves it to the updater, which
+/// looks up `linux-<arch>-<deb|rpm>` from the bundle marker; the others never
+/// install, so they read the deb's entry just for its version.
 pub fn lookup_target(d: Delivery) -> Option<String> {
-    (d != Delivery::Deb).then(|| format!("linux-{}-deb", std::env::consts::ARCH))
+    (!d.installs_in_place()).then(|| format!("linux-{}-deb", std::env::consts::ARCH))
 }
 
 /// WSL's kernel says so in /proc/version, which a Flatpak sandbox shares.
@@ -64,8 +91,11 @@ pub fn manual_steps(d: Delivery, version: &str) -> String {
         Delivery::Flatpak { wsl: false } => format!(
             "Download term.hut_{version}_{arch}.flatpak from the release page and install it over this one:\n\nflatpak install --user ./term.hut_{version}_{arch}.flatpak"
         ),
-        Delivery::Deb | Delivery::Unpackaged => {
-            "This copy wasn't installed from a package, so it can't update itself. The release page has the deb and the Flatpak."
+        Delivery::Aur => format!(
+            "Update {AUR_PACKAGE} with your AUR helper, e.g.\n\nyay -Syu {AUR_PACKAGE}"
+        ),
+        Delivery::Deb | Delivery::Rpm | Delivery::Unpackaged => {
+            "This copy wasn't installed from a package, so it can't update itself. The release page has the deb, the rpm and the Flatpak."
                 .into()
         }
     }
@@ -94,7 +124,7 @@ fn in_login_unit() -> bool {
 
 fn restart_login_unit() -> bool {
     use std::process::Command;
-    // Not std::env::current_exe: dpkg just replaced the file, and Linux
+    // Not std::env::current_exe: dpkg (rpm) just replaced the file, and Linux
     // reports the running image as "<path> (deleted)". Tauri kept the path
     // from startup.
     let exe = tauri::utils::platform::current_exe()
@@ -127,10 +157,17 @@ mod tests {
     #[test]
     fn only_a_deb_lets_the_updater_pick_its_entry() {
         assert_eq!(lookup_target(Delivery::Deb), None);
+        assert_eq!(lookup_target(Delivery::Rpm), None);
         let want = Some(format!("linux-{}-deb", std::env::consts::ARCH));
         assert_eq!(lookup_target(Delivery::Flatpak { wsl: false }), want);
         assert_eq!(lookup_target(Delivery::Flatpak { wsl: true }), want);
         assert_eq!(lookup_target(Delivery::Unpackaged), want);
+        assert_eq!(lookup_target(Delivery::Aur), want);
+    }
+
+    #[test]
+    fn the_aur_steps_name_the_package() {
+        assert!(manual_steps(Delivery::Aur, "26.10.1").contains("yay -Syu term-hut-bin"));
     }
 
     #[test]

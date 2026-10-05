@@ -1,9 +1,11 @@
-# Linux amd64 deb, built on a GitHub-hosted runner when a release tag is
-# pushed, then attached to the public release mirror and baked into the ghcr.io
-# web-mode image (docker/Dockerfile).
+# Linux debs and rpms, built on GitHub-hosted runners when a release tag is
+# pushed, then attached to the public release mirror, repackaged as Flatpaks
+# and as the AUR's term-hut-bin, and baked into the ghcr.io web-mode image
+# (docker/Dockerfile).
 #
 # This is the linux half of a release: release.sh builds/staples the macOS dmg
-# locally and publish-release.sh uploads it; the deb arrives here, from CI.
+# locally and publish-release.sh uploads it; the linux packages arrive here,
+# from CI.
 # The recipe mirrors scripts/build-linux.sh (the manual/local fallback) — if a
 # dependency changes, change both.
 #
@@ -111,12 +113,16 @@ jobs:
       # release commit includes, so the deb built at this tag carries the same
       # server hashes as the dmg. The server assets come from publish-release.sh.
       #
+      # The rpm comes out of the same build: one compile, two packages, each
+      # binary carrying its own bundle marker (which is how the updater knows
+      # to run dpkg or rpm).
+      #
       # Signed for the in-place updater: tauri.conf's createUpdaterArtifacts
-      # makes the CLI write <deb>.sig with this key (its password is empty,
-      # which the CLI assumes under CI). The public half is the pubkey in
+      # makes the CLI write <deb>.sig and <rpm>.sig with this key (its
+      # password is empty, which the CLI assumes under CI). The public half is the pubkey in
       # tauri.conf.json; the private one is the Mac release keychain's
       # term.hut-updater-key.
-      - name: build deb
+      - name: build deb and rpm
         working-directory: src-tauri
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -125,20 +131,20 @@ jobs:
             echo "::error::the TAURI_SIGNING_PRIVATE_KEY secret is not set — a deb without its .sig can't be installed by the updater"
             exit 1
           fi
-          bunx @tauri-apps/cli build --bundles deb
+          bunx @tauri-apps/cli build --bundles deb,rpm
 
       # Get-or-create the release for this tag on the public mirror, then
       # upload. publish-release.sh races us to the create from the mac side;
       # both are get-then-create on the same tag, so whoever loses just finds
       # the other's release.
-      - name: attach deb to release
+      - name: attach deb and rpm to release
         env:
           TOKEN: ${{ secrets.RELEASES_TOKEN }}
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           DEB="src-tauri/target/release/bundle/deb/term.hut_${VERSION}_${{ matrix.arch }}.deb"
-          test -f "$DEB"
-          test -f "$DEB.sig"
+          RPM="src-tauri/target/release/bundle/rpm/term.hut-${VERSION}-1.${{ matrix.uname }}.rpm"
+          for F in "$DEB" "$RPM"; do test -f "$F"; test -f "$F.sig"; done
           API="https://api.github.com/repos/${RELEASES_REPO}"
           AUTH="Authorization: token $TOKEN"
           REL_ID="$(curl -s -H "$AUTH" "$API/releases/tags/$GITHUB_REF_NAME" | jq -r '.id // empty')"
@@ -150,8 +156,9 @@ jobs:
               "$API/releases" | jq -r .id)"
           fi
           test -n "$REL_ID"
-          # The deb, and its .sig for latest.json (scripts/latest-json-linux.sh).
-          for FILE in "$DEB" "$DEB.sig"; do
+          # The packages, and their .sigs for latest.json
+          # (scripts/latest-json-linux.sh).
+          for FILE in "$DEB" "$DEB.sig" "$RPM" "$RPM.sig"; do
             # Idempotent: GitHub rejects a duplicate asset name with a 422, which
             # would fail an otherwise-fine re-run of this job.
             NAME="$(basename "$FILE")"
@@ -184,8 +191,8 @@ jobs:
           path: src-tauri/target/release/bundle/deb/*.deb
           retention-days: 1
 
-  # The debs' entries in latest.json, once both arches have had their turn
-  # (always(): one arch failing still publishes the other's). If
+  # The debs' and rpms' entries in latest.json, once both arches have had
+  # their turn (always(): one arch failing still publishes the other's). If
   # publish-release.sh hasn't written latest.json yet, it adds them itself
   # when it does — see scripts/latest-json-linux.sh.
   updater-manifest:
@@ -195,7 +202,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: add the debs to latest.json
+      - name: add the debs and rpms to latest.json
         env:
           TOKEN: ${{ secrets.RELEASES_TOKEN }}
         run: |
@@ -204,7 +211,7 @@ jobs:
           AUTH="Authorization: token $TOKEN"
           if ! curl -fsSL -o latest.json \
                "https://github.com/${RELEASES_REPO}/releases/download/$GITHUB_REF_NAME/latest.json"; then
-            echo "no latest.json on $GITHUB_REF_NAME yet — publish-release.sh will add the debs"
+            echo "no latest.json on $GITHUB_REF_NAME yet — publish-release.sh will add the packages"
             exit 0
           fi
           cp latest.json latest.before.json
@@ -225,6 +232,52 @@ jobs:
             echo "upload of latest.json failed: HTTP $CODE"; cat /tmp/asset.json; exit 1
           fi
           echo "latest.json platforms: $(jq -r '.platforms | keys | join(", ")' latest.json)"
+
+  # term-hut-bin on the AUR: both debs repackaged (packaging/aur/PKGBUILD),
+  # installed and run once in a current Arch, then pushed. Needs both arches'
+  # debs on the release, since the PKGBUILD checksums both.
+  #
+  # Publishing needs the AUR_SSH_KEY secret: the private half of an SSH key
+  # registered to the AUR account that owns the package. Without it the job
+  # still builds and tests the package, and warns instead of pushing. Re-run
+  # this job alone to publish a release it missed.
+  aur:
+    needs: deb
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # pacman's syscall sandbox doesn't survive some container runtimes
+      # (seccomp EINVAL); the image already disables the filesystem half.
+      - name: arch tooling
+        run: |
+          sed -i 's/^#DisableSandboxSyscalls/DisableSandboxSyscalls/' /etc/pacman.conf
+          pacman -Syu --noconfirm --needed base-devel git openssh pacman-contrib sudo >/dev/null
+          useradd -m builder
+          echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/builder
+
+      # The checkout belongs to root; the builder only needs to read it.
+      - name: build, install, publish
+        env:
+          AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
+        run: |
+          PUSH=
+          if [ -n "$AUR_SSH_KEY" ]; then
+            install -d -m700 -o builder /home/builder/.ssh
+            printf '%s\n' "$AUR_SSH_KEY" > /home/builder/.ssh/aur
+            ssh-keyscan -t ed25519,rsa aur.archlinux.org > /home/builder/.ssh/known_hosts 2>/dev/null
+            printf 'Host aur.archlinux.org\n  User aur\n  IdentityFile ~/.ssh/aur\n' > /home/builder/.ssh/config
+            chown -R builder /home/builder/.ssh
+            chmod 600 /home/builder/.ssh/aur
+            PUSH=--push
+          else
+            echo "::warning::AUR_SSH_KEY is not set — building and testing term-hut-bin without publishing it"
+          fi
+          chmod -R a+rX "$GITHUB_WORKSPACE"
+          su builder -c "'$GITHUB_WORKSPACE/scripts/aur-publish.sh' '${GITHUB_REF_NAME#v}' $PUSH"
 
   # Wrap each deb in a Flatpak and attach the single-file bundle to the same
   # release. Runs on the bare runner, not in a container: flatpak-builder needs

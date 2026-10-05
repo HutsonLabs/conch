@@ -2049,11 +2049,11 @@ async fn fetch_update(
     }
 }
 
-/// Can this install replace itself? Only a deb can (see update_linux.rs);
-/// every macOS install can, so there's no macOS twin.
+/// Can this install replace itself? Only a deb or rpm can (see
+/// update_linux.rs); every macOS install can, so there's no macOS twin.
 #[cfg(target_os = "linux")]
 fn installs_in_place() -> bool {
-    update_linux::delivery() == update_linux::Delivery::Deb
+    update_linux::delivery().installs_in_place()
 }
 
 /// Restart on the new build once it's installed.

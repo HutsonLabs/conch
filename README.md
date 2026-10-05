@@ -249,6 +249,15 @@ cargo install tauri-cli --locked   # once
 cd src-tauri && cargo tauri dev
 ```
 
+### Linux
+
+Every release ships a deb (Debian 12+, Ubuntu 22.04+), an rpm (Fedora,
+openSUSE Tumbleweed) and a Flatpak bundle, for x86_64 and aarch64; Arch and
+Omarchy get it from the AUR as `term-hut-bin` (`yay -S term-hut-bin`), which
+CI publishes from the same debs ([`packaging/aur/PKGBUILD`](packaging/aur/PKGBUILD)).
+The deb and rpm update themselves in place; the AUR package updates with your
+AUR helper.
+
 ### Container (web mode)
 
 The `th web` image is public on ghcr — no login needed. The startup log
@@ -266,7 +275,7 @@ Tags: `:latest` and `:<version>`, one per release.
 
 `th web install-login [flags]` runs `th web` as a daemon: it starts at login
 and restarts if it dies, with the flags you give it. On macOS that's a
-LaunchAgent; on Linux (deb or Flatpak) a systemd user unit, bound to the
+LaunchAgent; on Linux (any package, or the Flatpak) a systemd user unit, bound to the
 desktop session when there is one and running under `xvfb-run` when there
 isn't. `th web uninstall-login` removes it.
 

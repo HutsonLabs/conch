@@ -42,11 +42,11 @@ while [[ $# -gt 0 ]]; do
 done
 [[ -n "$VERSION" ]] || { echo "$USAGE" >&2; exit 1; }
 TAG="v$VERSION"
-# The dmg is built locally and must be staged; the linux artifacts (both debs
-# and both Flatpak bundles) normally arrive on the release from CI
+# The dmg is built locally and must be staged; the linux artifacts (both debs,
+# both rpms and both Flatpak bundles) normally arrive on the release from CI
 # (.github/workflows/release-linux.yml), so a deb is only uploaded from here
-# when a manual build-linux.sh run staged one. Flatpaks are never built here —
-# flatpak-builder is linux-only.
+# when a manual build-linux.sh run staged one. Rpms and Flatpaks are never
+# built here — the manual fallback is the deb alone.
 ASSETS=("$ROOT/releases/term.hut_${VERSION}_aarch64.dmg")
 [[ -f "${ASSETS[0]}" ]] || { echo "artifact not found: ${ASSETS[0]}" >&2; exit 1; }
 # In-place-update artifacts (tauri-plugin-updater downloads these; release.sh
@@ -153,13 +153,16 @@ GH_BODY="### Downloads
 
 - **macOS** (Apple silicon) — \`term.hut_${VERSION}_aarch64.dmg\`
 - **Linux deb** (Debian 12+ / Ubuntu 22.04+) — \`term.hut_${VERSION}_amd64.deb\`, \`term.hut_${VERSION}_arm64.deb\`
+- **Linux rpm** (Fedora, openSUSE Tumbleweed) — \`term.hut-${VERSION}-1.x86_64.rpm\`, \`term.hut-${VERSION}-1.aarch64.rpm\`
+  (\`sudo dnf install ./term.hut-${VERSION}-1.x86_64.rpm\`)
+- **Arch / Omarchy** (AUR) — \`yay -S term-hut-bin\`
 - **Linux Flatpak** (any distro) — \`term.hut_${VERSION}_x86_64.flatpak\`, \`term.hut_${VERSION}_aarch64.flatpak\`
   (\`flatpak install --user ./term.hut_${VERSION}_x86_64.flatpak\`)
 - **Windows** (via WSL 2) — download and run \`termhut-wsl.cmd\`, or in PowerShell:
   \`& ([scriptblock]::Create((irm https://github.com/$GH_REPO/releases/latest/download/termhut-wsl.ps1)))\`
 - **Container** (web mode) — \`docker pull ghcr.io/hutsonlabs/term.hut:${VERSION}\`
 
-The in-place updater fetches \`latest.json\`, the signed \`.app.tar.gz\` and the debs'
+The in-place updater fetches \`latest.json\`, the signed \`.app.tar.gz\` and the debs' and rpms'
 \`.sig\` files from this release; none of those is meant to be downloaded by hand.
 
 Licensed under the [PolyForm Noncommercial License 1.0.0](https://github.com/HutsonLabs/term.hut/blob/main/LICENSE) —
