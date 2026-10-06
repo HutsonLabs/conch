@@ -264,7 +264,7 @@ const SECTIONS = [
     icon: ICONS.cli,
     fields: [
       { key: "cliLink", type: "cli", label: "Shell command",
-        hint: "Links th into /usr/local/bin so any shell can drive the app." },
+        hint: "Puts th on your PATH so any shell can drive the app." },
     ],
   },
   // GUI only: a browser page served by `th web` can't swap the .app, and the
@@ -590,10 +590,11 @@ class SettingsModal {
     return wrap;
   }
 
-  /// The one row that is not a stored setting: the /usr/local/bin/th symlink.
-  /// Fresh Macs have no writable /usr/local/bin, so the boot-time auto-link
-  /// (cli.rs ensure_cli_symlink) silently can't act there — this button is the
-  /// loud path, and may put up macOS's admin prompt via the backend.
+  /// The one row that is not a stored setting: `th` on PATH (cli.rs cli_plan:
+  /// /usr/local/bin/th, or ~/.local/bin/th for the Flatpak). Fresh Macs and
+  /// most Linux installs have no writable /usr/local/bin, so the boot-time
+  /// auto-link (ensure_cli_symlink) silently can't act there — this button is
+  /// the loud path, and may put up macOS's or polkit's admin prompt.
   cliRow(f) {
     const wrap = div("settings-field");
     const row = div("settings-row");
@@ -618,7 +619,7 @@ class SettingsModal {
       } else if (!s) {
         status.textContent = f.hint;
       } else if (!s.can_install) {
-        status.textContent = "Dev build — only the installed app links the CLI.";
+        status.textContent = "Dev build — only an installed release links the CLI.";
       } else if (s.state === "installed") {
         btn.textContent = "Installed";
         status.textContent = `th is linked at ${s.path}.`;
@@ -631,7 +632,7 @@ class SettingsModal {
         status.textContent = `${s.path} exists but isn't term.hut's — move it aside first.`;
       } else {
         btn.disabled = false;
-        status.textContent = f.hint;
+        status.textContent = `Links th at ${s.path} so any shell can drive the app.`;
       }
     };
     const refresh = () =>

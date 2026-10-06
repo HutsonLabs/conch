@@ -1513,30 +1513,119 @@ fn redirect_logs(path: &str) {
     }
 }
 
-/// Best-effort, every boot: keep `/usr/local/bin/th` pointing at the
-/// installed app's binary, so installing (or updating) the .app is what
-/// installs the CLI — nobody should have to know `th install-cli` exists.
-/// Only acts when running from inside an .app bundle: a dev build out of
-/// target/ must never hijack the symlink. Never clobbers a real file it
-/// didn't create, and stays silent on permission failure (the explicit
-/// `th install-cli` path reports errors instead).
-pub fn ensure_cli_symlink() {
-    let Ok(exe) = std::env::current_exe() else { return };
-    if !exe.to_string_lossy().contains(".app/Contents/MacOS") {
-        return;
-    }
-    retire_legacy_cli_symlink(&exe);
-    let path = std::path::Path::new(CLI_PATH);
-    match std::fs::read_link(path) {
-        Ok(existing) if existing == exe => return,
-        Ok(_) => {
-            // Symlink to an older install location — repoint it.
-            let _ = std::fs::remove_file(path);
+/// What `th` on PATH should be for this copy of the app, or None for a dev
+/// build out of target/, which must never take it over.
+///
+/// - macOS: the binary inside the .app, symlinked at /usr/local/bin/th.
+/// - a Linux deb, rpm or Arch package (anything carrying a bundle marker):
+///   /usr/bin/term-hut, symlinked at the same place.
+/// - the Flatpak (and so WSL): its binary is only reachable inside the
+///   sandbox, so `th` is a two-line `flatpak run` script instead, in
+///   ~/.local/bin — the host's /usr isn't visible from in here, and home is.
+enum CliPlan {
+    Link { path: PathBuf, exe: PathBuf },
+    Script { path: PathBuf, body: String },
+}
+
+const CLI_PATH: &str = "/usr/local/bin/th";
+/// Where releases before the `th` rename put the link.
+const LEGACY_CLI_PATH: &str = "/usr/local/bin/hut";
+/// First line after the shebang of the Flatpak's script: how a later version
+/// recognizes one it wrote, to repoint rather than call it foreign.
+const SCRIPT_MARK: &str = "# term.hut: th runs the Flatpak";
+
+fn cli_plan() -> Option<CliPlan> {
+    let exe = std::env::current_exe().ok()?;
+    #[cfg(target_os = "linux")]
+    {
+        if crate::hostspawn::under_flatpak() {
+            let home = std::env::var("HOME").ok()?;
+            let app_id = std::env::var("FLATPAK_ID").unwrap_or_else(|_| "com.hutsonlabs.termhut".into());
+            return Some(CliPlan::Script {
+                path: PathBuf::from(home).join(".local/bin/th"),
+                body: format!("#!/bin/sh\n{SCRIPT_MARK}\nexec flatpak run {app_id} \"$@\"\n"),
+            });
         }
-        Err(_) if path.exists() => return, // a real file that isn't ours
-        Err(_) => {}
+        tauri::utils::platform::bundle_type()?;
+        return Some(CliPlan::Link { path: CLI_PATH.into(), exe });
     }
-    let _ = std::os::unix::fs::symlink(&exe, path);
+    #[cfg(not(target_os = "linux"))]
+    {
+        exe.to_string_lossy()
+            .contains(".app/Contents/MacOS")
+            .then(|| CliPlan::Link { path: CLI_PATH.into(), exe })
+    }
+}
+
+impl CliPlan {
+    fn path(&self) -> &Path {
+        match self {
+            CliPlan::Link { path, .. } | CliPlan::Script { path, .. } => path,
+        }
+    }
+
+    /// installed | stale | missing | foreign, plus where a stale link points.
+    fn state(&self) -> (&'static str, Option<String>) {
+        match self {
+            CliPlan::Link { path, exe } => match std::fs::read_link(path) {
+                Ok(t) if &t == exe => ("installed", None),
+                Ok(t) => ("stale", Some(t.display().to_string())),
+                Err(_) if path.exists() => ("foreign", None),
+                Err(_) => ("missing", None),
+            },
+            CliPlan::Script { path, body } => match std::fs::read_to_string(path) {
+                Ok(s) if &s == body => ("installed", None),
+                Ok(s) if s.contains(SCRIPT_MARK) => ("stale", None),
+                Err(_) if std::fs::symlink_metadata(path).is_err() => ("missing", None),
+                _ => ("foreign", None),
+            },
+        }
+    }
+
+    /// Put it in place without asking anyone: the boot-time path, and the
+    /// first try of the settings button. Leaves a foreign file alone.
+    fn write_quietly(&self) -> Result<(), String> {
+        let path = self.path();
+        match self.state().0 {
+            "installed" => return Ok(()),
+            "foreign" => return Err(format!("{} exists and isn't term.hut's — move it aside first", path.display())),
+            _ => {}
+        }
+        match self {
+            CliPlan::Link { exe, .. } => {
+                if !path.parent().is_some_and(|d| d.is_dir()) {
+                    return Err(format!("no {}", path.parent().unwrap_or(path).display()));
+                }
+                let _ = std::fs::remove_file(path);
+                std::os::unix::fs::symlink(exe, path).map_err(|e| e.to_string())
+            }
+            CliPlan::Script { body, .. } => {
+                use std::os::unix::fs::PermissionsExt;
+                if let Some(dir) = path.parent() {
+                    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+                }
+                let _ = std::fs::remove_file(path);
+                std::fs::write(path, body).map_err(|e| e.to_string())?;
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+                    .map_err(|e| e.to_string())
+            }
+        }
+    }
+}
+
+/// Best-effort, every boot: keep `th` on PATH pointing at the installed app
+/// (see cli_plan), so installing (or updating) the app is what installs the
+/// CLI — nobody should have to know `th install-cli` exists. A dev build out
+/// of target/ never touches it. Never clobbers a file it didn't create, and
+/// stays silent on permission failure (/usr/local/bin is root-owned on a
+/// fresh Mac and on most Linux installs): the settings button is the loud
+/// path that asks for an admin password.
+pub fn ensure_cli_symlink() {
+    let Some(plan) = cli_plan() else { return };
+    if let CliPlan::Link { exe, .. } = &plan {
+        retire_legacy_cli_symlink(exe);
+    }
+    let _ = plan.write_quietly();
 }
 
 /// The CLI used to install itself as `hut`. Leaving that link behind would
@@ -1554,67 +1643,55 @@ fn retire_legacy_cli_symlink(exe: &Path) {
     }
 }
 
-/// The settings modal's view of the symlink. `state` describes what sits at
-/// /usr/local/bin/th; `can_install` is false for dev builds outside an .app,
-/// which must never take over the link (same rule as ensure_cli_symlink).
+/// The settings modal's view of `th`. `state` describes what sits at `path`;
+/// `can_install` is false for dev builds, which must never take it over
+/// (same rule as ensure_cli_symlink).
 #[derive(serde::Serialize)]
 pub struct CliStatus {
     state: &'static str, // installed | stale | missing | foreign
-    path: &'static str,
+    path: String,
     target: Option<String>, // where a stale link currently points
     can_install: bool,
 }
 
-const CLI_PATH: &str = "/usr/local/bin/th";
-/// Where releases before the `th` rename put the link.
-const LEGACY_CLI_PATH: &str = "/usr/local/bin/hut";
-
 #[tauri::command]
 pub fn cli_status() -> CliStatus {
-    let exe = std::env::current_exe().ok();
-    let can_install = exe
-        .as_ref()
-        .is_some_and(|e| e.to_string_lossy().contains(".app/Contents/MacOS"));
-    let path = std::path::Path::new(CLI_PATH);
-    let (state, target) = match std::fs::read_link(path) {
-        Ok(t) if Some(&t) == exe.as_ref() => ("installed", None),
-        Ok(t) => ("stale", Some(t.display().to_string())),
-        Err(_) if path.exists() => ("foreign", None),
-        Err(_) => ("missing", None),
+    let Some(plan) = cli_plan() else {
+        return CliStatus { state: "missing", path: CLI_PATH.into(), target: None, can_install: false };
     };
-    CliStatus { state, path: CLI_PATH, target, can_install }
+    let (state, target) = plan.state();
+    CliStatus { state, path: plan.path().display().to_string(), target, can_install: true }
 }
 
-/// Install from the settings modal. The boot-time ensure_cli_symlink stays
-/// silent when /usr/local/bin is missing or root-owned (every fresh Mac);
-/// this is the loud path — it tries the plain symlink first and escalates to
-/// one macOS admin prompt that creates the dir and link in a single step.
+/// Install from the settings modal. Tries the quiet write first and, where
+/// /usr/local/bin is missing or root-owned, escalates to one admin prompt
+/// (macOS's, or polkit's on Linux) that creates the dir and link in one step.
 #[tauri::command]
 pub fn cli_install() -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    if !exe.to_string_lossy().contains(".app/Contents/MacOS") {
-        return Err("dev build — only the installed app may own the link".into());
-    }
-    retire_legacy_cli_symlink(&exe);
-    let path = std::path::Path::new(CLI_PATH);
-    match std::fs::read_link(path) {
-        Ok(t) if t == exe => return Ok(()),
-        Ok(_) => {} // stale — ln -sfn (or the direct path below) repoints it
-        Err(_) if path.exists() => {
-            return Err(format!("{CLI_PATH} exists and isn't term.hut's — move it aside first"));
-        }
+    let plan = cli_plan().ok_or("dev build — only an installed release may own the link")?;
+    let CliPlan::Link { path, exe } = &plan else {
+        return plan.write_quietly(); // the Flatpak's script lives in home
+    };
+    retire_legacy_cli_symlink(exe);
+    match plan.write_quietly() {
+        Ok(()) => return Ok(()),
+        Err(e) if plan.state().0 == "foreign" => return Err(e),
         Err(_) => {}
     }
-    // Quiet path: works wherever the boot-time link would have.
-    if path.parent().is_some_and(|d| d.is_dir()) {
-        let _ = std::fs::remove_file(path);
-        if std::os::unix::fs::symlink(&exe, path).is_ok() {
-            return Ok(());
-        }
-    }
-    // Shell-quote the exe path, then AppleScript-quote the whole command.
+    // Shell-quote the exe path for the privileged sh.
     let quoted = format!("'{}'", exe.display().to_string().replace('\'', r"'\''"));
     let sh = format!("/bin/mkdir -p /usr/local/bin && /bin/ln -sfn {quoted} {CLI_PATH}");
+    escalate(&sh)?;
+    match std::fs::read_link(path) {
+        Ok(t) if &t == exe => Ok(()),
+        _ => Err("install ran but the link didn't appear".into()),
+    }
+}
+
+/// Run `sh` as root behind the platform's admin prompt.
+#[cfg(not(target_os = "linux"))]
+fn escalate(sh: &str) -> Result<(), String> {
+    // AppleScript-quote the whole command.
     let script = format!(
         "do shell script \"{}\" with administrator privileges",
         sh.replace('\\', r"\\").replace('"', "\\\"")
@@ -1630,9 +1707,21 @@ pub fn cli_install() -> Result<(), String> {
         }
         return Err(format!("install failed: {}", err.trim()));
     }
-    match std::fs::read_link(path) {
-        Ok(t) if t == exe => Ok(()),
-        _ => Err("install ran but the link didn't appear".into()),
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn escalate(sh: &str) -> Result<(), String> {
+    let out = std::process::Command::new("pkexec")
+        .args(["/bin/sh", "-c", sh])
+        .output()
+        .map_err(|e| format!("pkexec: {e} — or run: sudo term-hut install-cli"))?;
+    match out.status.code() {
+        Some(0) => Ok(()),
+        // 126: the prompt was dismissed; 127: no polkit agent to show one.
+        Some(126) => Err("admin prompt cancelled".into()),
+        Some(127) => Err("no admin prompt available here — run: sudo term-hut install-cli".into()),
+        _ => Err(format!("install failed: {}", String::from_utf8_lossy(&out.stderr).trim())),
     }
 }
 
