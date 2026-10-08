@@ -28,6 +28,7 @@ import { createSpawnGate } from "./spawnGate.js";
 import { connLabel } from "./hostPaths.js";
 import { projectSession, quickSession } from "./shellKeys.js";
 import { tmuxStyle } from "./tmuxStyle.js";
+import { createTmuxStream, resizeLikeTmux, REFRESH_KEY } from "./tmuxStream.js";
 import { accelLabel, activeAnchorOf, targetKey, whereLabel } from "./quickTerm.js";
 
 // The backend's session id for this shell. Not a pane key (`sh_…`), so no
@@ -50,6 +51,11 @@ const term = new Terminal({
   scrollback: settings().termScrollback,
   theme: terminalTheme(),
 });
+let viaTmux = false; // a tmux client is on the PTY (attach)
+// Resized the way tmux resizes the pane behind it (tmuxStream.js).
+const plainResize = term.resize.bind(term);
+term.resize = (cols, rows) =>
+  viaTmux ? resizeLikeTmux(term, plainResize, cols, rows, tmuxStyle().status ? 1 : 0) : plainResize(cols, rows);
 const fit = new FitAddon();
 term.loadAddon(fit);
 term.loadAddon(new WebLinksAddon((_e, uri) => openExternal(uri)));
@@ -64,6 +70,14 @@ try {
 
 const gate = createSpawnGate();
 let attached = null; // targetKey of the shell on screen; null: none yet, or it ended
+// A tmux client's bytes go through the same filter as a pane's (see
+// tmuxStream.js): a full-screen program gets xterm's alternate screen.
+const tstream = createTmuxStream({
+  rows: () => term.rows,
+  onRefresh: () => {
+    if (viaTmux) invoke("pty_write", { termId: TERM_ID, data: REFRESH_KEY }).catch(() => {});
+  },
+});
 
 term.onData((data) => invoke("pty_write", { termId: TERM_ID, data }).catch(() => {}));
 term.onResize(({ cols, rows }) =>
@@ -72,7 +86,9 @@ term.onResize(({ cols, rows }) =>
 new ResizeObserver(() => fit.fit()).observe(host);
 
 listen(`pty://output/${TERM_ID}`, (e) => {
-  if (gate.passesOutput(e.payload.gen)) term.write(new Uint8Array(e.payload.bytes));
+  if (!gate.passesOutput(e.payload.gen)) return;
+  const bytes = new Uint8Array(e.payload.bytes);
+  term.write(viaTmux ? tstream.feed(bytes) : bytes);
 });
 listen(`pty://exit/${TERM_ID}`, (e) => {
   if (!gate.passesExit(e.payload?.gen)) return;
@@ -106,6 +122,9 @@ async function attach(anchor) {
   const session = await sessionFor(anchor, project);
   const token = gate.begin();
   term.reset();
+  viaTmux = !!session;
+  tstream.reset();
+  term.options.scrollOnEraseInDisplay = viaTmux; // see terminals.js spawn
   try {
     const gen = await invoke("pty_spawn", {
       termId: TERM_ID,

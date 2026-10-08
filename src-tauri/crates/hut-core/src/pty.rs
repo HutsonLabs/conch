@@ -283,6 +283,21 @@ impl TmuxStyle {
     }
 }
 
+/// Prefixed to the outer title while the pane's program is on tmux's
+/// alternate screen (`#{alternate_on}`). U+2063 INVISIBLE SEPARATOR: no title
+/// starts with it, and another terminal attached to the server shows nothing.
+/// terminals.js strips it (tmuxStream.js ALT_MARK).
+pub const ALT_MARK: char = '\u{2063}';
+
+/// `user-keys` slots and the sequences behind them: noncharacter-adjacent
+/// private-use code points no keyboard produces. term.hut writes them into
+/// the client's input (tmuxStream.js REFRESH_KEY / COPY_MODE_KEY). High
+/// slots, out of the way of a user's own `user-keys` in tmux.local.conf.
+pub const REFRESH_USER_KEY: u32 = 90;
+pub const REFRESH_KEY: char = '\u{10FFFD}';
+pub const COPY_MODE_USER_KEY: u32 = 91;
+pub const COPY_MODE_KEY: char = '\u{10FFFC}';
+
 /// The whole config. `tmux_bin` is interpolated into the one hook that has
 /// to call tmux back (see below); it is an absolute path locally and the
 /// literal `$TMUXBIN` remotely, where the file is written through an
@@ -290,7 +305,7 @@ impl TmuxStyle {
 /// contain `$`, a backtick or a backslash (shells.rs `conf_is_heredoc_safe`
 /// pins it).
 ///
-/// What the settings are for, in three groups:
+/// What the settings are for, in four groups:
 ///
 /// * **Fidelity for TUIs** — `claude`, `nvim`, `lazygit` and friends. True
 ///   colour and hyperlinks through to the outer terminal; OSC 52 so a copy
@@ -300,6 +315,16 @@ impl TmuxStyle {
 ///   arrive as the distinct keys Claude Code binds; a 10 ms escape delay
 ///   instead of the 500 ms default that makes every Esc in a TUI feel stuck;
 ///   focus events for editors that reload on focus.
+///
+/// * **Scrollback belongs to term.hut** — tmux draws on the outer terminal's
+///   main screen and scrolls it with line feeds, so the lines a pane scrolls
+///   off pile up in term.hut's scrollback, where command blocks, ⌘↑ prompt
+///   jumps and ⌘F work exactly as in a plain shell; the wheel is term.hut's
+///   unless the program in the pane asks for the mouse; and a full-screen
+///   program flags the title so term.hut can give it the alternate screen
+///   (tmuxStream.js). tmux's own history stays the exact record — it drops
+///   lines from the outer screen when one read scrolls a pane by more than
+///   its height — and the copy-mode key opens it.
 ///
 /// * **Windows belong to panes** — names are ours and programs may not
 ///   rename them (the pane's identity lives in `@hut`, and the name matches
@@ -343,9 +368,31 @@ pub fn render_conf(style: &TmuxStyle, tmux_bin: &str, version: &str) -> String {
         out.push_str("set -g allow-passthrough on\n");
     }
     out.push_str("set -g history-limit 50000\n");
-    out.push_str("set -g mouse on\n");
     out.push_str("set -g bell-action any\n");
     out.push_str("set -g visual-bell off\n\n");
+
+    out.push_str("# --- Scrollback belongs to term.hut ------------------------------------------\n");
+    // The outer terminal never switches to its alternate screen (smcup@
+    // rmcup@), and tmux scrolls it with line feeds rather than SU (indn@), so
+    // every line that scrolls off a pane lands in term.hut's own scrollback,
+    // where command blocks, prompt jumps and find can reach it.
+    out.push_str("set -s terminal-overrides \"xterm*:smcup@:rmcup@:indn@\"\n");
+    // The wheel and drags belong to term.hut: tmux asks for the mouse only
+    // when the program in the pane does (vim, Claude Code), and passes it on.
+    out.push_str("set -g mouse off\n");
+    // A full-screen program in the pane (vim, less) flags the outer title
+    // with ALT_MARK, which is term.hut's cue to put its own terminal on the
+    // alternate screen for as long as the program runs.
+    out.push_str(&format!(
+        "set -g set-titles-string \"#{{?alternate_on,{ALT_MARK},}}#{{pane_title}}\"\n"
+    ));
+    // Two keys nobody can type, for term.hut to send: repaint this client
+    // (after it switches screens), and enter copy mode (tmux's exact history).
+    out.push_str(&format!("set -s user-keys[{REFRESH_USER_KEY}] \"{REFRESH_KEY}\"\n"));
+    out.push_str(&format!("set -s user-keys[{COPY_MODE_USER_KEY}] \"{COPY_MODE_KEY}\"\n"));
+    out.push_str(&format!("bind -n User{REFRESH_USER_KEY} refresh-client\n"));
+    out.push_str(&format!("bind -n User{COPY_MODE_USER_KEY} copy-mode\n"));
+    out.push_str("\n");
 
     out.push_str("# --- Windows belong to term.hut panes ---------------------------------------\n");
     out.push_str("set -g allow-rename off\n");
@@ -355,7 +402,6 @@ pub fn render_conf(style: &TmuxStyle, tmux_bin: &str, version: &str) -> String {
     out.push_str("set -g detach-on-destroy on\n");
     out.push_str("set -g exit-empty on\n");
     out.push_str("set -g set-titles on\n");
-    out.push_str("set -g set-titles-string \"#{pane_title}\"\n");
     out.push_str(
         "set -g update-environment \"DISPLAY KRB5CCNAME SSH_ASKPASS SSH_AUTH_SOCK SSH_AGENT_PID SSH_CONNECTION WINDOWID XAUTHORITY CLAUDE_CODE_SSE_PORT ENABLE_IDE_INTEGRATION\"\n",
     );
@@ -370,6 +416,9 @@ pub fn render_conf(style: &TmuxStyle, tmux_bin: &str, version: &str) -> String {
 
     out.push_str("# --- Looks like the app -----------------------------------------------------\n");
     out.push_str(&format!("set -g status {}\n", if s.status { "on" } else { "off" }));
+    // Bottom is load-bearing: tmux scrolls a pane inside a region that stops
+    // above the status line, and xterm keeps a scrolled-off line only when
+    // that region starts at the top row.
     out.push_str("set -g status-position bottom\n");
     out.push_str("set -g status-interval 5\n");
     out.push_str("set -g status-justify left\n");
@@ -600,6 +649,25 @@ impl Tmux {
             let _ = self.run(&["kill-window", "-t", id]);
         }
         Ok(())
+    }
+
+    /// A pane's whole text — tmux's history and its screen, wrapped lines
+    /// joined — by identity (`hut_…`, matched as [`Tmux::kill`] does). The
+    /// exact record of what the shell printed, for a command block whose
+    /// rows tmux dropped from the outer screen (tmuxStream.js). Read-only.
+    pub fn capture(&self, session: &str) -> Result<String, CoreError> {
+        check_session(session)?;
+        let listing = self.run(&["list-windows", "-a", "-F", "#{window_id}\t#{@hut}\t#{window_name}"])?;
+        let id = listing
+            .lines()
+            .find_map(|line| {
+                let mut f = line.splitn(3, '\t');
+                let (id, hut, name) = (f.next()?, f.next()?, f.next()?);
+                (hut == session || (hut.is_empty() && name == session)).then(|| id.to_string())
+            })
+            .ok_or_else(|| CoreError::Process(format!("no tmux window for {session}")))?;
+        check_window_id(&id)?;
+        self.run(&["capture-pane", "-p", "-J", "-S", "-", "-E", "-", "-t", &id])
     }
 
     /// Load the config into a running server (a theme switch); no server

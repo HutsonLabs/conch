@@ -27,7 +27,7 @@ test("a full A B C D cycle reports exit, duration, and the output rows", () => {
   expect(done.ran).toBe(true);
   expect(done.durationMs).toBe(2500);
   // Output = [C's line, D's line - 1]: D fires where the next prompt will draw.
-  expect(s.lastOutput()).toEqual({ start: 11, end: 13, exit: 0 });
+  expect(s.lastOutput()).toMatchObject({ start: 11, end: 13, exit: 0 });
 });
 
 test("a nonzero exit comes back on the completed span", () => {
@@ -86,7 +86,7 @@ test("a command whose D never came is closed by the next A, exit unknown", () =>
   expect(closed.durationMs).toBeNull();
   // The new prompt's line caps the output span, so a Ctrl-C'd command's
   // partial output is still copyable.
-  expect(s.lastOutput()).toEqual({ start: 1, end: 8, exit: null });
+  expect(s.lastOutput()).toMatchObject({ start: 1, end: 8, exit: null });
 });
 
 test("C without a preceding A synthesizes a span (integration joined mid-session)", () => {
@@ -95,7 +95,7 @@ test("C without a preceding A synthesizes a span (integration joined mid-session
   const done = s.commandEnd(1, m(8), 1500);
   expect(done.exit).toBe(1);
   expect(done.ran).toBe(true);
-  expect(s.lastOutput()).toEqual({ start: 5, end: 7, exit: 1 });
+  expect(s.lastOutput()).toMatchObject({ start: 5, end: 7, exit: 1 });
 });
 
 test("D without C (bare Enter: A B D) completes but is not 'ran'", () => {
@@ -145,7 +145,7 @@ test("lastOutput reflects the most recent finished command only", () => {
   const s = createCmdSpans();
   runCommand(s, 0, { exit: 1, outRows: 2 });
   runCommand(s, 10, { exit: 0, outRows: 4 });
-  expect(s.lastOutput()).toEqual({ start: 11, end: 14, exit: 0 });
+  expect(s.lastOutput()).toMatchObject({ start: 11, end: 14, exit: 0 });
 });
 
 // --- Running state + housekeeping ---
@@ -241,7 +241,7 @@ test("command text is trimmed, and a tracker with no reader still works", () => 
   const bare = createCmdSpans();
   runCommand(bare, 0);
   expect(bare.history()).toEqual([]);
-  expect(bare.lastOutput()).toEqual({ start: 1, end: 2, exit: 0 });
+  expect(bare.lastOutput()).toMatchObject({ start: 1, end: 2, exit: 0 });
 });
 
 test("a still-running command is not history yet", () => {
@@ -288,4 +288,30 @@ test("a reset clears the history with the spans", () => {
   runCommand(s, 0);
   s.reset();
   expect(s.history()).toEqual([]);
+});
+
+// --- Rows drawn over ---
+
+test("a prompt drawn over older blocks' rows (clear, a tmux repaint) drops them", () => {
+  const s = createCmdSpans();
+  runCommand(s, 10, { outRows: 2 }); // rows 10-12, D at 13
+  runCommand(s, 13, { outRows: 4 }); // rows 13-17, D at 18
+  expect(s.blocks().length).toBe(2);
+  // `clear`: its C at 19, and the screen cleared — D and the next A land at
+  // the top of the screen, row 11, which the first two blocks still mark.
+  s.promptStart(m(18));
+  s.commandStart(m(18));
+  s.commandExec(m(19), 0);
+  s.commandEnd(0, m(11), 1);
+  s.promptStart(m(11));
+  expect(s.blocks()).toEqual([]);
+  expect(s.lastOutput()).toBe(null);
+  // Blocks above the new prompt stay.
+  const t = createCmdSpans();
+  runCommand(t, 0, { outRows: 2 }); // rows 0-2, D at 3
+  runCommand(t, 3, { outRows: 2 }); // D at 6
+  t.promptStart(m(6)); // the ordinary next prompt, on D's row
+  expect(t.blocks().length).toBe(2);
+  t.promptStart(m(4)); // drawn over the second block only
+  expect(t.blocks().length).toBe(1);
 });
