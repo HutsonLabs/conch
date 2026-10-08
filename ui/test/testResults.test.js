@@ -10,8 +10,9 @@ import { join } from "path";
 import {
   parseJUnit, parseJestJson, parseJsText, parseCargo, parsePytest, parseGo, parseOutput, parseReport,
   combine, failureLocation, shortMessage, summaryText, matchResult, mergeResults, fixMessage, sameFile,
+  isRunCommand, watchTick, IDLE_TICKS,
 } from "../src/testResults.js";
-import { findRunnables } from "../src/runnables.js";
+import { findRunnables, buildRun } from "../src/runnables.js";
 
 const fixture = (n) => readFileSync(join(import.meta.dir, "support", n), "utf8");
 const brief = (rs) => rs.map((r) => `${r.status} ${r.chain.join(" > ")}${r.line ? ` @${r.line}` : ""}`);
@@ -403,4 +404,86 @@ test("fixMessage: the test, file:line, the failure fenced, the command", () => {
   expect(msg.endsWith("\n")).toBe(false); // the user presses ↩, never the app
   // A failure with backticks in it can't close the fence early.
   expect(fixMessage({ name: "a", file: "f", message: "```x```" })).toContain("````console");
+});
+
+// --- Knowing the run's block (runGutterUi.js's nextBlock match) ---------------
+
+describe("isRunCommand", () => {
+  const T = (chain, type = "test") => ({ type, chain, name: chain.at(-1) });
+  const cargo = buildRun({ runner: "cargo", root: "/r", crate: null }, [], { file: "/r/src/ports.rs", cwd: "/r" });
+  const goRun = buildRun({ runner: "go", root: "/r" }, [T(["TestParsePorts"])], { file: "/r/ports/ports_test.go", cwd: "/elsewhere" });
+  const bun = buildRun({ runner: "bun", root: "/r" }, [T(["splitTree"], "suite")],
+    { file: "/r/ui/test/splitTree.test.js", cwd: "/r", reporter: "/tmp/term-hut-run-abc1.xml" });
+
+  test("the rows exactly as typed", () => {
+    expect(cargo && goRun && bun).toBeTruthy();
+    expect(isRunCommand(cargo.typed, cargo)).toBe(true);
+    expect(isRunCommand(goRun.typed, goRun)).toBe(true);
+    expect(isRunCommand(bun.typed, bun)).toBe(true);
+  });
+
+  test("a zsh RPROMPT trailing the command on its row", () => {
+    expect(isRunCommand(`${cargo.typed}                                10:42`, cargo)).toBe(true);
+    expect(isRunCommand(`${goRun.typed}            main ✚ 1  10:42:07`, goRun)).toBe(true);
+    expect(isRunCommand(`${bun.typed}     ⏎ 1`, bun)).toBe(true);
+  });
+
+  test("a leading prompt the shell didn't mark with B", () => {
+    expect(isRunCommand(`~/r on main ❯ ${cargo.typed}`, cargo)).toBe(true);
+    expect(isRunCommand(`$ ${goRun.typed}   10:42`, goRun)).toBe(true);
+  });
+
+  test("a long command wrapped over rows, joined with or without the space the break fell on", () => {
+    const t = goRun.typed;
+    const cut = t.indexOf(" ", 12);
+    expect(isRunCommand(`${t.slice(0, cut)}${t.slice(cut + 1)}`, goRun)).toBe(true); // space lost at the wrap
+    expect(isRunCommand(`${t.slice(0, 20)}\n${t.slice(20)}`, goRun)).toBe(true); // a hard row break
+    expect(isRunCommand(t.replace(/ /g, "   "), goRun)).toBe(true);
+  });
+
+  test("another command isn't the run; the reporter's path alone is", () => {
+    expect(isRunCommand("ls -la", cargo)).toBe(false);
+    expect(isRunCommand("cargo build", cargo)).toBe(false);
+    expect(isRunCommand("bun test ./other.test.js", bun)).toBe(false);
+    // The rows lost the head of a wrapped command but kept the reporter path.
+    expect(isRunCommand("…-outfile=/tmp/term-hut-run-abc1.xml   10:42", bun)).toBe(true);
+  });
+
+  test("rows that couldn't be read are the run's (the shell was idle when it was typed)", () => {
+    expect(isRunCommand("", cargo)).toBe(true);
+    expect(isRunCommand(null, cargo)).toBe(true);
+  });
+});
+
+describe("watchTick", () => {
+  const ticks = (rows) => {
+    let state = null;
+    for (const [i, row] of rows.entries()) {
+      const r = watchTick(state, row);
+      state = r.state;
+      if (r.stop) return { at: i, stop: r.stop };
+    }
+    return { at: -1, stop: null };
+  };
+  const idle = { running: false };
+  const busy = { running: true };
+
+  test("a closed shell stops at once", () => {
+    expect(ticks([busy, null])).toEqual({ at: 1, stop: "closed" });
+  });
+
+  test("running keeps it waiting however long", () => {
+    expect(ticks(Array(100).fill(busy)).stop).toBe(null);
+  });
+
+  test("back at the prompt after running, with nothing recognised: a short grace", () => {
+    expect(ticks([busy, busy, ...Array(IDLE_TICKS.afterRun).fill(idle)])).toEqual({ at: 1 + IDLE_TICKS.afterRun, stop: "idle" });
+    // A blip back to running resets the count.
+    expect(ticks([busy, idle, busy, idle]).stop).toBe(null);
+  });
+
+  test("never seen running (no shell integration, or too quick to catch): a longer grace", () => {
+    expect(ticks(Array(IDLE_TICKS.neverRan - 1).fill(idle)).stop).toBe(null);
+    expect(ticks(Array(IDLE_TICKS.neverRan).fill(idle))).toEqual({ at: IDLE_TICKS.neverRan - 1, stop: "idle" });
+  });
 });
