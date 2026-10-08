@@ -240,8 +240,10 @@ for d in "$root"/*/; do
   live=false
   hut_alive "$d" && live=true
   sz=$(wc -c < "$d/out.ndjson" 2>/dev/null | tr -d ' '); [ -n "$sz" ] || sz=0
-  mt=$(stat -f %m "$d/out.ndjson" 2>/dev/null || stat -c %Y "$d/out.ndjson" 2>/dev/null || echo 0)
-  [ -n "$mt" ] || mt=0
+  # GNU/busybox first: GNU `stat -f` is --file-system and succeeds, printing
+  # filesystem info that kills the arithmetic below; BSD rejects -c instead.
+  mt=$(stat -c %Y "$d/out.ndjson" 2>/dev/null || stat -f %m "$d/out.ndjson" 2>/dev/null || echo 0)
+  case "$mt" in ''|*[!0-9]*) mt=0;; esac
   if [ "$live" = false ] && [ $((now - mt)) -gt {prune} ]; then rm -rf "$d"; continue; fi
   printf '{{"id":"%s","live":%s,"pid":%s,"bytes":%s,"mtime":%s,"meta":[' "$id" "$live" "$pid" "$sz" "$mt"
   awk 'NF{{printf "%s%s", sep, $0; sep=","}}' "$d/meta.jsonl"

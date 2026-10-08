@@ -5,7 +5,8 @@
 # web-mode image) from release-linux.yml on GitHub-hosted runners.
 #
 # One self-hosted runner:
-#   [self-hosted, dmg]  — Hutson's mac. Holds the Developer ID + updater keys
+#   [self-hosted, dmg]  — the M4 mini, 10.1.2.2 (runner m4mini-dmg in
+#                         ~/actions-runner-termhut, a LaunchAgent). Holds the Developer ID + updater keys
 #                         (term-hut-signing keychain, unlocked via
 #                         SIGNING_KEYCHAIN_PASSWORD in .env) and the
 #                         notarization creds. The release job symlinks
@@ -117,6 +118,18 @@ jobs:
       - name: build dmg
         id: cut
         run: |
+          # bundle_dmg.sh lays out the installer window over Finder Apple
+          # events. A runner that macOS hasn't granted Automation access (a
+          # new LaunchAgent: the consent prompt sits unanswered) times out
+          # with -1712 deep in the build; probe first and fall back to CI=true,
+          # which only skips the cosmetic layout pass. Allowing the prompt once
+          # on the mac restores the styled window.
+          if ! osascript -e 'with timeout of 20 seconds' \
+                 -e 'tell application "Finder" to return name of startup disk' \
+                 -e 'end timeout' >/dev/null 2>&1; then
+            echo "::warning::Finder didn't answer Apple events — building the dmg without its window layout (CI=true)"
+            export CI=true
+          fi
           scripts/release.sh
           VERSION="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' src-tauri/tauri.conf.json)"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
