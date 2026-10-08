@@ -233,15 +233,18 @@ fn a_watch_survives_a_proxy_kill_and_reconnect() {
     let daemon = fx.home.daemon_pid("ws");
 
     fx.client.kill_proxy();
-    std::fs::create_dir_all(root.join("while-away")).unwrap();
-    std::fs::write(root.join("while-away/x.txt"), "x").unwrap();
+    // A write into a directory the watch already covers: a file inside a
+    // directory created while away is only seen on macOS — Linux's inotify
+    // reports the new directory against its parent, and its contents only
+    // once a watch on it exists.
+    std::fs::write(root.join("src/while-away.txt"), "x").unwrap();
     std::thread::sleep(Duration::from_millis(1000));
 
     let ack = fx.client.reconnect(&fx.home, "ws");
     assert_eq!(ack.lost_events, 0, "nothing overflowed");
     assert_eq!(fx.home.daemon_pid("ws"), daemon, "same daemon");
     assert!(
-        fx.client.wait_event(Duration::from_secs(1), changed(&root, &root.join("while-away"))).is_some(),
+        fx.client.wait_event(Duration::from_secs(1), changed(&root, &root.join("src"))).is_some(),
         "the change made while detached was not replayed: {:?}",
         fx.client.events
     );
