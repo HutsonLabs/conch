@@ -197,6 +197,132 @@ pub fn file_diff(path: &Path, file: &str, staged: bool) -> Result<String, CoreEr
     Ok(run(path, &["diff", "--no-index", "--", "/dev/null", file])?.stdout)
 }
 
+/// How many changed files an agent review is given the HEAD side of; past
+/// it, `capped` says so.
+pub const REVIEW_MAX_FILES: usize = 300;
+
+/// A HEAD side larger than this (2 MiB, local history's own limit) isn't
+/// shipped: the review names the file and leaves it to the git view.
+pub const REVIEW_MAX_BYTES: usize = 2 * 1024 * 1024;
+
+/// One changed file of an agent review. `path` is relative to the directory
+/// asked about; `head` is the file at HEAD (None when it is new there, or
+/// when `skip` says why it isn't sent: "binary" or "large").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReviewFile {
+    pub path: String,
+    /// "modified", "added", "deleted" or "untracked".
+    pub status: &'static str,
+    pub head: Option<String>,
+    pub skip: Option<&'static str>,
+}
+
+/// The work tree's changes against HEAD under one directory, each with its
+/// HEAD text: what an agent review (#3) diffs against when the file's local
+/// history has no version from before the agent touched it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReviewBase {
+    pub files: Vec<ReviewFile>,
+    pub capped: bool,
+    pub branch: Option<String>,
+}
+
+/// [`ReviewBase`] for `path`: staged and unstaged changes against HEAD
+/// (`--relative`, so a subdirectory's review stays inside it; renames as a
+/// delete and an add, which is what the work tree holds) plus untracked
+/// files, in one call so a remote review costs one round trip. An unborn
+/// HEAD has nothing to compare against: everything in the index is added.
+pub fn review_base(path: &Path) -> Result<ReviewBase, CoreError> {
+    let head = rev_exists(path, "HEAD");
+    let listed = if head {
+        git_out(
+            path,
+            &[
+                "diff",
+                "--name-status",
+                "--no-renames",
+                "--relative",
+                "-z",
+                "HEAD",
+            ],
+        )?
+    } else {
+        git_out(
+            path,
+            &[
+                "diff",
+                "--cached",
+                "--name-status",
+                "--no-renames",
+                "--relative",
+                "-z",
+            ],
+        )?
+    };
+    let mut changed: Vec<(String, &'static str)> = Vec::new();
+    let mut fields = listed.split('\0').filter(|s| !s.is_empty());
+    while let (Some(letter), Some(file)) = (fields.next(), fields.next()) {
+        let status = match letter.chars().next() {
+            Some('A') => "added",
+            Some('D') => "deleted",
+            _ => "modified",
+        };
+        changed.push((file.to_string(), status));
+    }
+    let untracked = git_out(path, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    changed.extend(
+        untracked
+            .split('\0')
+            .filter(|s| !s.is_empty())
+            .map(|f| (f.to_string(), "untracked")),
+    );
+    let capped = changed.len() > REVIEW_MAX_FILES;
+    changed.truncate(REVIEW_MAX_FILES);
+
+    let files = changed
+        .into_iter()
+        .map(|(file, status)| {
+            let (head, skip) = if head && matches!(status, "modified" | "deleted") {
+                review_head(path, &file)
+            } else {
+                (None, None)
+            };
+            ReviewFile {
+                path: file,
+                status,
+                head,
+                skip,
+            }
+        })
+        .collect();
+    let branch = git_out(path, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .ok()
+        .map(|b| b.trim().to_string());
+    Ok(ReviewBase {
+        files,
+        capped,
+        branch,
+    })
+}
+
+/// One file's HEAD text, or why it isn't sent. `./` makes the path relative
+/// to `path` (git's own `HEAD:<path>` is relative to the repo's top).
+fn review_head(path: &Path, file: &str) -> (Option<String>, Option<&'static str>) {
+    let Ok(o) = run(path, &["show", &format!("HEAD:./{file}")]) else {
+        return (None, None);
+    };
+    if !o.success {
+        return (None, None);
+    }
+    if o.stdout.len() > REVIEW_MAX_BYTES {
+        (None, Some("large"))
+    } else if looks_binary(o.stdout.as_bytes()) {
+        (None, Some("binary"))
+    } else {
+        (Some(o.stdout), None)
+    }
+}
+
 /// `diff -U0` of one file, work tree vs index, for the editor's gutter
 /// marks: no context lines, and no pager, color or external diff tool
 /// whatever the user's config says. An untracked file yields "".

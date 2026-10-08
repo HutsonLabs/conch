@@ -272,6 +272,10 @@ fn cases() -> Vec<Case> {
         case("git_diff_stat", |r| json!({ "path": p(r) })),
         case("git_file_diff", |r| json!({ "path": p(r), "file": "README.md", "staged": false }))
             .check(|_, v| assert!(v.as_str().is_some_and(|d| d.contains("+local edit")), "{v}")),
+        case("git_review_base", |r| json!({ "path": p(r) })).check(|_, v| {
+            let readme = v["files"].as_array().and_then(|f| f.iter().find(|f| f["path"] == "README.md"));
+            assert_eq!(readme.map(|f| &f["head"]), Some(&json!("# fixture repo\n")), "{v}");
+        }),
         case("git_gutter_diff", |r| json!({ "path": p(r), "file": "README.md" }))
             .check(|_, v| assert!(v.as_str().is_some_and(|d| d.contains("+local edit")), "{v}")),
         case("git_blame_line", |r| json!({ "path": p(r), "file": "alpha.txt", "line": 1 })),

@@ -196,3 +196,41 @@ fn status_letter_maps_each_porcelain_byte() {
         assert_eq!(git::status_letter(b), want, "{}", b as char);
     }
 }
+
+// --- review_base (agent change review, #3) -----------------------------------------------
+
+/// Every change against HEAD under the directory, with HEAD's text for the
+/// files HEAD has: modified, deleted, added (staged) and untracked, paths
+/// relative to the directory asked about, binaries named and not sent.
+#[test]
+fn review_base_lists_changes_with_their_head_text() {
+    let t = TempDir::new("review");
+    sh(
+        t.path(),
+        "git init -q -b main . && mkdir sub && printf 'one\\n' > sub/a.txt && printf 'gone\\n' > sub/d.txt \
+         && printf 'x\\0y' > sub/bin.dat && printf 'top\\n' > top.txt && git add -A && git commit -q -m init \
+         && printf 'one\\ntwo\\n' > sub/a.txt && rm sub/d.txt && printf 'x\\0z' > sub/bin.dat \
+         && printf 'staged\\n' > sub/s.txt && git add sub/s.txt && printf 'new\\n' > sub/u.txt \
+         && printf 'top2\\n' > top.txt",
+    );
+    let r = hut_core::repo::review_base(&t.path().join("sub")).unwrap();
+    let by = |p: &str| r.files.iter().find(|f| f.path == p).unwrap_or_else(|| panic!("{p} in {:?}", r.files));
+    assert_eq!((by("a.txt").status, by("a.txt").head.as_deref()), ("modified", Some("one\n")));
+    assert_eq!((by("d.txt").status, by("d.txt").head.as_deref()), ("deleted", Some("gone\n")));
+    assert_eq!((by("bin.dat").head.as_deref(), by("bin.dat").skip), (None, Some("binary")));
+    assert_eq!((by("s.txt").status, by("s.txt").head.as_deref()), ("added", None));
+    assert_eq!((by("u.txt").status, by("u.txt").head.as_deref()), ("untracked", None));
+    assert!(!r.files.iter().any(|f| f.path.contains("top")), "outside the directory: {:?}", r.files);
+    assert_eq!(r.branch.as_deref(), Some("main"));
+    assert!(!r.capped);
+}
+
+/// An unborn HEAD: what's staged is added, nothing has a HEAD side.
+#[test]
+fn review_base_on_an_unborn_head() {
+    let t = TempDir::new("review-unborn");
+    sh(t.path(), "git init -q -b main . && printf 'a\\n' > a.txt && git add a.txt && printf 'b\\n' > b.txt");
+    let r = hut_core::repo::review_base(t.path()).unwrap();
+    let got: Vec<_> = r.files.iter().map(|f| (f.path.as_str(), f.status, f.head.is_none())).collect();
+    assert_eq!(got, vec![("a.txt", "added", true), ("b.txt", "untracked", true)]);
+}

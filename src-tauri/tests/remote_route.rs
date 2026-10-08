@@ -362,6 +362,7 @@ fn read_cases(fx: &Fixture) -> Vec<(&'static str, Value)> {
         ("git_status", json!({ "path": r })),
         ("git_diff_stat", json!({ "path": r })),
         ("git_file_diff", json!({ "path": r, "file": "README.md", "staged": false })),
+        ("git_review_base", json!({ "path": r })),
         ("git_gutter_diff", json!({ "path": r, "file": "README.md" })),
         ("git_blame_line", json!({ "path": r, "file": "alpha.txt", "line": 1 })),
         ("git_log", json!({ "path": r, "limit": 10, "skip": 0 })),

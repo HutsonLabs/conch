@@ -179,6 +179,8 @@ static COMMAND_CAPS: &[CommandCap] = &[
     read("git_status", On(Git)),
     read("git_diff_stat", On(Git)),
     read("git_file_diff", On(Git)),
+    // The agent review (#3): changes against HEAD with their HEAD text.
+    read("git_review_base", On(Git)),
     read("git_gutter_diff", On(Git)),
     read("git_blame_line", On(Git)),
     read("git_log", On(Git)),

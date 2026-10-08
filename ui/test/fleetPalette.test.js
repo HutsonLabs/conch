@@ -149,6 +149,7 @@ let ran = []; // resume lines spawned into a terminal tab
 let toasts = []; // [message, kind]
 let copied = []; // clipboard writes
 let log = []; // anchor verbs and spawns, interleaved, to pin their order
+let reviewed = []; // agent ids handed to the change review (⌘⇧Y)
 
 const doc = {
   body: new FakeElement("body"),
@@ -209,6 +210,7 @@ beforeAll(async () => {
     log.push(["run", cmd]);
   });
   mod._setToastForTest((message, kind) => toasts.push([String(message), kind]));
+  mod._setReviewForTest(async (agent) => reviewed.push(agent.id));
   globalThis.navigator = { clipboard: { writeText: (t) => (copied.push(t), Promise.resolve()) } };
 });
 
@@ -300,6 +302,7 @@ beforeEach(() => {
   toasts = [];
   copied = [];
   log = [];
+  reviewed = [];
   anchorState = [];
   anchorCalls = [];
   doc.body.childNodes = [];
@@ -436,9 +439,10 @@ test("footer hints are the mockup's, with the right-aligned provenance note", as
   const spans = foot.children;
   expect(spans[0].textContent).toBe("↵ open");
   expect(spans[1].textContent).toBe("⌘↵ open + anchor");
-  expect(spans[2].textContent).toBe("esc close");
-  // Three keys, then the note: nothing that stops or deletes an agent.
-  expect(spans.length).toBe(4);
+  expect(spans[2].textContent).toBe("⌘⇧Y review changes");
+  expect(spans[3].textContent).toBe("esc close");
+  // Four keys, then the note: nothing that stops or deletes an agent.
+  expect(spans.length).toBe(5);
   const note = foot.querySelector(".qf-note");
   expect(note.textContent).toBe("status from ~/.term-hut/agents — no attach needed");
 });
@@ -515,6 +519,16 @@ test("↵ resumes the agent's own session in a terminal tab, in its cwd", async 
   expect(anchorCalls).toEqual([]);
   // Nobody is left to hear a broadcast: the palette opens the agent itself.
   expect(winEvents.map((e) => e.type)).not.toContain("agent-open");
+});
+
+test("⌘⇧Y closes the palette and reviews the selected agent's changes — nothing resumed", async () => {
+  await open();
+  fire(input(), "keydown", { key: "Y", metaKey: true, shiftKey: true });
+  await settle();
+  expect(pal()).toBeNull();
+  expect(reviewed).toEqual(["a1"]);
+  expect(ran).toEqual([]);
+  expect(anchorCalls).toEqual([]);
 });
 
 test("⌘↵ opens AND anchors: creates the local anchor, then resumes in it", async () => {

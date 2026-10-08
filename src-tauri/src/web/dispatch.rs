@@ -608,6 +608,9 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         )?),
         // The editor's change gutter (ui/src/gitFile.js): `-U0` against the
         // index, on the file's own host.
+        // The agent review (ui/src/agentReviewUi.js): every change against
+        // HEAD under the agent's cwd, with HEAD's text, on its own host.
+        "git_review_base" => j(crate::worktrees::git_review_base(arg(&a, "path")?, arg(&a, "conn")?)?),
         "git_gutter_diff" => j(crate::worktrees::git_gutter_diff(
             arg(&a, "path")?,
             arg(&a, "file")?,
