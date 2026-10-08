@@ -34,6 +34,7 @@ import { initEditorTerminal } from "./editorTerminalUi.js";
 import { initLspStatus } from "./lspStatusUi.js";
 import { initLspAutoInstall } from "./lspAutoInstallUi.js";
 import { openCmdPalette } from "./cmdPalette.js";
+import { openTermAsk } from "./termAskUi.js";
 import { openQuickOpen } from "./quickopen.js";
 import { openProjectSearch } from "./searchPanel.js";
 import { initLinks } from "./links.js";
@@ -403,6 +404,13 @@ async function bootstrap() {
     commandHistory: () => {
       setPanel("terminal", true);
       openCmdPalette();
+    },
+    // ⌘I — describe a command, claude writes it (termAskUi.js). From the
+    // command palette the terminal may be hidden; the popover floats over
+    // the shell it will type into, so that shell has to be on screen.
+    termAsk: () => {
+      setPanel("terminal", true);
+      openTermAsk();
     },
     // ⌘D / ⌘⇧D — split the focused terminal. Bring the pane on screen first;
     // splitting a hidden terminal would look like nothing happened.

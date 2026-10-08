@@ -750,6 +750,8 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             crate::complete::claude_complete_cancel(app.state(), arg(&a, "id")?);
             Ok(Value::Null)
         }
+        // The terminal's ⌘I context: the anchor's host, local or over SSH.
+        "host_facts" => j(crate::complete::host_facts(app.state(), arg(&a, "conn")?)),
         "agents_list" => j(crate::agents::agents_list(arg(&a, "conn")?)?),
         // The new-agent dialog's launch seam (E10), on this machine: a launch
         // on an SSH host was routed to its session above.

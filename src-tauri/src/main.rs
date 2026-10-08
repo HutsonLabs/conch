@@ -2520,6 +2520,7 @@ fn main() {
             claude::claude_trust_grant,
             complete::claude_complete,
             complete::claude_complete_cancel,
+            complete::host_facts,
             agents::agents_list,
             fleet::fleet_list,
             new_agent::new_agent_launch,
