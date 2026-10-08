@@ -748,6 +748,30 @@ fn release_gui_window(app: &tauri::AppHandle, label: &str) {
     }
 }
 
+/// The GUI windows that count as windows: every webview but the quick
+/// terminal's (quick.rs), which is built hidden at boot and is no more a
+/// window the user has open than the hotkey is. state.json's `gui` flag,
+/// `th web stop`, the shell sweeps and quitting with the last window all go
+/// by these.
+pub(crate) fn gui_window_labels(app: &tauri::AppHandle) -> Vec<String> {
+    app.webview_windows().into_keys().filter(|l| l != quick::QUICK_WINDOW).collect()
+}
+
+/// Is any GUI window open (gui_window_labels)?
+pub(crate) fn has_gui_window(app: &tauri::AppHandle) -> bool {
+    app.webview_windows().keys().any(|l| l != quick::QUICK_WINDOW)
+}
+
+/// `label` names a live window again (open_window, quick.rs build): a spawn
+/// from its new page must not be refused as one from the closed window that
+/// last had the label.
+pub(crate) fn reopen_gui_label(app: &tauri::AppHandle, label: &str) {
+    if let Some(state) = app.try_state::<AppState>() {
+        let _sessions = state.sessions.lock().unwrap();
+        state.gui_closed.lock().unwrap().remove(label);
+    }
+}
+
 /// Mark `label` closed and hang up every shell it owns, in one critical
 /// section with spawn_session's claim: a spawn either claimed first (and is
 /// hung up here) or claims after (and is refused).
@@ -786,7 +810,7 @@ fn gui_owned_terms(state: &AppState, label: &str) -> Vec<String> {
 /// persisted panes of exactly these (their uistate blobs) before it sweeps.
 #[tauri::command]
 fn gui_windows(app: tauri::AppHandle) -> Vec<String> {
-    app.webview_windows().into_keys().collect()
+    gui_window_labels(&app)
 }
 
 /// True if any session — live, or a spawn still in flight (Pending) —
@@ -1739,11 +1763,30 @@ fn install_menu(app: &tauri::App) -> tauri::Result<()> {
 ///
 /// Not while the quick terminal has focus: it is one shell, with no tabs or
 /// files for a File-menu pick to act on, and the window behind it isn't the
-/// one being looked at (⇧⌘W would close a tab there). Only ⌘, gets through.
+/// one being looked at (⇧⌘W would close a tab there). Only ⌘, gets through,
+/// and brings that window forward to open Settings in.
 #[cfg(target_os = "macos")]
 fn emit_to_focused(app: &tauri::AppHandle, event: &str, id: &str) {
-    if event != "menu://settings" && quick::is_focused(app) {
-        return;
+    if quick::is_focused(app) {
+        if event != "menu://settings" {
+            return;
+        }
+        // Settings opens in a real window, which is behind this one: put
+        // the quick terminal away and bring that window forward first, or
+        // the modal opens where nobody can see it.
+        quick::dismiss(app);
+        match front_window(app).and_then(|l| app.get_webview_window(&l)) {
+            Some(w) => {
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+            // No window to open it in (a `th web` daemon): open main. Its
+            // page isn't up to hear the event yet; ⌘, again will be.
+            None => {
+                create_main_window(app);
+                return;
+            }
+        }
     }
     if let Some(label) = front_window(app) {
         let _ = app.emit(event, serde_json::json!({ "id": id, "window": label }));
@@ -1965,10 +2008,7 @@ fn open_window(app: &tauri::AppHandle) {
     let mut config = main_window_config(app);
     config.label = format!("win-{n}");
     // The label is live again: its spawns are this new page's.
-    if let Some(state) = app.try_state::<AppState>() {
-        let _sessions = state.sessions.lock().unwrap();
-        state.gui_closed.lock().unwrap().remove(&config.label);
-    }
+    reopen_gui_label(app, &config.label);
     // `born` tells this window's page apart from an earlier window that had
     // the same number: a blob left behind by one (the app quit with it open)
     // is a stale layout whose shells are gone, not this window's to restore.
@@ -2668,7 +2708,22 @@ fn main() {
                 // snapshots and layout blob (ui/src/shellPersist.js).
                 if label != MAIN_WINDOW {
                     release_gui_window(app, label);
-                    let _ = app.emit("gui://window-closed", serde_json::json!({ "label": label }));
+                    if label != quick::QUICK_WINDOW {
+                        let _ = app.emit("gui://window-closed", serde_json::json!({ "label": label }));
+                    }
+                }
+                // The last real window closing quits, as it did before the
+                // quick terminal: Tauri exits when the registry empties, and
+                // the hidden quick window would keep it from ever emptying.
+                // Destroying that too lets the exit (or a serving instance's
+                // prevent_exit above) happen as usual. Not the registry as
+                // it stands — this window may still be in it.
+                if label != quick::QUICK_WINDOW
+                    && !gui_window_labels(app).iter().any(|l| l != label)
+                {
+                    if let Some(w) = app.get_webview_window(quick::QUICK_WINDOW) {
+                        let _ = w.destroy();
+                    }
                 }
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {

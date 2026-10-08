@@ -22,7 +22,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
+use tauri::{
+    Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize, Position, Size, WebviewUrl,
+    WebviewWindowBuilder,
+};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutEvent, ShortcutState};
 
 pub(crate) const QUICK_WINDOW: &str = "quick";
@@ -44,14 +47,50 @@ pub struct QuickState {
     /// Read by the blur handler, on the main thread: an atomic, not config.
     hide_on_blur: AtomicBool,
     /// Serializes building the window: every GUI window pushes its settings
-    /// at boot, and two builds of one label fail.
+    /// at boot, a press can come before any of them has, and two builds of
+    /// one label fail. Held across a build, which from a command thread
+    /// waits on the main thread — so the hotkey (main thread) only ever
+    /// try_locks it, and leaves `show_pending` for the holder instead.
     building: Mutex<()>,
+    /// A press that came while another thread was building the window: the
+    /// builder shows it once it's done (see toggle).
+    show_pending: AtomicBool,
     /// Set when the window was summoned while another app was in front, so
     /// putting it away hands focus back to that app instead of raising our
-    /// main window in its place.
+    /// main window in its place. Read when the hide lands, not when it
+    /// starts: a press that reverses the hide keeps it.
     summoned_from_elsewhere: AtomicBool,
+    /// The hide slide is running: the window is still up and focused, but
+    /// on its way out, so a press brings it back down rather than hiding it
+    /// again.
+    hiding: AtomicBool,
     /// Bumped by every slide, so a press mid-animation stops the old one.
     slide: AtomicU64,
+    /// Where the window is, in the logical units of the screen it was shown
+    /// on — what a slide moves and a hide starts from. Never held across a
+    /// call into the window.
+    placed: Mutex<Option<Placed>>,
+}
+
+/// The drop-down's frame on its screen. Logical units of that screen: on
+/// macOS the window system's own (points), and elsewhere the screen's
+/// physical pixels over its scale, which to_window multiplies back exactly.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Frame {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Placed {
+    frame: Frame,
+    /// The screen's scale factor, which the frame is in units of.
+    scale: f64,
+    /// The window's top edge right now: frame.y when down, frame.y - height
+    /// when up, and in between mid-slide.
+    y: f64,
 }
 
 #[derive(Default)]
@@ -110,7 +149,7 @@ pub fn quick_terminal_configure(
         config.hotkey = Some(key);
     }
     drop(config);
-    let _building = state.building.lock().unwrap();
+    let building = state.building.lock().unwrap();
     match app.get_webview_window(QUICK_WINDOW) {
         // Built now rather than on the first press, so the press doesn't wait
         // on a page load (or flash an unpainted window). Its shell waits for
@@ -125,6 +164,14 @@ pub fn quick_terminal_configure(
         }
         _ => {}
     }
+    drop(building);
+    // A press while this was building: it's built now, so show it. After the
+    // unlock, so a press that set the flag after this build finished (and
+    // then failed to get the lock) is still seen here.
+    if state.show_pending.swap(false, Ordering::SeqCst) {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || show_now(&handle));
+    }
     Ok(())
 }
 
@@ -134,6 +181,23 @@ pub fn quick_terminal_configure(
 pub fn quick_terminal_hide(app: tauri::AppHandle) {
     if let Some(w) = app.get_webview_window(QUICK_WINDOW) {
         hide(&app, &w);
+    }
+}
+
+/// Put the window away at once, focus staying where it is: ⌘, from the
+/// quick terminal hands over to the window behind (main.rs emit_to_focused).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn dismiss(app: &tauri::AppHandle) {
+    let state = app.state::<QuickState>();
+    state.slide.fetch_add(1, Ordering::SeqCst); // stops any slide
+    state.hiding.store(false, Ordering::SeqCst);
+    state.summoned_from_elsewhere.store(false, Ordering::SeqCst);
+    if let Some(w) = app.get_webview_window(QUICK_WINDOW) {
+        let _ = w.hide();
+    }
+    let mut placed = state.placed.lock().unwrap();
+    if let Some(p) = placed.as_mut() {
+        p.y = p.frame.y - p.frame.height;
     }
 }
 
@@ -154,25 +218,24 @@ enum Press {
     Hide,
 }
 
-fn press_action(visible: bool, focused: bool) -> Press {
+/// `hiding`: the hide slide is running. The window is still visible and
+/// focused then, but a press means "no, come back", not a second hide.
+fn press_action(visible: bool, focused: bool, hiding: bool) -> Press {
     match (visible, focused) {
+        _ if hiding => Press::Show,
         (false, _) => Press::Show,
         (true, false) => Press::Focus,
         (true, true) => Press::Hide,
     }
 }
 
+/// The hotkey. Main thread.
 fn toggle(app: &tauri::AppHandle) {
-    let window = match app.get_webview_window(QUICK_WINDOW) {
-        Some(w) => w,
-        None => match build(app) {
-            Some(w) => w,
-            None => return,
-        },
-    };
+    let Some(window) = window_or_build(app) else { return };
+    let state = app.state::<QuickState>();
     let visible = window.is_visible().unwrap_or(false);
     let focused = window.is_focused().unwrap_or(false);
-    match press_action(visible, focused) {
+    match press_action(visible, focused, state.hiding.load(Ordering::SeqCst)) {
         Press::Show => show(app, &window),
         Press::Focus => {
             let _ = window.set_focus();
@@ -181,10 +244,44 @@ fn toggle(app: &tauri::AppHandle) {
     }
 }
 
+/// The window, building it if it isn't there — unless a build is already
+/// running elsewhere (quick_terminal_configure, at boot), which this can't
+/// wait for: that build is waiting on the main thread this runs on. The
+/// press is left for that build to carry out (show_pending) instead.
+fn window_or_build(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
+    if let Some(w) = app.get_webview_window(QUICK_WINDOW) {
+        return Some(w);
+    }
+    let state = app.state::<QuickState>();
+    // Flag first, then the lock: a builder that unlocks between the two
+    // still sees the flag (configure checks it after unlocking).
+    state.show_pending.store(true, Ordering::SeqCst);
+    let Ok(_building) = state.building.try_lock() else {
+        return None;
+    };
+    state.show_pending.store(false, Ordering::SeqCst);
+    // The builder may have finished between the first look and the lock.
+    app.get_webview_window(QUICK_WINDOW).or_else(|| build(app))
+}
+
+/// Show the window if it isn't up — a press that waited on a build. Unlike
+/// a press, never a hide: a press of its own may have shown it already.
+fn show_now(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window(QUICK_WINDOW) else { return };
+    let state = app.state::<QuickState>();
+    if state.hiding.load(Ordering::SeqCst) || !window.is_visible().unwrap_or(false) {
+        show(app, &window);
+    }
+}
+
 /// Built hidden; `show` places it. Borderless, above other windows and on
 /// every Space, so it comes down over whatever you are looking at instead of
-/// switching Spaces to wherever the main window is.
+/// switching Spaces to wherever the main window is. Only under `building`.
 fn build(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
+    // An earlier quick window that was destroyed (switched off, or the last
+    // real window closed) left the label marked closed; this page's shell
+    // must not be refused as that window's.
+    crate::reopen_gui_label(app, QUICK_WINDOW);
     let built = WebviewWindowBuilder::new(app, QUICK_WINDOW, WebviewUrl::App("quick.html".into()))
         .title("term.hut")
         .decorations(false)
@@ -226,12 +323,52 @@ fn build(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
 }
 
 /// The drop-down's frame on a screen whose usable area (below the menu bar,
-/// clear of the Dock) is `work`: full width, HEIGHT_FRACTION tall, along the
-/// top edge. Physical pixels throughout, as the monitor reports them.
-fn drop_frame(work: (i32, i32, u32, u32)) -> (i32, i32, u32, u32) {
+/// clear of the Dock) is `work`, in the physical pixels the monitor reports,
+/// at scale factor `scale`: full width, HEIGHT_FRACTION tall, along the top
+/// edge — in that screen's logical units.
+///
+/// Not physical: a physical size or position is turned into the window
+/// system's units with the scale of the screen the window is on NOW, which,
+/// with the window last shown on a 1x display and the mouse on a 2x one, made
+/// it twice the size and misplaced. Logical units are what macOS positions in
+/// (tao converts a monitor's points to pixels by that monitor's own scale, so
+/// dividing by it gets the points back), and to_window turns them into exact
+/// physical pixels for everywhere else.
+fn drop_frame(work: (i32, i32, u32, u32), scale: f64) -> Frame {
     let (x, y, w, h) = work;
-    let height = ((h as f64) * HEIGHT_FRACTION).round().max(1.0) as u32;
-    (x, y, w, height)
+    let scale = if scale > 0.0 { scale } else { 1.0 };
+    let height = (h as f64 / scale * HEIGHT_FRACTION).round().max(1.0);
+    Frame { x: x as f64 / scale, y: y as f64 / scale, width: w as f64 / scale, height }
+}
+
+/// The frame's units as the window takes them: logical on macOS (see
+/// drop_frame), elsewhere the screen's own physical pixels — windows there
+/// are placed in pixels, and a logical value would be converted with the
+/// scale of whichever screen the window is on now.
+fn to_window(v: f64, scale: f64) -> f64 {
+    if cfg!(target_os = "macos") {
+        v
+    } else {
+        (v * scale).round()
+    }
+}
+
+fn place_at(window: &tauri::WebviewWindow, x: f64, y: f64, scale: f64) {
+    let (x, y) = (to_window(x, scale), to_window(y, scale));
+    let _ = window.set_position(if cfg!(target_os = "macos") {
+        Position::Logical(LogicalPosition::new(x, y))
+    } else {
+        Position::Physical(PhysicalPosition::new(x as i32, y as i32))
+    });
+}
+
+fn size_to(window: &tauri::WebviewWindow, width: f64, height: f64, scale: f64) {
+    let (w, h) = (to_window(width, scale).max(1.0), to_window(height, scale).max(1.0));
+    let _ = window.set_size(if cfg!(target_os = "macos") {
+        Size::Logical(LogicalSize::new(w, h))
+    } else {
+        Size::Physical(PhysicalSize::new(w as u32, h as u32))
+    });
 }
 
 /// Ease-out: fast at first, settling into place.
@@ -250,55 +387,82 @@ fn target_monitor(app: &tauri::AppHandle) -> Option<tauri::Monitor> {
 
 fn show(app: &tauri::AppHandle, window: &tauri::WebviewWindow) {
     let state = app.state::<QuickState>();
+    // A press during the hide slide: back down from where it is, on the
+    // screen it is on, and whoever summoned it still gets focus back.
+    if state.hiding.swap(false, Ordering::SeqCst) {
+        let placed = *state.placed.lock().unwrap();
+        if let Some(p) = placed {
+            let _ = window.set_focus();
+            slide(app, window, p.y, p.frame.y, None);
+            return;
+        }
+    }
     // Was term.hut in front? If none of its windows has focus, the press came
     // from another app, and that's where focus goes back to on hide.
     let ours = app.webview_windows().values().any(|w| w.is_focused().unwrap_or(false));
     state.summoned_from_elsewhere.store(!ours, Ordering::SeqCst);
     let Some(monitor) = target_monitor(app) else {
+        *state.placed.lock().unwrap() = None;
         let _ = window.show();
         let _ = window.set_focus();
         return;
     };
     let area = monitor.work_area();
-    let (x, y, w, h) = drop_frame((area.position.x, area.position.y, area.size.width, area.size.height));
-    let _ = window.set_size(PhysicalSize::new(w, h));
-    let _ = window.set_position(PhysicalPosition::new(x, y - h as i32));
+    let scale = monitor.scale_factor();
+    let frame = drop_frame((area.position.x, area.position.y, area.size.width, area.size.height), scale);
+    let up = frame.y - frame.height;
+    *state.placed.lock().unwrap() = Some(Placed { frame, scale, y: up });
+    // Placed before the size: moving onto the target screen first means a
+    // window system that rescales a window crossing screens (Windows) does
+    // it before the size is set, not after.
+    place_at(window, frame.x, up, scale);
+    size_to(window, frame.width, frame.height, scale);
     let _ = window.show();
     let _ = window.set_focus();
     // The page re-checks which project is active and focuses its xterm.
     let _ = window.emit_to(QUICK_WINDOW, "quick://shown", ());
-    slide(app, window, x, y - h as i32, y, None);
+    slide(app, window, up, frame.y, None);
 }
 
 fn hide(app: &tauri::AppHandle, window: &tauri::WebviewWindow) {
     let state = app.state::<QuickState>();
-    let elsewhere = state.summoned_from_elsewhere.swap(false, Ordering::SeqCst);
-    let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) else {
+    let placed = *state.placed.lock().unwrap();
+    let Some(p) = placed else {
+        state.hiding.store(false, Ordering::SeqCst);
         let _ = window.hide();
+        hand_back(app);
         return;
     };
-    let app = app.clone();
+    state.hiding.store(true, Ordering::SeqCst);
+    let handle = app.clone();
     let done = move |w: &tauri::WebviewWindow| {
+        handle.state::<QuickState>().hiding.store(false, Ordering::SeqCst);
         let _ = w.hide();
-        // Hand focus back to the app the press came from. Hiding the app is
-        // how macOS does that (the previous app comes forward); the main
-        // window was behind that app anyway and returns with ours.
-        #[cfg(target_os = "macos")]
-        if elsewhere {
-            let _ = app.hide();
-        }
-        #[cfg(not(target_os = "macos"))]
-        let _ = (&app, elsewhere);
+        hand_back(&handle);
     };
-    slide(window.app_handle(), window, pos.x, pos.y, pos.y - size.height as i32, Some(Box::new(done)));
+    slide(app, window, p.y, p.frame.y - p.frame.height, Some(Box::new(done)));
+}
+
+/// The window is away: hand focus back to the app the press came from.
+/// Hiding the app is how macOS does that (the previous app comes forward);
+/// the main window was behind that app anyway and returns with ours.
+fn hand_back(app: &tauri::AppHandle) {
+    let elsewhere = app.state::<QuickState>().summoned_from_elsewhere.swap(false, Ordering::SeqCst);
+    #[cfg(target_os = "macos")]
+    if elsewhere {
+        let _ = app.hide();
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = elsewhere;
 }
 
 type After = Box<dyn FnOnce(&tauri::WebviewWindow) + Send>;
 
-/// Move the window vertically from `from` to `to`, then run `after`. A newer
-/// slide (another press mid-animation) stops this one where it is, and its
-/// `after` with it — the newer press decides where the window ends up.
-fn slide(app: &tauri::AppHandle, window: &tauri::WebviewWindow, x: i32, from: i32, to: i32, after: Option<After>) {
+/// Move the window's top edge from `from` to `to` (the placed frame's units),
+/// then run `after`. A newer slide (another press mid-animation) stops this
+/// one where it is, and its `after` with it — the newer press decides where
+/// the window ends up, starting from where this one left it (`placed.y`).
+fn slide(app: &tauri::AppHandle, window: &tauri::WebviewWindow, from: f64, to: f64, after: Option<After>) {
     let state = app.state::<QuickState>();
     let mine = state.slide.fetch_add(1, Ordering::SeqCst) + 1;
     let window = window.clone();
@@ -307,14 +471,23 @@ fn slide(app: &tauri::AppHandle, window: &tauri::WebviewWindow, x: i32, from: i3
         let state = app.state::<QuickState>();
         for step in 1..=SLIDE_STEPS {
             std::thread::sleep(SLIDE_STEP);
+            let t = ease_out(step as f64 / SLIDE_STEPS as f64);
+            let y = from + (to - from) * t;
+            let (x, scale) = {
+                let mut placed = state.placed.lock().unwrap();
+                if state.slide.load(Ordering::SeqCst) != mine {
+                    return;
+                }
+                let Some(p) = placed.as_mut() else { return };
+                p.y = y;
+                (p.frame.x, p.scale)
+            };
+            place_at(&window, x, y, scale);
+        }
+        if let Some(after) = after {
             if state.slide.load(Ordering::SeqCst) != mine {
                 return;
             }
-            let t = ease_out(step as f64 / SLIDE_STEPS as f64);
-            let y = from + ((to - from) as f64 * t).round() as i32;
-            let _ = window.set_position(PhysicalPosition::new(x, y));
-        }
-        if let Some(after) = after {
             after(&window);
         }
     });
@@ -326,19 +499,57 @@ mod tests {
 
     #[test]
     fn a_press_shows_focuses_or_hides() {
-        assert_eq!(press_action(false, false), Press::Show);
-        assert_eq!(press_action(false, true), Press::Show);
-        assert_eq!(press_action(true, false), Press::Focus, "up but behind: bring it forward");
-        assert_eq!(press_action(true, true), Press::Hide);
+        assert_eq!(press_action(false, false, false), Press::Show);
+        assert_eq!(press_action(false, true, false), Press::Show);
+        assert_eq!(press_action(true, false, false), Press::Focus, "up but behind: bring it forward");
+        assert_eq!(press_action(true, true, false), Press::Hide);
+    }
+
+    #[test]
+    fn a_press_during_the_hide_slide_brings_it_back() {
+        // Still up and focused while it slides away: not a second hide.
+        assert_eq!(press_action(true, true, true), Press::Show);
+        assert_eq!(press_action(true, false, true), Press::Show);
+    }
+
+    fn frame(x: f64, y: f64, width: f64, height: f64) -> Frame {
+        Frame { x, y, width, height }
     }
 
     #[test]
     fn the_frame_runs_along_the_top_of_the_usable_area() {
-        // A 1512×982pt Retina screen at 2x, menu bar 74px tall.
-        assert_eq!(drop_frame((0, 74, 3024, 1890)), (0, 74, 3024, 756));
-        // A second screen to the left of the first.
-        assert_eq!(drop_frame((-1920, 25, 1920, 1055)), (-1920, 25, 1920, 422));
-        assert_eq!(drop_frame((0, 0, 800, 1)).3, 1, "never zero tall");
+        // A 1512×982pt Retina screen at 2x, menu bar 37pt tall.
+        assert_eq!(drop_frame((0, 74, 3024, 1890), 2.0), frame(0.0, 37.0, 1512.0, 378.0));
+        // A 1x screen to the left of it.
+        assert_eq!(drop_frame((-1920, 25, 1920, 1055), 1.0), frame(-1920.0, 25.0, 1920.0, 422.0));
+        assert_eq!(drop_frame((0, 0, 800, 1), 1.0).height, 1.0, "never zero tall");
+        assert_eq!(drop_frame((0, 0, 800, 600), 0.0).width, 800.0, "a scale of 0 is taken as 1");
+    }
+
+    #[test]
+    fn the_frame_is_in_the_target_screens_units_whatever_screen_the_window_was_on() {
+        // A 1x screen at points (0,0) 1920×1080 and a 2x Retina to its right
+        // at points (1920,0) 1512×982, which tao reports as physical
+        // (3840,0) 3024×1964: each monitor's pixels are its points times its
+        // OWN scale. The frame comes out in the Retina's points, the same
+        // size and place it is from a window last on either screen.
+        let f = drop_frame((3840, 0, 3024, 1964), 2.0);
+        assert_eq!(f, frame(1920.0, 0.0, 1512.0, 393.0));
+        // And on the 1x screen, its own points.
+        assert_eq!(drop_frame((0, 0, 1920, 1080), 1.0), frame(0.0, 0.0, 1920.0, 432.0));
+    }
+
+    #[test]
+    fn off_macos_the_frame_goes_back_to_the_screens_own_pixels() {
+        if cfg!(target_os = "macos") {
+            assert_eq!(to_window(1512.0, 2.0), 1512.0, "points as they are");
+        } else {
+            // A 150% screen: back to its own pixels exactly.
+            let f = drop_frame((2560, 0, 2880, 1620), 1.5);
+            assert_eq!(to_window(f.x, 1.5), 2560.0);
+            assert_eq!(to_window(f.width, 1.5), 2880.0);
+            assert_eq!(to_window(f.height, 1.5), 648.0);
+        }
     }
 
     #[test]

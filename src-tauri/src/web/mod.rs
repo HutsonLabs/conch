@@ -377,7 +377,7 @@ pub fn refresh_state_file(app: &AppHandle) {
         // Everything `th web stop` needs to act safely: does this process
         // also host GUI windows, which binary is it (pid-reuse check), how to
         // reach the graceful control endpoint.
-        "gui": !app.webview_windows().is_empty(),
+        "gui": crate::has_gui_window(app),
         "exe": std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default(),
         "controlToken": s.control,
         "socketPath": s.socket_path,
@@ -613,7 +613,7 @@ async fn control_stop(
     }
     let app = ctx.app.clone();
     let my_gen = ctx.gen;
-    let windowless = app.webview_windows().is_empty();
+    let windowless = !crate::has_gui_window(&app);
     tauri::async_runtime::spawn(async move {
         // Let the 200 flush before the transport goes away.
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
