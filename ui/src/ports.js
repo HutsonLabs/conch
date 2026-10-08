@@ -5,7 +5,8 @@
 //   parseScan       ports_scan's raw text → the host's listeners, each with
 //                   the process that owns it and who started that process
 //   localUrlPorts   ports named by localhost URLs in terminal output (printed
-//                   or OSC 8), the "vite says it's on :5173" signal
+//   freshUrlPorts   or OSC 8), the "vite says it's on :5173" signal — fresh:
+//                   only those a newly arrived frame completes
 //   diffPorts       what opened and what closed between two scans
 //   autoForward     whether a listener gets forwarded without being asked
 //   paneBusy /      whether a host's shells are doing anything, which is the
@@ -180,13 +181,31 @@ const LOCAL_URL = /\bhttps?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):(
 /// `text` names, deduplicated, in order of appearance. A URL without a port
 /// is :80 and the system's; not ours to forward.
 export function localUrlPorts(text) {
+  return [...new Set(localUrlHits(text))];
+}
+
+/// Every localhost-URL port in `text`, once per occurrence.
+function localUrlHits(text) {
   const clean = String(text ?? "").replace(OSC8_OPEN, " ").replace(ST, " ").replace(CSI, "");
   const out = [];
   for (const m of clean.matchAll(LOCAL_URL)) {
     const port = Number(m[1]);
-    if (port > 0 && port < 65536 && !out.includes(port)) out.push(port);
+    if (port > 0 && port < 65536) out.push(port);
   }
   return out;
+}
+
+/// The ports named by URLs that `chunk` (a frame of output just arrived)
+/// completes, given `tail`, the end of what came before it. A URL split
+/// across the two counts; one already whole in `tail` doesn't — the tail is
+/// kept only to see across frame edges, never to re-announce what was
+/// already seen. A URL printed again counts again (each occurrence of a port
+/// in `tail + chunk` beyond those in `tail` alone is a new one).
+export function freshUrlPorts(tail, chunk) {
+  const count = (hits) => hits.reduce((m, p) => m.set(p, (m.get(p) ?? 0) + 1), new Map());
+  const before = count(localUrlHits(tail));
+  const after = count(localUrlHits(String(tail ?? "") + String(chunk ?? "")));
+  return [...after].filter(([p, n]) => n > (before.get(p) ?? 0)).map(([p]) => p);
 }
 
 // --- deciding ---------------------------------------------------------------------

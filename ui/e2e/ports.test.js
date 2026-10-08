@@ -32,6 +32,7 @@ LISTEN 0      511                *:8080             *:*    users:(("api",pid=301
 
 async function boot({ conn = BOX } = {}) {
   let next = 0;
+  let scan = SCAN;
   const live = new Map();
   const ui = await openUi(pw, (b) => {
     b.on("font_families", () => []);
@@ -41,7 +42,7 @@ async function boot({ conn = BOX } = {}) {
     b.on("pty_spawn", () => 1);
     b.on("host_facts", () => ({ os: "Linux", distro: "", shell: "/bin/zsh" }));
     b.on("ports_list", () => [...live.values()]);
-    b.on("ports_scan", () => SCAN);
+    b.on("ports_scan", () => scan);
     b.on("ports_forward", ({ conn, remoteHost, remotePort }) => {
       const f = { id: ++next, conn, remoteHost, remotePort, localPort: remotePort === 5173 ? 5174 : remotePort, startedAt: Date.now() };
       live.set(f.id, f);
@@ -56,6 +57,7 @@ async function boot({ conn = BOX } = {}) {
   ui.page.setDefaultTimeout(5000);
   await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
   const termId = () => ui.backend.callsOf("pty_spawn")[0].termId;
+  ui.setScan = (text) => { scan = text; };
   ui.out = (s) => ui.backend.emit(`pty://output/${termId()}`, { gen: 1, bytes: enc(s) });
   return ui;
 }
@@ -128,6 +130,64 @@ describe.skipIf(!ready)("remote ports", () => {
       await until(() => ui.backend.callsOf("ports_unforward").length === 2);
       await ui.page.keyboard.press("Escape");
       expect(await ui.page.$(".ports-panel")).toBe(null);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a URL still in the tail isn't re-hinted, and ⌫ in the panel keeps a forward stopped until its listener goes and comes back", async () => {
+    const ui = await boot();
+    try {
+      const banner = "  ➜  Local:   http://localhost:5173/\r\n";
+      const forwards = () => ui.backend.callsOf("ports_forward").filter((a) => a.remotePort === 5173).length;
+      const scans = () => ui.backend.callsOf("ports_scan").length;
+      // The clock jumps past HINT_MS (10 s) without waiting for it.
+      await ui.page.evaluate(() => {
+        const real = Date.now;
+        window.__skew = 0;
+        Date.now = () => real() + window.__skew;
+      });
+      const skip = () => ui.page.evaluate(() => { window.__skew += 11_000; });
+
+      ui.out(banner);
+      await until(() => forwards() === 1);
+
+      // ⌫ on the forward in the Ports panel stops it.
+      await ui.page.evaluate(() => window.dispatchEvent(new Event("ports-open")));
+      await ui.page.waitForSelector(".ports-panel");
+      const rows = () => ui.page.$$eval(".ports-item", (els) => els.map((e) => e.textContent));
+      await until(async () => (await rows())[0]?.includes("localhost:5174"));
+      await ui.page.keyboard.press("Backspace");
+      await until(() => ui.backend.callsOf("ports_unforward").length === 1);
+      await ui.page.keyboard.press("Escape");
+
+      // Past HINT_MS, more output (no URL) while the banner is still in the
+      // 160-char tail: nothing is re-hinted, nothing re-forwarded.
+      await skip();
+      const before = scans();
+      ui.out("\x1b[2m12:01:07\x1b[22m page reload src/App.tsx\r\n");
+      ui.out("x");
+      await new Promise((r) => setTimeout(r, 400));
+      expect(scans()).toBe(before);
+      // The banner printed afresh is a hint, but the user stopped this one.
+      await skip();
+      ui.out(banner);
+      await until(() => scans() > before);
+      await new Promise((r) => setTimeout(r, 400));
+      expect(forwards()).toBe(1);
+
+      // The listener goes away (seen by a read)…
+      ui.setScan(SCAN.replace(/^.*:5173 .*\n/m, ""));
+      const gone = scans();
+      await ui.page.evaluate(() => window.dispatchEvent(new Event("ports-open")));
+      await until(() => scans() > gone);
+      await ui.page.keyboard.press("Escape");
+      // …and comes back: a new server, auto-forwarded as before.
+      ui.setScan(SCAN);
+      await skip();
+      ui.out(banner);
+      await until(() => forwards() === 2);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

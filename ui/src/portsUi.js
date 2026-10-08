@@ -29,7 +29,7 @@ import { div, el, mkBtn } from "./dom.js";
 import { asDialog } from "./a11y.js";
 import { remoteShells } from "./terminals.js";
 import {
-  SCAN_MS, parseScan, localUrlPorts, diffPorts, autoForward, paneBusy, dueHosts,
+  SCAN_MS, parseScan, freshUrlPorts, diffPorts, autoForward, paneBusy, dueHosts,
   localPortOf, rewriteLink, targetHost, portRows, portsSummary, ago,
 } from "./ports.js";
 
@@ -56,7 +56,7 @@ function hostState(conn) {
     h = {
       key, conn, label: connLabel(conn),
       scanned: false, tool: null, listeners: [],
-      baseline: new Set(), hinted: new Map(), dismissed: new Set(), closedAt: new Map(),
+      baseline: new Set(), hinted: new Map(), dismissed: new Set(), stopped: new Set(), closedAt: new Map(),
     };
     hosts.set(key, h);
   }
@@ -71,10 +71,13 @@ const forwardsOf = (key) => forwards.filter((f) => connKey(f.conn) === key);
 /// localhost: one includes() per frame on the joined tail.
 export function noteOutput(termId, conn, bytes) {
   if (!conn) return;
-  const text = (tails.get(termId) ?? "") + decoder.decode(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+  const tail = tails.get(termId) ?? "";
+  const text = tail + decoder.decode(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
   tails.set(termId, text.slice(-TAIL));
   if (!/localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]/.test(text)) return;
-  const ports = localUrlPorts(text);
+  // Only URLs this frame completes: one still sitting whole in the tail was
+  // acted on (or deliberately not) when it arrived.
+  const ports = freshUrlPorts(tail, text.slice(tail.length));
   if (!ports.length) return;
   const h = hostState(conn);
   const now = Date.now();
@@ -138,6 +141,9 @@ function applyScan(h, { tool, listeners }) {
   h.scanned = true;
   if (first) h.baseline = new Set(listeners.map((l) => l.port));
   const live = new Set(listeners.map((l) => l.port));
+  // A forward stopped with ⌫ stays stopped while its listener runs; once
+  // the listener is gone, the next one on that port is a new server.
+  for (const p of h.stopped) if (!live.has(p)) h.stopped.delete(p);
   for (const f of forwardsOf(h.key)) {
     if (live.has(f.remotePort)) h.closedAt.delete(f.remotePort);
     else if (!h.closedAt.has(f.remotePort)) h.closedAt.set(f.remotePort, now);
@@ -154,7 +160,8 @@ function applyScan(h, { tool, listeners }) {
 
 function maybeForward(h, l, hinted = new Set([l.port])) {
   const forwarded = new Set(forwardsOf(h.key).map((f) => f.remotePort));
-  if (!autoForward(l, { baseline: h.baseline, hinted, dismissed: h.dismissed, forwarded })) return;
+  const dismissed = new Set([...h.dismissed, ...h.stopped]);
+  if (!autoForward(l, { baseline: h.baseline, hinted, dismissed, forwarded })) return;
   h.hinted.delete(l.port); // acted on
   forward(h, l, { announce: true }).catch(() => {});
 }
@@ -162,8 +169,13 @@ function maybeForward(h, l, hinted = new Set([l.port])) {
 // --- forwarding ------------------------------------------------------------------
 
 /// Forward `l` (a listener, or `{ port }`) on host `h`. With `announce`, a
-/// forward this call created puts up the "X is listening" card.
+/// forward this call created puts up the "X is listening" card. Without it
+/// the user asked (the panel, a link), which lifts any "don't forward".
 async function forward(h, l, { announce = false } = {}) {
+  if (!announce) {
+    h.dismissed.delete(l.port);
+    h.stopped.delete(l.port);
+  }
   const known = new Set(forwards.map((f) => f.id));
   const f = await invoke("ports_forward", {
     conn: h.conn, remoteHost: targetHost(l.addr), remotePort: l.port, localPort: null,
@@ -175,8 +187,11 @@ async function forward(h, l, { announce = false } = {}) {
   return f;
 }
 
-async function unforward(f, { dismiss = false } = {}) {
+/// `dismiss`: never auto-forward that port again (the card's "Don't
+/// forward"); `stop`: not while its listener lasts (⌫ in the panel).
+async function unforward(f, { dismiss = false, stop = false } = {}) {
   if (dismiss) hostState(f.conn).dismissed.add(f.remotePort);
+  if (stop) hostState(f.conn).stopped.add(f.remotePort);
   forwards = forwards.filter((x) => x.id !== f.id);
   renderPanel();
   await invoke("ports_unforward", { id: f.id }).catch(() => {});
@@ -334,7 +349,7 @@ function onPanelKey(e) {
   else if (e.key === "ArrowDown") sel = Math.min(rows.length - 1, sel + 1);
   else if (e.key === "ArrowUp") sel = Math.max(0, sel - 1);
   else if (e.key === "Enter" && r) primary(r);
-  else if ((e.key === "Backspace" || e.key === "Delete") && r?.forward) unforward(r.forward);
+  else if ((e.key === "Backspace" || e.key === "Delete") && r?.forward) unforward(r.forward, { stop: true });
   else return;
   e.preventDefault();
   e.stopPropagation();

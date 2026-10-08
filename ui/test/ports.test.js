@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import {
-  splitAddr, normAddr, targetHost, startedBy, parseScan, localUrlPorts, diffPorts,
+  splitAddr, normAddr, targetHost, startedBy, parseScan, localUrlPorts, freshUrlPorts, diffPorts,
   autoForward, paneBusy, dueHosts, localPortOf, rewriteLink, ownerLabel, ago, portRows,
   portsSummary,
 } from "../src/ports.js";
@@ -127,6 +127,24 @@ test("localhost URLs in output, through colour and OSC 8", () => {
     .toEqual([3000, 3001]);
   // No port, another host, a port glued to more digits: nothing.
   expect(localUrlPorts("http://localhost/ https://example.com:8443 http://localhost:123456")).toEqual([]);
+});
+
+test("freshUrlPorts: only URLs the new frame completes, never one already whole in the tail", () => {
+  const url = "  ➜  Local:   http://localhost:5173/\r\n";
+  expect(freshUrlPorts("", url)).toEqual([5173]);
+  // The URL is still in the tail; a frame without one (a keystroke, a
+  // prompt) brings nothing back.
+  expect(freshUrlPorts(url, "\x1b[32m✓\x1b[0m built")).toEqual([]);
+  expect(freshUrlPorts(url, "")).toEqual([]);
+  // Split across two frames: seen when the second completes it, whether the
+  // cut falls in the host or mid-port.
+  expect(freshUrlPorts("ready on http://local", "host:3000/")).toEqual([3000]);
+  expect(freshUrlPorts("ready on http://localhost:51", "73/")).toEqual([5173]);
+  // Printed again (a restart's banner) while the old one is in the tail: new.
+  expect(freshUrlPorts(url, url)).toEqual([5173]);
+  // A second server in the new frame counts; the old one in the tail doesn't.
+  expect(freshUrlPorts(url, "api on http://127.0.0.1:8080")).toEqual([8080]);
+  expect(freshUrlPorts(null, null)).toEqual([]);
 });
 
 test("diffPorts says what opened and what closed", () => {
