@@ -54,13 +54,22 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h / | tail -1
 
-      # The Tauri linux build deps, as in release-linux.yml.
+      # The Tauri linux build deps, as in release-linux.yml, plus xvfb: the
+      # app-driving suites start `term-hut web`, and GTK won't initialise
+      # without a display even for a windowless server (the same reason
+      # install-login's headless unit runs it under xvfb-run).
       - name: system deps
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libgtk-3-dev \
             libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev \
-            pkg-config jq >/dev/null
+            pkg-config jq xvfb >/dev/null
+
+      # Every notify watcher is an inotify instance, counted per user across
+      # all of the runner's processes — daemons from earlier suites included —
+      # and a hosted runner allows 128. The workspace suite needs more.
+      - name: inotify instances
+        run: sudo sysctl -w fs.inotify.max_user_instances=1024
 
       # tests/support/install.rs cross-builds the real hut-server for the
       # fixture's arch the way the release does: static musl via cargo zigbuild.
@@ -77,7 +86,7 @@ jobs:
 
       - name: cargo test (HUT_SSH_IT=1)
         working-directory: src-tauri
-        run: cargo test --workspace --no-fail-fast
+        run: xvfb-run -a cargo test --workspace --no-fail-fast
 
       - name: tear down fixtures
         if: always()
