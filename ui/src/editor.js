@@ -16,7 +16,7 @@ import { renderUnifiedDiff, renderHunkDiff } from "./diff.js";
 import { formatBlame, commitTitle } from "./gitFormat.js";
 import { toast, toastCard, choiceDialog, promptDialog, confirmDialog } from "./toast.js";
 import {
-  previewKind, osOwns, dualView, isMarkdown, renderPreview, readsText, viewLabel, assetBase,
+  previewKind, osOwns, dualView, isMarkdown, opensAsSource, renderPreview, readsText, viewLabel, assetBase,
 } from "./preview.js";
 import { humanSize } from "./treeMeta.js";
 import {
@@ -848,8 +848,11 @@ const makePreviewTab = (path, view) => ({
 /// desktop app (PDFs).
 const viewOpts = () => ({ gui: !!window.__TAURI__ });
 
-const makeTab = (path) => {
+/// `cursor` set means the caller is jumping to a position, which for an SVG
+/// lives in the markup rather than the picture.
+const makeTab = (path, cursor) => {
   const view = previewKind(path, viewOpts());
+  if (view && cursor != null && opensAsSource(path)) return makeFileTab(path);
   return view ? makePreviewTab(path, view) : makeFileTab(path);
 };
 
@@ -2616,7 +2619,7 @@ export async function openInEditor(path, cursor, locate) {
   // One tab per path either way: a toggled tab changes kind in place, so an
   // existing tab for this file is the one to bring forward whichever it is.
   let tab = anyTab(path);
-  if (!tab) tabs.push((tab = makeTab(path)));
+  if (!tab) tabs.push((tab = makeTab(path, cursor)));
   await activateTab(tab, cursor, locate);
   if (tab.kind === "preview") return rememberOpen(); // no buffer, no caret, no trail
   if (currentPath !== path) return; // the read failed; activateTab reported it

@@ -4,7 +4,7 @@
 // only place in the module where an off-by-one would be silent.
 import { test, expect } from "bun:test";
 import {
-  previewKind, osOwns, dualView, isMarkdown, mimeFor, hexDump, HEX_LIMIT, readsText, viewLabel,
+  previewKind, osOwns, dualView, isMarkdown, opensAsSource, mimeFor, hexDump, HEX_LIMIT, readsText, viewLabel,
 } from "../src/preview.js";
 
 test("known binary formats route to their viewer", () => {
@@ -17,7 +17,6 @@ test("known binary formats route to their viewer", () => {
 
 test("source files and unknown extensions stay in the editor", () => {
   expect(previewKind("main.rs")).toBe(null);
-  expect(previewKind("logo.svg")).toBe(null); // source, not an image to us
   expect(previewKind("Makefile")).toBe(null);
   expect(previewKind("archive.tar.gz")).toBe(null); // no viewer; hex or hand-off
   expect(previewKind("")).toBe(null);
@@ -31,11 +30,20 @@ test("PDFs go to the OS on the desktop and preview in a browser", () => {
   expect(osOwns("/docs/spec.png")).toBe(false);
 });
 
-test("files that read two ways open as source but can be toggled", () => {
-  // An SVG is markup you edit: it opens in the editor, and the toggle renders it.
-  expect(previewKind("logo.svg")).toBe(null);
+test("files that read two ways open rendered or as source, and can be toggled", () => {
+  // An SVG opens as the picture (#13); the toggle shows its markup, and a jump
+  // to a position in it opens the markup straight away.
+  expect(previewKind("logo.svg")).toBe("image");
+  expect(previewKind("/a/Logo.SVG", { gui: false })).toBe("image");
   expect(dualView("logo.svg")).toBe("image");
   expect(mimeFor("logo.svg")).toBe("image/svg+xml");
+  expect(readsText("image")).toBe(false); // the picture is read as bytes
+  expect(opensAsSource("logo.svg")).toBe(true);
+  expect(opensAsSource("run.ipynb")).toBe(false);
+  expect(opensAsSource("flow.excalidraw")).toBe(false);
+  // HTML stays source-first: it is a page you write.
+  expect(previewKind("index.html")).toBe(null);
+  expect(dualView("index.html")).toBe("html");
   // A notebook is the other way round: rendered by default, source on request.
   expect(previewKind("run.ipynb")).toBe("notebook");
   expect(dualView("run.ipynb")).toBe("notebook");

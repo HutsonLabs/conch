@@ -68,7 +68,7 @@ const TYPES = {
   aac: ["media", "audio/aac"],
   ipynb: ["notebook", "application/json"],
   pdf: ["pdf", "application/pdf"],
-  // Source first, like SVG: markdown is prose you edit. Unlike SVG it has no
+  // Source first, like HTML: markdown is prose you edit. It has no
   // header toggle either (MARKDOWN_EXTS below) — the editor renders it as
   // you type it, so the rendered document is a chord away rather than a
   // button. The entry stays for that view: renderMarkdown is the same
@@ -89,19 +89,25 @@ const TYPES = {
   // really JSON, so the header's toggle flips it to its source; unlike a
   // notebook the rendered side is the one you want first.
   excalidraw: ["drawing", "application/json"],
-  // Source first (see SOURCE_FIRST): an SVG is markup you edit, so it opens in
-  // the editor. It's in the table for its viewer and its MIME, which the
-  // header's toggle reaches for when you want to look at it instead.
+  // Picture first, like a drawing (TEXT_BACKED): opening a logo means wanting
+  // to see it (#13). The header's toggle flips to the markup, and a jump to a
+  // position in the file (a search hit, a definition) opens the markup
+  // directly — see opensAsSource.
   svg: ["image", "image/svg+xml"],
 };
 
 /// Types with a viewer that are still *source*: the editor wins by default and
 /// previewKind never routes to them on its own.
-const SOURCE_FIRST = new Set(["svg", "md", "markdown", "mdx", "html", "htm"]);
+const SOURCE_FIRST = new Set(["md", "markdown", "mdx", "html", "htm"]);
 
 /// The other direction: viewers whose file is really text, so the toggle has a
 /// source side to show. These open rendered and flip to their source on request.
-const TEXT_BACKED = new Set(["ipynb", "excalidraw", "bpmn"]);
+const TEXT_BACKED = new Set(["ipynb", "excalidraw", "bpmn", "svg"]);
+
+/// A rendered-first file that still opens as source when the caller names a
+/// position in it: the position is in the markup, and an image has no caret.
+/// Only SVG — a notebook or a drawing keeps its own view either way.
+export const opensAsSource = (path) => extOf(path) === "svg";
 
 const extOf = (path) => {
   const base = String(path ?? "").split(/[\\/]/).pop().toLowerCase();
@@ -123,8 +129,8 @@ export function previewKind(path, { gui = true } = {}) {
   return kind;
 }
 
-/// The extensions the markdown view reads. Source-first like SVG, but unlike
-/// SVG the header's toggle does NOT offer them: the editor already draws the
+/// The extensions the markdown view reads. Source-first like HTML, but unlike
+/// HTML the header's toggle does NOT offer them: the editor already draws the
 /// document — headings sized, lists hung, tables laid out — so a button that
 /// swaps the buffer for a read-only copy of what is on screen is one control
 /// too many. ⌘⌥M still asks for the rendered document (editorKeymap.js →
