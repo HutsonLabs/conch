@@ -1,5 +1,5 @@
 # Linux debs and rpms, built on GitHub-hosted runners when a release tag is
-# pushed, then attached to the public release mirror, repackaged as Flatpaks
+# pushed (or when nightly.yml dispatches this on the tag it cut), then attached to the public release mirror, repackaged as Flatpaks
 # and as the AUR's term-hut-bin, and baked into the ghcr.io web-mode image
 # (docker/Dockerfile).
 #
@@ -18,13 +18,22 @@ name: linux-deb
 on:
   push:
     tags: ['v*']
-  # Rebuild/push just the container image for an already-published version,
-  # without spending 13 minutes redoing a deb that's already on the release.
+  # By hand: rebuild/push just the container image for an already-published
+  # version, without spending 13 minutes redoing a deb that's already on the
+  # release. From nightly.yml: `packages: true`, dispatched on the release tag
+  # it just pushed, runs everything a tag push does. (That tag was pushed with
+  # GITHUB_TOKEN, which never fires a push event; a dispatch is the one way
+  # that token can start this workflow.)
   workflow_dispatch:
     inputs:
+      packages:
+        description: 'Build everything a tag push builds. Dispatch on the v* tag.'
+        type: boolean
+        default: false
       version:
-        description: 'Published version to build the image from, e.g. 26.8.26'
-        required: true
+        description: 'Published version to build the image from, e.g. 26.8.26
+          (image-only runs; a packages run takes it from the tag)'
+        required: false
       ref:
         description: 'Ref to take docker/ from (default: the version tag). Use
           this when only the image recipe is broken — the deb is already
@@ -54,7 +63,7 @@ jobs:
             runner: ubuntu-24.04-arm
             uname: aarch64
     runs-on: ${{ matrix.runner }}
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || inputs.packages
     # Build inside bookworm, NOT on the bare runner. The binary links against
     # the build host's glibc, and the runner image (ubuntu-24.04, glibc 2.39)
     # produces a deb that won't start on Debian 12 or Ubuntu 22.04 — including
@@ -68,6 +77,15 @@ jobs:
       # from it.
       - name: runner matches arch
         run: test "$(uname -m)" = "${{ matrix.uname }}"
+
+      # Every upload below names the release after GITHUB_REF_NAME, so a
+      # packages dispatch on a branch would invent a release called "main".
+      - name: ref is a release tag
+        run: |
+          case "$GITHUB_REF" in
+            refs/tags/v*) ;;
+            *) echo "::error::packages runs need a v* tag ref, not $GITHUB_REF"; exit 1 ;;
+          esac
 
       # v5+ of the JS actions run on the node24 runtime, which the runner mounts
       # into this container from its own externals. That binary needs glibc 2.28+
@@ -197,7 +215,7 @@ jobs:
   # when it does — see scripts/latest-json-linux.sh.
   updater-manifest:
     needs: deb
-    if: always() && github.event_name == 'push'
+    if: always() && (github.event_name == 'push' || inputs.packages)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -245,7 +263,7 @@ jobs:
   # this job alone to publish a release it missed.
   aur:
     needs: deb
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || inputs.packages
     runs-on: ubuntu-latest
     container:
       image: archlinux:latest
@@ -316,7 +334,7 @@ jobs:
   # bookworm glibc floor still governs it.
   flatpak:
     needs: deb
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || inputs.packages
     strategy:
       fail-fast: false
       matrix:
@@ -382,9 +400,10 @@ jobs:
   docker-image:
     runs-on: ubuntu-latest
     needs: deb
-    # Runs after a tag build, or standalone via workflow_dispatch (where `deb`
-    # is skipped, so the default "all needs succeeded" gate would block it).
-    if: always() && (needs.deb.result == 'success' || github.event_name == 'workflow_dispatch')
+    # Runs after a package build, or standalone via an image-only
+    # workflow_dispatch (where `deb` is skipped, so the default "all needs
+    # succeeded" gate would block it).
+    if: always() && (needs.deb.result == 'success' || (github.event_name == 'workflow_dispatch' && !inputs.packages))
     permissions:
       # contents:read is NOT implied — naming any permission drops every scope
       # not listed, and checkout then fails.
@@ -401,6 +420,10 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
           VERSION="${INPUT_VERSION:-${GITHUB_REF_NAME#v}}"
+          case "$VERSION" in
+            [0-9]*) ;;
+            *) echo "::error::no version: pass one, or dispatch on a v* tag"; exit 1 ;;
+          esac
           IMAGE=ghcr.io/hutsonlabs/term.hut
           echo "$TOKEN" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
           docker build --build-arg VERSION="$VERSION" \

@@ -1,28 +1,33 @@
 # Nightly release train: every day at 07:00 UTC, look at main, and if it has
 # moved since the last release tag, cut a full release — signed/notarized
-# macOS dmg, linux amd64 deb, and the ghcr.io web-mode container image.
+# macOS dmg here, then everything Linux (amd64 + arm64 debs and rpms,
+# Flatpaks, the AUR package, latest.json's Linux entries and the ghcr.io
+# web-mode image) from release-linux.yml on GitHub-hosted runners.
 #
-# Split across two self-hosted runners:
-#   [self-hosted, dmg]            — Hutson's mac. Holds the Developer ID +
-#                                   updater keys (term-hut-signing keychain,
-#                                   unlocked via SIGNING_KEYCHAIN_PASSWORD in
-#                                   .env) and the notarization creds. The
-#                                   release job symlinks ~/code/term.hut/.env
-#                                   into the runner workspace — release.sh
-#                                   reads it from the repo root.
-#   [self-hosted, web-container]  — 10.1.2.41. Needs docker; builds the deb
-#                                   (scripts/build-linux.sh, amd64-pinned) and
-#                                   the container image.
+# One self-hosted runner:
+#   [self-hosted, dmg]  — Hutson's mac. Holds the Developer ID + updater keys
+#                         (term-hut-signing keychain, unlocked via
+#                         SIGNING_KEYCHAIN_PASSWORD in .env) and the
+#                         notarization creds. The release job symlinks
+#                         ~/code/term.hut/.env into the runner workspace —
+#                         release.sh reads it from the repo root.
+#
+# There is no self-hosted Linux runner any more: the old
+# [self-hosted, web-container] box (10.1.2.41) never got a runner, so the
+# nightly's deb/container jobs queued forever and held the concurrency group.
+# If Linux ever moves back on-prem, amd64 would be 10.1.2.40 and arm64 a
+# Linux VM/container on the M4 mini, 10.1.2.2 (docs/plans/flatpak.md §4);
+# only release-linux.yml's runs-on values would change.
 #
 # Versioning is the normal YY.M.build train — release.sh computes the next
 # build number, so a nightly is indistinguishable from a hand-cut release
 # (updater latest.json included). No delta on main → the whole run skips.
 #
-# Deliberate interplay with release-linux.yml: this workflow pushes the
-# release tag with the workflow's GITHUB_TOKEN, and GitHub never triggers
-# workflows from GITHUB_TOKEN pushes — so the tag-triggered release-linux.yml
-# (GitHub-hosted) stays the path for hand-cut releases and never double-builds
-# a nightly. The deb recipes must stay in sync (see scripts/build-linux.sh).
+# The tag is pushed with the workflow's GITHUB_TOKEN, and GitHub never starts
+# workflows from a GITHUB_TOKEN push, so the tag alone does not reach
+# release-linux.yml. workflow_dispatch is the exception to that rule: the
+# release job dispatches release-linux.yml with packages=true on the new tag,
+# which then runs exactly as a hand-cut tag push would. One build per tag.
 #
 # Caveats:
 #   - `schedule` only fires from the DEFAULT branch: this file must be merged
@@ -44,7 +49,8 @@ concurrency:
 
 permissions:
   contents: write
-  packages: write
+  # gh workflow run release-linux.yml
+  actions: write
 
 jobs:
   # Has main moved since the last release tag? Runs on the mac because that
@@ -139,65 +145,11 @@ jobs:
           VERSION: ${{ steps.cut.outputs.version }}
         run: scripts/publish-release.sh "$VERSION"
 
-  # Linux amd64 deb, built in local docker on the web/container runner and
-  # attached to the same mirror release the mac job created.
-  deb:
-    needs: release
-    runs-on: [self-hosted, web-container]
-    timeout-minutes: 60
-    env:
-      VERSION: ${{ needs.release.outputs.version }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: v${{ needs.release.outputs.version }}
-      - name: build deb
-        run: scripts/build-linux.sh "$VERSION"
-      - name: attach deb to mirror release
+      # The Linux half: release-linux.yml on the tag just pushed. Last, so a
+      # dmg that failed to publish never gets Linux packages without a
+      # release to attach them to.
+      - name: start the linux packages
         env:
-          TOKEN: ${{ secrets.RELEASES_TOKEN }}
-        run: |
-          DEB="releases/term.hut_${VERSION}_amd64.deb"
-          test -f "$DEB"
-          API="https://api.github.com/repos/HutsonLabs/termhut.hutsonlabs.com"
-          AUTH="Authorization: token $TOKEN"
-          REL_ID="$(curl -s -H "$AUTH" "$API/releases/tags/v$VERSION" | jq -r '.id // empty')"
-          # The mac job created the release before this job started; a missing
-          # id means publish failed and this run should too.
-          test -n "$REL_ID"
-          NAME="$(basename "$DEB")"
-          # Idempotent for re-runs: a duplicate asset name would 422.
-          if curl -s -H "$AUTH" "$API/releases/$REL_ID/assets" \
-               | jq -e --arg n "$NAME" 'any(.[]; .name == $n)' >/dev/null; then
-            echo "$NAME already uploaded — nothing to do"
-            exit 0
-          fi
-          curl -sf -H "$AUTH" -H 'Content-Type: application/octet-stream' \
-            --data-binary "@$DEB" \
-            "https://uploads.github.com/repos/HutsonLabs/termhut.hutsonlabs.com/releases/$REL_ID/assets?name=$NAME" \
-            | jq -r '"uploaded \(.name) (\(.size) bytes)"'
-
-  # Web-mode container image from the just-published deb (docker/Dockerfile
-  # ADDs it from the public mirror, hence needs: deb), pushed to the public
-  # ghcr.io package.
-  container:
-    needs: [release, deb]
-    runs-on: [self-hosted, web-container]
-    timeout-minutes: 30
-    env:
-      VERSION: ${{ needs.release.outputs.version }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: v${{ needs.release.outputs.version }}
-      - name: build and push image
-        env:
-          TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          IMAGE=ghcr.io/hutsonlabs/term.hut
-          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker build --build-arg VERSION="$VERSION" \
-            --label org.opencontainers.image.version="$VERSION" \
-            -t "$IMAGE:$VERSION" -t "$IMAGE:latest" docker
-          docker push "$IMAGE:$VERSION"
-          docker push "$IMAGE:latest"
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.cut.outputs.version }}
+        run: gh workflow run release-linux.yml --ref "v$VERSION" -f packages=true

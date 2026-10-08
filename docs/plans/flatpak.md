@@ -158,31 +158,31 @@ public repos in Aug 2025 and reached private repos (free-tier eligible) in Jan
 emulation, and the `rust:1-bookworm` container is multi-arch, so the matrix leg
 is a copy of the amd64 one with the arch assertion flipped. Zero infrastructure.
 
-**The m1mini (10.1.2.1) as a self-hosted arm64 builder — viable, deferred.**
-Findings from probing it:
+**The M4 mini (10.1.2.2) as a self-hosted arm64 builder — viable, deferred.**
+(Revised 2026-10-08: the arm64 host would be the M4 mini, not the m1mini at
+10.1.2.1, which is unreachable; an on-prem amd64 builder would be 10.1.2.40,
+not 10.1.2.41.)
 
-- 10.1.2.1 is an address on the mini itself (`Macmini9,1`, M1, 16 GB,
-  `m1mini.hutson.local`). It already hosts the `[self-hosted, dmg]` nightly
-  runner.
-- It **cannot** build these artifacts natively: it is macOS. `flatpak-builder`
-  does not run on macOS at all, and the deb needs a Linux toolchain. So this
-  route means a Linux arm64 VM, and today the machine has no Docker, no colima,
-  and no lima installed — `scripts/build-linux.sh`'s docker fallback cannot run
-  here as things stand.
-- Shape it would take: colima (or lima) hosting an arm64 Linux VM, with a
-  self-hosted runner registered inside it as `[self-hosted, linux, ARM64]`. The
-  deb build reuses `rust:1-bookworm`; flatpak-builder runs in the VM, where user
-  namespaces work.
-- Real upside: the cargo registry and `target/` persist on local disk between
-  runs, and so does the ~1.5 GB GNOME runtime the hosted job re-downloads every
-  time. A warm mini would finish in a fraction of the hosted job's time.
-- Real cost: a VM to keep alive and patched, plus contention — the nightly
-  already builds and notarizes the dmg on this machine, and an arm64 cargo build
-  on the same 8-core M1 is not free.
-- **Verdict:** start hosted, since it is already wired and costs nothing. Move
-  to the mini if queue times or minutes start to hurt, or if the private-repo
-  arm entitlement changes. Nothing in the workflow would need to change beyond
-  the `runs-on:` value.
+- 10.1.2.2 is `m4mini64.hutson.local` — M4, 14 cores, 64 GB — and macOS, so
+  it **cannot** build these artifacts natively: `flatpak-builder` does not run
+  on macOS, and the deb needs a Linux toolchain.
+- It does have Docker Desktop (arm64 Linux VM). The shape: a long-lived,
+  privileged `linux/arm64` container — `rust:1-bookworm` plus the Tauri deps,
+  bun, flatpak-builder and the actions runner — registered as
+  `[self-hosted, linux, ARM64]`. Builds run directly in it (no `container:`
+  jobs: a job container's bind mounts would resolve inside Docker Desktop's
+  VM, not the runner's filesystem).
+- Real upside: the cargo registry, `target/` and the ~1.5 GB GNOME runtime
+  persist between runs, so a warm runner finishes far faster than the hosted
+  job.
+- Real cost: a container to keep alive and patched, contention with whatever
+  else the M4 runs (it already hosts other repos' runners), and Docker
+  Desktop's VM defaults to 8 GB, tight for a Tauri link.
+- **Verdict:** stay hosted. The nightly no longer has self-hosted Linux jobs
+  at all — it dispatches release-linux.yml on its tag (see nightly.yml).
+  Move to the minis if queue times or minutes start to hurt, or if the
+  private-repo arm entitlement changes; nothing in the workflow would need to
+  change beyond the `runs-on:` values.
 
 **Rejected:** cross-compiling the arm64 deb on amd64 (webkit sysroot pain, and
 flatpak-builder cannot cross-build regardless), and QEMU emulation on an amd64
@@ -234,12 +234,11 @@ not, and nothing here assumes otherwise beyond "not macOS".
   job are only ever exercised by a tag push — and the result is only ever seen
   on a Linux machine. Chrome and packaging bugs here surface one release late by
   construction; budget for that.
-- **`nightly.yml` does not build Flatpaks.** Its deb comes from the self-hosted
-  `[self-hosted, web-container]` runner (10.1.2.41), which would need `flatpak`
-  and `flatpak-builder` installed and an arm64 sibling before it could produce
-  the same four Linux artifacts. Until then, nightlies ship debs only and the
-  Flatpaks track hand-cut tags. Left alone deliberately: that runner could not
-  be reached from here to verify.
+- **Nightlies build Flatpaks too** (since 2026-10-08): `nightly.yml` no
+  longer builds its own deb on a self-hosted Linux runner — that runner never
+  existed, and its queued jobs stalled every night — but dispatches
+  release-linux.yml on the tag it cut, so a nightly gets the same Linux
+  artifacts as a hand-cut release.
 - **`.flatpak` bundles are files, not a repo.** Users install with
   `flatpak install --user ./file.flatpak` and update by installing the next one
   — there is no background `flatpak update`. Getting that means Flathub, or
