@@ -33,3 +33,8 @@ export function cleanTitle(raw) {
   // strip would eat a title that legitimately begins with one of these glyphs.
   return s.replace(FRAME, "").trim();
 }
+
+/// Whether a raw title carries the animated frame at all — the convention an
+/// agent TUI uses to look busy (and idle), which an ordinary shell's title
+/// never does. broadcast.js reads it as "an agent is running in this pane".
+export const hasFrame = (raw) => FRAME.test(String(raw ?? "").trim());
