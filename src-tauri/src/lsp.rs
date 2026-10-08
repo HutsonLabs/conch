@@ -1301,6 +1301,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn handshake_over_fake_transport() {
         let (our_rx, our_tx, their_rx, their_tx) = pipe_pair();
+        let (answered_tx, answered) = std::sync::mpsc::channel();
         let fake = std::thread::spawn(move || {
             let mut r = BufReader::new(their_rx);
             let mut w = their_tx;
@@ -1321,6 +1322,7 @@ mod tests {
             let cfg = next_msg(&mut r).expect("stub reply");
             assert_eq!(cfg["id"], "s1");
             assert_eq!(cfg["result"], json!([null, null]));
+            answered_tx.send(()).unwrap();
             // Then nothing until our end closes — that EOF is the kill.
             assert!(next_msg(&mut r).is_none());
         });
@@ -1347,6 +1349,9 @@ mod tests {
             )]
         );
         book.set(None, key, ServerStatus::Ready, None);
+        // The stub reply is the reader's to send, on its own schedule: a kill
+        // before it lands reads as EOF in the fake (seen on a slow runner).
+        answered.recv_timeout(Duration::from_secs(10)).expect("the stub reply reached the server");
         server.kill();
         fake.join().unwrap();
         wait_dead(&server);
