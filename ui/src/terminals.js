@@ -47,6 +47,7 @@ import { openExternal } from "./links.js";
 import { attachPathLinks } from "./termLinks.js";
 import { xtversionReply } from "./xtversion.js";
 import { imageAddonOptions, ptyPixels } from "./termImages.js";
+import { BLOCK_LINES, BLOCK_CHARS } from "./termAsk.js";
 import { cleanTitle } from "./termTitle.js";
 import { makeResizeGate } from "./ptyResize.js";
 import { createLinkWatch, linkCopy } from "./linkWatch.js";
@@ -172,8 +173,11 @@ function hintMouseSelection() {
 /// mode — forwarding the source's wrapped bytes would hand \e[200~ to a
 /// receiver that never asked for it. The dialog runs once for the group: if
 /// any receiver's gate would stop, the whole paste stops, and says how many
-/// shells it is for. (The pastes' own onData is not a keystroke, so it is
-/// never fanned out a second time — see castTyped.)
+/// shells it is for. (Each paste's own onData is the app writing, not the
+/// user typing, so it is never fanned out a second time — see ownWrite.)
+///
+/// Without `fan` — the palette's history re-run, ⌘I's Insert — only `pane`
+/// gets the text, broadcast or not.
 async function pasteToPane(pane, text, { fan = false } = {}) {
   if (!text) return;
   const receivers = () => [pane, ...(fan ? castOthers(pane) : [])];
@@ -195,7 +199,7 @@ async function pasteToPane(pane, text, { fan = false } = {}) {
   const now = receivers();
   const all = asked.filter((p) => now.includes(p));
   if (all.length > 1) pane.tab.cast = touch(pane.tab.cast, Date.now());
-  for (const p of all) p.term.paste(text);
+  for (const p of all) ownWrite(() => p.term.paste(text));
 }
 
 /// Whether ⌘C has something to copy — keys.js's guard, so a selection-less ⌘C
@@ -247,7 +251,25 @@ export function scheduleFit() {
 export function fitNow() {
   if (!active || !isVisible()) return;
   applySplits(active);
-  for (const p of active.panes.values()) p.fit.fit();
+  for (const p of active.panes.values()) {
+    p.fit.fit();
+    pushPixels(p);
+  }
+}
+
+/// A new font size (or face) can land on the same cols x rows with a
+/// different cell, and then term.onResize never fires — the PTY would keep
+/// the old ws_xpixel/ws_ypixel, and tmux would scale sixels for the old
+/// cell. So every fit also compares the pixel size with what the PTY was
+/// last told (pane.ptyPx) and, when only that moved, sends the same grid
+/// through the resize gate. Nothing before the spawn (pty_spawn carries it),
+/// nothing while a send is already owed (that one reads the pixels fresh).
+function pushPixels(pane) {
+  if (!pane.ptyPx || !pane.resizeGate || pane.resizeGate.pending) return;
+  const { cols, rows } = pane.term;
+  const px = ptyPixels(cols, rows, cellPx(pane.term));
+  if (px.pxWidth === pane.ptyPx.pxWidth && px.pxHeight === pane.ptyPx.pxHeight) return;
+  pane.resizeGate.push(cols, rows);
 }
 
 const isVisible = () =>
@@ -718,10 +740,10 @@ function makePane(tab, { id, n }) {
   // The xterm reflows on every frame; the PTY only hears the size the drag
   // settled on. See ptyResize.js for why that difference matters. The pixel
   // size rides along, read when the resize is sent (termImages.js ptyPixels).
-  pane.resizeGate = makeResizeGate((cols, rows) =>
-    invoke("pty_resize", { termId: id, cols, rows, ...ptyPixels(cols, rows, cellPx(term)) })
-      .catch(() => {}),
-  );
+  pane.resizeGate = makeResizeGate((cols, rows) => {
+    pane.ptyPx = ptyPixels(cols, rows, cellPx(term));
+    invoke("pty_resize", { termId: id, cols, rows, ...pane.ptyPx }).catch(() => {});
+  });
   term.onResize(({ cols, rows }) => pane.resizeGate.push(cols, rows));
   return pane;
 }
@@ -797,6 +819,36 @@ function rowsText(pane, start, end) {
   }
   while (lines.length && !lines[lines.length - 1]) lines.pop();
   return lines.join("\n");
+}
+
+/// The tail of an inclusive [start, end] range: its last `maxLines` logical
+/// lines, or fewer once they pass `maxChars` — read from the bottom up, so a
+/// command that printed fifty thousand lines costs what fifteen do. Same
+/// joining and trailing-blank rule as rowsText. `earlier` counts the logical
+/// lines above what was read (isWrapped only, no text), for termAsk.js's
+/// "… (n earlier lines)".
+function rowsTail(pane, start, end, { maxLines, maxChars }) {
+  const buf = pane.term.buffer.active;
+  const lo = Math.max(0, start);
+  let i = Math.min(end, buf.length - 1);
+  const lines = [];
+  let chars = 0;
+  let cur = "";
+  for (; i >= lo && lines.length < maxLines && chars < maxChars; i--) {
+    const row = buf.getLine(i);
+    if (!row) return { text: lines.join("\n"), earlier: 0 };
+    // One logical line wider than the budget: its head is cut anyway.
+    if (cur.length <= maxChars) cur = row.translateToString(true) + cur;
+    if (row.isWrapped && i > lo) continue;
+    if (lines.length || cur) {
+      lines.unshift(cur);
+      chars += cur.length + 1;
+    }
+    cur = "";
+  }
+  let earlier = 0;
+  for (; i >= lo; i--) if (!buf.getLine(i)?.isWrapped || i === lo) earlier++;
+  return { text: lines.join("\n"), earlier };
 }
 
 /// The command line of `span`, read out of the buffer at C — the rows from B's
@@ -935,7 +987,9 @@ export function askTarget({ blocks = 3 } = {}) {
   const at = pane.anchor ?? anchor;
   const recent = pane.spans.history().slice(0, blocks).reverse().map((h) => {
     const r = pane.spans.outputRange(h.id);
-    return { command: h.command, exit: h.exit, output: r ? rowsText(pane, r.start, r.end) : "" };
+    // Only the tail the prompt keeps (termAsk.js trimOutput) is read.
+    const tail = r ? rowsTail(pane, r.start, r.end, { maxLines: BLOCK_LINES, maxChars: BLOCK_CHARS }) : null;
+    return { command: h.command, exit: h.exit, output: tail?.text ?? "", earlier: tail?.earlier ?? 0 };
   });
   return {
     termId: pane.id, term: pane.term, host: pane.host,
@@ -1184,14 +1238,15 @@ async function spawn(pane, preamble = null, { at = anchor, rethrow = false } = {
   // one even if the pane has been parked behind another since.
   pane.anchor = at;
   try {
+    // The pixel size has to be on the PTY from the start: a tmux client
+    // reads it once, as it attaches (termImages.js ptyPixels).
+    pane.ptyPx = ptyPixels(pane.term.cols, pane.term.rows, cellPx(pane.term));
     const gen = await invoke("pty_spawn", {
       termId: pane.id,
       cwd: at?.path ?? null,
       cols: pane.term.cols,
       rows: pane.term.rows,
-      // The pixel size has to be on the PTY from the start: a tmux client
-      // reads it once, as it attaches (termImages.js ptyPixels).
-      ...ptyPixels(pane.term.cols, pane.term.rows, cellPx(pane.term)),
+      ...pane.ptyPx,
       conn: at?.connection ?? null,
       // Tier 3a. When tmux is available this makes the backend put a tmux
       // client on the PTY instead of a login shell, pinned to this pane's
@@ -1322,9 +1377,29 @@ const castInfo = (pane) => ({
 // being dispatched right now (undefined between events), so this is exact for
 // typing — xterm's key handlers call onData synchronously — and leaves out the
 // mouse/focus reports and query replies that come through onData too.
+//
+// window.event says which event is running, not who wrote: a paste the app
+// makes from inside a keydown — ↩ on the paste dialog, the palette's history
+// re-run, ⌘I's Insert — would read as typed, so each receiver of a broadcast
+// paste fanned its copy out again (three shells, each running it three
+// times). The app's own writes go through ownWrite, and castTyped refuses
+// anything that arrives under it.
 const TYPED_EVENTS = new Set(["keydown", "keypress", "input"]);
-const castTyped = (pane) =>
-  TYPED_EVENTS.has(window.event?.type) || performance.now() - (pane.composedAt ?? -Infinity) < 50;
+let owning = 0;
+const castTyped = (pane) => !owning &&
+  (TYPED_EVENTS.has(window.event?.type) || performance.now() - (pane.composedAt ?? -Infinity) < 50);
+
+/// Run `write` — a term.paste() or anything else that ends in onData — as
+/// the app's, not the user's: never broadcast. xterm's paste reaches onData
+/// synchronously, so the count is back to zero before anything typed can land.
+function ownWrite(write) {
+  owning++;
+  try {
+    write();
+  } finally {
+    owning--;
+  }
+}
 
 /// The panes a paste or a keystroke in `pane` also goes to — not ones whose
 /// link is down (that card answers ⏎ and ⎋ itself; a broadcast ⏎ must not

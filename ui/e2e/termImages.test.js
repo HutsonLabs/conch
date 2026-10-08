@@ -130,6 +130,46 @@ describe.skipIf(!ready)("inline images", () => {
     }
   }, T);
 
+  test("a new cell size on the same grid still reaches the PTY", async () => {
+    const ui = await boot();
+    try {
+      await new Promise((r) => setTimeout(r, 400)); // any startup resize settles
+      const resizes = () => ui.backend.callsOf("pty_resize");
+      const before = resizes().length;
+      // A font change that leaves cols x rows alone: the renderer's cell
+      // (what ptyPixels reads) moves by a few px over the whole pane, while
+      // the fit still lands on the same grid — term.onResize never fires.
+      // Which way has room depends on the pane's slack, so both are tried.
+      const moved = await ui.page.evaluate(async () => {
+        const m = await import("/src/terminals.js");
+        const term = m.activeTerm();
+        const cell = term._core._renderService.dimensions.css.cell;
+        const { cols, rows } = term;
+        for (const px of [3, -3, 2, -2, 1, -1, 6, -6]) {
+          const h = cell.height;
+          cell.height = h + px / rows;
+          m.fitNow();
+          if (term.cols === cols && term.rows === rows)
+            return { cols, rows, pxHeight: Math.round(rows * cell.height) };
+          cell.height = h;
+          m.fitNow();
+        }
+        return null;
+      });
+      expect(moved).not.toBeNull();
+      const sent = await ui.until(() => resizes().slice(before).at(-1));
+      expect(sent).toMatchObject({ cols: moved.cols, rows: moved.rows, pxHeight: moved.pxHeight });
+      // Refitting again with nothing changed sends nothing more.
+      const n = resizes().length;
+      await ui.page.evaluate(async () => (await import("/src/terminals.js")).fitNow());
+      await new Promise((r) => setTimeout(r, 400));
+      expect(resizes().length).toBe(n);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("with Inline images off the sequences are swallowed and nothing is drawn", async () => {
     const ui = await boot([
       () => localStorage.setItem("termhut.ui.v1", JSON.stringify({ settings: { termImages: false } })),

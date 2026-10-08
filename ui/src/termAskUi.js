@@ -42,12 +42,17 @@ import {
 export const TIMEOUT_MS = 45_000;
 
 /// The host's facts barely change; ask each host once per run. connKey →
-/// Promise<{ os, distro, shell }>.
+/// Promise<{ os, distro, shell }>. A failed ask (the link was down, the
+/// probe timed out) answers this request with empty facts but isn't kept —
+/// the next ⌘I asks again rather than going without for the rest of the run.
 const facts = new Map();
 function hostFacts(conn) {
   const key = conn ? connKey(conn) : "local";
   if (!facts.has(key)) {
-    const p = invoke("host_facts", { conn }).catch(() => ({ os: "", distro: "", shell: "" }));
+    const p = invoke("host_facts", { conn }).catch(() => {
+      if (facts.get(key) === p) facts.delete(key);
+      return { os: "", distro: "", shell: "" };
+    });
     facts.set(key, p);
   }
   return facts.get(key);

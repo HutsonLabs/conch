@@ -110,6 +110,32 @@ describe.skipIf(!ready)("⌘I describe it, get the command", () => {
     }
   }, T);
 
+  test("a long output is read only to its tail, and says how much came before", async () => {
+    const ui = await boot();
+    try {
+      // 200 lines, one of them wrapped over three rows — still one line.
+      const A = "\x1b]133;A\x07", B = "\x1b]133;B\x07", C = "\x1b]133;C\x07", D = "\x1b]133;D;1\x07";
+      const rows = Array.from({ length: 200 }, (_, n) => (n === 190 ? "w".repeat(200) : `line ${n}`));
+      ui.backend.emit(`pty://output/${ui.termId}`, { gen: GEN,
+        bytes: [...Buffer.from(`${A}$ ${B}make\r\n${C}${rows.join("\r\n")}\r\n${D}${A}$ ${B}`)] });
+      await ui.page.waitForTimeout(200);
+      await ui.page.click("#terminal-pane .xterm");
+      await ui.page.keyboard.press("Meta+i");
+      await ui.page.waitForSelector(".term-ask .ta-input");
+      await ui.page.keyboard.type("why did it fail");
+      await ui.page.keyboard.press("Enter");
+      expect(await until(() => ui.backend.callsOf("claude_complete").length === 1)).toBe(true);
+      const prompt = ui.backend.callsOf("claude_complete")[0].prompt;
+      expect(prompt).toContain(`$ make (exit 1)\n… (185 earlier lines)\nline 185\n`);
+      expect(prompt).toContain(`\n${"w".repeat(200)}\n`);
+      expect(prompt).toContain("\nline 199\n");
+      expect(prompt).not.toContain("line 184");
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("Refine re-asks with the conversation; Esc closes; ⌘K still clears", async () => {
     const ui = await boot();
     try {

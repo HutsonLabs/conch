@@ -28,8 +28,10 @@ export const MAX_COMMAND_CHARS = 2000;
 // ---- Context ---------------------------------------------------------------
 
 /// The last `maxLines` lines of `text`, within `maxChars`, with a marker for
-/// what was dropped above. "" stays "".
-export function trimOutput(text, { maxLines = BLOCK_LINES, maxChars = BLOCK_CHARS } = {}) {
+/// what was dropped above. "" stays "". `earlier` is lines already left out
+/// before `text` was read (terminals.js reads only the tail rows), counted
+/// into the marker.
+export function trimOutput(text, { maxLines = BLOCK_LINES, maxChars = BLOCK_CHARS, earlier = 0 } = {}) {
   const s = String(text ?? "").replace(/\s+$/, "");
   if (!s) return "";
   const lines = s.split("\n");
@@ -37,7 +39,7 @@ export function trimOutput(text, { maxLines = BLOCK_LINES, maxChars = BLOCK_CHAR
   while (kept.length > 1 && kept.join("\n").length > maxChars) kept.shift();
   let out = kept.join("\n");
   if (out.length > maxChars) out = out.slice(-maxChars); // one enormous line
-  const dropped = lines.length - kept.length;
+  const dropped = lines.length - kept.length + earlier;
   return dropped > 0 ? `… (${dropped} earlier line${dropped === 1 ? "" : "s"})\n${out}` : out;
 }
 
@@ -82,9 +84,9 @@ function environment({ remote, os, distro, shell, cwd }) {
 
 /// One recent command as the model sees it: the line, its exit, the tail of
 /// its output.
-function block({ command, exit, output }) {
+function block({ command, exit, output, earlier = 0 }) {
   const status = exit == null ? "" : ` (exit ${exit})`;
-  const out = trimOutput(output);
+  const out = trimOutput(output, { earlier });
   return `$ ${command}${status}${out ? `\n${out}` : ""}`;
 }
 

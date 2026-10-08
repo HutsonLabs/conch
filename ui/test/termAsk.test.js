@@ -78,6 +78,12 @@ test("trimOutput keeps the tail within both budgets and says what it dropped", (
   expect(wide.endsWith("z".repeat(50))).toBe(true);
   expect(wide).not.toContain("x");
   expect(trimOutput("q".repeat(5000), { maxChars: 100 }).length).toBe(100);
+  // Lines the caller never read (terminals.js reads only the tail rows) are
+  // counted into the marker, with or without a cut of its own.
+  expect(trimOutput("4\n5", { maxLines: 2, earlier: 3 })).toBe("… (3 earlier lines)\n4\n5");
+  expect(trimOutput("3\n4\n5", { maxLines: 2, earlier: 1 })).toBe("… (2 earlier lines)\n4\n5");
+  expect(buildAskPrompt({ request: "x", blocks: [{ command: "make", exit: 2, output: "boom", earlier: 1 }] }))
+    .toContain("$ make (exit 2)\n… (1 earlier line)\nboom");
 });
 
 test("the context chip names the system, the shell and the cwd", () => {
