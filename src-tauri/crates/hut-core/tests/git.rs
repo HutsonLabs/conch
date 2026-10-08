@@ -199,11 +199,13 @@ fn status_letter_maps_each_porcelain_byte() {
 
 // --- review_base (agent change review, #3) -----------------------------------------------
 
-/// Every change against HEAD under the directory, with HEAD's text for the
-/// files HEAD has: modified, deleted, added (staged) and untracked, paths
-/// relative to the directory asked about, binaries named and not sent.
+/// The listing alone: every change against HEAD under the directory
+/// (modified, deleted, added, untracked; paths relative to the directory
+/// asked about), with times for what's on disk and no HEAD text, which a
+/// live re-read never pays for. Asked for, only the named files come back,
+/// with HEAD's text; binaries named and not sent.
 #[test]
-fn review_base_lists_changes_with_their_head_text() {
+fn review_base_lists_changes_and_sends_head_text_only_when_asked() {
     let t = TempDir::new("review");
     sh(
         t.path(),
@@ -213,16 +215,28 @@ fn review_base_lists_changes_with_their_head_text() {
          && printf 'staged\\n' > sub/s.txt && git add sub/s.txt && printf 'new\\n' > sub/u.txt \
          && printf 'top2\\n' > top.txt",
     );
-    let r = hut_core::repo::review_base(&t.path().join("sub")).unwrap();
+    let r = hut_core::repo::review_base(&t.path().join("sub"), None).unwrap();
     let by = |p: &str| r.files.iter().find(|f| f.path == p).unwrap_or_else(|| panic!("{p} in {:?}", r.files));
+    assert_eq!(by("a.txt").status, "modified");
+    assert_eq!(by("d.txt").status, "deleted");
+    assert_eq!(by("s.txt").status, "added");
+    assert_eq!(by("u.txt").status, "untracked");
+    assert!(r.files.iter().all(|f| f.head.is_none() && f.skip.is_none()), "no HEAD text unasked: {:?}", r.files);
+    assert!(by("a.txt").mtime.is_some() && by("u.txt").mtime.is_some(), "{:?}", r.files);
+    assert_eq!(by("d.txt").mtime, None, "a deleted file has no time");
+    assert!(!r.files.iter().any(|f| f.path.contains("top")), "outside the directory: {:?}", r.files);
+    assert_eq!(r.branch.as_deref(), Some("main"));
+    assert_eq!(r.head_oid.as_ref().map(String::len), Some(40));
+    assert!(!r.capped);
+
+    let want = ["a.txt", "d.txt", "bin.dat", "s.txt", "nope.txt"].map(String::from);
+    let r = hut_core::repo::review_base(&t.path().join("sub"), Some(&want)).unwrap();
+    let by = |p: &str| r.files.iter().find(|f| f.path == p).unwrap_or_else(|| panic!("{p} in {:?}", r.files));
+    assert_eq!(r.files.len(), 4, "only the named, listed files: {:?}", r.files);
     assert_eq!((by("a.txt").status, by("a.txt").head.as_deref()), ("modified", Some("one\n")));
     assert_eq!((by("d.txt").status, by("d.txt").head.as_deref()), ("deleted", Some("gone\n")));
     assert_eq!((by("bin.dat").head.as_deref(), by("bin.dat").skip), (None, Some("binary")));
     assert_eq!((by("s.txt").status, by("s.txt").head.as_deref()), ("added", None));
-    assert_eq!((by("u.txt").status, by("u.txt").head.as_deref()), ("untracked", None));
-    assert!(!r.files.iter().any(|f| f.path.contains("top")), "outside the directory: {:?}", r.files);
-    assert_eq!(r.branch.as_deref(), Some("main"));
-    assert!(!r.capped);
 }
 
 /// An unborn HEAD: what's staged is added, nothing has a HEAD side.
@@ -230,7 +244,11 @@ fn review_base_lists_changes_with_their_head_text() {
 fn review_base_on_an_unborn_head() {
     let t = TempDir::new("review-unborn");
     sh(t.path(), "git init -q -b main . && printf 'a\\n' > a.txt && git add a.txt && printf 'b\\n' > b.txt");
-    let r = hut_core::repo::review_base(t.path()).unwrap();
+    let r = hut_core::repo::review_base(t.path(), None).unwrap();
     let got: Vec<_> = r.files.iter().map(|f| (f.path.as_str(), f.status, f.head.is_none())).collect();
     assert_eq!(got, vec![("a.txt", "added", true), ("b.txt", "untracked", true)]);
+    assert_eq!(r.head_oid, None);
+    let all = ["a.txt", "b.txt"].map(String::from);
+    let r = hut_core::repo::review_base(t.path(), Some(&all)).unwrap();
+    assert!(r.files.iter().all(|f| f.head.is_none()), "{:?}", r.files);
 }

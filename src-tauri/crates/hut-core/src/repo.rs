@@ -197,8 +197,7 @@ pub fn file_diff(path: &Path, file: &str, staged: bool) -> Result<String, CoreEr
     Ok(run(path, &["diff", "--no-index", "--", "/dev/null", file])?.stdout)
 }
 
-/// How many changed files an agent review is given the HEAD side of; past
-/// it, `capped` says so.
+/// How many changed files an agent review lists; past it, `capped` says so.
 pub const REVIEW_MAX_FILES: usize = 300;
 
 /// A HEAD side larger than this (2 MiB, local history's own limit) isn't
@@ -206,8 +205,12 @@ pub const REVIEW_MAX_FILES: usize = 300;
 pub const REVIEW_MAX_BYTES: usize = 2 * 1024 * 1024;
 
 /// One changed file of an agent review. `path` is relative to the directory
-/// asked about; `head` is the file at HEAD (None when it is new there, or
-/// when `skip` says why it isn't sent: "binary" or "large").
+/// asked about. `head` is the file at HEAD, sent only when it was asked for
+/// (None when it is new there, when it wasn't asked for, or when `skip`
+/// says why it isn't sent: "binary" or "large"). `mtime` / `btime` are the
+/// work tree file's modification and birth times in Unix milliseconds (None
+/// when it is gone or the filesystem keeps no such time): the review's
+/// evidence of who touched a file its local history knows nothing about.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReviewFile {
     pub path: String,
@@ -215,24 +218,34 @@ pub struct ReviewFile {
     pub status: &'static str,
     pub head: Option<String>,
     pub skip: Option<&'static str>,
+    pub mtime: Option<u64>,
+    pub btime: Option<u64>,
 }
 
-/// The work tree's changes against HEAD under one directory, each with its
-/// HEAD text: what an agent review (#3) diffs against when the file's local
-/// history has no version from before the agent touched it.
+/// The work tree's changes against HEAD under one directory: what an agent
+/// review (#3) diffs against when the file's local history has no version
+/// from before the agent touched it. `head_oid` names the commit any HEAD
+/// texts come from, so the review can cache them across its live re-reads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReviewBase {
     pub files: Vec<ReviewFile>,
     pub capped: bool,
     pub branch: Option<String>,
+    pub head_oid: Option<String>,
 }
 
 /// [`ReviewBase`] for `path`: staged and unstaged changes against HEAD
 /// (`--relative`, so a subdirectory's review stays inside it; renames as a
 /// delete and an add, which is what the work tree holds) plus untracked
-/// files, in one call so a remote review costs one round trip. An unborn
-/// HEAD has nothing to compare against: everything in the index is added.
-pub fn review_base(path: &Path) -> Result<ReviewBase, CoreError> {
+/// files. An unborn HEAD has nothing to compare against: everything in the
+/// index is added.
+///
+/// With `heads` None this is the listing alone (paths, statuses, times):
+/// cheap enough for every live re-read. With `heads` it is only the listed
+/// files named there, each with its HEAD text: the review asks for just the
+/// files its local history can't supply a base for, so a remote review is
+/// one round trip, or two when some file needs HEAD's side.
+pub fn review_base(path: &Path, heads: Option<&[String]>) -> Result<ReviewBase, CoreError> {
     let head = rev_exists(path, "HEAD");
     let listed = if head {
         git_out(
@@ -278,31 +291,60 @@ pub fn review_base(path: &Path) -> Result<ReviewBase, CoreError> {
     );
     let capped = changed.len() > REVIEW_MAX_FILES;
     changed.truncate(REVIEW_MAX_FILES);
+    if let Some(want) = heads {
+        let want: std::collections::HashSet<&str> = want.iter().map(String::as_str).collect();
+        changed.retain(|(f, _)| want.contains(f.as_str()));
+    }
 
     let files = changed
         .into_iter()
         .map(|(file, status)| {
-            let (head, skip) = if head && matches!(status, "modified" | "deleted") {
+            let (text, skip) = if heads.is_some() && head && matches!(status, "modified" | "deleted") {
                 review_head(path, &file)
             } else {
                 (None, None)
             };
+            let (mtime, btime) = file_times(&path.join(&file));
             ReviewFile {
                 path: file,
                 status,
-                head,
+                head: text,
                 skip,
+                mtime,
+                btime,
             }
         })
         .collect();
     let branch = git_out(path, &["rev-parse", "--abbrev-ref", "HEAD"])
         .ok()
         .map(|b| b.trim().to_string());
+    let head_oid = if head {
+        git_out(path, &["rev-parse", "HEAD"])
+            .ok()
+            .map(|o| o.trim().to_string())
+    } else {
+        None
+    };
     Ok(ReviewBase {
         files,
         capped,
         branch,
+        head_oid,
     })
+}
+
+/// A work tree file's (mtime, birth time) in Unix milliseconds, without
+/// following a symlink; None for whichever the file or filesystem lacks.
+fn file_times(p: &Path) -> (Option<u64>, Option<u64>) {
+    let Ok(md) = std::fs::symlink_metadata(p) else {
+        return (None, None);
+    };
+    let ms = |t: std::io::Result<std::time::SystemTime>| {
+        t.ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+    };
+    (ms(md.modified()), ms(md.created()))
 }
 
 /// One file's HEAD text, or why it isn't sent. `./` makes the path relative

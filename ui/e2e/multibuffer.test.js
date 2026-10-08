@@ -8,6 +8,7 @@
 // The backend is harness.js's fake: one local workspace whose files live in a
 // Map; content_search is a plain substring search over them.
 import { test, expect, describe } from "bun:test";
+import { createHash } from "node:crypto";
 import { browserPath, openUi, playwright } from "./harness.js";
 
 const pw = await playwright();
@@ -50,22 +51,36 @@ function search(files, query) {
   return { matches, capped: false };
 }
 
+const sha = (t) => createHash("sha256").update(t, "utf8").digest("hex");
+
 async function boot(files) {
+  const race = new Map();
   const ui = await openUi(pw, (b) => {
     b.on("font_families", () => []);
     b.on("anchors_load", () => ({ anchors: [{ id: "a1", name: "proj", path: ROOT }], activeAnchorId: "a1", rev: 1 }));
     b.on("fs_list", () => ({ entries: [], capped: false, total: 0 }));
     b.on("content_search", ({ query }) => search(files, query));
-    b.on("fs_read_text", ({ path }) => {
+    // Hash-checked like hut-core's: a write against a hash the file no
+    // longer has is refused with its `conflict:` error. `ui.race` (path ->
+    // text) changes a file just after its next hashed read — someone
+    // writing between the save's read and its write.
+    b.on("fs_read_text", ({ path, withHash }) => {
       const t = files.get(path);
       if (t === undefined) throw `not found: ${path}`;
-      return t;
+      if (withHash && race.has(path)) {
+        files.set(path, race.get(path));
+        race.delete(path);
+      }
+      return withHash ? { text: t, hash: sha(t) } : t;
     });
-    b.on("fs_write_text", ({ path, contents }) => {
+    b.on("fs_write_text", ({ path, contents, baseHash }) => {
+      const cur = files.get(path);
+      if (baseHash != null && sha(cur) !== baseHash) throw `conflict: the file changed on disk (now ${sha(cur)})`;
       files.set(path, contents);
       return null;
     });
   });
+  ui.race = race;
   const { page } = ui;
   page.setDefaultTimeout(5000);
   await page.waitForFunction(() => document.getElementById("editor-host"));
@@ -176,6 +191,31 @@ describe.skipIf(!ready)("the search multibuffer", () => {
         return v.state.doc.lineAt(v.state.selection.main.head).number;
       });
       expect(line).toBe(3);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a file written between ⌘S's read and its write is a conflict, not overwritten", async () => {
+    const files = makeFiles();
+    const ui = await boot(files);
+    const { page } = ui;
+    try {
+      await ui.openBuffer("retainAnchor");
+      await page.click("#view-host .cm-content");
+      await page.keyboard.press("Meta+ArrowDown");
+      await page.keyboard.type(" // done");
+      // An agent rewrites b.js right after the save reads it.
+      const theirs = B.replace("const now", "let now");
+      ui.race.set(`${ROOT}/src/b.js`, theirs);
+      await page.keyboard.press("Meta+s");
+      await page.waitForSelector("#view-host .mb-conflict:not([hidden])");
+      // The write was attempted with the hash of what was read — and refused.
+      const w = ui.writes().find((x) => x.path === `${ROOT}/src/b.js`);
+      expect(w?.baseHash).toBe(sha(B));
+      expect(files.get(`${ROOT}/src/b.js`)).toBe(theirs);
+      expect(await page.textContent("#view-host .cm-mb-header .cm-mb-flag")).toContain("changed on disk");
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

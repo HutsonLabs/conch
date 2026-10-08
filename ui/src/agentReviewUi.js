@@ -18,15 +18,19 @@
 // term.hut never answers or drives the agent: everything here acts on files
 // in the working tree, through the same routes the rest of the app uses, so
 // an SSH agent's review reads and writes on its own host —
-//   the base        git_review_base (changes vs HEAD, with HEAD's text) and
-//                   the file's local history (history_list / history_read,
-//                   #6), which knows what the file was before the agent's
-//                   first turn touched it and which turn made each version
+//   the base        git_review_base (changes vs HEAD; HEAD's text asked for
+//                   only where history has no base) and the file's local
+//                   history (history_list / history_read, #6), which knows
+//                   what the file was before the agent's first turn touched
+//                   it and which turn made each version. A change nothing
+//                   ties to the agent is shown read-only, "not attributed".
 //   Undo            the hunk's reverse, applied to the file's text through
 //                   editor.js rewriteFileText (an open buffer is edited as a
 //                   buffer, one ⌘Z away; a closed file is written on its
-//                   host, where local history keeps what it replaced). A
-//                   file the agent created is moved to the Trash.
+//                   host against the hash it was read with, so an agent
+//                   write in between is a conflict, never clobbered; local
+//                   history keeps what it replaced). A file the agent
+//                   created is moved to the Trash.
 //   Stage           git's own hunks for the same lines, applied to the
 //                   index with git_stage_hunk — the git view's mechanism
 //   Keep            a verdict only, kept per agent in localStorage
@@ -46,14 +50,20 @@ import { hostName } from "./remoteUi.js";
 import {
   diffHunks, lineProvenance, hunkTurn, planChain, turnsOf, groupByTurn, hunkExcerpt, hunkKey,
   reviewState, decide, noteUndone, fileStatus, listRows, progress, pruneState, overlappingGitHunks,
-  stepTo, hunkStat, NO_TURN,
+  stepTo, hunkStat, NO_TURN, UNATTRIBUTED, attribution,
 } from "./agentReview.js";
+import { parseConflict } from "./remoteSave.js";
 import { keymap, Prec, EditorView, gutter, GutterMarker } from "../vendor/codemirror/codemirror.js";
 
 const READ_BATCH = 8; // files read at once — an SSH host is the slow case
 const LIVE_MS = 3000; // re-check while the agent works
 const IDLE_MS = 15000; // …and, slower, once it has stopped
 const FLEET_EVERY = 5; // ticks between re-reads of the agent's own state
+
+/// hut-core's content hash (hex SHA-256) of an empty file.
+const EMPTY_HASH = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+const CHANGED = "That file changed since the review read it — nothing was written; the review has read it again";
+const NOT_MINE = "Not attributed to this agent — the review won't undo it; open the file to change it yourself";
 
 // --- which agent ----------------------------------------------------------
 
@@ -157,17 +167,31 @@ function saveState(agent, state) {
 
 // --- reading the host ----------------------------------------------------------
 
+/// `items` through `fn`, READ_BATCH at a time.
+async function batched(items, fn) {
+  for (let i = 0; i < items.length; i += READ_BATCH) await Promise.all(items.slice(i, i + READ_BATCH).map(fn));
+}
+
 /// Everything the review shows, read fresh: { files: [{ path, abs, status,
-/// base, created, hunks }], turns, skipped, capped, branch }. A file that
-/// can't be read as text (an untracked binary, one gone since the listing)
-/// is named in `skipped` rather than failing the review.
-async function readChanges(agent, blobs) {
+/// base, current, created, undoable, hunks }], turns, skipped, capped,
+/// branch }. A file that can't be read as text (an untracked binary, one
+/// gone since the listing) is named in `skipped` rather than failing the
+/// review. Each hunk carries `attributed`: false puts it in the read-only
+/// "not attributed" group, and a file is `undoable` as a whole (and
+/// `created`, so trashable) only when every hunk of it is the agent's.
+///
+/// The listing (git_review_base) carries no HEAD text; HEAD's side is asked
+/// for only for the files local history can't give a base, and kept in
+/// `heads` (per commit) across the live loop's re-reads.
+async function readChanges(agent, blobs, heads = new Map()) {
   const conn = connOf(agent);
   const cwd = agent.meta.cwd.replace(/\/$/, "");
   // Without a start time nobody's later save can be told apart from one
-  // made before the agent: nothing is ruled out as someone else's.
+  // made before the agent: nothing is ruled out as someone else's, and
+  // nothing without the agent's own versions is attributed to it.
   const started = agent.meta.started_at ? agent.meta.started_at * 1000 : Infinity;
   const base = await invoke("git_review_base", { path: cwd, conn });
+  const oid = base?.head_oid ?? null;
   const files = [];
   const skipped = [];
   const allEntries = [];
@@ -175,40 +199,75 @@ async function readChanges(agent, blobs) {
     if (!blobs.has(hash)) blobs.set(hash, await invoke("history_read", { hash, conn }));
     return blobs.get(hash);
   };
-  const list = base?.files ?? [];
-  for (let i = 0; i < list.length; i += READ_BATCH) {
-    await Promise.all(list.slice(i, i + READ_BATCH).map(async (f) => {
-      if (f.skip) {
-        skipped.push(`${f.path} (${f.skip})`);
-        return;
-      }
-      const abs = `${cwd}/${f.path}`;
-      try {
-        const current = f.status === "deleted" ? "" : await readFileText(abs, conn);
-        const entries = (await invoke("history_list", { path: abs, conn }).catch(() => null))?.entries ?? [];
-        const plan = planChain(entries, agent.id, started);
-        if (plan.foreign) return; // someone else's change, not this agent's
-        allEntries.push(entries);
-        const baseText = plan.base ? await blob(plan.base.hash) : (f.head ?? "");
-        const versions = [{ text: baseText }];
-        for (const s of plan.steps) versions.push({ text: await blob(s.hash), tag: s.turn });
-        if (versions.at(-1).text !== current) versions.push({ text: current, tag: null });
-        const prov = lineProvenance(versions);
-        const hunks = diffHunks(baseText, current).map((h) => ({
-          ...h,
-          turn: plan.mine ? hunkTurn(h, prov) : NO_TURN,
-          key: hunkKey(f.path, h),
-        }));
-        if (!hunks.length) return;
-        // A file is the agent's creation when its base had nothing in it and
-        // git doesn't know it at HEAD: undoing all of it is a delete.
-        const created = !baseText && (f.status === "untracked" || f.status === "added");
-        files.push({ path: f.path, abs, status: f.status, base: baseText, created, hunks });
-      } catch (e) {
-        skipped.push(`${f.path} (${String(e).slice(0, 80)})`);
-      }
-    }));
+  const fail = (f, e) => skipped.push(`${f.path} (${String(e).slice(0, 80)})`);
+
+  // 1. Each file as it is now, its history, and whose change it is.
+  const read = [];
+  await batched(base?.files ?? [], async (f) => {
+    if (f.skip) {
+      skipped.push(`${f.path} (${f.skip})`);
+      return;
+    }
+    const abs = `${cwd}/${f.path}`;
+    try {
+      const current = f.status === "deleted" ? "" : await readFileText(abs, conn);
+      const entries = (await invoke("history_list", { path: abs, conn }).catch(() => null))?.entries ?? [];
+      const plan = planChain(entries, agent.id, started);
+      if (plan.foreign) return; // someone else's change, not this agent's
+      const who = attribution(entries, plan, { startedMs: started, status: f.status, mtime: f.mtime, btime: f.btime });
+      if (plan.mine) allEntries.push(entries);
+      read.push({ f, abs, current, plan, who });
+    } catch (e) {
+      fail(f, e);
+    }
+  });
+
+  // 2. HEAD's side, only where no history version is the base and HEAD has
+  // the file — one more call for whichever of those aren't cached yet.
+  const headKey = (p) => `${oid}\0${p}`;
+  const fromHead = (r) => !r.who.baseHash && !!oid && (r.f.status === "modified" || r.f.status === "deleted");
+  const want = read.filter((r) => fromHead(r) && !heads.has(headKey(r.f.path))).map((r) => r.f.path);
+  if (want.length) {
+    for (const k of heads.keys()) if (!k.startsWith(`${oid}\0`)) heads.delete(k);
+    const got = await invoke("git_review_base", { path: cwd, heads: want, conn });
+    for (const g of got?.files ?? []) heads.set(headKey(g.path), { head: g.head ?? null, skip: g.skip ?? null });
   }
+
+  // 3. The hunks, each credited to a turn — or to nobody.
+  await batched(read, async ({ f, abs, current, plan, who }) => {
+    try {
+      let baseText = "";
+      if (who.baseHash) baseText = await blob(who.baseHash);
+      else if (fromHead({ f, who })) {
+        const h = heads.get(headKey(f.path));
+        if (!h || h.skip || h.head == null) {
+          skipped.push(`${f.path} (${h?.skip ?? "no HEAD text"})`);
+          return;
+        }
+        baseText = h.head;
+      }
+      const versions = [{ text: baseText }];
+      if (plan.mine) for (const s of plan.steps) versions.push({ text: await blob(s.hash), tag: s.turn });
+      if (versions.at(-1).text !== current) versions.push({ text: current, tag: null });
+      const prov = lineProvenance(versions);
+      const hunks = diffHunks(baseText, current).map((h) => {
+        const turn = plan.mine ? hunkTurn(h, prov) : NO_TURN;
+        // In a file the agent has versions of, a hunk no turn of it is
+        // credited with is someone else's lines (or ones nobody recorded).
+        const attributed = who.attributed && (!plan.mine || turn !== NO_TURN);
+        return { ...h, turn: attributed ? turn : UNATTRIBUTED, attributed, key: hunkKey(f.path, h) };
+      });
+      if (!hunks.length) return;
+      const undoable = hunks.every((h) => h.attributed);
+      // A file is the agent's creation when its base had nothing in it, git
+      // doesn't know it at HEAD, and all of it is the agent's: undoing all
+      // of it is a delete.
+      const created = undoable && !who.baseHash && !baseText && (f.status === "untracked" || f.status === "added");
+      files.push({ path: f.path, abs, status: f.status, base: baseText, current, created, undoable, hunks });
+    } catch (e) {
+      fail(f, e);
+    }
+  });
   files.sort((a, b) => a.path.localeCompare(b.path));
   return {
     files,
@@ -259,6 +318,7 @@ function createReview(agent, key) {
   const cwd = a.meta.cwd.replace(/\/$/, "");
   const state = loadState(a);
   const blobs = new Map(); // history blob hash -> text, for this tab's life
+  const heads = new Map(); // "commit\0path" -> HEAD's side, kept while HEAD stays put
   let tab = null;
   let data = { files: [], turns: new Map(), skipped: [], capped: false, branch: null };
   let groups = [];
@@ -330,7 +390,8 @@ function createReview(agent, key) {
     });
     h.appendChild(name);
     if (cut > 0) h.appendChild(el("span", "cm-mb-dir", file.data.rel.slice(0, cut)));
-    if (file.data.turn !== NO_TURN) h.appendChild(el("span", "rv-chip", `turn ${file.data.turn}`));
+    if (file.data.turn > 0) h.appendChild(el("span", "rv-chip", `turn ${file.data.turn}`));
+    if (file.data.turn === UNATTRIBUTED) h.appendChild(el("span", "rv-chip none", "not the agent's"));
     if (file.data.created) h.appendChild(el("span", "rv-chip new", "new file"));
     if (file.data.status === "deleted") h.appendChild(el("span", "rv-chip del", "deleted"));
     const stat = file.data.hunks.reduce((n, x) => {
@@ -341,10 +402,13 @@ function createReview(agent, key) {
     meta.append(el("span", "rv-add", `+${stat.added}`), " ", el("span", "rv-del", `−${stat.deleted}`));
     if (WORD[st]) meta.append(` · ${WORD[st]}`);
     h.appendChild(meta);
-    h.append(
-      btn("Undo file", "⌥⇧⌫ — put the whole file back as it was before the agent", () => undoFile(file)),
-      btn("Keep file", "⌥⇧↩ — mark every hunk of this file reviewed", () => keepFile(file), "keep"),
-    );
+    // Undo file only where every change in the file is the agent's: else it
+    // would put back someone else's edits too (its own hunks still undo).
+    if (file.data.undoable) {
+      h.append(btn(file.data.created ? "Trash file" : "Undo file",
+        "⌥⇧⌫ — put the whole file back as it was before the agent", () => undoFile(file)));
+    }
+    h.append(btn("Keep file", "⌥⇧↩ — mark every hunk of this file reviewed", () => keepFile(file), "keep"));
     wrap.appendChild(h);
     return wrap;
   }
@@ -354,8 +418,8 @@ function createReview(agent, key) {
     const b = div(`rv-hunk${v ? ` ${v}` : ""}`);
     b.appendChild(el("span", "rv-hunk-h", ex.data.hunk.header));
     if (v) b.appendChild(el("span", "rv-verdict", v));
+    if (ex.data.hunk.attributed) b.append(btn("Undo", "⌥⌫ — put this hunk back as it was", () => undoHunk(file, ex.data.hunk)));
     b.append(
-      btn("Undo", "⌥⌫ — put this hunk back as it was", () => undoHunk(file, ex.data.hunk)),
       btn("Stage", "⌥S — stage these lines in git", () => stageHunk(file, ex.data.hunk)),
       btn("Keep", "⌥↩ — mark this hunk reviewed", () => keepHunks(file, [ex.data.hunk]), "keep"),
     );
@@ -413,8 +477,8 @@ function createReview(agent, key) {
     // The widgets' buttons close over the hunks they were drawn for, so a
     // hunk that changed under them is a new widget.
     widgetKey: (file, ex) => (ex
-      ? ex.data.hunk.key
-      : `${file.data.groupLabel}|${file.data.first}|${file.data.hunks.map((h) => h.key).join(",")}`),
+      ? `${ex.data.hunk.key}|${ex.data.hunk.attributed}`
+      : `${file.data.groupLabel}|${file.data.first}|${file.data.undoable}|${file.data.created}|${file.data.hunks.map((h) => h.key).join(",")}`),
   });
 
   // --- painting ---
@@ -430,7 +494,8 @@ function createReview(agent, key) {
           readOnly: true,
           data: {
             rel: f.path, abs: f.abs, turn: g.turn, first: i === 0, groupLabel: g.label,
-            status: f.status, created: f.created, base: f.base, hunks: f.hunks,
+            status: f.status, created: f.created, undoable: f.undoable, base: f.base, current: f.current,
+            hunks: f.hunks,
           },
           excerpts: f.hunks.map((h) => hunkExcerpt(h, { hunk: h })),
         });
@@ -510,7 +575,7 @@ function createReview(agent, key) {
     if (busy || destroyed) return;
     busy = true;
     try {
-      const next = await readChanges(a, blobs);
+      const next = await readChanges(a, blobs, heads);
       if (destroyed) return;
       data = next;
       pruneState(state, data.files.flatMap((f) => f.hunks.map((h) => h.key)));
@@ -568,7 +633,11 @@ function createReview(agent, key) {
     try {
       reread = (await fn()) !== false;
     } catch (e) {
-      toast(String(e), "err");
+      // A hash-checked write refused: the file changed between the read the
+      // undo was computed from and the write (the agent is still working).
+      // Nothing was written; the re-read below shows what it holds now.
+      if (parseConflict(e)) toast(CHANGED, "err");
+      else toast(String(e), "err");
     } finally {
       busy = false;
     }
@@ -587,9 +656,13 @@ function createReview(agent, key) {
 
   function undoHunk(spec, hunk) {
     const d = spec.data;
+    if (!hunk.attributed) {
+      toast(NOT_MINE, "info");
+      return;
+    }
     // The whole of a file the agent created, or of one it deleted, is the
     // file itself.
-    if ((d.created && d.hunks.length === 1) || d.status === "deleted") return undoFile(spec);
+    if ((d.created && d.hunks.length === 1) || (d.status === "deleted" && d.undoable)) return undoFile(spec);
     return act(async () => {
       let ok = false;
       await rewriteFileText(d.abs, conn, (text) => {
@@ -598,7 +671,7 @@ function createReview(agent, key) {
         return { text: next ?? text };
       });
       if (!ok) {
-        toast("That hunk no longer matches the file — it changed since the review read it", "err");
+        toast(CHANGED, "err");
         return true;
       }
       noteUndone(state, d.rel, d.turn);
@@ -609,15 +682,40 @@ function createReview(agent, key) {
 
   function undoFile(spec) {
     const d = spec.data;
+    if (!d.undoable) {
+      toast(d.turn === UNATTRIBUTED ? NOT_MINE
+        : `${d.rel} also has changes not attributed to the agent — undo its hunks one by one`, "info");
+      return;
+    }
     return act(async () => {
       if (d.created) {
+        // Only the file the review saw the agent create: anything since is
+        // a reason to look again, not to trash.
+        if ((await readFileText(d.abs, conn)) !== d.current) {
+          toast(CHANGED, "err");
+          return true;
+        }
         await invoke("fs_trash", { path: d.abs, conn });
         toast(`Moved ${d.rel} to the Trash — the agent created it`, "info");
       } else if (d.status === "deleted") {
-        await invoke("fs_write_text", { path: d.abs, contents: d.base, conn });
+        // fs_create never replaces a file, so one the agent put back since
+        // is an error, not overwritten; the write is then checked against
+        // the empty file just made.
+        await invoke("fs_create", { path: d.abs, isDir: false, conn });
+        await invoke("fs_write_text", { path: d.abs, contents: d.base, baseHash: EMPTY_HASH, conn });
         toast(`Restored ${d.rel}, which the agent deleted`, "info");
       } else {
-        await rewriteFileText(d.abs, conn, () => ({ text: d.base }));
+        // The base, only over the text the review showed: a file that moved
+        // since would lose changes nobody has seen.
+        let ok = false;
+        await rewriteFileText(d.abs, conn, (text) => {
+          ok = text === d.current;
+          return { text: ok ? d.base : text };
+        });
+        if (!ok) {
+          toast(CHANGED, "err");
+          return true;
+        }
         toast(`Put ${d.rel} back as it was before the agent — its history (⌘⌥Y) keeps the agent's version`, "info");
       }
       // Every turn's row of the file: it is all back.
@@ -720,6 +818,7 @@ const CSS = `
   color:var(--ctp-mauve);background:color-mix(in srgb,var(--ctp-mauve) 14%,transparent)}
 .rv-chip.new{color:var(--green);background:color-mix(in srgb,var(--ctp-green) 14%,transparent)}
 .rv-chip.del{color:var(--red);background:color-mix(in srgb,var(--ctp-red) 14%,transparent)}
+.rv-chip.none{color:var(--subtext);background:color-mix(in srgb,var(--ctp-overlay1) 14%,transparent)}
 .rv-act{flex:none;border:1px solid var(--border);background:transparent;color:var(--text-alt);
   font:0.625rem var(--font-ui);padding:0.0625rem 0.4375rem;border-radius:0.3125rem;cursor:pointer}
 .rv-act:hover{border-color:var(--accent);color:var(--accent)}

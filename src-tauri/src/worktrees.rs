@@ -867,13 +867,19 @@ pub fn git_file_diff(
     Ok(out)
 }
 
-/// The agent review's base (#3): every change against HEAD under `path`,
-/// each with its HEAD text, in one call. hut-core's, the same function an
-/// SSH host's hut-server answers with.
+/// The agent review's base (#3): every change against HEAD under `path`
+/// (paths, statuses, times), or with `heads` just those files with their
+/// HEAD text. hut-core's, the same function an SSH host's hut-server
+/// answers with.
 #[tauri::command(async)]
-pub fn git_review_base(path: String, conn: Option<SshConn>) -> Result<serde_json::Value, String> {
+pub fn git_review_base(
+    path: String,
+    heads: Option<Vec<String>>,
+    conn: Option<SshConn>,
+) -> Result<serde_json::Value, String> {
     crate::remote::local_only(conn.as_ref())?;
-    let base = hut_core::repo::review_base(std::path::Path::new(&path)).map_err(|e| e.to_string())?;
+    let base = hut_core::repo::review_base(std::path::Path::new(&path), heads.as_deref())
+        .map_err(|e| e.to_string())?;
     serde_json::to_value(base).map_err(|e| e.to_string())
 }
 

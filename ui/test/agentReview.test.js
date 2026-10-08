@@ -6,7 +6,7 @@ import { test, expect } from "bun:test";
 import {
   diffHunks, lineProvenance, hunkTurn, planChain, turnsOf, groupByTurn, turnLabel, hunkExcerpt,
   hunkKey, fnv, reviewState, decide, noteUndone, fileStatus, listRows, progress, pruneState,
-  newRange, overlappingGitHunks, stepTo, hunkStat, NO_TURN, MAX_CHAIN,
+  newRange, overlappingGitHunks, stepTo, hunkStat, NO_TURN, MAX_CHAIN, UNATTRIBUTED, attribution,
 } from "../src/agentReview.js";
 import { revertHunk } from "../src/localHistory.js";
 import { parseUnifiedDiff, buildHunkPatch } from "../src/gitHunks.js";
@@ -120,6 +120,52 @@ test("groupByTurn: newest turn first, no-turn last, a file under each turn it sp
   expect(g.map((x) => x.turn)).toEqual([3, 1, NO_TURN]);
   expect(g[0].files.map((f) => [f.path, f.hunks.map((h) => h.key)])).toEqual([["a.js", ["a3"]], ["c.js", ["c3"]]]);
   expect(g[1].files.map((f) => f.path)).toEqual(["a.js"]);
+});
+
+test("groupByTurn / listRows: the unattributed group comes after no-turn, labelled read-only", () => {
+  const g = groupByTurn([
+    { path: "u.js", hunks: [H(UNATTRIBUTED, "u")] },
+    { path: "b.js", hunks: [H(NO_TURN, "b0")] },
+    { path: "a.js", hunks: [H(2, "a2")] },
+  ]);
+  expect(g.map((x) => x.turn)).toEqual([2, NO_TURN, UNATTRIBUTED]);
+  expect(g[2].label).toBe("Not attributed to this agent · read-only");
+  const state = noteUndone(reviewState(null), "gone.js", 1);
+  expect(listRows(g, state).map((x) => x.turn)).toEqual([2, 1, NO_TURN, UNATTRIBUTED]);
+});
+
+test("attribution: the agent's own versions, else positive evidence, never a guess", () => {
+  const started = 10_000;
+  const mine = { mine: true, base: { hash: "pre" } };
+  const notMine = { mine: false, base: null };
+  // The agent's versions: its file, from the version before its first.
+  expect(attribution([], mine, { startedMs: started })).toEqual({ attributed: true, baseHash: "pre" });
+  // No history, nothing dates the change after the agent started: not its.
+  expect(attribution([], notMine, { startedMs: started, status: "modified", mtime: 5_000 }).attributed).toBe(false);
+  expect(attribution([], notMine, { startedMs: started, status: "modified" }).attributed).toBe(false);
+  // No start time: nothing is attributed on mtime alone.
+  expect(attribution([], notMine, { status: "modified", mtime: 50_000 }).attributed).toBe(false);
+  // Changed since the start, HEAD the base.
+  expect(attribution([], notMine, { startedMs: started, status: "modified", mtime: 20_000 }))
+    .toEqual({ attributed: true, baseHash: null });
+  // An untracked file born before the agent (the user's), touched since: not its.
+  expect(attribution([], notMine, { startedMs: started, status: "untracked", mtime: 20_000, btime: 1_000 }).attributed)
+    .toBe(false);
+  // …born after: its creation.
+  expect(attribution([], notMine, { startedMs: started, status: "untracked", mtime: 20_000, btime: 12_000 }).attributed)
+    .toBe(true);
+  // A version from before the start is the base, so the user's earlier
+  // edits stay out of the diff; a change seen since is the evidence.
+  const entries = [
+    { ts: 2_000, hash: "old", origin: "saved" },
+    { ts: 4_000, hash: "pre", origin: "saved" },
+    { ts: 15_000, hash: "now", origin: "external" },
+  ];
+  expect(attribution(entries, notMine, { startedMs: started, status: "untracked" }))
+    .toEqual({ attributed: true, baseHash: "pre" });
+  // Only older versions, nothing since: not its, but diffed from the latest.
+  expect(attribution(entries.slice(0, 2), notMine, { startedMs: started, status: "modified", mtime: 4_000 }))
+    .toEqual({ attributed: false, baseHash: "pre" });
 });
 
 test("hunkExcerpt: one read-only excerpt, +/− line classes, word marks on paired lines", () => {
