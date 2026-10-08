@@ -92,16 +92,42 @@ impl PortForwards {
         out
     }
 
-    /// The forward already carrying `conn`'s `port`, if any: forwarding is
-    /// idempotent, so two windows that both noticed the same dev server
-    /// share one forward instead of racing for two local ports.
-    fn existing(&self, conn: &SshConn, port: u16) -> Option<Forward> {
-        self.live
-            .lock()
-            .unwrap()
-            .values()
-            .find(|l| l.info.conn.key() == conn.key() && l.info.remote_port == port)
-            .map(|l| l.info.clone())
+    /// The forward carrying `conn`'s `remote_port`, made if there isn't one:
+    /// forwarding is idempotent, so two windows (or a window and a served
+    /// page) that both noticed the same dev server share one forward instead
+    /// of racing for two local ports. The look-up, the bind and the insert
+    /// happen under one hold of `live`, so a second caller for the same
+    /// host:port waits and gets the first one's forward. The bind is a local
+    /// syscall and `start` only spawns, so the hold is short. The bool says
+    /// whether this call made the forward.
+    fn claim_or_create(
+        &self,
+        conn: &SshConn,
+        remote_host: Option<String>,
+        remote_port: u16,
+        local_port: Option<u16>,
+        start: impl FnOnce(StdListener, &Forward) -> tauri::async_runtime::JoinHandle<()>,
+    ) -> Result<(Forward, bool), String> {
+        let mut live = self.live.lock().unwrap();
+        let key = conn.key();
+        if let Some(l) = live.values().find(|l| l.info.conn.key() == key && l.info.remote_port == remote_port) {
+            return Ok((l.info.clone(), false));
+        }
+        let std_listener =
+            bind_near(local_port.unwrap_or(remote_port)).map_err(|e| format!("can't listen locally: {e}"))?;
+        std_listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+        let local = std_listener.local_addr().map_err(|e| e.to_string())?.port();
+        let info = Forward {
+            id: self.next.fetch_add(1, Ordering::SeqCst) + 1,
+            conn: conn.clone(),
+            remote_host: remote_host.filter(|h| !h.is_empty()).unwrap_or_else(|| "localhost".to_string()),
+            remote_port,
+            local_port: local,
+            started_at: now_ms(),
+        };
+        let accept = start(std_listener, &info);
+        live.insert(info.id, Live { info: info.clone(), accept });
+        Ok((info, true))
     }
 }
 
@@ -179,35 +205,24 @@ pub fn ports_forward(
     local_port: Option<u16>,
 ) -> Result<Forward, String> {
     let state = app.state::<PortForwards>();
-    if let Some(f) = state.existing(&conn, remote_port) {
-        return Ok(f);
-    }
-    let std_listener = bind_near(local_port.unwrap_or(remote_port)).map_err(|e| format!("can't listen locally: {e}"))?;
-    std_listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-    let local = std_listener.local_addr().map_err(|e| e.to_string())?.port();
-    let target = remote_host.filter(|h| !h.is_empty()).unwrap_or_else(|| "localhost".to_string());
-    let info = Forward {
-        id: state.next.fetch_add(1, Ordering::SeqCst) + 1,
-        conn: conn.clone(),
-        remote_host: target.clone(),
-        remote_port,
-        local_port: local,
-        started_at: now_ms(),
-    };
     let handle = app.clone();
-    let accept = tauri::async_runtime::spawn(async move {
-        let Ok(listener) = tokio::net::TcpListener::from_std(std_listener) else { return };
-        serve(listener, move |peer| {
-            let (app, conn, target) = (handle.clone(), conn.clone(), target.clone());
-            async move {
-                let channel = app.state::<SshManager>().direct_tcpip(&conn, &target, remote_port, peer).await?;
-                Ok(channel.into_stream())
-            }
+    let (info, created) = state.claim_or_create(&conn, remote_host, remote_port, local_port, |std_listener, info| {
+        let (conn, target) = (info.conn.clone(), info.remote_host.clone());
+        tauri::async_runtime::spawn(async move {
+            let Ok(listener) = tokio::net::TcpListener::from_std(std_listener) else { return };
+            serve(listener, move |peer| {
+                let (app, conn, target) = (handle.clone(), conn.clone(), target.clone());
+                async move {
+                    let channel = app.state::<SshManager>().direct_tcpip(&conn, &target, remote_port, peer).await?;
+                    Ok(channel.into_stream())
+                }
+            })
+            .await;
         })
-        .await;
-    });
-    state.live.lock().unwrap().insert(info.id, Live { info: info.clone(), accept });
-    announce(&app);
+    })?;
+    if created {
+        announce(&app);
+    }
     Ok(info)
 }
 
@@ -280,6 +295,44 @@ mod tests {
         let first = text.lines().next().unwrap_or("");
         assert!(["#ss", "#lsof", "#netstat", "#none"].contains(&first), "{text}");
         assert!(text.contains("\n#ps\n"), "{text}");
+    }
+
+    #[test]
+    fn concurrent_forwards_of_one_port_share_one_forward() {
+        // Two windows ask for the same host:port at the same moment: one
+        // listener, one forward, both callers get it. The slow `start` widens
+        // the window in which a non-atomic claim would let the second in.
+        let pf = std::sync::Arc::new(PortForwards::default());
+        let conn = SshConn { host: "build-box".into(), user: Some("dev".into()), port: None };
+        let started = std::sync::Arc::new(AtomicU64::new(0));
+        let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let threads: Vec<_> = (0..2)
+            .map(|_| {
+                let (pf, conn, started, gate) = (pf.clone(), conn.clone(), started.clone(), gate.clone());
+                std::thread::spawn(move || {
+                    gate.wait();
+                    pf.claim_or_create(&conn, None, 0, None, |_l, _f| {
+                        started.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                        tauri::async_runtime::spawn(async {})
+                    })
+                    .unwrap()
+                })
+            })
+            .collect();
+        let got: Vec<(Forward, bool)> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+        assert_eq!(started.load(Ordering::SeqCst), 1);
+        assert_eq!(pf.list().len(), 1);
+        assert_eq!(got[0].0.id, got[1].0.id);
+        assert_eq!(got[0].0.local_port, got[1].0.local_port);
+        assert_eq!(got.iter().filter(|(_, created)| *created).count(), 1);
+        // The same port on another host is a forward of its own.
+        let other = SshConn { host: "pi-lab".into(), user: None, port: None };
+        let (f, created) =
+            pf.claim_or_create(&other, None, 0, None, |_l, _f| tauri::async_runtime::spawn(async {})).unwrap();
+        assert!(created);
+        assert_ne!(f.id, got[0].0.id);
+        assert_eq!(pf.list().len(), 2);
     }
 
     #[tokio::test(flavor = "multi_thread")]
