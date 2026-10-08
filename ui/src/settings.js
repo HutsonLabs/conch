@@ -30,6 +30,10 @@ export const DEFAULTS = {
   termScrollback: 10000,
   // Selecting text in the terminal copies it to the clipboard as you release.
   termCopyOnSelect: false,
+  // Pictures printed by imgcat, chafa, matplotlib backends and the like
+  // (sixel and iTerm2's OSC 1337) draw in the scrollback (termImages.js).
+  // Off, xterm drops those sequences the way it did before the addon.
+  termImages: true,
   // How many workspaces beyond the active one keep their terminal tabs parked
   // (live shells + scrollback) when switched away from. Beyond the cap the
   // least-recently-used workspace's shells are hung up. 0 = old behavior

@@ -303,9 +303,43 @@ fn pty_spawn(
     conn: Option<SshConn>,
     session: Option<String>,
     project: Option<String>,
+    px_width: Option<u16>,
+    px_height: Option<u16>,
 ) -> Result<u64, String> {
     let owner = Some(webview.label().to_string());
-    pty_spawn_impl(app, state, ssh_mgr, term_id, cwd, cols, rows, conn, session, project, owner)
+    let size = PtyGrid::new(cols, rows, px_width, px_height);
+    pty_spawn_impl(app, state, ssh_mgr, term_id, cwd, size, conn, session, project, owner)
+}
+
+/// A terminal's size as the PTY's winsize carries it: cells, and the text
+/// area in CSS px (0 when the caller didn't say). The pixels have to be
+/// there when the PTY OPENS: a tmux client takes its cell size from the
+/// winsize it attaches with and does not re-read it on a later SIGWINCH that
+/// leaves the cells alone, so a pixel size that only arrives by resize
+/// leaves every sixel scaled for tmux's 16x32 guess (probed against tmux
+/// 3.7c; see pty_resize and ui/src/termImages.js).
+#[derive(Clone, Copy)]
+pub(crate) struct PtyGrid {
+    pub cols: u16,
+    pub rows: u16,
+    pub px_width: u16,
+    pub px_height: u16,
+}
+
+impl PtyGrid {
+    /// From a command's args, where the pixel size is optional.
+    pub(crate) fn new(cols: u16, rows: u16, px_width: Option<u16>, px_height: Option<u16>) -> Self {
+        PtyGrid { cols, rows, px_width: px_width.unwrap_or(0), px_height: px_height.unwrap_or(0) }
+    }
+
+    fn pty_size(self) -> PtySize {
+        PtySize {
+            rows: self.rows,
+            cols: self.cols,
+            pixel_width: self.px_width,
+            pixel_height: self.px_height,
+        }
+    }
 }
 
 /// Record that GUI window `label` owns terminal `term_id` (test seam; spawns
@@ -325,8 +359,7 @@ pub(crate) fn pty_spawn_impl(
     ssh_mgr: State<'_, ssh::SshManager>,
     term_id: String,
     cwd: Option<String>,
-    cols: u16,
-    rows: u16,
+    size: PtyGrid,
     conn: Option<SshConn>,
     session: Option<String>,
     project: Option<String>,
@@ -350,8 +383,7 @@ pub(crate) fn pty_spawn_impl(
                 app,
                 &conn,
                 cwd,
-                cols,
-                rows,
+                size,
                 my_gen,
                 &term_id,
                 session.as_deref(),
@@ -362,7 +394,7 @@ pub(crate) fn pty_spawn_impl(
 
         let pty_system = native_pty_system();
         let pair = pty_system
-            .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
+            .openpty(size.pty_size())
             .map_err(|e| e.to_string())?;
 
         // Under Flatpak the shell has to come from the host's passwd
@@ -853,26 +885,30 @@ fn write_session(state: &AppState, term_id: &str, data: &[u8]) -> Result<(), Str
     }
 }
 
+/// `px_width`/`px_height` are the text area in CSS px — the winsize's
+/// ws_xpixel/ws_ypixel — and optional, so an older caller still resizes.
+/// Inline images need them (see PtyGrid for tmux, which wants them from
+/// the spawn on); chafa, timg and friends size their output from them too.
 #[tauri::command(async)]
 fn pty_resize(
     state: State<'_, AppState>,
     term_id: String,
     cols: u16,
     rows: u16,
+    px_width: Option<u16>,
+    px_height: Option<u16>,
 ) -> Result<(), String> {
-    resize_session(&state, &term_id, cols, rows)
+    resize_session(&state, &term_id, PtyGrid::new(cols, rows, px_width, px_height))
 }
 
-fn resize_session(state: &AppState, term_id: &str, cols: u16, rows: u16) -> Result<(), String> {
+fn resize_session(state: &AppState, term_id: &str, size: PtyGrid) -> Result<(), String> {
     let remote = {
         let guard = state.sessions.lock().unwrap();
         match guard.get(term_id) {
             Some(s) => match &s.kind {
                 // A local resize is one non-blocking ioctl — fine under the lock.
                 PtyKind::Local { master, .. } => {
-                    return master
-                        .resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
-                        .map_err(|e| e.to_string());
+                    return master.resize(size.pty_size()).map_err(|e| e.to_string());
                 }
                 // Remote goes over the wire; send it with the lock released.
                 PtyKind::Remote(remote) => remote.clone(),
@@ -883,7 +919,7 @@ fn resize_session(state: &AppState, term_id: &str, cols: u16, rows: u16) -> Resu
             None => return Err("no pty session".into()),
         }
     };
-    remote.resize(cols, rows)
+    remote.resize(size)
 }
 
 /// Newest fs_list token seen per (client, listed path). fs_list echoes its

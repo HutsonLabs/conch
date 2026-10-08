@@ -97,9 +97,11 @@ impl RemotePty {
         }
     }
 
-    // Propagate an xterm resize to the remote PTY.
-    pub fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
-        block_on(self.write.window_change(cols as u32, rows as u32, 0, 0))
+    // Propagate an xterm resize to the remote PTY, pixel size included (a
+    // remote tmux needs it as much as a local one — see main.rs pty_resize).
+    pub fn resize(&self, size: crate::PtyGrid) -> Result<(), String> {
+        let (w, h) = (size.px_width as u32, size.px_height as u32);
+        block_on(self.write.window_change(size.cols as u32, size.rows as u32, w, h))
             .map_err(|e| e.to_string())
     }
 }
@@ -418,8 +420,7 @@ impl SshManager {
         app: tauri::AppHandle,
         conn: &SshConn,
         cwd: Option<String>,
-        cols: u16,
-        rows: u16,
+        size: crate::PtyGrid,
         my_gen: u64,
         term_id: &str,
         session: Option<&str>,
@@ -434,7 +435,15 @@ impl SshManager {
                 .await
                 .map_err(|e| e.to_string())?;
             channel
-                .request_pty(true, "xterm-256color", cols as u32, rows as u32, 0, 0, &[])
+                .request_pty(
+                    true,
+                    "xterm-256color",
+                    size.cols as u32,
+                    size.rows as u32,
+                    size.px_width as u32,
+                    size.px_height as u32,
+                    &[],
+                )
                 .await
                 .map_err(|e| e.to_string())?;
             // A login shell started in `cwd`. We `exec` a shell rather than

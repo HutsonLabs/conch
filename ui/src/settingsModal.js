@@ -162,6 +162,9 @@ const SECTIONS = [
       { key: "termCursorBlink", type: "toggle", label: "Blink cursor" },
       { key: "termCopyOnSelect", type: "toggle", label: "Copy on select",
         hint: "Selecting text in the terminal copies it to the clipboard." },
+      { key: "termImages", type: "toggle", label: "Inline images",
+        hint: "Draw sixel and iTerm2 images (imgcat, chafa, plots) where they're printed. " +
+          "Under tmux, sixel survives a reattach; iTerm2 images don't." },
       { key: "termScrollback", type: "number", label: "Scrollback", min: 100, max: 200000,
         step: 100, unit: "lines" },
       { key: "termRetainAnchors", type: "number", label: "Parked projects", min: 0, max: 8,
