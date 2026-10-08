@@ -167,6 +167,9 @@ const SECTIONS = [
       { key: "termImages", type: "toggle", label: "Inline images",
         hint: "Draw sixel and iTerm2 images (imgcat, chafa, plots) where they're printed. " +
           "Under tmux, sixel survives a reattach; iTerm2 images don't." },
+      { key: "termBlocks", type: "toggle", label: "Command blocks",
+        hint: "Exit and duration on every command, the command pinned while you scroll its output, " +
+          "and block actions (⇧⌘↑ selects). Needs shell integration (OSC 133)." },
       { key: "termScrollback", type: "number", label: "Scrollback", min: 100, max: 200000,
         step: 100, unit: "lines" },
       { key: "termRetainAnchors", type: "number", label: "Parked projects", min: 0, max: 8,

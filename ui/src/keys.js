@@ -221,11 +221,42 @@ export const KEYMAP = [
       { keys: "⌥drag", label: "Select text while a program is reading the mouse" },
       // Needs OSC 133 marks (shell integration); a no-op without them. Only
       // while the terminal has focus — ⌘↑/⌘↓ mean line-start/end and history
-      // elsewhere, and those owners must keep them.
+      // elsewhere, and those owners must keep them. With ⇧ (same e.key, so
+      // the same entry) they select a command block instead — the row below
+      // is the sheet's and the palette's; with a block selected, plain
+      // ⌘↑/⌘↓ walk the selection (terminals.js jumpToPrompt).
       { keys: "⌘↑ ⌘↓", label: "Jump to previous / next prompt",
         on: ["ArrowUp", "ArrowDown"],
         guard: () => terminalFocused(),
-        run: (e) => api.jumpPrompt(e.key === "ArrowUp" ? -1 : 1) },
+        run: (e) => (e.shiftKey ? api.selectBlock : api.jumpPrompt)(e.key === "ArrowUp" ? -1 : 1) },
+      { keys: "⇧⌘↑ ⇧⌘↓", label: "Select the previous / next command block (⎋ lets go)",
+        run: () => api.selectBlock(-1) },
+      // Command blocks (#2): each acts on the selected block, else the newest
+      // finished one, and declines without one — so these chords are only
+      // taken where there is a block to act on. ⌘⇧C is shared with the
+      // editor's "reveal the file in the terminal" (editorTerminalUi.js): it
+      // fires here only with the terminal focused, and falls through to the
+      // editor's listener everywhere else. ⌘. likewise leaves the editor's
+      // quick fixes alone. ⌘⇧↩ is bound on "Enter" and checks ⇧ itself, so
+      // a plain ⌘↩ still falls through.
+      { keys: "⌘⇧C", label: "Copy a command block's output", on: ["C"],
+        guard: () => terminalFocused() && !!api.blockTarget(),
+        run: () => api.blockAction("copy-output") },
+      { keys: "⌘⇧↩", label: "Send a command block to the agent — command, exit and output, fenced",
+        on: ["Enter"],
+        guard: (e) => (!e || e.shiftKey) && terminalFocused() && !!api.blockTarget(),
+        run: () => api.blockAction("send-agent") },
+      { keys: "⌘.", label: "Collapse / expand a command block's output", on: ["."],
+        guard: () => terminalFocused() && !!api.blockTarget(),
+        run: () => api.blockAction("fold") },
+      // No chord of their own — the chip's menu, the right-click menu and the
+      // palette reach them (the sheet skips a row without keys).
+      { keys: "", label: "Copy a command block's command",
+        guard: () => !!api.blockTarget(), run: () => api.blockAction("copy-command") },
+      { keys: "", label: "Open a command block's output in the editor",
+        guard: () => !!api.blockTarget(), run: () => api.blockAction("open-editor") },
+      { keys: "", label: "Rerun a command block",
+        guard: () => !!api.blockTarget(), run: () => api.blockAction("rerun") },
       // ⌘D is also the editor's "select the next occurrence"; editorOwns is
       // what says so (typing() would decline too, since CodeMirror's content
       // is contenteditable, but the collision deserves to be named).
@@ -498,7 +529,7 @@ function onKey(e) {
   // out from under someone who was typing.
   const hit = BINDINGS.get(e.key);
   if (!hit) return;
-  if (hit.guard && !hit.guard()) {
+  if (hit.guard && !hit.guard(e)) {
     // A declined chord that is also a menu accelerator is taken anyway: left
     // alone, macOS hands it to the menu item, which would run it unguarded
     // (⌘S in the terminal saving the editor). Nothing else wanted it.

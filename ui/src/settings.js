@@ -35,6 +35,11 @@ export const DEFAULTS = {
   // (sixel and iTerm2's OSC 1337) draw in the scrollback (termImages.js).
   // Off, xterm drops those sequences the way it did before the addon.
   termImages: true,
+  // OSC 133 command blocks (blocks.js / blockView.js): a chip with the exit
+  // and duration on each command row, a sticky header naming the command
+  // whose output you're scrolled into, selection and folds. Off, a failed
+  // command gets the plain red dot it always had.
+  termBlocks: true,
   // How many workspaces beyond the active one keep their terminal tabs parked
   // (live shells + scrollback) when switched away from. Beyond the cap the
   // least-recently-used workspace's shells are hung up. 0 = old behavior

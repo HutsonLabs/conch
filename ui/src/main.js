@@ -20,6 +20,9 @@ import {
   hasTerminalSelection,
   copyTerminalSelection,
   jumpToPrompt,
+  selectBlock,
+  blockTarget,
+  blockAction,
   splitActive,
   moveSplitFocus,
   toggleBroadcast,
@@ -403,6 +406,11 @@ async function bootstrap() {
     termHasSelection: hasTerminalSelection,
     termCopy: copyTerminalSelection,
     jumpPrompt: jumpToPrompt,
+    // Command blocks (#2): ⇧⌘↑/⇧⌘↓ select, and the block keys act on the
+    // selection or the newest finished block (terminals.js blockTarget).
+    selectBlock,
+    blockTarget,
+    blockAction,
     // ⌘⇧H — the command history palette. Bring the terminal forward first:
     // re-running lands in a shell, and watching it run is the point.
     commandHistory: () => {
