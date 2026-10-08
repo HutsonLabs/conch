@@ -164,6 +164,9 @@ export const KEYMAP = [
       // this coexist with plain ⌘F below (see the shiftKey bail in onKey).
       { keys: "⌘⇧F", label: "Search in project files", on: ["F"],
         run: () => api.projectSearch() },
+      // Owned by the search panel (searchPanel.js), which has the keyboard
+      // while it's up; listed for the sheet.
+      { keys: "⌘↩", label: "In search: open every result as one editable buffer" },
       { keys: "⌘F", label: "Find in the terminal",
         on: ["f"], guard: () => !!findTarget(), run: () => api.openFind(findTarget()) },
       // ⌘⇧/ — ⌘? — bound on the shifted character like ⌘⇧A. It was ⌘/, which
@@ -279,6 +282,10 @@ export const KEYMAP = [
       // AI inline completion, bound in ghostTextUi.js's own keymap (its Tab
       // and Esc only claim the key while a suggestion is showing, which the
       // editorKeymap.js table can't express); listed for the sheet.
+      // The search multibuffer's own keys (searchMulti.js). ⌥ chords never
+      // reach this table ("⌥ is Meta in the terminal"), so neither collides.
+      { keys: "⌥↩", label: "Multibuffer: open the file at the excerpt" },
+      { keys: "⌘⌥↩", label: "Multibuffer: replace every match (⌘S writes the files)" },
       { keys: "⌥\\", label: "Suggest a completion from claude (ghost text)" },
       { keys: "⇥", label: "Accept the suggestion — Esc dismisses it" },
     ],
