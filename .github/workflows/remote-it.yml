@@ -11,19 +11,13 @@
 # containers, which only works when the job and the docker daemon share a
 # filesystem — true of a hosted VM.
 #
-# The repo is private, so minutes cost money: a push to main only starts a run
-# when something the suites test changed. workflow_dispatch runs it on any
-# branch.
+# On demand only (owner decision 2026-10-08): about 30 minutes of hosted
+# minutes per run on a private repo, so no push trigger. Run it before a
+# release, or after changing the remote path (hut-server, hut-client,
+# src/remote, ssh.rs, the fixtures):
+#   gh workflow run remote-it.yml --ref <branch>
 name: remote-it
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'src-tauri/**'
-      - 'docker/sshd-test/**'
-      - 'scripts/sshd-fixture.sh'
-      - 'scripts/build-hut-server.sh'
-      - '.github/workflows/remote-it.yml'
   workflow_dispatch:
 
 concurrency:
