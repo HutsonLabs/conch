@@ -1114,7 +1114,10 @@ pub(crate) fn process_exe_matches(pid: i32, expected_exe: &str) -> Option<bool> 
     if a.is_empty() || b.is_empty() {
         return None;
     }
-    Some(a == b)
+    // Linux keeps a process name to 15 bytes (TASK_COMM_LEN - 1), and `ps -o
+    // comm=` reports exactly that: a longer executable only ever matches by
+    // its prefix.
+    Some(a == b || (cfg!(target_os = "linux") && a.len() == 15 && b.starts_with(&a)))
 }
 
 fn token_cmd(regenerate: bool) -> Result<(), String> {
