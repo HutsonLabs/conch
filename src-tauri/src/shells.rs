@@ -227,6 +227,44 @@ pub fn tmux_kill(sessions: Vec<String>) -> Result<(), String> {
     local_tmux()?.kill(&sessions).map_err(|e| e.to_string())
 }
 
+/// A pane's exact text from tmux's own history (hut_core::pty::Tmux::capture):
+/// what a command block falls back to when tmux dropped some of its rows on
+/// the way to the outer screen.
+#[tauri::command(async)]
+pub fn tmux_capture(session: String) -> Result<String, String> {
+    check_session(&session)?;
+    local_tmux()?.capture(&session).map_err(|e| e.to_string())
+}
+
+/// The same capture on a remote host.
+#[tauri::command(async)]
+pub fn tmux_capture_remote(
+    ssh_mgr: tauri::State<'_, crate::ssh::SshManager>,
+    conn: crate::ssh::SshConn,
+    session: String,
+) -> Result<String, String> {
+    let body = remote_capture_body(&session)?;
+    let (out, err, code) = ssh_mgr.exec(&conn, &remote_tmux(&body))?;
+    if code != 0 {
+        let err = err.trim();
+        return Err(if err.is_empty() { "tmux capture-pane failed".into() } else { err.to_string() });
+    }
+    Ok(out)
+}
+
+/// The script behind tmux_capture_remote: find the window by `@hut` (or, from
+/// before it, by name) and print its history and screen, wrapped lines joined.
+fn remote_capture_body(session: &str) -> Result<String, String> {
+    check_session(session)?;
+    let s = sh_quote(session);
+    Ok(format!(
+        "W=$(T list-windows -a -F '#{{window_id}} #{{?@hut,#{{@hut}},-}} #{{window_name}}' \
+           | awk -v id={s} '$2 == id || ($2 == \"-\" && $3 == id) {{ print $1; exit }}'); \
+         case \"$W\" in @[0-9]*) ;; *) echo 'no tmux window' >&2; exit 1 ;; esac; \
+         T capture-pane -p -J -S - -E - -t \"$W\""
+    ))
+}
+
 /// Before a pane's client attaches: make sure the project session and the
 /// pane's window exist, and learn where its client attaches
 /// (hut_core::pty::Tmux::prepare).
@@ -474,8 +512,12 @@ pub fn tmux_probe_remote(
     if ok {
         // Best effort: a config that failed to land costs styling, not the
         // shell — the preamble falls back to an empty config.
+        // And loaded into a server already running there — one an older
+        // term.hut started — as tmux_style does locally at every launch, so
+        // the panes about to attach get today's settings, not that server's.
         let write = remote_write_conf(&style, version.as_deref().unwrap_or(""));
-        let _ = ssh_mgr.exec(&conn, &remote_tmux(&write));
+        let body = format!("{write}; T source-file \"$HUTCONF\" 2>/dev/null; true");
+        let _ = ssh_mgr.exec(&conn, &remote_tmux(&body));
     }
     TmuxInfo {
         // Same rule as the local probe: a binary that will not name its
@@ -807,6 +849,39 @@ mod tests {
         assert!(!conf.contains("HUT_EOF"));
     }
 
+    /// The settings that put a pane's scrollback in term.hut's terminal, and
+    /// the cues terminals.js reads back (tmuxStream.js mirrors the
+    /// characters: keep them in step).
+    #[test]
+    fn conf_hands_scrollback_and_the_mouse_to_term_hut() {
+        let conf = render_conf(&TmuxStyle::default(), "/usr/bin/tmux", "3.7c");
+        for want in [
+            "set -s terminal-overrides \"xterm*:smcup@:rmcup@:indn@\"",
+            "set -g mouse off",
+            "set -g status-position bottom",
+            "set -g set-titles on",
+            "set -g set-titles-string \"#{?alternate_on,\u{2063},}#{pane_title}\"",
+            "set -s user-keys[90] \"\u{10FFFD}\"",
+            "set -s user-keys[91] \"\u{10FFFC}\"",
+            "bind -n User90 refresh-client",
+            "bind -n User91 copy-mode",
+        ] {
+            assert!(conf.contains(want), "missing {want:?} in:\n{conf}");
+        }
+        assert!(!conf.contains("mouse on"));
+        // Full values, never `-a` appends: the file is re-sourced live.
+        assert!(!conf.contains("set -ga") && !conf.contains("set -sa"));
+    }
+
+    #[test]
+    fn remote_capture_names_only_our_windows() {
+        assert!(remote_capture_body("mine").is_err());
+        assert!(remote_capture_body("hut_x;rm -rf ~").is_err());
+        let body = remote_capture_body("hut_x_sh_a").unwrap();
+        assert!(body.contains("-v id='hut_x_sh_a'"), "{body}");
+        assert!(body.contains("capture-pane -p -J -S - -E -"), "{body}");
+    }
+
     #[test]
     fn conf_carries_the_agent_facing_settings_and_the_style() {
         let style = TmuxStyle {
@@ -1051,6 +1126,20 @@ mod tests {
         assert_eq!(c3, "proj/3");
         let sessions = ctl(&["list-sessions", "-F", "#{session_name}"]);
         assert!(!sessions.lines().any(|l| l == "hut_x_sh_old"), "{sessions}");
+
+        // The generated config loads whole (an option tmux rejects stops
+        // nothing, so check the late ones landed) and the capture finds a's
+        // window by its `@hut` and reads its text.
+        assert_eq!(ctl(&["show-options", "-g", "-v", "mouse"]), "off");
+        assert!(ctl(&["list-keys", "-T", "root"]).contains("refresh-client"), "no refresh key");
+        ctl(&["send-keys", "-t", &w1, "echo captured-$((3*4))", "Enter"]);
+        let cap = on_scratch(remote_tmux(&remote_capture_body("hut_x_sh_a").unwrap()));
+        let found = (0..50).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            sh(&cap).0.lines().any(|l| l == "captured-12")
+        });
+        assert!(found, "capture never showed the output: {:?}", sh(&cap));
+        assert!(!sh(&on_scratch(remote_tmux(&remote_capture_body("hut_x_sh_none").unwrap()))).1);
 
         // Kill: b's window and client go; a user's window stays.
         ctl(&["new-window", "-d", "-t", "=proj:", "-n", "mine"]);

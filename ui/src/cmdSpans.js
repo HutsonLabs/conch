@@ -17,6 +17,8 @@
 // - C without A (integration turned on mid-session): a span is synthesized.
 // - D without C (empty command line — zsh emits A B D for a bare Enter): the
 //   span completes but is not "ran", so it earns no badge and no notification.
+// - A prompt at or above an older span's rows (`clear`, a tmux repaint):
+//   those rows were drawn over, so the older spans are dropped.
 
 /// `readCommand(span)` is how the text of a command reaches this module: it's
 /// called once, at C, and whatever it returns is kept on the span. The text
@@ -84,6 +86,20 @@ export function createCmdSpans({ maxSpans = 200, readCommand = null } = {}) {
       seen = true;
       const closed = cur && cur.execMark ? close(null, mark, null) : null;
       if (cur) cur = null; // an A B A (prompt redrawn, nothing ran) — drop it
+      // A prompt is always drawn below everything before it. Spans whose
+      // rows reach below this one were drawn over: `clear`, or tmux
+      // clearing its screen, puts the next prompt at the top of rows that
+      // still carry their markers, and a block there would name text that
+      // is no longer on them.
+      const at = lineOf(mark);
+      if (at != null) {
+        for (let i = spans.length - 1; i >= 0; i--) {
+          const s = spans[i];
+          const top = lineOf(s.promptMark) ?? lineOf(s.cmdMark) ?? lineOf(s.execMark);
+          const end = lineOf(s.endMark);
+          if ((top != null && top >= at) || (end != null && end > at)) spans.splice(i, 1);
+        }
+      }
       open(mark);
       return closed;
     },
@@ -178,7 +194,7 @@ export function createCmdSpans({ maxSpans = 200, readCommand = null } = {}) {
         const start = lineOf(s.execMark);
         const end = lineOf(s.endMark);
         if (start == null || end == null || end - 1 < start) return null;
-        return { start, end: end - 1, exit: s.exit };
+        return { id: s.id, start, end: end - 1, exit: s.exit };
       }
       return null;
     },

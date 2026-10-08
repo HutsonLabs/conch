@@ -393,6 +393,36 @@ fn the_server_uses_the_generated_config_and_home() {
     p.kill("t1");
 }
 
+/// Scrollback belongs to the outer terminal: the client never switches it
+/// to the alternate screen, scrolls it with line feeds (never SU, which
+/// xterm.js does not keep), leaves the mouse alone at a shell prompt, and
+/// tmux's own exact history is readable through `capture`.
+#[test]
+fn a_tmux_pane_scrolls_into_the_outer_scrollback() {
+    let srv = Server::new("scroll");
+    let (p, rec) = ptys(Some(&srv));
+    let gen = p.spawn(req("t1", pane("hut_sh_a"))).unwrap();
+    run(&p, "t1", "seq 1 60; echo done-$((6*7))");
+    assert!(saw(&rec, "t1", gen, "done-42"), "{:?}", output(&rec, "t1", gen));
+    let out = output(&rec, "t1", gen);
+    assert!(!out.contains("\x1b[?1049h") && !out.contains("\x1b[?47h"), "switched screens: {out:?}");
+    let su = out.match_indices("\x1b[").any(|(i, _)| {
+        let rest = &out[i + 2..];
+        let digits = rest.chars().take_while(char::is_ascii_digit).count();
+        digits > 0 && rest[digits..].starts_with('S')
+    });
+    assert!(!su, "scrolled with SU: {out:?}");
+    assert!(!out.contains("\x1b[?1000h"), "asked for the mouse at a prompt: {out:?}");
+    assert_eq!(srv.ctl(&["show-options", "-g", "-v", "mouse"]).trim(), "off");
+    let text = srv.tmux().capture("hut_sh_a").unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    for n in 1..=60 {
+        assert!(lines.contains(&n.to_string().as_str()), "{n} missing from {text:?}");
+    }
+    assert!(srv.tmux().capture("hut_sh_nope").is_err());
+    p.kill("t1");
+}
+
 /// The window starts in `cwd`, and the pane's env reaches the shell.
 #[test]
 fn a_pane_gets_its_cwd_and_env() {

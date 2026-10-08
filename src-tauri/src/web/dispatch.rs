@@ -393,7 +393,7 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             ..Default::default()
         }),
         "tmux_style" | "tmux_style_remote" => Ok(Value::Null),
-        "tmux_list" | "tmux_list_remote" | "tmux_kill" | "tmux_kill_remote" | "install_id" => {
+        "tmux_list" | "tmux_list_remote" | "tmux_kill" | "tmux_kill_remote" | "tmux_capture" | "tmux_capture_remote" | "install_id" => {
             Err("shell persistence is not served to browser clients".into())
         }
         "shell_snapshot_save" | "shell_snapshot_load" => Ok(Value::Null),
