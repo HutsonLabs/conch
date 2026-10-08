@@ -243,6 +243,18 @@ export function firstPick(entries, newestIsCurrent) {
   return newestIsCurrent && entries.length > 1 ? 1 : 0;
 }
 
+/// Whether a restore reached the disk: `entries` (newest first, re-read
+/// after its save) starts with the restore the host recorded for the
+/// announced hash. The host records a restore only when its save lands, so
+/// a missing entry means the save didn't happen (a conflict, a held remote
+/// save). With no announcement (history off or unreachable) there is
+/// nothing to check: true.
+export function restoreLanded(entries, announced, fromTs) {
+  if (!announced?.hash) return true;
+  const top = entries?.[0];
+  return !!top && top.origin === "restore" && top.hash === announced.hash && top.from === fromTs;
+}
+
 /// "214 MB" — the store's size for the footer.
 export function megabytes(bytes) {
   const mb = (bytes ?? 0) / (1024 * 1024);

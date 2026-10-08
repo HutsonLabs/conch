@@ -232,9 +232,10 @@ fn cases() -> Vec<Case> {
         // daemon's own ~/.term-hut/history.
         case("history_list", |r| json!({ "path": p(&r.join("alpha.txt")) }))
             .check(|_, v| assert!(v["entries"].is_array() && v["cap"].as_u64().is_some(), "{v}")),
-        // Runs before history_read, which reads back the version it records.
+        // Runs before history_read, which reads back the version it
+        // announces (the restore itself is recorded by the save that follows).
         case("history_record", |r| json!({ "path": p(&r.join("alpha.txt")), "contents": "restored\n", "from": 1 }))
-            .check(|_, v| assert_eq!(v["origin"], "restore", "{v}")),
+            .check(|_, v| assert_eq!(v["hash"], fs::content_hash(b"restored\n"), "{v}")),
         case("history_read", |_| json!({ "hash": fs::content_hash(b"restored\n") }))
             .check(|_, v| assert_eq!(v, &json!("restored\n"))),
         case("fs_create", |r| json!({ "path": p(&r.join("made.txt")), "isDir": false }))

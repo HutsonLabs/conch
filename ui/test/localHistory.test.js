@@ -4,7 +4,7 @@
 import { test, expect } from "bun:test";
 import {
   splitLines, joinLines, diffLines, unifiedDiff, revertHunk,
-  dayLabel, groupByDay, entryTitle, entryMeta, badge, firstPick, megabytes,
+  dayLabel, groupByDay, entryTitle, entryMeta, badge, firstPick, megabytes, restoreLanded,
 } from "../src/localHistory.js";
 import { parseUnifiedDiff } from "../src/gitHunks.js";
 
@@ -128,4 +128,18 @@ test("megabytes", () => {
   expect(megabytes(214 * 1024 * 1024)).toBe("214 MB");
   expect(megabytes(1.5 * 1024 * 1024)).toBe("1.5 MB");
   expect(megabytes(0)).toBe("0.0 MB");
+});
+
+test("restoreLanded: the re-read list starts with the announced restore", () => {
+  const h = "a".repeat(64);
+  const restore = { ts: 9, hash: h, origin: "restore", from: 5 };
+  expect(restoreLanded([restore, { ts: 1, hash: "b", origin: "saved" }], { pending: true, hash: h }, 5)).toBe(true);
+  // The save never landed (a conflict, a held remote save): no entry for it.
+  expect(restoreLanded([{ ts: 1, hash: "b", origin: "saved" }], { pending: true, hash: h }, 5)).toBe(false);
+  expect(restoreLanded([], { pending: true, hash: h }, 5)).toBe(false);
+  // A save of the same text that wasn't the restore, or another restore.
+  expect(restoreLanded([{ ...restore, origin: "saved" }], { hash: h }, 5)).toBe(false);
+  expect(restoreLanded([{ ...restore, from: 4 }], { hash: h }, 5)).toBe(false);
+  // Nothing announced (history off): nothing to check.
+  expect(restoreLanded([], null, 5)).toBe(true);
 });

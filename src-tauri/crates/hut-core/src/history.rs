@@ -19,13 +19,18 @@
 // Recording never fails a save and never fails a watch: callers log what
 // went wrong and carry on. What is recorded is deliberately narrow: regular
 // UTF-8 text files of at most [`MAX_FILE`], not gitignored, not under the
-// names the walks skip, and never anything inside this directory itself (an
-// anchor on `$HOME` watches it). An unchanged file is never recorded twice
-// in a row, and a run of autosaves collapses into one entry per
-// [`SAVE_RUN`] of continuous typing, so an 800 ms autosave doesn't keep a
-// copy per pause. Old versions go after [`RETENTION`], and the oldest go
-// first past [`SIZE_CAP`] (each file keeps its newest), checked at most
-// hourly on a thread of its own.
+// names the walks skip, and never anything inside `~/.term-hut` (this store,
+// the agents' streams and metas: an anchor on `$HOME` watches them, and a
+// running agent's out.ndjson changes every moment). An unchanged file is
+// never recorded twice in a row; a run of autosaves collapses into one entry
+// per [`SAVE_RUN`] of continuous typing, so an 800 ms autosave doesn't keep
+// a copy per pause, and a run of unattributed changes on disk collapses the
+// same way per [`EXTERNAL_RUN`], so a file some program rewrites every
+// second (a log, an app's state) keeps one version a minute, not one per
+// write. Old versions go after [`RETENTION`], and the oldest go first past
+// [`SIZE_CAP`] (each file keeps its newest), checked hourly on a thread of
+// its own — and sooner, once what was written since the last check could
+// have crossed the cap.
 //
 // An external change is credited to an agent when one of the detached
 // agents in `~/.term-hut/agents/` is working in a directory that holds the
@@ -60,12 +65,28 @@ pub const SIZE_CAP: u64 = 256 * 1024 * 1024;
 /// replaces the run's entry instead of adding one.
 pub const SAVE_RUN: Duration = Duration::from_secs(5 * 60);
 
+/// An unattributed change on disk within this long of the first of an
+/// unbroken run of them replaces the run's entry instead of adding one.
+pub const EXTERNAL_RUN: Duration = Duration::from_secs(60);
+
+/// The most files one window of a watched tree's changes records: a
+/// checkout of thousands of files is a git event, not an edit worth a
+/// version each, so a bigger window is skipped whole.
+pub const CAPTURE_MAX: usize = 256;
+
+/// Everything of the app's own under `$HOME`: never recorded.
+pub const APP_DIR: &str = ".term-hut";
+
 /// An agent whose `out.ndjson` changed this recently is "working" for
 /// attribution.
 const AGENT_ACTIVE: Duration = Duration::from_secs(20);
 
 /// How often a recording process prunes.
 const PRUNE_EVERY: Duration = Duration::from_secs(60 * 60);
+
+/// The soonest a prune follows another when the bytes written since could
+/// have crossed [`SIZE_CAP`].
+const PRUNE_SOONEST: Duration = Duration::from_secs(60);
 
 /// How many recent entries a save's look at the disk checks before calling
 /// what it finds an unseen external change.
@@ -136,6 +157,35 @@ pub struct History {
     root: PathBuf,
     /// The agent dirs credited for external changes; None credits nobody.
     agents: Option<PathBuf>,
+    /// Trees never recorded (the store, the agents' dirs, `~/.term-hut`).
+    skip: Vec<PathBuf>,
+}
+
+/// The agents that were working at one moment, read once for a whole
+/// window of captures: (cwd, id, out.ndjson).
+#[derive(Debug, Clone, Default)]
+pub struct AgentTable(Vec<(PathBuf, String, PathBuf)>);
+
+impl AgentTable {
+    /// The agent working on `path`: the deepest `cwd` that holds it (a
+    /// worktree agent over one on the whole repo).
+    pub fn credit(&self, path: &Path) -> Option<Attribution> {
+        let (_, id, out) = self
+            .0
+            .iter()
+            .filter(|(cwd, _, _)| path.starts_with(cwd))
+            .max_by_key(|(cwd, _, _)| cwd.components().count())?;
+        let (turn, summary) = turn_of(out);
+        Some(Attribution { agent: id.clone(), turn, summary })
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
 }
 
 /// Milliseconds since the epoch, now.
@@ -187,13 +237,23 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 impl History {
     /// A store at `root`, crediting the agents under `agents`.
+    /// Neither the store nor the agents' dirs are ever recorded.
     pub fn at(root: impl Into<PathBuf>, agents: Option<PathBuf>) -> History {
-        History { root: root.into(), agents }
+        let root = root.into();
+        let skip = std::iter::once(root.clone()).chain(agents.clone()).collect();
+        History { root, agents, skip }
     }
 
-    /// The store of the user whose home is `home`.
+    /// The store of the user whose home is `home`; nothing under
+    /// `~/.term-hut` is recorded.
     pub fn for_home(home: &Path) -> History {
-        History::at(home.join(HISTORY_DIR), Some(home.join(crate::agents::AGENTS_DIR)))
+        History::at(home.join(HISTORY_DIR), Some(home.join(crate::agents::AGENTS_DIR))).skipping(home.join(APP_DIR))
+    }
+
+    /// Never record anything under `dir` either.
+    pub fn skipping(mut self, dir: impl Into<PathBuf>) -> History {
+        self.skip.push(dir.into());
+        self
     }
 
     /// This process's user's store (`$HOME`), or None without a home.
@@ -219,12 +279,12 @@ impl History {
         self.root.join("blobs").join(&hash[..2]).join(hash)
     }
 
-    /// Whether `p` is inside the store itself (spelled or canonical).
+    /// Whether `p` is inside a tree never recorded: the store, the agents'
+    /// dirs, `~/.term-hut` (each spelled or canonical).
     fn inside(&self, p: &Path) -> bool {
-        if p.starts_with(&self.root) {
-            return true;
-        }
-        std::fs::canonicalize(&self.root).is_ok_and(|c| p.starts_with(c))
+        self.skip
+            .iter()
+            .any(|d| p.starts_with(d) || std::fs::canonicalize(d).is_ok_and(|c| p.starts_with(c)))
     }
 
     /// Every entry recorded for `path`, oldest first. A malformed line (a
@@ -272,11 +332,18 @@ impl History {
         }
         // A save continuing an unbroken run of saves replaces the run's
         // entry: the run is measured from its first save, so a long session
-        // still leaves one checkpoint per SAVE_RUN.
-        let run = match all.last() {
-            Some(last) if origin == Origin::Saved && last.origin == Origin::Saved => {
+        // still leaves one checkpoint per SAVE_RUN. Unattributed changes on
+        // disk run the same way per EXTERNAL_RUN, so a file a program
+        // rewrites constantly can't re-version itself per write.
+        let window = match origin {
+            Origin::Saved => Some(SAVE_RUN),
+            Origin::External if who.is_none() => Some(EXTERNAL_RUN),
+            _ => None,
+        };
+        let run = match (all.last(), window) {
+            (Some(last), Some(w)) if last.origin == origin && last.agent.is_none() => {
                 let first = last.run.unwrap_or(last.ts);
-                (now.saturating_sub(first) < ms(SAVE_RUN)).then_some(first)
+                (now.saturating_sub(first) < ms(w)).then_some(first)
             }
             _ => None,
         };
@@ -290,6 +357,7 @@ impl History {
         let blob = self.blob_path(&hash);
         if !blob.exists() {
             write_atomic(&blob, text.as_bytes())?;
+            self.wrote(text.len() as u64);
         }
         let entry = Entry {
             ts: now,
@@ -353,10 +421,35 @@ impl History {
     /// A change the watcher saw: record what is on disk now, credited to
     /// the agent working there if there is one.
     pub fn capture(&self, path: &Path, now: u64) -> Result<Option<Entry>, CoreError> {
+        self.capture_with(path, now, &self.agents_now(now))
+    }
+
+    /// [`Self::capture`] against an agent table already read.
+    pub fn capture_with(&self, path: &Path, now: u64, agents: &AgentTable) -> Result<Option<Entry>, CoreError> {
         let Some(text) = self.eligible_text(path) else { return Ok(None) };
-        let who = self.agent_at(path, now);
+        let who = agents.credit(path);
         let origin = if who.is_some() { Origin::Agent } else { Origin::External };
         self.record(&path.to_string_lossy(), &text, origin, who, None, now)
+    }
+
+    /// One window of a watched tree's changes: each file captured against
+    /// one read of the agent table. A window of more than [`CAPTURE_MAX`]
+    /// files is a mass change (a checkout, a build) and is skipped whole,
+    /// not cut short. Answers how many versions were recorded; failures
+    /// are logged.
+    pub fn capture_window(&self, files: &[String], now: u64) -> usize {
+        if files.len() > CAPTURE_MAX {
+            return 0;
+        }
+        let agents = self.agents_now(now);
+        let mut recorded = 0;
+        for f in files {
+            match self.capture_with(Path::new(f), now, &agents) {
+                Ok(e) => recorded += usize::from(e.is_some()),
+                Err(e) => eprintln!("history: {f}: {e}"),
+            }
+        }
+        recorded
     }
 
     /// Before a save overwrites `path`: if what is on disk isn't among the
@@ -375,14 +468,57 @@ impl History {
         self.record(&spelled, &text, origin, who, None, now)
     }
 
-    /// After a save landed: the editor's version.
+    /// After a save landed: the editor's version — a restore when the
+    /// timeline announced this text for this path ([`Self::announce_restore`]).
     pub fn after_save(&self, path: &Path, text: &str, now: u64) -> Result<Option<Entry>, CoreError> {
         // The file now holds `text`: its scope is the path's, and the text
         // is checked as a read would check the file.
         if self.in_scope(path).is_none() || fs::looks_binary(text.as_bytes()) {
             return Ok(None);
         }
-        self.record(&path.to_string_lossy(), text, Origin::Saved, None, None, now)
+        let spelled = path.to_string_lossy();
+        match self.take_restore(&spelled, &hex_sha(text.as_bytes()), now) {
+            Some(from) => self.record(&spelled, text, Origin::Restore, None, from, now),
+            None => self.record(&spelled, text, Origin::Saved, None, None, now),
+        }
+    }
+
+    /// The timeline is about to save `text` into `path` as a restore of the
+    /// version from `from`. Nothing is recorded yet: the save, if it lands
+    /// within [`RESTORE_PENDING`] with exactly this text, is recorded as the
+    /// restore, so a restore whose save never happens (the tab moved on, a
+    /// conflict) leaves no entry. The blob is kept now, so the version can
+    /// be read back at once. Answers the text's hash.
+    pub fn announce_restore(&self, path: &str, text: &str, from: Option<u64>, now: u64) -> Result<String, CoreError> {
+        let hash = hex_sha(text.as_bytes());
+        let blob = self.blob_path(&hash);
+        if !blob.exists() {
+            let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            write_atomic(&blob, text.as_bytes())?;
+            self.wrote(text.len() as u64);
+        }
+        let mut g = RESTORES.lock().unwrap_or_else(|e| e.into_inner());
+        g.retain(|_, (_, _, at)| now.saturating_sub(*at) <= ms(RESTORE_PENDING));
+        g.insert((self.root.clone(), path.to_string()), (hash.clone(), from, now));
+        Ok(hash)
+    }
+
+    /// The `from` of a restore announced for `path` with this hash, still
+    /// fresh at `now`; consumed. (`Some(None)`: a restore with no `from`.)
+    fn take_restore(&self, path: &str, hash: &str, now: u64) -> Option<Option<u64>> {
+        let mut g = RESTORES.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (self.root.clone(), path.to_string());
+        let (h, from, at) = g.get(&key)?;
+        if now.saturating_sub(*at) > ms(RESTORE_PENDING) {
+            g.remove(&key);
+            return None;
+        }
+        if h != hash {
+            return None; // a different save; the announced one may still come
+        }
+        let from = *from;
+        g.remove(&key);
+        Some(from)
     }
 
     /// `history_list`'s reply: the versions, newest first, and the store's
@@ -525,32 +661,55 @@ impl History {
         kept
     }
 
-    /// Prune on a thread of its own, at most once per [`PRUNE_EVERY`] per
-    /// store in this process. Called after a recording.
+    /// Count `n` bytes of new blobs toward the next prune.
+    fn wrote(&self, n: u64) {
+        let mut g = PRUNES.lock().unwrap_or_else(|e| e.into_inner());
+        g.entry(self.root.clone()).or_default().written += n;
+    }
+
+    /// Whether a prune is due: never yet in this process, [`PRUNE_EVERY`]
+    /// since the last, or — no sooner than `soonest` after it — what it
+    /// kept plus what was written since could be past `cap`. Marks it
+    /// started when it is.
+    fn prune_due(&self, cap: u64, soonest: Duration) -> bool {
+        let mut g = PRUNES.lock().unwrap_or_else(|e| e.into_inner());
+        let p = g.entry(self.root.clone()).or_default();
+        let due = match p.last {
+            None => true,
+            Some(t) => t.elapsed() >= PRUNE_EVERY || (t.elapsed() >= soonest && p.kept + p.written > cap),
+        };
+        if due {
+            p.last = Some(Instant::now());
+            p.kept += p.written; // until the prune reports what it kept
+            p.written = 0;
+        }
+        due
+    }
+
+    /// Prune on a thread of its own when [`Self::prune_due`]: hourly per
+    /// store in this process, and sooner when the store may have grown
+    /// past [`SIZE_CAP`]. Called after a recording.
     pub fn maybe_prune(&self) {
-        static LAST: LazyLock<Mutex<HashMap<PathBuf, Instant>>> = LazyLock::new(Default::default);
-        {
-            let mut g = LAST.lock().unwrap_or_else(|e| e.into_inner());
-            if g.get(&self.root).is_some_and(|t| t.elapsed() < PRUNE_EVERY) {
-                return;
-            }
-            g.insert(self.root.clone(), Instant::now());
+        if !self.prune_due(SIZE_CAP, PRUNE_SOONEST) {
+            return;
         }
         let me = self.clone();
         std::thread::spawn(move || {
-            me.prune(now_ms());
+            let kept = me.prune(now_ms());
+            let mut g = PRUNES.lock().unwrap_or_else(|e| e.into_inner());
+            g.entry(me.root.clone()).or_default().kept = kept;
         });
     }
 
     // --- agent attribution ------------------------------------------------------
 
-    /// The agent working on `path` right now: one whose `cwd` holds the file
-    /// and whose `out.ndjson` changed within [`AGENT_ACTIVE`] of `now`. The
-    /// deepest `cwd` wins (a worktree agent over one on the whole repo).
-    pub fn agent_at(&self, path: &Path, now: u64) -> Option<Attribution> {
-        let dir = self.agents.as_ref()?;
-        let mut best: Option<(usize, String, PathBuf)> = None;
-        for d in std::fs::read_dir(dir).ok()?.flatten() {
+    /// The agents working at `now`: those whose `out.ndjson` changed
+    /// within [`AGENT_ACTIVE`] of it, with the `cwd` their meta settles on.
+    /// One directory walk, read once per window of captures.
+    pub fn agents_now(&self, now: u64) -> AgentTable {
+        let mut t = AgentTable::default();
+        let Some(rd) = self.agents.as_ref().and_then(|d| std::fs::read_dir(d).ok()) else { return t };
+        for d in rd.flatten() {
             let out = d.path().join("out.ndjson");
             let Some(mtime) = std::fs::metadata(&out).ok().and_then(|m| m.modified().ok()) else { continue };
             let mtime = mtime.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
@@ -558,20 +717,38 @@ impl History {
                 continue;
             }
             let Some(cwd) = meta_cwd(&d.path().join("meta.jsonl")) else { continue };
-            let cwd = PathBuf::from(cwd);
-            if cwd.as_os_str().is_empty() || !path.starts_with(&cwd) {
+            if cwd.is_empty() {
                 continue;
             }
-            let depth = cwd.components().count();
-            if best.as_ref().is_none_or(|(b, _, _)| depth > *b) {
-                best = Some((depth, d.file_name().to_string_lossy().into_owned(), out));
-            }
+            t.0.push((PathBuf::from(cwd), d.file_name().to_string_lossy().into_owned(), out));
         }
-        let (_, id, out) = best?;
-        let (turn, summary) = turn_of(&out);
-        Some(Attribution { agent: id, turn, summary })
+        t
+    }
+
+    /// The agent working on `path` right now: [`AgentTable::credit`] over
+    /// [`Self::agents_now`].
+    pub fn agent_at(&self, path: &Path, now: u64) -> Option<Attribution> {
+        self.agents_now(now).credit(path)
     }
 }
+
+/// Per store in this process: when it last pruned, the bytes that prune
+/// kept, and the bytes of blobs written since.
+#[derive(Default)]
+struct PruneState {
+    last: Option<Instant>,
+    kept: u64,
+    written: u64,
+}
+
+static PRUNES: LazyLock<Mutex<HashMap<PathBuf, PruneState>>> = LazyLock::new(Default::default);
+
+/// How long an announced restore waits for its save.
+pub const RESTORE_PENDING: Duration = Duration::from_secs(30);
+
+/// Announced restores: (store, path) -> (hash, from, announced at ms).
+type Pending = HashMap<(PathBuf, String), (String, Option<u64>, u64)>;
+static RESTORES: LazyLock<Mutex<Pending>> = LazyLock::new(Default::default);
 
 fn jsonl(entries: &[Entry]) -> String {
     entries.iter().map(|e| serde_json::to_string(e).unwrap() + "\n").collect()
@@ -715,13 +892,15 @@ pub fn read_cmd(hash: &str) -> Result<String, CoreError> {
     History::from_env().ok_or_else(|| CoreError::Io("local history is off".into()))?.read(hash)
 }
 
-/// `history_record`: a restore the timeline is about to save, recorded
-/// first so the save that follows dedups against it and the timeline names
-/// it a restore. Answers the entry, or null when nothing changed.
+/// `history_record`: a restore the timeline is about to save, told
+/// ahead (announced, [`History::announce_restore`]) so that the save that
+/// follows is recorded as the restore — and only if that save lands.
+/// Answers `{ pending: true, hash }`; the timeline checks the list for that
+/// hash afterwards to tell whether the restore reached the disk.
 pub fn restore_cmd(path: &str, contents: &str, from: Option<u64>) -> Result<Value, CoreError> {
     let h = History::from_env().ok_or_else(|| CoreError::Io("local history is off".into()))?;
-    let e = h.record(path, contents, Origin::Restore, None, from, now_ms())?;
-    Ok(json!(e))
+    let hash = h.announce_restore(path, contents, from, now_ms())?;
+    Ok(json!({ "pending": true, "hash": hash }))
 }
 
 #[cfg(test)]
@@ -749,10 +928,10 @@ mod tests {
         let e = h.record(p, "one\n", Origin::External, None, None, 1_000).unwrap().unwrap();
         assert_eq!(h.read(&e.hash).unwrap(), "one\n");
         assert!(h.record(p, "one\n", Origin::Saved, None, None, 2_000).unwrap().is_none());
-        let e2 = h.record(p, "one\ntwo\n", Origin::External, None, None, 3_000).unwrap().unwrap();
+        let e2 = h.record(p, "one\ntwo\n", Origin::External, None, None, 3 * MIN).unwrap().unwrap();
         assert_eq!((e2.added, e2.deleted), (1, 0));
         let listed = h.list(p);
-        assert_eq!(listed.iter().map(|e| e.ts).collect::<Vec<_>>(), vec![3_000, 1_000]);
+        assert_eq!(listed.iter().map(|e| e.ts).collect::<Vec<_>>(), vec![3 * MIN, 1_000]);
         assert!(h.read("../../etc/passwd").is_err());
         assert!(h.list("/w/other.txt").is_empty());
     }
@@ -822,12 +1001,45 @@ mod tests {
         assert!(h.before_save(&f, 3_000).unwrap().is_none());
         let es = h.list(&f.to_string_lossy());
         assert_eq!(es.iter().map(|e| e.origin).collect::<Vec<_>>(), vec![Origin::Saved, Origin::External]);
-        // A restore recorded ahead of its save dedups the save.
-        h.record(&f.to_string_lossy(), "disk\n", Origin::Restore, None, Some(1_000), 4_000).unwrap();
-        assert!(h.before_save(&f, 4_500).unwrap().is_none());
-        std::fs::write(&f, "disk\n").unwrap();
-        assert!(h.after_save(&f, "disk\n", 5_000).unwrap().is_none());
-        assert_eq!(h.list(&f.to_string_lossy())[0].from, Some(1_000));
+    }
+
+    #[test]
+    fn a_restore_is_recorded_only_when_its_save_lands() {
+        let base = temp("restore");
+        let h = store(&base);
+        let f = base.join("a.txt");
+        let spelled = f.to_string_lossy().into_owned();
+        std::fs::write(&f, "v1\n").unwrap();
+        h.after_save(&f, "v1\n", 1_000).unwrap().unwrap();
+        std::fs::write(&f, "v2\n").unwrap();
+        h.after_save(&f, "v2\n", 2_000).unwrap().unwrap();
+        // Announced, but the save never comes (the tab moved on, a
+        // conflict): no phantom entry — though the text reads back.
+        let hash = h.announce_restore(&spelled, "v1\n", Some(1_000), 3_000).unwrap();
+        assert_eq!(h.read(&hash).unwrap(), "v1\n");
+        assert_eq!(h.entries(&spelled).len(), 1, "one run of saves");
+        // A save of other text isn't the restore, and doesn't spend it…
+        std::fs::write(&f, "typed\n").unwrap();
+        assert_eq!(h.after_save(&f, "typed\n", 4_000).unwrap().unwrap().origin, Origin::Saved);
+        // …the restore's own save is, and it breaks the run of saves so the
+        // version it replaced stays.
+        std::fs::write(&f, "v1\n").unwrap();
+        let e = h.after_save(&f, "v1\n", 5_000).unwrap().unwrap();
+        assert_eq!((e.origin, e.from), (Origin::Restore, Some(1_000)));
+        assert_eq!(
+            h.list(&spelled).iter().map(|e| (e.origin, e.ts)).collect::<Vec<_>>(),
+            vec![(Origin::Restore, 5_000), (Origin::Saved, 4_000)]
+        );
+        // Spent: the same text saved again later is a save.
+        std::fs::write(&f, "v3\n").unwrap();
+        h.after_save(&f, "v3\n", 6_000).unwrap();
+        std::fs::write(&f, "v1\n").unwrap();
+        assert_eq!(h.after_save(&f, "v1\n", 7_000).unwrap().unwrap().origin, Origin::Saved);
+        // Stale: a save long after the announcement is a save.
+        h.announce_restore(&spelled, "v3\n", Some(6_000), 8_000).unwrap();
+        std::fs::write(&f, "v3\n").unwrap();
+        let late = 8_000 + ms(RESTORE_PENDING) + 1;
+        assert_eq!(h.after_save(&f, "v3\n", late).unwrap().unwrap().origin, Origin::Saved);
     }
 
     #[test]
@@ -903,6 +1115,119 @@ mod tests {
         assert_eq!(h.entries("/w/b").iter().map(|e| e.ts).collect::<Vec<_>>(), vec![4 * MIN]);
         // Under the cap with only newest entries left: nothing more goes.
         assert_eq!(h.prune_to(now, 10), 200);
+    }
+
+    #[test]
+    fn nothing_under_the_apps_own_dir_is_recorded() {
+        let base = temp("appdir");
+        let h = History::for_home(&base);
+        let ag = base.join(".term-hut/agents/ag_x");
+        std::fs::create_dir_all(&ag).unwrap();
+        std::fs::create_dir_all(base.join(".term-hut/logs")).unwrap();
+        std::fs::write(ag.join("out.ndjson"), "{}\n").unwrap();
+        std::fs::write(ag.join("meta.jsonl"), "{}\n").unwrap();
+        std::fs::write(base.join(".term-hut/logs/app.log"), "x\n").unwrap();
+        std::fs::write(base.join("notes.txt"), "mine\n").unwrap();
+        for f in [ag.join("out.ndjson"), ag.join("meta.jsonl"), base.join(".term-hut/logs/app.log")] {
+            assert!(h.eligible_text(&f).is_none(), "{}", f.display());
+            assert!(h.capture(&f, now_ms()).unwrap().is_none());
+        }
+        assert_eq!(h.eligible_text(&base.join("notes.txt")).as_deref(), Some("mine\n"));
+        // A store at an arbitrary root skips its own agents' dirs too.
+        let s = store(&base);
+        std::fs::create_dir_all(base.join("agents/a")).unwrap();
+        std::fs::write(base.join("agents/a/out.ndjson"), "{}\n").unwrap();
+        assert!(s.eligible_text(&base.join("agents/a/out.ndjson")).is_none());
+    }
+
+    #[test]
+    fn a_run_of_unattributed_disk_changes_collapses() {
+        let base = temp("extrun");
+        let h = store(&base);
+        let p = "/w/app.state";
+        let sec = 1_000;
+        h.record(p, "v0\n", Origin::Saved, None, None, 0).unwrap();
+        for i in 1..=30 {
+            h.record(p, &format!("v{i}\n"), Origin::External, None, None, 10 * MIN + i * sec).unwrap();
+        }
+        let es = h.entries(p);
+        assert_eq!(es.len(), 2, "{es:?}");
+        assert_eq!((es[1].run, es[1].ts), (Some(10 * MIN + sec), 10 * MIN + 30 * sec));
+        assert_eq!(h.read(&es[1].hash).unwrap(), "v30\n");
+        // Stat against the version before the run.
+        assert_eq!((es[1].added, es[1].deleted), (1, 1));
+        // Past EXTERNAL_RUN from the run's first change: a new checkpoint.
+        h.record(p, "later\n", Origin::External, None, None, 10 * MIN + sec + ms(EXTERNAL_RUN)).unwrap();
+        assert_eq!(h.entries(p).len(), 3);
+        // Agent edits are never collapsed: each is a turn's version.
+        let who = || Some(Attribution { agent: "ag".into(), turn: 1, summary: None });
+        h.record(p, "a1\n", Origin::Agent, who(), None, 20 * MIN).unwrap();
+        h.record(p, "a2\n", Origin::Agent, who(), None, 20 * MIN + sec).unwrap();
+        assert_eq!(h.entries(p).len(), 5);
+        // …and an external change right after an agent's starts a new run.
+        h.record(p, "x\n", Origin::External, None, None, 20 * MIN + 2 * sec).unwrap();
+        assert_eq!(h.entries(p).len(), 6);
+    }
+
+    #[test]
+    fn a_window_reads_the_agent_table_once_and_skips_a_mass_change() {
+        let base = temp("window");
+        let h = store(&base);
+        let w = base.join("repo");
+        std::fs::create_dir_all(&w).unwrap();
+        let ag = base.join("agents/ag_w");
+        std::fs::create_dir_all(&ag).unwrap();
+        std::fs::write(ag.join("meta.jsonl"), format!("{}\n", json!({ "cwd": w }))).unwrap();
+        std::fs::write(ag.join("out.ndjson"), format!("{}\n", json!({ "type": "user", "message": { "content": "go" } })))
+            .unwrap();
+        let table = h.agents_now(now_ms());
+        assert_eq!(table.len(), 1);
+        // The table, once read, is what credits: the agents' dir can go.
+        std::fs::remove_dir_all(base.join("agents")).unwrap();
+        let f = w.join("a.txt");
+        std::fs::write(&f, "a\n").unwrap();
+        let e = h.capture_with(&f, now_ms(), &table).unwrap().unwrap();
+        assert_eq!((e.origin, e.agent.as_deref()), (Origin::Agent, Some("ag_w")));
+        assert!(h.agents_now(now_ms()).is_empty());
+
+        // A window at the cap is recorded whole…
+        let files: Vec<String> = (0..CAPTURE_MAX)
+            .map(|i| {
+                let f = w.join(format!("f{i}.txt"));
+                std::fs::write(&f, format!("{i}\n")).unwrap();
+                f.to_string_lossy().into_owned()
+            })
+            .collect();
+        assert_eq!(h.capture_window(&files, now_ms()), CAPTURE_MAX);
+        // …one past it is a mass change and records nothing, not a part.
+        let mut more = files.clone();
+        for (i, f) in files.iter().enumerate() {
+            std::fs::write(f, format!("{i} changed\n")).unwrap();
+        }
+        let extra = w.join("extra.txt");
+        std::fs::write(&extra, "x\n").unwrap();
+        more.push(extra.to_string_lossy().into_owned());
+        assert_eq!(h.capture_window(&more, now_ms() + 2 * MIN), 0);
+        assert!(h.list(&more[CAPTURE_MAX]).is_empty());
+        assert_eq!(h.list(&files[0]).len(), 1);
+    }
+
+    #[test]
+    fn a_prune_comes_early_once_writes_could_pass_the_cap() {
+        let base = temp("due");
+        let h = store(&base);
+        let soon = Duration::ZERO;
+        assert!(h.prune_due(1_000, soon), "the first is always due");
+        assert!(!h.prune_due(1_000, soon), "nothing written since");
+        h.record("/w/a", &"x".repeat(600), Origin::External, None, None, 0).unwrap();
+        assert!(!h.prune_due(1_000, soon), "under the cap");
+        h.record("/w/b", &"y".repeat(600), Origin::External, None, None, 0).unwrap();
+        assert!(h.prune_due(1_000, soon), "past the cap");
+        assert!(!h.prune_due(10_000, soon));
+        // Not before `soonest`, however much was written.
+        h.record("/w/c", &"z".repeat(20_000), Origin::External, None, None, 0).unwrap();
+        assert!(!h.prune_due(10_000, Duration::from_secs(3600)));
+        assert!(h.prune_due(10_000, soon));
     }
 
     #[test]
