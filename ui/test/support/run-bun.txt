@@ -1,0 +1,53 @@
+bun test v1.4.2 (43848b5a7)
+
+a.test.js:
+✓ splitTree > splits a leaf [0.01ms]
+3 |   test("splits a leaf", () => {
+4 |     expect(1).toBe(1);
+5 |   });
+6 |   test("resizes the ratio", () => {
+7 |     const n = 0.9;
+8 |     expect(n).toBe(0.85);
+                  ^
+error: expect(received).toBe(expected)
+
+Expected: 0.85
+Received: 0.9
+
+      at <anonymous> (/Users/me/site/ui/test/a.test.js:8:15)
+✗ splitTree > resizes the ratio [0.08ms]
+ 6 |   test("resizes the ratio", () => {
+ 7 |     const n = 0.9;
+ 8 |     expect(n).toBe(0.85);
+ 9 |   });
+10 |   describe("nested", () => {
+11 |     test("deep one", () => { expect([1]).toEqual([2]); });
+                                              ^
+error: expect(received).toEqual(expected)
+
+  [
+-   2,
++   1,
+  ]
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/Users/me/site/ui/test/a.test.js:11:42)
+✗ splitTree > nested > deep one [0.07ms]
+✓ top level
+10 |   describe("nested", () => {
+11 |     test("deep one", () => { expect([1]).toEqual([2]); });
+12 |   });
+13 | });
+14 | test("top level", () => {});
+15 | test("throws", () => { throw new Error("boom here"); });
+                                                       ^
+error: boom here
+      at <anonymous> (/Users/me/site/ui/test/a.test.js:15:51)
+✗ throws [0.03ms]
+
+ 2 pass
+ 3 fail
+ 3 expect() calls
+Ran 5 tests across 1 file. [2.00ms]

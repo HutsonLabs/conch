@@ -29,6 +29,7 @@ import { createCompletion } from "./completion.js";
 import { createGhostText } from "./ghostTextUi.js";
 import { createSticky } from "./stickyUi.js";
 import { createGitGutter } from "./gitGutterUi.js";
+import { runGutterExtension } from "./runGutterView.js";
 import { gitGutterDiff } from "./gitFile.js";
 import { openReferences } from "./refsPanel.js";
 import {
@@ -1279,7 +1280,7 @@ function buildFileState(tab, text, { cursor, locate } = {}) {
   tab.lastSaved = text;
   tab.state = EditorState.create({
     doc: text,
-    extensions: baseExtensions(lang, !!tab.truncated, usesProseFont(tab.path)),
+    extensions: baseExtensions(lang, !!tab.truncated, usesProseFont(tab.path), tab.path),
     selection: { anchor: resolveCaret(text, cursor | 0, locate) },
   });
 }
@@ -1904,13 +1905,17 @@ function scheduleCursorPersist() {
 /// `readOnly` is the truncated head of a file too big to open whole: the
 /// buffer isn't the file, so nothing may be typed into it (and with no edits
 /// there is nothing for autosave to write back over the other 50 MB).
-function baseExtensions(lang, readOnly = false, prose = false) {
+/// `path` is for the run gutter (#9), whose ▶s depend on what the file is.
+function baseExtensions(lang, readOnly = false, prose = false, path = null) {
   return [
     presetCompartment.of(presetExt()), // first, see presetCompartment
     ...(readOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : []),
     // Per document, not per setting: the face follows the file's kind, so it
     // rides the state rather than a compartment.
     ...(prose ? [EditorView.editorAttributes.of({ class: "cm-prose" })] : []),
+    // The run / test gutter (#9, runGutterView.js): ▶ / ✓ / ✗, leftmost.
+    // Not for the truncated head of a huge file — it is not the file.
+    ...(readOnly ? [] : runGutterExtension(path)),
     ...gitGutter.extensions(), // before lineNumbers: the change bars sit left of them
     lineNumbers(),
     highlightActiveLineGutter(),

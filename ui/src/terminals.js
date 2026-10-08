@@ -1004,15 +1004,21 @@ export function shellHistories() {
 /// It goes through pasteToPane rather than straight to the PTY, so the
 /// multi-line paste guard still applies — a history entry is text from the
 /// past, and running it unread is exactly what that guard is for.
-export async function runCommandInShell(termId, command) {
+///
+/// `focus: false` (the run gutter, #9) leaves the caret where it was — the
+/// run is started from the editor and its result comes back there — and
+/// the shell's tab where it is.
+export async function runCommandInShell(termId, command, { focus = true } = {}) {
   if (!command) return;
   const found = paneByTermId(termId);
   const tab = found?.tab ?? active;
   const pane = found?.pane ?? focusedPaneOf(active);
   if (!pane) return;
-  if (tab && tab !== active) selectTab(tab.tid);
-  setFocus(tab, pane);
-  pane.term.focus();
+  if (focus) {
+    if (tab && tab !== active) selectTab(tab.tid);
+    setFocus(tab, pane);
+    pane.term.focus();
+  }
   await pasteToPane(pane, command);
   // The newline is separate from the paste: bracketed-paste mode would
   // otherwise swallow it into the pasted text and leave the line unsubmitted.
@@ -1254,6 +1260,72 @@ async function sendBlockToAgent(pane, g) {
   focusShell(agent.id);
   await pasteToPane(agent, text);
   if (agent !== pane) toast(`Sent to ${agent.title} — add your question and press ↩`, "info");
+}
+
+// --- The run / test gutter (#9) ---
+// runGutterUi.js picks the shell a run is typed into and hands a failing
+// test to the agent; what it needs of the panes is here. Runs are real
+// blocks in a visible shell — no hidden runner — so these only choose and
+// write; blocks.js's nextBlock reads the outcome.
+
+/// The live workspace's shells, with what the run gutter weighs before typing
+/// into one: whether a command is running there (OSC 133 C with no D yet),
+/// whether a full-screen program owns it, whether an agent's TUI is in it,
+/// and whether shell integration reports blocks at all.
+export function runShells() {
+  const out = [];
+  for (const tab of tabs) {
+    for (const pane of tab.panes.values()) {
+      out.push({
+        termId: pane.id, title: pane.title,
+        cwd: pane.osc7?.path ?? null,
+        focused: tab === active && tab.focus === pane.id,
+        activeTab: tab === active,
+        running: !!pane.spans?.running(),
+        fullScreen: pane.term.buffer.active.type === "alternate",
+        agent: castInfo(pane).agent,
+        integrated: !!pane.integrated,
+        linked: !!pane.link?.active,
+      });
+    }
+  }
+  return out;
+}
+
+/// A fresh shell tab for a run when every shell is busy: resolves with its
+/// termId once its prompt is up (or after waitForPrompt's timeout), null at
+/// the shell budget. The panel is not brought forward and the caret stays
+/// in the editor — the result comes back to the gutter.
+export async function openRunShell() {
+  const prev = active;
+  const tab = await newTab();
+  const pane = tab ? focusedPaneOf(tab) : null;
+  if (!pane) return null;
+  await waitForPrompt(pane);
+  // newTab activates the tab it made; the one in front before stays there.
+  if (prev && prev !== tab && tabs.includes(prev)) selectTab(prev.tid);
+  return pane.id;
+}
+
+/// Type `text` into the agent TUI running in this project's terminals —
+/// never submitted: the user reads it, adds to it and presses ↩. The same
+/// path as a block's "Send to agent": pasteToPane without `fan`, so the
+/// paste gate stands and nothing is re-cast to a broadcast. `fromTermId`
+/// is the shell the run was in (an agent running there, or in its tab, is
+/// preferred). False when there is no agent: the text is on the clipboard.
+export async function sendToAgent(text, fromTermId = null) {
+  const src = (fromTermId && paneByTermId(fromTermId)?.pane) || focusedPaneOf(active);
+  const agent = src ? agentPaneFor(src) : null;
+  if (!agent) {
+    await copyText(text);
+    toast("No agent is running in this project's terminals — the failure is on the clipboard instead", "info");
+    return false;
+  }
+  window.dispatchEvent(new CustomEvent("show-panel", { detail: "terminal" }));
+  focusShell(agent.id);
+  await pasteToPane(agent, text);
+  toast(`Sent to ${agent.title} — add anything else and press ↩`, "info");
+  return true;
 }
 
 // --- OSC 7 cwd ---
@@ -1858,7 +1930,15 @@ export async function runInNewTab(command) {
     toast(`No free shell — run it yourself: ${command}`, "err");
     return false;
   }
-  await new Promise((resolve) => {
+  await waitForPrompt(pane);
+  await invoke("pty_write", { termId: pane.id, data: `${command}\r` }).catch(() => {});
+  if (isVisible()) pane.term.focus();
+  return true;
+}
+
+/// Until a new shell's first prompt (its OSC 133 A or B), or `ms`.
+function waitForPrompt(pane, ms = 1500) {
+  return new Promise((resolve) => {
     let done = false;
     const finish = () => {
       if (done) return;
@@ -1875,11 +1955,8 @@ export async function runInNewTab(command) {
       }
     };
     window.addEventListener("shell-integration", onMark);
-    const timer = setTimeout(finish, 1500);
+    const timer = setTimeout(finish, ms);
   });
-  await invoke("pty_write", { termId: pane.id, data: `${command}\r` }).catch(() => {});
-  if (isVisible()) pane.term.focus();
-  return true;
 }
 
 /// Kill a shell and tear down everything it owns. The caller is left to drop

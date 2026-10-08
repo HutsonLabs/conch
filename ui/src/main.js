@@ -35,6 +35,7 @@ import { initLayout, applyLayout, paneOrder } from "./layout.js";
 import { initStartScreen, focusStartScreen } from "./startScreen.js";
 import { initKeys } from "./keys.js";
 import { initEditorTerminal } from "./editorTerminalUi.js";
+import { initRunGutter } from "./runGutterUi.js";
 import { initLspStatus } from "./lspStatusUi.js";
 import { initLspAutoInstall } from "./lspAutoInstallUi.js";
 import { openCmdPalette } from "./cmdPalette.js";
@@ -448,6 +449,7 @@ async function bootstrap() {
   // sends this rather than importing the restarts, which all import it back).
   window.addEventListener("reconnect-workspace", () => reconnectWorkspace());
   initEditorTerminal(); // ⌃⏎ / ⌘⇧C / ⌘⇧E — after initKeys, so the table sees them first
+  initRunGutter(); // the ▶ / ⌃R / ⌃⇧R run gutter (#9): runs land as blocks in the anchor's shells
   onAnchorChange(followWorkspacePanels); // panel set follows the active workspace
   initTitlebar(); // path/branch dropdowns; registers its listener too
   // hut-server workspaces: the remote:// events, the incident card and its
