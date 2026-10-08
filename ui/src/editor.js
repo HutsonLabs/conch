@@ -14,7 +14,7 @@ import { showMenu } from "./menu.js";
 import { tildify, div, mkBtn } from "./dom.js";
 import { renderUnifiedDiff, renderHunkDiff } from "./diff.js";
 import { formatBlame, commitTitle } from "./gitFormat.js";
-import { toast, toastCard, choiceDialog, promptDialog } from "./toast.js";
+import { toast, toastCard, choiceDialog, promptDialog, confirmDialog } from "./toast.js";
 import {
   previewKind, osOwns, dualView, isMarkdown, renderPreview, readsText, viewLabel, assetBase,
 } from "./preview.js";
@@ -795,8 +795,9 @@ let lastSavedDoc = "";     // doc text as last persisted (to skip no-op writes)
 
 let pathEl, statusEl, actionsEl, notesEl;
 // #editor-host (CodeMirror) vs #diff-host (git diffs) vs #preview-host
-// (preview.js's image/media/notebook/hex viewers). One shows at a time.
-let hostEl, diffEl, previewEl;
+// (preview.js's image/media/notebook/hex viewers) vs #view-host (a view tab's
+// own element — the multibuffer). One shows at a time.
+let hostEl, diffEl, previewEl, viewHostEl;
 
 // --- Open files ---
 // The pane holds several files at once, one per tab, but only ever one
@@ -1173,6 +1174,14 @@ const core = createEditorCore({
       loadPreview(tab);
       return;
     }
+    if (tab.kind === "view") {
+      pathEl.title = tab.tooltip ?? tab.title;
+      setStatus(tab.statusText ?? "", tab.statusClass ?? "");
+      showPane("view");
+      viewHostEl.replaceChildren(tab.el);
+      tab.onShow?.();
+      return;
+    }
     setStatus(tab.text.trim() ? "read-only" : "no changes", "");
     showPane("diff");
     renderDiffTab(tab);
@@ -1250,9 +1259,23 @@ const core = createEditorCore({
 /// lives here, where it costs a lookup.
 const LANG_ALIAS = { bpmn: "xml" };
 
+/// The language support for a path, or null.
+function languageFor(path) {
+  const alias = LANG_ALIAS[docExt(path)];
+  return languageForFilename(alias ? `x.${alias}` : path);
+}
+
+/// The editor's look, for another CodeMirror view in the pane (the
+/// multibuffer): the theme for the current appearance, the syntax colours,
+/// and — given a path — that file's language.
+export const editorLook = {
+  theme: () => themeExt(),
+  highlight: () => syntaxHighlighting(highlight),
+  language: (path) => languageFor(path),
+};
+
 function buildFileState(tab, text, { cursor, locate } = {}) {
-  const alias = LANG_ALIAS[docExt(tab.path)];
-  const lang = languageForFilename(alias ? `x.${alias}` : tab.path);
+  const lang = languageFor(tab.path);
   tab.lastSaved = text;
   tab.state = EditorState.create({
     doc: text,
@@ -1727,6 +1750,10 @@ export async function closeEditorTab(id) {
   if (wasActive) await flushDrawing();
   flushBackup(tab); // while the view still holds its buffer
   tabs.splice(i, 1);
+  if (tab.kind === "view") {
+    tab.onClose?.();
+    if (viewHostEl?.contains(tab.el)) viewHostEl.replaceChildren();
+  }
   closeLspDoc(tab);
   rememberOpen();
   if (!wasActive) return renderTabs();
@@ -1746,6 +1773,18 @@ export function closeActiveEditorTab() {
 /// makes itself (a file handed off to another app, a discarded orphan) leave
 /// the panel alone.
 async function closeTabByUser(id) {
+  // A view tab's edits live nowhere else (a multibuffer holds them until ⌘S),
+  // so closing one with edits asks first.
+  const tab = tabs.find((t) => t.id === id);
+  if (tab?.kind === "view" && tab.dirty) {
+    const ok = await confirmDialog({
+      title: `Close ${tab.title}?`,
+      body: "It has edits that aren't saved to their files yet. Closing it discards them.",
+      confirmLabel: "Discard edits",
+      danger: true,
+    });
+    if (!ok) return;
+  }
   await closeEditorTab(id);
   if (!tabs.length) window.dispatchEvent(new CustomEvent("hide-panel", { detail: "editor" }));
 }
@@ -2610,6 +2649,7 @@ function showPane(which) {
   if (hostEl) hostEl.style.display = which === "editor" ? "" : "none";
   if (diffEl) diffEl.hidden = which !== "diff";
   if (previewEl) previewEl.hidden = which !== "preview";
+  if (viewHostEl) viewHostEl.hidden = which !== "view";
   if (which !== "preview") disposePreview();
 }
 
@@ -2994,6 +3034,10 @@ export function editorContext() {
 
 /// File ▸ Save (⌘S from the menu bar): what the buffer's own Mod-s does.
 export function saveActiveFile() {
+  if (core.activeTab?.kind === "view") {
+    core.activeTab.save?.();
+    return;
+  }
   if (isDrawing(core.activeTab)) {
     if (drawingLive?.tab === core.activeTab) drawingLive.save();
     return;
@@ -3018,6 +3062,7 @@ function clearEditor() {
   previewToken++; // ditto an in-flight preview read
   disposePreview();
   if (previewEl) previewEl.textContent = "";
+  viewHostEl?.replaceChildren();
   currentPath = null;
   lastSavedDoc = "";
   gitGutter.clear();
@@ -3065,6 +3110,13 @@ async function followWorkspace(anchor) {
   await flushDrawing();
   if (key !== activeRoot) return; // switched again while the save flushed
   const remembered = rememberedFor(key);
+  // View tabs (a multibuffer) belong to the workspace they were opened in
+  // (tab.root) and hold edits nowhere else, so they're parked rather than
+  // dropped, and come back with it.
+  for (const t of tabs) {
+    if (t.kind !== "view") continue;
+    parkedViews.set(t.root, [...(parkedViews.get(t.root) ?? []), t]);
+  }
   clearEditor(); // the previous workspace's tabs don't come along
   if (remembered?.file) {
     // Restore the whole tab set, but read only the file that was in front —
@@ -3075,7 +3127,70 @@ async function followWorkspace(anchor) {
       tabs.push(makeTab(path));
     await openInEditor(remembered.file, remembered.cursor); // finds its tab in place
   }
+  const parked = parkedViews.get(key);
+  if (parked?.length && activeRoot === key) {
+    parkedViews.delete(key);
+    tabs.push(...parked);
+    if (!core.activeTab) await activateTab(parked[0]);
+    else renderTabs();
+  }
   if (anchor?.connection && activeRoot === key) await restoreRemoteBuffers(anchor.connection, key);
+}
+
+const parkedViews = new Map(); // workspace root -> its view tabs while away
+
+// --- View tabs --------------------------------------------------------------
+// A tab whose content is an element some other module owns — the search
+// multibuffer (searchMulti.js), and #3's agent review after it. The pane
+// shows `el` in #view-host while the tab is in front; the module keeps the
+// tab's dirty flag and status text current through updateViewTab, and ⌘S /
+// the menu's Save reach its `save`.
+//
+// spec: { key, title, tooltip?, el, save?(), onShow?(), onClose?(), root? }
+// (`root` defaults to the active workspace; the tab is parked with it.)
+// A tab with the same `key` is brought forward instead of opening another.
+
+export async function openViewTab(spec) {
+  let tab = tabs.find((t) => t.kind === "view" && t.key === spec.key);
+  if (!tab) {
+    tab = { id: `v${++tabSeq}`, kind: "view", dirty: false, root: activePath() ?? "", ...spec };
+    tabs.push(tab);
+  }
+  window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
+  await activateTab(tab);
+  return tab;
+}
+
+/// The view tab with `key`, if one is open in this workspace.
+export const findViewTab = (key) => tabs.find((t) => t.kind === "view" && t.key === key) ?? null;
+
+/// Repaint what the strip and the header show for a view tab: its dirty dot,
+/// title, and (when it's in front) the status line.
+export function updateViewTab(tab, { dirty, title, statusText, statusClass } = {}) {
+  if (dirty !== undefined) tab.dirty = !!dirty;
+  if (title !== undefined) tab.title = title;
+  if (statusText !== undefined) tab.statusText = statusText;
+  if (statusClass !== undefined) tab.statusClass = statusClass;
+  renderTabs();
+  if (tab === core.activeTab) {
+    if (title !== undefined && pathEl) pathEl.textContent = tab.title;
+    if (statusText !== undefined) setStatus(tab.statusText, tab.statusClass ?? "");
+  }
+}
+
+export async function closeViewTab(tab) {
+  if (tabs.includes(tab)) await closeEditorTab(tab.id);
+}
+
+/// A file's text as the editor sees it: its open buffer when it has one (the
+/// unsaved edits are the truth there), else the file on `conn`'s host. The
+/// read half of rewriteFileText — a multibuffer cut from this text writes
+/// back through that function and agrees with it on what "current" is.
+export async function readFileText(path, conn) {
+  const tab = fileTab(path);
+  if (tab && tab === core.viewTab && view) return view.state.doc.toString();
+  if (tab?.state) return tab.state.doc.toString();
+  return invoke("fs_read_text", { path, conn });
 }
 
 export function initEditor() {
@@ -3092,6 +3207,7 @@ export function initEditor() {
   hostEl = document.getElementById("editor-host");
   diffEl = document.getElementById("diff-host");
   previewEl = document.getElementById("preview-host");
+  viewHostEl = document.getElementById("view-host");
   // Back / forward chevrons, left of the file name — the same trail ⌃- / ⌃⇧-
   // walk. Both start disabled and paintNav keeps them honest from here.
   backBtn = document.getElementById("editor-back");

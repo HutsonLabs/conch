@@ -12,14 +12,17 @@ import {
   replaceInText, replacePlan, replaceSummary,
 } from "./projectSearch.js";
 import { confirmDialog, toast } from "./toast.js";
+import { openSearchBuffer } from "./searchMulti.js";
 
 const DEBOUNCE_MS = 200;
 
 let overlay = null; // non-null exactly while the panel is open
-let inputEl, listEl, statusEl, replaceEl, replaceBtn;
+let inputEl, listEl, statusEl, replaceEl, replaceBtn, bufferBtn;
 let replacing = false; // one replace at a time; the button is disabled meanwhile
 let groups = []; // per-file groups, each match carrying its flat `index`
 let flat = []; // flat match list, ↑/↓ order
+let capped = false; // the backend stopped at its cap
+let lastQuery = ""; // the query `flat` answers (the input may be ahead of it)
 let sel = 0;
 let searchTimer = null;
 let seq = 0; // search generation, so a slow reply can't overwrite a fast one
@@ -32,6 +35,7 @@ export function closeProjectSearch() {
   overlay = null;
   replaceEl = null;
   replaceBtn = null;
+  bufferBtn = null;
 }
 
 // The three toggles, keyed by their settings.js name. Flipping one re-runs
@@ -109,6 +113,7 @@ function render(message) {
   }
   listEl.replaceChildren(...frags);
   if (replaceBtn) replaceBtn.disabled = replacing || !flat.length;
+  if (bufferBtn) bufferBtn.disabled = !flat.length;
   statusEl.textContent = message;
   statusEl.hidden = !message;
   listEl.querySelector(".sel")?.scrollIntoView({ block: "nearest" });
@@ -162,6 +167,8 @@ async function search(query) {
   }
   if (gen !== seq || !overlay) return; // superseded, or the panel closed
   flat = reply.matches;
+  capped = !!reply.capped;
+  lastQuery = query;
   groups = groupResults(reply.matches);
   sel = 0;
   render(capMessage(reply.matches.length, reply.capped));
@@ -225,6 +232,38 @@ async function replaceAll() {
   if (overlay) render(summary);
 }
 
+/// ⌘↩: every result as one editable buffer (searchMulti.js), in an editor
+/// tab. The panel's own results are what it's cut from — a pending debounce
+/// is flushed first so the buffer answers the query on screen.
+async function openAsBuffer() {
+  if (searchTimer) {
+    clearTimeout(searchTimer);
+    searchTimer = null;
+    await search(inputEl.value);
+  }
+  const root = activePath();
+  if (!root || !flat.length || !overlay) return;
+  const args = {
+    root,
+    conn: activeConn() ?? null,
+    query: lastQuery,
+    opts: {
+      caseSensitive: getSetting("searchCaseSensitive"),
+      wholeWord: getSetting("searchWholeWord"),
+      regex: getSetting("searchRegex"),
+    },
+    matches: flat,
+    capped,
+    replacement: replaceEl?.value || null,
+  };
+  closeProjectSearch();
+  try {
+    await openSearchBuffer(args);
+  } catch (e) {
+    toast(`Couldn't open the results as a buffer — ${e}`, "err");
+  }
+}
+
 function onInput() {
   clearTimeout(searchTimer);
   const q = inputEl.value;
@@ -246,6 +285,9 @@ function onKey(e) {
   } else if (e.key === "ArrowUp" || (e.key === "p" && e.ctrlKey)) {
     e.preventDefault();
     move(-1);
+  } else if (e.key === "Enter" && e.metaKey) {
+    e.preventDefault();
+    openAsBuffer();
   } else if (e.key === "Enter") {
     e.preventDefault();
     choose(sel);
@@ -291,7 +333,19 @@ export function openProjectSearch() {
     e.preventDefault();
     replaceAll();
   });
-  replaceRow.append(replaceEl, replaceBtn);
+  // Every result as one editable buffer — the review-then-save alternative
+  // to Replace all writing straight to disk.
+  bufferBtn = document.createElement("button");
+  bufferBtn.type = "button";
+  bufferBtn.className = "psearch-replaceall";
+  bufferBtn.textContent = "Open as buffer ⌘↩";
+  bufferBtn.title = "Open every result as one editable buffer — edit, then ⌘S writes the files";
+  bufferBtn.disabled = true;
+  bufferBtn.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    openAsBuffer();
+  });
+  replaceRow.append(replaceEl, bufferBtn, replaceBtn);
   replaceEl.addEventListener("keydown", onKey);
 
   listEl = document.createElement("div");
@@ -310,6 +364,7 @@ export function openProjectSearch() {
 
   groups = [];
   flat = [];
+  capped = false;
   sel = 0;
   document.body.appendChild(overlay);
   render(activePath() ? "" : "add a folder first");

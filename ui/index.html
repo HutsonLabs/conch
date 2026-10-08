@@ -2064,6 +2064,72 @@
          same as #editor-lfs above. Without this the preview stays in the
          layout under whatever tab you switch to. */
       #preview-host[hidden] { display: none; }
+      /* View tabs (editor.js openViewTab): an element another module owns —
+         the search multibuffer (src/searchMulti.js, src/excerptView.js). */
+      #view-host { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+      #view-host[hidden] { display: none; }
+      .mb { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+      .mb-bar { flex: none; display: flex; align-items: center; gap: 0.375rem;
+        margin: 0 1rem 0.375rem; font-size: 0.6875rem; color: var(--subtext); }
+      .mb-label { flex: none; }
+      .mb-query { flex: none; max-width: 30%; overflow: hidden; text-overflow: ellipsis;
+        white-space: pre; font-family: var(--font-mono); color: var(--text);
+        background: var(--surface); border-radius: 0.3125rem; padding: 0.125rem 0.375rem; }
+      .mb-flags { flex: none; font-family: var(--font-mono); color: var(--accent); }
+      .mb-replace { flex: 1; min-width: 6rem; font: 0.6875rem var(--font-mono);
+        color: var(--text); background: var(--bg-alt); border: 1px solid var(--border);
+        border-radius: 0.3125rem; padding: 0.1875rem 0.375rem; outline: none; }
+      .mb-replace:focus { border-color: var(--accent); }
+      .mb-btn { flex: none; border: 1px solid var(--border); background: transparent;
+        color: var(--text-alt); font: 0.6875rem var(--font-ui); cursor: pointer;
+        padding: 0.125rem 0.5rem; border-radius: 0.3125rem; }
+      .mb-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+      .mb-btn:disabled { opacity: 0.4; cursor: default; }
+      .mb-conflict { display: flex; align-items: center; gap: 0.5rem; flex: none;
+        flex-wrap: wrap; margin: 0 1rem 0.375rem; padding: 0.25rem 0.625rem;
+        font-size: 0.6875rem; color: var(--text);
+        background: color-mix(in srgb, var(--ctp-red) 10%, transparent);
+        border: 1px solid color-mix(in srgb, var(--ctp-red) 40%, transparent);
+        border-radius: 0.5rem; }
+      .mb-conflict[hidden] { display: none; }
+      .mb-conflict .conflict-text { color: var(--red); white-space: nowrap;
+        overflow: hidden; text-overflow: ellipsis; }
+      .mb-conflict button { flex: none; border: 0; cursor: pointer;
+        font: 0.6875rem var(--font-ui); padding: 0.125rem 0.5rem;
+        border-radius: 0.3125rem; background: var(--bg-alt); color: var(--text-alt); }
+      .mb-conflict button:hover { color: var(--accent); }
+      .mb-host { flex: 1; min-height: 0; overflow: hidden; }
+      .mb-host .cm-editor { height: 100%; }
+      .mb-host .cm-editor.cm-focused { outline: none; }
+      .mb-host .cm-scroller { font-family: var(--font-mono); font-size: var(--editor-font-size); }
+      .mb-foot { flex: none; display: flex; gap: 1rem; justify-content: space-between;
+        padding: 0.25rem 1rem; font-size: 0.625rem; color: var(--subtext);
+        border-top: 1px solid var(--border); }
+      .mb-hints { color: var(--ctp-overlay1); white-space: nowrap; overflow: hidden;
+        text-overflow: ellipsis; }
+      /* Inside the buffer: the read-only file headers and fold separators are
+         block widgets (never text), the hits are marks. No margins on the
+         widgets: CodeMirror measures a block widget by its box, and a margin
+         outside it would push the gutter's numbers out of line. */
+      .cm-mb-header { display: flex; align-items: baseline; gap: 0.5rem;
+        padding: 0.625rem 0.75rem 0.25rem;
+        font: 0.75rem var(--font-ui); color: var(--subtext);
+        background: var(--bg-alt); border-top: 1px solid var(--border);
+        border-bottom: 1px solid var(--border); user-select: none; }
+      .cm-mb-name { color: var(--text); font-weight: 600; cursor: pointer; }
+      .cm-mb-name:hover { color: var(--accent); text-decoration: underline; }
+      .cm-mb-dir { color: var(--ctp-overlay1); overflow: hidden; text-overflow: ellipsis;
+        white-space: nowrap; min-width: 0; }
+      .cm-mb-meta { margin-left: auto; flex: none; font-size: 0.6875rem; }
+      .cm-mb-flag { flex: none; font-size: 0.6875rem; color: var(--red); }
+      .cm-mb-ok { flex: none; font-size: 0.6875rem; color: var(--green); }
+      .cm-mb-sep { padding: 0.125rem 0.75rem; font: 0.6875rem var(--font-mono);
+        color: var(--ctp-overlay0); background: color-mix(in srgb, var(--ctp-surface0) 45%, transparent);
+        user-select: none; }
+      .cm-mb-hit { background: color-mix(in srgb, var(--ctp-mauve) 22%, transparent);
+        border-radius: 0.125rem; }
+      .cm-mb-replaced { background: color-mix(in srgb, var(--ctp-green) 20%, transparent);
+        border-radius: 0.125rem; }
       /* The rename prompt's field and its reason line (toast.js promptDialog). */
       :root[data-appearance="light"] {
         --md-syntax: color-mix(in srgb, var(--ctp-text) 50%, transparent); }
@@ -2543,6 +2609,9 @@
         <!-- Image / audio / video / notebook / hex viewers (src/preview.js):
              the files CodeMirror can't hold, rendered by the webview itself. -->
         <div id="preview-host" hidden></div>
+        <!-- A view tab's own element (src/editor.js openViewTab): the search
+             multibuffer. -->
+        <div id="view-host" hidden></div>
       </section>
       </main>
     </div>
