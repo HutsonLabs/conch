@@ -68,6 +68,7 @@ import { terminalTheme } from "./theme.js";
 import { setPressed } from "./a11y.js";
 import { initNativeMenuGuard } from "./menu.js";
 import { resetTarget, reconnectWorkspace } from "./reset.js";
+import { initPorts } from "./portsUi.js";
 
 // The active theme, resolved from preferences: one explicit pick, light or
 // dark. The app does not follow the system appearance — a terminal is a
@@ -389,6 +390,7 @@ async function bootstrap() {
   initStartScreen({ showPanel, quickOpen: () => openQuickOpen() });
   initSettings(); // gear / cmd+, / native menu item, plus live terminal prefs
   initTerminals(); // tab strip + xterm stack; the first tab waits for the anchor
+  initPorts(); // remote ports: forwards list, the busy-host listener reads, the Ports panel
   initFind(); // ⌘F bar for the terminal
   initKeys({
     showPanel,

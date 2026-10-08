@@ -262,4 +262,9 @@ static COMMAND_CAPS: &[CommandCap] = &[
     // no-op or an error by design (main.rs).
     mutation("fs_reveal", LocalOnly),
     mutation("fs_open_default", LocalOnly),
+    // Remote ports (src/ports.rs): a listener scan and a direct-tcpip
+    // forward on the workspace's own SSH session, like its terminals. The
+    // forward binds a port on this machine, which no hut-server can do.
+    read("ports_scan", LocalOnly),
+    mutation("ports_forward", LocalOnly),
 ];

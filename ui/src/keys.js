@@ -160,6 +160,13 @@ export const KEYMAP = [
       // imported: the dialog's graph has no business loading with the keymap.
       { keys: "⌘⇧N", label: "Launch a new agent", on: ["N"], menu: "new-agent",
         run: () => window.dispatchEvent(new CustomEvent("new-agent-open", { detail: {}, cancelable: true })) },
+      // Remote ports (portsUi.js): every forward on every host. No chord —
+      // VS Code's Ports view has none either, and the ones that would read
+      // well are the editor's or the terminal's — so the palette is the way
+      // in, and the "X is listening" card the usual one. Sent as an event
+      // like ⌘⇧N above, so the keymap doesn't load the terminal graph.
+      { keys: "", label: "Ports — remote listeners, forwarded to this machine",
+        run: () => window.dispatchEvent(new CustomEvent("ports-open")) },
       // Bound on the capital: with ⇧ held, e.key is "F", which is what lets
       // this coexist with plain ⌘F below (see the shiftKey bail in onKey).
       { keys: "⌘⇧F", label: "Search in project files", on: ["F"],
@@ -373,6 +380,7 @@ function openCheatSheet() {
   for (const section of KEYMAP) {
     panel.appendChild(div("keys-section", section.title));
     for (const it of section.items) {
+      if (!it.keys) continue; // palette-only: nothing to learn here
       const row = div("keys-row");
       row.append(div("keys-combo", it.keys), div("keys-label", it.label));
       panel.appendChild(row);
