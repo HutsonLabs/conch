@@ -559,6 +559,10 @@ fn an_exited_pane_removes_its_window() {
     let gen = p.spawn(req("t1", pane("hut_sh_a"))).unwrap();
     run(&p, "t0", "echo keep-$((1+1))");
     assert!(saw(&rec, "t0", keep, "keep-2"));
+    // Wait for t1's shell too: on a slow runner an `exit` typed before the
+    // tmux client has attached never reaches the shell.
+    run(&p, "t1", "echo a-$((2+2))");
+    assert!(saw(&rec, "t1", gen, "a-4"), "{:?}", output(&rec, "t1", gen));
     run(&p, "t1", "exit");
     assert!(exited(&rec, "t1", gen), "no exit event");
     assert!(
