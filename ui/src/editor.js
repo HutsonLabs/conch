@@ -3032,6 +3032,39 @@ export function editorContext() {
   return { path: tab.path, conn: tab.conn ?? activeConn(), view: buffer };
 }
 
+/// The file timeline's (⌘⌥Y, localHistoryUi.js) handle on the file in front:
+/// its path and host, the live buffer's text, and `apply`, which puts a
+/// restored version into the buffer as one undoable change and saves it at
+/// once. Null without a loaded, editable text file in front.
+export function historyTarget() {
+  const tab = core.activeTab;
+  if (!tab || tab.kind !== "file" || !view || currentPath !== tab.path || tab.truncated) return null;
+  const inFront = () => core.viewTab === tab && currentPath === tab.path;
+  return {
+    path: tab.path,
+    conn: tab.conn ?? activeConn() ?? null,
+    text: () => (inFront() ? view.state.doc.toString() : null),
+    apply: async (text) => {
+      if (!inFront()) return false;
+      // Only the span that differs is replaced, so the caret and the undo
+      // step stay where the change is.
+      const cur = view.state.doc.toString();
+      let a = 0;
+      while (a < cur.length && a < text.length && cur[a] === text[a]) a++;
+      let b = 0;
+      while (b < cur.length - a && b < text.length - a && cur[cur.length - 1 - b] === text[text.length - 1 - b]) b++;
+      view.dispatch({
+        changes: { from: a, to: cur.length - b, insert: text.slice(a, text.length - b) },
+        selection: { anchor: a },
+        scrollIntoView: true,
+        userEvent: "input.restore",
+      });
+      await core.saveNow();
+      return true;
+    },
+  };
+}
+
 /// File ▸ Save (⌘S from the menu bar): what the buffer's own Mod-s does.
 export function saveActiveFile() {
   if (core.activeTab?.kind === "view") {

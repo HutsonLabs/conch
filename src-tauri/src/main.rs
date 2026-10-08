@@ -1134,7 +1134,11 @@ pub(crate) fn tree_watch_for(
     path: &str,
     emit: impl Fn(serde_json::Value) + Send + Sync + 'static,
 ) -> Result<(), String> {
-    let watcher = watches_into(emit);
+    // The tree watch also records the local history of the files it sees
+    // change (hut_core::history). Never in this crate's tests: their temp
+    // trees must not land in the user's ~/.term-hut/history.
+    let history = if cfg!(test) { None } else { hut_core::history::History::from_env() };
+    let watcher = watches_into(emit).with_history(history);
     watcher.watch_tree(client, path).map_err(|e| e.to_string())?;
     // Insert under the lock, drop any replaced watcher after releasing it —
     // stopping a notify backend can wait on its event thread, and that thread
@@ -1307,13 +1311,41 @@ fn fs_read_text(path: String, with_hash: Option<bool>, conn: Option<SshConn>) ->
 /// With `base_hash` (hex SHA-256 of what the editor loaded) a file that
 /// changed underneath is refused with a `conflict:` error instead of being
 /// overwritten; without it the save is unconditional. An SSH workspace's
-/// saves are its hut-server's, with the same check.
+/// saves are its hut-server's, with the same check. Either way the save is
+/// recorded in the file's host's local history (hut_core::history), which
+/// never fails or delays it beyond its own bookkeeping.
 #[tauri::command(async)]
 fn fs_write_text(path: String, contents: String, base_hash: Option<String>, conn: Option<SshConn>) -> Result<(), String> {
     remote::local_only(conn.as_ref())?;
-    hut_core::fs::write_text(std::path::Path::new(&path), &contents, base_hash.as_deref())
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    let p = std::path::Path::new(&path);
+    let write = || hut_core::fs::write_text(p, &contents, base_hash.as_deref());
+    let saved = if cfg!(test) { write() } else { hut_core::history::around_save(p, &contents, write) };
+    saved.map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// The local history's versions of `path` (improvement #6), newest first,
+/// with the store's size and limits: `{entries, bytes, cap, days, dir}`.
+/// An SSH workspace's history is its host's, through its hut-server.
+#[tauri::command(async)]
+fn history_list(path: String, conn: Option<SshConn>) -> Result<serde_json::Value, String> {
+    remote::local_only(conn.as_ref())?;
+    Ok(hut_core::history::list_cmd(&path))
+}
+
+/// One local-history version's text, by its content hash.
+#[tauri::command(async)]
+fn history_read(hash: String, conn: Option<SshConn>) -> Result<String, String> {
+    remote::local_only(conn.as_ref())?;
+    hut_core::history::read_cmd(&hash).map_err(|e| e.to_string())
+}
+
+/// Record a restore the timeline is about to save (`from`: the restored
+/// version's timestamp), so the timeline names it and it can itself be
+/// undone. The editor's save that follows writes the file.
+#[tauri::command(async)]
+fn history_record(path: String, contents: String, from: Option<u64>, conn: Option<SshConn>) -> Result<serde_json::Value, String> {
+    remote::local_only(conn.as_ref())?;
+    hut_core::history::restore_cmd(&path, &contents, from).map_err(|e| e.to_string())
 }
 
 /// The rename/copy-in conflict flags as hut-core's option. keep-both wins
@@ -2541,6 +2573,9 @@ fn main() {
             fs_watch_files,
             fs_read_text,
             fs_write_text,
+            history_list,
+            history_read,
+            history_record,
             fs_create,
             fs_rename,
             fs_trash,

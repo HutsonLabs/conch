@@ -20,6 +20,7 @@ import { openProjectPicker } from "./projectPicker.js";
 import { newTreeEntry } from "./tree.js";
 import { openProject, connectServer } from "./anchors.js";
 import { saveActiveFile } from "./editor.js";
+import { toggleFileHistory } from "./localHistoryUi.js";
 import { invoke, listen, forThisWindow, inApp } from "./tauri.js";
 
 const ZOOM_MIN = 50;
@@ -315,6 +316,12 @@ export const KEYMAP = [
       { keys: "F8", label: "Next problem" },
       { keys: "⇧F8", label: "Previous problem" },
       { keys: "⌘⇧M", label: "Problems panel" },
+      // Handled ahead of the table (an ⌥ chord, matched on e.code like the
+      // File menu's): the file's local history — every save, change on disk
+      // and agent turn — to compare and restore (localHistoryUi.js). The
+      // mockup's chord; ⌘Y alone is redo's other spelling in some editors.
+      { keys: "⌘⌥Y", label: "File history — compare and restore earlier versions",
+        run: () => toggleFileHistory() },
       // The VS Code-shaped table, read from its source (editorKeymap.js).
       ...editorSheetRows(),
       // AI inline completion, bound in ghostTextUi.js's own keymap (its Tab
@@ -493,6 +500,13 @@ function onKey(e) {
   if (chord) {
     take();
     runEntry(BY_MENU.get(chord));
+    return;
+  }
+  // ⌘⌥Y — the editor file's timeline, from any panel. Matched on e.code:
+  // with ⌥ held, e.key is "¥". No ⌘ chord ever reaches the shell.
+  if (mod && e.altKey && !e.shiftKey && e.code === "KeyY") {
+    take();
+    toggleFileHistory();
     return;
   }
   if (e.altKey) return; // ⌥ is Meta in the terminal — leave everything else alone

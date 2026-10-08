@@ -454,6 +454,14 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "baseHash")?,
             arg(&a, "conn")?,
         )?),
+        "history_list" => j(crate::history_list(arg(&a, "path")?, arg(&a, "conn")?)?),
+        "history_read" => j(crate::history_read(arg(&a, "hash")?, arg(&a, "conn")?)?),
+        "history_record" => j(crate::history_record(
+            arg(&a, "path")?,
+            arg(&a, "contents")?,
+            arg(&a, "from")?,
+            arg(&a, "conn")?,
+        )?),
         "fs_create" => j(crate::fs_create(
             arg(&a, "path")?,
             arg(&a, "isDir")?,

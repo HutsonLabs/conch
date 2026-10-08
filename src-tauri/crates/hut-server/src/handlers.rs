@@ -75,7 +75,7 @@ use hut_core::git_watch::{Statuses, Worktrees};
 use hut_core::lsp::{Doc, Lsp};
 use hut_core::lsp_install::{self, Installs};
 use hut_core::watch::Watches;
-use hut_core::{fs, git, repo, search, CoreError, EventSink};
+use hut_core::{fs, git, history, repo, search, CoreError, EventSink};
 use hut_proto::caps::{command_cap, Cap, Route};
 use hut_proto::codec::MAX_FRAME_LEN;
 use hut_proto::{Kind, Remedy, RemoteError, Stage};
@@ -151,7 +151,9 @@ impl Services {
         // in the background, so the first probe doesn't wait on it.
         hut_core::toolpath::warm();
         Services {
-            watches: Watches::new(sink.clone()),
+            // The tree watches record the local history of the files they
+            // see change, in this host's ~/.term-hut/history.
+            watches: Watches::new(sink.clone()).with_history(history::History::from_env()),
             statuses: Statuses::new(sink.clone()),
             worktrees: Worktrees::new(sink.clone()),
             lsp: Lsp::new(sink.clone()),
@@ -417,7 +419,8 @@ fn dispatch(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
         "fs_write_text" => {
             let contents: String = a.get("contents")?;
             let base: Option<String> = a.get("baseHash")?;
-            reply(fs::write_text(&a.path("path")?, &contents, base.as_deref()))
+            let path = a.path("path")?;
+            reply(history::around_save(&path, &contents, || fs::write_text(&path, &contents, base.as_deref())))
         }
         "fs_create" => done(fs::create(&a.path("path")?, a.get("isDir")?)),
         "fs_rename" => dest(fs::rename(&a.path("from")?, &a.path("to")?, on_conflict(a)?, &discard)),
@@ -426,6 +429,13 @@ fn dispatch(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
             Some(part) => stage_part(part),
             None => copy_in(a, &discard),
         },
+        // ---- fs: local history, kept on this host
+        "history_list" => Ok(history::list_cmd(&a.path_str("path")?)),
+        "history_read" => reply(history::read_cmd(&a.get::<String>("hash")?)),
+        "history_record" => {
+            let contents: String = a.get("contents")?;
+            reply(history::restore_cmd(&a.path_str("path")?, &contents, a.get("from")?))
+        }
         "ssh_realpath" => {
             let real = fs::realpath(&a.get::<String>("path")?, &home()?).map_err(failed)?;
             Ok(json!(real.to_string_lossy()))

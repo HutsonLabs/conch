@@ -277,6 +277,45 @@ fn watching_a_missing_root_is_not_found() {
     assert!(matches!(e, CoreError::NotFound(_)), "{e:?}");
 }
 
+// --- the local history ------------------------------------------------------
+
+/// With a history, a file written under the root is recorded as an
+/// external version; one under an excluded name, or a gitignored one, is
+/// not, and a plain read records nothing.
+#[test]
+fn a_tree_watch_with_history_records_written_files() {
+    let t = TempDir::new("watch-history");
+    let root = t.join("w");
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::create_dir_all(root.join("node_modules")).unwrap();
+    std::fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+    let h = hut_core::history::History::at(t.join("hist"), None);
+    let rec = Recorder::new();
+    let w = Watches::new(rec.sink()).with_history(Some(h.clone()));
+    w.watch_tree("c1", &s(&root)).unwrap();
+    std::thread::sleep(SETTLE);
+
+    std::fs::write(root.join("a.txt"), "one\n").unwrap();
+    std::fs::write(root.join("x.log"), "noise\n").unwrap();
+    std::fs::write(root.join("node_modules/m.js"), "x").unwrap();
+    let a = s(&root.join("a.txt"));
+    let end = Instant::now() + WAIT;
+    while h.list(&a).is_empty() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let listed = h.list(&a);
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0].origin, hut_core::history::Origin::External);
+    assert_eq!(h.read(&listed[0].hash).unwrap(), "one\n");
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(h.list(&s(&root.join("x.log"))).is_empty());
+    assert!(h.list(&s(&root.join("node_modules/m.js"))).is_empty());
+    // Reading it back (the capture's own read included) adds nothing.
+    let _ = std::fs::read_to_string(root.join("a.txt")).unwrap();
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(h.list(&a).len(), 1);
+}
+
 // --- open files ---------------------------------------------------------------
 
 /// A registered file's change is reported by the path it was registered

@@ -309,6 +309,9 @@ fn fs_cases(fx: &Fixture, dir: &str, local: &str) -> Vec<(&'static str, Value)> 
         ("fs_trash", json!({ "path": format!("{dir}/trash.txt") })),
         ("fs_copy_in", json!({ "src": local, "destDir": dir, "overwrite": false, "keepBoth": false })),
         ("ssh_realpath", json!({ "path": format!("{dir}/sub/..") })),
+        ("history_list", json!({ "path": format!("{dir}/a.txt") })),
+        ("history_record", json!({ "path": format!("{dir}/a.txt"), "contents": "restored\n", "from": 1 })),
+        ("history_read", json!({ "hash": hut_core::fs::content_hash(b"restored\n") })),
     ]
 }
 

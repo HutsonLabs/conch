@@ -19,6 +19,12 @@
 // becomes one payload per root per short window instead of one per
 // file-system event, because over a remote link every payload is a frame.
 //
+// A tree watch can also feed the local history (`history`): with
+// [`Watches::with_history`], the files a tree root's events name (created,
+// written or renamed into place; never a read or a metadata change, which
+// the capture's own reads would cause) are recorded on a coalesced feed and
+// thread of their own, so a slow capture never holds up `fs://changed`.
+//
 // Registrations are per client and independent: one client's watch, unwatch
 // or departure never touches another's. Clients on the same root share one
 // recursive watcher, so a root two browsers show is walked and reported
@@ -32,6 +38,7 @@ use std::time::{Duration, Instant};
 use notify::Watcher;
 use serde_json::json;
 
+use crate::history::{self, History};
 use crate::{fs, CoreError, EventSink};
 
 /// A window closes once the feed has been quiet this long…
@@ -40,10 +47,16 @@ const QUIET: Duration = Duration::from_millis(120);
 /// never stops (a build writing for a minute) still reports as it goes.
 const MAX_WINDOW: Duration = Duration::from_millis(500);
 
+/// The most files one window of a tree's changes records into the history:
+/// a checkout of thousands of files is a git event, not an edit worth a
+/// version each.
+const CAPTURE_MAX: usize = 256;
+
 /// Every client's tree and file watchers, emitting to one sink.
 pub struct Watches {
     sink: Arc<dyn EventSink>,
     state: Mutex<State>,
+    history: Option<Arc<History>>,
 }
 
 #[derive(Default)]
@@ -59,7 +72,14 @@ struct State {
 impl Watches {
     /// No watchers yet; everything registered later emits to `sink`.
     pub fn new(sink: Arc<dyn EventSink>) -> Watches {
-        Watches { sink, state: Mutex::new(State::default()) }
+        Watches { sink, state: Mutex::new(State::default()), history: None }
+    }
+
+    /// Record the files tree roots change into `history` (None: don't).
+    /// Applies to roots watched from here on.
+    pub fn with_history(mut self, history: Option<History>) -> Watches {
+        self.history = history.map(Arc::new);
+        self
     }
 
     /// Watch `root` recursively for `client`, replacing that client's
@@ -73,7 +93,7 @@ impl Watches {
         let fresh = if st.roots.contains_key(root) {
             None
         } else {
-            Some(TreeWatcher::start(root, self.sink.clone())?)
+            Some(TreeWatcher::start(root, self.sink.clone(), self.history.clone())?)
         };
         if let Some(w) = fresh {
             st.roots.insert(root.to_string(), (0, w));
@@ -214,20 +234,54 @@ impl Coalescer {
 struct TreeWatcher {
     _watcher: notify::RecommendedWatcher,
     coalescer: Arc<Coalescer>,
+    /// The history feed, when the watch records one.
+    capture: Option<Arc<Coalescer>>,
 }
 
 impl Drop for TreeWatcher {
     fn drop(&mut self) {
         self.coalescer.close();
+        if let Some(c) = &self.capture {
+            c.close();
+        }
+    }
+}
+
+/// Whether an event says a file's contents may have changed: what the
+/// history records. Reads and metadata changes never qualify, so the
+/// capture's own reads can't feed it back.
+fn changes_contents(kind: &notify::EventKind) -> bool {
+    use notify::event::{AccessKind, AccessMode, ModifyKind};
+    use notify::EventKind;
+    match kind {
+        EventKind::Create(_) | EventKind::Any => true,
+        EventKind::Modify(m) => !matches!(m, ModifyKind::Metadata(_)),
+        EventKind::Access(AccessKind::Close(AccessMode::Write)) => true,
+        _ => false,
     }
 }
 
 impl TreeWatcher {
-    fn start(root: &str, sink: Arc<dyn EventSink>) -> Result<TreeWatcher, CoreError> {
+    fn start(root: &str, sink: Arc<dyn EventSink>, history: Option<Arc<History>>) -> Result<TreeWatcher, CoreError> {
         let payload_root = root.to_string();
         let coalescer = Arc::new(Coalescer::start(move |dirs| {
             sink.emit("fs://changed", json!({ "root": payload_root, "dirs": dirs }));
         }));
+        let capture = history.map(|h| {
+            Arc::new(Coalescer::start(move |files| {
+                let mut recorded = false;
+                for f in files.iter().take(CAPTURE_MAX) {
+                    match h.capture(Path::new(f), history::now_ms()) {
+                        Ok(e) => recorded |= e.is_some(),
+                        Err(e) => eprintln!("history: {f}: {e}"),
+                    }
+                }
+                if recorded {
+                    h.maybe_prune();
+                }
+            }))
+        });
+        let capture_feed = capture.clone();
         // Backends report canonical paths (FSEvents resolves /var to
         // /private/var); payloads speak the root as it was registered.
         let spelled = PathBuf::from(root);
@@ -238,7 +292,7 @@ impl TreeWatcher {
             // notify has no exclusion API at registration, so excluded
             // subtrees are filtered here, on arrival, against the names the
             // listings drop.
-            let dirs = ev.paths.iter().filter_map(|p| {
+            let rels = ev.paths.iter().filter_map(|p| {
                 let rel = p.strip_prefix(&canon).or_else(|_| p.strip_prefix(&spelled)).ok()?;
                 // The root itself (its own metadata) has no parent inside
                 // the tree worth re-listing.
@@ -246,14 +300,20 @@ impl TreeWatcher {
                     || rel.components().any(|c| c.as_os_str().to_str().is_some_and(fs::excluded)) {
                     return None;
                 }
-                let dir = spelled.join(rel);
-                dir.parent().map(|d| d.to_string_lossy().into_owned())
+                Some(spelled.join(rel))
             });
+            let paths: Vec<PathBuf> = rels.collect();
+            if let Some(cf) = &capture_feed {
+                if changes_contents(&ev.kind) {
+                    cf.add(paths.iter().map(|p| p.to_string_lossy().into_owned()).collect());
+                }
+            }
+            let dirs = paths.iter().filter_map(|p| p.parent().map(|d| d.to_string_lossy().into_owned()));
             feed.add(dirs.collect::<Vec<_>>());
         })
         .map_err(notify_err)?;
         watcher.watch(Path::new(root), notify::RecursiveMode::Recursive).map_err(notify_err)?;
-        Ok(TreeWatcher { _watcher: watcher, coalescer })
+        Ok(TreeWatcher { _watcher: watcher, coalescer, capture })
     }
 }
 
