@@ -878,6 +878,45 @@ export async function runCommandInShell(termId, command) {
   invoke("pty_write", { termId: pane.id, data: "\r" });
 }
 
+// --- ⌘I: describe it, get the command (termAskUi.js) ---
+
+/// What the ⌘I popover needs from the focused shell, or null with no shell:
+/// where to float (the split's host element and its xterm), where the shell
+/// is (its own OSC 7 cwd, else the anchor's), which host it runs on (the
+/// anchor's conn, null for this machine), whether it's at a prompt at all,
+/// and its last `blocks` commands — oldest first, each with its exit and its
+/// output's text — for the prompt's context.
+export function askTarget({ blocks = 3 } = {}) {
+  const pane = focusedPaneOf(active);
+  if (!pane) return null;
+  const at = pane.anchor ?? anchor;
+  const recent = pane.spans.history().slice(0, blocks).reverse().map((h) => {
+    const r = pane.spans.outputRange(h.id);
+    return { command: h.command, exit: h.exit, output: r ? rowsText(pane, r.start, r.end) : "" };
+  });
+  return {
+    termId: pane.id, term: pane.term, host: pane.host,
+    cwd: pane.osc7?.path ?? at?.path ?? null,
+    conn: at?.connection ?? null,
+    running: !!pane.spans.running(),
+    fullScreen: pane.term.buffer.active.type === "alternate",
+    blocks: recent,
+  };
+}
+
+/// Insert: type `text` into a shell's input line. Through pasteToPane like
+/// every other paste, so the gate still stops a multi-line command headed for
+/// a program that isn't bracketing pastes — and, unlike runCommandInShell, no
+/// ↩ after it: the user reads it and runs it, or doesn't. False when the
+/// shell is gone.
+export async function typeIntoShell(termId, text) {
+  const found = paneByTermId(termId);
+  if (!found || !text) return false;
+  found.pane.term.focus();
+  await pasteToPane(found.pane, text);
+  return true;
+}
+
 /// The output text of one past command, or null when its rows have scrolled
 /// out of the buffer.
 export function commandOutputText(termId, spanId) {

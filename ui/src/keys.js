@@ -185,6 +185,13 @@ export const KEYMAP = [
     items: [
       { keys: "⌘K", label: "Clear the screen", on: ["k"], guard: () => !typing(),
         run: () => api.clearTerminal() },
+      // Cursor puts its "describe it, get the command" on ⌘K; here ⌘K stays
+      // the clear every Mac terminal shares, and this takes VS Code's
+      // terminal inline-chat chord instead (⌘I on the Mac). Only with the
+      // terminal focused — its popover's own field counts, which is how ⌘I
+      // again puts the caret back there (termAskUi.js).
+      { keys: "⌘I", label: "Describe a command — claude writes it, ↩ types it in (never runs it)",
+        on: ["i"], guard: () => terminalFocused(), run: () => api.termAsk() },
       // Both guarded to a focused terminal, so ⌘C/⌘V everywhere else keep
       // belonging to the native Edit menu. ⌘C additionally declines without a
       // selection — it falls through untouched and behaves exactly as before

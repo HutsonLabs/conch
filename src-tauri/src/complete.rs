@@ -191,9 +191,110 @@ pub fn claude_complete_cancel(state: State<'_, CompleteState>, id: u64) {
     kill(&state, id);
 }
 
+// ---- Host facts, for the terminal's ⌘I ------------------------------------
+//
+// The terminal's "describe it, get the command" (ui/src/termAskUi.js) runs
+// the same `claude_complete` above with its own prompt; the one thing it
+// needs that the webview can't know is what the anchor's host *is*. A remote
+// workspace's shell is on that host, so the answer must be too — `uname`,
+// the distro and the login shell over the pooled SSH connection, not this
+// Mac's: GNU `find` on a Linux box, BSD `find` on a Mac. Not a hut-server
+// command (it isn't in `routes_through_server`), so it runs here and reaches
+// the host by `SshManager::exec`, as `tmux_probe_remote` does.
+
+/// The probe. `key<TAB>value` lines, so a missing tool is a missing line
+/// rather than a parse error. `sw_vers` names macOS by its product version
+/// (uname only says Darwin); os-release names the distro, which decides apt
+/// vs dnf vs pacman.
+const HOST_FACTS_SCRIPT: &str = r#"printf 'os\t%s\n' "$(uname -srm 2>/dev/null)"
+printf 'shell\t%s\n' "${SHELL:-}"
+if command -v sw_vers >/dev/null 2>&1; then printf 'distro\tmacOS %s\n' "$(sw_vers -productVersion)"
+elif [ -r /etc/os-release ]; then (. /etc/os-release; printf 'distro\t%s\n' "${PRETTY_NAME:-$NAME}"); fi"#;
+
+/// What the prompt says about the host. Any field may be empty: a host that
+/// answered nothing is still a host, and the prompt just says less.
+#[derive(serde::Serialize, Default, Debug, PartialEq)]
+pub struct HostFacts {
+    pub os: String,
+    pub distro: String,
+    pub shell: String,
+}
+
+pub(crate) fn parse_host_facts(out: &str) -> HostFacts {
+    let mut facts = HostFacts::default();
+    for line in out.lines() {
+        let Some((key, val)) = line.split_once('\t') else { continue };
+        let val = val.trim().to_string();
+        match key.trim() {
+            "os" => facts.os = val,
+            "distro" => facts.distro = val,
+            "shell" => facts.shell = val,
+            _ => {}
+        }
+    }
+    facts
+}
+
+/// The anchor's host: this machine when `conn` is absent, else the SSH host.
+/// Never an error — a probe that fails answers empty facts and the prompt
+/// goes without them.
+#[tauri::command(async)]
+pub fn host_facts(ssh_mgr: State<'_, crate::ssh::SshManager>, conn: Option<crate::ssh::SshConn>) -> HostFacts {
+    match conn {
+        Some(conn) => ssh_mgr
+            .exec(&conn, HOST_FACTS_SCRIPT)
+            .map(|(out, _, _)| parse_host_facts(&out))
+            .unwrap_or_default(),
+        None => {
+            let out = crate::hostspawn::command("sh")
+                .arg("-c")
+                .arg(HOST_FACTS_SCRIPT)
+                .stdin(Stdio::null())
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                .unwrap_or_default();
+            let mut facts = parse_host_facts(&out);
+            // The shell a pane actually gets (main.rs pty_spawn): under a
+            // Flatpak the host's passwd entry, not the runtime's $SHELL.
+            if let Some(shell) = crate::hostspawn::login_shell() {
+                facts.shell = shell;
+            }
+            facts
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_facts_are_read_by_key_and_missing_lines_are_empty() {
+        let out = "os\tLinux 6.8.0-45-generic x86_64\nshell\t/usr/bin/zsh\ndistro\tUbuntu 24.04.1 LTS\n";
+        assert_eq!(
+            parse_host_facts(out),
+            HostFacts {
+                os: "Linux 6.8.0-45-generic x86_64".into(),
+                distro: "Ubuntu 24.04.1 LTS".into(),
+                shell: "/usr/bin/zsh".into(),
+            }
+        );
+        // A login banner on stdout, no os-release, an unset $SHELL: what is
+        // there is read, the rest stays empty.
+        let facts = parse_host_facts("welcome to box\nos\tDarwin 27.0.0 arm64\nshell\t\n");
+        assert_eq!(facts.os, "Darwin 27.0.0 arm64");
+        assert_eq!(facts.shell, "");
+        assert_eq!(facts.distro, "");
+    }
+
+    #[test]
+    fn the_probe_script_names_this_machine() {
+        let out = Command::new("sh").arg("-c").arg(HOST_FACTS_SCRIPT).output().unwrap();
+        let facts = parse_host_facts(&String::from_utf8_lossy(&out.stdout));
+        assert!(!facts.os.is_empty(), "{facts:?}");
+        #[cfg(target_os = "macos")]
+        assert!(facts.distro.starts_with("macOS "), "{facts:?}");
+    }
 
     #[test]
     fn argv_is_headless_text_with_no_tools_and_no_session() {
