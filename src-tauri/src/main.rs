@@ -17,6 +17,7 @@ mod lsp;
 mod lsp_install;
 mod nav;
 mod new_agent;
+mod quick;
 mod remote;
 mod scratch;
 mod shells;
@@ -1699,8 +1700,15 @@ fn install_menu(app: &tauri::App) -> tauri::Result<()> {
 /// to served browser pages, which have no menu bar). Every webview hears a
 /// global event, so the payload names its window and ui/src/tauri.js's
 /// `forThisWindow` drops the others' — `{ id, window }`.
+///
+/// Not while the quick terminal has focus: it is one shell, with no tabs or
+/// files for a File-menu pick to act on, and the window behind it isn't the
+/// one being looked at (⇧⌘W would close a tab there). Only ⌘, gets through.
 #[cfg(target_os = "macos")]
 fn emit_to_focused(app: &tauri::AppHandle, event: &str, id: &str) {
+    if event != "menu://settings" && quick::is_focused(app) {
+        return;
+    }
     if let Some(label) = front_window(app) {
         let _ = app.emit(event, serde_json::json!({ "id": id, "window": label }));
     }
@@ -1709,9 +1717,18 @@ fn emit_to_focused(app: &tauri::AppHandle, event: &str, id: &str) {
 /// The GUI window a request with no window of its own belongs to: the focused
 /// one, else main, else any. None with no GUI window at all (a headless
 /// `th web`). Menu picks and Claude's IDE tool calls (ide.rs) both use it.
+///
+/// Never the quick terminal (quick.rs): it is one shell, not a window that
+/// opens Settings or a diff, so ⌘, or an IDE call made from it lands on the
+/// window behind.
 pub(crate) fn front_window(app: &tauri::AppHandle) -> Option<String> {
     let windows = app.webview_windows();
-    pick_front(windows.iter().map(|(l, w)| (l.as_str(), w.is_focused().unwrap_or(false))))
+    pick_front(
+        windows
+            .iter()
+            .filter(|(l, _)| l.as_str() != quick::QUICK_WINDOW)
+            .map(|(l, w)| (l.as_str(), w.is_focused().unwrap_or(false))),
+    )
 }
 
 /// front_window's choice, over (label, focused) pairs.
@@ -2290,6 +2307,9 @@ fn main() {
         // click is a silent no-op; the capability file scopes it to http(s).
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        // The quick terminal's global hotkey (quick.rs). Nothing is registered
+        // until a window pushes the user's settings down.
+        .plugin(quick::plugin())
         // Persist + restore the window's size and position across restarts.
         // Only main's frame is remembered. A New Window cascades off the
         // one in front (open_window); restoring a closed `win-3`'s old frame
@@ -2368,6 +2388,7 @@ fn main() {
             app.manage(lsp::LspState::default());
             app.manage(lsp_install::Installs::default());
             app.manage(PendingOpen::default());
+            app.manage(quick::QuickState::default());
             app.manage(complete::CompleteState::default());
             match ide::start(app.handle().clone()) {
                 Ok(server) => {
@@ -2421,6 +2442,8 @@ fn main() {
             pty_live_ids,
             gui_windows,
             open_new_window,
+            quick::quick_terminal_configure,
+            quick::quick_terminal_hide,
             shells::tmux_probe,
             shells::tmux_style,
             shells::tmux_list,

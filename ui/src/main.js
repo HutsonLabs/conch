@@ -62,6 +62,7 @@ import { ensureFontLoaded, loadBundledFonts } from "./fontloader.js";
 import { openSettings } from "./settingsModal.js";
 import { initRemoteUi } from "./remoteUi.js";
 import { maybeOfferTmux } from "./tmuxOfferUi.js";
+import { initQuickTerminal } from "./quickSync.js";
 import { applyTheme, resolveTheme } from "./themes.js";
 import { terminalTheme } from "./theme.js";
 import { setPressed } from "./a11y.js";
@@ -458,6 +459,7 @@ async function bootstrap() {
   initMoreMenu(); // the titlebar's More… button
   initNewAgent(); // the new-agent dialog's new-agent-open listener
   initUpdate(); // update pill left of ⌘P; a no-op in the browser
+  initQuickTerminal(); // hands the quick terminal's hotkey to Rust; a no-op in the browser
   initTree(); // registers its onAnchorChange listener synchronously
   initDnd(); // tree-row drags + Finder drops; needs the tree's DOM in place
   initEditor(); // registers its onAnchorChange listener; the first emit re-opens the workspace's last file

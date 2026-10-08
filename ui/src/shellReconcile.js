@@ -38,7 +38,9 @@
 //    can see the others' persisted panes. Remote windows therefore carry the
 //    minting install's id and the sweep is scoped to it — see the long note
 //    on reconcileShells, and shellKeys.js for the naming.
-import { isOurSession, isScopedSession, paneKeyOf, sessionName } from "./shellKeys.js";
+import {
+  isOurSession, isQuickSession, isScopedSession, paneKeyOf, sessionName,
+} from "./shellKeys.js";
 
 /// Parse `list-windows -a` in the format shells.rs asks for: one line per
 /// window per session, tab-separated
@@ -117,10 +119,13 @@ export function reconcileShells(paneKeys, windows, installId = null) {
   // remote path's, reconciled against a remote host's list, and they show up
   // in a LOCAL window list whenever an anchor reaches this same machine over
   // SSH.
+  //
+  // Nor are the quick terminal's windows (shellKeys.js quickSession): ours,
+  // but wanted by the hotkey rather than by any split tree.
   const mine = (name) =>
     installId
       ? paneKeyOf(name, installId) !== null
-      : isOurSession(name) && !isScopedSession(name);
+      : isOurSession(name) && !isScopedSession(name) && !isQuickSession(name);
   const orphans = [...live].filter(
     (name) =>
       mine(name) && !(paneKeyOf(name, installId) && wanted.has(paneKeyOf(name, installId))),

@@ -27,8 +27,8 @@ import { invoke, listen, inApp, ownLabel } from "./tauri.js";
 import { connKey } from "./anchors.js";
 import { getUiState, windowStates, dropWindowState, dropStaleWindowStates } from "./uistate.js";
 import { retirer } from "./winState.js";
-import { getSetting, onSettingsChange } from "./settings.js";
-import { hexOf } from "./theme.js";
+import { onSettingsChange } from "./settings.js";
+import { tmuxStyle } from "./tmuxStyle.js";
 import { serializedLeafKeys } from "./splitTree.js";
 import { isPaneKey, isProjectName, projectSession, sessionName } from "./shellKeys.js";
 import { parseWindowNames, parseWindows, reconcileShells } from "./shellReconcile.js";
@@ -64,26 +64,6 @@ const hostConns = new Map(); // connKey → conn, for restyling every known host
 /// What the settings panel and the launch offer show: whether tmux is
 /// installed, which version, and what to run if it isn't.
 export const tmuxInfo = () => info;
-
-/// The theme tokens tmux is painted with, as `#rrggbb` — the same slots the
-/// terminal pane and the chrome around it use, so the status line inside a
-/// pane reads as part of the app rather than a stranger's tmux. Plus the one
-/// preference tmux has of its own: whether to show that line at all.
-export function tmuxStyle() {
-  try {
-    return {
-      bg: hexOf("--ctp-mantle"), // the pane's own background
-      fg: hexOf("--ctp-text"),
-      accent: hexOf("--ctp-mauve"),
-      muted: hexOf("--ctp-subtext0"),
-      border: hexOf("--ctp-surface1"),
-      status: getSetting("tmuxStatus") !== false,
-    };
-  } catch {
-    // No DOM, no tokens: Rust falls back to the default theme's values.
-    return { bg: "", fg: "", accent: "", muted: "", border: "", status: true };
-  }
-}
 
 /// Pane keys persisted by EVERY workspace, not just the active one. The
 /// orphan sweep reconciles against this union — scoping it to the booting

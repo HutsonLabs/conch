@@ -934,6 +934,8 @@ mod tests {
             "the native windows' labels, for shellPersist.js's boot sweep, which a browser never runs",
         ),
         ("pty_live_ids", "input to the same webview-only sweep; a browser's shells are never tmux-backed"),
+        ("quick_terminal_configure", "a global hotkey on THIS machine, for the native quick terminal window"),
+        ("quick_terminal_hide", "hides the native quick terminal window (quick.rs)"),
     ];
 
     /// Web-only commands: arms with no registry entry, by design.

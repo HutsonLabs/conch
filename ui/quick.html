@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>term.hut</title>
+    <!-- The quick terminal (src-tauri/src/quick.rs, src/quick.js): one shell
+         that drops down from the top of the screen on a global hotkey. Not
+         index.html with a flag — the whole app would boot, sweep and restore
+         layout behind a window that only ever shows a terminal. Theme tokens
+         come from themes.js applyTheme, which paints every one of them inline,
+         so only what that doesn't cover is authored here. -->
+    <link rel="stylesheet" href="vendor/xterm/xterm.css" />
+    <style>
+      :root {
+        /* The default stacks, as in index.html's :root; settings.js
+           overrides them on <html> when the user picks their own. */
+        --font-mono: "Maple Mono NF", "SF Mono", Menlo, "Twemoji Mozilla", monospace;
+        --font-ui: "Avenir Next", -apple-system, BlinkMacSystemFont, "Twemoji Mozilla", sans-serif;
+        color-scheme: dark;
+      }
+      html, body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: var(--ctp-mantle);
+        color: var(--ctp-text);
+        font-family: var(--font-ui);
+        -webkit-user-select: none;
+        user-select: none;
+        cursor: default;
+      }
+      /* The one line of chrome: what this shell is, and how to put it away. */
+      #quick-bar {
+        position: absolute;
+        inset: 0 0 auto 0;
+        height: 1.75rem;
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        padding: 0 0.875rem;
+        font-size: 0.75rem;
+        color: var(--ctp-subtext0);
+        background: var(--ctp-crust);
+      }
+      #quick-bar .tag {
+        font-family: var(--font-mono);
+        font-size: 0.6875rem;
+        color: var(--ctp-mauve);
+      }
+      #quick-where { color: var(--ctp-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      #quick-hint { margin-left: auto; white-space: nowrap; }
+      #quick-hint kbd { font-family: var(--font-mono); font-size: 0.6875rem; color: var(--ctp-subtext1); }
+      #quick-term {
+        position: absolute;
+        inset: 2rem 0.375rem 0.375rem 0.625rem;
+      }
+      /* The drop-down's lower edge, against whatever it's over. */
+      body::after {
+        content: "";
+        position: absolute;
+        inset: auto 0 0 0;
+        height: 1px;
+        background: var(--ctp-surface1);
+      }
+    </style>
+  </head>
+  <body>
+    <header id="quick-bar">
+      <span class="tag">quick</span>
+      <span id="quick-where"></span>
+      <span id="quick-hint"></span>
+    </header>
+    <div id="quick-term"></div>
+    <script src="vendor/xterm/xterm.js"></script>
+    <script src="vendor/xterm/addon-fit.js"></script>
+    <script src="vendor/xterm/addon-webgl.js"></script>
+    <script src="vendor/xterm/addon-web-links.js"></script>
+    <script type="module" src="src/quick.js"></script>
+  </body>
+</html>
