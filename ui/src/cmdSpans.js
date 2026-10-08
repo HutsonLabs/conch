@@ -183,6 +183,18 @@ export function createCmdSpans({ maxSpans = 200, readCommand = null } = {}) {
       return null;
     },
 
+    /// Every span that ran or is running (C seen), oldest first — the live
+    /// span objects, for blocks.js to read marker lines off. A prompt still
+    /// waiting for input isn't a block yet, and isn't here.
+    blocks() {
+      return spans.filter((s) => s.execMark);
+    },
+
+    /// The span with `id`, or null once it has aged out of the bounded list.
+    get(id) {
+      return spans.find((s) => s.id === id) ?? null;
+    },
+
     /// The span currently executing (C seen, D not yet), or null.
     running() {
       return cur && cur.execMark && !cur.done ? cur : null;

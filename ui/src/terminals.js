@@ -42,6 +42,8 @@ import { invoke, listen, bootId } from "./tauri.js";
 import { createOutputCursor } from "./replayCursor.js";
 import { createSpawnGate } from "./spawnGate.js";
 import { createCmdSpans } from "./cmdSpans.js";
+import { fmtDur, agentMessage, emitBlockDone, AGENT_LINES, AGENT_CHARS } from "./blocks.js";
+import { createBlockView } from "./blockView.js";
 import { outputName } from "./cmdHistory.js";
 import { openExternal } from "./links.js";
 import { attachPathLinks } from "./termLinks.js";
@@ -504,6 +506,10 @@ function makePane(tab, { id, n }) {
     macOptionClickForcesSelection: true,
     scrollback: settings().termScrollback,
     theme: terminalTheme(),
+    // registerDecoration is still "proposed" API in xterm 6, and throws
+    // without this — which the exit dot's try/catch swallowed, so it never
+    // drew. The command-block chips (blockView.js) are decorations too.
+    allowProposedApi: true,
   });
   const fit = new FitAddon();
   const search = new SearchAddon(); // ⌘F, driven by find.js
@@ -530,6 +536,14 @@ function makePane(tab, { id, n }) {
     osc7: null, // { host, path } from the shell's last OSC 7 cwd report
   });
   if (settings().termImages) giveImages(pane);
+  // Command blocks (blockView.js): the chips, the sticky header, selection
+  // and folds over this pane's spans. The actions live below, by the spans.
+  pane.blocks = createBlockView({
+    term, spans: pane.spans,
+    cellSize: () => cellPx(term),
+    enabled: () => settings().termBlocks,
+    onAction: (what, sid, ev) => onBlockClick(pane, what, sid, ev),
+  });
 
   // A remote shell whose connection died: the automatic reconnects and the
   // card over the pane that reports them (linkWatch.js).
@@ -670,8 +684,12 @@ function makePane(tab, { id, n }) {
     if (tab.focus !== id) setFocus(tab, pane); // act on the split under the pointer
     const sel = term.getSelection();
     const full = totalShells() >= MAX_SHELLS;
+    // The block under the pointer, when blocks are on: its actions lead.
+    const under = settings().termBlocks ? pane.blocks.blockAtY(ev.clientY) : null;
+    if (under != null) pane.blocks.select(under, { scroll: false });
     showMenu(ev.clientX, ev.clientY, [
       ...(sel ? [{ label: "Copy", run: () => copyText(sel) }] : []),
+      ...(under != null ? [...blockMenu(pane, under), "-"] : []),
       // A menu click can't reach the clipboard over plain http — only the
       // browser's own paste can (clipboard.js) — so say that instead of
       // offering a row that would quietly do nothing.
@@ -679,8 +697,9 @@ function makePane(tab, { id, n }) {
         ? { label: "Paste", run: async () => pasteToPane(pane, await readClipboard(), { fan: true }) }
         : { label: "Paste — use ⌘V / ⌃V (needs https)", disabled: true, run: () => {} },
       // Only offered when OSC 133 has delimited a finished command whose
-      // output rows are still in the buffer (cmdSpans.lastOutput).
-      ...(pane.spans.lastOutput()
+      // output rows are still in the buffer (cmdSpans.lastOutput) — and not
+      // over a block, whose own rows above already say the same.
+      ...(under == null && pane.spans.lastOutput()
         ? [{
             label: "Copy output of last command",
             run: () => {
@@ -771,7 +790,12 @@ function handleOsc133(pane, kind, rest) {
     const code = parseInt(rest[0], 10);
     const done = pane.spans.commandEnd(Number.isNaN(code) ? null : code, mark, Date.now());
     if (!done || !done.ran) return; // stray D, or a bare Enter — nothing executed
-    if (done.exit) badgeExit(pane, done);
+    if (!pane.blocks.markDone(done) && done.exit) badgeExit(pane, done);
+    emitBlockDone({
+      termId: pane.id, id: done.id, command: done.command, exit: done.exit,
+      durationMs: done.durationMs ?? null, startedAt: done.startedAt, endedAt: done.endedAt,
+      output: () => blockOutput(pane.id, done.id),
+    });
   }
 }
 
@@ -794,13 +818,6 @@ function badgeExit(pane, done) {
     elm.title = tip;
   });
   pane.decos.push(deco);
-}
-
-function fmtDur(ms) {
-  if (ms < 60_000) return `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)}s`;
-  const m = Math.floor(ms / 60_000);
-  const s = Math.round((ms % 60_000) / 1000);
-  return `${m}m ${String(s).padStart(2, "0")}s`;
 }
 
 /// An inclusive [start, end] buffer-line range read back as text. Wrapped rows
@@ -1039,11 +1056,175 @@ export function lastCommandOutput() {
 export function jumpToPrompt(dir) {
   const pane = focusedPaneOf(active);
   if (!pane) return;
+  // With a block selected, the same keys walk the selection — it scrolls
+  // to each block's prompt anyway, and ⌘↓ off the newest is back to live.
+  if (pane.blocks.selected() != null) {
+    pane.blocks.step(dir);
+    return;
+  }
   const term = pane.term;
   const from = term.buffer.active.viewportY;
   const target = dir < 0 ? pane.spans.prevPrompt(from) : pane.spans.nextPrompt(from);
   if (target != null) term.scrollToLine(target);
   else if (dir > 0) term.scrollToBottom(); // past the last prompt: back to live
+}
+
+// --- Command blocks (#2) ---
+// blocks.js is the arithmetic and blockView.js the drawing; these are the
+// actions, which need what only this module has — the rows, the paste path,
+// the other panes. Every write goes through pasteToPane, so the paste gate
+// still stands and nothing an action types is ever broadcast (ownWrite).
+
+/// ⇧⌘↑ / ⇧⌘↓ — select the previous / next block in the focused shell.
+export function selectBlock(dir) {
+  const pane = focusedPaneOf(active);
+  if (pane && settings().termBlocks) pane.blocks.step(dir);
+}
+
+/// What the block keys act on: the selected block, else the newest finished
+/// one. Null without a shell, with blocks off, in the alternate screen (a
+/// TUI owns the screen and the blocks under it aren't what you're looking
+/// at), or before any command has finished — keys.js's guard, so the chord
+/// falls through untouched then.
+export function blockTarget() {
+  const pane = focusedPaneOf(active);
+  if (!pane || !settings().termBlocks || pane.term.buffer.active.type === "alternate") return null;
+  const sel = pane.blocks.selected();
+  if (sel != null) return { pane, id: sel };
+  const last = pane.blocks.geoms().filter((g) => g.done).pop();
+  return last ? { pane, id: last.id } : null;
+}
+
+/// Run a block action on blockTarget(): "copy-output", "copy-command",
+/// "open-editor", "send-agent", "fold", "rerun".
+export function blockAction(what) {
+  const t = blockTarget();
+  if (t) return runBlockAction(t.pane, what, t.id);
+}
+
+/// The shell's blocks still on record, oldest first, the running one
+/// included — the read half of the API blocks.js documents for #9.
+export function blocksOf(termId) {
+  const found = paneByTermId(termId);
+  if (!found) return [];
+  return found.pane.blocks.geoms().map((g) => ({
+    id: g.id, command: g.command, exit: g.exit, durationMs: g.durationMs,
+    startedAt: g.startedAt, endedAt: g.endedAt, running: !g.done,
+  }));
+}
+
+/// One block's output text (a running block's so far), or null once its
+/// rows are out of the buffer. "" when it printed nothing.
+export function blockOutput(termId, id) {
+  const found = paneByTermId(termId);
+  const g = found?.pane.blocks.geom(id);
+  if (!g) return null;
+  return g.out ? rowsText(found.pane, g.out[0], g.out[1]) : "";
+}
+
+/// A chip was clicked ("menu") or the sticky header was ("reveal").
+function onBlockClick(pane, what, id, ev) {
+  if (what === "reveal") {
+    pane.blocks.select(id, { scroll: false });
+    pane.blocks.reveal(id);
+    pane.term.focus();
+  } else if (what === "menu") {
+    showMenu(ev.clientX, ev.clientY, blockMenu(pane, id));
+  }
+}
+
+/// The block's actions, as menu rows — the chip's menu and the head of the
+/// right-click menu over a block.
+function blockMenu(pane, id) {
+  const g = pane.blocks.geom(id);
+  if (!g) return [];
+  const act = (what) => () => runBlockAction(pane, what, id);
+  const idle = !pane.spans.running() && pane.term.buffer.active.type !== "alternate";
+  return [
+    { label: "Copy output (⌘⇧C)", disabled: !g.out, run: act("copy-output") },
+    { label: "Copy command", disabled: !g.command, run: act("copy-command") },
+    { label: "Open output in the editor", disabled: !g.out, run: act("open-editor") },
+    { label: "Send to agent (⌘⇧↩)", run: act("send-agent") },
+    { label: pane.blocks.isFolded(id) ? "Expand (⌘.)" : "Collapse (⌘.)", disabled: !g.out, run: act("fold") },
+    { label: "Rerun", disabled: !g.command || !g.done || !idle, run: act("rerun") },
+  ];
+}
+
+async function runBlockAction(pane, what, id) {
+  const g = pane.blocks.geom(id);
+  if (!g) {
+    toast("That command has scrolled out of the terminal's buffer", "info");
+    return;
+  }
+  const output = () => (g.out ? rowsText(pane, g.out[0], g.out[1]) : "");
+  // clipboard.js's fallback copies through a focused textarea; the caret
+  // goes back to the shell it was in, so ⎋ and the block keys still land.
+  const copy = async (text) => {
+    const had = pane.host.contains(document.activeElement);
+    await copyText(text);
+    if (had && !pane.host.contains(document.activeElement)) pane.term.focus();
+  };
+  if (what === "copy-output") {
+    const text = output();
+    if (!text) return toast("That command printed nothing", "info");
+    await copy(text);
+    const n = text.split("\n").length;
+    toast(`Copied ${n} line${n === 1 ? "" : "s"} of output`, "ok");
+  } else if (what === "copy-command") {
+    if (g.command) await copy(g.command);
+  } else if (what === "open-editor") {
+    const text = output();
+    if (!text.trim()) return toast("That command printed nothing", "info");
+    const { title, ext } = outputName(g.command);
+    const m = await import("./editor.js"); // dynamic: editor.js imports this module
+    await m.openTextInEditor(title, ext, text);
+  } else if (what === "fold") {
+    if (g.out) pane.blocks.toggleFold(id);
+  } else if (what === "rerun") {
+    if (!g.command) return;
+    if (pane.spans.running() || pane.term.buffer.active.type === "alternate")
+      return toast("Something is still running in that shell", "info");
+    pane.blocks.select(null, { scroll: false });
+    pane.term.scrollToBottom();
+    await runCommandInShell(pane.id, g.command);
+  } else if (what === "send-agent") {
+    await sendBlockToAgent(pane, g);
+  }
+}
+
+/// The agent TUI a block goes to: the source shell itself when an agent is
+/// running in it now (ran the tests, then `claude`), else one in the same
+/// tab, else any in the workspace — every pane here belongs to the anchor.
+/// broadcast.js's isAgentPane is the one test of "an agent is running".
+function agentPaneFor(src) {
+  const agents = [];
+  for (const tab of tabs)
+    for (const p of tab.panes.values()) if (!p.link?.active && castInfo(p).agent) agents.push(p);
+  return agents.find((p) => p === src) ?? agents.find((p) => p.tab === src.tab) ?? agents[0] ?? null;
+}
+
+/// "Send to agent": the command, its exit and the tail of its output as one
+/// fenced block, typed into the agent's input — never submitted, so the
+/// user adds the question and presses ↩. Through pasteToPane without `fan`:
+/// the agent TUI brackets pastes, so the gate passes it, and it lands in that
+/// one pane even mid-broadcast (ownWrite keeps it from being re-cast).
+async function sendBlockToAgent(pane, g) {
+  const tail = g.out
+    ? rowsTail(pane, g.out[0], g.out[1], { maxLines: AGENT_LINES, maxChars: AGENT_CHARS })
+    : { text: "", earlier: 0 };
+  const text = agentMessage({
+    command: g.command, exit: g.done ? g.exit : null, output: tail.text, earlier: tail.earlier,
+    cwd: pane.osc7?.path ?? null,
+  });
+  const agent = agentPaneFor(pane);
+  if (!agent) {
+    await copyText(text);
+    toast("No agent is running in this project's terminals — the block is on the clipboard instead", "info");
+    return;
+  }
+  focusShell(agent.id);
+  await pasteToPane(agent, text);
+  if (agent !== pane) toast(`Sent to ${agent.title} — add your question and press ↩`, "info");
 }
 
 // --- OSC 7 cwd ---
@@ -1224,6 +1405,7 @@ async function spawn(pane, preamble = null, { at = anchor, rethrow = false } = {
   // The old shell's command spans, exit badges, and cwd report describe a
   // buffer that was just reset — none of them survive into the new shell.
   pane.spans.reset();
+  pane.blocks.reset();
   for (const d of pane.decos) d?.dispose();
   pane.decos.length = 0;
   pane.osc7 = null;
@@ -1695,6 +1877,7 @@ function destroyPane(pane, { keepSession = false } = {}) {
   // termId; harmless (the invoke rejects and is swallowed) but pointless.
   pane.resizeGate?.cancel();
   pane.webgl?.dispose();
+  pane.blocks?.dispose();
   pane.term.dispose();
   pane.host.remove();
 }
@@ -2128,6 +2311,14 @@ export function initTerminals() {
     if (!("termImages" in patch)) return;
     for (const t of allTabs())
       for (const p of t.panes.values()) (patch.termImages ? giveImages : dropImages)(p);
+  });
+  onSettingsChange((patch) => {
+    if (!("termBlocks" in patch)) return;
+    for (const t of allTabs())
+      for (const p of t.panes.values()) {
+        if (!patch.termBlocks) p.blocks.select(null, { scroll: false });
+        p.blocks.redraw();
+      }
   });
   onSettingsChange((patch) => {
     if (!("termRetainAnchors" in patch)) return;
