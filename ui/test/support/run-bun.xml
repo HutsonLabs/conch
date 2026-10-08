@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="bun test" tests="5" assertions="3" failures="3" skipped="0" time="0.003173">
+  <testsuite name="a.test.js" file="a.test.js" tests="5" assertions="3" failures="3" skipped="0" time="0.001259" hostname="m4mini64.hutson.local">
+    <testsuite name="splitTree" file="a.test.js" line="2" tests="3" assertions="3" failures="2" skipped="0" time="0" hostname="m4mini64.hutson.local">
+      <testcase name="splits a leaf" classname="splitTree" time="0.000015" file="a.test.js" line="3" assertions="1" />
+      <testcase name="resizes the ratio" classname="splitTree" time="0.000083" file="a.test.js" line="6" assertions="1">
+        <failure type="AssertionError" message="expect(received).toBe(expected)&#10;&#10;Expected: 0.85&#10;Received: 0.9&#10;">AssertionError: expect(received).toBe(expected)&#10;&#10;Expected: 0.85&#10;Received: 0.9&#10;&#10;      at a.test.js:8:15&#10;</failure>
+      </testcase>
+      <testsuite name="nested" file="a.test.js" line="10" tests="1" assertions="1" failures="1" skipped="0" time="0" hostname="m4mini64.hutson.local">
+        <testcase name="deep one" classname="nested &gt; splitTree" time="0.000056" file="a.test.js" line="11" assertions="1">
+          <failure type="AssertionError" message="expect(received).toEqual(expected)&#10;&#10;  [&#10;-   2,&#10;+   1,&#10;  ]&#10;&#10;- Expected  - 1&#10;+ Received  + 1&#10;">AssertionError: expect(received).toEqual(expected)&#10;&#10;  [&#10;-   2,&#10;+   1,&#10;  ]&#10;&#10;- Expected  - 1&#10;+ Received  + 1&#10;&#10;      at a.test.js:11:42&#10;</failure>
+        </testcase>
+      </testsuite>
+    </testsuite>
+    <testcase name="top level" classname="" time="0.000002" file="a.test.js" line="14" assertions="0" />
+    <testcase name="throws" classname="" time="0.000026" file="a.test.js" line="15" assertions="0">
+      <failure type="Error" message="boom here">Error: boom here&#10;      at a.test.js:15:51&#10;</failure>
+    </testcase>
+  </testsuite>
+</testsuites>

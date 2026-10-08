@@ -156,6 +156,22 @@ export const EDITOR_BINDINGS = [
     window.dispatchEvent(new CustomEvent("editor-go-to-symbol", { detail: { view } }));
     return true;
   }),
+  // The run / test gutter (#9): run what the caret is in — the test, its
+  // describe, a main, a script or recipe; the whole file when it is in a
+  // test file but in no test — or rerun just what failed last time. ⌃R is
+  // free here: keys.js leaves it to the shell's reverse-search in the
+  // terminal, and nothing in CodeMirror's default keymap binds it. The vim
+  // and emacs presets do (redo, isearch backward), and their keymap comes
+  // first — there the ▶ and the palette run it. Announced like ⌘⇧O:
+  // runGutterUi.js owns the terminal side.
+  bind("Ctrl-r", "Run the test, main or script at the caret (▶)", (view) => {
+    window.dispatchEvent(new CustomEvent("run-gutter", { detail: { view, action: "run" } }));
+    return true;
+  }),
+  bind("Shift-Ctrl-r", "Rerun the tests that failed in this file", (view) => {
+    window.dispatchEvent(new CustomEvent("run-gutter", { detail: { view, action: "failed" } }));
+    return true;
+  }),
 ];
 
 /// The CodeMirror extension. Sits above defaultKeymap in editor.js so the

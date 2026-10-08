@@ -333,6 +333,14 @@ export const KEYMAP = [
       // mockup's chord; ⌘Y alone is redo's other spelling in some editors.
       { keys: "⌘⌥Y", label: "File history — compare and restore earlier versions",
         run: () => toggleFileHistory() },
+      // The run / test gutter's (#9) two actions that have no chord of their
+      // own — ⌃R / ⌃⇧R are in the editor's table below — so the palette can
+      // reach them from the keyboard; the ▶'s right-click menu has them too.
+      // runGutterUi.js answers the event against the editor in front.
+      { keys: "▶ menu", label: "Ask the agent to fix the failing test at the caret",
+        run: () => window.dispatchEvent(new CustomEvent("run-gutter", { detail: { action: "ask" } })) },
+      { keys: "▶ menu", label: "Copy the command that runs the test at the caret",
+        run: () => window.dispatchEvent(new CustomEvent("run-gutter", { detail: { action: "copy" } })) },
       // The VS Code-shaped table, read from its source (editorKeymap.js).
       ...editorSheetRows(),
       // AI inline completion, bound in ghostTextUi.js's own keymap (its Tab
