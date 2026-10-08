@@ -29,6 +29,11 @@
 //! cargo test --test release_readiness
 //! HUT_BUILD_IT=1 cargo test --test release_readiness   # plus the cross build
 //! ```
+//!
+//! macOS only: the scripts under test are the Mac release path (BSD `sed
+//! -i ''`, `security`, `shasum`), and a release is only ever cut on the Mac.
+
+#![cfg(target_os = "macos")]
 
 use hut_proto::install::{download_url, Channel, Target};
 use hut_proto::manifest::asset_name;
@@ -370,7 +375,10 @@ impl PublishFixture {
         fs::create_dir_all(&home).unwrap();
         fs::create_dir_all(root.join("releases")).unwrap();
         fs::create_dir_all(root.join("src-tauri")).unwrap();
-        write_exec(&root.join("scripts/publish-release.sh"), &fs::read_to_string(script("publish-release.sh")).unwrap());
+        // publish-release.sh runs these by path from its own scripts/ dir.
+        for name in ["publish-release.sh", "latest-json-linux.sh"] {
+            write_exec(&root.join("scripts").join(name), &fs::read_to_string(script(name)).unwrap());
+        }
         for f in [
             format!("term.hut_{PV}_aarch64.dmg"),
             format!("term.hut_{PV}_aarch64.app.tar.gz"),

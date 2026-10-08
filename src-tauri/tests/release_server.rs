@@ -16,6 +16,11 @@
 //! ```sh
 //! HUT_BUILD_IT=1 cargo test --test release_server
 //! ```
+//!
+//! macOS only: the scripts under test are the Mac release path (BSD `sed
+//! -i ''`, `security`, `shasum`), and a release is only ever cut on the Mac.
+
+#![cfg(target_os = "macos")]
 
 use std::path::PathBuf;
 use std::process::Command;

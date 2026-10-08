@@ -35,8 +35,8 @@
 # The static checks cover the rest of F2.1/F2.2 at grep level: release.sh
 # builds the server before the app and forwards the channel, nightly CI
 # commits the manifest, publish-release.sh uploads the .gz files and the
-# manifest, and a CI job on the web-container runner runs the HUT_SSH_IT=1
-# suites. publish-release.sh's asset verification is run for real against a
+# manifest, and a CI job runs the HUT_SSH_IT=1 suites (GitHub-hosted since
+# 2026-10-08; the web-container runner never existed). publish-release.sh's asset verification is run for real against a
 # scratch repo: it must refuse a manifest for another version, a missing or
 # tampered .gz, and a tag whose committed manifest isn't the one it checked,
 # all before any network call.
@@ -88,21 +88,21 @@ check "publish-release.sh uploads hut-server-manifest.json" \
 check "publish-release.sh adds the server assets to ASSETS" \
   bash -c 'grep -v "^[[:space:]]*#" "$1" | grep -E "ASSETS\+?=" | grep -q "hut-server\|HUT_SERVER\|SERVER"' _ "$PUBLISH"
 
-# F2.2: a CI job on the web-container runner runs the docker-backed suites.
+# F2.2: a CI job runs the docker-backed suites.
 ci_runs_ssh_it() {
   local wf
   for wf in "$ROOT"/.github/workflows/*.yml; do
     awk '
-      /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { web = 0; it = 0 }
-      /runs-on:.*web-container/         { web = 1 }
+      /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { job = 0; it = 0 }
+      /runs-on:/                        { job = 1 }
       /HUT_SSH_IT[:=][[:space:]]*[\047"]?1/ { it = 1 }
-      web && it                         { found = 1 }
+      job && it                         { found = 1 }
       END                               { exit !found }
     ' "$wf" && return 0
   done
   return 1
 }
-check "a CI job on web-container runs with HUT_SSH_IT=1" ci_runs_ssh_it
+check "a CI job runs with HUT_SSH_IT=1" ci_runs_ssh_it
 
 # Argument validation: fails fast, writes nothing, and says why. Only
 # meaningful once the script exists, so these fail with it rather than pass
