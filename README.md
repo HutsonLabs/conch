@@ -132,6 +132,35 @@ diagram it draws or edits renders in a tab instead of being an opaque blob — t
 anchored-workspace model applied to pictures — and a change it makes while the
 drawing is open lands in front of you.
 
+## Images in the terminal
+
+A picture a program prints draws in the scrollback where it was printed:
+sixel (`chafa -f sixel`, `img2sixel`, `timg -ps`, matplotlib's sixel
+backends, yazi) and iTerm2's inline images (`imgcat`, OSC 1337 `File=`).
+It's xterm.js's own `@xterm/addon-image`, vendored like the other addons
+(79 KB, 25 KB gzipped). Each terminal keeps at most 32 MB of images, oldest
+evicted first, and drops any single image over 2^23 pixels (8.4 MP, a
+full-resolution 16" Retina screenshot), so a runaway `cat` of a huge PNG
+can't bloat the webview. *Settings ▸ Terminal ▸ Inline images* turns it off.
+
+Under tmux (persistent shells) what works depends on the protocol:
+
+- **Sixel works properly** with a tmux built with sixel support (3.4+;
+  Homebrew's is): tmux learns from the terminal's DA1 reply that it can draw
+  sixel, keeps the image in the pane, and redraws it on a reattach. term.hut
+  puts the pane's pixel size on the PTY from the spawn on, which tmux needs
+  to draw the image at its real size — tmux reads it once, as it attaches.
+  A tmux built without sixel shows nothing.
+- **iTerm2 images only get through wrapped** in tmux's passthrough
+  (`allow-passthrough` is on in term.hut's tmux config, 3.3+), which iTerm2's
+  `imgcat` does by itself. tmux doesn't know the picture is there, so it is
+  gone after the next redraw or reattach, and text tmux writes after it can
+  land on top of it. Prefer sixel inside tmux.
+- **Without tmux** both protocols simply work; the saved scrollback that
+  replays after a restart is text only.
+
+The Kitty graphics protocol isn't supported: the addon has no parser for it.
+
 ## Why xterm.js (not libghostty)
 
 - Tauri's UI **is a webview** — xterm.js renders natively in it. libghostty

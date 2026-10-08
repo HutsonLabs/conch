@@ -246,6 +246,7 @@ beforeAll(async () => {
   w.WebglAddon = { WebglAddon: addon };
   w.WebLinksAddon = { WebLinksAddon: addon };
   w.SearchAddon = { SearchAddon: addon };
+  w.ImageAddon = { ImageAddon: addon };
   w.innerWidth = 1200;
   w.innerHeight = 800;
   w.addEventListener ??= () => {};

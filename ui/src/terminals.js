@@ -27,11 +27,17 @@
 // switch or a split-focus change moves it. Everything else — parked
 // workspaces included — keeps rendering into the DOM renderer, which is what
 // a hidden xterm would use anyway.
+//
+// Images: every pane carries @xterm/addon-image (sixel and iTerm2's OSC 1337)
+// unless Settings ▸ Terminal ▸ Inline images is off, with the memory caps in
+// termImages.js. It draws on its own canvas over whichever renderer is in,
+// so the WebGL hand-off above moves under it without losing a picture.
 const { Terminal } = window;
 const { FitAddon } = window.FitAddon;
 const { WebglAddon } = window.WebglAddon;
 const { WebLinksAddon } = window.WebLinksAddon;
 const { SearchAddon } = window.SearchAddon;
+const { ImageAddon } = window.ImageAddon;
 import { invoke, listen, bootId } from "./tauri.js";
 import { createOutputCursor } from "./replayCursor.js";
 import { createSpawnGate } from "./spawnGate.js";
@@ -40,6 +46,7 @@ import { outputName } from "./cmdHistory.js";
 import { openExternal } from "./links.js";
 import { attachPathLinks } from "./termLinks.js";
 import { xtversionReply } from "./xtversion.js";
+import { imageAddonOptions, ptyPixels } from "./termImages.js";
 import { cleanTitle } from "./termTitle.js";
 import { makeResizeGate } from "./ptyResize.js";
 import { createLinkWatch, linkCopy } from "./linkWatch.js";
@@ -401,6 +408,39 @@ function giveWebgl(pane) {
   }
 }
 
+// --- Inline images ---
+// Per pane, not per focus like WebGL: an image arriving in a background split
+// has to be decoded when it arrives, or it is lost. The caps in termImages.js
+// bound what each one can hold. Switching the setting off disposes the addon,
+// which takes the images it holds and its sequence handlers with it — the
+// next sixel or OSC 1337 is swallowed by xterm the way it always was.
+
+function giveImages(pane) {
+  if (!pane || pane.images) return;
+  try {
+    pane.images = new ImageAddon(imageAddonOptions());
+    pane.term.loadAddon(pane.images);
+  } catch {
+    pane.images = null; // a terminal without pictures is still a terminal
+  }
+}
+
+function dropImages(pane) {
+  pane?.images?.dispose();
+  if (pane) pane.images = null;
+}
+
+/// The renderer's cell size in CSS px. xterm keeps it private
+/// (_renderService.dimensions — the same field addon-image reads), so a
+/// missing one is "unknown" and ptyPixels reports 0 x 0, never a guess.
+function cellPx(term) {
+  try {
+    return term._core?._renderService?.dimensions?.css?.cell ?? null;
+  } catch {
+    return null;
+  }
+}
+
 // --- Shells (split panes) ---
 
 /// A new pane's identity. `n` is only the "Shell n" placeholder title, so it
@@ -422,7 +462,7 @@ function allocId() {
 function makePane(tab, { id, n }) {
   const host = el("div", "term-split");
   tab.host.appendChild(host);
-  const pane = { id, n, tab, term: null, fit: null, search: null, webgl: null, host,
+  const pane = { id, n, tab, term: null, fit: null, search: null, webgl: null, images: null, host,
     gate: createSpawnGate(), title: `Shell ${n}` };
   tab.panes.set(id, pane);
   applySplits(tab); // position the host before xterm measures it
@@ -467,6 +507,7 @@ function makePane(tab, { id, n }) {
     decos: [], // exit-badge decorations, dropped on respawn
     osc7: null, // { host, path } from the shell's last OSC 7 cwd report
   });
+  if (settings().termImages) giveImages(pane);
 
   // A remote shell whose connection died: the automatic reconnects and the
   // card over the pane that reports them (linkWatch.js).
@@ -675,9 +716,11 @@ function makePane(tab, { id, n }) {
     if (tab.cast && castTyped(pane)) castFan(tab, pane, data);
   });
   // The xterm reflows on every frame; the PTY only hears the size the drag
-  // settled on. See ptyResize.js for why that difference matters.
+  // settled on. See ptyResize.js for why that difference matters. The pixel
+  // size rides along, read when the resize is sent (termImages.js ptyPixels).
   pane.resizeGate = makeResizeGate((cols, rows) =>
-    invoke("pty_resize", { termId: id, cols, rows }).catch(() => {}),
+    invoke("pty_resize", { termId: id, cols, rows, ...ptyPixels(cols, rows, cellPx(term)) })
+      .catch(() => {}),
   );
   term.onResize(({ cols, rows }) => pane.resizeGate.push(cols, rows));
   return pane;
@@ -1146,6 +1189,9 @@ async function spawn(pane, preamble = null, { at = anchor, rethrow = false } = {
       cwd: at?.path ?? null,
       cols: pane.term.cols,
       rows: pane.term.rows,
+      // The pixel size has to be on the PTY from the start: a tmux client
+      // reads it once, as it attaches (termImages.js ptyPixels).
+      ...ptyPixels(pane.term.cols, pane.term.rows, cellPx(pane.term)),
       conn: at?.connection ?? null,
       // Tier 3a. When tmux is available this makes the backend put a tmux
       // client on the PTY instead of a login shell, pinned to this pane's
@@ -2001,6 +2047,13 @@ export function initTerminals() {
   new ResizeObserver(scheduleFit).observe(stackEl());
   // Shrinking the retain cap hangs up the least-recently-used parked
   // workspaces immediately — a preference, like the rest, applies live.
+  // Inline images on or off, in every pane — parked workspaces included, so
+  // switching back to one doesn't find it on the old setting.
+  onSettingsChange((patch) => {
+    if (!("termImages" in patch)) return;
+    for (const t of allTabs())
+      for (const p of t.panes.values()) (patch.termImages ? giveImages : dropImages)(p);
+  });
   onSettingsChange((patch) => {
     if (!("termRetainAnchors" in patch)) return;
     const plan = planCapChange({ order: retainOrder, cap: retainCap() });

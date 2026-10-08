@@ -6,6 +6,15 @@ xterm.js vendored from npm. UMD builds, loaded via <script> in index.html
   @xterm/addon-webgl      0.19.0  -> addon-webgl.js
   @xterm/addon-web-links  0.12.0  -> addon-web-links.js
   @xterm/addon-search     0.16.0  -> addon-search.js
+  @xterm/addon-image      0.9.0   -> addon-image.js
+
+Every addon above is the release cut alongside @xterm/xterm 6.0.0 (same day,
+same repo commit). addon-image 0.9.0 declares no peerDependencies; 0.8.0 and
+earlier pin ^5.2.0, so don't fall back to one of those. It carries sixel and
+iTerm2 inline images (OSC 1337), not the Kitty graphics protocol, and its
+sixel decoder is WebAssembly inlined into the file — no worker, no extra
+asset — so a CSP, if one is ever set, needs 'wasm-unsafe-eval'. Its caps
+live in src/termImages.js.
 
 The @xterm/xterm version is also hardcoded in `ui/src/terminals.js`
 (`XTVERSION_NAME`), which is what we answer XTVERSION queries with — the UMD

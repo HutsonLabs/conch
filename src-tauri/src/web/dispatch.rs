@@ -310,8 +310,12 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
                 app.state(),
                 term_id.clone(),
                 arg(&a, "cwd")?,
-                arg(&a, "cols")?,
-                arg(&a, "rows")?,
+                crate::PtyGrid::new(
+                    arg(&a, "cols")?,
+                    arg(&a, "rows")?,
+                    arg(&a, "pxWidth")?,
+                    arg(&a, "pxHeight")?,
+                ),
                 arg::<Option<SshConn>>(&a, "conn")?,
                 // No persistent (tmux-backed) shells for served browser
                 // clients — deliberately, not as an oversight.
@@ -362,6 +366,8 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "termId")?,
             arg(&a, "cols")?,
             arg(&a, "rows")?,
+            arg(&a, "pxWidth")?,
+            arg(&a, "pxHeight")?,
         )?),
         "pty_kill" => {
             let term_id: String = arg(&a, "termId")?;
