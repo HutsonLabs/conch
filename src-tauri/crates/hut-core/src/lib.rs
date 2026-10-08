@@ -19,7 +19,9 @@
 // capability answers without pushing: the context card (`agent_context`)
 // and the CLI's workspace trust (`claude_cli`). `toolpath` is where a
 // host's tools are found: the one search a language server's install,
-// probe and launch share, here and on every SSH host.
+// probe and launch share, here and on every SSH host. `history` is the
+// local history (improvement #6): every save and watched change of a text
+// file, kept in `~/.term-hut/history/` on the host that owns the file.
 
 pub mod agent_context;
 pub mod agents;
@@ -29,6 +31,7 @@ pub mod events;
 pub mod fs;
 pub mod git;
 pub mod git_watch;
+pub mod history;
 pub mod lsp;
 pub mod lsp_install;
 pub mod pty;

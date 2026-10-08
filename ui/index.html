@@ -773,6 +773,53 @@
         font-size: 0.6875rem; color: var(--accent); }
       .keys-label { color: var(--text-alt); }
 
+      /* File timeline, ⌘⌥Y (ui/src/localHistoryUi.js): the versions down the
+         left grouped by day, the compare on the right in the shared .diff
+         rendering, the store's size along the bottom. A dot per origin: you
+         blue, agents mauve, changes on disk peach, restores green. */
+      .modal.lh-modal { width: min(68rem, 92vw); height: min(44rem, 84vh); max-height: none;
+        padding: 0; overflow: hidden; display: grid; grid-template-columns: 18rem 1fr;
+        grid-template-rows: auto 1fr auto; }
+      .lh-head { grid-column: 1 / -1; display: flex; align-items: baseline; gap: 0.625rem;
+        padding: 0.625rem 0.875rem; border-bottom: 1px solid var(--border); }
+      .lh-head .modal-title { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .lh-where { font-size: 0.6875rem; color: var(--subtext); }
+      .lh-list { overflow-y: auto; border-right: 1px solid var(--border); padding: 0.25rem 0.375rem 0.5rem; }
+      .lh-day { padding: 0.625rem 0.5rem 0.25rem; font-size: 0.625rem; letter-spacing: 0.04em;
+        text-transform: uppercase; color: var(--ctp-overlay2); }
+      .lh-ev { display: grid; grid-template-columns: 0.75rem 1fr; column-gap: 0.375rem; align-items: baseline;
+        padding: 0.3125rem 0.5rem; border-radius: 0.375rem; cursor: pointer; font-size: 0.75rem;
+        color: var(--text-alt); }
+      .lh-ev:hover { background: var(--row-stripe); }
+      .lh-ev.on { background: var(--surface); color: var(--text); }
+      .lh-ev.pinned { box-shadow: inset 0 0 0 1px var(--accent); }
+      .lh-dot { width: 0.4375rem; height: 0.4375rem; border-radius: 50%; background: var(--ctp-overlay1);
+        align-self: center; }
+      .lh-ev.saved .lh-dot { background: var(--blue); }
+      .lh-ev.agent .lh-dot { background: var(--ctp-mauve); }
+      .lh-ev.external .lh-dot { background: var(--ctp-peach); }
+      .lh-ev.restore .lh-dot { background: var(--green); }
+      .lh-ev.cur .lh-dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--text-alt); }
+      .lh-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .lh-meta { grid-column: 2; font-size: 0.625rem; color: var(--subtext); font-variant-numeric: tabular-nums;
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .lh-empty { padding: 0.75rem 0.5rem; font-size: 0.6875rem; line-height: 1.5; color: var(--subtext); }
+      .lh-right { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+      .lh-cmp-head { display: flex; align-items: center; gap: 0.25rem; padding: 0.5rem 0.75rem;
+        border-bottom: 1px solid var(--border); font-size: 0.75rem; color: var(--subtext); }
+      .lh-badge { padding: 0.0625rem 0.375rem; border-radius: 0.25rem; font-size: 0.6875rem; color: var(--text);
+        background: var(--surface); }
+      .lh-badge.from { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--red) 55%, transparent); }
+      .lh-badge.to { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--green) 55%, transparent); }
+      .lh-sp { flex: 1; }
+      .lh-diff { flex: 1; min-height: 0; overflow: auto; }
+      .lh-diff .diff { font-size: 0.75rem; }
+      .lh-note { padding: 1rem; font-size: 0.75rem; color: var(--subtext); }
+      .lh-note.err { color: var(--red); }
+      .lh-foot { grid-column: 1 / -1; display: flex; gap: 1rem; padding: 0.4375rem 0.875rem;
+        border-top: 1px solid var(--border); font-size: 0.6875rem; color: var(--ctp-overlay2); }
+      .lh-usage { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
       /* About term.hut (ui/src/about.js): centred, icon first, like the
          About window every desktop app has. */
       .about-modal { width: 20rem; text-align: center; }

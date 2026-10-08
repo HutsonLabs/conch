@@ -228,6 +228,15 @@ fn cases() -> Vec<Case> {
             json!({ "path": p(&r.join("alpha.txt")), "contents": "saved\n", "baseHash": base })
         })
         .check(|r, _| assert_eq!(std::fs::read_to_string(r.join("alpha.txt")).unwrap(), "saved\n")),
+        // The save above recorded alpha.txt's before and after in the
+        // daemon's own ~/.term-hut/history.
+        case("history_list", |r| json!({ "path": p(&r.join("alpha.txt")) }))
+            .check(|_, v| assert!(v["entries"].is_array() && v["cap"].as_u64().is_some(), "{v}")),
+        // Runs before history_read, which reads back the version it records.
+        case("history_record", |r| json!({ "path": p(&r.join("alpha.txt")), "contents": "restored\n", "from": 1 }))
+            .check(|_, v| assert_eq!(v["origin"], "restore", "{v}")),
+        case("history_read", |_| json!({ "hash": fs::content_hash(b"restored\n") }))
+            .check(|_, v| assert_eq!(v, &json!("restored\n"))),
         case("fs_create", |r| json!({ "path": p(&r.join("made.txt")), "isDir": false }))
             .check(|r, _| assert!(r.join("made.txt").is_file())),
         case("fs_rename", |r| {

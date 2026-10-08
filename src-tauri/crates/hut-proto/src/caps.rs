@@ -164,6 +164,11 @@ static COMMAND_CAPS: &[CommandCap] = &[
     mutation("fs_trash", On(Fs)),
     // Copies dropped files into the tree: the plan's "upload".
     mutation("fs_copy_in", On(Fs)),
+    // Local history (improvement #6): kept on the file's own host, so it
+    // rides fs. A restore is recorded before the save that writes it.
+    read("history_list", On(Fs)),
+    read("history_read", On(Fs)),
+    mutation("history_record", On(Fs)),
     // Resolves a path on the host: the plan's "realpath".
     read("ssh_realpath", On(Fs)),
     // ---- search: content search with the app's regex semantics

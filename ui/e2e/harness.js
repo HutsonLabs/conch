@@ -14,6 +14,7 @@
 // is none, and the suites skip. HUT_E2E_REQUIRED=1 (CI, .github/workflows/ui.yml)
 // turns a missing playwright-core or Chromium into a failure instead.
 
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { extname, join, normalize } from "node:path";
@@ -150,4 +151,53 @@ export async function openUi(pw, setup, init) {
   });
   await page.goto(`${ORIGIN}/`);
   return { browser, page, backend, errors, close: () => browser.close() };
+}
+
+/// A host with a local history (hut_core::history), in memory, for the file
+/// timeline (⌘⌥Y): `files` (path -> text) answers fs_read_text and takes
+/// fs_write_text, every save is recorded as hut-core records it (never the
+/// same text twice in a row), and history_list / history_read /
+/// history_record answer from the recorded versions. `seed(path, text,
+/// extra)` adds a version as if made earlier (an agent turn, a change on
+/// disk); `entries(path)` is the index, oldest first.
+export function fakeHistory(backend, files) {
+  const blobs = new Map();
+  const index = new Map();
+  const hash = (t) => createHash("sha256").update(t, "utf8").digest("hex");
+  const record = (path, text, origin, extra = {}) => {
+    const list = index.get(path) ?? [];
+    const h = hash(text);
+    if (list.at(-1)?.hash === h) return null;
+    blobs.set(h, text);
+    const e = { ts: Date.now(), path, hash: h, size: text.length, origin, added: 0, deleted: 0, ...extra };
+    list.push(e);
+    index.set(path, list);
+    return e;
+  };
+  backend.on("fs_read_text", ({ path, withHash }) => {
+    const text = files.get(path);
+    if (text === undefined) throw `No such file or directory: ${path}`;
+    return withHash ? { text, hash: hash(text) } : text;
+  });
+  backend.on("fs_write_text", ({ path, contents }) => {
+    files.set(path, contents);
+    record(path, contents, "saved");
+    return null;
+  });
+  backend.on("history_list", ({ path }) => ({
+    entries: [...(index.get(path) ?? [])].reverse(),
+    bytes: [...blobs.values()].reduce((n, t) => n + t.length, 0),
+    cap: 256 * 1024 * 1024,
+    days: 30,
+    dir: "/Users/me/.term-hut/history",
+  }));
+  backend.on("history_read", ({ hash: h }) => {
+    if (!blobs.has(h)) throw `No such file or directory (os error 2)`;
+    return blobs.get(h);
+  });
+  backend.on("history_record", ({ path, contents, from }) => record(path, contents, "restore", { from }));
+  return {
+    seed: (path, text, extra = {}) => record(path, text, extra.origin ?? "external", extra),
+    entries: (path) => index.get(path) ?? [],
+  };
 }
