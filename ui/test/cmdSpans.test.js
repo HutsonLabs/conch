@@ -292,26 +292,67 @@ test("a reset clears the history with the spans", () => {
 
 // --- Rows drawn over ---
 
-test("a prompt drawn over older blocks' rows (clear, a tmux repaint) drops them", () => {
-  const s = createCmdSpans();
+test("a prompt drawn over older blocks' wiped rows (clear under tmux) drops them", () => {
+  const blank = new Set();
+  const s = createCmdSpans({ isBlank: (l) => blank.has(l) });
   runCommand(s, 10, { outRows: 2 }); // rows 10-12, D at 13
   runCommand(s, 13, { outRows: 4 }); // rows 13-17, D at 18
   expect(s.blocks().length).toBe(2);
-  // `clear`: its C at 19, and the screen cleared — D and the next A land at
-  // the top of the screen, row 11, which the first two blocks still mark.
+  // `clear`: its C at 19, and the screen (rows 11-40) blanked in place — D
+  // and the next A land at the top of it, row 11, which the first two
+  // blocks still mark.
   s.promptStart(m(18));
   s.commandStart(m(18));
   s.commandExec(m(19), 0);
+  for (let l = 11; l <= 40; l++) blank.add(l);
   s.commandEnd(0, m(11), 1);
   s.promptStart(m(11));
   expect(s.blocks()).toEqual([]);
   expect(s.lastOutput()).toBe(null);
   // Blocks above the new prompt stay.
-  const t = createCmdSpans();
+  const t = createCmdSpans({ isBlank: () => true });
   runCommand(t, 0, { outRows: 2 }); // rows 0-2, D at 3
   runCommand(t, 3, { outRows: 2 }); // D at 6
   t.promptStart(m(6)); // the ordinary next prompt, on D's row
   expect(t.blocks().length).toBe(2);
   t.promptStart(m(4)); // drawn over the second block only
   expect(t.blocks().length).toBe(1);
+});
+
+test("a prompt mark above rows that still show their text drops nothing", () => {
+  // tmux put a passthrough on the screen's top row (the cursor it homes)
+  // while the blocks below are intact: one bad mark must not erase them.
+  const text = new Set([5, 6, 7, 8, 9, 10, 11]);
+  const s = createCmdSpans({ isBlank: (l) => !text.has(l) });
+  runCommand(s, 5, { outRows: 2 }); // rows 5-7, D at 8
+  runCommand(s, 8, { outRows: 3 }); // rows 8-11, D at 12 (not drawn yet)
+  s.promptStart(m(0));
+  expect(s.blocks().length).toBe(2);
+  // Partly wiped is not wiped.
+  text.delete(11);
+  text.delete(10);
+  s.promptStart(m(0));
+  expect(s.blocks().length).toBe(2);
+  // And without a way to tell blank rows, no prompt drops anything.
+  const t = createCmdSpans();
+  runCommand(t, 5, { outRows: 2 });
+  t.promptStart(m(0));
+  expect(t.blocks().length).toBe(1);
+});
+
+test("dropIf drops the spans it is told are stale, the running one too", () => {
+  const s = createCmdSpans();
+  runCommand(s, 0, { outRows: 2 }); // A/B 0, C 1, D 3
+  runCommand(s, 3, { outRows: 2 }); // A/B 3, C 4, D 6
+  s.promptStart(m(6));
+  s.commandStart(m(6));
+  s.commandExec(m(7), 0); // running
+  s.dropIf((sp) => sp.execMark.line === 4); // the second block
+  expect(s.blocks().map((b) => b.promptMark.line)).toEqual([0, 6]);
+  s.dropIf((sp) => !sp.done);
+  expect(s.running()).toBe(null);
+  expect(s.commandEnd(0, m(9), 2)).toBe(null); // its D closes nothing
+  expect(s.blocks().length).toBe(1);
+  s.dropIf(() => false);
+  expect(s.blocks().length).toBe(1);
 });

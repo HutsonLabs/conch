@@ -414,13 +414,32 @@ fn a_tmux_pane_scrolls_into_the_outer_scrollback() {
     assert!(!su, "scrolled with SU: {out:?}");
     assert!(!out.contains("\x1b[?1000h"), "asked for the mouse at a prompt: {out:?}");
     assert_eq!(srv.ctl(&["show-options", "-g", "-v", "mouse"]).trim(), "off");
-    let text = srv.tmux().capture("hut_sh_a").unwrap();
+    let text = srv.tmux().capture("hut_sh_a", None).unwrap();
     let lines: Vec<&str> = text.lines().collect();
     for n in 1..=60 {
         assert!(lines.contains(&n.to_string().as_str()), "{n} missing from {text:?}");
     }
-    assert!(srv.tmux().capture("hut_sh_nope").is_err());
+    // Bounded: the screen and the last 5 lines above it, not the whole
+    // history — "1" scrolled off long before.
+    let few = srv.tmux().capture("hut_sh_a", Some(5)).unwrap();
+    let few_lines: Vec<&str> = few.lines().collect();
+    assert!(few_lines.contains(&"60"), "{few:?}");
+    assert!(!few_lines.contains(&"1"), "{few:?}");
+    assert!(few_lines.len() < lines.len(), "{few:?}");
+    // Past what tmux keeps is all of it.
+    assert_eq!(srv.tmux().capture("hut_sh_a", Some(u32::MAX)).unwrap(), text);
+    assert!(srv.tmux().capture("hut_sh_nope", None).is_err());
     p.kill("t1");
+}
+
+#[test]
+fn a_capture_reads_a_bounded_slice_of_history() {
+    use hut_core::pty::{capture_start, HISTORY_LIMIT};
+    assert_eq!(capture_start(None), "-");
+    assert_eq!(capture_start(Some(0)), "-0");
+    assert_eq!(capture_start(Some(1200)), "-1200");
+    assert_eq!(capture_start(Some(HISTORY_LIMIT)), "-");
+    assert_eq!(capture_start(Some(u32::MAX)), "-");
 }
 
 /// The window starts in `cwd`, and the pane's env reaches the shell.

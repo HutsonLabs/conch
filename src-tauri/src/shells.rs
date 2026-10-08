@@ -229,21 +229,24 @@ pub fn tmux_kill(sessions: Vec<String>) -> Result<(), String> {
 
 /// A pane's exact text from tmux's own history (hut_core::pty::Tmux::capture):
 /// what a command block falls back to when tmux dropped some of its rows on
-/// the way to the outer screen.
+/// the way to the outer screen. `history`: how many lines above the screen
+/// to read (terminals.js fetchExact sizes it to the block); none, all.
 #[tauri::command(async)]
-pub fn tmux_capture(session: String) -> Result<String, String> {
+pub fn tmux_capture(session: String, history: Option<u32>) -> Result<String, String> {
     check_session(&session)?;
-    local_tmux()?.capture(&session).map_err(|e| e.to_string())
+    local_tmux()?.capture(&session, history).map_err(|e| e.to_string())
 }
 
-/// The same capture on a remote host.
+/// The same capture on a remote host — the same slice of it, so a big
+/// history never crosses the SSH channel whole.
 #[tauri::command(async)]
 pub fn tmux_capture_remote(
     ssh_mgr: tauri::State<'_, crate::ssh::SshManager>,
     conn: crate::ssh::SshConn,
     session: String,
+    history: Option<u32>,
 ) -> Result<String, String> {
-    let body = remote_capture_body(&session)?;
+    let body = remote_capture_body(&session, history)?;
     let (out, err, code) = ssh_mgr.exec(&conn, &remote_tmux(&body))?;
     if code != 0 {
         let err = err.trim();
@@ -253,15 +256,18 @@ pub fn tmux_capture_remote(
 }
 
 /// The script behind tmux_capture_remote: find the window by `@hut` (or, from
-/// before it, by name) and print its history and screen, wrapped lines joined.
-fn remote_capture_body(session: &str) -> Result<String, String> {
+/// before it, by name) and print its screen and `history` lines above it
+/// (core_pty::capture_start, as locally), wrapped lines joined.
+fn remote_capture_body(session: &str, history: Option<u32>) -> Result<String, String> {
     check_session(session)?;
     let s = sh_quote(session);
+    // "-" or "-<digits>": nothing to quote.
+    let start = core_pty::capture_start(history);
     Ok(format!(
         "W=$(T list-windows -a -F '#{{window_id}} #{{?@hut,#{{@hut}},-}} #{{window_name}}' \
            | awk -v id={s} '$2 == id || ($2 == \"-\" && $3 == id) {{ print $1; exit }}'); \
          case \"$W\" in @[0-9]*) ;; *) echo 'no tmux window' >&2; exit 1 ;; esac; \
-         T capture-pane -p -J -S - -E - -t \"$W\""
+         T capture-pane -p -J -S {start} -E - -t \"$W\""
     ))
 }
 
@@ -481,6 +487,19 @@ fn remote_write_conf(style: &TmuxStyle, version: &str) -> String {
     )
 }
 
+/// Write the config (remote_write_conf) and load it into the server already
+/// running there, if one is — one an older term.hut started keeps its old
+/// settings otherwise. The file is named outright: the preamble's
+/// `$HUTCONF` was settled before this wrote it, and is /dev/null on a host
+/// that had none. Best effort, never failing.
+fn remote_write_and_load_conf(style: &TmuxStyle, version: &str) -> String {
+    let write = remote_write_conf(style, version);
+    format!(
+        "{write} && HUTCONF=\"$HOME/.term-hut/tmux.conf\"; \
+         T source-file \"$HOME/.term-hut/tmux.conf\" 2>/dev/null; true"
+    )
+}
+
 /// Is tmux installed on the remote, and where — and, when it is, write the
 /// config there so the first window looks like the app. Never an error for
 /// "no": a host without tmux is an ordinary host, and its panes ride Tier 1
@@ -515,8 +534,7 @@ pub fn tmux_probe_remote(
         // And loaded into a server already running there — one an older
         // term.hut started — as tmux_style does locally at every launch, so
         // the panes about to attach get today's settings, not that server's.
-        let write = remote_write_conf(&style, version.as_deref().unwrap_or(""));
-        let body = format!("{write}; T source-file \"$HUTCONF\" 2>/dev/null; true");
+        let body = remote_write_and_load_conf(&style, version.as_deref().unwrap_or(""));
         let _ = ssh_mgr.exec(&conn, &remote_tmux(&body));
     }
     TmuxInfo {
@@ -545,8 +563,7 @@ pub fn tmux_style_remote(
         return Ok(());
     }
     let version = parse_version(&out).unwrap_or_default();
-    let write = remote_write_conf(&style, &version);
-    let body = format!("{write}; T source-file \"$HUTCONF\" 2>/dev/null; true");
+    let body = remote_write_and_load_conf(&style, &version);
     ssh_mgr.exec(&conn, &remote_tmux(&body))?;
     Ok(())
 }
@@ -875,11 +892,33 @@ mod tests {
 
     #[test]
     fn remote_capture_names_only_our_windows() {
-        assert!(remote_capture_body("mine").is_err());
-        assert!(remote_capture_body("hut_x;rm -rf ~").is_err());
-        let body = remote_capture_body("hut_x_sh_a").unwrap();
+        assert!(remote_capture_body("mine", None).is_err());
+        assert!(remote_capture_body("hut_x;rm -rf ~", None).is_err());
+        let body = remote_capture_body("hut_x_sh_a", None).unwrap();
         assert!(body.contains("-v id='hut_x_sh_a'"), "{body}");
         assert!(body.contains("capture-pane -p -J -S - -E -"), "{body}");
+        // Bounded the way the local capture is (core_pty::capture_start).
+        let few = remote_capture_body("hut_x_sh_a", Some(240)).unwrap();
+        assert!(few.contains("capture-pane -p -J -S -240 -E - -t \"$W\""), "{few}");
+        let past = remote_capture_body("hut_x_sh_a", Some(u32::MAX)).unwrap();
+        assert!(past.contains("capture-pane -p -J -S - -E -"), "{past}");
+    }
+
+    /// The probe's (and a theme switch's) write loads the file it just
+    /// wrote, by its path — `$HUTCONF` was settled by the preamble before
+    /// the heredoc ran, and is /dev/null on a host that had no config.
+    #[test]
+    fn remote_conf_load_sources_the_file_it_wrote() {
+        let s = remote_write_and_load_conf(&TmuxStyle::default(), "3.7c");
+        let (write, load) = s.split_once("\nHUT_EOF\n").unwrap();
+        assert!(write.contains("<<HUT_EOF\n"));
+        assert!(!load.contains("HUT_EOF"));
+        assert!(load.contains("T source-file \"$HOME/.term-hut/tmux.conf\""), "{load}");
+        assert!(!load.contains("source-file \"$HUTCONF\""), "{load}");
+        // The heredoc body is still the bare config: nothing in it expands
+        // but $TMUXBIN (conf_is_heredoc_safe).
+        let body = &write[write.find("<<HUT_EOF\n").unwrap() + "<<HUT_EOF\n".len()..];
+        assert!(!body.replace("$TMUXBIN", "").contains('$'));
     }
 
     #[test]
@@ -1133,13 +1172,37 @@ mod tests {
         assert_eq!(ctl(&["show-options", "-g", "-v", "mouse"]), "off");
         assert!(ctl(&["list-keys", "-T", "root"]).contains("refresh-client"), "no refresh key");
         ctl(&["send-keys", "-t", &w1, "echo captured-$((3*4))", "Enter"]);
-        let cap = on_scratch(remote_tmux(&remote_capture_body("hut_x_sh_a").unwrap()));
+        let cap = on_scratch(remote_tmux(&remote_capture_body("hut_x_sh_a", None).unwrap()));
         let found = (0..50).any(|_| {
             std::thread::sleep(std::time::Duration::from_millis(100));
             sh(&cap).0.lines().any(|l| l == "captured-12")
         });
         assert!(found, "capture never showed the output: {:?}", sh(&cap));
-        assert!(!sh(&on_scratch(remote_tmux(&remote_capture_body("hut_x_sh_none").unwrap()))).1);
+        // Bounded: the screen and 3 lines above it — the old output, scrolled
+        // up by a screenful and more, is not in it; the newest is.
+        ctl(&["send-keys", "-t", &w1, "clear; echo old-$((2*3)); seq 1 80; echo new-$((4*4))", "Enter"]);
+        let few = on_scratch(remote_tmux(&remote_capture_body("hut_x_sh_a", Some(3)).unwrap()));
+        let all = on_scratch(remote_tmux(&remote_capture_body("hut_x_sh_a", None).unwrap()));
+        let found = (0..50).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            sh(&few).0.lines().any(|l| l == "new-16") && sh(&all).0.lines().any(|l| l == "old-6")
+        });
+        assert!(found, "{:?}", sh(&all));
+        assert!(!sh(&few).0.lines().any(|l| l == "old-6"), "{:?}", sh(&few));
+        assert!(!sh(&on_scratch(remote_tmux(&remote_capture_body("hut_x_sh_none", None).unwrap()))).1);
+
+        // A host with a server running and no config file yet (an older
+        // term.hut started it from a config it never wrote here, or the file
+        // went): the probe's write lands the file and loads it — not the
+        // preamble's /dev/null stand-in.
+        std::fs::remove_file(home.join(".term-hut/tmux.conf")).unwrap();
+        ctl(&["set", "-g", "mouse", "on"]);
+        ctl(&["set", "-g", "set-titles-string", "stale"]);
+        let (_, ok) = sh(&on_scratch(remote_tmux(&remote_write_and_load_conf(&TmuxStyle::default(), "3.7c"))));
+        assert!(ok);
+        assert!(home.join(".term-hut/tmux.conf").exists());
+        assert_eq!(ctl(&["show-options", "-g", "-v", "mouse"]), "off");
+        assert_ne!(ctl(&["show-options", "-g", "-v", "set-titles-string"]), "stale");
 
         // Kill: b's window and client go; a user's window stays.
         ctl(&["new-window", "-d", "-t", "=proj:", "-n", "mine"]);

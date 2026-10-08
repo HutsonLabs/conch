@@ -6,7 +6,7 @@
 import { test, expect } from "bun:test";
 import {
   buildAskPrompt, parseAnswer, cleanCommand, detectDestructive, trimOutput, contextChip,
-  shellName, MAX_BLOCKS, MAX_COMMAND_CHARS,
+  shellName, tailLines, MAX_BLOCKS, MAX_COMMAND_CHARS,
 } from "../src/termAsk.js";
 
 // ---- The prompt ----------------------------------------------------------
@@ -219,4 +219,45 @@ test("words inside quotes are not commands, and plain reads are not destructive"
 
 test("several reasons are each listed once", () => {
   expect(D("rm a && rm b > out.txt")).toEqual(["deletes files", "overwrites out.txt"]);
+});
+
+// ---- One tail rule for xterm rows and tmux's copies ---------------------------
+
+const reader = (lines) => {
+  let i = lines.length;
+  return () => (i > 0 ? lines[--i] : null);
+};
+
+test("tailLines keeps the last lines within both caps, the way trimOutput cuts", () => {
+  const lines = Array.from({ length: 50 }, (_, i) => `line ${i + 1}`);
+  expect(tailLines(reader(lines), { maxLines: 3, maxChars: 1000 })).toEqual({
+    lines: ["line 48", "line 49", "line 50"], shifted: 0,
+  });
+  // The char cap: whole lines from the top go until it fits (and the line
+  // read past it is counted as shifted, not lost).
+  const r = tailLines(reader(lines), { maxLines: 40, maxChars: 20 });
+  expect(r.lines).toEqual(["line 49", "line 50"]);
+  expect(r.lines.join("\n").length).toBeLessThanOrEqual(20);
+  expect(r.shifted).toBe(1);
+  // One line longer than the cap keeps its end.
+  expect(tailLines(reader(["x".repeat(50)]), { maxLines: 5, maxChars: 10 }).lines).toEqual(["x".repeat(10)]);
+  // Trailing blank lines are not output.
+  expect(tailLines(reader(["a", "b", "", ""]), { maxLines: 2, maxChars: 100 }).lines).toEqual(["a", "b"]);
+  // Agrees with trimOutput on the same text.
+  const text = lines.join("\n");
+  const { lines: kept } = tailLines(reader(lines), { maxLines: 15, maxChars: 60 });
+  expect(trimOutput(kept.join("\n"), { maxLines: 15, maxChars: 60, earlier: 50 - kept.length }))
+    .toBe(trimOutput(text, { maxLines: 15, maxChars: 60 }));
+});
+
+test("tailLines keeps room for a note inside the caps", () => {
+  const note = "… some lines were skipped";
+  const lines = Array.from({ length: 50 }, (_, i) => `line ${i + 1}`);
+  const r = tailLines(reader(lines), { maxLines: 5, maxChars: 60, note });
+  const out = [...r.lines, note].join("\n");
+  expect(out.length).toBeLessThanOrEqual(60);
+  expect(r.lines.length + 1).toBeLessThanOrEqual(5);
+  expect(r.lines.at(-1)).toBe("line 50");
+  // A cap too small for the note still keeps a line, never a negative cut.
+  expect(tailLines(reader(lines), { maxLines: 1, maxChars: 5, note }).lines.length).toBe(1);
 });

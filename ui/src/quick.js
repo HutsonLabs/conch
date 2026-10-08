@@ -28,7 +28,7 @@ import { createSpawnGate } from "./spawnGate.js";
 import { connLabel } from "./hostPaths.js";
 import { projectSession, quickSession } from "./shellKeys.js";
 import { tmuxStyle } from "./tmuxStyle.js";
-import { createTmuxStream, resizeLikeTmux, REFRESH_KEY } from "./tmuxStream.js";
+import { createTmuxStream, createTmuxSync, resizeLikeTmux, REFRESH_KEY, DROP_OSC } from "./tmuxStream.js";
 import { accelLabel, activeAnchorOf, targetKey, whereLabel } from "./quickTerm.js";
 
 // The backend's session id for this shell. Not a pane key (`sh_…`), so no
@@ -52,10 +52,16 @@ const term = new Terminal({
   theme: terminalTheme(),
 });
 let viaTmux = false; // a tmux client is on the PTY (attach)
+// How much of the scrollback is tmux's history line for line (tmuxStream.js).
+const sync = createTmuxSync(term);
 // Resized the way tmux resizes the pane behind it (tmuxStream.js).
 const plainResize = term.resize.bind(term);
 term.resize = (cols, rows) =>
-  viaTmux ? resizeLikeTmux(term, plainResize, cols, rows, tmuxStyle().status ? 1 : 0) : plainResize(cols, rows);
+  viaTmux
+    ? resizeLikeTmux(term, plainResize, cols, rows, {
+      statusRows: tmuxStyle().status ? 1 : 0, known: sync.known, more: sync.more, onOverwrite: () => sync.overwritten(),
+    })
+    : plainResize(cols, rows);
 const fit = new FitAddon();
 term.loadAddon(fit);
 term.loadAddon(new WebLinksAddon((_e, uri) => openExternal(uri)));
@@ -74,6 +80,7 @@ let attached = null; // targetKey of the shell on screen; null: none yet, or it 
 // tmuxStream.js): a full-screen program gets xterm's alternate screen.
 const tstream = createTmuxStream({
   rows: () => term.rows,
+  statusRows: () => (tmuxStyle().status ? 1 : 0),
   onRefresh: () => {
     if (viaTmux) invoke("pty_write", { termId: TERM_ID, data: REFRESH_KEY }).catch(() => {});
   },
@@ -88,7 +95,13 @@ new ResizeObserver(() => fit.fit()).observe(host);
 listen(`pty://output/${TERM_ID}`, (e) => {
   if (!gate.passesOutput(e.payload.gen)) return;
   const bytes = new Uint8Array(e.payload.bytes);
-  term.write(viaTmux ? tstream.feed(bytes) : bytes);
+  if (viaTmux) term.write(tstream.feed(bytes), () => sync.drawn());
+  else term.write(bytes);
+});
+// Where tmux skipped lines on screen: its history is ahead of the scrollback.
+term.parser.registerOscHandler(DROP_OSC, () => {
+  if (viaTmux) sync.skipped();
+  return true;
 });
 listen(`pty://exit/${TERM_ID}`, (e) => {
   if (!gate.passesExit(e.payload?.gen)) return;
@@ -124,6 +137,7 @@ async function attach(anchor) {
   term.reset();
   viaTmux = !!session;
   tstream.reset();
+  sync.reset();
   term.options.scrollOnEraseInDisplay = viaTmux; // see terminals.js spawn
   try {
     const gen = await invoke("pty_spawn", {

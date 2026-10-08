@@ -67,7 +67,11 @@ describe.skipIf(!ready)("command blocks under tmux", () => {
       // its exact text is asked of tmux as it finishes.
       ui.out(phase("burst"));
       expect(await until(() => ui.backend.callsOf("tmux_capture").length === 1)).toBe(true);
-      expect(ui.backend.callsOf("tmux_capture")[0]).toEqual({ session: ui.spawn.session });
+      // A slice of tmux's history sized to the block, never all of it.
+      const [ask] = ui.backend.callsOf("tmux_capture");
+      expect(ask.session).toBe(ui.spawn.session);
+      expect(ask.history).toBeGreaterThan(0);
+      expect(ask.history).toBeLessThan(50_000);
       // Its command row is far above the screen now; the sticky header names it.
       await ui.page.waitForFunction(() =>
         document.querySelector(".blk-sticky")?.hidden === false

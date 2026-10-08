@@ -22,18 +22,25 @@
 //   homing the cursor. A second passthrough straight after the first (zsh's
 //   precmd sends D, 7 and A in a row) therefore lands on the screen's top
 //   row, and xterm would pin the prompt mark there. So the cursor is saved
-//   after each passthrough (DECSC) and, when the next one arrives with
-//   nothing but tmux's reset in between, put back first (DECRC). tmux never
-//   relies on the cursor after a passthrough — it resets and repositions —
-//   so the restore moves nothing it draws.
+//   after each passthrough (DECSC) and, when the next OSC arrives with
+//   nothing but tmux's reset in between, put back first (DECRC) — however
+//   the PTY happened to split the bytes: a chunk ending on an ESC holds it
+//   back until the next one says what it starts. tmux never relies on the
+//   cursor after a passthrough — it resets and repositions — so the
+//   restore moves nothing it draws.
 //
 //   Skipped lines. tmux batches a pane's output per read and scrolls the
-//   outer screen at most a screenful per batch (screen-write.c caps it at
-//   the scroll region's height), so a burst — `cat` of a big file — reaches
-//   xterm with holes; tmux's own history keeps every line. A capped scroll
-//   is a run of bare line feeds exactly as long as the region; where one
-//   ends, this filter injects a private OSC (DROP_OSC), whose handler marks
-//   the row so terminals.js can say so and fetch the exact text instead.
+//   outer screen at most a screenful per batch (screen-write.c
+//   screen_write_collect_flush_scrolled caps it at the scroll region's
+//   height), so a burst — `cat` of a big file — reaches xterm with holes;
+//   tmux's own history keeps every line. tmux's scrolls are the only bare
+//   line feeds it sends more than one of in a row (cursor moves are \r\n or
+//   a single \n), so a capped scroll is a run exactly as long as the region
+//   — the pane's rows, above the status line unless tmux set one since.
+//   Where one ends, this filter injects a private OSC (DROP_OSC), whose
+//   handler marks the row so terminals.js can say so and fetch the exact
+//   text instead. A run that long is also a scroll of exactly a screenful,
+//   or of blank lines: terminals.js lets tmux's copy settle those.
 //
 // No DOM, no xterm: ui/test/tmuxStream.test.js feeds it byte streams
 // captured from a real tmux 3.7c client.
@@ -50,6 +57,9 @@ export const COPY_MODE_KEY = "\u{10FFFC}";
 /// The private OSC this filter injects where tmux may have skipped lines.
 /// Never sent by anything else; terminals.js consumes it.
 export const DROP_OSC = 7769;
+/// How many lines of history tmux keeps per pane, and so the most a capture
+/// can ask for. Mirrors hut_core::pty::HISTORY_LIMIT.
+export const HISTORY_LIMIT = 50_000;
 
 const ESC = 0x1b;
 const enc = new TextEncoder();
@@ -78,39 +88,55 @@ function resetCsi(params, final) {
   return false;
 }
 
-/// One pane's filter. `rows()` is the terminal's height (the scroll region
-/// when tmux has not set one); `onRefresh()` is called after each screen
-/// switch, outside the byte loop.
-export function createTmuxStream({ rows = () => 24, onRefresh = () => {} } = {}) {
+/// One pane's filter. `rows()` is the terminal's height and `statusRows()`
+/// how many of its rows are tmux's status line (at the bottom, as
+/// render_conf sets it): a pane scrolls inside the rows above it, which is
+/// the scroll region whenever tmux has not said otherwise since a reset.
+/// `onRefresh()` is called after each screen switch, outside the byte loop.
+export function createTmuxStream({ rows = () => 24, statusRows = () => 0, onRefresh = () => {} } = {}) {
   let st = G;
   let params = "";
   let head = []; // the first bytes of an OSC: enough to tell which one
-  let oscAt = -1; // where this OSC's ESC is in the current chunk, or -1
-  let oscHomed = false; // the cursor was only reset since the last passthrough
-  let homed = false;
+  let held = null; // an ESC that ended the last chunk, fed again with the next
+  let homed = false; // only tmux's reset since the last passthrough
   let lfRun = 0;
-  let top = 1, bottom = 0; // scroll region, 1-based; bottom 0 = the last row
+  let top = 1, bottom = 0; // scroll region, 1-based; bottom 0 = not set since reset
   let alt = false;
 
   function reset() {
     st = G;
     params = "";
     head = [];
-    oscAt = -1;
-    oscHomed = homed = false;
+    held = null;
+    homed = false;
     lfRun = 0;
     top = 1;
     bottom = 0;
     alt = false;
   }
 
+  /// The rows a capped scroll fills: the region tmux last set, else the
+  /// pane's — every row but the status line.
+  function regionHeight() {
+    const end = bottom || Math.max(1, rows() - (statusRows() || 0));
+    return end - top + 1;
+  }
+
   /// Bytes in, bytes out — the same bytes, plus whatever the cues need
   /// spliced in. Strings (never sent by the PTY path) pass through.
-  function feed(bytes) {
-    if (typeof bytes === "string" || !bytes?.length) return bytes;
+  function feed(input) {
+    if (typeof input === "string" || !input?.length) return input;
+    let bytes = input;
+    if (held) {
+      bytes = new Uint8Array(held.length + input.length);
+      bytes.set(held);
+      bytes.set(input, held.length);
+      held = null;
+    }
     let out = null; // segments, only once something is spliced
     let from = 0;
     let refresh = false;
+    let esc = -1; // the ESC that started the sequence being read
     const splice = (at, ins) => {
       out ??= [];
       out.push(bytes.subarray(from, at), ins);
@@ -119,7 +145,6 @@ export function createTmuxStream({ rows = () => 24, onRefresh = () => {} } = {})
     const oscDone = (end) => {
       const kind = oscKind();
       if (kind === "mark") {
-        if (oscHomed && oscAt >= from) splice(oscAt, RESTORE);
         splice(end, SAVE);
         homed = true;
       } else if (kind === "title") {
@@ -130,7 +155,8 @@ export function createTmuxStream({ rows = () => 24, onRefresh = () => {} } = {})
         }
       }
     };
-    for (let i = 0; i < bytes.length; i++) {
+    let i = 0;
+    for (; i < bytes.length; i++) {
       const b = bytes[i];
       if (st === G) {
         if (b === 0x0a) {
@@ -139,20 +165,27 @@ export function createTmuxStream({ rows = () => 24, onRefresh = () => {} } = {})
           continue;
         }
         if (lfRun) {
-          const height = (bottom || rows()) - top + 1;
+          const height = regionHeight();
           if (!alt && top === 1 && height > 1 && lfRun >= height) splice(i, DROP);
           lfRun = 0;
         }
         if (b === ESC) {
           st = E;
-          oscAt = i;
+          esc = i;
         } else homed = false; // something drawn, or the cursor moved
       } else if (st === E) {
         if (b === 0x5b) { st = CSI; params = ""; }
-        else if (b === 0x5d) { st = OSC; head = []; oscHomed = homed; }
+        else if (b === 0x5d) {
+          st = OSC;
+          head = [];
+          // tmux homed the cursor after the last passthrough and has not
+          // moved it since: put it back where that passthrough was, so this
+          // OSC (the next mark, most likely) lands there too.
+          if (homed) splice(esc, RESTORE);
+        }
         else if (b === 0x50 || b === 0x58 || b === 0x5e || b === 0x5f) { st = STR; homed = false; }
         else if (b >= 0x20 && b <= 0x2f) st = E_INT; // ESC ( B: a charset, part of the reset
-        else if (b === ESC) oscAt = i;
+        else if (b === ESC) esc = i;
         else { st = G; homed = false; }
       } else if (st === E_INT) {
         st = G;
@@ -162,11 +195,11 @@ export function createTmuxStream({ rows = () => 24, onRefresh = () => {} } = {})
           if (b === 0x72 && !/[<=>?]/.test(params)) { // DECSTBM
             const [t, btm] = params.split(";").map((n) => parseInt(n, 10));
             top = t > 0 ? t : 1;
-            bottom = btm > 0 ? btm : 0;
+            bottom = btm > 0 ? btm : rows();
           }
           if (!resetCsi(params, b)) homed = false;
           st = G;
-        } else if (b === ESC) { st = E; oscAt = i; }
+        } else if (b === ESC) { st = E; esc = i; }
         else if (b < 0x20 || b > 0x2f) st = G; // malformed; 0x20-0x2f are intermediates
       } else if (st === OSC) {
         if (b === 0x07) {
@@ -186,12 +219,20 @@ export function createTmuxStream({ rows = () => 24, onRefresh = () => {} } = {})
         st = b === 0x5c ? G : b === ESC ? STR_E : STR;
       }
     }
-    // An OSC whose ESC was in this chunk can't be spliced before next time.
-    if (st === OSC || st === OSC_E) oscAt = -1;
-    else oscAt = -1;
+    // A chunk that ends on an ESC can't tell yet whether an OSC starts there
+    // (and a cursor restore belongs in front of it): keep the ESC back and
+    // read it again in front of the next chunk. Every state an ESC leads to
+    // from here is reached the same way from G.
+    let end = bytes.length;
+    if (st === E) {
+      held = bytes.slice(esc);
+      end = esc;
+      st = G;
+    }
     if (refresh) queueMicrotask(onRefresh);
-    if (!out) return bytes;
-    out.push(bytes.subarray(from));
+    if (!out && end === input.length && bytes === input) return input;
+    out ??= [];
+    out.push(bytes.subarray(from, end));
     let n = 0;
     for (const s of out) n += s.length;
     const merged = new Uint8Array(n);
@@ -227,6 +268,53 @@ export function createTmuxStream({ rows = () => 24, onRefresh = () => {} } = {})
 
 // --- Resizing the way tmux does ---------------------------------------------
 
+/// How much of a tmux client's xterm scrollback is tmux's history, line for
+/// line — what resizeLikeTmux needs before it pulls lines back. Lines that
+/// scroll off once the client has drawn its screen land in both; what is
+/// above that (a restored snapshot, an earlier client's screen) is not
+/// tmux's, and after tmux skips lines its history has lines xterm never got.
+///
+///   drawn()        after each write: the first one after reset() starts
+///                  the count at the top of the client's screen
+///   skipped()      tmux skipped lines above the screen's top row, just now
+///   overwritten()  a resize had tmux paint other rows over the screen's top
+///   known / more   resizeLikeTmux's options
+export function createTmuxSync(term) {
+  let mark = null; // the screen's top row when the count started
+  let more = false; // tmux certainly has history beyond `known`
+  const top = () => {
+    mark?.dispose?.();
+    const b = term.buffer.active;
+    return b.type === "normal" ? term.registerMarker(-b.cursorY) ?? null : null;
+  };
+  return {
+    reset() {
+      mark?.dispose?.();
+      mark = null;
+      more = false;
+    },
+    drawn() {
+      if (!mark) mark = top(); // on a full-screen program's screen: next time
+    },
+    skipped() {
+      mark = top();
+      more = true;
+    },
+    overwritten() {
+      mark = top();
+    },
+    get known() {
+      if (!mark) return 0;
+      const base = term.buffer.normal.baseY;
+      // Trimmed off the top of the scrollback: all of what is left came after.
+      return mark.isDisposed ? base : Math.max(0, base - mark.line);
+    },
+    get more() {
+      return more;
+    },
+  };
+}
+
 /// Resize `term` (an xterm on its main screen, showing a tmux client) to
 /// cols × rows the way tmux resizes the pane behind it, so the rows tmux
 /// repaints land on the rows that carry their markers.
@@ -241,26 +329,61 @@ export function createTmuxStream({ rows = () => 24, onRefresh = () => {} } = {})
 /// So the cursor is put where xterm then does what tmux does, and back (tmux
 /// repositions it with its repaint anyway).
 ///
+/// Pulling is only right while xterm's last scrollback lines are the ones
+/// tmux pulls. `known` is how many of them are certainly tmux's too (lines
+/// both scrolled off since the client attached or tmux last skipped lines —
+/// tmuxSync), and `more` whether tmux certainly has at least as many as
+/// xterm would pull (it does after skipping lines: it kept them). Beyond
+/// `known`:
+///   more      pull anyway — tmux pulls as many — and the pulled rows above
+///             the known ones are about to be painted over with tmux's text;
+///   otherwise don't pull (a fresh window has nothing to pull; xterm's lines
+///             above the attach are a snapshot, not tmux's) — and since tmux
+///             may pull some, every row on the screen may be painted over.
+/// Either way `onOverwrite(from, to)` names those buffer lines, [from, to),
+/// after the resize: once tmux has repainted, a block there that no longer
+/// reads its own command (repaintedAway) goes.
+///
 /// Reaches into xterm's buffer (`_core._bufferService.buffer`, vendored
 /// 6.0.0): without it, it is an ordinary resize.
-export function resizeLikeTmux(term, resize, cols, rows, statusRows = 1) {
+export function resizeLikeTmux(term, resize, cols, rows, { statusRows = 1, known = Infinity, more = true, onOverwrite } = {}) {
   const buf = term.buffer?.active?.type === "normal" ? term._core?._bufferService?.buffer : null;
   if (!buf || typeof buf.y !== "number" || typeof buf.ybase !== "number" || rows === term.rows) {
     return resize(cols, rows);
   }
   const y = buf.y;
   const base = buf.ybase;
-  buf.y = rows > term.rows ? term.rows - 1 : Math.min(term.rows - 1, y + statusRows);
+  const pull = Math.min(rows - term.rows, base); // what xterm pulls with its cursor on the last row
+  const grow = rows > term.rows;
+  const pulls = grow && pull > 0 && (pull <= known || more);
+  let overwritten = null;
+  if (grow && pull > known) overwritten = pulls ? [base - pull, base - Math.max(0, known)] : [base, base + rows];
+  buf.y = !grow ? Math.min(term.rows - 1, y + statusRows) : pulls ? term.rows - 1 : 0;
   try {
     return resize(cols, rows);
   } finally {
     buf.y = Math.max(0, Math.min(rows - 1, y + base - buf.ybase));
+    if (overwritten && onOverwrite) onOverwrite(overwritten[0], overwritten[1]);
   }
 }
 
-// --- The exact text of a block tmux skipped lines of ------------------------
-
 const squash = (l) => l.replace(/\s+/g, "");
+
+/// After tmux repainted rows [from, to) that a resize may have shifted
+/// (resizeLikeTmux onOverwrite): has `span` (a cmdSpans span) lost its
+/// rows? It has when its command row is in there and no longer reads the
+/// command it ran. `rowsText(a, b)` is rows a..b's text. A span with no
+/// command to check (still at its prompt, or C without A) is given the
+/// benefit of the doubt.
+export function repaintedAway(span, from, to, rowsText) {
+  const line = (m) => (m && !m.isDisposed && m.line >= 0 ? m.line : null);
+  const at = line(span.cmdMark);
+  if (!span.command || at == null || at < from || at >= to) return false;
+  const exec = line(span.execMark) ?? at + 1;
+  return !squash(rowsText(at, Math.max(at, exec - 1))).includes(squash(span.command));
+}
+
+// --- The exact text of a block tmux skipped lines of ------------------------
 const trimTail = (lines) => {
   const out = lines.map((l) => l.trimEnd());
   while (out.length && !out[out.length - 1]) out.pop();

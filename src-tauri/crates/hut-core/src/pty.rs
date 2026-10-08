@@ -298,6 +298,19 @@ pub const REFRESH_KEY: char = '\u{10FFFD}';
 pub const COPY_MODE_USER_KEY: u32 = 91;
 pub const COPY_MODE_KEY: char = '\u{10FFFC}';
 
+/// How much history tmux keeps per pane (render_conf's `history-limit`), and
+/// so the deepest a capture can read.
+pub const HISTORY_LIMIT: u32 = 50_000;
+
+/// `capture-pane -S` for the last `history` lines above the screen (`-N`),
+/// or every line tmux kept (`-`) when unbounded or past what it keeps.
+pub fn capture_start(history: Option<u32>) -> String {
+    match history {
+        Some(n) if n < HISTORY_LIMIT => format!("-{n}"),
+        _ => "-".into(),
+    }
+}
+
 /// The whole config. `tmux_bin` is interpolated into the one hook that has
 /// to call tmux back (see below); it is an absolute path locally and the
 /// literal `$TMUXBIN` remotely, where the file is written through an
@@ -367,7 +380,7 @@ pub fn render_conf(style: &TmuxStyle, tmux_bin: &str, version: &str) -> String {
     if has(3, 3) {
         out.push_str("set -g allow-passthrough on\n");
     }
-    out.push_str("set -g history-limit 50000\n");
+    out.push_str(&format!("set -g history-limit {HISTORY_LIMIT}\n"));
     out.push_str("set -g bell-action any\n");
     out.push_str("set -g visual-bell off\n\n");
 
@@ -651,11 +664,12 @@ impl Tmux {
         Ok(())
     }
 
-    /// A pane's whole text — tmux's history and its screen, wrapped lines
+    /// A pane's text — its screen and the last `history` lines of tmux's
+    /// history above it (every line it kept when `None`), wrapped lines
     /// joined — by identity (`hut_…`, matched as [`Tmux::kill`] does). The
     /// exact record of what the shell printed, for a command block whose
     /// rows tmux dropped from the outer screen (tmuxStream.js). Read-only.
-    pub fn capture(&self, session: &str) -> Result<String, CoreError> {
+    pub fn capture(&self, session: &str, history: Option<u32>) -> Result<String, CoreError> {
         check_session(session)?;
         let listing = self.run(&["list-windows", "-a", "-F", "#{window_id}\t#{@hut}\t#{window_name}"])?;
         let id = listing
@@ -667,7 +681,8 @@ impl Tmux {
             })
             .ok_or_else(|| CoreError::Process(format!("no tmux window for {session}")))?;
         check_window_id(&id)?;
-        self.run(&["capture-pane", "-p", "-J", "-S", "-", "-E", "-", "-t", &id])
+        let start = capture_start(history);
+        self.run(&["capture-pane", "-p", "-J", "-S", &start, "-E", "-", "-t", &id])
     }
 
     /// Load the config into a running server (a theme switch); no server
