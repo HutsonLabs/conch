@@ -160,14 +160,14 @@ where
 {
     let open = std::sync::Arc::new(open);
     loop {
-        let Ok((mut tcp, peer)) = listener.accept().await else {
+        let Ok((mut tcp, from)) = listener.accept().await else {
             // EMFILE and friends: back off rather than spin.
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
             continue;
         };
         let open = open.clone();
         tokio::spawn(async move {
-            let Ok(mut far) = open(peer).await else { return };
+            let Ok(mut far) = open(from).await else { return };
             let _ = tokio::io::copy_bidirectional(&mut tcp, &mut far).await;
         });
     }
@@ -210,10 +210,10 @@ pub fn ports_forward(
         let (conn, target) = (info.conn.clone(), info.remote_host.clone());
         tauri::async_runtime::spawn(async move {
             let Ok(listener) = tokio::net::TcpListener::from_std(std_listener) else { return };
-            serve(listener, move |peer| {
+            serve(listener, move |from| {
                 let (app, conn, target) = (handle.clone(), conn.clone(), target.clone());
                 async move {
-                    let channel = app.state::<SshManager>().direct_tcpip(&conn, &target, remote_port, peer).await?;
+                    let channel = app.state::<SshManager>().direct_tcpip(&conn, &target, remote_port, from).await?;
                     Ok(channel.into_stream())
                 }
             })
@@ -397,9 +397,9 @@ mod tests {
             front.set_nonblocking(true).unwrap();
             let local = front.local_addr().unwrap();
             let (m, c) = (mgr.clone(), conn.clone());
-            tokio::spawn(serve(tokio::net::TcpListener::from_std(front).unwrap(), move |peer| {
+            tokio::spawn(serve(tokio::net::TcpListener::from_std(front).unwrap(), move |from| {
                 let (m, c) = (m.clone(), c.clone());
-                async move { Ok(m.direct_tcpip(&c, "localhost", port, peer).await?.into_stream()) }
+                async move { Ok(m.direct_tcpip(&c, "localhost", port, from).await?.into_stream()) }
             }));
             // Two requests, one after the other, both on the one pooled session.
             for _ in 0..2 {
