@@ -793,6 +793,18 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             j(crate::ssh::ssh_forget_host_key(arg(&a, "hostname")?, arg(&a, "port")?)?)
         }
         "ssh_config_hosts" => j(crate::ssh::ssh_config_hosts()),
+        // Remote ports (ports.rs): the scan and the forward ride the
+        // workspace's own SSH session, never its hut-server.
+        "ports_scan" => j(crate::ports::ports_scan(app.state(), arg(&a, "conn")?)?),
+        "ports_forward" => j(crate::ports::ports_forward(
+            app.clone(),
+            arg(&a, "conn")?,
+            arg(&a, "remoteHost")?,
+            arg(&a, "remotePort")?,
+            arg(&a, "localPort")?,
+        )?),
+        "ports_unforward" => j(crate::ports::ports_unforward(app.clone(), arg(&a, "id")?)),
+        "ports_list" => j(crate::ports::ports_list(app.state())),
         "ide_tool_result" => {
             j(crate::ide::ide_tool_result(app.state(), arg(&a, "id")?, arg(&a, "result")?)?)
         }

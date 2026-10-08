@@ -17,6 +17,7 @@ mod lsp;
 mod lsp_install;
 mod nav;
 mod new_agent;
+mod ports;
 mod quick;
 mod remote;
 mod scratch;
@@ -2452,6 +2453,7 @@ fn main() {
             app.manage(UpdateAvailable::default());
             app.manage(workspace::WorkspaceState::default());
             app.manage(ssh::SshManager::default());
+            app.manage(ports::PortForwards::default());
             // SSH workspaces' hut-server sessions, made by their first command.
             app.manage(remote::session::for_app(app.handle().clone()));
             // Which retry at once when the Mac wakes or its network changes.
@@ -2632,6 +2634,10 @@ fn main() {
             ssh::ssh_install_key,
             ssh::ssh_forget_host_key,
             ssh::ssh_config_hosts,
+            ports::ports_scan,
+            ports::ports_forward,
+            ports::ports_unforward,
+            ports::ports_list,
             ide::ide_tool_result,
             asset_grant_dir,
             scratch::scratch_write,

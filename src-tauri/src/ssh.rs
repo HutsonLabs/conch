@@ -51,7 +51,7 @@ pub(crate) fn block_on<F: std::future::Future>(fut: F) -> F::Output {
 // The shared connection descriptor, carried by every workspace command.
 // Absence (a `None` on the command) means "local"; presence names the SSH
 // host, whose hut-server session runs the command (web::dispatch).
-#[derive(serde::Deserialize, Clone, Hash, Eq, PartialEq, Debug)]
+#[derive(serde::Deserialize, serde::Serialize, Clone, Hash, Eq, PartialEq, Debug)]
 pub struct SshConn {
     pub host: String,
     pub user: Option<String>,
@@ -607,6 +607,25 @@ impl SshManager {
         if evicted {
             self.emit_state(&key, false);
         }
+    }
+
+    /// Open a `direct-tcpip` channel on the pooled connection: the host's
+    /// sshd connects to `host:port` on its side and the channel carries the
+    /// bytes, as `ssh -L` does — but on the session the workspace already
+    /// has, not a new ssh process (ports.rs, the Ports panel's forwards).
+    /// `origin` is the local peer, reported to the host as the originator.
+    pub async fn direct_tcpip(
+        &self,
+        conn: &SshConn,
+        host: &str,
+        port: u16,
+        origin: std::net::SocketAddr,
+    ) -> Result<Channel<client::Msg>, String> {
+        let handle = self.connection(conn).await?;
+        handle
+            .channel_open_direct_tcpip(host, port as u32, origin.ip().to_string(), origin.port() as u32)
+            .await
+            .map_err(|e| e.to_string())
     }
 
     // Ask the remote to forward a port back to us, which our handler bridges to

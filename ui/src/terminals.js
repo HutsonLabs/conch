@@ -43,7 +43,7 @@ import { createOutputCursor } from "./replayCursor.js";
 import { createSpawnGate } from "./spawnGate.js";
 import { createCmdSpans } from "./cmdSpans.js";
 import { outputName } from "./cmdHistory.js";
-import { openExternal } from "./links.js";
+import { noteOutput, noteEnter, forgetShell, openTermLink } from "./portsUi.js";
 import { attachPathLinks } from "./termLinks.js";
 import { xtversionReply } from "./xtversion.js";
 import { imageAddonOptions, ptyPixels } from "./termImages.js";
@@ -484,8 +484,10 @@ function allocId() {
 function makePane(tab, { id, n }) {
   const host = el("div", "term-split");
   tab.host.appendChild(host);
+  // `conn` is the host the shell is on (tabs belong to the anchor they were
+  // made for, parked or not): what the Ports watch reads and forwards for.
   const pane = { id, n, tab, term: null, fit: null, search: null, webgl: null, images: null, host,
-    gate: createSpawnGate(), title: `Shell ${n}` };
+    gate: createSpawnGate(), title: `Shell ${n}`, conn: anchor?.connection ?? null };
   tab.panes.set(id, pane);
   applySplits(tab); // position the host before xterm measures it
 
@@ -504,14 +506,19 @@ function makePane(tab, { id, n }) {
     macOptionClickForcesSelection: true,
     scrollback: settings().termScrollback,
     theme: terminalTheme(),
+    // OSC 8 hyperlinks. xterm's default handler confirm()s and window.open()s,
+    // both no-ops in the webview; this one goes where a WebLinksAddon click
+    // goes (a remote localhost link to its forward — portsUi.js).
+    linkHandler: { activate: (_e, uri) => openTermLink(uri, pane.conn) },
   });
   const fit = new FitAddon();
   const search = new SearchAddon(); // ⌘F, driven by find.js
   term.loadAddon(fit);
   term.loadAddon(search);
   // The addon's default handler is window.open(), a silent no-op in the
-  // webview — route clicks through the opener plugin instead.
-  term.loadAddon(new WebLinksAddon((_e, uri) => openExternal(uri)));
+  // webview — route clicks through the opener plugin instead (by way of the
+  // Ports watch, which sends a remote shell's localhost link to its forward).
+  term.loadAddon(new WebLinksAddon((_e, uri) => openTermLink(uri, pane.conn)));
   term.open(host);
   // File paths in output (compiler/test locations) become ⌘-clickable links
   // into the editor pane. Registered after open; term.dispose() tears it down.
@@ -606,6 +613,7 @@ function makePane(tab, { id, n }) {
   // output) and re-broadcast as the agent-awareness hook.
   term.parser.registerOscHandler(133, (data) => {
     const [kind, ...rest] = data.split(";");
+    pane.integrated = true; // the Ports watch trusts running() over the title now
     handleOsc133(pane, kind, rest);
     // C names the command the moment it starts: `claude⏎` broadcast into
     // every shell drops those panes out before their agent can be answered.
@@ -731,6 +739,9 @@ function makePane(tab, { id, n }) {
       return;
     }
     invoke("pty_write", { termId: id, data });
+    // Return in a remote shell may be a dev server starting: the Ports watch
+    // reads the host's listeners for a while (portsUi.js).
+    if (pane.conn && data.includes("\r")) noteEnter(pane.conn);
     // Broadcasting: the same bytes to every other target, each its own
     // pty_write — local and SSH panes alike. Only what was typed: onData also
     // carries xterm's own replies (device attributes, mouse and focus reports),
@@ -921,6 +932,24 @@ export function activeShells() {
         cwd: pane.osc7?.path ?? null,
         focused: tab === active && tab.focus === pane.id,
         bracketed: !!pane.term?.modes?.bracketedPasteMode,
+      });
+    }
+  }
+  return out;
+}
+
+/// Every shell on an SSH host, parked workspaces included, with what
+/// ports.js paneBusy needs to say whether it is running something: the
+/// Ports watch reads a host's listeners only while one of these is busy.
+export function remoteShells() {
+  const out = [];
+  for (const tab of allTabs()) {
+    for (const pane of tab.panes.values()) {
+      if (!pane.conn) continue;
+      out.push({
+        termId: pane.id, conn: pane.conn,
+        running: !!pane.spans?.running(), integrated: !!pane.integrated,
+        title: pane.rawTitle ?? "",
       });
     }
   }
@@ -1324,6 +1353,8 @@ async function wire(tab, pane) {
       // The cursor dedups, trims overlaps, and pulls gaps from the server
       // ring (see replayCursor.js); webview frames (no seq) pass through.
       pane.cursor.onFrame(e.payload.seq ?? null, new Uint8Array(e.payload.bytes));
+      // A remote shell's localhost URLs are the Ports watch's first signal.
+      if (pane.conn) noteOutput(pane.id, pane.conn, e.payload.bytes);
     }),
     listen(`pty://exit/${pane.id}`, (e) => {
       // Ignore the exit from a shell we deliberately replaced — including one
@@ -1691,6 +1722,7 @@ function destroyPane(pane, { keepSession = false } = {}) {
   invoke("pty_kill", { termId: pane.id });
   if (!keepSession) dropShell(pane.id, anchor?.connection ?? null);
   pane.unlisten?.();
+  forgetShell(pane.id);
   // A deferred resize for a pane that no longer exists would reach a dead
   // termId; harmless (the invoke rejects and is swallowed) but pointless.
   pane.resizeGate?.cancel();
