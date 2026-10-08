@@ -3415,6 +3415,13 @@ mod tests {
         })
     }
 
+    /// A directory made (and written into) under a watch: FSEvents reports
+    /// the new directory, inotify reports it against its parent — the file
+    /// inside lands before a watch on the new directory can exist.
+    fn saw_new_dir(events: &[Value], root: &Path, dir: &Path) -> bool {
+        saw_change(events, root, dir) || saw_change(events, root, dir.parent().unwrap())
+    }
+
     /// An edit a host's language server asks the window to apply
     /// (`lsp://apply-edit`, its WorkspaceEdit) also names the host it came
     /// from as `conn`, so the window applies it to that host's files even
@@ -3731,7 +3738,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(300)).await;
         std::fs::create_dir_all(repo.join("after")).unwrap();
         std::fs::write(repo.join("after/x.txt"), "x").unwrap();
-        assert!(eventually(|| saw_change(&h.events("fs://changed"), &repo, &repo.join("after"))).await, "the watch fires again");
+        assert!(eventually(|| saw_new_dir(&h.events("fs://changed"), &repo, &repo.join("after"))).await, "the watch fires again");
         assert_eq!(h.events("remote://restarted").len(), 1, "one note");
     }
 
@@ -3885,7 +3892,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(300)).await;
         std::fs::create_dir_all(root.join("later")).unwrap();
         std::fs::write(root.join("later/x"), "x").unwrap();
-        assert!(eventually(|| saw_change(&named(&events, "fs://changed"), &root, &root.join("later"))).await, "the watch survived");
+        assert!(eventually(|| saw_new_dir(&named(&events, "fs://changed"), &root, &root.join("later"))).await, "the watch survived");
     }
 
     /// A watch and an unwatch that were still unacknowledged when their
@@ -3933,7 +3940,7 @@ mod tests {
         std::fs::create_dir_all(repo.join("after")).unwrap();
         std::fs::write(repo.join("after/x.txt"), "x").unwrap();
         assert!(
-            eventually(|| saw_change(&named(&events, "fs://changed"), &repo, &repo.join("after"))).await,
+            eventually(|| saw_new_dir(&named(&events, "fs://changed"), &repo, &repo.join("after"))).await,
             "the watch asked for during the crash is live on the fresh daemon"
         );
         events.lock().unwrap().clear();
