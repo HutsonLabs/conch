@@ -867,6 +867,16 @@ pub fn git_file_diff(
     Ok(out)
 }
 
+/// The agent review's base (#3): every change against HEAD under `path`,
+/// each with its HEAD text, in one call. hut-core's, the same function an
+/// SSH host's hut-server answers with.
+#[tauri::command(async)]
+pub fn git_review_base(path: String, conn: Option<SshConn>) -> Result<serde_json::Value, String> {
+    crate::remote::local_only(conn.as_ref())?;
+    let base = hut_core::repo::review_base(std::path::Path::new(&path)).map_err(|e| e.to_string())?;
+    serde_json::to_value(base).map_err(|e| e.to_string())
+}
+
 /// Arguments for the editor gutter's diff of one file against the index
 /// (#61): -U0 keeps the hunks tight (no context to walk, so a hunk is exactly
 /// its changed lines); --no-color and --no-ext-diff pin the plain unified

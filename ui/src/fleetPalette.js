@@ -14,6 +14,8 @@
 // blocked on its prompt, so nothing here claims to answer it. Dead agents
 // are pruned by the listing after 14 days.
 //
+// ⌘⇧Y opens the selected agent's change review (agentReviewUi.js).
+//
 // ↵ opens the selected agent's own session in a terminal tab; ⌘↵ opens AND
 // anchors — it activates (or, for a local agent, creates via anchorFolder)
 // the anchor for that agent's cwd + host and binds the agent to it, so the
@@ -54,6 +56,13 @@ export function _setFleetFetchForTest(fn) {
 let runTab = async (command) => (await import("./terminals.js")).runInNewTab(command);
 export function _setRunInNewTabForTest(fn) {
   runTab = fn;
+}
+// ⌘⇧Y reviews the selected agent's changes (agentReviewUi.js, #3) — an
+// editor view tab, so its graph is the editor's and arrives on demand, behind
+// a seam like the terminal above.
+let reviewIt = async (agent) => (await import("./agentReviewUi.js")).reviewAgent(agent);
+export function _setReviewForTest(fn) {
+  reviewIt = fn;
 }
 // The toast, seamed too: toast.js keeps its host element from whichever test
 // file touched it first, so the tests read what was said here instead.
@@ -372,6 +381,15 @@ function onKey(e) {
   } else if (e.key === "Enter") {
     e.preventDefault();
     choose(flat[sel], { anchor: !!e.metaKey });
+  } else if (e.metaKey && e.key === "Y") {
+    // ⌘⇧Y (bound on the capital, as keys.js binds it): the global chord,
+    // here for the selected row — what it changed, to keep or undo. Read-only
+    // toward the agent, like the rest of the palette.
+    e.preventDefault();
+    const agent = flat[sel];
+    if (!agent) return;
+    closeFleetPalette();
+    reviewIt(agent);
   }
 }
 
@@ -391,6 +409,7 @@ const SEARCH_SVG =
 const FOOT_HINTS = [
   ["↵", "open"],
   ["⌘↵", "open + anchor"],
+  ["⌘⇧Y", "review changes"],
   ["esc", "close"],
 ];
 

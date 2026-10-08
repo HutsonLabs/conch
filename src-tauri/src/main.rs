@@ -2625,6 +2625,7 @@ fn main() {
             worktrees::git_branches,
             worktrees::git_checkout,
             worktrees::git_file_diff,
+            worktrees::git_review_base,
             worktrees::git_gutter_diff,
             worktrees::git_stage,
             worktrees::git_unstage,

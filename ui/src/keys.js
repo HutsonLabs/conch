@@ -156,6 +156,17 @@ export const KEYMAP = [
       // surface and opens over whatever panel is up.
       { keys: "⌘⇧A", label: "Agents everywhere — the fleet palette", on: ["A"],
         run: () => openFleetPalette() },
+      // The agent change review (agentReviewUi.js, #3): the workspace's
+      // agent's changes, per turn and per hunk, to keep, stage or undo; the
+      // same chord closes it. The mockup's ⌘⇧R is Reconnect's (Recovery,
+      // below), and ⌘⇧D stays retired with the surface it used to open
+      // (noFleetNotify.test.js). Y, beside ⌘⌥Y's one-file history: this is
+      // every file's, as one agent changed them. Nothing else binds it —
+      // not this table, editorKeymap.js, CodeMirror's defaults (redo is
+      // ⌘⇧Z on a Mac) or the menu bar. Loaded on first use: the review's
+      // graph is the editor's.
+      { keys: "⌘⇧Y", label: "Review the agent's changes — keep, stage or undo each hunk", on: ["Y"],
+        run: () => import("./agentReviewUi.js").then((m) => m.toggleAgentReview()) },
       // The new-agent dialog (newAgent.js), bound on the capital like ⌘⇧A.
       // Sent as the `new-agent-open` event initNewAgent claims rather than
       // imported: the dialog's graph has no business loading with the keymap.
@@ -331,6 +342,10 @@ export const KEYMAP = [
       // reach this table ("⌥ is Meta in the terminal"), so neither collides.
       { keys: "⌥↩", label: "Multibuffer: open the file at the excerpt" },
       { keys: "⌘⌥↩", label: "Multibuffer: replace every match (⌘S writes the files)" },
+      // The agent review's own keys (agentReviewUi.js), in its read-only
+      // buffer, where ⌥⌫ has nothing to delete and j / k nothing to type.
+      { keys: "⌥⌫ ⌥S ⌥↩", label: "Agent review: undo / stage / keep the hunk — ⌥⇧⌫ / ⌥⇧↩ the whole file" },
+      { keys: "j k ]f [f", label: "Agent review: next / previous hunk, next / previous file" },
       { keys: "⌥\\", label: "Suggest a completion from claude (ghost text)" },
       { keys: "⇥", label: "Accept the suggestion — Esc dismisses it" },
     ],
