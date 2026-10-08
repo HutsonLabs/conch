@@ -1339,9 +1339,10 @@ fn history_read(hash: String, conn: Option<SshConn>) -> Result<String, String> {
     hut_core::history::read_cmd(&hash).map_err(|e| e.to_string())
 }
 
-/// Record a restore the timeline is about to save (`from`: the restored
-/// version's timestamp), so the timeline names it and it can itself be
-/// undone. The editor's save that follows writes the file.
+/// Announce a restore the timeline is about to save (`from`: the restored
+/// version's timestamp) and return its text's hash. Nothing is recorded
+/// here: the editor's save of exactly that text, if it lands, is what the
+/// host records as the restore — so a save that never happens leaves no entry.
 #[tauri::command(async)]
 fn history_record(path: String, contents: String, from: Option<u64>, conn: Option<SshConn>) -> Result<serde_json::Value, String> {
     remote::local_only(conn.as_ref())?;
