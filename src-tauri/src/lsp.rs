@@ -421,11 +421,13 @@ impl Server {
     /// unless we closed it ourselves, in which case whoever killed it is
     /// already telling the story (a restart's `starting`, or app exit).
     fn on_eof(&self) {
-        self.alive.store(false, Ordering::SeqCst);
-        self.pending.lock().unwrap().clear(); // wakes waiters with an error
+        // The book first: whoever the next two lines release (a waiter, or
+        // anyone watching `alive`) must already read `exited` there.
         if !self.killed.load(Ordering::SeqCst) {
             self.book.set(self.app.as_ref(), &self.key, ServerStatus::Exited, None);
         }
+        self.alive.store(false, Ordering::SeqCst);
+        self.pending.lock().unwrap().clear(); // wakes waiters with an error
     }
 }
 
