@@ -227,6 +227,13 @@ export const KEYMAP = [
       // cycler below: splits win while the terminal has focus, and ←/→ fall
       // through to the panes at the tree's edge).
       { keys: "⌘⌥←→↑↓", label: "Focus the neighbouring split" },
+      // iTerm2's chord for the same feature, bound on the capital like ⌘⇧S.
+      // Unguarded: from the editor it brings the terminal forward and starts
+      // there (main.js), and the banner that follows is the confirmation.
+      // ⌘-click toggling a pane is the module's own (terminals.js).
+      { keys: "⌘⇧I", label: "Broadcast input to every pane in the tab — on / off", on: ["I"],
+        run: () => api.toggleBroadcast() },
+      { keys: "⌘-click", label: "Add a pane to the broadcast, or leave it out" },
       // Also needs OSC 133 — without marks nothing was ever recorded, and the
       // palette says so rather than opening empty. ⌃R is deliberately left
       // alone: that reflex belongs to the shell's own reverse-search, and the

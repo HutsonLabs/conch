@@ -54,6 +54,10 @@ import { planSwitch, planCapChange, planRemove } from "./anchorRetain.js";
 import { terminalTheme } from "./theme.js";
 import { needsConfirm } from "./pasteGate.js";
 import { confirmPaste } from "./pasteConfirm.js";
+import {
+  isAgentPane, startCast, toggleTarget, syncPanes, excludeAgent, fanTargets, touch,
+  idleLeft, castLabel,
+} from "./broadcast.js";
 import { canReadClipboard, copyText, readClipboard } from "./clipboard.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import {
@@ -76,8 +80,9 @@ const MIN_PANE = 80; // px — a divider drag can't shrink a split below this
 // ui/vendor/xterm/README.md when the bundle is re-vendored.
 const XTVERSION_NAME = "xterm.js(6.0.0)";
 
-// tabs: [{ tid, n, host, tree, panes: Map<termId, pane>, focus, divs }]
-// pane: { id, n, term, fit, search, webgl, host, gate, cursor, title, unlisten }
+// tabs: [{ tid, n, host, tree, panes: Map<termId, pane>, focus, divs, cast }]
+// pane: { id, n, tab, term, fit, search, webgl, host, gate, cursor, title, unlisten }
+// `cast` is the tab's broadcast (broadcast.js), null while it is off.
 let tabs = []; // the ACTIVE workspace's tabs
 let strip = null;
 let active = null; // the active tab object, or null before the first anchor
@@ -153,22 +158,37 @@ function hintMouseSelection() {
 /// gate flags it. term.paste() applies bracketed-paste wrapping (or the \n→\r
 /// fallback for programs that never opted in) before the bytes reach onData →
 /// pty_write, so the confirmation wraps *before* the write.
-async function pasteToPane(pane, text) {
+///
+/// `fan` is set by the user's own paste gestures (⌘V, the context menu): with
+/// the tab broadcasting, the text goes to every target too. Each target gets
+/// its own term.paste(), so each is wrapped for *its* program's bracketed
+/// mode — forwarding the source's wrapped bytes would hand \e[200~ to a
+/// receiver that never asked for it. The dialog runs once for the group: if
+/// any receiver's gate would stop, the whole paste stops, and says how many
+/// shells it is for. (The pastes' own onData is not a keystroke, so it is
+/// never fanned out a second time — see castTyped.)
+async function pasteToPane(pane, text, { fan = false } = {}) {
   if (!text) return;
+  const receivers = () => [pane, ...(fan ? castOthers(pane) : [])];
   // The receiver's own bracketed-paste mode is the gate's main input: when it
   // is on, term.paste() wraps the text in \e[200~ … \e[201~ and the program
   // inserts it instead of running it, so there is nothing to warn about.
-  const bracketed = !!pane.term.modes?.bracketedPasteMode;
-  const { confirm, lineCount } = needsConfirm(text, {
-    sessionOverride: pane.pasteUnguarded,
-    bracketed,
-  });
-  if (confirm) {
-    const { ok, dontAsk } = await confirmPaste(text, lineCount);
+  const asked = receivers();
+  const gates = asked.map((p) => needsConfirm(text, {
+    sessionOverride: p.pasteUnguarded,
+    bracketed: !!p.term.modes?.bracketedPasteMode,
+  }));
+  if (gates.some((g) => g.confirm)) {
+    const { ok, dontAsk } = await confirmPaste(text, gates[0].lineCount, { targets: gates.length });
     if (!ok) return;
-    if (dontAsk) pane.pasteUnguarded = true;
+    if (dontAsk) for (const p of asked) p.pasteUnguarded = true;
   }
-  pane.term.paste(text);
+  // Asked again after the dialog: a pane may have closed, or the broadcast
+  // stopped, while it was up — and one that joined meanwhile wasn't asked for.
+  const now = receivers();
+  const all = asked.filter((p) => now.includes(p));
+  if (all.length > 1) pane.tab.cast = touch(pane.tab.cast, Date.now());
+  for (const p of all) p.term.paste(text);
 }
 
 /// Whether ⌘C has something to copy — keys.js's guard, so a selection-less ⌘C
@@ -402,7 +422,7 @@ function allocId() {
 function makePane(tab, { id, n }) {
   const host = el("div", "term-split");
   tab.host.appendChild(host);
-  const pane = { id, n, term: null, fit: null, search: null, webgl: null, host,
+  const pane = { id, n, tab, term: null, fit: null, search: null, webgl: null, host,
     gate: createSpawnGate(), title: `Shell ${n}` };
   tab.panes.set(id, pane);
   applySplits(tab); // position the host before xterm measures it
@@ -465,7 +485,13 @@ function makePane(tab, { id, n }) {
 
   // The shell's own OSC 0/2 title (zsh and friends set it per command) beats a
   // numbered placeholder.
-  term.onTitleChange((t) => setTitle(pane, tab, cleanTitle(t) || `Shell ${n}`));
+  // The raw title is kept too: its animation frame is how broadcast.js tells
+  // an agent TUI from a shell.
+  term.onTitleChange((t) => {
+    pane.rawTitle = t;
+    setTitle(pane, tab, cleanTitle(t) || `Shell ${n}`);
+    castCheckAgent(tab, pane);
+  });
   search.onDidChangeResults((r) => {
     if (tab === active && tab.focus === id) searchResultsCb?.(r);
   });
@@ -491,10 +517,25 @@ function makePane(tab, { id, n }) {
     (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
-      pasteToPane(pane, ev.clipboardData?.getData("text/plain") ?? "");
+      pasteToPane(pane, ev.clipboardData?.getData("text/plain") ?? "", { fan: true });
     },
     true,
   );
+
+  // Broadcast (⌘⇧I): ⌘-click puts a pane in or takes it out. Taken in the
+  // capture phase at the host, all three events of the click, so xterm never
+  // sees it — no focus move, no ⌘-click link opening under the pointer.
+  // Outside a broadcast ⌘-click is xterm's and the links' as before.
+  const castClick = (ev) => {
+    if (!tab.cast || !ev.metaKey || ev.button !== 0) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (ev.type === "mousedown") castToggle(tab, id);
+  };
+  for (const t of ["mousedown", "mouseup", "click"]) host.addEventListener(t, castClick, true);
+  // IME text reaches onData from a timer after compositionend, outside the
+  // event — castTyped accepts it by time instead.
+  host.addEventListener("compositionend", () => { pane.composedAt = performance.now(); }, true);
 
   // --- OSC 133 shell-integration markers ---
   // A=prompt start, B=prompt end (input starts), C=command executed, D=done.
@@ -503,6 +544,9 @@ function makePane(tab, { id, n }) {
   term.parser.registerOscHandler(133, (data) => {
     const [kind, ...rest] = data.split(";");
     handleOsc133(pane, kind, rest);
+    // C names the command the moment it starts: `claude⏎` broadcast into
+    // every shell drops those panes out before their agent can be answered.
+    if (kind === "C") castCheckAgent(tab, pane);
     window.dispatchEvent(
       new CustomEvent("shell-integration", { detail: { kind, rest, termId: id } }),
     );
@@ -569,7 +613,7 @@ function makePane(tab, { id, n }) {
       // browser's own paste can (clipboard.js) — so say that instead of
       // offering a row that would quietly do nothing.
       canReadClipboard()
-        ? { label: "Paste", run: async () => pasteToPane(pane, await readClipboard()) }
+        ? { label: "Paste", run: async () => pasteToPane(pane, await readClipboard(), { fan: true }) }
         : { label: "Paste — use ⌘V / ⌃V (needs https)", disabled: true, run: () => {} },
       // Only offered when OSC 133 has delimited a finished command whose
       // output rows are still in the buffer (cmdSpans.lastOutput).
@@ -602,6 +646,13 @@ function makePane(tab, { id, n }) {
         ? [{ label: "Close split", run: () => closeSplit(tab, id) }]
         : []),
       "-",
+      ...(tab.cast
+        ? [{ label: tab.cast.targets.has(id) ? "Leave out of the broadcast (⌘-click)"
+              : "Add to the broadcast (⌘-click)", run: () => castToggle(tab, id) },
+           { label: "Stop broadcasting (⌘⇧I)", run: () => stopCast(tab) }]
+        : tab.panes.size > 1
+          ? [{ label: "Broadcast input to this tab (⌘⇧I)", run: () => toggleBroadcast() }]
+          : []),
       { label: "Clear", run: () => term.clear() },
       { label: "Restart shell", run: () => restart(tab, pane) },
     ]);
@@ -617,6 +668,11 @@ function makePane(tab, { id, n }) {
       return;
     }
     invoke("pty_write", { termId: id, data });
+    // Broadcasting: the same bytes to every other target, each its own
+    // pty_write — local and SSH panes alike. Only what was typed: onData also
+    // carries xterm's own replies (device attributes, mouse and focus reports),
+    // and those answer this pane's program, nobody else's.
+    if (tab.cast && castTyped(pane)) castFan(tab, pane, data);
   });
   // The xterm reflows on every frame; the PTY only hears the size the drag
   // settled on. See ptyResize.js for why that difference matters.
@@ -969,6 +1025,7 @@ export async function splitActive(dir) {
   tab.tree = tree;
   const pane = makePane(tab, alloc);
   renderStrip();
+  castSync(tab); // a split of a broadcasting tab joins it
   saveTrees();
   await wire(tab, pane);
   setFocus(tab, pane);
@@ -997,6 +1054,7 @@ export function closeSplit(tab, paneId) {
     setFocus(tab, tab.panes.get(leafIds(tab.tree)[0]));
   }
   renderStrip();
+  castSync(tab);
   fitNow();
   saveTrees();
   if (tab === active && isVisible()) focusedPaneOf(tab)?.term.focus();
@@ -1159,6 +1217,162 @@ async function wire(tab, pane) {
   };
 }
 
+// --- Broadcast input (⌘⇧I) ---
+// The rules — who is a target, the agent default, the idle limit — are
+// broadcast.js's; this half fans the bytes out and paints the state. One
+// banner above the stack speaks for the tab in front (a hidden tab's
+// broadcast keeps its state and its idle clock, and nothing can type into it).
+
+let castBanner = null;
+let castBannerText = null;
+
+/// What broadcast.js needs to know about a pane: its id, and whether an agent
+/// is running in it — read off the raw title and the command OSC 133 saw start.
+const castInfo = (pane) => ({
+  id: pane.id,
+  agent: isAgentPane({ title: pane.rawTitle ?? "", command: pane.spans?.running()?.command ?? "" }),
+});
+
+// The events a keystroke reaches onData inside. window.event is the event
+// being dispatched right now (undefined between events), so this is exact for
+// typing — xterm's key handlers call onData synchronously — and leaves out the
+// mouse/focus reports and query replies that come through onData too.
+const TYPED_EVENTS = new Set(["keydown", "keypress", "input"]);
+const castTyped = (pane) =>
+  TYPED_EVENTS.has(window.event?.type) || performance.now() - (pane.composedAt ?? -Infinity) < 50;
+
+/// The panes a paste or a keystroke in `pane` also goes to — not ones whose
+/// link is down (that card answers ⏎ and ⎋ itself; a broadcast ⏎ must not
+/// redial four hosts).
+function castOthers(pane) {
+  const tab = pane.tab;
+  if (!tab?.cast) return [];
+  return fanTargets(tab.cast, pane.id)
+    .map((pid) => tab.panes.get(pid))
+    .filter((p) => p && !p.link?.active);
+}
+
+function castFan(tab, pane, data) {
+  const others = castOthers(pane);
+  if (!others.length) return;
+  tab.cast = touch(tab.cast, Date.now());
+  for (const p of others) invoke("pty_write", { termId: p.id, data });
+}
+
+/// ⌘⇧I — start or stop broadcasting in the tab in front.
+export function toggleBroadcast() {
+  const tab = active;
+  if (!tab) return;
+  if (tab.cast) {
+    stopCast(tab);
+    return;
+  }
+  if (tab.panes.size < 2) {
+    toast("Broadcast sends to the other panes of this tab — split it first (⌘D)", "info");
+    return;
+  }
+  tab.cast = startCast([...tab.panes.values()].map(castInfo), Date.now());
+  armCastIdle(tab);
+  paintCast(tab);
+  const left = tab.panes.size - tab.cast.targets.size;
+  if (left) toast(`${left} agent pane${left > 1 ? "s" : ""} left out — ⌘-click to add`, "info");
+}
+
+function stopCast(tab, why = null) {
+  if (!tab.cast) return;
+  clearTimeout(tab.castTimer);
+  tab.cast = null;
+  paintCast(tab);
+  if (why) toast(why, "info");
+}
+
+/// The idle limit, as one timer that re-arms for whatever is left rather than
+/// a reset on every keystroke.
+function armCastIdle(tab) {
+  clearTimeout(tab.castTimer);
+  if (!tab.cast) return;
+  tab.castTimer = setTimeout(() => {
+    if (!tab.cast) return;
+    if (idleLeft(tab.cast, Date.now()) > 0) armCastIdle(tab);
+    else stopCast(tab, "Broadcast stopped after 10 minutes without input");
+  }, Math.max(1000, idleLeft(tab.cast, Date.now())));
+}
+
+function castToggle(tab, id) {
+  if (!tab.cast) return;
+  tab.cast = toggleTarget(tab.cast, id);
+  paintCast(tab);
+}
+
+/// Follow a split or a close. One pane left is nothing to broadcast to.
+function castSync(tab) {
+  if (!tab.cast) return;
+  if (tab.panes.size < 2) {
+    stopCast(tab, "Broadcast stopped — one pane left");
+    return;
+  }
+  tab.cast = syncPanes(tab.cast, [...tab.panes.values()].map(castInfo));
+  paintCast(tab);
+}
+
+/// A target pane started an agent (its title or its OSC 133 command says so):
+/// out it goes, and the toast names it.
+function castCheckAgent(tab, pane) {
+  if (!tab.cast?.targets.has(pane.id) || !castInfo(pane).agent) return;
+  const next = excludeAgent(tab.cast, pane.id);
+  if (next === tab.cast) return;
+  tab.cast = next;
+  paintCast(tab);
+  toast(`${pane.title} left out of the broadcast — an agent is running in it`, "info");
+}
+
+/// Outline the targets, dim the rest, and (for the tab in front) put the
+/// banner up or take it down.
+function paintCast(tab) {
+  const cast = tab.cast;
+  if (cast) tab.host.dataset.cast = "on";
+  else delete tab.host.dataset.cast;
+  for (const p of tab.panes.values()) {
+    const on = !!cast?.targets.has(p.id);
+    p.host.classList.toggle("cast-on", !!cast && on);
+    p.host.classList.toggle("cast-off", !!cast && !on);
+    if (cast && !on) {
+      p.castTag ??= p.host.appendChild(el("div", "cast-tag"));
+      p.castTag.textContent = castInfo(p).agent ? "agent · excluded" : "excluded";
+    } else {
+      p.castTag?.remove();
+      p.castTag = null;
+    }
+  }
+  if (tab === active) paintCastBanner();
+}
+
+function paintCastBanner() {
+  if (!castBanner) return;
+  const cast = active?.cast;
+  castBanner.hidden = !cast;
+  if (cast) castBannerText.textContent = castLabel(cast, active.panes.size);
+}
+
+function makeCastBanner() {
+  castBanner = el("div", "cast-banner");
+  castBanner.hidden = true;
+  castBanner.setAttribute("role", "status");
+  castBannerText = el("span", "cast-banner-text");
+  const stop = mkBtn("Stop", "cast-banner-stop", () => {
+    if (active) stopCast(active);
+    focusedPaneOf(active)?.term.focus();
+  });
+  stop.title = "Stop broadcasting (⌘⇧I)";
+  castBanner.append(
+    castBannerText,
+    el("span", "cast-banner-hint", "⌘-click a pane to add or remove"),
+    stop,
+    el("kbd", "cast-banner-key", "⌘⇧I"),
+  );
+  stackEl().before(castBanner);
+}
+
 // --- Tabs ---
 
 /// Bring `tab` to the front: show its host, hand its focused split the WebGL
@@ -1175,6 +1389,7 @@ function activate(tab) {
   tab.host.classList.add("active");
   giveWebgl(focusedPaneOf(tab));
   renderStrip();
+  paintCastBanner(); // before the fit: the banner takes height from the stack
   fitNow();
   focusedPaneOf(tab)?.term.focus();
   // With no project open the titlebar reads its path and branch off the front
@@ -1203,7 +1418,7 @@ export async function newTab(treeData = null, { seen } = {}) {
   const host = el("div", "term-tab active");
   stackEl().appendChild(host);
   const tab = { tid: `tab${tn}`, n: tn, host, tree: null, panes: new Map(),
-    focus: null, divs: [] };
+    focus: null, divs: [], cast: null };
 
   // A restored tree carries its own keys; only a fresh tab mints one.
   let tree = treeData ? deserialize(treeData, seen ?? new Set()) : null;
@@ -1325,6 +1540,7 @@ function destroyPane(pane, { keepSession = false } = {}) {
 }
 
 function destroyTab(tab, opts) {
+  clearTimeout(tab.castTimer);
   for (const p of tab.panes.values()) destroyPane(p, opts);
   tab.panes.clear();
   tab.host.remove();
@@ -1605,6 +1821,7 @@ function parkCurrent(key, parkedAnchor) {
   retained.set(key, { tabs, activeTid: active?.tid ?? null, anchor: parkedAnchor });
   tabs = [];
   active = null;
+  paintCastBanner(); // a parked tab's broadcast is not this workspace's
 }
 
 /// Drop a parked workspace's local terminals — the same destroyTab() every
@@ -1741,6 +1958,7 @@ export function initTerminals() {
     },
   });
   document.getElementById("term-new").addEventListener("click", () => newTab());
+  makeCastBanner();
   new ResizeObserver(scheduleFit).observe(stackEl());
   // Shrinking the retain cap hangs up the least-recently-used parked
   // workspaces immediately — a preference, like the rest, applies live.

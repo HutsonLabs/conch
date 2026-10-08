@@ -22,6 +22,7 @@ import {
   jumpToPrompt,
   splitActive,
   moveSplitFocus,
+  toggleBroadcast,
 } from "./terminals.js";
 import { initTitlebar } from "./titlebar.js";
 import { initUpdate } from "./update.js";
@@ -411,6 +412,12 @@ async function bootstrap() {
       splitActive(dir);
     },
     splitFocusMove: moveSplitFocus,
+    // ⌘⇧I — broadcast input across the tab's panes, on screen for the same
+    // reason: the banner is the warning, and a hidden one warns nobody.
+    toggleBroadcast: () => {
+      setPanel("terminal", true);
+      toggleBroadcast();
+    },
     newTab: () => tabAction("open"),
     closeTab: () => tabAction("close"),
     cycleTab: (dir) => tabAction("cycle", dir),

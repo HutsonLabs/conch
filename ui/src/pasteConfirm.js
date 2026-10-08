@@ -16,19 +16,25 @@ import { asDialog } from "./a11y.js";
 const PREVIEW_MAX_CHARS = 20000;
 
 /// Show the paste preview. Resolves { ok, dontAsk }; Escape, Cancel and a
-/// backdrop click all resolve { ok: false }.
-export function confirmPaste(text, lineCount) {
+/// backdrop click all resolve { ok: false }. `targets` is how many shells the
+/// paste goes to — more than one while broadcasting (broadcast.js), where the
+/// one dialog speaks for the whole group and says how big it is.
+export function confirmPaste(text, lineCount, { targets = 1 } = {}) {
   return new Promise((resolve) => {
     const overlay = div("modal-overlay confirm-overlay");
     const panel = div("modal paste-modal");
     panel.tabIndex = -1;
 
-    panel.appendChild(el("h2", "modal-title", "Paste into the terminal?"));
+    const many = targets > 1;
+    panel.appendChild(el("h2", "modal-title",
+      many ? `Paste into ${targets} terminals?` : "Paste into the terminal?"));
     const size =
       lineCount > 1
         ? `${lineCount} lines (${text.length} characters)`
         : `${text.length} characters`;
-    panel.appendChild(div("paste-meta", `${size} will be sent to the shell.`));
+    panel.appendChild(div("paste-meta", many
+      ? `${size} will be sent to each of ${targets} shells — broadcast is on.`
+      : `${size} will be sent to the shell.`));
 
     const clipped = text.length > PREVIEW_MAX_CHARS;
     panel.appendChild(
@@ -43,7 +49,7 @@ export function confirmPaste(text, lineCount) {
     const ask = el("label", "paste-ask");
     const dontAsk = el("input");
     dontAsk.type = "checkbox";
-    ask.append(dontAsk, el("span", null, "Don't ask again for this shell"));
+    ask.append(dontAsk, el("span", null, many ? "Don't ask again for these shells" : "Don't ask again for this shell"));
     panel.appendChild(ask);
 
     let done = false;
