@@ -77,7 +77,7 @@ jobs:
 
       - name: cargo test (HUT_SSH_IT=1)
         working-directory: src-tauri
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
 
       - name: tear down fixtures
         if: always()
