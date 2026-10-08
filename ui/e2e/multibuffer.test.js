@@ -84,6 +84,14 @@ async function boot(files) {
   const { page } = ui;
   page.setDefaultTimeout(5000);
   await page.waitForFunction(() => document.getElementById("editor-host"));
+  // #editor-host is in the static HTML, so it says nothing about boot. ⌘⇧F
+  // builds its panel from the active project at that moment — pressed before
+  // anchors_load answers, it opens disabled ("No project open") and stays
+  // so. A slow CI runner got there first; wait for the project.
+  // (A synchronous predicate: waitForFunction takes a returned Promise as
+  // truthy rather than awaiting it.)
+  await page.evaluate(async () => { window.__anchors = await import("/src/anchors.js"); });
+  await page.waitForFunction((root) => window.__anchors.activePath() === root, ROOT);
   ui.writes = () => ui.backend.callsOf("fs_write_text");
   /// Run ⌘⇧F for `q` and open the results as a buffer with ⌘↩.
   ui.openBuffer = async (q) => {
