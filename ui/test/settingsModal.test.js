@@ -738,3 +738,28 @@ test("automatic server installs ship on, and the LSP pane can switch them off", 
     expect(settingsMod.getSetting("lspAutoInstall")).toBe(false);
   });
 });
+
+// ---- Quick terminal ------------------------------------------------------------
+// A global hotkey takes its keys from every app on the Mac, so it ships off;
+// the Terminal pane switches it on and records the hotkey by pressing it.
+
+test("the quick terminal ships off, and the Terminal pane records its hotkey", () => {
+  expect(settingsMod.DEFAULTS.quickTerminal).toBe(false);
+  withModal("terminal", () => {
+    const labels = [...openPane().querySelectorAll(".settings-label")].map((l) => l.textContent);
+    expect(labels).toContain("Quick terminal");
+    expect(labels).toContain("Hide quick terminal on focus loss");
+    const rows = [...openPane().querySelectorAll(".settings-row")];
+    const row = rows.find((r) => r.querySelector(".settings-label")?.textContent === "Quick terminal hotkey");
+    const input = row.querySelector("input");
+    expect(input.value).toBe("⌃`");
+    const press = (code, mods = {}) =>
+      fire(input, "keydown", { key: code, code, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...mods });
+    fire(input, "focus");
+    press("KeyA"); // a bare letter is refused, and the recorder keeps waiting
+    expect(settingsMod.getSetting("quickHotkey")).toBe("Control+Backquote");
+    press("KeyK", { altKey: true, metaKey: true });
+    expect(settingsMod.getSetting("quickHotkey")).toBe("Option+Command+KeyK");
+    expect(input.value).toBe("⌥⌘K");
+  });
+});

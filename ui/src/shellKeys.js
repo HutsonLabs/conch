@@ -144,3 +144,26 @@ const PROJECT_RE = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,47}$/;
 
 export const isProjectName = (name) =>
   typeof name === "string" && PROJECT_RE.test(name) && !name.startsWith("hut_");
+
+/// The quick terminal's window (main.rs quick.rs, ui/src/quick.js): one per
+/// project, not per pane, so the hotkey finds the same shell every time —
+/// `hut_quick_<project>` locally, `hut_<installId>_quick_<project>` on a remote
+/// host (scoped for the reason sessionName is). The project name's dashes
+/// become underscores, since a window name allows neither `-` nor `.`; two
+/// folders that differ only there share a quick shell, which costs nothing
+/// worse than the shared project session already does. Cut to the 64
+/// characters isOurSession allows.
+export function quickSession(project, installId = null) {
+  const head = isInstallId(installId) ? `hut_${installId}_quick_` : "hut_quick_";
+  const name = String(project ?? "").replace(/[^A-Za-z0-9_]/g, "_") || "workspace";
+  return (head + name).slice(0, 64);
+}
+
+/// A quick-terminal window, scoped or not. The boot sweep must leave these
+/// alone: no split tree persists them, so to the pane-key reconcile they look
+/// like orphans, and collecting one is exactly the loss the quick terminal
+/// exists to avoid. They end when their shell does (tmux's pane-died hook).
+const QUICK_RE = /^hut_(?:[a-z0-9]{4,24}_)?quick_[A-Za-z0-9_]+$/;
+
+export const isQuickSession = (name) =>
+  typeof name === "string" && name.length <= 64 && QUICK_RE.test(name);

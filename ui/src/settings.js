@@ -15,6 +15,7 @@
 // along.
 import { getUiState, saveUiState, freshShared, onSharedChange } from "./uistate.js";
 import { diffKeys } from "./winState.js";
+import { QUICK_HOTKEY_DEFAULT } from "./quickTerm.js";
 
 export const DEFAULTS = {
   // Appearance
@@ -42,6 +43,15 @@ export const DEFAULTS = {
   // tmux's one-line status bar inside each pane (project name, running
   // command). Off makes tmux invisible: the pane looks like a plain shell.
   tmuxStatus: true,
+  // The quick terminal (quick.rs, quick.js): a global hotkey that drops a
+  // shell down from the top of the screen from any app. Off until asked for:
+  // a global hotkey takes its keys from every other app on the Mac, and ⌃`
+  // is VS Code's terminal toggle. The hotkey is an accelerator in the
+  // plugin's syntax (quickTerm.js).
+  quickTerminal: false,
+  quickHotkey: QUICK_HOTKEY_DEFAULT,
+  // Put it away when focus goes elsewhere, as Ghostty's does by default.
+  quickHideOnBlur: true,
   // Agents
   // What the new-agent dialog (newAgent.js) opens on. These are launch
   // defaults, not a policy: the dialog shows all three as chips and any launch

@@ -6,7 +6,7 @@
 import { test, expect } from "bun:test";
 import {
   mintPaneKey, isPaneKey, sessionName, paneKeyOf, isOurSession, isInstallId,
-  projectSession, isProjectName,
+  projectSession, isProjectName, quickSession, isQuickSession, isScopedSession,
 } from "../src/shellKeys.js";
 
 test("minted keys are sh_-prefixed and pass their own validator", () => {
@@ -172,4 +172,26 @@ test("isProjectName agrees with what projectSession produces", () => {
   expect(isProjectName("hut_sh_abc")).toBe(false);
   expect(isProjectName("")).toBe(false);
   expect(isProjectName(null)).toBe(false);
+});
+
+test("a project's quick terminal window is one argv-safe name per project", () => {
+  expect(quickSession("term-hut")).toBe("hut_quick_term_hut");
+  expect(quickSession("workspace", "k3f9x2m1p0qa")).toBe("hut_k3f9x2m1p0qa_quick_workspace");
+  expect(quickSession("")).toBe("hut_quick_workspace");
+  const long = quickSession("p".repeat(48), "z".repeat(24));
+  expect(long.length).toBe(64);
+  for (const name of [quickSession("term-hut"), quickSession("a-b_c", "k3f9x2m1p0qa"), long]) {
+    expect(isOurSession(name)).toBe(true); // what the Rust guard lets through to tmux
+    expect(isQuickSession(name)).toBe(true);
+    expect(paneKeyOf(name)).toBeNull(); // never mistaken for a pane
+    expect(isScopedSession(name)).toBe(false);
+  }
+});
+
+test("only quick windows read as quick", () => {
+  expect(isQuickSession("hut_sh_abc123")).toBe(false);
+  expect(isQuickSession("hut_k3f9x2m1p0qa_sh_abc123")).toBe(false);
+  expect(isQuickSession("quick_term")).toBe(false);
+  expect(isQuickSession("hut_quick_")).toBe(false);
+  expect(isQuickSession(null)).toBe(false);
 });

@@ -36,6 +36,8 @@ import { invoke } from "./tauri.js";
 import { BUILTIN_THEMES } from "./themes.js";
 import { confirmDialog, toast } from "./toast.js";
 import { serverDirSetting } from "./remoteIncident.js";
+import { accelFromEvent, accelLabel } from "./quickTerm.js";
+import { quickHotkeyProblem } from "./quickSync.js";
 
 // The row types that are not a stored preference: each reports on something
 // outside the app (a symlink, a binary, the running version) and acts on it,
@@ -173,6 +175,21 @@ const SECTIONS = [
         hint: "The one-line bar at the foot of each persistent shell: project name, running command. Off, tmux is invisible." },
       { key: "tmuxOffer", type: "toggle", label: "Offer tmux at launch",
         hint: "Ask to install tmux when the app starts without it." },
+      // GUI only, like Updates: a served browser page has no hotkey to set.
+      ...(window.__TAURI__
+        ? [
+            { key: "quickTerminal", type: "toggle", label: "Quick terminal",
+              hint: "A hotkey that drops a shell down from the top of the screen, from any " +
+                "app, in the active project — the same shell every time, kept by tmux." },
+            { key: "quickHotkey", type: "hotkey", label: "Quick terminal hotkey",
+              hint: "Click, then press the keys. Needs ⌃, ⌥ or ⌘ (or an F-key).",
+              // Rust's answer to the last push (quickSync.js): another app
+              // holding the keys is only knowable by trying to take them.
+              warn: () => quickHotkeyProblem() },
+            { key: "quickHideOnBlur", type: "toggle", label: "Hide quick terminal on focus loss",
+              hint: "Put it away when you click into another window." },
+          ]
+        : []),
     ],
   },
   {
@@ -310,6 +327,9 @@ const sectionMatches = (section, term) =>
   section.fields.some((f) => fieldMatches(f, term));
 
 let openModal = null;
+
+// The hotkey's registration answers after the keystroke that changed it.
+window.addEventListener?.("quick-hotkey-status", () => openModal?.refreshWarnings());
 
 /// Open the settings modal, or focus the one already up (cmd+, twice, or the
 /// gear while the menu item was used — only ever one).
@@ -815,6 +835,35 @@ class SettingsModal {
     if (sel.selectedIndex < 0) sel.selectedIndex = 0;
     sel.addEventListener("change", () => setSettings({ [f.key]: sel.value }));
     return sel;
+  }
+
+  /// A shortcut recorder: focus it and press the keys. Stores the
+  /// accelerator (quickTerm.js), shows the glyphs. Escape still closes the
+  /// modal and Tab still moves on, so the keyboard is never trapped in it.
+  hotkey(f) {
+    const input = el("input", "settings-input");
+    input.type = "text";
+    input.readOnly = true;
+    input.spellcheck = false;
+    const paint = () => {
+      input.value = accelLabel(settings()[f.key]);
+    };
+    paint();
+    input.addEventListener("focus", () => {
+      input.value = "";
+      input.placeholder = "Press keys…";
+    });
+    input.addEventListener("blur", paint);
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey) return;
+      e.preventDefault();
+      const accel = accelFromEvent(e);
+      if (!accel) return;
+      setSettings({ [f.key]: accel });
+      paint();
+      openModal?.refreshWarnings(); // the last registration's answer goes stale
+    });
+    return input;
   }
 
   toggle(f) {

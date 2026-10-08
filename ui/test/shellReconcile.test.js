@@ -188,3 +188,13 @@ test("the local sweep spares scoped names — the localhost-over-SSH case", () =
   const { orphans } = reconcileShells([], [`hut_${MINE}_sh_ccc333`, "hut_sh_bbb222"]);
   expect(orphans).toEqual(["hut_sh_bbb222"]);
 });
+
+test("no sweep reaps the quick terminal's windows", () => {
+  // No split tree persists them (the hotkey wants them), so to the pane-key
+  // reconcile they look like orphans; collecting one would lose exactly the
+  // shell the quick terminal exists to keep. Both shapes, on both sweeps —
+  // a remote one turns up locally in the localhost-over-SSH case too.
+  const quick = ["hut_quick_term_hut", `hut_${MINE}_quick_app`];
+  expect(reconcileShells([], [...quick, "hut_sh_bbb222"]).orphans).toEqual(["hut_sh_bbb222"]);
+  expect(reconcileShells([], quick, MINE).orphans).toEqual([]);
+});
