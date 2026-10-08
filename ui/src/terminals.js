@@ -42,19 +42,20 @@ import { invoke, listen, bootId } from "./tauri.js";
 import { createOutputCursor } from "./replayCursor.js";
 import { createSpawnGate } from "./spawnGate.js";
 import { createCmdSpans } from "./cmdSpans.js";
-import { fmtDur, agentMessage, emitBlockDone, AGENT_LINES, AGENT_CHARS } from "./blocks.js";
+import { fmtDur, agentMessage, createDoneQueue, AGENT_LINES, AGENT_CHARS } from "./blocks.js";
 import { createBlockView } from "./blockView.js";
 import { outputName } from "./cmdHistory.js";
 import { noteOutput, noteEnter, forgetShell, openTermLink } from "./portsUi.js";
 import { attachPathLinks } from "./termLinks.js";
 import { xtversionReply } from "./xtversion.js";
 import { imageAddonOptions, ptyPixels } from "./termImages.js";
-import { BLOCK_LINES, BLOCK_CHARS } from "./termAsk.js";
+import { BLOCK_LINES, BLOCK_CHARS, tailLines } from "./termAsk.js";
 import { cleanTitle } from "./termTitle.js";
 import { makeResizeGate } from "./ptyResize.js";
 import {
-  createTmuxStream, splitTitle, exactOutput, resizeLikeTmux, REFRESH_KEY, COPY_MODE_KEY, DROP_OSC,
-  DROPPED_NOTE,
+  createTmuxStream, createTmuxSync, splitTitle, exactOutput, resizeLikeTmux, repaintedAway, REFRESH_KEY,
+  COPY_MODE_KEY, DROP_OSC,
+  DROPPED_NOTE, HISTORY_LIMIT as TMUX_HISTORY_LIMIT,
 } from "./tmuxStream.js";
 import { createLinkWatch, linkCopy } from "./linkWatch.js";
 import { connLabel } from "./hostPaths.js";
@@ -527,7 +528,10 @@ function makePane(tab, { id, n }) {
   const plainResize = term.resize.bind(term);
   term.resize = (cols, rows) =>
     pane.tmux
-      ? resizeLikeTmux(term, plainResize, cols, rows, tmuxStyle().status ? 1 : 0)
+      ? resizeLikeTmux(term, plainResize, cols, rows, {
+        statusRows: tmuxStatusRows(), known: pane.tmuxSync.known, more: pane.tmuxSync.more,
+        onOverwrite: (from, to) => tmuxOverwritten(pane, from, to),
+      })
       : plainResize(cols, rows);
   const fit = new FitAddon();
   const search = new SearchAddon(); // ⌘F, driven by find.js
@@ -549,23 +553,31 @@ function makePane(tab, { id, n }) {
     pasteUnguarded: false,
     // OSC 133 command spans (cmdSpans.js). readCommand is called at C, while
     // the typed line is still on screen — see readCommandText.
-    spans: createCmdSpans({ readCommand: (span) => readCommandText(pane, span) }),
+    // isBlank: a new prompt drops older spans only over rows wiped blank.
+    spans: createCmdSpans({ readCommand: (span) => readCommandText(pane, span), isBlank: (l) => rowBlank(pane, l) }),
     cmdCol: 0, // cursor column when B arrived: where the prompt ends
     decos: [], // exit-badge decorations, dropped on respawn
     osc7: null, // { host, path } from the shell's last OSC 7 cwd report
     // Persistent shells (tmuxStream.js): { session, conn } while a tmux
     // client is on the PTY, else null; the client's byte filter; rows where
-    // tmux skipped lines on screen; and blocks' exact output fetched from
-    // tmux's history because of them (span id -> text, or null: unplaceable).
+    // tmux skipped lines on screen; blocks' exact output fetched from
+    // tmux's history because of them (span id -> text, or null: unplaceable);
+    // how much of xterm's scrollback is tmux's history line for line
+    // (tmuxStream.js createTmuxSync); and finished blocks waiting their
+    // turn to be announced (doneQueue, any pane).
     tmux: null,
     tstream: createTmuxStream({
       rows: () => term.rows,
+      statusRows: tmuxStatusRows,
       onRefresh: () => {
         if (pane.tmux) invoke("pty_write", { termId: id, data: REFRESH_KEY }).catch(() => {});
       },
     }),
     drops: [],
     exact: new Map(),
+    tmuxSync: createTmuxSync(term),
+    repaint: null, // rows a resize had tmux repaint, checked for blocks painted over (checkRepaint)
+    doneQueue: createDoneQueue(),
   });
   if (settings().termImages) giveImages(pane);
   // Command blocks (blockView.js): the chips, the sticky header, selection
@@ -590,9 +602,16 @@ function makePane(tab, { id, n }) {
     // A tmux client's bytes pass through tmuxStream.js on the way in: it
     // gives a full-screen program in the pane xterm's alternate screen and
     // marks where tmux skipped lines. Other shells' bytes go straight in.
-    write: (b) => pane.term.write(pane.tmux ? pane.tstream.feed(b) : b),
+    write: (b) => {
+      if (!pane.tmux) return pane.term.write(b);
+      pane.term.write(pane.tstream.feed(b), () => {
+        pane.tmuxSync.drawn();
+        checkRepaint(pane);
+      });
+    },
     reset: () => {
       pane.tstream.reset();
+      pane.tmuxSync.reset();
       pane.term.reset();
     },
     fetchReplay: (fromSeq) => fetchReplay(pane, fromSeq),
@@ -861,10 +880,9 @@ function handleOsc133(pane, kind, rest) {
       output: () => blockOutput(pane.id, done.id),
     };
     // A block tmux skipped rows of finishes once its exact text is in from
-    // tmux's history, so a reader of the feed (#9) never parses the holes.
-    const exact = fetchExact(pane, done.id);
-    if (exact) exact.then(() => emitBlockDone(block));
-    else emitBlockDone(block);
+    // tmux's history, so a reader of the feed (#9) never parses the holes —
+    // and the ones after it wait their turn, so the feed stays in order.
+    pane.doneQueue.push(block, fetchExact(pane, done.id));
   }
 }
 
@@ -907,21 +925,33 @@ function rowsLines(pane, start, end) {
     const row = buf.getLine(i);
     if (!row) break;
     const text = row.translateToString(true);
-    if (row.isWrapped && lines.length && i > start) lines[lines.length - 1] += text;
+    if (row.isWrapped && lines.length) lines[lines.length - 1] += text;
     else lines.push(text);
   }
   return lines;
+}
+
+/// Is buffer row `line` empty (or not there at all)?
+function rowBlank(pane, line) {
+  const row = pane.term.buffer.active.getLine(line);
+  return !row || !row.translateToString(true).trim();
 }
 
 // --- tmux's skipped lines (tmuxStream.js) ---
 // A burst of output can scroll a tmux pane faster than tmux redraws it, and
 // tmux then skips the lines in between on the outer screen; its own history
 // keeps them. The rows are marked (noteDrop), the block's text is fetched
-// whole from that history when it finishes (fetchExact), and whatever reads
-// a block's output prefers that text — or says the screen's copy has holes.
+// from that history when it finishes (fetchExact), and whatever reads a
+// block's output prefers that text — or says the screen's copy has holes.
+
+/// Rows of a tmux client's screen that are its status line (at the bottom).
+const tmuxStatusRows = () => (tmuxStyle().status ? 1 : 0);
 
 /// The first row after a hole: the top of the screen as the capped scroll
-/// ends. Drawn as a dashed rule across it.
+/// ends. Drawn as a dashed rule across it once tmux has painted text below
+/// it: a run of blank lines (`printf '\n%.0s' {1..50}`) scrolls the same
+/// way, and a hole among blank lines is nothing anyone would miss — a
+/// quiet one is only ruled if tmux's copy turns out to differ (fetchExact).
 function noteDrop(pane) {
   const term = pane.term;
   const buf = term.buffer.active;
@@ -931,8 +961,26 @@ function noteDrop(pane) {
   pane.drops = pane.drops.filter((d) => !d.mark.isDisposed);
   const drop = { mark, deco: null };
   pane.drops.push(drop);
+  // tmux kept the lines it skipped: from here up, its history is not
+  // xterm's scrollback line for line any more (resizeLikeTmux).
+  pane.tmuxSync.skipped();
+  // tmux repaints the screen in the same write as the scroll.
+  const once = term.onWriteParsed(() => {
+    once.dispose();
+    if (!mark.isDisposed && textBelow(pane, mark.line, mark.line + term.rows - 1 - tmuxStatusRows())) ruleDrop(pane, drop);
+  });
+}
+
+/// Any row with text in [from, to]?
+function textBelow(pane, from, to) {
+  for (let l = Math.max(0, from); l <= to; l++) if (!rowBlank(pane, l)) return true;
+  return false;
+}
+
+function ruleDrop(pane, drop) {
+  if (drop.deco || drop.mark.isDisposed) return;
   try {
-    drop.deco = term.registerDecoration({ marker: mark, x: 0, width: term.cols, height: 1 }) ?? null;
+    drop.deco = pane.term.registerDecoration({ marker: drop.mark, x: 0, width: pane.term.cols, height: 1 }) ?? null;
     drop.deco?.onRender((elm) => {
       elm.classList.add("tmux-drop");
       elm.title = "tmux skipped lines here — right-click ▸ tmux history for all of them";
@@ -943,29 +991,46 @@ function noteDrop(pane) {
   }
 }
 
+/// The drops whose rows fall in (start, end]: the hole lies between a
+/// marked row and the one above it.
+function dropsWithin(pane, start, end) {
+  return pane.drops.filter(({ mark: m }) => !m.isDisposed && m.line > start && m.line <= end);
+}
+
 /// A scroll of exactly one screenful looks the same as a capped one; once
 /// tmux's copy shows nothing was missing, the marks in (start, end] go.
 function clearDrops(pane, start, end) {
+  const gone = new Set(dropsWithin(pane, start, end));
   pane.drops = pane.drops.filter((d) => {
-    if (d.mark.isDisposed || d.mark.line <= start || d.mark.line > end) return !d.mark.isDisposed;
+    if (!gone.has(d)) return !d.mark.isDisposed;
     d.deco?.dispose();
     d.mark.dispose();
     return false;
   });
 }
 
-/// Rows of the hole-starting kind in (start, end]: the hole lies between a
-/// marked row and the one above it.
+/// Rows of the hole-starting kind in (start, end].
 function dropsIn(pane, start, end) {
-  return pane.drops
-    .filter(({ mark: m }) => !m.isDisposed && m.line > start && m.line <= end)
-    .map(({ mark: m }) => m.line);
+  return dropsWithin(pane, start, end).map(({ mark: m }) => m.line);
+}
+
+/// Should [start, end]'s rows, as xterm has them, say tmux skipped some?
+/// When a hole has text after it within the range — not over blank lines.
+function noteDropped(pane, start, end) {
+  if (!pane.tmux) return false;
+  return dropsWithin(pane, start, end).some(({ mark: m }) => textBelow(pane, m.line, end));
 }
 
 /// For a finished block with a hole in it: fetch the pane's text from tmux
 /// and place the block in it (tmuxStream.js exactOutput). Resolves when
 /// pane.exact has its answer, within a few seconds either way; null when the
 /// block has no hole (or no tmux), so the caller doesn't wait at all.
+///
+/// The capture is bounded (`history` lines above tmux's screen), never
+/// tmux's whole history: the block's rows above the screen, plus the lines
+/// tmux skipped — which nothing says the number of — so a first guess of a
+/// few screenfuls more, then wider while the block's head isn't in it and
+/// tmux had more to give, up to all it keeps.
 function fetchExact(pane, id) {
   const g = pane.tmux ? pane.blocks.geom(id) : null;
   if (!g?.out || g.cmd == null) return null;
@@ -973,22 +1038,42 @@ function fetchExact(pane, id) {
   if (!holes.length) return null;
   const first = holes[0];
   const last = holes[holes.length - 1];
-  if (first <= g.cmd) return null;
   const head = rowsLines(pane, g.cmd, first - 1);
   const cmdLines = rowsLines(pane, g.cmd, Math.min(g.out[0], first) - 1).length;
   const tail = rowsLines(pane, last, g.out[1]);
   const seen = rowsLines(pane, g.out[0], g.out[1]).join("").replace(/\s+/g, "");
+  const rows = pane.term.rows;
+  const above = Math.max(0, pane.term.buffer.active.baseY - g.cmd);
   const { session, conn } = pane.tmux;
-  const ask = conn
-    ? invoke("tmux_capture_remote", { conn, session })
-    : invoke("tmux_capture", { session });
-  const timeout = new Promise((resolve) => setTimeout(() => resolve(null), 4000));
-  return Promise.race([ask.catch(() => null), timeout]).then((history) => {
-    const text = history == null ? null
-      : exactOutput({ history, head, cmdLines, tail, near: pane.term.rows * 3 });
+  const deadline = Date.now() + 4000;
+  const capture = (history) => {
+    const left = deadline - Date.now();
+    if (left <= 0) return Promise.resolve(null);
+    const ask = conn
+      ? invoke("tmux_capture_remote", { conn, session, history })
+      : invoke("tmux_capture", { session, history });
+    return Promise.race([ask.catch(() => null), new Promise((r) => setTimeout(() => r(null), left))]);
+  };
+  const place = async () => {
+    for (let want = above + rows * 4 + 500; ; want *= 8) {
+      const history = Math.min(want, TMUX_HISTORY_LIMIT);
+      const text = await capture(history);
+      if (text == null) return null;
+      const found = exactOutput({ history: text, head, cmdLines, tail, near: rows * 3 });
+      if (found != null) return found;
+      // Not in this slice, and tmux had no older lines to give.
+      if (history >= TMUX_HISTORY_LIMIT || text.split("\n").length < history) return null;
+    }
+  };
+  return place().then((text) => {
     pane.exact.set(id, text);
     const now = pane.blocks.geom(id);
-    if (text != null && now?.out && text.replace(/\s+/g, "") === seen) clearDrops(pane, now.cmd ?? now.top, now.out[1]);
+    if (text != null && now?.out) {
+      const lo = now.cmd ?? now.top;
+      if (text.replace(/\s+/g, "") === seen) clearDrops(pane, lo, now.out[1]);
+      // Lines really were skipped: say so where, blank screen or not.
+      else for (const d of dropsWithin(pane, lo, now.out[1])) ruleDrop(pane, d);
+    }
     // Only the blocks still on record keep theirs.
     if (pane.exact.size > 64) {
       for (const k of pane.exact.keys()) if (!pane.blocks.geom(k)) pane.exact.delete(k);
@@ -1002,20 +1087,23 @@ function outputText(pane, id, start, end) {
   const exact = id != null ? pane.exact.get(id) : null;
   if (typeof exact === "string") return exact;
   const text = rowsText(pane, start, end);
-  return pane.tmux && dropsIn(pane, start, end).length ? `${text}\n${DROPPED_NOTE}` : text;
+  if (!noteDropped(pane, start, end)) return text;
+  return text ? `${text}\n${DROPPED_NOTE}` : DROPPED_NOTE;
 }
 
-/// outputText's tail-only twin, for rowsTail's readers.
+/// outputText's tail-only twin, for rowsTail's readers: the same caps
+/// (termAsk.js tailLines) whichever copy it reads, the note within them.
 function outputTail(pane, id, start, end, caps) {
   const exact = id != null ? pane.exact.get(id) : null;
   if (typeof exact === "string") {
     const all = exact.split("\n");
-    const keep = all.slice(-caps.maxLines);
-    while (keep.length > 1 && keep.join("\n").length > caps.maxChars) keep.shift();
-    return { text: keep.join("\n"), earlier: all.length - keep.length };
+    let i = all.length;
+    const { lines, shifted } = tailLines(() => (i > 0 ? all[--i] : null), caps);
+    return { text: lines.join("\n"), earlier: i + shifted };
   }
-  const tail = rowsTail(pane, start, end, caps);
-  if (pane.tmux && dropsIn(pane, start, end).length) tail.text += `\n${DROPPED_NOTE}`;
+  const note = noteDropped(pane, start, end) ? DROPPED_NOTE : null;
+  const tail = rowsTail(pane, start, end, { ...caps, note });
+  if (note) tail.text = tail.text ? `${tail.text}\n${note}` : note;
   return tail;
 }
 
@@ -1029,32 +1117,62 @@ function openTmuxHistory(pane) {
   toast("tmux history — ↑ ↓ PgUp PgDn to scroll, / to search, q to leave", "info");
 }
 
-/// The tail of an inclusive [start, end] range: its last `maxLines` logical
-/// lines, or fewer once they pass `maxChars` — read from the bottom up, so a
-/// command that printed fifty thousand lines costs what fifteen do. Same
-/// joining and trailing-blank rule as rowsText. `earlier` counts the logical
-/// lines above what was read (isWrapped only, no text), for termAsk.js's
-/// "… (n earlier lines)".
-function rowsTail(pane, start, end, { maxLines, maxChars }) {
+/// Rows a resize may have tmux paint other text over (resizeLikeTmux):
+/// their hole marks go (tmux's repaint is its own exact text), the blocks
+/// on them are checked once it has repainted (checkRepaint), and xterm's
+/// scrollback is tmux's history again only from the screen's top down.
+function tmuxOverwritten(pane, from, to) {
+  pane.drops = pane.drops.filter((d) => {
+    if (d.mark.isDisposed) return false;
+    if (d.mark.line < from || d.mark.line >= to) return true;
+    d.deco?.dispose();
+    d.mark.dispose();
+    return false;
+  });
+  pane.tmuxSync.overwritten();
+  pane.repaint = { from, to, until: Date.now() + 3000 };
+}
+
+/// After each write for a few seconds past such a resize: a block whose
+/// command row no longer reads its command was painted over — it goes,
+/// rather than name text that isn't there.
+function checkRepaint(pane) {
+  const r = pane.repaint;
+  if (!r) return;
+  if (Date.now() > r.until || !pane.tmux) {
+    pane.repaint = null;
+    return;
+  }
+  pane.spans.dropIf((s) => repaintedAway(s, r.from, r.to, (a, b) => rowsLines(pane, a, b).join("")));
+}
+
+/// The tail of an inclusive [start, end] range, read from the bottom up
+/// through termAsk.js tailLines: same joining and trailing-blank rule as
+/// rowsText. `earlier` counts the logical lines above what was kept
+/// (isWrapped only, no text), for termAsk.js's "… (n earlier lines)".
+function rowsTail(pane, start, end, caps) {
   const buf = pane.term.buffer.active;
   const lo = Math.max(0, start);
   let i = Math.min(end, buf.length - 1);
-  const lines = [];
-  let chars = 0;
-  let cur = "";
-  for (; i >= lo && lines.length < maxLines && chars < maxChars; i--) {
-    const row = buf.getLine(i);
-    if (!row) return { text: lines.join("\n"), earlier: 0 };
-    // One logical line wider than the budget: its head is cut anyway.
-    if (cur.length <= maxChars) cur = row.translateToString(true) + cur;
-    if (row.isWrapped && i > lo) continue;
-    if (lines.length || cur) {
-      lines.unshift(cur);
-      chars += cur.length + 1;
+  // The next logical line up: its rows joined (one wider than the budget
+  // stops growing — tailLines keeps only its end anyway).
+  const prev = () => {
+    let cur = "";
+    for (; i >= lo; i--) {
+      const row = buf.getLine(i);
+      if (!row) {
+        i = lo - 1;
+        return null;
+      }
+      if (cur.length <= caps.maxChars) cur = row.translateToString(true) + cur;
+      if (row.isWrapped && i > lo) continue;
+      i--;
+      return cur;
     }
-    cur = "";
-  }
-  let earlier = 0;
+    return null;
+  };
+  const { lines, shifted } = tailLines(prev, caps);
+  let earlier = shifted;
   for (; i >= lo; i--) if (!buf.getLine(i)?.isWrapped || i === lo) earlier++;
   return { text: lines.join("\n"), earlier };
 }
@@ -1538,11 +1656,13 @@ let hintEl = null;
 const ZSH_SNIPPET = `# term.hut shell integration: OSC 133 command marks + OSC 7 cwd reports.
 # Inside tmux (term.hut's persistent shells) each sequence is wrapped in a
 # passthrough envelope so it reaches term.hut instead of stopping at tmux,
-# after an erase-below that makes tmux draw what came before it first (a
-# passthrough otherwise overtakes the output it follows).
+# after a sequence that makes tmux draw what came before it first (a
+# passthrough otherwise overtakes the output it follows): an erase-below
+# from the hooks, where nothing is drawn below yet, and from the prompt a
+# region reset between cursor save/restore, which erases nothing.
 autoload -Uz add-zsh-hook
 _th_osc() {
-  if [[ -n "$TMUX" ]]; then printf '\\e[J\\ePtmux;\\e\\e]%s\\a\\e\\\\' "$1"
+  if [[ -n "$TMUX" ]]; then printf "\${2-\\\\e[J}"'\\ePtmux;\\e\\e]%s\\a\\e\\\\' "$1"
   else printf '\\e]%s\\a' "$1"; fi
 }
 _th_ran=0
@@ -1556,7 +1676,7 @@ _th_precmd() {
 }
 add-zsh-hook preexec _th_preexec
 add-zsh-hook precmd _th_precmd
-PS1="$PS1%{$(_th_osc '133;B')%}"
+PS1="$PS1%{$(_th_osc '133;B' '\\e7\\e[r\\e8')%}"
 `;
 
 function hideIntegrationHint() {
@@ -1683,6 +1803,8 @@ async function spawn(pane, preamble = null, { at = anchor, rethrow = false } = {
   pane.tstream.reset();
   pane.drops = [];
   pane.exact.clear();
+  pane.tmuxSync.reset(); // counted again once the client has drawn its screen
+  pane.repaint = null;
   try {
     pane.term.reset();
     // A tmux client starts by clearing the screen (ED 2). Kept off-screen

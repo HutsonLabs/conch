@@ -211,6 +211,39 @@ export function emitBlockDone(block) {
   }
 }
 
+/// One pane's finished blocks, announced (emitBlockDone) in the order they
+/// finished. A block may have to wait for something first — `wait`, a
+/// promise: its exact text from tmux's history — and the ones behind it wait
+/// with it, so a quick command never overtakes a slow fetch. A wait that
+/// rejects (or a fetch that throws) still announces its block, which then
+/// reads whatever output it has.
+export function createDoneQueue(emit = emitBlockDone) {
+  let tail = null; // the last pending announcement, while there is one
+  const announce = (block) => {
+    try {
+      emit(block);
+    } catch (e) {
+      console.error("block announcement failed", e);
+    }
+  };
+  return {
+    push(block, wait = null) {
+      if (!wait && !tail) return announce(block); // nothing ahead: now
+      const mine = (tail ?? Promise.resolve())
+        .then(() => wait)
+        .catch((e) => console.error("waiting on a finished block failed", e))
+        .then(() => announce(block));
+      tail = mine;
+      mine.then(() => {
+        if (tail === mine) tail = null;
+      });
+    },
+    get pending() {
+      return tail != null;
+    },
+  };
+}
+
 function matches(match, command) {
   if (match == null) return true;
   if (typeof match === "function") return !!match(command);

@@ -6,7 +6,7 @@ import { test, expect } from "bun:test";
 import { createCmdSpans } from "../src/cmdSpans.js";
 import {
   blockGeom, blockGeoms, visibleBlocks, stickyBlock, stepBlock, chipParts, fmtDur, foldLabel,
-  fenceFor, agentMessage, onBlockDone, emitBlockDone, nextBlock, AGENT_LINES,
+  fenceFor, agentMessage, onBlockDone, emitBlockDone, nextBlock, createDoneQueue, AGENT_LINES,
 } from "../src/blocks.js";
 
 const m = (line) => ({ line, isDisposed: false });
@@ -204,4 +204,46 @@ test("nextBlock gives up on timeout and on abort", async () => {
   expect(await p).toBe(null);
   // A late block reaches nobody — the listener went with the promise.
   emitBlockDone({ termId: "t1", id: 9, command: "x" });
+});
+
+// --- One pane's announcements, in order -------------------------------------
+
+test("a done queue announces in finishing order, a slow fetch holding back the ones behind it", async () => {
+  const said = [];
+  const q = createDoneQueue((b) => said.push(b.id));
+  q.push({ id: 1 }); // nothing ahead: at once
+  expect(said).toEqual([1]);
+  let release;
+  const slow = new Promise((r) => (release = r));
+  q.push({ id: 2 }, slow);
+  q.push({ id: 3 }); // quick, but behind 2
+  q.push({ id: 4 }, Promise.resolve());
+  await new Promise((r) => setTimeout(r, 5));
+  expect(said).toEqual([1]);
+  expect(q.pending).toBe(true);
+  release();
+  await new Promise((r) => setTimeout(r, 5));
+  expect(said).toEqual([1, 2, 3, 4]);
+  expect(q.pending).toBe(false);
+  q.push({ id: 5 }); // the queue drained: at once again
+  expect(said).toEqual([1, 2, 3, 4, 5]);
+});
+
+test("a done queue still announces a block whose wait failed, and survives a throwing announcer", async () => {
+  const said = [];
+  const err = console.error;
+  console.error = () => {};
+  try {
+    const q = createDoneQueue((b) => {
+      said.push(b.id);
+      if (b.id === 2) throw new Error("listener blew up");
+    });
+    q.push({ id: 1 }, Promise.reject(new Error("capture failed")));
+    q.push({ id: 2 }, Promise.resolve().then(() => { throw new Error("placing threw"); }));
+    q.push({ id: 3 });
+    await new Promise((r) => setTimeout(r, 5));
+    expect(said).toEqual([1, 2, 3]);
+  } finally {
+    console.error = err;
+  }
 });

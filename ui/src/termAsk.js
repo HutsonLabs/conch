@@ -27,6 +27,35 @@ export const MAX_COMMAND_CHARS = 2000;
 
 // ---- Context ---------------------------------------------------------------
 
+/// The last logical lines of an output, read from the bottom up — `prev()`
+/// hands over the next line up, or null past the top — so a command that
+/// printed fifty thousand lines costs what fifteen do. At most `maxLines`
+/// lines within `maxChars` (joined with "\n"; one line longer than that
+/// keeps its end), trailing blank lines skipped. `note`: a line the caller
+/// will append — room for it is kept within both caps. terminals.js reads
+/// xterm rows and tmux's exact copies through this one rule. Returns the
+/// lines, and how many lines above them were read and let go (`shifted`);
+/// the lines `prev()` was never asked for are the caller's to count.
+export function tailLines(prev, { maxLines, maxChars, note = null }) {
+  const lineCap = Math.max(1, note != null ? maxLines - 1 : maxLines);
+  const charCap = Math.max(1, note != null ? maxChars - note.length - 1 : maxChars);
+  const lines = [];
+  let chars = -1; // the joined length: one "\n" fewer than lines
+  let shifted = 0;
+  let line;
+  while (lines.length < lineCap && chars < charCap && (line = prev()) != null) {
+    if (!lines.length && !line) continue; // a trailing blank line
+    lines.unshift(line);
+    chars += line.length + 1;
+  }
+  while (lines.length > 1 && chars > charCap) {
+    chars -= lines.shift().length + 1;
+    shifted++;
+  }
+  if (lines.length === 1 && lines[0].length > charCap) lines[0] = lines[0].slice(-charCap);
+  return { lines, shifted };
+}
+
 /// The last `maxLines` lines of `text`, within `maxChars`, with a marker for
 /// what was dropped above. "" stays "". `earlier` is lines already left out
 /// before `text` was read (terminals.js reads only the tail rows), counted
