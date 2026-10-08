@@ -272,4 +272,7 @@ static COMMAND_CAPS: &[CommandCap] = &[
     // forward binds a port on this machine, which no hut-server can do.
     read("ports_scan", LocalOnly),
     mutation("ports_forward", LocalOnly),
+    // ⌘I's host facts (src/complete.rs): uname/$SHELL/os-release read by the
+    // app itself, over the workspace's pooled SSH session for a remote one.
+    read("host_facts", LocalOnly),
 ];
