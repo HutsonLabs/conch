@@ -12,8 +12,12 @@
 //     an agent was mid-turn to that agent and turn. When the file has such
 //     versions, the version just before the agent's first one is the base,
 //     and the versions after it are the chain each line is traced through.
-//   - otherwise the base is the file at HEAD (git_review_base), and the
-//     change has no recorded turn: it is listed as such, never guessed.
+//   - otherwise the base is the latest version from before the agent
+//     started, else the file at HEAD (git_review_base), and the change has
+//     no recorded turn. It is the agent's only on evidence (attribution
+//     below); without it the change is listed read-only as "not
+//     attributed", never undone or trashed from the review. So are the
+//     hunks of an agent's file that no turn of it is credited with.
 //
 // Attribution is per line and exact to the history's granularity: each step
 // of the chain (base → v1 → … → the file now) is a line diff, a line added in
@@ -34,6 +38,16 @@ export const MAX_CHAIN = 40;
 
 /// The group key for changes with no recorded turn.
 export const NO_TURN = 0;
+
+/// The group key for changes nothing ties to the agent (someone else's
+/// edits, untracked files it may never have touched): shown read-only, never
+/// undone or trashed from the review.
+export const UNATTRIBUTED = -1;
+
+/// Groups in order: turns newest first, then "no recorded turn", then the
+/// unattributed changes.
+const groupRank = (t) => (t > 0 ? 0 : t === NO_TURN ? 1 : 2);
+const groupOrder = (a, b) => groupRank(a) - groupRank(b) || b - a;
 
 // --- hunks -----------------------------------------------------------------
 
@@ -181,6 +195,35 @@ export function planChain(entries, agentId, startedMs = 0) {
   return { mine: true, foreign: false, base, steps };
 }
 
+/// Whether a changed file is the agent's to undo, and what its "before" is,
+/// given its local-history `entries`, the agent's `plan` (planChain) and the
+/// listing's facts about it: { attributed, baseHash } — baseHash a history
+/// version to diff from, or null for the file at HEAD (nothing, if new).
+///
+/// The agent's own versions are attribution. Without them a change is the
+/// agent's only on positive evidence: the file changed after the agent
+/// started (a version recorded since, or its mtime), and — when there is no
+/// version from before the agent to diff from, so HEAD would be the base —
+/// nothing says the difference from HEAD is older: a file new to git must
+/// have been born after the agent started. Where a version from before the
+/// agent exists it is the base, so the user's earlier edits stay out of the
+/// diff. No start time, no evidence: nothing is attributed on a guess.
+export function attribution(entries, plan, { startedMs = Infinity, status, mtime = null, btime = null } = {}) {
+  if (plan?.mine) return { attributed: true, baseHash: plan.base?.hash ?? null };
+  const list = [...(entries ?? [])].sort((x, y) => x.ts - y.ts);
+  const before = list.filter((e) => e.ts < startedMs).at(-1) ?? null;
+  const baseHash = before?.hash ?? null;
+  if (!Number.isFinite(startedMs)) return { attributed: false, baseHash };
+  const touched = list.some((e) => e.ts >= startedMs) || (mtime != null && mtime >= startedMs);
+  if (!touched) return { attributed: false, baseHash };
+  if (before) return { attributed: true, baseHash };
+  if (status === "untracked" || status === "added") {
+    const born = btime ?? mtime;
+    if (born == null || born < startedMs) return { attributed: false, baseHash: null };
+  }
+  return { attributed: true, baseHash: null };
+}
+
 /// The turns the agent's versions name, from every file's entries: Map
 /// turn -> { turn, ts (its first version), summary (its latest words) }.
 export function turnsOf(entriesByFile, agentId) {
@@ -202,8 +245,8 @@ export function turnsOf(entriesByFile, agentId) {
 
 // --- grouping --------------------------------------------------------------
 
-/// Reviewed files → groups by turn, newest turn first, "no recorded turn"
-/// last. A file whose hunks span turns appears under each, with that turn's
+/// Reviewed files → groups by turn, newest turn first, then "no recorded
+/// turn", then the unattributed. A file whose hunks span turns appears under each, with that turn's
 /// hunks. files: [{ path, hunks: [{ turn, ... }], ... }]; turns: turnsOf.
 /// → [{ turn, label, files: [{ ...file, hunks }] }]
 export function groupByTurn(files, turns = new Map()) {
@@ -218,13 +261,15 @@ export function groupByTurn(files, turns = new Map()) {
     }
   }
   return [...by.keys()]
-    .sort((a, b) => (a === NO_TURN) - (b === NO_TURN) || b - a)
+    .sort(groupOrder)
     .map((turn) => ({ turn, label: turnLabel(turn, turns.get(turn)), files: [...by.get(turn).values()] }));
 }
 
-/// "Turn 3 · 09:12 · “clamp split ratios”", or the no-turn group's name.
+/// "Turn 3 · 09:12 · “clamp split ratios”", or the no-turn / unattributed
+/// group's name.
 export function turnLabel(turn, info) {
   if (turn === NO_TURN) return "No recorded turn";
+  if (turn === UNATTRIBUTED) return "Not attributed to this agent · read-only";
   const parts = [`Turn ${turn}`];
   if (info?.ts) parts.push(clock(info.ts));
   if (info?.summary) parts.push(`“${info.summary}”`);
@@ -351,7 +396,7 @@ export function listRows(groups, state, turns = new Map()) {
     if (!g) {
       g = { turn, label: turnLabel(turn, turns.get(turn)), files: [] };
       out.push(g);
-      out.sort((a, b) => (a.turn === NO_TURN) - (b.turn === NO_TURN) || b.turn - a.turn);
+      out.sort((a, b) => groupOrder(a.turn, b.turn));
     }
     g.files.push({ path, keys: [], status: "undone", added: 0, deleted: 0 });
   }

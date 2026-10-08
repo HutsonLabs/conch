@@ -274,7 +274,13 @@ fn cases() -> Vec<Case> {
             .check(|_, v| assert!(v.as_str().is_some_and(|d| d.contains("+local edit")), "{v}")),
         case("git_review_base", |r| json!({ "path": p(r) })).check(|_, v| {
             let readme = v["files"].as_array().and_then(|f| f.iter().find(|f| f["path"] == "README.md"));
-            assert_eq!(readme.map(|f| &f["head"]), Some(&json!("# fixture repo\n")), "{v}");
+            assert_eq!(readme.map(|f| &f["head"]), Some(&json!(null)), "the listing sends no HEAD text: {v}");
+            assert!(readme.is_some_and(|f| f["mtime"].is_u64()), "{v}");
+        }),
+        case("git_review_base", |r| json!({ "path": p(r), "heads": ["README.md"] })).check(|_, v| {
+            let files = v["files"].as_array().expect("files");
+            assert_eq!(files.len(), 1, "{v}");
+            assert_eq!(files[0]["head"], json!("# fixture repo\n"), "{v}");
         }),
         case("git_gutter_diff", |r| json!({ "path": p(r), "file": "README.md" }))
             .check(|_, v| assert!(v.as_str().is_some_and(|d| d.contains("+local edit")), "{v}")),
@@ -359,6 +365,8 @@ fn the_case_table_covers_exactly_the_fs_search_and_git_commands() {
     let mut covered: Vec<&str> = cases().iter().map(|c| c.cmd).collect();
     routed.sort_unstable();
     covered.sort_unstable();
+    // A command may have a case per shape of its arguments.
+    covered.dedup();
     assert_eq!(covered, routed, "add a case for each new fs/search/git command (and drop cases for removed ones)");
 }
 

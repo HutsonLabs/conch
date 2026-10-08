@@ -31,6 +31,7 @@ import { matchRanges, buildExcerpts, planFileWrite, multibufferSummary } from ".
 import { searchArgs, groupResults } from "./projectSearch.js";
 import { EDITOR_BINDINGS } from "./editorKeymap.js";
 import { confirmDialog, toast } from "./toast.js";
+import { parseConflict } from "./remoteSave.js";
 import { el, div } from "./dom.js";
 import { keymap, Prec } from "../vendor/codemirror/codemirror.js";
 
@@ -301,7 +302,15 @@ function createSearchBuffer(search, built) {
             return { text: plan.ok ? plan.text : current };
           });
         } catch (e) {
-          failed.push(`${f.path}: ${e}`);
+          // A closed file's write is hash-checked against the read the plan
+          // was made from (editor.js rewriteFileText): one that changed in
+          // between is a conflict like any other, never overwritten.
+          if (parseConflict(e)) {
+            newly.push(f.path);
+            handle.setFileStatus(f.path, { conflict: true });
+          } else {
+            failed.push(`${f.path}: ${e}`);
+          }
           continue;
         }
         if (!plan?.ok) {

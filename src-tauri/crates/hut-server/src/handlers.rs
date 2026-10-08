@@ -458,7 +458,10 @@ fn dispatch(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
         "git_status" => reply(Ok(git::status(&a.path("path")?))),
         "git_diff_stat" => reply(Ok(repo::diff_stat(&a.path("path")?))),
         "git_file_diff" => reply(repo::file_diff(&a.path("path")?, &a.get::<String>("file")?, a.get("staged")?)),
-        "git_review_base" => reply(repo::review_base(&a.path("path")?)),
+        "git_review_base" => {
+            let heads: Option<Vec<String>> = a.get("heads")?;
+            reply(repo::review_base(&a.path("path")?, heads.as_deref()))
+        }
         "git_gutter_diff" => reply(repo::gutter_diff(&a.path("path")?, &a.get::<String>("file")?)),
         "git_blame_line" => reply(repo::blame_line(&a.path("path")?, &a.get::<String>("file")?, a.get("line")?)),
         "git_log" => {

@@ -43,7 +43,7 @@ import { createEditorCore } from "./editorCore.js";
 import { createDrawingDoc } from "./drawingDoc.js";
 import { createLibraryStore } from "./excaliLibrary.js";
 import { remoteSaver, remoteBackups, onRemoteReconnected, hostName } from "./remoteUi.js";
-import { saveStatusText, conflictDiffText, missingOnHost, CONFLICT_CHOICES } from "./remoteSave.js";
+import { saveStatusText, conflictDiffText, missingOnHost, CONFLICT_CHOICES, sha256Hex } from "./remoteSave.js";
 import { remoteKey } from "./remoteStatus.js";
 import { isSyntaxMark, usesProseFont } from "./mdStyle.js";
 import {
@@ -2463,7 +2463,10 @@ async function applyFileEdits(file, conn) {
 /// it — the same discipline applyFileEdits follows, and for the same reason: a
 /// disk write under an open buffer is undone by that buffer's next autosave.
 /// `mkNext(text)` returns { text, ... } and the rest of its shape is passed
-/// back to the caller, so a replace can report what it applied.
+/// back to the caller, so a replace can report what it applied. A closed
+/// file's write is hash-checked against the read it was computed from: if
+/// the file changed in between, this throws a `conflict:` error and writes
+/// nothing.
 ///
 /// The buffer route replaces the document wholesale rather than splicing each
 /// line: it's one undo step for the whole file, which is what someone who just
@@ -2490,10 +2493,18 @@ export async function rewriteFileText(path, conn, mkNext) {
     }
     return result;
   }
-  const text = await invoke("fs_read_text", { path, conn });
+  // A closed file: read it with its hash and write against that hash, so a
+  // change made between the two (an agent still working, another window)
+  // fails the write with hut-core's `conflict:` error (remoteSave.js
+  // parseConflict) instead of being overwritten. The caller surfaces it.
+  // A backend that answers withHash with bare text gets the hash computed
+  // here (remoteSave.js does the same).
+  const read = await invoke("fs_read_text", { path, withHash: true, conn });
+  const text = typeof read === "string" ? read : read.text;
   const result = mkNext(text);
   if (result.text !== text) {
-    await invoke("fs_write_text", { path, contents: result.text, conn });
+    const baseHash = (typeof read === "string" ? null : read.hash) ?? (await sha256Hex(text));
+    await invoke("fs_write_text", { path, contents: result.text, baseHash, conn });
   }
   return result;
 }
