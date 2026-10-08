@@ -44,12 +44,18 @@ import { nextBlock } from "./blocks.js";
 import {
   detectRunner, buildRun, runnableAt, childrenOf, REPORTERS, RUNNER_LABEL, relPath,
 } from "./runnables.js";
-import { parseOutput, parseReport, combine, mergeResults, fixMessage } from "./testResults.js";
+import {
+  parseOutput, parseReport, combine, mergeResults, fixMessage, isRunCommand, watchTick,
+} from "./testResults.js";
 import { runEntry, updateRunEntry, runnablesIn, runPathOf, refreshRunGutter } from "./runGutterView.js";
 
 /// How long a run may take before the gutter stops waiting for it. The
 /// run itself carries on in its shell; only the ● gives up.
+/// The hard cap; the watch (testResults.js watchTick) normally gives up far
+/// sooner when the shell is back at its prompt with no result recognised.
 const RUN_TIMEOUT_MS = 60 * 60_000;
+/// How often the watch looks at the run's shell.
+const WATCH_MS = 2000;
 /// Project files change rarely; a run in a burst reuses what it found.
 const CACHE_MS = 15_000;
 
@@ -152,14 +158,28 @@ function pickShell(path) {
 // --- Running ----------------------------------------------------------------------
 
 const uniq = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-const norm = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 
 /// Run `targets` (runnables of the subject's file; [] = the whole file).
+/// The file is claimed (its `running`) before the first await, so a second
+/// ⌃R pressed while detection or a new tab is still under way is refused
+/// rather than typed twice; the claim is released on every way out.
 async function run(sub, targets) {
-  const { path, conn, view, list } = sub;
+  const { path, conn } = sub;
   if (runEntry(path)?.running) return toast("Already running — the ● clears when the terminal reports it finished", "info");
   if (!sameHost(conn, activeConn()))
     return toast(`No terminal on ${conn ? connLabel(conn) : "this Mac"} — switch to a workspace there first`, "err");
+  const scope = scopeOf(sub.list, targets);
+  updateRunEntry(path, (e) => ({ ...e, running: scope }));
+  try {
+    return await runClaimed(sub, targets, scope);
+  } finally {
+    // Still ours (no result stored, an early return, a throw): let it go.
+    if (runEntry(path)?.running === scope) updateRunEntry(path, (e) => ({ ...e, running: null }));
+  }
+}
+
+async function runClaimed(sub, targets, scope) {
+  const { path, conn, view, list } = sub;
   const det = await detect(path, conn, view, targets);
   const kind = path.endsWith(".rs") ? "rust" : path.endsWith(".go") ? "go" : "js";
   if (!det) return toast(`No test runner found for this file — looked for ${WHERE[kind] ?? "the project's files"}`, "err");
@@ -180,34 +200,43 @@ async function run(sub, targets) {
   });
   if (!built) return toast("Nothing here that this runner can run", "info");
 
-  const scope = scopeOf(list, targets);
-  updateRunEntry(path, (e) => ({ ...e, running: scope }));
   if (note) toast(note, "info");
   else if (!shell.integrated) toast(`${shell.title} doesn't report command blocks (shell integration), so the result may not come back to the gutter`, "info");
 
-  // Subscribe first, then type — blocks.js's contract. The match is loose
-  // about whitespace (a long command wraps in the shell's rows) and keyed on
-  // the run's own reporter path where it has one.
+  // Subscribe first, then type — blocks.js's contract. isRunCommand is
+  // loose about what the rows add to the command (an RPROMPT, a prompt,
+  // wrapping) and keyed on the run's own reporter path where it has one.
   const abort = new AbortController();
   const done = nextBlock(shell.termId, {
-    match: (c) => {
-      const n = norm(c);
-      return n === norm(built.typed) || n.endsWith(norm(built.command)) || (!!built.reporter && n.includes(built.reporter.path));
-    },
+    match: (c) => isRunCommand(c, built),
     timeoutMs: RUN_TIMEOUT_MS,
     signal: abort.signal,
   });
-  // A shell closed mid-run will never answer.
+  // The watch: a shell closed mid-run will never answer, and one back at
+  // its prompt with nothing recognised won't either — stop the ● then
+  // rather than pulse until RUN_TIMEOUT_MS.
+  let ws = null;
+  let stop = null;
   const watch = setInterval(() => {
-    if (!runShells().some((s) => s.termId === shell.termId)) abort.abort();
-  }, 2000);
-  await runCommandInShell(shell.termId, built.typed, { focus: false });
-  const block = await done;
-  clearInterval(watch);
+    const r = watchTick(ws, runShells().find((s) => s.termId === shell.termId) ?? null);
+    ws = r.state;
+    if (r.stop) {
+      stop = r.stop;
+      abort.abort();
+    }
+  }, WATCH_MS);
+  let block = null;
+  try {
+    await runCommandInShell(shell.termId, built.typed, { focus: false });
+    block = await done;
+  } finally {
+    clearInterval(watch);
+    abort.abort(); // a throw above leaves nextBlock subscribed: drop it
+  }
 
   if (!block) {
-    updateRunEntry(path, (e) => ({ ...e, running: null }));
-    return toast("The run's result never came back — the shell closed, or doesn't report command blocks", "info");
+    return toast(stop === "closed" ? "The run's shell closed before it finished — no result"
+      : "The run's result never came back — the shell doesn't report command blocks, or the command wasn't recognised", "info");
   }
   let output = null;
   try {

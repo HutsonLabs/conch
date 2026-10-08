@@ -637,3 +637,44 @@ export function fixMessage({ name, file, line, message = "", command = "", exit 
   if (command) parts.push(`Reproduce with: ${command}${exit != null ? ` (exit ${exit})` : ""}`);
   return parts.join("\n\n");
 }
+
+// --- Knowing the run's block when it finishes ---------------------------------
+
+const squash = (s) => String(s ?? "").replace(/\s+/g, "");
+
+/// Is `screen` — a finished block's command as read off the shell's rows
+/// (terminals.js readCommandText) — the run that typed `built`
+/// (runnables.js buildRun)? The rows are not the typed text: a zsh RPROMPT
+/// ("10:42", a git branch) can trail the command on its row, a prompt the
+/// shell didn't mark with B can lead it, and a long command wraps, its rows
+/// joined with no space where the break fell on one. So whitespace is
+/// dropped from both sides and the command only has to appear somewhere in
+/// the rows — the reporter's unique /tmp path where the run has one, else
+/// the command itself (`typed` contains it). A command the rows couldn't
+/// give ("") is taken as the run's: it was typed into a shell that was
+/// idle, so the next block to finish there is it.
+export function isRunCommand(screen, built) {
+  const s = squash(screen);
+  if (!s) return true;
+  if (built?.reporter?.path && s.includes(squash(built.reporter.path))) return true;
+  const cmd = squash(built?.command);
+  return !!cmd && s.includes(cmd);
+}
+
+/// How many watch ticks a run's shell may sit at its prompt with no result
+/// arrived before the gutter stops waiting: a short grace once it was seen
+/// running (its D came and wasn't recognised), a longer one when it never
+/// was (no shell integration, so no block will ever come — or a run too
+/// quick for the watch to catch).
+export const IDLE_TICKS = { afterRun: 2, neverRan: 5 };
+
+/// One tick of the watch over a run's shell: `shell` is its runShells() row
+/// now, or null once it closed. The next state, and — when the gutter
+/// should give up waiting — why: "closed" | "idle".
+export function watchTick(state, shell) {
+  if (!shell) return { state, stop: "closed" };
+  if (shell.running) return { state: { sawRunning: true, idle: 0 }, stop: null };
+  const next = { sawRunning: !!state?.sawRunning, idle: (state?.idle ?? 0) + 1 };
+  const limit = next.sawRunning ? IDLE_TICKS.afterRun : IDLE_TICKS.neverRan;
+  return { state: next, stop: next.idle >= limit ? "idle" : null };
+}

@@ -86,8 +86,8 @@ const until = async (fn, ms = 5000) => {
   }
 };
 
-async function boot({ report = null } = {}) {
-  const files = new Map([[F, SRC], [`${ROOT}/bunfig.toml`, "[test]\n"], [`${ROOT}/package.json`, "{}"]]);
+async function boot({ report = null, extra = [], open = F, marks = 4 } = {}) {
+  const files = new Map([[F, SRC], [`${ROOT}/bunfig.toml`, "[test]\n"], [`${ROOT}/package.json`, "{}"], ...extra]);
   const ui = await openUi(pw, (b) => {
     b.on("font_families", () => []);
     b.on("anchors_load", () => ({ rev: 1, anchors: [{ id: "l1", path: ROOT, lastUsed: 1 }], activeAnchorId: "l1", servers: [] }));
@@ -125,8 +125,8 @@ async function boot({ report = null } = {}) {
   await ui.page.evaluate(async (p) => {
     await (await import("/src/editor.js")).openInEditor(p);
     window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
-  }, F);
-  await ui.page.waitForFunction((sel) => document.querySelectorAll(sel).length === 4, MARK);
+  }, open);
+  await ui.page.waitForFunction(([sel, n]) => document.querySelectorAll(sel).length === n, [MARK, marks]);
   ui.marks = () => ui.page.evaluate((sel) => [...document.querySelectorAll(sel)].map((e) => e.textContent), MARK);
   ui.notes = () => ui.page.evaluate(() => [...document.querySelectorAll(".cm-run-note")].map((n) => n.textContent));
   /// The command the gutter typed into `termId` since write `from`.
@@ -274,6 +274,76 @@ describe.skipIf(!ready)("run / test gutter", () => {
       expect(ui.writes().slice(from3).some((w) => w.termId === shell || w.termId === agent)).toBe(false);
       expect(await until(() => ui.page.evaluate(() =>
         [...document.querySelectorAll(".toast")].some((t) => t.textContent.startsWith("Every shell here was busy — running in a new tab"))))).toBe(true);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("two quick ⌃R presses type the command once", async () => {
+    const ui = await boot();
+    try {
+      const [shell] = ui.ids();
+      await ui.page.click("#editor-host .cm-content");
+      await ui.page.evaluate(async () => {
+        const v = (await import("/src/editor.js")).activeEditorView();
+        v.dispatch({ selection: { anchor: v.state.doc.line(10).from + 4 } });
+      });
+      const from = ui.writes().length;
+      // The second lands while the first is still detecting the runner.
+      await ui.page.keyboard.press("Control+KeyR");
+      await ui.page.keyboard.press("Control+KeyR");
+      const cmd = await ui.typed(shell, from);
+      expect(cmd).toMatch(/^bun test /);
+      await new Promise((r) => setTimeout(r, 500));
+      expect(ui.writes().slice(from).filter((w) => w.termId === shell && w.data === "\r")).toHaveLength(1);
+      expect(await until(() => ui.page.evaluate(() =>
+        [...document.querySelectorAll(".toast")].some((t) => t.textContent.startsWith("Already running"))))).toBe(true);
+      // The run still comes back, and the claim is gone after it: ⌃R runs again.
+      ui.out(shell, block(cmd, ["✓ splitTree > resizes the ratio within bounds [0.2ms]", " 1 pass"], 0) + prompt);
+      expect(await until(async () => (await ui.marks()).join(" ") === "▶ ▶ ▶ ✓")).toBe(true);
+      const from2 = ui.writes().length;
+      await ui.page.keyboard.press("Control+KeyR");
+      expect(await ui.typed(shell, from2)).toMatch(/^bun test .* -t '\^splitTree resizes the ratio within bounds\$'/);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("cargo (no reporter file): a zsh RPROMPT on the command row still brings the result back", async () => {
+    const LIB = `${ROOT}/crate/src/lib.rs`;
+    const RS = [
+      "pub fn add(a: i32, b: i32) -> i32 { a + b }",
+      "",
+      "#[cfg(test)]",
+      "mod tests {",
+      "    #[test]",
+      "    fn adds() {",
+      "        assert_eq!(super::add(1, 2), 3);",
+      "    }",
+      "}",
+      "",
+    ].join("\n");
+    const ui = await boot({
+      extra: [[LIB, RS], [`${ROOT}/crate/Cargo.toml`, '[package]\nname = "x"\nversion = "0.1.0"\n']],
+      open: LIB, marks: 2,
+    });
+    try {
+      const [shell] = ui.ids();
+      const from = ui.writes().length;
+      await ui.page.click(markAt(1));
+      const cmd = await ui.typed(shell, from);
+      expect(cmd).toBe("cd /Users/me/site/crate && cargo test tests::adds -- --exact");
+      expect(await until(async () => (await ui.marks()).includes("●"))).toBe(true);
+      // The row as zsh leaves it: the command, then the RPROMPT at the right edge.
+      ui.out(shell, block(`${cmd}          10:42`, [
+        "running 1 test",
+        "test tests::adds ... ok",
+        "",
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      ], 0) + prompt);
+      expect(await until(async () => (await ui.marks()).join(" ") === "▶ ✓")).toBe(true);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
