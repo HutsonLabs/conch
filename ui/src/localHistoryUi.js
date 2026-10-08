@@ -6,8 +6,9 @@
 // version back, a hunk's button only that hunk.
 //
 // A restore is an edit to the live buffer — one undoable change, saved at
-// once — preceded by a `history_record` that names it a restore, so the
-// timeline shows it as one and it can itself be undone from here. Remote
+// once — announced by a `history_record` so the host records that save as
+// a restore (and records nothing if the save never lands), so the timeline
+// shows it as one and it can itself be undone from here. Remote
 // files ask their own host, through the same commands (remote is not a
 // lesser mode). The pure half is localHistory.js.
 import { invoke } from "./tauri.js";
@@ -19,7 +20,7 @@ import { toast } from "./toast.js";
 import { historyTarget } from "./editor.js";
 import { hostName } from "./remoteUi.js";
 import {
-  unifiedDiff, revertHunk, groupByDay, entryTitle, entryMeta, badge, clock, firstPick, megabytes,
+  unifiedDiff, revertHunk, groupByDay, entryTitle, entryMeta, badge, clock, firstPick, megabytes, restoreLanded,
 } from "./localHistory.js";
 
 let closeTimeline = null; // non-null exactly while the timeline is up
@@ -174,12 +175,14 @@ export async function openFileHistory() {
     paint();
   }
 
-  /// Write `text` into the buffer as a restore of `from`: recorded first
-  /// (so the save that follows is the same version and isn't recorded
-  /// again), then applied and saved, then the list re-read.
+  /// Write `text` into the buffer as a restore of `from`: announced first
+  /// (`history_record` records nothing itself — the host records the save
+  /// that follows as the restore, and only if that save lands), then
+  /// applied and saved, then the list re-read and checked for it.
   async function restore(text, from, what) {
+    let announced = null;
     try {
-      await invoke("history_record", { path: target.path, contents: text, from: from.ts, conn: target.conn });
+      announced = await invoke("history_record", { path: target.path, contents: text, from: from.ts, conn: target.conn });
     } catch (e) {
       console.warn("history_record failed", e); // the restore itself still goes ahead
     }
@@ -187,9 +190,13 @@ export async function openFileHistory() {
       toast("The file is no longer in front in the editor — nothing was restored", "err");
       return;
     }
-    toast(`Restored ${what} — ⌘Z in the editor, or this timeline, undoes it`, "info");
     const keep = entries[sel];
     await load();
+    if (restoreLanded(entries, announced, from.ts)) {
+      toast(`Restored ${what} — ⌘Z in the editor, or this timeline, undoes it`, "info");
+    } else {
+      toast(`Restored ${what} into the buffer, but it isn't saved yet — ⌘Z undoes it`, "info");
+    }
     sel = keep ? entries.findIndex((e) => e.ts === keep.ts && e.hash === keep.hash) : -1;
     pin = -1;
     paint();

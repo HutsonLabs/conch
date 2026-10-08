@@ -47,11 +47,6 @@ const QUIET: Duration = Duration::from_millis(120);
 /// never stops (a build writing for a minute) still reports as it goes.
 const MAX_WINDOW: Duration = Duration::from_millis(500);
 
-/// The most files one window of a tree's changes records into the history:
-/// a checkout of thousands of files is a git event, not an edit worth a
-/// version each.
-const CAPTURE_MAX: usize = 256;
-
 /// Every client's tree and file watchers, emitting to one sink.
 pub struct Watches {
     sink: Arc<dyn EventSink>,
@@ -269,14 +264,9 @@ impl TreeWatcher {
         }));
         let capture = history.map(|h| {
             Arc::new(Coalescer::start(move |files| {
-                let mut recorded = false;
-                for f in files.iter().take(CAPTURE_MAX) {
-                    match h.capture(Path::new(f), history::now_ms()) {
-                        Ok(e) => recorded |= e.is_some(),
-                        Err(e) => eprintln!("history: {f}: {e}"),
-                    }
-                }
-                if recorded {
+                // One agent-table read per window; a mass change (more than
+                // history::CAPTURE_MAX files) is skipped whole.
+                if h.capture_window(&files, history::now_ms()) > 0 {
                     h.maybe_prune();
                 }
             }))

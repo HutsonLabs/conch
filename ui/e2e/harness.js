@@ -179,9 +179,19 @@ export function fakeHistory(backend, files) {
     if (text === undefined) throw `No such file or directory: ${path}`;
     return withHash ? { text, hash: hash(text) } : text;
   });
+  // history_record announces a restore; the save of exactly that text is
+  // recorded as it (hut_core::history::announce_restore / after_save), and
+  // a restore whose save never lands records nothing.
+  const pending = new Map(); // path -> { hash, from }
   backend.on("fs_write_text", ({ path, contents }) => {
     files.set(path, contents);
-    record(path, contents, "saved");
+    const p = pending.get(path);
+    if (p?.hash === hash(contents)) {
+      pending.delete(path);
+      record(path, contents, "restore", { from: p.from });
+    } else {
+      record(path, contents, "saved");
+    }
     return null;
   });
   backend.on("history_list", ({ path }) => ({
@@ -195,7 +205,12 @@ export function fakeHistory(backend, files) {
     if (!blobs.has(h)) throw `No such file or directory (os error 2)`;
     return blobs.get(h);
   });
-  backend.on("history_record", ({ path, contents, from }) => record(path, contents, "restore", { from }));
+  backend.on("history_record", ({ path, contents, from }) => {
+    const h = hash(contents);
+    blobs.set(h, contents);
+    pending.set(path, { hash: h, from });
+    return { pending: true, hash: h };
+  });
   return {
     seed: (path, text, extra = {}) => record(path, text, extra.origin ?? "external", extra),
     entries: (path) => index.get(path) ?? [],

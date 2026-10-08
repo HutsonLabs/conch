@@ -3,8 +3,9 @@
 // agent's turn, a change on disk) opens in the editor, ⌘⌥Y lists them by day
 // and starts on the newest version that differs from the buffer, one hunk
 // of the agent's version goes back on its own, a whole older version goes
-// back with ↩, each restore is recorded ahead of its save and shows at the
-// top of the list, and ⌘Z in the editor still undoes it.
+// back with ↩, each restore is recorded by its own save and shows at the
+// top of the list, ⌘Z in the editor still undoes it, and a restore whose
+// save fails leaves no entry behind.
 //
 // fakeHistory keeps the versions in memory; nothing touches ~/.term-hut.
 import { test, expect, describe } from "bun:test";
@@ -98,7 +99,7 @@ describe.skipIf(!ready)("⌘⌥Y file timeline", () => {
       expect(rec.length).toBe(1);
       expect(rec[0]).toMatchObject({ path: F, contents: mixed, conn: null });
       expect(rec[0].from).toBe(ui.hist.entries(F)[1].ts);
-      // Recorded once, as a restore — the save that followed added nothing.
+      // Announced, then recorded once, by its save, as a restore.
       expect(ui.hist.entries(F).map((e) => e.origin)).toEqual(["saved", "agent", "external", "restore"]);
       const at = await ui.hhmm(rec[0].from);
       expect(await until(async () => (await ui.rows())[2] === `restored part of ${at}`)).toBe(true);
@@ -117,6 +118,32 @@ describe.skipIf(!ready)("⌘⌥Y file timeline", () => {
       await ui.page.keyboard.press("Meta+z");
       expect(await until(async () => (await ui.doc()) === mixed)).toBe(true);
       expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a restore whose save fails leaves no phantom entry", async () => {
+    const ui = await boot();
+    try {
+      ui.backend.on("fs_write_text", () => { throw "Permission denied (os error 13)"; });
+      await ui.page.click("#editor-host .cm-content");
+      await ui.page.keyboard.press("Meta+Alt+KeyY");
+      expect(await until(async () => (await ui.rows()).some((r) => r.startsWith("> agent")))).toBe(true);
+      await ui.page.keyboard.press("Enter");
+      // The buffer has it, the disk doesn't, and neither does the history.
+      expect(await until(async () => (await ui.doc()) === AGENT)).toBe(true);
+      expect(await until(() => ui.page.evaluate(() =>
+        [...document.querySelectorAll(".toast")].some((t) => t.textContent.includes("isn't saved yet"))))).toBe(true);
+      expect(ui.backend.callsOf("history_record").length).toBe(1);
+      expect(ui.files.get(F)).toBe(NOW);
+      expect(ui.hist.entries(F).map((e) => e.origin)).toEqual(["saved", "agent", "external"]);
+      expect((await ui.rows()).filter((r) => r.includes("restored"))).toEqual([]);
+      // ⌘Z still takes the restore back out of the buffer.
+      await ui.page.keyboard.press("Escape");
+      await ui.page.click("#editor-host .cm-content");
+      await ui.page.keyboard.press("Meta+z");
+      expect(await until(async () => (await ui.doc()) === NOW)).toBe(true);
     } finally {
       await ui.close();
     }
