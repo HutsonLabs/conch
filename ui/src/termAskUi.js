@@ -166,6 +166,14 @@ function mount(t) {
       .filter(Boolean).join(" · ");
   });
 
+  /// The footer's status. An error wraps rather than ending in an ellipsis:
+  /// the reason (the CLI's stderr tail) is the one part worth reading.
+  function say(text, error = false) {
+    status.textContent = text;
+    status.classList.toggle("err", error);
+    status.title = error ? text : "";
+  }
+
   /// The command on screen: the real one, or its dry run.
   const shown = () => (answer ? (showingDry && answer.dryRun ? answer.dryRun : answer.command) : "");
 
@@ -206,7 +214,7 @@ function mount(t) {
     const id = ++seq;
     if (inflight != null) invoke("claude_complete_cancel", { id: inflight }).catch(() => {});
     inflight = id;
-    status.textContent = "Asking claude…";
+    say("Asking claude…");
     paint();
     const env2 = await hostFacts(t.conn);
     env = { ...env, ...env2 };
@@ -224,11 +232,13 @@ function mount(t) {
       if (inflight !== id || closed) return; // superseded or closed: ours to drop
       inflight = null;
       const msg = String(e);
-      status.textContent =
+      say(
         msg === "claude-missing" ? "Needs the claude CLI on your PATH (it brings its own login)"
           : msg === "timeout" ? "claude took too long — ↩ to try again"
             : msg === "cancelled" ? "Cancelled"
-              : `claude failed: ${msg}`;
+              : `claude failed: ${msg}`,
+        msg !== "cancelled",
+      );
       paint();
       return;
     }
@@ -236,14 +246,14 @@ function mount(t) {
     inflight = null;
     const parsed = parseAnswer(raw);
     if (!parsed) {
-      status.textContent = "claude answered nothing — ↩ to try again";
+      say("claude answered nothing — ↩ to try again");
       paint();
       return;
     }
     answer = { ...parsed, reasons: detectDestructive(parsed.command) };
     showingDry = false;
     if (parsed.command) turns.push({ request, command: parsed.command });
-    status.textContent = `claude · via your CLI · ${((performance.now() - started) / 1000).toFixed(1)}s`;
+    say(`claude · via your CLI · ${((performance.now() - started) / 1000).toFixed(1)}s`);
     input.value = "";
     paint();
     input.focus();
