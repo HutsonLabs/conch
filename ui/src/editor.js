@@ -29,6 +29,7 @@ import { createCompletion } from "./completion.js";
 import { createGhostText } from "./ghostTextUi.js";
 import { createSticky } from "./stickyUi.js";
 import { createGitGutter } from "./gitGutterUi.js";
+import { minimapExtension } from "./minimapUi.js";
 import { runGutterExtension } from "./runGutterView.js";
 import { gitGutterDiff } from "./gitFile.js";
 import { openReferences } from "./refsPanel.js";
@@ -710,6 +711,12 @@ function openSwatchPicker(view, el) {
 // from the settings modal (see the onSettingsChange listener in initEditor).
 const langCompartment = new Compartment();
 const wrapCompartment = new Compartment();
+// The minimap (minimapUi.js): Settings ▸ Editor, live. Never on prose — a
+// markdown buffer's map is its outline — nor the read-only head of a huge file.
+const minimapCompartment = new Compartment();
+const minimapExt = (prose = false) => (getSetting("editorMinimap") && !prose ? minimapExtension(highlight) : []);
+/// Is the view's buffer prose? Its face rides the state (baseExtensions).
+const viewIsProse = () => !!view?.dom.classList.contains("cm-prose");
 const indentCompartment = new Compartment();
 // The keybinding preset (editorKeymap setting: default / vim / emacs), also
 // swapped live from the modal. Always the FIRST extension in a state: vim's
@@ -1213,6 +1220,7 @@ const core = createEditorCore({
         themeCompartment.reconfigure(themeExt()),
       ],
     });
+    if (!view.state.readOnly) view.dispatch({ effects: minimapCompartment.reconfigure(minimapExt(viewIsProse())) });
     view.scrollDOM.scrollTop = tab.scrollTop ?? 0;
     if (cursor != null || locate) {
       const at = resolveCaret(view.state.doc.toString(), cursor | 0, locate);
@@ -1950,6 +1958,7 @@ function baseExtensions(lang, readOnly = false, prose = false, path = null) {
     ...editorFindExtensions(),
     langCompartment.of(lang ? [lang] : []),
     wrapCompartment.of(wrapEnabled() ? EditorView.lineWrapping : []),
+    minimapCompartment.of(readOnly ? [] : minimapExt(prose)),
     markdownDecorations,
     colorDecorations,
     blameLens, // the caret line's commit, painted past the end of the line
@@ -3430,6 +3439,9 @@ export function initEditor() {
     }
     if ("editorTabSize" in changed) {
       view.dispatch({ effects: indentCompartment.reconfigure(indentExt()) });
+    }
+    if ("editorMinimap" in changed && !view.state.readOnly) {
+      view.dispatch({ effects: minimapCompartment.reconfigure(minimapExt(viewIsProse())) });
     }
     if ("editorKeymap" in changed) {
       view.dispatch({ effects: presetCompartment.reconfigure(presetExt()) });

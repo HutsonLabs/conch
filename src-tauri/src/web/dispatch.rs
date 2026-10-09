@@ -970,6 +970,10 @@ mod tests {
         ("pty_live_ids", "input to the same webview-only sweep; a browser's shells are never tmux-backed"),
         ("quick_terminal_configure", "a global hotkey on THIS machine, for the native quick terminal window"),
         ("quick_terminal_hide", "hides the native quick terminal window (quick.rs)"),
+        (
+            "secure_input",
+            "secure keyboard entry for THIS machine's native window; a browser's keys never pass through it",
+        ),
     ];
 
     /// Web-only commands: arms with no registry entry, by design.

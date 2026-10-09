@@ -23,6 +23,8 @@ import {
   selectBlock,
   blockTarget,
   blockAction,
+  toggleSecureInput,
+  secureInputAvailable,
   splitActive,
   moveSplitFocus,
   toggleBroadcast,
@@ -412,6 +414,8 @@ async function bootstrap() {
     selectBlock,
     blockTarget,
     blockAction,
+    toggleSecureInput,
+    secureInputAvailable,
     // ⌘⇧H — the command history palette. Bring the terminal forward first:
     // re-running lands in a shell, and watching it run is the point.
     commandHistory: () => {

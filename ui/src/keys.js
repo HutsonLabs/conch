@@ -270,6 +270,15 @@ export const KEYMAP = [
         guard: () => !!api.blockTarget(), run: () => api.blockAction("copy-command") },
       { keys: "", label: "Open a command block's output in the editor",
         guard: () => !!api.blockTarget(), run: () => api.blockAction("open-editor") },
+      // ⌥⌘F is matched on e.code ahead of the table (⌥ turns F into "ƒ");
+      // this row is the sheet's and the palette's. Over the editor the same
+      // chord is the find bar's replace row — this one asks for the terminal.
+      { keys: "⌥⌘F", label: "Filter a command block's output — grep what it printed",
+        guard: () => !!api.blockTarget(), run: () => api.blockAction("filter") },
+      // On by itself at a password prompt (secureInput.js); this is the
+      // Terminal.app-style switch that keeps it on. Native app on a Mac only.
+      { keys: "", label: "Secure keyboard entry — keep it on in the terminal until switched off",
+        guard: () => api.secureInputAvailable(), run: () => api.toggleSecureInput() },
       { keys: "", label: "Rerun a command block",
         guard: () => !!api.blockTarget(), run: () => api.blockAction("rerun") },
       // ⌘D is also the editor's "select the next occurrence"; editorOwns is
@@ -530,6 +539,14 @@ function onKey(e) {
   if (mod && e.altKey && !e.shiftKey && e.code === "KeyY") {
     take();
     toggleFileHistory();
+    return;
+  }
+  // ⌥⌘F — filter a command block's output, with the terminal focused and a
+  // block to filter. Anywhere else it falls through (the editor's find bar
+  // takes it for its replace row).
+  if (mod && e.altKey && !e.shiftKey && e.code === "KeyF" && terminalFocused() && api.blockTarget()) {
+    take();
+    api.blockAction("filter");
     return;
   }
   if (e.altKey) return; // ⌥ is Meta in the terminal — leave everything else alone

@@ -167,6 +167,9 @@ const SECTIONS = [
       { key: "termImages", type: "toggle", label: "Inline images",
         hint: "Draw sixel and iTerm2 images (imgcat, chafa, plots) where they're printed. " +
           "Under tmux, sixel survives a reattach; iTerm2 images don't." },
+      { key: "termLigatures", type: "toggle", label: "Ligatures",
+        hint: "Draw => != :: -> joined, as the editor does. " +
+          "A typeface without them draws the characters as before." },
       { key: "termBlocks", type: "toggle", label: "Command blocks",
         hint: "Exit and duration on every command, the command pinned while you scroll its output, " +
           "and block actions (⇧⌘↑ selects). Needs shell integration (OSC 133)." },
@@ -228,6 +231,9 @@ const SECTIONS = [
       { key: "editorGitGutter", type: "toggle", label: "Git change marks",
         hint: "Mark added, modified and removed lines beside the line numbers; " +
           "click a mark to see or revert the change." },
+      { key: "editorMinimap", type: "toggle", label: "Minimap",
+        hint: "The whole file in miniature down the right edge, with changes and problems " +
+          "marked. Click or drag it to scroll. Code only — markdown has its outline." },
       { key: "editorGhostText", type: "select", label: "AI inline completion",
         options: [
           ["off", "off"],

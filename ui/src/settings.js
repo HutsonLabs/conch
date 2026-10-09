@@ -35,6 +35,10 @@ export const DEFAULTS = {
   // (sixel and iTerm2's OSC 1337) draw in the scrollback (termImages.js).
   // Off, xterm drops those sequences the way it did before the addon.
   termImages: true,
+  // Programming ligatures (=> != ::) in the terminal (termLigatures.js), as
+  // the editor has always drawn them with the same font. Off, every cell is
+  // drawn on its own.
+  termLigatures: true,
   // OSC 133 command blocks (blocks.js / blockView.js): a chip with the exit
   // and duration on each command row, a sticky header naming the command
   // whose output you're scrolled into, selection and folds. Off, a failed
@@ -108,6 +112,9 @@ export const DEFAULTS = {
   // line numbers for added / modified lines, a triangle where lines were
   // removed. Off hides the column and skips the per-save diff.
   editorGitGutter: true,
+  // The minimap down a code buffer's right edge (minimapUi.js): the file in
+  // miniature, git changes and problems marked, click or drag to scroll.
+  editorMinimap: true,
   // AI inline completion (ghostTextUi.js): a dim suggestion after the caret
   // from the user's own `claude` CLI, Tab to accept. "manual" answers \u2325\
   // only; "auto" also asks 600ms after typing stops at the end of a line.

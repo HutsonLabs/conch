@@ -90,7 +90,7 @@ describe.skipIf(!ready)("command blocks", () => {
       const rows = await ui.page.evaluate(() =>
         [...document.querySelectorAll(".tree-menu button")].map((b) => b.textContent));
       expect(rows).toEqual(["Copy output (⌘⇧C)", "Copy command", "Open output in the editor",
-        "Send to agent (⌘⇧↩)", "Collapse (⌘.)", "Rerun"]);
+        "Filter output… (⌥⌘F)", "Send to agent (⌘⇧↩)", "Collapse (⌘.)", "Rerun"]);
       await ui.page.waitForFunction(() => document.querySelectorAll(".blk-sel").length === 1);
       expect(ui.errors).toEqual([]);
     } finally {
@@ -169,6 +169,47 @@ describe.skipIf(!ready)("command blocks", () => {
       // The agent's split has the caret now — the question is the user's.
       expect(await ui.page.evaluate(() =>
         document.querySelectorAll(".term-tab.active .term-split")[1].classList.contains("focused"))).toBe(true);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("⌥⌘F filters a block's output into a panel; a picked line selects the block, ⎋ goes home", async () => {
+    const ui = await boot();
+    try {
+      const [a] = ui.ids();
+      ui.out(a, block("cargo test", ["test a ... ok", "test b ... FAILED", "test c ... ok", "test result: FAILED"], 101));
+      ui.out(a, prompt);
+      await ui.page.waitForFunction(() => document.querySelectorAll(".blk-chip-host .blk-chip").length === 1);
+      await ui.page.keyboard.press("Meta+Alt+KeyF");
+      await ui.page.waitForSelector(".blk-filter");
+      expect(await text(ui, ".blk-filter-cmd")).toBe("❯ cargo test");
+      expect(await ui.page.evaluate(() => document.activeElement?.className)).toBe("blk-filter-input");
+      const w = ui.writes().length;
+      await ui.page.keyboard.type("failed");
+      await ui.page.waitForFunction(() => document.querySelectorAll(".blk-filter-row").length === 2);
+      expect(await text(ui, ".blk-filter-count")).toBe("2 of 4 lines");
+      expect(await ui.page.evaluate(() =>
+        [...document.querySelectorAll(".blk-filter-row mark")].map((m) => m.textContent))).toEqual(["FAILED", "FAILED"]);
+      // Invert: grep -v.
+      await ui.page.click('.blk-filter-btn[title^="Invert"]');
+      await ui.page.waitForFunction(() => document.querySelectorAll(".blk-filter-row").length === 2
+        && document.querySelector(".blk-filter-row .blk-filter-text")?.textContent === "test a ... ok");
+      // ↵ on a line selects its block.
+      await ui.page.keyboard.press("Enter");
+      await ui.page.waitForSelector(".blk-sel");
+      // Nothing typed into the panel reached the shell.
+      expect(ui.writes().length).toBe(w);
+      await ui.page.keyboard.press("Escape");
+      await ui.page.waitForFunction(() => !document.querySelector(".blk-filter"));
+      expect(await ui.page.evaluate(() => document.activeElement?.classList.contains("xterm-helper-textarea"))).toBe(true);
+      // The block's menu has the row too.
+      await ui.page.click(".blk-chip.err");
+      await ui.page.waitForSelector(".tree-menu");
+      await ui.page.evaluate(() => [...document.querySelectorAll(".tree-menu button")]
+        .find((b) => b.textContent.startsWith("Filter output")).click());
+      await ui.page.waitForSelector(".blk-filter");
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

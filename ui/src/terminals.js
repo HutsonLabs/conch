@@ -44,11 +44,15 @@ import { createSpawnGate } from "./spawnGate.js";
 import { createCmdSpans } from "./cmdSpans.js";
 import { fmtDur, agentMessage, createDoneQueue, AGENT_LINES, AGENT_CHARS } from "./blocks.js";
 import { createBlockView } from "./blockView.js";
+import { logicalLines, textLines } from "./blockFilter.js";
+import { openBlockFilter } from "./blockFilterUi.js";
 import { outputName } from "./cmdHistory.js";
 import { noteOutput, noteEnter, forgetShell, openTermLink } from "./portsUi.js";
 import { attachPathLinks } from "./termLinks.js";
 import { xtversionReply } from "./xtversion.js";
 import { imageAddonOptions, ptyPixels } from "./termImages.js";
+import { setLigatures } from "./termLigatures.js";
+import { createSecureInput } from "./secureInput.js";
 import { BLOCK_LINES, BLOCK_CHARS, tailLines } from "./termAsk.js";
 import { cleanTitle } from "./termTitle.js";
 import { makeResizeGate } from "./ptyResize.js";
@@ -282,6 +286,51 @@ function pushPixels(pane) {
 
 const isVisible = () =>
   document.body.dataset.terminal === "on" && stackEl().clientHeight > 0;
+
+// --- Secure keyboard entry (secureInput.js) ---
+// On while the shell with the keyboard sits at a password prompt — or, from
+// the menu, until switched off — in the native app on a Mac. A browser's keys
+// never pass through this machine's event system, so there it's never asked.
+const secureAvailable = () => !!window.__TAURI__ && /Mac/.test(navigator.platform);
+
+const secure = createSecureInput({
+  setSecure: (on) => (secureAvailable() ? invoke("secure_input", { on }) : null),
+  promptText: (pane) => {
+    const buf = pane.term?.buffer.active;
+    if (!buf || buf.type === "alternate") return null;
+    const row = buf.getLine(buf.baseY + buf.cursorY);
+    return row ? row.translateToString(true, 0, buf.cursorX) : null;
+  },
+  // The pane whose xterm has the caret: a prompt in a terminal you aren't
+  // typing into needs nothing.
+  focused: () => {
+    const pane = active && isVisible() ? focusedPaneOf(active) : null;
+    return pane && pane.host.contains(document.activeElement) ? pane : null;
+  },
+  windowFocused: () => secureAvailable() && document.hasFocus(),
+  paint: paintSecure,
+});
+
+/// The lock over a secured pane: an outline and a badge in its corner.
+function paintSecure(pane, on) {
+  pane.host.classList.toggle("secure", on);
+  if (on && !pane.secureBadge) {
+    pane.secureBadge = el("div", "secure-badge", "Secure input");
+    pane.secureBadge.title = "Secure keyboard entry: other apps can't read what you type here";
+    pane.host.appendChild(pane.secureBadge);
+  }
+  if (pane.secureBadge) pane.secureBadge.hidden = !on;
+}
+
+/// The menu's "Secure keyboard entry": on for whichever shell has the
+/// keyboard, until switched off. Returns the new state.
+export function toggleSecureInput() {
+  const on = secure.toggleManual();
+  toast(on ? "Secure keyboard entry is on — other apps can't read what you type in the terminal"
+    : "Secure keyboard entry is off", "info");
+  return on;
+}
+export const secureInputAvailable = secureAvailable;
 
 // --- Split geometry ---
 // Split hosts are absolutely positioned children of the tab's host, placed in
@@ -580,6 +629,9 @@ function makePane(tab, { id, n }) {
     doneQueue: createDoneQueue(),
   });
   if (settings().termImages) giveImages(pane);
+  if (settings().termLigatures) setLigatures(term, pane, true);
+  // A password prompt is output like any other: look once it has landed.
+  term.onWriteParsed(() => secure.output(pane));
   // Command blocks (blockView.js): the chips, the sticky header, selection
   // and folds over this pane's spans. The actions live below, by the spans.
   pane.blocks = createBlockView({
@@ -806,6 +858,9 @@ function makePane(tab, { id, n }) {
         ? [{ label: "tmux history (copy mode)", run: () => openTmuxHistory(pane) }]
         : []),
       { label: "Clear", run: () => term.clear() },
+      ...(secureAvailable()
+        ? [{ label: secure.manual ? "Secure keyboard entry ✓" : "Secure keyboard entry", run: () => toggleSecureInput() }]
+        : []),
       { label: "Restart shell", run: () => restart(tab, pane) },
     ]);
   });
@@ -819,6 +874,7 @@ function makePane(tab, { id, n }) {
       else if (data === "\x1b") pane.link.cancel();
       return;
     }
+    secure.typed(pane, data); // ↩ answers a password prompt: secure input off before the next key
     invoke("pty_write", { termId: id, data });
     // Return in a remote shell may be a dev server starting: the Ports watch
     // reads the host's listeners for a while (portsUi.js).
@@ -1429,7 +1485,7 @@ export function blockTarget() {
 }
 
 /// Run a block action on blockTarget(): "copy-output", "copy-command",
-/// "open-editor", "send-agent", "fold", "rerun".
+/// "open-editor", "filter", "send-agent", "fold", "rerun".
 export function blockAction(what) {
   const t = blockTarget();
   if (t) return runBlockAction(t.pane, what, t.id);
@@ -1477,6 +1533,7 @@ function blockMenu(pane, id) {
     { label: "Copy output (⌘⇧C)", disabled: !g.out, run: act("copy-output") },
     { label: "Copy command", disabled: !g.command, run: act("copy-command") },
     { label: "Open output in the editor", disabled: !g.out, run: act("open-editor") },
+    { label: "Filter output… (⌥⌘F)", disabled: !g.out, run: act("filter") },
     { label: "Send to agent (⌘⇧↩)", run: act("send-agent") },
     { label: pane.blocks.isFolded(id) ? "Expand (⌘.)" : "Collapse (⌘.)", disabled: !g.out, run: act("fold") },
     { label: "Rerun", disabled: !g.command || !g.done || !idle, run: act("rerun") },
@@ -1511,6 +1568,9 @@ async function runBlockAction(pane, what, id) {
     const { title, ext } = outputName(g.command);
     const m = await import("./editor.js"); // dynamic: editor.js imports this module
     await m.openTextInEditor(title, ext, text);
+  } else if (what === "filter") {
+    if (!g.out) return toast("That command printed nothing", "info");
+    filterBlock(pane, g);
   } else if (what === "fold") {
     if (g.out) pane.blocks.toggleFold(id);
   } else if (what === "rerun") {
@@ -1523,6 +1583,43 @@ async function runBlockAction(pane, what, id) {
   } else if (what === "send-agent") {
     await sendBlockToAgent(pane, g);
   }
+}
+
+/// "Filter output": the block's output lines in blockFilterUi's panel. Read
+/// off the rows, so each line can go back to its own; a block tmux skipped
+/// lines of is filtered over its exact text instead (pane.exact), complete
+/// but with no row to jump to for any line.
+function filterBlock(pane, g) {
+  const exact = pane.exact.get(g.id);
+  const lines = typeof exact === "string" ? textLines(exact) : logicalLines(blockRows(pane, g.out[0], g.out[1]), g.out[0]);
+  openBlockFilter({
+    host: pane.host,
+    command: g.command,
+    lines,
+    onJump: (row) => {
+      pane.blocks.select(g.id, { scroll: false });
+      // A few rows of context above the match, as the editor's search does.
+      pane.term.scrollToLine(Math.max(0, row - 3));
+    },
+    onCopy: async (text) => {
+      await copyText(text);
+      const n = text.split("\n").length;
+      toast(`Copied ${n} matching line${n === 1 ? "" : "s"}`, "ok");
+    },
+    onClose: () => pane.term.focus(),
+  });
+}
+
+/// An inclusive [start, end] of buffer rows as { text, wrapped }.
+function blockRows(pane, start, end) {
+  const buf = pane.term.buffer.active;
+  const out = [];
+  for (let i = Math.max(0, start); i <= Math.min(end, buf.length - 1); i++) {
+    const row = buf.getLine(i);
+    if (!row) break;
+    out.push({ text: row.translateToString(true), wrapped: !!row.isWrapped });
+  }
+  return out;
 }
 
 /// The agent TUI a block goes to: the source shell itself when an agent is
@@ -2301,6 +2398,7 @@ function destroyPane(pane, { keepSession = false } = {}) {
   pane.resizeGate?.cancel();
   pane.webgl?.dispose();
   pane.blocks?.dispose();
+  secure.closed(pane);
   pane.term.dispose();
   pane.host.remove();
 }
@@ -2727,6 +2825,11 @@ export function initTerminals() {
     },
   });
   document.getElementById("term-new").addEventListener("click", () => newTab());
+  // Secure input follows the keyboard: a pane, panel or window switch
+  // re-decides it (off unless the shell now in front is at a prompt).
+  for (const ev of ["focus", "blur"]) window.addEventListener(ev, () => secure.check());
+  document.addEventListener("focusin", () => secure.check());
+  document.addEventListener("focusout", () => setTimeout(() => secure.check(), 0));
   makeCastBanner();
   new ResizeObserver(scheduleFit).observe(stackEl());
   // Shrinking the retain cap hangs up the least-recently-used parked
@@ -2737,6 +2840,11 @@ export function initTerminals() {
     if (!("termImages" in patch)) return;
     for (const t of allTabs())
       for (const p of t.panes.values()) (patch.termImages ? giveImages : dropImages)(p);
+  });
+  onSettingsChange((patch) => {
+    if (!("termLigatures" in patch)) return;
+    for (const t of allTabs())
+      for (const p of t.panes.values()) setLigatures(p.term, p, !!patch.termLigatures);
   });
   onSettingsChange((patch) => {
     if (!("termBlocks" in patch)) return;

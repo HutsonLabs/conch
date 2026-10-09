@@ -21,6 +21,7 @@ mod ports;
 mod quick;
 mod remote;
 mod scratch;
+mod secure_input;
 mod shells;
 mod ssh;
 #[cfg(target_os = "linux")]
@@ -2555,6 +2556,7 @@ fn main() {
             open_new_window,
             quick::quick_terminal_configure,
             quick::quick_terminal_hide,
+            secure_input::secure_input,
             shells::tmux_probe,
             shells::tmux_style,
             shells::tmux_list,
@@ -2777,6 +2779,9 @@ fn main() {
                 });
             }
             if let tauri::RunEvent::Exit = event {
+                // Never leave secure keyboard entry on behind us: it is the
+                // system's, and other apps' shortcuts stop working under it.
+                secure_input::set(false);
                 if let Some(ide) = app.try_state::<ide::IdeServer>() {
                     let _ = std::fs::remove_file(&ide.lock_path);
                 }

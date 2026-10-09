@@ -1520,6 +1520,19 @@
         transition: outline-color 0.12s ease; }
       .term-tab[data-splits="on"] .term-split.focused {
         outline-color: hsla(267, 84%, 81%, 0.4); }
+      /* Secure keyboard entry (secureInput.js): the secured split wears a
+         yellow edge — splits or not — and a lock badge in its top corner. */
+      .term-split.secure, .term-tab[data-splits="on"] .term-split.secure {
+        outline: 1.5px solid color-mix(in srgb, var(--yellow) 60%, transparent);
+        outline-offset: -1.5px; border-radius: 0.375rem; }
+      .secure-badge { position: absolute; top: 0.375rem; right: 0.625rem; z-index: 9;
+        display: flex; align-items: center; gap: 0.3125rem; pointer-events: none;
+        padding: 0.0625rem 0.5rem 0.0625rem 0.4375rem; border-radius: 999px;
+        font: 600 0.6875rem var(--font-ui); color: var(--yellow);
+        background: color-mix(in srgb, var(--yellow) 14%, var(--bg)); }
+      .secure-badge::before { content: ""; width: 0.6875rem; height: 0.6875rem; background: currentColor;
+        -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 13a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2zm3-2V7a4 4 0 1 1 8 0v4'/%3E%3C/svg%3E") center / contain no-repeat; }
+      .secure-badge[hidden] { display: none; }
       /* Split dividers (terminals.js): the gap between splits is the drag
          target, same recipe as the pane gutters below. */
       .split-divider { position: absolute; display: none; touch-action: none; }
@@ -1622,6 +1635,43 @@
       .blk-sticky.selected { box-shadow: inset 2px 0 0 var(--accent); }
       .blk-sticky-cmd { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
       .blk-sticky-note { color: var(--subtext); font-size: 0.6875rem; }
+      /* Block output filter (blockFilterUi.js): a panel over the split, the
+         find bar's surface, listing the matching lines of one block. */
+      .blk-filter { position: absolute; top: 0.5rem; right: 0.875rem; z-index: 20;
+        width: min(40rem, calc(100% - 1.75rem)); max-height: min(28rem, calc(100% - 1rem));
+        display: flex; flex-direction: column; background: var(--surface);
+        border: 1px solid var(--border); border-radius: 0.5rem;
+        box-shadow: 0 0.375rem 1.25rem hsla(240, 23%, 4%, 0.45); overflow: hidden; }
+      .blk-filter-head { display: flex; align-items: center; gap: 0.25rem; padding: 0.1875rem 0.25rem 0.1875rem 0.5rem; }
+      .blk-filter-input { flex: 1; min-width: 0; background: var(--bg); color: var(--text);
+        border: 1px solid var(--border); border-radius: 0.3125rem; padding: 0.1875rem 0.5rem;
+        font: 0.75rem var(--font-mono); outline: none; }
+      .blk-filter-input:focus { border-color: var(--accent); }
+      .blk-filter-input.bad { border-color: var(--red); }
+      .blk-filter-btn { background: none; border: 0; color: var(--subtext); cursor: pointer;
+        font: 0.6875rem var(--font-mono); padding: 0.1875rem 0.375rem; border-radius: 0.25rem; }
+      .blk-filter-btn:hover { color: var(--text); background: var(--bg-alt); }
+      .blk-filter-btn[aria-pressed="true"] { color: var(--accent);
+        background: color-mix(in srgb, var(--accent) 16%, transparent); }
+      .blk-filter-btn:disabled { opacity: 0.45; cursor: default; }
+      .blk-filter-cmd { padding: 0.125rem 0.625rem 0.25rem; color: var(--subtext);
+        font: 0.6875rem var(--font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .blk-filter-list { flex: 1; min-height: 0; overflow: auto; background: var(--bg-alt);
+        border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); padding: 0.25rem 0; }
+      .blk-filter-list[hidden] { display: none; }
+      .blk-filter-row { display: flex; gap: 0.625rem; padding: 0 0.625rem; cursor: pointer;
+        font: 0.75rem/1.6 var(--font-mono); white-space: pre; }
+      .blk-filter-row.nojump { cursor: default; }
+      .blk-filter-row:hover { background: var(--row-stripe); }
+      .blk-filter-row.on { background: var(--accent-sel); }
+      .blk-filter-n { flex: none; min-width: 2.5rem; text-align: right; color: var(--subtext);
+        opacity: 0.7; font-variant-numeric: tabular-nums; user-select: none; }
+      .blk-filter-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
+      .blk-filter-text mark { background: color-mix(in srgb, var(--yellow) 28%, transparent);
+        color: var(--text); border-radius: 0.125rem; }
+      .blk-filter-foot { display: flex; align-items: center; gap: 0.75rem; padding: 0.1875rem 0.25rem 0.1875rem 0.625rem;
+        font: 0.6875rem var(--font-ui); color: var(--subtext); }
+      .blk-filter-keys { margin-left: auto; opacity: 0.75; }
 
       /* Shell-integration nudge (terminals.js maybeShowIntegrationHint): one
          dismissible bar over the bottom of the terminal pane. */
@@ -2106,6 +2156,11 @@
       #editor-host .cm-scroller { font-family: var(--font-mono);
         font-size: var(--editor-font-size); }
       #editor-host .cm-editor.cm-focused { outline: none; }
+      /* The minimap (minimapUi.js): a canvas down the editor's right edge, the
+         scroller narrowed by its width so no text runs under it. */
+      .cm-editor.cm-has-minimap .cm-scroller { margin-right: 72px; }
+      .cm-minimap { position: absolute; top: 0; right: 0; bottom: 0; width: 72px; height: 100%;
+        cursor: pointer; z-index: 3; box-shadow: -1px 0 0 color-mix(in srgb, var(--border) 50%, transparent); }
 
       /* Preview viewers (src/preview.js) — the third thing the editor pane can
          show. Everything here is the webview's own decoder; nothing is
