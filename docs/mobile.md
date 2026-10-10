@@ -1,6 +1,8 @@
 # term.hut mobile — spec (draft)
 
 Mockups: [docs/mockups/mobile/index.html](mockups/mobile/index.html). Open it in a browser.
+The built layout beside them: [docs/mockups/mobile/shots/](mockups/mobile/shots/)
+(`bun ui/e2e/mobileShots.js`; `?mobile=1` previews it in any browser).
 
 ## What it is
 

@@ -29,3 +29,5 @@ ui/e2e/node_modules/
 # Scratch BPMN diagram edited locally; not part of the product.
 diagram.bpmn
 Netflix*
+# Maple Mono for the phone build (scripts/mobile-fonts.sh).
+ui/fonts/

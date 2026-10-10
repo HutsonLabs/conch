@@ -16,6 +16,7 @@
 import { getUiState, saveUiState, freshShared, onSharedChange } from "./uistate.js";
 import { diffKeys } from "./winState.js";
 import { QUICK_HOTKEY_DEFAULT } from "./quickTerm.js";
+import { isMobile } from "./platform.js";
 
 export const DEFAULTS = {
   // Appearance
@@ -23,7 +24,7 @@ export const DEFAULTS = {
   fontMono: "", // "" = the Maple Mono NF stack from :root
   fontUi: "", // "" = the Avenir Next stack from :root
   uiScale: 100, // percent; scales the whole app via the root font-size
-  termFontSize: 13,
+  termFontSize: isMobile ? 12 : 13, // a phone wants the columns
   editorFontSize: 13,
   // Terminal
   termCursorStyle: "block", // block | bar | underline

@@ -96,6 +96,22 @@ export function allAnchors() {
   return state.anchors.slice();
 }
 
+/// The saved servers and every project, for the phone layout's lists
+/// (mobileUi.js), which draw from the same state the titlebar menus do.
+/// Copies: callers can't reach into the module's state through them.
+export function anchorsSnapshot() {
+  return {
+    anchors: state.anchors.slice(),
+    servers: state.servers.slice(),
+    activeAnchorId: state.activeAnchorId,
+  };
+}
+
+/// A project's last git readout ({ branch, dirty }), or null before one.
+export function gitReadout(id) {
+  return gitInfo.get(resolveId(id)) ?? null;
+}
+
 export function activeAnchor() {
   return state.anchors.find((a) => a.id === state.activeAnchorId) ?? null;
 }
@@ -163,6 +179,7 @@ async function refreshGit(anchor) {
     gitInfo.set(anchor.id, g);
     const chip = chipFor(anchor.id);
     if (chip) paintGit(chip, anchor.id);
+    window.dispatchEvent(new Event("anchors-git"));
   } catch {
     // not a repo / git unavailable
   }
@@ -407,7 +424,9 @@ export function openProject() {
 }
 
 /// Remember a server (a no-op for one already saved; the backend keys it).
-function saveServer(conn) {
+/// Exported for the phone's server sheet, which saves a server before any
+/// project is open on it.
+export function saveServer(conn) {
   if (!state.servers.some((s) => connKey(s) === connKey(conn))) {
     state.servers = [...state.servers, conn];
     render();
@@ -427,7 +446,7 @@ export async function openFolderOnServer(conn, home = null) {
 
 /// Anchor a resolved folder on a server and make it active, reusing the
 /// project already open there rather than stacking a duplicate.
-async function anchorRemote(connection, path) {
+export async function anchorRemote(connection, path) {
   const existing = state.anchors.find(
     (a) => a.path === path && a.connection && connKey(a.connection) === connKey(connection));
   if (existing) {
@@ -483,9 +502,26 @@ const SERVER_ACTIONS = {
   connect: () => connectServer(),
 };
 
+/// Point a saved server at a new address (the phone's Edit server): the
+/// server is saved under its new descriptor and every project on it follows,
+/// in one batch. The projects keep their ids, so their tabs, layouts and
+/// remembered files come along.
+export async function replaceServer(from, to) {
+  if (connKey(from) === connKey(to)) return;
+  const ops = [];
+  for (const a of state.anchors) {
+    if (!a.connection || connKey(a.connection) !== connKey(from)) continue;
+    a.connection = { ...to };
+    ops.push({ op: "patch", id: a.id, patch: { connection: a.connection } });
+  }
+  state.servers = [...state.servers.filter((s) => connKey(s) !== connKey(from)), to];
+  render();
+  await apply([{ op: "removeServer", server: from }, { op: "upsertServer", server: to }, ...ops]);
+}
+
 /// Take a server out of term.hut: the saved server and every project on it
 /// leave the switcher. Nothing on the server itself is touched.
-async function forgetServer(conn) {
+export async function forgetServer(conn) {
   const ids = state.anchors
     .filter((a) => a.connection && connKey(a.connection) === connKey(conn))
     .map((a) => a.id);
@@ -552,7 +588,7 @@ function dropAnchorState(id) {
   window.dispatchEvent(new CustomEvent("anchor-removed", { detail: id }));
 }
 
-async function removeAnchor(id) {
+export async function removeAnchor(id) {
   // Drop the anchor and any children nested under it (Claude worktrees).
   await removeAnchors(
     state.anchors.filter((a) => a.id === id || a.parentId === id).map((a) => a.id));
@@ -870,6 +906,7 @@ export async function initAnchors() {
       const chip = chipFor(a.id);
       if (chip) paintGit(chip, a.id);
     }
+    window.dispatchEvent(new Event("anchors-git"));
   });
   const active = activeAnchor();
   const rest = state.anchors.filter((a) => a !== active);

@@ -85,6 +85,7 @@ import {
   serialize, deserialize,
 } from "./splitTree.js";
 import { mintPaneKey } from "./shellKeys.js";
+import { isMobile } from "./platform.js";
 import { buildPreamble } from "./shellRestore.js";
 import {
   initShellPersistence, shellsReady, hostReady, sessionFor, projectFor, wasLiveAtBoot,
@@ -145,6 +146,22 @@ export const activeTerm = () => focusedPaneOf(active)?.term ?? null;
 export const activeSearch = () => focusedPaneOf(active)?.search ?? null;
 /// The focused shell's backend session key — what session_info is asked about.
 export const activeTermId = () => focusedPaneOf(active)?.id ?? null;
+
+/// Where the focused shell stands, for the phone's key row and compose line
+/// (mobileUi.js): at a prompt it announced (OSC 133), running something, in
+/// a full-screen program, and whether arrows should be application keys.
+/// Null with no shell.
+export function promptState() {
+  const pane = focusedPaneOf(active);
+  if (!pane) return null;
+  return {
+    termId: pane.id,
+    integrated: !!pane.integrated,
+    running: !!pane.spans?.running(),
+    fullScreen: pane.term.buffer.active.type === "alternate",
+    appCursor: !!pane.term.modes?.applicationCursorKeysMode,
+  };
+}
 
 export function focusTerminal() {
   scheduleFit();
@@ -841,8 +858,11 @@ function makePane(tab, { id, n }) {
           }]
         : []),
       "-",
-      { label: "Split right (⌘D)", disabled: full, run: () => splitActive("row") },
-      { label: "Split down (⌘⇧D)", disabled: full, run: () => splitActive("col") },
+      // No splits on a phone: one tmux window per tab (docs/mobile.md).
+      ...(isMobile ? [] : [
+        { label: "Split right (⌘D)", disabled: full, run: () => splitActive("row") },
+        { label: "Split down (⌘⇧D)", disabled: full, run: () => splitActive("col") },
+      ]),
       ...(tab.panes.size > 1
         ? [{ label: "Close split", run: () => closeSplit(tab, id) }]
         : []),
