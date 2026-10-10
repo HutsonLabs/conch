@@ -151,3 +151,17 @@ export function swipeDecision({ dx, dy = 0, dt = 1, width = 390 }) {
   if (dx > width / 3) return true;
   return dx > 40 && dx / Math.max(dt, 1) > 0.5;
 }
+
+// --- Terminal drag ---------------------------------------------------------
+
+/// How far a finger moves before a touch on the terminal is a scroll (pt).
+export const DRAG_SLOP = 8;
+
+/// One step of a scrollback drag: `acc` the travel not yet spent (pt, up is
+/// positive), `cell` a row's height. Whole rows to scroll (negative: back into
+/// history, the finger moving down) and the remainder carried to the next move.
+export function dragLines(acc, cell) {
+  if (!(cell > 0)) return { lines: 0, rest: acc };
+  const lines = Math.trunc(acc / cell) || 0; // no -0
+  return { lines, rest: acc - lines * cell };
+}

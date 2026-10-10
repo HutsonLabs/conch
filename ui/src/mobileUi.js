@@ -25,11 +25,11 @@ import { reconnectServer } from "./serverUi.js";
 import { chipModel, retryIfDown } from "./remoteStatus.js";
 import { incidentMessage } from "./remoteIncident.js";
 import { serverGroups } from "./servers.js";
-import { newTab, focusTerminal, scheduleFit } from "./terminals.js";
+import { newTab, focusTerminal, scheduleFit, activeTerm } from "./terminals.js";
 import { newTreeEntry } from "./tree.js";
 import {
   initialNav, current, push, pop, popTo, replaceTop, switchTab, openFromSearch, goTo, accessory,
-  prune, saveNav, restoreNav, canPop, stackOf, routeKey, edgeStart, swipeDecision,
+  prune, saveNav, restoreNav, canPop, stackOf, routeKey, edgeStart, swipeDecision, DRAG_SLOP, dragLines,
 } from "./mobileNav.js";
 import { ensureDeviceKey, parsePubkey, fingerprint, shortFingerprint } from "./deviceKey.js";
 import { serverAddress } from "./hostForm.js";
@@ -217,6 +217,7 @@ function build() {
   typing = initTyping(kacc);
   initEdgeSwipe();
   initLongPress();
+  initTermScroll();
 }
 
 /// Press and hold Back: the whole stack, to jump down it in one go.
@@ -245,6 +246,40 @@ function holdForStack(btn) {
       e.stopImmediatePropagation();
     }
   }, true);
+}
+
+/// Drag the terminal through its scrollback. xterm 6 scrolls its viewport on
+/// wheel events only, so a finger moved nothing; a vertical drag here becomes
+/// scrollLines, row by row. A tap still reaches xterm and focuses it.
+function initTermScroll() {
+  let g = null;
+  document.addEventListener("touchstart", (e) => {
+    const host = e.touches.length === 1 && e.target?.closest?.("#terminal-stack .xterm");
+    const t = e.touches[0];
+    g = host ? { host, x: t.clientX, y: t.clientY, last: t.clientY, acc: 0, on: false } : null;
+  }, { passive: true });
+  document.addEventListener("touchmove", (e) => {
+    const term = g && activeTerm();
+    if (!term) return;
+    const t = e.touches[0];
+    if (!g.on) {
+      const dx = t.clientX - g.x;
+      const dy = t.clientY - g.y;
+      if (Math.abs(dy) < DRAG_SLOP || Math.abs(dy) < Math.abs(dx)) return;
+      g.on = true;
+    }
+    e.preventDefault();
+    const screen = g.host.querySelector(".xterm-screen");
+    const { lines, rest } = dragLines(g.acc + (g.last - t.clientY), (screen?.clientHeight ?? 0) / term.rows);
+    g.acc = rest;
+    g.last = t.clientY;
+    if (lines) term.scrollLines(lines);
+  }, { passive: false });
+  const end = () => {
+    g = null;
+  };
+  document.addEventListener("touchend", end);
+  document.addEventListener("touchcancel", end);
 }
 
 /// Swipe from the left edge: Back, following the finger.

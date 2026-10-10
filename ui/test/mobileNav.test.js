@@ -3,7 +3,7 @@
 import { test, expect } from "bun:test";
 import {
   initialNav, current, push, pop, popTo, replaceTop, switchTab, openFromSearch, goTo, accessory,
-  prune, saveNav, restoreNav, routeKey, canPop, edgeStart, swipeDecision,
+  prune, saveNav, restoreNav, routeKey, canPop, edgeStart, swipeDecision, dragLines,
 } from "../src/mobileNav.js";
 
 const SERVER = { view: "server", key: "dev@box:0" };
@@ -100,4 +100,15 @@ test("an edge swipe starts at the left edge and pops past a third of the screen 
   expect(swipeDecision({ dx: 80, dy: 5, dt: 600, width: 390 })).toBe(false); // slow, short
   expect(swipeDecision({ dx: 200, dy: 260, dt: 300, width: 390 })).toBe(false); // a scroll
   expect(swipeDecision({ dx: -50, dy: 0, dt: 50 })).toBe(false);
+});
+
+test("a terminal drag scrolls whole rows and carries the rest", () => {
+  // Finger down 50pt over 20pt rows: two rows back into history, 10pt kept.
+  expect(dragLines(-50, 20)).toEqual({ lines: -2, rest: -10 });
+  // Up past a row: one row toward the bottom.
+  expect(dragLines(25, 20)).toEqual({ lines: 1, rest: 5 });
+  // Less than a row moves nothing yet.
+  expect(dragLines(-19, 20)).toEqual({ lines: 0, rest: -19 });
+  // No measured row height (hidden pane): nothing, and nothing lost.
+  expect(dragLines(30, 0)).toEqual({ lines: 0, rest: 30 });
 });
