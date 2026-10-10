@@ -409,23 +409,76 @@ fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// The attach's client flags on a phone (docs/mobile.md, "tmux size policy"):
-/// `ignore-size` (tmux ≥ 3.2, which MIN_VERSION already requires) only when
-/// another client that does count toward the size is already attached to
-/// the project's session group — a desktop's pane then never reflows to
-/// phone width, and the phone sees it at the desktop's size. When the phone
-/// would be the only sizing client, it attaches normally and the window fits
-/// the phone. One `list-clients` in the same script, so no extra round trip.
-/// Sets `$F` for the attach below. Nothing on desktop.
+/// The phone's size policy (docs/mobile.md, "tmux size policy"): a phone
+/// client is `ignore-size` (tmux ≥ 3.2, which MIN_VERSION already requires)
+/// exactly while a desktop client is on the same project session group, so
+/// a desktop's pane never reflows to phone width; alone, a phone sizes the
+/// window to fit itself.
+///
+/// Phone clients are known by pid: the attach `exec`s tmux in place of the
+/// shell, so the shell's `$$` is the client's pid, recorded in the server
+/// option `@hut_phone_clients` before the exec. Whatever isn't listed there
+/// is a desktop (or browser) client, whose attach is untouched. Two global
+/// hooks (index 87, clear of anything the config sets) rerun the policy for
+/// the group whenever any client attaches or detaches, so the order of
+/// attaches doesn't matter: a desktop arriving later flips the phones already
+/// on its group to ignore-size, and its leaving flips them back. They act on
+/// phone clients only and are installed by the first phone attach.
+///
+/// `phone-size.sh` args: tmux binary, attach|detach, session group, session
+/// name (an ungrouped session is its own group). run-shell provides $TMUX,
+/// so the binary reaches the same `-L hut` server.
+const PHONE_SIZE_SH: &str = r#"B=$1 M=$2 G=${3:-$4}
+[ -n "$G" ] || exit 0
+P=" $("$B" show-options -sqv @hut_phone_clients) "
+if [ "$M" = detach ]; then
+  live=" $("$B" list-clients -F '#{client_pid}' | tr '\n' ' ') "
+  keep=
+  for x in $P; do case "$live" in *" $x "*) keep="$keep $x" ;; esac; done
+  "$B" set-option -s @hut_phone_clients "$keep"
+  P=" $keep "
+fi
+"$B" list-clients -F '#{client_pid}|#{client_name}|#{session_group}|#{session_name}' |
+  awk -F'|' -v g="$G" -v p="$P" '($3 == g || $4 == g) { if (index(p, " " $1 " ")) ph[$2] = 1; else d = 1 }
+    END { for (c in ph) print (d ? "ignore-size" : "!ignore-size") "|" c }' |
+  while IFS='|' read -r f c; do "$B" refresh-client -t "$c" -f "$f"; done
+"#;
+
+/// The mobile attach's prelude: install phone-size.sh and its hooks, record
+/// this client's pid as a phone, and set `$F` to `-f ignore-size` when a
+/// non-phone client is already on the project's group (so the first frame is
+/// right without waiting for the hook). Empty on desktop.
 fn mobile_client_flags(project_quoted: &str) -> String {
-    if !cfg!(mobile) {
-        return String::new();
+    if cfg!(mobile) {
+        phone_prelude(project_quoted)
+    } else {
+        String::new()
     }
-    format!(
-        "F=; if T list-clients -F '#{{session_group}}|#{{session_name}}|#{{client_flags}}' 2>/dev/null \
-           | awk -F'|' -v p={project_quoted} '($1 == p || $2 == p) && $3 !~ /ignore-size/ {{ f = 1 }} END {{ exit !f }}'; \
+}
+
+/// [`mobile_client_flags`]'s body, built on every target so desktop tests
+/// can check the script.
+fn phone_prelude(project_quoted: &str) -> String {
+    let hook = |event: &str, mode: &str| {
+        format!(
+            "T set-hook -g '{event}[87]' \"run-shell -b \\\"sh '$PHONESH' '$TMUXBIN' {mode} '#{{session_group}}' '#{{session_name}}'\\\"\"; "
+        )
+    };
+    let mut s = String::from(
+        "PHONESH=\"$HOME/.term-hut/phone-size.sh\"; mkdir -p \"$HOME/.term-hut\" && \
+         cat > \"$PHONESH.tmp\" <<'HUT_PHONE_EOF'\n",
+    );
+    s.push_str(PHONE_SIZE_SH);
+    s.push_str("HUT_PHONE_EOF\nmv -f \"$PHONESH.tmp\" \"$PHONESH\"; ");
+    s.push_str(&hook("client-attached", "attach"));
+    s.push_str(&hook("client-detached", "detach"));
+    s.push_str("PH=\" $(T show-options -sqv @hut_phone_clients 2>/dev/null) \"; T set-option -s @hut_phone_clients \"$PH$$\"; ");
+    s.push_str(&format!(
+        "F=; if T list-clients -F '#{{client_pid}}|#{{session_group}}|#{{session_name}}' 2>/dev/null \
+           | awk -F'|' -v g={project_quoted} -v p=\"$PH\" '($2 == g || $3 == g) && !index(p, \" \" $1 \" \") {{ f = 1 }} END {{ exit !f }}'; \
          then F='-f ignore-size'; fi; "
-    )
+    ));
+    s
 }
 
 /// The remote spawn command: `cd` into the anchor, make sure the project
@@ -799,6 +852,25 @@ pub fn shell_snapshot_prune(keep: Vec<String>) -> Result<u32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The phone's attach prelude parses as a shell script under sh (and zsh,
+    /// a common login shell), and carries phone-size.sh verbatim in its
+    /// heredoc. (Its behaviour against real tmux clients — phone alone, a
+    /// desktop joining, the desktop leaving — was checked by hand on 3.7c.)
+    #[test]
+    fn phone_prelude_is_a_valid_script() {
+        let script = remote_tmux(&format!("{}exec true", phone_prelude("'proj'")));
+        assert!(script.contains(&format!("<<'HUT_PHONE_EOF'\n{PHONE_SIZE_SH}HUT_PHONE_EOF\n")));
+        for shell in ["/bin/sh", "/bin/zsh"] {
+            if !Path::new(shell).exists() {
+                continue;
+            }
+            let out = std::process::Command::new(shell).arg("-n").arg("-c").arg(&script).output().unwrap();
+            assert!(out.status.success(), "{shell}: {}", String::from_utf8_lossy(&out.stderr));
+        }
+        let out = std::process::Command::new("/bin/sh").arg("-n").arg("-c").arg(PHONE_SIZE_SH).output().unwrap();
+        assert!(out.status.success(), "phone-size.sh: {}", String::from_utf8_lossy(&out.stderr));
+    }
 
     /// The argv guard. `check_session` is the last thing standing between a
     /// persisted string and a command line.
