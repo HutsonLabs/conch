@@ -288,4 +288,24 @@ describe.skipIf(!ready)("phone layout", () => {
       await ui.close();
     }
   }, T);
+
+  /// The desktop's "Shell integration is off" strip sat over the terminal's
+  /// bottom rows (the prompt, tmux's status line) until dismissed.
+  test("no shell-integration hint over the phone's terminal", async () => {
+    // Bring the hint's 20s boot delay in, so not seeing it means something.
+    const fast = () => {
+      const st = window.setTimeout;
+      window.setTimeout = (fn, ms, ...a) => st(fn, ms === 20_000 ? 200 : ms, ...a);
+    };
+    const ui = await bootPhone(pw, { init: [fast] });
+    try {
+      ui.connect(STUDIO);
+      await ui.page.click('.m-cell[data-project="p1"]');
+      await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+      await sleep(800);
+      expect(await ui.page.evaluate(() => !!document.querySelector(".term-hint"))).toBe(false);
+    } finally {
+      await ui.close();
+    }
+  }, T);
 });

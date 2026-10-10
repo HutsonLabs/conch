@@ -1802,6 +1802,10 @@ function hideIntegrationHint() {
 }
 
 function maybeShowIntegrationHint() {
+  // Not on the phone: pinned over the terminal's bottom rows, it hid the
+  // prompt and tmux's status line until dismissed — the desktop is where
+  // the zsh snippet gets set up anyway.
+  if (isMobile) return;
   if (hintEl || tabs.some((t) => [...t.panes.values()].some((p) => p.spans.seen))) return;
   if (localStorage.getItem(HINT_DISMISS_KEY)) return;
   const dismiss = () => {
