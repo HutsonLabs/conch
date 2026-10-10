@@ -1,9 +1,10 @@
 // Remote ports (portsUi.js), driven through the real terminal on harness.js's
 // fake backend: a remote workspace's shell prints Vite's banner, the host's
-// listeners are read, the port is forwarded and the card says so; "Don't
-// forward" stops it; the Ports panel (from the command palette) lists the
+// listeners are read, the port is forwarded and the card says so; "Ignore"
+// stops it and silences its process for good; the Ports panel (from the command palette) lists the
 // forward and what else is listening and forwards from the keyboard; a
-// localhost link in the remote shell opens on the forwarded port. A local
+// localhost link in the remote shell opens on the forwarded port, and Open
+// on a server listening on the network goes to the host's own address. A local
 // workspace's localhost URL reads nothing and forwards nothing. The pure
 // rules (parsing, diffing, rewriting) are pinned by ui/test/ports.test.js;
 // the forward itself by ports.rs's tests.
@@ -42,6 +43,7 @@ async function boot({ conn = BOX } = {}) {
     b.on("pty_spawn", () => 1);
     b.on("host_facts", () => ({ os: "Linux", distro: "", shell: "/bin/zsh" }));
     b.on("ports_list", () => [...live.values()]);
+    b.on("ports_address", () => "10.0.0.7");
     b.on("ports_scan", () => scan);
     b.on("ports_forward", ({ conn, remoteHost, remotePort }) => {
       const f = { id: ++next, conn, remoteHost, remotePort, localPort: remotePort === 5173 ? 5174 : remotePort, startedAt: Date.now() };
@@ -73,7 +75,7 @@ const until = async (fn, ms = 5000) => {
 };
 
 describe.skipIf(!ready)("remote ports", () => {
-  test("a printed URL is read, forwarded, announced; Don't forward stops it; the panel lists and forwards", async () => {
+  test("a printed URL is read, forwarded, announced; Ignore stops it; the panel lists, forwards and opens", async () => {
     const ui = await boot();
     try {
       // Let the boot settle: no shell is busy and nothing was typed, so no read.
@@ -99,10 +101,13 @@ describe.skipIf(!ready)("remote ports", () => {
       await until(() => ui.backend.callsOf("plugin:opener|open_url").length === 1);
       expect(ui.backend.callsOf("plugin:opener|open_url")[0].url).toBe("http://localhost:5174/src/App.tsx");
 
-      // Don't forward: the forward goes, and the card with it.
-      await ui.page.click(".ports-card >> text=Don't forward");
+      // Ignore: the forward goes, the card with it, and node on this host
+      // is remembered across restarts.
+      await ui.page.click(".ports-card >> text=Ignore");
       await until(() => ui.backend.callsOf("ports_unforward").length === 1);
       expect(await ui.page.$(".ports-card")).toBe(null);
+      expect(await ui.page.evaluate(() => JSON.parse(localStorage.getItem("termhut.ui.v1") ?? "{}").portsIgnored))
+        .toEqual({ "dev@build-box:0": ["node"] });
 
       // The panel, from the command palette.
       await ui.page.click(".term-split");
@@ -114,7 +119,7 @@ describe.skipIf(!ready)("remote ports", () => {
       await until(async () => (await rows()).length === 2);
       const [vite, api] = await rows();
       expect(vite).toContain(":5173");
-      expect(vite).toContain("not forwarded");
+      expect(vite).toContain("ignored");
       expect(api).toContain(":8080");
       expect(api).toContain("agent · claude");
       expect(api).toContain("api pid 30112");
@@ -125,6 +130,11 @@ describe.skipIf(!ready)("remote ports", () => {
       await until(() => ui.backend.callsOf("ports_forward").some((a) => a.remotePort === 8080));
       await until(async () => (await rows()).some((r) => r.includes("localhost:8080")));
       expect(await ui.page.textContent(".ports-panel .qopen-foot")).toContain("1 forward · dev@build-box");
+      // Open: api listens on every interface, so the browser goes to the
+      // host's address, not the forward.
+      await ui.page.click(".ports-item:has-text('localhost:8080') .pc-btn");
+      await until(() => ui.backend.callsOf("plugin:opener|open_url").length === 2);
+      expect(ui.backend.callsOf("plugin:opener|open_url")[1].url).toBe("http://10.0.0.7:8080/");
       // ⌫ stops it; ⎋ closes.
       await ui.page.keyboard.press("Backspace");
       await until(() => ui.backend.callsOf("ports_unforward").length === 2);

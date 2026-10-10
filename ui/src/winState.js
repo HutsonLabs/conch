@@ -27,6 +27,7 @@ export const SHARED = [
   "hints",
   "lspHintDismissed",
   "treeHideIgnored",
+  "portsIgnored",
 ];
 
 const WIN_RE = /^[a-z0-9]{1,24}$/i;

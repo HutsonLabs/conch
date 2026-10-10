@@ -2679,6 +2679,7 @@ fn main() {
             ports::ports_forward,
             ports::ports_unforward,
             ports::ports_list,
+            ports::ports_address,
             ide::ide_tool_result,
             asset_grant_dir,
             scratch::scratch_write,

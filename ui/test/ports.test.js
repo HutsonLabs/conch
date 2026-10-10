@@ -1,7 +1,7 @@
 import { test, expect } from "bun:test";
 import {
   splitAddr, normAddr, targetHost, startedBy, parseScan, localUrlPorts, freshUrlPorts, diffPorts,
-  autoForward, paneBusy, dueHosts, localPortOf, rewriteLink, ownerLabel, ago, portRows,
+  autoForward, ignoreEntry, isIgnored, browserUrl, paneBusy, dueHosts, localPortOf, rewriteLink, ownerLabel, ago, portRows,
   portsSummary,
 } from "../src/ports.js";
 
@@ -163,6 +163,30 @@ test("auto-forward: new and ours, or printed — never the furniture, never dism
   expect(autoForward(l(9000), ctx)).toBe(false);
   expect(autoForward(l(3000), ctx)).toBe(false);
   expect(autoForward(l(80), { hinted: new Set([80]) })).toBe(false);
+});
+
+test("ignored: by process name on every port, by :port when the owner is unknown", () => {
+  expect(ignoreEntry({ port: 51234, process: "rapportd" })).toBe("rapportd");
+  expect(ignoreEntry({ port: 5173, process: null })).toBe(":5173");
+  const ignored = ["rapportd", ":7000"];
+  expect(isIgnored({ port: 60001, process: "rapportd" }, ignored)).toBe(true);
+  expect(isIgnored({ port: 7000, process: null }, ignored)).toBe(true);
+  expect(isIgnored({ port: 5173, process: "node" }, ignored)).toBe(false);
+  expect(isIgnored({ port: 5173, process: "node" }, undefined)).toBe(false);
+  // Never forwarded, even when printed.
+  const l = { port: 60001, pid: 9, process: "rapportd" };
+  expect(autoForward(l, { hinted: new Set([60001]), ignored })).toBe(false);
+  expect(autoForward(l, {})).toBe(true);
+});
+
+test("Open goes to the host's address unless the server is on its loopback", () => {
+  const f = { remotePort: 8080, localPort: 8081 };
+  expect(browserUrl(f, { addr: "*" }, "10.0.0.7")).toBe("http://10.0.0.7:8080/");
+  expect(browserUrl(f, null, "10.0.0.7")).toBe("http://10.0.0.7:8080/");
+  expect(browserUrl(f, { addr: "192.168.1.4" }, "10.0.0.7")).toBe("http://192.168.1.4:8080/");
+  expect(browserUrl(f, { addr: "*" }, "fe80::1")).toBe("http://[fe80::1]:8080/");
+  expect(browserUrl(f, { addr: "lo" }, "10.0.0.7")).toBe("http://localhost:8081/");
+  expect(browserUrl(f, { addr: "*" }, null)).toBe("http://localhost:8081/");
 });
 
 test("a pane is busy when OSC 133 says so, else when its title isn't a prompt", () => {

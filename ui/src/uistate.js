@@ -18,7 +18,9 @@
 // (settingsModal.js) owns "settingsPane": the id of the section its rail was
 // last left on, so a bare ⌘, reopens the pane you were in. The command palette
 // (commandPalette.js) owns "paletteRecent": the ids of the last few commands
-// run from it, most recent first, so they lead the list next time.
+// run from it, most recent first, so they lead the list next time. The Ports
+// card (portsUi.js) owns "portsIgnored": per connection, the processes (or
+// :ports) its "Ignore" silenced.
 //
 // Deliberately NOT persisted here: the file-explorer sidebar's open state (it
 // always starts open — a product decision) and the window's size/position

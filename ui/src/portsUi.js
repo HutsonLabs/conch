@@ -19,7 +19,9 @@
 // Forwards are the daemon's (ports.rs), shared by every window; this module
 // keeps each host's last listener table, which ports existed on the first
 // look (the host's furniture, listed but never auto-forwarded) and which the
-// user said not to forward.
+// user said not to forward. The card's "Ignore" is kept across restarts and
+// windows (uistate "portsIgnored", per host): by process name, so a daemon
+// that keeps rebinding fresh ports is silenced once, not once per port.
 import { invoke, listen } from "./tauri.js";
 import { connKey } from "./anchors.js";
 import { connLabel } from "./hostPaths.js";
@@ -27,10 +29,12 @@ import { openExternal } from "./links.js";
 import { toast, toastCard } from "./toast.js";
 import { div, el, mkBtn } from "./dom.js";
 import { asDialog } from "./a11y.js";
+import { getUiState, saveUiState } from "./uistate.js";
 import { remoteShells } from "./terminals.js";
 import {
   SCAN_MS, parseScan, freshUrlPorts, diffPorts, autoForward, paneBusy, dueHosts,
   localPortOf, rewriteLink, targetHost, portRows, portsSummary, ago,
+  ignoreEntry, isIgnored, browserUrl,
 } from "./ports.js";
 
 /// How long the "X is listening" card stays up untouched.
@@ -54,7 +58,7 @@ function hostState(conn) {
   let h = hosts.get(key);
   if (!h) {
     h = {
-      key, conn, label: connLabel(conn),
+      key, conn, label: connLabel(conn), address: null,
       scanned: false, tool: null, listeners: [],
       baseline: new Set(), hinted: new Map(), dismissed: new Set(), stopped: new Set(), closedAt: new Map(),
     };
@@ -64,6 +68,36 @@ function hostState(conn) {
 }
 
 const forwardsOf = (key) => forwards.filter((f) => connKey(f.conn) === key);
+
+// --- ignored ---------------------------------------------------------------------
+
+function ignoredMap() {
+  const m = getUiState().portsIgnored;
+  return m && typeof m === "object" ? m : {};
+}
+
+const ignoredOf = (key) => ignoredMap()[key] ?? [];
+
+function setIgnored(key, list) {
+  const m = { ...ignoredMap() };
+  if (list.length) m[key] = list;
+  else delete m[key];
+  saveUiState({ portsIgnored: m });
+}
+
+/// The card's "Ignore": that process (or port) on that host never forwards
+/// or announces itself again. Forwarding it by hand lifts it (unignore).
+function ignore(h, l) {
+  const entry = ignoreEntry(l);
+  const list = ignoredOf(h.key);
+  if (!list.includes(entry)) setIgnored(h.key, [...list, entry]);
+}
+
+function unignore(h, l) {
+  const list = ignoredOf(h.key);
+  const next = list.filter((x) => x !== ignoreEntry(l) && x !== `:${l.port}`);
+  if (next.length !== list.length) setIgnored(h.key, next);
+}
 
 // --- signals in ----------------------------------------------------------------
 
@@ -161,7 +195,7 @@ function applyScan(h, { tool, listeners }) {
 function maybeForward(h, l, hinted = new Set([l.port])) {
   const forwarded = new Set(forwardsOf(h.key).map((f) => f.remotePort));
   const dismissed = new Set([...h.dismissed, ...h.stopped]);
-  if (!autoForward(l, { baseline: h.baseline, hinted, dismissed, forwarded })) return;
+  if (!autoForward(l, { baseline: h.baseline, hinted, dismissed, forwarded, ignored: ignoredOf(h.key) })) return;
   h.hinted.delete(l.port); // acted on
   forward(h, l, { announce: true }).catch(() => {});
 }
@@ -175,6 +209,7 @@ async function forward(h, l, { announce = false } = {}) {
   if (!announce) {
     h.dismissed.delete(l.port);
     h.stopped.delete(l.port);
+    unignore(h, h.listeners.find((x) => x.port === l.port) ?? l);
   }
   const known = new Set(forwards.map((f) => f.id));
   const f = await invoke("ports_forward", {
@@ -187,8 +222,9 @@ async function forward(h, l, { announce = false } = {}) {
   return f;
 }
 
-/// `dismiss`: never auto-forward that port again (the card's "Don't
-/// forward"); `stop`: not while its listener lasts (⌫ in the panel).
+/// `dismiss`: never auto-forward that port again this session (the card's
+/// "Ignore", next to its lasting entry); `stop`: not while its listener
+/// lasts (⌫ in the panel).
 async function unforward(f, { dismiss = false, stop = false } = {}) {
   if (dismiss) hostState(f.conn).dismissed.add(f.remotePort);
   if (stop) hostState(f.conn).stopped.add(f.remotePort);
@@ -198,6 +234,20 @@ async function unforward(f, { dismiss = false, stop = false } = {}) {
 }
 
 const localUrl = (f) => `http://localhost:${f.localPort}/`;
+
+/// The host's address (ports_address), looked up once per host.
+async function addressOf(h) {
+  if (!h.address) h.address = invoke("ports_address", { conn: h.conn }).catch(() => null);
+  return h.address;
+}
+
+/// "Open": the server at the host's own address when it listens on the
+/// network, else the forward on localhost (browserUrl).
+async function openInBrowser(f) {
+  const h = hostState(f.conn);
+  const l = h.listeners.find((x) => x.port === f.remotePort) ?? null;
+  openExternal(browserUrl(f, l, await addressOf(h)));
+}
 
 /// A link clicked in a terminal. In a remote shell, one at the host's own
 /// localhost goes to its forward — made on the spot if there isn't one yet,
@@ -230,6 +280,7 @@ function announceForward(h, l, f) {
   if (by) lines.push(by.kind === "agent" ? `Started by agent “${by.name}”.` : `Started in ${by.name}.`);
   lines.push(`Forwarded to localhost:${f.localPort}.`);
   card.appendChild(div("pc-body", lines.join(" ")));
+  addressOf(h); // so Open doesn't wait on the lookup
   const actions = div("pc-actions");
   let drop = null;
   const done = () => {
@@ -237,9 +288,13 @@ function announceForward(h, l, f) {
     drop?.();
   };
   actions.append(
-    mkBtn("Open in browser", "pc-btn primary", () => { done(); openExternal(localUrl(f)); }),
-    mkBtn("Open in preview", "pc-btn", () => { done(); openPreview(f, h.label); }),
-    mkBtn("Don't forward", "pc-btn", () => { done(); unforward(f, { dismiss: true }); }),
+    mkBtn("Open", "pc-btn primary", () => { done(); openInBrowser(f); }),
+    mkBtn("Preview", "pc-btn", () => { done(); openPreview(f, h.label); }),
+    mkBtn("Ignore", "pc-btn", () => {
+      done();
+      ignore(h, l);
+      unforward(f, { dismiss: true });
+    }),
   );
   card.appendChild(actions);
   ensureStyles();
@@ -264,7 +319,7 @@ export function openPreview(f, label = connLabel(f.conn)) {
     el("span", "pp-title", `${label}:${f.remotePort}`),
     el("span", "pp-url", `→ ${url}`),
     mkBtn("Reload", "pc-btn", () => { frame.src = url; }),
-    mkBtn("Open in browser", "pc-btn", () => openExternal(url)),
+    mkBtn("Open in browser", "pc-btn", () => openInBrowser(f)),
     mkBtn("×", "pp-close", () => closePreview()),
   );
   const frame = document.createElement("iframe");
@@ -360,7 +415,7 @@ function primary(r) {
   if (r.state === "available") {
     forward(hostState(hostOf(r)), r.listener).catch((e) => toast(`Couldn't forward ${r.host}:${r.remotePort} — ${e}`, "err"));
   } else if (r.state === "forwarded") {
-    openExternal(localUrl(r.forward));
+    openInBrowser(r.forward);
   } else {
     unforward(r.forward);
   }
@@ -382,7 +437,8 @@ function renderPanel() {
     const row = div(`ports-row ports-item${i === sel ? " sel" : ""}${r.state === "closed" ? " closed" : ""}`);
     row.setAttribute("role", "option");
     row.setAttribute("aria-selected", String(i === sel));
-    const local = r.state === "available" ? el("span", "pr-dim", "not forwarded")
+    const local = r.state === "available"
+      ? el("span", "pr-dim", isIgnored(r.listener, ignoredOf(r.hostKey)) ? "ignored" : "not forwarded")
       : r.state === "closed" ? el("span", "pr-dim", `closed ${ago(r.since, now)}`)
       : el("span", "pr-local", `localhost:${r.localPort}`);
     const proc = el("span", "pr-proc");

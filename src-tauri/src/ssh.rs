@@ -1201,6 +1201,12 @@ fn tildify(path: &PathBuf) -> String {
     }
 }
 
+/// The name the connection actually dials: ~/.ssh/config's HostName for an
+/// alias, else the anchor's host as typed.
+pub(crate) fn dial_hostname(conn: &SshConn) -> String {
+    resolve(conn).hostname
+}
+
 // Merge the anchor's SshConn with any matching ~/.ssh/config Host block and
 // fill in defaults (current user, port 22, default key paths).
 fn resolve(conn: &SshConn) -> Resolved {

@@ -228,9 +228,11 @@ export function diffPorts(prev, next) {
 /// user's own — `ss` shows other users' owners only to root). What was
 /// already listening on the first look (`baseline`) is listed, not
 /// forwarded: that's the host's furniture, not something just started.
-export function autoForward(l, { baseline, hinted, dismissed, forwarded } = {}) {
+/// `ignored` is the host's "Ignore" list (ignoreEntry), kept across restarts:
+/// those never forward or announce themselves, however they started.
+export function autoForward(l, { baseline, hinted, dismissed, forwarded, ignored } = {}) {
   if (!l || l.port < PRIVILEGED) return false;
-  if (dismissed?.has(l.port) || forwarded?.has(l.port)) return false;
+  if (dismissed?.has(l.port) || forwarded?.has(l.port) || isIgnored(l, ignored)) return false;
   if (hinted?.has(l.port)) return true;
   return !baseline?.has(l.port) && l.pid != null;
 }
@@ -286,6 +288,29 @@ export function rewriteLink(uri, forwards) {
   u.hostname = "localhost";
   u.port = String(f.localPort);
   return u.toString();
+}
+
+/// What "Ignore" remembers for a listener: its process name, so a daemon
+/// that rebinds a fresh port every time (macOS's rapportd) stays quiet on
+/// all of them; `:port` when the host can't name the owner.
+export const ignoreEntry = (l) => (l?.process ? l.process : `:${l?.port}`);
+
+export function isIgnored(l, ignored) {
+  if (!l || !ignored?.length) return false;
+  return ignored.includes(`:${l.port}`) || (!!l.process && ignored.includes(l.process));
+}
+
+/// The URL "Open" sends the browser to: the server itself at the host's
+/// address when it listens on the network (a wildcard or a specific
+/// interface), so the page sees its real origin; the forward on this
+/// machine's localhost when it's bound to the host's loopback only, or the
+/// address isn't known — nothing else could reach it.
+export function browserUrl(f, l, address) {
+  const addr = l?.addr;
+  const host = addr === "lo" || !address && (addr == null || addr === "*") ? null
+    : addr == null || addr === "*" ? address : addr;
+  if (!host) return `http://localhost:${f.localPort}/`;
+  return `http://${host.includes(":") ? `[${host}]` : host}:${f.remotePort}/`;
 }
 
 // --- the panel ------------------------------------------------------------------------

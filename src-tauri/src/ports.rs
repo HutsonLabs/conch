@@ -237,6 +237,19 @@ pub fn ports_unforward(app: tauri::AppHandle, id: u64) {
     }
 }
 
+/// The host's address as this machine reaches it, for "Open" to send the
+/// browser straight to a server listening on the network rather than
+/// through the forward: the dialed name (an ssh_config alias resolved to its
+/// HostName) looked up, IPv4 first. The name itself if the lookup fails.
+#[tauri::command(async)]
+pub fn ports_address(conn: SshConn) -> String {
+    use std::net::ToSocketAddrs;
+    let name = crate::ssh::dial_hostname(&conn);
+    let ips: Vec<std::net::IpAddr> =
+        (name.as_str(), 0).to_socket_addrs().map(|a| a.map(|a| a.ip()).collect()).unwrap_or_default();
+    ips.iter().find(|ip| ip.is_ipv4()).or(ips.first()).map(|ip| ip.to_string()).unwrap_or(name)
+}
+
 #[tauri::command]
 pub fn ports_list(forwards: tauri::State<'_, PortForwards>) -> Vec<Forward> {
     forwards.list()

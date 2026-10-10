@@ -821,6 +821,7 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         )?),
         "ports_unforward" => j(crate::ports::ports_unforward(app.clone(), arg(&a, "id")?)),
         "ports_list" => j(crate::ports::ports_list(app.state())),
+        "ports_address" => j(crate::ports::ports_address(arg(&a, "conn")?)),
         "ide_tool_result" => {
             j(crate::ide::ide_tool_result(app.state(), arg(&a, "id")?, arg(&a, "result")?)?)
         }
