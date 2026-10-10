@@ -96,11 +96,39 @@ export function buildPreamble(snapshot, { mode = "replay", now = Date.now() } = 
   return head + lines.join("\r\n") + "\r\n" + foot + "\r\n";
 }
 
+/// The rules buildPreamble writes, as captureBuffer reads them back: plain
+/// text, the dim SGR gone. Matched whole-line so output that merely mentions
+/// "live session below" is left alone.
+const ATTACH_RULE = /^── snapshot from .+ · live session below ──$/;
+const MARKER_RULE =
+  /^── (?:restored from .+ · new shell below|snapshot from .+ · live session below|earlier output trimmed) ──$/;
+
+/// Remove earlier launches' restore markers from a tail, so a pane relaunched
+/// five times shows one rule — the one this launch writes — not five stacked
+/// in its scrollback.
+///
+/// An "attach" rule says everything above it is a pre-restart copy of what
+/// the live session replays below it, so the copy goes with the rule: kept,
+/// it would be snapshotted again and duplicate itself on every relaunch. A
+/// "restored" rule sits under the only remaining history of a shell that is
+/// gone, so just the rule goes and the history stays.
+export function stripMarkers(lines) {
+  const src = Array.isArray(lines) ? lines.filter((l) => typeof l === "string") : [];
+  let from = 0;
+  for (let i = src.length - 1; i >= 0; i--) {
+    if (ATTACH_RULE.test(src[i].trim())) {
+      from = i + 1;
+      break;
+    }
+  }
+  return src.slice(from).filter((l) => !MARKER_RULE.test(l.trim()));
+}
+
 /// What gets written to disk for a pane. Kept small and JSON-shaped: the
 /// snapshot is a convenience, never load-bearing, so a corrupt or missing one
 /// must degrade to "empty shell" and never to "failed boot".
 export function makeSnapshot(tail, { cwd = null, title = null, now = Date.now() } = {}) {
-  const { lines } = trimTail(tail);
+  const { lines } = trimTail(stripMarkers(tail));
   return { v: 1, savedAt: now, cwd: cwd ?? null, title: title ?? null, tail: lines };
 }
 
@@ -114,6 +142,7 @@ export function parseSnapshot(raw) {
     savedAt,
     cwd: typeof raw.cwd === "string" ? raw.cwd : null,
     title: typeof raw.title === "string" ? raw.title : null,
-    tail: raw.tail.filter((l) => typeof l === "string"),
+    // Snapshots saved before stripMarkers existed still carry the pile.
+    tail: stripMarkers(raw.tail),
   };
 }

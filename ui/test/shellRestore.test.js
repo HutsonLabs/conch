@@ -4,7 +4,7 @@
 // "failed boot".
 import { test, expect } from "bun:test";
 import {
-  trimTail, buildPreamble, agoLabel, makeSnapshot, parseSnapshot,
+  trimTail, buildPreamble, agoLabel, makeSnapshot, parseSnapshot, stripMarkers,
   MAX_LINES,
 } from "../src/shellRestore.js";
 
@@ -97,4 +97,50 @@ test("parseSnapshot rejects anything unrecognised", () => {
   expect(parseSnapshot({ v: 1 })).toBe(null);
   expect(parseSnapshot({ v: 1, tail: "text" })).toBe(null);
   expect(parseSnapshot({ v: 1, tail: [], savedAt: "soon" }).savedAt).toBe(0);
+});
+
+// --- Markers don't pile up across relaunches ---
+
+/// What captureBuffer reads back after a preamble was written: plain text,
+/// the dim SGR gone, one logical line per row.
+const asCaptured = (preamble) =>
+  preamble.replace(/\x1b\[[0-9;]*m/g, "").split("\r\n").filter((l, i, a) => i < a.length - 1);
+
+test("relaunching a dead shell keeps one restored rule, not one per launch", () => {
+  let tail = ["$ make", "ok"];
+  for (let i = 0; i < 4; i++) {
+    const shown = asCaptured(buildPreamble(parseSnapshot(makeSnapshot(tail, { now: NOW })), { now: NOW }));
+    tail = [...shown, `$ run${i}`];
+  }
+  const p = buildPreamble(parseSnapshot(makeSnapshot(tail, { now: NOW })), { now: NOW });
+  expect(p.match(/new shell below/g).length).toBe(1);
+  expect(p).toContain("$ make\r\nok\r\n$ run0\r\n$ run1\r\n$ run2\r\n$ run3");
+});
+
+/// Above an attach rule is a copy of what the live session replays below it;
+/// carried forward, the copy would duplicate itself on every relaunch.
+test("an attach rule takes the stale copy above it along", () => {
+  const live = ["$ ls", "a.txt"];
+  const shown = asCaptured(buildPreamble({ savedAt: NOW, tail: live }, { mode: "attach", now: NOW }));
+  const tail = [...shown, ...live, "$ pwd"]; // the session replayed below the rule
+  expect(stripMarkers(tail)).toEqual(["$ ls", "a.txt", "$ pwd"]);
+  const p = buildPreamble(parseSnapshot(makeSnapshot(tail, { now: NOW })), { mode: "attach", now: NOW });
+  expect(p.match(/live session below/g).length).toBe(1);
+  expect(p.match(/\$ ls/g).length).toBe(1);
+});
+
+test("the trimmed rule is dropped too; lookalike output is not", () => {
+  const tail = [
+    "── earlier output trimmed ──", "x",
+    "echo '── restored from 5m ago · new shell below ──' # mentions it",
+    "── restored from 5m ago · new shell below ──   ",
+  ];
+  expect(stripMarkers(tail)).toEqual([
+    "x", "echo '── restored from 5m ago · new shell below ──' # mentions it",
+  ]);
+});
+
+test("a snapshot saved before stripping existed is cleaned on load", () => {
+  const raw = { v: 1, savedAt: NOW, tail: ["a", "── restored from 2h ago · new shell below ──", "b"] };
+  expect(parseSnapshot(raw).tail).toEqual(["a", "b"]);
 });
