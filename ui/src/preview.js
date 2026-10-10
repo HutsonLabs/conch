@@ -198,7 +198,7 @@ export const viewLabel = (view) => VIEW_LABELS[view] ?? "the rendered view";
 // The one thing the sandbox can't do is resolve `<img src="logo.png">`: a
 // srcdoc document has an opaque origin and no URL to be relative *to*. So a
 // <base> pointing at the file's own directory (served by the `hutasset:`
-// scheme, scoped to that directory — see main.rs) goes in first, unless the
+// scheme, scoped to that directory — see assets.rs) goes in first, unless the
 // page already declares one, in which case its author has answered the
 // question and we leave it alone.
 
@@ -210,16 +210,17 @@ const attr = (s) => String(s ?? "")
   .replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
 
 /// The `hutasset:` URL for the directory holding `path`, or null when there
-/// isn't one we can serve (a relative path, or no path at all). The scheme
-/// handler only serves files under a directory the preview registered, so this
-/// string is also the grant — see registerAssetDir in editor.js.
-export function assetBase(path) {
+/// isn't one we can serve (a relative path, or no path at all). `host` is the
+/// machine the path is on, as asset_grant_dir answered it: `localhost` for
+/// this one, `r<n>` for an SSH server. The scheme handler only serves files
+/// under a directory the editor granted there (assets.rs).
+export function assetBase(path, host = "localhost") {
   const p = String(path ?? "");
   if (!p.startsWith("/")) return null; // absolute paths only; see the test
   const dir = p.slice(0, p.lastIndexOf("/") + 1);
   // encodeURI leaves "/" alone but escapes spaces and "#", which would
   // otherwise truncate the URL at a fragment.
-  return `hutasset://localhost${encodeURI(dir).replace(/#/g, "%23")}`;
+  return `hutasset://${host}${encodeURI(dir).replace(/#/g, "%23")}`;
 }
 
 /// `text` with a <base href> injected, ready for an iframe's srcdoc.
@@ -252,10 +253,10 @@ function renderHtml(body, tab, payload, onActions) {
   const paint = () => {
     // Set before the document is: sandbox is read when the frame navigates.
     frame.setAttribute("sandbox", scripts ? "allow-scripts" : "");
-    // A remote file's assets live on the far side of an SSH connection and the
-    // scheme handler only reads this machine, so the page renders bare rather
-    // than pretending a broken image is the author's fault.
-    const base = tab.conn ? null : assetBase(tab.path);
+    // No grant (a browser, which can't load the scheme, or one that failed)
+    // means no base: the page renders bare rather than pretending a broken
+    // image is the author's fault.
+    const base = payload.assetHost ? assetBase(tab.path, payload.assetHost) : null;
     const text = payload.text ?? "";
     frame.srcdoc = base ? htmlSrcdoc(text, base) : text;
     // The sandbox's state is the button's own (pressed = running), so the
@@ -275,8 +276,8 @@ function renderHtml(body, tab, payload, onActions) {
         toggle: true,
         on: scripts,
       },
-      ...(tab.conn
-        ? [{ id: "html-note", kind: "status", text: "no local assets — remote file" }]
+      ...(tab.conn && !base
+        ? [{ id: "html-note", kind: "status", text: "no assets — the page renders without its files" }]
         : []),
     ]);
   };

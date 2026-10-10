@@ -1913,9 +1913,25 @@ fn pick_front<'a>(windows: impl Iterator<Item = (&'a str, bool)>) -> Option<Stri
 /// Let the HTML preview read the assets sitting next to a page it just opened.
 /// The frontend calls this with the file's own directory and nothing else; see
 /// assets.rs for why the scheme refuses everything it wasn't pointed at.
+///
+/// Answers the URL host the page's <base> goes under (assetBase in
+/// preview.js), or null for a directory that can't be granted.
 #[tauri::command]
-fn asset_grant_dir(dir: String) {
-    assets::grant(&dir);
+fn asset_grant_dir(dir: String, conn: Option<SshConn>) -> Option<String> {
+    assets::grant(conn.as_ref(), &dir)
+}
+
+/// A granted asset's bytes: read here for this machine, or through the
+/// server's hut-server session (whose `fs_read_bytes` answers `{$bin}`).
+async fn asset_bytes(app: &tauri::AppHandle, origin: assets::Origin, path: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    let Some(conn) = assets::remote(origin) else {
+        let path = path.to_string();
+        return tauri::async_runtime::spawn_blocking(move || std::fs::read(path).ok()).await.ok().flatten();
+    };
+    let sessions = app.try_state::<remote::session::Sessions>()?;
+    let reply = sessions.call(&conn, "fs_read_bytes", serde_json::json!({ "path": path })).await.ok()?;
+    base64::engine::general_purpose::STANDARD.decode(reply.get("$bin")?.as_str()?).ok()
 }
 
 // --- userfont: scheme helpers ---
@@ -2566,20 +2582,29 @@ pub fn run() {
         // Serves a previewed HTML page's own assets to its sandboxed iframe.
         // Only directories the editor granted are readable (assets.rs), so
         // this is a page reading its siblings, not the webview reading a disk.
-        .register_uri_scheme_protocol("hutasset", |_ctx, request| {
-            let path = percent_decode(request.uri().path());
-            let body = if assets::is_granted(&path) { std::fs::read(&path).ok() } else { None };
-            match body {
-                Some(bytes) => tauri::http::Response::builder()
-                    .header("Content-Type", assets::mime_for(&path))
-                    // A page being edited changes under the preview; never
-                    // hand back a stale asset.
-                    .header("Cache-Control", "no-store")
-                    .header("Access-Control-Allow-Origin", "*")
-                    .body(bytes)
-                    .unwrap_or_else(|_| empty_response(500)),
-                None => empty_response(404),
-            }
+        // A page on an SSH server reads its siblings through that server's
+        // session, which is why this one answers asynchronously.
+        .register_asynchronous_uri_scheme_protocol("hutasset", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let path = percent_decode(request.uri().path());
+                let origin = request.uri().host().and_then(assets::origin_of);
+                let body = match origin {
+                    Some(origin) if assets::is_granted(origin, &path) => asset_bytes(&app, origin, &path).await,
+                    _ => None,
+                };
+                responder.respond(match body {
+                    Some(bytes) => tauri::http::Response::builder()
+                        .header("Content-Type", assets::mime_for(&path))
+                        // A page being edited changes under the preview; never
+                        // hand back a stale asset.
+                        .header("Cache-Control", "no-store")
+                        .header("Access-Control-Allow-Origin", "*")
+                        .body(bytes)
+                        .unwrap_or_else(|_| empty_response(500)),
+                    None => empty_response(404),
+                });
+            });
         })
         .register_uri_scheme_protocol("userfont", |_ctx, request| {
             // userfont://localhost/Users/me/Library/Fonts/X.ttf — the url path is

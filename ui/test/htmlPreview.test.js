@@ -65,6 +65,10 @@ test("a file at the root, or no file at all, still yields a usable base", () => 
   expect(assetBase(null)).toBe(null);
 });
 
+test("a page on a server is based under that server's host", () => {
+  expect(assetBase("/srv/site/index.html", "r0")).toBe("hutasset://r0/srv/site/");
+});
+
 test("a relative path has no directory we can serve", () => {
   // Every path the editor opens is absolute; anything else is a bug upstream
   // and must not silently resolve against someone else's directory.

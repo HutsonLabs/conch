@@ -1604,10 +1604,11 @@ async function loadPreview(tab) {
       : { bytes: new Uint8Array(await invoke("fs_read_bytes", { path: tab.path, conn })) };
     // A page's relative assets are served by the `hutasset:` scheme, and the
     // scheme serves nothing it wasn't pointed at — one directory per page,
-    // granted here, for a local file only.
-    if (tab.view === "html" && !conn) {
+    // granted here, on whichever machine the page is (a server's are read
+    // through its session). The grant answers the URL host the <base> uses.
+    if (tab.view === "html") {
       const dir = assetBase(tab.path) && tab.path.slice(0, tab.path.lastIndexOf("/"));
-      if (dir) await invoke("asset_grant_dir", { dir }).catch(() => {});
+      if (dir) payload.assetHost = await invoke("asset_grant_dir", { dir, conn }).catch(() => null);
     }
   } catch (e) {
     // The pane still opens: the error belongs *in* the preview, next to the

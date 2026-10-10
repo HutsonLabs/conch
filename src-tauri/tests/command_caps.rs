@@ -212,6 +212,7 @@ const UI_CONN_NOT_DISPATCHED: &[(&str, &str)] = &[
     ("tmux_kill_remote", "SSH shell persistence, native window only, over the host's SSH channel"),
     ("tmux_style_remote", "SSH shell persistence, native window only, over the host's SSH channel"),
     ("tmux_capture_remote", "SSH shell persistence, native window only, over the host's SSH channel"),
+    ("asset_grant_dir", "HTML preview assets, native window only; the scheme handler reads through the session"),
 ];
 
 /// Commands the frontend sent with a conn only to ask a paired device about
