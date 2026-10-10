@@ -235,18 +235,6 @@ figcaption li{margin:2px 0}
 .ptab.on{background:var(--bg);color:var(--text)}
 .ptab .u{width:6px;height:6px;border-radius:50%;background:var(--ctp-peach)}
 .pane .term,.pane .code{background:none;flex:1;padding:8px 14px;font-size:12px}
-.pal{position:absolute;left:50%;top:110px;transform:translateX(-50%);width:560px;background:var(--ctp-crust);border:1px solid var(--border);border-radius:12px;
-  box-shadow:0 30px 70px -10px hsla(0,0%,0%,.85);font:12.5px var(--font-ui);z-index:5;overflow:hidden;color:var(--text)}
-.pal .q{display:flex;align-items:center;gap:8px;padding:11px 14px;border-bottom:1px solid var(--surface);font:13px var(--font-mono);color:var(--ctp-overlay1)}
-.pal .row{display:flex;align-items:center;gap:10px;padding:7px 14px;margin:2px 6px;border-radius:7px}
-.pal .row.on{background:var(--accent-sel)}
-.pal .row .m{font:11px var(--font-mono);color:var(--ctp-overlay1)}
-.pal .row .w{margin-left:auto;font:11px var(--font-mono);color:var(--ctp-overlay1)}
-.pal .gh{font:600 10.5px var(--font-ui);text-transform:uppercase;letter-spacing:.07em;color:var(--ctp-overlay1);padding:8px 20px 2px}
-.pal .ask{margin:0 20px 6px 36px;font:11px var(--font-mono);color:var(--subtext)}
-.pal .ask b{color:var(--yellow)}
-.pal .foot{display:flex;gap:14px;padding:8px 14px;border-top:1px solid var(--surface);font-size:11px;color:var(--ctp-overlay1)}
-kbd{font:10px var(--font-mono);border:1px solid var(--border);border-bottom-width:2px;border-radius:4px;padding:0 4px;color:var(--subtext)}
 .dock{position:absolute;left:50%;bottom:7px;transform:translateX(-50%);height:5px;width:160px;border-radius:3px;background:hsla(0,0%,100%,.6)}
 </style>
 </head>
@@ -261,7 +249,6 @@ kbd{font:10px var(--font-mono);border:1px solid var(--border);border-bottom-widt
   <symbol id="more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="19" cy="12" r="1.3" fill="currentColor"/></symbol>
   <symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L20 20"/></symbol>
   <symbol id="server" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="7" rx="2"/><rect x="4" y="13" width="16" height="7" rx="2"/><path d="M8 7.5h.01M8 16.5h.01"/></symbol>
-  <symbol id="fleet" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="8.5" stroke-dasharray="3.2 3"/></symbol>
   <symbol id="term" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M7 9.5l3 2.5-3 2.5M12.5 15h4.5"/></symbol>
   <symbol id="folder" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 012-2h4l2 2h7a2 2 0 012 2v7.5a2 2 0 01-2 2h-13a2 2 0 01-2-2z"/></symbol>
   <symbol id="doc" viewBox="0 0 24 24"><path d="M7 3.5h7l4 4v12a1.5 1.5 0 01-1.5 1.5h-9.5a1.5 1.5 0 01-1.5-1.5v-14.5a1.5 1.5 0 011.5-1.5z"/><path d="M9 12h6M9 15.5h6"/></symbol>
@@ -284,7 +271,7 @@ kbd{font:10px var(--font-mono);border:1px solid var(--border);border-bottom-widt
   <span class="brand">term<b>.</b>hut <span style="color:var(--ctp-overlay1);font-weight:400">/ iOS 27 · iPadOS 27</span></span>
   <nav class="jump">
     <a href="#nav">navigation</a><a href="#p1">key</a><a href="#p2">servers</a><a href="#p3">add server</a><a href="#p4">project</a>
-    <a href="#p5">keyboard</a><a href="#p6">files</a><a href="#p7">editor</a><a href="#p8">fleet</a><a href="#p9">search</a><a href="#p10">reconnect</a><a href="#ipad">iPad</a>
+    <a href="#p5">keyboard</a><a href="#p6">files</a><a href="#p7">editor</a><a href="#p8">search</a><a href="#p9">reconnect</a><a href="#ipad">iPad</a>
   </nav>
 </div></header>
 
@@ -293,7 +280,7 @@ kbd{font:10px var(--font-mono);border:1px solid var(--border);border-bottom-widt
   <h1>term.hut for <em>iOS 27</em> and <em>iPadOS 27</em>.</h1>
   <p>Same model as before: the phone connects over SSH straight to each server, runs <code>hut-server</code> there, and attaches to the same
   tmux sessions, with no "this machine" and no <code>th web</code>. What changed is the execution. The iPhone follows iOS 27's
-  navigation conventions instead of rebuilding the desktop titlebar. The iPad is the Mac app: same titlebar, panes and ⌘⇧A palette,
+  navigation conventions instead of rebuilding the desktop titlebar. The iPad is the Mac app: same titlebar, panes and palettes,
   in a window under iPadOS 27's menu bar.</p>
   <p>iOS 27 conventions used: Liquid Glass at its tinter default with a defined rim and a darker edge, the search tab
   back <i>inside</i> the tab bar, a hard scroll-edge blur with a bottom rule, glass context menus, and
@@ -304,11 +291,11 @@ kbd{font:10px var(--font-mono);border:1px solid var(--border);border-bottom-widt
 <p class="sub">Where you are is the title. Where you came from is the back button, and pressing and holding it lists the whole
 stack, as in Safari. Where you were working is a mini-player accessory above the tab bar, from whichever tab you're on.</p>
 <div class="navmap">
-  <div class="nm"><h4>Tab bar · 3 tabs</h4><p>Top-level destinations only. Search is the prominent tab, back inside the bar per iOS 27.</p>
-    <div class="flow">Servers <span>·</span> Fleet <span>·</span> <span style="color:var(--ctp-peach)">Search</span></div></div>
-  <div class="nm"><h4>Push stack · inside Servers</h4><p>A project is a pushed page. Its views (Terminal, Files, Editor) switch in a bottom glass toolbar, not a second tab bar.</p>
+  <div class="nm"><h4>Tab bar · 2 tabs</h4><p>Top-level destinations only. Search is the prominent tab, back inside the bar per iOS 27.</p>
+    <div class="flow">Servers <span>·</span> <span style="color:var(--ctp-peach)">Search</span></div></div>
+  <div class="nm"><h4>Push stack · inside Servers</h4><p>A project is a pushed page. Its views (Terminal, Files, Editor) switch in a bottom glass toolbar, not a second tab bar. Each terminal tab is one tmux window: no splits on a phone.</p>
     <div class="flow">Servers <span>›</span> term.hut <span>›</span> src-tauri <span>›</span> src</div></div>
-  <div class="nm"><h4>Return paths</h4><p>The back button, or swiping from the edge. Press and hold back for the stack. The accessory reopens the last project at the same view and pane. Fleet and Search jump into a project <i>and</i> leave Back pointing where you came from.</p></div>
+  <div class="nm"><h4>Return paths</h4><p>The back button, or swiping from the edge. Press and hold back for the stack. The accessory reopens the last project at the same view and pane. Search jumps into a project <i>and</i> leaves Back pointing where you came from.</p></div>
 </div>
 
 <h2 class="sec">iPhone</h2>
@@ -363,7 +350,6 @@ so you don't need to remember it now.
   <div class="accessory glass"><span class="ico prj" style="background:var(--bg-alt)"><svg class="i s" style="color:var(--tint)"><use href="#term"/></svg></span><div class="tx">term.hut · Terminal<small>studio · 2 · claude is waiting on you</small></div><span class="gbtn" style="width:36px;height:36px"><svg class="chev" style="stroke:var(--label2)"><use href="#chev"/></svg></span></div>
   <div class="tabbar glass">
     <div class="tab on"><svg class="i l"><use href="#server"/></svg>Servers</div>
-    <div class="tab"><svg class="i l"><use href="#fleet"/></svg>Fleet<span class="bdg">1</span></div>
     <div class="tab prom"><svg class="i l"><use href="#search"/></svg></div>
   </div>
   <div class="homebar"></div>
@@ -445,7 +431,7 @@ the same stages as the desktop's connect dialog (<code>connectStages.js</code>) 
 <figcaption><b><span>04</span>A project: Terminal</b>
 Pushed from Servers, so <b>‹</b> goes back to it. The title names the project and its subtitle names the server and branch. Tap the title for
 a menu of branches and worktrees and the server's other projects; that's where the breadcrumb's job went.
-<ul><li>The tab bar gives way to the project's own bottom toolbar, which switches between Terminal, Files and Editor. ⌨ raises the keyboard.</li><li>The window capsules are the tmux windows, as on desktop. The terminal runs edge to edge under glass.</li><li>⋯ holds Fleet, Copy path, Reconnect, Server info and the pane width setting (desktop width or fit to phone).</li></ul></figcaption>
+<ul><li>The tab bar gives way to the project's own bottom toolbar, which switches between Terminal, Files and Editor. ⌨ raises the keyboard.</li><li>The capsules are the terminal tabs, and each holds exactly one tmux window. There's no Split on a phone: a tab split on the Mac arrives as one capsule per window. The terminal runs edge to edge under glass.</li><li>⋯ holds Copy path, Reconnect, Server info and the pane width setting (desktop width or fit to phone).</li></ul></figcaption>
 </figure>
 
 <!-- P5 KEYBOARD -->
@@ -502,7 +488,7 @@ natively and ↵ sends it.
     </div>
     <div class="sh">Changed</div>
     <div class="list">
-      <div class="cell"><span class="ico prj"><svg class="i s"><use href="#doc"/></svg></span><div class="tx" style="font-family:var(--font-mono);font-size:14px">fleet.rs<small>src-tauri/src</small></div><span style="font:12px var(--font-mono)"><span class="add">+18</span> <span class="del">−4</span></span></div>
+      <div class="cell"><span class="ico prj"><svg class="i s"><use href="#doc"/></svg></span><div class="tx" style="font-family:var(--font-mono);font-size:14px">ssh.rs<small>src-tauri/src</small></div><span style="font:12px var(--font-mono)"><span class="add">+18</span> <span class="del">−4</span></span></div>
       <div class="cell"><span class="ico prj"><svg class="i s"><use href="#doc"/></svg></span><div class="tx" style="font-family:var(--font-mono);font-size:14px">mobile.md<small>docs</small></div><span style="font:12px var(--font-mono)"><span class="add">+212</span></span></div>
     </div>
   </div>
@@ -560,7 +546,7 @@ The magnifier is ⌘P quick open.
   <div class="cmenu" style="left:60px;right:60px;top:104px">
     <div class="muted">Open in Editor</div>
     <div><svg class="i s" style="margin:0;color:var(--tint)"><use href="#check"/></svg>Review · ligature perf</div>
-    <div style="padding-left:44px">fleet.rs</div>
+    <div style="padding-left:44px">ssh.rs</div>
     <div style="padding-left:44px">mobile.md<span style="margin-left:auto;width:7px;height:7px;border-radius:50%;background:var(--ctp-peach)"></span></div>
     <hr>
     <div>Close Others</div>
@@ -577,48 +563,8 @@ those tabs, as it is on desktop (<code>agentReviewUi.js</code>), shown as a unif
 <ul><li>Read-only until you tap ✎. Saves go through the same conflict check.</li><li>Press and hold a symbol for LSP hover, definition and references.</li></ul></figcaption>
 </figure>
 
-<!-- P8 FLEET -->
+<!-- P8 SEARCH -->
 <figure id="p8">
-<div class="phone"><div class="scr"><div class="island"></div>
-  <div class="status"><span>9:41</span><span class="r"><span class="sig"><i style="height:4px"></i><i style="height:6px"></i><i style="height:8px"></i><i style="height:11px"></i></span><svg class="i s"><use href="#wifi"/></svg><span class="bat"></span></span></div>
-  <div class="content" style="padding-top:100px;filter:brightness(.5)">
-    <div class="lt">Fleet</div>
-    <div class="sh">Waiting on you</div>
-    <div class="list" style="visibility:hidden;height:112px"></div>
-    <div class="sh">Working</div>
-    <div class="list">
-      <div class="cell"><span class="dot d-work"></span><div class="tx">ligature perf<small class="mono">term.hut · wt/ligatures · studio</small></div><span class="val" style="font-size:13px">12s</span></div>
-      <div class="cell"><span class="dot d-work"></span><div class="tx">migrate schema<small class="mono">api · feat/v2 · build-box</small></div><span class="val" style="font-size:13px">1m</span></div>
-    </div>
-    <div class="sh">Finished</div>
-    <div class="list"><div class="cell"><span class="dot d-done"></span><div class="tx">flatpak bump<small>Bumped runtime to 25.08; CI green.</small></div><span class="val" style="font-size:13px">2h</span></div></div>
-  </div>
-  <div class="lifted list" style="left:16px;right:16px;top:190px;margin:0;box-shadow:0 20px 40px -10px #000">
-    <div class="cell" style="align-items:flex-start;padding:13px 16px"><span class="dot d-wait" style="margin-top:6px"></span><div class="tx">nightly triage<small class="mono">term.hut · main · studio · 3m</small>
-      <div style="margin-top:8px;background:var(--ctp-crust);border-radius:12px;padding:8px 10px;font:11.5px/1.45 var(--font-mono);color:var(--subtext);white-space:normal"><b style="color:var(--yellow)">Bash</b> gh issue close 412 --comment "dup of #398"</div></div></div>
-  </div>
-  <div class="cmenu" style="left:16px;width:250px;top:328px">
-    <div>Open in Terminal<svg class="i s"><use href="#term"/></svg></div>
-    <div>Review Changes<svg class="i s"><use href="#diff"/></svg></div>
-    <div>Open Project<svg class="i s"><use href="#folder"/></svg></div>
-    <hr>
-    <div>Copy Session ID<svg class="i s"><use href="#copy"/></svg></div>
-  </div>
-  <div class="tabbar glass">
-    <div class="tab"><svg class="i l"><use href="#server"/></svg>Servers</div>
-    <div class="tab on"><svg class="i l"><use href="#fleet"/></svg>Fleet<span class="bdg">1</span></div>
-    <div class="tab prom"><svg class="i l"><use href="#search"/></svg></div>
-  </div>
-  <div class="homebar"></div>
-</div></div>
-<figcaption><b><span>08</span>Fleet (second tab)</b>
-⌘⇧A as a whole tab: every agent on every connected server, grouped by state, with waiting on you first. The pending tool and command come from <code>stateDetail</code>.
-Tapping a row does the default, <b>Open in Terminal</b>, which pushes that project onto the Servers stack at the pane running the session.
-<ul><li>Press and hold for the other actions. Nothing here answers, stops or deletes an agent.</li><li>The accessory isn't shown here because the fleet <i>is</i> where you jump from.</li></ul></figcaption>
-</figure>
-
-<!-- P9 SEARCH -->
-<figure id="p9">
 <div class="phone"><div class="scr"><div class="island"></div>
   <div class="status"><span>9:41</span><span class="r"><span class="sig"><i style="height:4px"></i><i style="height:6px"></i><i style="height:8px"></i><i style="height:11px"></i></span><svg class="i s"><use href="#wifi"/></svg><span class="bat"></span></span></div>
   <div class="content" style="padding-top:100px">
@@ -631,8 +577,6 @@ Tapping a row does the default, <b>Open in Terminal</b>, which pushes that proje
       <div class="cell"><span class="ico prj"><svg class="i s"><use href="#doc"/></svg></span><div class="tx" style="font-family:var(--font-mono);font-size:14px"><b style="color:var(--tint)">term</b>inals.js<small>ui/src</small></div></div>
       <div class="cell"><span class="ico prj"><svg class="i s"><use href="#doc"/></svg></span><div class="tx" style="font-family:var(--font-mono);font-size:14px"><b style="color:var(--tint)">term</b>Ask.js<small>ui/src</small></div></div>
     </div>
-    <div class="sh">Agents</div>
-    <div class="list"><div class="cell"><span class="dot d-work"></span><div class="tx">ligature perf<small class="mono">term.hut · studio</small></div></div></div>
   </div>
   <div class="tabbar glass">
     <div class="sfield" style="flex:1"><svg class="i s"><use href="#search"/></svg><span class="q">term</span><span class="cur" style="height:1.1em;width:2px;background:var(--tint)"></span></div>
@@ -640,14 +584,14 @@ Tapping a row does the default, <b>Open in Terminal</b>, which pushes that proje
   </div>
   <div class="homebar"></div>
 </div></div>
-<figcaption><b><span>09</span>Search (the prominent tab)</b>
-In iOS 27 the search tab expands in place into a field at the bottom. It searches projects across servers, files in the current project
-(<code>fs_search</code>), and agents. Choosing a file pushes the project and opens it in the Editor.
+<figcaption><b><span>08</span>Search (the prominent tab)</b>
+In iOS 27 the search tab expands in place into a field at the bottom. It searches projects across servers and files in the current project
+(<code>fs_search</code>). Choosing a file pushes the project and opens it in the Editor.
 <ul><li>The current project's results come first, then other connected servers.</li></ul></figcaption>
 </figure>
 
-<!-- P10 RECONNECT -->
-<figure id="p10">
+<!-- P9 RECONNECT -->
+<figure id="p9">
 <div class="phone"><div class="scr"><div class="island"></div>
   <div class="status"><span>9:41</span><span class="r"><span class="sig"><i style="height:4px"></i><i style="height:6px"></i><i style="height:8px"></i><i style="height:11px"></i></span><svg class="i s"><use href="#wifi"/></svg><span class="bat"></span></span></div>
   <div class="term" style="position:absolute;inset:0;padding:160px 16px 0;opacity:.55">
@@ -669,7 +613,7 @@ In iOS 27 the search tab expands in place into a field at the bottom. It searche
   </div>
   <div class="homebar"></div>
 </div></div>
-<figcaption><b><span>10</span>Back from the background</b>
+<figcaption><b><span>09</span>Back from the background</b>
 A small glass capsule rather than a banner, because this is routine. The app reconnects to the still-running <code>hut-server</code>
 (<code>remote/wake.rs</code>), tmux redraws, and the capsule goes away.
 <ul><li>A real failure becomes a sheet with the desktop's per-workspace message and buttons (Retry, Reinstall server, Copy diagnostics).</li></ul></figcaption>
@@ -680,7 +624,7 @@ A small glass capsule rather than a banner, because this is routine. The app rec
 <h2 class="sec" id="ipad">iPad: the Mac app, in an iPadOS 27 window</h2>
 <p class="sub">On iPad term.hut drops the iPhone navigation and becomes the macOS app. The titlebar is the same, left to right: the tree toggle,
 then server, folder, branch, ahead/behind and line changes, the language server, and palette, settings and more. The panes are the same mantle
-panes with 1rem corners, and ⌘⇧A is the same centered palette. iPadOS 27 adds a left-aligned menu bar with the app name, an edge-to-edge
+panes with 1rem corners, and each terminal tab is one window, unsplit. iPadOS 27 adds a left-aligned menu bar with the app name, an edge-to-edge
 sidebar, and traffic lights on the window. Muscle memory carries over between the Mac and the iPad.</p>
 <figure id="ipad-win">
 <div class="ipad"><div class="desk">
@@ -703,7 +647,7 @@ sidebar, and traffic lights on the window. Muscle memory carries over between th
       <div class="wside">
         <div class="h">term.hut</div>
         <div class="r"><span class="tw">▾</span>src-tauri/src</div>
-        <div class="r" style="padding-left:30px">fleet.rs<span class="M">M</span></div>
+        <div class="r" style="padding-left:30px">lsp.rs<span class="M">M</span></div>
         <div class="r" style="padding-left:30px">ssh.rs<span class="M">M</span></div>
         <div class="r" style="padding-left:30px">main.rs</div>
         <div class="r"><span class="tw">▾</span>ui/src</div>
@@ -754,30 +698,12 @@ sidebar, and traffic lights on the window. Muscle memory carries over between th
       </div>
     </div>
   </div>
-  <div class="pal">
-    <div class="q"><svg class="i s"><use href="#fleet"/></svg>agents on every host…</div>
-    <div class="gh">Waiting on you</div>
-    <div class="row on"><span class="dot d-wait"></span><span>nightly triage</span><span class="m">term.hut · main · studio</span><span class="w">3m</span></div>
-    <div class="ask"><b>Bash</b> gh issue close 412 --comment "dup of #398"</div>
-    <div class="gh">Working</div>
-    <div class="row"><span class="dot d-work"></span><span>ligature perf</span><span class="m">term.hut · wt/ligatures · studio</span><span class="w">12s</span></div>
-    <div class="row"><span class="dot d-work"></span><span>migrate schema</span><span class="m">api · feat/v2 · build-box</span><span class="w">1m</span></div>
-    <div class="foot"><span><kbd>↵</kbd> resume</span><span><kbd>⌘↵</kbd> resume + make active</span><span style="margin-left:auto"><kbd>esc</kbd></span></div>
-  </div>
   <div class="dock"></div>
 </div></div>
 </figure>
-<p class="sub" style="margin-top:34px">⌘⇧A over the same window: the desktop's fleet palette, unchanged.</p>
-<figure id="ipad-pal"></figure>
-<script>
-// one window, two states: the plain window above, the palette open below
-const src = document.querySelector('#ipad-win');
-document.querySelector('#ipad-pal').append(src.querySelector('.ipad').cloneNode(true));
-src.querySelector('.pal').remove();
-</script>
 <div class="navmap">
-  <div class="nm"><h4>Same as the Mac</h4><p>The titlebar order, the server and project menus, the Terminal and Editor panels (⌘1 / ⌘2) and Split, the tab strips, ⌘⇧A, ⌘P, ⌘, and the More… menu. The menu bar carries the Mac app's menus and shortcuts, so ⌘ shortcuts are discoverable by holding ⌘.</p></div>
-  <div class="nm"><h4>iPadOS 27 adaptations</h4><p>Traffic lights on the window, the app name leading a left-aligned menu bar, and an edge-to-edge sidebar. Settings opens as a separate window, not a modal. Stage Manager can hold two term.hut windows on two projects.</p></div>
+  <div class="nm"><h4>Same as the Mac</h4><p>The titlebar order, the server and project menus, the Terminal and Editor panels (⌘1 / ⌘2) side by side, the tab strips, ⌘P, ⌘, and the More… menu. The menu bar carries the Mac app's menus and shortcuts, so ⌘ shortcuts are discoverable by holding ⌘.</p></div>
+  <div class="nm"><h4>iPadOS 27 adaptations</h4><p>Traffic lights on the window, the app name leading a left-aligned menu bar, and an edge-to-edge sidebar. Settings opens as a separate window, not a modal. Terminal tabs don't split (⌘D and ⌘⇧S are gone): one tmux window per tab, as on iPhone. Stage Manager can hold two term.hut windows on two projects.</p></div>
   <div class="nm"><h4>Without a keyboard</h4><p>The titlebar items become touch targets of at least 44 pt. The key row appears only when the soft keyboard is up. Pointer hover works as on the Mac. In a narrow (compact) window the iPad falls back to the iPhone navigation.</p></div>
 </div>
 
