@@ -10,9 +10,8 @@ there, and attaches to the same tmux sessions. Nothing else needs to be up:
 no `th web` host, no relay, and no Mac left awake. The one dependency is the
 server you're working on, because that is where the code and the agents live.
 
-The structure is the desktop's: pick a **server**, then a **project**, then
-**Files · Terminal · Editor** for that project. The fleet (⌘⇧A) is a sheet
-over whatever you're doing.
+On iPhone it follows iOS 27 navigation rather than copying the desktop
+titlebar. On iPad it *is* the Mac app, in an iPadOS 27 window.
 
 ## Jobs, in priority order
 
@@ -93,19 +92,62 @@ over whatever you're doing.
 
 ### UI
 
-- `html.mobile` is set by the mobile shell or by `pointer: coarse` together
-  with a narrow viewport.
-  - Phone: a server ▸ project · branch bar, bottom tabs
-    (Files · Terminal · Editor), and the fleet as a sheet.
-  - iPad (regular width): the desktop's own panes, with the tree as a sidebar.
-- New modules, pure logic plus `ui/test`: `mobileShell.js` (tabs, back stack,
-  sheets), `keyRow.js` (sticky Ctrl/Alt, repeat on hold), `composeLine.js`,
-  `deviceKey.js` (the key screen), `hostForm.js`.
-- Reused as they are: `connectStages.js`, `serverPicker.js`, `fleetPalette.js`
-  data, `agentReviewUi.js`, `keys.js` (hardware keyboards), `remoteIncident.js`
-  (its buttons become a sheet).
-- xterm's textarea gets `autocorrect=off autocapitalize=off spellcheck=false`.
-  Pinch changes font size, and horizontal pan is on in `ignore-size` mode.
+**iPhone (iOS 27).** There's no breadcrumb. The title says where you are,
+the back button returns you, and the accessory takes you to where you were.
+
+- **Tab bar, three tabs:** Servers · Fleet · Search. Search is the
+  prominent tab inside the bar (iOS 27 moved it back in) and expands in
+  place into a bottom search field.
+- **Servers** is a navigation stack: the server list → a project → folders.
+  A project's title (`term.hut ⌄`, subtitle `studio · main`) opens a menu of
+  branches, worktrees and the server's other projects. That menu replaces
+  the desktop's project menu.
+- **Project views:** a bottom glass toolbar switches between Terminal,
+  Files and Editor, with one contextual button beside it (keyboard / new
+  file / edit). It isn't a second tab bar. The tmux windows are glass
+  capsules under the nav bar. The editor's open tabs live in the title menu.
+- **Return paths:**
+  - Back, or swipe from the edge.
+  - Press and hold Back for the whole stack.
+  - A **bottom accessory** above the tab bar (Music's mini player pattern)
+    reopens the last project at its view and pane.
+  - Fleet and Search push onto the Servers stack, so Back from there leads
+    where you came from.
+- **Fleet tab:** grouped by state, with waiting on you first. Tapping a
+  row opens the terminal on the agent's pane. Press and hold for Review,
+  Open Project and Copy Session ID. There's no answer, stop or delete.
+- **Typing:** the keyboard replaces the toolbar. Above it are a glass key
+  row (Esc, sticky Ctrl, Tab, arrows, `| ~`) and, at a shell prompt
+  (OSC 133), a compose line.
+- **Styling:** iOS 27 Liquid Glass at the system default, which follows the
+  user's clear-to-tinted slider. That means:
+  - Native glass for bars, sheets, menus and the keyboard.
+  - The hard scroll-edge blur.
+  - The app's peach as the tint.
+  - Catppuccin only inside terminal, code and diff content.
+
+**iPad (iPadOS 27).** The macOS layout, so muscle memory carries over:
+
+- The desktop titlebar in the same order: tree toggle · server · folder ·
+  branch + ahead/behind + diff · LSP ·· palette · settings · more.
+- The same panes, tab strips, ⌘1/⌘2, Split, ⌘⇧A palette and ⌘P.
+- iPadOS 27 adaptations: traffic lights on the window, a left-aligned menu
+  bar carrying the Mac app's menus (so ⌘ shortcuts are discoverable), an
+  edge-to-edge sidebar, Settings as its own window, and Stage Manager for
+  two projects side by side.
+- A compact-width window falls back to the iPhone navigation.
+
+**Shared:**
+
+- `html.mobile` / `html.ipad` are set by the shell. New modules, pure logic
+  with `ui/test` tests: `mobileNav.js` (tab stacks, back history,
+  accessory state), `keyRow.js`, `composeLine.js`, `deviceKey.js`,
+  `hostForm.js`.
+- Reused as they are: `connectStages.js`, `serverPicker.js`, the fleet
+  data, `agentReviewUi.js`, `keys.js`, `remoteIncident.js`.
+- Native chrome (tab bar, nav bar, sheets, menus) should be real UIKit via
+  a Tauri plugin where the webview can't match glass faithfully. Decide
+  per component in Phase 0.
 
 ## Phases
 
