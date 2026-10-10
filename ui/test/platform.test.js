@@ -19,6 +19,11 @@ test("an iPad in desktop-class browsing says Macintosh but has touch", () => {
   expect(mobileFromEnv({ userAgent: MAC, tauri: true, touchPoints: 5 })).toEqual({ mobile: true, ipad: true });
 });
 
+test("the phone shell's own word wins over the user agent", () => {
+  expect(mobileFromEnv({ userAgent: MAC, tauri: true, shell: "ios" }).mobile).toBe(true);
+  expect(mobileFromEnv({ userAgent: MAC, tauri: true, shell: "ios", search: "?mobile=0" }).mobile).toBe(false);
+});
+
 test("a phone browser on th web keeps the desktop layout unless ?mobile=1", () => {
   expect(mobileFromEnv({ userAgent: IPHONE, tauri: false }).mobile).toBe(false);
   expect(mobileFromEnv({ userAgent: MAC, search: "?mobile=1" }).mobile).toBe(true);
@@ -28,10 +33,13 @@ test("a phone browser on th web keeps the desktop layout unless ?mobile=1", () =
 test("index.html's pre-paint script applies the same rule", () => {
   const html = readFileSync(join(import.meta.dir, "../index.html"), "utf8");
   const script = /<script>([\s\S]*?)<\/script>/.exec(html)[1];
-  const run = ({ userAgent, search = "", tauri = false, touchPoints = 0 }) => {
+  const run = ({ userAgent, search = "", tauri = false, touchPoints = 0, shell = null }) => {
     const classes = new Set();
-    const window = { __TAURI__: tauri ? {} : undefined, __TAURI_INTERNALS__: tauri ? {} : undefined };
-    const document = { documentElement: { classList: { add: (c) => classes.add(c) } }, querySelector: () => null };
+    const window = { __TAURI__: tauri ? {} : undefined, __TAURI_INTERNALS__: tauri ? {} : undefined, __HUT_MOBILE__: shell };
+    const document = {
+      documentElement: { classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c) } },
+      querySelector: () => null,
+    };
     const navigator = { userAgent, platform: "", maxTouchPoints: touchPoints };
     const location = { search };
     new Function("window", "document", "navigator", "location", script)(window, document, navigator, location);
@@ -45,6 +53,8 @@ test("index.html's pre-paint script applies the same rule", () => {
     { userAgent: IPHONE },
     { userAgent: MAC, search: "?mobile=1" },
     { userAgent: IPHONE, tauri: true, search: "?mobile=0" },
+    { userAgent: MAC, tauri: true, shell: "ios" },
+    { userAgent: MAC, tauri: true, shell: "ios", search: "?mobile=0" },
   ]) {
     const want = mobileFromEnv(env);
     const got = run(env);

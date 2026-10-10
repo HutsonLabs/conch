@@ -4,17 +4,22 @@
 //
 // Phase 0 rides the commands the desktop already has: `ssh_pubkey` reads the
 // key's public half and `ssh_keygen` creates ~/.ssh/id_ed25519 when there is
-// none (on iOS the native side points HOME at the app's container). Phase 1's
+// none (the phone shell keeps its one device key itself: see devicePath). Phase 1's
 // Secure Enclave key arrives behind the same two commands, so nothing here
 // changes when it does.
 
 /// Where `ssh_keygen` writes, and so where the device key lives.
 export const DEVICE_KEY_PATH = "~/.ssh/id_ed25519";
 
+/// The path the device key is asked for by. The iOS/Android shell (which sets
+/// `window.__HUT_MOBILE__`) keeps one device key of its own and answers
+/// `ssh_pubkey("")` with it; everywhere else it is the file ssh_keygen makes.
+export const devicePath = (win = globalThis.window) => (win?.__HUT_MOBILE__ ? "" : DEVICE_KEY_PATH);
+
 /// The device's public key, creating the key first when `create` and there
 /// is none. Resolves `{ pubkey, path, created }`; rejects with the backend's
 /// words when the key can't be read or made.
-export async function ensureDeviceKey(invoke, { create = true, path = DEVICE_KEY_PATH } = {}) {
+export async function ensureDeviceKey(invoke, { create = true, path = devicePath() } = {}) {
   try {
     const pubkey = await invoke("ssh_pubkey", { path });
     if (pubkey) return { pubkey: String(pubkey).trim(), path, created: false };
@@ -24,7 +29,10 @@ export async function ensureDeviceKey(invoke, { create = true, path = DEVICE_KEY
   if (!create) throw new Error("no device key yet");
   let made = path;
   try {
-    made = (await invoke("ssh_keygen")) || path;
+    // On the phone shell keygen is idempotent and answers the key's path; the
+    // empty path keeps meaning "the device key" either way.
+    made = path === "" ? "" : (await invoke("ssh_keygen")) || path;
+    if (path === "") await invoke("ssh_keygen");
   } catch (e) {
     // Another call raced us to it: the key exists now, so read it.
     if (!/already exists/i.test(String(e))) throw e;

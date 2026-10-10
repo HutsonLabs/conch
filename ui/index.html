@@ -78,8 +78,13 @@
         var ipad = /iPad/.test(ua) || (/Macintosh/.test(ua) && (navigator.maxTouchPoints || 0) > 1);
         var tauri = !!(window.__TAURI_INTERNALS__ || window.__TAURI__);
         var phone = /iPhone|iPod|Android/.test(ua);
-        var mobile = q ? q[1] === "1" : tauri && (phone || ipad);
-        if (!mobile) return;
+        var shell = window.__HUT_MOBILE__;
+        var mobile = q ? q[1] === "1" : !!shell || (tauri && (phone || ipad));
+        if (!mobile) {
+          // ?mobile=0 overrides even the phone shell's own html.mobile.
+          document.documentElement.classList.remove("mobile");
+          return;
+        }
         document.documentElement.classList.add("mobile");
         // An app, not a page: no pinch zoom, and no zoom into a focused field.
         var vp = document.querySelector('meta[name="viewport"]');

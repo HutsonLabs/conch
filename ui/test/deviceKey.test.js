@@ -2,7 +2,7 @@
 // use through the existing ssh_pubkey / ssh_keygen commands.
 import { test, expect } from "bun:test";
 import {
-  DEVICE_KEY_PATH, ensureDeviceKey, parsePubkey, fingerprint, shortFingerprint, installCommand,
+  DEVICE_KEY_PATH, devicePath, ensureDeviceKey, parsePubkey, fingerprint, shortFingerprint, installCommand,
 } from "../src/deviceKey.js";
 
 // A real ed25519 public key line and its `ssh-keygen -lf` fingerprint.
@@ -44,6 +44,15 @@ test("no key: it is made with ssh_keygen, then read", async () => {
   expect(k.created).toBe(true);
   expect(k.pubkey).toBe(KEY);
   expect(calls.map((c) => c[0])).toEqual(["ssh_pubkey", "ssh_keygen", "ssh_pubkey"]);
+});
+
+test("on the phone shell the device key is asked for by the empty path", async () => {
+  expect(devicePath({ __HUT_MOBILE__: "ios" })).toBe("");
+  expect(devicePath({})).toBe(DEVICE_KEY_PATH);
+  expect(devicePath(undefined)).toBe(DEVICE_KEY_PATH);
+  const { fn, calls } = fakeInvoke();
+  expect((await ensureDeviceKey(fn, { path: "" })).pubkey).toBe(KEY);
+  expect(calls).toEqual([["ssh_pubkey", { path: "" }], ["ssh_keygen", undefined], ["ssh_pubkey", { path: "" }]]);
 });
 
 test("a keygen that lost a race to an existing key reads that key", async () => {

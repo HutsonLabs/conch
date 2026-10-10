@@ -11,7 +11,7 @@
 // desktop never imports past main.js's isMobile check.
 //
 // Every project is remote: there is no "this machine" on a phone.
-import { invoke } from "./tauri.js";
+import { invoke, listen } from "./tauri.js";
 import { div, el, mkBtn } from "./dom.js";
 import { toast, confirmDialog } from "./toast.js";
 import { showMenu } from "./menu.js";
@@ -22,7 +22,7 @@ import {
 } from "./anchors.js";
 import { remoteStatus, mountConnectStages, hostName } from "./remoteUi.js";
 import { reconnectServer } from "./serverUi.js";
-import { chipModel } from "./remoteStatus.js";
+import { chipModel, retryIfDown } from "./remoteStatus.js";
 import { incidentMessage } from "./remoteIncident.js";
 import { serverGroups } from "./servers.js";
 import { newTab, focusTerminal, scheduleFit } from "./terminals.js";
@@ -88,6 +88,16 @@ export function initMobile(hooks) {
   // A pane main.js was asked to bring forward (a file opened from the tree,
   // the quick-open palette) is the project's pane now.
   onAnchorChange(() => render());
+  // Back from the background (the shell's app://resumed): iOS froze the
+  // sockets meanwhile. The native side reconnects each server's session; the
+  // terminals whose link died re-attach now rather than at their next
+  // backoff (terminals.js nudges lost panes on `online`), and a server whose
+  // session gave up is retried.
+  listen("app://resumed", () => {
+    window.dispatchEvent(new Event("online"));
+    for (const g of groupsNow()) retryIfDown(g.conn, { invoke, store: remoteStatus }).catch(() => {});
+    refreshAgents();
+  });
   render();
   // The connect is only worth starting for the place the accessory offers.
   refreshAgents();
