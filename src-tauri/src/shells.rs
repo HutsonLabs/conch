@@ -386,6 +386,11 @@ const REMOTE_BIN_DIRS: &str = concat!(
 /// invocation, and bail with a distinctive status when the host hasn't got
 /// tmux.
 ///
+/// `T` is `-u` like the attach and the local client: an exec channel usually
+/// has no UTF-8 locale (no LANG from PAM on a Mac, none sent by russh), and
+/// without one tmux prints a format's tabs as `_`, so `list-windows` came back
+/// as one field per line and no persisted pane was ever found live.
+///
 /// `unset` rather than `env -u`: this string is interpreted by whatever
 /// `/bin/sh`-alike the host runs, and `unset` is in every one of them.
 fn remote_tmux(body: &str) -> String {
@@ -397,7 +402,7 @@ fn remote_tmux(body: &str) -> String {
          if [ -z \"$TMUXBIN\" ]; then echo 'tmux not installed' >&2; exit 127; fi; \
          HUTCONF=\"$HOME/.term-hut/tmux.conf\"; \
          if [ ! -f \"$HUTCONF\" ]; then HUTCONF=/dev/null; fi; \
-         T() {{ \"$TMUXBIN\" -L {sock} -f \"$HUTCONF\" \"$@\"; }}; \
+         T() {{ \"$TMUXBIN\" -u -L {sock} -f \"$HUTCONF\" \"$@\"; }}; \
          {body}",
         dirs = REMOTE_BIN_DIRS,
         sock = SOCKET,
