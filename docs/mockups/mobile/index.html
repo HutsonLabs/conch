@@ -7,8 +7,9 @@
 <style>
 @font-face{font-family:'Maple Mono';font-style:normal;font-weight:400;font-display:swap;src:url(https://cdn.jsdelivr.net/fontsource/fonts/maple-mono@5.3.0/latin-400-normal.woff2) format('woff2')}
 @font-face{font-family:'Maple Mono';font-style:normal;font-weight:700;font-display:swap;src:url(https://cdn.jsdelivr.net/fontsource/fonts/maple-mono@5.3.0/latin-700-normal.woff2) format('woff2')}
-/* Catppuccin Mocha, as in ui/index.html :root — content keeps the app's palette;
-   system chrome (bars, sheets, menus, keyboard) is Liquid Glass. */
+/* Catppuccin Mocha and the chrome tokens, as in ui/index.html :root. The phone app is the
+   same ui/ in Tauri's WKWebView, so everything inside the screen is term.hut's own chrome.
+   Only what iOS itself draws (status bar, keyboard, iPad menu bar) is drawn as system UI. */
 :root{
   color-scheme:dark;
   --ctp-rosewater:hsl(10,56%,91%);--ctp-mauve:hsl(267,84%,81%);--ctp-red:hsl(343,81%,75%);
@@ -18,16 +19,15 @@
   --ctp-overlay2:hsl(228,17%,64%);--ctp-overlay1:hsl(230,13%,55%);--ctp-overlay0:hsl(231,11%,47%);
   --ctp-surface2:hsl(233,12%,39%);--ctp-surface1:hsl(234,13%,31%);--ctp-surface0:hsl(237,16%,23%);
   --ctp-base:hsl(240,21%,15%);--ctp-mantle:hsl(240,21%,12%);--ctp-crust:hsl(240,23%,9%);
-  --bg:var(--ctp-base);--bg-alt:var(--ctp-mantle);--surface:var(--ctp-surface0);--border:var(--ctp-surface1);
-  --text:var(--ctp-text);--subtext:var(--ctp-subtext1);--accent:var(--ctp-mauve);--accent-sel:hsla(267,84%,81%,.22);
+  --bg:var(--ctp-base);--bg-alt:var(--ctp-mantle);--bg-alt-2:var(--ctp-crust);--surface:var(--ctp-surface0);--border:var(--ctp-surface1);
+  --border-strong:var(--ctp-overlay0);--text:var(--ctp-text);--text-alt:var(--ctp-lavender);--subtext:var(--ctp-subtext1);
+  --accent:var(--ctp-mauve);--accent-sel:hsla(267,84%,81%,.25);--scrim:hsla(240,23%,6%,.6);
   --green:var(--ctp-green);--red:var(--ctp-red);--yellow:var(--ctp-yellow);--blue:var(--ctp-blue);--teal:var(--ctp-teal);
-  --tint:hsl(17,63%,61%);            /* app tint = the >_ mark's peach */
+  --mark:hsl(17,63%,61%);            /* the >_ mark's peach: brand only, never a control */
   --font-mono:"Maple Mono","SF Mono",Menlo,monospace;
   --font-ui:"Avenir Next",-apple-system,BlinkMacSystemFont,sans-serif;
-  --sf:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",sans-serif;
-  /* iOS 27 dark system grounds */
-  --sys-bg:#000;--sys-grouped:hsl(240,6%,11%);--sys-cell:hsl(240,5%,16%);--sys-sep:hsla(240,6%,60%,.22);
-  --label:#fff;--label2:hsla(240,10%,92%,.62);--label3:hsla(240,10%,92%,.36);
+  --sf:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",sans-serif;   /* system-drawn UI only */
+  --shadow:0 .75rem 2rem hsla(240,21%,4%,.5);
 }
 *{box-sizing:border-box}
 body{margin:0;background:var(--ctp-crust);color:var(--text);font:14px/1.55 var(--font-ui);-webkit-font-smoothing:antialiased}
@@ -37,13 +37,13 @@ code{font-family:var(--font-mono);font-size:.9em;color:var(--ctp-peach)}
 /* ---------- page chrome (mockup only) ---------- */
 header.top{position:sticky;top:0;z-index:50;background:hsla(240,23%,9%,.9);backdrop-filter:blur(14px);border-bottom:1px solid var(--surface)}
 header.top .in{max-width:1180px;margin:0 auto;padding:10px 28px;display:flex;align-items:center;gap:18px}
-.brand{font:700 14px var(--font-mono)}.brand b{color:var(--tint)}
+.brand{font:700 14px var(--font-mono)}.brand b{color:var(--mark)}
 nav.jump{display:flex;gap:2px;overflow-x:auto;scrollbar-width:none}
 nav.jump a{font:500 12px var(--font-mono);color:var(--ctp-overlay2);padding:4px 9px;border-radius:6px;text-decoration:none;white-space:nowrap}
 nav.jump a:hover{background:var(--surface);color:var(--text)}
 main{max-width:1180px;margin:0 auto;padding:44px 28px 100px}
 .hero h1{font-size:32px;line-height:1.15;letter-spacing:-.02em;margin:0 0 10px}
-.hero h1 em{font-style:normal;color:var(--tint)}
+.hero h1 em{font-style:normal;color:var(--mark)}
 .hero p{color:var(--ctp-subtext0);max-width:820px;margin:0 0 8px}
 h2.sec{font-size:22px;letter-spacing:-.01em;margin:70px 0 6px}
 p.sub{color:var(--ctp-subtext0);margin:0 0 22px;max-width:840px}
@@ -51,165 +51,199 @@ p.sub{color:var(--ctp-subtext0);margin:0 0 22px;max-width:840px}
 .nm{background:var(--bg-alt);border:1px solid var(--surface);border-radius:12px;padding:14px 16px;font-size:13px;color:var(--subtext)}
 .nm h4{margin:0 0 6px;font:600 11px var(--font-ui);text-transform:uppercase;letter-spacing:.07em;color:var(--ctp-overlay1)}
 .nm p{margin:0}
+.nm ul{margin:4px 0 0;padding-left:16px}.nm li{margin:3px 0}
 .nm .flow{font:12px/1.7 var(--font-mono);color:var(--text);margin-top:6px}
 .nm .flow span{color:var(--ctp-overlay1)}
 .gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:52px 28px;margin-top:10px}
 figure{margin:0}
 figcaption{margin-top:16px;font-size:13px;color:var(--ctp-subtext0);max-width:370px}
-figcaption b{display:block;color:var(--text);font-size:15px;margin-bottom:3px}
-figcaption b span{font:700 13px var(--font-mono);color:var(--ctp-surface2);margin-right:8px}
+figcaption>b:first-child{display:block;color:var(--text);font-size:15px;margin-bottom:3px}
+figcaption>b:first-child span{font:700 13px var(--font-mono);color:var(--ctp-surface2);margin-right:8px}
 figcaption ul{margin:6px 0 0;padding-left:18px}
 figcaption li{margin:2px 0}
 
-/* ---------- icons (SF Symbols stand-ins) ---------- */
+/* ---------- icons ---------- */
 .i{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;flex:none}
-.i.s{width:14px;height:14px}.i.l{width:22px;height:22px}
+.i.s{width:14px;height:14px}.i.l{width:20px;height:20px}
 
-/* ---------- device ---------- */
+/* ---------- device (iOS draws the status bar and home indicator) ---------- */
 .phone{width:360px;height:760px;border-radius:52px;background:#000;padding:10px;position:relative;
   box-shadow:0 0 0 1.5px hsl(234,8%,28%),0 0 0 4px #0b0b0f,0 30px 70px -24px hsla(240,40%,2%,.9)}
-.scr{width:100%;height:100%;border-radius:43px;background:var(--sys-bg);overflow:hidden;position:relative;font-family:var(--sf);color:var(--label)}
+.scr{width:100%;height:100%;border-radius:43px;background:var(--bg);overflow:hidden;position:relative;font-family:var(--font-ui);color:var(--text);user-select:none}
 .island{position:absolute;top:11px;left:50%;transform:translateX(-50%);width:104px;height:31px;border-radius:20px;background:#000;z-index:30}
-.status{position:absolute;top:0;left:0;right:0;height:50px;display:flex;align-items:center;justify-content:space-between;padding:4px 30px 0 34px;font:600 15px var(--sf);z-index:29}
+.status{position:absolute;top:0;left:0;right:0;height:50px;display:flex;align-items:center;justify-content:space-between;padding:4px 30px 0 34px;font:600 15px var(--sf);color:#fff;z-index:29}
 .status .r{display:flex;gap:6px;align-items:center}
 .sig{display:flex;gap:1.5px;align-items:flex-end;height:11px}.sig i{width:3px;background:#fff;border-radius:1px}
 .bat{width:24px;height:12px;border:1.2px solid hsla(0,0%,100%,.45);border-radius:4px;position:relative}
 .bat::after{content:"";position:absolute;inset:1.5px 4px 1.5px 1.5px;background:#fff;border-radius:2px}
-.homebar{position:absolute;bottom:8px;left:50%;transform:translateX(-50%);width:134px;height:5px;border-radius:3px;background:#fff;z-index:40}
+.homebar{position:absolute;bottom:8px;left:50%;transform:translateX(-50%);width:134px;height:5px;border-radius:3px;background:hsla(0,0%,100%,.85);z-index:40}
 
-/* ---------- Liquid Glass (iOS 27: tinter default, defined rim, darkened edge, bright specular) ---------- */
-.glass{background:hsla(240,8%,24%,.62);-webkit-backdrop-filter:blur(18px) saturate(170%);backdrop-filter:blur(18px) saturate(170%);
-  border:1px solid hsla(0,0%,100%,.13);
-  box-shadow:inset 0 1px 0 hsla(0,0%,100%,.22),inset 0 -1px 0 hsla(0,0%,0%,.35),inset 0 0 0 .5px hsla(0,0%,0%,.4),0 8px 24px -8px hsla(0,0%,0%,.55)}
-.gbtn{width:42px;height:42px;border-radius:50%;display:grid;place-items:center;color:var(--label)}
-.gtint{background:hsla(17,63%,52%,.85);border-color:hsla(17,90%,80%,.35);color:#1a0d08}
-
-/* nav bar: glass controls float over content; hard scroll-edge blur with a bottom rule (iOS 27 default) */
-.navbar{position:absolute;top:50px;left:0;right:0;height:54px;display:flex;align-items:center;gap:8px;padding:0 14px;z-index:20}
+/* ---------- top bar: opaque base, a hairline under it, like the desktop titlebar ----------
+   Below env(safe-area-inset-top). Buttons are mantle plates (the titlebar chips at touch size). */
+.navbar{position:absolute;top:50px;left:0;right:0;height:52px;display:flex;align-items:center;gap:8px;padding:0 10px;z-index:20;
+  background:var(--bg);border-bottom:1px solid var(--surface)}
 .navbar .ttl{flex:1;text-align:center;min-width:0}
-.navbar .ttl b{display:block;font:600 16px var(--sf);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.navbar .ttl small{display:block;font:12px var(--sf);color:var(--label2);margin-top:-1px;white-space:nowrap}
-.edge{position:absolute;top:0;left:0;right:0;height:104px;z-index:15;background:hsla(240,10%,6%,.72);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);border-bottom:.5px solid var(--sys-sep)}
-.content{position:absolute;inset:0;overflow:hidden;padding:104px 16px 0}
-.lt{font:700 32px/1.1 var(--sf);letter-spacing:-.01em;margin:2px 4px 14px}
-.sh{font:600 13px var(--sf);color:var(--label2);margin:18px 18px 7px}
-.sh.row{display:flex;align-items:center;gap:6px}
-.sh .r{margin-left:auto;font-weight:400}
+.navbar .ttl b{display:inline-flex;align-items:center;gap:4px;font:600 15px var(--font-ui);color:var(--text);white-space:nowrap}
+.navbar .ttl b .i{color:var(--subtext)}
+.navbar .ttl small{display:flex;align-items:center;justify-content:center;gap:6px;font:12px var(--font-ui);color:var(--text-alt);white-space:nowrap}
+.ib{width:40px;height:40px;border-radius:10px;display:grid;place-items:center;color:var(--subtext);background:var(--bg-alt);flex:none}
+.ib.on{color:var(--text)}
+.ib.ghost{background:none}
+.content{position:absolute;inset:102px 0 0;overflow:hidden;padding:4px 12px 0}
+/* section heads: the More… menu's pop-sect, scaled for a phone */
+.sh{font:600 10.5px var(--font-ui);text-transform:uppercase;letter-spacing:.06em;color:var(--ctp-overlay2);margin:18px 6px 7px}
+/* a server's head: the srv-mark glyph and its status badge, as in serverUi.js */
+.srvh{display:flex;align-items:center;gap:9px;margin:16px 6px 7px;font:600 13.5px var(--font-ui);color:var(--text-alt)}
+.srvh .r{margin-left:auto;font:400 12px var(--font-ui);color:var(--subtext)}
+.srvh.off{color:var(--subtext)}
+.srv{position:relative;display:inline-flex;color:var(--subtext)}
+.srv i{position:absolute;right:-3px;bottom:-3px;width:7px;height:7px;border-radius:50%;background:var(--ctp-overlay0);box-shadow:0 0 0 2px var(--srv-ring,var(--bg))}
+.srv.ok i{background:var(--green)}.srv.busy i{background:var(--yellow)}.srv.bad i{background:var(--red)}
 
-/* inset grouped lists */
-.list{background:var(--sys-cell);border-radius:24px;overflow:hidden;margin-bottom:6px}
-.cell{display:flex;align-items:center;gap:12px;min-height:50px;padding:9px 16px;position:relative;font:16px var(--sf)}
-.cell+.cell::before{content:"";position:absolute;top:0;left:58px;right:0;border-top:.5px solid var(--sys-sep)}
-.cell.flat+.cell::before{left:16px}
+/* lists: mantle cards with the modal's 0.75rem corners and surface hairlines */
+.list{background:var(--bg-alt);border:1px solid var(--surface);border-radius:12px;overflow:hidden;margin-bottom:4px}
+.cell{display:flex;align-items:center;gap:12px;min-height:52px;padding:8px 14px;position:relative;font:15px var(--font-ui);color:var(--text)}
+.cell+.cell::before{content:"";position:absolute;top:0;left:56px;right:0;border-top:1px solid var(--surface)}
+.cell.flat+.cell::before{left:14px}
+.cell.press{background:var(--accent-sel)}
 .cell .tx{flex:1;min-width:0}
-.cell .tx small{display:block;font:13px var(--sf);color:var(--label2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.cell .tx .mono{font-family:var(--font-mono);font-size:12px}
-.cell .val{color:var(--label2);font:15px var(--sf)}
-.ico{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;flex:none;color:#fff}
-.ico.prj{background:hsl(240,6%,24%);color:var(--label2)}
-.ico.key{background:linear-gradient(160deg,hsl(17,70%,62%),hsl(10,62%,46%))}
-.dot{width:9px;height:9px;border-radius:50%;flex:none}
+.cell .tx small{display:block;font:12.5px var(--font-ui);color:var(--subtext);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cell .tx .mono{font-family:var(--font-mono);font-size:11.5px}
+.cell .val{color:var(--subtext);font:14px var(--font-ui)}
+.ico{width:30px;height:30px;border-radius:7px;display:grid;place-items:center;flex:none;background:var(--surface);color:var(--subtext)}
+.ico.acc{background:hsla(267,84%,81%,.16);color:var(--accent)}
+.dot{width:8px;height:8px;border-radius:50%;flex:none}
 .d-work{background:var(--green)}.d-wait{background:var(--yellow)}.d-done{background:var(--blue)}.d-exit{background:var(--ctp-overlay0)}
-.pillc{font:600 12px var(--sf);padding:2px 8px;border-radius:99px}
-.pillc.w{background:hsla(41,86%,83%,.18);color:var(--yellow)}
-.pillc.g{background:hsla(115,54%,76%,.15);color:var(--green)}
-.chev{width:8px;height:13px;stroke:var(--label3);stroke-width:2.2;fill:none;flex:none}
+.pillc{font:600 11.5px var(--font-ui);padding:2px 8px;border-radius:99px}
+.pillc.w{background:hsla(41,86%,83%,.16);color:var(--yellow)}
+.pillc.g{background:hsla(115,54%,76%,.14);color:var(--green)}
+.chev{width:8px;height:13px;stroke:var(--ctp-overlay0);stroke-width:2.2;fill:none;flex:none}
+/* buttons: .modal-btn at touch size; primary is the desktop's mauve */
 .btnrow{display:flex;gap:10px;margin:12px 0}
-.pbtn{flex:1;height:50px;border-radius:25px;display:flex;align-items:center;justify-content:center;gap:8px;font:600 16px var(--sf)}
-.pbtn.tint{background:var(--tint);color:#1a0d08}
-.pbtn.g{color:var(--label)}
+.btn{flex:1;height:46px;border-radius:10px;display:flex;align-items:center;justify-content:center;gap:8px;font:600 15px var(--font-ui);
+  border:1px solid var(--border);color:var(--text-alt);background:transparent;white-space:nowrap}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--bg)}
+.btn.sm{flex:none;height:36px;padding:0 14px;font-size:14px}
+.link{font:15px var(--font-ui);color:var(--accent)}
+/* the switch iOS would draw, drawn by the webview */
+.sw{width:44px;height:26px;border-radius:13px;background:var(--ctp-surface1);position:relative;flex:none}
+.sw::after{content:"";position:absolute;left:3px;top:3px;width:20px;height:20px;border-radius:50%;background:var(--ctp-overlay2)}
+.sw.on{background:var(--accent)}.sw.on::after{left:21px;background:var(--bg)}
+.radio{width:20px;height:20px;border-radius:50%;border:1.5px solid var(--border-strong);flex:none}
+.radio.on{border:6px solid var(--accent)}
 
-/* iOS 27 tab bar: floating glass capsule, darker selected pill in dark mode, search back inside as a prominent tab */
-.tabbar{position:absolute;left:18px;right:18px;bottom:26px;height:64px;border-radius:32px;display:flex;align-items:center;padding:0 5px;z-index:22}
-.tab{flex:1;height:54px;border-radius:27px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font:600 10.5px var(--sf);color:var(--label);position:relative}
-.tab.on{background:hsla(240,12%,4%,.55);color:var(--tint)}
-.tab .bdg{position:absolute;top:5px;left:calc(50% + 6px);min-width:17px;height:17px;border-radius:9px;background:var(--yellow);color:#1a1405;font:700 11px/17px var(--sf);text-align:center;padding:0 4px}
-.tab.prom{flex:none;width:54px;margin-left:4px;background:hsla(17,63%,52%,.28);color:var(--ctp-peach)}
-/* bottom accessory (Music's mini player pattern): where you were */
-.accessory{position:absolute;left:18px;right:18px;bottom:98px;height:52px;border-radius:26px;display:flex;align-items:center;gap:10px;padding:0 8px 0 10px;z-index:22}
-.accessory .ico{width:34px;height:34px;border-radius:17px}
-.accessory .tx{flex:1;min-width:0;font:600 14px var(--sf)}
-.accessory .tx small{display:block;font:12px var(--sf);color:var(--label2);font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* tab bar: docked mantle bar over the home indicator inset, two destinations; Search is the prominent one */
+.tabbar{position:absolute;left:0;right:0;bottom:0;height:84px;padding:7px 12px 33px;display:flex;align-items:center;gap:8px;z-index:22;
+  background:var(--bg-alt);border-top:1px solid var(--surface)}
+.tab{flex:1;height:44px;border-radius:10px;display:flex;align-items:center;justify-content:center;gap:8px;font:600 13.5px var(--font-ui);color:var(--subtext);position:relative}
+.tab.on{background:var(--surface);color:var(--text)}
+.tab.on .i{color:var(--accent)}
+.tab.prom{flex:none;width:44px;background:hsla(267,84%,81%,.18);color:var(--accent)}
+/* where you were: a card above the tab bar, the desktop toast's colored edge saying why it's there */
+.accessory{position:absolute;left:10px;right:10px;bottom:94px;height:56px;border-radius:10px;display:flex;align-items:center;gap:10px;padding:0 6px 0 12px;z-index:22;
+  background:var(--surface);border:1px solid var(--border);border-left:3px solid var(--yellow);box-shadow:var(--shadow)}
+.accessory .tx{flex:1;min-width:0;font:600 14px var(--font-ui)}
+.accessory .tx small{display:block;font:12px var(--font-ui);color:var(--subtext);font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
-/* project bottom toolbar: a view switcher + one contextual action, not a second tab bar */
-.ptool{position:absolute;left:18px;right:18px;bottom:26px;height:56px;display:flex;gap:10px;z-index:22}
-.seg3{flex:1;height:56px;border-radius:28px;display:flex;align-items:center;padding:0 5px}
-.seg3 div{flex:1;height:46px;border-radius:23px;display:flex;align-items:center;justify-content:center;gap:6px;font:600 13px var(--sf);color:var(--label)}
-.seg3 div.on{background:hsla(240,12%,4%,.55);color:var(--tint)}
-.ptool .gbtn{width:56px;height:56px}
+/* project toolbar: same docked bar; a view switcher plus one contextual action, not a second tab bar */
+.ptool{position:absolute;left:0;right:0;bottom:0;height:84px;padding:7px 10px 33px;display:flex;gap:8px;align-items:center;z-index:22;
+  background:var(--bg-alt);border-top:1px solid var(--surface)}
+.seg3{flex:1;height:44px;border-radius:10px;display:flex;padding:3px;background:var(--bg);border:1px solid var(--surface)}
+.seg3 div{flex:1;border-radius:7px;display:flex;align-items:center;justify-content:center;gap:6px;font:600 12.5px var(--font-ui);color:var(--subtext)}
+.seg3 div.on{background:var(--surface);color:var(--text)}
+.seg3 div.on .i{color:var(--accent)}
+.ptool .ib{width:44px;height:44px;background:var(--bg);border:1px solid var(--surface)}
 
-/* sheets: floating, concentric corners; close in a glass circle */
-.scrim{position:absolute;inset:0;background:hsla(0,0%,0%,.45);z-index:24}
-.sheet{position:absolute;z-index:25;padding:14px 16px 24px;top:58px;left:0;right:0;bottom:0;border-radius:36px 36px 0 0}
-.sheet .bar{display:flex;align-items:center;gap:8px;margin-bottom:8px}
-.sheet .bar .t{flex:1;text-align:center;font:600 17px var(--sf)}
-.sheet .gbtn{width:40px;height:40px}
+/* sheets: the .modal at phone size, from the bottom; the grabber drags it down */
+.scrim{position:absolute;inset:0;background:var(--scrim);z-index:24}
+.sheet{position:absolute;z-index:25;padding:8px 16px 24px;top:58px;left:0;right:0;bottom:0;border-radius:16px 16px 0 0;
+  background:var(--bg-alt);border:1px solid var(--border);border-bottom:0;box-shadow:0 -12px 32px hsla(240,23%,4%,.5)}
+.grab{width:36px;height:5px;border-radius:3px;background:var(--surface);margin:0 auto 10px}
+.sheet .bar{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+.sheet .bar .t{flex:1;text-align:center;font:600 16px var(--font-ui)}
+.field{margin-top:12px}
+.field label{display:block;font:12px var(--font-ui);color:var(--subtext);margin:0 2px 5px}
+.inp{height:42px;border-radius:8px;background:var(--bg);border:1px solid var(--border-strong);display:flex;align-items:center;padding:0 12px;
+  font:15px var(--font-mono);color:var(--text);white-space:nowrap;overflow:hidden}
+.inp.ph{color:var(--ctp-overlay0)}.inp.focus{border-color:var(--accent)}
+.inp.ui{font-family:var(--font-ui)}
+.frow{display:flex;gap:10px}.frow .field{flex:1}
 
-/* context menu: glass with a darker rim (iOS 27) */
-.cmenu{position:absolute;border-radius:24px;padding:6px 0;z-index:26;background:hsla(240,7%,22%,.72);border:1px solid hsla(0,0%,0%,.55);
-  box-shadow:inset 0 1px 0 hsla(0,0%,100%,.16),0 24px 60px -10px hsla(0,0%,0%,.8);-webkit-backdrop-filter:blur(24px) saturate(160%);backdrop-filter:blur(24px) saturate(160%)}
-.cmenu div{display:flex;align-items:center;gap:12px;padding:11px 18px;font:16px var(--sf)}
-.cmenu div .i{margin-left:auto}
-.cmenu hr{border:0;border-top:.5px solid var(--sys-sep);margin:4px 0}
-.cmenu .muted{color:var(--label2);font-size:13px;padding:6px 18px 4px}
-.lifted{position:absolute;z-index:26;border-radius:24px;transform:scale(1.03)}
+/* context menu: the tree menu (.tree-menu) with touch-height rows; no lifted preview */
+.cmenu{position:absolute;border-radius:10px;padding:4px;z-index:26;background:var(--surface);border:1px solid var(--border);box-shadow:0 12px 32px hsla(0,0%,0%,.5)}
+.cmenu div{display:flex;align-items:center;gap:12px;height:42px;padding:0 12px;border-radius:7px;font:15px var(--font-ui);color:var(--text-alt)}
+.cmenu div.hl{background:var(--bg-alt);color:var(--text)}
+.cmenu div .i{margin-left:auto;color:var(--subtext)}
+.cmenu div.danger,.cmenu div.danger .i{color:var(--red)}
+.cmenu hr{border:0;border-top:1px solid var(--border);margin:4px 6px}
+.cmenu .muted{height:auto;padding:8px 12px 4px;font:600 10.5px var(--font-ui);text-transform:uppercase;letter-spacing:.06em;color:var(--ctp-overlay2)}
 
-/* terminal content (the app's own palette) */
-.term{background:var(--bg-alt);font:10.5px/1.5 var(--font-mono);color:var(--text);overflow:hidden;position:relative}
+/* terminal: the desktop's mantle pane with 1rem corners, its tab row inside it */
+.pane-m{position:absolute;left:6px;right:6px;top:108px;bottom:90px;background:var(--bg-alt);border-radius:16px;overflow:hidden;display:flex;flex-direction:column}
+.ptabs{display:flex;gap:3px;padding:8px 8px 4px;flex:none}
+.ptab{flex:1 1 0;min-width:0;height:32px;border-radius:7px;padding:0 10px;display:flex;align-items:center;gap:6px;font:12px var(--font-ui);color:var(--subtext);background:var(--bg);white-space:nowrap;overflow:hidden}
+.ptab.on{background:var(--surface);color:var(--text)}
+.ptab.add{flex:none;width:32px;padding:0;justify-content:center}
+.ptab .dot{width:7px;height:7px}
+.term{font:10.5px/1.5 var(--font-mono);color:var(--text);overflow:hidden;position:relative;flex:1;padding:6px 12px}
 .ln{white-space:pre}
 .t-p{color:var(--accent)}.t-d{color:var(--blue)}.t-g{color:var(--green)}.t-r{color:var(--red)}.t-y{color:var(--yellow)}
 .t-m{color:var(--ctp-overlay1)}.t-pe{color:var(--ctp-peach)}.t-t{color:var(--teal)}
 .cur{display:inline-block;width:.6em;height:1.15em;vertical-align:-.2em;background:var(--ctp-rosewater)}
-.wins{display:flex;gap:6px;overflow:hidden}
-.win{height:32px;border-radius:16px;padding:0 12px;display:flex;align-items:center;gap:6px;font:12px var(--font-mono);color:var(--label2);white-space:nowrap}
-.win.on{color:var(--label)}
-.win .dot{width:7px;height:7px}
 
-/* keyboard (iOS 27 glass keyboard, rounded top) + accessory key row */
-.kb{position:absolute;left:0;right:0;bottom:0;height:290px;border-radius:30px 30px 0 0;z-index:23;padding:10px 4px 0;
-  background:hsla(240,6%,20%,.86);-webkit-backdrop-filter:blur(30px);backdrop-filter:blur(30px);border-top:1px solid hsla(0,0%,100%,.12)}
+/* the system keyboard: iOS 27 draws it (Liquid Glass), dark because of color-scheme. Not ours to style. */
+.kb{position:absolute;left:0;right:0;bottom:0;height:290px;border-radius:30px 30px 0 0;z-index:23;padding:10px 4px 0;font-family:var(--sf);
+  background:hsla(240,6%,20%,.92);-webkit-backdrop-filter:blur(30px);backdrop-filter:blur(30px);border-top:1px solid hsla(0,0%,100%,.12)}
 .kb .r{display:flex;gap:6px;justify-content:center;margin-bottom:11px}
 .kb .r span{width:29px;height:42px;border-radius:9px;background:hsla(240,4%,46%,.7);display:grid;place-items:center;font:20px var(--sf);color:#fff}
 .kb .r span.w{width:44px;background:hsla(240,4%,32%,.8);font-size:14px}
 .kb .r span.sp{width:168px;font-size:15px}
-.keyrow{position:absolute;left:8px;right:8px;bottom:298px;height:46px;border-radius:23px;display:flex;align-items:center;gap:2px;padding:0 5px;z-index:23}
-.keyrow span{flex:1;height:36px;border-radius:18px;display:grid;place-items:center;font:600 12px var(--font-mono);color:var(--label)}
-.keyrow span.on{background:var(--tint);color:#1a0d08}
-.compose{position:absolute;left:8px;right:8px;height:46px;border-radius:23px;display:flex;align-items:center;gap:6px;padding:0 4px 0 14px;z-index:23}
-.compose .f{flex:1;font:13px var(--font-mono);color:var(--label)}
-.compose .send{width:38px;height:38px;border-radius:19px;background:var(--tint);color:#1a0d08;display:grid;place-items:center}
+/* ours, docked flush on the keyboard's top edge (visualViewport): compose line, then the key row */
+.kacc{position:absolute;left:0;right:0;bottom:290px;z-index:23;padding:8px 8px 8px;display:flex;flex-direction:column;gap:8px;
+  background:var(--bg-alt);border-top:1px solid var(--surface)}
+.compose{height:42px;border-radius:10px;display:flex;align-items:center;gap:8px;padding:0 4px 0 12px;background:var(--bg);border:1px solid var(--accent)}
+.compose .f{flex:1;font:14px var(--font-mono);color:var(--text);white-space:nowrap;overflow:hidden}
+.compose .send{width:34px;height:34px;border-radius:8px;background:var(--accent);color:var(--bg);display:grid;place-items:center}
+.keyrow{display:flex;gap:4px}
+.keyrow span{flex:1;height:36px;border-radius:7px;display:grid;place-items:center;font:600 12px var(--font-mono);color:var(--text-alt);background:var(--surface)}
+.keyrow span.on{background:var(--accent);color:var(--bg)}
 
-/* toast capsule */
-.toast{position:absolute;left:50%;transform:translateX(-50%);height:40px;border-radius:20px;padding:0 16px 0 12px;display:flex;align-items:center;gap:9px;font:600 13px var(--sf);z-index:21;white-space:nowrap}
-.spin{width:14px;height:14px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;flex:none}
+/* toast: the desktop's (#toasts .toast) — surface, a colored left edge */
+.toast{position:absolute;left:14px;right:14px;height:44px;border-radius:8px;padding:0 12px;display:flex;align-items:center;gap:10px;
+  font:13px var(--font-ui);color:var(--text-alt);z-index:21;white-space:nowrap;background:var(--surface);border:1px solid var(--border);border-left:3px solid var(--accent);box-shadow:var(--shadow)}
+.toast b{color:var(--text);font-weight:600}
+.spin{width:14px;height:14px;border-radius:50%;border:2px solid var(--accent);border-right-color:transparent;flex:none}
 
 /* diff + code */
-.diff{font:10.5px/1.6 var(--font-mono);background:var(--bg-alt)}
+.diff{font:10.5px/1.6 var(--font-mono)}
 .diff div{white-space:pre;padding:0 12px 0 8px}
 .diff .a{background:hsla(115,54%,76%,.09)}.diff .a::first-letter{color:var(--green)}
 .diff .d{background:hsla(343,81%,75%,.09)}.diff .d::first-letter{color:var(--red)}
 .diff .h{color:var(--ctp-overlay1);padding:4px 12px}
+.diff .f{color:var(--text-alt);background:var(--bg);padding:6px 12px;font-family:var(--font-ui);font-size:11.5px}
 .add{color:var(--green)}.del{color:var(--red)}
 .kw{color:var(--ctp-mauve)}.fn{color:var(--blue)}.ty{color:var(--yellow)}.st{color:var(--green)}.cm{color:var(--ctp-overlay0)}
 .code{font:10.5px/1.62 var(--font-mono);background:var(--bg-alt)}
 .code div{white-space:pre}
 .code .g{display:inline-block;width:30px;text-align:right;color:var(--ctp-surface2);margin-right:10px}
 
-/* search field (glass) */
-.sfield{height:44px;border-radius:22px;display:flex;align-items:center;gap:8px;padding:0 14px;font:16px var(--sf);color:var(--label2)}
-.sfield .q{color:var(--label);font-family:var(--font-mono);font-size:14px}
+/* search field: the webview's own input, 16px so WebKit never zooms on focus */
+.sfield{flex:1;height:44px;border-radius:10px;display:flex;align-items:center;gap:8px;padding:0 12px;color:var(--subtext);background:var(--bg);border:1px solid var(--accent)}
+.sfield .q{color:var(--text);font:16px var(--font-mono)}
+mark{background:none;color:var(--accent);font-weight:700}
 
 /* ---------- iPad / iPadOS 27 ---------- */
 .ipad{width:100%;max-width:1100px;aspect-ratio:1376/1032;border-radius:34px;background:#000;padding:16px;
   box-shadow:0 0 0 1.5px hsl(234,8%,28%),0 30px 70px -24px hsla(240,40%,2%,.9)}
-.ipad .desk{width:100%;height:100%;border-radius:20px;overflow:hidden;position:relative;font-family:var(--sf);color:var(--label);
+.ipad .desk{width:100%;height:100%;border-radius:20px;overflow:hidden;position:relative;font-family:var(--sf);color:#fff;
   background:linear-gradient(180deg,hsl(240,14%,16%),hsl(240,18%,9%))}
+/* system: iPadOS draws the menu bar; term.hut fills its menus through a Swift plugin */
 .menubar{height:28px;display:flex;align-items:center;gap:18px;padding:0 16px;font:13px var(--sf);background:hsla(240,10%,10%,.55);-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px)}
 .menubar b{font-weight:700}
-.menubar .r{margin-left:auto;display:flex;gap:14px;align-items:center;color:var(--label)}
-.mwin{position:absolute;left:14px;right:14px;top:40px;bottom:22px;border-radius:22px;background:var(--bg);overflow:hidden;display:flex;flex-direction:column;
+.menubar .r{margin-left:auto;display:flex;gap:14px;align-items:center}
+.mwin{position:absolute;left:14px;right:14px;top:40px;bottom:22px;border-radius:22px;background:var(--bg);overflow:hidden;display:flex;flex-direction:column;font-family:var(--font-ui);color:var(--text);
   box-shadow:0 0 0 .5px hsla(0,0%,100%,.14),0 30px 60px -20px hsla(0,0%,0%,.8)}
-/* the desktop titlebar, same structure: lights · tree toggle · server · folder · branch+stats · lsp ·· palette · settings · more */
+/* the desktop titlebar, same structure: (system window controls) · tree toggle · server · folder · branch+stats · lsp ·· palette · settings · more */
 .tbar{height:44px;display:flex;align-items:center;gap:6px;padding:0 12px 0 14px;font:11.5px var(--font-ui);color:var(--ctp-lavender);flex:none}
 .lights{display:flex;gap:8px;margin-right:10px}
 .lights i{width:13px;height:13px;border-radius:50%;display:block}
@@ -220,7 +254,6 @@ figcaption li{margin:2px 0}
 .tb-ic{width:28px;height:26px;border-radius:6px;display:grid;place-items:center;color:var(--ctp-overlay2)}
 .tbar .sp{flex:1}
 .wbody{flex:1;display:flex;min-height:0}
-/* iPadOS 27 sidebars are edge-to-edge again, not floating */
 .wside{width:230px;flex:none;background:var(--bg-alt);border-right:1px solid var(--surface);padding:8px 0;font:12px var(--font-mono);overflow:hidden}
 .wside .h{font:600 10.5px var(--font-ui);text-transform:uppercase;letter-spacing:.07em;color:var(--ctp-overlay1);padding:6px 14px}
 .wside div.r{display:flex;align-items:center;gap:7px;padding:4px 14px;white-space:nowrap;color:var(--subtext)}
@@ -230,10 +263,9 @@ figcaption li{margin:2px 0}
 .wside .tw{color:var(--ctp-overlay1);width:10px;display:inline-block}
 .wmain{flex:1;display:flex;gap:8px;padding:0 8px 8px;min-width:0}
 .pane{flex:1;display:flex;flex-direction:column;min-width:0;background:var(--bg-alt);border-radius:1rem;overflow:hidden}
-.ptabs{display:flex;gap:2px;padding:8px 8px 4px;flex:none}
-.ptab{font:11.5px var(--font-mono);color:var(--ctp-overlay1);padding:4px 11px;border-radius:6px;display:flex;align-items:center;gap:6px;white-space:nowrap}
-.ptab.on{background:var(--bg);color:var(--text)}
-.ptab .u{width:6px;height:6px;border-radius:50%;background:var(--ctp-peach)}
+.pane .ptabs{padding:8px 8px 4px}
+.pane .ptab{height:24px;font-size:11.5px;flex:0 1 auto}
+.ptab .u{width:6px;height:6px;border-radius:50%;background:var(--yellow)}
 .pane .term,.pane .code{background:none;flex:1;padding:8px 14px;font-size:12px}
 .dock{position:absolute;left:50%;bottom:7px;transform:translateX(-50%);height:5px;width:160px;border-radius:3px;background:hsla(0,0%,100%,.6)}
 </style>
@@ -270,7 +302,7 @@ figcaption li{margin:2px 0}
 <header class="top"><div class="in">
   <span class="brand">term<b>.</b>hut <span style="color:var(--ctp-overlay1);font-weight:400">/ iOS 27 · iPadOS 27</span></span>
   <nav class="jump">
-    <a href="#nav">navigation</a><a href="#p1">key</a><a href="#p2">servers</a><a href="#p3">add server</a><a href="#p4">project</a>
+    <a href="#nav">navigation</a><a href="#tauri">tauri</a><a href="#p1">key</a><a href="#p2">servers</a><a href="#p3">add server</a><a href="#p4">project</a>
     <a href="#p5">keyboard</a><a href="#p6">files</a><a href="#p7">editor</a><a href="#p8">search</a><a href="#p9">reconnect</a><a href="#ipad">iPad</a>
   </nav>
 </div></header>
@@ -279,23 +311,45 @@ figcaption li{margin:2px 0}
 <section class="hero">
   <h1>term.hut for <em>iOS 27</em> and <em>iPadOS 27</em>.</h1>
   <p>Same model as before: the phone connects over SSH straight to each server, runs <code>hut-server</code> there, and attaches to the same
-  tmux sessions, with no "this machine" and no <code>th web</code>. What changed is the execution. The iPhone follows iOS 27's
-  navigation conventions instead of rebuilding the desktop titlebar. The iPad is the Mac app: same titlebar, panes and palettes,
-  in a window under iPadOS 27's menu bar.</p>
-  <p>iOS 27 conventions used: Liquid Glass at its tinter default with a defined rim and a darker edge, the search tab
-  back <i>inside</i> the tab bar, a hard scroll-edge blur with a bottom rule, glass context menus, and
-  edge-to-edge sidebars on iPad. Spec: <a href="../../mobile.md" style="color:var(--tint)">docs/mobile.md</a>.</p>
+  tmux sessions, with no "this machine" and no <code>th web</code>. The iPhone follows iOS 27's navigation (tab bar, push stack, sheets) instead
+  of rebuilding the desktop titlebar. The iPad is the Mac app: same titlebar, panes and palettes, in a window under iPadOS 27's menu bar.</p>
+  <p>It's a Tauri 2 app, so the screen is the same <code>ui/</code> in a WKWebView and it looks like term.hut: the desktop's Catppuccin
+  grounds, Avenir Next for chrome and Maple Mono for anything typed, mauve for selection and primary actions, mantle panes with 1rem corners,
+  toasts with a colored edge. iOS draws only what a webview can't: the status bar, the keyboard, Face ID, the share sheet, and on iPad the
+  window controls and menu bar. Spec: <a href="../../mobile.md" style="color:var(--accent)">docs/mobile.md</a>.</p>
 </section>
 
 <h2 class="sec" id="nav">Navigation: no breadcrumb, always a way back</h2>
 <p class="sub">Where you are is the title. Where you came from is the back button, and pressing and holding it lists the whole
-stack, as in Safari. Where you were working is a mini-player accessory above the tab bar, from whichever tab you're on.</p>
+stack. Where you were working is a card above the tab bar, from whichever tab you're on.</p>
 <div class="navmap">
-  <div class="nm"><h4>Tab bar · 2 tabs</h4><p>Top-level destinations only. Search is the prominent tab, back inside the bar per iOS 27.</p>
-    <div class="flow">Servers <span>·</span> <span style="color:var(--ctp-peach)">Search</span></div></div>
-  <div class="nm"><h4>Push stack · inside Servers</h4><p>A project is a pushed page. Its views (Terminal, Files, Editor) switch in a bottom glass toolbar, not a second tab bar. Each terminal tab is one tmux window: no splits on a phone.</p>
+  <div class="nm"><h4>Tab bar · 2 tabs</h4><p>Top-level destinations only. Search is the prominent tab at the end of the bar, as in iOS 27.</p>
+    <div class="flow">Servers <span>·</span> <span style="color:var(--accent)">Search</span></div></div>
+  <div class="nm"><h4>Push stack · inside Servers</h4><p>A project is a pushed page. Its views (Terminal, Files, Editor) switch in a bottom toolbar, not a second tab bar. Each terminal tab is one tmux window: no splits on a phone.</p>
     <div class="flow">Servers <span>›</span> term.hut <span>›</span> src-tauri <span>›</span> src</div></div>
-  <div class="nm"><h4>Return paths</h4><p>The back button, or swiping from the edge. Press and hold back for the stack. The accessory reopens the last project at the same view and pane. Search jumps into a project <i>and</i> leaves Back pointing where you came from.</p></div>
+  <div class="nm"><h4>Return paths</h4><p>The back button, or swiping from the left edge. Press and hold back for the stack. The card reopens the last project at the same view and pane. Search jumps into a project <i>and</i> leaves Back pointing where you came from.</p></div>
+</div>
+
+<h2 class="sec" id="tauri">Tauri: what iOS draws, what term.hut draws</h2>
+<p class="sub">WKWebView can blur (<code>backdrop-filter</code>) but can't lens, refract or catch light, so imitation Liquid Glass reads as a
+knock-off next to the real keyboard. Blurring over a live xterm canvas also repaints every frame. So the chrome is opaque and the desktop's
+own: base bars, mantle cards, surface plates, hairlines in surface. The keyboard is the one piece of glass on screen, because iOS draws it.</p>
+<div class="navmap">
+  <div class="nm"><h4>iOS draws it</h4><ul>
+    <li>Status bar and home indicator (light content; the page pads by <code>env(safe-area-inset-*)</code>).</li>
+    <li>The keyboard. <code>color-scheme: dark</code> makes it dark.</li>
+    <li>Face ID (<code>tauri-plugin-biometric</code>), the share sheet, the key-file importer.</li>
+    <li>On iPad: window controls and the menu bar. Tauri 2's menu API is desktop-only, so a Swift plugin fills the menus.</li></ul></div>
+  <div class="nm"><h4>term.hut draws it</h4><ul>
+    <li>Top bar, tab bar, the where-you-were card, the project toolbar.</li>
+    <li>Lists, sheets, switches, context menus, toasts: the desktop's .modal, .tree-menu and .toast at touch size (44pt targets).</li>
+    <li>Key row and compose line, docked to the keyboard's top edge.</li>
+    <li>Terminal, editor and diff, unchanged.</li></ul></div>
+  <div class="nm"><h4>Webview chores</h4><ul>
+    <li>Swift removes WKWebView's form bar (‹ › Done) so the key row sits flush on the keyboard.</li>
+    <li>Edge-swipe back, press-and-hold back and sheet dragging live in <code>mobileNav.js</code>.</li>
+    <li><code>-webkit-touch-callout: none</code> and no text selection on chrome; inputs at 16px so focus doesn't zoom.</li>
+    <li>Maple Mono ships in the bundle: iOS has no <code>~/Library/Fonts</code> for <code>fontloader.js</code> to read.</li></ul></div>
 </div>
 
 <h2 class="sec">iPhone</h2>
@@ -305,156 +359,157 @@ stack, as in Safari. Where you were working is a mini-player accessory above the
 <figure id="p1">
 <div class="phone"><div class="scr"><div class="island"></div>
   <div class="status"><span>9:41</span><span class="r"><span class="sig"><i style="height:4px"></i><i style="height:6px"></i><i style="height:8px"></i><i style="height:11px"></i></span><svg class="i s"><use href="#wifi"/></svg><span class="bat"></span></span></div>
-  <div class="content" style="padding-top:100px;text-align:center">
-    <div style="width:92px;height:92px;border-radius:24px;margin:10px auto 18px;display:grid;place-items:center;background:linear-gradient(160deg,hsl(240,14%,22%),hsl(240,20%,10%));box-shadow:0 0 0 1px hsla(0,0%,100%,.1),0 20px 40px -10px #000">
-      <span style="font:700 34px var(--font-mono);color:var(--tint)">&gt;_</span></div>
-    <div class="lt" style="text-align:center;margin-bottom:8px">A key for this iPhone</div>
-    <p style="font:16px/1.4 var(--sf);color:var(--label2);margin:0 10px 22px">term.hut signs in to your servers with a key made in the Secure Enclave. It never leaves this phone.</p>
+  <div class="content" style="top:72px;padding:0 16px;text-align:center">
+    <div style="width:88px;height:88px;border-radius:22px;margin:24px auto 18px;display:grid;place-items:center;background:var(--bg-alt-2);box-shadow:0 0 0 1px var(--surface),var(--shadow)">
+      <span style="font:700 32px var(--font-mono);color:var(--mark)">&gt;_</span></div>
+    <div style="font:600 22px/1.2 var(--font-ui);letter-spacing:-.01em;margin-bottom:8px">A key for this iPhone</div>
+    <p style="font:15px/1.45 var(--font-ui);color:var(--subtext);margin:0 8px 22px">term.hut signs in to your servers with a key made in the Secure Enclave. It never leaves this phone.</p>
     <div class="list" style="text-align:left">
-      <div class="cell"><span class="ico key"><svg class="i s"><use href="#key"/></svg></span><div class="tx">ecdsa-sha2-nistp256<small class="mono">SHA256:Qe4m…7Hc0 · iphone@term.hut</small></div></div>
-      <div class="cell"><span class="ico prj"><svg class="i s"><use href="#face"/></svg></span><div class="tx">Face ID<small>Once per unlock</small></div><span class="val">On</span></div>
+      <div class="cell"><span class="ico acc"><svg class="i s"><use href="#key"/></svg></span><div class="tx">ecdsa-sha2-nistp256<small class="mono">SHA256:Qe4m…7Hc0 · iphone@term.hut</small></div></div>
+      <div class="cell"><span class="ico"><svg class="i s"><use href="#face"/></svg></span><div class="tx">Face ID<small>Once per unlock</small></div><span class="sw on"></span></div>
     </div>
-    <div class="btnrow"><span class="pbtn g glass"><svg class="i s"><use href="#copy"/></svg>Copy</span><span class="pbtn g glass"><svg class="i s"><use href="#share"/></svg>Share</span></div>
+    <div class="btnrow"><span class="btn"><svg class="i s"><use href="#copy"/></svg>Copy</span><span class="btn"><svg class="i s"><use href="#share"/></svg>Share</span></div>
   </div>
-  <div style="position:absolute;left:18px;right:18px;bottom:40px;z-index:5">
-    <div class="pbtn tint" style="height:54px;border-radius:27px">Add a server</div>
-    <div style="text-align:center;font:15px var(--sf);color:var(--tint);margin-top:14px">Use an existing key instead</div>
+  <div style="position:absolute;left:16px;right:16px;bottom:40px;z-index:5">
+    <div class="btn primary" style="height:50px">Add a server</div>
+    <div class="link" style="text-align:center;margin-top:14px">Use an existing key instead</div>
   </div>
   <div class="homebar"></div>
 </div></div>
 <figcaption><b><span>01</span>Onboarding: the device key</b>
 One screen, then straight on to adding a server. The public key appears again under Settings and on each server's info page,
 so you don't need to remember it now.
-<ul><li>Share sends the <code>authorized_keys</code> line, ready to paste.</li><li>"Use an existing key" imports a key file and keeps its passphrase in the Keychain.</li></ul></figcaption>
+<ul><li>Share opens the system share sheet with the <code>authorized_keys</code> line, ready to paste.</li><li>"Use an existing key" opens the system file importer and keeps the passphrase in the Keychain.</li><li>The Face ID switch is the webview's; the prompt it arms is iOS's.</li></ul></figcaption>
 </figure>
 
 <!-- P2 SERVERS -->
 <figure id="p2">
 <div class="phone"><div class="scr"><div class="island"></div>
   <div class="status"><span>9:41</span><span class="r"><span class="sig"><i style="height:4px"></i><i style="height:6px"></i><i style="height:8px"></i><i style="height:11px"></i></span><svg class="i s"><use href="#wifi"/></svg><span class="bat"></span></span></div>
-  <div class="navbar" style="justify-content:flex-end"><span class="gbtn glass"><svg class="i"><use href="#plus"/></svg></span></div>
-  <div class="content" style="padding-top:100px">
-    <div class="lt">Servers</div>
-    <div class="sh row"><span class="dot d-work" style="width:7px;height:7px"></span>studio<span class="r">macOS · connected</span></div>
+  <div class="navbar"><span style="width:40px"></span><div class="ttl"><b>Servers</b></div><span class="ib"><svg class="i"><use href="#plus"/></svg></span></div>
+  <div class="content">
+    <div class="srvh"><span class="srv ok"><svg class="i s"><use href="#server"/></svg><i></i></span>studio<span class="r">macOS · connected</span></div>
     <div class="list">
-      <div class="cell"><span class="ico prj"><svg class="i s"><use href="#folder"/></svg></span><div class="tx">term.hut<small class="mono">main · ~/code/term.hut</small></div><span class="pillc w">1</span><svg class="chev"><use href="#chev"/></svg></div>
-      <div class="cell"><span class="ico prj"><svg class="i s"><use href="#folder"/></svg></span><div class="tx">excali-rust<small class="mono">main · 3d</small></div><svg class="chev"><use href="#chev"/></svg></div>
+      <div class="cell"><span class="ico"><svg class="i s"><use href="#folder"/></svg></span><div class="tx">term.hut<small class="mono">main · ~/code/term.hut</small></div><span class="pillc w">1</span><svg class="chev"><use href="#chev"/></svg></div>
+      <div class="cell"><span class="ico"><svg class="i s"><use href="#folder"/></svg></span><div class="tx">excali-rust<small class="mono">main · 3d</small></div><svg class="chev"><use href="#chev"/></svg></div>
     </div>
-    <div class="sh row"><span class="dot d-work" style="width:7px;height:7px"></span>build-box<span class="r">Linux · connected</span></div>
+    <div class="srvh"><span class="srv ok"><svg class="i s"><use href="#server"/></svg><i></i></span>build-box<span class="r">Linux · connected</span></div>
     <div class="list">
-      <div class="cell"><span class="ico prj"><svg class="i s"><use href="#folder"/></svg></span><div class="tx">api<small class="mono">feat/v2 · ~/code/api</small></div><span class="pillc g">1</span><svg class="chev"><use href="#chev"/></svg></div>
-      <div class="cell"><span class="ico prj"><svg class="i s"><use href="#folder"/></svg></span><div class="tx">infra<small class="mono">main · 1w</small></div><svg class="chev"><use href="#chev"/></svg></div>
+      <div class="cell"><span class="ico"><svg class="i s"><use href="#folder"/></svg></span><div class="tx">api<small class="mono">feat/v2 · ~/code/api</small></div><span class="pillc g">1</span><svg class="chev"><use href="#chev"/></svg></div>
+      <div class="cell"><span class="ico"><svg class="i s"><use href="#folder"/></svg></span><div class="tx">infra<small class="mono">main · 1w</small></div><svg class="chev"><use href="#chev"/></svg></div>
     </div>
-    <div class="sh row"><span class="dot d-exit" style="width:7px;height:7px"></span>m1mini<span class="r">not connected</span></div>
+    <div class="srvh off"><span class="srv"><svg class="i s"><use href="#server"/></svg><i></i></span>m1mini<span class="r">not connected</span></div>
   </div>
-  <div class="accessory glass"><span class="ico prj" style="background:var(--bg-alt)"><svg class="i s" style="color:var(--tint)"><use href="#term"/></svg></span><div class="tx">term.hut · Terminal<small>studio · 2 · claude is waiting on you</small></div><span class="gbtn" style="width:36px;height:36px"><svg class="chev" style="stroke:var(--label2)"><use href="#chev"/></svg></span></div>
-  <div class="tabbar glass">
+  <div class="accessory"><div class="tx">term.hut · Terminal<small>studio · 2 · claude is waiting on you</small></div><span class="ib ghost"><svg class="chev" style="stroke:var(--subtext)"><use href="#chev"/></svg></span></div>
+  <div class="tabbar">
     <div class="tab on"><svg class="i l"><use href="#server"/></svg>Servers</div>
     <div class="tab prom"><svg class="i l"><use href="#search"/></svg></div>
   </div>
   <div class="homebar"></div>
 </div></div>
 <figcaption><b><span>02</span>Servers (root of the first tab)</b>
-A large title and inset grouped sections, one per server, each listing that server's projects. Counts for waiting (yellow) and working
-(green) agents sit on each project row. + adds a server.
-<ul><li><b>The accessory is where you were.</b> Tap it to return to term.hut's Terminal on pane 2, the same way Music's mini player brings back what was playing.</li><li>Swipe a server header for Reconnect, Info or Forget. Swipe a project row to close it.</li></ul></figcaption>
+One section per server, headed by the desktop's server glyph and status badge, each listing that server's projects. Counts for waiting (yellow) and
+working (green) agents sit on each project row. + adds a server.
+<ul><li><b>The card is where you were.</b> Tap it to return to term.hut's Terminal on tab 2. Its yellow edge is the reason it's worth a look: an agent is waiting.</li><li>Swipe a server head for Reconnect, Info or Forget. Swipe a project row to close it.</li></ul></figcaption>
 </figure>
 
 <!-- P3 ADD SERVER -->
 <figure id="p3">
 <div class="phone"><div class="scr"><div class="island"></div>
   <div class="status"><span>9:41</span><span class="r"><span class="sig"><i style="height:4px"></i><i style="height:6px"></i><i style="height:8px"></i><i style="height:11px"></i></span><svg class="i s"><use href="#wifi"/></svg><span class="bat"></span></span></div>
-  <div class="content" style="padding-top:100px;filter:brightness(.6)"><div class="lt">Servers</div></div>
+  <div class="navbar"><span style="width:40px"></span><div class="ttl"><b>Servers</b></div><span class="ib"><svg class="i"><use href="#plus"/></svg></span></div>
   <div class="scrim"></div>
-  <div class="sheet glass" style="background:hsla(240,6%,13%,.94)">
-    <div class="bar"><span class="gbtn glass"><svg class="i"><use href="#x"/></svg></span><span class="t">New Server</span><span class="gbtn glass gtint"><svg class="i"><use href="#check"/></svg></span></div>
-    <div class="list" style="margin-top:14px">
-      <div class="cell flat"><div class="tx" style="color:var(--label2)">Host</div><span style="font:14px var(--font-mono)">build-box.tail9c2.ts.net</span></div>
-      <div class="cell flat"><div class="tx" style="color:var(--label2)">User</div><span style="font:14px var(--font-mono)">hutson</span></div>
-      <div class="cell flat"><div class="tx" style="color:var(--label2)">Port</div><span style="font:14px var(--font-mono);color:var(--label3)">22</span></div>
-      <div class="cell flat"><div class="tx" style="color:var(--label2)">Name</div><span style="font:15px var(--sf)">build-box</span></div>
+  <div class="sheet">
+    <div class="grab"></div>
+    <div class="bar"><span class="btn sm">Cancel</span><span class="t">New server</span><span class="btn sm primary">Connect</span></div>
+    <div class="field"><label>Host</label><div class="inp focus">build-box.tail9c2.ts.net<span class="cur" style="width:2px;height:1.1em;background:var(--accent);margin-left:1px"></span></div></div>
+    <div class="frow">
+      <div class="field"><label>User</label><div class="inp">hutson</div></div>
+      <div class="field" style="flex:none;width:96px"><label>Port</label><div class="inp ph">22</div></div>
     </div>
-    <div class="sh">Sign in</div>
+    <div class="field"><label>Name</label><div class="inp ui">build-box</div></div>
+    <div class="sh" style="margin-top:18px">Sign in</div>
     <div class="list">
-      <div class="cell flat"><div class="tx">This iPhone's key</div><svg class="i" style="color:var(--tint)"><use href="#check"/></svg></div>
-      <div class="cell flat"><div class="tx">Password, once<small>Installs this iPhone's key, then forgets it</small></div></div>
+      <div class="cell flat"><span class="radio on"></span><div class="tx">This iPhone's key</div></div>
+      <div class="cell flat"><span class="radio"></span><div class="tx">Password, once<small>Installs this iPhone's key, then forgets it</small></div></div>
     </div>
     <div class="sh">Advanced</div>
     <div class="list">
       <div class="cell flat"><div class="tx">Jump host</div><span class="val">None</span><svg class="chev"><use href="#chev"/></svg></div>
-      <div class="cell flat"><div class="tx">Server directory</div><span class="val" style="font-family:var(--font-mono);font-size:13px">~/.hut_server</span></div>
-      <div class="cell flat"><div class="tx">Upload server over SSH</div><span style="width:50px;height:30px;border-radius:15px;background:hsl(240,4%,30%);position:relative;display:block;flex:none"><i style="position:absolute;left:2px;top:2px;width:26px;height:26px;border-radius:50%;background:#fff;display:block"></i></span></div>
+      <div class="cell flat"><div class="tx">Upload server over SSH</div><span class="sw"></span></div>
     </div>
   </div>
   <div class="homebar"></div>
 </div></div>
-<figcaption><b><span>03</span>New Server (a sheet)</b>
-A form sheet with a glass ✕ and a tinted ✓, the standard iOS 27 pattern for adding something. Tapping ✓ connects without leaving the sheet:
-the same stages as the desktop's connect dialog (<code>connectStages.js</code>) replace the form, then the folder picker opens.
-<ul><li>First contact with a host shows its key fingerprint with Trust and Cancel. A changed key is refused, as on desktop.</li></ul></figcaption>
+<figcaption><b><span>03</span>New server (a sheet)</b>
+The desktop's connect dialog at phone size: a .modal from the bottom, Cancel and a mauve Connect as in <code>.modal-actions</code>.
+Connecting doesn't leave the sheet: the stages from <code>connectStages.js</code> replace the form, then the folder picker opens.
+<ul><li>Fields are 15px Maple Mono with the viewport's <code>maximum-scale=1</code>, so focusing one doesn't zoom the page.</li><li>First contact with a host shows its key fingerprint with Trust and Cancel. A changed key is refused, as on desktop.</li><li>Drag the grabber down, or Cancel, to dismiss. The scrim is the desktop's <code>--scrim</code>.</li></ul></figcaption>
 </figure>
 
 <!-- P4 PROJECT / TERMINAL -->
 <figure id="p4">
 <div class="phone"><div class="scr"><div class="island"></div>
   <div class="status"><span>9:41</span><span class="r"><span class="sig"><i style="height:4px"></i><i style="height:6px"></i><i style="height:8px"></i><i style="height:11px"></i></span><svg class="i s"><use href="#wifi"/></svg><span class="bat"></span></span></div>
-  <div class="term" style="position:absolute;inset:0;padding:160px 16px 0">
-    <div class="ln t-m">⏺ Closing duplicates</div>
-    <div class="ln"> </div>
-    <div class="ln">  <span class="t-y">Bash command</span></div>
-    <div class="ln">  <span class="t-pe">gh issue close 412 \</span></div>
-    <div class="ln"><span class="t-pe">    --comment "dup of #398"</span></div>
-    <div class="ln t-m">  Close issue as duplicate</div>
-    <div class="ln"> </div>
-    <div class="ln">  Do you want to proceed?</div>
-    <div class="ln">  <span class="t-p">❯ 1. Yes</span></div>
-    <div class="ln">    2. Yes, and don't ask again for</div>
-    <div class="ln">       gh issue close commands</div>
-    <div class="ln">    3. No, and tell Claude what to do</div>
-    <div class="ln">       differently <span class="t-m">(esc)</span></div>
-    <div class="ln"> </div>
-    <div class="ln"><span class="cur"></span></div>
-  </div>
-  <div class="edge" style="height:150px"></div>
-  <div class="navbar"><span class="gbtn glass"><svg class="i"><use href="#back"/></svg></span>
-    <div class="ttl"><b>term.hut <svg class="i s" style="vertical-align:-2px;color:var(--label2)"><use href="#down"/></svg></b><small>studio · main</small></div>
-    <span class="gbtn glass"><svg class="i"><use href="#more"/></svg></span></div>
-  <div class="wins" style="position:absolute;top:108px;left:14px;right:14px;z-index:20">
-    <span class="win glass on"><span class="dot d-wait"></span>2 · claude</span><span class="win glass">1 · zsh</span><span class="win glass">3 · cargo</span><span class="win glass" style="padding:0 9px"><svg class="i s"><use href="#plus"/></svg></span>
+  <div class="navbar"><span class="ib"><svg class="i"><use href="#back"/></svg></span>
+    <div class="ttl"><b>term.hut <svg class="i s"><use href="#down"/></svg></b><small><span class="srv ok" style="--srv-ring:var(--bg)"><svg class="i s" style="width:12px;height:12px"><use href="#server"/></svg><i style="width:6px;height:6px"></i></span>studio · main</small></div>
+    <span class="ib"><svg class="i"><use href="#more"/></svg></span></div>
+  <div class="pane-m">
+    <div class="ptabs"><span class="ptab on"><span class="dot d-wait"></span>claude</span><span class="ptab">zsh</span><span class="ptab">cargo</span><span class="ptab add"><svg class="i s"><use href="#plus"/></svg></span></div>
+    <div class="term">
+      <div class="ln t-m">⏺ Closing duplicates</div>
+      <div class="ln"> </div>
+      <div class="ln">  <span class="t-y">Bash command</span></div>
+      <div class="ln">  <span class="t-pe">gh issue close 412 \</span></div>
+      <div class="ln"><span class="t-pe">    --comment "dup of #398"</span></div>
+      <div class="ln t-m">  Close issue as duplicate</div>
+      <div class="ln"> </div>
+      <div class="ln">  Do you want to proceed?</div>
+      <div class="ln">  <span class="t-p">❯ 1. Yes</span></div>
+      <div class="ln">    2. Yes, and don't ask again for</div>
+      <div class="ln">       gh issue close commands</div>
+      <div class="ln">    3. No, and tell Claude what to do</div>
+      <div class="ln">       differently <span class="t-m">(esc)</span></div>
+      <div class="ln"> </div>
+      <div class="ln"><span class="cur"></span></div>
+    </div>
   </div>
   <div class="ptool">
-    <div class="seg3 glass"><div class="on"><svg class="i s"><use href="#term"/></svg>Terminal</div><div><svg class="i s"><use href="#folder"/></svg>Files</div><div><svg class="i s"><use href="#doc"/></svg>Editor</div></div>
-    <span class="gbtn glass"><svg class="i"><use href="#kbd"/></svg></span>
+    <div class="seg3"><div class="on"><svg class="i s"><use href="#term"/></svg>Terminal</div><div><svg class="i s"><use href="#folder"/></svg>Files</div><div><svg class="i s"><use href="#doc"/></svg>Editor</div></div>
+    <span class="ib"><svg class="i"><use href="#kbd"/></svg></span>
   </div>
   <div class="homebar"></div>
 </div></div>
 <figcaption><b><span>04</span>A project: Terminal</b>
-Pushed from Servers, so <b>‹</b> goes back to it. The title names the project and its subtitle names the server and branch. Tap the title for
+Pushed from Servers, so <b>‹</b> goes back to it. The title names the project and its subtitle the server (with its badge) and branch. Tap the title for
 a menu of branches and worktrees and the server's other projects; that's where the breadcrumb's job went.
-<ul><li>The tab bar gives way to the project's own bottom toolbar, which switches between Terminal, Files and Editor. ⌨ raises the keyboard.</li><li>The capsules are the terminal tabs, and each holds exactly one tmux window. There's no Split on a phone: a tab split on the Mac arrives as one capsule per window. The terminal runs edge to edge under glass.</li><li>⋯ holds Copy path, Reconnect, Server info and the pane width setting (desktop width or fit to phone).</li></ul></figcaption>
+<ul><li>The tab bar gives way to the project's own toolbar, which switches between Terminal, Files and Editor. ⌨ raises the keyboard.</li><li>The terminal is the desktop's mantle pane with its 1rem corners and its tab row inside. Each tab holds exactly one tmux window. There's no Split on a phone: a tab split on the Mac arrives as one tab per window.</li><li>⋯ holds Copy path, Reconnect, Server info and the pane width setting (desktop width or fit to phone).</li></ul></figcaption>
 </figure>
 
 <!-- P5 KEYBOARD -->
 <figure id="p5">
 <div class="phone"><div class="scr"><div class="island"></div>
   <div class="status"><span>9:41</span><span class="r"><span class="sig"><i style="height:4px"></i><i style="height:6px"></i><i style="height:8px"></i><i style="height:11px"></i></span><svg class="i s"><use href="#wifi"/></svg><span class="bat"></span></span></div>
-  <div class="term" style="position:absolute;inset:0;padding:116px 16px 0;font-size:11px">
-    <div class="ln"><span class="t-d">~/c/term.hut</span> <span class="t-p">main</span> ❯ git log --oneline -3</div>
-    <div class="ln"><span class="t-y">fff7b22</span> prune</div>
-    <div class="ln"><span class="t-y">145f6c4</span> terminal ⌘I: a failure's reason…</div>
-    <div class="ln"><span class="t-y">aba842e</span> release 26.10.7</div>
-    <div class="ln t-g" style="text-align:right;font-size:9.5px">✓ 0.04s</div>
-    <div class="ln"><span class="t-d">~/c/term.hut</span> <span class="t-p">main</span> ❯ bun test ui/test</div>
-    <div class="ln t-m"> 1,214 pass · 0 fail</div>
-    <div class="ln t-g" style="text-align:right;font-size:9.5px">✓ 6.1s</div>
-    <div class="ln"><span class="t-d">~/c/term.hut</span> <span class="t-p">main</span> ❯ <span class="cur"></span></div>
+  <div class="navbar"><span class="ib"><svg class="i"><use href="#back"/></svg></span>
+    <div class="ttl"><b>term.hut</b><small>zsh</small></div>
+    <span class="ib"><svg class="i"><use href="#more"/></svg></span></div>
+  <div class="pane-m" style="bottom:398px">
+    <div class="term" style="font-size:11px;padding-top:10px">
+      <div class="ln"><span class="t-d">~/c/term.hut</span> <span class="t-p">main</span> ❯ git log --oneline -3</div>
+      <div class="ln"><span class="t-y">fff7b22</span> prune</div>
+      <div class="ln"><span class="t-y">145f6c4</span> terminal ⌘I: a failure's reason…</div>
+      <div class="ln"><span class="t-y">aba842e</span> release 26.10.7</div>
+      <div class="ln t-g" style="text-align:right;font-size:9.5px">✓ 0.04s</div>
+      <div class="ln"><span class="t-d">~/c/term.hut</span> <span class="t-p">main</span> ❯ bun test ui/test</div>
+      <div class="ln t-m"> 1,214 pass · 0 fail</div>
+      <div class="ln t-g" style="text-align:right;font-size:9.5px">✓ 6.1s</div>
+      <div class="ln"><span class="t-d">~/c/term.hut</span> <span class="t-p">main</span> ❯ <span class="cur"></span></div>
+    </div>
   </div>
-  <div class="edge" style="height:104px"></div>
-  <div class="navbar"><span class="gbtn glass"><svg class="i"><use href="#back"/></svg></span>
-    <div class="ttl"><b>term.hut</b><small>1 · zsh</small></div>
-    <span class="gbtn glass"><svg class="i"><use href="#more"/></svg></span></div>
-  <div class="compose glass" style="bottom:352px"><span class="f">cargo test --bin term-hut<span class="cur" style="height:1em;width:.5em"></span></span><span class="send"><svg class="i s"><use href="#return"/></svg></span></div>
-  <div class="keyrow glass"><span>esc</span><span class="on">ctrl</span><span>tab</span><span>↑</span><span>↓</span><span>←</span><span>→</span><span>|</span><span>~</span></div>
+  <div class="kacc">
+    <div class="compose"><span class="f">cargo test --bin term-hut<span class="cur" style="height:1em;width:2px;background:var(--accent);margin-left:1px"></span></span><span class="send"><svg class="i s"><use href="#return"/></svg></span></div>
+    <div class="keyrow"><span>esc</span><span class="on">ctrl</span><span>tab</span><span>↑</span><span>↓</span><span>←</span><span>→</span><span>|</span><span>~</span></div>
+  </div>
   <div class="kb">
     <div class="r"><span>q</span><span>w</span><span>e</span><span>r</span><span>t</span><span>y</span><span>u</span><span>i</span><span>o</span><span>p</span></div>
     <div class="r"><span>a</span><span>s</span><span>d</span><span>f</span><span>g</span><span>h</span><span>j</span><span>k</span><span>l</span></div>
@@ -464,62 +519,61 @@ a menu of branches and worktrees and the server's other projects; that's where t
   <div class="homebar"></div>
 </div></div>
 <figcaption><b><span>05</span>Typing</b>
-The keyboard replaces the bottom toolbar. Above it sit two glass capsules: a <b>key row</b> with Esc, Ctrl (sticky, shown on), Tab,
-arrows and shell punctuation, and in a shell (OSC 133 says it's at a prompt) a <b>compose line</b> where you edit the whole command
-natively and ↵ sends it.
-<ul><li>In a TUI like <code>claude</code> the compose line hides and keys go straight through.</li><li>Swipe down on the terminal to dismiss the keyboard. A hardware keyboard hides both capsules.</li></ul></figcaption>
+The keyboard replaces the bottom toolbar. Docked on its top edge is one mantle strip: a <b>compose line</b> (in a shell, when OSC 133 says it's at a
+prompt) where you edit the whole command natively and ↵ sends it, and a <b>key row</b> with Esc, Ctrl (sticky, shown on), Tab, arrows and shell punctuation.
+<ul><li>The keyboard is iOS's, the only glass on screen. The strip follows it through <code>visualViewport</code>, and Swift removes WKWebView's ‹ › Done bar that would otherwise sit between them.</li><li>In a TUI like <code>claude</code> the compose line hides and keys go straight through.</li><li>Swipe down on the terminal to dismiss the keyboard. A hardware keyboard hides the strip.</li></ul></figcaption>
 </figure>
 
 <!-- P6 FILES -->
 <figure id="p6">
 <div class="phone"><div class="scr"><div class="island"></div>
   <div class="status"><span>9:41</span><span class="r"><span class="sig"><i style="height:4px"></i><i style="height:6px"></i><i style="height:8px"></i><i style="height:11px"></i></span><svg class="i s"><use href="#wifi"/></svg><span class="bat"></span></span></div>
-  <div class="navbar"><span class="gbtn glass"><svg class="i"><use href="#back"/></svg></span>
-    <div class="ttl"><b>term.hut <svg class="i s" style="vertical-align:-2px;color:var(--label2)"><use href="#down"/></svg></b><small>studio · main</small></div>
-    <span class="gbtn glass"><svg class="i"><use href="#search"/></svg></span></div>
-  <div class="content" style="padding-top:112px">
+  <div class="navbar"><span class="ib"><svg class="i"><use href="#back"/></svg></span>
+    <div class="ttl"><b>term.hut <svg class="i s"><use href="#down"/></svg></b><small><span class="srv ok"><svg class="i s" style="width:12px;height:12px"><use href="#server"/></svg><i style="width:6px;height:6px"></i></span>studio · main</small></div>
+    <span class="ib"><svg class="i"><use href="#search"/></svg></span></div>
+  <div class="content" style="padding-top:12px">
     <div class="list">
-      <div class="cell"><span class="ico prj"><svg class="i s"><use href="#folder"/></svg></span><div class="tx">src-tauri</div><span class="pillc w" style="font-size:11px">3 M</span><svg class="chev"><use href="#chev"/></svg></div>
-      <div class="cell"><span class="ico prj"><svg class="i s"><use href="#folder"/></svg></span><div class="tx">ui</div><span class="pillc w" style="font-size:11px">1 M</span><svg class="chev"><use href="#chev"/></svg></div>
-      <div class="cell"><span class="ico prj"><svg class="i s"><use href="#folder"/></svg></span><div class="tx">docs</div><span class="pillc g" style="font-size:11px">1 A</span><svg class="chev"><use href="#chev"/></svg></div>
-      <div class="cell"><span class="ico prj"><svg class="i s"><use href="#folder"/></svg></span><div class="tx">scripts</div><svg class="chev"><use href="#chev"/></svg></div>
-      <div class="cell"><span class="ico prj"><svg class="i s"><use href="#doc"/></svg></span><div class="tx">README.md</div></div>
-      <div class="cell"><span class="ico prj"><svg class="i s"><use href="#doc"/></svg></span><div class="tx">PRODUCT.md</div></div>
+      <div class="cell"><span class="ico"><svg class="i s"><use href="#folder"/></svg></span><div class="tx">src-tauri</div><span class="pillc w">3 M</span><svg class="chev"><use href="#chev"/></svg></div>
+      <div class="cell press"><span class="ico"><svg class="i s"><use href="#folder"/></svg></span><div class="tx">ui</div><span class="pillc w">1 M</span><svg class="chev"><use href="#chev"/></svg></div>
+      <div class="cell"><span class="ico"><svg class="i s"><use href="#folder"/></svg></span><div class="tx">docs</div><span class="pillc g">1 A</span><svg class="chev"><use href="#chev"/></svg></div>
+      <div class="cell"><span class="ico"><svg class="i s"><use href="#folder"/></svg></span><div class="tx">scripts</div><svg class="chev"><use href="#chev"/></svg></div>
+      <div class="cell"><span class="ico"><svg class="i s"><use href="#doc"/></svg></span><div class="tx">README.md</div></div>
+      <div class="cell"><span class="ico"><svg class="i s"><use href="#doc"/></svg></span><div class="tx">PRODUCT.md</div></div>
     </div>
     <div class="sh">Changed</div>
     <div class="list">
-      <div class="cell"><span class="ico prj"><svg class="i s"><use href="#doc"/></svg></span><div class="tx" style="font-family:var(--font-mono);font-size:14px">ssh.rs<small>src-tauri/src</small></div><span style="font:12px var(--font-mono)"><span class="add">+18</span> <span class="del">−4</span></span></div>
-      <div class="cell"><span class="ico prj"><svg class="i s"><use href="#doc"/></svg></span><div class="tx" style="font-family:var(--font-mono);font-size:14px">mobile.md<small>docs</small></div><span style="font:12px var(--font-mono)"><span class="add">+212</span></span></div>
+      <div class="cell"><span class="ico"><svg class="i s"><use href="#doc"/></svg></span><div class="tx" style="font-family:var(--font-mono);font-size:13.5px">ssh.rs<small>src-tauri/src</small></div><span style="font:12px var(--font-mono)"><span class="add">+18</span> <span class="del">−4</span></span></div>
+      <div class="cell"><span class="ico"><svg class="i s"><use href="#doc"/></svg></span><div class="tx" style="font-family:var(--font-mono);font-size:13.5px">mobile.md<small>docs</small></div><span style="font:12px var(--font-mono)"><span class="add">+212</span></span></div>
     </div>
   </div>
-  <div class="cmenu" style="left:70px;right:24px;top:300px">
-    <div>Open<svg class="i s"><use href="#doc"/></svg></div>
+  <div class="cmenu" style="left:64px;right:22px;top:228px">
+    <div class="hl">Open<svg class="i s"><use href="#folder"/></svg></div>
     <div>Open in Terminal<svg class="i s"><use href="#term"/></svg></div>
     <div>Copy Path<svg class="i s"><use href="#copy"/></svg></div>
     <hr>
     <div>Rename<svg class="i s"><use href="#pencil"/></svg></div>
-    <div style="color:var(--red)">Move to Trash<svg class="i s"><use href="#x"/></svg></div>
+    <div class="danger">Move to Trash<svg class="i s"><use href="#x"/></svg></div>
   </div>
   <div class="ptool">
-    <div class="seg3 glass"><div><svg class="i s"><use href="#term"/></svg>Terminal</div><div class="on"><svg class="i s"><use href="#folder"/></svg>Files</div><div><svg class="i s"><use href="#doc"/></svg>Editor</div></div>
-    <span class="gbtn glass"><svg class="i"><use href="#plus"/></svg></span>
+    <div class="seg3"><div><svg class="i s"><use href="#term"/></svg>Terminal</div><div class="on"><svg class="i s"><use href="#folder"/></svg>Files</div><div><svg class="i s"><use href="#doc"/></svg>Editor</div></div>
+    <span class="ib"><svg class="i"><use href="#plus"/></svg></span>
   </div>
   <div class="homebar"></div>
 </div></div>
 <figcaption><b><span>06</span>Files</b>
 The tree as drill-down lists. Each folder is a pushed page, so back works as everywhere else. A <b>Changed</b> section lists git's changed files at the root.
 The magnifier is ⌘P quick open.
-<ul><li>Long-press opens the tree's own menu as an iOS 27 glass context menu, with its darker rim. The trash guard is the desktop's.</li><li>The toolbar's trailing button changes per view: + makes a new file or folder here.</li></ul></figcaption>
+<ul><li>Long-press opens the tree's own menu (<code>.tree-menu</code>) at touch height. The pressed row keeps the selection wash instead of a lifted preview; <code>-webkit-touch-callout: none</code> keeps WebKit's callout away. The trash guard is the desktop's.</li><li>The toolbar's trailing button changes per view: + makes a new file or folder here.</li></ul></figcaption>
 </figure>
 
 <!-- P7 EDITOR -->
 <figure id="p7">
 <div class="phone"><div class="scr"><div class="island"></div>
   <div class="status"><span>9:41</span><span class="r"><span class="sig"><i style="height:4px"></i><i style="height:6px"></i><i style="height:8px"></i><i style="height:11px"></i></span><svg class="i s"><use href="#wifi"/></svg><span class="bat"></span></span></div>
-  <div style="position:absolute;inset:0;padding:112px 0 0;background:var(--bg-alt)">
-    <div style="display:flex;gap:6px;align-items:center;padding:0 14px 10px;font:12px var(--font-mono);color:var(--label2)"><svg class="i s" style="color:var(--tint)"><use href="#diff"/></svg>ligature perf · 4 files · <span class="add">+89</span> <span class="del">−12</span></div>
+  <div class="pane-m" style="padding-top:0">
+    <div style="display:flex;gap:6px;align-items:center;padding:12px 14px 8px;font:12px var(--font-ui);color:var(--subtext)"><svg class="i s" style="color:var(--accent)"><use href="#diff"/></svg>ligature perf · 4 files · <span class="add" style="font-family:var(--font-mono)">+89</span> <span class="del" style="font-family:var(--font-mono)">−12</span></div>
     <div class="diff">
-      <div class="h" style="background:var(--ctp-crust)">ui/src/termLigatures.js</div>
+      <div class="f">ui/src/termLigatures.js</div>
       <div class="h">@@ -41,9 +41,14 @@ export function shape(run)</div>
       <div>  const cells = run.cells;</div>
       <div class="d">- for (const c of cells) {</div>
@@ -535,31 +589,30 @@ The magnifier is ⌘P quick open.
       <div class="a">+ export function clearCache() {</div>
       <div class="a">+   cache.clear();</div>
       <div class="a">+ }</div>
-      <div class="h" style="background:var(--ctp-crust);margin-top:6px">ui/test/termLigatures.test.js</div>
+      <div class="f" style="margin-top:6px">ui/test/termLigatures.test.js</div>
       <div class="a">+ test("shape caches by run", () =&gt; {</div>
     </div>
   </div>
-  <div class="edge" style="height:104px"></div>
-  <div class="navbar"><span class="gbtn glass"><svg class="i"><use href="#back"/></svg></span>
-    <div class="ttl"><b>Review <svg class="i s" style="vertical-align:-2px;color:var(--label2)"><use href="#down"/></svg></b><small>3 open · term.hut</small></div>
-    <span class="gbtn glass"><svg class="i"><use href="#more"/></svg></span></div>
-  <div class="cmenu" style="left:60px;right:60px;top:104px">
+  <div class="navbar"><span class="ib"><svg class="i"><use href="#back"/></svg></span>
+    <div class="ttl"><b>Review <svg class="i s"><use href="#down"/></svg></b><small>3 open · term.hut</small></div>
+    <span class="ib"><svg class="i"><use href="#more"/></svg></span></div>
+  <div class="cmenu" style="left:56px;right:56px;top:98px">
     <div class="muted">Open in Editor</div>
-    <div><svg class="i s" style="margin:0;color:var(--tint)"><use href="#check"/></svg>Review · ligature perf</div>
-    <div style="padding-left:44px">ssh.rs</div>
-    <div style="padding-left:44px">mobile.md<span style="margin-left:auto;width:7px;height:7px;border-radius:50%;background:var(--ctp-peach)"></span></div>
+    <div class="hl"><svg class="i s" style="margin:0;color:var(--accent)"><use href="#check"/></svg>Review · ligature perf</div>
+    <div style="padding-left:38px">ssh.rs</div>
+    <div style="padding-left:38px">mobile.md<span style="margin-left:auto;width:7px;height:7px;border-radius:50%;background:var(--yellow)"></span></div>
     <hr>
     <div>Close Others</div>
   </div>
   <div class="ptool">
-    <div class="seg3 glass"><div><svg class="i s"><use href="#term"/></svg>Terminal</div><div><svg class="i s"><use href="#folder"/></svg>Files</div><div class="on"><svg class="i s"><use href="#doc"/></svg>Editor</div></div>
-    <span class="gbtn glass"><svg class="i"><use href="#pencil"/></svg></span>
+    <div class="seg3"><div><svg class="i s"><use href="#term"/></svg>Terminal</div><div><svg class="i s"><use href="#folder"/></svg>Files</div><div class="on"><svg class="i s"><use href="#doc"/></svg>Editor</div></div>
+    <span class="ib"><svg class="i"><use href="#pencil"/></svg></span>
   </div>
   <div class="homebar"></div>
 </div></div>
 <figcaption><b><span>07</span>Editor</b>
-The open editor tabs live in the title menu instead of a strip: tap the title to switch, and a dot marks unsaved changes. Agent review is one of
-those tabs, as it is on desktop (<code>agentReviewUi.js</code>), shown as a unified diff.
+The open editor tabs live in the title menu instead of a strip: tap the title to switch, and a yellow dot marks unsaved changes, as on the desktop tab. Agent review is one of
+those tabs, as it is on desktop (<code>agentReviewUi.js</code>), shown as a unified diff in a mantle pane.
 <ul><li>Read-only until you tap ✎. Saves go through the same conflict check.</li><li>Press and hold a symbol for LSP hover, definition and references.</li></ul></figcaption>
 </figure>
 
@@ -567,56 +620,57 @@ those tabs, as it is on desktop (<code>agentReviewUi.js</code>), shown as a unif
 <figure id="p8">
 <div class="phone"><div class="scr"><div class="island"></div>
   <div class="status"><span>9:41</span><span class="r"><span class="sig"><i style="height:4px"></i><i style="height:6px"></i><i style="height:8px"></i><i style="height:11px"></i></span><svg class="i s"><use href="#wifi"/></svg><span class="bat"></span></span></div>
-  <div class="content" style="padding-top:100px">
-    <div class="lt">Search</div>
+  <div class="navbar"><span style="width:40px"></span><div class="ttl"><b>Search</b></div><span style="width:40px"></span></div>
+  <div class="content">
     <div class="sh">Projects</div>
-    <div class="list"><div class="cell"><span class="ico prj"><svg class="i s"><use href="#folder"/></svg></span><div class="tx">term.hut<small class="mono">studio · ~/code/term.hut</small></div></div></div>
+    <div class="list"><div class="cell"><span class="ico"><svg class="i s"><use href="#folder"/></svg></span><div class="tx"><mark>term</mark>.hut<small class="mono">studio · ~/code/term.hut</small></div></div></div>
     <div class="sh">Files in term.hut</div>
     <div class="list">
-      <div class="cell"><span class="ico prj"><svg class="i s"><use href="#doc"/></svg></span><div class="tx" style="font-family:var(--font-mono);font-size:14px"><b style="color:var(--tint)">term</b>Ligatures.js<small>ui/src</small></div></div>
-      <div class="cell"><span class="ico prj"><svg class="i s"><use href="#doc"/></svg></span><div class="tx" style="font-family:var(--font-mono);font-size:14px"><b style="color:var(--tint)">term</b>inals.js<small>ui/src</small></div></div>
-      <div class="cell"><span class="ico prj"><svg class="i s"><use href="#doc"/></svg></span><div class="tx" style="font-family:var(--font-mono);font-size:14px"><b style="color:var(--tint)">term</b>Ask.js<small>ui/src</small></div></div>
+      <div class="cell"><span class="ico"><svg class="i s"><use href="#doc"/></svg></span><div class="tx" style="font-family:var(--font-mono);font-size:13.5px"><mark>term</mark>Ligatures.js<small>ui/src</small></div></div>
+      <div class="cell"><span class="ico"><svg class="i s"><use href="#doc"/></svg></span><div class="tx" style="font-family:var(--font-mono);font-size:13.5px"><mark>term</mark>inals.js<small>ui/src</small></div></div>
+      <div class="cell"><span class="ico"><svg class="i s"><use href="#doc"/></svg></span><div class="tx" style="font-family:var(--font-mono);font-size:13.5px"><mark>term</mark>Ask.js<small>ui/src</small></div></div>
     </div>
   </div>
-  <div class="tabbar glass">
-    <div class="sfield" style="flex:1"><svg class="i s"><use href="#search"/></svg><span class="q">term</span><span class="cur" style="height:1.1em;width:2px;background:var(--tint)"></span></div>
-    <span class="gbtn" style="width:50px;height:50px"><svg class="i"><use href="#x"/></svg></span>
+  <div class="tabbar">
+    <div class="sfield"><svg class="i s"><use href="#search"/></svg><span class="q">term</span><span class="cur" style="height:1.1em;width:2px;background:var(--accent)"></span></div>
+    <span class="ib" style="width:44px;height:44px"><svg class="i"><use href="#x"/></svg></span>
   </div>
   <div class="homebar"></div>
 </div></div>
 <figcaption><b><span>08</span>Search (the prominent tab)</b>
-In iOS 27 the search tab expands in place into a field at the bottom. It searches projects across servers and files in the current project
-(<code>fs_search</code>). Choosing a file pushes the project and opens it in the Editor.
-<ul><li>The current project's results come first, then other connected servers.</li></ul></figcaption>
+As in iOS 27, the search tab expands in place into a field where the tab bar was. It searches projects across servers and files in the
+current project (<code>fs_search</code>), matches in mauve as in quick open. Choosing a file pushes the project and opens it in the Editor.
+<ul><li>The current project's results come first, then other connected servers.</li><li>The keyboard is down here for clarity. With it up, the field rides on its top edge like the key row.</li></ul></figcaption>
 </figure>
 
 <!-- P9 RECONNECT -->
 <figure id="p9">
 <div class="phone"><div class="scr"><div class="island"></div>
   <div class="status"><span>9:41</span><span class="r"><span class="sig"><i style="height:4px"></i><i style="height:6px"></i><i style="height:8px"></i><i style="height:11px"></i></span><svg class="i s"><use href="#wifi"/></svg><span class="bat"></span></span></div>
-  <div class="term" style="position:absolute;inset:0;padding:160px 16px 0;opacity:.55">
-    <div class="ln">⏺ <span class="t-g">Update</span>(ui/src/termLigatures.js)</div>
-    <div class="ln t-m">  ⎿  Updated with 38 additions</div>
-    <div class="ln"> </div>
-    <div class="ln">⏺ <span class="t-g">Bash</span>(bun test ui/test)</div>
-    <div class="ln t-m">  ⎿  Running…</div>
+  <div class="navbar"><span class="ib"><svg class="i"><use href="#back"/></svg></span>
+    <div class="ttl"><b>term.hut</b><small><span class="srv busy"><svg class="i s" style="width:12px;height:12px"><use href="#server"/></svg><i style="width:6px;height:6px"></i></span>studio · main</small></div>
+    <span class="ib"><svg class="i"><use href="#more"/></svg></span></div>
+  <div class="pane-m">
+    <div class="ptabs"><span class="ptab on"><span class="dot d-work"></span>claude</span><span class="ptab">zsh</span><span class="ptab">cargo</span><span class="ptab add"><svg class="i s"><use href="#plus"/></svg></span></div>
+    <div class="term" style="opacity:.5">
+      <div class="ln">⏺ <span class="t-g">Update</span>(ui/src/termLigatures.js)</div>
+      <div class="ln t-m">  ⎿  Updated with 38 additions</div>
+      <div class="ln"> </div>
+      <div class="ln">⏺ <span class="t-g">Bash</span>(bun test ui/test)</div>
+      <div class="ln t-m">  ⎿  Running…</div>
+    </div>
   </div>
-  <div class="edge" style="height:150px"></div>
-  <div class="navbar"><span class="gbtn glass"><svg class="i"><use href="#back"/></svg></span>
-    <div class="ttl"><b>term.hut</b><small>studio · main</small></div>
-    <span class="gbtn glass"><svg class="i"><use href="#more"/></svg></span></div>
-  <div class="wins" style="position:absolute;top:108px;left:14px;right:14px;z-index:20"><span class="win glass on">2 · claude</span><span class="win glass">1 · zsh</span><span class="win glass">3 · cargo</span></div>
-  <div class="toast glass" style="top:166px;color:var(--blue)"><span class="spin"></span>Reconnecting to studio…</div>
+  <div class="toast" style="bottom:98px"><span class="spin"></span><span><b>Reconnecting</b> to studio…</span></div>
   <div class="ptool">
-    <div class="seg3 glass"><div class="on"><svg class="i s"><use href="#term"/></svg>Terminal</div><div><svg class="i s"><use href="#folder"/></svg>Files</div><div><svg class="i s"><use href="#doc"/></svg>Editor</div></div>
-    <span class="gbtn glass"><svg class="i"><use href="#kbd"/></svg></span>
+    <div class="seg3"><div class="on"><svg class="i s"><use href="#term"/></svg>Terminal</div><div><svg class="i s"><use href="#folder"/></svg>Files</div><div><svg class="i s"><use href="#doc"/></svg>Editor</div></div>
+    <span class="ib"><svg class="i"><use href="#kbd"/></svg></span>
   </div>
   <div class="homebar"></div>
 </div></div>
 <figcaption><b><span>09</span>Back from the background</b>
-A small glass capsule rather than a banner, because this is routine. The app reconnects to the still-running <code>hut-server</code>
-(<code>remote/wake.rs</code>), tmux redraws, and the capsule goes away.
-<ul><li>A real failure becomes a sheet with the desktop's per-workspace message and buttons (Retry, Reinstall server, Copy diagnostics).</li></ul></figcaption>
+A desktop toast with the accent edge, not a sheet, because this is routine. The server badge in the title breathes yellow, as it does in the titlebar.
+The app reconnects to the still-running <code>hut-server</code> (<code>remote/wake.rs</code>), tmux redraws, and the toast goes away.
+<ul><li>A real failure becomes the desktop's incident card (red edge) with its per-workspace message and buttons (Retry, Reinstall server, Copy diagnostics).</li></ul></figcaption>
 </figure>
 
 </div>
@@ -626,6 +680,8 @@ A small glass capsule rather than a banner, because this is routine. The app rec
 then server, folder, branch, ahead/behind and line changes, the language server, and palette, settings and more. The panes are the same mantle
 panes with 1rem corners, and each terminal tab is one window, unsplit. iPadOS 27 adds a left-aligned menu bar with the app name, an edge-to-edge
 sidebar, and traffic lights on the window. Muscle memory carries over between the Mac and the iPad.</p>
+<p class="sub">The window controls and the menu bar are iPadOS's; everything inside the window is the webview, the desktop <code>ui/</code> with
+<code>html.ipad</code>. The titlebar reserves the controls' strip on its left exactly as the Mac's does (<code>--titlebar-pad-l</code>).</p>
 <figure id="ipad-win">
 <div class="ipad"><div class="desk">
   <div class="menubar"><b>term.hut</b><span>File</span><span>Edit</span><span>View</span><span>Terminal</span><span>Go</span><span>Window</span><span>Help</span>
@@ -663,7 +719,7 @@ sidebar, and traffic lights on the window. Muscle memory carries over between th
       </div>
       <div class="wmain">
         <div class="pane">
-          <div class="ptabs"><span class="ptab on"><span class="dot d-work" style="width:7px;height:7px"></span>claude</span><span class="ptab">zsh</span><span class="ptab">cargo</span></div>
+          <div class="ptabs"><span class="ptab on"><span class="dot d-work"></span>claude</span><span class="ptab">zsh</span><span class="ptab">cargo</span></div>
           <div class="term">
             <div class="ln"><span class="t-pe">✻</span> Claude Code <span class="t-m">· …/worktrees/ligatures</span></div>
             <div class="ln"> </div>
@@ -703,7 +759,7 @@ sidebar, and traffic lights on the window. Muscle memory carries over between th
 </figure>
 <div class="navmap">
   <div class="nm"><h4>Same as the Mac</h4><p>The titlebar order, the server and project menus, the Terminal and Editor panels (⌘1 / ⌘2) side by side, the tab strips, ⌘P, ⌘, and the More… menu. The menu bar carries the Mac app's menus and shortcuts, so ⌘ shortcuts are discoverable by holding ⌘.</p></div>
-  <div class="nm"><h4>iPadOS 27 adaptations</h4><p>Traffic lights on the window, the app name leading a left-aligned menu bar, and an edge-to-edge sidebar. Settings opens as a separate window, not a modal. Terminal tabs don't split (⌘D and ⌘⇧S are gone): one tmux window per tab, as on iPhone. Stage Manager can hold two term.hut windows on two projects.</p></div>
+  <div class="nm"><h4>iPadOS 27 adaptations</h4><p>Traffic lights on the window, and the app name leading a left-aligned menu bar. Tauri 2's menu API is desktop-only, so a small Swift plugin builds the Mac app's menus through <code>UIMenuBuilder</code> and forwards each command to the webview. Settings opens as a separate window, not a modal. Terminal tabs don't split (⌘D and ⌘⇧S are gone): one tmux window per tab, as on iPhone. Stage Manager can hold two term.hut windows on two projects.</p></div>
   <div class="nm"><h4>Without a keyboard</h4><p>The titlebar items become touch targets of at least 44 pt. The key row appears only when the soft keyboard is up. Pointer hover works as on the Mac. In a narrow (compact) window the iPad falls back to the iPhone navigation.</p></div>
 </div>
 

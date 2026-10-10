@@ -101,12 +101,12 @@ the back button returns you, and the accessory takes you to where you were.
   A project's title (`term.hut ⌄`, subtitle `studio · main`) opens a menu of
   branches, worktrees and the server's other projects. That menu replaces
   the desktop's project menu.
-- **Project views:** a bottom glass toolbar switches between Terminal,
+- **Project views:** a bottom toolbar switches between Terminal,
   Files and Editor, with one contextual button beside it (keyboard / new
-  file / edit). It isn't a second tab bar. The terminal tabs are glass
-  capsules under the nav bar, each holding exactly one tmux window: there's
-  no Split, and a tab split on the desktop arrives as one capsule per
-  window. The editor's open tabs live in the title menu.
+  file / edit). It isn't a second tab bar. The terminal tabs are the
+  desktop's tab row inside the terminal pane, each holding exactly one
+  tmux window: there's no Split, and a tab split on the desktop arrives as
+  one tab per window. The editor's open tabs live in the title menu.
 - **Return paths:**
   - Back, or swipe from the edge.
   - Press and hold Back for the whole stack.
@@ -116,15 +116,23 @@ the back button returns you, and the accessory takes you to where you were.
     you came from.
 - **Search tab:** projects across connected servers and files in the
   current project (`fs_search`), current project first.
-- **Typing:** the keyboard replaces the toolbar. Above it are a glass key
+- **Typing:** the keyboard replaces the toolbar. Docked on its top edge is a key
   row (Esc, sticky Ctrl, Tab, arrows, `| ~`) and, at a shell prompt
   (OSC 133), a compose line.
-- **Styling:** iOS 27 Liquid Glass at the system default, which follows the
-  user's clear-to-tinted slider. That means:
-  - Native glass for bars, sheets, menus and the keyboard.
-  - The hard scroll-edge blur.
-  - The app's peach as the tint.
-  - Catppuccin only inside terminal, code and diff content.
+- **Styling:** term.hut's own, not imitation Liquid Glass. The app is
+  Tauri, so the screen is a WKWebView: it can blur but can't lens or
+  refract, and blurring over a live xterm canvas repaints every frame.
+  - Opaque chrome from the desktop tokens: base bars with a surface
+    hairline, mantle cards, `.modal` sheets, `.tree-menu` context menus,
+    `.toast`s with a colored edge, mauve for selection and primary actions.
+    44pt touch targets.
+  - iOS draws only the status bar, the keyboard (dark via `color-scheme`),
+    Face ID (`tauri-plugin-biometric`), the share sheet and file importer.
+  - Webview chores: `env(safe-area-inset-*)`; Swift removes WKWebView's
+    form accessory bar so the key row sits on the keyboard; edge-swipe
+    back and sheet drags in `mobileNav.js`; `-webkit-touch-callout: none`
+    on chrome; inputs that don't zoom on focus; Maple Mono bundled (iOS has
+    no user font directory for `fontloader.js`).
 
 **iPad (iPadOS 27).** The macOS layout, so muscle memory carries over:
 
@@ -146,9 +154,9 @@ the back button returns you, and the accessory takes you to where you were.
   `hostForm.js`.
 - Reused as they are: `connectStages.js`, `serverPicker.js`,
   `agentReviewUi.js`, `keys.js`, `remoteIncident.js`.
-- Native chrome (tab bar, nav bar, sheets, menus) should be real UIKit via
-  a Tauri plugin where the webview can't match glass faithfully. Decide
-  per component in Phase 0.
+- Native: only what a webview can't draw (above). On iPad the window
+  controls and menu bar are iPadOS's; Tauri 2's menu API is desktop-only,
+  so a small Swift plugin builds the menus and forwards commands.
 
 ## Phases
 
