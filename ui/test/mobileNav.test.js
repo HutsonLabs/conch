@@ -1,0 +1,103 @@
+// Pins ui/src/mobileNav.js: the phone layout's tabs, push stacks, the "where
+// you were" accessory and the edge-swipe decision (docs/mobile.md "iPhone").
+import { test, expect } from "bun:test";
+import {
+  initialNav, current, push, pop, popTo, replaceTop, switchTab, openFromSearch, goTo, accessory,
+  prune, saveNav, restoreNav, routeKey, canPop, edgeStart, swipeDecision,
+} from "../src/mobileNav.js";
+
+const SERVER = { view: "server", key: "dev@box:0" };
+const PROJECT = { view: "project", id: "a1", pane: "terminal" };
+
+test("a launch starts on the Servers root, with nothing to go back to", () => {
+  const s = initialNav();
+  expect(s.tab).toBe("servers");
+  expect(current(s)).toEqual({ view: "servers" });
+  expect(canPop(s)).toBe(false);
+  expect(pop(s)).toBe(s);
+  expect(accessory(s)).toBeNull();
+});
+
+test("push and pop walk the stack; pushing the place already on top replaces it", () => {
+  let s = push(initialNav(), SERVER);
+  s = push(s, PROJECT);
+  expect(current(s)).toEqual(PROJECT);
+  s = push(s, { ...PROJECT, pane: "files" });
+  expect(s.stacks.servers).toHaveLength(3);
+  expect(current(s).pane).toBe("files");
+  s = pop(s);
+  expect(current(s)).toEqual(SERVER);
+  s = pop(s);
+  expect(current(s)).toEqual({ view: "servers" });
+});
+
+test("a project becomes the accessory's place once you leave it, and the pane it was on", () => {
+  let s = push(push(initialNav(), SERVER), PROJECT);
+  expect(accessory(s)).toBeNull(); // on screen: no card
+  s = replaceTop(s, { pane: "editor" });
+  s = popTo(s, 0);
+  expect(current(s)).toEqual({ view: "servers" });
+  expect(accessory(s)).toEqual({ view: "project", id: "a1", pane: "editor" });
+});
+
+test("press-and-hold Back jumps anywhere down the stack, and nowhere past it", () => {
+  const s = push(push(initialNav(), SERVER), PROJECT);
+  expect(current(popTo(s, 1))).toEqual(SERVER);
+  expect(popTo(s, 2)).toBe(s);
+  expect(popTo(s, -1)).toBe(s);
+});
+
+test("tabs keep their own stacks; tapping the current tab pops it to its root", () => {
+  let s = push(push(initialNav(), SERVER), PROJECT);
+  s = switchTab(s, "search");
+  expect(current(s)).toEqual({ view: "search" });
+  s = switchTab(s, "servers");
+  expect(current(s)).toEqual(PROJECT);
+  s = switchTab(s, "servers");
+  expect(current(s)).toEqual({ view: "servers" });
+  expect(switchTab(s, "nope")).toBe(s);
+});
+
+test("a place opened from Search lands on the Servers stack, and Back returns to Search", () => {
+  let s = switchTab(initialNav(), "search");
+  s = openFromSearch(s, PROJECT);
+  expect(s.tab).toBe("servers");
+  expect(routeKey(current(s))).toBe("project:a1");
+  expect(canPop(s)).toBe(true);
+  s = pop(s);
+  expect(s.tab).toBe("search");
+  expect(current(s)).toEqual({ view: "search" });
+});
+
+test("goTo rebuilds the stack under a project: root, its server, then it", () => {
+  const s = goTo(switchTab(initialNav(), "search"), PROJECT, "dev@box:0");
+  expect(s.tab).toBe("servers");
+  expect(s.stacks.servers.map(routeKey)).toEqual(["servers", "server:dev@box:0", "project:a1"]);
+  expect(s.last).toEqual(PROJECT);
+});
+
+test("pruning a gone project cuts the stack there and forgets the accessory", () => {
+  let s = push(push(initialNav(), SERVER), PROJECT);
+  s = prune(s, (r) => r.view !== "project");
+  expect(s.stacks.servers.map(routeKey)).toEqual(["servers", "server:dev@box:0"]);
+  expect(s.last).toBeNull();
+});
+
+test("only the accessory's place persists, and a restore offers it again", () => {
+  const s = popTo(push(push(initialNav(), SERVER), PROJECT), 0);
+  const saved = JSON.parse(JSON.stringify(saveNav(s)));
+  expect(saved).toEqual({ last: PROJECT });
+  expect(accessory(restoreNav(saved))).toEqual(PROJECT);
+  expect(restoreNav({ last: { view: "server", key: "x" } }).last).toBeNull();
+  expect(restoreNav(null).last).toBeNull();
+});
+
+test("an edge swipe starts at the left edge and pops past a third of the screen or on a flick", () => {
+  expect(edgeStart(10)).toBe(true);
+  expect(edgeStart(60)).toBe(false);
+  expect(swipeDecision({ dx: 140, dy: 10, dt: 600, width: 390 })).toBe(true);
+  expect(swipeDecision({ dx: 80, dy: 5, dt: 100, width: 390 })).toBe(true); // flick
+  expect(swipeDecision({ dx: 80, dy: 5, dt: 600, width: 390 })).toBe(false); // slow, short
+  expect(swipeDecision({ dx: 200, dy: 260, dt: 300, width: 390 })).toBe(false); // a scroll
+  expect(swipeDecision({ dx: -50, dy: 0, dt: 50 })).toBe(false);
+});

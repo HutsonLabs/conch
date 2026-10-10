@@ -1,0 +1,53 @@
+// Pins ui/src/platform.js: which pages get the phone layout (html.mobile).
+// index.html's inline <head> script applies the same rule before first paint.
+import { test, expect } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { mobileFromEnv } from "../src/platform.js";
+
+const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148";
+const ANDROID = "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Mobile Safari/537.36";
+const MAC = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)";
+
+test("the app on an iPhone or Android is mobile; on a Mac it is not", () => {
+  expect(mobileFromEnv({ userAgent: IPHONE, tauri: true })).toEqual({ mobile: true, ipad: false });
+  expect(mobileFromEnv({ userAgent: ANDROID, tauri: true }).mobile).toBe(true);
+  expect(mobileFromEnv({ userAgent: MAC, tauri: true })).toEqual({ mobile: false, ipad: false });
+});
+
+test("an iPad in desktop-class browsing says Macintosh but has touch", () => {
+  expect(mobileFromEnv({ userAgent: MAC, tauri: true, touchPoints: 5 })).toEqual({ mobile: true, ipad: true });
+});
+
+test("a phone browser on th web keeps the desktop layout unless ?mobile=1", () => {
+  expect(mobileFromEnv({ userAgent: IPHONE, tauri: false }).mobile).toBe(false);
+  expect(mobileFromEnv({ userAgent: MAC, search: "?mobile=1" }).mobile).toBe(true);
+  expect(mobileFromEnv({ userAgent: IPHONE, tauri: true, search: "?mobile=0" }).mobile).toBe(false);
+});
+
+test("index.html's pre-paint script applies the same rule", () => {
+  const html = readFileSync(join(import.meta.dir, "../index.html"), "utf8");
+  const script = /<script>([\s\S]*?)<\/script>/.exec(html)[1];
+  const run = ({ userAgent, search = "", tauri = false, touchPoints = 0 }) => {
+    const classes = new Set();
+    const window = { __TAURI__: tauri ? {} : undefined, __TAURI_INTERNALS__: tauri ? {} : undefined };
+    const document = { documentElement: { classList: { add: (c) => classes.add(c) } } };
+    const navigator = { userAgent, platform: "", maxTouchPoints: touchPoints };
+    const location = { search };
+    new Function("window", "document", "navigator", "location", script)(window, document, navigator, location);
+    return classes;
+  };
+  for (const env of [
+    { userAgent: IPHONE, tauri: true },
+    { userAgent: ANDROID, tauri: true },
+    { userAgent: MAC, tauri: true },
+    { userAgent: MAC, tauri: true, touchPoints: 5 },
+    { userAgent: IPHONE },
+    { userAgent: MAC, search: "?mobile=1" },
+    { userAgent: IPHONE, tauri: true, search: "?mobile=0" },
+  ]) {
+    const want = mobileFromEnv(env);
+    const got = run(env);
+    expect([env, got.has("mobile"), got.has("ipad")]).toEqual([env, want.mobile, want.ipad]);
+  }
+});

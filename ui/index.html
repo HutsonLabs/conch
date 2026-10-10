@@ -21,7 +21,7 @@
          with credentials omitted by default, so under `th web`'s token the
          request would arrive cookie-less and come back 403. -->
     <link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="description" content="A local, agent-aware terminal — Rust PTY backend, xterm.js, and detached agents that outlive the app." />
     <!-- Tints the Android address bar / iOS status area to the titlebar's own
          color, so an installed window has no light seam above the chrome. -->
@@ -69,6 +69,20 @@
       if (!window.__TAURI__) document.documentElement.classList.add("web");
       else if (!/Mac|iP(hone|ad|od)/.test(navigator.platform || navigator.userAgent))
         document.documentElement.classList.add("csd");
+      // The phone layout (html.mobile, ui/mobile.css): the iOS/Android app, or
+      // any page with ?mobile=1. Same rule as src/platform.js mobileFromEnv
+      // (ui/test/platform.test.js runs this script against it).
+      (function () {
+        var ua = navigator.userAgent || "";
+        var q = /[?&]mobile=([01])/.exec(location.search || "");
+        var ipad = /iPad/.test(ua) || (/Macintosh/.test(ua) && (navigator.maxTouchPoints || 0) > 1);
+        var tauri = !!(window.__TAURI_INTERNALS__ || window.__TAURI__);
+        var phone = /iPhone|iPod|Android/.test(ua);
+        var mobile = q ? q[1] === "1" : tauri && (phone || ipad);
+        if (!mobile) return;
+        document.documentElement.classList.add("mobile");
+        if (ipad && !phone) document.documentElement.classList.add("ipad");
+      })();
     </script>
     <style>
       :root {
