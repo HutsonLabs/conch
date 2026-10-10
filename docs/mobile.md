@@ -15,8 +15,9 @@ titlebar. On iPad it *is* the Mac app, in an iPadOS 27 window.
 
 ## Jobs, in priority order
 
-1. **See what's waiting on you** across connected servers (fleet sheet).
-2. **Unblock it in the live TUI**: open the project's tmux pane that is
+1. **See what's waiting on you**: waiting and working counts on each
+   project row in the server list.
+2. **Unblock it in the live TUI**: open the project's terminal tab that is
    running that session, and answer there.
 3. **Read what an agent changed**: agent review, as an editor view tab.
 4. **Run a quick command** in the project's tmux session.
@@ -30,6 +31,9 @@ titlebar. On iPad it *is* the Mac app, in an iPadOS 27 window.
 - **Push notifications or alerts outside the app** (removed 09-26, declined again 10-08).
 - **Approve, stop or delete agent buttons.** The app is a viewer, not the
   owner, so you answer in the TUI.
+- **Fleet.** The feature was stripped; there's no fleet tab, sheet or ⌘⇧A
+  palette on any mobile layout.
+- **Split terminals.** One tmux window per terminal tab, on iPhone and iPad.
 - A split editor; drawing and BPMN editing (they open as read-only previews).
 
 ## Stack
@@ -86,16 +90,13 @@ titlebar. On iPad it *is* the Mac app, in an iPadOS 27 window.
    so each connected server does a `--reconnect`. Server installs are keyed by
    an id per app install, so the phone runs its own `hut-server` instance and
    never replaces the desktop's.
-8. **Agent → pane mapping.** Record which tmux window a TUI was opened in for
-   a session, so the fleet can jump to it. If there isn't one, fall back to
-   `claude --resume`, as ↵ does on desktop.
 
 ### UI
 
 **iPhone (iOS 27).** There's no breadcrumb. The title says where you are,
 the back button returns you, and the accessory takes you to where you were.
 
-- **Tab bar, three tabs:** Servers · Fleet · Search. Search is the
+- **Tab bar, two tabs:** Servers · Search. Search is the
   prominent tab inside the bar (iOS 27 moved it back in) and expands in
   place into a bottom search field.
 - **Servers** is a navigation stack: the server list → a project → folders.
@@ -104,18 +105,19 @@ the back button returns you, and the accessory takes you to where you were.
   the desktop's project menu.
 - **Project views:** a bottom glass toolbar switches between Terminal,
   Files and Editor, with one contextual button beside it (keyboard / new
-  file / edit). It isn't a second tab bar. The tmux windows are glass
-  capsules under the nav bar. The editor's open tabs live in the title menu.
+  file / edit). It isn't a second tab bar. The terminal tabs are glass
+  capsules under the nav bar, each holding exactly one tmux window: there's
+  no Split, and a tab split on the desktop arrives as one capsule per window. The editor's open tabs live in the
+  title menu.
 - **Return paths:**
   - Back, or swipe from the edge.
   - Press and hold Back for the whole stack.
   - A **bottom accessory** above the tab bar (Music's mini player pattern)
     reopens the last project at its view and pane.
-  - Fleet and Search push onto the Servers stack, so Back from there leads
-    where you came from.
-- **Fleet tab:** grouped by state, with waiting on you first. Tapping a
-  row opens the terminal on the agent's pane. Press and hold for Review,
-  Open Project and Copy Session ID. There's no answer, stop or delete.
+  - Search pushes onto the Servers stack, so Back from there leads where
+    you came from.
+- **Search tab:** projects across connected servers and files in the
+  current project (`fs_search`), current project first.
 - **Typing:** the keyboard replaces the toolbar. Above it are a glass key
   row (Esc, sticky Ctrl, Tab, arrows, `| ~`) and, at a shell prompt
   (OSC 133), a compose line.
@@ -130,7 +132,8 @@ the back button returns you, and the accessory takes you to where you were.
 
 - The desktop titlebar in the same order: tree toggle · server · folder ·
   branch + ahead/behind + diff · LSP ·· palette · settings · more.
-- The same panes, tab strips, ⌘1/⌘2, Split, ⌘⇧A palette and ⌘P.
+- The same panes, tab strips, ⌘1/⌘2 and ⌘P. Terminal tabs don't split
+  (no ⌘D / ⌘⇧S): one tmux window per tab, as on iPhone.
 - iPadOS 27 adaptations: traffic lights on the window, a left-aligned menu
   bar carrying the Mac app's menus (so ⌘ shortcuts are discoverable), an
   edge-to-edge sidebar, Settings as its own window, and Stage Manager for
@@ -143,8 +146,8 @@ the back button returns you, and the accessory takes you to where you were.
   with `ui/test` tests: `mobileNav.js` (tab stacks, back history,
   accessory state), `keyRow.js`, `composeLine.js`, `deviceKey.js`,
   `hostForm.js`.
-- Reused as they are: `connectStages.js`, `serverPicker.js`, the fleet
-  data, `agentReviewUi.js`, `keys.js`, `remoteIncident.js`.
+- Reused as they are: `connectStages.js`, `serverPicker.js`,
+  `agentReviewUi.js`, `keys.js`, `remoteIncident.js`.
 - Native chrome (tab bar, nav bar, sheets, menus) should be real UIKit via
   a Tauri plugin where the webview can't match glass faithfully. Decide
   per component in Phase 0.
@@ -154,7 +157,7 @@ the back button returns you, and the accessory takes you to where you were.
 | Phase | Scope | Exit criterion |
 |---|---|---|
 | 0 | iOS build boots the UI over IPC. Import a key file, add a server, connect, Terminal tab with key row and compose line, `ignore-size`, foreground reconnect. | Connect to a Linux box and the Mac from a phone over Tailscale, and type into a live Claude TUI. |
-| 1 | Secure Enclave key, Face ID, password-once install, fleet sheet + agent → pane jump, Files and Editor tabs, agent review. | TestFlight; daily use for a week. |
+| 1 | Secure Enclave key, Face ID, password-once install, Files and Editor tabs, agent review. | TestFlight; daily use for a week. |
 | 2 | iPad layout, ProxyJump, Android. | — |
 
 ## Open questions
@@ -163,8 +166,5 @@ the back button returns you, and the accessory takes you to where you were.
    demo server to connect to.
 2. **Android timing:** Phase 2 as drafted, or alongside iOS? Tauri builds it
    cheaply, but it needs test hardware.
-3. **Unattended agents stalled on a prompt** have no TUI to jump to. The draft
-   keeps desktop behaviour: show the pending ask and offer nothing that
-   pretends to answer it.
-4. **License:** PolyForm Noncommercial on a store listing. How does a
+3. **License:** PolyForm Noncommercial on a store listing. How does a
    commercial user get a license?
