@@ -86,6 +86,11 @@ include_dir = "0.7"
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 
+# iOS only: the WKWebView's form accessory bar off (src/ios_keyboard.rs).
+# Already in the graph through wry.
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.6"
+
 # The sleep/wake notification src/remote/wake.rs retries SSH workspaces on
 # (NSWorkspaceDidWakeNotification). Already in the graph through tauri.
 [target.'cfg(target_os = "macos")'.dependencies]

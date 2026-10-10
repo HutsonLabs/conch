@@ -25,6 +25,8 @@ mod disclaim;
 mod fonts;
 mod hostspawn;
 mod ide;
+#[cfg(target_os = "ios")]
+mod ios_keyboard;
 mod lsp;
 mod lsp_install;
 mod nav;
@@ -2169,6 +2171,10 @@ fn create_main_window(app: &tauri::AppHandle) {
     match tauri::WebviewWindowBuilder::from_config(app, &config)
         .and_then(|b| b.initialization_script(MOBILE_INIT_SCRIPT).build())
     {
+        // The key row is what sits on the keyboard, not WebKit's own bar.
+        #[cfg(target_os = "ios")]
+        Ok(w) => ios_keyboard::hide_form_accessory(&w),
+        #[cfg(not(target_os = "ios"))]
         Ok(_) => {}
         Err(e) => eprintln!("window create failed: {e}"),
     }

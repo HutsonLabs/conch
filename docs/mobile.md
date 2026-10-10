@@ -130,8 +130,8 @@ the back button returns you, and the accessory takes you to where you were.
     44pt touch targets.
   - iOS draws only the status bar, the keyboard (dark via `color-scheme`),
     Face ID (`tauri-plugin-biometric`), the share sheet and file importer.
-  - Webview chores: `env(safe-area-inset-*)`; Swift removes WKWebView's
-    form accessory bar so the key row sits on the keyboard; edge-swipe
+  - Webview chores: `env(safe-area-inset-*)`; the shell hides WKWebView's
+    form accessory bar (`ios_keyboard.rs`) so the key row sits on the keyboard; edge-swipe
     back and sheet drags in `mobileNav.js`; `-webkit-touch-callout: none`
     on chrome; inputs that don't zoom on focus; Maple Mono bundled (iOS has
     no user font directory for `fontloader.js`).
