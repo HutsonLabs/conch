@@ -409,6 +409,12 @@ fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+/// The attach's client flags on a phone: `ignore-size` (tmux ≥ 3.2, which
+/// MIN_VERSION already requires), so a desktop's pane never reflows to phone
+/// width when the phone attaches; the phone sees the window at the size the
+/// desktop gave it (docs/mobile.md, "tmux size policy"). Nothing on desktop.
+const MOBILE_CLIENT_FLAGS: &str = if cfg!(mobile) { " -f ignore-size" } else { "" };
+
 /// The remote spawn command: `cd` into the anchor, make sure the project
 /// session and the pane's window exist and are named, then hand the
 /// channel's PTY to the pane's client. `exec` so the client IS the channel's
@@ -466,9 +472,10 @@ pub fn remote_attach_cmd(
            T rename-window -t \"$W\" \"$C\"; \
          esac; \
          T set-option -w -t \"$W\" remain-on-exit on; \
-         exec \"$TMUXBIN\" -u -L {sock} -f \"$HUTCONF\" new-session -A -s \"$C\" -t {proj_exact} \\; \
+         exec \"$TMUXBIN\" -u -L {sock} -f \"$HUTCONF\" new-session -A{client_flags} -s \"$C\" -t {proj_exact} \\; \
            select-window -t \"=$C:$W\"",
         sock = SOCKET,
+        client_flags = MOBILE_CLIENT_FLAGS,
     );
     Ok(remote_tmux(&body))
 }

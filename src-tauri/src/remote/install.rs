@@ -1032,12 +1032,28 @@ pub(crate) fn download_to_cache(manifest: &Manifest, target: Target) -> Result<P
     static TRANSFERS: AtomicU64 = AtomicU64::new(0);
     let n = TRANSFERS.fetch_add(1, Ordering::Relaxed);
     let part = dir.join(format!(".{asset}.{}-{n}.part", std::process::id()));
+    fetch(&local_url(manifest, target), &part)?;
+    let expected = manifest.asset(target).map(|a| a.sha256.clone()).unwrap_or_default();
+    let actual = sha256_file(&part).unwrap_or_default();
+    if actual != expected {
+        let _ = std::fs::remove_file(&part);
+        return Err(format!("local download: the .gz's sha256 is {actual}, expected {expected}"));
+    }
+    let cached = dir.join(&asset);
+    std::fs::rename(&part, &cached).map_err(|e| format!("local download: {}: {e}", cached.display()))?;
+    Ok(cached)
+}
+
+/// Download `url` to `part` with curl. `Err` is what `tried` records; a
+/// failed transfer leaves no part file.
+#[cfg(desktop)]
+fn fetch(url: &str, part: &Path) -> Result<(), String> {
     let out = Command::new("curl")
         .args(["-f", "-L", "-sS", "--connect-timeout", &CONNECT_TIMEOUT_SECS.to_string()])
         .args(["--speed-limit", "1", "--speed-time", &STALL_SECS.to_string()])
         .args(["-w", "%{http_code}", "-o"])
-        .arg(&part)
-        .arg(local_url(manifest, target))
+        .arg(part)
+        .arg(url)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -1052,15 +1068,42 @@ pub(crate) fn download_to_cache(manifest: &Manifest, target: Target) -> Result<P
             code => format!("local download: HTTP {code}, exit {rc} ({})", exit_meaning(Downloader::Curl, rc)),
         });
     }
-    let expected = manifest.asset(target).map(|a| a.sha256.clone()).unwrap_or_default();
-    let actual = sha256_file(&part).unwrap_or_default();
-    if actual != expected {
-        let _ = std::fs::remove_file(&part);
-        return Err(format!("local download: the .gz's sha256 is {actual}, expected {expected}"));
+    Ok(())
+}
+
+/// [`fetch`] on a phone, which has no curl: the same transfer in-process
+/// over HTTPS (redirects followed, GitHub's release CDN included), with
+/// curl's connect timeout and a stall limit per chunk. The caller verifies
+/// the sha256 exactly as for curl's download.
+#[cfg(mobile)]
+fn fetch(url: &str, part: &Path) -> Result<(), String> {
+    use std::io::Write;
+    let stall = std::time::Duration::from_secs(STALL_SECS.into());
+    let result = crate::ssh::block_on(async {
+        let client = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(CONNECT_TIMEOUT_SECS.into()))
+            .build()
+            .map_err(|e| format!("local download: {e}"))?;
+        let mut resp = client.get(url).send().await.map_err(|e| format!("local download: {e}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(format!("local download: HTTP {}", status.as_u16()));
+        }
+        let mut file = std::fs::File::create(part).map_err(|e| format!("local download: {}: {e}", part.display()))?;
+        loop {
+            match tokio::time::timeout(stall, resp.chunk()).await {
+                Ok(Ok(Some(bytes))) => file.write_all(&bytes).map_err(|e| format!("local download: {e}"))?,
+                Ok(Ok(None)) => break,
+                Ok(Err(e)) => return Err(format!("local download: {e}")),
+                Err(_) => return Err(format!("local download: stalled for {STALL_SECS}s")),
+            }
+        }
+        file.sync_all().map_err(|e| format!("local download: {e}"))
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_file(part);
     }
-    let cached = dir.join(&asset);
-    std::fs::rename(&part, &cached).map_err(|e| format!("local download: {}: {e}", cached.display()))?;
-    Ok(cached)
+    result
 }
 
 /// The status of the last response `wget -S` printed (the final hop of a

@@ -128,3 +128,18 @@ mod platform {
     pub fn on_wake(_: impl Fn() + Send + Sync + 'static) {}
     pub fn on_network_change(_: impl Fn() + Send + 'static) {}
 }
+
+/// The app came back to the foreground (iOS/Android `RunEvent::Resumed`).
+/// A suspended app's sockets are gone by the time it resumes, so this is a
+/// phone's wake: every session retries now rather than on its backoff
+/// (docs/mobile.md, "Foreground = wake"), and the page hears
+/// `app://resumed` so it can re-attach terminals whose channels died while
+/// suspended.
+#[cfg_attr(desktop, allow(dead_code))]
+pub fn on_foreground(app: &tauri::AppHandle) {
+    use tauri::Emitter;
+    if let Some(sessions) = app.try_state::<Sessions>() {
+        sessions.on_wake();
+    }
+    let _ = app.emit("app://resumed", ());
+}
