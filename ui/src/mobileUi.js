@@ -361,15 +361,17 @@ function initEdgeSwipe() {
   document.addEventListener("touchcancel", end);
 }
 
-/// Long-press is a phone's right-click: the tree's and the tab strip's
-/// context menus are `contextmenu` listeners, which WKWebView never fires
-/// for a touch. Synthesized for those surfaces only.
+/// Long-press is a phone's right-click: the tree's, the tab strip's and the
+/// terminal's context menus are `contextmenu` listeners, which WKWebView never
+/// fires for a touch. Synthesized for those surfaces only. The terminal's is
+/// the phone's only way to paste into a shell — its Paste row reads the
+/// clipboard, and WebKit confirms with its own Paste bubble.
 function initLongPress() {
   let timer = null;
   let at = null;
   document.addEventListener("touchstart", (e) => {
     const t = e.touches[0];
-    const target = e.target?.closest?.("#sidebar .tree-item, #sidebar [data-path], .pane-tab, .anchor-chip");
+    const target = e.target?.closest?.("#sidebar .tree-item, #sidebar [data-path], .pane-tab, .anchor-chip, #terminal-stack .xterm");
     if (!target || e.touches.length !== 1) return;
     at = { x: t.clientX, y: t.clientY, target };
     timer = setTimeout(() => {

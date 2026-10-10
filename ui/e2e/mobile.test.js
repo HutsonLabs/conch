@@ -412,6 +412,32 @@ describe.skipIf(!ready)("phone layout", () => {
     }
   }, T);
 
+  test("a long press on the terminal opens its menu, and Paste types the clipboard into the shell", async () => {
+    const ui = await bootPhone(pw);
+    try {
+      ui.connect(STUDIO);
+      await ui.page.click('.m-cell[data-project="p1"]');
+      await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+      await ui.page.evaluate(() => {
+        Object.defineProperty(navigator, "clipboard", { configurable: true, value: { readText: async () => "echo pasted" } });
+      });
+      const r = await ui.page.locator(".term-split .xterm-screen").boundingBox();
+      const cdp = await ui.page.context().newCDPSession(ui.page);
+      const at = [{ x: r.x + r.width / 2, y: r.y + r.height / 2 }];
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: at });
+      await sleep(700);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await cdp.detach();
+      expect(await texts(ui, ".tree-menu button")).toContain("Paste");
+      await ui.page.click(".tree-menu button:text-is('Paste')");
+      await sleep(200);
+      expect(ui.backend.callsOf("pty_write").map((w) => w.data).join("")).toContain("echo pasted");
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("a phone's tmux terminal takes the window's size when it comes to the front", async () => {
     const ui = await bootPhone(pw, {
       extra: (b) => {
