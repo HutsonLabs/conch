@@ -69,7 +69,7 @@ usage() { sed -n '/^# USAGE/,/^#   --build/p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY_RUN=1 ;;
-    --build) shift; BUILD="${1:-}" ;;
+    --build) BUILD="${2:?--build needs a value}"; shift ;;
     --build=*) BUILD="${1#*=}" ;;
     -h|--help) usage; exit 0 ;;
     *) echo "testflight: unknown flag '$1'" >&2; usage >&2; exit 2 ;;
@@ -90,7 +90,9 @@ KEY_PATH="${APPLE_API_KEY_PATH:-$HOME/.appstoreconnect/private_keys/AuthKey_${KE
 
 MARKETING="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' src-tauri/tauri.conf.json)"
 if [ -z "$BUILD" ]; then
-  BUILD="$(date -u +%y%m%d).$(( 10#$(date -u +%H) * 100 + 10#$(date -u +%M) ))"
+  # One clock read, so an hour or day rollover can't mix two timestamps.
+  read -r D H M < <(date -u '+%y%m%d %H %M')
+  BUILD="$D.$(( 10#$H * 100 + 10#$M ))"
 fi
 [[ "$BUILD" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || fail "build number '$BUILD' must be 1-3 period-separated integers"
 
@@ -151,7 +153,7 @@ if ! (cd src-tauri && CARGO_PROFILE_RELEASE_DEBUG=line-tables-only CARGO_PROFILE
       APPLE_API_ISSUER="$ISSUER_ID" APPLE_API_KEY_PATH="$KEY_PATH" \
       cargo tauri ios build --ci --target aarch64 --archive-only \
         --config "{\"bundle\":{\"iOS\":{\"bundleVersion\":\"$BUILD\"}}}") >"$LOGDIR/archive.log" 2>&1; then
-  grep -E 'error(\[|:)|Error ' "$LOGDIR/archive.log" | grep -v prebuilt-modules | head -30
+  grep -E 'error(\[|:)|Error ' "$LOGDIR/archive.log" | grep -v prebuilt-modules | head -30 || true
   fail "archive failed — see $LOGDIR/archive.log"
 fi
 [ -d "$APPLE_DIR/build/term-hut_iOS.xcarchive" ] || fail "no archive at $APPLE_DIR/build/term-hut_iOS.xcarchive"
@@ -196,7 +198,7 @@ rm -rf "$EXPORTDIR"
 if [ "$DRY_RUN" -eq 1 ]; then echo "> export signed .ipa (dry run, no upload)"; else echo "> upload to App Store Connect"; fi
 if ! xcodebuild -exportArchive -archivePath "$ARCHIVE" -exportOptionsPlist "$PLIST" \
       -exportPath "$EXPORTDIR" "${AUTH[@]}" >"$LOGDIR/export.log" 2>&1; then
-  grep -E 'error:' "$LOGDIR/export.log" | head -30
+  grep -E 'error:' "$LOGDIR/export.log" | head -30 || true
   fail "$([ "$DRY_RUN" -eq 1 ] && echo export || echo upload) failed — see $LOGDIR/export.log"
 fi
 
