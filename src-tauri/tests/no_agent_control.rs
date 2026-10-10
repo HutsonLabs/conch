@@ -19,7 +19,7 @@
 //!   14-day prune still keeps the agents dir from growing);
 //! - `sessions_list`, `sessions_clear`, `session_delete`,
 //!   `session_transcript`, `claude_processes`: the CLI's session history,
-//!   main.rs's parsers for it and `hut_core::sessions`;
+//!   lib.rs's parsers for it and `hut_core::sessions`;
 //! - `git_changed_files`: `hut_core::git::changed_files` and its porcelain
 //!   `-z` parser (the git status service reads a repo's changes now).
 //!
@@ -98,11 +98,17 @@ fn sources() -> Vec<PathBuf> {
     out
 }
 
-/// Every name in main.rs's `generate_handler![…]`, with its path.
+/// Every name in lib.rs's `generate_handler![…]`, with its path.
 fn tauri_commands() -> Vec<String> {
-    let main = app_code("src/main.rs");
-    let start = main.find("generate_handler![").expect("main.rs registers commands");
-    let body = &main[start + "generate_handler![".len()..];
+    let main = app_code("src/lib.rs");
+    let start = main.find("generate_handler![").expect("lib.rs registers commands");
+    // `#[cfg(desktop)]` lines mark the commands a mobile build leaves out;
+    // they are still registered, so they count.
+    let body: String = main[start + "generate_handler![".len()..]
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("#["))
+        .collect::<Vec<_>>()
+        .join("\n");
     let end = body.find(']').expect("the registry closes");
     body[..end].split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
 }
@@ -167,7 +173,7 @@ fn the_scan_parses_what_it_reads() {
 fn no_deleted_command_is_a_tauri_command() {
     let commands = tauri_commands();
     let left: Vec<&str> = GONE.iter().copied().filter(|g| registered(&commands, g)).collect();
-    assert!(left.is_empty(), "still in main.rs's generate_handler: {left:?}");
+    assert!(left.is_empty(), "still in lib.rs's generate_handler: {left:?}");
 }
 
 #[test]
@@ -220,7 +226,7 @@ fn no_source_names_a_deleted_command() {
 #[test]
 fn the_answer_write_path_is_gone() {
     assert!(!root().join("src/answers.rs").exists(), "src-tauri/src/answers.rs still exists");
-    assert!(!app_code("src/main.rs").contains("mod answers;"), "main.rs still declares mod answers");
+    assert!(!app_code("src/lib.rs").contains("mod answers;"), "lib.rs still declares mod answers");
     assert!(!root().join("crates/hut-core/src/answers.rs").exists(), "hut_core::answers still exists");
     let lib = code(&root().join("crates/hut-core/src/lib.rs"));
     assert!(lib.contains("pub mod agents;"), "hut-core's lib.rs parsed");
@@ -247,10 +253,10 @@ fn the_session_history_is_gone() {
     assert!(!root().join("crates/hut-core/src/sessions.rs").exists(), "hut_core::sessions still exists");
     let lib = code(&root().join("crates/hut-core/src/lib.rs"));
     assert!(!lib.contains("mod sessions;"), "hut-core still declares sessions");
-    let main = app_code("src/main.rs");
+    let main = app_code("src/lib.rs");
     for gone in ["fn parse_session_head(", "fn is_title_record(", "fn check_session_id(", "fn parse_transcript(",
         "TRANSCRIPT_BYTE_CAP", ".claude/projects"] {
-        assert!(!main.contains(gone), "main.rs still has `{gone}`");
+        assert!(!main.contains(gone), "lib.rs still has `{gone}`");
     }
     let handlers = code(&root().join("crates/hut-server/src/handlers.rs"));
     assert!(!has_ident(&handlers, "sessions"), "hut-server still imports hut_core::sessions");

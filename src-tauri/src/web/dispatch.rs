@@ -979,11 +979,16 @@ mod tests {
     /// Web-only commands: arms with no registry entry, by design.
     const WEB_ONLY: &[&str] = &["pty_replay", "app_version"];
 
-    /// Every `name` in main.rs's `generate_handler![…]`, path prefix stripped.
+    /// Every `name` in lib.rs's `generate_handler![…]`, path prefix stripped
+    /// (a `#[cfg(desktop)]` entry is still registered, so it counts).
     fn registered_commands() -> Vec<String> {
-        let src = include_str!("../main.rs");
-        let start = src.find("generate_handler![").expect("main.rs registers commands");
-        let body = &src[start + "generate_handler![".len()..];
+        let src = include_str!("../lib.rs");
+        let start = src.find("generate_handler![").expect("lib.rs registers commands");
+        let body: String = src[start + "generate_handler![".len()..]
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("#["))
+            .collect::<Vec<_>>()
+            .join("\n");
         let end = body.find(']').expect("the registry closes");
         body[..end]
             .split(',')

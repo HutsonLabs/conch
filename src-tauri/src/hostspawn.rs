@@ -48,6 +48,7 @@
 //! shell to run has to be asked of the host, which is what `login_shell` is
 //! for.
 
+#[cfg(desktop)]
 use portable_pty::CommandBuilder;
 
 /// `/usr/bin/flatpak-spawn`, present in every Flatpak runtime.
@@ -86,6 +87,7 @@ pub fn sessions_run_on_host() -> bool {
 /// the host process inherits the host session's environment and working
 /// directory, not the sandbox's. Outside a Flatpak this is the identity
 /// function.
+#[cfg(desktop)]
 pub fn wrap_session(cmd: CommandBuilder) -> CommandBuilder {
     #[cfg(target_os = "linux")]
     if under_flatpak() {

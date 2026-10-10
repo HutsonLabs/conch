@@ -15,12 +15,19 @@ pub mod replay;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
+#[cfg(desktop)]
 use axum::body::Body;
+#[cfg(desktop)]
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+#[cfg(desktop)]
 use axum::http::{header, HeaderMap, Request, StatusCode, Uri};
+#[cfg(desktop)]
 use axum::response::{IntoResponse, Response};
+#[cfg(desktop)]
 use axum::routing::get;
+#[cfg(desktop)]
 use axum::Router;
+#[cfg(desktop)]
 use include_dir::{include_dir, Dir};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
@@ -28,8 +35,10 @@ use tokio::sync::broadcast;
 
 use crate::cli::WebOpts;
 
+#[cfg(desktop)]
 static UI: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../ui");
 
+#[cfg(desktop)]
 const COOKIE: &str = "hut_tkn";
 
 // --- per-client terminal ownership ------------------------------------------
@@ -268,15 +277,35 @@ pub(crate) async fn wait_serve_gen_end(
     }
 }
 
+// The iOS/Android app never serves: `th web` is a desktop process (and axum
+// isn't in that build). The same names answer "not serving" there, so the
+// shared callers (window lifecycle, Settings' indicator) need no cfgs of their
+// own. emit_all, the client registry and web::dispatch stay shared.
+#[cfg(mobile)]
+pub fn is_serving(_app: &AppHandle) -> bool {
+    false
+}
+
+#[cfg(mobile)]
+pub fn refresh_state_file(_app: &AppHandle) {}
+
+#[cfg(mobile)]
+#[tauri::command]
+pub fn serve_status(_app: AppHandle) -> Value {
+    json!({ "serving": false })
+}
+
 /// Managed once `th web` has served at least once in this process. The
 /// mutable inner Option is the live listener: Some while serving, None after
 /// a graceful stop — Tauri state can never be un-managed, and the same
 /// process may stop and later re-absorb `th web`.
+#[cfg(desktop)]
 pub struct WebState {
     inner: Mutex<Option<Serving>>,
     pub clients: AtomicUsize,
 }
 
+#[cfg(desktop)]
 struct Serving {
     port: u16,
     name: String,
@@ -291,11 +320,13 @@ struct Serving {
     shutdown: Shutdown,
 }
 
+#[cfg(desktop)]
 enum Shutdown {
     Tcp(axum_server::Handle),
     Unix(tokio::sync::oneshot::Sender<()>),
 }
 
+#[cfg(desktop)]
 fn set_serving(app: &AppHandle, s: Serving) {
     if let Some(st) = app.try_state::<WebState>() {
         *st.inner.lock().unwrap() = Some(s);
@@ -306,6 +337,7 @@ fn set_serving(app: &AppHandle, s: Serving) {
 }
 
 /// Whether this process currently has a live web listener.
+#[cfg(desktop)]
 pub fn is_serving(app: &AppHandle) -> bool {
     app.try_state::<WebState>().is_some_and(|s| s.inner.lock().unwrap().is_some())
 }
@@ -316,6 +348,7 @@ pub fn is_serving(app: &AppHandle) -> bool {
 /// browser-owned terminals, clear client bookkeeping, delete state.json. GUI
 /// windows and their local terminals are untouched. Returns whether anything
 /// was serving.
+#[cfg(desktop)]
 pub fn stop_serving(app: &AppHandle) -> bool {
     let Some(st) = app.try_state::<WebState>() else { return false };
     let Some(s) = st.inner.lock().unwrap().take() else { return false };
@@ -360,6 +393,7 @@ pub fn stop_serving(app: &AppHandle) -> bool {
 /// losing each other's updates — a lost `gui:true` is exactly the sev-4
 /// SIGTERM-the-GUI bug again. The `gui` flag is always the live window count,
 /// so it also clears itself when the last window closes.
+#[cfg(desktop)]
 pub fn refresh_state_file(app: &AppHandle) {
     let Some(st) = app.try_state::<WebState>() else { return };
     let guard = st.inner.lock().unwrap();
@@ -392,6 +426,7 @@ pub fn refresh_state_file(app: &AppHandle) {
 }
 
 #[derive(Clone)]
+#[cfg(desktop)]
 struct Ctx {
     app: AppHandle,
     token: Option<String>,
@@ -406,6 +441,7 @@ struct Ctx {
 
 /// Status for the GUI indicator (Settings) and any curious client.
 #[tauri::command]
+#[cfg(desktop)]
 pub fn serve_status(app: AppHandle) -> Value {
     let Some(st) = app.try_state::<WebState>() else {
         return json!({ "serving": false });
@@ -433,6 +469,7 @@ pub fn serve_status(app: AppHandle) -> Value {
     })
 }
 
+#[cfg(desktop)]
 pub fn start(app: AppHandle, opts: WebOpts) -> Result<(), String> {
     let token = if opts.no_token {
         None
@@ -589,6 +626,7 @@ pub fn start(app: AppHandle, opts: WebOpts) -> Result<(), String> {
 /// Parse the --tls-cert/--tls-key PEMs up front, so a bad pair fails start()
 /// cleanly instead of a spawned task bailing after serving state is published
 /// (which would leave a phantom is_serving forever).
+#[cfg(desktop)]
 fn load_tls_config(
     cert: &str,
     key: &str,
@@ -604,6 +642,7 @@ fn load_tls_config(
 /// instead of a blind SIGTERM. A windowless process exists for the server
 /// alone, so it exits; a GUI host sheds only its web surface and keeps every
 /// window and local terminal alive.
+#[cfg(desktop)]
 async fn control_stop(
     axum::extract::State(ctx): axum::extract::State<Ctx>,
     uri: Uri,
@@ -637,6 +676,7 @@ async fn control_stop(
         .into_response()
 }
 
+#[cfg(desktop)]
 fn announce(opts: &WebOpts, port: u16, token: Option<&str>, tls: bool) {
     let scheme = if tls { "https" } else { "http" };
     eprintln!("th web: serving on {}:{port}", opts.host);
@@ -650,6 +690,7 @@ fn announce(opts: &WebOpts, port: u16, token: Option<&str>, tls: bool) {
     }
 }
 
+#[cfg(desktop)]
 fn normalize_base(base: &str) -> String {
     let b = base.trim_matches('/');
     if b.is_empty() {
@@ -661,6 +702,7 @@ fn normalize_base(base: &str) -> String {
 
 /// Decrement a client counter without ever wrapping below zero (a client that
 /// outlived a stop_serving reset would otherwise drive it to usize::MAX).
+#[cfg(desktop)]
 fn dec_clamped(c: &AtomicUsize) -> usize {
     c.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| Some(v.saturating_sub(1)))
         .map(|prev| prev.saturating_sub(1))
@@ -668,6 +710,7 @@ fn dec_clamped(c: &AtomicUsize) -> usize {
 }
 
 /// Refresh the clients count (cheap, called per (dis)connect).
+#[cfg(desktop)]
 fn bump_clients(app: &AppHandle, delta: isize) {
     let Some(st) = app.try_state::<WebState>() else { return };
     if delta > 0 {
@@ -680,6 +723,7 @@ fn bump_clients(app: &AppHandle, delta: isize) {
 
 // --- auth -------------------------------------------------------------------
 
+#[cfg(desktop)]
 fn query_param(uri: &Uri, key: &str) -> Option<String> {
     uri.query()?.split('&').find_map(|kv| {
         let (k, v) = kv.split_once('=')?;
@@ -687,6 +731,7 @@ fn query_param(uri: &Uri, key: &str) -> Option<String> {
     })
 }
 
+#[cfg(desktop)]
 fn cookie_token(headers: &HeaderMap) -> Option<String> {
     let raw = headers.get(header::COOKIE)?.to_str().ok()?;
     raw.split(';').find_map(|c| {
@@ -697,6 +742,7 @@ fn cookie_token(headers: &HeaderMap) -> Option<String> {
 
 /// Compare secrets without an early exit: fold every byte's XOR so the time
 /// taken doesn't leak how much of a guess matched.
+#[cfg(desktop)]
 fn ct_eq(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     if a.len() != b.len() {
@@ -706,6 +752,7 @@ fn ct_eq(a: &str, b: &str) -> bool {
 }
 
 /// Constant shape: token in ?tkn= or in our cookie. None token == open server.
+#[cfg(desktop)]
 fn authorized(ctx: &Ctx, uri: &Uri, headers: &HeaderMap) -> bool {
     let Some(expected) = &ctx.token else { return true };
     query_param(uri, "tkn").is_some_and(|t| ct_eq(&t, expected))
@@ -714,6 +761,7 @@ fn authorized(ctx: &Ctx, uri: &Uri, headers: &HeaderMap) -> bool {
 
 // --- routes -----------------------------------------------------------------
 
+#[cfg(desktop)]
 async fn static_handler(
     axum::extract::State(ctx): axum::extract::State<Ctx>,
     req: Request<Body>,
@@ -755,6 +803,7 @@ async fn static_handler(
     }
 }
 
+#[cfg(desktop)]
 fn mime_for(path: &str) -> &'static str {
     match path.rsplit('.').next().unwrap_or("") {
         "html" => "text/html; charset=utf-8",
@@ -790,6 +839,7 @@ fn mime_for(path: &str) -> &'static str {
 
 /// Where the image puts its web fonts. Overridable so a non-Docker deployment
 /// can point at its own directory.
+#[cfg(desktop)]
 fn webfonts_dir() -> std::path::PathBuf {
     std::env::var_os("HUT_WEBFONTS_DIR")
         .map(std::path::PathBuf::from)
@@ -798,6 +848,7 @@ fn webfonts_dir() -> std::path::PathBuf {
 
 /// `fonts.json` from that directory, verbatim, or `[]` when there is none —
 /// an install without bundled fonts is the normal case, not an error.
+#[cfg(desktop)]
 async fn webfonts_manifest(
     axum::extract::State(ctx): axum::extract::State<Ctx>,
     headers: HeaderMap,
@@ -817,6 +868,7 @@ async fn webfonts_manifest(
 /// One font file out of that directory. The name is a single path segment with
 /// no separators and no dots-dot, so the join can't escape — the manifest is
 /// the only thing that should ever be naming these.
+#[cfg(desktop)]
 async fn webfont(
     axum::extract::State(ctx): axum::extract::State<Ctx>,
     axum::extract::Path(name): axum::extract::Path<String>,
@@ -843,6 +895,7 @@ async fn webfont(
 /// `format()` hint is what browsers actually dispatch on — but a woff2 served
 /// as `font/ttf` trips strict CORS-ish font sniffing in some proxies, and it
 /// costs one match to be right.
+#[cfg(desktop)]
 fn font_mime(path: &str) -> &'static str {
     match path.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
         "woff2" => "font/woff2",
@@ -854,6 +907,7 @@ fn font_mime(path: &str) -> &'static str {
 
 /// Browser equivalent of the userfont:// scheme: only files the font index
 /// found are ever served (same is_indexed gate as the webview scheme).
+#[cfg(desktop)]
 async fn userfont(
     axum::extract::State(ctx): axum::extract::State<Ctx>,
     axum::extract::Path(path): axum::extract::Path<String>,
@@ -879,6 +933,7 @@ async fn userfont(
 
 // --- websocket bridge -------------------------------------------------------
 
+#[cfg(desktop)]
 async fn ws_handler(
     axum::extract::State(ctx): axum::extract::State<Ctx>,
     ws: WebSocketUpgrade,
@@ -891,6 +946,7 @@ async fn ws_handler(
     ws.on_upgrade(move |socket| client_loop(ctx, socket))
 }
 
+#[cfg(desktop)]
 async fn client_loop(ctx: Ctx, socket: WebSocket) {
     use futures_util::{SinkExt, StreamExt};
     let app = ctx.app.clone();
@@ -981,6 +1037,7 @@ async fn client_loop(ctx: Ctx, socket: WebSocket) {
 }
 
 /// Forward broadcast events to one client's writer queue.
+#[cfg(desktop)]
 async fn pump_events(
     mut events_rx: broadcast::Receiver<Arc<(String, Value)>>,
     tx: tokio::sync::mpsc::UnboundedSender<String>,

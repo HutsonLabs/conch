@@ -84,7 +84,7 @@ const SYNC_LISTENER: [&str; 9] =
 #[test]
 fn the_workspace_sync_listener_is_gone() {
     let mut found = Vec::new();
-    for file in ["src/workspace.rs", "src/cli.rs", "src/web/mod.rs", "src/main.rs"] {
+    for file in ["src/workspace.rs", "src/cli.rs", "src/web/mod.rs", "src/lib.rs"] {
         found.extend(hits(file, without_tests(&read(file)), &SYNC_LISTENER));
     }
     assert!(found.is_empty(), "the workspace sync listener is still there:\n{}", found.join("\n"));

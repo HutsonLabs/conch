@@ -21,6 +21,7 @@
 //! layer set up are all preserved — the rest of the session machinery
 //! (shell_pid, hangup escalation, foreground-group SIGHUP) never notices.
 
+#[cfg(desktop)]
 use portable_pty::CommandBuilder;
 use std::ffi::OsStr;
 
@@ -35,6 +36,7 @@ pub const ARG: &str = "__disclaim";
 /// trampoline's argv. Falls back to running `prog` directly when the current
 /// executable can't be resolved (the session then simply stays attributed to
 /// the daemon, which is the old behavior).
+#[cfg(desktop)]
 pub fn session_command(prog: &OsStr) -> CommandBuilder {
     #[cfg(target_os = "macos")]
     if let Ok(exe) = std::env::current_exe() {

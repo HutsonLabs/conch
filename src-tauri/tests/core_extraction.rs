@@ -10,7 +10,7 @@
 //! Like tests/command_caps.rs, the scan is plain text over the sources,
 //! with `#[cfg(test)]` modules cut out first.
 
-const MAIN: &str = include_str!("../src/main.rs");
+const MAIN: &str = include_str!("../src/lib.rs");
 const WORKTREES: &str = include_str!("../src/worktrees.rs");
 const CARGO_TOML: &str = include_str!("../Cargo.toml");
 
@@ -73,7 +73,7 @@ fn the_app_depends_on_hut_core() {
 #[test]
 fn fs_bodies_moved_out_of_main() {
     assert_moved(
-        "src/main.rs",
+        "src/lib.rs",
         MAIN,
         &[
             "local_list",
@@ -94,7 +94,7 @@ fn fs_bodies_moved_out_of_main() {
 /// search: the matcher, the UTF-16 ranges and the match rows.
 #[test]
 fn search_bodies_moved_out_of_main() {
-    assert_moved("src/main.rs", MAIN, &["content_regex", "content_ranges", "content_entry"]);
+    assert_moved("src/lib.rs", MAIN, &["content_regex", "content_ranges", "content_entry"]);
 }
 
 /// git: the porcelain status letters and the status
@@ -108,7 +108,7 @@ fn git_bodies_moved_out_of_worktrees() {
 /// the SSH arm, and the Finder) now call into hut-core.
 #[test]
 fn the_local_arms_call_hut_core() {
-    for (file, src) in [("src/main.rs", MAIN), ("src/worktrees.rs", WORKTREES)] {
+    for (file, src) in [("src/lib.rs", MAIN), ("src/worktrees.rs", WORKTREES)] {
         assert!(code(src).contains("hut_core"), "{file} never calls hut_core");
     }
 }

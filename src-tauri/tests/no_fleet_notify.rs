@@ -87,11 +87,17 @@ fn sources() -> Vec<PathBuf> {
     out
 }
 
-/// Every name in main.rs's `generate_handler![…]`, with its path.
+/// Every name in lib.rs's `generate_handler![…]`, with its path.
 fn tauri_commands() -> Vec<String> {
-    let main = app_code("src/main.rs");
-    let start = main.find("generate_handler![").expect("main.rs registers commands");
-    let body = &main[start + "generate_handler![".len()..];
+    let main = app_code("src/lib.rs");
+    let start = main.find("generate_handler![").expect("lib.rs registers commands");
+    // `#[cfg(desktop)]` lines mark the commands a mobile build leaves out;
+    // they are still registered, so they count.
+    let body: String = main[start + "generate_handler![".len()..]
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("#["))
+        .collect::<Vec<_>>()
+        .join("\n");
     let end = body.find(']').expect("the registry closes");
     body[..end].split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
 }
@@ -139,9 +145,9 @@ fn app_dependencies() -> BTreeSet<String> {
 #[test]
 fn the_announce_poller_is_gone() {
     assert!(!root().join("src/announce.rs").exists(), "src-tauri/src/announce.rs still exists");
-    let main = app_code("src/main.rs");
-    assert!(!main.contains("mod announce;"), "main.rs still declares mod announce");
-    assert!(!main.contains("announce::"), "main.rs still starts the announce poller");
+    let main = app_code("src/lib.rs");
+    assert!(!main.contains("mod announce;"), "lib.rs still declares mod announce");
+    assert!(!main.contains("announce::"), "lib.rs still starts the announce poller");
 }
 
 #[test]
@@ -163,8 +169,8 @@ fn the_notification_plugin_is_gone() {
     let deps = app_dependencies();
     assert!(deps.contains("hut-core") && deps.contains("tauri"), "Cargo.toml parsed: {deps:?}");
     assert!(!deps.contains("tauri-plugin-notification"), "tauri-plugin-notification is still a dependency");
-    let main = app_code("src/main.rs");
-    assert!(!main.contains("tauri_plugin_notification"), "main.rs still registers the notification plugin");
+    let main = app_code("src/lib.rs");
+    assert!(!main.contains("tauri_plugin_notification"), "lib.rs still registers the notification plugin");
     for e in std::fs::read_dir(root().join("capabilities")).unwrap().flatten() {
         let text = std::fs::read_to_string(e.path()).unwrap();
         assert!(
@@ -184,7 +190,7 @@ fn nothing_badges_the_dock() {
     let dispatch = dispatch_commands();
     assert!(dispatch.contains("fs_list"), "the arms parsed: {dispatch:?}");
     assert!(!dispatch.contains("set_dock_badge"), "web::dispatch still answers set_dock_badge");
-    assert!(!app_code("src/main.rs").contains("set_badge_count"), "main.rs still sets a dock badge");
+    assert!(!app_code("src/lib.rs").contains("set_badge_count"), "lib.rs still sets a dock badge");
 }
 
 #[test]
@@ -192,9 +198,9 @@ fn the_fleet_palettes_backend_is_gone() {
     for gone in ["src/fleet.rs", "src/adapters"] {
         assert!(!root().join(gone).exists(), "src-tauri/{gone} still exists");
     }
-    let main = app_code("src/main.rs");
+    let main = app_code("src/lib.rs");
     for decl in ["mod fleet;", "mod adapters;"] {
-        assert!(!main.contains(decl), "main.rs still declares {decl}");
+        assert!(!main.contains(decl), "lib.rs still declares {decl}");
     }
     let commands = tauri_commands();
     let dispatch = dispatch_commands();
@@ -222,9 +228,9 @@ fn the_dashboards_housekeeping_and_usage_commands_are_gone() {
     for gone in ["src/housekeep.rs", "src/usage.rs"] {
         assert!(!root().join(gone).exists(), "src-tauri/{gone} still exists");
     }
-    let main = app_code("src/main.rs");
+    let main = app_code("src/lib.rs");
     for decl in ["mod housekeep;", "mod usage;"] {
-        assert!(!main.contains(decl), "main.rs still declares {decl}");
+        assert!(!main.contains(decl), "lib.rs still declares {decl}");
     }
     let is_gone = |c: &str| c.contains("housekeep_") || c.ends_with("usage_fetch");
     let commands = tauri_commands();

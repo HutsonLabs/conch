@@ -1,4 +1,18 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// The app, shared by the desktop binary (main.rs) and the iOS/Android shell
+// (the `mobile_entry_point` below, linked as a static library by the Xcode
+// project in gen/apple). See docs/mobile.md.
+//
+// `desktop` and `mobile` are tauri-build's cfgs. The mobile build is the
+// desktop app minus "this machine": no local shells (portable-pty), no `th`
+// CLI or `th web`, no updater, quick terminal, window-state or single
+// instance. Commands that only make sense locally are left out of its
+// handler, so the UI gets Tauri's "command not found" for them, not a panic.
+//
+// The modules themselves still build on mobile (cfg-ing out every helper only
+// the CLI, `th web` or a local shell reaches would touch most files), so the
+// mobile build doesn't warn about the code it leaves unreached; the linker
+// drops it. Desktop keeps every lint.
+#![cfg_attr(mobile, allow(dead_code, unused_imports))]
 
 mod agent_context;
 mod agents;
@@ -16,7 +30,14 @@ mod lsp_install;
 mod nav;
 mod new_agent;
 mod ports;
+#[cfg(desktop)]
 mod quick;
+// The quick terminal is a desktop global-hotkey window; on mobile only its
+// label survives, for the window-registry filters that skip it.
+#[cfg(mobile)]
+mod quick {
+    pub const QUICK_WINDOW: &str = "quick";
+}
 mod remote;
 mod scratch;
 mod secure_input;
@@ -31,12 +52,21 @@ mod worktrees;
 use ssh::SshConn;
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 
+#[cfg(desktop)]
 use portable_pty::{native_pty_system, MasterPty, PtySize};
+#[cfg(desktop)]
+use std::io::{Read, Write};
+#[cfg(desktop)]
+use std::sync::Condvar;
 use tauri::{Emitter, Manager, State};
+
+/// What a mobile build answers a request for a terminal on "this machine":
+/// iOS can't spawn a shell (docs/mobile.md, non-goals).
+#[cfg(mobile)]
+const NO_LOCAL_SHELL: &str = "This device can't run a local shell. Open a terminal on a server instead.";
 
 // A live terminal is either a local PTY or a remote SSH channel. The frontend
 // runs one per terminal tab and names each with a `term_id`; sessions are keyed
@@ -51,6 +81,7 @@ enum PtyKind {
     // Local login shell (unchanged behavior). The writer has its own lock so
     // a write blocked on tty backpressure only stalls its own tab, never the
     // app-global sessions mutex.
+    #[cfg(desktop)]
     Local {
         master: Box<dyn MasterPty + Send>,
         writer: Arc<Mutex<Box<dyn Write + Send>>>,
@@ -74,7 +105,9 @@ struct PtySession {
 /// to honor SIGTERM before SIGKILL (see PtySession::hangup). The supervisor
 /// takes these as parameters so tests can run the whole ladder in under a
 /// second; production always uses these defaults.
+#[cfg(desktop)]
 const HANGUP_HUP_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+#[cfg(desktop)]
 const HANGUP_TERM_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The seam between a local session and its child's supervisor thread.
@@ -83,6 +116,7 @@ const HANGUP_TERM_GRACE: std::time::Duration = std::time::Duration::from_secs(2)
 /// the sole owner of the Child handle — sees the escalation through off the
 /// caller's thread, so no wait ever runs under the sessions lock.
 #[derive(Default)]
+#[cfg(desktop)]
 struct HangupControl {
     state: Mutex<HangupState>,
     cv: Condvar,
@@ -92,6 +126,7 @@ struct HangupControl {
 }
 
 #[derive(Default)]
+#[cfg(desktop)]
 struct HangupState {
     // Set once by hangup(): Some(foreground pgid at hangup time, if any).
     requested: Option<Option<libc::pid_t>>,
@@ -111,6 +146,7 @@ struct HangupState {
 /// we reap — can't have been reused. The foreground group (a TUI in its own
 /// group) is signalled only while `killpg(pg, 0)` says the group still has
 /// live members, within the few-second ladder window.
+#[cfg(desktop)]
 fn supervise_child(
     mut child: Box<dyn portable_pty::Child + Send + Sync>,
     shell_pid: Option<u32>,
@@ -220,6 +256,10 @@ impl PtySession {
     /// more (see supervise_child). This function itself never waits — it runs
     /// under the sessions lock. Remote sessions need none of this: dropping
     /// the channel makes the remote sshd hang up the far shell itself.
+    #[cfg(mobile)]
+    fn hangup(&self) {}
+
+    #[cfg(desktop)]
     fn hangup(&self) {
         let PtyKind::Local { master, shell_pid, hangup, .. } = &self.kind else { return };
         // Under Flatpak the session runs in a parallel PID namespace, so the
@@ -333,6 +373,7 @@ impl PtyGrid {
         PtyGrid { cols, rows, px_width: px_width.unwrap_or(0), px_height: px_height.unwrap_or(0) }
     }
 
+    #[cfg(desktop)]
     fn pty_size(self) -> PtySize {
         PtySize {
             rows: self.rows,
@@ -393,155 +434,164 @@ pub(crate) fn pty_spawn_impl(
             return Ok(PtyKind::Remote(Arc::new(remote)));
         }
 
-        let pty_system = native_pty_system();
-        let pair = pty_system
-            .openpty(size.pty_size())
-            .map_err(|e| e.to_string())?;
-
-        // Under Flatpak the shell has to come from the host's passwd
-        // database: `$SHELL` here is the runtime's /bin/sh, so reading it
-        // hands a bare `sh` to somebody whose shell is zsh. Falls through to
-        // the ordinary answer everywhere else.
-        let shell = hostspawn::login_shell()
-            .or_else(|| std::env::var("SHELL").ok().filter(|s| !s.is_empty()))
-            .unwrap_or_else(|| "/bin/zsh".into());
-        // What a shell inside tmux needs from us, and would otherwise not get:
-        // the server outlives this launch, so the IDE port has to be pushed
-        // into it rather than inherited (see shells::prepare_local).
-        let mut inherit: Vec<(String, String)> = Vec::new();
-        if let Some(ide) = app.try_state::<ide::IdeServer>() {
-            inherit.push(("ENABLE_IDE_INTEGRATION".into(), "true".into()));
-            inherit.push(("CLAUDE_CODE_SSE_PORT".into(), ide.port.to_string()));
+        // A phone has no local shell: only the SSH branch above exists there.
+        #[cfg(mobile)]
+        {
+            let _ = (&cwd, &project, &term_id);
+            Err(NO_LOCAL_SHELL.to_string())
         }
-        // A daemon has no locale; a shell without one has no UTF-8 (see
-        // shells::utf8_locale). Goes to the tmux window AND to the process
-        // we spawn here, whichever it is.
-        let lang = shells::utf8_locale();
-        if let Some(l) = &lang {
-            inherit.push(("LANG".into(), l.clone()));
-        }
+        #[cfg(desktop)]
+        {
+            let pty_system = native_pty_system();
+            let pair = pty_system
+                .openpty(size.pty_size())
+                .map_err(|e| e.to_string())?;
 
-        // Persistent shell (Tier 3a): hand the PTY to a tmux client pinned to
-        // this pane's window in the project's session, rather than to a login
-        // shell directly. tmux spawns the login shell itself inside its own
-        // server, so from here the two cases are the same shape — a process
-        // on a PTY whose bytes we forward — and every generation, gate, and
-        // replay mechanism downstream keeps working unmodified. A re-attach
-        // is still just a pty_spawn.
-        //
-        // `session` is None whenever tmux is unavailable or the caller opted
-        // out, which is what puts the pane back on the plain-login-shell
-        // path with Tier 1 catching the fall.
-        let mut cmd = match session.as_deref() {
-            Some(name) => {
-                // Checked again here even though the frontend checks: this is
-                // the boundary where a string becomes an argv.
-                shells::check_session(name)?;
-                let project = project.as_deref().ok_or("a persistent shell needs a project")?;
-                shells::check_project(project)?;
-                let bin = shells::tmux_path().ok_or("tmux is not installed")?;
-                // Project session and window first, so the client below has
-                // something to pin itself to.
-                let attach = shells::prepare_local(project, name, cwd.as_deref(), Some(&shell), &inherit)?;
-                let mut cmd = if hostspawn::under_flatpak() {
-                    // env_remove below cannot cross to the host (see
-                    // hostspawn), so the unset happens over there.
-                    let mut cmd = portable_pty::CommandBuilder::new("env");
-                    cmd.args(["-u", "TMUX", "-u", "TMUX_PANE"]);
-                    cmd.arg(bin.as_os_str());
+            // Under Flatpak the shell has to come from the host's passwd
+            // database: `$SHELL` here is the runtime's /bin/sh, so reading it
+            // hands a bare `sh` to somebody whose shell is zsh. Falls through to
+            // the ordinary answer everywhere else.
+            let shell = hostspawn::login_shell()
+                .or_else(|| std::env::var("SHELL").ok().filter(|s| !s.is_empty()))
+                .unwrap_or_else(|| "/bin/zsh".into());
+            // What a shell inside tmux needs from us, and would otherwise not get:
+            // the server outlives this launch, so the IDE port has to be pushed
+            // into it rather than inherited (see shells::prepare_local).
+            let mut inherit: Vec<(String, String)> = Vec::new();
+            if let Some(ide) = app.try_state::<ide::IdeServer>() {
+                inherit.push(("ENABLE_IDE_INTEGRATION".into(), "true".into()));
+                inherit.push(("CLAUDE_CODE_SSE_PORT".into(), ide.port.to_string()));
+            }
+            // A daemon has no locale; a shell without one has no UTF-8 (see
+            // shells::utf8_locale). Goes to the tmux window AND to the process
+            // we spawn here, whichever it is.
+            let lang = shells::utf8_locale();
+            if let Some(l) = &lang {
+                inherit.push(("LANG".into(), l.clone()));
+            }
+
+            // Persistent shell (Tier 3a): hand the PTY to a tmux client pinned to
+            // this pane's window in the project's session, rather than to a login
+            // shell directly. tmux spawns the login shell itself inside its own
+            // server, so from here the two cases are the same shape — a process
+            // on a PTY whose bytes we forward — and every generation, gate, and
+            // replay mechanism downstream keeps working unmodified. A re-attach
+            // is still just a pty_spawn.
+            //
+            // `session` is None whenever tmux is unavailable or the caller opted
+            // out, which is what puts the pane back on the plain-login-shell
+            // path with Tier 1 catching the fall.
+            let mut cmd = match session.as_deref() {
+                Some(name) => {
+                    // Checked again here even though the frontend checks: this is
+                    // the boundary where a string becomes an argv.
+                    shells::check_session(name)?;
+                    let project = project.as_deref().ok_or("a persistent shell needs a project")?;
+                    shells::check_project(project)?;
+                    let bin = shells::tmux_path().ok_or("tmux is not installed")?;
+                    // Project session and window first, so the client below has
+                    // something to pin itself to.
+                    let attach = shells::prepare_local(project, name, cwd.as_deref(), Some(&shell), &inherit)?;
+                    let mut cmd = if hostspawn::under_flatpak() {
+                        // env_remove below cannot cross to the host (see
+                        // hostspawn), so the unset happens over there.
+                        let mut cmd = portable_pty::CommandBuilder::new("env");
+                        cmd.args(["-u", "TMUX", "-u", "TMUX_PANE"]);
+                        cmd.arg(bin.as_os_str());
+                        cmd
+                    } else {
+                        disclaim::session_command(bin.as_os_str())
+                    };
+                    cmd.args(shells::attach_args(project, &attach)?);
+                    // See shells::tmux_cmd — an inherited $TMUX makes every client
+                    // refuse to nest.
+                    cmd.env_remove("TMUX");
+                    cmd.env_remove("TMUX_PANE");
+                    cmd.env("SHELL", &shell);
                     cmd
-                } else {
-                    disclaim::session_command(bin.as_os_str())
-                };
-                cmd.args(shells::attach_args(project, &attach)?);
-                // See shells::tmux_cmd — an inherited $TMUX makes every client
-                // refuse to nest.
-                cmd.env_remove("TMUX");
-                cmd.env_remove("TMUX_PANE");
-                cmd.env("SHELL", &shell);
-                cmd
+                }
+                None => {
+                    let mut cmd = disclaim::session_command(std::ffi::OsStr::new(&shell));
+                    cmd.args(["-l"]);
+                    cmd
+                }
+            };
+            cmd.env("TERM", "xterm-256color");
+            cmd.env("TERM_PROGRAM", "term.hut");
+            if let Some(l) = &lang {
+                cmd.env("LANG", l);
             }
-            None => {
-                let mut cmd = disclaim::session_command(std::ffi::OsStr::new(&shell));
-                cmd.args(["-l"]);
-                cmd
+            // Let `claude` launched inside this terminal auto-connect to our IDE
+            // server (same env contract the VS Code extension uses).
+            if let Some(ide) = app.try_state::<ide::IdeServer>() {
+                cmd.env("ENABLE_IDE_INTEGRATION", "true");
+                cmd.env("CLAUDE_CODE_SSE_PORT", ide.port.to_string());
             }
-        };
-        cmd.env("TERM", "xterm-256color");
-        cmd.env("TERM_PROGRAM", "term.hut");
-        if let Some(l) = &lang {
-            cmd.env("LANG", l);
-        }
-        // Let `claude` launched inside this terminal auto-connect to our IDE
-        // server (same env contract the VS Code extension uses).
-        if let Some(ide) = app.try_state::<ide::IdeServer>() {
-            cmd.env("ENABLE_IDE_INTEGRATION", "true");
-            cmd.env("CLAUDE_CODE_SSE_PORT", ide.port.to_string());
-        }
-        // Working directory: the anchor path, else HOME.
-        if let Some(dir) = cwd.as_deref().filter(|s| !s.is_empty()) {
-            cmd.cwd(dir);
-        } else if let Some(home) = std::env::var_os("HOME") {
-            cmd.cwd(home);
-        }
+            // Working directory: the anchor path, else HOME.
+            if let Some(dir) = cwd.as_deref().filter(|s| !s.is_empty()) {
+                cmd.cwd(dir);
+            } else if let Some(home) = std::env::var_os("HOME") {
+                cmd.cwd(home);
+            }
 
-        // Flatpak: the shell has to be the user's, on the host, not the
-        // runtime's /bin/bash — see hostspawn. Applied here, after cwd and env
-        // are set, because those have to be translated into flags. Identity
-        // everywhere else.
-        let cmd = hostspawn::wrap_session(cmd);
+            // Flatpak: the shell has to be the user's, on the host, not the
+            // runtime's /bin/bash — see hostspawn. Applied here, after cwd and env
+            // are set, because those have to be translated into flags. Identity
+            // everywhere else.
+            let cmd = hostspawn::wrap_session(cmd);
 
-        let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
-        let shell_pid = child.process_id();
-        drop(pair.slave);
+            let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
+            let shell_pid = child.process_id();
+            drop(pair.slave);
 
-        let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
-        let writer = Arc::new(Mutex::new(pair.master.take_writer().map_err(|e| e.to_string())?));
+            let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
+            let writer = Arc::new(Mutex::new(pair.master.take_writer().map_err(|e| e.to_string())?));
 
-        // Reader loop: forward raw PTY bytes to the webview. Sending bytes (not a
-        // lossy String) keeps multi-byte UTF-8 sequences intact across chunk splits.
-        //
-        // It also holds the writer until the read side ends, i.e. until no
-        // process has the slave open. The writer's last drop types `\n` and
-        // VEOF into the pty (portable-pty's Drop), and a tmux client that has
-        // not yet acted on its SIGHUP lets the tmux server read those as C-j
-        // C-d and hand them to the pane: the persistent shell exits, and with
-        // exit-empty the whole `tmux -L hut` server. Held here, the last drop
-        // comes after the client is gone (hut_core::pty does the same).
-        let keep_writer = writer.clone();
-        let app_reader = app.clone();
-        let out_event = format!("pty://output/{term_id}");
-        let exit_event = format!("pty://exit/{term_id}");
-        std::thread::spawn(move || {
-            let mut buf = [0u8; 8192];
-            loop {
-                match reader.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        web::emit_all(
-                            &app_reader,
-                            &out_event,
-                            serde_json::json!({ "gen": my_gen, "bytes": buf[..n].to_vec() }),
-                        );
+            // Reader loop: forward raw PTY bytes to the webview. Sending bytes (not a
+            // lossy String) keeps multi-byte UTF-8 sequences intact across chunk splits.
+            //
+            // It also holds the writer until the read side ends, i.e. until no
+            // process has the slave open. The writer's last drop types `\n` and
+            // VEOF into the pty (portable-pty's Drop), and a tmux client that has
+            // not yet acted on its SIGHUP lets the tmux server read those as C-j
+            // C-d and hand them to the pane: the persistent shell exits, and with
+            // exit-empty the whole `tmux -L hut` server. Held here, the last drop
+            // comes after the client is gone (hut_core::pty does the same).
+            let keep_writer = writer.clone();
+            let app_reader = app.clone();
+            let out_event = format!("pty://output/{term_id}");
+            let exit_event = format!("pty://exit/{term_id}");
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 8192];
+                loop {
+                    match reader.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            web::emit_all(
+                                &app_reader,
+                                &out_event,
+                                serde_json::json!({ "gen": my_gen, "bytes": buf[..n].to_vec() }),
+                            );
+                        }
                     }
                 }
-            }
-            drop(keep_writer);
-            web::emit_all(&app_reader, &exit_event, serde_json::json!({ "gen": my_gen }));
-        });
+                drop(keep_writer);
+                web::emit_all(&app_reader, &exit_event, serde_json::json!({ "gen": my_gen }));
+            });
 
-        // The supervisor owns the child: reaps it (no zombies) and, on
-        // hangup, escalates SIGHUP → SIGTERM → SIGKILL until the group is
-        // actually gone (see supervise_child).
-        let hangup = Arc::new(HangupControl::default());
-        supervise_child(child, shell_pid, hangup.clone(), HANGUP_HUP_GRACE, HANGUP_TERM_GRACE);
+            // The supervisor owns the child: reaps it (no zombies) and, on
+            // hangup, escalates SIGHUP → SIGTERM → SIGKILL until the group is
+            // actually gone (see supervise_child).
+            let hangup = Arc::new(HangupControl::default());
+            supervise_child(child, shell_pid, hangup.clone(), HANGUP_HUP_GRACE, HANGUP_TERM_GRACE);
 
-        Ok(PtyKind::Local {
-            master: pair.master,
-            writer,
-            shell_pid,
-            hangup,
-        })
+            Ok(PtyKind::Local {
+                master: pair.master,
+                writer,
+                shell_pid,
+                hangup,
+            })
+        }
     })?;
     // A lost claim must not resolve as success: handing the stale generation
     // back would let the frontend regress tab.gen onto the replaced shell.
@@ -838,11 +888,12 @@ fn session_info(
     state: State<'_, AppState>,
     term_id: Option<String>,
 ) -> Result<(Option<String>, Option<String>), String> {
-    let pid = {
+    let pid: Option<u32> = {
         let guard = state.sessions.lock().unwrap();
         // Only the local shell exposes a pid via lsof; remote sessions rely on
         // the anchor path for the titlebar readout, so report nothing here.
         term_id.and_then(|id| guard.get(&id)).and_then(|s| match &s.kind {
+            #[cfg(desktop)]
             PtyKind::Local { shell_pid, .. } => *shell_pid,
             PtyKind::Remote(_) | PtyKind::Pending => None,
         })
@@ -888,6 +939,7 @@ fn write_session(state: &AppState, term_id: &str, data: &[u8]) -> Result<(), Str
     // not reading stdin, SSH window exhausted) must only stall its own tab,
     // never the app-global sessions mutex.
     enum Target {
+        #[cfg(desktop)]
         Local(Arc<Mutex<Box<dyn Write + Send>>>),
         Remote(Arc<ssh::RemotePty>),
     }
@@ -895,6 +947,7 @@ fn write_session(state: &AppState, term_id: &str, data: &[u8]) -> Result<(), Str
         let guard = state.sessions.lock().unwrap();
         match guard.get(term_id) {
             Some(s) => match &s.kind {
+                #[cfg(desktop)]
                 PtyKind::Local { writer, .. } => Target::Local(writer.clone()),
                 PtyKind::Remote(remote) => Target::Remote(remote.clone()),
                 PtyKind::Pending => return Err("terminal is still starting".into()),
@@ -903,6 +956,7 @@ fn write_session(state: &AppState, term_id: &str, data: &[u8]) -> Result<(), Str
         }
     };
     match target {
+        #[cfg(desktop)]
         Target::Local(writer) => {
             writer.lock().unwrap().write_all(data).map_err(|e| e.to_string())
         }
@@ -932,6 +986,7 @@ fn resize_session(state: &AppState, term_id: &str, size: PtyGrid) -> Result<(), 
         match guard.get(term_id) {
             Some(s) => match &s.kind {
                 // A local resize is one non-blocking ioctl — fine under the lock.
+                #[cfg(desktop)]
                 PtyKind::Local { master, .. } => {
                     return master.resize(size.pty_size()).map_err(|e| e.to_string());
                 }
@@ -2088,6 +2143,38 @@ fn next_window_number<'a>(labels: impl Iterator<Item = &'a str>) -> u32 {
     (2..).find(|n| !taken.contains(n)).unwrap_or(2)
 }
 
+/// The page's first script on a phone: `html.mobile` (and `window.__HUT_MOBILE__`
+/// = "ios" | "android") before any module runs, so ui/ can pick its layout
+/// without sniffing the user agent (docs/mobile.md, "Shared"). iPad is iOS
+/// too; telling it apart (`html.ipad`) is the ui's call, by width.
+#[cfg(mobile)]
+const MOBILE_INIT_SCRIPT: &str = r#"(function () {
+  var os = /android/i.test(navigator.userAgent) ? "android" : "ios";
+  window.__HUT_MOBILE__ = os;
+  function mark() {
+    var h = document.documentElement;
+    if (!h) return false;
+    h.classList.add("mobile", "mobile-" + os);
+    return true;
+  }
+  if (!mark()) document.addEventListener("readystatechange", mark, { once: true });
+})();"#;
+
+#[cfg(mobile)]
+fn create_main_window(app: &tauri::AppHandle) {
+    if app.get_webview_window(MAIN_WINDOW).is_some() {
+        return;
+    }
+    let config = main_window_config(app);
+    match tauri::WebviewWindowBuilder::from_config(app, &config)
+        .and_then(|b| b.initialization_script(MOBILE_INIT_SCRIPT).build())
+    {
+        Ok(_) => {}
+        Err(e) => eprintln!("window create failed: {e}"),
+    }
+}
+
+#[cfg(desktop)]
 fn create_main_window(app: &tauri::AppHandle) {
     use tauri_plugin_window_state::{StateFlags, WindowExt};
     // Every path that puts a GUI on screen funnels through here — including a
@@ -2351,7 +2438,26 @@ async fn update_install(app: tauri::AppHandle) -> Result<(), String> {
     }
 }
 
-fn main() {
+/// iOS hands an app `HOME` = its sandbox container, whose top level the app
+/// may not write on a device (only Documents/, Library/ and tmp/ are its).
+/// Every "this machine" path the shared code keeps under `~` (the install id
+/// in ~/.term.hut/remote that keys this phone's hut-server instances, the
+/// server cache, shell snapshots) therefore moves to a private, writable home
+/// in Library/, before anything reads HOME or starts a thread. Tauri's own
+/// app data dir (and with it ssh::HostStore) follows it.
+#[cfg(target_os = "ios")]
+fn adopt_ios_home() {
+    let Some(container) = std::env::var_os("HOME") else { return };
+    let home = std::path::PathBuf::from(container).join("Library/Application Support/home");
+    if std::fs::create_dir_all(&home).is_ok() {
+        std::env::set_var("HOME", &home);
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    #[cfg(target_os = "ios")]
+    adopt_ios_home();
     // Trampoline re-invocation for pane spawns (see disclaim.rs). Must be
     // first: everything below is dead weight on a path that runs per pane,
     // and cli::parse would read `__disclaim` as a file to open.
@@ -2367,7 +2473,10 @@ fn main() {
     // installed a default, which is the state we wanted anyway.
     let _ = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().install_default();
 
+    // A phone app has no argv to speak of: no `th web`, no paths to open.
+    #[cfg(desktop)]
     let launch = cli::parse();
+    #[cfg(desktop)]
     let serve_opts = match &launch {
         cli::Launch::Serve(opts) => Some(opts.clone()),
         cli::Launch::Gui => None,
@@ -2386,7 +2495,7 @@ fn main() {
     // term.hut is already installed and running — you'd wait out a compile and
     // then be handed the old app's window. A dev build is meant to run beside
     // the real one, so it opts out.
-    #[cfg(not(debug_assertions))]
+    #[cfg(all(desktop, not(debug_assertions)))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
         if argv.iter().any(|a| a == "web") {
             if !web::is_serving(app) {
@@ -2409,12 +2518,17 @@ fn main() {
         }
     }));
 
-    builder
+    let builder = builder
         .plugin(tauri_plugin_dialog::init())
         // Hands http(s) links to the default browser. The webview itself
         // ignores target=_blank / window.open, so without this plugin a link
         // click is a silent no-op; the capability file scopes it to http(s).
-        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_opener::init());
+
+    // The desktop's own plugins; a phone has no updater (the App Store is),
+    // no global hotkey and no window frame to remember.
+    #[cfg(desktop)]
+    let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
         // The quick terminal's global hotkey (quick.rs). Nothing is registered
         // until a window pushes the user's settings down.
@@ -2437,7 +2551,9 @@ fn main() {
                         - tauri_plugin_window_state::StateFlags::DECORATIONS,
                 )
                 .build(),
-        )
+        );
+
+    builder
         // Serves the user's own installed font files to the webview, which can't
         // see ~/Library/Fonts as system fonts (see fonts.rs). Only paths the
         // font index actually found are served, so this reads nothing else.
@@ -2480,7 +2596,12 @@ fn main() {
             }
         })
         .setup(move |app| {
+            #[cfg(desktop)]
             cli::ensure_cli_symlink();
+            // A phone's known_hosts and device key live in the app's own
+            // storage, not a ~/.ssh shared with OpenSSH (ssh::HostStore).
+            #[cfg(mobile)]
+            ssh::HostStore::use_app_dir(&app.path().app_data_dir()?);
             app.manage(AppState::default());
             app.manage(UpdateAvailable::default());
             app.manage(workspace::WorkspaceState::default());
@@ -2498,8 +2619,12 @@ fn main() {
             app.manage(lsp::LspState::default());
             app.manage(lsp_install::Installs::default());
             app.manage(PendingOpen::default());
+            #[cfg(desktop)]
             app.manage(quick::QuickState::default());
             app.manage(complete::CompleteState::default());
+            // The IDE websocket is for a local `claude` (and a remote one's
+            // reverse forward back to it); a phone runs neither.
+            #[cfg(desktop)]
             match ide::start(app.handle().clone()) {
                 Ok(server) => {
                     // Teach the ssh manager our IDE port so remote claude's
@@ -2515,6 +2640,9 @@ fn main() {
             if let Err(e) = install_menu(app) {
                 eprintln!("menu install failed: {e}");
             }
+            #[cfg(mobile)]
+            create_main_window(app.handle());
+            #[cfg(desktop)]
             match &serve_opts {
                 // `th web`: no window, no dock icon — a server that happens
                 // to be the same binary. A later plain launch (single-instance
@@ -2542,7 +2670,9 @@ fn main() {
         // hop into it that its hut-server session lives behind.
         .invoke_handler({
             let commands: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> = Box::new(tauri::generate_handler![
+            #[cfg(desktop)]
             cli::cli_status,
+            #[cfg(desktop)]
             cli::cli_install,
             pty_spawn,
             pty_write,
@@ -2551,14 +2681,23 @@ fn main() {
             reap_orphans,
             pty_live_ids,
             gui_windows,
+            #[cfg(desktop)]
             open_new_window,
+            #[cfg(desktop)]
             quick::quick_terminal_configure,
+            #[cfg(desktop)]
             quick::quick_terminal_hide,
+            #[cfg(desktop)]
             secure_input::secure_input,
+            #[cfg(desktop)]
             shells::tmux_probe,
+            #[cfg(desktop)]
             shells::tmux_style,
+            #[cfg(desktop)]
             shells::tmux_list,
+            #[cfg(desktop)]
             shells::tmux_kill,
+            #[cfg(desktop)]
             shells::tmux_capture,
             shells::tmux_probe_remote,
             shells::tmux_style_remote,
@@ -2609,9 +2748,13 @@ fn main() {
             lsp::lsp_status,
             lsp::lsp_start,
             lsp::lsp_restart,
+            #[cfg(desktop)]
             lsp_install::lsp_workspace_langs,
+            #[cfg(desktop)]
             lsp_install::lsp_install_probe,
+            #[cfg(desktop)]
             lsp_install::lsp_install_start,
+            #[cfg(desktop)]
             lsp_install::lsp_install_cancel,
             agent_context::agent_context,
             anchors::anchors_load,
@@ -2700,6 +2843,11 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building term.hut")
         .run(|app, event| {
+            // Back from the background: a phone's wake (remote::wake).
+            #[cfg(mobile)]
+            if let tauri::RunEvent::Resumed = &event {
+                remote::wake::on_foreground(app);
+            }
             // Finder (double-click, Open With, drop-on-icon) and `open -a`
             // deliver files as an Apple event, which reaches us here — never
             // as argv. Fires for a cold launch too, after setup, which is why

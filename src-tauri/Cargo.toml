@@ -14,13 +14,22 @@ version = "26.10.7"
 edition = "2021"
 license = "PolyForm-Noncommercial-1.0.0"
 
+# The app is a library so the iOS shell (gen/apple) can link it as a static
+# library; main.rs is the desktop binary's two-line entry point. `staticlib` is
+# what Xcode links; no `cdylib` until Android needs one.
+[lib]
+name = "term_hut_lib"
+crate-type = ["staticlib", "rlib"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
 # The Tauri-free command implementations (fs, search, git) the local arms
-# call, the same code hut-server runs on a remote host.
-hut-core = { path = "crates/hut-core" }
+# call, the same code hut-server runs on a remote host. Without its `pty`
+# feature (portable-pty) here: the desktop table below turns it back on, and
+# iOS/Android keep only the tmux and argv helpers the remote path shares.
+hut-core = { path = "crates/hut-core", default-features = false }
 # The wire protocol, install planner, manifest and recovery policy that
 # src/remote/ drives (the SSH install, `th remote doctor`).
 hut-proto = { path = "crates/hut-proto" }
@@ -30,29 +39,21 @@ hut-client = { path = "crates/hut-client" }
 # `devtools` keeps the webview inspector (right-click → Inspect Element) in
 # release builds, not just debug ones. On macOS this leans on a private
 # WKWebView API, which rules out the App Store — term.hut ships as a signed
-# dmg, so that costs us nothing.
+# dmg, so that costs us nothing. (On iOS it is WKWebView.isInspectable, public
+# API, so a TestFlight build keeps Safari's Web Inspector.)
 tauri = { version = "2", features = ["devtools"] }
 tauri-plugin-dialog = "2"
-tauri-plugin-global-shortcut = "2"
 tauri-plugin-opener = "2"
-tauri-plugin-updater = "2"
-tauri-plugin-window-state = "2"
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-portable-pty = "0.9"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "sync", "time", "macros", "io-util", "process"] }
 tokio-tungstenite = "0.26"
 futures-util = "0.3"
 notify = "8"
 russh = "0.62.4"
 russh-sftp = "2.3.0"
-# serve-web: `hut web` serves the same ui/ to a browser over HTTP + WebSocket.
-tauri-plugin-single-instance = "2"
 clap = { version = "4", features = ["derive"] }
-axum = { version = "0.8", features = ["ws"] }
-axum-server = { version = "0.7", features = ["tls-rustls"] }
-include_dir = "0.7"
 base64 = "0.22"
 if-addrs = "0.13"
 # gitignore-aware walks outside hut-core (lsp_install's workspace language
@@ -61,6 +62,29 @@ ignore = "0.4"
 sha2 = "0.11.0"
 rand = "0.10.2"
 tokio-rustls = "0.26.4"
+
+# Desktop only: local shells (portable-pty, and hut-core's local pty), `th web`
+# (axum, and the ui/ it embeds with include_dir), the updater, the quick
+# terminal's global shortcut, window-state and single-instance. None of it
+# means anything on a phone, and none of it may end up in the iOS link
+# (docs/mobile.md, "Mobile build"; `desktop`/`mobile` are tauri-build's cfgs).
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+hut-core = { path = "crates/hut-core", features = ["pty"] }
+portable-pty = "0.9"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-window-state = "2"
+tauri-plugin-single-instance = "2"
+# serve-web: `th web` serves the same ui/ to a browser over HTTP + WebSocket.
+axum = { version = "0.8", features = ["ws"] }
+axum-server = { version = "0.7", features = ["tls-rustls"] }
+include_dir = "0.7"
+
+# iOS/Android only: a phone has no curl to run, so the hut-server install's
+# fallback (download the release asset here, verify its sha256, upload it over
+# SFTP) fetches over HTTPS in-process. Same reqwest the desktop's updater uses.
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 
 # The sleep/wake notification src/remote/wake.rs retries SSH workspaces on
 # (NSWorkspaceDidWakeNotification). Already in the graph through tauri.
