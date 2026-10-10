@@ -103,25 +103,48 @@ const ATTACH_RULE = /^── snapshot from .+ · live session below ──$/;
 const MARKER_RULE =
   /^── (?:restored from .+ · new shell below|snapshot from .+ · live session below|earlier output trimmed) ──$/;
 
+/// How far back an attach rule's overlap is looked for. A re-attach repaints
+/// tmux's visible screen, so the overlap is one screenful; this is a generous
+/// bound on that which keeps the search cheap on a 2 000-line tail.
+const MAX_OVERLAP = 500;
+
+/// The longest k such that the last k lines of `above` equal the first k of
+/// `below` (trailing pad ignored), up to MAX_OVERLAP.
+function overlap(above, below, from) {
+  const max = Math.min(above.length, below.length - from, MAX_OVERLAP);
+  outer: for (let k = max; k > 0; k--) {
+    for (let j = 0; j < k; j++) {
+      if (above[above.length - k + j].trimEnd() !== below[from + j].trimEnd()) continue outer;
+    }
+    return k;
+  }
+  return 0;
+}
+
 /// Remove earlier launches' restore markers from a tail, so a pane relaunched
 /// five times shows one rule — the one this launch writes — not five stacked
 /// in its scrollback.
 ///
-/// An "attach" rule says everything above it is a pre-restart copy of what
-/// the live session replays below it, so the copy goes with the rule: kept,
-/// it would be snapshotted again and duplicate itself on every relaunch. A
-/// "restored" rule sits under the only remaining history of a shell that is
-/// gone, so just the rule goes and the history stays.
+/// Only the rule lines go; the history above every rule stays. That matters
+/// most for an "attach" rule: tmux draws on xterm's main screen and a
+/// re-attach repaints just its visible screen, never its history, so the
+/// text above the rule is the ONLY copy of everything older. What the
+/// repaint does duplicate — the screenful at the end of the text above, met
+/// again at the start of the text below — is dropped once, so it doesn't
+/// double on every relaunch.
 export function stripMarkers(lines) {
   const src = Array.isArray(lines) ? lines.filter((l) => typeof l === "string") : [];
-  let from = 0;
-  for (let i = src.length - 1; i >= 0; i--) {
-    if (ATTACH_RULE.test(src[i].trim())) {
-      from = i + 1;
-      break;
+  const out = [];
+  for (let i = 0; i < src.length; i++) {
+    const line = src[i].trim();
+    if (ATTACH_RULE.test(line)) {
+      out.length -= overlap(out, src, i + 1);
+      continue;
     }
+    if (MARKER_RULE.test(line)) continue;
+    out.push(src[i]);
   }
-  return src.slice(from).filter((l) => !MARKER_RULE.test(l.trim()));
+  return out;
 }
 
 /// What gets written to disk for a pane. Kept small and JSON-shaped: the

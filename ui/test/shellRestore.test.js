@@ -117,16 +117,37 @@ test("relaunching a dead shell keeps one restored rule, not one per launch", () 
   expect(p).toContain("$ make\r\nok\r\n$ run0\r\n$ run1\r\n$ run2\r\n$ run3");
 });
 
-/// Above an attach rule is a copy of what the live session replays below it;
-/// carried forward, the copy would duplicate itself on every relaunch.
-test("an attach rule takes the stale copy above it along", () => {
-  const live = ["$ ls", "a.txt"];
-  const shown = asCaptured(buildPreamble({ savedAt: NOW, tail: live }, { mode: "attach", now: NOW }));
-  const tail = [...shown, ...live, "$ pwd"]; // the session replayed below the rule
-  expect(stripMarkers(tail)).toEqual(["$ ls", "a.txt", "$ pwd"]);
+/// tmux draws on xterm's main screen, and a re-attach repaints only its
+/// visible screen — not its history. So above an attach rule is the only copy
+/// of the older history; just the repainted screenful is a duplicate.
+test("an attach rule goes, the history above it stays, the repainted screen isn't doubled", () => {
+  const history = ["$ make", "built", "$ ls", "a.txt"];
+  const shown = asCaptured(buildPreamble({ savedAt: NOW, tail: history }, { mode: "attach", now: NOW }));
+  const tail = [...shown, "$ ls", "a.txt", "$ pwd"]; // tmux repaints its last screenful below the rule
+  expect(stripMarkers(tail)).toEqual(["$ make", "built", "$ ls", "a.txt", "$ pwd"]);
   const p = buildPreamble(parseSnapshot(makeSnapshot(tail, { now: NOW })), { mode: "attach", now: NOW });
   expect(p.match(/live session below/g).length).toBe(1);
   expect(p.match(/\$ ls/g).length).toBe(1);
+  expect(p).toContain("$ make\r\nbuilt");
+});
+
+test("1500 lines above an attach rule survive, relaunch after relaunch", () => {
+  const history = Array.from({ length: 1500 }, (_, i) => `old${i}`);
+  const screen = (t) => t.slice(-40); // a re-attach repaints one screenful
+  let tail = history;
+  for (let i = 0; i < 3; i++) {
+    const shown = asCaptured(buildPreamble(parseSnapshot(makeSnapshot(tail, { now: NOW })), { mode: "attach", now: NOW }));
+    tail = [...shown, ...screen(tail), `new${i}`];
+  }
+  const kept = parseSnapshot(makeSnapshot(tail, { now: NOW })).tail;
+  expect(kept).toEqual([...history, "new0", "new1", "new2"]);
+});
+
+/// No overlap, no loss: a repaint that doesn't match the end of the snapshot
+/// (the screen was cleared, say) leaves both sides whole.
+test("an attach rule with nothing in common keeps both sides", () => {
+  const tail = ["a", "b", "── snapshot from 5m ago · live session below ──", "c"];
+  expect(stripMarkers(tail)).toEqual(["a", "b", "c"]);
 });
 
 test("the trimmed rule is dropped too; lookalike output is not", () => {
