@@ -16,9 +16,8 @@
 // written. Command names, event names, CSS classes and file names keep
 // their ssh: renaming them is not this change.
 //
-// The surfaces themselves are pinned where they render: fleetPalette,
-// agentCard, dashboard, newAgent, housekeeping and agentContextCard tests
-// here, and the titlebar chip, workspace menu, connect dialog and tree
+// The surfaces themselves are pinned where they render: the newAgent and
+// agentContextCard tests here, and the titlebar chip, workspace menu, connect dialog and tree
 // delete confirmation in ui/e2e/remoteNaming.test.js.
 import { test, expect } from "bun:test";
 import { readdirSync, readFileSync } from "fs";

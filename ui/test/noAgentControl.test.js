@@ -1,17 +1,14 @@
 // Agent control is out of the UI (owner decision 2026-09-26; see "Agent
 // control leaves the UI" in docs/plans/remote-server.md's Coordinator log).
-// The ⌘⇧A fleet palette is a read-only list that opens (↵) or opens and
-// anchors (⌘↵) an agent; it no longer answers a stalled permission prompt
-// (⌥A allow once, ⌥D deny), stops an agent (⌥⌫) or deletes one (⇧⌥⌫, behind
-// a confirm). New agents still launch from ⌘⇧N and the ⌘⇧P command list.
+// Nothing in the app answers a stalled permission prompt (the old ⌘⇧A
+// palette's ⌥A allow once, ⌥D deny), stops an agent (⌥⌫) or deletes one
+// (⇧⌥⌫); the palette itself is gone too (noFleetNotify.test.js). New agents
+// still launch from ⌘⇧N and the ⌘⇧P command list.
 //
 // The backend commands only those keys (and, before them, the Fleet
 // dashboard, the sessions drawer and the diff inbox) called are deleted
 // everywhere; src-tauri/tests/no_agent_control.rs pins the Rust side. This
-// file pins the UI: no module invokes one of them, and the palette's source
-// has no key handling, confirm or answer row left for them. Its behaviour —
-// the keys do nothing, the hint promises nothing — is pinned in
-// fleetPalette.test.js.
+// file pins the UI: no module invokes one of them.
 import { test, expect } from "bun:test";
 import { readFileSync } from "fs";
 import { join } from "path";
@@ -61,39 +58,8 @@ test("the literal scan sees an invoke", () => {
   // Guards the scan above against passing vacuously.
   const { code } = split('invoke("agent_stop", { agentId }); // "agent_forget"');
   expect(literals(code).map((l) => l.value)).toEqual(["agent_stop"]);
-  // …and the palette still invokes what it keeps.
-  expect(literals(module("fleetPalette.js").code).map((l) => l.value)).toContain("fleet_list");
-});
-
-test("the palette has no ⌥A / ⌥D / ⌥⌫ key handling", () => {
-  const { code } = module("fleetPalette.js");
-  // ⌥A / ⌥D were read by physical key; ⌥⌫ / ⇧⌥⌫ by key name and ⌥.
-  for (const pat of [/\bKeyA\b/, /\bKeyD\b/, /["'`]Backspace["'`]/, /\baltKey\b/, /\bshiftKey\b/]) {
-    expect([String(pat), pat.test(code)]).toEqual([String(pat), false]);
-  }
-  // ↵, ⌘↵, ↑/↓ and esc are still its keys.
-  for (const kept of ['"Enter"', '"Escape"', '"ArrowDown"', '"ArrowUp"', "metaKey"]) {
-    expect([kept, code.includes(kept)]).toEqual([kept, true]);
-  }
-});
-
-test("the palette renders no answer row and asks no confirm", () => {
-  const { code } = module("fleetPalette.js");
-  for (const gone of ["answer-row", "answer-btn", "answer-allow", "answer-deny", "confirmDialog",
-    "WAIT_HINT_OPEN", "answerable", "requestId", "capabilities", "lifecycleCall", "answerPermission",
-    "allow once", "⌥A", "⌥D", "⌥⌫", "⇧⌥⌫"]) {
-    expect([gone, code.includes(gone)]).toEqual([gone, false]);
-  }
-  expect(imports(code).filter((s) => s.endsWith("toast.js"))).toEqual(["./toast.js"]);
-});
-
-test("no comment in the palette describes answering, stopping or deleting as its job", () => {
-  const { comments } = module("fleetPalette.js");
-  const found = comments
-    .split("\n")
-    .map((line, n) => [n + 1, line])
-    .filter(([, line]) => /⌥A|⌥D|⌥⌫|agent_answer_permission|agent_stop|agent_forget|allows the pending/.test(line));
-  expect(found).toEqual([]);
+  // …and review still invokes what it keeps.
+  expect(literals(module("agentReviewUi.js").code).map((l) => l.value)).toContain("agents_list");
 });
 
 /// The KEYMAP table's source, by bracket depth (noFleetNotify.test.js's way).
@@ -109,15 +75,13 @@ function keymapSource() {
   throw new Error("KEYMAP never closes");
 }
 
-test("a new agent is still ⌘⇧N, and a ⌘⇧P command; the palette is still ⌘⇧A", () => {
+test("a new agent is still ⌘⇧N, and a ⌘⇧P command", () => {
   const km = keymapSource();
   const rows = km.split(/\n\s*\{\s*keys:/).slice(1);
   const launch = rows.find((r) => /^\s*"⌘⇧N"/.test(r));
   expect(launch).toBeDefined();
   expect(launch).toMatch(/label:\s*["'`][^"'`]*new agent/i);
   expect(launch).toMatch(/\brun:/); // a run is what makes it a ⌘⇧P command
-  expect(km).toContain("⌘⇧A");
-  expect(km).toContain("openFleetPalette()");
 });
 
 test("the README offers no answer, stop or delete keys", () => {
@@ -128,5 +92,5 @@ test("the README offers no answer, stop or delete keys", () => {
     if (hit) found.push(`README.md:${n + 1}: [${hit}] ${line.trim()}`);
   });
   expect(found).toEqual([]);
-  expect(readme).toContain("⌘⇧A");
+  expect(readme).toContain("⌘⇧Y");
 });

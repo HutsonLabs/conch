@@ -1,6 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod adapters;
 mod agent_context;
 mod agents;
 mod anchors;
@@ -9,7 +8,6 @@ mod claude;
 mod cli;
 mod complete;
 mod disclaim;
-mod fleet;
 mod fonts;
 mod hostspawn;
 mod ide;
@@ -2664,7 +2662,6 @@ fn main() {
             complete::claude_complete_cancel,
             complete::host_facts,
             agents::agents_list,
-            fleet::fleet_list,
             new_agent::new_agent_launch,
             ssh::ssh_probe,
             ssh::ssh_disconnect,

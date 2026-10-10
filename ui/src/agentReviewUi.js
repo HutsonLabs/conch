@@ -10,8 +10,7 @@
 //   ⌥S           stage the hunk              ↩         open the file there
 //   ⌥↩           keep the hunk               ⌥⇧↩       keep the file
 //
-// Opened with ⌘⇧Y (the workspace's agent), from the ⌘⇧A fleet palette (⌘⇧Y
-// on the selected agent) or the command palette. A view tab (editor.js
+// Opened with ⌘⇧Y (the workspace's agent) or the command palette. A view tab (editor.js
 // openViewTab) hosts it; while the agent is still working it re-reads the
 // tree every few seconds, and new changes appear in place.
 //
@@ -58,7 +57,7 @@ import { keymap, Prec, EditorView, gutter, GutterMarker } from "../vendor/codemi
 const READ_BATCH = 8; // files read at once — an SSH host is the slow case
 const LIVE_MS = 3000; // re-check while the agent works
 const IDLE_MS = 15000; // …and, slower, once it has stopped
-const FLEET_EVERY = 5; // ticks between re-reads of the agent's own state
+const AGENT_EVERY = 5; // ticks between re-reads of the agent's own row
 
 /// hut-core's content hash (hex SHA-256) of an empty file.
 const EMPTY_HASH = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
@@ -67,10 +66,17 @@ const NOT_MINE = "Not attributed to this agent — the review won't undo it; ope
 
 // --- which agent ----------------------------------------------------------
 
-/// The fleet entry's host, for keys and labels: null for this machine.
+/// The agent's host, for keys and labels: null for this machine.
 const connOf = (agent) => agent?.conn ?? null;
 const agentLabel = (a) => a?.meta?.label || tildify(a?.meta?.cwd ?? "").split("/").pop() || a?.id || "agent";
-const working = (a) => a?.state === "working" || a?.state === "waiting-on-you";
+const working = (a) => a?.live === true;
+
+/// The agents on `conn`'s host (null: this machine), each stamped with the
+/// conn it was read through — `agents_list` rows don't carry their host.
+async function agentsOn(conn) {
+  const rows = await invoke("agents_list", { conn });
+  return (Array.isArray(rows) ? rows : []).map((a) => ({ ...a, conn }));
+}
 
 /// ⌘⇧Y: close the review in front, else review the active workspace's
 /// agent — the one bound to the anchor, else the latest working in its
@@ -87,22 +93,18 @@ export async function toggleAgentReview() {
     toast("Open a project first — the review shows what its agent changed", "info");
     return;
   }
-  let fleet;
+  let agents;
   try {
-    fleet = await invoke("fleet_list", {});
+    agents = await agentsOn(anchor.connection ?? null);
   } catch (e) {
     toast(`Couldn't list the agents — ${e}`, "err");
     return;
   }
-  const sameHost = (a) => (anchor.connection
-    ? !!a.conn && A.connKey(a.conn) === A.connKey(anchor.connection)
-    : !a.conn);
-  const agents = (fleet?.agents ?? []).filter(sameHost);
   const within = (cwd) => !!cwd && (cwd === anchor.path || cwd.startsWith(anchor.path.replace(/\/$/, "") + "/"));
   const pick = agents.find((a) => a.id === anchor.agentId)
     ?? agents.filter((a) => within(a.meta?.cwd)).sort((x, y) => (y.mtime ?? 0) - (x.mtime ?? 0))[0];
   if (!pick) {
-    toast("No agent has worked in this project — ⌘⇧A lists every agent, and ⌘⇧Y there reviews one", "info");
+    toast("No agent has worked in this project", "info");
     return;
   }
   await reviewAgent(pick);
@@ -112,7 +114,7 @@ export async function toggleAgentReview() {
 
 const open = new Map(); // tab key -> review
 
-/// Open (or bring forward) the review of fleet entry `agent`.
+/// Open (or bring forward) the review of agent `agent` (an agentsOn row).
 export async function reviewAgent(agent) {
   if (!agent?.meta?.cwd) {
     toast(`${agentLabel(agent)} has no working directory to review`, "info");
@@ -313,7 +315,7 @@ const GLYPH = { pending: "●", partial: "◐", kept: "✓", staged: "✓", revi
 const WORD = { kept: "kept", staged: "staged", reviewed: "reviewed", undone: "undone", partial: "", pending: "" };
 
 function createReview(agent, key) {
-  let a = agent; // the fleet entry, refreshed now and then
+  let a = agent; // the agent's row, refreshed now and then
   const conn = connOf(a);
   const cwd = a.meta.cwd.replace(/\/$/, "");
   const state = loadState(a);
@@ -595,14 +597,14 @@ function createReview(agent, key) {
     timer = null;
     if (destroyed) return;
     if (visible() && !busy) {
-      if (++ticks % FLEET_EVERY === 0) {
-        const fleet = await invoke("fleet_list", {}).catch(() => null);
-        const me = fleet?.agents?.find((x) => x.id === a.id && JSON.stringify(x.conn ?? null) === JSON.stringify(conn));
+      if (++ticks % AGENT_EVERY === 0) {
+        const rows = await agentsOn(conn).catch(() => null);
+        const me = rows?.find((x) => x.id === a.id);
         if (me) a = me;
       }
       const stat = await invoke("git_diff_stat", { path: cwd, conn }).catch(() => null);
       // A rewrite that keeps a file's line counts doesn't move the stat;
-      // the agent's stream does, as it writes (re-read every FLEET_EVERY).
+      // the agent's stream does, as it writes (re-read every AGENT_EVERY).
       const next = JSON.stringify([stat?.files ?? null, a.mtime ?? 0]);
       if (stat && next !== sig) {
         sig = next;
@@ -769,7 +771,7 @@ function createReview(agent, key) {
 }
 
 // --- styles --------------------------------------------------------------------
-// Rides along here like the fleet palette's: the .mb shell, .cm-mb-header and
+// Rides along here like newAgent.js's: the .mb shell, .cm-mb-header and
 // .mb-foot come from index.html (#8's multibuffer); this adds the review's
 // turn list, hunk bars, +/− line colours and verdict glyphs. Catppuccin tokens
 // only, so every theme, light ones included, follows.

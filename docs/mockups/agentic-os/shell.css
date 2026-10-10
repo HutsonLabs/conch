@@ -295,7 +295,7 @@ kbd{font-family:var(--font-mono);font-size:0.625rem;border:1px solid var(--borde
 /* modal backdrop: --scrim L119; quick-open sits high (L656-657) */
 .scrim{position:absolute;inset:0;background:var(--scrim)}
 
-/* .qopen: L658-674, verbatim — the fleet palette reuses the ⌘P shell */
+/* .qopen: L658-674, verbatim — the ⌘P shell */
 .qopen{
   position:absolute;left:50%;top:12%;transform:translateX(-50%);
   background:var(--bg-alt);border:1px solid var(--border);

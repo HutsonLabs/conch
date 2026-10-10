@@ -2,9 +2,10 @@
 //! caller go with it (owner decisions 2026-09-26; docs/plans/remote-server.md,
 //! "Coordinator log", "Agent control leaves the UI").
 //!
-//! The ⌘⇧A fleet palette is a read-only list now: ↵ opens an agent, ⌘↵ opens
-//! and anchors it, and nothing answers a stalled permission prompt (⌥A / ⌥D),
-//! stops an agent (⌥⌫) or deletes one (⇧⌥⌫). ui/test/noAgentControl.test.js
+//! Nothing in the app answers a stalled permission prompt (the ⌘⇧A fleet
+//! palette's old ⌥A / ⌥D; the palette itself is gone too, see
+//! tests/no_fleet_notify.rs), stops an agent (⌥⌫) or deletes one (⇧⌥⌫).
+//! ui/test/noAgentControl.test.js
 //! pins the UI half. This suite pins that the commands only those keys, the
 //! Fleet dashboard, the sessions drawer and the diff inbox called are gone
 //! everywhere a command lives — the Tauri registry in main.rs, the web
@@ -12,8 +13,7 @@
 //! along with the code only they ran:
 //!
 //! - `agent_answer_permission`: the answer write path (src/answers.rs and
-//!   `hut_core::answers`), and the fleet entry's `capabilities` and the
-//!   permission detail's `requestId`, which existed to gate and address it;
+//!   `hut_core::answers`);
 //! - `agent_stop`, `agent_forget`, `agents_stop_all`, `agents_clear_all`:
 //!   `hut_core::agents::stop` / `forget` and their scripts (the listing's
 //!   14-day prune still keeps the agents dir from growing);
@@ -26,7 +26,7 @@
 //! The earlier removals (`agent_answer_text`, `claude_agents_registry`,
 //! `usage_fetch`) ride along in the list so none of them comes back.
 //!
-//! What the palette, agent launching, `th agent run` and the remaining
+//! What agent launching, ⌘⇧Y review, `th agent run` and the remaining
 //! routed commands use is pinned as kept.
 //!
 //! A plain-text scan of the sources, like tests/no_fleet_notify.rs: whole-line
@@ -71,31 +71,6 @@ fn code(path: &Path) -> String {
 
 fn app_code(rel: &str) -> String {
     code(&root().join(rel))
-}
-
-/// `app_code` with its top-level `#[cfg(test)] mod … { … }` blocks blanked
-/// too, for scans of a literal the file's own unit tests may name while
-/// asserting it is gone.
-fn prod_code(rel: &str) -> String {
-    let mut in_tests = false;
-    let mut after_attr = false;
-    app_code(rel)
-        .lines()
-        .map(|l| {
-            if in_tests {
-                in_tests = l != "}";
-                return "";
-            }
-            if after_attr && l.starts_with("mod ") && l.ends_with('{') {
-                in_tests = true;
-                after_attr = false;
-                return "";
-            }
-            after_attr = l.trim() == "#[cfg(test)]";
-            l
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 /// Every `.rs` file under `dir`, recursively.
@@ -179,9 +154,9 @@ fn server_sources() -> Vec<PathBuf> {
 fn the_scan_parses_what_it_reads() {
     // Guards every scan below against passing vacuously.
     let commands = tauri_commands();
-    assert!(registered(&commands, "fleet_list") && registered(&commands, "fs_list"), "{commands:?}");
+    assert!(registered(&commands, "agents_list") && registered(&commands, "fs_list"), "{commands:?}");
     let dispatch = dispatch_commands();
-    assert!(dispatch.contains("fs_list") && dispatch.contains("fleet_list"), "{dispatch:?}");
+    assert!(dispatch.contains("fs_list") && dispatch.contains("agents_list"), "{dispatch:?}");
     assert!(hut_proto::caps::command_cap("agents_list").is_some(), "COMMAND_CAPS parsed");
     assert!(has_ident("x(\"agent_stop\")", "agent_stop"));
     assert!(!has_ident("agent_stops", "agent_stop"));
@@ -291,27 +266,10 @@ fn changed_files_is_gone_from_hut_core() {
 }
 
 #[test]
-fn fleet_entries_carry_no_answer_capability_or_request_id() {
-    let adapters = app_code("src/adapters/mod.rs");
-    assert!(adapters.contains("trait AgentAdapter"), "adapters/mod.rs parsed");
-    for gone in ["struct Caps", "fn capabilities(", "answer_permission"] {
-        assert!(!adapters.contains(gone), "adapters/mod.rs still has `{gone}`");
-    }
-    for file in ["src/adapters/claude.rs", "src/adapters/generic.rs"] {
-        let src = prod_code(file);
-        assert!(!src.contains("Caps"), "{file} still offers Caps");
-        assert!(!src.contains("\"requestId\""), "{file} still puts a requestId in the detail");
-    }
-    let fleet = prod_code("src/fleet.rs");
-    assert!(fleet.contains("fn enrich_entry("), "fleet.rs's production half parsed");
-    assert!(!fleet.contains("\"capabilities\""), "fleet.rs still stamps capabilities");
-}
-
-#[test]
-fn what_the_palette_launching_and_the_cli_use_stays() {
+fn what_launching_review_and_the_cli_use_stays() {
     let commands = tauri_commands();
     let dispatch = dispatch_commands();
-    for kept in ["fleet_list", "new_agent_launch", "agents_list", "agent_context", "git_status"] {
+    for kept in ["new_agent_launch", "agents_list", "agent_context", "git_status"] {
         assert!(registered(&commands, kept), "{kept} left the Tauri registry");
         assert!(dispatch.contains(kept), "{kept} left web::dispatch");
     }
@@ -323,7 +281,7 @@ fn what_the_palette_launching_and_the_cli_use_stays() {
         assert!(handlers.contains(&format!("\"{kept}\"")), "hut-server stopped answering {kept}");
     }
     let agents = code(&root().join("crates/hut-core/src/agents.rs"));
-    for kept in ["pub fn list(", "pub fn snapshot(", "pub fn spawn(", "pub fn new_agent_launch("] {
+    for kept in ["pub fn list(", "pub fn spawn(", "pub fn new_agent_launch("] {
         assert!(agents.contains(kept), "hut_core::agents lost `{kept}`");
     }
     // `th agent run` spawns through the app's agents module.

@@ -315,7 +315,7 @@ mod tests {
     #[test]
     fn spawn_output_parses_to_id_and_pid() {
         let out = "ag_m1x2y3abcdef · spawned · pid 4242 · ~/.term-hut/agents/ag_m1x2y3abcdef/\n\
-                   ✓ detached — attach from any device with ⌘⇧A\n";
+                   ✓ detached — it keeps running after this shell exits\n";
         assert_eq!(
             parse_spawn(out),
             (Some("ag_m1x2y3abcdef".into()), Some(4242)),

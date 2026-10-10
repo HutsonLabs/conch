@@ -9,7 +9,7 @@
 #   --cwd DIR missing        hut: --cwd DIR: No such file or directory (os error 2)
 #   --prompt-file F missing  hut: cannot read --prompt-file F: No such file or directory (os error 2)
 #   otherwise                <id> · spawned · pid <pid> · ~/.term-hut/agents/<id>/
-#                            ✓ detached — attach from any device with ⌘⇧A
+#                            ✓ detached — it keeps running after this shell exits
 #
 # Every call is appended to ~/.term-hut/stub-th.log (argv, one per line, then
 # TERM), so a case can check that the printed line ran verbatim.
@@ -49,4 +49,4 @@ fi
 
 id="stubagent$$"
 echo "$id · spawned · pid $$ · ~/.term-hut/agents/$id/"
-echo "✓ detached — attach from any device with ⌘⇧A"
+echo "✓ detached — it keeps running after this shell exits"

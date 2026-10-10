@@ -3,13 +3,13 @@
 // An agent is a process in a directory, and this file is runtime-neutral about
 // which process that is: every dir declares its runtime in meta.jsonl
 // (`{"runtime":"claude"}`), so a reader knows how to interpret the output it
-// finds there (adapters/). What lives here is spawn, list and prune — the
+// finds there. What lives here is spawn, list and prune — the
 // lifecycle, not the conversation.
 //
 // A spawned process no longer lives or dies with the app. It runs `nohup`'d
 // behind a FIFO in $HOME/.term-hut/agents/<agent_id>/, writing its NDJSON
 // stdout to an append-only out.ndjson. Nothing here holds that stream open:
-// readers derive state from the directory on demand (fleet.rs, agent_context.rs).
+// readers derive what they need from the directory on demand (agent_context.rs).
 //
 // This machine's list goes through hut_core::agents, the same
 // code an SSH host's hut-server runs for its agents
@@ -18,6 +18,10 @@
 // snippet below through `sh -c` here.
 
 use std::process::Command;
+
+/// The runtime a dir without a declared one runs: every dir written before
+/// meta.jsonl carried `runtime` is a Claude session.
+pub(crate) const DEFAULT_RUNTIME: &str = "claude";
 
 use crate::ssh::SshConn;
 
@@ -223,8 +227,8 @@ pub struct SpawnParams {
     /// spawn-time meta so any device can render "started by cron" without
     /// attaching.
     pub started_by: String,
-    /// Which runtime this agent runs — the name an adapter is chosen by when
-    /// the fleet reads the dir later (adapters::adapter_for). Empty is
+    /// Which runtime this agent runs, declared in meta.jsonl so no reader of
+    /// the dir has to guess from its bytes. Empty is
     /// `claude`, which is also what every dir written before the field
     /// existed means.
     pub runtime: String,
@@ -245,7 +249,7 @@ impl Default for SpawnParams {
             claude_bin: String::new(),
             env: Vec::new(),
             started_by: "user".into(),
-            runtime: crate::adapters::DEFAULT_RUNTIME.into(),
+            runtime: DEFAULT_RUNTIME.into(),
         }
     }
 }
@@ -304,7 +308,7 @@ fn spawn_args(p: &SpawnParams) -> Result<Vec<String>, String> {
         "--forward-subagent-text".into(),
         // Echo every user turn back on stdout, so out.ndjson holds the
         // user's side of the conversation and not just the agent's. Without
-        // it every reader of the dir — the fleet's state derivation, the
+        // it every reader of the dir — the
         // transcript view — sees answers to questions it cannot show.
         "--replay-user-messages".into(),
         "--permission-mode".into(),
@@ -335,8 +339,8 @@ fn spawn_args(p: &SpawnParams) -> Result<Vec<String>, String> {
     }
     // `stdio` routes tool-permission checks over the stdin/stdout control
     // channel as can_use_tool control_requests: they land in out.ndjson,
-    // where the ⌘⇧A fleet palette can surface them as waiting-on-you (the app
-    // no longer answers them). Without this flag the CLI resolves permissions
+    // where they're on record for any reader of the dir (the app doesn't
+    // answer them). Without this flag the CLI resolves permissions
     // locally and nobody outside the process ever sees them.
     args.push("--permission-prompt-tool".into());
     args.push("stdio".into());
@@ -364,7 +368,7 @@ fn spawn_meta(p: &SpawnParams) -> String {
         "started_by": p.started_by,
         // Declared at spawn so no later reader has to guess from the bytes.
         "runtime": if p.runtime.trim().is_empty() {
-            crate::adapters::DEFAULT_RUNTIME
+            DEFAULT_RUNTIME
         } else {
             p.runtime.trim()
         },
@@ -475,8 +479,8 @@ mod liveness_tests {
         format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default())
     }
 
-    // One agent's row as hut-core's listing reports it (the app's agents_list,
-    // and through it fleet_list, answers from it), under the scratch $HOME.
+    // One agent's row as hut-core's listing reports it (the app's agents_list
+    // answers from it), under the scratch $HOME.
     fn listed(home: &Path, id: &str) -> serde_json::Value {
         let host = hut_core::agents::Host { home: home.to_path_buf(), path: std::env::var("PATH").unwrap_or_default() };
         let rows = hut_core::agents::list(&host).expect("list agents");
@@ -759,7 +763,7 @@ mod headless_spawn_tests {
     fn provenance_roundtrips_from_spawn_to_an_unattached_reader() {
         // The #24 contract end to end: spawn writes started_by/started_at in
         // meta and the script appends the executing host's name; hut-core's
-        // listing — the exact path agents_list and fleet_list read — must hand
+        // listing — the exact path agents_list reads — must hand
         // all three back without anyone ever attaching.
         let home = temp_home("prov");
         let p = SpawnParams {

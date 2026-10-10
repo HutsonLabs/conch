@@ -12,7 +12,7 @@
 // Opened by claiming the cancelable `new-agent-open` CustomEvent (keys.js
 // dispatches it from ⌘⇧N, which is also a ⌘⇧P command; the detail may carry
 // {cwd, host, conn} to prefill the workspace). The launched agent lands in
-// ~/.term-hut/agents on its host and shows up in the ⌘⇧A fleet palette;
+// ~/.term-hut/agents on its host, where ⌘⇧Y review finds it;
 // closing this window — or the whole app — doesn't touch it.
 //
 // Styles ride along in an injected module stylesheet (the agentContextCard.js
@@ -27,7 +27,7 @@ import { copyText } from "./clipboard.js";
 import { allAnchors, activeAnchor } from "./anchors.js";
 import { getSetting, setSettings } from "./settings.js";
 
-// The data leg, seamed like fleetPalette.js: bun's suite shares one module
+// The data leg, seamed: bun's suite shares one module
 // registry, so tests inject their own invoke instead of fighting over the
 // tauri.js stub.
 let call = (cmd, args) => invoke(cmd, args);
@@ -69,7 +69,7 @@ export const WHEN_NOTE = "a schedule is just cron on the host calling the same c
 export const FOOT_NOTE = "the dialog is sugar over the CLI — the agent outlives this window";
 export const CANCEL_LABEL = "cancel";
 export const LAUNCH_LABEL = "launch agent ↵";
-export const LOCAL_HOST_TAG = "this mac"; // fleet.rs LOCAL_TAG, verbatim
+export const LOCAL_HOST_TAG = "this mac";
 // The schedule expansion has no mockup frame; its copy is honest about what
 // term.hut will and won't do (writing the user's crontab is out of scope).
 export const CRON_LAUNCH_LABEL = "copy cron line ↵";
@@ -220,17 +220,25 @@ export function initNewAgent() {
 const recentKey = (conn, path) =>
   `${conn ? `${conn.user ?? ""}@${conn.host}` : "local"}|${path}`;
 
-/// The host tag a conn wears, in fleet.rs's vocabulary (the fleet host list,
-/// when the caller passes one, has the tag the backend gave it).
-function tagForConn(conn, hosts = []) {
-  if (!conn) return LOCAL_HOST_TAG;
-  const hit = hosts.find((h) => {
-    const c = h?.conn;
-    if (!c || !conn) return false;
-    return c.host === conn.host && (c.user ?? null) === (conn.user ?? null);
-  });
-  if (hit) return hit.tag;
-  return `remote ${conn.host}`;
+/// The host tag a conn wears: `this mac`, or `remote <host>`.
+function tagForConn(conn) {
+  return conn ? `remote ${conn.host}` : LOCAL_HOST_TAG;
+}
+
+/// The hosts the dialog offers: this machine, then every host an open
+/// workspace lives on, once each.
+function knownHosts() {
+  const out = [{ tag: LOCAL_HOST_TAG, conn: null }];
+  const seen = new Set();
+  for (const a of allAnchors()) {
+    const c = a.connection;
+    if (!c?.host) continue;
+    const key = `${c.user ?? ""}@${c.host}:${c.port ?? ""}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ tag: tagForConn(c), conn: c });
+  }
+  return out;
 }
 
 // --- the dialog ---------------------------------------------------------------
@@ -262,7 +270,6 @@ class NewAgentDialog {
     this.model = getSetting("agentModel");
     this.effort = getSetting("agentEffort");
     this.perm = getSetting("agentPermMode");
-    this.hosts = []; // fleet_list's host vocabulary, once it answers
   }
 
   open() {
@@ -335,7 +342,6 @@ class NewAgentDialog {
     this.releaseDialog = asDialog(this.overlay, this.panel, { label: TITLE });
     this.paint();
     this.promptEl.focus();
-    this.loadFleet();
   }
 
   // --- fields ---
@@ -485,23 +491,8 @@ class NewAgentDialog {
 
   // --- data ---
 
-  /// Host vocabulary + recent agent cwds, from one fleet_list. Fire-and-forget:
-  /// the dialog is fully usable before (and without) the answer.
-  async loadFleet() {
-    let data = null;
-    try {
-      data = await call("fleet_list", {});
-    } catch {
-      return;
-    }
-    if (this.closed || !data) return;
-    this.hosts = Array.isArray(data.hosts) ? data.hosts : [];
-    this.agents = Array.isArray(data.agents) ? data.agents : [];
-    this.renderRecent();
-  }
-
-  /// The `recent` pills: anchored workspaces first (they are what the user
-  /// deliberately pinned), then the cwds of known agents across the fleet.
+  /// The `recent` pills: the anchored workspaces, which are what the user
+  /// deliberately pinned.
   recentEntries() {
     const seen = new Set();
     const out = [];
@@ -513,7 +504,6 @@ class NewAgentDialog {
       out.push({ path, conn: conn ?? null });
     };
     for (const a of allAnchors()) push(a.path, a.connection ?? null);
-    for (const a of this.agents ?? []) push(a.meta?.cwd, a.conn ?? null);
     return out;
   }
 
@@ -539,16 +529,14 @@ class NewAgentDialog {
       }
       b.addEventListener("click", () => {
         this.pathEl.value = tildify(r.path);
-        this.setHost({ tag: tagForConn(r.conn, this.hosts), conn: r.conn });
+        this.setHost({ tag: tagForConn(r.conn), conn: r.conn });
       });
       this.recentEl.appendChild(b);
     }
   }
 
   hostMenu(ev) {
-    const hosts = this.hosts.length
-      ? this.hosts
-      : [{ tag: LOCAL_HOST_TAG, conn: null, kind: "local" }];
+    const hosts = knownHosts();
     showMenuBelow(ev, this.hostBtn, hosts.map((h) => ({
       label: (h.tag === this.host.tag ? "✓ " : "  ") + h.tag,
       run: () => this.setHost({ tag: h.tag, conn: h.conn ?? null }),
@@ -665,7 +653,7 @@ class NewAgentDialog {
         toast(`prompt written to ${promptPath} — cron line copied for ${this.host.tag}`, "ok");
       } else {
         const id = r?.agentId ?? "agent";
-        toast(`${id} · spawned on ${this.host.tag} — ⌘⇧A finds it`, "ok");
+        toast(`${id} · spawned on ${this.host.tag}`, "ok");
       }
       this.close();
     } catch (e) {

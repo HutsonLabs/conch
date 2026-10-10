@@ -13,7 +13,6 @@
 import { settings, setSettings, DEFAULTS } from "./settings.js";
 import { div, el } from "./dom.js";
 import { asDialog } from "./a11y.js";
-import { openFleetPalette } from "./fleetPalette.js";
 import { editorSheetRows, yieldsToEditor } from "./editorKeymap.js";
 import { openCommandPalette } from "./commandPalette.js";
 import { openProjectPicker } from "./projectPicker.js";
@@ -144,18 +143,13 @@ export const KEYMAP = [
         run: () => document.getElementById("files-toggle").click() },
       { keys: "⌘P", label: "Switch project", on: ["p"], menu: "switch-project", run: () => openProjectPicker() },
       { keys: "⌘O", label: "Quick open a file", on: ["o"], menu: "quick-open", run: () => api.quickOpen() },
-      // Bound on the capital, like ⌘⇧A below — and, VS Code's other spelling
+      // Bound on the capital, like ⌘⇧F below — and, VS Code's other spelling
       // of it, on F1 (handled ahead of the table in onKey: it has no ⌘).
       // Command history had ⌘⇧P; it moved to ⌘⇧H, because a palette that
       // teaches the shortcuts has to sit on the one shortcut people already
       // know, from every panel.
       { keys: "⌘⇧P F1", label: "Command palette — every command, with its key", on: ["P"],
         run: () => openCommandPalette() },
-      // Bound on the capital, like ⌘⇧F below. Imported directly rather than
-      // routed through main.js's action table: the palette owns its whole
-      // surface and opens over whatever panel is up.
-      { keys: "⌘⇧A", label: "Agents everywhere — the fleet palette", on: ["A"],
-        run: () => openFleetPalette() },
       // The agent change review (agentReviewUi.js, #3): the workspace's
       // agent's changes, per turn and per hunk, to keep, stage or undo; the
       // same chord closes it. The mockup's ⌘⇧R is Reconnect's (Recovery,
@@ -167,7 +161,7 @@ export const KEYMAP = [
       // graph is the editor's.
       { keys: "⌘⇧Y", label: "Review the agent's changes — keep, stage or undo each hunk", on: ["Y"],
         run: () => import("./agentReviewUi.js").then((m) => m.toggleAgentReview()) },
-      // The new-agent dialog (newAgent.js), bound on the capital like ⌘⇧A.
+      // The new-agent dialog (newAgent.js), bound on the capital like ⌘⇧F.
       // Sent as the `new-agent-open` event initNewAgent claims rather than
       // imported: the dialog's graph has no business loading with the keymap.
       { keys: "⌘⇧N", label: "Launch a new agent", on: ["N"], menu: "new-agent",
@@ -188,7 +182,7 @@ export const KEYMAP = [
       { keys: "⌘↩", label: "In search: open every result as one editable buffer" },
       { keys: "⌘F", label: "Find in the terminal",
         on: ["f"], guard: () => !!findTarget(), run: () => api.openFind(findTarget()) },
-      // ⌘⇧/ — ⌘? — bound on the shifted character like ⌘⇧A. It was ⌘/, which
+      // ⌘⇧/ — ⌘? — bound on the shifted character like ⌘⇧F. It was ⌘/, which
       // the editor needs for toggle-comment (editorKeymap.js): a global,
       // unguarded ⌘/ stole the one chord every code editor shares.
       { keys: "⌘⇧/", label: "This cheat sheet", on: ["?"], run: () => toggleCheatSheet() },

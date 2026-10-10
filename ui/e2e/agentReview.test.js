@@ -67,13 +67,10 @@ async function boot(extra = []) {
       rev: 1, anchors: [{ id: "p1", path: ROOT, lastUsed: 1, agentId: AGENT }], activeAnchorId: "p1",
     }));
     b.on("fs_list", () => ({ entries: [], capped: false, total: 0 }));
-    b.on("fleet_list", () => ({
-      hosts: [{ key: "local", tag: "this mac", kind: "local", stale: false }],
-      agents: [{
-        id: AGENT, host: "this mac", hostKey: "local", hostKind: "local", live: true, mtime: Math.floor(Date.now() / 1000),
-        state: "working", meta: { cwd: ROOT, label: "split ratios", started_at: Math.floor(started / 1000) },
-      }],
-    }));
+    b.on("agents_list", () => [{
+      id: AGENT, live: true, pid: 4242, bytes: 0, mtime: Math.floor(Date.now() / 1000),
+      meta: { cwd: ROOT, label: "split ratios", started_at: Math.floor(started / 1000) },
+    }]);
     // Changes against HEAD, as hut_core::repo::review_base reads them: the
     // listing, or with `heads` just those files with HEAD's text.
     b.on("git_review_base", ({ path, heads }) => ({

@@ -55,7 +55,7 @@
 //   as the SSH arm does), not the Mac's `/bin/zsh -lc`.
 //
 // The `agents` capability is the daemon host's agents and Claude Code CLI:
-// the new-agent launch, the listing (the fleet palette's per-host leg), the
+// the new-agent launch, the listing (⌘⇧Y review's leg on this host), the
 // context card and the CLI's folder trust, all with the daemon's `$HOME` and
 // `$PATH`. Nothing stops, deletes or answers an agent from the app.
 //
@@ -660,25 +660,7 @@ fn agent(cmd: &str, a: &Args) -> Result<Value, RemoteError> {
                 serde_json::from_value(a.0.clone()).map_err(|e| bug(format!("new_agent_launch: bad args: {e}")))?;
             reply(agents::new_agent_launch(&host()?, &req))
         }
-        // The fleet listing asks for each agent's dir snapshot as well
-        // (`snapshots: true`), which the app derives the agent's state from.
-        "agents_list" => {
-            let host = host()?;
-            let mut rows = agents::list(&host).map_err(failed)?;
-            if a.get::<Option<bool>>("snapshots")? == Some(true) {
-                for row in &mut rows {
-                    if let Some(snap) = row["id"].as_str().and_then(|id| agents::snapshot(&host, id)) {
-                        row["snapshot"] = json!({
-                            "outTail": snap.out_tail,
-                            "errTail": snap.err_tail,
-                            "heartbeat": snap.heartbeat,
-                            "exitCode": snap.exit_code,
-                        });
-                    }
-                }
-            }
-            Ok(json!(rows))
-        }
+        "agents_list" => reply(agents::list(&host()?)),
         "agent_context" => reply(agent_context::agent_context(&home()?, &a.get::<String>("cwd")?)),
         "claude_trust_status" => reply(claude_cli::trust_status(&home()?, &a.get::<String>("path")?)),
         "claude_trust_grant" => done(claude_cli::trust_grant(&home()?, &a.get::<String>("path")?)),

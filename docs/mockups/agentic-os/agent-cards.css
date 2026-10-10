@@ -1,5 +1,4 @@
-/* agent cards — proposal-new components for the fleet dashboard, shared by
-   05-agent-cards.html (the specimen sheet) and 06-dashboard.html (the panel).
+/* agent cards — proposal components, drawn on by 08-new-agent.html.
    Every value draws on shell.css tokens. The card echoes shipped patterns
    wherever one exists: .toast's state-tinted left border, .chat-input-box's
    surface-on-mantle depth, and the composer's context row — model chip, ring

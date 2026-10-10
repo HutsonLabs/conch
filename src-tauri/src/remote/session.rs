@@ -666,12 +666,6 @@ impl Sessions {
         }
     }
 
-    /// Whether `conn` has a session and it is connected now. Asking starts
-    /// nothing: a host nobody opened a workspace on stays without one.
-    pub fn is_connected(&self, conn: &SshConn) -> bool {
-        self.sessions.lock().unwrap().contains_key(conn) && self.state(conn)["state"] == "connected"
-    }
-
     /// Run the remedy named `remedy` (a `hut_proto::Remedy` in its wire form,
     /// `retry`, or by its variant name, `Retry`) for `conn`: `Retry` starts a
     /// new round of attempts, `ReinstallServer` and `UploadInsteadOfDownload`

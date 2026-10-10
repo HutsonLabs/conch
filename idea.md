@@ -4,7 +4,7 @@ I analyzed the frontend (ui/, ~250 KB of hand-written vanilla JS across 32 modul
 ui/vendor is 2.4 MB: CodeMirror 1.2 MB, xterm 736 KB, Catppuccin icons 535 KB. Your own source is ~250 KB. The shipped dmg is 5.4 MB. So a few KB of new JS is noise; a 15–40 KB vendored addon is <1% of the bundle.
 
 ## Tier 1 — zero new dependencies, high value
-1. A real keyboard layer. Today the app has exactly one global shortcut: ⌘, (ui/src/main.js:188). Everything else — toggling panels, resizing, switching workspace — is mouse-only, in an app whose whole premise is a terminal. A ~60-line ui/src/keys.js registering on window (capture phase, bailing when settingsModal/sshModal is open, since those already capture at ui/src/settingsModal.js:167 and ui/src/sshModal.js:69) buys: ⌘1/⌘2/⌘3 → showPanel("terminal"|"editor"|"fleet") — setPanel already exists and persists (main.js:158)
+1. A real keyboard layer. Today the app has exactly one global shortcut: ⌘, (ui/src/main.js:188). Everything else — toggling panels, resizing, switching workspace — is mouse-only, in an app whose whole premise is a terminal. A ~60-line ui/src/keys.js registering on window (capture phase, bailing when settingsModal/sshModal is open, since those already capture at ui/src/settingsModal.js:167 and ui/src/sshModal.js:69) buys: ⌘1/⌘2 → showPanel("terminal"|"editor") — setPanel already exists and persists (main.js:158)
   ⌘B → sidebar toggle (#files-toggle already wired)
   ⌘+ / ⌘- / ⌘0 → terminal font size. setSettings({termFontSize}) already re-measures and refits live (main.js:208–213) — this is a 6-line handler.
   ⌘K → term.clear()

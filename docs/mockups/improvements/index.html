@@ -425,7 +425,7 @@
       <div class="status"><span><kbd>j</kbd><kbd>k</kbd> hunks</span><span><kbd>]f</kbd> next file</span><span><kbd>⌘⇧R</kbd> close</span><span class="sp">agent still running · new changes appear live</span></div>
     </div>
     <div class="notes">
-      <div class="note"><h4>Why term.hut</h4><p>The fleet palette shows a diffstat, but nothing there helps you decide what to keep. Detached agents finish while you're away, so a review queue you go through on return fits the app better than an editor's live accept/reject prompt.</p></div>
+      <div class="note"><h4>Why term.hut</h4><p>Nothing in the app helps you decide what to keep. Detached agents finish while you're away, so a review queue you go through on return fits the app better than an editor's live accept/reject prompt.</p></div>
       <div class="note"><h4>How</h4><ul><li>Hunks come from <code>git diff</code> against a snapshot taken when the turn started (<code>gitSnapshot.js</code>)</li><li>Turns and their rationale come from <code>out.ndjson</code> tool_use records, read-only</li><li>Undo is a reverse patch, the same mechanism as <code>git_unstage_hunk</code></li></ul></div>
       <div class="note"><h4>Principle check</h4><p>term.hut never answers the agent. It only acts on files in git, which it already does. Works the same over SSH, because the snapshot and the patch both run on the anchor's host.</p></div>
     </div>
@@ -605,7 +605,7 @@
       <div class="chips"><span class="chip"><b>iTerm2</b> Broadcast Input (<kbd>⌘⇧I</kbd>)</span><span class="chip"><b>tmux</b> <code>synchronize-panes</code></span><span class="chip"><b>Terminator</b> / <b>Tabby</b> broadcast groups</span></div>
     </div>
     <div class="win">
-      <div class="tb"><div class="lights"><i></i><i></i><i></i></div><div class="tabs"><span class="tab on">fleet-upgrade</span></div><span class="anchor"><b>4 panes</b> · 3 hosts</span></div>
+      <div class="tb"><div class="lights"><i></i><i></i><i></i></div><div class="tabs"><span class="tab on">deps-upgrade</span></div><span class="anchor"><b>4 panes</b> · 3 hosts</span></div>
       <div class="bcbar">⚡ Broadcasting to 3 of 4 panes<span class="sp"><span class="btn">⌘-click a pane to add or remove</span><span class="btn no">Stop <kbd>⌘⇧I</kbd></span></span></div>
       <div class="grid4" style="height:300px">
         <div class="pane bc"><div class="ph">● build-01<span class="sp">ubuntu 24.04</span></div><div class="term"><span class="prompt"></span>sudo apt-get update &amp;&amp; sudo apt-get install -y tmux<span class="caret"></span></div></div>

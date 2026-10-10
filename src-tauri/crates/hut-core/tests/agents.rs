@@ -1,8 +1,8 @@
 //! hut-core agents (plan Phase 6, T6.4): the agent dir, spawn, the
-//! listing, the fleet's dir snapshot, and the new-agent dialog's launch, all against a temp `$HOME` with stub `claude` and `th`
+//! listing, and the new-agent dialog's launch, all against a temp `$HOME` with stub `claude` and `th`
 //! binaries on the host's PATH.
 //!
-//! The expectations are the app's agents.rs / new_agent.rs / fleet.rs
+//! The expectations are the app's agents.rs / new_agent.rs
 //! (their unit tests, ported) and the conformance suite's
 //! `new_agent_launch_*` cases, which the peer characterization ran with the
 //! real `th agent run` and a stub `claude`. Here `th` is the sshd
@@ -20,7 +20,7 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use hut_core::agents::{self, DirSnapshot, Host, LaunchReport, LaunchRequest, SpawnParams};
+use hut_core::agents::{self, Host, LaunchReport, LaunchRequest, SpawnParams};
 use hut_core::CoreError;
 use serde_json::{json, Value};
 
@@ -354,44 +354,6 @@ fn liveness_follows_the_fingerprint() {
     assert!(rows.iter().all(|r| r["live"] == false), "{rows:?}");
 }
 
-// --- snapshot -----------------------------------------------------------------
-
-/// The fleet's derivation inputs: the last 64 KiB of out.ndjson, the last
-/// 8 KiB of err.log, the heartbeat and exit code when recorded.
-#[test]
-fn snapshot_reads_the_tails() {
-    let fx = Fx::new("snap");
-    let d = fx.fake_agent("ag_snap1", &[json!({})], 0, now());
-    // 5000 lines of 15 bytes: bigger than the 64 KiB cap, so it's exercised.
-    let out: String = (0..5000).map(|i| format!("{{\"n\":{i:08}}}\n")).collect();
-    assert!(out.len() > 64 * 1024, "the fixture must exceed the cap");
-    std::fs::write(d.join("out.ndjson"), &out).unwrap();
-    let err: String = (0..1000).map(|i| format!("err {i:05}\n")).collect();
-    assert!(err.len() > 8 * 1024, "the fixture must exceed the cap");
-    std::fs::write(d.join("err.log"), &err).unwrap();
-    std::fs::write(d.join("heartbeat"), "1700000000\n").unwrap();
-    std::fs::write(d.join("exit_code"), "3\n").unwrap();
-
-    let s = agents::snapshot(&fx.host, "ag_snap1").unwrap();
-    assert_eq!(s.out_tail, out[out.len() - 64 * 1024..]);
-    assert_eq!(s.err_tail, err[err.len() - 8 * 1024..]);
-    assert_eq!((s.heartbeat, s.exit_code), (Some(1_700_000_000), Some(3)));
-}
-
-/// Small files come back whole; missing ones are empty; no dir is None.
-#[test]
-fn snapshot_of_a_fresh_or_missing_dir() {
-    let fx = Fx::new("snap-fresh");
-    let d = fx.fake_agent("ag_fresh1", &[json!({})], 0, now());
-    std::fs::write(d.join("out.ndjson"), "{\"a\":1}\n").unwrap();
-    assert_eq!(
-        agents::snapshot(&fx.host, "ag_fresh1"),
-        Some(DirSnapshot { out_tail: "{\"a\":1}\n".into(), ..Default::default() })
-    );
-    assert_eq!(agents::snapshot(&fx.host, "ag_none1"), None);
-    assert_eq!(agents::snapshot(&fx.host, "../agents"), None);
-}
-
 // --- new_agent_launch -----------------------------------------------------------
 
 const PROMPT: &str = "check the $HOME `tree` and don't \"stop\"\nsecond line";
@@ -513,7 +475,7 @@ fn launch_runs_the_printed_line() {
         r.report,
         [
             format!("{id} · spawned · pid {pid} · ~/.term-hut/agents/{id}/"),
-            "✓ detached — attach from any device with ⌘⇧A".to_string(),
+            "✓ detached — it keeps running after this shell exits".to_string(),
         ]
     );
     let home = fx.home().display().to_string();

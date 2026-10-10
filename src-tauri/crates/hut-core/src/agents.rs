@@ -1,8 +1,8 @@
 // agents: detached agents on this machine (plan, "Capabilities": `agents`),
-// from src-tauri/src/agents.rs, new_agent.rs and fleet.rs's dir snapshot.
+// from src-tauri/src/agents.rs and new_agent.rs.
 // See docs/detached-agents.md for the design. The app's local list runs
-// through here; its spawn, the new-agent launch and the
-// fleet snapshot still run the app's own copies of the same snippets.
+// through here; its spawn and the new-agent launch still run the app's own
+// copies of the same snippets.
 //
 // An agent is a process in a directory: `$HOME/.term-hut/agents/<id>/`
 // holds the FIFO it reads (`in`), its NDJSON stream (`out.ndjson`),
@@ -17,8 +17,8 @@
 // prompt under `~/.term-hut/prompts/` and runs the printed
 // `th agent run …` line verbatim, after refusing anything that isn't one.
 
-use std::io::{Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::io::Read;
+use std::path::PathBuf;
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
@@ -34,13 +34,6 @@ pub const PROMPT_DIR: &str = ".term-hut/prompts";
 
 /// Dead agents untouched for this long are pruned by `list`.
 const PRUNE_AFTER_SECS: u64 = 14 * 24 * 60 * 60;
-
-/// How much of out.ndjson a snapshot carries: enough for the state
-/// derivation's window, bounded so a long transcript isn't read whole.
-pub(crate) const OUT_TAIL_CAP: u64 = 64 * 1024;
-
-/// How much of err.log a snapshot carries.
-const ERR_TAIL_CAP: u64 = 8 * 1024;
 
 /// The runtime a dir declares when nobody said otherwise.
 const DEFAULT_RUNTIME: &str = "claude";
@@ -367,8 +360,8 @@ fn spawn_args(p: &SpawnParams) -> Result<Vec<String>, CoreError> {
         args.push("--settings".into());
         args.push(format!(r#"{{"crossSessionInbound":"{v}"}}"#));
     }
-    // Tool-permission checks over the stdin/stdout control channel, where the
-    // ⌘⇧A fleet palette can surface them and an answer can be written back.
+    // Tool-permission checks over the stdin/stdout control channel, so they
+    // land in out.ndjson rather than being resolved inside the process.
     args.push("--permission-prompt-tool".into());
     args.push("stdio".into());
     if let Some(id) = p.resume.as_deref().filter(|s| !s.is_empty()) {
@@ -456,51 +449,6 @@ fn merge_meta(meta: Option<&Value>) -> Value {
         }
     }
     Value::Object(acc)
-}
-
-// --- snapshot --------------------------------------------------------------------------
-
-/// The inputs an agent's fleet state is derived from.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct DirSnapshot {
-    /// The last 64 KiB of out.ndjson.
-    pub out_tail: String,
-    /// The last 8 KiB of err.log.
-    pub err_tail: String,
-    pub heartbeat: Option<u64>,
-    pub exit_code: Option<i32>,
-}
-
-/// Snapshot one agent's dir, or None when there is no such dir (or the id
-/// isn't an agent id).
-pub fn snapshot(host: &Host, id: &str) -> Option<DirSnapshot> {
-    if !valid_id(id) {
-        return None;
-    }
-    let dir = host.home.join(AGENTS_DIR).join(id);
-    if !dir.is_dir() {
-        return None;
-    }
-    let number = |name: &str| std::fs::read_to_string(dir.join(name)).ok();
-    Some(DirSnapshot {
-        out_tail: read_tail(&dir.join("out.ndjson"), OUT_TAIL_CAP),
-        err_tail: read_tail(&dir.join("err.log"), ERR_TAIL_CAP),
-        heartbeat: number("heartbeat").and_then(|s| s.trim().parse().ok()),
-        exit_code: number("exit_code").and_then(|s| s.trim().parse().ok()),
-    })
-}
-
-/// The tail of `path`, at most `cap` bytes, lossily. A missing file is an
-/// empty tail: err.log may not exist yet, and absence is not an error here.
-pub(crate) fn read_tail(path: &Path, cap: u64) -> String {
-    let Ok(mut f) = std::fs::File::open(path) else { return String::new() };
-    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-    if len > cap {
-        let _ = f.seek(SeekFrom::Start(len - cap));
-    }
-    let mut buf = Vec::new();
-    let _ = f.take(cap).read_to_end(&mut buf);
-    String::from_utf8_lossy(&buf).into_owned()
 }
 
 // --- new_agent_launch --------------------------------------------------------------------
@@ -636,6 +584,7 @@ pub fn new_agent_launch(host: &Host, req: &LaunchRequest) -> Result<LaunchReport
 #[cfg(test)]
 mod liveness_tests {
     use super::*;
+    use std::path::Path;
     use std::process::Child;
 
     // A scratch $HOME with one populated agent dir, unique per test.

@@ -1,20 +1,7 @@
-/* Agent state and chip classes, shared by the surfaces that still describe an
-   agent: the ⌘⇧A fleet palette (ui/src/fleetPalette.js) wears the state
-   chips, and the new-agent dialog (ui/src/newAgent.js) the model chip and
-   the remote glyph. Ported from docs/mockups/agentic-os/agent-cards.css (the
-   approved spec, written against the app's real tokens). Everything else the
-   palette needs rides in its own injected stylesheet; this file is only what
-   more than one surface could reach for, so it stays global. */
-
-/* state chips (shell.css proposal), tinted like .agent-pill.needs-input:
-   working = green (the app's working color), blocked = accent, done = green
-   wash, error = red, dead = border-strong. */
-.state-chip{flex:none;align-self:center;padding:1px 0.4375rem;border-radius:999px;font-size:0.625rem;line-height:1.5}
-.st-working{background:color-mix(in srgb,var(--green) 15%,transparent);color:var(--green)}
-.st-wait{background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--text)}
-.st-done{background:color-mix(in srgb,var(--green) 15%,transparent);color:var(--green)}
-.st-err{background:color-mix(in srgb,var(--red) 15%,transparent);color:var(--red)}
-.st-dead{background:color-mix(in srgb,var(--border-strong) 20%,transparent);color:var(--ctp-overlay1)}
+/* Agent chip classes the new-agent dialog (ui/src/newAgent.js) wears: the
+   model chip and the remote glyph. Ported from
+   docs/mockups/agentic-os/agent-cards.css (the approved spec, written against
+   the app's real tokens). */
 
 /* model chip: the composer's `opus[1m]` chip */
 .model-chip{font-family:var(--font-mono);font-size:0.625rem;color:var(--text);

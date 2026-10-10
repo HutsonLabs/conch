@@ -3,7 +3,7 @@
 // The provider is the user's own `claude` binary in headless print mode —
 // never an HTTP call of ours. PRODUCT.md: the app "contains zero Anthropic
 // auth code"; the CLI reads its own keychain and ~/.claude credentials, and
-// we inherit that by spawning it (find_claude, as the fleet does). The price
+// we inherit that by spawning it (find_claude, as agent launches do). The price
 // of that is a whole process per suggestion — seconds, not milliseconds — so
 // this module is mostly about not waiting for the wrong one:
 //

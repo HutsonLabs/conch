@@ -8,7 +8,7 @@
 <link rel="stylesheet" href="shell.css" />
 <link rel="stylesheet" href="agent-cards.css" />
 <style>
-  /* The new-agent flow: the dashboard's "new agent" button opens this modal.
+  /* The new-agent flow: ⌘⇧N opens this modal.
      Four questions — where, what, called what, run how — then launch. The
      dialog is sugar over `hut agent run` (stage 4's entrypoint) and prints
      the exact command it will run, so approving the dialog approves the CLI
@@ -109,7 +109,7 @@
 <header class="mk-banner">
   <a class="mk-back" href="index.html">&larr; all mockups</a>
   <span class="mk-title">new agent — where, what, run how, launch</span>
-  <span class="mk-stage">dashboard · flow</span>
+  <span class="mk-stage">launch · flow</span>
 </header>
 
 <div class="tw">
@@ -136,9 +136,6 @@
 
     <button class="tw-tool" title="Search files (⌘P)">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 10m-7 0a7 7 0 1 0 14 0a7 7 0 1 0 -14 0"/><path d="M21 21l-6 -6"/></svg>
-    </button>
-    <button class="tw-tool active" title="Fleet dashboard (⌘⇧D)">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10"><path d="M8.4 21H4.6A1.6 1.6 0 0 1 3 19.4v-3.8A1.6 1.6 0 0 1 4.6 14h3.8a1.6 1.6 0 0 1 1.6 1.6v3.8A1.6 1.6 0 0 1 8.4 21m11 0h-3.8a1.6 1.6 0 0 1-1.6-1.6v-3.8a1.6 1.6 0 0 1 1.6-1.6h3.8a1.6 1.6 0 0 1 1.6 1.6v3.8a1.6 1.6 0 0 1-1.6 1.6m-11-11H4.6A1.6 1.6 0 0 1 3 8.4V4.6A1.6 1.6 0 0 1 4.6 3h3.8A1.6 1.6 0 0 1 10 4.6v3.8A1.6 1.6 0 0 1 8.4 10m8.43-2.684l.476 1.908c.05.202.337.202.388 0l.477-1.908a.2.2 0 0 1 .145-.145l1.908-.477c.202-.05.202-.338 0-.388l-1.908-.477a.2.2 0 0 1-.145-.145l-.477-1.908c-.05-.202-.337-.202-.388 0l-.477 1.908a.2.2 0 0 1-.145.145l-1.908.477c-.202.05-.202.338 0 .388l1.908.477a.2.2 0 0 1 .145.145"/></svg>
     </button>
     <button class="tw-tool" title="Notifications">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 5a2 2 0 1 1 4 0a7 7 0 0 1 4 6v3a4 4 0 0 0 2 3h-16a4 4 0 0 0 2 -3v-3a7 7 0 0 1 4 -6"/><path d="M9 17v1a3 3 0 0 0 6 0v-1"/></svg>

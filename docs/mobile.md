@@ -31,8 +31,6 @@ titlebar. On iPad it *is* the Mac app, in an iPadOS 27 window.
 - **Push notifications or alerts outside the app** (removed 09-26, declined again 10-08).
 - **Approve, stop or delete agent buttons.** The app is a viewer, not the
   owner, so you answer in the TUI.
-- **Fleet.** The feature was stripped; there's no fleet tab, sheet or ⌘⇧A
-  palette on any mobile layout.
 - **Split terminals.** One tmux window per terminal tab, on iPhone and iPad.
 - A split editor; drawing and BPMN editing (they open as read-only previews).
 

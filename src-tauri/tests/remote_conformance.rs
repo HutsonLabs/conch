@@ -1477,7 +1477,7 @@ mod cases {
             r["report"],
             json!([
                 format!("{id} · spawned · pid {pid} · ~/.term-hut/agents/{id}/"),
-                "✓ detached — attach from any device with ⌘⇧A",
+                "✓ detached — it keeps running after this shell exits",
             ])
         );
         assert_eq!(c.fx.cat(&pp.replacen('~', c.fx.home(), 1)), PROMPT);

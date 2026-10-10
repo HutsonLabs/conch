@@ -1,5 +1,5 @@
 //! T6.4: hut-server serves `agents` (docs/plans/remote-server.md, Phase 6):
-//! the new-agent dialog's launch and the fleet listing, run
+//! the new-agent dialog's launch and the agent listing, run
 //! through `hut_core::agents` on the daemon's host, with the daemon's
 //! `$HOME` (whose `.term-hut/agents` is the agent dir) and `$PATH` (which
 //! resolves `claude` and `th`).
@@ -7,10 +7,7 @@
 //! The commands are the web dispatch's, minus `conn`:
 //! - `new_agent_launch { command, prompt, promptPath, writeOnly? }` →
 //!   `{ agentId, pid, report }`;
-//! - `agents_list {}` → hut-core's rows `{ id, live, pid, bytes, mtime, meta }`;
-//!   with `snapshots: true` (the fleet listing) each row also carries its
-//!   dir's `snapshot { outTail, errTail, heartbeat, exitCode }`, which the
-//!   app derives the agent's state from.
+//! - `agents_list {}` → hut-core's rows `{ id, live, pid, bytes, mtime, meta }`.
 //!
 //! Stopping and forgetting an agent (`agent_stop`, `agent_forget` and their
 //! bulk forms) left with agent control in the UI (owner decision 2026-09-26);
@@ -123,7 +120,7 @@ fn new_agent_launch_runs_the_printed_line_on_the_server_host() {
         r["report"],
         json!([
             format!("{id} · spawned · pid {pid} · ~/.term-hut/agents/{id}/"),
-            "✓ detached — attach from any device with ⌘⇧A",
+            "✓ detached — it keeps running after this shell exits",
         ])
     );
     let mut keys: Vec<&String> = r.as_object().unwrap().keys().collect();
@@ -218,56 +215,6 @@ fn agents_list_is_hut_cores() {
     let r = row(&rows, "ag_srv1");
     assert_eq!(r["live"], true, "{r}");
     assert_eq!(r["pid"], pid);
-}
-
-/// A finished agent's dir, written by hand: meta, stream, stderr, the
-/// heartbeat and exit code files a launcher leaves, and no live pid.
-fn finished_agent_dir(dir: &Path, heartbeat: Option<&str>, exit_code: Option<&str>) {
-    std::fs::create_dir_all(dir).unwrap();
-    std::fs::write(dir.join("meta.jsonl"), "{\"runtime\":\"generic\",\"label\":\"snap\"}\n").unwrap();
-    std::fs::write(dir.join("out.ndjson"), "{\"type\":\"text\",\"text\":\"working\"}\n").unwrap();
-    std::fs::write(dir.join("err.log"), "warming up\nboom: it broke\n").unwrap();
-    if let Some(h) = heartbeat {
-        std::fs::write(dir.join("heartbeat"), h).unwrap();
-    }
-    if let Some(c) = exit_code {
-        std::fs::write(dir.join("exit_code"), c).unwrap();
-    }
-}
-
-/// The fleet listing (`snapshots: true`) sends each agent's dir snapshot
-/// with its row, under the keys the app reads: the stream's and stderr's
-/// tails verbatim, and the heartbeat and exit code as numbers. A dir with
-/// neither file sends them as null, and the row itself is hut-core's.
-#[test]
-fn agents_list_with_snapshots_sends_each_agents_dir_snapshot() {
-    let mut fx = Fx::new();
-    finished_agent_dir(&fx.agent_dir("ag_snap1"), Some("1700000123\n"), Some("3\n"));
-    finished_agent_dir(&fx.agent_dir("ag_snap2"), None, None);
-
-    let plain = fx.rows();
-    assert!(plain.iter().all(|r| r.get("snapshot").is_none()), "a plain listing sends no snapshot: {plain:?}");
-
-    let v = fx.client.ok("agents_list", json!({ "snapshots": true }));
-    let rows = v.as_array().unwrap_or_else(|| panic!("agents_list answers an array, got {v}"));
-    let snap1 = &row(rows, "ag_snap1")["snapshot"];
-    assert_eq!(
-        *snap1,
-        json!({
-            "outTail": "{\"type\":\"text\",\"text\":\"working\"}\n",
-            "errTail": "warming up\nboom: it broke\n",
-            "heartbeat": 1700000123u64,
-            "exitCode": 3,
-        })
-    );
-    let snap2 = &row(rows, "ag_snap2")["snapshot"];
-    assert_eq!((snap2["heartbeat"].clone(), snap2["exitCode"].clone()), (Value::Null, Value::Null), "{snap2}");
-
-    let mut stripped: Vec<Value> = rows.clone();
-    for r in &mut stripped {
-        r.as_object_mut().unwrap().remove("snapshot");
-    }
-    assert_eq!(stripped, plain, "the rows are the plain listing's");
 }
 
 /// Failure path: a launch missing its args is a `Bug` at stage `Command`.

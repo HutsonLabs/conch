@@ -96,8 +96,9 @@ struct RemoteOpts {
 
 /// The unattended half of the agent story: `th agent run` spawns a detached
 /// agent and exits — the app never runs. The agent dir it writes
-/// (~/.term-hut/agents/<id>/) is what any device discovers, so a cron-spawned
-/// run shows up in ⌘⇧A exactly like an agent started by hand.
+/// (~/.term-hut/agents/<id>/) is the same contract an agent started by hand
+/// writes, so a cron-spawned run is listed (`agents_list`, ⌘⇧Y review) like
+/// any other.
 #[derive(Args)]
 struct AgentCmd {
     #[command(subcommand)]
@@ -122,7 +123,7 @@ struct AgentRunOpts {
     /// Read the opening prompt from a file.
     #[arg(long, group = "prompt_src")]
     prompt_file: Option<String>,
-    /// Label shown in the ⌘⇧A fleet palette.
+    /// Label recorded in the agent's meta (review names the agent by it).
     #[arg(long)]
     label: Option<String>,
     /// acceptEdits | default | plan | bypassPermissions
@@ -608,7 +609,7 @@ fn deliver_prompt(home: &Path, agent_id: &str, prompt: &str) -> Result<(), Strin
 fn spawn_report(agent_id: &str, pid: u32) -> [String; 2] {
     [
         format!("{agent_id} · spawned · pid {pid} · ~/.term-hut/agents/{agent_id}/"),
-        "✓ detached — attach from any device with ⌘⇧A".into(),
+        "✓ detached — it keeps running after this shell exits".into(),
     ]
 }
 
@@ -2205,10 +2206,10 @@ mod tests {
     #[test]
     fn the_spawn_report_is_exactly_the_mockup_shape() {
         // 04-unattended.html, character for character (middle dots, the em
-        // dash, ⌘⇧A) — any drift here is a mockup that lied.
+        // dash) — any drift here is a mockup that lied.
         let [l1, l2] = spawn_report("ag_m1kv38q2h4", 4821);
         assert_eq!(l1, "ag_m1kv38q2h4 · spawned · pid 4821 · ~/.term-hut/agents/ag_m1kv38q2h4/");
-        assert_eq!(l2, "✓ detached — attach from any device with ⌘⇧A");
+        assert_eq!(l2, "✓ detached — it keeps running after this shell exits");
     }
 
     // A scratch $HOME plus the runner that pins the spawn script to it.

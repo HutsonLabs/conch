@@ -28,7 +28,7 @@ problem, not one that can be assumed away.
 ## Product Purpose
 
 A local, agent-aware terminal for macOS: PTY shell, file tree, code editor with
-LSP, and a fleet of running agents in one window, working identically against a
+LSP, and the agents working on it in one window, working identically against a
 local directory or a remote host over SSH. The agent itself runs in its own real
 TUI, in an ordinary terminal tab.
 
@@ -54,7 +54,7 @@ Warp) or the bare Claude Code CLI can truthfully make as a set:
 2. **Anchored workspaces.** An anchored directory binds its own agent session,
    terminal, editor, and git branch/worktree. Switching the anchor switches all
    of it at once, local or remote.
-3. **One surface.** Terminal, tree, LSP-backed editor, and the fleet share state
+3. **One surface.** Terminal, tree, LSP-backed editor, and agent review share state
    in a single window rather than in juggled apps and panes — with the agent
    running in its own real TUI rather than a reimplementation of one.
 
@@ -65,8 +65,8 @@ and `~/.claude` credentials, so term.hut contains zero Anthropic auth code.
 
 - The user's real day is inside a repo: run a command, read a diff, jump to a
   definition, hand a task to the agent, switch to another repo, come back.
-- Panels: **Terminal / Editor / Fleet**, toggled from the titlebar; Split
-  composes them. The terminal session stays alive in every view.
+- Panels: **Terminal / Editor**, toggled from the titlebar's More… menu;
+  either or both can be open. The terminal session stays alive in every view.
 - Interactive agent work happens in the `claude` TUI running in an ordinary
   terminal tab, in the anchor's cwd or worktree. Persistence is the tier every
   other shell in the app gets: `tmux` reattaches the live TUI across a restart
@@ -79,22 +79,21 @@ and `~/.claude` credentials, so term.hut contains zero Anthropic auth code.
   is unchanged when it is absent.
 - Terminal and editor tabs deliberately are not renameable — the shell owns one
   title via OSC 0/2, the filesystem owns the other. An agent is named by the
-  label it was launched with, which the ⌘⇧A fleet palette shows.
+  label it was launched with, which ⌘⇧Y review shows.
 - Shell integration: OSC 133 markers are parsed and re-emitted as
   `shell-integration` DOM events — the hook agent-awareness builds on.
 - Permission mode is chosen when an agent is launched (accept edits / default /
   plan / bypass). An interactive session answers its own per-tool prompts in the
-  TUI; for unattended agents, where nobody is at the TUI, the ⌘⇧A fleet palette
-  answers them (⌥A allow once, ⌥D deny) over the CLI's control protocol.
+  TUI; nothing in the app answers an unattended agent's prompt, so an
+  unattended run wants a mode that won't stall.
 
 ## Capabilities and Constraints
 
 Confirmed capabilities: PTY shell (`portable-pty`) rendered with xterm.js; file
 tree with git status; CodeMirror editor with LSP (definitions, references,
 diagnostics, hover, completion, signature help, code actions) and sticky
-scroll; project-wide search (`fs_search`, SSH-aware); a fleet of local and
-remote agents with per-agent state, tool tail, diffstat and per-turn cost where
-the runtime reports them; anchored workspaces with worktree creation
+scroll; project-wide search (`fs_search`, SSH-aware); detached local and
+remote agents with a per-turn review of what each changed (⌘⇧Y); anchored workspaces with worktree creation
 (`create_worktree` → `hut/<slug>`); SSH remote workspaces; quick-open, terminal
 find, keyboard layer, toasts; read-only previews for the files the editor can't
 hold (images, audio/video, Jupyter

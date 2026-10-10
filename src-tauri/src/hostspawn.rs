@@ -1,6 +1,6 @@
 //! Running host commands from inside a Flatpak sandbox.
 //!
-//! term.hut is a terminal, an editor, and a fleet view over agents — every one
+//! term.hut is a terminal, an editor, and a launcher for agents — every one
 //! of those is the user's own tooling: their `$SHELL` with their dotfiles,
 //! their `git`, their `claude`, the language servers `bunx` fetches, whatever
 //! `tmux` they installed through homebrew or nix or mise. None of that exists

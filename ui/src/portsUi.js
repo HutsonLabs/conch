@@ -487,7 +487,7 @@ export function initPorts() {
 }
 
 // --- styles --------------------------------------------------------------------------------
-// Module-owned, like the fleet palette's (index.html is coordinator-owned):
+// Module-owned, like newAgent.js's (index.html is coordinator-owned):
 // the card, the panel's six-column grid, and the preview frame. Everything
 // .qopen already provides (the panel shell, the footer) is reused.
 const CSS = `

@@ -29,15 +29,13 @@
   <description>
     <p>
       term.hut is a terminal that knows what your agents are doing: a Tauri
-      shell over a Rust PTY backend and xterm.js, with a fleet view of every
-      agent running on every host you use.
+      shell over a Rust PTY backend and xterm.js, with detached agents that
+      outlive the app and a review of what each one changed.
     </p>
     <p>
-      Toggle between Terminal, Editor, and Fleet; split any two. The session
-      stays alive across every view. An agent here is a long-running process in
-      a directory doing work on a repo — term.hut reads its state from the
-      bytes it leaves behind, and a card only offers what that runtime can
-      actually deliver.
+      Toggle between Terminal and Editor, or show both. The session stays
+      alive across every view. An agent here is a long-running process in a
+      directory doing work on a repo, running in its own real TUI.
     </p>
     <p>
       This Flatpak runs your commands on the host rather than inside the

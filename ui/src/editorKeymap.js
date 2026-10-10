@@ -85,7 +85,7 @@ export function insertBlankLineAbove({ state, dispatch }) {
   return true;
 }
 
-// Glyph order copies keys.js's rows (⌘⇧A, ⌘⌥←, ⌃⇧⇥): ⌘ first, then ⌃ ⌥ ⇧.
+// Glyph order copies keys.js's rows (⌘⇧F, ⌘⌥←, ⌃⇧⇥): ⌘ first, then ⌃ ⌥ ⇧.
 const MODS = [["Mod", "⌘"], ["Ctrl", "⌃"], ["Alt", "⌥"], ["Shift", "⇧"]];
 const NAMED = {
   ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→",

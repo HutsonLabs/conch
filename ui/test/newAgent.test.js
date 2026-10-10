@@ -7,9 +7,9 @@
 // .nag-cmd block and asserts the backend was invoked with exactly it, so a
 // divergence between preview and execution is structurally impossible.
 //
-// bun has no DOM and no Tauri: same minimal-stub approach as
-// fleetPalette.test.js (FakeElement + a window.__TAURI__ shim installed before
-// the module graph loads), with the module's injectable invoke seam.
+// bun has no DOM and no Tauri: a minimal stub (FakeElement + a
+// window.__TAURI__ shim installed before the module graph loads), with the
+// module's injectable invoke seam.
 import { test, expect, beforeAll, beforeEach } from "bun:test";
 
 // ---- DOM stub ---------------------------------------------------------------
@@ -448,9 +448,8 @@ test("an event carrying an agent's workspace prefills cwd, host and conn", () =>
   expect(cmdText(panel)).toContain("--cwd ~/work/qflow");
 });
 
-test("a conn with no tag of its own gets fleet.rs's remote host tag, not the transport", () => {
-  // No `host` in the event and no fleet host list yet: the dialog names the
-  // conn itself, in the backend's vocabulary (`remote <host>`).
+test("a conn with no tag of its own is tagged `remote <host>`, not the transport", () => {
+  // No `host` in the event: the dialog names the conn itself.
   const conn = { host: "deck.local", user: "hutson", port: null };
   const { panel } = openDialog({ cwd: "/Users/hutson/work/qflow", conn });
   expect(panel.querySelector(".host-sel").textContent).toBe("remote deck.local");
@@ -610,28 +609,10 @@ test("run-with chips wear the composer's exact vocabularies", () => {
   expect(cmdText(panel)).toContain("--permission-mode acceptEdits");
 });
 
-test("recent pills carry host + cwd from the fleet and set both on click", async () => {
-  replies.fleet_list = {
-    hosts: [
-      { key: "local", tag: "this mac", kind: "local", conn: null },
-      { key: "ssh:h@deck.local:0", tag: "remote deck.local", kind: "ssh",
-        conn: { host: "deck.local", user: "h", port: null } },
-    ],
-    agents: [
-      { id: "ag_a", host: "this mac", conn: null, meta: { cwd: "/Users/hutson/code/term.hut" } },
-      { id: "ag_b", host: "remote deck.local", conn: { host: "deck.local", user: "h", port: null },
-        meta: { cwd: "/Users/h/work/qflow" } },
-    ],
-  };
-  const { panel } = openDialog();
+test("opening the dialog asks the backend nothing", async () => {
+  // Hosts and recents come from the open workspaces, with no listing behind
+  // them.
+  openDialog();
   await flush();
-  const pills = panel.querySelectorAll(".rc");
-  expect(pills.map((p) => p.textContent)).toEqual([
-    "~/code/term.hut",
-    "deck.local ~/work/qflow",
-  ]);
-  fire(pills[1], "click");
-  expect(pathEl(panel).value).toBe("~/work/qflow");
-  expect(panel.querySelector(".host-sel").textContent).toBe("remote deck.local");
-  expect(cmdText(panel)).toContain("--cwd ~/work/qflow");
+  expect(invokes.map(([cmd]) => cmd)).toEqual([]);
 });

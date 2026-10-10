@@ -247,7 +247,7 @@ static COMMAND_CAPS: &[CommandCap] = &[
     // ---- terminals: tmux-backed shells on an SSH workspace's own channel,
     // never the server
     mutation("pty_spawn", SshTerminal),
-    // ---- agents: detached Claude agents, the agent dir, the fleet listing
+    // ---- agents: detached Claude agents and the agent dir
     mutation("new_agent_launch", On(Agents)),
     read("agents_list", On(Agents)),
     // The host's Claude state (~/.claude, ~/.claude.json):

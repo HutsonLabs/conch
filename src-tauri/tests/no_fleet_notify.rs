@@ -24,11 +24,16 @@
 //!   and the sessions drawer): Tauri command, web arm, protocol row and
 //!   hut-server handler all go, because no surface that survived calls them.
 //!
-//! What stays is pinned too, so the removal can't take it along: `fleet_list`
-//! serves the ⌘⇧A fleet palette and the new-agent dialog, and
-//! `new_agent_launch` is how that dialog launches. (`agent_answer_permission`
-//! stayed for the palette's ⌥A / ⌥D until agent control left the UI;
-//! tests/no_agent_control.rs pins its removal.)
+//! The ⌘⇧A fleet palette followed (owner request 2026-10-10), and with it
+//! the backend only the palette's list needed: `fleet.rs` and its
+//! `fleet_list` command, the state-deriving `adapters/`, hut-core's dir
+//! snapshot and hut-server's `snapshots` flag on `agents_list`. ⌘⇧Y review
+//! and the new-agent dialog, its other readers, ask `agents_list` and the
+//! open workspaces instead.
+//!
+//! What stays is pinned too, so the removal can't take it along:
+//! `agents_list` and `new_agent_launch`. (`agent_answer_permission` went when
+//! agent control left the UI; tests/no_agent_control.rs pins its removal.)
 //!
 //! A plain-text scan of the sources, like tests/no_peer.rs: whole-line
 //! comments are dropped first, so the words only count where they are code.
@@ -173,7 +178,7 @@ fn the_notification_plugin_is_gone() {
 #[test]
 fn nothing_badges_the_dock() {
     let commands = tauri_commands();
-    assert!(commands.iter().any(|c| c.ends_with("fleet_list")), "the registry parsed: {commands:?}");
+    assert!(commands.iter().any(|c| c.ends_with("agents_list")), "the registry parsed: {commands:?}");
     let badge: Vec<&String> = commands.iter().filter(|c| c.ends_with("set_dock_badge")).collect();
     assert!(badge.is_empty(), "set_dock_badge is still a Tauri command");
     let dispatch = dispatch_commands();
@@ -183,10 +188,30 @@ fn nothing_badges_the_dock() {
 }
 
 #[test]
-fn the_fleet_palette_and_the_new_agent_dialog_keep_their_backend() {
+fn the_fleet_palettes_backend_is_gone() {
+    for gone in ["src/fleet.rs", "src/adapters"] {
+        assert!(!root().join(gone).exists(), "src-tauri/{gone} still exists");
+    }
+    let main = app_code("src/main.rs");
+    for decl in ["mod fleet;", "mod adapters;"] {
+        assert!(!main.contains(decl), "main.rs still declares {decl}");
+    }
     let commands = tauri_commands();
     let dispatch = dispatch_commands();
-    for kept in ["fleet_list", "new_agent_launch"] {
+    assert!(!commands.iter().any(|c| c.ends_with("fleet_list")), "fleet_list is still a Tauri command");
+    assert!(!dispatch.contains("fleet_list"), "web::dispatch still answers fleet_list");
+    let core = code(&root().join("crates/hut-core/src/agents.rs"));
+    assert!(core.contains("pub fn list("), "hut-core's agents.rs parsed");
+    assert!(!core.contains("pub fn snapshot("), "hut_core::agents still snapshots an agent's dir");
+    let handlers = code(&root().join("crates/hut-server/src/handlers.rs"));
+    assert!(!handlers.contains("\"snapshots\""), "hut-server's agents_list still takes `snapshots`");
+}
+
+#[test]
+fn the_new_agent_dialog_and_review_keep_their_backend() {
+    let commands = tauri_commands();
+    let dispatch = dispatch_commands();
+    for kept in ["agents_list", "new_agent_launch"] {
         assert!(commands.iter().any(|c| c.ends_with(kept)), "{kept} left the Tauri registry");
         assert!(dispatch.contains(kept), "{kept} left web::dispatch");
     }
@@ -203,7 +228,7 @@ fn the_dashboards_housekeeping_and_usage_commands_are_gone() {
     }
     let is_gone = |c: &str| c.contains("housekeep_") || c.ends_with("usage_fetch");
     let commands = tauri_commands();
-    assert!(commands.iter().any(|c| c.ends_with("fleet_list")), "the registry parsed: {commands:?}");
+    assert!(commands.iter().any(|c| c.ends_with("agents_list")), "the registry parsed: {commands:?}");
     let registered: Vec<&String> = commands.iter().filter(|c| is_gone(c)).collect();
     assert!(registered.is_empty(), "still Tauri commands: {registered:?}");
     let dispatch = dispatch_commands();
@@ -232,7 +257,7 @@ fn the_housekeeping_protocol_rows_go_with_the_sweep() {
 fn the_cards_reply_and_the_cli_registry_go_with_the_dashboard() {
     const GONE: [&str; 2] = ["agent_answer_text", "claude_agents_registry"];
     let commands = tauri_commands();
-    assert!(commands.iter().any(|c| c.ends_with("fleet_list")), "the registry parsed: {commands:?}");
+    assert!(commands.iter().any(|c| c.ends_with("agents_list")), "the registry parsed: {commands:?}");
     let dispatch = dispatch_commands();
     assert!(dispatch.contains("fs_list"), "the arms parsed: {dispatch:?}");
     let handlers = code(&root().join("crates/hut-server/src/handlers.rs"));

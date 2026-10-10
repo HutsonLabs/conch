@@ -7,7 +7,7 @@
 // its panel (it is drawn with a ✓, so it must be able to put the panel
 // away); the checkmarks; and that the titlebar button opens and closes it.
 //
-// bun has no DOM and no Tauri: a FakeElement tree (the fleetPalette.test.js
+// bun has no DOM and no Tauri: a FakeElement tree (the newAgent.test.js
 // precedent) plus a window shim installed before the module graph loads.
 import { test, expect, beforeAll, beforeEach } from "bun:test";
 import { installDelegatingTauri } from "./support/tauriShim.js";

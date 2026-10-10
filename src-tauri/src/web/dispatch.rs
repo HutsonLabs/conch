@@ -784,7 +784,6 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "writeOnly")?,
             arg(&a, "conn")?,
         )?),
-        "fleet_list" => j(crate::fleet::fleet_list(app.clone(), arg(&a, "scope")?)?),
         "ssh_probe" => j(crate::ssh::ssh_probe(
             app.state(),
             arg(&a, "conn")?,

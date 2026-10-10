@@ -1,10 +1,10 @@
 # term.hut
 
 A local, agent-aware terminal for macOS. Tauri v2 shell, Rust PTY backend
-(`portable-pty`), xterm.js frontend — plus a palette (⌘⇧A) of every agent
-running on every host you use.
+(`portable-pty`), xterm.js frontend — plus detached agents that outlive the
+app, on this machine or any host you use.
 
-## Agents and the fleet
+## Agents
 
 Two panels, **Terminal** (⌘1) and **Editor** (⌘2), toggled from the titlebar's
 More… menu; either or both can be open. The terminal session stays alive in
@@ -12,14 +12,12 @@ every view.
 
 An agent here is a long-running process in a directory doing work on a repo. It
 is `claude` by default, and nothing past the default assumes so: the runtime is
-recorded in the agent's `meta.jsonl` at spawn, and
-`src-tauri/src/adapters/` turns that directory's bytes into a state — the
-`claude` adapter by parsing the CLI's `stream-json`, the `generic` one from
-process liveness, exit code, output tail and `git status`.
+recorded in the agent's `meta.jsonl` at spawn, so no reader of the directory
+has to guess from its bytes.
 
-- **Interactive work happens in the TUI.** ⌘⇧N launches an agent; ↵ on it in
-  the ⌘⇧A palette spawns a tab running `claude --resume <session>` in that
-  agent's cwd. term.hut used to render the headless stream
+- **Interactive work happens in the TUI.** ⌘⇧N launches an agent; to pick
+  one up, run `claude --resume <session>` in a terminal tab in that agent's
+  cwd. term.hut used to render the headless stream
   itself, and the CLI's own TUI is simply better at it — while term.hut already
   has an excellent pane for running programs. Persistence is the tier every
   other shell gets: with `tmux` installed (offered at launch, or Settings ▸
@@ -33,28 +31,26 @@ process liveness, exit code, output tail and `git status`.
   the far side of the SSH connection. Remote window names carry the id of the
   term.hut that minted them, so two machines sharing a host never reap each
   other's shells.
-- **⌘⇧A is where you find the work.** The fleet palette opens over whatever
-  you're doing: every agent on every host, local and remote, with its state
-  and when it last moved. ↵ resumes the one you pick; ⌘↵ also makes its repo
-  the active workspace. The palette only finds and opens agents: nothing in
-  the app answers, stops or deletes one, and dead agents' directories are
-  pruned after 14 days.
+- **⌘⇧Y shows what the agent changed.** Review lists the active workspace's
+  agent's edits, turn by turn, on whichever host the workspace lives. Nothing
+  in the app answers, stops or deletes an agent, and dead agents' directories
+  are pruned after 14 days.
 - **Auth is inherited**: the spawned CLI reads its own keychain /
   `~/.claude` credentials, so term.hut has zero Anthropic auth code.
 - **Sessions outlive the app.** The CLI isn't a child process — it runs
   `nohup`'d behind a FIFO in `~/.term-hut/agents/<id>/` on whichever host it
   belongs to, appending its stream to `out.ndjson`. Closing term.hut leaves the
   agent running; the next time you open the app — on that machine or another one
-  over ssh — the run is in ⌘⇧A, because the directory is the contract.
+  over ssh — its directory is still there, because the directory is the
+  contract.
   (The detached-agents design doc was retired in the `e4df9d8` docs cleanup —
   recover it with `git show e4df9d8^:docs/detached-agents.md`.)
 - Permission mode is selectable per agent at launch (accept edits / default /
   plan / bypass). An interactive session answers its own per-tool prompts in the
-  TUI. Unattended agents have nobody at a TUI, so one that stalls on a
-  permission prompt shows as **waiting on you** in ⌘⇧A, with the pending tool
-  and command. term.hut doesn't answer it: ↵ would resume the session in a
-  second process and leave the stalled one waiting, so pick a permission mode
-  that won't stall an agent nobody is watching. For finer gating, use
+  TUI. Unattended agents have nobody at a TUI, and term.hut doesn't answer
+  a stalled permission prompt (resuming the session would start a second
+  process and leave the stalled one waiting), so pick a permission mode that
+  won't stall an agent nobody is watching. For finer gating, use
   permission modes + `~/.claude/settings.json` allow/deny rules or
   `PreToolUse` hooks.
 
@@ -81,18 +77,18 @@ FIFO, prints where it lives, and exits:
 
 ```
 ag_m1kv38q2h4 · spawned · pid 4821 · ~/.term-hut/agents/ag_m1kv38q2h4/
-✓ detached — attach from any device with ⌘⇧A
+✓ detached — it keeps running after this shell exits
 ```
 
-The agent dir it writes is what any device discovers — open term.hut the next
-morning (on that machine, or another one over ssh) and the run is in ⌘⇧A like
-any other agent, because it *is* any other agent, with its meta recording that
-cron started it and when.
+The agent dir it writes is the same one an agent started by hand writes — open
+the project in term.hut the next morning (on that machine, or another one over
+ssh) and ⌘⇧Y reviews what it changed like any other agent's, because it *is*
+any other agent, with its meta recording that cron started it and when.
 
 Unattended runs want `--permission-mode acceptEdits` so no permission prompt
 stalls them overnight — there is nobody attached to answer one. An agent that
-stalls anyway shows as **waiting on you** in ⌘⇧A, and stays blocked until its
-process is ended (its pid is in the agent dir). For finer gating than a
+stalls anyway stays blocked until its process is ended (its pid is in the
+agent dir). For finer gating than a
 mode, use `~/.claude/settings.json` allow/deny rules or `PreToolUse` hooks;
 they apply to spawned agents like any other `claude` session.
 

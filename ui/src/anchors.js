@@ -91,8 +91,7 @@ function makeAnchor(path, { permMode = null, parentId = null, connection = null 
 }
 
 /// Every anchor, in render order. Read-only view for the surfaces that need
-/// to resolve a path or a host to a workspace (the new-agent dialog, the fleet
-/// palette).
+/// to resolve a path or a host to a workspace (the new-agent dialog).
 export function allAnchors() {
   return state.anchors.slice();
 }
@@ -533,7 +532,7 @@ function activate(id) {
   return ops;
 }
 
-/// Switch the active anchor (chip click, or the fleet palette opening an agent).
+/// Switch the active anchor (chip click).
 export function setActiveAnchor(id) {
   id = resolveId(id);
   if (state.activeAnchorId === id) return;

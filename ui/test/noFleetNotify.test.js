@@ -19,11 +19,15 @@
 //     rang the bell, the dock badge, and the `expNotifications` and
 //     `agentNotify` switches.
 //
-// What stays: the ⌘⇧A fleet palette (and fleet_list behind it), which now
-// resumes the agent it opens by itself (fleetPalette.test.js); the new-agent
-// dialog, reached from a keymap row now that the fleet's button is gone; the
-// More… menu, in a module of its own (moreMenu.test.js); and the Experiments
-// pane, empty for now (settingsModal.test.js).
+// The ⌘⇧A fleet palette (fleetPalette.js) followed on 2026-10-10, with
+// fleet_list behind it (src-tauri/tests/no_fleet_notify.rs): ⌘⇧Y review
+// reads agents_list on the workspace's host, and the new-agent dialog takes
+// its hosts and recents from the open workspaces.
+//
+// What stays: the new-agent dialog, reached from a keymap row now that the
+// fleet's button is gone; the More… menu, in a module of its own
+// (moreMenu.test.js); and the Experiments pane, empty for now
+// (settingsModal.test.js).
 import { test, expect } from "bun:test";
 import { readFileSync, existsSync } from "fs";
 import { join } from "path";
@@ -40,6 +44,7 @@ const GONE_MODULES = [
   "sessionsList.js",
   "housekeeping.js",
   "unattended.js",
+  "fleetPalette.js",
 ];
 
 const specifierName = (spec) => spec.split("/").at(-1);
@@ -70,6 +75,7 @@ const GONE_NAMES = [
   "diff inbox", "agent edited", "session tree", "external sessions",
   "fleet notify", "agents blocked", "set dock badge", "notify after ms",
   "focus fleet filter", "fleet pane", "refresh dashboard", // dashboard.js's own exports
+  "fleet", // the ⌘⇧A palette and fleet_list: openFleetPalette, fleetTime, .fleet-palette
 ];
 
 test("the name scan is precise", () => {
@@ -78,11 +84,12 @@ test("the name scan is precise", () => {
   // with the removed surfaces.
   for (const flagged of ["notifyBell", "BELL_RINGING_SVG", "bell-btn", "expFleet", "agentNotify",
     "hkAutoCleanDays", "sendOsNotification", "mountDiffInbox", "fleet-notify", "set_dock_badge",
-    "toggleDashboard", "fleet-pane", "agentEdited", "NOTIFY_AFTER_MS"]) {
+    "toggleDashboard", "fleet-pane", "agentEdited", "NOTIFY_AFTER_MS",
+    "openFleetPalette", "fleet_list", "fleetTime", "fleet-palette"]) {
     expect([flagged, goneName(flagged)]).toEqual([flagged, true]);
   }
-  for (const fine of ["openFleetPalette", "fleet_list", "announce", "unattended", "labelled",
-    "openNewAgentDialog", "initNewAgent", "notify", "fleetTime", "fleet-palette"]) {
+  for (const fine of ["agents_list", "announce", "unattended", "labelled",
+    "openNewAgentDialog", "initNewAgent", "notify", "toggleAgentReview"]) {
     expect([fine, goneName(fine)]).toEqual([fine, null]);
   }
 });
@@ -193,10 +200,11 @@ test("the cheat sheet and palette have no ⌘3 and no ⌘⇧D", () => {
   expect(km).toMatch(/on:\s*\[\s*"1"\s*,\s*"2"\s*\]/);
 });
 
-test("⌘⇧A, the fleet palette, is still bound", () => {
+test("⌘⇧A, the fleet palette, is unbound", () => {
   const km = keymapSource();
-  expect(km).toContain("⌘⇧A");
-  expect(km).toContain("openFleetPalette()");
+  expect(km).toContain("⌘⇧Y"); // the table parsed
+  expect(km).not.toContain("⌘⇧A");
+  expect(km).not.toMatch(/fleet/i);
 });
 
 test("the new-agent dialog has an entry point: a keymap row the palette can run", () => {
@@ -228,13 +236,13 @@ test("the page has no fleet pane, fleet button or bell", () => {
   expect(bell.map(({ line, tok }) => `index.html:${line}: ${tok}`)).toEqual([]);
 });
 
-test("the More… button and the fleet palette's styles stay", () => {
+test("the More… button and the new-agent dialog's styles stay", () => {
   const page = html();
   expect(page).toContain('id="more-btn"');
   expect(page).toContain("agent-cards.css");
 });
 
-test("agent-cards.css keeps only what the palette and the new-agent dialog wear", () => {
+test("agent-cards.css keeps only what the new-agent dialog wears", () => {
   const css = readFileSync(join(UI, "agent-cards.css"), "utf8");
   // The card, its compact row, the list row and the details overlay went
   // with agentCard.js; no module renders those classes any more.
@@ -244,9 +252,12 @@ test("agent-cards.css keeps only what the palette and the new-agent dialog wear"
   // The header no longer names the module or the surface that are gone.
   expect(css).not.toContain("agentCard.js");
   expect(css.toLowerCase()).not.toContain("dashboard");
-  // What is still worn: the palette's state chips, the dialog's chips.
-  for (const kept of [".state-chip", ".st-working", ".st-wait", ".st-done", ".st-err", ".st-dead",
-    ".model-chip", ".rmt"]) {
+  // The palette's state chips went with it; the dialog's chips are still worn.
+  for (const gone of [".state-chip", ".st-working", ".st-wait", ".st-done", ".st-err", ".st-dead"]) {
+    expect([gone, css.includes(gone)]).toEqual([gone, false]);
+  }
+  expect(css.toLowerCase()).not.toContain("fleet");
+  for (const kept of [".model-chip", ".rmt"]) {
     expect([kept, css.includes(kept)]).toEqual([kept, true]);
   }
 });
@@ -259,6 +270,7 @@ const GONE_PHRASES = [
   "titlebar bell", "diff inbox", "broom", "housekeeping drawer", "announce://", "fleet-notify",
   "notify.js", "unattended.js", "agentcard.js", "sessiontree.js", "sessionslist.js",
   "diffinbox", "housekeeping.js", "⌘3",
+  "fleet palette", "fleetpalette", "fleet_list", "the fleet", "fleet entry", "⌘⇧a",
 ];
 // Not "⌘⇧D": before the fleet took it, it was the terminal's split-down, and
 // comments that tell that history (splitTree.js, terminals.js) are not about
@@ -281,13 +293,13 @@ test("the README no longer offers the fleet panel or the bell", () => {
   const readme = readFileSync(join(REPO, "README.md"), "utf8");
   const found = [];
   readme.split("\n").forEach((line, n) => {
-    const hit = ["⌘3", "⌘⇧D", "Terminal / Editor / Fleet", "bell", "fleet view", "the fleet panel"]
-      .find((p) => line.includes(p));
+    const hit = ["⌘3", "⌘⇧D", "Terminal / Editor / Fleet", "bell", "fleet view", "the fleet panel",
+      "⌘⇧A", "fleet"].find((p) => line.includes(p));
     if (hit) found.push(`README.md:${n + 1}: [${hit}] ${line.trim()}`);
   });
   expect(found).toEqual([]);
-  // The palette is still how an agent anywhere is reached, and says so.
-  expect(readme).toContain("⌘⇧A");
+  // Review is how the work an agent did is reached now, and says so.
+  expect(readme).toContain("⌘⇧Y");
 });
 
 test("the scan helpers read what they claim to", () => {
