@@ -128,10 +128,13 @@ function fakeBackend() {
 /// page errors, which a suite should expect to stay empty. `setup(backend)`
 /// runs before the page loads, so boot-time commands are already scripted;
 /// `init`, a `[fn, arg]` pair, runs in the page before any of its scripts
-/// (seeding localStorage as a previous launch left it).
-export async function openUi(pw, setup, init) {
+/// (seeding localStorage as a previous launch left it). `device` replaces
+/// the page's context options (a phone: viewport, userAgent, isMobile,
+/// hasTouch, deviceScaleFactor) and `query` is appended to the page URL
+/// (`?mobile=1`).
+export async function openUi(pw, setup, init, { device = null, query = "" } = {}) {
   const browser = await pw.chromium.launch({ executablePath: browserPath(), headless: true });
-  const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  const page = await browser.newPage(device ?? { viewport: { width: 1400, height: 900 } });
   if (init) await page.addInitScript(...init);
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e?.stack ?? e)));
@@ -149,7 +152,7 @@ export async function openUi(pw, setup, init) {
       body: readFileSync(file),
     });
   });
-  await page.goto(`${ORIGIN}/`);
+  await page.goto(`${ORIGIN}/${query}`);
   return { browser, page, backend, errors, close: () => browser.close() };
 }
 

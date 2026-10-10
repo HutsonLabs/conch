@@ -1,0 +1,91 @@
+// The phone layout's fake world, shared by ui/e2e/mobile.test.js and the
+// screenshot run (bun ui/e2e/mobileShots.js): an iPhone-sized page on
+// `?mobile=1`, two connected servers and one that isn't, three projects, a
+// device key, and a shell whose prompt announces itself (OSC 133).
+import { openUi } from "./harness.js";
+
+export const IPHONE = {
+  viewport: { width: 390, height: 844 },
+  deviceScaleFactor: 2,
+  isMobile: true,
+  hasTouch: true,
+  userAgent:
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148",
+};
+
+export const STUDIO = { host: "studio", user: "hutson" };
+export const BOX = { host: "build-box", user: "dev", port: 2222 };
+export const MINI = { host: "m1mini", user: "hutson" };
+export const KEY =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBj5dDyZIuifudksdSIJINr84vd3D1fKpJbMwl8NXmWj iphone@term.hut";
+
+export const ANCHORS = [
+  { id: "p1", path: "/Users/hutson/code/term.hut", connection: STUDIO, lastUsed: 3 },
+  { id: "p2", path: "/Users/hutson/code/excali-rust", connection: STUDIO, lastUsed: 1 },
+  { id: "p3", path: "/home/dev/code/api", connection: BOX, lastUsed: 2 },
+];
+
+const dir = (name) => ({ name, isDir: true, size: null, mtime: 0 });
+const file = (name) => ({ name, isDir: false, size: 120, mtime: 0 });
+const TREE = {
+  "/Users/hutson/code/term.hut": [dir("docs"), dir("src-tauri"), dir("ui"), file("README.md"), file("PRODUCT.md")],
+};
+
+const enc = (s) => [...new TextEncoder().encode(s)];
+export const OSC = (s) => `\x1b]133;${s}\x07`;
+
+/// Boot the phone page. `doc` overrides the anchors doc; `extra(b)` scripts
+/// more of the backend; `init` seeds the page before its scripts run.
+export async function bootPhone(pw, { doc = {}, extra = null, init = null, scale = 1 } = {}) {
+  const ui = await openUi(
+    pw,
+    (b) => {
+      b.on("font_families", () => []);
+      b.on("anchors_load", () => ({
+        rev: 1, anchors: ANCHORS, activeAnchorId: null, servers: [STUDIO, BOX, MINI], location: null, ...doc,
+      }));
+      b.on("anchors_apply", ({ ops }) => {
+        b.applied = [...(b.applied ?? []), ...ops];
+        return null;
+      });
+      b.on("git_status", ({ path }) => ({ branch: path.endsWith("api") ? "feat/v2" : "main", dirty: false, op: null }));
+      b.on("remote_state", ({ conn }) => (conn.host === "m1mini" ? null : { state: "connected" }));
+      b.on("agents_list", ({ conn }) =>
+        conn.host === "studio"
+          ? [{ id: "ag1", live: true, meta: { cwd: "/Users/hutson/code/term.hut" } },
+             { id: "ag2", live: false, meta: { cwd: "/Users/hutson/code/excali-rust" } }]
+          : [{ id: "ag3", live: true, meta: { cwd: "/home/dev/code/api/server" } }]);
+      b.on("ssh_pubkey", () => KEY);
+      b.on("fs_list", ({ path }) => {
+        const entries = TREE[path] ?? [];
+        return { entries, capped: false, total: entries.length };
+      });
+      b.on("fs_search", ({ query }) =>
+        ["ui/src/termLigatures.js", "ui/src/terminals.js", "ui/src/termAsk.js", "ui/src/main.js"]
+          .filter((p) => p.toLowerCase().includes(query.toLowerCase())));
+      b.on("fs_read_text", ({ path, withHash }) => {
+        const text = path.endsWith(".md")
+          ? "# term.hut\n\nA terminal for agents, on every machine you work on.\n\n## Mobile\n\nConnects over SSH straight to each server.\n"
+          : "";
+        return withHash ? { text, hash: "h" } : text;
+      });
+      b.on("pty_spawn", () => 1);
+      b.on("host_facts", () => ({ os: "Darwin", distro: "", shell: "/bin/zsh" }));
+      extra?.(b);
+    },
+    init,
+    { device: { ...IPHONE, deviceScaleFactor: scale }, query: "?mobile=1" },
+  );
+  ui.page.setDefaultTimeout(8000);
+  const connect = (conn, state = "connected") => ui.backend.emit("remote://state", { conn, state });
+  const out = (id, s) => ui.backend.emit(`pty://output/${id}`, { gen: 1, bytes: enc(s) });
+  const ids = () => ui.backend.callsOf("pty_spawn").map((a) => a.termId);
+  await ui.page.waitForSelector(".m-app");
+  return { ...ui, connect, out, ids };
+}
+
+/// Pretend the safe-area insets a real iPhone has (the status bar and the
+/// home indicator), which a desktop Chromium reports as zero.
+export async function phoneInsets(page) {
+  await page.addStyleTag({ content: "html.mobile { --m-sat: 47px; --m-sab: 34px; }" });
+}

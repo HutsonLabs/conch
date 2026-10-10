@@ -1,0 +1,270 @@
+// The phone layout (html.mobile, docs/mobile.md "iPhone"), driven in an
+// iPhone-sized page on harness.js's fake backend with `?mobile=1`: the
+// Servers list, the server sheet's probe loop (trust on first use, a changed
+// key refused, the password used once), the device key, a project's
+// terminal with the key row, and the rule that a phone never asks for
+// anything on "this machine".
+//
+// The pure parts are pinned in ui/test (mobileNav, keyRow, composeLine,
+// deviceKey, hostForm, platform); this is the wiring.
+import { test, expect, describe } from "bun:test";
+import { browserPath, playwright } from "./harness.js";
+import { bootPhone, STUDIO, BOX, KEY, OSC } from "./mobileFixture.js";
+
+const pw = await playwright();
+const ready = !!pw && !!browserPath();
+if (!ready) console.warn("ui/e2e: playwright-core or Chromium missing — skipping (run `bun install` in ui/e2e)");
+
+const T = 60_000;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const texts = (ui, sel) => ui.page.$$eval(sel, (els) => els.map((e) => e.textContent.trim()));
+
+// Commands a phone has no business calling: they are about the machine the
+// app runs on, and on iOS there is no such machine to ask (docs/mobile.md
+// "Local-only code").
+const LOCAL_ONLY = [
+  "cli_install", "cli_status", "lsp_install_probe", "lsp_install_start", "lsp_workspace_langs",
+  "update_check", "update_status", "update_install", "font_faces", "serve_status",
+  "quick_terminal_configure", "secure_input", "open_new_window", "ports_scan", "ports_list",
+  "take_pending_opens", "tmux_probe", "tmux_style", "tmux_list", "resolve_local_dir",
+];
+
+const probeOk = { user: "dev", hostname: "build-box", port: 22, identities: ["~/.ssh/id_ed25519"], fromConfig: false,
+  diagnosis: { kind: "ok", method: "publickey" } };
+const probe = (diagnosis) => ({ ...probeOk, diagnosis });
+
+describe.skipIf(!ready)("phone layout", () => {
+  test("Servers lists each server with its projects, working agents counted, and none of the desktop chrome", async () => {
+    const ui = await bootPhone(pw);
+    try {
+      ui.connect(STUDIO);
+      ui.connect(BOX);
+      await ui.page.waitForSelector('.m-cell[data-project="p1"] .m-pill');
+      expect(await ui.page.evaluate(() => document.documentElement.classList.contains("mobile"))).toBe(true);
+      expect(await ui.page.isVisible("#titlebar")).toBe(false);
+      expect(await texts(ui, ".m-srvh-name")).toEqual(["studio", "build-box", "m1mini"]);
+      expect(await texts(ui, ".m-srvh-state")).toEqual(["connected", "connected", "not connected"]);
+      expect(await texts(ui, '.m-cell[data-project] .m-tx-title')).toEqual(["term.hut", "excali-rust", "api"]);
+      expect(await ui.page.textContent('.m-cell[data-project="p1"] small')).toBe("main · ~/code/term.hut");
+      expect(await ui.page.textContent('.m-cell[data-project="p1"] .m-pill')).toBe("1");
+      expect(await ui.page.$('.m-cell[data-project="p2"] .m-pill')).toBeNull(); // its agent has exited
+      expect(await ui.page.textContent(".m-title-main")).toBe("Servers");
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a new server: an unknown host key is trusted only on a tap, then the server is saved and connected", async () => {
+    const ui = await bootPhone(pw, {
+      extra: (b) => b.on("ssh_probe", ({ trustHostKey }) =>
+        trustHostKey ? probeOk : probe({ kind: "hostKeyUnknown", fingerprint: "SHA256:abcdEFGH" })),
+    });
+    try {
+      await ui.page.click('.m-navbar-right [aria-label="Add server"]');
+      await ui.page.fill(".m-sheet input[aria-label=Host]", "dev@build-box:2200");
+      await ui.page.click(".m-sheet .m-btn.primary");
+      await ui.page.waitForSelector(".m-note.warn");
+      expect(await ui.page.textContent(".m-note.warn .m-note-detail")).toContain("SHA256:abcdEFGH");
+      expect(ui.backend.callsOf("ssh_probe")).toEqual([{ conn: { host: "build-box", user: "dev", port: 2200 }, trustHostKey: false }]);
+      expect(ui.backend.applied ?? []).toEqual([]); // nothing saved before it connects
+
+      await ui.page.click('.m-note [data-fix="trust"]');
+      await ui.page.waitForFunction(() => document.querySelector(".m-note.ok"));
+      expect(ui.backend.callsOf("ssh_probe").at(-1).trustHostKey).toBe(true);
+      await sleep(100);
+      expect(ui.backend.applied).toContainEqual({ op: "upsertServer", server: { host: "build-box", user: "dev", port: 2200 } });
+      expect(ui.backend.callsOf("ssh_realpath")).toContainEqual({ conn: { host: "build-box", user: "dev", port: 2200 }, path: "~" });
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a changed host key is refused: no trust button, only the deliberate removal", async () => {
+    const ui = await bootPhone(pw, {
+      extra: (b) => b.on("ssh_probe", () => probe({ kind: "hostKeyChanged", fingerprint: "SHA256:new" })),
+    });
+    try {
+      await ui.page.click('.m-navbar-right [aria-label="Add server"]');
+      await ui.page.fill(".m-sheet input[aria-label=Host]", "build-box");
+      await ui.page.click(".m-sheet .m-btn.primary");
+      await ui.page.waitForSelector(".m-note.bad");
+      expect(await ui.page.textContent(".m-note.bad .m-note-title")).toContain("CHANGED");
+      expect(await texts(ui, ".m-note [data-fix]")).toEqual(["Remove the old key…"]);
+      await ui.page.click('.m-note [data-fix="forgetHostKey"]');
+      await ui.page.waitForSelector(".confirm-overlay");
+      await ui.page.click(".confirm-overlay .modal-btn:not(.primary)"); // Cancel
+      await sleep(100);
+      expect(ui.backend.callsOf("ssh_forget_host_key")).toEqual([]);
+      expect(ui.backend.callsOf("ssh_probe").every((c) => c.trustHostKey === false)).toBe(true);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("Password, once: the device key is installed with it, and it goes nowhere else", async () => {
+    let installed = false;
+    const ui = await bootPhone(pw, {
+      extra: (b) => {
+        b.on("ssh_probe", () => (installed ? probeOk : probe({ kind: "authRejected", tried: ["~/.ssh/id_ed25519"], offersPassword: true })));
+        b.on("ssh_install_key", () => {
+          installed = true;
+          return null;
+        });
+      },
+    });
+    try {
+      await ui.page.click('.m-navbar-right [aria-label="Add server"]');
+      await ui.page.fill(".m-sheet input[aria-label=Host]", "dev@build-box");
+      await ui.page.click(".m-radio-row:has-text('Password')");
+      await ui.page.fill('.m-sheet input[type="password"]', "hunter2");
+      await ui.page.click(".m-sheet .m-btn.primary");
+      await ui.page.waitForSelector(".m-note.ok");
+      expect(ui.backend.callsOf("ssh_install_key")).toEqual([
+        { conn: { host: "build-box", user: "dev" }, password: "hunter2", pubkey: KEY },
+      ]);
+      expect(ui.backend.callsOf("ssh_pubkey")[0]).toEqual({ path: "~/.ssh/id_ed25519" });
+      // Used once: gone from the field, from storage and from every other call.
+      expect(await ui.page.$$eval('input[type="password"]', (els) => els.map((e) => e.value))).toEqual([""]);
+      expect(await ui.page.evaluate(() => JSON.stringify(localStorage))).not.toContain("hunter2");
+      const others = ui.backend.calls.filter((c) => c.cmd !== "ssh_install_key");
+      expect(JSON.stringify(others)).not.toContain("hunter2");
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("the device key is read (or made) through ssh_pubkey / ssh_keygen and offered to copy and share", async () => {
+    let made = false;
+    const ui = await bootPhone(pw, {
+      doc: { anchors: [], servers: [] },
+      extra: (b) => {
+        b.on("ssh_pubkey", () => {
+          if (!made) throw "could not read the public key";
+          return KEY;
+        });
+        b.on("ssh_keygen", () => {
+          made = true;
+          return "~/.ssh/id_ed25519";
+        });
+      },
+    });
+    try {
+      // No servers: the welcome leads with the key.
+      await ui.page.waitForSelector(".m-hero h1");
+      expect(await ui.page.textContent(".m-hero h1")).toBe("A key for this iPhone");
+      await ui.page.waitForFunction(() => document.querySelector(".m-keycard .m-tx-title")?.textContent === "ed25519");
+      expect(ui.backend.callsOf("ssh_keygen")).toHaveLength(1);
+      expect(await texts(ui, ".m-btnrow .m-btn")).toEqual(["Copy", "Share"]);
+      expect(await ui.page.isVisible(".m-btn.primary.wide")).toBe(true); // Add a server
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a project opens on its terminal: one pane, the toolbar, the key row on the keyboard", async () => {
+    const ui = await bootPhone(pw);
+    try {
+      ui.connect(STUDIO);
+      await ui.page.click('.m-cell[data-project="p1"]');
+      await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+      expect(ui.backend.applied).toContainEqual({ op: "setActive", id: "p1" });
+      const [spawn] = ui.backend.callsOf("pty_spawn");
+      expect(spawn.conn).toEqual(STUDIO);
+      expect(await ui.page.textContent(".m-title-main")).toBe("term.hut");
+      expect(await ui.page.isVisible(".m-ptool")).toBe(true);
+      expect(await ui.page.isVisible("#editor-pane")).toBe(false);
+      expect(await ui.page.isVisible(".m-kacc")).toBe(false); // the keyboard isn't up until asked for
+
+      // The keyboard button: the strip replaces the toolbar.
+      await ui.page.click(".m-ctx");
+      await ui.page.waitForSelector(".m-kacc .m-keyrow", { state: "visible" });
+      expect(await ui.page.isVisible(".m-ptool")).toBe(false);
+      expect(await texts(ui, ".m-key")).toEqual(["esc", "ctrl", "tab", "↑", "↓", "←", "→", "|", "~", ""]);
+      const writes = () => ui.backend.callsOf("pty_write").map((w) => w.data).join("");
+      await ui.page.click('.m-key[data-key="esc"]');
+      await ui.page.click('.m-key[data-key="up"]');
+      await ui.page.click('.m-key[data-key="ctrl"]');
+      expect(await ui.page.getAttribute('.m-key[data-key="ctrl"]', "aria-pressed")).toBe("true");
+      await ui.page.keyboard.press("c");
+      await ui.page.waitForFunction(() => document.querySelector('.m-key[data-key="ctrl"]').getAttribute("aria-pressed") === "false");
+      await sleep(150);
+      expect(writes()).toBe("\x1b\x1b[A\x03");
+
+      // At a prompt the shell announced, the compose line runs a command.
+      ui.out(spawn.termId, `${OSC("A")}$ ${OSC("B")}`);
+      await ui.page.waitForSelector(".m-compose:not([hidden])");
+      await ui.page.fill(".m-compose-field", "git status");
+      await ui.page.press(".m-compose-field", "Enter");
+      await ui.page.waitForFunction(() => document.querySelector(".m-compose-field").value === "");
+      await sleep(150);
+      expect(writes()).toContain("git status");
+      expect(writes().endsWith("\r")).toBe(true);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("Back, the accessory card, and Files / Editor in the same place", async () => {
+    const ui = await bootPhone(pw);
+    try {
+      ui.connect(STUDIO);
+      await ui.page.click('.m-cell[data-project="p1"]');
+      await ui.page.waitForSelector(".m-ptool", { state: "visible" });
+      await ui.page.click('.m-seg-item[data-pane="files"]');
+      await ui.page.waitForSelector("#sidebar", { state: "visible" });
+      expect(await ui.page.isVisible("#terminal-pane")).toBe(false);
+      await ui.page.click(".m-back");
+      expect(await ui.page.textContent(".m-title-main")).toBe("Servers");
+      // Where you were: the project, on Files.
+      await ui.page.waitForSelector(".m-accessory", { state: "visible" });
+      expect(await ui.page.textContent(".m-accessory b")).toBe("term.hut · Files");
+      await ui.page.click(".m-accessory");
+      await ui.page.waitForSelector("#sidebar", { state: "visible" });
+      expect(await ui.page.isVisible(".m-back")).toBe(true);
+      await ui.page.click(".m-back");
+      expect(await ui.page.textContent(".m-title-main")).toBe("studio"); // the accessory rebuilt the stack under it
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("Search finds projects across servers and files in the current one", async () => {
+    const ui = await bootPhone(pw);
+    try {
+      ui.connect(STUDIO);
+      await ui.page.click('.m-cell[data-project="p1"]');
+      await ui.page.waitForSelector(".m-ptool", { state: "visible" });
+      await ui.page.click(".m-back");
+      await ui.page.click(".m-tab.prom");
+      await ui.page.fill(".m-sinput", "term");
+      await ui.page.waitForSelector(".m-cell.file");
+      expect(await texts(ui, ".m-cell.file .m-tx-title")).toEqual(["termLigatures.js", "terminals.js", "termAsk.js"]);
+      expect(ui.backend.callsOf("fs_search").at(-1)).toEqual({ root: "/Users/hutson/code/term.hut", query: "term", conn: STUDIO });
+      await ui.page.click(".m-cell:has-text('term.hut')");
+      expect(await ui.page.textContent(".m-title-main")).toBe("term.hut");
+      await ui.page.click(".m-back"); // back where it came from: Search
+      expect(await ui.page.textContent(".m-title-main")).toBe("Search");
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("the phone never asks about this machine", async () => {
+    const ui = await bootPhone(pw);
+    try {
+      ui.connect(STUDIO);
+      await ui.page.click('.m-cell[data-project="p1"]');
+      await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+      await sleep(500);
+      const asked = new Set(ui.backend.calls.map((c) => c.cmd));
+      expect(LOCAL_ONLY.filter((c) => asked.has(c))).toEqual([]);
+      // Every shell it opened is on a server.
+      expect(ui.backend.callsOf("pty_spawn").every((s) => !!s.conn)).toBe(true);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+});
