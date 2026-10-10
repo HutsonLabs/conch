@@ -11,7 +11,7 @@
 import { el, div, mkBtn } from "./dom.js";
 import { KEYS, createKeyRow } from "./keyRow.js";
 import { composeVisible, composeSubmit, createComposeHistory } from "./composeLine.js";
-import { activeTerm, promptState, runCommandInShell } from "./terminals.js";
+import { activeTerm, promptState, runCommandInShell, claimSize } from "./terminals.js";
 import { ICONS } from "./mobileIcons.js";
 
 const XTERM_INPUT = ".xterm-helper-textarea";
@@ -134,8 +134,11 @@ export function initTyping(host) {
   // reached for it: a tap in the terminal, on the keyboard button, or on the
   // strip itself.
   let intent = 0;
+  // Reaching for a terminal is also using it: its window takes this
+  // screen's size (terminals.js claimSize).
   const wants = () => {
     intent = Date.now();
+    claimSize();
   };
   document.addEventListener("pointerdown", (e) => {
     if (e.target?.closest?.("#terminal-stack, .m-ctx, .m-kacc, .find-bar")) wants();
@@ -183,6 +186,7 @@ export function initTyping(host) {
   // viewport does. The strip sits at --m-kb from the bottom, and the panes end
   // above it.
   const vv = window.visualViewport;
+  let lastKb = 0;
   const onViewport = () => {
     const kb = vv ? Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)) : 0;
     root.style.setProperty("--m-kb", `${kb}px`);
@@ -190,13 +194,30 @@ export function initTyping(host) {
     // iOS scrolls the page to bring the caret into view; the layout is fixed,
     // so put it back.
     if (window.scrollY) window.scrollTo(0, 0);
+    // ...and does it ourselves instead: the screens and sheets now end on
+    // the keyboard (mobile.css), so the field being typed in scrolls into
+    // view inside its own list or form.
+    if (kb > 60 && kb !== lastKb) requestAnimationFrame(revealField);
+    lastKb = kb;
   };
+  document.addEventListener("focusin", () => {
+    if (document.body.hasAttribute("data-mkb")) requestAnimationFrame(revealField);
+  });
   vv?.addEventListener("resize", onViewport);
   vv?.addEventListener("scroll", onViewport);
   onViewport();
   sync();
 
   return { refresh: sync, row, wants };
+}
+
+/// The focused form field, scrolled into view within whatever scrolls it.
+/// Not the terminal's input or the compose line: those sit on the keyboard.
+function revealField() {
+  const a = document.activeElement;
+  if (!a?.matches?.("input, textarea, select") || a.matches(`${XTERM_INPUT}, .m-compose-field`)) return;
+  a.scrollIntoView({ block: "nearest" });
+  if (window.scrollY) window.scrollTo(0, 0);
 }
 
 /// A button on the strip must not take focus from the xterm: that would drop

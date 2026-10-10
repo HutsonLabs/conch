@@ -57,7 +57,7 @@ import { BLOCK_LINES, BLOCK_CHARS, tailLines } from "./termAsk.js";
 import { cleanTitle } from "./termTitle.js";
 import { makeResizeGate } from "./ptyResize.js";
 import {
-  createTmuxStream, createTmuxSync, splitTitle, exactOutput, resizeLikeTmux, repaintedAway, REFRESH_KEY,
+  createTmuxStream, createTmuxSync, splitTitle, exactOutput, resizeLikeTmux, repaintedAway, REFRESH_KEY, CLAIM_KEY,
   COPY_MODE_KEY, DROP_OSC,
   DROPPED_NOTE, HISTORY_LIMIT as TMUX_HISTORY_LIMIT,
 } from "./tmuxStream.js";
@@ -303,6 +303,31 @@ function pushPixels(pane) {
 
 const isVisible = () =>
   document.body.dataset.terminal === "on" && stackEl().clientHeight > 0;
+
+// --- Whose size a tmux window takes ---
+// The desktop and the phone attach the same project's windows. tmux sizes a
+// window to the client used last (window-size latest), and a phone beside a
+// desktop attaches ignore-size so merely connecting reflows nothing. Using
+// one is what claims it: CLAIM_KEY (user-keys[92]) makes this client the
+// latest and lifts its ignore-size, so a TUI in the pane (Claude Code)
+// redraws at this screen's width — the phone's while you hold the phone,
+// the desktop's again once its window has the focus.
+const CLAIM_GAP_MS = 1000;
+function claim(pane) {
+  if (!pane.tmux || !pane.tmuxUp) return;
+  const now = Date.now();
+  if (now - (pane.claimedAt ?? 0) < CLAIM_GAP_MS) return;
+  pane.claimedAt = now;
+  invoke("pty_write", { termId: pane.id, data: CLAIM_KEY }).catch(() => {});
+}
+
+/// Claim the windows of the tab in front (see claim). The desktop calls it
+/// on a window focus or a tab switch; the phone also when its terminal view
+/// comes up or is touched.
+export function claimSize() {
+  if (!active || document.hidden || !isVisible()) return;
+  for (const p of active.panes.values()) claim(p);
+}
 
 // --- Secure keyboard entry (secureInput.js) ---
 // On while the shell with the keyboard sits at a password prompt — or, from
@@ -676,6 +701,12 @@ function makePane(tab, { id, n }) {
       pane.term.write(pane.tstream.feed(b), () => {
         pane.tmuxSync.drawn();
         checkRepaint(pane);
+        // The client is up. A phone attached beside a desktop starts
+        // ignore-size; in front, it takes the window's size right away.
+        if (!pane.tmuxUp) {
+          pane.tmuxUp = true;
+          if (isMobile && pane.tab === active && isVisible()) claim(pane);
+        }
       });
     },
     reset: () => {
@@ -1921,6 +1952,7 @@ async function spawn(pane, preamble = null, { at = anchor, rethrow = false } = {
   // Tier 3a or not, decided once per spawn (shellPersist.js sessionFor).
   const session = sessionFor(pane.id, { conn: at?.connection ?? null });
   pane.tmux = session ? { session, conn: at?.connection ?? null } : null;
+  pane.tmuxUp = false;
   pane.tstream.reset();
   pane.drops = [];
   pane.exact.clear();
@@ -2272,6 +2304,7 @@ function activate(tab) {
   paintCastBanner(); // before the fit: the banner takes height from the stack
   fitNow();
   focusedPaneOf(tab)?.term.focus();
+  claimSize();
   // With no project open the titlebar reads its path and branch off the front
   // tab's shell, so a tab switch moves it the same way a `cd` does. Announced
   // rather than called: titlebar.js imports this module, not the other way.
@@ -2852,6 +2885,8 @@ export function initTerminals() {
   // Secure input follows the keyboard: a pane, panel or window switch
   // re-decides it (off unless the shell now in front is at a prompt).
   for (const ev of ["focus", "blur"]) window.addEventListener(ev, () => secure.check());
+  window.addEventListener("focus", claimSize);
+  document.addEventListener("visibilitychange", claimSize);
   document.addEventListener("focusin", () => secure.check());
   document.addEventListener("focusout", () => setTimeout(() => secure.check(), 0));
   makeCastBanner();

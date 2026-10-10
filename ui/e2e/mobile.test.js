@@ -308,4 +308,138 @@ describe.skipIf(!ready)("phone layout", () => {
       await ui.close();
     }
   }, T);
+
+  test("Settings on the phone leave out what only works on a desktop", async () => {
+    const ui = await bootPhone(pw);
+    try {
+      await ui.page.click(".m-cell:has-text('Settings')");
+      await ui.page.waitForSelector(".settings-rail");
+      const rail = await texts(ui, ".settings-tab");
+      expect(rail.some((t) => /CLI|Updates/.test(t))).toBe(false);
+      expect(rail.some((t) => /Terminal/.test(t))).toBe(true);
+      await ui.page.click(".settings-tab:has-text('Terminal')");
+      const labels = await texts(ui, ".settings-pane .settings-label");
+      expect(labels).toContain("Scrollback");
+      for (const gone of ["Quick terminal", "Quick terminal hotkey", "Offer tmux at launch", "Persistent shells"])
+        expect(labels).not.toContain(gone);
+      await ui.page.click(".settings-tab:has-text('Editor')");
+      const ed = await texts(ui, ".settings-pane .settings-label");
+      expect(ed).toContain("Word wrap");
+      for (const gone of ["Contextual hints", "AI inline completion", "Files the editor can't show"])
+        expect(ed).not.toContain(gone);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  /// Chromium has no soft keyboard: put one up the way mobileTyping.js
+  /// reads it (data-mkb and its height in --m-kb).
+  const keyboard = (ui, kb) => ui.page.evaluate((kb) => {
+    document.documentElement.style.setProperty("--m-kb", `${kb}px`);
+    document.body.toggleAttribute("data-mkb", kb > 60);
+  }, kb);
+
+  test("with the keyboard up, screens and sheets end on it and still scroll", async () => {
+    const ui = await bootPhone(pw);
+    try {
+      const KB = 336;
+      const top = 844 - KB;
+      await keyboard(ui, KB);
+      const box = (sel) => ui.page.locator(sel).first().boundingBox();
+      expect(Math.round((await box(".m-tabbar")).y + (await box(".m-tabbar")).height)).toBe(top);
+      expect(Math.round((await box(".m-screen")).y + (await box(".m-screen")).height)).toBeLessThanOrEqual(top);
+      // A sheet stands on the keyboard and scrolls its own content.
+      await ui.page.click(".m-cell:has-text('Settings')");
+      await ui.page.waitForSelector(".settings-modal");
+      await sleep(400); // the sheet's slide-in
+      const sheet = await box(".settings-modal");
+      expect(Math.round(sheet.y + sheet.height)).toBeLessThanOrEqual(top);
+      const panes = await ui.page.$eval(".settings-panes", (e) => ({ scroll: e.scrollHeight, client: e.clientHeight, ov: getComputedStyle(e).overflowY }));
+      expect(panes.scroll).toBeGreaterThan(panes.client);
+      expect(["auto", "scroll"]).toContain(panes.ov);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  /// A finger drag on the terminal, through CDP's touch events.
+  async function drag(ui, from, to, steps = 12) {
+    const cdp = await ui.page.context().newCDPSession(ui.page);
+    const at = (y) => [{ x: 195, y }];
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: at(from) });
+    for (let i = 1; i <= steps; i++) {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: at(from + ((to - from) * i) / steps) });
+    }
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await cdp.detach();
+  }
+
+  test("the terminal scrolls by touch: scrollback, and a full-screen program's own scroll", async () => {
+    const ui = await bootPhone(pw);
+    try {
+      ui.connect(STUDIO);
+      await ui.page.click('.m-cell[data-project="p1"]');
+      await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+      const [spawn] = ui.backend.callsOf("pty_spawn");
+      ui.out(spawn.termId, Array.from({ length: 300 }, (_, i) => `line ${i}`).join("\r\n"));
+      await sleep(300);
+      const r = await ui.page.locator(".term-split .xterm-screen").boundingBox();
+      const viewportY = () => ui.page.evaluate(async () =>
+        (await import("/src/terminals.js")).activeTerm().buffer.active.viewportY);
+      const bottom = await viewportY();
+      await drag(ui, r.y + 60, r.y + r.height - 20); // finger down: back into history
+      await sleep(200);
+      expect(await viewportY()).toBeLessThan(bottom);
+
+      // A full-screen program that reads the mouse: each row is a wheel report.
+      const writes = () => ui.backend.callsOf("pty_write").map((w) => w.data).join("");
+      ui.out(spawn.termId, "\x1b[?1049h\x1b[?1000h\x1b[?1006h");
+      await sleep(200);
+      await drag(ui, r.y + r.height - 40, r.y + 40); // finger up: toward the end
+      await sleep(200);
+      expect(writes()).toMatch(/\x1b\[<65;\d+;\d+M/);
+      // One that doesn't: ↑ / ↓, as a desktop wheel gives it.
+      ui.out(spawn.termId, "\x1b[?1000l\x1b[?1006l");
+      await sleep(200);
+      await drag(ui, r.y + 40, r.y + r.height - 40);
+      await sleep(200);
+      expect(writes()).toContain("\x1b[A");
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a phone's tmux terminal takes the window's size when it comes to the front", async () => {
+    const ui = await bootPhone(pw, {
+      extra: (b) => {
+        b.on("install_id", () => "abc123");
+        b.on("tmux_probe_remote", () => ({ available: true, install_hint: "", socket: "hut", version: "3.7c" }));
+        b.on("tmux_list_remote", () => "");
+      },
+    });
+    try {
+      ui.connect(STUDIO);
+      await ui.page.click('.m-cell[data-project="p1"]');
+      await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+      const [spawn] = ui.backend.callsOf("pty_spawn");
+      expect(spawn.session).toBeTruthy();
+      const claims = () => ui.backend.callsOf("pty_write").filter((w) => w.data === "\u{10FFFB}").length;
+      expect(claims()).toBe(0); // not before the client is up
+      ui.out(spawn.termId, "\x1b[H\x1b[2J$ ");
+      await ui.page.waitForFunction(() => true);
+      await sleep(300);
+      expect(claims()).toBe(1);
+      // Reaching for it claims again (once the throttle has passed).
+      await sleep(1100);
+      await ui.page.click(".m-ctx");
+      await sleep(200);
+      expect(claims()).toBe(2);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
 });

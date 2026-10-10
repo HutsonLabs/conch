@@ -54,6 +54,10 @@ export const REFRESH_KEY = "\u{10FFFD}";
 /// Written into the client's input: tmux's copy mode over its exact history
 /// (user-keys[91] → copy-mode). Mirrors hut_core::pty::COPY_MODE_KEY.
 export const COPY_MODE_KEY = "\u{10FFFC}";
+/// Written into the client's input: size the window to this client, the
+/// one in use (user-keys[92]; terminals.js claimSize). Mirrors
+/// hut_core::pty::CLAIM_KEY.
+export const CLAIM_KEY = "\u{10FFFB}";
 /// The private OSC this filter injects where tmux may have skipped lines.
 /// Never sent by anything else; terminals.js consumes it.
 export const DROP_OSC = 7769;

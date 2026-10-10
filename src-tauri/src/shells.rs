@@ -428,7 +428,9 @@ fn sh_quote(s: &str) -> String {
 /// the group whenever any client attaches or detaches, so the order of
 /// attaches doesn't matter: a desktop arriving later flips the phones already
 /// on its group to ignore-size, and its leaving flips them back. They act on
-/// phone clients only and are installed by the first phone attach.
+/// phone clients only and are installed by the first phone attach. The
+/// phone in use lifts its own ignore-size with the claim key (hut_core::pty
+/// CLAIM_KEY), so the window then fits it until the desktop claims it back.
 ///
 /// `phone-size.sh` args: tmux binary, attach|detach, session group, session
 /// name (an ungrouped session is its own group). run-shell provides $TMUX,
@@ -982,6 +984,8 @@ mod tests {
             "set -s user-keys[91] \"\u{10FFFC}\"",
             "bind -n User90 refresh-client",
             "bind -n User91 copy-mode",
+            "set -s user-keys[92] \"\u{10FFFB}\"",
+            "bind -n User92 { refresh-client -f !ignore-size ; set -gF window-size \"#{window-size}\" }",
         ] {
             assert!(conf.contains(want), "missing {want:?} in:\n{conf}");
         }
@@ -1271,6 +1275,11 @@ mod tests {
         // window by its `@hut` and reads its text.
         assert_eq!(ctl(&["show-options", "-g", "-v", "mouse"]), "off");
         assert!(ctl(&["list-keys", "-T", "root"]).contains("refresh-client"), "no refresh key");
+        let keys = ctl(&["list-keys", "-T", "root"]);
+        assert!(
+            keys.lines().any(|l| l.contains("User92") && l.contains("refresh-client -f !ignore-size")),
+            "no claim key"
+        );
         ctl(&["send-keys", "-t", &w1, "echo captured-$((3*4))", "Enter"]);
         let cap = on_scratch(remote_tmux(&remote_capture_body("hut_x_sh_a", None).unwrap()));
         let found = (0..50).any(|_| {

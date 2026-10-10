@@ -32,8 +32,6 @@ import { userFamilies } from "./fontloader.js";
 import { runInNewTab } from "./terminals.js";
 import { refreshTmux, tmuxInfo, TMUX_HINT } from "./shellPersist.js";
 import { isMobile } from "./platform.js";
-
-const LOCAL_ROWS = new Set(["cli", "tmux", "updates"]);
 import { watchTmuxInstall } from "./tmuxOfferUi.js";
 import { invoke } from "./tauri.js";
 import { BUILTIN_THEMES } from "./themes.js";
@@ -132,10 +130,11 @@ const ICONS = {
 };
 
 // One entry per pane. `id` is what a deep link names and what uistate
-// remembers; `fields` is the pane's form. A section that outgrows a field list
+// remembers; `fields` is the pane's form. A field marked `desktop` does
+// nothing on a phone (forPhone below drops it there). A section that outgrows a field list
 // can carry a `render(pane)` instead of (or beside) its fields — the escape
 // hatch for a pane that is more than a form.
-const SECTIONS = [
+export const SECTIONS = [
   {
     id: "appearance",
     title: "Appearance",
@@ -181,24 +180,24 @@ const SECTIONS = [
       { key: "termRetainAnchors", type: "number", label: "Parked projects", min: 0, max: 8,
         unit: "anchors",
         hint: "Shells (and scrollback) kept alive for projects you switch away from; the oldest beyond this is hung up." },
-      { key: "tmux", type: "tmux", label: "Persistent shells",
+      { key: "tmux", type: "tmux", label: "Persistent shells", desktop: true,
         hint: "Without it, a restart replays saved scrollback into a fresh shell — history, but not your running jobs." },
       { key: "tmuxStatus", type: "toggle", label: "tmux status line",
         hint: "The one-line bar at the foot of each persistent shell: project name, running command. Off, tmux is invisible." },
-      { key: "tmuxOffer", type: "toggle", label: "Offer tmux at launch",
+      { key: "tmuxOffer", type: "toggle", label: "Offer tmux at launch", desktop: true,
         hint: "Ask to install tmux when the app starts without it." },
       // GUI only, like Updates: a served browser page has no hotkey to set.
       ...(window.__TAURI__
         ? [
-            { key: "quickTerminal", type: "toggle", label: "Quick terminal",
+            { key: "quickTerminal", type: "toggle", label: "Quick terminal", desktop: true,
               hint: "A hotkey that drops a shell down from the top of the screen, from any " +
                 "app, in the active project — the same shell every time, kept by tmux." },
-            { key: "quickHotkey", type: "hotkey", label: "Quick terminal hotkey",
+            { key: "quickHotkey", type: "hotkey", label: "Quick terminal hotkey", desktop: true,
               hint: "Click, then press the keys. Needs ⌃, ⌥ or ⌘ (or an F-key).",
               // Rust's answer to the last push (quickSync.js): another app
               // holding the keys is only knowable by trying to take them.
               warn: () => quickHotkeyProblem() },
-            { key: "quickHideOnBlur", type: "toggle", label: "Hide quick terminal on focus loss",
+            { key: "quickHideOnBlur", type: "toggle", label: "Hide quick terminal on focus loss", desktop: true,
               hint: "Put it away when you click into another window." },
           ]
         : []),
@@ -217,7 +216,7 @@ const SECTIONS = [
         ],
         hint: "vim and emacs sit on top of the standard set. In vim, :w saves. " +
           "⌘⇧/ lists every chord." },
-      { key: "editorHints", type: "toggle", label: "Contextual hints",
+      { key: "editorHints", type: "toggle", label: "Contextual hints", desktop: true,
         hint: "A one-line tip when a shortcut would have helped — each shown at most " +
           "twice, and never again once you close it." },
       { key: "editorTabSize", type: "number", label: "Indent width", min: 1, max: 8, unit: "spaces" },
@@ -237,7 +236,7 @@ const SECTIONS = [
       { key: "editorMinimap", type: "toggle", label: "Minimap",
         hint: "The whole file in miniature down the right edge, with changes and problems " +
           "marked. Click or drag it to scroll. Code only — markdown has its outline." },
-      { key: "editorGhostText", type: "select", label: "AI inline completion",
+      { key: "editorGhostText", type: "select", label: "AI inline completion", desktop: true,
         options: [
           ["off", "off"],
           ["manual", "on request (⌥\\)"],
@@ -249,7 +248,7 @@ const SECTIONS = [
       { key: "editorFormatOnSave", type: "toggle", label: "Format on save",
         hint: "Run the language server's formatter when you press \u2318S. Autosave " +
           "never reformats, and a file with no server for it saves unchanged." },
-      { key: "editorOpenExternal", type: "select", label: "Files the editor can't show",
+      { key: "editorOpenExternal", type: "select", label: "Files the editor can't show", desktop: true,
         options: [
           ["ask", "ask before opening elsewhere"],
           ["always", "open in the default app"],
@@ -295,7 +294,7 @@ const SECTIONS = [
     title: "CLI",
     icon: ICONS.cli,
     fields: [
-      { key: "cliLink", type: "cli", label: "Shell command",
+      { key: "cliLink", type: "cli", label: "Shell command", desktop: true,
         hint: "Puts th on your PATH so any shell can drive the app." },
     ],
   },
@@ -307,7 +306,7 @@ const SECTIONS = [
         id: "updates",
         title: "Updates",
         icon: ICONS.updates,
-        fields: [{ key: "updates", type: "updates", label: "Version" }],
+        fields: [{ key: "updates", type: "updates", label: "Version", desktop: true }],
       }]
     : []),
   {
@@ -326,6 +325,24 @@ const SECTIONS = [
     empty: "No experiments right now.",
   },
 ];
+
+/// The schema as a phone shows it: no field marked `desktop` — the rows
+/// about this machine (the th symlink, local tmux and its launch offer, the
+/// updater; the App Store updates the app), the quick terminal's global
+/// hotkey, the editor's shortcut tips (the phone layout hides them), inline
+/// completion (it runs a local claude CLI) and the open-elsewhere choice
+/// (every file there is remote, and remote files always preview). A section
+/// left with no fields goes too, unless it is one that says it is empty.
+export function forPhone(sections) {
+  return sections
+    .map((s) => {
+      const fields = s.fields.filter((f) => !f.desktop);
+      return fields.length === s.fields.length ? s : { ...s, fields };
+    })
+    .filter((s) => s.fields.length || s.render || s.empty);
+}
+
+const SHOWN = isMobile ? forPhone(SECTIONS) : SECTIONS;
 
 /// The preferences a section owns — what "Reset this section" puts back, and
 /// nothing else. The unstored rows have no default to restore.
@@ -389,7 +406,7 @@ class SettingsModal {
     this.rail.setAttribute("aria-orientation", "vertical");
     this.rail.setAttribute("aria-label", "Settings sections");
     this.rail.addEventListener("keydown", (e) => this.onRailKey(e));
-    for (const section of SECTIONS) this.rail.appendChild(this.railItem(section));
+    for (const section of SHOWN) this.rail.appendChild(this.railItem(section));
     this.paneHost = div("settings-panes");
     shell.append(this.rail, this.paneHost);
     this.panel.appendChild(shell);
@@ -468,7 +485,7 @@ class SettingsModal {
   onRailKey(e) {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     e.preventDefault();
-    const shown = SECTIONS.filter((s) => !this.tabs.get(s.id).hidden);
+    const shown = SHOWN.filter((s) => !this.tabs.get(s.id).hidden);
     if (!shown.length) return;
     const at = shown.findIndex((s) => s.id === this.active);
     const step = e.key === "ArrowDown" ? 1 : -1;
@@ -481,7 +498,7 @@ class SettingsModal {
   /// Updates pane outside the GUI) falls back to the first section rather than
   /// leaving the modal blank.
   showPane(id, { focus = false } = {}) {
-    const section = SECTIONS.find((s) => s.id === id) ?? SECTIONS[0];
+    const section = SHOWN.find((s) => s.id === id) ?? SHOWN[0];
     if (!this.panes.has(section.id)) {
       const pane = this.buildPane(section);
       this.panes.set(section.id, pane);
@@ -522,9 +539,6 @@ class SettingsModal {
     }
     this.painting = pane; // where row() files its warning painters
     for (const f of section.fields) {
-      // A phone has no shell command to link, no local tmux and no updater
-      // of its own (the App Store's): those rows are about this machine.
-      if (isMobile && LOCAL_ROWS.has(f.type)) continue;
       const node =
         f.type === "cli" ? this.cliRow(f)
         : f.type === "tmux" ? this.tmuxRow(f)
@@ -571,7 +585,7 @@ class SettingsModal {
   filter(text) {
     this.query = text.trim().toLowerCase();
     let firstHit = null;
-    for (const section of SECTIONS) {
+    for (const section of SHOWN) {
       const hit = !this.query || sectionMatches(section, this.query);
       this.tabs.get(section.id).hidden = !hit;
       if (hit && !firstHit) firstHit = section;

@@ -284,6 +284,25 @@ html.mobile .m-key.lock { box-shadow: inset 0 -3px 0 var(--bg); }
 html.mobile .m-key-hide { flex: none; width: 44px; }
 html.mobile .m-key .mi { width: 18px; height: 18px; }
 
+/* --- the keyboard up, with no terminal under it --------------------------------
+ * WKWebView keeps the layout viewport full height under the keyboard, so
+ * whatever is fixed to the bottom — the bars, the screen's and the panes'
+ * lower edge, a sheet — would sit behind it, and a list or form could not
+ * scroll its last rows out from under it. While the keyboard is up
+ * (data-mkb, --m-kb its height) everything stands on it instead: the bar
+ * rides on the keyboard without the home-indicator inset, and the screen,
+ * the panes and every sheet end above it, still scrolling. Typing in a
+ * terminal has its own geometry (the key strip, above). */
+html.mobile body[data-mkb]:not([data-mtyping]) .m-tabbar,
+html.mobile body[data-mkb]:not([data-mtyping]) .m-ptool {
+  bottom: var(--m-kb); height: var(--m-bar-h); padding-bottom: 0; }
+html.mobile body[data-mkb]:not([data-mtyping]) .m-screen { bottom: calc(var(--m-kb) + var(--m-bar-h)); }
+html.mobile body[data-mkb]:not([data-mtyping]) .m-accessory { display: none !important; }
+html.mobile body[data-mkb]:not([data-mtyping]) #main { bottom: calc(var(--m-kb) + var(--m-bar-h)); }
+html.mobile body[data-mkb] .m-scrim, html.mobile body[data-mkb] .modal-overlay { bottom: var(--m-kb); }
+html.mobile body[data-mkb] .m-sheet, html.mobile body[data-mkb] .modal {
+  padding-bottom: 16px; border-radius: 16px !important; border-bottom: 1px solid var(--border); }
+
 /* --- sheets: the .modal at phone size, from the bottom --------------------------- */
 html.mobile .m-scrim, html.mobile .modal-overlay { position: fixed; inset: 0; z-index: 100;
   background: var(--scrim); display: flex; align-items: flex-end; justify-content: stretch;

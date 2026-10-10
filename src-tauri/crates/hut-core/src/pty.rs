@@ -308,6 +308,8 @@ pub const REFRESH_USER_KEY: u32 = 90;
 pub const REFRESH_KEY: char = '\u{10FFFD}';
 pub const COPY_MODE_USER_KEY: u32 = 91;
 pub const COPY_MODE_KEY: char = '\u{10FFFC}';
+pub const CLAIM_USER_KEY: u32 = 92;
+pub const CLAIM_KEY: char = '\u{10FFFB}';
 
 /// How much history tmux keeps per pane (render_conf's `history-limit`), and
 /// so the deepest a capture can read.
@@ -416,6 +418,18 @@ pub fn render_conf(style: &TmuxStyle, tmux_bin: &str, version: &str) -> String {
     out.push_str(&format!("set -s user-keys[{COPY_MODE_USER_KEY}] \"{COPY_MODE_KEY}\"\n"));
     out.push_str(&format!("bind -n User{REFRESH_USER_KEY} refresh-client\n"));
     out.push_str(&format!("bind -n User{COPY_MODE_USER_KEY} copy-mode\n"));
+    // A third: "this client is the one in use" — size its window to it. A
+    // phone attaches ignore-size while a desktop is on the project
+    // (shells.rs PHONE_SIZE_SH) and sends this when its terminal comes to
+    // the front, so a TUI (Claude Code) redraws at the phone's width; the
+    // desktop sends it when its window is focused and takes the size back.
+    // The keypress makes the client `latest`, but tmux sizes the window
+    // before the binding clears ignore-size; re-setting window-size to its
+    // own value (-F) has tmux recalculate with the flag gone.
+    out.push_str(&format!("set -s user-keys[{CLAIM_USER_KEY}] \"{CLAIM_KEY}\"\n"));
+    out.push_str(&format!(
+        "bind -n User{CLAIM_USER_KEY} {{ refresh-client -f !ignore-size ; set -gF window-size \"#{{window-size}}\" }}\n"
+    ));
     out.push_str("\n");
 
     out.push_str("# --- Windows belong to term.hut panes ---------------------------------------\n");

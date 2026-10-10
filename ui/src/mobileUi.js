@@ -25,11 +25,12 @@ import { reconnectServer } from "./serverUi.js";
 import { chipModel, retryIfDown } from "./remoteStatus.js";
 import { incidentMessage } from "./remoteIncident.js";
 import { serverGroups } from "./servers.js";
-import { newTab, focusTerminal, scheduleFit, activeTerm } from "./terminals.js";
+import { newTab, focusTerminal, scheduleFit, activeTerm, claimSize } from "./terminals.js";
 import { newTreeEntry } from "./tree.js";
 import {
   initialNav, current, push, pop, popTo, replaceTop, switchTab, openFromSearch, goTo, accessory,
   prune, saveNav, restoreNav, canPop, stackOf, routeKey, edgeStart, swipeDecision, DRAG_SLOP, dragLines,
+  releaseVelocity, flingStep, FLING_MIN,
 } from "./mobileNav.js";
 import { ensureDeviceKey, parsePubkey, fingerprint, shortFingerprint } from "./deviceKey.js";
 import { serverAddress } from "./hostForm.js";
@@ -250,17 +251,49 @@ function holdForStack(btn) {
 
 /// Drag the terminal through its scrollback. xterm 6 scrolls its viewport on
 /// wheel events only, so a finger moved nothing; a vertical drag here becomes
-/// scrollLines, row by row. A tap still reaches xterm and focuses it.
+/// scrollLines, row by row, and a flick keeps going and slows the way a
+/// scroll view does. A full-screen program (vim, less, Claude Code's
+/// fullscreen mode) has no scrollback to move: there each row is a wheel
+/// notch on the terminal, which xterm turns into what the program asked for
+/// — a mouse wheel report, or ↑/↓. A tap still reaches xterm and focuses it.
 function initTermScroll() {
   let g = null;
+  let fling = 0; // the running fling's frame, or 0
+  const stopFling = () => {
+    if (fling) cancelAnimationFrame(fling);
+    fling = 0;
+  };
+  // Spend `travel` pt of finger movement (up positive) on the terminal in
+  // front; the part short of a row is carried in g.acc.
+  const scrollBy = (s, travel) => {
+    const term = activeTerm();
+    if (!term) return false;
+    const screen = s.host.querySelector(".xterm-screen");
+    const { lines, rest } = dragLines(s.acc + travel, (screen?.clientHeight ?? 0) / term.rows);
+    s.acc = rest;
+    if (!lines) return true;
+    if (term.buffer.active.type === "alternate") {
+      const r = screen?.getBoundingClientRect();
+      const at = { clientX: r ? r.left + r.width / 2 : 0, clientY: r ? r.top + r.height / 2 : 0 };
+      for (let i = 0; i < Math.abs(lines); i++) {
+        screen?.dispatchEvent(new WheelEvent("wheel", {
+          ...at, deltaY: Math.sign(lines), deltaMode: WheelEvent.DOM_DELTA_LINE, bubbles: true, cancelable: true,
+        }));
+      }
+      return true;
+    }
+    const before = term.buffer.active.viewportY;
+    term.scrollLines(lines);
+    return term.buffer.active.viewportY !== before; // false: at an end, a fling stops
+  };
   document.addEventListener("touchstart", (e) => {
+    stopFling();
     const host = e.touches.length === 1 && e.target?.closest?.("#terminal-stack .xterm");
     const t = e.touches[0];
-    g = host ? { host, x: t.clientX, y: t.clientY, last: t.clientY, acc: 0, on: false } : null;
+    g = host ? { host, x: t.clientX, y: t.clientY, last: t.clientY, acc: 0, on: false, samples: [] } : null;
   }, { passive: true });
   document.addEventListener("touchmove", (e) => {
-    const term = g && activeTerm();
-    if (!term) return;
+    if (!g || !activeTerm()) return;
     const t = e.touches[0];
     if (!g.on) {
       const dx = t.clientX - g.x;
@@ -269,14 +302,27 @@ function initTermScroll() {
       g.on = true;
     }
     e.preventDefault();
-    const screen = g.host.querySelector(".xterm-screen");
-    const { lines, rest } = dragLines(g.acc + (g.last - t.clientY), (screen?.clientHeight ?? 0) / term.rows);
-    g.acc = rest;
+    scrollBy(g, g.last - t.clientY);
     g.last = t.clientY;
-    if (lines) term.scrollLines(lines);
+    g.samples.push({ t: e.timeStamp, y: t.clientY });
+    if (g.samples.length > 8) g.samples.shift();
   }, { passive: false });
-  const end = () => {
+  const end = (e) => {
+    const s = g;
     g = null;
+    // A fling only through scrollback: in a full-screen program it would be
+    // a burst of keys the program never asked for.
+    if (!s?.on || e.type !== "touchend" || activeTerm()?.buffer.active.type !== "normal") return;
+    let v = releaseVelocity(s.samples, e.timeStamp);
+    if (Math.abs(v) < FLING_MIN) return;
+    let then = performance.now();
+    const frame = (now) => {
+      const step = flingStep(v, Math.min(now - then, 50));
+      then = now;
+      v = step.v;
+      fling = v && scrollBy(s, step.travel) ? requestAnimationFrame(frame) : 0;
+    };
+    fling = requestAnimationFrame(frame);
   };
   document.addEventListener("touchend", end);
   document.addEventListener("touchcancel", end);
@@ -851,7 +897,10 @@ function enterProject(route) {
   const ctx = { terminal: ["kbd", "Keyboard"], files: ["plus", "New file"], editor: ["search", "Go to file"] }[pane];
   ui.ctx.innerHTML = ICONS[ctx[0]];
   ui.ctx.setAttribute("aria-label", ctx[1]);
-  if (pane === "terminal") requestAnimationFrame(() => scheduleFit());
+  if (pane === "terminal") requestAnimationFrame(() => {
+    scheduleFit();
+    claimSize();
+  });
   typing?.refresh();
 }
 

@@ -764,3 +764,25 @@ test("the quick terminal ships off, and the Terminal pane records its hotkey", (
     expect(input.value).toBe("⌥⌘K");
   });
 });
+
+// ---- The phone's settings ----------------------------------------------------------
+// The iPhone app shows only what works there: no rows about this machine, no
+// global hotkey, nothing that runs a local CLI.
+
+test("the phone's schema drops the desktop-only rows and the panes they emptied", () => {
+  const phone = mod.forPhone(mod.SECTIONS);
+  const ids = phone.map((s) => s.id);
+  expect(ids).not.toContain("cli");
+  expect(ids).not.toContain("updates");
+  expect(ids).toContain("experiments"); // empty, and says so
+  const keys = phone.flatMap((s) => s.fields.map((f) => f.key));
+  for (const k of ["tmux", "tmuxOffer", "quickTerminal", "quickHotkey", "quickHideOnBlur",
+    "editorHints", "editorGhostText", "editorOpenExternal", "cliLink", "updates"]) {
+    expect(keys).not.toContain(k);
+  }
+  for (const k of ["theme", "termFontSize", "termScrollback", "tmuxStatus", "editorWrap", "lspEnabled", "remoteServerDir"]) {
+    expect(keys).toContain(k);
+  }
+  // The desktop's schema is untouched.
+  expect(mod.SECTIONS.find((s) => s.id === "terminal").fields.some((f) => f.key === "tmux")).toBe(true);
+});

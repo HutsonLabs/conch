@@ -165,3 +165,25 @@ export function dragLines(acc, cell) {
   const lines = Math.trunc(acc / cell) || 0; // no -0
   return { lines, rest: acc - lines * cell };
 }
+
+/// A lifted finger's speed (pt/ms, up positive) from its recent moves
+/// `samples` ([{ t, y }], oldest first): only the last 100ms count, so a drag
+/// that stopped before lifting doesn't fling.
+export function releaseVelocity(samples, now) {
+  const recent = samples.filter((s) => now - s.t <= 100);
+  if (recent.length < 2) return 0;
+  const a = recent[0];
+  const b = recent[recent.length - 1];
+  const dt = b.t - a.t;
+  return dt > 0 ? (a.y - b.y) / dt : 0;
+}
+
+/// Slower than this when the finger lifts, the scroll just stops (pt/ms).
+export const FLING_MIN = 0.3;
+
+/// One frame of a fling: the travel (pt) over `dt` ms at speed `v`, slowing
+/// the way an iOS scroll view does, and the speed after it (0: stopped).
+export function flingStep(v, dt) {
+  const next = v * Math.exp(-0.003 * dt);
+  return { travel: ((v + next) / 2) * dt, v: Math.abs(next) < 0.03 ? 0 : next };
+}

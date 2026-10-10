@@ -4,6 +4,7 @@ import { test, expect } from "bun:test";
 import {
   initialNav, current, push, pop, popTo, replaceTop, switchTab, openFromSearch, goTo, accessory,
   prune, saveNav, restoreNav, routeKey, canPop, edgeStart, swipeDecision, dragLines,
+  releaseVelocity, flingStep, FLING_MIN,
 } from "../src/mobileNav.js";
 
 const SERVER = { view: "server", key: "dev@box:0" };
@@ -111,4 +112,29 @@ test("a terminal drag scrolls whole rows and carries the rest", () => {
   expect(dragLines(-19, 20)).toEqual({ lines: 0, rest: -19 });
   // No measured row height (hidden pane): nothing, and nothing lost.
   expect(dragLines(30, 0)).toEqual({ lines: 0, rest: 30 });
+});
+
+test("a fling keeps the speed of the last moves, and slows to a stop", () => {
+  // Up 300pt over the last 100ms: 3pt/ms, scrolling toward the bottom.
+  const up = [{ t: 0, y: 900 }, { t: 400, y: 600 }, { t: 450, y: 450 }, { t: 500, y: 300 }];
+  expect(releaseVelocity(up, 500)).toBeCloseTo(3);
+  // A finger that held still before lifting doesn't fling.
+  expect(releaseVelocity(up, 700)).toBe(0);
+  expect(releaseVelocity([{ t: 0, y: 0 }], 0)).toBe(0);
+  // Down is negative: back into history.
+  expect(releaseVelocity([{ t: 0, y: 0 }, { t: 50, y: 100 }], 60)).toBeCloseTo(-2);
+  let v = 3;
+  let travel = 0;
+  let frames = 0;
+  while (v && frames < 1000) {
+    const s = flingStep(v, 16);
+    expect(Math.abs(s.v)).toBeLessThan(Math.abs(v));
+    travel += s.travel;
+    v = s.v;
+    frames++;
+  }
+  expect(v).toBe(0);
+  expect(frames).toBeLessThan(200); // a few seconds at most
+  expect(travel).toBeGreaterThan(500);
+  expect(FLING_MIN).toBeGreaterThan(0);
 });

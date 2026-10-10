@@ -83,9 +83,13 @@ titlebar. On iPad it *is* the Mac app, in an iPadOS 27 window.
    and never store the password.
 5. **Jump host (ProxyJump).** New for both apps: an SSH channel opened through
    a first connection.
-6. **tmux size policy.** Mobile terminals attach with `-f ignore-size`
-   (tmux ≥ 3.2), so a desktop's pane never reflows to phone width. A per-pane
-   "fit to phone" reattaches without the flag.
+6. **tmux size policy.** A phone attaches with `-f ignore-size` (tmux ≥ 3.2)
+   while a desktop is on the project, so connecting reflows nothing. Using a
+   terminal claims its window (user-keys[92], `CLAIM_KEY`): the phone sends
+   it when the terminal comes to the front or is touched, so a TUI like
+   Claude Code redraws at the phone's width; the desktop sends it on a
+   window focus or tab switch and takes its size back. A phone that goes
+   away gives the size back on its own.
 7. **Foreground = wake.** Feed the app-resumed event into `remote/wake.rs`,
    so each connected server does a `--reconnect`. Server installs are keyed by
    an id per app install, so the phone runs its own `hut-server` instance and
@@ -118,6 +122,13 @@ the back button returns you, and the accessory takes you to where you were.
     you came from.
 - **Search tab:** projects across connected servers and files in the
   current project (`fs_search`), current project first.
+- **Scrolling:** a drag (and a flick, with momentum) moves the terminal's
+  scrollback; in a full-screen program each row is a wheel notch, so the
+  program scrolls itself. With the keyboard up, the bars, screens, panes and
+  sheets stand on it and still scroll, and a focused field scrolls into view.
+- **Settings** leave out what only works on a desktop (`desktop: true` in
+  settingsModal.js): the th CLI, local tmux and its offer, updates, the quick
+  terminal, editor shortcut tips, inline completion, open-elsewhere.
 - **Typing:** the keyboard replaces the toolbar. Docked on its top edge is a key
   row (Esc, sticky Ctrl, Tab, arrows, `| ~`) and, at a shell prompt
   (OSC 133), a compose line.
