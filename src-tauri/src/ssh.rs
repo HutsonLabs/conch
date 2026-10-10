@@ -1653,38 +1653,51 @@ pub fn ssh_agent_add(path: String, passphrase: String) -> Result<(), String> {
 pub fn ssh_keygen() -> Result<String, String> {
     use russh::keys::ssh_key::{private::Ed25519Keypair, private::KeypairData, LineEnding, PrivateKey};
     use std::io::Read;
+    // One keygen at a time: two concurrent first calls must not each mint a
+    // key and leave one's private half beside the other's public half.
+    static KEYGEN: Mutex<()> = Mutex::new(());
+    let _guard = KEYGEN.lock().unwrap_or_else(|e| e.into_inner());
     let store = HostStore::current();
     let key_path = store.device_key();
-    if key_path.exists() {
-        return Ok(tildify(&key_path));
+    if !key_path.exists() {
+        std::fs::create_dir_all(store.dir()).map_err(|e| e.to_string())?;
+        let mut seed = [0u8; 32];
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut f| f.read_exact(&mut seed))
+            .map_err(|e| format!("no randomness for a key: {e}"))?;
+        let keypair = Ed25519Keypair::from_seed(&seed);
+        seed.iter_mut().for_each(|b| *b = 0);
+        let key = PrivateKey::new(KeypairData::Ed25519(keypair), device_comment()).map_err(|e| e.to_string())?;
+        let private = key.to_openssh(LineEnding::LF).map_err(|e| e.to_string())?;
+        // 0600 from its first byte, renamed into place whole: a torn write
+        // never leaves a key file without its mode, or half a key.
+        let tmp = key_path.with_extension("tmp");
+        {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&tmp)
+                .map_err(|e| e.to_string())?;
+            f.write_all(private.as_bytes()).map_err(|e| e.to_string())?;
+        }
+        std::fs::rename(&tmp, &key_path).map_err(|e| e.to_string())?;
     }
-    std::fs::create_dir_all(store.dir()).map_err(|e| e.to_string())?;
-    let mut seed = [0u8; 32];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut seed))
-        .map_err(|e| format!("no randomness for a key: {e}"))?;
-    let keypair = Ed25519Keypair::from_seed(&seed);
-    seed.iter_mut().for_each(|b| *b = 0);
-    let key = PrivateKey::new(KeypairData::Ed25519(keypair), device_comment()).map_err(|e| e.to_string())?;
-    let private = key.to_openssh(LineEnding::LF).map_err(|e| e.to_string())?;
-    let public = key.public_key().to_openssh().map_err(|e| e.to_string())?;
-    // Private half first, 0600 from its first byte; a torn write never leaves
-    // a key file without its mode.
-    let tmp = key_path.with_extension("tmp");
-    {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)
-            .map_err(|e| e.to_string())?;
-        f.write_all(private.as_bytes()).map_err(|e| e.to_string())?;
+    // The .pub always comes from the private key on disk, so it can't name a
+    // different key (and a crash between the two writes heals on the next call).
+    let public = load_secret_key(&key_path, None)
+        .map_err(|e| format!("device key unreadable: {e}"))?
+        .public_key()
+        .to_openssh()
+        .map_err(|e| e.to_string())?;
+    let pub_path = key_path.with_extension("pub");
+    let line = format!("{public}\n");
+    if std::fs::read_to_string(&pub_path).ok().as_deref() != Some(line.as_str()) {
+        std::fs::write(&pub_path, line).map_err(|e| e.to_string())?;
     }
-    std::fs::rename(&tmp, &key_path).map_err(|e| e.to_string())?;
-    std::fs::write(key_path.with_extension("pub"), format!("{public}\n")).map_err(|e| e.to_string())?;
     Ok(tildify(&key_path))
 }
 
