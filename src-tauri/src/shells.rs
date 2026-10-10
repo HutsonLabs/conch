@@ -409,11 +409,24 @@ fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// The attach's client flags on a phone: `ignore-size` (tmux ≥ 3.2, which
-/// MIN_VERSION already requires), so a desktop's pane never reflows to phone
-/// width when the phone attaches; the phone sees the window at the size the
-/// desktop gave it (docs/mobile.md, "tmux size policy"). Nothing on desktop.
-const MOBILE_CLIENT_FLAGS: &str = if cfg!(mobile) { " -f ignore-size" } else { "" };
+/// The attach's client flags on a phone (docs/mobile.md, "tmux size policy"):
+/// `ignore-size` (tmux ≥ 3.2, which MIN_VERSION already requires) only when
+/// another client that does count toward the size is already attached to
+/// the project's session group — a desktop's pane then never reflows to
+/// phone width, and the phone sees it at the desktop's size. When the phone
+/// would be the only sizing client, it attaches normally and the window fits
+/// the phone. One `list-clients` in the same script, so no extra round trip.
+/// Sets `$F` for the attach below. Nothing on desktop.
+fn mobile_client_flags(project_quoted: &str) -> String {
+    if !cfg!(mobile) {
+        return String::new();
+    }
+    format!(
+        "F=; if T list-clients -F '#{{session_group}}|#{{session_name}}|#{{client_flags}}' 2>/dev/null \
+           | awk -F'|' -v p={project_quoted} '($1 == p || $2 == p) && $3 !~ /ignore-size/ {{ f = 1 }} END {{ exit !f }}'; \
+         then F='-f ignore-size'; fi; "
+    )
+}
 
 /// The remote spawn command: `cd` into the anchor, make sure the project
 /// session and the pane's window exist and are named, then hand the
@@ -472,10 +485,13 @@ pub fn remote_attach_cmd(
            T rename-window -t \"$W\" \"$C\"; \
          esac; \
          T set-option -w -t \"$W\" remain-on-exit on; \
+         {size_probe}\
          exec \"$TMUXBIN\" -u -L {sock} -f \"$HUTCONF\" new-session -A{client_flags} -s \"$C\" -t {proj_exact} \\; \
            select-window -t \"=$C:$W\"",
         sock = SOCKET,
-        client_flags = MOBILE_CLIENT_FLAGS,
+        size_probe = mobile_client_flags(&p),
+        // `$F` unquoted: empty, or the two words `-f ignore-size`.
+        client_flags = if cfg!(mobile) { " $F" } else { "" },
     );
     Ok(remote_tmux(&body))
 }
