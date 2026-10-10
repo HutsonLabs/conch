@@ -26,12 +26,110 @@ use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 
 use russh::client::{self, AuthResult, ChannelOpenHandle, Handle, Session};
+#[cfg(desktop)]
 use russh::keys::agent::client::AgentClient;
-use russh::keys::known_hosts::{check_known_hosts, learn_known_hosts};
+use russh::keys::known_hosts::{
+    check_known_hosts, check_known_hosts_path, learn_known_hosts, learn_known_hosts_path,
+};
 use russh::keys::{load_secret_key, HashAlg, PrivateKeyWithHashAlg, PublicKey};
 use russh::{Channel, ChannelMsg, MethodKind};
 
 use crate::shells;
+
+// --- Host store --------------------------------------------------------------
+//
+// Where the client side of SSH keeps its files: known_hosts, the config the
+// host field resolves aliases through, and the identity files tried by
+// default. On desktop that is ~/.ssh, shared with OpenSSH on purpose (a host
+// trusted in a terminal is trusted here, and `ssh-keygen -R` works on both).
+// The iOS/Android app has no ~/.ssh to share: its store is `ssh/` in the app's
+// own data dir (set once from setup, `HostStore::use_app_dir`), holding the
+// device key the app generates and the hosts it has trusted. Trust on first
+// use, the explicit Trust flow and the refusal of a changed key are the same
+// code either way; only the paths differ (docs/mobile.md, "Host config and
+// known hosts").
+
+static APP_STORE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+pub(crate) enum HostStore {
+    /// ~/.ssh, OpenSSH's own files.
+    Home(PathBuf),
+    /// The app's private store (mobile).
+    App(PathBuf),
+}
+
+impl HostStore {
+    /// Keep SSH's files in `<data_dir>/ssh` from now on (mobile setup).
+    #[cfg_attr(desktop, allow(dead_code))]
+    pub(crate) fn use_app_dir(data_dir: &std::path::Path) {
+        let dir = data_dir.join("ssh");
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = set_mode(&dir, 0o700);
+        let _ = APP_STORE.set(dir);
+    }
+
+    pub(crate) fn current() -> HostStore {
+        match APP_STORE.get() {
+            Some(dir) => HostStore::App(dir.clone()),
+            None => HostStore::Home(PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".ssh")),
+        }
+    }
+
+    fn dir(&self) -> &std::path::Path {
+        match self {
+            HostStore::Home(dir) | HostStore::App(dir) => dir,
+        }
+    }
+
+    fn config(&self) -> PathBuf {
+        self.dir().join("config")
+    }
+
+    /// `host:port`'s recorded key: Ok(true) known and matching, Ok(false)
+    /// unknown, Err changed (or unreadable). ~/.ssh goes through russh's own
+    /// default lookup, exactly as before the store existed.
+    fn check(&self, host: &str, port: u16, key: &PublicKey) -> Result<bool, russh::keys::Error> {
+        match self {
+            HostStore::Home(_) => check_known_hosts(host, port, key),
+            HostStore::App(dir) => check_known_hosts_path(host, port, key, dir.join("known_hosts")),
+        }
+    }
+
+    fn learn(&self, host: &str, port: u16, key: &PublicKey) -> Result<(), russh::keys::Error> {
+        match self {
+            HostStore::Home(_) => learn_known_hosts(host, port, key),
+            HostStore::App(dir) => learn_known_hosts_path(host, port, key, dir.join("known_hosts")),
+        }
+    }
+
+    /// Drop `host:port`'s known_hosts lines from the app store (desktop runs
+    /// `ssh-keygen -R` on ~/.ssh/known_hosts instead). The app writes plain,
+    /// unhashed names (russh's learn), so a name match is exact.
+    #[cfg_attr(desktop, allow(dead_code))]
+    fn forget(&self, host: &str, port: u16) -> Result<(), String> {
+        let path = self.dir().join("known_hosts");
+        let Ok(text) = std::fs::read_to_string(&path) else { return Ok(()) };
+        let target = if port == 22 { host.to_string() } else { format!("[{host}]:{port}") };
+        let kept: Vec<&str> = text
+            .lines()
+            .filter(|l| {
+                let names = l.split_whitespace().next().unwrap_or("");
+                !names.split(',').any(|n| n == target)
+            })
+            .collect();
+        let mut out = kept.join("\n");
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        std::fs::write(&path, out).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// The device key a mobile app makes for itself (`ssh_keygen`).
+    #[cfg_attr(desktop, allow(dead_code))]
+    fn device_key(&self) -> PathBuf {
+        self.dir().join("id_ed25519")
+    }
+}
 
 // Every helper below crosses sync↔async with one `block_on`. *Where* that
 // blocking happens decides whether the app freezes: a plain `#[tauri::command]`
@@ -215,11 +313,12 @@ impl client::Handler for Client {
     // clearing it takes the separate, deliberate `ssh_forget_host_key` step.
     async fn check_server_key(&mut self, key: &PublicKey) -> Result<bool, Self::Error> {
         let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
-        match check_known_hosts(&self.host, self.port, key) {
+        let store = HostStore::current();
+        match store.check(&self.host, self.port, key) {
             Ok(true) => Ok(true), // known and matching
             Ok(false) => {
                 if self.policy == HostKeyPolicy::TrustNew {
-                    let _ = learn_known_hosts(&self.host, self.port, key);
+                    let _ = store.learn(&self.host, self.port, key);
                     return Ok(true);
                 }
                 *self.issue.lock().unwrap() = Some(HostKeyIssue::Unknown { fingerprint });
@@ -889,6 +988,8 @@ impl SshManager {
         // password, which decides if the modal can offer the one-time
         // password field for installing our public key.
         let mut offers_password = false;
+        // No ssh-agent on a phone: the device key below is the identity.
+        #[cfg(desktop)]
         if try_agent(&mut handle, &r.user, &mut offers_password).await {
             return Ok((handle, "ssh-agent".into()));
         }
@@ -1136,6 +1237,7 @@ fn note_failure(result: &AuthResult, offers_password: &mut bool) {
 // key-file path there's no diagnosis to make here — a missing agent, an empty
 // one, and a rejected agent key all mean the same thing to the caller (fall
 // through to the identity files), and none is independently actionable.
+#[cfg(desktop)]
 async fn try_agent(handle: &mut Handle<Client>, user: &str, offers_password: &mut bool) -> bool {
     let Ok(mut agent) = AgentClient::connect_env().await else {
         return false;
@@ -1211,7 +1313,7 @@ pub(crate) fn dial_hostname(conn: &SshConn) -> String {
 // fill in defaults (current user, port 22, default key paths).
 fn resolve(conn: &SshConn) -> Resolved {
     let cfg = parse_ssh_config(&conn.host);
-    let home = std::env::var("HOME").unwrap_or_default();
+    let store = HostStore::current();
     let hostname = cfg.hostname.clone().unwrap_or_else(|| conn.host.clone());
     let user = conn
         .user
@@ -1225,7 +1327,7 @@ fn resolve(conn: &SshConn) -> Resolved {
     let mut identities: Vec<PathBuf> = cfg.identities.clone();
     if identities.is_empty() {
         for name in ["id_ed25519", "id_ecdsa", "id_rsa"] {
-            let p = PathBuf::from(&home).join(".ssh").join(name);
+            let p = store.dir().join(name);
             if p.exists() {
                 identities.push(p);
             }
@@ -1251,7 +1353,7 @@ struct HostConfig {
 fn parse_ssh_config(alias: &str) -> HostConfig {
     let mut out = HostConfig::default();
     let home = std::env::var("HOME").unwrap_or_default();
-    let path = PathBuf::from(&home).join(".ssh").join("config");
+    let path = HostStore::current().config();
     let Ok(text) = std::fs::read_to_string(&path) else {
         return out;
     };
@@ -1365,6 +1467,7 @@ pub fn ssh_realpath(conn: SshConn, path: String) -> Result<String, String> {
 // passphrase reaches `ssh-add` through a short-lived askpass helper in a 0700
 // temp dir and is never written to disk in any form.
 #[tauri::command(async)]
+#[cfg(desktop)]
 pub fn ssh_agent_add(path: String, passphrase: String) -> Result<(), String> {
     let path = expand_tilde(&path, &std::env::var("HOME").unwrap_or_default());
 
@@ -1412,6 +1515,7 @@ pub fn ssh_agent_add(path: String, passphrase: String) -> Result<(), String> {
 // visible to `ps`. A user who wants one can generate it themselves and use the
 // unlock path above instead.
 #[tauri::command(async)]
+#[cfg(desktop)]
 pub fn ssh_keygen() -> Result<String, String> {
     let home = std::env::var("HOME").map_err(|_| "no HOME".to_string())?;
     let dir = PathBuf::from(&home).join(".ssh");
@@ -1442,6 +1546,7 @@ pub fn ssh_keygen() -> Result<String, String> {
 // user to copy and paste by hand. Falls back to deriving it from the private
 // key when no .pub sits alongside.
 #[tauri::command(async)]
+#[cfg(desktop)]
 pub fn ssh_pubkey(path: String) -> Result<String, String> {
     let path = expand_tilde(&path, &std::env::var("HOME").unwrap_or_default());
     if let Ok(text) = std::fs::read_to_string(format!("{path}.pub")) {
@@ -1476,6 +1581,7 @@ pub fn ssh_install_key(
 // state, behind an explicit confirmation — this is the step that discards the
 // evidence of a possible man-in-the-middle, so it is never automatic.
 #[tauri::command(async)]
+#[cfg(desktop)]
 pub fn ssh_forget_host_key(hostname: String, port: u16) -> Result<(), String> {
     let target = if port == 22 {
         hostname
@@ -1497,8 +1603,7 @@ pub fn ssh_forget_host_key(hostname: String, port: u16) -> Result<(), String> {
 // names only — a pattern like `*.internal` isn't a host you can connect to.
 #[tauri::command(async)]
 pub fn ssh_config_hosts() -> Vec<String> {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let path = PathBuf::from(&home).join(".ssh").join("config");
+    let path = HostStore::current().config();
     let Ok(text) = std::fs::read_to_string(&path) else {
         return Vec::new();
     };
@@ -1523,11 +1628,105 @@ pub fn ssh_config_hosts() -> Vec<String> {
     out
 }
 
+// --- The same commands on a phone ---------------------------------------------
+//
+// Same names and payloads as above, so the connect flow in ui/ is unchanged.
+// There is no ssh-keygen, ssh-add or ssh-agent to run, and no ~/.ssh: the
+// device key and known_hosts live in the app's HostStore. (A Secure Enclave
+// key behind the same calls is Phase 1, docs/mobile.md.)
+
+#[cfg(mobile)]
+#[tauri::command(async)]
+pub fn ssh_agent_add(path: String, passphrase: String) -> Result<(), String> {
+    let _ = (path, passphrase);
+    Err("There's no ssh-agent on this device. Use the device key (ssh_keygen), installed with the server's password once.".into())
+}
+
+/// The device key: an ed25519 key made in-process on first call and kept in
+/// the app's HostStore (0600, no passphrase: the app sandbox is its lock).
+/// Idempotent on a phone, unlike the desktop's: there is exactly one device
+/// key, so a second call returns the same path rather than an error. The
+/// path comes back `~`-relative like the desktop's, and is what
+/// `ssh_pubkey` takes.
+#[cfg(mobile)]
+#[tauri::command(async)]
+pub fn ssh_keygen() -> Result<String, String> {
+    use russh::keys::ssh_key::{private::Ed25519Keypair, private::KeypairData, LineEnding, PrivateKey};
+    use std::io::Read;
+    let store = HostStore::current();
+    let key_path = store.device_key();
+    if key_path.exists() {
+        return Ok(tildify(&key_path));
+    }
+    std::fs::create_dir_all(store.dir()).map_err(|e| e.to_string())?;
+    let mut seed = [0u8; 32];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut seed))
+        .map_err(|e| format!("no randomness for a key: {e}"))?;
+    let keypair = Ed25519Keypair::from_seed(&seed);
+    seed.iter_mut().for_each(|b| *b = 0);
+    let key = PrivateKey::new(KeypairData::Ed25519(keypair), device_comment()).map_err(|e| e.to_string())?;
+    let private = key.to_openssh(LineEnding::LF).map_err(|e| e.to_string())?;
+    let public = key.public_key().to_openssh().map_err(|e| e.to_string())?;
+    // Private half first, 0600 from its first byte; a torn write never leaves
+    // a key file without its mode.
+    let tmp = key_path.with_extension("tmp");
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)
+            .map_err(|e| e.to_string())?;
+        f.write_all(private.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    std::fs::rename(&tmp, &key_path).map_err(|e| e.to_string())?;
+    std::fs::write(key_path.with_extension("pub"), format!("{public}\n")).map_err(|e| e.to_string())?;
+    Ok(tildify(&key_path))
+}
+
+/// What the device key says it is in a server's authorized_keys.
+#[cfg(mobile)]
+fn device_comment() -> String {
+    let os = if cfg!(target_os = "ios") { "iphone" } else { "android" };
+    format!("term.hut@{os}")
+}
+
+/// The OpenSSH public line of `path` (an empty path means the device key),
+/// from its `.pub` or derived from the private half.
+#[cfg(mobile)]
+#[tauri::command(async)]
+pub fn ssh_pubkey(path: String) -> Result<String, String> {
+    let path = if path.trim().is_empty() {
+        HostStore::current().device_key().display().to_string()
+    } else {
+        expand_tilde(&path, &std::env::var("HOME").unwrap_or_default())
+    };
+    if let Ok(text) = std::fs::read_to_string(format!("{path}.pub")) {
+        return Ok(text.trim().to_string());
+    }
+    match load_secret_key(&path, None) {
+        Ok(key) => key.public_key().to_openssh().map_err(|e| e.to_string()),
+        Err(russh::keys::Error::KeyIsEncrypted) => Err("could not read the public key (is the key locked?)".into()),
+        Err(e) => Err(format!("no key at {path}: {e}")),
+    }
+}
+
+#[cfg(mobile)]
+#[tauri::command(async)]
+pub fn ssh_forget_host_key(hostname: String, port: u16) -> Result<(), String> {
+    HostStore::current().forget(&hostname, port)
+}
+
 fn set_mode(path: &std::path::Path, mode: u32) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).map_err(|e| e.to_string())
 }
 
+#[cfg(desktop)]
 fn hostname() -> String {
     std::process::Command::new("/bin/hostname")
         .arg("-s")
