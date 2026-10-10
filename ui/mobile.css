@@ -241,6 +241,11 @@ html.mobile .pane-tab .tab-x svg { width: 12px; height: 12px; }
 html.mobile #term-new { width: 32px; height: 32px; flex: none; display: grid; place-items: center;
   border-radius: 7px; background: var(--bg); color: var(--green); }
 html.mobile #terminal-stack { margin: 0 8px; }
+/* xterm's scrollbar fades in on hover. A touch is a hover first on iOS, and
+   WebKit cancels the tap when its hover makes something appear, so the first
+   tap after opening a terminal raised no click, no focus, no keyboard. The
+   viewport still scrolls by touch. */
+html.mobile #terminal-stack .xterm .scrollbar { display: none !important; }
 /* A command's ✓ chip sits at the row's right end, which on a phone is on top
    of the command itself; only the ones that failed keep theirs. */
 html.mobile .blk-chip.ok { display: none; }
