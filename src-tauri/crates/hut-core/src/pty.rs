@@ -38,18 +38,29 @@
 // where `gen` is the spawn generation `spawn` returned, so a replaced
 // shell's late bytes can be told from its replacement's.
 
-use std::collections::HashMap;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::CoreError;
+
+// Local shells on a pty (`Ptys`): everything below the "terminals" line.
+// Off in the iOS/Android app, which has none (see Cargo.toml's `pty`).
+#[cfg(feature = "pty")]
+use std::collections::HashMap;
+#[cfg(feature = "pty")]
+use std::io::{Read, Write};
+#[cfg(feature = "pty")]
 use std::sync::{Arc, Condvar, Mutex};
+#[cfg(feature = "pty")]
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "pty")]
+use crate::EventSink;
+#[cfg(feature = "pty")]
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
+#[cfg(feature = "pty")]
 use serde_json::json;
-
-use crate::{CoreError, EventSink};
 
 /// The socket every term.hut shell lives on: `tmux -L hut`.
 pub const SOCKET: &str = "hut";
@@ -819,6 +830,7 @@ impl Tmux {
 
     /// The pane's client, ready for a pty: the grouped session pinned to
     /// the pane's window (see [`attach_args`]).
+    #[cfg(feature = "pty")]
     fn client(&self, project: &str, attach: &Attach) -> Result<CommandBuilder, CoreError> {
         let conf = self.ensure_conf()?;
         let mut cmd = CommandBuilder::new(&self.bin);
@@ -862,19 +874,23 @@ pub struct SpawnPty {
 /// Grace the process groups get to honor SIGHUP before SIGTERM, and then
 /// SIGTERM before SIGKILL: a shell (or a TUI in front of it) that ignores
 /// HUP must not outlive its terminal forever.
+#[cfg(feature = "pty")]
 const HUP_GRACE: Duration = Duration::from_secs(3);
+#[cfg(feature = "pty")]
 const TERM_GRACE: Duration = Duration::from_secs(2);
 
 /// The seam between a terminal and its child's supervisor thread. `hangup`
 /// records the request (with the foreground group captured while the
 /// master was still live) and returns at once; the supervisor, the sole
 /// owner of the child, sees the escalation through off the caller's thread.
+#[cfg(feature = "pty")]
 #[derive(Default)]
 struct Supervision {
     state: Mutex<SupervisionState>,
     cv: Condvar,
 }
 
+#[cfg(feature = "pty")]
 #[derive(Default)]
 struct SupervisionState {
     /// Set once by `hangup`: Some(foreground group at hangup time, if any).
@@ -895,6 +911,7 @@ struct SupervisionState {
 /// unreaped (`try_wait` said so), so its pid can't have been reused. A
 /// foreground group of its own is signalled only while `killpg(pg, 0)` says
 /// it still has members, within the few seconds the ladder lasts.
+#[cfg(feature = "pty")]
 fn supervise(mut child: Box<dyn portable_pty::Child + Send + Sync>, shell_pid: Option<u32>, sup: Arc<Supervision>) {
     std::thread::spawn(move || {
         let shell_pg = shell_pid.map(|p| p as libc::pid_t);
@@ -964,6 +981,7 @@ fn supervise(mut child: Box<dyn portable_pty::Child + Send + Sync>, shell_pid: O
 }
 
 /// One live terminal.
+#[cfg(feature = "pty")]
 struct Term {
     gen: u64,
     master: Box<dyn MasterPty + Send>,
@@ -972,6 +990,7 @@ struct Term {
     sup: Arc<Supervision>,
 }
 
+#[cfg(feature = "pty")]
 impl Term {
     /// Hang up: SIGHUP the foreground group (a TUI, if one is running) and
     /// the shell's own group, and hand the rest of the ladder to the
@@ -1001,6 +1020,7 @@ impl Term {
 }
 
 /// The live terminals, keyed by term id.
+#[cfg(feature = "pty")]
 pub struct Ptys {
     tmux: Option<Tmux>,
     sink: Arc<dyn EventSink>,
@@ -1008,6 +1028,7 @@ pub struct Ptys {
     gen: AtomicU64,
 }
 
+#[cfg(feature = "pty")]
 impl Ptys {
     /// No terminals yet. `tmux` is the server tmux panes live on (None when
     /// tmux isn't installed: then every spawn naming a pane fails).
@@ -1157,6 +1178,7 @@ impl Ptys {
     }
 }
 
+#[cfg(feature = "pty")]
 impl Drop for Ptys {
     /// Every terminal is hung up; tmux panes' shells live on in the server.
     fn drop(&mut self) {
@@ -1167,6 +1189,7 @@ impl Drop for Ptys {
     }
 }
 
+#[cfg(feature = "pty")]
 fn pty_err(e: impl std::fmt::Display) -> CoreError {
     CoreError::Io(e.to_string())
 }

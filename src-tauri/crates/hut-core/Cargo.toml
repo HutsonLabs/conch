@@ -7,6 +7,16 @@ license = "PolyForm-Noncommercial-1.0.0"
 
 # No tauri dependency, ever: hut-server links this crate and must build as a
 # static musl binary for hosts that have no GUI stack.
+
+# `pty`: local shells on a pty (`pty::Ptys`, and the tmux client a local pane
+# attaches through). On by default, which is what hut-server and the desktop
+# app get; the iOS/Android app turns it off, since a phone has no local shell
+# and portable-pty must stay out of its link. The tmux helpers the remote path
+# shares (argv, config, version checks) build either way.
+[features]
+default = ["pty"]
+pty = ["dep:portable-pty"]
+
 [dependencies]
 # The wire shapes (fs_list rows, search matches, git status) serialize once,
 # here, so the local app and hut-server can't drift apart on field names.
@@ -25,7 +35,7 @@ serde_json = "1"
 notify = "8"
 # Shells on a pty (the app's own pty crate): openpty, spawn on the slave,
 # resize through the master.
-portable-pty = "0.9"
+portable-pty = { version = "0.9", optional = true }
 # Signals: hanging up a shell's process group, killing a language server's.
 libc = "0.2"
 
