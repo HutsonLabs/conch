@@ -4,129 +4,125 @@ Mockups: [docs/mockups/mobile/index.html](mockups/mobile/index.html). Open it in
 
 ## What it is
 
-A phone and tablet **client** for a `th web` host you already run: your Mac,
-a Linux box, or the container. The phone runs no shells, PTYs or agents of
-its own. It is one more device arriving "from another device", which
-PRODUCT.md already promises: the directory is the contract, and the app is a
-viewer, not the owner.
+term.hut for iPhone, iPad and Android: the desktop app minus "this machine".
+It connects over SSH **straight to each server**, runs the same `hut-server`
+there, and attaches to the same tmux sessions. Nothing else needs to be up:
+no `th web` host, no relay, and no Mac left awake. The one dependency is the
+server you're working on, because that is where the code and the agents live.
+
+The structure is the desktop's: pick a **server**, then a **project**, then
+**Files · Terminal · Editor** for that project. The fleet (⌘⇧A) is a sheet
+over whatever you're doing.
 
 ## Jobs, in priority order
 
-1. **See what's waiting on you.** Open the app and the fleet is the home
-   screen, with *waiting on you* first, showing the pending tool and command.
-2. **Unblock it in the live TUI.** Jump to the tmux pane where that session's
-   `claude` TUI is running and answer the prompt there.
-3. **Read what an agent changed.** Agent change review as a unified diff.
-4. **Run a quick command.** A shell in the project's tmux session, plus a
-   compose line.
-5. *(Stretch)* Read code, with LSP hover, definition and references, and make a
-   small edit.
+1. **See what's waiting on you** across connected servers (fleet sheet).
+2. **Unblock it in the live TUI**: open the project's tmux pane that is
+   running that session, and answer there.
+3. **Read what an agent changed**: agent review, as an editor view tab.
+4. **Run a quick command** in the project's tmux session.
+5. Read code with LSP, and make small edits.
 
 ## Non-goals
 
-- **Push notifications, badges outside the app, background alerts.** OS
-  alerts were removed on 09-26 and declined again on 10-08. Opening the app
-  is the attention model.
-- **Approve, deny, stop or delete agent buttons.** The desktop palette only
-  finds and opens agents, and mobile does the same. A prompt is answered by
-  typing into the real TUI.
-- Running anything on the device, and offline mode beyond a cached last-seen
-  fleet.
-- Writing substantial code, a split editor, or the drawing and BPMN editors
-  (they open as read-only previews).
+- **"This machine."** iOS can't spawn a shell. To reach your Mac's projects,
+  turn on Remote Login and add the Mac as a server.
+- **`th web` as a dependency.** It stays the route for a browser, and only that.
+- **Push notifications or alerts outside the app** (removed 09-26, declined again 10-08).
+- **Approve, stop or delete agent buttons.** The app is a viewer, not the
+  owner, so you answer in the TUI.
+- A split editor; drawing and BPMN editing (they open as read-only previews).
 
-## Proposed stack
+## Stack
 
-| Layer | Choice | Notes |
+| Layer | Choice | Status |
 |---|---|---|
-| Phase 0 client | The PWA that `th web` already serves, plus a `html.mobile` layout | `ui/manifest.webmanifest` and the touch icons ship today. No store, no new toolchain. |
-| Phase 1 client | **Tauri 2 mobile** (iOS 17+, Android 10+) wrapping the same `ui/` | Same Rust and JS toolchain, still no bundler. Rust side: plugins only, no PTY, no `hut-core` agents code. |
-| Transport | The existing `th web` WS protocol | `ui/src/tauri.js` already shims `invoke`/`listen` over one socket. The app is a "browser-mode" client: native IPC isn't used for backend calls. |
-| Terminal | xterm.js + an HTML key row + a compose line | The key row is HTML, not a native `inputAccessoryView`, so the PWA gets it too. |
-| Editor / diff | CodeMirror 6 (read-only default) + `excerptView.js` | Unified diff only. |
-| Native plugins | `barcode-scanner`, `biometric`, `deep-link`, `haptics` (official Tauri 2), plus a small Keychain/Keystore plugin | Stronghold is overkill for one token per host. |
-| Reachability | Tailscale (`tailscale serve` for HTTPS), or `--tls-cert`/`--tls-key` | Document it; don't build a relay. |
+| Shell | Tauri 2 mobile from the **same `src-tauri` crate**, with a mobile entry point; iOS 17+, Android 10+ | new target |
+| Local-only code | A `cfg(mobile)` switch turns off `portable-pty`, local tmux, `th` CLI and install, `th web`, local LSP, fonts and the updater | new switches |
+| SSH | `russh` + `russh-sftp` in `ssh.rs`. Pure Rust, never runs the system `ssh` | exists |
+| Remote server | `hut-proto`, `hut-client`, `hut-server`, `remote/transport.rs`, `remote/wake.rs` | exists |
+| Terminals | SSH exec channel + tmux `-L hut` grouped sessions (`remote_attach_cmd`) | exists |
+| UI | Same `ui/` over real Tauri IPC, plus an `html.mobile` layout | new layout |
+| Keys | A P-256 key in the Secure Enclave or Android Keystore (`ecdsa-sha2-nistp256`), with a signer behind the same interface the ssh-agent path uses | new |
+| Host config | An in-app server list replaces `~/.ssh/config`; known hosts in app storage | new |
+| Plugins | `biometric`, `haptics`, `deep-link` (official), plus a small Keychain/Keystore plugin for the key handle | new |
 
-### Why this and not…
+### Why not…
 
-- **Native Swift + SwiftTerm (and Kotlin + Termux's view).** This gives the
-  best soft-keyboard terminal, but it means a second and third UI codebase,
-  and every desktop feature (fleet states, review, blocks) would be built
-  again. Revisit only if Phase 0 shows xterm.js input on iOS can't be made
-  acceptable.
-- **React Native / Flutter.** These add a toolchain the repo deliberately
-  doesn't have, and the terminal would still be xterm.js in a webview.
-- **"Just use Blink/Termius + `tmux -L hut attach`."** That works today, and
-  it's the baseline to beat. It gets jobs 2 and 4, but not the fleet, the
-  review or the files.
-- **PWA only, forever.** iOS evicts standalone PWAs' storage, can't keep a
-  socket alive in the background, and has no camera-to-QR flow or Keychain.
-  That's fine for learning, not for shipping.
+- **Phone → `th web` host → servers.** That relies on a second machine being
+  up and reachable, which is the problem we're solving. It stays the browser
+  path, nothing more.
+- **Native Swift/Kotlin.** That means rebuilding the UI twice and losing the
+  shared `ui/` and Rust stack. Revisit only if xterm.js input on iOS proves
+  unworkable.
+- **React Native / Flutter.** A toolchain the repo deliberately avoids, and
+  the terminal would still be xterm.js in a webview.
 
-## Server-side work (`th web`)
+## Work list
 
-1. **`th web pair [--name]`** prints a QR code (and a `termhut://pair?…`
-   deep link) containing the URL, a one-time token that expires in 5 minutes,
-   and the TLS cert's SHA-256 fingerprint.
-2. **Per-device tokens.** Today there is one token (`load_or_mint_token`). Pairing
-   exchanges the one-time token for a named device token stored hashed
-   server-side. `th web devices` lists them and `th web revoke <name>` revokes
-   one. The browser-cookie flow keeps working unchanged.
-3. **Refuse to pair an exposed `--no-token` server.** If the bind isn't
-   loopback, `th web pair` fails and says why. The always-on daemon currently
-   runs `--no-token`, so pairing a phone means restarting it with a token.
-4. **tmux size policy.** Web clients that declare `mobile` in their hello attach
-   with `attach -f ignore-size` (tmux ≥ 3.2), so the desktop's panes never
-   reflow to 46 columns. A per-pane "fit to phone" toggle reattaches without
-   the flag. Remote anchors need the same flag in `remote_attach_cmd`.
-5. **Agent → pane mapping.** "Open TUI" needs to know which tmux window, if
-   any, is running a given session. This means recording the session id
-   against the pane when a TUI is spawned from the palette, and falling back
-   to `claude --resume` otherwise.
-6. **Fleet change events.** Desktop polls when the palette opens. The phone's
-   home screen needs a `fleet://changed` broadcast (debounced, driven by the
-   agent-dir mtimes the fleet code already reads) so it doesn't poll.
-7. **Longer client grace for mobile.** `GRACE_SECS` is 60. iOS suspends a
-   backgrounded app within seconds, so a mobile client's shells and tree
-   watchers need a longer grace (say 15 min). The replay ring already makes
-   the resume lossless, up to its size.
+### Rust
 
-## Client work (`ui/`)
+1. **Mobile build.** Add a `lib.rs` entry point
+   (`#[cfg_attr(mobile, tauri::mobile_entry_point)]`), switch the local-only
+   modules off with `cfg(mobile)`, and leave out commands that only make sense
+   locally. Local-only crates must not end up in the iOS link.
+2. **Device-key signer.** `ssh.rs` authenticates through an agent signer
+   (`authenticate_publickey_with`). Add a signer backed by the Secure Enclave
+   or Keystore. The key is created on first run, the public half is exported
+   as OpenSSH text, and each use is gated by Face ID once per unlock. Importing
+   a key file (passphrase in the Keychain) is the fallback.
+3. **Host config and known hosts.** `ssh.rs` reads `~/.ssh/config` and
+   `~/.ssh/known_hosts`. Put that behind a small `HostStore` trait: files on
+   desktop, app storage on mobile. Trust on first use and the explicit Trust
+   flow are unchanged; a changed key is still refused.
+4. **"Password once" key install.** Authenticate with a password, append the
+   device's public key to `~/.ssh/authorized_keys` over the same connection,
+   and never store the password.
+5. **Jump host (ProxyJump).** New for both apps: an SSH channel opened through
+   a first connection.
+6. **tmux size policy.** Mobile terminals attach with `-f ignore-size`
+   (tmux ≥ 3.2), so a desktop's pane never reflows to phone width. A per-pane
+   "fit to phone" reattaches without the flag.
+7. **Foreground = wake.** Feed the app-resumed event into `remote/wake.rs`,
+   so each connected server does a `--reconnect`. Server installs are keyed by
+   an id per app install, so the phone runs its own `hut-server` instance and
+   never replaces the desktop's.
+8. **Agent → pane mapping.** Record which tmux window a TUI was opened in for
+   a session, so the fleet can jump to it. If there isn't one, fall back to
+   `claude --resume`, as ↵ does on desktop.
 
-- `html.mobile` is set from `pointer: coarse` together with a narrow viewport,
-  or forced by the native shell. Layout: a bottom tab bar
-  (Fleet · Terminal · Review · Files), a host pill in place of the titlebar,
-  and sheets instead of popovers and modals.
-- New modules (pure logic in its own module with `ui/test` tests, as usual):
-  `mobileShell.js` (tabs, routing, back stack), `keyRow.js` (sticky Ctrl/Alt,
-  repeat on hold), `composeLine.js`, `mobileFleet.js` (grouping and sorting of
-  the existing fleet entries), and `pairing.js`.
-- xterm's textarea gets `autocorrect=off autocapitalize=off spellcheck=false`,
-  pinch changes font size, and in `ignore-size` mode horizontal pan is on.
-- With a hardware keyboard (iPad) the key row hides and `keys.js` works as-is.
-- Fonts: the Maple Mono webfont is bundled. User fonts aren't available on
-  the device.
+### UI
+
+- `html.mobile` is set by the mobile shell or by `pointer: coarse` together
+  with a narrow viewport.
+  - Phone: a server ▸ project · branch bar, bottom tabs
+    (Files · Terminal · Editor), and the fleet as a sheet.
+  - iPad (regular width): the desktop's own panes, with the tree as a sidebar.
+- New modules, pure logic plus `ui/test`: `mobileShell.js` (tabs, back stack,
+  sheets), `keyRow.js` (sticky Ctrl/Alt, repeat on hold), `composeLine.js`,
+  `deviceKey.js` (the key screen), `hostForm.js`.
+- Reused as they are: `connectStages.js`, `serverPicker.js`, `fleetPalette.js`
+  data, `agentReviewUi.js`, `keys.js` (hardware keyboards), `remoteIncident.js`
+  (its buttons become a sheet).
+- xterm's textarea gets `autocorrect=off autocapitalize=off spellcheck=false`.
+  Pinch changes font size, and horizontal pan is on in `ignore-size` mode.
 
 ## Phases
 
 | Phase | Scope | Exit criterion |
 |---|---|---|
-| 0 | `html.mobile` layout in the PWA. Fleet, terminal with key row and compose line, `ignore-size`, longer grace. | The owner uses it from a phone for a week over Tailscale. |
-| 1 | Tauri mobile shell for iOS. Pairing plus per-device tokens, Keychain, Face ID, Review tab, agent → pane jump. | TestFlight build; pair, unblock and review end to end. |
-| 2 | Files tab (read-only + LSP), iPad sidebar layout, Android build. | — |
+| 0 | iOS build boots the UI over IPC. Import a key file, add a server, connect, Terminal tab with key row and compose line, `ignore-size`, foreground reconnect. | Connect to a Linux box and the Mac from a phone over Tailscale, and type into a live Claude TUI. |
+| 1 | Secure Enclave key, Face ID, password-once install, fleet sheet + agent → pane jump, Files and Editor tabs, agent review. | TestFlight; daily use for a week. |
+| 2 | iPad layout, ProxyJump, Android. | — |
 
 ## Open questions
 
-1. **Distribution.** TestFlight-only, or the App Store? An app that connects to
-   your own server is routine (Blink, Termius), but review wants a demo host.
-   The public ghcr container could serve as one.
-2. **Android in Phase 1 or 2?** Tauri builds it nearly for free, but it needs a
-   test device and a Play account.
-3. **Should "Open TUI" ever start a second process?** For an *unattended*
-   (cron) agent stalled on a prompt there is no TUI to jump to, and resuming
-   would leave the stalled process waiting (README, "waiting on you"). The
-   draft position is to show the pending ask, offer nothing that pretends to
-   answer it, and leave this as it is on desktop.
-4. **License.** PolyForm Noncommercial applies to the app binary too. Is a
-   store listing compatible with how commercial users are meant to get a
-   license?
+1. **Distribution:** TestFlight only, or the App Store? App review will need a
+   demo server to connect to.
+2. **Android timing:** Phase 2 as drafted, or alongside iOS? Tauri builds it
+   cheaply, but it needs test hardware.
+3. **Unattended agents stalled on a prompt** have no TUI to jump to. The draft
+   keeps desktop behaviour: show the pending ask and offer nothing that
+   pretends to answer it.
+4. **License:** PolyForm Noncommercial on a store listing. How does a
+   commercial user get a license?
