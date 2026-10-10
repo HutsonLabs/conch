@@ -345,6 +345,8 @@ html.mobile .confirm-body { font-size: 14.5px; }
 html.mobile .modal.server-picker { height: calc(100% - var(--m-sat) - 12px); padding: 8px 0 var(--m-sab); }
 html.mobile .server-picker .sp-row { min-height: 48px; font-size: 14.5px; }
 html.mobile .server-picker .sp-foot { display: none; }
+html.mobile .server-picker .sp-head { padding: 0 calc(12px + var(--m-sar)) 8px calc(12px + var(--m-sal)); }
+html.mobile .server-picker .sp-cancel { min-height: 44px; margin-right: 4px; }
 html.mobile .qopen-overlay { align-items: flex-start; }
 html.mobile .qopen { width: 100% !important; max-width: none; border-radius: 0 0 16px 16px;
   margin-top: 0; padding-top: var(--m-sat); max-height: 70%; }

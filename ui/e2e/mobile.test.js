@@ -267,4 +267,25 @@ describe.skipIf(!ready)("phone layout", () => {
       await ui.close();
     }
   }, T);
+  test("the folder picker has a thumb-size Cancel, and a tap on the scrim closes it too", async () => {
+    const ui = await bootPhone(pw, { extra: (b) => b.on("ssh_realpath", () => "/Users/hutson") });
+    try {
+      const addCell = ".m-cell:has-text('Add a project…')";
+      await ui.page.click(addCell);
+      await ui.page.waitForSelector(".server-picker .sp-cancel", { state: "visible" });
+      const box = await ui.page.locator(".server-picker .sp-cancel").boundingBox();
+      expect(box.height).toBeGreaterThanOrEqual(44);
+      expect(box.width).toBeGreaterThanOrEqual(44);
+      await ui.page.click(".server-picker .sp-cancel");
+      await ui.page.waitForSelector(".server-picker", { state: "detached" });
+
+      await ui.page.click(addCell);
+      await ui.page.waitForSelector(".server-picker");
+      await ui.page.mouse.click(195, 4); // the sliver of scrim above the sheet
+      await ui.page.waitForSelector(".server-picker", { state: "detached" });
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
 });

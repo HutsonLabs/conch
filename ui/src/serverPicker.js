@@ -11,6 +11,7 @@
 import { invoke } from "./tauri.js";
 import { div, el, mkBtn } from "./dom.js";
 import { asDialog } from "./a11y.js";
+import { isMobile } from "./platform.js";
 import { remoteStatus, hostName } from "./remoteUi.js";
 import { connLabel, connKey } from "./anchors.js";
 import { serverMark, paintMark } from "./serverUi.js";
@@ -87,6 +88,9 @@ class ServerPicker {
     this.overlay.appendChild(this.panel);
 
     const head = div("sp-head");
+    // The phone has no Escape and the sheet leaves only a sliver of scrim to
+    // tap, so it gets the Cancel every other mobile sheet leads with.
+    if (isMobile) head.appendChild(mkBtn("Cancel", "m-btn sm sp-cancel", () => this.close(null)));
     this.mark = serverMark();
     head.appendChild(this.mark);
     head.appendChild(el("span", "sp-host", hostName(this.conn)));
