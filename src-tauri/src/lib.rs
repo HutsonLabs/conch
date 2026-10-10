@@ -2843,9 +2843,11 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building term.hut")
         .run(|app, event| {
-            // Back from the background: a phone's wake (remote::wake).
+            // Back from the background: a phone's wake (remote::wake). The
+            // foreground is the window's `Resumed` (applicationWillEnterForeground
+            // / onResume); `RunEvent::Resumed` is only the event loop's poll.
             #[cfg(mobile)]
-            if let tauri::RunEvent::Resumed = &event {
+            if let tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::Resumed, .. } = &event {
                 remote::wake::on_foreground(app);
             }
             // Finder (double-click, Open With, drop-on-icon) and `open -a`

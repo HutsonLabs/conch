@@ -129,7 +129,7 @@ mod platform {
     pub fn on_network_change(_: impl Fn() + Send + 'static) {}
 }
 
-/// The app came back to the foreground (iOS/Android `RunEvent::Resumed`).
+/// The app came back to the foreground (iOS/Android `WindowEvent::Resumed`).
 /// A suspended app's sockets are gone by the time it resumes, so this is a
 /// phone's wake: every session retries now rather than on its backoff
 /// (docs/mobile.md, "Foreground = wake"), and the page hears
