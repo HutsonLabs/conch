@@ -107,8 +107,8 @@ the back button returns you, and the accessory takes you to where you were.
   Files and Editor, with one contextual button beside it (keyboard / new
   file / edit). It isn't a second tab bar. The terminal tabs are glass
   capsules under the nav bar, each holding exactly one tmux window: there's
-  no Split, and a tab split on the desktop arrives as one capsule per window. The editor's open tabs live in the
-  title menu.
+  no Split, and a tab split on the desktop arrives as one capsule per
+  window. The editor's open tabs live in the title menu.
 - **Return paths:**
   - Back, or swipe from the edge.
   - Press and hold Back for the whole stack.
