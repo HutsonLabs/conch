@@ -17,11 +17,13 @@
 		8BAFF10B0DC3613B6206A663 /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 82C35F1F075BFA2DFFC1981B /* QuartzCore.framework */; };
 		A660AD74E70598B20A970BE0 /* assets in Resources */ = {isa = PBXBuildFile; fileRef = 22E5BE9856624400842B9D12 /* assets */; };
 		B3DED8E823D5BF8DC91BF893 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 220312738B1D0911F6A76CB1 /* Assets.xcassets */; };
+		D1A0C0DE5EC0FFEE00000002 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = D1A0C0DE5EC0FFEE00000001 /* PrivacyInfo.xcprivacy */; };
 		C6A7251190BC76DF105206DB /* MetalKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 61BA6B4C3A3C6FC047D0C45E /* MetalKit.framework */; };
 		F0CA5E2A5BAB8DE78F1F61EA /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 47B9CFA8D697123F16E41440 /* UIKit.framework */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		D1A0C0DE5EC0FFEE00000001 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		10CFE17B9956F5135A841499 /* fonts.rs */ = {isa = PBXFileReference; path = fonts.rs; sourceTree = "<group>"; };
 		1957737A3213EB0068653F27 /* secure_input.rs */ = {isa = PBXFileReference; path = secure_input.rs; sourceTree = "<group>"; };
 		2111F5D13B71121AA689ED78 /* update_linux.rs */ = {isa = PBXFileReference; path = update_linux.rs; sourceTree = "<group>"; };
@@ -227,6 +229,7 @@
 			isa = PBXGroup;
 			children = (
 				58CAF810A6FEA3B9F9E8138C /* Info.plist */,
+				D1A0C0DE5EC0FFEE00000001 /* PrivacyInfo.xcprivacy */,
 				F88B87F515EBB2B21A97E324 /* term-hut_iOS.entitlements */,
 			);
 			path = "term-hut_iOS";
@@ -296,6 +299,7 @@
 				B3DED8E823D5BF8DC91BF893 /* Assets.xcassets in Resources */,
 				143C77613C3687503DB8B1A6 /* LaunchScreen.storyboard in Resources */,
 				A660AD74E70598B20A970BE0 /* assets in Resources */,
+				D1A0C0DE5EC0FFEE00000002 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

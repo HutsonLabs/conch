@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+r"""Hermetic behavioral test for scripts/asc_beta.py — the App Store Connect step
+that puts an uploaded build in front of external TestFlight testers.
+
+Run: python3 scripts/test_asc_beta.py   (exits non-zero on any failure)
+
+Everything the script does against App Store Connect goes through one
+`client.request(method, path, params, body)` seam; this test drives the real
+`distribute()` with a scripted fake and checks the exact calls it makes. What is
+pinned:
+
+  1. it waits for the build to finish processing (polls until VALID), and fails
+     loudly on INVALID/FAILED instead of adding a broken build to the group;
+  2. the group must exist AND be external — an internal group of the same name
+     is refused (that is the "did it reach the public beta?" mistake);
+  3. the build is added to the group exactly once (already a member → no POST);
+  4. a Beta App Review submission is created only when the build has none;
+  5. "What to Test" is written when notes are given (create, or patch en-US);
+  6. export compliance is set when App Store Connect has no answer yet, and left
+     alone when it does;
+  7. --no-submit (submit=False) adds to the group but never submits for review.
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import asc_beta  # noqa: E402
+
+APP = {"data": [{"type": "apps", "id": "APP1"}]}
+
+
+def build(state, encryption=None):
+    return {"data": [{"type": "builds", "id": "B1", "attributes": {
+        "processingState": state, "usesNonExemptEncryption": encryption}}]}
+
+
+def group(internal=False, name="public beta"):
+    return {"data": [{"type": "betaGroups", "id": "G1",
+                      "attributes": {"name": name, "isInternalGroup": internal}}]}
+
+
+class Fake:
+    """Scripted responses keyed by (method, path); each key pops in order."""
+
+    def __init__(self, responses):
+        self.responses = {k: list(v) for k, v in responses.items()}
+        self.calls = []
+
+    def request(self, method, path, params=None, body=None):
+        self.calls.append((method, path, params, body))
+        queue = self.responses.get((method, path))
+        if not queue:
+            raise AssertionError(f"unexpected {method} {path}")
+        r = queue.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+
+def paths(fake, method):
+    return [p for m, p, _, _ in fake.calls if m == method]
+
+
+def run(responses, **kw):
+    fake = Fake(responses)
+    args = dict(bundle_id="com.hutsonlabs.termhut", platform="ios", version="26.10.9",
+                build_number="261010.1449", group_name="public beta", notes=None,
+                wait_seconds=10, sleep=lambda s: None, log=lambda *_: None)
+    args.update(kw)
+    result = asc_beta.distribute(fake, **args)
+    return fake, result
+
+
+PASS = 0
+FAIL = 0
+
+
+def check(name, ok, detail=""):
+    global PASS, FAIL
+    if ok:
+        PASS += 1
+        print(f"PASS [{name}]")
+    else:
+        FAIL += 1
+        print(f"FAIL [{name}] {detail}")
+
+
+BASE = {
+    ("GET", "/v1/apps"): [APP],
+    ("GET", "/v1/betaGroups"): [group()],
+    ("GET", "/v1/betaGroups/G1/relationships/builds"): [{"data": []}],
+    ("POST", "/v1/betaGroups/G1/relationships/builds"): [{}],
+    ("GET", "/v1/builds/B1/betaAppReviewSubmission"): [{"data": None}],
+    ("POST", "/v1/betaAppReviewSubmissions"): [{"data": {"id": "S1"}}],
+}
+
+# 1. waits through PROCESSING, then proceeds
+fake, result = run({**BASE, ("GET", "/v1/builds"): [build("PROCESSING"), build("VALID", False)]})
+check("polls until the build is VALID", paths(fake, "GET").count("/v1/builds") == 2)
+check("adds the build to the group", ("POST", "/v1/betaGroups/G1/relationships/builds", None,
+      {"data": [{"type": "builds", "id": "B1"}]}) in fake.calls)
+check("submits for beta review when there is no submission",
+      any(p == "/v1/betaAppReviewSubmissions" and b["data"]["relationships"]["build"]["data"]["id"] == "B1"
+          for m, p, _, b in fake.calls if m == "POST"))
+check("reports what it did", result == {"build": "B1", "group": "G1", "added": True, "submitted": True})
+
+# 1b. a build that failed processing is refused
+try:
+    run({**BASE, ("GET", "/v1/builds"): [build("INVALID")]})
+    check("refuses an INVALID build", False, "no error raised")
+except asc_beta.BetaError as e:
+    check("refuses an INVALID build", "INVALID" in str(e), str(e))
+
+# 1c. still processing after the wait budget → clear error, nothing mutated
+try:
+    fake = Fake({**BASE, ("GET", "/v1/builds"): [build("PROCESSING")] * 50})
+    asc_beta.distribute(fake, bundle_id="com.hutsonlabs.termhut", platform="ios", version="26.10.9",
+                        build_number="261010.1449", group_name="public beta", notes=None,
+                        wait_seconds=0, sleep=lambda s: None, log=lambda *_: None)
+    check("gives up after the wait budget", False, "no error raised")
+except asc_beta.BetaError as e:
+    check("gives up after the wait budget", "still processing" in str(e) and not paths(fake, "POST"), str(e))
+
+# 2. group must be external
+try:
+    run({**BASE, ("GET", "/v1/builds"): [build("VALID", False)], ("GET", "/v1/betaGroups"): [group(internal=True)]})
+    check("refuses an internal group", False, "no error raised")
+except asc_beta.BetaError as e:
+    check("refuses an internal group", "internal" in str(e), str(e))
+try:
+    run({**BASE, ("GET", "/v1/builds"): [build("VALID", False)], ("GET", "/v1/betaGroups"): [{"data": []}]})
+    check("refuses a missing group", False, "no error raised")
+except asc_beta.BetaError as e:
+    check("refuses a missing group", "public beta" in str(e), str(e))
+
+# 3. already in the group → no second add
+fake, result = run({**BASE, ("GET", "/v1/builds"): [build("VALID", False)],
+                    ("GET", "/v1/betaGroups/G1/relationships/builds"): [{"data": [{"type": "builds", "id": "B1"}]}]})
+check("does not re-add a build already in the group",
+      "/v1/betaGroups/G1/relationships/builds" not in paths(fake, "POST") and result["added"] is False)
+
+# 4. already submitted → no second submission
+fake, result = run({**BASE, ("GET", "/v1/builds"): [build("VALID", False)],
+                    ("GET", "/v1/builds/B1/betaAppReviewSubmission"): [
+                        {"data": {"id": "S0", "attributes": {"betaReviewState": "WAITING_FOR_REVIEW"}}}]})
+check("does not resubmit a build already in review",
+      "/v1/betaAppReviewSubmissions" not in paths(fake, "POST") and result["submitted"] is False)
+
+# 5. notes → What to Test (create when no en-US localization, patch when there is one)
+fake, _ = run({**BASE, ("GET", "/v1/builds"): [build("VALID", False)],
+               ("GET", "/v1/builds/B1/betaBuildLocalizations"): [{"data": []}],
+               ("POST", "/v1/betaBuildLocalizations"): [{}]}, notes="Try the server list.")
+created = [b for m, p, _, b in fake.calls if m == "POST" and p == "/v1/betaBuildLocalizations"]
+check("creates the en-US What to Test", created and created[0]["data"]["attributes"] == {
+    "locale": "en-US", "whatsNew": "Try the server list."})
+fake, _ = run({**BASE, ("GET", "/v1/builds"): [build("VALID", False)],
+               ("GET", "/v1/builds/B1/betaBuildLocalizations"): [
+                   {"data": [{"type": "betaBuildLocalizations", "id": "L1", "attributes": {"locale": "en-US"}}]}],
+               ("PATCH", "/v1/betaBuildLocalizations/L1"): [{}]}, notes="Second pass.")
+check("patches an existing en-US What to Test",
+      ("PATCH", "/v1/betaBuildLocalizations/L1") in [(m, p) for m, p, _, _ in fake.calls])
+fake, _ = run({**BASE, ("GET", "/v1/builds"): [build("VALID", False)]})
+check("writes no What to Test without notes", not any("betaBuildLocalizations" in p for p in paths(fake, "GET") + paths(fake, "POST")))
+
+# 6. export compliance
+fake, _ = run({**BASE, ("GET", "/v1/builds"): [build("VALID", None)], ("PATCH", "/v1/builds/B1"): [{}]})
+patched = [b for m, p, _, b in fake.calls if m == "PATCH" and p == "/v1/builds/B1"]
+check("answers export compliance when App Store Connect has none",
+      patched and patched[0]["data"]["attributes"] == {"usesNonExemptEncryption": False})
+fake, _ = run({**BASE, ("GET", "/v1/builds"): [build("VALID", False)]})
+check("leaves an answered export compliance alone", "/v1/builds/B1" not in [p for m, p, _, _ in fake.calls if m == "PATCH"])
+
+# 7. --no-submit → added to the group, never submitted
+fake, result = run({**BASE, ("GET", "/v1/builds"): [build("VALID", False)]}, submit=False)
+check("--no-submit adds but does not submit",
+      "/v1/betaAppReviewSubmissions" not in paths(fake, "POST") and result["added"] is True
+      and result["submitted"] is False)
+
+# 8. dry run mutates nothing
+fake, result = run({**BASE, ("GET", "/v1/builds"): [build("VALID", None)],
+                    ("GET", "/v1/builds/B1/betaBuildLocalizations"): [{"data": []}]}, dry_run=True, notes="x")
+check("--dry-run makes no POST or PATCH", not paths(fake, "POST") and not paths(fake, "PATCH"),
+      str([c[:2] for c in fake.calls]))
+
+print(f"\n{PASS}/{PASS + FAIL} passed")
+sys.exit(1 if FAIL else 0)

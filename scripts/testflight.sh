@@ -11,11 +11,22 @@
 #
 # USAGE
 #   scripts/testflight.sh [--dry-run] [--build N]
+#                         [--external [G]] [--notes "…"] [--no-submit]
 #   scripts/testflight.sh -h | --help
 #
 #   --dry-run   Do everything EXCEPT upload: export a signed .ipa to
 #               build/tf/ios/export (ExportOptions destination=export).
 #   --build N   CFBundleVersion to use instead of the computed one.
+#   --external [G]  After the upload, put the build in front of EXTERNAL
+#               TestFlight testers (scripts/asc_beta.py): wait for App Store
+#               Connect processing, add the build to group G (default
+#               "public beta", or $TERMHUT_TF_EXTERNAL_GROUP) and submit it
+#               for Beta App Review. The upload alone reaches only internal
+#               testers. Idempotent; re-runnable on its own if processing
+#               outlasts the wait.
+#   --notes "…" "What to Test" shown to testers (with --external).
+#   --no-submit Add to the external group but don't submit for Beta App
+#               Review (with --external).
 #
 # VERSIONS
 #   Marketing version (CFBundleShortVersionString) = tauri.conf.json's
@@ -65,12 +76,22 @@ cd "$ROOT"
 
 DRY_RUN=0
 BUILD=""
-usage() { sed -n '/^# USAGE/,/^#   --build/p' "$0" | sed 's/^# \{0,1\}//'; }
+EXTERNAL=0
+EXTERNAL_GROUP="${TERMHUT_TF_EXTERNAL_GROUP:-public beta}"
+NOTES=""
+NO_SUBMIT=0
+usage() { sed -n '/^# USAGE/,/^#               Review (with --external)/p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY_RUN=1 ;;
     --build) BUILD="${2:?--build needs a value}"; shift ;;
     --build=*) BUILD="${1#*=}" ;;
+    # --external takes an optional group name: the next word unless it is a flag.
+    --external) EXTERNAL=1; case "${2:-}" in ""|-*) ;; *) EXTERNAL_GROUP="$2"; shift ;; esac ;;
+    --external=*) EXTERNAL=1; EXTERNAL_GROUP="${1#*=}" ;;
+    --notes) NOTES="${2?--notes needs a value}"; shift ;;
+    --notes=*) NOTES="${1#*=}" ;;
+    --no-submit) NO_SUBMIT=1 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "testflight: unknown flag '$1'" >&2; usage >&2; exit 2 ;;
   esac
@@ -208,4 +229,18 @@ if [ "$DRY_RUN" -eq 1 ]; then
   echo "dry-run OK — signed .ipa: $IPA (NOT uploaded)"
 else
   echo "Uploaded term.hut $MARKETING (build $BUILD) — processing; it appears in TestFlight shortly."
+fi
+
+# --- external testers ---------------------------------------------------------
+# The upload reaches internal testers only. --external waits for processing and
+# puts the build in the named external group + Beta App Review (asc_beta.py is
+# idempotent, so a re-run after a long processing wait picks up where it left).
+if [ "$EXTERNAL" -eq 1 ] && [ "$DRY_RUN" -eq 0 ]; then
+  echo "> external TestFlight group \"$EXTERNAL_GROUP\""
+  if ! python3 -I scripts/asc_beta.py --version "$MARKETING" --build "$BUILD" \
+        --group "$EXTERNAL_GROUP" ${NOTES:+--notes "$NOTES"} \
+        $([ "$NO_SUBMIT" -eq 1 ] && echo --no-submit) \
+        --issuer "$ISSUER_ID" --key-id "$KEY_ID" --key-path "$KEY_PATH"; then
+    fail "external distribution failed — the upload itself succeeded; re-run: python3 scripts/asc_beta.py --version $MARKETING --build $BUILD --group \"$EXTERNAL_GROUP\""
+  fi
 fi

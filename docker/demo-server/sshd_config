@@ -1,0 +1,38 @@
+# term.hut reviewer demo host. Public-facing: only `demo`, password or key,
+# and nothing that would turn the box into a relay for someone else.
+Port 22
+HostKey /etc/ssh/hostkeys/ssh_host_ed25519_key
+HostKey /etc/ssh/hostkeys/ssh_host_rsa_key
+AllowUsers demo
+PermitRootLogin no
+PubkeyAuthentication yes
+# The app asks for the password once, to append its Secure Enclave key to
+# ~/.ssh/authorized_keys (the ssh-copy-id step); later sign-ins use the key.
+PasswordAuthentication yes
+PermitEmptyPasswords no
+KbdInteractiveAuthentication no
+UsePAM no
+AuthorizedKeysFile .ssh/authorized_keys
+StrictModes yes
+MaxAuthTries 3
+LoginGraceTime 20
+MaxStartups 10:30:60
+# The app pools one connection and opens several channels on it.
+MaxSessions 10
+ClientAliveInterval 30
+ClientAliveCountMax 4
+# Port previews (ports.rs, direct-tcpip) may reach this host's own loopback
+# only; no remote forwards, agent, X11, unix sockets or tunnels.
+AllowTcpForwarding local
+PermitOpen localhost:* 127.0.0.1:*
+PermitListen none
+GatewayPorts no
+AllowAgentForwarding no
+AllowStreamLocalForwarding no
+X11Forwarding no
+PermitTunnel no
+PermitUserEnvironment no
+PermitUserRC no
+PrintMotd no
+Subsystem sftp internal-sftp
+LogLevel VERBOSE

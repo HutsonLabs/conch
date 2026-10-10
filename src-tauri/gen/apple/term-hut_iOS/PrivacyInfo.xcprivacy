@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The iOS app's privacy manifest. term.hut collects nothing and tracks
+  nothing; it talks only to the SSH servers you add (and GitHub, for the
+  hut-server download).
+
+  Required-reason APIs, as linked into libapp.a (llvm-nm -u):
+    * File timestamp — stat/fstat/lstat/fstatat (Rust std::fs::metadata on
+      files in the app container: C617.1) and NSFileModificationDate on a
+      file the user picked (tauri-plugin-dialog's FilePickerController: 3B52.1).
+    * System boot time — Instant/elapsed-time measurement only (35F9.1).
+  No UserDefaults, disk space or active keyboard use.
+-->
+<plist version="1.0">
+<dict>
+	<key>NSPrivacyTracking</key>
+	<false/>
+	<key>NSPrivacyTrackingDomains</key>
+	<array/>
+	<key>NSPrivacyCollectedDataTypes</key>
+	<array/>
+	<key>NSPrivacyAccessedAPITypes</key>
+	<array>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>C617.1</string>
+				<string>3B52.1</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategorySystemBootTime</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>35F9.1</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>

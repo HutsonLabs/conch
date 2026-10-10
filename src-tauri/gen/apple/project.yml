@@ -32,6 +32,8 @@ targets:
       - path: Sources
       - path: Assets.xcassets
       - path: Externals
+      # also bundles term-hut_iOS/PrivacyInfo.xcprivacy (xcodegen files it
+      # under Resources by extension)
       - path: term-hut_iOS
       - path: assets
         buildPhase: resources
