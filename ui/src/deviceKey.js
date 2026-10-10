@@ -54,7 +54,9 @@ export function parsePubkey(line) {
 /// the key blob — what `ssh-keygen -lf` prints and a server's auth log shows.
 export async function fingerprint(line) {
   const k = parsePubkey(line);
-  if (!k) return null;
+  // WebCrypto needs a secure context: the app's tauri:// origin is one, a
+  // plain-http preview isn't, and the fingerprint is only a nicety there.
+  if (!k || !globalThis.crypto?.subtle) return null;
   const blob = Uint8Array.from(atob(k.body), (c) => c.charCodeAt(0));
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", blob));
   let bin = "";

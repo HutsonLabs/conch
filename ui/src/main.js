@@ -75,6 +75,11 @@ import { setPressed } from "./a11y.js";
 import { initNativeMenuGuard } from "./menu.js";
 import { resetTarget, reconnectWorkspace } from "./reset.js";
 import { initPorts } from "./portsUi.js";
+import { isMobile } from "./platform.js";
+
+// The phone layout (html.mobile, mobileUi.js), once it is up: it owns which
+// pane is on screen, so the panel calls below hand it their wishes.
+let mobile = null;
 
 // The active theme, resolved from preferences: one explicit pick, light or
 // dark. The app does not follow the system appearance — a terminal is a
@@ -164,6 +169,13 @@ function paintPanel(name, on) {
 
 function setPanel(name, on) {
   if (!PANELS.includes(name)) return;
+  // One pane at a time on a phone, chosen by its toolbar: asking for a pane
+  // switches to it, and nothing closes one (a last tab closing leaves the
+  // terminal pane with its + button, not a hole in the layout).
+  if (mobile) {
+    if (on) mobile.show(name);
+    return;
+  }
   // Closing the last one is fine: the start screen takes the space. Focus
   // inside the pane going away would otherwise be stranded on a hidden node.
   const hadFocus = !on && document.getElementById(`${name}-pane`)?.contains(document.activeElement);
@@ -183,7 +195,20 @@ function setPanel(name, on) {
 /// they need the editor front-and-center.
 export function showPanel(name) {
   setPanel(name, true);
-  focusPanel(name);
+  // On a phone, focus is the keyboard coming up: a file opened from the
+  // list is for reading until the user taps into it.
+  if (!mobile) focusPanel(name);
+}
+
+/// The phone layout's pane switch: exactly `name` open ("terminal" |
+/// "editor"), or neither (null: the file list, or a screen that isn't a
+/// project). Not persisted — the desktop's remembered panel sets are the
+/// desktop's, and the phone remembers its own place (mobileNav.js).
+function soloPanel(name) {
+  for (const p of PANELS) paintPanel(p, p === name);
+  applyLayout();
+  if (name === "terminal") fitNow();
+  window.dispatchEvent(new Event("resize"));
 }
 
 // --- Tab shortcuts ---
@@ -366,7 +391,7 @@ function followWorkspacePanels(anchor) {
 /// Restore the persisted panel layout. The file explorer is exempt — it always
 /// starts open (product decision).
 function restoreLayout() {
-  const saved = getUiState().panels || { terminal: true };
+  const saved = isMobile ? { terminal: true } : getUiState().panels || { terminal: true };
   for (const p of PANELS) paintPanel(p, !!saved[p]);
   document.body.dataset.files = "on";
   const files = document.getElementById("files-toggle");
@@ -396,7 +421,9 @@ async function bootstrap() {
   initStartScreen({ showPanel, quickOpen: () => openQuickOpen() });
   initSettings(); // gear / cmd+, / native menu item, plus live terminal prefs
   initTerminals(); // tab strip + xterm stack; the first tab waits for the anchor
-  initPorts(); // remote ports: forwards list, the busy-host listener reads, the Ports panel
+  // Remote ports forward to this machine's localhost — on a phone there is
+  // nobody there to open them.
+  if (!isMobile) initPorts(); // remote ports: forwards list, the busy-host listener reads, the Ports panel
   initFind(); // ⌘F bar for the terminal
   initKeys({
     showPanel,
@@ -454,7 +481,9 @@ async function bootstrap() {
   window.addEventListener("reconnect-workspace", () => reconnectWorkspace());
   initEditorTerminal(); // ⌃⏎ / ⌘⇧C / ⌘⇧E — after initKeys, so the table sees them first
   initRunGutter(); // the ▶ / ⌃R / ⌃⇧R run gutter (#9): runs land as blocks in the anchor's shells
-  onAnchorChange(followWorkspacePanels); // panel set follows the active workspace
+  // The panel set follows the active workspace — on the desktop. A phone shows
+  // one pane, the one its toolbar chose.
+  if (!isMobile) onAnchorChange(followWorkspacePanels);
   initTitlebar(); // path/branch dropdowns; registers its listener too
   // hut-server workspaces: the remote:// events, the incident card and its
   // remedies. Before initAnchors, so the first emit hydrates the workspace.
@@ -474,21 +503,37 @@ async function bootstrap() {
   });
   initMoreMenu(); // the titlebar's More… button
   initNewAgent(); // the new-agent dialog's new-agent-open listener
-  initUpdate(); // update pill left of ⌘P; a no-op in the browser
-  initQuickTerminal(); // hands the quick terminal's hotkey to Rust; a no-op in the browser
+  if (!isMobile) {
+    // The app store updates a phone; a quick terminal is a desktop hotkey.
+    initUpdate(); // update pill left of ⌘P; a no-op in the browser
+    initQuickTerminal(); // hands the quick terminal's hotkey to Rust; a no-op in the browser
+  }
   initTree(); // registers its onAnchorChange listener synchronously
   initDnd(); // tree-row drags + Finder drops; needs the tree's DOM in place
   initEditor(); // registers its onAnchorChange listener; the first emit re-opens the workspace's last file
   initLspStatus(); // the status bar's language-server chip; follows the editor's lsp-file events
-  initLspAutoInstall(); // installs a workspace's missing servers on open; its onAnchorChange listener must precede initAnchors' first emit
+  // Installs a workspace's missing servers on open; its onAnchorChange listener
+  // must precede initAnchors' first emit. Not from a phone: an install is a
+  // decision for the machine you're sitting at.
+  if (!isMobile) initLspAutoInstall();
   initIde(activeTerm);
   // The terminal's onAnchorChange listener must be registered before
   // initAnchors emits, so the first emit opens the first tab in the loaded
   // active anchor (no race, no double spawn). It runs after
   // followWorkspacePanels, whose synchronous fit gives the new shell the right
   // geometry to spawn into.
-  onAnchorChange(setTerminalAnchor);
+  // On a phone every terminal is on a server: "No project" there would be a
+  // local shell, and there is no local anything. The terminals stay with the
+  // last project instead, ready for the accessory to return to.
+  onAnchorChange(isMobile ? (a) => a?.connection && setTerminalAnchor(a) : setTerminalAnchor);
+  if (isMobile) {
+    const { initMobile } = await import("./mobileUi.js");
+    mobile = initMobile({ soloPanel, quickOpen: () => openQuickOpen(), openSettings: () => openSettings() });
+  }
   await initAnchors();
+  // Files from Finder / `th <path>`, and the local tmux offer: this machine's
+  // business, and a phone has no "this machine".
+  if (isMobile) return;
   // Last: a file waiting from Finder / `th <path>` anchors its own workspace,
   // which must override — not race — the active anchor initAnchors just
   // restored.

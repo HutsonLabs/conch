@@ -14,6 +14,7 @@
 // below, which is a different question with a different answer.
 import { invoke } from "./tauri.js";
 import { fontAvailable } from "./settings.js";
+import { isMobile } from "./platform.js";
 
 // One stylesheet for every family we inject, appended once.
 let styleEl = null;
@@ -55,12 +56,20 @@ export function loadBundledFonts() {
   return bundledPromise;
 }
 
+// The phone app is the other case with no font directory to index (iOS has no
+// ~/Library/Fonts a webview may read): its faces ship inside ui/ itself, under
+// fonts/ with the same manifest shape, when the build put them there
+// (scripts/mobile-fonts.sh). Without them the stacks fall back to Menlo and
+// the system UI face, which iOS always has.
+const manifestUrl = () => (isMobile ? "fonts/fonts.json" : "webfonts.json");
+const faceUrl = (file) => (isMobile ? `fonts/${file}` : `webfont/${file}`);
+
 async function fetchBundled() {
   const added = new Set();
-  if (window.__TAURI__) return added; // desktop: the disk index is the truth
+  if (window.__TAURI__ && !isMobile) return added; // desktop: the disk index is the truth
   let list;
   try {
-    const res = await fetch(relUrl("webfonts.json"), { credentials: "same-origin" });
+    const res = await fetch(relUrl(manifestUrl()), { credentials: "same-origin" });
     if (!res.ok) return added;
     list = await res.json();
   } catch {
@@ -79,7 +88,7 @@ async function fetchBundled() {
     if (!family || !file || /[\\/]/.test(file)) continue;
     rules.push(
       `@font-face { font-family: "${cssEscape(family)}"; ` +
-        `src: url("${relUrl(`webfont/${encodeURIComponent(file)}`)}") ` +
+        `src: url("${relUrl(faceUrl(encodeURIComponent(file)))}") ` +
         `format("${formatOf(file)}"); ` +
         `font-weight: ${Number(f.weight) || 400}; ` +
         `font-style: ${f.style === "italic" ? "italic" : "normal"}; ` +
@@ -130,6 +139,9 @@ export function ensureFontLoaded(stack) {
   // Already resolvable: a system font (/System/Library, /Library) or a family
   // we injected earlier.
   if (fontAvailable(family)) return Promise.resolve(true);
+  // A phone has no user font index to ask (font_faces is desktop-only):
+  // what isn't bundled isn't there.
+  if (isMobile) return Promise.resolve(false);
 
   const key = family.toLowerCase();
   let load = loads.get(key);

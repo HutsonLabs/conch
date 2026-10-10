@@ -1,0 +1,383 @@
+/* The phone layout (docs/mobile.md "iPhone", docs/mockups/mobile).
+ *
+ * Every rule is scoped under html.mobile, which index.html sets before first
+ * paint only for the iOS/Android app (or ?mobile=1): without it this sheet
+ * matches nothing and the desktop is exactly as it was.
+ *
+ * term.hut's own chrome, not imitation Liquid Glass: opaque base bars with a
+ * surface hairline, mantle cards, the .modal as a sheet, .tree-menu rows at
+ * touch height, toasts with their colored edge, mauve for selection and the
+ * primary action. Touch targets are 44pt. Sizes are px: this is a phone, and
+ * the desktop's app-scale rem is about a window's text, not a thumb.
+ *
+ * Geometry, top to bottom: the status bar inset, the 52pt title bar, the
+ * screen (or the project's panes), the accessory card, and the 60pt tab bar
+ * or project toolbar over the home-indicator inset. While a terminal has the
+ * keyboard the toolbar gives way to the key strip (#m-kacc) at --m-kb.
+ */
+html.mobile {
+  --m-sat: env(safe-area-inset-top, 0px);
+  --m-sab: env(safe-area-inset-bottom, 0px);
+  --m-sal: env(safe-area-inset-left, 0px);
+  --m-sar: env(safe-area-inset-right, 0px);
+  --m-nav-h: 52px;
+  --m-bar-h: 60px;
+  --m-kb: 0px;
+  --m-kacc-h: 52px;
+  --m-top: calc(var(--m-sat) + var(--m-nav-h));
+  --m-bottom: calc(var(--m-sab) + var(--m-bar-h));
+  --m-shadow: 0 0.75rem 2rem hsla(240, 21%, 4%, 0.5);
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+html.mobile body { overscroll-behavior: none; touch-action: manipulation; }
+
+/* Chrome is not text: no selection, no callout on a long press. */
+html.mobile .m-app, html.mobile #sidebar, html.mobile .pane-header, html.mobile .tree-menu,
+html.mobile .m-sheet-bar, html.mobile .m-keyrow {
+  -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+
+/* WebKit zooms into a focused field under 16px; nothing here may trigger it. */
+html.mobile input, html.mobile textarea, html.mobile select { font-size: 16px; }
+html.mobile .xterm-helper-textarea { font-size: 16px !important; }
+
+/* --- the desktop chrome that has no phone counterpart ------------------------ */
+html.mobile #titlebar, html.mobile #server-menu, html.mobile #path-menu, html.mobile #branch-menu,
+html.mobile #sidebar-gutter, html.mobile #start-screen, html.mobile .pane-close,
+html.mobile .pane-grip, html.mobile .pane-gutter, html.mobile #lsp-progress { display: none !important; }
+
+/* --- frame ------------------------------------------------------------------ */
+html.mobile .m-app { position: fixed; inset: 0; pointer-events: none; z-index: 10;
+  font: 15px/1.4 var(--font-ui); color: var(--text); }
+html.mobile .m-app > * { pointer-events: auto; }
+html.mobile .m-app button { font: inherit; color: inherit; background: none; border: 0;
+  padding: 0; cursor: pointer; }
+html.mobile .mi { width: 20px; height: 20px; flex: none; display: block; }
+html.mobile .mi.chev { width: 8px; height: 13px; color: var(--ctp-overlay0); stroke-width: 2.2; }
+
+/* the title bar: opaque base with a hairline, like the desktop titlebar */
+html.mobile .m-navbar { position: fixed; left: 0; right: 0; top: 0; z-index: 20;
+  height: var(--m-top); padding: var(--m-sat) calc(10px + var(--m-sar)) 0 calc(10px + var(--m-sal));
+  box-sizing: border-box; display: flex; align-items: center; gap: 8px;
+  background: var(--bg); border-bottom: 1px solid var(--surface); }
+html.mobile .m-ib { width: 44px; height: 44px; border-radius: 10px; display: grid;
+  place-items: center; flex: none; color: var(--subtext) !important;
+  background: var(--bg-alt) !important; }
+html.mobile .m-ib:active { background: var(--surface) !important; color: var(--text) !important; }
+html.mobile .m-ib.ghost { background: none !important; }
+html.mobile .m-ib[hidden] { display: grid; visibility: hidden; }
+html.mobile .m-navbar-right { display: flex; gap: 6px; min-width: 44px; justify-content: flex-end; }
+html.mobile .m-title { flex: 1; min-width: 0; text-align: center; display: flex;
+  flex-direction: column; align-items: center; }
+html.mobile .m-title-main { display: inline-flex; align-items: center; gap: 4px; max-width: 100%;
+  font: 600 16px var(--font-ui) !important; color: var(--text) !important;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html.mobile .m-title-main:disabled { cursor: default; opacity: 1; }
+html.mobile .m-title-main .mi { width: 16px; height: 16px; color: var(--subtext); }
+html.mobile .m-title-sub { display: flex; align-items: center; justify-content: center; gap: 6px;
+  font-size: 12.5px; color: var(--text-alt); white-space: nowrap; max-width: 100%;
+  overflow: hidden; text-overflow: ellipsis; }
+html.mobile .m-title-sub[hidden] { display: none; }
+
+/* the screen: lists, pages */
+html.mobile .m-screen { position: fixed; left: 0; right: 0; top: var(--m-top); bottom: var(--m-bottom);
+  overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
+  padding: 4px calc(12px + var(--m-sar)) 20px calc(12px + var(--m-sal)); box-sizing: border-box;
+  background: var(--bg); z-index: 5; }
+html.mobile body[data-macc] .m-screen { bottom: calc(var(--m-bottom) + 66px); }
+html.mobile body[data-mview="project"] .m-screen { display: none; }
+
+/* section heads: the More… menu's pop-sect at phone size */
+html.mobile .m-sh { font: 600 11px var(--font-ui); text-transform: uppercase; letter-spacing: 0.06em;
+  color: var(--ctp-overlay2); margin: 20px 6px 8px; }
+html.mobile .m-sh:empty { margin: 10px 0 0; }
+/* a server's head on the Servers list */
+html.mobile .m-srvh { display: flex !important; align-items: center; gap: 10px; width: 100%;
+  min-height: 44px; margin: 10px 0 2px; padding: 0 6px !important; text-align: left;
+  font: 600 14.5px var(--font-ui) !important; color: var(--text-alt) !important; }
+html.mobile .m-srvh.off { color: var(--subtext) !important; }
+html.mobile .m-srvh-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html.mobile .m-srvh-state { font: 400 12.5px var(--font-ui); color: var(--subtext); }
+html.mobile .m-mark { font-size: 18px; color: var(--subtext); }
+html.mobile .m-mark .mi { width: 18px; height: 18px; }
+html.mobile .m-mark .srv-badge { box-shadow: 0 0 0 2px var(--bg); }
+html.mobile .m-title-sub .m-mark { font-size: 14px; }
+html.mobile .m-title-sub .m-mark .mi { width: 14px; height: 14px; }
+
+/* lists: mantle cards, the modal's corners, surface hairlines */
+html.mobile .m-list { background: var(--bg-alt); border: 1px solid var(--surface);
+  border-radius: 12px; overflow: hidden; margin-bottom: 4px; }
+html.mobile .m-cell { display: flex !important; align-items: center; gap: 12px; width: 100%;
+  min-height: 56px; padding: 8px 14px !important; position: relative; text-align: left;
+  font: 15px var(--font-ui) !important; color: var(--text) !important; }
+html.mobile .m-cell + .m-cell::before { content: ""; position: absolute; top: 0; left: 56px; right: 0;
+  border-top: 1px solid var(--surface); }
+html.mobile .m-cell:active:not(.static) { background: var(--accent-sel) !important; }
+html.mobile .m-cell.danger, html.mobile .m-cell.danger .m-ico { color: var(--red) !important; }
+html.mobile .m-tx { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+html.mobile .m-tx-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html.mobile .m-tx small { display: block; font: 12.5px var(--font-ui); color: var(--subtext);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
+html.mobile .m-tx small.mono { font: 11.5px var(--font-mono); }
+html.mobile .m-cell.file .m-tx-title { font-family: var(--font-mono); font-size: 14px; }
+html.mobile .m-ico { width: 30px; height: 30px; border-radius: 7px; display: grid; place-items: center;
+  flex: none; background: var(--surface); color: var(--subtext); }
+html.mobile .m-ico .mi { width: 17px; height: 17px; }
+html.mobile .m-ico.acc { background: hsla(267, 84%, 81%, 0.16); color: var(--accent); }
+html.mobile .m-pill { font: 600 12px var(--font-ui); padding: 2px 8px; border-radius: 99px; flex: none; }
+html.mobile .m-pill.g { background: hsla(115, 54%, 76%, 0.14); color: var(--green); }
+html.mobile .m-pill.w { background: hsla(41, 86%, 83%, 0.16); color: var(--yellow); }
+html.mobile mark { background: none; color: var(--accent); font-weight: 700; }
+html.mobile .m-empty { text-align: center; color: var(--subtext); margin: 48px 0; font-size: 14px; }
+html.mobile .m-card { background: var(--bg-alt); border: 1px solid var(--surface); border-radius: 12px;
+  padding: 12px 14px; margin-top: 12px; }
+html.mobile .m-conn-top { display: flex; align-items: center; gap: 12px; }
+html.mobile .m-conn-top .m-mark { font-size: 22px; }
+html.mobile .m-conn-top .m-mark .mi { width: 22px; height: 22px; }
+
+/* buttons: .modal-btn at touch size; primary is the desktop's mauve */
+html.mobile .m-btnrow { display: flex; gap: 10px; margin: 12px 0; flex-wrap: wrap; }
+html.mobile .m-btn { flex: 1; min-height: 46px; border-radius: 10px !important; display: flex !important;
+  align-items: center; justify-content: center; gap: 8px; padding: 0 14px !important;
+  font: 600 15px var(--font-ui) !important; white-space: nowrap;
+  border: 1px solid var(--border) !important; color: var(--text-alt) !important; background: transparent !important; }
+html.mobile .m-btn.primary { background: var(--accent) !important; border-color: var(--accent) !important;
+  color: var(--bg) !important; }
+html.mobile .m-btn.danger { border-color: var(--red) !important; color: var(--red) !important; }
+html.mobile .m-btn.sm { flex: none; min-height: 36px; padding: 0 14px !important; font-size: 14px !important; }
+html.mobile .m-btn.wide { width: 100%; margin-top: 18px; }
+html.mobile .m-btn:disabled { opacity: 0.5; }
+html.mobile .m-btn .mi { width: 17px; height: 17px; }
+
+/* the welcome / device key hero */
+html.mobile .m-hero { text-align: center; padding: 28px 12px 8px; }
+html.mobile .m-hero.small { padding: 14px 8px 4px; text-align: left; }
+html.mobile .m-hero-tile { width: 88px; height: 88px; margin: 0 auto 18px; border-radius: 22px;
+  background: var(--ctp-crust); border: 1px solid var(--surface); display: flex; align-items: center;
+  justify-content: center; gap: 2px; font: 700 30px var(--font-mono); box-shadow: var(--m-shadow); }
+html.mobile .m-hero-tile .m-prompt { color: hsl(17, 63%, 61%); }
+html.mobile .m-hero-tile .m-cursor { color: hsl(17, 63%, 61%); }
+html.mobile .m-hero h1 { font: 600 22px var(--font-ui); margin: 0 0 8px; letter-spacing: -0.01em; }
+html.mobile .m-hero p { color: var(--subtext); margin: 0; font-size: 14.5px; line-height: 1.5; }
+html.mobile .m-keycard { margin-top: 18px; }
+html.mobile .m-pubkey { font: 11.5px/1.5 var(--font-mono); color: var(--text-alt); background: var(--bg-alt);
+  border: 1px solid var(--surface); border-radius: 12px; padding: 10px 12px; margin: 0;
+  white-space: pre-wrap; word-break: break-all; -webkit-user-select: all; user-select: all; }
+
+/* the tab bar: docked mantle bar over the home indicator; Search is the prominent one */
+html.mobile .m-tabbar, html.mobile .m-ptool { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
+  height: var(--m-bottom); box-sizing: border-box;
+  padding: 8px calc(12px + var(--m-sar)) var(--m-sab) calc(12px + var(--m-sal));
+  display: flex; align-items: flex-start; gap: 8px; background: var(--bg-alt);
+  border-top: 1px solid var(--surface); }
+html.mobile .m-tab { flex: 1; height: 44px; border-radius: 10px !important; display: flex !important;
+  align-items: center; justify-content: center; gap: 8px; font: 600 14px var(--font-ui) !important;
+  color: var(--subtext) !important; }
+html.mobile .m-tab.on { background: var(--surface) !important; color: var(--text) !important; }
+html.mobile .m-tab.on .mi { color: var(--accent); }
+html.mobile .m-tab.prom { flex: none; width: 44px; background: hsla(267, 84%, 81%, 0.18) !important;
+  color: var(--accent) !important; }
+html.mobile .m-sfield, html.mobile .m-sclose { display: none !important; }
+/* On the Search tab the bar is the search field (iOS 27's tab bar search). */
+html.mobile body[data-mtab="search"] .m-tab { display: none !important; }
+html.mobile body[data-mtab="search"] .m-sfield { display: flex !important; }
+html.mobile body[data-mtab="search"] .m-sclose { display: grid !important; }
+html.mobile .m-sfield { flex: 1; height: 44px; border-radius: 10px; align-items: center; gap: 8px;
+  padding: 0 12px; color: var(--subtext); background: var(--bg); border: 1px solid var(--accent); }
+html.mobile .m-sinput { flex: 1; min-width: 0; border: 0; outline: none; background: transparent;
+  color: var(--text); font: 16px var(--font-mono); -webkit-appearance: none; appearance: none; }
+html.mobile .m-sinput::-webkit-search-cancel-button { display: none; }
+html.mobile body[data-mview="project"] .m-tabbar { display: none; }
+html.mobile body:not([data-mview="project"]) .m-ptool { display: none; }
+
+/* where you were: a card above the tab bar, a toast's colored edge saying why */
+html.mobile .m-accessory { position: fixed; left: calc(10px + var(--m-sal)); right: calc(10px + var(--m-sar));
+  bottom: calc(var(--m-bottom) + 8px); height: 56px; z-index: 21; border-radius: 10px !important;
+  display: flex !important; align-items: center; gap: 10px; padding: 0 12px !important; text-align: left;
+  background: var(--surface) !important; border: 1px solid var(--border) !important;
+  border-left: 3px solid var(--accent) !important; box-shadow: var(--m-shadow); }
+html.mobile .m-accessory[hidden] { display: none !important; }
+html.mobile .m-accessory[data-tone="ok"] { border-left-color: var(--green) !important; }
+html.mobile .m-accessory[data-tone="busy"], html.mobile .m-accessory[data-tone="warn"] { border-left-color: var(--yellow) !important; }
+html.mobile .m-accessory[data-tone="bad"] { border-left-color: var(--red) !important; }
+html.mobile .m-accessory b { font: 600 14px var(--font-ui); }
+
+/* the project toolbar: a view switcher and one contextual button, not a second tab bar */
+html.mobile .m-seg { flex: 1; height: 44px; border-radius: 10px; display: flex; padding: 3px;
+  box-sizing: border-box; background: var(--bg); border: 1px solid var(--surface); }
+html.mobile .m-seg-item { flex: 1; border-radius: 7px !important; display: flex !important; align-items: center;
+  justify-content: center; gap: 6px; font: 600 13px var(--font-ui) !important; color: var(--subtext) !important; }
+html.mobile .m-seg-item .mi { width: 16px; height: 16px; }
+html.mobile .m-seg-item.on { background: var(--surface) !important; color: var(--text) !important; }
+html.mobile .m-seg-item.on .mi { color: var(--accent); }
+html.mobile .m-ptool .m-ib { background: var(--bg) !important; border: 1px solid var(--surface); }
+html.mobile body[data-mtyping] .m-ptool { display: none; }
+
+/* --- a project: main.js's own panes, one at a time ---------------------------- */
+html.mobile #main { position: fixed; inset: var(--m-top) var(--m-sar) var(--m-bottom) var(--m-sal);
+  padding: 6px; z-index: 1; display: flex; visibility: hidden; }
+html.mobile body[data-mview="project"] #main { visibility: visible; }
+html.mobile body[data-mtyping] #main { bottom: calc(var(--m-kb) + var(--m-kacc-h)); }
+html.mobile #panes { display: grid; }
+html.mobile body[data-mpane="files"] #panes { display: none; }
+html.mobile #sidebar { display: none !important; }
+html.mobile body[data-mpane="files"] #sidebar { display: flex !important; flex: 1; width: auto !important;
+  max-width: none; font-size: 14px; padding: 6px 4px; }
+
+/* the file list at touch size */
+html.mobile #tree-toolbar { min-height: 40px; }
+html.mobile #tree-toolbar button { min-width: 40px; min-height: 40px; }
+html.mobile #sidebar .tree-item { min-height: 40px; font-size: 14px; }
+html.mobile #tree-filter-input { font-size: 16px; }
+
+/* the terminal: the desktop's mantle pane, its tab row inside it, always shown */
+html.mobile #terminal-pane .pane-header { padding: 8px 8px 6px; gap: 6px; }
+html.mobile #terminal-pane .pane-icon { display: none; }
+html.mobile #terminal-pane .pane-header .pane-title { display: none; }
+html.mobile #terminal-pane .pane-header .pane-tabs { display: flex; margin: 0; flex: 1 1 auto; }
+html.mobile .pane-tab { min-height: 32px; font-size: 12.5px; padding: 0 6px 0 10px; }
+html.mobile .pane-tab .tab-x { opacity: 0.6; padding: 6px; }
+html.mobile .pane-tab .tab-x svg { width: 12px; height: 12px; }
+html.mobile #term-new { width: 32px; height: 32px; flex: none; display: grid; place-items: center;
+  border-radius: 7px; background: var(--bg); color: var(--green); }
+html.mobile #terminal-stack { margin: 0 8px; }
+/* A command's ✓ chip sits at the row's right end, which on a phone is on top
+   of the command itself; only the ones that failed keep theirs. */
+html.mobile .blk-chip.ok { display: none; }
+/* Split controls: one tmux window per tab on a phone (docs/mobile.md). */
+html.mobile .split-btn, html.mobile [data-split] { display: none !important; }
+
+/* the editor: its header at touch size; the view tabs live in the title menu */
+html.mobile #editor-pane .pane-header { padding: 8px 10px 6px; gap: 6px; }
+html.mobile #editor-pane .pane-btn { min-width: 36px; min-height: 36px; }
+html.mobile #editor-pane .pane-tabs { display: none; }
+/* The hint line teaches keyboard shortcuts a phone doesn't have. */
+html.mobile #editor-tips { display: none !important; }
+
+/* --- typing: the key strip on the keyboard ------------------------------------ */
+html.mobile .m-kacc { position: fixed; left: 0; right: 0; bottom: var(--m-kb); z-index: 22;
+  padding: 8px calc(8px + var(--m-sar)) 8px calc(8px + var(--m-sal)); display: none;
+  flex-direction: column; gap: 8px; background: var(--bg-alt); border-top: 1px solid var(--surface); }
+html.mobile body[data-mtyping][data-mview="project"] .m-kacc { display: flex; }
+/* With no keyboard height to sit on (a hardware keyboard, a browser), the
+   strip sits on the home indicator inset instead. */
+html.mobile body[data-mtyping]:not([data-mkb]) .m-kacc { padding-bottom: calc(8px + var(--m-sab)); }
+html.mobile .m-compose { height: 44px; border-radius: 10px; display: flex; align-items: center; gap: 8px;
+  padding: 0 4px 0 12px; background: var(--bg); border: 1px solid var(--accent); box-sizing: border-box; }
+html.mobile .m-compose[hidden] { display: none; }
+html.mobile .m-compose-field { flex: 1; min-width: 0; border: 0; outline: none; background: transparent;
+  color: var(--text); font: 16px var(--font-mono); }
+html.mobile .m-compose-send { width: 34px; height: 34px; border-radius: 8px !important; display: grid !important;
+  place-items: center; background: var(--accent) !important; color: var(--bg) !important; }
+html.mobile .m-keyrow { display: flex; gap: 4px; }
+html.mobile .m-key { flex: 1; height: 38px; border-radius: 7px !important; display: grid !important;
+  place-items: center; font: 600 13px var(--font-mono) !important; color: var(--text-alt) !important;
+  background: var(--surface) !important; min-width: 0; }
+html.mobile .m-key:active { background: var(--border) !important; }
+html.mobile .m-key.on { background: var(--accent) !important; color: var(--bg) !important; }
+html.mobile .m-key.lock { box-shadow: inset 0 -3px 0 var(--bg); }
+html.mobile .m-key-hide { flex: none; width: 44px; }
+html.mobile .m-key .mi { width: 18px; height: 18px; }
+
+/* --- sheets: the .modal at phone size, from the bottom --------------------------- */
+html.mobile .m-scrim, html.mobile .modal-overlay { position: fixed; inset: 0; z-index: 100;
+  background: var(--scrim); display: flex; align-items: flex-end; justify-content: stretch;
+  backdrop-filter: none; }
+html.mobile .m-sheet, html.mobile .modal { width: 100% !important; max-width: none !important;
+  max-height: calc(100% - var(--m-sat) - 12px); box-sizing: border-box; overflow-y: auto;
+  border-radius: 16px 16px 0 0 !important; border: 1px solid var(--border); border-bottom: 0;
+  background: var(--bg-alt); padding: 8px calc(16px + var(--m-sar)) calc(24px + var(--m-sab)) calc(16px + var(--m-sal));
+  box-shadow: 0 -12px 32px hsla(240, 23%, 4%, 0.5); font: 15px/1.45 var(--font-ui); color: var(--text);
+  animation: m-sheet-in 0.22s ease-out; }
+html.mobile .m-sheet { height: calc(100% - var(--m-sat) - 12px); }
+html.mobile .m-sheet.short { height: auto; }
+@keyframes m-sheet-in { from { transform: translateY(40%); opacity: 0.4; } to { transform: none; opacity: 1; } }
+html.mobile .m-grab { width: 36px; height: 5px; border-radius: 3px; background: var(--surface); margin: 0 auto 10px; }
+html.mobile .m-sheet-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+html.mobile .m-sheet-title { flex: 1; text-align: center; font: 600 16px var(--font-ui);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html.mobile .m-sheet button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+html.mobile .m-field { margin-top: 12px; min-width: 0; }
+html.mobile .m-field label { display: block; font: 12.5px var(--font-ui); color: var(--subtext); margin: 0 2px 5px; }
+html.mobile .m-inp { width: 100%; height: 44px; box-sizing: border-box; border-radius: 8px;
+  background: var(--bg); border: 1px solid var(--border-strong); padding: 0 12px; outline: none;
+  font: 16px var(--font-ui); color: var(--text); -webkit-appearance: none; appearance: none; }
+html.mobile .m-inp.mono { font-family: var(--font-mono); }
+html.mobile .m-inp:focus { border-color: var(--accent); }
+html.mobile .m-inp::placeholder { color: var(--ctp-overlay0); }
+html.mobile .m-inp:disabled { opacity: 0.6; }
+html.mobile .m-field.bad .m-inp { border-color: var(--red); }
+html.mobile .m-err { color: var(--red); font-size: 12.5px; margin: 4px 2px 0; }
+html.mobile .m-frow { display: flex; gap: 10px; }
+html.mobile .m-frow .m-field { flex: 1; }
+html.mobile .m-frow .m-field.narrow { flex: 0 0 96px; }
+html.mobile .m-radio-row { min-height: 52px; }
+html.mobile .m-radio-row + .m-radio-row::before { left: 48px; }
+html.mobile .m-radio { width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid var(--border-strong);
+  box-sizing: border-box; flex: none; }
+html.mobile .m-radio-row.on .m-radio { border: 6px solid var(--accent); }
+html.mobile .m-field[hidden] { display: none; }
+html.mobile .m-hint { color: var(--subtext); font-size: 13px; margin: 10px 2px; }
+/* a probe's cause: the desktop's ssh-note, a colored stripe for its tone */
+html.mobile .m-result:empty { display: none; }
+html.mobile .m-note { margin-top: 14px; padding: 10px 12px; border-radius: 10px; background: var(--bg);
+  border: 1px solid var(--surface); border-left: 3px solid var(--accent); }
+html.mobile .m-note.ok { border-left-color: var(--green); }
+html.mobile .m-note.warn { border-left-color: var(--yellow); }
+html.mobile .m-note.bad { border-left-color: var(--red); }
+html.mobile .m-note-title { font-weight: 600; font-size: 14.5px; }
+html.mobile .m-note-detail { color: var(--subtext); font-size: 13px; white-space: pre-wrap;
+  word-break: break-word; margin-top: 4px; }
+html.mobile .m-stages .connect-stages { font-size: 13px; margin-top: 10px; }
+html.mobile .m-stages .connect-stage { padding: 3px 0; }
+
+/* the desktop's own modals (confirm, prompt, folder picker, settings,
+   quick open) arrive as sheets with touch-size controls */
+html.mobile .modal-title { font-size: 16px; text-align: center; margin-bottom: 12px; }
+html.mobile .modal-actions { gap: 10px; }
+html.mobile .modal-btn { min-height: 44px; padding: 0 16px; font-size: 15px; border-radius: 10px; flex: 1; }
+html.mobile .confirm-body { font-size: 14.5px; }
+html.mobile .modal.server-picker { height: calc(100% - var(--m-sat) - 12px); padding: 8px 0 var(--m-sab); }
+html.mobile .server-picker .sp-row { min-height: 48px; font-size: 14.5px; }
+html.mobile .server-picker .sp-foot { display: none; }
+html.mobile .qopen-overlay { align-items: flex-start; }
+html.mobile .qopen { width: 100% !important; max-width: none; border-radius: 0 0 16px 16px;
+  margin-top: 0; padding-top: var(--m-sat); max-height: 70%; }
+html.mobile .qopen-item { min-height: 44px; font-size: 14.5px; }
+
+/* Settings: the rail becomes a row of chips over the pane, and each field
+   stacks its label over its control. */
+html.mobile .settings-modal { display: flex; flex-direction: column; height: calc(100% - var(--m-sat) - 12px); }
+html.mobile .settings-head { flex-wrap: wrap; }
+html.mobile .settings-head .modal-title { text-align: left; }
+html.mobile .settings-search { width: 100%; order: 2; height: 40px; font-size: 16px; }
+html.mobile .settings-shell { flex-direction: column; height: auto; max-height: none; flex: 1; min-height: 0; gap: 10px; }
+html.mobile .settings-rail { width: auto; flex-direction: row; overflow-x: auto; overflow-y: hidden; gap: 6px;
+  flex: none; scrollbar-width: none; }
+html.mobile .settings-rail::-webkit-scrollbar { display: none; }
+html.mobile .settings-tab { width: auto; flex: none; min-height: 36px; padding: 0 12px; font-size: 14px;
+  border-radius: 8px; background: var(--bg); white-space: nowrap; }
+html.mobile .settings-tab-ic svg { width: 14px; height: 14px; }
+html.mobile .settings-panes { flex: 1; min-height: 0; padding: 0; }
+html.mobile .settings-section { font-size: 11px; }
+html.mobile .settings-row { flex-wrap: wrap; min-height: 44px; gap: 6px 10px; }
+html.mobile .settings-label { font-size: 15px; flex: 1 1 60%; }
+html.mobile .settings-hint, html.mobile .settings-warn { font-size: 12.5px; }
+html.mobile .settings-input { width: 100%; flex: 1 1 100%; height: 40px; font-size: 16px; box-sizing: border-box; }
+html.mobile .settings-number { width: auto; }
+html.mobile .settings-number .settings-input { width: 96px; flex: none; }
+html.mobile .settings-row input[type="checkbox"] { width: 22px; height: 22px; }
+
+/* context menus: the tree menu, at touch height */
+html.mobile .tree-menu { min-width: 220px; border-radius: 10px; padding: 4px; z-index: 120;
+  box-shadow: 0 12px 32px hsla(0, 0%, 0%, 0.5); }
+html.mobile .tree-menu button { min-height: 42px; padding: 0 12px; font-size: 15px; border-radius: 7px; }
+html.mobile .tree-menu button.danger { color: var(--red); }
+
+/* toasts: above the bars, full width */
+html.mobile #toasts { left: calc(14px + var(--m-sal)); right: calc(14px + var(--m-sar));
+  bottom: calc(var(--m-bottom) + 10px); align-items: stretch; z-index: 150; }
+html.mobile body[data-macc] #toasts { bottom: calc(var(--m-bottom) + 74px); }
+html.mobile body[data-mtyping] #toasts { bottom: calc(var(--m-kb) + var(--m-kacc-h) + 10px); }
+html.mobile .toast { max-width: none; font-size: 13.5px; padding: 10px 12px; border-radius: 8px; }
+html.mobile .toast .ri-btn { min-height: 36px; font-size: 14px; }

@@ -31,6 +31,9 @@ import { getUiState, saveUiState } from "./uistate.js";
 import { userFamilies } from "./fontloader.js";
 import { runInNewTab } from "./terminals.js";
 import { refreshTmux, tmuxInfo, TMUX_HINT } from "./shellPersist.js";
+import { isMobile } from "./platform.js";
+
+const LOCAL_ROWS = new Set(["cli", "tmux", "updates"]);
 import { watchTmuxInstall } from "./tmuxOfferUi.js";
 import { invoke } from "./tauri.js";
 import { BUILTIN_THEMES } from "./themes.js";
@@ -519,6 +522,9 @@ class SettingsModal {
     }
     this.painting = pane; // where row() files its warning painters
     for (const f of section.fields) {
+      // A phone has no shell command to link, no local tmux and no updater
+      // of its own (the App Store's): those rows are about this machine.
+      if (isMobile && LOCAL_ROWS.has(f.type)) continue;
       const node =
         f.type === "cli" ? this.cliRow(f)
         : f.type === "tmux" ? this.tmuxRow(f)

@@ -34,6 +34,7 @@ import { isPaneKey, isProjectName, projectSession, sessionName } from "./shellKe
 import { parseWindowNames, parseWindows, reconcileShells } from "./shellReconcile.js";
 import { countShells } from "./startScreenModel.js";
 import { makeSnapshot, parseSnapshot } from "./shellRestore.js";
+import { isMobile } from "./platform.js";
 
 /// Fallback only — the real hint comes from tmux_probe, so Rust owns the one
 /// string a user might paste. Used when the probe itself fails to answer.
@@ -99,14 +100,19 @@ async function liveShellKeys(closing = null) {
   const keys = new Set(persistedPaneKeys());
   let labels = [];
   if (!inApp) return { keys: [...keys], labels };
-  labels = (await invoke("gui_windows")).filter((l) => l !== closing);
+  // A phone has one window and may not register the window commands at all
+  // (docs/mobile.md: the local-only ones are switched off there), so a
+  // failure means "just this one" rather than "can't tell" — which would turn
+  // remote persistence off with it (hostReady).
+  const soft = (p, fallback) => (isMobile ? p.catch(() => fallback) : p);
+  labels = (await soft(invoke("gui_windows"), ["main"])).filter((l) => l !== closing);
   // Main's layout counts even while main is closed: closing it keeps its
   // shells for the next main to re-attach (main.rs release_gui_window).
   const owners = labels.includes("main") ? labels : ["main", ...labels];
   for (const state of windowStates(owners)) {
     for (const k of persistedPaneKeys(state)) keys.add(k);
   }
-  for (const id of await invoke("pty_live_ids")) if (isPaneKey(id)) keys.add(id);
+  for (const id of await soft(invoke("pty_live_ids"), [])) if (isPaneKey(id)) keys.add(id);
   return { keys: [...keys], labels };
 }
 
@@ -129,11 +135,18 @@ export function initShellPersistence() {
     // The config has to be on disk before the first client could start a
     // server, and it is painted from the theme — so it goes first, and it
     // goes from here rather than from Rust, which cannot see the tokens.
-    await invoke("tmux_style", { style: tmuxStyle() }).catch(() => {});
-    try {
-      info = await invoke("tmux_probe");
-    } catch {
+    //
+    // A phone has no local tmux (no local shell at all): its info stays
+    // "unavailable" without asking, and only the remote half below runs.
+    if (isMobile) {
       info = { available: false, install_hint: info.install_hint, socket: info.socket };
+    } else {
+      await invoke("tmux_style", { style: tmuxStyle() }).catch(() => {});
+      try {
+        info = await invoke("tmux_probe");
+      } catch {
+        info = { available: false, install_hint: info.install_hint, socket: info.socket };
+      }
     }
     // Ours for the whole run. Only remote names use it, but it is fetched
     // here so a remote workspace opening later never has to wait for it.

@@ -31,7 +31,7 @@ test("index.html's pre-paint script applies the same rule", () => {
   const run = ({ userAgent, search = "", tauri = false, touchPoints = 0 }) => {
     const classes = new Set();
     const window = { __TAURI__: tauri ? {} : undefined, __TAURI_INTERNALS__: tauri ? {} : undefined };
-    const document = { documentElement: { classList: { add: (c) => classes.add(c) } } };
+    const document = { documentElement: { classList: { add: (c) => classes.add(c) } }, querySelector: () => null };
     const navigator = { userAgent, platform: "", maxTouchPoints: touchPoints };
     const location = { search };
     new Function("window", "document", "navigator", "location", script)(window, document, navigator, location);
