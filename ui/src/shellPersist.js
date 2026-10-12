@@ -38,7 +38,8 @@ import { isMobile } from "./platform.js";
 
 /// Fallback only — the real hint comes from tmux_probe, so Rust owns the one
 /// string a user might paste. Used when the probe itself fails to answer.
-export const TMUX_HINT = "brew install tmux";
+export const TMUX_HINT =
+  typeof navigator !== "undefined" && /Mac/.test(navigator.platform ?? "") ? "brew install tmux" : "sudo apt install tmux";
 
 let info = { available: false, install_hint: TMUX_HINT, socket: "hut" };
 let bootLive = new Set(); // pane keys that had a window when we booted

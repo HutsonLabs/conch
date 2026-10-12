@@ -73,7 +73,7 @@ const monoWarn = (value) => {
   if (value.trim() || installed === null) return missingFont(value);
   return isInstalled(MONO_FAMILY)
     ? null
-    : `${MONO_FAMILY} isn't installed. Get it with \`${MONO_INSTALL_HINT}\`, or name a family you have.`;
+    : `${MONO_FAMILY} isn't installed. ${MONO_INSTALL_HINT}, or name a family you have.`;
 };
 
 // The shipped themes, in registry order — this dropdown is the only thing in

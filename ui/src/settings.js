@@ -343,7 +343,12 @@ function cssStack(prop) {
 /// degrade cleanly (SF Mono, then the system UI face).
 export const MONO_FAMILY = "Maple Mono NF";
 export const UI_FAMILY = "Avenir Next";
-export const MONO_INSTALL_HINT = "brew install --cask font-maple-mono-nf";
+/// How to get it: the Homebrew cask on a Mac; elsewhere there is no one
+/// package name across distros, so the project's own release page.
+export const MONO_INSTALL_HINT =
+  typeof navigator !== "undefined" && /Mac/.test(navigator.platform ?? "")
+    ? "Get it with `brew install --cask font-maple-mono-nf`"
+    : "Get it from https://github.com/subframe7536/maple-font/releases";
 
 // Glyphs chosen to render at visibly different widths across families.
 const PROBE = "MWil1i0Oo@#%mmmmmmmmwww";

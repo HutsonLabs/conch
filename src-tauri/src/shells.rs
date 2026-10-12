@@ -148,16 +148,64 @@ pub struct TmuxInfo {
     pub install_hint: String,
 }
 
-/// The install command for THIS machine.
+/// What decides the install command, as `key<TAB>value` lines: the kernel,
+/// every package manager present (searched beyond PATH, which is launchd's
+/// bare default for a GUI app), and how this user gets root. In a subshell so
+/// the PATH it widens doesn't leak into a script it is prefixed to.
+const PKG_PROBE: &str = "( printf 'uname\\t%s\\n' \"$(uname -s)\"; \
+     PATH=\"$PATH:/opt/homebrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/opt/local/bin:/usr/sbin:/sbin\"; \
+     m=; for p in brew port apt-get dnf yum zypper pacman apk xbps-install pkg; do \
+       command -v $p >/dev/null 2>&1 && m=\"$m $p\"; \
+     done; printf 'pm\\t%s\\n' \"$m\"; \
+     [ \"$(id -u)\" = 0 ] && printf 'root\\t1\\n'; \
+     for e in sudo doas; do command -v $e >/dev/null 2>&1 && { printf 'elevate\\t%s\\n' $e; break; }; done; \
+     true )";
+
+/// The install command for THIS machine (the host's, under Flatpak: the
+/// sandbox has no package manager of its own).
 pub fn install_hint() -> String {
-    if cfg!(target_os = "macos") {
-        "brew install tmux".into()
-    } else {
-        "sudo apt install tmux".into()
+    match crate::hostspawn::command("sh").arg("-c").arg(PKG_PROBE).output() {
+        Ok(out) if out.status.success() => install_hint_from(&String::from_utf8_lossy(&out.stdout)),
+        _ => install_hint_for(if cfg!(target_os = "macos") { "Darwin" } else { "Linux" }),
     }
 }
 
-/// The install command for a remote host, from its `uname -s`.
+/// The install command from PKG_PROBE's answer: the platform's own package
+/// manager — Homebrew then MacPorts on a Mac, the distro's anywhere else —
+/// run as root only where it needs to be.
+fn install_hint_from(out: &str) -> String {
+    let uname = parse_field(out, "uname").unwrap_or_default();
+    let found = parse_field(out, "pm").unwrap_or_default();
+    let found: Vec<&str> = found.split_whitespace().collect();
+    let order: &[&str] = if uname == "Darwin" {
+        &["brew", "port"]
+    } else {
+        &["apt-get", "dnf", "yum", "zypper", "pacman", "apk", "xbps-install", "pkg", "brew"]
+    };
+    let Some(pm) = order.iter().find(|p| found.contains(p)) else {
+        return install_hint_for(&uname);
+    };
+    let cmd = match *pm {
+        "brew" => return "brew install tmux".into(),
+        "apt-get" => "apt install tmux",
+        "dnf" => "dnf install tmux",
+        "yum" => "yum install tmux",
+        "zypper" => "zypper install tmux",
+        "pacman" => "pacman -S tmux",
+        "apk" => "apk add tmux",
+        "xbps-install" => "xbps-install tmux",
+        "pkg" => "pkg install tmux",
+        _ => "port install tmux",
+    };
+    // Root needs no prefix; nor does a host with no sudo or doas (Termux's
+    // apt runs as the user, and anywhere else the error says what's wrong).
+    match parse_field(out, "elevate") {
+        Some(e) if parse_field(out, "root").is_none() => format!("{e} {cmd}"),
+        _ => cmd.into(),
+    }
+}
+
+/// The fallback for a host that could not say: by its `uname -s` alone.
 fn install_hint_for(uname: &str) -> String {
     if uname.trim() == "Darwin" {
         "brew install tmux".into()
@@ -595,8 +643,12 @@ pub fn tmux_probe_remote(
     conn: crate::ssh::SshConn,
     style: TmuxStyle,
 ) -> TmuxInfo {
-    let script =
-        remote_tmux("printf 'tmux_bin\\t%s\\n' \"$TMUXBIN\"; printf 'uname\\t%s\\n' \"$(uname -s)\"; \"$TMUXBIN\" -V");
+    // The package facts go ahead of the preamble: it exits before the body
+    // on a host without tmux, which is exactly the host that needs the hint.
+    let script = format!(
+        "{PKG_PROBE}; {}",
+        remote_tmux("printf 'tmux_bin\\t%s\\n' \"$TMUXBIN\"; \"$TMUXBIN\" -V")
+    );
     let unavailable = |hint: String| TmuxInfo {
         install_hint: hint,
         socket: SOCKET.into(),
@@ -605,7 +657,7 @@ pub fn tmux_probe_remote(
     let Ok((out, _err, code)) = ssh_mgr.exec(&conn, &script) else {
         return unavailable(install_hint_for(""));
     };
-    let hint = install_hint_for(&parse_field(&out, "uname").unwrap_or_default());
+    let hint = install_hint_from(&out);
     if code != 0 {
         return unavailable(hint);
     }
@@ -1356,6 +1408,46 @@ mod tests {
         assert_eq!(parse_field(out, "nope"), None);
         assert_eq!(install_hint_for("Darwin"), "brew install tmux");
         assert_eq!(install_hint_for("Linux"), "sudo apt install tmux");
+    }
+
+    /// The hint names the host's own package manager, with sudo only where
+    /// it is needed and available.
+    #[test]
+    fn install_hint_follows_the_package_manager() {
+        let hint = |uname: &str, pm: &str, extra: &str| {
+            install_hint_from(&format!("uname\t{uname}\npm\t {pm}\n{extra}"))
+        };
+        let sudo = "elevate\tsudo\n";
+        assert_eq!(hint("Linux", "dnf yum", sudo), "sudo dnf install tmux");
+        assert_eq!(hint("Linux", "yum", sudo), "sudo yum install tmux");
+        assert_eq!(hint("Linux", "apt-get", sudo), "sudo apt install tmux");
+        assert_eq!(hint("Linux", "zypper", sudo), "sudo zypper install tmux");
+        assert_eq!(hint("Linux", "pacman", sudo), "sudo pacman -S tmux");
+        assert_eq!(hint("Linux", "apk", "elevate\tdoas\n"), "doas apk add tmux");
+        assert_eq!(hint("Linux", "xbps-install", sudo), "sudo xbps-install tmux");
+        assert_eq!(hint("FreeBSD", "pkg", sudo), "sudo pkg install tmux");
+        // The distro's manager over a Linuxbrew beside it; brew alone needs no sudo.
+        assert_eq!(hint("Linux", "brew dnf", sudo), "sudo dnf install tmux");
+        assert_eq!(hint("Linux", "brew", sudo), "brew install tmux");
+        // Root, or no way to become it (Termux): no prefix.
+        assert_eq!(hint("Linux", "dnf", &format!("root\t1\n{sudo}")), "dnf install tmux");
+        assert_eq!(hint("Linux", "apt-get", ""), "apt install tmux");
+        // A Mac: Homebrew, else MacPorts — never a stray apt-get.
+        assert_eq!(hint("Darwin", "brew port", sudo), "brew install tmux");
+        assert_eq!(hint("Darwin", "port", sudo), "sudo port install tmux");
+        // Nothing recognised: the uname fallback.
+        assert_eq!(hint("Darwin", "", sudo), "brew install tmux");
+        assert_eq!(hint("Linux", "", sudo), "sudo apt install tmux");
+    }
+
+    /// The probe itself runs under sh and answers in the shape parsed above.
+    #[test]
+    fn pkg_probe_runs() {
+        let out = std::process::Command::new("sh").arg("-c").arg(PKG_PROBE).output().unwrap();
+        assert!(out.status.success());
+        let out = String::from_utf8_lossy(&out.stdout);
+        assert!(parse_field(&out, "uname").is_some(), "{out}");
+        assert!(!install_hint_from(&out).is_empty());
     }
 }
 
