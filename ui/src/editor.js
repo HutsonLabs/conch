@@ -40,7 +40,8 @@ import { sameHost } from "./hostPaths.js";
 import { mapCodeActions, renameTarget, validateRename, renameName } from "./lspMap.js";
 import { COLOR_RE, parseColor, openColorPicker, closeColorPicker } from "./colorpicker.js";
 import { TabStrip } from "./tabstrip.js";
-import { ownerStrip, panelsEnabled } from "./panels.js";
+import { ownerStrip, panelsEnabled, panelIdOf } from "./panels.js";
+import { setEdResolver } from "./editorDom.js";
 import { createEditorCore } from "./editorCore.js";
 import { createDrawingDoc } from "./drawingDoc.js";
 import { createLibraryStore } from "./excaliLibrary.js";
@@ -83,7 +84,7 @@ const themeExt = () =>
 // parked get the same reconfigure when they next land in the view (setState
 // restores the extension they were created with, which may predate the flip).
 window.addEventListener("theme-changed", () => {
-  view?.dispatch({ effects: themeCompartment.reconfigure(themeExt()) });
+  for (const g of groups) viewOf(g)?.dispatch({ effects: themeCompartment.reconfigure(themeExt()) });
 });
 
 const highlight = HighlightStyle.define([
@@ -736,7 +737,7 @@ function wrapEnabled() {
 /// class rides the view, the prose class rides the state, and a markdown
 /// buffer opened long after the chord was pressed arrives already numbered.
 function paintProseLineNumbers() {
-  view?.dom.classList.toggle("cm-md-linenums", !!getSetting("editorProseLineNumbers"));
+  for (const g of groups) viewOf(g)?.dom.classList.toggle("cm-md-linenums", !!getSetting("editorProseLineNumbers"));
 }
 
 function indentExt() {
@@ -763,7 +764,14 @@ const docCtx = () => currentPath
 
 // Diagnostics, hover, completions and signature help (lspUi.js), fed the live
 // buffer context.
-const lspUi = createLspUi({ doc: docCtx, view: () => view });
+const lspUi = createLspUi({
+  doc: docCtx,
+  view: () => view,
+  // Diagnostics reach every panel showing the file, each in its own group.
+  eachView: (fn) => {
+    for (const g of groups) inGroup(g, () => { if (view && currentPath) fn(view, currentPath); });
+  },
+});
 
 // Completion with nothing installed (completion.js): the LSP source first,
 // then the language's snippets and the words in the buffer.
@@ -807,6 +815,271 @@ let pathEl, statusEl, actionsEl, notesEl;
 // (preview.js's image/media/notebook/hex viewers) vs #view-host (a view tab's
 // own element — the multibuffer). One shows at a time.
 let hostEl, diffEl, previewEl, viewHostEl;
+let core = null; // the current group's coordination core (editorCore.js)
+
+// --- Editor groups ---
+// One per panel showing files (panels.js): its own EditorView, its own four
+// hosts and its own header, so two files can sit side by side. The original
+// #editor-pane is the first group; the rest are clones of its markup, ids and
+// all — the stylesheet keys on those ids, and everything here looks elements
+// up inside a group's root rather than with document.getElementById. The
+// phone has one group, always.
+//
+// The module still reads as if there were one editor: `view`, `currentPath`,
+// `core`, the header elements and the rest of PER_GROUP are the *current*
+// group's, swapped in by useGroup. So every way in establishes its group
+// first — an exported entry point the group last used (F) or the tab's own,
+// a view's transactions and listeners that view's group, a timer the group
+// that set it — and an async function puts its group back after each await,
+// because the user may have moved to another panel in between.
+const groups = [];
+let G = null; // the group the code is working on
+let F = null; // the group last used: where a command without a tab of its own lands
+let paneTemplate = null; // #editor-pane as the page shipped it, cloned per group
+const groupOfView = new WeakMap();
+
+/// Save the swapped-in per-group state back into the current group.
+function saveGroup() {
+  if (!G) return;
+  G.view = view;
+  G.currentPath = currentPath;
+  G.bufferRoot = bufferRoot;
+  G.cursorTimer = cursorTimer;
+  G.lastSavedDoc = lastSavedDoc;
+  G.previewToken = previewToken;
+  G.disposePreviewFn = disposePreviewFn;
+  G.drawingLive = drawingLive;
+}
+
+/// Make `g` the group the module's state is about.
+function useGroup(g) {
+  if (!g || g === G) return;
+  saveGroup();
+  G = g;
+  ({ view, currentPath, bufferRoot, cursorTimer, lastSavedDoc, previewToken, disposePreviewFn, drawingLive, core } = g);
+  ({
+    pathEl, statusEl, actionsEl, notesEl, hostEl, diffEl, previewEl, viewHostEl, lfsEl, renderBtn,
+    backBtn, fwdBtn, conflictEl, conflictTextEl, conflictReloadBtn, conflictKeepBtn, conflictDiffBtn,
+  } = g.els);
+}
+
+/// Run `fn` with `g` current, then put the previous group back.
+function inGroup(g, fn) {
+  const prev = G;
+  useGroup(g);
+  try {
+    return fn();
+  } finally {
+    useGroup(prev);
+  }
+}
+
+/// A group's live view, which for the current group is the module's own.
+const viewOf = (g) => (g === G ? view : g.view);
+
+/// The group a tab belongs in: its panel's (panels.js decides), creating
+/// that group on first use. A tab not in any panel — the editor is switched
+/// off — stays with the group last used.
+function groupOfTab(tab) {
+  if (!panelsEnabled()) return groups[0];
+  let pid = panelIdOf(`editor:${tab.id}`);
+  if (pid == null && tabs.includes(tab)) {
+    renderTabs(); // a brand-new tab: let the panels place it
+    pid = panelIdOf(`editor:${tab.id}`);
+  }
+  return pid == null ? F ?? groups[0] : groupFor(pid);
+}
+
+/// The group holding `tab` on screen right now — its buffer in that view,
+/// or (a preview, a diff, a view tab) its content in those hosts — or null.
+const liveGroupOf = (tab) =>
+  groups.find((g) => g.core.viewTab === tab || (g.core.activeTab === tab && tab.kind !== "file")) ?? null;
+
+/// Does `g` have anything to do with `tab` — in its view, in front, or
+/// being loaded? A tab moving panels must leave all of those behind.
+const holds = (g, tab) => g.core.viewTab === tab || g.core.activeTab === tab || g.loading === tab;
+
+function groupFor(panelId) {
+  let g = groups.find((x) => x.panelId === panelId);
+  if (g) return g;
+  // A free group already showing one of this panel's tabs (the editor was
+  // off, or the panel is new) takes the panel as it is; then any free group,
+  // the page's own first; only then a new clone.
+  const free = groups.filter((x) => x.panelId == null);
+  g = free.find((x) => x.core.activeTab && panelIdOf(`editor:${x.core.activeTab.id}`) === panelId)
+    ?? free.find((x) => !x.core.activeTab)
+    ?? free[0]
+    ?? newGroup();
+  g.panelId = panelId;
+  g.root.dataset.panel = String(panelId);
+  return g;
+}
+
+function newGroup() {
+  const root = paneTemplate.cloneNode(true);
+  root.classList.add("ed-clone");
+  groups[groups.length - 1].root.after(root);
+  return makeGroup(root);
+}
+
+function makeGroup(root) {
+  const q = (id) => root.querySelector(`#${id}`);
+  const els = {
+    pathEl: q("editor-path"), statusEl: q("editor-status"), actionsEl: q("editor-actions"),
+    notesEl: q("editor-notes"), hostEl: q("editor-host"), diffEl: q("diff-host"),
+    previewEl: q("preview-host"), viewHostEl: q("view-host"), lfsEl: q("editor-lfs"),
+    renderBtn: q("editor-render"), backBtn: q("editor-back"), fwdBtn: q("editor-fwd"),
+    conflictEl: q("editor-conflict"), conflictReloadBtn: q("editor-conflict-reload"),
+    conflictKeepBtn: q("editor-conflict-keep"), conflictDiffBtn: q("editor-conflict-diff"),
+    wrapBtn: q("editor-wrap"), newBtn: q("editor-new"),
+  };
+  els.conflictTextEl = els.conflictEl.querySelector(".conflict-text");
+  const g = {
+    root, els, panelId: null, view: null, currentPath: null, bufferRoot: "", cursorTimer: null,
+    lastSavedDoc: "", previewToken: 0, disposePreviewFn: null, drawingLive: null,
+    loading: null, // the tab activateTab is bringing in
+    want: null, // the tab placeGroups has queued
+
+  };
+  root.classList.add("ed-group");
+  g.core = makeCore(g);
+  groups.push(g);
+  wireGroup(g);
+  if (groups.length > 1) paintNav(); // the trail's chevrons, in its header too
+  return g;
+}
+
+/// The user touched `g`: it's where the next command lands. The helpers
+/// shared by every group (problem counts, breadcrumbs, sticky headers, the
+/// git bars) follow it.
+function touchGroup(g) {
+  const was = F;
+  F = g;
+  useGroup(g);
+  if (was === g || !view || !currentPath) return;
+  symbolNav.refresh();
+  lspUi.refresh();
+  sticky.refresh();
+  gitGutter.refresh();
+}
+
+/// A group's own controls, and the capture listeners that make whatever the
+/// user touches the current group before any handler inside it runs.
+function wireGroup(g) {
+  const { els, root } = g;
+  const here = (fn) => (...a) => {
+    touchGroup(g);
+    return fn(...a);
+  };
+  // Saving / saved / failed changes on its own after ⌘S or an agent edit, with
+  // nothing else on screen reporting it.
+  asStatus(els.statusEl);
+  els.backBtn.addEventListener("click", here(() => editorNav(-1)));
+  els.fwdBtn.addEventListener("click", here(() => editorNav(1)));
+  // "New tab" here means "pick a file" — quick open is that picker. Routed
+  // through an event because quickopen.js imports this module.
+  els.newBtn.addEventListener("click", here(() => window.dispatchEvent(new Event("quick-open"))));
+  els.conflictReloadBtn.addEventListener("click", here(() => resolveConflict(false)));
+  els.conflictKeepBtn.addEventListener("click", here(() => resolveConflict(true)));
+  els.conflictDiffBtn.addEventListener("click", here(() => {
+    const tab = core.viewTab;
+    if (tab?.conflict && tab.conn) resolveRemoteConflict(tab, "diff");
+  }));
+  // Right-clicking the file name copies its path.
+  els.pathEl.addEventListener("contextmenu", here((ev) => {
+    if (!currentPath) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const path = currentPath;
+    showMenu(ev.clientX, ev.clientY, [
+      { label: "Copy relative path", run: () => copyText(relPath(path) ?? path) },
+      { label: "Copy full path", run: () => copyText(path) },
+      "-",
+      ...pathMenuExtras.flatMap((rows) => rows()), // editorTerminalUi.js: run / cd / type the path
+    ]);
+  }));
+  // The word-wrap toggle: a persisted preference, on by default, and also
+  // settable from the settings modal. The button only writes; the
+  // onSettingsChange listener in initEditor is what paints it, so the two
+  // surfaces stay in step whichever one was used.
+  els.wrapBtn.addEventListener("click", () => setSettings({ editorWrap: !wrapEnabled() }));
+  els.wrapBtn.classList.toggle("on", wrapEnabled());
+  setPressed(els.wrapBtn, wrapEnabled());
+  els.renderBtn.addEventListener("click", here(() => toggleRendered()));
+  for (const type of ["pointerdown", "keydown", "focusin"])
+    root.addEventListener(type, () => touchGroup(g), true);
+}
+
+/// Let go of whatever `g` shows, keeping it in its tab: the buffer's state
+/// goes back into the tab and the group empties. A tab moving to another
+/// panel's group goes through here first, and so does every tab of a panel
+/// that closes or an editor switched off. An autosave still on its debounce
+/// is written now, not dropped: the save binds the buffer's text before its
+/// first await, so it carries what the user typed even though the group
+/// empties right after.
+function detachGroup(g) {
+  inGroup(g, () => {
+    const tab = core.viewTab;
+    if (tab && view) {
+      // Debounced: write it now — the save binds the text before its first
+      // await. A write already in flight would make a flush wait, and bind
+      // nothing once the group is reset: the save is owed instead, and
+      // savedElsewhere / installTab settle it in the tab's new view.
+      if (core.saving) tab.saveOnInstall = true;
+      else if (core.savePending) core.flushSave();
+      tab.state = view.state;
+      tab.lastSaved = lastSavedDoc;
+      tab.scrollTop = view.scrollDOM.scrollTop;
+    }
+    clearGroupView();
+  });
+  g.want = null;
+  g.loading = null; // the reset dropped its load
+}
+
+/// Lay the groups over their panels (panels.js calls this with every panel
+/// holding files): position each, show the ones whose front tab is a file,
+/// let a group go when its panel no longer holds any, and have each shown
+/// group bring its panel's front tab in.
+function placeGroups(entries) {
+  const live = new Set();
+  for (const e of entries) {
+    const g = groupFor(e.panelId);
+    live.add(g);
+    Object.assign(g.root.style, e.rect);
+    g.root.classList.toggle("shown", e.front != null);
+    g.root.classList.toggle("dim", !!e.dim && e.front != null);
+  }
+  for (const g of groups) {
+    if (live.has(g)) continue;
+    g.root.classList.remove("shown", "dim");
+    if (g.panelId == null) continue;
+    g.panelId = null;
+    delete g.root.dataset.panel;
+    detachGroup(g);
+  }
+  // A group still holding a tab whose panel is now another's lets go of it
+  // first, so that panel's group finds the buffer back in the tab.
+  const elsewhere = (g, t) => t && (!tabs.includes(t) || (panelIdOf(`editor:${t.id}`) ?? g.panelId) !== g.panelId);
+  for (const g of groups) {
+    if (elsewhere(g, g.core.viewTab) || elsewhere(g, g.core.activeTab) || elsewhere(g, g.loading)) detachGroup(g);
+  }
+  for (const e of entries) {
+    if (e.front == null) continue;
+    const g = groupFor(e.panelId);
+    const tab = tabs.find((t) => t.id === e.front);
+    if (!tab || g.core.activeTab === tab || g.loading === tab || g.want === tab) continue;
+    g.want = tab;
+    queueMicrotask(() => {
+      if (g.want !== tab) return;
+      g.want = null;
+      // An activation of it that started meanwhile (with a caret to place)
+      // is the one that counts.
+      if (g.loading === tab || g.core.activeTab === tab || !tabs.includes(tab)) return;
+      activateTab(tab);
+    });
+  }
+}
 
 // --- Open files ---
 // The pane holds several files at once, one per tab, but only ever one
@@ -909,7 +1182,7 @@ function renderTabs() {
       key: t.path ?? undefined,
       path: t.path ?? undefined,
     })),
-    core.activeTab?.id,
+    (F ?? G)?.core.activeTab?.id ?? core?.activeTab?.id,
   );
   // Opening or closing a tab is what makes the strip appear and disappear, so
   // the header's file name is decided here rather than on activation alone.
@@ -950,7 +1223,6 @@ const gitGutter = createGitGutter({
 // the busiest row in the app and sat the width of the pane away from the line
 // it was talking about. As a lens it costs one widget decoration and reads
 // where the fact belongs.
-let blameTimer = null;
 let blameSeq = 0; // drops stale async blame responses
 let blameLine = 0;
 const blameCache = new Map(); // `${path}:${line}:${gen}` -> blame result|null
@@ -1038,14 +1310,16 @@ function scheduleBlame(force) {
   const line = view.state.doc.lineAt(view.state.selection.main.head).number;
   if (!force && line === blameLine) return;
   blameLine = line;
-  clearTimeout(blameTimer);
-  blameTimer = setTimeout(() => {
-    blameTimer = null;
-    updateBlame();
+  const g = G;
+  clearTimeout(g.blameTimer);
+  g.blameTimer = setTimeout(() => {
+    g.blameTimer = null;
+    inGroup(g, () => updateBlame());
   }, 300);
 }
 
 async function updateBlame() {
+  const g = G;
   const path = currentPath;
   if (!path || !view) return paintBlame(null, null);
   const root = gitRootFor(path);
@@ -1065,6 +1339,7 @@ async function updateBlame() {
     }
     if (blameCache.size > 500) blameCache.clear();
     blameCache.set(key, b);
+    useGroup(g);
     if (seq !== blameSeq || currentPath !== path) return; // pane moved on
   }
   paintBlame(b, root, line);
@@ -1088,18 +1363,29 @@ function updateLfsNotice() {
   }
   const root = gitRootFor(path);
   if (!root || view.state.doc.length > 1024) return;
+  const g = G;
   invoke("git_check_lfs", { path: root, file: path.slice(root.length + 1), conn: activeConn() })
-    .then((yes) => {
+    .then((yes) => inGroup(g, () => {
       if (yes && currentPath === path) lfsEl.hidden = false;
-    })
+    }))
     .catch(() => {});
 }
 
 // The coordination core: tab activation, the autosave debounce/flush, and the
 // staleness checks that keep slow loads and in-flight saves from crossing
 // tabs or anchors (editorCore.js). It owns the interleavings; the effects
-// below do the CodeMirror/DOM work and keep the painting here.
-const core = createEditorCore({
+// below do the CodeMirror/DOM work and keep the painting here. One per editor
+// group, its effects bound to that group: an autosave that fires while the
+// user is in another panel still reads and writes its own buffer.
+const bindFx = (g, fx) =>
+  Object.fromEntries(Object.entries(fx).map(([k, v]) =>
+    [k, typeof v === "function" ? (...a) => inGroup(g, () => v(...a)) : v]));
+
+// Own-write tracking shared by every group's core (editorCore.js fx.shared).
+const ownWrites = { inFlight: new Set(), recentWrites: new Map() };
+
+const makeCore = (g) => createEditorCore(bindFx(g, {
+  shared: ownWrites,
   autosaveMs: AUTOSAVE_MS,
   // Remote files go through the saver (remoteSave.js): the read remembers
   // the host's hash, and every save carries it, so a file that changed on the
@@ -1109,12 +1395,14 @@ const core = createEditorCore({
     conn ? remoteSaver.open(path, conn).then((r) => r.text) : invoke("fs_read_text", { path, conn }),
   // The post-save refresh keeps the gutter honest right away — the status
   // service's own fs-watch poke lands too, but later and only via events.
-  writeText: (path, contents, conn) =>
-    (conn ? remoteSaver.save(path, conn, contents) : invoke("fs_write_text", { path, contents, conn }))
+  writeText: (path, contents, conn) => {
+    const g = G;
+    return (conn ? remoteSaver.save(path, conn, contents) : invoke("fs_write_text", { path, contents, conn }))
       .then((r) => {
-        if (path === currentPath) gitGutter.schedule();
+        inGroup(g, () => { if (path === currentPath && g === F) gitGutter.schedule(); });
         return r;
-      }),
+      });
+  },
   /// A remote save the host didn't take: say why on the status line, and for
   /// a conflict put the choices up.
   saveHeld: (tab, result) => {
@@ -1129,6 +1417,29 @@ const core = createEditorCore({
   setLastSavedDoc: (v) => { lastSavedDoc = v; },
   status: setStatus,
   onTabsChanged: renderTabs,
+  /// A save this group started finished after its tab moved to another
+  /// group (detachGroup flushed it on the way out): that group's buffer is
+  /// saved up to this text.
+  savedElsewhere: (tab, contents) => {
+    tab.lastSaved = contents;
+    const holder = groups.find((x) => x.core.viewTab === tab);
+    if (holder) {
+      inGroup(holder, () => {
+        if (currentPath !== tab.path) return;
+        lastSavedDoc = contents;
+        // The core just called it clean; it is only if nothing was typed
+        // since the write started (a save in flight when the tab moved).
+        tab.dirty = view.state.doc.toString() !== contents;
+        if (tab.dirty) core.scheduleSave();
+        else setStatus("saved", "saved");
+      });
+    } else if (tab.state) {
+      // Parked between views: a later install picks the owed save up.
+      tab.dirty = tab.state.doc.toString() !== contents;
+      if (tab.dirty) tab.saveOnInstall = true;
+    }
+    renderTabs();
+  },
   /// Format on \u2318S when the setting is on (#6). Quiet by design: this runs
   /// inside a save, and a file with no server for it must save unchanged
   /// rather than report an error the user didn't ask a question to get.
@@ -1237,6 +1548,11 @@ const core = createEditorCore({
     lspUi.refresh(); // squiggles/counts re-key to the buffer now in front
     sticky.refresh(); // the pinned headers belong to the incoming file
     remember(view.state.selection.main.head);
+    // A save owed from the view it left (savedElsewhere, detachGroup).
+    if (tab.saveOnInstall) {
+      delete tab.saveOnInstall;
+      if (tab.dirty) core.scheduleSave();
+    }
     if (tab.conflict) setStatus("changed on disk — reload or keep your edits", "err");
     else if (tab.truncated) {
       setStatus(`read-only — the first ${humanSize(tab.state.doc.length)} of ${humanSize(tab.size)}`, "");
@@ -1266,7 +1582,7 @@ const core = createEditorCore({
     if (lfsEl) lfsEl.hidden = true;
     recoverFailedOpen(tab, e);
   },
-});
+}));
 
 /// Build a freshly read file's EditorState onto its tab. Also reached from
 /// openTruncated, which builds a read-only state from a partial read.
@@ -1351,6 +1667,7 @@ async function handOff(path, title) {
 /// A file tab's read failed. Fire-and-forget from loadFailed — the error is
 /// already painted, so this only ever improves on it.
 async function recoverFailedOpen(tab, e) {
+  const g = G;
   const msg = String(e);
   if (TOO_LARGE.test(msg) && !tab.conn) return openTruncated(tab);
   if (!NOT_TEXT.test(msg)) return; // a real error (deleted, permissions): keep it
@@ -1360,6 +1677,7 @@ async function recoverFailedOpen(tab, e) {
     if (tabs.includes(tab)) closeEditorTab(tab.id);
     return;
   }
+  useGroup(g);
   becomePreview(tab, "hex");
 }
 
@@ -1367,6 +1685,7 @@ async function recoverFailedOpen(tab, e) {
 /// buffer isn't the whole file, so it must never be written back — that's what
 /// the readOnly extensions in baseExtensions are for.
 async function openTruncated(tab) {
+  const g = G;
   let head;
   try {
     head = await invoke("fs_read_head", { path: tab.path, max: null, conn: null });
@@ -1377,6 +1696,7 @@ async function openTruncated(tab) {
     return;
   }
   if (!tabs.includes(tab)) return; // closed while the head was in flight
+  useGroup(g);
   tab.truncated = true;
   tab.size = head.size;
   buildFileState(tab, head.text, {});
@@ -1436,19 +1756,21 @@ function becomeSource(tab) {
 
 /// Flip the active tab between its source and its rendered view.
 export function toggleRendered() {
+  useGroup(F);
+  const g = G;
   const tab = core.activeTab;
   const dual = tab && dualView(tab.path);
   if (!dual) return;
   if (isDrawing(tab)) {
     // The source is the file, so the drawing's edits go there first; edits
     // the file won't take (a conflict) keep the drawing in front.
-    flushDrawing().then(() => {
+    flushDrawing().then(() => inGroup(g, () => {
       if (core.activeTab !== tab || !isDrawing(tab)) return;
       if (tab.dirty || tab.conflict) paintDrawingStatus(tab);
       else becomeSource(tab);
-    });
+    }));
   } else if (tab.kind === "preview") becomeSource(tab);
-  else if (tab.kind === "file") core.flushSave().then(() => becomePreview(tab, dual));
+  else if (tab.kind === "file") core.flushSave().then(() => inGroup(g, () => becomePreview(tab, dual)));
 }
 
 /// ⌘⌥M: the same flip for markdown, which the header's toggle no longer offers
@@ -1460,6 +1782,8 @@ export function toggleRendered() {
 /// its own. It flips both ways, because with the button gone nothing else
 /// offers the way back.
 export function showMarkdownPreview() {
+  useGroup(F);
+  const g = G;
   const tab = core.activeTab;
   if (!tab || dualView(tab.path)) return; // a file with a real toggle: not ours
   if (tab.kind === "preview") {
@@ -1467,7 +1791,7 @@ export function showMarkdownPreview() {
     return;
   }
   if (tab.kind !== "file" || !isMarkdown(tab.path)) return;
-  core.flushSave().then(() => becomePreview(tab, "markdown"));
+  core.flushSave().then(() => inGroup(g, () => becomePreview(tab, "markdown")));
 }
 
 // --- Preview tabs ---------------------------------------------------------
@@ -1504,10 +1828,11 @@ function drawingDoc(tab) {
     write: (contents) => invoke("fs_write_text", { path: tab.path, contents, conn: tab.conn ?? null }),
     onChange: () => {
       renderTabs();
-      if (tab === core.activeTab) {
+      const g = liveGroupOf(tab);
+      if (g) inGroup(g, () => {
         paintDrawingStatus(tab);
         paintConflict();
-      }
+      });
     },
   });
   return tab.drawing;
@@ -1565,32 +1890,37 @@ async function reloadDrawing(tab) {
   } catch {
     return; // file gone/unreadable; keep the scene as it is
   }
-  if (drawingLive?.tab !== tab) return; // not in front: it reads the file when it comes back
+  const g = liveGroupOf(tab);
+  if (!g) return; // not in front: it reads the file when it comes back
+  useGroup(g);
+  if (drawingLive?.tab !== tab) return;
   try {
     await drawingLive.reload(text);
   } catch (e) {
-    setStatus(String(e?.message ?? e), "err");
+    inGroup(g, () => setStatus(String(e?.message ?? e), "err"));
     return;
   }
-  if (core.activeTab === tab) setStatus("reloaded — changed on disk", "saved");
+  inGroup(g, () => { if (core.activeTab === tab) setStatus("reloaded — changed on disk", "saved"); });
 }
 
 /// The conflict bar's choice for a drawing. Keep mine writes the scene over
 /// the file's version; Reload takes the file's version and drops the edits.
 async function resolveDrawingConflict(tab, keep) {
+  const g = G;
   const doc = drawingDoc(tab);
   if (!keep) return reloadDrawing(tab);
   try {
     if (drawingLive?.tab === tab) await drawingLive.save({ force: true });
     else if (doc.draft != null) await doc.save(doc.draft, { force: true });
   } catch (e) {
-    setStatus(`save failed: ${e}`, "err");
+    inGroup(g, () => setStatus(`save failed: ${e}`, "err"));
   }
 }
 
 /// Fetch what `tab.view` needs and paint it. Notebooks are text; everything
 /// else is bytes.
 async function loadPreview(tab) {
+  const g = G;
   const tok = ++previewToken;
   disposePreview();
   previewEl.textContent = "";
@@ -1620,6 +1950,7 @@ async function loadPreview(tab) {
     // button that hands the file to something that can read it.
     payload = { error: String(e) };
   }
+  useGroup(g);
   if (tok !== previewToken || core.activeTab !== tab) return;
   if (tab.view === "drawing" && payload.text != null) {
     // A kept draft (unsaved edits the file never took) opens instead of the
@@ -1645,10 +1976,10 @@ async function loadPreview(tab) {
     // Everything the preview and its view offer lands in the pane header. A
     // slow view that publishes after the user has moved on paints nothing —
     // the same staleness check the read itself passed.
-    actions: (list) => {
+    actions: (list) => inGroup(g, () => {
       if (tok !== previewToken || core.activeTab !== tab) return;
       setViewActions(list);
-    },
+    }),
     ...(tab.view === "bpmn"
       ? { save: (contents) => invoke("fs_write_text", { path: tab.path, contents, conn }) }
       : {}),
@@ -1659,9 +1990,9 @@ async function loadPreview(tab) {
       ? {
         save: (contents, opts) => drawingDoc(tab).save(contents, opts),
         dirty: (dirty) => drawingDoc(tab).edited(dirty),
-        ready: (live) => {
+        ready: (live) => inGroup(g, () => {
           if (tok === previewToken && core.activeTab === tab) drawingLive = { tab, ...live };
-        },
+        }),
         library: {
           store: createLibraryStore({ invoke, conn: conn ?? null }),
           pickFile: pickLibraryFile,
@@ -1733,12 +2064,13 @@ async function refreshDiffTab(tab) {
   }
   if (!tabs.includes(tab)) return; // closed while fetching
   tab.text = text;
-  if (tab === core.activeTab && tab.kind === "diff") {
+  const g = liveGroupOf(tab);
+  if (g && tab.kind === "diff") inGroup(g, () => {
     const scroll = diffEl.scrollTop;
     renderDiffTab(tab);
     setStatus(text.trim() ? "read-only" : "no changes", "");
     diffEl.scrollTop = scroll;
-  }
+  });
 }
 
 /// Bring `tab` to the front, loading its file if this is its first showing.
@@ -1747,40 +2079,70 @@ async function refreshDiffTab(tab) {
 /// drops this activation if a newer one starts while the load is in flight.
 async function activateTab(tab, cursor, locate) {
   if (!tab) return;
+  // In its own panel's group. A group elsewhere still holding it (the tab
+  // just moved panels) hands its buffer back to the tab first.
+  const g = groupOfTab(tab);
+  for (const x of groups) if (x !== g && holds(x, tab)) detachGroup(x);
+  useGroup(g);
   // Already in front with nowhere new to put the caret: leave the buffer (and
   // its scroll position) alone. Diff tabs fall through — re-activating one is
   // how a refreshed diff repaints — and so does a file tab whose read failed
   // (it owns no view): opening it again is how the user retries, say once a
   // host that was down at launch is back.
-  if (tab === core.viewTab && tab === core.activeTab && cursor == null && !locate) return;
-  await core.activate(tab, { cursor, locate });
+  if (tab === core.viewTab && tab === core.activeTab && cursor == null && !locate) return g;
+  // placeGroups must not queue a second activation of the same tab — the
+  // later one would win and drop this one's caret.
+  g.loading = tab;
+  try {
+    await core.activate(tab, { cursor, locate });
+  } finally {
+    if (g.loading === tab) g.loading = null;
+  }
+  useGroup(g);
+  return g;
 }
 
 /// Close a tab, flushing its pending save first. Closing the last one empties
 /// the pane rather than refusing — an editor with nothing open is a valid
 /// state here (it's what a fresh workspace shows).
 export async function closeEditorTab(id) {
-  const i = tabs.findIndex((t) => t.id === id);
-  if (i < 0) return;
-  const tab = tabs[i];
-  const wasActive = tab === core.activeTab;
-  if (wasActive) await core.flushSave();
-  if (wasActive) await flushDrawing();
+  const tab = tabs.find((t) => t.id === id);
+  if (!tab) return;
+  // The group showing it, if any; its save and its drawing settle first.
+  const g = groups.find((x) => x.core.activeTab === tab || x.core.viewTab === tab) ?? null;
+  if (g) {
+    useGroup(g);
+    await core.flushSave();
+    useGroup(g);
+    await flushDrawing();
+  }
+  const i = tabs.indexOf(tab);
+  if (i < 0) return; // closed twice while the save settled
   flushBackup(tab); // while the view still holds its buffer
   tabs.splice(i, 1);
   if (tab.kind === "view") {
     tab.onClose?.();
-    if (viewHostEl?.contains(tab.el)) viewHostEl.replaceChildren();
+    for (const x of groups) if (x.els.viewHostEl.contains(tab.el)) x.els.viewHostEl.replaceChildren();
   }
   closeLspDoc(tab);
   rememberOpen();
-  if (!wasActive) return renderTabs();
+  if (!g) return renderTabs();
+  useGroup(g);
   core.dropTab(tab);
+  // In the panels the tab beside it in the same panel comes forward (the
+  // panel picks it, placeGroups brings it in); a panel left without files
+  // gives its group back.
+  if (panelsEnabled()) {
+    if (!tabs.some((t) => groupOfTab(t) === g)) inGroup(g, () => clearGroupView());
+    renderTabs();
+    return;
+  }
   if (tabs.length) await activateTab(tabs[Math.min(i, tabs.length - 1)]);
   else clearEditor();
 }
 
 export function closeActiveEditorTab() {
+  useGroup(F);
   if (core.activeTab) closeTabByUser(core.activeTab.id);
 }
 
@@ -1809,12 +2171,14 @@ async function closeTabByUser(id) {
 
 /// ⌃⇥ / ⌃⇧⇥ within the editor pane.
 export function cycleEditorTab(dir) {
+  useGroup(F);
   if (tabs.length < 2) return;
   const i = tabs.indexOf(core.activeTab);
   activateTab(tabs[(i + dir + tabs.length) % tabs.length]);
 }
 
 export function selectEditorTabIndex(n) {
+  useGroup(F);
   if (tabs.length) activateTab(tabs[Math.min(n, tabs.length - 1)]);
 }
 
@@ -1910,10 +2274,11 @@ function remember(cursor) {
 // Persist the caret offset (debounced) so the file reopens where it was left.
 function scheduleCursorPersist() {
   if (cursorTimer) clearTimeout(cursorTimer);
-  cursorTimer = setTimeout(() => {
+  const g = G;
+  cursorTimer = setTimeout(() => inGroup(g, () => {
     cursorTimer = null;
     if (view && currentPath) remember(view.state.selection.main.head);
-  }, 400);
+  }), 400);
 }
 
 /// The extension set every buffer gets. `lang` is baked in per state rather
@@ -1976,7 +2341,7 @@ function baseExtensions(lang, readOnly = false, prose = false, path = null) {
     keymap.of([
       // The explicit save is the one that may reformat (editorFormatOnSave);
       // autosave deliberately doesn't.
-      { key: "Mod-s", run: () => { core.saveNow({ format: true }); return true; } },
+      { key: "Mod-s", run: (v) => { inGroup(groupOfView.get(v) ?? G, () => core.saveNow({ format: true })); return true; } },
       // Quick fixes / refactors at the caret, and every use of the symbol
       // under it. Both are async, so they claim the key and report their own
       // outcome in the status line rather than blocking here.
@@ -2016,7 +2381,9 @@ function baseExtensions(lang, readOnly = false, prose = false, path = null) {
         return true;
       },
     }),
-    EditorView.updateListener.of((u) => {
+    // In the group whose view this is: a buffer in another panel can change
+    // (a reload, an agent's edit) while the user works in this one.
+    EditorView.updateListener.of((u) => inGroup(groupOfView.get(u.view) ?? G, () => {
       if (u.docChanged) {
         // Only on the flip — this runs on every keystroke. The edit belongs
         // to the tab whose state is in the view, which during a slow load is
@@ -2035,19 +2402,32 @@ function baseExtensions(lang, readOnly = false, prose = false, path = null) {
       }
       if (u.docChanged || u.selectionSet) scheduleCursorPersist();
       if (u.selectionSet) scheduleBlame(false); // caret moved lines → re-blame
-      symbolNav.update(u); // breadcrumbs: debounced caret follow, idle refetch after edits
-    }),
+      // Breadcrumbs: debounced caret follow, idle refetch after edits — the
+      // shared bar follows the group in use.
+      if (G === F) symbolNav.update(u);
+    })),
   ];
 }
+
+let vimExInstalled = false;
 
 function ensureView() {
   if (view) return view;
   // Once per app: vim's :w is the explicit save, formatter and all, like ⌘S.
-  installVimEx(() => core.saveNow({ format: true }));
+  // It runs from a keystroke in a view, whose group is current by then.
+  if (!vimExInstalled) {
+    vimExInstalled = true;
+    installVimEx(() => core.saveNow({ format: true }));
+  }
+  const g = G;
   view = new EditorView({
-    parent: document.getElementById("editor-host"),
+    parent: hostEl,
     state: EditorState.create({ doc: "", extensions: baseExtensions() }),
+    // Every update in the group it belongs to (see Editor groups).
+    dispatchTransactions: (trs, v) => inGroup(g, () => v.update(trs)),
   });
+  groupOfView.set(view, g);
+  g.view = view;
   paintProseLineNumbers(); // the preference predates this view; it applies to it
   return view;
 }
@@ -2081,6 +2461,7 @@ function resolveCaret(text, at, locate) {
 // there; several open a picker menu at the click point.
 
 async function jumpToDefinition(v, pos, ev) {
+  const g = G;
   if (!currentPath) return;
   const word = v.state.wordAt(pos);
   if (!word) return;
@@ -2098,6 +2479,7 @@ async function jumpToDefinition(v, pos, ev) {
     line: lineObj.number - 1, character: pos - lineObj.from,
     text: v.state.doc.toString(),
   });
+  useGroup(g);
   if (lspHits) {
     if (lspHits.length === 1) return openAt(lspHits[0]);
     showMenu(ev.clientX, ev.clientY, lspHits.map((h) => ({
@@ -2112,9 +2494,11 @@ async function jumpToDefinition(v, pos, ev) {
   try {
     hits = await invoke("find_definition", { root, symbol, ext });
   } catch (e) {
+    useGroup(g);
     setStatus(String(e), "err");
     return;
   }
+  useGroup(g);
   // Drop the line that was clicked — jumping to yourself isn't a definition.
   const hereLine = v.state.doc.lineAt(pos).number;
   hits = hits.filter((h) => !(h.path === currentPath && h.line === hereLine));
@@ -2139,7 +2523,7 @@ async function openAt(h) {
   // jump; only the same-file case still needs a trail entry of its own.
   const same = h.path === currentPath;
   if (!same) {
-    await openInEditor(h.path, 0);
+    await openInEditor(h.path, 0); // leaves the file's group current
     if (h.path !== currentPath) return; // open failed (deleted, binary, …)
   }
   const doc = view.state.doc;
@@ -2170,6 +2554,7 @@ function openHit(h) {
 // hits are the same binding, and offering that under the name "references"
 // would be a worse answer than saying the server isn't available.
 async function showReferences(v) {
+  const g = G;
   if (!currentPath) return;
   const pos = v.state.selection.main.head;
   const word = v.state.wordAt(pos);
@@ -2187,6 +2572,7 @@ async function showReferences(v) {
   // A slow server plus a tab switch: these are the outgoing file's references,
   // and a panel titled for a symbol nobody is looking at any more is worse
   // than none.
+  useGroup(g);
   if (ctx.path !== currentPath) return;
   if (hits === null) {
     setStatus(
@@ -2218,6 +2604,7 @@ async function showReferences(v) {
 // a request per cursor move for an affordance that's mostly absent — the
 // diagnostic hover carries the "⌘. for fixes" reminder instead.
 async function showCodeActions(v) {
+  const g = G;
   if (!currentPath) return;
   const sel = v.state.selection.main;
   const from = v.state.doc.lineAt(sel.from);
@@ -2243,6 +2630,7 @@ async function showCodeActions(v) {
     text: v.state.doc.toString(),
   });
   // The buffer may have changed hands during the request.
+  useGroup(g);
   if (ctx.path !== currentPath) return;
   if (result === null) {
     setStatus("no language server for this file", "err");
@@ -2268,22 +2656,26 @@ async function showCodeActions(v) {
 /// allows both, edit first). An action that arrived without an edit gets one
 /// resolve attempt — servers routinely defer the expensive part until here.
 async function runCodeAction(ctx, row) {
+  const g = G;
   let action = row.action;
   // Resolve when there's no edit yet and one could still arrive: the server
   // said it deferred (`data`), or the action carries no command either and so
   // would otherwise do nothing at all.
   if (!action.edit && (action.data !== undefined || !action.command)) {
     const resolved = await lspResolveCodeAction(ctx, action);
+    useGroup(g);
     if (resolved) action = resolved;
   }
   if (action.edit) {
     const ok = await applyWorkspaceEdit(action.edit, row.title);
+    useGroup(g);
     if (!ok) return;
   }
   if (action.command) {
     const c = action.command;
     setStatus(`${row.title}…`, "");
     const reply = await lspExecuteCommand(ctx, c.command, c.arguments ?? []);
+    useGroup(g);
     // The visible result of a command is a workspace/applyEdit coming back at
     // us (handled by the lsp://apply-edit listener), so "done" here only means
     // the server accepted it.
@@ -2303,6 +2695,7 @@ async function runCodeAction(ctx, row) {
 // whole reason this is small. A rename touches every file the symbol appears
 // in, so nothing here guesses: an unclear prepareRename reply is a refusal.
 async function renameSymbol(v) {
+  const g = G;
   if (!currentPath) return;
   const pos = v.state.selection.main.head;
   const word = v.state.wordAt(pos);
@@ -2315,6 +2708,7 @@ async function renameSymbol(v) {
   const at = { line: line.number - 1, character: pos - line.from };
   setStatus("checking…", "");
   const prep = await lspPrepareRename({ ...ctx, ...at, text: v.state.doc.toString() });
+  useGroup(g);
   if (ctx.path !== currentPath) return; // the buffer changed hands mid-request
   if (!prep.server) return setStatus("no language server for this file", "err");
 
@@ -2344,6 +2738,7 @@ async function renameSymbol(v) {
     confirmLabel: "Rename",
     validate: (next) => validateRename(next, current),
   });
+  useGroup(g);
   if (answer === null) return;
   const newName = renameName(answer);
   if (currentPath !== ctx.path) return setStatus("the file changed — rename again", "err");
@@ -2355,6 +2750,7 @@ async function renameSymbol(v) {
     { ...ctx, ...at, text: v.state.doc.toString() },
     newName,
   );
+  useGroup(g);
   if (edit === null) return setStatus("the server couldn't rename that", "err");
   await applyWorkspaceEdit(edit, `rename to ${newName}`);
 }
@@ -2370,6 +2766,7 @@ async function renameSymbol(v) {
 // alone rather than block it or shout. An explicit ⇧⌥F says so out loud,
 // because there a human is waiting for an answer.
 async function formatDocument(v, { quiet = false } = {}) {
+  const g = G;
   if (!currentPath || activeConn()) return false;
   const ctx = docCtx();
   const text = v.state.doc.toString();
@@ -2379,6 +2776,7 @@ async function formatDocument(v, { quiet = false } = {}) {
     tabSize: getSetting("editorTabSize"),
     insertSpaces: true,
   });
+  useGroup(g);
   if (ctx.path !== currentPath) return false;
   if (edits === null) {
     if (!quiet) setStatus("no language server for this file", "err");
@@ -2424,6 +2822,7 @@ const pathToUri = (p) => `file://${encodeURI(p).replace(/[?#]/g, (c) => `%${c.ch
 // read/modified/written on disk. Writing to disk under an open buffer would be
 // silently overwritten by that buffer's next autosave.
 async function applyWorkspaceEdit(edit, label = "edit", conn = activeConn()) {
+  const g = G;
   const { files, unsupported, dropped } = parseWorkspaceEdit(edit);
   if (!files.length) {
     setStatus(unsupported.length ? `${label}: ${unsupported[0]}` : `${label}: nothing to apply`, "err");
@@ -2437,6 +2836,7 @@ async function applyWorkspaceEdit(edit, label = "edit", conn = activeConn()) {
       failed.push(`${baseName(f.path)}: ${e}`);
     }
   }
+  useGroup(g);
   if (failed.length) {
     setStatus(`${label} — ${failed.join("; ")}`, "err");
     return false;
@@ -2454,9 +2854,11 @@ async function applyWorkspaceEdit(edit, label = "edit", conn = activeConn()) {
 /// open from another host is another file.
 async function applyFileEdits(file, conn) {
   const tab = tabs.find((t) => t.kind === "file" && t.path === file.path && sameHost(tabConn(t), conn));
-  if (tab && tab === core.viewTab && view) {
-    // In front: a plain transaction, so it joins the undo history.
-    view.dispatch({ changes: editOffsets(view.state.doc.toString(), file.edits) });
+  const live = tab && liveGroupOf(tab);
+  if (live && viewOf(live)) {
+    // In front, in whichever panel: a plain transaction, so it joins the
+    // undo history.
+    inGroup(live, () => view.dispatch({ changes: editOffsets(view.state.doc.toString(), file.edits) }));
     return;
   }
   if (tab?.state) {
@@ -2491,13 +2893,16 @@ async function applyFileEdits(file, conn) {
 /// ran a project-wide replace and changed their mind actually wants.
 export async function rewriteFileText(path, conn, mkNext) {
   const tab = fileTab(path);
-  if (tab && tab === core.viewTab && view) {
-    const text = view.state.doc.toString();
-    const result = mkNext(text);
-    if (result.text !== text) {
-      view.dispatch({ changes: { from: 0, to: text.length, insert: result.text } });
-    }
-    return result;
+  const live = tab && liveGroupOf(tab);
+  if (live && viewOf(live)) {
+    return inGroup(live, () => {
+      const text = view.state.doc.toString();
+      const result = mkNext(text);
+      if (result.text !== text) {
+        view.dispatch({ changes: { from: 0, to: text.length, insert: result.text } });
+      }
+      return result;
+    });
   }
   if (tab?.state) {
     const text = tab.state.doc.toString();
@@ -2546,11 +2951,10 @@ let backBtn, fwdBtn;
 /// Dim each chevron when there's nowhere to go that way, and name the
 /// destination in its tooltip so the trail is legible without walking it.
 function paintNav() {
-  if (!backBtn) return;
-  for (const [btn, target, label] of [
-    [backBtn, navTrail[navAt - 1], "Back"],
-    [fwdBtn, navTrail[navAt + 1], "Forward"],
-  ]) {
+  for (const [btn, target, label] of groups.flatMap((g) => [
+    [g.els.backBtn, navTrail[navAt - 1], "Back"],
+    [g.els.fwdBtn, navTrail[navAt + 1], "Forward"],
+  ])) {
     btn.disabled = !target;
     const key = label === "Back" ? "⌃-" : "⌃⇧-";
     btn.title = target ? `${label} to ${baseName(target.path)} (${key})` : `${label} (${key})`;
@@ -2576,6 +2980,7 @@ function navRecord(from, to) {
 /// Step `delta` along the trail (-1 back, +1 forward). No-op at either end, so
 /// the keys are harmless before anything has been navigated.
 export async function editorNav(delta) {
+  useGroup(F);
   const to = navTrail[navAt + delta];
   if (!to) return;
   if (view && currentPath && navTrail[navAt]?.path === currentPath)
@@ -2596,6 +3001,7 @@ export async function editorNav(delta) {
   } finally {
     navigating = false;
   }
+  useGroup(F);
   view?.focus();
 }
 
@@ -2626,7 +3032,9 @@ export async function openInEditor(path, cursor, locate) {
     await handOff(path, path.slice(path.lastIndexOf("/") + 1));
     return;
   }
-  // Where we're leaving from, captured before the pane changes hands.
+  // Where we're leaving from, captured before the pane changes hands: the
+  // group last used.
+  useGroup(F);
   const from = view && currentPath
     ? { path: currentPath, cursor: view.state.selection.main.head }
     : null;
@@ -2635,7 +3043,9 @@ export async function openInEditor(path, cursor, locate) {
   // existing tab for this file is the one to bring forward whichever it is.
   let tab = anyTab(path);
   if (!tab) tabs.push((tab = makeTab(path, cursor)));
+  F = groupOfTab(tab); // where the user is now
   await activateTab(tab, cursor, locate);
+  useGroup(F);
   if (tab.kind === "preview") return rememberOpen(); // no buffer, no caret, no trail
   if (currentPath !== path) return; // the read failed; activateTab reported it
   rememberOpen();
@@ -2714,6 +3124,7 @@ export async function openDiffInEditor(title, text, meta = null) {
 // (autosave pauses, the bar shows the choices) unless `discard` — the bar's
 // "reload from disk" — says the user already chose the disk's version.
 async function reloadFromDisk({ discard = false } = {}) {
+  const g = G;
   if (!view || !currentPath) return;
   const tab = core.viewTab;
   if (!discard && view.state.doc.toString() !== lastSavedDoc) {
@@ -2732,6 +3143,7 @@ async function reloadFromDisk({ discard = false } = {}) {
   } catch {
     return; // file gone/unreadable; keep the buffer as-is
   }
+  useGroup(g);
   if (core.viewTab !== tab) return; // the pane moved on while we read
   if (!discard && text === lastSavedDoc) return; // nothing actually changed
   // The replacement first: the update listener marks the tab dirty on any
@@ -2753,6 +3165,7 @@ async function reloadFromDisk({ discard = false } = {}) {
 /// Same rules as any other reload: unsaved edits are never clobbered, and a
 /// file that hasn't changed is left alone rather than redrawn.
 export async function reloadActiveFile() {
+  useGroup(F);
   await reloadFromDisk();
 }
 
@@ -2806,6 +3219,7 @@ const conflictTab = () => core.viewTab ?? (isDrawing(core.activeTab) ? core.acti
 /// keep=true — "Keep mine": the buffer force-writes over the disk's version
 /// (the own-write window keeps that write's echo from re-flagging).
 async function resolveConflict(keep) {
+  const g = G;
   const tab = conflictTab();
   if (!tab?.conflict) return;
   if (isDrawing(tab)) return resolveDrawingConflict(tab, keep);
@@ -2814,6 +3228,7 @@ async function resolveConflict(keep) {
   paintConflict();
   if (keep) await core.saveNow({ force: true });
   else await reloadFromDisk({ discard: true });
+  useGroup(g);
   renderTabs();
 }
 
@@ -2827,6 +3242,7 @@ async function resolveConflict(keep) {
 /// host answered stays unsaved (the tab dirty, the autosave and the backup
 /// rescheduled), since the conflict refused every autosave in the meantime.
 async function resolveRemoteConflict(tab, choice) {
+  const g = G;
   const mine = view.state.doc.toString();
   const host = hostName(tab.conn);
   let r;
@@ -2836,6 +3252,7 @@ async function resolveRemoteConflict(tab, choice) {
     toast(`Couldn't reach ${host}: ${e}`, "err");
     return;
   }
+  useGroup(g);
   if (r.status === "diff") {
     const name = tab.path.split("/").pop();
     await openDiffInEditor(`${name} — ${host} → yours`, conflictDiffText(r.theirs, r.mine));
@@ -2917,7 +3334,8 @@ function scheduleBackup(tab) {
 /// Hand `tab`'s text to the saver's backup: the live buffer while the tab
 /// owns the view, else the state it was stashed with when it lost it.
 function backupNow(tab) {
-  const text = core.viewTab === tab ? view.state.doc.toString() : tab.state?.doc.toString();
+  const live = groups.find((g) => g.core.viewTab === tab);
+  const text = live && viewOf(live) ? viewOf(live).state.doc.toString() : tab.state?.doc.toString();
   if (text != null) remoteSaver.edit(tab.path, tab.conn, text);
 }
 
@@ -2955,10 +3373,13 @@ async function recheckRemoteBuffers(conn) {
     if (!r.changed) continue;
     const tab = tabs.find((t) => t.kind === "file" && t.path === r.path && t.conn && remoteKey(t.conn) === key);
     if (!tab) continue;
-    core.markConflict(tab);
-    if (tab === core.viewTab) setStatus(saveStatusText({ status: "conflict" }, hostName(conn)), "err");
+    const live = liveGroupOf(tab);
+    inGroup(live ?? G, () => {
+      core.markConflict(tab);
+      if (tab === core.viewTab) setStatus(saveStatusText({ status: "conflict" }, hostName(conn)), "err");
+    });
   }
-  paintConflict();
+  for (const g of groups) inGroup(g, () => paintConflict());
 }
 
 /// Put back the unsaved buffers a previous session (or a dead link) left for
@@ -2975,9 +3396,10 @@ async function recheckRemoteBuffers(conn) {
 async function restoreRemoteBuffers(conn, root) {
   const key = remoteKey(conn);
   const loaded = (path) => tabs.some((t) =>
-    t.kind === "file" && t.path === path && (t === core.viewTab || t.state) && remoteKey(t.conn) === key);
+    t.kind === "file" && t.path === path && (liveGroupOf(t) || t.state) && remoteKey(t.conn) === key);
   const left = remoteSaver.restore(conn, root).filter((b) => !loaded(b.path));
   if (!left.length) return;
+  useGroup(F);
   const front = core.activeTab;
   let restored = 0;
   restoringBatch = true;
@@ -2986,7 +3408,7 @@ async function restoreRemoteBuffers(conn, root) {
       if (activeRoot !== root) return; // switched away mid-restore
       await openInEditor(b.path);
       const tab = anyTab(b.path);
-      if (tab && tab === core.viewTab && tab.dirty) restored++;
+      if (tab && liveGroupOf(tab) && tab.dirty) restored++;
       else if (tab && !tab.state && missingOnHost(tab.loadError)) offerDiscard(tab, conn);
     }
   } finally {
@@ -3060,6 +3482,7 @@ export const addPathMenuRows = (rows) => pathMenuExtras.push(rows);
 /// front: its path, the host it lives on, and — for a loaded text file — the
 /// buffer, for the selection. Null when no tab has a path a shell could use.
 export function editorContext() {
+  useGroup(F);
   const tab = core.activeTab;
   if (!tab?.path) return null;
   const buffer = tab.kind === "file" && currentPath === tab.path ? view : null;
@@ -3071,15 +3494,18 @@ export function editorContext() {
 /// restored version into the buffer as one undoable change and saves it at
 /// once. Null without a loaded, editable text file in front.
 export function historyTarget() {
+  useGroup(F);
+  const g = G;
   const tab = core.activeTab;
   if (!tab || tab.kind !== "file" || !view || currentPath !== tab.path || tab.truncated) return null;
-  const inFront = () => core.viewTab === tab && currentPath === tab.path;
+  const inFront = () => inGroup(g, () => core.viewTab === tab && currentPath === tab.path);
   return {
     path: tab.path,
     conn: tab.conn ?? activeConn() ?? null,
-    text: () => (inFront() ? view.state.doc.toString() : null),
+    text: () => (inFront() ? viewOf(g).state.doc.toString() : null),
     apply: async (text) => {
       if (!inFront()) return false;
+      useGroup(g);
       // Only the span that differs is replaced, so the caret and the undo
       // step stay where the change is.
       const cur = view.state.doc.toString();
@@ -3101,6 +3527,7 @@ export function historyTarget() {
 
 /// File ▸ Save (⌘S from the menu bar): what the buffer's own Mod-s does.
 export function saveActiveFile() {
+  useGroup(F);
   if (core.activeTab?.kind === "view") {
     core.activeTab.save?.();
     return;
@@ -3113,18 +3540,31 @@ export function saveActiveFile() {
 }
 
 export function focusEditor() {
+  useGroup(F);
   if (view) view.focus();
 }
 
-// The live view, or null before the first open — the command palette runs
-// editorKeymap.js's commands against it (commandPalette.js).
-export const activeEditorView = () => view;
+// The live view of the group last used, or null before the first open — the
+// command palette runs editorKeymap.js's commands against it
+// (commandPalette.js).
+export const activeEditorView = () => (F ? viewOf(F) : view);
 
 // Empty the pane: nothing is open. Tabs, buffer, header and status all reset
 // so nothing from the previous workspace lingers.
 function clearEditor() {
   // Pending backups read the live buffer, which is about to go.
   for (const tab of [...backupTimers.keys()]) flushBackup(tab);
+  for (const g of groups) inGroup(g, () => clearGroupView());
+  tabs.forEach(closeLspDoc);
+  tabs.length = 0;
+  renderTabs();
+  syncFileWatch(); // nothing open, nothing watched
+  blameCache.clear();
+  closeColorPicker();
+}
+
+/// Empty the current group: no tab in its view, nothing in its header.
+function clearGroupView() {
   core.reset(); // outstanding loads/saves must not touch the fresh pane
   previewToken++; // ditto an in-flight preview read
   disposePreview();
@@ -3133,18 +3573,12 @@ function clearEditor() {
   currentPath = null;
   lastSavedDoc = "";
   gitGutter.clear();
-  tabs.forEach(closeLspDoc);
-  tabs.length = 0;
-  renderTabs();
-  syncFileWatch(); // nothing open, nothing watched
   paintConflict();
   paintBlame(null, null);
-  blameCache.clear();
   if (lfsEl) lfsEl.hidden = true;
   hideLspHint();
   lspUi.refresh();
   sticky.clear();
-  closeColorPicker();
   paintRenderToggle(); // no tab in front: the toggle has nothing to flip
   setViewActions(); // and no view in the pane to contribute any
   if (!view) return; // nothing was ever opened
@@ -3152,7 +3586,7 @@ function clearEditor() {
   pathEl.textContent = "";
   pathEl.title = "";
   setStatus("no file open", "");
-  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "" } });
+  replaceBuffer("");
 }
 
 // Follow the active workspace: each anchor remembers its own open file, so a
@@ -3173,8 +3607,9 @@ async function followWorkspace(anchor) {
   // Flush the leaving buffer's autosave (and wait out an in-flight write).
   // The save is keyed to the conn its tab was opened under, so it lands on
   // the old anchor's host even though the switch has already happened.
-  await core.flushSave();
-  await flushDrawing();
+  await Promise.all(groups.map((g) => g.core.flushSave()));
+  await Promise.all(groups.map((g) => inGroup(g, () => flushDrawing())));
+  useGroup(F);
   if (key !== activeRoot) return; // switched again while the save flushed
   const remembered = rememberedFor(key);
   // View tabs (a multibuffer) belong to the workspace they were opened in
@@ -3194,6 +3629,7 @@ async function followWorkspace(anchor) {
       tabs.push(makeTab(path));
     await openInEditor(remembered.file, remembered.cursor); // finds its tab in place
   }
+  useGroup(F);
   const parked = parkedViews.get(key);
   if (parked?.length && activeRoot === key) {
     parkedViews.delete(key);
@@ -3239,10 +3675,11 @@ export function updateViewTab(tab, { dirty, title, statusText, statusClass } = {
   if (statusText !== undefined) tab.statusText = statusText;
   if (statusClass !== undefined) tab.statusClass = statusClass;
   renderTabs();
-  if (tab === core.activeTab) {
+  const g = groups.find((x) => x.core.activeTab === tab);
+  if (g) inGroup(g, () => {
     if (title !== undefined && pathEl) pathEl.textContent = tab.title;
     if (statusText !== undefined) setStatus(tab.statusText, tab.statusClass ?? "");
-  }
+  });
 }
 
 export async function closeViewTab(tab) {
@@ -3255,66 +3692,61 @@ export async function closeViewTab(tab) {
 /// back through that function and agrees with it on what "current" is.
 export async function readFileText(path, conn) {
   const tab = fileTab(path);
-  if (tab && tab === core.viewTab && view) return view.state.doc.toString();
+  const live = tab && liveGroupOf(tab);
+  if (live && viewOf(live)) return viewOf(live).state.doc.toString();
   if (tab?.state) return tab.state.doc.toString();
   return invoke("fs_read_text", { path, conn });
 }
 
 export function initEditor() {
-  pathEl = document.getElementById("editor-path");
-  statusEl = document.getElementById("editor-status");
-  // Saving / saved / failed changes on its own after ⌘S or an agent edit, with
-  // nothing else on screen reporting it.
-  asStatus(statusEl);
-  // Where a view seats its own buttons (viewActions.js): empty for a plain
-  // text buffer, and the diagram/drawing/page toolbars when one of those is
-  // what the pane is showing.
-  actionsEl = document.getElementById("editor-actions");
-  notesEl = document.getElementById("editor-notes");
-  hostEl = document.getElementById("editor-host");
-  diffEl = document.getElementById("diff-host");
-  previewEl = document.getElementById("preview-host");
-  viewHostEl = document.getElementById("view-host");
-  // Back / forward chevrons, left of the file name — the same trail ⌃- / ⌃⇧-
-  // walk. Both start disabled and paintNav keeps them honest from here.
-  backBtn = document.getElementById("editor-back");
-  fwdBtn = document.getElementById("editor-fwd");
-  backBtn.addEventListener("click", () => editorNav(-1));
-  fwdBtn.addEventListener("click", () => editorNav(1));
+  // The first group is the page's own #editor-pane; its untouched markup is
+  // the template every other group is cloned from (see Editor groups).
+  const pane = document.getElementById("editor-pane");
+  paneTemplate = pane.cloneNode(true);
+  for (const n of paneTemplate.querySelectorAll(".pane-tabs, .pane-grip")) n.remove();
+  const first = makeGroup(pane);
+  useGroup(first);
+  F = first;
+  // The header modules (lsp.js, lspUi.js, breadcrumbs.js, hintsUi.js) paint
+  // into the group being worked on.
+  setEdResolver((id) => (G ?? first).root.querySelector(`#${id}`));
   paintNav();
-  const onSelect = (id) => activateTab(tabs.find((t) => t.id === id));
+  // A tab chosen in a panel: its own group is where the user is now — set
+  // before the activation's awaits, so focus() below lands there too.
+  const groupOfId = (id) => {
+    const tab = tabs.find((t) => t.id === id);
+    return tab ? groupOfTab(tab) : F;
+  };
+  const onSelect = (id) => {
+    const tab = tabs.find((t) => t.id === id);
+    if (!tab) return;
+    F = groupOfTab(tab);
+    activateTab(tab);
+  };
   strip = panelsEnabled()
-    ? ownerStrip("editor", { onSelect, onClose: closeTabByUser, focus: () => focusEditor() })
+    ? ownerStrip("editor", {
+        onSelect,
+        onClose: closeTabByUser,
+        focus: (id) => {
+          F = groupOfId(id) ?? F;
+          focusEditor();
+        },
+        place: placeGroups,
+      })
     : new TabStrip("editor-pane", { onSelect, onClose: closeTabByUser });
-  // "New tab" here means "pick a file" — quick open is that picker. Routed
-  // through an event because quickopen.js imports this module.
-  document.getElementById("editor-new").addEventListener("click", () => {
-    window.dispatchEvent(new Event("quick-open"));
-  });
   // Tabs don't survive a restart — clear the persisted set before the first
   // anchor emit so launch restores just the front file per workspace.
   saveUiState({ editorOpen: {} });
   // Swap buffers with the active workspace; the first emit restores on launch.
   onAnchorChange(followWorkspace);
   // Flush a pending save if the window is closing.
-  window.addEventListener("beforeunload", () => { core.flushSave(); flushDrawing(); });
-
-  // LFS pointer notice bar (#72).
-  lfsEl = document.getElementById("editor-lfs");
-
-  // The conflict bar's choices (markup in index.html, next to the hint). The
-  // diff button only shows for a remote tab's save conflict.
-  conflictEl = document.getElementById("editor-conflict");
-  conflictTextEl = conflictEl.querySelector(".conflict-text");
-  conflictReloadBtn = document.getElementById("editor-conflict-reload");
-  conflictKeepBtn = document.getElementById("editor-conflict-keep");
-  conflictDiffBtn = document.getElementById("editor-conflict-diff");
-  conflictReloadBtn.addEventListener("click", () => resolveConflict(false));
-  conflictKeepBtn.addEventListener("click", () => resolveConflict(true));
-  conflictDiffBtn.addEventListener("click", () => {
-    const tab = core.viewTab;
-    if (tab?.conflict && tab.conn) resolveRemoteConflict(tab, "diff");
+  window.addEventListener("beforeunload", () => {
+    for (const g of groups) {
+      g.core.flushSave();
+      inGroup(g, () => flushDrawing());
+    }
   });
+
   onRemoteReconnected(remoteReconnected);
 
   // External file changes for open buffers. Coalesced like the tree's watcher
@@ -3337,20 +3769,25 @@ export function initEditor() {
         const drawing = tabs.find((t) => isDrawing(t) && t.path === path);
         if (drawing?.drawing && isLocalTab(drawing)) {
           const decision = drawing.drawing.external();
-          if (decision === "reload" && drawing === core.activeTab) reloadDrawing(drawing);
-          else if (decision === "conflict") paintConflict();
+          const live = liveGroupOf(drawing);
+          if (decision === "reload" && live) reloadDrawing(drawing);
+          else if (decision === "conflict" && live) inGroup(live, () => paintConflict());
           continue;
         }
         const tab = fileTab(path);
         if (!tab || !isLocalTab(tab)) continue;
-        const decision = core.externalChange(tab);
-        if (decision === "reload") reloadFromDisk();
-        else if (decision === "refresh") { tab.state = null; tab.scrollTop = 0; }
-        else if (decision === "conflict") {
-          paintConflict();
-          if (tab === core.viewTab)
-            setStatus("changed on disk — reload or keep your edits", "err");
-        }
+        // The decision belongs to the group whose view holds the buffer, if
+        // any; a background tab's is the same from any group.
+        inGroup(liveGroupOf(tab) ?? G, () => {
+          const decision = core.externalChange(tab);
+          if (decision === "reload") reloadFromDisk();
+          else if (decision === "refresh") { tab.state = null; tab.scrollTop = 0; }
+          else if (decision === "conflict") {
+            paintConflict();
+            if (tab === core.viewTab)
+              setStatus("changed on disk — reload or keep your edits", "err");
+          }
+        });
       }
     }, 150);
   });
@@ -3381,6 +3818,7 @@ export function initEditor() {
     if (snapshot?.error) return;
     gitRoots.set(root, new Map((snapshot?.entries ?? []).map((en) => [en.path, en])));
     renderTabs();
+    useGroup(F); // the gutter and blame below follow the group in use
     if (currentPath && currentPath.startsWith(root + "/")) gitGutter.schedule();
     // Live diff tabs (#62): refetch any whose file's entry moved in this
     // snapshot — including entries that vanished (committed/discarded).
@@ -3397,28 +3835,6 @@ export function initEditor() {
     if (currentPath && currentPath.startsWith(root + "/")) scheduleBlame(true);
   });
 
-  // Right-clicking the file name copies its path.
-  pathEl.addEventListener("contextmenu", (ev) => {
-    if (!currentPath) return;
-    ev.preventDefault();
-    ev.stopPropagation();
-    showMenu(ev.clientX, ev.clientY, [
-      { label: "Copy relative path", run: () => copyText(relPath(currentPath) ?? currentPath) },
-      { label: "Copy full path", run: () => copyText(currentPath) },
-      "-",
-      ...pathMenuExtras.flatMap((rows) => rows()), // editorTerminalUi.js: run / cd / type the path
-    ]);
-  });
-
-  // The word-wrap toggle: a persisted preference, on by default, and also
-  // settable from the settings modal. The button only writes; the
-  // onSettingsChange listener below is what paints it, so the two surfaces
-  // stay in step whichever one was used.
-  const wrapBtn = document.getElementById("editor-wrap");
-  wrapBtn.addEventListener("click", () => setSettings({ editorWrap: !wrapEnabled() }));
-
-  renderBtn = document.getElementById("editor-render");
-  renderBtn.addEventListener("click", () => toggleRendered());
   paintRenderToggle();
 
   // ⌘⌥M, announced by editorKeymap.js because that table holds no editor. The
@@ -3427,8 +3843,10 @@ export function initEditor() {
   window.addEventListener("editor-show-markdown", () => showMarkdownPreview());
 
   const paintToggles = () => {
-    wrapBtn.classList.toggle("on", wrapEnabled());
-    setPressed(wrapBtn, wrapEnabled());
+    for (const g of groups) {
+      g.els.wrapBtn.classList.toggle("on", wrapEnabled());
+      setPressed(g.els.wrapBtn, wrapEnabled());
+    }
   };
   paintToggles();
 
@@ -3437,21 +3855,26 @@ export function initEditor() {
     // ⌘⌥L writes the preference and this paints it — the same split the wrap
     // button uses, so the chord and a future settings row can't disagree.
     if ("editorProseLineNumbers" in changed) paintProseLineNumbers();
+    // Every group's view, not just the one in use.
+    for (const g of groups) inGroup(g, () => {
+      if (!view) return;
+      if ("editorWrap" in changed) {
+        view.dispatch({
+          effects: wrapCompartment.reconfigure(wrapEnabled() ? EditorView.lineWrapping : []),
+        });
+      }
+      if ("editorTabSize" in changed) {
+        view.dispatch({ effects: indentCompartment.reconfigure(indentExt()) });
+      }
+      if ("editorMinimap" in changed && !view.state.readOnly) {
+        view.dispatch({ effects: minimapCompartment.reconfigure(minimapExt(viewIsProse())) });
+      }
+      if ("editorKeymap" in changed) {
+        view.dispatch({ effects: presetCompartment.reconfigure(presetExt()) });
+      }
+    });
+    useGroup(F);
     if (!view) return;
-    if ("editorWrap" in changed) {
-      view.dispatch({
-        effects: wrapCompartment.reconfigure(wrapEnabled() ? EditorView.lineWrapping : []),
-      });
-    }
-    if ("editorTabSize" in changed) {
-      view.dispatch({ effects: indentCompartment.reconfigure(indentExt()) });
-    }
-    if ("editorMinimap" in changed && !view.state.readOnly) {
-      view.dispatch({ effects: minimapCompartment.reconfigure(minimapExt(viewIsProse())) });
-    }
-    if ("editorKeymap" in changed) {
-      view.dispatch({ effects: presetCompartment.reconfigure(presetExt()) });
-    }
     if ("editorGitGutter" in changed) gitGutter.applySetting();
     // Sticky headers depend on both: the indent width is how their nesting is
     // measured, and wrapping moves every line they sit above.

@@ -32,6 +32,7 @@ import {
   installOptions, installPlan, createOpenDocs,
 } from "./lspStatus.js";
 import { SESSION, hintFor, markHintShown } from "./lspAutoInstall.js";
+import { edEl } from "./editorDom.js";
 
 export { SERVERS };
 
@@ -255,10 +256,9 @@ export async function lspFormatting({ root, path, ext, text, tabSize, insertSpac
   }
 }
 
-let barEl = null;
-function bar() {
-  return (barEl ??= document.getElementById("editor-hint"));
-}
+// The current editor group's hint bar (editorDom.js): each panel showing
+// files has its own.
+const bar = () => edEl("editor-hint");
 
 function hideBar() {
   if (bar()) bar().hidden = true;

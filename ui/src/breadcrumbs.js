@@ -22,6 +22,7 @@
 // a crumb's own symbol is where the caret already is; the neighbours are the
 // destinations worth a click.
 import { breadcrumbAt } from "./symbols.js";
+import { edEl } from "./editorDom.js";
 
 const SELECT_MS = 150;  // caret-move debounce
 const IDLE_MS = 1000;   // pause after an edit before the symbols are refetched
@@ -30,13 +31,14 @@ const IDLE_MS = 1000;   // pause after an edit before the symbols are refetched
 /// the buffer's current version, enabled() → the preference, onCrumb(symbol,
 /// list) → what a click does.
 export function createBreadcrumbs(ctx) {
-  let el = null;
   let held = null;     // { doc, list }: the symbols painted last, keyed by the Text they fit
   let selTimer = null;
   let idleTimer = null;
   let painted = "";    // signature of the chain on screen, to skip no-op repaints
 
-  const bar = () => (el ??= document.getElementById("editor-crumbs"));
+  // The current editor group's (editorDom.js): each panel showing files has
+  // its own header, so this is looked up, not cached.
+  const bar = () => edEl("editor-crumbs");
 
   function clear() {
     clearTimeout(selTimer);

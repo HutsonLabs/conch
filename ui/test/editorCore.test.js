@@ -19,7 +19,7 @@ async function ticks(n = 10) {
 // A fake editor around the core: plain fields stand in for the CodeMirror
 // view (doc), the module globals (currentPath/lastSavedDoc) and the active
 // anchor (conn). Reads and writes are deferreds the test resolves by hand.
-function makeHarness({ conn = { host: "h1" }, beforeSave, saveHeld } = {}) {
+function makeHarness({ conn = { host: "h1" }, beforeSave, saveHeld, savedElsewhere } = {}) {
   const h = {
     currentPath: null,
     lastSavedDoc: "",
@@ -73,6 +73,7 @@ function makeHarness({ conn = { host: "h1" }, beforeSave, saveHeld } = {}) {
     onTabsChanged: () => {},
     beforeSave,
     saveHeld,
+    savedElsewhere,
   });
   return h;
 }
@@ -472,4 +473,30 @@ test("a remote save conflict flags the tab and pauses autosave until the user pi
   await new Promise((r) => setTimeout(r, 25)); // autosaveMs is 5
   await h.core.saveNow();
   expect(h.writes.length).toBe(1);
+});
+
+test("a save flushed as its buffer leaves the view snapshots the text first, and credits the tab's new home", async () => {
+  // editor.js detachGroup: the tab moves to another panel's editor inside the
+  // autosave debounce. The flush is fired (not awaited), and the view is torn
+  // down at once — the write must carry what was typed, never the blank view.
+  const elsewhere = [];
+  const h = makeHarness({ savedElsewhere: (tab, contents) => elsewhere.push([tab.path, contents]) });
+  const x = fileTab("/ws/x.txt");
+  await open(h, x, "x");
+  h.doc = "x, typed";
+  h.core.scheduleSave();
+  expect(h.core.savePending).toBe(true);
+  const p = h.core.flushSave();
+  // Torn down before the write lands: the core reset, the view blanked.
+  h.core.reset();
+  h.doc = "";
+  h.currentPath = null;
+  await ticks();
+  expect(h.writes.map((w) => [w.path, w.contents])).toEqual([["/ws/x.txt", "x, typed"]]);
+  h.writes[0].d.resolve();
+  await p;
+  expect(x.dirty).toBe(false);
+  expect(x.lastSaved).toBe("x, typed");
+  // The tab no longer owns this core's view, so its new home hears about it.
+  expect(elsewhere).toEqual([["/ws/x.txt", "x, typed"]]);
 });

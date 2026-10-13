@@ -25,6 +25,7 @@ import {
   diagnosticsChanged,
 } from "./lspLint.js";
 import { EditorView } from "../vendor/codemirror/codemirror.js";
+import { edEl } from "./editorDom.js";
 
 const HOVER_IDLE_MS = 500;
 // Signature help chases the caret, so it's debounced hard enough that holding
@@ -48,6 +49,11 @@ export function createLspUi(ctx) {
     const { path, diagnostics } = ev.payload ?? {};
     if (!path) return;
     diagStore.set(path, diagnostics ?? []);
+    // Every view showing the file — editor.js has one per panel showing files.
+    if (ctx.eachView) {
+      ctx.eachView((v, p) => { if (p === path) v.dispatch(publishDiagnostics(v.state, diagnostics ?? [])); });
+      return;
+    }
     const v = ctx.view();
     if (v && ctx.doc()?.path === path) v.dispatch(publishDiagnostics(v.state, diagnostics ?? []));
   });
@@ -65,9 +71,10 @@ export function createLspUi(ctx) {
   }
 
   // --- Status-line counts ---
-  let countEl = null;
   function paintCounts(diags) {
-    countEl ??= document.getElementById("editor-diag");
+    // The current editor group's (editorDom.js) — never cached: every panel
+    // showing files has its own.
+    const countEl = edEl("editor-diag");
     if (!countEl) return;
     const c = diagnosticCounts(diags);
     countEl.replaceChildren();

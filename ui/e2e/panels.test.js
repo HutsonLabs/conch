@@ -13,7 +13,13 @@ if (!ready) console.warn("ui/e2e: playwright-core or Chromium missing — skippi
 
 const T = 60_000;
 const ROOT = "/Users/me/proj";
-const FILES = { [`${ROOT}/a.js`]: "export const a = 1;\n", [`${ROOT}/b.md`]: "# b\n" };
+const FILES = {
+  [`${ROOT}/a.js`]: "export const a = 1;\n",
+  [`${ROOT}/b.md`]: "# b\n",
+  [`${ROOT}/c.js`]: "let c = 3;\n",
+};
+const written = []; // fs_write_text calls, { path, contents }
+let writeDelay = 0; // ms a write takes — a slow host
 
 async function boot() {
   // termId -> foreground command, as tmux's list-windows will report it.
@@ -26,6 +32,12 @@ async function boot() {
     b.on("fs_read_text", ({ path, withHash }) => {
       if (!(path in FILES)) throw `No such file or directory: ${path}`;
       return withHash ? { text: FILES[path], hash: "h" } : FILES[path];
+    });
+    b.on("fs_write_text", async ({ path, contents }) => {
+      if (writeDelay) await new Promise((r) => setTimeout(r, writeDelay));
+      written.push({ path, contents });
+      FILES[path] = contents;
+      return null;
     });
     b.on("pty_spawn", () => 1);
     b.on("host_facts", () => ({ os: "Darwin", distro: "", shell: "/bin/zsh" }));
@@ -131,6 +143,131 @@ describe.skipIf(!ready)("panels", () => {
       expect(ps[1].y).toBe(ps[0].y);
       expect(ui.errors).toEqual([]);
     } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("two files side by side: each panel its own editor, typed into and saved on its own", async () => {
+    const ui = await boot();
+    const docs = () => ui.page.evaluate(() => [...document.querySelectorAll(".ed-group.shown")]
+      .sort((x, y) => x.getBoundingClientRect().x - y.getBoundingClientRect().x)
+      .map((g) => [...g.querySelectorAll(".cm-line")].map((l) => l.textContent).join("\n").trimEnd()));
+    try {
+      await ui.open(`${ROOT}/a.js`);
+      await ui.open(`${ROOT}/c.js`);
+      expect(await ui.until(async () => (await ui.panels())[0].tabs.length === 3)).toBe(true);
+      // c.js (in front, the caret in it) to a new panel: a.js comes back to
+      // the front of panel 1, and both files are on screen at once.
+      await ui.page.click(".ed-group.shown .cm-content");
+      await ui.page.keyboard.press("Meta+Backslash");
+      expect(await ui.until(async () => (await docs()).length === 2)).toBe(true);
+      expect(await docs()).toEqual(["export const a = 1;", "let c = 3;"]);
+      let ps = await ui.panels();
+      expect(ps.map((p) => p.tabs.filter((t) => t.front).map((t) => t.name))).toEqual([["a.js"], ["c.js"]]);
+
+      // Typing in each lands in its own file, and each autosaves its own.
+      const groups = ui.page.locator(".ed-group.shown .cm-content");
+      const left = (await groups.nth(0).boundingBox()).x < (await groups.nth(1).boundingBox()).x ? 0 : 1;
+      await groups.nth(1 - left).click();
+      await ui.page.keyboard.press("Meta+ArrowUp");
+      await ui.page.keyboard.type("Hi ");
+      await groups.nth(left).click();
+      await ui.page.keyboard.press("Meta+ArrowUp");
+      await ui.page.keyboard.type("// ");
+      expect(await docs()).toEqual(["// export const a = 1;", "Hi let c = 3;"]);
+      expect(await ui.until(() => written.length >= 2, 4000)).toBe(true);
+      const last = (p) => written.filter((w) => w.path === `${ROOT}/${p}`).at(-1)?.contents;
+      expect(last("a.js")).toBe("// export const a = 1;\n");
+      expect(last("c.js")).toBe("Hi let c = 3;\n");
+
+      // The focused panel is the one typed in last; the other dims.
+      ps = await ui.panels();
+      const edPanels = ps.filter((p) => p.tabs.some((t) => t.kind === "editor"));
+      expect(edPanels.map((p) => p.focus)).toEqual([true, false]);
+      expect(await ui.page.evaluate(() =>
+        [...document.querySelectorAll(".ed-group.shown")].map((g) => g.classList.contains("dim")).sort())).toEqual([false, true]);
+
+      // Focus is in panel 1 (a.js); a click on panel 2's tab puts the caret
+      // in c.js, so typing edits c.js.
+      await ui.page.click(".panel[data-i='1'] .pane-tab[data-tab^='editor:']");
+      await ui.page.keyboard.press("Meta+ArrowUp");
+      await ui.page.keyboard.type("Z");
+      expect(await docs()).toEqual(["// export const a = 1;", "ZHi let c = 3;"]);
+
+      // Closing panel 2 closes c.js; one editor is left, showing a.js.
+      await ui.page.click(".panel[data-i='1'] .panel-close");
+      expect(await ui.until(async () => (await ui.panels()).length === 1)).toBe(true);
+      expect(await ui.until(async () => (await docs()).length === 1)).toBe(true);
+      expect(await docs()).toEqual(["// export const a = 1;"]);
+      expect((await ui.panels())[0].tabs.map((t) => t.name).filter((n) => n === "c.js")).toEqual([]);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a file moved mid-edit keeps its typing and saves it once, to itself; a change on disk reloads it where it is", async () => {
+    const ui = await boot();
+    written.length = 0;
+    FILES[`${ROOT}/a.js`] = "export const a = 1;\n";
+    FILES[`${ROOT}/c.js`] = "let c = 3;\n";
+    const docs = () => ui.page.evaluate(() => [...document.querySelectorAll(".ed-group.shown")]
+      .sort((x, y) => x.getBoundingClientRect().x - y.getBoundingClientRect().x)
+      .map((g) => [...g.querySelectorAll(".cm-line")].map((l) => l.textContent).join("\n").trimEnd()));
+    try {
+      await ui.open(`${ROOT}/a.js`);
+      await ui.open(`${ROOT}/c.js`);
+      expect(await ui.until(async () => (await ui.panels())[0].tabs.length === 3)).toBe(true);
+      // Type into c.js and move it inside the autosave's debounce.
+      await ui.page.click(".ed-group.shown .cm-content");
+      await ui.page.keyboard.press("Meta+ArrowUp");
+      await ui.page.keyboard.type("moved ");
+      await ui.page.keyboard.press("Meta+Backslash");
+      expect(await ui.until(async () => (await docs()).length === 2)).toBe(true);
+      expect(await docs()).toEqual(["export const a = 1;", "moved let c = 3;"]);
+      await ui.page.waitForTimeout(1500); // past any debounce
+      // Exactly the typed text, to c.js; a.js and nothing blank written anywhere.
+      expect(written.filter((w) => w.path.endsWith("/c.js")).map((w) => w.contents)).toEqual(["moved let c = 3;\n"]);
+      expect(written.filter((w) => !w.path.endsWith("/c.js"))).toEqual([]);
+
+      // c.js changes on disk while clean, in panel 2: it reloads there, and
+      // panel 1's a.js is untouched. Past the 2s own-write window first —
+      // inside it a change is taken for the echo of our save.
+      await ui.page.waitForTimeout(1000);
+      FILES[`${ROOT}/c.js`] = "let c = 4;\n";
+      await ui.backend.emit("fs://file-changed", { paths: [`${ROOT}/c.js`] });
+      expect(await ui.until(async () => (await docs())[1] === "let c = 4;", 4000)).toBe(true);
+      expect((await docs())[0]).toBe("export const a = 1;");
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a file moved while its save is in flight keeps what was typed since, and saves it", async () => {
+    const ui = await boot();
+    written.length = 0;
+    FILES[`${ROOT}/a.js`] = "export const a = 1;\n";
+    FILES[`${ROOT}/c.js`] = "let c = 3;\n";
+    writeDelay = 700;
+    try {
+      await ui.open(`${ROOT}/a.js`);
+      await ui.open(`${ROOT}/c.js`);
+      expect(await ui.until(async () => (await ui.panels())[0].tabs.length === 3)).toBe(true);
+      await ui.page.click(".ed-group.shown .cm-content");
+      await ui.page.keyboard.press("Meta+ArrowUp");
+      await ui.page.keyboard.type("one ");
+      await ui.page.waitForTimeout(1000); // the autosave fires; its write is slow
+      await ui.page.keyboard.type("two ");
+      await ui.page.keyboard.press("Meta+Backslash"); // moved mid-write
+      expect(await ui.until(() => FILES[`${ROOT}/c.js`] === "one two let c = 3;\n", 6000)).toBe(true);
+      // Nothing blank, nothing to the wrong file, and the tab ends clean.
+      expect(written.every((w) => w.path.endsWith("/c.js") && w.contents.includes("let c = 3;"))).toBe(true);
+      expect(await ui.until(async () => !(await ui.page.evaluate(() =>
+        document.querySelector('.pane-tab[data-tab^="editor:"][aria-selected="true"]')?.classList.contains("dirty"))))).toBe(true);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      writeDelay = 0;
       await ui.close();
     }
   }, T);

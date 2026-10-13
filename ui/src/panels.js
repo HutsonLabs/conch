@@ -15,9 +15,10 @@
 // engines' content over the panel bodies in pixels — xterm hosts and the
 // CodeMirror pane are positioned, never reparented, as layout.js always did.
 //
-// The editor has one EditorView (editor.js swaps per-tab states through it),
-// so file tabs live together: moving one file tab moves the editor, and every
-// file tab goes with it.
+// Each panel holding files has an editor group of its own (editor.js) — its
+// own CodeMirror view and header — so a file tab moves like any other, and two
+// files can sit side by side. This module says which panel a tab is in; the
+// editor lays its groups over the panels it is handed (placeGroups).
 //
 // Desktop only. The phone keeps its one-pane-at-a-time layout (mobileUi.js).
 import { el } from "./dom.js";
@@ -45,7 +46,9 @@ const ICON = {
 
 // --- State ---
 // A ref names one tab across both owners: "term:<tid>" / "editor:<id>".
-let panels = []; // [{ refs: [ref], front: ref | null }]
+let panels = []; // [{ id, refs: [ref], front: ref | null }]
+let panelSeq = 0;
+const newPanel = () => ({ id: ++panelSeq, refs: [], front: null });
 let focused = null; // the panel object with the keyboard
 const owners = {
   term: { items: new Map(), order: [], active: null, seen: null, wasOn: false, cb: null },
@@ -79,7 +82,10 @@ const keyOf = (ref) => {
   return it?.key ? `${o}:${it.key}` : null;
 };
 const isEditor = (ref) => ref.startsWith("editor:");
-const editorPanel = () => panels.find((p) => p.refs.some(isEditor)) ?? null;
+
+/// The id of the panel `ref` is in, or null — stable for the panel's life,
+/// which is what an editor group is keyed by.
+export const panelIdOf = (ref) => panelOf(ref)?.id ?? null;
 
 export const panelsEnabled = () => enabled;
 export const panelCount = () => panels.length;
@@ -149,8 +155,6 @@ function place(ref, owner) {
   if (pending && pending.owner === owner) {
     index = pending.index;
     pending = null;
-  } else if (owner === "editor" && editorPanel()) {
-    index = panels.indexOf(editorPanel());
   } else if (key != null && homes[key] != null) {
     index = homes[key];
   } else {
@@ -158,12 +162,7 @@ function place(ref, owner) {
   }
   if (index === "new") index = panels.length;
   index = Math.max(0, Math.min(index, MAX_PANELS - 1));
-  while (panels.length <= index) panels.push({ refs: [], front: null });
-  // A file tab follows the editor wherever it already is.
-  if (owner === "editor") {
-    const ep = editorPanel();
-    if (ep) index = panels.indexOf(ep);
-  }
+  while (panels.length <= index) panels.push(newPanel());
   const p = panels[index];
   // Beside the tab in front, the way a browser opens one.
   const at = p.front ? p.refs.indexOf(p.front) + 1 : p.refs.length;
@@ -183,7 +182,12 @@ function sync() {
     if (!engineOn(o)) continue;
     for (const id of d.order) want.add(refOf(o, id));
   }
-  for (const p of panels) p.refs = p.refs.filter((r) => want.has(r));
+  for (const p of panels) {
+    // The front tab closing brings its neighbour forward, as a strip does.
+    const at = p.refs.indexOf(p.front);
+    p.refs = p.refs.filter((r) => want.has(r));
+    if (at >= 0 && !p.refs.includes(p.front)) p.front = p.refs[Math.min(at, p.refs.length - 1)] ?? null;
+  }
   const placed = new Set(panels.flatMap((p) => p.refs));
   for (const [o, d] of Object.entries(owners)) {
     if (!engineOn(o)) continue;
@@ -218,7 +222,7 @@ function compact() {
   // An engine that is on but holds nothing yet (the first shell is still
   // spawning; the editor with no file) keeps panel 1 on screen rather than
   // flashing the start screen.
-  if (!panels.length && (engineOn("term") || engineOn("editor"))) panels.push({ refs: [], front: null });
+  if (!panels.length && (engineOn("term") || engineOn("editor"))) panels.push(newPanel());
   for (const p of panels) if (!p.refs.includes(p.front)) p.front = p.refs[0] ?? null;
   if (!panels.includes(focused)) focused = panels[0] ?? null;
 }
@@ -226,12 +230,10 @@ function compact() {
 // --- Moving tabs ---
 
 /// Can `ref` leave its panel for another? Not when it is all that panel
-/// holds — moving it would only relocate the panel. File tabs travel as one.
+/// holds — moving it would only relocate the panel.
 function movable(ref) {
   const p = panelOf(ref);
-  if (!p) return false;
-  const going = isEditor(ref) ? p.refs.filter(isEditor) : [ref];
-  return p.refs.length > going.length;
+  return !!p && p.refs.length > 1;
 }
 
 export function canMoveToNewPanel(ref) {
@@ -244,14 +246,15 @@ export function moveTab(ref, to) {
   if (!from) return false;
   if (to === "new") {
     if (!canMoveToNewPanel(ref)) return false;
-    panels.push({ refs: [], front: null });
+    panels.push(newPanel());
     to = panels.length - 1;
   }
   const dest = panels[to];
   if (!dest || dest === from) return false;
-  const going = isEditor(ref) ? from.refs.filter(isEditor) : [ref];
-  from.refs = from.refs.filter((r) => !going.includes(r));
-  dest.refs.push(...going);
+  const at = from.refs.indexOf(ref);
+  from.refs = from.refs.filter((r) => r !== ref);
+  if (from.front === ref) from.front = from.refs[Math.min(at, from.refs.length - 1)] ?? null;
+  dest.refs.push(ref);
   dest.front = ref;
   focused = dest;
   compact();
@@ -300,8 +303,10 @@ function onFocusIn(e) {
   let p = null;
   const host = t.closest?.(".term-tab");
   if (host) p = panels.find((q) => q.front && hostOf(q.front) === host) ?? null;
-  else if (t.closest?.("#editor-pane")) p = editorPanel();
-  else {
+  else if (t.closest?.(".ed-group")) {
+    const id = +t.closest(".ed-group").dataset.panel;
+    p = panels.find((q) => q.id === id) ?? null;
+  } else {
     const f = t.closest?.(".panel");
     if (f) p = panels[+f.dataset.i] ?? null;
   }
@@ -466,8 +471,7 @@ function tabMenu(ref, ev) {
   const p = panelOf(ref);
   if (!p) return;
   const at = panels.indexOf(p);
-  const file = isEditor(ref);
-  const what = file ? "Move the editor" : "Move";
+  const what = "Move";
   const next = panels.length;
   const entries = [];
   entries.push({
@@ -611,14 +615,14 @@ function placeEngines() {
   }
   for (const host of document.querySelectorAll("#terminal-stack > .term-tab.shown"))
     if (!shown.has(host)) host.classList.remove("shown", "dim");
-  const ed = document.getElementById("editor-pane");
-  const ep = editorPanel();
-  const showEd = !!(ep && ep.front && isEditor(ep.front));
-  ed.classList.toggle("shown", showEd);
-  if (showEd) {
-    Object.assign(ed.style, rectOf(ep));
-    ed.classList.toggle("dim", dim && ep !== focused);
-  }
+  // Every panel holding files gets an editor group over its body; the
+  // editor shows the ones whose front tab is a file.
+  owners.editor.cb?.place?.(panels.filter((p) => p.refs.some(isEditor)).map((p) => ({
+    panelId: p.id,
+    rect: rectOf(p),
+    front: p.front && isEditor(p.front) ? split(p.front)[1] : null,
+    dim: dim && p !== focused,
+  })));
 }
 
 // --- Dragging tabs ---
@@ -680,7 +684,7 @@ function dropTarget(x, y) {
     if (x < r.left || x > r.right || y < r.top || y > r.bottom) continue;
     if (!movable(drag.ref)) return null;
     return { kind: "move", index: i, show: { left: r.left, top: r.top, width: r.width, height: r.height },
-      label: `Move ${isEditor(drag.ref) ? "the editor " : ""}to panel ${i + 1}` };
+      label: `Move to panel ${i + 1}` };
   }
   return null;
 }
@@ -730,15 +734,13 @@ function onDragEnd() {
     return;
   }
   if (!moveTab(d.ref, t.index)) return;
-  // moveTab appends; put it where it was dropped (file tabs move as a block).
-  if (!isEditor(d.ref)) {
-    const p = panels.find((q) => q.refs.includes(d.ref));
-    const cur = p.refs.indexOf(d.ref);
-    p.refs.splice(cur, 1);
-    p.refs.splice(Math.min(t.at, p.refs.length), 0, d.ref);
-    render();
-    persist();
-  }
+  // moveTab appends; put it where it was dropped.
+  const p = panels.find((q) => q.refs.includes(d.ref));
+  const cur = p.refs.indexOf(d.ref);
+  p.refs.splice(cur, 1);
+  p.refs.splice(Math.min(t.at, p.refs.length), 0, d.ref);
+  render();
+  persist();
 }
 
 // --- Gutters ---
@@ -798,6 +800,12 @@ export function initPanels() {
   });
   document.addEventListener("focusin", onFocusIn);
   gridEl.addEventListener("pointerdown", onTabPointerDown);
+  // A click on a tab puts the keyboard in the tab's content (select →
+  // focus), so the row must not take focus for itself on the way down.
+  // The keyboard's way into a strip (⇥ to it, the arrows) is untouched.
+  gridEl.addEventListener("mousedown", (e) => {
+    if (e.target.closest?.(".panel .pane-tab") && !e.target.closest("input")) e.preventDefault();
+  });
   dropEl = el("div", "panel-drop");
   dropEl.appendChild(el("span", "panel-drop-label"));
   dropEl.hidden = true;
@@ -811,5 +819,5 @@ export function initPanels() {
 
 /// For tests and the e2e harness: the arrangement as plain data.
 export function panelsSnapshot() {
-  return panels.map((p) => ({ refs: [...p.refs], front: p.front, focused: p === focused }));
+  return panels.map((p) => ({ id: p.id, refs: [...p.refs], front: p.front, focused: p === focused }));
 }

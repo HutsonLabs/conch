@@ -147,7 +147,9 @@ function editorTerminalMenu() {
   ];
 }
 
-const inPane = (id) => document.getElementById(id)?.contains(document.activeElement) ?? false;
+// By closest() rather than id: every panel showing files has its own editor
+// group, ids and all (editor.js), and getElementById finds only the first.
+const inPane = (id) => !!document.activeElement?.closest?.(id === "editor-pane" ? "#editor-pane, .ed-group" : `#${id}`);
 
 function onKey(e) {
   if (e.altKey || document.querySelector(".modal-overlay")) return;

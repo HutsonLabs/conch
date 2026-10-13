@@ -266,7 +266,7 @@ function tabAction(kind, arg) {
 /// picker, as it always was.
 function panelTabAction(kind, arg) {
   if (kind === "open") {
-    if (document.getElementById("editor-pane").contains(document.activeElement)) openQuickOpen();
+    if (document.activeElement?.closest?.(".ed-group")) openQuickOpen();
     else newShellInFocused();
   } else if (kind === "close") closeFocusedTab();
   else if (kind === "cycle") cycleFocusedTab(arg);

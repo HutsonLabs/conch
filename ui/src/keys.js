@@ -80,15 +80,15 @@ const treeFocused = () =>
 /// (editorKeymap.js) claims decline here while it has focus — yieldsToEditor
 /// is the one place that says which, so a collision is a decision, never an
 /// accident of which element happened to be contenteditable.
-const editorFocused = () =>
-  document.getElementById("editor-pane")?.contains(document.activeElement) ?? false;
+// Any editor group's: every panel showing files has one (editor.js).
+const editorFocused = () => !!document.activeElement?.closest?.("#editor-pane, .ed-group");
 const editorOwns = (keys) => yieldsToEditor(keys, { editorFocused: editorFocused() });
 
 /// What ⌘F should search. Null in the editor — CodeMirror's own search panel
 /// is already bound there — and null when the terminal isn't on screen to
 /// search.
 function findTarget() {
-  if (document.getElementById("editor-pane").contains(document.activeElement)) return null;
+  if (editorFocused()) return null;
   return document.body.dataset.terminal === "on" ? "terminal" : null;
 }
 

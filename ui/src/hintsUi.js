@@ -28,6 +28,7 @@ import { EDITOR_BINDINGS } from "./editorKeymap.js";
 import {
   nextHint, hintStore, occurrencesOf, selectionShape, vimDetector,
 } from "./hints.js";
+import { edEl } from "./editorDom.js";
 
 const HIDE_AFTER_KEY_MS = 12_000;
 const EVAL_DEBOUNCE_MS = 300;
@@ -50,13 +51,18 @@ let hideTimer = null;
 let evalTimer = null;
 
 const editorVisible = () => document.body.dataset.editor === "on";
-const lspHintShowing = () => !(document.getElementById("editor-hint")?.hidden ?? true);
+const lspHintShowing = () => !(edEl("editor-hint")?.hidden ?? true);
 const onVim = () => getSetting("editorKeymap") === "vim";
 
+/// The current editor group's tips bar (editorDom.js) — every panel showing
+/// files has one — built on its first use.
 function bar() {
-  if (barEl) return barEl;
-  barEl = document.getElementById("editor-tips");
-  if (!barEl) return null;
+  const el = edEl("editor-tips");
+  if (!el) return null;
+  if (el === barEl) return barEl;
+  barEl = el;
+  textEl = el.querySelector(".hint-text");
+  if (textEl) return barEl;
   textEl = document.createElement("span");
   textEl.className = "hint-text";
   // Changes on its own, with nothing else on screen reporting it.
@@ -71,7 +77,7 @@ function bar() {
     hide();
   });
   barEl.append(textEl, close);
-  const lsp = document.getElementById("editor-hint");
+  const lsp = edEl("editor-hint");
   if (lsp && typeof MutationObserver !== "undefined") {
     new MutationObserver(() => { if (!lsp.hidden) hide(); })
       .observe(lsp, { attributes: true, attributeFilter: ["hidden"] });

@@ -41,6 +41,8 @@
 //   loadFailed(tab, err)   paint a failed read
 //   status(text, cls)      the status line
 //   onTabsChanged()        repaint the tab strip (dirty/conflict dots)
+//   savedElsewhere(tab, contents)  optional: a write completed for a tab
+//                          whose buffer has since left this core's view
 //   autosaveMs / ownWriteWindowMs / now   optional knobs (tests pin them)
 
 export function createEditorCore(fx) {
@@ -53,8 +55,13 @@ export function createEditorCore(fx) {
   let epoch = 0;          // bumped by every activation and every reset
   let saveTimer = null;
   let pendingSave = null; // in-flight write, so switches can order behind it
-  let inFlightWrite = null;       // path of the write in flight right now
-  const recentWrites = new Map(); // path -> completion time of our last write
+  // Own-write tracking. `fx.shared` ({ inFlight: Set, recentWrites: Map })
+  // pools it across cores — the editor runs one per view, and a buffer moved
+  // to another view must still recognise the echo of a write the first one
+  // made. Shared, a reset leaves it alone: entries age out on their own.
+  const shared = fx.shared ?? null;
+  const inFlight = shared?.inFlight ?? new Set(); // paths with a write in flight
+  const recentWrites = shared?.recentWrites ?? new Map(); // path -> completion time of our last write
 
   const stale = (tok) => tok !== epoch;
 
@@ -99,7 +106,7 @@ export function createEditorCore(fx) {
     if (!force && snap.contents === fx.lastSavedDoc()) return;
     fx.status("saving…", "saving");
     const p = (async () => {
-      inFlightWrite = snap.path;
+      inFlight.add(snap.path);
       try {
         const r = await fx.writeText(snap.path, snap.contents, snap.conn);
         // A remote save the host didn't take (remoteSave.js): `deferred`
@@ -126,11 +133,16 @@ export function createEditorCore(fx) {
         if (viewTab === snap.tab && fx.currentPath() === snap.path) {
           fx.setLastSavedDoc(snap.contents);
           fx.status("saved", "saved");
+        } else {
+          // The buffer moved to another view while its write was in flight
+          // (editor.js: a tab dragged to another panel): that view's notion of
+          // "saved" is this text now.
+          fx.savedElsewhere?.(snap.tab, snap.contents);
         }
       } catch (e) {
         if (viewTab === snap.tab) fx.status(`save failed: ${e}`, "err");
       } finally {
-        inFlightWrite = null; // writes serialize behind pendingSave, so one slot
+        inFlight.delete(snap.path); // writes serialize behind pendingSave, so one per core
       }
     })();
     pendingSave = p;
@@ -165,7 +177,7 @@ export function createEditorCore(fx) {
   /// write: the save in flight right now, or one that completed within the
   /// own-write window (watcher events trail the write by a beat).
   function isOwnWrite(path) {
-    if (inFlightWrite === path) return true;
+    if (inFlight.has(path)) return true;
     const t = recentWrites.get(path);
     return t != null && now() - t <= ownWriteWindowMs;
   }
@@ -285,12 +297,17 @@ export function createEditorCore(fx) {
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     activeTab = null;
     viewTab = null;
-    recentWrites.clear();
+    if (!shared) recentWrites.clear();
   }
 
   return {
     get activeTab() { return activeTab; },
     get viewTab() { return viewTab; },
+    /// An autosave is waiting on its debounce (the editor carries it over
+    /// when a buffer moves to another view).
+    get savePending() { return saveTimer != null; },
+    /// A write is in flight right now.
+    get saving() { return pendingSave != null; },
     activate,
     readActive,
     scheduleSave,
