@@ -71,15 +71,18 @@ pub const SOCKET: &str = "hut";
 pub const MIN_VERSION: (u32, u32) = (3, 2);
 
 /// One line per window, tab-separated:
-/// `window_id  identity  project  pane_dead  cwd`. The identity is the
+/// `window_id  identity  project  pane_dead  command  cwd`. The identity is the
 /// pane's `hut_…` name from `@hut`, or the window's name when it has none
 /// (a window from before `@hut`, or one the user opened, which is never
 /// `hut_…`). Grouped sessions list every shared window once per session, so
 /// the parser (shellReconcile.js) dedupes on the id. `project` is the
 /// session group when there is one (every window we create has one) and the
-/// session name otherwise.
+/// session name otherwise. `command` is the pane's foreground program
+/// (`pane_current_command`) — the panels give a shell running a known agent
+/// or TUI that program's icon (ui/src/agentIcons.js). The cwd stays last: it
+/// is the one field that can itself hold a tab.
 pub const LIST_FORMAT: &str =
-    "#{window_id}\t#{?@hut,#{@hut},#{window_name}}\t#{?session_group,#{session_group},#{session_name}}\t#{pane_dead}\t#{pane_current_path}";
+    "#{window_id}\t#{?@hut,#{@hut},#{window_name}}\t#{?session_group,#{session_group},#{session_name}}\t#{pane_dead}\t#{pane_current_command}\t#{pane_current_path}";
 
 // --- names ------------------------------------------------------------------------
 
@@ -629,7 +632,7 @@ impl Tmux {
     }
 
     /// Every window on the server, one tab-separated line each:
-    /// `window_id  window_name  project  pane_dead  cwd`. No server yet is
+    /// `window_id  window_name  project  pane_dead  command  cwd`. No server yet is
     /// an empty string.
     pub fn list(&self) -> Result<String, CoreError> {
         match self.run(&["list-windows", "-a", "-F", LIST_FORMAT]) {

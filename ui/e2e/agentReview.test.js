@@ -149,7 +149,14 @@ async function boot(extra = []) {
   });
   /// Press a button: on the hunk bar `k` (0-based, in buffer order) or on
   /// the header of file row `k`.
-  ui.press = (sel, k, label) => ui.page.evaluate(([s, i, l]) => {
+  ui.press = (sel, k, label) => ui.page.evaluate(async ([s, i, l]) => {
+    // Hunks are counted in buffer order, and CodeMirror only draws what is
+    // near the viewport — from the top, all of them are.
+    const scroller = document.querySelector("#view-host .cm-scroller");
+    if (scroller && scroller.scrollTop) {
+      scroller.scrollTop = 0;
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    }
     const host = document.querySelectorAll(`#view-host ${s}`)[i];
     const b = [...host.querySelectorAll("button")].find((x) => x.textContent === l);
     b.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));

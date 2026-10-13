@@ -44,9 +44,10 @@ import {
 
 /// Parse `list-windows -a` in the format shells.rs asks for: one line per
 /// window per session, tab-separated
-///   `@id  name  project  pane_dead  cwd`
+///   `@id  name  project  pane_dead  command  cwd`
 /// where `name` is the window's `@hut` identity when it has one (every
-/// window we create does) and its tmux name otherwise.
+/// window we create does) and its tmux name otherwise, and `command` is the
+/// pane's foreground program (the panels' agent icons, agentIcons.js).
 /// Grouped sessions (one per pane, sharing the project's windows) list every
 /// window once per session, so rows are deduped on the window id. Unknown
 /// shapes are skipped rather than allowed to fail the whole boot — the
@@ -56,7 +57,12 @@ export function parseWindows(stdout, installId = null) {
   const out = [];
   const seen = new Set();
   for (const line of String(stdout ?? "").split("\n")) {
-    const [id, name, project, dead, ...cwd] = line.split("\t");
+    const [id, name, project, dead, ...rest] = line.split("\t");
+    // A listing from before `command` joined the format has the cwd right
+    // after pane_dead — and a cwd is absolute, which no command name is.
+    const old = rest.length > 0 && rest[0].startsWith("/");
+    const command = old ? null : rest[0] || null;
+    const cwd = old ? rest : rest.slice(1);
     if (!id || !id.startsWith("@") || !name) continue;
     if (seen.has(id)) continue;
     seen.add(id);
@@ -68,6 +74,7 @@ export function parseWindows(stdout, installId = null) {
       // remain-on-exit keeps a dead pane's window around for a beat while
       // the hook that collects it runs; a dead window is a gone shell.
       dead: dead === "1",
+      command,
       cwd: cwd.length ? cwd.join("\t") : null,
     });
   }

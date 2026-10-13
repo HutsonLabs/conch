@@ -12,6 +12,7 @@
 // a column, its center swaps them, and the container's own edges put the
 // dragged pane on that side.
 import { getUiState, saveUiState } from "./uistate.js";
+import { panelsEnabled } from "./panels.js";
 
 // Every pane that can exist. This list is about DOM identity (#<name>-pane)
 // and persisted geometry, so a panel switched off elsewhere keeps its slot and
@@ -130,6 +131,9 @@ export function paneOrder() {
 /// Lay the open panes out. Called on boot, on panel toggles, and continuously
 /// during gutter drags (it only rewrites grid styles — cheap).
 export function applyLayout() {
+  // On the desktop the panels (panels.js) lay out the pane area; this module
+  // keeps the sidebar and the phone.
+  if (panelsEnabled()) return;
   const host = panesEl();
   const open = openPanels();
   const was = host.dataset.count;
@@ -422,9 +426,10 @@ function startPaneMove(e, grip, name) {
 /// the real set.
 export function initLayout() {
   load();
+  initSidebarGutter();
+  if (panelsEnabled()) return;
   makeGutters();
   makeGrips();
-  initSidebarGutter();
   window.addEventListener("resize", onWindowResize);
   applyLayout();
 }
@@ -436,6 +441,7 @@ export function initLayout() {
 /// two thresholds. Recompute that (two box reads) and touch the DOM only when
 /// it flips.
 function onWindowResize() {
+  if (panelsEnabled()) return;
   const open = openPanels();
   if (!open.length) return;
   const host = panesEl();

@@ -40,6 +40,7 @@ import { sameHost } from "./hostPaths.js";
 import { mapCodeActions, renameTarget, validateRename, renameName } from "./lspMap.js";
 import { COLOR_RE, parseColor, openColorPicker, closeColorPicker } from "./colorpicker.js";
 import { TabStrip } from "./tabstrip.js";
+import { ownerStrip, panelsEnabled } from "./panels.js";
 import { createEditorCore } from "./editorCore.js";
 import { createDrawingDoc } from "./drawingDoc.js";
 import { createLibraryStore } from "./excaliLibrary.js";
@@ -903,6 +904,10 @@ function renderTabs() {
       dirty: !!t.dirty,
       conflict: !!t.conflict,
       gstat: tabGitStatus(t),
+      // The panels (panels.js) put a tab back where it was by this; and pick
+      // its icon from the file name.
+      key: t.path ?? undefined,
+      path: t.path ?? undefined,
     })),
     core.activeTab?.id,
   );
@@ -1859,7 +1864,7 @@ function setViewActions(list = []) {
 /// (or none) the strip is hidden and the header is the only label there is.
 function paintPathLabel() {
   if (!pathEl) return;
-  pathEl.hidden = tabs.length > 1;
+  pathEl.hidden = !panelsEnabled() && tabs.length > 1;
 }
 
 // --- Per-workspace open-file memory ---
@@ -3277,10 +3282,10 @@ export function initEditor() {
   backBtn.addEventListener("click", () => editorNav(-1));
   fwdBtn.addEventListener("click", () => editorNav(1));
   paintNav();
-  strip = new TabStrip("editor-pane", {
-    onSelect: (id) => activateTab(tabs.find((t) => t.id === id)),
-    onClose: closeTabByUser,
-  });
+  const onSelect = (id) => activateTab(tabs.find((t) => t.id === id));
+  strip = panelsEnabled()
+    ? ownerStrip("editor", { onSelect, onClose: closeTabByUser, focus: () => focusEditor() })
+    : new TabStrip("editor-pane", { onSelect, onClose: closeTabByUser });
   // "New tab" here means "pick a file" — quick open is that picker. Routed
   // through an event because quickopen.js imports this module.
   document.getElementById("editor-new").addEventListener("click", () => {

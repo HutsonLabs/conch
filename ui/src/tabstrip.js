@@ -8,8 +8,10 @@
 // Tabs split the panel's width evenly (flex: 1 1 0) rather than sizing to their
 // labels, so the row reads as one control and a tab never wanders under the
 // grip. Owners hand over a plain list of {id, title, subtitle?, dirty?,
-// conflict?, closable?, gstat?} and the strip diffs it against what's on
-// screen. `gstat` is a git status letter (M/A/D/R/U/C) worn as a small badge
+// conflict?, closable?, gstat?, icon?, iconColor?} and the strip diffs it
+// against what's on screen. `icon` is an SVG string worn left of the label —
+// the panels' mixed strips (panels.js) use it to tell a shell from a file from
+// an agent at a glance. `gstat` is a git status letter (M/A/D/R/U/C) worn as a small badge
 // between the label and the close button; the badge span is always in the
 // row at a fixed width, so appearing/disappearing never shifts the layout.
 import { el } from "./dom.js";
@@ -89,6 +91,15 @@ export class TabStrip {
         this.els.set(tab.id, e);
       }
       e.name.textContent = tab.title;
+      // Compare before writing: a strip re-renders on every title tick, and
+      // re-parsing an unchanged SVG would restart nothing but still churn.
+      const icon = tab.icon ?? "";
+      if (e.icon !== icon) {
+        e.icon = icon;
+        e.ic.innerHTML = icon;
+        e.ic.hidden = !icon;
+      }
+      e.ic.style.color = tab.iconColor ?? "";
       e.row.title = tab.subtitle ?? tab.title;
       const active = tab.id === activeId;
       e.row.classList.toggle("active", active);
@@ -121,6 +132,10 @@ export class TabStrip {
   make(id) {
     const row = el("div", "pane-tab");
     row.setAttribute("role", "tab");
+    row.dataset.tab = id; // what tests and the panels' drag key off
+    const ic = el("span", "tab-ic");
+    ic.setAttribute("aria-hidden", "true");
+    ic.hidden = true;
     const name = el("span", "tab-name");
     const gstat = el("span", "tab-gstat");
     gstat.setAttribute("aria-hidden", "true"); // the row title already says it
@@ -137,7 +152,7 @@ export class TabStrip {
       ev.stopPropagation();
       this.onClose?.(id);
     });
-    row.append(name, gstat, close);
+    row.append(ic, name, gstat, close);
     row.addEventListener("mousedown", () => this.onSelect?.(id));
     // Middle-click closes, the convention everywhere else tabs exist.
     row.addEventListener("auxclick", (ev) => {
@@ -155,7 +170,7 @@ export class TabStrip {
     // Double-click is where people already reach for a tab rename; the menu
     // entry is the discoverable path to the same thing.
     if (this.onRename) row.addEventListener("dblclick", () => this.onRename(id));
-    return { row, name, gstat, close };
+    return { row, ic, icon: "", name, gstat, close };
   }
 
   /// Swap a tab's label for a text field. `commit` gets the trimmed name;

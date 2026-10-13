@@ -316,6 +316,8 @@ export const KEYMAP = [
       { keys: "⌘⇧W", label: "Close the tab", on: ["W"], menu: "close-tab", run: () => api.closeTab() },
       { keys: "⌃⇥ ⌃⇧⇥", label: "Next / previous tab" },
       { keys: "⌘⌥1…9", label: "Jump to the nth tab" },
+      { keys: "⌘\\", label: "Move the tab to a new panel", on: ["\\"],
+        run: () => api.moveTabToPanel?.() },
     ],
   },
   {

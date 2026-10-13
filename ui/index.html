@@ -1827,6 +1827,113 @@
         border: 1.5px solid var(--accent); border-radius: 0.75rem;
         background: color-mix(in srgb, var(--accent) 14%, transparent); box-sizing: border-box;
         transition: top 0.1s ease, left 0.1s ease, width 0.1s ease, height 0.1s ease; }
+      /* Panels (ui/src/panels.js), the desktop's pane area: up to four
+         rounded wells in fixed slots — 1 | 2 on top, 3 (| 4) along the
+         bottom — each with one tab row that mixes shells, files and agents.
+         The frames are positioned by percentage; the engines' content (each
+         shown shell's .term-tab, the whole #editor-pane) is laid over a
+         frame's body in pixels and never reparented. */
+      body.panels #panes { position: relative; display: block; }
+      body.panels #start-screen { position: absolute; inset: 0; }
+      .panel-grid { position: absolute; inset: 0; }
+      .panel { position: absolute; display: flex; flex-direction: column; box-sizing: border-box;
+        background: var(--bg-alt); border-radius: 1rem; overflow: hidden;
+        outline: 1px solid transparent; outline-offset: -1px; transition: outline-color 0.15s ease; }
+      .panel[hidden] { display: none; }
+      /* Focus: a subtle accent edge on the panel with the keyboard, and the
+         others dimmed a little (.dim below). Neither with one panel. */
+      #panes:not([data-count="1"]) .panel.focus {
+        outline-color: color-mix(in srgb, var(--accent) 32%, transparent); }
+      .panel-header { padding: 0.5rem 0.625rem 0.375rem 0.75rem; gap: 0.375rem;
+        transition: opacity 0.15s ease; }
+      #panes:not([data-count="1"]) .panel:not(.focus) .panel-header { opacity: 0.75; }
+      .panel-num { flex: none; width: 1.0625rem; height: 1.0625rem; border-radius: 0.3125rem;
+        display: flex; align-items: center; justify-content: center;
+        font: 700 0.625rem var(--font-mono); color: var(--subtext); background: var(--bg); }
+      .panel-num[hidden] { display: none; }
+      .panel.focus .panel-num { color: var(--accent);
+        background: color-mix(in srgb, var(--accent) 14%, transparent); }
+      .panel .pane-tabs { flex: 1 1 auto; min-width: 0; margin: 0; }
+      /* A panel's row is its label — it shows from the first tab. Tabs size
+         to a cap rather than splitting the whole row, so one tab doesn't read
+         as a header-wide bar. */
+      .panel .pane-tabs[data-count="1"] { display: flex; }
+      .panel .pane-tab { flex: 0 1 11rem; min-width: 3.5rem; }
+      .pane-tab .tab-ic { flex: none; display: flex; width: 0.8125rem; height: 0.8125rem;
+        margin-right: 0.0625rem; }
+      .pane-tab .tab-ic[hidden] { display: none; }
+      .pane-tab .tab-ic svg { width: 100%; height: 100%; display: block; }
+      .panel-header .pane-btn[hidden] { display: none; }
+      .panel-body { flex: 1; min-height: 0; }
+      /* A tab being dragged (panels.js): where it will land. A panel, or the
+         slot a new panel would take, gets a tinted outline and its name; a
+         tab row gets a caret between tabs. */
+      .panel-drop { position: fixed; z-index: 40; pointer-events: none; box-sizing: border-box;
+        display: flex; align-items: center; justify-content: center;
+        border: 1.5px dashed color-mix(in srgb, var(--accent) 70%, transparent); border-radius: 0.75rem;
+        background: color-mix(in srgb, var(--accent) 12%, transparent);
+        transition: top 0.1s ease, left 0.1s ease, width 0.1s ease, height 0.1s ease; }
+      .panel-drop[hidden] { display: none; }
+      .panel-drop.bar { border: 0; border-radius: 0.125rem; background: var(--accent); transition: none; }
+      .panel-drop-label { font-size: 0.75rem; font-weight: 600; color: var(--accent);
+        background: var(--bg-alt); padding: 0.25rem 0.625rem; border-radius: 1rem;
+        border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); }
+      .panel-drop.bar .panel-drop-label, .panel-drop-label:empty { display: none; }
+      .pane-tab.dragging { opacity: 0.4; }
+      body.tab-dragging, body.tab-dragging * { cursor: grabbing !important; user-select: none; }
+      .panel-gutter { position: absolute; z-index: 2; }
+      .panel-gutter[hidden] { display: none; }
+      .panel-gutter.v { cursor: col-resize; }
+      .panel-gutter.h { cursor: row-resize; }
+      .panel-gutter::after { content: ""; position: absolute; border-radius: 0.125rem;
+        transition: background 0.15s ease; }
+      .panel-gutter.v::after { inset: 30% 0.1875rem; }
+      .panel-gutter.h::after { inset: 0.1875rem 30%; }
+      .panel-gutter:hover::after { background: var(--border-strong); }
+      .panel-gutter.dragging::after { background: var(--accent); }
+      /* The engines, as layers over the frames. The terminal pane spans the
+         whole area but takes no pointer events — only its shown tabs do. */
+      body.panels #terminal-pane { position: absolute; inset: 0; z-index: 1; display: block;
+        background: none; border-radius: 0; padding: 0; overflow: visible; pointer-events: none; }
+      body.panels #terminal-pane > .pane-header,
+      body.panels #terminal-pane > .pane-grip { display: none; }
+      body.panels #terminal-stack { position: absolute; inset: 0; margin: 0; }
+      body.panels #terminal-pane > .cast-banner { position: absolute; margin: 0;
+        left: calc(var(--term-l) + 0.625rem); top: var(--term-t); width: calc(var(--term-w) - 1.25rem);
+        box-sizing: border-box; pointer-events: auto; }
+      body.panels #terminal-pane > .find-bar { top: calc(var(--term-t) + 0.375rem); right: auto;
+        left: calc(var(--term-l) + var(--term-w) - 0.875rem); transform: translateX(-100%);
+        pointer-events: auto; }
+      body.panels #terminal-pane > .term-hint { right: auto; bottom: auto;
+        left: calc(var(--term-l) + 0.625rem); width: calc(var(--term-w) - 1.25rem);
+        top: calc(var(--term-t) + var(--term-h) - 0.625rem); transform: translateY(-100%);
+        box-sizing: border-box; pointer-events: auto; }
+      body.panels #terminal-pane[data-front="off"] > .cast-banner,
+      body.panels #terminal-pane[data-front="off"] > .find-bar,
+      body.panels #terminal-pane[data-front="off"] > .term-hint { display: none; }
+      body.panels .term-tab, body.panels .term-tab.active { display: none; inset: auto; }
+      body.panels .term-tab.shown { display: block; pointer-events: auto; }
+      /* Dimmed by a scrim in the well's own colour rather than a filter: a
+         filter darkens a shell's background too, and the shell then reads as
+         a box inside its panel. The scrim only fades what's drawn on it. */
+      body.panels .term-tab::after, body.panels #editor-pane::after { content: "";
+        position: absolute; inset: 0; z-index: 30; pointer-events: none;
+        background: var(--bg-alt); opacity: 0; transition: opacity 0.15s ease; }
+      /* The context line has its own, lighter dim (opacity, below). */
+      body.panels #editor-header { position: relative; z-index: 31; }
+      body.panels .term-tab.dim::after, body.panels #editor-pane.dim::after { opacity: 0.3; }
+      body.panels #editor-pane { position: absolute; z-index: 1; display: none;
+        background: none; border-radius: 0 0 1rem 1rem; }
+      body.panels #editor-pane.shown { display: flex; }
+      body.panels #editor-pane.dim #editor-header { opacity: 0.75; }
+      /* The editor's header becomes the panel's context line, under its tab
+         row: path, save state, the view's tools. Its own tab row and close
+         are the panel's now. */
+      body.panels #editor-header { padding: 0 0.875rem 0.375rem 1rem; }
+      body.panels #editor-header .pane-close,
+      body.panels #editor-pane > .pane-tabs,
+      body.panels #editor-pane > .pane-grip { display: none; }
+      body.panels #editor-lead { max-width: none; }
       /* ⌘F find bar (ui/src/find.js) — the terminal's, floated at that pane's
          top-right corner. */
       /* Clears the pane header, whose right end is the close button. */

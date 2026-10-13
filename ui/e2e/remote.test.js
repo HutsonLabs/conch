@@ -83,7 +83,7 @@ async function boot(host, { init, anchors = [] } = {}) {
   ui.buffer = () => page.evaluate(() =>
     [...document.querySelectorAll("#editor-host .cm-content .cm-line")].map((l) => l.textContent).join("\n"));
   ui.tabDirty = () => page.evaluate(() =>
-    document.querySelector('#editor-pane [aria-selected="true"]')?.classList.contains("dirty") ?? null);
+    document.querySelector('.pane-tab[data-tab^="editor:"][aria-selected="true"], #editor-pane .pane-tab[aria-selected="true"]')?.classList.contains("dirty") ?? null);
   ui.conflictShown = () => page.evaluate(() => {
     const bar = document.getElementById("editor-conflict");
     return !!bar && !bar.hidden;
@@ -103,8 +103,10 @@ async function boot(host, { init, anchors = [] } = {}) {
   /// The local backup of `path` on build-box, or null.
   ui.backup = (path = F) => page.evaluate((k) => JSON.parse(localStorage.getItem(k) ?? "null"),
     `termhut.remoteBackup.v1:dev@build-box:22\u0000${path}`);
+  /// Switch the editor on, as ⌘2 does.
+  ui.showEditor = () => page.evaluate(() => window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" })));
   /// The editor's tabs: `[{ name, active, dirty }]`.
-  ui.tabs = () => page.evaluate(() => [...document.querySelectorAll("#editor-pane .pane-tab")].map((t) => ({
+  ui.tabs = () => page.evaluate(() => [...document.querySelectorAll('.pane-tab[data-tab^="editor:"], #editor-pane .pane-tab')].map((t) => ({
     name: t.querySelector(".tab-name")?.textContent,
     active: t.getAttribute("aria-selected") === "true",
     dirty: t.classList.contains("dirty"),
@@ -499,6 +501,9 @@ describe.skipIf(!ready)("remote workspaces in the browser", () => {
     const host = makeHost({ [F]: "v1\n", [LIB]: "old\n" });
     const ui = await boot(host, { init: leftBehind({ [LIB]: "lib edit\n" }) });
     try {
+      // The fixture leaves no panel set, so the editor starts switched off —
+      // and an engine that's off has no tabs in any panel (panels.js).
+      await ui.showEditor();
       expect(await until(async () => (await ui.tabs()).length === 2)).toBe(true);
       await ui.page.waitForTimeout(300);
       const tabs = await ui.tabs();
@@ -521,7 +526,8 @@ describe.skipIf(!ready)("remote workspaces in the browser", () => {
       await card.getByRole("button", { name: "Discard" }).click();
       expect(await until(async () => (await ui.backup(GONE)) === null)).toBe(true);
       expect(await until(async () => !(await ui.tabs()).some((t) => t.name === "gone.rs"))).toBe(true);
-      expect((await ui.tabs()).find((t) => t.active)?.name).toBe("main.rs");
+      await ui.showEditor(); // off in this fixture; see the test above
+      expect(await until(async () => (await ui.tabs()).find((t) => t.active)?.name === "main.rs")).toBe(true);
     } finally {
       await ui.close();
     }

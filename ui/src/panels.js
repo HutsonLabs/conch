@@ -1,0 +1,815 @@
+// Panels: up to four rounded wells in fixed slots, each with one tab row that
+// mixes shells, files and agents (docs/mockups/split-panels). There is no
+// "terminal panel" or "editor panel" any more — a panel is a place to show
+// tabs, one at a time, and a tab can be moved into a new panel.
+//
+// Slots follow the count, never the history: 1 alone; 2 to the right of 1;
+// 3 full width along the bottom; 4 to the right of 3. A panel that empties
+// closes and the ones after it shift up a slot; closing a panel closes its
+// tabs. Panel 1 always stays while anything is open.
+//
+// The two engines keep their tabs. terminals.js and editor.js still own what a
+// tab is (shells, buffers) and hand their lists over through ownerStrip(),
+// which stands in for the TabStrip they used to build. This module decides
+// which panel each tab lives in and which tab a panel shows, then lays the
+// engines' content over the panel bodies in pixels — xterm hosts and the
+// CodeMirror pane are positioned, never reparented, as layout.js always did.
+//
+// The editor has one EditorView (editor.js swaps per-tab states through it),
+// so file tabs live together: moving one file tab moves the editor, and every
+// file tab goes with it.
+//
+// Desktop only. The phone keeps its one-pane-at-a-time layout (mobileUi.js).
+import { el } from "./dom.js";
+import { TabStrip } from "./tabstrip.js";
+import { showMenu } from "./menu.js";
+import { getUiState, saveUiState } from "./uistate.js";
+import { fileIcon } from "./icons.js";
+import { terminalLook } from "./agentIcons.js";
+
+export const MAX_PANELS = 4;
+const GAP = 8; // px between panels — the gutter's hit target too
+const MIN_SHARE = 0.18; // a gutter drag stops short of crushing a panel
+const SLOT_NAMES = ["", "on the right", "along the bottom", "bottom right"];
+const ENGINE = { term: "terminal", editor: "editor" };
+
+const ICON = {
+  plus:
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5l0 14" /><path d="M5 12l14 0" /></svg>',
+  // Tabler "layout-sidebar-right" with an arrow: send to a new panel.
+  split:
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z" /><path d="M13 4v16" /><path d="M7 10l2 2l-2 2" /></svg>',
+  close:
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6l-12 12" /><path d="M6 6l12 12" /></svg>',
+};
+
+// --- State ---
+// A ref names one tab across both owners: "term:<tid>" / "editor:<id>".
+let panels = []; // [{ refs: [ref], front: ref | null }]
+let focused = null; // the panel object with the keyboard
+const owners = {
+  term: { items: new Map(), order: [], active: null, seen: null, wasOn: false, cb: null },
+  editor: { items: new Map(), order: [], active: null, seen: null, wasOn: false, cb: null },
+};
+// Where a tab sits, by its stable key (a shell's pane key, a file's path):
+// key -> panel index. Survives restarts and workspace switches, so a tab
+// comes back to the slot it was left in.
+let homes = {};
+let fronts = {}; // panel index -> key of the tab it showed
+let ratios = { top: 0.5, bottom: 0.5, rows: 0.6 };
+let pending = null; // { owner, index, at } — where the owner's next new tab goes
+let enabled = false;
+let frames = []; // the four frame elements, reused
+let gridEl, panesEl;
+
+const refOf = (owner, id) => `${owner}:${id}`;
+const split = (ref) => {
+  const i = ref.indexOf(":");
+  return [ref.slice(0, i), ref.slice(i + 1)];
+};
+const engineOn = (owner) => document.body.dataset[ENGINE[owner]] === "on";
+const panelOf = (ref) => panels.find((p) => p.refs.includes(ref)) ?? null;
+const itemOf = (ref) => {
+  const [o, id] = split(ref);
+  return owners[o]?.items.get(id) ?? null;
+};
+const keyOf = (ref) => {
+  const [o] = split(ref);
+  const it = itemOf(ref);
+  return it?.key ? `${o}:${it.key}` : null;
+};
+const isEditor = (ref) => ref.startsWith("editor:");
+const editorPanel = () => panels.find((p) => p.refs.some(isEditor)) ?? null;
+
+export const panelsEnabled = () => enabled;
+export const panelCount = () => panels.length;
+
+// --- Persistence ---
+
+let saveTimer = null;
+function persist() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    panels.forEach((p, i) => {
+      for (const r of p.refs) {
+        const k = keyOf(r);
+        if (k) homes[k] = i;
+      }
+      const fk = p.front && keyOf(p.front);
+      if (fk) fronts[i] = fk;
+    });
+    // Keep the map from growing forever: a few hundred keys is years of tabs.
+    const keys = Object.keys(homes);
+    if (keys.length > 400) for (const k of keys.slice(0, keys.length - 400)) delete homes[k];
+    saveUiState({ panelLayout: { homes, fronts, ratios } });
+  }, 250);
+}
+
+function load() {
+  const s = getUiState().panelLayout;
+  if (!s) return;
+  if (s.homes && typeof s.homes === "object") homes = { ...s.homes };
+  if (s.fronts && typeof s.fronts === "object") fronts = { ...s.fronts };
+  const ok = (v) => typeof v === "number" && v >= MIN_SHARE && v <= 1 - MIN_SHARE;
+  for (const k of ["top", "bottom", "rows"]) if (ok(s.ratios?.[k])) ratios[k] = s.ratios[k];
+}
+
+// --- The owners' side ---
+
+/// What terminals.js and editor.js build instead of a TabStrip on the
+/// desktop. `cb`: { onSelect(id), onClose(id), focus(), hostOf?(id), newTab? }.
+/// render() takes the same list a TabStrip does, plus `key` (stable across
+/// restarts) and, for shells, `agent` (the foreground command) / `kind`.
+export function ownerStrip(owner, cb) {
+  owners[owner].cb = cb;
+  return {
+    render(list, activeId) {
+      const o = owners[owner];
+      o.items = new Map(list.map((t) => [String(t.id), t]));
+      o.order = list.map((t) => String(t.id));
+      o.active = activeId == null ? null : String(activeId);
+      sync();
+    },
+    beginRename() {},
+  };
+}
+
+/// Re-read the engines' on/off flags — main.js calls this whenever it paints
+/// one, since an engine switched off takes its tabs out of every panel.
+export function enginesChanged() {
+  if (enabled) sync();
+}
+
+function place(ref, owner) {
+  const key = keyOf(ref);
+  let index;
+  // A request a refused spawn (the shell cap) never consumed must not
+  // capture some later, unrelated tab.
+  if (pending && Date.now() - pending.at > 5000) pending = null;
+  if (pending && pending.owner === owner) {
+    index = pending.index;
+    pending = null;
+  } else if (owner === "editor" && editorPanel()) {
+    index = panels.indexOf(editorPanel());
+  } else if (key != null && homes[key] != null) {
+    index = homes[key];
+  } else {
+    index = focused ? panels.indexOf(focused) : 0;
+  }
+  if (index === "new") index = panels.length;
+  index = Math.max(0, Math.min(index, MAX_PANELS - 1));
+  while (panels.length <= index) panels.push({ refs: [], front: null });
+  // A file tab follows the editor wherever it already is.
+  if (owner === "editor") {
+    const ep = editorPanel();
+    if (ep) index = panels.indexOf(ep);
+  }
+  const p = panels[index];
+  // Beside the tab in front, the way a browser opens one.
+  const at = p.front ? p.refs.indexOf(p.front) + 1 : p.refs.length;
+  p.refs.splice(at, 0, ref);
+  // New tabs come forward in their panel — a shell has to be laid out
+  // before xterm can measure it, and a file you just opened is the one you
+  // want to see. A restored front wins back below.
+  p.front = ref;
+  if (key != null && fronts[index] === key) p.restoredFront = ref;
+}
+
+/// Reconcile the panels with what the owners hold. Cheap: a few small arrays.
+function sync() {
+  if (!enabled) return;
+  const want = new Set();
+  for (const [o, d] of Object.entries(owners)) {
+    if (!engineOn(o)) continue;
+    for (const id of d.order) want.add(refOf(o, id));
+  }
+  for (const p of panels) p.refs = p.refs.filter((r) => want.has(r));
+  const placed = new Set(panels.flatMap((p) => p.refs));
+  for (const [o, d] of Object.entries(owners)) {
+    if (!engineOn(o)) continue;
+    for (const id of d.order) {
+      const r = refOf(o, id);
+      if (!placed.has(r)) place(r, o);
+    }
+  }
+  // The owner's own activation (a new tab, a click it handled itself, a
+  // workspace switch) brings that tab forward in its panel.
+  for (const [o, d] of Object.entries(owners)) {
+    const on = engineOn(o);
+    if (on && d.active != null && (d.active !== d.seen || !d.wasOn)) {
+      const r = refOf(o, d.active);
+      const p = panelOf(r);
+      if (p) p.front = r;
+    }
+    d.seen = d.active;
+    d.wasOn = on;
+  }
+  for (const p of panels) {
+    if (p.restoredFront && p.refs.includes(p.restoredFront)) p.front = p.restoredFront;
+    delete p.restoredFront;
+  }
+  compact();
+  render();
+}
+
+/// Drop empty panels; the ones after an emptied panel shift up a slot.
+function compact() {
+  panels = panels.filter((p) => p.refs.length);
+  // An engine that is on but holds nothing yet (the first shell is still
+  // spawning; the editor with no file) keeps panel 1 on screen rather than
+  // flashing the start screen.
+  if (!panels.length && (engineOn("term") || engineOn("editor"))) panels.push({ refs: [], front: null });
+  for (const p of panels) if (!p.refs.includes(p.front)) p.front = p.refs[0] ?? null;
+  if (!panels.includes(focused)) focused = panels[0] ?? null;
+}
+
+// --- Moving tabs ---
+
+/// Can `ref` leave its panel for another? Not when it is all that panel
+/// holds — moving it would only relocate the panel. File tabs travel as one.
+function movable(ref) {
+  const p = panelOf(ref);
+  if (!p) return false;
+  const going = isEditor(ref) ? p.refs.filter(isEditor) : [ref];
+  return p.refs.length > going.length;
+}
+
+export function canMoveToNewPanel(ref) {
+  return panels.length < MAX_PANELS && movable(ref);
+}
+
+/// Move a tab to panel `to` (an index, or "new" for the next slot).
+export function moveTab(ref, to) {
+  const from = panelOf(ref);
+  if (!from) return false;
+  if (to === "new") {
+    if (!canMoveToNewPanel(ref)) return false;
+    panels.push({ refs: [], front: null });
+    to = panels.length - 1;
+  }
+  const dest = panels[to];
+  if (!dest || dest === from) return false;
+  const going = isEditor(ref) ? from.refs.filter(isEditor) : [ref];
+  from.refs = from.refs.filter((r) => !going.includes(r));
+  dest.refs.push(...going);
+  dest.front = ref;
+  focused = dest;
+  compact();
+  render();
+  persist();
+  bringOwnerTo(ref, true);
+  return true;
+}
+
+/// Close every tab in a panel; the panel goes with its last tab.
+function closePanel(p) {
+  // Files first and together — the editor asks about a dirty view tab once.
+  for (const r of [...p.refs]) {
+    const [o, id] = split(r);
+    owners[o].cb?.onClose(id);
+  }
+}
+
+// --- Selecting and focus ---
+
+/// Make the owner's notion of "active" match the tab a panel shows, so the
+/// keyboard, find and the editor's header act on what the user is looking at.
+function bringOwnerTo(ref, focus) {
+  const [o, id] = split(ref);
+  const d = owners[o];
+  if (!d.cb) return;
+  if (d.active !== id) {
+    d.seen = id; // the owner's echo of this switch shouldn't re-front anything
+    d.cb.onSelect(id);
+  }
+  if (focus) d.cb.focus?.(id);
+}
+
+function select(p, ref, focus = true) {
+  p.front = ref;
+  focused = p;
+  render();
+  persist();
+  bringOwnerTo(ref, focus);
+}
+
+/// Which panel holds the keyboard. Kept in step by focusin, so a click into a
+/// shell or the editor moves it as surely as a click on a tab.
+function onFocusIn(e) {
+  const t = e.target;
+  let p = null;
+  const host = t.closest?.(".term-tab");
+  if (host) p = panels.find((q) => q.front && hostOf(q.front) === host) ?? null;
+  else if (t.closest?.("#editor-pane")) p = editorPanel();
+  else {
+    const f = t.closest?.(".panel");
+    if (f) p = panels[+f.dataset.i] ?? null;
+  }
+  if (!p || p === focused) return;
+  focused = p;
+  paintFocus();
+  if (p.front) bringOwnerTo(p.front, false);
+}
+
+const hostOf = (ref) => {
+  const [o, id] = split(ref);
+  return o === "term" ? owners.term.cb?.hostOf?.(id) ?? null : null;
+};
+
+// --- Keyboard entry points (main.js) ---
+
+/// ⌘T: a new shell in the focused panel.
+export function newShellInFocused() {
+  const i = focused ? panels.indexOf(focused) : 0;
+  newShellIn(i);
+}
+
+function newShellIn(index) {
+  pending = { owner: "term", index, at: Date.now() };
+  if (!engineOn("term")) window.dispatchEvent(new CustomEvent("show-panel", { detail: "terminal" }));
+  owners.term.cb?.newTab?.();
+}
+
+/// ⌘⇧W: close the focused panel's tab.
+export function closeFocusedTab() {
+  const r = focused?.front;
+  if (!r) return false;
+  const [o, id] = split(r);
+  owners[o].cb?.onClose(id);
+  return true;
+}
+
+/// ⌃⇥ / ⌃⇧⇥ within the focused panel.
+export function cycleFocusedTab(dir) {
+  const p = focused;
+  if (!p || p.refs.length < 2) return;
+  const i = p.refs.indexOf(p.front);
+  select(p, p.refs[(i + dir + p.refs.length) % p.refs.length]);
+}
+
+/// ⌘⌥1…9 within the focused panel.
+export function selectFocusedTab(n) {
+  const p = focused;
+  if (!p || !p.refs.length) return;
+  select(p, p.refs[Math.min(n, p.refs.length - 1)]);
+}
+
+/// ⌘⌥←/→: the next panel along, in slot order.
+export function cyclePanelFocus(dir) {
+  if (panels.length < 2) return false;
+  const i = Math.max(0, panels.indexOf(focused));
+  const p = panels[(i + dir + panels.length) % panels.length];
+  if (p.front) select(p, p.front);
+  return true;
+}
+
+/// ⌘\: the focused tab to a new panel, or along to the next one once all
+/// four slots are taken.
+export function moveFocusedTab() {
+  const r = focused?.front;
+  if (!r) return false;
+  if (canMoveToNewPanel(r)) return moveTab(r, "new");
+  if (panels.length > 1 && movable(r))
+    return moveTab(r, (panels.indexOf(focused) + 1) % panels.length);
+  return false;
+}
+
+/// ⌘1 / ⌘2 and every "show the terminal / editor" request: bring that
+/// engine's current tab forward in its panel and focus it. False when the
+/// engine has no tab on screen to bring.
+export function showKind(name) {
+  const owner = name === "editor" ? "editor" : "term";
+  const d = owners[owner];
+  if (d.active == null) return false;
+  const r = refOf(owner, d.active);
+  const p = panelOf(r);
+  if (!p) return false;
+  select(p, r);
+  return true;
+}
+
+/// "terminal" | "editor" | null — what the focused panel shows, for the keys
+/// that still mean "the pane I'm in" (⌘R, ⌘T in the editor).
+export function focusedKind() {
+  const r = focused?.front;
+  if (!r) return null;
+  return isEditor(r) ? "editor" : "terminal";
+}
+
+// --- Rendering ---
+
+function tabView(ref) {
+  const [o, id] = split(ref);
+  const it = owners[o].items.get(id);
+  if (!it) return { id: ref, title: "…" };
+  if (o === "term") {
+    const look = terminalLook(it.agent, it.title);
+    // An agent's own title (its task) is more specific than its name; a
+    // shell's prompt title is not.
+    const title = look.label && (!it.title || /^Shell \d+$/.test(it.title)) ? look.label : it.title;
+    return { ...it, id: ref, title, icon: look.icon, iconColor: look.color, closable: true };
+  }
+  const name = it.path ? it.path.slice(it.path.lastIndexOf("/") + 1) : it.title;
+  return { ...it, id: ref, icon: fileIcon(name || "") || undefined, closable: true };
+}
+
+function makeFrame(i) {
+  const f = el("section", "panel");
+  f.dataset.i = i;
+  f.setAttribute("aria-label", `Panel ${i + 1}`);
+  const head = el("div", "pane-header panel-header");
+  const num = el("span", "panel-num", String(i + 1));
+  num.setAttribute("aria-hidden", "true");
+  const btn = (cls, svg, title, run) => {
+    const b = el("button", `pane-btn ${cls}`);
+    b.innerHTML = svg;
+    b.title = title;
+    b.setAttribute("aria-label", title.replace(/\s+\(.*\)$/, ""));
+    b.addEventListener("click", run);
+    return b;
+  };
+  const add = btn("panel-new", ICON.plus, "New terminal (⌘T)", () => newShellIn(+f.dataset.i));
+  const out = btn("panel-split", ICON.split, "Move the tab to a new panel (⌘\\)", () => {
+    const p = panels[+f.dataset.i];
+    if (p?.front) moveTab(p.front, "new");
+  });
+  const shut = btn("panel-close", ICON.close, "Close the panel and its tabs", () => {
+    const p = panels[+f.dataset.i];
+    if (p) closePanel(p);
+  });
+  head.append(num, add, out, shut);
+  const body = el("div", "panel-body");
+  f.append(head, body);
+  gridEl.appendChild(f);
+  const strip = new TabStrip(null, {
+    mount: { parent: head, before: add },
+    onSelect: (ref) => {
+      const p = panels[+f.dataset.i];
+      if (p) select(p, ref);
+    },
+    onClose: (ref) => {
+      const [o, id] = split(ref);
+      owners[o].cb?.onClose(id);
+    },
+    onMenu: (ref, ev) => tabMenu(ref, ev),
+  });
+  // A click on a frame's empty header still focuses the panel.
+  head.addEventListener("mousedown", (e) => {
+    if (e.target.closest("button, .pane-tab")) return;
+    const p = panels[+f.dataset.i];
+    if (p?.front) select(p, p.front);
+  });
+  return { el: f, head, body, num, add, out, shut, strip };
+}
+
+function tabMenu(ref, ev) {
+  const p = panelOf(ref);
+  if (!p) return;
+  const at = panels.indexOf(p);
+  const file = isEditor(ref);
+  const what = file ? "Move the editor" : "Move";
+  const next = panels.length;
+  const entries = [];
+  entries.push({
+    label: next < MAX_PANELS ? `${what} to a new panel ${SLOT_NAMES[next]}` : `${what} to a new panel (four is the most)`,
+    disabled: !canMoveToNewPanel(ref),
+    run: () => moveTab(ref, "new"),
+  });
+  panels.forEach((q, i) => {
+    if (i === at) return;
+    entries.push({
+      label: `${what} to panel ${i + 1}`,
+      disabled: !movable(ref),
+      run: () => moveTab(ref, i),
+    });
+  });
+  entries.push("-", {
+    label: "Close the tab",
+    run: () => {
+      const [o, id] = split(ref);
+      owners[o].cb?.onClose(id);
+    },
+  });
+  showMenu(ev.clientX, ev.clientY, entries);
+}
+
+/// Panel rects, as CSS (percent + px), for `n` panels — and the gutters
+/// between them. Slots: 1 | 2 on top, 3 (| 4) below.
+function slotRects(n) {
+  const g = GAP / 2;
+  const rows = n > 2 ? ratios.rows * 100 : 100;
+  const row = (top, height, count, share) =>
+    count === 1
+      ? [{ left: "0px", width: "100%", top, height }]
+      : [
+          { left: "0px", width: `calc(${share * 100}% - ${g}px)`, top, height },
+          { left: `calc(${share * 100}% + ${g}px)`, width: `calc(${100 - share * 100}% - ${g}px)`, top, height },
+        ];
+  const topH = n > 2 ? `calc(${rows}% - ${g}px)` : "100%";
+  const rects = row("0px", topH, Math.min(n, 2), ratios.top);
+  if (n > 2) rects.push(...row(`calc(${rows}% + ${g}px)`, `calc(${100 - rows}% - ${g}px)`, n - 2, ratios.bottom));
+  const gutters = [];
+  if (n >= 2) gutters.push({ axis: "x", key: "top", left: `calc(${ratios.top * 100}% - ${g}px)`, top: "0px", width: `${GAP}px`, height: topH });
+  if (n >= 3) gutters.push({ axis: "y", key: "rows", left: "0px", top: `calc(${rows}% - ${g}px)`, width: "100%", height: `${GAP}px` });
+  if (n >= 4)
+    gutters.push({ axis: "x", key: "bottom", left: `calc(${ratios.bottom * 100}% - ${g}px)`, top: `calc(${rows}% + ${g}px)`, width: `${GAP}px`, height: `calc(${100 - rows}% - ${g}px)` });
+  return { rects, gutters };
+}
+
+let gutterEls = [];
+
+function render() {
+  if (!enabled) return;
+  const n = panels.length;
+  const was = panesEl.dataset.count;
+  panesEl.dataset.count = String(n);
+  // The start screen (startScreen.js) is the one thing on screen at zero.
+  if (was !== String(n) && (was === "0" || n === 0))
+    window.dispatchEvent(new CustomEvent("panes-empty", { detail: n === 0 }));
+  const { rects, gutters } = slotRects(n);
+  frames.forEach((fr, i) => {
+    const p = panels[i];
+    fr.el.hidden = !p;
+    if (!p) return;
+    Object.assign(fr.el.style, rects[i]);
+    fr.el.classList.toggle("focus", p === focused);
+    fr.num.hidden = n < 2;
+    fr.strip.render(p.refs.map(tabView), p.front);
+    fr.out.disabled = !(p.front && canMoveToNewPanel(p.front));
+    fr.out.title =
+      n >= MAX_PANELS ? "Four panels is the most" : `Move the tab to a new panel ${SLOT_NAMES[n]} (⌘\\)`;
+    fr.shut.hidden = n < 2;
+  });
+  gutterEls.forEach((g, i) => {
+    const s = gutters[i];
+    g.hidden = !s;
+    if (!s) return;
+    g.className = `panel-gutter ${s.axis === "x" ? "v" : "h"}${g.classList.contains("dragging") ? " dragging" : ""}`;
+    g.dataset.key = s.key;
+    Object.assign(g.style, { left: s.left, top: s.top, width: s.width, height: s.height });
+  });
+  placeEngines();
+}
+
+function paintFocus() {
+  frames.forEach((fr, i) => fr.el.classList.toggle("focus", panels[i] === focused && !!panels[i]));
+  placeEngines();
+}
+
+/// Re-place the engines' content — terminals.js calls it when its banner
+/// comes or goes, which changes the active shell's box.
+export const relayoutPanels = () => enabled && placeEngines();
+
+/// Lay the engines' content over the panel bodies: each shown shell's host,
+/// and the editor pane over the panel whose front tab is a file.
+function placeEngines() {
+  const base = panesEl.getBoundingClientRect();
+  // Shells sit inset from the well's edges, as they did in their own pane;
+  // the editor runs edge to edge (its gutters are its margin).
+  const rectOf = (p, [x, bottom] = [0, 0]) => {
+    const b = frames[panels.indexOf(p)].body.getBoundingClientRect();
+    return {
+      left: `${b.left - base.left + x}px`,
+      top: `${b.top - base.top}px`,
+      width: `${Math.max(0, b.width - 2 * x)}px`,
+      height: `${Math.max(0, b.height - bottom)}px`,
+    };
+  };
+  const shown = new Set();
+  const dim = panels.length > 1;
+  // The terminal's pane-level chrome — the broadcast banner, the ⌘F bar,
+  // the integration hint — rides over whichever panel shows the active
+  // shell (index.html reads these variables). The banner takes its height
+  // from that shell rather than covering its top row.
+  const tp = document.getElementById("terminal-pane");
+  const t = owners.term;
+  const activeRef = t.active != null && engineOn("term") ? refOf("term", t.active) : null;
+  const ap = activeRef ? panels.find((p) => p.front === activeRef) ?? null : null;
+  let bannerH = 0;
+  if (ap) {
+    const r = rectOf(ap);
+    tp.style.setProperty("--term-l", r.left);
+    tp.style.setProperty("--term-t", r.top);
+    tp.style.setProperty("--term-w", r.width);
+    tp.style.setProperty("--term-h", r.height);
+    const banner = tp.querySelector(":scope > .cast-banner");
+    if (banner && !banner.hidden) bannerH = banner.offsetHeight + 6;
+  }
+  tp.dataset.front = ap ? "on" : "off";
+  for (const p of panels) {
+    const host = p.front ? hostOf(p.front) : null;
+    if (!host) continue;
+    shown.add(host);
+    const r = rectOf(p, [10, 8]);
+    if (p === ap && bannerH) {
+      r.top = `${parseFloat(r.top) + bannerH}px`;
+      r.height = `${Math.max(0, parseFloat(r.height) - bannerH)}px`;
+    }
+    Object.assign(host.style, r);
+    host.classList.add("shown");
+    host.classList.toggle("dim", dim && p !== focused);
+  }
+  for (const host of document.querySelectorAll("#terminal-stack > .term-tab.shown"))
+    if (!shown.has(host)) host.classList.remove("shown", "dim");
+  const ed = document.getElementById("editor-pane");
+  const ep = editorPanel();
+  const showEd = !!(ep && ep.front && isEditor(ep.front));
+  ed.classList.toggle("shown", showEd);
+  if (showEd) {
+    Object.assign(ed.style, rectOf(ep));
+    ed.classList.toggle("dim", dim && ep !== focused);
+  }
+}
+
+// --- Dragging tabs ---
+// Pointer-driven rather than HTML5 drag and drop: dnd.js owns the latter for
+// tree rows and Finder files, and a tab must never land in a shell as text.
+// Targets, checked in order: a tab row (insert there — a reorder in the
+// same panel), the next slot (a new panel, where it will appear), another
+// panel's body (move into it).
+
+let dropEl = null;
+let drag = null; // { ref, x, y, active, target }
+
+function onTabPointerDown(e) {
+  if (e.button !== 0) return;
+  const row = e.target.closest?.(".panel .pane-tab");
+  if (!row || e.target.closest("button, input")) return;
+  drag = { ref: row.dataset.tab, x: e.clientX, y: e.clientY, active: false, target: null, row };
+  window.addEventListener("pointermove", onDragMove);
+  window.addEventListener("pointerup", onDragEnd, { once: true });
+}
+
+function nextSlotZone(box) {
+  const n = panels.length;
+  if (!drag || n >= MAX_PANELS || !canMoveToNewPanel(drag.ref)) return null;
+  const label = `New panel ${n + 1} ${SLOT_NAMES[n]}`;
+  if (n === 2) {
+    const h = box.height * 0.4;
+    return { hot: { left: box.left, top: box.bottom - box.height * 0.3, right: box.right, bottom: box.bottom },
+      show: { left: box.left, top: box.bottom - h, width: box.width, height: h }, label };
+  }
+  const r = frames[n === 1 ? 0 : 2].el.getBoundingClientRect();
+  return { hot: { left: r.left + r.width * 0.62, top: r.top, right: r.right, bottom: r.bottom },
+    show: { left: r.left + r.width / 2, top: r.top, width: r.width / 2, height: r.height }, label };
+}
+
+function dropTarget(x, y) {
+  const under = document.elementFromPoint(x, y);
+  const strip = under?.closest?.(".panel .pane-tabs");
+  if (strip) {
+    const i = +strip.closest(".panel").dataset.i;
+    const rows = [...strip.querySelectorAll(".pane-tab")];
+    let at = rows.findIndex((r) => {
+      const b = r.getBoundingClientRect();
+      return x < b.left + b.width / 2;
+    });
+    if (at < 0) at = rows.length;
+    const b = strip.getBoundingClientRect();
+    const edge = at < rows.length ? rows[at].getBoundingClientRect().left - 2 : (rows.at(-1)?.getBoundingClientRect().right ?? b.left) + 1;
+    return { kind: "strip", index: i, at, show: { left: edge - 1, top: b.top + 2, width: 3, height: b.height - 4 }, bar: true };
+  }
+  const box = gridEl.getBoundingClientRect();
+  const slot = nextSlotZone(box);
+  if (slot && x >= slot.hot.left && x <= slot.hot.right && y >= slot.hot.top && y <= slot.hot.bottom)
+    return { kind: "new", show: slot.show, label: slot.label };
+  const from = panelOf(drag.ref);
+  for (const [i, p] of panels.entries()) {
+    if (p === from) continue;
+    const r = frames[i].el.getBoundingClientRect();
+    if (x < r.left || x > r.right || y < r.top || y > r.bottom) continue;
+    if (!movable(drag.ref)) return null;
+    return { kind: "move", index: i, show: { left: r.left, top: r.top, width: r.width, height: r.height },
+      label: `Move ${isEditor(drag.ref) ? "the editor " : ""}to panel ${i + 1}` };
+  }
+  return null;
+}
+
+function onDragMove(e) {
+  if (!drag) return;
+  if (!drag.active) {
+    if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 6) return;
+    drag.active = true;
+    document.body.classList.add("tab-dragging");
+    drag.row.classList.add("dragging");
+  }
+  drag.target = dropTarget(e.clientX, e.clientY);
+  const t = drag.target;
+  dropEl.hidden = !t;
+  if (!t) return;
+  dropEl.classList.toggle("bar", !!t.bar);
+  dropEl.firstChild.textContent = t.label ?? "";
+  Object.assign(dropEl.style, {
+    left: `${t.show.left}px`, top: `${t.show.top}px`, width: `${t.show.width}px`, height: `${t.show.height}px`,
+  });
+}
+
+function onDragEnd() {
+  window.removeEventListener("pointermove", onDragMove);
+  const d = drag;
+  drag = null;
+  dropEl.hidden = true;
+  document.body.classList.remove("tab-dragging");
+  d?.row.classList.remove("dragging");
+  if (!d?.active || !d.target) return;
+  const t = d.target;
+  if (t.kind === "new") return void moveTab(d.ref, "new");
+  if (t.kind === "move") return void moveTab(d.ref, t.index);
+  // A tab row: reorder in place, or move there at that position.
+  const dest = panels[t.index];
+  const from = panelOf(d.ref);
+  if (!dest || !from) return;
+  if (dest === from) {
+    const cur = dest.refs.indexOf(d.ref);
+    let at = t.at;
+    if (cur < at) at--;
+    dest.refs.splice(cur, 1);
+    dest.refs.splice(at, 0, d.ref);
+    render();
+    persist();
+    return;
+  }
+  if (!moveTab(d.ref, t.index)) return;
+  // moveTab appends; put it where it was dropped (file tabs move as a block).
+  if (!isEditor(d.ref)) {
+    const p = panels.find((q) => q.refs.includes(d.ref));
+    const cur = p.refs.indexOf(d.ref);
+    p.refs.splice(cur, 1);
+    p.refs.splice(Math.min(t.at, p.refs.length), 0, d.ref);
+    render();
+    persist();
+  }
+}
+
+// --- Gutters ---
+
+function startGutterDrag(e, g) {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  const key = g.dataset.key;
+  const box = gridEl.getBoundingClientRect();
+  // The bottom row's own box for its divider; the whole grid otherwise.
+  const horizontal = key !== "rows";
+  g.setPointerCapture(e.pointerId);
+  g.classList.add("dragging");
+  document.body.classList.add(horizontal ? "pane-resize-x" : "pane-resize-y");
+  const move = (ev) => {
+    const f = horizontal ? (ev.clientX - box.left) / box.width : (ev.clientY - box.top) / box.height;
+    ratios[key] = Math.min(1 - MIN_SHARE, Math.max(MIN_SHARE, f));
+    render();
+  };
+  const up = (ev) => {
+    g.classList.remove("dragging");
+    document.body.classList.remove("pane-resize-x", "pane-resize-y");
+    g.removeEventListener("pointermove", move);
+    g.removeEventListener("pointerup", up);
+    g.releasePointerCapture(ev.pointerId);
+    persist();
+  };
+  g.addEventListener("pointermove", move);
+  g.addEventListener("pointerup", up);
+}
+
+// --- Init ---
+
+/// Build the frames. Before the engines build their strips: ownerStrip()
+/// needs nothing from here, but sync() needs the frames.
+export function initPanels() {
+  enabled = true;
+  document.body.classList.add("panels");
+  panesEl = document.getElementById("panes");
+  gridEl = el("div", "panel-grid");
+  panesEl.prepend(gridEl);
+  load();
+  frames = Array.from({ length: MAX_PANELS }, (_, i) => makeFrame(i));
+  for (const f of frames) f.el.hidden = true;
+  gutterEls = Array.from({ length: 3 }, () => {
+    const g = el("div", "panel-gutter");
+    g.hidden = true;
+    g.title = "Drag to resize · double-click to even out";
+    g.addEventListener("pointerdown", (e) => startGutterDrag(e, g));
+    g.addEventListener("dblclick", () => {
+      ratios[g.dataset.key] = 0.5;
+      render();
+      persist();
+    });
+    gridEl.appendChild(g);
+    return g;
+  });
+  document.addEventListener("focusin", onFocusIn);
+  gridEl.addEventListener("pointerdown", onTabPointerDown);
+  dropEl = el("div", "panel-drop");
+  dropEl.appendChild(el("span", "panel-drop-label"));
+  dropEl.hidden = true;
+  document.body.appendChild(dropEl);
+  // Panel bodies change size with the window, the sidebar and the gutters;
+  // the engines' content follows in pixels.
+  const ro = new ResizeObserver(() => placeEngines());
+  for (const f of frames) ro.observe(f.body);
+  ro.observe(panesEl);
+}
+
+/// For tests and the e2e harness: the arrangement as plain data.
+export function panelsSnapshot() {
+  return panels.map((p) => ({ refs: [...p.refs], front: p.front, focused: p === focused }));
+}

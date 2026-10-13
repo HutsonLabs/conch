@@ -39,6 +39,7 @@ const { WebLinksAddon } = window.WebLinksAddon;
 const { SearchAddon } = window.SearchAddon;
 const { ImageAddon } = window.ImageAddon;
 import { invoke, listen, bootId } from "./tauri.js";
+import { parseWindows } from "./shellReconcile.js";
 import { createOutputCursor } from "./replayCursor.js";
 import { createSpawnGate } from "./spawnGate.js";
 import { createCmdSpans } from "./cmdSpans.js";
@@ -67,6 +68,7 @@ import { connKey } from "./anchors.js";
 import { el, mkBtn } from "./dom.js";
 import { toast } from "./toast.js";
 import { TabStrip } from "./tabstrip.js";
+import { ownerStrip, panelsEnabled, relayoutPanels } from "./panels.js";
 import { showMenu } from "./menu.js";
 import { settings, termFontPx, monoStack, onSettingsChange } from "./settings.js";
 import { planSwitch, planCapChange, planRemove } from "./anchorRetain.js";
@@ -278,13 +280,26 @@ export function scheduleFit() {
 /// Fit immediately. Used where the next step reads term.cols/rows (spawning a
 /// shell), which a deferred fit would size from the old geometry.
 export function fitNow() {
-  if (!active || !isVisible()) return;
-  applySplits(active);
-  for (const p of active.panes.values()) {
-    p.fit.fit();
-    pushPixels(p);
+  if (!isVisible()) return;
+  for (const tab of fittable()) {
+    applySplits(tab);
+    for (const p of tab.panes.values()) {
+      p.fit.fit();
+      pushPixels(p);
+    }
   }
 }
+
+/// The tabs on screen. One — the active tab — in the old two-pane layout;
+/// in the panels, every tab a panel is showing (panels.js marks them).
+function fittable() {
+  if (!panelsEnabled()) return active ? [active] : [];
+  return tabs.filter((t) => t.host.classList.contains("shown") && t.host.clientHeight > 0);
+}
+
+// A panel's host changes size on its own — a gutter drag, a panel opening
+// beside it — without the stack (the whole pane area) changing at all.
+let hostResize = null;
 
 /// A new font size (or face) can land on the same cols x rows with a
 /// different cell, and then term.onResize never fires — the PTY would keep
@@ -491,12 +506,18 @@ function renderStrip() {
   // panel icon carries the name from there (index.html keys off this).
   paneHeader().dataset.tabs = tabs.length > 1 ? "many" : "one";
   strip.render(
-    // The lone tab is unclosable — the pane would have nothing to show.
+    // The lone tab is unclosable — the pane would have nothing to show. In
+    // the panels (panels.js) it closes like any other: closing the last
+    // shell hides the terminal, the way the pane's own × did.
     tabs.map((t) => ({
       id: t.tid,
       title: focusedPaneOf(t)?.title ?? `Shell ${t.n}`,
       subtitle: t.panes.size > 1 ? `${t.panes.size} splits` : undefined,
-      closable: tabs.length > 1,
+      closable: tabs.length > 1 || panelsEnabled(),
+      // Stable across restarts — the tab's first shell key — so the panels
+      // can put it back where it was.
+      key: t.tree ? leafIds(t.tree)[0] : undefined,
+      agent: focusedPaneOf(t)?.agent ?? null,
     })),
     active?.tid,
   );
@@ -2264,6 +2285,7 @@ function paintCastBanner() {
   const cast = active?.cast;
   castBanner.hidden = !cast;
   if (cast) castBannerText.textContent = castLabel(cast, active.panes.size);
+  relayoutPanels(); // the banner takes its height from the shell under it
 }
 
 function makeCastBanner() {
@@ -2330,6 +2352,7 @@ export async function newTab(treeData = null, { seen } = {}) {
   for (const t of tabs) t.host.classList.remove("active");
   const host = el("div", "term-tab active");
   stackEl().appendChild(host);
+  if (panelsEnabled()) (hostResize ??= new ResizeObserver(scheduleFit)).observe(host);
   const tab = { tid: `tab${tn}`, n: tn, host, tree: null, panes: new Map(),
     focus: null, divs: [], cast: null };
 
@@ -2345,6 +2368,9 @@ export async function newTab(treeData = null, { seen } = {}) {
   tab.tree = tree;
   tab.focus = allocs[0].id;
   tabs.push(tab);
+  // In the panels a host is only laid out once a panel shows it, and xterm
+  // measures on open — so the panels learn about the tab first.
+  if (panelsEnabled()) renderStrip();
   const panes = allocs.map((a) => makePane(tab, a));
   panes[0].host.classList.add("focused");
   renderStrip();
@@ -2857,6 +2883,48 @@ function snapshotAll() {
 /// restart — which are the cases Tier 1 exists for. Neither is a superset of
 /// the other, so both run. `pagehide` cannot await the invokes, so its saves
 /// are best-effort; the timer is what makes that acceptable.
+// --- What each shell is running ---
+// The panels give a shell running a known agent or full-screen TUI that
+// program's icon and name (agentIcons.js). tmux knows each pane's foreground
+// program; one `list-windows` per host answers for every shell on it. Local
+// is a cheap exec, so every few seconds; a remote host costs an SSH exec, so
+// half as often. Only while the window is in front — nobody reads a tab icon
+// in a background window.
+const COMMAND_POLL_MS = 3000;
+let commandTick = 0;
+
+async function pollCommands() {
+  if (!panelsEnabled() || document.hidden) return;
+  const remoteTick = commandTick++ % 2 === 0;
+  const hosts = new Map(); // connKey -> { conn, panes }
+  for (const t of tabs) {
+    for (const p of t.panes.values()) {
+      if (!p.tmux?.session) continue;
+      const k = p.tmux.conn ? connKey(p.tmux.conn) : "";
+      if (k && !remoteTick) continue;
+      if (!hosts.has(k)) hosts.set(k, { conn: p.tmux.conn, panes: [] });
+      hosts.get(k).panes.push(p);
+    }
+  }
+  let changed = false;
+  for (const { conn, panes } of hosts.values()) {
+    let rows;
+    try {
+      rows = parseWindows(await (conn ? invoke("tmux_list_remote", { conn }) : invoke("tmux_list")));
+    } catch {
+      continue; // a host that's down keeps its last answer
+    }
+    const cmd = new Map(rows.map((w) => [w.name, w.command]));
+    for (const p of panes) {
+      const now = cmd.get(p.tmux.session) ?? null;
+      if (p.agent === now) continue;
+      p.agent = now;
+      changed = true;
+    }
+  }
+  if (changed) renderStrip();
+}
+
 function initSnapshots() {
   setInterval(snapshotAll, SNAPSHOT_MS);
   window.addEventListener("pagehide", snapshotAll);
@@ -2871,16 +2939,25 @@ export function initTerminals() {
   // restoreTabs awaits the same promise.
   initShellPersistence();
   initSnapshots();
+  if (panelsEnabled()) setInterval(pollCommands, COMMAND_POLL_MS);
   // The strip rides in the header, between the title and the new-tab button,
   // instead of on its own row under it.
-  strip = new TabStrip("terminal-pane", {
-    onSelect: selectTab,
-    onClose: closeTab,
-    mount: {
-      parent: paneHeader(),
-      before: document.getElementById("term-new"),
-    },
-  });
+  strip = panelsEnabled()
+    ? ownerStrip("term", {
+        onSelect: selectTab,
+        onClose: closeTab,
+        focus: () => focusedPaneOf(active)?.term.focus(),
+        hostOf: (tid) => tabs.find((t) => t.tid === tid)?.host ?? null,
+        newTab: () => newTab(),
+      })
+    : new TabStrip("terminal-pane", {
+        onSelect: selectTab,
+        onClose: closeTab,
+        mount: {
+          parent: paneHeader(),
+          before: document.getElementById("term-new"),
+        },
+      });
   document.getElementById("term-new").addEventListener("click", () => newTab());
   // Secure input follows the keyboard: a pane, panel or window switch
   // re-decides it (off unless the shell now in front is at a prompt).

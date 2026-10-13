@@ -318,10 +318,12 @@ fn a_tmux_pane_uses_the_shells_layout() {
     let window = format!("={PROJECT}:={PROJECT}/1");
     assert_eq!(srv.ctl(&["show-options", "-w", "-t", &window, "-v", "remain-on-exit"]).trim(), "on");
     assert_eq!(srv.ctl(&["show-options", "-w", "-t", &window, "-v", "@hut_session"]).trim(), format!("{PROJECT}/1"));
-    // `list` is the app's LIST_FORMAT: id, identity, project, pane_dead, cwd.
+    // `list` is the app's LIST_FORMAT: id, identity, project, pane_dead,
+    // command, cwd.
     let listing = srv.tmux().list().unwrap();
     let row: Vec<&str> = listing.lines().next().unwrap().split('\t').collect();
-    assert_eq!(row.len(), 5, "{listing:?}");
+    assert_eq!(row.len(), 6, "{listing:?}");
+    assert!(!row[4].is_empty(), "the pane's foreground command: {listing:?}");
     assert!(row[0].starts_with('@'), "{listing:?}");
     assert_eq!(&row[1..4], ["hut_sh_a", PROJECT, "0"], "{listing:?}");
     p.kill("t1");

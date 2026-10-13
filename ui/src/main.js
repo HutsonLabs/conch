@@ -34,6 +34,10 @@ import { initUpdate } from "./update.js";
 import { initIde } from "./ide.js";
 import { initOpenWith } from "./openWith.js";
 import { initLayout, applyLayout, paneOrder } from "./layout.js";
+import {
+  initPanels, panelsEnabled, enginesChanged, showKind, focusedKind, newShellInFocused,
+  closeFocusedTab, cycleFocusedTab, selectFocusedTab, cyclePanelFocus, moveFocusedTab,
+} from "./panels.js";
 import { initStartScreen, focusStartScreen } from "./startScreen.js";
 import { initKeys } from "./keys.js";
 import { initEditorTerminal } from "./editorTerminalUi.js";
@@ -156,6 +160,9 @@ function persistPanels() {
 }
 
 function focusPanel(name) {
+  // In the panels the engine's tab may be behind another in its panel —
+  // focusing a shell nobody can see would type into it blind.
+  if (panelsEnabled() && showKind(name)) return;
   if (name === "editor") focusEditor();
   else if (name === "terminal") focusTerminal();
 }
@@ -165,6 +172,8 @@ function focusPanel(name) {
 /// button state to keep in step.
 function paintPanel(name, on) {
   document.body.dataset[name] = on ? "on" : "off";
+  // An engine switched off takes its tabs out of the panels; on, puts them back.
+  enginesChanged();
 }
 
 function setPanel(name, on) {
@@ -230,6 +239,7 @@ const TAB_ACTIONS = {
 };
 
 function focusedPane() {
+  if (panelsEnabled()) return focusedKind() ?? "terminal";
   const at = document.activeElement;
   return PANELS.find((p) => document.getElementById(`${p}-pane`)?.contains(at)) ?? "terminal";
 }
@@ -245,9 +255,22 @@ function tabAction(kind, arg) {
     if (kind === "open") showPanel("terminal");
     return;
   }
+  if (panelsEnabled()) return panelTabAction(kind, arg);
   const name = focusedPane();
   setPanel(name, true);
   TAB_ACTIONS[name][kind](arg);
+}
+
+/// The panels' version: every tab key acts on the focused panel's mixed row.
+/// ⌘T is a new shell there — or, with the caret in the editor, the file
+/// picker, as it always was.
+function panelTabAction(kind, arg) {
+  if (kind === "open") {
+    if (document.getElementById("editor-pane").contains(document.activeElement)) openQuickOpen();
+    else newShellInFocused();
+  } else if (kind === "close") closeFocusedTab();
+  else if (kind === "cycle") cycleFocusedTab(arg);
+  else if (kind === "select") selectFocusedTab(arg);
 }
 
 /// ⌘R — restart whatever the caret is in. The file sidebar isn't one of the
@@ -264,6 +287,7 @@ function resetFocused() {
 /// Move focus one pane along (⌘⌥←/→), in on-screen order. Focus that isn't in
 /// any pane — the sidebar, the titlebar — lands on the first one.
 function cyclePanel(dir) {
+  if (panelsEnabled()) return cyclePanelFocus(dir);
   const open = paneOrder();
   if (open.length < 2) return;
   const at = open.findIndex((p) =>
@@ -415,6 +439,9 @@ async function bootstrap() {
   );
   initNativeMenuGuard(); // keep the webview's Reload out of every right-click
   initLinks(); // delegated <a> handler — every panel's links open externally
+  // Desktop: up to four panels of mixed tabs (panels.js), built before the
+  // engines so their strips have somewhere to go. The phone keeps one pane.
+  if (!isMobile) initPanels();
   restoreLayout(); // apply the saved panel on/off flags before anything paints
   initLayout(); // then arrange them: order, sizes, stacking preset (layout.js)
   initPanelChrome();
@@ -470,6 +497,8 @@ async function bootstrap() {
       toggleBroadcast();
     },
     newTab: () => tabAction("open"),
+    // ⌘\ — the focused tab into a new panel (panels.js).
+    moveTabToPanel: () => moveFocusedTab(),
     closeTab: () => tabAction("close"),
     cycleTab: (dir) => tabAction("cycle", dir),
     selectTab: (n) => tabAction("select", n),

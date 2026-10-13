@@ -9,18 +9,18 @@ import {
   parseWindows, parseWindowNames, reconcileShells,
 } from "../src/shellReconcile.js";
 
-// Verbatim `list-windows -a -F <LIST_FORMAT>` output from tmux 3.7c: one
+// `list-windows -a -F <LIST_FORMAT>` output from tmux 3.7c: one
 // line per window PER SESSION, so the two grouped client sessions repeat the
 // project's windows; tab separated; `pane_dead` 1 once the shell has exited
 // (remain-on-exit holds the window for the hook that collects it).
 const LS = [
-  "@0\thut_sh_abc123\tterm-hut\t0\t/Users/h/repos/term.hut",
-  "@1\thut_sh_def456\tterm-hut\t1\t/Users/h",
-  "@2\tzsh\tterm-hut\t0\t/Users/h", // the user's own window in our session
-  "@0\thut_sh_abc123\tterm-hut\t0\t/Users/h/repos/term.hut", // as seen from hut_sh_abc123
-  "@1\thut_sh_def456\tterm-hut\t1\t/Users/h",
-  "@2\tzsh\tterm-hut\t0\t/Users/h",
-  "@3\thut_sh_zzz999\tother\t0\t/tmp/it\thas\ttabs", // a cwd with tabs in it
+  "@0\thut_sh_abc123\tterm-hut\t0\tclaude\t/Users/h/repos/term.hut",
+  "@1\thut_sh_def456\tterm-hut\t1\tzsh\t/Users/h",
+  "@2\tzsh\tterm-hut\t0\tzsh\t/Users/h", // the user's own window in our session
+  "@0\thut_sh_abc123\tterm-hut\t0\tclaude\t/Users/h/repos/term.hut", // as seen from hut_sh_abc123
+  "@1\thut_sh_def456\tterm-hut\t1\tzsh\t/Users/h",
+  "@2\tzsh\tterm-hut\t0\tzsh\t/Users/h",
+  "@3\thut_sh_zzz999\tother\t0\tnvim\t/tmp/it\thas\ttabs", // a cwd with tabs in it
 ].join("\n");
 
 test("parseWindows reads the list format and dedupes grouped sessions", () => {
@@ -32,6 +32,7 @@ test("parseWindows reads the list format and dedupes grouped sessions", () => {
     project: "term-hut",
     paneKey: "sh_abc123",
     dead: false,
+    command: "claude",
     cwd: "/Users/h/repos/term.hut",
   });
   // A window whose shell exited is still listed for a beat — "listed" and
@@ -41,6 +42,13 @@ test("parseWindows reads the list format and dedupes grouped sessions", () => {
   expect(rows[2].paneKey).toBe(null);
   expect(rows[3].project).toBe("other");
   expect(rows[3].cwd).toBe("/tmp/it\thas\ttabs");
+  expect(rows[3].command).toBe("nvim");
+});
+
+test("parseWindows still reads a listing from before the command column", () => {
+  const rows = parseWindows("@0\thut_sh_abc123\tp\t0\t/x\ty");
+  expect(rows[0].command).toBe(null);
+  expect(rows[0].cwd).toBe("/x\ty");
 });
 
 test("parseWindows skips junk instead of failing the boot", () => {
