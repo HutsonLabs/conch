@@ -65,8 +65,8 @@ and `~/.claude` credentials, so term.hut contains zero Anthropic auth code.
 
 - The user's real day is inside a repo: run a command, read a diff, jump to a
   definition, hand a task to the agent, switch to another repo, come back.
-- Panels: **Terminal / Editor**, toggled from the titlebar's More… menu;
-  either or both can be open. The terminal session stays alive in every view.
+- Panels: shells, files and agents share a panel's tab row; ⌘1…9 jump to the
+  focused panel's tabs. The terminal session stays alive in every view.
 - Interactive agent work happens in the `claude` TUI running in an ordinary
   terminal tab, in the anchor's cwd or worktree. Persistence is the tier every
   other shell in the app gets: `tmux` reattaches the live TUI across a restart

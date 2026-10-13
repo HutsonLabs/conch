@@ -1,7 +1,7 @@
 // About term.hut — a modal, the way every desktop app does it (it was a toast,
 // which read as a notification rather than an answer, and was gone before the
-// version could be copied). The More… menu opens it; the macOS app menu keeps
-// the native About panel.
+// version could be copied). The command palette opens it; the macOS app menu
+// keeps the native About panel.
 //
 // Version from the webview's own API in the app, from the backend
 // (`app_version`) in a served page. Copy Version is there because the reason

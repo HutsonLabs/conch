@@ -305,4 +305,36 @@ describe.skipIf(!ready)("panels", () => {
       await ui.close();
     }
   }, T);
+
+  test("⌘1…9 jump to the focused panel's tabs, and the titlebar has no More… menu", async () => {
+    const ui = await boot();
+    try {
+      expect(await ui.page.locator("#more-btn").count()).toBe(0);
+      await ui.open(`${ROOT}/a.js`);
+      await ui.open(`${ROOT}/c.js`);
+      expect(await ui.until(async () => (await ui.panels())[0].tabs.length === 3)).toBe(true);
+      const front = async () => (await ui.panels()).map((p) => p.tabs.findIndex((t) => t.front));
+      await ui.page.keyboard.press("Meta+1");
+      expect(await ui.until(async () => (await front())[0] === 0)).toBe(true);
+      await ui.page.keyboard.press("Meta+2");
+      expect(await ui.until(async () => (await front())[0] === 1)).toBe(true);
+      // Past the end is the last tab.
+      await ui.page.keyboard.press("Meta+9");
+      expect(await ui.until(async () => (await front())[0] === 2)).toBe(true);
+      // Split the front file into panel 2 and focus it: ⌘1 is that panel's
+      // first tab, and panel 1 is left as it was.
+      await ui.page.click("#editor-host .cm-content");
+      await ui.page.keyboard.press("Meta+Backslash");
+      expect(await ui.until(async () => (await ui.panels()).length === 2)).toBe(true);
+      await ui.page.keyboard.press("Meta+1");
+      expect(await ui.until(async () => (await front())[1] === 0)).toBe(true);
+      const before = (await front())[0];
+      await ui.page.keyboard.press("Meta+2"); // only one tab here: stays on it
+      expect((await front())[1]).toBe(0);
+      expect((await front())[0]).toBe(before);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
 });

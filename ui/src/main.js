@@ -2,7 +2,6 @@ import { invoke, listen, forThisWindow } from "./tauri.js";
 import { gitWatches, initTree, setFilesSidebar, syncOpenDirs } from "./tree.js";
 import { initDnd } from "./dnd.js";
 import { initNewAgent } from "./newAgent.js";
-import { initMoreMenu } from "./moreMenu.js";
 import { initAnchors, onAnchorChange } from "./anchors.js";
 import {
   initTerminals,
@@ -168,8 +167,7 @@ function focusPanel(name) {
 }
 
 /// Reflect a panel's on/off state in the DOM — the single place the body flag
-/// is written. The More… menu reads the flags when it opens, so there is no
-/// button state to keep in step.
+/// is written.
 function paintPanel(name, on) {
   document.body.dataset[name] = on ? "on" : "off";
   // An engine switched off takes its tabs out of the panels; on, puts them back.
@@ -221,7 +219,7 @@ function soloPanel(name) {
 }
 
 // --- Tab shortcuts ---
-// ⌘T / ⌘⇧W / ⌃⇥ / ⌘⌥n act on the panel the caret is in. With focus outside the
+// ⌘T / ⌘⇧W / ⌃⇥ / ⌘n act on the panel the caret is in. With focus outside the
 // panes — the sidebar, the titlebar — the terminal is the sensible default,
 // which is also where these keys used to go.
 //
@@ -249,10 +247,12 @@ function focusedPane() {
 /// happened.
 function tabAction(kind, arg) {
   // Nothing open: ⌘T means "a terminal", and the panel already holds one —
-  // bring it back rather than start another shell beside it. Closing or
-  // cycling tabs in panes nobody can see does nothing.
+  // bring it back rather than start another shell beside it. ⌘1 / ⌘2 bring
+  // the terminal / editor back, as the start screen says. Closing or cycling
+  // tabs in panes nobody can see does nothing.
   if (!openPanels().length) {
     if (kind === "open") showPanel("terminal");
+    else if (kind === "select" && arg < PANELS.length) showPanel(PANELS[arg]);
     return;
   }
   if (panelsEnabled()) return panelTabAction(kind, arg);
@@ -345,8 +345,8 @@ function initSettings() {
 }
 
 function initPanelChrome() {
-  // The X at the right end of every pane header — the same close the More…
-  // menu's panel rows perform. The last one closes too (the start screen).
+  // The X at the right end of every pane header. The last one closes too
+  // (the start screen).
   document.getElementById("panes")?.addEventListener("click", (e) => {
     const btn = e.target?.closest?.(".pane-close");
     if (btn?.dataset?.pane) setPanel(btn.dataset.pane, false);
@@ -355,14 +355,6 @@ function initPanelChrome() {
   window.addEventListener("show-panel", (e) => showPanel(e.detail));
   // A pane's last tab closing closes the pane (terminals.js, editor.js).
   window.addEventListener("hide-panel", (e) => setPanel(e.detail, false));
-  // The More… menu's panel rows are drawn checked when their panel is open, so
-  // they toggle rather than only open.
-  window.addEventListener("toggle-panel", (e) => {
-    const name = e.detail;
-    if (!PANELS.includes(name)) return;
-    if (panelOn(name)) setPanel(name, false);
-    else showPanel(name);
-  });
   // The editor's + button: its "new tab" is a file picker. Routed as an event
   // because quickopen.js imports editor.js, so editor.js can't import it back.
   window.addEventListener("quick-open", () => openQuickOpen());
@@ -530,7 +522,6 @@ async function bootstrap() {
     relistTree: syncOpenDirs,
     gitWatches,
   });
-  initMoreMenu(); // the titlebar's More… button
   initNewAgent(); // the new-agent dialog's new-agent-open listener
   if (!isMobile) {
     // The app store updates a phone; a quick terminal is a desktop hotkey.

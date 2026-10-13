@@ -46,7 +46,7 @@ export class TabStrip {
   /// Arrow keys walk the strip, Home/End jump to its ends, and Delete closes —
   /// the standard tablist keyboard contract. The global layer already owns the
   /// shortcuts that reach a tab without focusing the strip first (⌃⇥ to cycle,
-  /// ⌘⌥1…9 to jump, ⌘⇧W to close), so this is about operating the strip once
+  /// ⌘1…9 to jump, ⌘⇧W to close), so this is about operating the strip once
   /// you have tabbed into it, not the only way in.
   onKey(e) {
     // Only the row itself, never a descendant: an open rename field lives

@@ -352,7 +352,7 @@ export function cycleFocusedTab(dir) {
   select(p, p.refs[(i + dir + p.refs.length) % p.refs.length]);
 }
 
-/// ⌘⌥1…9 within the focused panel.
+/// ⌘1…9 within the focused panel.
 export function selectFocusedTab(n) {
   const p = focused;
   if (!p || !p.refs.length) return;

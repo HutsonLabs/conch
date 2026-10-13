@@ -150,8 +150,8 @@ the back button returns you, and the accessory takes you to where you were.
 **iPad (iPadOS 27).** The macOS layout, so muscle memory carries over:
 
 - The desktop titlebar in the same order: tree toggle · server · folder ·
-  branch + ahead/behind + diff · LSP ·· palette · settings · more.
-- The same panes, tab strips, ⌘1/⌘2 and ⌘P. Terminal tabs don't split
+  branch + ahead/behind + diff · LSP ·· palette · settings.
+- The same panes, tab strips, ⌘1…9 and ⌘P. Terminal tabs don't split
   (no ⌘D / ⌘⇧S): one tmux window per tab, as on iPhone.
 - iPadOS 27 adaptations: traffic lights on the window, a left-aligned menu
   bar carrying the Mac app's menus (so ⌘ shortcuts are discoverable), an

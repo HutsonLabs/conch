@@ -25,8 +25,7 @@
 // its hosts and recents from the open workspaces.
 //
 // What stays: the new-agent dialog, reached from a keymap row now that the
-// fleet's button is gone; the More… menu, in a module of its own
-// (moreMenu.test.js); and the Experiments pane, empty for now
+// fleet's button is gone; and the Experiments pane, empty for now
 // (settingsModal.test.js).
 import { test, expect } from "bun:test";
 import { readFileSync, existsSync } from "fs";
@@ -189,15 +188,14 @@ function keymapSource() {
   throw new Error("KEYMAP never closes");
 }
 
-test("the cheat sheet and palette have no ⌘3 and no ⌘⇧D", () => {
+test("the cheat sheet and palette have no fleet ⌘3 and no ⌘⇧D", () => {
   const km = keymapSource();
   expect(km).not.toContain("⌘3");
   expect(km).not.toContain("⌘⇧D");
   expect(km).not.toMatch(/on:\s*\[[^\]]*["']D["']/); // ⌘⇧D is bound on the capital
   expect(km).not.toMatch(/fleet panel/i);
-  // The panel row is the two panels, whatever the settings say.
-  expect(km).toMatch(/keys:\s*"⌘1 ⌘2"/);
-  expect(km).toMatch(/on:\s*\[\s*"1"\s*,\s*"2"\s*\]/);
+  // The digits are the focused panel's tabs, not panels (⌘3 was the fleet's).
+  expect(km).toMatch(/keys:\s*"⌘1…9", label: "Jump to the nth tab"/);
 });
 
 test("⌘⇧A, the fleet palette, is unbound", () => {
@@ -236,9 +234,8 @@ test("the page has no fleet pane, fleet button or bell", () => {
   expect(bell.map(({ line, tok }) => `index.html:${line}: ${tok}`)).toEqual([]);
 });
 
-test("the More… button and the new-agent dialog's styles stay", () => {
+test("the new-agent dialog's styles stay", () => {
   const page = html();
-  expect(page).toContain('id="more-btn"');
   expect(page).toContain("agent-cards.css");
 });
 

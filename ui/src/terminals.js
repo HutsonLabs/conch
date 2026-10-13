@@ -2714,7 +2714,7 @@ export function cycleTab(dir) {
   activate(tabs[(i + dir + tabs.length) % tabs.length]);
 }
 
-/// ⌘⌥1..9 — jump to the nth tab (the last one for n past the end).
+/// ⌘1..9 — jump to the nth tab (the last one for n past the end).
 export function selectTabIndex(n) {
   if (!tabs.length) return;
   activate(tabs[Math.min(n, tabs.length - 1)]);

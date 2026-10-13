@@ -20,6 +20,7 @@ import { newTreeEntry } from "./tree.js";
 import { openProject, connectServer } from "./anchors.js";
 import { saveActiveFile } from "./editor.js";
 import { toggleFileHistory } from "./localHistoryUi.js";
+import { openAbout } from "./about.js";
 import { invoke, listen, forThisWindow, inApp } from "./tauri.js";
 
 const ZOOM_MIN = 50;
@@ -135,9 +136,6 @@ export const KEYMAP = [
   {
     title: "Panels",
     items: [
-      { keys: "⌘1 ⌘2", label: "Terminal / editor",
-        on: ["1", "2"],
-        run: (e) => api.showPanel(["terminal", "editor"][+e.key - 1]) },
       { keys: "⌘⌥← ⌘⌥→", label: "Previous / next open pane" },
       { keys: "⌘B", label: "Toggle the file sidebar", on: ["b"],
         run: () => document.getElementById("files-toggle").click() },
@@ -186,6 +184,9 @@ export const KEYMAP = [
       // the editor needs for toggle-comment (editorKeymap.js): a global,
       // unguarded ⌘/ stole the one chord every code editor shares.
       { keys: "⌘⇧/", label: "This cheat sheet", on: ["?"], run: () => toggleCheatSheet() },
+      // The titlebar's More… menu was its pointer way in; off macOS (no app
+      // menu) the palette is now.
+      { keys: "", label: "About term.hut", run: () => openAbout() },
     ],
   },
   {
@@ -315,7 +316,10 @@ export const KEYMAP = [
       { keys: "⌘T", label: "New shell / file / agent", on: ["t"], menu: "new-tab", run: () => api.newTab() },
       { keys: "⌘⇧W", label: "Close the tab", on: ["W"], menu: "close-tab", run: () => api.closeTab() },
       { keys: "⌃⇥ ⌃⇧⇥", label: "Next / previous tab" },
-      { keys: "⌘⌥1…9", label: "Jump to the nth tab" },
+      // On the start screen, with no tab to jump to, ⌘1 / ⌘2 still bring
+      // the terminal / editor back (main.js tabAction).
+      { keys: "⌘1…9", label: "Jump to the nth tab", on: ["1", "2", "3", "4", "5", "6", "7", "8", "9"],
+        run: (e) => api.selectTab(+e.key - 1) },
       { keys: "⌘\\", label: "Move the tab to a new panel", on: ["\\"],
         run: () => api.moveTabToPanel?.() },
     ],
@@ -513,17 +517,10 @@ function onKey(e) {
     }
     return;
   }
-  // ⌘⌥1..9 — jump to the nth tab of the focused panel. Matched on e.code:
-  // with ⌥ held, macOS hands us the alternate character ("¡" for ⌥1), not the
-  // digit.
-  if (mod && e.altKey && /^Digit[1-9]$/.test(e.code)) {
-    take();
-    api.selectTab(+e.code.slice(5) - 1);
-    return;
-  }
   // The File menu's ⌥ and ⌃ chords (KEYMAP's File section), matched on
-  // e.code for the same reason as the digits above. Duplicates of the menu
-  // accelerators, for a served page, which has no menu bar.
+  // e.code: with ⌥ held, macOS hands us the alternate character ("˜" for
+  // ⌥N), not the letter. Duplicates of the menu accelerators, for a served
+  // page, which has no menu bar.
   const chord = FILE_CHORDS[`${e.ctrlKey ? "⌃" : ""}${e.altKey ? "⌥" : ""}${e.shiftKey ? "⇧" : ""}${e.metaKey ? "⌘" : ""}${e.code}`];
   if (chord) {
     take();
@@ -598,7 +595,7 @@ function onKey(e) {
 }
 
 /// Fire a KEYMAP entry: onKey hands over the real keydown, the palette hands
-/// over nothing and gets a stand-in carrying the entry's first e.key (⌘1 ⌘2
+/// over nothing and gets a stand-in carrying the entry's first e.key (⌘1…9
 /// is one entry that reads it). Guards are the caller's business: onKey
 /// has just asked, and the palette asked when it opened.
 export const runEntry = (entry, e = { key: entry.on?.[0] }) => entry.run(e);

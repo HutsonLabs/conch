@@ -6,9 +6,8 @@ app, on this machine or any host you use.
 
 ## Agents
 
-Two panels, **Terminal** (⌘1) and **Editor** (⌘2), toggled from the titlebar's
-More… menu; either or both can be open. The terminal session stays alive in
-every view.
+Shells, files and agents share a panel's tab row; ⌘1…9 jump to the focused
+panel's tabs. The terminal session stays alive in every view.
 
 An agent here is a long-running process in a directory doing work on a repo. It
 is `claude` by default, and nothing past the default assumes so: the runtime is
