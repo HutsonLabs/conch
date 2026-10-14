@@ -15,7 +15,7 @@
 //   anchor. Over the terminal they paste quoted paths.
 //
 // Drag *out* to Finder is deliberately absent: a webview can't start a native
-// drag session, and "Show in Finder" already covers the export path.
+// drag session, and "Show in Finder" (File Manager off a Mac) already covers the export path.
 import { invoke, listen } from "./tauri.js";
 import { activeConn } from "./anchors.js";
 import { treeRootPath, reloadDir } from "./tree.js";

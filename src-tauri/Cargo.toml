@@ -98,6 +98,12 @@ block2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSNotification", "NSOperation", "NSString", "block2"] }
 
+# Linux's Trash (src/lib.rs trash_local): GLib's g_file_trash, freedesktop
+# spec natively and the Trash portal under Flatpak. Already in the graph
+# through tauri's gtk.
+[target.'cfg(target_os = "linux")'.dependencies]
+gio = "0.18"
+
 [profile.release]
 lto = true
 

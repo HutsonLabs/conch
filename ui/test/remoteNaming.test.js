@@ -33,6 +33,8 @@ const KEPT = [
     why: "the connect dialog's method line: SSH is how it connects, and your keys and config are what it uses" },
   { file: "sshModal.js", text: "No SSH key found on this Mac.",
     why: "the missing thing is an SSH key, which the fix creates in ~/.ssh" },
+  { file: "sshModal.js", text: "No SSH key found on this machine.",
+    why: "the same note off a Mac (platform.js isMacHere)" },
 ];
 
 /// The standalone word, either case: not part of a path (~/.ssh), a

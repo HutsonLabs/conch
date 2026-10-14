@@ -63,6 +63,11 @@ finish-args:
   - --filesystem=host
   - --filesystem=/run/host/usr/share/fonts:ro
 
+  # The tree's "Show in File Manager" asks the host's file manager to select
+  # the entry (lib.rs reveal_local). Trash needs nothing extra: GLib routes
+  # g_file_trash through the Trash portal inside the sandbox.
+  - --talk-name=org.freedesktop.FileManager1
+
   # ssh.rs talks to the agent for key auth rather than reading private keys.
   - --socket=ssh-auth
 

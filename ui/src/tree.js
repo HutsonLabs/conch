@@ -17,6 +17,7 @@
 // typed into an inline row rather than a modal, and deletes go to the Trash
 // (see fs_trash) so a misclick is recoverable.
 import { invoke, listen } from "./tauri.js";
+import { fileManagerName, backendIsHere } from "./platform.js";
 import { copyText } from "./clipboard.js";
 import { activePath, activeConn, connKey, onAnchorChange, addFolder } from "./anchors.js";
 import { openInEditor, openDiffInEditor } from "./editor.js";
@@ -1644,9 +1645,13 @@ function menuForItem(ev, item) {
   const many = sel.set.size > 1 && sel.set.has(path) ? sel.set.size : 0;
   const n = (label) => (many ? `${label} ${many} items` : label);
   // Handing a file to the OS only works on a local anchor, and on a directory
-  // it would just be a worse "Show in Finder" — so the entry earns its slot
+  // it would just be a worse "Show in Finder"/"Show in File Manager" — so the entry earns its slot
   // only for local files.
   const canOpenExternally = !isDir && !activeConn();
+  // Revealing drives this machine's file manager: meaningless on a remote
+  // anchor, and from a browser across the LAN the file manager would open on
+  // the server's screen, not yours (platform.js backendIsHere).
+  const canReveal = backendIsHere && !activeConn();
   showMenu(ev.clientX, ev.clientY, [
     { label: "New file", run: () => startCreate(dir, "file") },
     { label: "New drawing", run: () => startCreate(dir, "drawing") },
@@ -1667,7 +1672,13 @@ function menuForItem(ev, item) {
       ? [{ label: "History", run: () => showFileHistoryMenu(ev.clientX, ev.clientY, path) }]
       : []),
     { label: "Rename…", run: () => startRename(item) },
-    { label: "Show in Finder", run: () => invoke("fs_reveal", { path: item.dataset.path, conn: activeConn() }).catch(() => {}) },
+    ...(canReveal
+      ? [{
+          label: `Show in ${fileManagerName}`,
+          run: () => invoke("fs_reveal", { path, conn: null })
+            .catch((e) => toast(`Could not show in ${fileManagerName}: ${e}`, "err")),
+        }]
+      : []),
     ...(canOpenExternally
       ? [{
           label: "Open in default app",

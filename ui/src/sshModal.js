@@ -16,6 +16,7 @@
 // one-time password field — used for exactly one `authorized_keys` append and
 // then discarded, never stored, never reused for the connection itself.
 import { invoke } from "./tauri.js";
+import { isMacHere } from "./platform.js";
 import { copyText } from "./clipboard.js";
 import { div, el, mkBtn } from "./dom.js";
 import { confirmDialog } from "./toast.js";
@@ -373,7 +374,11 @@ class SshModal {
 
   state_noIdentities() {
     this.result.appendChild(
-      this.note("warn", "No SSH key found on this Mac.", "One ed25519 key gets created in ~/.ssh."),
+      this.note(
+        "warn",
+        isMacHere ? "No SSH key found on this Mac." : "No SSH key found on this machine.",
+        "One ed25519 key gets created in ~/.ssh.",
+      ),
     );
     this.fix("Generate a key", () => this.runFix("Generating key…", () => invoke("ssh_keygen")));
   }
@@ -383,8 +388,10 @@ class SshModal {
       this.note(
         "warn",
         `${d.path} is locked.`,
-        "Unlocking adds it to ssh-agent and saves it in your Keychain, so this " +
-          "is a one-time step for every future connection.",
+        isMacHere
+          ? "Unlocking adds it to ssh-agent and saves it in your Keychain, so this " +
+            "is a one-time step for every future connection."
+          : "Unlocking adds it to ssh-agent, which keeps it until you sign out.",
       ),
     );
     const pass = this.secretField("Passphrase for this key");

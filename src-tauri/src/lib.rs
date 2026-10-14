@@ -882,7 +882,7 @@ pub(crate) fn hangup_session(app: &tauri::AppHandle, term_id: &str) {
     web::release_term(term_id);
 }
 
-/// Current shell cwd (via lsof on the shell pid) and git branch of the active
+/// Current shell cwd (see [`shell_cwd`]) and git branch of the active
 /// terminal tab, for the titlebar status. Returns (cwd, branch); branch is None
 /// outside a repo.
 #[tauri::command(async)]
@@ -892,7 +892,7 @@ fn session_info(
 ) -> Result<(Option<String>, Option<String>), String> {
     let pid: Option<u32> = {
         let guard = state.sessions.lock().unwrap();
-        // Only the local shell exposes a pid via lsof; remote sessions rely on
+        // Only the local shell has a pid to ask; remote sessions rely on
         // the anchor path for the titlebar readout, so report nothing here.
         term_id.and_then(|id| guard.get(&id)).and_then(|s| match &s.kind {
             #[cfg(desktop)]
@@ -902,13 +902,7 @@ fn session_info(
     };
     let Some(pid) = pid else { return Ok((None, None)) };
 
-    let out = std::process::Command::new("/usr/sbin/lsof")
-        .args(["-a", "-p", &pid.to_string(), "-d", "cwd", "-Fn"])
-        .output()
-        .map_err(|e| e.to_string())?;
-    let cwd = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .find_map(|l| l.strip_prefix('n').map(str::to_string));
+    let cwd = shell_cwd(pid)?;
 
     let branch = cwd.as_deref().and_then(|dir| {
         let out = std::process::Command::new("git")
@@ -924,6 +918,31 @@ fn session_info(
     });
 
     Ok((cwd, branch))
+}
+
+/// The working directory of local process `pid`. macOS has no /proc, so it
+/// asks lsof; Linux reads the /proc link — lsof is often not installed there,
+/// and never at /usr/sbin. Under Flatpak the pid is flatpak-spawn's, in the
+/// sandbox, not the host shell's, so there's nothing honest to report.
+#[cfg(target_os = "macos")]
+fn shell_cwd(pid: u32) -> Result<Option<String>, String> {
+    let out = std::process::Command::new("/usr/sbin/lsof")
+        .args(["-a", "-p", &pid.to_string(), "-d", "cwd", "-Fn"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|l| l.strip_prefix('n').map(str::to_string)))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn shell_cwd(pid: u32) -> Result<Option<String>, String> {
+    if hostspawn::sessions_run_on_host() {
+        return Ok(None);
+    }
+    Ok(std::fs::read_link(format!("/proc/{pid}/cwd"))
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned()))
 }
 
 // Each session knows whether it's local or remote, so the caller only names the
@@ -1524,8 +1543,9 @@ fn trash_refusal(canon: &std::path::Path, home: Option<&std::path::Path>) -> Opt
 }
 
 /// Finder-trash `path` (already guarded). Finder's `delete` is the
-/// Trash-preserving deletion; POSIX file coercion needs an absolute path,
-/// which the tree always supplies.
+/// Trash-preserving deletion (Put Back works); POSIX file coercion needs an
+/// absolute path, which the tree always supplies.
+#[cfg(target_os = "macos")]
 fn trash_local(path: &str) -> Result<(), String> {
     let script = format!(
         "tell application \"Finder\" to delete POSIX file \"{}\"",
@@ -1540,6 +1560,23 @@ fn trash_local(path: &str) -> Result<(), String> {
     } else {
         Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
     }
+}
+
+/// Trash `path` (already guarded) the way the desktop's file manager does:
+/// GLib's `g_file_trash` follows the freedesktop Trash spec (restorable from
+/// Files/Dolphin), and inside a Flatpak it goes through the Trash portal —
+/// the sandbox's own data dir would hide it from the host's Trash.
+#[cfg(target_os = "linux")]
+fn trash_local(path: &str) -> Result<(), String> {
+    use gio::prelude::FileExt;
+    gio::File::for_path(path)
+        .trash(gio::Cancellable::NONE)
+        .map_err(|e| e.message().to_string())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn trash_local(_path: &str) -> Result<(), String> {
+    Err("moving to the Trash isn't supported on this platform".into())
 }
 
 /// Hand a file to the OS to open in whatever app owns its type. Unlike
@@ -1650,20 +1687,27 @@ fn fs_read_bytes(path: String, conn: Option<SshConn>) -> Result<tauri::ipc::Resp
         .map_err(|e| e.to_string())
 }
 
-/// Reveal an entry in Finder, selected in its enclosing folder.
+/// Reveal an entry in the platform's file manager, selected in its enclosing
+/// folder: Finder on macOS; on Linux whichever manager owns
+/// org.freedesktop.FileManager1 (Files, Dolphin, Nemo…), or the enclosing
+/// folder opened plainly when none does.
 #[tauri::command(async)]
 fn fs_reveal(path: String, conn: Option<SshConn>) -> Result<(), String> {
-    // Reveal-in-Finder is only meaningful locally; on a remote anchor there's no
-    // host Finder to drive, so this is a silent no-op (the frontend already
-    // swallows any error on this action).
+    // Only meaningful locally; on a remote anchor there's no host file manager
+    // to drive, so this is a silent no-op (the menu hides the entry there).
     if conn.is_some() {
         return Ok(());
     }
     if !std::path::Path::new(&path).exists() {
         return Err("path no longer exists".into());
     }
+    reveal_local(&path)
+}
+
+#[cfg(target_os = "macos")]
+fn reveal_local(path: &str) -> Result<(), String> {
     let out = std::process::Command::new("open")
-        .args(["-R", &path])
+        .args(["-R", path])
         .output()
         .map_err(|e| format!("open failed: {e}"))?;
     if out.status.success() {
@@ -1671,6 +1715,16 @@ fn fs_reveal(path: String, conn: Option<SshConn>) -> Result<(), String> {
     } else {
         Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
     }
+}
+
+#[cfg(target_os = "linux")]
+fn reveal_local(path: &str) -> Result<(), String> {
+    tauri_plugin_opener::reveal_item_in_dir(path).map_err(|e| e.to_string())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn reveal_local(_path: &str) -> Result<(), String> {
+    Err("not supported on this platform".into())
 }
 
 /// Fuzzy file search under `root` for the @-mention typeahead. Bounded walk
@@ -3008,6 +3062,32 @@ mod fs_ops_tests {
         assert!(refuse("/opt/homebrew"), "shallower than 3 components under /");
         assert!(!refuse("/Users/hutson/repos"), "3 components deep is deletable");
         assert!(!refuse("/Users/hutson/repos/x/file.txt"));
+    }
+
+    /// Linux trashes through GLib, not Finder, so unlike macOS's this one can
+    /// run: the file leaves its folder and lands in the freedesktop Trash
+    /// (files/ plus an info/ record naming where it came from). Under $HOME,
+    /// since /tmp is often its own filesystem, where GLib wants a
+    /// $topdir/.Trash-$uid it may not be allowed to make.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_trash_lands_in_the_freedesktop_trash() {
+        let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
+        let dir = home.join(format!("hut-trash-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let name = format!("doomed-{}.txt", std::process::id());
+        let f = dir.join(&name);
+        std::fs::write(&f, "x").unwrap();
+        trash_guarded(&f).unwrap();
+        assert!(!f.exists(), "trashed file left in place");
+        let data = std::env::var("XDG_DATA_HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| home.join(".local/share"));
+        let trashed = data.join("Trash/files").join(&name);
+        assert!(trashed.exists(), "{} not in the Trash", trashed.display());
+        let _ = std::fs::remove_file(trashed);
+        let _ = std::fs::remove_file(data.join("Trash/info").join(format!("{name}.trashinfo")));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A fresh temp dir, canonicalized (macOS's temp dir is behind the

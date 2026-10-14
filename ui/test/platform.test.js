@@ -3,7 +3,7 @@
 import { test, expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { mobileFromEnv } from "../src/platform.js";
+import { backendIsHereFor, mobileFromEnv } from "../src/platform.js";
 
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148";
 const ANDROID = "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Mobile Safari/537.36";
@@ -60,4 +60,15 @@ test("index.html's pre-paint script applies the same rule", () => {
     const got = run(env);
     expect([env, got.has("mobile"), got.has("ipad")]).toEqual([env, want.mobile, want.ipad]);
   }
+});
+
+// "Show in Finder / File Manager" drives the backend machine's file manager,
+// so it's offered only when that machine is the one in front of you.
+test("the backend is here in the desktop app and over loopback, not across the LAN or on a phone", () => {
+  expect(backendIsHereFor({ tauri: true })).toBe(true);
+  for (const hostname of ["localhost", "127.0.0.1", "[::1]"]) expect(backendIsHereFor({ hostname })).toBe(true);
+  for (const hostname of ["10.1.2.5", "build-box.local", "hut.test", "127.example.com", ""])
+    expect(backendIsHereFor({ hostname })).toBe(false);
+  expect(backendIsHereFor({ tauri: true, mobile: true })).toBe(false);
+  expect(backendIsHereFor({ hostname: "localhost", mobile: true })).toBe(false);
 });

@@ -1491,8 +1491,18 @@ pub fn ssh_agent_add(path: String, passphrase: String) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     set_mode(&helper, 0o700)?;
 
-    let out = std::process::Command::new("/usr/bin/ssh-add")
-        .arg("--apple-use-keychain")
+    // Apple's ssh-add also stores the passphrase in the login Keychain;
+    // upstream OpenSSH (Linux) rejects that flag outright, and lives wherever
+    // PATH says.
+    #[cfg(target_os = "macos")]
+    let mut ssh_add = {
+        let mut c = std::process::Command::new("/usr/bin/ssh-add");
+        c.arg("--apple-use-keychain");
+        c
+    };
+    #[cfg(not(target_os = "macos"))]
+    let mut ssh_add = std::process::Command::new("ssh-add");
+    let out = ssh_add
         .arg(&path)
         .env("SSH_ASKPASS", &helper)
         .env("SSH_ASKPASS_REQUIRE", "force")

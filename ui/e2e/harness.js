@@ -131,8 +131,11 @@ function fakeBackend() {
 /// (seeding localStorage as a previous launch left it). `device` replaces
 /// the page's context options (a phone: viewport, userAgent, isMobile,
 /// hasTouch, deviceScaleFactor) and `query` is appended to the page URL
-/// (`?mobile=1`).
-export async function openUi(pw, setup, init, { device = null, query = "" } = {}) {
+/// (`?mobile=1`). `origin` is where the page claims to be served from — a
+/// LAN host by default; `http://localhost:6767` for a browser on this machine
+/// (platform.js backendIsHere). Nothing listens there: every request is
+/// answered by the routes below.
+export async function openUi(pw, setup, init, { device = null, query = "", origin = ORIGIN } = {}) {
   const browser = await pw.chromium.launch({ executablePath: browserPath(), headless: true });
   const page = await browser.newPage(device ?? { viewport: { width: 1400, height: 900 } });
   if (init) await page.addInitScript(...init);
@@ -141,7 +144,7 @@ export async function openUi(pw, setup, init, { device = null, query = "" } = {}
   const backend = fakeBackend();
   await setup?.(backend);
   await page.routeWebSocket(/\/ws$/, (ws) => backend.attach(ws));
-  await page.route(`${ORIGIN}/**`, (route) => {
+  await page.route(`${origin}/**`, (route) => {
     const url = new URL(route.request().url());
     const rel = url.pathname === "/" ? "index.html" : decodeURIComponent(url.pathname.slice(1));
     const file = normalize(join(UI, rel));
@@ -152,7 +155,7 @@ export async function openUi(pw, setup, init, { device = null, query = "" } = {}
       body: readFileSync(file),
     });
   });
-  await page.goto(`${ORIGIN}/${query}`);
+  await page.goto(`${origin}/${query}`);
   return { browser, page, backend, errors, close: () => browser.close() };
 }
 

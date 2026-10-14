@@ -29,3 +29,25 @@ export function mobileFromEnv({ userAgent = "", search = "", tauri = false, touc
 /// True when the phone layout is on (index.html set html.mobile).
 export const isMobile =
   typeof document !== "undefined" && !!document.documentElement?.classList?.contains("mobile");
+
+/// Whether the backend runs on the machine showing this page — the only case
+/// where "this machine's file manager" means anything to the person clicking:
+/// the desktop app, or a browser on `th web` over loopback. A browser across
+/// the LAN talks to someone else's machine, and a phone has no file manager
+/// of its own to drive.
+export function backendIsHereFor({ tauri = false, hostname = "", mobile = false } = {}) {
+  if (mobile) return false;
+  return tauri || /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(hostname);
+}
+
+export const backendIsHere =
+  typeof window !== "undefined" &&
+  backendIsHereFor({ tauri: !!window.__TAURI__, hostname: window.location?.hostname, mobile: isMobile });
+
+/// True when the backend is this machine and it's a Mac: Finder and the
+/// Keychain are real. Elsewhere nothing is promised about the backend's OS.
+export const isMacHere =
+  backendIsHere && typeof navigator !== "undefined" && /Mac/.test(navigator.platform ?? "");
+
+/// What this machine calls its file manager, for "Show in …".
+export const fileManagerName = isMacHere ? "Finder" : "File Manager";
