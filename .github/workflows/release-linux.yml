@@ -1,13 +1,16 @@
-# Linux debs and rpms, built on GitHub-hosted runners when a release tag is
-# pushed (or when nightly.yml dispatches this on the tag it cut), then attached to the public release mirror, repackaged as Flatpaks
-# and as the AUR's term-hut-bin, and baked into the ghcr.io web-mode image
-# (docker/Dockerfile).
+# Linux debs and rpms, built on GitHub-hosted runners when nightly.yml
+# dispatches this on the tag it cut (or by hand), then attached to the public
+# release mirror, repackaged as Flatpaks and as the AUR's term-hut-bin, and
+# baked into the ghcr.io web-mode image (docker/Dockerfile).
 #
-# This is the linux half of a release: release.sh builds/staples the macOS dmg
-# locally and publish-release.sh uploads it; the linux packages arrive here,
-# from CI.
-# The recipe mirrors scripts/build-linux.sh (the manual/local fallback) — if a
-# dependency changes, change both.
+# A hand-cut release does NOT come through here: since 26.10.17 release.sh
+# builds its debs and rpms locally (scripts/build-linux.sh) and
+# publish-release.sh uploads them, so a tag push no longer starts this — it
+# would race the local uploads with differently-signed packages. Dispatch with
+# packages=true on a tag whose packages are already published to get its
+# Flatpaks, AUR package and image: the deb job's uploads skip names that exist.
+# The recipe mirrors scripts/build-linux.sh — if a dependency changes, change
+# both.
 #
 # Release assets live on HutsonLabs/termhut.hutsonlabs.com, not here: the updater
 # endpoint and every published download URL point at that repo (it predates
@@ -16,8 +19,6 @@
 # RELEASES_TOKEN); the built-in GITHUB_TOKEN can't reach it.
 name: linux-deb
 on:
-  push:
-    tags: ['v*']
   # By hand: rebuild/push just the container image for an already-published
   # version, without spending 13 minutes redoing a deb that's already on the
   # release. From nightly.yml: `packages: true`, dispatched on the release tag

@@ -42,11 +42,10 @@ while [[ $# -gt 0 ]]; do
 done
 [[ -n "$VERSION" ]] || { echo "$USAGE" >&2; exit 1; }
 TAG="v$VERSION"
-# The dmg is built locally and must be staged; the linux artifacts (both debs,
-# both rpms and both Flatpak bundles) normally arrive on the release from CI
-# (.github/workflows/release-linux.yml), so a deb is only uploaded from here
-# when a manual build-linux.sh run staged one. Rpms and Flatpaks are never
-# built here — the manual fallback is the deb alone.
+# The dmg and the linux debs and rpms (both arches, with their updater .sigs)
+# are built locally — release.sh runs build-linux.sh — and must be staged.
+# HUT_SKIP_LINUX=1 (nightly.yml, whose linux half is release-linux.yml in CI)
+# publishes without them.
 ASSETS=("$ROOT/releases/term.hut_${VERSION}_aarch64.dmg")
 [[ -f "${ASSETS[0]}" ]] || { echo "artifact not found: ${ASSETS[0]}" >&2; exit 1; }
 # In-place-update artifacts (tauri-plugin-updater downloads these; release.sh
@@ -87,9 +86,15 @@ ASSETS+=("${SERVER_ASSETS[@]}" "$SERVER_MANIFEST")
 ASSETS+=("$ROOT/scripts/wsl/termhut-wsl.cmd" "$ROOT/scripts/wsl/termhut-wsl.ps1" "$ROOT/scripts/wsl/termhut-wsl.sh")
 # Linux: the one-liner installer, fetched from releases/latest/download too.
 ASSETS+=("$ROOT/scripts/termhut-install.sh")
-DEB="$ROOT/releases/term.hut_${VERSION}_amd64.deb"
-if [[ -f "$DEB" ]]; then ASSETS+=("$DEB"); else
-  echo "==> no local deb staged — the linux runner attaches it in CI"
+if [[ -z "${HUT_SKIP_LINUX:-}" ]]; then
+  for pair in amd64:x86_64 arm64:aarch64; do
+    for f in "term.hut_${VERSION}_${pair%%:*}.deb" "term.hut-${VERSION}-1.${pair##*:}.rpm"; do
+      for g in "$ROOT/releases/$f" "$ROOT/releases/$f.sig"; do
+        [[ -s "$g" ]] || { echo "linux artifact not found: $g — run scripts/build-linux.sh $VERSION" >&2; exit 1; }
+        ASSETS+=("$g")
+      done
+    done
+  done
 fi
 
 git -C "$ROOT" ls-remote --exit-code --tags origin "$TAG" >/dev/null \
@@ -125,13 +130,13 @@ jq -n \
   --arg url "$DOWNLOADS/$(basename "$UPDATER")" \
   '{version: $version, pub_date: $pub_date,
     platforms: {"darwin-aarch64": {signature: $sig, url: $url}}}' > "$LATEST"
-# The debs' entries, if CI has already signed them; otherwise CI adds them
-# when it does (scripts/latest-json-linux.sh).
-"$ROOT/scripts/latest-json-linux.sh" "$VERSION" "$LATEST"
+# The packages' entries, from the .sigs staged next to them (a nightly's CI
+# packages are found on the release, or added by CI when it signs them).
+"$ROOT/scripts/latest-json-linux.sh" "$VERSION" "$LATEST" "$ROOT/releases"
 
-# Get-or-create. The CI deb job races us to the create from the linux side;
-# both are get-then-create on the same tag, so whoever loses just finds the
-# other's release.
+# Get-or-create. On a nightly the CI deb job races us to the create from the
+# linux side; both are get-then-create on the same tag, so whoever loses just
+# finds the other's release.
 GH_REL_ID="$(curl -s "${GH_AUTH[@]}" "$GH_API/releases/tags/$TAG" | jq -r '.id // empty')"
 if [[ -z "$GH_REL_ID" ]]; then
   # The stub repo has no matching commit history; GitHub cuts the tag at the

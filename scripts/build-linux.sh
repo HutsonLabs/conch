@@ -1,42 +1,114 @@
 #!/usr/bin/env bash
-# Build the linux amd64 deb in local docker and stage it in releases/.
-# Manual fallback only: releases normally get their deb from GitHub Actions
-# (.github/workflows/release-linux.yml) on tag push. Keep the recipe
-# here in sync with that workflow.
-#   scripts/build-linux.sh 26.8.1
+# Build the linux debs and rpms (amd64 + arm64), signed for the in-place
+# updater, in local docker, and stage them with their .sigs in releases/.
+# release.sh runs this after the dmg; publish-release.sh uploads what it
+# staged and names the packages in latest.json. Releases always build here
+# (GitHub Actions' billing block of 2026-10 made CI unreliable; the owner
+# chose local builds for good). release-linux.yml keeps the same recipe for
+# nightly.yml's dispatch — if a dependency changes, change both.
+#   scripts/build-linux.sh 26.10.17
 #
-# The whole build happens inside the container's own filesystem: bind-mounted
-# target dirs under virtiofs/colima produce files the bundler (and later even
-# `rm`) can't touch, so the repo is tar-copied in and only the finished deb
-# comes back out. AppImage is not part of the deterministic set — it works via
-# the same flow (`--bundles appimage`) but drags ~100 MB of GTK/gstreamer into
-# the artifact; add it here if it earns its keep.
+# Both arches build from a native linux/arm64 rust:1-bookworm container (an
+# Apple Silicon host): arm64 natively, amd64 cross-compiled. amd64 under qemu
+# does not work — bun aborts and the tauri CLI panics. Bookworm sets the glibc
+# floor at 2.36, the same as CI, so the debs start on Debian 12 / Ubuntu 22.04.
+#
+# The repo is tar-copied into the container rather than built in a bind mount:
+# target dirs under docker's virtiofs produce files the bundler (and later even
+# `rm`) can't touch. The cargo registry and each arch's target dir live in
+# named volumes (th-cargo-arm64, th-target-<arch>), so only our own crates
+# rebuild between releases.
+#
+# Signing key: TAURI_SIGNING_PRIVATE_KEY if set, else the login keychain's
+# term.hut-updater-key (the private half of tauri.conf.json's pubkey; its
+# password is empty).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="${1:?usage: scripts/build-linux.sh <version>}"
 
-command -v docker >/dev/null || { echo "docker not available — linux deb is a required release artifact" >&2; exit 1; }
+command -v docker >/dev/null || { echo "docker not available — the linux packages are required release artifacts" >&2; exit 1; }
+docker info >/dev/null 2>&1 || { echo "docker is installed but its daemon isn't running (start Docker Desktop)" >&2; exit 1; }
+if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
+  TAURI_SIGNING_PRIVATE_KEY="$(security find-generic-password -s term.hut-updater-key -w)" \
+    || { echo "no TAURI_SIGNING_PRIVATE_KEY and no term.hut-updater-key in the keychain — unsigned packages can't be updated to" >&2; exit 1; }
+fi
+export TAURI_SIGNING_PRIVATE_KEY
 
-mkdir -p "$ROOT/releases"
-# --platform pins the image to amd64: on an Apple Silicon host docker would
-# otherwise resolve rust:1-bookworm to arm64 and the deb comes out _arm64.
-docker run --rm --platform linux/amd64 -v "$ROOT":/work rust:1-bookworm bash -c '
+OUT="$(mktemp -d "${TMPDIR:-/tmp}/th-linux.XXXXXX")"
+trap 'rm -rf "$OUT"' EXIT
+
+# Shared by both arches: the system deps (as :<arch> for a cross build), bun,
+# the source copy. $1 is the deb arch, $2 the rust target ("" = native).
+COMMON='
   set -e
+  ARCH=$1 TARGET=$2
   apt-get update -qq >/dev/null
-  apt-get install -y -qq libwebkit2gtk-4.1-dev libgtk-3-dev \
-    libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev \
-    file wget curl unzip xdg-utils >/dev/null 2>&1
+  if [ -n "$TARGET" ]; then
+    dpkg --add-architecture "$ARCH"
+    apt-get update -qq >/dev/null
+    # The -dev libs pull gobject-introspection:amd64, a code generator that
+    # cannot co-install with the native python3; linking never runs it, so a
+    # stub package stands in for it.
+    GI=$(apt-cache show gobject-introspection:$ARCH | sed -n "s/^Version: //p" | head -1)
+    mkdir -p /tmp/gi/DEBIAN
+    printf "Package: gobject-introspection\nVersion: %s\nArchitecture: %s\nMulti-Arch: foreign\nMaintainer: stub <stub@localhost>\nDescription: stub\n" "$GI" "$ARCH" > /tmp/gi/DEBIAN/control
+    dpkg-deb --build /tmp/gi /tmp/gi.deb >/dev/null && dpkg -i /tmp/gi.deb >/dev/null
+    S=":$ARCH" CROSS="gcc-x86-64-linux-gnu g++-x86-64-linux-gnu libc6-dev-amd64-cross"
+  else
+    S="" CROSS=""
+  fi
+  apt-get install -y -qq --no-install-recommends $CROSS \
+    libwebkit2gtk-4.1-dev$S libgtk-3-dev$S libayatana-appindicator3-dev$S librsvg2-dev$S \
+    libxdo-dev$S libssl-dev$S file wget curl unzip xdg-utils rpm >/tmp/apt.log 2>&1 \
+    || { tail -30 /tmp/apt.log; exit 1; }
+  export BUN_INSTALL=/usr/local
   curl -fsSL https://bun.sh/install | bash >/dev/null 2>&1
-  export PATH=/root/.bun/bin:$PATH
   mkdir /build
   cd /work
-  tar --exclude=src-tauri/target --exclude=src-tauri/target-linux \
-      --exclude=releases --exclude=.git -cf - . | tar -xf - -C /build
+  tar --exclude=src-tauri/target --exclude=src-tauri/target-linux --exclude=releases \
+      --exclude=.git --exclude=node_modules --exclude=.claude -cf - . | tar -xf - -C /build
   cd /build/src-tauri
-  export CARGO_TARGET_DIR=/build/target
-  bunx @tauri-apps/cli build --bundles deb \
-    --config "{\"bundle\":{\"createUpdaterArtifacts\":false}}"
-  cp /build/target/release/bundle/deb/term.hut_'"$VERSION"'_amd64.deb /work/releases/
+  export CARGO_TARGET_DIR=/target
+  if [ -n "$TARGET" ]; then
+    rustup target add "$TARGET" >/dev/null
+    export PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_SYSROOT_DIR=/ \
+      PKG_CONFIG_LIBDIR=/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/share/pkgconfig \
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=x86_64-linux-gnu-gcc \
+      CC_x86_64_unknown_linux_gnu=x86_64-linux-gnu-gcc CXX_x86_64_unknown_linux_gnu=x86_64-linux-gnu-g++
+    bunx @tauri-apps/cli build --bundles deb,rpm --target "$TARGET"
+    B=/target/$TARGET/release/bundle
+  else
+    bunx @tauri-apps/cli build --bundles deb,rpm
+    B=/target/release/bundle
+  fi
+  cp $B/deb/*.deb $B/deb/*.deb.sig $B/rpm/*.rpm $B/rpm/*.rpm.sig /out/
 '
-[[ -f "$ROOT/releases/term.hut_${VERSION}_amd64.deb" ]] || { echo "deb not staged" >&2; exit 1; }
+
+build() { # <deb arch> <rpm arch> <rust target, "" = native>
+  local arch="$1" rpm_arch="$2" target="$3"
+  echo "==> linux $arch: building ($(date +%T))"
+  # Stale bundles in the cached target dir must not be staged as this
+  # version's: clear the bundle dirs before building.
+  docker run --rm --platform linux/arm64 \
+    -e TAURI_SIGNING_PRIVATE_KEY -e TAURI_SIGNING_PRIVATE_KEY_PASSWORD= -e CI=true \
+    -v "$ROOT":/work:ro -v "$OUT":/out \
+    -v th-cargo-arm64:/usr/local/cargo/registry -v "th-target-$arch":/target \
+    rust:1-bookworm bash -c 'rm -rf /target/release/bundle /target/*/release/bundle; '"$COMMON" _ "$arch" "$target"
+  local deb="term.hut_${VERSION}_${arch}.deb" rpm="term.hut-${VERSION}-1.${rpm_arch}.rpm"
+  for f in "$deb" "$deb.sig" "$rpm" "$rpm.sig"; do
+    [[ -s "$OUT/$f" ]] || { echo "linux $arch: $f was not produced" >&2; exit 1; }
+  done
+  echo "==> linux $arch: done ($(date +%T))"
+}
+
+build arm64 aarch64 ""
+build amd64 x86_64 x86_64-unknown-linux-gnu
+
+mkdir -p "$ROOT/releases"
+for arch in amd64:x86_64 arm64:aarch64; do
+  for f in "term.hut_${VERSION}_${arch%%:*}.deb" "term.hut-${VERSION}-1.${arch##*:}.rpm"; do
+    cp "$OUT/$f" "$OUT/$f.sig" "$ROOT/releases/"
+    echo "==> staged releases/$f (+ .sig)"
+  done
+done

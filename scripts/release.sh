@@ -149,12 +149,16 @@ cp "$UPDATER" "$ROOT/releases/term.hut_${VERSION}_aarch64.app.tar.gz"
 cp "$UPDATER.sig" "$ROOT/releases/term.hut_${VERSION}_aarch64.app.tar.gz.sig"
 echo "==> staged releases/term.hut_${VERSION}_aarch64.app.tar.gz (+ .sig)"
 
-# The linux amd64 deb is NOT built here: pushing the release tag triggers
-# .github/workflows/release-linux.yml, which builds the deb on a GitHub-hosted
-# runner and attaches it to the release itself. build-linux.sh remains as a
-# manual fallback if CI is down.
+# --- linux --------------------------------------------------------------------
+# The debs and rpms (amd64 + arm64, signed for the updater) build locally in
+# docker from this same tree, so they embed the same hut-server manifest as the
+# dmg. HUT_SKIP_LINUX=1 is for nightly.yml, whose linux half is
+# release-linux.yml in CI.
+if [[ -z "${HUT_SKIP_LINUX:-}" ]]; then
+  "$ROOT/scripts/build-linux.sh" "$VERSION"
+fi
 
 echo "==> Done. Next: commit 'release $VERSION' (including"
-echo "    src-tauri/hut-server-manifest.json), tag v$VERSION, push (the tag"
-echo "    kicks off the linux deb in GitHub Actions), then"
-echo "    scripts/publish-release.sh $VERSION to upload the dmg and hut-server."
+echo "    src-tauri/hut-server-manifest.json), tag v$VERSION, push, then"
+echo "    scripts/publish-release.sh $VERSION to upload the dmg, the linux"
+echo "    packages and hut-server."

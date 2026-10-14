@@ -115,8 +115,12 @@ jobs:
       # (HUT_SERVER_CHANNEL unset). Labelling it nightly would only make the
       # installed name alternate with whoever cut the last release, and
       # leave each channel's old binaries outside the other's pruning.
+      # HUT_SKIP_LINUX: a nightly's linux packages come from release-linux.yml
+      # (dispatched last, below), not release.sh's local docker build.
       - name: build dmg
         id: cut
+        env:
+          HUT_SKIP_LINUX: 1
         run: |
           # bundle_dmg.sh lays out the installer window over Finder Apple
           # events. A runner that macOS hasn't granted Automation access (a
@@ -156,6 +160,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.RELEASES_TOKEN }}
           VERSION: ${{ steps.cut.outputs.version }}
+          HUT_SKIP_LINUX: 1
         run: scripts/publish-release.sh "$VERSION"
 
       # The Linux half: release-linux.yml on the tag just pushed. Last, so a
