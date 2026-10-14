@@ -10,13 +10,18 @@
 //     what a person searches for is only in the explanation;
 //   * a deep link opens a named pane, and a bare open comes back to the pane
 //     you left;
-//   * "Reset this section" touches that section's keys and nobody else's;
+//   * search lists matching rows from every pane in one results list, each
+//     tagged with the pane it lives in;
+//   * the ids of panes folded into others (lsp, cli, remote, updates) still
+//     deep-link, to the pane their rows went to;
+//   * "Reset <pane>" (in the ⋯ menu) touches that pane's keys and nobody
+//     else's, and a changed row carries its own Reset;
 //   * ↑/↓ walk the rail, which is what makes the tablist a tablist;
 //   * there is no Pairing pane: device pairing was removed (owner decision
 //     2026-09-26), even for a user whose stored settings still switch it on;
 //   * nor a Housekeeping pane or a Fleet/Notifications switch: those
-//     experiments went the same day, and the Experiments pane says it is
-//     empty rather than showing nothing.
+//     experiments went the same day, and the Experiments pane, empty between
+//     trials, has no rail item until something is in it.
 //
 // bun has no DOM and no Tauri: same minimal-stub approach as
 // newAgent.test.js — a FakeElement tree plus a window.__TAURI__ shim installed
@@ -90,6 +95,10 @@ class FakeElement {
   }
   append(...ns) {
     ns.forEach((n) => this.appendChild(n));
+  }
+  prepend(n) {
+    n.parentNode = this;
+    this.childNodes.unshift(n);
   }
   replaceChildren(...ns) {
     this.childNodes = [];
@@ -292,7 +301,14 @@ const shownTabs = () => tabs().filter((t) => !t.hidden);
 const panes = () => panel().querySelectorAll(".settings-pane");
 const openPane = () => panes().find((p) => !p.hidden);
 const search = () => panel().querySelector(".settings-search");
-const done = () => panel().querySelectorAll(".modal-btn").at(-1);
+const done = () => panel().querySelector(".settings-done");
+/// The ⋯ menu's items, opened first.
+const menuItem = (re) => {
+  panel().querySelector(".settings-more-btn").click();
+  return panel().querySelectorAll(".settings-menu-item").find((b) => re.test(b.textContent));
+};
+const results = () => panel().querySelector(".settings-results");
+const resultRows = () => results().querySelectorAll(".settings-row");
 
 /// Let the promise chains a pane kicks off at build time settle. The backend
 /// probes are promises even when the stub answers instantly, so a pane that
@@ -338,19 +354,19 @@ test("opening the modal probes nothing — the panes that ask the backend are no
 test("a pane's backend probe runs when its pane is first opened, and only once", () => {
   withModal(undefined, () => {
     expect(invokes).not.toContain("cli_status");
-    tab("cli").click();
+    tab("general").click();
     const asked = () => invokes.filter((c) => c === "cli_status").length;
     expect(asked()).toBe(1);
     // Away and back: the built pane is cached, so nobody probes twice.
     tab("editor").click();
-    tab("cli").click();
+    tab("general").click();
     expect(asked()).toBe(1);
   });
 });
 
 test("each probing pane asks only its own question", () => {
   withModal(undefined, () => {
-    tab("cli").click();
+    tab("general").click(); // the th link and the version live here
     expect(invokes).toEqual(["cli_status"]);
     tab("terminal").click(); // the tmux row lives here
     expect(invokes).toEqual(["cli_status", "tmux_probe"]);
@@ -377,24 +393,49 @@ test("search matches a field's hint, not just its label", () => {
   });
 });
 
-test("a search that empties the open pane moves to the first pane that answers", () => {
-  withModal("appearance", () => {
-    type("scrollback");
+test("search lists the matching rows from every pane at once, each saying where it lives", () => {
+  withModal("terminal", () => {
+    type("font size");
+    // The open pane steps aside for the results; nothing else is on screen.
+    expect(openPane()).toBe(results());
+    const keys = resultRows().map((r) => r.dataset.key);
+    expect(keys).toEqual(["termFontSize", "editorFontSize"]);
+    expect(resultRows()[0].querySelector(".settings-where").textContent).toBe("Appearance");
+    // The rail counts the hits per pane.
+    expect(tab("appearance").querySelector(".settings-tab-count").textContent).toBe("2");
+  });
+});
+
+test("a result's controls are live, and clearing the search brings the pane back", () => {
+  withModal("terminal", () => {
+    type("parked");
+    expect(resultRows().length).toBe(1);
+    const input = resultRows()[0].querySelector("input");
+    input.value = "5";
+    fire(input, "change");
+    expect(settingsMod.getSetting("termRetainAnchors")).toBe(5);
+    type("");
+    expect(results()).toBe(null);
     expect(openPane().id).toBe("set-pane-terminal");
   });
 });
 
-test("search marks the matching rows in the open pane and clears them again", () => {
-  withModal("terminal", () => {
-    type("parked");
-    const hits = openPane().querySelectorAll(".settings-hit");
-    expect(hits.length).toBe(1);
-    expect(hits[0].textContent).toContain("Parked projects");
-    // A word in three of this pane's hints lights all three rows.
-    type("scrollback");
-    expect(openPane().querySelectorAll(".settings-hit").length).toBe(3);
-    type("");
-    expect(openPane().querySelectorAll(".settings-hit").length).toBe(0);
+test("a result's pane link opens that pane on the row", () => {
+  withModal("appearance", () => {
+    type("signature");
+    resultRows()[0].querySelector(".settings-where").click();
+    expect(search().value).toBe("");
+    expect(openPane().id).toBe("set-pane-editor");
+    const lit = openPane().querySelectorAll(".settings-hit");
+    expect(lit.map((r) => r.dataset.key)).toEqual(["lspSignatureHelp"]);
+  });
+});
+
+test("a search with no answer says so", () => {
+  withModal(undefined, () => {
+    type("zzzz");
+    expect(shownTabs()).toEqual([]);
+    expect(results().textContent).toContain("No settings match");
   });
 });
 
@@ -404,24 +445,19 @@ test("search marks the matching rows in the open pane and clears them again", ()
 // only ever steered the fleet's broom drawer, and the OS-banner switch nested
 // under Notifications. The Experiments pane stays, for the next experiment.
 
-test("the Experiments pane stays last on the rail, with its preamble", () => {
-  withModal("experiments", () => {
-    expect(openPane().id).toBe("set-pane-experiments");
-    // Last, deliberately: nothing in it is load-bearing, so it sits below the
-    // panes that change how the app behaves.
-    expect(shownTabs().at(-1).id).toBe("set-tab-experiments");
-    expect(openPane().querySelector(".settings-pane-blurb")?.textContent)
-      .toContain("off by default");
-  });
+test("the Experiments pane stays last in the schema, with its preamble", () => {
+  // Last, deliberately: nothing in it is load-bearing, so it sits below the
+  // panes that change how the app behaves.
+  const exp = mod.SECTIONS.at(-1);
+  expect(exp.id).toBe("experiments");
+  expect(exp.blurb).toContain("off by default");
 });
 
-test("with nothing in it, the Experiments pane says so and offers no switches", () => {
+test("with nothing in it, the Experiments pane has no rail item, and a deep link to it falls back", () => {
+  expect(mod.SECTIONS.at(-1).fields).toEqual([]);
   withModal("experiments", () => {
-    expect(openPane().querySelectorAll(".settings-check").length).toBe(0);
-    expect(openPane().querySelectorAll("input").length).toBe(0);
-    expect(openPane().textContent).toContain("No experiments right now.");
-    // Nothing stored, so nothing to reset (the CLI pane's rule).
-    expect(openPane().querySelector(".settings-pane-foot")).toBe(null);
+    expect(tab("experiments")).toBeUndefined();
+    expect(openPane().id).toBe("set-pane-appearance");
   });
 });
 
@@ -458,26 +494,37 @@ test("an install whose stored settings still switch the old experiments on opens
   withModal(undefined, () => {
     for (const t of tabs()) t.click(); // every pane builds without throwing
     expect(tab("housekeeping")).toBeUndefined();
-    tab("experiments").click();
-    expect(openPane().querySelectorAll(".settings-check").length).toBe(0);
-    expect(openPane().textContent).toContain("No experiments right now.");
+    expect(tab("experiments")).toBeUndefined();
     for (const q of ["fleet", "notification", "auto-clean", "bell"]) {
       type(q);
       expect([q, shownTabs().map((t) => t.id)]).toEqual([q, []]);
     }
-  });
-  withModal("experiments", () => {
-    expect(openPane().id).toBe("set-pane-experiments");
   });
 });
 
 // ---- deep links and the remembered pane -------------------------------------
 
 test("openSettings(id) deep-links straight to that pane", () => {
-  withModal("lsp", () => {
-    expect(openPane().id).toBe("set-pane-lsp");
-    expect(tab("lsp").getAttribute("aria-selected")).toBe("true");
+  withModal("terminal", () => {
+    expect(openPane().id).toBe("set-pane-terminal");
+    expect(tab("terminal").getAttribute("aria-selected")).toBe("true");
   });
+});
+
+test("the ids of folded panes open the pane their rows went to, on the row", () => {
+  for (const [id, pane, key] of [
+    ["lsp", "editor", "lspEnabled"],
+    ["remote", "general", "remoteServerDir"],
+    ["cli", "general", "cliLink"],
+  ]) {
+    withModal(id, () => {
+      expect([id, openPane().id]).toEqual([id, `set-pane-${pane}`]);
+      expect(tab(pane).getAttribute("aria-selected")).toBe("true");
+      expect(openPane().querySelectorAll(".settings-hit").map((r) => r.dataset.key)).toEqual([key]);
+    });
+  }
+  // What remoteIncident's "set server directory" remedy sends.
+  expect(uistate.getUiState().settingsPane).toBe("general");
 });
 
 test("a pane named by nobody falls back to the first section rather than blank", () => {
@@ -500,16 +547,17 @@ test("a deep link to an already-open modal moves it to that pane", () => {
   mod.openSettings("terminal");
   mod.openSettings("lsp");
   expect(panel().querySelectorAll(".settings-pane").find((p) => !p.hidden).id)
-    .toBe("set-pane-lsp");
+    .toBe("set-pane-editor");
   done().click();
 });
 
 // ---- reset ------------------------------------------------------------------
 
-test("reset this section restores that section's keys and leaves the others alone", () => {
+test("the ⋯ menu's pane reset restores that pane's keys and leaves the others alone", () => {
   settingsMod.setSettings({ termScrollback: 500, editorTabSize: 8 });
   withModal("terminal", () => {
-    const reset = openPane().querySelector(".settings-pane-foot").querySelector("button");
+    const reset = menuItem(/^Reset Terminal to defaults$/);
+    expect(reset.hidden).toBe(false);
     reset.click();
     expect(settingsMod.getSetting("termScrollback")).toBe(settingsMod.DEFAULTS.termScrollback);
     // A neighbouring pane's preference is not this button's business.
@@ -522,7 +570,7 @@ test("reset this section repaints its own controls from the restored values", ()
   withModal("terminal", () => {
     const values = () => openPane().querySelectorAll("input").map((i) => String(i.value));
     expect(values()).toContain("500");
-    openPane().querySelector(".settings-pane-foot").querySelector("button").click();
+    menuItem(/^Reset Terminal/).click();
     // Every control read its value once, at build time, so the pane has to be
     // rebuilt for a reset to be visible rather than only stored.
     expect(values()).not.toContain("500");
@@ -566,18 +614,103 @@ test("no pane asks the backend anything about pairing", () => {
   expect(pairing).toEqual([]);
 });
 
-test("the panes with nothing stored — the CLI link, updates — offer no reset", () => {
-  withModal("cli", () => {
-    expect(openPane().querySelector(".settings-pane-foot")).toBe(null);
+test("a changed row wears a dot and its own Reset, which puts back that row alone", () => {
+  settingsMod.setSettings({ termScrollback: 500, termCursorBlink: false });
+  withModal("terminal", () => {
+    const row = (k) => openPane().querySelectorAll(".settings-row").find((r) => r.dataset.key === k);
+    expect(row("termScrollback").classList.contains("settings-changed")).toBe(true);
+    expect(row("termImages").classList.contains("settings-changed")).toBe(false);
+    row("termScrollback").querySelector(".settings-row-reset").click();
+    expect(settingsMod.getSetting("termScrollback")).toBe(settingsMod.DEFAULTS.termScrollback);
+    expect(settingsMod.getSetting("termCursorBlink")).toBe(false);
+    // Rebuilt from the restored value, and the dot follows.
+    expect(row("termScrollback").querySelector("input").value).toBe(settingsMod.DEFAULTS.termScrollback);
+    expect(row("termScrollback").classList.contains("settings-changed")).toBe(false);
+    // A change made from the control lights the dot without a rebuild.
+    const box = row("termImages").querySelector("input");
+    box.checked = !box.checked;
+    fire(box, "change");
+    expect(row("termImages").classList.contains("settings-changed")).toBe(true);
   });
 });
 
-test("the footer's global reset restores every pane's keys at once", () => {
+test("the status rows — the CLI link, updates — carry no changed-dot or reset", () => {
+  withModal("general", () => {
+    for (const k of ["cliLink", "updates"]) {
+      const row = openPane().querySelectorAll(".settings-row").find((r) => r.dataset.key === k);
+      expect([k, row.querySelector(".settings-row-reset")]).toEqual([k, null]);
+    }
+  });
+});
+
+test("Reset all, in the ⋯ menu, asks first and then restores every pane's keys", async () => {
   settingsMod.setSettings({ termScrollback: 500, editorTabSize: 8 });
-  withModal("terminal", () => {
-    panel().querySelectorAll(".modal-btn").find((b) => b.textContent === "Reset all settings").click();
+  await withModalAsync("terminal", async () => {
+    menuItem(/^Reset all/).click();
+    await settle();
+    const confirm = doc.body.querySelector(".confirm-overlay");
+    expect(confirm).not.toBe(null);
+    expect(settingsMod.getSetting("termScrollback")).toBe(500); // nothing yet
+    confirm.querySelectorAll(".modal-btn").find((b) => b.textContent === "Reset all").click();
+    await settle();
     expect(settingsMod.getSetting("termScrollback")).toBe(settingsMod.DEFAULTS.termScrollback);
     expect(settingsMod.getSetting("editorTabSize")).toBe(settingsMod.DEFAULTS.editorTabSize);
+  });
+});
+
+test("there is no footer: Done sits in the header, and the resets only in the ⋯ menu", () => {
+  withModal("terminal", () => {
+    expect(panel().querySelector(".modal-actions")).toBe(null);
+    expect(panel().querySelector(".settings-head").contains(done())).toBe(true);
+    expect(panel().querySelectorAll(".modal-btn").filter((b) => /reset/i.test(b.textContent))).toEqual([]);
+  });
+});
+
+// ---- controls -----------------------------------------------------------------
+
+test("the theme is a set of swatches, one per shipped theme, that switch it", () => {
+  withModal("appearance", () => {
+    const cards = openPane().querySelectorAll(".settings-theme");
+    expect(cards.length).toBeGreaterThan(3);
+    const latte = cards.find((c) => c.dataset.theme === "catppuccin-latte");
+    latte.click();
+    expect(settingsMod.getSetting("theme")).toBe("catppuccin-latte");
+    expect(latte.getAttribute("aria-checked")).toBe("true");
+    expect(cards.filter((c) => c.getAttribute("aria-checked") === "true").length).toBe(1);
+    expect(openPane().querySelector(".settings-preview")).not.toBe(null);
+  });
+});
+
+test("the cursor shape is a segmented control", () => {
+  withModal("terminal", () => {
+    const seg = openPane().querySelector(".settings-seg");
+    seg.querySelectorAll(".settings-seg-btn").find((b) => b.dataset.value === "bar").click();
+    expect(settingsMod.getSetting("termCursorStyle")).toBe("bar");
+  });
+});
+
+test("a number's stepper moves by its step and stops at its bounds", () => {
+  settingsMod.setSettings({ editorTabSize: 7 });
+  withModal("editor", () => {
+    const row = openPane().querySelectorAll(".settings-row").find((r) => r.dataset.key === "editorTabSize");
+    const [minus, plus] = row.querySelectorAll(".settings-step");
+    plus.click();
+    expect(settingsMod.getSetting("editorTabSize")).toBe(8);
+    plus.click(); // the max is 8
+    expect(settingsMod.getSetting("editorTabSize")).toBe(8);
+    minus.click();
+    expect(settingsMod.getSetting("editorTabSize")).toBe(7);
+  });
+});
+
+test("a long hint carries an ⓘ that opens it; a short one doesn't", () => {
+  withModal("terminal", () => {
+    const row = (k) => openPane().querySelectorAll(".settings-row").find((r) => r.dataset.key === k);
+    expect(row("termCopyOnSelect").querySelector(".settings-info")).toBe(null);
+    const info = row("termBlocks").querySelector(".settings-info");
+    info.click();
+    expect(row("termBlocks").classList.contains("open")).toBe(true);
+    expect(info.getAttribute("aria-expanded")).toBe("true");
   });
 });
 
@@ -612,6 +745,8 @@ test("arrow down and up move to the next and previous section, wrapping", () => 
     expect(openPane().id).toBe("set-pane-terminal");
     fire(rail, "keydown", { key: "ArrowUp" });
     expect(openPane().id).toBe("set-pane-appearance");
+    fire(rail, "keydown", { key: "ArrowUp" });
+    expect(openPane().id).toBe("set-pane-general");
     // Up from the first item lands on the last one.
     fire(rail, "keydown", { key: "ArrowUp" });
     expect(openPane().id).toBe(tabs().at(-1).id.replace("set-tab-", "set-pane-"));
@@ -674,7 +809,7 @@ test("the Editor pane offers AI inline completion — off / on request / automat
   withModal("editor", () => {
     type("inline completion");
     expect(shownTabs().map((t) => t.id)).toEqual(["set-tab-editor"]);
-    const hits = openPane().querySelectorAll(".settings-hit");
+    const hits = resultRows();
     expect(hits.length).toBe(1);
     const sel = hits[0].querySelector("select");
     expect(sel.querySelectorAll("option").map((o) => o.value)).toEqual(["off", "manual", "auto"]);
@@ -749,9 +884,9 @@ test("the quick terminal ships off, and the Terminal pane records its hotkey", (
   withModal("terminal", () => {
     const labels = [...openPane().querySelectorAll(".settings-label")].map((l) => l.textContent);
     expect(labels).toContain("Quick terminal");
-    expect(labels).toContain("Hide quick terminal on focus loss");
+    expect(labels).toContain("Hide when you click away");
     const rows = [...openPane().querySelectorAll(".settings-row")];
-    const row = rows.find((r) => r.querySelector(".settings-label")?.textContent === "Quick terminal hotkey");
+    const row = rows.find((r) => r.dataset.key === "quickHotkey");
     const input = row.querySelector("input");
     expect(input.value).toBe("⌃`");
     const press = (code, mods = {}) =>
@@ -774,7 +909,11 @@ test("the phone's schema drops the desktop-only rows and the panes they emptied"
   const ids = phone.map((s) => s.id);
   expect(ids).not.toContain("cli");
   expect(ids).not.toContain("updates");
-  expect(ids).toContain("experiments"); // empty, and says so
+  expect(ids).not.toContain("experiments"); // empty, so not shown
+  expect(ids).toEqual(["general", "appearance", "terminal", "editor"]); // General keeps the server directory
+  // A group the phone emptied goes with its rows.
+  const general = phone.find((s) => s.id === "general");
+  expect(general.groups.map((g) => g.title)).toEqual(["Remote"]);
   const keys = phone.flatMap((s) => s.fields.map((f) => f.key));
   for (const k of ["tmux", "tmuxOffer", "quickTerminal", "quickHotkey", "quickHideOnBlur",
     "editorHints", "editorGhostText", "editorOpenExternal", "cliLink", "updates"]) {
@@ -785,4 +924,5 @@ test("the phone's schema drops the desktop-only rows and the panes they emptied"
   }
   // The desktop's schema is untouched.
   expect(mod.SECTIONS.find((s) => s.id === "terminal").fields.some((f) => f.key === "tmux")).toBe(true);
+  expect(mod.SECTIONS.find((s) => s.id === "general").groups.length).toBe(3);
 });

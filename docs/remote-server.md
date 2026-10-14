@@ -50,7 +50,7 @@ server needs from a host, and what to do when it can't start.
 
 ## Settings
 
-- **`remote.server_dir`** (Settings ▸ Remote ▸ server directory). Where the
+- **`remote.server_dir`** (Settings ▸ General ▸ Remote ▸ server directory). Where the
   server is installed when `~/.hut_server` can't run programs, such as a
   `noexec` home directory. term.hut tries `$XDG_DATA_HOME/term-hut/server`
   first, then this directory. It must be absolute or start with `~/`, and it
@@ -120,7 +120,7 @@ neither `curl` nor `wget`.
 
 ### Set server directory…
 
-Opens Settings ▸ Remote, where you set `remote.server_dir` to a directory on
+Opens Settings ▸ General on its Remote row, where you set `remote.server_dir` to a directory on
 the host that can run programs and that only you can write to. Retry
 afterwards installs there. It is offered when `~/.hut_server` and
 `$XDG_DATA_HOME/term-hut/server` are both mounted `noexec`, or both refuse to

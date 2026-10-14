@@ -317,11 +317,17 @@ describe.skipIf(!ready)("phone layout", () => {
       const rail = await texts(ui, ".settings-tab");
       expect(rail.some((t) => /CLI|Updates/.test(t))).toBe(false);
       expect(rail.some((t) => /Terminal/.test(t))).toBe(true);
+      // iOS Settings' shape: the list of panes, then a pane over it with a way back.
+      expect(await ui.page.isVisible(".settings-panes")).toBe(false);
       await ui.page.click(".settings-tab:has-text('Terminal')");
+      expect(await ui.page.isVisible(".settings-rail")).toBe(false);
+      expect(await ui.page.textContent(".settings-head .modal-title")).toBe("Terminal");
       const labels = await texts(ui, ".settings-pane .settings-label");
       expect(labels).toContain("Scrollback");
-      for (const gone of ["Quick terminal", "Quick terminal hotkey", "Offer tmux at launch", "Persistent shells"])
+      for (const gone of ["Quick terminal", "Hotkey", "Offer tmux at launch", "tmux"])
         expect(labels).not.toContain(gone);
+      await ui.page.click(".settings-back");
+      expect(await ui.page.isVisible(".settings-rail")).toBe(true);
       await ui.page.click(".settings-tab:has-text('Editor')");
       const ed = await texts(ui, ".settings-pane .settings-label");
       expect(ed).toContain("Word wrap");
@@ -355,6 +361,8 @@ describe.skipIf(!ready)("phone layout", () => {
       await sleep(400); // the sheet's slide-in
       const sheet = await box(".settings-modal");
       expect(Math.round(sheet.y + sheet.height)).toBeLessThanOrEqual(top);
+      // It opens on the list of panes; a pane is what has content to scroll.
+      await ui.page.click(".settings-tab:has-text('Terminal')");
       const panes = await ui.page.$eval(".settings-panes", (e) => ({ scroll: e.scrollHeight, client: e.clientHeight, ov: getComputedStyle(e).overflowY }));
       expect(panes.scroll).toBeGreaterThan(panes.client);
       expect(["auto", "scroll"]).toContain(panes.ov);

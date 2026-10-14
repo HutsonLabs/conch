@@ -371,28 +371,70 @@ html.mobile .qopen { width: 100% !important; max-width: none; border-radius: 0 0
   margin-top: 0; padding-top: var(--m-sat); max-height: 70%; }
 html.mobile .qopen-item { min-height: 44px; font-size: 14.5px; }
 
-/* Settings: the rail becomes a row of chips over the pane, and each field
-   stacks its label over its control. */
-html.mobile .settings-modal { display: flex; flex-direction: column; height: calc(100% - var(--m-sat) - 12px); }
-html.mobile .settings-head { flex-wrap: wrap; }
-html.mobile .settings-head .modal-title { text-align: left; }
-html.mobile .settings-search { width: 100%; order: 2; height: 40px; font-size: 16px; }
-html.mobile .settings-shell { flex-direction: column; height: auto; max-height: none; flex: 1; min-height: 0; gap: 10px; }
-html.mobile .settings-rail { width: auto; flex-direction: row; overflow-x: auto; overflow-y: hidden; gap: 6px;
-  flex: none; scrollbar-width: none; }
-html.mobile .settings-rail::-webkit-scrollbar { display: none; }
-html.mobile .settings-tab { width: auto; flex: none; min-height: 36px; padding: 0 12px; font-size: 14px;
-  border-radius: 8px; background: var(--bg); white-space: nowrap; }
-html.mobile .settings-tab-ic svg { width: 14px; height: 14px; }
-html.mobile .settings-panes { flex: 1; min-height: 0; padding: 0; }
-html.mobile .settings-section { font-size: 11px; }
-html.mobile .settings-row { flex-wrap: wrap; min-height: 44px; gap: 6px 10px; }
-html.mobile .settings-label { font-size: 15px; flex: 1 1 60%; }
-html.mobile .settings-hint, html.mobile .settings-warn { font-size: 12.5px; }
+/* Settings: iOS Settings' shape. The rail is the root list (an icon tile, the
+   title, a chevron); choosing a pane slides it in over the list with a
+   "‹ Settings" back button, and the hints read in full under each label. */
+html.mobile .settings-modal { display: flex; flex-direction: column; width: 100%;
+  height: calc(100% - var(--m-sat) - 12px); max-height: none; background: var(--ctp-crust); }
+html.mobile .settings-head { flex-wrap: wrap; row-gap: 10px; position: relative; min-height: 36px; }
+html.mobile .settings-head .modal-title { text-align: left; font-size: 28px; font-weight: 700;
+  letter-spacing: -0.02em; flex: 1 1 100%; order: 3; }
+html.mobile .settings-more { order: 1; margin-left: auto; }
+html.mobile .settings-head .settings-done { order: 2; flex: none; width: auto; min-height: 0; border: 0;
+  background: transparent; color: var(--accent); font-size: 16px; font-weight: 600; padding: 6px 2px; }
+html.mobile .settings-search { width: 100%; order: 4; height: 38px; font-size: 16px; border-radius: 10px;
+  background: var(--surface); border-color: transparent; }
+html.mobile .settings-more-btn { width: 36px; height: 32px; font-size: 20px; }
+html.mobile .settings-menu-item { min-height: 42px; font-size: 15px; }
+/* In a pane: a back button and a centred title, no large title or search. */
+html.mobile .settings-modal.drilled .settings-back { display: block; order: 0; border: 0; background: transparent;
+  color: var(--accent); font: 16px var(--font-ui); padding: 6px 0; z-index: 1; }
+html.mobile .settings-modal.drilled .settings-head .modal-title { order: 0; position: absolute; left: 0; right: 0;
+  text-align: center; font-size: 16px; font-weight: 600; letter-spacing: 0; pointer-events: none; top: 8px; }
+html.mobile .settings-modal.drilled .settings-search { display: none; }
+html.mobile .settings-modal.drilled:has(.settings-results:not([hidden])) .settings-search { display: block; }
+html.mobile .settings-shell { flex-direction: column; height: auto; max-height: none; flex: 1; min-height: 0; gap: 0; }
+html.mobile .settings-modal.drilled .settings-rail { display: none; }
+html.mobile .settings-modal:not(.drilled) .settings-panes { display: none; }
+html.mobile .settings-rail { width: auto; padding: 0; border: 0; gap: 0; background: var(--bg);
+  border-radius: 12px; overflow: hidden; flex: none; }
+html.mobile .settings-tab { min-height: 48px; padding: 0 14px; font-size: 16px; gap: 12px; border-radius: 0;
+  color: var(--text); background: transparent; }
+html.mobile .settings-tab + .settings-tab .settings-tab-title { box-shadow: 0 -1px 0 var(--border); }
+html.mobile .settings-tab-title { align-self: stretch; display: flex; align-items: center; }
+html.mobile .settings-tab::after { content: "›"; color: var(--ctp-overlay0); font-size: 20px; }
+html.mobile .settings-tab[aria-selected="true"] { background: transparent; }
+html.mobile .settings-tab-ic { width: 29px; height: 29px; border-radius: 7px; justify-content: center;
+  align-items: center; color: var(--ctp-crust) !important; background: var(--ctp-overlay2); }
+html.mobile .settings-tab-ic[data-pane="appearance"] { background: var(--ctp-pink); }
+html.mobile .settings-tab-ic[data-pane="terminal"] { background: var(--ctp-green); }
+html.mobile .settings-tab-ic[data-pane="editor"] { background: var(--ctp-blue); }
+html.mobile .settings-tab-ic svg { width: 17px; height: 17px; }
+html.mobile .settings-panes { flex: 1; min-height: 0; padding: 0 0 24px; }
+html.mobile .settings-pane-title { display: none; }
+html.mobile .settings-group-title { font-size: 12.5px; font-weight: 400; letter-spacing: 0.02em;
+  margin: 22px 0 6px 14px; }
+html.mobile .settings-pane-blurb + .settings-group-title, html.mobile .settings-group-title:first-of-type { margin-top: 8px; }
+html.mobile .settings-card { border: 0; border-radius: 12px; }
+html.mobile .settings-row { min-height: 46px; gap: 10px; padding: 8px 14px; flex-wrap: wrap; }
+html.mobile .settings-label { font-size: 16px; }
+html.mobile .settings-hint, html.mobile .settings-warn { font-size: 12.5px; white-space: normal; }
+html.mobile .settings-info { display: none; }
+html.mobile .settings-changed .settings-row-reset { opacity: 1; font-size: 13px; }
+html.mobile .settings-where { width: 100%; font-size: 12px; }
 html.mobile .settings-input { width: 100%; flex: 1 1 100%; height: 40px; font-size: 16px; box-sizing: border-box; }
-html.mobile .settings-number { width: auto; }
-html.mobile .settings-number .settings-input { width: 96px; flex: none; }
-html.mobile .settings-row input[type="checkbox"] { width: 22px; height: 22px; }
+html.mobile .settings-number .settings-input { width: 64px; flex: none; height: 32px; }
+html.mobile .settings-step { width: 44px; font-size: 18px; }
+html.mobile .settings-slider input { width: 120px; }
+html.mobile .settings-seg-btn { font-size: 13px; padding: 5px 10px; }
+html.mobile .settings-switch { width: 51px; height: 31px; }
+html.mobile .settings-switch::after { width: 27px; height: 27px; top: 2px; left: 2px; background: #fff; }
+html.mobile .settings-switch:checked { background: var(--green); }
+html.mobile .settings-switch:checked::after { transform: translateX(20px); background: #fff; }
+html.mobile .settings-themes { display: flex; overflow-x: auto; padding: 12px; gap: 10px; }
+html.mobile .settings-theme { flex: none; width: 104px; }
+html.mobile .settings-preview { grid-template-columns: 1fr; }
+html.mobile .settings-preview pre + pre { border-left: 0; border-top: 1px solid var(--border); }
 
 /* context menus: the tree menu, at touch height */
 html.mobile .tree-menu { min-width: 220px; border-radius: 10px; padding: 4px; z-index: 120;

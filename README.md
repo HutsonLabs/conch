@@ -255,7 +255,7 @@ branch, then ahead/behind and line changes.
   static, so any distro) and Apple Silicon macOS (`aarch64-apple-darwin`).
 - **Settings.** `remote.upload_binary_over_ssh` downloads on your machine and
   uploads, for hosts with no internet access. `remote.server_dir` (Settings ▸
-  Remote) installs somewhere else when the home directory is mounted `noexec`.
+  General ▸ Remote) installs somewhere else when the home directory is mounted `noexec`.
 - **Terminals don't need it.** SSH terminals use their own channel and tmux,
   so they still work when the server is down. Use one to fix the host.
 - **When it fails,** term.hut retries on its own first, then shows one message

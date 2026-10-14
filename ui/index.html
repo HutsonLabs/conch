@@ -1026,14 +1026,29 @@
       }
 
       /* Settings modal (ui/src/settingsModal.js) — a rail of sections on the
-         left, one mounted pane of label + control rows on the right. Every
-         control applies on change, so there is no Save; "Done" only dismisses. */
-      .settings-modal { width: 40rem; }
+         left, one mounted pane on the right: titled groups of rows on cards.
+         Every control applies on change, so there is no Save; "Done" only
+         dismisses, and the resets live in the ⋯ menu. */
+      .settings-modal { width: 46rem; max-height: 86vh; }
       .settings-modal:focus { outline: none; }
       .settings-head { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.75rem; }
       .settings-head .modal-title { flex: 1; min-width: 0; margin: 0; }
-      .settings-search { flex: none; width: 11rem; }
-      .settings-shell { display: flex; gap: 0.875rem; height: 24rem; max-height: 60vh; }
+      .settings-back { display: none; }
+      .settings-search { flex: none; width: 12rem; }
+      .settings-done { flex: none; }
+      .settings-more { position: relative; flex: none; }
+      .settings-more-btn { border: 0; background: transparent; color: var(--subtext);
+        font: 1rem/1 var(--font-ui); width: 1.75rem; height: 1.5rem; border-radius: 0.375rem; cursor: pointer; }
+      .settings-more-btn:hover, .settings-more-btn[aria-expanded="true"] { background: var(--surface); color: var(--text); }
+      .settings-menu { position: absolute; right: 0; top: calc(100% + 0.25rem); z-index: 5; min-width: 13rem;
+        background: var(--surface); border: 1px solid var(--border); border-radius: 0.5rem; padding: 0.25rem;
+        box-shadow: 0 0.75rem 1.75rem hsla(240, 21%, 4%, 0.45); }
+      .settings-menu[hidden], .settings-menu-item[hidden] { display: none; }
+      .settings-menu-item { display: block; width: 100%; text-align: left; border: 0; background: transparent;
+        color: var(--text); font: 0.75rem var(--font-ui); padding: 0.375rem 0.625rem; border-radius: 0.3125rem; cursor: pointer; }
+      .settings-menu-item:hover, .settings-menu-item:focus-visible { background: var(--accent-sel); outline: none; }
+      .settings-menu-item.danger { color: var(--red); }
+      .settings-shell { display: flex; gap: 0.875rem; height: 30rem; max-height: 68vh; }
       .settings-rail { flex: none; width: 9.5rem; overflow-y: auto; display: flex;
         flex-direction: column; gap: 0.0625rem; padding-right: 0.5rem;
         border-right: 1px solid var(--border); }
@@ -1041,59 +1056,130 @@
         border: 0; background: transparent; color: var(--text-alt); text-align: left;
         font: 0.75rem var(--font-ui); padding: 0.3125rem 0.5rem; border-radius: 0.375rem;
         cursor: pointer; }
-      /* Author `display` beats the UA sheet's [hidden] rule, so the two things
-         that hide — a filtered-out rail item, an unselected pane — say so. */
-      .settings-tab[hidden], .settings-pane[hidden] { display: none; }
+      /* Author `display` beats the UA sheet's [hidden] rule, so the things
+         that hide — a filtered-out rail item, an unselected pane, a count with
+         nothing to count — say so. */
+      .settings-tab[hidden], .settings-pane[hidden], .settings-tab-count[hidden],
+        .settings-hint[hidden], .settings-warn[hidden] { display: none; }
       .settings-tab:hover { background: var(--surface); color: var(--text); }
       .settings-tab[aria-selected="true"] { background: var(--surface); color: var(--text); }
       .settings-tab-ic { flex: none; display: flex; color: var(--subtext); }
       .settings-tab-ic svg { width: 0.75rem; height: 0.75rem; display: block; }
       .settings-tab[aria-selected="true"] .settings-tab-ic { color: var(--accent); }
+      .settings-tab-title { flex: 1; min-width: 0; }
+      .settings-tab-count { font-size: 0.625rem; color: var(--accent); font-variant-numeric: tabular-nums; }
       .settings-panes { flex: 1; min-width: 0; overflow-y: auto; padding-right: 0.25rem; }
       .settings-pane:focus { outline: none; }
-      /* A search hit: the row keeps its layout and gains a lit background that
-         bleeds past its box, so the eye lands on it without the pane reflowing. */
-      .settings-hit { background: var(--surface); border-radius: 0.375rem;
-        box-shadow: 0 0 0 0.25rem var(--surface); }
-      .settings-pane-foot { display: flex; justify-content: flex-end; margin-top: 1rem; }
-      .settings-section { font-size: 0.625rem; text-transform: uppercase;
-        letter-spacing: 0.06em; color: var(--subtext); margin: 0.875rem 0 0.375rem;
-        padding-bottom: 0.25rem; border-bottom: 1px solid var(--border); }
-      .settings-section:first-child { margin-top: 0; }
+      .settings-pane-title { font-size: 0.875rem; font-weight: 600; color: var(--text); margin: 0 0 0.75rem; }
+      .settings-results .settings-pane-title { display: none; }
       /* A pane-level preamble (Experiments): one paragraph of context above the
          switches, so each row's hint can stay about that row alone. */
       .settings-pane-blurb { font-size: 0.6875rem; color: var(--subtext);
         line-height: 1.5; margin: 0 0 0.75rem; padding-right: 4rem; }
-      /* What a pane with no fields shows instead (Experiments, between trials). */
-      .settings-pane-empty { font-size: 0.75rem; color: var(--subtext); padding: 0.5rem 0; }
-      .settings-field { margin-bottom: 0.5rem; }
-      .settings-row { display: flex; align-items: center; gap: 0.5rem; min-height: 1.625rem;
-        margin-bottom: 0.5rem; }
-      .settings-field .settings-row { margin-bottom: 0.125rem; }
-      .settings-label { flex: 1; min-width: 0; font-size: 0.75rem; color: var(--text-alt); }
-      .settings-hint { font-size: 0.625rem; color: var(--subtext); line-height: 1.4;
-        padding-right: 9.375rem; }
-      /* A named font that isn't installed, or a missing default worth a nudge.
-         Same slot as the hint, in yellow — advice, not an error. */
+      .settings-pane-empty { font-size: 0.75rem; color: var(--subtext); padding: 2rem 0; text-align: center; }
+      .settings-group-title { font-size: 0.625rem; font-weight: 600; text-transform: uppercase;
+        letter-spacing: 0.06em; color: var(--subtext); margin: 1rem 0 0.375rem 0.25rem; }
+      .settings-pane-title + .settings-group-title,
+        .settings-pane-blurb + .settings-group-title { margin-top: 0; }
+      .settings-card { background: var(--bg); border: 1px solid var(--border); border-radius: 0.625rem; overflow: hidden; }
+      .settings-row { display: flex; align-items: center; gap: 0.75rem; min-height: 2.5rem;
+        padding: 0.4375rem 0.75rem; }
+      .settings-row + .settings-row { border-top: 1px solid var(--border); }
+      /* A deep-linked row: lit, so the eye lands on it without the pane reflowing. */
+      .settings-hit { background: var(--accent-sel); }
+      .settings-text { flex: 1; min-width: 0; }
+      .settings-labelline { display: flex; align-items: center; gap: 0.375rem; min-height: 1.125rem; }
+      .settings-label { min-width: 0; font-size: 0.75rem; color: var(--text); }
+      .settings-info { flex: none; width: 0.8125rem; height: 0.8125rem; padding: 0; border-radius: 50%;
+        border: 1px solid var(--border-strong); background: transparent; color: var(--subtext);
+        font: 700 0.5rem/1 var(--font-ui); cursor: pointer; }
+      .settings-info:hover, .settings-info[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
+      /* Changed from the default: a dot, and a Reset that shows on hover/focus. */
+      .settings-dot, .settings-row-reset { display: none; }
+      .settings-changed .settings-dot { display: block; flex: none; width: 0.375rem; height: 0.375rem;
+        border-radius: 50%; background: var(--accent); }
+      .settings-changed .settings-row-reset { display: block; border: 0; background: transparent; padding: 0;
+        color: var(--accent); font: 0.625rem var(--font-ui); cursor: pointer; opacity: 0; }
+      .settings-row:hover .settings-row-reset, .settings-row-reset:focus-visible { opacity: 1; }
+      /* One line until its ⓘ opens it; a warning is never clipped. */
+      .settings-hint { font-size: 0.625rem; color: var(--subtext); line-height: 1.45;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .settings-row.open .settings-hint { white-space: normal; }
+      /* A named font that isn't installed, or a missing default worth a nudge —
+         advice, not an error, in yellow. */
       .settings-warn { font-size: 0.625rem; color: var(--yellow); line-height: 1.4;
-        padding-right: 9.375rem; margin-top: 0.125rem; }
-      .settings-input { flex: none; width: 9.375rem; background: var(--bg);
+        margin-top: 0.125rem; white-space: normal; }
+      .settings-where { flex: none; width: 5rem; border: 0; background: transparent; padding: 0;
+        text-align: left; color: var(--accent); font: 600 0.625rem var(--font-ui); cursor: pointer; }
+      .settings-where:hover { text-decoration: underline; }
+      .settings-input { flex: none; width: 10.5rem; background: var(--bg-alt);
         border: 1px solid var(--border-strong); border-radius: 0.375rem; color: var(--text);
         font: 0.75rem var(--font-ui); padding: 0.25rem 0.5rem; }
       .settings-input:focus { outline: none; border-color: var(--accent); }
       .settings-input[aria-invalid="true"] { border-color: var(--red); }
       select.settings-input { cursor: pointer; }
-      .settings-number { flex: none; width: 9.375rem; display: flex; align-items: center; gap: 0.375rem; }
-      .settings-number .settings-input { width: 4.625rem; }
-      .settings-unit { font-size: 0.625rem; color: var(--subtext); }
-      /* The th CLI row: a button in the control column, sized to the slot. */
-      .settings-cli { flex: none; width: 9.375rem; }
-      .settings-cli .modal-btn { width: 100%; }
-      /* Checkboxes can't be stretched to the control column's width, so the
-         box sits at the left of a spacer that keeps the column aligned. */
-      .settings-check { flex: none; width: 9.375rem; display: flex; align-items: center; }
-      .settings-check input { width: 0.875rem; height: 0.875rem; margin: 0;
-        accent-color: var(--accent); cursor: pointer; }
+      .settings-hotkey { width: 6rem; text-align: center; font-family: var(--font-mono); cursor: pointer; }
+      /* The stepper: − value + in one pill, the unit after it. */
+      .settings-number { flex: none; display: flex; align-items: stretch; }
+      .settings-number .settings-input { width: 4.25rem; border-radius: 0; border-left: 0; border-right: 0;
+        text-align: center; font-family: var(--font-mono); -moz-appearance: textfield; }
+      .settings-number .settings-input::-webkit-inner-spin-button,
+        .settings-number .settings-input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+      .settings-step { width: 1.5rem; align-self: stretch; border: 1px solid var(--border-strong);
+        background: var(--surface); color: var(--subtext); font: 0.8125rem/1 var(--font-ui); cursor: pointer; padding: 0; }
+      .settings-step:first-child { border-radius: 0.375rem 0 0 0.375rem; }
+      .settings-number .settings-input + .settings-step { border-radius: 0 0.375rem 0.375rem 0; }
+      .settings-step:hover { color: var(--text); background: var(--border); }
+      .settings-unit { font-size: 0.625rem; color: var(--subtext); min-width: 2.25rem; align-self: center;
+        margin-left: 0.375rem; }
+      .settings-slider { flex: none; display: flex; align-items: center; gap: 0.5rem; }
+      .settings-slider input { width: 9rem; accent-color: var(--accent); margin: 0; }
+      .settings-slider-value { font: 0.6875rem var(--font-mono); color: var(--text); min-width: 2.5rem; text-align: right; }
+      .settings-seg { flex: none; display: flex; background: var(--surface); border: 1px solid var(--border);
+        border-radius: 0.4375rem; padding: 0.125rem; }
+      .settings-seg-btn { border: 0; background: transparent; color: var(--subtext); cursor: pointer;
+        font: 0.6875rem var(--font-ui); padding: 0.125rem 0.625rem; border-radius: 0.3125rem; }
+      .settings-seg-btn[aria-checked="true"] { background: var(--ctp-surface2); color: var(--text); }
+      /* Status rows (the th CLI, tmux, updates): one button in the control slot. */
+      .settings-action { flex: none; }
+      /* A switch drawn over a real checkbox. */
+      .settings-check { flex: none; display: flex; align-items: center; }
+      .settings-switch { -webkit-appearance: none; appearance: none; margin: 0; cursor: pointer; flex: none;
+        position: relative; width: 1.875rem; height: 1.125rem; border-radius: 1rem;
+        background: var(--ctp-surface2); transition: background 0.15s; }
+      .settings-switch::after { content: ""; position: absolute; top: 0.125rem; left: 0.125rem;
+        width: 0.875rem; height: 0.875rem; border-radius: 50%; background: var(--ctp-text);
+        box-shadow: 0 1px 2px hsla(0, 0%, 0%, 0.35); transition: transform 0.15s; }
+      .settings-switch:checked { background: var(--accent); }
+      .settings-switch:checked::after { transform: translateX(0.75rem); background: var(--ctp-crust); }
+      .settings-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      @media (prefers-reduced-motion: reduce) {
+        .settings-switch, .settings-switch::after { transition: none; }
+      }
+      /* Theme swatches over a live terminal + editor sample. */
+      .settings-themes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; padding: 0.75rem; }
+      .settings-theme { border: 2px solid transparent; border-radius: 0.5rem; padding: 0; overflow: hidden;
+        background: var(--surface); cursor: pointer; text-align: left; color: var(--text-alt); }
+      .settings-theme:hover { border-color: var(--border-strong); }
+      .settings-theme[aria-checked="true"] { border-color: var(--accent); }
+      .settings-theme:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      .settings-theme-art { height: 3.25rem; padding: 0.5rem; display: flex; flex-direction: column; gap: 0.25rem; }
+      .settings-theme-art i { display: block; height: 0.3125rem; border-radius: 0.25rem; }
+      .settings-theme-name { display: flex; justify-content: space-between; align-items: baseline;
+        font: 0.6875rem var(--font-ui); padding: 0.3125rem 0.5rem; }
+      .settings-theme-name small { color: var(--subtext); font-size: 0.5625rem; }
+      .settings-preview { display: grid; grid-template-columns: 1fr 1fr; border-top: 1px solid var(--border); }
+      .settings-preview pre { margin: 0; padding: 0.625rem 0.75rem; font-family: var(--font-mono);
+        line-height: 1.5; overflow: hidden; white-space: pre; color: var(--text); }
+      .settings-preview pre + pre { border-left: 1px solid var(--border); }
+      .settings-preview .cap { display: block; font: 600 0.5625rem var(--font-ui); letter-spacing: 0.07em;
+        text-transform: uppercase; color: var(--subtext); margin-bottom: 0.25rem; }
+      .settings-preview .g { color: var(--green); }
+      .settings-preview .m { color: var(--accent); }
+      .settings-preview .b { color: var(--blue); }
+      .settings-results .settings-themes-wrap { padding-top: 0.5rem; }
+      .settings-results .settings-themes-wrap .settings-where { margin-left: 0.75rem; }
+      .settings-themes-wrap + .settings-row { border-top: 1px solid var(--border); }
       .ssh-hint { margin-top: 0.375rem; font-size: 0.625rem; color: var(--subtext); }
 
       .tree-item { display: flex; align-items: center; gap: 0.3125rem; padding: 0.125rem 0.375rem;
