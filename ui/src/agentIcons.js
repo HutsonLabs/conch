@@ -19,11 +19,13 @@ export const SHELL_ICON = SVG(
 const AGENTS = {
   claude: {
     label: "Claude Code",
-    color: "hsl(15, 63%, 62%)",
-    icon: SVG(
-      '<path d="M12 2.5l1.4 6.9l5.9 -4.1l-4.1 5.9l6.9 1.4l-6.9 1.4l4.1 5.9l-5.9 -4.1l-1.4 6.9l-1.4 -6.9l-5.9 4.1l4.1 -5.9l-6.9 -1.4l6.9 -1.4l-4.1 -5.9l5.9 4.1z" />',
-      'fill="currentColor"',
-    ),
+    color: "#d97757",
+    // Claude Code's own pixel mark; wider than tall, so its own viewBox (a
+    // square icon box centres it).
+    icon:
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 161" fill="currentColor">' +
+      '<path d="M223.979 63.79H256v33.087h-32v32.299h-15.861v31.157H192v-31.157h-15.861v31.157H160v-31.157H96v31.157H79.872v-31.157H64v31.157H47.861v-31.157H32v-32.31H0V63.8h32V.333h191.979zM64 63.79h15.872V33.42H64zm112.107 0H192V33.42h-15.893z" />' +
+      "</svg>",
   },
   codex: {
     label: "Codex",
