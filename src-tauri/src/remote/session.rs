@@ -1060,8 +1060,26 @@ fn relay(conn: &SshConn, emit: Emit) -> Emit {
                 edit.insert("conn".into(), conn_json(&conn));
             }
         }
+        if name == "lsp://status" {
+            if let Some(Value::String(key)) = payload.get_mut("key") {
+                *key = hosted_server_key(key, &conn);
+            }
+        }
         emit(name, payload)
     })
+}
+
+/// A host's language-server key (`cmd@root`, hut-core's `Lsp::key`) as the
+/// app names that server: the connection between them
+/// (`cmd@user@host:port:root`, lsp.rs `server_key` and the chip's
+/// launchKey). Relayed verbatim, the chip — waiting on the hosted key —
+/// never heard the server come up and sat on "starting…". The root is the
+/// host's absolute path, so the split is at the `@/` that opens it.
+fn hosted_server_key(key: &str, conn: &SshConn) -> String {
+    match key.find("@/").or_else(|| key.find('@')) {
+        Some(at) => format!("{}@{}:{}", &key[..at], conn.key(), &key[at + 1..]),
+        None => key.to_string(),
+    }
 }
 
 /// The event namespaces hut-server pushes for an SSH workspace: its
@@ -3459,6 +3477,24 @@ mod tests {
         ssh("lsp://apply-edit", json!({ "changes": {} }));
         let edits = events.lock().unwrap().clone();
         assert_eq!(edits[0].1["conn"], json!({ "host": "box" }));
+    }
+
+    /// A host's `lsp://status` reaches the app under the key the app gave
+    /// that server — its connection between command and root — so the
+    /// status chip sees it come up.
+    #[test]
+    fn a_relayed_lsp_status_names_its_host_in_the_key() {
+        let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+        let sink = events.clone();
+        let emit: Emit = Arc::new(move |name: &str, payload: Value| sink.lock().unwrap().push((name.to_string(), payload)));
+        let c = SshConn { host: "box".into(), user: Some("me".into()), port: Some(2299) };
+        let ssh = relay(&c, emit);
+        ssh("lsp://status", json!({ "key": "bun x yaml-language-server --stdio@/home/me/proj", "state": "ready" }));
+        let got = events.lock().unwrap()[0].1.clone();
+        assert_eq!(got, json!({ "key": "bun x yaml-language-server --stdio@me@box:2299:/home/me/proj", "state": "ready" }));
+        let c = conn("box");
+        let cmd = vec!["rust-analyzer".to_string()];
+        assert_eq!(hosted_server_key(&hut_core::lsp::Lsp::key(&cmd, "/srv/x"), &c), crate::lsp::server_key(&cmd, "/srv/x", Some(&c)));
     }
 
     /// T6.1 through the session: a watch registered on the server turns a

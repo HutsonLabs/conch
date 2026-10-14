@@ -562,7 +562,7 @@ impl Target<'_> {
 /// the same server in the same-named directory on two hosts is two servers.
 /// ui/src/lspStatus.js launchKey renders the identical string — it has to,
 /// since the chip matches `lsp://status` events by it.
-fn server_key(cmd: &[String], root: &str, conn: Option<&SshConn>) -> String {
+pub(crate) fn server_key(cmd: &[String], root: &str, conn: Option<&SshConn>) -> String {
     match conn {
         Some(c) => format!("{}@{}:{root}", cmd.join(" "), c.key()),
         None => format!("{}@{root}", cmd.join(" ")),
