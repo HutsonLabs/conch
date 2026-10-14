@@ -69,11 +69,16 @@ const resolve = (cmd) => {
 /// The agent/TUI `cmd` names, or null for a plain shell. tmux reports a
 /// script's interpreter, not the script — Claude Code installed from npm runs
 /// as `node` — so a node process whose title is Claude Code's is Claude too.
+/// The native install runs ~/.local/share/claude/versions/<version>; Linux
+/// sees the name it renames itself to (`claude`), but macOS tmux reads the
+/// kernel's p_comm, which stays the binary's file name — a bare version
+/// (`2.1.296`). No other program names its binary that way.
 export function agentOf(cmd, title = "") {
   if (!cmd) return null;
   const base = String(cmd).split("/").pop().toLowerCase();
   if (AGENTS[base]) return base;
   if ((base === "node" || base === "bun") && /claude/i.test(title)) return "claude";
+  if (/^\d+\.\d+\.\d+$/.test(base)) return "claude";
   return null;
 }
 
