@@ -488,6 +488,14 @@
       html { --sbw: 16.5rem; --sb-gap: 0.5rem; --sb-row: 1.625rem;
         --sb-ease: cubic-bezier(0.32, 0.72, 0, 1); }
       html:not(.mobile) { --sbw-c: min(var(--sbw), 45vw); --titlebar-h: 3.25rem; }
+      /* The traffic lights are drawn by AppKit in points at a fixed spot
+         (lib.rs: centre y = 26, close button at x = 20) and ignore the UI
+         scale, which only scales rem. So in the macOS app everything laid
+         out around them is in px: the row's centre, the crumb row (twice
+         it), the sidebar's top row, and the closed toggle right of the zoom
+         button. The toggle's own size stays rem, and the capsule's slide is
+         the toggle's left edge plus its (rem) width and gap. */
+      html.mac:not(.mobile) { --sb-row: 26px; --titlebar-h: 52px; }
       html.mobile #sb-lead, html.mobile #sb-edge, html.mobile #win-controls-left { display: none !important; }
 
       /* The crumb row: the main column's top 3.25rem, so it starts on the
@@ -514,12 +522,18 @@
          lights and the toggle on macOS, past the lone toggle in a browser or
          a fullscreen window (no lights), and past the toggle group — plus
          any window controls GNOME put on the left — off macOS. */
+      /* A transform reserves no room in the row, so the capsule also takes a
+         margin-right of the same amount while it's slid: the row lays out as
+         if it had moved, the project crumb ellipsizes before the capsule
+         could reach the LSP status or the tools, and only the transform
+         animates. --cap-shift is the slide, per platform. */
+      html { --cap-shift: 6.875rem; }
+      html.mac { --cap-shift: calc(84px + 1.625rem); }
+      html.web, html.fullscreen { --cap-shift: 2.5rem; }
+      html.csd { --cap-shift: calc(var(--wcl-w, 0px) + var(--lead-w, 5.5rem) + 0.625rem); }
       #session-status { flex: 0 1 auto; min-width: 0; transition: transform 0.34s var(--sb-ease); }
-      body:not([data-files="on"]) #session-status { transform: translateX(6.875rem); }
-      html.web body:not([data-files="on"]) #session-status,
-      html.fullscreen body:not([data-files="on"]) #session-status { transform: translateX(2.5rem); }
-      html.csd body:not([data-files="on"]) #session-status {
-        transform: translateX(calc(var(--wcl-w, 0px) + var(--lead-w, 5.5rem) + 0.625rem)); }
+      body:not([data-files="on"]) #session-status { transform: translateX(var(--cap-shift));
+        margin-right: var(--cap-shift); }
       #session-status .crumb { -webkit-app-region: no-drag; flex: none; min-width: 0; height: 1.625rem;
         display: flex; align-items: center; gap: 0.375rem; padding: 0 0.625rem; border: 0;
         border-radius: 99px; background: transparent; color: var(--subtext);
@@ -555,6 +569,7 @@
       /* At the window's left edge a right-aligned tooltip would leave it. */
       #sb-lead .hut-tip { right: auto; left: -0.25rem; }
       body:not([data-files="on"]):not([data-peek]) #sb-lead { left: 5.25rem; }
+      html.mac body:not([data-files="on"]):not([data-peek]) #sb-lead { left: 84px; }
       html.web body:not([data-files="on"]):not([data-peek]) #sb-lead,
       html.fullscreen body:not([data-files="on"]):not([data-peek]) #sb-lead { left: 0.75rem; }
       html.csd #sb-lead { left: calc(var(--sbw-c) - var(--lead-w, 5.5rem) - 0.625rem); }
@@ -588,20 +603,19 @@
          macOS-style app-region builds, and a close button that only moves the
          window is the worst kind of broken. */
       .win-controls { display: none; }
-      html.csd .win-controls { display: flex; align-items: center; gap: 0.25rem;
+      html.csd .win-controls { display: flex; align-items: center; gap: 0.375rem;
         flex: none; -webkit-app-region: no-drag; }
       html.csd #win-controls { margin-left: 0.25rem; }
       html.csd #win-controls-left { margin-right: 0.25rem; }
       html.csd .win-controls:empty, html.csd.fullscreen .win-controls { display: none; }
       .win-controls button { -webkit-app-region: no-drag; width: 1.5rem;
         height: 1.5rem; padding: 0; border: 0; border-radius: 50%;
-        background: var(--bg-alt); color: var(--subtext);
+        background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--subtext);
         display: flex; align-items: center; justify-content: center;
         cursor: pointer; flex: none; }
       .win-controls button[hidden] { display: none; }
-      .win-controls button:hover { background: var(--surface); color: var(--text); }
-      .win-controls button#win-close:hover { background: var(--ctp-red);
-        color: var(--ctp-crust); }
+      .win-controls button:hover { background: color-mix(in srgb, var(--text) 14%, transparent);
+        color: var(--text); }
       .win-controls button:focus-visible { outline: 2px solid var(--accent);
         outline-offset: 1px; }
       /* The project crumb is the one that yields when the row tightens. */
@@ -798,6 +812,27 @@
       }
       @container (max-width: 22.5rem) {
         #tb-tools #palette-btn, #status-lsp { display: none; }
+      }
+      /* With the sidebar closed the slid capsule holds --cap-shift more of
+         the row (its margin-right), so the same steps come that much sooner:
+         6.875rem on macOS, 2.5rem in a browser or fullscreen, the toggle
+         group's ~6.125rem off macOS. (A container query can't read a
+         variable, hence the spelled-out widths.) */
+      @container (max-width: 36.25rem) {
+        html:not(.web):not(.fullscreen) body:not([data-files="on"]) :is(#status-stats, #lsp-progress-text) {
+          display: none; }
+      }
+      @container (max-width: 31.875rem) {
+        html:is(.web, .fullscreen) body:not([data-files="on"]) :is(#status-stats, #lsp-progress-text) {
+          display: none; }
+      }
+      @container (max-width: 29.375rem) {
+        html:not(.web):not(.fullscreen) body:not([data-files="on"]) :is(#tb-tools #palette-btn, #status-lsp) {
+          display: none; }
+      }
+      @container (max-width: 25rem) {
+        html:is(.web, .fullscreen) body:not([data-files="on"]) :is(#tb-tools #palette-btn, #status-lsp) {
+          display: none; }
       }
 
       /* Titlebar menus: glass popovers under their crumb (titlebar.js
@@ -2171,6 +2206,8 @@
       /* The phone has none of these: its toolbar keeps the old row. */
       #sb-top, #tree-head, #sb-foot, #tree-new-btn, .seg-label, .seg-count, .sec-plus { display: none; }
       html:not(.mobile) #sb-top { display: block; flex: none; height: 2.75rem; -webkit-app-region: drag; }
+      /* The traffic lights' row: points, like them (see --sb-row). */
+      html.mac:not(.mobile) #sb-top { height: 44px; }
 
       /* Files / Changes: a segmented control with a sliding thumb. */
       html:not(.mobile) #tree-toolbar { display: block; flex: none; margin: 0.375rem 0.75rem 0.5rem;
@@ -2219,6 +2256,12 @@
         border-radius: 0.3125rem; color: var(--ctp-overlay1); cursor: pointer; }
       html:not(.mobile) #sidebar:hover .sb-sec button,
       html:not(.mobile) #sidebar:hover #git-root .git-section #git-stage-all { opacity: 1; }
+      /* ⇥ reaches them too: focus shows them (and their whole header) the
+         way hover does, with the app's ring. */
+      html:not(.mobile) .sb-sec:focus-within button,
+      html:not(.mobile) #git-root .git-section:focus-within #git-stage-all { opacity: 1; }
+      .sb-sec button:focus-visible, html:not(.mobile) #git-root .git-section #git-stage-all:focus-visible {
+        opacity: 1; outline: 2px solid var(--accent); outline-offset: -1px; }
       .sb-sec button:hover, html:not(.mobile) #git-root .git-section #git-stage-all:hover {
         background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
       html:not(.mobile) .git-section #git-stage-all > svg:first-child { display: none; }
@@ -2237,6 +2280,14 @@
       html:not(.mobile) #sidebar .tree-item .ficon,
       html:not(.mobile) #sidebar .tree-item .ficon svg { width: 0.875rem; height: 0.875rem; }
       html:not(.mobile) #sidebar .tree-children { margin-left: 0.875rem; }
+      /* The disclosure chevron before a folder's icon (an empty slot on a
+         file row), turning a quarter when the folder opens. The phone has
+         none: a whole 40px row is its disclosure. */
+      .tchev { display: none; }
+      html:not(.mobile) #sidebar .tchev { display: block; flex: none; width: 0.75rem; height: 0.75rem;
+        color: var(--ctp-overlay1); transition: transform 0.18s; }
+      html:not(.mobile) #sidebar .tchev svg { display: block; width: 100%; height: 100%; }
+      html:not(.mobile) #sidebar .tree-item[aria-expanded="true"] > .tchev { transform: rotate(90deg); }
       html:not(.mobile) #sidebar .tree-item.tree-err:hover { background: transparent; }
 
       /* Changes rows: name, then its folder dimmed; stage on hover, then the
@@ -2246,7 +2297,8 @@
       html:not(.mobile) #git-root .git-act { display: grid; place-items: center; opacity: 0;
         width: 1.125rem; height: 1.125rem; padding: 0; border-radius: 0.3125rem;
         color: var(--ctp-overlay2); font-size: 0.75rem; line-height: 1; }
-      html:not(.mobile) #git-root .gitem:hover .git-act { opacity: 1; }
+      html:not(.mobile) #git-root .gitem:hover .git-act,
+      html:not(.mobile) #git-root .gitem:focus-within .git-act { opacity: 1; }
       html:not(.mobile) #git-root .git-act:hover { background: color-mix(in srgb, var(--text) 10%, transparent);
         color: var(--text); }
       html:not(.mobile) #git-root .git-act.danger:hover { color: var(--red); }
@@ -2384,6 +2436,31 @@
       .pane-tab .tab-ic[hidden] { display: none; }
       .pane-tab .tab-ic svg { width: 100%; height: 100%; display: block; }
       .panel-header .pane-btn[hidden] { display: none; }
+      /* The desktop's panel header is the mockup's .ph: a 2.25rem row over a
+         hairline, holding compact tabs — sized to their label, 1.625rem tall,
+         a 0.375rem radius, 0.75rem type in --ctp-overlay2, the front one a
+         --surface chip in --text, × at half strength. Icons, git letters,
+         dirty dots, drag, the close and the overflow are the tab strip's as
+         before; only the shape changes. */
+      html:not(.mobile) .pane-header.panel-header { box-sizing: border-box; height: 2.25rem;
+        padding: 0 0.375rem 0 0.625rem; gap: 0.125rem;
+        border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+      html:not(.mobile) .panel-header .panel-num { margin-right: 0.25rem; }
+      /* The breathing room under the hairline (the mockup's 12px over the
+         first line) — on the body, which panels.js measures to lay the
+         shell and the editor over, so both start that far down. */
+      html:not(.mobile) .panel > .panel-body { margin-top: 0.5rem; }
+      html:not(.mobile) .panel-header .pane-tabs { align-items: center; gap: 0.125rem; }
+      html:not(.mobile) .panel .pane-tab { flex: 0 1 auto; min-width: 3.5rem; max-width: 12rem;
+        height: 1.625rem; box-sizing: border-box; gap: 0.375rem; padding: 0 0.375rem 0 0.625rem;
+        border-radius: 0.375rem; font-size: 0.75rem; color: var(--ctp-overlay2); }
+      html:not(.mobile) .panel .pane-tab:hover { color: var(--text); }
+      html:not(.mobile) .panel .pane-tab.active { background: var(--surface); color: var(--text); }
+      html:not(.mobile) .panel .pane-tab .tab-name { flex: 0 1 auto; }
+      html:not(.mobile) .panel .pane-tab .tab-gstat { width: auto; min-width: 0.5rem; }
+      html:not(.mobile) .panel .pane-tab .tab-x { opacity: 0.5; }
+      html:not(.mobile) .panel .pane-tab:hover .tab-x { opacity: 0.8; }
+      html:not(.mobile) .panel-header .pane-btn { color: var(--ctp-overlay2); }
       .panel-body { flex: 1; min-height: 0; }
       /* A tab being dragged (panels.js): where it will land. A panel, or the
          slot a new panel would take, gets a tinted outline and its name; a
@@ -3093,6 +3170,12 @@
     <link rel="stylesheet" href="mobile.css" />
   </head>
   <body data-terminal="on">
+    <!-- The desktop's button layout can put window controls on the left
+         (GNOME Tweaks ▸ Placement); desktopChrome.js moves them here then. It
+         holds the window's top-left corner, ahead of the toggle group — and
+         comes first in the markup too, so ⇥ visits them in the order they
+         read, left to right. -->
+    <div id="win-controls-left" class="win-controls"></div>
     <!-- The sidebar toggle: one element with two homes (docs/mockups/sidebar).
          Open, it ends the sidebar's top row; closed, it sits right of the
          traffic lights (macOS) or at the window's edge. Off macOS
@@ -3107,10 +3190,6 @@
         </svg>
       </button>
     </div>
-    <!-- The desktop's button layout can put window controls on the left
-         (GNOME Tweaks ▸ Placement); desktopChrome.js moves them here then. It
-         holds the window's top-left corner, ahead of the toggle group. -->
-    <div id="win-controls-left" class="win-controls"></div>
     <!-- Peek: with the sidebar closed, the window's left edge slides it back
          over the content (tree.js). -->
     <div id="sb-edge" aria-hidden="true"></div>

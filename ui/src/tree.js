@@ -23,7 +23,7 @@ import { activePath, activeConn, connKey, onAnchorChange, addFolder } from "./an
 import { openInEditor, openDiffInEditor } from "./editor.js";
 import { createDrawing } from "./newDrawing.js";
 import { fileIcon, folderIcon, iconsReady } from "./icons.js";
-import { showMenu, showMenuBelow } from "./menu.js";
+import { closeMenu, showMenu, showMenuBelow } from "./menu.js";
 import { el } from "./dom.js";
 import { toast, confirmDialog, choiceDialog } from "./toast.js";
 import { setPressed, asDialog } from "./a11y.js";
@@ -1246,6 +1246,7 @@ async function deleteSelection(row) {
 function inlineEdit({ container, before, icon, initial, selectBase, commit, onDone }) {
   const row = el("div", "tree-item");
   markRow(row, levelOf(container), false);
+  row.appendChild(el("span", "tchev")); // the chevron's slot, as a file row has
   row.appendChild(iconSpan(icon));
   const field = document.createElement("input");
   field.className = "tree-edit";
@@ -1418,6 +1419,8 @@ function applyEntryMeta(item, entry) {
   }
 }
 
+const TREE_CHEV_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6l-6 6" /></svg>`;
+
 /// Build one row (and, for a dir, its lazy children container + opener).
 function buildRowGroup(dirPath, entry, level) {
   const p = `${dirPath}/${entry.name}`;
@@ -1425,6 +1428,12 @@ function buildRowGroup(dirPath, entry, level) {
   item.dataset.path = p;
   item.dataset.name = entry.name;
   markRow(item, level, entry.isDir);
+  // The disclosure chevron (the mockup's .chev; turns with aria-expanded in
+  // index.html). A file gets the empty slot, so names line up across rows.
+  const chev = el("span", "tchev");
+  chev.setAttribute("aria-hidden", "true");
+  if (entry.isDir) chev.innerHTML = TREE_CHEV_SVG;
+  item.appendChild(chev);
   const icon = el("span", "ficon");
   const node = iconNode(entry.isDir ? folderIcon(entry.name, false) : fileIcon(entry.name));
   if (node) icon.appendChild(node);
@@ -1522,7 +1531,7 @@ function reconcileChildren(container, path, res) {
   selApply(pruneSelection(sel, (p) => rowIndex.has(p)));
   invalidateRows();
   ensureTabStop();
-  if (filterQuery) applyFilterToDom();
+  if (treeQuery) applyFilterToDom();
 }
 
 // --- Mutations -----------------------------------------------------------
@@ -1898,6 +1907,11 @@ function onTreeKey(e) {
 const filterWrap = document.getElementById("tree-filter");
 const filterInput = document.getElementById("tree-filter-input");
 let filterQuery = "";
+// The query the file tree is filtered by. It trails filterQuery while the
+// sidebar is on Changes: there the field narrows the changed files only, and
+// the hidden tree catches up (expanding, and listing over ssh) when it is
+// next shown — never for a view nobody is looking at.
+let treeQuery = "";
 let filterSeq = 0; // drops out-of-order fs_search responses
 let filterDebounce = null;
 let preFilterExpanded = null; // expansion snapshot from before the filter
@@ -1942,6 +1956,7 @@ function closeTreeFilter(refocus) {
   clearTimeout(filterDebounce);
   const hadQuery = !!filterQuery;
   filterQuery = "";
+  treeQuery = "";
   repaintTreeOptions();
   if (filterWrap) {
     if (mobile) filterWrap.hidden = true;
@@ -1975,7 +1990,7 @@ function closeTreeFilter(refocus) {
 /// Hide/show rendered rows for the current query. A directory stays visible
 /// while anything beneath it is; matches carry .filter-hit for the highlight.
 function applyFilterToDom() {
-  const q = filterQuery;
+  const q = treeQuery;
   const walk = (container) => {
     let any = false;
     for (let n = container.firstElementChild; n; n = n.nextElementSibling) {
@@ -2003,11 +2018,11 @@ function applyFilterToDom() {
 /// expand their ancestor directories (lazily listing as needed) so the
 /// matches exist as rows for applyFilterToDom to reveal.
 async function deepFilter() {
-  if (!filterQuery || !rootPath) return;
+  if (!treeQuery || !rootPath) return;
   const seq = ++filterSeq;
   let rels;
   try {
-    rels = await invoke("fs_search", { root: rootPath, query: filterQuery, conn: activeConn() });
+    rels = await invoke("fs_search", { root: rootPath, query: treeQuery, conn: activeConn() });
   } catch {
     return; // shallow filtering already applied; deep misses are non-fatal
   }
@@ -2026,23 +2041,60 @@ async function deepFilter() {
   if (seq === filterSeq) applyFilterToDom();
 }
 
+/// Filter the file tree by the field's current query: the rendered rows at
+/// once, then (after `delay` ms, so typing doesn't search per keystroke) the
+/// deep half that lists the matches' folders.
+function syncTreeFilter(delay) {
+  treeQuery = filterQuery;
+  applyFilterToDom();
+  clearTimeout(filterDebounce);
+  if (treeQuery) filterDebounce = setTimeout(deepFilter, delay);
+}
+
 /// Open or close the file sidebar. The ⌘B toggle and the "No project" switch
 /// (main.js) both come through here, so the body flag, the toolbar button's
 /// pressed state and the deferred tree refresh can never drift apart. Either
-/// way ends a peek: opening pins it, closing drops it.
+/// way ends a peek: opening pins it, closing drops it. Resolves once an
+/// opened tree is up to date (ide.js reveals a file in it).
 export function setFilesSidebar(on) {
   const toggle = document.getElementById("files-toggle");
   const peeking = document.body.dataset.peek !== undefined;
   delete document.body.dataset.peek;
   paintToggle(on);
-  if ((document.body.dataset.files === "on") === on) return;
+  if ((document.body.dataset.files === "on") === on) return Promise.resolve(on && rootEl.loading);
   document.body.dataset.files = on ? "on" : "off";
   toggle?.classList.toggle("active", on);
   if (toggle) setPressed(toggle, on);
-  // It went stale while hidden — hidden roots don't relist. A pinned peek was
-  // already brought up to date when it slid in.
-  if (on && !peeking) refreshTree();
+  // Catch up on what changed while hidden. A pinned peek was already brought
+  // up to date when it slid in.
+  const ready = on && !peeking ? freshenTree() : Promise.resolve(on && rootEl.loading);
   window.dispatchEvent(new Event("resize"));
+  return ready;
+}
+
+/// What the tree missed while it was hidden — hidden trees don't relist.
+/// `treeStale`: the anchor changed (the hidden branch of onAnchorChange threw
+/// the tree away), so it needs rebuilding from scratch. `staleDirs`: listed
+/// directories the fs watcher reported changed while hidden, to re-list in
+/// place. Starts stale: nothing has been rendered yet.
+let treeStale = true;
+let staleDirs = new Set();
+
+/// Bring a tree that is about to show up to date, as cheaply as it can be:
+/// rebuild it only if it's stale, else re-list just the directories that
+/// changed meanwhile (local) or sync the visible ones (remote, which gets no
+/// fs events) — so a peek or a reopen keeps the selection, the clipboard,
+/// the filter and the expansion, and costs nothing when nothing moved.
+function freshenTree() {
+  if (treeStale || rootPath !== (activePath() ?? null)) return refreshTree();
+  const dirs = [...staleDirs];
+  staleDirs = new Set();
+  for (const dir of dirs) {
+    const container = dirContainers.get(dir);
+    if (container?.loading && !container.querySelector(".tree-edit")) reloadDir(dir);
+  }
+  if (activeConn()) return syncOpenDirs();
+  return Promise.resolve();
 }
 
 /// Let the shell slide (index.html: html.sb-anim) for an open, close or peek
@@ -2066,37 +2118,60 @@ function paintToggle(on) {
 
 /// Peek (docs/mockups/sidebar): with the sidebar closed, the pointer at the
 /// window's left edge (#sb-edge, below the top row) slides it back over the
-/// content. Leaving it — anywhere but onto the toggle — slides it away again,
-/// as does Escape; clicking the toggle while it's out pins it open. Never on
-/// the phone, where the sidebar is a pane of its own.
+/// content. Leaving it — anywhere but onto the toggle or a menu it opened —
+/// slides it away again, as does Escape; clicking the toggle while it's out
+/// pins it open. Never on the phone, where the sidebar is a pane of its own.
 function initPeek() {
   const edge = document.getElementById("sb-edge");
   const lead = document.getElementById("sb-lead");
   if (!edge || document.documentElement.classList.contains("mobile")) return;
+  const KEEP = "#sidebar, #sb-lead, #sb-edge, .tree-menu";
   const peeking = () => document.body.dataset.peek !== undefined;
   const unpeek = () => {
     if (!peeking()) return;
     animateShell();
     delete document.body.dataset.peek;
+    document.removeEventListener("pointermove", watch);
+    // A row's menu would be left floating over the content it slid off.
+    if (document.querySelector("body > .tree-menu")) closeMenu();
+  };
+  // mouseleave alone misses a fast flick: the pointer can cross the edge
+  // zone and land on the content before the sliding sidebar is ever under
+  // it, and a menu that hangs past the sidebar's edge has no leave to hear.
+  // So while peeking, any move clear of the sidebar's (final, untransformed)
+  // width that isn't over the sidebar, the toggle or a menu ends the peek.
+  const watch = (e) => {
+    if (e.clientX <= sidebar.offsetWidth + 8) return;
+    if (e.target?.closest?.(KEEP)) return;
+    unpeek();
   };
   edge.addEventListener("mouseenter", () => {
     if (document.body.dataset.files === "on" || peeking()) return;
     animateShell();
     document.body.dataset.peek = "";
-    // Closed, the tree stopped relisting; bring it up to date as it slides in.
-    refreshTree();
+    document.addEventListener("pointermove", watch);
+    // Closed, the tree stopped relisting; catch up on what it missed.
+    freshenTree();
   });
   const leave = (e) => {
-    const to = e.relatedTarget;
-    if (to?.closest?.("#sidebar, #sb-lead, #sb-edge, .tree-menu")) return;
+    if (e.relatedTarget?.closest?.(KEEP)) return;
     unpeek();
   };
+  edge.addEventListener("mouseleave", leave);
   sidebar.addEventListener("mouseleave", leave);
   lead?.addEventListener("mouseleave", leave);
+  // Escape drops a peek — closing a row's menu on the way, so a menu can't
+  // hold it open — and stops there: the shell under the sidebar never sees
+  // it. A modal is its own Escape; a field in the sidebar (the filter, a
+  // rename, the commit message) keeps its own.
   document.addEventListener(
     "keydown",
     (e) => {
-      if (e.key === "Escape" && peeking() && !document.querySelector(".tree-menu, .modal-overlay")) unpeek();
+      if (e.key !== "Escape" || !peeking() || document.querySelector(".modal-overlay")) return;
+      if (e.target?.closest?.("#sidebar input, #sidebar textarea")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      unpeek();
     },
     true,
   );
@@ -2122,6 +2197,8 @@ function renderEmptyState() {
 /// fetch — rows paint as text immediately and icons hydrate when ready.
 export async function setTreeRoot(path) {
   listGate.bump(); // late listings from the previous root must never render
+  treeStale = false;
+  staleDirs = new Set();
   rootPath = path ?? null;
   rootEl.textContent = "";
   dirContainers.clear();
@@ -2287,6 +2364,7 @@ export function initTree() {
     setPressed(filesView, view !== "git");
     setPressed(gitToggle, view === "git");
     paintFilterPlaceholder();
+    if (view !== "git" && treeQuery !== filterQuery) syncTreeFilter(0);
     if (view === "git") {
       renderGitView(); // show current data now; the poke's event repaints if stale
       pokeGit();
@@ -2363,7 +2441,12 @@ export function initTree() {
       const dirs = pendingDirs;
       pendingDirs = new Set();
       pokeGit();
-      if (!sidebarShown() || !rootPath) return;
+      if (!rootPath) return;
+      // Hidden, the tree doesn't relist; it re-lists these when it shows.
+      if (!sidebarShown()) {
+        for (const dir of dirs) staleDirs.add(dir);
+        return;
+      }
       for (const dir of dirs) {
         const container = dirContainers.get(dir);
         // Skip never-listed dirs, and any with an inline create/rename open —
@@ -2483,11 +2566,10 @@ export function initTree() {
   filterInput?.addEventListener("input", () => {
     filterQuery = filterInput.value.trim();
     paintMoreBtn();
-    // In Changes the same query narrows the changed files.
+    // In Changes the same query narrows the changed files — and only them:
+    // the tree catches up when it is shown again (setView).
     if (sidebar.dataset.view === "git") renderGitView();
-    applyFilterToDom();
-    clearTimeout(filterDebounce);
-    if (filterQuery) filterDebounce = setTimeout(deepFilter, 200);
+    else syncTreeFilter(200);
   });
   filterInput?.addEventListener("keydown", (ev) => {
     ev.stopPropagation();
@@ -2513,6 +2595,7 @@ export function initTree() {
       setTreeRoot(anchor?.path ?? null);
     } else {
       listGate.bump();
+      treeStale = true; // freshenTree rebuilds it when it next shows
       rootPath = null;
       rootEl.textContent = "";
       dirContainers.clear();
