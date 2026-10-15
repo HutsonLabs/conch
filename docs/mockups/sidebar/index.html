@@ -194,9 +194,12 @@ main.page{max-width:1240px;margin:0 auto;padding:40px 28px 100px}
 .win[data-sidebar="closed"] .mainc{left:var(--gap)}
 .win.dragging .mainc,.win.dragging #sb-toggle{transition:none}
 
-.tbar{height:52px;flex:none;display:flex;align-items:center;gap:8px;padding-left:0;transition:padding-left .34s cubic-bezier(.32,.72,0,1)}
-.win[data-sidebar="closed"] .tbar{padding-left:110px}
-.win[data-os="linux"][data-sidebar="closed"] .tbar{padding-left:40px}
+.tbar{height:52px;flex:none;display:flex;align-items:center;gap:8px}
+/* the capsule makes room for the lights + toggle by sliding, not by re-laying out the row */
+.tbar>.cap:first-child{transition:transform .34s cubic-bezier(.32,.72,0,1)}
+.win[data-sidebar="closed"] .tbar>.cap:first-child{transform:translateX(110px)}
+.win[data-os="linux"][data-sidebar="closed"] .tbar>.cap:first-child{transform:translateX(40px)}
+.win.dragging .tbar>.cap:first-child{transition:none}
 .tbar .sp{flex:1}
 
 /* server › project › branch: one glass capsule, left-aligned on the panel's edge */
