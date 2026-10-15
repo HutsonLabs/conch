@@ -5974,6 +5974,7 @@ dependencies = [
  "clap",
  "futures-util",
  "gio",
+ "gtk",
  "hut-client",
  "hut-core",
  "hut-proto",

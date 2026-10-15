@@ -21,6 +21,7 @@ import { toast, confirmDialog, choiceDialog } from "./toast.js";
 import { showMenu } from "./menu.js";
 import { openQuickOpen } from "./quickopen.js";
 import { activeTermId, activeOsc7 } from "./terminals.js";
+import { initDesktopChrome } from "./desktopChrome.js";
 
 const pathBtn = () => document.getElementById("status-path");
 const pathText = () => document.getElementById("status-path-text");
@@ -610,6 +611,9 @@ function initWindowControls() {
   };
   syncMax();
   win.onResized?.(syncMax);
+  // Where the buttons go and what clicks on the bar do are the desktop's
+  // call (GNOME Tweaks) — Linux only; elsewhere the order above stands.
+  if (document.documentElement.classList.contains("round")) initDesktopChrome(win, { invoke, listen });
 }
 
 /// Open the git view in the file sidebar (showing the sidebar if it's shut).

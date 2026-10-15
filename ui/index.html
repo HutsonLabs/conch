@@ -67,8 +67,13 @@
       // and one frame of the wrong padding is exactly what this script exists
       // to avoid.
       if (!window.__TAURI__) document.documentElement.classList.add("web");
-      else if (!/Mac|iP(hone|ad|od)/.test(navigator.platform || navigator.userAgent))
+      else if (!/Mac|iP(hone|ad|od)/.test(navigator.platform || navigator.userAgent)) {
         document.documentElement.classList.add("csd");
+        // Linux builds its window transparent and leaves the corners to us
+        // (html.round, desktop_chrome.rs) — not Windows, whose window isn't.
+        if (/Linux/.test(navigator.platform || navigator.userAgent) && !/Android/.test(navigator.userAgent))
+          document.documentElement.classList.add("round");
+      }
       // The phone layout (html.mobile, ui/mobile.css): the iOS/Android app, or
       // any page with ?mobile=1. Same rule as src/platform.js mobileFromEnv
       // (ui/test/platform.test.js runs this script against it).
@@ -166,6 +171,17 @@
            floor those need (3.5:1 on --bg-alt, 3.3:1 on --bg) without
            coarsening every edge in the app. */
         --border-strong: var(--ctp-overlay0);
+        /* Corner radii — one scale, GNOME's (libadwaita's) own: a 12px window,
+           12px for what sits in it as a card (panels, the file tree, the start
+           screen, drop targets), half that for a control on those (tabs,
+           titlebar chips, header buttons). Two sizes in a 2:1 step read as one
+           family; the five near-misses they replaced (16, 7, 6, 5, 4px) read
+           as each being slightly off. --r-window is only drawn where we round
+           the window ourselves (html.round) and must match WINDOW_RADIUS_PX in
+           src-tauri/src/desktop_chrome.rs, where GTK shapes the shadow. */
+        --r-window: 0.75rem;
+        --r-panel: 0.75rem;
+        --r-control: 0.375rem;
         /* The titlebar's height, which #main's top inset has to match exactly
            — it is positioned below it, not after it. */
         --titlebar-h: 2.125rem;
@@ -242,6 +258,17 @@
       html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden;
         font-family: var(--font-ui);
         color: var(--text); }
+      /* The Linux window rounds its own corners (html.round; GTK draws the
+         shadow around them — src-tauri/src/desktop_chrome.rs). The window is
+         transparent, so the page clips itself to the radius: clip-path rather
+         than overflow, because it clips position:fixed descendants too (the
+         dialogs' scrims). html keeps a transparent background IMAGE so body's
+         color is not propagated to the canvas, which no clip reaches. Square
+         again when the window is maximized, tiled or fullscreen (html.square,
+         titlebar.js), as every other window is. */
+      html.round { background: linear-gradient(transparent, transparent); }
+      html.round body { clip-path: inset(0 round var(--r-window)); }
+      html.round.square body, html.round.fullscreen body { clip-path: none; }
 
       /* Keyboard focus, app-wide. :focus-visible only paints for keyboard
          navigation, so this costs a mouse user nothing — and without it there
@@ -329,32 +356,37 @@
          no window to close. Fullscreen hides them for the same reason the left
          strip collapses — the desktop's own controls are gone too.
 
-         Sized and ordered like GNOME's: a 1.5rem circle each, close last, and
-         a round hover plate rather than a rectangle, so the row reads as
-         window chrome and not as three more app buttons. no-drag matters here
+         Sized like GNOME's: a 1.5rem circle each, and a round hover plate
+         rather than a rectangle, so the row reads as window chrome and not as
+         three more app buttons. Which buttons show, in what order and on which
+         side is the desktop's button layout (GNOME Tweaks), applied live by
+         titlebar.js; left-side ones move into #win-controls-left. no-drag matters here
          — without it the titlebar's drag region would swallow the click on
          macOS-style app-region builds, and a close button that only moves the
          window is the worst kind of broken. */
-      #win-controls { display: none; }
-      html.csd #win-controls { display: flex; align-items: center; gap: 0.25rem;
-        margin-left: 0.25rem; flex: none; -webkit-app-region: no-drag; }
-      html.csd.fullscreen #win-controls { display: none; }
-      #win-controls button { -webkit-app-region: no-drag; width: 1.5rem;
+      .win-controls { display: none; }
+      html.csd .win-controls { display: flex; align-items: center; gap: 0.25rem;
+        flex: none; -webkit-app-region: no-drag; }
+      html.csd #win-controls { margin-left: 0.25rem; }
+      html.csd #win-controls-left { margin-right: 0.25rem; }
+      html.csd .win-controls:empty, html.csd.fullscreen .win-controls { display: none; }
+      .win-controls button { -webkit-app-region: no-drag; width: 1.5rem;
         height: 1.5rem; padding: 0; border: 0; border-radius: 50%;
         background: var(--bg-alt); color: var(--subtext);
         display: flex; align-items: center; justify-content: center;
         cursor: pointer; flex: none; }
-      #win-controls button:hover { background: var(--surface); color: var(--text); }
-      #win-controls button#win-close:hover { background: var(--ctp-red);
+      .win-controls button[hidden] { display: none; }
+      .win-controls button:hover { background: var(--surface); color: var(--text); }
+      .win-controls button#win-close:hover { background: var(--ctp-red);
         color: var(--ctp-crust); }
-      #win-controls button:focus-visible { outline: 2px solid var(--accent);
+      .win-controls button:focus-visible { outline: 2px solid var(--accent);
         outline-offset: 1px; }
       #session-status { display: flex; align-items: center; gap: 0.375rem; min-width: 0;
         font-size: 0.6875rem; color: var(--text-alt); flex: 1; }
       #status-path { -webkit-app-region: no-drag; display: flex; align-items: center;
         gap: 0.25rem; min-width: 0; border: 0; background: var(--bg-alt);
         color: var(--text-alt); font: 0.6875rem var(--font-ui); padding: 0.375rem 0.75rem;
-        border-radius: 0.3125rem; cursor: pointer; }
+        border-radius: var(--r-control); cursor: pointer; }
       #status-path:hover { background: var(--bg-alt-2); color: var(--text); }
       #status-path-text { overflow: hidden; text-overflow: ellipsis;
         white-space: nowrap; direction: rtl; text-align: left; }
@@ -406,7 +438,7 @@
       #session-status.offline #status-stats { opacity: 0.5; }
       #status-git { -webkit-app-region: no-drag; display: none; align-items: center;
         gap: 0.1875rem; border: 0; background: var(--bg-alt); color: var(--text-alt);
-        font: 0.6875rem var(--font-ui); padding: 0.375rem 0.75rem; border-radius: 0.3125rem; cursor: pointer;
+        font: 0.6875rem var(--font-ui); padding: 0.375rem 0.75rem; border-radius: var(--r-control); cursor: pointer;
         white-space: nowrap; min-width: 0; overflow: hidden; }
       #status-git:hover { background: var(--bg-alt-2); color: var(--text); }
       #status-git svg { font-size: 0.875rem; flex: none; }
@@ -414,7 +446,7 @@
          click opens the git view. */
       #status-stats { -webkit-app-region: no-drag; display: flex; align-items: center;
         gap: 0.25rem; border: 0; background: var(--bg-alt); color: var(--text-alt);
-        font: 0.6875rem var(--font-ui); padding: 0.375rem 0.75rem; border-radius: 0.3125rem;
+        font: 0.6875rem var(--font-ui); padding: 0.375rem 0.75rem; border-radius: var(--r-control);
         cursor: pointer; white-space: nowrap; flex: none; }
       #status-stats[hidden] { display: none; }
       #status-stats:hover { background: var(--bg-alt-2); color: var(--text); }
@@ -446,7 +478,7 @@
          Click opens its menu (install / restart / the command / toggle). */
       #status-lsp { -webkit-app-region: no-drag; display: flex; align-items: center;
         gap: 0.25rem; border: 0; background: var(--bg-alt); color: var(--text-alt);
-        font: 0.6875rem var(--font-ui); padding: 0.375rem 0.75rem; border-radius: 0.3125rem;
+        font: 0.6875rem var(--font-ui); padding: 0.375rem 0.75rem; border-radius: var(--r-control);
         cursor: pointer; white-space: nowrap; flex: none; }
       #status-lsp[hidden] { display: none; }
       #status-lsp:hover { background: var(--bg-alt-2); color: var(--text); }
@@ -469,7 +501,7 @@
       #lsp-progress { -webkit-app-region: no-drag; display: flex; align-items: center;
         gap: 0.375rem; flex: none; min-width: 0; max-width: 24rem; background: var(--bg-alt);
         color: var(--text-alt); font: 0.6875rem var(--font-ui);
-        padding: 0.25rem 0.375rem 0.25rem 0.625rem; border-radius: 0.3125rem; }
+        padding: 0.25rem 0.375rem 0.25rem 0.625rem; border-radius: var(--r-control); }
       #lsp-progress[hidden] { display: none; }
       #lsp-progress-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       /* Fill = servers done over total; a step's own progress is unknowable
@@ -627,7 +659,7 @@
       #sidebar { width: 13.75rem; max-width: 45vw; flex: none; display: none;
         flex-direction: column;
         background: var(--bg-alt); overflow: hidden; padding: 0.375rem 0.25rem; font-size: 0.75rem;
-        border-radius: 1rem; }
+        border-radius: var(--r-panel); }
       body[data-files="on"] #sidebar { display: flex; }
       #tree-root { flex: 1; min-height: 0; overflow-y: auto; }
 
@@ -1250,8 +1282,8 @@
         border: 1px solid var(--bg);
         border-radius: 0.3125rem; }
       #tree-tabs button { border-radius: 0; padding: 0.125rem 0.375rem; }
-      #tree-tabs button:first-child { border-radius: 0.25rem 0 0 0.25rem; }
-      #tree-tabs button:last-child { border-radius: 0 0.25rem 0.25rem 0; }
+      #tree-tabs button:first-child { border-radius: var(--r-control) 0 0 var(--r-control); }
+      #tree-tabs button:last-child { border-radius: 0 var(--r-control) var(--r-control) 0; }
       /* Outside a repo (tree.js setGitAvailable): dimmed, inert, and the
          tooltip says why. It opens rightward — the tab sits at the sidebar's
          left edge — and wraps, since the sidebar can be narrow. */
@@ -1546,7 +1578,7 @@
         padding: 0 0.5rem 0.5rem 0.5rem; box-sizing: border-box; }
       #panes { flex: 1; min-width: 0; display: grid; }
       #terminal-pane { min-width: 0; min-height: 0; position: relative; display: none;
-        flex-direction: column; background: var(--bg-alt); border-radius: 1rem;
+        flex-direction: column; background: var(--bg-alt); border-radius: var(--r-panel);
         padding: 0 0 0.5rem; box-sizing: border-box; overflow: hidden; }
       body[data-terminal="on"] #terminal-pane { display: flex; }
       /* The header eats the pane's old top padding, so the grid xterm measures
@@ -1770,7 +1802,7 @@
         margin: 0 0.625rem 0.375rem; }
       .pane-tabs[data-count="0"], .pane-tabs[data-count="1"] { display: none; }
       .pane-tab { flex: 1 1 0; min-width: 0; display: flex; align-items: center;
-        gap: 0.25rem; padding: 0.1875rem 0.25rem 0.1875rem 0.5625rem; border-radius: 0.4375rem; font-size: 0.6875rem;
+        gap: 0.25rem; padding: 0.1875rem 0.25rem 0.1875rem 0.5625rem; border-radius: var(--r-control); font-size: 0.6875rem;
         color: var(--subtext); background: var(--bg); cursor: pointer;
         user-select: none; }
       .pane-tab:hover { color: var(--text-alt); }
@@ -1812,7 +1844,7 @@
       .xterm .xterm-scrollable-element > .scrollbar { background: transparent; }
       /* Editor pane */
       #editor-pane { min-width: 0; min-height: 0; position: relative; display: none;
-        flex-direction: column; background: var(--bg-alt); border-radius: 1rem;
+        flex-direction: column; background: var(--bg-alt); border-radius: var(--r-panel);
         overflow: hidden; }
       body[data-editor="on"] #editor-pane { display: flex; }
 
@@ -1821,7 +1853,7 @@
          one reads as the pane emptying rather than the app breaking; one
          quiet column of rows, each with the key that does the same thing. */
       #start-screen { display: none; grid-area: 1 / 1; min-width: 0; min-height: 0;
-        background: var(--bg-alt); border-radius: 1rem; overflow: auto;
+        background: var(--bg-alt); border-radius: var(--r-panel); overflow: auto;
         outline: none; }
       #panes[data-count="0"] #start-screen { display: flex; animation: ss-in 0.15s ease-out; }
       @keyframes ss-in { from { opacity: 0; } to { opacity: 1; } }
@@ -1887,7 +1919,7 @@
       .pane-moving-src { opacity: 0.55; }
       body.pane-moving, body.pane-moving * { cursor: grabbing !important; user-select: none; }
       #snap-overlay { position: fixed; z-index: 40; display: none; pointer-events: none;
-        border: 1.5px solid var(--accent); border-radius: 0.75rem;
+        border: 1.5px solid var(--accent); border-radius: var(--r-panel);
         background: color-mix(in srgb, var(--accent) 14%, transparent); box-sizing: border-box;
         transition: top 0.1s ease, left 0.1s ease, width 0.1s ease, height 0.1s ease; }
       /* Panels (ui/src/panels.js), the desktop's pane area: up to four
@@ -1900,14 +1932,19 @@
       body.panels #start-screen { position: absolute; inset: 0; }
       .panel-grid { position: absolute; inset: 0; }
       .panel { position: absolute; display: flex; flex-direction: column; box-sizing: border-box;
-        background: var(--bg-alt); border-radius: 1rem; overflow: hidden;
+        background: var(--bg-alt); border-radius: var(--r-panel); overflow: hidden;
         outline: 1px solid transparent; outline-offset: -1px; transition: outline-color 0.15s ease; }
       .panel[hidden] { display: none; }
       /* Focus: a subtle accent edge on the panel with the keyboard, and the
          others dimmed a little (.dim below). Neither with one panel. */
       #panes:not([data-count="1"]) .panel.focus {
         outline-color: color-mix(in srgb, var(--accent) 32%, transparent); }
-      .panel-header { padding: 0.5rem 0.625rem 0.375rem 0.75rem; gap: 0.375rem;
+      /* The sides match the shells' inset (panels.js rectOf, 0.625rem), so a
+         panel's first tab starts on the terminal's left margin and its last
+         button ends on the right one. Two classes: .pane-header, later in
+         this sheet, sets its own 1rem sides, and at equal specificity it won
+         — which put the tabs 6px right of the text below them. */
+      .pane-header.panel-header { padding: 0.5rem 0.625rem 0.375rem; gap: 0.375rem;
         transition: opacity 0.15s ease; }
       #panes:not([data-count="1"]) .panel:not(.focus) .panel-header { opacity: 0.75; }
       .panel-num { flex: none; width: 1.0625rem; height: 1.0625rem; border-radius: 0.3125rem;
@@ -1933,7 +1970,7 @@
          tab row gets a caret between tabs. */
       .panel-drop { position: fixed; z-index: 40; pointer-events: none; box-sizing: border-box;
         display: flex; align-items: center; justify-content: center;
-        border: 1.5px dashed color-mix(in srgb, var(--accent) 70%, transparent); border-radius: 0.75rem;
+        border: 1.5px dashed color-mix(in srgb, var(--accent) 70%, transparent); border-radius: var(--r-panel);
         background: color-mix(in srgb, var(--accent) 12%, transparent);
         transition: top 0.1s ease, left 0.1s ease, width 0.1s ease, height 0.1s ease; }
       .panel-drop[hidden] { display: none; }
@@ -2211,7 +2248,7 @@
       @container (max-width: 11.875rem) { #editor-header .pane-btn.nav { display: none; } }
       .pane-btn { flex: none; display: flex; align-items: center; border: 0;
         background: transparent; color: var(--subtext); padding: 0.125rem;
-        border-radius: 0.3125rem; cursor: pointer; }
+        border-radius: var(--r-control); cursor: pointer; }
       .pane-btn svg { width: 0.9375rem; height: 0.9375rem; display: block; }
       .pane-btn:hover:not(:disabled) { background: var(--surface); }
       .pane-close:hover { color: var(--red); }
@@ -2637,6 +2674,9 @@
   </head>
   <body data-terminal="on">
     <header id="titlebar" data-tauri-drag-region>
+      <!-- The desktop's button layout can put window controls on the left
+           (GNOME Tweaks ▸ Placement); titlebar.js moves them here then. -->
+      <div id="win-controls-left" class="win-controls"></div>
       <button id="files-toggle" title="File tree" aria-label="File tree">
         <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24"
           fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -2703,7 +2743,7 @@
            we build off macOS. Present in the markup on every platform and
            revealed by html.csd alone, so there is no build-time split of this
            file; titlebar.js wires them. -->
-      <div id="win-controls">
+      <div id="win-controls" class="win-controls">
         <button id="win-min" title="Minimize" aria-label="Minimize">
           <svg xmlns="http://www.w3.org/2000/svg" width="0.75em" height="0.75em" viewBox="0 0 16 16"
             fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round">

@@ -103,6 +103,9 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 # through tauri's gtk.
 [target.'cfg(target_os = "linux")'.dependencies]
 gio = "0.18"
+# The window frame and the desktop's titlebar settings (src/desktop_chrome.rs).
+# Already in the graph through tauri.
+gtk = "0.18"
 
 [profile.release]
 lto = true

@@ -21,6 +21,8 @@ mod assets;
 mod claude;
 mod cli;
 mod complete;
+#[cfg(target_os = "linux")]
+mod desktop_chrome;
 mod disclaim;
 mod fonts;
 mod hostspawn;
@@ -2132,6 +2134,13 @@ fn main_window_config(app: &tauri::AppHandle) -> tauri::utils::config::WindowCon
         // window list, and an entry with no name there is just a blank row.
         config.title = "term.hut".into();
     }
+    // Linux rounds the window's corners itself (desktop_chrome), so the
+    // window must be able to show through them: an RGBA visual, chosen here
+    // because GTK only takes one before the window exists.
+    #[cfg(target_os = "linux")]
+    {
+        config.transparent = true;
+    }
     config
 }
 
@@ -2198,6 +2207,8 @@ fn open_window(app: &tauri::AppHandle) {
     });
     match built {
         Ok(w) => {
+            #[cfg(target_os = "linux")]
+            desktop_chrome::adopt(&w);
             let _ = w.show();
             let _ = w.set_focus();
             web::refresh_state_file(app);
@@ -2289,6 +2300,8 @@ fn create_main_window(app: &tauri::AppHandle) {
             // after upgrading. macOS is decorated either way, so it loses
             // nothing.
             let _ = w.restore_state(StateFlags::all() - StateFlags::DECORATIONS);
+            #[cfg(target_os = "linux")]
+            desktop_chrome::adopt(&w);
             // In the handoff case macOS activated the process the user
             // double-clicked — which forwarded here and exited. Nothing else
             // will ever raise this window, so do it explicitly.
@@ -2768,6 +2781,8 @@ pub fn run() {
             gui_windows,
             #[cfg(desktop)]
             open_new_window,
+            #[cfg(target_os = "linux")]
+            desktop_chrome::desktop_chrome,
             #[cfg(desktop)]
             quick::quick_terminal_configure,
             #[cfg(desktop)]
