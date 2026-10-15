@@ -63,6 +63,7 @@ import {
   settings,
   onSettingsChange,
   applyCssSettings,
+  applyGlass,
   termFontPx,
   monoStack,
   uiStack,
@@ -104,6 +105,7 @@ window.addEventListener("theme-changed", () => {
 // measures its cell grid and derives its colors.
 applyThemeSettings();
 applyCssSettings();
+applyGlass();
 
 // No font is bundled: both stacks name families from the user's own install, and
 // WebKit can't see the ones in ~/Library/Fonts unless we load them off disk
@@ -334,6 +336,7 @@ function initSettings() {
     // The app scale is CSS for the chrome but a concrete px number for xterm,
     // so a uiScale change touches both.
     if ("uiScale" in changed) applyCssSettings();
+    if ("reduceTransparency" in changed) applyGlass();
     if ("termFontSize" in changed || "uiScale" in changed)
       applyTermOptions({ fontSize: termFontPx() });
     if ("termCursorStyle" in changed) applyTermOptions({ cursorStyle: all.termCursorStyle });

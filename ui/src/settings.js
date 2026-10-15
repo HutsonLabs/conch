@@ -24,6 +24,11 @@ export const DEFAULTS = {
   fontMono: "", // "" = the Maple Mono NF stack from :root
   fontUi: "", // "" = the Avenir Next stack from :root
   uiScale: 100, // percent; scales the whole app via the root font-size
+  // Swap every glass surface (the sidebar, the capsules, the translucent
+  // panels, the wall behind them) for its opaque fallback. "system" follows
+  // the OS's own Reduce transparency (prefers-reduced-transparency); see
+  // glassMode / applyGlass below.
+  reduceTransparency: "system", // system | on | off
   termFontSize: isMobile ? 12 : 13, // a phone wants the columns
   editorFontSize: 13,
   // Terminal
@@ -312,6 +317,28 @@ export function applyCssSettings() {
   // number is still "px at 100%".
   root.style.setProperty("--editor-font-size", `${cache.editorFontSize / 16}rem`);
 }
+
+/// The material the glass surfaces wear: "solid" when transparency is
+/// reduced — asked for here ("on"), or by the OS while following it
+/// ("system", the default, with `systemReduces` the media query's answer) —
+/// else "frost". An unknown stored value follows the system. Pure, for tests.
+export function glassMode(pref, systemReduces) {
+  if (pref === "on") return "solid";
+  if (pref === "off") return "frost";
+  return systemReduces ? "solid" : "frost";
+}
+
+const reduceQuery = globalThis.matchMedia?.("(prefers-reduced-transparency: reduce)") ?? null;
+
+/// Paint the glass mode as html[data-glass] (index.html keys every glass
+/// surface's opaque fallback off `[data-glass="solid"]`). Called at boot and
+/// on a reduceTransparency change; the OS setting is followed live.
+export function applyGlass() {
+  document.documentElement.dataset.glass = glassMode(cache.reduceTransparency, !!reduceQuery?.matches);
+}
+reduceQuery?.addEventListener?.("change", () => {
+  if (typeof document !== "undefined") applyGlass();
+});
 
 /// The terminal's font size in device px. xterm sizes its canvas off a raw
 /// number rather than the CSS cascade, so the app scale is folded in here —

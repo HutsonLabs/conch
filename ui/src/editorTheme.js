@@ -123,9 +123,18 @@ export const themeSpec = {
   "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection":
     { backgroundColor: C.sel },
   ".cm-activeLine": { backgroundColor: "var(--active-line)" },
-  // Opaque, matching the pane: with wrap off, code scrolls horizontally
-  // beneath the gutter and must not show through the line numbers.
-  ".cm-gutters": { backgroundColor: "var(--bg-alt)", color: C.gutter, border: "none" },
+  // The gutter wears the panel itself: transparent on the desktop's glass
+  // panel while lines wrap, so the tint runs unbroken behind the numbers.
+  // With wrap off, code scrolls horizontally beneath the gutter and must not
+  // show through the line numbers, so there it takes a coat of the panel's
+  // own material (--editor-gutter-cover; index.html sets both per surface —
+  // the phone's --bg-alt pane, the glass panel, the solid one).
+  ".cm-gutters": { backgroundColor: "var(--editor-gutter-bg, var(--bg-alt))", color: C.gutter, border: "none" },
+  "&:not(:has(.cm-lineWrapping)) .cm-gutters": {
+    backgroundColor: "var(--editor-gutter-cover, var(--bg-alt))",
+    backdropFilter: "var(--editor-gutter-filter, none)",
+    WebkitBackdropFilter: "var(--editor-gutter-filter, none)",
+  },
   ".cm-activeLineGutter": { backgroundColor: "transparent", color: C.subtext },
   ".cm-lineNumbers .cm-gutterElement": { padding: "0 0.5rem 0 0.75rem" },
   ".cm-foldPlaceholder": { backgroundColor: C.surface, border: "none", color: C.subtext },

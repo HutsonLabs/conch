@@ -69,6 +69,33 @@ describe("registry integrity", () => {
   });
 });
 
+// The glass tokens are derived per theme, but Mocha and Latte must come out as
+// docs/mockups/sidebar/index.html authors them (the mockup is the spec).
+describe("glass tokens", () => {
+  const glass = (id) => Object.fromEntries(
+    Object.entries(resolveTheme(id).tokens).filter(([k]) => /^--(glass|wall)-/.test(k)));
+  test("Mocha smokes exactly as the mockup's dark window", () => {
+    expect(glass("catppuccin-mocha")).toEqual({
+      "--glass-tint": "hsla(240, 21%, 14%, 0.48)", "--glass-rim": "hsla(0, 0%, 100%, 0.13)",
+      "--glass-edge": "hsla(0, 0%, 100%, 0.07)", "--glass-shade": "hsl(240, 40%, 2%)",
+      "--wall-a": "hsla(267, 84%, 62%, 0.42)", "--wall-b": "hsla(199, 76%, 52%, 0.3)",
+      "--wall-c": "hsla(343, 81%, 60%, 0.22)",
+    });
+  });
+  test("Latte frosts exactly as the mockup's light window", () => {
+    expect(glass("catppuccin-latte")).toEqual({
+      "--glass-tint": "hsla(0, 0%, 100%, 0.52)", "--glass-rim": "hsla(0, 0%, 100%, 0.75)",
+      "--glass-edge": "hsla(230, 20%, 40%, 0.14)", "--glass-shade": "hsl(230, 30%, 30%)",
+      "--wall-a": "hsla(266, 85%, 70%, 0.4)", "--wall-b": "hsla(197, 97%, 60%, 0.34)",
+      "--wall-c": "hsla(22, 99%, 70%, 0.26)",
+    });
+  });
+  test("the neutrals get greyscale ink", () => {
+    expect(glass("neutral-dark")["--glass-shade"]).toBe("hsl(0, 0%, 2%)");
+    expect(glass("neutral-light")["--glass-edge"]).toBe("hsla(0, 0%, 40%, 0.14)");
+  });
+});
+
 describe("color math", () => {
   test("hexToRgb forms", () => {
     expect(hexToRgb("#1e1e2e")).toEqual({ r: 30, g: 30, b: 46 });

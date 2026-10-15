@@ -626,6 +626,7 @@ function makePane(tab, { id, n }) {
     macOptionClickForcesSelection: true,
     scrollback: settings().termScrollback,
     theme: terminalTheme(),
+    allowTransparency: true, // the panel behind is the background (theme.js)
     // OSC 8 hyperlinks. xterm's default handler confirm()s and window.open()s,
     // both no-ops in the webview; this one goes where a WebLinksAddon click
     // goes (a remote localhost link to its forward — portsUi.js).

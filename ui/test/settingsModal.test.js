@@ -689,6 +689,32 @@ test("the cursor shape is a segmented control", () => {
   });
 });
 
+test("Reduce transparency follows the system by default and can be forced either way", () => {
+  const { glassMode, DEFAULTS } = settingsMod;
+  expect(DEFAULTS.reduceTransparency).toBe("system");
+  expect(glassMode("system", false)).toBe("frost");
+  expect(glassMode("system", true)).toBe("solid");
+  expect(glassMode("on", false)).toBe("solid");
+  expect(glassMode("on", true)).toBe("solid");
+  expect(glassMode("off", true)).toBe("frost");
+  expect(glassMode("off", false)).toBe("frost");
+  expect(glassMode(undefined, true)).toBe("solid"); // unknown → follow the system
+  expect(glassMode("bogus", false)).toBe("frost");
+});
+
+test("Reduce transparency is a segmented row on the Appearance pane, desktop only", () => {
+  withModal("appearance", () => {
+    const seg = [...openPane().querySelectorAll(".settings-seg")]
+      .find((s) => s.getAttribute("aria-label") === "Reduce transparency");
+    expect(seg).toBeTruthy();
+    expect(seg.querySelectorAll(".settings-seg-btn").map((b) => b.dataset.value)).toEqual(["system", "on", "off"]);
+    seg.querySelectorAll(".settings-seg-btn").find((b) => b.dataset.value === "on").click();
+    expect(settingsMod.getSetting("reduceTransparency")).toBe("on");
+  });
+  const phone = mod.forPhone(mod.SECTIONS).flatMap((s) => s.fields.map((f) => f.key));
+  expect(phone).not.toContain("reduceTransparency");
+});
+
 test("a number's stepper moves by its step and stops at its bounds", () => {
   settingsMod.setSettings({ editorTabSize: 7 });
   withModal("editor", () => {
