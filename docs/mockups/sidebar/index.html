@@ -84,6 +84,7 @@ main.page{max-width:1240px;margin:0 auto;padding:40px 28px 100px}
    macOS 27 window picks up the desktop behind it. */
 .wall{position:absolute;inset:0;pointer-events:none;
   background:
+    linear-gradient(90deg,transparent 18%,color-mix(in srgb,var(--bg-alt-2) 55%,transparent) 50%),
     radial-gradient(520px 420px at 6% 18%,var(--wall-a),transparent 70%),
     radial-gradient(460px 380px at 18% 92%,var(--wall-b),transparent 70%),
     radial-gradient(520px 360px at 70% 0%,var(--wall-c),transparent 70%),
@@ -180,28 +181,34 @@ main.page{max-width:1240px;margin:0 auto;padding:40px 28px 100px}
 .gutter:hover::after,.win.dragging .gutter::after{opacity:1}
 .win[data-sidebar="closed"] .gutter{display:none}
 
-/* ---------- the sidebar toggle: one button, two homes ---------- */
-#sb-toggle{position:absolute;z-index:7;top:calc(var(--row) - 14px);width:28px;height:28px;border-radius:8px;display:grid;place-items:center;
-  color:var(--ctp-overlay2);left:calc(var(--sbw) - 40px);
-  transition:left .34s cubic-bezier(.32,.72,0,1),background .15s,color .15s}
-#sb-toggle:hover{background:color-mix(in srgb,var(--text) 9%,transparent);color:var(--text)}
-.win[data-sidebar="closed"] #sb-toggle{left:84px}
-.win[data-peek] #sb-toggle{left:calc(var(--sbw) - 40px)}
-/* no traffic lights on Linux: the toggle leads the sidebar's top row instead */
-.win[data-os="linux"] #sb-toggle,.win[data-os="linux"][data-peek] #sb-toggle{left:18px}
-.win[data-os="linux"][data-sidebar="closed"]:not([data-peek]) #sb-toggle{left:12px}
+/* ---------- the sidebar toggle: one group, two homes ----------
+   On macOS the group is just the toggle. On Linux there are no traffic lights
+   to lay out around, so search and settings join it: the group leads the
+   sidebar's top row when open and the titlebar when closed, and the right-hand
+   tools capsule goes away. */
+#sb-lead{position:absolute;z-index:7;top:calc(var(--row) - 14px);display:flex;gap:2px;
+  left:calc(var(--sbw) - 40px);transition:left .34s cubic-bezier(.32,.72,0,1)}
+#sb-lead button{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;color:var(--ctp-overlay2);transition:background .15s,color .15s}
+#sb-lead button:hover{background:color-mix(in srgb,var(--text) 9%,transparent);color:var(--text)}
+#sb-lead .lead-only{display:none}
+.win[data-sidebar="closed"] #sb-lead{left:84px}
+.win[data-peek] #sb-lead{left:calc(var(--sbw) - 40px)}
+.win[data-os="linux"] #sb-lead .lead-only{display:grid}
+.win[data-os="linux"] #sb-lead,.win[data-os="linux"][data-peek] #sb-lead{left:12px}
+.win[data-os="linux"][data-sidebar="closed"]:not([data-peek]) #sb-lead{left:8px}
+.win[data-os="linux"] .tbar .tools{display:none}
 
 /* ---------- main column ---------- */
 .mainc{position:absolute;top:0;bottom:var(--gap);right:var(--gap);left:calc(var(--sbw) + var(--gap));
   display:flex;flex-direction:column;transition:left .34s cubic-bezier(.32,.72,0,1)}
 .win[data-sidebar="closed"] .mainc{left:var(--gap)}
-.win.dragging .mainc,.win.dragging #sb-toggle{transition:none}
+.win.dragging .mainc,.win.dragging #sb-lead{transition:none}
 
 .tbar{height:52px;flex:none;display:flex;align-items:center;gap:8px}
 /* the capsule makes room for the lights + toggle by sliding, not by re-laying out the row */
 .tbar>.cap:first-child{transition:transform .34s cubic-bezier(.32,.72,0,1)}
 .win[data-sidebar="closed"] .tbar>.cap:first-child{transform:translateX(110px)}
-.win[data-os="linux"][data-sidebar="closed"] .tbar>.cap:first-child{transform:translateX(40px)}
+.win[data-os="linux"][data-sidebar="closed"] .tbar>.cap:first-child{transform:translateX(98px)}
 .win.dragging .tbar>.cap:first-child{transition:none}
 .tbar .sp{flex:1}
 
@@ -243,9 +250,17 @@ main.page{max-width:1240px;margin:0 auto;padding:40px 28px 100px}
 .menu hr{border:0;border-top:1px solid var(--glass-edge);margin:5px 4px}
 .menu .mf{margin:2px 2px 6px}
 
-/* panels: unchanged from today, opaque so text stays crisp */
+/* panels: a lighter cousin of the sidebar's glass. Mostly opaque so terminal
+   and editor text keeps its contrast, with just enough blur and tint that they
+   sit in the same material as the sidebar instead of on top of it. Solid is
+   today's card; Reduce transparency forces it. */
 .panes{flex:1;min-height:0;display:flex;gap:var(--gap)}
-.pane{flex:1;min-width:0;display:flex;flex-direction:column;border-radius:12px;background:var(--bg);overflow:hidden;
+.pane{flex:1;min-width:0;display:flex;flex-direction:column;border-radius:12px;overflow:hidden;
+  background:color-mix(in srgb,var(--bg) 80%,transparent);
+  -webkit-backdrop-filter:blur(24px) saturate(140%);backdrop-filter:blur(24px) saturate(140%);
+  box-shadow:inset 0 1px 0 color-mix(in srgb,var(--glass-rim) 60%,transparent),inset 0 0 0 1px var(--glass-edge)}
+.win[data-theme="light"] .pane{background:color-mix(in srgb,var(--bg) 84%,transparent)}
+.win[data-panels="solid"] .pane,.win[data-glass="solid"] .pane{background:var(--bg);-webkit-backdrop-filter:none;backdrop-filter:none;
   box-shadow:inset 0 0 0 1px var(--glass-edge),0 6px 24px hsla(240,40%,2%,.18)}
 .ph{height:36px;flex:none;display:flex;align-items:center;gap:2px;padding:0 6px 0 10px;border-bottom:1px solid color-mix(in srgb,var(--border) 60%,transparent)}
 .tab{height:26px;display:flex;align-items:center;gap:6px;padding:0 10px;border-radius:6px;font-size:12px;color:var(--ctp-overlay2);white-space:nowrap}
@@ -282,17 +297,24 @@ main.page{max-width:1240px;margin:0 auto;padding:40px 28px 100px}
     <span class="lbl">Material</span>
     <button class="preset on" data-set="glass" data-val="frost">Frosted</button>
     <button class="preset" data-set="glass" data-val="solid">Reduce transparency</button>
+    <span class="lbl">Panels</span>
+    <button class="preset on" data-set="panels" data-val="glass">Translucent</button>
+    <button class="preset" data-set="panels" data-val="solid">Solid</button>
   </div>
 
-  <div class="win" id="win" data-sidebar="open" data-os="mac" data-theme="dark" data-glass="frost">
+  <div class="win" id="win" data-sidebar="open" data-os="mac" data-theme="dark" data-glass="frost" data-panels="glass">
     <div class="wall"></div>
     <div class="lights"><i></i><i></i><i></i></div>
 
+    <div id="sb-lead">
     <button id="sb-toggle" title="Hide sidebar (⌘B)" aria-label="Toggle sidebar" aria-expanded="true">
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
         <path d="M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z"/><path d="M9 4v16"/><path d="M5.5 8h1.5M5.5 11h1.5"/>
       </svg>
     </button>
+    <button class="lead-only" title="Search files (Ctrl+O)"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0-14 0m18 11l-6-6"/></svg></button>
+    <button class="lead-only" title="Settings (Ctrl+,)"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M19.875 6.27A2.23 2.23 0 0 1 21 8.218v7.284c0 .809-.443 1.555-1.158 1.948l-6.75 4.27a2.27 2.27 0 0 1-2.184 0l-6.75-4.27A2.23 2.23 0 0 1 3 15.502V8.217c0-.809.443-1.554 1.158-1.947l6.75-3.98a2.33 2.33 0 0 1 2.25 0l6.75 3.98z"/><path d="M9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0"/></svg></button>
+    </div>
 
     <div class="edge" id="edge"></div>
 
@@ -472,8 +494,9 @@ test result: <span class="ok">ok</span>. 4 passed; 0 failed
         <li>Filter, new and tree options move to a bottom bar (Finder/Xcode navigator idiom), freeing the top row for the toggle.</li>
         <li>Commit box is a soft card at the top of Changes; staging appears on hover.</li>
         <li>Peek: with the sidebar hidden, hovering the left edge slides it over the content; the toggle pins it.</li>
-        <li>Search and Settings group into a matching capsule at the right; LSP status sits beside it as text.</li>
-        <li>Panels stay opaque so terminal and editor text never sits on glass.</li>
+        <li>On macOS, Search and Settings group into a matching capsule at the right; LSP status sits beside it as text.</li>
+        <li>Panels are translucent, at 80% tint with a light blur, so they share the sidebar's material while text keeps its contrast. Switch to Solid to compare with today's opaque cards.</li>
+        <li>On Linux, search and settings join the sidebar toggle as one group on the left: top-left of the sidebar when open, at the window's left edge when closed. The right side then holds only the LSP status and the window controls.</li>
       </ul>
     </section>
   </div>
@@ -640,7 +663,7 @@ document.addEventListener("keydown", (e) => {
 const sb = document.getElementById("sb");
 document.getElementById("edge").addEventListener("mouseenter", () => { win.dataset.peek = ""; });
 sb.addEventListener("mouseleave", (e) => {
-  if (win.dataset.peek === undefined || e.relatedTarget === toggle) return;
+  if (win.dataset.peek === undefined || e.relatedTarget?.closest?.("#sb-lead")) return;
   delete win.dataset.peek;
 });
 
