@@ -10,7 +10,7 @@ resolver = "2"
 
 [package]
 name = "term-hut"
-version = "26.10.20"
+version = "26.10.21"
 edition = "2021"
 license = "PolyForm-Noncommercial-1.0.0"
 
@@ -44,7 +44,7 @@ hut-client = { path = "crates/hut-client" }
 # `macos-private-api` (with tauri.conf.json's macOSPrivateApi) lets the macOS
 # window be transparent, so the sidebar vibrancy main_window_config puts
 # behind the webview shows through the page — same App Store caveat.
-tauri ={ version = "2", features = ["devtools", "macos-private-api"] }
+tauri = { version = "2", features = ["devtools", "macos-private-api"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 libc = "0.2"
