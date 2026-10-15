@@ -77,8 +77,9 @@ const TYPES = {
   markdown: ["markdown", "text/markdown"],
   mdx: ["markdown", "text/markdown"],
   // Also source first, and the one view that is not ours to draw: the page
-  // renders in a sandboxed iframe, scripts off until asked for. See
-  // htmlSrcdoc/renderHtml below for what that sandbox does and doesn't allow.
+  // renders in a sandboxed iframe, its scripts running (switching a page to
+  // the viewer is the asking). See htmlSrcdoc/renderHtml below for what that
+  // sandbox does and doesn't allow.
   html: ["html", "text/html"],
   htm: ["html", "text/html"],
   // A real editor, not a viewer: bpmn-js is framework-free, so the modeller
@@ -188,9 +189,12 @@ export const viewLabel = (view) => VIEW_LABELS[view] ?? "the rendered view";
 
 // --- HTML ------------------------------------------------------------------
 //
-// A local page renders in an iframe, and the iframe is sandboxed: no scripts,
-// no same-origin, no forms, until the reader asks for scripts explicitly. That
-// is the whole security model, and it is the webview's to enforce rather than
+// A local page renders in an iframe, and the iframe is sandboxed: no
+// same-origin, no forms, no top navigation, no popups. Scripts run: a page
+// only reaches the viewer because the reader switched it there (html is
+// source first), and a page drawn by script — a mockup, a report — is blank
+// without them; the header's button stops them. That is the whole security
+// model, and it is the webview's to enforce rather than
 // ours — this module never tries to strip <script> tags, because a regex over
 // someone's markup is a guarantee that fails quietly the first time it meets
 // an attribute it didn't expect.
@@ -241,14 +245,15 @@ export function htmlSrcdoc(text, baseHref) {
 /// an iframe left in a closed tab keeps a document (and any timers a reader
 /// let run) alive.
 ///
-/// The sandbox is the guarantee: no `allow-same-origin`, ever, and no
-/// `allow-scripts` until the reader asks. Those two together would hand the
-/// page the app's own origin, which is the one combination that makes a
-/// sandbox decorative — so scripts run in an opaque origin or not at all.
+/// The sandbox is the guarantee: `allow-scripts` but never
+/// `allow-same-origin`. Those two together would hand the page the app's own
+/// origin, which is the one combination that makes a sandbox decorative — so
+/// scripts run in an opaque origin, with no way to reach this app, or (once
+/// stopped) not at all.
 function renderHtml(body, tab, payload, onActions) {
   const frame = el("iframe", "html-frame");
   frame.setAttribute("referrerpolicy", "no-referrer");
-  let scripts = false;
+  let scripts = true;
 
   const paint = () => {
     // Set before the document is: sandbox is read when the frame navigates.
