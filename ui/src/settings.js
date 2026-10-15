@@ -26,8 +26,8 @@ export const DEFAULTS = {
   uiScale: 100, // percent; scales the whole app via the root font-size
   // Swap every glass surface (the sidebar, the capsules, the translucent
   // panels, the wall behind them) for its opaque fallback. "system" follows
-  // the OS's own Reduce transparency (prefers-reduced-transparency); see
-  // glassMode / applyGlass below.
+  // the OS's own Reduce transparency (prefers-reduced-transparency) in the
+  // macOS app, and is solid everywhere else; see systemReduces below.
   reduceTransparency: "system", // system | on | off
   termFontSize: isMobile ? 12 : 13, // a phone wants the columns
   editorFontSize: 13,
@@ -320,7 +320,7 @@ export function applyCssSettings() {
 
 /// The material the glass surfaces wear: "solid" when transparency is
 /// reduced — asked for here ("on"), or by the OS while following it
-/// ("system", the default, with `systemReduces` the media query's answer) —
+/// ("system", the default, with `systemReduces` its answer) —
 /// else "frost". An unknown stored value follows the system. Pure, for tests.
 export function glassMode(pref, systemReduces) {
   if (pref === "on") return "solid";
@@ -347,12 +347,26 @@ try {
   // no storage: wait for the native answer
 }
 
+/// What "System" means here. Only the macOS app (html.vibrant) has the
+/// desktop's own vibrancy behind the glass, so only there does it follow the
+/// OS. Everywhere else — Linux, where GNOME has no blur to lend a window and
+/// no Reduce transparency switch to read, Windows, the browser — the glass
+/// could only frost the page's painted wall, whose accent glows tint every
+/// theme, so System means solid. Pure, for tests.
+export function systemReduces({ vibrant, mediaReduces, osReduces }) {
+  return !vibrant || !!mediaReduces || osReduces === true;
+}
+
 /// Paint the glass mode as html[data-glass] (index.html keys every glass
 /// surface's opaque fallback off `[data-glass="solid"]`). Called at boot and
 /// on a reduceTransparency change; the OS setting is followed live.
 export function applyGlass() {
-  document.documentElement.dataset.glass =
-    glassMode(cache.reduceTransparency, !!reduceQuery?.matches || osReduces === true);
+  const root = document.documentElement;
+  root.dataset.glass = glassMode(cache.reduceTransparency, systemReduces({
+    vibrant: !!root.classList?.contains("vibrant"),
+    mediaReduces: reduceQuery?.matches,
+    osReduces,
+  }));
 }
 reduceQuery?.addEventListener?.("change", () => {
   if (typeof document !== "undefined") applyGlass();

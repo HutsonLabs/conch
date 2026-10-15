@@ -184,7 +184,7 @@ export const SECTIONS = [
         // The phone has no glass to reduce (html.mobile paints solid).
         { key: "reduceTransparency", type: "segmented", label: "Reduce transparency", desktop: true,
           options: [["system", "System"], ["on", "On"], ["off", "Off"]],
-          hint: "Solid sidebar and panels instead of frosted glass. System follows the OS setting." },
+          hint: "Solid sidebar and panels instead of frosted glass. System follows the OS setting on macOS and is solid elsewhere." },
       ] },
       { title: "Fonts", fields: [
         { key: "fontUi", type: "text", label: "Interface font",

@@ -478,7 +478,7 @@ describe.skipIf(!ready)("glass sidebar", () => {
     }
   }, T);
 
-  test("Reduce transparency turns the glass solid: html[data-glass=solid], no backdrop blur on the sidebar", async () => {
+  test("System is solid off the Mac; Off frosts the glass and On makes it solid again (no backdrop blur)", async () => {
     const ui = await boot();
     try {
       const glass = () => ui.page.evaluate(() => ({
@@ -486,23 +486,26 @@ describe.skipIf(!ready)("glass sidebar", () => {
         filter: getComputedStyle(document.getElementById("sidebar")).backdropFilter,
         capsule: getComputedStyle(document.getElementById("session-status")).backdropFilter,
       }));
+      // The browser has no desktop vibrancy behind it, so System is solid.
       const before = await glass();
-      expect(before.mode).toBe("frost"); // headless reports no OS reduce-transparency
-      expect(before.filter).not.toBe("none");
+      expect(before.mode).toBe("solid");
+      expect(before.filter).toBe("none");
 
       await ui.page.click("#settings-btn");
       await ui.page.waitForSelector(".settings-modal");
       await ui.page.locator(".settings-rail button", { hasText: "Appearance" }).first().click();
-      const on = ui.page.locator('.settings-seg[aria-label="Reduce transparency"] .settings-seg-btn[data-value="on"]');
-      await on.click();
+      const seg = (v) => ui.page.locator(`.settings-seg[aria-label="Reduce transparency"] .settings-seg-btn[data-value="${v}"]`);
+      await seg("off").click();
+      await ui.page.waitForFunction(() => document.documentElement.dataset.glass === "frost");
+      const frost = await glass();
+      expect(frost.filter).not.toBe("none");
+      expect(frost.capsule).not.toBe("none");
+
+      await seg("on").click();
       await ui.page.waitForFunction(() => document.documentElement.dataset.glass === "solid");
       const after = await glass();
       expect(after.filter).toBe("none");
       expect(after.capsule).toBe("none");
-
-      await ui.page.locator('.settings-seg[aria-label="Reduce transparency"] .settings-seg-btn[data-value="off"]').click();
-      await ui.page.waitForFunction(() => document.documentElement.dataset.glass === "frost");
-      expect((await glass()).filter).not.toBe("none");
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

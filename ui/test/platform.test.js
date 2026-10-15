@@ -78,8 +78,9 @@ test("the backend is here in the desktop app and over loopback, not across the L
 test("index.html's pre-paint script sets the glass mode from the saved setting", () => {
   const html = readFileSync(join(import.meta.dir, "../index.html"), "utf8");
   const script = /<script>([\s\S]*?)<\/script>/.exec(html)[1];
-  const run = ({ pref, mq = false, os = null, blob }) => {
+  const run = ({ pref, mq = false, os = null, blob, ua = MAC, platform = "MacIntel" }) => {
     const dataset = {};
+    const classes = new Set();
     const store = {
       "termhut.ui.v1": blob ?? JSON.stringify(pref === undefined ? {} : { settings: { reduceTransparency: pref } }),
       "termhut.osReduceTransparency": os,
@@ -88,10 +89,12 @@ test("index.html's pre-paint script sets the glass mode from the saved setting",
     const matchMedia = () => ({ matches: mq });
     const window = { __TAURI__: {}, __TAURI_INTERNALS__: {}, matchMedia };
     const document = {
-      documentElement: { dataset, classList: { add() {}, remove() {} } },
+      documentElement: { dataset, classList: {
+        add: (...c) => c.forEach((x) => classes.add(x)), remove: (c) => classes.delete(c), contains: (c) => classes.has(c),
+      } },
       querySelector: () => null,
     };
-    const navigator = { userAgent: MAC, platform: "MacIntel", maxTouchPoints: 0 };
+    const navigator = { userAgent: ua, platform, maxTouchPoints: 0 };
     new Function("window", "document", "navigator", "location", "localStorage", "matchMedia", script)(
       window, document, navigator, { search: "" }, localStorage, matchMedia);
     return dataset.glass;
@@ -102,5 +105,10 @@ test("index.html's pre-paint script sets the glass mode from the saved setting",
   expect(run({ pref: "system", mq: true })).toBe("solid");
   expect(run({ pref: "system", os: "1" })).toBe("solid");
   expect(run({})).toBe("frost"); // never saved: the default, system
+  // Off the Mac there is no desktop vibrancy to frost, so System is solid.
+  const linux = { ua: "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/605.1.15 (KHTML, like Gecko)", platform: "Linux aarch64" };
+  expect(run({ ...linux })).toBe("solid");
+  expect(run({ ...linux, pref: "system" })).toBe("solid");
+  expect(run({ ...linux, pref: "off" })).toBe("frost");
   expect(run({ pref: "system", blob: "{corrupt" })).toBeUndefined(); // settings.js paints it at boot
 });

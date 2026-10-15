@@ -42,8 +42,9 @@ const SCENE = JSON.stringify({
 
 /// `connection` makes the workspace an SSH one: its files are the host's, and
 /// every command names the connection. `solid` boots with Reduce
-/// transparency on, where the panels (and so the canvas) are opaque --bg.
-async function boot(files = { [F]: SCENE }, { connection = null, solid = false } = {}) {
+/// transparency on, where the panels (and so the canvas) are opaque --bg;
+/// `frost` with it off — System is solid off the Mac, so the glass tests ask.
+async function boot(files = { [F]: SCENE }, { connection = null, solid = false, frost = false } = {}) {
   const store = new Map(Object.entries(files));
   const ui = await openUi(pw, (b) => {
     b.on("font_families", () => []);
@@ -87,8 +88,8 @@ async function boot(files = { [F]: SCENE }, { connection = null, solid = false }
       store.set(path, contents);
       return null;
     });
-  }, solid
-    ? [() => localStorage.setItem("termhut.ui.v1", JSON.stringify({ settings: { reduceTransparency: "on" } })), null]
+  }, solid || frost
+    ? [(v) => localStorage.setItem("termhut.ui.v1", JSON.stringify({ settings: { reduceTransparency: v } })), solid ? "on" : "off"]
     : undefined);
   const { page, backend } = ui;
   ui.store = store;
@@ -248,7 +249,7 @@ describe.skipIf(!ready)(".excalidraw in the browser", () => {
   }, T);
 
   test("the editor follows the app's theme, light and dark", async () => {
-    const ui = await boot();
+    const ui = await boot(undefined, { frost: true });
     try {
       await ui.open(F);
       await until(() => ui.editorState());
@@ -312,7 +313,7 @@ describe.skipIf(!ready)(".excalidraw in the browser", () => {
   }, T);
 
   test("on glass the canvas behind a default-background scene is clear", async () => {
-    const ui = await boot();
+    const ui = await boot(undefined, { frost: true });
     try {
       await ui.open(F);
       await until(() => ui.editorState());

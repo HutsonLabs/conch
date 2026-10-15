@@ -700,6 +700,12 @@ test("Reduce transparency follows the system by default and can be forced either
   expect(glassMode("off", false)).toBe("frost");
   expect(glassMode(undefined, true)).toBe("solid"); // unknown → follow the system
   expect(glassMode("bogus", false)).toBe("frost");
+  // Only the macOS app has real vibrancy behind the glass; elsewhere System is solid.
+  const { systemReduces } = settingsMod;
+  expect(systemReduces({ vibrant: true, mediaReduces: false, osReduces: null })).toBe(false);
+  expect(systemReduces({ vibrant: true, mediaReduces: true, osReduces: null })).toBe(true);
+  expect(systemReduces({ vibrant: true, mediaReduces: false, osReduces: true })).toBe(true);
+  expect(systemReduces({ vibrant: false, mediaReduces: false, osReduces: false })).toBe(true);
 });
 
 test("Reduce transparency is a segmented row on the Appearance pane, desktop only", () => {

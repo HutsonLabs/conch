@@ -108,13 +108,17 @@
       // The glass mode (html[data-glass]) before first paint, from the saved
       // Reduce transparency setting — so "On" never paints one frosted frame
       // before settings.js applyGlass runs. Same rule as settings.js
-      // glassMode: "on" solid, "off" frost, else the OS — the media query, or
-      // on the Mac the last answer AppKit gave (settings.js OS_REDUCE_KEY).
-      // The settings live in main's uistate blob (winState.js KEY).
+      // glassMode / systemReduces: "on" solid, "off" frost, else the OS — and
+      // only the macOS app has a desktop to frost (html.vibrant); everywhere
+      // else the glass would frost a painted wall, so System is solid there.
+      // On the Mac it is the media query or the last answer AppKit gave
+      // (settings.js OS_REDUCE_KEY). The settings live in main's uistate blob
+      // (winState.js KEY).
       try {
         var pref = (JSON.parse(localStorage.getItem("termhut.ui.v1") || "{}").settings || {}).reduceTransparency;
         var reduces = pref === "on" || (pref !== "off" &&
-          ((window.matchMedia && matchMedia("(prefers-reduced-transparency: reduce)").matches) ||
+          (!document.documentElement.classList.contains("vibrant") ||
+            (window.matchMedia && matchMedia("(prefers-reduced-transparency: reduce)").matches) ||
             localStorage.getItem("termhut.osReduceTransparency") === "1"));
         document.documentElement.dataset.glass = reduces ? "solid" : "frost";
       } catch (e) {
