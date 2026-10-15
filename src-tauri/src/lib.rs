@@ -2098,7 +2098,6 @@ fn take_pending_opens(webview: tauri::Webview, state: State<PendingOpen>) -> Vec
 /// The main window's entry in tauri.conf.json, with the per-platform chrome
 /// applied.
 fn main_window_config(app: &tauri::AppHandle) -> tauri::utils::config::WindowConfig {
-    #[cfg_attr(target_os = "macos", allow(unused_mut))]
     let mut config = app
         .config()
         .app
@@ -2109,8 +2108,8 @@ fn main_window_config(app: &tauri::AppHandle) -> tauri::utils::config::WindowCon
         .clone();
     // The window entry in tauri.conf.json describes the macOS chrome: an
     // overlay titlebar with the traffic lights floated into the app's own bar
-    // (`titleBarStyle: Overlay`, `hiddenTitle`, `trafficLightPosition`). All
-    // three keys are macOS-only, so everywhere else Tauri fell back to a fully
+    // (`titleBarStyle: Overlay`, `hiddenTitle`, and `trafficLightPosition`,
+    // set by macos_glass below). All three keys are macOS-only, so everywhere else Tauri fell back to a fully
     // decorated window and the desktop drew its own titlebar ABOVE ours —
     // two stacked bars, and the app's bar still holding the empty 5.375rem
     // strip it reserves for traffic lights that do not exist there.
@@ -2141,7 +2140,53 @@ fn main_window_config(app: &tauri::AppHandle) -> tauri::utils::config::WindowCon
     {
         config.transparent = true;
     }
+    #[cfg(target_os = "macos")]
+    macos_glass(&mut config);
     config
+}
+
+/// The macOS window behind the glass sidebar (docs/mockups/sidebar): a
+/// transparent window and webview with the system's sidebar material under
+/// them, so whatever the page leaves unpainted is real vibrancy. The page is
+/// told by the head script in ui/index.html, which marks `html.mac.vibrant`;
+/// until the page clears its html/body background under html.vibrant it
+/// paints over the material and the window looks as it always has.
+///
+/// Transparency needs tauri's `macos-private-api` (Cargo.toml) and
+/// `macOSPrivateApi` (tauri.conf.json). The material follows the window's
+/// active state, as Finder's sidebar does: vibrant while key, flat grey
+/// behind another window.
+#[cfg(target_os = "macos")]
+fn macos_glass(config: &mut tauri::utils::config::WindowConfig) {
+    use tauri::utils::config::{LogicalPosition, WindowEffectsConfig};
+    use tauri::window::{Effect, EffectState};
+    config.transparent = true;
+    config.window_effects = Some(WindowEffectsConfig {
+        effects: vec![Effect::Sidebar],
+        state: Some(EffectState::FollowsWindowActiveState),
+        ..Default::default()
+    });
+    // The traffic lights sit in the sidebar's 44px top row with their centre
+    // on y = 26 (the 52px titlebar row's middle) and the close button's left
+    // edge at x = 20, as in the mockup.
+    //
+    // What tao does with the position (inset_traffic_lights, tao 0.37
+    // platform_impl/macos/view.rs): x is the close button's frame origin, in
+    // points from the window's left edge (the other two follow at AppKit's own
+    // spacing). y is NOT the buttons' top: tao only resizes the titlebar
+    // container, pinned to the window's top, to `button height + y` tall, and
+    // leaves each button's frame origin.y alone. That origin is measured from
+    // the container's BOTTOM (the view isn't flipped) and the buttons don't
+    // autoresize, so they stay a fixed distance above the container's bottom
+    // edge. Measured on macOS 27 (an NSWindow with a transparent, full-size
+    // titlebar, as Overlay builds): buttons are 14×14 at origin.y = 9. So
+    //
+    //   top    = (14 + y) − 9 − 14 = y − 9
+    //   centre = top + 7          = y − 2
+    //
+    // and a centre of 26 wants y = 28 (buttons span 19..33). The old
+    // { x: 16, y: 20 } put them on 18, the middle of the 34px titlebar.
+    config.traffic_light_position = Some(LogicalPosition { x: 20.0, y: 28.0 });
 }
 
 /// File ▸ New Window (⌥⇧⌘N): another native window onto this same backend.

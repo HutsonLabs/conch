@@ -8,6 +8,7 @@
   },
   "app": {
     "withGlobalTauri": true,
+    "macOSPrivateApi": true,
     "windows": [
       {
         "label": "main",
@@ -18,8 +19,7 @@
         "minWidth": 420,
         "minHeight": 380,
         "hiddenTitle": true,
-        "titleBarStyle": "Overlay",
-        "trafficLightPosition": { "x": 16, "y": 20 }
+        "titleBarStyle": "Overlay"
       }
     ],
     "security": {

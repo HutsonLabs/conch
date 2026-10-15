@@ -88,6 +88,15 @@
         if (!mobile) {
           // ?mobile=0 overrides even the phone shell's own html.mobile.
           document.documentElement.classList.remove("mobile");
+          // The macOS desktop app: its window is transparent with the
+          // system's sidebar vibrancy behind the webview (macos_glass in
+          // src-tauri/src/lib.rs), so html.vibrant pages leave html/body
+          // unpainted where the material should show. html.mac names the
+          // platform. Not the phone shell (its window has no vibrancy, even
+          // under ?mobile=0), not an iPad saying Macintosh, and not an
+          // iPhone, whose UA says "like Mac OS X" — hence Macintosh/^Mac.
+          if (tauri && !shell && !ipad && (/^Mac/.test(navigator.platform || "") || /Macintosh/.test(ua)))
+            document.documentElement.classList.add("mac", "vibrant");
           return;
         }
         document.documentElement.classList.add("mobile");
