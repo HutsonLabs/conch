@@ -168,6 +168,56 @@
         --scrim: hsla(240, 23%, 6%, 0.6);
         --dot-success: hsl(115, 54%, 62%);
         --dot-failure: hsl(343, 81%, 50%);
+        /* Glass (docs/mockups/sidebar). The seven themed inputs are tokens
+           (src/themes.js glassTokens: Mocha's here, Latte's frost and every
+           other theme's derived there); the recipes below compose them.
+
+           The recipe, for any glass surface (sidebar, capsules, popovers):
+             background: var(--glass-bg);
+             -webkit-backdrop-filter: var(--glass-filter);
+             backdrop-filter: var(--glass-filter);
+             box-shadow: var(--glass-ring);          (or a variant below)
+           or simply class="glass" (the utility after the html/body rules).
+           Every recipe property flips to its opaque fallback under
+           html[data-glass="solid"] (Reduce transparency, settings.js
+           applyGlass) and on the phone (html.mobile), so a surface built only
+           from these needs no solid rule of its own:
+             --glass-bg               the sidebar tint     → --bg-alt
+             --glass-filter           blur 28 / sat 170    → none (the sidebar)
+             --glass-filter-capsule   blur 20 / sat 160    → none (the crumb/tools capsules)
+             --glass-filter-menu      blur 30 / sat 180    → none (popovers, .title-menu)
+             --glass-menu-bg          --bg at 70%          → --bg-alt
+             --glass-ring             rim + 1px edge, inset all round (capsules)
+             --glass-ring-sidebar     rim + right-hand hairline (the sidebar)
+             --glass-capsule-shadow   ring + soft lift (the capsules)
+             --glass-menu-shadow      ring + deep drop (popovers)
+             --glass-peek-shadow      sidebar ring + the peek's cast shadow
+           --glass-shadow is the mockup's general float shadow, per appearance. */
+        --glass-tint: hsla(240, 21%, 14%, 0.48);
+        --glass-rim: hsla(0, 0%, 100%, 0.13);
+        --glass-edge: hsla(0, 0%, 100%, 0.07);
+        --glass-shade: hsl(240, 40%, 2%);
+        --wall-a: hsla(267, 84%, 62%, 0.42);
+        --wall-b: hsla(199, 76%, 52%, 0.3);
+        --wall-c: hsla(343, 81%, 60%, 0.22);
+        --glass-shadow: 0 0.875rem 2.5rem color-mix(in srgb, var(--glass-shade) 45%, transparent),
+          0 0.0625rem 0.125rem color-mix(in srgb, var(--glass-shade) 40%, transparent);
+        --glass-bg: var(--glass-tint);
+        --glass-filter: blur(1.75rem) saturate(170%);
+        --glass-filter-capsule: blur(1.25rem) saturate(160%);
+        --glass-filter-menu: blur(1.875rem) saturate(180%);
+        --glass-menu-bg: color-mix(in srgb, var(--bg) 70%, transparent);
+        --glass-ring: inset 0 1px 0 var(--glass-rim), inset 0 0 0 1px var(--glass-edge);
+        --glass-ring-sidebar: inset 0 1px 0 var(--glass-rim), inset -1px 0 0 var(--glass-edge);
+        --glass-capsule-shadow: var(--glass-ring), 0 0.125rem 0.625rem hsla(240, 40%, 2%, 0.18);
+        --glass-menu-shadow: var(--glass-ring), 0 1.125rem 3.125rem hsla(240, 40%, 2%, 0.45);
+        --glass-peek-shadow: var(--glass-ring-sidebar), 0.75rem 0 2.5rem hsla(240, 40%, 2%, 0.4);
+        /* The panels' lighter cousin of it: mostly opaque so terminal and
+           editor text keeps its contrast (84% in a light theme). */
+        --panel-glass-bg: color-mix(in srgb, var(--bg) 80%, transparent);
+        --panel-glass-filter: blur(1.5rem) saturate(140%);
+        --panel-glass-ring: inset 0 1px 0 color-mix(in srgb, var(--glass-rim) 60%, transparent),
+          inset 0 0 0 1px var(--glass-edge);
         --green: var(--ctp-green);
         --red: var(--ctp-red);
         --yellow: var(--ctp-yellow);
@@ -278,6 +328,60 @@
       html.round { background: linear-gradient(transparent, transparent); }
       html.round body { clip-path: inset(0 round var(--r-window)); }
       html.round.square body, html.round.fullscreen body { clip-path: none; }
+
+      /* Light appearance: the glass is a white frost (its tokens come from
+         themes.js), so the float shadow is a soft cool one, and the panels
+         keep a touch more of their fill. */
+      html[data-appearance="light"] {
+        --glass-shadow: 0 0.625rem 2.125rem color-mix(in srgb, var(--glass-shade) 16%, transparent),
+          0 0.0625rem 0.1875rem color-mix(in srgb, var(--glass-shade) 10%, transparent);
+        --panel-glass-bg: color-mix(in srgb, var(--bg) 84%, transparent);
+      }
+      /* Reduce transparency (settings.js applyGlass) and the phone: every
+         glass recipe resolves to its opaque fallback. */
+      html[data-glass="solid"], html.mobile {
+        --glass-bg: var(--bg-alt);
+        --glass-filter: none;
+        --glass-filter-capsule: none;
+        --glass-filter-menu: none;
+        --glass-menu-bg: var(--bg-alt);
+      }
+      /* The editor gutter over a panel (editorTheme.js .cm-gutters): the
+         phone's pane is opaque --bg-alt, so the gutter matches it; on the
+         desktop it is clear, and takes a coat of the panel's material only
+         when unwrapped code scrolls beneath it. */
+      :root { --editor-gutter-bg: var(--bg-alt); --editor-gutter-cover: var(--bg-alt);
+        --editor-gutter-filter: none; }
+      html:not(.mobile) { --editor-gutter-bg: transparent;
+        --editor-gutter-cover: var(--panel-glass-bg); --editor-gutter-filter: var(--panel-glass-filter); }
+      html[data-glass="solid"]:not(.mobile) { --editor-gutter-cover: var(--bg); --editor-gutter-filter: none; }
+      /* The utility: one class makes a surface the sidebar's glass. */
+      .glass { background: var(--glass-bg);
+        -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter);
+        box-shadow: var(--glass-ring); }
+
+      /* The wall: what the glass frosts. On macOS (html.vibrant, the window
+         transparent over the system's sidebar vibrancy) the desktop showing
+         through IS the wall, so the page paints none. On Linux and in the
+         browser there is no compositor blur to borrow, so the page paints
+         the mockup's backdrop itself: three glows in the theme's accents over
+         --bg-alt-2. Both keep the veil, which darkens left to right behind
+         the main area so the panels sit on a calmer ground than the sidebar.
+         The phone paints none of this (html.mobile keeps var(--bg)). */
+      html:not(.mobile) body {
+        background:
+          linear-gradient(90deg, transparent 18%, color-mix(in srgb, var(--bg-alt-2) 55%, transparent) 50%),
+          radial-gradient(32.5rem 26.25rem at 6% 18%, var(--wall-a), transparent 70%),
+          radial-gradient(28.75rem 23.75rem at 18% 92%, var(--wall-b), transparent 70%),
+          radial-gradient(32.5rem 22.5rem at 70% 0%, var(--wall-c), transparent 70%),
+          var(--bg-alt-2); }
+      html.vibrant:not(.mobile) { background: transparent; }
+      html.vibrant:not(.mobile) body {
+        background: linear-gradient(90deg, transparent 18%, color-mix(in srgb, var(--bg-alt-2) 55%, transparent) 50%); }
+      /* Solid: no glows, no desktop — the mockup's plain --bg-alt-2 ground. */
+      html[data-glass="solid"]:not(.mobile), html[data-glass="solid"]:not(.mobile) body {
+        background: var(--bg-alt-2); }
+      html.round[data-glass="solid"]:not(.mobile) { background: linear-gradient(transparent, transparent); }
 
       /* Keyboard focus, app-wide. :focus-visible only paints for keyboard
          navigation, so this costs a mouse user nothing — and without it there
@@ -1944,6 +2048,32 @@
         background: var(--bg-alt); border-radius: var(--r-panel); overflow: hidden;
         outline: 1px solid transparent; outline-offset: -1px; transition: outline-color 0.15s ease; }
       .panel[hidden] { display: none; }
+      /* The panels' material (docs/mockups/sidebar .pane): the sidebar's glass
+         at 80% tint (84% light) with a lighter blur, a softened rim and the
+         hairline edge, and no drop shadow — they sit in the same sheet as the
+         sidebar rather than on top of it. The terminal and the editor paint
+         no background of their own (theme.js terminalTheme, editorTheme.js),
+         so the tint is what's behind the text. Solid (Reduce transparency) is
+         the opaque card with a soft shadow. Desktop only: the phone keeps its
+         --bg-alt panes. With the panels on (always, on the desktop) the
+         terminal and editor panes are bare layers over a .panel, so they take
+         the material only in the legacy single-pane layout. */
+      html:not(.mobile) .panel, html:not(.mobile) #start-screen,
+      html:not(.mobile) body:not(.panels) #terminal-pane,
+      html:not(.mobile) body:not(.panels) #editor-pane {
+        background: var(--panel-glass-bg);
+        -webkit-backdrop-filter: var(--panel-glass-filter); backdrop-filter: var(--panel-glass-filter);
+        box-shadow: var(--panel-glass-ring); }
+      html[data-glass="solid"]:not(.mobile) .panel, html[data-glass="solid"]:not(.mobile) #start-screen,
+      html[data-glass="solid"]:not(.mobile) body:not(.panels) #terminal-pane,
+      html[data-glass="solid"]:not(.mobile) body:not(.panels) #editor-pane {
+        background: var(--bg); -webkit-backdrop-filter: none; backdrop-filter: none;
+        box-shadow: inset 0 0 0 1px var(--glass-edge), 0 0.375rem 1.5rem hsla(240, 40%, 2%, 0.18); }
+      /* Over the tint, an inactive tab is just its label (the mockup's .tab);
+         the active one keeps its --surface chip. A chip in --bg would be a
+         box the same colour as the panel, a shade off where the tint is. */
+      html:not(.mobile) .panel .pane-tab:not(.active) { background: transparent; }
+      html:not(.mobile) .panel-num { background: color-mix(in srgb, var(--text) 7%, transparent); }
       /* Focus: a subtle accent edge on the panel with the keyboard, and the
          others dimmed a little (.dim below). Neither with one panel. */
       #panes:not([data-count="1"]) .panel.focus {
@@ -2027,7 +2157,7 @@
          a box inside its panel. The scrim only fades what's drawn on it. */
       body.panels .term-tab::after, body.panels #editor-pane::after { content: "";
         position: absolute; inset: 0; z-index: 30; pointer-events: none;
-        background: var(--bg-alt); opacity: 0; transition: opacity 0.15s ease; }
+        background: var(--bg); opacity: 0; transition: opacity 0.15s ease; }
       /* The context line has its own, lighter dim (opacity, below). */
       body.panels #editor-header { position: relative; z-index: 31; }
       body.panels .term-tab.dim::after, body.panels #editor-pane.dim::after { opacity: 0.3; }

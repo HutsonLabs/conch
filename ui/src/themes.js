@@ -36,6 +36,12 @@ export const SEMANTIC_KEYS = [
   "swatch-border", // the color-literal swatch dot's edge
   "scrim", // modal backdrop
   "dot-success", "dot-failure", // focus-view turn dots
+  // The glass material (docs/mockups/sidebar, glassTokens below): the
+  // sidebar/capsule tint, the 1px top rim light and the hairline edge every
+  // glass surface wears, the colour its drop shadow is cast in, and the three
+  // glows of the wall the glass frosts on Linux and in the browser.
+  "glass-tint", "glass-rim", "glass-edge", "glass-shade",
+  "wall-a", "wall-b", "wall-c",
 ];
 
 /// Every CSS custom property a theme owns.
@@ -76,7 +82,41 @@ export function makeTheme({ id, name, appearance, palette, selection = null }) {
   tokens["--scrim"] = light ? hsla([ch, 15, 25], 0.4) : hsla([ch, cs, 6], 0.6);
   tokens["--dot-success"] = light ? hsl([gh, gs, Math.min(gl, 38)]) : hsl([gh, gs, Math.max(gl - 14, 40)]);
   tokens["--dot-failure"] = light ? hsl([rh, rs, Math.min(rl, 42)]) : hsl([rh, rs, 50]);
+  Object.assign(tokens, glassTokens(palette, light));
   return { id, name, appearance, tokens };
+}
+
+/// The glass tokens for a palette. Mocha and Latte come out exactly as the
+/// mockup (docs/mockups/sidebar/index.html) authors them; every other theme
+/// gets the same recipe in its own hues. Dark themes smoke over their base,
+/// light ones frost in white. A greyscale palette (the neutrals) gets
+/// greyscale ink, so no tint creeps into a theme that has none.
+export function glassTokens(palette, light) {
+  const tone = (slot, l) => [palette[slot][0], palette[slot][1], l];
+  const grey = (slot) => palette[slot][1] === 0;
+  if (light) {
+    // The overlays' mean hue: the cool ink a light theme's greys are mixed in.
+    const ink = Math.round((palette.overlay0[0] + palette.overlay1[0] + palette.overlay2[0]) / 3);
+    return {
+      "--glass-tint": hsla([0, 0, 100], 0.52),
+      "--glass-rim": hsla([0, 0, 100], 0.75),
+      "--glass-edge": hsla([ink, grey("overlay1") ? 0 : 20, 40], 0.14),
+      "--glass-shade": hsl([ink, grey("overlay1") ? 0 : 30, 30]),
+      "--wall-a": hsla(tone("mauve", 70), 0.4),
+      "--wall-b": hsla(tone("sky", 60), 0.34),
+      "--wall-c": hsla(tone("peach", 70), 0.26),
+    };
+  }
+  const [bh, bs, bl] = palette.base;
+  return {
+    "--glass-tint": hsla([bh, bs, bl - 1], 0.48),
+    "--glass-rim": hsla([0, 0, 100], 0.13),
+    "--glass-edge": hsla([0, 0, 100], 0.07),
+    "--glass-shade": hsl([palette.crust[0], grey("crust") ? 0 : 40, 2]),
+    "--wall-a": hsla(tone("mauve", 62), 0.42),
+    "--wall-b": hsla(tone("sapphire", 52), 0.3),
+    "--wall-c": hsla(tone("red", 60), 0.22),
+  };
 }
 
 // --- Catppuccin, converted from the official hex palettes to hsl. ---

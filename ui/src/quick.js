@@ -50,6 +50,7 @@ const term = new Terminal({
   macOptionClickForcesSelection: true, // see terminals.js makePane
   scrollback: settings().termScrollback,
   theme: terminalTheme(),
+  allowTransparency: true, // the page behind is the background (theme.js)
 });
 let viaTmux = false; // a tmux client is on the PTY (attach)
 // How much of the scrollback is tmux's history line for line (tmuxStream.js).

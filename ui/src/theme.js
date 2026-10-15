@@ -33,6 +33,29 @@ function rgba(color) {
   return `rgba(${r}, ${g}, ${b}, ${(a / 255).toFixed(3)})`;
 }
 
+// The terminal has a transparent background (terminalTheme below), and
+// xterm's WebGL renderer was never right on one: its glyph pass blends with
+// blendFunc(SRC_ALPHA, ONE_MINUS_SRC_ALPHA) for alpha as well as colour, so
+// over a clear drawing buffer a glyph pixel of coverage a is stored with
+// alpha a² while its colour is premultiplied by a. The page composites the
+// canvas as premultiplied, so every antialiased edge washes toward the panel
+// behind it — text reads thin, and dim text (drawn at 50%) all but vanishes.
+// The alpha channel wants (ONE, ONE_MINUS_SRC_ALPHA), standard "over"; that
+// is also what an opaque buffer gets, so this changes nothing where the
+// background is solid. Only that exact pair is rerouted, on the prototype,
+// before any terminal exists (theme.js loads ahead of terminals.js/quick.js).
+const GL2 = globalThis.WebGL2RenderingContext;
+if (GL2 && !GL2.prototype.hutOverAlpha) {
+  const blendFunc = GL2.prototype.blendFunc;
+  GL2.prototype.blendFunc = function (src, dst) {
+    if (src === this.SRC_ALPHA && dst === this.ONE_MINUS_SRC_ALPHA) {
+      return this.blendFuncSeparate(src, dst, this.ONE, this.ONE_MINUS_SRC_ALPHA);
+    }
+    return blendFunc.call(this, src, dst);
+  };
+  GL2.prototype.hutOverAlpha = true;
+}
+
 /// A token as `#rrggbb`, alpha dropped — the form a tmux config takes.
 /// Exported for the persistent-shell layer, which paints tmux's status line
 /// in the same tokens the chrome around it uses (shellPersist.js).
@@ -68,10 +91,21 @@ export function searchDecorations() {
 // main.js does that on "theme-changed".
 export function terminalTheme() {
   return {
-    background: v("--ctp-mantle"), // matches the pane card (--bg-alt)
+    // Transparent: the panel behind the shell is the background (its glass
+    // tint, or the solid card under Reduce transparency), so the terminal
+    // never paints a box of its own inside it. Needs allowTransparency on the
+    // Terminal (terminals.js, quick.js) — without it xterm forces the alpha
+    // back to opaque black. Cells with an explicit background still paint it.
+    // The channels are the panel's own --ctp-base at alpha 0, not black: the
+    // WebGL renderer draws a rectangle for any cell whose bg word is nonzero —
+    // and dim and italic are flags in that word — at the background's RGB with
+    // alpha forced to 1. Black made every dim or italic run a black box; base
+    // makes it the panel's own colour (exact on a solid panel, a whisper off
+    // the tint on a glass one).
+    background: withAlpha(v("--ctp-base"), 0),
     foreground: v("--ctp-text"),
     cursor: v("--ctp-rosewater"),
-    cursorAccent: v("--ctp-mantle"),
+    cursorAccent: v("--ctp-base"), // the glyph under a block cursor, in the panel colour
     selectionBackground: rgba(v("--accent-sel")),
     // xterm >=6 draws its own scrollbar (a VS Code scrollable element) that
     // fades in while scrolling and back out after. It injects a stylesheet

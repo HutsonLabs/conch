@@ -181,6 +181,10 @@ export const SECTIONS = [
       { title: "Theme", fields: [
         { key: "theme", type: "themes", label: "Theme",
           hint: "The terminal and the editor follow it too — live." },
+        // The phone has no glass to reduce (html.mobile paints solid).
+        { key: "reduceTransparency", type: "segmented", label: "Reduce transparency", desktop: true,
+          options: [["system", "System"], ["on", "On"], ["off", "Off"]],
+          hint: "Solid sidebar and panels instead of frosted glass. System follows the OS setting." },
       ] },
       { title: "Fonts", fields: [
         { key: "fontUi", type: "text", label: "Interface font",
@@ -387,6 +391,7 @@ const storedKeys = (section) =>
 const SYNONYMS = {
   theme: "dark light color colour",
   uiScale: "zoom size",
+  reduceTransparency: "glass blur frosted translucent opaque solid vibrancy",
   termFontSize: "font size",
   editorFontSize: "font size",
   editorKeymap: "vim emacs keys",
