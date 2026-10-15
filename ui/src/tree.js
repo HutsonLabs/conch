@@ -138,6 +138,21 @@ const listGate = makeTokenGate();
 // Untracked directories arrive from porcelain with a trailing slash.
 
 const gitRootEl = document.getElementById("git-root");
+// The phone (html.mobile) keeps the old one-row toolbar and a filter that
+// "/" reveals; the desktop's glass sidebar has a bottom bar whose filter is
+// always there, and stage-all on the Changes header (index.html).
+const mobile = document.documentElement.classList.contains("mobile");
+const stageAllBtn = document.getElementById("git-stage-all");
+
+/// showMenuBelow for the bottom bar: the menu opens upward from the button.
+function showMenuAbove(ev, btn, entries) {
+  showMenuBelow(ev, btn, entries);
+  const menus = document.querySelectorAll("body > .tree-menu");
+  const menu = menus[menus.length - 1];
+  if (!menu) return;
+  const r = btn.getBoundingClientRect();
+  menu.style.top = `${Math.max(6, r.top - menu.getBoundingClientRect().height - 4)}px`;
+}
 let gitFiles = new Map();
 let gitDirs = new Set();
 let gitEntries = []; // full porcelain entries incl. index/work split
@@ -457,19 +472,32 @@ function renderGitView() {
   updateCommitBox();
   if (!rootPath) return;
   const bySort = (a, b) => a.path.localeCompare(b.path);
+  // The bottom bar's filter narrows the changed files too (desktop; the
+  // phone's filter is the tree's alone).
+  const q = mobile ? "" : filterQuery;
+  const shown = (e) => !q || !!filterMatch(q, e.path);
   // A conflicted entry lives under Changes only — nothing about it is staged
   // in any sense the commit button honors, whatever the index column says.
-  const staged = gitEntries.filter((e) => e.index && !e.conflicted).sort(bySort);
-  const changes = gitEntries.filter((e) => e.work).sort(bySort);
+  const staged = gitEntries.filter((e) => e.index && !e.conflicted && shown(e)).sort(bySort);
+  const changes = gitEntries.filter((e) => e.work && shown(e)).sort(bySort);
   if (!staged.length && !changes.length) {
-    gitRootEl.appendChild(el("div", "git-empty", "no changes"));
+    gitRootEl.appendChild(el("div", "git-empty", q && gitEntries.length ? "no matching changes" : "no changes"));
   }
+  // Desktop headers read as the mockup's: "Staged", "Changes" with
+  // stage-all as its +; the phone keeps its counts.
+  const section = (label, n) => {
+    const h = el("div", "git-section", mobile ? `${label} · ${n}` : label);
+    if (!mobile) h.appendChild(el("span", "sp"));
+    return h;
+  };
   if (staged.length) {
-    gitRootEl.appendChild(el("div", "git-section", `staged · ${staged.length}`));
+    gitRootEl.appendChild(section(mobile ? "staged" : "Staged", staged.length));
     for (const e of staged) gitRootEl.appendChild(gitRow(e.path, e.index, true));
   }
   if (changes.length) {
-    gitRootEl.appendChild(el("div", "git-section", `changes · ${changes.length}`));
+    const h = section(mobile ? "changes" : "Changes", changes.length);
+    if (!mobile && stageAllBtn) h.appendChild(stageAllBtn);
+    gitRootEl.appendChild(h);
     for (const e of changes) gitRootEl.appendChild(gitRow(e.path, e.work, false, e.conflicted));
   }
   // The backend caps how many untracked files get per-file line counts, so
@@ -843,8 +871,20 @@ const commitAmendEl = document.getElementById("git-amend");
 function updateCommitBox() {
   // Amending needs no staged entries — a message-only amend is legitimate.
   const amend = !!commitAmendEl?.checked;
-  commitBtn.textContent = amend ? "Amend" : "Commit";
+  const staged = gitEntries.filter((e) => e.index && !e.conflicted).length;
+  commitBtn.textContent = amend ? "Amend" : staged && !mobile ? `Commit ${staged} staged` : "Commit";
   commitBtn.disabled = !commitMsgEl.value.trim() || (!amend && !gitEntries.some((e) => e.index));
+  paintGitCount();
+}
+
+/// The dirty-file count on the Changes tab: every changed path once, staged
+/// or not. Hidden when clean.
+function paintGitCount() {
+  const badge = document.getElementById("git-count");
+  if (!badge) return;
+  const n = new Set(gitEntries.map((e) => e.path)).size;
+  badge.textContent = n ? String(n) : "";
+  badge.hidden = !n;
 }
 
 function commitError(e) {
@@ -1524,7 +1564,7 @@ const visibleListedDirs = () =>
 /// what moved. Skips anything mid-edit: an inline create/rename field lives
 /// in the container we'd touch.
 export async function syncOpenDirs() {
-  if (!rootPath || document.body.dataset.files !== "on") return;
+  if (!rootPath || !sidebarShown()) return;
   await Promise.all(visibleListedDirs().map(async (path) => {
     const container = dirContainers.get(path);
     if (!container || container.querySelector(".tree-edit")) return;
@@ -1867,27 +1907,48 @@ let preFilterExpanded = null; // expansion snapshot from before the filter
 let repaintTreeOptions = () => {};
 const setTreeOptionsPainter = (fn) => (repaintTreeOptions = fn);
 
-const filterActive = () => !!filterWrap && !filterWrap.hidden;
+// On the desktop the field is always there, so "active" means a filter is
+// under way (a query, or the field taken focus); on the phone it means shown.
+const filterActive = () =>
+  !!filterWrap && (mobile ? !filterWrap.hidden : !!filterQuery || preFilterExpanded !== null);
 
 function openTreeFilter() {
   if (!rootPath || !filterWrap) return;
-  if (filterWrap.hidden) {
-    filterWrap.hidden = false;
-    preFilterExpanded ??= new Set(expanded);
-  }
+  if (filterWrap.hidden) filterWrap.hidden = false;
+  preFilterExpanded ??= new Set(expanded);
   filterInput.focus();
   filterInput.select();
+}
+
+/// The project's name over its tree (the mockup's section header).
+function paintTreeHead() {
+  const head = document.getElementById("tree-head");
+  if (!head) return;
+  head.hidden = !rootPath;
+  const name = document.getElementById("tree-head-name");
+  if (name) name.textContent = rootPath ? baseOf(rootPath.replace(/\/+$/, "")) || rootPath : "";
+}
+
+/// The field names what it filters.
+function paintFilterPlaceholder() {
+  if (!filterInput) return;
+  const what = sidebar.dataset.view === "git" ? "Filter changes" : "Filter files";
+  filterInput.placeholder = what;
+  filterInput.setAttribute("aria-label", what);
 }
 
 function closeTreeFilter(refocus) {
   filterSeq++;
   clearTimeout(filterDebounce);
+  const hadQuery = !!filterQuery;
   filterQuery = "";
   repaintTreeOptions();
   if (filterWrap) {
-    filterWrap.hidden = true;
+    if (mobile) filterWrap.hidden = true;
     filterInput.value = "";
+    if (!mobile && document.activeElement === filterInput && !refocus) filterInput.blur();
   }
+  if (hadQuery && sidebar.dataset.view === "git") renderGitView();
   applyFilterToDom(); // no query = unhide everything, drop highlights
   if (preFilterExpanded) {
     const keep = preFilterExpanded;
@@ -1906,7 +1967,8 @@ function closeTreeFilter(refocus) {
   }
   if (refocus) {
     const rows = visibleRowsCached();
-    if (rows.length) focusRow(rows[0]);
+    if (rows.length && sidebar.dataset.view !== "git") focusRow(rows[0]);
+    else if (!mobile) filterInput?.blur();
   }
 }
 
@@ -1966,15 +2028,78 @@ async function deepFilter() {
 
 /// Open or close the file sidebar. The ⌘B toggle and the "No project" switch
 /// (main.js) both come through here, so the body flag, the toolbar button's
-/// pressed state and the deferred tree refresh can never drift apart.
+/// pressed state and the deferred tree refresh can never drift apart. Either
+/// way ends a peek: opening pins it, closing drops it.
 export function setFilesSidebar(on) {
   const toggle = document.getElementById("files-toggle");
+  const peeking = document.body.dataset.peek !== undefined;
+  delete document.body.dataset.peek;
+  paintToggle(on);
   if ((document.body.dataset.files === "on") === on) return;
   document.body.dataset.files = on ? "on" : "off";
   toggle?.classList.toggle("active", on);
   if (toggle) setPressed(toggle, on);
-  if (on) refreshTree(); // it went stale while hidden — hidden roots don't relist
+  // It went stale while hidden — hidden roots don't relist. A pinned peek was
+  // already brought up to date when it slid in.
+  if (on && !peeking) refreshTree();
   window.dispatchEvent(new Event("resize"));
+}
+
+/// Let the shell slide (index.html: html.sb-anim) for an open, close or peek
+/// someone asked for — the launch's first layout and a "No project" switch
+/// just land.
+let animTimer = null;
+function animateShell() {
+  document.documentElement.classList.add("sb-anim");
+  clearTimeout(animTimer);
+  animTimer = setTimeout(() => document.documentElement.classList.remove("sb-anim"), 450);
+}
+
+/// Whether the sidebar is on screen: open, or peeking over the content.
+const sidebarShown = () =>
+  document.body.dataset.files === "on" || document.body.dataset.peek !== undefined;
+
+function paintToggle(on) {
+  const toggle = document.getElementById("files-toggle");
+  if (toggle) toggle.title = on ? "Hide sidebar (⌘B)" : "Show sidebar (⌘B)";
+}
+
+/// Peek (docs/mockups/sidebar): with the sidebar closed, the pointer at the
+/// window's left edge (#sb-edge, below the top row) slides it back over the
+/// content. Leaving it — anywhere but onto the toggle — slides it away again,
+/// as does Escape; clicking the toggle while it's out pins it open. Never on
+/// the phone, where the sidebar is a pane of its own.
+function initPeek() {
+  const edge = document.getElementById("sb-edge");
+  const lead = document.getElementById("sb-lead");
+  if (!edge || document.documentElement.classList.contains("mobile")) return;
+  const peeking = () => document.body.dataset.peek !== undefined;
+  const unpeek = () => {
+    if (!peeking()) return;
+    animateShell();
+    delete document.body.dataset.peek;
+  };
+  edge.addEventListener("mouseenter", () => {
+    if (document.body.dataset.files === "on" || peeking()) return;
+    animateShell();
+    document.body.dataset.peek = "";
+    // Closed, the tree stopped relisting; bring it up to date as it slides in.
+    refreshTree();
+  });
+  const leave = (e) => {
+    const to = e.relatedTarget;
+    if (to?.closest?.("#sidebar, #sb-lead, #sb-edge, .tree-menu")) return;
+    unpeek();
+  };
+  sidebar.addEventListener("mouseleave", leave);
+  lead?.addEventListener("mouseleave", leave);
+  document.addEventListener(
+    "keydown",
+    (e) => {
+      if (e.key === "Escape" && peeking() && !document.querySelector(".tree-menu, .modal-overlay")) unpeek();
+    },
+    true,
+  );
 }
 
 // --- States ----------------------------------------------------------------
@@ -2007,6 +2132,8 @@ export async function setTreeRoot(path) {
   preFilterExpanded = null;
   closeTreeFilter(false);
   invalidateRows();
+  paintTreeHead();
+
   // Re-point the status service; a changed root clears the maps and the
   // watch's immediate snapshot event fills them back in.
   ensureGitWatch(rootPath, activeConn());
@@ -2139,8 +2266,14 @@ export function initTree() {
 
   const toggle = document.getElementById("files-toggle");
   toggle.addEventListener("click", () => {
+    animateShell();
+
+    // A peek pins open; otherwise the toggle flips.
+    if (document.body.dataset.peek !== undefined) return setFilesSidebar(true);
     setFilesSidebar(document.body.dataset.files !== "on");
   });
+  paintToggle(document.body.dataset.files === "on");
+  initPeek();
 
   // Two toolbar tabs swap the sidebar between the file tree and the
   // changed-files view (data-view on #sidebar; CSS shows one root and hides
@@ -2153,6 +2286,7 @@ export function initTree() {
     gitToggle.classList.toggle("active", view === "git");
     setPressed(filesView, view !== "git");
     setPressed(gitToggle, view === "git");
+    paintFilterPlaceholder();
     if (view === "git") {
       renderGitView(); // show current data now; the poke's event repaints if stale
       pokeGit();
@@ -2165,7 +2299,8 @@ export function initTree() {
     if (gitToggle.getAttribute("aria-disabled") !== "true") setView("git");
   });
   // Stage everything at once — `git add -- .` via the per-path stage command.
-  document.getElementById("git-stage-all")?.addEventListener("click", () => {
+  stageAllBtn?.addEventListener("click", (ev) => {
+    ev.stopPropagation();
     if (rootPath) gitAction("git_stage", ".");
   });
   // Stash the working tree (#63): optional message + include-untracked.
@@ -2228,7 +2363,7 @@ export function initTree() {
       const dirs = pendingDirs;
       pendingDirs = new Set();
       pokeGit();
-      if (document.body.dataset.files !== "on" || !rootPath) return;
+      if (!sidebarShown() || !rootPath) return;
       for (const dir of dirs) {
         const container = dirContainers.get(dir);
         // Skip never-listed dirs, and any with an inline create/rename open —
@@ -2252,7 +2387,7 @@ export function initTree() {
     if (activeConn()) scheduleSync();
   });
   setInterval(() => {
-    if (!document.hidden && document.body.dataset.files === "on" && activeConn())
+    if (!document.hidden && sidebarShown() && activeConn())
       syncOpenDirs();
   }, REMOTE_SYNC_MS);
 
@@ -2261,6 +2396,21 @@ export function initTree() {
     const kind = ev.target.closest("[data-tree-new]")?.dataset.treeNew;
     if (kind && rootPath) startCreate(rootPath, kind);
   });
+  // The bottom bar's New: the same creates, named. From Changes it goes back
+  // to the files first, where the new row appears.
+  const newBtn = document.getElementById("tree-new-btn");
+  const createAtRoot = (kind) => {
+    if (!rootPath) return;
+    if (sidebar.dataset.view === "git") setView("files");
+    startCreate(rootPath, kind);
+  };
+  newBtn?.addEventListener("click", (ev) => {
+    showMenuAbove(ev, newBtn, [
+      { label: "New file", run: () => createAtRoot("file"), disabled: !rootPath },
+      { label: "New folder", run: () => createAtRoot("dir"), disabled: !rootPath },
+    ]);
+  });
+  document.getElementById("tree-collapse")?.addEventListener("click", () => collapseAll());
   // The tree's own options, behind one "⋯". Four icons for four settings
   // people touch once a session left no room for the buttons the toolbar is
   // for; a menu also has room to *name* them, which four glyphs never did.
@@ -2276,7 +2426,14 @@ export function initTree() {
   paintMoreBtn();
   setTreeOptionsPainter(paintMoreBtn);
   moreBtn?.addEventListener("click", (ev) => {
-    showMenuBelow(ev, moreBtn, [
+    // In Changes the options are the git view's: stage everything, stash.
+    if (sidebar.dataset.view === "git") {
+      return showMenuAbove(ev, moreBtn, [
+        { label: "Stage all changes", run: () => rootPath && gitAction("git_stage", "."), disabled: !rootPath },
+        { label: "Stash changes…", run: () => document.getElementById("git-stash")?.click(), disabled: !rootPath },
+      ]);
+    }
+    (mobile ? showMenuBelow : showMenuAbove)(ev, moreBtn, [
       { label: "Filter files…  /", run: () => openTreeFilter() },
       { label: "Collapse all", run: () => collapseAll() },
       "-",
@@ -2311,9 +2468,23 @@ export function initTree() {
 
   // Filter field: live shallow match on input, debounced deep match, Esc (or
   // the ×) clears and restores the pre-filter expansion.
+  // Typing straight into the always-there field starts a filter just as "/"
+  // does: remember the expansion to restore when it clears.
+  filterInput?.addEventListener("focus", () => {
+    if (rootPath) preFilterExpanded ??= new Set(expanded);
+  });
+  // Left empty, it was never a filter: drop the snapshot, so folders opened
+  // afterwards aren't collapsed by the next filter's clear.
+  filterInput?.addEventListener("blur", () => {
+    if (!mobile && !filterQuery) preFilterExpanded = null;
+  });
+  paintFilterPlaceholder();
+
   filterInput?.addEventListener("input", () => {
     filterQuery = filterInput.value.trim();
     paintMoreBtn();
+    // In Changes the same query narrows the changed files.
+    if (sidebar.dataset.view === "git") renderGitView();
     applyFilterToDom();
     clearTimeout(filterDebounce);
     if (filterQuery) filterDebounce = setTimeout(deepFilter, 200);
@@ -2325,6 +2496,7 @@ export function initTree() {
       closeTreeFilter(true);
     } else if (ev.key === "Enter") {
       ev.preventDefault();
+      if (sidebar.dataset.view === "git") return void gitRootEl.querySelector(".gitem[data-path]")?.click();
       const hit = rootEl.querySelector(".tree-item.filter-hit");
       if (hit) focusRow(hit);
     }
@@ -2336,7 +2508,8 @@ export function initTree() {
   // watch follows the anchor either way — the titlebar readout and the anchor
   // chips consume the same git://status stream even with the sidebar closed.
   onAnchorChange((anchor) => {
-    if (document.body.dataset.files === "on") {
+    if (sidebarShown()) {
+
       setTreeRoot(anchor?.path ?? null);
     } else {
       listGate.bump();

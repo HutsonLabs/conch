@@ -48,18 +48,19 @@ let showsProject = false;
 
 function closeMenus() {
   for (const m of [serverMenu(), pathMenu(), branchMenu()]) m?.classList.remove("open");
-  serverBtn()?.setAttribute("aria-expanded", "false");
+  for (const b of [serverBtn(), pathBtn(), gitBtn()]) b?.setAttribute("aria-expanded", "false");
 }
 
-/// Keep html.fullscreen in step with the real window state, so the titlebar's
-/// left pad can collapse: macOS hides the traffic lights in fullscreen, and
-/// the 5.375rem strip reserved for them is dead space there (--titlebar-pad-l).
+/// Keep html.fullscreen in step with the real window state: macOS hides the
+/// traffic lights in fullscreen, so the closed sidebar's toggle and the crumb
+/// capsule move up to the window's edge instead of clearing them (index.html,
+/// #sb-lead / #session-status).
 ///
 /// There is no fullscreen event to subscribe to — entering and leaving both
 /// resize the window, and the style mask has already flipped by the time the
 /// final resize of the transition lands, so re-asking on every resize settles
 /// on the right answer. Browser mode has no window controls to begin with
-/// (html.web collapses the same pad), hence the __TAURI__ guard.
+/// (html.web takes the same homes), hence the __TAURI__ guard.
 function watchFullscreen() {
   const api = window.__TAURI__?.window;
   const win = api?.getCurrentWindow?.() ?? api?.getCurrent?.();
@@ -80,6 +81,8 @@ function toggleMenu(btn, menu) {
   closeMenus();
   if (wasOpen) return false;
   menu.classList.add("open");
+  // The crumb keeps its hover pill while its menu is open.
+  btn.setAttribute("aria-expanded", "true");
   const r = btn.getBoundingClientRect();
   const mr = menu.getBoundingClientRect();
   menu.style.left = Math.max(6, Math.min(r.left, window.innerWidth - mr.width - 6)) + "px";
@@ -229,6 +232,8 @@ function paintGitReadout(snap) {
   paintDiff(snap?.stats ?? null);
   paintStats();
   gitBtn().style.display = snap?.branch || opLabel ? "flex" : "none";
+  const sep = document.getElementById("status-git-sep");
+  if (sep) sep.hidden = !(snap?.branch || opLabel);
 }
 
 /// Repaint the path + branch readout. Active anchor first, shell cwd fallback.
@@ -616,6 +621,31 @@ function initWindowControls() {
   if (document.documentElement.classList.contains("round")) initDesktopChrome(win, { invoke, listen });
 }
 
+/// The toggle group's two homes are computed in CSS from the group's width
+/// (--lead-w) and, off macOS, from the width of any window controls GNOME put
+/// on the left (--wcl-w): measured here, and again whenever either changes
+/// (a button layout change, fullscreen hiding the controls, UI scale). Off
+/// macOS (html.csd) search and settings leave the right-hand capsule and join
+/// the toggle — the real buttons, so their handlers and tooltips come along.
+function initSidebarLead() {
+  const root = document.documentElement;
+  const lead = document.getElementById("sb-lead");
+  const wcl = document.getElementById("win-controls-left");
+  if (!lead || root.classList.contains("mobile")) return;
+  if (root.classList.contains("csd")) lead.append(paletteBtn(), document.getElementById("settings-btn"));
+  const measure = () => {
+    root.style.setProperty("--lead-w", `${lead.offsetWidth}px`);
+    const w = wcl?.offsetWidth ?? 0;
+    root.style.setProperty("--wcl-w", w ? `${w + 4}px` : "0px");
+  };
+  measure();
+  if (typeof ResizeObserver === "function") {
+    const ro = new ResizeObserver(measure);
+    ro.observe(lead);
+    if (wcl) ro.observe(wcl);
+  }
+}
+
 /// Open the git view in the file sidebar (showing the sidebar if it's shut).
 function openGitView() {
   if (document.body.dataset.files !== "on") document.getElementById("files-toggle")?.click();
@@ -624,7 +654,9 @@ function openGitView() {
 
 export function initTitlebar() {
   watchFullscreen();
+  initSidebarLead();
   initWindowControls();
+
   serverBtn().prepend(localMark());
   serverBtn().prepend(serverMark());
   serverBtn().addEventListener("click", (e) => {

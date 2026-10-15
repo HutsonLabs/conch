@@ -26,9 +26,12 @@ const STACKED_LEGACY = ["main-top", "main-bottom"];
 const GUTTER = 8; // px — the visual gap doubles as the resize hit target
 const MIN_COL = 180; // px — no pane track shrinks below these during a drag
 const MIN_ROW = 120;
-const SIDEBAR_DEFAULT = 220;
-const SIDEBAR_MIN = 160;
-const SIDEBAR_MAX = 480;
+// The glass sidebar's width (docs/mockups/sidebar): px, from the drag. A
+// width saved by a build with the old 160–480 range loads clamped into this.
+export const SIDEBAR_DEFAULT = 264;
+export const SIDEBAR_MIN = 200;
+export const SIDEBAR_MAX = 420;
+export const clampSidebarWidth = (w) => Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, w));
 
 // --- Persisted state (uistate "layout" key) ---
 let order = [...PANELS];
@@ -67,8 +70,8 @@ function load() {
     const w = s.weights?.[p];
     if (typeof w === "number" && w > 0.01 && w < 100) weights[p] = w;
   }
-  if (typeof s.sidebarWidth === "number")
-    sidebarWidth = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, s.sidebarWidth));
+  if (typeof s.sidebarWidth === "number" && Number.isFinite(s.sidebarWidth))
+    sidebarWidth = clampSidebarWidth(s.sidebarWidth);
 }
 
 /// Does `px` hold `count` tracks of at least `min`, with gutters between them?
@@ -238,25 +241,31 @@ function resetGutter(g) {
 
 // --- Sidebar width ---
 
+/// --sbw on <html> is the one width the sidebar, the toggle's open home and
+/// the main column's left edge all hang off (index.html), so a drag moves
+/// them together; html.sb-dragging turns their slide off while it does.
+function setSidebarWidth(w) {
+  sidebarWidth = clampSidebarWidth(w);
+  document.documentElement.style.setProperty("--sbw", sidebarWidth + "px");
+}
+
 function initSidebarGutter() {
-  const sb = document.getElementById("sidebar");
   const g = document.getElementById("sidebar-gutter");
-  sb.style.width = sidebarWidth + "px";
+  setSidebarWidth(sidebarWidth);
   g.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     e.preventDefault();
     g.setPointerCapture(e.pointerId);
     g.classList.add("dragging");
     document.body.classList.add("pane-resize-x");
-    const start = e.clientX;
-    const w0 = sb.getBoundingClientRect().width;
-    const onMove = (ev) => {
-      sidebarWidth = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, w0 + ev.clientX - start));
-      sb.style.width = sidebarWidth + "px";
-    };
+    document.documentElement.classList.add("sb-dragging");
+    // The sidebar is flush with the window's left edge: its width is where
+    // the pointer is.
+    const onMove = (ev) => setSidebarWidth(ev.clientX);
     const onUp = (ev) => {
       g.classList.remove("dragging");
       document.body.classList.remove("pane-resize-x");
+      document.documentElement.classList.remove("sb-dragging");
       g.removeEventListener("pointermove", onMove);
       g.removeEventListener("pointerup", onUp);
       g.releasePointerCapture(ev.pointerId);
@@ -266,11 +275,11 @@ function initSidebarGutter() {
     g.addEventListener("pointerup", onUp);
   });
   g.addEventListener("dblclick", () => {
-    sidebarWidth = SIDEBAR_DEFAULT;
-    sb.style.width = sidebarWidth + "px";
+    setSidebarWidth(SIDEBAR_DEFAULT);
     save();
   });
 }
+
 
 // --- Move grips + snap zones ---
 // Dragging a pane's grip shows #snap-overlay over the region it would land

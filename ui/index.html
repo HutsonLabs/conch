@@ -455,13 +455,108 @@
       ::-webkit-scrollbar-thumb:active { background: var(--scroll-thumb-active);
         background-clip: content-box; }
 
-      /* container-type so the bar's own contents can respond to the window
-         narrowing (see the @container rules after #settings-btn). The left pad
-         is the traffic lights' reserved strip (--titlebar-pad-l). */
-      #titlebar { height: var(--titlebar-h); -webkit-app-region: drag; display: flex;
-        align-items: center; gap: 0.375rem; padding: 0 0.75rem 0 var(--titlebar-pad-l);
-        container-type: inline-size; }
-      html.web, html.fullscreen, html.csd { --titlebar-pad-l: 0.75rem; }
+      /* ---- The glass shell (docs/mockups/sidebar) ------------------------
+         A full-height glass sidebar flush with the window's top, left and
+         bottom edges, and a main column to its right: a 3.25rem crumb row
+         (the titlebar; everything on it is centred on y = --sb-row, like
+         the traffic lights) over #panes. --sbw is the sidebar's width
+         (layout.js sets it on <html>, in px, from the drag); --sbw-c is it
+         capped for a narrow window, and is what the sidebar, the toggle and
+         the main column's left edge all hang off. The phone (html.mobile,
+         mobile.css) lays the same elements out its own way, so the sidebar
+         and main-column rules here are desktop-only.
+
+         The surfaces wear the theme's glass tokens (:root: --glass-bg,
+         --glass-filter*, --glass-ring-sidebar, --glass-capsule-shadow,
+         --glass-menu-*), which already turn solid under Reduce transparency
+         (html[data-glass="solid"]) and on the phone. */
+      html { --sbw: 16.5rem; --sb-gap: 0.5rem; --sb-row: 1.625rem;
+        --sb-ease: cubic-bezier(0.32, 0.72, 0, 1); }
+      html:not(.mobile) { --sbw-c: min(var(--sbw), 45vw); --titlebar-h: 3.25rem; }
+      html.mobile #sb-lead, html.mobile #sb-edge, html.mobile #win-controls-left { display: none !important; }
+
+      /* The crumb row: the main column's top 3.25rem, so it starts on the
+         main panel's left edge and slides with it. container-type so its
+         contents can respond to the column narrowing (the @container rules
+         after #settings-btn). Its empty space drags the window. */
+      #titlebar { position: absolute; z-index: 2; top: 0; height: var(--titlebar-h);
+        left: calc(var(--sbw-c) + var(--sb-gap)); right: var(--sb-gap);
+        display: flex; align-items: center; gap: 0.5rem; padding: 0;
+        -webkit-app-region: drag; container-type: inline-size;
+        transition: left 0.34s var(--sb-ease); }
+      body:not([data-files="on"]) #titlebar { left: var(--sb-gap); }
+      .tb-sp { flex: 1; align-self: stretch; min-width: 0.5rem; }
+
+      /* A glass capsule: server › project › branch on the left, search and
+         settings on the right. */
+      .tb-cap { display: flex; align-items: center; flex: none; height: 2rem;
+        padding: 0 0.1875rem; border-radius: 99px;
+        background: var(--glass-bg);
+        -webkit-backdrop-filter: var(--glass-filter-capsule); backdrop-filter: var(--glass-filter-capsule);
+        box-shadow: var(--glass-capsule-shadow); }
+      /* With the sidebar closed the capsule makes room for the traffic lights
+         and the toggle by sliding, not by re-laying out the row: past the
+         lights and the toggle on macOS, past the lone toggle in a browser or
+         a fullscreen window (no lights), and past the toggle group — plus
+         any window controls GNOME put on the left — off macOS. */
+      #session-status { flex: 0 1 auto; min-width: 0; transition: transform 0.34s var(--sb-ease); }
+      body:not([data-files="on"]) #session-status { transform: translateX(6.875rem); }
+      html.web body:not([data-files="on"]) #session-status,
+      html.fullscreen body:not([data-files="on"]) #session-status { transform: translateX(2.5rem); }
+      html.csd body:not([data-files="on"]) #session-status {
+        transform: translateX(calc(var(--wcl-w, 0px) + var(--lead-w, 5.5rem) + 0.625rem)); }
+      #session-status .crumb { -webkit-app-region: no-drag; flex: none; min-width: 0; height: 1.625rem;
+        display: flex; align-items: center; gap: 0.375rem; padding: 0 0.625rem; border: 0;
+        border-radius: 99px; background: transparent; color: var(--subtext);
+        font: 0.78125rem var(--font-ui); white-space: nowrap; cursor: pointer; }
+      #session-status .crumb:hover, #session-status .crumb[aria-expanded="true"] {
+        background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text); }
+      /* The separators keep a 0.25rem margin, so a crumb's hover pill never
+         covers a chevron. */
+      .crumb-sep { flex: none; color: var(--ctp-overlay0); font-size: 0.6875rem; margin: 0 0.25rem;
+        pointer-events: none; }
+      .crumb-sep[hidden] { display: none; }
+      .crumb-ic { flex: none; width: 0.875rem; height: 0.875rem; display: block; }
+
+      /* The sidebar toggle's two homes, one element sliding between them:
+         the top-right of the open sidebar, or — closed — right of the traffic
+         lights (macOS), at the window's edge (a browser or a fullscreen
+         window: no lights). Off macOS (html.csd) search and settings join it
+         (titlebar.js) and the group, --lead-w wide, ends the sidebar's top
+         row when open and starts the window's when closed, after any window
+         controls GNOME put on the left (--wcl-w). A peek shows the open
+         home. */
+      #sb-lead { position: fixed; z-index: 7; top: calc(var(--sb-row) - 0.875rem);
+        left: calc(var(--sbw-c) - 2.5rem); display: flex; gap: 0.125rem;
+        -webkit-app-region: no-drag; transition: left 0.34s var(--sb-ease); }
+      #sb-lead button { -webkit-app-region: no-drag; position: relative; width: 1.75rem; height: 1.75rem;
+        padding: 0; border: 0; border-radius: 0.5rem; background: transparent;
+        display: grid; place-items: center; color: var(--ctp-overlay2); cursor: pointer;
+        transition: background 0.15s, color 0.15s; }
+      #sb-lead button:hover { background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text); }
+      #sb-lead button:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+      #files-toggle svg { width: 1.0625rem; height: 1.0625rem; display: block; }
+      #sb-lead #palette-btn svg, #sb-lead #settings-btn svg { width: 0.9375rem; height: 0.9375rem; }
+      /* At the window's left edge a right-aligned tooltip would leave it. */
+      #sb-lead .hut-tip { right: auto; left: -0.25rem; }
+      body:not([data-files="on"]):not([data-peek]) #sb-lead { left: 5.25rem; }
+      html.web body:not([data-files="on"]):not([data-peek]) #sb-lead,
+      html.fullscreen body:not([data-files="on"]):not([data-peek]) #sb-lead { left: 0.75rem; }
+      html.csd #sb-lead { left: calc(var(--sbw-c) - var(--lead-w, 5.5rem) - 0.625rem); }
+      html.csd body:not([data-files="on"]):not([data-peek]) #sb-lead { left: calc(0.5rem + var(--wcl-w, 0px)); }
+      /* GNOME's left-hand window controls hold the window's top-left corner. */
+      html.csd #win-controls-left { position: fixed; z-index: 7; left: 0.5rem; margin: 0;
+        top: calc(var(--sb-row) - 0.75rem); height: 1.5rem; }
+      /* The slide is for an open, close or peek someone asked for (tree.js
+         adds html.sb-anim around one) — never the first layout at launch, nor
+         a gutter drag, where the edge follows the pointer. */
+      html:not(.sb-anim) :is(#titlebar, #session-status, #sb-lead, #panes, #sidebar),
+      html.sb-dragging :is(#titlebar, #session-status, #sb-lead, #panes, #sidebar) { transition: none !important; }
+
+
+      /* Peek's hot zone: the window's left edge, below the top row. */
+      #sb-edge { position: fixed; z-index: 3; left: 0; top: 3.75rem; bottom: 0; width: 0.5rem; display: none; }
+      html:not(.mobile) body:not([data-files="on"]) #sb-edge { display: block; }
 
       /* Our own minimize / maximize / close, for the window we build
          undecorated off macOS (create_main_window). Hidden everywhere else:
@@ -494,13 +589,8 @@
         color: var(--ctp-crust); }
       .win-controls button:focus-visible { outline: 2px solid var(--accent);
         outline-offset: 1px; }
-      #session-status { display: flex; align-items: center; gap: 0.375rem; min-width: 0;
-        font-size: 0.6875rem; color: var(--text-alt); flex: 1; }
-      #status-path { -webkit-app-region: no-drag; display: flex; align-items: center;
-        gap: 0.25rem; min-width: 0; border: 0; background: var(--bg-alt);
-        color: var(--text-alt); font: 0.6875rem var(--font-ui); padding: 0.375rem 0.75rem;
-        border-radius: var(--r-control); cursor: pointer; }
-      #status-path:hover { background: var(--bg-alt-2); color: var(--text); }
+      /* The project crumb is the one that yields when the row tightens. */
+      #session-status #status-path { flex: 0 1 auto; }
       #status-path-text { overflow: hidden; text-overflow: ellipsis;
         white-space: nowrap; direction: rtl; text-align: left; }
       /* With no project open and no cwd reported yet the label is empty on
@@ -528,15 +618,10 @@
       @media (prefers-reduced-motion: reduce) {
         .srv-mark[data-tone="busy"] .srv-badge { animation: none; }
       }
-      /* The titlebar's server button: no plate of its own — it sits on the
-         bar, apart from the directory/branch/stats buttons beside it. Always
-         there: it names this machine (laptop glyph, no badge) or the selected
-         server. A disconnected server turns its host red and says so, and
-         dims the readout beside it (last-known values until it's back). */
-      #status-server { -webkit-app-region: no-drag; display: flex; align-items: center;
-        gap: 0.375rem; flex: none; border: 0; background: transparent; color: var(--text-alt);
-        font: 0.6875rem var(--font-ui); padding: 0.375rem 0.25rem; cursor: pointer;
-        white-space: nowrap; }
+      /* The server crumb, first in the capsule. Always there: it names this
+         machine (laptop glyph, no badge) or the selected server. A
+         disconnected server turns its host red and says so, and dims the
+         readout beside it (last-known values until it's back). */
       .loc-mark { display: inline-flex; flex: none; font-size: 0.875rem; color: var(--subtext); }
       .loc-mark svg { display: block; }
       .loc-mark[hidden], .srv-mark[hidden] { display: none; }
@@ -549,30 +634,26 @@
       #status-server-state[hidden] { display: none; }
       #session-status.offline #status-path, #session-status.offline #status-git,
       #session-status.offline #status-stats { opacity: 0.5; }
-      #status-git { -webkit-app-region: no-drag; display: none; align-items: center;
-        gap: 0.1875rem; border: 0; background: var(--bg-alt); color: var(--text-alt);
-        font: 0.6875rem var(--font-ui); padding: 0.375rem 0.75rem; border-radius: var(--r-control); cursor: pointer;
-        white-space: nowrap; min-width: 0; overflow: hidden; }
-      #status-git:hover { background: var(--bg-alt-2); color: var(--text); }
-      #status-git svg { font-size: 0.875rem; flex: none; }
-      /* Ahead/behind and churn, a button of their own after the branch; a
-         click opens the git view. */
-      #status-stats { -webkit-app-region: no-drag; display: flex; align-items: center;
-        gap: 0.25rem; border: 0; background: var(--bg-alt); color: var(--text-alt);
-        font: 0.6875rem var(--font-ui); padding: 0.375rem 0.75rem; border-radius: var(--r-control);
-        cursor: pointer; white-space: nowrap; flex: none; }
-      #status-stats[hidden] { display: none; }
-      #status-stats:hover { background: var(--bg-alt-2); color: var(--text); }
+      /* titlebar.js shows the branch crumb (inline display) once there is one. */
+      #session-status #status-git { display: none; flex: 0 1 auto; overflow: hidden; }
+      /* Ahead/behind and churn, inline after the branch in mono, as a crumb
+         of their own: a click opens the git view. The branch crumb gives up
+         its right pad to them so the two read as one. */
+      #session-status #status-stats { gap: 0.375rem; padding-left: 0.25rem;
+        font: 0.75rem var(--font-mono); }
+      #session-status #status-stats[hidden] { display: none; }
+      #session-status #status-git:has(+ #status-stats:not([hidden])) { padding-right: 0.25rem; }
       /* The branch label yields first when the bar tightens: it truncates
          while the icon and diff counts keep their width. */
-      #status-branch { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+      #status-branch { min-width: 0; overflow: hidden; text-overflow: ellipsis;
+        font: 0.75rem var(--font-mono); }
       /* Working-tree line churn, in the stats button after ahead/behind. Same green/red the git
          view's status letters use, so "+ is additions" reads the same app-wide.
          Mono with tabular figures to match the tree's per-file counts — the two
          readouts get compared against each other — and because this repaints on
          every git status event, proportional digits would shuffle the branch
          label sideways every time a number changed width. */
-      #status-diff { display: inline-flex; gap: 0.25rem; flex: none;
+      #status-diff { display: inline-flex; gap: 0.375rem; flex: none;
         font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
       #status-diff[hidden] { display: none; }
       #status-diff .dadd { color: var(--green); }
@@ -580,25 +661,30 @@
       /* Ahead/behind vs upstream ("↑2 ↓1"), leading the stats button.
          Muted — it's context, not an alert — and mono/tabular for the same
          no-shuffle reason as the churn counts. */
-      #status-ab { flex: none; color: var(--subtext);
+      #status-ab { flex: none; color: var(--ctp-overlay1);
         font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
       #status-ab[hidden] { display: none; }
-      /* The language-server chip (lspStatusUi.js), after the git readout: one
-         word on whether the file in front has a server, coming up, running,
-         crashed, or missing — the states a silent completion can't tell
-         apart. Same shape as its neighbours; the kind only tints the text, so
-         a red "crashed" reads as the same red the diff counts use for loss.
-         Click opens its menu (install / restart / the command / toggle). */
+      /* The language-server status (lspStatusUi.js), on the right before the
+         tools capsule: a dot and a few words on whether the file in front
+         has a server, coming up, running, crashed, or missing — the states a
+         silent completion can't tell apart. The dot carries the kind (green
+         running, yellow on the way or missing, red crashed); trouble tints
+         the words too. Click opens its menu (install / restart / the command
+         / toggle). */
       #status-lsp { -webkit-app-region: no-drag; display: flex; align-items: center;
-        gap: 0.25rem; border: 0; background: var(--bg-alt); color: var(--text-alt);
-        font: 0.6875rem var(--font-ui); padding: 0.375rem 0.75rem; border-radius: var(--r-control);
+        gap: 0.3125rem; border: 0; background: transparent; color: var(--ctp-overlay1);
+        font: 0.71875rem var(--font-ui); padding: 0 0.5rem; height: 1.625rem; border-radius: 99px;
         cursor: pointer; white-space: nowrap; flex: none; }
+      #status-lsp::before { content: ""; flex: none; width: 0.375rem; height: 0.375rem;
+        border-radius: 50%; background: var(--ctp-overlay0); }
       #status-lsp[hidden] { display: none; }
-      #status-lsp:hover { background: var(--bg-alt-2); color: var(--text); }
-      #status-lsp[data-kind="ready"] { color: var(--green); }
+      #status-lsp:hover { color: var(--text); }
+      #status-lsp[data-kind="ready"]::before { background: var(--green); }
+      #status-lsp:is([data-kind="starting"], [data-kind="installing"], [data-kind="missing"])::before {
+        background: var(--yellow); }
+      #status-lsp[data-kind="failed"]::before { background: var(--red); }
       #status-lsp[data-kind="failed"] { color: var(--red); }
       #status-lsp[data-kind="missing"] { color: var(--yellow); }
-      #status-lsp[data-kind="unsupported"], #status-lsp[data-kind="disabled"] { color: var(--subtext); }
       /* The spinner only exists a second into a start or install — while it
          is the one thing saying the wait is still a wait, so, like the git
          spinner, it keeps turning under reduced motion (see the rule above). */
@@ -657,11 +743,14 @@
       #update-btn:hover { background: color-mix(in srgb, var(--accent) 30%, transparent); }
       #update-btn:disabled { cursor: default; opacity: 0.7; }
       #update-btn[hidden] { display: none; }
-      #palette-btn { -webkit-app-region: no-drag; border: 0; background: transparent;
-        color: var(--subtext); padding: 0.1875rem; cursor: pointer; display: flex;
-        align-items: center; position: relative; }
-      #palette-btn:hover { color: var(--text); }
-      #palette-btn svg { width: 0.9375rem; height: 0.9375rem; display: block; }
+      /* Search and settings: round buttons in the right-hand capsule (macOS
+         and the browser); off macOS they join the toggle in #sb-lead. */
+      #tb-tools button { -webkit-app-region: no-drag; position: relative; width: 1.625rem;
+        height: 1.625rem; padding: 0; border: 0; border-radius: 50%; background: transparent;
+        display: grid; place-items: center; color: var(--ctp-overlay2); cursor: pointer; }
+      #tb-tools button:hover { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
+      #palette-btn svg, #settings-btn svg { width: 0.9375rem; height: 0.9375rem; display: block; }
+      html.csd #tb-tools { display: none; }
       /* Styled tooltip. Right-aligned to its button so it stays on-screen for
          controls near the window edge; pointer-events off so it never eats
          the next click. */
@@ -678,56 +767,61 @@
       button:hover > .hut-tip, button:focus-visible > .hut-tip {
         opacity: 1; visibility: visible; transition-delay: 0.35s; }
 
-      /* Settings gear */
-      #settings-btn { -webkit-app-region: no-drag; border: 0; background: transparent;
-        color: var(--subtext); padding: 0.1875rem; cursor: pointer; display: flex;
-        align-items: center; }
-      #settings-btn:hover { color: var(--text); }
-      #settings-btn svg { width: 0.9375rem; height: 0.9375rem; display: block; }
 
-      /* Narrow window. The bar's right cluster is navigation — the gear — so
-         it never yields; what goes is the readout beside it, cheapest first. The diff counts leave before the
-         branch name, because "which branch" is the question the bar answers and
-         "how many lines changed" is already in the git view. ⌘P's button leaves
-         last, and only its button: the shortcut is untouched, and this is a
-         keyboard-first app. Sized against #titlebar (container-type:
-         inline-size), so the thresholds are its content box — the window
-         minus --titlebar-pad-l and the 0.75rem right pad. In the app (5.375rem
-         strip) 470 and 360 here are roughly 35.625rem and 28.75rem of window; in
-         the browser the same thresholds just fire at a narrower viewport. */
+
+      /* Narrow window. The right cluster is navigation — the gear — so it
+         never yields; what goes is the readout beside it, cheapest first. The
+         diff counts leave before the branch name, because "which branch" is
+         the question the row answers and "how many lines changed" is already
+         in the git view. ⌘O's button leaves last, and only its button: the
+         shortcut is untouched, and this is a keyboard-first app. Sized against
+         #titlebar (container-type: inline-size), so the thresholds are the
+         main column's width, which the sidebar takes its share of. */
       @container (max-width: 29.375rem) {
-        #status-stats, #lsp-progress-text { display: none; }
+        #session-status #status-stats, #lsp-progress-text { display: none; }
+        #session-status #status-git { padding-right: 0.625rem; }
       }
       @container (max-width: 22.5rem) {
-        #palette-btn, #status-lsp { display: none; }
+        #tb-tools #palette-btn, #status-lsp { display: none; }
       }
 
-      /* Titlebar dropdowns (workspace path / branch), positioned under
-         their buttons by titlebar.js */
-      .title-menu { display: none; position: fixed; z-index: 30;
-        background: var(--surface); border: 1px solid var(--border);
-        border-radius: 0.5rem; padding: 0.25rem; min-width: 12.5rem; max-width: 23.75rem;
-        max-height: 60vh; overflow-y: auto;
-        box-shadow: 0 0.375rem 1.25rem hsla(0, 0%, 0%, 0.4); }
-      .title-menu.open { display: block; }
-      #path-menu.open, #server-menu.open { display: flex; flex-direction: column; gap: 0.125rem; }
+      /* Titlebar menus: glass popovers under their crumb (titlebar.js
+         positions them at the crumb's rect). Always laid out, so opening can
+         animate in — a fade and a 0.25rem drop with a hint of scale — and
+         closing fades out before visibility lets go. Reduce transparency
+         swaps the frost for the plain base. */
+      .title-menu { display: block; position: fixed; z-index: 30;
+        min-width: 15rem; max-width: 23.75rem; max-height: 60vh; overflow-y: auto;
+        padding: 0.375rem; border: 0; border-radius: 0.875rem;
+        background: var(--glass-menu-bg);
+        -webkit-backdrop-filter: var(--glass-filter-menu); backdrop-filter: var(--glass-filter-menu);
+        box-shadow: var(--glass-menu-shadow);
+        visibility: hidden; opacity: 0; transform: translateY(-0.25rem) scale(0.98);
+        transform-origin: top left; pointer-events: none;
+        transition: opacity 0.14s, transform 0.14s, visibility 0s linear 0.14s; }
+      .title-menu.open { visibility: visible; opacity: 1; transform: none; pointer-events: auto;
+        transition: opacity 0.14s, transform 0.14s, visibility 0s; }
+
+      #path-menu, #server-menu { display: flex; flex-direction: column; gap: 0.125rem; }
       #branch-menu button { display: block; width: 100%; text-align: left;
-        border: 0; background: transparent; color: var(--text-alt);
-        border-radius: 0.3125rem; padding: 0.25rem 0.5rem; font-size: 0.75rem;
+        border: 0; background: transparent; color: var(--subtext);
+        border-radius: 0.5rem; padding: 0.375rem 0.625rem; font-size: 0.78125rem;
         font-family: inherit; cursor: pointer; white-space: nowrap;
         overflow: hidden; text-overflow: ellipsis; }
-      #branch-menu button:hover { background: var(--bg-alt); color: var(--text); }
+      #branch-menu button:hover { background: var(--accent-sel); color: var(--text); }
       #branch-menu button.current { color: var(--accent); }
       /* Branch panel (#64): filter on top, New branch / Fetch actions, local
          branches with ahead/behind and a hover ⋯, then the remote group. */
-      .bm-filter { display: block; width: 100%; box-sizing: border-box;
-        background: var(--bg); color: var(--text);
-        border: 1px solid var(--border); border-radius: 0.375rem;
-        padding: 0.25rem 0.5rem; font-size: 0.75rem; font-family: inherit;
-        margin-bottom: 0.25rem; }
-      .bm-filter:focus { outline: none; border-color: var(--accent); }
+      /* The branch filter: the mockup's pill field, on the menu's glass. */
+      .bm-filter { display: block; width: 100%; box-sizing: border-box; height: 1.75rem;
+        background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--text);
+        border: 0; border-radius: 99px;
+        padding: 0 0.625rem; font-size: 0.75rem; font-family: inherit;
+        margin-bottom: 0.375rem; }
+      .bm-filter::placeholder { color: var(--ctp-overlay1); }
+      .bm-filter:focus { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 60%, transparent); }
       .bm-actions { display: flex; gap: 0.125rem; padding-bottom: 0.25rem;
-        margin-bottom: 0.25rem; border-bottom: 1px solid var(--border); }
+        margin-bottom: 0.25rem; border-bottom: 1px solid var(--glass-edge); }
       #branch-menu .bm-actions .bm-item { width: auto; flex: 1;
         text-align: center; color: var(--subtext); }
       #branch-menu .bm-actions .bm-item:hover { color: var(--text); }
@@ -753,10 +847,6 @@
       .title-menu-empty { color: var(--subtext); font-size: 0.6875rem; padding: 0.25rem 0.5rem; }
       .title-menu-error { color: var(--red); font-size: 0.6875rem; padding: 0.25rem 0.5rem;
         white-space: normal; word-break: break-word; }
-      #files-toggle { -webkit-app-region: no-drag; border: 0; background: transparent;
-        color: var(--subtext); font-size: 0.9375rem; padding: 0.1875rem 0.5rem; border-radius: 0.3125rem;
-        cursor: pointer; display: flex; align-items: center; margin-right: 0.25rem; }
-      #files-toggle.active { color: var(--text); }
 
       /* File tree sidebar — fixed width; other panels share the rest of the row.
          The aside itself does not scroll: the list does. Scrolling the whole
@@ -764,11 +854,12 @@
          short window a repo with forty changed files put "Commit" below the
          fold, reachable only by scrolling past every one of them.
 
-         The width is set inline by layout.js and capped here: the tree is
-         `flex: none`, so in a narrow window a 13.75rem sidebar would take its
-         width out of the terminal's rather than its own. The cap only bites
-         below ~30.625rem of window and lets go again as it widens — the dragged
-         width is never rewritten. */
+         These are the phone's rules (html.mobile shows the sidebar as a pane
+         of its own); the desktop's glass sidebar is laid out further down
+         ("The glass sidebar and the main column"), at the width layout.js
+         keeps in --sbw — capped at 45vw so a narrow window keeps its
+         terminal, without the dragged width ever being rewritten. */
+
       #sidebar { width: 13.75rem; max-width: 45vw; flex: none; display: none;
         flex-direction: column;
         background: var(--bg-alt); overflow: hidden; padding: 0.375rem 0.25rem; font-size: 0.75rem;
@@ -778,10 +869,11 @@
 
       /* The project menu (#path-menu, anchors.js): the selected location's
          projects as chips, its + Open folder…, and No project */
-      .anchor-chip { display: flex; align-items: center; gap: 0.375rem; padding: 0.25rem 0.375rem;
-        border-radius: 0.375rem; cursor: pointer; color: var(--text-alt); overflow: hidden; }
-      .anchor-chip:hover { background: var(--bg-alt); color: var(--text); }
-      .anchor-chip.active { background: var(--bg-alt); color: var(--text); }
+      .anchor-chip { display: flex; align-items: center; gap: 0.5rem; min-height: 1.875rem;
+        padding: 0 0.625rem; box-sizing: border-box;
+        border-radius: 0.5rem; cursor: pointer; color: var(--subtext); overflow: hidden; }
+      .anchor-chip:hover { background: var(--accent-sel); color: var(--text); }
+      .anchor-chip.active { color: var(--text); }
       .anchor-chip .aname { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden;
         text-overflow: ellipsis; font-size: 0.75rem; font-weight: 600; }
       .anchor-chip.active .aname { color: var(--accent); }
@@ -792,23 +884,24 @@
         flex: none; }
       .anchor-chip:hover .anchor-del { opacity: 1; }
       .anchor-chip .anchor-del:hover { color: var(--red); }
-      .anchor-add { border: 1px dashed var(--border); background: transparent;
-        color: var(--subtext); border-radius: 0.375rem; padding: 0.25rem 0.375rem; margin-top: 0.125rem;
-        cursor: pointer; font-size: 0.6875rem; font-family: inherit; text-align: left; }
-      .anchor-add:hover { border-color: var(--accent); color: var(--text); }
+      .anchor-add { border: 0; background: transparent; min-height: 1.875rem;
+        color: var(--subtext); border-radius: 0.5rem; padding: 0 0.625rem; margin-top: 0.125rem;
+        cursor: pointer; font-size: 0.78125rem; font-family: inherit; text-align: left; }
+      .anchor-add:hover { background: var(--accent-sel); color: var(--text); }
       /* The server menu (anchors.js renderServerMenu): a checked radio row per
          location — this machine, then each server with its badge, host and
          user@host:port — then the selected server's actions and
          + Connect a server…. */
-      #server-menu button { display: flex; align-items: center; gap: 0.4375rem; width: 100%;
-        border: 0; background: transparent; color: var(--text-alt); border-radius: 0.3125rem;
-        padding: 0.3125rem 0.5rem; font: 0.75rem var(--font-ui); text-align: left;
+      #server-menu button { display: flex; align-items: center; gap: 0.5rem; width: 100%;
+        min-height: 1.875rem; box-sizing: border-box;
+        border: 0; background: transparent; color: var(--subtext); border-radius: 0.5rem;
+        padding: 0 0.625rem; font: 0.78125rem var(--font-ui); text-align: left;
         cursor: pointer; white-space: nowrap; }
-      #server-menu button:hover, #server-menu button:focus-visible { background: var(--bg-alt);
+      #server-menu button:hover, #server-menu button:focus-visible { background: var(--accent-sel);
         color: var(--text); outline: none; }
       .loc-row .loc-check { flex: none; width: 0.75rem; color: var(--accent); }
-      .loc-row .srv-mark, .loc-row .loc-mark { font-size: 0.8125rem; --srv-ring: var(--surface); }
-      .loc-row:hover .srv-mark, .loc-row:focus-visible .srv-mark { --srv-ring: var(--bg-alt); }
+      .loc-row .srv-mark, .loc-row .loc-mark { font-size: 0.8125rem; --srv-ring: var(--bg); }
+      .loc-row:hover .srv-mark, .loc-row:focus-visible .srv-mark { --srv-ring: var(--bg); }
       .loc-row .loc-name { font-weight: 600; }
       .loc-row[aria-checked="true"] .loc-name { color: var(--accent); }
       .loc-row[data-tone="bad"] .loc-name { color: var(--red); }
@@ -826,7 +919,8 @@
       #server-menu .srv-action { padding-left: 1.6875rem; }
       #server-menu .srv-action.danger:hover, #server-menu .srv-action.danger:focus-visible {
         color: var(--red); }
-      .anchor-sep { height: 1px; background: var(--border); margin: 0.375rem 0.125rem 0.25rem; }
+      .anchor-sep { height: 1px; background: var(--glass-edge); margin: 0.3125rem 0.25rem; }
+
 
       /* Open folder on a server (serverPicker.js): the server it's on, a path
          field that completes against the server's listing, and the folders —
@@ -2018,6 +2112,171 @@
       body.pane-resize-x, body.pane-resize-x * { cursor: col-resize !important; user-select: none; }
       body.pane-resize-y, body.pane-resize-y * { cursor: row-resize !important; user-select: none; }
 
+      /* ---- The glass sidebar and the main column (desktop) ----------------
+         docs/mockups/sidebar: one sheet of glass from the window's top to its
+         bottom, flush with its left edge — the window's own corners round it
+         and a hairline on its right is the only seam. Closed, it slides out
+         to the left; a peek (tree.js) slides it back over the content with a
+         shadow. Below it all, the rules above stay the phone's (html.mobile). */
+      html:not(.mobile) #main { inset: 0; padding: 0; display: block; }
+      html:not(.mobile) body #panes { position: absolute; top: var(--titlebar-h); bottom: var(--sb-gap);
+        right: var(--sb-gap); left: calc(var(--sbw-c) + var(--sb-gap));
+        transition: left 0.34s var(--sb-ease); }
+      html:not(.mobile) body:not([data-files="on"]) #panes { left: var(--sb-gap); }
+      html:not(.mobile) #sidebar { position: fixed; z-index: 4; left: 0; top: 0; bottom: 0;
+        width: var(--sbw-c); max-width: none; display: flex; flex-direction: column;
+        padding: 0; border-radius: 0; overflow: visible; font-size: 0.8125rem;
+        background: var(--glass-bg);
+        -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter);
+        box-shadow: var(--glass-ring-sidebar);
+        transition: transform 0.34s var(--sb-ease), opacity 0.24s ease, visibility 0s; }
+      html:not(.mobile) body:not([data-files="on"]):not([data-peek]) #sidebar {
+        transform: translateX(-100%); opacity: 0; pointer-events: none; visibility: hidden;
+        transition: transform 0.34s var(--sb-ease), opacity 0.24s ease, visibility 0s linear 0.34s; }
+      html:not(.mobile) body[data-peek] #sidebar { box-shadow: var(--glass-peek-shadow); }
+
+      /* The resize gutter: a 0.5rem zone centred on the sidebar's right edge,
+         with a grip line on hover; double-click resets (layout.js). */
+      html:not(.mobile) #sidebar-gutter { position: fixed; z-index: 5; top: 0; bottom: 0;
+        left: calc(var(--sbw-c) - var(--sb-gap) / 2); width: var(--sb-gap); display: block; }
+      html:not(.mobile) body:not([data-files="on"]) #sidebar-gutter { display: none; }
+      html:not(.mobile) #sidebar-gutter::after { inset: auto; left: 3px; top: 50%; width: 2px;
+        height: 2.25rem; margin-top: -1.125rem; border-radius: 2px; background: var(--ctp-surface2);
+        opacity: 0; transition: opacity 0.15s; }
+      html:not(.mobile) #sidebar-gutter:hover::after,
+      html:not(.mobile) #sidebar-gutter.dragging::after { background: var(--ctp-surface2); opacity: 1; }
+
+      /* The phone has none of these: its toolbar keeps the old row. */
+      #sb-top, #tree-head, #sb-foot, #tree-new-btn, .seg-label, .seg-count, .sec-plus { display: none; }
+      html:not(.mobile) #sb-top { display: block; flex: none; height: 2.75rem; -webkit-app-region: drag; }
+
+      /* Files / Changes: a segmented control with a sliding thumb. */
+      html:not(.mobile) #tree-toolbar { display: block; flex: none; margin: 0.375rem 0.75rem 0.5rem;
+        padding: 0; font-size: inherit; text-transform: none; letter-spacing: 0; }
+      html:not(.mobile) #tree-toolbar > button[data-tree-new],
+      html:not(.mobile) #tree-toolbar > #git-stage-all { display: none; }
+      html:not(.mobile) #tree-tabs { position: relative; display: grid; grid-template-columns: 1fr 1fr;
+        margin: 0; padding: 2px; border: 0; border-radius: 99px;
+        background: color-mix(in srgb, var(--text) 7%, transparent); }
+      html:not(.mobile) #tree-tabs::before { content: ""; position: absolute; top: 2px; bottom: 2px;
+        left: 2px; width: calc(50% - 2px); border-radius: 99px;
+        background: color-mix(in srgb, var(--bg) 70%, transparent);
+        box-shadow: 0 1px 3px hsla(240, 40%, 2%, 0.25), inset 0 1px 0 var(--glass-rim);
+        transition: transform 0.3s var(--sb-ease); }
+      html:not(.mobile) #sidebar[data-view="git"] #tree-tabs::before { transform: translateX(100%); }
+      html:not(.mobile) #tree-tabs button { position: relative; z-index: 1; height: 1.625rem;
+        display: flex; align-items: center; justify-content: center; gap: 0.375rem; padding: 0;
+        border: 0; border-radius: 99px; background: transparent; color: var(--ctp-subtext0);
+        font: 500 0.75rem var(--font-ui); transition: color 0.2s; }
+      html:not(.mobile) #tree-tabs button:hover { background: transparent; color: var(--text); }
+      html:not(.mobile) #tree-tabs button.active { background: transparent; color: var(--text); }
+      html:not(.mobile) #tree-tabs .seg-label { display: inline; }
+      html:not(.mobile) #tree-tabs .seg-count:not([hidden]) { display: inline-block; }
+      .seg-count { font: 700 0.625rem/1rem var(--font-mono); padding: 0 0.3125rem; border-radius: 99px;
+        background: color-mix(in srgb, var(--yellow) 22%, transparent); color: var(--yellow); }
+      html:not(.mobile) #tree-toolbar #git-toggle[aria-disabled="true"] { color: var(--ctp-overlay0); }
+      html:not(.mobile) #tree-toolbar #git-toggle[aria-disabled="true"]:hover { color: var(--ctp-overlay0); }
+      /* Right-aligned to the tab, so the wrapped tooltip stays over the
+         sidebar rather than spilling onto the panes. */
+      html:not(.mobile) #git-toggle > .hut-tip { left: auto; right: 0; }
+
+      html:not(.mobile) #git-banner { margin: 0 0.75rem 0.375rem; }
+
+      /* Section headers: the project's name over the tree, Staged / Changes
+         in the git view; their buttons show while the sidebar is hovered. */
+      .sb-sec, html:not(.mobile) #git-root .git-section { display: flex; align-items: center; gap: 0.375rem;
+        margin: 0.5rem 1rem 0.25rem; padding: 0; flex: none;
+        font: 600 0.65625rem var(--font-ui); text-transform: uppercase; letter-spacing: 0.07em;
+        color: var(--ctp-overlay1); }
+      html:not(.mobile) #git-root .git-section { margin: 0.5rem 0.5rem 0.25rem; }
+      html:not(.mobile) #tree-head:not([hidden]) { display: flex; }
+      #tree-head-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .sb-sec .sp, .git-section .sp { flex: 1; }
+      .sb-sec button, html:not(.mobile) #git-root .git-section #git-stage-all { display: grid;
+        place-items: center; opacity: 0; border: 0; background: transparent; padding: 1px;
+        border-radius: 0.3125rem; color: var(--ctp-overlay1); cursor: pointer; }
+      html:not(.mobile) #sidebar:hover .sb-sec button,
+      html:not(.mobile) #sidebar:hover #git-root .git-section #git-stage-all { opacity: 1; }
+      .sb-sec button:hover, html:not(.mobile) #git-root .git-section #git-stage-all:hover {
+        background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
+      html:not(.mobile) .git-section #git-stage-all > svg:first-child { display: none; }
+      html:not(.mobile) .git-section #git-stage-all > .sec-plus { display: block; }
+
+      /* Tree rows. */
+      html:not(.mobile) #tree-root, html:not(.mobile) #sidebar[data-view="git"] #git-root {
+        padding: 0 0.5rem 0.5rem; scrollbar-width: thin; }
+      html:not(.mobile) #sidebar .tree-item { height: 1.625rem; padding: 0 0.5rem; gap: 0.375rem;
+        border-radius: 0.5rem; color: var(--subtext); }
+      html:not(.mobile) #sidebar .tree-item.dir { color: var(--text); }
+      html:not(.mobile) #sidebar .tree-item.ignored { color: var(--ctp-overlay1); }
+      html:not(.mobile) #sidebar .tree-item:hover { background: color-mix(in srgb, var(--text) 6%, transparent); }
+      html:not(.mobile) #sidebar .tree-item.selected,
+      html:not(.mobile) #sidebar .tree-item.highlight { background: var(--accent-sel); color: var(--text); }
+      html:not(.mobile) #sidebar .tree-item .ficon,
+      html:not(.mobile) #sidebar .tree-item .ficon svg { width: 0.875rem; height: 0.875rem; }
+      html:not(.mobile) #sidebar .tree-children { margin-left: 0.875rem; }
+      html:not(.mobile) #sidebar .tree-item.tree-err:hover { background: transparent; }
+
+      /* Changes rows: name, then its folder dimmed; stage on hover, then the
+         status letter. */
+      html:not(.mobile) #git-root .gitem .gpath { flex: 1 1 auto; color: var(--ctp-overlay1);
+        opacity: 1; font-size: 0.71875rem; }
+      html:not(.mobile) #git-root .git-act { display: grid; place-items: center; opacity: 0;
+        width: 1.125rem; height: 1.125rem; padding: 0; border-radius: 0.3125rem;
+        color: var(--ctp-overlay2); font-size: 0.75rem; line-height: 1; }
+      html:not(.mobile) #git-root .gitem:hover .git-act { opacity: 1; }
+      html:not(.mobile) #git-root .git-act:hover { background: color-mix(in srgb, var(--text) 10%, transparent);
+        color: var(--text); }
+      html:not(.mobile) #git-root .git-act.danger:hover { color: var(--red); }
+      html:not(.mobile) #git-root .gitem .gstat { margin-left: 0; padding-left: 0.25rem; }
+      html:not(.mobile) #git-root .gitem .gname + .gstat,
+      html:not(.mobile) #git-root .gitem .ficon + .gstat { margin-left: auto; }
+
+      /* The commit card: a soft card at the top of Changes. */
+      html:not(.mobile) #git-commit { margin: 0.25rem 0.75rem 0.625rem; padding: 0.5rem; gap: 0.375rem;
+        border: 0; border-radius: 0.75rem; background: color-mix(in srgb, var(--bg) 55%, transparent);
+        box-shadow: inset 0 0 0 1px var(--glass-edge); }
+      html:not(.mobile) #git-commit-msg { height: 3.25rem; padding: 0; border: 0; outline: 0;
+        background: none; color: var(--text); font: 0.78125rem/1.45 var(--font-ui); }
+      html:not(.mobile) #git-commit-msg::placeholder { color: var(--ctp-overlay1); }
+      html:not(.mobile) #git-amend-row { color: var(--ctp-overlay1); }
+      html:not(.mobile) #git-commit-row { align-items: center; gap: 0.375rem; }
+      html:not(.mobile) #git-commit-btn { flex: 1; height: 1.75rem; padding: 0 0.5rem; border-radius: 99px;
+        background: var(--accent); color: var(--ctp-crust); font: 600 0.75rem var(--font-ui); }
+      html:not(.mobile) #git-commit-btn:hover:not(:disabled) { background: var(--accent); color: var(--ctp-crust);
+        filter: brightness(1.06); }
+      html[data-appearance="light"]:not(.mobile) #git-commit-btn { color: #fff; }
+      html:not(.mobile) #git-commit-btn:disabled { opacity: 0.45; }
+      html:not(.mobile) #git-commit-row :is(#git-pull-btn, #git-push-btn, #git-stash) { display: grid;
+        place-items: center; flex: none; width: 1.75rem; height: 1.75rem; padding: 0; border: 0;
+        border-radius: 50%; background: color-mix(in srgb, var(--text) 7%, transparent);
+        color: var(--subtext); cursor: pointer; }
+      html:not(.mobile) #git-commit-row :is(#git-pull-btn, #git-push-btn, #git-stash):hover { color: var(--text); }
+      html:not(.mobile) #git-commit-row :is(#git-pull-btn, #git-push-btn, #git-stash) svg {
+        width: 0.875rem; height: 0.875rem; display: block; }
+
+      /* The bottom bar: Filter, New, ⋯. */
+      html:not(.mobile) #sb-foot { display: flex; flex: none; align-items: center; gap: 0.25rem;
+        padding: 0.5rem 0.625rem 0.625rem; border-top: 1px solid var(--glass-edge); }
+      html:not(.mobile) #sidebar #sb-foot #tree-filter { flex: 1; min-width: 0; height: 1.75rem;
+        display: flex; align-items: center; gap: 0.375rem; padding: 0 0.5625rem; border-radius: 99px;
+        background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--ctp-overlay1); }
+      html:not(.mobile) #sb-foot #tree-filter:focus-within {
+        box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 60%, transparent); }
+      html:not(.mobile) #sb-foot #tree-filter svg { flex: none; display: block; }
+      html:not(.mobile) #sb-foot #tree-filter input { flex: 1; min-width: 0; padding: 0; border: 0;
+        outline: 0; background: none; color: var(--text); font: 0.75rem var(--font-ui); }
+      html:not(.mobile) #sb-foot #tree-filter input::placeholder { color: var(--ctp-overlay1); }
+      html:not(.mobile) #sb-foot #tree-filter-x { padding: 0 0.125rem; border-radius: 50%; line-height: 1; }
+      html:not(.mobile) #sb-foot #tree-filter-input:placeholder-shown + #tree-filter-x { display: none; }
+      html:not(.mobile) #sidebar #sb-foot > button { display: grid; place-items: center; flex: none;
+        width: 1.75rem; height: 1.75rem; padding: 0; border: 0; border-radius: 50%; background: transparent;
+        color: var(--ctp-overlay2); cursor: pointer; }
+      html:not(.mobile) #sidebar #sb-foot > button:hover {
+        background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
+      html:not(.mobile) #sidebar #sb-foot > #tree-more-btn.active { color: var(--accent); }
+      html:not(.mobile) #sidebar[data-view="git"] #tree-head { display: none; }
+
       /* Move grips + snap zones. Each pane gets a grip pill at its top-center
          (visible on pane hover); dragging it shows #snap-overlay over the
          region the pane will occupy, and dropping rearranges the layout. */
@@ -2812,46 +3071,68 @@
     <link rel="stylesheet" href="mobile.css" />
   </head>
   <body data-terminal="on">
-    <header id="titlebar" data-tauri-drag-region>
-      <!-- The desktop's button layout can put window controls on the left
-           (GNOME Tweaks ▸ Placement); titlebar.js moves them here then. -->
-      <div id="win-controls-left" class="win-controls"></div>
-      <button id="files-toggle" title="File tree" aria-label="File tree">
+    <!-- The sidebar toggle: one element with two homes (docs/mockups/sidebar).
+         Open, it ends the sidebar's top row; closed, it sits right of the
+         traffic lights (macOS) or at the window's edge. Off macOS
+         (html.csd) titlebar.js moves search and settings in beside it, and
+         the group is what slides. -->
+    <div id="sb-lead">
+      <button id="files-toggle" title="Hide sidebar (⌘B)" aria-label="Toggle sidebar">
         <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24"
-          fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-          <path stroke="none" d="M0 0h24v24H0z" fill="none" />
-          <path d="M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2l0 -12" />
-          <path d="M9 4l0 16" />
+          fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z" />
+          <path d="M9 4v16" /><path d="M5.5 8h1.5M5.5 11h1.5" />
         </svg>
       </button>
-      <div id="session-status" data-tauri-drag-region>
-        <!-- Where you are: this machine, or a server with its glyph + status
-             badge (serverUi.js, added by titlebar.js), host, and the state in
+    </div>
+    <!-- The desktop's button layout can put window controls on the left
+         (GNOME Tweaks ▸ Placement); desktopChrome.js moves them here then. It
+         holds the window's top-left corner, ahead of the toggle group. -->
+    <div id="win-controls-left" class="win-controls"></div>
+    <!-- Peek: with the sidebar closed, the window's left edge slides it back
+         over the content (tree.js). -->
+    <div id="sb-edge" aria-hidden="true"></div>
+    <header id="titlebar" data-tauri-drag-region>
+      <!-- Where you are, as one capsule on the main panel's left edge:
+           server › project › branch (+ its stats). -->
+      <nav id="session-status" class="tb-cap" aria-label="Location" data-tauri-drag-region>
+        <!-- This machine, or a server with its glyph + status badge
+             (serverUi.js, added by titlebar.js), host, and the state in
              words when it isn't a quiet connection. Opens #server-menu. -->
-        <button id="status-server" aria-haspopup="menu" aria-expanded="false"
+        <button id="status-server" class="crumb" aria-haspopup="menu" aria-expanded="false"
           aria-controls="server-menu">
           <span id="status-server-host"></span>
           <span id="status-server-state" hidden></span>
         </button>
-        <button id="status-path" title="Project folder">
+        <span class="crumb-sep" aria-hidden="true">›</span>
+        <button id="status-path" class="crumb" title="Project folder" aria-expanded="false">
+          <svg class="crumb-ic" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24"
+            fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+            <path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2" />
+          </svg>
           <span id="status-path-text"></span>
         </button>
-        <button id="status-git" title="Switch branch">
-          <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24">
+        <span id="status-git-sep" class="crumb-sep" aria-hidden="true" hidden>›</span>
+        <button id="status-git" class="crumb" title="Switch branch" aria-expanded="false">
+          <svg class="crumb-ic" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M0 0h24v24H0z" fill="none" />
-            <path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M17 7a2 2 0 1 0 0-4a2 2 0 0 0 0 4M7 7a2 2 0 1 0 0-4a2 2 0 0 0 0 4m0 14a2 2 0 1 0 0-4a2 2 0 0 0 0 4M7 7v10M17 7v1c0 2.5-2 3-2 3l-6 2s-2 .5-2 3v1" />
+            <path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" d="M17 7a2 2 0 1 0 0-4a2 2 0 0 0 0 4M7 7a2 2 0 1 0 0-4a2 2 0 0 0 0 4m0 14a2 2 0 1 0 0-4a2 2 0 0 0 0 4M7 7v10M17 7v1c0 2.5-2 3-2 3l-6 2s-2 .5-2 3v1" />
           </svg>
           <span id="status-branch"></span>
         </button>
-        <button id="status-stats" hidden>
+        <!-- Ahead/behind and churn, inline after the branch; a click opens
+             the git view. -->
+        <button id="status-stats" class="crumb" hidden>
           <span id="status-ab" hidden></span>
           <span id="status-diff" hidden></span>
         </button>
-        <button id="status-lsp" hidden title="Language server">
-          <span id="status-lsp-text"></span>
-          <span id="status-lsp-spin" class="lsp-spin" hidden aria-hidden="true">◌</span>
-        </button>
-      </div>
+      </nav>
+      <span class="tb-sp" data-tauri-drag-region></span>
+      <!-- The language server for the file in front, as text with a dot. -->
+      <button id="status-lsp" hidden title="Language server">
+        <span id="status-lsp-text"></span>
+        <span id="status-lsp-spin" class="lsp-spin" hidden aria-hidden="true">◌</span>
+      </button>
       <!-- Automatic language-server installs (lspAutoInstallUi.js): shown
            only while a workspace's servers are being installed. -->
       <div id="lsp-progress" hidden>
@@ -2864,20 +3145,24 @@
         <span id="update-btn-text"></span>
         <span class="hut-tip">Install &amp; relaunch</span>
       </button>
-      <button id="palette-btn" aria-label="Search files (Command O)">
-        <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24">
-          <path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0-14 0m18 11l-6-6" />
-        </svg>
-        <span class="hut-tip">Search files <kbd>⌘O</kbd></span>
-      </button>
-      <button id="settings-btn" title="Settings (⌘,)" aria-label="Settings">
-        <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24">
-          <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2">
-            <path d="M19.875 6.27A2.23 2.23 0 0 1 21 8.218v7.284c0 .809-.443 1.555-1.158 1.948l-6.75 4.27a2.27 2.27 0 0 1-2.184 0l-6.75-4.27A2.23 2.23 0 0 1 3 15.502V8.217c0-.809.443-1.554 1.158-1.947l6.75-3.98a2.33 2.33 0 0 1 2.25 0l6.75 3.98z" />
-            <path d="M9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0" />
-          </g>
-        </svg>
-      </button>
+      <!-- Search and settings, a capsule of their own (macOS and the
+           browser). Off macOS titlebar.js moves both into #sb-lead. -->
+      <nav id="tb-tools" class="tb-cap" aria-label="Tools">
+        <button id="palette-btn" aria-label="Search files (Command O)">
+          <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24">
+            <path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0-14 0m18 11l-6-6" />
+          </svg>
+          <span class="hut-tip">Search files <kbd>⌘O</kbd></span>
+        </button>
+        <button id="settings-btn" title="Settings (⌘,)" aria-label="Settings">
+          <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24">
+            <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2">
+              <path d="M19.875 6.27A2.23 2.23 0 0 1 21 8.218v7.284c0 .809-.443 1.555-1.158 1.948l-6.75 4.27a2.27 2.27 0 0 1-2.184 0l-6.75-4.27A2.23 2.23 0 0 1 3 15.502V8.217c0-.809.443-1.554 1.158-1.947l6.75-3.98a2.33 2.33 0 0 1 2.25 0l6.75 3.98z" />
+              <path d="M9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0" />
+            </g>
+          </svg>
+        </button>
+      </nav>
       <!-- Window controls for the undecorated (client-side decorated) window
            we build off macOS. Present in the markup on every platform and
            revealed by html.csd alone, so there is no build-time split of this
@@ -2910,31 +3195,31 @@
     <div id="branch-menu" class="title-menu"></div>
     <div id="main">
       <aside id="sidebar" aria-label="Project files">
+        <!-- The sidebar's top row: the traffic lights' row on macOS, and the
+             toggle's home while the sidebar is open. Drags the window. -->
+        <div id="sb-top" data-tauri-drag-region></div>
         <div id="tree-toolbar">
+          <!-- Files / Changes: a segmented control whose thumb slides with
+               #sidebar[data-view]. -->
           <div id="tree-tabs">
-          <button id="files-view" class="active" title="File tree"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-list-tree"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M9 6h11" /><path d="M12 12h8" /><path d="M15 18h5" /><path d="M5 6v.01" /><path d="M8 12v.01" /><path d="M11 18v.01" /></svg></button>
-          <button id="git-toggle" title="Git changes"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-git-branch"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M7 18m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M7 6m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M17 6m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M7 8l0 8" /><path d="M9 18h6a2 2 0 0 0 2 -2v-5" /><path d="M14 14l3 -3l3 3" /></svg><span class="hut-tip">Not a git repository. Run <kbd>git init</kbd> in this folder to track changes.</span></button>
+          <button id="files-view" class="active" title="File tree"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-list-tree"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M9 6h11" /><path d="M12 12h8" /><path d="M15 18h5" /><path d="M5 6v.01" /><path d="M8 12v.01" /><path d="M11 18v.01" /></svg><span class="seg-label">Files</span></button>
+          <button id="git-toggle" title="Git changes"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-git-branch"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M7 18m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M7 6m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M17 6m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M7 8l0 8" /><path d="M9 18h6a2 2 0 0 0 2 -2v-5" /><path d="M14 14l3 -3l3 3" /></svg><span class="seg-label">Changes</span><span id="git-count" class="seg-count" hidden></span><span class="hut-tip">Not a git repository. Run <kbd>git init</kbd> in this folder to track changes.</span></button>
           </div>
+          <!-- The phone's toolbar buttons (html.mobile). On the desktop New
+               lives in the bottom bar and stage-all on the Changes header. -->
           <button data-tree-new="file" title="New file"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-file-plus"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M14 3v4a1 1 0 0 0 1 1h4" /><path d="M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2" /><path d="M12 11l0 6" /><path d="M9 14l6 0" /></svg></button>
           <button data-tree-new="dir" title="New folder"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-folder-plus"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M12 19h-7a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2h4l3 3h7a2 2 0 0 1 2 2v3.5" /><path d="M16 19h6" /><path d="M19 16v6" /></svg></button>
-          <!-- Filter / hide-ignored / sort / collapse-all live in here rather
-               than as four more icons: they are per-session settings, and as
-               buttons they crowded out the two things the toolbar is actually
-               for (new file, new folder). -->
-          <button id="tree-more-btn" class="tree-tool" title="Tree options…" aria-haspopup="menu"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-dots"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M5 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0" /><path d="M12 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0" /><path d="M19 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0" /></svg></button>
-          <button id="git-stage-all" title="Stage all"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M0 0h16v16H0z" fill="none" /><path fill="currentColor" d="M9.22 6.501A2.5 2.5 0 0 1 9 5.5C9 4.121 10.121 3 11.5 3S14 4.121 14 5.5c0 .358-.083.694-.219 1.002a5.5 5.5 0 0 0-.946-.331c.102-.203.166-.428.166-.671c0-.827-.673-1.5-1.5-1.5s-1.5.673-1.5 1.5c0 .242.063.468.166.671a5.5 5.5 0 0 0-.946.331zm-3.219 5.016a5.46 5.46 0 0 0 .828 2.872A2.5 2.5 0 0 1 4.5 16A2.5 2.5 0 0 1 2 13.5c0-1.208.86-2.217 2-2.449V4.95a2.5 2.5 0 0 1-2-2.449c0-1.379 1.121-2.5 2.5-2.5S7 1.122 7 2.501c0 1.208-.86 2.217-2 2.449v4.563a2.48 2.48 0 0 1 1.5-.512h.107q-.255.499-.407 1.05a1.49 1.49 0 0 0-1.131 1.022c.345.081.657.24.931.446zM4.5 4C5.327 4 6 3.327 6 2.5S5.327 1 4.5 1S3 1.673 3 2.5S3.673 4 4.5 4M6 13.5c0-.827-.673-1.5-1.5-1.5S3 12.673 3 13.5S3.673 15 4.5 15S6 14.327 6 13.5m10-2a4.5 4.5 0 1 1-9 0a4.5 4.5 0 0 1 9 0m-1.5 0a.5.5 0 0 0-.5-.5h-2V9a.5.5 0 0 0-1 0v2H9a.5.5 0 0 0 0 1h2v1.889a.5.5 0 0 0 1 0V12h2a.5.5 0 0 0 .5-.5" /></svg></button>
-          <button id="git-stash" title="Stash changes"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><path d="M5 18a2 2 0 1 0 4 0a2 2 0 0 0-4 0M5 6a2 2 0 1 0 4 0a2 2 0 0 0-4 0m10 0a2 2 0 1 0 4 0a2 2 0 0 0-4 0M7 8v8" /><path d="M7 12h8a2 2 0 0 0 2-2V8m5 14l-5-5m0 5l5-5" /></g></svg></button>
-        </div>
-        <!-- Tree filter (src/tree.js): "/" in the tree or the funnel button
-             opens it; Esc clears. Hidden in the git view like the tree tools. -->
-        <div id="tree-filter" hidden>
-          <input id="tree-filter-input" type="text" placeholder="Filter files" spellcheck="false" aria-label="Filter files" />
-          <button id="tree-filter-x" title="Clear filter (Esc)" aria-label="Clear filter">×</button>
+          <button id="git-stage-all" title="Stage all"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M0 0h16v16H0z" fill="none" /><path fill="currentColor" d="M9.22 6.501A2.5 2.5 0 0 1 9 5.5C9 4.121 10.121 3 11.5 3S14 4.121 14 5.5c0 .358-.083.694-.219 1.002a5.5 5.5 0 0 0-.946-.331c.102-.203.166-.428.166-.671c0-.827-.673-1.5-1.5-1.5s-1.5.673-1.5 1.5c0 .242.063.468.166.671a5.5 5.5 0 0 0-.946.331zm-3.219 5.016a5.46 5.46 0 0 0 .828 2.872A2.5 2.5 0 0 1 4.5 16A2.5 2.5 0 0 1 2 13.5c0-1.208.86-2.217 2-2.449V4.95a2.5 2.5 0 0 1-2-2.449c0-1.379 1.121-2.5 2.5-2.5S7 1.122 7 2.501c0 1.208-.86 2.217-2 2.449v4.563a2.48 2.48 0 0 1 1.5-.512h.107q-.255.499-.407 1.05a1.49 1.49 0 0 0-1.131 1.022c.345.081.657.24.931.446zM4.5 4C5.327 4 6 3.327 6 2.5S5.327 1 4.5 1S3 1.673 3 2.5S3.673 4 4.5 4M6 13.5c0-.827-.673-1.5-1.5-1.5S3 12.673 3 13.5S3.673 15 4.5 15S6 14.327 6 13.5m10-2a4.5 4.5 0 1 1-9 0a4.5 4.5 0 0 1 9 0m-1.5 0a.5.5 0 0 0-.5-.5h-2V9a.5.5 0 0 0-1 0v2H9a.5.5 0 0 0 0 1h2v1.889a.5.5 0 0 0 1 0V12h2a.5.5 0 0 0 .5-.5" /></svg><svg class="sec-plus" xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg></button>
         </div>
         <!-- Git trouble/op banner (src/tree.js setGitBanner): a failed status
              read or an in-progress merge/rebase/cherry-pick. Sits above both
              views — the tree's badges go just as stale as the git view. -->
         <div id="git-banner" hidden></div>
+        <!-- The project's name over its tree, with collapse-all on hover. -->
+        <div id="tree-head" class="sb-sec" hidden>
+          <span id="tree-head-name"></span><span class="sp"></span>
+          <button id="tree-collapse" title="Collapse all" aria-label="Collapse all"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M7 8l5 5l5-5M7 14l5 5l5-5" transform="rotate(180 12 13.5)" /></svg></button>
+        </div>
         <div id="tree-root"></div>
         <!-- Commit box: at the top of the git view, under the toolbar, so the
              message and its buttons sit where the eye lands first. -->
@@ -2943,14 +3228,43 @@
           <label id="git-amend-row" title="Rewrite the last commit instead of adding a new one"><input type="checkbox" id="git-amend" /><span>Amend last commit</span></label>
           <div id="git-commit-row">
             <button id="git-commit-btn" disabled>Commit</button>
-            <button id="git-pull-btn" title="Pull from origin"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 18.004H6.657C4.085 18 2 15.993 2 13.517s2.085-4.482 4.657-4.482c.393-1.762 1.794-3.2 3.675-3.773c1.88-.572 3.956-.193 5.444 1c1.488 1.19 2.162 3.007 1.77 4.769h.99c1.38 0 2.573.813 3.13 1.99M19 16v6m3-3l-3 3l-3-3" /></svg></button>
-            <button id="git-push-btn" title="Push to origin"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 18.004H6.657C4.085 18 2 15.993 2 13.517s2.085-4.482 4.657-4.482c.393-1.762 1.794-3.2 3.675-3.773c1.88-.572 3.956-.193 5.444 1c1.488 1.19 2.162 3.007 1.77 4.769h.99c1.38 0 2.57.811 3.128 1.986M19 22v-6m3 3l-3-3l-3 3" /></svg></button>
+            <button id="git-pull-btn" title="Pull from origin"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 5v14M6 13l6 6l6-6" /></svg></button>
+            <button id="git-push-btn" title="Push to origin"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 19V5M6 11l6-6l6 6" /></svg></button>
+            <button id="git-stash" title="Stash changes"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><path d="M5 18a2 2 0 1 0 4 0a2 2 0 0 0-4 0M5 6a2 2 0 1 0 4 0a2 2 0 0 0-4 0m10 0a2 2 0 1 0 4 0a2 2 0 0 0-4 0M7 8v8" /><path d="M7 12h8a2 2 0 0 0 2-2V8m5 14l-5-5m0 5l5-5" /></g></svg></button>
           </div>
           <div id="git-commit-err" hidden></div>
           <div id="git-toast" hidden></div>
         </div>
         <div id="git-root"></div>
+        <!-- Bottom bar, the Finder/Xcode navigator idiom: the filter (always
+             there; "/" in the tree focuses it, Esc clears), New, and the
+             tree's options. -->
+        <div id="sb-foot">
+          <div id="tree-filter">
+            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4" /></svg>
+            <input id="tree-filter-input" type="text" placeholder="Filter files" spellcheck="false" aria-label="Filter files" />
+            <button id="tree-filter-x" title="Clear filter (Esc)" aria-label="Clear filter">×</button>
+          </div>
+          <button id="tree-new-btn" title="New file / folder" aria-label="New file or folder" aria-haspopup="menu"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg></button>
+          <!-- Filter / hide-ignored / sort / collapse-all live in here rather
+               than as four more icons: they are per-session settings. -->
+          <button id="tree-more-btn" class="tree-tool" title="Tree options…" aria-haspopup="menu"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" /></svg></button>
+        </div>
       </aside>
+      <script>
+        // The phone keeps its one-row toolbar (html.mobile is decided in the
+        // head, so this runs before first paint): ⋯ and stash rejoin the
+        // tabs and new buttons, and the filter sits under them, shown by "/".
+        (function () {
+          if (!document.documentElement.classList.contains("mobile")) return;
+          var tb = document.getElementById("tree-toolbar");
+          var $ = function (id) { return document.getElementById(id); };
+          tb.insertBefore($("tree-more-btn"), $("git-stage-all"));
+          tb.appendChild($("git-stash"));
+          tb.after($("tree-filter"));
+          $("tree-filter").hidden = true;
+        })();
+      </script>
       <div id="sidebar-gutter" title="Drag to resize · double-click to reset"></div>
       <main id="panes">
       <section id="terminal-pane" aria-label="Terminal">

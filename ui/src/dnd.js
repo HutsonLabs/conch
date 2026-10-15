@@ -41,9 +41,10 @@ function pasteIntoTerminal(paths) {
 // --- Drop-target resolution (shared by both mechanisms) -------------------
 
 /// The sidebar takes drops only while it's showing the file tree — the git
-/// view renders unrelated rows into the same-looking .tree-item markup.
+/// view renders unrelated rows into the same-looking .tree-item markup. A
+/// peek (the closed sidebar slid out over the content) shows it too.
 const treeVisible = () =>
-  document.body.dataset.files === "on" &&
+  (document.body.dataset.files === "on" || document.body.dataset.peek !== undefined) &&
   document.getElementById("sidebar").dataset.view !== "git" &&
   !!treeRootPath();
 
