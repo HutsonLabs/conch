@@ -95,10 +95,11 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 objc2 = "0.6"
 
 # The sleep/wake notification src/remote/wake.rs retries SSH workspaces on
-# (NSWorkspaceDidWakeNotification). Already in the graph through tauri.
+# (NSWorkspaceDidWakeNotification), and the Reduce transparency switch
+# src/reduce_transparency.rs reads and observes. Already in the graph through tauri.
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSNotification", "NSOperation", "NSString", "block2"] }
 
 # Linux's Trash (src/lib.rs trash_local): GLib's g_file_trash, freedesktop

@@ -11,7 +11,10 @@ import { hexOf } from "./theme.js";
 export function tmuxStyle() {
   try {
     return {
-      bg: hexOf("--ctp-mantle"), // the pane's own background
+      // The dark ink on accent fills (copy mode, matches). The status line
+      // itself is bg=default (pty.rs tmux_conf): transparent, so it sits on
+      // whatever surface the pane does — glass, solid base or mantle.
+      bg: hexOf("--ctp-mantle"),
       fg: hexOf("--ctp-text"),
       accent: hexOf("--ctp-mauve"),
       muted: hexOf("--ctp-subtext0"),

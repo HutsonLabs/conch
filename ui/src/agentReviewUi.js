@@ -783,6 +783,7 @@ const CSS = `
 .rv-body{flex:1;min-height:0;display:flex}
 .rv-list{flex:none;width:15rem;overflow-y:auto;border-right:1px solid var(--border);
   padding:0.25rem 0 0.5rem;font-size:0.6875rem;color:var(--text-alt);background:var(--bg-alt)}
+html:not(.mobile):not([data-glass="solid"]) .rv-list{background:color-mix(in srgb,var(--surface) 28%,transparent)}
 .rv-list-head{padding:0.375rem 0.75rem;color:var(--text);font-weight:600}
 .rv-list-turn{padding:0.5rem 0.75rem 0.1875rem;font-size:0.625rem;letter-spacing:0.02em;
   color:var(--ctp-mauve);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

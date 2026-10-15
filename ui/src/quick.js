@@ -49,7 +49,7 @@ const term = new Terminal({
   macOptionIsMeta: true,
   macOptionClickForcesSelection: true, // see terminals.js makePane
   scrollback: settings().termScrollback,
-  theme: terminalTheme(),
+  theme: terminalTheme("--ctp-mantle"), // quick.html paints the page mantle
   allowTransparency: true, // the page behind is the background (theme.js)
 });
 let viaTmux = false; // a tmux client is on the PTY (attach)
@@ -199,7 +199,7 @@ listen("quick://shown", onShown);
 onSettingsChange((patch, all) => {
   if ("theme" in patch) {
     applyTheme(resolveTheme(all.theme));
-    term.options.theme = terminalTheme();
+    term.options.theme = terminalTheme("--ctp-mantle");
   }
   if ("fontMono" in patch || "termFontSize" in patch || "uiScale" in patch) {
     applyCssSettings();

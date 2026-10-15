@@ -205,3 +205,13 @@
 excali-editor {
   --excali-canvas-background: var(--bg-alt);
 }
+/* The desktop's panels are no longer --bg-alt: solid (Reduce transparency)
+   is --bg, and glass is --bg at 80% over the wall or the vibrancy, which no
+   opaque colour matches — so there the canvas is clear and the panel's own
+   tint is the scene's background. The phone keeps its --bg-alt pane. */
+html:not(.mobile) excali-editor {
+  --excali-canvas-background: var(--bg);
+}
+html:not(.mobile):not([data-glass="solid"]) excali-editor {
+  --excali-canvas-background: transparent;
+}

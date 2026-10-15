@@ -218,6 +218,8 @@ const CSS = `
   display:flex;flex-direction:column;z-index:90;outline:none;
   background:var(--bg-alt);border:1px solid var(--border);
   border-radius:0.75rem;overflow:hidden;box-shadow:0 0.75rem 2rem hsla(240,21%,4%,0.5)}
+html:not(.mobile):not([data-glass="solid"]) .pop.agent-ctx{background:var(--glass-menu-bg);
+  -webkit-backdrop-filter:var(--glass-filter-menu);backdrop-filter:var(--glass-filter-menu)}
 .agent-ctx .pop-head{display:flex;align-items:baseline;gap:0.5rem;
   padding:0.625rem 0.875rem;border-bottom:1px solid var(--border)}
 .agent-ctx .pop-head .t{font-weight:600;font-size:0.75rem;color:var(--text)}

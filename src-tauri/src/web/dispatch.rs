@@ -968,6 +968,10 @@ mod tests {
             "GTK titlebar settings for THIS machine's undecorated Linux window; desktopChrome.js runs only under html.round and tolerates a failed invoke",
         ),
         (
+            "os_reduce_transparency",
+            "THIS Mac's Reduce transparency switch, for a native window's glass; a browser follows prefers-reduced-transparency (settings.js applyGlass tolerates a failed invoke)",
+        ),
+        (
             "gui_windows",
             "the native windows' labels, for shellPersist.js's boot sweep, which a browser never runs",
         ),

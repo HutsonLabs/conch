@@ -465,13 +465,21 @@ pub fn render_conf(style: &TmuxStyle, tmux_bin: &str, version: &str) -> String {
     out.push_str("set -g status-justify left\n");
     out.push_str("set -g status-left-length 48\n");
     out.push_str("set -g status-right-length 48\n");
-    out.push_str(&format!("set -g status-style \"bg={},fg={}\"\n", s.bg, s.muted));
+    // bg=default, not s.bg: tmux then emits SGR 49 and xterm leaves the
+    // status row on the terminal's own (transparent) background, so the line
+    // sits on whatever surface the pane does — the desktop's glass or solid
+    // panel, the phone's and the quick terminal's mantle — instead of a strip
+    // in one fixed colour. s.bg stays the ink on accent fills below.
+    out.push_str(&format!("set -g status-style \"bg=default,fg={}\"\n", s.muted));
     out.push_str(&format!(
         "set -g status-left \"#[fg={},bold] #{{?session_group,#{{session_group}},#S}} #[fg={},nobold]\"\n",
         s.accent, s.muted
     ));
+    // No comma inside a #{?...} branch: tmux before 3.4 splits the
+    // conditional on the comma in `#[fg=..,bold]` and prints the rest
+    // ("bold]prefix ,zsh" on Debian bookworm's 3.3a). One attribute per #[].
     out.push_str(&format!(
-        "set -g status-right \"#{{?client_prefix,#[fg={},bold]prefix #[fg={},nobold],}}#{{pane_current_command}} \"\n",
+        "set -g status-right \"#{{?client_prefix,#[fg={}]#[bold]prefix #[fg={}]#[nobold],}}#{{pane_current_command}} \"\n",
         s.accent, s.muted
     ));
     out.push_str("set -g window-status-format \"\"\n");
