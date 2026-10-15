@@ -36,6 +36,8 @@ mod new_agent;
 mod ports;
 #[cfg(desktop)]
 mod quick;
+#[cfg(target_os = "macos")]
+mod reduce_transparency;
 // The quick terminal is a desktop global-hotkey window; on mobile only its
 // label survives, for the window-registry filters that skip it.
 #[cfg(mobile)]
@@ -2754,6 +2756,9 @@ pub fn run() {
             app.manage(remote::session::for_app(app.handle().clone()));
             // Which retry at once when the Mac wakes or its network changes.
             remote::wake::observe(app.handle());
+            // The page's "System" Reduce transparency follows AppKit's switch.
+            #[cfg(target_os = "macos")]
+            reduce_transparency::observe(app.handle());
             // So the manager can announce connect/disconnect on `ssh://state`.
             app.state::<ssh::SshManager>().set_app(app.handle().clone());
             app.manage(TreeWatch::default());
@@ -2828,6 +2833,8 @@ pub fn run() {
             open_new_window,
             #[cfg(target_os = "linux")]
             desktop_chrome::desktop_chrome,
+            #[cfg(target_os = "macos")]
+            reduce_transparency::os_reduce_transparency,
             #[cfg(desktop)]
             quick::quick_terminal_configure,
             #[cfg(desktop)]

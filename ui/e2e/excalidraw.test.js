@@ -41,8 +41,9 @@ const SCENE = JSON.stringify({
 }, null, 2);
 
 /// `connection` makes the workspace an SSH one: its files are the host's, and
-/// every command names the connection.
-async function boot(files = { [F]: SCENE }, { connection = null } = {}) {
+/// every command names the connection. `solid` boots with Reduce
+/// transparency on, where the panels (and so the canvas) are opaque --bg.
+async function boot(files = { [F]: SCENE }, { connection = null, solid = false } = {}) {
   const store = new Map(Object.entries(files));
   const ui = await openUi(pw, (b) => {
     b.on("font_families", () => []);
@@ -86,7 +87,9 @@ async function boot(files = { [F]: SCENE }, { connection = null } = {}) {
       store.set(path, contents);
       return null;
     });
-  });
+  }, solid
+    ? [() => localStorage.setItem("termhut.ui.v1", JSON.stringify({ settings: { reduceTransparency: "on" } })), null]
+    : undefined);
   const { page, backend } = ui;
   ui.store = store;
   ui.writes = () => backend.callsOf("fs_write_text");
@@ -280,7 +283,9 @@ describe.skipIf(!ready)(".excalidraw in the browser", () => {
         expect(got.appearance).toBe(appearance);
         expect(got.island).toBe(got.panel);
         expect(got.selection).toBe(got.accent);
-        expect(got.canvasBg).toBe(got.bg);
+        // On the desktop's glass the canvas is clear: the panel's tint is
+        // the scene's background (excali-theme.css).
+        expect(got.canvasBg).toBe("rgba(0, 0, 0, 0)");
       };
       // The shipped default, Catppuccin Mocha, is dark.
       const dark = await look();
@@ -306,19 +311,35 @@ describe.skipIf(!ready)(".excalidraw in the browser", () => {
     }
   }, T);
 
-  test("the canvas behind a default-background scene is the pane's background, and follows a switch", async () => {
+  test("on glass the canvas behind a default-background scene is clear", async () => {
     const ui = await boot();
     try {
       await ui.open(F);
       await until(() => ui.editorState());
+      const corner = () => ui.page.evaluate(() => {
+        const c = document.querySelector("#preview-host excali-editor canvas.excalidraw__canvas.static");
+        return [...c.getContext("2d").getImageData(c.width - 24, c.height - 24, 1, 1).data];
+      });
+      expect(await until(async () => (await corner())[3] === 0)).toBe(true);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("solid, the canvas behind a default-background scene is the pane's background, and follows a switch", async () => {
+    const ui = await boot(undefined, { solid: true });
+    try {
+      await ui.open(F);
+      await until(() => ui.editorState());
       /// A pixel of the static canvas near its bottom-right corner, well away
-      /// from the two shapes, and the app's --bg-alt painted the same way (a 2D
+      /// from the two shapes, and the app's --bg (the solid panel) painted the same way (a 2D
       /// context's fillStyle, read back), so both are rgb triplets.
       const sample = () => ui.page.evaluate(() => {
         const c = document.querySelector("#preview-host excali-editor canvas.excalidraw__canvas.static");
         const [r, g, b] = c.getContext("2d").getImageData(c.width - 24, c.height - 24, 1, 1).data;
         const probe = document.createElement("canvas").getContext("2d");
-        probe.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--bg-alt").trim();
+        probe.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
         probe.fillRect(0, 0, 1, 1);
         const [br, bg, bb] = probe.getImageData(0, 0, 1, 1).data;
         // The rectangle's left edge (x 40, scroll 0, zoom 1): its lightest
@@ -331,7 +352,7 @@ describe.skipIf(!ready)(".excalidraw in the browser", () => {
         }
         return { canvas: [r, g, b], bg: [br, bg, bb], ink: { max: Math.max(...row) / 3, min: Math.min(...row) / 3 } };
       });
-      // Catppuccin Mocha's mantle, unfiltered: the dark transform is for the
+      // Catppuccin Mocha's base, unfiltered: the dark transform is for the
       // scene's own ink, not for the host's background.
       const mocha = await until(async () => {
         const got = await sample();

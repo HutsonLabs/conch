@@ -330,15 +330,54 @@ export function glassMode(pref, systemReduces) {
 
 const reduceQuery = globalThis.matchMedia?.("(prefers-reduced-transparency: reduce)") ?? null;
 
+/// Where index.html's head script finds the OS's last answer before any
+/// module runs, so a Mac that reduces never paints a frosted first frame.
+/// "1" or "0"; written below.
+export const OS_REDUCE_KEY = "termhut.osReduceTransparency";
+
+// AppKit's own answer on the macOS app (src-tauri/src/reduce_transparency.rs),
+// null elsewhere. A WKWebView may not know the media feature — or parse it
+// without following the switch — so "System" there means either says reduce.
+// Seeded from the last launch's answer so boot doesn't flip once it arrives.
+let osReduces = null;
+try {
+  const seen = globalThis.localStorage?.getItem(OS_REDUCE_KEY);
+  if (seen === "1" || seen === "0") osReduces = seen === "1";
+} catch {
+  // no storage: wait for the native answer
+}
+
 /// Paint the glass mode as html[data-glass] (index.html keys every glass
 /// surface's opaque fallback off `[data-glass="solid"]`). Called at boot and
 /// on a reduceTransparency change; the OS setting is followed live.
 export function applyGlass() {
-  document.documentElement.dataset.glass = glassMode(cache.reduceTransparency, !!reduceQuery?.matches);
+  document.documentElement.dataset.glass =
+    glassMode(cache.reduceTransparency, !!reduceQuery?.matches || osReduces === true);
 }
 reduceQuery?.addEventListener?.("change", () => {
   if (typeof document !== "undefined") applyGlass();
 });
+
+// The macOS app (html.mac, from index.html's head script): ask AppKit now
+// and hear its change notification. Linux and the browser follow the media
+// query alone.
+if (typeof document !== "undefined" && document.documentElement?.classList?.contains("mac")) {
+  const take = (on) => {
+    osReduces = !!on;
+    try {
+      globalThis.localStorage?.setItem(OS_REDUCE_KEY, osReduces ? "1" : "0");
+    } catch {
+      // non-fatal: the next boot asks again
+    }
+    applyGlass();
+  };
+  import("./tauri.js")
+    .then(({ invoke, listen }) => {
+      invoke("os_reduce_transparency").then(take, () => {});
+      Promise.resolve(listen("os://reduce-transparency", (e) => take(e.payload))).catch(() => {});
+    })
+    .catch(() => {});
+}
 
 /// The terminal's font size in device px. xterm sizes its canvas off a raw
 /// number rather than the CSS cascade, so the app scale is folded in here —

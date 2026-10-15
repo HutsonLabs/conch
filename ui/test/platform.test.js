@@ -72,3 +72,35 @@ test("the backend is here in the desktop app and over loopback, not across the L
   expect(backendIsHereFor({ tauri: true, mobile: true })).toBe(false);
   expect(backendIsHereFor({ hostname: "localhost", mobile: true })).toBe(false);
 });
+
+// The same script paints html[data-glass] from the saved Reduce transparency
+// setting before first paint, by settings.js glassMode's rule.
+test("index.html's pre-paint script sets the glass mode from the saved setting", () => {
+  const html = readFileSync(join(import.meta.dir, "../index.html"), "utf8");
+  const script = /<script>([\s\S]*?)<\/script>/.exec(html)[1];
+  const run = ({ pref, mq = false, os = null, blob }) => {
+    const dataset = {};
+    const store = {
+      "termhut.ui.v1": blob ?? JSON.stringify(pref === undefined ? {} : { settings: { reduceTransparency: pref } }),
+      "termhut.osReduceTransparency": os,
+    };
+    const localStorage = { getItem: (k) => store[k] ?? null };
+    const matchMedia = () => ({ matches: mq });
+    const window = { __TAURI__: {}, __TAURI_INTERNALS__: {}, matchMedia };
+    const document = {
+      documentElement: { dataset, classList: { add() {}, remove() {} } },
+      querySelector: () => null,
+    };
+    const navigator = { userAgent: MAC, platform: "MacIntel", maxTouchPoints: 0 };
+    new Function("window", "document", "navigator", "location", "localStorage", "matchMedia", script)(
+      window, document, navigator, { search: "" }, localStorage, matchMedia);
+    return dataset.glass;
+  };
+  expect(run({ pref: "on" })).toBe("solid");
+  expect(run({ pref: "off", mq: true, os: "1" })).toBe("frost");
+  expect(run({ pref: "system" })).toBe("frost");
+  expect(run({ pref: "system", mq: true })).toBe("solid");
+  expect(run({ pref: "system", os: "1" })).toBe("solid");
+  expect(run({})).toBe("frost"); // never saved: the default, system
+  expect(run({ pref: "system", blob: "{corrupt" })).toBeUndefined(); // settings.js paints it at boot
+});

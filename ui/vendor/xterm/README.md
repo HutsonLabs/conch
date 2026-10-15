@@ -32,3 +32,10 @@ Scrolling: as of 6.0 xterm draws its own VS Code-derived scrollbar
 (.xterm-scrollable-element) that auto-fades, instead of the native one. Its
 colors come from the scrollbarSlider* theme keys — see src/theme.js. Don't
 reintroduce ::-webkit-scrollbar overrides for the viewport.
+
+Local patch (re-apply after every update): addon-webgl.js `_updateRectangle`
+forces alpha 1 on every cell background rectangle, and dim/italic are flags in
+the bg word, so on our transparent terminal background every dim or italic run
+drew an opaque box. Search the file for `term.hut patch:` — cells on the
+default background keep the theme background's alpha; only inverse cells and
+cells with an explicit bg colour stay opaque.

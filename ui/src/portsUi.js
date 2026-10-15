@@ -524,6 +524,8 @@ const CSS = `
 .ports-preview-overlay{align-items:stretch;padding:4vh 4vw}
 .ports-preview{flex:1;display:flex;flex-direction:column;background:var(--bg-alt);
   border:1px solid var(--border);border-radius:0.625rem;overflow:hidden}
+html:not(.mobile):not([data-glass="solid"]) .ports-preview{background:var(--glass-menu-bg);
+  -webkit-backdrop-filter:var(--glass-filter-menu);backdrop-filter:var(--glass-filter-menu)}
 .pp-bar{display:flex;align-items:center;gap:0.5rem;padding:0.375rem 0.625rem;
   border-bottom:1px solid var(--border);font-size:0.6875rem}
 .pp-title{color:var(--text);font-weight:600}

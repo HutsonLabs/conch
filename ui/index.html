@@ -105,6 +105,21 @@
         if (vp) vp.setAttribute("content", "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover");
         if (ipad && !phone) document.documentElement.classList.add("ipad");
       })();
+      // The glass mode (html[data-glass]) before first paint, from the saved
+      // Reduce transparency setting — so "On" never paints one frosted frame
+      // before settings.js applyGlass runs. Same rule as settings.js
+      // glassMode: "on" solid, "off" frost, else the OS — the media query, or
+      // on the Mac the last answer AppKit gave (settings.js OS_REDUCE_KEY).
+      // The settings live in main's uistate blob (winState.js KEY).
+      try {
+        var pref = (JSON.parse(localStorage.getItem("termhut.ui.v1") || "{}").settings || {}).reduceTransparency;
+        var reduces = pref === "on" || (pref !== "off" &&
+          ((window.matchMedia && matchMedia("(prefers-reduced-transparency: reduce)").matches) ||
+            localStorage.getItem("termhut.osReduceTransparency") === "1"));
+        document.documentElement.dataset.glass = reduces ? "solid" : "frost";
+      } catch (e) {
+        // no storage (or a corrupt blob): settings.js paints it at boot
+      }
     </script>
     <style>
       :root {
@@ -1938,6 +1953,13 @@
         border-radius: 0.25rem; font-family: var(--font-mono); font-size: 0.6875rem;
         color: var(--subtext); background: var(--surface); }
       .blk-fold:hover .blk-fold-label { color: var(--text); }
+      /* On a glass panel a --bg-alt strip is a darker slab under the tint. It
+         must stay opaque (it hides the folded rows' glyphs), so it takes a
+         raised wash instead — the panel colour lifted toward --surface, the
+         way the mockup's active tab sits on the tint. Solid and the phone keep
+         the darker strip their opaque panels contrast with. */
+      html:not(.mobile):not([data-glass="solid"]) .blk-fold {
+        background: color-mix(in srgb, var(--surface) 30%, var(--bg)); }
       .blk-sticky { position: absolute; top: 0; left: 0; right: 0; display: flex;
         align-items: center; gap: 0.5rem; padding: 0 0.5rem; pointer-events: auto;
         cursor: pointer; white-space: nowrap; overflow: hidden; color: var(--text);

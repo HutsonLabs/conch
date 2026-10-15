@@ -1100,12 +1100,29 @@ mod tests {
             "/opt/homebrew/bin/tmux -S #{socket_path} kill-session -t =#{q:window_name}",
             "kill-window -t #{window_id}",
             "status on",
-            "bg=#101010,fg=#888888",
+            // The status line on the terminal's own (transparent) background;
+            // the style's bg is the ink on accent fills.
+            "status-style \"bg=default,fg=#888888\"",
+            "copy-mode-match-style \"bg=#888888,fg=#101010\"",
             "fg=#ff00aa,bold",
             "source-file -q ~/.term-hut/tmux.local.conf",
         ] {
             assert!(conf.contains(want), "missing {want:?} in:\n{conf}");
         }
+    }
+
+    /// tmux before 3.4 (Debian bookworm's 3.3a) splits a #{?...} on every
+    /// comma in its branches, `#[fg=..,bold]` included, and prints the
+    /// leftovers ("bold]prefix ,zsh") — so the prefix indicator spells each
+    /// attribute in its own #[].
+    #[test]
+    fn the_prefix_indicator_has_no_comma_inside_its_conditional() {
+        let conf = render_conf(&TmuxStyle::default(), "/usr/bin/tmux", "3.3a");
+        let right = conf.lines().find(|l| l.starts_with("set -g status-right ")).expect("status-right");
+        let cond = "#{?client_prefix,#[fg=#cba6f7]#[bold]prefix #[fg=#a6adc8]#[nobold],}";
+        assert!(right.contains(cond), "{right}");
+        // Its branches: exactly the one separating comma and the trailing one.
+        assert_eq!(cond.matches(',').count(), 2);
     }
 
     /// `allow-passthrough` is a 3.3 option and an unknown option is a config

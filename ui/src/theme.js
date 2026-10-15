@@ -89,23 +89,28 @@ export function searchDecorations() {
 // colors, except the greys). Reads the *computed* values, so it must be
 // re-called — and the result handed back to xterm — after a theme switch;
 // main.js does that on "theme-changed".
-export function terminalTheme() {
+/// `surface` is the token of the surface the terminal sits on: --ctp-mantle
+/// for the phone's #terminal-pane and the quick terminal (quick.html), --ctp-base
+/// for the desktop's panels (the default picks between those two by html.mobile;
+/// quick.js passes mantle).
+export function terminalTheme(surface = document.documentElement.classList.contains("mobile") ? "--ctp-mantle" : "--ctp-base") {
+  const under = v(surface);
   return {
     // Transparent: the panel behind the shell is the background (its glass
     // tint, or the solid card under Reduce transparency), so the terminal
     // never paints a box of its own inside it. Needs allowTransparency on the
     // Terminal (terminals.js, quick.js) — without it xterm forces the alpha
     // back to opaque black. Cells with an explicit background still paint it.
-    // The channels are the panel's own --ctp-base at alpha 0, not black: the
-    // WebGL renderer draws a rectangle for any cell whose bg word is nonzero —
-    // and dim and italic are flags in that word — at the background's RGB with
-    // alpha forced to 1. Black made every dim or italic run a black box; base
-    // makes it the panel's own colour (exact on a solid panel, a whisper off
-    // the tint on a glass one).
-    background: withAlpha(v("--ctp-base"), 0),
+    // The channels are the surface's own colour at alpha 0, not black: they
+    // are what the cursor accent and the glyph atlas blend against, and
+    // upstream's WebGL renderer drew dim and italic runs (flags in the bg
+    // word) as a rect at this RGB with alpha forced to 1 — our patched
+    // addon-webgl.js keeps the alpha 0 now (search it for `term.hut patch:`),
+    // and the DOM fallback never painted one.
+    background: withAlpha(under, 0),
     foreground: v("--ctp-text"),
     cursor: v("--ctp-rosewater"),
-    cursorAccent: v("--ctp-base"), // the glyph under a block cursor, in the panel colour
+    cursorAccent: under, // the glyph under a block cursor, in the surface colour
     selectionBackground: rgba(v("--accent-sel")),
     // xterm >=6 draws its own scrollbar (a VS Code scrollable element) that
     // fades in while scrolling and back out after. It injects a stylesheet
