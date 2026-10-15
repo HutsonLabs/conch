@@ -183,8 +183,8 @@ main.page{max-width:1240px;margin:0 auto;padding:40px 28px 100px}
 
 /* ---------- the sidebar toggle: one group, two homes ----------
    On macOS the group is just the toggle. On Linux there are no traffic lights
-   to lay out around, so search and settings join it: the group leads the
-   sidebar's top row when open and the titlebar when closed, and the right-hand
+   to lay out around, so search and settings join it: the group ends the
+   sidebar's top row (right-aligned, like the macOS toggle) when open and the titlebar when closed, and the right-hand
    tools capsule goes away. */
 #sb-lead{position:absolute;z-index:7;top:calc(var(--row) - 14px);display:flex;gap:2px;
   left:calc(var(--sbw) - 40px);transition:left .34s cubic-bezier(.32,.72,0,1)}
@@ -194,7 +194,7 @@ main.page{max-width:1240px;margin:0 auto;padding:40px 28px 100px}
 .win[data-sidebar="closed"] #sb-lead{left:84px}
 .win[data-peek] #sb-lead{left:calc(var(--sbw) - 40px)}
 .win[data-os="linux"] #sb-lead .lead-only{display:grid}
-.win[data-os="linux"] #sb-lead,.win[data-os="linux"][data-peek] #sb-lead{left:12px}
+.win[data-os="linux"] #sb-lead,.win[data-os="linux"][data-peek] #sb-lead{left:calc(var(--sbw) - 98px)}
 .win[data-os="linux"][data-sidebar="closed"]:not([data-peek]) #sb-lead{left:8px}
 .win[data-os="linux"] .tbar .tools{display:none}
 
@@ -496,7 +496,7 @@ test result: <span class="ok">ok</span>. 4 passed; 0 failed
         <li>Peek: with the sidebar hidden, hovering the left edge slides it over the content; the toggle pins it.</li>
         <li>On macOS, Search and Settings group into a matching capsule at the right; LSP status sits beside it as text.</li>
         <li>Panels are translucent, at 80% tint with a light blur, so they share the sidebar's material while text keeps its contrast. Switch to Solid to compare with today's opaque cards.</li>
-        <li>On Linux, search and settings join the sidebar toggle as one group on the left: top-left of the sidebar when open, at the window's left edge when closed. The right side then holds only the LSP status and the window controls.</li>
+        <li>On Linux, search and settings join the sidebar toggle as one group: top-right of the sidebar when open, at the window's left edge when closed. The right side then holds only the LSP status and the window controls.</li>
       </ul>
     </section>
   </div>
