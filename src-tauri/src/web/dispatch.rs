@@ -964,6 +964,10 @@ mod tests {
         ("update_install", "swaps the .app and relaunches; GUI-only by construction"),
         ("open_new_window", "opens a native window on THIS machine; a browser opens a tab (keys.js)"),
         (
+            "desktop_chrome",
+            "GTK titlebar settings for THIS machine's undecorated Linux window; desktopChrome.js runs only under html.round and tolerates a failed invoke",
+        ),
+        (
             "gui_windows",
             "the native windows' labels, for shellPersist.js's boot sweep, which a browser never runs",
         ),
