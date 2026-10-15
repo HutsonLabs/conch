@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>term.hut — themes on Gogh</title>
+<style>
+/* Every app image on this page is the real ui/ (the working tree), booted
+   through ui/e2e's fake backend with the Phase 1 changes swapped in — see
+   proto/shots.js. This page only frames them: a desktop with vibrancy for
+   macOS, GNOME for Linux, a browser for th web, an iPhone. The page itself
+   wears Default. */
+:root{color-scheme:dark;
+  --crust:#121212;--mantle:#171717;--base:#1f1f1f;--surface0:#2e2e2e;--surface1:#3d3d3d;--surface2:#4f4f4f;
+  --overlay0:#666;--overlay1:#7a7a7a;--overlay2:#8f8f8f;--subtext0:#a6a6a6;--subtext1:#bdbdbd;--text:#e0e0e0;
+  --accent:#ad9bd1;--green:#93c993;--yellow:#e6c873;--red:#e07a7a;--blue:#82a6e0;
+  --font-mono:"SF Mono",Menlo,monospace;--font-ui:"Avenir Next",-apple-system,BlinkMacSystemFont,sans-serif}
+*{box-sizing:border-box}
+body{margin:0;background:var(--crust);color:var(--text);font:14px/1.5 var(--font-ui);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+code{font-family:var(--font-mono);font-size:.84em;background:var(--surface0);border-radius:4px;padding:0 4px}
+main{max-width:1320px;margin:0 auto;padding:40px 28px 100px}
+h1{font-size:30px;line-height:1.15;letter-spacing:-.02em;margin:0 0 10px}
+h1 em{font-style:normal;color:var(--accent)}
+.lede{color:var(--subtext0);max-width:920px;margin:0 0 8px}
+.decided{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0 6px}
+.decided span{background:var(--mantle);border:1px solid var(--surface0);border-radius:99px;padding:3px 12px;font-size:12.5px;color:var(--subtext1)}
+.decided b{color:var(--green);margin-right:5px}
+h2{font-size:19px;margin:48px 0 6px;letter-spacing:-.01em}
+h2 small{font:600 11px var(--font-ui);text-transform:uppercase;letter-spacing:.07em;color:var(--overlay1);margin-right:10px}
+
+/* ---------- platform switcher ---------- */
+.tabs{display:flex;gap:4px;background:var(--mantle);border:1px solid var(--surface0);border-radius:10px;padding:3px;width:max-content;margin:14px 0}
+.tabs button{padding:5px 16px;border-radius:7px;color:var(--subtext0);font-size:13px}
+.tabs button.on{background:var(--surface1);color:var(--text)}
+.picks{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 16px}
+.picks button{display:flex;align-items:center;gap:7px;border:1px solid var(--surface1);border-radius:99px;padding:3px 12px 3px 4px;font-size:12.5px;color:var(--subtext1)}
+.picks button i{width:18px;height:18px;border-radius:50%;box-shadow:inset 0 0 0 1px hsla(0,0%,100%,.15)}
+.picks button.on{border-color:var(--accent);color:var(--text);background:color-mix(in srgb,var(--accent) 12%,transparent)}
+.note{color:var(--subtext0);font-size:13px;max-width:920px;margin:12px 0 0}
+.note b{color:var(--text)}
+
+.stage{border-radius:14px;overflow:hidden;position:relative;display:grid;place-items:center;padding:48px 40px}
+/* macOS desktop + vibrancy: the PNG's transparent sidebar shows a blurred,
+   darkened copy of the wallpaper, as NSVisualEffectView would. */
+.stage.mac{background:var(--wall) center/cover}
+.mac-win{position:relative;width:100%;aspect-ratio:1440/900;border-radius:12px;overflow:hidden;
+  box-shadow:0 0 0 .5px hsla(0,0%,0%,.6),inset 0 0 0 .5px hsla(0,0%,100%,.18),0 30px 90px hsla(0,0%,0%,.55)}
+.mac-win .vib{position:absolute;inset:-60px;background:var(--wall) center/cover;filter:blur(40px) saturate(1.5)}
+.mac-win .tint{position:absolute;inset:0;background:hsla(0,0%,12%,.72)}
+.mac-win.light .tint{background:hsla(0,0%,96%,.7)}
+.mac-win img{position:absolute;inset:0;width:100%;height:100%}
+.lights{position:absolute;left:calc(20/1440*100% - 6px);top:calc(28/900*100% - 6px);display:flex;gap:8px;z-index:2}
+.lights i{width:12px;height:12px;border-radius:50%;box-shadow:inset 0 0 0 .5px hsla(0,0%,0%,.25)}
+.lights i:nth-child(1){background:#ff5f57}.lights i:nth-child(2){background:#febc2e}.lights i:nth-child(3){background:#28c840}
+.modal-open .lights{opacity:.35}
+/* GNOME: Adwaita's desktop; the window draws its own corners (html.round). */
+.stage.linux{background:radial-gradient(120% 90% at 30% 10%,#3a3150,#1c1b22 60%)}
+.stage.linux img{width:100%;display:block;filter:drop-shadow(0 18px 40px hsla(0,0%,0%,.5)) drop-shadow(0 0 1px hsla(0,0%,0%,.8))}
+.topbar{position:absolute;left:0;right:0;top:0;height:26px;background:#000;color:#fff;font:600 12px Cantarell,var(--font-ui);display:flex;align-items:center;justify-content:center}
+.topbar span{position:absolute;left:14px;font-weight:400;opacity:.8}
+/* th web in a browser */
+.stage.web{background:linear-gradient(160deg,#2b3240,#16181d)}
+.browser{width:100%;border-radius:11px;overflow:hidden;box-shadow:0 0 0 1px hsla(0,0%,100%,.08),0 30px 80px hsla(0,0%,0%,.5);background:#2a2a2e}
+.chrome{height:38px;display:flex;align-items:center;gap:10px;padding:0 12px}
+.chrome .dots{display:flex;gap:7px}.chrome .dots i{width:11px;height:11px;border-radius:50%;background:#55555c}
+.chrome .url{flex:1;max-width:520px;margin:0 auto;height:24px;border-radius:7px;background:#1c1c20;color:#aaa;font-size:12px;display:flex;align-items:center;padding:0 10px;gap:6px}
+.browser img{display:block;width:100%}
+/* iPhone */
+.stage.ios{background:radial-gradient(90% 70% at 50% 0%,#2c2f3a,#121317);gap:40px;grid-template-columns:repeat(2,auto)}
+.phone{width:360px;border-radius:58px;padding:12px;background:#0b0b0d;box-shadow:inset 0 0 0 2px #3a3a40,0 0 0 1px #000,0 30px 80px hsla(0,0%,0%,.6);position:relative}
+.phone img{display:block;width:100%;border-radius:46px}
+.phone::before{content:"";position:absolute;top:24px;left:50%;width:110px;height:32px;margin-left:-55px;border-radius:20px;background:#000;z-index:2}
+.phone .sb{position:absolute;top:28px;left:52px;right:44px;display:flex;justify-content:space-between;font:600 15px -apple-system,var(--font-ui);z-index:3;color:#fff}
+.phone.light .sb{color:#000}
+.cap{font:600 11px var(--font-ui);text-transform:uppercase;letter-spacing:.07em;color:var(--overlay1);text-align:center;margin-top:10px}
+
+/* ---------- model ---------- */
+.model{display:grid;grid-template-columns:300px 1fr;gap:24px;align-items:start;margin-top:14px}
+.panel{background:var(--mantle);border:1px solid var(--surface0);border-radius:12px;padding:14px}
+.panel h3{margin:0 0 10px;font-size:13px;font-weight:600}
+.panel h3 span{color:var(--overlay1);font-weight:400}
+.yml{font:12px/1.55 var(--font-mono);margin:0;color:var(--subtext1)}
+.yml i{display:inline-block;width:10px;height:10px;border-radius:3px;margin:0 6px -1px 0;box-shadow:inset 0 0 0 1px hsla(0,0%,100%,.12)}
+.yml .k{color:var(--overlay1)}
+.out{display:flex;flex-direction:column;gap:12px}
+.tag{font:600 10.5px var(--font-ui);text-transform:uppercase;letter-spacing:.06em;border-radius:99px;padding:1px 8px;margin-left:8px;vertical-align:1px}
+.tag.exact{background:color-mix(in srgb,var(--green) 18%,transparent);color:var(--green)}
+.tag.derived{background:color-mix(in srgb,var(--blue) 18%,transparent);color:var(--blue)}
+.tag.choice{background:color-mix(in srgb,var(--accent) 20%,transparent);color:var(--accent)}
+.sw8{display:grid;grid-template-columns:repeat(8,1fr);gap:6px}
+.sw{border-radius:7px;height:34px;position:relative;box-shadow:inset 0 0 0 1px hsla(0,0%,100%,.08)}
+.sw b{position:absolute;left:6px;bottom:2px;font:600 10px var(--font-mono);mix-blend-mode:difference;color:#fff;opacity:.85}
+.lab8{display:grid;grid-template-columns:repeat(8,1fr);gap:6px;font:10.5px var(--font-mono);color:var(--overlay1);margin:3px 0 8px}
+.ramp{display:flex;border-radius:8px;overflow:hidden}
+.ramp div{flex:1;height:42px;position:relative}
+.ramp div b{position:absolute;left:5px;bottom:3px;font:10px var(--font-mono);mix-blend-mode:difference;color:#fff;opacity:.8;white-space:nowrap}
+.mapnote{font-size:12.5px;color:var(--subtext0);margin:10px 0 0}
+.mapnote b{color:var(--text);font-weight:600}
+.chips{display:flex;gap:8px;flex-wrap:wrap}
+.chip{display:flex;align-items:center;gap:6px;border:1px solid var(--surface1);border-radius:99px;padding:3px 10px 3px 4px;font-size:12px;color:var(--subtext1)}
+.chip i{width:16px;height:16px;border-radius:50%}
+
+.issues{display:grid;grid-template-columns:repeat(2,1fr);gap:10px 22px;margin-top:12px}
+.issue{background:var(--mantle);border:1px solid var(--surface0);border-radius:10px;padding:10px 12px;font-size:13px;color:var(--subtext1)}
+.issue b{color:var(--text);display:block;margin-bottom:2px}
+</style>
+</head>
+<body>
+<main>
+<h1>Themes, rebuilt on <em>Gogh</em></h1>
+<p class="lede">A theme is Gogh's 19 colors. The terminal paints them exactly; one function derives everything else — sidebar, panels, glass, editor, menus, the phone — so no surface can fall out of the theme. <b>Default</b> (today's Neutral Dark, now with real bright colors) is the one built-in; all 1,250 Gogh themes are in Settings › Appearance as the same thumbnail cards as today, in a scrolling grid under a new Transparency slider.</p>
+<p class="lede">Every app image below is the <b>real term.hut UI</b> from this working tree, rendered headless through <code>ui/e2e</code>'s fake backend with the Phase 1 changes applied on the fly (<code>proto/shots.js</code>). Only the surroundings — desktop, vibrancy, browser, iPhone bezel — are drawn here.</p>
+<div class="decided">
+  <span><b>✓</b>One built-in theme: Default</span>
+  <span><b>✓</b>Catppuccin only via Gogh</span>
+  <span><b>✓</b>No “match system appearance”</span>
+  <span><b>✓</b>Ship all 1,250 Gogh themes</span>
+</div>
+
+<h2><small>1</small>On each platform</h2>
+<div class="tabs" id="tabs"></div>
+<div class="picks" id="picks"></div>
+<div class="stage" id="stage"></div>
+<p class="note" id="note"></p>
+
+<h2><small>2</small>The model — 19 colors in, tokens out</h2>
+<p class="lede">ANSI goes to xterm verbatim (<code>--ansi-0…15</code>) — today it's re-routed through Catppuccin slot names and the brights repeat the normals. The chrome ramp mixes background toward foreground in OKLab at fixed stops tuned so <b>Default reproduces Neutral Dark's greys</b>; the shipped <code>makeTheme</code> then makes every wash and glass token from it, unchanged.</p>
+<div class="picks" id="mpick"></div>
+<div class="model">
+  <div class="panel"><h3 id="srcTitle"></h3><pre class="yml" id="yml"></pre></div>
+  <div class="out">
+    <div class="panel"><h3>Terminal<span class="tag exact">exact</span> <span>→ xterm, untouched</span></h3>
+      <div class="sw8" id="ansiN"></div><div class="lab8"><span>black</span><span>red</span><span>green</span><span>yellow</span><span>blue</span><span>magenta</span><span>cyan</span><span>white</span></div>
+      <div class="sw8" id="ansiB"></div><div class="lab8"><span>bright</span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div></div>
+    <div class="panel"><h3>Chrome ramp<span class="tag derived">derived</span> <span>→ crust · mantle · base · surfaces · overlays · subtexts · text</span></h3>
+      <div class="ramp" id="ramp"></div>
+      <p class="mapnote">Hue slots beyond ANSI: <b>peach</b> = red⊕yellow, <b>sapphire</b> = blue⊕cyan, <b>maroon / lavender / sky</b> = the brights (normals when a bright is grey, as in Solarized), <b>rosewater</b> = cursor. <b>--text-alt</b> (40+ labels — settings rail, menu items, buttons) moves off lavender to a neutral step, so Default's chrome is truly grey.</p></div>
+    <div class="panel"><h3>Accent<span class="tag derived">derived</span> <span>→ <code>--accent</code>, split from keywords</span></h3>
+      <div class="chips" id="accents"></div>
+      <p class="mapnote">Gogh has no accent: Default keeps its violet, a Gogh theme uses its blue (bright blue if blue can't hold 3:1) — the first chip. Editor keywords move from the accent to <b>magenta</b>, so the accent and code colors are independent.</p></div>
+  </div>
+</div>
+
+<h2><small>3</small>What's inconsistent today</h2>
+<div class="issues">
+  <div class="issue"><b>The terminal never sees a theme's palette</b><code>terminalTheme()</code> maps Catppuccin slots onto ANSI (<code>black = surface1</code>, <code>magenta = pink</code>) and repeats normals for brights 9–14.</div>
+  <div class="issue"><b>Accent = keyword color</b><code>--accent</code> and editor keywords are both <code>--ctp-mauve</code>.</div>
+  <div class="issue"><b>Grey theme, blue labels</b><code>--text-alt</code> is the lavender slot, so Neutral Dark's settings rail, menu items and buttons are tinted blue.</div>
+  <div class="issue"><b>Mocha baked in</b><code>:root</code> first paint and <code>DEFAULT_THEME_ID</code>, ~20 Mocha-hued literals in <code>index.html</code>, 6 in <code>mobile.css</code>, minimap hex fallbacks, and the quick terminal's native <code>#181825</code>.</div>
+  <div class="issue"><b>Gogh ports vary</b>Some entries are off — Gogh's “Tokyo Night Dark” has a lavender <code>red</code>. The faithful ports (here <i>TokyoNight</i>) are the ones to recommend.</div>
+  <div class="issue"><b>62 of 1,250 below 4.5:1</b>Gogh ships them as their authors made them; they stay in the grid. The derived chrome still holds its contrast floors.</div>
+</div>
+</main>
+
+<script id="model" type="application/json">[["Catppuccin Mocha","d","Catppuccin","1e1e2e","cdd6f4","f5e0dc","45475a","f38ba8","a6e3a1","f9e2af","89b4fa","f5c2e7","94e2d5","a6adc8","585b70","f37799","89d88b","ebd391","74a8fc","f2aede","6bd7ca","bac2de"],["Dracula","d","Dracula","282a36","f8f8f2","f8f8f2","21222c","ff5555","50fa7b","f1fa8c","bd93f9","ff79c6","8be9fd","f8f8f2","6272a4","ff6e6e","69ff94","ffffa5","d6acff","ff92df","a4ffff","ffffff"],["Gruvbox Dark","d","morhetz","282828","ebdbb2","ebdbb2","282828","cc241d","98971a","d79921","458588","b16286","689d6a","a89984","928374","fb4934","b8bb26","fabd2f","83a598","d3869b","8ec07c","ebdbb2"],["Nord","d","Arctic Ice Studio","2e3440","d8dee9","eceff4","3b4252","bf616a","a3be8c","ebcb8b","81a1c1","b48ead","88c0d0","e5e9f0","4c566a","bf616a","a3be8c","ebcb8b","81a1c1","b48ead","8fbcbb","eceff4"],["Rose Pine Dawn","l","Ros\u00e9 Pine","faf4ed","575279","575279","f2e9e1","b4637a","286983","ea9d34","56949f","907aa9","d7827e","575279","9893a5","b4637a","286983","ea9d34","56949f","907aa9","d7827e","575279"],["Solarized Light","l","Ethan Schoonover","fcf4dc","536870","536870","002831","d11c24","738a05","a57706","2176c7","c61c6f","259286","eae3cb","001e27","bd3613","475b62","536870","708284","5956ba","819090","fcf4dc"],["TokyoNight","d","folke","1a1b26","c0caf5","c0caf5","15161e","f7768e","9ece6a","e0af68","7aa2f7","bb9af7","7dcfff","a9b1d6","414868","f7768e","9ece6a","e0af68","7aa2f7","bb9af7","7dcfff","c0caf5"]]</script>
+<script>
+// ---------- platform shots ----------
+const WALL_DARK = "linear-gradient(135deg,#0f2027 0%,#203a43 35%,#7b3f61 70%,#e0875a 100%)";
+const WALL_LIGHT = "linear-gradient(135deg,#a8c0ff 0%,#f6d5f7 45%,#fbe9d7 100%)";
+const P = {
+  macOS: { cls: "mac", note: "The window is transparent over the desktop (NSVisualEffectView sidebar material): the sidebar is glass over it, panels are the theme's 80% tint. Traffic lights are native, drawn here at {20, 28}.",
+    shots: [["Default", "mac-default", "#1f1f1f"], ["TokyoNight", "mac-tokyo-night", "#1a1b26"], ["Catppuccin Mocha", "mac-catppuccin-mocha", "#1e1e2e"],
+      ["Rose Pine Dawn", "mac-rose-pine-dawn", "#faf4ed", true], ["Settings", "mac-settings", "#ad9bd1", false, true], ["Settings · hovering Gruvbox", "mac-settings-hover", "#458588", false, true]] },
+  Linux: { cls: "linux", note: "Client-side decorations (GNOME's window controls, the window's own rounded corners). Reduce transparency's System is solid off the Mac since 26.10.22, so the glass is the plain ramp — the theme carries the whole look.",
+    shots: [["Default", "linux-default", "#1f1f1f"], ["Gruvbox Dark", "linux-gruvbox-dark", "#282828"], ["Adwaita Dark", "linux-adwaita-dark", "#1d1d1d"],
+      ["Solarized Light", "linux-solarized-light", "#fdf6e3", true], ["Settings", "linux-settings", "#3584e4", false, true]] },
+  Web: { cls: "web", note: "th web in a browser: no window chrome of ours, solid by default (Transparency 0). Hovering a thumbnail previews the whole app behind the modal; here Catppuccin Latte is under the pointer.",
+    shots: [["Default", "web-default", "#1f1f1f"], ["Nord", "web-nord", "#2e3440"], ["GitHub Light Default", "web-github-light", "#ffffff", true],
+      ["Settings · hovering Catppuccin Latte", "web-settings-light", "#eff1f5", true, true]] },
+  iOS: { cls: "ios", note: "The phone layout (html.mobile) under the same tokens. Settings › Appearance is the same thumbnail grid in two columns; no Transparency slider, because the phone paints no glass.",
+    shots: [["Default", "ios-default", "#1f1f1f"], ["TokyoNight", "ios-tokyo-night", "#1a1b26"], ["Everforest Light", "ios-everforest-light", "#efebd4", true],
+      ["Settings", "ios-settings", "#ad9bd1", false, true]] },
+};
+let plat = "macOS", pick = 0;
+function draw() {
+  document.getElementById("tabs").innerHTML = Object.keys(P).map((k) => `<button class="${k === plat ? "on" : ""}" data-p="${k}">${k === "Web" ? "Web (th web)" : k}</button>`).join("");
+  const p = P[plat], stage = document.getElementById("stage");
+  if (plat !== "iOS") document.getElementById("picks").innerHTML = p.shots.map(([n, , c], i) => `<button class="${i === pick ? "on" : ""}" data-i="${i}"><i style="background:${c}"></i>${n}</button>`).join("");
+  else document.getElementById("picks").innerHTML = [[0, 3, "Default + Settings"], [1, 2, "TokyoNight + Everforest Light"]].map(([a, b, l], i) => `<button class="${i === pick ? "on" : ""}" data-i="${i}"><i style="background:${p.shots[a][2]}"></i>${l}</button>`).join("");
+  stage.className = "stage " + p.cls;
+  const [name, file, , light, modal] = p.shots[plat === "iOS" ? 0 : pick];
+  const src = (f) => `shots/${f}.png`;
+  if (plat === "macOS") {
+    stage.style.setProperty("--wall", light ? WALL_LIGHT : WALL_DARK);
+    stage.innerHTML = `<div class="mac-win ${light ? "light" : ""} ${modal ? "modal-open" : ""}"><div class="vib"></div><div class="tint"></div><img src="${src(file)}" alt="${name}"><div class="lights"><i></i><i></i><i></i></div></div>`;
+  } else if (plat === "Linux") {
+    stage.innerHTML = `<div class="topbar"><span>Activities</span>Oct 15 14:32</div><img src="${src(file)}" alt="${name}" style="margin-top:14px">`;
+  } else if (plat === "Web") {
+    stage.innerHTML = `<div class="browser"><div class="chrome"><div class="dots"><i></i><i></i><i></i></div><div class="url">🔒 studio.tail9c2.ts.net:6767</div></div><img src="${src(file)}" alt="${name}"></div>`;
+  } else {
+    const pair = pick === 0 ? [0, 3] : [1, 2];
+    stage.innerHTML = pair.map((i) => { const [n, f, , l] = p.shots[i];
+      return `<div><div class="phone ${l ? "light" : ""}"><div class="sb"><span>9:41</span><span>●●● ▮</span></div><img src="${src(f)}" alt="${n}"></div><div class="cap">${n}</div></div>`; }).join("");
+  }
+  document.getElementById("note").innerHTML = p.note;
+}
+document.getElementById("tabs").onclick = (e) => { const k = e.target.closest("[data-p]")?.dataset.p; if (k) { plat = k; pick = 0; draw(); } };
+document.getElementById("picks").onclick = (e) => { const i = e.target.closest("[data-i]")?.dataset.i; if (i != null) { pick = +i; draw(); } };
+draw();
+
+// ---------- the model (same math as proto/derive.js) ----------
+const hex = (s) => { s = s.replace("#", ""); return [0, 2, 4].map((i) => parseInt(s.slice(i, i + 2), 16)); };
+const toHex = (c) => "#" + c.map((v) => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2, "0")).join("");
+const lin = (v) => (v /= 255) <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4;
+const gam = (v) => 255 * (v <= .0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - .055);
+function toLab(c) { const [r, g, b] = c.map(lin);
+  const l = Math.cbrt(.4122214708*r+.5363325363*g+.0514459929*b), m = Math.cbrt(.2119034982*r+.6806995451*g+.1073969566*b), s = Math.cbrt(.0883024619*r+.2817188376*g+.6299787005*b);
+  return [.2104542553*l+.793617785*m-.0040720468*s, 1.9779984951*l-2.428592205*m+.4505937099*s, .0259040371*l+.7827717662*m-.808675766*s]; }
+function fromLab([L, A, B]) { const l = (L+.3963377774*A+.2158037573*B)**3, m = (L-.1055613458*A-.0638541728*B)**3, s = (L-.0894841775*A-1.291485548*B)**3;
+  return [4.0767416621*l-3.3077115913*m+.2309699292*s, -1.2684380046*l+2.6097574011*m-.3413193965*s, -.0041960863*l-.7034186147*m+1.707614701*s].map(gam); }
+const mix = (a, b, t) => { const x = toLab(hex(a)), y = toLab(hex(b)); return toHex(fromLab(x.map((v, i) => v + (y[i] - v) * t))); };
+const shade = (a, d) => { const x = toLab(hex(a)); x[0] = Math.max(0, Math.min(1, x[0] + d)); return toHex(fromLab(x)); };
+const relL = (c) => { const [r, g, b] = hex(c).map(lin); return .2126 * r + .7152 * g + .0722 * b; };
+const contrast = (a, b) => { const [x, y] = [relL(a), relL(b)].sort((p, q) => q - p); return (x + .05) / (y + .05); };
+const hslHex = (h, s, l) => { s /= 100; l /= 100; const k = (n) => (n + h / 30) % 12, a = s * Math.min(l, 1 - l);
+  return toHex([0, 8, 4].map((n) => 255 * (l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1))))); };
+const DEFAULT = { name: "Default", variant: "dark", author: "term.hut", background: hslHex(0,0,12), foreground: hslHex(0,0,88), cursor: hslHex(15,40,85),
+  ansi: [[0,0,24],[0,60,68],[120,35,65],[45,65,68],[215,65,70],[315,45,75],[175,40,60],[0,0,74],[0,0,40],[0,70,75],[120,45,72],[45,75,76],[215,75,78],[315,55,82],[175,50,70],[0,0,92]].map((x) => hslHex(...x)),
+  accent: hslHex(265,45,72) };
+const MODEL = [DEFAULT, ...JSON.parse(document.getElementById("model").textContent).map(([name, v, author, bg, fg, cur, ...c]) =>
+  ({ name, variant: v === "l" ? "light" : "dark", author, background: "#" + bg, foreground: "#" + fg, cursor: "#" + cur, ansi: c.map((x) => "#" + x) }))];
+const RAMP = [["crust"], ["mantle"], ["base"], ["surf0", .08], ["surf1", .16], ["surf2", .25], ["ovl0", .37], ["ovl1", .47], ["ovl2", .58], ["sub0", .70], ["sub1", .82], ["text", 1]];
+let mt = "Default";
+function model() {
+  const t = MODEL.find((x) => x.name === mt), light = t.variant === "light", bg = t.background;
+  document.getElementById("mpick").innerHTML = MODEL.map((x) => `<button class="${x.name === mt ? "on" : ""}" data-n="${x.name}"><i style="background:${x.background}"></i>${x.name}</button>`).join("");
+  document.getElementById("srcTitle").innerHTML = t.author === "term.hut" ? `Default <span>— term.hut's one built-in, Gogh's schema</span>` : `${t.name}.yml <span>— Gogh · ${t.author.replace(/\s*\([^)]*\)/g, "")}</span>`;
+  const row = (k, c) => `<span class="k">${k}:</span> <i style="background:${c}"></i>'${c.toUpperCase()}'`;
+  document.getElementById("yml").innerHTML = [`<span class="k">name:</span> '${t.name}'`, `<span class="k">variant:</span> '${t.variant}'`, "",
+    ...t.ansi.map((c, i) => row(`color_${String(i + 1).padStart(2, "0")}`, c)), "", row("background", bg), row("foreground", t.foreground), row("cursor", t.cursor)].join("\n");
+  const sw = (c, i) => `<div class="sw" style="background:${c}"><b>${i}</b></div>`;
+  document.getElementById("ansiN").innerHTML = t.ansi.slice(0, 8).map(sw).join("");
+  document.getElementById("ansiB").innerHTML = t.ansi.slice(8).map((c, i) => sw(c, i + 8)).join("");
+  const val = ([k, s]) => k === "crust" ? shade(bg, light ? -.055 : -.045) : k === "mantle" ? shade(bg, -.025) : k === "base" ? bg : mix(bg, t.foreground, s);
+  document.getElementById("ramp").innerHTML = RAMP.map((r) => `<div style="background:${val(r)}"><b>${r[0]}</b></div>`).join("");
+  const auto = t.accent ?? (contrast(t.ansi[4], bg) >= 3 ? t.ansi[4] : t.ansi[12]);
+  document.getElementById("accents").innerHTML = [["Theme", auto], ...[["red", 1], ["yellow", 3], ["green", 2], ["cyan", 6], ["blue", 4], ["magenta", 5]].map(([n, i]) => [n, t.ansi[i]])]
+    .map(([n, c]) => `<span class="chip"><i style="background:${c}"></i>${n}</span>`).join("");
+}
+document.getElementById("mpick").onclick = (e) => { const n = e.target.closest("[data-n]")?.dataset.n; if (n) { mt = n; model(); } };
+model();
+</script>
+</body>
+</html>

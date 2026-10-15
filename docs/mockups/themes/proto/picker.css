@@ -1,0 +1,29 @@
+/* The proposed Appearance card (picker.js). The theme cards are the shipped
+   .settings-theme (index.html); only the scrolling, the palette dots and the
+   slider are new. Same tokens and rem scale as the modal around them. */
+
+/* 1,250 themes: the grid keeps its 3 columns and scrolls in place, about
+   three rows at a time, so the settings below stay a scroll away. */
+.tp-grid { max-height: 15.5rem; overflow: auto; }
+.settings-theme-name span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-right: 0.375rem; }
+/* The six ANSI hues, bottom-right of the art. */
+.settings-theme-art { position: relative; }
+.tp-dots { position: absolute; right: 0.5rem; bottom: 0.4375rem; display: flex; gap: 0.1875rem; }
+.tp-dots b { width: 0.4375rem; height: 0.4375rem; border-radius: 50%; }
+
+/* Transparency: Solid ── ● ── Glass, and the value. */
+.tp-row + .settings-themes-wrap { border-top: 1px solid var(--border); }
+.tp-slider { flex: none; display: flex; align-items: center; gap: 0.5rem; }
+.tp-end { font-size: 0.625rem; color: var(--subtext); }
+.tp-value { font: 0.6875rem var(--font-mono); color: var(--text); width: 2.75rem; text-align: right; }
+.tp-slider input { -webkit-appearance: none; appearance: none; width: 9rem; height: 0.25rem; border-radius: 99px; margin: 0;
+  background: linear-gradient(90deg, var(--accent) var(--fill, 0%), var(--ctp-surface2) var(--fill, 0%)); }
+.tp-slider input::-webkit-slider-thumb { -webkit-appearance: none; width: 1rem; height: 1rem; border-radius: 50%;
+  background: var(--ctp-text); box-shadow: 0 1px 3px hsla(0, 0%, 0%, 0.4); cursor: pointer; }
+
+/* The phone: two columns, the grid is the page; the slider gets its own line. */
+html.mobile .tp-grid { display: grid; grid-template-columns: repeat(2, 1fr); overflow: auto; max-height: 30rem; gap: 10px; }
+html.mobile .tp-grid .settings-theme { width: auto; }
+html.mobile .tp-row { flex-wrap: wrap; }
+html.mobile .tp-slider { flex: 1 1 100%; }
+html.mobile .tp-slider input { flex: 1; width: auto; }
