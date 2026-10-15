@@ -258,6 +258,9 @@ static COMMAND_CAPS: &[CommandCap] = &[
     // ---- local only
     // Connection management: these make or tear down the SSH link the server
     // rides on, so they can't go through it.
+    // The HTML preview's asset grant (th web's `/hutasset/<key>/`): the app
+    // keeps the grant and reads an SSH page's siblings through its session.
+    mutation("asset_grant_dir", LocalOnly),
     mutation("ssh_probe", LocalOnly),
     mutation("ssh_disconnect", LocalOnly),
     mutation("ssh_install_key", LocalOnly),

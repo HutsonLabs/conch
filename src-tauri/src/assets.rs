@@ -13,12 +13,19 @@
 // count (a site keeps its css/ and img/ below the page), `..` never does, and
 // a directory is only ever added by the editor opening a file.
 //
+// A browser (`th web`) can't load a custom scheme, so the same grant is also
+// handed out as a key: `/hutasset/<key>/<path>` on the web server reads
+// `<path>` under the granted directory (web/mod.rs). The key is the whole
+// credential — the sandboxed frame has an opaque origin, so its requests
+// carry no login cookie — which is why it is 128 random bits, names exactly
+// one directory, and is only ever sent over the authenticated websocket.
+//
 // A page on an SSH server (every page, on a phone) is granted the same way,
 // under that server: the URL's host says which machine the path is on —
 // `localhost` for this one, `r<n>` for the n-th server a grant named — so a
 // grant on one machine never reads the same path on another.
 use crate::ssh::SshConn;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
 /// The machine a grant is on: this one (`None`), or `remotes()[n]`.
@@ -61,6 +68,43 @@ pub fn grant(conn: Option<&SshConn>, dir: &str) -> Option<String> {
     });
     granted().lock().expect("assets grant lock").insert((origin, d));
     Some(host(origin))
+}
+
+/// Grant keys for browsers: key -> (origin, dir), and the reverse so the
+/// same directory keeps one key however often its pages are opened.
+fn keys() -> &'static Mutex<(HashMap<String, (Origin, String)>, HashMap<(Origin, String), String>)> {
+    static K: OnceLock<Mutex<(HashMap<String, (Origin, String)>, HashMap<(Origin, String), String>)>> = OnceLock::new();
+    K.get_or_init(|| Mutex::new((HashMap::new(), HashMap::new())))
+}
+
+/// [`grant`], for a browser: the key `/hutasset/<key>/` serves `dir` under.
+/// `mint` makes a new key (128 random bits in the app; anything unique in a
+/// test).
+pub fn grant_key(conn: Option<&SshConn>, dir: &str, mint: impl FnOnce() -> Option<String>) -> Option<String> {
+    let host = grant(conn, dir)?;
+    let origin = origin_of(&host)?;
+    let d = norm(dir)?;
+    let mut k = keys().lock().expect("assets keys lock");
+    if let Some(key) = k.1.get(&(origin, d.clone())) {
+        return Some(key.clone());
+    }
+    let key = mint()?;
+    k.0.insert(key.clone(), (origin, d.clone()));
+    k.1.insert((origin, d), key.clone());
+    Some(key)
+}
+
+/// The file a browser's `/hutasset/<key>/<rel>` names: the machine and the
+/// absolute path, if the key is one we handed out and the path stays inside
+/// its directory (the same [`is_granted`] test the scheme uses).
+pub fn resolve_key(key: &str, rel: &str) -> Option<(Origin, String)> {
+    let rel = rel.trim_start_matches('/');
+    if rel.is_empty() {
+        return None;
+    }
+    let (origin, dir) = keys().lock().expect("assets keys lock").0.get(key).cloned()?;
+    let path = format!("{dir}/{rel}");
+    is_granted(origin, &path).then_some((origin, path))
 }
 
 /// The URL host for `origin`.
@@ -127,6 +171,25 @@ pub fn mime_for(path: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_browser_key_serves_its_directory_and_nothing_else() {
+        let mut n = 0;
+        let mut mint = || {
+            n += 1;
+            Some(format!("k{n}"))
+        };
+        let key = grant_key(None, "/tmp/hutassets/keyed/", &mut mint).unwrap();
+        // One key per directory, however often it's granted.
+        assert_eq!(grant_key(None, "/tmp/hutassets/keyed", &mut mint).as_deref(), Some(key.as_str()));
+        assert_eq!(resolve_key(&key, "shots/a.png"), Some((None, "/tmp/hutassets/keyed/shots/a.png".into())));
+        assert_eq!(resolve_key(&key, "/index.html"), Some((None, "/tmp/hutassets/keyed/index.html".into())));
+        assert_eq!(resolve_key(&key, "../secret.txt"), None);
+        assert_eq!(resolve_key(&key, "a/../../x"), None);
+        assert_eq!(resolve_key(&key, ""), None);
+        assert_eq!(resolve_key("nope", "index.html"), None);
+        assert_eq!(grant_key(None, "relative/dir", &mut mint), None);
+    }
 
     #[test]
     fn a_granted_directory_serves_its_own_files_and_subdirectories() {

@@ -74,3 +74,13 @@ test("a relative path has no directory we can serve", () => {
   // and must not silently resolve against someone else's directory.
   expect(assetBase("index.html")).toBe(null);
 });
+
+test("in a browser the grant is a key on the web server, beside the page's /ws", () => {
+  const at = (href) => new URL(href);
+  expect(assetBase("/Users/me/site/index.html", "web:abc123", at("http://studio:6767/")))
+    .toBe("http://studio:6767/hutasset/abc123/");
+  // Under a base path, with or without its trailing slash, and past a query.
+  expect(assetBase("/srv/x.html", "web:k", at("https://box.ts.net/hut/?tkn=1"))).toBe("https://box.ts.net/hut/hutasset/k/");
+  expect(assetBase("/srv/x.html", "web:k", at("https://box.ts.net/hut"))).toBe("https://box.ts.net/hut/hutasset/k/");
+  expect(assetBase("relative.html", "web:k", at("http://studio:6767/"))).toBe(null);
+});

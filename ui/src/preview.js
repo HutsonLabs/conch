@@ -218,9 +218,20 @@ const attr = (s) => String(s ?? "")
 /// machine the path is on, as asset_grant_dir answered it: `localhost` for
 /// this one, `r<n>` for an SSH server. The scheme handler only serves files
 /// under a directory the editor granted there (assets.rs).
-export function assetBase(path, host = "localhost") {
+///
+/// In a browser (th web) the grant answers `web:<key>` instead, and the base
+/// is the web server's `/hutasset/<key>/` beside the page's own `/ws` (`at`
+/// is the app page's location, for the test): the key already names the
+/// directory, so the path doesn't go in the URL.
+export function assetBase(path, host = "localhost", at = globalThis.location) {
   const p = String(path ?? "");
   if (!p.startsWith("/")) return null; // absolute paths only; see the test
+  if (String(host).startsWith("web:")) {
+    if (!at?.origin) return null;
+    // The same rule as tauri.js wsUrl: under a base path `/hut` is `/hut/`.
+    const dir = at.pathname.endsWith("/") ? at.pathname : at.pathname + "/";
+    return new URL(`hutasset/${encodeURIComponent(host.slice(4))}/`, at.origin + dir).href;
+  }
   const dir = p.slice(0, p.lastIndexOf("/") + 1);
   // encodeURI leaves "/" alone but escapes spaces and "#", which would
   // otherwise truncate the URL at a fragment.

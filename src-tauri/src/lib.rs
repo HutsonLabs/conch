@@ -1981,7 +1981,7 @@ fn asset_grant_dir(dir: String, conn: Option<SshConn>) -> Option<String> {
 
 /// A granted asset's bytes: read here for this machine, or through the
 /// server's hut-server session (whose `fs_read_bytes` answers `{$bin}`).
-async fn asset_bytes(app: &tauri::AppHandle, origin: assets::Origin, path: &str) -> Option<Vec<u8>> {
+pub(crate) async fn asset_bytes(app: &tauri::AppHandle, origin: assets::Origin, path: &str) -> Option<Vec<u8>> {
     use base64::Engine;
     let Some(conn) = assets::remote(origin) else {
         let path = path.to_string();

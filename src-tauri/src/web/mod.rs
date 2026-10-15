@@ -548,6 +548,7 @@ pub fn start(app: AppHandle, opts: WebOpts) -> Result<(), String> {
     let inner = Router::new()
         .route("/ws", get(ws_handler))
         .route("/userfont/{*path}", get(userfont))
+        .route("/hutasset/{key}/{*path}", get(hutasset))
         .route("/webfonts.json", get(webfonts_manifest))
         .route("/webfont/{name}", get(webfont))
         .route("/__hut/stop", axum::routing::post(control_stop))
@@ -928,6 +929,35 @@ async fn userfont(
             .body(Body::from(bytes))
             .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
         Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// Browser equivalent of the hutasset: scheme — an HTML preview's own assets,
+/// for its sandboxed frame. No token check: the frame's origin is opaque, so
+/// its requests carry no cookie; the key in the URL is the credential instead
+/// (assets.rs grant_key: 128 random bits for one granted directory, handed
+/// out only over the authenticated websocket). Everything else is the
+/// scheme's own rule — inside the grant, no `..`, an SSH page's siblings read
+/// through its session.
+#[cfg(desktop)]
+async fn hutasset(
+    axum::extract::State(ctx): axum::extract::State<Ctx>,
+    axum::extract::Path((key, path)): axum::extract::Path<(String, String)>,
+) -> Response {
+    let Some((origin, abs)) = crate::assets::resolve_key(&key, &path) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match crate::asset_bytes(&ctx.app, origin, &abs).await {
+        Some(bytes) => Response::builder()
+            .header(header::CONTENT_TYPE, crate::assets::mime_for(&abs))
+            // A page being edited changes under the preview; never hand back
+            // a stale asset.
+            .header(header::CACHE_CONTROL, "no-store")
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+            .body(Body::from(bytes))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+        None => StatusCode::NOT_FOUND.into_response(),
     }
 }
 

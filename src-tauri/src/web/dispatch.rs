@@ -490,6 +490,14 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             let bytes = hut_core::fs::read_bytes(std::path::Path::new(&path)).map_err(|e| e.to_string())?;
             Ok(json!({ "$bin": base64::engine::general_purpose::STANDARD.encode(bytes) }))
         }
+        // A browser can't load the `hutasset:` scheme, so its grant is a key
+        // for the web server's `/hutasset/<key>/` route (assets.rs,
+        // web/mod.rs); preview.js builds the page's <base> from `web:<key>`.
+        "asset_grant_dir" => {
+            let dir: String = arg(&a, "dir")?;
+            let conn: Option<SshConn> = arg(&a, "conn")?;
+            j(crate::assets::grant_key(conn.as_ref(), &dir, || crate::cli::random_hex().ok()).map(|k| format!("web:{k}")))
+        }
         "fs_read_head" => {
             j(crate::fs_read_head(arg(&a, "path")?, arg(&a, "max")?, arg(&a, "conn")?)?)
         }
@@ -954,10 +962,6 @@ mod tests {
         (
             "take_pending_opens",
             "paths dropped on THIS machine's dock; openWith.js gates on __TAURI__ (see main.rs)",
-        ),
-        (
-            "asset_grant_dir",
-            "grants a directory to the `hutasset:` webview URI scheme, which a browser cannot load",
         ),
         ("update_check", "swaps the .app; update.js and the settings section gate on __TAURI__"),
         ("update_status", "seed for the GUI-only update pill (update.js gates on __TAURI__)"),
