@@ -98,21 +98,24 @@ main.page{max-width:1240px;margin:0 auto;padding:40px 28px 100px}
 .win:not(:hover) .lights i{background:var(--ctp-surface1)}
 .win[data-os="linux"] .lights{display:none}
 
-/* ---------- the sidebar: one sheet of glass, top to bottom ---------- */
-.sb{position:absolute;left:var(--gap);top:var(--gap);bottom:var(--gap);width:var(--sbw);z-index:4;
-  display:flex;flex-direction:column;border-radius:18px;
+/* ---------- the sidebar: one sheet of glass, top to bottom ----------
+   macOS 27 runs it flush to the window's top, left and bottom edges (26 floated
+   it inset); the window's own corner radius clips it, and a hairline on its
+   right edge is the only seam. */
+.sb{position:absolute;left:0;top:0;bottom:0;width:var(--sbw);z-index:4;
+  display:flex;flex-direction:column;
   background:var(--glass-tint);
   -webkit-backdrop-filter:blur(28px) saturate(170%);backdrop-filter:blur(28px) saturate(170%);
-  box-shadow:inset 0 1px 0 var(--glass-rim),inset 0 0 0 1px var(--glass-edge),var(--glass-shadow);
+  box-shadow:inset 0 1px 0 var(--glass-rim),inset -1px 0 0 var(--glass-edge);
   transition:transform .34s cubic-bezier(.32,.72,0,1),opacity .24s ease}
 .win[data-glass="solid"] .sb{background:var(--bg-alt);-webkit-backdrop-filter:none;backdrop-filter:none}
-.win[data-sidebar="closed"]:not([data-peek]) .sb{transform:translateX(calc(-100% - 2 * var(--gap)));opacity:0;pointer-events:none}
+.win[data-sidebar="closed"]:not([data-peek]) .sb{transform:translateX(-100%);opacity:0;pointer-events:none}
 /* peek: the closed sidebar slides back over the content from the left edge */
-.win[data-peek] .sb{box-shadow:inset 0 1px 0 var(--glass-rim),inset 0 0 0 1px var(--glass-edge),0 24px 60px hsla(240,40%,2%,.5)}
+.win[data-peek] .sb{box-shadow:inset 0 1px 0 var(--glass-rim),inset -1px 0 0 var(--glass-edge),12px 0 40px hsla(240,40%,2%,.4)}
 .edge{position:absolute;left:0;top:60px;bottom:0;width:8px;z-index:3}
 .win[data-sidebar="open"] .edge{display:none}
 
-.sb-top{height:36px;flex:none}
+.sb-top{height:44px;flex:none}
 .sb-seg{margin:6px 12px 8px;display:grid;grid-template-columns:1fr 1fr;padding:2px;border-radius:99px;
   background:color-mix(in srgb,var(--text) 7%,transparent);position:relative}
 .sb-seg button{position:relative;z-index:1;height:26px;border-radius:99px;display:flex;align-items:center;justify-content:center;gap:6px;
@@ -172,24 +175,24 @@ main.page{max-width:1240px;margin:0 auto;padding:40px 28px 100px}
 .ibtn:hover{background:color-mix(in srgb,var(--text) 8%,transparent);color:var(--text)}
 .ibtn.on{color:var(--accent)}
 
-.gutter{position:absolute;top:var(--gap);bottom:var(--gap);left:calc(var(--gap) + var(--sbw));width:var(--gap);cursor:col-resize;z-index:5}
+.gutter{position:absolute;top:0;bottom:0;left:calc(var(--sbw) - var(--gap) / 2);width:var(--gap);cursor:col-resize;z-index:5}
 .gutter::after{content:"";position:absolute;left:3px;top:50%;width:2px;height:36px;margin-top:-18px;border-radius:2px;background:var(--ctp-surface2);opacity:0;transition:opacity .15s}
 .gutter:hover::after,.win.dragging .gutter::after{opacity:1}
 .win[data-sidebar="closed"] .gutter{display:none}
 
 /* ---------- the sidebar toggle: one button, two homes ---------- */
 #sb-toggle{position:absolute;z-index:7;top:calc(var(--row) - 14px);width:28px;height:28px;border-radius:8px;display:grid;place-items:center;
-  color:var(--ctp-overlay2);left:calc(var(--sbw) - 32px);
+  color:var(--ctp-overlay2);left:calc(var(--sbw) - 40px);
   transition:left .34s cubic-bezier(.32,.72,0,1),background .15s,color .15s}
 #sb-toggle:hover{background:color-mix(in srgb,var(--text) 9%,transparent);color:var(--text)}
 .win[data-sidebar="closed"] #sb-toggle{left:84px}
-.win[data-peek] #sb-toggle{left:calc(var(--sbw) - 32px)}
+.win[data-peek] #sb-toggle{left:calc(var(--sbw) - 40px)}
 /* no traffic lights on Linux: the toggle leads the sidebar's top row instead */
 .win[data-os="linux"] #sb-toggle,.win[data-os="linux"][data-peek] #sb-toggle{left:18px}
 .win[data-os="linux"][data-sidebar="closed"]:not([data-peek]) #sb-toggle{left:12px}
 
 /* ---------- main column ---------- */
-.mainc{position:absolute;top:0;bottom:var(--gap);right:var(--gap);left:calc(var(--sbw) + 2 * var(--gap));
+.mainc{position:absolute;top:0;bottom:var(--gap);right:var(--gap);left:calc(var(--sbw) + var(--gap));
   display:flex;flex-direction:column;transition:left .34s cubic-bezier(.32,.72,0,1)}
 .win[data-sidebar="closed"] .mainc{left:var(--gap)}
 .win.dragging .mainc,.win.dragging #sb-toggle{transition:none}
@@ -263,7 +266,7 @@ main.page{max-width:1240px;margin:0 auto;padding:40px 28px 100px}
 <main class="page">
   <div class="hero">
     <h1>A <em>full-height glass sidebar</em>, with where-you-are over the work</h1>
-    <p>The sidebar becomes one floating sheet of frosted glass from the top of the window to the bottom, with the traffic lights and its own toggle in its top row. Server › project › branch moves out of the old full-width titlebar into a capsule that starts on the main panel's left edge. Close the sidebar and the toggle and capsule slide back to where they are today, right of the traffic lights.</p>
+    <p>The sidebar becomes one sheet of frosted glass, flush with the window from top to bottom, with the traffic lights and its own toggle in its top row. Server › project › branch moves out of the old full-width titlebar into a capsule that starts on the main panel's left edge. Close the sidebar and the toggle and capsule slide back to where they are today, right of the traffic lights.</p>
   </div>
 
   <div class="try">
@@ -452,7 +455,7 @@ test result: <span class="ok">ok</span>. 4 passed; 0 failed
     <h2>What changes</h2>
     <section>
       <h3>One sheet of glass, top to bottom</h3>
-      <p>The sidebar floats 8px inside the window with an 18px radius (one step rounder than the panels' 12px, as macOS 27 nests radii). It is tinted, blurred and saturated with a 1px top rim light, so it picks up the window backdrop rather than reading as another grey panel. <b>Reduce transparency</b> swaps in the opaque <code>--bg-alt</code> — same as the system setting would.</p>
+      <p>The sidebar runs flush to the window's top, left and bottom edges, as macOS 27 draws it (26 floated it inset with a gap); the window's corners round it and a hairline on its right is the only seam. It is tinted, blurred and saturated with a 1px top rim light, so it picks up the window backdrop rather than reading as another grey panel. <b>Reduce transparency</b> swaps in the opaque <code>--bg-alt</code> — same as the system setting would.</p>
     </section>
     <section>
       <h3>The toggle has two homes</h3>
@@ -647,7 +650,7 @@ const gutter = document.getElementById("gutter");
 gutter.addEventListener("pointerdown", (e) => {
   gutter.setPointerCapture(e.pointerId);
   win.classList.add("dragging");
-  const left = win.getBoundingClientRect().left + 8;
+  const left = win.getBoundingClientRect().left;
   const move = (ev) => win.style.setProperty("--sbw", Math.min(MAX_W, Math.max(MIN_W, ev.clientX - left)) + "px");
   const up = () => { win.classList.remove("dragging"); gutter.removeEventListener("pointermove", move); };
   gutter.addEventListener("pointermove", move);
