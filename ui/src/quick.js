@@ -17,6 +17,8 @@ const { FitAddon } = window.FitAddon;
 const { WebglAddon } = window.WebglAddon;
 const { WebLinksAddon } = window.WebLinksAddon;
 import { invoke, listen } from "./tauri.js";
+import { copyOutsideGesture } from "./clipboard.js";
+import { parseOsc52 } from "./copyText.js";
 import {
   settings, onSettingsChange, applyCssSettings, termFontPx, monoStack,
 } from "./settings.js";
@@ -98,6 +100,13 @@ listen(`pty://output/${TERM_ID}`, (e) => {
   const bytes = new Uint8Array(e.payload.bytes);
   if (viaTmux) term.write(tstream.feed(bytes), () => sync.drawn());
   else term.write(bytes);
+});
+// OSC 52: a program's copy (vim, tmux copy mode, Claude Code) — see
+// terminals.js. This window is always native, so the app path is there.
+term.parser.registerOscHandler(52, (data) => {
+  const text = parseOsc52(data);
+  if (text) copyOutsideGesture(text);
+  return true;
 });
 // Where tmux skipped lines on screen: its history is ahead of the scrollback.
 term.parser.registerOscHandler(DROP_OSC, () => {

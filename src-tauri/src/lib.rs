@@ -49,6 +49,8 @@ mod quick {
 mod remote;
 mod scratch;
 mod secure_input;
+#[cfg(desktop)]
+mod clipboard;
 mod shells;
 mod ssh;
 #[cfg(target_os = "linux")]
@@ -2850,6 +2852,8 @@ pub fn run() {
             quick::quick_terminal_hide,
             #[cfg(desktop)]
             secure_input::secure_input,
+            #[cfg(desktop)]
+            clipboard::clipboard_write,
             #[cfg(desktop)]
             shells::tmux_probe,
             #[cfg(desktop)]

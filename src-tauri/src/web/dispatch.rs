@@ -983,6 +983,10 @@ mod tests {
         ("quick_terminal_configure", "a global hotkey on THIS machine, for the native quick terminal window"),
         ("quick_terminal_hide", "hides the native quick terminal window (quick.rs)"),
         (
+            "clipboard_write",
+            "THIS machine's clipboard via pbcopy/wl-copy; a browser's copy lands on the browser's machine (clipboard.js)",
+        ),
+        (
             "secure_input",
             "secure keyboard entry for THIS machine's native window; a browser's keys never pass through it",
         ),

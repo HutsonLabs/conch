@@ -87,3 +87,28 @@ function legacyCopy(text) {
   }
   return ok;
 }
+
+/// Copy with no user gesture behind it — a program's OSC 52, which arrives
+/// as terminal output. WebKit refuses the async API there and the textarea
+/// fallback needs a gesture too, so the native window goes through the app
+/// (clipboard.rs). A browser gets one try at the async API (Chromium allows
+/// it while the page has focus); false means the caller should offer a click.
+export async function copyOutsideGesture(text) {
+  const s = String(text ?? "");
+  if (!s) return false;
+  const core = window.__TAURI__?.core;
+  if (core) {
+    try {
+      await core.invoke("clipboard_write", { text: s });
+      return true;
+    } catch {
+      // No clipboard tool (a bare Linux box, the phone): try the webview.
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(s);
+    return true;
+  } catch {
+    return false;
+  }
+}

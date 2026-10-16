@@ -32,8 +32,10 @@ function toastHost() {
 }
 
 /// Show a transient message. `kind` is "info" (default), "ok" or "err";
-/// errors linger longest. Clicking one dismisses it early.
-export function toast(message, kind = "info", ms) {
+/// errors linger longest. Clicking one dismisses it early — and runs
+/// `onClick` first, for the toast that is itself the button (a program's copy
+/// a browser refused until the user clicks).
+export function toast(message, kind = "info", ms, onClick) {
   const el = document.createElement("div");
   el.className = `toast ${kind}`;
   el.textContent = String(message);
@@ -41,7 +43,10 @@ export function toast(message, kind = "info", ms) {
     clearTimeout(timer);
     el.remove();
   };
-  el.addEventListener("click", drop);
+  el.addEventListener("click", () => {
+    onClick?.();
+    drop();
+  });
   const parent = toastHost();
   parent.appendChild(el);
   const transient = parent.querySelectorAll(".toast:not(.card)");

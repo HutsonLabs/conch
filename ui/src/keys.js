@@ -229,6 +229,9 @@ export const KEYMAP = [
       // because a full-screen TUI takes the plain drag for itself and the
       // failure is silent.
       { keys: "⌥drag", label: "Select text while a program is reading the mouse" },
+      // Also documentation only: the vendored xterm's shouldColumnSelect is
+      // patched for it (ui/vendor/xterm/README.md).
+      { keys: "⌥⌘drag", label: "Select a rectangle (a column of a TUI, without its borders)" },
       // Needs OSC 133 marks (shell integration); a no-op without them. Only
       // while the terminal has focus — ⌘↑/⌘↓ mean line-start/end and history
       // elsewhere, and those owners must keep them. With ⇧ (same e.key, so

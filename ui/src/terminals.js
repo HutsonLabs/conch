@@ -80,7 +80,8 @@ import {
   isAgentPane, startCast, toggleTarget, syncPanes, excludeAgent, fanTargets, touch,
   idleLeft, castLabel,
 } from "./broadcast.js";
-import { canReadClipboard, copyText, readClipboard } from "./clipboard.js";
+import { canReadClipboard, copyOutsideGesture, copyText, readClipboard } from "./clipboard.js";
+import { copySummary, parseOsc52 } from "./copyText.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import {
   leaf, splitLeaf, removeLeaf, leafIds, count, setRatio, layout, navigate,
@@ -256,7 +257,26 @@ export function hasTerminalSelection() {
 /// selection), so the native Edit-menu Copy can't see it — this can.
 export function copyTerminalSelection() {
   const sel = focusedPaneOf(active)?.term.getSelection();
-  if (sel) copyText(sel);
+  if (sel) copyShown(sel);
+}
+
+/// Copy text the user picked out of a terminal, and say what went: the line
+/// count plus how it starts and ends. A selection is easy to get one row or
+/// a few columns off, and without this the first sign is a bad paste.
+async function copyShown(text) {
+  if (await copyText(text)) toast(copySummary(text), "ok", 2200);
+}
+
+/// A program's OSC 52 copy (vim "+y, a tmux copy-mode yank, Claude Code). It
+/// lands outside any gesture, so it goes the native way; a browser that
+/// refuses gets a toast to click, which is a gesture.
+async function copyFromProgram(text) {
+  if (await copyOutsideGesture(text)) {
+    toast(copySummary(text, { from: "The program" }), "ok", 2200);
+    return;
+  }
+  toast(`${copySummary(text, { from: "The program" })} — click to put it on the clipboard`, "info", 15000,
+    () => copyShown(text));
 }
 
 /// Apply an xterm option to every shell (a preference changed). Font and size
@@ -770,10 +790,40 @@ function makePane(tab, { id, n }) {
 
   // Copy-on-select (default off). The preference is read per event rather
   // than captured, so flipping it in settings applies live to every open tab.
+  // A drag changes the selection on every cell it crosses; copying each one
+  // churned the clipboard and toasted mid-drag, so a mouse selection is
+  // copied once, on release, and only a keyboard one (select-all, a block
+  // select) goes as it happens.
+  let dragging = false;
+  let dragChanged = false;
+  host.addEventListener("mousedown", (ev) => {
+    if (ev.button !== 0) return;
+    dragging = true;
+    dragChanged = false;
+    window.addEventListener("mouseup", () => {
+      dragging = false;
+      if (!dragChanged || !settings().termCopyOnSelect) return;
+      const sel = term.getSelection();
+      if (sel) copyShown(sel);
+    }, { once: true });
+  }, true);
   term.onSelectionChange(() => {
+    if (dragging) {
+      dragChanged = true;
+      return;
+    }
     if (!settings().termCopyOnSelect) return;
     const sel = term.getSelection();
-    if (sel) copyText(sel);
+    if (sel) copyShown(sel);
+  });
+
+  // OSC 52 — a program setting the clipboard. tmux.conf has set-clipboard on,
+  // so a copy inside tmux (copy mode, or an app it relays) arrives here too.
+  // Writes only: a read request is refused in parseOsc52.
+  term.parser.registerOscHandler(52, (data) => {
+    const text = parseOsc52(data);
+    if (text) copyFromProgram(text);
+    return true;
   });
 
   // Native paste — ⌘V, ⌃V, the Edit menu, middle-click — lands as a `paste`
@@ -890,7 +940,7 @@ function makePane(tab, { id, n }) {
     const under = settings().termBlocks ? pane.blocks.blockAtY(ev.clientY) : null;
     if (under != null) pane.blocks.select(under, { scroll: false });
     showMenu(ev.clientX, ev.clientY, [
-      ...(sel ? [{ label: "Copy", run: () => copyText(sel) }] : []),
+      ...(sel ? [{ label: "Copy", run: () => copyShown(sel) }] : []),
       ...(under != null ? [...blockMenu(pane, under), "-"] : []),
       // A menu click can't reach the clipboard over plain http — only the
       // browser's own paste can (clipboard.js) — so say that instead of
@@ -907,7 +957,7 @@ function makePane(tab, { id, n }) {
             run: () => {
               const text = lastOutputText(pane);
               if (text == null) return;
-              copyText(text);
+              copyShown(text);
             },
           }, {
             // #10 — the same rows, into an editor tab instead of the
@@ -1647,7 +1697,9 @@ async function runBlockAction(pane, what, id) {
     const n = text.split("\n").length;
     toast(`Copied ${n} line${n === 1 ? "" : "s"} of output`, "ok");
   } else if (what === "copy-command") {
-    if (g.command) await copy(g.command);
+    if (!g.command) return;
+    await copy(g.command);
+    toast(copySummary(g.command), "ok", 2200);
   } else if (what === "open-editor") {
     const text = output();
     if (!text.trim()) return toast("That command printed nothing", "info");

@@ -39,3 +39,9 @@ the bg word, so on our transparent terminal background every dim or italic run
 drew an opaque box. Search the file for `term.hut patch:` — cells on the
 default background keep the theme background's alpha; only inverse cells and
 cells with an explicit bg colour stay opaque.
+
+Local patch (re-apply after every update): xterm.js `shouldColumnSelect`.
+With macOptionClickForcesSelection on (terminals.js needs it so Option-drag
+selects under a mouse-reporting TUI), stock xterm has no rectangular
+selection on a Mac at all. The patch makes Option+Command drag a column
+selection. Search xterm.js for `term.hut patch:`.
