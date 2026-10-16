@@ -17,6 +17,9 @@ import { invoke, listen } from "./tauri.js";
 import { serverNames } from "./mobileStore.js";
 import { openServerSheet } from "./mobileServerSheet.js";
 import { ICONS } from "./mobileIcons.js";
+import { div } from "./dom.js";
+import { initTyping } from "./mobileTyping.js";
+import { openKeyEditor } from "./mobileKeyEditor.js";
 
 const baseName = (p) => p.replace(/\/+$/, "").split("/").pop() || p;
 const serverLabel = (conn) => serverNames()[connKey(conn)] || hostName(conn);
@@ -37,6 +40,7 @@ export function initIpad(hooks = {}) {
       }
     }),
   ).catch(() => {});
+  initKeyRow();
   const title = document.getElementById("status-path");
   const status = document.getElementById("session-status");
   if (!title || !status) return;
@@ -52,6 +56,20 @@ export function initIpad(hooks = {}) {
     e.preventDefault();
     openProjects(title, hooks);
   }, true);
+}
+
+/// The phone's key row (mobileTyping.js), docked on the software keyboard:
+/// esc, sticky ctrl and alt, the arrows… for a terminal, the editor's row for
+/// a file, the settings slider last (mobileKeyEditor.js). It shows only
+/// while the keyboard shrinks the viewport (data-mkb, mobile.css), so a
+/// hardware keyboard, which doesn't, never sees it. The desktop shell's own
+/// focusing stays as it is: no focus guard.
+function initKeyRow() {
+  if (document.getElementById("m-kacc")) return;
+  const kacc = div("m-kacc");
+  kacc.id = "m-kacc";
+  document.body.appendChild(kacc);
+  initTyping(kacc, { customize: (kind) => openKeyEditor(kind), guardFocus: false });
 }
 
 /// The Projects popover: each server's projects under its name.

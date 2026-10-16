@@ -30,9 +30,12 @@ const XTERM_INPUT = ".xterm-helper-textarea";
 const EDITOR_INPUT = "#editor-pane .cm-content";
 
 /// Build the row into `host` and start following the keyboard. `customize(kind)`
-/// opens the key-row editor on that row. Returns `{ refresh(), wants(), kind() }`
-/// — call refresh when the tab in front may have changed.
-export function initTyping(host, { customize = () => {} } = {}) {
+/// opens the key-row editor on that row. `guardFocus` (the phone) lets a
+/// terminal or the editor keep the focus only when the user reached for it;
+/// the iPad's desktop shell passes false, since there the focus a tab switch
+/// gives is what a hardware keyboard types into. Returns `{ refresh(),
+/// wants(), kind() }` — call refresh when the tab in front may have changed.
+export function initTyping(host, { customize = () => {}, guardFocus = true } = {}) {
   const root = document.documentElement;
   const mods = createKeyRow();
   const history = createComposeHistory();
@@ -225,7 +228,7 @@ export function initTyping(host, { customize = () => {} } = {}) {
   document.addEventListener("pointerdown", (e) => {
     if (e.target?.closest?.("#terminal-stack, #editor-host, .m-kacc, .find-bar")) wants();
   }, true);
-  document.addEventListener("focusin", (e) => {
+  if (guardFocus) document.addEventListener("focusin", (e) => {
     if (e.target?.matches?.(`${XTERM_INPUT}, ${EDITOR_INPUT}`) && Date.now() - intent > 1500) e.target.blur();
   }, true);
 
@@ -276,6 +279,9 @@ export function initTyping(host, { customize = () => {} } = {}) {
     const kb = vv ? Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)) : 0;
     root.style.setProperty("--m-kb", `${kb}px`);
     document.body.toggleAttribute("data-mkb", kb > 60);
+    // The row may only now be showing (the iPad shows it on the keyboard
+    // alone): the panel ends where it starts.
+    if (typing) root.style.setProperty("--m-kacc-h", `${host.offsetHeight}px`);
     // iOS scrolls the page to bring the caret into view; the layout is fixed,
     // so put it back.
     if (window.scrollY) window.scrollTo(0, 0);

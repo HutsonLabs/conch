@@ -900,4 +900,75 @@ describe.skipIf(!ready)("iPad", () => {
       await ui.close();
     }
   }, T);
+
+  test("the software keyboard brings the phone's key row: docked on it, a terminal's keys or a file's, the slider opens the editor; a hardware keyboard never sees it", async () => {
+    const readme = "# term.hut\n\nA terminal for agents.\n";
+    const ui = await bootIpad(pw, {
+      extra: (b) => b.on("fs_read_text", ({ withHash }) => (withHash ? { text: readme, hash: "h" } : readme)),
+    });
+    try {
+      ui.connect(STUDIO);
+      await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+      expect(await ui.page.$("#m-kacc")).not.toBeNull();
+      expect(await ui.page.isVisible(".m-kacc")).toBe(false);
+      // A tap in the terminal keeps the focus (the desktop shell's, no guard),
+      // but with no software keyboard (a hardware one) there is no row.
+      await ui.page.click(".term-split .xterm-screen >> visible=true");
+      await ui.page.waitForFunction(() => document.activeElement?.matches(".xterm-helper-textarea"));
+      await sleep(100);
+      expect(await ui.page.isVisible(".m-kacc")).toBe(false);
+      // The software keyboard comes up: the row docks on it and the panel ends above it.
+      await keyboard(ui, 320);
+      await ui.page.waitForSelector(".m-kacc .m-keyrow", { state: "visible" });
+      expect(await ui.page.getAttribute(".m-ks", "data-kind")).toBe("terminal");
+      const keys = await ui.page.$$eval(".m-ks .m-key", (els) => els.map((e) => e.dataset.key));
+      expect(keys.slice(0, 4)).toEqual(["esc", "ctrl", "alt", "tab"]);
+      expect(keys.at(-1)).toBe("customize");
+      const row = await ui.page.locator(".m-kacc").boundingBox();
+      const vh = await ui.page.evaluate(() => window.innerHeight);
+      expect(Math.round(vh - row.y - row.height)).toBe(330);
+      // (the row's height is re-read as it shows: the viewport's resize on
+      // a device, the next sync here)
+      await ui.page.waitForFunction(() =>
+        document.querySelector("#terminal-stack").getBoundingClientRect().bottom <= document.querySelector(".m-kacc").getBoundingClientRect().top);
+      const term = await ui.page.locator("#terminal-stack").boundingBox();
+      expect(term.y + term.height).toBeLessThanOrEqual(row.y);
+      const hide = await ui.page.locator('.m-kacc [aria-label="Hide keyboard"]').boundingBox();
+      expect(hide.x).toBeGreaterThan(row.x + row.width / 2);
+      // esc, and sticky ctrl + c.
+      const before = writes(ui).length;
+      await ui.page.click('.m-key[data-key="esc"]');
+      await ui.page.click('.m-key[data-key="ctrl"]');
+      expect(await ui.page.getAttribute('.m-key[data-key="ctrl"]', "aria-pressed")).toBe("true");
+      await ui.page.keyboard.press("c");
+      await ui.page.waitForFunction(() => document.querySelector('.m-key[data-key="ctrl"]').getAttribute("aria-pressed") === "false");
+      await sleep(150);
+      expect(writes(ui).slice(before)).toBe("\x1b\x03");
+      // The hide circle drops the keyboard's focus and the row with it.
+      await ui.page.click('.m-kacc [aria-label="Hide keyboard"]');
+      await ui.page.waitForSelector(".m-kacc", { state: "hidden" });
+      // A file with the caret gets the editor's row.
+      await ui.page.click("#tree-root :text('README.md')");
+      await ui.page.waitForSelector("#editor-pane .cm-content", { state: "visible" });
+      await ui.page.click("#editor-pane .cm-content");
+      await ui.page.waitForSelector('.m-ks[data-kind="editor"]', { state: "visible" });
+      expect((await ui.page.$$eval(".m-ks .m-key", (els) => els.map((e) => e.dataset.key))).slice(0, 2)).toEqual(["indent", "outdent"]);
+      await ui.page.click('.m-kacc [aria-label="Hide keyboard"]');
+      await ui.page.waitForSelector(".m-kacc", { state: "hidden" });
+      await ui.page.click(".panel .pane-tab >> nth=0");
+      // The slider, last in the row, opens the key-row editor on that row.
+      await ui.page.click(".term-split .xterm-screen >> visible=true");
+      await ui.page.waitForSelector(".m-kacc .m-keyrow", { state: "visible" });
+      await ui.page.$eval(".m-ks", (ks) => (ks.scrollLeft = ks.scrollWidth));
+      await ui.page.click('.m-key[data-key="customize"]');
+      await ui.page.waitForSelector(".m-keyed", { state: "visible" });
+      expect(await ui.page.getAttribute('.m-seg [data-kind="terminal"]', "aria-selected")).toBe("true");
+      expect(await ui.page.isVisible(".m-kacc")).toBe(false);
+      await ui.page.click('.m-keyed [aria-label="Cancel"]');
+      await ui.page.waitForSelector(".m-keyed", { state: "detached" });
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
 });

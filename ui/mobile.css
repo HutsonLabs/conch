@@ -64,7 +64,7 @@ html.mobile body { overscroll-behavior: none; touch-action: manipulation; backgr
 
 /* Chrome is not text: no selection, no callout on a long press. */
 html.mobile .m-app, html.mobile #sidebar, html.mobile .pane-header, html.mobile .tree-menu,
-html.mobile .m-shbar, html.mobile .m-kacc, html.mobile .m-drawer .m-list {
+html.mobile .m-shbar, html.mobile .m-kacc, html.mobile .m-drawer .m-list, html.ipad .m-kacc {
   -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 
 /* WebKit zooms into a focused field under 16px; nothing here may trigger it. */
@@ -489,14 +489,21 @@ html.mobile body[data-mtyping][data-mview="project"] .m-kacc { display: flex; }
    row sits on the home indicator inset instead. */
 html.mobile body[data-mtyping]:not([data-mkb]) .m-kacc { bottom: calc(var(--m-sab) + 8px); }
 html.mobile body[data-mdrawer] .m-kacc { display: none !important; }
-html.mobile .m-compose { height: 46px; border-radius: 23px; display: flex; align-items: center; gap: 8px;
+/* The iPad (ipadShell.js): the same row, over the desktop shell, only while
+   the software keyboard shrinks the viewport — a hardware keyboard doesn't,
+   so it never sees the row. The main area ends above it. */
+html.ipad .m-kacc { position: fixed; left: calc(var(--m-inset) + var(--m-sal)); right: calc(var(--m-inset) + var(--m-sar));
+  bottom: calc(var(--m-kb) + 10px); z-index: 22; display: none; flex-direction: column; gap: 8px; }
+html.ipad body[data-mtyping][data-mkb] .m-kacc { display: flex; }
+html.ipad body[data-mtyping][data-mkb] #main { bottom: calc(var(--m-kb) + var(--m-kacc-h) + 18px); }
+:is(html.mobile, html.ipad) .m-compose { height: 46px; border-radius: 23px; display: flex; align-items: center; gap: 8px;
   padding: 0 5px 0 16px; box-sizing: border-box; }
-html.mobile .m-compose[hidden] { display: none; }
-html.mobile .m-compose-field { flex: 1; min-width: 0; border: 0; outline: none; background: transparent;
+:is(html.mobile, html.ipad) .m-compose[hidden] { display: none; }
+:is(html.mobile, html.ipad) .m-compose-field { flex: 1; min-width: 0; border: 0; outline: none; background: transparent;
   color: var(--text); font: 16px var(--font-mono); caret-color: var(--accent); }
-html.mobile .m-compose-send { width: 36px; height: 36px; border-radius: 50% !important; display: grid !important;
+:is(html.mobile, html.ipad) .m-compose-send { width: 36px; height: 36px; border-radius: 50% !important; display: grid !important;
   place-items: center; background: var(--accent) !important; color: var(--m-on-accent) !important; }
-html.mobile .m-keyrow { display: flex; gap: 8px; height: 48px; }
+:is(html.mobile, html.ipad) .m-keyrow { display: flex; gap: 8px; height: 48px; }
 :is(html.mobile, html.ipad) .m-keys { flex: 1; min-width: 0; height: 48px; border-radius: 24px; display: flex; align-items: center;
   padding: 0 4px; box-sizing: border-box; }
 :is(html.mobile, html.ipad) .m-ks { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 2px;
@@ -516,7 +523,7 @@ html.mobile .m-keyrow { display: flex; gap: 8px; height: 48px; }
 :is(html.mobile, html.ipad) .m-key .mi { width: 16px; height: 16px; }
 :is(html.mobile, html.ipad) .m-key.m-kcfg { color: var(--ctp-overlay2) !important; min-width: 40px; }
 :is(html.mobile, html.ipad) .m-kbar { width: 0.5px; height: 22px; background: var(--border); margin: 0 2px; flex: none; }
-html.mobile .m-khide { width: 48px !important; height: 48px !important; }
+:is(html.mobile, html.ipad) .m-khide { width: 48px !important; height: 48px !important; }
 
 /* --- the keyboard up, with nothing to type in under it ----------------------
  * WKWebView keeps the layout viewport full height under the keyboard, so
