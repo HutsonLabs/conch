@@ -9,9 +9,10 @@
 //    through the same serialized path;
 //  - clients mutate via `anchors_apply` ops (upsert / patch / remove /
 //    setActive, upsertServer / removeServer for the saved remote servers the
-//    titlebar's server menu lists, and setLocation for the location selected
+//    titlebar's server menu lists, setLocation for the location selected
 //    there — "local" or a server's key — so standing in No project on a
-//    server survives a restart) instead of writing whole blobs, so two
+//    server survives a restart, and trustForge for the Spaces forges Open in
+//    term.hut may open from) instead of writing whole blobs, so two
 //    clients' changes interleave instead of last-writer-wins clobbering each
 //    other;
 //  - every change is persisted tmp+rename (mirroring workspace.rs::persist)
@@ -267,7 +268,13 @@ fn apply_ops(
                 let arr = doc["servers"].as_array_mut().unwrap();
                 let slot = arr.iter().position(|s| server_key(s) == key);
                 match (kind, slot) {
-                    ("upsertServer", Some(i)) => arr[i] = server,
+                    // Field by field: a space's kind, forge and label (saved
+                    // by Open in term.hut) survive a re-save with only the
+                    // connection, which is what opening a project on it sends.
+                    ("upsertServer", Some(i)) => match (arr[i].as_object_mut(), server) {
+                        (Some(saved), Value::Object(fields)) => saved.extend(fields),
+                        (_, server) => arr[i] = server,
+                    },
                     ("upsertServer", None) => arr.push(server),
                     (_, Some(i)) => {
                         arr.remove(i);
@@ -278,6 +285,20 @@ fn apply_ops(
                 // location it named goes back to this machine.
                 if kind == "removeServer" && doc.get("location").and_then(Value::as_str) == Some(&key) {
                     doc["location"] = json!("local");
+                }
+            }
+            "trustForge" => {
+                let forge = op
+                    .get("forge")
+                    .and_then(Value::as_str)
+                    .ok_or("trustForge: forge must be a string")?
+                    .to_string();
+                if !doc.get("trustedForges").map(|s| s.is_array()).unwrap_or(false) {
+                    doc["trustedForges"] = json!([]);
+                }
+                let arr = doc["trustedForges"].as_array_mut().unwrap();
+                if !arr.iter().any(|f| f.as_str() == Some(&forge)) {
+                    arr.push(json!(forge));
                 }
             }
             "setLocation" => {
@@ -1303,6 +1324,58 @@ mod tests {
         // A server without a host is malformed, and the batch fails whole.
         assert!(apply_ops(&mut doc, &[json!({ "op": "upsertServer", "server": {} })]).is_err());
         assert!(apply_ops(&mut doc, &[json!({ "op": "removeServer" })]).is_err());
+    }
+
+    /// A space opened from Spaces is a saved server with more to it (`kind`,
+    /// `forge`, `label`, `icon_url`), keyed like any other by user, host and
+    /// port. Re-saving it with the bare connection (a project opened on it,
+    /// a client that predates the fields) keeps what it had, and a document
+    /// written before the fields existed loads as it was.
+    #[test]
+    fn a_space_keeps_its_fields_when_saved_again_by_its_connection() {
+        let mut doc = json!({ "anchors": [], "activeAnchorId": null,
+                              "servers": [{ "host": "box", "user": "dev" }] });
+        let space = json!({ "host": "s.example", "user": "space", "port": 22001, "kind": "space",
+                            "forge": "https://s.example/", "label": "homelab's space",
+                            "icon_url": "https://s.example/assets/logo.svg" });
+        apply_ops(
+            &mut doc,
+            &[
+                json!({ "op": "upsertServer", "server": space }),
+                json!({ "op": "upsertServer", "server": { "host": "s.example", "user": "space", "port": 22001 } }),
+            ],
+        )
+        .unwrap();
+        assert_eq!(doc["servers"], json!([{ "host": "box", "user": "dev" }, space]));
+        // A new label from a later launch replaces the old one.
+        apply_ops(
+            &mut doc,
+            &[json!({ "op": "upsertServer",
+                      "server": { "host": "s.example", "user": "space", "port": 22001, "label": "renamed" } })],
+        )
+        .unwrap();
+        assert_eq!(doc["servers"][1]["label"], json!("renamed"));
+        assert_eq!(doc["servers"][1]["kind"], json!("space"));
+    }
+
+    /// The forges the user said yes to ("Open repositories from Spaces at
+    /// <host>?"), remembered with the servers: each once, in order, and only
+    /// strings.
+    #[test]
+    fn trusted_forges_are_remembered_once() {
+        let mut doc = default_doc();
+        apply_ops(
+            &mut doc,
+            &[
+                json!({ "op": "trustForge", "forge": "https://s.example/" }),
+                json!({ "op": "trustForge", "forge": "http://localhost:3000/" }),
+                json!({ "op": "trustForge", "forge": "https://s.example/" }),
+            ],
+        )
+        .unwrap();
+        assert_eq!(doc["trustedForges"], json!(["https://s.example/", "http://localhost:3000/"]));
+        assert!(apply_ops(&mut doc, &[json!({ "op": "trustForge", "forge": 7 })]).is_err());
+        assert!(apply_ops(&mut doc, &[json!({ "op": "trustForge" })]).is_err());
     }
 
     /// The selected location (ui/src/locations.js): "local" or a server's

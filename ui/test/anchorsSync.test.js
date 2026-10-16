@@ -82,6 +82,13 @@ test("another client's added workspace is adopted without stealing our active", 
   expect(res.activeChanged).toBe(false); // nothing to re-broadcast locally
 });
 
+test("trusted forges are the backend's verbatim, and none without the field", () => {
+  const local = { anchors: [], activeAnchorId: null, trustedForges: ["https://old.example/"] };
+  const res = adoptDoc(local, { anchors: [], trustedForges: ["https://s.example/"], rev: 2 });
+  expect(res.state.trustedForges).toEqual(["https://s.example/"]);
+  expect(adoptDoc(local, { anchors: [], rev: 3 }).state.trustedForges).toEqual([]);
+});
+
 test("losing the active anchor falls back to the doc's active, then first, then null", () => {
   const local = { anchors: [a("gone"), a("other")], activeAnchorId: "gone" };
   const res = adoptDoc(local, { anchors: [a("other"), a("new")], activeAnchorId: "new", rev: 5 });
