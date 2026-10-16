@@ -11,7 +11,9 @@
 import { showMenu } from "./menu.js";
 import { anchorsSnapshot, activeAnchor, setActiveAnchor, connKey, openFolderOnServer } from "./anchors.js";
 import { serverGroups } from "./servers.js";
-import { hostName } from "./remoteUi.js";
+import { hostName, remoteStatus } from "./remoteUi.js";
+import { retryIfDown } from "./remoteStatus.js";
+import { invoke, listen } from "./tauri.js";
 import { serverNames } from "./mobileStore.js";
 import { openServerSheet } from "./mobileServerSheet.js";
 import { ICONS } from "./mobileIcons.js";
@@ -21,6 +23,20 @@ const serverLabel = (conn) => serverNames()[connKey(conn)] || hostName(conn);
 
 /// Wire the title. `hooks.openSettings()` opens the settings sheet.
 export function initIpad(hooks = {}) {
+  // Back from the background (the shell's app://resumed), as on the phone
+  // (mobileUi.js): iOS froze the sockets meanwhile, so the terminals whose
+  // link died re-attach now rather than at their next backoff (terminals.js
+  // nudges lost panes on `online`), and a server whose session gave up is
+  // retried.
+  Promise.resolve(
+    listen("app://resumed", () => {
+      window.dispatchEvent(new Event("online"));
+      const s = anchorsSnapshot();
+      for (const g of serverGroups(s.servers, s.anchors)) {
+        retryIfDown(g.conn, { invoke, store: remoteStatus }).catch(() => {});
+      }
+    }),
+  ).catch(() => {});
   const title = document.getElementById("status-path");
   const status = document.getElementById("session-status");
   if (!title || !status) return;
