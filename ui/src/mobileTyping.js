@@ -1,30 +1,44 @@
-// Typing on the phone (docs/mobile.md "Typing"): while a terminal has the
-// keyboard, the project toolbar gives way to a strip docked on the keyboard's
-// top edge — the compose line at a shell prompt, then the key row. The bytes
-// and the Ctrl state are keyRow.js's, when the line shows is composeLine.js's;
-// this module owns the DOM, the keyboard's height, and getting keys into the
-// focused xterm.
+// Typing on the phone (docs/mockups/ios 08/09): while a terminal or a file
+// has the keyboard, the tab strip steps aside and one glass key row docks on
+// the keyboard's top edge, with the hide-keyboard circle at its right. The
+// active tab picks the row: a shell gets the terminal row (esc, sticky ctrl
+// and alt, tab, arrows, the TUI symbols, ^C ^D ^Z ^R), a file the editor's
+// (indent, arrows, undo, the brackets iOS hides). Both are the user's to
+// customise (settings mobile.keyRow.terminal / .editor, mobileKeyEditor.js);
+// the settings slider is the last item in each row.
 //
-// Keys go in through xterm's own `input()`, as if typed: the bytes take
-// exactly the path a keystroke does (the tmux stream, broadcast, the paste
-// gate), so nothing here has to know how a pane reaches its shell.
+// At a shell prompt the compose line rides above the row. The bytes, the
+// rows and the sticky modifiers are keyRow.js's; when the compose line shows
+// is composeLine.js's; this module owns the DOM, the keyboard's height, and
+// getting keys into the focused xterm or editor.
+//
+// Terminal keys go in through xterm's own `input()`, as if typed: the bytes
+// take exactly the path a keystroke does (the tmux stream, broadcast, the
+// paste gate). Editor keys run through CodeMirror: text as an input
+// transaction, arrows and recorded combos through the view's own keymap
+// (vim and emacs included), indent and undo as its commands.
 import { el, div, mkBtn } from "./dom.js";
-import { KEYS, createKeyRow } from "./keyRow.js";
+import { ROW_SETTING, normalizeRow, rowButtons, createKeyRow, editorAction } from "./keyRow.js";
 import { composeVisible, composeSubmit, createComposeHistory } from "./composeLine.js";
 import { activeTerm, promptState, runCommandInShell, claimSize } from "./terminals.js";
+import { activeEditorView } from "./editor.js";
+import { getSetting, onSettingsChange } from "./settings.js";
+import { undo, redo, indentMore, indentLess, runScopeHandlers } from "../vendor/codemirror/codemirror.js";
 import { ICONS } from "./mobileIcons.js";
 
 const XTERM_INPUT = ".xterm-helper-textarea";
+const EDITOR_INPUT = "#editor-pane .cm-content";
 
-/// Build the strip into `host` and start following the keyboard. Returns
-/// `{ refresh() }` — call it when the pane in front may have changed.
-export function initTyping(host) {
+/// Build the row into `host` and start following the keyboard. `customize(kind)`
+/// opens the key-row editor on that row. Returns `{ refresh(), wants(), kind() }`
+/// — call refresh when the tab in front may have changed.
+export function initTyping(host, { customize = () => {} } = {}) {
   const root = document.documentElement;
-  const row = createKeyRow();
+  const mods = createKeyRow();
   const history = createComposeHistory();
 
   // --- the compose line ---------------------------------------------------
-  const compose = div("m-compose");
+  const compose = div("m-compose m-glass");
   const field = el("input", "m-compose-field");
   field.type = "text";
   field.placeholder = "command";
@@ -39,6 +53,7 @@ export function initTyping(host) {
   send.setAttribute("aria-label", "Run");
   keepFocus(send);
   compose.append(field, send);
+  compose.hidden = true;
 
   function submit() {
     const st = promptState();
@@ -64,58 +79,123 @@ export function initTyping(host) {
   });
 
   // --- the key row ----------------------------------------------------------
-  const keys = div("m-keyrow");
-  keys.setAttribute("role", "toolbar");
-  keys.setAttribute("aria-label", "Terminal keys");
-  const buttons = new Map();
-  for (const k of KEYS) {
-    const b = mkBtn(k.label, "m-key", () => press(k.id));
-    b.dataset.key = k.id;
-    if (k.aria) b.setAttribute("aria-label", k.aria);
-    if (k.sticky) b.setAttribute("aria-pressed", "false");
-    keepFocus(b);
-    buttons.set(k.id, b);
-    keys.appendChild(b);
-  }
-  const hide = mkBtn("", "m-key m-key-hide", () => document.activeElement?.blur?.());
+  const row = div("m-keyrow");
+  const capsule = div("m-keys m-glass");
+  const strip = div("m-ks");
+  strip.setAttribute("role", "toolbar");
+  capsule.appendChild(strip);
+  const hide = mkBtn("", "m-gc m-glass m-khide", () => document.activeElement?.blur?.());
   hide.innerHTML = ICONS.kbdDown;
   hide.setAttribute("aria-label", "Hide keyboard");
   keepFocus(hide);
-  keys.appendChild(hide);
+  row.append(capsule, hide);
+  host.append(compose, row);
 
-  function paintCtrl() {
-    const b = buttons.get("ctrl");
-    b.classList.toggle("on", row.ctrl !== "off");
-    b.classList.toggle("lock", row.ctrl === "lock");
-    b.setAttribute("aria-pressed", String(row.ctrl !== "off"));
+  let drawn = null; // the kind the row was last built for
+  let buttons = new Map(); // key -> button
+  const ids = (kind) => normalizeRow(kind, getSetting(ROW_SETTING[kind]));
+
+  function build(kind) {
+    drawn = kind;
+    strip.replaceChildren();
+    buttons = new Map();
+    strip.setAttribute("aria-label", kind === "editor" ? "Editor keys" : "Terminal keys");
+    strip.dataset.kind = kind;
+    for (const b of rowButtons(kind, ids(kind))) {
+      if (b.bar) {
+        strip.appendChild(div("m-kbar"));
+        continue;
+      }
+      const btn = mkBtn("", "m-key" + (b.combo ? " combo" : ""), () => press(b.key));
+      if (b.icon && ICONS[b.icon]) btn.innerHTML = ICONS[b.icon];
+      else btn.textContent = b.label;
+      btn.dataset.key = b.key;
+      if (b.aria && b.aria !== b.label) btn.setAttribute("aria-label", b.aria);
+      if (b.sticky) btn.setAttribute("aria-pressed", "false");
+      keepFocus(btn);
+      buttons.set(b.key, btn);
+      strip.appendChild(btn);
+    }
+    strip.appendChild(div("m-kbar"));
+    const cfg = mkBtn("", "m-key m-kcfg", () => {
+      const k = drawn;
+      document.activeElement?.blur?.();
+      customize(k);
+    });
+    cfg.innerHTML = ICONS.sliders;
+    cfg.dataset.key = "customize";
+    cfg.setAttribute("aria-label", "Customize key row");
+    keepFocus(cfg);
+    strip.appendChild(cfg);
+    strip.scrollLeft = 0;
+    paintEnds();
+    paintMods();
+  }
+  const paintEnds = () => {
+    const end = strip.scrollLeft + strip.clientWidth >= strip.scrollWidth - 2;
+    strip.toggleAttribute("data-end", end && strip.scrollLeft > 2);
+    strip.toggleAttribute("data-all", end && strip.scrollLeft <= 2);
+  };
+  strip.addEventListener("scroll", paintEnds, { passive: true });
+
+  function paintMods() {
+    for (const m of ["ctrl", "alt"]) {
+      const b = buttons.get(m);
+      if (!b) continue;
+      b.classList.toggle("on", mods[m] !== "off");
+      b.classList.toggle("lock", mods[m] === "lock");
+      b.setAttribute("aria-pressed", String(mods[m] !== "off"));
+    }
   }
 
-  function press(id) {
-    // In the compose line, the arrows edit it rather than the shell.
-    if (document.activeElement === field && (id === "up" || id === "down")) {
-      field.value = id === "up" ? history.up(field.value) : history.down(field.value);
-      return;
+  function press(key) {
+    if (drawn === "editor") return pressEditor(key);
+    // In the compose line, the arrows edit it rather than the shell, and the
+    // symbols type into it.
+    if (document.activeElement === field) {
+      if (key === "up" || key === "down") {
+        field.value = key === "up" ? history.up(field.value) : history.down(field.value);
+        return;
+      }
+      const ch = buttons.get(key)?.textContent;
+      if (ch && ch.length === 1 && !buttons.get(key).classList.contains("combo")) {
+        insert(field, ch);
+        return;
+      }
     }
-    if (document.activeElement === field && (id === "pipe" || id === "tilde")) {
-      insert(field, id === "pipe" ? "|" : "~");
-      return;
-    }
-    const bytes = row.press(id, { appCursor: !!promptState()?.appCursor });
-    paintCtrl();
+    const bytes = mods.press(key, { appCursor: !!promptState()?.appCursor });
+    paintMods();
     if (bytes) activeTerm()?.input(bytes, true);
   }
 
-  // Ctrl armed + a key typed on the system keyboard: the chord instead of
-  // the letter. Capture phase on the document, ahead of xterm's own
-  // listeners on its textarea. iOS's soft keyboard often sends no usable
+  function pressEditor(key) {
+    const v = activeEditorView();
+    const act = editorAction(key);
+    if (!v || !act) return;
+    if (act.text) {
+      v.dispatch({ ...v.state.replaceSelection(act.text), scrollIntoView: true, userEvent: "input.type" });
+    } else if (act.cmd) {
+      ({ indent: indentMore, outdent: indentLess, undo, redo })[act.cmd]?.(v);
+    } else if (act.key) {
+      const ev = new KeyboardEvent("keydown", {
+        key: act.key, ctrlKey: !!act.ctrl, altKey: !!act.alt, shiftKey: !!act.shift, bubbles: true, cancelable: true,
+      });
+      if (!runScopeHandlers(v, ev, "editor")) v.contentDOM.dispatchEvent(ev);
+    }
+    v.focus();
+  }
+
+  // Ctrl or Alt armed + a key typed on the system keyboard: the chord
+  // instead of the letter. Capture phase on the document, ahead of xterm's
+  // own listeners on its textarea. iOS's soft keyboard often sends no usable
   // keydown, so its `beforeinput` is caught too.
   const chord = (e, text) => {
-    if (!e.target?.matches?.(XTERM_INPUT) || row.ctrl === "off") return;
-    const b = row.consume(text);
+    if (!e.target?.matches?.(XTERM_INPUT) || (mods.ctrl === "off" && mods.alt === "off")) return;
+    const b = mods.consume(text);
     if (b === null) return;
     e.preventDefault();
     e.stopImmediatePropagation();
-    paintCtrl();
+    paintMods();
     activeTerm()?.input(b, true);
   };
   document.addEventListener("keydown", (e) => {
@@ -125,14 +205,16 @@ export function initTyping(host) {
     if (e.inputType === "insertText" && e.data) chord(e, e.data);
   }, true);
 
-  host.append(compose, keys);
+  // A customised row redraws at once.
+  onSettingsChange((patch) => {
+    if (drawn && ROW_SETTING[drawn] in patch) build(drawn);
+  });
 
   // --- who may raise the keyboard ---------------------------------------------
-  // The desktop focuses the terminal whenever it switches a tab or a
-  // workspace; on a phone that focus is the keyboard sliding up over what you
-  // came to read. Here a terminal keeps the focus only when the user just
-  // reached for it: a tap in the terminal, on the keyboard button, or on the
-  // strip itself.
+  // The desktop focuses the terminal (and the editor) whenever it switches a
+  // tab or a workspace; on a phone that focus is the keyboard sliding up over
+  // what you came to read. Here a terminal or an editor keeps the focus only
+  // when the user just reached for it: a tap in it, or on the row itself.
   let intent = 0;
   // Reaching for a terminal is also using it: its window takes this
   // screen's size (terminals.js claimSize).
@@ -141,38 +223,41 @@ export function initTyping(host) {
     claimSize();
   };
   document.addEventListener("pointerdown", (e) => {
-    if (e.target?.closest?.("#terminal-stack, .m-ctx, .m-kacc, .find-bar")) wants();
+    if (e.target?.closest?.("#terminal-stack, #editor-host, .m-kacc, .find-bar")) wants();
   }, true);
   document.addEventListener("focusin", (e) => {
-    if (e.target?.matches?.(XTERM_INPUT) && Date.now() - intent > 1500) e.target.blur();
+    if (e.target?.matches?.(`${XTERM_INPUT}, ${EDITOR_INPUT}`) && Date.now() - intent > 1500) e.target.blur();
   }, true);
 
-  // --- when the strip shows --------------------------------------------------
-  // Typing = the caret in a terminal (or in the compose line). The project
-  // toolbar hides and the strip takes its place, on the keyboard.
+  // --- when the row shows --------------------------------------------------
+  // Typing = the caret in a terminal (or the compose line), or in the editor.
   const typingNow = () => {
     const a = document.activeElement;
-    return a === field || (!!a?.matches?.(XTERM_INPUT) && !!a.closest("#terminal-pane"));
+    if (a === field || (!!a?.matches?.(XTERM_INPUT) && !!a.closest("#terminal-pane"))) return "terminal";
+    if (a?.matches?.(EDITOR_INPUT) || (!!a?.closest?.(".cm-editor") && !!a.closest("#editor-pane"))) return "editor";
+    return null;
   };
-  let typing = false;
+  let typing = null;
   const sync = () => {
     const now = typingNow();
     if (now !== typing) {
       typing = now;
-      document.body.toggleAttribute("data-mtyping", typing);
+      if (typing) document.body.dataset.mtyping = typing;
+      else delete document.body.dataset.mtyping;
       if (!typing) {
-        row.reset();
-        paintCtrl();
+        mods.reset();
+        paintMods();
       }
       window.dispatchEvent(new Event("resize"));
     }
-    const st = typing ? promptState() : null;
-    const show = document.activeElement === field || composeVisible(st ?? {});
+    if (typing && typing !== drawn) build(typing);
+    const st = typing === "terminal" ? promptState() : null;
+    const show = document.activeElement === field || (typing === "terminal" && composeVisible(st ?? {}));
     if (compose.hidden === show) {
       compose.hidden = !show;
       window.dispatchEvent(new Event("resize"));
     }
-    // The panes end where the strip starts.
+    // The panel ends where the row starts.
     if (typing) root.style.setProperty("--m-kacc-h", `${host.offsetHeight}px`);
   };
   document.addEventListener("focusin", () => sync());
@@ -183,7 +268,7 @@ export function initTyping(host) {
 
   // --- the keyboard's height --------------------------------------------------
   // WKWebView doesn't shrink the layout viewport for the keyboard; the visual
-  // viewport does. The strip sits at --m-kb from the bottom, and the panes end
+  // viewport does. The row sits at --m-kb from the bottom, and the panel ends
   // above it.
   const vv = window.visualViewport;
   let lastKb = 0;
@@ -194,7 +279,7 @@ export function initTyping(host) {
     // iOS scrolls the page to bring the caret into view; the layout is fixed,
     // so put it back.
     if (window.scrollY) window.scrollTo(0, 0);
-    // ...and does it ourselves instead: the screens and sheets now end on
+    // ...and does it ourselves instead: the screens and drawers now end on
     // the keyboard (mobile.css), so the field being typed in scrolls into
     // view inside its own list or form.
     if (kb > 60 && kb !== lastKb) requestAnimationFrame(revealField);
@@ -206,13 +291,15 @@ export function initTyping(host) {
   vv?.addEventListener("resize", onViewport);
   vv?.addEventListener("scroll", onViewport);
   onViewport();
+  build("terminal");
   sync();
 
-  return { refresh: sync, row, wants };
+  return { refresh: sync, row: mods, wants, kind: () => typing };
 }
 
 /// The focused form field, scrolled into view within whatever scrolls it.
-/// Not the terminal's input or the compose line: those sit on the keyboard.
+/// Not the terminal's input, the editor or the compose line: those sit on
+/// the keyboard.
 function revealField() {
   const a = document.activeElement;
   if (!a?.matches?.("input, textarea, select") || a.matches(`${XTERM_INPUT}, .m-compose-field`)) return;
@@ -220,9 +307,9 @@ function revealField() {
   if (window.scrollY) window.scrollTo(0, 0);
 }
 
-/// A button on the strip must not take focus from the xterm: that would drop
-/// the keyboard. Its click still fires.
-function keepFocus(b) {
+/// A button on the row must not take focus from the xterm or the editor:
+/// that would drop the keyboard. Its click still fires.
+export function keepFocus(b) {
   b.tabIndex = -1;
   b.addEventListener("pointerdown", (e) => e.preventDefault());
   b.addEventListener("mousedown", (e) => e.preventDefault());
