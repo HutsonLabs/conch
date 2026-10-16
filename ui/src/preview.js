@@ -238,11 +238,28 @@ export function assetBase(path, host = "localhost", at = globalThis.location) {
   return `hutasset://${host}${encodeURI(dir).replace(/#/g, "%23")}`;
 }
 
-/// `text` with a <base href> injected, ready for an iframe's srcdoc.
-export function htmlSrcdoc(text, baseHref) {
+// The Linux app's WebKitGTK hangs — the whole window, not just the frame —
+// compositing a previewed page's `backdrop-filter` on its DMA-BUF (GPU)
+// renderer: any blur radius, with or without animation (2026-10-15, the iOS
+// mockup). Its fallbacks (WEBKIT_DISABLE_DMABUF_RENDERER, ..._COMPOSITING_MODE)
+// stop the hang but leave the app's transparent window unpainted, so the
+// preview gives up the blur instead: the page's glass shows as its tint.
+// !important beats every rule a page writes without it.
+const NO_BACKDROP =
+  "<style>*,*::before,*::after{-webkit-backdrop-filter:none!important;backdrop-filter:none!important}</style>";
+const USES_BACKDROP = /backdrop-filter/i;
+
+/// True in the Linux app (html.round: Tauri on Linux, index.html's head
+/// script), the one webview that hangs on a previewed page's backdrop-filter.
+const hangsOnBackdrop = () => !!globalThis.document?.documentElement.classList.contains("round");
+
+/// `text` ready for an iframe's srcdoc: a <base href> injected when there is
+/// one and the page has none of its own, and with `flatBackdrop`, the page's
+/// backdrop-filter switched off (NO_BACKDROP).
+export function htmlSrcdoc(text, baseHref, { flatBackdrop = false } = {}) {
   const src = String(text ?? "");
-  if (HAS_BASE.test(src)) return src;
-  const tag = `<base href="${attr(baseHref)}">`;
+  const tag = (baseHref && !HAS_BASE.test(src) ? `<base href="${attr(baseHref)}">` : "") + (flatBackdrop ? NO_BACKDROP : "");
+  if (!tag) return src;
   const head = HEAD_OPEN.exec(src);
   // Top of <head>, so every relative URL below it resolves.
   if (head) return src.slice(0, head.index + head[0].length) + tag + src.slice(head.index + head[0].length);
@@ -274,7 +291,8 @@ function renderHtml(body, tab, payload, onActions) {
     // image is the author's fault.
     const base = payload.assetHost ? assetBase(tab.path, payload.assetHost) : null;
     const text = payload.text ?? "";
-    frame.srcdoc = base ? htmlSrcdoc(text, base) : text;
+    const flat = hangsOnBackdrop() && USES_BACKDROP.test(text);
+    frame.srcdoc = htmlSrcdoc(text, base, { flatBackdrop: flat });
     // The sandbox's state is the button's own (pressed = running), so the
     // header says it once rather than twice; the note is kept only for what
     // the button can't say — that a remote page renders without its assets.
@@ -295,6 +313,7 @@ function renderHtml(body, tab, payload, onActions) {
       ...(tab.conn && !base
         ? [{ id: "html-note", kind: "status", text: "no assets — the page renders without its files" }]
         : []),
+      ...(flat ? [{ id: "html-blur-note", kind: "status", text: "blur off — this page's backdrop-filter hangs Linux's webview" }] : []),
     ]);
   };
 

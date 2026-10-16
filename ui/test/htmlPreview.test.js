@@ -50,6 +50,30 @@ test("head detection is case- and attribute-insensitive", () => {
   expect(out.indexOf("<base")).toBeLessThan(out.indexOf("<title>"));
 });
 
+// --- Linux: backdrop-filter off ------------------------------------------------
+
+const NO_BLUR = "backdrop-filter:none!important";
+
+test("flatBackdrop switches the page's backdrop-filter off, beside the base", () => {
+  const out = htmlSrcdoc('<html><head><style>.g{backdrop-filter:blur(20px)}</style></head><body></body></html>', BASE, { flatBackdrop: true });
+  expect(out).toContain(NO_BLUR);
+  // Before the page's own styles is fine: !important wins regardless.
+  expect(out.indexOf("<base")).toBeLessThan(out.indexOf(NO_BLUR));
+  expect(out.indexOf(NO_BLUR)).toBeLessThan(out.indexOf(".g{"));
+});
+
+test("flatBackdrop applies with no base, and beside a page's own base", () => {
+  expect(htmlSrcdoc("<p>x</p>", null, { flatBackdrop: true })).toContain(NO_BLUR);
+  const own = htmlSrcdoc('<head><base href="https://x/"></head><p>x</p>', BASE, { flatBackdrop: true });
+  expect(own).toContain(NO_BLUR);
+  expect(own.match(/<base/g).length).toBe(1);
+});
+
+test("nothing to inject leaves the page untouched", () => {
+  expect(htmlSrcdoc("<p>x</p>", null)).toBe("<p>x</p>");
+  expect(htmlSrcdoc("<p>x</p>", BASE)).not.toContain(NO_BLUR);
+});
+
 // --- The base URL itself ---------------------------------------------------
 
 test("the asset base is the file's own directory, percent-encoded", () => {

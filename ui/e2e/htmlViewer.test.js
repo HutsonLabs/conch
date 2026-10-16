@@ -36,17 +36,33 @@ const until = async (fn, ms = 15000) => {
   }
 };
 
-async function boot() {
+// The Linux app's flag (index.html's head script adds it under Tauri on
+// Linux); the harness is a plain browser, so a test adds it as <html> appears.
+const ROUND = [
+  () => {
+    const add = () => document.documentElement?.classList.add("csd", "round") ?? null;
+    if (document.documentElement) return add();
+    new MutationObserver((_, o) => {
+      if (!document.documentElement) return;
+      add();
+      o.disconnect();
+    }).observe(document, { childList: true });
+  },
+];
+const GLASS = `<!doctype html><html><head><style>#m{backdrop-filter:blur(20px)}</style></head><body><main id="m">glass</main></body></html>`;
+
+async function boot({ init = null, page: html = PAGE } = {}) {
+  const PAGE_TEXT = html;
   const ui = await openUi(pw, (b) => {
     b.on("font_families", () => []);
     b.on("anchors_load", () => ({ anchors: [{ id: "a1", name: "site", path: ROOT }], activeAnchorId: "a1", rev: 1 }));
-    b.on("fs_list", () => ({ entries: [{ name: "mockup.html", isDir: false, size: PAGE.length, mtime: 0 }], capped: false, total: 1 }));
+    b.on("fs_list", () => ({ entries: [{ name: "mockup.html", isDir: false, size: PAGE_TEXT.length, mtime: 0 }], capped: false, total: 1 }));
     b.on("resolve_local_dir", ({ path }) => (path === "~" ? "/Users/me" : path));
     b.on("fs_read_text", ({ path, withHash }) => {
       if (path !== F) throw `not found: ${path}`;
-      return withHash ? { text: PAGE, hash: "h" } : PAGE;
+      return withHash ? { text: PAGE_TEXT, hash: "h" } : PAGE_TEXT;
     });
-  });
+  }, init);
   const { page } = ui;
   ui.open = (path) => page.evaluate(async (p) => {
     await (await import("/src/editor.js")).openInEditor(p);
@@ -67,7 +83,47 @@ const drawn = (ui) => until(async () => {
   return (await frame?.evaluate(() => document.getElementById("m")?.textContent).catch(() => "")) ?? "";
 }, 4000);
 
+/// The previewed page's #m backdrop-filter, as the frame computes it.
+const backdrop = (ui) => until(async () => {
+  const frame = ui.page.frames().find((f) => f.parentFrame() && f.url() === "about:srcdoc");
+  return (await frame?.evaluate(() => {
+    const m = document.getElementById("m");
+    return m && getComputedStyle(m).backdropFilter;
+  }).catch(() => null)) ?? null;
+}, 4000);
+
+async function viewer(ui) {
+  await ui.open(F);
+  const toggle = await until(() => ui.page.$("#editor-render"));
+  await until(() => ui.page.evaluate(async () => !!(await import("/src/editor.js")).activeEditorView()));
+  await toggle.click();
+  await until(() => ui.page.$("iframe.html-frame"));
+}
+
 describe.skipIf(!ready)("HTML viewer", () => {
+  test("in the Linux app a page's backdrop-filter is off (it hangs WebKitGTK), and the header says so", async () => {
+    const ui = await boot({ init: ROUND, page: GLASS });
+    try {
+      await viewer(ui);
+      expect(await backdrop(ui)).toBe("none");
+      expect(await until(() => ui.page.evaluate(() => document.body.textContent.includes("blur off")))).toBe(true);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("everywhere else the page keeps its blur", async () => {
+    const ui = await boot({ page: GLASS });
+    try {
+      await viewer(ui);
+      expect(await backdrop(ui)).toBe("blur(20px)");
+      expect(await ui.page.evaluate(() => document.body.textContent.includes("blur off"))).toBe(false);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("switching to the viewer runs the page's scripts, sandboxed; the button stops them", async () => {
     const ui = await boot();
     try {
