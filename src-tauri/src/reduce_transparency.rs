@@ -1,4 +1,4 @@
-// The OS's Reduce transparency, for the page's "System" setting (settings.js
+// The OS's Reduce transparency, which forces the page's glass solid (settings.js
 // applyGlass). The page asks `prefers-reduced-transparency` first, but a
 // WKWebView on an older macOS may not know that media feature, or may parse
 // it without following the accessibility switch — so on macOS the answer also

@@ -26,6 +26,9 @@ A theme is Gogh's 19 colors (`color_01…16`, `background`, `foreground`,
 - **Terminal**: `--ansi-0…15` go to xterm verbatim.
 - **Chrome**: the ramp mixes background toward foreground in OKLab:
   - surfaces at 8/16/25%, overlays at 37/47/58%, subtexts at 70/82%;
+    (as shipped: those are Neutral Dark's steps in HSL lightness, which an
+    OKLab mix doesn't reproduce — up to 3% off — so `themes.js` RAMP holds
+    the same greys measured in OKLab: 9.3/18.1/28.2, 40.6/51/61.5, 72.8/83.8)
   - mantle and crust sit 2.5% and 4.5% (5.5% in light themes) below the base;
   - the stops reproduce Neutral Dark's greys.
 

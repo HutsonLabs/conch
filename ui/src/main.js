@@ -61,6 +61,7 @@ import {
 import { getUiState, saveUiState } from "./uistate.js";
 import {
   settings,
+  setSettings,
   onSettingsChange,
   applyCssSettings,
   applyGlass,
@@ -73,7 +74,7 @@ import { openSettings } from "./settingsModal.js";
 import { initRemoteUi } from "./remoteUi.js";
 import { maybeOfferTmux } from "./tmuxOfferUi.js";
 import { initQuickTerminal } from "./quickSync.js";
-import { applyTheme, resolveTheme } from "./themes.js";
+import { applyTheme, resolveTheme, loadCatalog } from "./themes.js";
 import { terminalTheme } from "./theme.js";
 import { setPressed } from "./a11y.js";
 import { initNativeMenuGuard } from "./menu.js";
@@ -90,7 +91,7 @@ let mobile = null;
 // long-lived window you choose the colors of, and the palette it inherits at
 // sunset isn't a preference anyone expressed.
 function applyThemeSettings() {
-  applyTheme(resolveTheme(settings().theme));
+  applyTheme(resolveTheme(settings().theme, settings().themeSource));
 }
 
 // The var()-driven chrome and editor repaint themselves on a theme switch;
@@ -106,6 +107,20 @@ window.addEventListener("theme-changed", () => {
 applyThemeSettings();
 applyCssSettings();
 applyGlass();
+// A Gogh theme stored without its colors (or with ones that won't parse —
+// a hand-edited blob): Default paints for now, and the catalog, which boot
+// otherwise never loads, is asked once for the real thing.
+{
+  const { theme, themeSource } = settings();
+  if (resolveTheme(theme, themeSource).id !== theme) {
+    loadCatalog()
+      .then((all) => {
+        const src = all.find((s) => s.id === theme);
+        if (src) setSettings({ themeSource: src });
+      })
+      .catch(() => {});
+  }
+}
 
 // No font is bundled: both stacks name families from the user's own install, and
 // WebKit can't see the ones in ~/Library/Fonts unless we load them off disk
@@ -320,7 +335,7 @@ function initSettings() {
   onSettingsChange(async (changed, all) => {
     // The theme pick: re-resolve and repaint. applyTheme fires
     // "theme-changed", which carries the xterm refresh above.
-    if ("theme" in changed) applyThemeSettings();
+    if ("theme" in changed || "themeSource" in changed) applyThemeSettings();
     if ("fontMono" in changed || "fontUi" in changed || "editorFontSize" in changed) {
       applyCssSettings();
     }
@@ -336,7 +351,7 @@ function initSettings() {
     // The app scale is CSS for the chrome but a concrete px number for xterm,
     // so a uiScale change touches both.
     if ("uiScale" in changed) applyCssSettings();
-    if ("reduceTransparency" in changed) applyGlass();
+    if ("transparency" in changed) applyGlass();
     if ("termFontSize" in changed || "uiScale" in changed)
       applyTermOptions({ fontSize: termFontPx() });
     if ("termCursorStyle" in changed) applyTermOptions({ cursorStyle: all.termCursorStyle });

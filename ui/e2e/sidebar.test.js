@@ -4,7 +4,7 @@
 // default, the Files / Changes segmented control with its dirty-file count,
 // the bottom bar's always-there filter and New menu, the crumb menus as
 // popovers under their crumb, the off-macOS (html.csd) toggle group, and
-// Reduce transparency swapping the glass for the solid fallback.
+// Transparency at 0 swapping the glass for the solid fallback.
 //
 // Geometry is read off the live page once the project has booted (the tree
 // has listed the root), never off the static HTML: the toggle group's width
@@ -478,7 +478,7 @@ describe.skipIf(!ready)("glass sidebar", () => {
     }
   }, T);
 
-  test("System is solid off the Mac; Off frosts the glass and On makes it solid again (no backdrop blur)", async () => {
+  test("Transparency is solid off the Mac by default; sliding it up frosts the glass and 0 makes it solid again (no backdrop blur)", async () => {
     const ui = await boot();
     try {
       const glass = () => ui.page.evaluate(() => ({
@@ -486,7 +486,7 @@ describe.skipIf(!ready)("glass sidebar", () => {
         filter: getComputedStyle(document.getElementById("sidebar")).backdropFilter,
         capsule: getComputedStyle(document.getElementById("session-status")).backdropFilter,
       }));
-      // The browser has no desktop vibrancy behind it, so System is solid.
+      // The browser has no desktop vibrancy behind it, so the default is solid.
       const before = await glass();
       expect(before.mode).toBe("solid");
       expect(before.filter).toBe("none");
@@ -494,14 +494,18 @@ describe.skipIf(!ready)("glass sidebar", () => {
       await ui.page.click("#settings-btn");
       await ui.page.waitForSelector(".settings-modal");
       await ui.page.locator(".settings-rail button", { hasText: "Appearance" }).first().click();
-      const seg = (v) => ui.page.locator(`.settings-seg[aria-label="Reduce transparency"] .settings-seg-btn[data-value="${v}"]`);
-      await seg("off").click();
+      const slide = (v) => ui.page.$eval(".settings-glass input", (i, v) => {
+        i.value = String(v);
+        i.dispatchEvent(new Event("input", { bubbles: true }));
+        i.dispatchEvent(new Event("change", { bubbles: true }));
+      }, v);
+      await slide(100);
       await ui.page.waitForFunction(() => document.documentElement.dataset.glass === "frost");
       const frost = await glass();
       expect(frost.filter).not.toBe("none");
       expect(frost.capsule).not.toBe("none");
 
-      await seg("on").click();
+      await slide(0);
       await ui.page.waitForFunction(() => document.documentElement.dataset.glass === "solid");
       const after = await glass();
       expect(after.filter).toBe("none");

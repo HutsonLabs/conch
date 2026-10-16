@@ -25,7 +25,7 @@
     <meta name="description" content="A local, agent-aware terminal — Rust PTY backend, xterm.js, and detached agents that outlive the app." />
     <!-- Tints the Android address bar / iOS status area to the titlebar's own
          color, so an installed window has no light seam above the chrome. -->
-    <meta name="theme-color" content="hsl(240, 21%, 12%)" />
+    <meta name="theme-color" content="hsl(0, 0%, 10%)" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <!-- "black", not "black-translucent": translucent puts the page under the
@@ -105,60 +105,92 @@
         if (vp) vp.setAttribute("content", "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover");
         if (ipad && !phone) document.documentElement.classList.add("ipad");
       })();
-      // The glass mode (html[data-glass]) before first paint, from the saved
-      // Reduce transparency setting — so "On" never paints one frosted frame
-      // before settings.js applyGlass runs. Same rule as settings.js
-      // glassMode / systemReduces: "on" solid, "off" frost, else the OS — and
-      // only the macOS app has a desktop to frost (html.vibrant); everywhere
-      // else the glass would frost a painted wall, so System is solid there.
-      // On the Mac it is the media query or the last answer AppKit gave
-      // (settings.js OS_REDUCE_KEY). The settings live in main's uistate blob
-      // (winState.js KEY).
+      // The glass (html[data-glass] and how much of it) before first paint,
+      // from the saved Transparency — so a solid window never paints one
+      // frosted frame before settings.js applyGlass runs. Same rule as
+      // settings.js glassMode / glassMix / systemReduces: 0 is solid, and so
+      // is any OS asking for reduced transparency (the media query, or the
+      // last answer AppKit gave: settings.js OS_REDUCE_KEY). Never saved, it
+      // is the platform's default: full glass in the macOS app (html.vibrant),
+      // solid elsewhere; a blob from before the slider still says
+      // reduceTransparency (settings.js adoptTransparency). The settings live
+      // in main's uistate blob (winState.js KEY).
       try {
-        var pref = (JSON.parse(localStorage.getItem("termhut.ui.v1") || "{}").settings || {}).reduceTransparency;
-        var reduces = pref === "on" || (pref !== "off" &&
-          (!document.documentElement.classList.contains("vibrant") ||
-            (window.matchMedia && matchMedia("(prefers-reduced-transparency: reduce)").matches) ||
-            localStorage.getItem("termhut.osReduceTransparency") === "1"));
+        var saved = JSON.parse(localStorage.getItem("termhut.ui.v1") || "{}").settings || {};
+        var tp = typeof saved.transparency === "number" ? saved.transparency
+          : saved.reduceTransparency === "on" ? 0 : saved.reduceTransparency === "off" ? 100
+          : document.documentElement.classList.contains("vibrant") ? 100 : 0;
+        tp = Math.max(0, Math.min(100, tp)) / 100;
+        var reduces = !(tp > 0) ||
+          (window.matchMedia && matchMedia("(prefers-reduced-transparency: reduce)").matches) ||
+          localStorage.getItem("termhut.osReduceTransparency") === "1";
         document.documentElement.dataset.glass = reduces ? "solid" : "frost";
+        var st = document.documentElement.style;
+        if (st) {
+          st.setProperty("--glass-mix", Math.round(100 * tp) + "%");
+          st.setProperty("--panel-mix", Math.round(100 - 20 * tp) + "%");
+          st.setProperty("--panel-mix-light", Math.round(100 - 16 * tp) + "%");
+        }
       } catch (e) {
         // no storage (or a corrupt blob): settings.js paints it at boot
       }
     </script>
     <style>
       :root {
-        /* Catppuccin Mocha — the default palette, and the token contract every
-           theme fills (src/themes.js overrides each of these inline on :root;
-           the authored values here are the pre-boot paint and the fallback).
+        /* Default — the built-in theme, and the token contract every theme
+           fills (src/themes.js fromSource derives each of these from a
+           theme's 19 colors and paints them inline on :root; the authored
+           values here are Default's, for the pre-boot paint and the fallback).
            Everything else aliases into it: the app chrome tokens below,
            CodeMirror's theme (editor.js, via var()), and xterm (src/theme.js
-           reads the computed values, since xterm needs concrete colors). */
-        --ctp-rosewater: hsl(10, 56%, 91%);
-        --ctp-flamingo: hsl(0, 59%, 88%);
-        --ctp-pink: hsl(316, 72%, 86%);
-        --ctp-mauve: hsl(267, 84%, 81%);
-        --ctp-red: hsl(343, 81%, 75%);
-        --ctp-maroon: hsl(350, 65%, 77%);
-        --ctp-peach: hsl(23, 92%, 75%);
-        --ctp-yellow: hsl(41, 86%, 83%);
-        --ctp-green: hsl(115, 54%, 76%);
-        --ctp-teal: hsl(170, 57%, 73%);
-        --ctp-sky: hsl(189, 71%, 73%);
-        --ctp-sapphire: hsl(199, 76%, 69%);
-        --ctp-blue: hsl(217, 92%, 76%);
-        --ctp-lavender: hsl(232, 97%, 85%);
-        --ctp-text: hsl(226, 64%, 88%);
-        --ctp-subtext1: hsl(227, 35%, 80%);
-        --ctp-subtext0: hsl(228, 24%, 72%);
-        --ctp-overlay2: hsl(228, 17%, 64%);
-        --ctp-overlay1: hsl(230, 13%, 55%);
-        --ctp-overlay0: hsl(231, 11%, 47%);
-        --ctp-surface2: hsl(233, 12%, 39%);
-        --ctp-surface1: hsl(234, 13%, 31%);
-        --ctp-surface0: hsl(237, 16%, 23%);
-        --ctp-base: hsl(240, 21%, 15%);
-        --ctp-mantle: hsl(240, 21%, 12%);
-        --ctp-crust: hsl(240, 23%, 9%);
+           reads the computed values, since xterm needs concrete colors). The
+           --ctp-* names are Catppuccin's slots, kept as the generic palette. */
+        --ctp-rosewater: hsl(15, 40%, 85%);
+        --ctp-flamingo: hsl(2, 54%, 75%);
+        --ctp-pink: hsl(315, 45%, 75%);
+        --ctp-mauve: hsl(265, 45%, 72%);
+        --ctp-red: hsl(0, 60%, 68%);
+        --ctp-maroon: hsl(0, 70%, 75%);
+        --ctp-peach: hsl(21, 63%, 68%);
+        --ctp-yellow: hsl(45, 65%, 68%);
+        --ctp-green: hsl(120, 35%, 65%);
+        --ctp-teal: hsl(175, 40%, 60%);
+        --ctp-sky: hsl(175, 50%, 70%);
+        --ctp-sapphire: hsl(197, 48%, 65%);
+        --ctp-blue: hsl(215, 65%, 70%);
+        --ctp-lavender: hsl(215, 75%, 78%);
+        --ctp-text: hsl(0, 0%, 88%);
+        --ctp-subtext1: hsl(0, 0%, 74%);
+        --ctp-subtext0: hsl(0, 0%, 65%);
+        --ctp-overlay2: hsl(0, 0%, 56%);
+        --ctp-overlay1: hsl(0, 0%, 48%);
+        --ctp-overlay0: hsl(0, 0%, 40%);
+        --ctp-surface2: hsl(0, 0%, 31%);
+        --ctp-surface1: hsl(0, 0%, 24%);
+        --ctp-surface0: hsl(0, 0%, 18%);
+        --ctp-base: hsl(0, 0%, 12%);
+        --ctp-mantle: hsl(0, 0%, 10%);
+        --ctp-crust: hsl(0, 0%, 8%);
+        /* The terminal's 16 colors, the theme's own verbatim (src/theme.js
+           terminalTheme), and --magenta (= --ansi-5), the editor's keyword
+           color — kept apart from the accent so the two never move together. */
+        --ansi-0: #3d3d3d;
+        --ansi-1: #de7c7c;
+        --ansi-2: #87c587;
+        --ansi-3: #e2c878;
+        --ansi-4: #81aae4;
+        --ansi-5: #dca3ce;
+        --ansi-6: #70c2bb;
+        --ansi-7: #bdbdbd;
+        --ansi-8: #666666;
+        --ansi-9: #ec9393;
+        --ansi-10: #97d897;
+        --ansi-11: #f0d994;
+        --ansi-12: #9dc0f1;
+        --ansi-13: #eab8de;
+        --ansi-14: #8cd9d2;
+        --ansi-15: #ebebeb;
+        --magenta: #dca3ce;
 
         /* App chrome tokens */
         --bg: var(--ctp-base);
@@ -167,29 +199,37 @@
         --surface: var(--ctp-surface0);
         --border: var(--ctp-surface1);
         --text: var(--ctp-text);
-        --text-alt: var(--ctp-lavender);
+        /* Secondary labels (the settings rail, menu items, buttons): a
+           neutral step of the theme's own ramp, not a hue. */
+        --text-alt: var(--ctp-subtext1);
         --subtext: var(--ctp-subtext1);
-        --accent: var(--ctp-mauve);
-        --accent-sel: hsla(267, 84%, 81%, 0.25); /* mauve @ 25% — selection tint shared by editor + terminal */
+        /* The chrome's accent: focus, the checked card, primary buttons. A
+           theme token of its own (Default's violet, a Gogh theme's blue);
+           --ctp-mauve carries the same color for the palette's sake. */
+        --accent: #b297d8;
+        --accent-sel: hsla(265, 45%, 72%, 0.25); /* the accent @ 25% — selection tint shared by editor + terminal */
         /* Scroll indicator. Translucent so it reads the same over any panel
            background — the track is always transparent, never its own color.
            Shared by the app's overflow panes and xterm (src/theme.js). */
-        --scroll-thumb: hsla(231, 11%, 47%, 0.40);
-        --scroll-thumb-hover: hsla(231, 11%, 55%, 0.60);
-        --scroll-thumb-active: hsla(231, 11%, 64%, 0.75);
+        --scroll-thumb: hsla(0, 0%, 47%, 0.4);
+        --scroll-thumb-hover: hsla(0, 0%, 55%, 0.6);
+        --scroll-thumb-active: hsla(0, 0%, 64%, 0.75);
         /* Washes whose *lightness* flips with the appearance, so alpha over a
            palette token can't express them — each theme authors its own
            (src/themes.js makeTheme documents every one). */
-        --active-line: hsla(240, 21%, 50%, 0.08);
-        --row-stripe: hsla(240, 21%, 50%, 0.05);
-        --code-chip-bg: hsl(23, 45%, 14%);
-        --swatch-border: hsla(228, 17%, 64%, 0.55);
-        --scrim: hsla(240, 23%, 6%, 0.6);
-        --dot-success: hsl(115, 54%, 62%);
-        --dot-failure: hsl(343, 81%, 50%);
+        --active-line: hsla(0, 0%, 50%, 0.08);
+        --row-stripe: hsla(0, 0%, 50%, 0.05);
+        --code-chip-bg: hsl(21, 45%, 14%);
+        --swatch-border: hsla(0, 0%, 56%, 0.55);
+        --scrim: hsla(0, 0%, 6%, 0.6);
+        --dot-success: hsl(120, 35%, 51%);
+        --dot-failure: hsl(0, 60%, 50%);
         /* Glass (docs/mockups/sidebar). The seven themed inputs are tokens
-           (src/themes.js glassTokens: Mocha's here, Latte's frost and every
-           other theme's derived there); the recipes below compose them.
+           (src/themes.js glassTokens: Default's here, every theme's derived
+           there); the recipes below compose them. How much glass is drawn
+           is Settings › Transparency (settings.js glassMix): --glass-mix is
+           the sidebar tint's share over the solid --bg-alt, --panel-mix and
+           --panel-mix-light the panels' --bg share; 100%/80%/84% when unset.
 
            The recipe, for any glass surface (sidebar, capsules, popovers):
              background: var(--glass-bg);
@@ -198,8 +238,8 @@
              box-shadow: var(--glass-ring);          (or a variant below)
            or simply class="glass" (the utility after the html/body rules).
            Every recipe property flips to its opaque fallback under
-           html[data-glass="solid"] (Reduce transparency, settings.js
-           applyGlass) and on the phone (html.mobile), so a surface built only
+           html[data-glass="solid"] (Transparency at 0 or the OS's Reduce
+           transparency, settings.js applyGlass) and on the phone (html.mobile), so a surface built only
            from these needs no solid rule of its own:
              --glass-bg               the sidebar tint     → --bg-alt
              --glass-filter           blur 28 / sat 170    → none (the sidebar)
@@ -212,28 +252,28 @@
              --glass-menu-shadow      ring + deep drop (popovers)
              --glass-peek-shadow      sidebar ring + the peek's cast shadow
            --glass-shadow is the mockup's general float shadow, per appearance. */
-        --glass-tint: hsla(240, 21%, 14%, 0.48);
+        --glass-tint: hsla(0, 0%, 11%, 0.48);
         --glass-rim: hsla(0, 0%, 100%, 0.13);
         --glass-edge: hsla(0, 0%, 100%, 0.07);
-        --glass-shade: hsl(240, 40%, 2%);
-        --wall-a: hsla(267, 84%, 62%, 0.42);
-        --wall-b: hsla(199, 76%, 52%, 0.3);
-        --wall-c: hsla(343, 81%, 60%, 0.22);
+        --glass-shade: hsl(0, 0%, 2%);
+        --wall-a: hsla(265, 45%, 62%, 0.42);
+        --wall-b: hsla(215, 65%, 52%, 0.3);
+        --wall-c: hsla(0, 60%, 60%, 0.22);
         --glass-shadow: 0 0.875rem 2.5rem color-mix(in srgb, var(--glass-shade) 45%, transparent),
           0 0.0625rem 0.125rem color-mix(in srgb, var(--glass-shade) 40%, transparent);
-        --glass-bg: var(--glass-tint);
+        --glass-bg: color-mix(in srgb, var(--glass-tint) var(--glass-mix, 100%), var(--bg-alt));
         --glass-filter: blur(1.75rem) saturate(170%);
         --glass-filter-capsule: blur(1.25rem) saturate(160%);
         --glass-filter-menu: blur(1.875rem) saturate(180%);
         --glass-menu-bg: color-mix(in srgb, var(--bg) 70%, transparent);
         --glass-ring: inset 0 1px 0 var(--glass-rim), inset 0 0 0 1px var(--glass-edge);
         --glass-ring-sidebar: inset 0 1px 0 var(--glass-rim), inset -1px 0 0 var(--glass-edge);
-        --glass-capsule-shadow: var(--glass-ring), 0 0.125rem 0.625rem hsla(240, 40%, 2%, 0.18);
-        --glass-menu-shadow: var(--glass-ring), 0 1.125rem 3.125rem hsla(240, 40%, 2%, 0.45);
-        --glass-peek-shadow: var(--glass-ring-sidebar), 0.75rem 0 2.5rem hsla(240, 40%, 2%, 0.4);
+        --glass-capsule-shadow: var(--glass-ring), 0 0.125rem 0.625rem color-mix(in srgb, var(--glass-shade) 18%, transparent);
+        --glass-menu-shadow: var(--glass-ring), 0 1.125rem 3.125rem color-mix(in srgb, var(--glass-shade) 45%, transparent);
+        --glass-peek-shadow: var(--glass-ring-sidebar), 0.75rem 0 2.5rem color-mix(in srgb, var(--glass-shade) 40%, transparent);
         /* The panels' lighter cousin of it: mostly opaque so terminal and
            editor text keeps its contrast (84% in a light theme). */
-        --panel-glass-bg: color-mix(in srgb, var(--bg) 80%, transparent);
+        --panel-glass-bg: color-mix(in srgb, var(--bg) var(--panel-mix, 80%), transparent);
         --panel-glass-filter: blur(1.5rem) saturate(140%);
         --panel-glass-ring: inset 0 1px 0 color-mix(in srgb, var(--glass-rim) 60%, transparent),
           inset 0 0 0 1px var(--glass-edge);
@@ -354,9 +394,10 @@
       html[data-appearance="light"] {
         --glass-shadow: 0 0.625rem 2.125rem color-mix(in srgb, var(--glass-shade) 16%, transparent),
           0 0.0625rem 0.1875rem color-mix(in srgb, var(--glass-shade) 10%, transparent);
-        --panel-glass-bg: color-mix(in srgb, var(--bg) 84%, transparent);
+        --panel-glass-bg: color-mix(in srgb, var(--bg) var(--panel-mix-light, 84%), transparent);
       }
-      /* Reduce transparency (settings.js applyGlass) and the phone: every
+      /* Solid (Transparency at 0 or the OS's Reduce transparency, settings.js
+         applyGlass) and the phone: every
          glass recipe resolves to its opaque fallback. */
       html[data-glass="solid"], html.mobile {
         --glass-bg: var(--bg-alt);
@@ -1026,7 +1067,7 @@
         background: var(--scrim); backdrop-filter: blur(0.125rem); }
       .modal { background: var(--bg-alt); border: 1px solid var(--border);
         border-radius: 0.75rem; padding: 1rem; width: 26.25rem; max-height: 80vh;
-        overflow-y: auto; box-shadow: 0 0.75rem 2rem hsla(240, 21%, 4%, 0.5); }
+        overflow-y: auto; box-shadow: 0 0.75rem 2rem color-mix(in srgb, var(--glass-shade) 50%, transparent); }
       .modal-title { margin: 0 0 0.75rem; font-size: 0.8125rem; font-weight: 600;
         color: var(--text); }
       .modal-actions { display: flex; justify-content: flex-end; gap: 0.5rem;
@@ -1113,6 +1154,8 @@
       .about-link { font-size: 0.6875rem; color: var(--accent); text-decoration: none; }
       .about-link:hover { text-decoration: underline; }
       .about-legal { margin: 0.625rem 0 0; font-size: 0.625rem; color: var(--subtext); }
+      .about-credit { margin-top: 0.25rem; }
+      .about-credit .about-link { font-size: inherit; }
       .about-modal .modal-actions { justify-content: center; }
 
       /* Confirm dialog + toasts (ui/src/toast.js) — what the app uses instead
@@ -1146,7 +1189,7 @@
         border-left-width: 0.1875rem; border-radius: 0.5rem; padding: 0.4375rem 0.75rem;
         font-size: 0.6875rem; line-height: 1.45; color: var(--text-alt);
         white-space: pre-wrap; word-break: break-word;
-        box-shadow: 0 0.5rem 1.5rem hsla(240, 23%, 4%, 0.5); }
+        box-shadow: 0 0.5rem 1.5rem color-mix(in srgb, var(--glass-shade) 50%, transparent); }
       .toast.ok { border-left-color: var(--green); }
       .toast.err { border-left-color: var(--red); }
       .toast.info { border-left-color: var(--accent); }
@@ -1188,7 +1231,7 @@
         box-sizing: border-box; }
       .qopen { background: var(--bg-alt); border: 1px solid var(--border);
         border-radius: 0.75rem; width: 32.5rem; max-width: 80vw; overflow: hidden;
-        box-shadow: 0 0.75rem 2rem hsla(240, 21%, 4%, 0.5); }
+        box-shadow: 0 0.75rem 2rem color-mix(in srgb, var(--glass-shade) 50%, transparent); }
       .qopen-input { display: block; width: 100%; box-sizing: border-box;
         border: 0; border-bottom: 1px solid var(--border); background: transparent;
         color: var(--text); font: 0.8125rem var(--font-ui); padding: 0.625rem 0.875rem; }
@@ -1266,7 +1309,7 @@
       .psearch-text { flex: 1; min-width: 0; font: 0.6875rem var(--font-mono);
         color: var(--text-alt); white-space: pre; overflow: hidden;
         text-overflow: ellipsis; }
-      .psearch-hit { color: var(--text); background: hsla(267, 84%, 81%, 0.22);
+      .psearch-hit { color: var(--text); background: color-mix(in srgb, var(--accent) 22%, transparent);
         border-radius: 0.125rem; }
       /* ⇧F12 references (ui/src/refsPanel.js) — the project-search list with a
          title where the query input would be: the results are the server's
@@ -1337,7 +1380,7 @@
       .settings-more-btn:hover, .settings-more-btn[aria-expanded="true"] { background: var(--surface); color: var(--text); }
       .settings-menu { position: absolute; right: 0; top: calc(100% + 0.25rem); z-index: 5; min-width: 13rem;
         background: var(--surface); border: 1px solid var(--border); border-radius: 0.5rem; padding: 0.25rem;
-        box-shadow: 0 0.75rem 1.75rem hsla(240, 21%, 4%, 0.45); }
+        box-shadow: 0 0.75rem 1.75rem color-mix(in srgb, var(--glass-shade) 45%, transparent); }
       .settings-menu[hidden], .settings-menu-item[hidden] { display: none; }
       .settings-menu-item { display: block; width: 100%; text-align: left; border: 0; background: transparent;
         color: var(--text); font: 0.75rem var(--font-ui); padding: 0.375rem 0.625rem; border-radius: 0.3125rem; cursor: pointer; }
@@ -1451,30 +1494,47 @@
       @media (prefers-reduced-motion: reduce) {
         .settings-switch, .settings-switch::after { transition: none; }
       }
-      /* Theme swatches over a live terminal + editor sample. */
-      .settings-themes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; padding: 0.75rem; }
+      /* Theme cards: Default, then all of Gogh A–Z. The grid keeps its three
+         columns and scrolls in place, about three rows at a time, so the
+         settings below stay a scroll away. */
+      .settings-themes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; padding: 0.75rem;
+        max-height: 15.5rem; overflow: auto; overscroll-behavior: contain; }
       .settings-theme { border: 2px solid transparent; border-radius: 0.5rem; padding: 0; overflow: hidden;
         background: var(--surface); cursor: pointer; text-align: left; color: var(--text-alt); }
       .settings-theme:hover { border-color: var(--border-strong); }
       .settings-theme[aria-checked="true"] { border-color: var(--accent); }
       .settings-theme:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-      .settings-theme-art { height: 3.25rem; padding: 0.5rem; display: flex; flex-direction: column; gap: 0.25rem; }
+      .settings-theme-art { position: relative; height: 3.25rem; padding: 0.5rem; box-sizing: border-box;
+        display: flex; flex-direction: column; gap: 0.25rem; }
       .settings-theme-art i { display: block; height: 0.3125rem; border-radius: 0.25rem; }
+      /* The theme's six ANSI hues, bottom right of the art. */
+      .settings-theme-dots { position: absolute; right: 0.5rem; bottom: 0.4375rem; display: flex; gap: 0.1875rem; }
+      .settings-theme-dots b { width: 0.4375rem; height: 0.4375rem; border-radius: 50%; }
       .settings-theme-name { display: flex; justify-content: space-between; align-items: baseline;
         font: 0.6875rem var(--font-ui); padding: 0.3125rem 0.5rem; }
+      .settings-theme-name span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        margin-right: 0.375rem; }
       .settings-theme-name small { color: var(--subtext); font-size: 0.5625rem; }
-      .settings-preview { display: grid; grid-template-columns: 1fr 1fr; border-top: 1px solid var(--border); }
-      .settings-preview pre { margin: 0; padding: 0.625rem 0.75rem; font-family: var(--font-mono);
-        line-height: 1.5; overflow: hidden; white-space: pre; color: var(--text); }
-      .settings-preview pre + pre { border-left: 1px solid var(--border); }
-      .settings-preview .cap { display: block; font: 600 0.5625rem var(--font-ui); letter-spacing: 0.07em;
-        text-transform: uppercase; color: var(--subtext); margin-bottom: 0.25rem; }
-      .settings-preview .g { color: var(--green); }
-      .settings-preview .m { color: var(--accent); }
-      .settings-preview .b { color: var(--blue); }
+      /* The phone: two columns, a taller window onto the list. Doubled
+         classes to win over mobile.css's older one-row strip. */
+      html.mobile .settings-themes.settings-themes { display: grid; grid-template-columns: repeat(2, 1fr);
+        overflow: auto; max-height: 30rem; gap: 10px; }
+      html.mobile .settings-theme.settings-theme { width: auto; }
       .settings-results .settings-themes-wrap { padding-top: 0.5rem; }
       .settings-results .settings-themes-wrap .settings-where { margin-left: 0.75rem; }
-      .settings-themes-wrap + .settings-row { border-top: 1px solid var(--border); }
+      .settings-themes-wrap + .settings-row, .settings-row + .settings-themes-wrap { border-top: 1px solid var(--border); }
+      /* Transparency: Solid ── ● ── Glass, and the value. */
+      .settings-glass { flex: none; display: flex; align-items: center; gap: 0.5rem; }
+      .settings-glass-end { font-size: 0.625rem; color: var(--subtext); }
+      .settings-glass-value { font: 0.6875rem var(--font-mono); color: var(--text); width: 2.75rem; text-align: right; }
+      .settings-glass input { -webkit-appearance: none; appearance: none; width: 9rem; height: 0.25rem;
+        border-radius: 99px; margin: 0;
+        background: linear-gradient(90deg, var(--accent) var(--fill, 0%), var(--ctp-surface2) var(--fill, 0%)); }
+      .settings-glass input::-webkit-slider-thumb { -webkit-appearance: none; width: 1rem; height: 1rem;
+        border-radius: 50%; background: var(--ctp-text); cursor: pointer;
+        box-shadow: 0 1px 3px color-mix(in srgb, var(--glass-shade) 40%, transparent); }
+      .settings-glass input::-moz-range-thumb { width: 1rem; height: 1rem; border: 0; border-radius: 50%;
+        background: var(--ctp-text); cursor: pointer; }
       .ssh-hint { margin-top: 0.375rem; font-size: 0.625rem; color: var(--subtext); }
 
       .tree-item { display: flex; align-items: center; gap: 0.3125rem; padding: 0.125rem 0.375rem;
@@ -1887,7 +1947,7 @@
         outline-offset: -1px; border-radius: 0.375rem;
         transition: outline-color 0.12s ease; }
       .term-tab[data-splits="on"] .term-split.focused {
-        outline-color: hsla(267, 84%, 81%, 0.4); }
+        outline-color: color-mix(in srgb, var(--accent) 40%, transparent); }
       /* Secure keyboard entry (secureInput.js): the secured split wears a
          yellow edge — splits or not — and a lock badge in its top corner. */
       .term-split.secure, .term-tab[data-splits="on"] .term-split.secure {
@@ -1957,7 +2017,7 @@
       .cmd-exit-badge { display: flex; align-items: center; justify-content: center;
         pointer-events: auto; }
       .cmd-exit-badge::before { content: ""; width: 0.375rem; height: 0.375rem;
-        border-radius: 50%; background: hsla(343, 81%, 75%, 0.85); }
+        border-radius: 50%; background: color-mix(in srgb, var(--red) 85%, transparent); }
 
       /* Where tmux skipped lines on screen (terminals.js noteDrop): a dashed
          rule over the first row after the hole. Never takes the pointer. */
@@ -2016,7 +2076,7 @@
         width: min(40rem, calc(100% - 1.75rem)); max-height: min(28rem, calc(100% - 1rem));
         display: flex; flex-direction: column; background: var(--surface);
         border: 1px solid var(--border); border-radius: 0.5rem;
-        box-shadow: 0 0.375rem 1.25rem hsla(240, 23%, 4%, 0.45); overflow: hidden; }
+        box-shadow: 0 0.375rem 1.25rem color-mix(in srgb, var(--glass-shade) 45%, transparent); overflow: hidden; }
       .blk-filter-head { display: flex; align-items: center; gap: 0.25rem; padding: 0.1875rem 0.25rem 0.1875rem 0.5rem; }
       .blk-filter-input { flex: 1; min-width: 0; background: var(--bg); color: var(--text);
         border: 1px solid var(--border); border-radius: 0.3125rem; padding: 0.1875rem 0.5rem;
@@ -2054,7 +2114,7 @@
         z-index: 5; display: flex; align-items: center; gap: 0.5rem;
         padding: 0.375rem 0.375rem 0.375rem 0.625rem; border-radius: 0.5rem;
         font-size: 0.75rem; color: var(--subtext);
-        background: hsla(240, 21%, 12%, 0.92); border: 1px solid var(--border); }
+        background: color-mix(in srgb, var(--bg-alt) 92%, transparent); border: 1px solid var(--border); }
       .term-hint-text { flex: 1; min-width: 0; }
       .term-hint button { border: 1px solid var(--border-strong); background: var(--surface);
         color: var(--text); border-radius: 0.375rem; padding: 0.125rem 0.5rem;
@@ -2226,7 +2286,7 @@
       html:not(.mobile) #tree-tabs::before { content: ""; position: absolute; top: 2px; bottom: 2px;
         left: 2px; width: calc(50% - 2px); border-radius: 99px;
         background: color-mix(in srgb, var(--bg) 70%, transparent);
-        box-shadow: 0 1px 3px hsla(240, 40%, 2%, 0.25), inset 0 1px 0 var(--glass-rim);
+        box-shadow: 0 1px 3px color-mix(in srgb, var(--glass-shade) 25%, transparent), inset 0 1px 0 var(--glass-rim);
         transition: transform 0.3s var(--sb-ease); }
       html:not(.mobile) #sidebar[data-view="git"] #tree-tabs::before { transform: translateX(100%); }
       html:not(.mobile) #tree-tabs button { position: relative; z-index: 1; height: 1.625rem;
@@ -2392,7 +2452,7 @@
          hairline edge, and no drop shadow — they sit in the same sheet as the
          sidebar rather than on top of it. The terminal and the editor paint
          no background of their own (theme.js terminalTheme, editorTheme.js),
-         so the tint is what's behind the text. Solid (Reduce transparency) is
+         so the tint is what's behind the text. Solid (Transparency at 0) is
          the opaque card with a soft shadow. Desktop only: the phone keeps its
          --bg-alt panes. With the panels on (always, on the desktop) the
          terminal and editor panes are bare layers over a .panel, so they take
@@ -2407,7 +2467,7 @@
       html[data-glass="solid"]:not(.mobile) body:not(.panels) #terminal-pane,
       html[data-glass="solid"]:not(.mobile) body:not(.panels) #editor-pane {
         background: var(--bg); -webkit-backdrop-filter: none; backdrop-filter: none;
-        box-shadow: inset 0 0 0 1px var(--glass-edge), 0 0.375rem 1.5rem hsla(240, 40%, 2%, 0.18); }
+        box-shadow: inset 0 0 0 1px var(--glass-edge), 0 0.375rem 1.5rem color-mix(in srgb, var(--glass-shade) 18%, transparent); }
       /* Over the tint, an inactive tab is just its label (the mockup's .tab);
          the active one keeps its --surface chip. A chip in --bg would be a
          box the same colour as the panel, a shade off where the tint is. */
@@ -2551,7 +2611,7 @@
         display: none; flex-direction: column; gap: 0.125rem;
         background: var(--surface); border: 1px solid var(--border);
         border-radius: 0.5rem; padding: 0.1875rem 0.25rem;
-        box-shadow: 0 0.375rem 1.25rem hsla(240, 23%, 4%, 0.45); }
+        box-shadow: 0 0.375rem 1.25rem color-mix(in srgb, var(--glass-shade) 45%, transparent); }
       .find-bar.open { display: flex; }
       .find-row { display: flex; align-items: center; gap: 0.25rem; padding-left: 0.25rem; }
       /* The replace row stays folded until ⌥⌘F or the chevron. Its field
@@ -2587,7 +2647,7 @@
          into aria-pressed, so the styling can key off the semantics. */
       .find-toggle { font-size: 0.625rem; letter-spacing: 0.02em; }
       .find-toggle[aria-pressed="true"] { color: var(--accent);
-        background: hsla(267, 84%, 81%, 0.14); }
+        background: color-mix(in srgb, var(--accent) 14%, transparent); }
       .find-toggle[aria-pressed="true"]:hover { color: var(--accent); }
 
       /* ⌘I "describe it, get the command" (termAskUi.js): a popover floated
@@ -2598,7 +2658,7 @@
         background: var(--ctp-surface0); border: 1px solid var(--ctp-surface1);
         border-left: 2px solid var(--ctp-mauve); border-radius: 0.5rem;
         padding: 0.5rem 0.625rem; font: 0.75rem var(--font-ui); color: var(--ctp-text);
-        box-shadow: 0 0.375rem 1.25rem hsla(240, 23%, 4%, 0.45); }
+        box-shadow: 0 0.375rem 1.25rem color-mix(in srgb, var(--glass-shade) 45%, transparent); }
       .term-ask-note { width: auto; color: var(--ctp-subtext1); border-left-color: var(--ctp-yellow); }
       .ta-in { display: flex; align-items: center; gap: 0.5rem; }
       .ta-spark { color: var(--ctp-mauve); flex: none; }
@@ -2610,7 +2670,7 @@
       .ta-input::placeholder { color: var(--ctp-overlay1); }
       .ta-chip { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
         font: 0.625rem var(--font-mono); color: var(--ctp-blue);
-        background: hsla(217, 92%, 76%, 0.12); border-radius: 0.25rem; padding: 0.0625rem 0.375rem; }
+        background: color-mix(in srgb, var(--blue) 12%, transparent); border-radius: 0.25rem; padding: 0.0625rem 0.375rem; }
       .ta-chip:empty { display: none; }
       .ta-out { display: flex; flex-direction: column; gap: 0.25rem; }
       .ta-out[hidden] { display: none; }
@@ -2632,8 +2692,8 @@
       .ta-btn[hidden] { display: none; }
       .ta-btn:hover:not(:disabled) { background: var(--ctp-surface1); color: var(--ctp-text); }
       .ta-btn:disabled { opacity: 0.5; cursor: default; }
-      .ta-btn.pri { background: var(--ctp-mauve); border-color: var(--ctp-mauve); color: var(--ctp-crust); }
-      .ta-btn.pri:hover:not(:disabled) { background: var(--ctp-lavender); color: var(--ctp-crust); }
+      .ta-btn.pri { background: var(--accent); border-color: var(--accent); color: var(--ctp-crust); }
+      .ta-btn.pri:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 85%, var(--text)); color: var(--ctp-crust); }
       .ta-btn kbd { font: 0.625rem var(--font-mono); opacity: 0.75; margin-left: 0.125rem; }
 
       /* Pane header — the top row every panel wears. Each panel fills it with
@@ -2851,8 +2911,8 @@
       #editor-conflict { display: flex; align-items: center; gap: 0.5rem; flex: none;
         flex-wrap: wrap; margin: 0 1rem 0.375rem; padding: 0.25rem 0.625rem;
         font-size: 0.6875rem; color: var(--text);
-        background: hsla(343, 81%, 75%, 0.1);
-        border: 1px solid hsla(343, 81%, 75%, 0.4); border-radius: 0.5rem; }
+        background: color-mix(in srgb, var(--red) 10%, transparent);
+        border: 1px solid color-mix(in srgb, var(--red) 40%, transparent); border-radius: 0.5rem; }
       #editor-conflict[hidden] { display: none; }
       #editor-conflict .conflict-text { color: var(--red); white-space: nowrap;
         overflow: hidden; text-overflow: ellipsis; }
@@ -2865,8 +2925,8 @@
          warning-tinted — the buffer is a pointer, not the content. */
       #editor-lfs { display: flex; align-items: center; gap: 0.5rem; flex: none;
         margin: 0 1rem 0.375rem; padding: 0.25rem 0.625rem; font-size: 0.6875rem;
-        color: var(--text); background: hsla(41, 86%, 83%, 0.08);
-        border: 1px solid hsla(41, 86%, 83%, 0.35); border-radius: 0.5rem; }
+        color: var(--text); background: color-mix(in srgb, var(--yellow) 8%, transparent);
+        border: 1px solid color-mix(in srgb, var(--yellow) 35%, transparent); border-radius: 0.5rem; }
       #editor-lfs[hidden] { display: none; }
       #editor-lfs .lfs-text { color: var(--yellow); white-space: nowrap;
         overflow: hidden; text-overflow: ellipsis; }
@@ -2958,7 +3018,7 @@
       .cm-mb-sep { padding: 0.125rem 0.75rem; font: 0.6875rem var(--font-mono);
         color: var(--ctp-overlay0); background: color-mix(in srgb, var(--ctp-surface0) 45%, transparent);
         user-select: none; }
-      .cm-mb-hit { background: color-mix(in srgb, var(--ctp-mauve) 22%, transparent);
+      .cm-mb-hit { background: color-mix(in srgb, var(--accent) 22%, transparent);
         border-radius: 0.125rem; }
       .cm-mb-replaced { background: color-mix(in srgb, var(--ctp-green) 20%, transparent);
         border-radius: 0.125rem; }
@@ -3116,7 +3176,7 @@
       .msg.assistant:hover > .msg-copy, .msg-copy:focus-visible { opacity: 1; }
       /* Syntax tokens (codeBlocks.js) — same Catppuccin mapping as the
          editor pane's HighlightStyle (editor.js). */
-      pre .hl-kw { color: var(--ctp-mauve); }
+      pre .hl-kw { color: var(--magenta); }
       pre .hl-prop, pre .hl-fn { color: var(--ctp-blue); }
       pre .hl-const, pre .hl-num { color: var(--ctp-peach); }
       pre .hl-type, pre .hl-attr { color: var(--ctp-yellow); }

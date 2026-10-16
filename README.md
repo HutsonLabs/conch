@@ -176,7 +176,8 @@ Revisit libghostty if this ever moves to a fully native (non-webview) shell.
 - `ui/` — no-build static frontend: `index.html` + `src/*.js` + `vendor/`
   (xterm.js and its addons, a prebuilt CodeMirror 6 bundle, bpmn-js, the
   Catppuccin icon set, and excali-rust's drawing editor — each with its own
-  README or source record naming the version and the refresh command).
+  README or source record naming the version and the refresh command), and
+  `themes/gogh.json`, Gogh's terminal themes (`node scripts/sync-gogh.mjs`).
   No package manager, no bundler, no node_modules — Tauri's API comes in via
   `withGlobalTauri` (`window.__TAURI__`). To upgrade xterm, replace the files
   in `ui/vendor/xterm/` with the `lib/*.js` + `css/xterm.css` from the new
@@ -369,3 +370,9 @@ educational, nonprofit, and other noncommercial purposes. **Commercial use —
 including use inside or on behalf of a for-profit business — requires a
 separate commercial license** from Hutson Labs; open an issue to ask. The
 container image and release binaries ship under the same terms.
+
+Third-party code and data keep their own licences, each beside it under
+`ui/vendor/`. The terminal themes in `ui/themes/gogh.json` are
+[Gogh](https://github.com/Gogh-Co/Gogh)'s, MIT (`ui/themes/LICENSE`), pinned to
+a Gogh commit by `scripts/sync-gogh.mjs`; each theme's author is named on its
+card in Settings › Appearance.

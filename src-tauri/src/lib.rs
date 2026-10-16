@@ -2756,7 +2756,7 @@ pub fn run() {
             app.manage(remote::session::for_app(app.handle().clone()));
             // Which retry at once when the Mac wakes or its network changes.
             remote::wake::observe(app.handle());
-            // The page's "System" Reduce transparency follows AppKit's switch.
+            // The page's glass goes solid when AppKit's Reduce transparency is on.
             #[cfg(target_os = "macos")]
             reduce_transparency::observe(app.handle());
             // So the manager can announce connect/disconnect on `ssh://state`.

@@ -12,6 +12,7 @@ import { invoke } from "./tauri.js";
 import { copyText } from "./clipboard.js";
 
 const REPO = "https://github.com/HutsonLabs/term.hut";
+const GOGH = "https://github.com/Gogh-Co/Gogh";
 
 let close = null; // non-null exactly while the dialog is up
 
@@ -37,6 +38,13 @@ export async function openAbout() {
   link.href = REPO;
   link.target = "_blank";
   link.rel = "noopener noreferrer";
+  // The terminal themes are Gogh's (MIT; ui/themes/LICENSE), and say so.
+  const gogh = el("a", "about-link", "Gogh");
+  gogh.href = GOGH;
+  gogh.target = "_blank";
+  gogh.rel = "noopener noreferrer";
+  const credit = el("p", "about-legal about-credit");
+  credit.append("Terminal themes from ", gogh, " · MIT");
   panel.append(
     icon,
     el("h2", "about-name", "term.hut"),
@@ -44,6 +52,7 @@ export async function openAbout() {
     el("p", "about-blurb", "A terminal, editor and agent workspace for local and remote projects."),
     link,
     el("p", "about-legal", "© HutsonLabs · PolyForm Noncommercial 1.0.0"),
+    credit,
   );
 
   let v = null;

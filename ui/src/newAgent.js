@@ -690,7 +690,7 @@ const CSS = `
 .nag-overlay{align-items:flex-start;padding-top:6vh}
 .nag{width:33rem;max-width:92%;max-height:88%;display:flex;flex-direction:column;
   background:var(--bg-alt);border:1px solid var(--border);border-radius:0.75rem;
-  box-shadow:0 0.75rem 2rem hsla(240,21%,4%,0.5);overflow:hidden}
+  box-shadow:0 0.75rem 2rem color-mix(in srgb,var(--glass-shade) 50%,transparent);overflow:hidden}
 html:not(.mobile):not([data-glass="solid"]) .nag{background:var(--glass-menu-bg);
   -webkit-backdrop-filter:var(--glass-filter-menu);backdrop-filter:var(--glass-filter-menu)}
 .nag:focus{outline:none}

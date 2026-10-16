@@ -1119,7 +1119,7 @@ mod tests {
     fn the_prefix_indicator_has_no_comma_inside_its_conditional() {
         let conf = render_conf(&TmuxStyle::default(), "/usr/bin/tmux", "3.3a");
         let right = conf.lines().find(|l| l.starts_with("set -g status-right ")).expect("status-right");
-        let cond = "#{?client_prefix,#[fg=#cba6f7]#[bold]prefix #[fg=#a6adc8]#[nobold],}";
+        let cond = "#{?client_prefix,#[fg=#b297d8]#[bold]prefix #[fg=#a6a6a6]#[nobold],}";
         assert!(right.contains(cond), "{right}");
         // Its branches: exactly the one separating comma and the trailing one.
         assert_eq!(cond.matches(',').count(), 2);

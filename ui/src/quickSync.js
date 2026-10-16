@@ -6,8 +6,12 @@
 // The last answer is kept for the settings row, which shows why a hotkey
 // didn't take (another app holds it) instead of a switch that is on and a key
 // that does nothing.
+//
+// The theme's mantle rides along: it is the quick window's background for
+// the moment before its page paints, which Rust can't read from the theme.
 import { invoke, inApp } from "./tauri.js";
 import { settings, onSettingsChange } from "./settings.js";
+import { hexOf } from "./theme.js";
 
 const KEYS = ["quickTerminal", "quickHotkey", "quickHideOnBlur"];
 
@@ -22,6 +26,7 @@ function sync() {
     enabled: !!s.quickTerminal,
     hotkey: String(s.quickHotkey ?? ""),
     hideOnBlur: !!s.quickHideOnBlur,
+    background: hexOf("--ctp-mantle"),
   })
     .then(() => report(null))
     .catch((e) => report(String(e)));
@@ -39,5 +44,9 @@ export function initQuickTerminal() {
   sync();
   onSettingsChange((patch) => {
     if (KEYS.some((k) => k in patch)) sync();
+  });
+  // A theme kept, not one previewed under the settings modal's pointer.
+  window.addEventListener("theme-changed", (e) => {
+    if (e.detail?.id === settings().theme) sync();
   });
 }

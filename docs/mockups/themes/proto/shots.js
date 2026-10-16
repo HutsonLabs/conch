@@ -29,6 +29,7 @@ function patched(rel) {
   if (rel === "src/theme.js") {
     const names = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"];
     const a = src.indexOf('    black: v("--ctp-surface1"),');
+    if (a < 0) return src; // the real implementation already reads --ansi-N
     const b = src.indexOf("\n", src.indexOf('brightWhite: v("--ctp-subtext0"),'));
     const lines = [...names, ...names.map((n) => "bright" + n[0].toUpperCase() + n.slice(1))]
       .map((n, i) => `    ${n}: v("--ansi-${i}"),`).join("\n");

@@ -173,7 +173,7 @@ class Minimap {
     // The caret's line.
     const caret = doc.lineAt(state.selection.main.head).number;
     if (caret >= lay.first && caret <= last) {
-      ctx.fillStyle = css.getPropertyValue("--accent") || "#c6a0f6";
+      ctx.fillStyle = css.getPropertyValue("--accent");
       ctx.globalAlpha = 0.5;
       ctx.fillRect(0, yOf(caret), WIDTH_PX, LINE_PX);
       ctx.globalAlpha = 1;
@@ -184,7 +184,7 @@ class Minimap {
     for (const m of gitMarksIn(state)) {
       const span = Math.max(1, (m.to ?? m.line) - (m.from ?? m.line) + 1);
       if (m.line + span < lay.first || m.line > last) continue;
-      ctx.fillStyle = css.getPropertyValue(tone[m.kind] ?? "--blue") || "#8aadf4";
+      ctx.fillStyle = css.getPropertyValue(tone[m.kind] ?? "--blue");
       ctx.fillRect(0, yOf(m.line), 2, Math.max(LINE_PX, span * LINE_PX));
     }
 
@@ -192,12 +192,12 @@ class Minimap {
     forEachDiagnostic(state, (d, a) => {
       const n = doc.lineAt(Math.min(a, doc.length)).number;
       if (n < lay.first || n > last) return;
-      ctx.fillStyle = css.getPropertyValue(d.severity === "error" ? "--red" : d.severity === "warning" ? "--yellow" : "--blue") || "#ed8796";
+      ctx.fillStyle = css.getPropertyValue(d.severity === "error" ? "--red" : d.severity === "warning" ? "--yellow" : "--blue");
       ctx.fillRect(WIDTH_PX - 4, yOf(n) - 1, 4, LINE_PX + 2);
     });
 
     // The viewport box.
-    ctx.fillStyle = css.getPropertyValue("--text") || "#cad3f5";
+    ctx.fillStyle = css.getPropertyValue("--text");
     ctx.globalAlpha = 0.08;
     ctx.fillRect(0, lay.box.top, WIDTH_PX, lay.box.height);
     ctx.globalAlpha = 1;
