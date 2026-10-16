@@ -77,7 +77,15 @@ portable-pty = "0.9"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-window-state = "2"
-tauri-plugin-single-instance = "2"
+# `deep-link`: a second launch carrying a termhut:// link forwards it to the
+# running app (Open in term.hut from Spaces, src/space_open.rs).
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
+# The termhut:// scheme, declared in tauri.conf.json so the macOS bundle
+# carries it in CFBundleURLTypes.
+tauri-plugin-deep-link = "2"
+# Redeeming a Spaces launch ticket over HTTPS (src/space_open.rs). Same
+# reqwest the updater already pulls in.
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 # serve-web: `th web` serves the same ui/ to a browser over HTTP + WebSocket.
 axum = { version = "0.8", features = ["ws"] }
 axum-server = { version = "0.7", features = ["tls-rustls"] }

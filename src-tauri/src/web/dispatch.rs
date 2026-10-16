@@ -990,6 +990,22 @@ mod tests {
             "secure_input",
             "secure keyboard entry for THIS machine's native window; a browser's keys never pass through it",
         ),
+        (
+            "take_pending_space_links",
+            "termhut:// links THIS machine's browser handed the app; spaceOpenUi.js gates on __TAURI__",
+        ),
+        (
+            "space_key",
+            "makes and reads THIS machine's ~/.ssh/id_ed25519 for Open in term.hut, which only the native window runs",
+        ),
+        (
+            "space_redeem",
+            "redeems a launch ticket and pins its host key in THIS machine's known_hosts (spaceOpenUi.js, native only)",
+        ),
+        (
+            "space_checkout",
+            "the clone step of Open in term.hut, which only the native window runs (spaceOpenUi.js)",
+        ),
     ];
 
     /// Web-only commands: arms with no registry entry, by design.
