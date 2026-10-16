@@ -35,7 +35,7 @@ import { accelLabel, activeAnchorOf, targetKey, whereLabel } from "./quickTerm.j
 // window's sweep or snapshot pass ever counts it as one of theirs.
 const TERM_ID = "quick";
 
-applyTheme(resolveTheme(settings().theme));
+applyTheme(resolveTheme(settings().theme, settings().themeSource));
 applyCssSettings();
 // Before xterm measures its cell grid (see main.js).
 await ensureFontLoaded(monoStack());
@@ -197,8 +197,8 @@ listen("quick://shown", onShown);
 // Preferences changed in another window (theme, font, cursor, the hotkey the
 // bar names): settings.js hears it through the storage event.
 onSettingsChange((patch, all) => {
-  if ("theme" in patch) {
-    applyTheme(resolveTheme(all.theme));
+  if ("theme" in patch || "themeSource" in patch) {
+    applyTheme(resolveTheme(all.theme, all.themeSource));
     term.options.theme = terminalTheme("--ctp-mantle");
   }
   if ("fontMono" in patch || "termFontSize" in patch || "uiScale" in patch) {

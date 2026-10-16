@@ -24,7 +24,7 @@ import { EditorView } from "../vendor/codemirror/codemirror.js";
 const C = {
   bg: "var(--ctp-base)", surface: "var(--ctp-surface0)", border: "var(--ctp-surface1)",
   text: "var(--ctp-text)", subtext: "var(--ctp-subtext0)", gutter: "var(--ctp-surface2)",
-  accent: "var(--ctp-mauve)", cursor: "var(--ctp-rosewater)", sel: "var(--accent-sel)",
+  accent: "var(--accent)", cursor: "var(--ctp-rosewater)", sel: "var(--accent-sel)",
 };
 
 // --- The heading scale -----------------------------------------------------

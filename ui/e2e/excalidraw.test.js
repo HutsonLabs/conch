@@ -41,9 +41,9 @@ const SCENE = JSON.stringify({
 }, null, 2);
 
 /// `connection` makes the workspace an SSH one: its files are the host's, and
-/// every command names the connection. `solid` boots with Reduce
-/// transparency on, where the panels (and so the canvas) are opaque --bg;
-/// `frost` with it off — System is solid off the Mac, so the glass tests ask.
+/// every command names the connection. `solid` boots with Transparency
+/// at 0, where the panels (and so the canvas) are opaque --bg;
+/// `frost` at 100 — off the Mac the default is solid, so the glass tests ask.
 async function boot(files = { [F]: SCENE }, { connection = null, solid = false, frost = false } = {}) {
   const store = new Map(Object.entries(files));
   const ui = await openUi(pw, (b) => {
@@ -89,7 +89,7 @@ async function boot(files = { [F]: SCENE }, { connection = null, solid = false, 
       return null;
     });
   }, solid || frost
-    ? [(v) => localStorage.setItem("termhut.ui.v1", JSON.stringify({ settings: { reduceTransparency: v } })), solid ? "on" : "off"]
+    ? [(v) => localStorage.setItem("termhut.ui.v1", JSON.stringify({ settings: { transparency: v } })), solid ? 0 : 100]
     : undefined);
   const { page, backend } = ui;
   ui.store = store;
@@ -100,6 +100,14 @@ async function boot(files = { [F]: SCENE }, { connection = null, solid = false, 
     window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
   }, path);
   ui.set = (patch) => page.evaluate(async (p) => (await import("/src/settings.js")).setSettings(p), patch);
+  /// Pick a theme by name the way the picker does: Default, or a Gogh theme
+  /// with its colors stored beside the id.
+  ui.theme = (name) => page.evaluate(async (n) => {
+    const { setSettings } = await import("/src/settings.js");
+    if (n === "Default") return setSettings({ theme: "default", themeSource: null });
+    const src = (await (await import("/src/themes.js")).loadCatalog()).find((s) => s.name === n);
+    setSettings({ theme: src.id, themeSource: src });
+  }, name);
   /// The mounted editor's getState(), or null while there is none.
   ui.editorState = () => page.evaluate(() => {
     const ed = document.querySelector("#preview-host excali-editor");
@@ -288,18 +296,18 @@ describe.skipIf(!ready)(".excalidraw in the browser", () => {
         // the scene's background (excali-theme.css).
         expect(got.canvasBg).toBe("rgba(0, 0, 0, 0)");
       };
-      // The shipped default, Catppuccin Mocha, is dark.
+      // The shipped default, Default, is dark.
       const dark = await look();
       check(dark, "dark");
       // A switch to a light theme flips the attribute and repaints the chrome.
-      await ui.set({ theme: "catppuccin-latte" });
+      await ui.theme("Catppuccin Latte");
       await until(async () => (await look()).theme === "light");
       const light = await look();
       check(light, "light");
       expect(light.island).not.toBe(dark.island);
       // Dark to dark changes no attribute value, but the chrome still follows
       // the new tokens.
-      await ui.set({ theme: "neutral-dark" });
+      await ui.theme("Catppuccin Mocha");
       await until(async () => (await look()).appearance === "dark");
       const neutral = await look();
       check(neutral, "dark");
@@ -353,7 +361,7 @@ describe.skipIf(!ready)(".excalidraw in the browser", () => {
         }
         return { canvas: [r, g, b], bg: [br, bg, bb], ink: { max: Math.max(...row) / 3, min: Math.min(...row) / 3 } };
       });
-      // Catppuccin Mocha's base, unfiltered: the dark transform is for the
+      // Default's base, unfiltered: the dark transform is for the
       // scene's own ink, not for the host's background.
       const mocha = await until(async () => {
         const got = await sample();
@@ -363,7 +371,7 @@ describe.skipIf(!ready)(".excalidraw in the browser", () => {
       // The file's #1e1e1e ink goes through the dark transform, so it reads
       // light on the dark background from the first paint on.
       expect(mocha.ink.max).toBeGreaterThan(150);
-      await ui.set({ theme: "catppuccin-latte" });
+      await ui.theme("Catppuccin Latte");
       const latte = await until(async () => {
         const got = await sample();
         return String(got.canvas) === String(got.bg) && String(got.bg) !== String(mocha.bg) ? got : null;
@@ -371,11 +379,11 @@ describe.skipIf(!ready)(".excalidraw in the browser", () => {
       expect(latte).toBeTruthy();
       expect(latte.canvas).not.toEqual(mocha.canvas);
       expect(latte.ink.min).toBeLessThan(60); // and dark on the light one
-      // Mocha to Neutral Dark keeps the attribute's value; setting it again
+      // Default to Catppuccin Mocha keeps the attribute's value; setting it again
       // is what repaints, so the canvas still follows.
-      await ui.set({ theme: "catppuccin-mocha" });
+      await ui.theme("Default");
       await until(async () => String((await sample()).canvas) === String(mocha.bg));
-      await ui.set({ theme: "neutral-dark" });
+      await ui.theme("Catppuccin Mocha");
       const neutral = await until(async () => {
         const got = await sample();
         return String(got.canvas) === String(got.bg) && String(got.bg) !== String(mocha.bg) ? got : null;
@@ -446,7 +454,7 @@ describe.skipIf(!ready)(".excalidraw in the browser", () => {
           corner: [...ctx.getImageData(1, 1, 1, 1).data],
         };
       });
-      // On Mocha, with the canvas on the app's background: the SVG and the
+      // On Default, with the canvas on the app's background: the SVG and the
       // PNG are still white.
       expect(out.svgWhite).toBe(true);
       expect(out.svgBg).toBe(false);
@@ -474,13 +482,13 @@ describe.skipIf(!ready)(".excalidraw in the browser", () => {
       await until(() => ui.editorState());
       const before = await ui.page.evaluate(() => window.__themeSets);
       expect(before).toBeGreaterThan(0);
-      await ui.set({ theme: "catppuccin-latte" });
+      await ui.theme("Catppuccin Latte");
       expect(await until(async () => (await ui.page.evaluate(() => window.__themeSets)) > before)).toBe(true);
       // Flip to the JSON: the editor goes, and with it its listener.
       await ui.page.click("#editor-render");
       await until(async () => (await ui.buffer())?.includes('"type": "excalidraw"'));
       const after = await ui.page.evaluate(() => window.__themeSets);
-      await ui.set({ theme: "catppuccin-mocha" });
+      await ui.theme("Default");
       await sleep(200);
       expect(await ui.page.evaluate(() => window.__themeSets)).toBe(after);
       expect(ui.errors).toEqual([]);

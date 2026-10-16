@@ -217,7 +217,7 @@ const CSS = `
   max-height:calc(100vh - var(--titlebar-h) - 1.25rem);
   display:flex;flex-direction:column;z-index:90;outline:none;
   background:var(--bg-alt);border:1px solid var(--border);
-  border-radius:0.75rem;overflow:hidden;box-shadow:0 0.75rem 2rem hsla(240,21%,4%,0.5)}
+  border-radius:0.75rem;overflow:hidden;box-shadow:0 0.75rem 2rem color-mix(in srgb,var(--glass-shade) 50%,transparent)}
 html:not(.mobile):not([data-glass="solid"]) .pop.agent-ctx{background:var(--glass-menu-bg);
   -webkit-backdrop-filter:var(--glass-filter-menu);backdrop-filter:var(--glass-filter-menu)}
 .agent-ctx .pop-head{display:flex;align-items:baseline;gap:0.5rem;

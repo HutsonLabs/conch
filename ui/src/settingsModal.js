@@ -28,6 +28,7 @@ import {
   DEFAULTS,
   settings,
   setSettings,
+  paintGlass,
   resetSettings,
   onSettingsChange,
   fontAvailable,
@@ -42,7 +43,7 @@ import { refreshTmux, tmuxInfo, TMUX_HINT } from "./shellPersist.js";
 import { isMobile } from "./platform.js";
 import { watchTmuxInstall } from "./tmuxOfferUi.js";
 import { invoke } from "./tauri.js";
-import { BUILTIN_THEMES } from "./themes.js";
+import { DEFAULT_SOURCE, DEFAULT_THEME_ID, applyTheme, cardColors, catalogNow, fromSource, loadCatalog, resolveTheme } from "./themes.js";
 import { confirmDialog } from "./toast.js";
 import { serverDirSetting } from "./remoteIncident.js";
 import { accelFromEvent, accelLabel } from "./quickTerm.js";
@@ -179,12 +180,11 @@ export const SECTIONS = [
     icon: ICONS.appearance,
     groups: [
       { title: "Theme", fields: [
+        // The phone has no glass to thin (html.mobile paints solid).
+        { key: "transparency", type: "transparency", label: "Transparency", desktop: true,
+          hint: "Glass for the sidebar and panels. 0 is solid. The system's Reduce transparency makes it solid too." },
         { key: "theme", type: "themes", label: "Theme",
-          hint: "The terminal and the editor follow it too — live." },
-        // The phone has no glass to reduce (html.mobile paints solid).
-        { key: "reduceTransparency", type: "segmented", label: "Reduce transparency", desktop: true,
-          options: [["system", "System"], ["on", "On"], ["off", "Off"]],
-          hint: "Solid sidebar and panels instead of frosted glass. System follows the OS setting on macOS and is solid elsewhere." },
+          hint: "Default and every Gogh theme. Hover to preview, click to keep; the terminal and the editor follow." },
       ] },
       { title: "Fonts", fields: [
         { key: "fontUi", type: "text", label: "Interface font",
@@ -381,24 +381,33 @@ const SHOWN = isMobile ? forPhone(SECTIONS) : shown(SECTIONS);
 const LANDING = "appearance";
 
 /// The preferences a section owns — what "Reset <section>" puts back, and
-/// nothing else.
+/// nothing else. The theme's colors (themeSource) go with its id.
 const storedKeys = (section) =>
-  section.fields.filter((f) => !UNSTORED.includes(f.type)).map((f) => f.key);
+  section.fields.filter((f) => !UNSTORED.includes(f.type))
+    .flatMap((f) => (f.key === "theme" ? ["theme", "themeSource"] : [f.key]));
 
 // Search reaches the label, the hint and the group title — half of what a
 // person searches for is only in the explanation — plus a few words people
 // reach for that the copy doesn't use.
 const SYNONYMS = {
-  theme: "dark light color colour",
+  theme: "dark light color colour gogh palette",
   uiScale: "zoom size",
-  reduceTransparency: "glass blur frosted translucent opaque solid vibrancy",
+  transparency: "glass blur frosted translucent opaque solid vibrancy reduce",
   termFontSize: "font size",
   editorFontSize: "font size",
   editorKeymap: "vim emacs keys",
   editorTabSize: "tab spaces",
 };
-const fieldMatches = (f, term) =>
+// Every theme the picker can show: Default, then Gogh's once the catalog
+// has landed (it starts loading when the modal opens; a search typed before
+// it arrives is re-run when it does).
+const themeSources = () => [DEFAULT_SOURCE, ...(catalogNow() ?? [])];
+/// The themes whose name holds `term` — what the settings search finds the
+/// theme row by beyond its own words ("gruv" finds the Gruvbox cards).
+const themesNamed = (term) => themeSources().filter((s) => s.name.toLowerCase().includes(term));
+const wordsMatch = (f, term) =>
   `${f.label} ${f.hint ?? ""} ${f.group ?? ""} ${SYNONYMS[f.key] ?? ""}`.toLowerCase().includes(term);
+const fieldMatches = (f, term) => wordsMatch(f, term) || (f.type === "themes" && themesNamed(term).length > 0);
 
 const isChanged = (key) => JSON.stringify(settings()[key]) !== JSON.stringify(DEFAULTS[key]);
 
@@ -436,6 +445,7 @@ class SettingsModal {
     this.active = null;
     this.query = "";
     this.results = null; // the search-results pane while a query is up
+    this.endPreviews = []; // the theme grids' hover previews, put back on close
   }
 
   open() {
@@ -507,6 +517,15 @@ class SettingsModal {
     document.body.appendChild(this.overlay);
     this.releaseDialog = asDialog(this.overlay, this.panel);
     this.panel.focus();
+
+    // The Gogh catalog (ui/themes/gogh.json, ~80 KB gzipped) loads now, not at
+    // boot: the theme cards fill in when it lands, and a search typed before
+    // then is asked again, so a theme name can find the theme row.
+    loadCatalog()
+      .then(() => {
+        if (openModal === this && this.query) this.filter(this.search.value);
+      })
+      .catch((e) => console.warn("settings: the theme catalog didn't load", e));
   }
 
   searchBox() {
@@ -681,11 +700,11 @@ class SettingsModal {
     return pane;
   }
 
-  fieldNode(f) {
+  fieldNode(f, query = "") {
     return f.type === "cli" ? this.cliRow(f)
       : f.type === "tmux" ? this.tmuxRow(f)
       : f.type === "updates" ? this.updatesRow(f)
-      : f.type === "themes" ? this.themesRow(f)
+      : f.type === "themes" ? this.themesRow(f, query)
       : this.row(f);
   }
 
@@ -745,7 +764,7 @@ class SettingsModal {
     for (const s of SHOWN) {
       for (const f of s.fields) {
         if (!fieldMatches(f, this.query)) continue;
-        const node = this.fieldNode(f);
+        const node = this.fieldNode(f, this.query);
         // The pane a result lives in, as a link to it.
         const where = mkBtn(s.title, "settings-where", () => {
           this.clearSearch();
@@ -1015,74 +1034,141 @@ class SettingsModal {
     return row;
   }
 
-  /// The theme as swatches you can see rather than names you have to know,
-  /// over a live sample of the terminal and the editor. The sample is drawn
-  /// from the app's own tokens and font settings, so it is always the truth:
-  /// picking a theme repaints the whole app, sample included.
-  themesRow(f) {
+  /// The theme as cards you can see rather than names you have to know:
+  /// Default, then every Gogh theme A–Z, in a grid that scrolls in place.
+  /// Each card is the theme's base with its accent, green, text and blue
+  /// bars and its six ANSI hues as dots; the tooltip names the author.
+  /// Hovering a card previews the whole app in it, a click keeps it, and
+  /// leaving the grid puts the kept one back. In search results (`query`)
+  /// found by theme names rather than the row's own words, the grid holds
+  /// only the themes so named.
+  themesRow(f, query = "") {
     const wrap = div("settings-themes-wrap");
     wrap.dataset.key = f.key;
     const grid = div("settings-themes");
     grid.setAttribute("role", "radiogroup");
     grid.setAttribute("aria-label", f.label);
+    wrap.append(grid);
+    // Found by a theme's name, not by the row's own words: just those cards.
+    const only = query && !wordsMatch(f, query) ? query : "";
+    const sources = new Map(); // id -> source, for the cards shown
     const cards = [];
     const paint = () => {
       for (const c of cards) c.setAttribute("aria-checked", String(c.dataset.theme === settings().theme));
     };
-    for (const t of BUILTIN_THEMES) {
-      const card = el("button", "settings-theme");
-      card.type = "button";
-      card.dataset.theme = t.id;
-      card.setAttribute("role", "radio");
-      card.title = t.name;
-      const art = div("settings-theme-art");
-      art.style.setProperty("background", t.tokens["--ctp-base"]);
-      for (const [slot, w] of [["mauve", 70], ["green", 45], ["text", 85], ["blue", 55]]) {
-        const bar = el("i");
-        bar.style.setProperty("background", t.tokens[`--ctp-${slot}`]);
-        bar.style.setProperty("width", `${w}%`);
-        if (slot === "text") bar.style.setProperty("opacity", "0.5");
-        art.appendChild(bar);
+    const add = (list) => {
+      for (const src of list) {
+        if (only && !src.name.toLowerCase().includes(only)) continue;
+        if (sources.has(src.id)) continue;
+        sources.set(src.id, src);
+        const card = this.themeCard(src);
+        card.addEventListener("click", () => {
+          shown = src.id;
+          setSettings({ [f.key]: src.id, themeSource: src.id === DEFAULT_THEME_ID ? null : src });
+          paint();
+        });
+        cards.push(card);
+        grid.appendChild(card);
       }
-      const name = div("settings-theme-name");
-      name.append(el("span", null, t.name.replace(/^Catppuccin /, "")), el("small", null, t.appearance));
-      card.append(art, name);
-      card.addEventListener("click", () => {
-        setSettings({ [f.key]: t.id });
-        paint();
+      paint();
+    };
+    add([DEFAULT_SOURCE]);
+    // Gogh's arrive with the catalog (loaded as the modal opened).
+    const cat = catalogNow();
+    if (cat) add(cat);
+    else loadCatalog().then(add, () => {});
+
+    // The preview. Coalesced to a frame: a pointer swept across the grid
+    // passes a dozen cards, and each paint re-themes every terminal.
+    const frame = globalThis.requestAnimationFrame ?? ((fn) => setTimeout(fn, 16));
+    const kept = () => resolveTheme(settings().theme, settings().themeSource);
+    let shown = settings().theme; // the theme on screen
+    let pending = false;
+    const show = (id) => {
+      if (id === shown) return;
+      shown = id;
+      if (pending) return;
+      pending = true;
+      frame(() => {
+        pending = false;
+        const src = sources.get(shown);
+        applyTheme(shown === settings().theme || !src ? kept() : fromSource(src));
       });
-      cards.push(card);
-      grid.appendChild(card);
-    }
-    paint();
-    wrap.append(grid, this.preview());
+    };
+    grid.addEventListener("mouseover", (e) => {
+      const id = e.target?.closest?.(".settings-theme")?.dataset.theme;
+      if (id) show(id);
+    });
+    grid.addEventListener("mouseleave", () => show(settings().theme));
+    // Closing the modal mid-hover (Escape, Done) must not leave a preview
+    // painted that nobody kept.
+    this.endPreviews.push(() => {
+      if (shown !== settings().theme) applyTheme(kept());
+      shown = settings().theme;
+    });
     return wrap;
   }
 
-  /// A terminal and an editor in miniature, at the configured mono font and
-  /// sizes. Colors come from the live theme vars; sizes are re-read on every
-  /// settings change while the modal is up.
-  preview() {
-    const box = div("settings-preview");
-    box.setAttribute("aria-hidden", "true");
-    const term = el("pre", "settings-preview-term");
-    term.innerHTML =
-      '<span class="cap">Terminal</span><span class="g">~/hut</span> <span class="m">main</span> ❯ cargo test\n' +
-      '  <span class="g">Finished</span> in 4.2s\n' +
-      'result: <span class="g">ok</span>. 212 passed';
-    const code = el("pre", "settings-preview-editor");
-    code.innerHTML =
-      '<span class="cap">Editor</span><span class="m">function</span> <span class="b">open</span>(pane) {\n' +
-      '  <span class="m">return</span> <span class="b">show</span>(pane ?? <span class="g">"general"</span>);\n' +
-      "} <span class=\"m\">=></span> != ::";
-    const size = () => {
-      term.style.setProperty("font-size", `${settings().termFontSize / 16}rem`);
-      code.style.setProperty("font-size", `${settings().editorFontSize / 16}rem`);
+  themeCard(src) {
+    const card = el("button", "settings-theme");
+    card.type = "button";
+    card.dataset.theme = src.id;
+    card.setAttribute("role", "radio");
+    card.title = src.author && src.author !== "term.hut" ? `${src.name} — ${src.author}` : src.name;
+    const c = cardColors(src);
+    const art = div("settings-theme-art");
+    art.style.setProperty("background", c.base);
+    for (const [color, w, op] of [[c.accent, 70], [c.green, 45], [c.text, 85, 0.5], [c.blue, 55]]) {
+      const bar = el("i");
+      bar.style.setProperty("background", color);
+      bar.style.setProperty("width", `${w}%`);
+      if (op) bar.style.setProperty("opacity", String(op));
+      art.appendChild(bar);
+    }
+    const dots = el("span", "settings-theme-dots");
+    for (const i of [1, 3, 2, 6, 4, 5]) {
+      const d = el("b");
+      d.style.setProperty("background", src.ansi[i]);
+      dots.appendChild(d);
+    }
+    art.appendChild(dots);
+    const name = div("settings-theme-name");
+    name.append(el("span", null, src.name), el("small", null, src.variant));
+    card.append(art, name);
+    return card;
+  }
+
+  /// Solid ── ● ── Glass, and the value. The glass follows the drag (painted,
+  /// not stored); the value is stored on release.
+  transparency(f) {
+    const wrap = div("settings-glass");
+    const input = el("input");
+    input.type = "range";
+    input.min = 0;
+    input.max = 100;
+    input.step = 1;
+    input.setAttribute("aria-valuetext", "");
+    const out = el("output", "settings-glass-value");
+    const show = (v) => {
+      out.textContent = v === 0 ? "Solid" : `${v}%`;
+      input.setAttribute("aria-valuetext", out.textContent);
+      input.style.setProperty("--fill", `${v}%`);
     };
-    size();
-    this.painting.painters.push(size);
-    box.append(term, code);
-    return box;
+    const sync = () => {
+      const v = Number(settings()[f.key]) || 0;
+      input.value = v;
+      show(v);
+    };
+    input.addEventListener("input", () => {
+      const v = Number(input.value);
+      show(v);
+      paintGlass(v);
+    });
+    input.addEventListener("change", () => setSettings({ [f.key]: Math.round(Number(input.value)) }));
+    this.painting.painters.push(sync); // a Reset, another window
+    sync();
+    wrap.append(el("span", "settings-glass-end", "Solid"), input, el("span", "settings-glass-end", "Glass"), out);
+    return wrap;
   }
 
   // --- One builder per control type. Each writes through on input. ---
@@ -1259,6 +1345,7 @@ class SettingsModal {
   }
 
   close() {
+    for (const end of this.endPreviews) end();
     document.removeEventListener("keydown", this.onKey, true);
     this.unsubscribe?.();
     this.releaseDialog?.();

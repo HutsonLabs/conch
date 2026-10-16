@@ -17,18 +17,31 @@ import { getUiState, saveUiState, freshShared, onSharedChange } from "./uistate.
 import { diffKeys } from "./winState.js";
 import { QUICK_HOTKEY_DEFAULT } from "./quickTerm.js";
 import { isMobile } from "./platform.js";
+import { migrateThemeId } from "./themes.js";
+
+// The macOS app (index.html's head script puts html.vibrant on it before any
+// module runs): the one place real desktop vibrancy sits behind the glass,
+// so the one place Transparency starts at full glass.
+const VIBRANT = !!globalThis.document?.documentElement?.classList?.contains?.("vibrant");
 
 export const DEFAULTS = {
   // Appearance
-  theme: "catppuccin-mocha", // a themes.js id
+  theme: "default", // a themes.js id: "default", or a Gogh theme's "gogh:<slug>"
+  // The chosen theme's 19 colors (a themes.js source) beside its id, so boot
+  // paints a Gogh theme without loading the 1,250-theme catalog, and a theme
+  // Gogh later renames or drops still paints as it did. null for Default.
+  themeSource: null,
   fontMono: "", // "" = the Maple Mono NF stack from :root
   fontUi: "", // "" = the Avenir Next stack from :root
   uiScale: 100, // percent; scales the whole app via the root font-size
-  // Swap every glass surface (the sidebar, the capsules, the translucent
-  // panels, the wall behind them) for its opaque fallback. "system" follows
-  // the OS's own Reduce transparency (prefers-reduced-transparency) in the
-  // macOS app, and is solid everywhere else; see systemReduces below.
-  reduceTransparency: "system", // system | on | off
+  // How much glass the sidebar and panels wear, 0–100. 0 swaps every glass
+  // surface (the sidebar, the capsules, the translucent panels, the wall
+  // behind them) for its opaque fallback; above it the tints thin toward the
+  // full frost at 100. Full glass on the Mac, whose window has the desktop's
+  // own vibrancy behind it; solid elsewhere, where the glass could only frost
+  // the page's painted wall (26.10.22). The OS's Reduce transparency forces
+  // solid whatever this says (applyGlass).
+  transparency: VIBRANT ? 100 : 0,
   termFontSize: isMobile ? 12 : 13, // a phone wants the columns
   editorFontSize: 13,
   // Terminal
@@ -245,6 +258,38 @@ function adoptChatKeys() {
 }
 adoptChatKeys();
 
+// 26.10's themes: one built-in (Default) and Gogh's catalog. Whoever was on a
+// Neutral moves to Default (there is no light twin any more); a Catppuccin
+// flavour moves to Gogh's port of it, its colors stored beside the id
+// (themes.js migrateThemeId) so it paints at once, catalog unloaded.
+/// The stored settings with a pre-Gogh theme moved, or null when there is
+/// nothing to move. Pure, for tests.
+export function adoptGoghTheme(stored) {
+  const moved = stored && migrateThemeId(stored.theme);
+  return moved ? { ...stored, ...moved } : null;
+}
+
+// Reduce transparency's System / On / Off became the Transparency slider. On
+// was solid and Off the full glass; System leaves the key unset, so it takes
+// the platform's default — full on the Mac, where System frosted unless the
+// OS said otherwise (the OS switch still wins), and solid elsewhere, which is
+// what System was there.
+/// The stored settings with Reduce transparency moved onto the slider, or
+/// null when there is nothing to move. An explicit transparency wins. Pure,
+/// for tests.
+export function adoptTransparency(stored) {
+  if (!stored || stored.reduceTransparency === undefined) return null;
+  const { reduceTransparency, ...rest } = stored;
+  if (reduceTransparency === "on") rest.transparency ??= 0;
+  else if (reduceTransparency === "off") rest.transparency ??= 100;
+  return rest;
+}
+
+for (const adopt of [adoptGoghTheme, adoptTransparency]) {
+  const next = adopt(getUiState().settings);
+  if (next) saveUiState({ settings: next });
+}
+
 let cache = { ...DEFAULTS, ...(getUiState().settings || {}) };
 const listeners = new Set();
 
@@ -318,14 +363,27 @@ export function applyCssSettings() {
   root.style.setProperty("--editor-font-size", `${cache.editorFontSize / 16}rem`);
 }
 
-/// The material the glass surfaces wear: "solid" when transparency is
-/// reduced — asked for here ("on"), or by the OS while following it
-/// ("system", the default, with `systemReduces` its answer) —
-/// else "frost". An unknown stored value follows the system. Pure, for tests.
-export function glassMode(pref, systemReduces) {
-  if (pref === "on") return "solid";
-  if (pref === "off") return "frost";
-  return systemReduces ? "solid" : "frost";
+/// The material the glass surfaces wear: "solid" at a transparency of 0 (or
+/// anything that isn't a positive number), or whenever the OS reduces
+/// transparency (`reduces`, systemReduces' answer) — else "frost". Pure, for
+/// tests.
+export function glassMode(transparency, reduces) {
+  return reduces || !(Number(transparency) > 0) ? "solid" : "frost";
+}
+
+/// How far toward the full frost the glass is drawn at `transparency`
+/// (0–100), as the three percentages index.html's glass recipes mix with:
+/// the sidebar's tint over its solid --bg-alt, and the panels' --bg over
+/// what's behind them, in a dark and a light appearance (80% and 84% at full
+/// glass). index.html's head script paints the same before first paint.
+/// Pure, for tests.
+export function glassMix(transparency) {
+  const t = Math.max(0, Math.min(100, Number(transparency) || 0)) / 100;
+  return {
+    "--glass-mix": `${Math.round(100 * t)}%`,
+    "--panel-mix": `${Math.round(100 - 20 * t)}%`,
+    "--panel-mix-light": `${Math.round(100 - 16 * t)}%`,
+  };
 }
 
 const reduceQuery = globalThis.matchMedia?.("(prefers-reduced-transparency: reduce)") ?? null;
@@ -337,7 +395,7 @@ export const OS_REDUCE_KEY = "termhut.osReduceTransparency";
 
 // AppKit's own answer on the macOS app (src-tauri/src/reduce_transparency.rs),
 // null elsewhere. A WKWebView may not know the media feature — or parse it
-// without following the switch — so "System" there means either says reduce.
+// without following the switch — so either saying reduce counts.
 // Seeded from the last launch's answer so boot doesn't flip once it arrives.
 let osReduces = null;
 try {
@@ -347,26 +405,27 @@ try {
   // no storage: wait for the native answer
 }
 
-/// What "System" means here. Only the macOS app (html.vibrant) has the
-/// desktop's own vibrancy behind the glass, so only there does it follow the
-/// OS. Everywhere else — Linux, where GNOME has no blur to lend a window and
-/// no Reduce transparency switch to read, Windows, the browser — the glass
-/// could only frost the page's painted wall, whose accent glows tint every
-/// theme, so System means solid. Pure, for tests.
-export function systemReduces({ vibrant, mediaReduces, osReduces }) {
-  return !vibrant || !!mediaReduces || osReduces === true;
+/// Whether the OS asks for reduced transparency: the media query (macOS's
+/// switch, as a WebKit page sees it) or AppKit's own answer in the macOS app.
+/// Either forces solid, whatever the slider says. Pure, for tests.
+export function systemReduces({ mediaReduces, osReduces }) {
+  return !!mediaReduces || osReduces === true;
 }
 
-/// Paint the glass mode as html[data-glass] (index.html keys every glass
-/// surface's opaque fallback off `[data-glass="solid"]`). Called at boot and
-/// on a reduceTransparency change; the OS setting is followed live.
+/// Paint the glass as html[data-glass] (index.html keys every glass
+/// surface's opaque fallback off `[data-glass="solid"]`) and how much of it
+/// there is (glassMix). Called at boot and on a transparency change; the OS
+/// setting is followed live.
 export function applyGlass() {
+  paintGlass(cache.transparency);
+}
+
+/// Paint the glass at `transparency` without storing it — what the
+/// Transparency slider shows while it is dragged (settingsModal.js).
+export function paintGlass(transparency) {
   const root = document.documentElement;
-  root.dataset.glass = glassMode(cache.reduceTransparency, systemReduces({
-    vibrant: !!root.classList?.contains("vibrant"),
-    mediaReduces: reduceQuery?.matches,
-    osReduces,
-  }));
+  root.dataset.glass = glassMode(transparency, systemReduces({ mediaReduces: reduceQuery?.matches, osReduces }));
+  for (const [k, v] of Object.entries(glassMix(transparency))) root.style?.setProperty(k, v);
 }
 reduceQuery?.addEventListener?.("change", () => {
   if (typeof document !== "undefined") applyGlass();

@@ -73,23 +73,24 @@ test("the backend is here in the desktop app and over loopback, not across the L
   expect(backendIsHereFor({ hostname: "localhost", mobile: true })).toBe(false);
 });
 
-// The same script paints html[data-glass] from the saved Reduce transparency
-// setting before first paint, by settings.js glassMode's rule.
-test("index.html's pre-paint script sets the glass mode from the saved setting", () => {
+// The same script paints html[data-glass] and the glass mix from the saved
+// Transparency before first paint, by settings.js glassMode / glassMix.
+test("index.html's pre-paint script sets the glass from the saved setting", () => {
   const html = readFileSync(join(import.meta.dir, "../index.html"), "utf8");
   const script = /<script>([\s\S]*?)<\/script>/.exec(html)[1];
-  const run = ({ pref, mq = false, os = null, blob, ua = MAC, platform = "MacIntel" }) => {
+  const run = ({ settings, mq = false, os = null, blob, ua = MAC, platform = "MacIntel" }) => {
     const dataset = {};
+    const props = {};
     const classes = new Set();
     const store = {
-      "termhut.ui.v1": blob ?? JSON.stringify(pref === undefined ? {} : { settings: { reduceTransparency: pref } }),
+      "termhut.ui.v1": blob ?? JSON.stringify(settings === undefined ? {} : { settings }),
       "termhut.osReduceTransparency": os,
     };
     const localStorage = { getItem: (k) => store[k] ?? null };
     const matchMedia = () => ({ matches: mq });
     const window = { __TAURI__: {}, __TAURI_INTERNALS__: {}, matchMedia };
     const document = {
-      documentElement: { dataset, classList: {
+      documentElement: { dataset, style: { setProperty: (k, v) => (props[k] = v) }, classList: {
         add: (...c) => c.forEach((x) => classes.add(x)), remove: (c) => classes.delete(c), contains: (c) => classes.has(c),
       } },
       querySelector: () => null,
@@ -97,18 +98,23 @@ test("index.html's pre-paint script sets the glass mode from the saved setting",
     const navigator = { userAgent: ua, platform, maxTouchPoints: 0 };
     new Function("window", "document", "navigator", "location", "localStorage", "matchMedia", script)(
       window, document, navigator, { search: "" }, localStorage, matchMedia);
-    return dataset.glass;
+    return { glass: dataset.glass, mix: props["--glass-mix"], panel: props["--panel-mix"], light: props["--panel-mix-light"] };
   };
-  expect(run({ pref: "on" })).toBe("solid");
-  expect(run({ pref: "off", mq: true, os: "1" })).toBe("frost");
-  expect(run({ pref: "system" })).toBe("frost");
-  expect(run({ pref: "system", mq: true })).toBe("solid");
-  expect(run({ pref: "system", os: "1" })).toBe("solid");
-  expect(run({})).toBe("frost"); // never saved: the default, system
-  // Off the Mac there is no desktop vibrancy to frost, so System is solid.
+  // The Mac app: never saved is the full glass, unless the OS reduces.
+  expect(run({})).toEqual({ glass: "frost", mix: "100%", panel: "80%", light: "84%" });
+  expect(run({ mq: true }).glass).toBe("solid");
+  expect(run({ os: "1" }).glass).toBe("solid");
+  expect(run({ settings: { transparency: 0 } })).toEqual({ glass: "solid", mix: "0%", panel: "100%", light: "100%" });
+  expect(run({ settings: { transparency: 50 } })).toEqual({ glass: "frost", mix: "50%", panel: "90%", light: "92%" });
+  expect(run({ settings: { transparency: 100 }, os: "1" }).glass).toBe("solid"); // the OS wins
+  // A blob from before the slider.
+  expect(run({ settings: { reduceTransparency: "on" } }).glass).toBe("solid");
+  expect(run({ settings: { reduceTransparency: "off" } }).mix).toBe("100%");
+  expect(run({ settings: { reduceTransparency: "system" } }).glass).toBe("frost");
+  // Off the Mac there is no desktop vibrancy to frost, so the default is solid.
   const linux = { ua: "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/605.1.15 (KHTML, like Gecko)", platform: "Linux aarch64" };
-  expect(run({ ...linux })).toBe("solid");
-  expect(run({ ...linux, pref: "system" })).toBe("solid");
-  expect(run({ ...linux, pref: "off" })).toBe("frost");
-  expect(run({ pref: "system", blob: "{corrupt" })).toBeUndefined(); // settings.js paints it at boot
+  expect(run({ ...linux }).glass).toBe("solid");
+  expect(run({ ...linux, settings: { reduceTransparency: "system" } }).glass).toBe("solid");
+  expect(run({ ...linux, settings: { transparency: 70 } })).toEqual({ glass: "frost", mix: "70%", panel: "86%", light: "89%" });
+  expect(run({ blob: "{corrupt" }).glass).toBeUndefined(); // settings.js paints it at boot
 });

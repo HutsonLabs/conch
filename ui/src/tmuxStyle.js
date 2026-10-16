@@ -16,7 +16,7 @@ export function tmuxStyle() {
       // whatever surface the pane does — glass, solid base or mantle.
       bg: hexOf("--ctp-mantle"),
       fg: hexOf("--ctp-text"),
-      accent: hexOf("--ctp-mauve"),
+      accent: hexOf("--accent"),
       muted: hexOf("--ctp-subtext0"),
       border: hexOf("--ctp-surface1"),
       status: getSetting("tmuxStatus") !== false,

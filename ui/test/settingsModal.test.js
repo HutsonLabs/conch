@@ -668,16 +668,51 @@ test("there is no footer: Done sits in the header, and the resets only in the �
 
 // ---- controls -----------------------------------------------------------------
 
-test("the theme is a set of swatches, one per shipped theme, that switch it", () => {
-  withModal("appearance", () => {
+test("the theme is a grid of cards — Default, then every Gogh theme — that switch it", async () => {
+  const { loadCatalog } = await import("../src/themes.js");
+  await withModalAsync("appearance", async () => {
+    await loadCatalog();
+    await settle();
     const cards = openPane().querySelectorAll(".settings-theme");
-    expect(cards.length).toBeGreaterThan(3);
-    const latte = cards.find((c) => c.dataset.theme === "catppuccin-latte");
+    expect(cards.length).toBe(1251);
+    expect(cards[0].dataset.theme).toBe("default");
+    expect(cards[0].title).toBe("Default");
+    expect(cards[0].getAttribute("aria-checked")).toBe("true");
+    const latte = cards.find((c) => c.dataset.theme === "gogh:catppuccin-latte");
+    // The tooltip names the author; the art carries the six ANSI hues.
+    expect(latte.title).toBe("Catppuccin Latte — Catppuccin");
+    expect(latte.querySelector(".settings-theme-dots").children).toHaveLength(6);
+    expect(latte.querySelector(".settings-theme-name").textContent).toBe("Catppuccin Lattelight");
     latte.click();
-    expect(settingsMod.getSetting("theme")).toBe("catppuccin-latte");
+    expect(settingsMod.getSetting("theme")).toBe("gogh:catppuccin-latte");
+    // The colors go with the id, so the next boot paints it catalog unloaded.
+    expect(settingsMod.getSetting("themeSource")).toMatchObject({ id: "gogh:catppuccin-latte", variant: "light" });
     expect(latte.getAttribute("aria-checked")).toBe("true");
     expect(cards.filter((c) => c.getAttribute("aria-checked") === "true").length).toBe(1);
-    expect(openPane().querySelector(".settings-preview")).not.toBe(null);
+    cards[0].click();
+    expect(settingsMod.getSetting("theme")).toBe("default");
+    expect(settingsMod.getSetting("themeSource")).toBe(null);
+    // No terminal/editor sample any more.
+    expect(openPane().querySelector(".settings-preview")).toBe(null);
+  });
+});
+
+test("the settings search matches theme names, and shows just those cards", async () => {
+  const { loadCatalog } = await import("../src/themes.js");
+  await loadCatalog();
+  await withModalAsync("appearance", async () => {
+    search().value = "gruv";
+    fire(search(), "input");
+    const wrap = results().querySelector(".settings-themes-wrap");
+    expect(wrap).not.toBe(null);
+    const names = wrap.querySelectorAll(".settings-theme").map((c) => c.dataset.theme);
+    expect(names.length).toBeGreaterThan(10);
+    expect(names.every((id) => id.startsWith("gogh:gruvbox"))).toBe(true);
+    expect(names).toContain("gogh:gruvbox-dark");
+    // A word the row itself answers to keeps the whole grid.
+    search().value = "theme";
+    fire(search(), "input");
+    expect(results().querySelector(".settings-themes-wrap").querySelectorAll(".settings-theme")).toHaveLength(1251);
   });
 });
 
@@ -689,38 +724,70 @@ test("the cursor shape is a segmented control", () => {
   });
 });
 
-test("Reduce transparency follows the system by default and can be forced either way", () => {
-  const { glassMode, DEFAULTS } = settingsMod;
-  expect(DEFAULTS.reduceTransparency).toBe("system");
-  expect(glassMode("system", false)).toBe("frost");
-  expect(glassMode("system", true)).toBe("solid");
-  expect(glassMode("on", false)).toBe("solid");
-  expect(glassMode("on", true)).toBe("solid");
-  expect(glassMode("off", true)).toBe("frost");
-  expect(glassMode("off", false)).toBe("frost");
-  expect(glassMode(undefined, true)).toBe("solid"); // unknown → follow the system
-  expect(glassMode("bogus", false)).toBe("frost");
-  // Only the macOS app has real vibrancy behind the glass; elsewhere System is solid.
-  const { systemReduces } = settingsMod;
-  expect(systemReduces({ vibrant: true, mediaReduces: false, osReduces: null })).toBe(false);
-  expect(systemReduces({ vibrant: true, mediaReduces: true, osReduces: null })).toBe(true);
-  expect(systemReduces({ vibrant: true, mediaReduces: false, osReduces: true })).toBe(true);
-  expect(systemReduces({ vibrant: false, mediaReduces: false, osReduces: false })).toBe(true);
+test("Transparency is solid at 0, and the OS's Reduce transparency forces solid", () => {
+  const { glassMode, glassMix, systemReduces, DEFAULTS } = settingsMod;
+  // No html.vibrant under bun: the off-the-Mac default.
+  expect(DEFAULTS.transparency).toBe(0);
+  expect(glassMode(0, false)).toBe("solid");
+  expect(glassMode(1, false)).toBe("frost");
+  expect(glassMode(100, false)).toBe("frost");
+  expect(glassMode(100, true)).toBe("solid");
+  expect(glassMode(undefined, false)).toBe("solid");
+  expect(glassMode("bogus", false)).toBe("solid");
+  expect(glassMix(100)).toEqual({ "--glass-mix": "100%", "--panel-mix": "80%", "--panel-mix-light": "84%" });
+  expect(glassMix(0)).toEqual({ "--glass-mix": "0%", "--panel-mix": "100%", "--panel-mix-light": "100%" });
+  expect(glassMix(50)).toEqual({ "--glass-mix": "50%", "--panel-mix": "90%", "--panel-mix-light": "92%" });
+  expect(glassMix(400)["--glass-mix"]).toBe("100%");
+  expect(systemReduces({ mediaReduces: false, osReduces: null })).toBe(false);
+  expect(systemReduces({ mediaReduces: true, osReduces: null })).toBe(true);
+  expect(systemReduces({ mediaReduces: false, osReduces: true })).toBe(true);
+  expect(systemReduces({ mediaReduces: false, osReduces: false })).toBe(false);
 });
 
-test("Reduce transparency is a segmented row on the Appearance pane, desktop only", () => {
+test("Reduce transparency's old values move onto the slider", () => {
+  const { adoptTransparency } = settingsMod;
+  expect(adoptTransparency({ reduceTransparency: "on", theme: "x" })).toEqual({ transparency: 0, theme: "x" });
+  expect(adoptTransparency({ reduceTransparency: "off" })).toEqual({ transparency: 100 });
+  expect(adoptTransparency({ reduceTransparency: "system" })).toEqual({}); // the platform's default
+  expect(adoptTransparency({ reduceTransparency: "on", transparency: 40 })).toEqual({ transparency: 40 });
+  expect(adoptTransparency({ transparency: 40 })).toBe(null);
+  expect(adoptTransparency(undefined)).toBe(null);
+});
+
+test("a retired theme id moves to Default or to Gogh's port of it", () => {
+  const { adoptGoghTheme } = settingsMod;
+  expect(adoptGoghTheme({ theme: "neutral-light", uiScale: 110 })).toEqual({ theme: "default", themeSource: null, uiScale: 110 });
+  const mocha = adoptGoghTheme({ theme: "catppuccin-mocha" });
+  expect(mocha.theme).toBe("gogh:catppuccin-mocha");
+  expect(mocha.themeSource).toMatchObject({ name: "Catppuccin Mocha", background: "#1e1e2e" });
+  expect(adoptGoghTheme({ theme: "gogh:nord" })).toBe(null);
+  expect(adoptGoghTheme({})).toBe(null);
+  expect(adoptGoghTheme(undefined)).toBe(null);
+});
+
+test("Transparency is a slider first in the Theme card, desktop only", () => {
   withModal("appearance", () => {
-    const seg = [...openPane().querySelectorAll(".settings-seg")]
-      .find((s) => s.getAttribute("aria-label") === "Reduce transparency");
-    expect(seg).toBeTruthy();
-    expect(seg.querySelectorAll(".settings-seg-btn").map((b) => b.dataset.value)).toEqual(["system", "on", "off"]);
-    seg.querySelectorAll(".settings-seg-btn").find((b) => b.dataset.value === "on").click();
-    expect(settingsMod.getSetting("reduceTransparency")).toBe("on");
+    const row = openPane().querySelectorAll(".settings-row").find((r) => r.dataset.key === "transparency");
+    expect(row).toBeTruthy();
+    const card = row.parentNode;
+    expect(card.children[0]).toBe(row);
+    expect(card.children[1].dataset.key).toBe("theme");
+    const input = row.querySelector("input");
+    expect(input.type).toBe("range");
+    expect(row.querySelector(".settings-glass-value").textContent).toBe("Solid");
+    input.value = "60";
+    fire(input, "input");
+    expect(row.querySelector(".settings-glass-value").textContent).toBe("60%");
+    expect(doc.documentElement.dataset.glass).toBe("frost"); // painted while dragging…
+    expect(settingsMod.getSetting("transparency")).toBe(0); // …stored on release
+    fire(input, "change");
+    expect(settingsMod.getSetting("transparency")).toBe(60);
   });
   const phone = mod.forPhone(mod.SECTIONS).flatMap((s) => s.fields.map((f) => f.key));
-  expect(phone).not.toContain("reduceTransparency");
+  expect(phone).not.toContain("transparency");
+  expect(phone).toContain("theme");
+  expect(mod.SECTIONS.flatMap((s) => s.fields.map((f) => f.key))).not.toContain("reduceTransparency");
 });
-
 test("a number's stepper moves by its step and stops at its bounds", () => {
   settingsMod.setSettings({ editorTabSize: 7 });
   withModal("editor", () => {

@@ -84,11 +84,10 @@ export function searchDecorations() {
   };
 }
 
-// ANSI mapping over the active theme's palette slots, per the official
-// Catppuccin terminal ports (bright variants intentionally repeat the normal
-// colors, except the greys). Reads the *computed* values, so it must be
-// re-called — and the result handed back to xterm — after a theme switch;
-// main.js does that on "theme-changed".
+// The 16 ANSI colors are the theme's own (--ansi-0…15, the Gogh source's
+// color_01…16 verbatim, themes.js fromSource). Reads the *computed* values,
+// so it must be re-called — and the result handed back to xterm — after a
+// theme switch; main.js does that on "theme-changed".
 /// `surface` is the token of the surface the terminal sits on: --ctp-mantle
 /// for the phone's #terminal-pane and the quick terminal (quick.html), --ctp-base
 /// for the desktop's panels (the default picks between those two by html.mobile;
@@ -97,7 +96,7 @@ export function terminalTheme(surface = document.documentElement.classList.conta
   const under = v(surface);
   return {
     // Transparent: the panel behind the shell is the background (its glass
-    // tint, or the solid card under Reduce transparency), so the terminal
+    // tint, or the solid card at Transparency 0), so the terminal
     // never paints a box of its own inside it. Needs allowTransparency on the
     // Terminal (terminals.js, quick.js) — without it xterm forces the alpha
     // back to opaque black. Cells with an explicit background still paint it.
@@ -119,21 +118,21 @@ export function terminalTheme(surface = document.documentElement.classList.conta
     scrollbarSliderBackground: rgba(v("--scroll-thumb")),
     scrollbarSliderHoverBackground: rgba(v("--scroll-thumb-hover")),
     scrollbarSliderActiveBackground: rgba(v("--scroll-thumb-active")),
-    black: v("--ctp-surface1"),
-    red: v("--ctp-red"),
-    green: v("--ctp-green"),
-    yellow: v("--ctp-yellow"),
-    blue: v("--ctp-blue"),
-    magenta: v("--ctp-pink"),
-    cyan: v("--ctp-teal"),
-    white: v("--ctp-subtext1"),
-    brightBlack: v("--ctp-surface2"),
-    brightRed: v("--ctp-red"),
-    brightGreen: v("--ctp-green"),
-    brightYellow: v("--ctp-yellow"),
-    brightBlue: v("--ctp-blue"),
-    brightMagenta: v("--ctp-pink"),
-    brightCyan: v("--ctp-teal"),
-    brightWhite: v("--ctp-subtext0"),
+    black: v("--ansi-0"),
+    red: v("--ansi-1"),
+    green: v("--ansi-2"),
+    yellow: v("--ansi-3"),
+    blue: v("--ansi-4"),
+    magenta: v("--ansi-5"),
+    cyan: v("--ansi-6"),
+    white: v("--ansi-7"),
+    brightBlack: v("--ansi-8"),
+    brightRed: v("--ansi-9"),
+    brightGreen: v("--ansi-10"),
+    brightYellow: v("--ansi-11"),
+    brightBlue: v("--ansi-12"),
+    brightMagenta: v("--ansi-13"),
+    brightCyan: v("--ansi-14"),
+    brightWhite: v("--ansi-15"),
   };
 }

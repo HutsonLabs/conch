@@ -88,7 +88,7 @@ window.addEventListener("theme-changed", () => {
 });
 
 const highlight = HighlightStyle.define([
-  { tag: [t.keyword, t.moduleKeyword, t.modifier, t.controlKeyword, t.operatorKeyword], color: "var(--ctp-mauve)" },
+  { tag: [t.keyword, t.moduleKeyword, t.modifier, t.controlKeyword, t.operatorKeyword], color: "var(--magenta)" },
   { tag: [t.name, t.deleted, t.character, t.macroName], color: "var(--ctp-text)" },
   { tag: [t.propertyName], color: "var(--ctp-blue)" },
   { tag: [t.variableName], color: "var(--ctp-text)" },
