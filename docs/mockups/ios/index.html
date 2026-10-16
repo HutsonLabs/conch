@@ -453,7 +453,7 @@ figcaption .try-it{color:hsl(267,84%,81%)}
     <h1>term.hut for <em>iOS 27</em>: glass controls over solid work</h1>
     <p>The desktop got its macOS 27 glass in 26.10.21. This brings the iPhone along in iOS 27's terms. The controls float on Liquid Glass. The work, and every drawer you read in, is solid. A project is one panel whose tabs (terminals, Claude sessions and files alike) sit in a thin glass strip at the bottom. The top bar holds only ‹, the project's name and +.</p>
     <p>Same <code>ui/</code> in Tauri's WKWebView, the same tokens as <code>docs/mockups/sidebar</code>, and the app's own icon set (Tabler strokes, Claude Code's mark from <code>agentIcons.js</code>, the Catppuccin file icons). iOS draws only the status bar and the keyboard. Screens are 390×844 at 1:1. Nothing is side by side on the iPhone or the iPad.</p>
-    <div class="flow">Servers <span>›</span> Projects drawer <span>›</span> panel tabs <span>  ·  ‹ → Projects drawer  ·  name → Files / Changes drawer  ·  every drawer full screen</span></div>
+    <div class="flow">Servers <span>›</span> Projects <span>›</span> panel tabs <span>  ·  ‹ returns to the previous list  ·  name → Files / Changes drawer (full screen)</span></div>
   </div>
 
   <div class="try">
@@ -470,7 +470,7 @@ figcaption .try-it{color:hsl(267,84%,81%)}
   <div class="principles" id="rules">
     <div><h4><span>01</span>Glass controls, solid reading</h4>Buttons, the name capsule, the tab strip, search and the key row are glass. The panel, lists and every drawer are solid, because drawers are for reading. The blur never sits over live xterm rows or over a drawer's text.</div>
     <div><h4><span>02</span>One panel, a thin tab strip</h4>A shell, a Claude session and an open file are all tabs of one panel. Each tab shows its icon and title on one line, in a strip that scrolls sideways. + (new tab) sits at the top right; ⋯ for the active tab sits at the bottom right.</div>
-    <div><h4><span>03</span>Two drawers, always full screen</h4>‹ opens Projects, one view for picking and switching projects. The name opens Files / Changes. Both take the whole screen, solid, and swipe down to close.</div>
+    <div><h4><span>03</span>Lists push, drawers cover</h4>Servers › Projects › panel is a push stack: each level is a list, and ‹ (or an edge swipe) returns to the previous one. The project name opens the Files / Changes drawer, which, like every drawer, takes the full screen, is solid, and swipes down to close.</div>
   </div>
 
   <h2 class="sec" id="iphone">iPhone</h2>
@@ -512,7 +512,7 @@ figcaption .try-it{color:hsl(267,84%,81%)}
           <button class="sx glass" aria-label="Close search"><svg class="i l"><use href="#i-x"/></svg></button>
         </div>
       </div></div>
-      <figcaption><b><span>01</span>Servers</b>Settings and Add server balance each other as two glass circles. The device key lives in Settings. Each server row shows its status and its agents: waiting (yellow) and working (green). Recent projects skip the Projects step.
+      <figcaption><b><span>01</span>Servers</b>Settings and Add server balance each other as two glass circles. The device key lives in Settings. Each server row shows its status and its agents: waiting (yellow) and working (green). Tapping a server pushes its Projects list (03); Recent projects skip that step.
         <ul><li>Search is collapsed to a glass button on the left by default. The notification (where you were: an agent is waiting) sits to its right, at the same height.</li>
         <li class="try-it">Tap the search button: it expands to the stacked layout in 02.</li></ul></figcaption>
     </figure>
@@ -554,43 +554,44 @@ figcaption .try-it{color:hsl(267,84%,81%)}
         <li>Opening a project or file closes search and lands in the panel, with the file as a tab.</li></ul></figcaption>
     </figure>
 
-    <!-- 03 Projects drawer -->
+    <!-- 03 Projects (a pushed list) -->
     <figure>
       <div class="phone"><div class="scr" id="projects">
-        <div class="recede" id="projects-behind"></div>
-        <div class="scrim"></div>
-        <div class="sheet">
-          <div class="grab"></div>
-          <div class="shbar">
-            <button class="gcirc" aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button>
-            <span class="t">Projects</span>
-            <button class="gcirc tint" aria-label="Add a project"><svg class="i"><use href="#i-plus"/></svg></button>
+        <div class="nav">
+          <button class="gcirc glass" aria-label="Back to Servers"><svg class="i"><use href="#i-back"/></svg></button>
+          <span class="sp"></span>
+          <button class="gcirc glass tint" aria-label="Add a project"><svg class="i"><use href="#i-plus"/></svg></button>
+        </div>
+        <div class="edge-t"></div>
+        <div class="scroll">
+          <div class="ltitle" style="margin-bottom:4px">studio</div>
+          <div style="font-size:13px;color:var(--ctp-subtext0);margin:0 4px 16px;display:flex;align-items:center;gap:6px"><i style="width:7px;height:7px;border-radius:50%;background:var(--green)"></i>connected · <span style="font:12px var(--font-mono)">hutson@studio.local</span></div>
+          <div class="slabel" style="margin-top:0">Open</div>
+          <div class="grp">
+            <div class="cell"><span class="tile acc"><svg class="i s"><use href="#i-folder"/></svg></span><span class="tx"><b>term.hut</b><small>main · 4 tabs</small></span><span class="pill w"><i></i>1</span><svg class="i s chev"><use href="#i-chev-r"/></svg></div>
+            <div class="cell"><span class="tile"><svg class="i s"><use href="#i-folder"/></svg></span><span class="tx"><b>sauce</b><small>feat/remote-run · 2 tabs</small></span><span class="pill g"><i></i>2</span><svg class="i s chev"><use href="#i-chev-r"/></svg></div>
           </div>
-          <div class="shbar" style="padding:8px 16px 0">
-            <button class="brn ui"><svg class="i s"><use href="#i-server"/></svg>studio<svg class="i xs"><use href="#i-chev-d"/></svg></button>
-            <span style="font-size:12.5px;color:var(--ctp-subtext0);display:flex;align-items:center;gap:6px"><i style="width:7px;height:7px;border-radius:50%;background:var(--green)"></i>connected</span>
-          </div>
-          <div class="scroll">
-            <div class="slabel" style="margin-top:14px">Open</div>
-            <div class="grp">
-              <div class="cell cur"><span class="tile acc"><svg class="i s"><use href="#i-folder"/></svg></span><span class="tx"><b>term.hut</b><small>main · 4 tabs</small></span><span class="pill w"><i></i>1</span><svg class="i s ck"><use href="#i-check"/></svg></div>
-              <div class="cell"><span class="tile"><svg class="i s"><use href="#i-folder"/></svg></span><span class="tx"><b>sauce</b><small>feat/remote-run · 2 tabs</small></span><span class="pill g"><i></i>2</span></div>
-            </div>
-            <div class="slabel">Recent</div>
-            <div class="grp">
-              <div class="cell"><span class="tile"><svg class="i s"><use href="#i-folder"/></svg></span><span class="tx"><b>excali-rust</b><small>~/code/excali-rust · 3d</small></span></div>
-              <div class="cell"><span class="tile"><svg class="i s"><use href="#i-folder"/></svg></span><span class="tx"><b>dotfiles</b><small>~/dotfiles · 2w</small></span></div>
-            </div>
-            <div class="slabel">Open on other servers</div>
-            <div class="grp">
-              <div class="cell"><span class="tile"><svg class="i s"><use href="#i-folder"/></svg></span><span class="tx"><b>api</b><small>build-box · feat/v2</small></span><span class="pill g"><i></i>1</span></div>
-            </div>
+          <div class="slabel">Recent</div>
+          <div class="grp">
+            <div class="cell"><span class="tile"><svg class="i s"><use href="#i-folder"/></svg></span><span class="tx"><b>excali-rust</b><small>~/code/excali-rust · 3d</small></span><svg class="i s chev"><use href="#i-chev-r"/></svg></div>
+            <div class="cell"><span class="tile"><svg class="i s"><use href="#i-folder"/></svg></span><span class="tx"><b>dotfiles</b><small>~/dotfiles · 2w</small></span><svg class="i s chev"><use href="#i-chev-r"/></svg></div>
           </div>
         </div>
+        <div class="edge-b"></div>
+        <div class="rootbar" data-search="off">
+          <button class="sbtn glass" aria-label="Search"><svg class="i l"><use href="#i-search"/></svg></button>
+          <div class="accy glass">
+            <span class="ic claude"><svg class="i s"><use href="#i-claude"/></svg></span>
+            <span class="tx">term.hut · Claude Code<small>waiting on you · studio</small></span>
+            <span class="go"><svg class="i s"><use href="#i-chev-r"/></svg></span>
+          </div>
+          <div class="sfield glass"><svg class="i"><use href="#i-search"/></svg>Search studio</div>
+          <button class="sx glass" aria-label="Close search"><svg class="i l"><use href="#i-x"/></svg></button>
+        </div>
       </div></div>
-      <figcaption><b><span>03</span>Projects drawer</b>This is the one Projects view. Tapping a server on 01 opens it, and so does ‹ inside a project. It takes the full screen and is solid, while the page behind recedes. It replaces both 26.10's pushed Projects page and the separate switcher.
-        <ul><li>Open lists projects with live tmux sessions and their tab counts. Recent lists folders you've used before. Open on other servers comes last.</li>
-        <li>The studio capsule changes server; + adds a project with the folder picker. Picking a project swaps the panel in place.</li></ul></figcaption>
+      <figcaption><b><span>03</span>Projects</b>A list, pushed from a server on 01. ‹ goes back to Servers, and so does an edge swipe. The large title is the server, with its status and address under it. + adds a project with the folder picker.
+        <ul><li>Open lists projects with live tmux sessions and their tab counts and agents. Recent lists folders you've used before.</li>
+        <li>Tapping a project pushes its panel (04). Search and the notification sit at the bottom, as on Servers.</li></ul></figcaption>
     </figure>
 
     <!-- 04 Panel · Claude tab -->
@@ -626,7 +627,7 @@ figcaption .try-it{color:hsl(267,84%,81%)}
         </div>
         <button class="more glass" aria-label="Tab options"><svg class="i"><use href="#i-dots"/></svg></button>
       </div></div>
-      <figcaption><b><span>04</span>A project: the panel</b>The top bar is ‹ (the Projects drawer), the project's name (Files / Changes) and + (New terminal, New Claude session, Open file…). Below is one solid panel, inset 8px, with 42px bottom corners.
+      <figcaption><b><span>04</span>A project: the panel</b>The top bar is ‹ (back to the Projects list), the project's name (Files / Changes) and + (New terminal, New Claude session, Open file…). Below is one solid panel, inset 8px, with 42px bottom corners.
         <ul><li>The tab strip is thin, 50px: each tab is its icon and title on one line, and the strip scrolls sideways. The icons are the app's own: Claude Code's mark, Tabler's terminal-2 for shells, Catppuccin file icons.</li>
         <li>A dot after the title shows state: waiting (yellow), running (green), unsaved (grey).</li>
         <li>⋯ at the bottom right acts on the active tab. Press and hold a tab to rename, close or reorder it.</li></ul></figcaption>
@@ -685,7 +686,7 @@ figcaption .try-it{color:hsl(267,84%,81%)}
 <span class="gut a"></span>}
 
 <span class="k">export function</span> <span class="f">onBack</span>() {
-  <span class="f">openDrawer</span>(<span class="s">"projects"</span>);
+  <span class="f">pop</span>(); <span class="c">// back to Projects</span>
 }</pre></div>
         </div>
         <div class="ptabs glass" data-scroll="1">
@@ -942,7 +943,7 @@ figcaption .try-it{color:hsl(267,84%,81%)}
         </div>
       </div></div>
       <figcaption><b><span>11</span>New server</b>The same full-screen solid drawer, with × and a mauve ✓ instead of Cancel and Connect. The switch is iOS 27's wider track.
-        <ul><li>Connecting stays in the drawer: the <code>connectStages.js</code> steps replace the form, then the Projects drawer opens on the new server.</li></ul></figcaption>
+        <ul><li>Connecting stays in the drawer: the <code>connectStages.js</code> steps replace the form, then the new server's Projects list is pushed.</li></ul></figcaption>
     </figure>
 
   </div>
@@ -1005,9 +1006,9 @@ figcaption .try-it{color:hsl(267,84%,81%)}
     <section>
       <h3>What changes from 26.10's phone</h3>
       <ul>
-        <li>Two-line title → ‹, the project name and +. ‹ opens the Projects drawer; the name opens Files / Changes.</li>
+        <li>Two-line title → ‹, the project name and +. ‹ returns to the Projects list; the name opens Files / Changes.</li>
         <li>Terminal / Files / Editor segments → one panel with mixed tabs in a thin, scrolling glass strip, with ⋯ at the bottom right.</li>
-        <li>Servers listing every project → Servers, then one Projects drawer (from a server, or from ‹).</li>
+        <li>Servers listing every project → Servers › Projects › panel, each a pushed list, with ‹ back up the stack.</li>
         <li>One fixed key row → two customizable rows, chosen by the active tab: terminal (TUI symbols and combos) and editor (indent, undo, brackets). Settings is the last item in each.</li>
         <li>Key and Settings buttons → one Settings circle opposite Add server. The Search tab → a search button on the left with the notification beside it, stacking when you search.</li>
         <li>Sheets → full-screen, solid drawers. Bars with hairlines → glass circles and capsules.</li>
@@ -1022,7 +1023,7 @@ figcaption .try-it{color:hsl(267,84%,81%)}
       <h3>Where glass goes, and where it doesn't</h3>
       <ul>
         <li><b>Glass:</b> the top bar's circles and name capsule, the tab strip and ⋯, the search button, the notification and search field, and the key row. These are small floating controls over scrolling content, using the desktop's <code>--glass-*</code> tokens.</li>
-        <li><b>Solid:</b> the panel (terminal and editor), lists, and every drawer (Projects, Files / Changes, key row, New server). Drawers use <code>--bg-alt</code> with base cards, so long lists and code read as well as on the desktop.</li>
+        <li><b>Solid:</b> the panel (terminal and editor), lists, and every drawer (Files / Changes, key rows, New server). Drawers use <code>--bg-alt</code> with base cards, so long lists and code read as well as on the desktop.</li>
         <li>The WebGL terminal never sits under glass: its rows end above the tab strip.</li>
       </ul>
     </section>
@@ -1047,7 +1048,7 @@ figcaption .try-it{color:hsl(267,84%,81%)}
       <ul>
         <li>Everything stays under <code>html.mobile</code> in <code>mobile.css</code>; the desktop doesn't change. Keep the ids: <code>#status-path</code> is the name capsule, <code>#sidebar</code> the Files / Changes drawer, <code>#branch-menu</code> opens from its branch capsule, <code>#m-kacc</code> is the key row.</li>
         <li>Panel tabs: the mobile tab strip shows <code>panels.js</code>'s items (agent icon and label from <code>agentIcons.js</code>, <code>fileIcon()</code> for files); splits collapse to one tab per tmux window or file.</li>
-        <li><code>mobileNav.js</code>: Servers root, the Projects and Files drawers (full screen, swipe down to close), search stacking, swipe to stage.</li>
+        <li><code>mobileNav.js</code>: the Servers › Projects › panel stack (‹ and edge swipe go back), the Files / Changes drawer (full screen, swipe down to close), search stacking, swipe to stage.</li>
         <li>Key rows: settings <code>mobile.keyRow.terminal</code> and <code>mobile.keyRow.editor</code> (ordered key ids plus recorded combos), with the defaults drawn in 08 and 09.</li>
         <li>QA: mobile e2e at 390×844 for tab switching and scrolling, both drawers, search stacking and key-row editing; TestFlight screenshots compared against this page.</li>
       </ul>
@@ -1066,8 +1067,8 @@ document.querySelectorAll(".preset").forEach((b) => b.addEventListener("click", 
   for (const el of [stage, ipad]) el.dataset[set] = val;
 }));
 
-// the Servers screen, receding behind the Projects and New server drawers
-for (const id of ["projects-behind", "newsrv-behind"]) {
+// the Servers screen, receding behind the New server drawer
+for (const id of ["newsrv-behind"]) {
   const c = document.getElementById("servers").cloneNode(true);
   c.removeAttribute("id");
   c.querySelector(".rootbar").remove();
