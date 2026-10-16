@@ -1,0 +1,1049 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>term.hut — iOS 27 redesign</title>
+<style>
+@font-face{font-family:'Maple Mono';font-style:normal;font-weight:400;font-display:swap;src:url(https://cdn.jsdelivr.net/fontsource/fonts/maple-mono@5.3.0/latin-400-normal.woff2) format('woff2')}
+@font-face{font-family:'Maple Mono';font-style:normal;font-weight:700;font-display:swap;src:url(https://cdn.jsdelivr.net/fontsource/fonts/maple-mono@5.3.0/latin-700-normal.woff2) format('woff2')}
+/* Catppuccin Mocha + the glass tokens, as in docs/mockups/sidebar and ui/index.html :root */
+:root{
+  --font-mono:"Maple Mono","SF Mono",Menlo,monospace;
+  --font-ui:"Avenir Next",-apple-system,BlinkMacSystemFont,sans-serif;
+  --sf:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",sans-serif; /* system-drawn UI only */
+  --mark:hsl(17,63%,61%);
+}
+.stage,.page-dark{
+  color-scheme:dark;
+  --ctp-rosewater:hsl(10,56%,91%);--ctp-mauve:hsl(267,84%,81%);--ctp-red:hsl(343,81%,75%);
+  --ctp-peach:hsl(23,92%,75%);--ctp-yellow:hsl(41,86%,83%);--ctp-green:hsl(115,54%,76%);
+  --ctp-teal:hsl(170,57%,73%);--ctp-sky:hsl(189,71%,73%);--ctp-blue:hsl(217,92%,76%);--ctp-lavender:hsl(232,97%,85%);
+  --ctp-text:hsl(226,64%,88%);--ctp-subtext1:hsl(227,35%,80%);--ctp-subtext0:hsl(228,24%,72%);
+  --ctp-overlay2:hsl(228,17%,64%);--ctp-overlay1:hsl(230,13%,55%);--ctp-overlay0:hsl(231,11%,47%);
+  --ctp-surface2:hsl(233,12%,39%);--ctp-surface1:hsl(234,13%,31%);--ctp-surface0:hsl(237,16%,23%);
+  --ctp-base:hsl(240,21%,15%);--ctp-mantle:hsl(240,21%,12%);--ctp-crust:hsl(240,23%,9%);
+  /* glass: the controls layer. A smoke tint, a strong blur, a rim of light on top. */
+  --glass-tint:hsla(240,21%,20%,.50);--glass-rim:hsla(0,0%,100%,.16);--glass-edge:hsla(0,0%,100%,.08);
+  --glass-shine:hsla(0,0%,100%,.07);
+  --glass-shadow:0 8px 28px hsla(240,40%,2%,.40),0 1px 2px hsla(240,40%,2%,.35);
+  --sheet-tint:hsla(240,21%,15%,.72);
+  --press:color-mix(in srgb,var(--ctp-text) 12%,transparent);
+}
+.stage[data-theme="light"]{
+  color-scheme:light;
+  --ctp-mauve:hsl(266,85%,58%);--ctp-red:hsl(347,87%,44%);--ctp-peach:hsl(22,99%,52%);
+  --ctp-yellow:hsl(35,77%,49%);--ctp-green:hsl(109,58%,40%);--ctp-teal:hsl(183,74%,35%);
+  --ctp-sky:hsl(197,97%,46%);--ctp-blue:hsl(220,91%,54%);--ctp-lavender:hsl(231,97%,72%);
+  --ctp-text:hsl(234,16%,35%);--ctp-subtext1:hsl(233,13%,41%);--ctp-subtext0:hsl(233,10%,47%);
+  --ctp-overlay2:hsl(232,10%,53%);--ctp-overlay1:hsl(231,10%,59%);--ctp-overlay0:hsl(228,11%,65%);
+  --ctp-surface2:hsl(227,12%,71%);--ctp-surface1:hsl(225,14%,77%);--ctp-surface0:hsl(223,16%,83%);
+  --ctp-base:hsl(220,23%,95%);--ctp-mantle:hsl(220,22%,92%);--ctp-crust:hsl(220,21%,89%);
+  --glass-tint:hsla(0,0%,100%,.56);--glass-rim:hsla(0,0%,100%,.85);--glass-edge:hsla(230,20%,40%,.13);
+  --glass-shine:hsla(0,0%,100%,.30);
+  --glass-shadow:0 8px 26px hsla(230,30%,30%,.16),0 1px 3px hsla(230,30%,30%,.10);
+  --sheet-tint:hsla(220,23%,97%,.74);
+}
+.stage{
+  --bg:var(--ctp-base);--bg-alt:var(--ctp-mantle);--bg-alt-2:var(--ctp-crust);
+  --surface:var(--ctp-surface0);--border:var(--ctp-surface1);--text:var(--ctp-text);
+  --subtext:var(--ctp-subtext1);--accent:var(--ctp-mauve);
+  --accent-sel:color-mix(in srgb,var(--ctp-mauve) 24%,transparent);
+  --green:var(--ctp-green);--red:var(--ctp-red);--yellow:var(--ctp-yellow);--blue:var(--ctp-blue);
+  --on-accent:var(--ctp-crust);
+  /* geometry: a 390×844 screen with 50px corners; everything inset is concentric with it */
+  --R:50px;--inset:8px;--float:21px;
+}
+.stage[data-theme="light"]{--on-accent:#fff}
+
+*{box-sizing:border-box}
+body{margin:0;background:hsl(240,23%,9%);color:hsl(226,64%,88%);font:14px/1.55 var(--font-ui);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+code,kbd{font-family:var(--font-mono)}
+svg{display:block}
+.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.i.s{width:15px;height:15px}.i.xs{width:13px;height:13px}.i.l{width:22px;height:22px}
+
+/* ---------- page chrome (mockup only) ---------- */
+main.page{max-width:1360px;margin:0 auto;padding:40px 28px 110px}
+.hero h1{font-size:30px;line-height:1.15;letter-spacing:-.02em;margin:0 0 10px}
+.hero h1 em{font-style:normal;color:hsl(267,84%,81%)}
+.hero p{color:hsl(228,24%,72%);max-width:860px;margin:0 0 8px}
+.hero code{font-size:12.5px;color:hsl(23,92%,75%)}
+.try{position:sticky;top:0;z-index:60;display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:22px -28px 10px;padding:10px 28px;
+  font-size:12.5px;color:hsl(228,17%,64%);background:hsla(240,23%,9%,.82);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);border-bottom:1px solid hsl(237,16%,17%)}
+.try .lbl{font:600 11px var(--font-ui);text-transform:uppercase;letter-spacing:.06em;color:hsl(230,13%,55%);margin:0 4px 0 10px}
+.try .lbl:first-child{margin-left:0}
+.try a{font:500 12px var(--font-mono);color:hsl(228,17%,64%);text-decoration:none;padding:3px 7px;border-radius:6px}
+.try a:hover{background:hsl(237,16%,23%);color:hsl(226,64%,88%)}
+.try .sp{flex:1}
+.preset{font:500 12px var(--font-ui);padding:4px 11px;border-radius:99px;background:hsl(237,16%,23%);color:hsl(227,35%,80%);border:1px solid hsl(234,13%,31%)}
+.preset:hover{color:hsl(226,64%,88%);border-color:hsl(233,12%,39%)}
+.preset.on{background:hsla(267,84%,81%,.16);border-color:hsla(267,84%,81%,.45);color:hsl(267,84%,81%)}
+h2.sec{font-size:22px;letter-spacing:-.01em;margin:64px 0 6px}
+p.sub{color:hsl(228,24%,72%);margin:0 0 24px;max-width:900px}
+p.sub code,.notes code,figcaption code{font-size:12px;color:hsl(227,35%,80%)}
+.principles{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:22px}
+.principles div{background:hsl(240,21%,12%);border:1px solid hsl(237,16%,20%);border-radius:14px;padding:14px 16px;font-size:13px;color:hsl(228,24%,72%)}
+.principles h4{margin:0 0 6px;font:600 14px var(--font-ui);color:hsl(226,64%,88%)}
+.principles h4 span{color:hsl(267,84%,81%);font-family:var(--font-mono);font-size:12px;margin-right:6px}
+.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(410px,1fr));gap:56px 28px;justify-items:center}
+figure{margin:0;width:410px}
+figcaption{margin-top:16px;font-size:13px;color:hsl(228,24%,72%)}
+figcaption>b:first-child{display:block;color:hsl(226,64%,88%);font-size:15px;margin-bottom:3px}
+figcaption>b:first-child span{font:700 13px var(--font-mono);color:hsl(233,12%,39%);margin-right:8px}
+figcaption ul{margin:6px 0 0;padding-left:18px}
+figcaption li{margin:2px 0}
+figcaption .try-it{color:hsl(267,84%,81%)}
+.notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:20px 32px;margin-top:20px}
+.notes section h3{font-size:14px;margin:0 0 6px;color:hsl(267,84%,81%)}
+.notes section p,.notes section li{font-size:13px;color:hsl(228,24%,72%);margin:0 0 6px}
+.notes section ul{margin:0;padding-left:18px}
+.notes table{border-collapse:collapse;font-size:12.5px;width:100%}
+.notes td,.notes th{border-top:1px solid hsl(237,16%,20%);padding:6px 8px 6px 0;vertical-align:top;color:hsl(228,24%,72%);text-align:left}
+.notes th{color:hsl(226,64%,88%);font-weight:600;border-top:0}
+.before{display:flex;gap:14px;margin-top:10px}
+.before figure{width:auto;margin:0}
+.before img{width:150px;border-radius:18px;border:1px solid hsl(237,16%,23%);display:block}
+.before figcaption{margin-top:6px;font-size:11.5px;text-align:center}
+
+/* ---------- device: iOS draws the status bar, island, home indicator and keyboard ---------- */
+.phone{width:410px;height:864px;border-radius:60px;background:#000;padding:10px;position:relative;
+  box-shadow:0 0 0 1.5px hsl(234,8%,30%),0 0 0 4px #0b0b0f,0 36px 80px -26px hsla(240,40%,2%,.9)}
+.scr{width:390px;height:844px;border-radius:var(--R);background:var(--bg-alt-2);overflow:hidden;position:relative;
+  font-family:var(--font-ui);color:var(--text);user-select:none;font-size:15px;line-height:1.35;isolation:isolate}
+.island{position:absolute;top:11px;left:50%;transform:translateX(-50%);width:124px;height:36px;border-radius:20px;background:#000;z-index:90}
+.status{position:absolute;top:0;left:0;right:0;height:54px;display:flex;align-items:center;justify-content:space-between;padding:6px 32px 0 46px;
+  font:600 16.5px var(--sf);color:var(--text);z-index:89;pointer-events:none}
+.status .r{display:flex;gap:6px;align-items:center}
+.sig{display:flex;gap:1.5px;align-items:flex-end;height:11px}.sig i{width:3px;background:currentColor;border-radius:1px}
+.bat{width:25px;height:12px;border:1.2px solid color-mix(in srgb,currentColor 45%,transparent);border-radius:4px;position:relative}
+.bat::after{content:"";position:absolute;inset:1.5px 5px 1.5px 1.5px;background:currentColor;border-radius:2px}
+.homebar{position:absolute;bottom:8px;left:50%;transform:translateX(-50%);width:138px;height:5px;border-radius:3px;background:var(--text);opacity:.85;z-index:88;pointer-events:none}
+
+/* ---------- glass: the controls layer ----------
+   One recipe for every floating control: tint + blur + saturation, a 1px rim of light on top,
+   a hairline edge, and a soft drop. The ::before shine is the closest a webview gets to the
+   lensed highlight on real Liquid Glass. Reduce transparency swaps it for --bg-alt. */
+.glass{position:relative;background:var(--glass-tint);
+  -webkit-backdrop-filter:blur(18px) saturate(185%);backdrop-filter:blur(18px) saturate(185%);
+  box-shadow:inset 0 1px 0 var(--glass-rim),inset 0 0 0 .5px var(--glass-edge),var(--glass-shadow)}
+.glass::before{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
+  background:linear-gradient(180deg,var(--glass-shine),transparent 46%)}
+.stage[data-glass="solid"] .glass{background:var(--bg-alt);-webkit-backdrop-filter:none;backdrop-filter:none;
+  box-shadow:inset 0 0 0 1px var(--border),0 4px 14px hsla(240,40%,2%,.25)}
+.stage[data-glass="solid"] .glass::before{display:none}
+/* prominent: the primary action, tinted with the accent (glassProminent) */
+.glass.tint{background:color-mix(in srgb,var(--accent) 86%,transparent);color:var(--on-accent)}
+.stage[data-glass="solid"] .glass.tint{background:var(--accent)}
+
+.gcirc{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;color:var(--text);flex:none}
+.gcap{height:44px;border-radius:22px;display:flex;align-items:center;padding:0 4px;flex:none}
+.gcap>button{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;color:var(--text)}
+.badge{position:absolute;top:-3px;right:-3px;min-width:18px;height:18px;padding:0 5px;border-radius:9px;
+  font:700 10.5px/18px var(--font-mono);text-align:center;background:var(--yellow);color:var(--ctp-crust);box-shadow:0 0 0 2px var(--bg-alt-2)}
+
+/* scroll edge effect: content softens into a blur under the bars instead of hitting a hairline */
+.edge-t,.edge-b{position:absolute;left:0;right:0;z-index:15;pointer-events:none;
+  -webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
+.edge-t{top:0;height:124px;background:linear-gradient(var(--bg-alt-2) 55%,transparent);
+  -webkit-mask-image:linear-gradient(#000 62%,transparent);mask-image:linear-gradient(#000 62%,transparent)}
+.edge-b{bottom:0;height:150px;background:linear-gradient(transparent,color-mix(in srgb,var(--bg-alt-2) 80%,transparent) 70%);
+  -webkit-mask-image:linear-gradient(transparent,#000 55%);mask-image:linear-gradient(transparent,#000 55%)}
+
+/* ---------- navigation layer ---------- */
+.nav{position:absolute;top:56px;left:16px;right:16px;height:48px;display:flex;align-items:center;gap:8px;z-index:30}
+.nav .sp{flex:1}
+.navtitle{position:absolute;top:56px;left:80px;right:80px;height:48px;display:flex;align-items:center;justify-content:center;z-index:31;
+  font:600 16px var(--font-ui);opacity:0;transition:opacity .2s;pointer-events:none}
+.scr[data-min] .navtitle{opacity:1}
+.scroll{position:absolute;inset:0;overflow-y:auto;overflow-x:hidden;padding:108px 16px 280px;scrollbar-width:none;z-index:1}
+.scroll::-webkit-scrollbar{display:none}
+.ltitle{font:700 33px/1.1 var(--font-ui);letter-spacing:-.02em;margin:0 4px 14px;transition:opacity .2s}
+.scr[data-min] .ltitle{opacity:0}
+
+/* inset grouped lists: base cards on the crust ground, 24px corners */
+.grp{background:var(--bg);border-radius:24px;overflow:hidden;box-shadow:inset 0 0 0 .5px var(--glass-edge)}
+.cell{display:flex;align-items:center;gap:12px;min-height:58px;padding:9px 16px;position:relative;color:var(--text)}
+.cell+.cell::before{content:"";position:absolute;top:0;left:60px;right:0;border-top:.5px solid var(--border)}
+.cell.flat+.cell::before,.cell.flat::before{left:16px}
+.cell .tx{flex:1;min-width:0}
+.cell .tx b{display:block;font-weight:600;font-size:15.5px}
+.cell .tx small{display:block;font:12px var(--font-mono);color:var(--ctp-subtext0);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+.cell .val{color:var(--ctp-subtext0);font-size:15px}
+.cell .val.mono{font:14px var(--font-mono);color:var(--text)}
+.cell .chev{color:var(--ctp-overlay0)}
+.cell.pressed{background:var(--press)}
+.tile{width:32px;height:32px;border-radius:10px;display:grid;place-items:center;flex:none;background:var(--surface);color:var(--subtext)}
+.tile.acc{background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--accent)}
+.shead{display:flex;align-items:center;gap:9px;margin:20px 8px 8px;font:600 14px var(--font-ui);color:var(--text)}
+.shead:first-of-type{margin-top:4px}
+.shead .r{margin-left:auto;font:400 12.5px var(--font-ui);color:var(--ctp-subtext0);display:flex;align-items:center;gap:4px}
+.shead.off{color:var(--ctp-subtext0)}
+.slabel{font:600 12px var(--font-ui);text-transform:uppercase;letter-spacing:.06em;color:var(--ctp-overlay1);margin:22px 16px 7px}
+.srv{position:relative;display:inline-flex;color:var(--subtext)}
+.srv i{position:absolute;right:-3px;bottom:-3px;width:8px;height:8px;border-radius:50%;background:var(--ctp-overlay0);box-shadow:0 0 0 2px var(--bg-alt-2)}
+.srv.ok i{background:var(--green)}
+.pill{font:700 11px var(--font-mono);padding:2px 8px;border-radius:99px;display:inline-flex;align-items:center;gap:4px}
+.pill.w{background:color-mix(in srgb,var(--yellow) 20%,transparent);color:var(--yellow)}
+.pill.g{background:color-mix(in srgb,var(--green) 18%,transparent);color:var(--green)}
+.pill i{width:6px;height:6px;border-radius:50%;background:currentColor}
+
+/* ---------- tab bar: a floating capsule, Search split off as its own circle ---------- */
+.tabbar{position:absolute;left:var(--float);bottom:var(--float);height:62px;z-index:40;display:flex;
+  right:calc(var(--float) + 62px + 10px);transition:right .42s cubic-bezier(.32,.72,0,1),height .42s cubic-bezier(.32,.72,0,1)}
+.tabs{flex:1;border-radius:31px;display:flex;padding:4px;gap:2px}
+.tabs .tab{flex:1;border-radius:27px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;
+  font:600 10.5px var(--font-ui);color:var(--text);position:relative;min-width:0}
+.tabs .tab.on{color:var(--accent);background:color-mix(in srgb,var(--text) 10%,transparent)}
+.tabs .tab .i{width:23px;height:23px}
+.searchbtn{position:absolute;right:var(--float);bottom:var(--float);width:62px;height:62px;border-radius:50%;z-index:40;
+  display:grid;place-items:center;color:var(--text);transition:all .42s cubic-bezier(.32,.72,0,1)}
+/* the accessory: where you were, riding above the tab bar */
+.accy{position:absolute;left:var(--float);right:var(--float);bottom:calc(var(--float) + 62px + 10px);height:52px;border-radius:26px;z-index:39;
+  display:flex;align-items:center;gap:10px;padding:0 6px 0 8px;transition:all .42s cubic-bezier(.32,.72,0,1)}
+.accy .ic{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;background:color-mix(in srgb,var(--text) 9%,transparent);color:var(--text);flex:none;position:relative}
+.accy .ic::after{content:"";position:absolute;right:1px;top:1px;width:10px;height:10px;border-radius:50%;background:var(--yellow);box-shadow:0 0 0 2px var(--bg)}
+.accy .tx{flex:1;min-width:0;font:600 14px var(--font-ui);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.accy .tx small{display:block;font:500 12px var(--font-ui);color:var(--yellow);overflow:hidden;text-overflow:ellipsis}
+.accy .go{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;color:var(--text)}
+/* scrolled: the bar shrinks to its selected tab and the accessory drops inline between it and Search */
+.scr[data-min] .tabbar{right:calc(390px - var(--float) - 52px);height:52px}
+.scr[data-min] .tabs .tab span{display:none}
+.scr[data-min] .searchbtn{width:52px;height:52px}
+.scr[data-min] .accy{left:calc(var(--float) + 52px + 8px);right:calc(var(--float) + 52px + 8px);bottom:var(--float);height:52px}
+.scr[data-min] .accy .tx small{display:none}
+
+/* ---------- a project: crumb capsule on top, solid pane, glass toolbar ---------- */
+.crumbs{height:44px;border-radius:22px;display:flex;align-items:center;padding:0 4px;min-width:0;flex:1}
+.crumb{height:36px;display:flex;align-items:center;gap:6px;padding:0 9px;border-radius:18px;font-size:14px;font-weight:500;color:var(--subtext);white-space:nowrap;min-width:0}
+.crumb.cur{color:var(--text);font-weight:600}
+.crumb[aria-expanded="true"]{background:color-mix(in srgb,var(--text) 11%,transparent);color:var(--text)}
+.crumb .mono{font-family:var(--font-mono);font-size:13px;font-weight:400}
+.crumb .dot{width:7px;height:7px;border-radius:50%;background:var(--green);flex:none}
+.crumbs .sep{color:var(--ctp-overlay0);font-size:12px;margin:0 1px;flex:none}
+.crumbs .stat{font:11.5px var(--font-mono);color:var(--yellow);margin-left:2px}
+
+/* the work: a solid pane, inset 8px so its bottom corners are concentric with the screen's */
+.pane{position:absolute;left:var(--inset);right:var(--inset);top:112px;bottom:var(--inset);z-index:2;
+  border-radius:22px 22px calc(var(--R) - var(--inset)) calc(var(--R) - var(--inset));overflow:hidden;
+  background:var(--bg);box-shadow:inset 0 1px 0 color-mix(in srgb,var(--glass-rim) 50%,transparent),inset 0 0 0 .5px var(--glass-edge);
+  display:flex;flex-direction:column}
+.ph{height:42px;flex:none;display:flex;align-items:center;gap:2px;padding:0 6px 0 8px;border-bottom:.5px solid color-mix(in srgb,var(--border) 70%,transparent);overflow:hidden}
+.ph .t{height:30px;display:flex;align-items:center;gap:6px;padding:0 11px;border-radius:15px;font-size:13px;font-weight:500;color:var(--ctp-overlay2);white-space:nowrap}
+.ph .t.on{background:var(--surface);color:var(--text)}
+.ph .t .dot{width:7px;height:7px;border-radius:50%}
+.ph .sp{flex:1}
+.ph .add{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;color:var(--ctp-overlay2)}
+.ph .lsp{font-size:11.5px;color:var(--ctp-overlay1);display:flex;align-items:center;gap:5px;padding:0 6px;white-space:nowrap}
+.ph .lsp i{width:6px;height:6px;border-radius:50%;background:var(--green)}
+/* rows stop above the toolbar: the glass floats over the pane's own padding, never over live xterm rows */
+.term{flex:1;padding:12px 14px 104px;font:12px/1.62 var(--font-mono);color:var(--subtext);overflow:hidden;white-space:pre}
+.term .p{color:var(--accent)}.term .ok{color:var(--green)}.term .dim{color:var(--ctp-overlay1)}.term .y{color:var(--yellow)}
+.term .b{color:var(--blue)}.term .w{color:var(--text)}.term .pk{color:var(--ctp-peach)}
+.term .box{display:block;border:1px solid var(--ctp-surface2);border-radius:6px;padding:4px 8px;margin:4px 0;white-space:pre}
+.term .sel{color:var(--accent)}
+.tcur{display:inline-block;width:7px;height:15px;background:var(--text);vertical-align:-3px;animation:blink 1.1s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+.code{flex:1;display:flex;font:12px/1.62 var(--font-mono);overflow:hidden;padding-bottom:104px}
+.code .ln{padding:12px 8px 0 12px;color:var(--ctp-overlay0);text-align:right;white-space:pre}
+.code pre{margin:0;padding:12px 10px 0 6px;color:var(--text);white-space:pre;font:inherit}
+.code .hl{background:color-mix(in srgb,var(--text) 6%,transparent);display:inline-block;width:100%}
+.k{color:var(--accent)}.s{color:var(--green)}.c{color:var(--ctp-overlay1);font-style:italic}.f{color:var(--blue)}.n{color:var(--ctp-peach)}
+.gut{display:inline-block;width:3px;height:1.62em;vertical-align:top;margin-right:5px;border-radius:2px}
+.gut.m{background:var(--yellow)}.gut.a{background:var(--green)}
+
+.ptool{position:absolute;left:var(--float);right:var(--float);bottom:var(--float);height:58px;z-index:40;display:flex;gap:10px}
+.ptool .gcirc{width:58px;height:58px}
+.gseg{flex:1;border-radius:29px;display:grid;grid-template-columns:1fr 1fr;padding:4px;position:relative}
+.gseg .th{position:absolute;top:4px;bottom:4px;left:4px;width:calc(50% - 4px);border-radius:25px;z-index:0;
+  background:color-mix(in srgb,var(--text) 12%,transparent);box-shadow:inset 0 1px 0 var(--glass-rim);
+  transition:transform .42s cubic-bezier(.32,.72,0,1)}
+.gseg[data-at="1"] .th{transform:translateX(100%)}
+.gseg button{position:relative;z-index:1;display:flex;align-items:center;justify-content:center;gap:7px;font:600 14px var(--font-ui);color:var(--ctp-subtext0);border-radius:25px;transition:color .2s}
+.gseg button.on{color:var(--text)}
+.gseg button.on .i{color:var(--accent)}
+
+/* ---------- sheets: the desktop sidebar, as a detented sheet ----------
+   Medium detent floats inset (concentric with the screen); large runs edge to edge. */
+.scrim{position:absolute;inset:0;z-index:45;background:hsla(240,30%,3%,.32)}
+.stage[data-theme="light"] .scrim{background:hsla(230,30%,20%,.18)}
+.sheet{position:absolute;z-index:50;left:var(--inset);right:var(--inset);bottom:var(--inset);top:372px;border-radius:calc(var(--R) - var(--inset));
+  display:flex;flex-direction:column;overflow:hidden;
+  background:var(--sheet-tint);-webkit-backdrop-filter:blur(36px) saturate(180%);backdrop-filter:blur(36px) saturate(180%);
+  box-shadow:inset 0 1px 0 var(--glass-rim),inset 0 0 0 .5px var(--glass-edge),0 -10px 40px hsla(240,40%,2%,.35)}
+.sheet.lg{left:0;right:0;bottom:0;top:62px;border-radius:38px 38px var(--R) var(--R)}
+.stage[data-glass="solid"] .sheet{background:var(--bg-alt);-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:inset 0 0 0 1px var(--border),0 -10px 40px hsla(240,40%,2%,.35)}
+.grab{width:38px;height:5px;border-radius:3px;background:color-mix(in srgb,var(--text) 22%,transparent);margin:7px auto 0;flex:none}
+.shbar{display:flex;align-items:center;gap:8px;padding:10px 14px 4px;flex:none}
+.shbar .t{flex:1;text-align:center;font:600 17px var(--font-ui)}
+.sseg{margin:10px 14px 6px;display:grid;grid-template-columns:1fr 1fr;padding:3px;border-radius:99px;flex:none;
+  background:color-mix(in srgb,var(--text) 8%,transparent);position:relative}
+.sseg button{position:relative;z-index:1;height:34px;border-radius:99px;display:flex;align-items:center;justify-content:center;gap:7px;
+  font:600 14px var(--font-ui);color:var(--ctp-subtext0);transition:color .2s}
+.sseg button.on{color:var(--text)}
+.sseg .thumb{position:absolute;top:3px;bottom:3px;left:3px;width:calc(50% - 3px);border-radius:99px;
+  background:color-mix(in srgb,var(--bg) 75%,transparent);box-shadow:0 1px 4px hsla(240,40%,2%,.25),inset 0 1px 0 var(--glass-rim);
+  transition:transform .42s cubic-bezier(.32,.72,0,1)}
+.stage[data-theme="light"] .sseg .thumb{background:#fff}
+.sseg[data-at="1"] .thumb{transform:translateX(100%)}
+.count{font:700 10.5px var(--font-mono);padding:1px 6px;border-radius:99px;background:color-mix(in srgb,var(--yellow) 22%,transparent);color:var(--yellow)}
+.sbody{flex:1;min-height:0;overflow:hidden;padding:2px 10px 10px}
+.sec{display:flex;align-items:center;gap:6px;margin:12px 8px 4px;font:600 11.5px var(--font-ui);text-transform:uppercase;letter-spacing:.07em;color:var(--ctp-overlay1)}
+.sec .sp{flex:1}
+.sec button{color:var(--accent);text-transform:none;letter-spacing:0;font:600 13px var(--font-ui)}
+/* tree rows: the desktop's rows at touch height */
+.row{display:flex;align-items:center;gap:8px;height:40px;padding:0 10px;border-radius:12px;color:var(--subtext);white-space:nowrap;font-size:15px;position:relative}
+.row.sel{background:var(--accent-sel);color:var(--text)}
+.row .chv{width:14px;flex:none;color:var(--ctp-overlay1);transition:transform .18s}
+.row.dir.open .chv{transform:rotate(90deg)}
+.row .ic{width:16px;flex:none;display:grid;place-items:center;color:var(--ctp-overlay2)}
+.row .ic i{width:9px;height:9px;border-radius:3px}
+.row .nm{overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0}
+.row.dir .nm{color:var(--text)}
+.row .g{font:700 11px var(--font-mono);flex:none}
+.row .dirty{width:6px;height:6px;border-radius:50%;background:var(--yellow);opacity:.8}
+.g.M{color:var(--yellow)}.g.A{color:var(--green)}.g.U{color:var(--ctp-teal)}.g.D{color:var(--red)}
+.row .path{color:var(--ctp-overlay1);font-size:12.5px;overflow:hidden;text-overflow:ellipsis}
+.row.dim .nm{opacity:.5}
+/* a row mid-swipe: stage and discard, capsules as iOS 27 draws swipe actions */
+.swipe{position:relative;height:40px;margin:0}
+.swipe .row{position:absolute;top:0;bottom:0;left:0;right:156px;background:color-mix(in srgb,var(--text) 6%,transparent)}
+.swipe .row .path{display:none}
+.swipe .acts{position:absolute;right:0;top:0;bottom:0;display:flex;gap:6px;align-items:center}
+.swipe .acts button{height:36px;padding:0 13px;border-radius:18px;font:600 13px var(--font-ui);display:flex;align-items:center;gap:5px}
+.swipe .acts .stg{background:var(--green);color:var(--ctp-crust)}
+.swipe .acts .dsc{background:var(--red);color:var(--ctp-crust)}
+.stage[data-theme="light"] .swipe .acts button{color:#fff}
+.commit{margin:6px 4px 6px;border-radius:22px;background:color-mix(in srgb,var(--bg) 70%,transparent);box-shadow:inset 0 0 0 .5px var(--glass-edge);padding:12px}
+.commit .msg{font-size:15px;line-height:1.4;min-height:44px;color:var(--text)}
+.commit .msg .ph-t{color:var(--ctp-overlay1)}
+.commit .bar{display:flex;gap:8px;align-items:center;margin-top:8px}
+.commit .primary{flex:1;height:42px;border-radius:21px;background:var(--accent);color:var(--on-accent);font:600 15px var(--font-ui)}
+.commit .round{width:42px;height:42px;border-radius:50%;display:grid;place-items:center;color:var(--subtext);background:color-mix(in srgb,var(--text) 8%,transparent)}
+/* sheet foot: Filter, New and ⋯, the desktop's bottom bar; on iOS 27 search lives at the bottom anyway */
+.sfoot{flex:none;display:flex;align-items:center;gap:8px;padding:10px 14px 14px}
+.field{flex:1;min-width:0;height:44px;display:flex;align-items:center;gap:8px;padding:0 14px;border-radius:22px;
+  background:color-mix(in srgb,var(--text) 8%,transparent);color:var(--ctp-overlay1);font-size:15px}
+.field .q{color:var(--text)}
+.field .caret{display:inline-block;width:2px;height:20px;background:var(--accent);margin-left:-6px;animation:blink 1.1s steps(1) infinite}
+.sfoot .gcirc{width:44px;height:44px;background:color-mix(in srgb,var(--text) 8%,transparent)}
+
+/* ---------- menus: glass popovers that grow out of the control ---------- */
+.menu{position:absolute;z-index:60;width:262px;padding:8px;border-radius:26px;
+  background:color-mix(in srgb,var(--bg) 66%,transparent);
+  -webkit-backdrop-filter:blur(34px) saturate(190%);backdrop-filter:blur(34px) saturate(190%);
+  box-shadow:inset 0 1px 0 var(--glass-rim),inset 0 0 0 .5px var(--glass-edge),0 22px 60px hsla(240,40%,2%,.5);
+  transform-origin:30% top;animation:grow .32s cubic-bezier(.32,.72,0,1)}
+@keyframes grow{from{opacity:0;transform:scale(.6,.2)}}
+.stage[data-glass="solid"] .menu{background:var(--bg-alt);-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:inset 0 0 0 1px var(--border),0 22px 60px hsla(240,40%,2%,.5)}
+.menu .mh{font:600 11.5px var(--font-ui);text-transform:uppercase;letter-spacing:.07em;color:var(--ctp-overlay1);padding:8px 12px 4px}
+.menu .mi{display:flex;align-items:center;gap:10px;width:100%;height:42px;padding:0 12px;border-radius:14px;font-size:15px;color:var(--text);text-align:left}
+.menu .mi.hov{background:var(--accent-sel)}
+.menu .mi .r{margin-left:auto;font-size:12px;color:var(--ctp-overlay1);font-family:var(--font-mono)}
+.menu .mi .mono{font-family:var(--font-mono);font-size:14px}
+.menu .mi.cur::after{content:"";margin-left:auto;width:14px;height:14px;background:var(--accent);
+  -webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12l5 5l10 -10'/%3E%3C/svg%3E") center/contain no-repeat;
+  mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12l5 5l10 -10'/%3E%3C/svg%3E") center/contain no-repeat}
+.menu .mi .i{color:var(--subtext)}
+.menu hr{border:0;border-top:.5px solid var(--border);margin:6px 8px}
+
+/* ---------- keyboard: iOS draws it (glass, rounded, floating); term.hut docks the key row on it ---------- */
+.kbd{position:absolute;left:0;right:0;bottom:0;height:332px;z-index:70;border-radius:34px 34px var(--R) var(--R);padding:10px 4px 0;
+  background:color-mix(in srgb,var(--ctp-surface0) 62%,transparent);-webkit-backdrop-filter:blur(30px) saturate(180%);backdrop-filter:blur(30px) saturate(180%);
+  box-shadow:inset 0 1px 0 var(--glass-rim);font-family:var(--sf)}
+.stage[data-theme="light"] .kbd{background:hsla(220,20%,86%,.78)}
+.kbd .kr{display:flex;justify-content:center;gap:6px;margin-bottom:11px}
+.kbd .k{width:32px;height:44px;border-radius:9px;display:grid;place-items:center;font-size:21px;color:var(--text);
+  background:color-mix(in srgb,var(--ctp-surface2) 55%,transparent);box-shadow:0 1px 0 hsla(240,40%,2%,.35)}
+.stage[data-theme="light"] .kbd .k{background:#fff}
+.kbd .k.w{width:44px;font-size:15px}.kbd .k.sp{width:184px;font-size:15px}.kbd .k.rt{width:88px;font-size:15px}
+.kbd .k.dk{background:color-mix(in srgb,var(--ctp-surface1) 50%,transparent)}
+.stage[data-theme="light"] .kbd .k.dk{background:hsl(222,14%,74%)}
+.kbd .kb{display:flex;justify-content:space-between;padding:4px 26px 0;color:var(--subtext)}
+.keyrow{position:absolute;left:var(--inset);right:var(--inset);bottom:342px;height:48px;z-index:71;display:flex;gap:8px}
+.keyrow .keys{flex:1;min-width:0;border-radius:24px;display:flex;align-items:center;gap:2px;padding:0 5px;overflow:hidden}
+.keyrow .keys button{height:38px;min-width:38px;padding:0 9px;border-radius:19px;font:500 14px var(--font-mono);color:var(--text);flex:none;display:grid;place-items:center}
+.keyrow .keys button.on{background:var(--accent);color:var(--on-accent)}
+.keyrow .keys .bar{width:.5px;height:22px;background:var(--border);margin:0 3px;flex:none}
+.keyrow .gcirc{width:48px;height:48px}
+
+/* ---------- forms in sheets ---------- */
+.fcell{display:flex;align-items:center;gap:12px;min-height:50px;padding:0 16px;position:relative}
+.fcell+.fcell::before{content:"";position:absolute;top:0;left:16px;right:0;border-top:.5px solid var(--border)}
+.fcell .lb{width:78px;color:var(--text);flex:none}
+.fcell .v{flex:1;font:14.5px var(--font-mono);color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fcell .v.ph-t{color:var(--ctp-overlay1)}
+.fcell .tx{flex:1}
+.fcell .tx small{display:block;font-size:12.5px;color:var(--ctp-subtext0)}
+.radio{width:22px;height:22px;border-radius:50%;border:1.5px solid var(--ctp-overlay0);flex:none}
+.radio.on{border:7px solid var(--accent)}
+/* iOS 27 switch: a wider track and a glass knob */
+.sw{width:62px;height:28px;border-radius:14px;background:var(--ctp-surface1);position:relative;flex:none}
+.sw::after{content:"";position:absolute;left:2px;top:2px;width:38px;height:24px;border-radius:12px;background:#fff;box-shadow:0 2px 6px hsla(240,40%,2%,.3)}
+.sw.on{background:var(--green)}.sw.on::after{left:22px}
+.sheet .grp{background:color-mix(in srgb,var(--bg) 80%,transparent)}
+.sheet .scroll{padding:0 16px 40px;position:relative;inset:auto;flex:1}
+
+/* ---------- iPad: the Mac layout under iPadOS 27 ---------- */
+.ipad-wrap{display:flex;justify-content:center;margin-top:10px}
+.ipad{width:1218px;height:858px;border-radius:44px;background:#000;padding:19px;transform:scale(.86);transform-origin:top center;margin-bottom:-120px;
+  box-shadow:0 0 0 1.5px hsl(234,8%,30%),0 0 0 4px #0b0b0f,0 40px 90px -30px hsla(240,40%,2%,.9)}
+.ipad .scr{width:1180px;height:820px;border-radius:26px;--R:26px;font-size:13px}
+.ipad .status{height:30px;padding:2px 26px 0;font-size:13px}
+.ipad .sb{position:absolute;left:0;top:0;bottom:0;width:280px;z-index:4;display:flex;flex-direction:column;
+  background:color-mix(in srgb,var(--bg-alt) 92%,transparent);box-shadow:inset -.5px 0 0 var(--glass-edge)}
+.ipad .wctl{position:absolute;left:24px;top:46px;display:flex;gap:8px;z-index:6}
+.ipad .wctl i{width:13px;height:13px;border-radius:50%}
+.ipad .wctl i:nth-child(1){background:#ff5f57}.ipad .wctl i:nth-child(2){background:#febc2e}.ipad .wctl i:nth-child(3){background:#28c840}
+.ipad .sbtop{height:78px;flex:none;position:relative}
+.ipad .sbtop .gcirc{position:absolute;right:12px;top:34px;width:36px;height:36px}
+.ipad .sseg{margin:4px 14px 6px}
+.ipad .sseg button{height:30px;font-size:13px}
+.ipad .row{height:32px;font-size:13.5px;border-radius:9px}
+.ipad .sfoot .field{height:36px;font-size:13px}
+.ipad .sfoot .gcirc{width:36px;height:36px}
+.ipad .mainc{position:absolute;left:288px;right:8px;top:30px;bottom:8px;display:flex;flex-direction:column}
+.ipad .tbar{height:52px;flex:none;display:flex;align-items:center;gap:10px}
+.ipad .tbar .sp{flex:1}
+.ipad .crumbs{flex:none;height:38px}
+.ipad .crumb{height:30px;font-size:13px}
+.ipad .lspt{font-size:12px;color:var(--ctp-overlay1);display:flex;align-items:center;gap:5px}
+.ipad .lspt i{width:6px;height:6px;border-radius:50%;background:var(--green)}
+.ipad .gcap{height:38px}.ipad .gcap>button{width:34px;height:34px}
+.ipad .panes{flex:1;display:flex;gap:8px;min-height:0}
+.ipad .pane{position:relative;inset:auto;flex:1;border-radius:14px 14px 18px 18px}
+.ipad .term,.ipad .code{padding-bottom:12px;font-size:12.5px}
+</style>
+<style>*{backdrop-filter:none!important;-webkit-backdrop-filter:none!important;animation:none!important}</style></head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-server" viewBox="0 0 24 24"><path d="M3 7a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v2a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3zM3 15a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v2a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3zM7 8v.01M7 16v.01"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><path d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0-14 0m18 11l-6-6"/></symbol>
+    <symbol id="i-chev-r" viewBox="0 0 24 24"><path d="M9 6l6 6l-6 6"/></symbol>
+    <symbol id="i-chev-l" viewBox="0 0 24 24"><path d="M15 6l-6 6l6 6"/></symbol>
+    <symbol id="i-chev-d" viewBox="0 0 24 24"><path d="M6 9l6 6l6 -6"/></symbol>
+    <symbol id="i-dots" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3.2"/></symbol>
+    <symbol id="i-sidebar" viewBox="0 0 24 24"><path d="M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z"/><path d="M9 4v16"/><path d="M5.5 8h1.5M5.5 11h1.5"/></symbol>
+    <symbol id="i-term" viewBox="0 0 24 24"><path d="M5 7l5 5l-5 5M12 19h7"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="M14 3v4a1 1 0 0 0 1 1h4M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2zM10 13l-1 2l1 2M14 13l1 2l-1 2"/></symbol>
+    <symbol id="i-kbd" viewBox="0 0 24 24"><path d="M2 8a2 2 0 0 1 2 -2h16a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-16a2 2 0 0 1 -2 -2zM6 10v.01M10 10v.01M14 10v.01M18 10v.01M6 14v.01M18 14v.01M10 14h4"/></symbol>
+    <symbol id="i-kbd-down" viewBox="0 0 24 24"><path d="M2 5a2 2 0 0 1 2 -2h16a2 2 0 0 1 2 2v7a2 2 0 0 1 -2 2h-16a2 2 0 0 1 -2 -2zM6 7v.01M10 7v.01M14 7v.01M18 7v.01M9 11h6M9 18l3 3l3 -3"/></symbol>
+    <symbol id="i-files" viewBox="0 0 24 24"><path d="M9 6h11M12 12h8M15 18h5M5 6v.01M8 12v.01M11 18v.01"/></symbol>
+    <symbol id="i-changes" viewBox="0 0 24 24"><path d="M5 18a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M5 6a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M15 6a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M7 8v8M9 18h6a2 2 0 0 0 2 -2v-5M14 14l3 -3l3 3"/></symbol>
+    <symbol id="i-branch" viewBox="0 0 24 24"><path d="M5 18a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M5 6a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M15 6a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M7 8v8M17 8v1a3 3 0 0 1 -3 3h-4a3 3 0 0 0 -3 3"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><path d="M16.555 3.843l3.602 3.602a2.877 2.877 0 0 1 0 4.069l-2.643 2.643a2.877 2.877 0 0 1 -4.069 0l-.301 -.301l-6.558 6.558a2 2 0 0 1 -1.239 .578l-.175 .008h-1.172a1 1 0 0 1 -.993 -.883l-.007 -.117v-1.172a2 2 0 0 1 .467 -1.284l.119 -.13l.414 -.414h2v-2h2v-2l2.144 -2.144l-.301 -.301a2.877 2.877 0 0 1 0 -4.069l2.643 -2.643a2.877 2.877 0 0 1 4.069 0zM15 9h.01"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><path d="M19.875 6.27A2.23 2.23 0 0 1 21 8.218v7.284c0 .809-.443 1.555-1.158 1.948l-6.75 4.27a2.27 2.27 0 0 1-2.184 0l-6.75-4.27A2.23 2.23 0 0 1 3 15.502V8.217c0-.809.443-1.554 1.158-1.947l6.75-3.98a2.33 2.33 0 0 1 2.25 0l6.75 3.98z"/><path d="M9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5l10 -10"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6l-12 12M6 6l12 12"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19v-14M6 11l6 -6l6 6"/></symbol>
+    <symbol id="i-file-plus" viewBox="0 0 24 24"><path d="M14 3v4a1 1 0 0 0 1 1h4M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2zM12 11v6M9 14h6"/></symbol>
+    <symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="M16 18a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2zm0 -12a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2zm-7 12a6 6 0 0 1 6 -6a6 6 0 0 1 -6 -6a6 6 0 0 1 -6 6a6 6 0 0 1 6 6z"/></symbol>
+    <symbol id="i-cmd" viewBox="0 0 24 24"><path d="M7 9a2 2 0 1 1 2 -2v10a2 2 0 1 1 -2 -2h10a2 2 0 1 1 -2 2v-10a2 2 0 1 1 2 2h-10"/></symbol>
+    <symbol id="i-push" viewBox="0 0 24 24"><path d="M12 4v12M8 8l4 -4l4 4M4 20h16"/></symbol>
+    <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14l-4 -4l4 -4M5 10h11a4 4 0 1 1 0 8h-1"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="i-worktree" viewBox="0 0 24 24"><path d="M12 3v18M12 8l-5 -3M12 13l5 -3M12 18l-5 -3"/></symbol>
+  </defs>
+</svg>
+
+<main class="page">
+  <div class="hero">
+    <h1>term.hut for <em>iOS 27</em>: glass controls over solid work</h1>
+    <p>The desktop got its macOS 27 glass in 26.10.21: a full-height glass sidebar, server › project › branch as a capsule over the work, Files / Changes as a segmented control with a sliding thumb, and glass popovers. This brings the iPhone along. Every control floats on Liquid Glass. The things you read and type into (terminal, editor, lists) stay solid. The desktop sidebar becomes a detented sheet with the same toggle, the same contents and the same bottom bar.</p>
+    <p>Same <code>ui/</code> in Tauri's WKWebView and the same tokens as <code>docs/mockups/sidebar</code>. iOS draws only the status bar, the keyboard and the system sheets. The screens are 390×844 at 1:1.</p>
+  </div>
+
+  <div class="try">
+    <span class="lbl">Appearance</span>
+    <button class="preset on" data-set="theme" data-val="dark">Dark</button>
+    <button class="preset" data-set="theme" data-val="light">Light</button>
+    <span class="lbl">Material</span>
+    <button class="preset on" data-set="glass" data-val="frost">Liquid Glass</button>
+    <button class="preset" data-set="glass" data-val="solid">Reduce transparency</button>
+    <span class="sp"></span>
+    <a href="#rules">rules</a><a href="#iphone">iPhone</a><a href="#ipad">iPad</a><a href="#notes">notes</a>
+  </div>
+
+  <div class="principles" id="rules">
+    <div><h4><span>01</span>Glass is the controls layer</h4>Bars, buttons, the crumb capsule, menus, sheets and the key row are glass. Terminal, editor and lists are solid. That is Apple's own Liquid Glass rule, and it means the blur never sits over live xterm rows (the reason 26.10 kept the phone opaque).</div>
+    <div><h4><span>02</span>One toggle, one sidebar</h4>The desktop's sidebar toggle (the same icon) opens the same sidebar, here as a sheet with medium and large detents. Inside are Files / Changes with the dirty count, the tree rows, the commit card, and Filter + New + ⋯ at the bottom, as on the Mac.</div>
+    <div><h4><span>03</span>Concentric and floating</h4>Bars float 21px in from the edges as capsules. Inset surfaces take the screen's 50px corner minus their inset (pane and medium sheet: 42px). Scrolling content softens into a blur under the bars, with no hairlines. The tab bar shrinks on scroll.</div>
+  </div>
+
+  <h2 class="sec" id="iphone">iPhone</h2>
+  <p class="sub">Same IA as 26.10: Servers and Search are top-level, a project is pushed, and the card above the tab bar takes you back to where you were. <span style="color:hsl(267,84%,81%)">Scroll the first phone</span>, tap the segmented controls, and tap the branch crumb on the Terminal screen.</p>
+
+  <div class="stage gallery" id="stage" data-theme="dark" data-glass="frost">
+
+    <!-- 01 Servers -->
+    <figure>
+      <div class="phone"><div class="scr" id="servers">
+        <div class="nav">
+          <span class="sp"></span>
+          <div class="gcap glass"><button aria-label="This iPhone's key"><svg class="i"><use href="#i-key"/></svg></button><button aria-label="Settings"><svg class="i"><use href="#i-gear"/></svg></button></div>
+          <button class="gcirc glass tint" aria-label="Add a server"><svg class="i"><use href="#i-plus"/></svg></button>
+        </div>
+        <div class="navtitle">Servers</div>
+        <div class="edge-t"></div>
+        <div class="scroll">
+          <div class="ltitle">Servers</div>
+          <div class="shead"><span class="srv ok"><svg class="i s"><use href="#i-server"/></svg><i></i></span>studio<span class="r">macOS · connected<svg class="i xs"><use href="#i-chev-r"/></svg></span></div>
+          <div class="grp">
+            <div class="cell pressed"><span class="tile acc"><svg class="i s"><use href="#i-folder"/></svg></span><span class="tx"><b>term.hut</b><small>main · ~/code/term.hut</small></span><span class="pill w"><i></i>1</span><svg class="i s chev"><use href="#i-chev-r"/></svg></div>
+            <div class="cell"><span class="tile"><svg class="i s"><use href="#i-folder"/></svg></span><span class="tx"><b>excali-rust</b><small>main · 3d</small></span><svg class="i s chev"><use href="#i-chev-r"/></svg></div>
+            <div class="cell"><span class="tile"><svg class="i s"><use href="#i-folder"/></svg></span><span class="tx"><b>sauce</b><small>feat/remote-run · 5h</small></span><span class="pill g"><i></i>2</span><svg class="i s chev"><use href="#i-chev-r"/></svg></div>
+          </div>
+          <div class="shead"><span class="srv ok"><svg class="i s"><use href="#i-server"/></svg><i></i></span>build-box<span class="r">Linux · connected<svg class="i xs"><use href="#i-chev-r"/></svg></span></div>
+          <div class="grp">
+            <div class="cell"><span class="tile"><svg class="i s"><use href="#i-folder"/></svg></span><span class="tx"><b>api</b><small>feat/v2 · ~/code/api</small></span><span class="pill g"><i></i>1</span><svg class="i s chev"><use href="#i-chev-r"/></svg></div>
+            <div class="cell"><span class="tile"><svg class="i s"><use href="#i-folder"/></svg></span><span class="tx"><b>infra</b><small>main · 1w</small></span><svg class="i s chev"><use href="#i-chev-r"/></svg></div>
+          </div>
+          <div class="shead off"><span class="srv"><svg class="i s"><use href="#i-server"/></svg><i></i></span>m1mini<span class="r">not connected<svg class="i xs"><use href="#i-chev-r"/></svg></span></div>
+          <div class="grp">
+            <div class="cell"><span class="tile"><svg class="i s"><use href="#i-folder"/></svg></span><span class="tx"><b>dotfiles</b><small>main · 2w</small></span><svg class="i s chev"><use href="#i-chev-r"/></svg></div>
+            <div class="cell"><span class="tile acc"><svg class="i s"><use href="#i-plus"/></svg></span><span class="tx"><b>Add a project…</b><small style="font-family:var(--font-ui)">A folder on m1mini</small></span><svg class="i s chev"><use href="#i-chev-r"/></svg></div>
+          </div>
+        </div>
+        <div class="edge-b"></div>
+        <div class="accy glass">
+          <span class="ic"><svg class="i s"><use href="#i-term"/></svg></span>
+          <span class="tx">term.hut · claude<small>waiting on you · studio</small></span>
+          <span class="go"><svg class="i s"><use href="#i-chev-r"/></svg></span>
+        </div>
+        <div class="tabbar"><div class="tabs glass"><button class="tab on"><svg class="i"><use href="#i-server"/></svg><span>Servers</span></button></div></div>
+        <button class="searchbtn glass" aria-label="Search"><svg class="i l"><use href="#i-search"/></svg></button>
+      </div></div>
+      <figcaption><b><span>01</span>Servers</b>A large title over inset-grouped base cards on the crust ground. Each server's glyph and status badge come from the desktop. Agent counts for waiting (yellow) and working (green) are on each project.
+        <ul><li>The key and Settings share one glass capsule; + is the prominent, mauve-tinted glass button.</li>
+        <li>The tab bar floats, and Search is its own circle, as on iOS 27. The accessory above it is where you were: an agent is waiting.</li>
+        <li class="try-it">Scroll it: the title moves into the bar, the tab bar shrinks to its icon, and the accessory drops in line (see 02).</li></ul></figcaption>
+    </figure>
+
+    <!-- 02 Servers, scrolled (clone of 01) -->
+    <figure>
+      <div class="phone" id="servers-min-host"></div>
+      <figcaption><b><span>02</span>Servers, scrolled</b>The content scrolls under the bars and softens into a blur at each edge, with no hairline. The tab bar shrinks to its selected tab, and the accessory slides in between it and Search, so your way back stays one tap away while you read.</figcaption>
+    </figure>
+
+    <!-- 03 Project · Terminal -->
+    <figure>
+      <div class="phone"><div class="scr" id="term">
+        <div class="nav">
+          <button class="gcirc glass" aria-label="Back to Servers"><svg class="i"><use href="#i-chev-l"/></svg></button>
+          <div class="crumbs glass">
+            <button class="crumb"><span class="dot"></span>studio</button><span class="sep">›</span>
+            <button class="crumb cur">term.hut</button><span class="sep">›</span>
+            <button class="crumb" data-menu="branch-menu" aria-expanded="false"><span class="mono">main</span><span class="stat">●3</span></button>
+          </div>
+          <button class="gcirc glass" aria-label="More"><svg class="i"><use href="#i-dots"/></svg></button>
+        </div>
+        <div class="pane">
+          <div class="ph">
+            <span class="t on"><span class="dot" style="background:var(--yellow)"></span>claude</span>
+            <span class="t">zsh</span><span class="t">cargo</span>
+            <span class="sp"></span><button class="add"><svg class="i s"><use href="#i-plus"/></svg></button>
+          </div>
+<div class="term"><span class="pk">⏺</span> <span class="w">Updating the glass tokens</span>
+  <span class="dim">⎿ ui/index.html  +18 −6</span>
+
+<span class="pk">⏺</span> <span class="w">Bash command</span>
+<span class="box"><span class="w">bun test ui/test ui/e2e</span>
+<span class="dim">Run the unit and e2e suites</span></span>
+ Do you want to proceed?
+ <span class="sel">❯ 1. Yes</span>
+   2. Yes, and don't ask again for
+      <span class="w">bun test</span> commands
+   3. No, and tell Claude what to do
+      differently <span class="dim">(esc)</span>
+</div>
+        </div>
+        <div class="ptool">
+          <button class="gcirc glass" aria-label="Project sidebar"><svg class="i l"><use href="#i-sidebar"/></svg><span class="badge">3</span></button>
+          <div class="gseg glass" data-at="0"><span class="th"></span>
+            <button class="on"><svg class="i s"><use href="#i-term"/></svg>Terminal</button>
+            <button><svg class="i s"><use href="#i-code"/></svg>Editor</button>
+          </div>
+          <button class="gcirc glass" aria-label="Keyboard"><svg class="i l"><use href="#i-kbd"/></svg></button>
+        </div>
+        <div class="menu" id="branch-menu" style="top:108px;left:92px;display:none">
+          <div class="mh">Branches</div>
+          <button class="mi cur"><svg class="i s"><use href="#i-branch"/></svg><span class="mono">main</span></button>
+          <button class="mi hov"><svg class="i s"><use href="#i-branch"/></svg><span class="mono">feat/ios-glass</span></button>
+          <button class="mi"><svg class="i s"><use href="#i-branch"/></svg><span class="mono">fix/peek-esc</span></button>
+          <hr><div class="mh">Worktrees</div>
+          <button class="mi"><svg class="i s"><use href="#i-worktree"/></svg><span class="mono">agent-ab73</span><span class="r">2↑</span></button>
+          <hr>
+          <button class="mi"><svg class="i s"><use href="#i-plus"/></svg>New branch…</button>
+        </div>
+      </div></div>
+      <figcaption><b><span>03</span>A project: Terminal</b>Server › project › branch is the desktop's capsule, between the back button and ⋯. It replaces 26.10's two-line title. Each crumb opens its menu (<code>#server-menu</code>, <code>#path-menu</code>, <code>#branch-menu</code>) as a glass popover that grows out of the crumb. <span class="try-it">Tap main.</span>
+        <ul><li>The pane is solid base, inset 8px, with 42px bottom corners (50 − 8). Its tab row is the desktop's 36px panel header at touch size.</li>
+        <li>The toolbar has the sidebar toggle (badged with the dirty count), Terminal / Editor, and the keyboard. The terminal's rows stop above it, so the glass floats over the pane's padding and never over live text.</li></ul></figcaption>
+    </figure>
+
+    <!-- 04 Sidebar sheet: Files -->
+    <figure>
+      <div class="phone"><div class="scr" id="files">
+        <div class="nav">
+          <button class="gcirc glass"><svg class="i"><use href="#i-chev-l"/></svg></button>
+          <div class="crumbs glass"><button class="crumb"><span class="dot"></span>studio</button><span class="sep">›</span><button class="crumb cur">term.hut</button><span class="sep">›</span><button class="crumb"><span class="mono">main</span><span class="stat">●3</span></button></div>
+          <button class="gcirc glass"><svg class="i"><use href="#i-dots"/></svg></button>
+        </div>
+        <div class="pane"><div class="ph"><span class="t on"><span class="dot" style="background:var(--yellow)"></span>claude</span><span class="t">zsh</span><span class="t">cargo</span></div>
+<div class="term"><span class="pk">⏺</span> <span class="w">Updating the glass tokens</span>
+  <span class="dim">⎿ ui/index.html  +18 −6</span>
+</div></div>
+        <div class="scrim"></div>
+        <div class="sheet">
+          <div class="grab"></div>
+          <div class="sseg" data-at="0"><span class="thumb"></span>
+            <button class="on"><svg class="i s"><use href="#i-files"/></svg>Files</button>
+            <button><svg class="i s"><use href="#i-changes"/></svg>Changes <span class="count">3</span></button>
+          </div>
+          <div class="sbody">
+            <div class="row dir"><svg class="i s chv"><use href="#i-chev-r"/></svg><span class="nm">docs</span><span class="dirty"></span></div>
+            <div class="row dir"><svg class="i s chv"><use href="#i-chev-r"/></svg><span class="nm">src-tauri</span></div>
+            <div class="row dir open"><svg class="i s chv"><use href="#i-chev-r"/></svg><span class="nm">ui</span><span class="dirty"></span></div>
+            <div class="row dir open" style="padding-left:28px"><svg class="i s chv"><use href="#i-chev-r"/></svg><span class="nm">src</span><span class="dirty"></span></div>
+            <div class="row sel" style="padding-left:50px"><span class="ic"><i style="background:var(--ctp-yellow)"></i></span><span class="nm">titlebar.js</span><span class="g M">M</span></div>
+            <div class="row" style="padding-left:50px"><span class="ic"><i style="background:var(--ctp-yellow)"></i></span><span class="nm">mobileNav.js</span><span class="g M">M</span></div>
+            <div class="row" style="padding-left:50px"><span class="ic"><i style="background:var(--ctp-yellow)"></i></span><span class="nm">tree.js</span></div>
+            <div class="row" style="padding-left:28px"><span class="ic"><i style="background:var(--ctp-blue)"></i></span><span class="nm">mobile.css</span><span class="g A">A</span></div>
+          </div>
+          <div class="sfoot">
+            <div class="field"><svg class="i s"><use href="#i-filter"/></svg>Filter</div>
+            <button class="gcirc"><svg class="i"><use href="#i-file-plus"/></svg></button>
+            <button class="gcirc"><svg class="i"><use href="#i-dots"/></svg></button>
+          </div>
+        </div>
+      </div></div>
+      <figcaption><b><span>04</span>The sidebar, as a sheet (medium)</b>The toggle raises the desktop sidebar as a glass sheet. At the medium detent it floats 8px in, with 42px corners concentric with the screen, and the terminal stays visible behind it.
+        <ul><li>Files / Changes is the desktop's segmented control and sliding thumb, with the dirty count on Changes. <span class="try-it">Tap it.</span></li>
+        <li>Rows are the desktop's tree rows at 40px: the same chevron, the same colour chip per extension, the same git letters, and a dot on folders with dirty files.</li>
+        <li>Filter, New and ⋯ sit in the bottom bar as on the Mac, and that is where iOS 27 puts search anyway. Tapping a file sends the sheet down and opens it in Editor.</li></ul></figcaption>
+    </figure>
+
+    <!-- 05 Sidebar sheet: Changes (large) -->
+    <figure>
+      <div class="phone"><div class="scr" id="changes">
+        <div class="pane" style="top:56px;transform:scale(.94);transform-origin:top;opacity:.6"></div>
+        <div class="scrim"></div>
+        <div class="sheet lg">
+          <div class="grab"></div>
+          <div class="sseg" data-at="1"><span class="thumb"></span>
+            <button><svg class="i s"><use href="#i-files"/></svg>Files</button>
+            <button class="on"><svg class="i s"><use href="#i-changes"/></svg>Changes <span class="count">3</span></button>
+          </div>
+          <div class="sbody">
+            <div class="commit">
+              <div class="msg">feat(ios): glass toolbar and sidebar sheet<span class="tcur" style="width:2px;height:18px;background:var(--accent);margin-left:1px"></span></div>
+              <div class="bar"><button class="primary">Commit 1 file</button><button class="round" aria-label="Push"><svg class="i s"><use href="#i-push"/></svg></button><button class="round" aria-label="More"><svg class="i s"><use href="#i-dots"/></svg></button></div>
+            </div>
+            <div class="sec">Staged · 1<span class="sp"></span><button>Unstage all</button></div>
+            <div class="row"><span class="g A" style="width:14px">A</span><span class="nm">mobile.css</span><span class="path">ui</span></div>
+            <div class="sec">Changes · 2<span class="sp"></span><button>Stage all</button></div>
+            <div class="swipe">
+              <div class="acts"><button class="stg"><svg class="i xs"><use href="#i-plus"/></svg>Stage</button><button class="dsc"><svg class="i xs"><use href="#i-undo"/></svg>Discard</button></div>
+              <div class="row"><span class="g M" style="width:14px">M</span><span class="nm">titlebar.js</span><span class="path">ui/src</span></div>
+            </div>
+            <div class="row"><span class="g M" style="width:14px">M</span><span class="nm">mobileNav.js</span><span class="path">ui/src</span></div>
+            <div class="sec">Recent commits</div>
+            <div class="row"><span class="nm" style="color:var(--subtext)"><span style="font:12px var(--font-mono);color:var(--yellow);margin-right:8px">d89c09b</span>release 26.10.22</span></div>
+            <div class="row"><span class="nm" style="color:var(--subtext)"><span style="font:12px var(--font-mono);color:var(--yellow);margin-right:8px">d466338</span>fix(glass): Reduce transparency…</span></div>
+          </div>
+          <div class="sfoot" style="padding-bottom:30px">
+            <div class="field"><svg class="i s"><use href="#i-filter"/></svg>Filter changes</div>
+            <button class="gcirc"><svg class="i"><use href="#i-dots"/></svg></button>
+          </div>
+        </div>
+      </div></div>
+      <figcaption><b><span>05</span>Changes (large detent)</b>Drag the sheet up and it runs edge to edge while the project recedes behind it. Changes is the desktop's view: the soft commit card on top, then Staged and Changes sections with their bulk actions.
+        <ul><li>The desktop's hover-to-stage becomes a swipe: left for Stage and Discard (capsule actions), and a full swipe stages the file.</li>
+        <li>Commit is the mauve primary. Push and ⋯ (amend, stash, pull) sit beside it as round buttons, as on the Mac.</li>
+        <li>Tap a change and it opens in Editor as a diff.</li></ul></figcaption>
+    </figure>
+
+    <!-- 06 Editor -->
+    <figure>
+      <div class="phone"><div class="scr" id="editor">
+        <div class="nav">
+          <button class="gcirc glass"><svg class="i"><use href="#i-chev-l"/></svg></button>
+          <div class="crumbs glass"><button class="crumb"><span class="dot"></span>studio</button><span class="sep">›</span><button class="crumb cur">term.hut</button><span class="sep">›</span><button class="crumb"><span class="mono">main</span><span class="stat">●3</span></button></div>
+          <button class="gcirc glass"><svg class="i"><use href="#i-dots"/></svg></button>
+        </div>
+        <div class="pane">
+          <div class="ph">
+            <span class="t on">titlebar.js <span style="color:var(--yellow);font-size:10px">●</span></span><span class="t">tree.js</span>
+            <span class="sp"></span><span class="lsp"><i></i>ts</span>
+          </div>
+          <div class="code"><div class="ln">1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24</div><pre><span class="k">import</span> { $ } <span class="k">from</span> <span class="s">"./dom.js"</span>;
+<span class="k">import</span> { setFilesSidebar } <span class="k">from</span>
+  <span class="s">"./layout.js"</span>;
+
+<span class="c">// The toggle has two homes: the</span>
+<span class="c">// sidebar's top row when it is open,</span>
+<span class="c">// right of the lights when closed.</span>
+<span class="k">export function</span> <span class="f">placeToggle</span>(open) {
+<span class="gut m"></span><span class="k">const</span> lead = <span class="f">$</span>(<span class="s">"#sb-lead"</span>);
+<span class="gut m"></span>lead.dataset.home = open
+<span class="gut m"></span>  ? <span class="s">"sidebar"</span> : <span class="s">"bar"</span>;
+  lead.<span class="f">setAttribute</span>(<span class="s">"aria-expanded"</span>,
+    open);
+}
+
+<span class="c">// On the phone the toggle raises</span>
+<span class="c">// the sidebar as a sheet instead.</span>
+<span class="gut a"></span><span class="k">export function</span> <span class="f">sheetDetent</span>(h) {
+<span class="gut a"></span>  <span class="k">return</span> h &gt; <span class="n">0.66</span> ? <span class="s">"large"</span>
+<span class="gut a"></span>    : h &gt; <span class="n">0.2</span> ? <span class="s">"medium"</span> : <span class="s">"closed"</span>;
+<span class="gut a"></span>}
+
+<span class="k">export function</span> <span class="f">crumbs</span>({ server,
+  path, branch }) {</pre></div>
+        </div>
+        <div class="ptool">
+          <button class="gcirc glass"><svg class="i l"><use href="#i-sidebar"/></svg><span class="badge">3</span></button>
+          <div class="gseg glass" data-at="1"><span class="th"></span>
+            <button><svg class="i s"><use href="#i-term"/></svg>Terminal</button>
+            <button class="on"><svg class="i s"><use href="#i-code"/></svg>Editor</button>
+          </div>
+          <button class="gcirc glass"><svg class="i l"><use href="#i-kbd"/></svg></button>
+        </div>
+      </div></div>
+      <figcaption><b><span>06</span>Editor</b>The same toolbar with the thumb on Editor. Open files are tabs in the pane header, exactly as on the desktop. The LSP status moves into that header (desktop: beside the tools capsule). The git gutter bars are the desktop's.
+        <ul><li>Code is a solid pane. Only the toolbar's glass blurs the strip of padding under it.</li>
+        <li>⋯ holds Find, Go to line, Format, Copy path, Local history and Reveal in Files. The last one raises the sidebar sheet scrolled to the file.</li></ul></figcaption>
+    </figure>
+
+    <!-- 07 Keyboard -->
+    <figure>
+      <div class="phone"><div class="scr" id="kbd">
+        <div class="nav">
+          <button class="gcirc glass"><svg class="i"><use href="#i-chev-l"/></svg></button>
+          <div class="crumbs glass"><button class="crumb"><span class="dot"></span>studio</button><span class="sep">›</span><button class="crumb cur">term.hut</button><span class="sep">›</span><button class="crumb"><span class="mono">main</span><span class="stat">●3</span></button></div>
+          <button class="gcirc glass"><svg class="i"><use href="#i-dots"/></svg></button>
+        </div>
+        <div class="pane" style="bottom:398px;border-radius:22px">
+          <div class="ph"><span class="t">claude</span><span class="t on">zsh</span><span class="t">cargo</span><span class="sp"></span><button class="add"><svg class="i s"><use href="#i-plus"/></svg></button></div>
+<div class="term" style="padding-bottom:10px"><span class="p">~/c/term.hut</span> <span class="b">main</span> <span class="p">❯</span> bun test ui/test
+ <span class="ok">1,612 pass</span> · 0 fail   <span class="dim">✓ 6.1s</span>
+<span class="p">~/c/term.hut</span> <span class="b">main</span> <span class="p">❯</span> git status -s
+ <span class="y">M</span> ui/src/titlebar.js
+ <span class="y">M</span> ui/src/mobileNav.js
+<span class="ok">A</span>  ui/mobile.css
+<span class="p">~/c/term.hut</span> <span class="b">main</span> <span class="p">❯</span> git diff --st<span class="tcur"></span></div>
+        </div>
+        <div class="keyrow">
+          <div class="keys glass"><button>esc</button><button class="on">ctrl</button><button>tab</button><span class="bar"></span><button>↑</button><button>↓</button><button>←</button><button>→</button><span class="bar"></span><button>|</button><button>~</button><button>/</button></div>
+          <button class="gcirc glass" aria-label="Hide keyboard"><svg class="i"><use href="#i-kbd-down"/></svg></button>
+        </div>
+        <div class="kbd">
+          <div class="kr"><span class="k">q</span><span class="k">w</span><span class="k">e</span><span class="k">r</span><span class="k">t</span><span class="k">y</span><span class="k">u</span><span class="k">i</span><span class="k">o</span><span class="k">p</span></div>
+          <div class="kr"><span class="k">a</span><span class="k">s</span><span class="k">d</span><span class="k">f</span><span class="k">g</span><span class="k">h</span><span class="k">j</span><span class="k">k</span><span class="k">l</span></div>
+          <div class="kr"><span class="k w dk">⇧</span><span class="k">z</span><span class="k">x</span><span class="k">c</span><span class="k">v</span><span class="k">b</span><span class="k">n</span><span class="k">m</span><span class="k w dk">⌫</span></div>
+          <div class="kr"><span class="k w dk">123</span><span class="k w dk">☺</span><span class="k sp">space</span><span class="k rt dk">return</span></div>
+          <div class="kb"><svg class="i"><use href="#i-spark"/></svg><svg class="i"><use href="#i-kbd"/></svg></div>
+        </div>
+      </div></div>
+      <figcaption><b><span>07</span>Typing</b>The keyboard is iOS 27's own floating glass. term.hut's key row (<code>#m-kacc</code>) becomes a matching glass capsule docked on it, with a separate circle to dismiss. The toolbar steps aside, and the pane shortens to end above the key row with all four corners at 22px.
+        <ul><li>Sticky modifiers show as the mauve fill (ctrl is armed here). The capsule scrolls sideways for F-keys and the compose line.</li>
+        <li>Swift still removes WKWebView's ‹ › Done bar, so the capsule is the only thing between the keyboard and the terminal.</li></ul></figcaption>
+    </figure>
+
+    <!-- 08 Search -->
+    <figure>
+      <div class="phone"><div class="scr" id="search">
+        <div class="edge-t"></div>
+        <div class="scroll" style="padding-top:64px">
+          <div class="ltitle">Search</div>
+          <div class="slabel" style="margin-top:4px">Projects</div>
+          <div class="grp">
+            <div class="cell"><span class="tile acc"><svg class="i s"><use href="#i-folder"/></svg></span><span class="tx"><b>term.hut</b><small>studio · main</small></span><svg class="i s chev"><use href="#i-chev-r"/></svg></div>
+          </div>
+          <div class="slabel">Files in term.hut</div>
+          <div class="grp">
+            <div class="cell flat"><span class="tx"><b style="font:500 14.5px var(--font-mono)"><span style="color:var(--accent)">titleb</span>ar.js</b><small>ui/src</small></span><span class="g M" style="font:700 11px var(--font-mono);color:var(--yellow)">M</span></div>
+            <div class="cell flat"><span class="tx"><b style="font:500 14.5px var(--font-mono)"><span style="color:var(--accent)">titleb</span>ar.test.js</b><small>ui/test</small></span></div>
+            <div class="cell flat"><span class="tx"><b style="font:500 14.5px var(--font-mono)">desktop<span style="color:var(--accent)">TitleB</span>ar.rs</b><small>src-tauri/src</small></span></div>
+          </div>
+          <div class="slabel">Commands</div>
+          <div class="grp">
+            <div class="cell flat"><span class="tile"><svg class="i s"><use href="#i-cmd"/></svg></span><span class="tx"><b>Toggle <span style="color:var(--accent)">title b</span>ar crumbs</b></span></div>
+          </div>
+        </div>
+        <div class="edge-b"></div>
+        <div class="tabbar" style="right:calc(var(--float) + 62px + 10px)"><div class="field glass" style="height:62px;border-radius:31px;background:var(--glass-tint);padding:0 20px;font-size:16px"><svg class="i"><use href="#i-search"/></svg><span class="q">titleb</span><span class="caret" style="margin-left:-4px"></span></div></div>
+        <button class="searchbtn glass" aria-label="Close search"><svg class="i l"><use href="#i-x"/></svg></button>
+      </div></div>
+      <figcaption><b><span>08</span>Search</b>Tapping the Search circle turns the tab bar into a search field at the bottom, within thumb's reach, as iOS 27 does. × closes it. It is the desktop's quick-open and command palette in one: projects across servers, files in the current project, and commands.
+        <ul><li>Matches are highlighted in mauve. Paths are in Maple Mono, as everywhere a path appears.</li>
+        <li>Opening a result pushes the project and leaves Back pointing at Search.</li></ul></figcaption>
+    </figure>
+
+    <!-- 09 New server -->
+    <figure>
+      <div class="phone"><div class="scr" id="newsrv">
+        <div id="newsrv-behind" style="position:absolute;inset:0;transform:scale(.94);transform-origin:top;opacity:.55;border-radius:var(--R);overflow:hidden"></div>
+        <div class="scrim"></div>
+        <div class="sheet lg" style="top:62px">
+          <div class="grab"></div>
+          <div class="shbar">
+            <button class="gcirc glass" aria-label="Cancel"><svg class="i"><use href="#i-x"/></svg></button>
+            <span class="t">New server</span>
+            <button class="gcirc glass tint" aria-label="Connect"><svg class="i"><use href="#i-check"/></svg></button>
+          </div>
+          <div class="scroll">
+            <div class="grp" style="margin-top:14px">
+              <div class="fcell"><span class="lb">Host</span><span class="v">build-box.tail9c2.ts.net</span></div>
+              <div class="fcell"><span class="lb">User</span><span class="v">hutson</span></div>
+              <div class="fcell"><span class="lb">Port</span><span class="v">22</span></div>
+              <div class="fcell"><span class="lb">Name</span><span class="v ph-t">build-box</span></div>
+            </div>
+            <div class="slabel">Sign in</div>
+            <div class="grp">
+              <div class="fcell"><span class="radio on"></span><span class="tx">This iPhone's key<small>Secure Enclave · Face ID once per unlock</small></span></div>
+              <div class="fcell"><span class="radio"></span><span class="tx">Password, once<small>Installs this iPhone's key, then forgets it</small></span></div>
+            </div>
+            <div class="slabel">Advanced</div>
+            <div class="grp">
+              <div class="fcell"><span class="tx">Jump host</span><span class="v" style="flex:none;color:var(--ctp-subtext0);font-family:var(--font-ui)">None</span><svg class="i s" style="color:var(--ctp-overlay0)"><use href="#i-chev-r"/></svg></div>
+              <div class="fcell"><span class="tx">Upload server over SSH</span><span class="sw on"></span></div>
+            </div>
+          </div>
+        </div>
+      </div></div>
+      <figcaption><b><span>09</span>New server (sheet)</b>Sheets follow iOS 27: × and a prominent ✓ as glass circles in place of Cancel and Connect text buttons, glass grouped fields, and the page behind receding. The switch is iOS 27's wider track with a glass knob.
+        <ul><li>Connecting stays in the sheet: the <code>connectStages.js</code> steps replace the form, then the folder picker opens.</li>
+        <li>Fields are 15px Maple Mono with <code>maximum-scale=1</code>, so focus doesn't zoom.</li></ul></figcaption>
+    </figure>
+
+  </div>
+
+  <h2 class="sec" id="ipad">iPad: the Mac layout, under iPadOS 27</h2>
+  <p class="sub">The iPad gets the macOS 27 shell from <code>docs/mockups/sidebar</code> as-is: the full-height sidebar, the toggle in its top row, the crumb capsule on the main panel's edge, and the search + settings capsule on the right. iPadOS 27 draws the window controls where the traffic lights sit, so the same {20, 28} geometry applies. There is no desktop behind an iPad app to frost, so the sidebar is the solid fallback with a hint of tint. Glass stays on the controls, as on the phone.</p>
+  <div class="ipad-wrap"><div class="ipad"><div class="scr stage" id="ipad" data-theme="dark" data-glass="frost">
+    <div class="wctl"><i></i><i></i><i></i></div>
+    <aside class="sb">
+      <div class="sbtop"><button class="gcirc glass" aria-label="Hide sidebar"><svg class="i s"><use href="#i-sidebar"/></svg></button></div>
+      <div class="sseg" data-at="0"><span class="thumb"></span><button class="on"><svg class="i s"><use href="#i-files"/></svg>Files</button><button><svg class="i s"><use href="#i-changes"/></svg>Changes <span class="count">3</span></button></div>
+      <div class="sbody">
+        <div class="row dir"><svg class="i s chv"><use href="#i-chev-r"/></svg><span class="nm">docs</span><span class="dirty"></span></div>
+        <div class="row dir"><svg class="i s chv"><use href="#i-chev-r"/></svg><span class="nm">scripts</span></div>
+        <div class="row dir"><svg class="i s chv"><use href="#i-chev-r"/></svg><span class="nm">src-tauri</span></div>
+        <div class="row dir open"><svg class="i s chv"><use href="#i-chev-r"/></svg><span class="nm">ui</span><span class="dirty"></span></div>
+        <div class="row dir open" style="padding-left:26px"><svg class="i s chv"><use href="#i-chev-r"/></svg><span class="nm">src</span><span class="dirty"></span></div>
+        <div class="row sel" style="padding-left:46px"><span class="ic"><i style="background:var(--ctp-yellow)"></i></span><span class="nm">titlebar.js</span><span class="g M">M</span></div>
+        <div class="row" style="padding-left:46px"><span class="ic"><i style="background:var(--ctp-yellow)"></i></span><span class="nm">mobileNav.js</span><span class="g M">M</span></div>
+        <div class="row" style="padding-left:46px"><span class="ic"><i style="background:var(--ctp-yellow)"></i></span><span class="nm">tree.js</span></div>
+        <div class="row" style="padding-left:26px"><span class="ic"><i style="background:var(--ctp-blue)"></i></span><span class="nm">mobile.css</span><span class="g A">A</span></div>
+        <div class="row" style="padding-left:26px"><span class="ic"><i style="background:var(--ctp-red)"></i></span><span class="nm">index.html</span></div>
+        <div class="row"><span class="ic"><i style="background:var(--ctp-teal)"></i></span><span class="nm">PRODUCT.md</span></div>
+        <div class="row"><span class="ic"><i style="background:var(--ctp-teal)"></i></span><span class="nm">README.md</span></div>
+      </div>
+      <div class="sfoot"><div class="field"><svg class="i s"><use href="#i-filter"/></svg>Filter</div><button class="gcirc"><svg class="i s"><use href="#i-file-plus"/></svg></button><button class="gcirc"><svg class="i s"><use href="#i-dots"/></svg></button></div>
+    </aside>
+    <div class="mainc">
+      <div class="tbar">
+        <div class="crumbs glass"><button class="crumb"><span class="dot"></span>studio</button><span class="sep">›</span><button class="crumb cur">term.hut</button><span class="sep">›</span><button class="crumb"><span class="mono">main</span><span class="stat">●3</span></button></div>
+        <span class="sp"></span>
+        <span class="lspt"><i></i>typescript</span>
+        <div class="gcap glass"><button><svg class="i s"><use href="#i-search"/></svg></button><button><svg class="i s"><use href="#i-gear"/></svg></button></div>
+      </div>
+      <div class="panes">
+        <div class="pane"><div class="ph"><span class="t on"><span class="dot" style="background:var(--yellow)"></span>claude</span><span class="t">zsh</span><span class="sp"></span><button class="add"><svg class="i s"><use href="#i-plus"/></svg></button></div>
+<div class="term"><span class="pk">⏺</span> <span class="w">Updating the glass tokens</span>
+  <span class="dim">⎿ ui/index.html  +18 −6</span>
+
+<span class="pk">⏺</span> <span class="w">Bash command</span>
+<span class="box"><span class="w">bun test ui/test ui/e2e</span>
+<span class="dim">Run the unit and e2e suites</span></span>
+ Do you want to proceed?
+ <span class="sel">❯ 1. Yes</span>
+   2. Yes, and don't ask again for <span class="w">bun test</span>
+   3. No, and tell Claude what to do differently <span class="dim">(esc)</span>
+</div></div>
+        <div class="pane"><div class="ph"><span class="t on">titlebar.js <span style="color:var(--yellow);font-size:10px">●</span></span><span class="t">tree.js</span></div>
+          <div class="code"><div class="ln">1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12</div><pre><span class="k">import</span> { $ } <span class="k">from</span> <span class="s">"./dom.js"</span>;
+<span class="k">import</span> { setFilesSidebar } <span class="k">from</span> <span class="s">"./layout.js"</span>;
+
+<span class="c">// The toggle has two homes: the sidebar's top row</span>
+<span class="c">// when it is open, right of the lights when closed.</span>
+<span class="k">export function</span> <span class="f">placeToggle</span>(open) {
+<span class="gut m"></span><span class="k">const</span> lead = <span class="f">$</span>(<span class="s">"#sb-lead"</span>);
+<span class="gut m"></span>lead.dataset.home = open ? <span class="s">"sidebar"</span> : <span class="s">"bar"</span>;
+  lead.<span class="f">setAttribute</span>(<span class="s">"aria-expanded"</span>, open);
+}
+</pre></div></div>
+      </div>
+    </div>
+  </div></div></div>
+
+  <h2 class="sec" id="notes">Notes</h2>
+  <div class="notes">
+    <section>
+      <h3>What changes from 26.10's phone</h3>
+      <ul>
+        <li>Opaque base bars with hairlines → floating glass capsules and circles, with a blur at the scroll edges.</li>
+        <li>The two-line project title → the desktop's server › project › branch capsule, with its three menus.</li>
+        <li>Terminal / Files / Editor docked segments → Terminal / Editor in the toolbar. Files moves into the sidebar sheet, beside Changes, which the phone didn't have before.</li>
+        <li>Docked tab bar → a floating capsule that shrinks on scroll, with Search as its own circle. The where-you-were card → the tab bar accessory.</li>
+        <li>Text-button sheets (Cancel / Connect) → × and a prominent ✓ as glass circles. Medium detents float inset.</li>
+        <li>Mantle cards on base → base cards on crust, matching the desktop's base panes on the crust wall.</li>
+      </ul>
+      <div class="before">
+        <figure><img src="../mobile/shots/servers.png" alt="26.10 Servers"><figcaption>26.10 Servers</figcaption></figure>
+        <figure><img src="../mobile/shots/terminal.png" alt="26.10 Terminal"><figcaption>26.10 Terminal</figcaption></figure>
+        <figure><img src="../mobile/shots/files.png" alt="26.10 Files"><figcaption>26.10 Files</figcaption></figure>
+      </div>
+    </section>
+    <section>
+      <h3>Why glass is fine now (it wasn't in 26.10)</h3>
+      <p>The 10-10 mockup kept the phone opaque for two reasons. Imitation Liquid Glass looked fake next to the real keyboard, and blur over a live xterm canvas repaints every frame. This design handles both:</p>
+      <ul>
+        <li><b>Glass only floats over content that is still or scrolling.</b> Lists, sheets and the editor scroll under it; the WebGL terminal never does. Its rows end above the toolbar, and the top capsule sits over the pane's tab row, not the canvas.</li>
+        <li><b>Each glass control is small.</b> They are capsules and circles, not full-width bars, so the area being re-blurred stays small, and the scroll-edge blur is a cheap 6px mask.</li>
+        <li><b>Desktop parity carries the look.</b> The rim light, edge, shine and tint are the desktop's <code>--glass-*</code> tokens. The phone now matches term.hut on the Mac rather than trying to pass as UIKit.</li>
+      </ul>
+      <p>If WebKit's blur still looks thin next to system glass, the fallback is a Swift plugin that draws only the tab bar and toolbar as native <code>UIGlassEffect</code> views over the webview, with term.hut keeping the rest.</p>
+    </section>
+    <section>
+      <h3>Reduce transparency</h3>
+      <p>On iOS, <i>System</i> follows the real accessibility setting (<code>UIAccessibility.isReduceTransparencyEnabled</code>, passed in by the Swift side, since WKWebView doesn't report <code>prefers-reduced-transparency</code> reliably). That differs from 26.10.22's rule for Linux and the browser, where System is solid because the glass there only frosted a painted wall. On a phone the glass frosts real content, as it does on the Mac. Solid swaps every <code>.glass</code> for <code>--bg-alt</code> with a <code>--border</code> edge, as on the desktop. <span style="color:hsl(267,84%,81%)">Try it in the bar above.</span></p>
+    </section>
+    <section>
+      <h3>Geometry and tokens</h3>
+      <table>
+        <tr><th>Thing</th><th>Value</th></tr>
+        <tr><td>Floating bars</td><td>21px in from the edges; tab bar 62 tall (52 when shrunk); toolbar 58; nav controls 44</td></tr>
+        <tr><td>Concentric corners</td><td>screen 50 → pane / medium sheet 42 (inset 8) → capsules fully round</td></tr>
+        <tr><td>Touch rows</td><td>tree 40, lists 58, menus 42, key row 48</td></tr>
+        <tr><td>Glass</td><td><code>--glass-tint/-rim/-edge/-shine</code>, blur 18 (bars), 34–36 (menus, sheets)</td></tr>
+        <tr><td>Motion</td><td><code>cubic-bezier(.32,.72,0,1)</code> .42s for thumbs, the tab bar shrinking and detents; menus grow from their control</td></tr>
+        <tr><td>Type</td><td>Avenir Next for chrome, a 33px large title; Maple Mono for paths, branches and fields; SF only where iOS draws</td></tr>
+      </table>
+    </section>
+    <section>
+      <h3>Shipping it</h3>
+      <ul>
+        <li>Everything is under <code>html.mobile</code> in <code>mobile.css</code>; the desktop doesn't change. Keep the ids: <code>#sidebar</code> becomes the sheet, plus <code>#files-toggle</code>, <code>#status-server/-path/-git</code>, <code>#server-menu</code>, <code>#path-menu</code>, <code>#branch-menu</code>, <code>#tree-filter-input</code>, <code>#m-kacc</code>.</li>
+        <li><code>mobileNav.js</code> gains the detents (closed, medium, large), the tab bar shrinking on scroll, and swipe-to-stage.</li>
+        <li>Swift: report Reduce transparency and safe-area changes; keep removing the form bar.</li>
+        <li>QA: mobile e2e at 390×844 for the detents, the crumb menus and the shrunk tab bar; screenshots on a TestFlight build compared against this page.</li>
+      </ul>
+    </section>
+    <section>
+      <h3>Open questions</h3>
+      <ul>
+        <li>Should Editor open files as tabs beside the shells in one pane (desktop-like), or keep separate Terminal and Editor panes as drawn?</li>
+        <li>Should a third top-level tab, <i>Agents</i>, collect waiting and working agents across servers? Today they surface only as badges and the accessory.</li>
+        <li>On iPad: keep the Mac's flush sidebar, or float it inset as iPadOS 27's own apps do?</li>
+      </ul>
+    </section>
+  </div>
+</main>
+
+<script>
+const stage = document.getElementById("stage");
+const ipad = document.getElementById("ipad");
+
+// appearance + material presets
+document.querySelectorAll(".preset").forEach((b) => b.addEventListener("click", () => {
+  const { set, val } = b.dataset;
+  document.querySelectorAll(`.preset[data-set="${set}"]`).forEach((o) => o.classList.toggle("on", o === b));
+  for (const el of [stage, ipad]) el.dataset[set] = val;
+}));
+
+// status bar, island and home indicator: iOS draws them on every screen
+const STATUS = `<div class="island"></div><div class="status"><span>9:41</span><span class="r">
+  <span class="sig"><i style="height:4px"></i><i style="height:6px"></i><i style="height:8px"></i><i style="height:11px"></i></span>
+  <svg width="16" height="12" viewBox="0 0 16 12" fill="currentColor"><path d="M8 2.2c2.3 0 4.4.9 6 2.4l1-1.1A10 10 0 0 0 8 .6 10 10 0 0 0 1 3.5l1 1.1a8.6 8.6 0 0 1 6-2.4zm0 3.2c1.4 0 2.7.5 3.7 1.4l1-1.1A7 7 0 0 0 8 3.8a7 7 0 0 0-4.7 1.9l1 1.1c1-.9 2.3-1.4 3.7-1.4zm0 3.2c.6 0 1.1.2 1.5.6L8 10.8 6.5 9.2c.4-.4.9-.6 1.5-.6z"/></svg>
+  <span class="bat"></span></span></div><div class="homebar"></div>`;
+
+// 02: a scrolled copy of 01; 09: the Servers screen behind the sheet
+const servers = document.getElementById("servers");
+const minHost = document.getElementById("servers-min-host");
+const min = servers.cloneNode(true);
+min.id = "servers-min"; min.dataset.min = "";
+minHost.appendChild(min);
+const behind = servers.cloneNode(true);
+behind.removeAttribute("id");
+behind.querySelectorAll(".accy,.tabbar,.searchbtn").forEach((n) => n.remove());
+document.getElementById("newsrv-behind").appendChild(behind);
+
+document.querySelectorAll(".phone > .scr, .ipad > .scr").forEach((s) => s.insertAdjacentHTML("beforeend", STATUS));
+document.querySelector(".ipad .island")?.remove();
+requestAnimationFrame(() => { min.querySelector(".scroll").scrollTop = 110; });
+
+// scrolling shrinks the tab bar and moves the title into the bar
+for (const scr of [servers, min]) {
+  const sc = scr.querySelector(".scroll");
+  sc.addEventListener("scroll", () => {
+    if (sc.scrollTop > 40) scr.dataset.min = ""; else delete scr.dataset.min;
+  });
+}
+
+// segmented controls slide their thumb
+document.querySelectorAll(".gseg,.sseg").forEach((seg) => {
+  const btns = [...seg.querySelectorAll("button")];
+  btns.forEach((b, i) => b.addEventListener("click", () => {
+    seg.dataset.at = i;
+    btns.forEach((o) => o.classList.toggle("on", o === b));
+  }));
+});
+
+// crumb menus grow out of their crumb
+document.querySelectorAll(".crumb[data-menu]").forEach((c) => {
+  const menu = document.getElementById(c.dataset.menu);
+  c.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const open = menu.style.display === "none";
+    menu.style.display = open ? "block" : "none";
+    c.setAttribute("aria-expanded", open);
+  });
+  menu.addEventListener("click", (e) => e.stopPropagation());
+  document.addEventListener("click", () => { menu.style.display = "none"; c.setAttribute("aria-expanded", "false"); });
+});
+// start with the branch menu open so the screenshot shows it
+document.querySelector('.crumb[data-menu="branch-menu"]').click();
+</script>
+</body>
+</html>
