@@ -641,7 +641,7 @@ describe.skipIf(!ready)("phone layout", () => {
       expect(await filter(".m-ptabs")).toContain("blur");
       expect(await filter("#status-path")).toContain("blur");
       expect(await filter("#main")).toBe("none");
-      await ui.page.evaluate(async () => (await import("/src/settings.js")).setSettings({ reduceTransparency: "on" }));
+      await ui.page.evaluate(async () => (await import("/src/settings.js")).setSettings({ transparency: 0 }));
       await ui.page.waitForFunction(() => document.documentElement.dataset.glass === "solid");
       expect(await filter(".m-ptabs")).toBe("none");
       expect(await filter("#status-path")).toBe("none");
