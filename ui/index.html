@@ -80,14 +80,15 @@
       (function () {
         var ua = navigator.userAgent || "";
         var q = /[?&]mobile=([01])/.exec(location.search || "");
-        var ipad = /iPad/.test(ua) || (/Macintosh/.test(ua) && (navigator.maxTouchPoints || 0) > 1);
-        var tauri = !!(window.__TAURI_INTERNALS__ || window.__TAURI__);
         var phone = /iPhone|iPod|Android/.test(ua);
+        var ipad = !phone && (/iPad/.test(ua) || (/Macintosh/.test(ua) && (navigator.maxTouchPoints || 0) > 1));
+        var tauri = !!(window.__TAURI_INTERNALS__ || window.__TAURI__);
         var shell = window.__HUT_MOBILE__;
         var mobile = q ? q[1] === "1" : !!shell || (tauri && (phone || ipad));
         if (!mobile) {
           // ?mobile=0 overrides even the phone shell's own html.mobile.
           document.documentElement.classList.remove("mobile");
+          document.documentElement.classList.remove("ipad");
           // The macOS desktop app: its window is transparent with the
           // system's sidebar vibrancy behind the webview (macos_glass in
           // src-tauri/src/lib.rs), so html.vibrant pages leave html/body
@@ -99,11 +100,17 @@
             document.documentElement.classList.add("mac", "vibrant");
           return;
         }
-        document.documentElement.classList.add("mobile");
+        // The iPad keeps the desktop's sidebar shell (html.ipad, not the
+        // phone's html.mobile — even when the shell's own script set it).
+        if (ipad) {
+          document.documentElement.classList.remove("mobile");
+          document.documentElement.classList.add("ipad");
+        } else {
+          document.documentElement.classList.add("mobile");
+        }
         // An app, not a page: no pinch zoom, and no zoom into a focused field.
         var vp = document.querySelector('meta[name="viewport"]');
         if (vp) vp.setAttribute("content", "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover");
-        if (ipad && !phone) document.documentElement.classList.add("ipad");
       })();
       // The glass (html[data-glass] and how much of it) before first paint,
       // from the saved Transparency — so a solid window never paints one
@@ -111,7 +118,8 @@
       // settings.js glassMode / glassMix / systemReduces: 0 is solid, and so
       // is any OS asking for reduced transparency (the media query, or the
       // last answer AppKit gave: settings.js OS_REDUCE_KEY). Never saved, it
-      // is the platform's default: full glass in the macOS app (html.vibrant),
+      // is the platform's default: full glass in the macOS app (html.vibrant)
+      // and the touch app (html.mobile / html.ipad, glass over its own content),
       // solid elsewhere; a blob from before the slider still says
       // reduceTransparency (settings.js adoptTransparency). The settings live
       // in main's uistate blob (winState.js KEY).
@@ -119,7 +127,7 @@
         var saved = JSON.parse(localStorage.getItem("termhut.ui.v1") || "{}").settings || {};
         var tp = typeof saved.transparency === "number" ? saved.transparency
           : saved.reduceTransparency === "on" ? 0 : saved.reduceTransparency === "off" ? 100
-          : document.documentElement.classList.contains("vibrant") ? 100 : 0;
+          : ["vibrant", "mobile", "ipad"].some(function (c) { return document.documentElement.classList.contains(c); }) ? 100 : 0;
         tp = Math.max(0, Math.min(100, tp)) / 100;
         var reduces = !(tp > 0) ||
           (window.matchMedia && matchMedia("(prefers-reduced-transparency: reduce)").matches) ||

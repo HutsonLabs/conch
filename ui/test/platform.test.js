@@ -15,8 +15,10 @@ test("the app on an iPhone or Android is mobile; on a Mac it is not", () => {
   expect(mobileFromEnv({ userAgent: MAC, tauri: true })).toEqual({ mobile: false, ipad: false });
 });
 
-test("an iPad in desktop-class browsing says Macintosh but has touch", () => {
-  expect(mobileFromEnv({ userAgent: MAC, tauri: true, touchPoints: 5 })).toEqual({ mobile: true, ipad: true });
+test("an iPad in desktop-class browsing says Macintosh but has touch, and gets the iPad's shell", () => {
+  expect(mobileFromEnv({ userAgent: MAC, tauri: true, touchPoints: 5 })).toEqual({ mobile: false, ipad: true });
+  expect(mobileFromEnv({ userAgent: MAC, search: "?mobile=1", touchPoints: 5 })).toEqual({ mobile: false, ipad: true });
+  expect(mobileFromEnv({ userAgent: MAC, tauri: true, touchPoints: 5, shell: "ios" })).toEqual({ mobile: false, ipad: true });
 });
 
 test("the phone shell's own word wins over the user agent", () => {
@@ -50,6 +52,8 @@ test("index.html's pre-paint script applies the same rule", () => {
     { userAgent: ANDROID, tauri: true },
     { userAgent: MAC, tauri: true },
     { userAgent: MAC, tauri: true, touchPoints: 5 },
+    { userAgent: MAC, search: "?mobile=1", touchPoints: 5 },
+    { userAgent: MAC, tauri: true, touchPoints: 5, shell: "ios" },
     { userAgent: IPHONE },
     { userAgent: MAC, search: "?mobile=1" },
     { userAgent: IPHONE, tauri: true, search: "?mobile=0" },

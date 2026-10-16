@@ -80,7 +80,7 @@ import { setPressed } from "./a11y.js";
 import { initNativeMenuGuard } from "./menu.js";
 import { resetTarget, reconnectWorkspace } from "./reset.js";
 import { initPorts } from "./portsUi.js";
-import { isMobile } from "./platform.js";
+import { isMobile, isPhone, isIpad } from "./platform.js";
 
 // The phone layout (html.mobile, mobileUi.js), once it is up: it owns which
 // pane is on screen, so the panel calls below hand it their wishes.
@@ -450,8 +450,9 @@ async function bootstrap() {
   initNativeMenuGuard(); // keep the webview's Reload out of every right-click
   initLinks(); // delegated <a> handler — every panel's links open externally
   // Desktop: up to four panels of mixed tabs (panels.js), built before the
-  // engines so their strips have somewhere to go. The phone keeps one pane.
-  if (!isMobile) initPanels();
+  // engines so their strips have somewhere to go. The phone keeps one pane;
+  // the iPad has the one panel (panels.js MAX_PANELS).
+  if (!isPhone) initPanels();
   restoreLayout(); // apply the saved panel on/off flags before anything paints
   initLayout(); // then arrange them: order, sizes, stacking preset (layout.js)
   initPanelChrome();
@@ -521,8 +522,8 @@ async function bootstrap() {
   initEditorTerminal(); // ⌃⏎ / ⌘⇧C / ⌘⇧E — after initKeys, so the table sees them first
   initRunGutter(); // the ▶ / ⌃R / ⌃⇧R run gutter (#9): runs land as blocks in the anchor's shells
   // The panel set follows the active workspace — on the desktop. A phone shows
-  // one pane, the one its toolbar chose.
-  if (!isMobile) onAnchorChange(followWorkspacePanels);
+  // one pane, the one its tab strip chose.
+  if (!isPhone) onAnchorChange(followWorkspacePanels);
   initTitlebar(); // path/branch dropdowns; registers its listener too
   // hut-server workspaces: the remote:// events, the incident card and its
   // remedies. Before initAnchors, so the first emit hydrates the workspace.
@@ -564,9 +565,12 @@ async function bootstrap() {
   // local shell, and there is no local anything. The terminals stay with the
   // last project instead, ready for the accessory to return to.
   onAnchorChange(isMobile ? (a) => a?.connection && setTerminalAnchor(a) : setTerminalAnchor);
-  if (isMobile) {
+  if (isPhone) {
     const { initMobile } = await import("./mobileUi.js");
     mobile = initMobile({ soloPanel, quickOpen: () => openQuickOpen(), openSettings: () => openSettings() });
+  } else if (isIpad) {
+    const { initIpad } = await import("./ipadShell.js");
+    initIpad({ openSettings: () => openSettings() });
   }
   await initAnchors();
   // Files from Finder / `th <path>`, and the local tmux offer: this machine's

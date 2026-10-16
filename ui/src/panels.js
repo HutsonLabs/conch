@@ -27,8 +27,11 @@ import { showMenu } from "./menu.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import { fileIcon } from "./icons.js";
 import { terminalLook } from "./agentIcons.js";
+import { isIpad } from "./platform.js";
 
-export const MAX_PANELS = 4;
+// The iPad shows one panel of mixed tabs, never two side by side
+// (docs/mockups/ios "iPad").
+export const MAX_PANELS = isIpad ? 1 : 4;
 const GAP = 8; // px between panels — the gutter's hit target too
 const MIN_SHARE = 0.18; // a gutter drag stops short of crushing a panel
 const SLOT_NAMES = ["", "on the right", "along the bottom", "bottom right"];
@@ -403,19 +406,29 @@ export function focusedKind() {
 
 // --- Rendering ---
 
-function tabView(ref) {
-  const [o, id] = split(ref);
-  const it = owners[o].items.get(id);
-  if (!it) return { id: ref, title: "…" };
-  if (o === "term") {
+/// How one owner's item wears a tab in a mixed strip: its title, icon and
+/// icon color. `owner` is "term" or "editor"; `it` the item the owner handed
+/// over. Shared with the phone's tab strip (mobileTabs.js), so a shell, an
+/// agent and a file look the same on every device.
+export function tabLook(owner, it) {
+  if (owner === "term") {
     const look = terminalLook(it.agent, it.title);
     // An agent's own title (its task) is more specific than its name; a
     // shell's prompt title is not.
     const title = look.label && (!it.title || /^Shell \d+$/.test(it.title)) ? look.label : it.title;
-    return { ...it, id: ref, title, icon: look.icon, iconColor: look.color, closable: true };
+    return { title, icon: look.icon, iconColor: look.color, agent: look.agent };
   }
   const name = it.path ? it.path.slice(it.path.lastIndexOf("/") + 1) : it.title;
-  return { ...it, id: ref, icon: fileIcon(name || "") || undefined, closable: true };
+  return { title: it.title, icon: fileIcon(name || "") || undefined };
+}
+
+function tabView(ref) {
+  const [o, id] = split(ref);
+  const it = owners[o].items.get(id);
+  if (!it) return { id: ref, title: "…" };
+  const { title, icon, iconColor } = tabLook(o, it);
+  if (o === "term") return { ...it, id: ref, title, icon, iconColor, closable: true };
+  return { ...it, id: ref, icon, closable: true };
 }
 
 function makeFrame(i) {
@@ -474,7 +487,8 @@ function tabMenu(ref, ev) {
   const what = "Move";
   const next = panels.length;
   const entries = [];
-  entries.push({
+  // One panel (the iPad): nowhere to move a tab to.
+  if (MAX_PANELS > 1) entries.push({
     label: next < MAX_PANELS ? `${what} to a new panel ${SLOT_NAMES[next]}` : `${what} to a new panel (four is the most)`,
     disabled: !canMoveToNewPanel(ref),
     run: () => moveTab(ref, "new"),
@@ -487,7 +501,8 @@ function tabMenu(ref, ev) {
       run: () => moveTab(ref, i),
     });
   });
-  entries.push("-", {
+  if (entries.length) entries.push("-");
+  entries.push({
     label: "Close the tab",
     run: () => {
       const [o, id] = split(ref);

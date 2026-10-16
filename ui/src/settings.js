@@ -40,8 +40,10 @@ export const DEFAULTS = {
   // full frost at 100. Full glass on the Mac, whose window has the desktop's
   // own vibrancy behind it; solid elsewhere, where the glass could only frost
   // the page's painted wall (26.10.22). The OS's Reduce transparency forces
-  // solid whatever this says (applyGlass).
-  transparency: VIBRANT ? 100 : 0,
+  // solid whatever this says (applyGlass). The touch app (phone and iPad)
+  // starts at full glass too: its controls float over the app's own
+  // scrolling content, which is real (docs/mockups/ios).
+  transparency: VIBRANT || isMobile ? 100 : 0,
   termFontSize: isMobile ? 12 : 13, // a phone wants the columns
   editorFontSize: 13,
   // Terminal
@@ -185,6 +187,11 @@ export const DEFAULTS = {
   // remoteIncident.js syncServerDir), so every install uses it, and every
   // remote_remedy carries it too (runRemedy).
   remoteServerDir: "",
+  // The phone's two key rows (keyRow.js, Settings › Keyboard › Key rows):
+  // the terminal's and the editor's, each an ordered list of key ids and
+  // recorded combos ("combo:ctrl+alt+x"). null = the shipped row.
+  "mobile.keyRow.terminal": null,
+  "mobile.keyRow.editor": null,
 };
 
 // The legacy top-level keys, and where each one now lives.
@@ -432,9 +439,16 @@ reduceQuery?.addEventListener?.("change", () => {
 });
 
 // The macOS app (html.mac, from index.html's head script): ask AppKit now
-// and hear its change notification. Linux and the browser follow the media
-// query alone.
-if (typeof document !== "undefined" && document.documentElement?.classList?.contains("mac")) {
+// and hear its change notification. The iOS app asks UIKit
+// (UIAccessibility.isReduceTransparencyEnabled) now and again each time it
+// comes back to the foreground, which is when Settings can have changed it.
+// Linux and the browser follow the media query alone.
+const askOs = () => {
+  const cl = typeof document !== "undefined" ? document.documentElement?.classList : null;
+  if (cl?.contains("mac")) return "mac";
+  return cl && globalThis.__HUT_MOBILE__ === "ios" && (cl.contains("mobile") || cl.contains("ipad")) ? "ios" : null;
+};
+if (askOs()) {
   const take = (on) => {
     osReduces = !!on;
     try {
@@ -446,8 +460,10 @@ if (typeof document !== "undefined" && document.documentElement?.classList?.cont
   };
   import("./tauri.js")
     .then(({ invoke, listen }) => {
-      invoke("os_reduce_transparency").then(take, () => {});
+      const ask = () => invoke("os_reduce_transparency").then(take, () => {});
+      ask();
       Promise.resolve(listen("os://reduce-transparency", (e) => take(e.payload))).catch(() => {});
+      if (askOs() === "ios") Promise.resolve(listen("app://resumed", ask)).catch(() => {});
     })
     .catch(() => {});
 }

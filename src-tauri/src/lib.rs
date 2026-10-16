@@ -28,6 +28,8 @@ mod fonts;
 mod hostspawn;
 mod ide;
 #[cfg(target_os = "ios")]
+mod ios_a11y;
+#[cfg(target_os = "ios")]
 mod ios_keyboard;
 mod lsp;
 mod lsp_install;
@@ -2275,16 +2277,21 @@ fn next_window_number<'a>(labels: impl Iterator<Item = &'a str>) -> u32 {
 
 /// The page's first script on a phone: `html.mobile` (and `window.__HUT_MOBILE__`
 /// = "ios" | "android") before any module runs, so ui/ can pick its layout
-/// without sniffing the user agent (docs/mobile.md, "Shared"). iPad is iOS
-/// too; telling it apart (`html.ipad`) is the ui's call, by width.
+/// without sniffing the user agent (docs/mobile.md, "Shared"). An iPad keeps
+/// the desktop's sidebar shell (docs/mockups/ios "iPad"), so it is marked
+/// `html.ipad` instead — the same test as ui/src/platform.js mobileFromEnv
+/// (an iPad in desktop-class browsing says Macintosh but has touch).
 #[cfg(mobile)]
 const MOBILE_INIT_SCRIPT: &str = r#"(function () {
-  var os = /android/i.test(navigator.userAgent) ? "android" : "ios";
+  var ua = navigator.userAgent || "";
+  var os = /android/i.test(ua) ? "android" : "ios";
+  var phone = /iPhone|iPod|Android/.test(ua);
+  var ipad = !phone && (/iPad/.test(ua) || (/Macintosh/.test(ua) && (navigator.maxTouchPoints || 0) > 1));
   window.__HUT_MOBILE__ = os;
   function mark() {
     var h = document.documentElement;
     if (!h) return false;
-    h.classList.add("mobile", "mobile-" + os);
+    h.classList.add(ipad ? "ipad" : "mobile", "mobile-" + os);
     return true;
   }
   if (!mark()) document.addEventListener("readystatechange", mark, { once: true });
@@ -2835,6 +2842,8 @@ pub fn run() {
             desktop_chrome::desktop_chrome,
             #[cfg(target_os = "macos")]
             reduce_transparency::os_reduce_transparency,
+            #[cfg(target_os = "ios")]
+            ios_a11y::os_reduce_transparency,
             #[cfg(desktop)]
             quick::quick_terminal_configure,
             #[cfg(desktop)]

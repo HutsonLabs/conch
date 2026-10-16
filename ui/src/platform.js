@@ -12,23 +12,35 @@
 // page opened with `?mobile=1` (a browser preview of the layout; `?mobile=0`
 // forces the desktop one). A phone browser on `th web` keeps the desktop
 // layout: that page has a "this machine", and the phone layout has none.
+//
+// The iPad is the touch app too, but it keeps the desktop's sidebar shell
+// (docs/mockups/ios "iPad"): html.ipad instead of html.mobile, one panel of
+// mixed tabs, and still no "this machine".
 
 /// `{ mobile, ipad }` for an environment. `tauri`: Tauri's internals exist;
-/// `touchPoints`: navigator.maxTouchPoints.
+/// `touchPoints`: navigator.maxTouchPoints. `mobile` is the phone layout
+/// (html.mobile), `ipad` the iPad's (html.ipad); never both.
 export function mobileFromEnv({ userAgent = "", search = "", tauri = false, touchPoints = 0, shell = null } = {}) {
   const q = new URLSearchParams(search).get("mobile");
-  const ipad = /iPad/.test(userAgent) || (/Macintosh/.test(userAgent) && touchPoints > 1);
-  if (q === "1") return { mobile: true, ipad };
   if (q === "0") return { mobile: false, ipad: false };
   const phone = /iPhone|iPod|Android/.test(userAgent);
-  if (shell) return { mobile: true, ipad: !phone && ipad };
-  if (!tauri) return { mobile: false, ipad: false };
-  return { mobile: phone || ipad, ipad: !phone && ipad };
+  const ipad = !phone && (/iPad/.test(userAgent) || (/Macintosh/.test(userAgent) && touchPoints > 1));
+  const touch = q === "1" || !!shell || (tauri && (phone || ipad));
+  if (!touch) return { mobile: false, ipad: false };
+  return { mobile: !ipad, ipad };
 }
 
-/// True when the phone layout is on (index.html set html.mobile).
-export const isMobile =
-  typeof document !== "undefined" && !!document.documentElement?.classList?.contains("mobile");
+const rootHas = (c) => typeof document !== "undefined" && !!document.documentElement?.classList?.contains(c);
+
+/// True on the phone layout (index.html set html.mobile).
+export const isPhone = rootHas("mobile");
+
+/// True on the iPad (html.ipad): the desktop's shell, one panel at a time.
+export const isIpad = rootHas("ipad");
+
+/// True in the touch app, phone or iPad: there is no "this machine" there to
+/// run a local shell in, forward a port to, or install a language server on.
+export const isMobile = isPhone || isIpad;
 
 /// Whether the backend runs on the machine showing this page — the only case
 /// where "this machine's file manager" means anything to the person clicking:
