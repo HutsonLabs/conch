@@ -1242,9 +1242,17 @@ class BlameWidget extends WidgetType {
   }
   eq(other) { return other.text === this.text && other.hash === this.hash; }
   toDOM() {
+    // A zero-width host with the words overflowing out of it: the drawn caret
+    // is measured with coordsAtPos(head, assoc || 1), which at the end of the
+    // line can land on this widget's box instead of the last character. A
+    // host with no width sits exactly at the text's end, so the caret does
+    // too — and the lens can never wrap the line under it.
     const span = document.createElement("span");
     span.className = this.hash ? "cm-blame cm-blame-link" : "cm-blame";
-    span.textContent = this.text;
+    const label = document.createElement("span");
+    label.className = "cm-blame-text";
+    label.textContent = this.text;
+    span.appendChild(label);
     // Not the file's content: a screen reader walking the line should read the
     // code, not the commit that last touched it.
     span.setAttribute("aria-hidden", "true");

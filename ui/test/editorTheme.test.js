@@ -269,7 +269,10 @@ test("blame at the caret's line sits clear of the code and out of the way", () =
   // in the buffer. Only a committed line is clickable.
   const blame = themeSpec[".cm-blame"];
   expect(blame).toBeTruthy();
-  expect(parseFloat(blame.marginLeft)).toBeGreaterThan(1);
+  expect(parseFloat(themeSpec[".cm-blame-text"].marginLeft)).toBeGreaterThan(1);
+  // Zero-width host: the caret at the line's end is drawn on the text.
+  expect(blame.width).toBe("0");
+  expect(blame.marginLeft).toBeUndefined();
   expect(Number(blame.opacity)).toBeLessThan(1);
   expect(blame.userSelect).toBe("none");
   // A long line runs the lens off the edge rather than wrapping it under code.

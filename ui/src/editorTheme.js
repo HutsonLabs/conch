@@ -337,9 +337,12 @@ export const themeSpec = {
   // the commit when it goes looking. Dimmer than a comment, unselectable — it
   // isn't in the file — and underlined on hover where there's a commit to
   // open. Never wraps: on a long line it runs off the right edge rather than
-  // pushing the code around.
-  ".cm-blame": { marginLeft: "2.5em", color: C.subtext, opacity: ".55",
+  // pushing the code around. The host takes no width (editor.js BlameWidget)
+  // so the caret at the line's end is drawn on the text, not past the gap;
+  // the gap is the label's own margin, overflowing the host.
+  ".cm-blame": { display: "inline-block", width: "0", color: C.subtext, opacity: ".55",
     whiteSpace: "pre", userSelect: "none" },
+  ".cm-blame-text": { marginLeft: "2.5em" },
   ".cm-blame-link": { cursor: "pointer" },
   ".cm-blame-link:hover": { opacity: "1", textDecoration: "underline" },
 };
