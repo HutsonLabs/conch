@@ -1,4 +1,4 @@
-// The phone's server sheet (docs/mockups/mobile "New server"): add a server,
+// The phone's New server drawer (docs/mockups/ios 11): add a server,
 // edit one, or check why one won't connect. The fields read through
 // hostForm.js; the connect is the desktop dialog's probe loop (sshModal.js) —
 // probe, one named cause, one fix, probe again — so trust on first use, a
@@ -19,6 +19,7 @@ import { remoteKey, retryIfDown } from "./remoteStatus.js";
 import { emptyForm, formFromServer, parseForm, probeView, autoFix } from "./hostForm.js";
 import { ensureDeviceKey } from "./deviceKey.js";
 import { serverNames, setServerName, deviceName } from "./mobileStore.js";
+import { ICONS } from "./mobileIcons.js";
 
 // How long the sheet waits for the backend's first connect report before
 // closing on its own (the probe already proved SSH works).
@@ -55,56 +56,68 @@ class ServerSheet {
   }
 
   open() {
+    // The same full-screen solid drawer as every other (docs/mockups/ios 11),
+    // with × and a tinted ✓ instead of Cancel and Connect.
     this.overlay = div("m-scrim");
-    this.sheet = div("m-sheet");
+    this.sheet = div("m-drawer m-server-sheet");
     this.sheet.setAttribute("role", "dialog");
     this.sheet.setAttribute("aria-label", this.server ? "Server" : "New server");
     this.overlay.appendChild(this.sheet);
     this.sheet.appendChild(div("m-grab"));
 
-    const bar = div("m-sheet-bar");
-    this.cancelBtn = mkBtn("Cancel", "m-btn sm", () => this.close(null));
-    this.connectBtn = mkBtn("Connect", "m-btn sm primary", () => this.connect());
-    bar.append(this.cancelBtn, div("m-sheet-title", this.server ? hostName(this.server) : "New server"), this.connectBtn);
+    const bar = div("m-shbar");
+    this.cancelBtn = circle("x", "Cancel", () => this.close(null));
+    this.connectBtn = circle("check", "Connect", () => this.connect());
+    this.connectBtn.classList.add("tint");
+    bar.append(this.cancelBtn, div("m-sht", this.server ? hostName(this.server) : "New server"), this.connectBtn);
     this.sheet.appendChild(bar);
+    this.busyEl = div("m-busy");
+    this.busyEl.setAttribute("aria-live", "polite");
+    this.sheet.appendChild(this.busyEl);
 
-    const body = div("m-sheet-body");
+    const body = div("m-dbody");
     this.sheet.appendChild(body);
-    this.hostIn = this.field(body, "Host", "host", "build-box.tail9c2.ts.net", { mono: true, type: "url" });
-    const row = div("m-frow");
-    body.appendChild(row);
-    this.userIn = this.field(row, "User", "user", "from the server", { mono: true });
-    this.portIn = this.field(row, "Port", "port", "22", { mono: true, type: "number", narrow: true });
-    this.nameIn = this.field(body, "Name", "name", "optional");
+    const form = div("m-form");
+    body.appendChild(form);
+    const fields = div("m-list");
+    form.appendChild(fields);
+    this.hostIn = this.field(fields, "Host", "host", "build-box.tail9c2.ts.net", { type: "url" });
+    this.userIn = this.field(fields, "User", "user", "from the server");
+    this.portIn = this.field(fields, "Port", "port", "22", { type: "number" });
+    this.nameIn = this.field(fields, "Name", "name", "optional");
+    this.errs = div("m-errs");
+    form.appendChild(this.errs);
 
-    body.appendChild(div("m-sh", "Sign in"));
+    form.appendChild(div("m-sh", "Sign in"));
     const auth = div("m-list");
     this.authRows = {};
     for (const [id, title, sub] of [
-      ["key", `${capital(deviceName())}'s key`, ""],
+      ["key", `${capital(deviceName())}'s key`, "Made on this device · never leaves it"],
       ["password", "Password, once", `Installs ${deviceName()}'s key, then forgets it`],
     ]) {
-      const r = mkBtn("", "m-cell m-radio-row", () => this.setAuth(id));
+      const r = mkBtn("", "m-cell m-radio-row flat", () => this.setAuth(id));
       r.setAttribute("role", "radio");
       r.appendChild(div("m-radio"));
       const tx = div("m-tx");
-      tx.appendChild(document.createTextNode(title));
+      tx.appendChild(el("span", "m-tx-title", title));
       if (sub) tx.appendChild(el("small", null, sub));
       r.appendChild(tx);
       auth.appendChild(r);
       this.authRows[id] = r;
     }
-    body.appendChild(auth);
-    this.pwField = div("m-field");
+    this.pwField = div("m-fcell");
     this.pwField.appendChild(el("label", null, "Password"));
     this.pwIn = this.input("password", "used once, never saved");
+    this.pwIn.setAttribute("aria-label", "Password");
     this.pwField.appendChild(this.pwIn);
-    body.appendChild(this.pwField);
+    auth.appendChild(this.pwField);
+    form.appendChild(auth);
     this.setAuth(this.form.auth);
 
     this.result = div("m-result");
     this.result.setAttribute("aria-live", "polite");
     body.appendChild(this.result);
+    // Connecting stays in the drawer: the stages replace the form.
     this.stages = div("m-stages");
     body.appendChild(this.stages);
 
@@ -140,18 +153,20 @@ class ServerSheet {
     return i;
   }
 
-  field(parent, label, key, placeholder, { mono = false, type = "text", narrow = false } = {}) {
-    const f = div("m-field" + (narrow ? " narrow" : ""));
+  /// A form row: its label on the left, the value on the right.
+  field(parent, label, key, placeholder, { type = "text" } = {}) {
+    const f = div("m-fcell");
+    f.dataset.field = key;
     const lab = el("label", null, label);
     f.appendChild(lab);
-    const i = this.input(type === "number" ? "text" : type, placeholder, { mono });
+    const i = this.input(type === "number" ? "text" : type, placeholder);
     if (type === "number") i.inputMode = "numeric";
     i.value = this.form[key] ?? "";
     i.setAttribute("aria-label", label);
     i.addEventListener("input", () => {
       this.form[key] = i.value;
       f.classList.remove("bad");
-      f.querySelector(".m-err")?.remove();
+      this.errs?.querySelector(`[data-for="${key}"]`)?.remove();
     });
     f.appendChild(i);
     parent.appendChild(f);
@@ -170,11 +185,13 @@ class ServerSheet {
   /// The fields, read; marks the bad ones. Null while any is wrong.
   readConn() {
     const { conn, errors } = parseForm(this.form);
+    this.errs.replaceChildren();
     for (const [key, input] of [["host", this.hostIn], ["user", this.userIn], ["port", this.portIn]]) {
-      const f = input.parentElement;
-      f.querySelector(".m-err")?.remove();
-      f.classList.toggle("bad", !!errors[key]);
-      if (errors[key]) f.appendChild(div("m-err", errors[key]));
+      input.parentElement.classList.toggle("bad", !!errors[key]);
+      if (!errors[key]) continue;
+      const e = div("m-err", errors[key]);
+      e.dataset.for = key;
+      this.errs.appendChild(e);
     }
     return conn;
   }
@@ -313,7 +330,8 @@ class ServerSheet {
     await retryIfDown(conn, { invoke, store: remoteStatus });
     for (const i of this.sheet.querySelectorAll("input")) i.disabled = true;
     this.connectBtn.hidden = true;
-    this.cancelBtn.textContent = "Close";
+    this.cancelBtn.setAttribute("aria-label", "Close");
+    this.sheet.classList.add("connecting");
     this.resolve(conn);
     this.unmount = mountConnectStages(this.stages, conn);
     const incident = div("m-incident");
@@ -356,7 +374,8 @@ class ServerSheet {
   setBusy(busy, label) {
     this.busy = busy;
     this.connectBtn.disabled = busy;
-    this.connectBtn.textContent = busy ? label || "Working…" : "Connect";
+    this.connectBtn.setAttribute("aria-busy", String(busy));
+    this.busyEl.textContent = busy ? label || "Working…" : "";
     for (const b of this.fixButtons ?? []) b.disabled = busy;
   }
 
@@ -370,6 +389,14 @@ class ServerSheet {
     this.overlay.remove();
     this.resolve(value);
   }
+}
+
+/// A glass circle in the drawer's bar: × or ✓.
+function circle(icon, label, run) {
+  const b = mkBtn("", "m-gc soft", run);
+  b.innerHTML = ICONS[icon];
+  b.setAttribute("aria-label", label);
+  return b;
 }
 
 function capital(s) {

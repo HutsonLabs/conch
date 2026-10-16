@@ -21,6 +21,19 @@ const CLOSE_SVG =
   'stroke="currentColor" stroke-width="2.4" stroke-linecap="round">' +
   '<path d="M18 6l-12 12" /><path d="M6 6l12 12" /></svg>';
 
+// Who else reads the strips' lists: the phone's one mixed tab strip
+// (mobileTabs.js) shows the terminal's and the editor's tabs together, so it
+// hears every render here, with the strip it came from (`strip.paneId`, and
+// its onSelect / onClose to act through). The desktop has no watchers.
+const watchers = new Set();
+
+/// Hear every strip's render: `fn(strip, tabs, activeId)`. Returns an
+/// unsubscribe function.
+export function watchStrips(fn) {
+  watchers.add(fn);
+  return () => watchers.delete(fn);
+}
+
 export class TabStrip {
   /// `paneId` is the pane element the row is inserted into, right after its
   /// header. `mount` overrides that placement with an explicit
@@ -30,6 +43,7 @@ export class TabStrip {
   /// gets the event, so the owner can place its own menu. Owners that can't
   /// rename simply leave both off, and the tab grows no right-click.
   constructor(paneId, { onSelect, onClose, onMenu, onRename, mount }) {
+    this.paneId = paneId;
     this.onSelect = onSelect;
     this.onClose = onClose;
     this.onMenu = onMenu;
@@ -127,6 +141,7 @@ export class TabStrip {
     }
     // One tab needs no strip; the pane header already names it.
     this.el.dataset.count = tabs.length;
+    for (const fn of watchers) fn(this, tabs, activeId);
   }
 
   make(id) {

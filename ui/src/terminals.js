@@ -165,6 +165,19 @@ export function promptState() {
   };
 }
 
+/// What each of this workspace's tabs is up to, for the dot on the phone's
+/// tab strip (mobileTabs.js tabDot): tab id → { title, running, agent }.
+/// `title` is the focused shell's raw title, animation frame and all — the
+/// frame is how an agent says it is working (◐) or waiting on you (✳).
+export function tabStates() {
+  const out = new Map();
+  for (const t of tabs) {
+    const p = focusedPaneOf(t);
+    out.set(t.tid, { title: p?.rawTitle ?? "", running: !!p?.spans?.running(), agent: p?.agent ?? null });
+  }
+  return out;
+}
+
 export function focusTerminal() {
   scheduleFit();
   focusedPaneOf(active)?.term.focus();
@@ -2895,7 +2908,7 @@ const COMMAND_POLL_MS = 3000;
 let commandTick = 0;
 
 async function pollCommands() {
-  if (!panelsEnabled() || document.hidden) return;
+  if (!(panelsEnabled() || isMobile) || document.hidden) return;
   const remoteTick = commandTick++ % 2 === 0;
   const hosts = new Map(); // connKey -> { conn, panes }
   for (const t of tabs) {
@@ -2940,7 +2953,8 @@ export function initTerminals() {
   // restoreTabs awaits the same promise.
   initShellPersistence();
   initSnapshots();
-  if (panelsEnabled()) setInterval(pollCommands, COMMAND_POLL_MS);
+  // The phone's strip (mobileTabs.js) wears the same agent icons.
+  if (panelsEnabled() || isMobile) setInterval(pollCommands, COMMAND_POLL_MS);
   // The strip rides in the header, between the title and the new-tab button,
   // instead of on its own row under it.
   strip = panelsEnabled()

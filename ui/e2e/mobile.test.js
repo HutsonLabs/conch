@@ -1,15 +1,16 @@
-// The phone layout (html.mobile, docs/mobile.md "iPhone"), driven in an
-// iPhone-sized page on harness.js's fake backend with `?mobile=1`: the
-// Servers list, the server sheet's probe loop (trust on first use, a changed
-// key refused, the password used once), the device key, a project's
-// terminal with the key row, and the rule that a phone never asks for
-// anything on "this machine".
+// The touch app (docs/mockups/ios), driven on harness.js's fake backend with
+// `?mobile=1`: the iPhone at 390×844 — Servers › Projects › a project's panel,
+// search stacking, the New server drawer's probe loop (trust on first use, a
+// changed key refused, the password used once), the device key, the panel's
+// mixed tab strip, the Files / Changes drawer, the two key rows and their
+// editor — and the iPad's shell. Plus the rule that the touch app never asks
+// for anything on "this machine".
 //
-// The pure parts are pinned in ui/test (mobileNav, keyRow, composeLine,
-// deviceKey, hostForm, platform); this is the wiring.
+// The pure parts are pinned in ui/test (mobileNav, mobileTabs, keyRow,
+// composeLine, deviceKey, hostForm, platform); this is the wiring.
 import { test, expect, describe } from "bun:test";
 import { browserPath, playwright } from "./harness.js";
-import { bootPhone, STUDIO, BOX, KEY, OSC } from "./mobileFixture.js";
+import { bootPhone, bootIpad, STUDIO, BOX, KEY, OSC, claudeSession, gitSnapshot } from "./mobileFixture.js";
 
 const pw = await playwright();
 const ready = !!pw && !!browserPath();
@@ -18,6 +19,7 @@ if (!ready) console.warn("ui/e2e: playwright-core or Chromium missing — skippi
 const T = 60_000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const texts = (ui, sel) => ui.page.$$eval(sel, (els) => els.map((e) => e.textContent.trim()));
+const writes = (ui) => ui.backend.callsOf("pty_write").map((w) => w.data).join("");
 
 // Commands a phone has no business calling: they are about the machine the
 // app runs on, and on iOS there is no such machine to ask (docs/mobile.md
@@ -33,8 +35,41 @@ const probeOk = { user: "dev", hostname: "build-box", port: 22, identities: ["~/
   diagnosis: { kind: "ok", method: "publickey" } };
 const probe = (diagnosis) => ({ ...probeOk, diagnosis });
 
+/// Open studio's term.hut from Servers' Recent projects; resolves once its
+/// first shell is up.
+async function openProject(ui) {
+  ui.connect(STUDIO);
+  await ui.page.click('.m-cell[data-project="p1"]');
+  await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+}
+
+/// Chromium has no soft keyboard: put one up the way mobileTyping.js reads
+/// it (data-mkb and its height in --m-kb).
+const keyboard = (ui, kb) => ui.page.evaluate((kb) => {
+  document.documentElement.style.setProperty("--m-kb", `${kb}px`);
+  document.body.toggleAttribute("data-mkb", kb > 60);
+}, kb);
+
+/// A finger drag through CDP's touch events.
+async function touchDrag(ui, from, to, steps = 12) {
+  const cdp = await ui.page.context().newCDPSession(ui.page);
+  const at = (p) => [{ x: p.x, y: p.y }];
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: at(from) });
+  for (let i = 1; i <= steps; i++) {
+    const p = { x: from.x + ((to.x - from.x) * i) / steps, y: from.y + ((to.y - from.y) * i) / steps };
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: at(p) });
+  }
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await cdp.detach();
+}
+
+const center = async (ui, sel) => {
+  const r = await ui.page.locator(sel).first().boundingBox();
+  return { x: r.x + r.width / 2, y: r.y + r.height / 2, r };
+};
+
 describe.skipIf(!ready)("phone layout", () => {
-  test("Servers lists each server with its projects, working agents counted, and none of the desktop chrome", async () => {
+  test("Servers: Settings and Add server as glass circles, each server's status and agents, Recent projects, none of the desktop chrome", async () => {
     const ui = await bootPhone(pw);
     try {
       ui.connect(STUDIO);
@@ -42,13 +77,56 @@ describe.skipIf(!ready)("phone layout", () => {
       await ui.page.waitForSelector('.m-cell[data-project="p1"] .m-pill');
       expect(await ui.page.evaluate(() => document.documentElement.classList.contains("mobile"))).toBe(true);
       expect(await ui.page.isVisible("#titlebar")).toBe(false);
-      expect(await texts(ui, ".m-srvh-name")).toEqual(["studio", "build-box", "m1mini"]);
-      expect(await texts(ui, ".m-srvh-state")).toEqual(["connected", "connected", "not connected"]);
-      expect(await texts(ui, '.m-cell[data-project] .m-tx-title')).toEqual(["term.hut", "excali-rust", "api"]);
-      expect(await ui.page.textContent('.m-cell[data-project="p1"] small')).toBe("main · ~/code/term.hut");
-      expect(await ui.page.textContent('.m-cell[data-project="p1"] .m-pill')).toBe("1");
+      expect(await ui.page.textContent(".m-ltitle")).toBe("Servers");
+      expect(await ui.page.getAttribute(".m-nav .m-back", "aria-label")).toBe("Settings");
+      expect(await ui.page.isVisible('.m-nav [aria-label="Add a server"].tint')).toBe(true);
+      expect(await texts(ui, ".m-srv .m-tx-title")).toEqual(["studio", "build-box", "m1mini"]);
+      expect(await texts(ui, ".m-srv small")).toEqual(["2 projects", "1 project", "not connected · 0 projects"]);
+      expect(await ui.page.getAttribute('.m-srv[data-server="hutson@studio:0"] .m-st', "data-tone")).toBe("ok");
+      // Recent projects skip the Projects step, newest first.
+      expect(await texts(ui, ".m-cell[data-project] .m-tx-title")).toEqual(["term.hut", "api", "excali-rust"]);
+      expect(await ui.page.textContent('.m-cell[data-project="p1"] small')).toBe("studio · main");
+      expect(await ui.page.textContent('.m-cell[data-project="p1"] .m-pill.g')).toBe("1");
       expect(await ui.page.$('.m-cell[data-project="p2"] .m-pill')).toBeNull(); // its agent has exited
-      expect(await ui.page.textContent(".m-title-main")).toBe("Servers");
+      // Search is collapsed to a circle; with nowhere to return to, no notification.
+      expect(await ui.page.isVisible(".m-sbtn")).toBe(true);
+      expect(await ui.page.isVisible(".m-sfield")).toBe(false);
+      expect(await ui.page.isVisible(".m-accessory")).toBe(false);
+      // Geometry: floating controls 21 in from the edges; the search circle 56.
+      const s = await ui.page.locator(".m-sbtn").boundingBox();
+      expect([Math.round(s.x), Math.round(844 - s.y - s.height), Math.round(s.width)]).toEqual([21, 21, 56]);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("Servers › Projects › panel is a push stack; ‹ and an edge swipe go back up it", async () => {
+    const ui = await bootPhone(pw);
+    try {
+      ui.connect(STUDIO);
+      await ui.page.click('.m-srv[data-server="hutson@studio:0"]');
+      expect(await ui.page.textContent(".m-ltitle")).toBe("studio");
+      expect(await ui.page.textContent(".m-lsub")).toContain("connected");
+      expect(await ui.page.getAttribute(".m-nav .m-back", "aria-label")).toBe("Back to Servers");
+      expect(await ui.page.isVisible('.m-nav [aria-label="Add a project"]')).toBe(true);
+      expect(await texts(ui, ".m-cell[data-project] .m-tx-title")).toEqual(["term.hut", "excali-rust"]);
+      await ui.page.click('.m-cell[data-project="p1"]');
+      await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+      expect(await ui.page.getAttribute(".m-nav .m-back", "aria-label")).toBe("Back to studio");
+      // The top bar: ‹, the name capsule (#status-path), ⋯.
+      expect((await ui.page.textContent("#status-path")).trim()).toBe("term.hut");
+      expect(await ui.page.isVisible('.m-nav [aria-label="Tab options"]')).toBe(true);
+      // The panel: inset 8, its bottom corners concentric with the screen.
+      const panel = await ui.page.locator("#main").boundingBox();
+      expect([Math.round(panel.x), Math.round(390 - panel.x - panel.width), Math.round(844 - panel.y - panel.height)]).toEqual([8, 8, 8]);
+      expect(await ui.page.$eval("#main", (e) => getComputedStyle(e).borderBottomLeftRadius)).toBe("42px");
+      // An edge swipe goes back to the Projects list.
+      await touchDrag(ui, { x: 6, y: 420 }, { x: 260, y: 424 });
+      await ui.page.waitForFunction(() => document.body.dataset.mview === "server");
+      expect(await ui.page.textContent(".m-ltitle")).toBe("studio");
+      await ui.page.click(".m-nav .m-back");
+      expect(await ui.page.textContent(".m-ltitle")).toBe("Servers");
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
@@ -61,9 +139,12 @@ describe.skipIf(!ready)("phone layout", () => {
         trustHostKey ? probeOk : probe({ kind: "hostKeyUnknown", fingerprint: "SHA256:abcdEFGH" })),
     });
     try {
-      await ui.page.click('.m-navbar-right [aria-label="Add server"]');
-      await ui.page.fill(".m-sheet input[aria-label=Host]", "dev@build-box:2200");
-      await ui.page.click(".m-sheet .m-btn.primary");
+      await ui.page.click('[aria-label="Add a server"]');
+      // The New server drawer: full screen, × and a tinted ✓.
+      expect(await ui.page.textContent(".m-drawer .m-sht")).toBe("New server");
+      expect(await ui.page.isVisible('.m-drawer [aria-label="Connect"].tint')).toBe(true);
+      await ui.page.fill(".m-drawer input[aria-label=Host]", "dev@build-box:2200");
+      await ui.page.click('.m-drawer [aria-label="Connect"]');
       await ui.page.waitForSelector(".m-note.warn");
       expect(await ui.page.textContent(".m-note.warn .m-note-detail")).toContain("SHA256:abcdEFGH");
       expect(ui.backend.callsOf("ssh_probe")).toEqual([{ conn: { host: "build-box", user: "dev", port: 2200 }, trustHostKey: false }]);
@@ -72,6 +153,9 @@ describe.skipIf(!ready)("phone layout", () => {
       await ui.page.click('.m-note [data-fix="trust"]');
       await ui.page.waitForFunction(() => document.querySelector(".m-note.ok"));
       expect(ui.backend.callsOf("ssh_probe").at(-1).trustHostKey).toBe(true);
+      // Connecting stays in the drawer: the stages replace the form.
+      expect(await ui.page.$(".m-drawer.connecting")).not.toBeNull();
+      expect(await ui.page.isVisible(".m-drawer .m-form")).toBe(false);
       await sleep(100);
       expect(ui.backend.applied).toContainEqual({ op: "upsertServer", server: { host: "build-box", user: "dev", port: 2200 } });
       expect(ui.backend.callsOf("ssh_realpath")).toContainEqual({ conn: { host: "build-box", user: "dev", port: 2200 }, path: "~" });
@@ -86,9 +170,9 @@ describe.skipIf(!ready)("phone layout", () => {
       extra: (b) => b.on("ssh_probe", () => probe({ kind: "hostKeyChanged", fingerprint: "SHA256:new" })),
     });
     try {
-      await ui.page.click('.m-navbar-right [aria-label="Add server"]');
-      await ui.page.fill(".m-sheet input[aria-label=Host]", "build-box");
-      await ui.page.click(".m-sheet .m-btn.primary");
+      await ui.page.click('[aria-label="Add a server"]');
+      await ui.page.fill(".m-drawer input[aria-label=Host]", "build-box");
+      await ui.page.click('.m-drawer [aria-label="Connect"]');
       await ui.page.waitForSelector(".m-note.bad");
       expect(await ui.page.textContent(".m-note.bad .m-note-title")).toContain("CHANGED");
       expect(await texts(ui, ".m-note [data-fix]")).toEqual(["Remove the old key…"]);
@@ -115,11 +199,11 @@ describe.skipIf(!ready)("phone layout", () => {
       },
     });
     try {
-      await ui.page.click('.m-navbar-right [aria-label="Add server"]');
-      await ui.page.fill(".m-sheet input[aria-label=Host]", "dev@build-box");
+      await ui.page.click('[aria-label="Add a server"]');
+      await ui.page.fill(".m-drawer input[aria-label=Host]", "dev@build-box");
       await ui.page.click(".m-radio-row:has-text('Password')");
-      await ui.page.fill('.m-sheet input[type="password"]', "hunter2");
-      await ui.page.click(".m-sheet .m-btn.primary");
+      await ui.page.fill('.m-drawer input[type="password"]', "hunter2");
+      await ui.page.click('.m-drawer [aria-label="Connect"]');
       await ui.page.waitForSelector(".m-note.ok");
       expect(ui.backend.callsOf("ssh_install_key")).toEqual([
         { conn: { host: "build-box", user: "dev" }, password: "hunter2", pubkey: KEY },
@@ -135,7 +219,7 @@ describe.skipIf(!ready)("phone layout", () => {
     }
   }, T);
 
-  test("the device key is read (or made) through ssh_pubkey / ssh_keygen and offered to copy and share", async () => {
+  test("the device key is read (or made) through ssh_pubkey / ssh_keygen and offered to copy and share; it lives in Settings", async () => {
     let made = false;
     const ui = await bootPhone(pw, {
       doc: { anchors: [], servers: [] },
@@ -158,31 +242,46 @@ describe.skipIf(!ready)("phone layout", () => {
       expect(ui.backend.callsOf("ssh_keygen")).toHaveLength(1);
       expect(await texts(ui, ".m-btnrow .m-btn")).toEqual(["Copy", "Share"]);
       expect(await ui.page.isVisible(".m-btn.primary.wide")).toBe(true); // Add a server
+      // Settings › This iPhone's key.
+      await ui.page.click('.m-nav [aria-label="Settings"]');
+      expect(await ui.page.textContent(".m-ltitle")).toBe("Settings");
+      await ui.page.click(".m-cell:has-text(\"This iPhone's key\")");
+      await ui.page.waitForFunction(() => document.querySelector(".m-pubkey")?.textContent.startsWith("ssh-ed25519"));
+      expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
     }
   }, T);
 
-  test("a project opens on its terminal: one pane, the toolbar, the key row on the keyboard", async () => {
+  test("a project opens on its terminal; the key row docks on the keyboard and the strip steps aside", async () => {
     const ui = await bootPhone(pw);
     try {
-      ui.connect(STUDIO);
-      await ui.page.click('.m-cell[data-project="p1"]');
-      await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+      await openProject(ui);
       expect(ui.backend.applied).toContainEqual({ op: "setActive", id: "p1" });
       const [spawn] = ui.backend.callsOf("pty_spawn");
       expect(spawn.conn).toEqual(STUDIO);
-      expect(await ui.page.textContent(".m-title-main")).toBe("term.hut");
-      expect(await ui.page.isVisible(".m-ptool")).toBe(true);
+      expect((await ui.page.textContent("#status-path")).trim()).toBe("term.hut");
+      await ui.page.waitForSelector(".m-pt");
+      expect(await texts(ui, ".m-pt")).toEqual(["Shell 1"]);
+      expect(await ui.page.isVisible(".m-ptabs")).toBe(true);
+      expect(await ui.page.isVisible(".m-newtab")).toBe(true);
       expect(await ui.page.isVisible("#editor-pane")).toBe(false);
       expect(await ui.page.isVisible(".m-kacc")).toBe(false); // the keyboard isn't up until asked for
+      // The tab strip: a thin glass strip, 50 tall, 21 in; + beside it.
+      const strip = await ui.page.locator(".m-ptabs").boundingBox();
+      expect([Math.round(strip.x), Math.round(strip.height), Math.round(844 - strip.y - strip.height)]).toEqual([21, 50, 21]);
+      // The terminal's rows end above the strip: glass never over live rows.
+      const term = await ui.page.locator("#terminal-stack").boundingBox();
+      expect(term.y + term.height).toBeLessThanOrEqual(strip.y);
 
-      // The keyboard button: the strip replaces the toolbar.
-      await ui.page.click(".m-ctx");
+      // A tap in the terminal raises the keyboard: the row replaces the strip.
+      await ui.page.click(".term-split .xterm-screen >> visible=true");
       await ui.page.waitForSelector(".m-kacc .m-keyrow", { state: "visible" });
-      expect(await ui.page.isVisible(".m-ptool")).toBe(false);
-      expect(await texts(ui, ".m-key")).toEqual(["esc", "ctrl", "tab", "↑", "↓", "←", "→", "|", "~", ""]);
-      const writes = () => ui.backend.callsOf("pty_write").map((w) => w.data).join("");
+      expect(await ui.page.isVisible(".m-ptabs")).toBe(false);
+      const labels = await ui.page.$$eval(".m-ks .m-key", (els) => els.map((e) => e.dataset.key));
+      expect(labels).toEqual(["esc", "ctrl", "alt", "tab", "left", "up", "down", "right", "slash", "bang", "pipe",
+        "tilde", "dash", "colon", "ctrl-c", "ctrl-d", "ctrl-z", "ctrl-r", "customize"]);
+      expect(await texts(ui, ".m-ks .m-key.combo")).toEqual(["^C", "^D", "^Z", "^R"]);
       await ui.page.click('.m-key[data-key="esc"]');
       await ui.page.click('.m-key[data-key="up"]');
       await ui.page.click('.m-key[data-key="ctrl"]');
@@ -190,7 +289,11 @@ describe.skipIf(!ready)("phone layout", () => {
       await ui.page.keyboard.press("c");
       await ui.page.waitForFunction(() => document.querySelector('.m-key[data-key="ctrl"]').getAttribute("aria-pressed") === "false");
       await sleep(150);
-      expect(writes()).toBe("\x1b\x1b[A\x03");
+      expect(writes(ui)).toBe("\x1b\x1b[A\x03");
+      await ui.page.$eval(".m-ks", (ks) => (ks.scrollLeft = ks.scrollWidth));
+      await ui.page.click('.m-key[data-key="ctrl-c"]');
+      await sleep(100);
+      expect(writes(ui).endsWith("\x03")).toBe(true);
 
       // At a prompt the shell announced, the compose line runs a command.
       ui.out(spawn.termId, `${OSC("A")}$ ${OSC("B")}`);
@@ -199,54 +302,350 @@ describe.skipIf(!ready)("phone layout", () => {
       await ui.page.press(".m-compose-field", "Enter");
       await ui.page.waitForFunction(() => document.querySelector(".m-compose-field").value === "");
       await sleep(150);
-      expect(writes()).toContain("git status");
-      expect(writes().endsWith("\r")).toBe(true);
+      expect(writes(ui)).toContain("git status");
+      expect(writes(ui).endsWith("\r")).toBe(true);
+      // The hide circle drops the keyboard and the strip comes back.
+      await ui.page.click('.m-kacc [aria-label="Hide keyboard"]');
+      await ui.page.waitForSelector(".m-ptabs", { state: "visible" });
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
     }
   }, T);
 
-  test("Back, the accessory card, and Files / Editor in the same place", async () => {
+  test("one panel of mixed tabs: terminals, Claude sessions and files, with their dots; the strip scrolls to the tab in front", async () => {
     const ui = await bootPhone(pw);
     try {
-      ui.connect(STUDIO);
-      await ui.page.click('.m-cell[data-project="p1"]');
-      await ui.page.waitForSelector(".m-ptool", { state: "visible" });
-      await ui.page.click('.m-seg-item[data-pane="files"]');
-      await ui.page.waitForSelector("#sidebar", { state: "visible" });
+      await openProject(ui);
+      const [first] = ui.ids();
+      ui.out(first, claudeSession);
+      // + : New terminal, New Claude session, Open file….
+      await ui.page.click('[aria-label="New tab"]');
+      expect(await texts(ui, ".tree-menu button")).toEqual(["New terminal", "New Claude session", "Open file…"]);
+      await ui.page.click(".tree-menu button:text-is('New terminal')");
+      await ui.page.waitForFunction(() => document.querySelectorAll(".m-pt").length === 2);
+      await ui.page.click('[aria-label="New tab"]');
+      await ui.page.click(".tree-menu button:text-is('New terminal')");
+      await ui.page.waitForFunction(() => document.querySelectorAll(".m-pt").length === 3);
+      // Two files, opened from the Files drawer.
+      for (const f of ["README.md", "PRODUCT.md"]) {
+        await ui.page.click("#status-path");
+        await ui.page.waitForSelector("body[data-mdrawer] #sidebar");
+        await ui.page.click(`#tree-root :text('${f}')`);
+        await ui.page.waitForFunction((f) => document.querySelector(".m-pt.on")?.textContent === f, f);
+      }
+      expect(await ui.page.evaluate(() => document.body.dataset.mdrawer)).toBeUndefined();
+      expect(await ui.page.isVisible("#editor-pane")).toBe(true);
       expect(await ui.page.isVisible("#terminal-pane")).toBe(false);
-      await ui.page.click(".m-back");
-      expect(await ui.page.textContent(".m-title-main")).toBe("Servers");
-      // Where you were: the project, on Files.
-      await ui.page.waitForSelector(".m-accessory", { state: "visible" });
-      expect(await ui.page.textContent(".m-accessory b")).toBe("term.hut · Files");
-      await ui.page.click(".m-accessory");
-      await ui.page.waitForSelector("#sidebar", { state: "visible" });
-      expect(await ui.page.isVisible(".m-back")).toBe(true);
-      await ui.page.click(".m-back");
-      expect(await ui.page.textContent(".m-title-main")).toBe("studio"); // the accessory rebuilt the stack under it
+      expect(await texts(ui, ".m-pt")).toEqual(["Claude Code", "Shell 2", "Shell 3", "README.md", "PRODUCT.md"]);
+      // The icons are the app's own: Claude Code's mark in its color, the
+      // Catppuccin file icons.
+      expect(await ui.page.$eval('.m-pt[data-ref^="term:"] .m-pt-ic', (e) => e.style.color)).toBe("rgb(217, 119, 87)");
+      expect(await ui.page.$$eval(".m-pt-ic.file svg", (els) => els.length)).toBe(2);
+      // Claude Code's idle frame (✳) is waiting on you: a yellow dot.
+      await ui.page.waitForFunction(() => document.querySelector(".m-pt")?.dataset.dot === "wait");
+      // The strip scrolled to bring the file in front into view.
+      const inView = () => ui.page.$eval(".m-ptabs", (s) => {
+        const on = s.querySelector(".m-pt.on");
+        return s.scrollWidth > s.clientWidth &&
+          on.offsetLeft >= s.scrollLeft - 1 && on.offsetLeft + on.offsetWidth <= s.scrollLeft + s.clientWidth + 1;
+      });
+      await ui.page.waitForFunction(() => {
+        const s = document.querySelector(".m-ptabs");
+        const on = s.querySelector(".m-pt.on");
+        return s.scrollLeft > 0 && on.offsetLeft + on.offsetWidth <= s.scrollLeft + s.clientWidth + 1;
+      });
+      expect(await inView()).toBe(true);
+      // Back to the first tab: the terminal comes forward, and the strip scrolls back.
+      await ui.page.evaluate(() => document.querySelector(".m-pt").click());
+      await ui.page.waitForFunction(() => document.querySelector(".m-pt").classList.contains("on"));
+      expect(await ui.page.isVisible("#terminal-pane")).toBe(true);
+      expect(await ui.page.isVisible("#editor-pane")).toBe(false);
+      await ui.page.waitForFunction(() => document.querySelector(".m-ptabs").scrollLeft === 0);
+      expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
     }
   }, T);
 
-  test("Search finds projects across servers and files in the current one", async () => {
+  test("press and hold a tab: rename, reorder, close; ⋯ follows the tab in front", async () => {
     const ui = await bootPhone(pw);
     try {
-      ui.connect(STUDIO);
-      await ui.page.click('.m-cell[data-project="p1"]');
-      await ui.page.waitForSelector(".m-ptool", { state: "visible" });
-      await ui.page.click(".m-back");
-      await ui.page.click(".m-tab.prom");
+      await openProject(ui);
+      await ui.page.click('[aria-label="New tab"]');
+      await ui.page.click(".tree-menu button:text-is('New terminal')");
+      await ui.page.waitForFunction(() => document.querySelectorAll(".m-pt").length === 2);
+      const menuOn = async (i) => {
+        const r = await ui.page.locator(".m-pt").nth(i).boundingBox();
+        const cdp = await ui.page.context().newCDPSession(ui.page);
+        const at = [{ x: r.x + r.width / 2, y: r.y + r.height / 2 }];
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: at });
+        await sleep(700);
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        await cdp.detach();
+        await ui.page.waitForSelector(".tree-menu");
+        return texts(ui, ".tree-menu button");
+      };
+      expect(await menuOn(0)).toEqual(["Rename…", "Move left", "Move right", "Close tab"]);
+      await ui.page.click(".tree-menu button:text-is('Move right')");
+      expect(await texts(ui, ".m-pt")).toEqual(["Shell 2", "Shell 1"]);
+      await menuOn(0);
+      await ui.page.click(".tree-menu button:text-is('Rename…')");
+      await ui.page.waitForSelector(".confirm-overlay input");
+      await ui.page.fill(".confirm-overlay input", "server logs");
+      await ui.page.click(".confirm-overlay .modal-btn.primary");
+      await ui.page.waitForFunction(() => document.querySelector(".m-pt").textContent === "server logs");
+      // ⋯ for a terminal.
+      await ui.page.click('.m-nav [aria-label="Tab options"]');
+      const tabOpts = await texts(ui, ".tree-menu button");
+      expect(tabOpts.slice(0, 6)).toEqual(["Keyboard", "Copy path", "Clear", "Reconnect", "Fit to this screen", "Close tab"]);
+      expect(tabOpts).toContain("Files and changes");
+      await ui.page.keyboard.press("Escape");
+      // Close the renamed tab from its menu.
+      await menuOn(0);
+      await ui.page.click(".tree-menu button:text-is('Close tab')");
+      await ui.page.waitForFunction(() => document.querySelectorAll(".m-pt").length === 1);
+      expect(await texts(ui, ".m-pt")).toEqual(["Shell 1"]);
+      // ⋯ for a file.
+      await ui.page.click("#status-path");
+      await ui.page.click("#tree-root :text('README.md')");
+      await ui.page.waitForFunction(() => document.querySelector(".m-pt.on")?.textContent === "README.md");
+      await ui.page.click('.m-nav [aria-label="Tab options"]');
+      expect((await texts(ui, ".tree-menu button")).slice(0, 7))
+        .toEqual(["Find", "Go to line", "Format", "Save", "Local history", "Reveal in Files", "Close tab"]);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("the name opens Files / Changes as a full-screen solid drawer: branch capsule, commit row, swipe to stage, swipe down to close", async () => {
+    const ui = await bootPhone(pw);
+    try {
+      await openProject(ui);
+      gitSnapshot(ui);
+      await ui.page.click("#status-path");
+      await ui.page.waitForSelector("body[data-mdrawer] #sidebar");
+      await sleep(450); // the slide-in
+      const box = await ui.page.locator("#sidebar").boundingBox();
+      expect([Math.round(box.x), Math.round(box.width), Math.round(box.y + box.height)]).toEqual([0, 390, 844]);
+      expect(await ui.page.$eval("#sidebar", (e) => getComputedStyle(e).borderTopLeftRadius)).toBe("38px");
+      // Solid: drawers hold reading.
+      expect(await ui.page.$eval("#sidebar", (e) => getComputedStyle(e).backdropFilter)).toBe("none");
+      expect(await ui.page.textContent(".m-dhead .m-dtitle")).toBe("term.hut");
+      // The branch appears only in its capsule, which opens #branch-menu.
+      expect((await ui.page.textContent(".m-dhead #status-git")).trim()).toBe("main");
+      // Files / Changes, the dirty count on Changes.
+      expect(await ui.page.textContent("#git-count")).toBe("3");
+      await ui.page.click("#git-toggle");
+      await ui.page.waitForFunction(() => document.getElementById("sidebar").dataset.view === "git");
+      // The commit row: Commit, pull, push (with what's waiting), stash.
+      expect(await ui.page.isVisible("#git-commit-btn")).toBe(true);
+      for (const id of ["git-pull-btn", "git-push-btn", "git-stash"]) expect(await ui.page.isVisible(`#${id}`)).toBe(true);
+      expect(await ui.page.textContent("#git-push-btn .m-ahead")).toBe("2");
+      // Swipe a change left: Stage and Discard; a full swipe stages it.
+      const row = '#git-root .gitem[data-path$="ui/src/titlebar.js"]';
+      await ui.page.waitForSelector(row);
+      const c = await center(ui, row);
+      await touchDrag(ui, { x: c.r.x + c.r.width - 20, y: c.y }, { x: c.r.x + c.r.width - 120, y: c.y });
+      await ui.page.waitForSelector(`${row}.m-swiped`);
+      expect(await ui.page.$$eval(`${row} .git-act`, (els) => els.map((e) => e.dataset.label))).toEqual(["Stage", "Discard"]);
+      await touchDrag(ui, { x: c.x - 40, y: c.y }, { x: 10, y: c.y }); // from the row itself, not its buttons
+      await sleep(200);
+      expect(ui.backend.callsOf("git_stage")).toContainEqual(expect.objectContaining({ file: "ui/src/titlebar.js" }));
+      // The branch capsule opens the branch menu.
+      await ui.page.click(".m-dhead #status-git");
+      await ui.page.waitForSelector("#branch-menu.open", { state: "visible" });
+      await ui.page.mouse.click(200, 500);
+      // Pull it down by its head to close it.
+      const g = await center(ui, ".m-dhead .m-grab");
+      await touchDrag(ui, { x: g.x, y: g.y + 4 }, { x: g.x, y: g.y + 300 });
+      await ui.page.waitForFunction(() => !document.body.dataset.mdrawer);
+      expect(await ui.page.isVisible("#sidebar")).toBe(false);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("‹ and the notification: where you were, and back to it", async () => {
+    const ui = await bootPhone(pw);
+    try {
+      await openProject(ui);
+      await ui.page.click("#status-path");
+      await ui.page.click("#tree-root :text('README.md')");
+      await ui.page.waitForSelector("#editor-pane", { state: "visible" });
+      await ui.page.click(".m-nav .m-back");
+      expect(await ui.page.textContent(".m-ltitle")).toBe("studio"); // a recent project rebuilt the stack under it
+      await ui.page.click(".m-nav .m-back");
+      expect(await ui.page.textContent(".m-ltitle")).toBe("Servers");
+      // Where you were: the project, on its file.
+      await ui.page.waitForSelector(".m-accessory", { state: "visible" });
+      expect(await ui.page.textContent(".m-accessory b")).toBe("term.hut · README.md");
+      // Beside the search button, at the same height.
+      const a = await ui.page.locator(".m-accessory").boundingBox();
+      const s = await ui.page.locator(".m-sbtn").boundingBox();
+      expect([Math.round(a.y), Math.round(a.height)]).toEqual([Math.round(s.y), 56]);
+      await ui.page.click(".m-accessory");
+      await ui.page.waitForSelector("#editor-pane", { state: "visible" });
+      expect(await ui.page.isVisible(".m-nav .m-back")).toBe(true);
+      await ui.page.click(".m-nav .m-back");
+      expect(await ui.page.textContent(".m-ltitle")).toBe("studio");
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("Search expands from its circle into the stacked layout: the notification above a full-width field, × collapses it", async () => {
+    const ui = await bootPhone(pw);
+    try {
+      await openProject(ui);
+      await ui.page.click(".m-nav .m-back");
+      await ui.page.click(".m-nav .m-back");
+      await ui.page.waitForSelector(".m-accessory", { state: "visible" });
+      await ui.page.click(".m-sbtn");
+      await ui.page.waitForSelector(".m-sfield", { state: "visible" });
+      expect(await ui.page.isVisible(".m-sbtn")).toBe(false);
+      expect(await ui.page.isVisible(".m-sx")).toBe(true);
+      expect(await ui.page.textContent(".m-ltitle")).toBe("Search");
+      // Stacked: the notification over the field, full width.
+      const acc = await ui.page.locator(".m-accessory").boundingBox();
+      const field = await ui.page.locator(".m-sfield").boundingBox();
+      expect(acc.y + acc.height).toBeLessThanOrEqual(field.y);
+      expect(Math.round(acc.width)).toBe(390 - 42);
       await ui.page.fill(".m-sinput", "term");
       await ui.page.waitForSelector(".m-cell.file");
       expect(await texts(ui, ".m-cell.file .m-tx-title")).toEqual(["termLigatures.js", "terminals.js", "termAsk.js"]);
+      expect(await ui.page.textContent(".m-cell.file mark")).toBe("term");
       expect(ui.backend.callsOf("fs_search").at(-1)).toEqual({ root: "/Users/hutson/code/term.hut", query: "term", conn: STUDIO });
-      await ui.page.click(".m-cell:has-text('term.hut')");
-      expect(await ui.page.textContent(".m-title-main")).toBe("term.hut");
-      await ui.page.click(".m-back"); // back where it came from: Search
-      expect(await ui.page.textContent(".m-title-main")).toBe("Search");
+      expect(await texts(ui, ".m-cmd .m-tx-title")).toEqual(["New terminal"]);
+      await ui.page.click('.m-results .m-cell[data-project="p1"]');
+      expect((await ui.page.textContent("#status-path")).trim()).toBe("term.hut");
+      await ui.page.click(".m-nav .m-back"); // back where it came from: Search
+      expect(await ui.page.textContent(".m-ltitle")).toBe("Search");
+      await ui.page.click(".m-sx");
+      await ui.page.waitForSelector(".m-sbtn", { state: "visible" });
+      expect(await ui.page.isVisible(".m-sfield")).toBe(false);
+      expect(await ui.page.textContent(".m-ltitle")).toBe("Servers");
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("customize the key rows: remove, add, record a combo, drag, save — the row follows; × keeps it as it was", async () => {
+    const ui = await bootPhone(pw);
+    try {
+      await openProject(ui);
+      await ui.page.click(".term-split .xterm-screen >> visible=true");
+      await ui.page.waitForSelector(".m-kacc .m-keyrow", { state: "visible" });
+      await ui.page.$eval(".m-ks", (ks) => (ks.scrollLeft = ks.scrollWidth));
+      await ui.page.click('.m-key[data-key="customize"]');
+      await ui.page.waitForSelector(".m-keyed");
+      expect(await ui.page.textContent(".m-keyed .m-sht")).toBe("Key rowsSettings › Keyboard");
+      expect(await ui.page.getAttribute('.m-seg [data-kind="terminal"]', "aria-selected")).toBe("true");
+      const inRow = () => ui.page.$$eval(".m-inrow .m-ecell", (els) => els.map((e) => e.dataset.id));
+      expect((await inRow()).slice(0, 4)).toEqual(["esc", "ctrl", "alt", "tab"]);
+      // ⊖ alt: it moves to More keys.
+      await ui.page.click('.m-inrow .m-ecell[data-id="alt"] .m-op.rm');
+      expect(await inRow()).not.toContain("alt");
+      expect(await ui.page.$('.m-more .m-ecell[data-id="alt"]')).not.toBeNull();
+      // ⊕ ^L from More keys.
+      await ui.page.click('.m-more .m-ecell[data-id="ctrl-l"] .m-op.ad');
+      expect((await inRow()).at(-1)).toBe("ctrl-l");
+      // Record a combo: ctrl is on; type x.
+      await ui.page.click('.m-more .m-ecell[data-id="record"]');
+      await ui.page.fill(".m-record .m-inp", "x");
+      expect(await ui.page.textContent(".m-record .m-kl")).toBe("^X");
+      await ui.page.click('.m-record [data-act="add-combo"]');
+      expect((await inRow()).at(-1)).toBe("combo:ctrl+x");
+      // Drag dash ahead of bang (the ≡ handle).
+      await ui.page.$eval('.m-inrow .m-ecell[data-id="dash"]', (e) => e.scrollIntoView({ block: "center" }));
+      const ids = await inRow();
+      const from = await center(ui, '.m-inrow .m-ecell[data-id="dash"] .m-grip');
+      const to = await center(ui, '.m-inrow .m-ecell[data-id="bang"]');
+      await ui.page.mouse.move(from.x, from.y);
+      await ui.page.mouse.down();
+      for (let i = 1; i <= 8; i++) await ui.page.mouse.move(from.x, from.y + ((to.y - 6 - from.y) * i) / 8);
+      await ui.page.mouse.up();
+      const after = await inRow();
+      expect(after.indexOf("dash")).toBe(ids.indexOf("bang"));
+      // The preview updates live.
+      expect(await ui.page.$$eval(".m-kprev .m-key", (els) => els.map((e) => e.textContent))).toContain("^X");
+      await ui.page.click('.m-keyed [aria-label="Done"]');
+      await ui.page.waitForSelector(".m-keyed", { state: "detached" });
+      const stored = await ui.page.evaluate(() => JSON.parse(localStorage.getItem("termhut.ui.v1")).settings["mobile.keyRow.terminal"]);
+      expect(stored).toEqual(after);
+      // The live row follows.
+      await ui.page.click(".term-split .xterm-screen >> visible=true");
+      await ui.page.waitForSelector(".m-kacc .m-keyrow", { state: "visible" });
+      const keys = await ui.page.$$eval(".m-ks .m-key", (els) => els.map((e) => e.dataset.key));
+      expect(keys).not.toContain("alt");
+      expect(keys).toContain("ctrl-l");
+      await ui.page.$eval(".m-ks", (ks) => (ks.scrollLeft = ks.scrollWidth));
+      await ui.page.click('.m-key[data-key="combo:ctrl+x"]');
+      await sleep(100);
+      expect(writes(ui).endsWith("\x18")).toBe(true);
+      // × leaves the rows as they were; Reset to defaults is there to use.
+      await ui.page.click('.m-key[data-key="customize"]');
+      await ui.page.waitForSelector(".m-keyed");
+      await ui.page.click(".m-keyed .m-ecell.danger");
+      expect((await inRow()).slice(0, 4)).toEqual(["esc", "ctrl", "alt", "tab"]);
+      await ui.page.click('.m-keyed [aria-label="Cancel"]');
+      expect(await ui.page.evaluate(() => JSON.parse(localStorage.getItem("termhut.ui.v1")).settings["mobile.keyRow.terminal"])).toEqual(after);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("typing in a file gets the editor's row: indent, arrows, undo, brackets — and it types into the editor", async () => {
+    const ui = await bootPhone(pw);
+    try {
+      await openProject(ui);
+      await ui.page.click("#status-path");
+      await ui.page.click("#tree-root :text('README.md')");
+      await ui.page.waitForSelector("#editor-pane .cm-content", { state: "visible" });
+      await ui.page.click("#editor-pane .cm-content");
+      await ui.page.waitForSelector('.m-ks[data-kind="editor"]', { state: "visible" });
+      const keys = await ui.page.$$eval(".m-ks .m-key", (els) => els.map((e) => e.dataset.key));
+      expect(keys.slice(0, 9)).toEqual(["indent", "outdent", "left", "up", "down", "right", "undo", "redo", "ch:("]);
+      expect(keys).not.toContain("esc");
+      expect(keys.at(-1)).toBe("customize");
+      const doc = () => ui.page.evaluate(async () => (await import("/src/editor.js")).activeEditorView().state.doc.toString());
+      const before = await doc();
+      await ui.page.click('.m-key[data-key="ch:("]');
+      await ui.page.click('.m-key[data-key="ch:)"]');
+      expect(await doc()).not.toBe(before);
+      expect((await doc()).includes("()")).toBe(true);
+      await ui.page.click('.m-key[data-key="undo"]');
+      await ui.page.click('.m-key[data-key="undo"]');
+      expect(await doc()).toBe(before);
+      // The slider opens the editor on this row.
+      await ui.page.$eval(".m-ks", (ks) => (ks.scrollLeft = ks.scrollWidth));
+      await ui.page.click('.m-key[data-key="customize"]');
+      await ui.page.waitForSelector(".m-keyed");
+      expect(await ui.page.getAttribute('.m-seg [data-kind="editor"]', "aria-selected")).toBe("true");
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("glass controls over solid work; Reduce transparency swaps the glass for solid", async () => {
+    const ui = await bootPhone(pw);
+    try {
+      await openProject(ui);
+      const filter = (sel) => ui.page.$eval(sel, (e) => getComputedStyle(e).backdropFilter);
+      expect(await ui.page.evaluate(() => document.documentElement.dataset.glass)).toBe("frost");
+      expect(await filter(".m-ptabs")).toContain("blur");
+      expect(await filter("#status-path")).toContain("blur");
+      expect(await filter("#main")).toBe("none");
+      await ui.page.evaluate(async () => (await import("/src/settings.js")).setSettings({ reduceTransparency: "on" }));
+      await ui.page.waitForFunction(() => document.documentElement.dataset.glass === "solid");
+      expect(await filter(".m-ptabs")).toBe("none");
+      expect(await filter("#status-path")).toBe("none");
+      expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
     }
@@ -255,9 +654,7 @@ describe.skipIf(!ready)("phone layout", () => {
   test("the phone never asks about this machine", async () => {
     const ui = await bootPhone(pw);
     try {
-      ui.connect(STUDIO);
-      await ui.page.click('.m-cell[data-project="p1"]');
-      await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+      await openProject(ui);
       await sleep(500);
       const asked = new Set(ui.backend.calls.map((c) => c.cmd));
       expect(LOCAL_ONLY.filter((c) => asked.has(c))).toEqual([]);
@@ -267,9 +664,12 @@ describe.skipIf(!ready)("phone layout", () => {
       await ui.close();
     }
   }, T);
+
   test("the folder picker has a thumb-size Cancel, and a tap on the scrim closes it too", async () => {
     const ui = await bootPhone(pw, { extra: (b) => b.on("ssh_realpath", () => "/Users/hutson") });
     try {
+      ui.connect(STUDIO);
+      await ui.page.click('.m-srv[data-server="hutson@studio:0"]');
       const addCell = ".m-cell:has-text('Add a project…')";
       await ui.page.click(addCell);
       await ui.page.waitForSelector(".server-picker .sp-cancel", { state: "visible" });
@@ -299,9 +699,7 @@ describe.skipIf(!ready)("phone layout", () => {
     };
     const ui = await bootPhone(pw, { init: [fast] });
     try {
-      ui.connect(STUDIO);
-      await ui.page.click('.m-cell[data-project="p1"]');
-      await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+      await openProject(ui);
       await sleep(800);
       expect(await ui.page.evaluate(() => !!document.querySelector(".term-hint"))).toBe(false);
     } finally {
@@ -312,7 +710,8 @@ describe.skipIf(!ready)("phone layout", () => {
   test("Settings on the phone leave out what only works on a desktop", async () => {
     const ui = await bootPhone(pw);
     try {
-      await ui.page.click(".m-cell:has-text('Settings')");
+      await ui.page.click('.m-nav [aria-label="Settings"]');
+      await ui.page.click(".m-cell:has-text('All settings')");
       await ui.page.waitForSelector(".settings-rail");
       const rail = await texts(ui, ".settings-tab");
       expect(rail.some((t) => /CLI|Updates/.test(t))).toBe(false);
@@ -339,24 +738,21 @@ describe.skipIf(!ready)("phone layout", () => {
     }
   }, T);
 
-  /// Chromium has no soft keyboard: put one up the way mobileTyping.js
-  /// reads it (data-mkb and its height in --m-kb).
-  const keyboard = (ui, kb) => ui.page.evaluate((kb) => {
-    document.documentElement.style.setProperty("--m-kb", `${kb}px`);
-    document.body.toggleAttribute("data-mkb", kb > 60);
-  }, kb);
-
-  test("with the keyboard up, screens and sheets end on it and still scroll", async () => {
+  test("with the keyboard up, search rides on it and the lists and drawers end on it, still scrolling", async () => {
     const ui = await bootPhone(pw);
     try {
       const KB = 336;
       const top = 844 - KB;
+      await ui.page.click(".m-sbtn");
       await keyboard(ui, KB);
       const box = (sel) => ui.page.locator(sel).first().boundingBox();
-      expect(Math.round((await box(".m-tabbar")).y + (await box(".m-tabbar")).height)).toBe(top);
+      const bar = await box(".m-rootbar");
+      expect(Math.round(bar.y + bar.height)).toBe(top - 10);
       expect(Math.round((await box(".m-screen")).y + (await box(".m-screen")).height)).toBeLessThanOrEqual(top);
-      // A sheet stands on the keyboard and scrolls its own content.
-      await ui.page.click(".m-cell:has-text('Settings')");
+      await ui.page.click(".m-sx");
+      // A drawer stands on the keyboard and scrolls its own content.
+      await ui.page.click('.m-nav [aria-label="Settings"]');
+      await ui.page.click(".m-cell:has-text('All settings')");
       await ui.page.waitForSelector(".settings-modal");
       await sleep(400); // the sheet's slide-in
       const sheet = await box(".settings-modal");
@@ -373,23 +769,12 @@ describe.skipIf(!ready)("phone layout", () => {
   }, T);
 
   /// A finger drag on the terminal, through CDP's touch events.
-  async function drag(ui, from, to, steps = 12) {
-    const cdp = await ui.page.context().newCDPSession(ui.page);
-    const at = (y) => [{ x: 195, y }];
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: at(from) });
-    for (let i = 1; i <= steps; i++) {
-      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: at(from + ((to - from) * i) / steps) });
-    }
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-    await cdp.detach();
-  }
+  const drag = (ui, from, to) => touchDrag(ui, { x: 195, y: from }, { x: 195, y: to });
 
   test("the terminal scrolls by touch: scrollback, and a full-screen program's own scroll", async () => {
     const ui = await bootPhone(pw);
     try {
-      ui.connect(STUDIO);
-      await ui.page.click('.m-cell[data-project="p1"]');
-      await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+      await openProject(ui);
       const [spawn] = ui.backend.callsOf("pty_spawn");
       ui.out(spawn.termId, Array.from({ length: 300 }, (_, i) => `line ${i}`).join("\r\n"));
       await sleep(300);
@@ -402,18 +787,17 @@ describe.skipIf(!ready)("phone layout", () => {
       expect(await viewportY()).toBeLessThan(bottom);
 
       // A full-screen program that reads the mouse: each row is a wheel report.
-      const writes = () => ui.backend.callsOf("pty_write").map((w) => w.data).join("");
       ui.out(spawn.termId, "\x1b[?1049h\x1b[?1000h\x1b[?1006h");
       await sleep(200);
       await drag(ui, r.y + r.height - 40, r.y + 40); // finger up: toward the end
       await sleep(200);
-      expect(writes()).toMatch(/\x1b\[<65;\d+;\d+M/);
+      expect(writes(ui)).toMatch(/\x1b\[<65;\d+;\d+M/);
       // One that doesn't: ↑ / ↓, as a desktop wheel gives it.
       ui.out(spawn.termId, "\x1b[?1000l\x1b[?1006l");
       await sleep(200);
       await drag(ui, r.y + 40, r.y + r.height - 40);
       await sleep(200);
-      expect(writes()).toContain("\x1b[A");
+      expect(writes(ui)).toContain("\x1b[A");
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
@@ -423,9 +807,7 @@ describe.skipIf(!ready)("phone layout", () => {
   test("a long press on the terminal opens its menu, and Paste types the clipboard into the shell", async () => {
     const ui = await bootPhone(pw);
     try {
-      ui.connect(STUDIO);
-      await ui.page.click('.m-cell[data-project="p1"]');
-      await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+      await openProject(ui);
       await ui.page.evaluate(() => {
         Object.defineProperty(navigator, "clipboard", { configurable: true, value: { readText: async () => "echo pasted" } });
       });
@@ -439,7 +821,7 @@ describe.skipIf(!ready)("phone layout", () => {
       expect(await texts(ui, ".tree-menu button")).toContain("Paste");
       await ui.page.click(".tree-menu button:text-is('Paste')");
       await sleep(200);
-      expect(ui.backend.callsOf("pty_write").map((w) => w.data).join("")).toContain("echo pasted");
+      expect(writes(ui)).toContain("echo pasted");
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
@@ -455,9 +837,7 @@ describe.skipIf(!ready)("phone layout", () => {
       },
     });
     try {
-      ui.connect(STUDIO);
-      await ui.page.click('.m-cell[data-project="p1"]');
-      await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+      await openProject(ui);
       const [spawn] = ui.backend.callsOf("pty_spawn");
       expect(spawn.session).toBeTruthy();
       const claims = () => ui.backend.callsOf("pty_write").filter((w) => w.data === "\u{10FFFB}").length;
@@ -468,9 +848,53 @@ describe.skipIf(!ready)("phone layout", () => {
       expect(claims()).toBe(1);
       // Reaching for it claims again (once the throttle has passed).
       await sleep(1100);
-      await ui.page.click(".m-ctx");
+      await ui.page.click(".term-split .xterm-screen >> visible=true");
       await sleep(200);
       expect(claims()).toBe(2);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+});
+
+describe.skipIf(!ready)("iPad", () => {
+  test("the iPad keeps the Mac's sidebar shell: one panel, the title is the project's name and opens Projects", async () => {
+    const ui = await bootIpad(pw);
+    try {
+      ui.connect(STUDIO);
+      await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+      const cls = await ui.page.evaluate(() => [...document.documentElement.classList]);
+      expect(cls).toContain("ipad");
+      expect(cls).not.toContain("mobile");
+      expect(await ui.page.$(".m-app")).toBeNull(); // not the phone's layer
+      expect(await ui.page.isVisible("#titlebar")).toBe(true);
+      expect(await ui.page.isVisible("#sidebar")).toBe(true);
+      expect(await ui.page.isVisible("#tree-tabs")).toBe(true);
+      // The title: the project's name only.
+      expect((await ui.page.textContent("#status-path")).trim()).toBe("term.hut");
+      for (const gone of ["#status-server", "#status-git"]) expect(await ui.page.isVisible(gone)).toBe(false);
+      // One panel, never side by side: nothing to split into.
+      expect(await ui.page.$$eval(".panel:not([hidden])", (els) => els.length)).toBe(1);
+      expect(await ui.page.isVisible(".panel-split")).toBe(false);
+      // Its tabs' menu has nowhere to move a tab to.
+      await ui.page.click(".panel .pane-tab", { button: "right" });
+      expect(await texts(ui, ".tree-menu button")).toEqual(["Close the tab"]);
+      await ui.page.keyboard.press("Escape");
+      // The title opens Projects: every server's projects, and a way to add one.
+      await ui.page.click("#status-path");
+      await ui.page.waitForSelector(".tree-menu.m-projects");
+      const rows = await texts(ui, ".tree-menu button");
+      expect(rows).toContain("excali-rust");
+      expect(rows).toContain("Add a server…");
+      expect(rows.some((r) => /this (mac|machine)/i.test(r))).toBe(false);
+      expect(await ui.page.isVisible("#path-menu")).toBe(false);
+      await ui.page.click(".tree-menu button:text-is('excali-rust')");
+      await sleep(200);
+      expect(ui.backend.applied).toContainEqual({ op: "setActive", id: "p2" });
+      // The touch app's rule holds: nothing about this machine.
+      const asked = new Set(ui.backend.calls.map((c) => c.cmd));
+      expect(LOCAL_ONLY.filter((c) => asked.has(c) && c !== "tmux_list")).toEqual([]);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

@@ -69,6 +69,7 @@ export async function bootPhone(pw, { doc = {}, extra = null, init = null, scale
           : "";
         return withHash ? { text, hash: "h" } : text;
       });
+      b.on("git_branches", () => ({ local: [{ name: "main", current: true }, { name: "feat/ios" }], remote: [] }));
       b.on("pty_spawn", () => 1);
       b.on("host_facts", () => ({ os: "Darwin", distro: "", shell: "/bin/zsh" }));
       extra?.(b);
@@ -88,4 +89,69 @@ export async function bootPhone(pw, { doc = {}, extra = null, init = null, scale
 /// home indicator), which a desktop Chromium reports as zero.
 export async function phoneInsets(page) {
   await page.addStyleTag({ content: "html.mobile { --m-sat: 47px; --m-sab: 34px; }" });
+}
+
+export const IPAD = {
+  viewport: { width: 1180, height: 820 },
+  deviceScaleFactor: 1,
+  isMobile: false,
+  hasTouch: true,
+  // An iPad in desktop-class browsing says Macintosh; its touch screen says iPad.
+  userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15",
+};
+
+/// Boot the iPad page: the same fake world, an iPad's window, studio's
+/// term.hut the active project.
+export async function bootIpad(pw, { extra = null } = {}) {
+  const touch = () => Object.defineProperty(navigator, "maxTouchPoints", { get: () => 5 });
+  const ui = await openUi(
+    pw,
+    (b) => {
+      b.on("font_families", () => []);
+      b.on("anchors_load", () => ({ rev: 1, anchors: ANCHORS, activeAnchorId: "p1", servers: [STUDIO, BOX, MINI], location: null }));
+      b.on("anchors_apply", ({ ops }) => {
+        b.applied = [...(b.applied ?? []), ...ops];
+        return null;
+      });
+      b.on("git_status", () => ({ branch: "main", dirty: false, op: null }));
+      b.on("remote_state", ({ conn }) => (conn.host === "m1mini" ? null : { state: "connected" }));
+      b.on("fs_list", ({ path }) => {
+        const entries = TREE[path] ?? [];
+        return { entries, capped: false, total: entries.length };
+      });
+      b.on("pty_spawn", () => 1);
+      b.on("host_facts", () => ({ os: "Darwin", distro: "", shell: "/bin/zsh" }));
+      extra?.(b);
+    },
+    [touch],
+    { device: IPAD, query: "?mobile=1" },
+  );
+  ui.page.setDefaultTimeout(8000);
+  const connect = (conn, state = "connected") => ui.backend.emit("remote://state", { conn, state });
+  await ui.page.waitForSelector("#titlebar");
+  return { ...ui, connect };
+}
+
+/// A Claude Code session waiting on you: its idle-framed title (✳) and a
+/// permission prompt.
+export const claudeSession =
+  "\x1b]0;✳ Claude Code\x07" +
+  "\x1b[38;5;209m⏺\x1b[0m Updating the glass tokens\r\n  \x1b[2m⎿ ui/index.html  +18 −6\x1b[0m\r\n\r\n" +
+  "\x1b[38;5;209m⏺\x1b[0m Bash command\r\n  bun test ui/test ui/e2e\r\n  \x1b[2mRun the unit and e2e suites\x1b[0m\r\n" +
+  " Do you want to proceed?\r\n \x1b[35m❯ 1. Yes\x1b[0m\r\n   2. Yes, and don't ask again for bun test commands\r\n" +
+  "   3. No, and tell Claude what to do differently \x1b[2m(esc)\x1b[0m\r\n";
+
+/// The project's working tree, as the status service reports it.
+export function gitSnapshot(ui, { root = "/Users/hutson/code/term.hut", ahead = 2 } = {}) {
+  ui.backend.emit("git://status", {
+    root,
+    snapshot: {
+      branch: "main", upstream: "origin/main", ahead, behind: 0,
+      entries: [
+        { path: "ui/mobile.css", status: "A", index: "A" },
+        { path: "ui/src/titlebar.js", status: "M", work: "M" },
+        { path: "ui/src/mobileNav.js", status: "M", work: "M" },
+      ],
+    },
+  });
 }

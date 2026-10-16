@@ -1,19 +1,24 @@
-// The phone layout (docs/mobile.md "iPhone", docs/mockups/mobile): the same
-// app, navigated the way iOS is. Two tabs (Servers · Search), a push stack in
-// each, a title that says where you are, Back that returns you, and a card
-// above the tab bar that takes you to where you were (mobileNav.js).
+// The phone layout (docs/mockups/ios, "term.hut for iOS 27"): the same app,
+// navigated the way iOS 27 is. Servers › Projects › a project's panel is a
+// push stack — each level a list, ‹ (or an edge swipe) back up it. A project
+// is one solid panel whose tabs (terminals, Claude sessions and files alike)
+// sit in a thin glass strip at the bottom, + beside them; the top bar holds
+// only ‹, the project's name (which opens the Files / Changes drawer) and ⋯
+// for the tab in front. Search is a glass button on the root lists, with the
+// where-you-were notification beside it; searching stacks the two.
 //
 // It is a layer over the desktop app, not a second app: the servers and
-// projects are anchors.js's, the connect is the desktop's probe loop, and a
-// project's Terminal, Files and Editor are the very panes main.js builds —
-// #terminal-pane, #sidebar and #editor-pane — shown one at a time between the
-// title bar and the project toolbar. Only html.mobile ever runs this; the
-// desktop never imports past main.js's isMobile check.
+// projects are anchors.js's, the connect is the desktop's probe loop, the
+// panel shows main.js's own #terminal-pane and #editor-pane one at a time,
+// the tabs are the engines' own (tabstrip.js watchStrips), the drawer is the
+// desktop's #sidebar, its name capsule the titlebar's #status-path and its
+// branch capsule #status-git (opening #branch-menu). Only html.mobile ever
+// runs this; the desktop never imports past main.js's isPhone check.
 //
 // Every project is remote: there is no "this machine" on a phone.
 import { invoke, listen } from "./tauri.js";
 import { div, el, mkBtn } from "./dom.js";
-import { toast, confirmDialog } from "./toast.js";
+import { toast, confirmDialog, promptDialog } from "./toast.js";
 import { showMenu } from "./menu.js";
 import { copyText } from "./clipboard.js";
 import {
@@ -25,38 +30,50 @@ import { reconnectServer } from "./serverUi.js";
 import { chipModel, retryIfDown } from "./remoteStatus.js";
 import { incidentMessage } from "./remoteIncident.js";
 import { serverGroups } from "./servers.js";
-import { newTab, focusTerminal, scheduleFit, activeTerm, claimSize } from "./terminals.js";
-import { newTreeEntry } from "./tree.js";
+import {
+  newTab, runInNewTab, scheduleFit, activeTerm, claimSize, tabStates, clearActiveTerm, activeOsc7, focusTerminal,
+} from "./terminals.js";
 import {
   initialNav, current, push, pop, popTo, replaceTop, switchTab, openFromSearch, goTo, accessory,
   prune, saveNav, restoreNav, canPop, stackOf, routeKey, edgeStart, swipeDecision, DRAG_SLOP, dragLines,
   releaseVelocity, flingStep, FLING_MIN,
 } from "./mobileNav.js";
+import { mergeTabs, frontRef, tabDot, moveRef, idOf, ownerOf, scrollToShow } from "./mobileTabs.js";
+import { watchStrips } from "./tabstrip.js";
+import { tabLook } from "./panels.js";
+import { fileIcon } from "./icons.js";
 import { ensureDeviceKey, parsePubkey, fingerprint, shortFingerprint } from "./deviceKey.js";
 import { serverAddress } from "./hostForm.js";
 import { openServerSheet, shareKey } from "./mobileServerSheet.js";
-import { serverNames, loadNav, storeNav, deviceName } from "./mobileStore.js";
+import { serverNames, loadNav, storeNav, deviceName, tabNames, setTabName } from "./mobileStore.js";
 import { initTyping } from "./mobileTyping.js";
+import { openKeyEditor } from "./mobileKeyEditor.js";
 import { ICONS } from "./mobileIcons.js";
 
-const PANES = [
-  { id: "terminal", label: "Terminal", icon: "term" },
-  { id: "files", label: "Files", icon: "folder" },
-  { id: "editor", label: "Editor", icon: "doc" },
-];
-
-// How often the working-agent counts on project rows are re-read, while a
-// list that shows them is on screen. Each read is one round trip per
+// How often the working-agent counts on server and project rows are re-read,
+// while a list that shows them is on screen. Each read is one round trip per
 // connected server.
 const AGENTS_MS = 15_000;
+// How often the tab strip's dots (waiting, working) are re-read while a
+// project is on screen: a tab's title animates, its command starts and ends.
+const DOTS_MS = 1_200;
 
 let nav;
 let ui; // the DOM handles
-let opts; // main.js's hooks: { soloPanel(name), quickOpen() }
+let opts; // main.js's hooks: { soloPanel(name), quickOpen(), openSettings() }
 let typing;
 let deviceKey = null; // { pubkey, fp } once read
 const working = new Map(); // anchor id -> live agents in it
 let searchSeq = 0;
+// The engines' strips as last rendered (tabstrip.js watchStrips), the strip
+// order per project, and what the strip shows now.
+const strips = { term: { strip: null, list: [], active: null }, editor: { strip: null, list: [], active: null } };
+const orders = new Map(); // anchor id -> [ref]
+let tabs = { order: [], tabs: [] };
+let front = null; // the ref in front
+let tabsSoon = 0;
+let stripCount = 0; // how many tabs the strip last drew
+let ahead = 0; // commits waiting to go up, as the project's last status said
 
 /// Build the layer. `hooks.soloPanel(name)` shows exactly one of main.js's
 /// panes ("terminal" | "editor" | null); `hooks.quickOpen()` is ⌘P and
@@ -65,6 +82,19 @@ export function initMobile(hooks) {
   opts = hooks;
   nav = restoreNav(loadNav());
   build();
+  watchStrips((strip, list, active) => {
+    const owner = strip.paneId === "terminal-pane" ? "term" : strip.paneId === "editor-pane" ? "editor" : null;
+    if (!owner) return;
+    const had = strips[owner].list.length;
+    strips[owner] = { strip, list: list ?? [], active: active ?? null };
+    // The last file closed: the panel goes back to the terminal.
+    if (owner === "editor" && had && !strips.editor.list.length && current(nav).view === "project" &&
+      current(nav).pane === "editor") setNav(replaceTop(nav, { pane: "terminal" }));
+    if (!tabsSoon) tabsSoon = requestAnimationFrame(() => {
+      tabsSoon = 0;
+      paintTabs();
+    });
+  });
   onLocationChange(() => {
     const groups = groupsNow();
     const alive = (r) => {
@@ -86,9 +116,19 @@ export function initMobile(hooks) {
   setInterval(() => {
     if (["servers", "server"].includes(current(nav).view)) refreshAgents();
   }, AGENTS_MS);
+  setInterval(() => {
+    if (document.hidden) return;
+    if (current(nav).view === "project") paintTabs();
+    else if (!ui.acc.hidden) paintAccessory();
+  }, DOTS_MS);
   // A pane main.js was asked to bring forward (a file opened from the tree,
   // the quick-open palette) is the project's pane now.
   onAnchorChange(() => render());
+  // The commit card's push button says how many commits are waiting to go up.
+  listen("git://status", (e) => {
+    const { root, snapshot } = e.payload ?? {};
+    if (root && root === activeAnchor()?.path) paintAhead((ahead = snapshot?.ahead ?? 0));
+  });
   // Back from the background (the shell's app://resumed): iOS froze the
   // sockets meanwhile. The native side reconnects each server's session; the
   // terminals whose link died re-attach now rather than at their next
@@ -100,9 +140,11 @@ export function initMobile(hooks) {
     refreshAgents();
   });
   render();
-  // The connect is only worth starting for the place the accessory offers.
+  // The connect is only worth starting for the place the notification offers.
   refreshAgents();
-  return { show: (name) => showPane(name === "editor" ? "editor" : name === "files" ? "files" : "terminal") };
+  return {
+    show: (name) => (name === "files" ? openDrawer("files") : showPane(name === "editor" ? "editor" : "terminal")),
+  };
 }
 
 // --- state ------------------------------------------------------------------
@@ -130,98 +172,122 @@ const baseName = (p) => p.replace(/\/+$/, "").split("/").pop() || p;
 const shortPath = (p) => p.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)|^\/root(?=\/|$)/, "~");
 const serverLabel = (conn) => serverNames()[connKey(conn)] || hostName(conn);
 const stateOf = (conn) => chipModel(remoteStatus.get(conn), hostName(conn));
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+/// A tab's look: panels.js's, as on the desktop. Without tmux to name the
+/// foreground program, a shell titled by Claude Code is Claude Code too (the
+/// same reading broadcast.js isAgentPane makes).
+const look = (owner, it) =>
+  tabLook(owner, owner === "term" && !it.agent && /^claude( code)?\b/i.test(it.title ?? "") ? { ...it, agent: "claude" } : it);
 
 // --- the frame ------------------------------------------------------------------
+
+function circle(icon, label, run, cls = "m-glass") {
+  const b = mkBtn("", `m-gc ${cls}`, (e) => {
+    e.stopPropagation(); // the menus they open close on a click at the window
+    run(e);
+  });
+  b.innerHTML = ICONS[icon];
+  b.setAttribute("aria-label", label);
+  return b;
+}
 
 function build() {
   const app = div("m-app");
   app.id = "m-app";
 
-  const bar = el("header", "m-navbar");
-  const back = mkBtn("", "m-ib m-back", () => setNav(pop(nav)));
-  back.innerHTML = ICONS.back;
-  back.setAttribute("aria-label", "Back");
-  holdForStack(back);
-  const title = div("m-title");
-  const titleMain = el("button", "m-title-main");
-  const titleSub = div("m-title-sub");
-  title.append(titleMain, titleSub);
-  const right = div("m-navbar-right");
-  bar.append(back, title, right);
+  // The top bar: ‹ (Settings on the root), the project's name, + or ⋯.
+  const bar = el("header", "m-nav");
+  const lead = mkBtn("", "m-gc m-glass m-back", () => (canPop(nav) ? setNav(pop(nav)) : setNav(push(nav, { view: "settings" }))));
+  holdForStack(lead);
+  const name = document.getElementById("status-path");
+  if (!name.querySelector(".mi")) name.insertAdjacentHTML("beforeend", ICONS.down);
+  name.classList.add("m-glass");
+  name.removeAttribute("title");
+  name.setAttribute("aria-label", "Files and changes");
+  // The titlebar's own handler opens its folder menu; here the name opens
+  // the drawer instead, so the click is taken before it reaches the button.
+  bar.addEventListener("click", (e) => {
+    if (!e.target.closest("#status-path")) return;
+    e.stopPropagation();
+    e.preventDefault();
+    openDrawer();
+  }, true);
+  const right = div("m-nav-right");
+  bar.append(lead, name, el("span", "sp"), right);
 
   const screen = div("m-screen");
   screen.id = "m-screen";
 
-  const acc = mkBtn("", "m-accessory", () => {
+  // The root bar: search collapsed to a circle, the notification beside it;
+  // searching stacks the notification above a full-width field.
+  const rootbar = div("m-rootbar");
+  rootbar.id = "m-rootbar";
+  const sbtn = mkBtn("", "m-sbtn m-glass", () => setNav(switchTab(nav, "search")));
+  sbtn.innerHTML = ICONS.search;
+  sbtn.setAttribute("aria-label", "Search");
+  const acc = mkBtn("", "m-accessory m-glass", () => {
     const last = accessory(nav);
     const a = last && anchorFor(last.id);
     if (a) openProject(a, { pane: last.pane, jump: true });
   });
   acc.id = "m-accessory";
-
-  const tabbar = el("nav", "m-tabbar");
-  tabbar.setAttribute("aria-label", "Tabs");
-  const tabServers = mkBtn("", "m-tab", () => setNav(switchTab(nav, "servers")));
-  tabServers.innerHTML = `${ICONS.server}<span>Servers</span>`;
-  tabServers.dataset.tab = "servers";
-  const tabSearch = mkBtn("", "m-tab prom", () => setNav(switchTab(nav, "search")));
-  tabSearch.innerHTML = ICONS.search;
-  tabSearch.dataset.tab = "search";
-  tabSearch.setAttribute("aria-label", "Search");
-  const searchField = div("m-sfield");
-  searchField.innerHTML = ICONS.search;
+  const sfield = el("label", "m-sfield m-glass");
+  sfield.innerHTML = ICONS.search;
   const searchIn = el("input", "m-sinput");
   searchIn.type = "search";
-  searchIn.placeholder = "Projects and files";
+  searchIn.placeholder = "Search projects, files, commands";
   searchIn.spellcheck = false;
   searchIn.autocapitalize = "off";
   searchIn.setAttribute("autocorrect", "off");
   searchIn.setAttribute("aria-label", "Search");
   searchIn.addEventListener("input", () => runSearch());
-  searchField.appendChild(searchIn);
-  const searchX = mkBtn("", "m-ib ghost m-sclose", () => {
+  sfield.appendChild(searchIn);
+  const sx = mkBtn("", "m-sx m-glass", () => {
     searchIn.value = "";
+    searchIn.blur();
     setNav(switchTab(nav, "servers"));
   });
-  searchX.innerHTML = ICONS.x;
-  searchX.setAttribute("aria-label", "Close search");
-  tabbar.append(tabServers, searchField, searchX, tabSearch);
+  sx.innerHTML = ICONS.x;
+  sx.setAttribute("aria-label", "Close search");
+  rootbar.append(sbtn, acc, sfield, sx);
 
-  const ptool = el("nav", "m-ptool");
-  ptool.setAttribute("aria-label", "Project views");
-  const seg = div("m-seg");
-  seg.setAttribute("role", "tablist");
-  const segs = new Map();
-  for (const p of PANES) {
-    const b = mkBtn("", "m-seg-item", () => showPane(p.id));
-    b.innerHTML = `${ICONS[p.icon]}<span>${p.label}</span>`;
-    b.dataset.pane = p.id;
-    b.setAttribute("role", "tab");
-    seg.appendChild(b);
-    segs.set(p.id, b);
-  }
-  const ctx = mkBtn("", "m-ib m-ctx", () => paneAction());
-  ptool.append(seg, ctx);
+  // A project's tabs, and + beside them.
+  const ptabs = el("nav", "m-ptabs m-glass");
+  ptabs.id = "m-ptabs";
+  ptabs.setAttribute("role", "tablist");
+  ptabs.setAttribute("aria-label", "Tabs");
+  ptabs.addEventListener("contextmenu", (e) => {
+    const t = e.target.closest(".m-pt");
+    if (!t) return;
+    e.preventDefault();
+    tabMenu(t.dataset.ref, e.clientX, e.clientY);
+  });
+  const newtab = circle("plus", "New tab", (e) => newTabMenu(e.currentTarget));
+  newtab.classList.add("m-newtab");
+  newtab.classList.remove("m-gc");
 
   const kacc = div("m-kacc");
   kacc.id = "m-kacc";
 
-  app.append(bar, screen, acc, tabbar, ptool, kacc);
+  const dscrim = div("m-dscrim");
+  dscrim.addEventListener("click", () => closeDrawer());
+
+  // A file's panel: its path and its language server on one quiet line —
+  // the titlebar's own LSP chip, moved into the editor's header.
+  const lsp = document.getElementById("status-lsp");
+  const edHead = document.getElementById("editor-header");
+  if (lsp && edHead) edHead.appendChild(lsp);
+
+  app.append(screen, div("m-edge-t"), div("m-edge-b"), bar, rootbar, ptabs, newtab, kacc, dscrim);
   document.body.appendChild(app);
-  ui = { app, back, titleMain, titleSub, right, screen, acc, tabbar, tabServers, tabSearch, searchIn, ptool, segs, ctx, kacc };
-  // A menu opened from a click must not see that click reach the window:
-  // menu.js closes on any click there.
-  titleMain.addEventListener("click", (e) => {
-    e.stopPropagation();
-    titleMenu();
-  });
-  typing = initTyping(kacc);
+  ui = { app, lead, name, right, screen, acc, rootbar, searchIn, ptabs, newtab, kacc };
+  typing = initTyping(kacc, { customize: (kind) => openKeyEditor(kind) });
   initEdgeSwipe();
   initLongPress();
   initTermScroll();
 }
 
-/// Press and hold Back: the whole stack, to jump down it in one go.
+/// Press and hold ‹: the whole stack, to jump down it in one go.
 function holdForStack(btn) {
   let timer = null;
   const start = () => {
@@ -232,7 +298,7 @@ function holdForStack(btn) {
       const r = btn.getBoundingClientRect();
       btn.dataset.held = "1";
       showMenu(r.left, r.bottom + 6, stack.slice(0, -1).map((route, i) => ({
-        label: routeTitle(route).title,
+        label: routeTitle(route),
         run: () => setNav(popTo(nav, i)),
       })).reverse());
     }, 450);
@@ -328,14 +394,14 @@ function initTermScroll() {
   document.addEventListener("touchcancel", end);
 }
 
-/// Swipe from the left edge: Back, following the finger.
+/// Swipe from the left edge: ‹, following the finger.
 function initEdgeSwipe() {
   let g = null;
   const moving = () => [ui.screen, document.getElementById("main")];
   document.addEventListener("touchstart", (e) => {
     const t = e.touches[0];
     if (e.touches.length !== 1 || !edgeStart(t.clientX) || !canPop(nav)) return;
-    if (document.querySelector(".m-scrim, .modal-overlay")) return;
+    if (document.querySelector(".m-scrim, .modal-overlay") || document.body.dataset.mdrawer) return;
     g = { x: t.clientX, y: t.clientY, t: e.timeStamp, dx: 0, dy: 0 };
   }, { passive: true });
   document.addEventListener("touchmove", (e) => {
@@ -371,7 +437,7 @@ function initLongPress() {
   let at = null;
   document.addEventListener("touchstart", (e) => {
     const t = e.touches[0];
-    const target = e.target?.closest?.("#sidebar .tree-item, #sidebar [data-path], .pane-tab, .anchor-chip, #terminal-stack .xterm");
+    const target = e.target?.closest?.("#sidebar .tree-item, #sidebar [data-path], .m-pt, .anchor-chip, #terminal-stack .xterm");
     if (!target || e.touches.length !== 1) return;
     at = { x: t.clientX, y: t.clientY, target };
     timer = setTimeout(() => {
@@ -403,23 +469,23 @@ function initLongPress() {
 function routeTitle(r) {
   switch (r.view) {
     case "servers":
-      return { title: "Servers" };
+      return "Servers";
     case "search":
-      return { title: "Search" };
+      return "Search";
+    case "settings":
+      return "Settings";
     case "deviceKey":
-      return { title: "Device key" };
+      return `${cap(deviceName())}'s key`;
     case "server": {
       const g = groupFor(r.key);
-      return { title: g ? serverLabel(g.conn) : "Server", sub: g ? serverAddress(g.conn) : "" };
+      return g ? serverLabel(g.conn) : "Server";
     }
     case "project": {
       const a = anchorFor(r.id);
-      if (!a) return { title: "Project" };
-      const branch = gitReadout(a.id)?.branch;
-      return { title: baseName(a.path), sub: [serverLabel(a.connection), branch].filter(Boolean).join(" · ") };
+      return a ? baseName(a.path) : "Project";
     }
     default:
-      return { title: "" };
+      return "";
   }
 }
 
@@ -430,26 +496,7 @@ function render() {
   body.dataset.mview = route.view;
   body.dataset.mpane = route.view === "project" ? route.pane ?? "terminal" : "";
 
-  // Title bar.
-  const t = routeTitle(route);
-  ui.back.hidden = !canPop(nav);
-  ui.titleMain.textContent = t.title;
-  ui.titleMain.disabled = route.view !== "project";
-  if (route.view === "project") ui.titleMain.insertAdjacentHTML("beforeend", ICONS.down);
-  ui.titleSub.replaceChildren();
-  if (t.sub) {
-    if (route.view === "project" || route.view === "server") {
-      const conn = route.view === "project" ? anchorFor(route.id)?.connection : groupFor(route.key)?.conn;
-      if (conn) ui.titleSub.appendChild(mark(conn));
-    }
-    ui.titleSub.appendChild(document.createTextNode(t.sub));
-  }
-  ui.titleSub.hidden = !t.sub;
-  ui.right.replaceChildren(...navButtons(route));
-
-  // Tab bar.
-  for (const b of [ui.tabServers, ui.tabSearch]) b.classList.toggle("on", b.dataset.tab === nav.tab);
-  ui.tabServers.setAttribute("aria-current", String(nav.tab === "servers"));
+  paintNav(route);
 
   // The screen.
   ui.screen.replaceChildren();
@@ -461,6 +508,9 @@ function render() {
     case "server":
       renderServer(route);
       break;
+    case "settings":
+      renderSettings();
+      break;
     case "deviceKey":
       renderDeviceKey();
       break;
@@ -471,29 +521,82 @@ function render() {
       enterProject(route);
       break;
   }
-  if (route.view !== "project") opts.soloPanel(null);
+  if (route.view !== "project") {
+    opts.soloPanel(null);
+    closeDrawer();
+  }
   paintAccessory();
   if (route.view === "search") setTimeout(() => ui.searchIn.focus(), 0);
 }
 
+/// The top bar for `route`: ‹ wherever there is somewhere to go back to
+/// (Settings on the root list), and the one action of the place.
+function paintNav(route) {
+  const back = canPop(nav);
+  ui.lead.innerHTML = back ? ICONS.back : ICONS.gear;
+  ui.lead.setAttribute("aria-label", back ? `Back to ${routeTitle(stackOf(nav).at(-2) ?? { view: "servers" })}` : "Settings");
+  ui.lead.hidden = route.view === "search";
+  const right = [];
+  switch (route.view) {
+    case "servers":
+      right.push(tint(circle("plus", "Add a server", () => addServer())));
+      break;
+    case "server": {
+      const g = groupFor(route.key);
+      if (g) right.push(tint(circle("plus", "Add a project", () => addProject(g.conn))));
+      break;
+    }
+    case "project":
+      right.push(circle("more", "Tab options", (e) => tabOptions(e.currentTarget)));
+      break;
+  }
+  ui.right.replaceChildren(...right);
+}
+
+const tint = (b) => {
+  b.classList.add("tint");
+  return b;
+};
+
+/// The notification: where you were, and whether an agent there is waiting
+/// on you. On the root lists, beside the search button.
 function paintAccessory() {
   const last = accessory(nav);
   const a = last && anchorFor(last.id);
-  const show = !!a && nav.tab === "servers" && current(nav).view !== "project";
+  const show = !!a && current(nav).view !== "project";
   ui.acc.hidden = !show;
   document.body.toggleAttribute("data-macc", show);
   if (!show) return;
-  const pane = PANES.find((p) => p.id === (last.pane ?? "terminal"))?.label ?? "Terminal";
+  const here = activeAnchor()?.id === a.id;
+  // The phone's terminals stay with the last project: its strip says what
+  // is going on there.
+  const model = here ? mergeTabs({ term: strips.term, editor: strips.editor, order: orders.get(a.id) ?? [], names: tabNames(), look }) : null;
+  const states = here ? tabStates() : new Map();
+  const dots = model ? model.tabs.map((t) => ({ t, dot: tabDot(t, t.owner === "term" ? states.get(t.id) : null) })) : [];
+  const pick = dots.find((d) => d.dot === "wait") ?? dots.find((d) => d.dot === "run" && d.t.agent) ??
+    dots.find((d) => d.t.ref === frontRef(last.pane === "editor" ? "editor" : "term", { term: strips.term.active, editor: strips.editor.active }));
   const st = stateOf(a.connection);
+  const dot = pick?.dot === "wait" || pick?.dot === "run" ? pick.dot : "";
+  ui.acc.dataset.dot = dot;
   ui.acc.dataset.tone = st?.tone ?? "idle";
-  ui.acc.replaceChildren();
+  const ic = div("m-acc-ic");
+  if (pick?.t.agent) {
+    ic.innerHTML = pick.t.icon;
+    ic.style.color = pick.t.iconColor;
+  } else {
+    ic.innerHTML = ICONS.folder;
+  }
   const tx = div("m-tx");
-  tx.appendChild(el("b", null, `${baseName(a.path)} · ${pane}`));
+  const what = pick?.t.title ?? (last.pane === "editor" ? "Editor" : "Terminal");
+  tx.appendChild(el("b", null, `${baseName(a.path)} · ${what}`));
+  const server = serverLabel(a.connection);
   const n = working.get(a.id) ?? 0;
-  tx.appendChild(el("small", null, [serverLabel(a.connection), st?.label, n ? `${n} working` : ""].filter(Boolean).join(" · ")));
-  ui.acc.appendChild(tx);
-  ui.acc.insertAdjacentHTML("beforeend", ICONS.chev);
-  ui.acc.setAttribute("aria-label", `Back to ${baseName(a.path)}, ${pane}`);
+  const why = dot === "wait" ? "waiting on you" : dot === "run" ? "working" : st?.tone === "ok" ? "" : st?.label?.toLowerCase();
+  tx.appendChild(el("small", null, [why, server, !dot && n ? `${n} working` : ""].filter(Boolean).join(" · ")));
+  const go = div("m-acc-go");
+  go.innerHTML = ICONS.chev;
+  ui.acc.replaceChildren(ic, tx, go);
+  ui.acc.setAttribute("aria-label", `Back to ${baseName(a.path)}, ${what}${why ? `, ${why}` : ""}`);
 }
 
 /// Repaint what shows live state (badges, branches, counts) without
@@ -506,46 +609,10 @@ function repaintLists() {
     ui.screen.scrollTop = y;
   } else {
     paintAccessory();
-    if (v === "project") {
-      const t = routeTitle(current(nav));
-      ui.titleSub.lastChild && (ui.titleSub.lastChild.textContent = t.sub ?? "");
-    }
-  }
-}
-
-function navButtons(route) {
-  const ib = (icon, label, run) => {
-    const b = mkBtn("", "m-ib", (e) => {
-      e.stopPropagation(); // the menus they open close on a click at the window
-      run(e);
-    });
-    b.innerHTML = ICONS[icon];
-    b.setAttribute("aria-label", label);
-    return b;
-  };
-  switch (route.view) {
-    case "servers":
-      return [ib("plus", "Add server", () => addServer())];
-    case "server": {
-      const g = groupFor(route.key);
-      return g ? [ib("more", "Server actions", (e) => serverMenu(e.currentTarget, g.conn))] : [];
-    }
-    case "project":
-      return [ib("more", "Project actions", (e) => projectMenu(e.currentTarget, route))];
-    default:
-      return [];
   }
 }
 
 // --- common bits ------------------------------------------------------------------------
-
-/// The server glyph with its status badge (serverUi.js's, tinted the same).
-function mark(conn) {
-  const m = el("span", "srv-mark m-mark");
-  m.innerHTML = ICONS.server + '<span class="srv-badge"></span>';
-  m.dataset.tone = stateOf(conn)?.tone ?? "idle";
-  return m;
-}
 
 function section(text, cls = "m-sh") {
   return div(cls, text);
@@ -557,13 +624,25 @@ function list(...cells) {
   return l;
 }
 
+function largeTitle(text, sub = null) {
+  const t = div("m-ltitle" + (sub ? " with-sub" : ""), text);
+  t.setAttribute("role", "heading");
+  t.setAttribute("aria-level", "1");
+  return sub ? [t, sub] : [t];
+}
+
 /// A row: icon tile, title + subtitle, trailing bits, chevron when it goes
 /// somewhere.
-function cell({ icon, title, sub, mono = false, trail = [], chev = true, run, tone = null, cls = "" }) {
+function cell({ icon, iconHtml = null, title, sub, mono = false, trail = [], chev = true, run, tone = null, cls = "", st = null }) {
   const c = mkBtn("", `m-cell ${cls}`.trim(), run);
-  if (icon) {
+  if (icon || iconHtml) {
     const i = div("m-ico" + (tone ? ` ${tone}` : ""));
-    i.innerHTML = ICONS[icon];
+    i.innerHTML = iconHtml ?? ICONS[icon];
+    if (st) {
+      const s = el("i", "m-st");
+      s.dataset.tone = st;
+      i.appendChild(s);
+    }
     c.appendChild(i);
   }
   const tx = div("m-tx");
@@ -575,24 +654,44 @@ function cell({ icon, title, sub, mono = false, trail = [], chev = true, run, to
   return c;
 }
 
-function pill(n, tone) {
+function pill(n, tone, what) {
   const p = el("span", `m-pill ${tone}`, String(n));
+  p.setAttribute("aria-label", `${n} ${what}`);
   return p;
 }
 
-function projectCell(a) {
+/// The agents waiting on you in a project, as far as the phone can see: the
+/// open project's own tabs.
+function waitingIn(a) {
+  if (activeAnchor()?.id !== a.id) return 0;
+  const states = tabStates();
+  const m = mergeTabs({ term: strips.term, editor: strips.editor, look });
+  return m.tabs.filter((t) => t.owner === "term" && tabDot(t, states.get(t.id)) === "wait").length;
+}
+
+function agentPills(projects) {
+  const wait = projects.reduce((s, a) => s + waitingIn(a), 0);
+  const run = projects.reduce((s, a) => s + (working.get(a.id) ?? 0), 0);
+  return [wait ? pill(wait, "w", "waiting on you") : null, run ? pill(run, "g", "working") : null].filter(Boolean);
+}
+
+function projectCell(a, { recent = false } = {}) {
   const g = gitReadout(a.id);
-  const sub = [g?.branch ? g.branch + (g.dirty ? " ●" : "") : null, shortPath(a.path)].filter(Boolean).join(" · ");
-  const n = working.get(a.id) ?? 0;
+  const branch = g?.branch ? g.branch + (g.dirty ? " ●" : "") : null;
+  const sub = recent
+    ? [serverLabel(a.connection), branch].filter(Boolean).join(" · ")
+    : [branch, shortPath(a.path)].filter(Boolean).join(" · ");
   const c = cell({
     icon: "folder",
+    tone: activeAnchor()?.id === a.id ? "acc" : null,
     title: baseName(a.path),
     sub,
     mono: true,
-    trail: n ? [pill(n, "g")] : [],
-    run: () => openProject(a),
+    trail: agentPills([a]),
+    run: () => openProject(a, { jump: recent }),
   });
   c.dataset.project = a.id;
+  const n = working.get(a.id) ?? 0;
   if (n) c.setAttribute("aria-description", `${n} agent${n === 1 ? "" : "s"} working`);
   return c;
 }
@@ -602,29 +701,29 @@ function projectCell(a) {
 function renderServers() {
   const groups = groupsNow();
   if (!groups.length) return renderWelcome();
-  for (const g of groups) {
+  ui.screen.append(...largeTitle("Servers"));
+  ui.screen.appendChild(list(...groups.map((g) => {
     const st = stateOf(g.conn);
-    const head = mkBtn("", "m-srvh" + (st?.tone === "ok" ? "" : " off"), () => setNav(push(nav, { view: "server", key: g.key })));
-    head.dataset.server = g.key;
-    head.appendChild(mark(g.conn));
-    head.appendChild(el("span", "m-srvh-name", serverLabel(g.conn)));
-    head.appendChild(el("span", "m-srvh-state", st ? st.label.toLowerCase().replace(/…$/, "…") : "not connected"));
-    head.insertAdjacentHTML("beforeend", ICONS.chev);
-    ui.screen.appendChild(head);
-    const kids = g.projects;
-    if (kids.length) ui.screen.appendChild(list(...kids.map(projectCell)));
-    else {
-      ui.screen.appendChild(list(cell({
-        icon: "plus", title: "Add a project…", sub: `A folder on ${serverLabel(g.conn)}`, tone: "acc",
-        run: () => addProject(g.conn),
-      })));
-    }
+    const n = g.projects.length;
+    const sub = st?.tone === "ok" ? plural(n, "project") : `${(st?.label ?? "not connected").toLowerCase()} · ${plural(n, "project")}`;
+    const c = cell({
+      icon: "server", st: st?.tone ?? "idle", title: serverLabel(g.conn), sub,
+      trail: agentPills(g.projects),
+      run: () => setNav(push(nav, { view: "server", key: g.key })),
+    });
+    c.dataset.server = g.key;
+    c.classList.add("m-srv");
+    return c;
+  })));
+  // Recent projects skip the Projects step.
+  const recent = anchorsSnapshot().anchors
+    .filter((a) => a.connection && !a.parentId)
+    .sort((x, y) => (y.lastUsed ?? 0) - (x.lastUsed ?? 0))
+    .slice(0, 5);
+  if (recent.length) {
+    ui.screen.appendChild(section("Recent projects"));
+    ui.screen.appendChild(list(...recent.map((a) => projectCell(a, { recent: true }))));
   }
-  ui.screen.appendChild(section(""));
-  ui.screen.appendChild(list(cell({
-    icon: "key", title: `${cap(deviceName())}'s key`, sub: "Copy it to a server, or install it with a password",
-    run: () => setNav(push(nav, { view: "deviceKey" })),
-  }), cell({ icon: "gear", title: "Settings", sub: "Theme, terminal, editor", run: () => opts.openSettings() })));
 }
 
 /// No servers yet: the device key first (it's what a server needs), then the
@@ -661,7 +760,7 @@ async function addProject(conn) {
   if (a && a.id !== before && a.connection && connKey(a.connection) === connKey(conn)) openProject(a);
 }
 
-// --- one server --------------------------------------------------------------------------------
+// --- one server: its Projects ----------------------------------------------------------
 
 function renderServer(route) {
   const g = groupFor(route.key);
@@ -669,29 +768,33 @@ function renderServer(route) {
   const conn = g.conn;
   const entry = remoteStatus.get(conn);
   const st = stateOf(conn);
-
-  const card = div("m-card m-conn");
-  const top = div("m-conn-top");
-  top.appendChild(mark(conn));
-  const tx = div("m-tx");
-  tx.appendChild(el("span", "m-tx-title", st?.label ?? "Not connected"));
-  tx.appendChild(el("small", "mono", serverAddress(conn)));
-  top.appendChild(tx);
   const connected = entry?.state === "connected";
   const busy = entry?.state === "connecting" || entry?.state === "reconnecting";
-  const act = mkBtn(connected ? "Reconnect" : busy ? "Connecting…" : "Connect", "m-btn sm" + (connected ? "" : " primary"), () =>
-    connected ? reconnectServer(conn) : connectServer(conn));
-  act.disabled = busy;
-  top.appendChild(act);
-  card.appendChild(top);
-  if (entry?.state === "disconnected" && entry.error) {
-    const msg = incidentMessage(entry.error, { host: hostName(conn) });
-    const n = div("m-note bad");
-    n.appendChild(div("m-note-title", msg.headline));
-    if (msg.detail) n.appendChild(div("m-note-detail", msg.detail));
-    card.appendChild(n);
-  }
+
+  const sub = div("m-lsub");
+  const dot = el("i", "m-dot");
+  dot.dataset.tone = st?.tone ?? "idle";
+  sub.append(dot, el("span", null, (st?.label ?? "Not connected").toLowerCase()), el("span", null, "·"), el("span", "mono", serverAddress(conn)));
+  ui.screen.append(...largeTitle(serverLabel(conn), sub));
+
   if (!connected) {
+    const card = div("m-card m-conn");
+    const top = div("m-conn-top");
+    const tx = div("m-tx");
+    tx.appendChild(el("span", "m-tx-title", busy ? "Connecting…" : "Not connected"));
+    tx.appendChild(el("small", null, `Its projects open once ${serverLabel(conn)} is up`));
+    top.appendChild(tx);
+    const act = mkBtn(busy ? "Connecting…" : "Connect", "m-btn sm primary", () => connectServer(conn));
+    act.disabled = busy;
+    top.appendChild(act);
+    card.appendChild(top);
+    if (entry?.state === "disconnected" && entry.error) {
+      const msg = incidentMessage(entry.error, { host: hostName(conn) });
+      const n = div("m-note bad");
+      n.appendChild(div("m-note-title", msg.headline));
+      if (msg.detail) n.appendChild(div("m-note-detail", msg.detail));
+      card.appendChild(n);
+    }
     const stages = div("m-stages");
     card.appendChild(stages);
     // Live only while this screen is up: render() replaces the node, and the
@@ -704,24 +807,25 @@ function renderServer(route) {
       }
     });
     gone.observe(ui.screen, { childList: true });
+    ui.screen.appendChild(card);
   }
-  ui.screen.appendChild(card);
 
   ui.screen.appendChild(section("Projects"));
   ui.screen.appendChild(list(
-    ...g.projects.map(projectCell),
-    cell({ icon: "plus", title: "Add a project…", sub: "Pick a folder, or type its path", tone: "acc", run: () => addProject(conn) }),
+    ...g.projects.map((a) => projectCell(a)),
+    cell({ icon: "plus", title: "Add a project…", sub: "Pick a folder, or type its path", tone: "acc", cls: "acc", run: () => addProject(conn) }),
   ));
 
   ui.screen.appendChild(section("Server"));
   ui.screen.appendChild(list(
+    connected ? cell({ icon: "server", title: "Reconnect", chev: false, run: () => reconnectServer(conn) }) : null,
     cell({ icon: "pencil", title: "Edit server", run: () => editServer(conn) }),
     cell({ icon: "key", title: `${cap(deviceName())}'s key`, sub: "Install it here with a password", run: () => installKeyOn(conn) }),
     cell({ icon: "trash", title: "Forget server", chev: false, cls: "danger", run: () => forgetServer(conn) }),
   ));
 }
 
-/// Connect: the sheet's probe loop over the saved server, which stays up
+/// Connect: the drawer's probe loop over the saved server, which stays up
 /// through the server connect.
 function connectServer(conn) {
   return openServerSheet({ server: conn, check: true });
@@ -734,16 +838,19 @@ async function editServer(conn) {
   if (g) setNav(push(pop(nav), { view: "server", key: g.key }));
 }
 
-function serverMenu(btn, conn) {
-  const r = btn.getBoundingClientRect();
-  showMenu(r.right - 220, r.bottom + 6, [
-    { label: "Add a project…", run: () => addProject(conn) },
-    { label: "Connect…", run: () => connectServer(conn) },
-    { label: "Reconnect", run: () => reconnectServer(conn) },
-    { label: "Edit server", run: () => editServer(conn) },
-    "-",
-    { label: "Forget server…", danger: true, run: () => forgetServer(conn) },
-  ]);
+// --- Settings -------------------------------------------------------------------------------
+
+/// The Settings circle's list: the device key lives here, then the key rows,
+/// then everything else (the settings sheet).
+function renderSettings() {
+  ui.screen.append(...largeTitle("Settings"));
+  ui.screen.appendChild(list(
+    cell({ icon: "key", title: `${cap(deviceName())}'s key`, sub: "Copy it to a server, or install it with a password",
+      run: () => setNav(push(nav, { view: "deviceKey" })) }),
+    cell({ icon: "kbd", title: "Key rows", sub: "The keys above the keyboard, for terminals and files",
+      run: () => openKeyEditor("terminal") }),
+    cell({ icon: "gear", title: "All settings", sub: "Theme, terminal, editor", run: () => opts.openSettings() }),
+  ));
 }
 
 // --- the device key -----------------------------------------------------------------------------
@@ -801,6 +908,7 @@ function keyButtons() {
 }
 
 function renderDeviceKey() {
+  ui.screen.append(...largeTitle(`${cap(deviceName())}'s key`));
   const hero = div("m-hero small");
   hero.appendChild(el("p", null,
     `${cap(deviceName())} signs in with this key. It was made on this device and never leaves it; ` +
@@ -836,36 +944,41 @@ async function installKeyOn(conn) {
   }
 }
 
-/// One password field in a sheet; resolves the text or null. Never stored:
+/// One password field in a drawer; resolves the text or null. Never stored:
 /// the field is emptied as it's read.
 function passwordSheet(conn) {
   return new Promise((resolve) => {
     const overlay = div("m-scrim");
-    const sheet = div("m-sheet short");
+    const sheet = div("m-drawer short");
     sheet.setAttribute("role", "dialog");
+    sheet.setAttribute("aria-label", "Install key");
     overlay.appendChild(sheet);
     sheet.appendChild(div("m-grab"));
-    const bar = div("m-sheet-bar");
+    const bar = div("m-shbar");
     const done = (v) => {
       overlay.remove();
       resolve(v);
     };
-    const go = mkBtn("Install", "m-btn sm primary", () => {
+    const go = circle("check", "Install", () => {
       const v = input.value;
       input.value = "";
       if (v) done(v);
-    });
-    bar.append(mkBtn("Cancel", "m-btn sm", () => done(null)), div("m-sheet-title", "Install key"), go);
+    }, "soft tint");
+    bar.append(circle("x", "Cancel", () => done(null), "soft"), div("m-sht", "Install key"), go);
     sheet.appendChild(bar);
-    const f = div("m-field");
-    f.appendChild(el("label", null, `Password for ${serverAddress(conn)}`));
+    const body = div("m-dbody");
+    const f = div("m-fcell");
+    f.appendChild(el("label", null, "Password"));
     const input = el("input", "m-inp");
     input.type = "password";
     input.autocomplete = "off";
+    input.setAttribute("aria-label", `Password for ${serverAddress(conn)}`);
+    input.placeholder = serverAddress(conn);
     input.addEventListener("keydown", (e) => e.key === "Enter" && go.click());
     f.appendChild(input);
-    sheet.appendChild(f);
-    sheet.appendChild(div("m-hint", "Used once to add this device's key to ~/.ssh/authorized_keys, then forgotten. Never saved."));
+    body.appendChild(list(f));
+    body.appendChild(div("m-hint", "Used once to add this device's key to ~/.ssh/authorized_keys, then forgotten. Never saved."));
+    sheet.appendChild(body);
     overlay.addEventListener("mousedown", (e) => e.target === overlay && done(null));
     document.body.appendChild(overlay);
     input.focus();
@@ -875,14 +988,15 @@ function passwordSheet(conn) {
 // --- a project ----------------------------------------------------------------------------------
 
 /// Open a project: it becomes the active anchor (its terminals, tree and
-/// editor follow, main.js), and its page is pushed — or, from the accessory,
-/// the stack is rebuilt under it.
+/// editor follow, main.js), and its panel is pushed — or, from the
+/// notification or a recent project, the stack is rebuilt under it so ‹
+/// leads to its server's Projects.
 function openProject(a, { pane = null, jump = false } = {}) {
   const route = { view: "project", id: a.id, pane: pane ?? (nav.last?.id === a.id ? nav.last.pane : null) ?? "terminal" };
   if (activeAnchor()?.id !== a.id) setActiveAnchor(a.id);
   const serverKey = connKey(a.connection);
-  if (jump) setNav(goTo(nav, route, serverKey));
-  else if (nav.tab === "search") setNav(openFromSearch(nav, route));
+  if (nav.tab === "search") setNav(openFromSearch(nav, route));
+  else if (jump) setNav(goTo(nav, route, serverKey));
   else setNav(push(nav, route));
 }
 
@@ -890,74 +1004,190 @@ function enterProject(route) {
   const a = anchorFor(route.id);
   if (!a) return;
   if (activeAnchor()?.id !== a.id) setActiveAnchor(a.id);
-  const pane = route.pane ?? "terminal";
-  opts.soloPanel(pane === "files" ? null : pane);
-  for (const [id, b] of ui.segs) {
-    b.classList.toggle("on", id === pane);
-    b.setAttribute("aria-selected", String(id === pane));
-  }
-  const ctx = { terminal: ["kbd", "Keyboard"], files: ["plus", "New file"], editor: ["search", "Go to file"] }[pane];
-  ui.ctx.innerHTML = ICONS[ctx[0]];
-  ui.ctx.setAttribute("aria-label", ctx[1]);
+  let pane = route.pane === "editor" ? "editor" : "terminal";
+  opts.soloPanel(pane);
   if (pane === "terminal") requestAnimationFrame(() => {
     scheduleFit();
     claimSize();
   });
+  paintTabs();
   typing?.refresh();
 }
 
 function showPane(pane) {
   if (current(nav).view !== "project") return;
+  closeDrawer();
+  if ((current(nav).pane ?? "terminal") === pane) return paintTabs();
   setNav(replaceTop(nav, { pane }));
 }
 
-/// The toolbar's one contextual button.
-function paneAction() {
-  const pane = current(nav).pane ?? "terminal";
-  if (pane === "terminal") {
-    typing.wants();
-    focusTerminal();
-  }
-  else if (pane === "files") newTreeEntry(false);
-  else opts.quickOpen();
-}
+// --- the tab strip ----------------------------------------------------------------------------
 
-/// The title's menu: the server's other projects (the desktop's project
-/// menu, for one server), and a way to add one.
-function titleMenu() {
+/// Paint the strip from the engines' lists: every tab of the project in the
+/// user's order, the one in front lit, a dot for what each is up to.
+function paintTabs() {
   const route = current(nav);
   if (route.view !== "project") return;
-  const a = anchorFor(route.id);
-  if (!a) return;
-  const g = groupsNow().find((x) => connKey(x.conn) === connKey(a.connection));
-  const r = ui.titleMain.getBoundingClientRect();
-  const others = (g?.projects ?? []).map((p) => ({
-    label: baseName(p.path),
-    selected: p.id === a.id,
-    run: () => p.id !== a.id && setNav(replaceTop(nav, { id: p.id, pane: route.pane })),
-  }));
-  showMenu(r.left, r.bottom + 6, [
-    ...others,
+  const shown = route.pane === "editor" ? "editor" : "term";
+  tabs = mergeTabs({ term: strips.term, editor: strips.editor, order: orders.get(route.id) ?? [], names: tabNames(), look });
+  orders.set(route.id, tabs.order);
+  const was = front;
+  front = frontRef(shown, { term: strips.term.active, editor: strips.editor.active });
+  let grew = false;
+  // Was the tab in front in view? If its neighbours grow (a title, a dot) it
+  // is kept there.
+  const seen = inView(front);
+  const states = tabStates();
+  const have = new Map([...ui.ptabs.querySelectorAll(".m-pt")].map((b) => [b.dataset.ref, b]));
+  const want = [];
+  for (const t of tabs.tabs) {
+    let b = have.get(t.ref);
+    if (!b) {
+      b = mkBtn("", "m-pt", () => selectTab(b.dataset.ref));
+      b.dataset.ref = t.ref;
+      b.setAttribute("role", "tab");
+      b.append(el("span", "m-pt-ic"), el("span", "m-pt-name"), el("i", "m-pt-dot"));
+    }
+    have.delete(t.ref);
+    const ic = b.firstChild;
+    if (ic.dataset.icon !== t.icon) {
+      ic.dataset.icon = t.icon;
+      ic.innerHTML = t.icon || (t.owner === "editor" ? ICONS.doc : ICONS.shell);
+    }
+    ic.classList.toggle("file", t.owner === "editor");
+    // A shell wears the text color here, as in the mockup; an agent its own.
+    ic.style.color = t.agent ? t.iconColor : "";
+    if (b.children[1].textContent !== t.title) {
+      b.children[1].textContent = t.title;
+      if (t.ref === front) grew = true; // the tab in front changed width
+    }
+    const dot = tabDot(t, t.owner === "term" ? states.get(t.id) : null);
+    if (b.dataset.dot !== dot) b.dataset.dot = dot;
+    const on = t.ref === front;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-selected", String(on));
+    b.title = t.path ?? t.title;
+    b.setAttribute("aria-label", [t.title, dot === "wait" ? "waiting on you" : dot === "run" ? "working" : dot === "dirty" ? "unsaved" : ""].filter(Boolean).join(", "));
+    want.push(b);
+  }
+  for (const b of have.values()) b.remove();
+  want.forEach((b, i) => {
+    if (ui.ptabs.children[i] !== b) ui.ptabs.insertBefore(b, ui.ptabs.children[i] ?? null);
+  });
+  // A new tab in front, or a tab come or gone: bring the front one into view.
+  if (front !== was || grew || want.length !== stripCount || (seen && !inView(front))) requestAnimationFrame(() => revealTab(front));
+  stripCount = want.length;
+}
+
+/// Scroll the strip so the tab in front is in view.
+function frontBtn(ref) {
+  return ref ? ui.ptabs.querySelector(`.m-pt[data-ref="${CSS.escape(ref)}"]`) : null;
+}
+
+function inView(ref) {
+  const b = frontBtn(ref);
+  const s = ui.ptabs;
+  return !!b && b.offsetLeft >= s.scrollLeft - 1 && b.offsetLeft + b.offsetWidth <= s.scrollLeft + s.clientWidth + 1;
+}
+
+function revealTab(ref) {
+  const b = ref && ui.ptabs.querySelector(`.m-pt[data-ref="${CSS.escape(ref)}"]`);
+  if (!b) return;
+  ui.ptabs.scrollLeft = scrollToShow({
+    left: b.offsetLeft, width: b.offsetWidth, scroll: ui.ptabs.scrollLeft, view: ui.ptabs.clientWidth,
+  });
+}
+
+function selectTab(ref) {
+  const owner = ownerOf(ref);
+  const id = idOf(ref);
+  const s = strips[owner];
+  if (!s?.strip) return;
+  const real = s.list.find((t) => String(t.id) === id)?.id ?? id;
+  if (owner === "term") {
+    showPane("terminal");
+    s.strip.onSelect?.(real);
+  } else {
+    s.strip.onSelect?.(real);
+    showPane("editor");
+  }
+  paintTabs();
+}
+
+/// Press and hold a tab: rename, reorder, close.
+function tabMenu(ref, x, y) {
+  const t = tabs.tabs.find((q) => q.ref === ref);
+  if (!t) return;
+  const i = tabs.order.indexOf(ref);
+  const aid = current(nav).id;
+  const move = (dir) => {
+    orders.set(aid, moveRef(tabs.order, ref, dir));
+    paintTabs();
+  };
+  showMenu(x, Math.max(80, y - 220), [
+    { label: "Rename…", run: () => renameTab(t) },
+    { label: "Move left", disabled: i <= 0, run: () => move(-1) },
+    { label: "Move right", disabled: i < 0 || i >= tabs.order.length - 1, run: () => move(1) },
     "-",
-    { label: `Add a project on ${serverLabel(a.connection)}…`, run: () => addProject(a.connection) },
+    { label: "Close tab", danger: true, run: () => closeTabRef(ref) },
   ]);
 }
 
-function projectMenu(btn, route) {
-  const a = anchorFor(route.id);
-  if (!a) return;
-  const r = btn.getBoundingClientRect();
-  showMenu(r.right - 220, r.bottom + 6, [
-    { label: "New terminal tab", run: () => {
+async function renameTab(t) {
+  const name = await promptDialog({ title: "Rename tab", value: t.renamed ? t.title : t.title, confirmLabel: "Rename" });
+  if (name === null || name === undefined) return;
+  setTabName(t.key, String(name).trim());
+  paintTabs();
+}
+
+function closeTabRef(ref) {
+  const s = strips[ownerOf(ref)];
+  const id = idOf(ref);
+  const real = s?.list.find((t) => String(t.id) === id)?.id ?? id;
+  s?.strip?.onClose?.(real);
+}
+
+/// + : a new terminal, a new Claude session, or a file.
+function newTabMenu(btn) {
+  menuAbove(btn, [
+    { label: "New terminal", run: () => {
       showPane("terminal");
       newTab();
     } },
-    { label: "Go to file…", run: () => opts.quickOpen() },
-    { label: "Review agent changes", run: () => import("./agentReviewUi.js").then((m) => m.toggleAgentReview()) },
+    { label: "New Claude session", run: () => {
+      showPane("terminal");
+      runInNewTab("claude");
+    } },
+    { label: "Open file…", run: () => opts.quickOpen() },
+  ]);
+}
+
+/// A menu opened from a button at the bottom of the screen opens upward.
+function menuAbove(btn, entries) {
+  const r = btn.getBoundingClientRect();
+  showMenu(r.left, r.top, entries);
+  const m = [...document.querySelectorAll("body > .tree-menu")].at(-1);
+  if (!m) return;
+  const mr = m.getBoundingClientRect();
+  m.style.top = `${Math.max(8, r.top - mr.height - 8)}px`;
+  m.style.left = `${Math.max(8, Math.min(r.right - mr.width, window.innerWidth - mr.width - 8))}px`;
+}
+
+/// ⋯ (top right) follows the tab in front: a file's actions, or a
+/// terminal's; then the project's.
+function tabOptions(btn) {
+  const route = current(nav);
+  const a = anchorFor(route.id);
+  if (!a) return;
+  const r = btn.getBoundingClientRect();
+  const file = (route.pane ?? "terminal") === "editor" && strips.editor.list.length;
+  const tabActions = file ? fileActions() : terminalActions(a);
+  showMenu(r.right - 240, r.bottom + 6, [
+    ...tabActions,
     "-",
-    { label: "Reconnect", run: () => reconnectServer(a.connection) },
-    { label: "Server", run: () => setNav(push(nav, { view: "server", key: connKey(a.connection) })) },
-    { label: "Settings", run: () => opts.openSettings() },
+    { label: "Files and changes", run: () => openDrawer() },
+    { label: "Review agent changes", run: () => import("./agentReviewUi.js").then((m) => m.toggleAgentReview()) },
+    { label: `Server: ${serverLabel(a.connection)}`, run: () => setNav(push(nav, { view: "server", key: connKey(a.connection) })) },
     "-",
     { label: "Remove project…", danger: true, run: async () => {
       const ok = await confirmDialog({
@@ -971,17 +1201,252 @@ function projectMenu(btn, route) {
   ]);
 }
 
+function terminalActions(a) {
+  return [
+    { label: "Keyboard", run: () => {
+      typing.wants();
+      focusTerminal();
+    } },
+    { label: "Copy path", run: async () => {
+      const cwd = activeOsc7()?.path ?? a.path;
+      if (await copyText(cwd)) toast("Path copied", "ok");
+    } },
+    { label: "Clear", run: () => clearActiveTerm() },
+    { label: "Reconnect", run: () => reconnectServer(a.connection) },
+    { label: "Fit to this screen", run: () => {
+      claimSize();
+      scheduleFit();
+    } },
+    { label: "Close tab", run: () => front && closeTabRef(front) },
+  ];
+}
+
+function fileActions() {
+  const ed = () => import("./editor.js");
+  const key = async (init) => {
+    const v = (await ed()).activeEditorView();
+    if (!v) return;
+    const { runScopeHandlers } = await import("../vendor/codemirror/codemirror.js");
+    runScopeHandlers(v, new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }), "editor");
+  };
+  return [
+    { label: "Find", run: async () => {
+      const v = (await ed()).activeEditorView();
+      if (v) (await import("./editorFindUi.js")).openFindReplace(v);
+    } },
+    { label: "Go to line", run: async () => {
+      const v = (await ed()).activeEditorView();
+      if (v) (await import("../vendor/codemirror/codemirror.js")).gotoLine(v);
+    } },
+    { label: "Format", run: () => key({ key: "F", code: "KeyF", keyCode: 70, shiftKey: true, altKey: true }) },
+    { label: "Save", run: async () => (await ed()).saveActiveFile() },
+    { label: "Local history", run: async () => (await import("./localHistoryUi.js")).openFileHistory() },
+    { label: "Reveal in Files", run: async () => {
+      const path = tabs.tabs.find((t) => t.ref === front)?.path;
+      openDrawer("files");
+      if (path) (await import("./tree.js")).revealFile(path);
+    } },
+    { label: "Close tab", run: () => front && closeTabRef(front) },
+  ];
+}
+
+// --- Files / Changes: the drawer ---------------------------------------------------------------
+
+let drawerBuilt = false;
+
+/// The desktop sidebar, made the phone's full-screen solid drawer: the name
+/// and the branch capsule over the Files / Changes control, the tree or the
+/// commit card and changes, Filter / New / ⋯ at the bottom. Swipe it down to
+/// close.
+function buildDrawer() {
+  if (drawerBuilt) return;
+  drawerBuilt = true;
+  const sb = document.getElementById("sidebar");
+  const head = div("m-dhead");
+  head.appendChild(div("m-grab"));
+  const bar = div("m-shbar");
+  const x = circle("x", "Close", () => closeDrawer(), "soft");
+  const title = div("m-sht l m-dtitle");
+  const branch = document.getElementById("status-git");
+  if (!branch.querySelector(".mi")) branch.insertAdjacentHTML("beforeend", ICONS.down);
+  branch.removeAttribute("title");
+  branch.setAttribute("aria-label", "Branches and worktrees");
+  bar.append(x, title, branch);
+  head.appendChild(bar);
+  sb.prepend(head);
+  // The phone's old one-row toolbar (index.html) moved these; the drawer
+  // puts them back where the Mac keeps them: the filter, New and ⋯ along the
+  // bottom, stash beside push.
+  const foot = document.getElementById("sb-foot");
+  const filter = document.getElementById("tree-filter");
+  if (foot && filter) foot.prepend(filter);
+  const more = document.getElementById("tree-more-btn");
+  if (foot && more) foot.appendChild(more);
+  const row = document.getElementById("git-commit-row");
+  const stash = document.getElementById("git-stash");
+  if (row && stash) row.appendChild(stash);
+  const push = document.getElementById("git-push-btn");
+  if (push && !push.querySelector(".m-ahead")) {
+    const n = el("span", "m-ahead");
+    n.hidden = true;
+    push.appendChild(n);
+  }
+  initDrawerSwipe(sb, head);
+  initSwipeToStage(document.getElementById("git-root"));
+}
+
+function openDrawer(view = null) {
+  if (current(nav).view !== "project") return;
+  buildDrawer();
+  const sb = document.getElementById("sidebar");
+  const a = anchorFor(current(nav).id);
+  sb.querySelector(".m-dtitle").textContent = a ? baseName(a.path) : "";
+  const isGit = sb.dataset.view === "git";
+  if (view === "git" && !isGit) document.getElementById("git-toggle")?.click();
+  if (view === "files" && isGit) document.getElementById("files-view")?.click();
+  document.activeElement?.blur?.();
+  document.body.dataset.mdrawer = "1";
+  sb.setAttribute("role", "dialog");
+  paintAhead(ahead);
+}
+
+function closeDrawer() {
+  if (!document.body.dataset.mdrawer) return;
+  delete document.body.dataset.mdrawer;
+  const sb = document.getElementById("sidebar");
+  sb.style.transform = "";
+  for (const r of sb.querySelectorAll(".gitem.m-swiped")) resetSwipe(r);
+}
+
+function paintAhead(n) {
+  const b = document.querySelector("#git-push-btn .m-ahead");
+  if (!b || n === null) return;
+  b.textContent = n ? String(n) : "";
+  b.hidden = !n;
+  b.parentElement.setAttribute("aria-label", n ? `Push ${plural(n, "commit")} to origin` : "Push to origin");
+}
+
+/// Pull the drawer down by its head to close it.
+function initDrawerSwipe(sb, head) {
+  let g = null;
+  head.addEventListener("touchstart", (e) => {
+    if (e.target.closest("button")) return;
+    const t = e.touches[0];
+    g = { y: t.clientY, t: e.timeStamp, dy: 0 };
+    sb.classList.add("m-dragging");
+  }, { passive: true });
+  head.addEventListener("touchmove", (e) => {
+    if (!g) return;
+    g.dy = Math.max(0, e.touches[0].clientY - g.y);
+    sb.style.transform = `translateY(${g.dy}px)`;
+  }, { passive: true });
+  const end = (e) => {
+    if (!g) return;
+    const { dy, t } = g;
+    g = null;
+    sb.classList.remove("m-dragging");
+    sb.style.transform = "";
+    if (dy > 120 || (dy > 40 && dy / Math.max(1, e.timeStamp - t) > 0.5)) closeDrawer();
+  };
+  head.addEventListener("touchend", end);
+  head.addEventListener("touchcancel", end);
+}
+
+/// Changes: hover-to-stage becomes a swipe. Left reveals the row's own
+/// Stage and Discard (or Unstage); a full swipe stages the file.
+function initSwipeToStage(root) {
+  if (!root) return;
+  let g = null;
+  const labels = (row) => {
+    row.querySelectorAll(".git-act").forEach((b, i) => {
+      b.dataset.label = b.title.replace(/ changes$/, "");
+      b.classList.add(`m-act-${i + 1}`);
+    });
+  };
+  root.addEventListener("touchstart", (e) => {
+    const row = e.target.closest(".gitem");
+    for (const r of root.querySelectorAll(".gitem.m-swiped")) if (r !== row) resetSwipe(r);
+    if (!row || !row.querySelector(".git-act") || e.target.closest(".git-act")) return (g = null);
+    const t = e.touches[0];
+    g = { row, x: t.clientX, y: t.clientY, dx: 0, on: false, base: row.classList.contains("m-swiped") ? -170 : 0 };
+  }, { passive: true });
+  root.addEventListener("touchmove", (e) => {
+    if (!g) return;
+    const t = e.touches[0];
+    const dx = t.clientX - g.x;
+    const dy = t.clientY - g.y;
+    if (!g.on) {
+      if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) return (g = null);
+      if (Math.abs(dx) < 10) return;
+      g.on = true;
+      labels(g.row);
+      g.row.classList.add("m-swiping");
+    }
+    e.preventDefault();
+    g.dx = Math.max(-280, Math.min(0, g.base + dx));
+    g.row.style.transform = `translateX(${g.dx}px)`;
+  }, { passive: false });
+  const end = () => {
+    if (!g?.on) return (g = null);
+    const { row, dx } = g;
+    g = null;
+    row.classList.remove("m-swiping");
+    if (dx < -250) {
+      resetSwipe(row);
+      // A full swipe: the row's first action — Stage (or Unstage).
+      row.querySelector(".git-act:not(.danger)")?.click();
+    } else if (dx < -60) {
+      row.classList.add("m-swiped");
+      row.style.transform = `translateX(-${row.querySelectorAll(".git-act").length > 1 ? 170 : 90}px)`;
+    } else {
+      resetSwipe(row);
+    }
+  };
+  root.addEventListener("touchend", end);
+  root.addEventListener("touchcancel", end);
+  // A tap on a swiped row puts it back rather than opening its diff.
+  root.addEventListener("click", (e) => {
+    const row = e.target.closest(".gitem.m-swiped");
+    if (!row || e.target.closest(".git-act")) return;
+    e.stopPropagation();
+    resetSwipe(row);
+  }, true);
+}
+
+function resetSwipe(row) {
+  row.classList.remove("m-swiped", "m-swiping");
+  row.style.transform = "";
+}
+
 // --- Search ---------------------------------------------------------------------------------------
 
 function renderSearch() {
+  ui.screen.append(...largeTitle("Search"));
   const results = div("m-results");
   results.id = "m-results";
   ui.screen.appendChild(results);
   runSearch();
 }
 
+/// What a search can do besides open: a few of the phone's own commands.
+function commands() {
+  const a = activeAnchor();
+  const inProject = (fn) => () => {
+    if (!a) return toast("Open a project first", "info");
+    openProject(a, { pane: "terminal", jump: true });
+    fn();
+  };
+  return [
+    { label: "New terminal", icon: "shell", run: inProject(() => newTab()) },
+    { label: "New Claude session", icon: "claude", run: inProject(() => runInNewTab("claude")) },
+    { label: "Key rows", icon: "kbd", run: () => openKeyEditor("terminal") },
+    { label: "Add a server", icon: "plus", run: () => addServer() },
+    { label: "Settings", icon: "gear", run: () => opts.openSettings() },
+  ];
+}
+
 /// Projects across every server, then files in the current project
-/// (fs_search), current project first.
+/// (fs_search), then commands.
 async function runSearch() {
   const results = document.getElementById("m-results");
   if (!results) return;
@@ -995,21 +1460,34 @@ async function runSearch() {
     .filter((a) => !ql || baseName(a.path).toLowerCase().includes(ql) || a.path.toLowerCase().includes(ql))
     .sort((x, y) => (y.id === active?.id) - (x.id === active?.id) || (y.lastUsed ?? 0) - (x.lastUsed ?? 0))
     .slice(0, 12);
+  const cmds = q ? commands().filter((c) => c.label.toLowerCase().includes(ql)) : [];
   const frag = [];
   if (projects.length) {
     frag.push(section("Projects"));
     frag.push(list(...projects.map((a) => {
       const c = cell({
-        icon: "folder", title: "", sub: `${serverLabel(a.connection)} · ${shortPath(a.path)}`, mono: true, chev: false,
+        icon: "folder", tone: a.id === active?.id ? "acc" : null, title: "",
+        sub: `${serverLabel(a.connection)} · ${gitReadout(a.id)?.branch ?? shortPath(a.path)}`, mono: true,
         run: () => openProject(a),
       });
       c.querySelector(".m-tx-title").replaceChildren(highlight(baseName(a.path), q));
+      c.dataset.project = a.id;
       return c;
     })));
   }
+  const paintCommands = () => {
+    if (!cmds.length) return;
+    results.appendChild(section("Commands"));
+    results.appendChild(list(...cmds.map((c) => {
+      const row = cell({ icon: c.icon, title: "", chev: false, run: c.run, cls: "m-cmd" });
+      row.querySelector(".m-tx-title").replaceChildren(highlight(c.label, q));
+      return row;
+    })));
+  };
   results.replaceChildren(...frag);
   if (!active || !q) {
-    if (!projects.length) results.appendChild(div("m-empty", q ? "Nothing matches" : "No projects yet"));
+    paintCommands();
+    if (!projects.length && !cmds.length) results.appendChild(div("m-empty", q ? "Nothing matches" : "No projects yet"));
     return;
   }
   let hits = [];
@@ -1019,24 +1497,27 @@ async function runSearch() {
     hits = [];
   }
   if (gen !== searchSeq) return;
-  if (!Array.isArray(hits) || !hits.length) {
-    if (!projects.length) results.appendChild(div("m-empty", "Nothing matches"));
-    return;
+  if (Array.isArray(hits) && hits.length) {
+    results.appendChild(section(`Files in ${baseName(active.path)}`));
+    results.appendChild(list(...hits.slice(0, 30).map((rel) => {
+      const cut = rel.lastIndexOf("/");
+      const name = rel.slice(cut + 1);
+      const c = cell({
+        iconHtml: fileIcon(name) || ICONS.doc, title: "", sub: cut > 0 ? rel.slice(0, cut) : "", mono: true, chev: false,
+        run: () => openFile(active, rel),
+      });
+      c.querySelector(".m-tx-title").replaceChildren(highlight(name, q));
+      c.classList.add("file");
+      return c;
+    })));
   }
-  results.appendChild(section(`Files in ${baseName(active.path)}`));
-  results.appendChild(list(...hits.slice(0, 30).map((rel) => {
-    const cut = rel.lastIndexOf("/");
-    const c = cell({
-      icon: "doc", title: "", sub: cut > 0 ? rel.slice(0, cut) : "", mono: true, chev: false,
-      run: () => openFile(active, rel),
-    });
-    c.querySelector(".m-tx-title").replaceChildren(highlight(rel.slice(cut + 1), q));
-    c.classList.add("file");
-    return c;
-  })));
+  paintCommands();
+  if (!projects.length && !cmds.length && !(Array.isArray(hits) && hits.length)) results.appendChild(div("m-empty", "Nothing matches"));
 }
 
+/// Opening a file closes search and lands in the panel, with the file as a tab.
 async function openFile(a, rel) {
+  ui.searchIn.value = "";
   openProject(a, { pane: "editor" });
   const { openInEditor } = await import("./editor.js");
   openInEditor(`${a.path.replace(/\/+$/, "")}/${rel}`);

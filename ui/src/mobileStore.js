@@ -6,6 +6,7 @@ import { connKey } from "./anchors.js";
 
 const NAMES = "hut.mobile.serverNames";
 const NAV = "hut.mobile.nav";
+const TAB_NAMES = "hut.mobile.tabNames";
 
 function read(key, fallback) {
   try {
@@ -34,6 +35,21 @@ export function setServerName(conn, name, was = null) {
   if (name) names[connKey(conn)] = name;
   else delete names[connKey(conn)];
   write(NAMES, names);
+}
+
+/// The tab strip's renames: a tab's stable key (mobileTabs.js keyOf) → name.
+export const tabNames = () => read(TAB_NAMES, {});
+
+/// Rename the tab kept under `key` (empty: its own title again).
+export function setTabName(key, name) {
+  if (!key) return;
+  const names = tabNames();
+  if (name) names[key] = name;
+  else delete names[key];
+  // A few hundred renames is years of tabs; keep the newest.
+  const keys = Object.keys(names);
+  for (const k of keys.slice(0, Math.max(0, keys.length - 300))) delete names[k];
+  write(TAB_NAMES, names);
 }
 
 export const loadNav = () => read(NAV, null);
