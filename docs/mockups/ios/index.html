@@ -230,7 +230,7 @@ figcaption .try-it{color:hsl(267,84%,81%)}
 .fhead .lsp i{width:6px;height:6px;border-radius:50%;background:var(--green)}
 
 /* panel tabs: a thin glass strip, icon and title on one line, scrolls sideways.
-   Terminals, agents and files are all one kind of tab; ⋯ sits at the bottom right. */
+   Terminals, agents and files are all one kind of tab; + (new tab) sits right after them. */
 .ptabs{position:absolute;left:var(--float);right:calc(var(--float) + 50px + 10px);bottom:var(--float);height:50px;border-radius:25px;z-index:40;
   display:flex;align-items:center;gap:2px;padding:0 4px;overflow-x:auto;scrollbar-width:none}
 .ptabs::-webkit-scrollbar{display:none}
@@ -469,7 +469,7 @@ figcaption .try-it{color:hsl(267,84%,81%)}
 
   <div class="principles" id="rules">
     <div><h4><span>01</span>Glass controls, solid reading</h4>Buttons, the name capsule, the tab strip, search and the key row are glass. The panel, lists and every drawer are solid, because drawers are for reading. The blur never sits over live xterm rows or over a drawer's text.</div>
-    <div><h4><span>02</span>One panel, a thin tab strip</h4>A shell, a Claude session and an open file are all tabs of one panel. Each tab shows its icon and title on one line, in a strip that scrolls sideways. + (new tab) sits at the top right; ⋯ for the active tab sits at the bottom right.</div>
+    <div><h4><span>02</span>One panel, a thin tab strip</h4>A shell, a Claude session and an open file are all tabs of one panel. Each tab shows its icon and title on one line, in a strip that scrolls sideways. + (new tab) sits right beside them at the bottom right; ⋯ for the active tab sits at the top right.</div>
     <div><h4><span>03</span>Lists push, drawers cover</h4>Servers › Projects › panel is a push stack: each level is a list, and ‹ (or an edge swipe) returns to the previous one. The project name opens the Files / Changes drawer, which, like every drawer, takes the full screen, is solid, and swipes down to close.</div>
   </div>
 
@@ -601,7 +601,7 @@ figcaption .try-it{color:hsl(267,84%,81%)}
           <button class="gcirc glass" aria-label="Projects"><svg class="i"><use href="#i-back"/></svg></button>
           <button class="proj glass" aria-label="Files and changes">term.hut<svg class="i s"><use href="#i-chev-d"/></svg></button>
           <span class="sp"></span>
-          <button class="gcirc glass" aria-label="New tab"><svg class="i"><use href="#i-plus"/></svg></button>
+          <button class="gcirc glass" aria-label="Tab options"><svg class="i"><use href="#i-dots"/></svg></button>
         </div>
         <div class="pane">
 <div class="term"><span class="pk">⏺</span> <span class="w">Updating the glass tokens</span>
@@ -625,12 +625,12 @@ figcaption .try-it{color:hsl(267,84%,81%)}
           <button class="pt"><svg class="fi"><use href="#f-js"/></svg>titlebar.js<i class="ad m"></i></button>
           <button class="pt"><svg class="fi"><use href="#f-md"/></svg>PRODUCT.md</button>
         </div>
-        <button class="more glass" aria-label="Tab options"><svg class="i"><use href="#i-dots"/></svg></button>
+        <button class="more glass" aria-label="New tab"><svg class="i l"><use href="#i-plus"/></svg></button>
       </div></div>
-      <figcaption><b><span>04</span>A project: the panel</b>The top bar is ‹ (back to the Projects list), the project's name (Files / Changes) and + (New terminal, New Claude session, Open file…). Below is one solid panel, inset 8px, with 42px bottom corners.
+      <figcaption><b><span>04</span>A project: the panel</b>The top bar is ‹ (back to the Projects list), the project's name (Files / Changes) and ⋯ for the active tab. Below is one solid panel, inset 8px, with 42px bottom corners.
         <ul><li>The tab strip is thin, 50px: each tab is its icon and title on one line, and the strip scrolls sideways. The icons are the app's own: Claude Code's mark, Tabler's terminal-2 for shells, Catppuccin file icons.</li>
         <li>A dot after the title shows state: waiting (yellow), running (green), unsaved (grey).</li>
-        <li>⋯ at the bottom right acts on the active tab. Press and hold a tab to rename, close or reorder it.</li></ul></figcaption>
+        <li>+ at the bottom right, next to the tabs it makes, opens New terminal, New Claude session and Open file…. Press and hold a tab to rename, close or reorder it.</li></ul></figcaption>
     </figure>
 
     <!-- 05 Panel · file tab -->
@@ -640,7 +640,7 @@ figcaption .try-it{color:hsl(267,84%,81%)}
           <button class="gcirc glass" aria-label="Projects"><svg class="i"><use href="#i-back"/></svg></button>
           <button class="proj glass">term.hut<svg class="i s"><use href="#i-chev-d"/></svg></button>
           <span class="sp"></span>
-          <button class="gcirc glass" aria-label="New tab"><svg class="i"><use href="#i-plus"/></svg></button>
+          <button class="gcirc glass" aria-label="Tab options"><svg class="i"><use href="#i-dots"/></svg></button>
         </div>
         <div class="pane">
           <div class="fhead">ui/src/titlebar.js<span class="sp"></span><span class="lsp"><i></i>typescript</span></div>
@@ -696,10 +696,10 @@ figcaption .try-it{color:hsl(267,84%,81%)}
           <button class="pt on"><svg class="fi"><use href="#f-js"/></svg>titlebar.js<i class="ad m"></i></button>
           <button class="pt"><svg class="fi"><use href="#f-md"/></svg>PRODUCT.md</button>
         </div>
-        <button class="more glass" aria-label="Tab options"><svg class="i"><use href="#i-dots"/></svg></button>
+        <button class="more glass" aria-label="New tab"><svg class="i l"><use href="#i-plus"/></svg></button>
       </div></div>
       <figcaption><b><span>05</span>A file is just another tab</b>Here the strip has scrolled to bring the active file into view. The panel shows the path and LSP status on one quiet line, then the code with the desktop's git gutter.
-        <ul><li>⋯ follows the active tab. For a file: Find, Go to line, Format, Save, Local history, Reveal in Files. For a terminal: Copy path, Clear, Reconnect, Pane width.</li></ul></figcaption>
+        <ul><li>⋯ (top right) follows the active tab. For a file: Find, Go to line, Format, Save, Local history, Reveal in Files. For a terminal: Copy path, Clear, Reconnect, Pane width.</li></ul></figcaption>
     </figure>
 
     <!-- 06 Files drawer -->
@@ -795,7 +795,7 @@ figcaption .try-it{color:hsl(267,84%,81%)}
           <button class="gcirc glass"><svg class="i"><use href="#i-back"/></svg></button>
           <button class="proj glass">term.hut<svg class="i s"><use href="#i-chev-d"/></svg></button>
           <span class="sp"></span>
-          <button class="gcirc glass"><svg class="i"><use href="#i-plus"/></svg></button>
+          <button class="gcirc glass" aria-label="Tab options"><svg class="i"><use href="#i-dots"/></svg></button>
         </div>
         <div class="pane" style="bottom:398px;border-radius:22px">
 <div class="term" style="padding-bottom:10px"><span class="p">~/c/term.hut</span> <span class="b">main</span> <span class="p">❯</span> git status -s
@@ -819,7 +819,7 @@ figcaption .try-it{color:hsl(267,84%,81%)}
           <div class="kb"><svg class="i"><use href="#i-globe"/></svg><svg class="i"><use href="#i-mic"/></svg></div>
         </div>
       </div></div>
-      <figcaption><b><span>08</span>Typing in a terminal: one key row</b>A single glass row docks on iOS 27's keyboard, and the keyboard hide/show circle stays where it was, at the row's right. The tab strip and ⋯ step aside, and the panel shortens above the row.
+      <figcaption><b><span>08</span>Typing in a terminal: one key row</b>A single glass row docks on iOS 27's keyboard, and the keyboard hide/show circle stays where it was, at the row's right. The tab strip and + step aside, and the panel shortens above the row.
         <ul><li>Defaults: esc, ctrl, alt, tab · ← ↑ ↓ → · <code>/ ! | ~ - :</code> (the TUI keys that are three taps deep on iOS) · <code>^C ^D ^Z ^R</code> in peach. Modifiers are sticky (ctrl is armed here).</li>
         <li>The keys scroll sideways and fade at the edge. The settings slider is the last item in the row, at the end of the scroll (see 09), and opens the editor in 10.</li></ul></figcaption>
     </figure>
@@ -831,7 +831,7 @@ figcaption .try-it{color:hsl(267,84%,81%)}
           <button class="gcirc glass"><svg class="i"><use href="#i-back"/></svg></button>
           <button class="proj glass">term.hut<svg class="i s"><use href="#i-chev-d"/></svg></button>
           <span class="sp"></span>
-          <button class="gcirc glass"><svg class="i"><use href="#i-plus"/></svg></button>
+          <button class="gcirc glass" aria-label="Tab options"><svg class="i"><use href="#i-dots"/></svg></button>
         </div>
         <div class="pane" style="bottom:398px;border-radius:22px">
           <div class="fhead">ui/src/titlebar.js<span class="sp"></span><span class="lsp"><i></i>typescript</span></div>
@@ -1007,7 +1007,7 @@ figcaption .try-it{color:hsl(267,84%,81%)}
       <h3>What changes from 26.10's phone</h3>
       <ul>
         <li>Two-line title → ‹, the project name and +. ‹ returns to the Projects list; the name opens Files / Changes.</li>
-        <li>Terminal / Files / Editor segments → one panel with mixed tabs in a thin, scrolling glass strip, with ⋯ at the bottom right.</li>
+        <li>Terminal / Files / Editor segments → one panel with mixed tabs in a thin, scrolling glass strip, with + at the bottom right beside them and ⋯ at the top right.</li>
         <li>Servers listing every project → Servers › Projects › panel, each a pushed list, with ‹ back up the stack.</li>
         <li>One fixed key row → two customizable rows, chosen by the active tab: terminal (TUI symbols and combos) and editor (indent, undo, brackets). Settings is the last item in each.</li>
         <li>Key and Settings buttons → one Settings circle opposite Add server. The Search tab → a search button on the left with the notification beside it, stacking when you search.</li>
@@ -1022,7 +1022,7 @@ figcaption .try-it{color:hsl(267,84%,81%)}
     <section>
       <h3>Where glass goes, and where it doesn't</h3>
       <ul>
-        <li><b>Glass:</b> the top bar's circles and name capsule, the tab strip and ⋯, the search button, the notification and search field, and the key row. These are small floating controls over scrolling content, using the desktop's <code>--glass-*</code> tokens.</li>
+        <li><b>Glass:</b> the top bar's circles and name capsule, the tab strip and +, the search button, the notification and search field, and the key row. These are small floating controls over scrolling content, using the desktop's <code>--glass-*</code> tokens.</li>
         <li><b>Solid:</b> the panel (terminal and editor), lists, and every drawer (Files / Changes, key rows, New server). Drawers use <code>--bg-alt</code> with base cards, so long lists and code read as well as on the desktop.</li>
         <li>The WebGL terminal never sits under glass: its rows end above the tab strip.</li>
       </ul>
@@ -1035,7 +1035,7 @@ figcaption .try-it{color:hsl(267,84%,81%)}
       <h3>Geometry and tokens</h3>
       <table>
         <tr><th>Thing</th><th>Value</th></tr>
-        <tr><td>Floating controls</td><td>21px in from the edges; top circles 44; tab strip and ⋯ 50; search button, notification and field 56</td></tr>
+        <tr><td>Floating controls</td><td>21px in from the edges; top circles 44; tab strip and + 50; search button, notification and field 56</td></tr>
         <tr><td>Tabs</td><td>42px pills, icon 17 + title on one line, 7px state dot; the strip scrolls sideways</td></tr>
         <tr><td>Key rows</td><td>one 48px capsule, docked 10px above the keyboard; a terminal row and an editor row, switched by the active tab; settings is the last item in the scroll; hide/show circle at its right</td></tr>
         <tr><td>Drawers</td><td>full screen from y = 62; 38px top corners; <code>--bg-alt</code>; the page behind recedes to 94%</td></tr>
