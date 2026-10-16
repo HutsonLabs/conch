@@ -38,6 +38,24 @@ const HEIGHT_FRACTION: f64 = 0.4;
 const SLIDE_STEPS: u32 = 8;
 const SLIDE_STEP: Duration = Duration::from_millis(12);
 
+/// Default's mantle (ui/src/themes.js), the background before any window has
+/// said which theme is on.
+const DEFAULT_MANTLE: [u8; 3] = [0x1a, 0x1a, 0x1a];
+
+fn color_of([r, g, b]: [u8; 3]) -> tauri::window::Color {
+    tauri::window::Color(r, g, b, 0xff)
+}
+
+/// "#rrggbb" → its channels; anything else → None.
+fn parse_hex_rgb(s: &str) -> Option<[u8; 3]> {
+    let hex = s.strip_prefix('#')?;
+    if hex.len() != 6 || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let ch = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+    Some([ch(0)?, ch(2)?, ch(4)?])
+}
+
 #[derive(Default)]
 pub struct QuickState {
     /// What is registered. Held across the register call, which waits on the
@@ -55,6 +73,11 @@ pub struct QuickState {
     /// A press that came while another thread was building the window: the
     /// builder shows it once it's done (see toggle).
     show_pending: AtomicBool,
+    /// The theme's mantle, the page's background, as the GUI windows last
+    /// pushed it (quickSync.js): what the window shows for the moment before
+    /// its page paints. None until one has; Default's then. Only ever locked
+    /// for a read or a write, never across a call into a window.
+    background: Mutex<Option<[u8; 3]>>,
     /// Set when the window was summoned while another app was in front, so
     /// putting it away hands focus back to that app instead of raising our
     /// main window in its place. Read when the hide lands, not when it
@@ -124,9 +147,21 @@ pub fn quick_terminal_configure(
     enabled: bool,
     hotkey: String,
     hide_on_blur: bool,
+    background: Option<String>,
 ) -> Result<(), String> {
     let state = app.state::<QuickState>();
     state.hide_on_blur.store(hide_on_blur, Ordering::SeqCst);
+    // The theme's mantle: the next build starts in it, and a window already
+    // built takes it now, so a press after a theme switch never flashes the
+    // old one before the page repaints.
+    if let Some(rgb) = background.as_deref().and_then(parse_hex_rgb) {
+        let changed = state.background.lock().unwrap().replace(rgb) != Some(rgb);
+        if changed {
+            if let Some(w) = app.get_webview_window(QUICK_WINDOW) {
+                let _ = w.set_background_color(Some(color_of(rgb)));
+            }
+        }
+    }
     let mut config = state.config.lock().unwrap();
     let parsed = enabled.then(|| hotkey.parse::<Shortcut>());
     let want = parsed.as_ref().and_then(|p| p.as_ref().ok()).copied();
@@ -282,6 +317,9 @@ fn build(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
     // real window closed) left the label marked closed; this page's shell
     // must not be refused as that window's.
     crate::reopen_gui_label(app, QUICK_WINDOW);
+    // Read before the build, which may wait on the main thread: the lock is
+    // not held across it.
+    let background = app.state::<QuickState>().background.lock().unwrap().unwrap_or(DEFAULT_MANTLE);
     let built = WebviewWindowBuilder::new(app, QUICK_WINDOW, WebviewUrl::App("quick.html".into()))
         .title("term.hut")
         .decorations(false)
@@ -291,9 +329,9 @@ fn build(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
         .resizable(false)
         .shadow(true)
         .visible(false)
-        // Mocha's mantle, the page's background, for the moment before the
-        // page paints (a press that had to build the window first).
-        .background_color(tauri::window::Color(0x18, 0x18, 0x25, 0xff))
+        // The theme's mantle, the page's background, for the moment before
+        // the page paints (a press that had to build the window first).
+        .background_color(color_of(background))
         .build();
     let window = match built {
         Ok(w) => w,
@@ -566,5 +604,15 @@ mod tests {
         assert!("Control+Backquote".parse::<Shortcut>().is_ok());
         assert!("Control+Option+Shift+Command+KeyK".parse::<Shortcut>().is_ok());
         assert!("Control+Backquote+KeyK".parse::<Shortcut>().is_err());
+    }
+
+    #[test]
+    fn the_background_is_a_hex_color_or_nothing() {
+        assert_eq!(parse_hex_rgb("#1a1a1a"), Some(DEFAULT_MANTLE));
+        assert_eq!(parse_hex_rgb("#181825"), Some([0x18, 0x18, 0x25]));
+        assert_eq!(parse_hex_rgb("#FFaa00"), Some([0xff, 0xaa, 0x00]));
+        for bad in ["", "#", "1a1a1a", "#1a1a1", "#1a1a1a1a", "#gggggg", "#1é1a1a"] {
+            assert_eq!(parse_hex_rgb(bad), None, "{bad:?}");
+        }
     }
 }

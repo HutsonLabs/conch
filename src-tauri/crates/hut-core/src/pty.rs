@@ -262,14 +262,15 @@ fn default_true() -> bool {
 }
 
 impl Default for TmuxStyle {
-    /// Catppuccin Mocha, the app's default theme (themes.js).
+    /// Default, the app's built-in theme (themes.js): mantle, text, accent,
+    /// subtext0 and surface1, for a page that sent no style.
     fn default() -> Self {
         TmuxStyle {
-            bg: "#181825".into(),
-            fg: "#cdd6f4".into(),
-            accent: "#cba6f7".into(),
-            muted: "#a6adc8".into(),
-            border: "#45475a".into(),
+            bg: "#1a1a1a".into(),
+            fg: "#e0e0e0".into(),
+            accent: "#b297d8".into(),
+            muted: "#a6a6a6".into(),
+            border: "#3d3d3d".into(),
             status: true,
         }
     }
