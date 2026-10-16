@@ -106,13 +106,15 @@ Durable constraints — future design work must not violate these:
   no `node_modules`. Tauri's API arrives via `withGlobalTauri`. Third-party code
   is vendored under `ui/vendor/` as UMD/static files. The shipped dmg is ~5.4 MB
   and should stay in that class.
-- **Catppuccin Mocha is the binding palette.** The `--ctp-*` token set authored
-  in `index.html`'s `:root` is the single color identity across terminal,
-  editor, and chrome. Mocha is the default; `ui/src/themes.js` fills the same
-  tokens for the other built-in themes, dark and light (Macchiato, Frappé,
-  Latte, Neutral Dark and Light), and every surface — the embedded diagram and
-  drawing editors included — follows them rather than assuming a dark
-  appearance. Colors are authored as `hsl()`/`hsla()`; JS
+- **One token set is the binding palette.** The `--ctp-*` token set authored
+  in `index.html`'s `:root` (Catppuccin's slot names, kept as generic slots)
+  is the single color identity across terminal, editor, and chrome. Default —
+  Neutral Dark's greys with a violet accent — is the one built-in theme; every
+  other theme is one of Gogh's 1,250 (`ui/themes/gogh.json`, MIT), and
+  `ui/src/themes.js` derives the whole token set from any theme's 19 colors,
+  so every surface — the embedded diagram and drawing editors included —
+  follows it rather than assuming a dark appearance. Chrome colors are
+  `hsl()`/`hsla()`, the ANSI 16 the theme's own hex; JS
   consumers read them through `ui/src/theme.js`, which normalizes to
   comma-form `rgba()` because xterm cannot parse anything else with alpha.
 - **Native macOS feel.** Overlay titlebar, real traffic lights, system window
@@ -132,7 +134,7 @@ pricing, licensing, or distribution terms have been established.
 
 - Name: **term.hut**, lowercase, with the dot. Bundle identifier
   `com.hutsonlabs.termhut`. Owned by HutsonLabs.
-- Catppuccin Mocha as the visual identity (see Constraints).
+- The Default theme as the visual identity (see Constraints).
 - Existing app icon at `src-tauri/icons/`.
 - The README's voice — precise, technical, reasons stated, decisions justified
   with their tradeoffs — is the product's voice.
