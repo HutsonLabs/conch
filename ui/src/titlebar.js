@@ -212,8 +212,47 @@ function paintAheadBehind(snap) {
 function paintStats() {
   const ab = abEl().textContent;
   statsBtn().hidden = abEl().hidden && diffEl().hidden;
+  const sync = syncAction(activeSnap && activeSnapRoot === lastCwd ? activeSnap : null);
   statsBtn().title = [ab && `${ab} vs upstream`, diffTitle].filter(Boolean).join(" · ") +
-    " — click for the git view";
+    (sync ? ` — click ${ab} to ${sync}` : "") +
+    (diffTitle || !sync ? " — click for the git view" : "");
+}
+
+/// What a click on the ↑/↓ readout does: push when only ahead, pull when
+/// only behind. Diverged has no one-click answer (the pull is ff-only and a
+/// push would be rejected), so that one still opens the git view.
+function syncAction(snap) {
+  if (!snap?.upstream) return null;
+  const a = snap.ahead ?? 0;
+  const b = snap.behind ?? 0;
+  if (a && !b) return "push";
+  if (b && !a) return "pull";
+  return null;
+}
+
+// A push or pull from the readout is in flight; further clicks wait for it.
+let syncing = false;
+
+/// Push or pull the active project from the titlebar, the same commands the
+/// git view's buttons run, with the outcome as a toast. The status service
+/// sees the refs move and repaints the readout.
+async function runSync(kind, path) {
+  syncing = true;
+  statsBtn().classList.add("busy");
+  try {
+    if (kind === "push") {
+      const res = await invoke("git_push", { path, conn: activeConn() });
+      toast(res?.fallback ? `Branch protected — pushed to ${res.branch}` : "Pushed to origin", "ok");
+    } else {
+      const out = await invoke("git_pull", { path, conn: activeConn() });
+      toast(String(out).split("\n")[0] || "Pulled", "ok");
+    }
+  } catch (e) {
+    toast(e, "err"); // verbatim: rejected push, non-fast-forward, auth, …
+  } finally {
+    syncing = false;
+    statsBtn().classList.remove("busy");
+  }
 }
 
 /// Repaint the whole git half of the readout from one snapshot (or a
@@ -671,9 +710,17 @@ export function initTitlebar() {
   });
   // A switch, or a location stood on in No project, repaints the button.
   onLocationChange(paintConn);
+  // The ↑/↓ half pushes or pulls in one click; the churn half (and a
+  // diverged branch) opens the git view.
   statsBtn().addEventListener("click", (e) => {
     e.stopPropagation();
     closeMenus();
+    const snap = activeSnap && activeSnapRoot === lastCwd ? activeSnap : null;
+    const sync = syncAction(snap);
+    if (sync && (e.target.closest("#status-ab") || diffEl().hidden)) {
+      if (!syncing) runSync(sync, activeSnapRoot);
+      return;
+    }
     openGitView();
   });
   pathBtn().addEventListener("click", (e) => {
