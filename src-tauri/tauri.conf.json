@@ -38,6 +38,11 @@
     }
   },
   "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["termhut"]
+      }
+    },
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDk3MDQ0QTVEQ0E5NDE5N0YKUldSL0daVEtYVW9FbDlqMlBzdkRuZjBEcWk0YWR5bHlhSXZYTm1yUEJ0TFZRRW13VEJjOHg3YXkK",
       "endpoints": ["https://termhut.hutsonlabs.com/latest.json"]

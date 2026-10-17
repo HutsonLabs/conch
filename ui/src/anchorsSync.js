@@ -78,6 +78,8 @@ export function adoptDoc(local, incoming) {
   // Saved servers (anchors.rs upsertServer / removeServer) are shared state
   // like the anchor list, so they are the backend's verbatim too.
   const servers = Array.isArray(incoming.servers) ? incoming.servers : [];
+  // And the Spaces forges Open in term.hut may open from (trustForge).
+  const trustedForges = Array.isArray(incoming.trustedForges) ? incoming.trustedForges : [];
 
   const prev = local.anchors.find((a) => a.id === local.activeAnchorId) ?? null;
   let activeAnchorId = local.activeAnchorId ?? null;
@@ -93,5 +95,5 @@ export function adoptDoc(local, incoming) {
     prev?.path !== next?.path ||
     JSON.stringify(prev?.connection ?? null) !== JSON.stringify(next?.connection ?? null);
 
-  return { state: { anchors, activeAnchorId, servers, location }, activeChanged };
+  return { state: { anchors, activeAnchorId, servers, location, trustedForges }, activeChanged };
 }

@@ -21,7 +21,7 @@
 // forgotten) gives way to this machine.
 //
 // DOM-free so bun can test it; anchors.js and titlebar.js render it.
-import { hostKey, connLabel, LOCAL_HOST } from "./hostPaths.js";
+import { hostKey, connLabel, serverName, LOCAL_HOST } from "./hostPaths.js";
 import { serverGroups } from "./servers.js";
 import { filterCommands } from "./commands.js";
 
@@ -56,8 +56,9 @@ export function selectedLocation(state) {
   return namesPlace(state, state.location) ? state.location : LOCAL_HOST;
 }
 
-/// What a location is called: this machine's label, or the server's host.
-const placeName = (conn, localLabel) => (conn ? conn.host : localLabel);
+/// What a location is called: this machine's label, or the server's name
+/// (a space's label, else its host).
+const placeName = (conn, localLabel) => (conn ? serverName(conn) : localLabel);
 
 /// The server menu, top to bottom: a row per location (this machine, then
 /// every server in serverGroups order), then — for a selected server — its
@@ -83,7 +84,7 @@ export function serverMenuEntries(state, { localLabel }) {
     const act = (action, label) => ({ kind: "action", action, label, conn });
     entries.push(
       "-",
-      act("openFolder", `Open folder on ${conn.host}…`),
+      act("openFolder", `Open folder on ${serverName(conn)}…`),
       act("reconnect", "Reconnect"),
       act("connection", "Connection…"),
       "-",
@@ -111,7 +112,7 @@ export function projectMenuModel(state, { localLabel }) {
   return {
     items,
     empty: items.length ? null : `No projects on ${placeName(conn, localLabel)} yet`,
-    open: { label: conn ? `+ Open folder on ${conn.host}…` : "+ Open folder…", conn },
+    open: { label: conn ? `+ Open folder on ${serverName(conn)}…` : "+ Open folder…", conn },
   };
 }
 
@@ -140,7 +141,7 @@ export function projectPickerModel(state, query, { localLabel }) {
   const { conn } = projectMenuModel(state, { localLabel }).open;
   const rows = [
     ...projects,
-    { kind: "open", conn, title: conn ? `Open folder on ${conn.host}…` : "Open folder…", section: "" },
+    { kind: "open", conn, title: conn ? `Open folder on ${serverName(conn)}…` : "Open folder…", section: "" },
     { kind: "none", title: "No project", section: "", active: !state.activeAnchorId },
   ];
   const shown = filterCommands(rows, query);

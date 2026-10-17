@@ -52,6 +52,10 @@ mod secure_input;
 #[cfg(desktop)]
 mod clipboard;
 mod shells;
+// Open in term.hut from Spaces: the termhut:// link, the ticket redeem and
+// the clone on the space (docs/plans/spaces-open.md).
+#[cfg(desktop)]
+mod space_open;
 mod ssh;
 #[cfg(target_os = "linux")]
 mod update_linux;
@@ -2674,6 +2678,9 @@ pub fn run() {
     // no global hotkey and no window frame to remember.
     #[cfg(desktop)]
     let builder = builder
+        // termhut:// links (space_open.rs). After single-instance, whose
+        // `deep-link` feature hands a second launch's link to this plugin.
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         // The quick terminal's global hotkey (quick.rs). Nothing is registered
         // until a window pushes the user's settings down.
@@ -2776,6 +2783,19 @@ pub fn run() {
             app.manage(lsp::LspState::default());
             app.manage(lsp_install::Installs::default());
             app.manage(PendingOpen::default());
+            // termhut:// links (Open in term.hut from Spaces), queued like
+            // the opens above: one that launched the app (get_current) and
+            // every one after (on_open_url). A link seen twice is dropped.
+            #[cfg(desktop)]
+            {
+                use tauri_plugin_deep_link::DeepLinkExt;
+                app.manage(space_open::PendingLinks::default());
+                let handle = app.handle().clone();
+                app.deep_link().on_open_url(move |e| space_open::queue_links(&handle, e.urls()));
+                if let Ok(Some(urls)) = app.deep_link().get_current() {
+                    space_open::queue_links(app.handle(), urls);
+                }
+            }
             #[cfg(desktop)]
             app.manage(quick::QuickState::default());
             app.manage(complete::CompleteState::default());
@@ -2980,6 +3000,14 @@ pub fn run() {
             ssh::ssh_install_key,
             ssh::ssh_forget_host_key,
             ssh::ssh_config_hosts,
+            #[cfg(desktop)]
+            space_open::take_pending_space_links,
+            #[cfg(desktop)]
+            space_open::space_key,
+            #[cfg(desktop)]
+            space_open::space_redeem,
+            #[cfg(desktop)]
+            space_open::space_checkout,
             ports::ports_scan,
             ports::ports_forward,
             ports::ports_unforward,

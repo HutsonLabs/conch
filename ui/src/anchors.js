@@ -22,7 +22,7 @@ import { openSshModal } from "./sshModal.js";
 import { openServerPicker } from "./serverPicker.js";
 import { serverMark, localMark, paintMark, reconnectServer } from "./serverUi.js";
 import { remoteStatus } from "./remoteUi.js";
-import { connLabel } from "./hostPaths.js";
+import { connLabel, serverName } from "./hostPaths.js";
 import {
   selectedLocation, locationConn, serverMenuEntries, projectMenuModel, projectPickerModel, chooseLocation, activationOps, removal,
 } from "./locations.js";
@@ -48,7 +48,11 @@ import { adoptDoc, shouldAdopt, mergeAliases, resolveAlias, healActive } from ".
 //
 // Every switch stamps the project's `lastUsed` (ms), so choosing a location
 // can land on the project used there last.
-let state = { anchors: [], activeAnchorId: null, servers: [], location: null };
+//
+// A server opened from Spaces carries `kind: "space"`, `forge`, `label` and
+// `icon_url` too (spaceOpen.js spaceServer); `trustedForges` lists the
+// forges the user said yes to opening from.
+let state = { anchors: [], activeAnchorId: null, servers: [], location: null, trustedForges: [] };
 // Backend doc revision + store epoch last adopted. The rev drops
 // stale/duplicate anchors://changed echoes (including the broadcast of our
 // own mutations); the epoch spots a restarted backend — whose revs start over
@@ -423,15 +427,34 @@ export function openProject() {
   return conn ? openFolderOnServer(conn) : addFolder();
 }
 
-/// Remember a server (a no-op for one already saved; the backend keys it).
-/// Exported for the phone's server sheet, which saves a server before any
-/// project is open on it.
+/// Remember a server (the backend keys it). One already saved keeps what it
+/// has and takes any field `conn` adds, as upsertServer does: a space saved
+/// again with a new label. Exported for the phone's server sheet, which saves
+/// a server before any project is open on it, and for Open in term.hut
+/// (spaceOpenUi.js), which saves a space with its kind and label.
 export function saveServer(conn) {
-  if (!state.servers.some((s) => connKey(s) === connKey(conn))) {
-    state.servers = [...state.servers, conn];
-    render();
-  }
-  apply([{ op: "upsertServer", server: conn }]);
+  const at = state.servers.findIndex((s) => connKey(s) === connKey(conn));
+  state.servers =
+    at < 0 ? [...state.servers, conn] : state.servers.map((s, i) => (i === at ? { ...s, ...conn } : s));
+  render();
+  return apply([{ op: "upsertServer", server: conn }]);
+}
+
+/// The saved server for a connection, with everything saved about it (a
+/// space's kind and label); null for one that isn't saved.
+export function savedServer(conn) {
+  return conn ? state.servers.find((s) => connKey(s) === connKey(conn)) ?? null : null;
+}
+
+/// Has the user said yes to opening repositories from this Spaces forge?
+export function isTrustedForge(forge) {
+  return (state.trustedForges ?? []).includes(forge);
+}
+
+/// Remember that they did, with the servers.
+export function trustForge(forge) {
+  if (!isTrustedForge(forge)) state.trustedForges = [...(state.trustedForges ?? []), forge];
+  return apply([{ op: "trustForge", forge }]);
 }
 
 /// Pick a folder on a server already logged into, and open it as a project.
@@ -527,7 +550,7 @@ export async function forgetServer(conn) {
     .map((a) => a.id);
   const n = ids.filter((id) => !state.anchors.find((a) => a.id === id)?.parentId).length;
   const ok = await confirmDialog({
-    title: `Forget ${conn.host}?`,
+    title: `Forget ${serverName(savedServer(conn) ?? conn)}?`,
     body:
       (n ? `Its ${n} project${n === 1 ? "" : "s"} leave${n === 1 ? "s" : ""} the list too. ` : "") +
       "Nothing on the server is deleted; connect to it again any time.",
@@ -752,8 +775,8 @@ function serverItem(e) {
     forgetServer(e.conn);
   });
   del.tabIndex = -1;
-  del.title = `Forget ${e.conn.host}`;
-  del.setAttribute("aria-label", `Forget ${e.conn.host}`);
+  del.title = `Forget ${serverName(e.conn)}`;
+  del.setAttribute("aria-label", `Forget ${serverName(e.conn)}`);
   item.appendChild(del);
   return item;
 }
@@ -853,6 +876,7 @@ export async function initAnchors() {
         anchors: loaded.anchors,
         activeAnchorId: loaded.activeAnchorId ?? null,
         servers: Array.isArray(loaded.servers) ? loaded.servers : [],
+        trustedForges: Array.isArray(loaded.trustedForges) ? loaded.trustedForges : [],
         location: typeof loaded.location === "string" ? loaded.location : null,
       };
       if (typeof loaded.rev === "number") rev = loaded.rev;
