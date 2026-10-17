@@ -103,6 +103,9 @@ test("no module names a removed surface anywhere in its code", () => {
   const found = [];
   for (const { file, code } of modules()) {
     for (const { line, tok } of tokens(code)) {
+      // xterm's own BEL event, which marks a terminal tab (terminals.js) —
+      // the terminal's bell, not the removed titlebar one.
+      if (tok === "onBell") continue;
       if (goneName(tok)) found.push(`${file}:${line}: ${tok}`);
     }
     // String literals too: ids and event names are dash-separated, which the

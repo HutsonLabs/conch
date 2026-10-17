@@ -316,8 +316,9 @@ pub const CLAIM_USER_KEY: u32 = 92;
 pub const CLAIM_KEY: char = '\u{10FFFB}';
 
 /// How much history tmux keeps per pane (render_conf's `history-limit`), and
-/// so the deepest a capture can read.
-pub const HISTORY_LIMIT: u32 = 50_000;
+/// so the deepest a capture can read. Generous: a long agent session prints
+/// a lot, and tmux allocates it per line as lines arrive, not up front.
+pub const HISTORY_LIMIT: u32 = 200_000;
 
 /// `capture-pane -S` for the last `history` lines above the screen (`-N`),
 /// or every line tmux kept (`-`) when unbounded or past what it keeps.
@@ -398,7 +399,12 @@ pub fn render_conf(style: &TmuxStyle, tmux_bin: &str, version: &str) -> String {
         out.push_str("set -g allow-passthrough on\n");
     }
     out.push_str(&format!("set -g history-limit {HISTORY_LIMIT}\n"));
-    out.push_str("set -g bell-action any\n");
+    // `current`, not `any`: every pane's client session is grouped with the
+    // project's, so with `any` one pane's bell rang in every pane's client.
+    // This way it reaches only the pane it came from, where term.hut marks
+    // the tab (terminals.js onBell) — Claude Code rings when it finishes or
+    // wants input.
+    out.push_str("set -g bell-action current\n");
     out.push_str("set -g visual-bell off\n\n");
 
     out.push_str("# --- Scrollback belongs to term.hut ------------------------------------------\n");
@@ -497,6 +503,10 @@ pub fn render_conf(style: &TmuxStyle, tmux_bin: &str, version: &str) -> String {
     out.push_str(&format!("set -g display-panes-active-colour \"{}\"\n", s.accent));
     out.push_str(&format!("set -g clock-mode-colour \"{}\"\n\n", s.accent));
 
+    // prefix r: try an edit to tmux.local.conf without restarting term.hut.
+    out.push_str(
+        "bind r { source-file ~/.term-hut/tmux.conf ; display-message \"tmux config reloaded\" }\n\n",
+    );
     out.push_str("# Yours, if present.\n");
     out.push_str("source-file -q ~/.term-hut/tmux.local.conf\n");
     out

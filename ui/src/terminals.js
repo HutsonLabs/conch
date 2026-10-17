@@ -551,6 +551,7 @@ function renderStrip() {
       // can put it back where it was.
       key: t.tree ? leafIds(t.tree)[0] : undefined,
       agent: focusedPaneOf(t)?.agent ?? null,
+      rang: [...t.panes.values()].some((p) => p.rang),
     })),
     active?.tid,
   );
@@ -924,6 +925,21 @@ function makePane(tab, { id, n }) {
   // (xterm focuses its helper textarea on any interaction).
   host.addEventListener("focusin", () => {
     if (tab.focus !== id) setFocus(tab, pane);
+    if (pane.rang) {
+      pane.rang = false;
+      renderStrip();
+    }
+  });
+
+  // A BEL marks the tab until the pane is focused — Claude Code rings when it
+  // finishes or wants input, and a shell waiting in a tab you aren't looking
+  // at otherwise gives no sign. Under tmux only the ringing pane's own client
+  // hears it (`bell-action current`, pty.rs render_conf). One rung while
+  // you're typing in the pane needs no mark.
+  term.onBell(() => {
+    if (pane.rang || (document.hasFocus() && host.contains(document.activeElement))) return;
+    pane.rang = true;
+    renderStrip();
   });
 
   // Right-click menu. xterm draws its selection itself rather than as a DOM

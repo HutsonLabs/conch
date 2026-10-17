@@ -385,7 +385,7 @@ fn the_server_uses_the_generated_config_and_home() {
     let conf = std::fs::read_to_string(srv.home.join(".term-hut/tmux.conf")).expect("no generated config");
     assert!(conf.contains("set-hook -g pane-died"), "{conf}");
     assert!(conf.contains("source-file -q ~/.term-hut/tmux.local.conf"), "{conf}");
-    assert_eq!(srv.ctl(&["show-options", "-g", "-v", "history-limit"]).trim(), "50000");
+    assert_eq!(srv.ctl(&["show-options", "-g", "-v", "history-limit"]).trim(), "200000");
     run(&p, "t1", "echo \"home:$HOME:$((2*3))\"");
     assert!(
         saw(&rec, "t1", gen, &format!("home:{}:6", srv.home.path().display())),

@@ -8,7 +8,7 @@
 // Tabs split the panel's width evenly (flex: 1 1 0) rather than sizing to their
 // labels, so the row reads as one control and a tab never wanders under the
 // grip. Owners hand over a plain list of {id, title, subtitle?, dirty?,
-// conflict?, closable?, gstat?, icon?, iconColor?} and the strip diffs it
+// conflict?, rang?, closable?, gstat?, icon?, iconColor?} and the strip diffs it
 // against what's on screen. `icon` is an SVG string worn left of the label —
 // the panels' mixed strips (panels.js) use it to tell a shell from a file from
 // an agent at a glance. `gstat` is a git status letter (M/A/D/R/U/C) worn as a small badge
@@ -120,6 +120,8 @@ export class TabStrip {
       e.row.classList.toggle("dirty", !!tab.dirty);
       // Conflict outranks dirty: the file changed on disk under unsaved edits.
       e.row.classList.toggle("conflict", !!tab.conflict);
+      // A shell in the tab rang (BEL) and hasn't been looked at since.
+      e.row.classList.toggle("rang", !!tab.rang);
       e.row.setAttribute("aria-selected", String(active));
       // Roving tabindex: the strip is one tab stop and the arrows move within
       // it, so ⇥ out of the terminal doesn't have to walk every open tab.
