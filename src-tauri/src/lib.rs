@@ -21,6 +21,7 @@ mod assets;
 mod claude;
 mod cli;
 mod complete;
+mod crash;
 #[cfg(target_os = "linux")]
 mod desktop_chrome;
 mod disclaim;
@@ -1901,13 +1902,15 @@ fn install_menu(app: &tauri::App) -> tauri::Result<()> {
         .items(&[&app_menu, &file_menu, &edit_menu, &window_menu])
         .build()?;
     app.set_menu(menu)?;
-    app.on_menu_event(|app, event| match event.id().as_ref() {
-        "settings" => emit_to_focused(app, "menu://settings", "settings"),
-        "check-updates" => spawn_manual_update_check(app),
-        // Handled here rather than by the window in front: there may be no
-        // window at all (a `th web` daemon showing only its menu bar).
-        "new-window" => open_window(app),
-        id => emit_to_focused(app, "menu://action", id),
+    app.on_menu_event(|app, event| {
+        crash::guard("menu event", || match event.id().as_ref() {
+            "settings" => emit_to_focused(app, "menu://settings", "settings"),
+            "check-updates" => spawn_manual_update_check(app),
+            // Handled here rather than by the window in front: there may be no
+            // window at all (a `th web` daemon showing only its menu bar).
+            "new-window" => open_window(app),
+            id => emit_to_focused(app, "menu://action", id),
+        });
     });
     Ok(())
 }
@@ -2611,6 +2614,8 @@ pub fn run() {
     // first: everything below is dead weight on a path that runs per pane,
     // and cli::parse would read `__disclaim` as a file to open.
     disclaim::maybe_exec_trampoline();
+    // Every panic from here on, on any thread, lands in <logs>/panic.log.
+    crash::install_hook();
 
     // rustls 0.23 picks a crypto backend automatically only when exactly one is
     // compiled in. Ours has two — `aws-lc-rs` from russh, `ring` pulled in via
@@ -2646,25 +2651,27 @@ pub fn run() {
     // the real one, so it opts out.
     #[cfg(all(desktop, not(debug_assertions)))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
-        if argv.iter().any(|a| a == "web") {
-            if !web::is_serving(app) {
-                // Re-parse the forwarded argv into WebOpts-equivalent
-                // defaults; forwarded flags beyond defaults are best-effort.
-                let opts = cli::WebOpts::default_for_forwarded(&argv);
-                if let Err(e) = web::start(app.clone(), opts.clone()) {
-                    eprintln!("th web: {e}");
-                } else {
-                    workspace::init(app.clone(), &opts);
+        crash::guard("second launch", || {
+            if argv.iter().any(|a| a == "web") {
+                if !web::is_serving(app) {
+                    // Re-parse the forwarded argv into WebOpts-equivalent
+                    // defaults; forwarded flags beyond defaults are best-effort.
+                    let opts = cli::WebOpts::default_for_forwarded(&argv);
+                    if let Err(e) = web::start(app.clone(), opts.clone()) {
+                        eprintln!("th web: {e}");
+                    } else {
+                        workspace::init(app.clone(), &opts);
+                    }
                 }
+            } else {
+                create_main_window(app);
+                // `th somefile.rs` while the app is already running: the second
+                // process forwards its argv here and exits, so this is the only
+                // place that launch's paths are ever seen.
+                // Relative paths belong to *that* process's cwd, not ours.
+                queue_opens(app, cli::launch_paths_from(&argv[1..], std::path::Path::new(&cwd)));
             }
-        } else {
-            create_main_window(app);
-            // `th somefile.rs` while the app is already running: the second
-            // process forwards its argv here and exits, so this is the only
-            // place that launch's paths are ever seen.
-            // Relative paths belong to *that* process's cwd, not ours.
-            queue_opens(app, cli::launch_paths_from(&argv[1..], std::path::Path::new(&cwd)));
-        }
+        });
     }));
 
     let builder = builder
@@ -2791,7 +2798,9 @@ pub fn run() {
                 use tauri_plugin_deep_link::DeepLinkExt;
                 app.manage(space_open::PendingLinks::default());
                 let handle = app.handle().clone();
-                app.deep_link().on_open_url(move |e| space_open::queue_links(&handle, e.urls()));
+                app.deep_link().on_open_url(move |e| {
+                    crash::guard("deep link", || space_open::queue_links(&handle, e.urls()));
+                });
                 if let Ok(Some(urls)) = app.deep_link().get_current() {
                     space_open::queue_links(app.handle(), urls);
                 }
@@ -3036,119 +3045,125 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building term.hut")
         .run(|app, event| {
-            // Back from the background: a phone's wake (remote::wake). The
-            // foreground is the window's `Resumed` (applicationWillEnterForeground
-            // / onResume); `RunEvent::Resumed` is only the event loop's poll.
-            #[cfg(mobile)]
-            if let tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::Resumed, .. } = &event {
-                remote::wake::on_foreground(app);
-            }
-            // Finder (double-click, Open With, drop-on-icon) and `open -a`
-            // deliver files as an Apple event, which reaches us here — never
-            // as argv. Fires for a cold launch too, after setup, which is why
-            // queue_opens tolerates having no listener on the other end yet.
-            #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Opened { urls } = &event {
-                let paths: Vec<String> = urls
-                    .iter()
-                    .filter(|u| u.scheme() == "file")
-                    .filter_map(|u| u.to_file_path().ok())
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .collect();
-                queue_opens(app, paths);
-            }
-            // Re-launching the app while this process already runs — Dock
-            // icon click, Finder double-click, `open -a term.hut` — doesn't
-            // start a second process for the single-instance handoff to
-            // catch: LaunchServices recognizes this process AS the app (the
-            // login LaunchAgent execs the bundle binary), just activates it,
-            // and sends a reopen Apple event. This is the only signal a
-            // headless `th web` process gets that the user wants a window.
-            //
-            // Only when nothing is on screen: a Dock click while a New Window
-            // window is up just activates the app, as it does for any
-            // document app, rather than summoning main beside it.
-            #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen { has_visible_windows, .. } = &event {
-                if !has_visible_windows {
-                    create_main_window(app);
-                }
-            }
-            // Closing the last window must not stop a serving instance — the
-            // browser clients are as real as the webview was.
-            if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
-                if code.is_none() && web::is_serving(app) {
-                    api.prevent_exit();
-                    #[cfg(target_os = "macos")]
-                    let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-                }
-            }
-            // Keep state.json's gui flag honest: when a window goes away the
-            // flag must clear (a windowless serving process is safe to signal
-            // again). Deferred a beat so the window registry has settled.
-            if let tauri::RunEvent::WindowEvent {
-                label,
-                event: tauri::WindowEvent::Destroyed, ..
-            } = &event
-            {
-                // A closed extra window ends its shells and lets go of its
-                // watchers; the windows still open retire its tmux windows,
-                // snapshots and layout blob (ui/src/shellPersist.js).
-                if label != MAIN_WINDOW {
-                    release_gui_window(app, label);
-                    if label != quick::QUICK_WINDOW {
-                        let _ = app.emit("gui://window-closed", serde_json::json!({ "label": label }));
-                    }
-                }
-                // The last real window closing quits, as it did before the
-                // quick terminal: Tauri exits when the registry empties, and
-                // the hidden quick window would keep it from ever emptying.
-                // Destroying that too lets the exit (or a serving instance's
-                // prevent_exit above) happen as usual. Not the registry as
-                // it stands — this window may still be in it.
-                if label != quick::QUICK_WINDOW
-                    && !gui_window_labels(app).iter().any(|l| l != label)
-                {
-                    if let Some(w) = app.get_webview_window(quick::QUICK_WINDOW) {
-                        let _ = w.destroy();
-                    }
-                }
-                let app = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                    web::refresh_state_file(&app);
-                });
-            }
-            if let tauri::RunEvent::Exit = event {
-                // Never leave secure keyboard entry on behind us: it is the
-                // system's, and other apps' shortcuts stop working under it.
-                secure_input::set(false);
-                if let Some(ide) = app.try_state::<ide::IdeServer>() {
-                    let _ = std::fs::remove_file(&ide.lock_path);
-                }
-                // A serving instance owns the state file; a stale one would
-                // make `th web status` report a dead server.
-                if web::is_serving(app) {
-                    if let Ok(p) = cli::state_path() {
-                        let _ = std::fs::remove_file(p);
-                    }
-                }
-                // Tab shells: deliver the hangup synchronously, best-effort.
-                // The escalation supervisors die with this process, so quit
-                // is HUP-only by construction — which is also the right
-                // semantics: quitting the app must behave like a real
-                // terminal's quit (nohup'd jobs survive), not SIGKILL them.
-                if let Some(state) = app.try_state::<AppState>() {
-                    for (_, sess) in state.sessions.lock().unwrap().drain() {
-                        sess.hangup();
-                    }
-                }
-                // Language servers are our children — don't leave orphans.
-                if let Some(state) = app.try_state::<lsp::LspState>() {
-                    lsp::shutdown(&state);
-                }
-            }
+            crash::guard("run event", || on_run_event(app, event));
         });
+}
+
+/// The run loop's event handler (`App::run`). AppKit calls it, so it runs
+/// under crash::guard: a panic here would otherwise abort the app.
+fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
+    // Back from the background: a phone's wake (remote::wake). The
+    // foreground is the window's `Resumed` (applicationWillEnterForeground
+    // / onResume); `RunEvent::Resumed` is only the event loop's poll.
+    #[cfg(mobile)]
+    if let tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::Resumed, .. } = &event {
+        remote::wake::on_foreground(app);
+    }
+    // Finder (double-click, Open With, drop-on-icon) and `open -a`
+    // deliver files as an Apple event, which reaches us here — never
+    // as argv. Fires for a cold launch too, after setup, which is why
+    // queue_opens tolerates having no listener on the other end yet.
+    #[cfg(target_os = "macos")]
+    if let tauri::RunEvent::Opened { urls } = &event {
+        let paths: Vec<String> = urls
+            .iter()
+            .filter(|u| u.scheme() == "file")
+            .filter_map(|u| u.to_file_path().ok())
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        queue_opens(app, paths);
+    }
+    // Re-launching the app while this process already runs — Dock
+    // icon click, Finder double-click, `open -a term.hut` — doesn't
+    // start a second process for the single-instance handoff to
+    // catch: LaunchServices recognizes this process AS the app (the
+    // login LaunchAgent execs the bundle binary), just activates it,
+    // and sends a reopen Apple event. This is the only signal a
+    // headless `th web` process gets that the user wants a window.
+    //
+    // Only when nothing is on screen: a Dock click while a New Window
+    // window is up just activates the app, as it does for any
+    // document app, rather than summoning main beside it.
+    #[cfg(target_os = "macos")]
+    if let tauri::RunEvent::Reopen { has_visible_windows, .. } = &event {
+        if !has_visible_windows {
+            create_main_window(app);
+        }
+    }
+    // Closing the last window must not stop a serving instance — the
+    // browser clients are as real as the webview was.
+    if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
+        if code.is_none() && web::is_serving(app) {
+            api.prevent_exit();
+            #[cfg(target_os = "macos")]
+            let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+        }
+    }
+    // Keep state.json's gui flag honest: when a window goes away the
+    // flag must clear (a windowless serving process is safe to signal
+    // again). Deferred a beat so the window registry has settled.
+    if let tauri::RunEvent::WindowEvent {
+        label,
+        event: tauri::WindowEvent::Destroyed, ..
+    } = &event
+    {
+        // A closed extra window ends its shells and lets go of its
+        // watchers; the windows still open retire its tmux windows,
+        // snapshots and layout blob (ui/src/shellPersist.js).
+        if label != MAIN_WINDOW {
+            release_gui_window(app, label);
+            if label != quick::QUICK_WINDOW {
+                let _ = app.emit("gui://window-closed", serde_json::json!({ "label": label }));
+            }
+        }
+        // The last real window closing quits, as it did before the
+        // quick terminal: Tauri exits when the registry empties, and
+        // the hidden quick window would keep it from ever emptying.
+        // Destroying that too lets the exit (or a serving instance's
+        // prevent_exit above) happen as usual. Not the registry as
+        // it stands — this window may still be in it.
+        if label != quick::QUICK_WINDOW
+            && !gui_window_labels(app).iter().any(|l| l != label)
+        {
+            if let Some(w) = app.get_webview_window(quick::QUICK_WINDOW) {
+                let _ = w.destroy();
+            }
+        }
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            web::refresh_state_file(&app);
+        });
+    }
+    if let tauri::RunEvent::Exit = event {
+        // Never leave secure keyboard entry on behind us: it is the
+        // system's, and other apps' shortcuts stop working under it.
+        secure_input::set(false);
+        if let Some(ide) = app.try_state::<ide::IdeServer>() {
+            let _ = std::fs::remove_file(&ide.lock_path);
+        }
+        // A serving instance owns the state file; a stale one would
+        // make `th web status` report a dead server.
+        if web::is_serving(app) {
+            if let Ok(p) = cli::state_path() {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+        // Tab shells: deliver the hangup synchronously, best-effort.
+        // The escalation supervisors die with this process, so quit
+        // is HUP-only by construction — which is also the right
+        // semantics: quitting the app must behave like a real
+        // terminal's quit (nohup'd jobs survive), not SIGKILL them.
+        if let Some(state) = app.try_state::<AppState>() {
+            for (_, sess) in state.sessions.lock().unwrap().drain() {
+                sess.hangup();
+            }
+        }
+        // Language servers are our children — don't leave orphans.
+        if let Some(state) = app.try_state::<lsp::LspState>() {
+            lsp::shutdown(&state);
+        }
+    }
 }
 
 #[cfg(test)]

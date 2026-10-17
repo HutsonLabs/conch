@@ -128,7 +128,7 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri_plugin_global_shortcut::Builder::new()
         .with_handler(|app, _shortcut, event: ShortcutEvent| {
             if event.state == ShortcutState::Pressed {
-                toggle(app);
+                crate::crash::guard("quick terminal hotkey", || toggle(app));
             }
         })
         .build()
@@ -342,22 +342,27 @@ fn build(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
     };
     let handle = app.clone();
     window.on_window_event(move |event| {
-        if let tauri::WindowEvent::Focused(false) = event {
-            let state = handle.state::<QuickState>();
-            if !state.hide_on_blur.load(Ordering::SeqCst) {
-                return;
-            }
-            if let Some(w) = handle.get_webview_window(QUICK_WINDOW) {
-                if w.is_visible().unwrap_or(false) {
-                    // Focus went to another app or window by the user's own
-                    // hand: put this away, but leave focus where they sent it.
-                    state.summoned_from_elsewhere.store(false, Ordering::SeqCst);
-                    hide(&handle, &w);
-                }
-            }
-        }
+        crate::crash::guard("quick terminal window event", || on_window_event(&handle, event));
     });
     Some(window)
+}
+
+/// Put the quick terminal away when focus leaves it (hide-on-blur).
+fn on_window_event(handle: &tauri::AppHandle, event: &tauri::WindowEvent) {
+    if let tauri::WindowEvent::Focused(false) = event {
+        let state = handle.state::<QuickState>();
+        if !state.hide_on_blur.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Some(w) = handle.get_webview_window(QUICK_WINDOW) {
+            if w.is_visible().unwrap_or(false) {
+                // Focus went to another app or window by the user's own
+                // hand: put this away, but leave focus where they sent it.
+                state.summoned_from_elsewhere.store(false, Ordering::SeqCst);
+                hide(handle, &w);
+            }
+        }
+    }
 }
 
 /// The drop-down's frame on a screen whose usable area (below the menu bar,
