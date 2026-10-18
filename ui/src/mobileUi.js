@@ -1275,9 +1275,10 @@ function buildDrawer() {
   head.appendChild(bar);
   sb.prepend(head);
   // The phone's old one-row toolbar (index.html) moved these; the drawer
-  // puts them back where the Mac keeps them: the filter, New and ⋯ along the
-  // bottom, stash beside push.
+  // puts them back in the Mac's bar — which here runs along the bottom —
+  // and stash beside push.
   const foot = document.getElementById("sb-foot");
+  if (foot) sb.appendChild(foot);
   const filter = document.getElementById("tree-filter");
   if (foot && filter) foot.prepend(filter);
   const more = document.getElementById("tree-more-btn");

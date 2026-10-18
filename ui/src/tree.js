@@ -139,12 +139,13 @@ const listGate = makeTokenGate();
 
 const gitRootEl = document.getElementById("git-root");
 // The phone (html.mobile) keeps the old one-row toolbar and a filter that
-// "/" reveals; the desktop's glass sidebar has a bottom bar whose filter is
-// always there, and stage-all on the Changes header (index.html).
+// "/" reveals; the desktop's glass sidebar has a bar under the tabs whose
+// filter is always there, and stage-all on the Changes header (index.html).
 const mobile = document.documentElement.classList.contains("mobile");
 const stageAllBtn = document.getElementById("git-stage-all");
 
-/// showMenuBelow for the bottom bar: the menu opens upward from the button.
+/// showMenuBelow for the phone drawer's bottom bar: the menu opens upward
+/// from the button.
 function showMenuAbove(ev, btn, entries) {
   showMenuBelow(ev, btn, entries);
   const menus = document.querySelectorAll("body > .tree-menu");
@@ -153,6 +154,9 @@ function showMenuAbove(ev, btn, entries) {
   const r = btn.getBoundingClientRect();
   menu.style.top = `${Math.max(6, r.top - menu.getBoundingClientRect().height - 4)}px`;
 }
+/// The filter bar's menus: it sits under the tabs on the desktop, at the
+/// bottom of the phone's drawer.
+const showBarMenu = (ev, btn, entries) => (mobile ? showMenuAbove : showMenuBelow)(ev, btn, entries);
 let gitFiles = new Map();
 let gitDirs = new Set();
 let gitEntries = []; // full porcelain entries incl. index/work split
@@ -2477,7 +2481,7 @@ export function initTree() {
     startCreate(rootPath, kind);
   };
   newBtn?.addEventListener("click", (ev) => {
-    showMenuAbove(ev, newBtn, [
+    showBarMenu(ev, newBtn, [
       { label: "New file", run: () => createAtRoot("file"), disabled: !rootPath },
       { label: "New folder", run: () => createAtRoot("dir"), disabled: !rootPath },
     ]);
@@ -2499,12 +2503,12 @@ export function initTree() {
   moreBtn?.addEventListener("click", (ev) => {
     // In Changes the options are the git view's: stage everything, stash.
     if (sidebar.dataset.view === "git") {
-      return showMenuAbove(ev, moreBtn, [
+      return showBarMenu(ev, moreBtn, [
         { label: "Stage all changes", run: () => rootPath && gitAction("git_stage", "."), disabled: !rootPath },
         { label: "Stash changes…", run: () => document.getElementById("git-stash")?.click(), disabled: !rootPath },
       ]);
     }
-    (mobile ? showMenuBelow : showMenuAbove)(ev, moreBtn, [
+    showMenuBelow(ev, moreBtn, [
       { label: "Filter files…  /", run: () => openTreeFilter() },
       { label: "Collapse all", run: () => collapseAll() },
       "-",

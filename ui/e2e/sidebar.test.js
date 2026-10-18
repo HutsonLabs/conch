@@ -2,7 +2,7 @@
 // toggle with two homes, the crumb capsule on the main panel's left edge,
 // peek from the window's left edge, a 200–420px resize around a 264px
 // default, the Files / Changes segmented control with its dirty-file count,
-// the bottom bar's always-there filter and New menu, the crumb menus as
+// the always-there filter bar under the tabs and its New menu, the crumb menus as
 // popovers under their crumb, the off-macOS (html.csd) toggle group, and
 // Transparency at 0 swapping the glass for the solid fallback.
 //
@@ -351,11 +351,14 @@ describe.skipIf(!ready)("glass sidebar", () => {
     }
   }, T);
 
-  test("the bottom bar's filter narrows the tree, and the changes in Changes", async () => {
+  test("the filter bar sits between the tabs and the tree, and narrows both views", async () => {
     const ui = await boot();
     try {
       const input = ui.page.locator("#tree-filter-input");
       expect(await input.isVisible()).toBe(true); // always there on the desktop
+      const [tabs, bar, tree] = [await box(ui, "#tree-tabs"), await box(ui, "#sb-foot"), await box(ui, "#tree-root")];
+      expect(bar.top).toBeGreaterThanOrEqual(tabs.bottom);
+      expect(tree.top).toBeGreaterThanOrEqual(bar.bottom);
       await input.fill("notes");
       await ui.page.waitForFunction((r) => {
         const hidden = (sel) => { const e = document.querySelector(sel); return !e || e.offsetParent === null; };
@@ -388,7 +391,7 @@ describe.skipIf(!ready)("glass sidebar", () => {
     }
   }, T);
 
-  test("New ▸ New file creates at the project root, opening upward from the bottom bar", async () => {
+  test("New ▸ New file creates at the project root, opening downward from the filter bar", async () => {
     const ui = await boot();
     try {
       const btn = await box(ui, "#tree-new-btn");
@@ -397,7 +400,7 @@ describe.skipIf(!ready)("glass sidebar", () => {
       await item.waitFor();
       expect(await ui.page.locator(".tree-menu button", { hasText: "New folder" }).count()).toBe(1);
       const menu = await box(ui, "body > .tree-menu");
-      expect(menu.bottom).toBeLessThanOrEqual(btn.top); // above the button
+      expect(menu.top).toBeGreaterThanOrEqual(btn.bottom); // below the button
       await item.click();
       const edit = ui.page.locator("#tree-root .tree-edit input, #tree-root input.tree-edit").first();
       await edit.waitFor();

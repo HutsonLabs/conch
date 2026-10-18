@@ -465,9 +465,9 @@ html.mobile #sidebar .m-ahead { position: absolute; top: -2px; right: -2px; min-
 html.mobile #sidebar .m-ahead[hidden] { display: none; }
 html.mobile #sidebar #git-commit-err, html.mobile #sidebar #git-toast { font-size: 13px; }
 
-/* Filter, New and ⋯ at the bottom, as on the Mac */
+/* Filter, New and ⋯ at the bottom (the Mac keeps them under the tabs) */
 html.mobile #sidebar #sb-foot { display: flex; flex: none; align-items: center; gap: 8px;
-  padding: 10px 14px calc(16px + var(--m-sab)); }
+  padding: 10px 20px calc(16px + var(--m-sab)); }
 html.mobile #sidebar #tree-filter, html.mobile #sidebar #tree-filter[hidden] { display: flex !important; flex: 1; min-width: 0;
   height: 44px; align-items: center; gap: 8px; padding: 0 14px; border-radius: 22px; background: var(--m-soft);
   color: var(--ctp-overlay1); box-sizing: border-box; margin: 0; border: 0; }
