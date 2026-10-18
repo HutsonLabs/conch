@@ -759,3 +759,19 @@ html.ipad .panel-num, html.ipad .panel-close { display: none !important; }
 html.ipad .split-btn, html.ipad [data-split] { display: none !important; }
 html.ipad #sidebar .tree-item { min-height: 32px; }
 html.ipad .m-projects { min-width: 300px; }
+
+/* The safe area: the desktop shell lays out from the window's edges, which on
+   the iPad sit under the status bar (and, windowed, the window controls) and
+   the home indicator. Everything that starts at top 0 moves down by the inset,
+   so the toggle group, the sidebar's top row and the title capsule all clear
+   the status bar's blur; the sides and the bottom take theirs too. */
+html.ipad #titlebar { top: var(--m-sat); right: calc(var(--sb-gap) + var(--m-sar)); }
+html.ipad body #panes { top: calc(var(--titlebar-h) + var(--m-sat));
+  bottom: calc(var(--sb-gap) + var(--m-sab)); right: calc(var(--sb-gap) + var(--m-sar)); }
+html.ipad #sb-lead { top: calc(var(--sb-row) - 0.875rem + var(--m-sat)); }
+html.ipad #sidebar #sb-top { height: calc(2.75rem + var(--m-sat)); }
+html.ipad #sidebar { padding-left: var(--m-sal); padding-bottom: var(--m-sab); box-sizing: border-box; }
+/* No traffic lights to clear: closed, the toggle group starts at the window's
+   edge, as in a browser. */
+html.ipad body:not([data-files="on"]):not([data-peek]) #sb-lead { left: calc(0.75rem + var(--m-sal)); }
+html.ipad { --cap-shift: calc(0.75rem + var(--m-sal) + var(--lead-w, 5.5rem)); }

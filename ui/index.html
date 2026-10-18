@@ -2297,6 +2297,14 @@
       html:not(.mobile) #tree-tabs button.active { background: transparent; color: var(--text); }
       html:not(.mobile) #tree-tabs .seg-label { display: inline; }
       html:not(.mobile) #tree-tabs .seg-count:not([hidden]) { display: inline-block; }
+      /* A narrow sidebar (a small window, an iPad in Split View): the
+         segments keep their icons and counts and drop the words, rather than
+         letting the labels run into each other. Sized against the toolbar
+         (the sidebar less its margins), so it tracks a gutter drag too. */
+      html:not(.mobile) #tree-toolbar { container: tree-toolbar / inline-size; }
+      @container tree-toolbar (max-width: 12.5rem) {
+        #tree-tabs .seg-label { display: none !important; }
+      }
       .seg-count { font: 700 0.625rem/1rem var(--font-mono); padding: 0 0.3125rem; border-radius: 99px;
         background: color-mix(in srgb, var(--yellow) 22%, transparent); color: var(--yellow); }
       html:not(.mobile) #tree-toolbar #git-toggle[aria-disabled="true"] { color: var(--ctp-overlay0); }
