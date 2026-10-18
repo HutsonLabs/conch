@@ -665,15 +665,16 @@ function initWindowControls() {
 /// The toggle group's two homes are computed in CSS from the group's width
 /// (--lead-w) and, off macOS, from the width of any window controls GNOME put
 /// on the left (--wcl-w): measured here, and again whenever either changes
-/// (a button layout change, fullscreen hiding the controls, UI scale). Off
-/// macOS (html.csd) search and settings leave the right-hand capsule and join
-/// the toggle — the real buttons, so their handlers and tooltips come along.
+/// (a button layout change, fullscreen hiding the controls, UI scale). Search
+/// and settings leave the right-hand capsule and join the toggle on every
+/// desktop shell (macOS, iPad, Linux, the browser) — the real buttons, so
+/// their handlers and tooltips come along. The phone has its own chrome.
 function initSidebarLead() {
   const root = document.documentElement;
   const lead = document.getElementById("sb-lead");
   const wcl = document.getElementById("win-controls-left");
   if (!lead || root.classList.contains("mobile")) return;
-  if (root.classList.contains("csd")) lead.append(paletteBtn(), document.getElementById("settings-btn"));
+  lead.append(paletteBtn(), document.getElementById("settings-btn"));
   const measure = () => {
     root.style.setProperty("--lead-w", `${lead.offsetWidth}px`);
     const w = wcl?.offsetWidth ?? 0;

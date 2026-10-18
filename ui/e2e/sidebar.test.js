@@ -93,20 +93,21 @@ const state = (ui) =>
 
 const near = (a, b, tol = 1) => Math.abs(a - b) <= tol;
 
-/// The toggle in its open home: on the sidebar's top row, at its right end.
+/// The toggle group (toggle, search, settings) in its open home: on the
+/// sidebar's top row, at its right end.
 async function expectOpenHome(ui) {
   const sb = await box(ui, "#sidebar");
-  const t = await box(ui, "#files-toggle");
+  const t = await box(ui, "#sb-lead");
   expect(sb.left).toBe(0);
   expect(t.right).toBeLessThanOrEqual(sb.right);
-  expect(t.left).toBeGreaterThan(sb.right - 60); // the row's right end, not its middle
+  expect(sb.right - t.right).toBeLessThanOrEqual(16); // the row's right end, not its middle
   expect(t.top).toBeGreaterThanOrEqual(sb.top);
   expect(t.bottom).toBeLessThanOrEqual(sb.top + 44); // the 44px top row
 }
 
-/// The toggle in its closed home: at the window's edge, left of the crumbs.
+/// The toggle group in its closed home: at the window's edge, left of the crumbs.
 async function expectClosedHome(ui) {
-  const t = await box(ui, "#files-toggle");
+  const t = await box(ui, "#sb-lead");
   const cap = await box(ui, "#session-status");
   expect(t.left).toBeLessThan(40);
   expect(t.right).toBeLessThanOrEqual(cap.left);
@@ -165,7 +166,7 @@ describe.skipIf(!ready)("glass sidebar", () => {
       // transform, mockup .tbar>.cap:first-child) just past the toggle.
       expect(near(closed.bar.left, closed.panes.left)).toBe(true);
       expect(closed.panes.left).toBe(8);
-      const t = await box(ui, "#files-toggle");
+      const t = await box(ui, "#sb-lead");
       expect(closed.cap.left).toBeGreaterThanOrEqual(t.right);
       expect(closed.cap.left - t.right).toBeLessThanOrEqual(12);
       expect(await ui.page.evaluate(() => getComputedStyle(document.getElementById("session-status")).transform)).not.toBe("none");
@@ -430,6 +431,21 @@ describe.skipIf(!ready)("glass sidebar", () => {
         await ui.page.waitForFunction((s) => !document.querySelector(s).classList.contains("open"), menu);
         expect(await ui.page.getAttribute(crumb, "aria-expanded")).toBe("false");
       }
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("in the browser too, search and settings join the toggle and the tools capsule is gone", async () => {
+    const ui = await boot();
+    try {
+      const inLead = await ui.page.evaluate(() =>
+        [...document.getElementById("sb-lead").children].map((e) => e.id));
+      expect(inLead).toEqual(["files-toggle", "palette-btn", "settings-btn"]);
+      expect(await shown(ui, "#tb-tools")).toBe(false);
+      await ui.page.click("#settings-btn");
+      await ui.page.waitForSelector(".settings-modal");
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
