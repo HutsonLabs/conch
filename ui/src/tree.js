@@ -1607,9 +1607,10 @@ async function expandDir(path) {
   await dirOpeners.get(path)?.();
 }
 
-/// An inline name row for a new entry in `dirPath`: `kind` "file", "dir" or
-/// "drawing" (an .excalidraw file that starts as the empty scene and opens in
-/// the drawing editor; newDrawing.js).
+/// An inline name row for a new entry in `dirPath`: `kind` "file", "dir",
+/// "bpmn" (an empty .bpmn file, opened in the BPMN editor, which reads empty
+/// as a blank diagram; bpmnDoc.js) or "drawing" (an .excalidraw file that
+/// starts as the empty scene and opens in the drawing editor; newDrawing.js).
 async function startCreate(dirPath, kind) {
   await expandDir(dirPath);
   const container = dirContainers.get(dirPath);
@@ -1619,8 +1620,14 @@ async function startCreate(dirPath, kind) {
     container,
     // Append at the bottom of the target's entries, below existing children.
     before: null,
-    icon: isDir ? folderIcon("", false) : fileIcon(kind === "drawing" ? "x.excalidraw" : ""),
+    icon: isDir ? folderIcon("", false) : fileIcon({ drawing: "x.excalidraw", bpmn: "x.bpmn" }[kind] ?? ""),
     commit: async (name) => {
+      if (kind === "bpmn") {
+        const path = `${dirPath}/${name.toLowerCase().endsWith(".bpmn") ? name : `${name}.bpmn`}`;
+        await invoke("fs_create", { path, isDir: false, conn: activeConn() });
+        await reloadDir(dirPath);
+        return openFileInEditor(path);
+      }
       if (kind !== "drawing") {
         await invoke("fs_create", { path: `${dirPath}/${name}`, isDir, conn: activeConn() });
         return reloadDir(dirPath);
@@ -1706,8 +1713,9 @@ function menuForItem(ev, item) {
   const canReveal = backendIsHere && !activeConn();
   showMenu(ev.clientX, ev.clientY, [
     { label: "New file", run: () => startCreate(dir, "file") },
-    { label: "New drawing", run: () => startCreate(dir, "drawing") },
     { label: "New folder", run: () => startCreate(dir, "dir") },
+    { label: "New BPMN diagram", run: () => startCreate(dir, "bpmn") },
+    { label: "New drawing", run: () => startCreate(dir, "drawing") },
     "-",
     { label: n("Cut"), run: () => setClip("cut", item) },
     { label: n("Copy"), run: () => setClip("copy", item) },
@@ -2326,8 +2334,9 @@ export function initTree() {
     ev.preventDefault();
     showMenu(ev.clientX, ev.clientY, [
       { label: "New file", run: () => startCreate(rootPath, "file") },
-      { label: "New drawing", run: () => startCreate(rootPath, "drawing") },
       { label: "New folder", run: () => startCreate(rootPath, "dir") },
+      { label: "New BPMN diagram", run: () => startCreate(rootPath, "bpmn") },
+      { label: "New drawing", run: () => startCreate(rootPath, "drawing") },
       "-",
       ...(clip?.paths.length ? [{ label: "Paste", run: () => pasteInto(null) }, "-"] : []),
       { label: "Copy path", run: () => copyToClipboard(rootPath) },
@@ -2484,6 +2493,8 @@ export function initTree() {
     showBarMenu(ev, newBtn, [
       { label: "New file", run: () => createAtRoot("file"), disabled: !rootPath },
       { label: "New folder", run: () => createAtRoot("dir"), disabled: !rootPath },
+      { label: "New BPMN diagram", run: () => createAtRoot("bpmn"), disabled: !rootPath },
+      { label: "New drawing", run: () => createAtRoot("drawing"), disabled: !rootPath },
     ]);
   });
   // The tree's own options, behind one "⋯". Four icons for four settings
