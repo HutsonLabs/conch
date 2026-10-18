@@ -1933,15 +1933,6 @@ function openTreeFilter() {
   filterInput.select();
 }
 
-/// The project's name over its tree (the mockup's section header).
-function paintTreeHead() {
-  const head = document.getElementById("tree-head");
-  if (!head) return;
-  head.hidden = !rootPath;
-  const name = document.getElementById("tree-head-name");
-  if (name) name.textContent = rootPath ? baseOf(rootPath.replace(/\/+$/, "")) || rootPath : "";
-}
-
 /// The field names what it filters.
 function paintFilterPlaceholder() {
   if (!filterInput) return;
@@ -2208,7 +2199,6 @@ export async function setTreeRoot(path) {
   preFilterExpanded = null;
   closeTreeFilter(false);
   invalidateRows();
-  paintTreeHead();
 
   // Re-point the status service; a changed root clears the maps and the
   // watch's immediate snapshot event fills them back in.
@@ -2492,7 +2482,6 @@ export function initTree() {
       { label: "New folder", run: () => createAtRoot("dir"), disabled: !rootPath },
     ]);
   });
-  document.getElementById("tree-collapse")?.addEventListener("click", () => collapseAll());
   // The tree's own options, behind one "⋯". Four icons for four settings
   // people touch once a session left no room for the buttons the toolbar is
   // for; a menu also has room to *name* them, which four glyphs never did.
