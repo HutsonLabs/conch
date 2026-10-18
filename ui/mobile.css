@@ -755,7 +755,7 @@ html.ipad #session-status #status-path-text:empty::before { content: "Projects";
 html.ipad #session-status #status-path .mi { width: 15px; height: 15px; color: var(--ctp-overlay2); }
 html.ipad #path-menu { display: none !important; }
 /* One panel: nothing to split into or number. */
-html.ipad .panel-split, html.ipad .panel-num, html.ipad .panel-close { display: none !important; }
+html.ipad .panel-num, html.ipad .panel-close { display: none !important; }
 html.ipad .split-btn, html.ipad [data-split] { display: none !important; }
 html.ipad #sidebar .tree-item { min-height: 32px; }
 html.ipad .m-projects { min-width: 300px; }

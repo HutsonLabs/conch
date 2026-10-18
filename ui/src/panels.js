@@ -40,9 +40,6 @@ const ENGINE = { term: "terminal", editor: "editor" };
 const ICON = {
   plus:
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5l0 14" /><path d="M5 12l14 0" /></svg>',
-  // Tabler "layout-sidebar-right" with an arrow: send to a new panel.
-  split:
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z" /><path d="M13 4v16" /><path d="M7 10l2 2l-2 2" /></svg>',
   close:
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6l-12 12" /><path d="M6 6l12 12" /></svg>',
 };
@@ -447,15 +444,11 @@ function makeFrame(i) {
     return b;
   };
   const add = btn("panel-new", ICON.plus, "New terminal (⌘T)", () => newShellIn(+f.dataset.i));
-  const out = btn("panel-split", ICON.split, "Move the tab to a new panel (⌘\\)", () => {
-    const p = panels[+f.dataset.i];
-    if (p?.front) moveTab(p.front, "new");
-  });
   const shut = btn("panel-close", ICON.close, "Close the panel and its tabs", () => {
     const p = panels[+f.dataset.i];
     if (p) closePanel(p);
   });
-  head.append(num, add, out, shut);
+  head.append(num, add, shut);
   const body = el("div", "panel-body");
   f.append(head, body);
   gridEl.appendChild(f);
@@ -477,7 +470,7 @@ function makeFrame(i) {
     const p = panels[+f.dataset.i];
     if (p?.front) select(p, p.front);
   });
-  return { el: f, head, body, num, add, out, shut, strip };
+  return { el: f, head, body, num, add, shut, strip };
 }
 
 function tabMenu(ref, ev) {
@@ -554,9 +547,6 @@ function render() {
     fr.el.classList.toggle("focus", p === focused);
     fr.num.hidden = n < 2;
     fr.strip.render(p.refs.map(tabView), p.front);
-    fr.out.disabled = !(p.front && canMoveToNewPanel(p.front));
-    fr.out.title =
-      n >= MAX_PANELS ? "Four panels is the most" : `Move the tab to a new panel ${SLOT_NAMES[n]} (⌘\\)`;
     fr.shut.hidden = n < 2;
   });
   gutterEls.forEach((g, i) => {

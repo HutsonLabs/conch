@@ -2488,7 +2488,10 @@
       .panel-num[hidden] { display: none; }
       .panel.focus .panel-num { color: var(--accent);
         background: color-mix(in srgb, var(--accent) 14%, transparent); }
-      .panel .pane-tabs { flex: 1 1 auto; min-width: 0; margin: 0; }
+      /* The tabs take only their own width, so + follows the last one;
+         the panel's close keeps the right-hand end. */
+      .panel .pane-tabs { flex: 0 1 auto; min-width: 0; margin: 0; }
+      .panel-header .panel-close { margin-left: auto; }
       /* A panel's row is its label — it shows from the first tab. Tabs size
          to a cap rather than splitting the whole row, so one tab doesn't read
          as a header-wide bar. */

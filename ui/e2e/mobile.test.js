@@ -874,9 +874,8 @@ describe.skipIf(!ready)("iPad", () => {
       // The title: the project's name only.
       expect((await ui.page.textContent("#status-path")).trim()).toBe("term.hut");
       for (const gone of ["#status-server", "#status-git"]) expect(await ui.page.isVisible(gone)).toBe(false);
-      // One panel, never side by side: nothing to split into.
+      // One panel, never side by side.
       expect(await ui.page.$$eval(".panel:not([hidden])", (els) => els.length)).toBe(1);
-      expect(await ui.page.isVisible(".panel-split")).toBe(false);
       // Its tabs' menu has nowhere to move a tab to.
       await ui.page.click(".panel .pane-tab", { button: "right" });
       expect(await texts(ui, ".tree-menu button")).toEqual(["Close the tab"]);
