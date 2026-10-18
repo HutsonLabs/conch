@@ -8,11 +8,14 @@
 const SVG = (body, attrs = 'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"') =>
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" ${attrs}>${body}</svg>`;
 
-/// Tabler "terminal-2" — a plain shell.
-export const SHELL_ICON = SVG(
-  '<path d="M8 9l3 3l-3 3" /><path d="M13 15l3 0" />' +
-    '<path d="M3 6a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2z" />',
-);
+/// The term.hut mark's `>_` (favicon.svg) without its tile — a plain shell.
+/// Drawn in the tab's own text colour (no iconColor), so it reads as part of
+/// the title. viewBox crops favicon.svg's 64-unit canvas to the glyph.
+export const SHELL_ICON =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="13 11 42 42" fill="none" stroke="currentColor" ' +
+  'stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round">' +
+  '<polyline points="20,20 34,32 20,44" /><line x1="38" y1="43.5" x2="48" y2="43.5" />' +
+  "</svg>";
 
 // Keyed by the program name tmux reports. `label` replaces the tab's title
 // unless the program set a more specific one (agents title their task).
@@ -88,6 +91,6 @@ export function agentOf(cmd, title = "") {
 /// agent's name, for a tab whose own title is still the shell's.
 export function terminalLook(cmd, title) {
   const a = resolve(agentOf(cmd, title) ?? "");
-  if (!a) return { icon: SHELL_ICON, color: "var(--green)", label: null, agent: null };
+  if (!a) return { icon: SHELL_ICON, color: "", label: null, agent: null };
   return { icon: a.icon, color: a.color, label: a.label, agent: agentOf(cmd, title) };
 }
