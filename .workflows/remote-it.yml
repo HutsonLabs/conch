@@ -72,7 +72,7 @@ jobs:
       - name: ci user
         run: |
           gid="$(stat -c %g /var/run/docker.sock)"
-          group="$(getent group "$gid" | cut -d: -f1)"
+          group="$(getent group "$gid" | cut -d: -f1 || true)"
           [ -n "$group" ] || { groupadd -g "$gid" dockersock; group=dockersock; }
           id ci >/dev/null 2>&1 || useradd -m -G "$group" ci
           chown -R ci "$PWD" "$HUT_FIXTURE_STATE" "$CARGO_HOME"
