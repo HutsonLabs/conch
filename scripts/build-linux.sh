@@ -27,8 +27,21 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="${1:?usage: scripts/build-linux.sh <version>}"
 
-command -v docker >/dev/null || { echo "docker not available — the linux packages are required release artifacts" >&2; exit 1; }
-docker info >/dev/null 2>&1 || { echo "docker is installed but its daemon isn't running (start Docker Desktop)" >&2; exit 1; }
+# The engine: docker when its daemon answers, else Apple's `container` (what
+# the m4mini-linux spacer runner runs in; Docker Desktop is optional). It
+# takes the same flags but defaults to 1 GB, which no rust build survives,
+# and doesn't create named volumes on first use.
+if command -v docker >/dev/null && docker info >/dev/null 2>&1; then
+  ENGINE=(docker run)
+elif command -v container >/dev/null; then
+  container system start >/dev/null 2>&1 || true
+  for v in th-cargo-arm64 th-target-arm64 th-target-amd64; do
+    container volume inspect "$v" >/dev/null 2>&1 || container volume create "$v" >/dev/null
+  done
+  ENGINE=(container run -c 8 -m 16G)
+else
+  echo "neither docker nor Apple's container is available — the linux packages are required release artifacts" >&2; exit 1
+fi
 if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
   TAURI_SIGNING_PRIVATE_KEY="$(security find-generic-password -s term.hut-updater-key -w)" \
     || { echo "no TAURI_SIGNING_PRIVATE_KEY and no term.hut-updater-key in the keychain — unsigned packages can't be updated to" >&2; exit 1; }
@@ -90,7 +103,7 @@ build() { # <deb arch> <rpm arch> <rust target, "" = native>
   echo "==> linux $arch: building ($(date +%T))"
   # Stale bundles in the cached target dir must not be staged as this
   # version's: clear the bundle dirs before building.
-  docker run --rm --platform linux/arm64 \
+  "${ENGINE[@]}" --rm --platform linux/arm64 \
     -e TAURI_SIGNING_PRIVATE_KEY -e TAURI_SIGNING_PRIVATE_KEY_PASSWORD= -e CI=true \
     -v "$ROOT":/work:ro -v "$OUT":/out \
     -v th-cargo-arm64:/usr/local/cargo/registry -v "th-target-$arch":/target \
