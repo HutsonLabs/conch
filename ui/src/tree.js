@@ -871,8 +871,7 @@ const commitAmendEl = document.getElementById("git-amend");
 function updateCommitBox() {
   // Amending needs no staged entries — a message-only amend is legitimate.
   const amend = !!commitAmendEl?.checked;
-  const staged = gitEntries.filter((e) => e.index && !e.conflicted).length;
-  commitBtn.textContent = amend ? "Amend" : staged && !mobile ? `Commit ${staged} staged` : "Commit";
+  commitBtn.textContent = amend ? "Amend" : "Commit";
   commitBtn.disabled = !commitMsgEl.value.trim() || (!amend && !gitEntries.some((e) => e.index));
   paintGitCount();
 }
