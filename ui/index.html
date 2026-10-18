@@ -307,6 +307,9 @@
            src-tauri/src/desktop_chrome.rs, where GTK shapes the shadow. */
         --r-window: 0.75rem;
         --r-panel: 0.75rem;
+        --r-tabs: 0.5rem;
+        --panel-inset: .5rem;
+        --font-size-tabs: 0.75rem;
         --r-control: 0.375rem;
         /* The titlebar's height, which #main's top inset has to match exactly
            — it is positioned below it, not after it. */
@@ -2518,7 +2521,6 @@
          take the panel's radius less that inset, so the front tab's corner
          runs concentric with the panel's. Icons, git letters, dirty dots,
          drag, the close and the overflow are the tab strip's as before. */
-      html:not(.mobile) .panel { --panel-inset: 0.625rem; }
       html:not(.mobile) .pane-header.panel-header { box-sizing: border-box;
         height: calc(var(--panel-inset) + 1.625rem);
         padding: var(--panel-inset) 0.375rem 0 var(--panel-inset); gap: 0.125rem; }
@@ -2530,7 +2532,7 @@
       html:not(.mobile) .panel-header .pane-tabs { align-items: center; gap: 0.125rem; }
       html:not(.mobile) .panel .pane-tab { flex: 0 1 auto; min-width: 3.5rem; max-width: 12rem;
         height: 1.625rem; box-sizing: border-box; gap: 0.375rem; padding: 0 0.375rem 0 0.625rem;
-        border-radius: calc(var(--r-panel) - var(--panel-inset)); font-size: 0.75rem;
+        border-radius: var(--r-tabs); font-size: var(--font-size-tabs);
         color: var(--ctp-overlay2); }
       html:not(.mobile) .panel .pane-tab:hover { color: var(--text); }
       html:not(.mobile) .panel .pane-tab.active { background: var(--surface); color: var(--text); }
