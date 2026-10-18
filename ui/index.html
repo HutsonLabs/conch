@@ -119,15 +119,15 @@
       // is any OS asking for reduced transparency (the media query, or the
       // last answer AppKit gave: settings.js OS_REDUCE_KEY). Never saved, it
       // is the platform's default: full glass in the macOS app (html.vibrant)
-      // and the touch app (html.mobile / html.ipad, glass over its own content),
-      // solid elsewhere; a blob from before the slider still says
+      // and the phone (html.mobile, glass over its own content), solid
+      // elsewhere — the iPad included, which has no desktop to frost; a blob from before the slider still says
       // reduceTransparency (settings.js adoptTransparency). The settings live
       // in main's uistate blob (winState.js KEY).
       try {
         var saved = JSON.parse(localStorage.getItem("termhut.ui.v1") || "{}").settings || {};
         var tp = typeof saved.transparency === "number" ? saved.transparency
           : saved.reduceTransparency === "on" ? 0 : saved.reduceTransparency === "off" ? 100
-          : ["vibrant", "mobile", "ipad"].some(function (c) { return document.documentElement.classList.contains(c); }) ? 100 : 0;
+          : ["vibrant", "mobile"].some(function (c) { return document.documentElement.classList.contains(c); }) ? 100 : 0;
         tp = Math.max(0, Math.min(100, tp)) / 100;
         var reduces = !(tp > 0) ||
           (window.matchMedia && matchMedia("(prefers-reduced-transparency: reduce)").matches) ||

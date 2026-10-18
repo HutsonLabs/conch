@@ -16,7 +16,7 @@
 import { getUiState, saveUiState, freshShared, onSharedChange } from "./uistate.js";
 import { diffKeys } from "./winState.js";
 import { QUICK_HOTKEY_DEFAULT } from "./quickTerm.js";
-import { isMobile } from "./platform.js";
+import { isMobile, isPhone } from "./platform.js";
 import { migrateThemeId } from "./themes.js";
 
 // The macOS app (index.html's head script puts html.vibrant on it before any
@@ -40,10 +40,11 @@ export const DEFAULTS = {
   // full frost at 100. Full glass on the Mac, whose window has the desktop's
   // own vibrancy behind it; solid elsewhere, where the glass could only frost
   // the page's painted wall (26.10.22). The OS's Reduce transparency forces
-  // solid whatever this says (applyGlass). The touch app (phone and iPad)
-  // starts at full glass too: its controls float over the app's own
-  // scrolling content, which is real (docs/mockups/ios).
-  transparency: VIBRANT || isMobile ? 100 : 0,
+  // solid whatever this says (applyGlass). The phone starts at full glass
+  // too: its controls float over the app's own scrolling content, which is
+  // real (docs/mockups/ios). The iPad keeps the Mac's shell but has no
+  // desktop behind it, so it starts solid, as the Mac looks at 0.
+  transparency: VIBRANT || isPhone ? 100 : 0,
   termFontSize: isMobile ? 12 : 13, // a phone wants the columns
   editorFontSize: 13,
   // Terminal

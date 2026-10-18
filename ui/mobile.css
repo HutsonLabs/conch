@@ -775,3 +775,8 @@ html.ipad #sidebar { padding-left: var(--m-sal); padding-bottom: var(--m-sab); b
    edge, as in a browser. */
 html.ipad body:not([data-files="on"]):not([data-peek]) #sb-lead { left: calc(0.75rem + var(--m-sal)); }
 html.ipad { --cap-shift: calc(0.75rem + var(--m-sal) + var(--lead-w, 5.5rem)); }
+
+/* The ground: the Mac's solid look at any Transparency. With no desktop
+   behind the window, the painted glows and the veil (index.html's wall) only
+   clash on the iPad, so it keeps the plain --bg-alt-2 the Mac shows at 0. */
+html.ipad, html.ipad body { background: var(--bg-alt-2); }
