@@ -1,0 +1,9 @@
+# Runner labels actionlint should accept: the spacer runners on Spaces
+# (.workflows/) and the self-hosted GitHub runner (.github/workflows/).
+self-hosted-runner:
+  labels:
+    - macos-arm64
+    - linux-amd64
+    - linux-arm64
+    - docker
+    - dmg

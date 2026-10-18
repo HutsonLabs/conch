@@ -1,0 +1,46 @@
+# Spaces port of .github/workflows/ui.yml (that file stays for GitHub, which
+# Spaces ignores once .workflows/ exists). The UI suites on the spacer host
+# runner (label macos, this Mac's toolchain): `bun test ui/test` and
+# `bun test ui/e2e` (Playwright, headless Chromium against harness.js's fake
+# backend). HUT_E2E_REQUIRED makes a missing playwright-core or Chromium fail
+# the job instead of skipping it.
+#
+# macOS, because the suites drive macOS shortcuts (⌘S, Meta+ArrowUp,
+# Meta+Backspace), which CodeMirror and the app bind to Ctrl on Linux.
+#
+# No setup-bun (spacer runs only run: steps): bun comes from Homebrew on the
+# host; the first step fails if it isn't the version the suites pin.
+name: ui
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ui-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ui:
+    runs-on: macos
+    timeout-minutes: 20
+    env:
+      HUT_E2E_REQUIRED: 1
+      BUN_VERSION: 1.4.2
+    steps:
+      - uses: actions/checkout@v4
+      - name: bun
+        run: |
+          have="$(bun --version)"
+          echo "bun $have"
+          [ "$have" = "$BUN_VERSION" ] || { echo "::error::bun $have on the runner, the suites pin $BUN_VERSION"; exit 1; }
+      - name: unit
+        run: bun test ui/test
+      - name: e2e dependencies
+        working-directory: ui/e2e
+        run: |
+          bun install --frozen-lockfile
+          bunx playwright-core install chromium-headless-shell
+      - name: e2e
+        run: bun test ui/e2e
