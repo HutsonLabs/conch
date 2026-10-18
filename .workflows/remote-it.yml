@@ -11,6 +11,10 @@
 # and 127.0.0.1 port mappings work as on a bare VM, provided its state dir is
 # under the task directory (HUT_FIXTURE_STATE below), not $HOME.
 #
+# The suites run as an unprivileged user (several assert that unreadable files
+# stay unreadable, which root never sees) under `tini -s`, a subreaper, since
+# the job container's PID 1 doesn't reap the agents the suites kill.
+#
 # On demand only (no push trigger): run it before a release, or after changing
 # the remote path (hut-server, hut-client, src/remote, ssh.rs, the fixtures),
 # from the Actions tab or the API (workflow_dispatch).
@@ -50,7 +54,7 @@ jobs:
           apt-get update -qq
           apt-get install -y -qq libwebkit2gtk-4.1-dev libgtk-3-dev \
             libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev \
-            pkg-config jq xvfb xauth openssh-client docker.io >/dev/null
+            pkg-config jq xvfb xauth openssh-client docker.io tmux tini >/dev/null
           docker version --format 'docker engine {{.Server.Version}}'
 
       # tests/support/install.rs cross-builds the real hut-server for the
@@ -64,9 +68,20 @@ jobs:
           zig version
           cargo install --locked cargo-zigbuild
 
+      # A user that can reach the runner's Docker socket and own the build.
+      - name: ci user
+        run: |
+          gid="$(stat -c %g /var/run/docker.sock)"
+          group="$(getent group "$gid" | cut -d: -f1)"
+          [ -n "$group" ] || { groupadd -g "$gid" dockersock; group=dockersock; }
+          id ci >/dev/null 2>&1 || useradd -m -G "$group" ci
+          chown -R ci "$PWD" "$HUT_FIXTURE_STATE" "$CARGO_HOME"
+
       - name: cargo test (HUT_SSH_IT=1)
         working-directory: src-tauri
-        run: xvfb-run -a cargo test --workspace --no-fail-fast
+        run: |
+          runuser -u ci -- env HOME=/home/ci PATH="$PATH" \
+            tini -s -- xvfb-run -a cargo test --workspace --no-fail-fast
 
       - name: tear down fixtures
         if: always()
