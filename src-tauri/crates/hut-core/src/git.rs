@@ -48,6 +48,20 @@ pub fn timeout(args: &[&str]) -> Duration {
     }
 }
 
+/// Whether git may run one of the user's own programs for `args`: a
+/// credential helper (the network commands) or a hook. Those get the login
+/// shell's PATH, since a GUI app's is bare (/usr/bin:/bin:…) and a helper
+/// like `!gh auth git-credential` would otherwise be "command not found".
+fn runs_user_programs(args: &[&str]) -> bool {
+    matches!(
+        args.first(),
+        Some(
+            &"push" | &"pull" | &"fetch" | &"clone" | &"ls-remote" | &"submodule" | &"commit" | &"merge"
+                | &"rebase" | &"cherry-pick" | &"revert" | &"am" | &"checkout" | &"switch" | &"worktree"
+        )
+    )
+}
+
 /// Run `git -C <path> <args>` (the `git` on PATH) under [`timeout`]; see
 /// [`run_with`].
 pub fn run(path: &Path, args: &[&str]) -> Result<Output, CoreError> {
@@ -90,7 +104,13 @@ fn spawn_git(
     limit: Duration,
     input: Option<Vec<u8>>,
 ) -> Result<Output, CoreError> {
-    let mut child = Command::new(program)
+    let mut cmd = Command::new(program);
+    if runs_user_programs(args) {
+        if let Some(p) = crate::toolpath::own_path() {
+            cmd.env("PATH", p);
+        }
+    }
+    let mut child = cmd
         .arg("-C")
         .arg(path)
         .args(args)

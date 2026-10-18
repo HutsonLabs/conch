@@ -196,6 +196,14 @@ pub fn invalidate() {
     g.generation += 1;
 }
 
+/// The login shell's PATH for a program this process runs itself — git,
+/// whose credential helpers and hooks (`!gh auth git-credential`, a
+/// pre-commit running bun) are found on it. None in a sandbox, where this
+/// process's programs are the runtime's and the host's PATH would hide them.
+pub fn own_path() -> Option<String> {
+    host().own_path.then(|| env().path())
+}
+
 /// Read the environment now, in the background, so the first probe or
 /// launch doesn't wait on the login shell.
 pub fn warm() {
