@@ -1607,6 +1607,16 @@ async function expandDir(path) {
   await dirOpeners.get(path)?.();
 }
 
+/// "Untitled<ext>", or "Untitled 2<ext>" and up when the folder (as listed)
+/// already has one.
+function untitledName(container, ext) {
+  const taken = new Set([...container.children].map((r) => r.dataset?.name?.toLowerCase()));
+  for (let n = 1; ; n++) {
+    const name = `Untitled${n > 1 ? ` ${n}` : ""}${ext}`;
+    if (!taken.has(name.toLowerCase())) return name;
+  }
+}
+
 /// An inline name row for a new entry in `dirPath`: `kind` "file", "dir",
 /// "bpmn" (an empty .bpmn file, opened in the BPMN editor, which reads empty
 /// as a blank diagram; bpmnDoc.js) or "drawing" (an .excalidraw file that
@@ -1616,10 +1626,14 @@ async function startCreate(dirPath, kind) {
   const container = dirContainers.get(dirPath);
   if (!container) return;
   const isDir = kind === "dir";
+  const ext = { drawing: ".excalidraw", bpmn: ".bpmn" }[kind];
   inlineEdit({
     container,
     // Append at the bottom of the target's entries, below existing children.
     before: null,
+    // A diagram or drawing starts as "Untitled", stem selected to type over.
+    initial: ext ? untitledName(container, ext) : undefined,
+    selectBase: !!ext,
     icon: isDir ? folderIcon("", false) : fileIcon({ drawing: "x.excalidraw", bpmn: "x.bpmn" }[kind] ?? ""),
     commit: async (name) => {
       if (kind === "bpmn") {

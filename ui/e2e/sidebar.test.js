@@ -416,18 +416,24 @@ describe.skipIf(!ready)("glass sidebar", () => {
     }
   }, T);
 
-  test("New ▸ New BPMN diagram creates a .bpmn at the root and opens it", async () => {
+  test("New ▸ New BPMN diagram / New drawing start as Untitled, the stem selected", async () => {
     const ui = await boot();
     try {
+      const edit = ui.page.locator("#tree-root input.tree-edit").first();
+      await ui.page.click("#tree-new-btn");
+      await ui.page.locator(".tree-menu button", { hasText: "New drawing" }).click();
+      await edit.waitFor();
+      expect(await edit.inputValue()).toBe("Untitled.excalidraw");
+      expect(await edit.evaluate((e) => [e.selectionStart, e.selectionEnd])).toEqual([0, 8]);
+      await edit.press("Escape");
       await ui.page.click("#tree-new-btn");
       await ui.page.locator(".tree-menu button", { hasText: "New BPMN diagram" }).click();
-      const edit = ui.page.locator("#tree-root .tree-edit input, #tree-root input.tree-edit").first();
       await edit.waitFor();
-      await edit.fill("flow");
+      expect(await edit.inputValue()).toBe("Untitled.bpmn");
       await edit.press("Enter");
       const until = Date.now() + 3000;
       while (!ui.backend.callsOf("fs_create").length && Date.now() < until) await new Promise((r) => setTimeout(r, 50));
-      expect(ui.backend.callsOf("fs_create")[0]).toMatchObject({ path: `${ROOT}/flow.bpmn`, isDir: false });
+      expect(ui.backend.callsOf("fs_create")[0]).toMatchObject({ path: `${ROOT}/Untitled.bpmn`, isDir: false });
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
