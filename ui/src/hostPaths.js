@@ -36,15 +36,6 @@ export function connLabel(c) {
   return `${c.user ? `${c.user}@` : ""}${c.host}${c.port ? `:${c.port}` : ""}`;
 }
 
-/// A saved server that is a Spaces space (Open in term.hut, spaceOpen.js).
-export const isSpace = (s) => s?.kind === "space";
-
-/// What the chrome calls a server: a space's label ("homelab's space"),
-/// else its host.
-export function serverName(c) {
-  return isSpace(c) && c.label ? c.label : c.host;
-}
-
 /// Are two things on the same filesystem? The precondition for comparing any
 /// two paths at all.
 export const sameHost = (a, b) => hostKey(a) === hostKey(b);

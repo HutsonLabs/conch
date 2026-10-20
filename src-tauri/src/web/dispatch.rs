@@ -991,20 +991,24 @@ mod tests {
             "secure keyboard entry for THIS machine's native window; a browser's keys never pass through it",
         ),
         (
-            "take_pending_space_links",
-            "termhut:// links THIS machine's browser handed the app; spaceOpenUi.js gates on __TAURI__",
+            "take_pending_spaces_links",
+            "termhut:// links THIS machine's browser handed the app; spacesLinkUi.js gates on __TAURI__",
         ),
         (
-            "space_key",
+            "spaces_key",
             "makes and reads THIS machine's ~/.ssh/id_ed25519 for Open in term.hut, which only the native window runs",
         ),
         (
-            "space_redeem",
-            "redeems a launch ticket and pins its host key in THIS machine's known_hosts (spaceOpenUi.js, native only)",
+            "spaces_redeem",
+            "redeems a launch ticket for THIS machine's key (spacesLinkUi.js, native only)",
         ),
         (
-            "space_checkout",
-            "the clone step of Open in term.hut, which only the native window runs (spaceOpenUi.js)",
+            "spaces_start_folder",
+            "where THIS machine's native folder picker starts for Open in term.hut (spacesLinkUi.js, native only)",
+        ),
+        (
+            "spaces_clone",
+            "clones into a folder on THIS machine for Open in term.hut, which only the native window runs (spacesLinkUi.js)",
         ),
     ];
 

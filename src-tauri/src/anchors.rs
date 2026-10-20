@@ -22,8 +22,9 @@
 //    frontend surfaces, distinguishable from a clean missing-file default;
 //  - each successful mutation broadcasts `anchors://changed` (doc + rev) via
 //    web::emit_all so every client converges on the same state;
-//  - anchors a removed feature left behind are dropped as the doc loads
-//    (`drop_removed_peer_anchors`), and the next save persists that.
+//  - anchors and servers a removed feature left behind are dropped as the
+//    doc loads (`drop_removed_peer_anchors`, `drop_removed_space_servers`),
+//    and the next save persists that.
 //
 // The frontend still owns the anchor schema (Anchor { id, path,
 // lastSessionId, agentId, permMode, parentId?, connection? }); the ops here
@@ -134,6 +135,30 @@ pub(crate) fn drop_removed_peer_anchors(doc: &mut Value) -> Option<String> {
     Some(format!(
         "[anchors] dropped {count} workspace(s) on paired devices: device pairing was removed"
     ))
+}
+
+/// Drop the servers Open in term.hut saved for a Spaces space (`kind:
+/// "space"`): spaces are gone, and Open in term.hut clones to this computer
+/// now. A `location` naming one goes back to this machine. Workspaces on
+/// them stay, like any on a server that is no longer saved. Returns the log
+/// line, or `None` when there were none.
+pub(crate) fn drop_removed_space_servers(doc: &mut Value) -> Option<String> {
+    let servers = doc.get_mut("servers")?.as_array_mut()?;
+    let mut dropped = Vec::new();
+    servers.retain(|s| {
+        let space = s["kind"].as_str() == Some("space");
+        if space {
+            dropped.push(server_key(s));
+        }
+        !space
+    });
+    if dropped.is_empty() {
+        return None;
+    }
+    if doc.get("location").and_then(Value::as_str).is_some_and(|l| dropped.iter().any(|k| k == l)) {
+        doc["location"] = json!("local");
+    }
+    Some(format!("[anchors] dropped {} Spaces space server(s): spaces were removed", dropped.len()))
 }
 
 /// Write the doc pretty-printed via tmp+rename (same shape as
@@ -268,9 +293,9 @@ fn apply_ops(
                 let arr = doc["servers"].as_array_mut().unwrap();
                 let slot = arr.iter().position(|s| server_key(s) == key);
                 match (kind, slot) {
-                    // Field by field: a space's kind, forge and label (saved
-                    // by Open in term.hut) survive a re-save with only the
-                    // connection, which is what opening a project on it sends.
+                    // Field by field: whatever else was saved about a server
+                    // survives a re-save with only the connection, which is
+                    // what opening a project on it sends.
                     ("upsertServer", Some(i)) => match (arr[i].as_object_mut(), server) {
                         (Some(saved), Value::Object(fields)) => saved.extend(fields),
                         (_, server) => arr[i] = server,
@@ -355,7 +380,7 @@ impl AnchorStore {
     ) -> Result<&'a mut StoreState, String> {
         if guard.is_none() {
             let mut doc = load_doc(&self.path)?;
-            if let Some(line) = drop_removed_peer_anchors(&mut doc) {
+            for line in [drop_removed_peer_anchors(&mut doc), drop_removed_space_servers(&mut doc)].into_iter().flatten() {
                 eprintln!("{line}");
             }
             let load_error = match doc.as_object_mut() {
@@ -1326,36 +1351,55 @@ mod tests {
         assert!(apply_ops(&mut doc, &[json!({ "op": "removeServer" })]).is_err());
     }
 
-    /// A space opened from Spaces is a saved server with more to it (`kind`,
-    /// `forge`, `label`, `icon_url`), keyed like any other by user, host and
-    /// port. Re-saving it with the bare connection (a project opened on it,
-    /// a client that predates the fields) keeps what it had, and a document
-    /// written before the fields existed loads as it was.
+    /// A saved server re-saved with only its connection (a project opened
+    /// on it) keeps whatever else was saved about it, and a field sent again
+    /// replaces the old value.
     #[test]
-    fn a_space_keeps_its_fields_when_saved_again_by_its_connection() {
+    fn a_server_keeps_its_fields_when_saved_again_by_its_connection() {
         let mut doc = json!({ "anchors": [], "activeAnchorId": null,
                               "servers": [{ "host": "box", "user": "dev" }] });
-        let space = json!({ "host": "s.example", "user": "space", "port": 22001, "kind": "space",
-                            "forge": "https://s.example/", "label": "homelab's space",
-                            "icon_url": "https://s.example/assets/logo.svg" });
+        let server = json!({ "host": "s.example", "user": "me", "port": 2201, "note": "one" });
         apply_ops(
             &mut doc,
             &[
-                json!({ "op": "upsertServer", "server": space }),
-                json!({ "op": "upsertServer", "server": { "host": "s.example", "user": "space", "port": 22001 } }),
+                json!({ "op": "upsertServer", "server": server }),
+                json!({ "op": "upsertServer", "server": { "host": "s.example", "user": "me", "port": 2201 } }),
             ],
         )
         .unwrap();
-        assert_eq!(doc["servers"], json!([{ "host": "box", "user": "dev" }, space]));
-        // A new label from a later launch replaces the old one.
+        assert_eq!(doc["servers"], json!([{ "host": "box", "user": "dev" }, server]));
         apply_ops(
             &mut doc,
             &[json!({ "op": "upsertServer",
-                      "server": { "host": "s.example", "user": "space", "port": 22001, "label": "renamed" } })],
+                      "server": { "host": "s.example", "user": "me", "port": 2201, "note": "two" } })],
         )
         .unwrap();
-        assert_eq!(doc["servers"][1]["label"], json!("renamed"));
-        assert_eq!(doc["servers"][1]["kind"], json!("space"));
+        assert_eq!(doc["servers"][1]["note"], json!("two"));
+    }
+
+    /// The servers Open in term.hut saved for a hosted space go as the doc
+    /// loads, taking the location with them when it named one; everything
+    /// else stays as it was.
+    #[test]
+    fn space_servers_are_dropped_and_their_location_goes_local() {
+        let space = json!({ "host": "s.example", "user": "space", "port": 22001, "kind": "space",
+                            "forge": "https://s.example/", "label": "homelab's space" });
+        let anchor = json!({ "id": "a", "path": "/home/space/r",
+                             "connection": { "host": "s.example", "user": "space", "port": 22001 } });
+        let mut doc = json!({ "anchors": [anchor], "activeAnchorId": "a", "location": "space@s.example:22001",
+                              "servers": [{ "host": "box", "user": "dev" }, space] });
+        let line = drop_removed_space_servers(&mut doc).expect("one went");
+        assert!(line.contains("dropped 1"), "{line}");
+        assert_eq!(doc["servers"], json!([{ "host": "box", "user": "dev" }]));
+        assert_eq!(doc["location"], json!("local"));
+        assert_eq!(doc["anchors"], json!([anchor]));
+        let before = doc.clone();
+        assert_eq!(drop_removed_space_servers(&mut doc), None);
+        assert_eq!(doc, before);
+        // Another location is left be.
+        let mut doc = json!({ "location": "dev@box:0", "servers": [space] });
+        drop_removed_space_servers(&mut doc);
+        assert_eq!(doc["location"], json!("dev@box:0"));
     }
 
     /// The forges the user said yes to ("Open repositories from Spaces at

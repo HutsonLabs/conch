@@ -320,16 +320,3 @@ test("⌘P's query matches the name first, then host and path", () => {
   expect(projectPickerModel(state(), "box", L).rows.map((r) => r.anchor.id)).toEqual(["b1", "b1w", "b2"]);
   expect(projectPickerModel(state({ activeAnchorId: "b1" }), "open", L).rows[0].title).toBe("Open folder on box…");
 });
-
-test("a space reads as its label in the server menu, its actions and the project menu", () => {
-  const SPACE = { host: "s.example", user: "space", port: 22001, kind: "space", label: "homelab's space" };
-  const st = { anchors: [], activeAnchorId: null, servers: [SPACE], location: "space@s.example:22001" };
-  const entries = serverMenuEntries(st, L);
-  const row = entries.find((e) => e.kind === "location" && e.conn === SPACE);
-  expect(row.name).toBe("homelab's space");
-  expect(row.detail).toBe("space@s.example:22001");
-  expect(entries.find((e) => e.action === "openFolder").label).toBe("Open folder on homelab's space…");
-  const menu = projectMenuModel(st, L);
-  expect(menu.empty).toBe("No projects on homelab's space yet");
-  expect(menu.open.label).toBe("+ Open folder on homelab's space…");
-});

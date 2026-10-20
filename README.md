@@ -264,17 +264,17 @@ branch, then ahead/behind and line changes.
   `th remote doctor <host>` checks each stage of the connection from the
   command line.
 
-**Open from Spaces.** On a repository page in
+**Open from Spaces.** On a repository, file, issue or pull request page in
 [Spaces](https://github.com/HutsonLabs/spaces), **Open in term.hut** opens
-the repository on your space (the container Spaces runs for you) in the
-desktop app, through a `termhut://open` link. The first link from a Spaces
-site asks whether to open from it. Then term.hut makes `~/.ssh/id_ed25519` if
-you have none, gives Spaces its public key (which also lets `git push` over
-Spaces SSH work from your machine), waits for the space to start, records its
-host key in `~/.ssh/known_hosts`, connects to it like any server, clones the
-repository there (or switches a clean checkout to the branch you were
-viewing) and opens it. The space shows the Spaces mark and its name in the
-titlebar. The contract with Spaces is
+the repository in the desktop app on your own computer, through a
+`termhut://clone` link. The first link from a Spaces site asks whether to
+open from it. Then term.hut makes `~/.ssh/id_ed25519` if you have none and
+gives Spaces its public key (so clone, fetch and push over Spaces SSH work
+from your machine), asks where the repository should go (starting in the
+folder you chose last time), clones it there with Spaces as `origin` (or
+opens the checkout already there), switches a clean tree to the branch, pull
+request or issue branch you came from, and opens it as File › Open does. The
+contract with Spaces is
 [docs/plans/spaces-open.md](docs/plans/spaces-open.md).
 
 See [docs/remote-server.md](docs/remote-server.md) for what each button does

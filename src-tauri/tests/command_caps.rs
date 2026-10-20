@@ -212,10 +212,6 @@ const UI_CONN_NOT_DISPATCHED: &[(&str, &str)] = &[
     ("tmux_kill_remote", "SSH shell persistence, native window only, over the host's SSH channel"),
     ("tmux_style_remote", "SSH shell persistence, native window only, over the host's SSH channel"),
     ("tmux_capture_remote", "SSH shell persistence, native window only, over the host's SSH channel"),
-    (
-        "space_checkout",
-        "Open in term.hut's clone on a Spaces space, native window only, one exec over the host's SSH channel",
-    ),
 ];
 
 /// Commands the frontend sent with a conn only to ask a paired device about

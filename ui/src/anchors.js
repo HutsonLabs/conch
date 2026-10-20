@@ -22,7 +22,7 @@ import { openSshModal } from "./sshModal.js";
 import { openServerPicker } from "./serverPicker.js";
 import { serverMark, localMark, paintMark, reconnectServer } from "./serverUi.js";
 import { remoteStatus } from "./remoteUi.js";
-import { connLabel, serverName } from "./hostPaths.js";
+import { connLabel } from "./hostPaths.js";
 import {
   selectedLocation, locationConn, serverMenuEntries, projectMenuModel, projectPickerModel, chooseLocation, activationOps, removal,
 } from "./locations.js";
@@ -49,9 +49,8 @@ import { adoptDoc, shouldAdopt, mergeAliases, resolveAlias, healActive } from ".
 // Every switch stamps the project's `lastUsed` (ms), so choosing a location
 // can land on the project used there last.
 //
-// A server opened from Spaces carries `kind: "space"`, `forge`, `label` and
-// `icon_url` too (spaceOpen.js spaceServer); `trustedForges` lists the
-// forges the user said yes to opening from.
+// `trustedForges` lists the Spaces forges the user said yes to opening
+// repositories from (spacesLinkUi.js).
 let state = { anchors: [], activeAnchorId: null, servers: [], location: null, trustedForges: [] };
 // Backend doc revision + store epoch last adopted. The rev drops
 // stale/duplicate anchors://changed echoes (including the broadcast of our
@@ -428,22 +427,15 @@ export function openProject() {
 }
 
 /// Remember a server (the backend keys it). One already saved keeps what it
-/// has and takes any field `conn` adds, as upsertServer does: a space saved
-/// again with a new label. Exported for the phone's server sheet, which saves
-/// a server before any project is open on it, and for Open in term.hut
-/// (spaceOpenUi.js), which saves a space with its kind and label.
+/// has and takes any field `conn` adds, as upsertServer does. Exported for
+/// the phone's server sheet, which saves a server before any project is open
+/// on it.
 export function saveServer(conn) {
   const at = state.servers.findIndex((s) => connKey(s) === connKey(conn));
   state.servers =
     at < 0 ? [...state.servers, conn] : state.servers.map((s, i) => (i === at ? { ...s, ...conn } : s));
   render();
   return apply([{ op: "upsertServer", server: conn }]);
-}
-
-/// The saved server for a connection, with everything saved about it (a
-/// space's kind and label); null for one that isn't saved.
-export function savedServer(conn) {
-  return conn ? state.servers.find((s) => connKey(s) === connKey(conn)) ?? null : null;
 }
 
 /// Has the user said yes to opening repositories from this Spaces forge?
@@ -550,7 +542,7 @@ export async function forgetServer(conn) {
     .map((a) => a.id);
   const n = ids.filter((id) => !state.anchors.find((a) => a.id === id)?.parentId).length;
   const ok = await confirmDialog({
-    title: `Forget ${serverName(savedServer(conn) ?? conn)}?`,
+    title: `Forget ${conn.host}?`,
     body:
       (n ? `Its ${n} project${n === 1 ? "" : "s"} leave${n === 1 ? "s" : ""} the list too. ` : "") +
       "Nothing on the server is deleted; connect to it again any time.",
@@ -775,8 +767,8 @@ function serverItem(e) {
     forgetServer(e.conn);
   });
   del.tabIndex = -1;
-  del.title = `Forget ${serverName(e.conn)}`;
-  del.setAttribute("aria-label", `Forget ${serverName(e.conn)}`);
+  del.title = `Forget ${e.conn.host}`;
+  del.setAttribute("aria-label", `Forget ${e.conn.host}`);
   item.appendChild(del);
   return item;
 }

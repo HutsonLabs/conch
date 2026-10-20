@@ -32,7 +32,7 @@ import { initTitlebar } from "./titlebar.js";
 import { initUpdate } from "./update.js";
 import { initIde } from "./ide.js";
 import { initOpenWith } from "./openWith.js";
-import { initSpaceOpen } from "./spaceOpenUi.js";
+import { initSpacesLink } from "./spacesLinkUi.js";
 import { initLayout, applyLayout, paneOrder } from "./layout.js";
 import {
   initPanels, panelsEnabled, enginesChanged, showKind, focusedKind, newShellInFocused,
@@ -583,7 +583,7 @@ async function bootstrap() {
   initOpenWith();
   // Open in term.hut from Spaces: a termhut:// link waiting from the browser.
   // After the opens above, for the same reason.
-  initSpaceOpen();
+  initSpacesLink();
   // No tmux, no persistent shells — say so once, with the install line, now
   // that the first workspace is on screen to install it into. Not awaited:
   // the offer is a dialog, and boot has nothing left that needs its answer.

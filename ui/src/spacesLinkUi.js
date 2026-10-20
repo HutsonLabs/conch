@@ -1,40 +1,41 @@
-// Open in term.hut from Spaces: the termhut://open link, from the browser
-// to an open folder on the user's space (docs/plans/spaces-open.md,
+// Open in term.hut from Spaces: the termhut://clone link, from the browser
+// to a checkout on this computer, opened (docs/plans/spaces-open.md,
 // "term.hut").
 //
-// The backend queues each link it is handed (src-tauri/src/space_open.rs,
+// The backend queues each link it is handed (src-tauri/src/spaces_link.rs,
 // like a Finder open: the event is a nudge, the queue is the truth) and
 // refuses one whose forge isn't https. Here, a forge's first link asks once
 // whether to open from it, and then one small panel walks the steps
-// (spaceOpen.js SPACE_STEPS):
+// (spacesLink.js LINK_STEPS):
 //
-//   key      ~/.ssh/id_ed25519, made if missing (space_key)
-//   start    redeem the ticket, waiting out the space's start; the backend
-//            pins its host key (space_redeem), and the space is saved as a
-//            server of kind "space"
-//   connect  ssh_probe, then the space's home through hut-server, which
-//            installs it as on any server
-//   clone    clone into the workdir, or bring a clean checkout to the ref
-//            (space_checkout)
-//   open     anchor the folder, and for edit_file open the file at its line
+//   key      ~/.ssh/id_ed25519, made if missing (spaces_key), handed to
+//            Spaces with the ticket (spaces_redeem), which answers the
+//            repository, the launch and the user
+//   folder   the native folder picker, every time, starting where the last
+//            one for this forge was chosen (spaces_start_folder)
+//   clone    clone into the folder, or open the checkout already there, and
+//            carry out the launch on a clean tree (spaces_clone)
+//   open     anchor the folder as File › Open does, and for edit_file open
+//            the file at its line
 //
 // A failed step shows the server's words and Retry, which picks up at that
-// step: the ticket is spent once the space answers, so a later step's Retry
+// step: the ticket is spent once Spaces answers, so a later step's Retry
 // never redeems it again.
 import { invoke, listen } from "./tauri.js";
 import { div, el, mkBtn } from "./dom.js";
 import { toast, confirmDialog } from "./toast.js";
 import { asDialog } from "./a11y.js";
-import { anchorRemote, anchorsSettled, isTrustedForge, trustForge, saveServer } from "./anchors.js";
+import { anchorFolder, anchorsSettled, isTrustedForge, trustForge } from "./anchors.js";
 import { openInEditor } from "./editor.js";
 import {
-  SPACE_STEPS, stepRows, panelTitle, forgeHost, trustQuestion, spaceConn, spaceServer, openTarget, probeFailure,
-} from "./spaceOpen.js";
+  LINK_STEPS, stepRows, panelTitle, pickerTitle, forgeHost, trustQuestion, lastFolder, rememberFolder,
+  openTarget, dirtyNote,
+} from "./spacesLink.js";
 
 /// Desktop only: the link came from this machine's browser.
-export function initSpaceOpen() {
+export function initSpacesLink() {
   if (!window.__TAURI__) return;
-  listen("space://open", drain);
+  listen("spaces://clone", drain);
   drain();
 }
 
@@ -44,9 +45,9 @@ let running = Promise.resolve();
 async function drain() {
   let items;
   try {
-    items = await invoke("take_pending_space_links");
+    items = await invoke("take_pending_spaces_links");
   } catch (e) {
-    console.error("take_pending_space_links failed", e);
+    console.error("take_pending_spaces_links failed", e);
     return;
   }
   for (const item of items) {
@@ -60,16 +61,16 @@ async function openFromSpaces({ forge, ticket }) {
   if (!isTrustedForge(forge)) {
     const ok = await confirmDialog({
       title: trustQuestion(forge),
-      body: `term.hut will add this computer's key to your account at ${forgeHost(forge)} and open repositories on your space there.`,
+      body: `term.hut will add this computer's key to your account at ${forgeHost(forge)} and clone repositories from it to this computer.`,
       confirmLabel: "Open",
     });
     if (!ok) return;
     await trustForge(forge);
   }
-  await new SpacePanel(forge, ticket).run();
+  await new LinkPanel(forge, ticket).run();
 }
 
-class SpacePanel {
+class LinkPanel {
   constructor(forge, ticket) {
     this.forge = forge;
     this.ticket = ticket;
@@ -88,7 +89,7 @@ class SpacePanel {
 
   build() {
     this.overlay = div("modal-overlay");
-    this.panel = div("modal ssh-modal space-open");
+    this.panel = div("modal ssh-modal spaces-link");
     this.overlay.appendChild(this.panel);
     this.title = el("h2", "modal-title", panelTitle(null));
     this.panel.appendChild(this.title);
@@ -132,17 +133,17 @@ class SpacePanel {
     this.retryBtn.hidden = true;
     this.closeBtn.textContent = "Cancel";
     try {
-      while (this.at < SPACE_STEPS.length) {
+      while (this.at < LINK_STEPS.length) {
         if (this.closed) return;
         this.paint();
-        await this[`step_${SPACE_STEPS[this.at].id}`]();
+        await this[`step_${LINK_STEPS[this.at].id}`]();
         this.at += 1;
       }
     } catch (e) {
       if (this.closed) return;
       this.paint(true);
       const box = div("ssh-note ssh-bad");
-      box.appendChild(div("ssh-note-title", `${SPACE_STEPS[this.at].label} failed`));
+      box.appendChild(div("ssh-note-title", `${LINK_STEPS[this.at].label} failed`));
       box.appendChild(div("ssh-note-detail", String(e)));
       this.result.appendChild(box);
       this.retryBtn.hidden = false;
@@ -155,46 +156,44 @@ class SpacePanel {
   }
 
   async step_key() {
-    this.ctx.key = await invoke("space_key");
-  }
-
-  async step_start() {
-    const resp = await invoke("space_redeem", {
+    if (this.ctx.resp) return; // redeemed already: the ticket is spent
+    this.ctx.key ??= await invoke("spaces_key");
+    this.ctx.resp = await invoke("spaces_redeem", {
       forge: this.forge,
       ticket: this.ticket,
       publicKey: this.ctx.key?.publicKey ?? null,
       device: this.ctx.key?.device ?? null,
     });
-    this.ctx.resp = resp;
-    this.ctx.conn = spaceConn(resp.space);
-    this.title.textContent = panelTitle(resp.launch);
-    await saveServer(spaceServer(resp, this.forge));
+    this.title.textContent = panelTitle(this.ctx.resp.repo);
   }
 
-  async step_connect() {
-    const { conn } = this.ctx;
-    const probe = await invoke("ssh_probe", { conn, trustHostKey: false });
-    const why = probeFailure(probe);
-    if (why) throw why;
-    // The first command on the space connects its hut-server (installing
-    // it the first time), as the connect dialog's home lookup does.
-    await invoke("ssh_realpath", { conn, path: "~" });
+  async step_folder() {
+    const { repo } = this.ctx.resp;
+    const defaultPath = await invoke("spaces_start_folder", {
+      last: lastFolder(localStorage, this.forge),
+      owner: repo.owner,
+    });
+    const picked = await window.__TAURI__.dialog.open({
+      directory: true,
+      multiple: false,
+      title: pickerTitle(repo),
+      defaultPath,
+    });
+    if (!picked || typeof picked !== "string") throw "No folder chosen.";
+    rememberFolder(localStorage, this.forge, picked);
+    this.ctx.chosen = picked;
   }
 
   async step_clone() {
-    const { conn, resp } = this.ctx;
-    this.ctx.root = await invoke("space_checkout", {
-      conn,
-      workdir: resp.space.workdir,
-      cloneUrl: resp.launch.clone_url,
-      gitRef: resp.launch.ref ?? null,
-    });
+    const { chosen, resp } = this.ctx;
+    this.ctx.result = await invoke("spaces_clone", { chosen, resp, keySent: !!resp.key });
   }
 
   async step_open() {
-    const { conn, resp, root } = this.ctx;
-    const target = openTarget(resp.launch, root);
-    await anchorRemote(conn, target.folder);
+    const { resp, result } = this.ctx;
+    const target = openTarget(resp.launch, result.root);
+    await anchorFolder(target.folder);
+    if (result.dirty) toast(dirtyNote(target.folder), "info", 8000);
     if (!target.file) return;
     // The switch re-roots the editor first (see openWith.js).
     await anchorsSettled();

@@ -15,7 +15,6 @@ import {
 } from "./anchors.js";
 import { remoteStatus } from "./remoteUi.js";
 import { serverMark, localMark, paintMark } from "./serverUi.js";
-import { isSpace, serverName } from "./hostPaths.js";
 import { aheadBehind } from "./gitSnapshot.js";
 import { div, el, mkBtn, tildify } from "./dom.js";
 import { toast, confirmDialog, choiceDialog } from "./toast.js";
@@ -126,13 +125,12 @@ function paintConn() {
   }
   const s = paintMark(btn.querySelector(".srv-mark"), c, downConns.has(connKey(c)));
   btn.dataset.tone = s.tone;
-  // A space reads as its label ("homelab's space"), not the forge's host.
-  serverHost().textContent = serverName(c);
+  serverHost().textContent = c.host;
   const words = s.tone === "ok" || s.tone === "idle" ? "" : s.label;
   serverStateEl().textContent = words;
   serverStateEl().hidden = !words;
   btn.title =
-    (isSpace(c) ? `${serverName(c)} (${connLabel(c)})` : `Remote server ${connLabel(c)}`) +
+    `Remote server ${connLabel(c)}` +
     (s.tone === "idle" ? "" : `\n${s.tooltip}`) +
     (s.tone === "bad" ? "\nReconnect from this menu" : "");
   const onIt = activeConn() && connKey(activeConn()) === key;

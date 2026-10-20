@@ -85,11 +85,6 @@ impl HostStore {
         self.dir().join("config")
     }
 
-    /// The known_hosts file `check` and `learn` read and write.
-    pub(crate) fn known_hosts(&self) -> PathBuf {
-        self.dir().join("known_hosts")
-    }
-
     /// The identity `ssh_keygen` makes: ~/.ssh/id_ed25519 on desktop, the
     /// device key on a phone.
     pub(crate) fn default_identity(&self) -> PathBuf {
