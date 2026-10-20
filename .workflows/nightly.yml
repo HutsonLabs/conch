@@ -1,0 +1,252 @@
+# Spaces port of .github/workflows/nightly.yml (which stays in the repo for
+# GitHub; Spaces ignores .github/workflows once .workflows/ exists).
+#
+# Nightly release train: every day at 07:00 UTC, look at main, and if it has
+# moved since the last release tag, cut a full release: signed/notarized
+# macOS dmg on the spacer host runner (label macos, the M4 mini, which holds
+# the term-hut-signing keychain and the updater key), then the Linux half
+# (debs, rpms, Flatpaks, AUR, ghcr.io image) from release-linux.yml, which
+# still runs on GitHub.
+#
+# Versioning is the normal YY.M.build train: release.sh computes the next
+# build number, so a nightly is indistinguishable from a hand-cut release.
+# No delta on main -> the whole run skips.
+#
+# Secrets (Spaces, repo or org level):
+#   TERMHUT_RELEASE_ENV  the contents of the release .env (APPLE_* notarization
+#                        creds, SIGNING_KEYCHAIN_PASSWORD, ...), written to the
+#                        workspace's .env for release.sh. Unset: falls back to
+#                        symlinking the human clone's ~/code/term.hut/.env, as
+#                        the GitHub workflow did (with a warning).
+#   RELEASES_TOKEN       GitHub PAT that can upload release assets to the public
+#                        mirror HutsonLabs/termhut.hutsonlabs.com. Unset:
+#                        publish-release.sh falls back to the runner user's
+#                        git credential store (with a warning).
+#   GH_ACTIONS_TOKEN     GitHub token with actions:write on HutsonLabs/term.hut,
+#                        to dispatch release-linux.yml there. Unset: tries
+#                        RELEASES_TOKEN, then the runner user's `gh` login.
+#
+# The release commit and tag are pushed to Spaces with the job token; Spaces'
+# push mirror carries them to GitHub, where release-linux.yml is dispatched
+# on the tag once it has arrived.
+#
+# workflow_dispatch with dry_run=true checks the prerequisites (delta, signing
+# identity, .env, push access, the GitHub tokens) without building or
+# releasing anything.
+name: nightly
+on:
+  schedule:
+    - cron: '0 7 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Check prerequisites only; build and publish nothing'
+        type: boolean
+        default: true
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  # Has main moved since the last release tag?
+  delta:
+    runs-on: macos
+    outputs:
+      changed: ${{ steps.check.outputs.changed }}
+      last: ${{ steps.check.outputs.last }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - id: check
+        run: |
+          LAST="$(git describe --tags --abbrev=0 --match 'v*' HEAD 2>/dev/null || true)"
+          if [ -z "$LAST" ]; then
+            echo "no v* tag reachable from main; building"
+            { echo "changed=true"; echo "last="; } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          N="$(git rev-list "$LAST"..HEAD --count)"
+          echo "$N commit(s) on main since $LAST"
+          { echo "changed=$([ "$N" -gt 0 ] && echo true || echo false)"
+            echo "last=$LAST"; } >> "$GITHUB_OUTPUT"
+
+  # Prerequisites only (workflow_dispatch dry_run=true).
+  preflight:
+    needs: delta
+    if: github.event_name == 'workflow_dispatch' && inputs.dry_run
+    runs-on: macos
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: preflight
+        env:
+          RELEASE_ENV: ${{ secrets.TERMHUT_RELEASE_ENV }}
+          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          GH_ACTIONS_TOKEN: ${{ secrets.GH_ACTIONS_TOKEN }}
+          JOB_TOKEN: ${{ github.token }}
+          CHANGED: ${{ needs.delta.outputs.changed }}
+          LAST: ${{ needs.delta.outputs.last }}
+        run: |
+          fail=0
+          echo "delta: changed=$CHANGED since ${LAST:-<none>}"
+          if [ -n "$RELEASE_ENV" ]; then echo "ok: TERMHUT_RELEASE_ENV secret set"
+          elif [ -f "$HOME/code/term.hut/.env" ]; then echo "::warning::TERMHUT_RELEASE_ENV not set; a release would symlink $HOME/code/term.hut/.env"
+          else echo "::error::no TERMHUT_RELEASE_ENV secret and no $HOME/code/term.hut/.env"; fail=1; fi
+          if security find-identity -v -p codesigning | grep -qF FE9B9ADD91CB67176BFE80FF725F77539D75BD96; then
+            echo "ok: Developer ID identity visible"
+          else
+            echo "::warning::Developer ID identity not in the search list yet (release.sh unlocks term-hut-signing first)"
+            [ -f "$HOME/Library/Keychains/term-hut-signing.keychain-db" ] || { echo "::error::no term-hut-signing keychain"; fail=1; }
+          fi
+          if security find-generic-password -s term.hut-updater-key -a hutson >/dev/null 2>&1; then
+            echo "ok: updater key in keychain"
+          else
+            echo "::error::term.hut-updater-key not in the keychain"; fail=1
+          fi
+          # Push access with the job token: create and delete a scratch branch.
+          AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$JOB_TOKEN" | base64 | tr -d '\n')"
+          B="nightly-preflight-$GITHUB_RUN_ID"
+          if git -c http.extraheader="$AUTH" push -q origin "HEAD:refs/heads/$B"; then
+            git -c http.extraheader="$AUTH" push -q origin --delete "$B"
+            echo "ok: job token can push"
+          else
+            echo "::error::the job token cannot push to origin"; fail=1
+          fi
+          if [ -n "$RELEASES_TOKEN" ]; then
+            if curl -sf -o /dev/null -H "Authorization: token $RELEASES_TOKEN" https://api.github.com/repos/HutsonLabs/termhut.hutsonlabs.com; then
+              echo "ok: RELEASES_TOKEN reaches the release mirror"
+            else
+              echo "::error::RELEASES_TOKEN can't read HutsonLabs/termhut.hutsonlabs.com"; fail=1
+            fi
+          else
+            echo "::warning::RELEASES_TOKEN not set; publish would use the runner user's git credentials"
+          fi
+          T="${GH_ACTIONS_TOKEN:-$RELEASES_TOKEN}"
+          if [ -n "$T" ]; then
+            if GH_TOKEN="$T" gh api repos/HutsonLabs/term.hut/actions/workflows/release-linux.yml -q .state >/dev/null; then
+              echo "ok: GitHub token sees release-linux.yml"
+            else
+              echo "::error::GitHub token can't see release-linux.yml"; fail=1
+            fi
+          else
+            echo "::warning::no GH_ACTIONS_TOKEN/RELEASES_TOKEN; dispatch would use the runner user's gh login"
+            gh api repos/HutsonLabs/term.hut/actions/workflows/release-linux.yml -q .state >/dev/null || { echo "::error::gh not logged in"; fail=1; }
+          fi
+          exit "$fail"
+
+  # Version bump, signed/notarized dmg + updater tarball, release commit,
+  # tag, push, and dmg publish to the public mirror: the mac half of
+  # .claude/skills/release, unattended.
+  release:
+    needs: delta
+    if: needs.delta.outputs.changed == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+    runs-on: macos
+    timeout-minutes: 90
+    outputs:
+      version: ${{ steps.cut.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      # release.sh reads signing/notarization creds from the repo-root .env.
+      # Prefer the TERMHUT_RELEASE_ENV secret; the symlink into the human
+      # clone is the old GitHub-runner arrangement, kept only as a fallback.
+      - name: .env
+        env:
+          RELEASE_ENV: ${{ secrets.TERMHUT_RELEASE_ENV }}
+        run: |
+          if [ -n "$RELEASE_ENV" ]; then
+            umask 077
+            printf '%s\n' "$RELEASE_ENV" > .env
+            echo "wrote .env from the TERMHUT_RELEASE_ENV secret"
+          else
+            echo "::warning::TERMHUT_RELEASE_ENV secret not set; linking $HOME/code/term.hut/.env"
+            ln -sf "$HOME/code/term.hut/.env" .env
+          fi
+
+      # Git auth for the rest of the job (push, and publish-release.sh's
+      # ls-remote of the tag): the job token, in the environment rather than
+      # in .git/config.
+      - name: git auth
+        env:
+          JOB_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "GIT_CONFIG_COUNT=1"
+            echo "GIT_CONFIG_KEY_0=http.extraheader"
+            echo "GIT_CONFIG_VALUE_0=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$JOB_TOKEN" | base64 | tr -d '\n')"
+          } >> "$GITHUB_ENV"
+
+      # release.sh cross-builds hut-server before the app and rewrites
+      # src-tauri/hut-server-manifest.json, which the app embeds. Nightlies ship
+      # on the stable channel (HUT_SERVER_CHANNEL unset). HUT_SKIP_LINUX: the
+      # linux packages come from release-linux.yml (dispatched last, below).
+      - name: build dmg
+        id: cut
+        env:
+          HUT_SKIP_LINUX: 1
+        run: |
+          # bundle_dmg.sh lays out the installer window over Finder Apple
+          # events. Without Automation access the build times out with -1712;
+          # probe first and fall back to CI=true, which only skips the
+          # cosmetic layout pass. (The spacer runner already sets CI=true.)
+          if ! osascript -e 'with timeout of 20 seconds' \
+                 -e 'tell application "Finder" to return name of startup disk' \
+                 -e 'end timeout' >/dev/null 2>&1; then
+            echo "::warning::Finder didn't answer Apple events; building the dmg without its window layout (CI=true)"
+            export CI=true
+          fi
+          scripts/release.sh
+          VERSION="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' src-tauri/tauri.conf.json)"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: commit, tag, push
+        env:
+          LAST: ${{ needs.delta.outputs.last }}
+          VERSION: ${{ steps.cut.outputs.version }}
+        run: |
+          git config user.name "nightly-ci"
+          git config user.email "hutson@qflow.com"
+          git add src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/crates/*/Cargo.toml src-tauri/Cargo.lock \
+            src-tauri/hut-server-manifest.json
+          if [ -n "$LAST" ]; then BULLETS="$(git log --format='- %s' "$LAST"..HEAD)"; else BULLETS="- first nightly"; fi
+          git commit -m "release $VERSION" -m "$BULLETS"
+          git tag "v$VERSION"
+          git push origin HEAD:main "v$VERSION"
+
+      # Uploads dmg + updater tarball + latest.json + the hut-server assets
+      # and manifest to the public mirror on GitHub.
+      - name: publish dmg
+        env:
+          GITHUB_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          VERSION: ${{ steps.cut.outputs.version }}
+          HUT_SKIP_LINUX: 1
+        run: |
+          [ -n "$GITHUB_TOKEN" ] || echo "::warning::RELEASES_TOKEN secret not set; publish-release.sh uses the runner user's git credentials"
+          scripts/publish-release.sh "$VERSION"
+
+      # The Linux half: release-linux.yml on GitHub, on the tag just pushed,
+      # once the push mirror has carried it there.
+      - name: start the linux packages
+        env:
+          GH_ACTIONS_TOKEN: ${{ secrets.GH_ACTIONS_TOKEN }}
+          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          VERSION: ${{ steps.cut.outputs.version }}
+        run: |
+          T="${GH_ACTIONS_TOKEN:-$RELEASES_TOKEN}"
+          if [ -n "$T" ]; then export GH_TOKEN="$T"
+          else echo "::warning::no GH_ACTIONS_TOKEN/RELEASES_TOKEN secret; using the runner user's gh login"; fi
+          for _ in $(seq 60); do
+            gh api "repos/HutsonLabs/term.hut/git/ref/tags/v$VERSION" >/dev/null 2>&1 && break
+            sleep 10
+          done
+          gh api "repos/HutsonLabs/term.hut/git/ref/tags/v$VERSION" >/dev/null \
+            || { echo "::error::v$VERSION never reached GitHub (push mirror)"; exit 1; }
+          gh workflow run release-linux.yml -R HutsonLabs/term.hut --ref "v$VERSION" -f packages=true
