@@ -1479,6 +1479,22 @@ export function remoteShells() {
   return out;
 }
 
+/// Every pane attached to a tmux window, parked workspaces included, keyed
+/// `connKey|session` ("" for the local server): what the Shell sessions
+/// panel (shellSessionsUi.js) marks as open in a tab. `live` says the tab is
+/// in the workspace on screen, where focusShell can bring it forward.
+export function tmuxPanes() {
+  const out = new Map();
+  for (const tab of allTabs()) {
+    for (const pane of tab.panes.values()) {
+      if (!pane.tmux?.session) continue;
+      const key = `${pane.tmux.conn ? connKey(pane.tmux.conn) : ""}|${pane.tmux.session}`;
+      out.set(key, { termId: pane.id, title: pane.title ?? "", live: tabs.includes(tab) });
+    }
+  }
+  return out;
+}
+
 /// Bring a shell forward — its tab in front, its split focused, the caret in
 /// it — for a caller about to write to it. False when `termId` is gone.
 export function focusShell(termId) {

@@ -42,6 +42,34 @@ enum Cmd {
     Agent(AgentCmd),
     /// The hut-server remote on an SSH host: install it, or diagnose a host.
     Remote(RemoteCmd),
+    /// List this machine's persistent shells (`tmux -L hut`), or stop some.
+    Sessions(SessionsCmd),
+}
+
+/// `th sessions …`: the Shell sessions panel (shellSessionsUi.js) from a
+/// shell. Bare, it lists every term.hut shell on this machine's tmux server;
+/// `kill` stops them by name, the same tmux_kill the panel's Stop runs. A tab
+/// showing a stopped shell sees it exit.
+#[derive(Args)]
+struct SessionsCmd {
+    #[command(subcommand)]
+    action: Option<SessionsAction>,
+    /// Print the list as JSON (`hut_core::pty::TmuxSession` per shell).
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Subcommand)]
+enum SessionsAction {
+    /// Stop shells: by session name (`hut_…`, the list's first column), or
+    /// every shell of a project with --project.
+    Kill {
+        /// Session names from `th sessions`.
+        sessions: Vec<String>,
+        /// Every shell in this project (the list's second column).
+        #[arg(long)]
+        project: Option<String>,
+    },
 }
 
 /// `th remote …`: the SSH half of the hut-server remote
@@ -274,7 +302,7 @@ pub fn parse() -> Launch {
     let first = std::env::args().nth(1).unwrap_or_default();
     if !matches!(
         first.as_str(),
-        "web" | "install-cli" | "open" | "agent" | "remote" | "--help" | "-h" | "--version" | "-V"
+        "web" | "install-cli" | "open" | "agent" | "remote" | "sessions" | "--help" | "-h" | "--version" | "-V"
     ) {
         return Launch::Gui;
     }
@@ -312,7 +340,113 @@ pub fn parse() -> Launch {
             RemoteAction::Install { host, opts, json } => exit_report(remote_install(&host, &opts, json)),
             RemoteAction::Doctor { host, opts, json } => exit_report(remote_doctor(&host, &opts, json)),
         },
+        Cmd::Sessions(cmd) => match cmd.action {
+            None => exit_report(sessions_list(cmd.json)),
+            Some(SessionsAction::Kill { sessions, project }) => {
+                exit_report(sessions_kill(&sessions, project.as_deref()))
+            }
+        },
     }
+}
+
+// --- `th sessions` -----------------------------------------------------------
+
+/// `th sessions`: one line per shell — name, project, foreground program,
+/// pid, attached-or-not, cwd — or the JSON list.
+fn sessions_list(json: bool) -> Result<(), String> {
+    let Some(list) = crate::shells::cli_sessions()? else {
+        return Err("tmux is not installed: there are no persistent shells".into());
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?);
+        return Ok(());
+    }
+    for line in sessions_table(&list) {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+/// The plain listing, columns padded to their widest cell.
+pub(crate) fn sessions_table(list: &[hut_core::pty::TmuxSession]) -> Vec<String> {
+    if list.is_empty() {
+        return vec!["no shells running".into()];
+    }
+    let rows: Vec<[String; 6]> = list
+        .iter()
+        .map(|s| {
+            [
+                s.session.clone(),
+                s.project.clone(),
+                if s.dead { "(exited)".into() } else { s.command.clone().unwrap_or_default() },
+                s.pid.map(|p| p.to_string()).unwrap_or_default(),
+                if s.clients > 0 { "attached".into() } else { "detached".into() },
+                s.cwd.clone().unwrap_or_default(),
+            ]
+        })
+        .collect();
+    let head = ["SESSION", "PROJECT", "COMMAND", "PID", "", "CWD"].map(String::from);
+    let mut width = [0usize; 5];
+    for r in std::iter::once(&head).chain(&rows) {
+        for (w, c) in width.iter_mut().zip(r) {
+            *w = (*w).max(c.chars().count());
+        }
+    }
+    std::iter::once(&head)
+        .chain(&rows)
+        .map(|r| {
+            let mut line = String::new();
+            for (w, c) in width.iter().zip(r) {
+                line.push_str(&format!("{c:<w$}  "));
+            }
+            line.push_str(&r[5]);
+            line.trim_end().to_string()
+        })
+        .collect()
+}
+
+/// `th sessions kill`: the named shells, plus every one in `--project`.
+/// A name that isn't running is an error, so a typo doesn't read as done.
+fn sessions_kill(names: &[String], project: Option<&str>) -> Result<(), String> {
+    let Some(list) = crate::shells::cli_sessions()? else {
+        return Err("tmux is not installed: there are no persistent shells".into());
+    };
+    let targets = sessions_targets(&list, names, project)?;
+    crate::shells::tmux_kill(targets.clone())?;
+    for t in &targets {
+        println!("stopped {t}");
+    }
+    Ok(())
+}
+
+/// Which session names a `th sessions kill` reaches.
+pub(crate) fn sessions_targets(
+    list: &[hut_core::pty::TmuxSession],
+    names: &[String],
+    project: Option<&str>,
+) -> Result<Vec<String>, String> {
+    if names.is_empty() && project.is_none() {
+        return Err("name a session (th sessions lists them) or pass --project".into());
+    }
+    let mut out = Vec::new();
+    for n in names {
+        if !list.iter().any(|s| &s.session == n) {
+            return Err(format!("no shell named {n}"));
+        }
+        out.push(n.clone());
+    }
+    if let Some(p) = project {
+        let before = out.len();
+        for s in list.iter().filter(|s| s.project == p) {
+            if !out.contains(&s.session) {
+                out.push(s.session.clone());
+            }
+        }
+        if out.len() == before && !list.iter().any(|s| s.project == p) {
+            return Err(format!("no shells in project {p}"));
+        }
+    }
+    Ok(out)
 }
 
 // --- `th remote` -------------------------------------------------------------
@@ -1750,6 +1884,40 @@ fn install_cli(path: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn shell(session: &str, project: &str, command: &str, clients: u32) -> hut_core::pty::TmuxSession {
+        hut_core::pty::TmuxSession {
+            window: "@1".into(),
+            session: session.into(),
+            project: project.into(),
+            dead: false,
+            pid: Some(42),
+            activity: None,
+            clients,
+            command: Some(command.into()),
+            cwd: Some("/p".into()),
+        }
+    }
+
+    #[test]
+    fn sessions_table_pads_columns_and_says_attached() {
+        let t = sessions_table(&[shell("hut_sh_a", "proj", "vim", 1), shell("hut_sh_bb", "p", "zsh", 0)]);
+        assert_eq!(t[0], "SESSION    PROJECT  COMMAND  PID            CWD");
+        assert_eq!(t[1], "hut_sh_a   proj     vim      42   attached  /p");
+        assert_eq!(t[2], "hut_sh_bb  p        zsh      42   detached  /p");
+        assert_eq!(sessions_table(&[]), ["no shells running"]);
+    }
+
+    #[test]
+    fn sessions_targets_by_name_and_project() {
+        let list = [shell("hut_sh_a", "x", "zsh", 0), shell("hut_sh_b", "y", "zsh", 0), shell("hut_sh_c", "y", "vim", 1)];
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(sessions_targets(&list, &names(&["hut_sh_a"]), None).unwrap(), ["hut_sh_a"]);
+        assert_eq!(sessions_targets(&list, &names(&["hut_sh_b"]), Some("y")).unwrap(), ["hut_sh_b", "hut_sh_c"]);
+        assert!(sessions_targets(&list, &names(&["hut_sh_z"]), None).unwrap_err().contains("hut_sh_z"));
+        assert!(sessions_targets(&list, &[], Some("nope")).is_err());
+        assert!(sessions_targets(&list, &[], None).is_err());
+    }
 
     fn facts() -> StopFacts {
         // A live, identity-verified, dedicated server that ignored the control

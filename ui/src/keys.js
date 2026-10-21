@@ -171,6 +171,11 @@ export const KEYMAP = [
       // like ⌘⇧N above, so the keymap doesn't load the terminal graph.
       { keys: "", label: "Ports — remote listeners, forwarded to this machine",
         run: () => window.dispatchEvent(new CustomEvent("ports-open")) },
+      // Every persistent shell, every project and host (shellSessionsUi.js),
+      // with a Stop for each: closing a tab only hides its shell. No chord,
+      // like Ports; the start screen's shell counts open it too.
+      { keys: "", label: "Shell sessions — every running shell, and stop them",
+        run: () => window.dispatchEvent(new CustomEvent("sessions-open")) },
       // Bound on the capital: with ⇧ held, e.key is "F", which is what lets
       // this coexist with plain ⌘F below (see the shiftKey bail in onKey).
       { keys: "⌘⇧F", label: "Search in project files", on: ["F"],

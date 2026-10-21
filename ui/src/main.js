@@ -81,6 +81,7 @@ import { setPressed } from "./a11y.js";
 import { initNativeMenuGuard } from "./menu.js";
 import { resetTarget, reconnectWorkspace } from "./reset.js";
 import { initPorts } from "./portsUi.js";
+import { initSessionsPanel } from "./shellSessionsUi.js";
 import { isMobile, isPhone, isIpad } from "./platform.js";
 
 // The phone layout (html.mobile, mobileUi.js), once it is up: it owns which
@@ -463,6 +464,7 @@ async function bootstrap() {
   // Remote ports forward to this machine's localhost — on a phone there is
   // nobody there to open them.
   if (!isMobile) initPorts(); // remote ports: forwards list, the busy-host listener reads, the Ports panel
+  initSessionsPanel(); // the Shell sessions panel: every running shell, and Stop
   initFind(); // ⌘F bar for the terminal
   initKeys({
     showPanel,

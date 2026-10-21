@@ -536,6 +536,12 @@ html:not(.mobile):not([data-glass="solid"]) .ports-preview{background:var(--glas
 .pp-frame{flex:1;border:0;background:var(--ctp-base)}
 `;
 
+/// Exported for the Shell sessions panel (shellSessionsUi.js), which wears
+/// the same header, list and buttons.
+export function ensurePortsStyles() {
+  ensureStyles();
+}
+
 function ensureStyles() {
   if (document.getElementById("ports-style")) return;
   const s = document.createElement("style");

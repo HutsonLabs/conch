@@ -48,7 +48,7 @@ use hut_core::pty::{self as core_pty, Tmux};
 // commands here are its Tauri face. The SSH tier below rebuilds the same
 // layout out of `ssh exec`.
 pub use hut_core::pty::{
-    parse_version, render_conf, version_ok, Attach, TmuxStyle, LIST_FORMAT, SOCKET,
+    parse_version, render_conf, version_ok, Attach, TmuxSession, TmuxStyle, LIST_FORMAT, SOCKET,
 };
 
 /// Window and client-session names reach a shell in an argv. Keep them to a
@@ -260,8 +260,26 @@ pub fn tmux_list() -> Result<String, String> {
     local_tmux()?.list().map_err(|e| e.to_string())
 }
 
+/// Every term.hut shell on our server, parsed, with what the Shell sessions
+/// panel (shellSessionsUi.js) and `th sessions` show: project, pid, cwd,
+/// foreground program, last activity, attached clients. Stopping one is
+/// tmux_kill with its `session`.
+#[tauri::command(async)]
+pub fn tmux_sessions() -> Result<Vec<TmuxSession>, String> {
+    local_tmux()?.sessions().map_err(|e| e.to_string())
+}
+
+/// `th sessions` / `th sessions kill`: the same list and kill, from a shell.
+/// None when tmux isn't installed (nothing to list, nothing to stop).
+pub fn cli_sessions() -> Result<Option<Vec<TmuxSession>>, String> {
+    if tmux_path().is_none() {
+        return Ok(None);
+    }
+    tmux_sessions().map(Some)
+}
+
 /// Kill panes' windows (and their client sessions) by name — the orphan
-/// sweep, closing a pane, and ⌘R.
+/// sweep, closing a pane, ⌘R, and the Shell sessions panel's Stop.
 ///
 /// Takes an explicit list rather than a "kill everything" flag: a bulk
 /// action can then only ever reach what the caller actually enumerated.

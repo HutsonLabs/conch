@@ -78,6 +78,11 @@ export function startModel({
   if (anchor) actions.push({ id: "quick-open", label: "Open file…", keys: "⌘O", meta: "" });
   if (anchor && editorHasFile) actions.push({ id: "editor", label: "Show editor", keys: "⌘2", meta: "" });
   actions.push({ id: "add-project", label: "Open project…", keys: "", meta: "" });
+  // Every project's shells together, and where they are stopped
+  // (shellSessionsUi.js). Only once there is more than this workspace's to
+  // see: otherwise the terminal row above already says it all.
+  const total = [...(localCounts ?? new Map()).values()].reduce((s, n) => s + n, 0);
+  if (total > shells) actions.push({ id: "sessions", label: "Shell sessions…", keys: "", meta: shellLabel(total) });
 
   // Other projects: every anchor that isn't this one, with its shell count
   // (busy ones first, otherwise the anchors' own order)...

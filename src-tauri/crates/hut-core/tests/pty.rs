@@ -501,6 +501,37 @@ fn the_shell_outlives_its_pty() {
     p.kill("t1");
 }
 
+/// The Shell sessions panel's list: each pane once, with its project, a pid
+/// and an attached client while its pty is up; stopping one by identity
+/// ends its client (the tab sees an exit, not a lost link) and takes it off
+/// the list, leaving the other running.
+#[test]
+fn sessions_lists_each_pane_and_kill_stops_one() {
+    let srv = Server::new("sessions");
+    assert_eq!(srv.tmux().sessions().unwrap(), [], "no server is an empty list");
+    let (p, rec) = ptys(Some(&srv));
+    let g1 = p.spawn(req("t1", pane("hut_sh_a"))).unwrap();
+    let g2 = p.spawn(req("t2", pane("hut_sh_b"))).unwrap();
+    run(&p, "t1", "echo one-$((1+0))");
+    run(&p, "t2", "echo two-$((1+1))");
+    assert!(saw(&rec, "t1", g1, "one-1"));
+    assert!(saw(&rec, "t2", g2, "two-2"));
+    let list = srv.tmux().sessions().unwrap();
+    let names: Vec<&str> = list.iter().map(|s| s.session.as_str()).collect();
+    assert_eq!(names, ["hut_sh_a", "hut_sh_b"]);
+    for s in &list {
+        assert_eq!(s.project, PROJECT);
+        assert!(s.pid.is_some() && s.activity.is_some() && !s.dead, "{s:?}");
+        assert_eq!(s.clients, 1, "{s:?}");
+    }
+
+    srv.tmux().kill(&["hut_sh_a".to_string()]).unwrap();
+    assert!(exited(&rec, "t1", g1), "the stopped pane's client never exited");
+    let rest: Vec<String> = srv.tmux().sessions().unwrap().into_iter().map(|s| s.session).collect();
+    assert_eq!(rest, ["hut_sh_b"]);
+    p.kill("t2");
+}
+
 /// The shell outlives the process that spawned it: a child test process
 /// spawns a pane and exits without cleaning up; the window is still there,
 /// its shell alive, and a re-attach from here finds its variable.
