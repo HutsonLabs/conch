@@ -25,6 +25,7 @@ import { remoteStatus } from "./remoteUi.js";
 import { connLabel } from "./hostPaths.js";
 import {
   selectedLocation, locationConn, serverMenuEntries, projectMenuModel, projectPickerModel, chooseLocation, activationOps, removal,
+  siblingIds, stepOp, dropOp, applyMove,
 } from "./locations.js";
 import { asButton } from "./a11y.js";
 import { toast, confirmDialog } from "./toast.js";
@@ -620,6 +621,86 @@ async function removeAnchors(ids, extraOps = []) {
   await apply([...ops, ...extraOps]);
 }
 
+/// Reorder the project menu (locations.js stepOp / dropOp): applied here
+/// first so the menu redraws under the gesture, then persisted. Focus follows
+/// the moved chip, so ⌥↑ ⌥↓ can keep going.
+function moveProject(op) {
+  if (!op) return;
+  const refocus = document.activeElement === chipFor(op.id);
+  state = { ...state, anchors: applyMove(state.anchors, op) };
+  render();
+  if (refocus) chipFor(op.id)?.focus();
+  apply([op]);
+}
+
+/// Drag a chip onto a sibling to move it there: the upper half of the chip
+/// under the pointer drops it before that one, the lower half after. Pointer
+/// events, not HTML5 DnD, the same as the file tree's drags (dnd.js): Tauri's
+/// native drag-drop handling owns that channel. Escape cancels.
+function startChipDrag(e, chip, id) {
+  if (e.button !== 0 || e.target.closest("button")) return;
+  const startY = e.clientY;
+  const sibs = new Set(siblingIds(state.anchors, id));
+  let dragging = false;
+  let drop = null; // { targetId, below }
+  let marked = null;
+
+  const mark = (el, below) => {
+    if (marked && marked !== el) marked.classList.remove("drop-before", "drop-after");
+    marked = el;
+    el?.classList.toggle("drop-before", !below);
+    el?.classList.toggle("drop-after", !!below);
+  };
+  const teardown = () => {
+    window.removeEventListener("pointermove", onMove);
+    window.removeEventListener("pointerup", onUp);
+    window.removeEventListener("keydown", onKey, true);
+    if (!dragging) return;
+    mark(null);
+    chip.classList.remove("dragging");
+    // The click this pointerup is about to produce would switch to the
+    // dragged project (and close the menu). Eat exactly that one.
+    const eat = (ev) => {
+      ev.stopPropagation();
+      ev.preventDefault();
+    };
+    window.addEventListener("click", eat, true);
+    setTimeout(() => window.removeEventListener("click", eat, true), 0);
+  };
+  const onMove = (ev) => {
+    if (!dragging) {
+      if (Math.abs(ev.clientY - startY) < 4) return;
+      dragging = true;
+      chip.setPointerCapture?.(e.pointerId);
+      chip.classList.add("dragging");
+    }
+    const over = document.elementFromPoint(ev.clientX, ev.clientY)?.closest?.("#path-menu .anchor-chip[data-id]");
+    if (!over || !sibs.has(over.dataset.id) || over === chip) {
+      drop = null;
+      mark(null);
+      return;
+    }
+    const r = over.getBoundingClientRect();
+    const below = ev.clientY > r.top + r.height / 2;
+    drop = { targetId: over.dataset.id, below };
+    mark(over, below);
+  };
+  const onUp = () => {
+    const d = dragging ? drop : null;
+    teardown();
+    if (d) moveProject(dropOp(state.anchors, id, d.targetId, d.below));
+  };
+  const onKey = (ev) => {
+    if (ev.key !== "Escape" || !dragging) return;
+    ev.stopPropagation();
+    drop = null;
+    teardown();
+  };
+  window.addEventListener("pointermove", onMove);
+  window.addEventListener("pointerup", onUp);
+  window.addEventListener("keydown", onKey, true);
+}
+
 // --- Rendering ---
 
 function renderChip(a, depth) {
@@ -644,12 +725,23 @@ function renderChip(a, depth) {
   chip.appendChild(del);
 
   chip.addEventListener("click", () => setActiveAnchor(a.id));
+  chip.addEventListener("pointerdown", (e) => startChipDrag(e, chip, a.id));
+  // ⌥↑ / ⌥↓ on a focused chip: the menu's Move up / Move down.
+  chip.addEventListener("keydown", (e) => {
+    const delta = e.altKey && { ArrowUp: -1, ArrowDown: 1 }[e.key];
+    if (!delta) return;
+    e.preventDefault();
+    e.stopPropagation();
+    moveProject(stepOp(state.anchors, a.id, delta));
+  });
   // The chip's context menu: the way into the context card, and the recovery
   // path for a "not now" on the anchor-time trust prompt (claudeTrust.js,
   // which never re-fires on its own once declined).
   chip.addEventListener("contextmenu", (e) => {
     e.preventDefault();
     e.stopPropagation();
+    const up = stepOp(state.anchors, a.id, -1);
+    const down = stepOp(state.anchors, a.id, 1);
     showMenu(e.clientX, e.clientY, [
       // "What does the agent in this workspace actually read?" — memory, the
       // CLAUDE.md chain, skills, hooks, MCP. The card reads the ACTIVE anchor,
@@ -674,6 +766,10 @@ function renderChip(a, depth) {
         label: "Stop this project's shells…",
         run: () => window.dispatchEvent(new CustomEvent("sessions-stop-project", { detail: { anchorId: a.id } })),
       },
+      // Sorting the menu (drag a chip, or ⌥↑ ⌥↓ on a focused one, does the
+      // same). Dimmed at either end rather than hidden, so the pair stays put.
+      { label: "Move up", disabled: !up, keepsDropdown: true, run: () => moveProject(up) },
+      { label: "Move down", disabled: !down, keepsDropdown: true, run: () => moveProject(down) },
       {
         label: "Trust folder for Claude",
         run: async () => {

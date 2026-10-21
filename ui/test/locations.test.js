@@ -17,6 +17,10 @@ import {
   activationOps,
   removal,
   projectPickerModel,
+  siblingIds,
+  stepOp,
+  dropOp,
+  applyMove,
 } from "../src/locations.js";
 
 const BOX = { host: "box", user: "dev", port: 22 };
@@ -319,4 +323,53 @@ test("⌘P's query matches the name first, then host and path", () => {
   expect(m.sel).toBe(0);
   expect(projectPickerModel(state(), "box", L).rows.map((r) => r.anchor.id)).toEqual(["b1", "b1w", "b2"]);
   expect(projectPickerModel(state({ activeAnchorId: "b1" }), "open", L).rows[0].title).toBe("Open folder on box…");
+});
+
+// Sorting the project menu (owner request 2026-10-21: "sort project from the
+// chip menu. drag and drop or up and down arrows").
+const ids = (anchors) => anchors.map((a) => a.id);
+const moved = (anchors, op) => ids(applyMove(anchors, op));
+
+test("a project sorts only among the projects listed with it", () => {
+  const { anchors } = state();
+  expect(siblingIds(anchors, "l1")).toEqual(["l1", "l2"]);
+  expect(siblingIds(anchors, "b2")).toEqual(["b1", "b2"]);
+  expect(siblingIds(anchors, "l1w")).toEqual(["l1w"]);
+  expect(siblingIds(anchors, "gone")).toEqual([]);
+});
+
+test("Move up / Move down step one place, and do nothing at either end", () => {
+  const { anchors } = state();
+  expect(stepOp(anchors, "l2", -1)).toEqual({ op: "move", id: "l2", before: "l1" });
+  expect(moved(anchors, stepOp(anchors, "l2", -1))).toEqual(["l2", "l1", "l1w", "b1", "b1w", "b2"]);
+  // Down past a sibling lands right after it, ahead of the next location's.
+  expect(moved(anchors, stepOp(anchors, "l1", 1))).toEqual(["l1w", "l2", "l1", "b1", "b1w", "b2"]);
+  expect(projectMenuModel({ ...state(), anchors: applyMove(anchors, stepOp(anchors, "l1", 1)) }, L).items.map((i) => i.anchor.id))
+    .toEqual(["l2", "l1", "l1w"]);
+  // The last anchor in the doc moves last.
+  expect(stepOp(anchors, "b1", 1)).toEqual({ op: "move", id: "b1", before: null });
+  expect(stepOp(anchors, "l1", -1)).toBeNull();
+  expect(stepOp(anchors, "l2", 1)).toBeNull();
+  expect(stepOp(anchors, "l1w", 1)).toBeNull();
+  expect(stepOp(anchors, "gone", 1)).toBeNull();
+});
+
+test("dropping a chip on a sibling's upper half lands before it, lower half after", () => {
+  const anchors = [local("a"), local("b"), local("c"), onBox("x")];
+  expect(moved(anchors, dropOp(anchors, "c", "a", false))).toEqual(["c", "a", "b", "x"]);
+  expect(moved(anchors, dropOp(anchors, "a", "b", true))).toEqual(["b", "a", "c", "x"]);
+  expect(moved(anchors, dropOp(anchors, "a", "c", true))).toEqual(["b", "c", "a", "x"]);
+  // Where it already is, onto itself, or onto another location's: nothing.
+  expect(dropOp(anchors, "a", "b", false)).toBeNull();
+  expect(dropOp(anchors, "b", "a", true)).toBeNull();
+  expect(dropOp(anchors, "a", "a", true)).toBeNull();
+  expect(dropOp(anchors, "a", "x", false)).toBeNull();
+});
+
+test("a move applies like anchors.rs: unknown before goes last, unknown id changes nothing", () => {
+  const anchors = [local("a"), local("b"), local("c")];
+  expect(moved(anchors, { id: "a", before: "gone" })).toEqual(["b", "c", "a"]);
+  expect(moved(anchors, { id: "a", before: null })).toEqual(["b", "c", "a"]);
+  expect(moved(anchors, { id: "gone", before: "a" })).toEqual(["a", "b", "c"]);
+  expect(moved(anchors, { id: "b", before: "b" })).toEqual(["a", "b", "c"]);
 });

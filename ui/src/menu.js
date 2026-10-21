@@ -51,7 +51,11 @@ export function showMenu(x, y, entries, dismissed = null) {
     } else {
       b.textContent = entry.label;
     }
-    b.addEventListener("click", () => {
+    b.addEventListener("click", (ev) => {
+      // A row that acts in place (a project chip's Move up / Move down) keeps
+      // its click from reaching the window, whose listeners would close the
+      // titlebar dropdown the menu was opened from.
+      if (entry.keepsDropdown) ev.stopPropagation();
       // Chosen, not dismissed: drop the cancel callback before closeMenu runs
       // it, or picking a row would answer the caller twice.
       onDismiss = null;

@@ -7,7 +7,7 @@
 //  - the doc lives in one in-process store (AnchorStore) behind a mutex, so
 //    every surface (GUI webview + serve-web browsers via web/dispatch) goes
 //    through the same serialized path;
-//  - clients mutate via `anchors_apply` ops (upsert / patch / remove /
+//  - clients mutate via `anchors_apply` ops (upsert / patch / remove / move /
 //    setActive, upsertServer / removeServer for the saved remote servers the
 //    titlebar's server menu lists, setLocation for the location selected
 //    there — "local" or a server's key — so standing in No project on a
@@ -272,6 +272,30 @@ fn apply_ops(
                 arr.retain(|a| {
                     a["id"].as_str().map(|id| !ids.iter().any(|x| x == id)).unwrap_or(true)
                 });
+            }
+            // Reorder (the project menu lists anchors in doc order): `id`
+            // lands just before `before`, or last when `before` is null or
+            // gone. An id another client already removed is dropped
+            // silently, like a patch.
+            "move" => {
+                let id = op.get("id").and_then(|i| i.as_str()).ok_or("move: missing id")?;
+                let id = alias.get(id).cloned().unwrap_or_else(|| id.to_string());
+                let before = op
+                    .get("before")
+                    .and_then(|b| b.as_str())
+                    .map(|b| alias.get(b).cloned().unwrap_or_else(|| b.to_string()));
+                if before.as_deref() == Some(id.as_str()) {
+                    continue;
+                }
+                let arr = doc["anchors"].as_array_mut().unwrap();
+                let Some(from) = arr.iter().position(|a| a["id"].as_str() == Some(&id)) else {
+                    continue;
+                };
+                let anchor = arr.remove(from);
+                let to = before
+                    .and_then(|b| arr.iter().position(|a| a["id"].as_str() == Some(&b)))
+                    .unwrap_or(arr.len());
+                arr.insert(to, anchor);
             }
             "setActive" => {
                 let mut id = op.get("id").cloned().unwrap_or(Value::Null);
@@ -1460,5 +1484,36 @@ mod tests {
         // Malformed, and the batch fails whole.
         assert!(apply_ops(&mut doc, &[json!({ "op": "setLocation", "location": 7 })]).is_err());
         assert!(apply_ops(&mut doc, &[json!({ "op": "setLocation" })]).is_err());
+    }
+
+    /// move reorders the doc (the project menu's order): `id` lands just
+    /// before `before`, or last when `before` is null or names nothing. A
+    /// removed id is a no-op, and a minted id that collapsed follows its alias.
+    #[test]
+    fn move_reorders_before_a_neighbour_or_last() {
+        let mut doc = default_doc();
+        let ids = |doc: &Value| -> Vec<String> {
+            doc["anchors"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap().to_string()).collect()
+        };
+        let ups: Vec<Value> = ["a", "b", "c", "d"].iter().map(|i| json!({ "op": "upsert", "anchor": anchor(i) })).collect();
+        apply_ops(&mut doc, &ups).unwrap();
+
+        apply_ops(&mut doc, &[json!({ "op": "move", "id": "d", "before": "b" })]).unwrap();
+        assert_eq!(ids(&doc), ["a", "d", "b", "c"]);
+        apply_ops(&mut doc, &[json!({ "op": "move", "id": "a", "before": null })]).unwrap();
+        assert_eq!(ids(&doc), ["d", "b", "c", "a"]);
+        apply_ops(&mut doc, &[json!({ "op": "move", "id": "b", "before": "gone" })]).unwrap();
+        assert_eq!(ids(&doc), ["d", "c", "a", "b"]);
+        apply_ops(&mut doc, &[json!({ "op": "move", "id": "gone", "before": "d" })]).unwrap();
+        apply_ops(&mut doc, &[json!({ "op": "move", "id": "c", "before": "c" })]).unwrap();
+        assert_eq!(ids(&doc), ["d", "c", "a", "b"]);
+
+        // A twin upsert collapses onto "a"; a move by the minted id follows.
+        let twin = json!({ "id": "minted", "path": "/w/a", "agentId": null });
+        apply_ops(&mut doc, &[json!({ "op": "upsert", "anchor": twin }), json!({ "op": "move", "id": "minted", "before": "d" })])
+            .unwrap();
+        assert_eq!(ids(&doc), ["a", "d", "c", "b"]);
+
+        assert!(apply_ops(&mut doc, &[json!({ "op": "move" })]).is_err());
     }
 }

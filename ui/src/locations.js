@@ -223,3 +223,68 @@ export function removal(state, ids, now) {
     : after.anchors;
   return { ...after, anchors, activeAnchorId: to.id, location: to.location, ops: [remove, ...ops] };
 }
+
+// --- Reordering --------------------------------------------------------------
+//
+// The project menu lists projects in doc order, so sorting it is moving an
+// anchor in that order (the chip menu's Move up / Move down, ⌥↑ / ⌥↓ on a
+// focused chip, or dragging a chip onto another). A project moves only among
+// its siblings — the same location's projects, or the same parent's
+// worktrees — since those are all the menu shows together. One move is one
+// `{ op: "move", id, before }` (anchors.rs): `id` lands just before anchor
+// `before`, or last for null. Addressed by neighbour rather than by index, so
+// it still lands sensibly on a doc another client has changed meanwhile.
+
+/// The anchors listed together with `a` in the project menu, in doc order.
+function siblingsOf(anchors, a) {
+  const key = locationKey(a.connection);
+  const parent = a.parentId ?? null;
+  return anchors.filter((x) => (x.parentId ?? null) === parent && locationKey(x.connection) === key);
+}
+
+/// The ids `id` can be reordered among (itself included), in menu order.
+export function siblingIds(anchors, id) {
+  const a = anchors.find((x) => x.id === id);
+  return a ? siblingsOf(anchors, a).map((x) => x.id) : [];
+}
+
+/// The move op that puts `id` at index `to` among its siblings (clamped), or
+/// null when that leaves it where it is.
+export function placeOp(anchors, id, to) {
+  const a = anchors.find((x) => x.id === id);
+  if (!a) return null;
+  const sibs = siblingsOf(anchors, a);
+  const rest = sibs.filter((x) => x !== a);
+  const at = Math.max(0, Math.min(to, rest.length));
+  if (at === sibs.indexOf(a)) return null;
+  if (at < rest.length) return { op: "move", id, before: rest[at].id };
+  // Last among its siblings: just after the last of them, wherever that is.
+  const others = anchors.filter((x) => x !== a);
+  return { op: "move", id, before: others[others.indexOf(rest.at(-1)) + 1]?.id ?? null };
+}
+
+/// Move up (`delta` -1) or down (+1) one place among its siblings.
+export function stepOp(anchors, id, delta) {
+  const at = siblingIds(anchors, id).indexOf(id);
+  return at < 0 ? null : placeOp(anchors, id, at + delta);
+}
+
+/// Dropping `id` on sibling `targetId`'s upper (`below` false) or lower half.
+/// Null for a target that isn't a sibling, or a drop that moves nothing.
+export function dropOp(anchors, id, targetId, below) {
+  if (id === targetId) return null;
+  const rest = siblingIds(anchors, id).filter((x) => x !== id);
+  const at = rest.indexOf(targetId);
+  return at < 0 ? null : placeOp(anchors, id, at + (below ? 1 : 0));
+}
+
+/// A move op applied to an anchors list, exactly as anchors.rs applies it: an
+/// unknown `id` changes nothing, an unknown `before` sends it last.
+export function applyMove(anchors, { id, before }) {
+  const a = anchors.find((x) => x.id === id);
+  if (!a || before === id) return anchors;
+  const out = anchors.filter((x) => x !== a);
+  const at = out.findIndex((x) => x.id === before);
+  out.splice(at < 0 ? out.length : at, 0, a);
+  return out;
+}

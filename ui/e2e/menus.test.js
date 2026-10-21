@@ -284,6 +284,50 @@ describe.skipIf(!ready)("titlebar menus: server menu lists every location, proje
     }
   }, T);
 
+  // Sorting the project menu (2026-10-21): Move up / Move down in a chip's
+  // menu, ⌥↑ ⌥↓ on a focused chip, or dragging a chip onto another.
+  test("projects sort from the chip menu, the keyboard, and by dragging", async () => {
+    const ui = await boot({ anchors: [...ANCHORS, { id: "l3", path: "/Users/me/blog" }] });
+    try {
+      expect((await projectMenu(ui)).ids).toEqual(["l1", "l2", "l3"]);
+      const ids = () => ui.page.evaluate(() =>
+        [...document.querySelectorAll("#path-menu .anchor-chip[data-id]")].map((c) => c.dataset.id));
+      const chip = (id) => ui.page.locator(`#path-menu .anchor-chip[data-id="${id}"]`);
+
+      // The first chip's Move up is dimmed; Move down swaps it with the next.
+      await chip("l1").click({ button: "right" });
+      expect(await ui.page.locator(".tree-menu button", { hasText: "Move up" }).isDisabled()).toBe(true);
+      await ui.page.locator(".tree-menu button", { hasText: "Move down" }).click();
+      expect(await ids()).toEqual(["l2", "l1", "l3"]);
+      expect(ui.ops()).toContainEqual({ op: "move", id: "l1", before: "l3" });
+      expect(await ui.page.locator("#path-menu.open").count()).toBe(1);
+
+      // ⌥↑ on the focused chip moves it back up, and focus stays with it.
+      await chip("l1").focus();
+      await ui.page.keyboard.press("Alt+ArrowUp");
+      expect(await ids()).toEqual(["l1", "l2", "l3"]);
+      expect(await ui.page.evaluate(() => document.activeElement?.dataset?.id)).toBe("l1");
+
+      // Drag blog onto the upper half of site: it lands first, the menu stays
+      // open, and the drop doesn't switch projects.
+      const from = await chip("l3").boundingBox();
+      const to = await chip("l1").boundingBox();
+      await ui.page.mouse.move(from.x + 20, from.y + from.height / 2);
+      await ui.page.mouse.down();
+      await ui.page.mouse.move(to.x + 20, to.y + to.height / 2, { steps: 4 });
+      await ui.page.mouse.move(to.x + 20, to.y + to.height * 0.25, { steps: 2 });
+      expect(await chip("l1").getAttribute("class")).toContain("drop-before");
+      await ui.page.mouse.up();
+      expect(await ids()).toEqual(["l3", "l1", "l2"]);
+      expect(ui.ops()).toContainEqual({ op: "move", id: "l3", before: "l1" });
+      expect(await ui.page.locator("#path-menu.open").count()).toBe(1);
+      expect(await ui.page.textContent("#status-path-text")).toBe("site");
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("removing the project you stand on keeps you on its server, in its next most recent project", async () => {
     const ui = await boot({ activeAnchorId: "b2" });
     try {
