@@ -27,6 +27,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+source "$ROOT/scripts/lib/runner-only.sh"
 USAGE="usage: scripts/build-linux.sh <version> [amd64|arm64]"
 VERSION="${1:?$USAGE}"
 ARCHES="${2:-amd64 arm64}"

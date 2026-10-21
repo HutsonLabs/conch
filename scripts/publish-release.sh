@@ -37,6 +37,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+source "$ROOT/scripts/lib/runner-only.sh"
 USAGE="usage: scripts/publish-release.sh [--dry-run] <version>"
 # Arguments are parsed in full before anything runs: a misplaced or mistyped
 # flag must never fall through to a real publish.

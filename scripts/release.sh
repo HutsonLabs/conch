@@ -11,6 +11,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+source "$ROOT/scripts/lib/runner-only.sh"
 CONF="$ROOT/src-tauri/tauri.conf.json"
 CARGO="$ROOT/src-tauri/Cargo.toml"
 CURRENT="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$CONF")"

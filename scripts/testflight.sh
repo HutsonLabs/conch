@@ -72,6 +72,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+source "$ROOT/scripts/lib/runner-only.sh"
 cd "$ROOT"
 
 DRY_RUN=0
