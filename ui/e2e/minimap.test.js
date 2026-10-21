@@ -56,10 +56,16 @@ describe.skipIf(!ready)("editor minimap", () => {
     try {
       await ui.open(CODE);
       await ui.page.waitForSelector("#editor-host .cm-editor.cm-has-minimap .cm-minimap");
+      // Sized and painted can land in different frames (the spacer runner
+      // under launchd read a sized, still-blank canvas): wait for the ink.
       await ui.page.waitForFunction(() => {
         const c = document.querySelector("#editor-host .cm-minimap");
-        return c && c.width > 0;
-      });
+        if (!c || !c.width) return false;
+        const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+        let n = 0;
+        for (let i = 3; i < d.length; i += 4) if (d[i]) n++;
+        return n > 500;
+      }).catch(() => {});
       expect(await inked(ui)).toBeGreaterThan(500);
       // The text column stops where the strip starts.
       const geo = await ui.page.evaluate(() => {
