@@ -59,7 +59,7 @@ termhut-wsl.cmd -Distro AlmaLinux-9
 
 .EXAMPLE
 # Without a local copy (termhut-wsl.sh is fetched from the same release):
-& ([scriptblock]::Create((irm https://github.com/HutsonLabs/termhut.hutsonlabs.com/releases/latest/download/termhut-wsl.ps1)))
+& ([scriptblock]::Create((irm https://termhut.hutsonlabs.com/releases/latest/download/termhut-wsl.ps1)))
 #>
 [CmdletBinding()]
 param(
@@ -76,7 +76,7 @@ param(
 # Not 'Stop': 5.1 turns a native command's stderr into terminating errors.
 # Every wsl.exe call checks $LASTEXITCODE instead.
 $ErrorActionPreference = 'Continue'
-$Mirror = 'HutsonLabs/termhut.hutsonlabs.com'
+$Site = 'https://termhut.hutsonlabs.com'
 # Otherwise wsl.exe's own messages (-l, errors) come back as UTF-16.
 $env:WSL_UTF8 = '1'
 
@@ -184,7 +184,7 @@ if (-not $PSScriptRoot -or -not (Test-Path $src)) {
     $src = Join-Path $dir 'termhut-wsl.sh'
     $tag = if ($Version) { "download/v$Version" } else { 'latest/download' }
     Write-Host "==> fetching termhut-wsl.sh"
-    Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -OutFile $src "https://github.com/$Mirror/releases/$tag/termhut-wsl.sh"
+    Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -OutFile $src "$Site/releases/$tag/termhut-wsl.sh"
 }
 # --cd takes the Windows path, so a user folder with spaces never has to pass
 # through a shell word.

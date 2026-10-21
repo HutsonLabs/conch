@@ -222,10 +222,12 @@ jobs:
           git push origin HEAD:main "v$VERSION"
 
       # Uploads dmg + updater tarball + latest.json + the hut-server assets
-      # and manifest to the public mirror on GitHub.
+      # and manifest to the release mirror on GitHub, and to this repo's
+      # releases (the release of record) when SPACES_TOKEN is set.
       - name: publish dmg
         env:
           GITHUB_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          SPACES_TOKEN: ${{ secrets.SPACES_TOKEN }}
           VERSION: ${{ steps.cut.outputs.version }}
           HUT_SKIP_LINUX: 1
         run: |

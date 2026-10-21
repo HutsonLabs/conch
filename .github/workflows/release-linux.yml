@@ -228,8 +228,12 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           API="https://api.github.com/repos/${RELEASES_REPO}"
           AUTH="Authorization: token $TOKEN"
-          if ! curl -fsSL -o latest.json \
-               "https://github.com/${RELEASES_REPO}/releases/download/$GITHUB_REF_NAME/latest.json"; then
+          # Through the API with the token: the mirror is private, so the
+          # public download URL 404s.
+          ID="$(curl -fsSL -H "$AUTH" "$API/releases/tags/$GITHUB_REF_NAME" \
+            | jq -r '.assets[]? | select(.name == "latest.json") | .id')" || ID=""
+          if [ -z "$ID" ] || ! curl -fsSL -H "$AUTH" -H "Accept: application/octet-stream" -o latest.json \
+               "$API/releases/assets/$ID"; then
             echo "no latest.json on $GITHUB_REF_NAME yet — publish-release.sh will add the packages"
             exit 0
           fi

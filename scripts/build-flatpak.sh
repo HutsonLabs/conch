@@ -24,7 +24,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="${1:?usage: scripts/build-flatpak.sh <version> [amd64|arm64]}"
 APP_ID=com.hutsonlabs.termhut
-MIRROR=HutsonLabs/termhut.hutsonlabs.com
+SITE=https://termhut.hutsonlabs.com
 
 [[ "$(uname -s)" == Linux ]] || {
   echo "flatpak-builder is linux-only — run this on a linux host or in CI" >&2
@@ -49,7 +49,7 @@ if [[ -f "$DEB" ]]; then
   echo "==> using staged $(basename "$DEB")"
   cp "$DEB" "$ROOT/flatpak/deb/term.hut.deb"
 else
-  URL="https://github.com/$MIRROR/releases/download/v${VERSION}/term.hut_${VERSION}_${DEB_ARCH}.deb"
+  URL="$SITE/releases/download/v${VERSION}/term.hut_${VERSION}_${DEB_ARCH}.deb"
   echo "==> fetching $URL"
   curl -fsSL -o "$ROOT/flatpak/deb/term.hut.deb" "$URL"
 fi

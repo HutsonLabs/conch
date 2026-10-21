@@ -32,7 +32,7 @@
 set -euo pipefail
 
 APP_ID=com.hutsonlabs.termhut
-MIRROR=HutsonLabs/termhut.hutsonlabs.com
+SITE=https://termhut.hutsonlabs.com
 WEB_DIR="$HOME/.term.hut/web"
 STATE_FILE="$WEB_DIR/state.json"
 TOKEN_FILE="$WEB_DIR/token"
@@ -203,8 +203,8 @@ ensure_system_bus() {
 latest_version() {
   # The redirect target of releases/latest names the tag; no API rate limit.
   local url
-  url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$MIRROR/releases/latest") ||
-    die "can't reach github.com"
+  url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$SITE/releases/latest") ||
+    die "can't reach termhut.hutsonlabs.com"
   url=${url##*/}
   printf '%s\n' "${url#v}"
 }
@@ -241,7 +241,7 @@ cmd_install() {
   local bundle="$tmp/term.hut_${want}_${arch}.flatpak"
   say "downloading term.hut $want ($arch)"
   curl -fL --progress-bar -o "$bundle" \
-    "https://github.com/$MIRROR/releases/download/v$want/term.hut_${want}_${arch}.flatpak" ||
+    "$SITE/releases/download/v$want/term.hut_${want}_${arch}.flatpak" ||
     { rm -rf "$tmp"; die "no $arch Flatpak for $want on the release mirror"; }
 
   # A running server would keep serving the old build.

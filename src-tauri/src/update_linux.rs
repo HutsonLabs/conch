@@ -19,10 +19,10 @@
 
 use tauri::AppHandle;
 
-const RELEASES: &str = "https://github.com/HutsonLabs/termhut.hutsonlabs.com/releases";
+const RELEASES: &str = "https://termhut.hutsonlabs.com/releases";
 const AUR_PACKAGE: &str = "term-hut-bin";
 const INSTALLER: &str =
-    "https://github.com/HutsonLabs/termhut.hutsonlabs.com/releases/latest/download/termhut-install.sh";
+    "https://termhut.hutsonlabs.com/releases/latest/download/termhut-install.sh";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Delivery {

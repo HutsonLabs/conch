@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install or update term.hut on Linux with the system's own package manager:
 #
-#   curl -fsSL https://github.com/HutsonLabs/termhut.hutsonlabs.com/releases/latest/download/termhut-install.sh | sh
+#   curl -fsSL https://termhut.hutsonlabs.com/releases/latest/download/termhut-install.sh | sh
 #
 #   Debian, Ubuntu, Mint, Pop!_OS   the deb, through apt
 #   Fedora, RHEL-likes              the rpm, through dnf
@@ -21,7 +21,7 @@
 # POSIX sh, not bash: it is piped into whatever `sh` the distro has.
 set -eu
 
-MIRROR=HutsonLabs/termhut.hutsonlabs.com
+SITE=https://termhut.hutsonlabs.com
 
 say() { printf '==> %s\n' "$*"; }
 die() { printf 'termhut-install: %s\n' "$*" >&2; exit 1; }
@@ -43,11 +43,11 @@ esac
 if [ -n "${TERMHUT_VERSION:-}" ]; then
   VERSION=$TERMHUT_VERSION
 else
-  url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$MIRROR/releases/latest") ||
-    die "can't reach github.com"
+  url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$SITE/releases/latest") ||
+    die "can't reach termhut.hutsonlabs.com"
   VERSION=${url##*/v}
 fi
-DOWNLOADS="https://github.com/$MIRROR/releases/download/v$VERSION"
+DOWNLOADS="$SITE/releases/download/v$VERSION"
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -84,7 +84,7 @@ elif command -v zypper >/dev/null; then
   # The rpm carries the updater's signature, not an rpm GPG one.
   $SUDO zypper --non-interactive install --allow-unsigned-rpm "$TMP/$PKG"
 else
-  die "no apt, dnf, zypper or pacman here; the release page has a Flatpak: https://github.com/$MIRROR/releases/tag/v$VERSION"
+  die "no apt, dnf, zypper or pacman here; the release page has a Flatpak: $SITE/releases/tag/v$VERSION"
 fi
 
 say "installed term.hut $VERSION -- launch it from your app menu, or run: term-hut"
