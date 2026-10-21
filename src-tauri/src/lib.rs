@@ -22,6 +22,7 @@ mod claude;
 mod cli;
 mod complete;
 mod crash;
+mod hang;
 #[cfg(target_os = "linux")]
 mod desktop_chrome;
 mod disclaim;
@@ -1322,15 +1323,26 @@ pub(crate) fn fs_watch_for_client(
 /// paths on fs://changed, so the sidebar can re-list just those. GUI webview
 /// entry point; browsers reach fs_watch_for_client through web dispatch with
 /// their own client id.
+///
+/// Queued (WatchQueue), not run here: this is a main-thread command, and the
+/// re-root it does on every workspace switch starts one FSEvents stream and
+/// stops another — work the main thread has no business waiting on.
 #[tauri::command]
 fn fs_watch(
     app: tauri::AppHandle,
     webview: tauri::Webview,
-    state: State<'_, TreeWatch>,
+    queue: State<'_, WatchQueue>,
     path: String,
     conn: Option<SshConn>,
 ) -> Result<(), String> {
-    fs_watch_for_client(app, &state, &gui_client_id(webview.label()), path, conn)
+    let client = gui_client_id(webview.label());
+    queue.run(move || {
+        let state = app.state::<TreeWatch>();
+        if let Err(e) = fs_watch_for_client(app.clone(), &state, &client, path, conn) {
+            eprintln!("fs_watch: {e}");
+        }
+    });
+    Ok(())
 }
 
 /// Command + WS-dispatch shared path: drop `client`'s recursive tree watcher,
@@ -1342,9 +1354,11 @@ pub(crate) fn fs_unwatch_for_client(state: &TreeWatch, client: &str) {
 /// Stop watching the tree root (sidebar closed or anchor cleared). GUI webview
 /// entry point; browsers reach fs_unwatch_for_client through web dispatch with
 /// their own client id.
+/// Queued behind any fs_watch before it, as fs_watch says.
 #[tauri::command]
-fn fs_unwatch(webview: tauri::Webview, state: State<'_, TreeWatch>) -> Result<(), String> {
-    fs_unwatch_for_client(&state, &gui_client_id(webview.label()));
+fn fs_unwatch(app: tauri::AppHandle, webview: tauri::Webview, queue: State<'_, WatchQueue>) -> Result<(), String> {
+    let client = gui_client_id(webview.label());
+    queue.run(move || fs_unwatch_for_client(&app.state::<TreeWatch>(), &client));
     Ok(())
 }
 
@@ -1368,14 +1382,49 @@ pub(crate) fn fs_watch_files_for_client(
 /// set drops the watcher. Remote buffers are never registered here: an SSH
 /// workspace's files are its hut-server's to watch. GUI webview entry point; browsers
 /// reach fs_watch_files_for_client through web dispatch with their client id.
+/// Queued, as fs_watch says: each set replaces the last, so they must land in
+/// the order they were sent.
 #[tauri::command]
 fn fs_watch_files(
     app: tauri::AppHandle,
     webview: tauri::Webview,
-    state: State<'_, TreeWatch>,
+    queue: State<'_, WatchQueue>,
     paths: Vec<String>,
 ) -> Result<(), String> {
-    fs_watch_files_for_client(app, &state, &gui_client_id(webview.label()), paths)
+    let client = gui_client_id(webview.label());
+    queue.run(move || {
+        let state = app.state::<TreeWatch>();
+        if let Err(e) = fs_watch_files_for_client(app.clone(), &state, &client, paths) {
+            eprintln!("fs_watch_files: {e}");
+        }
+    });
+    Ok(())
+}
+
+/// The GUI's watcher registrations, run off the main thread on one worker, in
+/// the order they were sent. fs_watch / fs_unwatch / fs_watch_files are
+/// fire-and-forget from the page and must land in order (an unwatch overtaking
+/// the watch after it would leave the tree blind), which is what kept them on
+/// the main thread; this keeps the order and frees the thread.
+pub(crate) struct WatchQueue(Mutex<std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>>);
+
+impl WatchQueue {
+    fn new() -> WatchQueue {
+        let (tx, rx) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
+        let spawned = std::thread::Builder::new().name("watch-queue".into()).spawn(move || {
+            for job in rx {
+                crash::guard("a watcher registration", job);
+            }
+        });
+        if let Err(e) = spawned {
+            eprintln!("watch queue failed to start: {e}");
+        }
+        WatchQueue(Mutex::new(tx))
+    }
+
+    fn run(&self, job: impl FnOnce() + Send + 'static) {
+        let _ = self.0.lock().unwrap().send(Box::new(job));
+    }
 }
 
 /// Read a text file for the editor pane. Caps size and rejects non-UTF-8
@@ -2785,6 +2834,8 @@ pub fn run() {
             // So the manager can announce connect/disconnect on `ssh://state`.
             app.state::<ssh::SshManager>().set_app(app.handle().clone());
             app.manage(TreeWatch::default());
+            app.manage(WatchQueue::new());
+            app.manage(hang::Pulse::default());
             app.manage(worktrees::WatchState::default());
             app.manage(ide::IdePending::default());
             app.manage(lsp::LspState::default());
@@ -2808,6 +2859,9 @@ pub fn run() {
             #[cfg(desktop)]
             app.manage(quick::QuickState::default());
             app.manage(complete::CompleteState::default());
+            // Freezes get written down while they happen (hang.rs).
+            #[cfg(desktop)]
+            hang::start(app.handle().clone());
             // The IDE websocket is for a local `claude` (and a remote one's
             // reverse forward back to it); a phone runs neither.
             #[cfg(desktop)]
@@ -2907,6 +2961,7 @@ pub fn run() {
             fs_watch,
             fs_unwatch,
             fs_watch_files,
+            hang::ui_heartbeat,
             fs_read_text,
             fs_write_text,
             history_list,

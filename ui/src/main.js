@@ -1,4 +1,4 @@
-import { invoke, listen, forThisWindow } from "./tauri.js";
+import { invoke, listen, forThisWindow, inApp } from "./tauri.js";
 import { gitWatches, initTree, setFilesSidebar, syncOpenDirs } from "./tree.js";
 import { initDnd } from "./dnd.js";
 import { initNewAgent } from "./newAgent.js";
@@ -82,6 +82,7 @@ import { initNativeMenuGuard } from "./menu.js";
 import { resetTarget, reconnectWorkspace } from "./reset.js";
 import { initPorts } from "./portsUi.js";
 import { isMobile, isPhone, isIpad } from "./platform.js";
+import { initHangWatch } from "./hangWatch.js";
 
 // The phone layout (html.mobile, mobileUi.js), once it is up: it owns which
 // pane is on screen, so the panel calls below hand it their wishes.
@@ -450,6 +451,7 @@ async function bootstrap() {
   );
   initNativeMenuGuard(); // keep the webview's Reload out of every right-click
   initLinks(); // delegated <a> handler — every panel's links open externally
+  initHangWatch({ invoke, inApp }); // the page's heartbeat for the freeze watchdog (hang.rs)
   // Desktop: up to four panels of mixed tabs (panels.js), built before the
   // engines so their strips have somewhere to go. The phone keeps one pane;
   // the iPad has the one panel (panels.js MAX_PANELS).

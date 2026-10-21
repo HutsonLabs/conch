@@ -56,7 +56,7 @@ pub fn guard<R>(what: &str, f: impl FnOnce() -> R) -> Option<R> {
 
 /// `<logs>`: `~/Library/Logs/term-hut` on macOS, `<data>/logs` elsewhere
 /// (hut-server's paths::logs_dir). None on a phone, which has no logs to read.
-fn logs_dir() -> Option<PathBuf> {
+pub(crate) fn logs_dir() -> Option<PathBuf> {
     if cfg!(mobile) {
         return None;
     }
@@ -86,7 +86,7 @@ fn format_entry(at: SystemTime, thread: &str, location: &str, message: &str, bac
 }
 
 /// `2026-10-17T04:45:54Z`.
-fn utc(at: SystemTime) -> String {
+pub(crate) fn utc(at: SystemTime) -> String {
     let secs = at.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let (days, rem) = (secs / 86_400, secs % 86_400);
     // Howard Hinnant's civil_from_days.

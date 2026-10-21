@@ -90,6 +90,7 @@ import {
 import { mintPaneKey } from "./shellKeys.js";
 import { isMobile } from "./platform.js";
 import { buildPreamble } from "./shellRestore.js";
+import { crumb } from "./hangWatch.js";
 import {
   initShellPersistence, shellsReady, hostReady, sessionFor, projectFor, wasLiveAtBoot,
   loadSnapshot, saveSnapshot, dropShell, resetSession,
@@ -2090,6 +2091,7 @@ async function spawn(pane, preamble = null, { at = anchor, rethrow = false } = {
   // Which workspace this shell belongs to — a reconnect must reach the same
   // one even if the pane has been parked behind another since.
   pane.anchor = at;
+  crumb(`spawn ${pane.id}${session ? ` tmux ${session}` : ""} in ${at?.path ?? "~"}`);
   try {
     // The pixel size has to be on the PTY from the start: a tmux client
     // reads it once, as it attaches (termImages.js ptyPixels).
@@ -2121,7 +2123,9 @@ async function spawn(pane, preamble = null, { at = anchor, rethrow = false } = {
       project: projectFor(at),
     });
     pane.gate.settle(token, gen);
+    crumb(`spawned ${pane.id} gen ${gen}`);
   } catch (e) {
+    crumb(`spawn ${pane.id} failed: ${e}`);
     if (!pane.gate.isCurrent(token)) return;
     if (rethrow) throw e;
     pane.term.write(`\r\n[terminal error: ${e}]\r\n`);
@@ -2188,6 +2192,7 @@ async function wire(tab, pane) {
       // and go get it back (linkWatch.js). Only the first report of a dead
       // link captures the screen — a failed attempt's own exit must not
       // capture the half-drawn one it left behind.
+      crumb(`exit ${pane.id}${e.payload?.lost ? " (link lost)" : ""}`);
       if (e.payload?.lost) {
         if (!pane.link.active) pane.lostKept = captureBuffer(pane.term, { tmux: !!pane.tmux });
         pane.link.lost();
@@ -2889,6 +2894,7 @@ export async function setAnchor(next) {
   anchorKey = key;
   anchor = next;
   const epoch = ++anchorEpoch;
+  crumb(`switch to ${next?.path ?? "no project"} (epoch ${epoch})`);
 
   // A teardown/repark failure must not block the rebuild below: `anchor` is
   // already updated, so bailing here would leave the pane wired to the
@@ -2915,6 +2921,7 @@ export async function setAnchor(next) {
         retained.delete(key);
         tabs = entry.tabs;
         restoredTab = tabs.find((t) => t.tid === entry.activeTid) ?? tabs[0];
+        crumb(`restore parked ${tabs.length} tab(s)`);
         activate(restoredTab); // re-adds WebGL, refits, repaints the strip
       }
     }
@@ -2931,6 +2938,7 @@ export async function setAnchor(next) {
   // it's on screen, though — focusing a hidden xterm would swallow the
   // keystrokes meant for the pane the user is actually looking at.
   if (isVisible()) focusedPaneOf(active)?.term.focus();
+  crumb(`switch ${epoch} done`);
 }
 
 // --- Tier 1: scrollback snapshots ---
