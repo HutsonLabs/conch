@@ -2946,6 +2946,8 @@ pub fn run() {
             #[cfg(desktop)]
             shells::tmux_kill,
             #[cfg(desktop)]
+            shells::tmux_sessions,
+            #[cfg(desktop)]
             shells::tmux_capture,
             shells::tmux_probe_remote,
             shells::tmux_style_remote,

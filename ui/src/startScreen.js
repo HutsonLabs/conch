@@ -60,7 +60,10 @@ const ACTIONS = {
   editor: () => api.showPanel("editor"),
   "quick-open": () => api.quickOpen(),
   "add-project": () => addFolder(),
+  sessions: () => openSessions(),
 };
+
+const openSessions = () => window.dispatchEvent(new CustomEvent("sessions-open"));
 
 /// Shell counts for every host an anchor lives on: the local server, plus
 /// each SSH host already probed (shellCounts never probes, so a sleeping
@@ -147,7 +150,9 @@ function paint(model) {
   if (model.strays.length) {
     const s = section(
       "Other tmux sessions",
-      model.strays.map((p) => row({ label: p.label, meta: p.meta })),
+      // No workspace to switch to; the Shell sessions panel shows them
+      // shell by shell, with a Stop.
+      model.strays.map((p) => row({ label: p.label, meta: p.meta, onClick: openSessions })),
     );
     s.appendChild(el("p", "ss-note", "tmux -L hut attach -t <name>"));
     card.appendChild(s);

@@ -56,14 +56,22 @@ test("with a project: terminal with its tmux count, file, editor, projects, stra
     editorHasFile: true,
   });
   expect(m.title).toBe("term.hut");
-  expect(m.actions.map((a) => a.id)).toEqual(["terminal", "quick-open", "editor", "add-project"]);
+  expect(m.actions.map((a) => a.id)).toEqual(["terminal", "quick-open", "editor", "add-project", "sessions"]);
   expect(m.actions[0].meta).toBe("2 shells running");
+  // every project's shells, which the Shell sessions panel lists and stops
+  expect(m.actions[4].meta).toBe("6 shells running");
   // busy first, then anchor order; the remote one is tagged
   expect(m.projects.map((p) => [p.label, p.meta, p.remote])).toEqual([
     ["iceberg", "3 shells running", false],
     ["api", "", true],
   ]);
   expect(m.strays.map((s) => s.label)).toEqual(["stray"]);
+});
+
+test("no Shell sessions row when this workspace's shells are all there are", () => {
+  const local = new Map([["term-hut", 2]]);
+  const m = startModel({ anchor: A, anchors: [A], shellsOf: () => 2, localCounts: local, projectOf });
+  expect(m.actions.map((a) => a.id)).toEqual(["terminal", "quick-open", "add-project"]);
 });
 
 test("without tmux the terminal row falls back to the panel's own shells", () => {

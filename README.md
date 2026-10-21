@@ -29,7 +29,10 @@ has to guess from its bytes.
   keeps its shells and their jobs across a restart, the server simply being on
   the far side of the SSH connection. Remote window names carry the id of the
   term.hut that minted them, so two machines sharing a host never reap each
-  other's shells.
+  other's shells. Closing a tab only hides its shell; **Shell sessions** in
+  the command palette lists every one still running, in every project and
+  host, and stops them (one, a project's, or every idle one) —
+  `th sessions` and `th sessions kill <name>|--project <p>` from a shell.
 - **⌘⇧Y shows what the agent changed.** Review lists the active workspace's
   agent's edits, turn by turn, on whichever host the workspace lives. Nothing
   in the app answers, stops or deletes an agent, and dead agents' directories

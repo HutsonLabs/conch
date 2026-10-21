@@ -376,6 +376,53 @@ export async function shellCounts(conn = null) {
   }
 }
 
+/// Every shell the Shell sessions panel (shellSessionsUi.js) lists, host by
+/// host: `[{ conn, sessions }]`, the local server first (conn null). Local
+/// rows are tmux_sessions' (pid, last activity, attached clients included);
+/// a remote host's come from the ordinary window list, so those three are
+/// null, and only from hosts already probed — like shellCounts, this never
+/// wakes a sleeping machine. Scoped like the sweep: a shared remote host
+/// shows this install's shells only. A host that fails to answer is left
+/// out rather than failing the rest.
+export async function listSessions() {
+  const out = [];
+  if (info.available) {
+    try {
+      out.push({ conn: null, sessions: await invoke("tmux_sessions") });
+    } catch {
+      // The panel says "nothing here" for this host.
+    }
+  }
+  for (const [key, conn] of hostConns) {
+    if (!hostAvailable.get(key) || !installId) continue;
+    try {
+      const rows = parseWindows(await invoke("tmux_list_remote", { conn }), installId);
+      out.push({
+        conn,
+        sessions: rows.filter((w) => w.paneKey).map((w) => ({
+          window: w.id, session: w.name, project: w.project ?? "", dead: w.dead,
+          pid: null, activity: null, clients: null, command: w.command, cwd: w.cwd,
+        })),
+      });
+    } catch {
+      // Down or unreachable: its shells are listed once it answers again.
+    }
+  }
+  return out;
+}
+
+/// Stop shells by their host-side names (the panel's `session` field) on one
+/// host. Killing the client session first makes an attached tab's client
+/// exit cleanly, so the tab shows "[process exited]" (or its split closes)
+/// rather than a lost link to reconnect. The window's snapshot is kept: a
+/// workspace that still lists the pane replays it above a fresh shell, as
+/// for any window that died while the app was away.
+export async function stopSessions(sessions, conn = null) {
+  if (!sessions.length) return;
+  if (conn) await invoke("tmux_kill_remote", { conn, sessions });
+  else await invoke("tmux_kill", { sessions });
+}
+
 /// Did this pane have a live window when the app started? Decides whether
 /// its Tier-1 snapshot is labelled "restored" (the shell is gone) or
 /// "snapshot" (the live shell is about to replay below it).

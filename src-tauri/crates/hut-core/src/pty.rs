@@ -84,6 +84,71 @@ pub const MIN_VERSION: (u32, u32) = (3, 2);
 pub const LIST_FORMAT: &str =
     "#{window_id}\t#{?@hut,#{@hut},#{window_name}}\t#{?session_group,#{session_group},#{session_name}}\t#{pane_dead}\t#{pane_current_command}\t#{pane_current_path}";
 
+/// LIST_FORMAT with what the Shell sessions panel (and `th sessions`) shows
+/// on top: `window_id  identity  project  pane_dead  pane_pid
+/// window_activity  window_active_clients  command  cwd`. A separate format
+/// rather than a wider LIST_FORMAT, whose shape the boot reconcile and every
+/// remote host's script parse. The cwd stays last for the same reason.
+pub const SESSIONS_FORMAT: &str =
+    "#{window_id}\t#{?@hut,#{@hut},#{window_name}}\t#{?session_group,#{session_group},#{session_name}}\t#{pane_dead}\t#{pane_pid}\t#{window_activity}\t#{window_active_clients}\t#{pane_current_command}\t#{pane_current_path}";
+
+/// One term.hut shell on a tmux server, as [`Tmux::sessions`] reports it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct TmuxSession {
+    /// The window's id (`@3`): stable for the window's life.
+    pub window: String,
+    /// The pane's identity (`hut_…`), which [`Tmux::kill`] takes.
+    pub session: String,
+    /// The project session (group) the window belongs to.
+    pub project: String,
+    /// remain-on-exit is holding a dead pane's window for its hook.
+    pub dead: bool,
+    /// The shell's pid (the pane's first process).
+    pub pid: Option<u32>,
+    /// Last output in the window, Unix seconds.
+    pub activity: Option<u64>,
+    /// Clients showing the window right now: a term.hut tab, or a
+    /// `tmux -L hut attach` from some other terminal.
+    pub clients: u32,
+    /// The pane's foreground program (`zsh` at a prompt, `vim`, `node`…).
+    pub command: Option<String>,
+    pub cwd: Option<String>,
+}
+
+/// Parse SESSIONS_FORMAT output: one entry per window (grouped sessions list
+/// each shared window once per session), and only windows in the `hut_`
+/// namespace — a window the user opened in a project session is theirs, and
+/// not something a "stop" button should be offered for. Malformed lines are
+/// skipped.
+pub fn parse_sessions(stdout: &str) -> Vec<TmuxSession> {
+    let mut out: Vec<TmuxSession> = Vec::new();
+    for line in stdout.lines() {
+        let f: Vec<&str> = line.splitn(9, '\t').collect();
+        let [window, session, project, dead, pid, activity, clients, command, cwd] = f[..] else {
+            continue;
+        };
+        if !window.starts_with('@') || check_session(session).is_err() {
+            continue;
+        }
+        if out.iter().any(|s| s.window == window) {
+            continue;
+        }
+        let some = |s: &str| (!s.is_empty()).then(|| s.to_string());
+        out.push(TmuxSession {
+            window: window.into(),
+            session: session.into(),
+            project: project.into(),
+            dead: dead == "1",
+            pid: pid.parse().ok(),
+            activity: activity.parse().ok(),
+            clients: clients.parse().unwrap_or(0),
+            command: some(command),
+            cwd: some(cwd),
+        });
+    }
+    out
+}
+
 // --- names ------------------------------------------------------------------------
 
 /// Window and client-session names reach an argv (and, on the SSH path, a
@@ -660,6 +725,15 @@ impl Tmux {
         }
     }
 
+    /// Every term.hut shell on the server, parsed ([`parse_sessions`]). No
+    /// server yet is an empty list.
+    pub fn sessions(&self) -> Result<Vec<TmuxSession>, CoreError> {
+        match self.run(&["list-windows", "-a", "-F", SESSIONS_FORMAT]) {
+            Err(CoreError::Process(e)) if no_server(&e) => Ok(Vec::new()),
+            other => other.map(|s| parse_sessions(&s)),
+        }
+    }
+
     /// Kill panes' windows and client sessions by identity (`hut_…`).
     /// Names outside the namespace are skipped; names already gone are not
     /// an error. A window matches by its `@hut`, or — from before `@hut` —
@@ -1228,4 +1302,39 @@ impl Drop for Ptys {
 #[cfg(feature = "pty")]
 fn pty_err(e: impl std::fmt::Display) -> CoreError {
     CoreError::Io(e.to_string())
+}
+
+#[cfg(test)]
+mod sessions_tests {
+    use super::*;
+
+    /// One window listed by its project session and again by a grouped
+    /// client session, a user's own window, and a cwd with a tab in it.
+    #[test]
+    fn parse_sessions_dedupes_windows_and_skips_the_users_own() {
+        let out = "@1\thut_sh_a\tproj\t0\t4242\t1792548985\t1\tvim\t/home/u/proj\n\
+                   @1\thut_sh_a\tproj/1\t0\t4242\t1792548985\t1\tvim\t/home/u/proj\n\
+                   @2\tmine\tproj\t0\t4300\t1792548900\t0\tzsh\t/home/u\n\
+                   @3\thut_sh_b\tother\t1\t\t\t\t\t/tmp/a\tb\n\
+                   garbage\n";
+        let s = parse_sessions(out);
+        assert_eq!(s.len(), 2);
+        assert_eq!(
+            s[0],
+            TmuxSession {
+                window: "@1".into(),
+                session: "hut_sh_a".into(),
+                project: "proj".into(),
+                dead: false,
+                pid: Some(4242),
+                activity: Some(1792548985),
+                clients: 1,
+                command: Some("vim".into()),
+                cwd: Some("/home/u/proj".into()),
+            }
+        );
+        assert!(s[1].dead);
+        assert_eq!((s[1].pid, s[1].activity, s[1].clients, s[1].command.as_deref()), (None, None, 0, None));
+        assert_eq!(s[1].cwd.as_deref(), Some("/tmp/a\tb"));
+    }
 }
