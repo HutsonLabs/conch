@@ -91,7 +91,7 @@ kbd{font:12px "SF Mono",Menlo,monospace;padding:1px 5px;border:1px solid hsl(237
 </style></head><body><main>
 <h1>term.hut mockups</h1>
 <h2>The app, clickable</h2>
-<p>The real <code>ui/</code> from this working tree, on a demo backend: this repo's files (read-only; saves stay in memory), made-up servers and agents, a scripted shell. To comment on anything, turn on <b>trace</b> (the pill, bottom right, or <kbd>⌥⇧T</kbd>) and click it.</p>
+<p>The real <code>ui/</code> from this working tree, on a demo backend: this repo's files (read-only; saves stay in memory), made-up servers and agents, a scripted shell. To comment on anything, press <b>💬 Comment</b> (bottom right of the app, or in the toolbar over the iPhone and iPad) or <kbd>⌥⇧T</kbd>, then click it.</p>
 <div class="grid">
 ${apps}
 </div>
@@ -113,16 +113,25 @@ html,body{margin:0;height:100%;background:hsl(240,23%,7%);color:hsl(228,24%,72%)
 body{display:grid;grid-template-rows:auto 1fr;}
 nav{display:flex;gap:16px;align-items:center;padding:10px 16px}
 nav a{color:hsl(267,84%,81%);text-decoration:none}
+#comment{margin-left:auto;padding:7px 14px;border-radius:999px;border:1px solid rgba(255,255,255,.18);background:#cba6f7;color:#1e1e2e;font:600 13px/1 -apple-system,sans-serif;cursor:pointer}
+#comment[aria-pressed="true"]{background:#f9e2af}
 .stage{display:grid;place-items:center;overflow:hidden;min-height:0}
 .device{width:${w}px;height:${h}px;border-radius:${radius}px;overflow:hidden;box-shadow:0 0 0 12px #111,0 0 0 13px #333,0 30px 80px rgba(0,0,0,.6);transform-origin:center}
 iframe{width:100%;height:100%;border:0;display:block}
 </style></head><body>
-<nav><a href="/">← mockups</a><span>${device === "phone" ? "iPhone · 390 × 844" : "iPad · 1180 × 820"}</span><a href="/app/?mobile=1&device=${device}" target="_blank">open unframed ↗</a></nav>
+<nav><a href="/">← mockups</a><span>${device === "phone" ? "iPhone · 390 × 844" : "iPad · 1180 × 820"}</span><a href="/app/?mobile=1&device=${device}" target="_blank">open unframed ↗</a>
+<button id="comment" type="button" aria-pressed="false" title="Pick anything in the ${device === "phone" ? "iPhone" : "iPad"} and comment on it (Alt+Shift+T)">💬 Comment</button></nav>
 <div class="stage"><div class="device"><iframe src="/app/?mobile=1&device=${device}" title="term.hut ${device}"></iframe></div></div>
 <script>
 const d = document.querySelector(".device"), s = document.querySelector(".stage");
 const fit = () => { const k = Math.min(1, (s.clientWidth - 60) / ${w}, (s.clientHeight - 60) / ${h}); d.style.transform = "scale(" + k + ")"; };
 addEventListener("resize", fit); fit();
+// The frame's trace (trace.js) takes its toggle from here and reports back.
+const btn = document.getElementById("comment"), frame = document.querySelector("iframe");
+const label = (on) => { btn.setAttribute("aria-pressed", String(on)); btn.textContent = on ? "💬 Commenting · click anything · Esc" : "💬 Comment"; };
+btn.onclick = () => frame.contentWindow.postMessage({ mockupsTrace: btn.getAttribute("aria-pressed") !== "true" }, location.origin);
+addEventListener("message", (e) => { if (e.origin === location.origin && typeof e.data?.mockupsTraceState === "boolean") label(e.data.mockupsTraceState); });
+addEventListener("keydown", (e) => { if (e.altKey && e.shiftKey && e.code === "KeyT") { e.preventDefault(); btn.click(); } });
 </script>
 </body></html>`;
 }
@@ -292,7 +301,7 @@ Bun.serve<WsData, {}>({
     if (path === "/__trace") return trace(req);
     if (path === "/__reload") return reloadStream();
     if (path.startsWith("/__mockups/")) return serveFile(join(ROOT, "trace"), path.slice("/__mockups".length)) ?? new Response("not found", { status: 404 });
-    if (path === "/") return htmlResponse(indexPage());
+    if (path === "/") return htmlResponse(withTrace(indexPage()));
     if (path === "/view/phone" || path === "/view/ipad") return htmlResponse(viewPage(path.endsWith("phone") ? "phone" : "ipad"));
     if (path === "/app") return Response.redirect("/app/" + url.search, 301);
     if (path === "/app/" || path === "/app/index.html") return htmlResponse(appHtml(url));

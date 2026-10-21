@@ -35,13 +35,13 @@
   max-width:min(720px,calc(100vw - 48px));padding:8px 12px;background:var(--tr-wait);color:var(--tr-on);border-radius:10px;box-shadow:0 12px 40px rgba(0,0,0,.45);font-size:12px}
 .site-trace__warning .site-trace__btn{color:inherit;border-color:currentColor;flex:none}
 
-/* the floating toggle */
-.site-trace__toggle{position:fixed;right:10px;bottom:10px;z-index:2147483603;padding:3px 10px;border-radius:999px;border:1px solid var(--tr-line);
-  background:color-mix(in srgb,var(--tr-float) 85%,transparent);color:var(--tr-ink-3);font:500 11px "SF Mono",Menlo,monospace;cursor:pointer;opacity:.75;
-  backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
-.site-trace__toggle:hover{opacity:1;color:var(--tr-ink)}
-.site-trace__toggle[aria-pressed="true"]{opacity:1;color:var(--tr-on);background:var(--tr-wait);border-color:var(--tr-wait)}
-.site-trace__toggle:disabled{color:var(--tr-ink-4);cursor:not-allowed}
+/* the floating toggle: plainly a button, whatever the page under it */
+.site-trace__toggle{position:fixed;right:16px;bottom:16px;z-index:2147483603;display:inline-flex;align-items:center;gap:6px;padding:8px 14px;border-radius:999px;
+  border:1px solid rgba(255,255,255,.18);background:var(--tr-acc);color:var(--tr-on);font:600 13px/1 -apple-system,"Avenir Next",system-ui,sans-serif;cursor:pointer;
+  box-shadow:0 6px 24px rgba(0,0,0,.45)}
+.site-trace__toggle:hover{background:#d8bdfa}
+.site-trace__toggle[aria-pressed="true"]{background:var(--tr-wait);border-color:var(--tr-wait)}
+.site-trace__toggle:disabled{background:var(--tr-float);color:var(--tr-ink-4);cursor:not-allowed}
 html[data-trace] *:not(.site-trace):not(.site-trace *){cursor:crosshair!important}
 /* the phone: in the home indicator's strip, clear of the bottom bar */
-html.mobile .site-trace__toggle{right:auto;left:50%;bottom:2px;transform:translateX(-50%);padding:1px 8px;font-size:10px}
+html.mobile .site-trace__toggle{right:auto;left:50%;bottom:4px;transform:translateX(-50%);padding:5px 12px;font-size:12px}

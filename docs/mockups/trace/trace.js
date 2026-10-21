@@ -3,7 +3,9 @@
  * docs/mockups/serve.ts injects it into every page it serves, answers /__trace, logs each
  * event to docs/mockups/trace/events.jsonl and prints every comment in its terminal.
  *
- * Toggle: the floating "trace" pill (bottom right) or Alt+Shift+T. While on, the element
+ * Toggle: the floating "Comment" button (bottom right) or Alt+Shift+T. In a frame (the
+ * device views, /view/phone and /view/ipad) the framing page's own button drives it by
+ * postMessage, and the frame reports back; the index's thumbnails never trace. While on, the element
  * under the pointer or focus is outlined and labeled with its section › block › element
  * path; a click (or Enter/Space) selects it instead of activating it and opens a comment
  * panel. Alt+click passes the click through and still logs it. Esc clears. */
@@ -342,14 +344,22 @@
   addEventListener('resize', reposition);
 
   /* ---- toggle ---- */
+  const framed = window !== window.top;
+  const LABEL_OFF = '💬 Comment';
+  const LABEL_ON = '💬 Commenting · click anything · Esc';
   const setOn = (next, { restored = false, silent = false } = {}) => {
     if (next && !available) return;
     on = next;
     root.toggleAttribute('data-trace', on);
-    document.querySelectorAll('[data-toggle-trace]').forEach(b => b.setAttribute('aria-pressed', String(on)));
-    try {
-      localStorage.setItem(STORAGE, on ? 'on' : 'off');
-    } catch {}
+    document.querySelectorAll('[data-toggle-trace]').forEach(b => {
+      b.setAttribute('aria-pressed', String(on));
+      if (b.classList.contains('site-trace__toggle')) b.textContent = on ? LABEL_ON : LABEL_OFF;
+    });
+    if (framed) parent.postMessage({ mockupsTraceState: on }, location.origin);
+    else
+      try {
+        localStorage.setItem(STORAGE, on ? 'on' : 'off');
+      } catch {}
     if (!on) {
       clearHover();
       clearSelection();
@@ -361,14 +371,21 @@
     if (e.target.closest?.('[data-toggle-trace]')) setOn(!on, { silent: !e.isTrusted });
   });
 
+  // The framing page's button (serve.ts viewPage).
+  addEventListener('message', e => {
+    if (e.origin === location.origin && typeof e.data?.mockupsTrace === 'boolean') setOn(e.data.mockupsTrace);
+  });
+
   const init = async () => {
-    // The pages have no banner of their own to hold the toggle: a floating pill.
+    // The pages have no banner of their own to hold the toggle: a floating button,
+    // except in a frame, whose framing page has one.
     const pill = document.createElement('button');
     pill.type = 'button';
     pill.className = 'site-trace site-trace__toggle';
     pill.setAttribute('data-toggle-trace', '');
     pill.setAttribute('aria-pressed', 'false');
-    pill.textContent = 'trace';
+    pill.textContent = LABEL_OFF;
+    pill.hidden = framed;
     document.body.append(hoverBox, hoverLabel, selectBox, panel, warning, pill);
     try {
       available = location.protocol.startsWith('http') && (await fetch(endpoint, { method: 'HEAD' })).ok;
@@ -377,7 +394,7 @@
       b.disabled = !available;
       b.title = available ? 'Trace clicks and comment on any element (Alt+Shift+T)' : `Click tracing needs the trace endpoint. ${RESTART}`;
     });
-    if (!available) return;
+    if (!available || framed) return;
     let stored = null;
     try {
       stored = localStorage.getItem(STORAGE);
