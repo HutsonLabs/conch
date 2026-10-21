@@ -145,7 +145,7 @@ pricing, licensing, or distribution terms have been established.
   the private `github.com/HutsonLabs/termhut.hutsonlabs.com` (assets only, no
   source), served to the public through `termhut.hutsonlabs.com`.
 - Shipped artifact: one signed and notarized aarch64 dmg
-  (`releases/term.hut_<version>_aarch64.dmg`), minimum macOS 12.0.
+  (`releases/term.hut_<version>.dmg`), minimum macOS 12.0.
 - Design specs written before the code, now implemented:
   `docs/anchored-workspaces.md`, `docs/ssh-design.md`,
   `docs/detached-agents.md`.

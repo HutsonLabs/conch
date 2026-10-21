@@ -1,31 +1,48 @@
 #!/usr/bin/env bash
-# Build the linux debs and rpms (amd64 + arm64), signed for the in-place
-# updater, in local docker, and stage them with their .sigs in releases/.
-# release.sh runs this after the dmg; publish-release.sh uploads what it
-# staged and names the packages in latest.json. Releases always build here
-# (GitHub Actions' billing block of 2026-10 made CI unreliable; the owner
-# chose local builds for good). release-linux.yml keeps the same recipe for
-# nightly.yml's dispatch — if a dependency changes, change both.
-#   scripts/build-linux.sh 26.10.17
+# Build the linux debs and rpms, signed for the in-place updater, in docker,
+# and stage them with their .sigs in releases/. release.sh runs this after the
+# dmg for both arches; .workflows/nightly.yml runs it once per arch on the
+# linux-amd64 (10.1.2.5) and linux-arm64 (the M4 mini) runners, natively.
+# publish-release.sh uploads what it staged and names the packages in
+# latest.json.
+#   scripts/build-linux.sh 26.10.17            # both arches
+#   scripts/build-linux.sh 26.10.17 amd64      # one
 #
-# Both arches build from a native linux/arm64 rust:1-bookworm container (an
-# Apple Silicon host): arm64 natively, amd64 cross-compiled. amd64 under qemu
-# does not work — bun aborts and the tauri CLI panics. Bookworm sets the glibc
-# floor at 2.36, the same as CI, so the debs start on Debian 12 / Ubuntu 22.04.
+# Each arch builds in a rust:1-bookworm container of the host's own platform:
+# natively when the host matches, and amd64 cross-compiled from an arm64 host
+# (an Apple Silicon Mac building both). amd64 under qemu does not work — bun
+# aborts and the tauri CLI panics — and arm64 from an amd64 host isn't
+# supported. Bookworm sets the glibc floor at 2.36, so the debs start on
+# Debian 12 / Ubuntu 22.04.
 #
 # The repo is tar-copied into the container rather than built in a bind mount:
 # target dirs under docker's virtiofs produce files the bundler (and later even
 # `rm`) can't touch. The cargo registry and each arch's target dir live in
-# named volumes (th-cargo-arm64, th-target-<arch>), so only our own crates
-# rebuild between releases.
+# named volumes (th-cargo-<host arch>, th-target-<arch>), so only our own
+# crates rebuild between releases.
 #
-# Signing key: TAURI_SIGNING_PRIVATE_KEY if set, else the login keychain's
-# term.hut-updater-key (the private half of tauri.conf.json's pubkey; its
-# password is empty).
+# Signing key: TAURI_SIGNING_PRIVATE_KEY if set (the nightly's secret on the
+# linux runners), else the login keychain's term.hut-updater-key (the private
+# half of tauri.conf.json's pubkey; its password is empty).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="${1:?usage: scripts/build-linux.sh <version>}"
+USAGE="usage: scripts/build-linux.sh <version> [amd64|arm64]"
+VERSION="${1:?$USAGE}"
+ARCHES="${2:-amd64 arm64}"
+case "$(uname -m)" in
+  x86_64|amd64)  HOST=amd64 ;;
+  arm64|aarch64) HOST=arm64 ;;
+  *) echo "unsupported build host: $(uname -m)" >&2; exit 1 ;;
+esac
+for a in $ARCHES; do
+  case "$a" in
+    "$HOST") ;;
+    amd64) ;; # cross-compiled from arm64
+    arm64) echo "arm64 packages build on an arm64 host (the linux-arm64 runner or a Mac), not $HOST" >&2; exit 1 ;;
+    *) echo "$USAGE" >&2; exit 1 ;;
+  esac
+done
 
 # The engine: docker when its daemon answers, else Apple's `container` (what
 # the m4mini-linux spacer runner runs in; Docker Desktop is optional). It
@@ -33,9 +50,12 @@ VERSION="${1:?usage: scripts/build-linux.sh <version>}"
 # and doesn't create named volumes on first use.
 if command -v docker >/dev/null && docker info >/dev/null 2>&1; then
   ENGINE=(docker run)
+  # A spacer runner's own engine may have no bridge network (the mini's, in
+  # Apple's container); its image says which network job containers use.
+  [[ -z "${SPACES_JOB_NETWORK:-}" ]] || ENGINE+=(--network "$SPACES_JOB_NETWORK")
 elif command -v container >/dev/null; then
   container system start >/dev/null 2>&1 || true
-  for v in th-cargo-arm64 th-target-arm64 th-target-amd64; do
+  for v in "th-cargo-$HOST" th-target-arm64 th-target-amd64; do
     container volume inspect "$v" >/dev/null 2>&1 || container volume create "$v" >/dev/null
   done
   ENGINE=(container run -c 8 -m 16G)
@@ -43,7 +63,7 @@ else
   echo "neither docker nor Apple's container is available — the linux packages are required release artifacts" >&2; exit 1
 fi
 if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
-  TAURI_SIGNING_PRIVATE_KEY="$(security find-generic-password -s term.hut-updater-key -w)" \
+  TAURI_SIGNING_PRIVATE_KEY="$(security find-generic-password -s term.hut-updater-key -w 2>/dev/null)" \
     || { echo "no TAURI_SIGNING_PRIVATE_KEY and no term.hut-updater-key in the keychain — unsigned packages can't be updated to" >&2; exit 1; }
 fi
 export TAURI_SIGNING_PRIVATE_KEY
@@ -103,10 +123,10 @@ build() { # <deb arch> <rpm arch> <rust target, "" = native>
   echo "==> linux $arch: building ($(date +%T))"
   # Stale bundles in the cached target dir must not be staged as this
   # version's: clear the bundle dirs before building.
-  "${ENGINE[@]}" --rm --platform linux/arm64 \
+  "${ENGINE[@]}" --rm --platform "linux/$HOST" \
     -e TAURI_SIGNING_PRIVATE_KEY -e TAURI_SIGNING_PRIVATE_KEY_PASSWORD= -e CI=true \
     -v "$ROOT":/work:ro -v "$OUT":/out \
-    -v th-cargo-arm64:/usr/local/cargo/registry -v "th-target-$arch":/target \
+    -v "th-cargo-$HOST":/usr/local/cargo/registry -v "th-target-$arch":/target \
     rust:1-bookworm bash -c 'rm -rf /target/release/bundle /target/*/release/bundle; '"$COMMON" _ "$arch" "$target"
   local deb="term.hut_${VERSION}_${arch}.deb" rpm="term.hut-${VERSION}-1.${rpm_arch}.rpm"
   for f in "$deb" "$deb.sig" "$rpm" "$rpm.sig"; do
@@ -115,12 +135,18 @@ build() { # <deb arch> <rpm arch> <rust target, "" = native>
   echo "==> linux $arch: done ($(date +%T))"
 }
 
-build arm64 aarch64 ""
-build amd64 x86_64 x86_64-unknown-linux-gnu
+for a in $ARCHES; do
+  case "$a:$HOST" in
+    arm64:*)     build arm64 aarch64 "" ;;
+    amd64:amd64) build amd64 x86_64 "" ;;
+    amd64:arm64) build amd64 x86_64 x86_64-unknown-linux-gnu ;;
+  esac
+done
 
 mkdir -p "$ROOT/releases"
-for arch in amd64:x86_64 arm64:aarch64; do
-  for f in "term.hut_${VERSION}_${arch%%:*}.deb" "term.hut-${VERSION}-1.${arch##*:}.rpm"; do
+for a in $ARCHES; do
+  rpm_arch="$([[ "$a" == amd64 ]] && echo x86_64 || echo aarch64)"
+  for f in "term.hut_${VERSION}_${a}.deb" "term.hut-${VERSION}-1.${rpm_arch}.rpm"; do
     cp "$OUT/$f" "$OUT/$f.sig" "$ROOT/releases/"
     echo "==> staged releases/$f (+ .sig)"
   done

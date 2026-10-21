@@ -21,8 +21,10 @@
 #   GITHUB_TOKEN  write access to the mirror's contents; falls back to the
 #                 github.com entry in the macOS git credential store
 #                 (populated by `gh auth setup-git`)
-#   SPACES_TOKEN  write access to HutsonLabs/term.hut releases on Spaces;
-#                 without it the Spaces half is skipped, with a warning
+#   SPACES_TOKEN  write access to HutsonLabs/term.hut releases on Spaces
+#                 (the nightly passes its job token); falls back to
+#                 ~/code/.spaces-tok (on both the M5 Max and the M4 mini);
+#                 without either the Spaces half is skipped, with a warning
 #
 # Usage: scripts/publish-release.sh [--dry-run] <version>   e.g. scripts/publish-release.sh 26.7.4
 #
@@ -53,14 +55,16 @@ done
 [[ -n "$VERSION" ]] || { echo "$USAGE" >&2; exit 1; }
 TAG="v$VERSION"
 # The dmg and the linux debs and rpms (both arches, with their updater .sigs)
-# are built locally — release.sh runs build-linux.sh — and must be staged.
-# HUT_SKIP_LINUX=1 (nightly.yml, whose linux half is release-linux.yml in CI)
-# publishes without them.
-ASSETS=("$ROOT/releases/term.hut_${VERSION}_aarch64.dmg")
+# must be staged: release.sh builds them all, and the nightly's finishing job
+# downloads them from the Spaces release its mac and linux jobs filled.
+# HUT_SKIP_LINUX=1 (the nightly's mac job, before the linux jobs have run)
+# publishes without them. The mac files carry no arch: Apple silicon is the
+# only macOS build.
+ASSETS=("$ROOT/releases/term.hut_${VERSION}.dmg")
 [[ -f "${ASSETS[0]}" ]] || { echo "artifact not found: ${ASSETS[0]}" >&2; exit 1; }
 # In-place-update artifacts (tauri-plugin-updater downloads these; release.sh
 # stages them next to the dmg).
-UPDATER="$ROOT/releases/term.hut_${VERSION}_aarch64.app.tar.gz"
+UPDATER="$ROOT/releases/term.hut_${VERSION}.app.tar.gz"
 [[ -f "$UPDATER" && -f "$UPDATER.sig" ]] || { echo "updater artifact not found: $UPDATER(.sig)" >&2; exit 1; }
 ASSETS+=("$UPDATER" "$UPDATER.sig")
 # hut-server: the three .gz assets release.sh cross-built and staged, and the
@@ -143,13 +147,11 @@ jq -n \
   --arg url "$DOWNLOADS/$(basename "$UPDATER")" \
   '{version: $version, pub_date: $pub_date,
     platforms: {"darwin-aarch64": {signature: $sig, url: $url}}}' > "$LATEST"
-# The packages' entries, from the .sigs staged next to them (a nightly's CI
-# packages are found on the release, or added by CI when it signs them).
+# The packages' entries, from the .sigs staged next to them (or, for a
+# HUT_SKIP_LINUX publish, any already on the release).
 "$ROOT/scripts/latest-json-linux.sh" "$VERSION" "$LATEST" "$ROOT/releases"
 
-# Get-or-create. On a nightly the CI deb job races us to the create from the
-# linux side; both are get-then-create on the same tag, so whoever loses just
-# finds the other's release.
+# Get-or-create, so a re-run (or the nightly's finishing job) reuses it.
 GH_REL_ID="$(curl -s "${GH_AUTH[@]}" "$GH_API/releases/tags/$TAG" | jq -r '.id // empty')"
 if [[ -z "$GH_REL_ID" ]]; then
   # The stub repo has no matching commit history; GitHub cuts the tag at the
@@ -161,32 +163,25 @@ else
   echo "==> release $TAG exists (id $GH_REL_ID)"
 fi
 
-# Name all three artifacts in the release body. The dmg and the deb are assets
-# right here, but the container image lives on ghcr — without a line pointing at
-# it, the release reads as if linux users only get a deb. Written on every run
-# (idempotent), so a re-publish repairs a body that was created empty by
-# whichever side won the race above.
+# Name every download in the release body. Written on every run
+# (idempotent), so a re-publish repairs a body that was created empty.
 # A plain quoted string, not a heredoc: /bin/bash on macOS is 3.2, whose
 # command-substitution parser mis-reads a heredoc inside $( ) and chokes on the
 # first apostrophe.
 GH_BODY="### Downloads
 
-- **macOS** (Apple silicon) — \`term.hut_${VERSION}_aarch64.dmg\`
+- **macOS** (Apple silicon) — \`term.hut_${VERSION}.dmg\`
 - **Linux, any of the below** — \`curl -fsSL $SITE/releases/latest/download/termhut-install.sh | sh\`
 - **Linux deb** (Debian 12+ / Ubuntu 22.04+) — \`term.hut_${VERSION}_amd64.deb\`, \`term.hut_${VERSION}_arm64.deb\`
 - **Linux rpm** (Fedora, openSUSE Tumbleweed) — \`term.hut-${VERSION}-1.x86_64.rpm\`, \`term.hut-${VERSION}-1.aarch64.rpm\`
   (\`sudo dnf install ./term.hut-${VERSION}-1.x86_64.rpm\`)
-- **Arch / Omarchy** (x86_64) — \`term-hut-bin-${VERSION}-1-x86_64.pkg.tar.zst\` (\`sudo pacman -U\` it, or use the installer above)
-- **Linux Flatpak** (any distro) — \`term.hut_${VERSION}_x86_64.flatpak\`, \`term.hut_${VERSION}_aarch64.flatpak\`
-  (\`flatpak install --user ./term.hut_${VERSION}_x86_64.flatpak\`)
 - **Windows** (via WSL 2) — download and run \`termhut-wsl.cmd\`, or in PowerShell:
   \`& ([scriptblock]::Create((irm $SITE/releases/latest/download/termhut-wsl.ps1)))\`
-- **Container** (web mode) — \`docker pull ghcr.io/hutsonlabs/term.hut:${VERSION}\`
 
 The in-place updater fetches \`latest.json\`, the signed \`.app.tar.gz\` and the debs' and rpms'
 \`.sig\` files from this release; none of those is meant to be downloaded by hand.
 
-Licensed under the [PolyForm Noncommercial License 1.0.0](https://github.com/HutsonLabs/term.hut/blob/main/LICENSE) —
+Licensed under the [PolyForm Noncommercial License 1.0.0](https://spaces.hutson.cloud/HutsonLabs/term.hut/src/branch/main/LICENSE) —
 free for personal, research, educational, and nonprofit use; commercial use needs a license from Hutson Labs."
 curl -sf "${GH_AUTH[@]}" -X PATCH -H 'Content-Type: application/json' \
   -d "$(jq -n --arg body "$GH_BODY" '{body: $body}')" \
@@ -215,39 +210,13 @@ echo "==> https://github.com/$GH_REPO/releases/tag/$TAG"
 
 # --- Spaces: the release of record ------------------------------------------
 # Next to the source, with the same assets and notes. Nothing serves from it;
-# a lost GitHub mirror is rebuilt from here. Same get-or-create and skip/replace
-# rules as above.
-if [[ -n "${SPACES_TOKEN:-}" ]]; then
-  SP_AUTH=(-H "Authorization: token $SPACES_TOKEN")
-  SP_API="$SPACES/api/v1/repos/$SPACES_REPO"
-  SP_REL_ID="$(curl -s "${SP_AUTH[@]}" "$SP_API/releases/tags/$TAG" | jq -r '.id // empty')"
-  if [[ -z "$SP_REL_ID" ]]; then
-    SP_REL_ID="$(curl -sf "${SP_AUTH[@]}" -H 'Content-Type: application/json' \
-      -d "$(jq -n --arg t "$TAG" --arg b "$GH_BODY" '{tag_name: $t, name: $t, body: $b}')" \
-      "$SP_API/releases" | jq -r .id)"
-    echo "==> spaces: created release $TAG (id $SP_REL_ID)"
-  else
-    curl -sf "${SP_AUTH[@]}" -X PATCH -H 'Content-Type: application/json' \
-      -d "$(jq -n --arg b "$GH_BODY" '{body: $b}')" "$SP_API/releases/$SP_REL_ID" >/dev/null
-    echo "==> spaces: release $TAG exists (id $SP_REL_ID)"
-  fi
-  SP_ASSETS="$(curl -s "${SP_AUTH[@]}" "$SP_API/releases/$SP_REL_ID/assets")"
-  for f in "${ASSETS[@]}" "$LATEST"; do
-    NAME="$(basename "$f")"
-    EXISTING_ID="$(jq -r --arg n "$NAME" '.[]? | select(.name == $n) | .id' <<<"$SP_ASSETS")"
-    if [[ -n "$EXISTING_ID" ]]; then
-      if [[ "$NAME" != "latest.json" ]]; then
-        echo "==> spaces: $NAME already uploaded"
-        continue
-      fi
-      curl -sf "${SP_AUTH[@]}" -X DELETE "$SP_API/releases/$SP_REL_ID/assets/$EXISTING_ID" >/dev/null
-    fi
-    curl -sf "${SP_AUTH[@]}" -H 'Content-Type: application/octet-stream' \
-      --data-binary "@$f" "$SP_API/releases/$SP_REL_ID/assets?name=$NAME" \
-      | jq -r '"==> spaces: uploaded \(.name) (\(.size) bytes)"'
-  done
-  echo "==> $SPACES/$SPACES_REPO/releases/tag/$TAG"
+# a lost GitHub mirror is rebuilt from here.
+if [[ -n "${SPACES_TOKEN:-}" || -r "$HOME/code/.spaces-tok" ]]; then
+  BODY_FILE="$(mktemp)"
+  printf '%s\n' "$GH_BODY" > "$BODY_FILE"
+  "$ROOT/scripts/spaces-release.sh" upload --body-file "$BODY_FILE" "$TAG" "${ASSETS[@]}" "$LATEST"
+  rm -f "$BODY_FILE"
 else
-  echo "warning: SPACES_TOKEN not set — skipping the Spaces release" >&2
+  echo "warning: SPACES_TOKEN not set and no ~/code/.spaces-tok — skipping the Spaces release" >&2
 fi
 echo "==> $SITE/download (the Worker caches the latest release for up to 5 minutes)"

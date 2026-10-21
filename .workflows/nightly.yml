@@ -1,38 +1,45 @@
-# Spaces port of .github/workflows/nightly.yml (which stays in the repo for
-# GitHub; Spaces ignores .github/workflows once .workflows/ exists).
+# Nightly release train on Spaces: every day at 07:00 UTC, look at main, and
+# if it has moved since the last release tag, cut a full release — the same
+# artifacts as a hand-cut one (.claude/skills/release), on three runners:
 #
-# Nightly release train: every day at 07:00 UTC, look at main, and if it has
-# moved since the last release tag, cut a full release: signed/notarized
-# macOS dmg on the spacer host runner (label macos, the M4 mini, which holds
-# the term-hut-signing keychain and the updater key), then the Linux half
-# (debs, rpms, Flatpaks, AUR, ghcr.io image) from release-linux.yml, which
-# still runs on GitHub.
+#   macos        the M4 mini (10.1.2.2), host mode: holds the term-hut-signing
+#                keychain, the updater key and Xcode. Version bump, hut-server,
+#                the signed/notarized dmg + updater tarball, the release commit
+#                and tag, the publish, and TestFlight.
+#   linux-arm64  the M4 mini's spacer container (Apple `container`), and
+#   linux-amd64  10.1.2.5: the debs and rpms, each built natively by
+#                scripts/build-linux.sh in the runner's Docker engine.
+#
+# spacer has no artifact actions and wipes each job's workspace, so the jobs
+# hand their output on through the Spaces release for the tag: the mac job
+# uploads the dmg half, each linux job its arch's packages, and `publish`
+# downloads the lot and runs publish-release.sh on it, which fills in the
+# GitHub mirror (what clients download from) and writes the latest.json that
+# names every platform. GitHub hosts nothing else: the source and its tags
+# live here only.
 #
 # Versioning is the normal YY.M.build train: release.sh computes the next
 # build number, so a nightly is indistinguishable from a hand-cut release.
 # No delta on main -> the whole run skips.
 #
 # Secrets (Spaces, repo or org level):
+#   TAURI_SIGNING_PRIVATE_KEY  the updater key (the mac keychain's
+#                        term.hut-updater-key), for the linux runners to sign
+#                        their packages with. Required for the linux jobs.
 #   TERMHUT_RELEASE_ENV  the contents of the release .env (APPLE_* notarization
-#                        creds, SIGNING_KEYCHAIN_PASSWORD, ...), written to the
-#                        workspace's .env for release.sh. Unset: falls back to
-#                        symlinking the human clone's ~/code/term.hut/.env, as
-#                        the GitHub workflow did (with a warning).
-#   RELEASES_TOKEN       GitHub PAT that can upload release assets to the public
+#                        and App Store Connect creds, SIGNING_KEYCHAIN_PASSWORD,
+#                        ...). Unset: the mac jobs symlink the human clone's
+#                        ~/code/term.hut/.env (with a warning).
+#   RELEASES_TOKEN       GitHub PAT that can upload release assets to the
 #                        mirror HutsonLabs/termhut.hutsonlabs.com. Unset:
-#                        publish-release.sh falls back to the runner user's
-#                        git credential store (with a warning).
-#   GH_ACTIONS_TOKEN     GitHub token with actions:write on HutsonLabs/term.hut,
-#                        to dispatch release-linux.yml there. Unset: tries
-#                        RELEASES_TOKEN, then the runner user's `gh` login.
-#
-# The release commit and tag are pushed to Spaces with the job token; Spaces'
-# push mirror carries them to GitHub, where release-linux.yml is dispatched
-# on the tag once it has arrived.
+#                        publish-release.sh uses the mini's git credential
+#                        store (with a warning).
+# Spaces itself needs none: the job token writes this repo's commits, tags
+# and releases.
 #
 # workflow_dispatch with dry_run=true checks the prerequisites (delta, signing
-# identity, .env, push access, the GitHub tokens) without building or
-# releasing anything.
+# identity, .env, push access, the secrets) without building or releasing
+# anything.
 name: nightly
 on:
   schedule:
@@ -87,7 +94,7 @@ jobs:
         env:
           RELEASE_ENV: ${{ secrets.TERMHUT_RELEASE_ENV }}
           RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
-          GH_ACTIONS_TOKEN: ${{ secrets.GH_ACTIONS_TOKEN }}
+          UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           JOB_TOKEN: ${{ github.token }}
           CHANGED: ${{ needs.delta.outputs.changed }}
           LAST: ${{ needs.delta.outputs.last }}
@@ -108,6 +115,8 @@ jobs:
           else
             echo "::error::term.hut-updater-key not in the keychain"; fail=1
           fi
+          if [ -n "$UPDATER_KEY" ]; then echo "ok: TAURI_SIGNING_PRIVATE_KEY secret set (linux jobs)"
+          else echo "::error::TAURI_SIGNING_PRIVATE_KEY secret not set; the linux jobs can't sign their packages"; fail=1; fi
           # Push access with the job token: create and delete a scratch branch.
           AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$JOB_TOKEN" | base64 | tr -d '\n')"
           B="nightly-preflight-$GITHUB_RUN_ID"
@@ -126,27 +135,15 @@ jobs:
           else
             echo "::warning::RELEASES_TOKEN not set; publish would use the runner user's git credentials"
           fi
-          T="${GH_ACTIONS_TOKEN:-$RELEASES_TOKEN}"
-          if [ -n "$T" ]; then
-            if GH_TOKEN="$T" gh api repos/HutsonLabs/term.hut/actions/workflows/release-linux.yml -q .state >/dev/null; then
-              echo "ok: GitHub token sees release-linux.yml"
-            else
-              echo "::error::GitHub token can't see release-linux.yml"; fail=1
-            fi
-          else
-            echo "::warning::no GH_ACTIONS_TOKEN/RELEASES_TOKEN; dispatch would use the runner user's gh login"
-            gh api repos/HutsonLabs/term.hut/actions/workflows/release-linux.yml -q .state >/dev/null || { echo "::error::gh not logged in"; fail=1; }
-          fi
           exit "$fail"
 
-  # Version bump, signed/notarized dmg + updater tarball, release commit,
-  # tag, push, and dmg publish to the public mirror: the mac half of
-  # .claude/skills/release, unattended.
+  # Version bump, hut-server, signed/notarized dmg + updater tarball, release
+  # commit, tag, push, and the mac half of the publish (GitHub mirror and the
+  # Spaces release the linux jobs add to).
   release:
     needs: delta
     if: needs.delta.outputs.changed == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
     runs-on: macos
-    timeout-minutes: 90
     outputs:
       version: ${{ steps.cut.outputs.version }}
     steps:
@@ -156,8 +153,6 @@ jobs:
           fetch-depth: 0
 
       # release.sh reads signing/notarization creds from the repo-root .env.
-      # Prefer the TERMHUT_RELEASE_ENV secret; the symlink into the human
-      # clone is the old GitHub-runner arrangement, kept only as a fallback.
       - name: .env
         env:
           RELEASE_ENV: ${{ secrets.TERMHUT_RELEASE_ENV }}
@@ -187,7 +182,7 @@ jobs:
       # release.sh cross-builds hut-server before the app and rewrites
       # src-tauri/hut-server-manifest.json, which the app embeds. Nightlies ship
       # on the stable channel (HUT_SERVER_CHANNEL unset). HUT_SKIP_LINUX: the
-      # linux packages come from release-linux.yml (dispatched last, below).
+      # linux jobs below build the packages from the tag.
       - name: build dmg
         id: cut
         env:
@@ -221,34 +216,106 @@ jobs:
           git tag "v$VERSION"
           git push origin HEAD:main "v$VERSION"
 
-      # Uploads dmg + updater tarball + latest.json + the hut-server assets
-      # and manifest to the release mirror on GitHub, and to this repo's
-      # releases (the release of record) when SPACES_TOKEN is set.
+      # The dmg, updater tarball, hut-server and installers, to the GitHub
+      # mirror and the Spaces release. latest.json names darwin only for now;
+      # `publish` rewrites it once the linux packages exist.
       - name: publish dmg
         env:
           GITHUB_TOKEN: ${{ secrets.RELEASES_TOKEN }}
-          SPACES_TOKEN: ${{ secrets.SPACES_TOKEN }}
+          SPACES_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.cut.outputs.version }}
           HUT_SKIP_LINUX: 1
         run: |
           [ -n "$GITHUB_TOKEN" ] || echo "::warning::RELEASES_TOKEN secret not set; publish-release.sh uses the runner user's git credentials"
           scripts/publish-release.sh "$VERSION"
 
-      # The Linux half: release-linux.yml on GitHub, on the tag just pushed,
-      # once the push mirror has carried it there.
-      - name: start the linux packages
+  # The debs and rpms, one arch per runner, built natively from the tag and
+  # added to the Spaces release.
+  linux:
+    needs: release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: linux-amd64
+            arch: amd64
+          - runner: linux-arm64
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v${{ needs.release.outputs.version }}
+      # The spacer image is docker:27-dind (Alpine) plus bash, git and curl.
+      - name: tools
+        run: command -v jq >/dev/null || apk add --no-cache jq
+      - name: build
         env:
-          GH_ACTIONS_TOKEN: ${{ secrets.GH_ACTIONS_TOKEN }}
-          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
-          VERSION: ${{ steps.cut.outputs.version }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          VERSION: ${{ needs.release.outputs.version }}
+          ARCH: ${{ matrix.arch }}
         run: |
-          T="${GH_ACTIONS_TOKEN:-$RELEASES_TOKEN}"
-          if [ -n "$T" ]; then export GH_TOKEN="$T"
-          else echo "::warning::no GH_ACTIONS_TOKEN/RELEASES_TOKEN secret; using the runner user's gh login"; fi
-          for _ in $(seq 60); do
-            gh api "repos/HutsonLabs/term.hut/git/ref/tags/v$VERSION" >/dev/null 2>&1 && break
-            sleep 10
-          done
-          gh api "repos/HutsonLabs/term.hut/git/ref/tags/v$VERSION" >/dev/null \
-            || { echo "::error::v$VERSION never reached GitHub (push mirror)"; exit 1; }
-          gh workflow run release-linux.yml -R HutsonLabs/term.hut --ref "v$VERSION" -f packages=true
+          [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] || { echo "::error::TAURI_SIGNING_PRIVATE_KEY secret not set"; exit 1; }
+          scripts/build-linux.sh "$VERSION" "$ARCH"
+      - name: upload
+        env:
+          SPACES_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.release.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          RPM_ARCH="$([ "$ARCH" = amd64 ] && echo x86_64 || echo aarch64)"
+          DEB="releases/term.hut_${VERSION}_${ARCH}.deb" RPM="releases/term.hut-${VERSION}-1.${RPM_ARCH}.rpm"
+          scripts/spaces-release.sh upload "v$VERSION" "$DEB" "$DEB.sig" "$RPM" "$RPM.sig"
+
+  # Everything from the Spaces release, published again in full: the linux
+  # packages reach the GitHub mirror, and latest.json names every platform.
+  publish:
+    needs: [release, linux]
+    runs-on: macos
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v${{ needs.release.outputs.version }}
+          fetch-depth: 0
+      - name: git auth
+        env:
+          JOB_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "GIT_CONFIG_COUNT=1"
+            echo "GIT_CONFIG_KEY_0=http.extraheader"
+            echo "GIT_CONFIG_VALUE_0=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$JOB_TOKEN" | base64 | tr -d '\n')"
+          } >> "$GITHUB_ENV"
+      - name: publish
+        env:
+          GITHUB_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          SPACES_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          scripts/spaces-release.sh download "v$VERSION" releases
+          scripts/publish-release.sh "$VERSION"
+
+  # The iPhone app ships with every release (.claude/skills/release step 7),
+  # after the publish: the phone fetches hut-server per the embedded manifest.
+  testflight:
+    needs: [release, publish]
+    runs-on: macos
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v${{ needs.release.outputs.version }}
+      - name: .env
+        env:
+          RELEASE_ENV: ${{ secrets.TERMHUT_RELEASE_ENV }}
+        run: |
+          if [ -n "$RELEASE_ENV" ]; then
+            umask 077
+            printf '%s\n' "$RELEASE_ENV" > .env
+          else
+            echo "::warning::TERMHUT_RELEASE_ENV secret not set; linking $HOME/code/term.hut/.env"
+            ln -sf "$HOME/code/term.hut/.env" .env
+          fi
+      - name: testflight
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+        run: scripts/testflight.sh --external --notes "$VERSION nightly"
