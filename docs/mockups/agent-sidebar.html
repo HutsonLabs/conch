@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>term.hut — agent sessions in the sidebar (mockup)</title>
+<title>term.hut — sessions mode, option B variants (mockup)</title>
 <style>
 @font-face{font-family:'Maple Mono NF';font-weight:400;src:url(../../ui/fonts/MapleMono-NF-Regular.ttf) format('truetype')}
 @font-face{font-family:'Maple Mono NF';font-weight:700;src:url(../../ui/fonts/MapleMono-NF-Bold.ttf) format('truetype')}
@@ -150,45 +150,55 @@ html[data-theme="light"] .sb-seg .count.need{color:#fff}
 .cl svg{width:13px;height:9px;margin-top:2px}
 .host{font:600 9.5px var(--font-ui);padding:0 5px;border-radius:4px;background:color-mix(in srgb,var(--text) 8%,transparent);color:var(--ctp-overlay2);flex:none;line-height:15px}
 
-/* A: compact agent rows in a shelf pinned under the tree */
-.shelf{flex:none;border-top:1px solid var(--glass-edge);padding:4px 8px 10px;background:color-mix(in srgb,var(--bg) 18%,transparent)}
-.shelf .grip{height:6px;margin:0 auto 2px;width:36px;border-radius:3px}
-.arow{display:flex;align-items:center;gap:7px;height:28px;padding:0 8px;border-radius:8px;color:var(--subtext);white-space:nowrap}
-.arow .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
-.arow .pj{font:11px var(--font-mono);color:var(--ctp-overlay1);max-width:84px;overflow:hidden;text-overflow:ellipsis}
-.arow.waiting{background:color-mix(in srgb,var(--accent) 16%,transparent);color:var(--text)}
-.arow.sel{box-shadow:inset 2px 0 0 var(--accent)}
-.arow.dim{opacity:.6}
-.row .ab{width:6px;height:6px}
 
-/* B: the Agents view — two-line cards grouped by server › project */
-.grp{display:flex;align-items:center;gap:6px;margin:10px 8px 4px;font:600 10.5px var(--font-ui);color:var(--ctp-overlay1);text-transform:uppercase;letter-spacing:.07em}
-.grp .mono{text-transform:none;letter-spacing:0;font-size:11px;color:var(--ctp-overlay2);font-weight:400}
-.card{border-radius:10px;padding:7px 9px 8px;margin:0 0 4px;color:var(--subtext)}
-.card .l1{display:flex;align-items:center;gap:7px;white-space:nowrap}
-.card .l1 .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--text);font-size:12.5px}
-.card .l2{display:flex;align-items:center;gap:6px;margin:2px 0 0 15px;font:11px var(--font-mono);color:var(--ctp-overlay1);white-space:nowrap;overflow:hidden}
-.card .l2 .br{overflow:hidden;text-overflow:ellipsis}
-.card .ask{margin:6px 0 0 15px;padding:6px 8px;border-radius:8px;background:color-mix(in srgb,var(--bg) 55%,transparent);
-  box-shadow:inset 0 0 0 1px var(--glass-edge);font-size:11.5px;color:var(--subtext);white-space:normal;line-height:1.4}
-.card .ask code{font-size:11px;color:var(--text);background:color-mix(in srgb,var(--text) 8%,transparent);padding:0 4px;border-radius:4px}
-.card .ask .hint{display:block;margin-top:3px;color:var(--ctp-overlay1);font-size:10.5px}
-.card .tail{margin:4px 0 0 15px;font:10.5px var(--font-mono);color:var(--ctp-overlay1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.card .tail b{color:var(--ctp-teal);font-weight:400}
-.card.waiting{background:color-mix(in srgb,var(--accent) 13%,transparent);box-shadow:inset 2px 0 0 var(--accent)}
-.card.sel{background:var(--accent-sel)}
-.card.dim{opacity:.6}
-.sb-foot{flex:none;display:flex;gap:6px;align-items:center;padding:8px 10px 10px;border-top:1px solid var(--glass-edge)}
+/* ---------- sessions mode: the sidebar lists sessions, nothing else ---------- */
+.sb-head{display:flex;align-items:center;gap:6px;margin:0 10px 6px 16px;font:600 11px var(--font-ui);text-transform:uppercase;letter-spacing:.07em;color:var(--ctp-overlay1)}
+.sb-head .n{font:700 10px var(--font-mono);letter-spacing:0;color:var(--ctp-overlay2)}
+.sb-head .sp{flex:1}
+.sb-head .ibtn{width:24px;height:24px}
+.sb-head .ibtn.on{color:var(--text);background:color-mix(in srgb,var(--text) 9%,transparent)}
+.srow{display:flex;align-items:center;gap:8px;height:30px;padding:0 9px;border-radius:8px;color:var(--subtext);white-space:nowrap;margin-bottom:1px}
+.srow .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--text);font-size:12.5px}
+.srow.waiting{background:color-mix(in srgb,var(--accent) 14%,transparent);box-shadow:inset 2px 0 0 var(--accent)}
+.srow.sel{background:var(--accent-sel)}
+.srow.idle{opacity:.6}
+.cnts{display:flex;gap:7px;flex:none}
+.cnt{display:flex;align-items:center;gap:3px;font:11px var(--font-mono);color:var(--ctp-overlay1)}
+.cnt svg{width:12px;height:12px}
+.cnt.live{color:var(--subtext)}
+.grp{display:flex;align-items:center;gap:6px;height:26px;margin:8px 0 2px;padding:0 9px;font:600 11px var(--font-ui);color:var(--ctp-overlay2)}
+.grp:first-child{margin-top:0}
+.grp .chev{width:12px;color:var(--ctp-overlay1)}
+.grp.open .chev svg{transform:rotate(90deg)}
+.grp .dot{width:6px;height:6px}
+.grp .n{margin-left:auto;font:700 10px var(--font-mono);color:var(--ctp-overlay1)}
+.grp.closed{opacity:.75}
+/* B3: cards */
+.scard{border-radius:10px;padding:7px 9px 8px;margin:0 0 4px;color:var(--subtext)}
+.scard .l1{display:flex;align-items:center;gap:8px;white-space:nowrap}
+.scard .l1 .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--text);font-size:12.5px}
+.scard .l2{display:flex;align-items:center;gap:8px;margin:3px 0 0 16px}
+.scard .ask{margin:6px 0 0 16px;padding:6px 8px;border-radius:8px;background:color-mix(in srgb,var(--bg) 55%,transparent);
+  box-shadow:inset 0 0 0 1px var(--glass-edge);font-size:11.5px;color:var(--subtext);line-height:1.4;white-space:normal}
+.scard .ask code{font-size:11px;color:var(--text);background:color-mix(in srgb,var(--text) 8%,transparent);padding:0 4px;border-radius:4px}
+.scard.waiting{background:color-mix(in srgb,var(--accent) 13%,transparent);box-shadow:inset 2px 0 0 var(--accent)}
+.scard.sel{background:var(--accent-sel)}
+.scard.idle{opacity:.6}
+/* B4: the selected session unfolds into its shells and subagents */
+.kid{display:flex;align-items:center;gap:7px;height:24px;padding:0 9px 0 26px;border-radius:7px;font-size:12px;color:var(--ctp-subtext0);white-space:nowrap}
+.kid svg{width:12px;height:12px;flex:none;color:var(--ctp-overlay1)}
+.kid .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.kid .ab{width:6px;height:6px}
+.kid.on{background:color-mix(in srgb,var(--text) 9%,transparent);color:var(--text)}
+.kid.on svg{color:var(--text)}
+.kid .x{font:10.5px var(--font-mono);color:var(--ctp-overlay1)}
+.srow.parent{background:none;box-shadow:none}
+.srow.parent .chev{width:12px;color:var(--ctp-overlay1)}
+.srow.parent .chev svg{transform:rotate(90deg)}
+.sb-foot{flex:none;display:flex;gap:6px;align-items:center;padding:8px 10px 10px}
 .pill-btn{flex:1;height:28px;border-radius:99px;display:flex;align-items:center;justify-content:center;gap:6px;
   background:color-mix(in srgb,var(--text) 8%,transparent);font:500 12px var(--font-ui);color:var(--subtext)}
 .ibtn{width:28px;height:28px;flex:none;border-radius:50%;display:grid;place-items:center;color:var(--ctp-overlay2)}
-
-/* C: the waiting-on-you strip at the foot of Files */
-.nudge{flex:none;margin:6px 10px 10px;display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:12px;
-  background:color-mix(in srgb,var(--accent) 16%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 40%,transparent);font-size:12px;color:var(--text)}
-.nudge .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.nudge .t{color:var(--ctp-overlay2)}
-.nudge .more{font:600 10px var(--font-ui);color:var(--accent)}
 
 /* ---------- main column ---------- */
 .mainc{position:absolute;top:0;bottom:var(--gap);right:var(--gap);left:calc(var(--sbw) + var(--gap));display:flex;flex-direction:column}
@@ -221,66 +231,149 @@ html[data-theme="light"] .sb-seg .count.need{color:#fff}
 .term .c{color:var(--claude)}.term .b{color:var(--ctp-blue)}.term .r{color:var(--red)}.term .w{color:var(--text)}
 .term .box{color:var(--accent)}
 .term .cur{display:inline-block;width:7px;height:14px;background:var(--text);vertical-align:-3px}
+
+/* ---------- the panel, moved to the top in place of the breadcrumb ---------- */
+.pseg{display:flex;gap:2px}
+.pseg button{height:26px;display:flex;align-items:center;gap:6px;padding:0 11px;border-radius:99px;font:500 12px var(--font-ui);color:var(--ctp-subtext0)}
+.pseg button.on{color:var(--text);background:color-mix(in srgb,var(--bg) 70%,transparent);box-shadow:0 1px 3px hsla(0,0%,0%,.22),inset 0 1px 0 var(--glass-rim)}
+.pseg .count{font:700 10px var(--font-mono);padding:0 5px;border-radius:99px;background:color-mix(in srgb,var(--yellow) 22%,transparent);color:var(--yellow);line-height:15px}
+.pane{position:relative}
+.shellhint{position:absolute;right:10px;bottom:9px;display:flex;align-items:center;gap:6px;padding:3px 9px;border-radius:99px;
+  background:color-mix(in srgb,var(--text) 7%,transparent);font:11px var(--font-mono);color:var(--ctp-overlay2)}
+.shellhint svg{width:11px;height:11px}
+/* Files and Git panels: the session's project, nothing else */
+.split{flex:1;min-height:0;display:grid;grid-template-columns:200px 1fr}
+.split .side{padding:8px 6px;border-right:1px solid color-mix(in srgb,var(--border) 60%,transparent);overflow:hidden}
+.code{padding:10px 14px;font:12px/1.6 var(--font-mono);color:var(--subtext);white-space:pre;overflow:hidden}
+.code .ln{color:var(--ctp-overlay0);display:inline-block;width:26px}
+.code .k{color:var(--ctp-mauve)}.code .s{color:var(--green)}.code .f{color:var(--ctp-blue)}.code .cm{color:var(--ctp-overlay1)}
+.code .a{display:block;background:color-mix(in srgb,var(--green) 12%,transparent);color:var(--text)}
+.code .d{display:block;background:color-mix(in srgb,var(--red) 12%,transparent);color:var(--ctp-subtext0)}
+.code .hh{color:var(--ctp-teal)}
+.side .sec{margin:4px 8px 4px}
+.commit{margin:8px 6px 0;padding:7px 9px;border-radius:8px;background:color-mix(in srgb,var(--text) 6%,transparent);font-size:12px;color:var(--ctp-overlay1)}
+.commit-btn{margin:6px 6px 0;height:26px;border-radius:99px;display:grid;place-items:center;background:var(--accent);color:var(--ctp-crust);font:600 12px var(--font-ui)}
 </style>
 </head>
 <body>
 <main class="page">
   <div class="hero">
     <div>
-      <h1>Agent sessions, <em>back in the sidebar</em></h1>
-      <p>Three ways to bring back the agent list term.hut had from 26.7 to 26.9: folded into the sidebar you have now (A), as its own sidebar view (B), or both (C). Every option is <b>read-only</b>, as the 2026-09-26 decision requires: a row shows state and takes you to the agent's terminal tab, where you answer it in the agent's own TUI. Nothing allows, denies, stops or notifies from the list.</p>
+      <h1>Option B, <em>as its own sessions mode</em></h1>
+      <p>Four takes on a dedicated, minimal experience next to the current one. The sidebar lists <b>sessions</b> and nothing else. The terminal has <b>no tabs</b>: one session fills it. The Files · Changes control moves to the <b>top</b>, where the breadcrumb was, as <b>Terminal · Files · Git</b> for the selected session. Each row keeps the session name and status badge, drops time and branch, and adds the subagent and shell counts. Rows aren't grouped by project. Grouping by server is optional (the ☰ toggle in the header). As before, everything is read-only: a row selects the session, and you answer it in its own TUI.</p>
     </div>
     <span class="sp"></span>
     <div class="seg-page" id="theme"><button class="on" data-v="dark">Dark</button><button data-v="light">Light</button></div>
   </div>
 
   <section class="history">
-    <h2>What it was and where it went</h2>
-    <p><b>26.8.6</b> (<code>303c709</code>, 08-02): the right-hand <b>Claude pane</b> had a <b>Sessions drawer</b> (<code>#sessions-drawer</code>, <code>ui/src/agents.js</code>). It listed the host's detached agents, each with a badge (breathing green = live), a label (cwd or title), and "live · pid · 3m ago · 120 KB". You could click to attach, stop, or forget (×), and stop all or clear all. Past sessions and running claude processes were listed under it. The titlebar's <b>agent strip</b> showed one pill per project, with a breathing dot while working and a pulsing accent dot that tinted the pill when the agent needed input.</p>
-    <p><b>26.9.6</b> (<code>26fabac</code>, 09-08): the <b>Fleet</b> showed every agent on every host. It was a ⌘3 panel (<code>dashboard.js</code>, <code>agent-cards.css</code>) plus the ⌘⇧A palette. Each agent had one of five states: working, waiting on you, finished, error, exited. Each agent card showed host, cwd, branch, diffstat, the pending ask, the tool tail, and usage rings. Outside sessions came from the CLI's registry as "idle"/"busy".</p>
-    <p><b>Why it went:</b> <code>bb85473</code> (08-23) deleted the chat panel: "interactive agent work goes back to the real <code>claude</code> TUI, run in an ordinary term.hut terminal tab", and the fleet became the only agent surface. <code>9de31eb</code> (09-26, owner decisions) removed agent control from the UI (no allow, deny, stop or delete). <code>2b13f15</code>/<code>5d15ff4</code> (09-26) removed the Fleet dashboard and notifications. <code>5c5407a</code> (10-10) removed the ⌘⇧A palette and <code>fleet_list</code>. Agents now show up only as a terminal tab with the Claude mark (<code>agentIcons.js</code>).</p>
+    <h2>Rules every variant follows</h2>
+    <p><b>Row:</b> status badge (the 26.9.6 vocabulary: breathing green = working, pulsing accent = waiting on you, solid green = finished, red = error, hollow = idle), session name, <span class="mono">✱ n</span> subagents running, <span class="mono">&gt;_ n</span> shells open. A zero count is hidden.</p>
+    <p><b>Top:</b> one glass capsule, <b>Terminal · Files · Git</b>, scoped to the selected session's project. Git carries the changed-file count. Search and settings stay on the right. The breadcrumb is gone: the selected row already says which session you're in, and server lives in the grouping.</p>
+    <p><b>No tabs:</b> a session owns its shells (the agent's TUI plus any you open). Without a tab strip, you reach them with <kbd>⌃⇥</kbd> and the shell pill (B1–B3), or from the row itself (B4). Subagents are counted but never opened. They live inside the agent's TUI.</p>
   </section>
 
   <div class="grid" id="grid"></div>
 
   <section class="rec">
-    <h2>Recommendation: C, built B-first</h2>
-    <p>Make Agents a third segment of the sidebar control the app already has (Files · Changes · Agents), not a new pane or dashboard. That brings back the 26.9.6 list in a modern form: grouped by server › project, the five states, and the pending ask shown as text. It adds no panel, palette, layout preset or notification, which are the things the owner removed. Then add only two always-visible hints: the waiting-on-you count on the segment, and a status dot on the agent's terminal tab. The list's own data is just the open terminal tabs (tmux's foreground command and the agent's OSC title) plus <code>agents_list</code> for <code>th agent run</code> agents, so no <code>fleet_list</code> fan-out comes back.</p>
-    <p>A is the cheapest to build, but it takes space from the file tree, and the list gets cramped at three or more agents. Pick A only if agents are usually one or two per project.</p>
+    <h2>Recommendation: B4 rows, with B1's flat order as the default</h2>
+    <p>Without tabs, the sidebar has to be how you reach a session's shells, and B4 is the only variant that makes that explicit. The other three hide it behind <kbd>⌃⇥</kbd>. Start flat and sorted by attention (waiting, working, finished, idle), as in B1, and keep server grouping behind the ☰ toggle. Grouping only adds value once a second server is connected, so the toggle can stay hidden until then.</p>
+    <p>B3's ask preview is the one piece of the old fleet card worth keeping. It could be added to B4 as an inline line under a waiting row, without making every row two lines tall.</p>
   </section>
 </main>
 
 <script>
 const I = {
   claude:'<svg viewBox="0 0 256 161" fill="currentColor"><path d="M223.979 63.79H256v33.087h-32v32.299h-15.861v31.157H192v-31.157h-15.861v31.157H160v-31.157H96v31.157H79.872v-31.157H64v31.157H47.861v-31.157H32v-32.31H0V63.8h32V.333h191.979zM64 63.79h15.872V33.42H64zm112.107 0H192V33.42h-15.893z"/></svg>',
-  shell:'<svg class="sh" viewBox="13 11 42 42" fill="none" stroke="currentColor" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20,20 34,32 20,44"/><line x1="38" y1="43.5" x2="48" y2="43.5"/></svg>',
+  shell:'<svg viewBox="13 11 42 42" fill="none" stroke="currentColor" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20,20 34,32 20,44"/><line x1="38" y1="43.5" x2="48" y2="43.5"/></svg>',
+  sub:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg>',
+  term:'<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7l5 5l-5 5M12 19h7"/></svg>',
   files:'<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h11M12 12h8M15 18h5M5 6v.01M8 12v.01M11 18v.01"/></svg>',
   git:'<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 18a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M5 6a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M15 6a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M7 8v8M9 18h6a2 2 0 0 0 2 -2v-5M14 14l3 -3l3 3"/></svg>',
-  agents:'<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 16v4M17 18h4"/></svg>',
   chev:'<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6l-6 6"/></svg>',
   folder:'<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" style="color:var(--ctp-blue);opacity:.85"><path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2"/></svg>',
   toggle:'<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z"/><path d="M9 4v16"/></svg>',
   search:'<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0-14 0m18 11l-6-6"/></svg>',
   gear:'<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M19.875 6.27A2.23 2.23 0 0 1 21 8.218v7.284c0 .809-.443 1.555-1.158 1.948l-6.75 4.27a2.27 2.27 0 0 1-2.184 0l-6.75-4.27A2.23 2.23 0 0 1 3 15.502V8.217c0-.809.443-1.554 1.158-1.947l6.75-3.98a2.33 2.33 0 0 1 2.25 0l6.75 3.98z"/><path d="M9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0"/></svg>',
-  filter:'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 6h16M7 12h10M10 18h4"/></svg>',
+  group:'<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M8 12h12M8 18h12M4 12v.01M4 18v.01"/></svg>',
   plus:'<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
   more:'<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>',
-  proj:'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2"/></svg>',
-  branch:'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M17 7a2 2 0 1 0 0-4a2 2 0 0 0 0 4M7 7a2 2 0 1 0 0-4a2 2 0 0 0 0 4m0 14a2 2 0 1 0 0-4a2 2 0 0 0 0 4M7 7v10M17 7v1c0 2.5-2 3-2 3l-6 2s-2 .5-2 3v1"/></svg>',
+  cycle:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12a8 8 0 0 1 14-5l2 2M20 4v5h-5M20 12a8 8 0 0 1-14 5l-2-2M4 20v-5h5"/></svg>',
 };
-const cl = `<span class="cl">${I.claude}</span>`;
 const COLORS = { js:"var(--ctp-yellow)", css:"var(--ctp-blue)", rs:"var(--ctp-peach)", md:"var(--ctp-teal)", html:"var(--ctp-red)", toml:"var(--ctp-overlay2)" };
 
-// One fleet, shared by every option: what the sidebar can know today from the
-// open terminal tabs (tmux foreground command + the agent's OSC title) and agents_list.
-const AGENTS = [
-  { st:"waiting", nm:"Publish provenance 0.4.2", pj:"provenance", br:"release-0.4", t:"0:12", ask:'<b>Bash</b> wants to run <code>cargo publish -p provenance</code>' },
-  { st:"working", nm:"Fix ssh reconnect backoff", pj:"term.hut", br:"ssh-drop", t:"4m", tail:'<b>Edit</b> src-tauri/src/sessions.rs' },
-  { st:"working", nm:"nightly flake triage", pj:"term.hut", br:"main", t:"1h02", host:"m4mini", tail:'<b>Bash</b> cargo nextest run -p hut-core' },
-  { st:"done", nm:"Draft 26.10.33 notes", pj:"termhut.hutsonlabs.com", br:"main", t:"18m", tail:'finished · +42 −7' },
-  { st:"idle", nm:"claude", pj:"spaces", br:"spaces-ci", t:"2h", tail:'idle between turns' },
+// Sessions: what the sidebar can know from tmux (shells per session), the agent's OSC
+// title, and the Claude Code TUI's own subagent count. No time, no branch.
+const S = [
+  { st:"waiting", nm:"Publish provenance 0.4.2", host:"This Mac", sub:0, sh:1, ask:'<b>Bash</b> wants to run <code>cargo publish -p provenance</code>' },
+  { st:"working", nm:"Fix ssh reconnect backoff", host:"This Mac", sub:2, sh:2 },
+  { st:"working", nm:"nightly flake triage", host:"m4mini", sub:3, sh:1 },
+  { st:"done", nm:"Draft 26.10.33 notes", host:"This Mac", sub:0, sh:1 },
+  { st:"error", nm:"Linux deb smoke test", host:"m4mini", sub:0, sh:2 },
+  { st:"idle", nm:"spaces ci", host:"dev-linux", sub:0, sh:1 },
 ];
-const LABEL = { waiting:"waiting on you", working:"working", done:"finished", idle:"idle" };
+const LABEL = { waiting:"waiting on you", working:"working", done:"finished", error:"error", idle:"idle" };
+const SEL = "Fix ssh reconnect backoff";
+
+const cnts = (s) => `<span class="cnts">${s.sub ? `<span class="cnt live" title="${s.sub} subagents">${I.sub}${s.sub}</span>` : ""}${s.sh ? `<span class="cnt" title="${s.sh} shells">${I.shell}${s.sh}</span>` : ""}</span>`;
+const srow = (s) => `<div class="srow ${s.st} ${s.nm === SEL ? "sel" : ""}"><span class="ab ${s.st}"></span><span class="nm">${s.nm}</span>${cnts(s)}</div>`;
+const scard = (s) => `<div class="scard ${s.st} ${s.nm === SEL ? "sel" : ""}">
+  <div class="l1"><span class="ab ${s.st}"></span><span class="nm">${s.nm}</span></div>
+  <div class="l2"><span class="chip ${s.st === "error" ? "waiting" : s.st}" ${s.st === "error" ? 'style="background:color-mix(in srgb,var(--red) 16%,transparent);color:var(--red)"' : ""}>${LABEL[s.st]}</span><span class="sp" style="flex:1"></span>${cnts(s)}</div>
+  ${s.ask ? `<div class="ask">${s.ask}</div>` : ""}</div>`;
+const byHost = (list, fn, closed = []) => {
+  const g = {}; list.forEach((s) => (g[s.host] ||= []).push(s));
+  return Object.entries(g).map(([h, ss]) => {
+    const shut = closed.includes(h);
+    return `<div class="grp ${shut ? "closed" : "open"}"><span class="chev">${I.chev}</span><span class="dot" ${h === "dev-linux" ? 'style="background:var(--ctp-overlay1)"' : ""}></span>${h}<span class="n">${ss.length}</span></div>${shut ? "" : ss.map(fn).join("")}`;
+  }).join("");
+};
+const ORDER = { waiting:0, error:1, working:2, done:3, idle:4 };
+const byAttention = (list) => [...list].sort((a, b) => ORDER[a.st] - ORDER[b.st]);
+
+const head = (grouped) => `<div class="sb-head">Sessions <span class="n">${S.length}</span><span class="sp"></span>
+  <button class="ibtn ${grouped ? "on" : ""}" title="Group by server">${I.group}</button><button class="ibtn" title="New session">${I.plus}</button></div>`;
+
+function tbar(on) {
+  const b = (k, label, extra = "") => `<button class="${k === on ? "on" : ""}">${I[k]}${label}${extra}</button>`;
+  return `<header class="tbar">
+    <nav class="cap"><span class="pseg">${b("term", "Terminal")}${b("files", "Files")}${b("git", "Git", ' <span class="count">3</span>')}</span></nav>
+    <span class="sp"></span>
+    <nav class="cap tools"><button class="ibtn">${I.search}</button><button class="ibtn">${I.gear}</button></nav></header>`;
+}
+
+const TUI_WORK = `<span class="c">✻</span> <span class="w">Fix ssh reconnect backoff</span>
+
+<span class="dim">⏺</span> Read <span class="b">src-tauri/src/sessions.rs</span> (412 lines)
+<span class="dim">⏺</span> The retry loop resets <span class="y">attempt</span> on every
+  keepalive, so a flapping link never backs off.
+<span class="dim">⏺</span> <span class="w">Task</span>(Explore: find every reconnect call site)
+  <span class="dim">⎿</span>  <span class="c">✶</span> Searching… <span class="dim">(14 tool uses)</span>
+<span class="dim">⏺</span> <span class="w">Task</span>(Check keepalive defaults on Linux)
+  <span class="dim">⎿</span>  <span class="c">✶</span> Reading ssh_config(5)…
+<span class="dim">⏺</span> <span class="w">Update</span>(src-tauri/src/sessions.rs)
+  <span class="dim">⎿</span>  Updated with <span class="ok">8 additions</span> and <span class="r">3 removals</span>
+
+<span class="c">✶ Waiting on 2 subagents… </span><span class="dim">(4m 12s · esc to interrupt)</span>
+
+<span class="box">╭──────────────────────────────────────────────────────╮
+│</span> <span class="p">&gt;</span> <span class="cur"></span>                                                  <span class="box">│
+╰──────────────────────────────────────────────────────╯</span>`;
+
+const ZSH = `<span class="p">~/code/term.hut</span> <span class="dim">ssh-drop*</span>
+<span class="ok">❯</span> cargo nextest run -p hut-core reconnect
+<span class="dim">    Finished</span> test [unoptimized + debuginfo] target(s) in 3.84s
+<span class="dim">    Starting</span> 6 tests across 1 binary
+<span class="ok">        PASS</span> <span class="dim">[ 0.212s]</span> hut-core reconnect::backs_off_on_flap
+<span class="ok">        PASS</span> <span class="dim">[ 0.034s]</span> hut-core reconnect::resets_after_stable
+<span class="ok">        PASS</span> <span class="dim">[ 0.019s]</span> hut-core reconnect::caps_at_30s
+<span class="ok">        PASS</span> <span class="dim">[ 0.022s]</span> hut-core reconnect::jitter_in_range
+<span class="ok">        PASS</span> <span class="dim">[ 0.041s]</span> hut-core reconnect::keepalive_no_reset
+<span class="ok">        PASS</span> <span class="dim">[ 0.008s]</span> hut-core reconnect::gives_up_after_limit
+<span class="dim">------------</span>
+<span class="dim">     Summary</span> [   0.336s] 6 tests run: <span class="ok">6 passed</span>, 0 skipped
+<span class="p">~/code/term.hut</span> <span class="dim">ssh-drop*</span>
+<span class="ok">❯</span> <span class="cur"></span>`;
 
 function tree(rows) {
   return rows.map(([d, name, kind, extra]) => {
@@ -291,62 +384,39 @@ function tree(rows) {
   }).join("");
 }
 const TREE = [[0,"docs","dir"],[0,"scripts","dir"],[0,"src-tauri","dir","open"],[1,"crates","dir"],[1,"src","dir","open"],
-  [2,"sessions.rs","M"],[2,"pty.rs"],[2,"main.rs"],[1,"Cargo.toml"],[0,"ui","dir","open"],[1,"src","dir"],[1,"index.html","M"],[0,"README.md"],[0,"PRODUCT.md"]];
+  [2,"sessions.rs","M","sel"],[2,"pty.rs"],[2,"main.rs"],[1,"Cargo.toml"],[0,"ui","dir","open"],[1,"src","dir"],[1,"index.html","M"],[0,"README.md"],[0,"PRODUCT.md"]];
 
-const seg = (views, on, need) => `<div class="sb-seg ${views.length > 2 ? "three" : ""}">${views.map((v) =>
-  `<button class="${v === on ? "on" : ""}">${I[v]}${v === "files" ? "Files" : v === "git" ? "Changes" : "Agents"}${
-    v === "git" ? ` <span class="count">2</span>` : v === "agents" && need ? ` <span class="count need">${need}</span>` : ""}</button>`).join("")}</div>`;
+const FILES = `<div class="split"><div class="side">${tree(TREE)}</div><div class="code"><span class="ln">212</span><span class="k">fn</span> <span class="f">next_delay</span>(&amp;<span class="k">mut</span> self) -&gt; Duration {
+<span class="ln">213</span>    <span class="cm">// Only a stable link resets the ladder; keepalives don't.</span>
+<span class="ln">214</span>    <span class="k">if</span> self.up_since.elapsed() &gt; STABLE {
+<span class="ln">215</span>        self.attempt = 0;
+<span class="ln">216</span>    }
+<span class="ln">217</span>    <span class="k">let</span> base = BASE * 2u32.pow(self.attempt.min(5));
+<span class="ln">218</span>    self.attempt += 1;
+<span class="ln">219</span>    jitter(base.min(MAX_DELAY))
+<span class="ln">220</span>}
+<span class="ln">221</span>
+<span class="ln">222</span><span class="k">fn</span> <span class="f">on_keepalive</span>(&amp;<span class="k">mut</span> self) {
+<span class="ln">223</span>    self.last_seen = Instant::now();
+<span class="ln">224</span>}</div></div>`;
 
-function tbar(pj = "term.hut", br = "ssh-drop") {
-  return `<header class="tbar">
-    <nav class="cap"><span class="crumb"><span class="dot"></span>This Mac</span><span class="sepc">›</span>
-      <span class="crumb">${I.proj}${pj}</span><span class="sepc">›</span>
-      <span class="crumb">${I.branch}<span class="mono">${br}</span><span class="stat"><span class="add">+31</span><span class="del">−9</span></span></span></nav>
-    <span class="sp"></span>
-    <nav class="cap tools"><button class="ibtn">${I.search}</button><button class="ibtn">${I.gear}</button></nav></header>`;
-}
+const GIT = `<div class="split"><div class="side">
+  <div class="sec">Changes <span class="sp"></span><span class="n">3</span></div>
+  ${tree([[0,"sessions.rs","M","sel"],[0,"reconnect.rs","A"],[0,"index.html","M"]])}
+  <div class="commit">Back off on flapping links</div><div class="commit-btn">Commit</div></div>
+  <div class="code"><span class="hh">@@ -209,11 +209,16 @@ impl Reconnect</span>
+ <span class="k">fn</span> <span class="f">next_delay</span>(&amp;<span class="k">mut</span> self) -&gt; Duration {
+<span class="a">+    // Only a stable link resets the ladder; keepalives don't.</span><span class="a">+    if self.up_since.elapsed() &gt; STABLE {</span><span class="a">+        self.attempt = 0;</span><span class="a">+    }</span>     <span class="k">let</span> base = BASE * 2u32.pow(self.attempt.min(5));
+     self.attempt += 1;
+<span class="d">-    base.min(MAX_DELAY)</span><span class="a">+    jitter(base.min(MAX_DELAY))</span> }
 
-// The Claude Code TUI parked on a permission ask: where a click on a waiting row lands.
-const TUI_ASK = `<span class="c">✻</span> <span class="w">Publish provenance 0.4.2</span>
+ <span class="k">fn</span> <span class="f">on_keepalive</span>(&amp;<span class="k">mut</span> self) {
+<span class="d">-    self.attempt = 0;</span>     self.last_seen = Instant::now();
+ }</div></div>`;
 
-<span class="dim">⏺</span> Version bumped in Cargo.toml and CHANGELOG.md.
-<span class="dim">⏺</span> <span class="w">Bash</span>(cargo publish -p provenance)
-<span class="box">╭──────────────────────────────────────────────────────╮
-│</span> <span class="w">Bash command</span>                                         <span class="box">│
-│</span>   cargo publish -p provenance                        <span class="box">│
-│</span>   <span class="dim">Upload provenance 0.4.2 to crates.io</span>               <span class="box">│
-│</span>                                                      <span class="box">│
-│</span> Do you want to proceed?                              <span class="box">│
-│</span> <span class="p">❯ 1. Yes</span>                                             <span class="box">│
-│</span>   2. Yes, and don't ask again for cargo publish      <span class="box">│
-│</span>   3. No, and tell Claude what to do differently <span class="dim">esc</span>  <span class="box">│
-╰──────────────────────────────────────────────────────╯</span>`;
-
-const TUI_WORK = `<span class="c">✻</span> <span class="w">Fix ssh reconnect backoff</span>
-
-<span class="dim">⏺</span> Read <span class="b">src-tauri/src/sessions.rs</span> (412 lines)
-<span class="dim">⏺</span> The retry loop resets <span class="y">attempt</span> on every
-  keepalive, so a flapping link never backs off.
-<span class="dim">⏺</span> <span class="w">Update</span>(src-tauri/src/sessions.rs)
-  <span class="dim">⎿</span>  Updated with <span class="ok">8 additions</span> and <span class="r">3 removals</span>
-<span class="dim">⏺</span> <span class="w">Bash</span>(cargo nextest run -p hut-core reconnect)
-  <span class="dim">⎿</span>  Running…
-
-<span class="c">✶ Testing the backoff… </span><span class="dim">(4m 12s · ↓ 6.1k tokens · esc to interrupt)</span>
-
-<span class="box">╭──────────────────────────────────────────────────────╮
-│</span> <span class="p">&gt;</span> <span class="cur"></span>                                                  <span class="box">│
-╰──────────────────────────────────────────────────────╯</span>`;
-
-function tabs(active) {
-  const T = [
-    { k:"shell", nm:"zsh" },
-    { k:"claude", nm:"Fix ssh reconnect backoff", st:"working" },
-    { k:"claude", nm:"Publish provenance 0.4.2", st:"waiting" },
-  ];
-  return T.map((t, i) => `<span class="tab ${i === active ? "on" : ""}">${t.k === "shell" ? I.shell : cl}<span class="tt">${t.nm}</span>${t.st ? `<span class="ab ${t.st}"></span>` : ""}<span class="x">×</span></span>`).join("")
-    + `<span class="sp"></span><button class="ibtn">${I.plus}</button>`;
-}
+const hint = (n, of) => `<span class="shellhint">${I.shell}${n} · ${of} of 2 <kbd>⌃⇥</kbd></span>`;
+const pane = (body, h = "") => `<div class="panes"><section class="pane">${body}${h}</section></div>`;
+const term = (t) => `<div class="term">${t}</div>`;
 
 function frame(sidebar, main) {
   return `<div class="win"><div class="wall"></div><div class="lights"><i></i><i></i><i></i></div>
@@ -354,56 +424,45 @@ function frame(sidebar, main) {
     <aside class="sb"><div class="sb-top"></div>${sidebar}</aside>
     <div class="mainc">${main}</div></div>`;
 }
+const foot = `<div class="sb-foot"><button class="pill-btn">${I.plus} New session <kbd>⌘N</kbd></button><button class="ibtn">${I.more}</button></div>`;
 
-/* ---------- A: folded in ---------- */
-const arow = (a, sel) => `<div class="arow ${a.st === "waiting" ? "waiting" : ""} ${sel ? "sel" : ""} ${a.st === "idle" ? "dim" : ""}">
-  <span class="ab ${a.st}"></span><span class="nm">${a.nm}</span>${a.host ? `<span class="host">${a.host}</span>` : `<span class="pj">${a.pj}</span>`}<span class="t">${a.t}</span></div>`;
-const A = frame(
-  seg(["files","git"], "files") +
-  `<div class="filter">${I.filter}Filter files</div>
-   <div class="sb-body">${tree(TREE)}</div>
-   <div class="shelf"><div class="sec">Agents <span class="n">5</span><span class="sp"></span><span style="color:var(--ctp-overlay1)">${I.plus}</span></div>
-     ${AGENTS.map((a, i) => arow(a, i === 0)).join("")}</div>`,
-  tbar("provenance", "release-0.4") + `<div class="panes"><section class="pane"><div class="ph">${tabs(2)}</div><div class="term">${TUI_ASK}</div></section></div>`
-);
+/* B1: flat list, one line per session, sorted by what needs you */
+const B1 = frame(head(false) + `<div class="sb-body">${byAttention(S).map(srow).join("")}</div>` + foot,
+  tbar("term") + pane(term(TUI_WORK), hint("claude", 1)));
 
-/* ---------- B: its own view ---------- */
-const card = (a, sel) => `<div class="card ${a.st} ${sel ? "sel" : ""} ${a.st === "idle" ? "dim" : ""}">
-  <div class="l1"><span class="ab ${a.st}"></span><span class="nm">${a.nm}</span>${a.host ? `<span class="host">${a.host}</span>` : ""}<span class="t">${a.t}</span></div>
-  <div class="l2"><span class="chip ${a.st}">${LABEL[a.st]}</span><span class="br">${a.br}</span></div>
-  ${a.ask ? `<div class="ask">${a.ask}<span class="hint">Answer in its tab · ↵ opens it</span></div>` : a.tail ? `<div class="tail">${a.tail}</div>` : ""}</div>`;
-const byProj = (list) => {
-  const g = {}; list.forEach((a) => (g[a.pj] ||= []).push(a));
-  return Object.entries(g).map(([pj, as]) => `<div class="grp">${I.proj}<span class="mono">${pj}</span></div>${as.map((a) => card(a, a.nm.startsWith("Fix"))).join("")}`).join("");
-};
-const B = frame(
-  seg(["files","git","agents"], "agents", 1) +
-  `<div class="filter">${I.filter}Filter agents</div>
-   <div class="sb-body">${byProj(AGENTS)}</div>
-   <div class="sb-foot"><button class="pill-btn">${I.plus} New agent <kbd>⌘⇧N</kbd></button><button class="ibtn">${I.more}</button></div>`,
-  tbar() + `<div class="panes"><section class="pane"><div class="ph">${tabs(1)}</div><div class="term">${TUI_WORK}</div></section></div>`
-);
+/* B2: the same rows, grouped by server (toggle on); a server can fold away */
+const B2 = frame(head(true) + `<div class="sb-body">${byHost(S, srow, ["dev-linux"])}</div>` + foot,
+  tbar("files") + pane(FILES));
 
-/* ---------- C: hybrid ---------- */
-const C = frame(
-  `<div class="sb-seg icons">${["files","git","agents"].map((v) => `<button class="${v === "files" ? "on" : ""}">${I[v]}${
-     v === "files" ? "&nbsp;Files" : v === "git" ? `&nbsp;<span class="count">2</span>` : `&nbsp;<span class="count need">1</span>`}</button>`).join("")}</div>` +
-  `<div class="filter">${I.filter}Filter files</div>
-   <div class="sb-body">${tree(TREE.map((r) => r[1] === "sessions.rs" ? [r[0], r[1], "M", "sel"] : r))}</div>
-   <div class="nudge"><span class="ab waiting"></span><span class="nm">Publish provenance 0.4.2</span><span class="t">0:12</span><span class="more">+3</span></div>`,
-  tbar() + `<div class="panes"><section class="pane"><div class="ph">${tabs(1)}</div><div class="term">${TUI_WORK}</div></section></div>`
-);
+/* B3: two-line cards: badge chip and counts on line two, the ask shown as text */
+const B3 = frame(head(false) + `<div class="sb-body">${byAttention(S).slice(0, 5).map(scard).join("")}</div>`,
+  tbar("git") + pane(GIT));
+
+/* B4: the selected session unfolds into its shells (pickable) and subagents (read-only) */
+const kids = `
+  <div class="kid">${I.claude.replace("<svg", '<svg style="color:var(--claude)"')}<span class="nm">claude</span></div>
+  <div class="kid on">${I.shell}<span class="nm">zsh</span><span class="x">cargo</span></div>
+  <div class="kid">${I.sub}<span class="nm">Explore · reconnect call sites</span><span class="ab working"></span></div>
+  <div class="kid">${I.sub}<span class="nm">keepalive defaults</span><span class="ab working"></span></div>`;
+const r4 = (s) => s.nm === SEL
+  ? `<div class="srow sel">${`<span class="ab ${s.st}"></span>`}<span class="nm">${s.nm}</span>${cnts(s)}</div>${kids}`
+  : srow(s);
+const B4 = frame(head(true) + `<div class="sb-body">${byHost(S, r4, ["dev-linux"])}</div>` + foot,
+  tbar("term") + pane(term(ZSH)));
 
 const OPTS = [
-  { tag:"A", h:"Folded into the sidebar", lede:"An Agents shelf pinned under the file tree, shown only while an agent is running. Each row is one line: state dot, title, project, and elapsed time. A waiting row is tinted. Clicking a row switches to that agent's project and focuses its tab (shown: the waiting agent, parked on its permission ask).", w:A,
-    pro:["No new mode. It is always visible while Files or Changes is open","Small to build: a section like Changes' Staged/Unstaged","Brings back the 26.8.6 badges and the strip's pulse in a place where they have room"],
-    con:["Takes vertical space from the tree, and cramps at three or more agents","One line can't show the pending ask or the tool tail","Mixes projects into a per-project sidebar"] },
-  { tag:"B", h:"A dedicated Agents view", lede:"A third segment, Files · Changes · Agents, whose badge counts agents waiting on you. The view groups agents by project, as the 26.9.6 fleet did, and shows two-line cards with the state chip and branch. A waiting card shows its ask as text. Other cards show their latest tool. New agent sits in the foot.", w:B,
-    pro:["Room for the 26.9.6 detail (ask, tool, branch, host) without a panel or palette","Same segmented control and glass as today, so it doesn't feel bolted on","Lists agents across all projects and servers in one place"],
-    con:["Out of sight while Files is open, so it relies on the segment badge","One more sidebar mode to keep in sync on the phone/iPad drawer"] },
-  { tag:"C", h:"Hybrid: B, plus quiet hints in Files", lede:"B's Agents view, with the segment narrowed to icons and counts. In Files, a single glass strip appears at the foot only while something is waiting on you. Clicking it opens that tab, and +3 opens Agents. Terminal tabs carry the same status dot everywhere.", w:C,
-    pro:["Nothing waiting means nothing shown: the tree keeps its space","Attention reaches you without OS notifications (declined 09-26 and 10-08)","The full list is one click away (⌘1…9 are taken by tabs, so it would need a new chord)"],
-    con:["Two surfaces to design and test","The icon-only segment needs tooltips, and is wordier in VoiceOver"] },
+  { tag:"B1", h:"Flat list", lede:"One line per session: badge, name, and the ✱ subagent and >_ shell counts. Sessions are sorted by what needs you: waiting, error, working, finished, idle. There are no groups and no filter. The no-tab terminal shows the selected session's agent, and a quiet pill in the corner says which of its shells you're on (⌃⇥ cycles).", w:B1,
+    pro:["The least there is: one row per session, no headers","Attention order means the waiting row is always at the top","Easy to build: the same row markup as the Changes list"],
+    con:["You can't see which server a session runs on","Shells are reachable only by ⌃⇥ or the pill, so they're invisible until you look"] },
+  { tag:"B2", h:"Grouped by server", lede:"The same rows, with the ☰ toggle on: one header per server, with its connection dot and session count. Headers fold, so an offline or uninteresting server (dev-linux here) takes one line. Shown with Files selected at the top: the tree and editor are scoped to the selected session's project.", w:B2,
+    pro:["Answers \"where is this running\" without a host chip on every row","Folding a server is the only filtering you need","It's optional, so one-server users never see a header"],
+    con:["Attention order only holds within each server","A waiting session on a folded server is hidden, so the header needs its own badge"] },
+  { tag:"B3", h:"Cards with the ask", lede:"Two lines per session. Line one is the badge and name. Line two is the badge spelled out (waiting on you, working, error…) with the counts on the right. A waiting card also shows its pending ask as text, as the 26.9.6 fleet did. No footer: + in the header starts a session. Shown with Git selected.", w:B3,
+    pro:["You can read why something is waiting without opening it","The spelled-out badge reads well in VoiceOver and on light themes"],
+    con:["Twice the height per row, so about 6 sessions fit before scrolling","The chip repeats what the dot already says for every state except waiting"] },
+  { tag:"B4", h:"Session unfolds into its shells", lede:"Rows as in B1, grouped by server. The selected session expands in place. Its shells (the claude TUI and any zsh) are child rows you can pick, which replaces the tab strip. Running subagents are listed under them with a badge, read-only. Shown: the session's second shell, a zsh running the tests.", w:B4,
+    pro:["The only variant where a session's shells are visible without tabs","The counts become a preview of what the row unfolds into","Subagents finally have a place to show up without a panel"],
+    con:["Only one session expanded at a time, or the list gets long","Subagent rows depend on the TUI exposing their names; the count alone is cheaper"] },
 ];
 document.getElementById("grid").innerHTML = OPTS.map((o) => `<section class="opt">
   <h2><span class="tag">${o.tag}</span>${o.h}</h2><p class="lede">${o.lede}</p>${o.w}
