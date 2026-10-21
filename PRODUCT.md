@@ -141,8 +141,9 @@ pricing, licensing, or distribution terms have been established.
 
 ## Evidence on Hand
 
-- Source: private GitHub repo `HutsonLabs/term.hut`. Public release assets:
-  `github.com/HutsonLabs/termhut.hutsonlabs.com` (assets only, no source).
+- Source: private GitHub repo `HutsonLabs/term.hut`. Release assets:
+  the private `github.com/HutsonLabs/termhut.hutsonlabs.com` (assets only, no
+  source), served to the public through `termhut.hutsonlabs.com`.
 - Shipped artifact: one signed and notarized aarch64 dmg
   (`releases/term.hut_<version>_aarch64.dmg`), minimum macOS 12.0.
 - Design specs written before the code, now implemented:

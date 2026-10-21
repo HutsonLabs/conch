@@ -290,7 +290,7 @@ cd src-tauri && cargo tauri dev
 ### Linux
 
 ```sh
-curl -fsSL https://github.com/HutsonLabs/termhut.hutsonlabs.com/releases/latest/download/termhut-install.sh | sh
+curl -fsSL https://termhut.hutsonlabs.com/releases/latest/download/termhut-install.sh | sh
 ```
 
 [`termhut-install.sh`](scripts/termhut-install.sh) installs the release's
@@ -333,7 +333,7 @@ at sign-in and restart if it dies (`-RemoveDaemon` undoes that). Without a
 checkout:
 
 ```powershell
-& ([scriptblock]::Create((irm https://github.com/HutsonLabs/termhut.hutsonlabs.com/releases/latest/download/termhut-wsl.ps1)))
+& ([scriptblock]::Create((irm https://termhut.hutsonlabs.com/releases/latest/download/termhut-wsl.ps1)))
 ```
 
 The script is not Authenticode-signed, so a *downloaded* `termhut-wsl.ps1` is

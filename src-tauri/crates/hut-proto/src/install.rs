@@ -15,7 +15,7 @@
 // and `command -v curl wget` and passes the raw output.
 
 /// Where release assets are published.
-const RELEASES: &str = "https://github.com/HutsonLabs/termhut.hutsonlabs.com/releases/download";
+const RELEASES: &str = "https://termhut.hutsonlabs.com/releases/download";
 
 /// Release channel; part of the binary name and the asset name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

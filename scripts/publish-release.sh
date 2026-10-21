@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Publish the staged artifacts (macOS dmg, hut-server assets, linux deb) as
-# release assets on the public mirror, HutsonLabs/termhut.hutsonlabs.com.
+# release assets on the release mirror, HutsonLabs/termhut.hutsonlabs.com, and
+# on Spaces (spaces.hutson.cloud/HutsonLabs/term.hut), the release of record.
 # Run after the release commit is tagged and pushed (see .claude/skills/release):
 # the release attaches to tag v<version>, which must already exist on origin.
 #
@@ -11,8 +12,17 @@
 # inside latest.json is what clients trust (and the embedded manifest's hashes,
 # for hut-server); GitHub is just dumb hosting.
 #
-# Auth: GITHUB_TOKEN env var if set, else the github.com entry in the macOS git
-# credential store (populated by `gh auth setup-git`).
+# The mirror is private, so GitHub 404s its assets for the public. Every URL
+# clients use is on https://termhut.hutsonlabs.com instead, whose Worker
+# (the termhut.hutsonlabs.com repo) redirects each download to GitHub's
+# signed asset URL; its paths mirror github.com/<repo>/releases/... .
+#
+# Auth:
+#   GITHUB_TOKEN  write access to the mirror's contents; falls back to the
+#                 github.com entry in the macOS git credential store
+#                 (populated by `gh auth setup-git`)
+#   SPACES_TOKEN  write access to HutsonLabs/term.hut releases on Spaces;
+#                 without it the Spaces half is skipped, with a warning
 #
 # Usage: scripts/publish-release.sh [--dry-run] <version>   e.g. scripts/publish-release.sh 26.7.4
 #
@@ -20,7 +30,7 @@
 # manifest committed at the tag, each hut-server .gz against its hash, the tag
 # on origin, checked over git), then prints each asset it would upload and the
 # URL each hut-server installer downloads from, and stops: it reads no
-# credential, writes no latest.json, makes no GitHub API call and uploads
+# credential, writes no latest.json, makes no API call and uploads
 # nothing. It may appear before or after the version.
 set -euo pipefail
 
@@ -100,16 +110,19 @@ fi
 git -C "$ROOT" ls-remote --exit-code --tags origin "$TAG" >/dev/null \
   || { echo "tag $TAG not on origin — push before publishing" >&2; exit 1; }
 
-# The app's updater endpoint (https://termhut.hutsonlabs.com/latest.json, a
-# Cloudflare redirect) points here.
+# The app's updater endpoint (https://termhut.hutsonlabs.com/latest.json,
+# served by the site's Worker from this repo's latest release) points here.
 GH_REPO="HutsonLabs/termhut.hutsonlabs.com"
-DOWNLOADS="https://github.com/$GH_REPO/releases/download/$TAG"
+SITE="https://termhut.hutsonlabs.com"
+DOWNLOADS="$SITE/releases/download/$TAG"
+SPACES="${SPACES_URL:-https://spaces.hutson.cloud}"
+SPACES_REPO="HutsonLabs/term.hut"
 
 # --- dry run: what a publish would upload -----------------------------------
 # The installer URLs are built as hut_proto::install::download_url builds
 # them, so this is the list to check a published release against.
 if [[ -n "$DRY_RUN" ]]; then
-  echo "==> dry run: $TAG passes every check; a publish would upload to $GH_REPO:"
+  echo "==> dry run: $TAG passes every check; a publish would upload to $GH_REPO and $SPACES/$SPACES_REPO:"
   for f in "${ASSETS[@]}"; do echo "    $(basename "$f")"; done
   echo "    latest.json (generated at publish time)"
   echo "==> hut-server installers download:"
@@ -159,7 +172,7 @@ fi
 GH_BODY="### Downloads
 
 - **macOS** (Apple silicon) — \`term.hut_${VERSION}_aarch64.dmg\`
-- **Linux, any of the below** — \`curl -fsSL https://github.com/$GH_REPO/releases/latest/download/termhut-install.sh | sh\`
+- **Linux, any of the below** — \`curl -fsSL $SITE/releases/latest/download/termhut-install.sh | sh\`
 - **Linux deb** (Debian 12+ / Ubuntu 22.04+) — \`term.hut_${VERSION}_amd64.deb\`, \`term.hut_${VERSION}_arm64.deb\`
 - **Linux rpm** (Fedora, openSUSE Tumbleweed) — \`term.hut-${VERSION}-1.x86_64.rpm\`, \`term.hut-${VERSION}-1.aarch64.rpm\`
   (\`sudo dnf install ./term.hut-${VERSION}-1.x86_64.rpm\`)
@@ -167,7 +180,7 @@ GH_BODY="### Downloads
 - **Linux Flatpak** (any distro) — \`term.hut_${VERSION}_x86_64.flatpak\`, \`term.hut_${VERSION}_aarch64.flatpak\`
   (\`flatpak install --user ./term.hut_${VERSION}_x86_64.flatpak\`)
 - **Windows** (via WSL 2) — download and run \`termhut-wsl.cmd\`, or in PowerShell:
-  \`& ([scriptblock]::Create((irm https://github.com/$GH_REPO/releases/latest/download/termhut-wsl.ps1)))\`
+  \`& ([scriptblock]::Create((irm $SITE/releases/latest/download/termhut-wsl.ps1)))\`
 - **Container** (web mode) — \`docker pull ghcr.io/hutsonlabs/term.hut:${VERSION}\`
 
 The in-place updater fetches \`latest.json\`, the signed \`.app.tar.gz\` and the debs' and rpms'
@@ -199,3 +212,42 @@ for f in "${ASSETS[@]}" "$LATEST"; do
     | jq -r '"==> github: uploaded \(.name) (\(.size) bytes)"'
 done
 echo "==> https://github.com/$GH_REPO/releases/tag/$TAG"
+
+# --- Spaces: the release of record ------------------------------------------
+# Next to the source, with the same assets and notes. Nothing serves from it;
+# a lost GitHub mirror is rebuilt from here. Same get-or-create and skip/replace
+# rules as above.
+if [[ -n "${SPACES_TOKEN:-}" ]]; then
+  SP_AUTH=(-H "Authorization: token $SPACES_TOKEN")
+  SP_API="$SPACES/api/v1/repos/$SPACES_REPO"
+  SP_REL_ID="$(curl -s "${SP_AUTH[@]}" "$SP_API/releases/tags/$TAG" | jq -r '.id // empty')"
+  if [[ -z "$SP_REL_ID" ]]; then
+    SP_REL_ID="$(curl -sf "${SP_AUTH[@]}" -H 'Content-Type: application/json' \
+      -d "$(jq -n --arg t "$TAG" --arg b "$GH_BODY" '{tag_name: $t, name: $t, body: $b}')" \
+      "$SP_API/releases" | jq -r .id)"
+    echo "==> spaces: created release $TAG (id $SP_REL_ID)"
+  else
+    curl -sf "${SP_AUTH[@]}" -X PATCH -H 'Content-Type: application/json' \
+      -d "$(jq -n --arg b "$GH_BODY" '{body: $b}')" "$SP_API/releases/$SP_REL_ID" >/dev/null
+    echo "==> spaces: release $TAG exists (id $SP_REL_ID)"
+  fi
+  SP_ASSETS="$(curl -s "${SP_AUTH[@]}" "$SP_API/releases/$SP_REL_ID/assets")"
+  for f in "${ASSETS[@]}" "$LATEST"; do
+    NAME="$(basename "$f")"
+    EXISTING_ID="$(jq -r --arg n "$NAME" '.[]? | select(.name == $n) | .id' <<<"$SP_ASSETS")"
+    if [[ -n "$EXISTING_ID" ]]; then
+      if [[ "$NAME" != "latest.json" ]]; then
+        echo "==> spaces: $NAME already uploaded"
+        continue
+      fi
+      curl -sf "${SP_AUTH[@]}" -X DELETE "$SP_API/releases/$SP_REL_ID/assets/$EXISTING_ID" >/dev/null
+    fi
+    curl -sf "${SP_AUTH[@]}" -H 'Content-Type: application/octet-stream' \
+      --data-binary "@$f" "$SP_API/releases/$SP_REL_ID/assets?name=$NAME" \
+      | jq -r '"==> spaces: uploaded \(.name) (\(.size) bytes)"'
+  done
+  echo "==> $SPACES/$SPACES_REPO/releases/tag/$TAG"
+else
+  echo "warning: SPACES_TOKEN not set — skipping the Spaces release" >&2
+fi
+echo "==> $SITE/download (the Worker caches the latest release for up to 5 minutes)"

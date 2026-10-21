@@ -26,13 +26,14 @@ server needs from a host, and what to do when it can't start.
   hosts are refused before anything is downloaded, and SSH terminals still
   work on them.
 - **Where it comes from.** The host downloads the release asset itself, with
-  `curl` and then `wget`, from the term.hut GitHub releases:
+  `curl` and then `wget`, from the term.hut release site (which redirects to
+  the GitHub release asset):
 
   ```
-  https://github.com/HutsonLabs/termhut.hutsonlabs.com/releases/download/v<version>/hut-server-stable-<version>-<target>.gz
+  https://termhut.hutsonlabs.com/releases/download/v<version>/hut-server-stable-<version>-<target>.gz
   ```
 
-  If the host can't reach GitHub, term.hut downloads the asset on your machine
+  If the host can't reach it, term.hut downloads the asset on your machine
   (caching it in `~/.term-hut/server-cache/`) and uploads it over SFTP, or SCP
   if SFTP is unavailable. Either way the binary's SHA-256 must match the
   manifest compiled into the app before it is ever run.

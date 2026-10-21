@@ -15,7 +15,7 @@ set "PS1=%~dp0termhut-wsl.ps1"
 if exist "%PS1%" goto run
 set "PS1=%TEMP%\termhut-wsl.ps1"
 echo ==^> fetching termhut-wsl.ps1
-curl.exe -fsSL -o "%PS1%" https://github.com/HutsonLabs/termhut.hutsonlabs.com/releases/latest/download/termhut-wsl.ps1
+curl.exe -fsSL -o "%PS1%" https://termhut.hutsonlabs.com/releases/latest/download/termhut-wsl.ps1
 if errorlevel 1 (
   echo termhut-wsl: couldn't download termhut-wsl.ps1 1>&2
   goto fail
