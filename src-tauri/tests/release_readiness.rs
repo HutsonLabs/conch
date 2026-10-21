@@ -358,6 +358,18 @@ fn build_for_the_next_version_produces_verified_assets() {
 /// A version no real release has, for the scratch publish repos.
 const PV: &str = "26.9.99";
 
+/// The debs and rpms (both arches) with their updater .sigs, which
+/// publish-release.sh requires staged unless HUT_SKIP_LINUX is set.
+fn linux_packages() -> Vec<String> {
+    [("amd64", "x86_64"), ("arm64", "aarch64")]
+        .iter()
+        .flat_map(|(deb, rpm)| {
+            let (d, r) = (format!("term.hut_{PV}_{deb}.deb"), format!("term.hut-{PV}-1.{rpm}.rpm"));
+            [format!("{d}.sig"), d, format!("{r}.sig"), r]
+        })
+        .collect()
+}
+
 /// A scratch repo shaped like this one for publish-release.sh: the script
 /// (it resolves its root from its own path), a staged dmg, updater tarball and
 /// signature, the three hut-server assets and their manifest, committed and
@@ -380,10 +392,13 @@ impl PublishFixture {
             write_exec(&root.join("scripts").join(name), &fs::read_to_string(script(name)).unwrap());
         }
         for f in [
-            format!("term.hut_{PV}_aarch64.dmg"),
-            format!("term.hut_{PV}_aarch64.app.tar.gz"),
-            format!("term.hut_{PV}_aarch64.app.tar.gz.sig"),
-        ] {
+            format!("term.hut_{PV}.dmg"),
+            format!("term.hut_{PV}.app.tar.gz"),
+            format!("term.hut_{PV}.app.tar.gz.sig"),
+        ]
+        .into_iter()
+        .chain(linux_packages())
+        {
             fs::write(root.join("releases").join(f), "staged").unwrap();
         }
         let mut assets = Vec::new();
@@ -482,12 +497,13 @@ fn publish_dry_run_lists_every_asset_and_each_installer_url() {
     let stdout = text(&out.stdout);
 
     let mut uploads = vec![
-        format!("term.hut_{PV}_aarch64.dmg"),
-        format!("term.hut_{PV}_aarch64.app.tar.gz"),
-        format!("term.hut_{PV}_aarch64.app.tar.gz.sig"),
+        format!("term.hut_{PV}.dmg"),
+        format!("term.hut_{PV}.app.tar.gz"),
+        format!("term.hut_{PV}.app.tar.gz.sig"),
         "latest.json".to_string(),
         "hut-server-manifest.json".to_string(),
     ];
+    uploads.extend(linux_packages());
     uploads.extend(Target::ALL.iter().map(|t| asset_name(Channel::Stable, PV, *t)));
     for name in &uploads {
         assert!(stdout.contains(name.as_str()), "the dry run lists {name}:\n{stdout}");

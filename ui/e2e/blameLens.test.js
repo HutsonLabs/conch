@@ -50,6 +50,12 @@ async function boot() {
   return ui;
 }
 
+/// Two animation frames: CodeMirror draws the caret in a measure pass on the
+/// frame after the keystroke, which a fixed sleep can beat on a busy or
+/// throttled runner (the spacer runner under launchd read it a character
+/// behind).
+const settle = (page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+
 /// The drawn caret's x against the right edge of the line's last character.
 const caretVsText = (page, line) => page.evaluate((n) => {
   const ln = document.querySelectorAll("#editor-host .cm-line")[n - 1];
@@ -75,7 +81,7 @@ describe.skipIf(!ready)("blame lens", () => {
       await ui.page.waitForSelector("#editor-host .cm-blame-text");
       for (const ch of "xyz;") {
         await ui.page.keyboard.type(ch);
-        await ui.page.waitForTimeout(30);
+        await settle(ui.page);
         const m = await caretVsText(ui.page, 2);
         expect(Math.abs(m.caretLeft - m.textRight)).toBeLessThan(2);
         expect(Math.abs(m.caretTop - m.textTop)).toBeLessThan(4);
@@ -103,7 +109,7 @@ describe.skipIf(!ready)("blame lens", () => {
       const lineH = await ui.page.evaluate(() => document.querySelectorAll("#editor-host .cm-line")[0].getBoundingClientRect().height);
       for (const ch of "ab") {
         await ui.page.keyboard.type(ch);
-        await ui.page.waitForTimeout(30);
+        await settle(ui.page);
         const m = await caretVsText(ui.page, 2);
         expect(Math.abs(m.caretLeft - m.textRight)).toBeLessThan(2);
         expect(Math.abs(m.caretTop - m.textTop)).toBeLessThan(4);

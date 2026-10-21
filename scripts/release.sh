@@ -137,23 +137,25 @@ echo "==> notarization ticket stapled OK"
 spctl -a -t open --context context:primary-signature -v "$DMG"
 echo "==> Gatekeeper accepts dmg"
 
+# Staged without tauri's _aarch64 suffix: Apple silicon is the only macOS
+# build, so the arch says nothing (the linux packages keep theirs).
 mkdir -p "$ROOT/releases"
-cp "$DMG" "$ROOT/releases/"
-echo "==> staged releases/term.hut_${VERSION}_aarch64.dmg"
+cp "$DMG" "$ROOT/releases/term.hut_${VERSION}.dmg"
+echo "==> staged releases/term.hut_${VERSION}.dmg"
 
 # Stage the in-place-update artifact (the .app tarball + minisign signature
 # that tauri-plugin-updater downloads) under a versioned name.
 UPDATER="$ROOT/src-tauri/target/release/bundle/macos/term.hut.app.tar.gz"
 [[ -f "$UPDATER" && -f "$UPDATER.sig" ]] || { echo "updater artifact not found: $UPDATER(.sig)" >&2; exit 1; }
-cp "$UPDATER" "$ROOT/releases/term.hut_${VERSION}_aarch64.app.tar.gz"
-cp "$UPDATER.sig" "$ROOT/releases/term.hut_${VERSION}_aarch64.app.tar.gz.sig"
-echo "==> staged releases/term.hut_${VERSION}_aarch64.app.tar.gz (+ .sig)"
+cp "$UPDATER" "$ROOT/releases/term.hut_${VERSION}.app.tar.gz"
+cp "$UPDATER.sig" "$ROOT/releases/term.hut_${VERSION}.app.tar.gz.sig"
+echo "==> staged releases/term.hut_${VERSION}.app.tar.gz (+ .sig)"
 
 # --- linux --------------------------------------------------------------------
 # The debs and rpms (amd64 + arm64, signed for the updater) build locally in
 # docker from this same tree, so they embed the same hut-server manifest as the
-# dmg. HUT_SKIP_LINUX=1 is for nightly.yml, whose linux half is
-# release-linux.yml in CI.
+# dmg. HUT_SKIP_LINUX=1 is for .workflows/nightly.yml, whose linux half builds
+# natively on the linux-amd64 and linux-arm64 runners.
 if [[ -z "${HUT_SKIP_LINUX:-}" ]]; then
   "$ROOT/scripts/build-linux.sh" "$VERSION"
 fi

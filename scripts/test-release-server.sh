@@ -181,8 +181,8 @@ publish_fixture() {
   local root="$1" t
   mkdir -p "$root/scripts" "$root/releases" "$root/src-tauri"
   cp "$PUBLISH" "$root/scripts/publish-release.sh"
-  touch "$root/releases/term.hut_${PV}_aarch64.dmg" "$root/releases/term.hut_${PV}_aarch64.app.tar.gz" \
-        "$root/releases/term.hut_${PV}_aarch64.app.tar.gz.sig"
+  touch "$root/releases/term.hut_${PV}.dmg" "$root/releases/term.hut_${PV}.app.tar.gz" \
+        "$root/releases/term.hut_${PV}.app.tar.gz.sig"
   local entries=()
   for t in "${TARGETS[@]}"; do
     local gz="$root/releases/hut-server-stable-$PV-$t.gz"
