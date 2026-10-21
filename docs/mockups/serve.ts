@@ -1,62 +1,84 @@
-// A small server for the mockups: an index of every mockup folder (its <title>,
-// when it last changed, and a live thumbnail), and the files themselves.
+// The mockups site: the clickable app, an index of every mockup folder, and a
+// click-and-comment trace over all of it.
 //
 //   bun docs/mockups/serve.ts            # http://127.0.0.1:4747
 //   PORT=8080 HOST=0.0.0.0 bun docs/mockups/serve.ts   # e.g. to open it on a phone
-import { readdirSync, statSync, readFileSync, existsSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+//
+// /app/ is the real app: this working tree's ui/, served as `th web` serves it,
+// its backend the demo world in app/demo.ts (this repo's files read-only, the
+// rest made up, a scripted shell). /app/?mobile=1 is the phone layout and
+// /view/phone and /view/ipad frame it at a device's size. The desktop page
+// stands in for the macOS app's chrome (traffic lights, the glass) unless
+// ?chrome=web asks for the plain browser page `th web` serves.
+//
+// Every page gets trace/trace.js (Alt+Shift+T, or the "trace" pill): pick an
+// element, write a comment. /__trace logs it to trace/events.jsonl (gitignored)
+// and this terminal prints it, after Spaces' "design system/tools/serve.py".
+// Pages reload themselves when ui/ or docs/mockups/ change on disk.
+import { readdirSync, statSync, readFileSync, existsSync, mkdirSync, appendFileSync, writeFileSync, watch } from "node:fs";
+import { dirname, extname, join, resolve, sep } from "node:path";
+import { backend, REPO } from "./app/demo.ts";
 
 const ROOT = import.meta.dir;
+const UI = join(REPO, "ui");
 const PORT = Number(process.env.PORT ?? 4747);
 const HOST = process.env.HOST ?? "127.0.0.1";
+const LOG = process.env.TRACE_LOG ?? join(ROOT, "trace", "events.jsonl");
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+const say = (line: string) => console.log(`${new Date().toTimeString().slice(0, 8)} ${line}`);
 
-// When a folder last changed: git's date if it's tracked, else the newest file on disk.
-function lastChanged(dir: string): string {
-  const git = Bun.spawnSync(["git", "log", "-1", "--format=%cs", "--", dir], { cwd: ROOT });
+// When a path last changed: git's date if it's tracked, else its newest file on disk.
+function lastChanged(path: string): string {
+  const git = Bun.spawnSync(["git", "log", "-1", "--format=%cs", "--", path], { cwd: ROOT });
   const d = git.stdout.toString().trim();
   if (d) return d;
   let newest = 0;
   const walk = (p: string) => {
-    for (const e of readdirSync(p, { withFileTypes: true })) {
-      const f = join(p, e.name);
-      if (e.isDirectory()) walk(f);
-      else newest = Math.max(newest, statSync(f).mtimeMs);
-    }
+    if (!statSync(p).isDirectory()) return void (newest = Math.max(newest, statSync(p).mtimeMs));
+    for (const e of readdirSync(p, { withFileTypes: true })) walk(join(p, e.name));
   };
-  walk(dir);
+  walk(path);
   return new Date(newest).toISOString().slice(0, 10) + " (uncommitted)";
 }
 
+// Mockups: a folder with an index.html, or a loose .html page.
 function mockups() {
   return readdirSync(ROOT, { withFileTypes: true })
-    .filter((e) => e.isDirectory() && existsSync(join(ROOT, e.name, "index.html")))
-    .map((e) => {
-      const dir = join(ROOT, e.name);
-      const html = readFileSync(join(dir, "index.html"), "utf8");
+    .flatMap((e) => {
+      const page = e.isDirectory() ? join(ROOT, e.name, "index.html") : e.name.endsWith(".html") ? join(ROOT, e.name) : null;
+      if (!page || !existsSync(page)) return [];
+      const html = readFileSync(page, "utf8");
       const title = (html.match(/<title>([^<]*)<\/title>/)?.[1] ?? e.name).replace(/^term\.hut\s*[—-]\s*/, "");
-      return { name: e.name, title, date: lastChanged(dir) };
+      const href = e.isDirectory() ? `/${e.name}/` : `/${e.name}`;
+      return [{ name: e.name, href, title, date: lastChanged(join(ROOT, e.name)) }];
     })
     .sort((a, b) => b.date.localeCompare(a.date));
 }
 
+const VIEWS = [
+  { href: "/app/", thumb: "/app/", title: "Desktop app", sub: "the macOS window · /app/" },
+  { href: "/view/phone", thumb: "/app/?mobile=1&device=phone", title: "iPhone app", sub: "390 × 844 · /view/phone" },
+  { href: "/view/ipad", thumb: "/app/?mobile=1&device=ipad", title: "iPad app", sub: "1180 × 820 · /view/ipad" },
+];
+
+const card = (href: string, thumb: string, title: string, sub: string) => `<a class="card" href="${esc(href)}">
+  <div class="thumb"><iframe src="${esc(thumb)}" loading="lazy" tabindex="-1" aria-hidden="true"></iframe></div>
+  <div class="body"><b>${esc(title)}</b><span>${esc(sub)}</span></div>
+</a>`;
+
 function indexPage() {
-  const cards = mockups()
-    .map(
-      (m) => `<a class="card" href="/${esc(m.name)}/">
-  <div class="thumb"><iframe src="/${esc(m.name)}/" loading="lazy" tabindex="-1" aria-hidden="true"></iframe></div>
-  <div class="body"><b>${esc(m.title)}</b><span>${esc(m.name)} · ${esc(m.date)}</span></div>
-</a>`,
-    )
-    .join("\n");
+  const apps = VIEWS.map((v) => card(v.href, v.thumb, v.title, v.sub)).join("\n");
+  const cards = mockups().map((m) => card(m.href, m.href, m.title, `${m.name} · ${m.date}`)).join("\n");
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>term.hut — mockups</title>
 <style>
 body{margin:0;background:hsl(240,23%,9%);color:hsl(226,64%,88%);font:14px/1.55 "Avenir Next",-apple-system,sans-serif;-webkit-font-smoothing:antialiased}
 main{max-width:1240px;margin:0 auto;padding:40px 28px 80px}
 h1{font-size:28px;letter-spacing:-.02em;margin:0 0 6px}
-p{color:hsl(228,24%,72%);margin:0 0 28px}
+h2{font-size:17px;margin:36px 0 4px}
+p{color:hsl(228,24%,72%);margin:0 0 20px}
+kbd{font:12px "SF Mono",Menlo,monospace;padding:1px 5px;border:1px solid hsl(237,16%,26%);border-radius:4px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:22px}
 .card{display:block;color:inherit;text-decoration:none;background:hsl(240,21%,12%);border:1px solid hsl(237,16%,20%);border-radius:14px;overflow:hidden}
 .card:hover{border-color:hsl(267,84%,81%)}
@@ -68,27 +90,247 @@ p{color:hsl(228,24%,72%);margin:0 0 28px}
 .body span{font:12px "Maple Mono","SF Mono",Menlo,monospace;color:hsl(230,13%,55%)}
 </style></head><body><main>
 <h1>term.hut mockups</h1>
+<h2>The app, clickable</h2>
+<p>The real <code>ui/</code> from this working tree, on a demo backend: this repo's files (read-only; saves stay in memory), made-up servers and agents, a scripted shell. To comment on anything, turn on <b>trace</b> (the pill, bottom right, or <kbd>⌥⇧T</kbd>) and click it.</p>
+<div class="grid">
+${apps}
+</div>
+<h2>Mockups</h2>
 <p>Newest first. Each one is a self-contained page in <code>docs/mockups/</code>.</p>
 <div class="grid">
 ${cards}
 </div></main></body></html>`;
 }
 
-Bun.serve({
+// A device frame around the app, at the device's size, scaled down to fit.
+function viewPage(device: "phone" | "ipad") {
+  const [w, h] = device === "phone" ? [390, 844] : [1180, 820];
+  const radius = device === "phone" ? 54 : 26;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>term.hut — ${device === "phone" ? "iPhone" : "iPad"}</title>
+<style>
+html,body{margin:0;height:100%;background:hsl(240,23%,7%);color:hsl(228,24%,72%);font:13px -apple-system,sans-serif}
+body{display:grid;grid-template-rows:auto 1fr;}
+nav{display:flex;gap:16px;align-items:center;padding:10px 16px}
+nav a{color:hsl(267,84%,81%);text-decoration:none}
+.stage{display:grid;place-items:center;overflow:hidden;min-height:0}
+.device{width:${w}px;height:${h}px;border-radius:${radius}px;overflow:hidden;box-shadow:0 0 0 12px #111,0 0 0 13px #333,0 30px 80px rgba(0,0,0,.6);transform-origin:center}
+iframe{width:100%;height:100%;border:0;display:block}
+</style></head><body>
+<nav><a href="/">← mockups</a><span>${device === "phone" ? "iPhone · 390 × 844" : "iPad · 1180 × 820"}</span><a href="/app/?mobile=1&device=${device}" target="_blank">open unframed ↗</a></nav>
+<div class="stage"><div class="device"><iframe src="/app/?mobile=1&device=${device}" title="term.hut ${device}"></iframe></div></div>
+<script>
+const d = document.querySelector(".device"), s = document.querySelector(".stage");
+const fit = () => { const k = Math.min(1, (s.clientWidth - 60) / ${w}, (s.clientHeight - 60) / ${h}); d.style.transform = "scale(" + k + ")"; };
+addEventListener("resize", fit); fit();
+</script>
+</body></html>`;
+}
+
+// What every served page gets before </head>: the trace and the live reload.
+// The app's pages also get its stand-ins for what a browser lacks.
+const TRACE = `<link rel="stylesheet" href="/__mockups/trace.css"><script src="/__mockups/trace.js" data-trace-endpoint="/__trace" defer></script>`;
+const RELOAD = `<script>(() => { if (window.__mockupsReload) return; window.__mockupsReload = 1;
+  const es = new EventSource("/__reload"); let first = true;
+  es.onmessage = (e) => { if (e.data === "hello") { if (!first) location.reload(); first = false; } else location.reload(); };
+})();</script>`;
+
+// Before the app's own scripts (at the top of <head>): an iPad says Macintosh
+// with a touch screen, which a desktop browser in an iframe can't be told.
+const DEVICE_PRE = (device: string | null) =>
+  device === "ipad"
+    ? `<script>Object.defineProperty(navigator,"maxTouchPoints",{get:()=>5});Object.defineProperty(navigator,"userAgent",{get:()=>"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15"});</script>`
+    : "";
+
+// After the app's head scripts: the phone's safe-area insets, or the macOS
+// window — its traffic lights and the desktop behind the glass, which the
+// app's vibrancy shows through (html.mac/.vibrant, as the head script sets in
+// the real app).
+const DEVICE_POST = (device: string | null, chrome: string | null) => {
+  if (device === "phone") return `<style>html.mobile{--m-sat:47px;--m-sab:34px}</style>`;
+  if (device || chrome === "web") return "";
+  return `<script>(() => {
+  const h = document.documentElement;
+  if (h.classList.contains("mobile") || h.classList.contains("ipad")) return;
+  h.classList.remove("web"); h.classList.add("mac", "vibrant", "demo-mac");
+  let saved = {}; try { saved = JSON.parse(localStorage.getItem("termhut.ui.v1") || "{}").settings || {}; } catch {}
+  if (typeof saved.transparency !== "number") h.dataset.glass = "frost";
+})();</script>
+<style>
+html.demo-mac::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
+  background:radial-gradient(ellipse at 18% 12%,#6a4a9e 0,transparent 55%),radial-gradient(ellipse at 85% 85%,#1f5a7a 0,transparent 55%),linear-gradient(160deg,#2a1f45,#141a2c)}
+html.demo-mac::after{content:"";position:fixed;top:var(--demo-tl-top,15px);left:20px;width:12px;height:12px;border-radius:50%;z-index:2147483000;pointer-events:none;
+  background:#ff5f57;box-shadow:20px 0 0 #febc2e,40px 0 0 #28c840;filter:saturate(.9)}
+</style>`;
+};
+
+function appHtml(url: URL) {
+  const device = url.searchParams.get("device");
+  const chrome = url.searchParams.get("chrome");
+  let html = readFileSync(join(UI, "index.html"), "utf8");
+  html = html.replace(/<head>/, `<head>${DEVICE_PRE(device)}`);
+  return html.replace(/<\/head>/, `${DEVICE_POST(device, chrome)}${TRACE}${RELOAD}</head>`);
+}
+
+const withTrace = (html: string) => html.replace(/<\/head>/i, `${TRACE}${RELOAD}</head>`);
+const htmlResponse = (body: string) => new Response(body, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" } });
+
+function serveFile(base: string, rel: string) {
+  const file = resolve(base, "." + rel);
+  if (file !== base && !file.startsWith(base + sep)) return null;
+  if (!existsSync(file) || !statSync(file).isFile()) return null;
+  if (extname(file) === ".html") return htmlResponse(withTrace(readFileSync(file, "utf8")));
+  return new Response(Bun.file(file), { headers: { "cache-control": "no-cache" } });
+}
+
+/* ---- the trace log, and its monitor ---- */
+
+const where = (ev: any) =>
+  (ev.path ?? []).map((p: any) => p.name).join(" › ") || (ev.target?.id ? `#${ev.target.id}` : `<${ev.target?.tag ?? "?"}>`);
+const summarize = (ev: any) =>
+  ev.type === "comment"
+    ? `[comment] ${ev.layout ?? ""} ${ev.page}  ${where(ev)}\n          “${ev.text}”`
+    : ev.type === "click"
+      ? `[click]   ${ev.layout ?? ""} ${ev.page}  ${where(ev)}${ev.through ? "  (through)" : ""}`
+      : `[${ev.type}] ${ev.page}`;
+
+function logEvent(ev: object) {
+  mkdirSync(dirname(LOG), { recursive: true });
+  const line = { received: new Date().toISOString(), ...ev };
+  appendFileSync(LOG, JSON.stringify(line) + "\n");
+  say(summarize(line));
+}
+
+function listComments() {
+  if (!existsSync(LOG)) return say(`monitor: watching ${LOG} · 0 comments in the log`);
+  const events = readFileSync(LOG, "utf8").split("\n").filter(Boolean).flatMap((l) => {
+    try {
+      return [JSON.parse(l)];
+    } catch {
+      return [];
+    }
+  });
+  const comments = events.filter((e) => e.type === "comment");
+  say(`monitor: watching ${LOG} · ${comments.length} comment${comments.length === 1 ? "" : "s"} in the log`);
+  for (const c of comments) say(`  ${String(c.received).slice(0, 16)}  ${summarize(c)}`);
+}
+
+async function trace(req: Request) {
+  if (req.method === "HEAD") return new Response(null, { status: 204 });
+  if (req.method === "GET") return new Response(existsSync(LOG) ? Bun.file(LOG) : "", { headers: { "content-type": "text/plain; charset=utf-8" } });
+  if (req.method === "DELETE") {
+    mkdirSync(dirname(LOG), { recursive: true });
+    writeFileSync(LOG, "");
+    say("[trace] log cleared");
+    return new Response(null, { status: 204 });
+  }
+  if (req.method !== "POST") return new Response("method not allowed", { status: 405 });
+  const body = await req.text();
+  if (body.length > 64 * 1024) return new Response("Body too large", { status: 413 });
+  let ev;
+  try {
+    ev = JSON.parse(body);
+    if (!ev || typeof ev !== "object" || Array.isArray(ev)) throw 0;
+  } catch {
+    return new Response("Body must be a JSON object", { status: 400 });
+  }
+  logEvent(ev);
+  return new Response(null, { status: 204 });
+}
+
+/* ---- live reload ---- */
+
+const reloaders = new Set<ReadableStreamDefaultController>();
+let reloadTimer: Timer | null = null;
+function changed(what: string) {
+  if (reloadTimer) clearTimeout(reloadTimer);
+  reloadTimer = setTimeout(() => {
+    say(`[reload] ${what}`);
+    for (const c of reloaders) {
+      try {
+        c.enqueue("data: reload\n\n");
+      } catch {}
+    }
+  }, 250);
+}
+for (const dir of [UI, ROOT]) {
+  watch(dir, { recursive: true }, (_, name) => {
+    const n = String(name ?? "");
+    if (!n || /(^|\/)(node_modules|\.git|e2e|test)(\/|$)|events\.jsonl$|\.DS_Store$/.test(n)) return;
+    changed(`${dir === UI ? "ui" : "mockups"}/${n}`);
+  });
+}
+function reloadStream() {
+  let ctl: ReadableStreamDefaultController;
+  return new Response(
+    new ReadableStream({
+      start(c) {
+        ctl = c;
+        reloaders.add(c);
+        c.enqueue("retry: 1000\ndata: hello\n\n");
+      },
+      cancel() {
+        reloaders.delete(ctl);
+      },
+    }),
+    { headers: { "content-type": "text/event-stream", "cache-control": "no-cache" } },
+  );
+}
+
+/* ---- the server ---- */
+
+type WsData = { emit?: (event: string, payload: unknown) => void; demo?: ReturnType<typeof backend> };
+
+Bun.serve<WsData, {}>({
   hostname: HOST,
   port: PORT,
-  fetch(req) {
-    const path = decodeURIComponent(new URL(req.url).pathname);
-    if (path === "/") return new Response(indexPage(), { headers: { "content-type": "text/html; charset=utf-8" } });
-    // a folder without its trailing slash: redirect, so its relative links resolve
-    let file = resolve(ROOT, "." + path);
-    if (file !== ROOT && !file.startsWith(ROOT + sep)) return new Response("not found", { status: 404 });
-    if (existsSync(file) && statSync(file).isDirectory()) {
+  idleTimeout: 0,
+  async fetch(req, server) {
+    const url = new URL(req.url);
+    const path = decodeURIComponent(url.pathname);
+    if (path === "/app/ws") return server.upgrade(req, { data: {} }) ? undefined : new Response("upgrade failed", { status: 400 });
+    if (path === "/__trace") return trace(req);
+    if (path === "/__reload") return reloadStream();
+    if (path.startsWith("/__mockups/")) return serveFile(join(ROOT, "trace"), path.slice("/__mockups".length)) ?? new Response("not found", { status: 404 });
+    if (path === "/") return htmlResponse(indexPage());
+    if (path === "/view/phone" || path === "/view/ipad") return htmlResponse(viewPage(path.endsWith("phone") ? "phone" : "ipad"));
+    if (path === "/app") return Response.redirect("/app/" + url.search, 301);
+    if (path === "/app/" || path === "/app/index.html") return htmlResponse(appHtml(url));
+    // `th web` advertises the host's web fonts here; the demo's are the ones the phone bundles.
+    if (path === "/app/webfonts.json") return serveFile(join(UI, "fonts"), "/fonts.json")!;
+    if (path.startsWith("/app/webfont/")) return serveFile(join(UI, "fonts"), path.slice("/app/webfont".length)) ?? new Response("not found", { status: 404 });
+    if (path.startsWith("/app/")) return serveFile(UI, path.slice(4)) ?? new Response("not found", { status: 404 });
+    // a mockup folder without its trailing slash: redirect, so its relative links resolve
+    const dir = resolve(ROOT, "." + path);
+    if (dir.startsWith(ROOT + sep) && existsSync(dir) && statSync(dir).isDirectory()) {
       if (!path.endsWith("/")) return Response.redirect(path + "/", 301);
-      file = join(file, "index.html");
+      return serveFile(ROOT, path + "index.html") ?? new Response("not found", { status: 404 });
     }
-    if (!existsSync(file) || !statSync(file).isFile()) return new Response("not found", { status: 404 });
-    return new Response(Bun.file(file));
+    return serveFile(ROOT, path) ?? new Response("not found", { status: 404 });
+  },
+  websocket: {
+    open(ws) {
+      const emit = (event: string, payload: unknown) => ws.send(JSON.stringify({ type: "event", event, payload }));
+      ws.data.emit = emit;
+      ws.data.demo = backend({ emit });
+    },
+    async message(ws, raw) {
+      let m;
+      try {
+        m = JSON.parse(String(raw));
+      } catch {
+        return;
+      }
+      if (m.type === "ping") return ws.send(JSON.stringify({ type: "pong" }));
+      if (m.type !== "invoke") return;
+      try {
+        const ok = await ws.data.demo!.invoke(m.cmd, m.args);
+        ws.send(JSON.stringify({ id: m.id, ok: ok ?? null }));
+      } catch (e) {
+        ws.send(JSON.stringify({ id: m.id, err: String(e) }));
+      }
+    },
   },
 });
-console.log(`mockups: http://${HOST}:${PORT}/`);
+say(`mockups: http://${HOST}:${PORT}/ · the app at /app/ · trace endpoint /__trace`);
+listComments();
