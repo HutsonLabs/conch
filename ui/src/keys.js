@@ -176,6 +176,10 @@ export const KEYMAP = [
       // like Ports; the start screen's shell counts open it too.
       { keys: "", label: "Shell sessions — every running shell, and stop them",
         run: () => window.dispatchEvent(new CustomEvent("sessions-open")) },
+      // The current project's shells only, always behind a confirm; the
+      // project chip's right-click menu has the same for any project.
+      { keys: "", label: "Stop this project's shells",
+        run: () => window.dispatchEvent(new CustomEvent("sessions-stop-project")) },
       // Bound on the capital: with ⇧ held, e.key is "F", which is what lets
       // this coexist with plain ⌘F below (see the shiftKey bail in onKey).
       { keys: "⌘⇧F", label: "Search in project files", on: ["F"],

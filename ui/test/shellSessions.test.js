@@ -85,3 +85,28 @@ test("idle time and paths read briefly", () => {
   expect(tildePath("/Users/hx", "/Users/h")).toBe("/Users/hx");
   expect(tildePath("/tmp", null)).toBe("/tmp");
 });
+
+test("a project's Stop reaches its shells on its own host only, and always asks", async () => {
+  const { projectTargets, projectStopPrompt } = await import("../src/shellSessions.js");
+  const box = { host: "box" };
+  const open = new Map([["|hut_sh_b", { termId: "t1", title: "build", live: true }]]);
+  const rows = sessionRows(
+    [
+      { conn: null, sessions: [s("hut_sh_a", "alpha", "zsh"), s("hut_sh_b", "alpha", "vim"), s("hut_sh_c", "zeta", "zsh")] },
+      { conn: box, sessions: [s("hut_x_sh_d", "alpha", "zsh")] },
+    ],
+    open, keyOf, labelOf,
+  );
+  const local = projectTargets(rows, "alpha", "");
+  expect(local.map((r) => r.session)).toEqual(["hut_sh_a", "hut_sh_b"]);
+  expect(projectTargets(rows, "alpha", "ssh:box").map((r) => r.session)).toEqual(["hut_x_sh_d"]);
+
+  const ask = projectStopPrompt(local, "alpha");
+  expect(ask.title).toBe("Stop alpha's 2 shells?");
+  expect(ask.body).toContain("“vim” is running");
+  expect(ask.body).toContain("A tab showing one says it exited.");
+  expect(ask.confirmLabel).toBe("Stop 2");
+  // idle and off-screen: still asks
+  const quiet = projectStopPrompt(projectTargets(rows, "zeta", ""), "zeta");
+  expect(quiet).toEqual({ title: "Stop zeta's shell?", body: "This ends it in tmux.", confirmLabel: "Stop" });
+});

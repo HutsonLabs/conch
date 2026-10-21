@@ -10,7 +10,7 @@
 // screen's shell counts. Shaped like the Ports panel (portsUi.js): the
 // .qopen shell, a column header, a keyboard-first list.
 import { invoke } from "./tauri.js";
-import { allAnchors, connKey, localLabel, setActiveAnchor } from "./anchors.js";
+import { activeAnchor, allAnchors, connKey, localLabel, setActiveAnchor } from "./anchors.js";
 import { connLabel } from "./hostPaths.js";
 import { toast, confirmDialog } from "./toast.js";
 import { div, el, mkBtn } from "./dom.js";
@@ -19,7 +19,8 @@ import { listSessions, projectFor, shellsReady, stopSessions } from "./shellPers
 import { focusShell, tmuxPanes } from "./terminals.js";
 import { ensurePortsStyles } from "./portsUi.js";
 import {
-  groupOf, idleFor, idleTargets, sessionRows, sessionsSummary, stopPrompt, tildePath,
+  groupOf, idleFor, idleTargets, projectStopPrompt, projectTargets, sessionRows, sessionsSummary,
+  stopPrompt, tildePath,
 } from "./shellSessions.js";
 
 /// Re-list while the panel is up: a shell's program changes, one exits,
@@ -137,9 +138,8 @@ function goTo(r) {
 /// Stop shells, asking first when any of them is running a program. One
 /// tmux_kill per host; the list is read again afterwards rather than
 /// trimmed by hand, so what is shown is what tmux says.
-async function stop(targets) {
+async function stop(targets, ask = stopPrompt(targets)) {
   if (!targets.length) return;
-  const ask = stopPrompt(targets);
   if (ask && !(await confirmDialog({ ...ask, danger: true }))) {
     panelEl?.querySelector(".sessions-panel")?.focus();
     return;
@@ -157,8 +157,31 @@ async function stop(targets) {
     }
   }
   panelEl?.querySelector(".sessions-panel")?.focus();
-  await load();
+  if (panelEl) await load();
 }
+
+/// "Stop this project's shells…" (the project chip's menu, the palette):
+/// every shell of one project on its own host, after a confirm that always
+/// shows. Manual only — nothing calls this on a timer or on close.
+export async function stopProjectShells(anchor) {
+  const project = projectFor(anchor);
+  const label = baseName(anchor?.path);
+  if (!project) {
+    toast(`${label} has no shells to stop`, "info");
+    return;
+  }
+  await shellsReady();
+  const hostKey = anchor.connection ? connKey(anchor.connection) : "";
+  const all = sessionRows(await listSessions(), tmuxPanes(), connKey, (c) => (c ? connLabel(c) : localLabel()));
+  const targets = projectTargets(all, project, hostKey);
+  if (!targets.length) {
+    toast(`No shells running in ${label}`, "info");
+    return;
+  }
+  await stop(targets, projectStopPrompt(targets, label));
+}
+
+const baseName = (p) => String(p ?? "").replace(/\/+$/, "").split("/").pop() || "this project";
 
 function render() {
   if (!panelEl) return;
@@ -226,6 +249,13 @@ function render() {
 
 export function initSessionsPanel() {
   window.addEventListener("sessions-open", () => openSessionsPanel());
+  // detail: an anchor id, or none for the active project.
+  window.addEventListener("sessions-stop-project", (e) => {
+    const id = e.detail?.anchorId;
+    const anchor = id ? allAnchors().find((a) => a.id === id) : activeAnchor();
+    if (anchor) stopProjectShells(anchor);
+    else toast("No project open", "info");
+  });
 }
 
 // --- styles --------------------------------------------------------------------------------

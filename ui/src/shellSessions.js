@@ -77,6 +77,28 @@ export function stopPrompt(targets) {
   };
 }
 
+/// The rows "Stop this project's shells" reaches: every shell of `project`
+/// on the host `hostKey` ("" for this machine), open in a tab or not.
+export const projectTargets = (rows, project, hostKey) =>
+  rows.filter((r) => r.project === project && r.hostKey === hostKey);
+
+/// A whole project's Stop always asks — it is one gesture that can end many
+/// shells at once, some of them on screen. Names what is running, if anything.
+export function projectStopPrompt(targets, label) {
+  const n = targets.length;
+  const busy = targets.filter((r) => !r.idle);
+  const what = !busy.length ? ""
+    : busy.length === 1 ? ` “${busy[0].command}” is running in one of them.`
+    : ` ${busy.length} are running programs (${[...new Set(busy.map((r) => r.command))].join(", ")}).`;
+  const open = targets.filter((r) => r.tab).length;
+  return {
+    title: `Stop ${label}'s ${n === 1 ? "shell" : `${n} shells`}?`,
+    body: `This ends ${n === 1 ? "it" : "every one of them"} in tmux.${what}`
+      + (open ? ` ${open === 1 ? "A tab showing one says" : `${open} tabs showing them say`} it exited.` : ""),
+    confirmLabel: n === 1 ? "Stop" : `Stop ${n}`,
+  };
+}
+
 /// "idle 5m" / "idle 3h" / "idle 2d" from tmux's last-activity seconds, or ""
 /// when unknown (a remote host) or under a minute.
 export function idleFor(activitySecs, nowMs) {
