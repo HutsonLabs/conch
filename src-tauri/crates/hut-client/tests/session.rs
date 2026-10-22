@@ -488,3 +488,97 @@ async fn a_connect_abandoned_at_its_deadline_is_finished_and_closed_not_leaked()
     let closed = wait_for(Duration::from_secs(30), || dropped.load(std::sync::atomic::Ordering::SeqCst) >= 1).await;
     assert!(closed, "the late connection was handed over and dropped");
 }
+
+/// The race the attempt generation closes: a `--reconnect` abandoned at its
+/// 30 s deadline whose proxy reaches the daemon only after the next attempt
+/// is live. Arriving last, it used to take over as the newest connection
+/// and cost the live link a reconnect; the daemon now refuses it for its
+/// lower generation, and the live link never notices.
+#[tokio::test(start_paused = true)]
+async fn an_abandoned_attempt_finishing_late_cannot_displace_the_live_link() {
+    let host = FakeHost::new();
+    let (client, events) = connected(Arc::new(host.clone()), "ws").await;
+    host.set_connect_delay(Duration::from_secs(40));
+    host.sever_link();
+    assert!(wait_for(Duration::from_secs(1), || host.connects().len() == 2).await);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    // Only that first resume is slow: the next one gets through at once.
+    host.set_connect_delay(Duration::ZERO);
+
+    assert!(wait_for(Duration::from_secs(60), || events.all().contains(&ClientEvent::Reconnected)).await);
+    let calls = host.connects();
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    assert!(calls.iter().skip(1).all(|c| c.reconnect), "{calls:?}");
+    assert!(
+        calls.windows(2).all(|w| w[0].generation < w[1].generation),
+        "every proxy start has a higher generation than the last: {calls:?}"
+    );
+    let live = host.link_count();
+
+    // The abandoned resume's proxy reaches the daemon 40 s in, behind the
+    // live one, and is refused.
+    assert!(wait_for(Duration::from_secs(30), || host.superseded() == 1).await, "the stray was refused");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(host.link_count(), live, "no link was opened for the stray");
+    assert_eq!(client.state(), LinkState::Connected);
+    assert_eq!(events.count(|e| *e == ClientEvent::Reconnected), 1, "the live link was never lost: {:?}", events.all());
+    assert!(events.incidents().is_empty(), "{:?}", events.incidents());
+    assert!(matches!(client.request("fs_list", json!({})).await, Ok(Outcome::Done(_))));
+    assert_eq!(host.connects().len(), 3, "and nothing reconnected");
+}
+
+/// The same race for a fresh connect: the daemon died, the resume found it
+/// gone, and the fresh connect that followed was abandoned at its 30 s
+/// deadline; the next attempt's fresh connect started a new daemon and went
+/// live. When the abandoned one's proxy finally starts on the host it would
+/// kill that daemon, and the session with it. It finds a newer attempt of
+/// the same client recorded there instead, leaves the daemon running, and
+/// exits 95.
+#[tokio::test(start_paused = true)]
+async fn an_abandoned_fresh_connect_finishing_late_cannot_kill_the_live_daemon() {
+    let host = FakeHost::new();
+    let (client, events) = connected(Arc::new(host.clone()), "ws").await;
+    host.delay_next_fresh(Duration::from_secs(40));
+    host.kill_daemon();
+
+    assert!(wait_for(Duration::from_secs(90), || client.state() == LinkState::Connected && host.generation() == 2).await);
+    let calls = host.connects();
+    let fresh: Vec<_> = calls.iter().filter(|c| !c.reconnect).collect();
+    assert_eq!(fresh.len(), 3, "the first connect, the abandoned one, the one that got through: {calls:?}");
+    assert!(calls.iter().all(|c| c.client != 0 && c.client == calls[0].client), "one client id throughout: {calls:?}");
+    assert!(calls.windows(2).all(|w| w[0].generation < w[1].generation), "{calls:?}");
+    let live = host.link_count();
+
+    // 40 s after it was asked for, the abandoned fresh connect reaches the
+    // host: the daemon stays, and so does the link.
+    assert!(wait_for(Duration::from_secs(30), || host.superseded() == 1).await, "the stray was refused");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(host.generation(), 2, "the live daemon was not replaced");
+    assert_eq!(host.link_count(), live, "no link was opened for the stray");
+    assert_eq!(client.state(), LinkState::Connected);
+    let restarts = events.count(|e| matches!(e, ClientEvent::ServerRestarted { .. }));
+    assert!(matches!(client.request("fs_list", json!({})).await, Ok(Outcome::Done(_))));
+    assert_eq!(host.connects().len(), calls.len(), "and nothing reconnected");
+    assert_eq!(events.count(|e| matches!(e, ClientEvent::ServerRestarted { .. })), restarts);
+}
+
+/// A restarted app is a new client, with a new id: its fresh connect
+/// replaces the daemon whatever generations the old one reached.
+#[tokio::test(start_paused = true)]
+async fn another_clients_fresh_connect_still_replaces_the_daemon() {
+    let host = FakeHost::new();
+    let (first, _events) = connected(Arc::new(host.clone()), "ws").await;
+    for _ in 0..3 {
+        host.sever_link();
+        assert!(wait_for(Duration::from_secs(10), || first.state() == LinkState::Connected).await);
+    }
+    assert_eq!(host.generation(), 1);
+    // The app quits; its daemon lives on, recording the old client's
+    // attempt 4.
+    first.shutdown().await;
+    let (_second, _) = connected(Arc::new(host.clone()), "ws").await;
+    assert_eq!(host.generation(), 2, "the second client's first connect replaced the daemon");
+    assert_eq!(host.superseded(), 0);
+    let calls = host.connects();
+    assert_ne!(calls[0].client, calls.last().unwrap().client, "two clients, two ids");
+}

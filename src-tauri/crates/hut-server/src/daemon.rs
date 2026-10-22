@@ -25,12 +25,19 @@
 // half-open connection would otherwise be served forever, and the idle
 // timer, which only runs with nobody attached, would never start.
 //
-// A "connection" is three socket connections that carry the same pairing
-// token (`pair`), never the oldest one waiting on each socket: an orphan (a
+// A "connection" is three socket connections that carry the same opener
+// token (`opener`), never the oldest one waiting on each socket: an orphan (a
 // proxy that died between its connects) would otherwise be handed to every
-// later proxy in turn. "Newer" means the proxy that started connecting
-// later, so a slow, stale attempt that completes late never displaces the
-// client's latest one.
+// later proxy in turn. "Newer" means the client's later attempt: the
+// proxy's `--generation`, which the client raises with every proxy it
+// starts, and between equal generations the proxy that started connecting
+// later. A proxy of a lower generation than the last one accepted is
+// refused outright, attached client or not: it is an attempt the client
+// abandoned, whose proxy started late on the host (#15). Arrival order alone
+// can't tell, since such a proxy can start connecting after the client's
+// live one. Each accepted proxy's client id and generation are also written
+// beside the pid file (`attempt`), where a fresh proxy, which kills the
+// daemon instead of connecting to it, checks it is not such a stray too.
 //
 // Each served command runs on its own thread (`handlers`), as Zed runs each
 // request as its own task: a 60 s `git push` must not hold up the heartbeat
@@ -75,7 +82,8 @@ use prost::Message;
 
 use crate::handlers::{self, Services};
 use crate::log::{log, Level, ServerLog};
-use crate::pair::{self, Token};
+use crate::attempt::{self, ClientId};
+use crate::opener::{self, Token};
 use crate::pid_file::PidLock;
 use crate::{
     EVENT_BUDGET, EVENT_BUDGET_ENV, FAULT_ENV, IDLE_ENV, IDLE_TIMEOUT, SILENCE_ENV, SILENCE_LIMIT, STALL_LIMIT,
@@ -93,7 +101,7 @@ use crate::{
 const REPLAY_CAPACITY: usize = usize::MAX;
 
 /// Once the first of a proxy's connections is accepted, how long the other
-/// two may take to follow (and each its pairing preamble); past it what
+/// two may take to follow (and each its opener); past it what
 /// arrived is dropped.
 const PAIR_WAIT: Duration = Duration::from_secs(5);
 
@@ -323,7 +331,8 @@ fn raise_fd_limit() {
 fn remove_own_files(args: &RunArgs) {
     let ours = std::fs::read_to_string(&args.pid_file).is_ok_and(|p| p.trim() == std::process::id().to_string());
     if ours {
-        for path in [&args.stdin_socket, &args.stdout_socket, &args.stderr_socket, &args.pid_file] {
+        let record = attempt::file_for(&args.pid_file);
+        for path in [&args.stdin_socket, &args.stdout_socket, &args.stderr_socket, &record, &args.pid_file] {
             let _ = std::fs::remove_file(path);
         }
     }
@@ -410,12 +419,15 @@ impl Faults {
 const STREAMS: [&str; 3] = ["stdin", "stdout", "stderr"];
 
 /// The bound sockets, and the connections accepted on them that are not
-/// yet a whole proxy (see `pair`). Only the main loop thread uses them; the
-/// pairing state sits in a `RefCell` because a blocked write looks for a
+/// yet a whole proxy (see `opener`). Only the main loop thread uses them; the
+/// matching state sits in a `RefCell` because a blocked write looks for a
 /// newer connection through the same shared reference as the loop.
 struct Listeners {
     sockets: [UnixListener; 3],
-    pairing: RefCell<Pairing>,
+    /// Where the attempt each accepted proxy belongs to is recorded
+    /// (`attempt`).
+    record: PathBuf,
+    matching: RefCell<Matching>,
 }
 
 /// One proxy's three connections.
@@ -423,19 +435,28 @@ struct Connection {
     stdin: UnixStream,
     stdout: UnixStream,
     stderr: UnixStream,
-    /// When the first of them was accepted: which of two proxies is newer.
-    since: Instant,
+    /// Which of two proxies is newer.
+    rank: Rank,
+    /// Its client's id, from the opener.
+    client: ClientId,
 }
+
+/// How new a proxy is: its client's attempt generation first, then when the
+/// first of its connections was accepted. A higher rank takes over.
+type Rank = (u64, Instant);
 
 /// Connections accepted but not yet served. Everything here is
 /// non-blocking, so looking for a newcomer never holds up the attached
 /// client.
 #[derive(Default)]
-struct Pairing {
-    /// Accepted, their preamble still arriving.
+struct Matching {
+    /// Accepted, their opener still arriving.
     greeting: Vec<Greeting>,
-    /// Preamble read, waiting for the rest of their proxy's connections.
+    /// Opener read, waiting for the rest of their proxy's connections.
     partial: HashMap<Token, Partial>,
+    /// The highest generation accepted so far: a proxy below it is an
+    /// attempt the client already moved on from, and is refused.
+    accepted: Option<u64>,
     /// Until when accepting is paused after a transient failure.
     backoff_until: Option<Instant>,
     /// Whether the last accept failed transiently: the failure is logged
@@ -443,12 +464,12 @@ struct Pairing {
     accept_failing: bool,
 }
 
-/// An accepted connection whose preamble isn't complete yet.
+/// An accepted connection whose opener isn't complete yet.
 struct Greeting {
     stream: UnixStream,
     /// Which socket it came in on (an index into `STREAMS`).
     which: usize,
-    read: [u8; pair::PREAMBLE_LEN],
+    read: [u8; opener::LEN],
     len: usize,
     since: Instant,
 }
@@ -456,6 +477,10 @@ struct Greeting {
 /// Some of one proxy's connections, by socket.
 struct Partial {
     streams: [Option<UnixStream>; 3],
+    /// Its client's attempt generation, from the opener.
+    generation: u64,
+    /// Its client's id, from the opener.
+    client: ClientId,
     /// When its first connection was accepted; the rest must follow within
     /// `PAIR_WAIT` of it.
     since: Instant,
@@ -491,7 +516,7 @@ impl Listeners {
         for l in &sockets {
             l.set_nonblocking(true)?;
         }
-        Ok(Self { sockets, pairing: RefCell::default() })
+        Ok(Self { sockets, record: attempt::file_for(&args.pid_file), matching: RefCell::default() })
     }
 
     /// The next proxy's connections, or `None` once `idle` passes with none.
@@ -506,24 +531,24 @@ impl Listeners {
             if left.is_zero() {
                 return Ok(None);
             }
-            // Wake for a new connection, a preamble's bytes, or the first
+            // Wake for a new connection, an opener's bytes, or the first
             // connection whose pair wait runs out.
-            let next = self.pairing.borrow().next_deadline();
+            let next = self.matching.borrow().next_deadline();
             self.wait(next.map_or(left, |d| d.saturating_duration_since(now).min(left)))?;
         }
     }
 
-    /// The connections of a proxy newer than the one served (which started
-    /// connecting at `current`), if all three have arrived; never blocks, so
-    /// the current client is not held up by half a connection.
-    fn newcomer(&self, current: Instant) -> Option<Connection> {
+    /// The connections of a proxy newer than the one served (of rank
+    /// `current`), if all three have arrived; never blocks, so the current
+    /// client is not held up by half a connection.
+    fn newcomer(&self, current: Rank) -> Option<Connection> {
         self.gather(Some(current)).unwrap_or_else(|e| {
             log(Level::Warn, format_args!("accepting a newer connection failed: {e}"));
             None
         })
     }
 
-    /// Accept everything waiting, read what preambles have arrived, drop
+    /// Accept everything waiting, read what openers have arrived, drop
     /// what has waited too long, and return the newest proxy whose three
     /// connections are all here, if it is newer than `than`. An accept that
     /// fails leaves everything already accepted where it is: a proxy's stdin
@@ -534,39 +559,51 @@ impl Listeners {
     /// `ACCEPT_BACKOFF` instead of failing: it costs a waiting proxy a
     /// moment, where exiting would cost the session. Only an error that
     /// says the listener itself is broken is returned.
-    fn gather(&self, than: Option<Instant>) -> std::io::Result<Option<Connection>> {
-        let mut pairing = self.pairing.borrow_mut();
-        if pairing.backoff_until.is_some_and(|until| Instant::now() < until) {
-            pairing.read_preambles();
-            pairing.expire(Instant::now());
-            return Ok(pairing.take_newest(than));
+    fn gather(&self, than: Option<Rank>) -> std::io::Result<Option<Connection>> {
+        let mut matching = self.matching.borrow_mut();
+        if matching.backoff_until.is_some_and(|until| Instant::now() < until) {
+            matching.read_openers();
+            matching.expire(Instant::now());
+            return Ok(self.recorded(matching.take_newest(than)));
         }
-        pairing.backoff_until = None;
+        matching.backoff_until = None;
         'sockets: for (which, listener) in self.sockets.iter().enumerate() {
             loop {
                 match listener.accept() {
                     Ok((stream, _)) => {
-                        if std::mem::take(&mut pairing.accept_failing) {
+                        if std::mem::take(&mut matching.accept_failing) {
                             log(Level::Info, "accepting connections works again");
                         }
-                        pairing.greet(stream, which)
+                        matching.greet(stream, which)
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                     Err(e) if transient_accept_error(&e) => {
-                        if !std::mem::replace(&mut pairing.accept_failing, true) {
+                        if !std::mem::replace(&mut matching.accept_failing, true) {
                             log(Level::Warn, format_args!("accepting a connection failed: {e}; retrying"));
                         }
-                        pairing.backoff_until = Some(Instant::now() + ACCEPT_BACKOFF);
+                        matching.backoff_until = Some(Instant::now() + ACCEPT_BACKOFF);
                         break 'sockets;
                     }
                     Err(e) => return Err(e),
                 }
             }
         }
-        pairing.read_preambles();
-        pairing.expire(Instant::now());
-        Ok(pairing.take_newest(than))
+        matching.read_openers();
+        matching.expire(Instant::now());
+        Ok(self.recorded(matching.take_newest(than)))
+    }
+
+    /// Record the attempt a just-accepted proxy belongs to, for a late fresh
+    /// proxy of an older one to find (`attempt`). It only ever names the
+    /// highest generation accepted: nothing lower is.
+    fn recorded(&self, conn: Option<Connection>) -> Option<Connection> {
+        if let Some(conn) = &conn {
+            if let Err(e) = attempt::write(&self.record, conn.client, conn.rank.0) {
+                log(Level::Warn, format_args!("recording the accepted attempt in {} failed: {e}", self.record.display()));
+            }
+        }
+        conn
     }
 
     /// Sleep until a socket has a connection waiting, a greeting has bytes,
@@ -574,8 +611,8 @@ impl Listeners {
     /// watched (what fails to be accepted keeps them readable), and the
     /// sleep ends with the pause.
     fn wait(&self, mut timeout: Duration) -> std::io::Result<()> {
-        let pairing = self.pairing.borrow();
-        let paused = pairing.backoff_until.map(|until| until.saturating_duration_since(Instant::now()));
+        let matching = self.matching.borrow();
+        let paused = matching.backoff_until.map(|until| until.saturating_duration_since(Instant::now()));
         if let Some(left) = paused {
             timeout = timeout.min(left);
         }
@@ -583,10 +620,10 @@ impl Listeners {
         let mut fds: Vec<libc::pollfd> = listening
             .iter()
             .map(|l| l.as_raw_fd())
-            .chain(pairing.greeting.iter().map(|g| g.stream.as_raw_fd()))
+            .chain(matching.greeting.iter().map(|g| g.stream.as_raw_fd()))
             .map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 })
             .collect();
-        drop(pairing);
+        drop(matching);
         // Rounded up: a sub-millisecond wait must not become a busy loop.
         let ms = timeout.as_micros().div_ceil(1000).min(i32::MAX as u128) as i32;
         if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) } < 0 {
@@ -611,20 +648,20 @@ fn transient_accept_error(e: &std::io::Error) -> bool {
     )
 }
 
-impl Pairing {
-    /// Take a just-accepted connection in, to wait for its preamble.
+impl Matching {
+    /// Take a just-accepted connection in, to wait for its opener.
     fn greet(&mut self, stream: UnixStream, which: usize) {
         if let Err(e) = stream.set_nonblocking(true) {
             log(Level::Warn, format_args!("a {} connection can't be made non-blocking; dropped it: {e}", STREAMS[which]));
             return;
         }
-        self.greeting.push(Greeting { stream, which, read: [0; pair::PREAMBLE_LEN], len: 0, since: Instant::now() });
+        self.greeting.push(Greeting { stream, which, read: [0; opener::LEN], len: 0, since: Instant::now() });
     }
 
-    /// Read what has arrived of each preamble (never past it: the frames
+    /// Read what has arrived of each opener (never past it: the frames
     /// behind it are the session's), and file each complete one under its
     /// token.
-    fn read_preambles(&mut self) {
+    fn read_openers(&mut self) {
         let mut i = 0;
         while i < self.greeting.len() {
             let g = &mut self.greeting[i];
@@ -634,7 +671,7 @@ impl Pairing {
                     Ok(0) => break Some(false),
                     Ok(n) => {
                         g.len += n;
-                        if g.len == pair::PREAMBLE_LEN {
+                        if g.len == opener::LEN {
                             break Some(true);
                         }
                     }
@@ -655,18 +692,23 @@ impl Pairing {
         }
     }
 
-    /// File a greeting with a whole preamble under its proxy's token.
+    /// File a greeting with a whole opener under its proxy's token.
     fn file(&mut self, g: Greeting) {
         let which = STREAMS[g.which];
-        let Some(token) = pair::parse(&g.read) else {
+        let Some((token, opener::Attempt { generation, client })) = opener::parse(&g.read) else {
             log(
                 Level::Warn,
-                format_args!("a {which} connection didn't start with a pairing preamble (another build's proxy?); dropped it"),
+                format_args!("a {which} connection didn't start with an opener (another build's proxy?); dropped it"),
             );
             return;
         };
-        let partial = self.partial.entry(token).or_insert_with(|| Partial { streams: Default::default(), since: g.since });
-        // Preambles can complete out of accept order.
+        let partial =
+            self.partial.entry(token).or_insert_with(|| Partial { streams: Default::default(), generation, client, since: g.since });
+        if (partial.generation, partial.client) != (generation, client) {
+            log(Level::Warn, format_args!("a {which} connection whose attempt differs from its token's; dropped it"));
+            return;
+        }
+        // Openers can complete out of accept order.
         partial.since = partial.since.min(g.since);
         if partial.streams[g.which].is_some() {
             log(Level::Warn, format_args!("a second {which} connection with the same token; dropped it"));
@@ -676,7 +718,7 @@ impl Pairing {
     }
 
     /// Drop what has waited `PAIR_WAIT` without becoming a whole proxy: a
-    /// greeting that never finished its preamble, a proxy missing some of
+    /// greeting that never finished its opener, a proxy missing some of
     /// its connections. Dropping closes them, so an orphan can never be
     /// handed to a later proxy.
     fn expire(&mut self, now: Instant) {
@@ -685,7 +727,7 @@ impl Pairing {
             if !keep {
                 log(
                     Level::Warn,
-                    format_args!("a client connected {} but sent no pairing preamble; dropped it", STREAMS[g.which]),
+                    format_args!("a client connected {} but sent no opener; dropped it", STREAMS[g.which]),
                 );
             }
             keep
@@ -700,27 +742,34 @@ impl Pairing {
     }
 
     /// The newest proxy whose three connections are all here, if it is
-    /// newer than `than` (the one being served). "Newest" is the proxy that
-    /// started connecting last: it is the client's latest attempt, however
+    /// newer than `than` (the one being served). "Newest" is the highest
+    /// rank: the client's latest attempt by its generation, and between
+    /// equal generations the proxy that started connecting last, however
     /// slowly an earlier one's connects trickle in. Every other whole proxy
-    /// is dropped: the newest wins anyway, so serving an older one first
-    /// would only delay it, and one older than the client being served is
-    /// an attempt the client has already moved on from.
-    fn take_newest(&mut self, than: Option<Instant>) -> Option<Connection> {
-        let complete: Vec<(Token, Instant)> =
-            self.partial.iter().filter(|(_, p)| p.complete()).map(|(t, p)| (*t, p.since)).collect();
+    /// is refused: the newest wins anyway, so serving an older one first
+    /// would only delay it, and one older than the client being served, or
+    /// of a generation below one already accepted (served or gone by now),
+    /// is an attempt the client has moved on from (#15).
+    fn take_newest(&mut self, than: Option<Rank>) -> Option<Connection> {
+        let complete: Vec<(Token, Rank)> =
+            self.partial.iter().filter(|(_, p)| p.complete()).map(|(t, p)| (*t, (p.generation, p.since))).collect();
+        let floor = self.accepted;
         let newest = complete
             .iter()
-            .filter(|(_, since)| than.is_none_or(|than| *since > than))
-            .max_by_key(|(_, since)| *since)
+            .filter(|(_, rank)| floor.is_none_or(|floor| rank.0 >= floor))
+            .filter(|(_, rank)| than.is_none_or(|than| *rank > than))
+            .max_by_key(|(_, rank)| *rank)
             .map(|(t, _)| *t);
-        for (token, _) in complete {
+        for (token, (generation, _)) in complete {
             if Some(token) != newest {
-                self.partial.remove(&token);
-                log(Level::Info, "a client connected after a newer one; dropped it");
+                if let Some(partial) = self.partial.remove(&token) {
+                    refuse(&partial);
+                }
+                log(Level::Info, format_args!("a client's older attempt (generation {generation}) connected; refused it"));
             }
         }
         let partial = self.partial.remove(&newest?)?;
+        self.accepted = Some(self.accepted.map_or(partial.generation, |g| g.max(partial.generation)));
         let [stdin, stdout, stderr] = partial.streams.map(|s| s.expect("complete"));
         // Served with blocking reads and timed writes.
         for s in [&stdin, &stdout, &stderr] {
@@ -729,7 +778,7 @@ impl Pairing {
                 return None;
             }
         }
-        Some(Connection { stdin, stdout, stderr, since: partial.since })
+        Some(Connection { stdin, stdout, stderr, rank: (partial.generation, partial.since), client: partial.client })
     }
 
     /// When the first waiting connection's pair wait runs out.
@@ -737,6 +786,17 @@ impl Pairing {
         let greetings = self.greeting.iter().map(|g| g.since);
         let partials = self.partial.values().filter(|p| !p.complete()).map(|p| p.since);
         greetings.chain(partials).min().map(|since| since + PAIR_WAIT)
+    }
+}
+
+/// Tell a whole proxy the daemon serves a newer attempt than it
+/// (`opener::SUPERSEDED` on its stdin connection, where we otherwise never
+/// write), before it is closed: the proxy exits `ProxyExit::Superseded`.
+/// One byte, non-blocking, into a connection never written to before, so
+/// it can't hold up the attached client.
+fn refuse(partial: &Partial) {
+    if let Some(mut stdin) = partial.streams[0].as_ref() {
+        let _ = stdin.write(&[opener::SUPERSEDED]);
     }
 }
 
@@ -926,11 +986,11 @@ impl Session {
         if let Err(e) = conn.stdout.set_write_timeout(Some(TAKEOVER_CHECK)) {
             log(Level::Warn, format_args!("setting the stdout socket's write timeout failed: {e}"));
         }
-        let out = Out { stream: &conn.stdout, listeners, since: conn.since };
+        let out = Out { stream: &conn.stdout, listeners, rank: conn.rank };
         let newer = loop {
             // Checked before every frame too, so a client that never pauses
             // can't keep a newer one waiting.
-            if let Some(newer) = listeners.newcomer(conn.since) {
+            if let Some(newer) = listeners.newcomer(conn.rank) {
                 break Some(newer);
             }
             if lock(&heard).elapsed() >= self.silence {
@@ -1111,8 +1171,8 @@ impl Session {
 struct Out<'a> {
     stream: &'a UnixStream,
     listeners: &'a Listeners,
-    /// When the connection's proxy started connecting.
-    since: Instant,
+    /// How new the connection's proxy is.
+    rank: Rank,
 }
 
 impl Out<'_> {
@@ -1136,7 +1196,7 @@ impl Out<'_> {
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
-                    if let Some(newer) = self.listeners.newcomer(self.since) {
+                    if let Some(newer) = self.listeners.newcomer(self.rank) {
                         return Err(Stop::Replaced(newer));
                     }
                     if progress.elapsed() >= STALL_LIMIT {

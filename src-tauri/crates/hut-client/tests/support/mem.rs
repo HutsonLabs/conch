@@ -141,4 +141,12 @@ impl hut_client::Transport for MemDaemon {
     ) -> hut_client::transport::BoxFuture<'_, Result<hut_client::Connection, hut_proto::RemoteError>> {
         self.transport.connect(reconnect, status)
     }
+
+    fn connect_attempt(
+        &self,
+        attempt: hut_client::Attempt,
+        status: hut_client::StatusSink,
+    ) -> hut_client::transport::BoxFuture<'_, Result<hut_client::Connection, hut_proto::RemoteError>> {
+        self.transport.connect_attempt(attempt, status)
+    }
 }

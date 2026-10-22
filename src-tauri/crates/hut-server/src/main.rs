@@ -43,6 +43,16 @@ enum Cmd {
         /// Attach to the running daemon instead of starting a fresh one.
         #[arg(long)]
         reconnect: bool,
+        /// The client's attempt number, increasing with every proxy it
+        /// starts: the daemon refuses one lower than it last accepted (an
+        /// attempt the client already gave up on).
+        #[arg(long, default_value_t = 0)]
+        generation: u64,
+        /// The client's id (up to 16 hex digits), random per client: a
+        /// fresh connect leaves a live daemon alone whose last accepted
+        /// attempt is a newer one of the same client.
+        #[arg(long, value_parser = hut_server::attempt::parse_client, default_value = "0")]
+        client: u64,
     },
     /// Print the server version and exit.
     Version,
@@ -63,6 +73,8 @@ fn main() -> ExitCode {
                 stderr_socket,
             })
         }
-        Cmd::Proxy { identifier, reconnect } => hut_server::proxy::run(&identifier, reconnect),
+        Cmd::Proxy { identifier, reconnect, generation, client } => {
+            hut_server::proxy::run(&identifier, reconnect, hut_server::opener::Attempt { generation, client })
+        }
     }
 }
