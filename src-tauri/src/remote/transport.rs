@@ -35,7 +35,7 @@ use tokio::io::{AsyncWriteExt, DuplexStream};
 use tokio::sync::oneshot;
 
 use super::install::{self, InstallSettings};
-use crate::ssh::{quote_arg, ExecOpenError, SshConn, SshManager};
+use crate::ssh::{quote_arg, ExecOpenError, Kill, SshConn, SshManager};
 
 /// Bytes buffered between the channel and the client, each way. Frames are
 /// written whole by the client's writer; this only bounds how far one side
@@ -136,15 +136,22 @@ impl Transport for SshTransport {
             let command = proxy_command(&binary, &self.identifier, reconnect);
             let stall = reconnect.then_some(self.stall);
             let ssh = self.app.state::<SshManager>();
-            let channel = ssh.open_exec(&self.conn, &command, stall).await.map_err(|e| match e {
+            let (channel, kill) = ssh.open_exec(&self.conn, &command, stall).await.map_err(|e| match e {
                 ExecOpenError::Dial(why) => RemoteError::new(Stage::Connect, Kind::Transient, Remedy::Retry)
                     .with_status(ConnectStatus::Connecting)
                     .with_detail(why),
                 ExecOpenError::Channel(why) => RemoteError::new(Stage::Spawn, Kind::Transient, Remedy::Retry)
                     .with_status(ConnectStatus::StartingProxy)
                     .with_detail(format!("opening the proxy channel: {why}")),
+                // Refused on a connection dialed for this very attempt (open_exec
+                // evicts and redials once): the host's sshd limit, MaxSessions.
+                // A Retry would fail the same way forever, so it's Fixable, on
+                // the host.
+                ExecOpenError::Refused(why) => RemoteError::new(Stage::Spawn, Kind::Fixable, Remedy::OpenTerminalOnHost)
+                    .with_status(ConnectStatus::StartingProxy)
+                    .with_detail(format!("opening the proxy channel: {why}")),
             })?;
-            Ok(wire(channel, Forget { cache: self.binary.clone(), binary }))
+            Ok(wire(channel, kill, Forget { cache: self.binary.clone(), binary }))
         })
     }
 }
@@ -172,16 +179,28 @@ impl Forget {
 /// the exit status to `exit`); another moves the client's bytes to the
 /// channel and closes it once the client drops the stream, which is how the
 /// proxy learns the link is over.
-fn wire(channel: Channel<Msg>, forget: Forget) -> Connection {
+///
+/// Both tasks also end when the pooled connection is killed (`ssh::Kill`: a
+/// ⌘⇧R, a stall eviction): the client sees EOF and no exit status (a lost
+/// link, not a proxy that exited), and the writer drops its half of the
+/// channel instead of keeping the old russh session alive with it.
+fn wire(channel: Channel<Msg>, kill: Kill, forget: Forget) -> Connection {
     let (mut read, write) = channel.split();
     let (stream, pipe) = tokio::io::duplex(PIPE);
     let (log, mut log_pipe) = tokio::io::duplex(PIPE);
     let (mut from_client, mut to_client) = tokio::io::split(pipe);
     let (exit_tx, exit_rx) = oneshot::channel();
 
+    let killed = kill.fired();
     tokio::spawn(async move {
         let mut exit = None;
-        while let Some(msg) = read.wait().await {
+        tokio::pin!(killed);
+        loop {
+            let msg = tokio::select! {
+                msg = read.wait() => msg,
+                () = &mut killed => break,
+            };
+            let Some(msg) = msg else { break };
             match msg {
                 ChannelMsg::Data { data } => {
                     if to_client.write_all(&data).await.is_err() {
@@ -207,9 +226,16 @@ fn wire(channel: Channel<Msg>, forget: Forget) -> Connection {
         let _ = exit_tx.send(exit);
     });
 
+    let killed = kill.fired();
     tokio::spawn(async move {
         let mut writer = write.make_writer();
-        let _ = tokio::io::copy(&mut from_client, &mut writer).await;
+        tokio::select! {
+            _ = tokio::io::copy(&mut from_client, &mut writer) => {}
+            // The connection is gone: nothing to close it on, and the half
+            // (with `writer`) must go now, not when the client gets round
+            // to dropping its stream.
+            () = killed => return,
+        }
         let _ = tokio::time::timeout(CLOSE_WAIT, async {
             let _ = writer.shutdown().await;
             let _ = write.close().await;
