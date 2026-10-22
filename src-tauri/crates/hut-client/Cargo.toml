@@ -23,6 +23,8 @@ hut-server = { path = "../hut-server" }
 # kill(2) for "kill the daemon" faults.
 libc = "0.2"
 tempfile = "3"
+# Capturing the client's log lines (a slow request is logged once).
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 # `test-util` for tokio::time::pause: heartbeat and retry timing runs on a
 # paused clock.
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "macros", "io-util", "process", "test-util"] }

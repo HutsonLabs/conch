@@ -128,6 +128,12 @@ pub const LONG_COMMANDS: [&str; 11] = [
     "remove_worktree",
 ];
 
+/// How long a request may be outstanding before the log says so, once per
+/// request, with its command, wire id and age (#17): a request that hangs
+/// for 30 s and then times out left no trace of what it was waiting on
+/// until then, and one that is answered at 25 s left none at all.
+pub const SLOW_REQUEST: Duration = Duration::from_secs(10);
+
 /// Default `ClientConfig::replay_capacity`. The server acknowledges every
 /// envelope it reads, so only a link that is down for a long time with a
 /// busy client gets anywhere near it.
@@ -338,6 +344,18 @@ pub enum ClientEvent {
     RequestTimedOut { cmd: String, after: Duration, consecutive: u32 },
 }
 
+/// A request still awaiting its answer (`RemoteClient::outstanding`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutstandingRequest {
+    pub cmd: String,
+    /// Its envelope id in the current daemon session; `None` while it is
+    /// queued (made while not live), or caught in a restart that has not
+    /// resent it yet.
+    pub wire_id: Option<u32>,
+    /// Since the caller made it.
+    pub age: Duration,
+}
+
 /// A request's successful result.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
@@ -546,7 +564,8 @@ impl RemoteClient {
             let key = i.next_key;
             i.next_key += 1;
             let (tx, rx) = oneshot::channel();
-            i.pending.insert(key, Pending { cmd: cmd.to_string(), args, tx });
+            let made = s.now();
+            i.pending.insert(key, Pending { cmd: cmd.to_string(), args, tx, made, slow_logged: false });
             if i.live {
                 i.stamp(key);
             } else {
@@ -572,6 +591,27 @@ impl RemoteClient {
     /// escalates (Restart server) when they keep coming.
     pub fn request_timeouts(&self) -> u32 {
         self.shared.lock().timeouts
+    }
+
+    /// Every request awaiting its answer, oldest first: what "Copy
+    /// diagnostics" lists, so a report says what the client was waiting on
+    /// and for how long, not just how many (#17).
+    pub fn outstanding(&self) -> Vec<OutstandingRequest> {
+        let s = &self.shared;
+        let i = s.lock();
+        let now = s.now();
+        let wire: HashMap<u64, u32> = i.by_wire.iter().map(|(id, key)| (*key, *id)).collect();
+        let mut out: Vec<(u64, OutstandingRequest)> = i
+            .pending
+            .iter()
+            .map(|(key, p)| {
+                let age = now.saturating_sub(p.made);
+                (*key, OutstandingRequest { cmd: p.cmd.clone(), wire_id: wire.get(key).copied(), age })
+            })
+            .collect();
+        // Keys are handed out in order, so they sort oldest first.
+        out.sort_unstable_by_key(|(key, _)| *key);
+        out.into_iter().map(|(_, r)| r).collect()
     }
 
     /// Envelopes sent and not yet acknowledged by the server.
@@ -763,6 +803,10 @@ struct Pending {
     cmd: String,
     args: Value,
     tx: oneshot::Sender<Result<Outcome, RequestError>>,
+    /// When the caller made it (the `epoch` clock).
+    made: Duration,
+    /// The log has said it is past [`SLOW_REQUEST`].
+    slow_logged: bool,
 }
 
 /// The mutable session state. Requests are keyed by a client-local key
@@ -1559,6 +1603,7 @@ impl Shared {
             return true;
         }
         let now = self.now();
+        self.log_slow_requests(i, now);
         if i.live && i.owed_since.is_some_and(|since| now.saturating_sub(since) >= self.config.timing.heartbeat_interval) {
             i.send_ack();
         }
@@ -1580,6 +1625,32 @@ impl Shared {
                 tracing::warn!(workspace = %self.config.workspace, "heartbeat gave up: reconnecting");
                 false
             }
+        }
+    }
+
+    /// Say once of each request that it has been outstanding past
+    /// [`SLOW_REQUEST`], with what it is (#17). On the reader's tick, so
+    /// whenever a link is up, including a reconnect attempt's; a request
+    /// that crossed the line with no link at all is said of at the next one.
+    fn log_slow_requests(&self, i: &mut Inner, now: Duration) {
+        let slow: Vec<u64> = i
+            .pending
+            .iter()
+            .filter(|(_, p)| !p.slow_logged && now.saturating_sub(p.made) >= SLOW_REQUEST)
+            .map(|(key, _)| *key)
+            .collect();
+        for key in slow {
+            let wire_id = i.by_wire.iter().find_map(|(id, k)| (*k == key).then_some(*id));
+            let Some(p) = i.pending.get_mut(&key) else { continue };
+            p.slow_logged = true;
+            tracing::warn!(
+                workspace = %self.config.workspace,
+                cmd = %p.cmd,
+                wire_id = ?wire_id,
+                age_ms = now.saturating_sub(p.made).as_millis() as u64,
+                live = i.live,
+                "request outstanding"
+            );
         }
     }
 
@@ -1736,7 +1807,7 @@ impl Shared {
                 match after_daemon_restart(&p.cmd) {
                     Unacked::Resend => i.stamp(key),
                     Unacked::VerifyFirst => {
-                        let Pending { cmd, args, tx } = i.pending.remove(&key).expect("checked above");
+                        let Pending { cmd, args, tx, .. } = i.pending.remove(&key).expect("checked above");
                         let _ = tx.send(Ok(Outcome::Unverified { cmd, args }));
                     }
                 }
@@ -2100,7 +2171,7 @@ impl Shared {
             sent_keys.push(key);
         }
         for key in sent_keys {
-            let Some(Pending { cmd, args, tx }) = i.pending.remove(&key) else { continue };
+            let Some(Pending { cmd, args, tx, .. }) = i.pending.remove(&key) else { continue };
             let result = match classify(&cmd) {
                 RequestClass::Mutation => Ok(Outcome::Unverified { cmd, args }),
                 RequestClass::Read => Err(failure.clone()),

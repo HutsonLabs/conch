@@ -16,7 +16,9 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
-use hut_client::{ClientEvent, Outcome, RequestError, LONG_REQUEST_TIMEOUT, REQUEST_TIMEOUT};
+use std::sync::Mutex;
+
+use hut_client::{ClientEvent, Outcome, RequestError, LONG_REQUEST_TIMEOUT, REQUEST_TIMEOUT, SLOW_REQUEST};
 use hut_proto::heartbeat::LinkState;
 use hut_proto::{Kind, Remedy, Stage};
 use serde_json::json;
@@ -26,6 +28,84 @@ use tokio::time::Instant;
 
 fn restarted(e: &ClientEvent) -> bool {
     matches!(e, ClientEvent::ServerRestarted { .. })
+}
+
+/// Every log line of this test binary. Global, not a scoped default: a
+/// callsite another test thread hit first with no subscriber stays
+/// disabled for a scoped one. Tests pick their lines out by workspace.
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Captured {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Captured {
+    fn global() -> Self {
+        static LOG: std::sync::OnceLock<Captured> = std::sync::OnceLock::new();
+        LOG.get_or_init(|| {
+            let captured = Captured::default();
+            let writer = captured.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_max_level(tracing::Level::INFO)
+                .with_writer(move || writer.clone())
+                .finish();
+            tracing::subscriber::set_global_default(subscriber).expect("the only global subscriber");
+            captured
+        })
+        .clone()
+    }
+
+    /// The lines that contain every one of `all`.
+    fn lines(&self, all: &[&str]) -> Vec<String> {
+        let text = String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned();
+        text.lines().filter(|l| all.iter().all(|w| l.contains(w))).map(str::to_string).collect()
+    }
+}
+
+// ---- slow requests (#17) -------------------------------------------------------------
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_request_is_logged_once_and_listed_with_its_age() {
+    let log = Captured::global();
+    let said = || log.lines(&["request outstanding", "workspace=ws-slow"]);
+    let host = FakeHost::new();
+    let (client, _events) = connected(Arc::new(host.clone()), "ws-slow").await;
+    host.hold("git_status");
+
+    let stuck = spawn_request(&client, "git_status", json!({"root": "/r"}));
+    let quick = client.request("fs_list", json!({})).await;
+    assert!(quick.is_ok(), "only the held one hangs");
+
+    tokio::time::sleep(SLOW_REQUEST - Duration::from_secs(1)).await;
+    assert!(said().is_empty(), "not yet: {:?}", said());
+    let outstanding = client.outstanding();
+    assert_eq!(outstanding.len(), 1, "{outstanding:?}");
+    assert_eq!(outstanding[0].cmd, "git_status");
+    assert!(outstanding[0].wire_id.is_some(), "sent on the live link");
+    assert!(outstanding[0].age >= SLOW_REQUEST - Duration::from_secs(1));
+
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let lines = said();
+    assert_eq!(lines.len(), 1, "once, past the threshold: {lines:?}");
+    let wire = outstanding[0].wire_id.unwrap();
+    assert!(lines[0].contains("cmd=git_status"), "{}", lines[0]);
+    assert!(lines[0].contains(&format!("wire_id=Some({wire})")), "{}", lines[0]);
+    assert!(lines[0].contains("age_ms=10"), "about 10 s old: {}", lines[0]);
+
+    // Still once, however long it goes on; gone from the list once settled.
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(said().len(), 1);
+    let err = stuck.await.unwrap().expect_err("times out");
+    assert!(matches!(err, RequestError::TimedOut { .. }));
+    assert!(client.outstanding().is_empty());
 }
 
 // ---- deadlines ----------------------------------------------------------------------

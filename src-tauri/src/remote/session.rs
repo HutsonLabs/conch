@@ -852,6 +852,14 @@ impl Sessions {
                 first.running.is_some()
             ));
             out.push_str(&format!("unacked   {}\n", client.unacked()));
+            // What it is waiting on, and for how long (#17): a count alone
+            // can't tell one hung `git_status` from a queue behind it.
+            let outstanding = client.outstanding();
+            out.push_str(&format!("pending   {}\n", outstanding.len()));
+            for r in &outstanding {
+                let wire = r.wire_id.map_or_else(|| "queued".to_string(), |id| format!("#{id}"));
+                out.push_str(&format!("          {:>8.1}s  {:<8} {}\n", r.age.as_secs_f64(), wire, r.cmd));
+            }
             out.push_str(&format!("timeouts  {} in a row\n", client.request_timeouts()));
             out.push_str(&format!("intents   {}\n", client.intents().len()));
         }
@@ -2621,7 +2629,7 @@ mod tests {
         h.sessions.call(&conn("box"), "fs_list", json!({ "path": path })).await.unwrap();
         let text = h.sessions.remedy(&conn("box"), "copy_diagnostics").await.expect("copy_diagnostics");
         let text = text.as_str().expect("text");
-        for want in ["--- hut-server session ---", "link      Connected", "connected true", "timeouts  0 in a row", "--- app log, last "] {
+        for want in ["--- hut-server session ---", "link      Connected", "connected true", "pending   0", "timeouts  0 in a row", "--- app log, last "] {
             assert!(text.contains(want), "{want:?} in {text}");
         }
     }
