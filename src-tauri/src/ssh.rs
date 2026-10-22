@@ -852,6 +852,7 @@ impl SshManager {
         let key = conn.key();
         let dropped = self.pool.lock().unwrap().remove(&key);
         if dropped.is_some() {
+            tracing::info!(host = %conn.host, key = %key, "ssh: dropped the pooled connection (reconnect)");
             drop(dropped);
             self.emit_state(&key, false);
         }
@@ -1070,6 +1071,7 @@ impl SshManager {
             }
         };
         if evicted.is_some() {
+            tracing::warn!(host = %conn.host, key = %key, "ssh: evicted a pooled connection that stalled");
             drop(evicted);
             self.emit_state(&key, false);
         }
@@ -1224,13 +1226,16 @@ impl SshManager {
             return Err(failed);
         }
         let r = resolve(conn);
+        let dialing = Instant::now();
         match self.dial(&r, HostKeyPolicy::Strict, authenticating).await {
             Ok((handle, _)) => {
+                tracing::info!(host = %conn.host, key = %key, ms = dialing.elapsed().as_millis() as u64, "ssh: dialed a pooled connection");
                 gate.record(None);
                 Ok(self.insert(&key, handle))
             }
             Err(diagnosis) => {
                 let failed = DialFailure { message: diagnosis.message(&r), diagnosis };
+                tracing::warn!(host = %conn.host, key = %key, error = %failed.message, "ssh: dial failed");
                 gate.record(Some(&failed));
                 Err(failed)
             }

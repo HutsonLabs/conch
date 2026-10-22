@@ -163,6 +163,9 @@ pub const RECONNECT_TIMEOUT_ENV: &str = "HUT_REMOTE_RECONNECT_TIMEOUT_MS";
 /// (30000, doubling to 5 min).
 pub const BACKGROUND_RETRY_ENV: &str = "HUT_REMOTE_BACKGROUND_RETRY_MS";
 
+/// App-log lines about the host "Copy diagnostics" appends (#17).
+const DIAGNOSTIC_LOG_LINES: usize = 200;
+
 /// Server log lines kept per session for "Show server log". The daemon's
 /// log file keeps everything; this is what the incident message can show.
 const LOG_LINES: usize = 2000;
@@ -770,14 +773,18 @@ impl Sessions {
                 let log = lock(&session.log);
                 Ok(json!(log.iter().map(String::as_str).collect::<Vec<_>>().join("\n")))
             }
+            // The doctor's report, then the session as it stands (what
+            // the link is doing, what is outstanding) and the app log's
+            // lines about the host: what the client was waiting on (#17).
             Remedy::CopyDiagnostics => {
-                let text = match &self.diagnose {
+                let mut text = match &self.diagnose {
                     Some(diagnose) => {
                         let (diagnose, conn) = (diagnose.clone(), conn.clone());
                         tokio::task::spawn_blocking(move || diagnose(&conn)).await.map_err(|e| e.to_string())?
                     }
-                    None => format!("hut-server session: {}\n", self.state(conn)),
+                    None => String::new(),
                 };
+                text.push_str(&self.diagnostics(conn));
                 Ok(json!(text))
             }
             // The install command the failed install composed (install.rs
@@ -802,6 +809,40 @@ impl Sessions {
 }
 
 impl Sessions {
+    /// The session part of "Copy diagnostics": its link state and what it
+    /// has outstanding, then the last [`DIAGNOSTIC_LOG_LINES`] app-log lines
+    /// about `conn` (by host, and by the workspace id hut-client logs).
+    fn diagnostics(&self, conn: &SshConn) -> String {
+        let mut out = String::from("\n--- hut-server session ---\n");
+        out.push_str(&format!("chip      {}\n", self.state(conn)));
+        if let Some(session) = lock(&self.sessions).get(conn).cloned() {
+            let client = &session.client;
+            let first = lock(&session.first);
+            out.push_str(&format!("link      {:?}\n", client.state()));
+            if let Some(error) = client.error() {
+                out.push_str(&format!("error     {}\n", serde_json::to_string(&error).unwrap_or_default()));
+            }
+            out.push_str(&format!("connected {}\n", client.negotiated().is_some()));
+            out.push_str(&format!(
+                "first     tried={} attempts={} in_flight={}\n",
+                first.tried,
+                first.started,
+                first.running.is_some()
+            ));
+            out.push_str(&format!("unacked   {}\n", client.unacked()));
+            out.push_str(&format!("timeouts  {} in a row\n", client.request_timeouts()));
+            out.push_str(&format!("intents   {}\n", client.intents().len()));
+        }
+        let fields = [format!("host={}", conn.host), format!("workspace={}", identifier(conn))];
+        let lines = crate::applog::tail_matching(&fields, DIAGNOSTIC_LOG_LINES);
+        out.push_str(&format!("\n--- app log, last {} lines about {} ---\n", lines.len(), conn.host));
+        for line in lines {
+            out.push_str(&line);
+            out.push('\n');
+        }
+        out
+    }
+
     /// The window's own commands, `remote_state`, `remote_settings` and
     /// `remote_remedy`, from their JSON args: the one reading of them both
     /// the webview's invoke handler and the web dispatch use, so the two
@@ -1267,12 +1308,17 @@ impl Session {
                 LinkState::Disconnected => self.show("disconnected", None, self.client.error()),
             },
             ClientEvent::Incident(error) => {
+                tracing::warn!(
+                    host = %self.host, stage = ?error.stage, kind = ?error.kind, remedy = ?error.remedy, detail = %error.detail,
+                    "incident"
+                );
                 (self.emit)("remote://incident", json!({ "conn": self.conn_json, "error": error }));
             }
             // Rehydration re-arms the watches, but the dead daemon's
             // buffered events, and whatever changed while nothing watched,
             // are gone.
             ClientEvent::ServerRestarted { rehydrated } => {
+                tracing::warn!(host = %self.host, rehydrated, "a fresh daemon replaced the one that was gone");
                 (self.emit)("remote://restarted", json!({ "conn": self.conn_json, "rehydrated": rehydrated }));
                 self.refresh();
             }
@@ -1310,6 +1356,17 @@ impl Session {
             if view.state == state && view.status == status && view.error == error {
                 return;
             }
+            // The state changes, with why: the status walk of a connect is
+            // the client's to log (it logs each attempt), not here again.
+            if view.state != state || view.error != error {
+                match &error {
+                    Some(e) => tracing::info!(
+                        host = %self.host, from = view.state, state, stage = ?e.stage, kind = ?e.kind, detail = %e.detail,
+                        "workspace state"
+                    ),
+                    None => tracing::info!(host = %self.host, from = view.state, state, "workspace state"),
+                }
+            }
             *view = View { state, status, error };
             view.payload(&self.conn_json)
         };
@@ -1334,7 +1391,7 @@ fn relay(conn: &SshConn, emit: Emit) -> Emit {
     let conn = conn.clone();
     Arc::new(move |name: &str, mut payload: Value| {
         if !server_event(name) {
-            eprintln!("[remote] dropped an event {:?} from {}: not a namespace the server pushes", name, conn.host);
+            tracing::warn!(host = %conn.host, event = name, "dropped an event that is not a namespace the server pushes");
             return;
         }
         if name == "lsp://apply-edit" {
@@ -2000,7 +2057,7 @@ fn install_id() -> String {
             Some(Ok(id)) => id,
             other => {
                 if let Some(Err(e)) = other {
-                    eprintln!("[remote] keeping this install's id failed ({e}); its daemons last this run only");
+                    tracing::warn!(error = %e, "keeping this install's id failed: its daemons last this run only");
                 }
                 random_hex().unwrap_or_else(|_| format!("pid-{}", std::process::id()))
             }
@@ -2514,6 +2571,22 @@ mod tests {
         let err = RemoteError::new(Stage::Session, Kind::Transient, Remedy::Retry).with_detail("the server didn't answer fs_list in 30 s");
         let text = timed_out(&err);
         assert!(text.contains("didn't answer fs_list in 30 s") && !text.contains("unavailable"), "{text}");
+    }
+
+    /// #17: "Copy diagnostics" carries the session as it stands (the
+    /// link, the first connect, what is outstanding) and a section for the
+    /// app log's lines about the host, after the doctor's report.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn copy_diagnostics_reports_the_session_and_the_app_log() {
+        let home = Home::new();
+        let h = Harness::new(&home);
+        let path = home.path().to_string_lossy().into_owned();
+        h.sessions.call(&conn("box"), "fs_list", json!({ "path": path })).await.unwrap();
+        let text = h.sessions.remedy(&conn("box"), "copy_diagnostics").await.expect("copy_diagnostics");
+        let text = text.as_str().expect("text");
+        for want in ["--- hut-server session ---", "link      Connected", "connected true", "timeouts  0 in a row", "--- app log, last "] {
+            assert!(text.contains(want), "{want:?} in {text}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

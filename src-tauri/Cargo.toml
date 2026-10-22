@@ -74,6 +74,13 @@ tokio-rustls = "0.26.4"
 # `<logs>/app.log` so a workspace that wedged leaves a trace (#17). Already
 # in the graph through hut-client.
 tracing = "0.1"
+# Its subscriber: the formatter writing app.log (size-rotated by applog.rs
+# itself; tracing-appender only rotates by time) and the `TERM_HUT_LOG`
+# filter. No default features: `tracing-log` there would have `try_init`
+# install a `log` bridge at every level; applog.rs installs its own at info.
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "env-filter"] }
+# The `log` records of russh and tauri, into the same file.
+tracing-log = { version = "0.2", default-features = false, features = ["log-tracer", "std"] }
 
 # Desktop only: local shells (portable-pty, and hut-core's local pty), `th web`
 # (axum, and the ui/ it embeds with include_dir), the updater, the quick

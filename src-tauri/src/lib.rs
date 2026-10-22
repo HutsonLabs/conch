@@ -17,6 +17,7 @@
 mod agent_context;
 mod agents;
 mod anchors;
+mod applog;
 mod assets;
 mod claude;
 mod cli;
@@ -2674,6 +2675,9 @@ pub fn run() {
     disclaim::maybe_exec_trampoline();
     // Every panic from here on, on any thread, lands in <logs>/panic.log.
     crash::install_hook();
+    // And what the remote sessions, the SSH pool and hut-client do, in
+    // <logs>/app.log (applog.rs).
+    applog::init();
 
     // rustls 0.23 picks a crypto backend automatically only when exactly one is
     // compiled in. Ours has two — `aws-lc-rs` from russh, `ring` pulled in via

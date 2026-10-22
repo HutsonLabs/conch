@@ -167,9 +167,18 @@ full log is `server-<id>.log` on the host (see "Runtime state" above).
 ### Copy diagnostics
 
 Copies the same report `th remote doctor` prints for this host to the
-clipboard. Every failure message offers it. Paste the report into a bug
-report, since it names the failing stage, what was tried and the host's
-platform.
+clipboard, followed by where the workspace's connection stands (its state,
+its last error, requests waiting for an answer, timeouts in a row) and the
+last 200 lines of term.hut's own log about this host. Every failure message
+offers it. Paste the report into a bug report, since it names the failing
+stage, what was tried, the host's platform, and what the app was waiting on.
+
+term.hut's own log is `~/Library/Logs/term-hut/app.log` on macOS and
+`~/.local/share/term-hut/logs/app.log` on Linux, kept to three files of
+about 5 MB. It records each workspace's connection states and their errors,
+every connect attempt, remedies, wake and network-change retries, request
+timeouts, and the SSH connections dialed and dropped. Set `TERM_HUT_LOG`
+(for example `TERM_HUT_LOG=debug`) before launching to record more.
 
 ### Copy install command
 
