@@ -513,10 +513,18 @@ pub struct Proxy {
 
 impl Proxy {
     pub fn spawn(home: &Home, id: &str, reconnect: bool) -> Self {
+        Self::spawn_generation(home, id, reconnect, None)
+    }
+
+    /// `spawn`, passing `--generation` when given.
+    pub fn spawn_generation(home: &Home, id: &str, reconnect: bool, generation: Option<u64>) -> Self {
         let mut cmd = home.command();
         cmd.args(["proxy", "--identifier", id]);
         if reconnect {
             cmd.arg("--reconnect");
+        }
+        if let Some(generation) = generation {
+            cmd.args(["--generation", &generation.to_string()]);
         }
         let mut child =
             cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("spawn proxy");
@@ -575,8 +583,13 @@ pub fn connect_raw(p: &RunPaths) -> [UnixStream; 3] {
 /// One connection to a daemon socket, carrying `token`'s pairing preamble,
 /// as each of a proxy's three does.
 pub fn socket_with(path: &Path, token: &hut_server::pair::Token) -> UnixStream {
+    socket_with_generation(path, token, 0)
+}
+
+/// `socket_with` for the client's attempt `generation`.
+pub fn socket_with_generation(path: &Path, token: &hut_server::pair::Token, generation: u64) -> UnixStream {
     let mut s = UnixStream::connect(path).unwrap_or_else(|e| panic!("connect {}: {e}", path.display()));
-    s.write_all(&hut_server::pair::preamble(token)).expect("write the pairing preamble");
+    s.write_all(&hut_server::pair::preamble(token, generation)).expect("write the pairing preamble");
     s
 }
 

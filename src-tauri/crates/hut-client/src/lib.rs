@@ -31,4 +31,4 @@ pub use client::{
     LONG_COMMANDS, LONG_REQUEST_TIMEOUT, REQUEST_TIMEOUT, SLOW_REQUEST, WEDGED_TIMEOUTS,
 };
 pub use mem::MemTransport;
-pub use transport::{ByteStream, Connection, StatusSink, Transport};
+pub use transport::{Attempt, ByteStream, Connection, StatusSink, Transport};

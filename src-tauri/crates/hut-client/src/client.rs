@@ -96,7 +96,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch, Notify};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
-use crate::transport::{BoxFuture, ByteStream, Connection, StatusSink, Transport};
+use crate::transport::{Attempt, BoxFuture, ByteStream, Connection, StatusSink, Transport};
 
 /// Every cap the app can use, in the order it prefers them.
 const APP_CAPS: [&str; 6] = ["fs", "search", "git", "watch", "lsp", "agents"];
@@ -184,26 +184,22 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a connect abandoned at its attempt's deadline may run on in the
 /// background before it is dropped where it stands (`Shared::open`).
 ///
-/// An abandoned `--reconnect` whose proxy starts late on the host can still
-/// pair with the daemon after the attempt that replaced it: the daemon
-/// serves the proxy whose connections reached it last (hut-server's
-/// `take_newest`), and "last" is by arrival there, which the client can't
-/// order. It costs one reconnect and can't wedge, so it is left alone:
-/// - nothing is lost: the client never wrote to the abandoned stream, and
-///   the daemon writes nothing to a connection before its first message, so
-///   whatever the displaced link had in flight is in both replay buffers and
-///   the next attempt's flush resends it;
-/// - the stray is gone in moments: its `Connection` is dropped as soon as
-///   its connect finishes, which closes the channel and ends the proxy;
-///   one whose channel outlived even this wait sends nothing, and the
-///   daemon drops a silent connection after `SILENCE_LIMIT` (15 s), or at
-///   once for the client's next attempt, which arrives after it;
-/// - it can win only once: displaced or closed, it never comes back.
+/// An abandoned `--reconnect` can still start its proxy on the host late,
+/// after the attempt that replaced it is attached, and arrival order there
+/// would make it the "newest" connection, displacing the live link (#15).
+/// So every proxy start carries the attempt's generation (`Inner::attempts`,
+/// `proxy --generation`), and the daemon refuses a proxy below the highest
+/// generation it has accepted: the stray exits `ProxyExit::Superseded`
+/// without the live link noticing, and its `Connection` is dropped here as
+/// soon as its connect finishes. The flag costs no compatibility: the
+/// server installed on a host is always this app's exact version (a new app
+/// installs its own, and its first, fresh connect replaces any daemon
+/// running), and the pairing preamble already ties proxy and daemon to one
+/// build.
 ///
-/// Ordering by an attempt generation the client sends instead would need a
-/// new proxy flag (which an installed older server refuses) and a new
-/// pairing preamble, and would still have to let a second app's first
-/// attempt take over from this one's hundredth.
+/// A second app's (or a restarted one's) first attempt never has to outrank
+/// this one's hundredth: it is a fresh connect, which starts a new daemon,
+/// and the order starts over there.
 const ABANDONED_CONNECT_WAIT: Duration = Duration::from_secs(30);
 
 /// How long a closed link's proxy gets to exit and finish its log stream
@@ -871,6 +867,17 @@ struct Inner {
     live: bool,
     current: Option<LinkIo>,
     next_link: u64,
+    /// Proxies started so far; the next one's generation is one more
+    /// (`Attempt::generation`). Only a daemon compares generations, and
+    /// only among the proxies that reach it: its first is a fresh connect,
+    /// which for a client is always its own first proxy or a later one, so
+    /// a plain count from 1 is enough, never reset (the order must hold
+    /// across fresh connects too, or a stray from before one could outrank
+    /// the attempts after it). Another client (another app, or this one
+    /// restarted) gets a daemon to itself by its own fresh connect, and one
+    /// that reaches ours anyway is refused for its session (the flush) if
+    /// not for its generation.
+    attempts: u64,
     /// Liveness of the live link.
     heartbeat: Option<Heartbeat>,
     /// The highest `ack_id` written in this session.
@@ -963,6 +970,7 @@ impl Inner {
             live: false,
             current: None,
             next_link: 0,
+            attempts: 0,
             heartbeat: None,
             ack_sent: 0,
             last_rx: Duration::ZERO,
@@ -1353,7 +1361,12 @@ impl Shared {
     /// A connect still running after `limit` is dropped and fails as a
     /// transient error at the stage that was showing.
     async fn open(&self, reconnect: bool, limit: Option<Duration>) -> Result<Connection, RemoteError> {
-        self.lock().last_status = None;
+        let attempt = {
+            let mut i = self.lock();
+            i.last_status = None;
+            i.attempts += 1;
+            Attempt { reconnect, generation: i.attempts }
+        };
         let (sink, mut stages) = StatusSink::channel();
         // The transport's connect runs on a task of its own, never inside
         // this future: whoever gives up on it (this deadline, the initial
@@ -1363,12 +1376,14 @@ impl Shared {
         // dropped without a close), and a few of those use up the host's
         // MaxSessions (#15). Abandoned, it gets `ABANDONED_CONNECT_WAIT` to
         // finish, and whatever it opened is dropped through its
-        // `Connection`, which closes it.
+        // `Connection`, which closes it. Its generation keeps the proxy of an
+        // abandoned connect from displacing a later attempt's link
+        // (`ABANDONED_CONNECT_WAIT`).
         let transport = self.transport.clone();
         let (tx, mut connect) = oneshot::channel::<Result<Connection, RemoteError>>();
         tokio::spawn(async move {
             let mut tx = tx;
-            let connecting = transport.connect(reconnect, sink);
+            let connecting = transport.connect_attempt(attempt, sink);
             tokio::pin!(connecting);
             tokio::select! {
                 result = &mut connecting => {
@@ -2095,6 +2110,17 @@ impl Shared {
                 Some(None) => {
                     let code = self.teardown().await;
                     tracing::info!(workspace = %self.config.workspace, code = ?code, "proxy exited");
+                    if code == Some(ProxyExit::Superseded.code()) {
+                        // A newer attempt than this one holds the daemon.
+                        // Ours are numbered in order and this is our latest,
+                        // so that one isn't ours: transient, and counted
+                        // like any resume that reached a live daemon and
+                        // failed, so a daemon held by someone else is
+                        // eventually replaced, as one that refuses our
+                        // session is.
+                        self.resume_failed();
+                        return Err(Failure::Attempt(remote_error_for_exit(code)));
+                    }
                     if code != Some(ProxyExit::ServerNotRunning.code()) {
                         // Alive (or unknown: `None` is a status lost past
                         // `EXIT_WAIT`, never "not running"), yet not

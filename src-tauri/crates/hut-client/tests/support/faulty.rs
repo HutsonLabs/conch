@@ -143,8 +143,16 @@ impl<T: DaemonControl> FaultyTransport<T> {
 
 impl<T: Transport> Transport for FaultyTransport<T> {
     fn connect(&self, reconnect: bool, status: StatusSink) -> BoxFuture<'_, Result<Connection, RemoteError>> {
+        self.connect_attempt(hut_client::Attempt { reconnect, generation: 0 }, status)
+    }
+
+    fn connect_attempt(
+        &self,
+        attempt: hut_client::Attempt,
+        status: StatusSink,
+    ) -> BoxFuture<'_, Result<Connection, RemoteError>> {
         Box::pin(async move {
-            let conn = self.inner.connect(reconnect, status).await?;
+            let conn = self.inner.connect_attempt(attempt, status).await?;
             let (client_end, relay_end) = tokio::io::duplex(1 << 20);
             let (sever_tx, sever_rx) = watch::channel(false);
             // A new connection replaces the old one's sever switch; the old

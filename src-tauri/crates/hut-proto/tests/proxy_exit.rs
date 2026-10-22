@@ -12,13 +12,14 @@
 use hut_proto::proxy_exit::{remote_error_for_exit, ProxyExit};
 use hut_proto::{Kind, Remedy, Stage};
 
-const ALL: [ProxyExit; 7] = [
+const ALL: [ProxyExit; 8] = [
     ProxyExit::Forwarding,
     ProxyExit::ServerNotRunning,
     ProxyExit::SpawnTimeout,
     ProxyExit::SpawnFailed,
     ProxyExit::StateDir,
     ProxyExit::KillFailed,
+    ProxyExit::Superseded,
     ProxyExit::Panicked,
 ];
 
@@ -48,7 +49,7 @@ fn every_failure_class_has_its_own_code_and_round_trips() {
 
 #[test]
 fn success_and_unused_codes_are_not_failure_classes() {
-    for code in [0, 2, 64, 89, 95, 100, 127, 128, 137, 255, -1] {
+    for code in [0, 2, 64, 89, 96, 100, 127, 128, 137, 255, -1] {
         assert_eq!(ProxyExit::from_code(code), None, "code {code}");
     }
 }
@@ -70,6 +71,8 @@ fn each_class_maps_to_its_remote_error() {
         // Permissions or ownership on the host need a human with a shell.
         (ProxyExit::StateDir, Stage::Spawn, Kind::Fixable, Remedy::OpenTerminalOnHost),
         (ProxyExit::KillFailed, Stage::Spawn, Kind::Fixable, Remedy::OpenTerminalOnHost),
+        // A newer attempt holds the daemon: the next attempt is newer still.
+        (ProxyExit::Superseded, Stage::Session, Kind::Transient, Remedy::Retry),
         (ProxyExit::Panicked, Stage::Session, Kind::Bug, Remedy::ShowServerLog),
     ];
     for (exit, stage, kind, remedy) in table {

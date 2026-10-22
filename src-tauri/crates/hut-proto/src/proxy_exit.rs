@@ -35,6 +35,11 @@ pub enum ProxyExit {
     /// A fresh connect found an old daemon for the identifier and could not
     /// kill it.
     KillFailed = 94,
+    /// The daemon refused this proxy: it already serves (or last served) a
+    /// newer attempt of the client's (a higher `--generation`). The proxy of
+    /// an attempt the client abandoned, which started late on the host, ends
+    /// this way instead of displacing the client's live link.
+    Superseded = 95,
     /// The proxy itself panicked (Rust's panic exit status).
     Panicked = 101,
 }
@@ -55,6 +60,7 @@ impl ProxyExit {
             92 => Self::SpawnFailed,
             93 => Self::StateDir,
             94 => Self::KillFailed,
+            95 => Self::Superseded,
             101 => Self::Panicked,
             _ => return None,
         })
@@ -81,6 +87,12 @@ impl ProxyExit {
             ),
             Self::KillFailed => {
                 (Stage::Spawn, Kind::Fixable, Remedy::OpenTerminalOnHost, "an old server could not be stopped")
+            }
+            // A newer attempt holds the daemon; the client only sees this
+            // on an attempt it is still waiting for if something newer than
+            // its latest got there, and the next attempt is newer still.
+            Self::Superseded => {
+                (Stage::Session, Kind::Transient, Remedy::Retry, "a newer connection attempt holds the server")
             }
             Self::Panicked => (Stage::Session, Kind::Bug, Remedy::ShowServerLog, "the proxy panicked"),
         };

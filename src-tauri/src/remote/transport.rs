@@ -3,7 +3,9 @@
 //
 // Zed's `SshRemoteConnection::start_proxy` runs
 // `<binary> proxy --identifier <id> [--reconnect]` on the host over ssh and
-// wires the process's stdio to the client. Here the carrier is an exec
+// wires the process's stdio to the client; here with `--generation <n>` as
+// well, the client's attempt number, so the daemon refuses a proxy of an
+// attempt the client already gave up on (#15). Here the carrier is an exec
 // channel on the pooled russh connection (`SshManager`), the ControlMaster
 // equivalent the plan's deviation table names:
 //
@@ -33,7 +35,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use hut_client::transport::BoxFuture;
-use hut_client::{Connection, StatusSink, Transport};
+use hut_client::{Attempt, Connection, StatusSink, Transport};
 use hut_proto::{ConnectStatus, Kind, Remedy, RemoteError, Stage};
 use russh::client::Msg;
 use russh::{Channel, ChannelMsg};
@@ -150,13 +152,14 @@ pub(crate) async fn serialized_install<T: Send + 'static>(
     .await
 }
 
-/// The command the exec channel runs: Zed's proxy invocation, every
-/// argument shell-quoted for the host's `sh -c`.
-pub fn proxy_command(binary: &str, identifier: &str, reconnect: bool) -> String {
+/// The command the exec channel runs: Zed's proxy invocation plus the
+/// attempt's generation, every argument shell-quoted for the host's `sh -c`.
+pub fn proxy_command(binary: &str, identifier: &str, attempt: Attempt) -> String {
     let mut cmd = format!("{} proxy --identifier {}", quote_arg(binary), quote_arg(identifier));
-    if reconnect {
+    if attempt.reconnect {
         cmd.push_str(" --reconnect");
     }
+    cmd.push_str(&format!(" --generation {}", attempt.generation));
     cmd
 }
 
@@ -166,10 +169,15 @@ impl Transport for SshTransport {
     /// reconnect is a channel on the pooled connection, redialed if that
     /// connection stalls.
     fn connect(&self, reconnect: bool, status: StatusSink) -> BoxFuture<'_, Result<Connection, RemoteError>> {
+        self.connect_attempt(Attempt { reconnect, generation: 0 }, status)
+    }
+
+    fn connect_attempt(&self, attempt: Attempt, status: StatusSink) -> BoxFuture<'_, Result<Connection, RemoteError>> {
+        let reconnect = attempt.reconnect;
         Box::pin(async move {
             let binary = self.binary(&status).await?;
             status.set(ConnectStatus::StartingProxy);
-            let command = proxy_command(&binary, &self.identifier, reconnect);
+            let command = proxy_command(&binary, &self.identifier, attempt);
             let stall = reconnect.then_some(self.stall);
             let ssh = self.app.state::<SshManager>();
             let (channel, kill) = ssh.open_exec(&self.conn, &command, stall).await.map_err(|e| match e {
@@ -291,15 +299,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_proxy_command_is_zeds_invocation() {
+    fn the_proxy_command_is_zeds_invocation_with_the_generation() {
         let bin = "/home/hut/.hut_server/hut-server-stable-26.9.10";
         assert_eq!(
-            proxy_command(bin, "workspace-1f2e3d", false),
-            format!("{} proxy --identifier {}", quote_arg(bin), quote_arg("workspace-1f2e3d"))
+            proxy_command(bin, "workspace-1f2e3d", Attempt { reconnect: false, generation: 1 }),
+            format!("{} proxy --identifier {} --generation 1", quote_arg(bin), quote_arg("workspace-1f2e3d"))
         );
         assert_eq!(
-            proxy_command(bin, "workspace-1f2e3d", true),
-            format!("{} proxy --identifier {} --reconnect", quote_arg(bin), quote_arg("workspace-1f2e3d"))
+            proxy_command(bin, "workspace-1f2e3d", Attempt { reconnect: true, generation: 42 }),
+            format!("{} proxy --identifier {} --reconnect --generation 42", quote_arg(bin), quote_arg("workspace-1f2e3d"))
         );
     }
 
@@ -343,8 +351,12 @@ mod tests {
     #[test]
     fn the_proxy_command_quotes_the_binary_path() {
         let bin = "/srv/my tools/it's/hut-server-stable-1";
-        let cmd = proxy_command(bin, "ws", false);
+        let cmd = proxy_command(bin, "ws", Attempt { reconnect: false, generation: 7 });
         assert!(cmd.starts_with(&quote_arg(bin)), "{cmd}");
-        assert!(cmd.ends_with(" proxy --identifier ws") || cmd.ends_with(&format!(" proxy --identifier {}", quote_arg("ws"))), "{cmd}");
+        assert!(
+            cmd.ends_with(" proxy --identifier ws --generation 7")
+                || cmd.ends_with(&format!(" proxy --identifier {} --generation 7", quote_arg("ws"))),
+            "{cmd}"
+        );
     }
 }

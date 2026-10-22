@@ -1,7 +1,8 @@
 // The `Transport` trait: how a `RemoteClient` reaches `hut-server proxy`.
 //
 // Zed's `RemoteConnection::start_proxy` runs `proxy --identifier <id>
-// [--reconnect]` on the host and wires its stdio to the client. A transport
+// [--reconnect]` on the host (here also `--generation <n>`, the attempt's
+// number; see `Attempt`) and wires its stdio to the client. A transport
 // here does the same and hands back a `Connection`: the proxy's stdin/stdout
 // as one duplex byte stream carrying framed hut-proto, its stderr (the
 // daemon's log stream) when the carrier has one, and its exit status, which
@@ -64,6 +65,19 @@ impl StatusSink {
     }
 }
 
+/// One proxy start the client asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Attempt {
+    /// `proxy --reconnect`: attach to the running daemon instead of
+    /// replacing it.
+    pub reconnect: bool,
+    /// `proxy --generation`: the client numbers its proxy starts in order,
+    /// and the daemon refuses one below the highest it has accepted
+    /// (`ProxyExit::Superseded`), so an attempt the client abandoned can't
+    /// displace a later one however late its proxy starts on the host (#15).
+    pub generation: u64,
+}
+
 /// A way to start `hut-server proxy` for one workspace.
 pub trait Transport: Send + Sync + 'static {
     /// Start a proxy: a fresh one (`reconnect = false`, which kills any
@@ -85,4 +99,13 @@ pub trait Transport: Send + Sync + 'static {
     /// reports `StartingProxy` (after the install, as in Zed); the install's
     /// own steps must be bounded by the transport.
     fn connect(&self, reconnect: bool, status: StatusSink) -> BoxFuture<'_, Result<Connection, RemoteError>>;
+
+    /// `connect` for `attempt`, passing its generation to the proxy; what
+    /// the client calls. A transport that runs a real proxy implements it
+    /// (and its `connect` is this with generation 0, which ranks below any
+    /// attempt the client numbers). By default the generation is dropped,
+    /// for transports that can't carry it.
+    fn connect_attempt(&self, attempt: Attempt, status: StatusSink) -> BoxFuture<'_, Result<Connection, RemoteError>> {
+        self.connect(attempt.reconnect, status)
+    }
 }

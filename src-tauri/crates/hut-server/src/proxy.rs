@@ -5,7 +5,10 @@
 // removes its sockets, spawns a new `run` (in its own session, stdio null, so
 // it outlives this proxy and the SSH channel), and polls for the sockets.
 // `--reconnect` attaches to the running daemon instead and fails with
-// `ProxyExit::ServerNotRunning` if there is none. Either way the proxy then
+// `ProxyExit::ServerNotRunning` if there is none. `--generation` is the
+// client's attempt number, passed on to the daemon, which refuses an attempt
+// older than the one it last accepted (`ProxyExit::Superseded`; see `pair`).
+// Either way the proxy then
 // relays bytes verbatim until one side closes, and exits with a
 // `hut_proto::proxy_exit::ProxyExit` code that tells the client why.
 //
@@ -67,8 +70,8 @@ const KILL_WAIT: Duration = Duration::from_secs(5);
 const DEATH_GRACE: Duration = Duration::from_secs(1);
 
 /// Run the proxy for `identifier`; the exit status is the process's.
-pub fn run(identifier: &str, reconnect: bool) -> ExitCode {
-    let (exit, why) = proxy(identifier, reconnect);
+pub fn run(identifier: &str, reconnect: bool, generation: u64) -> ExitCode {
+    let (exit, why) = proxy(identifier, reconnect, generation);
     write_stderr_line(&format!("hut-server proxy: {why}\n"));
     ExitCode::from(exit.code() as u8)
 }
@@ -102,7 +105,7 @@ impl Daemon {
 /// Everything up to the proxy's exit: the reason and a line for stderr. A
 /// proxy always ends with a failure code, as in Zed: even a client closing
 /// stdin is `Forwarding` (the daemon is still there to reattach to).
-fn proxy(identifier: &str, reconnect: bool) -> (ProxyExit, String) {
+fn proxy(identifier: &str, reconnect: bool, generation: u64) -> (ProxyExit, String) {
     let paths = ServerPaths::resolve_on_host(&PathEnv::from_process(), identifier);
     if let Err(e) = paths.prepare() {
         return (ProxyExit::StateDir, format!("state dir {}: {e}", paths.state_dir.display()));
@@ -130,7 +133,7 @@ fn proxy(identifier: &str, reconnect: bool) -> (ProxyExit, String) {
             Err(failure) => return failure,
         }
     };
-    relay(&paths, &mut daemon)
+    relay(&paths, &mut daemon, generation)
 }
 
 /// Zed's `kill_running_server`: SIGKILL the daemon and wait for its lock to
@@ -271,10 +274,11 @@ enum Stopped {
 /// Relay until one direction stops, then decide the exit code (Zed's
 /// `execute_proxy` tail: a stop with the daemon gone is "server not
 /// running", anything else is a forwarding failure).
-fn relay(paths: &ServerPaths, daemon: &mut Daemon) -> (ProxyExit, String) {
+fn relay(paths: &ServerPaths, daemon: &mut Daemon, generation: u64) -> (ProxyExit, String) {
     // The same preamble first on each socket, so the daemon serves these
-    // three together and never pairs one with another proxy's (see `pair`).
-    let preamble = pair::preamble(&pair::new_token());
+    // three together and never pairs one with another proxy's, and knows
+    // which attempt of the client's they are (see `pair`).
+    let preamble = pair::preamble(&pair::new_token(), generation);
     let connect = |path| UnixStream::connect(path).and_then(|mut s| s.write_all(&preamble).map(|()| s));
     let (stdin_sock, stdout_sock, stderr_sock) =
         match (connect(&paths.stdin_socket), connect(&paths.stdout_socket), connect(&paths.stderr_socket)) {
@@ -331,7 +335,13 @@ fn relay(paths: &ServerPaths, daemon: &mut Daemon) -> (ProxyExit, String) {
             }
         }
     };
-    let (exit, why) = stopped(paths, daemon, from_daemon, what.to_string());
+    // Refused for a newer attempt: the daemon said so before closing.
+    let (exit, why) = if watch.as_ref().is_some_and(superseded) {
+        let why = format!("the server serves a newer connection attempt than this one (generation {generation})");
+        (ProxyExit::Superseded, why)
+    } else {
+        stopped(paths, daemon, from_daemon, what.to_string())
+    };
     if exit == ProxyExit::ServerNotRunning {
         // Let the daemon's last words (a panic) reach the client first.
         let _ = stderr_done.recv_timeout(DEATH_GRACE);
@@ -358,9 +368,10 @@ fn stopped(paths: &ServerPaths, daemon: &mut Daemon, from_daemon: bool, what: St
     }
 }
 
-/// Whether the daemon has closed its end of our stdin connection. It never
-/// writes on that socket, so anything readable there is its EOF (or an
-/// error); a peek tells without taking anything.
+/// Whether the daemon has closed its end of our stdin connection. It writes
+/// on that socket only to refuse us (`pair::SUPERSEDED`) just before it
+/// closes it, so anything readable there is the end: that byte, EOF, or an
+/// error. A peek tells without taking anything.
 fn hung_up(sock: &UnixStream) -> bool {
     let mut fd = libc::pollfd { fd: sock.as_raw_fd(), events: libc::POLLIN, revents: 0 };
     if unsafe { libc::poll(&mut fd, 1, 0) } <= 0 {
@@ -373,7 +384,18 @@ fn hung_up(sock: &UnixStream) -> bool {
     let n = unsafe {
         libc::recv(sock.as_raw_fd(), (&mut byte as *mut u8).cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT)
     };
-    n == 0 || (n < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::WouldBlock)
+    n >= 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::WouldBlock
+}
+
+/// Whether the daemon refused us for a newer attempt: its `pair::SUPERSEDED`
+/// is waiting on our stdin connection. Written before it closed the
+/// connection, so it is there by the time the relay sees the close.
+fn superseded(sock: &UnixStream) -> bool {
+    let mut byte = 0u8;
+    let n = unsafe {
+        libc::recv(sock.as_raw_fd(), (&mut byte as *mut u8).cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT)
+    };
+    n == 1 && byte == pair::SUPERSEDED
 }
 
 /// Copy bytes until the source ends or the sink fails, flushing each chunk

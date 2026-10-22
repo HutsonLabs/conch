@@ -17,7 +17,11 @@
 //! and starts a new one (a new *generation*, with an empty replay buffer); a
 //! `--reconnect` attaches to the running daemon, taking over from the
 //! current link, or, with no daemon, gives a connection that ends at once
-//! with exit 90 (`ProxyExit::ServerNotRunning`). A link that ends while the
+//! with exit 90 (`ProxyExit::ServerNotRunning`). Like hut-server, the
+//! daemon refuses a proxy whose attempt generation is below the highest it
+//! accepted (exit 95, `ProxyExit::Superseded`), leaving the current link
+//! alone; the check is made when the connect finishes, which is when a
+//! slow connect's proxy reaches the daemon. A link that ends while the
 //! daemon lives exits like a proxy whose client went away.
 //!
 //! Test switches: refuse connects (as an unreachable host), stall the
@@ -32,7 +36,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hut_client::transport::BoxFuture;
-use hut_client::{Connection, StatusSink, Transport};
+use hut_client::{Attempt, Connection, StatusSink, Transport};
 use hut_proto::codec::{encode_frame, FrameDecoder};
 use hut_proto::envelope::{Ack, ErrorPayload, Event, Payload, Response};
 use hut_proto::hello::{Hello, PROTO_VERSION};
@@ -47,6 +51,8 @@ use tokio::time::Instant;
 pub const EXIT_SERVER_NOT_RUNNING: i32 = 90;
 /// `ProxyExit::Forwarding`: the relay stopped, the daemon is alive.
 pub const EXIT_FORWARDING: i32 = 1;
+/// `ProxyExit::Superseded`: the daemon has accepted a newer attempt.
+pub const EXIT_SUPERSEDED: i32 = 95;
 
 /// The build string the fake daemon reports.
 pub const FAKE_BUILD: &str = "fake-build";
@@ -56,6 +62,7 @@ pub const FAKE_BUILD: &str = "fake-build";
 pub struct ConnectCall {
     pub at: Instant,
     pub reconnect: bool,
+    pub generation: u64,
 }
 
 /// A request that reached a daemon.
@@ -125,16 +132,20 @@ struct HostState {
     /// nothing).
     link_frames: Vec<Vec<Envelope>>,
     pings: Vec<Instant>,
+    /// Proxies the daemon refused for a lower generation.
+    superseded: usize,
 }
 
 struct Daemon {
     generation: u32,
     replay: ReplayBuffer,
+    /// The highest attempt generation it has accepted.
+    accepted: u64,
 }
 
 impl Daemon {
     fn new(generation: u32) -> Self {
-        Self { generation, replay: ReplayBuffer::new(usize::MAX) }
+        Self { generation, replay: ReplayBuffer::new(usize::MAX), accepted: 0 }
     }
 
     /// Its session, as its `Hello` states it.
@@ -184,6 +195,7 @@ impl FakeHost {
                 applied: Vec::new(),
                 link_frames: Vec::new(),
                 pings: Vec::new(),
+                superseded: 0,
             })),
         }
     }
@@ -370,6 +382,11 @@ impl FakeHost {
         self.st.lock().unwrap().link_frames.get(index).cloned().unwrap_or_default()
     }
 
+    /// How many proxies the daemon refused for a lower generation.
+    pub fn superseded(&self) -> usize {
+        self.st.lock().unwrap().superseded
+    }
+
     pub fn link_count(&self) -> usize {
         self.st.lock().unwrap().link_frames.len()
     }
@@ -403,10 +420,15 @@ impl Default for FakeHost {
 
 impl Transport for FakeHost {
     fn connect(&self, reconnect: bool, status: StatusSink) -> BoxFuture<'_, Result<Connection, RemoteError>> {
+        self.connect_attempt(Attempt { reconnect, generation: 0 }, status)
+    }
+
+    fn connect_attempt(&self, attempt: Attempt, status: StatusSink) -> BoxFuture<'_, Result<Connection, RemoteError>> {
+        let Attempt { reconnect, generation } = attempt;
         Box::pin(async move {
             let (statuses, delay, install) = {
                 let mut st = self.st.lock().unwrap();
-                st.connects.push(ConnectCall { at: Instant::now(), reconnect });
+                st.connects.push(ConnectCall { at: Instant::now(), reconnect, generation });
                 (st.statuses.clone(), st.connect_delay, st.install_delay)
             };
             let mut installed = install.is_zero();
@@ -436,6 +458,10 @@ impl Transport for FakeHost {
                 if let Some(code) = st.reconnect_exit {
                     return Ok(dead_connection(code));
                 }
+                if st.daemon.as_ref().is_some_and(|d| generation < d.accepted) {
+                    st.superseded += 1;
+                    return Ok(dead_connection(EXIT_SUPERSEDED));
+                }
             } else {
                 if let Some(code) = st.fresh_exit {
                     return Ok(dead_connection(code));
@@ -447,6 +473,9 @@ impl Transport for FakeHost {
                 st.daemon = Some(Daemon::new(st.generation));
             }
             // The newest connection wins (the coordinator's wave-2 deviation).
+            if let Some(daemon) = st.daemon.as_mut() {
+                daemon.accepted = daemon.accepted.max(generation);
+            }
             end_link(&mut st, Some(EXIT_FORWARDING));
             Ok(open_link(&self.st, &mut st))
         })

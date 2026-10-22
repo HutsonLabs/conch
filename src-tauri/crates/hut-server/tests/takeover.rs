@@ -309,3 +309,145 @@ fn of_two_proxies_already_waiting_the_newest_is_served_on_its_own_streams() {
     let _ = daemon.kill();
     let _ = daemon.wait();
 }
+
+// ---------------------------------------------------------------------------
+// Attempt generations (#15)
+// ---------------------------------------------------------------------------
+
+/// A stdin connection to watch for a refusal: its read timeout is set at
+/// once, since macOS refuses socket options once the peer has shut the
+/// socket down.
+fn watched(stdin: UnixStream) -> UnixStream {
+    stdin.set_read_timeout(Some(WAIT)).unwrap();
+    stdin
+}
+
+/// What a refused connection's stdin socket carries: `pair::SUPERSEDED`,
+/// then EOF.
+fn refused(stdin: &mut UnixStream) -> bool {
+    let mut got = Vec::new();
+    let mut buf = [0u8; 16];
+    loop {
+        match stdin.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => got.extend_from_slice(&buf[..n]),
+            Err(_) => return false,
+        }
+    }
+    got == [hut_server::pair::SUPERSEDED]
+}
+
+/// The race #15 is about: the client gave up on an attempt (its connect
+/// timed out) and the next one got through, then the abandoned attempt's
+/// proxy started late on the host. Arriving last, it used to take over as
+/// "newest"; its lower generation now has it refused, with its own exit
+/// code, and the live link never notices.
+#[test]
+fn a_late_proxy_of_an_older_attempt_is_refused_and_the_live_one_kept() {
+    let home = Home::new();
+    let mut s = Session::new();
+    let mut fresh = Proxy::spawn_generation(&home, "ws", false, Some(1));
+    handshake(&mut fresh.link, &mut s);
+    let daemon = home.daemon_pid("ws");
+
+    // Attempt 3 takes over from the fresh connect's link (a higher
+    // generation wins, as the newest always has).
+    let mut live = Proxy::spawn_generation(&home, "ws", true, Some(3));
+    let flush = s.flush_request(100);
+    live.link.send(&flush);
+    let ack = live.link.expect("Ack to attempt 3's flush");
+    assert_eq!(ack.responding_to, Some(flush.id));
+    assert!(s.accept(&ack));
+    ping_ok(&mut live.link, &mut s);
+    assert_eq!(fresh.exit_code(WAIT), Some(ProxyExit::Forwarding.code()), "attempt 1 was displaced");
+
+    // Attempt 2, abandoned by the client, starts its proxy only now.
+    let mut stale = Proxy::spawn_generation(&home, "ws", true, Some(2));
+    let code = stale.exit_code(WAIT);
+    assert_eq!(code, Some(ProxyExit::Superseded.code()), "stderr: {}", stale.link.side_text());
+    assert!(stale.link.wait_side_contains("newer connection attempt", WAIT), "{}", stale.link.side_text());
+    assert!(stale.link.frames_eof(WAIT), "the stale proxy relayed nothing");
+
+    // The live link carries on, on the same daemon, never displaced.
+    ping_ok(&mut live.link, &mut s);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(live.child.try_wait().unwrap().is_none(), "the live proxy is still running");
+    assert_eq!(home.daemon_pid("ws"), daemon);
+    ping_ok(&mut live.link, &mut s);
+}
+
+/// The floor is the highest generation accepted, not only the one attached
+/// now: an older attempt that arrives while nothing is attached (the live
+/// link just dropped, the next attempt not there yet) is refused all the
+/// same, and the client's next attempt is served.
+#[test]
+fn an_older_attempt_is_refused_while_nobody_is_attached() {
+    let home = Home::new();
+    let p = home.run_paths("s");
+    let mut daemon = home.spawn_run(&p);
+    assert!(wait_until(WAIT, || p.sockets().iter().all(|s| is_socket(s))), "daemon sockets never appeared");
+    let [inp, out, err] = p.sockets();
+    let mut s = Session::new();
+
+    let t5 = hut_server::pair::new_token();
+    let mut five = Link::new(
+        socket_with_generation(inp, &t5, 5),
+        socket_with_generation(out, &t5, 5),
+        socket_with_generation(err, &t5, 5),
+    );
+    handshake(&mut five, &mut s);
+    five.close_writer();
+    assert!(five.frames_eof(WAIT), "the daemon let attempt 5 go");
+
+    let t4 = hut_server::pair::new_token();
+    let mut four_in = watched(socket_with_generation(inp, &t4, 4));
+    let _four_out = socket_with_generation(out, &t4, 4);
+    let _four_err = socket_with_generation(err, &t4, 4);
+    assert!(refused(&mut four_in), "attempt 4 is told it was superseded, then closed");
+
+    // The same generation again (equal ranks by arrival) is served.
+    let t5b = hut_server::pair::new_token();
+    let mut again = Link::new(
+        socket_with_generation(inp, &t5b, 5),
+        socket_with_generation(out, &t5b, 5),
+        socket_with_generation(err, &t5b, 5),
+    );
+    let flush = s.flush_request(100);
+    again.send(&flush);
+    let ack = again.expect("Ack to the flush");
+    assert_eq!(ack.responding_to, Some(flush.id));
+    assert!(s.accept(&ack));
+    ping_ok(&mut again, &mut s);
+
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+}
+
+/// The generation outranks arrival: a proxy that started connecting after
+/// another but carries a lower generation is refused, where by arrival
+/// alone it would have taken over.
+#[test]
+fn a_lower_generation_loses_though_it_started_connecting_later() {
+    let home = Home::new();
+    let p = home.run_paths("s");
+    let mut daemon = home.spawn_run(&p);
+    assert!(wait_until(WAIT, || p.sockets().iter().all(|s| is_socket(s))), "daemon sockets never appeared");
+    let [inp, out, err] = p.sockets();
+    let (hi, lo) = (hut_server::pair::new_token(), hut_server::pair::new_token());
+
+    let hi_in = socket_with_generation(inp, &hi, 9);
+    let mut lo_in = watched(socket_with_generation(inp, &lo, 8));
+    let hi_out = socket_with_generation(out, &hi, 9);
+    let hi_err = socket_with_generation(err, &hi, 9);
+    let mut link = Link::new(hi_in, hi_out, hi_err);
+    let mut s = Session::new();
+    handshake(&mut link, &mut s);
+    let lo_out = socket_with_generation(out, &lo, 8);
+    let lo_err = socket_with_generation(err, &lo, 8);
+    assert!(refused(&mut lo_in), "the lower generation is refused");
+    drop((lo_out, lo_err));
+    ping_ok(&mut link, &mut s);
+
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+}

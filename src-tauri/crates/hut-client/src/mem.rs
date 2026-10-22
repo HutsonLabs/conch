@@ -18,14 +18,15 @@ use std::process::Stdio;
 use hut_proto::{ConnectStatus, Kind, Remedy, RemoteError, Stage};
 use tokio::process::Command;
 
-use crate::transport::{BoxFuture, Connection, StatusSink, Transport};
+use crate::transport::{Attempt, BoxFuture, Connection, StatusSink, Transport};
 
 /// Env vars never inherited from the developer's shell: they would move the
 /// daemon's files out of the temp home or inject faults nobody asked for.
 pub const SCRUBBED_ENV: [&str; 5] =
     ["XDG_DATA_HOME", "XDG_RUNTIME_DIR", "XDG_STATE_HOME", "HUT_SERVER_FAULT", "HUT_SERVER_IDLE_MS"];
 
-/// Runs `hut-server proxy --identifier <id> [--reconnect]` locally.
+/// Runs `hut-server proxy --identifier <id> [--reconnect] --generation <n>`
+/// locally.
 #[derive(Debug, Clone)]
 pub struct MemTransport {
     /// The `hut-server` binary.
@@ -56,13 +57,18 @@ impl Transport for MemTransport {
     /// stdio, and returns at once: whether the daemon came up shows in the
     /// stream and the exit status.
     fn connect(&self, reconnect: bool, status: StatusSink) -> BoxFuture<'_, Result<Connection, RemoteError>> {
+        self.connect_attempt(Attempt { reconnect, generation: 0 }, status)
+    }
+
+    fn connect_attempt(&self, attempt: Attempt, status: StatusSink) -> BoxFuture<'_, Result<Connection, RemoteError>> {
         Box::pin(async move {
             status.set(ConnectStatus::StartingProxy);
             let mut cmd = Command::new(&self.server_bin);
             cmd.args(["proxy", "--identifier", &self.identifier]);
-            if reconnect {
+            if attempt.reconnect {
                 cmd.arg("--reconnect");
             }
+            cmd.args(["--generation", &attempt.generation.to_string()]);
             for key in SCRUBBED_ENV {
                 cmd.env_remove(key);
             }
