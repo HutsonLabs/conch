@@ -186,7 +186,9 @@ const DROP_PART_LEN: u64 = 8 * 1024 * 1024;
 
 // Every request a drop sends fits a frame with room to spare: base64 grows
 // the contents by a third, and the rest of the request needs room too.
-const _: () = assert!(DROP_INLINE_MAX * 2 <= MAX_FRAME_LEN as u64 && DROP_PART_LEN * 2 <= MAX_FRAME_LEN as u64);
+// (Two asserts: clippy reads `a && b` over constants as `b` having no effect.)
+const _: () = assert!(DROP_INLINE_MAX * 2 <= MAX_FRAME_LEN as u64);
+const _: () = assert!(DROP_PART_LEN * 2 <= MAX_FRAME_LEN as u64);
 
 /// Request timeouts in a row, with nothing answered in between, after which
 /// the daemon is taken for wedged (`remote://timeout`'s `wedged`): its

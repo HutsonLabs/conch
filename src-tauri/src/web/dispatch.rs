@@ -965,6 +965,10 @@ mod tests {
             "paths dropped on THIS machine's dock; openWith.js gates on __TAURI__ (see main.rs)",
         ),
         ("update_check", "swaps the .app; update.js and the settings section gate on __TAURI__"),
+        (
+            "ui_heartbeat",
+            "the hang watchdog's pulse from THIS machine's windows (hang.rs); hangWatch.js only beats inApp",
+        ),
         ("update_status", "seed for the GUI-only update pill (update.js gates on __TAURI__)"),
         ("update_install", "swaps the .app and relaunches; GUI-only by construction"),
         ("open_new_window", "opens a native window on THIS machine; a browser opens a tab (keys.js)"),
