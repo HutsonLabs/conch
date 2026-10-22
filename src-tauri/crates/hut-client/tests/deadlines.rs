@@ -231,6 +231,68 @@ async fn retry_on_a_connected_link_makes_a_new_link() {
     assert!(matches!(client.request("fs_list", json!({})).await, Ok(Outcome::Done(_))));
 }
 
+/// Restart server during a resume whose connect hangs (a host half asleep)
+/// doesn't wait out the attempt's 30 s: the resume is abandoned and a fresh
+/// daemon starts at once.
+#[tokio::test(start_paused = true)]
+async fn restart_server_abandons_a_resume_stuck_connecting() {
+    let host = FakeHost::new();
+    let (client, events) = connected(Arc::new(host.clone()), "ws").await;
+    host.set_connect_delay(Duration::from_secs(25));
+    host.sever_link();
+    assert!(wait_for(Duration::from_secs(1), || host.connects().len() == 2).await);
+    assert!(host.connects()[1].reconnect, "a resume is in flight");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    host.set_connect_delay(Duration::ZERO);
+    let t0 = Instant::now();
+    client.restart();
+    assert!(wait_for(Duration::from_secs(5), || events.count(restarted) == 1).await, "{:?}", events.all());
+    assert!(t0.elapsed() < Duration::from_secs(1), "at once, not after the resume's connect: {:?}", t0.elapsed());
+    assert_eq!(host.connects().len(), 3);
+    assert!(!host.connects()[2].reconnect, "the next attempt is fresh");
+    assert_eq!(host.generation(), 2);
+    wait_state(&client, LinkState::Connected, Duration::from_secs(1)).await;
+    assert!(
+        !events.states().iter().any(|s| matches!(s, LinkState::Reconnecting { attempt: 2.. })),
+        "the abandoned resume is no failed attempt: {:?}",
+        events.states()
+    );
+    assert!(events.incidents().is_empty());
+
+    // The fresh session is resumable like any other: a later cut resumes.
+    host.sever_link();
+    assert!(wait_for(Duration::from_secs(5), || events.all().contains(&ClientEvent::Reconnected)).await);
+    assert_eq!(host.generation(), 2, "the same fresh daemon, resumed");
+}
+
+/// The same for a resume waiting on its flush (a daemon that is alive but
+/// won't answer it): Restart server doesn't wait out the flush's quiet.
+#[tokio::test(start_paused = true)]
+async fn restart_server_abandons_a_resume_waiting_on_its_flush() {
+    let host = FakeHost::new();
+    let (client, events) = connected(Arc::new(host.clone()), "ws").await;
+    host.set_ignore_flush(true);
+    host.sever_link();
+    assert!(wait_for(Duration::from_secs(1), || host.connects().len() == 2).await);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(matches!(client.state(), LinkState::Reconnecting { attempt: 1 }), "{:?}", client.state());
+
+    host.set_ignore_flush(false);
+    let t0 = Instant::now();
+    client.restart();
+    assert!(wait_for(Duration::from_secs(5), || events.count(restarted) == 1).await, "{:?}", events.all());
+    assert!(t0.elapsed() < Duration::from_secs(1), "at once: {:?}", t0.elapsed());
+    assert_eq!(modes(&host), "FRF");
+    assert_eq!(host.generation(), 2);
+    wait_state(&client, LinkState::Connected, Duration::from_secs(1)).await;
+}
+
+/// The connect calls as `R` (`--reconnect`) and `F` (fresh).
+fn modes(host: &FakeHost) -> String {
+    host.connects().iter().map(|c| if c.reconnect { 'R' } else { 'F' }).collect()
+}
+
 #[tokio::test(start_paused = true)]
 async fn restart_server_replaces_the_daemon_resends_reads_and_unverifies_mutations() {
     let host = FakeHost::new();

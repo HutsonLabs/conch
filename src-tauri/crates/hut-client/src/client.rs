@@ -92,7 +92,7 @@ use hut_proto::replay::{Receipt, ReplayBuffer};
 use hut_proto::{ConnectStatus, Envelope, Kind, Remedy, RemoteError, Stage};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
-use tokio::sync::{broadcast, mpsc, oneshot, Notify};
+use tokio::sync::{broadcast, mpsc, oneshot, watch, Notify};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
@@ -450,6 +450,7 @@ impl RemoteClient {
                 events,
                 logs,
                 wake: Notify::new(),
+                restarts: watch::Sender::new(0),
                 inner: Mutex::new(inner),
             }),
         }
@@ -518,6 +519,14 @@ impl RemoteClient {
             Ok(Err(Failure::Trip(err))) => {
                 s.lock().incidents.resolve(&s.config.workspace);
                 Err(s.initial_connect_failed(err, true))
+            }
+            // Only a resume gives way to Restart server, and a first
+            // connect never resumes; were one to, it is a failed connect
+            // that a Retry repeats.
+            Ok(Err(Failure::Restarted)) => {
+                let err = RemoteError::new(Stage::Session, Kind::Transient, Remedy::Retry)
+                    .with_detail("the connect was abandoned for Restart server");
+                Err(s.initial_connect_failed(err, false))
             }
             Err(limit) => {
                 s.teardown().await;
@@ -695,9 +704,10 @@ impl RemoteClient {
     /// attempt starts a fresh daemon (killing the running one) instead of
     /// resuming it: reads it never answered are resent, mutations come back
     /// `Unverified`, and the registry is replayed. From `Connected` the link
-    /// is dropped for it at once; a round in progress goes fresh from its
-    /// next attempt; `Disconnected` starts it now. Nothing while the first
-    /// connect runs (which is fresh anyway).
+    /// is dropped for it at once; a resume attempt in flight is abandoned
+    /// for a fresh one at once (a fresh one in flight just goes on);
+    /// `Disconnected` starts it now. Nothing while the first connect runs
+    /// (which is fresh anyway).
     pub fn restart(&self) {
         let s = &self.shared;
         {
@@ -707,6 +717,7 @@ impl RemoteClient {
                 i.established = false;
             }
         }
+        s.restarts.send_modify(|n| *n += 1);
         s.force_round(End::Restart);
     }
 
@@ -802,6 +813,9 @@ struct Shared {
     /// Wakes the supervisor while `Disconnected`: a wake, a network change,
     /// or Retry.
     wake: Notify,
+    /// Counts Restart server presses (`restart`), so a resume attempt in
+    /// flight hears of one and gives way to a fresh daemon at once.
+    restarts: watch::Sender<u64>,
     inner: Mutex<Inner>,
 }
 
@@ -1137,6 +1151,9 @@ enum Failure {
     Attempt(RemoteError),
     /// The crash-loop breaker tripped: stop.
     Trip(RemoteError),
+    /// Restart server was pressed during a resume: it was abandoned, and
+    /// the round goes on with a fresh attempt, not counted as a failure.
+    Restarted,
 }
 
 /// What a successful reconnect attempt reached.
@@ -1926,6 +1943,9 @@ impl Shared {
                         return Phase::Waiting;
                     }
                 }
+                // The round's budget was restarted with the press
+                // (`force_round`); the next attempt is fresh.
+                Err(Failure::Restarted) => {}
                 Err(Failure::Trip(err)) => {
                     let mut i = self.lock();
                     // `Link` has no "stop now"; a new one failed with the
@@ -1957,8 +1977,20 @@ impl Shared {
             "connect attempt"
         );
         if established {
+            // Restart server pressed while this resume is in flight wants a
+            // fresh daemon now, not after this attempt has run its course
+            // (up to the connect's 30 s, then the flush's quiet): the wait
+            // is dropped, and the round goes on fresh. A resume that got
+            // through anyway would leave the user's restart undone, and the
+            // live session marked unresumable, so it is dropped too.
+            let mut restarts = self.restarts.subscribe();
             let limit = Some(self.config.timing.reconnect_timeout);
-            let conn = self.open(true, limit).await.map_err(Failure::Attempt)?;
+            // Dropping `open` mid-connect is safe: the connect runs on a
+            // task of its own and closes whatever it opened (#15).
+            let conn = tokio::select! {
+                conn = self.open(true, limit) => conn.map_err(Failure::Attempt)?,
+                Ok(()) = restarts.changed() => return Err(self.restarted("connecting").await),
+            };
             let mut ends = self.install(conn, false);
             let (tx, mut rx) = oneshot::channel();
             {
@@ -1997,6 +2029,7 @@ impl Shared {
                     biased;
                     acked = &mut rx => break Some(acked.ok()),
                     _ = ends.recv() => break Some(None),
+                    Ok(()) = restarts.changed() => return Err(self.restarted("flushing").await),
                     _ = tokio::time::sleep_until(quiet_until) => {
                         if self.now() >= self.lock().last_rx + quiet {
                             break None;
@@ -2011,6 +2044,9 @@ impl Shared {
                 None => "timed out",
             };
             tracing::info!(workspace = %self.config.workspace, result = flush, "flush");
+            if restarts.has_changed().unwrap_or(false) {
+                return Err(self.restarted("resumed").await);
+            }
             match resynced {
                 Some(Some(Ok(lost_events))) => {
                     let rehydrate = if self.lock().intents_unsent { self.rehydrations() } else { Vec::new() };
@@ -2082,6 +2118,15 @@ impl Shared {
             None => Recovered::Started,
         };
         Ok((ends, recovered))
+    }
+
+    /// Restart server was pressed during a resume attempt, which was at
+    /// `stage`: close whatever link it had, and say so.
+    async fn restarted(&self, stage: &str) -> Failure {
+        tracing::warn!(workspace = %self.config.workspace, stage, "restart server: abandoning the resume in flight");
+        let code = self.teardown().await;
+        tracing::info!(workspace = %self.config.workspace, code = ?code, "proxy exited");
+        Failure::Restarted
     }
 
     /// A resume reached a proxy and failed anyway. Enough of those in a row
