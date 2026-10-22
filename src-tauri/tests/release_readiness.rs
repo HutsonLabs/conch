@@ -102,6 +102,14 @@ fn write_exec(path: &Path, body: &str) {
     Command::new("chmod").arg("+x").arg(path).status().unwrap();
 }
 
+/// The release scripts source `scripts/lib/runner-only.sh`, which refuses
+/// every Mac but the M4 mini. A scratch copy gets a no-op in its place so
+/// these tests exercise the scripts' own logic on any machine. The real
+/// guard is pinned separately by `every_release_entry_point_is_runner_only`.
+fn stub_runner_guard(root: &Path) {
+    write_exec(&root.join("scripts/lib/runner-only.sh"), "# stub: the scratch copy may run anywhere\n");
+}
+
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
@@ -393,6 +401,7 @@ impl PublishFixture {
         for name in ["publish-release.sh", "latest-json-linux.sh"] {
             write_exec(&root.join("scripts").join(name), &fs::read_to_string(script(name)).unwrap());
         }
+        stub_runner_guard(&root);
         for f in [
             format!("term.hut_{PV}.dmg"),
             format!("term.hut_{PV}.app.tar.gz"),
@@ -600,6 +609,7 @@ impl ReleaseFixture {
         for name in ["release.sh", "build-hut-server.sh"] {
             write_exec(&root.join("scripts").join(name), &fs::read_to_string(script(name)).unwrap());
         }
+        stub_runner_guard(&root);
         fs::create_dir_all(root.join("src-tauri")).unwrap();
         fs::write(
             root.join("src-tauri/tauri.conf.json"),
@@ -936,4 +946,38 @@ fn troubleshooting_doc_covers_the_doctor_and_the_settings() {
         let prefix = &url[..url.find("/v<version>").unwrap()];
         assert!(doc.contains(prefix), "docs/remote-server.md says where the server is downloaded from ({prefix})");
     }
+}
+
+/// Every release entry point sources the runner guard, and the guard refuses
+/// a Mac that isn't the M4 mini before anything runs (the fixtures above
+/// stub it out, so this is what keeps it real). `uname` and `hostname` are
+/// stubbed so the refusal is checked the same way on any CI host.
+#[test]
+fn every_release_entry_point_is_runner_only() {
+    for name in ["release.sh", "publish-release.sh", "build-linux.sh", "testflight.sh"] {
+        let body = fs::read_to_string(script(name)).unwrap();
+        assert!(
+            body.contains("source \"$ROOT/scripts/lib/runner-only.sh\""),
+            "{name} sources scripts/lib/runner-only.sh"
+        );
+    }
+    let s = Scratch::new("runner-guard");
+    let bin = s.path("bin");
+    write_exec(&bin.join("uname"), "#!/bin/sh\necho Darwin\n");
+    let guard = repo_root().join("scripts/lib/runner-only.sh");
+    let run = |host: &str| {
+        write_exec(&bin.join("hostname"), &format!("#!/bin/sh\necho {host}\n"));
+        Command::new("bash")
+            .arg("-c")
+            .arg(format!("source '{}'; echo past-the-guard", guard.display()))
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .output()
+            .unwrap()
+    };
+    let refused = run("some-laptop");
+    assert!(!refused.status.success(), "a dev Mac is refused");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("refusing to run"), "and told why");
+    assert!(!String::from_utf8_lossy(&refused.stdout).contains("past-the-guard"));
+    let allowed = run("m4mini64");
+    assert!(allowed.status.success() && String::from_utf8_lossy(&allowed.stdout).contains("past-the-guard"), "the M4 mini runs");
 }

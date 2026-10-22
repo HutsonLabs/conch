@@ -267,7 +267,12 @@ branch, then ahead/behind and line changes.
   `th remote doctor <host>` checks each stage of the connection from the
   command line.
 
-**Open from Spaces.** On a repository, file, issue or pull request page in
+See [docs/remote-server.md](docs/remote-server.md) for what each button does
+and for troubleshooting.
+
+## Open from Spaces
+
+On a repository, file, issue or pull request page in
 [Spaces](https://github.com/HutsonLabs/spaces), **Open in term.hut** opens
 the repository in the desktop app on your own computer, through a
 `termhut://clone` link. The first link from a Spaces site asks whether to
@@ -279,9 +284,6 @@ opens the checkout already there), switches a clean tree to the branch, pull
 request or issue branch you came from, and opens it as File › Open does. The
 contract with Spaces is
 [docs/plans/spaces-open.md](docs/plans/spaces-open.md).
-
-See [docs/remote-server.md](docs/remote-server.md) for what each button does
-and for troubleshooting.
 
 ## Run
 
