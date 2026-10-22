@@ -20,9 +20,16 @@
 // - the verified binary is forgotten when running it fails at exec (sh's
 //   126 or 127: it was removed or replaced on the host since) and when a
 //   remedy asks for a reinstall, so the next attempt installs again instead
-//   of failing the same way until the app restarts.
+//   of failing the same way until the app restarts;
+// - installs to one host run one at a time (`serialized_install`). The
+//   install is a blocking pipeline nothing can cancel, so a connect that is
+//   given up on (the client's install limit, a Retry that replaced it)
+//   leaves its install running on a blocking worker; the next attempt's
+//   install waits for that one to finish rather than unpack into the same
+//   host directory alongside it (#12).
 
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use hut_client::transport::BoxFuture;
@@ -100,7 +107,7 @@ impl SshTransport {
         }
         let opts = self.settings.options(&self.conn);
         let (app, conn, sink) = (self.app.clone(), self.conn.clone(), status.clone());
-        let installed = tokio::task::spawn_blocking(move || {
+        let installed = serialized_install(&self.conn.key(), move || {
             let ssh = app.state::<SshManager>();
             install::install(&ssh, &conn, &opts, &mut |stage| sink.set(stage))
         })
@@ -112,6 +119,35 @@ impl SshTransport {
         *self.binary.lock().unwrap() = Some(installed.binary.clone());
         Ok(installed.binary)
     }
+}
+
+/// Run the blocking `install` for host `key` (an `SshConn::key`) once every
+/// earlier install there has finished. The host's lock is taken before the
+/// work starts and released only when it ends, by the blocking worker that
+/// runs it: a caller that stops waiting (its connect abandoned) lets go of
+/// nothing, so an install that outlives its attempt still keeps the next
+/// one out of the host directory until it is done.
+pub(crate) async fn serialized_install<T: Send + 'static>(
+    key: &str,
+    install: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, tokio::task::JoinError> {
+    static HOSTS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
+    let host = {
+        let mut hosts = HOSTS.get_or_init(Mutex::default).lock().unwrap_or_else(|p| p.into_inner());
+        hosts.entry(key.to_string()).or_default().clone()
+    };
+    let held = match host.clone().try_lock_owned() {
+        Ok(held) => held,
+        Err(_) => {
+            tracing::info!(host = %key, "an earlier install to this host is still running: waiting for it");
+            host.lock_owned().await
+        }
+    };
+    tokio::task::spawn_blocking(move || {
+        let _held = held;
+        install()
+    })
+    .await
 }
 
 /// The command the exec channel runs: Zed's proxy invocation, every
@@ -265,6 +301,41 @@ mod tests {
             proxy_command(bin, "workspace-1f2e3d", true),
             format!("{} proxy --identifier {} --reconnect", quote_arg(bin), quote_arg("workspace-1f2e3d"))
         );
+    }
+
+    /// #12: an install whose attempt was given up on keeps running (it
+    /// can't be cancelled), and the next attempt's install to that host
+    /// waits for it: two never run against one host directory. Another
+    /// host's is not held up.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn installs_to_one_host_never_overlap_even_when_one_is_abandoned() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (active, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let work = |ms: u64| {
+            let (active, most) = (active.clone(), most.clone());
+            move || {
+                let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                most.fetch_max(now, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(ms));
+                active.fetch_sub(1, Ordering::SeqCst);
+            }
+        };
+        let key = "me@overlap-test:22";
+        let first = tokio::spawn(serialized_install(key, work(400)));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        // The attempt that was waiting on it is gone (a Retry replaced it).
+        first.abort();
+        let started = std::time::Instant::now();
+        serialized_install(key, work(10)).await.expect("the next install runs");
+        assert!(started.elapsed() >= Duration::from_millis(300), "it waited for the first: {:?}", started.elapsed());
+        assert_eq!(most.load(Ordering::SeqCst), 1, "never two at once on one host");
+
+        let elsewhere = std::time::Instant::now();
+        let held = tokio::spawn(serialized_install(key, work(400)));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        serialized_install("me@other-host:22", || ()).await.unwrap();
+        assert!(elsewhere.elapsed() < Duration::from_millis(300), "another host doesn't wait: {:?}", elsewhere.elapsed());
+        held.await.unwrap().unwrap();
     }
 
     /// The binary path comes from the host (`remote.server_dir`, `$HOME`),

@@ -84,13 +84,19 @@
 // - a wake from sleep or a network change (src/remote/wake.rs) retries every
 //   disconnected workspace now and resets its backoff (plan §2, D5.2),
 //   including one whose first connect failed (restored at login before the
-//   network was up);
+//   network was up). One that arrives while a first connect is in flight is
+//   kept, and retries it once it ends if it failed (#11);
+// - the first connect runs on a task of its own; commands wait for it for
+//   [`GATE_WAIT`] at most, then fail `Transient` "still connecting". Retry
+//   never waits for it: it replaces it (#12);
 // - a first connect that fails is one incident: later commands fail with
 //   its error without connecting again, until Retry (or a wake or network
 //   change) runs the first connect once more (so the chip reads
-//   `connecting`, and a crash loop there trips the breaker). Once a session
-//   has been up, the client's own reconnect, background retry and Retry
-//   take over;
+//   `connecting`, and a crash loop there trips the breaker). A `Transient`
+//   failure is also retried by the client in the background, and whether
+//   the workspace is up is always the client's state, never a flag here.
+//   Once a session has been up, the client's own reconnect, background
+//   retry and Retry take over;
 // - a mutation the client hands back `Unverified` (its daemon died before
 //   answering) is checked on the host before anything is reported: done,
 //   "not done" (safe to retry), or "unverified" when the check can't tell
@@ -133,7 +139,7 @@ use hut_proto::heartbeat::LinkState;
 use hut_proto::{ConnectStatus, Kind, Remedy, RemoteError, Stage};
 use serde_json::{json, Value};
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
-use tokio::sync::{broadcast, OwnedMutexGuard};
+use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 
 use super::install::InstallSettings;
@@ -172,6 +178,14 @@ const DROP_PART_LEN: u64 = 8 * 1024 * 1024;
 // Every request a drop sends fits a frame with room to spare: base64 grows
 // the contents by a third, and the rest of the request needs room too.
 const _: () = assert!(DROP_INLINE_MAX * 2 <= MAX_FRAME_LEN as u64 && DROP_PART_LEN * 2 <= MAX_FRAME_LEN as u64);
+
+/// How long a command waits for a first connect in flight before it fails
+/// `Transient` "still connecting" (#12). Long enough for a first install
+/// over a slow uplink, so the commands a window sends at launch wait for
+/// the server rather than fail; short of the client's 10 min install
+/// limit, so a connect wedged in an install or a probe can't hold every
+/// command for that long. Retry never waits on it: it replaces the connect.
+const GATE_WAIT: Duration = Duration::from_secs(120);
 
 /// Take `m` even if a thread panicked holding it (#13). Every lock here
 /// guards plain bookkeeping that a panic can't leave half-written in a way
@@ -278,6 +292,8 @@ pub struct Sessions {
     diagnose: Option<Diagnose>,
     settings: Arc<InstallSettings>,
     sessions: Mutex<HashMap<SshConn, Arc<Session>>>,
+    /// How long a command waits on a first connect ([`GATE_WAIT`]).
+    gate_wait: Duration,
     /// Shared with each session's event hook, which drops an install's
     /// record when the install ends.
     routes: Arc<Mutex<Companions>>,
@@ -353,8 +369,17 @@ impl Sessions {
             diagnose: None,
             settings: Arc::default(),
             sessions: Mutex::default(),
+            gate_wait: GATE_WAIT,
             routes: Arc::default(),
         }
+    }
+
+    /// Let a command wait `wait` for a first connect in flight instead of
+    /// [`GATE_WAIT`].
+    #[cfg(test)]
+    pub fn with_gate_wait(mut self, wait: Duration) -> Self {
+        self.gate_wait = wait;
+        self
     }
 
     /// Run sessions with `timing` instead of Zed's timers.
@@ -383,19 +408,24 @@ impl Sessions {
     }
 
     /// The Mac woke from sleep: every session retries now if disconnected,
-    /// with its reconnect budget and background backoff reset.
+    /// with its reconnect budget and background backoff reset, and a
+    /// connected one has its link checked with a ping.
     pub fn on_wake(&self) {
-        for session in self.all() {
+        let sessions = self.all();
+        tracing::info!(sessions = sessions.len(), "wake: retrying the remote workspaces that are down");
+        for session in sessions {
             session.client.on_wake();
-            session.retry_failed_first_connect();
+            session.after_wake("wake");
         }
     }
 
     /// Network reachability changed: the same as a wake.
     pub fn on_network_change(&self) {
-        for session in self.all() {
+        let sessions = self.all();
+        tracing::info!(sessions = sessions.len(), "network change: retrying the remote workspaces that are down");
+        for session in sessions {
             session.client.on_network_change();
-            session.retry_failed_first_connect();
+            session.after_wake("network change");
         }
     }
 
@@ -422,7 +452,7 @@ impl Sessions {
                 let emit = self.install_hook(conn);
                 let relay = relay(conn, emit.clone());
                 client.set_event_sink(relay.clone());
-                Session::start(conn_json(conn), client, emit, relay)
+                Session::start(conn_json(conn), client, emit, relay, self.gate_wait)
             })
             .clone()
     }
@@ -445,8 +475,10 @@ impl Sessions {
     }
 
     /// `conn`'s session, created and connected by the first caller; every
-    /// concurrent caller waits for that one. A failed first connect leaves
-    /// the session `disconnected` with its incident until a `Retry`.
+    /// concurrent caller waits for that one, for [`GATE_WAIT`] at most. A
+    /// failed first connect leaves the session `disconnected` with its
+    /// incident until a `Retry`, a wake or a network change (or, for a
+    /// `Transient` failure, the client's own background retry).
     pub async fn client(&self, conn: &SshConn) -> Result<Arc<RemoteClient>, RemoteError> {
         let session = self.session(conn);
         session.ensure_connected().await?;
@@ -691,8 +723,8 @@ impl Sessions {
         let Some(parsed) = parse_remedy(remedy) else { return Err(format!("unknown remedy: {remedy}")) };
         match parsed {
             Remedy::Retry => {
-                self.session(conn).retry().await;
-                Ok(Value::Null)
+                let action = self.session(conn).retry("retry");
+                Ok(json!({ "action": action }))
             }
             // What comes before the Retry an install remedy implies.
             Remedy::ReinstallServer | Remedy::UploadInsteadOfDownload => {
@@ -701,8 +733,8 @@ impl Sessions {
                 } else {
                     self.settings.force_upload(conn);
                 }
-                self.session(conn).retry().await;
-                Ok(Value::Null)
+                let action = self.session(conn).retry(&format!("{parsed:?}"));
+                Ok(json!({ "action": action }))
             }
             Remedy::ShowServerLog => {
                 let session = self.session(conn);
@@ -838,9 +870,15 @@ struct Session {
     /// The conn's `host`, for the app log's lines about this session.
     host: String,
     client: Arc<RemoteClient>,
-    /// Held by whoever runs a first connect (the first command, or a Retry
-    /// of a first connect that failed); every other command waits on it.
-    gate: Arc<tokio::sync::Mutex<Gate>>,
+    /// Where the first connect stands. Never held across one: a connect
+    /// runs on a task of its own, so a Retry can replace one that is stuck
+    /// instead of queueing behind it (#12).
+    first: Mutex<First>,
+    /// Bumped each time a first connect ends: what a command waiting for
+    /// one waits on.
+    settled: watch::Sender<u64>,
+    /// How long a command waits for a first connect ([`GATE_WAIT`]).
+    gate_wait: Duration,
     /// The client's events, handled in order by `pump`.
     events: Mutex<broadcast::Receiver<ClientEvent>>,
     /// Held while `pump` handles events: one pump at a time, so they are
@@ -863,13 +901,35 @@ struct Session {
     runtime: tokio::runtime::Handle,
 }
 
-/// Where a session's first connect stands.
+/// Where a session's first connect stands. Whether one ever succeeded is
+/// the client's to say (`RemoteClient::negotiated`), never a flag here: the
+/// client retries a `Transient` failure in the background and can reach
+/// `Connected` on its own, which a flag set by our own connect would miss
+/// (#11).
 #[derive(Default)]
-struct Gate {
-    /// A first connect has run.
+struct First {
+    /// A first connect has been started.
     tried: bool,
-    /// A connect succeeded once; from then on the client recovers by itself.
-    connected: bool,
+    /// How many have been started: names each one, so the end of one that
+    /// was replaced is ignored.
+    started: u64,
+    /// The one in flight, by number, and its task.
+    running: Option<(u64, tokio::task::AbortHandle)>,
+    /// A wake or a network change came while one was in flight: if it
+    /// fails, it is retried once it ends, instead of the event being
+    /// dropped (#11).
+    again: bool,
+}
+
+/// When `Session::start_first_connect` starts one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Start {
+    /// Only if none was ever started (the first command).
+    Untried,
+    /// Only if none is in flight (a wake, a network change).
+    Idle,
+    /// Always, replacing the one in flight (Retry).
+    Replace,
 }
 
 /// The chip's state as last emitted on `remote://state`.
@@ -893,14 +953,16 @@ impl View {
 }
 
 impl Session {
-    fn start(conn_json: Value, client: Arc<RemoteClient>, emit: Emit, relay: Emit) -> Arc<Self> {
+    fn start(conn_json: Value, client: Arc<RemoteClient>, emit: Emit, relay: Emit, gate_wait: Duration) -> Arc<Self> {
         let session = Arc::new(Self {
             host: conn_json["host"].as_str().unwrap_or_default().to_string(),
             conn_json,
             events: Mutex::new(client.subscribe()),
             handling: Mutex::default(),
             client,
-            gate: Arc::default(),
+            first: Mutex::default(),
+            settled: watch::channel(0).0,
+            gate_wait,
             view: Mutex::new(View { state: "idle", status: None, error: None }),
             log: Mutex::default(),
             emit,
@@ -942,63 +1004,148 @@ impl Session {
         session
     }
 
-    /// Connect if no connect has run yet. After a failed first connect,
-    /// fail with its error until a Retry, instead of trying again for every
-    /// command.
-    async fn ensure_connected(&self) -> Result<(), RemoteError> {
-        let mut gate = self.gate.lock().await;
-        if !gate.tried {
-            return self.first_connect(&mut gate).await;
+    /// Connect if no connect has run yet, and wait for one in flight (for
+    /// `gate_wait` at most: then fail `Transient` "still connecting"). After
+    /// a failed first connect, fail with its error until a Retry, instead
+    /// of trying again for every command. Once the client has a link, or
+    /// is recovering one, the request is the client's to queue or fail.
+    async fn ensure_connected(self: &Arc<Self>) -> Result<(), RemoteError> {
+        self.start_first_connect(Start::Untried, "first command");
+        let mut settled = self.settled.subscribe();
+        let deadline = tokio::time::Instant::now() + self.gate_wait;
+        while lock(&self.first).running.is_some() {
+            // A connect that ends after the check above bumps `settled`
+            // after `subscribe` saw it, so `changed` can't miss it.
+            if tokio::time::timeout_at(deadline, settled.changed()).await.is_err() {
+                tracing::warn!(host = %self.host, after_s = self.gate_wait.as_secs(), "a command gave up waiting for the first connect");
+                let mut err = RemoteError::new(Stage::Connect, Kind::Transient, Remedy::Retry)
+                    .with_detail(format!("still connecting after {} s", self.gate_wait.as_secs()));
+                err.status = lock(&self.view).status;
+                return Err(err);
+            }
         }
-        if gate.connected {
-            return Ok(());
+        match self.client.state() {
+            LinkState::Disconnected => {
+                self.pump();
+                Err(self.client.error().unwrap_or_else(|| {
+                    RemoteError::new(Stage::Connect, Kind::Transient, Remedy::Retry).with_detail("not connected")
+                }))
+            }
+            LinkState::Connected | LinkState::Reconnecting { .. } | LinkState::Connecting => Ok(()),
         }
-        self.pump();
-        Err(self.client.error().unwrap_or_else(|| {
-            RemoteError::new(Stage::Connect, Kind::Transient, Remedy::Retry).with_detail("not connected")
-        }))
     }
 
-    /// Run a first connect, holding the gate.
-    async fn first_connect(&self, gate: &mut Gate) -> Result<(), RemoteError> {
-        gate.tried = true;
-        self.pump();
-        self.show("connecting", None, None);
-        let result = self.client.connect().await;
-        self.pump();
-        gate.connected = result.is_ok();
-        result.map(|_| ())
+    /// Start a first connect on a task of its own, `when` says so; `why`
+    /// is for the log. Replacing one in flight aborts it where it stands:
+    /// the transport's connect it was waiting on runs out on its own task
+    /// (hut-client's `open`), and an install it started finishes before
+    /// another can start on the host (`transport::serialized_install`).
+    fn start_first_connect(self: &Arc<Self>, when: Start, why: &str) -> bool {
+        let mut first = lock(&self.first);
+        let go = match when {
+            Start::Untried => !first.tried,
+            Start::Idle => first.running.is_none(),
+            Start::Replace => true,
+        };
+        if !go {
+            return false;
+        }
+        if let Some((n, task)) = first.running.take() {
+            tracing::info!(host = %self.host, replaced = n, why, "replacing the first connect in flight");
+            task.abort();
+        }
+        first.tried = true;
+        first.started += 1;
+        first.again = false;
+        let n = first.started;
+        tracing::info!(host = %self.host, attempt = n, why, "first connect");
+        let session = self.clone();
+        let task = self.runtime.spawn(async move {
+            // Shown before the connect, never after: a connect that fails
+            // at once must not have its `disconnected` painted over.
+            session.pump();
+            session.show("connecting", None, None);
+            let result = session.client.connect().await;
+            session.first_connect_ended(n, result.map(|_| ()));
+        });
+        first.running = Some((n, task.abort_handle()));
+        true
     }
 
-    /// Retry: a first connect again if none ever succeeded (so the chip
-    /// reads `connecting`, and a crash loop there trips the breaker), else a
-    /// new round of the client's reconnect attempts. Returns once it is
-    /// under way.
-    async fn retry(self: &Arc<Self>) {
-        let mut gate: OwnedMutexGuard<Gate> = self.gate.clone().lock_owned().await;
-        if gate.connected {
-            self.client.retry();
+    /// First connect `n` ended (unless it was replaced since): wake the
+    /// commands waiting on it, and retry it once now if a wake or a network
+    /// change came while it ran and it failed.
+    fn first_connect_ended(self: &Arc<Self>, n: u64, result: Result<(), RemoteError>) {
+        let again = {
+            let mut first = lock(&self.first);
+            if first.running.as_ref().map(|(running, _)| *running) != Some(n) {
+                return;
+            }
+            first.running = None;
+            std::mem::take(&mut first.again)
+        };
+        self.pump();
+        self.settled.send_modify(|ended| *ended += 1);
+        match &result {
+            Ok(()) => tracing::info!(host = %self.host, attempt = n, "first connect succeeded"),
+            Err(e) => tracing::warn!(
+                host = %self.host, attempt = n, stage = ?e.stage, kind = ?e.kind, detail = %e.detail,
+                "first connect failed"
+            ),
+        }
+        if again && result.is_err() {
+            tracing::info!(host = %self.host, "running the retry a wake or network change asked for during the connect");
+            // The client's own retry, for a `Transient` failure (its
+            // `on_wake` was a no-op while the connect ran); ours otherwise.
+            self.client.on_network_change();
+            self.after_wake("deferred wake or network change");
+        }
+    }
+
+    /// Retry: a first connect again if none ever succeeded or one is in
+    /// flight (so the chip reads `connecting`, and a crash loop there trips
+    /// the breaker), replacing the one in flight rather than waiting for it
+    /// (#12); else a new round of the client's reconnect attempts, which on
+    /// a `Connected` link drops it and resumes on a new one (#4). Returns
+    /// at once, with what it started: `connecting` or `reconnecting`.
+    fn retry(self: &Arc<Self>, why: &str) -> &'static str {
+        let running = lock(&self.first).running.is_some();
+        if running || self.client.negotiated().is_none() {
+            self.start_first_connect(Start::Replace, why);
+            return "connecting";
+        }
+        tracing::info!(host = %self.host, why, state = ?self.client.state(), "retry: a new round of reconnect attempts");
+        self.client.retry();
+        "reconnecting"
+    }
+
+    /// A wake or a network change, after the client heard of it: a first
+    /// connect that failed runs once more. One in flight is retried once it
+    /// ends if it fails (never dropped because it was busy, #11); a client
+    /// that has been up, or whose first connect failed `Transient`, retries
+    /// by itself (its `on_wake`). Nothing before any first connect.
+    fn after_wake(self: &Arc<Self>, why: &str) {
+        {
+            let mut first = lock(&self.first);
+            if !first.tried {
+                return;
+            }
+            if first.running.is_some() {
+                tracing::info!(host = %self.host, why, "a first connect is in flight: retrying once it ends, if it fails");
+                first.again = true;
+                return;
+            }
+        }
+        let (state, error) = (self.client.state(), self.client.error());
+        if self.client.negotiated().is_some() || state != LinkState::Disconnected {
+            tracing::info!(host = %self.host, why, state = ?state, "left to the client's own recovery");
             return;
         }
-        let session = self.clone();
-        tokio::spawn(async move {
-            let _ = session.first_connect(&mut gate).await;
-        });
-    }
-
-    /// A wake or a network change: run a first connect that failed once
-    /// more (the client's own `on_wake` covers a session that has been up).
-    /// Nothing while a connect or a command holds the gate, or when no first
-    /// connect has run yet.
-    fn retry_failed_first_connect(self: &Arc<Self>) {
-        let Ok(mut gate) = self.gate.clone().try_lock_owned() else { return };
-        if !gate.tried || gate.connected {
+        if error.as_ref().is_some_and(|e| e.kind == Kind::Transient) {
+            tracing::info!(host = %self.host, why, "the client retries its failed first connect now");
             return;
         }
-        let session = self.clone();
-        self.runtime.spawn(async move {
-            let _ = session.first_connect(&mut gate).await;
-        });
+        self.start_first_connect(Start::Idle, why);
     }
 
     /// Handle every client event so far, in order: the chip's state, the
@@ -2614,6 +2761,167 @@ mod tests {
             assert!(eventually(|| sessions.state(&c)["state"] == "connected").await, "{}", sessions.state(&c));
             sessions.call(&c, "fs_list", json!({ "path": path })).await.expect("served after the retry");
         }
+    }
+
+    /// A transport whose next connect can be held (an install or a probe
+    /// that stalls) until released, then failed `Transient` (the network it
+    /// started on is gone) or let through; it counts every connect.
+    struct Gated {
+        inner: MemTransport,
+        connects: AtomicUsize,
+        hold_next: std::sync::atomic::AtomicBool,
+        fail_held: std::sync::atomic::AtomicBool,
+        release: tokio::sync::watch::Sender<bool>,
+    }
+
+    impl Gated {
+        fn new(home: &Home, conn: &SshConn) -> Arc<Self> {
+            Arc::new(Self {
+                inner: home
+                    .isolate(MemTransport::new(server_bin(), home.path().to_path_buf(), identifier(conn)))
+                    .with_env("HUT_SERVER_IDLE_MS", "20000"),
+                connects: AtomicUsize::new(0),
+                hold_next: std::sync::atomic::AtomicBool::new(false),
+                fail_held: std::sync::atomic::AtomicBool::new(false),
+                release: tokio::sync::watch::channel(false).0,
+            })
+        }
+
+        fn connects(&self) -> usize {
+            self.connects.load(Ordering::SeqCst)
+        }
+
+        fn sessions(self: &Arc<Self>) -> Sessions {
+            let t = self.clone();
+            let transport_for: TransportFor = Arc::new(move |_: &SshConn| t.clone() as Arc<dyn Transport>);
+            Sessions::new(transport_for, Arc::new(|_: &str, _: Value| {}))
+        }
+    }
+
+    impl Transport for Gated {
+        fn connect(&self, reconnect: bool, status: StatusSink) -> BoxFuture<'_, Result<Connection, RemoteError>> {
+            Box::pin(async move {
+                self.connects.fetch_add(1, Ordering::SeqCst);
+                if self.hold_next.swap(false, Ordering::SeqCst) {
+                    status.set(ConnectStatus::Installing);
+                    let mut released = self.release.subscribe();
+                    let _ = released.wait_for(|r| *r).await;
+                    if self.fail_held.load(Ordering::SeqCst) {
+                        return Err(RemoteError::new(Stage::Connect, Kind::Transient, Remedy::Retry).with_detail("the network went away"));
+                    }
+                }
+                self.inner.connect(reconnect, status).await
+            })
+        }
+    }
+
+    /// #12: a Retry while the first connect is stuck in its install does
+    /// not queue behind it (up to the client's 10 min install limit): it
+    /// returns at once, and a new attempt starts and connects.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn retry_replaces_a_first_connect_stalled_in_install() {
+        let home = Home::new();
+        let c = conn("box");
+        let gated = Gated::new(&home, &c);
+        let sessions = Arc::new(gated.sessions());
+        gated.hold_next.store(true, Ordering::SeqCst);
+        let path = home.path().to_string_lossy().into_owned();
+        let (s, p) = (sessions.clone(), path.clone());
+        let first = tokio::spawn(async move { s.call(&conn("box"), "fs_list", json!({ "path": p })).await });
+        assert!(eventually(|| gated.connects() == 1).await, "the first connect is stuck in its install");
+
+        let asked = std::time::Instant::now();
+        let args = json!({ "conn": { "host": "box" }, "remedy": "retry" });
+        let out = tokio::time::timeout(Duration::from_secs(1), sessions.window_command("remote_remedy", &args))
+            .await
+            .expect("Retry returns at once")
+            .expect("a window command")
+            .expect("retry");
+        assert!(asked.elapsed() < Duration::from_secs(1), "{:?}", asked.elapsed());
+        assert_eq!(out, json!({ "action": "connecting" }));
+        assert!(eventually(|| gated.connects() == 2).await, "a new attempt started");
+        assert!(eventually(|| sessions.state(&c)["state"] == "connected").await, "{}", sessions.state(&c));
+        // The command that was waiting rides the new attempt.
+        first.await.unwrap().expect("served by the attempt that replaced the stuck one");
+        sessions.call(&c, "fs_list", json!({ "path": path })).await.expect("served");
+    }
+
+    /// #12: an ordinary command waits for a first connect in flight only so
+    /// long, then fails `Transient` "still connecting"; the connect goes on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_command_waits_for_a_stuck_first_connect_only_so_long() {
+        let home = Home::new();
+        let c = conn("box");
+        let gated = Gated::new(&home, &c);
+        let sessions = Arc::new(gated.sessions().with_gate_wait(Duration::from_millis(300)));
+        gated.hold_next.store(true, Ordering::SeqCst);
+        let path = home.path().to_string_lossy().into_owned();
+        let asked = std::time::Instant::now();
+        let err = sessions.call(&c, "fs_list", json!({ "path": path })).await.expect_err("still connecting");
+        assert!(asked.elapsed() < Duration::from_secs(3), "{:?}", asked.elapsed());
+        assert!(err.contains("still connecting"), "{err}");
+        assert_eq!(sessions.state(&c)["state"], "connecting", "the connect goes on");
+
+        gated.release.send_replace(true);
+        assert!(eventually(|| sessions.state(&c)["state"] == "connected").await, "{}", sessions.state(&c));
+        sessions.call(&c, "fs_list", json!({ "path": path })).await.expect("served once it connects");
+        assert_eq!(gated.connects(), 1, "the waiting command never started another connect");
+    }
+
+    /// #11: a network change that arrives while a first connect is in
+    /// flight is not dropped: the connect fails on the network it started
+    /// on, and the session retries once it ends, well before the 30 s
+    /// background retry would have.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_network_change_during_a_first_connect_retries_once_it_ends() {
+        for wake in [false, true] {
+            let home = Home::new();
+            let c = conn("box");
+            let gated = Gated::new(&home, &c);
+            let sessions = Arc::new(gated.sessions());
+            gated.hold_next.store(true, Ordering::SeqCst);
+            gated.fail_held.store(true, Ordering::SeqCst);
+            let path = home.path().to_string_lossy().into_owned();
+            let (s, p) = (sessions.clone(), path.clone());
+            let first = tokio::spawn(async move { s.call(&conn("box"), "fs_list", json!({ "path": p })).await });
+            assert!(eventually(|| gated.connects() == 1).await);
+
+            if wake {
+                sessions.on_wake();
+            } else {
+                sessions.on_network_change();
+            }
+            let ended = std::time::Instant::now();
+            gated.release.send_replace(true);
+            // The command that waited on it rides the retry, queued while
+            // the client reconnects.
+            first.await.unwrap().expect("served by the retry");
+            assert!(eventually(|| sessions.state(&c)["state"] == "connected").await, "{}", sessions.state(&c));
+            assert!(ended.elapsed() < Duration::from_secs(10), "retried {:?} after the release", ended.elapsed());
+            assert_eq!(gated.connects(), 2);
+            sessions.call(&c, "fs_list", json!({ "path": path })).await.expect("served after the retry");
+        }
+    }
+
+    /// #11: a first connect that failed `Transient` is retried by the
+    /// client on its own, and a session it brings up serves commands: the
+    /// session follows the client's state, not a flag of its own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_first_connect_the_client_retries_by_itself_serves_commands() {
+        let home = Home::new();
+        let c = conn("box");
+        let gated = Gated::new(&home, &c);
+        let t = gated.clone();
+        let transport_for: TransportFor = Arc::new(move |_: &SshConn| t.clone() as Arc<dyn Transport>);
+        let timing = Timing { background_retry: Duration::from_millis(500), ..Timing::default() };
+        let sessions = Sessions::new(transport_for, Arc::new(|_: &str, _: Value| {})).with_timing(timing);
+        gated.hold_next.store(true, Ordering::SeqCst);
+        gated.fail_held.store(true, Ordering::SeqCst);
+        gated.release.send_replace(true);
+        let path = home.path().to_string_lossy().into_owned();
+        sessions.call(&c, "fs_list", json!({ "path": path })).await.expect_err("the first connect fails");
+        assert!(eventually(|| sessions.state(&c)["state"] == "connected").await, "{}", sessions.state(&c));
+        sessions.call(&c, "fs_list", json!({ "path": path })).await.expect("served after the client's own retry");
     }
 
     /// A wake with no sessions, or none disconnected, is harmless.
