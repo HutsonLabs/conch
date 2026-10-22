@@ -421,13 +421,22 @@ impl RemoteClient {
     }
 
     /// The initial connect and handshake. On failure the workspace is
-    /// `Disconnected` with the returned error; there are no reconnect
-    /// attempts for a link that never came up.
+    /// `Disconnected` with the returned error. A `Transient` failure is
+    /// retried in the background (30 s, doubling to 5 min, sooner on a wake
+    /// or network change), each round a fresh first connect; the workspace
+    /// then reports `Reconnecting` and `Connected` like a lost link. Calling
+    /// `connect` again replaces that retry.
     pub async fn connect(&self) -> Result<Negotiated, RemoteError> {
         let s = &self.shared;
         tracing::info!(workspace = %s.config.workspace, "initial connect");
         {
             let mut i = s.lock();
+            // A first connect made again (by the app, after one failed)
+            // replaces the background retry that failure started, so the
+            // two never race for the link.
+            if let Some(supervisor) = i.supervisor.take() {
+                supervisor.abort();
+            }
             i.link = Link::new(s.now());
             i.last_status = None;
             s.sync_state(&mut i);
@@ -453,18 +462,18 @@ impl RemoteClient {
                 Ok(negotiated)
             }
             // A first crash can't trip the breaker, but it is counted.
-            Ok(Err(Failure::Attempt(err))) => Err(s.initial_connect_failed(err)),
+            Ok(Err(Failure::Attempt(err))) => Err(s.initial_connect_failed(err, false)),
             // A first connect made again by hand (after an earlier one
             // failed) can trip it. The trip ends the incident those failures
             // opened, as in `recover`: the Bug must be what is shown.
             Ok(Err(Failure::Trip(err))) => {
                 s.lock().incidents.resolve(&s.config.workspace);
-                Err(s.initial_connect_failed(err))
+                Err(s.initial_connect_failed(err, true))
             }
             Err(limit) => {
                 s.teardown().await;
                 let showing = s.lock().last_status;
-                Err(s.initial_connect_failed(gave_up(showing, limit)))
+                Err(s.initial_connect_failed(gave_up(showing, limit), false))
             }
         }
     }
@@ -557,6 +566,7 @@ impl RemoteClient {
             if let Some(background) = i.background.as_mut() {
                 background.on_wake(now);
             }
+            s.retry_transient(&mut i);
             s.sync_state(&mut i);
         }
         s.wake.notify_one();
@@ -572,6 +582,7 @@ impl RemoteClient {
             if let Some(background) = i.background.as_mut() {
                 background.on_network_change(now);
             }
+            s.retry_transient(&mut i);
             s.sync_state(&mut i);
         }
         s.wake.notify_one();
@@ -775,8 +786,9 @@ struct Inner {
     /// The open incident: its number and the error it was shown with.
     incident: Option<(u64, RemoteError)>,
     incident_count: u64,
-    /// The background retry, while `Disconnected` after a lost link. `None`
-    /// after a failed first connect or a tripped breaker: those wait for
+    /// The background retry, while `Disconnected` after a lost link or a
+    /// first connect that failed `Transient`. `None` after a `Fixable` or
+    /// `Bug` first-connect failure or a tripped breaker: those wait for
     /// Retry.
     background: Option<BackgroundRetry>,
     retry_now: bool,
@@ -1068,6 +1080,17 @@ impl Shared {
         self.emit(ClientEvent::Status(status));
     }
 
+    /// A wake or a network change while `Disconnected` by a `Transient`
+    /// error with no background retry scheduled: retry now, since the
+    /// network that failed it may be back (#11). A `Fixable` or `Bug`
+    /// error (a tripped breaker) still waits for Retry.
+    fn retry_transient(&self, i: &mut Inner) {
+        let transient = i.link.error().is_some_and(|e| e.kind == Kind::Transient);
+        if i.link.state() == LinkState::Disconnected && i.background.is_none() && transient {
+            i.retry_now = true;
+        }
+    }
+
     /// Start a recovery round now (Retry, Restart server): end a
     /// `Connected` link with `why`, restart a round in progress with the
     /// full budget, or wake a `Disconnected` supervisor.
@@ -1075,8 +1098,8 @@ impl Shared {
         {
             let mut i = self.lock();
             match i.link.state() {
-                // Also after a tripped breaker or a failed first connect,
-                // which never retry on their own.
+                // Also after a tripped breaker or a first connect that
+                // failed for good, which never retry on their own.
                 LinkState::Disconnected => i.retry_now = true,
                 // A round in progress starts over with the full budget.
                 LinkState::Reconnecting { .. } => i.link.on_wake(),
@@ -1632,16 +1655,21 @@ impl Shared {
     }
 
     /// A first connect failed (or timed out): `Disconnected` with the
-    /// error, which names the stage that was showing.
-    fn initial_connect_failed(self: &Arc<Self>, mut err: RemoteError) -> RemoteError {
+    /// error, which names the stage that was showing. A `Transient` failure
+    /// (the host unreachable, a timeout) gets the background retry like a
+    /// lost link does (#11): nothing else would retry it, short of a wake
+    /// the app noticed or Retry. A `Fixable` or `Bug` error, or a tripped
+    /// breaker, waits for the user.
+    fn initial_connect_failed(self: &Arc<Self>, mut err: RemoteError, tripped: bool) -> RemoteError {
         let err = {
             let mut i = self.lock();
             if err.status.is_none() {
                 err.status = i.last_status;
             }
+            let background = !tripped && err.kind == Kind::Transient;
             i.link.on_connect_failed(err);
             self.sync_state(&mut i);
-            self.enter_disconnected(&mut i, false);
+            self.enter_disconnected(&mut i, background);
             i.link.error().cloned().expect("a Disconnected link records why")
         };
         self.spawn_supervisor(Phase::Waiting);
@@ -1843,7 +1871,22 @@ impl Shared {
                 return Err(Failure::Trip(err));
             }
         }
-        let (ends, _) = self.fresh_session(true).await?;
+        // The very first session (a first connect that failed, retried in
+        // the background) may still have to install the server: it gets the
+        // first connect's bounds, not a reconnect's 30 s.
+        let first = self.lock().sessions == 0;
+        let (ends, _) = if first {
+            match self.bounded_first_session().await {
+                Ok(session) => session?,
+                Err(limit) => {
+                    self.teardown().await;
+                    let showing = self.lock().last_status;
+                    return Err(Failure::Attempt(gave_up(showing, limit)));
+                }
+            }
+        } else {
+            self.fresh_session(true).await?
+        };
         let rehydrate = self.rehydrations();
         let mut i = self.lock();
         i.intents_unsent = false;

@@ -12,7 +12,9 @@
 //! - A first connect that fails, or never completes within 60 s, goes
 //!   straight to `Disconnected` with no reconnect attempts, reporting the
 //!   stage it failed at; a proxy's exit status maps through
-//!   `hut_proto::proxy_exit`.
+//!   `hut_proto::proxy_exit`. A `Transient` failure is then retried in the
+//!   background like a lost link (sooner on a wake or network change); a
+//!   `Fixable` one waits for Retry.
 
 mod support;
 
@@ -295,4 +297,70 @@ async fn concurrent_requests_all_resolve_once_on_one_session() {
     }
     assert_eq!(host.connects().len(), 1, "five concurrent commands share one session");
     assert_eq!(host.applied().len(), 5);
+}
+
+// ---- retrying a failed first connect (#11) -------------------------------------------
+
+#[tokio::test(start_paused = true)]
+async fn a_transient_first_connect_failure_is_retried_in_the_background() {
+    let host = FakeHost::new();
+    host.set_refusing(true);
+    let (client, events) = client(&host, &["fs"]);
+    let err = client.connect().await.expect_err("the host is unreachable");
+    assert_eq!(err.kind, Kind::Transient);
+    assert_eq!(client.state(), LinkState::Disconnected);
+
+    // The host comes up; nobody presses Retry.
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    host.set_refusing(false);
+    support::wait_state(&client, LinkState::Connected, Duration::from_secs(60)).await;
+    assert!(host.connects().iter().all(|c| !c.reconnect), "every attempt a fresh first connect: {:?}", host.connects());
+    assert!(client.negotiated().is_some());
+    assert!(matches!(client.request("fs_list", json!({})).await, Ok(Outcome::Done(_))));
+    assert_eq!(events.incidents().len(), 1, "one incident, resolved by the retry");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_network_change_retries_a_failed_first_connect_now() {
+    let host = FakeHost::new();
+    host.set_refusing(true);
+    let (client, _events) = client(&host, &["fs"]);
+    client.connect().await.expect_err("the host is unreachable");
+
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    host.set_refusing(false);
+    let changed = Instant::now();
+    client.on_network_change();
+    support::wait_state(&client, LinkState::Connected, Duration::from_secs(5)).await;
+    assert!(changed.elapsed() < Duration::from_secs(2), "not the 30 s background round");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fixable_first_connect_failure_waits_for_retry() {
+    let host = FakeHost::new();
+    host.set_connect_error(Some(RemoteError::new(Stage::Auth, Kind::Fixable, Remedy::Retry).with_detail("no key")));
+    let (client, _events) = client(&host, &["fs"]);
+    client.connect().await.expect_err("auth fails");
+
+    client.on_wake();
+    client.on_network_change();
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(host.connects().len(), 1, "nothing retries a Fixable error on its own");
+    assert_eq!(client.state(), LinkState::Disconnected);
+}
+
+#[tokio::test(start_paused = true)]
+async fn connecting_again_replaces_the_background_retry() {
+    let host = FakeHost::new();
+    host.set_refusing(true);
+    let (client, _events) = client(&host, &["fs"]);
+    client.connect().await.expect_err("the host is unreachable");
+    host.set_refusing(false);
+    client.connect().await.expect("connects");
+
+    // The background round the first failure scheduled is gone.
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert_eq!(host.connects().len(), 2, "no background attempt after the connect: {:?}", host.connects());
+    assert_eq!(host.generation(), 1, "one daemon, started by the second connect");
+    assert_eq!(client.state(), LinkState::Connected);
 }
