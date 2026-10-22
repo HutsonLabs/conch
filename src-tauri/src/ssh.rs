@@ -295,19 +295,21 @@ where
 /// nothing waits for it.
 struct Pooled {
     handle: Arc<Handle<Client>>,
-    kill: watch::Sender<bool>,
+    // Shared with the connection's watchdog, which fires it (`watch_link`).
+    kill: Arc<watch::Sender<bool>>,
 }
 
 impl Pooled {
     fn new(handle: Handle<Client>) -> Self {
-        Pooled { handle: Arc::new(handle), kill: watch::channel(false).0 }
+        Pooled { handle: Arc::new(handle), kill: Arc::new(watch::channel(false).0) }
     }
 
     fn link(&self) -> Link {
         Link { handle: self.handle.clone(), kill: Kill(self.kill.subscribe()) }
     }
 
-    /// Dead already: the session task ended, or the kill fired.
+    /// Dead already: the session task ended, or the kill fired (the
+    /// watchdog gave up on it, see `watch_link`).
     fn is_dead(&self) -> bool {
         self.handle.is_closed() || *self.kill.borrow()
     }
@@ -379,6 +381,49 @@ struct Link {
 // probes only go out on a quiet link, so they cost nothing while it's busy.
 const KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 const KEEPALIVE_MAX: usize = 4;
+
+// The watchdog outside russh (`SshManager::watch_link`), for the case the
+// keepalives above can't see: a session loop stuck flushing a write. Pinged
+// every PING_INTERVAL; a ping unanswered for PING_TIMEOUT kills the
+// connection. Generous next to the keepalives, since a link that is merely
+// saturated answers late but answers.
+const PING_INTERVAL: Duration = Duration::from_secs(10);
+const PING_TIMEOUT: Duration = Duration::from_secs(20);
+
+// The OS's half of dead-peer detection, set on the socket every connection
+// rides (`dial_tcp`). Keepalive probes start after TCP_KEEPIDLE of silence
+// and go every TCP_KEEPINTVL, TCP_KEEPCNT of them unanswered closing the
+// socket (~25 s, the same budget as the SSH keepalives). On Linux,
+// TCP_USER_TIMEOUT also bounds how long sent data may sit unacknowledged —
+// the blocked-write case keepalive probes never cover, which otherwise lasts
+// the retransmit timeout (~15 min). macOS has no equivalent: the watchdog
+// covers it there.
+const TCP_KEEPIDLE: Duration = Duration::from_secs(10);
+const TCP_KEEPINTVL: Duration = Duration::from_secs(5);
+const TCP_KEEPCNT: u32 = 3;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const TCP_USER_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Connect a TCP socket to `host:port` the way every SSH connection here is
+/// carried: TCP keepalive on (see TCP_KEEPIDLE), TCP_USER_TIMEOUT on Linux,
+/// and Nagle off when the config asks, as russh's own `connect` would. russh
+/// sets nothing else, and a half-open link then looked alive to the kernel
+/// for as long as nothing needed acknowledging.
+async fn dial_tcp(host: &str, port: u16, nodelay: bool) -> std::io::Result<tokio::net::TcpStream> {
+    let stream = tokio::net::TcpStream::connect((host, port)).await?;
+    if nodelay {
+        stream.set_nodelay(true)?;
+    }
+    let sock = socket2::SockRef::from(&stream);
+    let keepalive = socket2::TcpKeepalive::new()
+        .with_time(TCP_KEEPIDLE)
+        .with_interval(TCP_KEEPINTVL)
+        .with_retries(TCP_KEEPCNT);
+    sock.set_tcp_keepalive(&keepalive)?;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    sock.set_tcp_user_timeout(Some(TCP_USER_TIMEOUT))?;
+    Ok(stream)
+}
 
 // Cap on one whole fresh dial: TCP connect + handshake + every auth attempt
 // (`dial` wraps its entire body in this, so nothing runs unbounded). russh
@@ -746,6 +791,9 @@ pub struct SshManager {
     // For emitting `ssh://state` when a connection is established or found
     // dead. Set once at startup; None only in tests.
     app: Mutex<Option<tauri::AppHandle>>,
+    // The watchdog's (interval, timeout), shortened by tests.
+    #[cfg(test)]
+    ping_timing: Mutex<Option<(Duration, Duration)>>,
 }
 
 // Resolved connection parameters after merging the anchor's SshConn with any
@@ -1195,10 +1243,72 @@ impl SshManager {
     fn insert(&self, key: &str, handle: Handle<Client>) -> Link {
         let pooled = Pooled::new(handle);
         let link = pooled.link();
+        self.watch_link(key, &pooled);
         let replaced = self.pool.lock().unwrap().insert(key.to_string(), pooled);
         drop(replaced);
         self.emit_state(key, true);
         link
+    }
+
+    // The pooled connection's watchdog: a ping every PING_INTERVAL, and a
+    // kill when one goes unanswered for PING_TIMEOUT.
+    //
+    // russh's own keepalive can starve. Its session loop flushes the socket
+    // outside its `select!`, so while a write is blocked — a half-open link
+    // with a full send buffer behind a big paste, a save, a port forward —
+    // neither the keepalive timer nor the reader runs, `is_closed()` stays
+    // false, and the write can sit for the OS retransmit timeout (~15 min on
+    // Linux; TCP_USER_TIMEOUT in `dial_tcp` caps that there, and nothing
+    // does on macOS). A ping is a message to that same loop, so a loop stuck
+    // in a flush never answers it: this notices from outside. Firing the
+    // kill ends every reader with `lost` (the reconnect cards come up), and
+    // the next caller finds the entry dead (`Pooled::is_dead`), evicts it
+    // and dials afresh. The PTY readers' own `pooled()` call does that at
+    // once in the app, which also announces the drop.
+    //
+    // It holds the handle weakly (the pool owns the connection, not this),
+    // and ends with the kill, however that fires.
+    fn watch_link(&self, key: &str, pooled: &Pooled) {
+        let (interval, timeout) = self.ping_timing();
+        let handle = Arc::downgrade(&pooled.handle);
+        let kill = pooled.kill.clone();
+        let killed = Kill(kill.subscribe()).fired();
+        let app = self.app.lock().unwrap().clone();
+        let key = key.to_string();
+        spawn_detached(async move {
+            tokio::pin!(killed);
+            loop {
+                tokio::select! {
+                    () = &mut killed => return,
+                    () = tokio::time::sleep(interval) => {}
+                }
+                let Some(h) = handle.upgrade() else { return };
+                if h.is_closed() {
+                    return; // the session ended on its own; `pooled()` notices
+                }
+                let answered = tokio::select! {
+                    r = tokio::time::timeout(timeout, h.send_ping()) => matches!(r, Ok(Ok(()))),
+                    () = &mut killed => return,
+                };
+                drop(h);
+                if !answered {
+                    kill.send_replace(true);
+                    if let Some(app) = app {
+                        use tauri::Manager;
+                        let _ = app.state::<SshManager>().pooled(&key);
+                    }
+                    return;
+                }
+            }
+        });
+    }
+
+    fn ping_timing(&self) -> (Duration, Duration) {
+        #[cfg(test)]
+        if let Some(timing) = *self.ping_timing.lock().unwrap() {
+            return timing;
+        }
+        (PING_INTERVAL, PING_TIMEOUT)
     }
 
     // The per-host connect gate: whoever holds it is the only one dialing
@@ -1287,8 +1397,11 @@ impl SshManager {
             policy,
             issue: issue.clone(),
         };
-        let mut handle = match client::connect(config, (r.hostname.as_str(), r.port), client).await
-        {
+        let socket = match dial_tcp(&r.hostname, r.port, config.nodelay).await {
+            Ok(socket) => socket,
+            Err(e) => return Err(Diagnosis::Tcp { detail: e.to_string() }),
+        };
+        let mut handle = match client::connect_stream(config, socket, client).await {
             Ok(h) => h,
             Err(e) => {
                 // A refused host key surfaces here as a generic protocol error;
@@ -2446,6 +2559,52 @@ pub(crate) mod test_server {
         pub(crate) fn conn(&self) -> SshConn {
             SshConn { host: "127.0.0.1".into(), user: Some("tester".into()), port: Some(self.port) }
         }
+
+        /// A connection through a TCP relay that can be frozen: while the
+        /// flag is set, bytes are held in both directions with every socket
+        /// left open — a half-open link, as a sleeping laptop or a dropped
+        /// NAT entry makes, that neither side can tell from a slow one.
+        pub(crate) async fn via_relay(&self) -> (SshConn, Arc<std::sync::atomic::AtomicBool>) {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let fx = fixture();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            {
+                let _one = fx.learn.lock().unwrap();
+                learn_known_hosts_path("127.0.0.1", port, fx.host_key.public_key(), &fx.known_hosts).unwrap();
+            }
+            let frozen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (target, f) = (self.port, frozen.clone());
+            tokio::spawn(async move {
+                while let Ok((front, _)) = listener.accept().await {
+                    let Ok(back) = tokio::net::TcpStream::connect(("127.0.0.1", target)).await else { return };
+                    let (fr, fw) = front.into_split();
+                    let (br, bw) = back.into_split();
+                    for (mut from, mut to, f) in [
+                        (Box::new(fr) as Box<dyn tokio::io::AsyncRead + Send + Unpin>, Box::new(bw) as Box<dyn tokio::io::AsyncWrite + Send + Unpin>, f.clone()),
+                        (Box::new(br), Box::new(fw), f.clone()),
+                    ] {
+                        tokio::spawn(async move {
+                            let mut buf = vec![0u8; 16 * 1024];
+                            loop {
+                                let Ok(n) = from.read(&mut buf).await else { return };
+                                if n == 0 {
+                                    return;
+                                }
+                                while f.load(Ordering::SeqCst) {
+                                    tokio::time::sleep(Duration::from_millis(20)).await;
+                                }
+                                if to.write_all(&buf[..n]).await.is_err() {
+                                    return;
+                                }
+                            }
+                        });
+                    }
+                }
+            });
+            let conn = SshConn { host: "127.0.0.1".into(), user: Some("tester".into()), port: Some(port) };
+            (conn, frozen)
+        }
     }
 
     /// Poll `cond` for up to `within`.
@@ -2761,6 +2920,44 @@ mod pool_tests {
             Ok(_) => panic!("expected Refused, got a channel"),
         }
         assert_eq!(server.stats.dials(), 2);
+    }
+
+    /// A link that goes half-open under a live connection (#14): the
+    /// watchdog's ping goes unanswered, the connection is killed, the
+    /// terminal on it ends `lost` and the next caller dials afresh — well
+    /// before russh's keepalives (~25 s) would have noticed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_watchdog_kills_a_connection_whose_pings_go_unanswered() {
+        let server = TestServer::start(10).await;
+        let (conn, frozen) = server.via_relay().await;
+        let mgr = Arc::new(SshManager::default());
+        *mgr.ping_timing.lock().unwrap() = Some((Duration::from_millis(200), Duration::from_millis(600)));
+
+        let t = terminal(&mgr, &conn).await;
+        // Healthy: pings are answered, and the connection stays.
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        assert!(!t.is_finished(), "the watchdog killed a healthy connection");
+        assert!(mgr.pooled(&conn.key()).is_some());
+
+        frozen.store(true, Ordering::SeqCst);
+        let lost = tokio::time::timeout(Duration::from_secs(3), t).await.expect("the terminal never noticed the dead link");
+        assert!(lost.unwrap());
+        assert!(mgr.pooled(&conn.key()).is_none(), "the dead connection is still pooled");
+    }
+
+    /// The socket every connection rides has TCP keepalive on (#14).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_dialed_socket_has_tcp_keepalive() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stream = dial_tcp("127.0.0.1", port, false).await.unwrap();
+        let sock = socket2::SockRef::from(&stream);
+        assert!(sock.keepalive().unwrap());
+        assert_eq!(sock.tcp_keepalive_time().unwrap(), TCP_KEEPIDLE);
+        assert_eq!(sock.tcp_keepalive_interval().unwrap(), TCP_KEEPINTVL);
+        assert_eq!(sock.tcp_keepalive_retries().unwrap(), TCP_KEEPCNT);
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        assert_eq!(sock.tcp_user_timeout().unwrap(), Some(TCP_USER_TIMEOUT));
     }
 
     /// Without a pooled connection, a probe seeds the pool.
