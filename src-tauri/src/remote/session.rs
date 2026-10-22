@@ -120,7 +120,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -172,6 +172,16 @@ const DROP_PART_LEN: u64 = 8 * 1024 * 1024;
 // Every request a drop sends fits a frame with room to spare: base64 grows
 // the contents by a third, and the rest of the request needs room too.
 const _: () = assert!(DROP_INLINE_MAX * 2 <= MAX_FRAME_LEN as u64 && DROP_PART_LEN * 2 <= MAX_FRAME_LEN as u64);
+
+/// Take `m` even if a thread panicked holding it (#13). Every lock here
+/// guards plain bookkeeping that a panic can't leave half-written in a way
+/// worse than losing the session: a poisoned `sessions` or `events` used to
+/// make every later `pump`, `state` and command panic in turn, and the
+/// pumper task die with no word, so the chip froze until an app restart.
+/// hut-client takes its own locks the same way.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Makes the transport a conn's session runs over.
 pub type TransportFor = Arc<dyn Fn(&SshConn) -> Arc<dyn Transport> + Send + Sync>;
@@ -390,14 +400,14 @@ impl Sessions {
     }
 
     fn all(&self) -> Vec<Arc<Session>> {
-        self.sessions.lock().unwrap().values().cloned().collect()
+        lock(&self.sessions).values().cloned().collect()
     }
 
     /// `conn`'s session, made (not connected) if it has none yet. Its
     /// client hands the server's events to the window (as `conn` relays
     /// them) and gives a fresh daemon the registrations it had.
     fn session(&self, conn: &SshConn) -> Arc<Session> {
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = lock(&self.sessions);
         sessions
             .entry(conn.clone())
             .or_insert_with(|| {
@@ -421,7 +431,7 @@ impl Sessions {
         Arc::new(move |name: &str, payload: Value| {
             let ended = name == "lsp://install" && matches!(payload["state"].as_str(), Some("done" | "failed"));
             if let (true, Some(routes), Some(id)) = (ended, routes.upgrade(), payload["id"].as_str()) {
-                let mut routes = routes.lock().unwrap();
+                let mut routes = lock(&routes);
                 if routes.installs.get(id) == Some(&conn) {
                     routes.installs.remove(id);
                 }
@@ -484,7 +494,7 @@ impl Sessions {
     pub async fn call_as(&self, client: &str, conn: &SshConn, cmd: &str, args: Value) -> Result<Value, String> {
         let key = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_string);
         let releasing = {
-            let mut routes = self.routes.lock().unwrap();
+            let mut routes = lock(&self.routes);
             let (records, id) = match cmd {
                 "unwatch_worktrees" => (Some(&mut routes.anchors), key("anchorId")),
                 "lsp_install_cancel" => (Some(&mut routes.installs), key("id")),
@@ -525,7 +535,7 @@ impl Sessions {
         // again releases nothing: the webview's invokes are routed twice
         // (`take_remote_invoke`, then `dispatch`).
         let key = |k: &str| args.get(k).and_then(Value::as_str);
-        let mut routes = self.routes.lock().unwrap();
+        let mut routes = lock(&self.routes);
         match cmd {
             "fs_unwatch" => return routes.trees.get(client).cloned(),
             "unwatch_worktrees" => return key("anchorId").and_then(|k| routes.anchors.get(k).cloned()),
@@ -576,11 +586,11 @@ impl Sessions {
     /// route nowhere. What it had the app itself watch is
     /// `crate::tree_release_client`'s.
     pub fn release_client(&self, client: &str) {
-        let mut routes = self.routes.lock().unwrap();
+        let mut routes = lock(&self.routes);
         let tree = routes.trees.remove(client);
         let files = routes.files.remove(client);
         let sessions: Vec<(SshConn, Arc<Session>)> =
-            self.sessions.lock().unwrap().iter().map(|(c, s)| (c.clone(), s.clone())).collect();
+            lock(&self.sessions).iter().map(|(c, s)| (c.clone(), s.clone())).collect();
         for (conn, session) in sessions {
             // The intents name what the host holds for the client; the
             // records catch a watch still on its way there.
@@ -607,7 +617,7 @@ impl Sessions {
     /// the GUI windows'): the web surface closed, and its browser tabs with it.
     pub fn release_clients_except(&self, keep: impl Fn(&str) -> bool) {
         let mut clients: Vec<String> = {
-            let routes = self.routes.lock().unwrap();
+            let routes = lock(&self.routes);
             routes.trees.keys().chain(routes.files.keys()).cloned().collect()
         };
         for session in self.all() {
@@ -630,7 +640,7 @@ impl Sessions {
     /// after any earlier release there. A host with no session never had
     /// them.
     fn release(&self, routes: &mut Companions, client: &str, left: &SshConn, requests: Vec<(&'static str, Value)>) {
-        let Some(session) = self.sessions.lock().unwrap().get(left).cloned() else { return };
+        let Some(session) = lock(&self.sessions).get(left).cloned() else { return };
         let requests: Vec<(&'static str, Value)> =
             requests.into_iter().map(|(cmd, args)| (cmd, session_args(client, cmd, args))).collect();
         for (cmd, args) in &requests {
@@ -655,11 +665,11 @@ impl Sessions {
 
     /// The `remote_state` object for `conn`.
     pub fn state(&self, conn: &SshConn) -> Value {
-        let session = self.sessions.lock().unwrap().get(conn).cloned();
+        let session = lock(&self.sessions).get(conn).cloned();
         match session {
             Some(session) => {
                 session.pump();
-                session.view.lock().unwrap().payload(&session.conn_json)
+                lock(&session.view).payload(&session.conn_json)
             }
             // Nothing has been asked of the host yet.
             None => json!({ "conn": conn_json(conn), "state": "idle" }),
@@ -693,7 +703,7 @@ impl Sessions {
             Remedy::ShowServerLog => {
                 let session = self.session(conn);
                 session.pump();
-                let log = session.log.lock().unwrap();
+                let log = lock(&session.log);
                 Ok(json!(log.iter().map(String::as_str).collect::<Vec<_>>().join("\n")))
             }
             Remedy::CopyDiagnostics => {
@@ -711,7 +721,7 @@ impl Sessions {
             Remedy::CopyInstallCommand => {
                 let session = self.session(conn);
                 session.pump();
-                let view = session.view.lock().unwrap();
+                let view = lock(&session.view);
                 match &view.error {
                     Some(err) if err.remedy == Remedy::CopyInstallCommand && !err.detail.is_empty() => Ok(json!(err.detail)),
                     _ => Err(format!("no install command: {} has no failed install to copy one from", conn.host)),
@@ -827,6 +837,12 @@ struct Session {
     gate: Arc<tokio::sync::Mutex<Gate>>,
     /// The client's events, handled in order by `pump`.
     events: Mutex<broadcast::Receiver<ClientEvent>>,
+    /// Held while `pump` handles events: one pump at a time, so they are
+    /// handled in the order they came. Separate from `events`, which is
+    /// held only to take the next one, never across the `emit` a handler
+    /// makes (#13): a panicking or re-entrant window callback can't poison
+    /// or deadlock the queue itself.
+    handling: Mutex<()>,
     view: Mutex<View>,
     log: Mutex<VecDeque<String>>,
     emit: Emit,
@@ -875,6 +891,7 @@ impl Session {
         let session = Arc::new(Self {
             conn_json,
             events: Mutex::new(client.subscribe()),
+            handling: Mutex::default(),
             client,
             gate: Arc::default(),
             view: Mutex::new(View { state: "idle", status: None, error: None }),
@@ -897,7 +914,7 @@ impl Session {
                 }
             }
         });
-        *session.pumper.lock().unwrap() = Some(pumper);
+        *lock(&session.pumper) = Some(pumper);
         session
     }
 
@@ -966,9 +983,12 @@ impl Session {
     /// lost like events the daemon dropped, so the window is asked to
     /// re-read.
     fn pump(&self) {
-        let mut events = self.events.lock().unwrap();
+        let _turn = lock(&self.handling);
         loop {
-            match events.try_recv() {
+            // The queue's lock ends with this statement: the handler runs
+            // (and emits) without it.
+            let next = lock(&self.events).try_recv();
+            match next {
                 Ok(event) => self.on_event(event),
                 Err(TryRecvError::Lagged(_)) => self.refresh(),
                 Err(TryRecvError::Empty | TryRecvError::Closed) => return,
@@ -984,7 +1004,7 @@ impl Session {
     fn on_event(&self, event: ClientEvent) {
         match event {
             ClientEvent::Status(status) => {
-                let state = self.view.lock().unwrap().state;
+                let state = lock(&self.view).state;
                 if matches!(state, "connecting" | "reconnecting") {
                     self.show(state, Some(status), None);
                 }
@@ -1006,7 +1026,7 @@ impl Session {
                 self.refresh();
             }
             ClientEvent::ServerLog(line) => {
-                let mut log = self.log.lock().unwrap();
+                let mut log = lock(&self.log);
                 if log.len() == LOG_LINES {
                     log.pop_front();
                 }
@@ -1024,7 +1044,7 @@ impl Session {
     /// what it shows.
     fn show(&self, state: &'static str, status: Option<ConnectStatus>, error: Option<RemoteError>) {
         let payload = {
-            let mut view = self.view.lock().unwrap();
+            let mut view = lock(&self.view);
             if view.state == state && view.status == status && view.error == error {
                 return;
             }
@@ -1037,7 +1057,7 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        if let Some(pumper) = self.pumper.lock().unwrap().take() {
+        if let Some(pumper) = lock(&self.pumper).take() {
             pumper.abort();
         }
     }
@@ -3279,6 +3299,48 @@ mod tests {
         assert_eq!(names, ["remote://refresh", "fs://changed", "fs://changed"], "{emitted:?}");
         assert_eq!(emitted[0].1, json!({ "conn": { "host": "box" } }));
         assert_eq!(emitted[2].1["dirs"], json!(["/r/4"]), "the newest kept, in order");
+    }
+
+    /// A panic while a session's lock is held (here in the window's emit,
+    /// called from the pump, and on a thread holding the view) poisons
+    /// nothing for good (#13): the next pump, `remote_state` and the events
+    /// after it all still work, instead of panicking in turn until restart.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_panic_under_a_sessions_lock_does_not_wedge_it() {
+        let transport_for: TransportFor = Arc::new(|conn: &SshConn| {
+            Arc::new(MemTransport::new(PathBuf::from("/nonexistent/hut-server"), PathBuf::from("/nonexistent"), identifier(conn)))
+                as Arc<dyn Transport>
+        });
+        let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+        let (sink, panicked) = (events.clone(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        let once = panicked.clone();
+        let emit: Emit = Arc::new(move |name: &str, payload: Value| {
+            if name == "remote://refresh" && !once.swap(true, Ordering::SeqCst) {
+                panic!("a window callback that panics");
+            }
+            sink.lock().unwrap().push((name.to_string(), payload));
+        });
+        let sessions = Sessions::new(transport_for, emit);
+        let (session, tx) = fed_session(&sessions, &conn("box"), 8);
+
+        tx.send(ClientEvent::EventsLost { count: 1 }).unwrap();
+        let pumped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session.pump()));
+        assert!(pumped.is_err() && panicked.load(Ordering::SeqCst), "the emit panicked inside the pump");
+        let held = session.clone();
+        let _ = std::thread::spawn(move || {
+            let _view = held.view.lock().unwrap();
+            panic!("a panic holding the view");
+        })
+        .join();
+        assert!(session.view.is_poisoned());
+
+        assert_eq!(sessions.state(&conn("box"))["state"], "idle", "remote_state still answers");
+        tx.send(ClientEvent::EventsLost { count: 1 }).unwrap();
+        tx.send(ClientEvent::State(LinkState::Connecting)).unwrap();
+        session.pump();
+        let names: Vec<String> = events.lock().unwrap().iter().map(|(n, _)| n.clone()).collect();
+        assert_eq!(names, ["remote://refresh", "remote://state"], "the pump goes on");
+        assert_eq!(sessions.state(&conn("box"))["state"], "connecting");
     }
 
     /// A fresh daemon that replaced a dead one knows nothing of what the
