@@ -181,8 +181,24 @@ publish_fixture() {
   local root="$1" t
   mkdir -p "$root/scripts" "$root/releases" "$root/src-tauri"
   cp "$PUBLISH" "$root/scripts/publish-release.sh"
+  # The runner guard refuses every Mac but the M4 mini; the scratch copy
+  # checks publish-release.sh's own logic, so it gets a no-op in its place
+  # (release_readiness's every_release_entry_point_is_runner_only pins the
+  # real one).
+  mkdir -p "$root/scripts/lib"
+  echo "# stub: the scratch copy may run anywhere" > "$root/scripts/lib/runner-only.sh"
+  cp "$ROOT/scripts/latest-json-linux.sh" "$root/scripts/latest-json-linux.sh"
   touch "$root/releases/term.hut_${PV}.dmg" "$root/releases/term.hut_${PV}.app.tar.gz" \
         "$root/releases/term.hut_${PV}.app.tar.gz.sig"
+  # A release ships the Linux packages too, and publish-release.sh refuses
+  # one without them (and their updater signatures).
+  local pair f
+  for pair in amd64:x86_64 arm64:aarch64; do
+    for f in "term.hut_${PV}_${pair%%:*}.deb" "term.hut-${PV}-1.${pair##*:}.rpm"; do
+      echo staged > "$root/releases/$f"
+      echo staged > "$root/releases/$f.sig"
+    done
+  done
   local entries=()
   for t in "${TARGETS[@]}"; do
     local gz="$root/releases/hut-server-stable-$PV-$t.gz"
