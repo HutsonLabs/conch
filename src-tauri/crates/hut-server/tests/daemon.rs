@@ -132,6 +132,49 @@ fn flush_buffered_messages_is_answered_with_ack() {
     let _ = daemon.wait();
 }
 
+/// #6: the flush's `Ack` comes before the resend, not behind it (where a
+/// large reply on a slow link would hold it past the client's wait), and
+/// it is in the sequence: the Ack and the resend that follows run on from
+/// the client's ack with no hole, the way hut-client checks every id.
+#[test]
+fn the_flush_ack_comes_before_the_resend_and_the_ids_run_on() {
+    let home = Home::new();
+    let p = home.run_paths("s");
+    let mut daemon = home.spawn_run(&p);
+    let mut link = connect(&p);
+    let mut s = Session::new();
+    handshake(&mut link, &mut s);
+
+    // Three answers lost with the old link.
+    let pings: Vec<u32> = (0..3)
+        .map(|_| {
+            let ping = s.stamp(ping());
+            link.send(&ping);
+            link.expect("Ack (lost with the old link)");
+            ping.id
+        })
+        .collect();
+
+    let mut link = connect(&p);
+    let flush = s.flush_request(pings[2] + 1);
+    link.send(&flush);
+    let ack = link.expect("Ack to the flush");
+    assert_eq!(ack.responding_to, Some(flush.id), "the Ack is first: {ack:?}");
+    assert!(matches!(ack.payload, Some(Payload::Ack(_))), "{ack:?}");
+    assert_eq!(ack.id, s.replay.max_received() + 1, "the Ack runs on from our ack");
+    assert!(s.accept(&ack));
+    for to in pings {
+        let resent = link.expect("a resent answer");
+        assert_eq!(resent.id, s.replay.max_received() + 1, "no hole after the Ack");
+        assert_eq!(resent.responding_to, Some(to));
+        assert!(s.accept(&resent));
+    }
+    ping_ok(&mut link, &mut s);
+
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+}
+
 /// Command handling lands in Phase 4; until then (and afterwards, for names
 /// it doesn't know) a request gets an `Error` reply rather than silence.
 #[test]

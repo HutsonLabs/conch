@@ -214,14 +214,13 @@ fn overflow_while_detached_drops_the_oldest_events_only() {
     wait_for_file(&done);
     std::thread::sleep(Duration::from_secs(1));
 
-    // Resync by hand, to see exactly what is resent before the flush's Ack.
+    // Resync by hand, to see exactly what is resent behind the flush's Ack.
     f.c.proxy = Proxy::spawn(&f.home, "ws", true);
     let (resent, ack) = resync_by_hand(&mut f.c, write + 1);
     let Some(Payload::Ack(ack_payload)) = &ack.payload else { panic!("the flush is answered with Ack: {ack:?}") };
 
-    // Gap-free from the client's ack, the Ack included.
-    let mut ids: Vec<u32> = resent.iter().map(|e| e.id).collect();
-    ids.push(ack.id);
+    // Gap-free from the client's ack, the Ack first.
+    let ids: Vec<u32> = std::iter::once(&ack).chain(&resent).map(|e| e.id).collect();
     let from = f.c.s.replay.max_received() + 1;
     let want: Vec<u32> = (from..from + ids.len() as u32).collect();
     assert_eq!(ids, want, "the resend must be consecutive from the client's ack");
@@ -306,21 +305,28 @@ fn nothing_is_dropped_while_a_client_is_attached() {
     assert!(f.c.gaps.is_empty(), "holes in the server's ids: {:?}", f.c.gaps);
 }
 
-/// Resync `c` over a fresh `proxy --reconnect` by hand: what the daemon
-/// resends before the flush's `Ack`, and the `Ack`.
+/// Resync `c` over a fresh `proxy --reconnect` by hand: the flush's `Ack`
+/// (which comes first) and what the daemon resends behind it, ending with
+/// the answer to a `Ping` sent after the flush, which marks the resend's
+/// end.
 fn resync_by_hand(c: &mut Client, next_id: u32) -> (Vec<hut_proto::Envelope>, hut_proto::Envelope) {
     let flush = c.s.flush_request(next_id);
     c.proxy.link.send(&flush);
     for resend in c.s.replay.flush() {
         c.proxy.link.send(&resend);
     }
+    let ack = c.proxy.link.expect("the flush's Ack");
+    assert_eq!(ack.responding_to, Some(flush.id), "the flush's Ack comes before the resend: {ack:?}");
+    let barrier = c.s.stamp(ping());
+    c.proxy.link.send(&barrier);
     let mut resent = Vec::new();
     loop {
-        let env = c.proxy.link.expect("the resend and the flush's Ack");
-        if env.responding_to == Some(flush.id) {
-            return (resent, env);
-        }
+        let env = c.proxy.link.expect("the resend and the Ping's answer");
+        let end = env.responding_to == Some(barrier.id);
         resent.push(env);
+        if end {
+            return (resent, ack);
+        }
     }
 }
 

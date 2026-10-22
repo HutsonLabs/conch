@@ -905,8 +905,9 @@ impl Client {
 
     /// Attach a `proxy --reconnect` and run Zed's resync: an unbuffered
     /// `FlushBufferedMessages`, then our unacknowledged messages again. The
-    /// server resends its own and answers the flush with an `Ack`, which is
-    /// returned once everything resent before it has been received.
+    /// server answers the flush with an `Ack` and then resends its own,
+    /// which is returned once that resend has been received too (a `Ping`
+    /// sent after the flush is answered behind it).
     pub fn reconnect(&mut self, home: &Home, id: &str) -> hut_proto::envelope::Ack {
         self.proxy = Proxy::spawn(home, id, true);
         let flush = self.s.flush_request(self.last_sent + 1);
@@ -915,10 +916,13 @@ impl Client {
             self.proxy.link.send(&resend);
         }
         let reply = self.wait_reply(flush.id, WAIT);
-        match reply.payload {
+        let ack = match reply.payload {
             Some(Payload::Ack(ack)) => ack,
             other => panic!("the flush is answered with Ack, got {other:?}"),
-        }
+        };
+        let barrier = self.send(ping());
+        self.wait_reply(barrier, WAIT);
+        ack
     }
 }
 

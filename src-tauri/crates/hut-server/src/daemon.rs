@@ -811,16 +811,25 @@ impl Session {
             // must not be dropped as duplicates. So only its ack counts;
             // id 0 never names a real message, which makes this ack-only.
             self.replay.receive(&Envelope { id: 0, ack_id: env.ack_id, ..Default::default() });
-            // Resend before stamping the Ack, or the Ack would be resent too.
-            self.synced = true;
-            for resend in self.replay.flush() {
-                out.write_frame(&resend)?;
-            }
             let lost_events = self.replay.take_lost_events();
             if lost_events > 0 {
                 log(Level::Info, format_args!("{lost_events} events were dropped while no client was attached"));
             }
-            return self.reply(out, env.id, Payload::Ack(Ack { lost_events, ..Default::default() }));
+            // The Ack goes first, numbered ahead of the resend: the client
+            // waits only a few seconds for it, and behind a resend of a
+            // large reply on a slow link it would never arrive in time, so
+            // every attempt would fail the same way. In the sequence (not
+            // id 0, which is the refusal above), so the ids stay consecutive.
+            self.synced = true;
+            let ack = Envelope {
+                responding_to: Some(env.id),
+                payload: Some(Payload::Ack(Ack { lost_events, ..Default::default() })),
+                ..Default::default()
+            };
+            for resend in self.replay.flush_with_first(ack) {
+                out.write_frame(&resend)?;
+            }
+            return Ok(());
         }
         let receipt = self.replay.receive(&env);
         if !self.synced {
