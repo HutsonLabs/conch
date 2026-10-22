@@ -138,6 +138,10 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 /// last words).
 const EXIT_WAIT: Duration = Duration::from_secs(3);
 
+/// The most of a frame written at once; a larger frame's chunks each count
+/// as traffic (`write_frames`).
+const OUT_CHUNK: usize = 64 * 1024;
+
 /// The `FlushBufferedMessages` id. The flush is a control message outside
 /// the sequence: the daemon only reads its `ack_id` and answers it with an
 /// `Ack` responding to this id, and 0 never names a real message.
@@ -612,6 +616,9 @@ struct Inner {
     heartbeat: Option<Heartbeat>,
     /// The highest `ack_id` written in this session.
     ack_sent: u32,
+    /// When the current link last delivered any bytes (the `epoch` clock):
+    /// a resume's flush waits for silence, not for a flat time.
+    last_rx: Duration,
     /// Since when an event the daemon pushed has gone unacknowledged. A
     /// busy stream keeps the heartbeat quiet, so without an ack of our own
     /// the daemon would keep every event (its replay buffer has no limit).
@@ -687,6 +694,7 @@ impl Inner {
             next_link: 0,
             heartbeat: None,
             ack_sent: 0,
+            last_rx: Duration::ZERO,
             owed_since: None,
             hello_waiter: None,
             flush_waiter: None,
@@ -1001,13 +1009,15 @@ impl Shared {
             id,
             out,
             reader: tokio::spawn(self.clone().read_frames(id, read, end_tx.clone())),
-            writer: tokio::spawn(write_frames(write, out_rx, end_tx)),
+            writer: tokio::spawn(write_frames(self.clone(), id, write, out_rx, end_tx)),
             log: log.map(|log| tokio::spawn(self.clone().read_log(log))),
             exit,
         };
         if let Some(old) = i.current.replace(link) {
             old.abort();
         }
+        // A new link has delivered nothing yet; its quiet starts now.
+        i.last_rx = self.now();
         if fresh {
             let mut sent: Vec<(u32, u64)> = i.by_wire.drain().collect();
             sent.sort_unstable();
@@ -1054,6 +1064,7 @@ impl Shared {
                     Ok(0) => Some(End::Eof),
                     Err(_) => Some(End::ReadFailed),
                     Ok(n) => {
+                        self.on_progress(id, true);
                         decoder.push(&buf[..n]);
                         (!self.on_bytes(id, &mut decoder)).then_some(End::BadFrame)
                     }
@@ -1064,6 +1075,28 @@ impl Shared {
                 end.send(why);
                 return;
             }
+        }
+    }
+
+    /// Link `id` moved bytes: `inbound` ones arrived, or else a large frame
+    /// went out a chunk further. Either proves the link alive, so it counts
+    /// as heartbeat traffic (#6): a 10 MB response on a 200 KB/s link
+    /// completes no frame for 50 s, and the `Ping` that would prove the link
+    /// is queued behind it (both ways), so counting whole frames only tore
+    /// the link down mid-frame, every time. Duplicates (a resend of what we
+    /// had) count too. Arriving bytes also push out a resume's flush
+    /// deadline (`last_rx`).
+    fn on_progress(&self, id: u64, inbound: bool) {
+        let mut i = self.lock();
+        if i.current.as_ref().is_none_or(|link| link.id != id) {
+            return;
+        }
+        let now = self.now();
+        if inbound {
+            i.last_rx = now;
+        }
+        if let Some(heartbeat) = i.heartbeat.as_mut() {
+            heartbeat.on_traffic(now);
         }
     }
 
@@ -1109,11 +1142,10 @@ impl Shared {
         if env.id > i.replay.max_received() + 1 {
             return false;
         }
+        // (The heartbeat already counted its bytes, duplicate or not:
+        // `on_progress`.)
         if i.replay.receive(&env) == Receipt::Duplicate {
             return true;
-        }
-        if let Some(heartbeat) = i.heartbeat.as_mut() {
-            heartbeat.on_traffic(self.now());
         }
         let Some(to) = env.responding_to else {
             // An event: owed an acknowledgement, which a busy stream gets
@@ -1488,7 +1520,7 @@ impl Shared {
             let limit = Some(self.config.timing.reconnect_timeout);
             let conn = self.open(true, limit).await.map_err(Failure::Attempt)?;
             let mut ends = self.install(conn, false);
-            let (tx, rx) = oneshot::channel();
+            let (tx, mut rx) = oneshot::channel();
             {
                 let mut i = self.lock();
                 i.flush_waiter = Some(tx);
@@ -1511,12 +1543,26 @@ impl Shared {
                     i.write(env);
                 }
             }
-            let resynced = tokio::select! {
-                // A refusal arrives just before the link closes: it wins.
-                biased;
-                acked = rx => Some(acked.ok()),
-                _ = ends.recv() => Some(None),
-                _ = tokio::time::sleep(self.config.timing.heartbeat_timeout) => None,
+            // The daemon may resend a large backlog before its `Ack` (a big
+            // response cut mid-frame, over a slow link), so the flush has
+            // `heartbeat_timeout` of *silence*, not in all: every byte that
+            // arrives pushes the deadline out (#6). A flat 5 s could never
+            // finish behind a resend longer than that, and every attempt
+            // would cut it off and start it over.
+            let quiet = self.config.timing.heartbeat_timeout;
+            let resynced = loop {
+                let quiet_until = self.epoch + self.lock().last_rx + quiet;
+                tokio::select! {
+                    // A refusal arrives just before the link closes: it wins.
+                    biased;
+                    acked = &mut rx => break Some(acked.ok()),
+                    _ = ends.recv() => break Some(None),
+                    _ = tokio::time::sleep_until(quiet_until) => {
+                        if self.now() >= self.lock().last_rx + quiet {
+                            break None;
+                        }
+                    }
+                }
             };
             let flush = match &resynced {
                 Some(Some(Ok(_))) => "resumed",
@@ -1542,7 +1588,7 @@ impl Shared {
                     self.teardown().await;
                     return Err(Failure::Attempt(
                         RemoteError::new(Stage::Session, Kind::Transient, Remedy::Retry).with_detail(format!(
-                            "no answer to FlushBufferedMessages within {} ms",
+                            "no answer to FlushBufferedMessages, and nothing else for {} ms",
                             self.config.timing.heartbeat_timeout.as_millis()
                         )),
                     ));
@@ -1781,15 +1827,35 @@ fn is_panic_record(line: &str) -> bool {
     body.starts_with(PANIC_RECORD_START) && body.contains(PANIC_RECORD_AT)
 }
 
-/// Frames out until the link is closed or a write fails.
+/// Frames out until the link is closed or a write fails. A frame larger than
+/// `OUT_CHUNK` goes out in chunks, each one written counting as the link's
+/// traffic (`on_progress`): an upload on a slow link holds every `Ping`
+/// behind it, and would otherwise read as a dead link. Only big frames
+/// count, so the heartbeat's own pings can never vouch for a link; and what
+/// a dead link accepts is bounded by its buffers, after which the writes
+/// block and the misses count again.
 async fn write_frames(
+    shared: Arc<Shared>,
+    id: u64,
     mut write: WriteHalf<Box<dyn ByteStream>>,
     mut out: mpsc::UnboundedReceiver<Envelope>,
     end: mpsc::UnboundedSender<End>,
 ) {
     while let Some(env) = out.recv().await {
         let written = match encode_frame(&env) {
-            Ok(frame) => write.write_all(&frame).await.is_ok() && write.flush().await.is_ok(),
+            Ok(frame) => {
+                let mut ok = true;
+                for chunk in frame.chunks(OUT_CHUNK) {
+                    if write.write_all(chunk).await.is_err() {
+                        ok = false;
+                        break;
+                    }
+                    if frame.len() > OUT_CHUNK {
+                        shared.on_progress(id, false);
+                    }
+                }
+                ok && write.flush().await.is_ok()
+            }
             Err(_) => false,
         };
         if !written {

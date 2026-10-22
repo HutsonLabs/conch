@@ -15,6 +15,11 @@
 //! direction. `sever` cuts the current connection (both pumps stop, so the
 //! client sees EOF and the proxy sees its stdin close); `kill_daemon` is
 //! passed to the wrapped transport through `DaemonControl`.
+//!
+//! `throttle` makes a direction a slow link: from then on its pump relays
+//! raw bytes as they come, at most the given rate, instead of whole frames,
+//! so a large frame arrives a little at a time (and the writer feels the
+//! back-pressure). Frame faults no longer fire in a throttled direction.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -68,6 +73,15 @@ struct FaultState {
     /// Frames relayed per direction, for assertions.
     to_server: usize,
     to_client: usize,
+    /// Bytes per second, per direction (`[ToServer, ToClient]`).
+    throttle: [Option<u64>; 2],
+}
+
+fn slot(dir: Dir) -> usize {
+    match dir {
+        Dir::ToServer => 0,
+        Dir::ToClient => 1,
+    }
 }
 
 pub struct FaultyTransport<T> {
@@ -95,6 +109,13 @@ impl<T> FaultyTransport<T> {
     pub fn arm(&self, dir: Dir, nth: usize, fault: Fault) {
         assert!(nth >= 1, "nth counts from 1 (the next frame)");
         self.st.lock().unwrap().armed.push(Armed { dir, nth, fault });
+    }
+
+    /// Relay `dir` at `bytes_per_sec` from now on, on this connection and
+    /// every later one (`None` lifts the limit, but the pump stays on raw
+    /// bytes for a connection it already throttled).
+    pub fn throttle(&self, dir: Dir, bytes_per_sec: Option<u64>) {
+        self.st.lock().unwrap().throttle[slot(dir)] = bytes_per_sec;
     }
 
     /// Cut the current connection now.
@@ -154,11 +175,35 @@ async fn pump<R, W>(
 {
     let mut buf: Vec<u8> = Vec::new();
     let mut chunk = vec![0u8; 64 * 1024];
+    // Relaying raw bytes (throttled at some point on this connection).
+    let mut raw = false;
     'outer: loop {
+        let rate = st.lock().unwrap().throttle[slot(dir)];
+        if rate.is_some() && !raw {
+            raw = true;
+            // Whatever partial frame was held goes on as it is.
+            if to.write_all(&std::mem::take(&mut buf)).await.is_err() {
+                break;
+            }
+        }
+        // A tenth of a second's worth per read, then a tenth of a second.
+        let cap = rate.map_or(chunk.len(), |r| ((r / 10) as usize).clamp(1, chunk.len()));
         let n = tokio::select! {
-            r = from.read(&mut chunk) => match r { Ok(0) | Err(_) => break, Ok(n) => n },
+            r = from.read(&mut chunk[..cap]) => match r { Ok(0) | Err(_) => break, Ok(n) => n },
             _ = sever_rx.changed() => break,
         };
+        if raw {
+            if to.write_all(&chunk[..n]).await.is_err() || to.flush().await.is_err() {
+                break;
+            }
+            if rate.is_some() {
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+                    _ = sever_rx.changed() => break,
+                }
+            }
+            continue;
+        }
         buf.extend_from_slice(&chunk[..n]);
         while buf.len() >= 4 {
             let len = u32::from_le_bytes(buf[..4].try_into().unwrap()) as usize;

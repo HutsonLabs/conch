@@ -363,3 +363,99 @@ async fn retry_from_disconnected_runs_a_round_now() {
     assert!(events.all().contains(&ClientEvent::Reconnected));
     assert_eq!(client.error(), None);
 }
+
+// ---- large frames on a slow link (#6) ------------------------------------------------
+//
+// Any bytes moving count as the heartbeat's traffic, not only whole frames:
+// a large frame on a slow link completes nothing for longer than five
+// misses, and the `Ping` that would prove the link sits behind it. A
+// resume's flush waits for silence rather than a flat 5 s, so a big resend
+// ahead of its `Ack` can finish.
+
+/// 50 KB/s: a 2 MB frame takes 40 s.
+const SLOW_LINK: u64 = 50_000;
+const LARGE: usize = 2_000_000;
+
+/// A client over `faulty` with a 1 s heartbeat (five misses in about 10 s,
+/// and a 1 s flush), so a 40 s frame would trip it several times over if
+/// only whole frames counted.
+async fn quick_client(faulty: &FaultyTransport<FakeHost>) -> (Arc<hut_client::RemoteClient>, support::Events) {
+    let mut cfg = support::config("ws", &["fs"]);
+    cfg.timing.heartbeat_interval = Duration::from_secs(1);
+    cfg.timing.heartbeat_timeout = Duration::from_secs(1);
+    let client = Arc::new(hut_client::RemoteClient::new(Arc::new(faulty.clone()), cfg));
+    let events = support::Events::record(&client);
+    client.connect().await.expect("initial connect");
+    (client, events)
+}
+
+fn data_len(out: Outcome) -> usize {
+    match out {
+        Outcome::Done(v) => v["data"].as_str().map_or(0, str::len),
+        other => panic!("expected Done, got {other:?}"),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_large_response_on_a_slow_link_arrives_without_a_reconnect() {
+    let host = FakeHost::new();
+    let faulty = FaultyTransport::new(host.clone());
+    let (client, events) = quick_client(&faulty).await;
+    faulty.throttle(Dir::ToClient, Some(SLOW_LINK));
+
+    let t0 = Instant::now();
+    let download = client.request("big", json!({"bytes": LARGE}));
+    let out = tokio::time::timeout(Duration::from_secs(300), download).await.expect("in time").expect("delivered");
+    assert_eq!(data_len(out), LARGE);
+    assert!(t0.elapsed() >= Duration::from_secs(30), "the link really was slow: {:?}", t0.elapsed());
+    assert_eq!(host.connects().len(), 1, "no heartbeat reconnect mid-frame");
+    assert!(!events.states().iter().any(|s| matches!(s, LinkState::Reconnecting { .. })), "{:?}", events.states());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_large_response_cut_mid_frame_resumes_and_arrives_on_the_slow_link() {
+    let host = FakeHost::new();
+    let faulty = FaultyTransport::new(host.clone());
+    let (client, events) = quick_client(&faulty).await;
+    faulty.throttle(Dir::ToClient, Some(SLOW_LINK));
+
+    let pending = spawn_request(&client, "big", json!({"bytes": LARGE}));
+    // About 750 KB in, the link drops.
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    assert!(!pending.is_finished());
+    faulty.sever();
+
+    // The resume's flush resends the whole frame, 40 s at this rate, before
+    // its Ack: the flush must wait it out.
+    let out = tokio::time::timeout(Duration::from_secs(300), pending).await.expect("in time").unwrap().expect("delivered after the resume");
+    assert_eq!(data_len(out), LARGE);
+    assert!(events.all().contains(&ClientEvent::Reconnected), "resumed: {:?}", events.states());
+    assert_eq!(host.generation(), 1, "the same daemon, never a fresh one");
+    assert_eq!(host.connects().len(), 2, "one reconnect, which held: {:?}", host.connects());
+    assert!(host.connects()[1].reconnect);
+    assert_eq!(host.applied().iter().filter(|a| a.cmd == "big").count(), 1, "answered from the replay buffer");
+    wait_state(&client, LinkState::Connected, Duration::from_secs(1)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_large_upload_on_a_slow_link_completes_without_a_reconnect() {
+    // Zed's timing this time: what the writer hands the carrier still has
+    // to drain from the carrier's buffer (1 MB here, an SSH channel's
+    // window on a host) with nothing to show for it, so only progress the
+    // writer sees can count. 4 MB at 50 KB/s is 80 s, well past five misses
+    // (about 50 s); the last 1 MB drains in 20 s of silence, inside them.
+    let host = FakeHost::new();
+    let faulty = FaultyTransport::new(host.clone());
+    let (client, events) = connected(Arc::new(faulty.clone()), "ws").await;
+    faulty.throttle(Dir::ToServer, Some(SLOW_LINK));
+
+    let t0 = Instant::now();
+    let text = "y".repeat(2 * LARGE);
+    let upload = client.request("fs_write_text", json!({"path": "/big", "text": text}));
+    let out = tokio::time::timeout(Duration::from_secs(300), upload).await.expect("in time").expect("written");
+    assert!(matches!(out, Outcome::Done(_)), "{out:?}");
+    assert!(t0.elapsed() >= Duration::from_secs(60), "the upload really was slow: {:?}", t0.elapsed());
+    assert_eq!(host.connects().len(), 1, "no heartbeat reconnect behind the upload");
+    assert_eq!(host.applied().len(), 1, "the upload ran once");
+    assert!(!events.states().iter().any(|s| matches!(s, LinkState::Reconnecting { .. })), "{:?}", events.states());
+}

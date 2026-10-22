@@ -9,7 +9,9 @@
 //! hut-core:
 //! - any command → `Response` of `{"cmd", "args", "generation"}`;
 //! - a command starting with `fail` → `Error` of `"<cmd> failed"`;
-//! - `slow` with `{"ms": n}` → the same `Response`, n ms later.
+//! - `slow` with `{"ms": n}` → the same `Response`, n ms later;
+//! - `big` with `{"bytes": n}` → `{"cmd", "data"}`, `data` n bytes long (a
+//!   large reply without a large request).
 //!
 //! Its connect follows `hut-server proxy`: a fresh connect kills any daemon
 //! and starts a new one (a new *generation*, with an empty replay buffer); a
@@ -611,6 +613,10 @@ fn handle(shared: &Arc<Mutex<HostState>>, id: u64, env: Envelope) {
             if req.cmd.starts_with("fail") {
                 let message = format!("{} failed", req.cmd);
                 reply(&mut st, env.id, Payload::Error(ErrorPayload { message, ..Default::default() }));
+            } else if req.cmd == "big" {
+                let n = args.get("bytes").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let body = serde_json::to_vec(&json!({ "cmd": "big", "data": "x".repeat(n) })).unwrap();
+                reply(&mut st, env.id, Payload::Response(Response { result: body }));
             } else if req.cmd == "slow" {
                 let ms = args.get("ms").and_then(Value::as_u64).unwrap_or(0);
                 let shared = shared.clone();
