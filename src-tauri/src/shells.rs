@@ -148,6 +148,14 @@ pub struct TmuxInfo {
     pub install_hint: String,
 }
 
+/// The deadline on the remote tmux questions a workspace waits on: the probe
+/// (with its config write), list-windows and capture-pane. A wedged tmux
+/// server — stuck on a client, or on a hung filesystem under `$HOME` — answers
+/// none of them while the SSH link stays perfectly healthy, and an unbounded
+/// exec held `hostReady`, and every terminal of the workspace behind it, for
+/// the rest of the run (ssh::EXEC_DEADLINE has the general case).
+const REMOTE_TMUX_DEADLINE: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// What decides the install command, as `key<TAB>value` lines: the kernel,
 /// every package manager present (searched beyond PATH, which is launchd's
 /// bare default for a GUI app), and how this user gets root. In a subshell so
@@ -313,7 +321,7 @@ pub fn tmux_capture_remote(
     history: Option<u32>,
 ) -> Result<String, String> {
     let body = remote_capture_body(&session, history)?;
-    let (out, err, code) = ssh_mgr.exec(&conn, &remote_tmux(&body))?;
+    let (out, err, code) = ssh_mgr.exec_within(&conn, &remote_tmux(&body), REMOTE_TMUX_DEADLINE)?;
     if code != 0 {
         let err = err.trim();
         return Err(if err.is_empty() { "tmux capture-pane failed".into() } else { err.to_string() });
@@ -672,7 +680,7 @@ pub fn tmux_probe_remote(
         socket: SOCKET.into(),
         ..Default::default()
     };
-    let Ok((out, _err, code)) = ssh_mgr.exec(&conn, &script) else {
+    let Ok((out, _err, code)) = ssh_mgr.exec_within(&conn, &script, REMOTE_TMUX_DEADLINE) else {
         return unavailable(install_hint_for(""));
     };
     let hint = install_hint_from(&out);
@@ -688,7 +696,7 @@ pub fn tmux_probe_remote(
         // term.hut started — as tmux_style does locally at every launch, so
         // the panes about to attach get today's settings, not that server's.
         let body = remote_write_and_load_conf(&style, version.as_deref().unwrap_or(""));
-        let _ = ssh_mgr.exec(&conn, &remote_tmux(&body));
+        let _ = ssh_mgr.exec_within(&conn, &remote_tmux(&body), REMOTE_TMUX_DEADLINE);
     }
     TmuxInfo {
         // Same rule as the local probe: a binary that will not name its
@@ -730,7 +738,7 @@ pub fn tmux_list_remote(
     conn: crate::ssh::SshConn,
 ) -> Result<String, String> {
     let ls = format!("T list-windows -a -F {}", sh_quote(LIST_FORMAT));
-    let (out, err, code) = ssh_mgr.exec(&conn, &remote_tmux(&ls))?;
+    let (out, err, code) = ssh_mgr.exec_within(&conn, &remote_tmux(&ls), REMOTE_TMUX_DEADLINE)?;
     if code != 0 {
         let err = err.trim();
         if no_server(err) {

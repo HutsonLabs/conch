@@ -545,6 +545,12 @@ impl ScpReplies {
 /// as both EOF and the status have arrived (a server that never sends Close
 /// promptly still gets its answer). A Close with no status is 0: nothing to
 /// say otherwise.
+///
+/// The channel just ending — `wait()` returning None, no Close and no status
+/// — is not an answer at all: the connection died mid-command. That used to
+/// finish as the partial output with exit 0, so a dropped `tmux list-windows`
+/// read as "no windows", a cut-off install probe as "no usable $HOME" and a
+/// truncated verify as a hash mismatch. `finish` calls it an error now.
 #[derive(Default)]
 pub(crate) struct ExecFold {
     out: Vec<u8>,
@@ -552,6 +558,7 @@ pub(crate) struct ExecFold {
     code: i32,
     eof: bool,
     status: bool,
+    closed: bool,
 }
 
 impl ExecFold {
@@ -565,20 +572,81 @@ impl ExecFold {
                 self.status = true;
             }
             ChannelMsg::Eof => self.eof = true,
-            ChannelMsg::Close => return true,
+            ChannelMsg::Close => {
+                self.closed = true;
+                return true;
+            }
             _ => {}
         }
         self.eof && self.status
     }
 
-    pub(crate) fn finish(self) -> (String, String, i32) {
-        (
+    /// (stdout, stderr, exit code), or the connection lost before the
+    /// command said how it ended (no Close, no exit status).
+    pub(crate) fn finish(self) -> Result<(String, String, i32), String> {
+        if !self.closed && !self.status {
+            return Err("connection lost".to_string());
+        }
+        Ok((
             String::from_utf8_lossy(&self.out).into_owned(),
             String::from_utf8_lossy(&self.err).into_owned(),
             self.code,
-        )
+        ))
     }
 }
+
+/// A channel that is closed when this goes out of scope, whichever way it
+/// goes: an `?`, a deadline that drops the future holding it, a kill.
+///
+/// Dropping a russh `Channel` sends no close, so every early return used to
+/// leave the channel open on the server until the whole connection went —
+/// and sshd's MaxSessions (10 by default) counts them. A few leaked channels
+/// plus a workspace's terminals and the host refused the next one, so the
+/// proxy could never be reopened. The close is sent in the background and
+/// bounded (CLOSE_WAIT): on a dead link it has nowhere to go.
+pub(crate) struct Closing(Option<Channel<client::Msg>>);
+
+impl Closing {
+    pub(crate) fn new(channel: Channel<client::Msg>) -> Self {
+        Closing(Some(channel))
+    }
+
+    /// The channel itself, for a caller that takes over closing it.
+    pub(crate) fn keep(mut self) -> Channel<client::Msg> {
+        self.0.take().expect("a Closing always holds its channel until kept or dropped")
+    }
+}
+
+impl std::ops::Deref for Closing {
+    type Target = Channel<client::Msg>;
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref().expect("a Closing always holds its channel until kept or dropped")
+    }
+}
+
+impl std::ops::DerefMut for Closing {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0.as_mut().expect("a Closing always holds its channel until kept or dropped")
+    }
+}
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        if let Some(channel) = self.0.take() {
+            spawn_detached(async move {
+                let _ = tokio::time::timeout(CLOSE_WAIT, channel.close()).await;
+            });
+        }
+    }
+}
+
+/// The deadline on a one-shot `exec` unless the caller names its own
+/// (`exec_within`). Without one, a command that hangs on a healthy link — a
+/// wedged tmux server stuck on a client, a hung filesystem under
+/// `$HOME/.term-hut`, a binary's `version` that never returns — parked its
+/// caller forever while keepalives kept passing, and with it whatever
+/// awaited it (a workspace's `hostReady`, so no terminal ever opened).
+pub(crate) const EXEC_DEADLINE: Duration = Duration::from_secs(30);
 
 /// Why `SshManager::open_exec` has no channel: the host couldn't be dialed,
 /// or the connection is up and the channel (or its exec) was refused.
@@ -811,33 +879,48 @@ impl SshManager {
     // One-shot command. Returns (stdout, stderr, exit_code). Used by the fs and
     // git phases for their remote equivalents, and by the remote half of
     // persistent shells (shells.rs) to probe, list and reap tmux windows.
+    // Bounded by EXEC_DEADLINE; a lost connection is an error, never a
+    // partial answer with exit 0 (ExecFold).
     pub fn exec(&self, conn: &SshConn, cmd: &str) -> Result<(String, String, i32), String> {
-        block_on(self.exec_inner(conn, cmd))
+        self.exec_within(conn, cmd, EXEC_DEADLINE)
     }
 
-    async fn exec_inner(&self, conn: &SshConn, cmd: &str) -> Result<(String, String, i32), String> {
+    /// `exec` with its own deadline: shorter for the questions a workspace
+    /// waits on (the tmux probe, list and capture), longer for a host-side
+    /// download. On expiry the channel is closed and the call fails "timed
+    /// out". The dial, if one is needed first, isn't counted: it has its own
+    /// CONNECT_TIMEOUT.
+    pub fn exec_within(&self, conn: &SshConn, cmd: &str, deadline: Duration) -> Result<(String, String, i32), String> {
+        block_on(self.exec_inner(conn, cmd, deadline))
+    }
+
+    async fn exec_inner(&self, conn: &SshConn, cmd: &str, deadline: Duration) -> Result<(String, String, i32), String> {
         let link = self.connection(conn).await?;
-        let mut channel = link
-            .handle
-            .channel_open_session()
-            .await
-            .map_err(|e| e.to_string())?;
-        channel.exec(true, cmd).await.map_err(|e| e.to_string())?;
-        // The kill signal ends the wait as a lost connection: a ⌘⇧R mustn't
-        // leave a command parked on the session it just dropped.
-        let killed = link.kill.fired();
-        tokio::pin!(killed);
-        let mut fold = ExecFold::default();
-        loop {
-            tokio::select! {
-                msg = channel.wait() => match msg {
-                    Some(msg) => if fold.push(msg) { break },
-                    None => break,
-                },
-                () = &mut killed => return Err("connection lost".to_string()),
+        let run = async {
+            let mut channel = Closing::new(link.handle.channel_open_session().await.map_err(|e| e.to_string())?);
+            channel.exec(true, cmd).await.map_err(|e| e.to_string())?;
+            // The kill signal ends the wait as a lost connection: a ⌘⇧R mustn't
+            // leave a command parked on the session it just dropped.
+            let killed = link.kill.fired();
+            tokio::pin!(killed);
+            let mut fold = ExecFold::default();
+            loop {
+                tokio::select! {
+                    msg = channel.wait() => match msg {
+                        Some(msg) => if fold.push(msg) { break },
+                        None => break,
+                    },
+                    () = &mut killed => return Err("connection lost".to_string()),
+                }
             }
+            fold.finish()
+        };
+        // On expiry `run` is dropped, and its Closing with it: the channel is
+        // closed rather than left running on the host.
+        match tokio::time::timeout(deadline, run).await {
+            Ok(done) => done,
+            Err(_) => Err(format!("timed out after {}s", deadline.as_secs())),
         }
-        Ok(fold.finish())
     }
 
     // Long-lived stdio channel (doctor's proxy session). Caller drives it
@@ -2167,7 +2250,7 @@ mod exec_fold_tests {
         assert!(!f.push(ChannelMsg::Eof));
         // Both halves in: done, without waiting for Close.
         assert!(f.push(ChannelMsg::ExitStatus { exit_status: 1 }));
-        assert_eq!(f.finish(), ("out".into(), String::new(), 1));
+        assert_eq!(f.finish(), Ok(("out".into(), String::new(), 1)));
     }
 
     #[test]
@@ -2175,7 +2258,7 @@ mod exec_fold_tests {
         let mut f = ExecFold::default();
         assert!(!f.push(ChannelMsg::ExitStatus { exit_status: 3 }));
         assert!(f.push(ChannelMsg::Eof));
-        assert_eq!(f.finish().2, 3);
+        assert_eq!(f.finish().unwrap().2, 3);
     }
 
     #[test]
@@ -2183,7 +2266,20 @@ mod exec_fold_tests {
         let mut f = ExecFold::default();
         f.push(ChannelMsg::ExtendedData { data: bytes::Bytes::from_static(b"warn"), ext: 1 });
         assert!(f.push(ChannelMsg::Close));
-        assert_eq!(f.finish(), (String::new(), "warn".into(), 0));
+        assert_eq!(f.finish(), Ok((String::new(), "warn".into(), 0)));
+    }
+
+    #[test]
+    fn a_channel_that_just_ends_is_a_lost_connection_not_exit_zero() {
+        // Output, maybe EOF, then `wait()` returns None: no status, no close.
+        let mut f = ExecFold::default();
+        assert!(!f.push(data("partial")));
+        assert!(!f.push(ChannelMsg::Eof));
+        assert_eq!(f.finish(), Err("connection lost".to_string()));
+        // A status without the close is still an answer.
+        let mut f = ExecFold::default();
+        assert!(!f.push(ChannelMsg::ExitStatus { exit_status: 2 }));
+        assert_eq!(f.finish().unwrap().2, 2);
     }
 }
 
@@ -2453,7 +2549,7 @@ mod pool_tests {
 
         // And a command that never answers.
         let (m, c) = (mgr.clone(), conn.clone());
-        let exec = tokio::spawn(async move { m.exec_inner(&c, "sleep").await });
+        let exec = tokio::spawn(async move { m.exec_inner(&c, "sleep", EXEC_DEADLINE).await });
         assert!(eventually(Duration::from_secs(5), || server.stats.channels() == 2).await);
         assert_eq!(server.stats.conns(), 1);
 
@@ -2471,7 +2567,7 @@ mod pool_tests {
 
         // The next command dials a fresh connection.
         let (m, c) = (mgr.clone(), conn.clone());
-        let out = tokio::spawn(async move { m.exec_inner(&c, "echo again").await }).await.unwrap();
+        let out = tokio::spawn(async move { m.exec_inner(&c, "echo again", EXEC_DEADLINE).await }).await.unwrap();
         assert_eq!(out.unwrap().0, "again");
         assert_eq!(server.stats.dials(), 2);
     }
@@ -2538,6 +2634,39 @@ mod pool_tests {
         assert!(mgr.gate(&conn.key()).shared_failure(Instant::now()).is_none());
     }
 
+    /// A command that never finishes on a healthy link (#9) fails at its
+    /// deadline, and its channel is closed on the host rather than left
+    /// counting against MaxSessions.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn exec_gives_up_at_its_deadline_and_closes_the_channel() {
+        let server = TestServer::start(10).await;
+        let (mgr, conn) = (Arc::new(SshManager::default()), server.conn());
+        let started = Instant::now();
+        let (m, c) = (mgr.clone(), conn.clone());
+        let out = tokio::spawn(async move { m.exec_inner(&c, "sleep", Duration::from_secs(1)).await }).await.unwrap();
+        assert_eq!(out, Err("timed out after 1s".to_string()));
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        assert!(
+            eventually(Duration::from_secs(2), || server.stats.channels() == 0).await,
+            "the timed-out channel is still open on the host"
+        );
+        // The connection itself is fine, and still pooled.
+        let (m, c) = (mgr.clone(), conn.clone());
+        let out = tokio::spawn(async move { m.exec_inner(&c, "exit 3", EXEC_DEADLINE).await }).await.unwrap();
+        assert_eq!(out.unwrap().2, 3);
+        assert_eq!(server.stats.dials(), 1);
+    }
+
+    /// The transport dying mid-command is an error, never `Ok(.., 0)` (#9).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_connection_lost_mid_exec_is_an_error() {
+        let server = TestServer::start(10).await;
+        let (mgr, conn) = (Arc::new(SshManager::default()), server.conn());
+        let (m, c) = (mgr.clone(), conn.clone());
+        let out = tokio::spawn(async move { m.exec_inner(&c, "die", EXEC_DEADLINE).await }).await.unwrap();
+        assert!(out.is_err(), "{out:?}");
+    }
+
     /// Without a pooled connection, a probe seeds the pool.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_probe_seeds_an_empty_pool() {
@@ -2549,7 +2678,7 @@ mod pool_tests {
         assert!(matches!(probe.diagnosis, Diagnosis::Ok { .. }));
         assert!(mgr.pooled(&conn.key()).is_some());
         let (m, c) = (mgr.clone(), conn.clone());
-        let out = tokio::spawn(async move { m.exec_inner(&c, "echo hi").await }).await.unwrap();
+        let out = tokio::spawn(async move { m.exec_inner(&c, "echo hi", EXEC_DEADLINE).await }).await.unwrap();
         assert_eq!(out.unwrap().0, "hi");
         assert_eq!(server.stats.dials(), 1);
     }
