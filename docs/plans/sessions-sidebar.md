@@ -32,12 +32,33 @@ Built test-first; the mockup is deleted (it lives on at `f4d14f9`).
   pane's screen with the existing read-only `tmux_capture` (history 0): the
   permission dialog's header and command → *waiting* + the ask; "esc to
   interrupt" → *working*, with running `Task(`s (or "Waiting on N subagents")
-  as the count; an idle screen ending in "API Error" or a dead pane →
+  as the count; a background workflow's progress line in the footer under
+  the prompt (`◯ name ▰▱… 3/11 · 7m08s`) → *working* too, a progress row on
+  the card, and its unfinished agents in the count — a Stream fanned out to
+  subagents leaves the prompt idle and has no interrupt hint; an idle screen
+  ending in "API Error" or a dead pane →
   *error*; a BEL on its tab or activity in the last 10 min → *finished*; else
   *idle*. No new backend command; the listing gained the pane's own title
   (`pane_title`, hut-core `SESSIONS_FORMAT`) so a shell no tab shows still
   gets its task name. Detached `th agent run` agents (`agents_list`) are not
   cards yet.
+- **Claude Code's own files, where they reach** (`hut_core::claude_state`, the
+  local `claude_state` command). `~/.claude/sessions/<pid>.json` is one live
+  process: its *current* cwd (it follows the session into a worktree),
+  busy/idle, name, kind and job; `jobs/<id>/state.json` a background job's
+  one-line detail; `projects/…/<sessionId>/subagents/workflows/<wf>/
+  journal.jsonl` a workflow's agents (`started` / `result`) and each agent's
+  worktree (`agent-<id>.meta.json`). A pane matches its session through the
+  process tree — the pane's shell is an ancestor of the `claude` whose pid
+  names the file; a `claude agents` client (the fleet view showing a
+  background job) by the session name in its title, the one whose repo is
+  the pane's directory first. Each cwd goes through `git rev-parse` to its
+  repo and, in a linked worktree, that worktree and branch, so a card shows
+  `⑂ worktree` and a session no pane shows is still a card ("background")
+  under the project holding its repo. Busy or a running workflow → *working*;
+  the ask still comes off the screen. SSH hosts, and anything the files don't
+  match, keep the screen reading below. Not a documented interface: every
+  read is forgiving and falls back.
 - Rules: `ui/src/agentSessions.js` (pinned by `ui/test/agentSessions.test.js`);
   the view: `ui/src/agentSessionsUi.js`; wiring: `tree.js` `setView`;
   segment and root: `index.html`; options: `settings.js` `sessions*`;

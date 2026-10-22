@@ -2594,6 +2594,15 @@ fn spawn_manual_update_check(app: &tauri::AppHandle) {
     });
 }
 
+/// What the Claude Code processes on this machine are doing, from the CLI's
+/// own files (hut_core::claude_state), for the Sessions sidebar. `pane_pids`
+/// are the tmux panes' shell pids to resolve to the claude under each.
+#[tauri::command(async)]
+fn claude_state(pane_pids: Vec<u32>) -> hut_core::claude_state::ClaudeState {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+    hut_core::claude_state::claude_state(&home, &pane_pids)
+}
+
 /// Manual check for any frontend surface. Fire-and-forget: every outcome
 /// arrives as a native dialog, so there's nothing to return.
 #[tauri::command]
@@ -3086,6 +3095,7 @@ pub fn run() {
             scratch::scratch_write,
             fonts::font_faces,
             fonts::font_families,
+            claude_state,
             web::serve_status,
             update_check,
             update_status,

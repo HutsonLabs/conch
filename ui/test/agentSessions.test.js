@@ -6,6 +6,7 @@
 import { test, expect } from "bun:test";
 import {
   readScreen, cardStatus, sessionCards, orderCards, filterCards, waitingCount, groupCards, sessionName, askText,
+  matchClaude, claudeStreams, claudeWhere, placeFor, backgroundCards, elapsed,
   STATUS_LABEL,
 } from "../src/agentSessions.js";
 
@@ -90,6 +91,41 @@ test("working: the spinner's interrupt hint; subagents: running Tasks, not finis
   expect(readScreen("✶ Waiting on 3 subagents… (esc to interrupt)").subagents).toBe(3);
   // An idle screen runs nothing, whatever its history says.
   expect(readScreen(WORKING.replace("esc to interrupt", "")).subagents).toBe(0);
+});
+
+// An idle prompt with a workflow fanned out behind it: the footer's progress
+// line is the only sign of work (no spinner, no interrupt hint).
+const STREAMING = [
+  "⏺ Workflow(Land the audit streams, one worktree agent per stream)",
+  "  ⎿  Running in background · /workflows to monitor and save",
+  "",
+  "✻ Waiting for 1 dynamic workflow to finish",
+  "─".repeat(40),
+  "❯ how are the streams doing?",
+  "─".repeat(40),
+  "  ⏵⏵ bypass permissions on · 13 shells · ↓ to manage",
+  "",
+  "  ◯ responsive-audit-streams  ▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱  2/11 · 7m08s · ↓ 1.4m tokens",
+].join("\n");
+
+test("streams: a footer workflow is work behind an idle prompt, with its progress", () => {
+  const s = readScreen(STREAMING);
+  expect(s.working).toBe(true);
+  expect(s.streams).toEqual([{ name: "responsive-audit-streams", done: 2, total: 11, elapsed: "7m08s" }]);
+  // Every agent in: still shown, no longer work.
+  const done = readScreen(STREAMING.replace("2/11", "11/11"));
+  expect(done.working).toBe(false);
+  expect(done.streams[0].done).toBe(11);
+  // A transcript quoting a progress line (a capture, a paste) is above the prompt.
+  const quoted = ["  ◯ other-run  ▱▱▱▱▱▱  0/4 · 1m02s", "❯ ", "  ⏵⏵ accept edits on"].join("\n");
+  expect(readScreen(quoted)).toMatchObject({ working: false, streams: [] });
+});
+
+test("cards: a stream's unfinished agents count as running subagents", () => {
+  const hosts = [{ conn: null, sessions: [{ session: "hut_s", project: "editor", command: "claude", window: "@1", activity: 0 }] }];
+  const [c] = sessionCards(hosts, new Map(), new Map([["|hut_s", STREAMING]]), () => "", () => "Local", 0);
+  expect(c).toMatchObject({ status: "working", subagents: 9 });
+  expect(c.streams).toHaveLength(1);
 });
 
 test("an API error at the end of an idle screen is an error", () => {
@@ -184,4 +220,100 @@ test("filter by name, project or host; the waiting count; groups by host in orde
   expect(filterCards(cards, "  ").length).toBe(3);
   expect(waitingCount(cards)).toBe(2);
   expect(groupCards(cards).map(([h, cs]) => [h, cs.map((c) => c.id)])).toEqual([["This Mac", ["1", "3"]], ["box", ["2"]]]);
+});
+
+// --- The CLI's own state (claude_state) ----------------------------------------
+
+const sess = (o) => ({
+  pid: 1, sessionId: "s1", name: null, kind: "interactive", status: "idle", cwd: "/r/app", updatedAt: 0,
+  jobId: null, jobState: null, jobDetail: null, repo: "/r/app", worktree: null, branch: "main", workflows: [], ...o,
+});
+const EDITOR = sess({
+  pid: 25698, sessionId: "ed", name: "editor", kind: "bg", status: "busy", cwd: "/r/editor", repo: "/r/editor",
+  jobDetail: "11 stream agents running; merging A→K after they report",
+  workflows: [{
+    id: "wf_1", name: "responsive-audit-streams", startedAt: 1_000, updatedAt: 2_000, finished: false,
+    agents: [
+      { id: "a1", label: "stream-a", phase: "Streams", done: true, worktree: "/r/editor/.worktrees/wf-0" },
+      { id: "a2", label: "stream-b", phase: "Streams", done: false, worktree: "/r/editor/.worktrees/wf-1" },
+      { id: "a3", label: "stream-c", phase: "Streams", done: false, worktree: null },
+    ],
+  }],
+});
+
+test("matching: a pane's own session by pid; a claude agents client by the name in its title, in its directory", () => {
+  const mine = sess({ pid: 46642, sessionId: "th", name: "term-hut-6f" });
+  const otherEditor = sess({ pid: 9, sessionId: "ed2", name: "editor", kind: "bg", cwd: "/r/elsewhere", repo: "/r/elsewhere", updatedAt: 99 });
+  const state = {
+    sessions: [mine, EDITOR, otherEditor],
+    panes: [
+      { panePid: 100, pid: 46642, sessionPid: 46642, client: false },
+      { panePid: 200, pid: 7497, sessionPid: null, client: true },
+      { panePid: 300, pid: 42954, sessionPid: null, client: true },
+    ],
+  };
+  expect(matchClaude({ pid: 100, cwd: "/r/app" }, "✳ anything", state)).toBe(mine);
+  // Two sessions named "editor": the one in the pane's directory, though the other is newer.
+  expect(matchClaude({ pid: 200, cwd: "/r/editor" }, "✳ editor", state)).toBe(EDITOR);
+  expect(matchClaude({ pid: 200, cwd: "/r/elsewhere" }, "✻ editor", state)).toBe(otherEditor);
+  // The fleet list shows no one session; a pane with no claude has none.
+  expect(matchClaude({ pid: 300, cwd: "/r/editor" }, "2 awaiting input · claude agents", state)).toBe(null);
+  expect(matchClaude({ pid: 400, cwd: "/r/editor" }, "✳ editor", state)).toBe(null);
+  expect(matchClaude({ pid: 200, cwd: "/r/editor" }, "✳ editor", null)).toBe(null);
+});
+
+test("a busy session or a running stream is working, whatever the screen says", () => {
+  const now = 10_000_000;
+  expect(cardStatus({ screen: null, claude: EDITOR, now })).toBe("working");
+  const idleStreaming = { ...EDITOR, status: "idle" };
+  expect(cardStatus({ claude: idleStreaming, now })).toBe("working");
+  const allIn = { ...idleStreaming, workflows: [{ ...EDITOR.workflows[0], agents: EDITOR.workflows[0].agents.map((a) => ({ ...a, done: true })) }] };
+  expect(cardStatus({ claude: allIn, activity: 0, now })).toBe("idle");
+  // The ask still comes from the screen, and outranks busy.
+  expect(cardStatus({ screen: { ask: { tool: "Bash" } }, claude: EDITOR, now })).toBe("waiting");
+});
+
+test("streams from the journal: progress, elapsed, and the agents still running with their worktrees", () => {
+  expect(claudeStreams(EDITOR, 1_000 + 428_000)).toEqual([{
+    name: "responsive-audit-streams", done: 1, total: 3, elapsed: "7m08s", live: true,
+    running: [{ label: "stream-b", worktree: "/r/editor/.worktrees/wf-1" }, { label: "stream-c", worktree: null }],
+  }]);
+  expect(elapsed(3_725_000)).toBe("1h02m");
+  expect(elapsed(9_000)).toBe("9s");
+});
+
+test("worktrees: a session in a linked worktree is filed under its repo's project", () => {
+  const wt = sess({
+    sessionId: "sp", name: "spaces", kind: "bg", status: "busy", cwd: "/r/spaces/.claude/worktrees/pocket-filter",
+    repo: "/r/spaces", worktree: "/r/spaces/.claude/worktrees/pocket-filter", branch: "worktree-pocket-filter",
+  });
+  expect(claudeWhere(wt)).toEqual({ worktree: "pocket-filter", branch: "worktree-pocket-filter", path: wt.worktree });
+  expect(claudeWhere(EDITOR)).toBe(null);
+  const places = [{ path: "/r", project: "root" }, { path: "/r/spaces", project: "spaces" }];
+  expect(placeFor(wt, places).project).toBe("spaces"); // the deepest project wins
+  // A worktree outside the project's folder still finds it through its repo.
+  expect(placeFor(sess({ cwd: "/tmp/wt-x", repo: "/r/spaces" }), places).project).toBe("spaces");
+  expect(placeFor(sess({ cwd: "/elsewhere", repo: null }), places)).toBe(null);
+});
+
+test("background cards: sessions no pane shows, in a project here; a matched one isn't repeated", () => {
+  const wt = sess({ sessionId: "sp", name: "spaces", kind: "bg", status: "busy", cwd: "/r/spaces/.claude/worktrees/p",
+    repo: "/r/spaces", worktree: "/r/spaces/.claude/worktrees/p", branch: "p", jobDetail: "fixing the filter" });
+  const stray = sess({ sessionId: "x", cwd: "/elsewhere", repo: null });
+  const state = { sessions: [EDITOR, wt, stray], panes: [] };
+  const places = [{ path: "/r/spaces", project: "spaces" }, { path: "/r/editor", project: "editor" }];
+  const got = backgroundCards(state, new Set(["ed"]), places, "Local", 10_000);
+  expect(got).toHaveLength(1);
+  expect(got[0]).toMatchObject({
+    id: "claude|sp", name: "spaces", status: "working", project: "spaces", background: true,
+    where: { worktree: "p", branch: "p" }, detail: "fixing the filter", host: "Local", shells: 0,
+  });
+});
+
+test("cards: a local pane matched to its session takes the files' streams over the screen's", () => {
+  const hosts = [{ conn: null, sessions: [{ session: "hut_e", project: "editor", command: "claude", window: "@1", pid: 200, cwd: "/r/editor", activity: 0, title: "✳ editor" }] }];
+  const state = { sessions: [EDITOR], panes: [{ panePid: 200, pid: 7497, sessionPid: null, client: true }] };
+  const [c] = sessionCards(hosts, new Map(), new Map([["|hut_e", "❯ "]]), () => "", () => "Local", 1_000 + 60_000, state);
+  expect(c).toMatchObject({ status: "working", claudeId: "ed", subagents: 2, detail: EDITOR.jobDetail });
+  expect(c.streams[0]).toMatchObject({ done: 1, total: 3, elapsed: "1m00s" });
 });

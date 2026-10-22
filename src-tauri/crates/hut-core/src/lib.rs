@@ -26,6 +26,7 @@
 pub mod agent_context;
 pub mod agents;
 pub mod claude_cli;
+pub mod claude_state;
 pub mod error;
 pub mod events;
 pub mod fs;

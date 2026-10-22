@@ -26,7 +26,7 @@ import { listSessions, projectFor, shellsReady } from "./shellPersist.js";
 import { focusShell, newTab, showShell, tmuxPanes } from "./terminals.js";
 import { agentOf } from "./agentIcons.js";
 import {
-  STATUS_LABEL, filterCards, groupCards, orderCards, sessionCards, waitingCount,
+  STATUS_LABEL, backgroundCards, filterCards, groupCards, orderCards, sessionCards, waitingCount,
 } from "./agentSessions.js";
 
 /// Re-read while the view is up; slower behind Files or Git, where only the
@@ -40,6 +40,8 @@ const CAPTURE_MS = 3000;
 // never the term.hut mark's >_ (owner comment on the mockup).
 const ROBOT = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7h10a2 2 0 0 1 2 2v1l1 1v3l-1 1v3a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-3l-1 -1v-3l1 -1v-1a2 2 0 0 1 2 -2z"/><path d="M10 16h4"/><circle cx="8.5" cy="11.5" r=".5" fill="currentColor"/><circle cx="15.5" cy="11.5" r=".5" fill="currentColor"/><path d="M9 7l-1 -4"/><path d="M15 7l1 -4"/></svg>';
 const WINDOW = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2z"/><path d="M6 8h.01"/><path d="M9 8h.01"/></svg>';
+// Tabler git-branch: a session working in a linked worktree.
+const BRANCH = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M7 6m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M17 6m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M7 8l0 8"/><path d="M9 18h6a2 2 0 0 0 2 -2v-5"/><path d="M14 14l3 -3l3 3"/></svg>';
 const MORE = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>';
 const CHEV = '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6l-6 6"/></svg>';
 
@@ -135,8 +137,14 @@ async function load() {
       const text = await capture(conn, s.session);
       if (text != null) screens.set(id, text);
     })));
+    const local = hosts.find((h) => !h.conn)?.sessions ?? [];
+    const claude = await claudeState(local.map((s) => s.pid).filter((p) => p != null));
     if (seq !== loadSeq) return;
-    cards = sessionCards(hosts, open, screens, connKey, (c) => (c ? connLabel(c) : localLabel()), Date.now());
+    const now = Date.now();
+    const shells = sessionCards(hosts, open, screens, connKey, (c) => (c ? connLabel(c) : localLabel()), now, claude);
+    const taken = new Set(shells.map((c) => c.claudeId).filter(Boolean));
+    const places = allAnchors().filter((a) => !a.connection && a.path).map((a) => ({ path: a.path, project: projectFor(a) ?? a.name }));
+    cards = [...shells, ...backgroundCards(claude, taken, places, localLabel(), now)];
     loaded = true;
     render();
   } catch {
@@ -144,6 +152,14 @@ async function load() {
   } finally {
     if (seq === loadSeq) schedule(shown ? SHOWN_MS : HIDDEN_MS);
   }
+}
+
+/// Claude Code's own state on this machine (hut_core::claude_state), or null
+/// when the app can't read it (an older backend, the browser preview): the
+/// cards then go by their screens alone.
+function claudeState(panePids) {
+  const ask = invoke("claude_state", { panePids });
+  return Promise.race([ask.catch(() => null), new Promise((r) => setTimeout(() => r(null), CAPTURE_MS))]);
 }
 
 /// The screen only (history 0): the prompt, the spinner and the last lines.
@@ -212,6 +228,44 @@ function render() {
   rootEl.querySelector(".scard.sel")?.scrollIntoView?.({ block: "nearest" });
 }
 
+/// A workflow's progress: its name, a bar of finished agents, the count and
+/// how long it has run; from the CLI's files, the agents still running under
+/// it, each with its worktree in the tooltip.
+function streamRow(st) {
+  const live = st.live ?? st.done < st.total;
+  const wrap = div("stream-wrap");
+  const r = div(`stream${live ? " live" : ""}`);
+  r.title = `${st.name}: ${st.done} of ${st.total} agents finished${st.elapsed ? ` · ${st.elapsed}` : ""}`;
+  const bar = el("span", "bar");
+  const fill = el("span", "fill");
+  fill.style.width = `${st.total ? (100 * st.done) / st.total : 0}%`;
+  bar.appendChild(fill);
+  r.append(el("span", "snm", st.name), bar, el("span", "n", `${st.done}/${st.total}`));
+  if (st.elapsed) r.appendChild(el("span", "t", st.elapsed));
+  wrap.appendChild(r);
+  if (st.running?.length) {
+    const who = div("stream-agents");
+    for (const a of st.running) {
+      const chip = el("span", "sa", a.label);
+      chip.title = a.worktree ? `${a.label} · ${a.worktree}` : a.label;
+      who.appendChild(chip);
+    }
+    wrap.appendChild(who);
+  }
+  return wrap;
+}
+
+/// A worktree's name and branch, under the card: where in its project the
+/// agent works.
+function whereRow(w) {
+  const r = div("where");
+  r.title = w.path;
+  r.innerHTML = BRANCH;
+  r.append(el("span", "wt", w.worktree));
+  if (w.branch && w.branch !== w.worktree) r.append(el("span", "br", w.branch));
+  return r;
+}
+
 function card(c) {
   const e = div(`scard ${c.status}${c.id === sel ? " sel" : ""}`);
   e.dataset.sid = c.id;
@@ -238,15 +292,18 @@ function card(c) {
 
   const l2 = div("l2");
   l2.appendChild(el("span", `chip ${c.status}`, STATUS_LABEL[c.status]));
-  if (!getSetting("sessionsGroup")) l2.appendChild(el("span", "host", c.host));
+  if (!getSetting("sessionsGroup")) l2.appendChild(el("span", "host", c.background ? `${c.host} · background` : c.host));
   l2.appendChild(el("span", "sp"));
   if (getSetting("sessionsShowCounts")) {
     const cnts = el("span", "cnts");
     if (c.subagents) cnts.appendChild(count("cnt live", ROBOT, c.subagents, `${c.subagents} subagent${c.subagents > 1 ? "s" : ""} running`));
-    cnts.appendChild(count("cnt", WINDOW, c.shells, `${c.shells} shell${c.shells > 1 ? "s" : ""} open`));
+    if (!c.background) cnts.appendChild(count("cnt", WINDOW, c.shells, `${c.shells} shell${c.shells > 1 ? "s" : ""} open`));
     l2.appendChild(cnts);
   }
   e.append(l1, l2);
+  if (c.where) e.appendChild(whereRow(c.where));
+  if (c.detail) e.appendChild(div("detail", c.detail));
+  for (const st of c.streams) e.appendChild(streamRow(st));
 
   if (c.ask && getSetting("sessionsShowAsk")) {
     const ask = div("ask");
@@ -383,6 +440,14 @@ function openTerminal(c) {
 }
 
 async function bringUp(c, focus) {
+  // No pane here shows a background session: its project, and how to reach it.
+  if (c.background) {
+    const anchor = anchorFor(c);
+    if (anchor && anchor.id !== activeAnchor()?.id) setActiveAnchor(anchor.id);
+    if (focus) toast(`“${c.name}” runs in the background — attach with claude agents`, "info");
+    else if (shown) rootEl.focus({ preventScroll: true });
+    return;
+  }
   let tab = liveTab(c);
   if (!tab) {
     const anchor = anchorFor(c);
@@ -447,6 +512,22 @@ const CSS = `
 #sessions-root .scard .ask:hover{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 50%,transparent)}
 #sessions-root .scard .ask code{font:0.6875rem var(--font-mono);color:var(--text);background:color-mix(in srgb,var(--text) 8%,transparent);padding:0 4px;border-radius:4px}
 #sessions-root .scard .ask .go{display:block;margin-top:3px;font-size:0.65625rem;color:var(--ctp-overlay1)}
+#sessions-root .scard .where{display:flex;align-items:center;gap:5px;margin:4px 0 0 16px;font:0.65625rem var(--font-mono);color:var(--ctp-overlay1);white-space:nowrap;min-width:0}
+#sessions-root .scard .where svg{width:11px;height:11px;flex:none}
+#sessions-root .scard .where .wt{color:var(--subtext);overflow:hidden;text-overflow:ellipsis;min-width:0}
+#sessions-root .scard .where .br{overflow:hidden;text-overflow:ellipsis;min-width:0}
+#sessions-root .scard .detail{margin:4px 0 0 16px;font-size:0.6875rem;color:var(--ctp-overlay2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#sessions-root .scard .stream-agents{display:flex;flex-wrap:wrap;gap:3px;margin:4px 0 0 16px}
+#sessions-root .scard .stream-agents .sa{font:0.625rem var(--font-mono);padding:0 5px;border-radius:4px;color:var(--subtext);background:color-mix(in srgb,var(--ctp-mauve) 14%,transparent)}
+#sessions-root .scard .stream{display:flex;align-items:center;gap:6px;margin:4px 0 0 16px;font:0.65625rem var(--font-mono);color:var(--ctp-overlay1);white-space:nowrap}
+#sessions-root .scard .stream .snm{flex:0 1 auto;min-width:0;max-width:45%;overflow:hidden;text-overflow:ellipsis;color:var(--subtext)}
+#sessions-root .scard .stream .bar{position:relative;flex:1 1 40px;min-width:28px;height:4px;border-radius:2px;overflow:hidden;background:color-mix(in srgb,var(--text) 12%,transparent)}
+#sessions-root .scard .stream .fill{position:absolute;inset:0 auto 0 0;border-radius:2px;background:var(--ctp-mauve);transition:width .4s}
+/* Running with nothing finished yet still moves: a sweep across the empty track. */
+#sessions-root .scard .stream.live .bar::after{content:"";position:absolute;inset:0;width:30%;background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--ctp-mauve) 60%,transparent),transparent);animation:hut-sweep 1.8s linear infinite}
+@keyframes hut-sweep{from{transform:translateX(-100%)}to{transform:translateX(340%)}}
+@media (prefers-reduced-motion: reduce){#sessions-root .scard .stream .bar::after{animation:none;display:none}}
+#sessions-root .scard .stream .n,#sessions-root .scard .stream .t{flex:none}
 #sessions-root .scard.waiting{background:color-mix(in srgb,var(--accent) 13%,transparent);box-shadow:inset 2px 0 0 var(--accent)}
 #sessions-root .scard.sel{background:var(--accent-sel)}
 #sessions-root .scard.idle{opacity:.62}

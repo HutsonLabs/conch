@@ -50,24 +50,55 @@ const CHOICE = /^(?:❯\s*)?\d+\.\s/;
 /// A screen line without the dialog's box edges and dashed rules.
 const clean = (line) => line.replace(/^[\s│]+|[\s│]+$/g, "").replace(/^[╌\s]+$/, "");
 
-/// What an agent's screen says: { working, ask, error, subagents }.
-///   working    the spinner's "esc to interrupt" (or cancel) is up
+/// What an agent's screen says: { working, ask, error, subagents, streams }.
+///   working    the spinner's "esc to interrupt" (or cancel) is up, or a
+///              stream is still running behind an idle prompt
 ///   ask        the permission prompt on screen, if it is the last thing
 ///              there: { tool, verb, target } (verb null: an unknown dialog,
 ///              target its question)
 ///   error      an idle screen ending in an API error
-///   subagents  running Tasks while working
+///   subagents  running Tasks while the spinner is up
+///   streams    the background workflows in the footer: [{ name, done,
+///              total, elapsed }]
 export function readScreen(text) {
   const raw = String(text ?? "").split("\n");
   const lines = raw.map(clean);
-  const working = /esc to (?:interrupt|cancel)/i.test(text ?? "");
+  const spinning = /esc to (?:interrupt|cancel)/i.test(text ?? "");
+  const streams = readStreams(lines);
+  const working = spinning || streams.some((s) => s.done < s.total);
   const tail = lines.filter(Boolean).slice(-12);
   return {
     working,
-    ask: working ? null : findAsk(raw, lines),
+    ask: spinning ? null : findAsk(raw, lines),
     error: !working && tail.some((l) => /API Error/.test(l)),
-    subagents: working ? countSubagents(lines) : 0,
+    subagents: spinning ? countSubagents(lines) : 0,
+    streams,
   };
+}
+
+/// A workflow's progress line in Claude Code's footer:
+///   ◯ responsive-audit-streams  ▱▱▱▱▰▰▱▱  3/11 · 7m08s · ↓ 1.4m tokens
+/// Its status glyph varies with the run's state, so any one is allowed.
+const STREAM = /^(?:\S\s+)?(\S.*?)\s+[▰▱]{3,}\s+(\d+)\/(\d+)(?:\s*·\s*(\d[\dhms]*))?/;
+
+/// The footer sits under the prompt box, so only lines below the last
+/// prompt count — a transcript that quotes a progress line (a capture, a
+/// paste) is above it. A dialog in place of the prompt hides the footer too.
+function readStreams(lines) {
+  let p = -1;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (/^❯/.test(lines[i])) {
+      p = i;
+      break;
+    }
+  }
+  if (p < 0) return [];
+  const out = [];
+  for (const l of lines.slice(p + 1)) {
+    const m = STREAM.exec(l);
+    if (m) out.push({ name: m[1], done: Number(m[2]), total: Number(m[3]), elapsed: m[4] ?? "" });
+  }
+  return out;
 }
 
 function findAsk(raw, lines) {
@@ -108,10 +139,13 @@ function countSubagents(lines) {
 /// One line for an ask: "Bash wants to run cargo publish -p provenance".
 export const askText = (ask) => (!ask ? "" : ask.verb ? `${ask.tool} wants to ${ask.verb} ${ask.target}` : ask.target);
 
-/// A card's status, from its window, its screen and its tab's BEL.
-export function cardStatus({ dead = false, screen = null, rang = false, activity = null, now }) {
+/// A card's status, from its window, its screen, its tab's BEL and — when
+/// the CLI's own state names its session — whether that session is busy or
+/// has a stream still running.
+export function cardStatus({ dead = false, screen = null, rang = false, activity = null, now, claude = null }) {
   if (dead || screen?.error) return "error";
   if (screen?.ask) return "waiting";
+  if (claude?.status === "busy" || claude?.workflows?.some(running)) return "working";
   if (screen?.working) return "working";
   if (rang) return "done";
   if (activity != null && now / 1000 - activity < RECENT_SECS) return "done";
@@ -126,13 +160,130 @@ export function sessionName(title, label, project) {
   return t;
 }
 
+// --- The CLI's own state (hut_core::claude_state) -----------------------------
+//
+// `claude_state` reads Claude Code's files on this machine: a session per
+// live process (its *current* cwd, busy/idle, name), a background job's
+// one-line detail, and each workflow's agents. It beats the screen wherever
+// it reaches — a Stream fanned out behind an idle prompt is busy there — and
+// the screen stays for what only it shows (the ask) and for SSH hosts.
+
+const running = (wf) => !wf.finished && (!wf.agents.length || wf.agents.some((a) => !a.done));
+
+const under = (dir, root) => !!dir && !!root && (dir === root || dir.startsWith(root.endsWith("/") ? root : `${root}/`));
+
+/// Does a session belong to this directory? Its repo (the main worktree's
+/// root) or its cwd, either side of the other: a pane in the repo root
+/// owns a session working in one of its worktrees.
+const sameTree = (sess, dir) =>
+  !!dir && [sess.repo, sess.cwd].some((d) => under(d, dir) || under(dir, d));
+
+/// The session a pane runs, or null.
+///
+/// A pane whose claude has a sessions file is that session — the process
+/// tree said so. A `claude agents` client shows one background job, named
+/// in its title; several sessions may carry a name, so the one in the
+/// pane's directory wins, then a background job (that's what clients show),
+/// then the most recently active. Its list view ("2 awaiting input · claude
+/// agents") shows no one session.
+export function matchClaude(s, title, state) {
+  const pane = state?.panes?.find((p) => p.panePid === s.pid);
+  if (!pane) return null;
+  const sessions = state.sessions ?? [];
+  if (pane.sessionPid != null) return sessions.find((x) => x.pid === pane.sessionPid) ?? null;
+  if (!pane.client) return null;
+  const name = String(title ?? "").replace(/^[^\p{L}\p{N}]+/u, "").trim().toLowerCase();
+  if (!name || /claude agents$/.test(name)) return null;
+  const score = (x) => (sameTree(x, s.cwd) ? 4 : 0) + (x.kind === "bg" ? 2 : 0);
+  return sessions
+    .filter((x) => x.name?.toLowerCase() === name)
+    .sort((a, b) => score(b) - score(a) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0] ?? null;
+}
+
+/// "7m08s", "1h02m": how long a stream has run.
+export function elapsed(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const pad = (n) => String(n).padStart(2, "0");
+  return h ? `${h}h${pad(m)}m` : m ? `${m}m${pad(s % 60)}s` : `${s}s`;
+}
+
+const base = (p) => String(p ?? "").replace(/\/+$/, "").split("/").pop();
+
+/// A session's workflows as the card's stream rows: progress, and the
+/// agents still running with the worktree each one works in.
+export const claudeStreams = (sess, nowMs) => (sess?.workflows ?? []).map((wf) => ({
+  name: wf.name,
+  done: wf.agents.filter((a) => a.done).length,
+  total: wf.agents.length,
+  elapsed: wf.startedAt ? elapsed(nowMs - wf.startedAt) : "",
+  running: wf.agents.filter((a) => !a.done).map((a) => ({ label: a.label ?? a.id, worktree: a.worktree ?? null })),
+  live: running(wf),
+}));
+
+/// Where a session works, when that isn't its repo's root: the linked
+/// worktree's name and branch — a worktree, filed under its project.
+export const claudeWhere = (sess) =>
+  sess?.worktree ? { worktree: base(sess.worktree), branch: sess.branch ?? null, path: sess.worktree } : null;
+
+/// The term.hut project a directory belongs to: the deepest local project
+/// holding the session's repo, else its cwd. `places`: `[{ path, project }]`.
+export function placeFor(sess, places) {
+  for (const dir of [sess.repo, sess.cwd]) {
+    const hit = (places ?? []).filter((p) => under(dir, p.path)).sort((a, b) => b.path.length - a.path.length)[0];
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/// Claude sessions no pane here shows — background jobs, a session in some
+/// other terminal — that work in one of this machine's projects (or one of
+/// its worktrees). Read-only, like every card: opening one switches to its
+/// project; the agent itself is attached with `claude agents`.
+export function backgroundCards(state, taken, places, label, nowMs) {
+  const cards = [];
+  for (const sess of state?.sessions ?? []) {
+    if (taken.has(sess.sessionId)) continue;
+    const place = placeFor(sess, places);
+    if (!place) continue;
+    const status = cardStatus({ claude: sess, activity: sess.updatedAt ? sess.updatedAt / 1000 : null, now: nowMs });
+    const streams = claudeStreams(sess, nowMs);
+    cards.push({
+      id: `claude|${sess.sessionId}`,
+      name: sess.name || base(sess.cwd),
+      status,
+      host: label,
+      hostKey: "",
+      conn: null,
+      project: place.project,
+      session: null,
+      window: null,
+      cwd: sess.cwd,
+      agent: "claude",
+      background: true,
+      activity: sess.updatedAt ? sess.updatedAt / 1000 : null,
+      shells: 0,
+      subagents: streams.reduce((n, st) => n + st.running.length, 0),
+      streams,
+      where: claudeWhere(sess),
+      detail: status === "working" ? sess.jobDetail ?? null : null,
+      claudeId: sess.sessionId,
+      ask: null,
+      tab: null,
+    });
+  }
+  return cards;
+}
+
 /// The cards, one per agent shell, in listing order.
 ///
 ///   hosts    listSessions(): `[{ conn, sessions: [TmuxSession] }]`
 ///   open     tmuxPanes(): `connKey|session` → `{ termId, title, live, rang }`
 ///   screens  `connKey|session` → that window's captured screen text
 ///   keyOf    anchors.connKey; labelOf: conn → the host's name
-export function sessionCards(hosts, open, screens, keyOf, labelOf, nowMs) {
+///   claude   claude_state() for this machine's panes, or null
+export function sessionCards(hosts, open, screens, keyOf, labelOf, nowMs, claude = null) {
   const cards = [];
   for (const { conn, sessions } of hosts ?? []) {
     const hostKey = conn ? keyOf(conn) : "";
@@ -148,7 +299,11 @@ export function sessionCards(hosts, open, screens, keyOf, labelOf, nowMs) {
       if (!AGENTS.has(agent)) continue;
       const text = screens?.get(id);
       const screen = typeof text === "string" ? readScreen(text) : null;
-      const status = cardStatus({ dead: s.dead, screen, rang: !!tab?.rang, activity: s.activity, now: nowMs });
+      // Only this machine's panes are in the process tree claude_state read.
+      const sess = conn ? null : matchClaude(s, title, claude);
+      const status = cardStatus({ dead: s.dead, screen, rang: !!tab?.rang, activity: s.activity, now: nowMs, claude: sess });
+      const fromFiles = sess?.workflows?.length ? claudeStreams(sess, nowMs) : null;
+      const streams = fromFiles ?? screen?.streams ?? [];
       cards.push({
         id,
         name: sessionName(title, terminalLook(s.command, title).label, s.project),
@@ -163,7 +318,12 @@ export function sessionCards(hosts, open, screens, keyOf, labelOf, nowMs) {
         agent,
         activity: s.activity,
         shells: list.filter((x) => x.project === s.project).length,
-        subagents: screen?.subagents ?? 0,
+        // A stream's unfinished agents run as subagents do, behind an idle prompt.
+        subagents: (screen?.subagents ?? 0) + streams.reduce((n, st) => n + Math.max(0, st.total - st.done), 0),
+        streams,
+        where: claudeWhere(sess),
+        detail: status === "working" ? sess?.jobDetail ?? null : null,
+        claudeId: sess?.sessionId ?? null,
         ask: status === "waiting" ? screen.ask : null,
         tab,
       });

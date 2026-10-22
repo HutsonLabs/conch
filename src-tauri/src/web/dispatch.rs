@@ -842,6 +842,7 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         )?),
         "font_faces" => j(crate::fonts::font_faces(arg(&a, "family")?)),
         "font_families" => j(crate::fonts::font_families()),
+        "claude_state" => j(crate::claude_state(arg(&a, "panePids")?)),
         "serve_status" => Ok(super::serve_status(app.clone())),
         "workspace_load" => j(crate::workspace::workspace_load(app.clone(), app.state())?),
         "workspace_update" => j(crate::workspace::workspace_update(
