@@ -198,10 +198,6 @@ const _: () = assert!(DROP_PART_LEN * 2 <= MAX_FRAME_LEN as u64);
 /// `Remedy::RestartServer` from the same count.
 pub use hut_client::WEDGED_TIMEOUTS;
 
-/// `Remedy::RestartServer`'s wire name: the daemon is killed and replaced by
-/// a fresh one, as an app restart would (#4).
-pub const RESTART_SERVER: &str = "restart_server";
-
 /// How long a command waits for a first connect in flight before it fails
 /// `Transient` "still connecting" (#12). Long enough for a first install
 /// over a slow uplink, so the commands a window sends at launch wait for
@@ -759,14 +755,14 @@ impl Sessions {
     }
 
     /// Run the remedy named `remedy` (a `hut_proto::Remedy` in its wire form,
-    /// `retry`, or by its variant name, `Retry`, or [`RESTART_SERVER`]) for
-    /// `conn`: `Retry` starts a new round of attempts (replacing a first
-    /// connect in flight, dropping a `Connected` link), Restart server makes
-    /// the next attempt a fresh daemon, `ReinstallServer` and `UploadInsteadOfDownload`
-    /// do too after discarding the verified binary (the latter installing by
-    /// upload from then on), `ShowServerLog` answers the daemon's log lines,
-    /// `CopyDiagnostics` the doctor report, `CopyInstallCommand` the install
-    /// command of the failed install.
+    /// `retry`, or by its variant name, `Retry`) for `conn`: `Retry` starts
+    /// a new round of attempts (replacing a first connect in flight,
+    /// dropping a `Connected` link), `RestartServer` (`restart_server`)
+    /// replaces the daemon with a fresh one, `ReinstallServer` and
+    /// `UploadInsteadOfDownload` do too after discarding the verified binary
+    /// (the latter installing by upload from then on), `ShowServerLog`
+    /// answers the daemon's log lines, `CopyDiagnostics` the doctor report,
+    /// `CopyInstallCommand` the install command of the failed install.
     pub async fn remedy(&self, conn: &SshConn, remedy: &str) -> Result<Value, String> {
         tracing::info!(host = %conn.host, remedy, "remedy");
         let Some(parsed) = parse_remedy(remedy) else { return Err(format!("unknown remedy: {remedy}")) };
