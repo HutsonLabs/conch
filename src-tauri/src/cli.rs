@@ -341,7 +341,7 @@ pub fn parse() -> Launch {
             RemoteAction::Doctor { host, opts, json } => exit_report(remote_doctor(&host, &opts, json)),
         },
         Cmd::Sessions(cmd) => match cmd.action {
-            None => exit_report(sessions_list(cmd.json)),
+            None => exit_report(shell_sessions_list(cmd.json)),
             Some(SessionsAction::Kill { sessions, project }) => {
                 exit_report(sessions_kill(&sessions, project.as_deref()))
             }
@@ -353,7 +353,7 @@ pub fn parse() -> Launch {
 
 /// `th sessions`: one line per shell — name, project, foreground program,
 /// pid, attached-or-not, cwd — or the JSON list.
-fn sessions_list(json: bool) -> Result<(), String> {
+fn shell_sessions_list(json: bool) -> Result<(), String> {
     let Some(list) = crate::shells::cli_sessions()? else {
         return Err("tmux is not installed: there are no persistent shells".into());
     };

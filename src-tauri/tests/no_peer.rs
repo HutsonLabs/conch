@@ -351,17 +351,45 @@ fn the_word_split_is_precise() {
 #[test]
 fn the_peer_module_is_gone() {
     assert!(!root().join("src/peer").exists(), "src-tauri/src/peer/ still exists");
-    let main = app_source("src/main.rs");
-    assert!(!main.code.contains("mod peer;"), "main.rs still declares mod peer");
+    for file in ["src/main.rs", "src/lib.rs"] {
+        assert!(!app_source(file).code.contains("mod peer;"), "{file} still declares mod peer");
+    }
 }
 
-/// Every name in main.rs's `generate_handler![…]`, with its path.
+/// Every name in lib.rs's `generate_handler![…]` lists, with its path. The
+/// registry moved there from main.rs when the app became a library (main.rs
+/// is the desktop binary's two-line entry point).
 fn tauri_commands() -> Vec<String> {
-    let main = app_source("src/main.rs");
-    let start = main.code.find("generate_handler![").expect("main.rs registers commands");
-    let body = &main.code[start + "generate_handler![".len()..];
-    let end = body.find(']').expect("the registry closes");
-    body[..end].split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+    let lib = app_source("src/lib.rs");
+    let mut out = Vec::new();
+    let mut rest = lib.code.as_str();
+    while let Some(start) = rest.find("generate_handler![") {
+        let body = &rest[start + "generate_handler![".len()..];
+        // `#[cfg(desktop)]` attributes sit inside the list, so its end is the
+        // `]` that brings the bracket depth back to zero, not the first one.
+        let mut depth = 1;
+        let end = body
+            .char_indices()
+            .find(|&(_, c)| {
+                depth += match c {
+                    '[' => 1,
+                    ']' => -1,
+                    _ => 0,
+                };
+                depth == 0
+            })
+            .expect("the registry closes")
+            .0;
+        out.extend(
+            body[..end]
+                .split(',')
+                .map(|s| s.lines().filter(|l| !l.trim_start().starts_with("#[")).collect::<String>().trim().to_string())
+                .filter(|s| !s.is_empty()),
+        );
+        rest = &body[end..];
+    }
+    assert!(!out.is_empty(), "lib.rs registers commands");
+    out
 }
 
 #[test]
