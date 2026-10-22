@@ -161,6 +161,98 @@ async fn a_fresh_daemon_has_lost_nothing_to_report() {
     assert!(lost(&events).is_empty(), "{:?}", events.all());
 }
 
+// ---- the event sink (#13) ------------------------------------------------------------------
+//
+// The sink is the app's code. It runs on its own thread, so a sink that
+// panics loses only its own event, and one that blocks holds up neither the
+// heartbeat nor the requests: the link must never be left `Connected` with
+// nothing reading it.
+
+/// Poll `cond` until it holds, failing after `max` of real time. The sink
+/// runs on a real thread, so the paused clock's instant auto-advance would
+/// outrun it: each poll also gives it a real millisecond.
+async fn wait_real(max: Duration, mut cond: impl FnMut() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + max;
+    while std::time::Instant::now() < deadline {
+        if cond() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+        tokio::task::yield_now().await;
+    }
+    cond()
+}
+
+/// A sink that records what it gets, after running `before` on each event.
+fn recording_sink(
+    before: impl Fn(&str) + Send + Sync + 'static,
+) -> (hut_client::EventSink, Arc<std::sync::Mutex<Vec<String>>>) {
+    let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let log = seen.clone();
+    let sink: hut_client::EventSink = Arc::new(move |name: &str, _payload: Value| {
+        before(name);
+        log.lock().unwrap().push(name.to_string());
+    });
+    (sink, seen)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_sink_that_panics_loses_one_event_and_the_link_stays_up() {
+    let host = FakeHost::new();
+    let (client, _events) = connected(Arc::new(host.clone()), "ws").await;
+    let (sink, seen) = recording_sink(|name| {
+        if name == "boom" {
+            panic!("the app's sink panicked");
+        }
+    });
+    client.set_event_sink(sink);
+
+    for name in ["a", "boom", "b"] {
+        host.push_event(name, json!({}));
+    }
+    assert!(wait_real(Duration::from_secs(5), || seen.lock().unwrap().len() == 2).await, "{:?}", seen.lock().unwrap());
+    assert_eq!(*seen.lock().unwrap(), vec!["a".to_string(), "b".to_string()], "only the panicking event is lost");
+
+    // The reader never noticed: requests are answered, pings keep going,
+    // and later events still arrive.
+    let out = client.request("fs_list", json!({})).await.expect("answered");
+    assert!(matches!(out, hut_client::Outcome::Done(_)));
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(client.state(), LinkState::Connected);
+    assert_eq!(host.connects().len(), 1, "no reconnect");
+    host.push_event("c", json!({}));
+    assert!(wait_real(Duration::from_secs(5), || seen.lock().unwrap().len() == 3).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_sink_that_blocks_stalls_neither_the_heartbeat_nor_requests() {
+    let host = FakeHost::new();
+    let (client, _events) = connected(Arc::new(host.clone()), "ws").await;
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = std::sync::Mutex::new(released);
+    let (sink, seen) = recording_sink(move |name| {
+        if name == "block" {
+            let _ = released.lock().unwrap().recv();
+        }
+    });
+    client.set_event_sink(sink);
+
+    host.push_event("block", json!({}));
+    host.push_event("after", json!({}));
+    // A minute on the paused clock: twelve heartbeat intervals.
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert!(host.pings().len() >= 10, "the heartbeat kept pinging: {} pings", host.pings().len());
+    let out = client.request("fs_list", json!({})).await.expect("answered while the sink is stuck");
+    assert!(matches!(out, hut_client::Outcome::Done(_)));
+    assert_eq!(client.state(), LinkState::Connected);
+    assert_eq!(host.connects().len(), 1, "no reconnect");
+    assert!(seen.lock().unwrap().is_empty(), "the sink is still stuck on its first event");
+
+    release.send(()).unwrap();
+    assert!(wait_real(Duration::from_secs(5), || seen.lock().unwrap().len() == 2).await);
+    assert_eq!(*seen.lock().unwrap(), vec!["block".to_string(), "after".to_string()], "in order, once each");
+}
+
 // ---- the real server ---------------------------------------------------------------------
 
 const WAIT: Duration = Duration::from_secs(15);

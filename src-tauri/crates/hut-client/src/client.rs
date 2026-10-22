@@ -301,6 +301,14 @@ pub type Rehydrator = Arc<dyn Fn(&Intent) -> (String, Value) + Send + Sync>;
 /// the order the daemon sent them. A sink rather than a `ClientEvent`: a
 /// language server's diagnostics can outpace any bounded channel, and a
 /// lagging subscriber must never lose the chip's state changes to it.
+///
+/// It runs on a thread of its own, never on the link's reader (#13): the
+/// reader also runs the heartbeat, so a sink that blocked would stall it,
+/// and one that panicked would end it without a word, leaving the link
+/// `Connected` with nothing reading. A panic drops that one event (it is
+/// logged) and the sink goes on with the next. Events still reach it once
+/// each and in order; a request's answer may overtake an event the daemon
+/// sent before it.
 pub type EventSink = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
 /// A rehydrator's request for the intent `key`.
@@ -526,7 +534,11 @@ impl RemoteClient {
     /// to subscribers as `ClientEvent::ServerEvent`. Events replayed after a resync are deduplicated
     /// like every envelope, so each reaches the sink once.
     pub fn set_event_sink(&self, sink: EventSink) {
-        self.shared.lock().event_sink = Some(sink);
+        let mut i = self.shared.lock();
+        i.event_sink = Some(sink);
+        // The next event starts a thread for the new sink; the old one
+        // finishes what it was handed and ends with its queue.
+        i.sink_queue = None;
     }
 
     /// Close the session: drop the connection and stop every task.
@@ -654,6 +666,9 @@ struct Inner {
     intents_unsent: bool,
     rehydrator: Option<Rehydrator>,
     event_sink: Option<EventSink>,
+    /// The queue to the thread running `event_sink`, started with the first
+    /// event it gets.
+    sink_queue: Option<std::sync::mpsc::Sender<(String, Value)>>,
     supervisor: Option<JoinHandle<()>>,
     closed: bool,
 }
@@ -696,6 +711,7 @@ impl Inner {
             intents_unsent: false,
             rehydrator: None,
             event_sink: None,
+            sink_queue: None,
             supervisor: None,
             closed: false,
         }
@@ -837,6 +853,8 @@ enum End {
     Heartbeat,
     /// Writing a frame failed.
     WriteFailed,
+    /// The reader stopped without saying why: it panicked, or was aborted.
+    ReaderGone,
 }
 
 /// Where the supervisor picks up.
@@ -1022,6 +1040,10 @@ impl Shared {
 
     /// Frames in, and the heartbeat, until the link breaks.
     async fn read_frames(self: Arc<Self>, id: u64, mut read: ReadHalf<Box<dyn ByteStream>>, end: mpsc::UnboundedSender<End>) {
+        // However the reader stops (a panic in its own code, or an abort
+        // that teardown didn't start), the supervisor hears of it: a link
+        // with no reader would stay `Connected` with nothing answered.
+        let end = EndGuard { end: Some(end) };
         let mut decoder = FrameDecoder::new();
         let mut buf = vec![0u8; 64 * 1024];
         let mut tick = tokio::time::interval(HEARTBEAT_TICK);
@@ -1039,7 +1061,7 @@ impl Shared {
                 _ = tick.tick() => (!self.on_tick(id)).then_some(End::Heartbeat),
             };
             if let Some(why) = broken {
-                let _ = end.send(why);
+                end.send(why);
                 return;
             }
         }
@@ -1103,16 +1125,25 @@ impl Shared {
             if i.live && i.replay.max_received().saturating_sub(i.ack_sent) >= ACK_EVERY {
                 i.send_ack();
             }
-            // Said unasked: an event, handed on as sent: to the sink when
-            // the caller set one (outside the lock: the sink is the caller's
-            // code), to subscribers otherwise. A payload that isn't JSON
-            // can't be re-emitted as the app's event, so it goes.
+            // Said unasked: an event, handed on as sent: to the sink's
+            // thread when the caller set one (the sink is the caller's code,
+            // see `EventSink`), to subscribers otherwise. A payload that
+            // isn't JSON can't be re-emitted as the app's event, so it goes.
             if let Some(Payload::Event(event)) = &env.payload {
-                let sink = i.event_sink.clone();
+                let queue = match i.event_sink.clone() {
+                    Some(sink) => {
+                        let workspace = &self.config.workspace;
+                        Some(i.sink_queue.get_or_insert_with(|| spawn_sink(workspace, sink)).clone())
+                    }
+                    None => None,
+                };
                 drop(guard);
                 if let Some(payload) = event.json() {
-                    match sink {
-                        Some(sink) => sink(&event.name, payload),
+                    match queue {
+                        // Only a sink thread that could not start is gone.
+                        Some(queue) => {
+                            let _ = queue.send((event.name.clone(), payload));
+                        }
                         None => self.emit(ClientEvent::ServerEvent { name: event.name.clone(), payload }),
                     }
                 }
@@ -1670,6 +1701,51 @@ impl Shared {
             }
         }
     }
+}
+
+/// The sending side of a link's `Ends`, held by its reader: dropped without
+/// having said why the link ended (the reader panicked, or was aborted), it
+/// says `ReaderGone`.
+struct EndGuard {
+    end: Option<mpsc::UnboundedSender<End>>,
+}
+
+impl EndGuard {
+    fn send(mut self, why: End) {
+        if let Some(end) = self.end.take() {
+            let _ = end.send(why);
+        }
+    }
+}
+
+impl Drop for EndGuard {
+    fn drop(&mut self) {
+        if let Some(end) = self.end.take() {
+            let _ = end.send(End::ReaderGone);
+        }
+    }
+}
+
+/// Start the thread that hands pushed events to `sink`, in order, until the
+/// queue's sender is dropped (the client, or a sink replacing this one). A
+/// thread rather than a task: a sink that blocks then holds up nothing of
+/// the runtime's. A panic loses only its own event.
+fn spawn_sink(workspace: &str, sink: EventSink) -> std::sync::mpsc::Sender<(String, Value)> {
+    let (tx, rx) = std::sync::mpsc::channel::<(String, Value)>();
+    let ours = workspace.to_string();
+    let workspace = ours.clone();
+    let started = std::thread::Builder::new().name("hut-client-events".into()).spawn(move || {
+        for (name, payload) in rx {
+            let call = std::panic::AssertUnwindSafe(|| sink(&name, payload));
+            if std::panic::catch_unwind(call).is_err() {
+                tracing::error!(workspace = %workspace, event = %name, "the event sink panicked; event dropped");
+            }
+        }
+    });
+    if let Err(e) = started {
+        tracing::error!(workspace = %ours, error = %e, "could not start the event sink thread");
+    }
+    tx
 }
 
 /// Sleep for `limit`, or forever without one.
