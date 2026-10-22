@@ -102,6 +102,12 @@ export const DEFAULTS = {
   // detached, and "default" (ask) parks it at its first tool call.
   agentPermMode: "acceptEdits",
   agentEffort: "medium",
+  // The sidebar's Sessions view (agentSessionsUi.js), from its ⋯ menu: cards
+  // under a header per server, the ask on a waiting card, and the robot
+  // (running subagents) and window (open shells) counts.
+  sessionsGroup: false,
+  sessionsShowAsk: true,
+  sessionsShowCounts: true,
   // ⌘F find bar toggles (findBar.js) — one set for the terminal and the editor
   // bars both. Persisted like any other preference so the bar reopens the way
   // it was left.

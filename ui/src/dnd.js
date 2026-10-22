@@ -41,11 +41,12 @@ function pasteIntoTerminal(paths) {
 // --- Drop-target resolution (shared by both mechanisms) -------------------
 
 /// The sidebar takes drops only while it's showing the file tree — the git
-/// view renders unrelated rows into the same-looking .tree-item markup. A
+/// view renders unrelated rows into the same-looking .tree-item markup, and
+/// Sessions has no folders to drop into. A
 /// peek (the closed sidebar slid out over the content) shows it too.
 const treeVisible = () =>
   (document.body.dataset.files === "on" || document.body.dataset.peek !== undefined) &&
-  document.getElementById("sidebar").dataset.view !== "git" &&
+  (document.getElementById("sidebar").dataset.view ?? "files") === "files" &&
   !!treeRootPath();
 
 /// What sits under a viewport point: a tree directory, the terminal, or

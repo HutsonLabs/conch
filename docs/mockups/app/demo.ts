@@ -219,6 +219,65 @@ function runCommand(line: string, cwd: string): string {
 
 type Shell = { id: string; cwd: string; line: string; gen: number; seq: number };
 
+/* ---- agent sessions: the sidebar's Sessions view ----
+   Made-up tmux windows running agents (the cast of the approved mockup,
+   docs/plans/sessions-sidebar.md), each with the screen tmux_capture would
+   return: one waiting on a permission prompt, two working with subagents,
+   one finished, one idle on this Mac, one errored on build-box. The remote
+   ones list once their host has been reached (open its project), as in the
+   app. Nothing here answers anything: the view only reads. */
+const RULE = "─".repeat(52);
+const SCREENS: Record<string, string> = {
+  hut_sh_cutrel: [
+    "✻ Cut the 26.10.33 release", "",
+    "⏺ Update(src-tauri/Cargo.toml)", '  ⎿  version = "26.10.32" → "26.10.33"',
+    "⏺ Bash(bun test ui/test)", "  ⎿  1688 pass, 0 fail", "",
+    RULE, " Bash command", "", "   scripts/publish-release.sh 26.10.33", "   Publish the signed dmg to Spaces", "",
+    " Do you want to proceed?", " ❯ 1. Yes", "   2. Yes, and don't ask again for scripts/publish-release.sh commands",
+    "   3. No, and tell Claude what to do differently (esc)",
+  ].join("\n"),
+  hut_sh_backoff: [
+    "✻ Fix ssh reconnect backoff", "",
+    "⏺ Read src-tauri/src/sessions.rs (412 lines)",
+    "⏺ Task(Explore: find every reconnect call site)", "  ⎿  Searching… (14 tool uses)",
+    "⏺ Task(Check keepalive defaults on Linux)", "  ⎿  Reading ssh_config(5)…", "",
+    "✶ Waiting on 2 subagents… (4m 12s · esc to interrupt)",
+  ].join("\n"),
+  hut_sh_notes: [
+    "✻ Draft 26.10.33 notes", "", "⏺ Write(CHANGELOG.md)", "  ⎿  Wrote 41 lines",
+    "⏺ Drafted the 26.10.33 notes in CHANGELOG.md. Ready for your read.", "", "> ",
+  ].join("\n"),
+  hut_sh_spacesci: ["⏺ Moved the nightly to the linux runners.", "", "> "].join("\n"),
+  hut_demo_sh_flake01: [
+    "⏺ Read the last 14 nightly runs from Spaces", "  ⎿  3 failures, all in ui/e2e/minimap.test.js",
+    "⏺ Task(Bisect the minimap flake)", "  ⎿  Running…", "⏺ Task(Replay run 1183)", "  ⎿  Running…",
+    "⏺ Task(Read the runner logs)", "  ⎿  Running…", "", "✶ Waiting on 3 subagents… (esc to interrupt)",
+  ].join("\n"),
+  hut_demo_sh_debsmoke: [
+    "⏺ Bash(scripts/smoke-deb.sh)", "  ⎿  Error: dpkg: dependency problems prevent configuration of term-hut",
+    "⏺ API Error: the run stopped after the failing step.", "", "> ",
+  ].join("\n"),
+};
+const ago = (s: number) => Math.floor(Date.now() / 1000) - s;
+const localWindows = () => {
+  const w = (session: string, project: string, command: string, secs: number, title: string | null, cwd: string) => ({
+    window: `@${session}`, session, project, dead: false, pid: 4000 + session.length, activity: ago(secs),
+    clients: 0, command, title, cwd,
+  });
+  return [
+    w("hut_sh_cutrel", "term-hut", "claude", 20, "✳ Cut the 26.10.33 release", REPO),
+    w("hut_sh_backoff", "term-hut", "2.1.296", 2, "✶ Fix ssh reconnect backoff", REPO),
+    w("hut_sh_cargo", "term-hut", "cargo", 30, null, REPO),
+    w("hut_sh_notes", "term-hut", "claude", 240, "✳ Draft 26.10.33 notes", REPO),
+    w("hut_sh_spacesci", "spaces", "claude", 3 * 3600, "✳ spaces ci", "/Users/hutson/code/spaces"),
+  ];
+};
+// LIST_FORMAT rows (shellReconcile.parseWindows), scoped to install "demo".
+const REMOTE_WINDOWS: Record<string, string> = {
+  studio: "@11\thut_demo_sh_flake01\texcali-rust\t0\tclaude\t/Users/hutson/code/excali-rust",
+  "build-box": "@21\thut_demo_sh_debsmoke\tapi\t0\tclaude\t/home/dev/code/api",
+};
+
 /* ---- the backend ---- */
 
 type Ctx = { emit: (event: string, payload: unknown) => void };
@@ -235,11 +294,17 @@ export function backend(ctx: Ctx) {
   const H: Record<string, (a: any) => unknown> = {
     font_faces: () => [],
     font_families: () => [],
-    tmux_probe: () => ({ available: false, install_hint: "", socket: "hut" }),
-    tmux_probe_remote: () => ({ available: false, install_hint: "", socket: "hut" }),
-    tmux_list: () => [],
-    tmux_list_remote: () => [],
-    tmux_sessions: () => [],
+    tmux_probe: () => ({ available: true, version: "3.5", install_hint: "", socket: "hut" }),
+    tmux_probe_remote: ({ conn }) => ({ available: conn?.host in REMOTE_WINDOWS, install_hint: "", socket: "hut" }),
+    tmux_list: () => "",
+    tmux_list_remote: ({ conn }) => REMOTE_WINDOWS[conn?.host] ?? "",
+    tmux_sessions: () => localWindows(),
+    tmux_capture: ({ session }) => SCREENS[session] ?? "",
+    tmux_capture_remote: ({ session }) => SCREENS[session] ?? "",
+    tmux_kill: () => null,
+    tmux_kill_remote: () => null,
+    tmux_style: () => null,
+    tmux_style_remote: () => null,
     app_version: () => "demo",
     install_id: () => "demo",
     update_check: () => null,

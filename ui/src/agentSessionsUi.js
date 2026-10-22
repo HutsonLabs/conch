@@ -1,0 +1,471 @@
+// The sidebar's Sessions view: the third segment after Files and Git, one
+// card per shell running an agent, on this Mac and on each SSH host already
+// reached (docs/plans/sessions-sidebar.md; the approved mockup, at f4d14f9, was
+// docs/mockups/agent-sidebar.html, at f4d14f9). The rules — which shells are sessions,
+// what a screen says, the order — are agentSessions.js's (pure, bun-tested);
+// this is the DOM and the IO.
+//
+// Read-only, by owner decision (2026-09-26, noAgentControl.test.js): the
+// listing is shellPersist.listSessions (tmux_sessions, the Shell sessions
+// panel's), each agent's screen is tmux_capture's, and nothing here answers a
+// prompt, stops an agent or removes one. A waiting card shows the ask and
+// says where to answer it: the session's own terminal, which ↵ (or a click on
+// the ask) opens.
+//
+// tree.js owns the segment and the filter bar and calls in here: showing the
+// view, the filter's text, the ⋯ menu and + (the ⌘⇧N new-agent dialog).
+import { invoke } from "./tauri.js";
+import { activeAnchor, allAnchors, connKey, localLabel, setActiveAnchor } from "./anchors.js";
+import { connLabel } from "./hostPaths.js";
+import { toast } from "./toast.js";
+import { div, el } from "./dom.js";
+import { showMenu, showMenuBelow } from "./menu.js";
+import { getSetting, setSettings } from "./settings.js";
+import { getUiState, saveUiState } from "./uistate.js";
+import { listSessions, projectFor, shellsReady } from "./shellPersist.js";
+import { focusShell, newTab, showShell, tmuxPanes } from "./terminals.js";
+import { agentOf } from "./agentIcons.js";
+import {
+  STATUS_LABEL, filterCards, groupCards, orderCards, sessionCards, waitingCount,
+} from "./agentSessions.js";
+
+/// Re-read while the view is up; slower behind Files or Git, where only the
+/// segment's waiting count shows.
+const SHOWN_MS = 4000;
+const HIDDEN_MS = 10000;
+/// A capture that hangs (a host gone to sleep) is a card without a screen.
+const CAPTURE_MS = 3000;
+
+// Tabler robot (outline): running subagents; Tabler app-window: open shells —
+// never the term.hut mark's >_ (owner comment on the mockup).
+const ROBOT = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7h10a2 2 0 0 1 2 2v1l1 1v3l-1 1v3a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-3l-1 -1v-3l1 -1v-1a2 2 0 0 1 2 -2z"/><path d="M10 16h4"/><circle cx="8.5" cy="11.5" r=".5" fill="currentColor"/><circle cx="15.5" cy="11.5" r=".5" fill="currentColor"/><path d="M9 7l-1 -4"/><path d="M15 7l1 -4"/></svg>';
+const WINDOW = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2z"/><path d="M6 8h.01"/><path d="M9 8h.01"/></svg>';
+const MORE = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>';
+const CHEV = '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6l-6 6"/></svg>';
+
+let rootEl = null;
+let countEl = null;
+let shown = false;
+let cards = [];
+let loaded = false;
+let query = "";
+let sel = null; // a card id
+let renaming = null; // a card id
+let timer = null;
+let loadSeq = 0;
+const folded = new Set(); // hosts whose group is shut
+
+const names = () => getUiState().sessionNames ?? {};
+
+/// Wire the view to its root and the segment's count. Starts the slow poll
+/// for the count straight away.
+export function initSessionsView() {
+  rootEl = document.getElementById("sessions-root");
+  countEl = document.getElementById("sessions-count");
+  if (!rootEl) return;
+  ensureStyles();
+  rootEl.tabIndex = 0;
+  rootEl.setAttribute("role", "listbox");
+  rootEl.setAttribute("aria-label", "Sessions");
+  rootEl.addEventListener("keydown", onKey);
+  render();
+  schedule(0);
+}
+
+/// tree.js setView: the Sessions view came up or went.
+export function showSessionsView(on) {
+  shown = on;
+  if (on) {
+    render();
+    schedule(0);
+  }
+}
+
+/// The filter bar's text, while Sessions shows.
+export function setSessionsFilter(q) {
+  query = q;
+  render();
+}
+export const sessionsFilter = () => query;
+
+/// ↵ in the filter: the first card's terminal.
+export function openFirstSession() {
+  const first = visible()[0];
+  if (first) openTerminal(first);
+}
+
+/// +: a new agent, from the app's own dialog (⌘⇧N).
+export function newSession() {
+  window.dispatchEvent(new CustomEvent("new-agent-open", { cancelable: true }));
+}
+
+/// ⋯: the view's options, kept with the other settings.
+export function sessionsMoreMenu(ev, btn) {
+  const opt = (label, key) => {
+    const flip = () => {
+      setSettings({ [key]: !getSetting(key) });
+      render();
+    };
+    return { label, run: flip, check: { on: !!getSetting(key), run: flip } };
+  };
+  showMenuBelow(ev, btn, [
+    opt("Group by server", "sessionsGroup"),
+    opt("Show the ask on waiting cards", "sessionsShowAsk"),
+    opt("Show subagent and shell counts", "sessionsShowCounts"),
+    "-",
+    { label: "New session…  ⌘⇧N", run: newSession },
+  ]);
+}
+
+function schedule(ms) {
+  clearTimeout(timer);
+  timer = setTimeout(load, ms);
+}
+
+async function load() {
+  const seq = ++loadSeq;
+  try {
+    await shellsReady();
+    const hosts = await listSessions();
+    const open = tmuxPanes();
+    const screens = new Map();
+    await Promise.all(hosts.flatMap(({ conn, sessions }) => sessions.map(async (s) => {
+      const id = `${conn ? connKey(conn) : ""}|${s.session}`;
+      if (s.dead || !agentOf(s.command, open.get(id)?.title || s.title || "")) return;
+      const text = await capture(conn, s.session);
+      if (text != null) screens.set(id, text);
+    })));
+    if (seq !== loadSeq) return;
+    cards = sessionCards(hosts, open, screens, connKey, (c) => (c ? connLabel(c) : localLabel()), Date.now());
+    loaded = true;
+    render();
+  } catch {
+    // Nothing here may throw into the sidebar: the next poll tries again.
+  } finally {
+    if (seq === loadSeq) schedule(shown ? SHOWN_MS : HIDDEN_MS);
+  }
+}
+
+/// The screen only (history 0): the prompt, the spinner and the last lines.
+function capture(conn, session) {
+  const ask = conn
+    ? invoke("tmux_capture_remote", { conn, session, history: 0 })
+    : invoke("tmux_capture", { session, history: 0 });
+  return Promise.race([ask.catch(() => null), new Promise((r) => setTimeout(() => r(null), CAPTURE_MS))]);
+}
+
+const withNames = (list) => {
+  const n = names();
+  return list.map((c) => (n[c.id] ? { ...c, name: n[c.id] } : c));
+};
+const visible = () => orderCards(filterCards(withNames(cards), query));
+
+function paintCount() {
+  if (!countEl) return;
+  const n = waitingCount(cards);
+  countEl.hidden = !n;
+  countEl.textContent = n ? String(n) : "";
+  const seg = document.getElementById("sessions-view");
+  if (seg) seg.title = n ? `Sessions · ${n} waiting on you` : "Sessions";
+}
+
+function render() {
+  paintCount();
+  if (!rootEl || !shown) return;
+  const list = visible();
+  if (sel && !list.some((c) => c.id === sel)) sel = null;
+  const hadFocus = rootEl.contains(document.activeElement);
+  rootEl.textContent = "";
+  if (!list.length) {
+    const msg = !loaded ? "Reading sessions…"
+      : cards.length ? "No session matches"
+      : "No sessions. A shell running Claude Code, Codex, Gemini or aider shows here — ⌘⇧N starts one.";
+    rootEl.appendChild(div("sessions-empty", msg));
+    return;
+  }
+  if (!getSetting("sessionsGroup")) {
+    for (const c of list) rootEl.appendChild(card(c));
+  } else {
+    for (const [host, members] of groupCards(list)) {
+      const shut = folded.has(host);
+      const g = div(`grp${shut ? "" : " open"}`);
+      g.title = `${shut ? "Show" : "Hide"} ${host}'s sessions`;
+      const chev = el("span", "chev");
+      chev.innerHTML = CHEV;
+      g.append(chev, el("span", "gname", host));
+      if (shut && members.some((c) => c.status === "waiting")) {
+        const dot = el("span", "ab waiting");
+        dot.title = "A session here is waiting on you";
+        g.appendChild(dot);
+      }
+      g.appendChild(el("span", "n", String(members.length)));
+      g.addEventListener("click", () => {
+        if (folded.has(host)) folded.delete(host);
+        else folded.add(host);
+        render();
+      });
+      rootEl.appendChild(g);
+      if (!shut) for (const c of members) rootEl.appendChild(card(c));
+    }
+  }
+  if (hadFocus && !rootEl.contains(document.activeElement)) rootEl.focus({ preventScroll: true });
+  rootEl.querySelector(".scard.sel")?.scrollIntoView?.({ block: "nearest" });
+}
+
+function card(c) {
+  const e = div(`scard ${c.status}${c.id === sel ? " sel" : ""}`);
+  e.dataset.sid = c.id;
+  e.setAttribute("role", "option");
+  e.setAttribute("aria-selected", String(c.id === sel));
+  e.title = `${c.project} · ${c.host}`;
+
+  const l1 = div("l1");
+  const dot = el("span", `ab ${c.status}`);
+  dot.title = STATUS_LABEL[c.status];
+  const nm = el("span", "nm");
+  if (renaming === c.id) nm.appendChild(renameInput(c));
+  else nm.textContent = c.name;
+  const more = el("button", "more");
+  more.title = "Session actions";
+  more.setAttribute("aria-label", "Session actions");
+  more.innerHTML = MORE;
+  more.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const r = more.getBoundingClientRect();
+    menu(c, r.left, r.bottom + 4);
+  });
+  l1.append(dot, nm, more);
+
+  const l2 = div("l2");
+  l2.appendChild(el("span", `chip ${c.status}`, STATUS_LABEL[c.status]));
+  if (!getSetting("sessionsGroup")) l2.appendChild(el("span", "host", c.host));
+  l2.appendChild(el("span", "sp"));
+  if (getSetting("sessionsShowCounts")) {
+    const cnts = el("span", "cnts");
+    if (c.subagents) cnts.appendChild(count("cnt live", ROBOT, c.subagents, `${c.subagents} subagent${c.subagents > 1 ? "s" : ""} running`));
+    cnts.appendChild(count("cnt", WINDOW, c.shells, `${c.shells} shell${c.shells > 1 ? "s" : ""} open`));
+    l2.appendChild(cnts);
+  }
+  e.append(l1, l2);
+
+  if (c.ask && getSetting("sessionsShowAsk")) {
+    const ask = div("ask");
+    if (c.ask.verb) {
+      ask.append(el("b", null, c.ask.tool), ` wants to ${c.ask.verb} `, el("code", null, c.ask.target));
+    } else {
+      ask.append(c.ask.target);
+    }
+    ask.appendChild(el("span", "go", "Answer it in the session's terminal ↵"));
+    ask.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      openTerminal(c);
+    });
+    e.appendChild(ask);
+  }
+
+  e.addEventListener("click", () => {
+    if (renaming === c.id) return;
+    rootEl.focus({ preventScroll: true });
+    select(c);
+  });
+  e.addEventListener("dblclick", () => openTerminal(c));
+  e.addEventListener("contextmenu", (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    menu(c, ev.clientX, ev.clientY);
+  });
+  return e;
+}
+
+function count(cls, icon, n, title) {
+  const s = el("span", cls);
+  s.title = title;
+  s.innerHTML = icon;
+  s.append(String(n));
+  return s;
+}
+
+function renameInput(c) {
+  const input = el("input");
+  input.value = c.name;
+  input.setAttribute("aria-label", "Session name");
+  let done = false;
+  const finish = (keep) => {
+    if (done) return;
+    done = true;
+    renaming = null;
+    if (keep) {
+      const next = { ...names() };
+      const v = input.value.trim();
+      if (v) next[c.id] = v;
+      else delete next[c.id];
+      saveUiState({ sessionNames: next });
+    }
+    render();
+    rootEl.focus({ preventScroll: true });
+  };
+  input.addEventListener("keydown", (ev) => {
+    ev.stopPropagation();
+    if (ev.key === "Enter") finish(true);
+    else if (ev.key === "Escape") finish(false);
+  });
+  input.addEventListener("blur", () => finish(true));
+  input.addEventListener("click", (ev) => ev.stopPropagation());
+  queueMicrotask(() => {
+    input.focus();
+    input.select();
+  });
+  return input;
+}
+
+/// The card's menu. Not here, by owner decision: stopping or removing a
+/// session — that is agent control (noAgentControl.test.js).
+function menu(c, x, y) {
+  sel = c.id;
+  render();
+  showMenu(x, y, [
+    { label: "Open terminal", run: () => openTerminal(c) },
+    { label: "Show changes", run: () => select(c).then(() => document.getElementById("git-toggle")?.click()) },
+    "-",
+    { label: "Rename…", run: () => { renaming = c.id; render(); } },
+    { label: "New shell in this session", run: () => select(c).then(() => newTab()) },
+  ]);
+}
+
+function onKey(ev) {
+  if (ev.target !== rootEl) return;
+  const list = visible();
+  const at = list.findIndex((c) => c.id === sel);
+  if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+    const next = list[Math.max(0, Math.min(list.length - 1, at + (ev.key === "ArrowDown" ? 1 : -1)))];
+    if (next) select(next);
+  } else if (ev.key === "Enter" && list[at]) {
+    openTerminal(list[at]);
+  } else return;
+  ev.preventDefault();
+  ev.stopPropagation();
+}
+
+/// The project's workspace for a card: the anchor whose tmux project and
+/// host are the card's.
+const anchorFor = (c) => allAnchors().find(
+  (a) => projectFor(a) === c.project && (a.connection ? connKey(a.connection) : "") === c.hostKey,
+);
+
+const liveTab = (c) => {
+  const t = tmuxPanes().get(c.id);
+  return t?.live ? t : null;
+};
+
+async function waitFor(fn, ms) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = fn();
+    if (v || Date.now() > end) return v;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+/// Make a card the current session: its project's workspace (the panel's
+/// tabs, the title bar's capsule, Files and Git follow the active anchor) and
+/// its agent's tab in front. The keyboard stays on the list.
+export function select(c) {
+  sel = c.id;
+  render();
+  return bringUp(c, false);
+}
+
+/// ↵ / the ask / Open terminal: the same, then the caret in the agent's shell.
+function openTerminal(c) {
+  sel = c.id;
+  render();
+  return bringUp(c, true);
+}
+
+async function bringUp(c, focus) {
+  let tab = liveTab(c);
+  if (!tab) {
+    const anchor = anchorFor(c);
+    if (!anchor) {
+      if (focus) toast(`No project here opens “${c.project}” — tmux -L hut attach -t ${c.project}`, "info");
+      return;
+    }
+    if (anchor.id !== activeAnchor()?.id) {
+      setActiveAnchor(anchor.id);
+      if (!focus && shown) rootEl.focus({ preventScroll: true });
+    }
+    tab = await waitFor(() => liveTab(c), 2000);
+  }
+  if (tab && focus) {
+    window.dispatchEvent(new CustomEvent("show-panel", { detail: "terminal" }));
+    focusShell(tab.termId);
+    return;
+  }
+  if (tab) showShell(tab.termId);
+  else if (focus) toast(`“${c.name}” isn't open in a tab here — tmux -L hut attach -t ${c.project}`, "info");
+  if (!focus && shown) rootEl.focus({ preventScroll: true });
+}
+
+// --- styles --------------------------------------------------------------------------------
+// Module-owned, like shellSessionsUi.js's: the cards (B3), the status dots
+// and chips, the counts and the server groups. The segment and the view's
+// root live in index.html with the rest of the sidebar shell.
+const CSS = `
+#sessions-root .sessions-empty{margin:1.125rem 0.625rem;font-size:0.75rem;color:var(--ctp-overlay1);text-align:center}
+#sessions-root .ab{width:8px;height:8px;border-radius:50%;flex:none;background:var(--ctp-surface2)}
+#sessions-root .ab.working{background:var(--green);animation:hut-breathe 1.6s ease-in-out infinite}
+#sessions-root .ab.waiting{background:var(--accent);animation:hut-pulse 1.2s ease-in-out infinite}
+#sessions-root .ab.done{background:var(--green)}
+#sessions-root .ab.error{background:var(--red)}
+#sessions-root .ab.idle{background:transparent;box-shadow:inset 0 0 0 1.5px var(--ctp-overlay1)}
+@keyframes hut-breathe{50%{opacity:.35}}
+@keyframes hut-pulse{0%,100%{box-shadow:0 0 0 0 color-mix(in srgb,var(--accent) 55%,transparent)}70%{box-shadow:0 0 0 5px transparent}}
+@media (prefers-reduced-motion: reduce){#sessions-root .ab{animation:none!important}}
+#sessions-root .chip{font:600 0.625rem var(--font-ui);padding:1px 7px;border-radius:99px;white-space:nowrap;flex:none}
+#sessions-root .chip.working,#sessions-root .chip.done{background:color-mix(in srgb,var(--green) 15%,transparent);color:var(--green)}
+#sessions-root .chip.waiting{background:color-mix(in srgb,var(--accent) 20%,transparent);color:var(--text)}
+#sessions-root .chip.error{background:color-mix(in srgb,var(--red) 16%,transparent);color:var(--red)}
+#sessions-root .chip.idle{background:color-mix(in srgb,var(--ctp-overlay1) 18%,transparent);color:var(--ctp-overlay2)}
+#sessions-root .cnts{display:flex;gap:8px;flex:none}
+#sessions-root .cnt{display:flex;align-items:center;gap:3px;font:0.6875rem var(--font-mono);color:var(--ctp-overlay1)}
+#sessions-root .cnt svg{width:13px;height:13px;display:block}
+#sessions-root .cnt.live{color:var(--subtext)}
+#sessions-root .scard{position:relative;border-radius:10px;padding:7px 9px 8px;margin:0 0 4px;color:var(--subtext);cursor:default}
+#sessions-root .scard:hover{background:color-mix(in srgb,var(--text) 5%,transparent)}
+#sessions-root .scard .l1{display:flex;align-items:center;gap:8px;white-space:nowrap}
+#sessions-root .scard .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--text);font-size:0.78125rem}
+#sessions-root .scard .nm input{width:100%;font-size:0.78125rem;border:0;outline:1px solid var(--accent);border-radius:4px;background:var(--bg);color:var(--text);padding:0 3px}
+#sessions-root .scard .more{opacity:0;width:20px;height:18px;border:0;background:none;padding:0;border-radius:5px;display:grid;place-items:center;color:var(--ctp-overlay2);margin:-2px -4px -2px 0;cursor:pointer}
+#sessions-root .scard .more svg{display:block}
+#sessions-root .scard:hover .more,#sessions-root .scard .more:focus-visible{opacity:1}
+#sessions-root .scard .more:hover{background:color-mix(in srgb,var(--text) 10%,transparent)}
+#sessions-root .scard .l2{display:flex;align-items:center;gap:8px;margin:3px 0 0 16px}
+#sessions-root .scard .host{font:0.65625rem var(--font-mono);color:var(--ctp-overlay1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+#sessions-root .scard .sp{flex:1}
+#sessions-root .scard .ask{margin:6px 0 0 16px;padding:6px 8px;border-radius:8px;background:color-mix(in srgb,var(--bg) 55%,transparent);
+  box-shadow:inset 0 0 0 1px var(--glass-edge);font-size:0.71875rem;color:var(--subtext);line-height:1.4;white-space:normal;cursor:pointer;overflow-wrap:anywhere}
+#sessions-root .scard .ask:hover{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 50%,transparent)}
+#sessions-root .scard .ask code{font:0.6875rem var(--font-mono);color:var(--text);background:color-mix(in srgb,var(--text) 8%,transparent);padding:0 4px;border-radius:4px}
+#sessions-root .scard .ask .go{display:block;margin-top:3px;font-size:0.65625rem;color:var(--ctp-overlay1)}
+#sessions-root .scard.waiting{background:color-mix(in srgb,var(--accent) 13%,transparent);box-shadow:inset 2px 0 0 var(--accent)}
+#sessions-root .scard.sel{background:var(--accent-sel)}
+#sessions-root .scard.idle{opacity:.62}
+#sessions-root .scard.idle.sel{opacity:1}
+#sessions-root:focus-visible .scard.sel{outline:2px solid var(--accent);outline-offset:-2px}
+#sessions-root .grp{display:flex;align-items:center;gap:6px;height:26px;margin:8px 0 2px;padding:0 9px;border-radius:7px;font:600 0.6875rem var(--font-ui);color:var(--ctp-overlay2);cursor:pointer}
+#sessions-root .grp:first-child{margin-top:0}
+#sessions-root .grp:hover{background:color-mix(in srgb,var(--text) 5%,transparent)}
+#sessions-root .grp .chev{width:12px;color:var(--ctp-overlay1);transition:transform .15s}
+#sessions-root .grp .chev svg{display:block}
+#sessions-root .grp.open .chev{transform:rotate(90deg)}
+#sessions-root .grp .n{margin-left:auto;font:700 0.625rem var(--font-mono);color:var(--ctp-overlay1)}
+#sessions-root .grp .ab{width:7px;height:7px}
+`;
+
+function ensureStyles() {
+  if (document.getElementById("agent-sessions-style")) return;
+  const s = document.createElement("style");
+  s.id = "agent-sessions-style";
+  s.textContent = CSS;
+  document.head.appendChild(s);
+}

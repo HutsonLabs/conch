@@ -37,6 +37,9 @@ import {
 import { filterMatch, typeAheadIndex, ancestorDirs } from "./treeFilter.js";
 import { makeTokenGate } from "./fsTokens.js";
 import { fileTooltip } from "./treeMeta.js";
+import {
+  initSessionsView, newSession, openFirstSession, sessionsFilter, sessionsMoreMenu, setSessionsFilter, showSessionsView,
+} from "./agentSessionsUi.js";
 
 /// Status-letter badge for one changed file (M/A/D/R/U).
 const gstatBadge = (st) => el("span", "gstat " + st.toLowerCase(), st);
@@ -1962,7 +1965,7 @@ function openTreeFilter() {
 /// The field names what it filters.
 function paintFilterPlaceholder() {
   if (!filterInput) return;
-  const what = sidebar.dataset.view === "git" ? "Filter changes" : "Filter files";
+  const what = { git: "Filter changes", sessions: "Filter sessions" }[sidebar.dataset.view] ?? "Filter files";
   filterInput.placeholder = what;
   filterInput.setAttribute("aria-label", what);
 }
@@ -2368,19 +2371,29 @@ export function initTree() {
   paintToggle(document.body.dataset.files === "on");
   initPeek();
 
-  // Two toolbar tabs swap the sidebar between the file tree and the
-  // changed-files view (data-view on #sidebar; CSS shows one root and hides
-  // the other). Both buttons stay visible whichever view is active.
+  // Three toolbar tabs swap the sidebar between the file tree, the
+  // changed-files view and the agent sessions (data-view on #sidebar; CSS
+  // shows one root and hides the others). All three stay visible whichever
+  // view is active. The filter bar serves all three; Sessions keeps its own
+  // query (agentSessionsUi.js), so the input swaps text on the way in and out.
   const filesView = document.getElementById("files-view");
   const gitToggle = document.getElementById("git-toggle");
+  const sessionsView = document.getElementById("sessions-view");
   const setView = (view) => {
+    const was = sidebar.dataset.view;
     sidebar.dataset.view = view;
-    filesView.classList.toggle("active", view !== "git");
+    filesView.classList.toggle("active", view === "files");
     gitToggle.classList.toggle("active", view === "git");
-    setPressed(filesView, view !== "git");
+    sessionsView?.classList.toggle("active", view === "sessions");
+    setPressed(filesView, view === "files");
     setPressed(gitToggle, view === "git");
+    if (sessionsView) setPressed(sessionsView, view === "sessions");
+    if (filterInput && (was === "sessions") !== (view === "sessions")) {
+      filterInput.value = view === "sessions" ? sessionsFilter() : filterQuery;
+    }
+    showSessionsView(view === "sessions");
     paintFilterPlaceholder();
-    if (view !== "git" && treeQuery !== filterQuery) syncTreeFilter(0);
+    if (view === "files" && treeQuery !== filterQuery) syncTreeFilter(0);
     if (view === "git") {
       renderGitView(); // show current data now; the poke's event repaints if stale
       pokeGit();
@@ -2389,6 +2402,8 @@ export function initTree() {
     }
   };
   filesView.addEventListener("click", () => setView("files"));
+  sessionsView?.addEventListener("click", () => setView("sessions"));
+  initSessionsView();
   gitToggle.addEventListener("click", () => {
     if (gitToggle.getAttribute("aria-disabled") !== "true") setView("git");
   });
@@ -2500,10 +2515,12 @@ export function initTree() {
   const newBtn = document.getElementById("tree-new-btn");
   const createAtRoot = (kind) => {
     if (!rootPath) return;
-    if (sidebar.dataset.view === "git") setView("files");
+    if (sidebar.dataset.view !== "files") setView("files");
     startCreate(rootPath, kind);
   };
   newBtn?.addEventListener("click", (ev) => {
+    // In Sessions, + is a new agent: the ⌘⇧N dialog.
+    if (sidebar.dataset.view === "sessions") return newSession();
     showBarMenu(ev, newBtn, [
       { label: "New file", run: () => createAtRoot("file"), disabled: !rootPath },
       { label: "New folder", run: () => createAtRoot("dir"), disabled: !rootPath },
@@ -2526,6 +2543,7 @@ export function initTree() {
   paintMoreBtn();
   setTreeOptionsPainter(paintMoreBtn);
   moreBtn?.addEventListener("click", (ev) => {
+    if (sidebar.dataset.view === "sessions") return sessionsMoreMenu(ev, moreBtn);
     // In Changes the options are the git view's: stage everything, stash.
     if (sidebar.dataset.view === "git") {
       return showBarMenu(ev, moreBtn, [
@@ -2581,6 +2599,7 @@ export function initTree() {
   paintFilterPlaceholder();
 
   filterInput?.addEventListener("input", () => {
+    if (sidebar.dataset.view === "sessions") return setSessionsFilter(filterInput.value);
     filterQuery = filterInput.value.trim();
     paintMoreBtn();
     // In Changes the same query narrows the changed files — and only them:
@@ -2590,6 +2609,14 @@ export function initTree() {
   });
   filterInput?.addEventListener("keydown", (ev) => {
     ev.stopPropagation();
+    if (sidebar.dataset.view === "sessions" && (ev.key === "Escape" || ev.key === "Enter")) {
+      ev.preventDefault();
+      if (ev.key === "Enter") return openFirstSession();
+      filterInput.value = "";
+      setSessionsFilter("");
+      document.getElementById("sessions-root")?.focus();
+      return;
+    }
     if (ev.key === "Escape") {
       ev.preventDefault();
       closeTreeFilter(true);
@@ -2600,7 +2627,11 @@ export function initTree() {
       if (hit) focusRow(hit);
     }
   });
-  document.getElementById("tree-filter-x")?.addEventListener("click", () => closeTreeFilter(true));
+  document.getElementById("tree-filter-x")?.addEventListener("click", () => {
+    if (sidebar.dataset.view !== "sessions") return closeTreeFilter(true);
+    filterInput.value = "";
+    setSessionsFilter("");
+  });
 
   // Re-root whenever the active anchor changes. Rebuild only while the sidebar
   // is open; otherwise drop the cache so the next open rebuilds fresh. The git

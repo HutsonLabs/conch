@@ -86,11 +86,11 @@ pub const LIST_FORMAT: &str =
 
 /// LIST_FORMAT with what the Shell sessions panel (and `th sessions`) shows
 /// on top: `window_id  identity  project  pane_dead  pane_pid
-/// window_activity  window_active_clients  command  cwd`. A separate format
+/// window_activity  window_active_clients  command  title  cwd`. A separate format
 /// rather than a wider LIST_FORMAT, whose shape the boot reconcile and every
 /// remote host's script parse. The cwd stays last for the same reason.
 pub const SESSIONS_FORMAT: &str =
-    "#{window_id}\t#{?@hut,#{@hut},#{window_name}}\t#{?session_group,#{session_group},#{session_name}}\t#{pane_dead}\t#{pane_pid}\t#{window_activity}\t#{window_active_clients}\t#{pane_current_command}\t#{pane_current_path}";
+    "#{window_id}\t#{?@hut,#{@hut},#{window_name}}\t#{?session_group,#{session_group},#{session_name}}\t#{pane_dead}\t#{pane_pid}\t#{window_activity}\t#{window_active_clients}\t#{pane_current_command}\t#{pane_title}\t#{pane_current_path}";
 
 /// One term.hut shell on a tmux server, as [`Tmux::sessions`] reports it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -112,6 +112,9 @@ pub struct TmuxSession {
     pub clients: u32,
     /// The pane's foreground program (`zsh` at a prompt, `vim`, `node`…).
     pub command: Option<String>,
+    /// The pane's title, as its program set it (OSC 0/2): an agent titles
+    /// its task, which the Sessions view (agentSessions.js) names a card by.
+    pub title: Option<String>,
     pub cwd: Option<String>,
 }
 
@@ -123,8 +126,8 @@ pub struct TmuxSession {
 pub fn parse_sessions(stdout: &str) -> Vec<TmuxSession> {
     let mut out: Vec<TmuxSession> = Vec::new();
     for line in stdout.lines() {
-        let f: Vec<&str> = line.splitn(9, '\t').collect();
-        let [window, session, project, dead, pid, activity, clients, command, cwd] = f[..] else {
+        let f: Vec<&str> = line.splitn(10, '\t').collect();
+        let [window, session, project, dead, pid, activity, clients, command, title, cwd] = f[..] else {
             continue;
         };
         if !window.starts_with('@') || check_session(session).is_err() {
@@ -143,6 +146,7 @@ pub fn parse_sessions(stdout: &str) -> Vec<TmuxSession> {
             activity: activity.parse().ok(),
             clients: clients.parse().unwrap_or(0),
             command: some(command),
+            title: some(title),
             cwd: some(cwd),
         });
     }
@@ -1310,12 +1314,13 @@ mod sessions_tests {
 
     /// One window listed by its project session and again by a grouped
     /// client session, a user's own window, and a cwd with a tab in it.
+    /// The pane's title is the program's own (OSC 0/2): an agent's task.
     #[test]
     fn parse_sessions_dedupes_windows_and_skips_the_users_own() {
-        let out = "@1\thut_sh_a\tproj\t0\t4242\t1792548985\t1\tvim\t/home/u/proj\n\
-                   @1\thut_sh_a\tproj/1\t0\t4242\t1792548985\t1\tvim\t/home/u/proj\n\
-                   @2\tmine\tproj\t0\t4300\t1792548900\t0\tzsh\t/home/u\n\
-                   @3\thut_sh_b\tother\t1\t\t\t\t\t/tmp/a\tb\n\
+        let out = "@1\thut_sh_a\tproj\t0\t4242\t1792548985\t1\tvim\t\u{2733} Fix the backoff\t/home/u/proj\n\
+                   @1\thut_sh_a\tproj/1\t0\t4242\t1792548985\t1\tvim\t\u{2733} Fix the backoff\t/home/u/proj\n\
+                   @2\tmine\tproj\t0\t4300\t1792548900\t0\tzsh\tmac.local\t/home/u\n\
+                   @3\thut_sh_b\tother\t1\t\t\t\t\t\t/tmp/a\tb\n\
                    garbage\n";
         let s = parse_sessions(out);
         assert_eq!(s.len(), 2);
@@ -1330,11 +1335,23 @@ mod sessions_tests {
                 activity: Some(1792548985),
                 clients: 1,
                 command: Some("vim".into()),
+                title: Some("\u{2733} Fix the backoff".into()),
                 cwd: Some("/home/u/proj".into()),
             }
         );
         assert!(s[1].dead);
         assert_eq!((s[1].pid, s[1].activity, s[1].clients, s[1].command.as_deref()), (None, None, 0, None));
+        assert_eq!(s[1].title, None);
         assert_eq!(s[1].cwd.as_deref(), Some("/tmp/a\tb"));
+    }
+
+    /// The format asks for what the parser reads, the title before the cwd
+    /// (which stays last: it may hold a tab).
+    #[test]
+    fn sessions_format_matches_the_parser() {
+        let f: Vec<&str> = SESSIONS_FORMAT.split('\t').collect();
+        assert_eq!(f.len(), 10);
+        assert_eq!(f[8], "#{pane_title}");
+        assert_eq!(f[9], "#{pane_current_path}");
     }
 }

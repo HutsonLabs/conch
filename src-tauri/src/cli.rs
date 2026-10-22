@@ -1895,6 +1895,7 @@ mod tests {
             activity: None,
             clients,
             command: Some(command.into()),
+            title: None,
             cwd: Some("/p".into()),
         }
     }

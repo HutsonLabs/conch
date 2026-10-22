@@ -1490,7 +1490,7 @@ export function tmuxPanes() {
     for (const pane of tab.panes.values()) {
       if (!pane.tmux?.session) continue;
       const key = `${pane.tmux.conn ? connKey(pane.tmux.conn) : ""}|${pane.tmux.session}`;
-      out.set(key, { termId: pane.id, title: pane.title ?? "", live: tabs.includes(tab) });
+      out.set(key, { termId: pane.id, title: pane.title ?? "", live: tabs.includes(tab), rang: !!pane.rang });
     }
   }
   return out;
@@ -1504,6 +1504,19 @@ export function focusShell(termId) {
   if (found.tab !== active) selectTab(found.tab.tid);
   setFocus(found.tab, found.pane);
   found.pane.term.focus();
+  return true;
+}
+
+/// Bring a shell's tab to the front and make it the tab's focused split,
+/// leaving the keyboard where it is — the Sessions view selecting a session
+/// (agentSessionsUi.js), where a stray ↵ must not reach an agent's prompt.
+export function showShell(termId) {
+  const found = paneByTermId(termId);
+  if (!found) return false;
+  const keep = document.activeElement;
+  if (found.tab !== active) selectTab(found.tab.tid);
+  setFocus(found.tab, found.pane);
+  if (keep && keep !== document.activeElement) keep.focus?.({ preventScroll: true });
   return true;
 }
 

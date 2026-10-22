@@ -22,7 +22,31 @@ http://127.0.0.1:4747/agent-sidebar.html) next to the app (`/app/`) while workin
 - Desktop first. The mobile layout (`html.mobile`, `mobileUi.js`) keeps its own
   sidebar views; add Sessions there only if it falls out cheaply.
 
-## Already landed
+## Landed (2026-10-21)
+
+Built test-first; the mockup is deleted (it lives on at `f4d14f9`).
+
+- **Data source: (a), a shell running an agent.** A session is a window in the
+  tmux listing (`listSessions`) whose foreground program is Claude Code, Codex,
+  Gemini or aider. Status, the ask and the subagent count are read off the
+  pane's screen with the existing read-only `tmux_capture` (history 0): the
+  permission dialog's header and command → *waiting* + the ask; "esc to
+  interrupt" → *working*, with running `Task(`s (or "Waiting on N subagents")
+  as the count; an idle screen ending in "API Error" or a dead pane →
+  *error*; a BEL on its tab or activity in the last 10 min → *finished*; else
+  *idle*. No new backend command; the listing gained the pane's own title
+  (`pane_title`, hut-core `SESSIONS_FORMAT`) so a shell no tab shows still
+  gets its task name. Detached `th agent run` agents (`agents_list`) are not
+  cards yet.
+- Rules: `ui/src/agentSessions.js` (pinned by `ui/test/agentSessions.test.js`);
+  the view: `ui/src/agentSessionsUi.js`; wiring: `tree.js` `setView`;
+  segment and root: `index.html`; options: `settings.js` `sessions*`;
+  e2e: `ui/e2e/sessionsSidebar.test.js`; demo cast: `docs/mockups/app/demo.ts`
+  (remote cards list once their host is reached, as in the app).
+- Not done: §4's follow-on (`SHELL_ICON` → app-window) waits on the owner's
+  confirmation, as this plan asks. Mobile keeps two segments.
+
+## Already landed (before)
 
 - `#git-toggle` reads **Git** instead of Changes (`ui/index.html:3395`). The Git
   view's own "Staged" / "Changes" section headings stay (`tree.js:490-502`).
