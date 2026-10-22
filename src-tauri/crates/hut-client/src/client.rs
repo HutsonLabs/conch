@@ -40,6 +40,12 @@
 // A resume after the workspace was `Disconnected` also replays the registry
 // into the same daemon: registrations made meanwhile never reached it.
 //
+// A daemon that is alive but can't be resumed (it never answers the flush,
+// or the proxy keeps exiting non-90) is given up on after two such resumes
+// in a row, or a round that ended after one: the next attempt starts a
+// fresh daemon, as an app restart would. Restart server (`restart`) asks for
+// that by hand, and Retry on a `Connected` link drops it for a new one.
+//
 // Daemon restart (the plan's, not Zed's): if `--reconnect` finds no daemon,
 // the client starts a fresh one, replays the rehydration registry into it,
 // resends unacknowledged reads, and hands every unacknowledged mutation back
@@ -168,6 +174,13 @@ const EXIT_WAIT: Duration = Duration::from_secs(3);
 /// The most of a frame written at once; a larger frame's chunks each count
 /// as traffic (`write_frames`).
 const OUT_CHUNK: usize = 64 * 1024;
+
+/// Resume attempts in a row that reached a proxy and still failed (no
+/// answer to the flush, or the proxy exited anything but 90) before the
+/// next attempt starts a fresh daemon instead (#5). The daemon is alive but
+/// can't be resumed: wedged, or not ours to reach. Two, so a round of three
+/// still ends on a fresh attempt.
+const RESUME_FAILURES_BEFORE_FRESH: u32 = 2;
 
 /// The `FlushBufferedMessages` id. The flush is a control message outside
 /// the sequence: the daemon only reads its `ack_id` and answers it with an
@@ -782,6 +795,9 @@ struct Inner {
     closed: bool,
     /// Requests timed out since the daemon last answered one.
     timeouts: u32,
+    /// Resume attempts in a row that reached a proxy and failed
+    /// (`RESUME_FAILURES_BEFORE_FRESH`).
+    resume_failures: u32,
 }
 
 impl Inner {
@@ -828,6 +844,7 @@ impl Inner {
             supervisor: None,
             closed: false,
             timeouts: 0,
+            resume_failures: 0,
         }
     }
 
@@ -1209,6 +1226,7 @@ impl Shared {
             i.rehydrating.clear();
             i.cancelled.clear();
             i.established = false;
+            i.resume_failures = 0;
         }
         ends
     }
@@ -1677,6 +1695,18 @@ impl Shared {
                     i.link.on_reconnect_failed(err);
                     self.sync_state(&mut i);
                     if i.link.state() == LinkState::Disconnected {
+                        // A round that ran out after reaching the daemon
+                        // and failing to resume it goes fresh next time
+                        // (#5). One that never reached the host (refused,
+                        // timed out) keeps the daemon: it is likely fine,
+                        // and its LSPs and watches with it.
+                        if i.resume_failures > 0 && i.established {
+                            tracing::warn!(
+                                workspace = %self.config.workspace,
+                                "a round failed to resume the daemon: the next attempt starts a fresh one"
+                            );
+                            i.established = false;
+                        }
                         self.enter_disconnected(&mut i, true);
                         return Phase::Waiting;
                     }
@@ -1780,7 +1810,9 @@ impl Shared {
                     return Ok((ends, Recovered::Resumed { lost_events }));
                 }
                 None => {
-                    self.teardown().await;
+                    let code = self.teardown().await;
+                    tracing::info!(workspace = %self.config.workspace, code = ?code, "proxy exited");
+                    self.resume_failed();
                     return Err(Failure::Attempt(
                         RemoteError::new(Stage::Session, Kind::Transient, Remedy::Retry).with_detail(format!(
                             "no answer to FlushBufferedMessages, and nothing else for {} ms",
@@ -1792,6 +1824,10 @@ impl Shared {
                     let code = self.teardown().await;
                     tracing::info!(workspace = %self.config.workspace, code = ?code, "proxy exited");
                     if code != Some(ProxyExit::ServerNotRunning.code()) {
+                        // Alive (or unknown: `None` is a status lost past
+                        // `EXIT_WAIT`, never "not running"), yet not
+                        // resumed.
+                        self.resume_failed();
                         return Err(Failure::Attempt(remote_error_for_exit(code)));
                     }
                 }
@@ -1816,6 +1852,22 @@ impl Shared {
             None => Recovered::Started,
         };
         Ok((ends, recovered))
+    }
+
+    /// A resume reached a proxy and failed anyway. Enough of those in a row
+    /// and the daemon is given up on: the next attempt starts a fresh one,
+    /// as an app restart would, instead of `--reconnect` forever (#5).
+    fn resume_failed(&self) {
+        let mut i = self.lock();
+        i.resume_failures += 1;
+        if i.resume_failures >= RESUME_FAILURES_BEFORE_FRESH && i.established {
+            tracing::warn!(
+                workspace = %self.config.workspace,
+                failures = i.resume_failures,
+                "the daemon can't be resumed: starting a fresh one"
+            );
+            i.established = false;
+        }
     }
 
     /// The registry as requests. The rehydrator runs outside the lock: it is
@@ -1856,6 +1908,7 @@ impl Shared {
         let mut i = self.lock();
         i.link.on_connected();
         self.sync_state(&mut i);
+        i.resume_failures = 0;
         i.incidents.resolve(&self.config.workspace);
         i.incident = None;
         i.background = None;

@@ -104,6 +104,12 @@ struct HostState {
     hello_panics: usize,
     /// Reported as `lost_events` by the next flush's `Ack`, then cleared.
     lost_events: u64,
+    /// The daemon reads `FlushBufferedMessages` and never answers it (its
+    /// session loop is wedged).
+    ignore_flush: bool,
+    /// Every `--reconnect` proxy exits at once with this code, though the
+    /// daemon lives (e.g. 1, `Forwarding`: it couldn't reach the socket).
+    reconnect_exit: Option<i32>,
 
     generation: u32,
     daemon: Option<Daemon>,
@@ -164,6 +170,8 @@ impl FakeHost {
                 panic_on_hello: 0,
                 hello_panics: 0,
                 lost_events: 0,
+                ignore_flush: false,
+                reconnect_exit: None,
                 generation: 0,
                 daemon: None,
                 next_link: 0,
@@ -257,6 +265,18 @@ impl FakeHost {
     /// The next resync's `Ack` reports `count` events lost while detached.
     pub fn set_lost_events(&self, count: u64) {
         self.st.lock().unwrap().lost_events = count;
+    }
+
+    /// Never answer `FlushBufferedMessages` (a live daemon that can't be
+    /// resumed) while on.
+    pub fn set_ignore_flush(&self, on: bool) {
+        self.st.lock().unwrap().ignore_flush = on;
+    }
+
+    /// Every `--reconnect` exits with `code` at once while set, the daemon
+    /// still running.
+    pub fn set_reconnect_exit(&self, code: Option<i32>) {
+        self.st.lock().unwrap().reconnect_exit = code;
     }
 
     // ---- faults -----------------------------------------------------------------
@@ -403,6 +423,9 @@ impl Transport for FakeHost {
                 if st.daemon.is_none() {
                     return Ok(dead_connection(EXIT_SERVER_NOT_RUNNING));
                 }
+                if let Some(code) = st.reconnect_exit {
+                    return Ok(dead_connection(code));
+                }
             } else {
                 if let Some(code) = st.fresh_exit {
                     return Ok(dead_connection(code));
@@ -544,6 +567,9 @@ fn handle(shared: &Arc<Mutex<HostState>>, id: u64, env: Envelope) {
     }
 
     if let Some(Payload::FlushBufferedMessages(flush)) = &env.payload {
+        if st.ignore_flush {
+            return;
+        }
         let ours = st.daemon.as_ref().unwrap().session();
         if !flush.session.is_empty() && flush.session != ours {
             // Another daemon's session: refuse out of sequence, apply

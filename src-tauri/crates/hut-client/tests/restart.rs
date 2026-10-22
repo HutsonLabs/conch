@@ -390,3 +390,74 @@ async fn a_resume_that_reaches_another_daemon_is_a_restart_not_a_merged_session(
     }
     wait_state(&client, LinkState::Connected, Duration::from_secs(1)).await;
 }
+
+// ---- a daemon that is alive but can't be resumed (#5) -------------------------------
+//
+// `--reconnect` alone never gives up on a running daemon, so one that is
+// wedged, or that the proxy can't reach, looped resumes forever (an app
+// restart fixed it only because a first connect is fresh). Two resumes in a
+// row that reach a proxy and still fail, or a round that ends after one,
+// make the next attempt a fresh daemon. A host that can't be reached at all
+// keeps its daemon (`after_a_2_minute_outage_...` in heartbeat.rs).
+
+/// The connect calls as `R` (`--reconnect`) and `F` (fresh).
+fn modes(host: &FakeHost) -> String {
+    host.connects().iter().map(|c| if c.reconnect { 'R' } else { 'F' }).collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_live_daemon_that_never_answers_the_flush_is_replaced_within_the_round() {
+    let host = FakeHost::new();
+    let (client, events) = connected(Arc::new(host.clone()), "ws").await;
+    host.hold("fs_read_text");
+    let read = spawn_request(&client, "fs_read_text", json!({"path": "/r"}));
+    assert!(wait_for(Duration::from_secs(1), || !host.applied_in(1).is_empty()).await);
+    host.unhold("fs_read_text");
+    host.set_ignore_flush(true);
+    host.sever_link();
+
+    assert!(wait_for(Duration::from_secs(60), || events.count(restarted) == 1).await, "{:?}", events.states());
+    assert_eq!(modes(&host), "FRRF", "two failed resumes, then a fresh daemon in the same round");
+    assert_eq!(host.generation(), 2);
+    wait_state(&client, LinkState::Connected, Duration::from_secs(1)).await;
+    assert!(!events.states().contains(&LinkState::Disconnected), "never disconnected: {:?}", events.states());
+    match read.await.unwrap().expect("the read is resent to the fresh daemon") {
+        Outcome::Done(v) => assert_eq!(v["generation"], 2),
+        other => panic!("expected Done, got {other:?}"),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_proxy_that_exits_1_on_every_reconnect_falls_back_to_a_fresh_daemon() {
+    let host = FakeHost::new();
+    let (client, events) = connected(Arc::new(host.clone()), "ws").await;
+    host.set_reconnect_exit(Some(support::fake::EXIT_FORWARDING));
+    host.sever_link();
+
+    assert!(wait_for(Duration::from_secs(60), || events.count(restarted) == 1).await, "{:?}", events.states());
+    assert_eq!(modes(&host), "FRRF");
+    assert_eq!(host.generation(), 2);
+    wait_state(&client, LinkState::Connected, Duration::from_secs(1)).await;
+    assert!(matches!(client.request("fs_list", json!({})).await, Ok(Outcome::Done(_))));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_round_that_ended_after_a_failed_resume_goes_fresh_next_time() {
+    // One resume reaches a daemon that won't take it, the other two attempts
+    // can't reach the host: the round ends Disconnected, and the background
+    // retry starts a fresh daemon rather than trying that one again.
+    let host = FakeHost::new();
+    let (client, events) = connected(Arc::new(host.clone()), "ws").await;
+    host.set_ignore_flush(true);
+    host.sever_link();
+    assert!(wait_for(Duration::from_secs(10), || host.connects().len() == 2).await);
+    host.set_refusing(true);
+    wait_state(&client, LinkState::Disconnected, Duration::from_secs(60)).await;
+    assert_eq!(modes(&host), "FRRR");
+
+    host.set_refusing(false);
+    wait_state(&client, LinkState::Connected, Duration::from_secs(60)).await;
+    assert_eq!(modes(&host), "FRRRF", "the background round starts fresh");
+    assert_eq!(host.generation(), 2);
+    assert!(wait_for(Duration::from_secs(1), || events.count(restarted) == 1).await);
+}
