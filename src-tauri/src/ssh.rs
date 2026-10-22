@@ -24,6 +24,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use russh::client::{self, AuthResult, ChannelOpenHandle, Handle, Session};
 #[cfg(desktop)]
@@ -32,7 +33,8 @@ use russh::keys::known_hosts::{
     check_known_hosts, check_known_hosts_path, learn_known_hosts, learn_known_hosts_path,
 };
 use russh::keys::{load_secret_key, HashAlg, PrivateKeyWithHashAlg, PublicKey};
-use russh::{Channel, ChannelMsg, MethodKind};
+use russh::{Channel, ChannelMsg, Disconnect, MethodKind};
+use tokio::sync::watch;
 
 use crate::shells;
 
@@ -177,24 +179,39 @@ impl SshConn {
 
 // A live remote terminal: the writable half of a russh PTY channel. The
 // readable half is consumed by a background task (see `spawn_pty`) that mirrors
-// the local PTY's `pty://output` / `pty://exit` events. Dropping this closes
-// the channel, so an anchor switch tears the remote shell down just like the
-// local one.
+// the local PTY's `pty://output` / `pty://exit` events.
+//
+// The write half sits in a slot the reader can empty. A russh session runs
+// until every sender on it is dropped or it is told to disconnect, and each
+// channel's write half is one of those senders, so a write half parked in
+// AppState kept a dead (or deliberately dropped) session alive for as long as
+// the pane stayed up. When the connection is killed (`Kill`), the reader
+// takes the half out of the slot on its way to reporting `lost`, and later
+// keystrokes get an error instead of a session to ride.
 pub struct RemotePty {
-    write: russh::ChannelWriteHalf<client::Msg>,
+    write: PtyWriter,
 }
+
+type PtyWriter = Arc<Mutex<Option<Arc<russh::ChannelWriteHalf<client::Msg>>>>>;
 
 // A remote shell that stops draining (Ctrl+S, a wedged foreground program)
 // exhausts the SSH channel window, and `data_bytes` then parks until it
 // reopens. Bound the send so a stuck tab drops keystrokes with an error
 // instead of parking its worker thread forever.
-const REMOTE_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const REMOTE_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl RemotePty {
+    // The write half, unless the connection under it was killed. Cloned out
+    // of the slot so the lock is never held across the send.
+    fn half(&self) -> Result<Arc<russh::ChannelWriteHalf<client::Msg>>, String> {
+        self.write.lock().unwrap().clone().ok_or_else(|| "the connection to the host is gone".to_string())
+    }
+
     // Route keystrokes to the remote shell. Blocks briefly on the channel send,
     // bounded by REMOTE_WRITE_TIMEOUT (see above).
     pub fn write(&self, data: &[u8]) -> Result<(), String> {
-        let fut = self.write.data_bytes(data.to_vec());
+        let half = self.half()?;
+        let fut = half.data_bytes(data.to_vec());
         match block_on(tokio::time::timeout(REMOTE_WRITE_TIMEOUT, fut)) {
             Ok(r) => r.map_err(|e| e.to_string()),
             Err(_) => Err("remote shell is not accepting input (flow control)".into()),
@@ -204,10 +221,114 @@ impl RemotePty {
     // Propagate an xterm resize to the remote PTY, pixel size included (a
     // remote tmux needs it as much as a local one — see main.rs pty_resize).
     pub fn resize(&self, size: crate::PtyGrid) -> Result<(), String> {
+        let half = self.half()?;
         let (w, h) = (size.px_width as u32, size.px_height as u32);
-        block_on(self.write.window_change(size.cols as u32, size.rows as u32, w, h))
-            .map_err(|e| e.to_string())
+        block_on(half.window_change(size.cols as u32, size.rows as u32, w, h)).map_err(|e| e.to_string())
     }
+}
+
+/// A pooled connection's kill switch, as the readers riding it see it.
+///
+/// Dropping a pool entry doesn't end a russh session: `Handle::drop` only
+/// logs, and the session task runs until every sender on it is gone — and
+/// every channel's write half holds one (the PTYs in AppState, the proxy's
+/// writer, port forwards, a doctor run). So a ⌘⇧R or a stall eviction that
+/// only removed the entry left the old session, and every terminal on it,
+/// running: no `lost`, no reconnect card, until keepalives gave up (~25 s), or
+/// never on a link that was slow but still answering them. Now every pooled
+/// connection carries a kill signal next to its handle. The pool fires it
+/// whenever it lets go of the connection (disconnect, eviction, found dead:
+/// `Pooled`'s Drop) and sends an explicit SSH disconnect besides. Every
+/// reader (PTY, the hut-server proxy channel, port forwards, exec) selects on
+/// it, so each ends at once with `lost` and drops its write half.
+///
+/// The sender being dropped counts as fired too: a reader must never outlive
+/// the pool's interest in its connection.
+#[derive(Clone)]
+pub struct Kill(watch::Receiver<bool>);
+
+impl Kill {
+    /// Resolves once the connection has been killed. Owned, so it can sit in
+    /// a `select!` loop next to borrows of the channel.
+    pub fn fired(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let mut rx = self.0.clone();
+        async move {
+            let _ = rx.wait_for(|killed| *killed).await;
+        }
+    }
+
+    /// A signal that never fires, for code driven without a pool (tests).
+    #[cfg(test)]
+    pub(crate) fn never() -> Kill {
+        static NEVER: std::sync::OnceLock<watch::Sender<bool>> = std::sync::OnceLock::new();
+        Kill(NEVER.get_or_init(|| watch::channel(false).0).subscribe())
+    }
+}
+
+/// How long a disconnect, or a close for a channel being given up on, may
+/// take. On a link that went silent the answer never comes, and the kill
+/// signal has already ended everything riding the connection anyway.
+const CLOSE_WAIT: Duration = Duration::from_secs(2);
+
+/// Run `fut` on whichever runtime is at hand, without waiting for it: a
+/// Drop can't await, and a sync command must not block on a dead socket.
+fn spawn_detached<F>(fut: F)
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    match tokio::runtime::Handle::try_current() {
+        Ok(rt) => {
+            rt.spawn(fut);
+        }
+        Err(_) => {
+            tauri::async_runtime::spawn(fut);
+        }
+    }
+}
+
+/// One pooled connection: its handle and the kill switch its readers watch.
+/// Letting go of the entry (removed, replaced, or the pool itself dropped)
+/// is what ends the connection: the kill fires, then an SSH disconnect goes
+/// out in the background, bounded by CLOSE_WAIT. Disconnect makes russh's
+/// session loop stop and shut the socket even while write halves elsewhere
+/// still hold senders on it; on a silent link it may never be written, and
+/// nothing waits for it.
+struct Pooled {
+    handle: Arc<Handle<Client>>,
+    kill: watch::Sender<bool>,
+}
+
+impl Pooled {
+    fn new(handle: Handle<Client>) -> Self {
+        Pooled { handle: Arc::new(handle), kill: watch::channel(false).0 }
+    }
+
+    fn link(&self) -> Link {
+        Link { handle: self.handle.clone(), kill: Kill(self.kill.subscribe()) }
+    }
+
+    /// Dead already: the session task ended, or the kill fired.
+    fn is_dead(&self) -> bool {
+        self.handle.is_closed() || *self.kill.borrow()
+    }
+}
+
+impl Drop for Pooled {
+    fn drop(&mut self) {
+        self.kill.send_replace(true);
+        let handle = self.handle.clone();
+        spawn_detached(async move {
+            let _ = tokio::time::timeout(CLOSE_WAIT, handle.disconnect(Disconnect::ByApplication, "", "en")).await;
+        });
+    }
+}
+
+/// A pooled connection as a caller gets it: the handle to open channels on,
+/// and the kill signal those channels' readers select on.
+#[derive(Clone)]
+struct Link {
+    handle: Arc<Handle<Client>>,
+    kill: Kill,
 }
 
 // Dead-peer detection for pooled connections. russh's default config sends no
@@ -433,6 +554,41 @@ pub enum ExecOpenError {
     Channel(String),
 }
 
+/// A remote PTY's reader: hand every byte of output to `emit` until the
+/// shell ends (EOF/close: false) or the connection does (true, `lost`).
+///
+/// No EOF and no close — `wait()` ending — means the channel was dropped
+/// under us: the session ended (keepalives gave up). The kill signal is the
+/// other way a connection ends: the pool let go of it (⌘⇧R, an eviction), and
+/// the session may still be up. Either way the shell may well still be
+/// running on the far side; it's the link that's gone. On that path the
+/// pane's write half is taken out of `write`, so the old session has one
+/// sender fewer keeping it alive.
+async fn pump_pty(
+    mut read: russh::ChannelReadHalf,
+    kill: Kill,
+    write: PtyWriter,
+    mut emit: impl FnMut(&[u8]),
+) -> bool {
+    let killed = kill.fired();
+    tokio::pin!(killed);
+    let lost = loop {
+        tokio::select! {
+            msg = read.wait() => match msg {
+                Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => emit(&data),
+                Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) => break false,
+                None => break true,
+                Some(_) => {}
+            },
+            () = &mut killed => break true,
+        }
+    };
+    if lost {
+        write.lock().unwrap().take();
+    }
+    lost
+}
+
 /// Open a session channel on `handle` and start `cmd` on it.
 async fn exec_on(handle: &Handle<Client>, cmd: &str) -> Result<Channel<client::Msg>, ExecOpenError> {
     let channel = handle.channel_open_session().await.map_err(|e| ExecOpenError::Channel(e.to_string()))?;
@@ -442,13 +598,17 @@ async fn exec_on(handle: &Handle<Client>, cmd: &str) -> Result<Channel<client::M
 
 #[derive(Default)]
 pub struct SshManager {
-    // ConnKey (user@host:port) -> authenticated handle, reused across commands.
-    pool: Mutex<HashMap<String, Arc<Handle<Client>>>>,
+    // ConnKey (user@host:port) -> authenticated handle and its kill switch,
+    // reused across commands.
+    pool: Mutex<HashMap<String, Pooled>>,
     // ConnKey -> connect gate. Launch fires several commands at one host at
     // once (terminal, file tree, git readout, agent list); without this each
     // would open its *own* TCP+auth handshake, and all but the last would be
     // orphaned in the pool. The gate makes the first caller connect and the
-    // rest wait for that one handle.
+    // rest wait for that one handle. Entries are never removed: a gate
+    // dropped while a dial held it let the next caller make a fresh one and
+    // dial in parallel, and the loser's session was orphaned (kept alive by
+    // its channels).
     gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     // Local IdeServer port, baked into each connection's Handler so reverse
     // forwarded channels bridge to it. Set once at startup (0 = unset).
@@ -500,16 +660,21 @@ impl SshManager {
     /// timed out yet is indistinguishable from a slow one, so the user gets to
     /// make the call rather than wait.
     ///
-    /// Only the pool holds these handles long-term, so removing the entry drops
-    /// the session — which closes every channel riding on it, ending the PTY
-    /// and agent readers and firing their exit events. Deliberately does *not*
-    /// send an SSH disconnect first: that would block on the very socket we
-    /// suspect is dead.
+    /// Removing the entry is not enough on its own: the russh session lives
+    /// on while any channel's write half does (see `Kill`). Dropping the
+    /// entry fires its kill signal, which ends every reader on the connection
+    /// with `lost` (PTYs, the proxy channel, forwards, execs) and drops their
+    /// write halves, and sends an SSH disconnect in the background, so the
+    /// TCP connection really closes. Nothing here waits on the socket we
+    /// suspect is dead: the disconnect is spawned, and bounded.
+    ///
+    /// The host's connect gate stays: a dial in progress holds it, and a
+    /// fresh gate would let the next caller dial alongside that one.
     pub fn disconnect(&self, conn: &SshConn) {
         let key = conn.key();
         let dropped = self.pool.lock().unwrap().remove(&key);
-        self.gates.lock().unwrap().remove(&key);
         if dropped.is_some() {
+            drop(dropped);
             self.emit_state(&key, false);
         }
     }
@@ -534,8 +699,9 @@ impl SshManager {
         let out_event = format!("pty://output/{term_id}");
         let exit_event = format!("pty://exit/{term_id}");
         block_on(async {
-            let handle = self.connection(conn).await?;
-            let channel = handle
+            let link = self.connection(conn).await?;
+            let channel = link
+                .handle
                 .channel_open_session()
                 .await
                 .map_err(|e| e.to_string())?;
@@ -580,41 +746,20 @@ impl SshManager {
             };
             channel.exec(true, cmd).await.map_err(|e| e.to_string())?;
 
-            let (mut read, write) = channel.split();
+            let (read, write) = channel.split();
+            let write: PtyWriter = Arc::new(Mutex::new(Some(Arc::new(write))));
             // Reader task: forward raw remote bytes to the webview, then emit the
             // replaced/exited signal keyed by generation (frontend filters stale).
             // `lost` tells the two endings apart: the shell exited (EOF/close),
             // or the connection under it died — the UI offers a reconnect for
             // the second instead of a "[process exited]" banner.
             let key = conn.key();
+            let slot = write.clone();
             tauri::async_runtime::spawn(async move {
-                let mut lost = false;
-                loop {
-                    match read.wait().await {
-                        Some(ChannelMsg::Data { data }) => {
-                            let _ = crate::web::emit_all(&app, 
-                                &out_event,
-                                serde_json::json!({ "gen": my_gen, "bytes": data.to_vec() }),
-                            );
-                        }
-                        Some(ChannelMsg::ExtendedData { data, .. }) => {
-                            let _ = crate::web::emit_all(&app, 
-                                &out_event,
-                                serde_json::json!({ "gen": my_gen, "bytes": data.to_vec() }),
-                            );
-                        }
-                        Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) => break,
-                        // No EOF, no close: the channel was dropped under us —
-                        // the session ended (keepalives gave up, the pool let go
-                        // of the handle). The shell may well still be running on
-                        // the far side; it's the link that's gone.
-                        None => {
-                            lost = true;
-                            break;
-                        }
-                        Some(_) => {}
-                    }
-                }
+                let lost = pump_pty(read, link.kill, slot, |bytes| {
+                    let _ = crate::web::emit_all(&app, &out_event, serde_json::json!({ "gen": my_gen, "bytes": bytes }));
+                })
+                .await;
                 if lost {
                     // Announce the dead link now rather than on the next command
                     // that trips over it: the titlebar badge and the terminal's
@@ -637,31 +782,42 @@ impl SshManager {
     }
 
     async fn exec_inner(&self, conn: &SshConn, cmd: &str) -> Result<(String, String, i32), String> {
-        let handle = self.connection(conn).await?;
-        let mut channel = handle
+        let link = self.connection(conn).await?;
+        let mut channel = link
+            .handle
             .channel_open_session()
             .await
             .map_err(|e| e.to_string())?;
         channel.exec(true, cmd).await.map_err(|e| e.to_string())?;
+        // The kill signal ends the wait as a lost connection: a ⌘⇧R mustn't
+        // leave a command parked on the session it just dropped.
+        let killed = link.kill.fired();
+        tokio::pin!(killed);
         let mut fold = ExecFold::default();
-        while let Some(msg) = channel.wait().await {
-            if fold.push(msg) {
-                break;
+        loop {
+            tokio::select! {
+                msg = channel.wait() => match msg {
+                    Some(msg) => if fold.push(msg) { break },
+                    None => break,
+                },
+                () = &mut killed => return Err("connection lost".to_string()),
             }
         }
         Ok(fold.finish())
     }
 
-    // Long-lived stdio channel (LSP). Caller drives it
-    // via `.wait()` / `.make_writer()` / `.into_stream()`.
+    // Long-lived stdio channel (doctor's proxy session). Caller drives it
+    // via `.wait()` / `.make_writer()` / `.into_stream()`, and bounds every
+    // wait itself.
     pub fn exec_stream(
         &self,
         conn: &SshConn,
         cmd: &str,
     ) -> Result<russh::Channel<client::Msg>, String> {
         block_on(async {
-            let handle = self.connection(conn).await?;
-            let channel = handle
+            let link = self.connection(conn).await?;
+            let channel = link
+                .handle
                 .channel_open_session()
                 .await
                 .map_err(|e| e.to_string())?;
@@ -676,40 +832,45 @@ impl SshManager {
     ///
     /// With `stall`, a pooled connection that can't open the channel within
     /// it is taken for one whose link went silent (a laptop that slept, a
-    /// cut): it is evicted (dropping the pool entry closes the TCP session and the
-    /// server frees its channels), and the channel is
-    /// opened on a fresh dial instead. The keepalives would only notice
-    /// after ~45 s, far past a reconnect attempt's budget.
+    /// cut): it is evicted (its kill fires and a disconnect goes out, so
+    /// every channel on it ends and the server frees them), and the channel
+    /// is opened on a fresh dial instead. The keepalives would only notice
+    /// after ~25 s, far past a reconnect attempt's budget.
+    ///
+    /// The channel comes back with its connection's kill signal: the proxy's
+    /// reader and writer select on it (`remote::transport::wire`).
     pub async fn open_exec(
         &self,
         conn: &SshConn,
         cmd: &str,
-        stall: Option<std::time::Duration>,
-    ) -> Result<Channel<client::Msg>, ExecOpenError> {
-        let handle = self.connection(conn).await.map_err(ExecOpenError::Dial)?;
+        stall: Option<Duration>,
+    ) -> Result<(Channel<client::Msg>, Kill), ExecOpenError> {
+        let link = self.connection(conn).await.map_err(ExecOpenError::Dial)?;
         let Some(stall) = stall else {
-            return exec_on(&handle, cmd).await;
+            return exec_on(&link.handle, cmd).await.map(|c| (c, link.kill));
         };
-        if let Ok(opened) = tokio::time::timeout(stall, exec_on(&handle, cmd)).await {
-            return opened;
+        if let Ok(opened) = tokio::time::timeout(stall, exec_on(&link.handle, cmd)).await {
+            return opened.map(|c| (c, link.kill));
         }
-        self.evict(conn, &handle);
+        self.evict(conn, &link);
         let fresh = self.connection(conn).await.map_err(ExecOpenError::Dial)?;
-        exec_on(&fresh, cmd).await
+        exec_on(&fresh.handle, cmd).await.map(|c| (c, fresh.kill))
     }
 
-    /// Drop `handle` from the pool if it is still the one pooled for `conn`
-    /// (another caller may already have replaced it).
-    fn evict(&self, conn: &SshConn, handle: &Arc<Handle<Client>>) {
+    /// Let go of `link`'s connection if it is still the one pooled for
+    /// `conn` (another caller may already have replaced it). Dropping the
+    /// entry kills it: see `Pooled`.
+    fn evict(&self, conn: &SshConn, link: &Link) {
         let key = conn.key();
         let evicted = {
             let mut pool = self.pool.lock().unwrap();
             match pool.get(&key) {
-                Some(pooled) if Arc::ptr_eq(pooled, handle) => pool.remove(&key).is_some(),
-                _ => false,
+                Some(pooled) if Arc::ptr_eq(&pooled.handle, &link.handle) => pool.remove(&key),
+                _ => None,
             }
         };
-        if evicted {
+        if evicted.is_some() {
+            drop(evicted);
             self.emit_state(&key, false);
         }
     }
@@ -719,18 +880,22 @@ impl SshManager {
     /// bytes, as `ssh -L` does — but on the session the workspace already
     /// has, not a new ssh process (ports.rs, the Ports panel's forwards).
     /// `origin` is the local peer, reported to the host as the originator.
+    /// With the connection's kill signal, which the forward's pump selects
+    /// on so a dropped connection ends the socket it carries.
     pub async fn direct_tcpip(
         &self,
         conn: &SshConn,
         host: &str,
         port: u16,
         origin: std::net::SocketAddr,
-    ) -> Result<Channel<client::Msg>, String> {
-        let handle = self.connection(conn).await?;
-        handle
+    ) -> Result<(Channel<client::Msg>, Kill), String> {
+        let link = self.connection(conn).await?;
+        let channel = link
+            .handle
             .channel_open_direct_tcpip(host, port as u32, origin.ip().to_string(), origin.port() as u32)
             .await
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        Ok((channel, link.kill))
     }
 
     // Ask the remote to forward a port back to us, which our handler bridges to
@@ -743,7 +908,7 @@ impl SshManager {
             return None;
         }
         block_on(async {
-            let handle = self.connection(conn).await.ok()?;
+            let handle = self.connection(conn).await.ok()?.handle;
             handle.tcpip_forward("127.0.0.1", 0).await.ok()
         })
     }
@@ -757,7 +922,7 @@ impl SshManager {
         use tokio::io::AsyncWriteExt;
         let data = std::fs::read(local).map_err(|e| format!("sftp: reading {}: {e}", local.display()))?;
         block_on(async {
-            let handle = self.connection(conn).await?;
+            let handle = self.connection(conn).await?.handle;
             let mut channel = handle.channel_open_session().await.map_err(|e| format!("sftp: {e}"))?;
             channel.request_subsystem(true, "sftp").await.map_err(|e| format!("sftp: {e}"))?;
             loop {
@@ -789,7 +954,7 @@ impl SshManager {
         let data = std::fs::read(local).map_err(|e| format!("scp: reading {}: {e}", local.display()))?;
         let (_, name) = split_posix(remote);
         block_on(async {
-            let handle = self.connection(conn).await?;
+            let handle = self.connection(conn).await?.handle;
             let mut channel = handle.channel_open_session().await.map_err(|e| format!("scp: {e}"))?;
             channel.exec(true, format!("scp -t {}", shell_quote(remote))).await.map_err(|e| format!("scp: {e}"))?;
             let mut replies = ScpReplies::default();
@@ -817,7 +982,7 @@ impl SshManager {
         _local_port: u16,
     ) -> Result<(), String> {
         block_on(async {
-            let handle = self.connection(conn).await?;
+            let handle = self.connection(conn).await?.handle;
             handle
                 .tcpip_forward("", remote_port)
                 .await
@@ -828,24 +993,49 @@ impl SshManager {
 
     // --- Internals ---
 
-    // Get (or lazily establish) the pooled handle for a connection.
-    async fn connection(&self, conn: &SshConn) -> Result<Arc<Handle<Client>>, String> {
+    // Get (or lazily establish) the pooled connection for `conn`. Flattens a
+    // failed dial's diagnosis to its message for the ordinary command path,
+    // which only needs to know that it failed.
+    async fn connection(&self, conn: &SshConn) -> Result<Link, String> {
+        self.link(conn, || {}).await.map_err(|f| f.message)
+    }
+
+    // The pooled connection for `conn`, dialed (strict host keys) if there
+    // is none. `authenticating` runs once the transport is up and auth is
+    // about to start, or at once when a live connection is reused.
+    async fn link(&self, conn: &SshConn, authenticating: impl FnOnce()) -> Result<Link, DialFailure> {
         let key = conn.key();
         // Reuse a live handle if we have one; drop the lock before any await.
-        if let Some(h) = self.pooled(&key) {
-            return Ok(h);
+        if let Some(link) = self.pooled(&key) {
+            authenticating();
+            return Ok(link);
         }
         // Only one connect per host at a time. Everyone else queues here and
         // then finds the finished handle in the pool on the re-check below.
         let gate = self.gate(&key);
         let _held = gate.lock().await;
-        if let Some(h) = self.pooled(&key) {
-            return Ok(h);
+        if let Some(link) = self.pooled(&key) {
+            authenticating();
+            return Ok(link);
         }
-        let handle = Arc::new(self.establish(conn).await?);
-        self.pool.lock().unwrap().insert(key.clone(), handle.clone());
-        self.emit_state(&key, true);
-        Ok(handle)
+        let r = resolve(conn);
+        let (handle, _) = self
+            .dial(&r, HostKeyPolicy::Strict, authenticating)
+            .await
+            .map_err(|diagnosis| DialFailure { message: diagnosis.message(&r), diagnosis })?;
+        Ok(self.insert(&key, handle))
+    }
+
+    // Pool a freshly dialed handle and announce it. Called with the host's
+    // gate held, so nothing live is replaced (a dead entry it replaces is
+    // killed on the way out, see `Pooled`).
+    fn insert(&self, key: &str, handle: Handle<Client>) -> Link {
+        let pooled = Pooled::new(handle);
+        let link = pooled.link();
+        let replaced = self.pool.lock().unwrap().insert(key.to_string(), pooled);
+        drop(replaced);
+        self.emit_state(key, true);
+        link
     }
 
     // The per-host connect gate: whoever holds it is the only one dialing
@@ -855,37 +1045,25 @@ impl SshManager {
         gates.entry(key.to_string()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone()
     }
 
-    // A pooled handle for this key, if it's still open. A closed one is evicted
-    // here rather than merely skipped, so the next caller doesn't re-test the
-    // same corpse — and so the drop that ends its session task happens once, at
-    // the moment we notice, with the disconnect announced.
-    fn pooled(&self, key: &str) -> Option<Arc<Handle<Client>>> {
+    // A pooled connection for this key, if it's still open. A dead one is
+    // evicted here rather than merely skipped, so the next caller doesn't
+    // re-test the same corpse — and so the drop that kills it (its readers
+    // end, a disconnect goes out) happens once, at the moment we notice, with
+    // the disconnect announced.
+    fn pooled(&self, key: &str) -> Option<Link> {
         let (found, dead) = {
             let mut pool = self.pool.lock().unwrap();
             match pool.get(key) {
-                None => (None, false),
-                Some(h) if h.is_closed() => {
-                    pool.remove(key);
-                    (None, true)
-                }
-                Some(h) => (Some(h.clone()), false),
+                None => (None, None),
+                Some(p) if p.is_dead() => (None, pool.remove(key)),
+                Some(p) => (Some(p.link()), None),
             }
         };
-        if dead {
+        if dead.is_some() {
+            drop(dead);
             self.emit_state(key, false);
         }
         found
-    }
-
-    // TCP-connect + authenticate a fresh handle. Flattens `dial`'s structured
-    // diagnosis to a string for the ordinary command path, which only needs to
-    // know that it failed; `probe` is the caller that keeps the detail.
-    async fn establish(&self, conn: &SshConn) -> Result<Handle<Client>, String> {
-        let r = resolve(conn);
-        match self.dial(&r, HostKeyPolicy::Strict, || {}).await {
-            Ok((handle, _)) => Ok(handle),
-            Err(d) => Err(d.message(&r)),
-        }
     }
 
     /// Connect to `conn` the way the hut-server install does: a strict
@@ -900,27 +1078,7 @@ impl SshManager {
     /// It queues on the same per-host gate as every other connect, so it
     /// never dials a second session alongside one already being made.
     pub fn connect_reporting(&self, conn: &SshConn, authenticating: impl FnOnce()) -> Result<(), DialFailure> {
-        let key = conn.key();
-        if self.pooled(&key).is_some() {
-            authenticating();
-            return Ok(());
-        }
-        block_on(async {
-            let gate = self.gate(&key);
-            let _held = gate.lock().await;
-            if self.pooled(&key).is_some() {
-                authenticating();
-                return Ok(());
-            }
-            let r = resolve(conn);
-            let (handle, _) = self
-                .dial(&r, HostKeyPolicy::Strict, authenticating)
-                .await
-                .map_err(|diagnosis| DialFailure { message: diagnosis.message(&r), diagnosis })?;
-            self.pool.lock().unwrap().insert(key.clone(), Arc::new(handle));
-            self.emit_state(&key, true);
-            Ok(())
-        })
+        block_on(self.link(conn, authenticating)).map(|_| ())
     }
 
     // One connection attempt, reporting *why* it failed rather than just that
@@ -1029,10 +1187,17 @@ impl SshManager {
         Err(Diagnosis::AuthRejected { tried: rejected, offers_password })
     }
 
-    // Preflight for the connect modal: dial without touching the pool and
-    // report the resolved parameters alongside the diagnosis, so the user can
-    // see *how* we interpreted their input (which user, which key, whether
+    // Preflight for the connect modal: always a fresh dial, reporting the
+    // resolved parameters alongside the diagnosis, so the user can see *how*
+    // we interpreted their input (which user, which key, whether
     // ~/.ssh/config had a say) before and after any fix.
+    //
+    // It dials under the host's gate like every other connect. A successful
+    // probe seeds an empty pool, so the anchor the modal is about to create
+    // opens instantly; it never replaces a live pooled connection, which
+    // would split the host's channels across two sessions (and leave the old
+    // one running on the channels that still hold it). Then the probe's own
+    // connection is simply disconnected.
     pub fn probe(&self, conn: &SshConn, trust_host_key: bool) -> ProbeResult {
         let r = resolve(conn);
         let policy = if trust_host_key {
@@ -1041,14 +1206,17 @@ impl SshManager {
             HostKeyPolicy::Strict
         };
         let diagnosis = block_on(async {
+            let key = conn.key();
+            let gate = self.gate(&key);
+            let _held = gate.lock().await;
             match self.dial(&r, policy, || {}).await {
                 Ok((handle, method)) => {
-                    // A successful probe seeds the pool, so the anchor the modal
-                    // is about to create opens instantly.
-                    self.pool
-                        .lock()
-                        .unwrap()
-                        .insert(conn.key(), Arc::new(handle));
+                    if self.pooled(&key).is_none() {
+                        self.insert(&key, handle);
+                    } else {
+                        let bye = handle.disconnect(Disconnect::ByApplication, "", "en");
+                        let _ = tokio::time::timeout(CLOSE_WAIT, bye).await;
+                    }
                     Diagnosis::Ok { method }
                 }
                 Err(d) => d,
@@ -1967,5 +2135,334 @@ mod exec_fold_tests {
         f.push(ChannelMsg::ExtendedData { data: bytes::Bytes::from_static(b"warn"), ext: 1 });
         assert!(f.push(ChannelMsg::Close));
         assert_eq!(f.finish(), (String::new(), "warn".into(), 0));
+    }
+}
+
+/// An in-process SSH server (russh's own) for the pool's recovery tests:
+/// loopback only, no sshd or docker needed, and it counts what a real sshd
+/// would show with `ss`/`lsof` — live TCP connections, dials, open channels.
+///
+/// Its exec "commands" are scripted behaviours, not a shell:
+///   `echo <text>`  prints text, then exit-status 0, EOF, close
+///   `exit <n>`     exit-status n, EOF, close
+///   `sleep`        accepted, never answered (a wedged tmux, a hung FS)
+///   `die`          the server drops the TCP connection mid-command
+///   anything else  accepted and left running (a shell on a PTY)
+///
+/// The client side runs from a private HostStore (`use_app_dir`, once per
+/// test process): its own key, a known_hosts line per server, and no
+/// ssh-agent, so the tests never touch ~/.ssh or prompt an agent.
+#[cfg(test)]
+pub(crate) mod test_server {
+    use super::*;
+    use russh::server::{self, Auth};
+    use russh::{ChannelId, ChannelOpenFailure};
+    use std::collections::HashSet;
+    use std::sync::atomic::AtomicUsize;
+
+    struct Fixture {
+        host_key: russh::keys::PrivateKey,
+        known_hosts: PathBuf,
+        learn: Mutex<()>,
+    }
+
+    fn fixture() -> &'static Fixture {
+        static FIXTURE: std::sync::OnceLock<Fixture> = std::sync::OnceLock::new();
+        FIXTURE.get_or_init(|| {
+            let root = std::env::temp_dir().join(format!("termhut-ssh-pool-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            HostStore::use_app_dir(&root);
+            let ssh_dir = root.join("ssh");
+            // No agent: its keys would work just as well, but a desktop
+            // agent may prompt (1Password, a confirm-each-use key).
+            std::env::remove_var("SSH_AUTH_SOCK");
+            let keygen = |path: &std::path::Path| {
+                let out = std::process::Command::new("ssh-keygen")
+                    .args(["-q", "-t", "ed25519", "-N", "", "-C", "", "-f"])
+                    .arg(path)
+                    .output()
+                    .expect("ssh-keygen");
+                assert!(out.status.success(), "ssh-keygen: {}", String::from_utf8_lossy(&out.stderr));
+            };
+            keygen(&ssh_dir.join("id_ed25519"));
+            keygen(&root.join("host_ed25519"));
+            let host_key = load_secret_key(root.join("host_ed25519"), None).unwrap();
+            Fixture { host_key, known_hosts: ssh_dir.join("known_hosts"), learn: Mutex::new(()) }
+        })
+    }
+
+    /// What the server has seen, live.
+    #[derive(Clone, Default)]
+    pub(crate) struct Stats {
+        conns: Arc<AtomicUsize>,
+        dials: Arc<AtomicUsize>,
+        channels: Arc<AtomicUsize>,
+        refused: Arc<AtomicUsize>,
+    }
+
+    impl Stats {
+        /// TCP connections open right now.
+        pub(crate) fn conns(&self) -> usize {
+            self.conns.load(Ordering::SeqCst)
+        }
+        /// TCP connections ever accepted.
+        pub(crate) fn dials(&self) -> usize {
+            self.dials.load(Ordering::SeqCst)
+        }
+        /// Session channels open right now, across connections.
+        pub(crate) fn channels(&self) -> usize {
+            self.channels.load(Ordering::SeqCst)
+        }
+        /// Channel opens refused for MaxSessions.
+        pub(crate) fn refused(&self) -> usize {
+            self.refused.load(Ordering::SeqCst)
+        }
+    }
+
+    pub(crate) struct TestServer {
+        pub(crate) port: u16,
+        pub(crate) stats: Stats,
+    }
+
+    impl TestServer {
+        /// Start one, allowing `max_sessions` open session channels per
+        /// connection (sshd's MaxSessions).
+        pub(crate) async fn start(max_sessions: usize) -> TestServer {
+            let fx = fixture();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            {
+                let _one = fx.learn.lock().unwrap();
+                let key = fx.host_key.public_key();
+                learn_known_hosts_path("127.0.0.1", port, key, &fx.known_hosts).unwrap();
+            }
+            let config = Arc::new(server::Config {
+                keys: vec![fx.host_key.clone()],
+                auth_rejection_time: Duration::ZERO,
+                inactivity_timeout: None,
+                ..Default::default()
+            });
+            let stats = Stats::default();
+            let s = stats.clone();
+            tokio::spawn(async move {
+                loop {
+                    let Ok((sock, _)) = listener.accept().await else { return };
+                    s.dials.fetch_add(1, Ordering::SeqCst);
+                    let handler = Conn::new(s.clone(), max_sessions);
+                    let config = config.clone();
+                    tokio::spawn(async move {
+                        if let Ok(session) = server::run_stream(config, sock, handler).await {
+                            let _ = session.await;
+                        }
+                    });
+                }
+            });
+            TestServer { port, stats }
+        }
+
+        pub(crate) fn conn(&self) -> SshConn {
+            SshConn { host: "127.0.0.1".into(), user: Some("tester".into()), port: Some(self.port) }
+        }
+    }
+
+    /// Poll `cond` for up to `within`.
+    pub(crate) async fn eventually(within: Duration, cond: impl Fn() -> bool) -> bool {
+        let end = tokio::time::Instant::now() + within;
+        while tokio::time::Instant::now() < end {
+            if cond() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        cond()
+    }
+
+    /// One server-side connection. Dropped when the session ends, which is
+    /// when the TCP connection is gone: that's the count `conns` keeps.
+    struct Conn {
+        stats: Stats,
+        max_sessions: usize,
+        open: HashSet<ChannelId>,
+        // Kept so the server side of each channel stays put until closed.
+        held: HashMap<ChannelId, russh::Channel<server::Msg>>,
+    }
+
+    impl Conn {
+        fn new(stats: Stats, max_sessions: usize) -> Conn {
+            stats.conns.fetch_add(1, Ordering::SeqCst);
+            Conn { stats, max_sessions, open: HashSet::new(), held: HashMap::new() }
+        }
+    }
+
+    impl Drop for Conn {
+        fn drop(&mut self) {
+            self.stats.conns.fetch_sub(1, Ordering::SeqCst);
+            self.stats.channels.fetch_sub(self.open.len(), Ordering::SeqCst);
+        }
+    }
+
+    impl server::Handler for Conn {
+        type Error = russh::Error;
+
+        async fn auth_publickey(&mut self, _user: &str, _key: &PublicKey) -> Result<Auth, Self::Error> {
+            Ok(Auth::Accept)
+        }
+
+        async fn channel_open_session(
+            &mut self,
+            channel: russh::Channel<server::Msg>,
+            reply: server::ChannelOpenHandle,
+            _session: &mut server::Session,
+        ) -> Result<(), Self::Error> {
+            if self.open.len() >= self.max_sessions {
+                self.stats.refused.fetch_add(1, Ordering::SeqCst);
+                reply.reject(ChannelOpenFailure::AdministrativelyProhibited).await;
+                return Ok(());
+            }
+            self.open.insert(channel.id());
+            self.stats.channels.fetch_add(1, Ordering::SeqCst);
+            self.held.insert(channel.id(), channel);
+            reply.accept().await;
+            Ok(())
+        }
+
+        async fn channel_close(&mut self, channel: ChannelId, _session: &mut server::Session) -> Result<(), Self::Error> {
+            self.held.remove(&channel);
+            if self.open.remove(&channel) {
+                self.stats.channels.fetch_sub(1, Ordering::SeqCst);
+            }
+            Ok(())
+        }
+
+        async fn pty_request(
+            &mut self,
+            channel: ChannelId,
+            _term: &str,
+            _cols: u32,
+            _rows: u32,
+            _px_w: u32,
+            _px_h: u32,
+            _modes: &[(russh::Pty, u32)],
+            session: &mut server::Session,
+        ) -> Result<(), Self::Error> {
+            session.channel_success(channel)
+        }
+
+        async fn exec_request(
+            &mut self,
+            channel: ChannelId,
+            data: &[u8],
+            session: &mut server::Session,
+        ) -> Result<(), Self::Error> {
+            session.channel_success(channel)?;
+            let cmd = String::from_utf8_lossy(data).into_owned();
+            let finish = |session: &mut server::Session, code: u32| -> Result<(), russh::Error> {
+                session.exit_status_request(channel, code)?;
+                session.eof(channel)?;
+                session.close(channel)
+            };
+            if let Some(text) = cmd.strip_prefix("echo ") {
+                session.data(channel, bytes::Bytes::from(text.to_string()))?;
+                return finish(session, 0);
+            }
+            if let Some(code) = cmd.strip_prefix("exit ") {
+                return finish(session, code.trim().parse().unwrap_or(1));
+            }
+            if cmd == "die" {
+                return Err(russh::Error::Disconnect);
+            }
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod pool_tests {
+    use super::test_server::{eventually, TestServer};
+    use super::*;
+
+    /// ⌘⇧R on a host with a terminal and a command in flight (#7): both
+    /// readers end within a second, the terminal's as `lost` with its write
+    /// half dropped, and the server sees the TCP connection close — the old
+    /// session isn't left running on the channels that still referenced it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn disconnect_ends_every_reader_and_closes_the_connection() {
+        let server = TestServer::start(10).await;
+        let conn = server.conn();
+        let mgr = Arc::new(SshManager::default());
+
+        // A PTY channel, opened the way spawn_pty opens it.
+        let link = mgr.connection(&conn).await.unwrap();
+        let channel = link.handle.channel_open_session().await.unwrap();
+        channel.request_pty(true, "xterm-256color", 80, 24, 0, 0, &[]).await.unwrap();
+        channel.exec(true, "exec \"$SHELL\" -l").await.unwrap();
+        let (read, write) = channel.split();
+        let slot: PtyWriter = Arc::new(Mutex::new(Some(Arc::new(write))));
+        let pty = tokio::spawn(pump_pty(read, link.kill.clone(), slot.clone(), |_| {}));
+        drop(link);
+
+        // And a command that never answers.
+        let (m, c) = (mgr.clone(), conn.clone());
+        let exec = tokio::spawn(async move { m.exec_inner(&c, "sleep").await });
+        assert!(eventually(Duration::from_secs(5), || server.stats.channels() == 2).await);
+        assert_eq!(server.stats.conns(), 1);
+
+        mgr.disconnect(&conn);
+
+        let lost = tokio::time::timeout(Duration::from_secs(1), pty).await.expect("the PTY reader outlived the disconnect");
+        assert!(lost.unwrap(), "a dropped connection is a lost link, not an exited shell");
+        assert!(slot.lock().unwrap().is_none(), "the pane's write half was kept");
+        let out = tokio::time::timeout(Duration::from_secs(1), exec).await.expect("the exec outlived the disconnect");
+        assert!(out.unwrap().is_err());
+        assert!(
+            eventually(Duration::from_secs(2), || server.stats.conns() == 0).await,
+            "the server still has the old TCP connection"
+        );
+
+        // The next command dials a fresh connection.
+        let (m, c) = (mgr.clone(), conn.clone());
+        let out = tokio::spawn(async move { m.exec_inner(&c, "echo again").await }).await.unwrap();
+        assert_eq!(out.unwrap().0, "again");
+        assert_eq!(server.stats.dials(), 2);
+    }
+
+    /// The connect modal's probe dials under the host's gate and never
+    /// replaces a live pooled connection: channels stay on one session, and
+    /// the probe's own connection is closed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_probe_never_replaces_a_live_pooled_connection() {
+        let server = TestServer::start(10).await;
+        let conn = server.conn();
+        let mgr = Arc::new(SshManager::default());
+        let first = mgr.connection(&conn).await.unwrap();
+
+        let (m, c) = (mgr.clone(), conn.clone());
+        let probe = tokio::task::spawn_blocking(move || m.probe(&c, false)).await.unwrap();
+        assert!(matches!(probe.diagnosis, Diagnosis::Ok { .. }), "{:?}", serde_json::to_value(&probe).unwrap());
+        assert_eq!(server.stats.dials(), 2);
+
+        let now = mgr.pooled(&conn.key()).expect("the pooled connection went away");
+        assert!(Arc::ptr_eq(&now.handle, &first.handle), "the probe replaced the live connection");
+        assert!(
+            eventually(Duration::from_secs(2), || server.stats.conns() == 1).await,
+            "the probe's own connection was left open"
+        );
+    }
+
+    /// Without a pooled connection, a probe seeds the pool.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_probe_seeds_an_empty_pool() {
+        let server = TestServer::start(10).await;
+        let conn = server.conn();
+        let mgr = Arc::new(SshManager::default());
+        let (m, c) = (mgr.clone(), conn.clone());
+        let probe = tokio::task::spawn_blocking(move || m.probe(&c, false)).await.unwrap();
+        assert!(matches!(probe.diagnosis, Diagnosis::Ok { .. }));
+        assert!(mgr.pooled(&conn.key()).is_some());
+        let (m, c) = (mgr.clone(), conn.clone());
+        let out = tokio::spawn(async move { m.exec_inner(&c, "echo hi").await }).await.unwrap();
+        assert_eq!(out.unwrap().0, "hi");
+        assert_eq!(server.stats.dials(), 1);
     }
 }

@@ -36,7 +36,7 @@ use std::sync::Mutex;
 
 use tauri::Manager;
 
-use crate::ssh::{SshConn, SshManager};
+use crate::ssh::{Kill, SshConn, SshManager};
 
 /// The listener and process probe, run under `sh` so a fish or nu login
 /// shell on the host doesn't get to parse it. Each section starts with a
@@ -152,10 +152,15 @@ pub(crate) fn bind_near(want: u16) -> std::io::Result<StdListener> {
 /// refused the connect, the link is down) just closes that one socket — the
 /// browser sees a reset and retries, and the forward stays up for when the
 /// server is back.
+///
+/// Each far end comes with its connection's kill signal: when the pool lets
+/// go of the SSH connection (⌘⇧R, an eviction), the socket it carries is
+/// closed and the channel dropped with it, rather than holding the old
+/// session open until the browser hangs up.
 pub(crate) async fn serve<F, Fut, S>(listener: tokio::net::TcpListener, open: F)
 where
     F: Fn(SocketAddr) -> Fut + Send + Sync + 'static,
-    Fut: std::future::Future<Output = Result<S, String>> + Send + 'static,
+    Fut: std::future::Future<Output = Result<(S, Kill), String>> + Send + 'static,
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     let open = std::sync::Arc::new(open);
@@ -167,8 +172,11 @@ where
         };
         let open = open.clone();
         tokio::spawn(async move {
-            let Ok(mut far) = open(from).await else { return };
-            let _ = tokio::io::copy_bidirectional(&mut tcp, &mut far).await;
+            let Ok((mut far, kill)) = open(from).await else { return };
+            tokio::select! {
+                _ = tokio::io::copy_bidirectional(&mut tcp, &mut far) => {}
+                () = kill.fired() => {}
+            }
         });
     }
 }
@@ -213,8 +221,8 @@ pub fn ports_forward(
             serve(listener, move |from| {
                 let (app, conn, target) = (handle.clone(), conn.clone(), target.clone());
                 async move {
-                    let channel = app.state::<SshManager>().direct_tcpip(&conn, &target, remote_port, from).await?;
-                    Ok(channel.into_stream())
+                    let (channel, kill) = app.state::<SshManager>().direct_tcpip(&conn, &target, remote_port, from).await?;
+                    Ok((channel.into_stream(), kill))
                 }
             })
             .await;
@@ -373,7 +381,7 @@ mod tests {
                 if refuse {
                     return Err("connect refused".to_string());
                 }
-                tokio::net::TcpStream::connect(echo_addr).await.map_err(|e| e.to_string())
+                tokio::net::TcpStream::connect(echo_addr).await.map(|s| (s, Kill::never())).map_err(|e| e.to_string())
             }
         }));
 
@@ -412,7 +420,10 @@ mod tests {
             let (m, c) = (mgr.clone(), conn.clone());
             tokio::spawn(serve(tokio::net::TcpListener::from_std(front).unwrap(), move |from| {
                 let (m, c) = (m.clone(), c.clone());
-                async move { Ok(m.direct_tcpip(&c, "localhost", port, from).await?.into_stream()) }
+                async move {
+                    let (channel, kill) = m.direct_tcpip(&c, "localhost", port, from).await?;
+                    Ok((channel.into_stream(), kill))
+                }
             }));
             // Two requests, one after the other, both on the one pooled session.
             for _ in 0..2 {
