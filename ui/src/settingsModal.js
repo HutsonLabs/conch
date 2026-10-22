@@ -34,10 +34,9 @@ import {
   fontAvailable,
   MONO_FAMILY,
   UI_FAMILY,
-  MONO_INSTALL_HINT,
 } from "./settings.js";
 import { getUiState, saveUiState } from "./uistate.js";
-import { userFamilies } from "./fontloader.js";
+import { APP_FAMILIES, userFamilies } from "./fontloader.js";
 import { runInNewTab } from "./terminals.js";
 import { refreshTmux, tmuxInfo, TMUX_HINT } from "./shellPersist.js";
 import { isMobile } from "./platform.js";
@@ -54,35 +53,32 @@ import { quickHotkeyProblem } from "./quickSync.js";
 // so neither the DEFAULTS check nor Reset applies to them.
 const UNSTORED = ["cli", "tmux", "updates"];
 
-// Nothing is bundled, so a font field can name a family the machine doesn't
-// have — say so rather than silently rendering the fallback. Blank means "use
-// the default stack", which only needs a word when the preferred default (Maple
-// Mono NF) is itself missing: then it's an install hint, not a mistake.
+// The font menus: the families the app ships first, then every installed one
+// (src-tauri/src/fonts.rs font_families). Only the bundled two are certain, so
+// a stored family the machine doesn't have — set on another Mac, or since
+// uninstalled — stays selected and says so rather than silently rendering the
+// fallback.
 //
 // The check can't be fontAvailable() alone: a user-installed family only becomes
-// measurable once fontloader.js has injected it, which is a round trip behind the
-// keystroke that named it. The Rust-side index is the authority, so ask it and
-// keep fontAvailable() for the system families it deliberately omits. Primed at
-// import so the answer is already in hand by the time the modal opens.
-let installed = null; // Set of lowercased family names, or null until loaded
+// measurable once fontloader.js has injected it. The Rust-side list is the
+// authority, so ask it and keep fontAvailable() for anything it missed. Primed
+// at import so the answer is already in hand by the time the modal opens.
+let installedNames = null; // family names as the fonts spell them, or null until loaded
+let installed = null; // the same, lowercased
 userFamilies().then((list) => {
+  installedNames = list;
   installed = new Set(list.map((n) => n.toLowerCase()));
   openModal?.refreshWarnings();
 });
 
-const isInstalled = (name) => installed?.has(name.toLowerCase()) || fontAvailable(name);
+const isInstalled = (name) =>
+  APP_FAMILIES.has(name.toLowerCase()) || installed?.has(name.toLowerCase()) || fontAvailable(name);
 
 // Until the list lands, say nothing rather than flash a wrong warning.
 const missingFont = (value) => {
   const name = value.trim();
   if (!name || installed === null) return null;
   return isInstalled(name) ? null : `"${name}" isn't installed — using the fallback.`;
-};
-const monoWarn = (value) => {
-  if (value.trim() || installed === null) return missingFont(value);
-  return isInstalled(MONO_FAMILY)
-    ? null
-    : `${MONO_FAMILY} isn't installed. ${MONO_INSTALL_HINT}, or name a family you have.`;
 };
 
 // One glyph per pane, drawn at 12px by .settings-tab-ic and set via innerHTML
@@ -187,14 +183,14 @@ export const SECTIONS = [
           hint: "Default and every Gogh theme. Hover to preview, click to keep; the terminal and the editor follow." },
       ] },
       { title: "Fonts", fields: [
-        { key: "fontUi", type: "text", label: "Interface font",
-          placeholder: `${UI_FAMILY} (default)`,
-          hint: "Labels, buttons and menus. Any installed family.",
+        { key: "fontUi", type: "font", label: "Interface font",
+          builtIn: [UI_FAMILY, MONO_FAMILY],
+          hint: "Labels, buttons and menus.",
           warn: missingFont },
-        { key: "fontMono", type: "text", label: "Mono font",
-          placeholder: `${MONO_FAMILY} (default)`,
+        { key: "fontMono", type: "font", label: "Mono font",
+          builtIn: [MONO_FAMILY],
           hint: "Shared by the terminal, the editor and every mono readout.",
-          warn: monoWarn },
+          warn: missingFont },
       ] },
       { title: "Size", fields: [
         { key: "uiScale", type: "number", label: "UI scale", min: 50, max: 200, step: 10,
@@ -1194,6 +1190,43 @@ class SettingsModal {
     });
     if (f.validate) check();
     return input;
+  }
+
+  /// A font family menu: `builtIn` (the default first, stored as "") above
+  /// every installed family. Filled again when the installed list lands, which
+  /// can be after the modal opened.
+  font(f) {
+    const sel = el("select", "settings-input settings-font");
+    const [def, ...rest] = f.builtIn;
+    const fill = () => {
+      const current = settings()[f.key];
+      const taken = new Set(f.builtIn.map((n) => n.toLowerCase()));
+      const group = (label, entries) => {
+        const g = el("optgroup");
+        g.label = label;
+        for (const [value, text] of entries) {
+          const o = el("option", null, text);
+          o.value = value;
+          g.appendChild(o);
+        }
+        return g;
+      };
+      const groups = [group("Built in", [["", `${def} (default)`], ...rest.map((n) => [n, n])])];
+      const others = (installedNames ?? []).filter((n) => !taken.has(n.toLowerCase()));
+      if (others.length) groups.push(group("Installed", others.map((n) => [n, n])));
+      // A stored family on neither list keeps its place, rather than the
+      // menu quietly showing the default over a value it isn't using.
+      const known = current === "" || [...rest, ...others].some((n) => n === current);
+      if (!known) groups.unshift(group("Current", [[current, current]]));
+      sel.replaceChildren(...groups);
+      sel.value = current;
+    };
+    fill();
+    sel.addEventListener("change", () => setSettings({ [f.key]: sel.value }));
+    this.painting.painters.push(() => {
+      if (document.activeElement !== sel) fill();
+    });
+    return sel;
   }
 
   /// A number is a − / value / + stepper (still typeable), or with `slider` a

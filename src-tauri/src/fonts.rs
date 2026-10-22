@@ -5,14 +5,15 @@
 // user-installed fonts. A family sitting in ~/Library/Fonts — which is where
 // Homebrew casks and Font Book both put things — is simply absent from CSS, so
 // `font-family: "Maple Mono NF"` silently renders the next entry in the stack.
-// /System/Library/Fonts and /Library/Fonts are exempt, which is why the UI's
-// Avenir Next works fine while the terminal's mono face does not.
+// /System/Library/Fonts and /Library/Fonts are exempt, which is why Avenir
+// Next works fine while a Homebrew-installed mono face does not.
 //
 // The same file loads without complaint when it arrives as an @font-face src,
 // so that's the route: index the user's font directories here, hand the UI the
 // faces for a family it wants (ui/src/fontloader.js), and serve the bytes over
-// the `userfont:` scheme registered in main.rs. Nothing is bundled — a font the
-// user hasn't installed simply isn't offered.
+// the `userfont:` scheme registered in main.rs. The two default faces ship in
+// ui/typefaces/ and never come through here; any other font the user hasn't
+// installed simply isn't offered.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -148,15 +149,39 @@ pub fn font_faces(family: String) -> Vec<FontFace> {
     index().get(&family.trim().to_lowercase()).cloned().unwrap_or_default()
 }
 
-/// Every user-installed family, sorted — the pool the settings modal's font
-/// fields can legitimately offer.
+/// Every installed family, sorted — the pool the settings modal's font menus
+/// offer. On macOS that's the indexed ~/Library/Fonts families plus everything
+/// CoreText can render (the /System/Library and /Library families the index
+/// skips, which resolve through plain CSS); elsewhere the index already covers
+/// the system directories.
 #[tauri::command(async)]
 pub fn font_families() -> Vec<String> {
     let mut names: Vec<String> =
         index().values().filter_map(|faces| faces.first().map(|f| f.family.clone())).collect();
+    names.extend(system_families());
     names.sort_by_key(|n| n.to_lowercase());
-    names.dedup();
+    names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     names
+}
+
+#[cfg(target_os = "macos")]
+fn system_families() -> Vec<String> {
+    use objc2_core_foundation::{CFArray, CFString};
+    // An array of CFStrings, per CTFontManager.h.
+    let names = unsafe { objc2_core_text::CTFontManagerCopyAvailableFontFamilyNames() };
+    let names = unsafe { objc2_core_foundation::CFRetained::cast_unchecked::<CFArray<CFString>>(names) };
+    names
+        .iter()
+        .map(|n| n.to_string())
+        // Dot-prefixed families (".SF NS", ".Keyboard") are private system
+        // faces CSS can't name.
+        .filter(|n| !n.is_empty() && !n.starts_with('.'))
+        .collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn system_families() -> Vec<String> {
+    Vec::new()
 }
 
 /// True when a `userfont:` request is for a file we actually indexed. The only

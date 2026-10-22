@@ -109,6 +109,10 @@ objc2 = "0.6"
 block2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSNotification", "NSOperation", "NSString", "block2"] }
+# Every family the system can render, for the settings modal's font menus
+# (src/fonts.rs font_families). Already in the graph through tauri.
+objc2-core-text = { version = "0.3", default-features = false, features = ["std", "CTFontManager"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFString"] }
 
 # Linux's Trash (src/lib.rs trash_local): GLib's g_file_trash, freedesktop
 # spec natively and the Trash portal under Flatpak. Already in the graph

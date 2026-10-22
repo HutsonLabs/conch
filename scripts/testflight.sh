@@ -140,15 +140,6 @@ fi
 
 echo "> term.hut $MARKETING (build $BUILD) for iOS"
 
-# --- fonts --------------------------------------------------------------------
-# A phone has no font directory to index: Maple Mono ships inside ui/fonts/
-# (gitignored), fetched once.
-if [ ! -f ui/fonts/fonts.json ]; then
-  echo "> fetch Maple Mono into ui/fonts"
-  scripts/mobile-fonts.sh >"$LOGDIR/fonts.log" 2>&1 \
-    || { tail -20 "$LOGDIR/fonts.log"; fail "scripts/mobile-fonts.sh failed — see $LOGDIR/fonts.log"; }
-fi
-
 # --- archive ----------------------------------------------------------------
 # tauri reads the API key as APPLE_API_KEY / APPLE_API_ISSUER /
 # APPLE_API_KEY_PATH and the team as APPLE_DEVELOPMENT_TEAM.

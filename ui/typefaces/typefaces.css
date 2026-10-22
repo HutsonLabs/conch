@@ -1,0 +1,50 @@
+/* The two default faces, shipped inside ui/ so every surface renders them
+   whatever the machine has installed: the desktop app (ui/ is Tauri's
+   frontendDist), `th web` (ui/ is include_dir!-embedded) and the phone app.
+   As @font-face srcs they also sidestep WebKit's blindness to ~/Library/Fonts
+   (src-tauri/src/fonts.rs).
+
+   woff2, converted from the upstream TTFs with fontTools:
+   * Alan Sans — the Google Fonts variable build (300–900, upright only),
+     OFL, AlanSans-OFL.txt.
+   * Maple Mono NF v7.9 — the four faces the app renders (USED_FACES in
+     ui/src/fontloader.js); upstream publishes no Nerd Font woff2. OFL,
+     MapleMono-LICENSE.txt.
+
+   Paths are relative to this file, so a --base-path survives. font-display:
+   block because the bytes are local: a fallback flash would be all cost. */
+@font-face {
+  font-family: "Alan Sans";
+  src: url("AlanSans-Variable.woff2") format("woff2");
+  font-weight: 300 900;
+  font-style: normal;
+  font-display: block;
+}
+@font-face {
+  font-family: "Maple Mono NF";
+  src: url("MapleMono-NF-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+}
+@font-face {
+  font-family: "Maple Mono NF";
+  src: url("MapleMono-NF-Italic.woff2") format("woff2");
+  font-weight: 400;
+  font-style: italic;
+  font-display: block;
+}
+@font-face {
+  font-family: "Maple Mono NF";
+  src: url("MapleMono-NF-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: block;
+}
+@font-face {
+  font-family: "Maple Mono NF";
+  src: url("MapleMono-NF-BoldItalic.woff2") format("woff2");
+  font-weight: 700;
+  font-style: italic;
+  font-display: block;
+}

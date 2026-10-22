@@ -7,10 +7,10 @@
 // directories and serves the files over the `userfont:` scheme, and this module
 // turns the faces it reports into @font-face rules.
 //
-// Nothing is bundled *in the binary*. A family the user hasn't installed simply
-// never resolves, which is what lets the settings modal tell them so (and what
-// earns Maple Mono NF its install nudge at boot). The one exception is
-// server-side: `th web` may serve fonts the image ships — see loadBundledFonts
+// The two default families ship inside ui/ (typefaces/typefaces.css) and
+// never touch the index — see APP_FAMILIES. Any other family the user hasn't
+// installed simply never resolves, which is what lets the settings modal tell
+// them so. `th web` may also serve fonts the image ships — see loadBundledFonts
 // below, which is a different question with a different answer.
 import { invoke } from "./tauri.js";
 import { fontAvailable } from "./settings.js";
@@ -28,6 +28,12 @@ const USED_FACES = ["", "bold ", "italic ", "bold italic "];
 
 let familiesPromise = null;
 
+// The families ui/typefaces/typefaces.css declares, lowercased. Their faces
+// are already declared, so "loading" one is only fetching the bytes — which
+// still has to happen before xterm measures a grid, for the same reason as
+// loadFamily below.
+export const APP_FAMILIES = new Set(["alan sans", "maple mono nf"]);
+
 // --- Fonts the *server* bundles --------------------------------------------
 //
 // The userfont index above answers "what is installed on the machine running
@@ -44,7 +50,8 @@ let familiesPromise = null;
 // They are declared here before anything measures a cell grid, so the browser
 // UI gets the same faces the desktop app does. Nothing is bundled in the
 // *binary* — a build without a fonts directory serves `[]` and this is a
-// single 404-free fetch that changes nothing.
+// single 404-free fetch that changes nothing. The phone app has no server to
+// ask, and needs nothing beyond APP_FAMILIES: iOS has the rest of each stack.
 
 let bundledPromise = null;
 
@@ -56,20 +63,12 @@ export function loadBundledFonts() {
   return bundledPromise;
 }
 
-// The phone app is the other case with no font directory to index (iOS has no
-// ~/Library/Fonts a webview may read): its faces ship inside ui/ itself, under
-// fonts/ with the same manifest shape, when the build put them there
-// (scripts/mobile-fonts.sh). Without them the stacks fall back to Menlo and
-// the system UI face, which iOS always has.
-const manifestUrl = () => (isMobile ? "fonts/fonts.json" : "webfonts.json");
-const faceUrl = (file) => (isMobile ? `fonts/${file}` : `webfont/${file}`);
-
 async function fetchBundled() {
   const added = new Set();
-  if (window.__TAURI__ && !isMobile) return added; // desktop: the disk index is the truth
+  if (window.__TAURI__) return added; // desktop: the disk index is the truth
   let list;
   try {
-    const res = await fetch(relUrl(manifestUrl()), { credentials: "same-origin" });
+    const res = await fetch(relUrl("webfonts.json"), { credentials: "same-origin" });
     if (!res.ok) return added;
     list = await res.json();
   } catch {
@@ -88,7 +87,7 @@ async function fetchBundled() {
     if (!family || !file || /[\\/]/.test(file)) continue;
     rules.push(
       `@font-face { font-family: "${cssEscape(family)}"; ` +
-        `src: url("${relUrl(faceUrl(encodeURIComponent(file)))}") ` +
+        `src: url("${relUrl(`webfont/${encodeURIComponent(file)}`)}") ` +
         `format("${formatOf(file)}"); ` +
         `font-weight: ${Number(f.weight) || 400}; ` +
         `font-style: ${f.style === "italic" ? "italic" : "normal"}; ` +
@@ -136,6 +135,15 @@ export function firstFamily(stack) {
 export function ensureFontLoaded(stack) {
   const family = firstFamily(stack);
   if (!family) return Promise.resolve(false);
+  const key = family.toLowerCase();
+  if (APP_FAMILIES.has(key)) {
+    let load = loads.get(key);
+    if (!load) {
+      load = loadFaces(family).then(() => true);
+      loads.set(key, load);
+    }
+    return load;
+  }
   // Already resolvable: a system font (/System/Library, /Library) or a family
   // we injected earlier.
   if (fontAvailable(family)) return Promise.resolve(true);
@@ -143,7 +151,6 @@ export function ensureFontLoaded(stack) {
   // what isn't bundled isn't there.
   if (isMobile) return Promise.resolve(false);
 
-  const key = family.toLowerCase();
   let load = loads.get(key);
   if (!load) {
     load = loadFamily(family);
@@ -164,13 +171,17 @@ async function loadFamily(family) {
   styleEl ??= document.head.appendChild(document.createElement("style"));
   styleEl.append(faces.map((f) => faceRule(family, f)).join("\n"));
 
-  // Declaring the faces isn't loading them: canvas text (xterm's WebGL glyph
-  // atlas) silently falls back rather than triggering a fetch, so the faces the
-  // app renders have to be resolved before it measures anything.
-  await Promise.allSettled(
+  await loadFaces(family);
+  return true;
+}
+
+// Declaring the faces isn't loading them: canvas text (xterm's WebGL glyph
+// atlas) silently falls back rather than triggering a fetch, so the faces the
+// app renders have to be resolved before it measures anything.
+function loadFaces(family) {
+  return Promise.allSettled(
     USED_FACES.map((face) => document.fonts.load(`${face}16px "${cssEscape(family)}"`)),
   );
-  return true;
 }
 
 function faceRule(family, face) {

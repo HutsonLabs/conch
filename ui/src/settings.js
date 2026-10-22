@@ -32,7 +32,7 @@ export const DEFAULTS = {
   // Gogh later renames or drops still paints as it did. null for Default.
   themeSource: null,
   fontMono: "", // "" = the Maple Mono NF stack from :root
-  fontUi: "", // "" = the Avenir Next stack from :root
+  fontUi: "", // "" = the Alan Sans stack from :root
   uiScale: 100, // percent; scales the whole app via the root font-size
   // How much glass the sidebar and panels wear, 0–100. 0 swaps every glass
   // surface (the sidebar, the capsules, the translucent panels, the wall
@@ -500,17 +500,10 @@ function cssStack(prop) {
 }
 
 /// The heads of the two default stacks in :root, named here so the settings
-/// modal's placeholders can't drift from what's actually shipped. Neither is
-/// bundled: 8.8MB of TTFs for one default isn't worth shipping when both stacks
-/// degrade cleanly (SF Mono, then the system UI face).
+/// modal's font menus can't drift from what's actually shipped. Both are
+/// bundled as woff2 (ui/typefaces/typefaces.css).
 export const MONO_FAMILY = "Maple Mono NF";
-export const UI_FAMILY = "Avenir Next";
-/// How to get it: the Homebrew cask on a Mac; elsewhere there is no one
-/// package name across distros, so the project's own release page.
-export const MONO_INSTALL_HINT =
-  typeof navigator !== "undefined" && /Mac/.test(navigator.platform ?? "")
-    ? "Get it with `brew install --cask font-maple-mono-nf`"
-    : "Get it from https://github.com/subframe7536/maple-font/releases";
+export const UI_FAMILY = "Alan Sans";
 
 // Glyphs chosen to render at visibly different widths across families.
 const PROBE = "MWil1i0Oo@#%mmmmmmmmwww";
