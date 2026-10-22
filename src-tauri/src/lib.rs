@@ -3132,6 +3132,11 @@ fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
     if let tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::Resumed, .. } = &event {
         remote::wake::on_foreground(app);
     }
+    // A window gained or lost focus: remote sessions notice a dead link
+    // sooner while the app is in front (#14).
+    if let tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::Focused(focused), .. } = &event {
+        remote::wake::on_focus_changed(app, *focused);
+    }
     // Finder (double-click, Open With, drop-on-icon) and `open -a`
     // deliver files as an Apple event, which reaches us here — never
     // as argv. Fires for a cold launch too, after setup, which is why

@@ -132,6 +132,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
@@ -318,6 +319,9 @@ pub struct Sessions {
     /// Shared with each session's event hook, which drops an install's
     /// record when the install ends.
     routes: Arc<Mutex<Companions>>,
+    /// A window of the app has focus (`set_foreground`), for sessions made
+    /// later as well as those running.
+    foreground: AtomicBool,
 }
 
 /// Where the conn-less companions go: the host of what each one acts on,
@@ -392,6 +396,7 @@ impl Sessions {
             sessions: Mutex::default(),
             gate_wait: GATE_WAIT,
             routes: Arc::default(),
+            foreground: AtomicBool::new(false),
         }
     }
 
@@ -450,6 +455,19 @@ impl Sessions {
         }
     }
 
+    /// The app came to the front or went behind (window focus): every
+    /// session's heartbeat gives up on a silent link after three misses in
+    /// front, five behind (#14).
+    pub fn set_foreground(&self, foreground: bool) {
+        if self.foreground.swap(foreground, Ordering::Relaxed) == foreground {
+            return;
+        }
+        tracing::debug!(foreground, "app focus");
+        for session in self.all() {
+            session.client.set_foreground(foreground);
+        }
+    }
+
     fn all(&self) -> Vec<Arc<Session>> {
         lock(&self.sessions).values().cloned().collect()
     }
@@ -469,6 +487,7 @@ impl Sessions {
                 // `State` change out of the event queue (#16).
                 config.server_log_events = false;
                 let client = Arc::new(RemoteClient::new((self.transport_for)(conn), config));
+                client.set_foreground(self.foreground.load(Ordering::Relaxed));
                 client.set_rehydrator(Arc::new(rehydrate));
                 let emit = self.install_hook(conn);
                 let relay = relay(conn, emit.clone());

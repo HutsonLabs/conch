@@ -10,7 +10,8 @@
 // envelope with `responding_to` = that id arrives. Every send carries
 // `ack_id` = the highest id received, so each side trims its replay buffer.
 // A `Ping` goes out after 5 s of silence and must be answered within 5 s;
-// five misses in a row, or the stream ending, start a reconnect. A stream of
+// five misses in a row (three while the app is in front, `set_foreground`),
+// or the stream ending, start a reconnect. A stream of
 // events is acknowledged (with a `Ping`) within 5 s of its first unacked
 // event, and after every 256 envelopes, even though its traffic keeps the
 // heartbeat quiet: the daemon holds whatever is unacked. What the
@@ -78,7 +79,8 @@ use std::time::Duration;
 use hut_proto::codec::{encode_frame, FrameDecoder, MAX_FRAME_LEN};
 use hut_proto::envelope::{FlushBufferedMessages, Payload, Ping, Request};
 use hut_proto::heartbeat::{
-    Heartbeat, HeartbeatAction, Link, LinkState, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT, INITIAL_CONNECT_TIMEOUT,
+    Heartbeat, HeartbeatAction, Link, LinkState, FOREGROUND_MISSED_HEARTBEATS, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT,
+    INITIAL_CONNECT_TIMEOUT, MAX_MISSED_HEARTBEATS,
 };
 use hut_proto::hello::{negotiate, Hello, Negotiated, PROTO_VERSION};
 use hut_proto::proxy_exit::{remote_error_for_exit, ProxyExit};
@@ -614,6 +616,26 @@ impl RemoteClient {
         s.wake.notify_one();
     }
 
+    /// The app came to the front (`true`) or went behind (`false`) (#14).
+    /// In front, the heartbeat gives up on a silent link after
+    /// [`FOREGROUND_MISSED_HEARTBEATS`] misses (~30 s) instead of Zed's five
+    /// (~50 s): a half-open link is then someone looking at a workspace that
+    /// answers nothing, and the sooner it reconnects the better. Behind,
+    /// nobody is waiting, and a wake or a network change probes the link
+    /// anyway. Applies to the live link at once (misses already counted
+    /// count against the new limit) and to every link after it.
+    pub fn set_foreground(&self, foreground: bool) {
+        let mut i = self.shared.lock();
+        if i.foreground == foreground {
+            return;
+        }
+        i.foreground = foreground;
+        let max = i.max_missed();
+        if let Some(heartbeat) = i.heartbeat.as_mut() {
+            heartbeat.set_max_missed(max);
+        }
+    }
+
     /// The user pressed Retry: a new round of reconnect attempts now. On a
     /// `Connected` link too (#4): the heartbeat can be fine while requests
     /// hang, and a Retry that did nothing there left only an app restart.
@@ -838,6 +860,9 @@ struct Inner {
     /// Resume attempts in a row that reached a proxy and failed
     /// (`RESUME_FAILURES_BEFORE_FRESH`).
     resume_failures: u32,
+    /// The app is in front of the user (`set_foreground`): the heartbeat
+    /// gives up after fewer misses.
+    foreground: bool,
 }
 
 impl Inner {
@@ -885,6 +910,16 @@ impl Inner {
             closed: false,
             timeouts: 0,
             resume_failures: 0,
+            foreground: false,
+        }
+    }
+
+    /// The heartbeat's miss limit for where the app is (`set_foreground`).
+    fn max_missed(&self) -> u32 {
+        if self.foreground {
+            FOREGROUND_MISSED_HEARTBEATS
+        } else {
+            MAX_MISSED_HEARTBEATS
         }
     }
 
@@ -1722,7 +1757,9 @@ impl Shared {
         }
         i.live = true;
         let timing = &self.config.timing;
-        i.heartbeat = Some(Heartbeat::with_timing(self.now(), timing.heartbeat_interval, timing.heartbeat_timeout));
+        let mut heartbeat = Heartbeat::with_timing(self.now(), timing.heartbeat_interval, timing.heartbeat_timeout);
+        heartbeat.set_max_missed(i.max_missed());
+        i.heartbeat = Some(heartbeat);
     }
 
     /// A first connect failed (or timed out): `Disconnected` with the

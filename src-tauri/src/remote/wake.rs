@@ -369,6 +369,18 @@ mod platform {
     pub fn on_network_change(_: impl Fn() + Send + 'static) {}
 }
 
+/// A window gained (`focused`) or lost focus: the app is in front while any
+/// of its windows has it, and its sessions' heartbeats give up on a silent
+/// link sooner there (#14, `RemoteClient::set_foreground`). Focus moving
+/// between two of our windows arrives as a loss then a gain; the loss reads
+/// the windows' focus as it stands, so at worst the app is "behind" for the
+/// instant between the two, which costs nothing.
+pub fn on_focus_changed(app: &tauri::AppHandle, focused: bool) {
+    let Some(sessions) = app.try_state::<Sessions>() else { return };
+    let front = focused || app.webview_windows().values().any(|w| w.is_focused().unwrap_or(false));
+    sessions.set_foreground(front);
+}
+
 /// The app came back to the foreground (iOS/Android `WindowEvent::Resumed`).
 /// A suspended app's sockets are gone by the time it resumes, so this is a
 /// phone's wake: every session retries now rather than on its backoff
