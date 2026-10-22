@@ -30,3 +30,6 @@ xterm.js(*
 # Scratch BPMN diagram edited locally; not part of the product.
 diagram.bpmn
 Netflix*
+# The phone build's Maple TTFs before the faces moved to ui/typefaces/
+# (26.10.38): a checkout that ran scripts/mobile-fonts.sh still has them.
+ui/fonts/
