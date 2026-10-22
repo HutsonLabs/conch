@@ -66,7 +66,7 @@ use hut_proto::codec::{encode_frame, CodecError, FrameDecoder, MAX_FRAME_LEN};
 use hut_proto::envelope::{Ack, ErrorPayload, Event, Payload, Response};
 use hut_proto::hello::{Hello, PROTO_VERSION};
 use hut_proto::replay::{Receipt, ReplayBuffer};
-use hut_proto::Envelope;
+use hut_proto::{Envelope, Kind, Remedy, RemoteError, Stage};
 use prost::Message;
 
 use crate::handlers::{self, Services};
@@ -195,21 +195,58 @@ fn idle_timeout() -> Duration {
     std::env::var(IDLE_ENV).ok().and_then(|v| v.parse().ok()).map(Duration::from_millis).unwrap_or(IDLE_TIMEOUT)
 }
 
+thread_local! {
+    /// Set while this thread runs a request handler under `catch_unwind`
+    /// (`run_contained`): a panic there fails that request, not the daemon.
+    static CONTAINED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Log a panic (with Zed's thread/location/backtrace text) to the file and
-/// down the stderr socket, then exit: a panic on any thread is a crash, which
-/// is what the client's crash-loop breaker counts.
+/// down the stderr socket, then exit: a panic outside a request handler (on
+/// the main loop, a reader, a service's own thread) is a crash, which is
+/// what the client's crash-loop breaker counts.
+///
+/// A request handler's panic is contained instead (`run_contained`): it is
+/// logged, the request gets an `Error` reply, and the daemon, its language
+/// servers and its watches carry on. Exiting would have cost all of them,
+/// and the client would replay the same request into the fresh daemon and
+/// crash it again until the breaker gave up. Its record deliberately doesn't
+/// start like a crash's (`thread '…' panicked at`), which the client reads
+/// as "the daemon is dying" and would count as a crash at the next exit.
 fn install_panic_hook(server_log: &'static ServerLog) {
     std::panic::set_hook(Box::new(move |info| {
         let thread = std::thread::current();
+        let name = thread.name().unwrap_or("<unnamed>");
         let message = info.payload_as_str().unwrap_or("Box<dyn Any>");
         let location = info.location().map_or_else(|| "<unknown>".to_owned(), |l| l.to_string());
         let backtrace = std::backtrace::Backtrace::force_capture();
-        server_log.log_from_panic(format_args!(
-            "thread '{}' panicked at {location}:\n{message}\n{backtrace}",
-            thread.name().unwrap_or("<unnamed>")
-        ));
+        if CONTAINED.with(std::cell::Cell::get) {
+            server_log.log_from_panic(format_args!(
+                "a request handler panicked (the request fails, the server carries on), thread '{name}' at {location}:\n{message}\n{backtrace}"
+            ));
+            return;
+        }
+        server_log.log_from_panic(format_args!("thread '{name}' panicked at {location}:\n{message}\n{backtrace}"));
         std::process::exit(PANIC_EXIT);
     }));
+}
+
+/// Run request `cmd`'s handler, turning a panic in it into an `Error`
+/// reply (see `install_panic_hook`).
+fn run_contained(cmd: &str, handler: impl FnOnce() -> Payload) -> Payload {
+    CONTAINED.with(|c| c.set(true));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(handler));
+    CONTAINED.with(|c| c.set(false));
+    result.unwrap_or_else(|panic| {
+        let message = panic
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| panic.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "Box<dyn Any>".into());
+        let error = RemoteError::new(Stage::Command, Kind::Bug, Remedy::CopyDiagnostics)
+            .with_detail(format!("{cmd}: the server hit a bug running this command: {message}"));
+        Payload::Error(ErrorPayload::from_remote(&error))
+    })
 }
 
 /// On a clean exit, remove the pid file and sockets, but only while the pid
@@ -230,8 +267,13 @@ fn remove_own_files(args: &RunArgs) {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FaultAction {
+    /// `panic@<point>`: on the main loop, so the daemon crashes.
     Panic,
+    /// `hang@<point>`: on the main loop, so the daemon wedges.
     Hang,
+    /// `handler-panic@<cmd>`: inside the command's handler, where the panic
+    /// is contained.
+    HandlerPanic,
 }
 
 /// The `HUT_SERVER_FAULT` points (see `FAULT_ENV`).
@@ -247,13 +289,15 @@ impl Faults {
             match item.split_once('@') {
                 Some(("panic", point)) => points.push((FaultAction::Panic, point.to_string())),
                 Some(("hang", point)) => points.push((FaultAction::Hang, point.to_string())),
+                Some(("handler-panic", point)) => points.push((FaultAction::HandlerPanic, point.to_string())),
                 _ => log(Level::Warn, format_args!("ignoring malformed {FAULT_ENV} entry {item:?}")),
             }
         }
         Self { points }
     }
 
-    /// Panic or hang if a fault is set for `point`.
+    /// Panic or hang if a fault is set for `point`, on the calling thread
+    /// (the main loop's).
     fn fire(&self, point: &str) {
         for (action, p) in &self.points {
             if p != point {
@@ -261,6 +305,7 @@ impl Faults {
             }
             match action {
                 FaultAction::Panic => panic!("injected fault: panic@{point}"),
+                FaultAction::HandlerPanic => {}
                 FaultAction::Hang => {
                     log(Level::Warn, format_args!("injected fault: hang@{point}"));
                     loop {
@@ -268,6 +313,14 @@ impl Faults {
                     }
                 }
             }
+        }
+    }
+
+    /// Panic if a `handler-panic` fault is set for `cmd`; called from the
+    /// command's handler thread.
+    fn fire_in_handler(&self, cmd: &str) {
+        if self.points.iter().any(|(action, p)| *action == FaultAction::HandlerPanic && p == cmd) {
+            panic!("injected fault: handler-panic@{cmd}");
         }
     }
 }
@@ -603,7 +656,7 @@ fn bind_socket(path: &Path, n: usize) -> std::io::Result<UnixListener> {
 /// replies and the services' events arrive on.
 struct Session {
     replay: ReplayBuffer,
-    faults: Faults,
+    faults: Arc<Faults>,
     services: Arc<Services>,
     /// Bytes of events kept for replay while no client is attached.
     budget: usize,
@@ -658,7 +711,7 @@ impl Session {
         let services = Services::new(Arc::new(sink));
         Self {
             replay: ReplayBuffer::new(REPLAY_CAPACITY),
-            faults,
+            faults: Arc::new(faults),
             services: Arc::new(services),
             budget,
             inputs,
@@ -860,12 +913,15 @@ impl Session {
                 if let Err(e) = handlers::check(&req.cmd) {
                     return self.reply(out, env.id, Payload::Error(ErrorPayload::from_remote(&e)));
                 }
-                let (to, tx, services) = (env.id, self.sender.clone(), self.services.clone());
+                let (to, tx, services, faults) = (env.id, self.sender.clone(), self.services.clone(), self.faults.clone());
                 std::thread::spawn(move || {
-                    let payload = match handlers::run(&services, &req.cmd, &req.args) {
-                        Ok(result) => Payload::Response(Response { result }),
-                        Err(e) => Payload::Error(ErrorPayload::from_remote(&e)),
-                    };
+                    let payload = run_contained(&req.cmd, || {
+                        faults.fire_in_handler(&req.cmd);
+                        match handlers::run(&services, &req.cmd, &req.args) {
+                            Ok(result) => Payload::Response(Response { result }),
+                            Err(e) => Payload::Error(ErrorPayload::from_remote(&e)),
+                        }
+                    });
                     // Fails only once the daemon is exiting.
                     let _ = tx.send(Input::Reply(to, payload));
                 });

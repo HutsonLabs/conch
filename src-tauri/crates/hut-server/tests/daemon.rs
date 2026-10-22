@@ -317,8 +317,10 @@ fn a_panic_at_startup_is_written_to_the_log() {
 
 /// T2.10: a panic while serving goes to the log and down the stderr socket
 /// (Zed's own hook can't stream it; ours must, so the client can show the
-/// panic text), and it takes the daemon down: a panic is a crash, which is
-/// what the crash-loop breaker counts.
+/// panic text), and it takes the daemon down: a panic on the main loop
+/// (where `panic@<cmd>` fires) is a crash, which is what the crash-loop
+/// breaker counts. One inside a command's handler is contained instead
+/// (handlers.rs).
 #[test]
 fn a_panic_while_serving_is_logged_streamed_and_fatal() {
     let mut home = Home::new();

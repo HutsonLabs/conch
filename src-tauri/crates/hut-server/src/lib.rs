@@ -33,6 +33,9 @@ pub const IDLE_ENV: &str = "HUT_SERVER_IDLE_MS";
 /// Env var injecting faults for the failure matrix: a comma-separated list of
 /// `panic@<point>` / `hang@<point>`, where a point is a request's `cmd` or
 /// `startup` (after the pid file is written, before the sockets are bound).
+/// Both fire on the daemon's main loop, so `panic@` crashes the daemon. The
+/// third, `handler-panic@<cmd>`, panics inside the command's handler
+/// instead, where the panic is contained and the request fails.
 /// An injected panic's message names its point, so the failure matrix can
 /// find it in the log. The proxy passes the variable on to the daemon it
 /// spawns through the environment.
