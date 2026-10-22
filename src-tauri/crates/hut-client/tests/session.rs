@@ -364,3 +364,48 @@ async fn connecting_again_replaces_the_background_retry() {
     assert_eq!(host.generation(), 1, "one daemon, started by the second connect");
     assert_eq!(client.state(), LinkState::Connected);
 }
+
+// ---- a log burst can't cost a state change (#16) ---------------------------------------
+
+#[tokio::test(start_paused = true)]
+async fn with_server_log_events_off_a_log_flood_never_lags_the_state_events() {
+    let host = FakeHost::new();
+    let mut cfg = config("ws", &["fs"]);
+    cfg.server_log_events = false;
+    let client = Arc::new(RemoteClient::new(Arc::new(host.clone()), cfg));
+    let mut events = client.subscribe();
+    let mut logs = client.subscribe_logs();
+    client.connect().await.expect("connects");
+
+    // A fresh daemon's backlog around a reconnect, read by nobody meanwhile.
+    for n in 0..5000 {
+        host.log_line(&format!("backlog {n}"));
+    }
+    host.sever_link();
+    support::wait_state(&client, LinkState::Connected, Duration::from_secs(5)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let mut states = Vec::new();
+    loop {
+        match events.try_recv() {
+            Ok(ClientEvent::State(s)) => states.push(s),
+            Ok(ClientEvent::ServerLog(line)) => panic!("a log line on the event channel: {line}"),
+            Ok(_) => {}
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
+            Err(e) => panic!("the event channel failed: {e:?}"),
+        }
+    }
+    assert_eq!(states.last(), Some(&LinkState::Connected), "every state change kept: {states:?}");
+    assert!(states.iter().any(|s| matches!(s, LinkState::Reconnecting { .. })), "{states:?}");
+
+    // The lines went to the log channel (which may lag on its own).
+    let mut lines = 0;
+    loop {
+        match logs.try_recv() {
+            Ok(_) => lines += 1,
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(n)) => lines += n as usize,
+            Err(_) => break,
+        }
+    }
+    assert!(lines >= 4096, "the backlog reached subscribe_logs: {lines}");
+}

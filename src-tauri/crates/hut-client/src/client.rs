@@ -222,6 +222,12 @@ pub struct ClientConfig {
     pub request_timeout: Duration,
     /// The same for [`LONG_COMMANDS`].
     pub long_request_timeout: Duration,
+    /// Whether daemon log lines also go out as `ClientEvent::ServerLog`
+    /// (the default). They always go to `subscribe_logs`. A fresh daemon's
+    /// log backlog is a burst that can push a `State` change out of a slow
+    /// subscriber's window (#16); an app that reads the log through
+    /// `subscribe_logs` turns this off so it never can.
+    pub server_log_events: bool,
 }
 
 /// The timers of heartbeat and reconnect. The defaults are Zed's (and the
@@ -269,6 +275,7 @@ impl ClientConfig {
             timing: Timing::default(),
             request_timeout: REQUEST_TIMEOUT,
             long_request_timeout: LONG_REQUEST_TIMEOUT,
+            server_log_events: true,
         }
     }
 
@@ -402,6 +409,7 @@ impl RemoteClient {
     /// see every stage.
     pub fn new(transport: Arc<dyn Transport>, config: ClientConfig) -> Self {
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
+        let (logs, _) = broadcast::channel(EVENT_CAPACITY);
         let inner = Inner::new(config.replay_capacity);
         Self {
             shared: Arc::new(Shared {
@@ -409,15 +417,25 @@ impl RemoteClient {
                 config,
                 epoch: Instant::now(),
                 events,
+                logs,
                 wake: Notify::new(),
                 inner: Mutex::new(inner),
             }),
         }
     }
 
-    /// Events from now on.
+    /// Events from now on. A subscriber that falls behind gets `Lagged` and
+    /// has lost events, possibly a `State`: it re-reads `state()` and
+    /// `error()`, which are always current.
     pub fn subscribe(&self) -> broadcast::Receiver<ClientEvent> {
         self.shared.events.subscribe()
+    }
+
+    /// The daemon's log lines from now on, on a channel of their own, so a
+    /// burst of them can never cost a subscriber a state change
+    /// (`ClientConfig::server_log_events`).
+    pub fn subscribe_logs(&self) -> broadcast::Receiver<String> {
+        self.shared.logs.subscribe()
     }
 
     /// The initial connect and handshake. On failure the workspace is
@@ -706,6 +724,8 @@ struct Shared {
     /// The origin of the `Duration` clock the hut-proto machines take.
     epoch: Instant,
     events: broadcast::Sender<ClientEvent>,
+    /// The daemon's log lines (`subscribe_logs`).
+    logs: broadcast::Sender<String>,
     /// Wakes the supervisor while `Disconnected`: a wake, a network change,
     /// or Retry.
     wake: Notify,
@@ -1523,7 +1543,10 @@ impl Shared {
                 panic.push_str(&text);
                 self.lock().last_panic = Some(panic.clone());
             }
-            self.emit(ClientEvent::ServerLog(text));
+            let _ = self.logs.send(text.clone());
+            if self.config.server_log_events {
+                self.emit(ClientEvent::ServerLog(text));
+            }
         }
     }
 
