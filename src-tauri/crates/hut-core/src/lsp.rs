@@ -41,6 +41,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use crate::sync::LockExt;
 use crate::{CoreError, EventSink};
 
 /// How long a request waits for its answer.
@@ -105,12 +106,12 @@ impl Report {
         if let Some(d) = detail {
             v["detail"] = json!(d);
         }
-        self.book.lock().unwrap().insert(key.to_string(), v.clone());
+        self.book.lock_unpoisoned().insert(key.to_string(), v.clone());
         self.sink.emit("lsp://status", v);
     }
 
     fn get(&self, key: &str) -> Option<Value> {
-        self.book.lock().unwrap().get(key).cloned()
+        self.book.lock_unpoisoned().get(key).cloned()
     }
 }
 
@@ -146,7 +147,7 @@ impl Lsp {
     /// Kill the server (silently) and start it afresh. Answers the new
     /// status record.
     pub fn restart(&self, root: &str, cmd: &[String]) -> Value {
-        let old = self.servers.lock().unwrap().remove(&Lsp::key(cmd, root));
+        let old = self.servers.lock_unpoisoned().remove(&Lsp::key(cmd, root));
         if let Some(old) = old {
             old.kill();
         }
@@ -162,7 +163,7 @@ impl Lsp {
 
     /// `didClose` a synced document. A document that isn't open is a no-op.
     pub fn close(&self, root: &str, cmd: &[String], path: &str) -> Result<(), CoreError> {
-        let server = self.servers.lock().unwrap().get(&Lsp::key(cmd, root)).cloned();
+        let server = self.servers.lock_unpoisoned().get(&Lsp::key(cmd, root)).cloned();
         match server {
             Some(s) if s.alive.load(Ordering::SeqCst) => s.close_doc(path).map_err(CoreError::Lsp),
             _ => Ok(()),
@@ -217,7 +218,7 @@ impl Lsp {
 
     /// Kill every server (process exit).
     pub fn shutdown(&self) {
-        let all: Vec<Arc<Server>> = self.servers.lock().unwrap().drain().map(|(_, s)| s).collect();
+        let all: Vec<Arc<Server>> = self.servers.lock_unpoisoned().drain().map(|(_, s)| s).collect();
         for s in all {
             s.kill();
         }
@@ -251,7 +252,7 @@ impl Lsp {
         let live = |map: &HashMap<String, Arc<Server>>| {
             map.get(key).filter(|s| s.alive.load(Ordering::SeqCst)).cloned()
         };
-        if let Some(s) = live(&self.servers.lock().unwrap()) {
+        if let Some(s) = live(&self.servers.lock_unpoisoned()) {
             return Ok(s);
         }
         // Resolved outside the map lock: the first resolution on a host
@@ -259,7 +260,7 @@ impl Lsp {
         // wait on it. A racer that spawned meanwhile wins; ours is dropped
         // unspawned.
         let launch = crate::toolpath::launch(cmd, root);
-        let mut map = self.servers.lock().unwrap();
+        let mut map = self.servers.lock_unpoisoned();
         if let Some(s) = live(&map) {
             return Ok(s);
         }
@@ -351,7 +352,7 @@ impl Server {
     fn send(&self, v: &Value) -> Result<(), String> {
         let body = v.to_string();
         let frame = format!("Content-Length: {}\r\n\r\n{}", body.len(), body);
-        let mut w = self.stdin.lock().unwrap();
+        let mut w = self.stdin.lock_unpoisoned();
         w.write_all(frame.as_bytes()).and_then(|_| w.flush()).map_err(|e| {
             self.alive.store(false, Ordering::SeqCst);
             e.to_string()
@@ -362,18 +363,18 @@ impl Server {
         let exited = || format!("server exited before answering {method}");
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = mpsc::channel();
-        self.pending.lock().unwrap().insert(id, tx);
+        self.pending.lock_unpoisoned().insert(id, tx);
         // The reader clears `pending` after marking the server dead: a
         // request registered after that clear would otherwise wait out the
         // whole timeout for an answer that can't come.
         if !self.alive.load(Ordering::SeqCst) {
-            self.pending.lock().unwrap().remove(&id);
+            self.pending.lock_unpoisoned().remove(&id);
             return Err(exited());
         }
         // A write that fails is a server that has gone (EPIPE), whatever
         // the reader has or hasn't noticed yet.
         if self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })).is_err() {
-            self.pending.lock().unwrap().remove(&id);
+            self.pending.lock_unpoisoned().remove(&id);
             return Err(exited());
         }
         match rx.recv_timeout(REQUEST_TIMEOUT) {
@@ -385,7 +386,7 @@ impl Server {
             },
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(exited()),
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                self.pending.lock().unwrap().remove(&id);
+                self.pending.lock_unpoisoned().remove(&id);
                 Err(format!("{method} timed out"))
             }
         }
@@ -394,7 +395,7 @@ impl Server {
     /// Run the initialize handshake once; concurrent callers wait on the
     /// lock. Ok(true) when this call did the handshake.
     fn ensure_init(&self, root: &str) -> Result<bool, String> {
-        let mut done = self.init.lock().unwrap();
+        let mut done = self.init.lock_unpoisoned();
         if *done {
             return Ok(false);
         }
@@ -419,7 +420,7 @@ impl Server {
     /// a remote link a whole-file frame per hover adds up.
     fn sync_doc(&self, path: &str, lang_id: &str, text: &str) -> Result<(), String> {
         let uri = to_uri(path);
-        let mut opened = self.opened.lock().unwrap();
+        let mut opened = self.opened.lock_unpoisoned();
         let msg = match opened.get_mut(&uri) {
             Some((_, last)) if last == text => return Ok(()),
             Some((v, last)) => {
@@ -444,7 +445,7 @@ impl Server {
 
     fn close_doc(&self, path: &str) -> Result<(), String> {
         let uri = to_uri(path);
-        let mut opened = self.opened.lock().unwrap();
+        let mut opened = self.opened.lock_unpoisoned();
         if opened.remove(&uri).is_none() {
             return Ok(());
         }
@@ -458,7 +459,7 @@ impl Server {
     fn kill(&self) {
         self.killed.store(true, Ordering::SeqCst);
         self.alive.store(false, Ordering::SeqCst);
-        let mut child = self.child.lock().unwrap();
+        let mut child = self.child.lock_unpoisoned();
         let _ = child.kill();
         let _ = child.wait();
     }
@@ -471,14 +472,14 @@ impl Server {
         if !self.killed.load(Ordering::SeqCst) {
             self.report.set(&self.key, Status::Exited, None);
         }
-        self.pending.lock().unwrap().clear();
+        self.pending.lock_unpoisoned().clear();
         // Reap it if it has actually exited; one that closed stdout and
         // lingers is reaped by kill() later.
         if let Ok(mut child) = self.child.try_lock() {
             let _ = child.try_wait();
         }
         let (lock, cv) = &self.gone;
-        *lock.lock().unwrap() = true;
+        *lock.lock_unpoisoned() = true;
         cv.notify_all();
     }
 
@@ -489,7 +490,7 @@ impl Server {
             return;
         }
         let (lock, cv) = &self.gone;
-        let g = lock.lock().unwrap();
+        let g = lock.lock_unpoisoned();
         let _ = cv.wait_timeout_while(g, grace, |gone| !*gone);
     }
 
@@ -602,7 +603,7 @@ fn reader_loop(server: Arc<Server>, reader: impl Read) {
                 let _ = server.send(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
             }
             (Some(id), None) => {
-                if let Some(tx) = id.as_i64().and_then(|id| server.pending.lock().unwrap().remove(&id)) {
+                if let Some(tx) = id.as_i64().and_then(|id| server.pending.lock_unpoisoned().remove(&id)) {
                     let _ = tx.send(msg);
                 }
             }

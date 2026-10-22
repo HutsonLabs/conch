@@ -38,6 +38,7 @@ pub mod lsp_install;
 pub mod pty;
 pub mod repo;
 pub mod search;
+mod sync;
 pub mod toolpath;
 pub mod watch;
 

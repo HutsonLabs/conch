@@ -31,6 +31,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::git::run;
+use crate::sync::LockExt;
 use crate::{lsp, toolpath, CoreError, EventSink};
 
 /// Directory names never worth counting: dependency trees, build output,
@@ -191,7 +192,7 @@ impl Installs {
     /// streaming it as `lsp://install` events; returns once it has started.
     pub fn start(&self, id: &str, server: &str, command: &str) -> Result<(), CoreError> {
         {
-            let mut g = self.running.lock().unwrap();
+            let mut g = self.running.lock_unpoisoned();
             if g.contains_key(id) {
                 return Err(CoreError::Refused(format!("install {id} is already running")));
             }
@@ -209,11 +210,11 @@ impl Installs {
         let mut child = match spawned {
             Ok(c) => c,
             Err(e) => {
-                self.running.lock().unwrap().remove(id);
+                self.running.lock_unpoisoned().remove(id);
                 return Err(CoreError::Process(format!("/bin/sh: {e}")));
             }
         };
-        if let Some(r) = self.running.lock().unwrap().get_mut(id) {
+        if let Some(r) = self.running.lock_unpoisoned().get_mut(id) {
             let pgid = child.id() as i32;
             r.pgid = Some(pgid);
             // A cancel that came while the spawn was under way found no
@@ -248,7 +249,7 @@ impl Installs {
             // Whatever it installed may have moved the host's dirs (a first
             // bun, a new GOPATH): the probe that follows reads them afresh.
             toolpath::invalidate();
-            let cancelled = running.lock().unwrap().remove(&id).is_some_and(|r| r.cancelled);
+            let cancelled = running.lock_unpoisoned().remove(&id).is_some_and(|r| r.cancelled);
             let state = if cancelled {
                 InstallState::Failed { code, detail: Some("cancelled") }
             } else if code == Some(0) {
@@ -264,7 +265,7 @@ impl Installs {
     /// Kill install `id` (its whole process group); false when there is
     /// none by that id.
     pub fn cancel(&self, id: &str) -> bool {
-        let mut g = self.running.lock().unwrap();
+        let mut g = self.running.lock_unpoisoned();
         let Some(r) = g.get_mut(id) else { return false };
         r.cancelled = true;
         if let Some(pgid) = r.pgid {

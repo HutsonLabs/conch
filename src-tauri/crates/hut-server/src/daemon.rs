@@ -832,8 +832,12 @@ impl Session {
         let (sender, inputs) = mpsc::channel();
         let pushes = Mutex::new(sender.clone());
         let sink = move |name: &str, payload: serde_json::Value| {
-            // Fails only once the daemon is exiting.
-            let _ = pushes.lock().unwrap().send(Input::Push(Event::new(name, &payload)));
+            // Fails only once the daemon is exiting. Poison-tolerant like
+            // hut-core's locks (#13): every service pushes through here, and
+            // a panic one of them caught mid-push must not cost the rest
+            // their events.
+            let event = Event::new(name, &payload);
+            let _ = pushes.lock().unwrap_or_else(|p| p.into_inner()).send(Input::Push(event));
         };
         let services = Services::new(Arc::new(sink));
         Self {

@@ -34,6 +34,7 @@ use serde_json::{json, Value};
 
 use crate::git::{operation, run, status_letter};
 use crate::repo::{diff_stat_with, scan_worktrees};
+use crate::sync::LockExt;
 use crate::EventSink;
 
 /// Fallback poll interval: the git-dir watcher usually ticks sooner.
@@ -79,10 +80,10 @@ impl Statuses {
     /// or another) re-sends its latest snapshot, so "watch means an
     /// immediate first event" holds for every caller.
     pub fn watch(&self, client: &str, root: &str) {
-        let mut repos = self.repos.lock().unwrap();
+        let mut repos = self.repos.lock_unpoisoned();
         if let Some(w) = repos.get_mut(root) {
             w.clients.insert(client.to_string());
-            match w.last.lock().unwrap().clone() {
+            match w.last.lock_unpoisoned().clone() {
                 Some(snap) => self.sink.emit("git://status", json!({ "root": root, "snapshot": snap })),
                 // The poller hasn't finished its first tick; it will emit.
                 None => drop(w.tx.send(Tick::Poke)),
@@ -102,7 +103,7 @@ impl Statuses {
     /// is left. A root or subscriber not watching is a no-op.
     pub fn unwatch(&self, client: &str, root: &str) {
         let stopped = {
-            let mut repos = self.repos.lock().unwrap();
+            let mut repos = self.repos.lock_unpoisoned();
             match repos.get_mut(root) {
                 Some(w) => {
                     w.clients.remove(client);
@@ -120,7 +121,7 @@ impl Statuses {
 
     /// Ask a watched repo for a tick now; an unwatched root is a no-op.
     pub fn poke(&self, root: &str) {
-        if let Some(w) = self.repos.lock().unwrap().get(root) {
+        if let Some(w) = self.repos.lock_unpoisoned().get(root) {
             let _ = w.tx.send(Tick::Poke);
         }
     }
@@ -128,7 +129,7 @@ impl Statuses {
 
 impl Drop for Statuses {
     fn drop(&mut self) {
-        for (_, w) in self.repos.lock().unwrap().drain() {
+        for (_, w) in self.repos.lock_unpoisoned().drain() {
             let _ = w.tx.send(Tick::Stop);
         }
     }
@@ -146,7 +147,7 @@ fn poll(root: &str, rx: &mpsc::Receiver<Tick>, last: &Mutex<Option<Value>>, sink
             Ok(Tick::Stop) | Err(TryRecvError::Disconnected) => return,
             Ok(Tick::Poke) | Err(TryRecvError::Empty) => {}
         }
-        *last.lock().unwrap() = Some(snap.clone());
+        *last.lock_unpoisoned() = Some(snap.clone());
         let fp = snap.to_string();
         if fp != fingerprint {
             fingerprint = fp;
@@ -186,7 +187,7 @@ fn arm_git_dir_watch(root: &Path, tx: Sender<Tick>) -> Option<notify::Recommende
         if !ev.paths.is_empty() && ev.paths.iter().all(|p| p.extension().is_some_and(|e| e == "lock")) {
             return;
         }
-        let _ = tx.lock().unwrap().send(Tick::Poke);
+        let _ = tx.lock_unpoisoned().send(Tick::Poke);
     })
     .ok()?;
     watcher.watch(&git_dir, notify::RecursiveMode::NonRecursive).ok()?;
@@ -370,7 +371,7 @@ impl Worktrees {
 
     /// Stop following `anchor`; an unknown anchor is a no-op.
     pub fn unwatch(&self, anchor: &str) {
-        let removed = self.watchers.lock().unwrap().remove(anchor);
+        let removed = self.watchers.lock_unpoisoned().remove(anchor);
         drop(removed);
     }
 }
@@ -381,7 +382,7 @@ fn deduped(sink: ScanSink) -> ScanSink {
     let last: Mutex<Option<Vec<Value>>> = Mutex::new(None);
     Arc::new(move |wts: Vec<Value>| {
         {
-            let mut g = last.lock().unwrap();
+            let mut g = last.lock_unpoisoned();
             if g.as_ref() == Some(&wts) {
                 return;
             }
@@ -440,7 +441,7 @@ fn arm(watchers: WatcherMap, anchor: String, repo: String, sink: ScanSink, rearm
     // A re-arm only lands while the anchor is still watched: an unwatch may
     // have raced it. The replaced watcher drops outside the lock.
     let replaced = {
-        let mut g = watchers.lock().unwrap();
+        let mut g = watchers.lock_unpoisoned();
         if rearm && !g.contains_key(&anchor) {
             return Ok(());
         }

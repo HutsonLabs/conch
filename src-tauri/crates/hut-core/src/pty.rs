@@ -56,6 +56,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 #[cfg(feature = "pty")]
+use crate::sync::LockExt;
+#[cfg(feature = "pty")]
 use crate::EventSink;
 #[cfg(feature = "pty")]
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
@@ -1034,7 +1036,7 @@ fn supervise(mut child: Box<dyn portable_pty::Child + Send + Sync>, shell_pid: O
         loop {
             let exited = !matches!(child.try_wait(), Ok(None));
             {
-                let mut st = sup.state.lock().unwrap();
+                let mut st = sup.state.lock_unpoisoned();
                 if exited {
                     st.reaped = true;
                 }
@@ -1048,7 +1050,7 @@ fn supervise(mut child: Box<dyn portable_pty::Child + Send + Sync>, shell_pid: O
                 if exited {
                     return; // a natural exit: nothing to escalate
                 }
-                let st = sup.state.lock().unwrap();
+                let st = sup.state.lock_unpoisoned();
                 let _ = sup.cv.wait_timeout(st, Duration::from_millis(100));
                 continue;
             };
@@ -1088,7 +1090,7 @@ fn supervise(mut child: Box<dyn portable_pty::Child + Send + Sync>, shell_pid: O
             if sent_kill && elapsed >= HUP_GRACE + TERM_GRACE + Duration::from_secs(2) {
                 return;
             }
-            let st = sup.state.lock().unwrap();
+            let st = sup.state.lock_unpoisoned();
             let _ = sup.cv.wait_timeout(st, Duration::from_millis(50));
         }
     });
@@ -1118,7 +1120,7 @@ impl Term {
         if let Some(pg) = fg {
             unsafe { libc::killpg(pg, libc::SIGHUP) };
         }
-        let mut st = self.sup.state.lock().unwrap();
+        let mut st = self.sup.state.lock_unpoisoned();
         if let Some(pid) = self.shell_pid.map(|p| p as libc::pid_t) {
             // Never the group of a reaped child: its pid may be someone
             // else's by now.
@@ -1164,7 +1166,7 @@ impl Ptys {
             None => None,
         };
         let gen = self.gen.fetch_add(1, Ordering::SeqCst) + 1;
-        let old = self.terms.lock().unwrap().remove(&req.term_id);
+        let old = self.terms.lock_unpoisoned().remove(&req.term_id);
         if let Some(old) = old {
             old.hangup();
         }
@@ -1219,7 +1221,7 @@ impl Ptys {
         let sup = Arc::new(Supervision::default());
         supervise(child, shell_pid, sup.clone());
 
-        self.terms.lock().unwrap().insert(
+        self.terms.lock_unpoisoned().insert(
             req.term_id.clone(),
             Term { gen, master: pair.master, writer: writer.clone(), shell_pid, sup },
         );
@@ -1255,7 +1257,7 @@ impl Ptys {
             // The terminal is over: forget it, unless a respawn already
             // took its id.
             {
-                let mut g = terms.lock().unwrap();
+                let mut g = terms.lock_unpoisoned();
                 if g.get(&term_id).is_some_and(|t| t.gen == gen) {
                     g.remove(&term_id);
                 }
@@ -1268,16 +1270,16 @@ impl Ptys {
     pub fn write(&self, term_id: &str, data: &[u8]) -> Result<(), CoreError> {
         // Written with the map unlocked: a write parked on tty backpressure
         // must stall only its own terminal.
-        let writer = self.terms.lock().unwrap().get(term_id).map(|t| t.writer.clone());
+        let writer = self.terms.lock_unpoisoned().get(term_id).map(|t| t.writer.clone());
         let writer = writer.ok_or(CoreError::NoSession)?;
-        let mut w = writer.lock().unwrap();
+        let mut w = writer.lock_unpoisoned();
         w.write_all(data).and_then(|_| w.flush())?;
         Ok(())
     }
 
     /// Resize a terminal. An unknown id is "no pty session".
     pub fn resize(&self, term_id: &str, cols: u16, rows: u16) -> Result<(), CoreError> {
-        let g = self.terms.lock().unwrap();
+        let g = self.terms.lock_unpoisoned();
         let t = g.get(term_id).ok_or(CoreError::NoSession)?;
         t.master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).map_err(pty_err)
     }
@@ -1285,7 +1287,7 @@ impl Ptys {
     /// Hang up a terminal's pty. A tmux pane's shell lives on in its
     /// window. An unknown id is a no-op.
     pub fn kill(&self, term_id: &str) {
-        let t = self.terms.lock().unwrap().remove(term_id);
+        let t = self.terms.lock_unpoisoned().remove(term_id);
         if let Some(t) = t {
             t.hangup();
         }
@@ -1296,7 +1298,7 @@ impl Ptys {
 impl Drop for Ptys {
     /// Every terminal is hung up; tmux panes' shells live on in the server.
     fn drop(&mut self) {
-        let all: Vec<Term> = self.terms.lock().unwrap().drain().map(|(_, t)| t).collect();
+        let all: Vec<Term> = self.terms.lock_unpoisoned().drain().map(|(_, t)| t).collect();
         for t in all {
             t.hangup();
         }
