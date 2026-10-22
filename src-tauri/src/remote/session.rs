@@ -772,6 +772,7 @@ impl Sessions {
             Remedy::ShowServerLog => {
                 let session = self.session(conn);
                 session.pump();
+                session.drain_logs();
                 let log = lock(&session.log);
                 Ok(json!(log.iter().map(String::as_str).collect::<Vec<_>>().join("\n")))
             }
@@ -959,6 +960,9 @@ struct Session {
     /// or deadlock the queue itself.
     handling: Mutex<()>,
     view: Mutex<View>,
+    /// The daemon's log lines as they come (`RemoteClient::subscribe_logs`),
+    /// moved into `log` by `drain_logs`.
+    logs: Mutex<broadcast::Receiver<String>>,
     log: Mutex<VecDeque<String>>,
     emit: Emit,
     /// Re-emits what the server pushed, as the session's key relays it
@@ -1029,6 +1033,7 @@ impl Session {
             host: conn_json["host"].as_str().unwrap_or_default().to_string(),
             conn_json,
             events: Mutex::new(client.subscribe()),
+            logs: Mutex::new(client.subscribe_logs()),
             handling: Mutex::default(),
             client,
             first: Mutex::default(),
@@ -1042,7 +1047,7 @@ impl Session {
             runtime: tokio::runtime::Handle::current(),
         });
         let mut wake = session.client.subscribe();
-        let mut logs = session.client.subscribe_logs();
+        let mut logged = session.client.subscribe_logs();
         let weak: Weak<Self> = Arc::downgrade(&session);
         let pumper = tokio::spawn(async move {
             loop {
@@ -1055,18 +1060,15 @@ impl Session {
                         Err(RecvError::Closed) => return,
                     },
                     // The daemon's log, kept for "Show server log" as it
-                    // comes. A burst too long for the channel loses lines,
-                    // never a state change: those ride the other queue.
-                    line = logs.recv() => {
-                        let line = match line {
-                            Ok(line) => line,
-                            Err(RecvError::Lagged(n)) => format!("[term.hut: {n} server log lines were dropped here]"),
-                            Err(RecvError::Closed) => return,
-                        };
-                        match weak.upgrade() {
-                            Some(session) => session.keep_log(line),
+                    // comes (this receiver only says when: `drain_logs`
+                    // reads the session's own, which "Show server log"
+                    // drains too, so it never misses a line still queued).
+                    line = logged.recv() => match line {
+                        Ok(_) | Err(RecvError::Lagged(_)) => match weak.upgrade() {
+                            Some(session) => session.drain_logs(),
                             None => return,
-                        }
+                        },
+                        Err(RecvError::Closed) => return,
                     }
                 }
             }
@@ -1278,6 +1280,20 @@ impl Session {
             if view.state == state { view.status } else { None }
         };
         self.show(state, status, error);
+    }
+
+    /// Keep the daemon's log lines received so far. A burst too long for
+    /// the channel loses lines (marked where they were), never a state
+    /// change: those ride the other queue.
+    fn drain_logs(&self) {
+        loop {
+            let next = lock(&self.logs).try_recv();
+            match next {
+                Ok(line) => self.keep_log(line),
+                Err(TryRecvError::Lagged(n)) => self.keep_log(format!("[term.hut: {n} server log lines were dropped here]")),
+                Err(TryRecvError::Empty | TryRecvError::Closed) => return,
+            }
+        }
     }
 
     /// One of the daemon's log lines, for "Show server log": the newest
