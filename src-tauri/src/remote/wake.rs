@@ -358,6 +358,106 @@ mod platform {
         }
         false
     }
+
+    #[cfg(test)]
+    mod tests {
+        use std::process::Command;
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        /// The interface the test makes and removes.
+        const DUMMY: &str = "hutnl0";
+
+        /// `ip` with `args`; whether it worked (its stderr is shown if not).
+        fn ip(args: &[&str]) -> bool {
+            match Command::new("ip").args(args).output() {
+                Ok(out) if out.status.success() => true,
+                Ok(out) => {
+                    eprintln!("ip {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+                    false
+                }
+                Err(e) => {
+                    eprintln!("ip {}: {e}", args.join(" "));
+                    false
+                }
+            }
+        }
+
+        /// Wait up to `within` for a callback; how long it took.
+        fn called(rx: &mpsc::Receiver<Instant>, within: Duration) -> Option<Duration> {
+            let start = Instant::now();
+            rx.recv_timeout(within).ok().map(|_| start.elapsed())
+        }
+
+        /// The real rtnetlink observer, end to end: an address added on an
+        /// interface, then the interface removed, each call back within 5 s
+        /// (the burst settles in at most 3). It changes the machine's
+        /// interfaces, so it needs root (or CAP_NET_ADMIN) and runs only with
+        /// `HUT_NETLINK_IT=1`, e.g. in a container started with
+        /// `--cap-add NET_ADMIN`; otherwise it passes without doing anything.
+        #[test]
+        fn netlink_address_and_link_changes_call_back() {
+            if std::env::var("HUT_NETLINK_IT").as_deref() != Ok("1") {
+                eprintln!("skipped: set HUT_NETLINK_IT=1 (needs CAP_NET_ADMIN) to run it");
+                return;
+            }
+            let (tx, rx) = mpsc::channel();
+            super::on_network_change(move || {
+                let _ = tx.send(Instant::now());
+            });
+            // The thread opens and binds its socket; give it a moment.
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(rx.try_recv().is_err(), "a callback with nothing changed");
+
+            // A dummy interface when the kernel has the module, else an
+            // address on the loopback: either is an RTM_NEWADDR.
+            let _ = ip(&["link", "del", DUMMY]);
+            let (dev, addr) = if ip(&["link", "add", DUMMY, "type", "dummy"]) {
+                assert!(ip(&["link", "set", DUMMY, "up"]));
+                (DUMMY, "10.213.7.1/24")
+            } else {
+                eprintln!("no dummy interfaces here: using an address on lo");
+                ("lo", "127.213.7.1/8")
+            };
+            // Whatever the link's creation set off settles first, so the
+            // address is a change of its own.
+            let _ = called(&rx, Duration::from_secs(5));
+            while rx.try_recv().is_ok() {}
+
+            assert!(ip(&["addr", "add", addr, "dev", dev]), "adding {addr} on {dev}");
+            let took = called(&rx, Duration::from_secs(5));
+            eprintln!("address added: callback after {took:?}");
+            assert!(took.is_some(), "no callback within 5 s of adding {addr} on {dev}");
+
+            std::thread::sleep(Duration::from_millis(100));
+            while rx.try_recv().is_ok() {}
+            let removed = if dev == DUMMY { ip(&["link", "del", DUMMY]) } else { ip(&["addr", "del", addr, "dev", dev]) };
+            assert!(removed, "removing it");
+            let took = called(&rx, Duration::from_secs(5));
+            eprintln!("removed: callback after {took:?}");
+            assert!(took.is_some(), "no callback within 5 s of removing it");
+        }
+
+        /// The parser on hand-made datagrams: a link or address message in
+        /// any position counts; a route message alone, or a truncated
+        /// header, doesn't.
+        #[test]
+        fn is_change_reads_every_message_in_a_datagram() {
+            fn msg(kind: u16, len: u32) -> Vec<u8> {
+                let mut m = Vec::new();
+                m.extend_from_slice(&len.to_ne_bytes());
+                m.extend_from_slice(&kind.to_ne_bytes());
+                m.resize(len as usize, 0);
+                m
+            }
+            assert!(super::is_change(&msg(libc::RTM_NEWADDR, 16)));
+            assert!(!super::is_change(&msg(libc::RTM_NEWROUTE, 16)));
+            let mut two = msg(libc::RTM_NEWROUTE, 20);
+            two.extend(msg(libc::RTM_DELLINK, 16));
+            assert!(super::is_change(&two), "the second message is a link change");
+            assert!(!super::is_change(&[0u8; 4]));
+        }
+    }
 }
 
 /// Elsewhere (a phone: `on_foreground` below is its wake) there is no sleep
