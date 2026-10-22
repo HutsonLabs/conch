@@ -8,7 +8,8 @@
  * postMessage, and the frame reports back; the index's thumbnails never trace. While on, the element
  * under the pointer or focus is outlined and labeled with its section › block › element
  * path; a click (or Enter/Space) selects it instead of activating it and opens a comment
- * panel. Alt+click passes the click through and still logs it. Esc clears. */
+ * panel. Alt+click passes the click through and still logs it. Esc clears the selection; Esc
+ * again (or with nothing selected) turns it off. */
 
 (() => {
   const root = document.documentElement;
@@ -303,10 +304,10 @@
       }
       if (!on || !e.isTrusted) return;
       if (e.key === 'Escape') {
-        if (selected) {
-          e.stopPropagation();
-          clearSelection();
-        } else clearHover();
+        // The first Esc drops the selection; with nothing selected, Esc turns the trace off.
+        e.stopPropagation();
+        if (selected) clearSelection();
+        else setOn(false);
         return;
       }
       const activates = e.key === 'Enter' || e.key === ' ';

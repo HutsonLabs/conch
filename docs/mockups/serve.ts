@@ -14,6 +14,9 @@
 // Every page gets trace/trace.js (Alt+Shift+T, or the "trace" pill): pick an
 // element, write a comment. /__trace logs it to trace/events.jsonl (gitignored)
 // and this terminal prints it, after Spaces' "design system/tools/serve.py".
+// An agent running this server also runs scripts/trace-wait.sh in the
+// background: it exits on each new comment (act on it, run it again) and once
+// this server stops.
 // Pages reload themselves when ui/ or docs/mockups/ change on disk.
 import { readdirSync, statSync, readFileSync, existsSync, mkdirSync, appendFileSync, writeFileSync, watch } from "node:fs";
 import { dirname, extname, join, resolve, sep } from "node:path";
