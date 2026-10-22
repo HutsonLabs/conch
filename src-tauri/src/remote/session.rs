@@ -469,7 +469,7 @@ impl Sessions {
                 }
                 Err(message)
             }
-            Err(RequestError::Disconnected { error, .. }) => Err(unavailable(&error)),
+            Err(RequestError::Disconnected { error, .. } | RequestError::TimedOut { error }) => Err(unavailable(&error)),
         }
     }
 
@@ -1012,7 +1012,7 @@ impl Session {
                 }
                 log.push_back(line);
             }
-            ClientEvent::Reconnected | ClientEvent::RehydrationFailed { .. } => {}
+            ClientEvent::Reconnected | ClientEvent::RehydrationFailed { .. } | ClientEvent::RequestTimedOut { .. } => {}
             // Only from a client with no event sink: the app's all have
             // one, straight to `relay`.
             ClientEvent::ServerEvent { name, payload } => (self.relay)(&name, payload),
@@ -1269,7 +1269,7 @@ async fn stage_file(client: &RemoteClient, upload: &str, file: u64, path: PathBu
                 return Err("not done: the server restarted during the drop; nothing was placed, so it can be retried".into())
             }
             Err(RequestError::Remote { message }) => return Err(message),
-            Err(RequestError::Disconnected { error, .. }) => return Err(unavailable(&error)),
+            Err(RequestError::Disconnected { error, .. } | RequestError::TimedOut { error }) => return Err(unavailable(&error)),
         }
         offset += len;
         if len < DROP_PART_LEN {

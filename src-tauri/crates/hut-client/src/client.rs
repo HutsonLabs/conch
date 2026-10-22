@@ -93,6 +93,33 @@ use crate::transport::{BoxFuture, ByteStream, Connection, StatusSink, Transport}
 /// Every cap the app can use, in the order it prefers them.
 const APP_CAPS: [&str; 6] = ["fs", "search", "git", "watch", "lsp", "agents"];
 
+/// Default `ClientConfig::request_timeout`: how long a request may go
+/// unanswered on a live link before its caller gets a `TimedOut` (#4). The
+/// heartbeat can't catch a hung handler: the daemon answers pings on its
+/// main loop and runs each request on a thread of its own, so a request
+/// stuck on a stale NFS `stat` or a lock never fails the link.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Default `ClientConfig::long_request_timeout`, for [`LONG_COMMANDS`].
+pub const LONG_REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Commands that may rightly take longer than [`REQUEST_TIMEOUT`]: a
+/// search over a large tree, a language server's install, a copy-in of
+/// dropped files, git's network operations and hooks, a worktree checkout.
+pub const LONG_COMMANDS: [&str; 11] = [
+    "content_search",
+    "fs_search",
+    "lsp_install_start",
+    "fs_copy_in",
+    "git_fetch",
+    "git_pull",
+    "git_push",
+    "git_commit",
+    "git_checkout",
+    "create_worktree",
+    "remove_worktree",
+];
+
 /// Default `ClientConfig::replay_capacity`. The server acknowledges every
 /// envelope it reads, so only a link that is down for a long time with a
 /// busy client gets anywhere near it.
@@ -177,6 +204,11 @@ pub struct ClientConfig {
     pub replay_capacity: usize,
     /// The recovery timers.
     pub timing: Timing,
+    /// How long `request` lets a command go unanswered on a live link
+    /// (`deadline_for`).
+    pub request_timeout: Duration,
+    /// The same for [`LONG_COMMANDS`].
+    pub long_request_timeout: Duration,
 }
 
 /// The timers of heartbeat and reconnect. The defaults are Zed's (and the
@@ -222,6 +254,19 @@ impl ClientConfig {
             },
             replay_capacity: REPLAY_CAPACITY,
             timing: Timing::default(),
+            request_timeout: REQUEST_TIMEOUT,
+            long_request_timeout: LONG_REQUEST_TIMEOUT,
+        }
+    }
+
+    /// The deadline `request` gives `cmd`: `long_request_timeout` for
+    /// [`LONG_COMMANDS`], `request_timeout` for everything else. A caller
+    /// that knows better passes its own to `request_with_deadline`.
+    pub fn deadline_for(&self, cmd: &str) -> Option<Duration> {
+        if LONG_COMMANDS.contains(&cmd) {
+            Some(self.long_request_timeout)
+        } else {
+            Some(self.request_timeout)
         }
     }
 }
@@ -259,6 +304,12 @@ pub enum ClientEvent {
     /// was attached (the flush `Ack`'s `lost_events`): whatever they would
     /// have said must be re-read. Only reported when `count` > 0.
     EventsLost { count: u64 },
+    /// A request went unanswered past its deadline on a live link, and its
+    /// caller got `RequestError::TimedOut`. `consecutive` counts the
+    /// timeouts since the daemon last answered anything: a link whose
+    /// heartbeat is fine but whose requests all time out has a wedged
+    /// daemon, which only `RemoteClient::restart` (Restart server) clears.
+    RequestTimedOut { cmd: String, after: Duration, consecutive: u32 },
 }
 
 /// A request's successful result.
@@ -284,6 +335,12 @@ pub enum RequestError {
     /// may have, but its answer is lost). Every request failed by the same
     /// incident carries the same `incident` number.
     Disconnected { incident: u64, error: RemoteError },
+    /// The daemon did not answer within the request's deadline while the
+    /// link was up (`Transient`, `Retry`; the detail names the command and
+    /// the deadline). It reached the daemon and may still be running there,
+    /// so a mutation may or may not take effect; its late answer is
+    /// dropped, and a resume never runs it again.
+    TimedOut { error: RemoteError },
 }
 
 /// Something the client asked the daemon to hold open (an LSP document, a
@@ -415,10 +472,27 @@ impl RemoteClient {
     }
 
     /// Run `cmd` on the server. Queued while reconnecting; fails at once
-    /// (with the open incident) while disconnected.
+    /// (with the open incident) while disconnected. Times out after the
+    /// command's default deadline (`ClientConfig::deadline_for`).
     pub async fn request(&self, cmd: &str, args: Value) -> Result<Outcome, RequestError> {
+        let deadline = self.shared.config.deadline_for(cmd);
+        self.request_with_deadline(cmd, args, deadline).await
+    }
+
+    /// `request` with the caller's own deadline; `None` waits for as long
+    /// as the link lives. The deadline counts only while the request is out
+    /// on a live link: one queued, or caught in a reconnect, waits a whole
+    /// deadline again once it is, since the reconnect round has bounds of
+    /// its own. On `TimedOut` the request is forgotten: its late answer is
+    /// dropped and a resume resends its id as a `Ping`.
+    pub async fn request_with_deadline(
+        &self,
+        cmd: &str,
+        args: Value,
+        deadline: Option<Duration>,
+    ) -> Result<Outcome, RequestError> {
         let s = &self.shared;
-        let answer = {
+        let (key, mut answer) = {
             let mut i = s.lock();
             if i.closed || i.link.state() == LinkState::Disconnected {
                 return Err(i.disconnected_error());
@@ -432,10 +506,26 @@ impl RemoteClient {
             } else {
                 i.queue.push_back(key);
             }
-            rx
+            (key, rx)
         };
         // The sender only goes away unanswered when the client is dropped.
-        answer.await.unwrap_or_else(|_| Err(closed_error()))
+        let Some(limit) = deadline else { return answer.await.unwrap_or_else(|_| Err(closed_error())) };
+        loop {
+            match tokio::time::timeout(limit, &mut answer).await {
+                Ok(result) => return result.unwrap_or_else(|_| Err(closed_error())),
+                Err(_elapsed) => {
+                    if let Some(err) = s.expire(key, limit) {
+                        return Err(err);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Requests that timed out since the daemon last answered one: the app
+    /// escalates (Restart server) when they keep coming.
+    pub fn request_timeouts(&self) -> u32 {
+        self.shared.lock().timeouts
     }
 
     /// Envelopes sent and not yet acknowledged by the server.
@@ -474,22 +564,31 @@ impl RemoteClient {
         s.wake.notify_one();
     }
 
-    /// The user pressed Retry: a new round of reconnect attempts now.
+    /// The user pressed Retry: a new round of reconnect attempts now. On a
+    /// `Connected` link too (#4): the heartbeat can be fine while requests
+    /// hang, and a Retry that did nothing there left only an app restart.
+    /// That link is dropped and resumed on a new one.
     pub fn retry(&self) {
+        self.shared.force_round(End::Retry);
+    }
+
+    /// Restart server: what an app restart does, without one. The next
+    /// attempt starts a fresh daemon (killing the running one) instead of
+    /// resuming it: reads it never answered are resent, mutations come back
+    /// `Unverified`, and the registry is replayed. From `Connected` the link
+    /// is dropped for it at once; a round in progress goes fresh from its
+    /// next attempt; `Disconnected` starts it now. Nothing while the first
+    /// connect runs (which is fresh anyway).
+    pub fn restart(&self) {
         let s = &self.shared;
         {
             let mut i = s.lock();
-            match i.link.state() {
-                // Also after a tripped breaker or a failed first connect,
-                // which never retry on their own.
-                LinkState::Disconnected => i.retry_now = true,
-                // A round in progress starts over with the full budget.
-                LinkState::Reconnecting { .. } => i.link.on_wake(),
-                LinkState::Connecting | LinkState::Connected => {}
+            if i.link.state() != LinkState::Connecting {
+                tracing::warn!(workspace = %s.config.workspace, "restart server requested");
+                i.established = false;
             }
-            s.sync_state(&mut i);
         }
-        s.wake.notify_one();
+        s.force_round(End::Restart);
     }
 
     /// Record something to replay into a fresh daemon; replaces an intent
@@ -619,6 +718,9 @@ struct Inner {
     /// When the current link last delivered any bytes (the `epoch` clock):
     /// a resume's flush waits for silence, not for a flat time.
     last_rx: Duration,
+    /// When a large frame last moved, either way (part of one arrived, or
+    /// a chunk of one went out): a request's deadline doesn't count then.
+    last_bulk: Option<Duration>,
     /// Since when an event the daemon pushed has gone unacknowledged. A
     /// busy stream keeps the heartbeat quiet, so without an ack of our own
     /// the daemon would keep every event (its replay buffer has no limit).
@@ -678,6 +780,8 @@ struct Inner {
     sink_queue: Option<std::sync::mpsc::Sender<(String, Value)>>,
     supervisor: Option<JoinHandle<()>>,
     closed: bool,
+    /// Requests timed out since the daemon last answered one.
+    timeouts: u32,
 }
 
 impl Inner {
@@ -695,6 +799,7 @@ impl Inner {
             heartbeat: None,
             ack_sent: 0,
             last_rx: Duration::ZERO,
+            last_bulk: None,
             owed_since: None,
             hello_waiter: None,
             flush_waiter: None,
@@ -722,6 +827,7 @@ impl Inner {
             sink_queue: None,
             supervisor: None,
             closed: false,
+            timeouts: 0,
         }
     }
 
@@ -790,9 +896,11 @@ impl Inner {
         }
     }
 
-    /// The answer to envelope `id` of this session arrived.
+    /// The answer to envelope `id` of this session arrived. A daemon that
+    /// answers isn't wedged: the timeout count starts over.
     fn answer(&mut self, id: u32, result: Result<Outcome, RequestError>) {
         if let Some(key) = self.by_wire.remove(&id) {
+            self.timeouts = 0;
             self.resolve(key, result);
         }
     }
@@ -810,6 +918,9 @@ impl Inner {
 struct LinkIo {
     id: u64,
     out: mpsc::UnboundedSender<Envelope>,
+    /// Ends the link on purpose (Retry, Restart server, a failed wake
+    /// probe): the supervisor then recovers it like any lost link.
+    end: mpsc::UnboundedSender<End>,
     reader: JoinHandle<()>,
     writer: JoinHandle<()>,
     log: Option<JoinHandle<()>>,
@@ -863,6 +974,10 @@ enum End {
     WriteFailed,
     /// The reader stopped without saying why: it panicked, or was aborted.
     ReaderGone,
+    /// Retry was pressed on a `Connected` link: a new link, resumed.
+    Retry,
+    /// Restart server: a new link to a fresh daemon.
+    Restart,
 }
 
 /// Where the supervisor picks up.
@@ -934,6 +1049,71 @@ impl Shared {
     fn status(&self, status: ConnectStatus) {
         self.lock().last_status = Some(status);
         self.emit(ClientEvent::Status(status));
+    }
+
+    /// Start a recovery round now (Retry, Restart server): end a
+    /// `Connected` link with `why`, restart a round in progress with the
+    /// full budget, or wake a `Disconnected` supervisor.
+    fn force_round(&self, why: End) {
+        {
+            let mut i = self.lock();
+            match i.link.state() {
+                // Also after a tripped breaker or a failed first connect,
+                // which never retry on their own.
+                LinkState::Disconnected => i.retry_now = true,
+                // A round in progress starts over with the full budget.
+                LinkState::Reconnecting { .. } => i.link.on_wake(),
+                LinkState::Connected => {
+                    tracing::info!(workspace = %self.config.workspace, reason = ?why, "dropping a connected link");
+                    if let Some(link) = &i.current {
+                        let _ = link.end.send(why);
+                    }
+                }
+                LinkState::Connecting => {}
+            }
+            self.sync_state(&mut i);
+        }
+        self.wake.notify_one();
+    }
+
+    /// A request's deadline passed. It times out if it is out on a link
+    /// that is demonstrably fine: forgotten (its late answer dropped, and a
+    /// resume resends its id as a `Ping`), counted, and reported. `None`
+    /// (wait another deadline) if it was answered meanwhile; if it is
+    /// queued or caught in a reconnect, which have bounds of their own; if
+    /// the heartbeat is missing pings, so the link is suspect and the
+    /// heartbeat will recover it (a half-open link must resume, not fail
+    /// what it carried); or if a large frame moved during the wait, so its
+    /// answer may simply be queued behind it on a slow link.
+    fn expire(&self, key: u64, limit: Duration) -> Option<RequestError> {
+        let mut i = self.lock();
+        let now = self.now();
+        let healthy = i.live && i.heartbeat.as_ref().is_some_and(|h| h.missed() == 0);
+        let busy = i.last_bulk.is_some_and(|at| now.saturating_sub(at) < limit);
+        if !healthy || busy || !i.pending.contains_key(&key) {
+            return None;
+        }
+        let id = i.by_wire.iter().find_map(|(id, k)| (*k == key).then_some(*id))?;
+        i.by_wire.remove(&id);
+        i.cancelled.insert(id);
+        let cmd = i.pending.remove(&key).map(|p| p.cmd).unwrap_or_default();
+        i.timeouts += 1;
+        let consecutive = i.timeouts;
+        tracing::warn!(
+            workspace = %self.config.workspace,
+            cmd = %cmd,
+            wire_id = id,
+            after_ms = limit.as_millis() as u64,
+            consecutive,
+            "request timed out"
+        );
+        drop(i);
+        self.emit(ClientEvent::RequestTimedOut { cmd: cmd.clone(), after: limit, consecutive });
+        let secs = limit.as_secs_f64();
+        Some(RequestError::TimedOut {
+            error: RemoteError::new(Stage::Session, Kind::Transient, Remedy::Retry)
+                .with_detail(format!("the server didn't answer {cmd} in {secs} s")),
+        })
     }
 
     /// Stop the supervisor, fail every pending request, and hand back the
@@ -1008,6 +1188,7 @@ impl Shared {
         let link = LinkIo {
             id,
             out,
+            end: end_tx.clone(),
             reader: tokio::spawn(self.clone().read_frames(id, read, end_tx.clone())),
             writer: tokio::spawn(write_frames(self.clone(), id, write, out_rx, end_tx)),
             log: log.map(|log| tokio::spawn(self.clone().read_log(log))),
@@ -1066,7 +1247,16 @@ impl Shared {
                     Ok(n) => {
                         self.on_progress(id, true);
                         decoder.push(&buf[..n]);
-                        (!self.on_bytes(id, &mut decoder)).then_some(End::BadFrame)
+                        match self.on_bytes(id, &mut decoder) {
+                            None => Some(End::BadFrame),
+                            // Bytes that completed no frame: a large one
+                            // is arriving (`expire`).
+                            Some(0) => {
+                                self.lock().last_bulk = Some(self.now());
+                                None
+                            }
+                            Some(_) => None,
+                        }
                     }
                 },
                 _ = tick.tick() => (!self.on_tick(id)).then_some(End::Heartbeat),
@@ -1094,24 +1284,29 @@ impl Shared {
         let now = self.now();
         if inbound {
             i.last_rx = now;
+        } else {
+            i.last_bulk = Some(now);
         }
         if let Some(heartbeat) = i.heartbeat.as_mut() {
             heartbeat.on_traffic(now);
         }
     }
 
-    /// Handle every complete frame; false if the link is broken.
-    fn on_bytes(&self, id: u64, decoder: &mut FrameDecoder) -> bool {
+    /// Handle every complete frame: how many, or `None` if the link is
+    /// broken.
+    fn on_bytes(&self, id: u64, decoder: &mut FrameDecoder) -> Option<usize> {
+        let mut frames = 0;
         loop {
             match decoder.next_frame() {
                 Ok(Some(env)) => {
                     if !self.on_frame(id, env) {
-                        return false;
+                        return None;
                     }
+                    frames += 1;
                 }
-                Ok(None) => return true,
+                Ok(None) => return Some(frames),
                 // Oversize or undecodable: no telling what else was lost.
-                Err(_) => return false,
+                Err(_) => return None,
             }
         }
     }
