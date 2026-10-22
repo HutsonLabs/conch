@@ -563,7 +563,7 @@ impl Drop for Proxy {
 }
 
 /// A direct connection to a daemon's three sockets, as a proxy makes: each
-/// starts with the same pairing preamble.
+/// starts with the same opener.
 pub fn connect(p: &RunPaths) -> Link {
     let [stdin, stdout, stderr] = connect_raw(p);
     Link::new(stdin, stdout, stderr)
@@ -576,20 +576,20 @@ pub fn connect_raw(p: &RunPaths) -> [UnixStream; 3] {
         "daemon sockets never appeared in {}",
         p.dir.display()
     );
-    let token = hut_server::pair::new_token();
+    let token = hut_server::opener::new_token();
     p.sockets().map(|path| socket_with(path, &token))
 }
 
-/// One connection to a daemon socket, carrying `token`'s pairing preamble,
+/// One connection to a daemon socket, carrying `token`'s opener,
 /// as each of a proxy's three does.
-pub fn socket_with(path: &Path, token: &hut_server::pair::Token) -> UnixStream {
+pub fn socket_with(path: &Path, token: &hut_server::opener::Token) -> UnixStream {
     socket_with_generation(path, token, 0)
 }
 
 /// `socket_with` for the client's attempt `generation`.
-pub fn socket_with_generation(path: &Path, token: &hut_server::pair::Token, generation: u64) -> UnixStream {
+pub fn socket_with_generation(path: &Path, token: &hut_server::opener::Token, generation: u64) -> UnixStream {
     let mut s = UnixStream::connect(path).unwrap_or_else(|e| panic!("connect {}: {e}", path.display()));
-    s.write_all(&hut_server::pair::preamble(token, generation)).expect("write the pairing preamble");
+    s.write_all(&hut_server::opener::encode(token, generation)).expect("write the opener");
     s
 }
 

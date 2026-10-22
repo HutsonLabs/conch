@@ -194,7 +194,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 /// soon as its connect finishes. The flag costs no compatibility: the
 /// server installed on a host is always this app's exact version (a new app
 /// installs its own, and its first, fresh connect replaces any daemon
-/// running), and the pairing preamble already ties proxy and daemon to one
+/// running), and the socket opener already ties proxy and daemon to one
 /// build.
 ///
 /// A second app's (or a restarted one's) first attempt never has to outrank

@@ -190,7 +190,7 @@ fn a_half_made_connection_does_not_displace_the_attached_client() {
 }
 
 // ---------------------------------------------------------------------------
-// Pairing a proxy's three connections (#10)
+// Matching a proxy's three connections (#10)
 // ---------------------------------------------------------------------------
 
 /// An orphan connection (a proxy that died between its connects, a late
@@ -205,7 +205,7 @@ fn back_to_back_reconnects_survive_an_orphan(socket: &str) {
     c.send(ping());
     c.settle(Duration::from_millis(200));
 
-    let orphan = socket_with(&home.state_dir("ws").join(socket), &hut_server::pair::new_token());
+    let orphan = socket_with(&home.state_dir("ws").join(socket), &hut_server::opener::new_token());
     c.kill_proxy();
     for round in 0..2 {
         if round == 1 {
@@ -222,17 +222,17 @@ fn back_to_back_reconnects_survive_an_orphan(socket: &str) {
 }
 
 #[test]
-fn an_orphan_stdin_is_not_paired_with_later_proxies() {
+fn an_orphan_stdin_is_not_matched_with_later_proxies() {
     back_to_back_reconnects_survive_an_orphan("stdin.sock");
 }
 
 #[test]
-fn an_orphan_stderr_is_not_paired_with_later_proxies() {
+fn an_orphan_stderr_is_not_matched_with_later_proxies() {
     back_to_back_reconnects_survive_an_orphan("stderr.sock");
 }
 
 /// Two proxies whose connects interleave: each gets its own three
-/// streams, whichever order they arrive in. Arrival-order pairing would
+/// streams, whichever order they arrive in. Arrival-order matching would
 /// give A's stdin B's stdout.
 #[test]
 fn interleaved_proxies_each_get_their_own_streams() {
@@ -240,7 +240,7 @@ fn interleaved_proxies_each_get_their_own_streams() {
     let p = home.run_paths("s");
     let mut daemon = home.spawn_run(&p);
     assert!(wait_until(WAIT, || p.sockets().iter().all(|s| is_socket(s))), "daemon sockets never appeared");
-    let (ta, tb) = (hut_server::pair::new_token(), hut_server::pair::new_token());
+    let (ta, tb) = (hut_server::opener::new_token(), hut_server::opener::new_token());
     let [inp, out, err] = p.sockets();
 
     // A is whole first and served; B, which started connecting later, is
@@ -285,7 +285,7 @@ fn of_two_proxies_already_waiting_the_newest_is_served_on_its_own_streams() {
 
     // Whether the daemon looks before A is whole or after, B wins: an older
     // proxy that completes later must not displace a newer one.
-    let (ta, tb) = (hut_server::pair::new_token(), hut_server::pair::new_token());
+    let (ta, tb) = (hut_server::opener::new_token(), hut_server::opener::new_token());
     let [inp, out, err] = p.sockets();
     let a_in = socket_with(inp, &ta);
     let b_in = socket_with(inp, &tb);
@@ -322,7 +322,7 @@ fn watched(stdin: UnixStream) -> UnixStream {
     stdin
 }
 
-/// What a refused connection's stdin socket carries: `pair::SUPERSEDED`,
+/// What a refused connection's stdin socket carries: `opener::SUPERSEDED`,
 /// then EOF.
 fn refused(stdin: &mut UnixStream) -> bool {
     let mut got = Vec::new();
@@ -334,7 +334,7 @@ fn refused(stdin: &mut UnixStream) -> bool {
             Err(_) => return false,
         }
     }
-    got == [hut_server::pair::SUPERSEDED]
+    got == [hut_server::opener::SUPERSEDED]
 }
 
 /// The race #15 is about: the client gave up on an attempt (its connect
@@ -389,7 +389,7 @@ fn an_older_attempt_is_refused_while_nobody_is_attached() {
     let [inp, out, err] = p.sockets();
     let mut s = Session::new();
 
-    let t5 = hut_server::pair::new_token();
+    let t5 = hut_server::opener::new_token();
     let mut five = Link::new(
         socket_with_generation(inp, &t5, 5),
         socket_with_generation(out, &t5, 5),
@@ -399,14 +399,14 @@ fn an_older_attempt_is_refused_while_nobody_is_attached() {
     five.close_writer();
     assert!(five.frames_eof(WAIT), "the daemon let attempt 5 go");
 
-    let t4 = hut_server::pair::new_token();
+    let t4 = hut_server::opener::new_token();
     let mut four_in = watched(socket_with_generation(inp, &t4, 4));
     let _four_out = socket_with_generation(out, &t4, 4);
     let _four_err = socket_with_generation(err, &t4, 4);
     assert!(refused(&mut four_in), "attempt 4 is told it was superseded, then closed");
 
     // The same generation again (equal ranks by arrival) is served.
-    let t5b = hut_server::pair::new_token();
+    let t5b = hut_server::opener::new_token();
     let mut again = Link::new(
         socket_with_generation(inp, &t5b, 5),
         socket_with_generation(out, &t5b, 5),
@@ -433,7 +433,7 @@ fn a_lower_generation_loses_though_it_started_connecting_later() {
     let mut daemon = home.spawn_run(&p);
     assert!(wait_until(WAIT, || p.sockets().iter().all(|s| is_socket(s))), "daemon sockets never appeared");
     let [inp, out, err] = p.sockets();
-    let (hi, lo) = (hut_server::pair::new_token(), hut_server::pair::new_token());
+    let (hi, lo) = (hut_server::opener::new_token(), hut_server::opener::new_token());
 
     let hi_in = socket_with_generation(inp, &hi, 9);
     let mut lo_in = watched(socket_with_generation(inp, &lo, 8));

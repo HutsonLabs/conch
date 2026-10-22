@@ -554,7 +554,7 @@ fn records_logged_while_disconnected_reach_the_next_client() {
 
     // Only stdin: the daemon gives up on the other two after its pair wait
     // and logs a warning with nobody connected.
-    let orphan = socket_with(&p.stdin_socket, &hut_server::pair::new_token());
+    let orphan = socket_with(&p.stdin_socket, &hut_server::opener::new_token());
     let warned = wait_until(Duration::from_secs(10), || {
         std::fs::read_to_string(&p.log_file).is_ok_and(|l| l.contains("stdin but not stdout"))
     });

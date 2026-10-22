@@ -7,7 +7,7 @@
 // `--reconnect` attaches to the running daemon instead and fails with
 // `ProxyExit::ServerNotRunning` if there is none. `--generation` is the
 // client's attempt number, passed on to the daemon, which refuses an attempt
-// older than the one it last accepted (`ProxyExit::Superseded`; see `pair`).
+// older than the one it last accepted (`ProxyExit::Superseded`; see `opener`).
 // Either way the proxy then
 // relays bytes verbatim until one side closes, and exits with a
 // `hut_proto::proxy_exit::ProxyExit` code that tells the client why.
@@ -45,7 +45,7 @@ use std::time::{Duration, Instant};
 
 use hut_proto::proxy_exit::ProxyExit;
 
-use crate::pair;
+use crate::opener;
 use crate::paths::{PathEnv, ServerPaths};
 use crate::pid_file;
 
@@ -275,11 +275,11 @@ enum Stopped {
 /// `execute_proxy` tail: a stop with the daemon gone is "server not
 /// running", anything else is a forwarding failure).
 fn relay(paths: &ServerPaths, daemon: &mut Daemon, generation: u64) -> (ProxyExit, String) {
-    // The same preamble first on each socket, so the daemon serves these
+    // The same opener first on each socket, so the daemon serves these
     // three together and never pairs one with another proxy's, and knows
-    // which attempt of the client's they are (see `pair`).
-    let preamble = pair::preamble(&pair::new_token(), generation);
-    let connect = |path| UnixStream::connect(path).and_then(|mut s| s.write_all(&preamble).map(|()| s));
+    // which attempt of the client's they are (see `opener`).
+    let head = opener::encode(&opener::new_token(), generation);
+    let connect = |path| UnixStream::connect(path).and_then(|mut s| s.write_all(&head).map(|()| s));
     let (stdin_sock, stdout_sock, stderr_sock) =
         match (connect(&paths.stdin_socket), connect(&paths.stdout_socket), connect(&paths.stderr_socket)) {
             (Ok(a), Ok(b), Ok(c)) => (a, b, c),
@@ -369,7 +369,7 @@ fn stopped(paths: &ServerPaths, daemon: &mut Daemon, from_daemon: bool, what: St
 }
 
 /// Whether the daemon has closed its end of our stdin connection. It writes
-/// on that socket only to refuse us (`pair::SUPERSEDED`) just before it
+/// on that socket only to refuse us (`opener::SUPERSEDED`) just before it
 /// closes it, so anything readable there is the end: that byte, EOF, or an
 /// error. A peek tells without taking anything.
 fn hung_up(sock: &UnixStream) -> bool {
@@ -387,7 +387,7 @@ fn hung_up(sock: &UnixStream) -> bool {
     n >= 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::WouldBlock
 }
 
-/// Whether the daemon refused us for a newer attempt: its `pair::SUPERSEDED`
+/// Whether the daemon refused us for a newer attempt: its `opener::SUPERSEDED`
 /// is waiting on our stdin connection. Written before it closed the
 /// connection, so it is there by the time the relay sees the close.
 fn superseded(sock: &UnixStream) -> bool {
@@ -395,7 +395,7 @@ fn superseded(sock: &UnixStream) -> bool {
     let n = unsafe {
         libc::recv(sock.as_raw_fd(), (&mut byte as *mut u8).cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT)
     };
-    n == 1 && byte == pair::SUPERSEDED
+    n == 1 && byte == opener::SUPERSEDED
 }
 
 /// Copy bytes until the source ends or the sink fails, flushing each chunk
