@@ -400,7 +400,7 @@ pub struct Link {
 }
 
 impl Link {
-    fn new(writer: impl Write + Send + 'static, reader: impl Read + Send + 'static, side: impl Read + Send + 'static) -> Self {
+    pub fn new(writer: impl Write + Send + 'static, reader: impl Read + Send + 'static, side: impl Read + Send + 'static) -> Self {
         let (side, side_eof) = byte_reader(side);
         Self { writer: Some(Box::new(writer)), frames: frame_reader(reader), frames_closed: false, side, side_eof }
     }
@@ -533,17 +533,30 @@ impl Drop for Proxy {
     }
 }
 
-/// A direct connection to a daemon's three sockets, as a proxy makes.
+/// A direct connection to a daemon's three sockets, as a proxy makes: each
+/// starts with the same pairing preamble.
 pub fn connect(p: &RunPaths) -> Link {
+    let [stdin, stdout, stderr] = connect_raw(p);
+    Link::new(stdin, stdout, stderr)
+}
+
+/// `connect`'s three sockets, unwrapped.
+pub fn connect_raw(p: &RunPaths) -> [UnixStream; 3] {
     assert!(
         wait_until(WAIT, || p.sockets().iter().all(|s| is_socket(s))),
         "daemon sockets never appeared in {}",
         p.dir.display()
     );
-    let stdin = UnixStream::connect(&p.stdin_socket).expect("connect stdin.sock");
-    let stdout = UnixStream::connect(&p.stdout_socket).expect("connect stdout.sock");
-    let stderr = UnixStream::connect(&p.stderr_socket).expect("connect stderr.sock");
-    Link::new(stdin, stdout, stderr)
+    let token = hut_server::pair::new_token();
+    p.sockets().map(|path| socket_with(path, &token))
+}
+
+/// One connection to a daemon socket, carrying `token`'s pairing preamble,
+/// as each of a proxy's three does.
+pub fn socket_with(path: &Path, token: &hut_server::pair::Token) -> UnixStream {
+    let mut s = UnixStream::connect(path).unwrap_or_else(|e| panic!("connect {}: {e}", path.display()));
+    s.write_all(&hut_server::pair::preamble(token)).expect("write the pairing preamble");
+    s
 }
 
 // ---------------------------------------------------------------------------

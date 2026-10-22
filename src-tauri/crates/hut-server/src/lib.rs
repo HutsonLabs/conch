@@ -9,11 +9,13 @@
 // commands the daemon serves, through hut-core. `paths` decides where
 // the sockets, pid file, and log live; `pid_file` is the locked pid file that
 // says whether a daemon is alive; `log` is the rotating server log that is
-// also streamed to the client over the stderr socket.
+// also streamed to the client over the stderr socket; `pair` is how the
+// daemon tells one proxy's three connections from another's.
 
 pub mod daemon;
 pub mod handlers;
 pub mod log;
+pub mod pair;
 pub mod paths;
 pub mod pid_file;
 pub mod proxy;

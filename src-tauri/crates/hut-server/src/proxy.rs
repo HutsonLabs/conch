@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use hut_proto::proxy_exit::ProxyExit;
 
+use crate::pair;
 use crate::paths::{PathEnv, ServerPaths};
 use crate::pid_file;
 
@@ -223,7 +224,10 @@ enum Stopped {
 /// `execute_proxy` tail: a stop with the daemon gone is "server not
 /// running", anything else is a forwarding failure).
 fn relay(paths: &ServerPaths, daemon: &mut Daemon) -> (ProxyExit, String) {
-    let connect = |path| UnixStream::connect(path);
+    // The same preamble first on each socket, so the daemon serves these
+    // three together and never pairs one with another proxy's (see `pair`).
+    let preamble = pair::preamble(&pair::new_token());
+    let connect = |path| UnixStream::connect(path).and_then(|mut s| s.write_all(&preamble).map(|()| s));
     let (stdin_sock, stdout_sock, stderr_sock) =
         match (connect(&paths.stdin_socket), connect(&paths.stdout_socket), connect(&paths.stderr_socket)) {
             (Ok(a), Ok(b), Ok(c)) => (a, b, c),
