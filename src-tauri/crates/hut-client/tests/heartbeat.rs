@@ -459,3 +459,46 @@ async fn a_large_upload_on_a_slow_link_completes_without_a_reconnect() {
     assert_eq!(host.applied().len(), 1, "the upload ran once");
     assert!(!events.states().iter().any(|s| matches!(s, LinkState::Reconnecting { .. })), "{:?}", events.states());
 }
+
+// ---- a wake on a Connected link (#14) -------------------------------------------------
+//
+// A link that died while the Mac slept (half-open: no EOF, frames vanish)
+// still reads `Connected`, and five misses take ~50 s to say otherwise. A
+// wake or network change pings it at once; one unanswered ping reconnects.
+
+#[tokio::test(start_paused = true)]
+async fn a_wake_on_a_dead_connected_link_reconnects_within_one_ping() {
+    let host = FakeHost::new();
+    let (client, events) = connected(Arc::new(host.clone()), "ws").await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    host.stall_link();
+
+    let woke = Instant::now();
+    client.on_wake();
+    assert!(
+        wait_for(Duration::from_secs(10), || matches!(client.state(), LinkState::Reconnecting { .. })
+            || host.connects().len() >= 2)
+        .await,
+        "still {:?}",
+        client.state()
+    );
+    let after = woke.elapsed();
+    assert!(after <= Duration::from_millis(5500), "noticed after {after:?}, not ~50 s");
+    wait_state(&client, LinkState::Connected, Duration::from_secs(10)).await;
+    assert!(wait_for(Duration::from_secs(1), || events.all().contains(&ClientEvent::Reconnected)).await);
+    assert_eq!(host.generation(), 1, "resumed the same daemon");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_network_change_on_a_live_link_only_pings_it() {
+    let host = FakeHost::new();
+    let (client, _events) = connected(Arc::new(host.clone()), "ws").await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let pings = host.pings().len();
+
+    client.on_network_change();
+    assert!(wait_for(Duration::from_secs(1), || host.pings().len() > pings).await, "pinged at once");
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert_eq!(host.connects().len(), 1, "an answered probe leaves the link alone");
+    assert_eq!(client.state(), LinkState::Connected);
+}

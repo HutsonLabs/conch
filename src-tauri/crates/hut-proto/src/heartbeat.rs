@@ -40,6 +40,8 @@ pub struct Heartbeat {
     missed: u32,
     interval: Duration,
     timeout: Duration,
+    /// The outstanding ping is a probe (`probe`): its miss alone gives up.
+    probing: bool,
 }
 
 impl Heartbeat {
@@ -54,14 +56,30 @@ impl Heartbeat {
     /// app shortens both for tests that cut a link and must see it noticed
     /// quickly; the miss limit stays Zed's.
     pub fn with_timing(now: Duration, interval: Duration, timeout: Duration) -> Self {
-        Self { next_ping_at: now + interval, ping_deadline: None, missed: 0, interval, timeout }
+        Self { next_ping_at: now + interval, ping_deadline: None, missed: 0, interval, timeout, probing: false }
     }
 
     /// Any incoming envelope (including the ping's answer) arrived at `now`.
     pub fn on_traffic(&mut self, now: Duration) {
         self.missed = 0;
         self.ping_deadline = None;
+        self.probing = false;
         self.next_ping_at = now + self.interval;
+    }
+
+    /// The Mac woke, or the network changed, while connected: the link may
+    /// have died meanwhile without a word (a half-open TCP session), and
+    /// five misses would take ~50 s to say so. The caller sends a `Ping`
+    /// now; if nothing at all arrives within `timeout`, the next `poll`
+    /// answers `Reconnect`: one miss, not five. Traffic clears it as usual.
+    pub fn probe(&mut self, now: Duration, timeout: Duration) {
+        self.ping_deadline = Some(now + timeout);
+        self.probing = true;
+    }
+
+    /// A probe is outstanding.
+    pub fn probing(&self) -> bool {
+        self.probing
     }
 
     /// Advance to `now` and say what is due. Once the misses reach
@@ -72,6 +90,11 @@ impl Heartbeat {
             return HeartbeatAction::Reconnect;
         }
         match self.ping_deadline {
+            Some(deadline) if now >= deadline && self.probing => {
+                self.missed = MAX_MISSED_HEARTBEATS;
+                self.ping_deadline = None;
+                HeartbeatAction::Reconnect
+            }
             Some(deadline) if now >= deadline => {
                 self.missed += 1;
                 self.ping_deadline = None;

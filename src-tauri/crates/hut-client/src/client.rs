@@ -556,7 +556,9 @@ impl RemoteClient {
     }
 
     /// The Mac woke from sleep: restart the reconnect budget, or retry now
-    /// if disconnected, and reset the background backoff.
+    /// if disconnected, and reset the background backoff. A `Connected`
+    /// link is pinged at once and reconnected if that one ping goes
+    /// unanswered for `heartbeat_timeout`.
     pub fn on_wake(&self) {
         let s = &self.shared;
         {
@@ -567,6 +569,7 @@ impl RemoteClient {
                 background.on_wake(now);
             }
             s.retry_transient(&mut i);
+            s.probe_link(&mut i, "wake");
             s.sync_state(&mut i);
         }
         s.wake.notify_one();
@@ -583,6 +586,7 @@ impl RemoteClient {
                 background.on_network_change(now);
             }
             s.retry_transient(&mut i);
+            s.probe_link(&mut i, "network change");
             s.sync_state(&mut i);
         }
         s.wake.notify_one();
@@ -1078,6 +1082,21 @@ impl Shared {
     fn status(&self, status: ConnectStatus) {
         self.lock().last_status = Some(status);
         self.emit(ClientEvent::Status(status));
+    }
+
+    /// A wake or a network change while `Connected`: the link may have died
+    /// meanwhile without a word, and the heartbeat's five misses would take
+    /// ~50 s to notice (#14). Ping now; if nothing arrives within
+    /// `heartbeat_timeout`, the reader ends the link and it reconnects.
+    fn probe_link(&self, i: &mut Inner, why: &str) {
+        if i.link.state() != LinkState::Connected || !i.live {
+            return;
+        }
+        let now = self.now();
+        let Some(heartbeat) = i.heartbeat.as_mut() else { return };
+        heartbeat.probe(now, self.config.timing.heartbeat_timeout);
+        tracing::info!(workspace = %self.config.workspace, why, "probing the link");
+        i.send_ack();
     }
 
     /// A wake or a network change while `Disconnected` by a `Transient`

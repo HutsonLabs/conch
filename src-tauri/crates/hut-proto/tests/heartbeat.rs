@@ -391,3 +391,27 @@ fn a_reconnect_failure_outside_reconnecting_changes_nothing() {
     assert_eq!(link.state(), LinkState::Connected);
     assert_eq!(link.error(), None);
 }
+
+#[test]
+fn a_probe_that_goes_unanswered_reconnects_after_one_miss() {
+    // A wake on a link that died while asleep: one probe, not five misses.
+    let mut hb = Heartbeat::new(s(0.0));
+    hb.on_traffic(s(1.0));
+    hb.probe(s(2.0), s(5.0));
+    assert!(hb.probing());
+    assert_eq!(hb.poll(s(6.999)), HeartbeatAction::Wait);
+    assert_eq!(hb.poll(s(7.0)), HeartbeatAction::Reconnect);
+    assert_eq!(hb.poll(s(7.1)), HeartbeatAction::Reconnect, "it keeps asking until traffic arrives");
+}
+
+#[test]
+fn a_probe_answered_by_any_traffic_leaves_the_link_alone() {
+    let mut hb = Heartbeat::new(s(0.0));
+    hb.probe(s(2.0), s(5.0));
+    hb.on_traffic(s(3.0));
+    assert!(!hb.probing());
+    assert_eq!(hb.poll(s(7.0)), HeartbeatAction::Wait);
+    assert_eq!(hb.poll(s(8.0)), HeartbeatAction::SendPing, "the interval goes on from the traffic");
+    assert_eq!(hb.poll(s(13.0)), HeartbeatAction::Wait, "and an ordinary ping's miss is one of five");
+    assert_eq!(hb.missed(), 1);
+}
