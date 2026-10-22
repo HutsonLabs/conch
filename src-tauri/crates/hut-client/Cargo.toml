@@ -12,6 +12,10 @@ serde_json = "1"
 # The client is async (the app already runs on tokio); `process` is for
 # MemTransport, which spawns the real `hut-server proxy`.
 tokio = { version = "1", features = ["rt", "sync", "time", "macros", "io-util", "process"] }
+# The client's own diagnostics (link transitions, attempts, proxy exits,
+# heartbeat misses, request timeouts). Events only: the app installs the
+# subscriber that writes them to its log.
+tracing = "0.1"
 
 [dev-dependencies]
 # ServerPaths, to find a MemTransport daemon's pid file in the temp HOME.

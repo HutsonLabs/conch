@@ -343,6 +343,7 @@ impl RemoteClient {
     /// attempts for a link that never came up.
     pub async fn connect(&self) -> Result<Negotiated, RemoteError> {
         let s = &self.shared;
+        tracing::info!(workspace = %s.config.workspace, "initial connect");
         {
             let mut i = s.lock();
             i.link = Link::new(s.now());
@@ -820,9 +821,23 @@ impl LinkIo {
     }
 }
 
-/// Signals that a link broke (EOF, an unreadable or out-of-sequence frame,
-/// a failed write, or the heartbeat gave up).
-type Ends = mpsc::UnboundedReceiver<()>;
+/// Signals that a link broke, and why.
+type Ends = mpsc::UnboundedReceiver<End>;
+
+/// Why a link ended, for the log (#17): the supervisor treats them alike.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// The proxy's stdout hit EOF: it exited, or the carrier closed.
+    Eof,
+    /// Reading the stream failed.
+    ReadFailed,
+    /// An unreadable, oversize, or out-of-sequence frame.
+    BadFrame,
+    /// The heartbeat gave up on the link.
+    Heartbeat,
+    /// Writing a frame failed.
+    WriteFailed,
+}
 
 /// Where the supervisor picks up.
 enum Phase {
@@ -865,11 +880,27 @@ impl Shared {
         let _ = self.events.send(event);
     }
 
-    /// Report the link's state if it changed.
+    /// Report the link's state if it changed. Every transition is also
+    /// traced, with the error a `Disconnected` link records: the app's log
+    /// is the only place a wedged workspace leaves a trail (#17).
     fn sync_state(&self, i: &mut Inner) {
         let state = i.link.state();
         if state != i.shown {
+            let from = i.shown;
             i.shown = state;
+            match i.link.error() {
+                Some(err) => tracing::warn!(
+                    workspace = %self.config.workspace,
+                    from = ?from,
+                    to = ?state,
+                    stage = ?err.stage,
+                    kind = ?err.kind,
+                    remedy = ?err.remedy,
+                    detail = %err.detail,
+                    "link state"
+                ),
+                None => tracing::info!(workspace = %self.config.workspace, from = ?from, to = ?state, "link state"),
+            }
             self.emit(ClientEvent::State(state));
         }
     }
@@ -940,7 +971,7 @@ impl Shared {
         let (end_tx, ends) = mpsc::unbounded_channel();
         let mut i = self.lock();
         if i.closed {
-            let _ = end_tx.send(());
+            let _ = end_tx.send(End::Eof);
             return ends;
         }
         let Connection { stream, log, exit } = conn;
@@ -990,24 +1021,25 @@ impl Shared {
     }
 
     /// Frames in, and the heartbeat, until the link breaks.
-    async fn read_frames(self: Arc<Self>, id: u64, mut read: ReadHalf<Box<dyn ByteStream>>, end: mpsc::UnboundedSender<()>) {
+    async fn read_frames(self: Arc<Self>, id: u64, mut read: ReadHalf<Box<dyn ByteStream>>, end: mpsc::UnboundedSender<End>) {
         let mut decoder = FrameDecoder::new();
         let mut buf = vec![0u8; 64 * 1024];
         let mut tick = tokio::time::interval(HEARTBEAT_TICK);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
-            let healthy = tokio::select! {
+            let broken = tokio::select! {
                 n = read.read(&mut buf) => match n {
-                    Ok(0) | Err(_) => false,
+                    Ok(0) => Some(End::Eof),
+                    Err(_) => Some(End::ReadFailed),
                     Ok(n) => {
                         decoder.push(&buf[..n]);
-                        self.on_bytes(id, &mut decoder)
+                        (!self.on_bytes(id, &mut decoder)).then_some(End::BadFrame)
                     }
                 },
-                _ = tick.tick() => self.on_tick(id),
+                _ = tick.tick() => (!self.on_tick(id)).then_some(End::Heartbeat),
             };
-            if !healthy {
-                let _ = end.send(());
+            if let Some(why) = broken {
+                let _ = end.send(why);
                 return;
             }
         }
@@ -1129,7 +1161,12 @@ impl Shared {
             i.send_ack();
         }
         let Some(heartbeat) = i.heartbeat.as_mut() else { return true };
-        match heartbeat.poll(now) {
+        let missed = heartbeat.missed();
+        let action = heartbeat.poll(now);
+        if heartbeat.missed() > missed {
+            tracing::warn!(workspace = %self.config.workspace, missed = heartbeat.missed(), "heartbeat missed");
+        }
+        match action {
             HeartbeatAction::Wait => true,
             HeartbeatAction::SendPing => {
                 // Buffered like any request, as Zed's are. A full buffer
@@ -1137,7 +1174,10 @@ impl Shared {
                 i.send_ack();
                 true
             }
-            HeartbeatAction::Reconnect => false,
+            HeartbeatAction::Reconnect => {
+                tracing::warn!(workspace = %self.config.workspace, "heartbeat gave up: reconnecting");
+                false
+            }
         }
     }
 
@@ -1228,6 +1268,7 @@ impl Shared {
                 }
                 None => {
                     let code = self.teardown().await;
+                    tracing::warn!(workspace = %self.config.workspace, code = ?code, "proxy exited before Hello");
                     if let Some(CrashAction::Trip(err)) = self.count_crash() {
                         return Err(Failure::Trip(err));
                     }
@@ -1339,8 +1380,12 @@ impl Shared {
         loop {
             phase = match phase {
                 Phase::Connected(mut ends) => {
-                    ends.recv().await;
-                    self.teardown().await;
+                    // `None`: every sender is gone, which only a link whose
+                    // tasks all ended without saying why can do.
+                    let why = ends.recv().await;
+                    tracing::warn!(workspace = %self.config.workspace, reason = ?why, "link ended");
+                    let code = self.teardown().await;
+                    tracing::info!(workspace = %self.config.workspace, code = ?code, "proxy exited");
                     {
                         let mut i = self.lock();
                         i.link.on_link_lost();
@@ -1403,6 +1448,11 @@ impl Shared {
     /// left a panic, and start a fresh one.
     async fn attempt(self: &Arc<Self>) -> Result<(Ends, Recovered), Failure> {
         let established = self.lock().established;
+        tracing::info!(
+            workspace = %self.config.workspace,
+            mode = if established { "reconnect" } else { "fresh" },
+            "connect attempt"
+        );
         if established {
             let limit = Some(self.config.timing.reconnect_timeout);
             let conn = self.open(true, limit).await.map_err(Failure::Attempt)?;
@@ -1437,6 +1487,13 @@ impl Shared {
                 _ = ends.recv() => Some(None),
                 _ = tokio::time::sleep(self.config.timing.heartbeat_timeout) => None,
             };
+            let flush = match &resynced {
+                Some(Some(Ok(_))) => "resumed",
+                Some(Some(Err(_))) => "refused: another daemon",
+                Some(None) => "link ended",
+                None => "timed out",
+            };
+            tracing::info!(workspace = %self.config.workspace, result = flush, "flush");
             match resynced {
                 Some(Some(Ok(lost_events))) => {
                     let rehydrate = if self.lock().intents_unsent { self.rehydrations() } else { Vec::new() };
@@ -1461,6 +1518,7 @@ impl Shared {
                 }
                 Some(None) => {
                     let code = self.teardown().await;
+                    tracing::info!(workspace = %self.config.workspace, code = ?code, "proxy exited");
                     if code != Some(ProxyExit::ServerNotRunning.code()) {
                         return Err(Failure::Attempt(remote_error_for_exit(code)));
                     }
@@ -1513,7 +1571,12 @@ impl Shared {
         let mut guard = self.lock();
         let i = &mut *guard;
         let now = self.now();
-        i.last_panic.take().map(|panic| i.breaker.on_crash(now, &panic))
+        let action = i.last_panic.take().map(|panic| i.breaker.on_crash(now, &panic));
+        if let Some(action) = &action {
+            let tripped = matches!(action, CrashAction::Trip(_));
+            tracing::error!(workspace = %self.config.workspace, tripped, "daemon crashed");
+        }
+        action
     }
 
     /// An attempt got the workspace back: the incident is over.
@@ -1646,7 +1709,7 @@ fn is_panic_record(line: &str) -> bool {
 async fn write_frames(
     mut write: WriteHalf<Box<dyn ByteStream>>,
     mut out: mpsc::UnboundedReceiver<Envelope>,
-    end: mpsc::UnboundedSender<()>,
+    end: mpsc::UnboundedSender<End>,
 ) {
     while let Some(env) = out.recv().await {
         let written = match encode_frame(&env) {
@@ -1654,7 +1717,7 @@ async fn write_frames(
             Err(_) => false,
         };
         if !written {
-            let _ = end.send(());
+            let _ = end.send(End::WriteFailed);
             return;
         }
     }
