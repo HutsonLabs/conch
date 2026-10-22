@@ -148,6 +148,14 @@ pub struct TmuxInfo {
     pub install_hint: String,
 }
 
+/// The deadline on the remote tmux questions a workspace waits on: the probe
+/// (with its config write), list-windows and capture-pane. A wedged tmux
+/// server — stuck on a client, or on a hung filesystem under `$HOME` — answers
+/// none of them while the SSH link stays perfectly healthy, and an unbounded
+/// exec held `hostReady`, and every terminal of the workspace behind it, for
+/// the rest of the run (ssh::EXEC_DEADLINE has the general case).
+const REMOTE_TMUX_DEADLINE: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// What decides the install command, as `key<TAB>value` lines: the kernel,
 /// every package manager present (searched beyond PATH, which is launchd's
 /// bare default for a GUI app), and how this user gets root. In a subshell so
@@ -313,7 +321,7 @@ pub fn tmux_capture_remote(
     history: Option<u32>,
 ) -> Result<String, String> {
     let body = remote_capture_body(&session, history)?;
-    let (out, err, code) = ssh_mgr.exec(&conn, &remote_tmux(&body))?;
+    let (out, err, code) = ssh_mgr.exec_within(&conn, &remote_tmux(&body), REMOTE_TMUX_DEADLINE)?;
     if code != 0 {
         let err = err.trim();
         return Err(if err.is_empty() { "tmux capture-pane failed".into() } else { err.to_string() });
@@ -652,15 +660,22 @@ fn remote_write_and_load_conf(style: &TmuxStyle, version: &str) -> String {
 /// Is tmux installed on the remote, and where — and, when it is, write the
 /// config there so the first window looks like the app. Never an error for
 /// "no": a host without tmux is an ordinary host, and its panes ride Tier 1
-/// exactly as a local host without tmux does. A host we cannot REACH is also
-/// reported as unavailable — a probe is not the place to surface a dead
-/// connection, and the spawn that follows will report it properly.
+/// exactly as a local host without tmux does.
+///
+/// A host we cannot REACH is an error, though, not "unavailable". The UI
+/// caches a definite answer for the whole run (shellPersist.js hostReady),
+/// and a probe that failed because Wi-Fi was down at launch used to be
+/// cached as "no tmux": persistent shells stayed off for that host, and
+/// every reconnect read "new shell", until a restart. Only an answer from
+/// the host itself — the script ran and said no tmux, or too old a one — is
+/// "unavailable"; a dial failure, a lost connection or a timeout is an Err
+/// the UI can retry on.
 #[tauri::command(async)]
 pub fn tmux_probe_remote(
     ssh_mgr: tauri::State<'_, crate::ssh::SshManager>,
     conn: crate::ssh::SshConn,
     style: TmuxStyle,
-) -> TmuxInfo {
+) -> Result<TmuxInfo, String> {
     // The package facts go ahead of the preamble: it exits before the body
     // on a host without tmux, which is exactly the host that needs the hint.
     let script = format!(
@@ -672,12 +687,11 @@ pub fn tmux_probe_remote(
         socket: SOCKET.into(),
         ..Default::default()
     };
-    let Ok((out, _err, code)) = ssh_mgr.exec(&conn, &script) else {
-        return unavailable(install_hint_for(""));
-    };
+    // `?`: no answer from the host (see above). Any exit status is one.
+    let (out, _err, code) = ssh_mgr.exec_within(&conn, &script, REMOTE_TMUX_DEADLINE)?;
     let hint = install_hint_from(&out);
     if code != 0 {
-        return unavailable(hint);
+        return Ok(unavailable(hint));
     }
     let version = out.lines().find_map(parse_version);
     let ok = version.as_deref().map(version_ok).unwrap_or(false);
@@ -688,9 +702,9 @@ pub fn tmux_probe_remote(
         // term.hut started — as tmux_style does locally at every launch, so
         // the panes about to attach get today's settings, not that server's.
         let body = remote_write_and_load_conf(&style, version.as_deref().unwrap_or(""));
-        let _ = ssh_mgr.exec(&conn, &remote_tmux(&body));
+        let _ = ssh_mgr.exec_within(&conn, &remote_tmux(&body), REMOTE_TMUX_DEADLINE);
     }
-    TmuxInfo {
+    Ok(TmuxInfo {
         // Same rule as the local probe: a binary that will not name its
         // version is one we should not hand a live shell to.
         available: ok,
@@ -699,7 +713,7 @@ pub fn tmux_probe_remote(
         version,
         socket: SOCKET.into(),
         install_hint: hint,
-    }
+    })
 }
 
 /// Repaint a remote host's config after a theme switch, live when its server
@@ -730,7 +744,7 @@ pub fn tmux_list_remote(
     conn: crate::ssh::SshConn,
 ) -> Result<String, String> {
     let ls = format!("T list-windows -a -F {}", sh_quote(LIST_FORMAT));
-    let (out, err, code) = ssh_mgr.exec(&conn, &remote_tmux(&ls))?;
+    let (out, err, code) = ssh_mgr.exec_within(&conn, &remote_tmux(&ls), REMOTE_TMUX_DEADLINE)?;
     if code != 0 {
         let err = err.trim();
         if no_server(err) {

@@ -21,8 +21,8 @@
 //!   the reply, >1 MB included (the legacy SSH arm got both wrong);
 //! - 20 requests in flight are all answered (no `MaxSessions`-style limit,
 //!   another legacy SSH defect);
-//! - a handler panic takes only the daemon down, and commands before it are
-//!   unaffected;
+//! - a handler panic fails only its own request: the daemon, the commands
+//!   before and after it, and its watches carry on;
 //! - `fs_copy_in` copies what the client sent, never a path on this host:
 //!   the dropped file or folder is on the client's machine, so the request
 //!   carries its contents (below);
@@ -1021,32 +1021,55 @@ fn twenty_requests_in_flight_are_all_answered() {
     assert!(server.link.drain(Duration::from_millis(200)).is_empty(), "no extra replies");
 }
 
-/// A handler panic is the daemon's crash (logged and streamed, pinned in
-/// daemon.rs); the commands before it are served normally.
+/// #13: a panic inside a command's handler fails that request with an
+/// `Error` reply (a `Bug` the user can copy), logged and streamed; the
+/// daemon and everything it runs carry on, and the commands before and
+/// after it are served normally. The log record must not read as the
+/// daemon's own crash record (`thread '…' panicked at`), which the client
+/// counts toward its crash-loop breaker. A panic on the main loop is still
+/// fatal (pinned in daemon.rs).
 #[test]
-fn commands_before_a_handler_panic_are_unaffected() {
+fn a_handler_panic_fails_only_its_request() {
     let mut home = Home::new();
-    home.set_env("HUT_SERVER_FAULT", "panic@fs_list");
+    home.set_env("HUT_SERVER_FAULT", "handler-panic@fs_list");
     let mut server = Server::start_in(home);
     let repo = server.repo("pan");
+    let watched = server.dir("watched");
+    server.ok("fs_watch", json!({ "path": p(&watched) }));
 
     assert_eq!(server.ok("fs_read_text", json!({ "path": p(&repo.join("alpha.txt")) })), json!("alpha\n"));
     assert_eq!(server.ok("git_status", json!({ "path": p(&repo) })), to_json!(git::status(&repo)));
+
+    for round in 0..2 {
+        let e = server.err("fs_list", json!({ "path": p(&repo) }));
+        let r = remote(&e);
+        assert_eq!((r.stage, r.kind), (Stage::Command, Kind::Bug), "round {round}: {e:?}");
+        assert!(r.detail.contains("fs_list") && r.detail.contains("injected fault"), "round {round}: {:?}", r.detail);
+        assert!(server.daemon.try_wait().unwrap().is_none(), "round {round}: the daemon survived");
+        ping_ok(&mut server.link, &mut server.s);
+    }
+    assert!(
+        server.link.wait_side_contains("a request handler panicked", WAIT),
+        "the panic is streamed on the stderr socket; got {:?}",
+        server.link.side_text()
+    );
+    let log = std::fs::read_to_string(&server.paths.log_file).unwrap();
+    assert!(log.contains("handler-panic@fs_list"), "panic text in the log:\n{log}");
+    let crash_record = log.lines().any(|l| l.contains(" ERROR thread '") && l.contains("' panicked at "));
+    assert!(!crash_record, "a contained panic is not logged as a crash:\n{log}");
+
+    // The daemon's other work carries on: the same session, the watch
+    // started before the panic still live.
+    assert_eq!(server.ok("fs_read_text", json!({ "path": p(&repo.join("alpha.txt")) })), json!("alpha\n"));
     server.ok(
         "content_search",
         json!({ "root": p(&repo), "query": "needle", "isRegex": false, "caseSensitive": false, "wholeWord": false }),
     );
-
-    server.link.send(&server.s.stamp(request_with("fs_list", &json!({ "path": p(&repo) }))));
-    assert!(
-        server.link.wait_side_contains("panicked", WAIT) && server.link.side_text().contains("fs_list"),
-        "panic streamed on the stderr socket; got {:?}",
-        server.link.side_text()
-    );
-    let status = wait_child(&mut server.daemon, WAIT).expect("a panic is fatal to the daemon");
-    assert!(!status.success(), "{status:?}");
-    let log = std::fs::read_to_string(&server.paths.log_file).unwrap();
-    assert!(log.contains("panicked") && log.contains("fs_list"), "panic text in the log:\n{log}");
+    std::fs::write(watched.join("new.txt"), "x").unwrap();
+    let event = (0..50).find_map(|_| {
+        server.link.recv(Duration::from_millis(100)).filter(|env| matches!(env.payload, Some(Payload::Event(_))))
+    });
+    assert!(event.is_some(), "the watch started before the panic still pushes events");
 }
 
 // ---------------------------------------------------------------------------
@@ -1166,6 +1189,32 @@ fn an_oversized_reply_replayed_after_a_reconnect_does_not_loop() {
             assert_eq!(remote(&e).kind, Kind::Fixable, "{e:?}");
         }
     }
+    ping_ok(&mut server.link, &mut server.s);
+}
+
+/// #19.4: an error whose detail echoes a huge input (here args that aren't
+/// an object, quoted back in full) is cut to a few KB. Uncapped it went out
+/// twice per frame, past the frame limit, so it could never be written:
+/// the connection dropped, and every resync failed on it again.
+#[test]
+fn an_error_echoing_a_huge_input_is_capped_and_the_session_stays_usable() {
+    let mut server = Server::start();
+    let huge = "x".repeat(34 * 1024 * 1024);
+    let req = server.s.stamp(Payload::Request(hut_proto::envelope::Request {
+        cmd: "fs_read_text".into(),
+        args: serde_json::to_vec(&huge).unwrap(),
+    }));
+    server.link.send(&req);
+    let reply = server.link.recv(Duration::from_secs(20)).unwrap_or_else(|| {
+        panic!("no reply to the oversized error; side channel: {}", server.link.side_text())
+    });
+    assert!(server.s.accept(&reply));
+    assert_eq!(reply.responding_to, Some(req.id));
+    let e = reply_result("fs_read_text", reply).expect_err("not an object");
+    let r = remote(&e);
+    assert!(r.detail.len() < 16 * 1024, "the detail is capped: {} bytes", r.detail.len());
+    assert!(r.detail.starts_with("fs_read_text: args must be an object"), "{:?}", &r.detail[..80]);
+    assert!(r.detail.ends_with("more bytes)"), "and says it was cut: {:?}", &r.detail[r.detail.len() - 80..]);
     ping_ok(&mut server.link, &mut server.s);
 }
 

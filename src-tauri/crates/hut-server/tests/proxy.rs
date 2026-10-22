@@ -381,3 +381,137 @@ fn a_very_long_identifier_still_gets_a_daemon() {
     again.link.send(&s.flush_request(1000));
     assert!(matches!(again.link.expect("Ack").payload, Some(Payload::Ack(_))), "{}", again.link.side_text());
 }
+
+// ---------------------------------------------------------------------------
+// #19: races and stalls around the daemon's files, and a lingering proxy
+// ---------------------------------------------------------------------------
+
+/// A `--reconnect` proxy for `id` resumes the running daemon's session.
+fn reconnect_works(home: &Home, id: &str, what: &str) {
+    let mut proxy = Proxy::spawn(home, id, true);
+    let flush = Session::new().flush_request(100_000);
+    proxy.link.send(&flush);
+    loop {
+        let env = proxy.link.recv(WAIT).unwrap_or_else(|| {
+            panic!("{what}: no Ack to a reconnect's flush; stderr: {}", proxy.link.side_text())
+        });
+        if env.responding_to == Some(flush.id) {
+            assert!(matches!(env.payload, Some(Payload::Ack(_))), "{what}: {env:?}");
+            return;
+        }
+    }
+}
+
+/// Every `hut-server run` process for this home's `id`.
+fn daemons(home: &Home, id: &str) -> Vec<u32> {
+    let out = Command::new("pgrep").arg("-f").arg(home.pid_file(id)).output().expect("pgrep");
+    String::from_utf8_lossy(&out.stdout).split_whitespace().filter_map(|p| p.parse().ok()).filter(|p| pid_alive(*p)).collect()
+}
+
+/// #19.2: fresh connects racing each other (a retried attempt overlapping
+/// the one it replaces) must leave exactly one daemon, reachable: none of
+/// them may unlink the files of a daemon another just started, orphaning it
+/// (alive, holding the lock, no sockets), so that `--reconnect` fails
+/// until it idles out.
+#[test]
+fn concurrent_fresh_connects_leave_one_reachable_daemon() {
+    let home = Home::new();
+    for round in 0..4 {
+        let mut proxies: Vec<Proxy> = (0..3).map(|_| Proxy::spawn(&home, "ws", false)).collect();
+        let mut s = Session::new();
+        let hello = s.stamp(our_hello());
+        for p in &mut proxies {
+            p.link.send_lossy(&hello);
+        }
+        // The last daemon standing answers someone; the others' proxies exit.
+        assert!(
+            wait_until(Duration::from_secs(15), || {
+                let served = proxies.iter_mut().filter_map(|p| p.child.try_wait().unwrap().is_none().then_some(())).count();
+                served <= 1 && read_pid(&home.pid_file("ws")).is_some_and(pid_alive)
+            }),
+            "round {round}: the fresh connects never settled"
+        );
+        let holder = home.daemon_pid("ws");
+        assert!(
+            wait_until(WAIT, || daemons(&home, "ws") == vec![holder]),
+            "round {round}: one daemon, the pid file's ({holder}); running: {:?}",
+            daemons(&home, "ws")
+        );
+        for name in ["stdin.sock", "stdout.sock", "stderr.sock"] {
+            assert!(is_socket(&home.state_dir("ws").join(name)), "round {round}: {name} is the live daemon's");
+        }
+        reconnect_works(&home, "ws", &format!("round {round}"));
+    }
+}
+
+/// #19.3: a daemon that stalls right after locking its pid file (before it
+/// has removed a predecessor's sockets, say on a hung NFS mount) has its
+/// pid in the file already, so a fresh connect can kill it and start
+/// another, instead of failing on a locked file with no pid.
+#[test]
+fn a_daemon_stalled_right_after_locking_can_be_replaced() {
+    let home = Home::new();
+    let p = home.proxy_paths("ws");
+    let mut cmd = home.run_command(&p);
+    cmd.env("HUT_SERVER_FAULT", "hang@locked");
+    let mut stalled = cmd.spawn().unwrap();
+    assert!(
+        wait_until(WAIT, || read_pid(&p.pid_file) == Some(stalled.id())),
+        "the pid is in the file as soon as it is locked"
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!is_socket(&p.stdin_socket), "stalled before binding");
+
+    let mut fresh = Proxy::spawn(&home, "ws", false);
+    let mut s = Session::new();
+    handshake(&mut fresh.link, &mut s);
+    assert!(wait_child(&mut stalled, WAIT).is_some(), "the stalled daemon was killed");
+    assert_ne!(home.daemon_pid("ws"), stalled.id());
+    ping_ok(&mut fresh.link, &mut s);
+}
+
+/// #19.5: a displaced proxy whose relays are both stuck (its stdout full
+/// because the client stopped reading, its stdin open and silent, as on a
+/// half-open SSH session) still notices the daemon hanging up on it and
+/// exits, instead of lingering until sshd reaps the session.
+#[test]
+fn a_displaced_proxy_exits_even_with_its_relays_blocked() {
+    use hut_proto::codec::encode_frame;
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let home = Home::new();
+    let mut a = home
+        .command()
+        .args(["proxy", "--identifier", "ws"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Its stdout is never read; its stderr is, so only stdout jams.
+    let _unread = a.stdout.take().unwrap();
+    let mut err = a.stderr.take().unwrap();
+    std::thread::spawn(move || std::io::copy(&mut err, &mut std::io::sink()));
+    let mut s = Session { replay: hut_proto::replay::ReplayBuffer::new(60_000) };
+    let mut burst = encode_frame(&s.stamp(our_hello())).unwrap();
+    for _ in 0..50_000 {
+        burst.extend(encode_frame(&s.stamp(ping())).unwrap());
+    }
+    let mut stdin = a.stdin.take().unwrap();
+    std::thread::spawn(move || {
+        let _ = stdin.write_all(&burst);
+        // Held open and silent from here on.
+        std::thread::sleep(Duration::from_secs(60));
+        drop(stdin);
+    });
+    let daemon = home.daemon_pid("ws");
+    // Long enough for the answers to fill every buffer on the way.
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(a.try_wait().unwrap().is_none(), "the jammed proxy is still running");
+
+    let _b = Proxy::spawn(&home, "ws", true);
+    let status = wait_child(&mut a, WAIT).expect("the displaced proxy exits although both its relays are blocked");
+    assert_eq!(status.code(), Some(ProxyExit::Forwarding.code()), "{status:?}: the server is still running");
+    assert!(pid_alive(daemon));
+}

@@ -2700,6 +2700,16 @@ async function restart(tab, pane) {
 async function reattach(pane) {
   const at = pane.anchor ?? anchor;
   const kept = pane.lostKept ?? [];
+  // A host that couldn't be asked about tmux when the workspace opened (the
+  // link was already down) has no settled answer: ask now, before deciding
+  // between re-attaching the pane's window and a fresh shell. Instant for a
+  // host that has answered. If it still can't be reached, it can't take a
+  // spawn either — so this attempt fails here and linkWatch schedules the
+  // next, rather than spawning a plain shell beside the pane's live window.
+  // (A host that answered the probe but not the listing — a wedged tmux —
+  // gets its plain shell: waiting wouldn't bring the pane back.)
+  const ready = await hostReady(at?.connection ?? null);
+  if (ready?.unreachable) throw new Error(ready.error || "the host is unreachable");
   const same = !!sessionFor(pane.id, { conn: at?.connection ?? null });
   const mark = same ? "reconnected" : "reconnected · new shell";
   const preamble = kept.length
@@ -2852,7 +2862,8 @@ async function restoreTabs(epoch) {
   // is separate because it is per-connection and lazy: a remote probe is a
   // round trip, so it happens when a workspace on that host actually opens
   // rather than on the launch path of every local one. Resolves to
-  // "unavailable" for an unreachable host, which is the Tier-1 path.
+  // "unavailable" for an unreachable host, which is the Tier-1 path — but
+  // only for now: that answer isn't cached, and a reattach asks again.
   await hostReady(anchor?.connection ?? null);
   if (epoch !== anchorEpoch) return;
   const stored = getUiState().termSplits?.[treeKey()];

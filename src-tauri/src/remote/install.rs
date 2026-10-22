@@ -88,6 +88,14 @@ pub const MANIFEST_ENV: &str = "HUT_SERVER_MANIFEST";
 pub(crate) const CONNECT_TIMEOUT_SECS: u32 = 10;
 pub(crate) const STALL_SECS: u32 = 30;
 
+/// The host-side download's own exec deadline. Every other install step is
+/// a quick script under the exec default (`ssh::EXEC_DEADLINE`, which also
+/// bounds the verify's `"$b" version`), but a download that keeps moving
+/// may legitimately take minutes on a slow host link: the tools' stall
+/// limits above end a dead one, and this only catches a tool that hangs
+/// without ever stalling out.
+const DOWNLOAD_DEADLINE: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
 /// Below this much free space, a failed write is a full disk.
 pub(crate) const LOW_SPACE: u64 = 1024 * 1024;
 
@@ -716,7 +724,7 @@ printf 'out=%s\n' "$out""#,
             tmp = q(&tmp),
             dir = q(&self.dir),
         );
-        let (out, err, rc) = match self.ssh.exec(self.conn, &sh(&script)) {
+        let (out, err, rc) = match self.ssh.exec_within(self.conn, &sh(&script), DOWNLOAD_DEADLINE) {
             Ok(r) => r,
             Err(why) => return StepOutcome::Failed(format!("{name}: {why}")),
         };

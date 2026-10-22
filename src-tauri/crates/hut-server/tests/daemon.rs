@@ -132,6 +132,49 @@ fn flush_buffered_messages_is_answered_with_ack() {
     let _ = daemon.wait();
 }
 
+/// #6: the flush's `Ack` comes before the resend, not behind it (where a
+/// large reply on a slow link would hold it past the client's wait), and
+/// it is in the sequence: the Ack and the resend that follows run on from
+/// the client's ack with no hole, the way hut-client checks every id.
+#[test]
+fn the_flush_ack_comes_before_the_resend_and_the_ids_run_on() {
+    let home = Home::new();
+    let p = home.run_paths("s");
+    let mut daemon = home.spawn_run(&p);
+    let mut link = connect(&p);
+    let mut s = Session::new();
+    handshake(&mut link, &mut s);
+
+    // Three answers lost with the old link.
+    let pings: Vec<u32> = (0..3)
+        .map(|_| {
+            let ping = s.stamp(ping());
+            link.send(&ping);
+            link.expect("Ack (lost with the old link)");
+            ping.id
+        })
+        .collect();
+
+    let mut link = connect(&p);
+    let flush = s.flush_request(pings[2] + 1);
+    link.send(&flush);
+    let ack = link.expect("Ack to the flush");
+    assert_eq!(ack.responding_to, Some(flush.id), "the Ack is first: {ack:?}");
+    assert!(matches!(ack.payload, Some(Payload::Ack(_))), "{ack:?}");
+    assert_eq!(ack.id, s.replay.max_received() + 1, "the Ack runs on from our ack");
+    assert!(s.accept(&ack));
+    for to in pings {
+        let resent = link.expect("a resent answer");
+        assert_eq!(resent.id, s.replay.max_received() + 1, "no hole after the Ack");
+        assert_eq!(resent.responding_to, Some(to));
+        assert!(s.accept(&resent));
+    }
+    ping_ok(&mut link, &mut s);
+
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+}
+
 /// Command handling lands in Phase 4; until then (and afterwards, for names
 /// it doesn't know) a request gets an `Error` reply rather than silence.
 #[test]
@@ -176,6 +219,116 @@ fn a_connected_daemon_does_not_idle_out_and_a_disconnected_one_does() {
     drop(link);
     let status = wait_child(&mut daemon, WAIT).expect("idles out after the client leaves");
     assert!(status.success(), "{status:?}");
+}
+
+/// #14: a connection that sends nothing for three heartbeat intervals is
+/// dropped (a half-open SSH session with nothing to push would otherwise be
+/// served forever), and the idle timer starts then.
+#[test]
+fn a_silent_connection_is_dropped_and_the_idle_timer_starts() {
+    assert_eq!(hut_server::SILENCE_LIMIT, 3 * hut_proto::heartbeat::HEARTBEAT_INTERVAL);
+    assert_eq!(hut_server::SILENCE_ENV, "HUT_SERVER_SILENCE_MS");
+
+    let mut home = Home::new();
+    home.set_env("HUT_SERVER_SILENCE_MS", "1000");
+    home.set_env("HUT_SERVER_IDLE_MS", "1500");
+    let p = home.run_paths("s");
+    let mut daemon = home.spawn_run(&p);
+    let mut link = connect(&p);
+    let mut s = Session::new();
+    handshake(&mut link, &mut s);
+    let quiet_from = Instant::now();
+
+    // The sockets stay open, but nothing more is sent.
+    assert!(link.frames_eof(Duration::from_secs(4)), "the silent connection is dropped");
+    let dropped = quiet_from.elapsed();
+    assert!(dropped >= Duration::from_millis(900), "dropped after {dropped:?}, before the silence limit");
+    assert!(link.wait_side_contains("nothing from the client", WAIT), "and says why: {:?}", link.side_text());
+
+    let status = wait_child(&mut daemon, WAIT).expect("idles out once the silent client is dropped");
+    assert!(status.success(), "{status:?}");
+    let exited = quiet_from.elapsed();
+    assert!(exited >= Duration::from_millis(2300), "exited after {exited:?}, before silence + idle");
+}
+
+/// #19.1: an accept that fails for want of descriptors (EMFILE) is not the
+/// end of the daemon, which used to exit on any accept error, taking the
+/// session with it: it backs off, logs once, and serves the next client as
+/// soon as descriptors are free again. Here the limit is pinned low, soft
+/// and hard alike, so the daemon can't raise its way out, and flooded.
+#[test]
+fn running_out_of_descriptors_does_not_end_the_daemon() {
+    use std::os::unix::process::CommandExt;
+
+    let home = Home::new();
+    let p = home.run_paths("s");
+    let mut cmd = home.run_command(&p);
+    unsafe {
+        cmd.pre_exec(|| {
+            let rl = libc::rlimit { rlim_cur: 64, rlim_max: 64 };
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &rl) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut daemon = cmd.spawn().unwrap();
+    assert!(wait_until(WAIT, || p.sockets().iter().all(|s| is_socket(s))), "daemon sockets never appeared");
+    std::thread::sleep(Duration::from_millis(500));
+
+    // More connections than it has descriptors left; none says who it is.
+    let flood: Vec<_> = (0..100).map(|_| std::os::unix::net::UnixStream::connect(&p.stdin_socket).unwrap()).collect();
+    let log_has = |needle: &str| std::fs::read_to_string(&p.log_file).is_ok_and(|l| l.contains(needle));
+    assert!(wait_until(WAIT, || log_has("accepting a connection failed")), "no EMFILE logged:\n{}", tail(&p.log_file));
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(daemon.try_wait().unwrap().is_none(), "the daemon exited; log:\n{}", tail(&p.log_file));
+    let failures = std::fs::read_to_string(&p.log_file).unwrap().matches("accepting a connection failed").count();
+    assert_eq!(failures, 1, "logged once, not every retry:\n{}", tail(&p.log_file));
+
+    drop(flood);
+    let mut link = connect(&p);
+    let mut s = Session::new();
+    handshake(&mut link, &mut s);
+    ping_ok(&mut link, &mut s);
+    assert!(log_has("accepting connections works again"), "the recovery is logged:\n{}", tail(&p.log_file));
+
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+}
+
+/// A client that keeps talking (a ping every interval, as the heartbeat
+/// does) is never dropped for silence, and neither is one sending a frame
+/// so slowly that no whole frame arrives within the limit: any byte counts.
+#[test]
+fn a_talking_client_is_not_dropped_for_silence() {
+    let mut home = Home::new();
+    home.set_env("HUT_SERVER_SILENCE_MS", "1000");
+    let p = home.run_paths("s");
+    let mut daemon = home.spawn_run(&p);
+    let mut link = connect(&p);
+    let mut s = Session::new();
+    handshake(&mut link, &mut s);
+
+    for _ in 0..6 {
+        std::thread::sleep(Duration::from_millis(400));
+        ping_ok(&mut link, &mut s);
+    }
+
+    // One Ping, trickled out a byte every 400 ms: 2.4 s or more with no
+    // whole frame.
+    let ping = s.stamp(ping());
+    let frame = hut_proto::codec::encode_frame(&ping).unwrap();
+    assert!(frame.len() >= 6, "a frame long enough to trickle");
+    for byte in &frame {
+        link.send_raw(std::slice::from_ref(byte));
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    let reply = link.expect("the Ack to the trickled Ping");
+    assert_eq!(reply.responding_to, Some(ping.id));
+    assert!(daemon.try_wait().unwrap().is_none());
+
+    let _ = daemon.kill();
+    let _ = daemon.wait();
 }
 
 #[test]
@@ -274,8 +427,10 @@ fn a_panic_at_startup_is_written_to_the_log() {
 
 /// T2.10: a panic while serving goes to the log and down the stderr socket
 /// (Zed's own hook can't stream it; ours must, so the client can show the
-/// panic text), and it takes the daemon down: a panic is a crash, which is
-/// what the crash-loop breaker counts.
+/// panic text), and it takes the daemon down: a panic on the main loop
+/// (where `panic@<cmd>` fires) is a crash, which is what the crash-loop
+/// breaker counts. One inside a command's handler is contained instead
+/// (handlers.rs).
 #[test]
 fn a_panic_while_serving_is_logged_streamed_and_fatal() {
     let mut home = Home::new();
@@ -399,7 +554,7 @@ fn records_logged_while_disconnected_reach_the_next_client() {
 
     // Only stdin: the daemon gives up on the other two after its pair wait
     // and logs a warning with nobody connected.
-    let orphan = std::os::unix::net::UnixStream::connect(&p.stdin_socket).unwrap();
+    let orphan = socket_with(&p.stdin_socket, &hut_server::pair::new_token());
     let warned = wait_until(Duration::from_secs(10), || {
         std::fs::read_to_string(&p.log_file).is_ok_and(|l| l.contains("stdin but not stdout"))
     });

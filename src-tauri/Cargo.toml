@@ -10,7 +10,7 @@ resolver = "2"
 
 [package]
 name = "term-hut"
-version = "26.10.39"
+version = "26.10.40"
 edition = "2021"
 license = "PolyForm-Noncommercial-1.0.0"
 
@@ -55,6 +55,10 @@ tokio-tungstenite = "0.26"
 futures-util = "0.3"
 notify = "8"
 russh = "0.62.4"
+# TCP keepalive and (Linux) TCP_USER_TIMEOUT on the socket ssh.rs dials
+# before handing it to russh (`dial_tcp`); already in the graph via tokio.
+# `all` is what exposes the keepalive retry count and the user timeout.
+socket2 = { version = "0.6", features = ["all"] }
 russh-sftp = "2.3.0"
 clap = { version = "4", features = ["derive"] }
 base64 = "0.22"

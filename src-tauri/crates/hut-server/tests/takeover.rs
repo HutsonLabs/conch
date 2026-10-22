@@ -130,9 +130,7 @@ fn a_reconnect_takes_over_from_a_client_that_stopped_reading() {
 
     // Connection A, by hand: it sends a burst of pings and never reads a
     // reply, so the daemon's stdout socket fills and its writes block.
-    let mut a_stdin = UnixStream::connect(&p.stdin_socket).unwrap();
-    let mut a_stdout = UnixStream::connect(&p.stdout_socket).unwrap();
-    let a_stderr = UnixStream::connect(&p.stderr_socket).unwrap();
+    let [mut a_stdin, mut a_stdout, a_stderr] = connect_raw(&p);
     let mut s = Session { replay: ReplayBuffer::new(BURST + 16) };
     let mut burst = Vec::new();
     let pings: Vec<u32> = (0..BURST)
@@ -186,6 +184,127 @@ fn a_half_made_connection_does_not_displace_the_attached_client() {
     std::thread::sleep(Duration::from_secs(6));
     ping_ok(&mut link, &mut s);
     drop(orphan);
+
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+}
+
+// ---------------------------------------------------------------------------
+// Pairing a proxy's three connections (#10)
+// ---------------------------------------------------------------------------
+
+/// An orphan connection (a proxy that died between its connects, a late
+/// stderr) is never handed to a later proxy: two `--reconnect` proxies a
+/// second apart, the reconnect loop that used to cross-wire, both get a
+/// working session. The orphan is kept alive throughout, as a half-dead
+/// proxy's would be.
+fn back_to_back_reconnects_survive_an_orphan(socket: &str) {
+    let home = Home::new();
+    let mut c = Client::connect(&home, "ws");
+    let daemon = home.daemon_pid("ws");
+    c.send(ping());
+    c.settle(Duration::from_millis(200));
+
+    let orphan = socket_with(&home.state_dir("ws").join(socket), &hut_server::pair::new_token());
+    c.kill_proxy();
+    for round in 0..2 {
+        if round == 1 {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        c.reconnect(&home, "ws");
+        let id = c.send(ping());
+        let reply = c.wait_reply(id, WAIT);
+        assert!(matches!(reply.payload, Some(Payload::Ack(_))), "round {round}: {reply:?}");
+        assert!(c.gaps.is_empty(), "round {round}: holes in the ids: {:?}", c.gaps);
+    }
+    assert_eq!(home.daemon_pid("ws"), daemon, "the same daemon throughout");
+    drop(orphan);
+}
+
+#[test]
+fn an_orphan_stdin_is_not_paired_with_later_proxies() {
+    back_to_back_reconnects_survive_an_orphan("stdin.sock");
+}
+
+#[test]
+fn an_orphan_stderr_is_not_paired_with_later_proxies() {
+    back_to_back_reconnects_survive_an_orphan("stderr.sock");
+}
+
+/// Two proxies whose connects interleave: each gets its own three
+/// streams, whichever order they arrive in. Arrival-order pairing would
+/// give A's stdin B's stdout.
+#[test]
+fn interleaved_proxies_each_get_their_own_streams() {
+    let home = Home::new();
+    let p = home.run_paths("s");
+    let mut daemon = home.spawn_run(&p);
+    assert!(wait_until(WAIT, || p.sockets().iter().all(|s| is_socket(s))), "daemon sockets never appeared");
+    let (ta, tb) = (hut_server::pair::new_token(), hut_server::pair::new_token());
+    let [inp, out, err] = p.sockets();
+
+    // A is whole first and served; B, which started connecting later, is
+    // whole next and takes over.
+    let a_in = socket_with(inp, &ta);
+    let b_in = socket_with(inp, &tb);
+    let b_out = socket_with(out, &tb);
+    let a_out = socket_with(out, &ta);
+    let a_err = socket_with(err, &ta);
+    let mut a = Link::new(a_in, a_out, a_err);
+    let mut s = Session::new();
+    handshake(&mut a, &mut s);
+    assert!(a.wait_side_contains("client connected", WAIT), "A's log stream is A's: {:?}", a.side_text());
+
+    let b_err = socket_with(err, &tb);
+    let mut b = Link::new(b_in, b_out, b_err);
+    let flush = s.flush_request(100);
+    b.send(&flush);
+    let ack = b.expect("Ack to B's flush, on B's stdout");
+    assert_eq!(ack.responding_to, Some(flush.id));
+    assert!(s.accept(&ack));
+    ping_ok(&mut b, &mut s);
+    assert!(b.wait_side_contains("client connected", WAIT), "B's log stream is B's: {:?}", b.side_text());
+    assert!(a.frames_eof(WAIT), "A was displaced, and saw none of B's replies");
+
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+}
+
+/// Connects that interleave before the daemon looks: only the newest proxy
+/// (the one that started connecting last, B here, though A's last connect
+/// comes after B's) is served, on its own streams; the older one is closed
+/// unserved.
+#[test]
+fn of_two_proxies_already_waiting_the_newest_is_served_on_its_own_streams() {
+    let home = Home::new();
+    let p = home.run_paths("s");
+    let mut daemon = home.spawn_run(&p);
+    let mut first = connect(&p);
+    let mut s = Session::new();
+    handshake(&mut first, &mut s);
+
+    // Whether the daemon looks before A is whole or after, B wins: an older
+    // proxy that completes later must not displace a newer one.
+    let (ta, tb) = (hut_server::pair::new_token(), hut_server::pair::new_token());
+    let [inp, out, err] = p.sockets();
+    let a_in = socket_with(inp, &ta);
+    let b_in = socket_with(inp, &tb);
+    let b_out = socket_with(out, &tb);
+    let a_out = socket_with(out, &ta);
+    let b_err = socket_with(err, &tb);
+    let a_err = socket_with(err, &ta);
+    let mut a = Link::new(a_in, a_out, a_err);
+    let mut b = Link::new(b_in, b_out, b_err);
+
+    let flush = s.flush_request(100);
+    b.send(&flush);
+    let ack = b.expect("Ack to B's flush, on B's stdout");
+    assert_eq!(ack.responding_to, Some(flush.id));
+    assert!(s.accept(&ack));
+    ping_ok(&mut b, &mut s);
+    assert!(a.frames_eof(WAIT), "A is closed without a frame");
+    assert!(first.frames_eof(WAIT), "the first client was displaced");
+    ping_ok(&mut b, &mut s);
 
     let _ = daemon.kill();
     let _ = daemon.wait();

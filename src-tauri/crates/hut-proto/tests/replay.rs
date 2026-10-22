@@ -142,6 +142,24 @@ fn flush_resends_in_order_with_a_fresh_ack() {
     assert_eq!(b.len(), 3, "flushing does not acknowledge anything");
 }
 
+/// The server's flush `Ack` goes out ahead of its resend, numbered first,
+/// and the resend and later sends run on from it without a hole.
+#[test]
+fn flush_with_first_puts_it_ahead_of_the_resend() {
+    let mut b = ReplayBuffer::new(8);
+    for cmd in ["a", "b", "c"] {
+        b.send(req(cmd)).unwrap();
+    }
+    b.receive(&incoming(7, Some(1)));
+    let resent = b.flush_with_first(req("ack"));
+    assert_eq!(ids(&resent), vec![2, 3, 4]);
+    assert!(matches!(&resent[0].payload, Some(Payload::Request(r)) if r.cmd == "ack"), "{resent:?}");
+    assert!(resent.iter().all(|e| e.ack_id == Some(7)));
+    assert_eq!(b.send(req("d")).unwrap().id, 5, "later sends follow the resend");
+    b.receive(&incoming(8, Some(2)));
+    assert_eq!(b.len(), 3, "the first is buffered and acknowledged like any send");
+}
+
 #[test]
 fn an_envelope_with_no_ack_trims_nothing() {
     let mut b = ReplayBuffer::new(8);
