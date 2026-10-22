@@ -1,10 +1,11 @@
-//! The cut-over gate's index (docs/plans/remote-server.md, Phase 8: "the
-//! full failure matrix is green over `server/Ssh`"). SSH is the only remote
+//! The failure matrix's index (docs/remote-recovery.md; once the cut-over
+//! gate of the remote-server plan: "the full failure matrix is green over
+//! `server/Ssh`"). SSH is the only remote
 //! transport since device pairing was removed (owner decision 2026-09-26),
 //! so the matrix has one transport column.
 //!
-//! Every row of §2 "Forgive automatically" and every guarantee of §3 "Never
-//! lose work" is listed here, by the plan's own words, with the tests that
+//! Every row of "Forgive automatically" and every guarantee of "Never lose
+//! work" is listed here, by the page's own words, with the tests that
 //! cover it over an SSH workspace. The tests live in the suites that built
 //! each feature; this file only points at them:
 //!
@@ -13,7 +14,7 @@
 //!   defined there, so deleting or renaming a covering test breaks the build
 //!   here instead of quietly shrinking the matrix.
 //! - **The index is checked against the plan when it runs.** A row added to
-//!   §2 or a guarantee added to §3 with no entry here fails, and so does an
+//!   the table or a guarantee added to the list with no entry here fails, and so does an
 //!   entry whose words the plan no longer has.
 //! - **Every reference must be a test that runs:** a `#[test]` (or
 //!   `#[tokio::test]`) that isn't `#[ignore]`d, a conformance case listed in
@@ -121,7 +122,7 @@ macro_rules! ui {
 
 /// One row of the failure matrix: the plan's words for it, and its tests.
 struct Row {
-    /// §2's "Failure" cell, or §3's bold lead, verbatim.
+    /// the table's "Failure" cell, or a guarantee's bold lead, verbatim.
     plan: &'static str,
     /// End to end over an SSH workspace served by hut-server.
     ssh: Vec<Cover>,
@@ -146,7 +147,7 @@ const SHARED_ONLY: &[(&str, &str)] = &[
     ),
 ];
 
-/// §2 "Forgive automatically".
+/// "Forgive automatically".
 fn forgive() -> Vec<Row> {
     vec![
         Row {
@@ -260,7 +261,7 @@ fn forgive() -> Vec<Row> {
     ]
 }
 
-/// §3 "Never lose work".
+/// "Never lose work".
 fn never_lose_work() -> Vec<Row> {
     vec![
         Row {
@@ -309,7 +310,7 @@ fn never_lose_work() -> Vec<Row> {
     ]
 }
 
-const PLAN: &str = include_str!("../../docs/plans/remote-server.md");
+const PLAN: &str = include_str!("../../docs/remote-recovery.md");
 
 /// The plan's text between the heading `from` and the next `### `.
 fn section(from: &str) -> &'static str {
@@ -318,9 +319,9 @@ fn section(from: &str) -> &'static str {
     &rest[..rest.find("\n### ").unwrap_or(rest.len())]
 }
 
-/// §2's "Failure" cells.
+/// "Forgive automatically"'s "Failure" cells.
 fn plan_failures() -> BTreeSet<&'static str> {
-    section("### 2. Forgive automatically")
+    section("### Forgive automatically")
         .lines()
         .filter_map(|l| l.strip_prefix("| "))
         .filter_map(|l| l.split(" | ").next())
@@ -328,9 +329,9 @@ fn plan_failures() -> BTreeSet<&'static str> {
         .collect()
 }
 
-/// §3's guarantees, by their bold lead.
+/// "Never lose work"'s guarantees, by their bold lead.
 fn plan_guarantees() -> BTreeSet<&'static str> {
-    section("### 3. Never lose work")
+    section("### Never lose work")
         .lines()
         .filter_map(|l| l.strip_prefix("- **"))
         .filter_map(|l| l.split("**").next())
@@ -375,17 +376,17 @@ fn not_run(cover: &Cover) -> Option<String> {
 #[test]
 fn every_row_of_forgive_automatically_is_indexed() {
     let plan = plan_failures();
-    assert_eq!(plan.len(), 12, "the §2 table parsed: {plan:?}");
+    assert_eq!(plan.len(), 12, "the table parsed: {plan:?}");
     let indexed: BTreeSet<&str> = forgive().iter().map(|r| r.plan).collect();
-    assert_eq!(indexed, plan, "the index and §2 disagree");
+    assert_eq!(indexed, plan, "the index and the table disagree");
 }
 
 #[test]
 fn every_guarantee_of_never_lose_work_is_indexed() {
     let plan = plan_guarantees();
-    assert_eq!(plan.len(), 5, "§3's guarantees parsed: {plan:?}");
+    assert_eq!(plan.len(), 5, "the guarantees parsed: {plan:?}");
     let indexed: BTreeSet<&str> = never_lose_work().iter().map(|r| r.plan).collect();
-    assert_eq!(indexed, plan, "the index and §3 disagree");
+    assert_eq!(indexed, plan, "the index and the guarantees disagree");
 }
 
 #[test]

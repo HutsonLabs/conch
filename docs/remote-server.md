@@ -9,8 +9,8 @@ there, `hut-server`, the way Zed runs its remote server. It holds the files,
 git, search, file watching and language servers for the workspace, and it keeps
 running across dropped connections. When your laptop sleeps or the Wi-Fi
 changes, term.hut reconnects to the same server and resends whatever was in
-flight, and language servers stay warm. The design lives in
-[plans/remote-server.md](plans/remote-server.md). This page covers what the
+flight, and language servers stay warm. What it recovers from on its own is
+in [remote-recovery.md](remote-recovery.md). This page covers what the
 server needs from a host, and what to do when it can't start.
 
 ## What gets installed, and where
