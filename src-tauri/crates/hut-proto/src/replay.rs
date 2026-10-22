@@ -124,6 +124,19 @@ impl ReplayBuffer {
         self.unacked.iter().cloned().collect()
     }
 
+    /// [`Self::flush`], with `first` buffered ahead of everything
+    /// unacknowledged, so it takes the first id of the resend and goes out
+    /// before it. The server answers a `FlushBufferedMessages` this way: its
+    /// `Ack` reaches the client at once instead of behind a resend that may
+    /// take longer than the client waits (a large reply on a slow link), and
+    /// the ids still run on consecutively from the peer's ack. Like
+    /// [`Self::send`] it is buffered until acknowledged; unlike it, the
+    /// capacity is not checked, as the resend has to happen regardless.
+    pub fn flush_with_first(&mut self, first: Envelope) -> Vec<Envelope> {
+        self.unacked.push_front(first);
+        self.flush()
+    }
+
     /// Highest incoming id delivered so far (0 before any).
     pub fn max_received(&self) -> u32 {
         self.max_received

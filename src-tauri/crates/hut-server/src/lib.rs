@@ -9,11 +9,13 @@
 // commands the daemon serves, through hut-core. `paths` decides where
 // the sockets, pid file, and log live; `pid_file` is the locked pid file that
 // says whether a daemon is alive; `log` is the rotating server log that is
-// also streamed to the client over the stderr socket.
+// also streamed to the client over the stderr socket; `pair` is how the
+// daemon tells one proxy's three connections from another's.
 
 pub mod daemon;
 pub mod handlers;
 pub mod log;
+pub mod pair;
 pub mod paths;
 pub mod pid_file;
 pub mod proxy;
@@ -29,8 +31,13 @@ pub const IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 pub const IDLE_ENV: &str = "HUT_SERVER_IDLE_MS";
 
 /// Env var injecting faults for the failure matrix: a comma-separated list of
-/// `panic@<point>` / `hang@<point>`, where a point is a request's `cmd` or
-/// `startup` (after the pid file is written, before the sockets are bound).
+/// `panic@<point>` / `hang@<point>`, where a point is a request's `cmd`,
+/// `locked` (right after the pid file is locked, before the log exists),
+/// or `startup` (after the pid file is written, before the sockets are
+/// bound).
+/// Both fire on the daemon's main loop, so `panic@` crashes the daemon. The
+/// third, `handler-panic@<cmd>`, panics inside the command's handler
+/// instead, where the panic is contained and the request fails.
 /// An injected panic's message names its point, so the failure matrix can
 /// find it in the log. The proxy passes the variable on to the daemon it
 /// spawns through the environment.
@@ -51,3 +58,17 @@ pub const EVENT_BUDGET_ENV: &str = "HUT_SERVER_EVENT_BUDGET";
 /// then on is held to the event budget like any detached output. A client
 /// that reads nothing for this long has missed its heartbeats too.
 pub const STALL_LIMIT: Duration = Duration::from_secs(10);
+
+/// How long the attached client may send nothing at all before the daemon
+/// drops it: three heartbeat intervals. A live client is never quiet that
+/// long (it pings after one interval without traffic, and acks a busy
+/// stream within one), so this only catches a connection that died
+/// silently, a half-open SSH session with nothing to push. Without it the
+/// daemon would serve that corpse forever and never start its idle timer.
+/// Any byte counts, not only a whole frame, so a large upload on a slow
+/// link is never mistaken for silence.
+pub const SILENCE_LIMIT: Duration = Duration::from_secs(3 * hut_proto::heartbeat::HEARTBEAT_INTERVAL.as_secs());
+
+/// Env var overriding `SILENCE_LIMIT`, in milliseconds, so tests don't wait
+/// 15 s.
+pub const SILENCE_ENV: &str = "HUT_SERVER_SILENCE_MS";

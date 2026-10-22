@@ -31,10 +31,17 @@ pub struct PidLock {
 }
 
 impl PidLock {
-    /// Lock `path` and empty it, ready for `record_pid`. `Ok(None)` means
-    /// another live daemon holds it, in which case the file is left
-    /// untouched. Until `record_pid`, readers see a locked file with no pid
-    /// and wait for one, rather than reading a dead predecessor's.
+    /// Lock `path` and record our pid in it. `Ok(None)` means another live
+    /// daemon holds it, in which case the file is left untouched.
+    ///
+    /// The pid goes in at once, over whatever a dead predecessor left, and
+    /// only then is the tail cut: a file that is locked but empty can't be
+    /// told apart from one whose daemon is about to write, so a reader waits
+    /// on it and then gives up, and a fresh connect couldn't kill a daemon
+    /// that stalled there (say on a hung NFS mount while removing its stale
+    /// sockets). A reader that catches the moment between the write and the
+    /// cut sees our pid, its newline, and the old tail, which doesn't parse,
+    /// so it reads again rather than taking a wrong pid.
     pub fn acquire(path: &Path) -> std::io::Result<Option<PidLock>> {
         let deadline = Instant::now() + ACQUIRE_WAIT;
         loop {
@@ -45,8 +52,9 @@ impl PidLock {
                 if !same_file(&file, path) {
                     continue;
                 }
-                file.set_len(0)?;
-                return Ok(Some(PidLock { file }));
+                let mut lock = PidLock { file };
+                lock.record_pid()?;
+                return Ok(Some(lock));
             }
             if Instant::now() >= deadline {
                 return Ok(None);
@@ -55,11 +63,14 @@ impl PidLock {
         }
     }
 
-    /// Write our pid into the locked file.
-    pub fn record_pid(&mut self) -> std::io::Result<()> {
+    /// Write our pid (and a newline, which keeps a longer old pid's tail
+    /// from parsing) over the start of the file, then cut what is left.
+    fn record_pid(&mut self) -> std::io::Result<()> {
         self.file.rewind()?;
-        write!(self.file, "{}", std::process::id())?;
-        self.file.flush()
+        writeln!(self.file, "{}", std::process::id())?;
+        self.file.flush()?;
+        let len = self.file.stream_position()?;
+        self.file.set_len(len)
     }
 }
 
@@ -87,7 +98,8 @@ fn probe(path: &Path, remove_stale: bool) -> std::io::Result<Option<u32>> {
         }
         return Ok(None);
     }
-    // Held: the daemon writes its pid right after locking.
+    // Held: the daemon writes its pid as it locks (an older build wrote it
+    // a moment later), so a missing or half-replaced one is worth a wait.
     let deadline = Instant::now() + PID_WRITE_WAIT;
     loop {
         let mut text = String::new();

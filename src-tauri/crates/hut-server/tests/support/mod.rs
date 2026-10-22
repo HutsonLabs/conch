@@ -39,13 +39,14 @@ pub const WAIT: Duration = Duration::from_secs(5);
 const TEST_IDLE_MS: &str = "20000";
 
 /// Env vars the harness never lets leak in from the developer's shell.
-const SCRUBBED: [&str; 6] = [
+const SCRUBBED: [&str; 7] = [
     "XDG_DATA_HOME",
     "XDG_RUNTIME_DIR",
     "XDG_STATE_HOME",
     "HUT_SERVER_FAULT",
     "HUT_SERVER_IDLE_MS",
     "HUT_SERVER_EVENT_BUDGET",
+    "HUT_SERVER_SILENCE_MS",
 ];
 
 // ---------------------------------------------------------------------------
@@ -166,8 +167,13 @@ impl Home {
 
     /// Start `hut-server run` directly, stdio null.
     pub fn spawn_run(&self, p: &RunPaths) -> Child {
-        self.command()
-            .arg("run")
+        self.run_command(p).spawn().expect("spawn hut-server run")
+    }
+
+    /// The command `spawn_run` runs, to adjust before spawning.
+    pub fn run_command(&self, p: &RunPaths) -> Command {
+        let mut cmd = self.command();
+        cmd.arg("run")
             .arg("--log-file")
             .arg(&p.log_file)
             .arg("--pid-file")
@@ -180,9 +186,24 @@ impl Home {
             .arg(&p.stderr_socket)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn hut-server run")
+            .stderr(Stdio::null());
+        cmd
+    }
+
+    /// The paths a proxy for `id` uses (the default state dir), for a test
+    /// that starts that daemon itself.
+    pub fn proxy_paths(&self, id: &str) -> RunPaths {
+        let dir = self.state_dir(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(self.logs_dir()).unwrap();
+        RunPaths {
+            log_file: self.log_file(id),
+            pid_file: self.pid_file(id),
+            stdin_socket: dir.join("stdin.sock"),
+            stdout_socket: dir.join("stdout.sock"),
+            stderr_socket: dir.join("stderr.sock"),
+            dir,
+        }
     }
 
     /// The daemon pid recorded for `id`, waiting up to `WAIT` for it.
@@ -400,7 +421,7 @@ pub struct Link {
 }
 
 impl Link {
-    fn new(writer: impl Write + Send + 'static, reader: impl Read + Send + 'static, side: impl Read + Send + 'static) -> Self {
+    pub fn new(writer: impl Write + Send + 'static, reader: impl Read + Send + 'static, side: impl Read + Send + 'static) -> Self {
         let (side, side_eof) = byte_reader(side);
         Self { writer: Some(Box::new(writer)), frames: frame_reader(reader), frames_closed: false, side, side_eof }
     }
@@ -533,17 +554,30 @@ impl Drop for Proxy {
     }
 }
 
-/// A direct connection to a daemon's three sockets, as a proxy makes.
+/// A direct connection to a daemon's three sockets, as a proxy makes: each
+/// starts with the same pairing preamble.
 pub fn connect(p: &RunPaths) -> Link {
+    let [stdin, stdout, stderr] = connect_raw(p);
+    Link::new(stdin, stdout, stderr)
+}
+
+/// `connect`'s three sockets, unwrapped.
+pub fn connect_raw(p: &RunPaths) -> [UnixStream; 3] {
     assert!(
         wait_until(WAIT, || p.sockets().iter().all(|s| is_socket(s))),
         "daemon sockets never appeared in {}",
         p.dir.display()
     );
-    let stdin = UnixStream::connect(&p.stdin_socket).expect("connect stdin.sock");
-    let stdout = UnixStream::connect(&p.stdout_socket).expect("connect stdout.sock");
-    let stderr = UnixStream::connect(&p.stderr_socket).expect("connect stderr.sock");
-    Link::new(stdin, stdout, stderr)
+    let token = hut_server::pair::new_token();
+    p.sockets().map(|path| socket_with(path, &token))
+}
+
+/// One connection to a daemon socket, carrying `token`'s pairing preamble,
+/// as each of a proxy's three does.
+pub fn socket_with(path: &Path, token: &hut_server::pair::Token) -> UnixStream {
+    let mut s = UnixStream::connect(path).unwrap_or_else(|e| panic!("connect {}: {e}", path.display()));
+    s.write_all(&hut_server::pair::preamble(token)).expect("write the pairing preamble");
+    s
 }
 
 // ---------------------------------------------------------------------------
@@ -892,8 +926,9 @@ impl Client {
 
     /// Attach a `proxy --reconnect` and run Zed's resync: an unbuffered
     /// `FlushBufferedMessages`, then our unacknowledged messages again. The
-    /// server resends its own and answers the flush with an `Ack`, which is
-    /// returned once everything resent before it has been received.
+    /// server answers the flush with an `Ack` and then resends its own,
+    /// which is returned once that resend has been received too (a `Ping`
+    /// sent after the flush is answered behind it).
     pub fn reconnect(&mut self, home: &Home, id: &str) -> hut_proto::envelope::Ack {
         self.proxy = Proxy::spawn(home, id, true);
         let flush = self.s.flush_request(self.last_sent + 1);
@@ -902,10 +937,13 @@ impl Client {
             self.proxy.link.send(&resend);
         }
         let reply = self.wait_reply(flush.id, WAIT);
-        match reply.payload {
+        let ack = match reply.payload {
             Some(Payload::Ack(ack)) => ack,
             other => panic!("the flush is answered with Ack, got {other:?}"),
-        }
+        };
+        let barrier = self.send(ping());
+        self.wait_reply(barrier, WAIT);
+        ack
     }
 }
 
