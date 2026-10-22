@@ -191,15 +191,22 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 /// `proxy --generation`), and the daemon refuses a proxy below the highest
 /// generation it has accepted: the stray exits `ProxyExit::Superseded`
 /// without the live link noticing, and its `Connection` is dropped here as
-/// soon as its connect finishes. The flag costs no compatibility: the
-/// server installed on a host is always this app's exact version (a new app
-/// installs its own, and its first, fresh connect replaces any daemon
-/// running), and the socket opener already ties proxy and daemon to one
-/// build.
+/// soon as its connect finishes. An abandoned fresh connect would kill the
+/// daemon instead of connecting to it, so every proxy also carries this
+/// client's random id (`Shared::id`, `proxy --client`): the daemon records
+/// the id and generation it last accepted, and a fresh proxy that finds its
+/// own id there with a higher generation leaves the daemon alone and exits
+/// `Superseded` too. Restart server and the fresh-session fallback are new
+/// attempts, numbered higher, so they still replace it.
+///
+/// The flags cost no compatibility: the server installed on a host is
+/// always this app's exact version (a new app installs its own, and its
+/// first, fresh connect replaces any daemon running), and the socket opener
+/// already ties proxy and daemon to one build.
 ///
 /// A second app's (or a restarted one's) first attempt never has to outrank
-/// this one's hundredth: it is a fresh connect, which starts a new daemon,
-/// and the order starts over there.
+/// this one's hundredth: it has another client id, so its fresh connect
+/// replaces the daemon, and the order starts over there.
 const ABANDONED_CONNECT_WAIT: Duration = Duration::from_secs(30);
 
 /// How long a closed link's proxy gets to exit and finish its log stream
@@ -468,6 +475,7 @@ impl RemoteClient {
                 logs,
                 wake: Notify::new(),
                 restarts: watch::Sender::new(0),
+                id: client_id(),
                 inner: Mutex::new(inner),
             }),
         }
@@ -833,6 +841,9 @@ struct Shared {
     /// Counts Restart server presses (`restart`), so a resume attempt in
     /// flight hears of one and gives way to a fresh daemon at once.
     restarts: watch::Sender<u64>,
+    /// This client's random id, passed with every proxy start
+    /// (`Attempt::client`).
+    id: u64,
     inner: Mutex<Inner>,
 }
 
@@ -1365,7 +1376,7 @@ impl Shared {
             let mut i = self.lock();
             i.last_status = None;
             i.attempts += 1;
-            Attempt { reconnect, generation: i.attempts }
+            Attempt { reconnect, generation: i.attempts, client: self.id }
         };
         let (sink, mut stages) = StatusSink::channel();
         // The transport's connect runs on a task of its own, never inside
@@ -2392,6 +2403,17 @@ fn unresumable(mut err: RemoteError) -> RemoteError {
         err.remedy = Remedy::RestartServer;
     }
     err
+}
+
+/// A random id for a new client, never 0 (which means "none"). `RandomState`
+/// is seeded from the OS once per process and stepped for every instance,
+/// so two clients never share one, in this process or another.
+fn client_id() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u32(std::process::id());
+    hasher.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos());
+    hasher.finish().max(1)
 }
 
 /// Whether a log line starts the daemon's own panic record: `thread '…'

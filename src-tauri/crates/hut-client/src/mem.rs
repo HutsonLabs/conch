@@ -57,7 +57,7 @@ impl Transport for MemTransport {
     /// stdio, and returns at once: whether the daemon came up shows in the
     /// stream and the exit status.
     fn connect(&self, reconnect: bool, status: StatusSink) -> BoxFuture<'_, Result<Connection, RemoteError>> {
-        self.connect_attempt(Attempt { reconnect, generation: 0 }, status)
+        self.connect_attempt(Attempt { reconnect, generation: 0, client: 0 }, status)
     }
 
     fn connect_attempt(&self, attempt: Attempt, status: StatusSink) -> BoxFuture<'_, Result<Connection, RemoteError>> {
@@ -69,6 +69,9 @@ impl Transport for MemTransport {
                 cmd.arg("--reconnect");
             }
             cmd.args(["--generation", &attempt.generation.to_string()]);
+            if attempt.client != 0 {
+                cmd.args(["--client", &format!("{:016x}", attempt.client)]);
+            }
             for key in SCRUBBED_ENV {
                 cmd.env_remove(key);
             }

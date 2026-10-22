@@ -4,8 +4,9 @@
 // Zed's `SshRemoteConnection::start_proxy` runs
 // `<binary> proxy --identifier <id> [--reconnect]` on the host over ssh and
 // wires the process's stdio to the client; here with `--generation <n>` as
-// well, the client's attempt number, so the daemon refuses a proxy of an
-// attempt the client already gave up on (#15). Here the carrier is an exec
+// and `--client <id>` as well, the client's attempt number and id, so a
+// proxy of an attempt the client already gave up on can neither displace
+// nor kill the daemon a newer attempt reached (#15). Here the carrier is an exec
 // channel on the pooled russh connection (`SshManager`), the ControlMaster
 // equivalent the plan's deviation table names:
 //
@@ -160,6 +161,9 @@ pub fn proxy_command(binary: &str, identifier: &str, attempt: Attempt) -> String
         cmd.push_str(" --reconnect");
     }
     cmd.push_str(&format!(" --generation {}", attempt.generation));
+    if attempt.client != 0 {
+        cmd.push_str(&format!(" --client {:016x}", attempt.client));
+    }
     cmd
 }
 
@@ -169,7 +173,7 @@ impl Transport for SshTransport {
     /// reconnect is a channel on the pooled connection, redialed if that
     /// connection stalls.
     fn connect(&self, reconnect: bool, status: StatusSink) -> BoxFuture<'_, Result<Connection, RemoteError>> {
-        self.connect_attempt(Attempt { reconnect, generation: 0 }, status)
+        self.connect_attempt(Attempt { reconnect, generation: 0, client: 0 }, status)
     }
 
     fn connect_attempt(&self, attempt: Attempt, status: StatusSink) -> BoxFuture<'_, Result<Connection, RemoteError>> {
@@ -302,11 +306,15 @@ mod tests {
     fn the_proxy_command_is_zeds_invocation_with_the_generation() {
         let bin = "/home/hut/.hut_server/hut-server-stable-26.9.10";
         assert_eq!(
-            proxy_command(bin, "workspace-1f2e3d", Attempt { reconnect: false, generation: 1 }),
-            format!("{} proxy --identifier {} --generation 1", quote_arg(bin), quote_arg("workspace-1f2e3d"))
+            proxy_command(bin, "workspace-1f2e3d", Attempt { reconnect: false, generation: 1, client: 0xab }),
+            format!(
+                "{} proxy --identifier {} --generation 1 --client 00000000000000ab",
+                quote_arg(bin),
+                quote_arg("workspace-1f2e3d")
+            )
         );
         assert_eq!(
-            proxy_command(bin, "workspace-1f2e3d", Attempt { reconnect: true, generation: 42 }),
+            proxy_command(bin, "workspace-1f2e3d", Attempt { reconnect: true, generation: 42, client: 0 }),
             format!("{} proxy --identifier {} --reconnect --generation 42", quote_arg(bin), quote_arg("workspace-1f2e3d"))
         );
     }
@@ -351,7 +359,7 @@ mod tests {
     #[test]
     fn the_proxy_command_quotes_the_binary_path() {
         let bin = "/srv/my tools/it's/hut-server-stable-1";
-        let cmd = proxy_command(bin, "ws", Attempt { reconnect: false, generation: 7 });
+        let cmd = proxy_command(bin, "ws", Attempt { reconnect: false, generation: 7, client: 0 });
         assert!(cmd.starts_with(&quote_arg(bin)), "{cmd}");
         assert!(
             cmd.ends_with(" proxy --identifier ws --generation 7")

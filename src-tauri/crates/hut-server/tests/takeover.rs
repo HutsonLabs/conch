@@ -451,3 +451,77 @@ fn a_lower_generation_loses_though_it_started_connecting_later() {
     let _ = daemon.kill();
     let _ = daemon.wait();
 }
+
+// ---------------------------------------------------------------------------
+// A late fresh connect of an older attempt (#15)
+// ---------------------------------------------------------------------------
+
+/// The client `aa`'s fresh connect (attempt 1), then its resume (attempt 3)
+/// live on the same daemon: what a late fresh proxy finds.
+fn live_on_attempt_3(home: &Home) -> (Session, Proxy, u32) {
+    let mut s = Session::new();
+    let mut fresh = Proxy::spawn_attempt(home, "ws", false, Some(1), Some("aa"));
+    handshake(&mut fresh.link, &mut s);
+    let daemon = home.daemon_pid("ws");
+    let mut live = Proxy::spawn_attempt(home, "ws", true, Some(3), Some("aa"));
+    let flush = s.flush_request(100);
+    live.link.send(&flush);
+    let ack = live.link.expect("Ack to attempt 3's flush");
+    assert!(s.accept(&ack));
+    ping_ok(&mut live.link, &mut s);
+    assert_eq!(fresh.exit_code(WAIT), Some(ProxyExit::Forwarding.code()), "attempt 1 was displaced");
+    (s, live, daemon)
+}
+
+/// A fresh connect the client abandoned (attempt 2) whose proxy starts after
+/// attempt 3 is live: it would kill the daemon, and the session with it.
+/// The daemon's record says attempt 3 of this client is newer, so the stray
+/// leaves it alone and exits 95.
+#[test]
+fn a_late_fresh_proxy_of_an_older_attempt_leaves_the_daemon_alone() {
+    let home = Home::new();
+    let (mut s, mut live, daemon) = live_on_attempt_3(&home);
+
+    let mut stale = Proxy::spawn_attempt(&home, "ws", false, Some(2), Some("aa"));
+    assert_eq!(stale.exit_code(WAIT), Some(ProxyExit::Superseded.code()), "stderr: {}", stale.link.side_text());
+    assert!(stale.link.wait_side_contains("left it running", WAIT), "{}", stale.link.side_text());
+
+    assert!(pid_alive(daemon), "the daemon was not killed");
+    assert_eq!(home.daemon_pid("ws"), daemon);
+    ping_ok(&mut live.link, &mut s);
+    assert!(live.child.try_wait().unwrap().is_none(), "the live proxy is still running");
+}
+
+/// Another client's fresh connect (a restarted app has a new id) replaces
+/// the daemon whatever its generation: nobody is locked out by a record.
+#[test]
+fn a_fresh_proxy_of_another_client_still_replaces_the_daemon() {
+    let home = Home::new();
+    let (_s, mut live, daemon) = live_on_attempt_3(&home);
+
+    let mut other = Proxy::spawn_attempt(&home, "ws", false, Some(1), Some("bb"));
+    let mut s2 = Session::new();
+    handshake(&mut other.link, &mut s2);
+    assert!(wait_dead(daemon, WAIT), "the old daemon was replaced");
+    assert_ne!(home.daemon_pid("ws"), daemon);
+    assert_eq!(live.exit_code(WAIT), Some(ProxyExit::ServerNotRunning.code()));
+    ping_ok(&mut other.link, &mut s2);
+}
+
+/// The same client's fresh connect at the recorded generation or above (a
+/// Restart server, the fresh-session fallback) replaces the daemon.
+#[test]
+fn a_fresh_proxy_of_an_equal_or_newer_attempt_still_replaces_the_daemon() {
+    for generation in [3, 4] {
+        let home = Home::new();
+        let (_s, mut live, daemon) = live_on_attempt_3(&home);
+
+        let mut fresh = Proxy::spawn_attempt(&home, "ws", false, Some(generation), Some("aa"));
+        let mut s2 = Session::new();
+        handshake(&mut fresh.link, &mut s2);
+        assert!(wait_dead(daemon, WAIT), "generation {generation}: the old daemon was replaced");
+        assert_ne!(home.daemon_pid("ws"), daemon);
+        assert_eq!(live.exit_code(WAIT), Some(ProxyExit::ServerNotRunning.code()));
+        ping_ok(&mut fresh.link, &mut s2);
+    }
+}

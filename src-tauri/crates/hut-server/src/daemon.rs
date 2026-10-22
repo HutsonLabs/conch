@@ -35,7 +35,9 @@
 // refused outright, attached client or not: it is an attempt the client
 // abandoned, whose proxy started late on the host (#15). Arrival order alone
 // can't tell, since such a proxy can start connecting after the client's
-// live one.
+// live one. Each accepted proxy's client id and generation are also written
+// beside the pid file (`attempt`), where a fresh proxy, which kills the
+// daemon instead of connecting to it, checks it is not such a stray too.
 //
 // Each served command runs on its own thread (`handlers`), as Zed runs each
 // request as its own task: a 60 s `git push` must not hold up the heartbeat
@@ -80,6 +82,7 @@ use prost::Message;
 
 use crate::handlers::{self, Services};
 use crate::log::{log, Level, ServerLog};
+use crate::attempt::{self, ClientId};
 use crate::opener::{self, Token};
 use crate::pid_file::PidLock;
 use crate::{
@@ -328,7 +331,8 @@ fn raise_fd_limit() {
 fn remove_own_files(args: &RunArgs) {
     let ours = std::fs::read_to_string(&args.pid_file).is_ok_and(|p| p.trim() == std::process::id().to_string());
     if ours {
-        for path in [&args.stdin_socket, &args.stdout_socket, &args.stderr_socket, &args.pid_file] {
+        let record = attempt::file_for(&args.pid_file);
+        for path in [&args.stdin_socket, &args.stdout_socket, &args.stderr_socket, &record, &args.pid_file] {
             let _ = std::fs::remove_file(path);
         }
     }
@@ -420,6 +424,9 @@ const STREAMS: [&str; 3] = ["stdin", "stdout", "stderr"];
 /// newer connection through the same shared reference as the loop.
 struct Listeners {
     sockets: [UnixListener; 3],
+    /// Where the attempt each accepted proxy belongs to is recorded
+    /// (`attempt`).
+    record: PathBuf,
     matching: RefCell<Matching>,
 }
 
@@ -430,6 +437,8 @@ struct Connection {
     stderr: UnixStream,
     /// Which of two proxies is newer.
     rank: Rank,
+    /// Its client's id, from the opener.
+    client: ClientId,
 }
 
 /// How new a proxy is: its client's attempt generation first, then when the
@@ -470,6 +479,8 @@ struct Partial {
     streams: [Option<UnixStream>; 3],
     /// Its client's attempt generation, from the opener.
     generation: u64,
+    /// Its client's id, from the opener.
+    client: ClientId,
     /// When its first connection was accepted; the rest must follow within
     /// `PAIR_WAIT` of it.
     since: Instant,
@@ -505,7 +516,7 @@ impl Listeners {
         for l in &sockets {
             l.set_nonblocking(true)?;
         }
-        Ok(Self { sockets, matching: RefCell::default() })
+        Ok(Self { sockets, record: attempt::file_for(&args.pid_file), matching: RefCell::default() })
     }
 
     /// The next proxy's connections, or `None` once `idle` passes with none.
@@ -553,7 +564,7 @@ impl Listeners {
         if matching.backoff_until.is_some_and(|until| Instant::now() < until) {
             matching.read_openers();
             matching.expire(Instant::now());
-            return Ok(matching.take_newest(than));
+            return Ok(self.recorded(matching.take_newest(than)));
         }
         matching.backoff_until = None;
         'sockets: for (which, listener) in self.sockets.iter().enumerate() {
@@ -580,7 +591,19 @@ impl Listeners {
         }
         matching.read_openers();
         matching.expire(Instant::now());
-        Ok(matching.take_newest(than))
+        Ok(self.recorded(matching.take_newest(than)))
+    }
+
+    /// Record the attempt a just-accepted proxy belongs to, for a late fresh
+    /// proxy of an older one to find (`attempt`). It only ever names the
+    /// highest generation accepted: nothing lower is.
+    fn recorded(&self, conn: Option<Connection>) -> Option<Connection> {
+        if let Some(conn) = &conn {
+            if let Err(e) = attempt::write(&self.record, conn.client, conn.rank.0) {
+                log(Level::Warn, format_args!("recording the accepted attempt in {} failed: {e}", self.record.display()));
+            }
+        }
+        conn
     }
 
     /// Sleep until a socket has a connection waiting, a greeting has bytes,
@@ -672,7 +695,7 @@ impl Matching {
     /// File a greeting with a whole opener under its proxy's token.
     fn file(&mut self, g: Greeting) {
         let which = STREAMS[g.which];
-        let Some((token, generation)) = opener::parse(&g.read) else {
+        let Some((token, opener::Attempt { generation, client })) = opener::parse(&g.read) else {
             log(
                 Level::Warn,
                 format_args!("a {which} connection didn't start with an opener (another build's proxy?); dropped it"),
@@ -680,9 +703,9 @@ impl Matching {
             return;
         };
         let partial =
-            self.partial.entry(token).or_insert_with(|| Partial { streams: Default::default(), generation, since: g.since });
-        if partial.generation != generation {
-            log(Level::Warn, format_args!("a {which} connection whose generation differs from its token's; dropped it"));
+            self.partial.entry(token).or_insert_with(|| Partial { streams: Default::default(), generation, client, since: g.since });
+        if (partial.generation, partial.client) != (generation, client) {
+            log(Level::Warn, format_args!("a {which} connection whose attempt differs from its token's; dropped it"));
             return;
         }
         // Openers can complete out of accept order.
@@ -755,7 +778,7 @@ impl Matching {
                 return None;
             }
         }
-        Some(Connection { stdin, stdout, stderr, rank: (partial.generation, partial.since) })
+        Some(Connection { stdin, stdout, stderr, rank: (partial.generation, partial.since), client: partial.client })
     }
 
     /// When the first waiting connection's pair wait runs out.

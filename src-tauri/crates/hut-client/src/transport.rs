@@ -76,6 +76,11 @@ pub struct Attempt {
     /// (`ProxyExit::Superseded`), so an attempt the client abandoned can't
     /// displace a later one however late its proxy starts on the host (#15).
     pub generation: u64,
+    /// `proxy --client`: this client's random id, the same for all its
+    /// attempts (0: none). A fresh proxy leaves a live daemon alone whose
+    /// last accepted attempt is a newer one of the same client, rather than
+    /// kill it; another client's (a restarted app's) replaces it as ever.
+    pub client: u64,
 }
 
 /// A way to start `hut-server proxy` for one workspace.
@@ -102,8 +107,8 @@ pub trait Transport: Send + Sync + 'static {
 
     /// `connect` for `attempt`, passing its generation to the proxy; what
     /// the client calls. A transport that runs a real proxy implements it
-    /// (and its `connect` is this with generation 0, which ranks below any
-    /// attempt the client numbers). By default the generation is dropped,
+    /// (and its `connect` is this with generation 0 and no client id, which
+    /// ranks below any attempt the client numbers). By default the generation is dropped,
     /// for transports that can't carry it.
     fn connect_attempt(&self, attempt: Attempt, status: StatusSink) -> BoxFuture<'_, Result<Connection, RemoteError>> {
         self.connect(attempt.reconnect, status)

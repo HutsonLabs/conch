@@ -8,6 +8,9 @@
 // `ProxyExit::ServerNotRunning` if there is none. `--generation` is the
 // client's attempt number, passed on to the daemon, which refuses an attempt
 // older than the one it last accepted (`ProxyExit::Superseded`; see `opener`).
+// A fresh connect that finds a live daemon whose record (`attempt`) names
+// this proxy's own `--client` with a higher generation is such a stray as
+// well, and exits `Superseded` without killing it.
 // Either way the proxy then
 // relays bytes verbatim until one side closes, and exits with a
 // `hut_proto::proxy_exit::ProxyExit` code that tells the client why.
@@ -45,6 +48,7 @@ use std::time::{Duration, Instant};
 
 use hut_proto::proxy_exit::ProxyExit;
 
+use crate::attempt;
 use crate::opener;
 use crate::paths::{PathEnv, ServerPaths};
 use crate::pid_file;
@@ -70,8 +74,8 @@ const KILL_WAIT: Duration = Duration::from_secs(5);
 const DEATH_GRACE: Duration = Duration::from_secs(1);
 
 /// Run the proxy for `identifier`; the exit status is the process's.
-pub fn run(identifier: &str, reconnect: bool, generation: u64) -> ExitCode {
-    let (exit, why) = proxy(identifier, reconnect, generation);
+pub fn run(identifier: &str, reconnect: bool, attempt: opener::Attempt) -> ExitCode {
+    let (exit, why) = proxy(identifier, reconnect, attempt);
     write_stderr_line(&format!("hut-server proxy: {why}\n"));
     ExitCode::from(exit.code() as u8)
 }
@@ -105,7 +109,7 @@ impl Daemon {
 /// Everything up to the proxy's exit: the reason and a line for stderr. A
 /// proxy always ends with a failure code, as in Zed: even a client closing
 /// stdin is `Forwarding` (the daemon is still there to reattach to).
-fn proxy(identifier: &str, reconnect: bool, generation: u64) -> (ProxyExit, String) {
+fn proxy(identifier: &str, reconnect: bool, attempt: opener::Attempt) -> (ProxyExit, String) {
     let paths = ServerPaths::resolve_on_host(&PathEnv::from_process(), identifier);
     if let Err(e) = paths.prepare() {
         return (ProxyExit::StateDir, format!("state dir {}: {e}", paths.state_dir.display()));
@@ -124,6 +128,9 @@ fn proxy(identifier: &str, reconnect: bool, generation: u64) -> (ProxyExit, Stri
         }
     } else {
         if let Some(pid) = existing {
+            if let Some(why) = stale_fresh_connect(&paths, attempt) {
+                return (ProxyExit::Superseded, why);
+            }
             if let Err(why) = kill_daemon(pid, &paths) {
                 return (ProxyExit::KillFailed, why);
             }
@@ -133,7 +140,25 @@ fn proxy(identifier: &str, reconnect: bool, generation: u64) -> (ProxyExit, Stri
             Err(failure) => return failure,
         }
     };
-    relay(&paths, &mut daemon, generation)
+    relay(&paths, &mut daemon, attempt)
+}
+
+/// Why this fresh connect must leave the live daemon alone, if it must: the
+/// daemon's record names our client with a higher generation, so a newer
+/// attempt of ours already reached it and this one is a stray the client
+/// abandoned (`attempt`). Anything else, a restarted app's new client id
+/// included, replaces the daemon as ever.
+fn stale_fresh_connect(paths: &ServerPaths, attempt: opener::Attempt) -> Option<String> {
+    let record = attempt::read(&attempt::file_for(&paths.pid_file));
+    let opener::Attempt { generation, client } = attempt;
+    if !attempt::superseded(record, client, generation) {
+        return None;
+    }
+    let newer = record.map_or(0, |(_, g)| g);
+    Some(format!(
+        "the server already serves a newer connection attempt (generation {newer}) than this one \
+         (generation {generation}); left it running"
+    ))
 }
 
 /// Zed's `kill_running_server`: SIGKILL the daemon and wait for its lock to
@@ -274,11 +299,12 @@ enum Stopped {
 /// Relay until one direction stops, then decide the exit code (Zed's
 /// `execute_proxy` tail: a stop with the daemon gone is "server not
 /// running", anything else is a forwarding failure).
-fn relay(paths: &ServerPaths, daemon: &mut Daemon, generation: u64) -> (ProxyExit, String) {
+fn relay(paths: &ServerPaths, daemon: &mut Daemon, attempt: opener::Attempt) -> (ProxyExit, String) {
     // The same opener first on each socket, so the daemon serves these
     // three together and never pairs one with another proxy's, and knows
     // which attempt of the client's they are (see `opener`).
-    let head = opener::encode(&opener::new_token(), generation);
+    let head = opener::encode(&opener::new_token(), attempt);
+    let generation = attempt.generation;
     let connect = |path| UnixStream::connect(path).and_then(|mut s| s.write_all(&head).map(|()| s));
     let (stdin_sock, stdout_sock, stderr_sock) =
         match (connect(&paths.stdin_socket), connect(&paths.stdout_socket), connect(&paths.stderr_socket)) {

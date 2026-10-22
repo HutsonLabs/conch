@@ -518,6 +518,11 @@ impl Proxy {
 
     /// `spawn`, passing `--generation` when given.
     pub fn spawn_generation(home: &Home, id: &str, reconnect: bool, generation: Option<u64>) -> Self {
+        Self::spawn_attempt(home, id, reconnect, generation, None)
+    }
+
+    /// `spawn`, passing `--generation` and `--client` when given.
+    pub fn spawn_attempt(home: &Home, id: &str, reconnect: bool, generation: Option<u64>, client: Option<&str>) -> Self {
         let mut cmd = home.command();
         cmd.args(["proxy", "--identifier", id]);
         if reconnect {
@@ -525,6 +530,9 @@ impl Proxy {
         }
         if let Some(generation) = generation {
             cmd.args(["--generation", &generation.to_string()]);
+        }
+        if let Some(client) = client {
+            cmd.args(["--client", client]);
         }
         let mut child =
             cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("spawn proxy");
@@ -589,7 +597,8 @@ pub fn socket_with(path: &Path, token: &hut_server::opener::Token) -> UnixStream
 /// `socket_with` for the client's attempt `generation`.
 pub fn socket_with_generation(path: &Path, token: &hut_server::opener::Token, generation: u64) -> UnixStream {
     let mut s = UnixStream::connect(path).unwrap_or_else(|e| panic!("connect {}: {e}", path.display()));
-    s.write_all(&hut_server::opener::encode(token, generation)).expect("write the opener");
+    let attempt = hut_server::opener::Attempt { generation, client: 0 };
+    s.write_all(&hut_server::opener::encode(token, attempt)).expect("write the opener");
     s
 }
 
