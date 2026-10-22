@@ -169,6 +169,12 @@ export function initShellPersistence() {
     // Another window closed: its shells end with it (main.rs hung up its
     // terminals; its tmux windows and snapshots are retired here).
     if (inApp) listen("gui://window-closed", (e) => retireWindow(e.payload?.label));
+    // A connection to a host just came up (a dial after a dead link, or
+    // ⌘⇧R's fresh one): a "no tmux" settled while it was unreachable — or
+    // before tmux was installed — gets asked again by the next spawn there.
+    listen("ssh://state", (e) => {
+      if (e.payload?.up) forgetHostKey(e.payload.key);
+    });
     let listed = null;
     if (info.available) {
       try {
@@ -271,59 +277,113 @@ export async function refreshTmux() {
 /// Is this connection one we can persist shells on? Every SSH one is.
 const persistable = (conn) => !!conn;
 
-/// Probe and reconcile one SSH host, once. Every pane on that host awaits the
-/// same promise, so the sweep cannot run twice and race itself — the same
-/// discipline `readyPromise` gives the local host.
+/// How long hostReady waits on each of its backend calls before settling
+/// "unavailable, retry later". The backend bounds them itself (a dial is
+/// CONNECT_TIMEOUT, 10 s, each tmux exec 15 s, and the probe is up to two of
+/// those), so this is the backstop for a call that never comes back at all:
+/// `restoreTabs` awaits hostReady before a workspace's first terminal, and a
+/// hung call there used to mean no terminal until restart. An object so a
+/// test can shorten them.
+export const hostTimeouts = { probeMs: 45_000, listMs: 30_000 };
+
+/// `p`, or a rejection after `ms`.
+function within(p, ms) {
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`no answer from the host after ${ms / 1000}s`)), ms);
+  });
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
+}
+
+/// Forget a host's settled "no tmux", so the next spawn there probes again.
+/// A pending probe is left to finish, and a settled "yes" stays: its panes
+/// are attached already, and a second reconcile would only re-run the sweep.
+/// Called when a connection to the host comes up (`ssh://state`), which also
+/// covers ⌘⇧R's redial.
+export function forgetHost(conn) {
+  if (persistable(conn)) forgetHostKey(connKey(conn));
+}
+
+function forgetHostKey(key) {
+  if (hostAvailable.get(key) === false) {
+    hosts.delete(key);
+    hostAvailable.delete(key);
+  }
+}
+
+/// Probe and reconcile one SSH host, once it answers. Every pane on that
+/// host awaits the same promise, so the sweep cannot run twice and race
+/// itself — the same discipline `readyPromise` gives the local host.
 ///
-/// Never throws and never rejects: an unreachable host resolves to
-/// "unavailable", which puts its panes on a plain login shell with Tier 1
-/// catching the fall. That is also what a host without tmux does, and the two
-/// are deliberately indistinguishable here — a probe is the wrong place to
-/// report a dead link, and the spawn that follows reports it properly.
+/// Never throws and never rejects. A host without tmux (or too old a one)
+/// resolves "unavailable" for the run: its panes get a plain login shell with
+/// Tier 1 catching the fall. A host that could not be ASKED — unreachable,
+/// a connection lost mid-probe, a call that timed out — resolves
+/// `{ available: false, retry: true, unreachable, error }` and is NOT
+/// cached: the next caller probes again. Caching that answer (as this once did) turned a
+/// launch with the Wi-Fi down into "no tmux on that host" until restart:
+/// fresh shells for every pane, and live windows never re-attached.
 export function hostReady(conn) {
   if (!persistable(conn)) return Promise.resolve({ available: false });
   const key = connKey(conn);
   if (!hosts.has(key)) {
     hostConns.set(key, conn);
+    // Only the promise still in `hosts` may write: one that forgetHost
+    // superseded must not settle the host behind a newer probe's back.
+    const current = () => hosts.get(key) === pending;
     const settle = (available) => {
-      hostAvailable.set(key, available);
+      if (current()) hostAvailable.set(key, available);
       return { available };
     };
-    hosts.set(
-      key,
-      (async () => {
-        // The local probe owns `installId`, and a remote name is unsafe
-        // without one (rule 3), so the local side has to settle first.
-        await shellsReady();
-        if (!installId) return settle(false);
-        let probe;
-        try {
-          // The probe writes the host's config too, painted from the theme
-          // as of now — a later switch repaints it through restyle().
-          probe = await invoke("tmux_probe_remote", { conn, style: tmuxStyle() });
-        } catch {
-          return settle(false);
+    // `unreachable`: the probe itself got no answer, so the host can't take
+    // a spawn either. A list that fails after a probe got through is more
+    // likely a wedged tmux server: a plain shell still works there.
+    const retryLater = (e, unreachable) => {
+      if (current()) hosts.delete(key);
+      return { available: false, retry: true, unreachable, error: String(e?.message ?? e ?? "host unreachable") };
+    };
+    const pending = (async () => {
+      // The local probe owns `installId`, and a remote name is unsafe
+      // without one (rule 3), so the local side has to settle first.
+      await shellsReady();
+      if (!installId) return settle(false);
+      let probe;
+      try {
+        // The probe writes the host's config too, painted from the theme
+        // as of now — a later switch repaints it through restyle(). It
+        // rejects only when the host could not be asked (shells.rs).
+        probe = await within(invoke("tmux_probe_remote", { conn, style: tmuxStyle() }), hostTimeouts.probeMs);
+      } catch (e) {
+        return retryLater(e, true);
+      }
+      if (!probe?.available) return settle(false);
+      let listed;
+      try {
+        listed = await within(invoke("tmux_list_remote", { conn }), hostTimeouts.listMs);
+      } catch (e) {
+        // The probe just got through, so this is the link (or a tmux
+        // server too wedged to list): ask again next time, don't decide.
+        return retryLater(e, false);
+      }
+      try {
+        const windows = parseWindowNames(listed);
+        const wanted = (await liveShellKeys()).keys;
+        const { attach, orphans } = reconcileShells(wanted, windows, installId);
+        // One shared `bootLive` across hosts: pane keys are globally unique,
+        // so a key can only ever belong to one host's window, and the set
+        // is only ever asked "was this pane live when we found it".
+        for (const k of attach) bootLive.add(k);
+        if (orphans.length) {
+          invoke("tmux_kill_remote", { conn, sessions: orphans }).catch(() => {});
         }
-        if (!probe?.available) return settle(false);
-        try {
-          const windows = parseWindowNames(await invoke("tmux_list_remote", { conn }));
-          const wanted = (await liveShellKeys()).keys;
-          const { attach, orphans } = reconcileShells(wanted, windows, installId);
-          // One shared `bootLive` across hosts: pane keys are globally unique,
-          // so a key can only ever belong to one host's window, and the set
-          // is only ever asked "was this pane live when we found it".
-          for (const k of attach) bootLive.add(k);
-          if (orphans.length) {
-            invoke("tmux_kill_remote", { conn, sessions: orphans }).catch(() => {});
-          }
-        } catch {
-          // Same rule as locally: a tmux we cannot understand is one we should
-          // not hand a live shell to.
-          return settle(false);
-        }
-        return settle(true);
-      })(),
-    );
+      } catch {
+        // Same rule as locally: a tmux we cannot understand is one we should
+        // not hand a live shell to.
+        return settle(false);
+      }
+      return settle(true);
+    })();
+    hosts.set(key, pending);
   }
   return hosts.get(key);
 }

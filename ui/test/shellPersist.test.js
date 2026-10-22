@@ -1,0 +1,155 @@
+// Pins hostReady's caching rule (ui/src/shellPersist.js, issue #8): only a
+// definite answer from the host is kept for the run. A probe that could not
+// reach the host — rejected, or timed out — settles "unavailable, retry
+// later" and the next caller asks again; a settled "no tmux" is forgotten
+// when a connection to the host comes up.
+import { test, expect, beforeAll } from "bun:test";
+import { installDelegatingTauri } from "./support/tauriShim.js";
+
+const w = installDelegatingTauri();
+w.addEventListener ??= () => {};
+// theme.js (via tmuxStyle.js) reads the root's computed style and makes a 2d
+// context when it first loads. Whatever document an earlier suite left up may
+// not be able to, so a capable one stands in for the import only and the
+// previous globals go back after (see beforeAll).
+const loadDoc = {
+  documentElement: { style: {}, dataset: {}, classList: { toggle() {}, add() {}, remove() {}, contains: () => false } },
+  createElement: () => ({
+    getContext: () => ({
+      fillStyle: "#000",
+      fillRect() {},
+      createLinearGradient: () => "grad",
+      measureText: () => ({ width: 10 }),
+      getImageData: () => ({ data: [0, 0, 0, 255] }),
+    }),
+  }),
+  addEventListener() {},
+};
+
+// The backend, scripted per test.
+const calls = [];
+const listeners = {};
+let probe = async () => ({ available: true, socket: "hut", install_hint: "" });
+const backend = {
+  tmux_style: () => null,
+  tmux_probe: () => ({ available: false, install_hint: "", socket: "hut" }),
+  install_id: () => "test1234",
+  tmux_probe_remote: () => probe(),
+  tmux_list_remote: () => "",
+  tmux_kill_remote: () => null,
+  gui_windows: () => ["main"],
+  pty_live_ids: () => [],
+};
+
+let sp;
+beforeAll(async () => {
+  w.__TAURI__ = {
+    core: {
+      invoke: async (cmd, args) => {
+        calls.push(cmd);
+        const h = backend[cmd];
+        if (!h) throw new Error(`unscripted command ${cmd}`);
+        return h(args);
+      },
+    },
+    event: {
+      listen: async (event, cb) => {
+        (listeners[event] ??= []).push(cb);
+        return () => {};
+      },
+    },
+  };
+  const prev = { document: globalThis.document, getComputedStyle: globalThis.getComputedStyle };
+  globalThis.document = loadDoc;
+  globalThis.getComputedStyle = () => ({ getPropertyValue: () => "" });
+  try {
+    sp = await import("../src/shellPersist.js");
+  } finally {
+    globalThis.document = prev.document;
+    globalThis.getComputedStyle = prev.getComputedStyle;
+  }
+  await sp.shellsReady();
+});
+
+const PANE = "sh_abc123";
+let n = 0;
+// A fresh host per test: the caches are module state.
+const host = () => ({ host: `box${++n}`, user: "me", port: 22 });
+const probes = () => calls.filter((c) => c === "tmux_probe_remote").length;
+
+test("a probe that can't reach the host is not cached: the next call re-probes and attaches", async () => {
+  const conn = host();
+  const before = probes();
+  probe = async () => {
+    throw new Error("ssh connect to box failed: no response after 10s");
+  };
+  const first = await sp.hostReady(conn);
+  expect(first.available).toBe(false);
+  expect(first.retry).toBe(true);
+  expect(first.unreachable).toBe(true);
+  expect(sp.sessionFor(PANE, { conn })).toBe(null);
+
+  probe = async () => ({ available: true, socket: "hut", install_hint: "" });
+  const second = await sp.hostReady(conn);
+  expect(second).toEqual({ available: true });
+  expect(probes() - before).toBe(2);
+  expect(sp.sessionFor(PANE, { conn })).toBe(`hut_test1234_${PANE}`);
+});
+
+test("a definite 'no tmux' is kept for the run", async () => {
+  const conn = host();
+  const before = probes();
+  probe = async () => ({ available: false, socket: "hut", install_hint: "sudo apt install tmux" });
+  expect(await sp.hostReady(conn)).toEqual({ available: false });
+  expect(await sp.hostReady(conn)).toEqual({ available: false });
+  expect(probes() - before).toBe(1);
+});
+
+test("a settled 'no tmux' is asked again once a connection to the host comes up", async () => {
+  const conn = host();
+  probe = async () => ({ available: false, socket: "hut", install_hint: "" });
+  await sp.hostReady(conn);
+  const before = probes();
+  const key = `${conn.user}@${conn.host}:${conn.port}`;
+  for (const cb of listeners["ssh://state"] ?? []) cb({ payload: { key, up: true } });
+  probe = async () => ({ available: true, socket: "hut", install_hint: "" });
+  expect(await sp.hostReady(conn)).toEqual({ available: true });
+  expect(probes() - before).toBe(1);
+  // A settled "yes" is not re-reconciled on the next one.
+  for (const cb of listeners["ssh://state"] ?? []) cb({ payload: { key, up: true } });
+  expect(await sp.hostReady(conn)).toEqual({ available: true });
+  expect(probes() - before).toBe(1);
+});
+
+test("a backend call that never answers settles 'retry later' at the timeout, uncached", async () => {
+  const conn = host();
+  const saved = { ...sp.hostTimeouts };
+  sp.hostTimeouts.probeMs = 50;
+  try {
+    probe = () => new Promise(() => {});
+    const first = await sp.hostReady(conn);
+    expect(first.retry).toBe(true);
+    expect(sp.sessionFor(PANE, { conn })).toBe(null);
+    probe = async () => ({ available: true, socket: "hut", install_hint: "" });
+    expect(await sp.hostReady(conn)).toEqual({ available: true });
+  } finally {
+    Object.assign(sp.hostTimeouts, saved);
+  }
+});
+
+test("a listing that fails after the probe got through is retried, but isn't 'unreachable'", async () => {
+  const conn = host();
+  probe = async () => ({ available: true, socket: "hut", install_hint: "" });
+  const list = backend.tmux_list_remote;
+  backend.tmux_list_remote = () => {
+    throw new Error("timed out after 15s");
+  };
+  try {
+    const first = await sp.hostReady(conn);
+    expect(first.retry).toBe(true);
+    expect(first.unreachable).toBe(false);
+  } finally {
+    backend.tmux_list_remote = list;
+  }
+  expect(await sp.hostReady(conn)).toEqual({ available: true });
+});
