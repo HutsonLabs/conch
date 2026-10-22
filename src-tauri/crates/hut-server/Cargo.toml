@@ -3,7 +3,7 @@ name = "hut-server"
 # Must equal the app version: the client installs the server whose version
 # matches its own exactly (Zed's rule), and `hut-server version` reports this
 # value via CARGO_PKG_VERSION. scripts/release.sh bumps it with the app.
-version = "26.10.40"
+version = "26.10.41"
 edition = "2021"
 license = "PolyForm-Noncommercial-1.0.0"
 
