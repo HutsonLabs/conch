@@ -183,6 +183,27 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// How long a connect abandoned at its attempt's deadline may run on in the
 /// background before it is dropped where it stands (`Shared::open`).
+///
+/// An abandoned `--reconnect` whose proxy starts late on the host can still
+/// pair with the daemon after the attempt that replaced it: the daemon
+/// serves the proxy whose connections reached it last (hut-server's
+/// `take_newest`), and "last" is by arrival there, which the client can't
+/// order. It costs one reconnect and can't wedge, so it is left alone:
+/// - nothing is lost: the client never wrote to the abandoned stream, and
+///   the daemon writes nothing to a connection before its first message, so
+///   whatever the displaced link had in flight is in both replay buffers and
+///   the next attempt's flush resends it;
+/// - the stray is gone in moments: its `Connection` is dropped as soon as
+///   its connect finishes, which closes the channel and ends the proxy;
+///   one whose channel outlived even this wait sends nothing, and the
+///   daemon drops a silent connection after `SILENCE_LIMIT` (15 s), or at
+///   once for the client's next attempt, which arrives after it;
+/// - it can win only once: displaced or closed, it never comes back.
+///
+/// Ordering by an attempt generation the client sends instead would need a
+/// new proxy flag (which an installed older server refuses) and a new
+/// pairing preamble, and would still have to let a second app's first
+/// attempt take over from this one's hundredth.
 const ABANDONED_CONNECT_WAIT: Duration = Duration::from_secs(30);
 
 /// How long a closed link's proxy gets to exit and finish its log stream
