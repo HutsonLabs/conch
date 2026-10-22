@@ -5,16 +5,28 @@
 // alone, the session waits out its background backoff (up to 5 min) before
 // trying again; Zed retries as soon as the machine is back, and so do we:
 //
-// - `NSWorkspaceDidWakeNotification` calls `Sessions::on_wake`;
+// - `NSWorkspaceDidWakeNotification` calls `Sessions::on_wake` (macOS);
 // - a change to the machine's interfaces or addresses (joining another
 //   Wi-Fi network, a cable plugged in, a VPN coming up) calls
-//   `Sessions::on_network_change`. The kernel's routing socket (PF_ROUTE)
-//   announces every such change; a change arrives as a burst of messages,
-//   so it is acted on once the burst goes quiet.
+//   `Sessions::on_network_change`. The kernel announces every such change:
+//   on macOS on the routing socket (PF_ROUTE), on Linux on rtnetlink's
+//   link and address groups. A change arrives as a burst of messages, so it
+//   is acted on once the burst goes quiet, or 3 s after it started however
+//   busy the socket stays (#11): a VPN's route churn or ARP/ND noise every
+//   few hundred ms used to keep the callback from ever firing. Only
+//   interface and address messages count, or extend the wait.
+//
+// A socket that fails (ENOBUFS after a burst, anything else) is reopened in
+// a loop with a growing delay, never given up on for the life of the app.
+//
+// Linux has no sleep observer here (logind's PrepareForSleep would need
+// D-Bus): a resume brings its address changes, which the netlink watch sees,
+// and a workspace that is down retries on the client's own background timer
+// anyway, a failed first connect included.
 //
 // Both reset every session's reconnect budget and background backoff, and
 // retry a disconnected one now (`RemoteClient::on_wake`). A session that is
-// connected is left alone.
+// connected has its link pinged.
 
 use tauri::Manager;
 
@@ -37,24 +49,217 @@ pub fn observe(app: &tauri::AppHandle) {
     });
 }
 
+/// The kernel socket watch both platforms share: read change messages,
+/// settle each burst, call back, and reopen the socket when it fails.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod watch {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::time::{Duration, Instant};
+
+    /// How long the socket must be free of change messages before a burst
+    /// counts as one change.
+    pub const SETTLE: Duration = Duration::from_millis(750);
+
+    /// The longest a burst is waited out: the callback fires this long
+    /// after its first change at the latest, however busy the socket stays.
+    pub const SETTLE_CAP: Duration = Duration::from_secs(3);
+
+    /// The first wait before reopening a socket that failed, doubling to
+    /// `REOPEN_MAX`.
+    const REOPEN_DELAY: Duration = Duration::from_secs(1);
+    const REOPEN_MAX: Duration = Duration::from_secs(60);
+
+    /// Where routing messages come from.
+    pub trait Source {
+        /// The next message into `buf`: its length, or `None` if `timeout`
+        /// passed first (`None` waits for as long as it takes).
+        fn next(&mut self, buf: &mut [u8], timeout: Option<Duration>) -> std::io::Result<Option<usize>>;
+    }
+
+    /// A kernel socket, read with `poll(2)` for the timeout.
+    pub struct Socket(pub std::fs::File);
+
+    impl Source for Socket {
+        fn next(&mut self, buf: &mut [u8], timeout: Option<Duration>) -> std::io::Result<Option<usize>> {
+            if let Some(timeout) = timeout {
+                let mut poll = libc::pollfd { fd: self.0.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+                let ms = timeout.as_millis().clamp(1, libc::c_int::MAX as u128) as libc::c_int;
+                // SAFETY: one valid pollfd for the socket this thread owns.
+                match unsafe { libc::poll(&mut poll, 1, ms) } {
+                    0 => return Ok(None),
+                    n if n < 0 => {
+                        let e = std::io::Error::last_os_error();
+                        return if e.kind() == std::io::ErrorKind::Interrupted { Ok(None) } else { Err(e) };
+                    }
+                    _ => {}
+                }
+            }
+            self.0.read(buf).map(Some)
+        }
+    }
+
+    /// After a first change: read and drop messages until no change has
+    /// come for `settle`, or `cap` has passed since the first. Messages that
+    /// aren't changes are read but don't extend the wait.
+    pub fn settle(
+        src: &mut impl Source,
+        buf: &mut [u8],
+        is_change: fn(&[u8]) -> bool,
+        settle: Duration,
+        cap: Duration,
+    ) -> std::io::Result<()> {
+        let first = Instant::now();
+        let mut last_change = first;
+        loop {
+            let until = (last_change + settle).min(first + cap);
+            let now = Instant::now();
+            if now >= until {
+                return Ok(());
+            }
+            match src.next(buf, Some(until - now)) {
+                Ok(Some(n)) if is_change(&buf[..n]) => last_change = Instant::now(),
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Whether a read error means messages were lost (the kernel's buffer
+    /// overflowed): some of them may have been changes.
+    fn lost_messages(e: &std::io::Error) -> bool {
+        e.raw_os_error() == Some(libc::ENOBUFS)
+    }
+
+    /// On a thread of its own: `f` after each settled burst of changes on
+    /// the socket `open` makes, reopening it whenever it fails.
+    pub fn spawn<S: Source + 'static>(
+        name: &'static str,
+        open: impl Fn() -> std::io::Result<S> + Send + 'static,
+        is_change: fn(&[u8]) -> bool,
+        f: impl Fn() + Send + 'static,
+    ) {
+        let spawned = std::thread::Builder::new().name("hut-net-change".into()).spawn(move || {
+            let mut buf = vec![0u8; 16 * 1024];
+            let mut delay = REOPEN_DELAY;
+            loop {
+                match open() {
+                    Ok(mut src) => {
+                        delay = REOPEN_DELAY;
+                        loop {
+                            let changed = match src.next(&mut buf, None) {
+                                Ok(Some(n)) => is_change(&buf[..n]),
+                                Ok(None) => false,
+                                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => false,
+                                Err(e) if lost_messages(&e) => {
+                                    tracing::warn!(socket = name, "routing messages were lost: taking it for a network change");
+                                    true
+                                }
+                                Err(e) => {
+                                    tracing::warn!(socket = name, error = %e, "the routing socket failed: reopening it");
+                                    break;
+                                }
+                            };
+                            if !changed {
+                                continue;
+                            }
+                            let settled = settle(&mut src, &mut buf, is_change, SETTLE, SETTLE_CAP);
+                            tracing::info!(socket = name, "network change: retrying the remote workspaces");
+                            f();
+                            if let Err(e) = settled {
+                                if !lost_messages(&e) {
+                                    tracing::warn!(socket = name, error = %e, "the routing socket failed: reopening it");
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => tracing::warn!(socket = name, error = %e, retry_s = delay.as_secs(), "can't open the routing socket"),
+                }
+                std::thread::sleep(delay);
+                delay = (delay * 2).min(REOPEN_MAX);
+            }
+        });
+        if let Err(e) = spawned {
+            tracing::error!(error = %e, "can't watch network changes: a new network won't retry the remote workspaces at once");
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// A socket that never goes quiet: a message every `every`, every
+        /// one of them a change when `changes` is set.
+        struct Chatty {
+            every: Duration,
+            changes: bool,
+        }
+
+        impl Source for Chatty {
+            fn next(&mut self, buf: &mut [u8], timeout: Option<Duration>) -> std::io::Result<Option<usize>> {
+                if timeout.is_some_and(|t| t < self.every) {
+                    std::thread::sleep(timeout.unwrap());
+                    return Ok(None);
+                }
+                std::thread::sleep(self.every);
+                buf[0] = u8::from(self.changes);
+                Ok(Some(1))
+            }
+        }
+
+        fn change(msg: &[u8]) -> bool {
+            msg[0] == 1
+        }
+
+        /// #11: a constant stream of change messages can't hold the
+        /// callback back past the cap.
+        #[test]
+        fn a_constant_stream_of_changes_settles_by_the_cap() {
+            let mut src = Chatty { every: Duration::from_millis(20), changes: true };
+            let started = Instant::now();
+            settle(&mut src, &mut [0u8; 8], change, Duration::from_millis(200), Duration::from_millis(600)).unwrap();
+            let took = started.elapsed();
+            assert!(took >= Duration::from_millis(550) && took < Duration::from_millis(900), "{took:?}");
+        }
+
+        /// Route churn (messages that aren't interface or address changes)
+        /// is read but doesn't extend the wait: the burst settles as soon
+        /// as its changes go quiet.
+        #[test]
+        fn messages_that_are_not_changes_do_not_extend_the_wait() {
+            let mut src = Chatty { every: Duration::from_millis(20), changes: false };
+            let started = Instant::now();
+            settle(&mut src, &mut [0u8; 8], change, Duration::from_millis(200), Duration::from_secs(5)).unwrap();
+            let took = started.elapsed();
+            assert!(took >= Duration::from_millis(180) && took < Duration::from_millis(500), "{took:?}");
+        }
+
+        #[test]
+        fn the_shipped_cap_fires_within_three_seconds() {
+            assert!(SETTLE < SETTLE_CAP && SETTLE_CAP <= Duration::from_secs(3));
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod platform {
-    use std::io::Read;
-    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::fd::FromRawFd;
     use std::ptr::NonNull;
-    use std::time::Duration;
 
     use block2::RcBlock;
     use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification};
     use objc2_foundation::NSNotification;
 
-    /// How long the routing socket must be quiet before a burst of messages
-    /// counts as one change.
-    const SETTLE: Duration = Duration::from_millis(750);
+    use super::watch;
 
     /// Call `f` on the main thread each time the Mac wakes from sleep.
     pub fn on_wake(f: impl Fn() + Send + Sync + 'static) {
-        let block = RcBlock::new(move |_: NonNull<NSNotification>| f());
+        let block = RcBlock::new(move |_: NonNull<NSNotification>| {
+            tracing::info!("the Mac woke from sleep");
+            f()
+        });
         let center = NSWorkspace::sharedWorkspace().notificationCenter();
         // SAFETY: the name is AppKit's constant; no object filter and no
         // queue, so the block runs on the thread that posts the
@@ -70,34 +275,17 @@ mod platform {
     /// Call `f` on a background thread after each change to the machine's
     /// interfaces or addresses.
     pub fn on_network_change(f: impl Fn() + Send + 'static) {
+        watch::spawn("PF_ROUTE", open, is_change, f);
+    }
+
+    fn open() -> std::io::Result<watch::Socket> {
         // SAFETY: plain socket(2); the fd is owned by the `File` below.
         let fd = unsafe { libc::socket(libc::PF_ROUTE, libc::SOCK_RAW, libc::AF_UNSPEC) };
         if fd < 0 {
-            eprintln!("[remote] no routing socket, network changes won't retry: {}", std::io::Error::last_os_error());
-            return;
+            return Err(std::io::Error::last_os_error());
         }
         // SAFETY: `fd` is a fresh socket nobody else owns.
-        let mut socket = unsafe { std::fs::File::from_raw_fd(fd) };
-        let spawned = std::thread::Builder::new().name("hut-net-change".into()).spawn(move || {
-            let mut buf = [0u8; 2048];
-            loop {
-                match socket.read(&mut buf) {
-                    Ok(n) if is_change(&buf[..n]) => {
-                        settle(&mut socket, &mut buf);
-                        f();
-                    }
-                    Ok(_) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(e) => {
-                        eprintln!("[remote] routing socket closed, network changes won't retry: {e}");
-                        return;
-                    }
-                }
-            }
-        });
-        if let Err(e) = spawned {
-            eprintln!("[remote] can't watch network changes: {e}");
-        }
+        Ok(watch::Socket(unsafe { std::fs::File::from_raw_fd(fd) }))
     }
 
     /// A routing message about an interface or its addresses (the rest are
@@ -108,22 +296,74 @@ mod platform {
             t == libc::RTM_NEWADDR || t == libc::RTM_DELADDR || t == libc::RTM_IFINFO
         })
     }
+}
 
-    /// Read and drop messages until the socket has been quiet for `SETTLE`.
-    fn settle(socket: &mut std::fs::File, buf: &mut [u8]) {
-        let mut poll = libc::pollfd { fd: socket.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-        // SAFETY: one valid pollfd for the socket this thread owns.
-        while unsafe { libc::poll(&mut poll, 1, SETTLE.as_millis() as libc::c_int) } > 0 {
-            if socket.read(buf).is_err() {
-                return;
-            }
+#[cfg(target_os = "linux")]
+mod platform {
+    use std::os::fd::FromRawFd;
+
+    use super::watch;
+
+    /// No sleep notification without D-Bus (see the module comment).
+    pub fn on_wake(_: impl Fn() + Send + Sync + 'static) {}
+
+    /// Call `f` on a background thread after each change to the machine's
+    /// links or addresses (rtnetlink's link and address groups).
+    pub fn on_network_change(f: impl Fn() + Send + 'static) {
+        watch::spawn("rtnetlink", open, is_change, f);
+    }
+
+    fn open() -> std::io::Result<watch::Socket> {
+        // SAFETY: plain socket(2); the fd is owned by the `File` below,
+        // also on the bind error path.
+        let fd = unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_RAW | libc::SOCK_CLOEXEC, libc::NETLINK_ROUTE) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
         }
+        // SAFETY: `fd` is a fresh socket nobody else owns.
+        let socket = unsafe { std::fs::File::from_raw_fd(fd) };
+        // SAFETY: an all-zero sockaddr_nl is valid; the fields set below
+        // are the family and the multicast groups.
+        let mut addr: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+        addr.nl_family = libc::AF_NETLINK as libc::sa_family_t;
+        addr.nl_groups = (libc::RTMGRP_LINK | libc::RTMGRP_IPV4_IFADDR | libc::RTMGRP_IPV6_IFADDR) as u32;
+        // SAFETY: `addr` is a sockaddr_nl of the size passed.
+        let bound = unsafe {
+            libc::bind(
+                fd,
+                std::ptr::addr_of!(addr).cast::<libc::sockaddr>(),
+                std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t,
+            )
+        };
+        if bound < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(watch::Socket(socket))
+    }
+
+    /// A datagram holding a link or address message: each `nlmsghdr` is a
+    /// u32 length and a u16 type, in host order, 4-byte aligned.
+    fn is_change(msg: &[u8]) -> bool {
+        let mut at = 0;
+        while at + 6 <= msg.len() {
+            let len = u32::from_ne_bytes([msg[at], msg[at + 1], msg[at + 2], msg[at + 3]]) as usize;
+            let kind = u16::from_ne_bytes([msg[at + 4], msg[at + 5]]);
+            if matches!(kind, libc::RTM_NEWLINK | libc::RTM_DELLINK | libc::RTM_NEWADDR | libc::RTM_DELADDR) {
+                return true;
+            }
+            if len < 16 {
+                return false;
+            }
+            at += (len + 3) & !3;
+        }
+        false
     }
 }
 
-/// Elsewhere there is no sleep notification or routing socket to watch;
-/// sessions recover on their own timers.
-#[cfg(not(target_os = "macos"))]
+/// Elsewhere (a phone: `on_foreground` below is its wake) there is no sleep
+/// notification or routing socket to watch; sessions recover on their own
+/// timers.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 mod platform {
     pub fn on_wake(_: impl Fn() + Send + Sync + 'static) {}
     pub fn on_network_change(_: impl Fn() + Send + 'static) {}
