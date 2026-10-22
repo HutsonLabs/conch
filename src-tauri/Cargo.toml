@@ -69,6 +69,11 @@ ignore = "0.4"
 sha2 = "0.11.0"
 rand = "0.10.2"
 tokio-rustls = "0.26.4"
+# The app's own log (src/applog.rs): what the remote sessions, the SSH pool
+# and hut-client (which already logs through `tracing`) did, kept in
+# `<logs>/app.log` so a workspace that wedged leaves a trace (#17). Already
+# in the graph through hut-client.
+tracing = "0.1"
 
 # Desktop only: local shells (portable-pty, and hut-core's local pty), `th web`
 # (axum, and the ui/ it embeds with include_dir), the updater, the quick

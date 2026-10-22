@@ -413,6 +413,10 @@ impl Sessions {
             .or_insert_with(|| {
                 let mut config = ClientConfig::new(identifier(conn));
                 config.timing = self.timing;
+                // The log lines come through `subscribe_logs` instead (the
+                // pumper's), so a fresh daemon's backlog can't push a
+                // `State` change out of the event queue (#16).
+                config.server_log_events = false;
                 let client = Arc::new(RemoteClient::new((self.transport_for)(conn), config));
                 client.set_rehydrator(Arc::new(rehydrate));
                 let emit = self.install_hook(conn);
@@ -831,6 +835,8 @@ pub async fn remote_remedy(sessions: tauri::State<'_, Sessions>, request: tauri:
 /// One workspace's `RemoteClient` and what the app shows of it.
 struct Session {
     conn_json: Value,
+    /// The conn's `host`, for the app log's lines about this session.
+    host: String,
     client: Arc<RemoteClient>,
     /// Held by whoever runs a first connect (the first command, or a Retry
     /// of a first connect that failed); every other command waits on it.
@@ -889,6 +895,7 @@ impl View {
 impl Session {
     fn start(conn_json: Value, client: Arc<RemoteClient>, emit: Emit, relay: Emit) -> Arc<Self> {
         let session = Arc::new(Self {
+            host: conn_json["host"].as_str().unwrap_or_default().to_string(),
             conn_json,
             events: Mutex::new(client.subscribe()),
             handling: Mutex::default(),
@@ -902,15 +909,32 @@ impl Session {
             runtime: tokio::runtime::Handle::current(),
         });
         let mut wake = session.client.subscribe();
+        let mut logs = session.client.subscribe_logs();
         let weak: Weak<Self> = Arc::downgrade(&session);
         let pumper = tokio::spawn(async move {
             loop {
-                match wake.recv().await {
-                    Ok(_) | Err(RecvError::Lagged(_)) => match weak.upgrade() {
-                        Some(session) => session.pump(),
-                        None => return,
+                tokio::select! {
+                    event = wake.recv() => match event {
+                        Ok(_) | Err(RecvError::Lagged(_)) => match weak.upgrade() {
+                            Some(session) => session.pump(),
+                            None => return,
+                        },
+                        Err(RecvError::Closed) => return,
                     },
-                    Err(RecvError::Closed) => return,
+                    // The daemon's log, kept for "Show server log" as it
+                    // comes. A burst too long for the channel loses lines,
+                    // never a state change: those ride the other queue.
+                    line = logs.recv() => {
+                        let line = match line {
+                            Ok(line) => line,
+                            Err(RecvError::Lagged(n)) => format!("[term.hut: {n} server log lines were dropped here]"),
+                            Err(RecvError::Closed) => return,
+                        };
+                        match weak.upgrade() {
+                            Some(session) => session.keep_log(line),
+                            None => return,
+                        }
+                    }
                 }
             }
         });
@@ -978,10 +1002,11 @@ impl Session {
     }
 
     /// Handle every client event so far, in order: the chip's state, the
-    /// incident and restart notes, the server log, and what the server
-    /// pushed. Events the queue overflowed with before they were read are
-    /// lost like events the daemon dropped, so the window is asked to
-    /// re-read.
+    /// incident and restart notes, and what the server pushed. Events the
+    /// queue overflowed with before they were read are lost like events the
+    /// daemon dropped, so the window is asked to re-read, and the chip is
+    /// set from the client's state now, since a lost `State` would leave it
+    /// showing the wrong one until the next change (#16).
     fn pump(&self) {
         let _turn = lock(&self.handling);
         loop {
@@ -990,10 +1015,41 @@ impl Session {
             let next = lock(&self.events).try_recv();
             match next {
                 Ok(event) => self.on_event(event),
-                Err(TryRecvError::Lagged(_)) => self.refresh(),
+                Err(TryRecvError::Lagged(n)) => {
+                    tracing::warn!(host = %self.host, lost = n, "the session's event queue overflowed: re-reading the link state");
+                    self.refresh();
+                    self.resync();
+                }
                 Err(TryRecvError::Empty | TryRecvError::Closed) => return,
             }
         }
+    }
+
+    /// Show what the client says now: after lost events, the only account
+    /// of the link that can't be stale. The connect stage shown stays if
+    /// the state does (the client keeps no stage of its own to re-read).
+    fn resync(&self) {
+        let (state, error) = match self.client.state() {
+            LinkState::Connecting => ("connecting", None),
+            LinkState::Connected => ("connected", None),
+            LinkState::Reconnecting { .. } => ("reconnecting", None),
+            LinkState::Disconnected => ("disconnected", self.client.error()),
+        };
+        let status = {
+            let view = lock(&self.view);
+            if view.state == state { view.status } else { None }
+        };
+        self.show(state, status, error);
+    }
+
+    /// One of the daemon's log lines, for "Show server log": the newest
+    /// `LOG_LINES` are kept.
+    fn keep_log(&self, line: String) {
+        let mut log = lock(&self.log);
+        if log.len() == LOG_LINES {
+            log.pop_front();
+        }
+        log.push_back(line);
     }
 
     /// `remote://refresh {conn}`: events from this host were lost.
@@ -1025,13 +1081,9 @@ impl Session {
                 (self.emit)("remote://restarted", json!({ "conn": self.conn_json, "rehydrated": rehydrated }));
                 self.refresh();
             }
-            ClientEvent::ServerLog(line) => {
-                let mut log = lock(&self.log);
-                if log.len() == LOG_LINES {
-                    log.pop_front();
-                }
-                log.push_back(line);
-            }
+            // Only from a client that still sends its log as events; the
+            // app's read it through `subscribe_logs`.
+            ClientEvent::ServerLog(line) => self.keep_log(line),
             ClientEvent::Reconnected | ClientEvent::RehydrationFailed { .. } | ClientEvent::RequestTimedOut { .. } => {}
             // Only from a client with no event sink: the app's all have
             // one, straight to `relay`.
@@ -3294,7 +3346,10 @@ mod tests {
             tx.send(ClientEvent::ServerEvent { name: "fs://changed".into(), payload: json!({ "root": "/r", "dirs": [format!("/r/{i}")] }) }).unwrap();
         }
         session.pump();
-        let emitted = events.lock().unwrap().clone();
+        // (The chip is set from the client's state too: the gap may have
+        // held a `State`. That one is the next test's.)
+        let emitted: Vec<(String, Value)> =
+            events.lock().unwrap().iter().filter(|(n, _)| n != "remote://state").cloned().collect();
         let names: Vec<&str> = emitted.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, ["remote://refresh", "fs://changed", "fs://changed"], "{emitted:?}");
         assert_eq!(emitted[0].1, json!({ "conn": { "host": "box" } }));
@@ -3341,6 +3396,33 @@ mod tests {
         let names: Vec<String> = events.lock().unwrap().iter().map(|(n, _)| n.clone()).collect();
         assert_eq!(names, ["remote://refresh", "remote://state"], "the pump goes on");
         assert_eq!(sessions.state(&conn("box"))["state"], "connecting");
+    }
+
+    /// A burst of daemon log lines can't cost the chip a state change
+    /// (#16): a `State(Connected)` lost in a flood of 5000 `ServerLog`
+    /// events still ends with `remote://state` saying `connected`, re-read
+    /// from the client once the pump finds it fell behind.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_state_change_lost_in_a_log_burst_is_re_read_from_the_client() {
+        let home = Home::new();
+        let h = Harness::new(&home);
+        let path = home.path().to_string_lossy().into_owned();
+        h.sessions.call(&conn("box"), "fs_list", json!({ "path": path })).await.expect("connected");
+        let (session, tx) = fed_session(&h.sessions, &conn("box"), 4096);
+        // What the window believes after an outage the link has since
+        // recovered from.
+        session.show("disconnected", None, None);
+        for i in 0..100 {
+            tx.send(ClientEvent::ServerLog(format!("before {i}"))).unwrap();
+        }
+        tx.send(ClientEvent::State(LinkState::Connected)).unwrap();
+        for i in 0..4900 {
+            tx.send(ClientEvent::ServerLog(format!("after {i}"))).unwrap();
+        }
+        session.pump();
+        let last = h.events("remote://state").last().cloned().expect("a state");
+        assert_eq!(last["state"], "connected", "{last}");
+        assert_eq!(h.sessions.state(&conn("box"))["state"], "connected");
     }
 
     /// A fresh daemon that replaced a dead one knows nothing of what the
