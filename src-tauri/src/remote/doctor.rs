@@ -24,7 +24,7 @@ use russh::{Channel, ChannelMsg};
 use serde::Serialize;
 
 use super::install::{self, InstallOptions};
-use crate::ssh::{quote_arg as q, SshConn, SshManager};
+use crate::ssh::{quote_arg as q, Closing, SshConn, SshManager};
 
 /// The daemon identifier doctor's proxy uses: its own, so a check never
 /// replaces a workspace's daemon, and each run replaces the last one's.
@@ -149,7 +149,7 @@ pub fn run(ssh: &SshManager, conn: &SshConn, opts: &InstallOptions) -> Report {
 
 /// Spawn, handshake, ping and read, over the proxy's exec channel.
 async fn session_checks(channel: Channel<Msg>, mut report: Report) -> Report {
-    let mut session = Session { channel, decoder: FrameDecoder::new(), next_id: 1, max_received: 0 };
+    let mut session = Session { channel: Closing::new(channel), decoder: FrameDecoder::new(), next_id: 1, max_received: 0 };
 
     // Spawn: the proxy answers at all. A proxy that exits first says why in
     // its exit status (`hut_proto::proxy_exit`).
@@ -211,8 +211,13 @@ async fn session_checks(channel: Channel<Msg>, mut report: Report) -> Report {
 /// The client end of one proxy connection: framed envelopes over the exec
 /// channel's stdin/stdout. The proxy's stderr carries the server log, which
 /// doctor doesn't need.
+///
+/// The channel is closed however the run ends: every failed check returns
+/// early, and those returns used to skip `close()` and leave the channel open
+/// on the host (counting against its MaxSessions) for as long as the pooled
+/// connection lived.
 struct Session {
-    channel: Channel<Msg>,
+    channel: Closing,
     decoder: FrameDecoder,
     next_id: u32,
     max_received: u32,
@@ -275,7 +280,35 @@ impl Session {
 
     /// End the connection; the proxy exits on EOF and the daemon idles out.
     async fn close(self) {
-        let _ = self.channel.eof().await;
-        let _ = self.channel.close().await;
+        let channel = self.channel.keep();
+        let _ = channel.eof().await;
+        let _ = channel.close().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ssh::test_server::{eventually, TestServer};
+
+    /// A check that fails returns early; the proxy channel must be closed on
+    /// the host all the same, not left counting against MaxSessions (#15).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_check_closes_the_proxy_channel() {
+        let server = TestServer::start(10).await;
+        let conn = server.conn();
+        let ssh = std::sync::Arc::new(SshManager::default());
+        let (s, c) = (ssh.clone(), conn.clone());
+        let command = format!("{} proxy --identifier {IDENTIFIER}", q("/opt/hut-server"));
+        let channel = tokio::task::spawn_blocking(move || s.exec_stream(&c, &command)).await.unwrap().unwrap();
+        assert_eq!(server.stats.channels(), 1);
+
+        let report = session_checks(channel, Report::new()).await;
+        assert!(!report.ok);
+        assert_eq!(report.checks.last().map(|c| c.check), Some(Check::Spawn));
+        assert!(
+            eventually(Duration::from_secs(2), || server.stats.channels() == 0).await,
+            "the failed doctor run left its channel open"
+        );
     }
 }

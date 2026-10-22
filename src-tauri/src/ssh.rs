@@ -649,11 +649,28 @@ impl Drop for Closing {
 pub(crate) const EXEC_DEADLINE: Duration = Duration::from_secs(30);
 
 /// Why `SshManager::open_exec` has no channel: the host couldn't be dialed,
-/// or the connection is up and the channel (or its exec) was refused.
+/// the connection is up and the channel (or its exec) failed, or the host
+/// refused to open a channel at all, even on a fresh connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExecOpenError {
     Dial(String),
     Channel(String),
+    /// sshd answered the channel open with a failure (administratively
+    /// prohibited, resource shortage) on a connection dialed just for this
+    /// attempt, so it isn't a stale session: almost always sshd's
+    /// `MaxSessions` (10 by default), which every terminal on the host
+    /// counts against. Retrying won't help; raising it on the host will.
+    Refused(String),
+}
+
+/// The text of a refused channel open, naming the likely cause and the fix.
+fn refused_message(why: &str) -> String {
+    format!(
+        "the host refused a new SSH channel ({why}) even on a fresh connection. \
+         Its sshd is probably at MaxSessions (10 by default; each terminal on the \
+         host takes one): close some terminals, or raise MaxSessions in the host's \
+         sshd_config and reload sshd."
+    )
 }
 
 /// A remote PTY's reader: hand every byte of output to `emit` until the
@@ -691,11 +708,22 @@ async fn pump_pty(
     lost
 }
 
-/// Open a session channel on `handle` and start `cmd` on it.
+/// Open a session channel on `handle` and start `cmd` on it. A refused open
+/// is `Refused` (the caller decides whether a fresh connection makes it
+/// final); anything else is `Channel`.
+///
+/// The channel is closed if `exec` fails, or if this future is dropped half
+/// way — the hut-server client drops a connect attempt at its deadline, and
+/// a channel opened just before that used to stay open on the host for the
+/// life of the connection.
 async fn exec_on(handle: &Handle<Client>, cmd: &str) -> Result<Channel<client::Msg>, ExecOpenError> {
-    let channel = handle.channel_open_session().await.map_err(|e| ExecOpenError::Channel(e.to_string()))?;
+    let channel = handle.channel_open_session().await.map_err(|e| match e {
+        russh::Error::ChannelOpenFailure(why) => ExecOpenError::Refused(format!("{why:?}")),
+        e => ExecOpenError::Channel(e.to_string()),
+    })?;
+    let channel = Closing::new(channel);
     channel.exec(true, cmd).await.map_err(|e| ExecOpenError::Channel(e.to_string()))?;
-    Ok(channel)
+    Ok(channel.keep())
 }
 
 #[derive(Default)]
@@ -802,11 +830,8 @@ impl SshManager {
         let exit_event = format!("pty://exit/{term_id}");
         block_on(async {
             let link = self.connection(conn).await?;
-            let channel = link
-                .handle
-                .channel_open_session()
-                .await
-                .map_err(|e| e.to_string())?;
+            // Closed if the PTY request, the attach command or the exec fails.
+            let channel = Closing::new(link.handle.channel_open_session().await.map_err(|e| e.to_string())?);
             channel
                 .request_pty(
                     true,
@@ -848,7 +873,7 @@ impl SshManager {
             };
             channel.exec(true, cmd).await.map_err(|e| e.to_string())?;
 
-            let (read, write) = channel.split();
+            let (read, write) = channel.keep().split();
             let write: PtyWriter = Arc::new(Mutex::new(Some(Arc::new(write))));
             // Reader task: forward raw remote bytes to the webview, then emit the
             // replaced/exited signal keyed by generation (frontend filters stale).
@@ -933,13 +958,9 @@ impl SshManager {
     ) -> Result<russh::Channel<client::Msg>, String> {
         block_on(async {
             let link = self.connection(conn).await?;
-            let channel = link
-                .handle
-                .channel_open_session()
-                .await
-                .map_err(|e| e.to_string())?;
+            let channel = Closing::new(link.handle.channel_open_session().await.map_err(|e| e.to_string())?);
             channel.exec(true, cmd).await.map_err(|e| e.to_string())?;
-            Ok(channel)
+            Ok(channel.keep())
         })
     }
 
@@ -949,10 +970,19 @@ impl SshManager {
     ///
     /// With `stall`, a pooled connection that can't open the channel within
     /// it is taken for one whose link went silent (a laptop that slept, a
-    /// cut): it is evicted (its kill fires and a disconnect goes out, so
-    /// every channel on it ends and the server frees them), and the channel
-    /// is opened on a fresh dial instead. The keepalives would only notice
-    /// after ~25 s, far past a reconnect attempt's budget.
+    /// cut). The keepalives would only notice after ~25 s, far past a
+    /// reconnect attempt's budget.
+    ///
+    /// A pooled connection that fails to open the channel outright is no
+    /// better: a refused open is most often sshd's MaxSessions, reached by a
+    /// session that has collected terminals and leaked channels, and reusing
+    /// it failed the same way on every attempt (a "Retry" forever). So on a
+    /// stall or any failure, the connection is evicted once per call (its
+    /// kill fires and a disconnect goes out, so every channel on it ends and
+    /// the server frees them — the terminals on it go `lost` and re-attach
+    /// on the new one) and the channel is opened on a fresh dial. If that
+    /// one refuses too, it's the host's limit, not a stale session:
+    /// `Refused`, with a message naming MaxSessions.
     ///
     /// The channel comes back with its connection's kill signal: the proxy's
     /// reader and writer select on it (`remote::transport::wire`).
@@ -963,15 +993,20 @@ impl SshManager {
         stall: Option<Duration>,
     ) -> Result<(Channel<client::Msg>, Kill), ExecOpenError> {
         let link = self.connection(conn).await.map_err(ExecOpenError::Dial)?;
-        let Some(stall) = stall else {
-            return exec_on(&link.handle, cmd).await.map(|c| (c, link.kill));
+        let opened = match stall {
+            None => exec_on(&link.handle, cmd).await.ok(),
+            Some(stall) => tokio::time::timeout(stall, exec_on(&link.handle, cmd)).await.ok().and_then(Result::ok),
         };
-        if let Ok(opened) = tokio::time::timeout(stall, exec_on(&link.handle, cmd)).await {
-            return opened.map(|c| (c, link.kill));
+        if let Some(channel) = opened {
+            return Ok((channel, link.kill));
         }
         self.evict(conn, &link);
         let fresh = self.connection(conn).await.map_err(ExecOpenError::Dial)?;
-        exec_on(&fresh.handle, cmd).await.map(|c| (c, fresh.kill))
+        match exec_on(&fresh.handle, cmd).await {
+            Ok(channel) => Ok((channel, fresh.kill)),
+            Err(ExecOpenError::Refused(why)) => Err(ExecOpenError::Refused(refused_message(&why))),
+            Err(e) => Err(e),
+        }
     }
 
     /// Let go of `link`'s connection if it is still the one pooled for
@@ -1040,7 +1075,7 @@ impl SshManager {
         let data = std::fs::read(local).map_err(|e| format!("sftp: reading {}: {e}", local.display()))?;
         block_on(async {
             let handle = self.connection(conn).await?.handle;
-            let mut channel = handle.channel_open_session().await.map_err(|e| format!("sftp: {e}"))?;
+            let mut channel = Closing::new(handle.channel_open_session().await.map_err(|e| format!("sftp: {e}"))?);
             channel.request_subsystem(true, "sftp").await.map_err(|e| format!("sftp: {e}"))?;
             loop {
                 match tokio::time::timeout(UPLOAD_REPLY_TIMEOUT, channel.wait()).await {
@@ -1053,7 +1088,7 @@ impl SshManager {
                     Err(_) => return Err("sftp: no answer to the subsystem request".to_string()),
                 }
             }
-            let sftp = tokio::time::timeout(UPLOAD_REPLY_TIMEOUT, russh_sftp::client::SftpSession::new(channel.into_stream()))
+            let sftp = tokio::time::timeout(UPLOAD_REPLY_TIMEOUT, russh_sftp::client::SftpSession::new(channel.keep().into_stream()))
                 .await
                 .map_err(|_| "sftp: no answer to the SFTP handshake".to_string())?
                 .map_err(|e| format!("sftp: {e}"))?;
@@ -1072,7 +1107,7 @@ impl SshManager {
         let (_, name) = split_posix(remote);
         block_on(async {
             let handle = self.connection(conn).await?.handle;
-            let mut channel = handle.channel_open_session().await.map_err(|e| format!("scp: {e}"))?;
+            let mut channel = Closing::new(handle.channel_open_session().await.map_err(|e| format!("scp: {e}"))?);
             channel.exec(true, format!("scp -t {}", shell_quote(remote))).await.map_err(|e| format!("scp: {e}"))?;
             let mut replies = ScpReplies::default();
             replies.next(&mut channel).await?;
@@ -2292,6 +2327,8 @@ mod exec_fold_tests {
 ///   `exit <n>`     exit-status n, EOF, close
 ///   `sleep`        accepted, never answered (a wedged tmux, a hung FS)
 ///   `die`          the server drops the TCP connection mid-command
+///   `… proxy --identifier doctor`
+///                  garbage instead of frames, channel left open
 ///   anything else  accepted and left running (a shell on a PTY)
 ///
 /// The client side runs from a private HostStore (`use_app_dir`, once per
@@ -2517,6 +2554,11 @@ pub(crate) mod test_server {
             if cmd == "die" {
                 return Err(russh::Error::Disconnect);
             }
+            if cmd.ends_with(" proxy --identifier doctor") {
+                // Not a hut-server: bytes no frame decoder accepts (a length
+                // prefix past MAX_FRAME_LEN), and the channel left open.
+                session.data(channel, bytes::Bytes::from_static(&[0xff; 8]))?;
+            }
             Ok(())
         }
     }
@@ -2665,6 +2707,60 @@ mod pool_tests {
         let (m, c) = (mgr.clone(), conn.clone());
         let out = tokio::spawn(async move { m.exec_inner(&c, "die", EXEC_DEADLINE).await }).await.unwrap();
         assert!(out.is_err(), "{out:?}");
+    }
+
+    /// Open a shell channel on the pooled connection, as a terminal does, and
+    /// pump it: the reader's `lost` comes back through the handle.
+    async fn terminal(mgr: &SshManager, conn: &SshConn) -> tokio::task::JoinHandle<bool> {
+        let link = mgr.connection(conn).await.unwrap();
+        let channel = link.handle.channel_open_session().await.unwrap();
+        channel.exec(true, "exec \"$SHELL\" -l").await.unwrap();
+        let (read, write) = channel.split();
+        let slot: PtyWriter = Arc::new(Mutex::new(Some(Arc::new(write))));
+        tokio::spawn(pump_pty(read, link.kill, slot, |_| {}))
+    }
+
+    /// MaxSessions=2, two terminals up, and the proxy needs a channel (#15):
+    /// the open is refused on the pooled connection, which is evicted (its
+    /// terminals go `lost`, to re-attach), and the proxy gets its channel on
+    /// a fresh TCP connection instead of failing "Retry" forever.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refused_channel_evicts_and_redials_once() {
+        let server = TestServer::start(2).await;
+        let (mgr, conn) = (Arc::new(SshManager::default()), server.conn());
+        let a = terminal(&mgr, &conn).await;
+        let b = terminal(&mgr, &conn).await;
+        assert_eq!(server.stats.channels(), 2);
+
+        let (m, c) = (mgr.clone(), conn.clone());
+        let opened = tokio::spawn(async move { m.open_exec(&c, "hut-server proxy", Some(Duration::from_secs(5))).await })
+            .await
+            .unwrap();
+        let (channel, _kill) = opened.expect("the proxy channel on a fresh connection");
+        assert_eq!(server.stats.refused(), 1);
+        assert_eq!(server.stats.dials(), 2, "no fresh connection was dialed");
+        for t in [a, b] {
+            let lost = tokio::time::timeout(Duration::from_secs(1), t).await.expect("a terminal outlived the eviction");
+            assert!(lost.unwrap());
+        }
+        assert!(eventually(Duration::from_secs(2), || server.stats.conns() == 1).await, "the evicted connection stayed open");
+        drop(channel);
+    }
+
+    /// Refused again on the fresh connection: the host's limit, reported as
+    /// such (a Fixable error naming MaxSessions in transport.rs), not retried.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_channel_refused_on_a_fresh_connection_names_max_sessions() {
+        let server = TestServer::start(0).await;
+        let (mgr, conn) = (Arc::new(SshManager::default()), server.conn());
+        let (m, c) = (mgr.clone(), conn.clone());
+        let opened = tokio::spawn(async move { m.open_exec(&c, "hut-server proxy", None).await }).await.unwrap();
+        match opened {
+            Err(ExecOpenError::Refused(why)) => assert!(why.contains("MaxSessions"), "{why}"),
+            Err(other) => panic!("expected Refused, got {other:?}"),
+            Ok(_) => panic!("expected Refused, got a channel"),
+        }
+        assert_eq!(server.stats.dials(), 2);
     }
 
     /// Without a pooled connection, a probe seeds the pool.

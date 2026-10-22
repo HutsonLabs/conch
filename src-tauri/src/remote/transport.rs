@@ -143,6 +143,13 @@ impl Transport for SshTransport {
                 ExecOpenError::Channel(why) => RemoteError::new(Stage::Spawn, Kind::Transient, Remedy::Retry)
                     .with_status(ConnectStatus::StartingProxy)
                     .with_detail(format!("opening the proxy channel: {why}")),
+                // Refused on a connection dialed for this very attempt (open_exec
+                // evicts and redials once): the host's sshd limit, MaxSessions.
+                // A Retry would fail the same way forever, so it's Fixable, on
+                // the host.
+                ExecOpenError::Refused(why) => RemoteError::new(Stage::Spawn, Kind::Fixable, Remedy::OpenTerminalOnHost)
+                    .with_status(ConnectStatus::StartingProxy)
+                    .with_detail(format!("opening the proxy channel: {why}")),
             })?;
             Ok(wire(channel, kill, Forget { cache: self.binary.clone(), binary }))
         })
