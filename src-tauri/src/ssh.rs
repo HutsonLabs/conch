@@ -24,7 +24,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use russh::client::{self, AuthResult, ChannelOpenHandle, Handle, Session};
 #[cfg(desktop)]
@@ -323,6 +323,40 @@ impl Drop for Pooled {
     }
 }
 
+/// How long a failed dial answers for the callers that queued behind it.
+///
+/// Launch sends about five callers at a host at once (the PTY spawn, the
+/// tmux probe, the install's connect, a ports scan, git). With the host
+/// blackholed, the first dials for CONNECT_TIMEOUT and fails; each of the
+/// others then took the gate, found the pool empty and dialed another
+/// CONNECT_TIMEOUT of its own, so the last one waited ~50 s — long enough for
+/// the tmux probe to give up on the host and the reconnect card to sit in
+/// "trying" far past its schedule. A caller that waited on an attempt which
+/// failed while it waited, moments ago, gets that attempt's answer instead.
+const SHARED_FAILURE: Duration = Duration::from_secs(3);
+
+/// One host's connect gate: whoever holds `lock` is the only one dialing it,
+/// and `failed` is the last dial through it that failed (see SHARED_FAILURE).
+#[derive(Default)]
+struct Gate {
+    lock: tokio::sync::Mutex<()>,
+    failed: Mutex<Option<(Instant, DialFailure)>>,
+}
+
+impl Gate {
+    /// The failure a caller that queued at `queued` waited on, if that dial
+    /// failed after it queued and recently.
+    fn shared_failure(&self, queued: Instant) -> Option<DialFailure> {
+        let failed = self.failed.lock().unwrap();
+        let (at, why) = failed.as_ref()?;
+        (*at >= queued && at.elapsed() < SHARED_FAILURE).then(|| why.clone())
+    }
+
+    fn record(&self, outcome: Option<&DialFailure>) {
+        *self.failed.lock().unwrap() = outcome.map(|f| (Instant::now(), f.clone()));
+    }
+}
+
 /// A pooled connection as a caller gets it: the handle to open channels on,
 /// and the kill signal those channels' readers select on.
 #[derive(Clone)]
@@ -609,7 +643,7 @@ pub struct SshManager {
     // dropped while a dial held it let the next caller make a fresh one and
     // dial in parallel, and the loser's session was orphaned (kept alive by
     // its channels).
-    gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    gates: Mutex<HashMap<String, Arc<Gate>>>,
     // Local IdeServer port, baked into each connection's Handler so reverse
     // forwarded channels bridge to it. Set once at startup (0 = unset).
     ide_port: AtomicU16,
@@ -1011,19 +1045,30 @@ impl SshManager {
             return Ok(link);
         }
         // Only one connect per host at a time. Everyone else queues here and
-        // then finds the finished handle in the pool on the re-check below.
+        // then finds the finished handle in the pool on the re-check below —
+        // or, when the dial they waited on failed, that failure.
         let gate = self.gate(&key);
-        let _held = gate.lock().await;
+        let queued = Instant::now();
+        let _held = gate.lock.lock().await;
         if let Some(link) = self.pooled(&key) {
             authenticating();
             return Ok(link);
         }
+        if let Some(failed) = gate.shared_failure(queued) {
+            return Err(failed);
+        }
         let r = resolve(conn);
-        let (handle, _) = self
-            .dial(&r, HostKeyPolicy::Strict, authenticating)
-            .await
-            .map_err(|diagnosis| DialFailure { message: diagnosis.message(&r), diagnosis })?;
-        Ok(self.insert(&key, handle))
+        match self.dial(&r, HostKeyPolicy::Strict, authenticating).await {
+            Ok((handle, _)) => {
+                gate.record(None);
+                Ok(self.insert(&key, handle))
+            }
+            Err(diagnosis) => {
+                let failed = DialFailure { message: diagnosis.message(&r), diagnosis };
+                gate.record(Some(&failed));
+                Err(failed)
+            }
+        }
     }
 
     // Pool a freshly dialed handle and announce it. Called with the host's
@@ -1040,9 +1085,9 @@ impl SshManager {
 
     // The per-host connect gate: whoever holds it is the only one dialing
     // that host.
-    fn gate(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+    fn gate(&self, key: &str) -> Arc<Gate> {
         let mut gates = self.gates.lock().unwrap();
-        gates.entry(key.to_string()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone()
+        gates.entry(key.to_string()).or_default().clone()
     }
 
     // A pooled connection for this key, if it's still open. A dead one is
@@ -1207,10 +1252,13 @@ impl SshManager {
         };
         let diagnosis = block_on(async {
             let key = conn.key();
+            // The probe always dials: it is the modal's re-check after a fix,
+            // so a shared failure (SHARED_FAILURE) would only be stale here.
             let gate = self.gate(&key);
-            let _held = gate.lock().await;
+            let _held = gate.lock.lock().await;
             match self.dial(&r, policy, || {}).await {
                 Ok((handle, method)) => {
+                    gate.record(None);
                     if self.pooled(&key).is_none() {
                         self.insert(&key, handle);
                     } else {
@@ -1325,7 +1373,7 @@ impl SshManager {
 // turns into a single named cause plus a single fix button. Each failure the
 // auth path can produce gets its own variant, so the UI never has to guess a
 // cause by pattern-matching an error string.
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, Clone)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Diagnosis {
     Ok { method: String },
@@ -1369,6 +1417,7 @@ impl Diagnosis {
 
 /// A failed `connect_reporting`: the diagnosis to branch on, and the
 /// one-line message the command path would have reported.
+#[derive(Clone)]
 pub struct DialFailure {
     pub diagnosis: Diagnosis,
     pub message: String,
@@ -2448,6 +2497,45 @@ mod pool_tests {
             eventually(Duration::from_secs(2), || server.stats.conns() == 1).await,
             "the probe's own connection was left open"
         );
+    }
+
+    /// Five callers arriving at once at a host that never answers (#18):
+    /// one dial, and all five have their answer within CONNECT_TIMEOUT —
+    /// not five dials one after another (~50 s).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn callers_queued_behind_a_failed_dial_share_its_failure() {
+        // Accepts TCP, never speaks SSH: the dial stalls to CONNECT_TIMEOUT.
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = silent.local_addr().unwrap().port();
+        let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let a = accepted.clone();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((sock, _)) = silent.accept().await {
+                a.fetch_add(1, Ordering::SeqCst);
+                held.push(sock);
+            }
+        });
+        let conn = SshConn { host: "127.0.0.1".into(), user: Some("nobody".into()), port: Some(port) };
+        let mgr = Arc::new(SshManager::default());
+        let started = Instant::now();
+        let callers: Vec<_> = (0..5)
+            .map(|_| {
+                let (m, c) = (mgr.clone(), conn.clone());
+                tokio::spawn(async move { m.connection(&c).await.map(|_| ()) })
+            })
+            .collect();
+        for caller in callers {
+            let out = caller.await.unwrap();
+            assert!(out.is_err());
+        }
+        let took = started.elapsed();
+        assert!(took < CONNECT_TIMEOUT + Duration::from_secs(3), "five queued callers took {took:?}");
+        assert_eq!(accepted.load(Ordering::SeqCst), 1, "the queued callers dialed again");
+
+        // Once the failure is old news, the next caller dials afresh.
+        assert!(mgr.gate(&conn.key()).shared_failure(started).is_some());
+        assert!(mgr.gate(&conn.key()).shared_failure(Instant::now()).is_none());
     }
 
     /// Without a pooled connection, a probe seeds the pool.
