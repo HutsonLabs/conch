@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use hut_proto::heartbeat::{
     Heartbeat, HeartbeatAction, Link, LinkState, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT,
-    INITIAL_CONNECT_TIMEOUT, MAX_MISSED_HEARTBEATS, MAX_RECONNECT_ATTEMPTS,
+    FOREGROUND_MISSED_HEARTBEATS, INITIAL_CONNECT_TIMEOUT, MAX_MISSED_HEARTBEATS, MAX_RECONNECT_ATTEMPTS,
 };
 use hut_proto::{ConnectStatus, Kind, Remedy, RemoteError, Stage};
 
@@ -89,6 +89,55 @@ fn any_traffic_resets_the_count_after_misses() {
     assert_eq!(hb.missed(), 0, "a response to anything proves the link is alive");
     assert_eq!(hb.poll(s(35.999)), HeartbeatAction::Wait);
     assert_eq!(hb.poll(s(36.0)), HeartbeatAction::SendPing);
+}
+
+#[test]
+fn in_the_foreground_three_misses_give_up() {
+    assert_eq!(FOREGROUND_MISSED_HEARTBEATS, 3);
+    let mut hb = Heartbeat::new(s(0.0));
+    hb.set_max_missed(FOREGROUND_MISSED_HEARTBEATS);
+    let mut t = 0.0;
+    for miss in 1..=3 {
+        assert_eq!(hb.poll(s(t + 5.0)), HeartbeatAction::SendPing);
+        let expect = if miss < 3 { HeartbeatAction::Wait } else { HeartbeatAction::Reconnect };
+        assert_eq!(hb.poll(s(t + 10.0)), expect, "timeout of ping #{miss}");
+        t += 10.0;
+    }
+    assert_eq!(t, 30.0, "a half-open link in front of the user is noticed in 30 s, not 50 s");
+}
+
+#[test]
+fn the_miss_limit_changes_mid_count() {
+    // Two misses in the background, then the window comes to the front:
+    // the third miss gives up.
+    let mut hb = Heartbeat::new(s(0.0));
+    for t in [5.0, 10.0, 15.0, 20.0] {
+        hb.poll(s(t));
+    }
+    assert_eq!(hb.missed(), 2);
+    hb.set_max_missed(FOREGROUND_MISSED_HEARTBEATS);
+    assert_eq!(hb.poll(s(25.0)), HeartbeatAction::SendPing);
+    assert_eq!(hb.poll(s(30.0)), HeartbeatAction::Reconnect);
+
+    // Four misses, then to the front: those misses are already enough.
+    let mut hb = Heartbeat::new(s(0.0));
+    for t in [5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0, 40.0] {
+        hb.poll(s(t));
+    }
+    assert_eq!(hb.missed(), 4);
+    hb.set_max_missed(FOREGROUND_MISSED_HEARTBEATS);
+    assert_eq!(hb.poll(s(40.1)), HeartbeatAction::Reconnect);
+
+    // Back to the background before the third: Zed's five again.
+    let mut hb = Heartbeat::new(s(0.0));
+    hb.set_max_missed(FOREGROUND_MISSED_HEARTBEATS);
+    for t in [5.0, 10.0, 15.0, 20.0] {
+        hb.poll(s(t));
+    }
+    hb.set_max_missed(MAX_MISSED_HEARTBEATS);
+    assert_eq!(hb.poll(s(25.0)), HeartbeatAction::SendPing);
+    assert_eq!(hb.poll(s(30.0)), HeartbeatAction::Wait, "three of five");
+    assert_eq!(hb.max_missed(), MAX_MISSED_HEARTBEATS);
 }
 
 #[test]

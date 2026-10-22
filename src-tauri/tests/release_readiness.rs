@@ -147,7 +147,8 @@ fn all_remedies() -> Vec<Remedy> {
     // in the chain (and so documented).
     fn after(r: Remedy) -> Option<Remedy> {
         match r {
-            Remedy::Retry => Some(Remedy::ReinstallServer),
+            Remedy::Retry => Some(Remedy::RestartServer),
+            Remedy::RestartServer => Some(Remedy::ReinstallServer),
             Remedy::ReinstallServer => Some(Remedy::UploadInsteadOfDownload),
             Remedy::UploadInsteadOfDownload => Some(Remedy::SetServerDirectory),
             Remedy::SetServerDirectory => Some(Remedy::OpenTerminalOnHost),
@@ -165,6 +166,7 @@ fn all_remedies() -> Vec<Remedy> {
 fn remedy_label(r: Remedy) -> &'static str {
     match r {
         Remedy::Retry => "Retry",
+        Remedy::RestartServer => "Restart server",
         Remedy::ReinstallServer => "Reinstall server",
         Remedy::UploadInsteadOfDownload => "Upload instead of download",
         Remedy::SetServerDirectory => "Set server directory…",

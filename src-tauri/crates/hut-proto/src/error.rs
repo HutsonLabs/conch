@@ -40,10 +40,22 @@ pub enum Kind {
 }
 
 /// The primary action the UI offers, rendered as a button.
+///
+/// On the wire it is a name inside an `ErrorPayload`'s JSON `RemoteError`,
+/// so a variant added here reaches an older peer as a name it doesn't know.
+/// Such a peer's `ErrorPayload::remote` used to drop the whole error for
+/// it; it now reads an unknown remedy as `CopyDiagnostics` and keeps the
+/// rest (`ErrorPayload::remote`), and a peer older than that still has the
+/// plain `message`. Only the client names `RestartServer` today, in process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Remedy {
     Retry,
+    /// Replace the daemon with a fresh one (#4): it is alive but stuck, so
+    /// Retry would resume the same one. Requests that keep timing out on a
+    /// healthy link, or a session that reached the daemon and still could
+    /// not be resumed.
+    RestartServer,
     ReinstallServer,
     UploadInsteadOfDownload,
     SetServerDirectory,

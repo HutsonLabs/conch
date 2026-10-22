@@ -109,9 +109,18 @@ impl ErrorPayload {
         Self { message: error.detail.clone(), remote_error }
     }
 
-    /// The structured error, if one was sent and it decodes.
+    /// The structured error, if one was sent and it decodes. A remedy this
+    /// build doesn't know (a newer peer's) reads as `CopyDiagnostics`, the
+    /// one every incident offers anyway, rather than losing the stage, kind
+    /// and detail with it.
     pub fn remote(&self) -> Option<RemoteError> {
-        serde_json::from_slice(&self.remote_error).ok()
+        if let Ok(error) = serde_json::from_slice(&self.remote_error) {
+            return Some(error);
+        }
+        let mut value: serde_json::Value = serde_json::from_slice(&self.remote_error).ok()?;
+        let remedy = value.get_mut("remedy").filter(|r| r.is_string())?;
+        *remedy = serde_json::Value::from("copy_diagnostics");
+        serde_json::from_value(value).ok()
     }
 }
 

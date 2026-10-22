@@ -10,7 +10,8 @@
 // envelope with `responding_to` = that id arrives. Every send carries
 // `ack_id` = the highest id received, so each side trims its replay buffer.
 // A `Ping` goes out after 5 s of silence and must be answered within 5 s;
-// five misses in a row, or the stream ending, start a reconnect. A stream of
+// five misses in a row (three while the app is in front, `set_foreground`),
+// or the stream ending, start a reconnect. A stream of
 // events is acknowledged (with a `Ping`) within 5 s of its first unacked
 // event, and after every 256 envelopes, even though its traffic keeps the
 // heartbeat quiet: the daemon holds whatever is unacked. What the
@@ -78,7 +79,8 @@ use std::time::Duration;
 use hut_proto::codec::{encode_frame, FrameDecoder, MAX_FRAME_LEN};
 use hut_proto::envelope::{FlushBufferedMessages, Payload, Ping, Request};
 use hut_proto::heartbeat::{
-    Heartbeat, HeartbeatAction, Link, LinkState, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT, INITIAL_CONNECT_TIMEOUT,
+    Heartbeat, HeartbeatAction, Link, LinkState, FOREGROUND_MISSED_HEARTBEATS, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT,
+    INITIAL_CONNECT_TIMEOUT, MAX_MISSED_HEARTBEATS,
 };
 use hut_proto::hello::{negotiate, Hello, Negotiated, PROTO_VERSION};
 use hut_proto::proxy_exit::{remote_error_for_exit, ProxyExit};
@@ -90,7 +92,7 @@ use hut_proto::replay::{Receipt, ReplayBuffer};
 use hut_proto::{ConnectStatus, Envelope, Kind, Remedy, RemoteError, Stage};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
-use tokio::sync::{broadcast, mpsc, oneshot, Notify};
+use tokio::sync::{broadcast, mpsc, oneshot, watch, Notify};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
@@ -105,6 +107,13 @@ const APP_CAPS: [&str; 6] = ["fs", "search", "git", "watch", "lsp", "agents"];
 /// main loop and runs each request on a thread of its own, so a request
 /// stuck on a stale NFS `stat` or a lock never fails the link.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Request timeouts in a row, with nothing answered in between, after which
+/// the daemon is taken for wedged: its heartbeat is fine but its handlers
+/// are stuck, and only a fresh daemon frees them (#4). From then on a
+/// timeout's error names `Remedy::RestartServer` rather than Retry, which
+/// would resume the same daemon.
+pub const WEDGED_TIMEOUTS: u32 = 3;
 
 /// Default `ClientConfig::long_request_timeout`, for [`LONG_COMMANDS`].
 pub const LONG_REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
@@ -125,6 +134,12 @@ pub const LONG_COMMANDS: [&str; 11] = [
     "create_worktree",
     "remove_worktree",
 ];
+
+/// How long a request may be outstanding before the log says so, once per
+/// request, with its command, wire id and age (#17): a request that hangs
+/// for 30 s and then times out left no trace of what it was waiting on
+/// until then, and one that is answered at 25 s left none at all.
+pub const SLOW_REQUEST: Duration = Duration::from_secs(10);
 
 /// Default `ClientConfig::replay_capacity`. The server acknowledges every
 /// envelope it reads, so only a link that is down for a long time with a
@@ -168,6 +183,27 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// How long a connect abandoned at its attempt's deadline may run on in the
 /// background before it is dropped where it stands (`Shared::open`).
+///
+/// An abandoned `--reconnect` whose proxy starts late on the host can still
+/// pair with the daemon after the attempt that replaced it: the daemon
+/// serves the proxy whose connections reached it last (hut-server's
+/// `take_newest`), and "last" is by arrival there, which the client can't
+/// order. It costs one reconnect and can't wedge, so it is left alone:
+/// - nothing is lost: the client never wrote to the abandoned stream, and
+///   the daemon writes nothing to a connection before its first message, so
+///   whatever the displaced link had in flight is in both replay buffers and
+///   the next attempt's flush resends it;
+/// - the stray is gone in moments: its `Connection` is dropped as soon as
+///   its connect finishes, which closes the channel and ends the proxy;
+///   one whose channel outlived even this wait sends nothing, and the
+///   daemon drops a silent connection after `SILENCE_LIMIT` (15 s), or at
+///   once for the client's next attempt, which arrives after it;
+/// - it can win only once: displaced or closed, it never comes back.
+///
+/// Ordering by an attempt generation the client sends instead would need a
+/// new proxy flag (which an installed older server refuses) and a new
+/// pairing preamble, and would still have to let a second app's first
+/// attempt take over from this one's hundredth.
 const ABANDONED_CONNECT_WAIT: Duration = Duration::from_secs(30);
 
 /// How long a closed link's proxy gets to exit and finish its log stream
@@ -336,6 +372,18 @@ pub enum ClientEvent {
     RequestTimedOut { cmd: String, after: Duration, consecutive: u32 },
 }
 
+/// A request still awaiting its answer (`RemoteClient::outstanding`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutstandingRequest {
+    pub cmd: String,
+    /// Its envelope id in the current daemon session; `None` while it is
+    /// queued (made while not live), or caught in a restart that has not
+    /// resent it yet.
+    pub wire_id: Option<u32>,
+    /// Since the caller made it.
+    pub age: Duration,
+}
+
 /// A request's successful result.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
@@ -423,6 +471,7 @@ impl RemoteClient {
                 events,
                 logs,
                 wake: Notify::new(),
+                restarts: watch::Sender::new(0),
                 inner: Mutex::new(inner),
             }),
         }
@@ -492,6 +541,14 @@ impl RemoteClient {
                 s.lock().incidents.resolve(&s.config.workspace);
                 Err(s.initial_connect_failed(err, true))
             }
+            // Only a resume gives way to Restart server, and a first
+            // connect never resumes; were one to, it is a failed connect
+            // that a Retry repeats.
+            Ok(Err(Failure::Restarted)) => {
+                let err = RemoteError::new(Stage::Session, Kind::Transient, Remedy::Retry)
+                    .with_detail("the connect was abandoned for Restart server");
+                Err(s.initial_connect_failed(err, false))
+            }
             Err(limit) => {
                 s.teardown().await;
                 let showing = s.lock().last_status;
@@ -544,7 +601,8 @@ impl RemoteClient {
             let key = i.next_key;
             i.next_key += 1;
             let (tx, rx) = oneshot::channel();
-            i.pending.insert(key, Pending { cmd: cmd.to_string(), args, tx });
+            let made = s.now();
+            i.pending.insert(key, Pending { cmd: cmd.to_string(), args, tx, made, slow_logged: false });
             if i.live {
                 i.stamp(key);
             } else {
@@ -570,6 +628,27 @@ impl RemoteClient {
     /// escalates (Restart server) when they keep coming.
     pub fn request_timeouts(&self) -> u32 {
         self.shared.lock().timeouts
+    }
+
+    /// Every request awaiting its answer, oldest first: what "Copy
+    /// diagnostics" lists, so a report says what the client was waiting on
+    /// and for how long, not just how many (#17).
+    pub fn outstanding(&self) -> Vec<OutstandingRequest> {
+        let s = &self.shared;
+        let i = s.lock();
+        let now = s.now();
+        let wire: HashMap<u64, u32> = i.by_wire.iter().map(|(id, key)| (*key, *id)).collect();
+        let mut out: Vec<(u64, OutstandingRequest)> = i
+            .pending
+            .iter()
+            .map(|(key, p)| {
+                let age = now.saturating_sub(p.made);
+                (*key, OutstandingRequest { cmd: p.cmd.clone(), wire_id: wire.get(key).copied(), age })
+            })
+            .collect();
+        // Keys are handed out in order, so they sort oldest first.
+        out.sort_unstable_by_key(|(key, _)| *key);
+        out.into_iter().map(|(_, r)| r).collect()
     }
 
     /// Envelopes sent and not yet acknowledged by the server.
@@ -614,6 +693,26 @@ impl RemoteClient {
         s.wake.notify_one();
     }
 
+    /// The app came to the front (`true`) or went behind (`false`) (#14).
+    /// In front, the heartbeat gives up on a silent link after
+    /// [`FOREGROUND_MISSED_HEARTBEATS`] misses (~30 s) instead of Zed's five
+    /// (~50 s): a half-open link is then someone looking at a workspace that
+    /// answers nothing, and the sooner it reconnects the better. Behind,
+    /// nobody is waiting, and a wake or a network change probes the link
+    /// anyway. Applies to the live link at once (misses already counted
+    /// count against the new limit) and to every link after it.
+    pub fn set_foreground(&self, foreground: bool) {
+        let mut i = self.shared.lock();
+        if i.foreground == foreground {
+            return;
+        }
+        i.foreground = foreground;
+        let max = i.max_missed();
+        if let Some(heartbeat) = i.heartbeat.as_mut() {
+            heartbeat.set_max_missed(max);
+        }
+    }
+
     /// The user pressed Retry: a new round of reconnect attempts now. On a
     /// `Connected` link too (#4): the heartbeat can be fine while requests
     /// hang, and a Retry that did nothing there left only an app restart.
@@ -626,9 +725,10 @@ impl RemoteClient {
     /// attempt starts a fresh daemon (killing the running one) instead of
     /// resuming it: reads it never answered are resent, mutations come back
     /// `Unverified`, and the registry is replayed. From `Connected` the link
-    /// is dropped for it at once; a round in progress goes fresh from its
-    /// next attempt; `Disconnected` starts it now. Nothing while the first
-    /// connect runs (which is fresh anyway).
+    /// is dropped for it at once; a resume attempt in flight is abandoned
+    /// for a fresh one at once (a fresh one in flight just goes on);
+    /// `Disconnected` starts it now. Nothing while the first connect runs
+    /// (which is fresh anyway).
     pub fn restart(&self) {
         let s = &self.shared;
         {
@@ -638,6 +738,7 @@ impl RemoteClient {
                 i.established = false;
             }
         }
+        s.restarts.send_modify(|n| *n += 1);
         s.force_round(End::Restart);
     }
 
@@ -733,6 +834,9 @@ struct Shared {
     /// Wakes the supervisor while `Disconnected`: a wake, a network change,
     /// or Retry.
     wake: Notify,
+    /// Counts Restart server presses (`restart`), so a resume attempt in
+    /// flight hears of one and gives way to a fresh daemon at once.
+    restarts: watch::Sender<u64>,
     inner: Mutex<Inner>,
 }
 
@@ -741,6 +845,10 @@ struct Pending {
     cmd: String,
     args: Value,
     tx: oneshot::Sender<Result<Outcome, RequestError>>,
+    /// When the caller made it (the `epoch` clock).
+    made: Duration,
+    /// The log has said it is past [`SLOW_REQUEST`].
+    slow_logged: bool,
 }
 
 /// The mutable session state. Requests are keyed by a client-local key
@@ -838,6 +946,9 @@ struct Inner {
     /// Resume attempts in a row that reached a proxy and failed
     /// (`RESUME_FAILURES_BEFORE_FRESH`).
     resume_failures: u32,
+    /// The app is in front of the user (`set_foreground`): the heartbeat
+    /// gives up after fewer misses.
+    foreground: bool,
 }
 
 impl Inner {
@@ -885,6 +996,16 @@ impl Inner {
             closed: false,
             timeouts: 0,
             resume_failures: 0,
+            foreground: false,
+        }
+    }
+
+    /// The heartbeat's miss limit for where the app is (`set_foreground`).
+    fn max_missed(&self) -> u32 {
+        if self.foreground {
+            FOREGROUND_MISSED_HEARTBEATS
+        } else {
+            MAX_MISSED_HEARTBEATS
         }
     }
 
@@ -1051,6 +1172,9 @@ enum Failure {
     Attempt(RemoteError),
     /// The crash-loop breaker tripped: stop.
     Trip(RemoteError),
+    /// Restart server was pressed during a resume: it was abandoned, and
+    /// the round goes on with a fresh attempt, not counted as a failure.
+    Restarted,
 }
 
 /// What a successful reconnect attempt reached.
@@ -1193,8 +1317,9 @@ impl Shared {
         drop(i);
         self.emit(ClientEvent::RequestTimedOut { cmd: cmd.clone(), after: limit, consecutive });
         let secs = limit.as_secs_f64();
+        let remedy = if consecutive >= WEDGED_TIMEOUTS { Remedy::RestartServer } else { Remedy::Retry };
         Some(RequestError::TimedOut {
-            error: RemoteError::new(Stage::Session, Kind::Transient, Remedy::Retry)
+            error: RemoteError::new(Stage::Session, Kind::Transient, remedy)
                 .with_detail(format!("the server didn't answer {cmd} in {secs} s")),
         })
     }
@@ -1524,6 +1649,7 @@ impl Shared {
             return true;
         }
         let now = self.now();
+        self.log_slow_requests(i, now);
         if i.live && i.owed_since.is_some_and(|since| now.saturating_sub(since) >= self.config.timing.heartbeat_interval) {
             i.send_ack();
         }
@@ -1545,6 +1671,32 @@ impl Shared {
                 tracing::warn!(workspace = %self.config.workspace, "heartbeat gave up: reconnecting");
                 false
             }
+        }
+    }
+
+    /// Say once of each request that it has been outstanding past
+    /// [`SLOW_REQUEST`], with what it is (#17). On the reader's tick, so
+    /// whenever a link is up, including a reconnect attempt's; a request
+    /// that crossed the line with no link at all is said of at the next one.
+    fn log_slow_requests(&self, i: &mut Inner, now: Duration) {
+        let slow: Vec<u64> = i
+            .pending
+            .iter()
+            .filter(|(_, p)| !p.slow_logged && now.saturating_sub(p.made) >= SLOW_REQUEST)
+            .map(|(key, _)| *key)
+            .collect();
+        for key in slow {
+            let wire_id = i.by_wire.iter().find_map(|(id, k)| (*k == key).then_some(*id));
+            let Some(p) = i.pending.get_mut(&key) else { continue };
+            p.slow_logged = true;
+            tracing::warn!(
+                workspace = %self.config.workspace,
+                cmd = %p.cmd,
+                wire_id = ?wire_id,
+                age_ms = now.saturating_sub(p.made).as_millis() as u64,
+                live = i.live,
+                "request outstanding"
+            );
         }
     }
 
@@ -1701,7 +1853,7 @@ impl Shared {
                 match after_daemon_restart(&p.cmd) {
                     Unacked::Resend => i.stamp(key),
                     Unacked::VerifyFirst => {
-                        let Pending { cmd, args, tx } = i.pending.remove(&key).expect("checked above");
+                        let Pending { cmd, args, tx, .. } = i.pending.remove(&key).expect("checked above");
                         let _ = tx.send(Ok(Outcome::Unverified { cmd, args }));
                     }
                 }
@@ -1722,7 +1874,9 @@ impl Shared {
         }
         i.live = true;
         let timing = &self.config.timing;
-        i.heartbeat = Some(Heartbeat::with_timing(self.now(), timing.heartbeat_interval, timing.heartbeat_timeout));
+        let mut heartbeat = Heartbeat::with_timing(self.now(), timing.heartbeat_interval, timing.heartbeat_timeout);
+        heartbeat.set_max_missed(i.max_missed());
+        i.heartbeat = Some(heartbeat);
     }
 
     /// A first connect failed (or timed out): `Disconnected` with the
@@ -1810,6 +1964,9 @@ impl Shared {
                         return Phase::Waiting;
                     }
                 }
+                // The round's budget was restarted with the press
+                // (`force_round`); the next attempt is fresh.
+                Err(Failure::Restarted) => {}
                 Err(Failure::Trip(err)) => {
                     let mut i = self.lock();
                     // `Link` has no "stop now"; a new one failed with the
@@ -1841,8 +1998,20 @@ impl Shared {
             "connect attempt"
         );
         if established {
+            // Restart server pressed while this resume is in flight wants a
+            // fresh daemon now, not after this attempt has run its course
+            // (up to the connect's 30 s, then the flush's quiet): the wait
+            // is dropped, and the round goes on fresh. A resume that got
+            // through anyway would leave the user's restart undone, and the
+            // live session marked unresumable, so it is dropped too.
+            let mut restarts = self.restarts.subscribe();
             let limit = Some(self.config.timing.reconnect_timeout);
-            let conn = self.open(true, limit).await.map_err(Failure::Attempt)?;
+            // Dropping `open` mid-connect is safe: the connect runs on a
+            // task of its own and closes whatever it opened (#15).
+            let conn = tokio::select! {
+                conn = self.open(true, limit) => conn.map_err(Failure::Attempt)?,
+                Ok(()) = restarts.changed() => return Err(self.restarted("connecting").await),
+            };
             let mut ends = self.install(conn, false);
             let (tx, mut rx) = oneshot::channel();
             {
@@ -1881,6 +2050,7 @@ impl Shared {
                     biased;
                     acked = &mut rx => break Some(acked.ok()),
                     _ = ends.recv() => break Some(None),
+                    Ok(()) = restarts.changed() => return Err(self.restarted("flushing").await),
                     _ = tokio::time::sleep_until(quiet_until) => {
                         if self.now() >= self.lock().last_rx + quiet {
                             break None;
@@ -1895,6 +2065,9 @@ impl Shared {
                 None => "timed out",
             };
             tracing::info!(workspace = %self.config.workspace, result = flush, "flush");
+            if restarts.has_changed().unwrap_or(false) {
+                return Err(self.restarted("resumed").await);
+            }
             match resynced {
                 Some(Some(Ok(lost_events))) => {
                     let rehydrate = if self.lock().intents_unsent { self.rehydrations() } else { Vec::new() };
@@ -1912,12 +2085,12 @@ impl Shared {
                     let code = self.teardown().await;
                     tracing::info!(workspace = %self.config.workspace, code = ?code, "proxy exited");
                     self.resume_failed();
-                    return Err(Failure::Attempt(
+                    return Err(Failure::Attempt(unresumable(
                         RemoteError::new(Stage::Session, Kind::Transient, Remedy::Retry).with_detail(format!(
                             "no answer to FlushBufferedMessages, and nothing else for {} ms",
                             self.config.timing.heartbeat_timeout.as_millis()
                         )),
-                    ));
+                    )));
                 }
                 Some(None) => {
                     let code = self.teardown().await;
@@ -1927,7 +2100,7 @@ impl Shared {
                         // `EXIT_WAIT`, never "not running"), yet not
                         // resumed.
                         self.resume_failed();
-                        return Err(Failure::Attempt(remote_error_for_exit(code)));
+                        return Err(Failure::Attempt(unresumable(remote_error_for_exit(code))));
                     }
                 }
                 // Our daemon is gone: another now holds the identifier. Its
@@ -1966,6 +2139,15 @@ impl Shared {
             None => Recovered::Started,
         };
         Ok((ends, recovered))
+    }
+
+    /// Restart server was pressed during a resume attempt, which was at
+    /// `stage`: close whatever link it had, and say so.
+    async fn restarted(&self, stage: &str) -> Failure {
+        tracing::warn!(workspace = %self.config.workspace, stage, "restart server: abandoning the resume in flight");
+        let code = self.teardown().await;
+        tracing::info!(workspace = %self.config.workspace, code = ?code, "proxy exited");
+        Failure::Restarted
     }
 
     /// A resume reached a proxy and failed anyway. Enough of those in a row
@@ -2063,7 +2245,7 @@ impl Shared {
             sent_keys.push(key);
         }
         for key in sent_keys {
-            let Some(Pending { cmd, args, tx }) = i.pending.remove(&key) else { continue };
+            let Some(Pending { cmd, args, tx, .. }) = i.pending.remove(&key) else { continue };
             let result = match classify(&cmd) {
                 RequestClass::Mutation => Ok(Outcome::Unverified { cmd, args }),
                 RequestClass::Read => Err(failure.clone()),
@@ -2171,6 +2353,19 @@ fn gave_up(showing: Option<ConnectStatus>, limit: Duration) -> RemoteError {
     RemoteError::new(status.stage(), Kind::Transient, Remedy::Retry)
         .with_status(status)
         .with_detail(format!("no connection within {} s", limit.as_secs()))
+}
+
+/// A resume reached the daemon and failed anyway: it is alive but can't be
+/// resumed, so Retry (another resume) is the wrong button, and the error
+/// names Restart server instead (#4). The client goes fresh by itself after
+/// enough of these (`RESUME_FAILURES_BEFORE_FRESH`); a round that ends on
+/// one shows the remedy that says so. A more specific remedy (the proxy's
+/// exit status had one) is kept.
+fn unresumable(mut err: RemoteError) -> RemoteError {
+    if err.remedy == Remedy::Retry {
+        err.remedy = Remedy::RestartServer;
+    }
+    err
 }
 
 /// Whether a log line starts the daemon's own panic record: `thread '…'

@@ -132,6 +132,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
@@ -193,12 +194,9 @@ const _: () = assert!(DROP_PART_LEN * 2 <= MAX_FRAME_LEN as u64);
 /// Request timeouts in a row, with nothing answered in between, after which
 /// the daemon is taken for wedged (`remote://timeout`'s `wedged`): its
 /// heartbeat is fine, but its handlers are stuck, and only a fresh daemon
-/// (Restart server) frees them (#4).
-pub const WEDGED_TIMEOUTS: u32 = 3;
-
-/// The app's own remedy, beside hut-proto's `Remedy`s: the daemon is
-/// killed and replaced by a fresh one, as an app restart would (#4).
-pub const RESTART_SERVER: &str = "restart_server";
+/// (Restart server) frees them (#4). The client's: its timeout errors name
+/// `Remedy::RestartServer` from the same count.
+pub use hut_client::WEDGED_TIMEOUTS;
 
 /// How long a command waits for a first connect in flight before it fails
 /// `Transient` "still connecting" (#12). Long enough for a first install
@@ -318,6 +316,9 @@ pub struct Sessions {
     /// Shared with each session's event hook, which drops an install's
     /// record when the install ends.
     routes: Arc<Mutex<Companions>>,
+    /// A window of the app has focus (`set_foreground`), for sessions made
+    /// later as well as those running.
+    foreground: AtomicBool,
 }
 
 /// Where the conn-less companions go: the host of what each one acts on,
@@ -392,6 +393,7 @@ impl Sessions {
             sessions: Mutex::default(),
             gate_wait: GATE_WAIT,
             routes: Arc::default(),
+            foreground: AtomicBool::new(false),
         }
     }
 
@@ -450,6 +452,19 @@ impl Sessions {
         }
     }
 
+    /// The app came to the front or went behind (window focus): every
+    /// session's heartbeat gives up on a silent link after three misses in
+    /// front, five behind (#14).
+    pub fn set_foreground(&self, foreground: bool) {
+        if self.foreground.swap(foreground, Ordering::Relaxed) == foreground {
+            return;
+        }
+        tracing::debug!(foreground, "app focus");
+        for session in self.all() {
+            session.client.set_foreground(foreground);
+        }
+    }
+
     fn all(&self) -> Vec<Arc<Session>> {
         lock(&self.sessions).values().cloned().collect()
     }
@@ -469,6 +484,7 @@ impl Sessions {
                 // `State` change out of the event queue (#16).
                 config.server_log_events = false;
                 let client = Arc::new(RemoteClient::new((self.transport_for)(conn), config));
+                client.set_foreground(self.foreground.load(Ordering::Relaxed));
                 client.set_rehydrator(Arc::new(rehydrate));
                 let emit = self.install_hook(conn);
                 let relay = relay(conn, emit.clone());
@@ -739,22 +755,22 @@ impl Sessions {
     }
 
     /// Run the remedy named `remedy` (a `hut_proto::Remedy` in its wire form,
-    /// `retry`, or by its variant name, `Retry`, or [`RESTART_SERVER`]) for
-    /// `conn`: `Retry` starts a new round of attempts (replacing a first
-    /// connect in flight, dropping a `Connected` link), Restart server makes
-    /// the next attempt a fresh daemon, `ReinstallServer` and `UploadInsteadOfDownload`
-    /// do too after discarding the verified binary (the latter installing by
-    /// upload from then on), `ShowServerLog` answers the daemon's log lines,
-    /// `CopyDiagnostics` the doctor report, `CopyInstallCommand` the install
-    /// command of the failed install.
+    /// `retry`, or by its variant name, `Retry`) for `conn`: `Retry` starts
+    /// a new round of attempts (replacing a first connect in flight,
+    /// dropping a `Connected` link), `RestartServer` (`restart_server`)
+    /// replaces the daemon with a fresh one, `ReinstallServer` and
+    /// `UploadInsteadOfDownload` do too after discarding the verified binary
+    /// (the latter installing by upload from then on), `ShowServerLog`
+    /// answers the daemon's log lines, `CopyDiagnostics` the doctor report,
+    /// `CopyInstallCommand` the install command of the failed install.
     pub async fn remedy(&self, conn: &SshConn, remedy: &str) -> Result<Value, String> {
         tracing::info!(host = %conn.host, remedy, "remedy");
-        if remedy == RESTART_SERVER || remedy == "RestartServer" {
-            let action = self.session(conn).restart();
-            return Ok(json!({ "action": action }));
-        }
         let Some(parsed) = parse_remedy(remedy) else { return Err(format!("unknown remedy: {remedy}")) };
         match parsed {
+            Remedy::RestartServer => {
+                let action = self.session(conn).restart();
+                Ok(json!({ "action": action }))
+            }
             Remedy::Retry => {
                 let action = self.session(conn).retry("retry");
                 Ok(json!({ "action": action }))
@@ -833,6 +849,14 @@ impl Sessions {
                 first.running.is_some()
             ));
             out.push_str(&format!("unacked   {}\n", client.unacked()));
+            // What it is waiting on, and for how long (#17): a count alone
+            // can't tell one hung `git_status` from a queue behind it.
+            let outstanding = client.outstanding();
+            out.push_str(&format!("pending   {}\n", outstanding.len()));
+            for r in &outstanding {
+                let wire = r.wire_id.map_or_else(|| "queued".to_string(), |id| format!("#{id}"));
+                out.push_str(&format!("          {:>8.1}s  {:<8} {}\n", r.age.as_secs_f64(), wire, r.cmd));
+            }
             out.push_str(&format!("timeouts  {} in a row\n", client.request_timeouts()));
             out.push_str(&format!("intents   {}\n", client.intents().len()));
         }
@@ -2602,7 +2626,7 @@ mod tests {
         h.sessions.call(&conn("box"), "fs_list", json!({ "path": path })).await.unwrap();
         let text = h.sessions.remedy(&conn("box"), "copy_diagnostics").await.expect("copy_diagnostics");
         let text = text.as_str().expect("text");
-        for want in ["--- hut-server session ---", "link      Connected", "connected true", "timeouts  0 in a row", "--- app log, last "] {
+        for want in ["--- hut-server session ---", "link      Connected", "connected true", "pending   0", "timeouts  0 in a row", "--- app log, last "] {
             assert!(text.contains(want), "{want:?} in {text}");
         }
     }

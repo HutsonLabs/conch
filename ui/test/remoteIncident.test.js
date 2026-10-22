@@ -190,6 +190,17 @@ test("Restart server is offered when the server was up and stopped answering, ne
   expect(REMEDY_LABELS.restart_server).toBe("Restart server");
 });
 
+test("an error naming restart_server (hut-proto's Remedy::RestartServer) leads with Restart server, once", () => {
+  const m = incidentMessage(
+    err("session", { kind: "transient", retryable: true, remedy: "restart_server", detail: "the server didn't answer fs_list in 30 s" }),
+    { host: "h" },
+  );
+  expect(m.actions.map((a) => a.remedy)).toEqual([
+    "restart_server", "retry", "open_terminal_on_host", "copy_diagnostics",
+  ]);
+  expect(m.actions[0].label).toBe("Restart server");
+});
+
 test("a bug shows the panic text from the server log as its detail", () => {
   const m = incidentMessage(
     err("session", { kind: "bug", detail: "panicked at 'index out of bounds' (handlers.rs:212)", remedy: "show_server_log" }),

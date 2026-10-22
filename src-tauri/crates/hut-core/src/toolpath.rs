@@ -57,6 +57,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub use crate::pty::{direct, Wrap};
+use crate::sync::{unpoisoned, LockExt};
 
 /// The variables that decide where installers put things, or that a
 /// launched server needs to find its own toolchain. Read from the login
@@ -160,7 +161,7 @@ static READ_DONE: Condvar = Condvar::new();
 
 /// The host environment, read on first use and kept.
 pub fn env() -> Arc<HostEnv> {
-    let mut g = CACHE.lock().unwrap();
+    let mut g = CACHE.lock_unpoisoned();
     loop {
         if let Some((_, e)) = &g.env {
             return e.clone();
@@ -168,13 +169,26 @@ pub fn env() -> Arc<HostEnv> {
         if !g.reading {
             break;
         }
-        g = READ_DONE.wait(g).unwrap();
+        g = unpoisoned(READ_DONE.wait(g));
     }
     g.reading = true;
     let generation = g.generation;
     drop(g);
+    // A read that panics must still clear `reading`, or every later caller
+    // would wait for it forever (#13): the next one reads again instead.
+    struct Reading;
+    impl Drop for Reading {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                CACHE.lock_unpoisoned().reading = false;
+                READ_DONE.notify_all();
+            }
+        }
+    }
+    let reading = Reading;
     let env = Arc::new(read_env());
-    let mut g = CACHE.lock().unwrap();
+    drop(reading);
+    let mut g = CACHE.lock_unpoisoned();
     g.reading = false;
     if g.generation == generation {
         g.env = Some((Instant::now(), env.clone()));
@@ -191,7 +205,7 @@ pub fn refresh() -> Arc<HostEnv> {
 
 /// Forget the reading; the next use reads again.
 pub fn invalidate() {
-    let mut g = CACHE.lock().unwrap();
+    let mut g = CACHE.lock_unpoisoned();
     g.env = None;
     g.generation += 1;
 }
@@ -488,7 +502,7 @@ fn resolve_fresh(name: &str) -> Option<PathBuf> {
     // A reading younger than STALE is trusted on a miss: a batch of
     // not-installed names, or an install poll every few seconds, re-runs
     // the user's rc files at most once per STALE.
-    let stale = CACHE.lock().unwrap().env.as_ref().is_none_or(|(at, _)| at.elapsed() >= STALE);
+    let stale = CACHE.lock_unpoisoned().env.as_ref().is_none_or(|(at, _)| at.elapsed() >= STALE);
     if stale {
         refresh();
         return resolve(name);

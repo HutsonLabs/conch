@@ -39,6 +39,7 @@ use notify::Watcher;
 use serde_json::json;
 
 use crate::history::{self, History};
+use crate::sync::{unpoisoned, LockExt};
 use crate::{fs, CoreError, EventSink};
 
 /// A window closes once the feed has been quiet this long…
@@ -81,7 +82,7 @@ impl Watches {
     /// previous tree root. A root that doesn't exist is `NotFound`.
     pub fn watch_tree(&self, client: &str, root: &str) -> Result<(), CoreError> {
         std::fs::metadata(root)?;
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock_unpoisoned();
         if st.trees.get(client).is_some_and(|r| r == root) {
             return Ok(());
         }
@@ -106,7 +107,7 @@ impl Watches {
     /// Stop `client`'s tree watcher. Other clients' are untouched.
     pub fn unwatch_tree(&self, client: &str) {
         let released = {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.state.lock_unpoisoned();
             let root = st.trees.remove(client);
             root.and_then(|r| release_root(&mut st, &r))
         };
@@ -118,7 +119,7 @@ impl Watches {
     pub fn watch_files(&self, client: &str, paths: Vec<String>) -> Result<(), CoreError> {
         let fresh = if paths.is_empty() { None } else { Some(FileWatcher::start(paths, self.sink.clone())?) };
         let replaced = {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.state.lock_unpoisoned();
             match fresh {
                 Some(w) => st.files.insert(client.to_string(), w),
                 None => st.files.remove(client),
@@ -131,7 +132,7 @@ impl Watches {
     /// `client` is gone: drop its tree and file watchers.
     pub fn release_client(&self, client: &str) {
         self.unwatch_tree(client);
-        let removed = { self.state.lock().unwrap().files.remove(client) };
+        let removed = { self.state.lock_unpoisoned().files.remove(client) };
         drop(removed);
     }
 }
@@ -172,19 +173,19 @@ impl Coalescer {
         let theirs = shared.clone();
         std::thread::spawn(move || {
             let (lock, cv) = &*theirs;
-            let mut p = lock.lock().unwrap();
+            let mut p = lock.lock_unpoisoned();
             loop {
                 if p.closed {
                     return;
                 }
                 let (Some(opened), Some(last)) = (p.opened, p.last) else {
-                    p = cv.wait(p).unwrap();
+                    p = unpoisoned(cv.wait(p));
                     continue;
                 };
                 let due = (last + QUIET).min(opened + MAX_WINDOW);
                 let now = Instant::now();
                 if now < due {
-                    p = cv.wait_timeout(p, due - now).unwrap().0;
+                    p = unpoisoned(cv.wait_timeout(p, due - now)).0;
                     continue;
                 }
                 let items: Vec<String> = std::mem::take(&mut p.items).into_iter().collect();
@@ -192,7 +193,7 @@ impl Coalescer {
                 p.last = None;
                 drop(p);
                 flush(items);
-                p = lock.lock().unwrap();
+                p = lock.lock_unpoisoned();
             }
         });
         Coalescer { shared }
@@ -203,7 +204,7 @@ impl Coalescer {
             return;
         }
         let (lock, cv) = &*self.shared;
-        let mut p = lock.lock().unwrap();
+        let mut p = lock.lock_unpoisoned();
         if p.closed {
             return;
         }
@@ -217,7 +218,7 @@ impl Coalescer {
     /// Stop the thread and discard anything pending.
     fn close(&self) {
         let (lock, cv) = &*self.shared;
-        lock.lock().unwrap().closed = true;
+        lock.lock_unpoisoned().closed = true;
         cv.notify_all();
     }
 }

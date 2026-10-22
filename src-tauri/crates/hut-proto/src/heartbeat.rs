@@ -16,6 +16,13 @@ use crate::{ConnectStatus, Kind, Remedy, RemoteError, Stage};
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 pub const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(5);
 pub const MAX_MISSED_HEARTBEATS: u32 = 5;
+/// The miss limit while the app is in front of the user (#14): a half-open
+/// link there is someone staring at a frozen workspace, and three misses
+/// (~30 s) notice it sooner than Zed's five (~50 s). Not lower: a laptop on
+/// a congested Wi-Fi drops a ping or two without the link being dead, and a
+/// needless reconnect costs a resume. In the background the full five stand,
+/// since nobody is waiting and a wake or a network change probes anyway.
+pub const FOREGROUND_MISSED_HEARTBEATS: u32 = 3;
 pub const MAX_RECONNECT_ATTEMPTS: u32 = 3;
 pub const INITIAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -42,6 +49,8 @@ pub struct Heartbeat {
     timeout: Duration,
     /// The outstanding ping is a probe (`probe`): its miss alone gives up.
     probing: bool,
+    /// Misses in a row that give up on the link (`set_max_missed`).
+    max_missed: u32,
 }
 
 impl Heartbeat {
@@ -54,9 +63,31 @@ impl Heartbeat {
     /// Like [`Heartbeat::new`], pinging after `interval` of silence and
     /// waiting `timeout` for each answer instead of Zed's 5 s and 5 s. The
     /// app shortens both for tests that cut a link and must see it noticed
-    /// quickly; the miss limit stays Zed's.
+    /// quickly; the miss limit stays Zed's (`set_max_missed` changes it).
     pub fn with_timing(now: Duration, interval: Duration, timeout: Duration) -> Self {
-        Self { next_ping_at: now + interval, ping_deadline: None, missed: 0, interval, timeout, probing: false }
+        Self {
+            next_ping_at: now + interval,
+            ping_deadline: None,
+            missed: 0,
+            interval,
+            timeout,
+            probing: false,
+            max_missed: MAX_MISSED_HEARTBEATS,
+        }
+    }
+
+    /// Give up after `max` misses in a row instead (at least one), from the
+    /// next `poll` on: [`FOREGROUND_MISSED_HEARTBEATS`] while the app is in
+    /// front, [`MAX_MISSED_HEARTBEATS`] again when it isn't. Lowered below
+    /// the misses already counted, the next `poll` gives up: those misses
+    /// happened, and the new limit says they are enough.
+    pub fn set_max_missed(&mut self, max: u32) {
+        self.max_missed = max.max(1);
+    }
+
+    /// The misses in a row that give up on the link.
+    pub fn max_missed(&self) -> u32 {
+        self.max_missed
     }
 
     /// Any incoming envelope (including the ping's answer) arrived at `now`.
@@ -82,16 +113,16 @@ impl Heartbeat {
         self.probing
     }
 
-    /// Advance to `now` and say what is due. Once the misses reach
-    /// `MAX_MISSED_HEARTBEATS` it keeps answering `Reconnect` until traffic
-    /// arrives.
+    /// Advance to `now` and say what is due. Once the misses reach the limit
+    /// (`MAX_MISSED_HEARTBEATS` unless `set_max_missed` changed it) it keeps
+    /// answering `Reconnect` until traffic arrives.
     pub fn poll(&mut self, now: Duration) -> HeartbeatAction {
-        if self.missed >= MAX_MISSED_HEARTBEATS {
+        if self.missed >= self.max_missed {
             return HeartbeatAction::Reconnect;
         }
         match self.ping_deadline {
             Some(deadline) if now >= deadline && self.probing => {
-                self.missed = MAX_MISSED_HEARTBEATS;
+                self.missed = self.max_missed;
                 self.ping_deadline = None;
                 HeartbeatAction::Reconnect
             }
@@ -99,7 +130,7 @@ impl Heartbeat {
                 self.missed += 1;
                 self.ping_deadline = None;
                 self.next_ping_at = deadline + self.interval;
-                if self.missed >= MAX_MISSED_HEARTBEATS {
+                if self.missed >= self.max_missed {
                     HeartbeatAction::Reconnect
                 } else {
                     HeartbeatAction::Wait

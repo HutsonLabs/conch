@@ -122,6 +122,53 @@ async fn five_missed_heartbeats_reconnect_with_the_reconnect_flag_then_flush() {
     assert!(events.incidents().is_empty(), "a reconnect that works is not an incident");
 }
 
+/// In front of the user (#14) a half-open link is given up on after three
+/// misses (~30 s), not five (~50 s).
+#[tokio::test(start_paused = true)]
+async fn in_the_foreground_three_missed_heartbeats_reconnect() {
+    let host = FakeHost::new();
+    let (client, _events) = connected(Arc::new(host.clone()), "ws").await;
+    client.set_foreground(true);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let t0 = Instant::now();
+    host.stall_link();
+    tokio::time::sleep(Duration::from_secs(25)).await;
+    assert_eq!(host.connects().len(), 1, "two misses are not enough");
+
+    assert!(wait_for(Duration::from_secs(10), || host.connects().len() == 2).await, "no reconnect after 3 misses");
+    let call = host.connects()[1];
+    assert!(call.reconnect);
+    let after = call.at.duration_since(t0);
+    assert!(after >= Duration::from_secs(29) && after <= Duration::from_secs(32), "reconnected after {after:?}");
+    wait_state(&client, LinkState::Connected, Duration::from_secs(5)).await;
+
+    // The limit holds for the new link too; back behind, five again.
+    client.set_foreground(false);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    host.stall_link();
+    tokio::time::sleep(Duration::from_secs(43)).await;
+    assert_eq!(host.connects().len(), 2, "behind, four misses are not enough");
+    assert!(wait_for(Duration::from_secs(15), || host.connects().len() == 3).await);
+}
+
+/// Coming to the front with misses already counted applies the new limit
+/// to them: the link two misses into a stall reconnects on the third.
+#[tokio::test(start_paused = true)]
+async fn coming_to_the_front_mid_stall_lowers_the_limit_at_once() {
+    let host = FakeHost::new();
+    let (client, _events) = connected(Arc::new(host.clone()), "ws").await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let t0 = Instant::now();
+    host.stall_link();
+    tokio::time::sleep(Duration::from_secs(21)).await;
+    client.set_foreground(true);
+    assert!(wait_for(Duration::from_secs(15), || host.connects().len() == 2).await);
+    let after = host.connects()[1].at.duration_since(t0);
+    assert!(after <= Duration::from_secs(32), "the third miss reconnected, at {after:?}");
+}
+
 #[tokio::test(start_paused = true)]
 async fn late_traffic_clears_the_missed_count() {
     let host = FakeHost::new();
