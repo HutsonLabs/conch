@@ -166,6 +166,10 @@ const INSTALL_LIMIT: Duration = Duration::from_secs(600);
 /// The initial connect has its own overall 60 s instead.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// How long a connect abandoned at its attempt's deadline may run on in the
+/// background before it is dropped where it stands (`Shared::open`).
+const ABANDONED_CONNECT_WAIT: Duration = Duration::from_secs(30);
+
 /// How long a closed link's proxy gets to exit and finish its log stream
 /// (the proxy waits up to 1 s for a dying daemon, then up to 1 s for its
 /// last words).
@@ -1226,7 +1230,31 @@ impl Shared {
     async fn open(&self, reconnect: bool, limit: Option<Duration>) -> Result<Connection, RemoteError> {
         self.lock().last_status = None;
         let (sink, mut stages) = StatusSink::channel();
-        let mut connect = self.transport.connect(reconnect, sink);
+        // The transport's connect runs on a task of its own, never inside
+        // this future: whoever gives up on it (this deadline, the initial
+        // connect's bound around the whole session, a supervisor abort)
+        // drops only the wait. Dropped mid-step, the connect could lose a
+        // channel it had just opened (an SSH exec channel whose `Channel` is
+        // dropped without a close), and a few of those use up the host's
+        // MaxSessions (#15). Abandoned, it gets `ABANDONED_CONNECT_WAIT` to
+        // finish, and whatever it opened is dropped through its
+        // `Connection`, which closes it.
+        let transport = self.transport.clone();
+        let (tx, mut connect) = oneshot::channel::<Result<Connection, RemoteError>>();
+        tokio::spawn(async move {
+            let mut tx = tx;
+            let connecting = transport.connect(reconnect, sink);
+            tokio::pin!(connecting);
+            tokio::select! {
+                result = &mut connecting => {
+                    // A send to nobody hands the result back: dropped here.
+                    let _ = tx.send(result);
+                }
+                () = tx.closed() => {
+                    let _ = tokio::time::timeout(ABANDONED_CONNECT_WAIT, connecting).await;
+                }
+            }
+        });
         let deadline = sleep_for(limit);
         tokio::pin!(deadline);
         loop {
@@ -1237,7 +1265,8 @@ impl Shared {
                     while let Ok(stage) = stages.try_recv() {
                         self.status(stage);
                     }
-                    return result;
+                    // Only a runtime shutting down drops the task unsent.
+                    return result.unwrap_or_else(|_| Err(gave_up(None, Duration::ZERO)));
                 }
                 _ = &mut deadline => {
                     let showing = self.lock().last_status;

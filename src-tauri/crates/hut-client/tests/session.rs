@@ -409,3 +409,82 @@ async fn with_server_log_events_off_a_log_flood_never_lags_the_state_events() {
     }
     assert!(lines >= 4096, "the backlog reached subscribe_logs: {lines}");
 }
+
+// ---- a connect abandoned at its deadline (#15) ------------------------------------------
+
+/// A transport whose proxy starts `after` the connect is asked for, and
+/// counts the connections it handed over that were then dropped.
+struct LateTransport {
+    after: Duration,
+    dropped: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// A stream that counts its own drop.
+struct Counted {
+    inner: tokio::io::DuplexStream,
+    dropped: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.dropped.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl tokio::io::AsyncRead for Counted {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl tokio::io::AsyncWrite for Counted {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+impl hut_client::Transport for LateTransport {
+    fn connect(
+        &self,
+        _reconnect: bool,
+        status: hut_client::StatusSink,
+    ) -> hut_client::transport::BoxFuture<'_, Result<hut_client::Connection, RemoteError>> {
+        Box::pin(async move {
+            status.set(ConnectStatus::StartingProxy);
+            tokio::time::sleep(self.after).await;
+            let (ours, _theirs) = tokio::io::duplex(64);
+            let stream = Counted { inner: ours, dropped: self.dropped.clone() };
+            Ok(hut_client::Connection { stream: Box::new(stream), log: None, exit: Box::pin(async { None }) })
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connect_abandoned_at_its_deadline_is_finished_and_closed_not_leaked() {
+    let dropped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let transport = LateTransport { after: INITIAL_CONNECT_TIMEOUT + Duration::from_secs(10), dropped: dropped.clone() };
+    let client = RemoteClient::new(Arc::new(transport), config("ws", &["fs"]));
+    client.connect().await.expect_err("the proxy starts after the 60 s limit");
+
+    // The channel the late connect opened is closed through its Connection,
+    // not lost with a future dropped mid-step.
+    let closed = wait_for(Duration::from_secs(30), || dropped.load(std::sync::atomic::Ordering::SeqCst) >= 1).await;
+    assert!(closed, "the late connection was handed over and dropped");
+}

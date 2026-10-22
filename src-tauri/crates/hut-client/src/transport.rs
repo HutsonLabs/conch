@@ -74,9 +74,13 @@ pub trait Transport: Send + Sync + 'static {
     /// stage it happened at; a proxy that starts and then fails reports
     /// through `Connection::exit`.
     ///
-    /// A reconnect attempt drops the future if it has not resolved within
-    /// 30 s (Zed's ssh `ConnectTimeout`), so it must be safe to drop at any
-    /// await, and no reconnect may need longer: installing the server is the
+    /// A reconnect attempt gives up on the future if it has not resolved
+    /// within 30 s (Zed's ssh `ConnectTimeout`). The client runs it on a task
+    /// of its own and lets an abandoned one go on for up to 30 s more, then
+    /// drops the `Connection` it returns, which must release whatever the
+    /// connect opened (close its channel); one still running after that is
+    /// dropped where it stands, so it must also be safe to drop at any
+    /// await. No reconnect may need longer: installing the server is the
     /// first connect's work. There the 60 s bound starts when the transport
     /// reports `StartingProxy` (after the install, as in Zed); the install's
     /// own steps must be bounded by the transport.
