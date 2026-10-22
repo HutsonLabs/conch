@@ -253,7 +253,12 @@ fn an_unreachable_host_is_one_incident() {
     let mut c = app.client();
     let state = c.call("remote_state", json!({ "conn": dead_conn() })).expect("remote_state");
     assert_eq!(state["state"], "disconnected", "{state}");
-    assert_eq!(state["error"], incidents[0]["error"], "{state}");
+    // The same failure the incident named. Not the whole error: a transient
+    // first-connect failure keeps retrying in the background (#11), so by now
+    // `tried` may list that round's attempts too.
+    for field in ["stage", "kind", "remedy", "detail"] {
+        assert_eq!(state["error"][field], incidents[0]["error"][field], "{field}: {state}");
+    }
 
     c.call("remote_remedy", json!({ "conn": dead_conn(), "remedy": "Retry" })).expect("Retry");
     assert!(wait_state(&mut obs, &dead_conn(), "connecting", Duration::from_secs(10)).is_some(), "Retry tries again");
