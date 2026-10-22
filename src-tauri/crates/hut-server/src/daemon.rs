@@ -97,6 +97,12 @@ const REPLAY_CAPACITY: usize = usize::MAX;
 /// arrived is dropped.
 const PAIR_WAIT: Duration = Duration::from_secs(5);
 
+/// After an accept fails for want of resources (descriptors, buffers), how
+/// long before the daemon tries again. The connection stays in the listen
+/// backlog meanwhile, and a busy loop would only burn the CPU the shortage
+/// leaves.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
+
 /// While serving, how often the daemon looks for a newer connection: between
 /// frames from the client, and while a write to it is blocked.
 const TAKEOVER_CHECK: Duration = Duration::from_millis(100);
@@ -126,7 +132,11 @@ pub struct RunArgs {
 pub fn run(args: RunArgs) -> ExitCode {
     // The lock comes first: a second daemon must leave everything, the log
     // included, untouched.
-    let mut pid_lock = match PidLock::acquire(&args.pid_file) {
+    // Before anything that may fail for want of descriptors.
+    raise_fd_limit();
+    let faults = Faults::from_env();
+    // Held for the daemon's life; dropping it releases the lock.
+    let _pid_lock = match PidLock::acquire(&args.pid_file) {
         Ok(Some(lock)) => lock,
         Ok(None) => {
             eprintln!("hut-server: another daemon holds {}", args.pid_file.display());
@@ -137,9 +147,12 @@ pub fn run(args: RunArgs) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // Sockets a dead daemon left behind go before our pid appears: anyone
-    // who sees our pid and then finds sockets must find ours.
-    if let Err(e) = remove_stale_sockets(&args).and_then(|()| pid_lock.record_pid()) {
+    // Our pid is already in the pid file, so a fresh connect can kill us
+    // even if this stalls. A proxy that sees our pid before we have bound
+    // may find a dead predecessor's sockets and be refused; a fresh connect
+    // removes those before starting us, and a `--reconnect` retries.
+    faults.fire("locked");
+    if let Err(e) = remove_stale_sockets(&args) {
         eprintln!("hut-server: preparing {}: {e}", args.pid_file.display());
         return ExitCode::FAILURE;
     }
@@ -153,7 +166,7 @@ pub fn run(args: RunArgs) -> ExitCode {
     install_panic_hook(server_log);
     log(Level::Info, format_args!("hut-server {} starting, pid {}", env!("CARGO_PKG_VERSION"), std::process::id()));
 
-    let faults = Faults::from_env();
+    faults.report_malformed();
     faults.fire("startup");
 
     let listeners = match Listeners::bind(&args) {
@@ -242,6 +255,29 @@ fn install_panic_hook(server_log: &'static ServerLog) {
     }));
 }
 
+/// The most of an error's detail a reply carries.
+const MAX_ERROR_DETAIL: usize = 8 * 1024;
+
+/// An `Error` reply for `error`, its detail cut to `MAX_ERROR_DETAIL`.
+/// Results are capped below the frame limit (`handlers::run`), but an
+/// error's detail can echo its input (a request's args, a `$bin` entry's
+/// base64), and it goes out twice (the message and the structured error).
+/// One past the frame limit could never be encoded: the write fails, the
+/// connection drops, and since the reply stays buffered every resync fails
+/// on it again, forever. Nobody reads more than a few KB of detail anyway.
+fn error_payload(error: &RemoteError) -> ErrorPayload {
+    if error.detail.len() <= MAX_ERROR_DETAIL {
+        return ErrorPayload::from_remote(error);
+    }
+    let mut cut = MAX_ERROR_DETAIL;
+    while !error.detail.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let mut capped = error.clone();
+    capped.detail = format!("{}… ({} more bytes)", &error.detail[..cut], error.detail.len() - cut);
+    ErrorPayload::from_remote(&capped)
+}
+
 /// Run request `cmd`'s handler, turning a panic in it into an `Error`
 /// reply (see `install_panic_hook`).
 fn run_contained(cmd: &str, handler: impl FnOnce() -> Payload) -> Payload {
@@ -256,8 +292,29 @@ fn run_contained(cmd: &str, handler: impl FnOnce() -> Payload) -> Payload {
             .unwrap_or_else(|| "Box<dyn Any>".into());
         let error = RemoteError::new(Stage::Command, Kind::Bug, Remedy::CopyDiagnostics)
             .with_detail(format!("{cmd}: the server hit a bug running this command: {message}"));
-        Payload::Error(ErrorPayload::from_remote(&error))
+        Payload::Error(error_payload(&error))
     })
+}
+
+/// Raise the soft limit on open files to the hard one. macOS hosts start
+/// at 256, and every proxy waiting to pair, every watch and language server
+/// takes descriptors; running out costs a reconnect at best. macOS refuses
+/// a soft limit past `kern.maxfilesperproc` even when the hard one is
+/// unlimited, so smaller steps are tried after it.
+fn raise_fd_limit() {
+    let mut rl = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut rl) } != 0 {
+        return;
+    }
+    for target in [rl.rlim_max, 1 << 20, 1 << 16, 10240] {
+        if target <= rl.rlim_cur || target > rl.rlim_max {
+            continue;
+        }
+        let raised = libc::rlimit { rlim_cur: target, rlim_max: rl.rlim_max };
+        if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raised) } == 0 {
+            return;
+        }
+    }
 }
 
 /// On a clean exit, remove the pid file and sockets, but only while the pid
@@ -290,21 +347,29 @@ enum FaultAction {
 /// The `HUT_SERVER_FAULT` points (see `FAULT_ENV`).
 struct Faults {
     points: Vec<(FaultAction, String)>,
+    /// Entries that didn't parse, logged once the log is up.
+    malformed: Vec<String>,
 }
 
 impl Faults {
     fn from_env() -> Self {
         let spec = std::env::var(FAULT_ENV).unwrap_or_default();
-        let mut points = Vec::new();
+        let (mut points, mut malformed) = (Vec::new(), Vec::new());
         for item in spec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
             match item.split_once('@') {
                 Some(("panic", point)) => points.push((FaultAction::Panic, point.to_string())),
                 Some(("hang", point)) => points.push((FaultAction::Hang, point.to_string())),
                 Some(("handler-panic", point)) => points.push((FaultAction::HandlerPanic, point.to_string())),
-                _ => log(Level::Warn, format_args!("ignoring malformed {FAULT_ENV} entry {item:?}")),
+                _ => malformed.push(item.to_string()),
             }
         }
-        Self { points }
+        Self { points, malformed }
+    }
+
+    fn report_malformed(&self) {
+        for item in &self.malformed {
+            log(Level::Warn, format_args!("ignoring malformed {FAULT_ENV} entry {item:?}"));
+        }
     }
 
     /// Panic or hang if a fault is set for `point`, on the calling thread
@@ -371,6 +436,11 @@ struct Pairing {
     greeting: Vec<Greeting>,
     /// Preamble read, waiting for the rest of their proxy's connections.
     partial: HashMap<Token, Partial>,
+    /// Until when accepting is paused after a transient failure.
+    backoff_until: Option<Instant>,
+    /// Whether the last accept failed transiently: the failure is logged
+    /// once, not every `ACCEPT_BACKOFF`, and the recovery once.
+    accept_failing: bool,
 }
 
 /// An accepted connection whose preamble isn't complete yet.
@@ -458,14 +528,38 @@ impl Listeners {
     /// connections are all here, if it is newer than `than`. An accept that
     /// fails leaves everything already accepted where it is: a proxy's stdin
     /// is never dropped because accepting its stdout failed.
+    ///
+    /// A transient failure (out of descriptors or buffers, a connection
+    /// aborted before it was accepted) pauses accepting for
+    /// `ACCEPT_BACKOFF` instead of failing: it costs a waiting proxy a
+    /// moment, where exiting would cost the session. Only an error that
+    /// says the listener itself is broken is returned.
     fn gather(&self, than: Option<Instant>) -> std::io::Result<Option<Connection>> {
         let mut pairing = self.pairing.borrow_mut();
-        for (which, listener) in self.sockets.iter().enumerate() {
+        if pairing.backoff_until.is_some_and(|until| Instant::now() < until) {
+            pairing.read_preambles();
+            pairing.expire(Instant::now());
+            return Ok(pairing.take_newest(than));
+        }
+        pairing.backoff_until = None;
+        'sockets: for (which, listener) in self.sockets.iter().enumerate() {
             loop {
                 match listener.accept() {
-                    Ok((stream, _)) => pairing.greet(stream, which),
+                    Ok((stream, _)) => {
+                        if std::mem::take(&mut pairing.accept_failing) {
+                            log(Level::Info, "accepting connections works again");
+                        }
+                        pairing.greet(stream, which)
+                    }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(e) if transient_accept_error(&e) => {
+                        if !std::mem::replace(&mut pairing.accept_failing, true) {
+                            log(Level::Warn, format_args!("accepting a connection failed: {e}; retrying"));
+                        }
+                        pairing.backoff_until = Some(Instant::now() + ACCEPT_BACKOFF);
+                        break 'sockets;
+                    }
                     Err(e) => return Err(e),
                 }
             }
@@ -476,25 +570,45 @@ impl Listeners {
     }
 
     /// Sleep until a socket has a connection waiting, a greeting has bytes,
-    /// or `timeout` passes.
-    fn wait(&self, timeout: Duration) -> std::io::Result<()> {
-        let mut fds: Vec<libc::pollfd> = self
-            .sockets
+    /// or `timeout` passes. While accepting is paused the sockets aren't
+    /// watched (what fails to be accepted keeps them readable), and the
+    /// sleep ends with the pause.
+    fn wait(&self, mut timeout: Duration) -> std::io::Result<()> {
+        let pairing = self.pairing.borrow();
+        let paused = pairing.backoff_until.map(|until| until.saturating_duration_since(Instant::now()));
+        if let Some(left) = paused {
+            timeout = timeout.min(left);
+        }
+        let listening = if paused.is_some() { &self.sockets[..0] } else { &self.sockets[..] };
+        let mut fds: Vec<libc::pollfd> = listening
             .iter()
             .map(|l| l.as_raw_fd())
-            .chain(self.pairing.borrow().greeting.iter().map(|g| g.stream.as_raw_fd()))
+            .chain(pairing.greeting.iter().map(|g| g.stream.as_raw_fd()))
             .map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 })
             .collect();
+        drop(pairing);
         // Rounded up: a sub-millisecond wait must not become a busy loop.
         let ms = timeout.as_micros().div_ceil(1000).min(i32::MAX as u128) as i32;
         if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) } < 0 {
             let e = std::io::Error::last_os_error();
-            if e.kind() != std::io::ErrorKind::Interrupted {
-                return Err(e);
+            match e.raw_os_error() {
+                Some(libc::EINTR) => {}
+                // Short of memory, like a transient accept failure.
+                Some(libc::EAGAIN | libc::ENOMEM) => std::thread::sleep(timeout.min(ACCEPT_BACKOFF)),
+                _ => return Err(e),
             }
         }
         Ok(())
     }
+}
+
+/// An accept failure that passes: a shortage of descriptors or memory, or
+/// a connection that was gone before it could be accepted.
+fn transient_accept_error(e: &std::io::Error) -> bool {
+    matches!(
+        e.raw_os_error(),
+        Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM | libc::ECONNABORTED | libc::EPROTO)
+    )
 }
 
 impl Pairing {
@@ -932,7 +1046,7 @@ impl Session {
             Some(Payload::Request(req)) => {
                 self.faults.fire(&req.cmd);
                 if let Err(e) = handlers::check(&req.cmd) {
-                    return self.reply(out, env.id, Payload::Error(ErrorPayload::from_remote(&e)));
+                    return self.reply(out, env.id, Payload::Error(error_payload(&e)));
                 }
                 let (to, tx, services, faults) = (env.id, self.sender.clone(), self.services.clone(), self.faults.clone());
                 std::thread::spawn(move || {
@@ -940,7 +1054,7 @@ impl Session {
                         faults.fire_in_handler(&req.cmd);
                         match handlers::run(&services, &req.cmd, &req.args) {
                             Ok(result) => Payload::Response(Response { result }),
-                            Err(e) => Payload::Error(ErrorPayload::from_remote(&e)),
+                            Err(e) => Payload::Error(error_payload(&e)),
                         }
                     });
                     // Fails only once the daemon is exiting.

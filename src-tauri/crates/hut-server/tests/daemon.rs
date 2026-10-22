@@ -251,6 +251,51 @@ fn a_silent_connection_is_dropped_and_the_idle_timer_starts() {
     assert!(exited >= Duration::from_millis(2300), "exited after {exited:?}, before silence + idle");
 }
 
+/// #19.1: an accept that fails for want of descriptors (EMFILE) is not the
+/// end of the daemon, which used to exit on any accept error, taking the
+/// session with it: it backs off, logs once, and serves the next client as
+/// soon as descriptors are free again. Here the limit is pinned low, soft
+/// and hard alike, so the daemon can't raise its way out, and flooded.
+#[test]
+fn running_out_of_descriptors_does_not_end_the_daemon() {
+    use std::os::unix::process::CommandExt;
+
+    let home = Home::new();
+    let p = home.run_paths("s");
+    let mut cmd = home.run_command(&p);
+    unsafe {
+        cmd.pre_exec(|| {
+            let rl = libc::rlimit { rlim_cur: 64, rlim_max: 64 };
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &rl) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut daemon = cmd.spawn().unwrap();
+    assert!(wait_until(WAIT, || p.sockets().iter().all(|s| is_socket(s))), "daemon sockets never appeared");
+    std::thread::sleep(Duration::from_millis(500));
+
+    // More connections than it has descriptors left; none says who it is.
+    let flood: Vec<_> = (0..100).map(|_| std::os::unix::net::UnixStream::connect(&p.stdin_socket).unwrap()).collect();
+    let log_has = |needle: &str| std::fs::read_to_string(&p.log_file).is_ok_and(|l| l.contains(needle));
+    assert!(wait_until(WAIT, || log_has("accepting a connection failed")), "no EMFILE logged:\n{}", tail(&p.log_file));
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(daemon.try_wait().unwrap().is_none(), "the daemon exited; log:\n{}", tail(&p.log_file));
+    let failures = std::fs::read_to_string(&p.log_file).unwrap().matches("accepting a connection failed").count();
+    assert_eq!(failures, 1, "logged once, not every retry:\n{}", tail(&p.log_file));
+
+    drop(flood);
+    let mut link = connect(&p);
+    let mut s = Session::new();
+    handshake(&mut link, &mut s);
+    ping_ok(&mut link, &mut s);
+    assert!(log_has("accepting connections works again"), "the recovery is logged:\n{}", tail(&p.log_file));
+
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+}
+
 /// A client that keeps talking (a ping every interval, as the heartbeat
 /// does) is never dropped for silence, and neither is one sending a frame
 /// so slowly that no whole frame arrives within the limit: any byte counts.

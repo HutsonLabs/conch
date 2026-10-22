@@ -1192,6 +1192,32 @@ fn an_oversized_reply_replayed_after_a_reconnect_does_not_loop() {
     ping_ok(&mut server.link, &mut server.s);
 }
 
+/// #19.4: an error whose detail echoes a huge input (here args that aren't
+/// an object, quoted back in full) is cut to a few KB. Uncapped it went out
+/// twice per frame, past the frame limit, so it could never be written:
+/// the connection dropped, and every resync failed on it again.
+#[test]
+fn an_error_echoing_a_huge_input_is_capped_and_the_session_stays_usable() {
+    let mut server = Server::start();
+    let huge = "x".repeat(34 * 1024 * 1024);
+    let req = server.s.stamp(Payload::Request(hut_proto::envelope::Request {
+        cmd: "fs_read_text".into(),
+        args: serde_json::to_vec(&huge).unwrap(),
+    }));
+    server.link.send(&req);
+    let reply = server.link.recv(Duration::from_secs(20)).unwrap_or_else(|| {
+        panic!("no reply to the oversized error; side channel: {}", server.link.side_text())
+    });
+    assert!(server.s.accept(&reply));
+    assert_eq!(reply.responding_to, Some(req.id));
+    let e = reply_result("fs_read_text", reply).expect_err("not an object");
+    let r = remote(&e);
+    assert!(r.detail.len() < 16 * 1024, "the detail is capped: {} bytes", r.detail.len());
+    assert!(r.detail.starts_with("fs_read_text: args must be an object"), "{:?}", &r.detail[..80]);
+    assert!(r.detail.ends_with("more bytes)"), "and says it was cut: {:?}", &r.detail[r.detail.len() - 80..]);
+    ping_ok(&mut server.link, &mut server.s);
+}
+
 /// `fs_list`'s `depth` is bounded: a huge one can't walk a whole disk into
 /// one reply.
 #[test]

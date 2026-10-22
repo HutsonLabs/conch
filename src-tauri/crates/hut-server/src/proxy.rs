@@ -15,14 +15,27 @@
 //
 // The proxy's stdout carries frames and its stderr carries the daemon's log
 // stream, so the proxy itself says nothing on the happy path; it writes one
-// `hut-server proxy: …` line to stderr only when it fails. The relay threads
-// never hold the process's stdio locks across a blocking read: one that did
-// would wedge that last line (and so the exit) behind a daemon that has
-// nothing more to say.
+// `hut-server proxy: …` line to stderr only when it fails. The stdin and
+// stdout relay threads hold those streams' locks for their whole lives, and
+// either can block for good (stdin on a half-open SSH channel, stdout on a
+// full one), so nothing on the way out may wait for them: the last line goes
+// straight to fd 2, the stderr relay takes its lock per chunk, the main
+// thread watches the daemon's side of the connection itself, and the
+// process exits without joining the relays.
+//
+// A fresh connect never unlinks a file it can't be sure is dead: a
+// concurrent fresh connect may already have started a newer daemon there,
+// which would be orphaned (alive, holding its lock, unreachable) until it
+// idled out. The pid file goes only through `pid_file::clear_stale`, and a
+// socket only while no daemon holds the lock and it is still the very
+// inode that was found there.
 
 use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -39,6 +52,10 @@ pub const SOCKET_POLL_INTERVAL: Duration = Duration::from_millis(20);
 /// How long a fresh connect waits for the sockets before giving up with
 /// `ProxyExit::SpawnTimeout` (Zed: 10 s).
 pub const SOCKET_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// While relaying, how often the main thread checks whether the daemon
+/// hung up.
+const HANGUP_CHECK: Duration = Duration::from_millis(200);
 
 /// How long a killed daemon may take to release its pid file lock.
 const KILL_WAIT: Duration = Duration::from_secs(5);
@@ -116,8 +133,10 @@ fn proxy(identifier: &str, reconnect: bool) -> (ProxyExit, String) {
     relay(&paths, &mut daemon)
 }
 
-/// Zed's `kill_running_server`: SIGKILL the daemon and clean up its files,
-/// waiting for its lock to go so the files are really free.
+/// Zed's `kill_running_server`: SIGKILL the daemon and wait for its lock to
+/// go. Unlike Zed it removes nothing: its pid file is stale the moment the
+/// lock goes (and `clear_stale` or the next daemon deals with it), and its
+/// sockets are cleared by `spawn_daemon`, which checks no daemon holds them.
 fn kill_daemon(pid: u32, paths: &ServerPaths) -> Result<(), String> {
     if unsafe { libc::kill(pid as i32, libc::SIGKILL) } != 0 {
         let e = std::io::Error::last_os_error();
@@ -132,16 +151,29 @@ fn kill_daemon(pid: u32, paths: &ServerPaths) -> Result<(), String> {
         }
         std::thread::sleep(SOCKET_POLL_INTERVAL);
     }
-    for path in [&paths.pid_file, &paths.stdin_socket, &paths.stdout_socket, &paths.stderr_socket] {
-        let _ = std::fs::remove_file(path);
-    }
     Ok(())
 }
 
-/// Zed's `spawn_server`: remove leftover sockets, start `run` detached, and
-/// poll for its sockets.
-fn spawn_daemon(paths: &ServerPaths) -> Result<Daemon, (ProxyExit, String)> {
-    for sock in [&paths.stdin_socket, &paths.stdout_socket, &paths.stderr_socket] {
+/// A file's identity, to tell the one found at a path from a newer one.
+fn identity(path: &Path) -> Option<(u64, u64)> {
+    std::fs::symlink_metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+
+/// Remove the sockets a dead daemon left, so the wait in `spawn_daemon`
+/// can't mistake them for the new one's. Each is identified first; only
+/// then is the lock checked; and only a socket still that same inode goes.
+/// A daemon that locked in between bound new sockets (new inodes, renamed
+/// into place), so they are left alone.
+fn remove_dead_sockets(paths: &ServerPaths) -> Result<(), (ProxyExit, String)> {
+    let socks = [&paths.stdin_socket, &paths.stdout_socket, &paths.stderr_socket];
+    let found = socks.map(|s| identity(s));
+    if !matches!(pid_file::holder(&paths.pid_file), Ok(None)) {
+        return Ok(());
+    }
+    for (sock, was) in socks.into_iter().zip(found) {
+        if was.is_none() || identity(sock) != was {
+            continue;
+        }
         match std::fs::remove_file(sock) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 return Err((ProxyExit::StateDir, format!("removing {}: {e}", sock.display())));
@@ -149,6 +181,13 @@ fn spawn_daemon(paths: &ServerPaths) -> Result<Daemon, (ProxyExit, String)> {
             _ => {}
         }
     }
+    Ok(())
+}
+
+/// Zed's `spawn_server`: remove leftover sockets, start `run` detached, and
+/// poll for its sockets.
+fn spawn_daemon(paths: &ServerPaths) -> Result<Daemon, (ProxyExit, String)> {
+    remove_dead_sockets(paths)?;
     let exe = std::env::current_exe().map_err(|e| (ProxyExit::SpawnFailed, format!("current_exe: {e}")))?;
     let mut cmd = Command::new(&exe);
     cmd.arg("run")
@@ -179,20 +218,30 @@ fn spawn_daemon(paths: &ServerPaths) -> Result<Daemon, (ProxyExit, String)> {
         cmd.spawn().map_err(|e| (ProxyExit::SpawnFailed, format!("starting {} run: {e}", exe.display())))?;
     let pid = child.id();
 
+    // Ready once it holds the lock and all three sockets are there: its
+    // pid appears as it locks, and a dead daemon's sockets are gone (above),
+    // so these are its own.
     let deadline = Instant::now() + SOCKET_WAIT_TIMEOUT;
     let sockets = [&paths.stdin_socket, &paths.stdout_socket, &paths.stderr_socket];
-    while !sockets.iter().all(|s| s.exists()) {
-        // A daemon that already exited will never bind; its log says why.
+    loop {
+        let holder = pid_file::holder(&paths.pid_file).ok().flatten();
+        if holder == Some(pid) && sockets.iter().all(|s| s.exists()) {
+            return Ok(Daemon { pid, child: Some(child) });
+        }
+        // A daemon that already exited will never bind; its log says why
+        // (often that a concurrent fresh connect's daemon took the lock
+        // first, which the client's next attempt replaces like any other).
         if let Ok(Some(status)) = child.try_wait() {
             let why = format!("the server exited before listening ({status}); see {}", paths.log_file.display());
             return Err((ProxyExit::SpawnTimeout, why));
         }
         if Instant::now() >= deadline {
-            // It is wedged; leaving it would only hold the lock until the next
-            // fresh connect kills it anyway.
+            // It is wedged; leaving it would only hold the lock until the
+            // next fresh connect kills it anyway. Killing our own child
+            // releases the lock, which leaves the pid file stale, so nothing
+            // needs unlinking (and a newer daemon may own it by now).
             let _ = child.kill();
             let _ = child.wait();
-            let _ = std::fs::remove_file(&paths.pid_file);
             let why = format!(
                 "the server did not start listening within {SOCKET_WAIT_TIMEOUT:?}; see {}",
                 paths.log_file.display()
@@ -201,7 +250,6 @@ fn spawn_daemon(paths: &ServerPaths) -> Result<Daemon, (ProxyExit, String)> {
         }
         std::thread::sleep(SOCKET_POLL_INTERVAL);
     }
-    Ok(Daemon { pid, child: Some(child) })
 }
 
 /// Which end of a relay stopped it.
@@ -244,6 +292,8 @@ fn relay(paths: &ServerPaths, daemon: &mut Daemon) -> (ProxyExit, String) {
         .into_iter()
         .filter_map(|s| s.try_clone().ok())
         .collect();
+    // Watched for the daemon hanging up (see `hung_up`).
+    let watch = stdin_sock.try_clone().ok();
 
     let (tx, rx) = mpsc::channel();
     let input_tx = tx.clone();
@@ -263,12 +313,23 @@ fn relay(paths: &ServerPaths, daemon: &mut Daemon) -> (ProxyExit, String) {
         let _ = stderr_tx.send(());
     });
 
-    let (from_daemon, what) = match rx.recv() {
-        Ok(Stopped::Input(End::Source)) => (false, "the client closed the stream"),
-        Ok(Stopped::Input(End::Sink)) => (true, "the server stopped reading"),
-        Ok(Stopped::Output(End::Source)) => (true, "the server closed the stream"),
-        Ok(Stopped::Output(End::Sink)) => (false, "the client stopped reading"),
-        Err(_) => (true, "the relay stopped"),
+    // The relays report how they stopped, but both can block for good with
+    // the daemon long gone (output stuck on a full SSH stdout, input on a
+    // half-open stdin), so the daemon's side is watched here as well: a
+    // displaced proxy must exit, not linger until sshd reaps the session.
+    let (from_daemon, what) = loop {
+        match rx.recv_timeout(HANGUP_CHECK) {
+            Ok(Stopped::Input(End::Source)) => break (false, "the client closed the stream"),
+            Ok(Stopped::Input(End::Sink)) => break (true, "the server stopped reading"),
+            Ok(Stopped::Output(End::Source)) => break (true, "the server closed the stream"),
+            Ok(Stopped::Output(End::Sink)) => break (false, "the client stopped reading"),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break (true, "the relay stopped"),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if watch.as_ref().is_some_and(hung_up) {
+                    break (true, "the server closed the connection");
+                }
+            }
+        }
     };
     let (exit, why) = stopped(paths, daemon, from_daemon, what.to_string());
     if exit == ProxyExit::ServerNotRunning {
@@ -295,6 +356,24 @@ fn stopped(paths: &ServerPaths, daemon: &mut Daemon, from_daemon: bool, what: St
         }
         std::thread::sleep(SOCKET_POLL_INTERVAL);
     }
+}
+
+/// Whether the daemon has closed its end of our stdin connection. It never
+/// writes on that socket, so anything readable there is its EOF (or an
+/// error); a peek tells without taking anything.
+fn hung_up(sock: &UnixStream) -> bool {
+    let mut fd = libc::pollfd { fd: sock.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    if unsafe { libc::poll(&mut fd, 1, 0) } <= 0 {
+        return false;
+    }
+    if fd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
+        return true;
+    }
+    let mut byte = 0u8;
+    let n = unsafe {
+        libc::recv(sock.as_raw_fd(), (&mut byte as *mut u8).cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT)
+    };
+    n == 0 || (n < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::WouldBlock)
 }
 
 /// Copy bytes until the source ends or the sink fails, flushing each chunk

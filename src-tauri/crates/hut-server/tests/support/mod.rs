@@ -167,8 +167,13 @@ impl Home {
 
     /// Start `hut-server run` directly, stdio null.
     pub fn spawn_run(&self, p: &RunPaths) -> Child {
-        self.command()
-            .arg("run")
+        self.run_command(p).spawn().expect("spawn hut-server run")
+    }
+
+    /// The command `spawn_run` runs, to adjust before spawning.
+    pub fn run_command(&self, p: &RunPaths) -> Command {
+        let mut cmd = self.command();
+        cmd.arg("run")
             .arg("--log-file")
             .arg(&p.log_file)
             .arg("--pid-file")
@@ -181,9 +186,24 @@ impl Home {
             .arg(&p.stderr_socket)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn hut-server run")
+            .stderr(Stdio::null());
+        cmd
+    }
+
+    /// The paths a proxy for `id` uses (the default state dir), for a test
+    /// that starts that daemon itself.
+    pub fn proxy_paths(&self, id: &str) -> RunPaths {
+        let dir = self.state_dir(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(self.logs_dir()).unwrap();
+        RunPaths {
+            log_file: self.log_file(id),
+            pid_file: self.pid_file(id),
+            stdin_socket: dir.join("stdin.sock"),
+            stdout_socket: dir.join("stdout.sock"),
+            stderr_socket: dir.join("stderr.sock"),
+            dir,
+        }
     }
 
     /// The daemon pid recorded for `id`, waiting up to `WAIT` for it.
