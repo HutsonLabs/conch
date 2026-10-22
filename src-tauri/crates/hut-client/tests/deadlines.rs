@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use std::sync::Mutex;
 
-use hut_client::{ClientEvent, Outcome, RequestError, LONG_REQUEST_TIMEOUT, REQUEST_TIMEOUT, SLOW_REQUEST};
+use hut_client::{ClientEvent, Outcome, RequestError, LONG_REQUEST_TIMEOUT, REQUEST_TIMEOUT, SLOW_REQUEST, WEDGED_TIMEOUTS};
 use hut_proto::heartbeat::LinkState;
 use hut_proto::{Kind, Remedy, Stage};
 use serde_json::json;
@@ -178,6 +178,28 @@ async fn long_commands_and_callers_get_their_own_deadlines() {
     let unbounded = tokio::spawn(async move { c.request_with_deadline("fs_read_text", json!({}), None).await });
     tokio::time::sleep(Duration::from_secs(3600)).await;
     assert!(!unbounded.is_finished(), "no deadline waits as long as the link lives");
+}
+
+/// Timeouts in a row on a healthy link are a wedged daemon (#4): from the
+/// `WEDGED_TIMEOUTS`th on, the error names Restart server, since Retry would
+/// resume the same daemon; an answer in between starts the count over.
+#[tokio::test(start_paused = true)]
+async fn timeouts_in_a_row_name_restart_server() {
+    let host = FakeHost::new();
+    let (client, _events) = connected(Arc::new(host.clone()), "ws").await;
+    host.hold("fs_read_text");
+    let remedy = |err: RequestError| match err {
+        RequestError::TimedOut { error } => error.remedy,
+        other => panic!("expected TimedOut, got {other:?}"),
+    };
+    for n in 1..=WEDGED_TIMEOUTS + 1 {
+        let err = client.request("fs_read_text", json!({"path": "/stuck"})).await.expect_err("never answered");
+        let want = if n >= WEDGED_TIMEOUTS { Remedy::RestartServer } else { Remedy::Retry };
+        assert_eq!(remedy(err), want, "timeout {n}");
+    }
+    client.request("fs_list", json!({})).await.expect("answered");
+    let err = client.request("fs_read_text", json!({"path": "/stuck"})).await.expect_err("never answered");
+    assert_eq!(remedy(err), Remedy::Retry, "an answer starts the count over");
 }
 
 #[tokio::test(start_paused = true)]

@@ -108,6 +108,13 @@ const APP_CAPS: [&str; 6] = ["fs", "search", "git", "watch", "lsp", "agents"];
 /// stuck on a stale NFS `stat` or a lock never fails the link.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Request timeouts in a row, with nothing answered in between, after which
+/// the daemon is taken for wedged: its heartbeat is fine but its handlers
+/// are stuck, and only a fresh daemon frees them (#4). From then on a
+/// timeout's error names `Remedy::RestartServer` rather than Retry, which
+/// would resume the same daemon.
+pub const WEDGED_TIMEOUTS: u32 = 3;
+
 /// Default `ClientConfig::long_request_timeout`, for [`LONG_COMMANDS`].
 pub const LONG_REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -1272,8 +1279,9 @@ impl Shared {
         drop(i);
         self.emit(ClientEvent::RequestTimedOut { cmd: cmd.clone(), after: limit, consecutive });
         let secs = limit.as_secs_f64();
+        let remedy = if consecutive >= WEDGED_TIMEOUTS { Remedy::RestartServer } else { Remedy::Retry };
         Some(RequestError::TimedOut {
-            error: RemoteError::new(Stage::Session, Kind::Transient, Remedy::Retry)
+            error: RemoteError::new(Stage::Session, Kind::Transient, remedy)
                 .with_detail(format!("the server didn't answer {cmd} in {secs} s")),
         })
     }
@@ -2020,12 +2028,12 @@ impl Shared {
                     let code = self.teardown().await;
                     tracing::info!(workspace = %self.config.workspace, code = ?code, "proxy exited");
                     self.resume_failed();
-                    return Err(Failure::Attempt(
+                    return Err(Failure::Attempt(unresumable(
                         RemoteError::new(Stage::Session, Kind::Transient, Remedy::Retry).with_detail(format!(
                             "no answer to FlushBufferedMessages, and nothing else for {} ms",
                             self.config.timing.heartbeat_timeout.as_millis()
                         )),
-                    ));
+                    )));
                 }
                 Some(None) => {
                     let code = self.teardown().await;
@@ -2035,7 +2043,7 @@ impl Shared {
                         // `EXIT_WAIT`, never "not running"), yet not
                         // resumed.
                         self.resume_failed();
-                        return Err(Failure::Attempt(remote_error_for_exit(code)));
+                        return Err(Failure::Attempt(unresumable(remote_error_for_exit(code))));
                     }
                 }
                 // Our daemon is gone: another now holds the identifier. Its
@@ -2279,6 +2287,19 @@ fn gave_up(showing: Option<ConnectStatus>, limit: Duration) -> RemoteError {
     RemoteError::new(status.stage(), Kind::Transient, Remedy::Retry)
         .with_status(status)
         .with_detail(format!("no connection within {} s", limit.as_secs()))
+}
+
+/// A resume reached the daemon and failed anyway: it is alive but can't be
+/// resumed, so Retry (another resume) is the wrong button, and the error
+/// names Restart server instead (#4). The client goes fresh by itself after
+/// enough of these (`RESUME_FAILURES_BEFORE_FRESH`); a round that ends on
+/// one shows the remedy that says so. A more specific remedy (the proxy's
+/// exit status had one) is kept.
+fn unresumable(mut err: RemoteError) -> RemoteError {
+    if err.remedy == Remedy::Retry {
+        err.remedy = Remedy::RestartServer;
+    }
+    err
 }
 
 /// Whether a log line starts the daemon's own panic record: `thread '…'

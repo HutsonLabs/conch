@@ -28,7 +28,7 @@ pub mod transport;
 
 pub use client::{
     ClientConfig, ClientEvent, EventSink, Intent, Outcome, OutstandingRequest, RemoteClient, RequestError, Timing,
-    LONG_COMMANDS, LONG_REQUEST_TIMEOUT, REQUEST_TIMEOUT, SLOW_REQUEST,
+    LONG_COMMANDS, LONG_REQUEST_TIMEOUT, REQUEST_TIMEOUT, SLOW_REQUEST, WEDGED_TIMEOUTS,
 };
 pub use mem::MemTransport;
 pub use transport::{ByteStream, Connection, StatusSink, Transport};

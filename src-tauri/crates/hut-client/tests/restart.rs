@@ -427,6 +427,31 @@ async fn a_live_daemon_that_never_answers_the_flush_is_replaced_within_the_round
     }
 }
 
+/// A round that ends on a resume that reached the daemon and failed names
+/// Restart server (#4): the daemon is alive and won't be resumed, so Retry,
+/// another resume, is the wrong button. Attempts that couldn't reach the
+/// host keep Retry.
+#[tokio::test(start_paused = true)]
+async fn a_round_that_ends_on_an_unresumable_daemon_names_restart_server() {
+    let host = FakeHost::new();
+    let (client, _events) = connected(Arc::new(host.clone()), "ws").await;
+    // Each attempt takes 5 s; the first two are refused, the third reaches
+    // a daemon that never answers the flush.
+    host.set_connect_delay(Duration::from_secs(5));
+    host.set_refusing(true);
+    host.sever_link();
+    assert!(wait_for(Duration::from_secs(14), || host.connects().len() == 4).await, "{}", modes(&host));
+    host.set_refusing(false);
+    host.set_ignore_flush(true);
+
+    wait_state(&client, LinkState::Disconnected, Duration::from_secs(60)).await;
+    assert_eq!(modes(&host), "FRRR");
+    let err = client.error().expect("why it is disconnected");
+    assert_eq!(err.remedy, Remedy::RestartServer, "{err:?}");
+    assert_eq!((err.stage, err.kind), (Stage::Session, Kind::Transient));
+    assert!(err.tried[0].contains("refused") && err.tried[2].contains("FlushBufferedMessages"), "{:?}", err.tried);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_proxy_that_exits_1_on_every_reconnect_falls_back_to_a_fresh_daemon() {
     let host = FakeHost::new();

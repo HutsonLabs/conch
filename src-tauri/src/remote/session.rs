@@ -194,11 +194,12 @@ const _: () = assert!(DROP_PART_LEN * 2 <= MAX_FRAME_LEN as u64);
 /// Request timeouts in a row, with nothing answered in between, after which
 /// the daemon is taken for wedged (`remote://timeout`'s `wedged`): its
 /// heartbeat is fine, but its handlers are stuck, and only a fresh daemon
-/// (Restart server) frees them (#4).
-pub const WEDGED_TIMEOUTS: u32 = 3;
+/// (Restart server) frees them (#4). The client's: its timeout errors name
+/// `Remedy::RestartServer` from the same count.
+pub use hut_client::WEDGED_TIMEOUTS;
 
-/// The app's own remedy, beside hut-proto's `Remedy`s: the daemon is
-/// killed and replaced by a fresh one, as an app restart would (#4).
+/// `Remedy::RestartServer`'s wire name: the daemon is killed and replaced by
+/// a fresh one, as an app restart would (#4).
 pub const RESTART_SERVER: &str = "restart_server";
 
 /// How long a command waits for a first connect in flight before it fails
@@ -768,12 +769,12 @@ impl Sessions {
     /// command of the failed install.
     pub async fn remedy(&self, conn: &SshConn, remedy: &str) -> Result<Value, String> {
         tracing::info!(host = %conn.host, remedy, "remedy");
-        if remedy == RESTART_SERVER || remedy == "RestartServer" {
-            let action = self.session(conn).restart();
-            return Ok(json!({ "action": action }));
-        }
         let Some(parsed) = parse_remedy(remedy) else { return Err(format!("unknown remedy: {remedy}")) };
         match parsed {
+            Remedy::RestartServer => {
+                let action = self.session(conn).restart();
+                Ok(json!({ "action": action }))
+            }
             Remedy::Retry => {
                 let action = self.session(conn).retry("retry");
                 Ok(json!({ "action": action }))
