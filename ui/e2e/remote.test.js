@@ -15,7 +15,7 @@
 // Playwright's cache; without either the suite is skipped, not failed.
 import { test, expect, describe } from "bun:test";
 import { createHash } from "node:crypto";
-import { browserPath, openUi, playwright } from "./harness.js";
+import { browserPath, openUi, playwright, workspaceReady } from "./harness.js";
 
 const pw = await playwright();
 const ready = !!pw && !!browserPath();
@@ -111,7 +111,7 @@ async function boot(host, { init, anchors = [] } = {}) {
     active: t.getAttribute("aria-selected") === "true",
     dirty: t.classList.contains("dirty"),
   })));
-  await page.waitForFunction(() => document.getElementById("editor-host"));
+  await workspaceReady(page, ROOT);
   return ui;
 }
 

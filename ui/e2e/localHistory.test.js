@@ -9,7 +9,7 @@
 //
 // fakeHistory keeps the versions in memory; nothing touches ~/.term-hut.
 import { test, expect, describe } from "bun:test";
-import { browserPath, fakeHistory, openUi, playwright } from "./harness.js";
+import { browserPath, fakeHistory, openUi, playwright, workspaceReady } from "./harness.js";
 
 const pw = await playwright();
 const ready = !!pw && !!browserPath();
@@ -48,7 +48,7 @@ async function boot() {
   hist.seed(F, AGENT, { origin: "agent", ts: Date.now() - 2000, agent: "ag_m1kv38q2h4", turn: 4, summary: "inline the resize observer", added: 2, deleted: 2 });
   hist.seed(F, NOW, { origin: "external", ts: Date.now() - 1000, added: 2, deleted: 2 });
   ui.page.setDefaultTimeout(5000);
-  await ui.page.waitForFunction(() => document.getElementById("editor-host"));
+  await workspaceReady(ui.page, ROOT);
   await ui.page.evaluate(async (p) => {
     await (await import("/src/editor.js")).openInEditor(p);
     window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));

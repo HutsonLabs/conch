@@ -12,7 +12,7 @@
 // touches ~/.term-hut or a real repo.
 import { test, expect, describe } from "bun:test";
 import { createHash } from "node:crypto";
-import { browserPath, fakeHistory, openUi, playwright } from "./harness.js";
+import { browserPath, fakeHistory, openUi, playwright, workspaceReady } from "./harness.js";
 
 const pw = await playwright();
 const ready = !!pw && !!browserPath();
@@ -131,7 +131,7 @@ async function boot(extra = []) {
   hist.seed(SPLIT, TURN2, turn(2, "round after clamping", started + 120_000));
   hist.seed(NOTES, "scratch\n", turn(2, "round after clamping", started + 130_000));
   ui.page.setDefaultTimeout(5000);
-  await ui.page.waitForFunction(() => document.getElementById("editor-host"));
+  await workspaceReady(ui.page, ROOT);
   ui.files = files;
   /// The buffer's widgets in order: turn banners, file headers, hunk bars.
   ui.layout = () => ui.page.evaluate(() => {
