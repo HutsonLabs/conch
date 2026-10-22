@@ -25,6 +25,7 @@ import {
   refreshWorkspace,
   remoteKey,
   savesDeferred,
+  timeoutNotice,
 } from "./remoteStatus.js";
 import {
   createIncidentBoard,
@@ -53,6 +54,7 @@ export const remoteSaver = createRemoteSaver({
 
 const incidents = createIncidentBoard();
 const cards = new Map(); // key -> drop() of the incident card on screen
+const wedgedCards = new Map(); // key -> drop() of the "server isn't answering" card
 const lastState = new Map(); // key -> the state before the latest event
 const stagesSeen = new Map(); // key -> connect statuses reported, in order
 const reconnectSubs = new Set();
@@ -200,11 +202,69 @@ function paintIncident(key, fx, isNew) {
   if (isNew) announce(msg.headline, true);
 }
 
+/// A request to `key`'s server timed out (`remote://timeout`). The first of
+/// a run is a toast naming the request; the run reaching WEDGED_TIMEOUTS is
+/// a card offering Restart server, since the link looks fine (no incident
+/// card would ever come up for it) and Retry would resume the same stuck
+/// daemon. The card goes when the workspace's state next changes (the
+/// restart under way) or is dismissed.
+function onTimeout(key, p, fx) {
+  const conn = connFromKey(key);
+  const notice = timeoutNotice(p, hostName(conn));
+  if (!notice) return;
+  if (!notice.wedged) {
+    toast(notice.text, "err");
+    return;
+  }
+  wedgedCards.get(key)?.();
+  const card = div("remote-incident");
+  card.setAttribute("role", "group");
+  card.setAttribute("aria-label", notice.text);
+  const head = div("ri-head");
+  head.appendChild(div("ri-headline", `term.hut's server on ${hostName(conn)} isn't answering`));
+  const drop = () => {
+    wedgedCards.get(key)?.();
+    wedgedCards.delete(key);
+  };
+  const close = mkBtn("×", "ri-close", drop);
+  close.setAttribute("aria-label", "Dismiss");
+  head.appendChild(close);
+  card.appendChild(head);
+  card.appendChild(div("ri-detail", notice.text));
+  const actions = div("ri-actions");
+  const buttons = [
+    ["restart_server", "ri-btn primary"],
+    ["show_server_log", "ri-btn"],
+    ["copy_diagnostics", "ri-btn"],
+  ].map(([remedy, cls]) =>
+    mkBtn(REMEDY_LABELS[remedy], cls, async () => {
+      for (const b of buttons) b.disabled = true;
+      try {
+        await runRemedy(fx, conn, remedy);
+        if (remedy === "copy_diagnostics") toast("Diagnostics copied", "ok");
+        if (remedy === "restart_server") drop();
+      } catch (e) {
+        toast(`${REMEDY_LABELS[remedy]} didn't work: ${e}`, "err");
+      } finally {
+        for (const b of buttons) b.disabled = false;
+      }
+    }),
+  );
+  actions.append(...buttons);
+  card.appendChild(actions);
+  wedgedCards.set(key, toastCard(card));
+  announce(notice.text, true);
+}
+
 /// One store change → the connect stages, the incident card and the
 /// reconnect hook (remoteIncident.js createIncidentBoard decides the card).
 function onChange(key, entry, fx) {
   const prev = lastState.get(key);
   lastState.set(key, entry.state);
+  if (prev !== entry.state && wedgedCards.has(key)) {
+    wedgedCards.get(key)();
+    wedgedCards.delete(key);
+  }
   if (entry.state === "connecting") {
     const seen = prev === "connecting" ? stagesSeen.get(key) ?? [] : [];
     if (entry.status) seen.push(entry.status);
@@ -237,6 +297,7 @@ export function initRemoteUi(opts) {
   syncServerDir({ invoke, serverDir: opts.serverDir, onChange: opts.onServerDirChange });
   const fx = remedyFx(opts);
   remoteStatus.subscribe((key, entry) => onChange(key, entry, fx));
+  remoteStatus.onTimeout((key, p) => onTimeout(key, p, fx));
   remoteStatus.onRestarted((key, rehydrated) => {
     toast(restartNote(hostName(connFromKey(key)), rehydrated), "info");
   });

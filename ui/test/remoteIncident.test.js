@@ -43,6 +43,7 @@ const STAGES = [
 test("every remedy the backend can send has its button text", () => {
   expect(REMEDY_LABELS).toEqual({
     retry: "Retry",
+    restart_server: "Restart server",
     reinstall_server: "Reinstall server",
     upload_instead_of_download: "Upload instead of download",
     set_server_directory: "Set server directory…",
@@ -173,8 +174,20 @@ test("button order: remedy, retry, terminal, diagnostics", () => {
     { host: "h" },
   );
   expect(m.actions.map((a) => a.remedy)).toEqual([
-    "show_server_log", "retry", "open_terminal_on_host", "copy_diagnostics",
+    "show_server_log", "retry", "restart_server", "open_terminal_on_host", "copy_diagnostics",
   ]);
+});
+
+test("Restart server is offered when the server was up and stopped answering, never for a connect that never got there", () => {
+  for (const stage of ["session", "handshake"]) {
+    const ids = incidentMessage(err(stage, { kind: "transient", retryable: true }), { host: "h" }).actions.map((a) => a.remedy);
+    expect(ids).toContain("restart_server");
+  }
+  for (const stage of ["connect", "auth", "install", "spawn"]) {
+    const ids = incidentMessage(err(stage), { host: "h" }).actions.map((a) => a.remedy);
+    expect(ids).not.toContain("restart_server");
+  }
+  expect(REMEDY_LABELS.restart_server).toBe("Restart server");
 });
 
 test("a bug shows the panic text from the server log as its detail", () => {

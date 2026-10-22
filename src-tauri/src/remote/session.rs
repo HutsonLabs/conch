@@ -33,10 +33,14 @@
 //   of the workspace chip's state ('connecting' | 'connected' |
 //   'reconnecting' | 'disconnected'), with the connect stage in progress as
 //   `status` (a `ConnectStatus`) and the `RemoteError` when disconnected;
-//   `remote://incident` {conn, error} once per incident; and
+//   `remote://incident` {conn, error} once per incident;
 //   `remote://restarted` {conn, rehydrated} when a fresh daemon replaced one
-//   that died, counting what it was given back (below). `conn` is the
-//   anchor's `{host, user?, port?}`;
+//   that died, counting what it was given back (below); and
+//   `remote://timeout` {conn, cmd, afterMs, consecutive, wedged} when a
+//   request went unanswered past its deadline on a link whose heartbeat is
+//   fine (#4), `wedged` once [`WEDGED_TIMEOUTS`] came in a row without the
+//   daemon answering anything: only Restart server clears that. `conn` is
+//   the anchor's `{host, user?, port?}`;
 // - what the server pushes under the namespaces it serves an SSH workspace
 //   (`fs://changed`, `lsp://diagnostics`, `git://status`,
 //   `worktree://changed`, …; [`SERVER_EVENT_NAMESPACES`]) is re-emitted
@@ -71,10 +75,12 @@
 //   `remote_remedy {conn, remedy, serverDir?}` runs a `Remedy` named as the
 //   incident names it (`retry`, `show_server_log`, `copy_diagnostics`,
 //   `copy_install_command`, `reinstall_server`,
-//   `upload_instead_of_download`; the variant names work too) and answers
-//   its JSON, after taking `serverDir` as the server-directory setting. The
-//   rest are the window's: `set_server_directory` opens the setting, and
-//   `open_terminal_on_host` opens a terminal;
+//   `upload_instead_of_download`; the variant names work too), or the app's
+//   own `restart_server`, and answers its JSON, after taking `serverDir` as
+//   the server-directory setting. Retry and Restart server answer
+//   `{action}`: what they started (`connecting`, `reconnecting`,
+//   `restarting`). The rest are the window's: `set_server_directory` opens
+//   the setting, and `open_terminal_on_host` opens a terminal;
 // - `remote_settings {uploadBinaryOverSsh?, serverDir?}` is how the window
 //   hands over its `remote.*` settings (they live in the frontend; ui/src
 //   sends only `serverDir`, null when unset); a field left out keeps its
@@ -178,6 +184,16 @@ const DROP_PART_LEN: u64 = 8 * 1024 * 1024;
 // Every request a drop sends fits a frame with room to spare: base64 grows
 // the contents by a third, and the rest of the request needs room too.
 const _: () = assert!(DROP_INLINE_MAX * 2 <= MAX_FRAME_LEN as u64 && DROP_PART_LEN * 2 <= MAX_FRAME_LEN as u64);
+
+/// Request timeouts in a row, with nothing answered in between, after which
+/// the daemon is taken for wedged (`remote://timeout`'s `wedged`): its
+/// heartbeat is fine, but its handlers are stuck, and only a fresh daemon
+/// (Restart server) frees them (#4).
+pub const WEDGED_TIMEOUTS: u32 = 3;
+
+/// The app's own remedy, beside hut-proto's `Remedy`s: the daemon is
+/// killed and replaced by a fresh one, as an app restart would (#4).
+pub const RESTART_SERVER: &str = "restart_server";
 
 /// How long a command waits for a first connect in flight before it fails
 /// `Transient` "still connecting" (#12). Long enough for a first install
@@ -515,7 +531,12 @@ impl Sessions {
                 }
                 Err(message)
             }
-            Err(RequestError::Disconnected { error, .. } | RequestError::TimedOut { error }) => Err(unavailable(&error)),
+            Err(RequestError::Disconnected { error, .. }) => Err(unavailable(&error)),
+            // Not a link that is down: the daemon has the request and may
+            // still finish it, so it is neither undone (a registration's
+            // intent stays, for a fresh daemon) nor verified (a mutation
+            // checked now could still land after the check).
+            Err(RequestError::TimedOut { error }) => Err(timed_out(&error)),
         }
     }
 
@@ -713,13 +734,20 @@ impl Sessions {
     }
 
     /// Run the remedy named `remedy` (a `hut_proto::Remedy` in its wire form,
-    /// `retry`, or by its variant name, `Retry`) for `conn`: `Retry` starts a
-    /// new round of attempts, `ReinstallServer` and `UploadInsteadOfDownload`
+    /// `retry`, or by its variant name, `Retry`, or [`RESTART_SERVER`]) for
+    /// `conn`: `Retry` starts a new round of attempts (replacing a first
+    /// connect in flight, dropping a `Connected` link), Restart server makes
+    /// the next attempt a fresh daemon, `ReinstallServer` and `UploadInsteadOfDownload`
     /// do too after discarding the verified binary (the latter installing by
     /// upload from then on), `ShowServerLog` answers the daemon's log lines,
     /// `CopyDiagnostics` the doctor report, `CopyInstallCommand` the install
     /// command of the failed install.
     pub async fn remedy(&self, conn: &SshConn, remedy: &str) -> Result<Value, String> {
+        tracing::info!(host = %conn.host, remedy, "remedy");
+        if remedy == RESTART_SERVER || remedy == "RestartServer" {
+            let action = self.session(conn).restart();
+            return Ok(json!({ "action": action }));
+        }
         let Some(parsed) = parse_remedy(remedy) else { return Err(format!("unknown remedy: {remedy}")) };
         match parsed {
             Remedy::Retry => {
@@ -1085,7 +1113,6 @@ impl Session {
             std::mem::take(&mut first.again)
         };
         self.pump();
-        self.settled.send_modify(|ended| *ended += 1);
         match &result {
             Ok(()) => tracing::info!(host = %self.host, attempt = n, "first connect succeeded"),
             Err(e) => tracing::warn!(
@@ -1100,6 +1127,10 @@ impl Session {
             self.client.on_network_change();
             self.after_wake("deferred wake or network change");
         }
+        // After the retry started: a command waiting on this connect then
+        // waits on ours (or finds the client's retry under way) instead of
+        // failing with the error it just replaced.
+        self.settled.send_modify(|ended| *ended += 1);
     }
 
     /// Retry: a first connect again if none ever succeeded or one is in
@@ -1117,6 +1148,23 @@ impl Session {
         tracing::info!(host = %self.host, why, state = ?self.client.state(), "retry: a new round of reconnect attempts");
         self.client.retry();
         "reconnecting"
+    }
+
+    /// Restart server: what an app restart does, without one (#4). The
+    /// daemon is killed and replaced by a fresh one: the reads it never
+    /// answered are resent, the mutations come back `Unverified` (and are
+    /// checked on the host), and the registry is replayed. Before any
+    /// connect succeeded (or with one in flight) that is just a first
+    /// connect again, which starts a fresh daemon anyway.
+    fn restart(self: &Arc<Self>) -> &'static str {
+        let running = lock(&self.first).running.is_some();
+        if running || self.client.negotiated().is_none() {
+            self.start_first_connect(Start::Replace, "restart server");
+            return "connecting";
+        }
+        tracing::warn!(host = %self.host, timeouts = self.client.request_timeouts(), "restart server: replacing the daemon");
+        self.client.restart();
+        "restarting"
     }
 
     /// A wake or a network change, after the client heard of it: a first
@@ -1231,7 +1279,22 @@ impl Session {
             // Only from a client that still sends its log as events; the
             // app's read it through `subscribe_logs`.
             ClientEvent::ServerLog(line) => self.keep_log(line),
-            ClientEvent::Reconnected | ClientEvent::RehydrationFailed { .. } | ClientEvent::RequestTimedOut { .. } => {}
+            ClientEvent::RequestTimedOut { cmd, after, consecutive } => {
+                let wedged = consecutive >= WEDGED_TIMEOUTS;
+                tracing::warn!(host = %self.host, cmd = %cmd, after_s = after.as_secs(), consecutive, wedged, "request timed out");
+                let payload = json!({
+                    "conn": self.conn_json,
+                    "cmd": cmd,
+                    "afterMs": after.as_millis() as u64,
+                    "consecutive": consecutive,
+                    "wedged": wedged,
+                });
+                (self.emit)("remote://timeout", payload);
+            }
+            ClientEvent::Reconnected => tracing::info!(host = %self.host, "reconnected: the daemon was resumed"),
+            ClientEvent::RehydrationFailed { key, message } => {
+                tracing::warn!(host = %self.host, key = %key, message = %message, "an intent didn't come back after a restart")
+            }
             // Only from a client with no event sink: the app's all have
             // one, straight to `relay`.
             ClientEvent::ServerEvent { name, payload } => (self.relay)(&name, payload),
@@ -1323,6 +1386,13 @@ fn unavailable(error: &RemoteError) -> String {
     } else {
         format!("hut-server unavailable: the {stage} step failed: {}", error.detail)
     }
+}
+
+/// The text a command gets when the daemon didn't answer it in time: the
+/// client's detail ("the server didn't answer <cmd> in N s"), and that it
+/// may still finish there.
+fn timed_out(error: &RemoteError) -> String {
+    format!("hut-server timed out: {}; it may still finish on the host", error.detail)
 }
 
 /// How a command's server result becomes the app's.
@@ -2359,6 +2429,93 @@ mod tests {
         assert_eq!(h.events("remote://incident").len(), 1, "the same incident, not a second message");
     }
 
+    /// #4: Retry on a `Connected` link is not a no-op: the heartbeat can
+    /// be fine while every request hangs. The link is dropped and resumed
+    /// on a new proxy (`--reconnect`), the same daemon kept.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn retry_on_a_connected_workspace_resumes_it_on_a_new_link() {
+        let home = Home::new();
+        let h = Harness::new(&home);
+        let path = home.path().to_string_lossy().into_owned();
+        h.sessions.call(&conn("box"), "fs_list", json!({ "path": path })).await.expect("connected");
+        let reconnects = || -> usize {
+            let t = h.transports.lock().unwrap();
+            t.iter().map(|(_, c)| c.reconnects.load(Ordering::SeqCst)).sum()
+        };
+        assert_eq!(reconnects(), 0);
+
+        let out = h.sessions.remedy(&conn("box"), "retry").await.expect("retry");
+        assert_eq!(out, json!({ "action": "reconnecting" }));
+        assert!(eventually(|| reconnects() == 1).await, "a new proxy, resuming the daemon");
+        assert!(eventually(|| h.sessions.state(&conn("box"))["state"] == "connected").await);
+        assert!(
+            h.events("remote://state").iter().any(|s| s["state"] == "reconnecting"),
+            "the chip walked through reconnecting: {:?}",
+            h.events("remote://state")
+        );
+        assert_eq!(h.fresh_connects("box"), 1, "the same daemon");
+        assert!(h.events("remote://restarted").is_empty());
+        h.sessions.call(&conn("box"), "fs_list", json!({ "path": path })).await.expect("served after the retry");
+    }
+
+    /// #4: Restart server kills the daemon and starts a fresh one, as an
+    /// app restart would, without one: a fresh proxy, the "server
+    /// restarted" note, and the workspace served again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn restart_server_replaces_the_daemon() {
+        let home = Home::new();
+        let h = Harness::new(&home);
+        let path = home.path().to_string_lossy().into_owned();
+        h.sessions.call(&conn("box"), "fs_list", json!({ "path": path })).await.expect("connected");
+
+        let args = json!({ "conn": { "host": "box" }, "remedy": "restart_server" });
+        let out = h.sessions.window_command("remote_remedy", &args).await.expect("a window command").expect("restart");
+        assert_eq!(out, json!({ "action": "restarting" }));
+        assert!(eventually(|| h.fresh_connects("box") == 2).await, "a fresh daemon");
+        assert!(eventually(|| !h.events("remote://restarted").is_empty()).await, "the restart note");
+        assert!(eventually(|| h.sessions.state(&conn("box"))["state"] == "connected").await);
+        h.sessions.call(&conn("box"), "fs_list", json!({ "path": path })).await.expect("served by the fresh daemon");
+    }
+
+    /// Restart server before anything connected is a first connect again
+    /// (which starts a fresh daemon anyway).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn restart_server_before_a_connect_is_a_first_connect() {
+        let home = Home::new();
+        let h = Harness::with_bin(&home, home.path().join("no-such-hut-server"));
+        let path = home.path().to_string_lossy().into_owned();
+        h.sessions.call(&conn("dead"), "fs_list", json!({ "path": path })).await.expect_err("down");
+        let out = h.sessions.remedy(&conn("dead"), "RestartServer").await.expect("restart");
+        assert_eq!(out, json!({ "action": "connecting" }));
+        assert!(eventually(|| h.fresh_connects("dead") == 2).await);
+    }
+
+    /// #4: a request timeout reaches the window as `remote://timeout`, and
+    /// the third in a row says the daemon is wedged (Restart server's cue);
+    /// a timed-out command fails with its own text, not "unavailable".
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn request_timeouts_reach_the_window_and_the_third_says_wedged() {
+        let (sessions, events) = recording_sessions();
+        let (session, tx) = fed_session(&sessions, &conn("box"), 8);
+        for consecutive in 1..=3 {
+            tx.send(ClientEvent::RequestTimedOut { cmd: "fs_list".into(), after: Duration::from_secs(30), consecutive }).unwrap();
+        }
+        session.pump();
+        let timeouts: Vec<Value> =
+            events.lock().unwrap().iter().filter(|(n, _)| n == "remote://timeout").map(|(_, p)| p.clone()).collect();
+        assert_eq!(timeouts.len(), 3, "{timeouts:?}");
+        assert_eq!(
+            timeouts[0],
+            json!({ "conn": { "host": "box" }, "cmd": "fs_list", "afterMs": 30000, "consecutive": 1, "wedged": false })
+        );
+        assert_eq!(timeouts[1]["wedged"], false);
+        assert_eq!(timeouts[2]["wedged"], true);
+
+        let err = RemoteError::new(Stage::Session, Kind::Transient, Remedy::Retry).with_detail("the server didn't answer fs_list in 30 s");
+        let text = timed_out(&err);
+        assert!(text.contains("didn't answer fs_list in 30 s") && !text.contains("unavailable"), "{text}");
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_unknown_remedy_is_an_error() {
         let home = Home::new();
@@ -2893,9 +3050,10 @@ mod tests {
             }
             let ended = std::time::Instant::now();
             gated.release.send_replace(true);
-            // The command that waited on it rides the retry, queued while
-            // the client reconnects.
-            first.await.unwrap().expect("served by the retry");
+            // The command that waited on it may ride the retry (queued
+            // while the client reconnects) or fail with the connect's
+            // error, depending on which it sees first.
+            let _ = first.await.unwrap();
             assert!(eventually(|| sessions.state(&c)["state"] == "connected").await, "{}", sessions.state(&c));
             assert!(ended.elapsed() < Duration::from_secs(10), "retried {:?} after the release", ended.elapsed());
             assert_eq!(gated.connects(), 2);

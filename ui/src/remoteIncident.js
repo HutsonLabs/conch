@@ -13,6 +13,7 @@
 /// Button text per `Remedy` id (hut-proto's snake_case spelling).
 export const REMEDY_LABELS = {
   retry: "Retry",
+  restart_server: "Restart server",
   reinstall_server: "Reinstall server",
   upload_instead_of_download: "Upload instead of download",
   set_server_directory: "Set server directory…",
@@ -55,7 +56,9 @@ export function headline(error, host) {
 /// every error but an unsupported host (a fixable one is fixed elsewhere, by
 /// ssh-add, a trusted host key or the server directory, and a failed first
 /// connect or a tripped breaker never retries by itself, so Retry is how the
-/// workspace picks the fix up); "Open terminal on host" (it needs only the
+/// workspace picks the fix up); Restart server, when the server was up and
+/// stopped answering (`session` and `handshake`: a resume keeps a wedged
+/// daemon, a fresh one doesn't); "Open terminal on host" (it needs only the
 /// SSH channel, so it works with the server down); and "Copy diagnostics",
 /// always.
 export function incidentMessage(error, { host }) {
@@ -67,6 +70,7 @@ export function incidentMessage(error, { host }) {
   };
   add(error?.remedy);
   if (error?.retryable || error?.kind !== "unsupported") add("retry");
+  if (error?.stage === "session" || error?.stage === "handshake") add("restart_server");
   add("open_terminal_on_host");
   add("copy_diagnostics");
   return {

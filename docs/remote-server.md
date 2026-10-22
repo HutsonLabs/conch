@@ -103,6 +103,29 @@ networks triggers the same retry on its own, and so do the server menu's
 "Reconnect" (⌘⇧R) and a successful check in the Remote server connection
 dialog.
 
+Retry never waits behind a connection attempt that is stuck (a slow upload,
+a half-dead SSH connection): it abandons that attempt and starts a new one at
+once. On a workspace that looks connected, Retry drops the link and resumes
+the server on a new one.
+
+### Restart server
+
+Kills the server on the host and starts a fresh one, which is what quitting
+and reopening term.hut does, without the restart. Requests the old server
+never answered are sent again if they only read, and edits it may or may not
+have made are checked on the host, as after a crash. Open files, watches and
+language servers are given back to the new server.
+
+Use it when the workspace looks connected but nothing it asks for comes back.
+The server answers the heartbeat on its own, so a request stuck on a hung
+disk or a lock doesn't show as a lost connection, and Retry would resume the
+same stuck server. After a request goes unanswered for 30 seconds (10 minutes
+for searches, installs, copies and git's network operations) term.hut says
+so, and after three in a row it offers Restart server. The incident message
+offers it too when the server stopped answering. ⌘⇧R restarts the server
+instead of retrying when requests have been timing out, or when you press it
+again within two minutes of the last time.
+
 ### Reinstall server
 
 Discards the installed binary on the host and installs it again, checking its

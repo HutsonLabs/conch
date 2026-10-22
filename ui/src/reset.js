@@ -25,6 +25,7 @@ import { reloadActiveFile } from "./editor.js";
 import { toast } from "./toast.js";
 import { remoteStatus } from "./remoteUi.js";
 import { reconnectSession } from "./remoteStatus.js";
+import { forgetHost } from "./shellPersist.js";
 
 // One entry per surface a reset can target. `files` isn't a pane — it's the
 // sidebar — but it's the surface people most often want rebuilt, so it earns
@@ -63,7 +64,9 @@ export async function reconnectWorkspace() {
     // user telling us what we can't yet tell ourselves. The SSH pool (the
     // terminals') is dropped, and the workspace's hut-server session runs
     // its Retry: after a failed first connect nothing else would dial again.
-    session = await reconnectSession(conn, { invoke, store: remoteStatus });
+    // When the server is wedged (its requests time out) or this is the
+    // second ⌘⇧R in a row, it restarts the server instead.
+    session = await reconnectSession(conn, { invoke, store: remoteStatus, forgetHost });
   }
   // Each step is independent — a tree that won't list must not cost you the
   // terminals that would have come back fine.
@@ -82,7 +85,11 @@ export async function reconnectWorkspace() {
     // The incident card and the chip carry the why; this only says the
     // reconnect didn't land (yet).
     if (session.state === "disconnected") toast(`Couldn't reconnect — ${connLabel(conn)}`, "err");
-    else toast(`Reconnecting — ${connLabel(conn)}…`);
+    else toast(`${session.restarted ? "Restarting server" : "Reconnecting"} — ${connLabel(conn)}…`);
   } else if (failed.length) toast(`Reconnect incomplete — ${failed.join(", ")}`, "err");
+  // Nothing was reconnected: saying so would be the lie that sends people
+  // to quit the app when ⌘⇧R "worked" and nothing changed.
+  else if (session?.unchanged) toast(`Terminals restarted — ${connLabel(conn)} was already connected`);
+  else if (session?.restarted) toast(`Server restarted — ${connLabel(conn)}`);
   else toast(conn ? `Reconnected — ${connLabel(conn)}` : "Project reset");
 }

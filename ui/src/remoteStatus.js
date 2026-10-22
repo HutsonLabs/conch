@@ -34,10 +34,23 @@ export function remoteKey(conn) {
   return `${conn.user ?? ""}@${conn.host}:${conn.port ?? 0}`;
 }
 
+/// Request timeouts in a row that mean the host's server is wedged: its
+/// heartbeat is fine but its handlers are stuck, and only Restart server
+/// frees them (the backend's WEDGED_TIMEOUTS; its `remote://timeout` says
+/// `wedged` too).
+export const WEDGED_TIMEOUTS = 3;
+
+/// A second ⌘⇧R on the same workspace within this long means the first
+/// one's Retry didn't help: the second restarts the server instead.
+export const RETRY_AGAIN_MS = 2 * 60 * 1000;
+
 /// A fresh store. Entries are `{ state, status, error }` per connection key.
-/// `state(payload)`, `incident(payload)` and `restarted(payload)` take the
-/// three events' payloads; `get(conn)`, `subscribe(fn(key, entry))` and
-/// `onRestarted(fn(key, rehydrated))` read them back.
+/// `state(payload)`, `incident(payload)`, `restarted(payload)` and
+/// `timedOut(payload)` take the events' payloads; `get(conn)`,
+/// `subscribe(fn(key, entry))`, `onRestarted(fn(key, rehydrated))` and
+/// `onTimeout(fn(key, payload))` read them back. `timeouts(conn)` is the
+/// run of request timeouts since the workspace's state last changed, and
+/// `noteReconnect(conn, at)` / `lastReconnect(conn)` remember the last ⌘⇧R.
 ///
 /// Entries are replaced, never mutated, so a reader holding one (hydrate's
 /// staleness check, a subscriber) sees a snapshot.
@@ -46,6 +59,9 @@ export function createRemoteStatus() {
   const subs = new Set();
   const restartSubs = new Set();
   const refreshSubs = new Set();
+  const timeoutSubs = new Set();
+  const timeoutRuns = new Map(); // key -> consecutive request timeouts
+  const reconnects = new Map(); // key -> when ⌘⇧R last ran on it
 
   const set = (key, entry) => {
     entries.set(key, entry);
@@ -58,6 +74,9 @@ export function createRemoteStatus() {
       if (!key || !STATES.includes(p.state)) return;
       const prev = entries.get(key);
       const connected = p.state === "connected";
+      // A new link (or none) is a new run: the old one's timeouts were the
+      // wedged daemon's, or the link's that just went.
+      if (prev?.state !== p.state) timeoutRuns.delete(key);
       set(key, {
         state: p.state,
         // The Zed stage is only news while a connect is walking them.
@@ -113,17 +132,43 @@ export function createRemoteStatus() {
       refreshSubs.add(fn);
       return () => refreshSubs.delete(fn);
     },
+    /// `remote://timeout {conn, cmd, afterMs, consecutive, wedged}`: a
+    /// request went unanswered on a link that is otherwise fine. Where the
+    /// workspace stands is unchanged; the run is kept for ⌘⇧R.
+    timedOut(p) {
+      const key = remoteKey(p?.conn);
+      if (!key || typeof p.consecutive !== "number") return;
+      timeoutRuns.set(key, p.consecutive);
+      for (const fn of timeoutSubs) fn(key, p);
+    },
+    /// Run `fn(key, payload)` for every `remote://timeout`; returns the
+    /// unsubscribe.
+    onTimeout(fn) {
+      timeoutSubs.add(fn);
+      return () => timeoutSubs.delete(fn);
+    },
+    timeouts(conn) {
+      return timeoutRuns.get(remoteKey(conn)) ?? 0;
+    },
+    noteReconnect(conn, at) {
+      const key = remoteKey(conn);
+      if (key) reconnects.set(key, at);
+    },
+    lastReconnect(conn) {
+      return reconnects.get(remoteKey(conn)) ?? null;
+    },
   };
 }
 
-/// Wire the four backend events into `store` through the injected `listen`.
-/// Resolves once all four are subscribed, to a function that unsubscribes.
+/// Wire the five backend events into `store` through the injected `listen`.
+/// Resolves once all five are subscribed, to a function that unsubscribes.
 export async function bindRemoteEvents(listen, store) {
   const offs = await Promise.all([
     listen("remote://state", (e) => store.state(e?.payload)),
     listen("remote://incident", (e) => store.incident(e?.payload)),
     listen("remote://restarted", (e) => store.restarted(e?.payload)),
     listen("remote://refresh", (e) => store.refresh(e?.payload)),
+    listen("remote://timeout", (e) => store.timedOut(e?.payload)),
   ]);
   return () => offs.forEach((off) => off?.());
 }
@@ -207,6 +252,28 @@ export function chipModel(entry, host) {
   }
 }
 
+/// What a `remote://timeout` earns on screen for `host`: `{ text, wedged }`,
+/// or null when it earns nothing. The first timeout of a run says which
+/// request went unanswered (it may still finish); the run reaching
+/// WEDGED_TIMEOUTS says the server is stuck and offers Restart server. The
+/// ones in between are the same news again and say nothing.
+export function timeoutNotice(p, host) {
+  const n = p?.consecutive;
+  if (typeof n !== "number") return null;
+  const secs = Math.round((p.afterMs ?? 0) / 1000);
+  const cmd = p.cmd ? `${p.cmd}` : "a request";
+  if (n === WEDGED_TIMEOUTS) {
+    return {
+      text: `term.hut's server on ${host} isn't answering — ${n} requests in a row timed out. Restart it to recover.`,
+      wedged: true,
+    };
+  }
+  if (n === 1) {
+    return { text: `${host} didn't answer ${cmd}${secs ? ` in ${secs} s` : ""} — it may still finish`, wedged: false };
+  }
+  return null;
+}
+
 /// Whether saves to this workspace must be deferred (kept locally) rather
 /// than sent: true only once the workspace has reached `disconnected`.
 /// While reconnecting a save still goes to the backend, which queues it
@@ -219,39 +286,71 @@ export function savesDeferred(entry) {
 const SETTLED = ["connected", "disconnected"];
 
 /// ⌘⇧R / the server menu's "Reconnect" on a remote workspace: drop the SSH
-/// pool (its terminals ride it) and run the session's Retry,
-/// which is a first connect again when none ever succeeded, else a new round
-/// of reconnect attempts. Resolves once the store says how it went, or after
-/// `wait` ms, to `{ state, error }`: the caller says "reconnected" only for
-/// `connected`.
-export async function reconnectSession(conn, { invoke, store, wait = 15000 }) {
+/// pool (its terminals ride it), forget that the host had no tmux (so its
+/// shells are probed afresh), and run the session's Retry: a first connect
+/// again when none ever succeeded (replacing one that is stuck), else a new
+/// round of reconnect attempts, which drops even a link that looks healthy
+/// and resumes it on a new one.
+///
+/// It escalates to Restart server (a fresh daemon, what an app restart
+/// does) when Retry can't be enough: the workspace's requests have been
+/// timing out (WEDGED_TIMEOUTS in a row: the heartbeat is fine but the
+/// server's handlers are stuck, which a resume keeps), or ⌘⇧R already ran
+/// on it within RETRY_AGAIN_MS (the user is pressing again because the
+/// Retry didn't help).
+///
+/// Resolves once the store says how it went, or after `wait` ms, to
+/// `{ state, error, restarted, unchanged }`: the caller says "reconnected"
+/// only for `connected`, and not at all when `unchanged` (nothing was
+/// reconnected: the backend started nothing, or the wait ran out with the
+/// workspace connected throughout).
+///
+/// `deps`: `{ invoke, store, wait?, now?, forgetHost? }`.
+export async function reconnectSession(conn, { invoke, store, wait = 15000, now = Date.now, forgetHost }) {
+  const at = now();
+  const last = store.lastReconnect(conn);
+  const restarted = store.timeouts(conn) >= WEDGED_TIMEOUTS || (last != null && at - last < RETRY_AGAIN_MS);
+  store.noteReconnect(conn, at);
   await invoke("ssh_disconnect", { conn }).catch(() => {});
+  try {
+    forgetHost?.(conn);
+  } catch {
+    // Best effort: the shells re-probe on their own next time anyway.
+  }
   let unsubscribe = () => {};
   let started = false;
+  const before = store.get(conn)?.state ?? null;
   const settled = new Promise((resolve) => {
     const key = remoteKey(conn);
     unsubscribe = store.subscribe((k, entry) => {
       if (k !== key) return;
       // The Retry's own first state change starts it; anything settled after
-      // that is its outcome.
+      // that (or a settled state other than the one it started from) is its
+      // outcome.
       if (!SETTLED.includes(entry.state)) started = true;
-      else if (started) resolve(entry);
+      else if (started || entry.state !== before) resolve(entry);
     });
     setTimeout(() => resolve(store.get(conn)), wait);
   });
   let failed = null;
-  await invoke("remote_remedy", { conn, remedy: "retry" }).catch((e) => {
+  const out = await invoke("remote_remedy", { conn, remedy: restarted ? "restart_server" : "retry" }).catch((e) => {
     failed = e;
   });
-  // A Retry on a healthy workspace changes nothing: it is settled already.
-  if (failed == null && store.get(conn)?.state === "connected" && !started) {
+  if (failed != null) {
     unsubscribe();
-    return { state: "connected", error: null };
+    return { state: store.get(conn)?.state ?? "disconnected", error: failed, restarted, unchanged: false };
   }
-  const entry = failed != null ? null : await settled;
+  // A backend that says it started nothing changed nothing.
+  if (out?.action === "none") {
+    unsubscribe();
+    const entry = store.get(conn);
+    return { state: entry?.state ?? "connected", error: entry?.error ?? null, restarted, unchanged: true };
+  }
+  const entry = await settled;
   unsubscribe();
-  if (failed != null) return { state: store.get(conn)?.state ?? "disconnected", error: failed };
-  return { state: entry?.state ?? "connecting", error: entry?.error ?? null };
+  const state = entry?.state ?? "connecting";
+  const unchanged = !started && state === "connected" && before === "connected";
+  return { state, error: entry?.error ?? null, restarted, unchanged };
 }
 
 /// The connection dialog checked `conn` and got in: if its workspace is down

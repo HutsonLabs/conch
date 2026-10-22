@@ -18,6 +18,9 @@ import {
   savesDeferred,
   reconnectSession,
   retryIfDown,
+  timeoutNotice,
+  WEDGED_TIMEOUTS,
+  RETRY_AGAIN_MS,
 } from "../src/remoteStatus.js";
 
 const BOX = { host: "build-box", user: "dev", port: 22 };
@@ -152,7 +155,7 @@ test("malformed events are ignored rather than creating a phantom workspace", ()
 
 // --- the transport -----------------------------------------------------------
 
-test("bindRemoteEvents subscribes to the four remote:// events and folds their payloads in", async () => {
+test("bindRemoteEvents subscribes to the five remote:// events and folds their payloads in", async () => {
   const handlers = new Map();
   const listen = (name, fn) => {
     handlers.set(name, fn);
@@ -165,6 +168,7 @@ test("bindRemoteEvents subscribes to the four remote:// events and folds their p
     "remote://refresh",
     "remote://restarted",
     "remote://state",
+    "remote://timeout",
   ]);
   handlers.get("remote://state")({ payload: { conn: BOX, state: "reconnecting" } });
   handlers.get("remote://incident")({ payload: { conn: BOX, error: spawnFailed } });
@@ -313,7 +317,109 @@ test("Reconnect runs the session's Retry (a failed first connect never retries b
     ["ssh_disconnect", { conn: BOX }],
     ["remote_remedy", { conn: BOX, remedy: "retry" }],
   ]);
-  expect(out).toEqual({ state: "connected", error: null });
+  expect(out).toEqual({ state: "connected", error: null, restarted: false, unchanged: false });
+});
+
+test("Reconnect on a connected workspace waits for the Retry's own reconnect instead of claiming it at once", async () => {
+  const store = createRemoteStatus();
+  store.state({ conn: BOX, state: "connected" });
+  let settledAt = null;
+  const { invoke } = fakeInvoke(() => {
+    setTimeout(() => store.state({ conn: BOX, state: "reconnecting" }), 5);
+    setTimeout(() => {
+      settledAt = Date.now();
+      store.state({ conn: BOX, state: "connected" });
+    }, 15);
+  });
+  const out = await reconnectSession(BOX, { invoke, store, wait: 1000 });
+  expect(settledAt).not.toBeNull();
+  expect(out).toEqual({ state: "connected", error: null, restarted: false, unchanged: false });
+});
+
+test("Reconnect that changed nothing says so, so the caller doesn't toast 'Reconnected'", async () => {
+  const store = createRemoteStatus();
+  store.state({ conn: BOX, state: "connected" });
+  const quiet = await reconnectSession(BOX, { invoke: () => Promise.resolve(null), store, wait: 20, now: () => 0 });
+  expect(quiet).toMatchObject({ state: "connected", unchanged: true });
+  const none = await reconnectSession(BOX, {
+    invoke: (cmd) => Promise.resolve(cmd === "remote_remedy" ? { action: "none" } : null),
+    store: createRemoteStatus(),
+    wait: 1000,
+  });
+  expect(none.unchanged).toBe(true);
+});
+
+test("Reconnect forgets the host's tmux probe so its shells are probed afresh", async () => {
+  const store = createRemoteStatus();
+  store.state({ conn: BOX, state: "disconnected", error: spawnFailed });
+  const forgotten = [];
+  const { invoke } = fakeInvoke(() => setTimeout(() => store.state({ conn: BOX, state: "connecting" }), 1));
+  await reconnectSession(BOX, { invoke, store, wait: 20, forgetHost: (c) => forgotten.push(c) });
+  expect(forgotten).toEqual([BOX]);
+});
+
+test("Reconnect restarts the server when its requests keep timing out: a Retry would resume the stuck daemon", async () => {
+  const store = createRemoteStatus();
+  store.state({ conn: BOX, state: "connected" });
+  for (let n = 1; n <= WEDGED_TIMEOUTS; n++) {
+    store.timedOut({ conn: BOX, cmd: "fs_list", afterMs: 30000, consecutive: n, wedged: n >= WEDGED_TIMEOUTS });
+  }
+  expect(store.timeouts(BOX)).toBe(WEDGED_TIMEOUTS);
+  const { calls, invoke } = fakeInvoke(() => {
+    setTimeout(() => store.state({ conn: BOX, state: "reconnecting" }), 1);
+    setTimeout(() => store.state({ conn: BOX, state: "connected" }), 5);
+  });
+  const out = await reconnectSession(BOX, { invoke, store, wait: 1000 });
+  expect(calls[1]).toEqual(["remote_remedy", { conn: BOX, remedy: "restart_server" }]);
+  expect(out).toMatchObject({ state: "connected", restarted: true });
+  expect(store.timeouts(BOX)).toBe(0); // the new link starts a new run
+});
+
+test("a second Reconnect soon after the first restarts the server; a later one just retries", async () => {
+  const store = createRemoteStatus();
+  store.state({ conn: BOX, state: "connected" });
+  const remedies = [];
+  const invoke = (cmd, args) => {
+    if (cmd === "remote_remedy") remedies.push(args.remedy);
+    return Promise.resolve(null);
+  };
+  let t = 1_000_000;
+  const now = () => t;
+  await reconnectSession(BOX, { invoke, store, wait: 5, now });
+  t += 30_000;
+  await reconnectSession(BOX, { invoke, store, wait: 5, now });
+  t += RETRY_AGAIN_MS + 1;
+  await reconnectSession(BOX, { invoke, store, wait: 5, now });
+  expect(remedies).toEqual(["retry", "restart_server", "retry"]);
+});
+
+test("a timeout earns a note on its first, a Restart server offer once the server looks wedged, and nothing in between", () => {
+  const p = (consecutive) => ({ conn: BOX, cmd: "git_status", afterMs: 30000, consecutive, wedged: consecutive >= WEDGED_TIMEOUTS });
+  const first = timeoutNotice(p(1), "build-box");
+  expect(first.wedged).toBe(false);
+  expect(first.text).toContain("git_status");
+  expect(first.text).toContain("30 s");
+  expect(timeoutNotice(p(2), "build-box")).toBeNull();
+  const wedged = timeoutNotice(p(WEDGED_TIMEOUTS), "build-box");
+  expect(wedged.wedged).toBe(true);
+  expect(wedged.text).toContain("build-box");
+  expect(timeoutNotice(p(WEDGED_TIMEOUTS + 1), "build-box")).toBeNull();
+  expect(timeoutNotice(null, "build-box")).toBeNull();
+});
+
+test("timeouts don't move the workspace's state, and a state change starts a new run", () => {
+  const store = createRemoteStatus();
+  const seen = [];
+  store.onTimeout((key, p) => seen.push([key, p.consecutive]));
+  store.state({ conn: BOX, state: "connected" });
+  store.timedOut({ conn: BOX, cmd: "fs_list", afterMs: 30000, consecutive: 2 });
+  expect(store.get(BOX).state).toBe("connected");
+  expect(seen).toEqual([[BOX_KEY, 2]]);
+  expect(store.timeouts(BOX)).toBe(2);
+  store.state({ conn: BOX, state: "connected" });
+  expect(store.timeouts(BOX)).toBe(2);
+  store.state({ conn: BOX, state: "reconnecting" });
+  expect(store.timeouts(BOX)).toBe(0);
 });
 
 test("Reconnect reports a Retry that fails again as down, with its error, not as reconnected", async () => {
