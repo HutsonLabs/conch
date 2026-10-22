@@ -378,7 +378,7 @@ fn ssh_a_killed_proxy_keeps_the_language_server_warm() {
     assert!(wait_state(&mut c, &conn(), "connected", Duration::from_secs(40)).is_some(), "and recovers");
     let px = proxies(fx);
     assert_eq!(px.len(), 1, "{px:?}");
-    assert!(px[0].1.ends_with("--reconnect"), "resumed with --reconnect: {px:?}");
+    assert!(px[0].1.split_whitespace().any(|a| a == "--reconnect"), "resumed with --reconnect: {px:?}");
     assert_eq!(daemons(fx), daemon, "the same daemon");
 
     let asked = Instant::now();

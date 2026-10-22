@@ -962,7 +962,9 @@ describe.skipIf(!ready)("iPad", () => {
       await ui.page.click('.m-key[data-key="customize"]');
       await ui.page.waitForSelector(".m-keyed", { state: "visible" });
       expect(await ui.page.getAttribute('.m-seg [data-kind="terminal"]', "aria-selected")).toBe("true");
-      expect(await ui.page.isVisible(".m-kacc")).toBe(false);
+      // The row hides as the editor takes focus, a frame or two after the
+      // editor shows: wait for it rather than sampling once.
+      await ui.page.waitForSelector(".m-kacc", { state: "hidden" });
       await ui.page.click('.m-keyed [aria-label="Cancel"]');
       await ui.page.waitForSelector(".m-keyed", { state: "detached" });
       expect(ui.errors).toEqual([]);

@@ -182,7 +182,7 @@ fn a_killed_proxy_resumes_the_same_daemon_with_reconnect() {
     assert_eq!(daemons(fx), before, "the same daemon serves the workspace");
     let px = proxies(fx);
     assert_eq!(px.len(), 1, "{px:?}");
-    assert!(px[0].1.ends_with("--reconnect"), "the new proxy attached with --reconnect: {px:?}");
+    assert!(px[0].1.split_whitespace().any(|a| a == "--reconnect"), "the new proxy attached with --reconnect: {px:?}");
     assert_eq!(hellos(fx), 1, "a resumed session needs no new handshake");
     let events = drain_events(&mut obs, Duration::from_secs(2));
     assert!(named(&events, "remote://restarted").is_empty(), "{events:?}");
