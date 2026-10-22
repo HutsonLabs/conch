@@ -159,6 +159,29 @@ export async function openUi(pw, setup, init, { device = null, query = "", origi
   return { browser, page, backend, errors, close: () => browser.close() };
 }
 
+/// Wait until the page has booted into the workspace at `root`: its anchor
+/// active and the anchor listeners settled (the editor's followWorkspace
+/// among them). Static markup like #editor-host says nothing about boot —
+/// main.js awaits the bundled fonts before any init runs, so a file opened
+/// as soon as #editor-host exists reaches an editor with no group yet, and
+/// one opened before the first emit is closed again under it.
+/// (Polled with evaluate: waitForFunction takes a returned Promise as
+/// truthy rather than awaiting it.)
+export async function workspaceReady(page, root, ms = 10_000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const ok = await page.evaluate(async (r) => {
+      const anchors = await import("/src/anchors.js");
+      if (anchors.activePath() !== r) return false;
+      await anchors.anchorsSettled();
+      return true;
+    }, root);
+    if (ok) return;
+    if (Date.now() > end) throw new Error(`workspace ${root} never became active`);
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
 /// A host with a local history (hut_core::history), in memory, for the file
 /// timeline (⌘⌥Y): `files` (path -> text) answers fs_read_text and takes
 /// fs_write_text, every save is recorded as hut-core records it (never the
