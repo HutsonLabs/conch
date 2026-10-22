@@ -221,6 +221,71 @@ fn a_connected_daemon_does_not_idle_out_and_a_disconnected_one_does() {
     assert!(status.success(), "{status:?}");
 }
 
+/// #14: a connection that sends nothing for three heartbeat intervals is
+/// dropped (a half-open SSH session with nothing to push would otherwise be
+/// served forever), and the idle timer starts then.
+#[test]
+fn a_silent_connection_is_dropped_and_the_idle_timer_starts() {
+    assert_eq!(hut_server::SILENCE_LIMIT, 3 * hut_proto::heartbeat::HEARTBEAT_INTERVAL);
+    assert_eq!(hut_server::SILENCE_ENV, "HUT_SERVER_SILENCE_MS");
+
+    let mut home = Home::new();
+    home.set_env("HUT_SERVER_SILENCE_MS", "1000");
+    home.set_env("HUT_SERVER_IDLE_MS", "1500");
+    let p = home.run_paths("s");
+    let mut daemon = home.spawn_run(&p);
+    let mut link = connect(&p);
+    let mut s = Session::new();
+    handshake(&mut link, &mut s);
+    let quiet_from = Instant::now();
+
+    // The sockets stay open, but nothing more is sent.
+    assert!(link.frames_eof(Duration::from_secs(4)), "the silent connection is dropped");
+    let dropped = quiet_from.elapsed();
+    assert!(dropped >= Duration::from_millis(900), "dropped after {dropped:?}, before the silence limit");
+    assert!(link.wait_side_contains("nothing from the client", WAIT), "and says why: {:?}", link.side_text());
+
+    let status = wait_child(&mut daemon, WAIT).expect("idles out once the silent client is dropped");
+    assert!(status.success(), "{status:?}");
+    let exited = quiet_from.elapsed();
+    assert!(exited >= Duration::from_millis(2300), "exited after {exited:?}, before silence + idle");
+}
+
+/// A client that keeps talking (a ping every interval, as the heartbeat
+/// does) is never dropped for silence, and neither is one sending a frame
+/// so slowly that no whole frame arrives within the limit: any byte counts.
+#[test]
+fn a_talking_client_is_not_dropped_for_silence() {
+    let mut home = Home::new();
+    home.set_env("HUT_SERVER_SILENCE_MS", "1000");
+    let p = home.run_paths("s");
+    let mut daemon = home.spawn_run(&p);
+    let mut link = connect(&p);
+    let mut s = Session::new();
+    handshake(&mut link, &mut s);
+
+    for _ in 0..6 {
+        std::thread::sleep(Duration::from_millis(400));
+        ping_ok(&mut link, &mut s);
+    }
+
+    // One Ping, trickled out a byte every 400 ms: 2.4 s or more with no
+    // whole frame.
+    let ping = s.stamp(ping());
+    let frame = hut_proto::codec::encode_frame(&ping).unwrap();
+    assert!(frame.len() >= 6, "a frame long enough to trickle");
+    for byte in &frame {
+        link.send_raw(std::slice::from_ref(byte));
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    let reply = link.expect("the Ack to the trickled Ping");
+    assert_eq!(reply.responding_to, Some(ping.id));
+    assert!(daemon.try_wait().unwrap().is_none());
+
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+}
+
 #[test]
 fn a_second_daemon_for_the_same_files_is_refused() {
     let home = Home::new();

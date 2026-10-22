@@ -19,7 +19,11 @@
 // and when one arrives it closes the current one (its proxy exits) and
 // serves the newcomer from the same replay buffer. A connection whose writes
 // make no progress for `STALL_LIMIT` is closed without waiting for one: its
-// client has missed its heartbeats and is about to reconnect anyway.
+// client has missed its heartbeats and is about to reconnect anyway. Nor
+// is one that has sent nothing for `SILENCE_LIMIT` (three heartbeat
+// intervals; a live client pings sooner): with nothing to push, a dead
+// half-open connection would otherwise be served forever, and the idle
+// timer, which only runs with nobody attached, would never start.
 //
 // A "connection" is three socket connections that carry the same pairing
 // token (`pair`), never the oldest one waiting on each socket: an orphan (a
@@ -73,7 +77,9 @@ use crate::handlers::{self, Services};
 use crate::log::{log, Level, ServerLog};
 use crate::pair::{self, Token};
 use crate::pid_file::PidLock;
-use crate::{EVENT_BUDGET, EVENT_BUDGET_ENV, FAULT_ENV, IDLE_ENV, IDLE_TIMEOUT, STALL_LIMIT};
+use crate::{
+    EVENT_BUDGET, EVENT_BUDGET_ENV, FAULT_ENV, IDLE_ENV, IDLE_TIMEOUT, SILENCE_ENV, SILENCE_LIMIT, STALL_LIMIT,
+};
 
 /// Unacknowledged server → client envelopes kept for replay: no limit, as in
 /// Zed. A count can't tell a client that is gone from one that is merely
@@ -158,7 +164,7 @@ pub fn run(args: RunArgs) -> ExitCode {
         }
     };
     let idle = idle_timeout();
-    let mut session = Session::new(faults, event_budget());
+    let mut session = Session::new(faults, event_budget(), silence_limit());
     let mut newer = None;
     let status = loop {
         let conn = match newer.take() {
@@ -188,6 +194,11 @@ pub fn run(args: RunArgs) -> ExitCode {
 /// `EVENT_BUDGET`, or `HUT_SERVER_EVENT_BUDGET` when set.
 fn event_budget() -> usize {
     std::env::var(EVENT_BUDGET_ENV).ok().and_then(|v| v.parse().ok()).unwrap_or(EVENT_BUDGET)
+}
+
+/// `SILENCE_LIMIT`, or `HUT_SERVER_SILENCE_MS` when set.
+fn silence_limit() -> Duration {
+    std::env::var(SILENCE_ENV).ok().and_then(|v| v.parse().ok()).map(Duration::from_millis).unwrap_or(SILENCE_LIMIT)
 }
 
 /// `IDLE_TIMEOUT`, or `HUT_SERVER_IDLE_MS` when set.
@@ -660,6 +671,8 @@ struct Session {
     services: Arc<Services>,
     /// Bytes of events kept for replay while no client is attached.
     budget: usize,
+    /// How long the attached client may send nothing before it is dropped.
+    silence: Duration,
     inputs: mpsc::Receiver<Input>,
     sender: mpsc::Sender<Input>,
     /// The current connection's number; inputs from earlier ones are stale.
@@ -701,7 +714,7 @@ enum Input {
 }
 
 impl Session {
-    fn new(faults: Faults, budget: usize) -> Self {
+    fn new(faults: Faults, budget: usize, silence: Duration) -> Self {
         let (sender, inputs) = mpsc::channel();
         let pushes = Mutex::new(sender.clone());
         let sink = move |name: &str, payload: serde_json::Value| {
@@ -714,6 +727,7 @@ impl Session {
             faults: Arc::new(faults),
             services: Arc::new(services),
             budget,
+            silence,
             inputs,
             sender,
             conn: 0,
@@ -780,10 +794,13 @@ impl Session {
         self.conn += 1;
         self.synced = false;
         let (id, tx) = (self.conn, self.sender.clone());
+        // When the reader last got a byte from the client.
+        let heard = Arc::new(Mutex::new(Instant::now()));
         let reader = conn.stdin.try_clone();
         match reader {
             Ok(stdin) => {
-                std::thread::spawn(move || read_frames(stdin, id, tx));
+                let heard = heard.clone();
+                std::thread::spawn(move || read_frames(stdin, id, tx, &heard));
             }
             Err(e) => log(Level::Error, format_args!("cloning the stdin socket failed: {e}")),
         }
@@ -797,6 +814,10 @@ impl Session {
             // can't keep a newer one waiting.
             if let Some(newer) = listeners.newcomer(conn.since) {
                 break Some(newer);
+            }
+            if lock(&heard).elapsed() >= self.silence {
+                log(Level::Warn, format_args!("nothing from the client for {:?}; dropped it", self.silence));
+                break None;
             }
             let sent = match self.inputs.recv_timeout(TAKEOVER_CHECK) {
                 Ok(Input::Frame(c, env)) if c == id => self.handle(env, &out),
@@ -1014,8 +1035,8 @@ impl Out<'_> {
 /// Decode frames from connection `conn`'s stdin socket until EOF or a bad
 /// frame, then say it closed. Each connection gets a fresh decoder, so a
 /// frame cut short by a dying proxy never runs into the next connection's
-/// bytes.
-fn read_frames(mut stdin: UnixStream, conn: u64, tx: mpsc::Sender<Input>) {
+/// bytes. Every read stamps `heard`, for the silence limit.
+fn read_frames(mut stdin: UnixStream, conn: u64, tx: mpsc::Sender<Input>, heard: &Mutex<Instant>) {
     let mut decoder = FrameDecoder::new();
     let mut buf = vec![0u8; 64 * 1024];
     loop {
@@ -1025,6 +1046,8 @@ fn read_frames(mut stdin: UnixStream, conn: u64, tx: mpsc::Sender<Input>) {
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         };
+        // Any byte is a sign of life, a frame's first as much as its last.
+        *lock(heard) = Instant::now();
         decoder.push(&buf[..n]);
         loop {
             let item = match decoder.next_frame() {
@@ -1039,6 +1062,11 @@ fn read_frames(mut stdin: UnixStream, conn: u64, tx: mpsc::Sender<Input>) {
         }
     }
     let _ = tx.send(Input::Closed(conn));
+}
+
+/// Lock, ignoring poisoning: the value is a plain timestamp.
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 /// A new daemon session's nonce: 16 random bytes as hex (the pid and the

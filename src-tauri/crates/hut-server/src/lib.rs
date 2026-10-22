@@ -56,3 +56,17 @@ pub const EVENT_BUDGET_ENV: &str = "HUT_SERVER_EVENT_BUDGET";
 /// then on is held to the event budget like any detached output. A client
 /// that reads nothing for this long has missed its heartbeats too.
 pub const STALL_LIMIT: Duration = Duration::from_secs(10);
+
+/// How long the attached client may send nothing at all before the daemon
+/// drops it: three heartbeat intervals. A live client is never quiet that
+/// long (it pings after one interval without traffic, and acks a busy
+/// stream within one), so this only catches a connection that died
+/// silently, a half-open SSH session with nothing to push. Without it the
+/// daemon would serve that corpse forever and never start its idle timer.
+/// Any byte counts, not only a whole frame, so a large upload on a slow
+/// link is never mistaken for silence.
+pub const SILENCE_LIMIT: Duration = Duration::from_secs(3 * hut_proto::heartbeat::HEARTBEAT_INTERVAL.as_secs());
+
+/// Env var overriding `SILENCE_LIMIT`, in milliseconds, so tests don't wait
+/// 15 s.
+pub const SILENCE_ENV: &str = "HUT_SERVER_SILENCE_MS";
