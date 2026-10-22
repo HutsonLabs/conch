@@ -104,6 +104,9 @@ struct HostState {
     hello_panics: usize,
     /// Reported as `lost_events` by the next flush's `Ack`, then cleared.
     lost_events: u64,
+    /// A flush is answered `Ack` first, then the resend (the daemon since
+    /// the large-frame fix), rather than resend first.
+    ack_first: bool,
     /// The daemon reads `FlushBufferedMessages` and never answers it (its
     /// session loop is wedged).
     ignore_flush: bool,
@@ -171,6 +174,7 @@ impl FakeHost {
                 hello_panics: 0,
                 lost_events: 0,
                 ignore_flush: false,
+                ack_first: false,
                 reconnect_exit: None,
                 generation: 0,
                 daemon: None,
@@ -265,6 +269,12 @@ impl FakeHost {
     /// The next resync's `Ack` reports `count` events lost while detached.
     pub fn set_lost_events(&self, count: u64) {
         self.st.lock().unwrap().lost_events = count;
+    }
+
+    /// Answer a flush with its `Ack` ahead of the resend, as hut-server now
+    /// does, instead of behind it.
+    pub fn set_ack_first(&self, on: bool) {
+        self.st.lock().unwrap().ack_first = on;
     }
 
     /// Never answer `FlushBufferedMessages` (a live daemon that can't be
@@ -584,14 +594,23 @@ fn handle(shared: &Arc<Mutex<HostState>>, id: u64, env: Envelope) {
             end_link(&mut st, Some(EXIT_FORWARDING));
             return;
         }
+        let lost_events = std::mem::take(&mut st.lost_events);
+        let ack_first = st.ack_first;
         let daemon = st.daemon.as_mut().unwrap();
         daemon.replay.receive(&Envelope { id: 0, ack_id: env.ack_id, ..Default::default() });
-        let resends = daemon.replay.flush();
-        for resend in resends {
-            write(&st, &resend);
+        let ack = Payload::Ack(Ack { lost_events, ..Default::default() });
+        if ack_first {
+            // Today's daemon: the Ack takes the next id, ahead of the resend.
+            let ack = Envelope { responding_to: Some(env.id), payload: Some(ack), ..Default::default() };
+            for out in daemon.replay.flush_with_first(ack) {
+                write(&st, &out);
+            }
+        } else {
+            for resend in daemon.replay.flush() {
+                write(&st, &resend);
+            }
+            reply(&mut st, env.id, ack);
         }
-        let lost_events = std::mem::take(&mut st.lost_events);
-        reply(&mut st, env.id, Payload::Ack(Ack { lost_events, ..Default::default() }));
         return;
     }
     if st.daemon.as_mut().unwrap().replay.receive(&env) == Receipt::Duplicate {

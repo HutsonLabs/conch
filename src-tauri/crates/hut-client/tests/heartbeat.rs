@@ -414,7 +414,19 @@ async fn a_large_response_on_a_slow_link_arrives_without_a_reconnect() {
 
 #[tokio::test(start_paused = true)]
 async fn a_large_response_cut_mid_frame_resumes_and_arrives_on_the_slow_link() {
+    cut_mid_frame_on_a_slow_link(false).await;
+}
+
+/// The same with the daemon answering the flush before its resend, as
+/// hut-server does now: the client must work with either order.
+#[tokio::test(start_paused = true)]
+async fn a_large_response_cut_mid_frame_resumes_when_the_ack_comes_first() {
+    cut_mid_frame_on_a_slow_link(true).await;
+}
+
+async fn cut_mid_frame_on_a_slow_link(ack_first: bool) {
     let host = FakeHost::new();
+    host.set_ack_first(ack_first);
     let faulty = FaultyTransport::new(host.clone());
     let (client, events) = quick_client(&faulty).await;
     faulty.throttle(Dir::ToClient, Some(SLOW_LINK));
