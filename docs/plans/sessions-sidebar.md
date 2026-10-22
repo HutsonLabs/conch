@@ -55,8 +55,15 @@ Built test-first; the mockup is deleted (it lives on at `f4d14f9`).
   the pane's directory first. Each cwd goes through `git rev-parse` to its
   repo and, in a linked worktree, that worktree and branch, so a card shows
   `⑂ worktree` and a session no pane shows is still a card ("background")
-  under the project holding its repo. Busy or a running workflow → *working*;
-  the ask still comes off the screen. SSH hosts, and anything the files don't
+  under the project holding its repo. The file's `status` decides first:
+  `waiting` (with `waitingFor`) → *waiting*; `busy`, `shell` (an idle prompt
+  with a background shell still running) or a running workflow → *working*.
+  The transcript's last tool call without a result says what: the question
+  and its options (AskUserQuestion), the tool to approve, or for a busy
+  session what it runs — the card's chip qualifies the status ("question for
+  you", "approve Bash", "running a command", "background shell", "thinking",
+  "stream running"), and a background job's running shells show by command.
+  The screen's ask is the fallback. SSH hosts, and anything the files don't
   match, keep the screen reading below. Not a documented interface: every
   read is forgiving and falls back.
 - Rules: `ui/src/agentSessions.js` (pinned by `ui/test/agentSessions.test.js`);

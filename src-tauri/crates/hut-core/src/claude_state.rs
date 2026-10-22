@@ -12,8 +12,17 @@
 //                                       (interactive/bg), jobId and the
 //                                       *current* cwd — it follows the
 //                                       session into a worktree
-//   ~/.claude/jobs/<jobId>/state.json   a background job's state and its
-//                                       one-line detail
+//                                       status: busy, idle, shell (an idle
+//                                       prompt with a background shell
+//                                       running) or waiting, with what it
+//                                       waits for (waitingFor)
+//   ~/.claude/jobs/<jobId>/state.json   a background job's state, its
+//                                       one-line detail, what it needs from
+//                                       you, and its running shells
+//   ~/.claude/projects/<slug>/<sessionId>.jsonl
+//                                       the transcript: its last tool call
+//                                       without a result is what a busy
+//                                       session runs, or a waiting one asks
 //   ~/.claude/projects/<slug>/<sessionId>/subagents/workflows/<wf>/
 //       journal.jsonl                   a workflow's agents: a `started`
 //                                       line per agent (label, phase), a
@@ -69,6 +78,30 @@ pub struct ClaudeSession {
     pub worktree: Option<String>,
     pub branch: Option<String>,
     pub workflows: Vec<Workflow>,
+    /// What a waiting session waits for, as the CLI words it ("permission
+    /// prompt", "input needed", "dialog open", …).
+    pub waiting_for: Option<String>,
+    /// A background job's own line for what it needs from you.
+    pub job_needs: Option<String>,
+    /// A background job's shells still running, by their command line.
+    pub shells: Vec<String>,
+    /// The tool call in flight — run by a busy session, asked of you by a
+    /// waiting one. Read only for those two.
+    pub pending: Option<Pending>,
+}
+
+/// The transcript's last tool call that has no result yet.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Pending {
+    pub tool: String,
+    /// What it acts on: the command, the file, the URL, the description.
+    pub target: Option<String>,
+    /// A question to you (AskUserQuestion): the first one, its options, and
+    /// how many more questions follow it.
+    pub question: Option<String>,
+    pub options: Vec<String>,
+    pub more: u32,
 }
 
 /// A workflow (a Stream) the session fanned out.
@@ -236,11 +269,20 @@ fn read_sessions(root: &Path, procs: &HashMap<u32, Proc>) -> Vec<ClaudeSession> 
         let job_id = str_of(&v, "jobId");
         let job = job_id.as_ref().and_then(|j| read_json(&root.join("jobs").join(j).join("state.json")));
         let place = resolve_dir(&cwd);
+        let status = str_of(&v, "status");
+        let pending = match status.as_deref() {
+            Some("busy" | "waiting") => transcript(root, &session_id).and_then(|t| pending_call(&tail(&t, TAIL_BYTES))),
+            _ => None,
+        };
         out.push(ClaudeSession {
             pid,
             name: str_of(&v, "name"),
             kind: str_of(&v, "kind"),
-            status: str_of(&v, "status"),
+            status,
+            waiting_for: str_of(&v, "waitingFor"),
+            job_needs: job.as_ref().and_then(|j| str_of(j, "needs")),
+            shells: job.as_ref().map(running_shells).unwrap_or_default(),
+            pending,
             updated_at: v.get("updatedAt").and_then(Value::as_u64),
             job_state: job.as_ref().and_then(|j| str_of(j, "state")),
             job_detail: job.as_ref().and_then(|j| str_of(j, "detail")),
@@ -268,6 +310,99 @@ fn session_dir(root: &Path, session_id: &str) -> Option<PathBuf> {
         .flatten()
         .map(|e| e.path().join(session_id))
         .find(|p| p.is_dir())
+}
+
+/// The session's transcript, beside its directory under the same slug.
+fn transcript(root: &Path, session_id: &str) -> Option<PathBuf> {
+    std::fs::read_dir(root.join("projects"))
+        .ok()?
+        .flatten()
+        .map(|e| e.path().join(format!("{session_id}.jsonl")))
+        .find(|p| p.is_file())
+}
+
+/// Transcripts grow to megabytes; the call in flight is at the end.
+const TAIL_BYTES: u64 = 256 * 1024;
+
+fn tail(path: &Path, bytes: u64) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(path) else { return String::new() };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    if f.seek(SeekFrom::Start(len.saturating_sub(bytes))).is_err() {
+        return String::new();
+    }
+    let mut buf = Vec::new();
+    let _ = f.read_to_end(&mut buf);
+    // The first line is likely cut mid-record; parse_pending skips it.
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+/// The last tool call with no result after it, from transcript lines:
+/// assistant `tool_use` blocks, answered by user `tool_result` blocks.
+fn pending_call(text: &str) -> Option<Pending> {
+    let mut open: Vec<(String, String, Value)> = Vec::new(); // id, name, input
+    for line in text.lines() {
+        if !line.contains("\"tool_") {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        let Some(blocks) = v.pointer("/message/content").and_then(Value::as_array) else { continue };
+        for b in blocks {
+            match b.get("type").and_then(Value::as_str) {
+                Some("tool_use") => {
+                    if let (Some(id), Some(name)) = (str_of(b, "id"), str_of(b, "name")) {
+                        open.push((id, name, b.get("input").cloned().unwrap_or(Value::Null)));
+                    }
+                }
+                Some("tool_result") => {
+                    if let Some(id) = str_of(b, "tool_use_id") {
+                        open.retain(|(o, _, _)| *o != id);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let (_, tool, input) = open.pop()?;
+    Some(describe_call(tool, &input))
+}
+
+fn describe_call(tool: String, input: &Value) -> Pending {
+    let first_line = |s: String| s.lines().next().unwrap_or("").trim().to_string();
+    if tool == "AskUserQuestion" {
+        let qs = input.get("questions").and_then(Value::as_array).cloned().unwrap_or_default();
+        let q = qs.first();
+        return Pending {
+            tool,
+            target: None,
+            question: q.and_then(|q| str_of(q, "question")),
+            options: q
+                .and_then(|q| q.get("options")?.as_array().cloned())
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|o| str_of(o, "label"))
+                .collect(),
+            more: qs.len().saturating_sub(1) as u32,
+        };
+    }
+    let target = ["command", "file_path", "notebook_path", "url", "pattern", "description", "prompt", "query"]
+        .iter()
+        .find_map(|k| str_of(input, k))
+        .map(first_line);
+    Pending { tool, target, question: None, options: Vec::new(), more: 0 }
+}
+
+/// A job's `fan` entries that are shells with no end yet.
+fn running_shells(job: &Value) -> Vec<String> {
+    job.get("fan")
+        .and_then(Value::as_array)
+        .map(|fan| {
+            fan.iter()
+                .filter(|f| str_of(f, "kind").as_deref() == Some("shell") && f.get("doneAt").is_none_or(Value::is_null))
+                .filter_map(|f| str_of(f, "label"))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn ms(t: SystemTime) -> u64 {
@@ -437,6 +572,10 @@ mod tests {
             worktree: None,
             branch: None,
             workflows: vec![],
+            waiting_for: None,
+            job_needs: None,
+            shells: vec![],
+            pending: None,
         };
         let panes = match_panes(&procs, &[100, 200, 300], &[s(101)]);
         assert_eq!(
@@ -462,6 +601,34 @@ not json
         assert_eq!((w.agents[0].label.as_deref(), w.agents[0].done), (Some("stream-a"), false));
         assert!(w.agents[1].done);
         assert!(parse_journal("{\"type\":\"completed\"}", "w", "n").finished);
+    }
+
+    #[test]
+    fn the_call_in_flight_is_the_last_tool_use_without_a_result() {
+        let t = concat!(
+            "{\"broken line, cut by the tail\n",
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls\nmore"}}]}}"#, "\n",
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}"#, "\n",
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"x"},{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"desktop/scripts/build.sh --install\n# more"}}]}}"#, "\n",
+        );
+        let p = pending_call(t).unwrap();
+        assert_eq!((p.tool.as_str(), p.target.as_deref()), ("Bash", Some("desktop/scripts/build.sh --install")));
+        let ask = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"q","name":"AskUserQuestion","input":{"questions":[{"question":"How far should the release go?","options":[{"label":"TestFlight + spaces"},{"label":"Build only"}]},{"question":"Push main?","options":[]}]}}]}}"#;
+        let p = pending_call(ask).unwrap();
+        assert_eq!(p.question.as_deref(), Some("How far should the release go?"));
+        assert_eq!(p.options, vec!["TestFlight + spaces", "Build only"]);
+        assert_eq!(p.more, 1);
+        let answered = format!("{ask}\n{}", r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"q"}]}}"#);
+        assert_eq!(pending_call(&answered), None);
+    }
+
+    #[test]
+    fn a_jobs_running_shells_are_the_fan_entries_without_an_end() {
+        let job: Value = serde_json::from_str(
+            r#"{"fan":[{"kind":"shell","label":"build.sh"},{"kind":"shell","label":"old","doneAt":5},{"kind":"workflow","label":"stream-a"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(running_shells(&job), vec!["build.sh"]);
     }
 
     #[test]

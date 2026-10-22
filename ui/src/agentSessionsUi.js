@@ -291,7 +291,9 @@ function card(c) {
   l1.append(dot, nm, more);
 
   const l2 = div("l2");
-  l2.appendChild(el("span", `chip ${c.status}`, STATUS_LABEL[c.status]));
+  const chip = el("span", `chip ${c.status}`, c.doing ?? STATUS_LABEL[c.status]);
+  chip.title = STATUS_LABEL[c.status];
+  l2.appendChild(chip);
   if (!getSetting("sessionsGroup")) l2.appendChild(el("span", "host", c.background ? `${c.host} · background` : c.host));
   l2.appendChild(el("span", "sp"));
   if (getSetting("sessionsShowCounts")) {
@@ -303,6 +305,11 @@ function card(c) {
   e.append(l1, l2);
   if (c.where) e.appendChild(whereRow(c.where));
   if (c.detail) e.appendChild(div("detail", c.detail));
+  for (const cmd of (c.running ?? []).slice(0, 2)) {
+    const r = div("shell-run", `$ ${cmd}`);
+    r.title = cmd;
+    e.appendChild(r);
+  }
   for (const st of c.streams) e.appendChild(streamRow(st));
 
   if (c.ask && getSetting("sessionsShowAsk")) {
@@ -312,6 +319,13 @@ function card(c) {
     } else {
       ask.append(c.ask.target);
     }
+    // A question's choices, to read here; the answer is given in the terminal.
+    if (c.ask.options?.length) {
+      const opts = div("opts");
+      for (const o of c.ask.options) opts.appendChild(el("span", "opt", o));
+      ask.appendChild(opts);
+    }
+    if (c.ask.more) ask.appendChild(el("span", "more-q", `+${c.ask.more} more question${c.ask.more > 1 ? "s" : ""}`));
     ask.appendChild(el("span", "go", "Answer it in the session's terminal ↵"));
     ask.addEventListener("click", (ev) => {
       ev.stopPropagation();
@@ -511,6 +525,10 @@ const CSS = `
   box-shadow:inset 0 0 0 1px var(--glass-edge);font-size:0.71875rem;color:var(--subtext);line-height:1.4;white-space:normal;cursor:pointer;overflow-wrap:anywhere}
 #sessions-root .scard .ask:hover{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 50%,transparent)}
 #sessions-root .scard .ask code{font:0.6875rem var(--font-mono);color:var(--text);background:color-mix(in srgb,var(--text) 8%,transparent);padding:0 4px;border-radius:4px}
+#sessions-root .scard .ask .opts{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px}
+#sessions-root .scard .ask .opt{font-size:0.65625rem;padding:1px 6px;border-radius:5px;color:var(--text);background:color-mix(in srgb,var(--accent) 16%,transparent)}
+#sessions-root .scard .ask .more-q{display:block;margin-top:4px;font-size:0.65625rem;color:var(--ctp-overlay1)}
+#sessions-root .scard .shell-run{margin:3px 0 0 16px;font:0.65625rem var(--font-mono);color:var(--ctp-overlay1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #sessions-root .scard .ask .go{display:block;margin-top:3px;font-size:0.65625rem;color:var(--ctp-overlay1)}
 #sessions-root .scard .where{display:flex;align-items:center;gap:5px;margin:4px 0 0 16px;font:0.65625rem var(--font-mono);color:var(--ctp-overlay1);white-space:nowrap;min-width:0}
 #sessions-root .scard .where svg{width:11px;height:11px;flex:none}

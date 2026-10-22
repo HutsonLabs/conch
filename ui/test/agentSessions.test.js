@@ -7,6 +7,7 @@ import { test, expect } from "bun:test";
 import {
   readScreen, cardStatus, sessionCards, orderCards, filterCards, waitingCount, groupCards, sessionName, askText,
   matchClaude, claudeStreams, claudeWhere, placeFor, backgroundCards, elapsed,
+  claudeAsk, claudeDoing,
   STATUS_LABEL,
 } from "../src/agentSessions.js";
 
@@ -316,4 +317,66 @@ test("cards: a local pane matched to its session takes the files' streams over t
   const [c] = sessionCards(hosts, new Map(), new Map([["|hut_e", "❯ "]]), () => "", () => "Local", 1_000 + 60_000, state);
   expect(c).toMatchObject({ status: "working", claudeId: "ed", subagents: 2, detail: EDITOR.jobDetail });
   expect(c.streams[0]).toMatchObject({ done: 1, total: 3, elapsed: "1m00s" });
+});
+
+test("the CLI's status: shell is working (a command behind an idle prompt), waiting is waiting", () => {
+  const now = 10_000_000;
+  const shell = sess({ status: "shell", shells: ["desktop/scripts/build.sh --install"] });
+  expect(cardStatus({ claude: shell, activity: 0, now })).toBe("working");
+  expect(claudeDoing(shell, "working", null)).toBe("background shell");
+  expect(cardStatus({ claude: sess({ status: "waiting" }), now })).toBe("waiting");
+});
+
+test("a waiting session's ask: its question and options, a tool to approve, or the CLI's own words", () => {
+  const q = sess({ status: "waiting", waitingFor: "permission prompt", pending: {
+    tool: "AskUserQuestion", target: null, question: "How far should the release go?", options: ["TestFlight + spaces", "Build only"], more: 1 } });
+  const ask = claudeAsk(q);
+  expect(ask).toEqual({ kind: "question", tool: "Claude", verb: null, target: "How far should the release go?",
+    options: ["TestFlight + spaces", "Build only"], more: 1 });
+  expect(claudeDoing(q, "waiting", ask)).toBe("question for you");
+
+  const bash = sess({ status: "waiting", waitingFor: "permission prompt",
+    pending: { tool: "Bash", target: "cargo publish -p provenance", question: null, options: [], more: 0 } });
+  expect(askText(claudeAsk(bash))).toBe("Bash wants to run cargo publish -p provenance");
+  expect(claudeDoing(bash, "waiting", claudeAsk(bash))).toBe("approve Bash");
+
+  const plan = sess({ status: "waiting", pending: { tool: "ExitPlanMode", options: [] } });
+  expect(claudeDoing(plan, "waiting", claudeAsk(plan))).toBe("plan to approve");
+
+  // A dialog that isn't a tool call: the pending call (if any) is not the ask.
+  const dialog = sess({ status: "waiting", waitingFor: "dialog open", pending: { tool: "Bash", target: "ls", options: [] } });
+  expect(claudeAsk(dialog)).toMatchObject({ kind: "input", target: "A dialog is open in its terminal" });
+  expect(claudeDoing(dialog, "waiting", claudeAsk(dialog))).toBe("dialog open");
+  // A background job's own line wins.
+  expect(claudeAsk(sess({ status: "waiting", waitingFor: "input needed", jobNeeds: "choose: retry or edit" })).target).toBe("choose: retry or edit");
+  expect(claudeAsk(sess({ status: "busy" }))).toBe(null);
+});
+
+test("working, qualified: thinking, the tool in flight, a background shell, a stream", () => {
+  expect(claudeDoing(sess({ status: "busy" }), "working")).toBe("thinking");
+  expect(claudeDoing(sess({ status: "busy", pending: { tool: "Bash" } }), "working")).toBe("running a command");
+  expect(claudeDoing(sess({ status: "busy", pending: { tool: "Edit" } }), "working")).toBe("editing files");
+  expect(claudeDoing(sess({ status: "busy", pending: { tool: "mcp__x__y" } }), "working")).toBe("using mcp__x__y");
+  expect(claudeDoing({ ...EDITOR, status: "idle" }, "working")).toBe("stream running");
+  // The screen alone says only "working".
+  expect(claudeDoing(null, "working")).toBe(null);
+});
+
+test("cards: a question shows on the card, and the card waits", () => {
+  const hosts = [{ conn: null, sessions: [{ session: "hut_d", project: "drift", command: "claude", window: "@1", pid: 500, cwd: "/r/app", activity: 0, title: "✳ drift" }] }];
+  const q = sess({ pid: 77, sessionId: "d", status: "waiting", waitingFor: "permission prompt",
+    pending: { tool: "AskUserQuestion", question: "Push main?", options: ["Yes", "No"], more: 0 } });
+  const state = { sessions: [q], panes: [{ panePid: 500, pid: 77, sessionPid: 77, client: false }] };
+  // The screen shows a question dialog the permission parser doesn't know.
+  const [c] = sessionCards(hosts, new Map(), new Map([["|hut_d", "☐ Release\n\nPush main?\n\n❯ 1. Yes\n  2. No"]]), () => "", () => "Local", 0, state);
+  expect(c).toMatchObject({ status: "waiting", doing: "question for you", ask: { target: "Push main?", options: ["Yes", "No"] } });
+  expect(waitingCount([c])).toBe(1);
+});
+
+test("cards: a shell running behind an idle prompt is working, with the command", () => {
+  const hosts = [{ conn: null, sessions: [{ session: "hut_e", project: "editor", command: "claude", window: "@1", pid: 200, cwd: "/r/editor", activity: 0, title: "✳ editor" }] }];
+  const ed = { ...EDITOR, status: "shell", workflows: [], shells: ["desktop/scripts/build.sh --install"], jobDetail: "26.10.4 signed build running" };
+  const state = { sessions: [ed], panes: [{ panePid: 200, pid: 7497, sessionPid: null, client: true }] };
+  const [c] = sessionCards(hosts, new Map(), new Map([["|hut_e", "✻ Baked for 2m 40s · 1 shell still running\n❯ "]]), () => "", () => "Local", 0, state);
+  expect(c).toMatchObject({ status: "working", doing: "background shell", running: ["desktop/scripts/build.sh --install"] });
 });

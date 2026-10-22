@@ -140,12 +140,13 @@ function countSubagents(lines) {
 export const askText = (ask) => (!ask ? "" : ask.verb ? `${ask.tool} wants to ${ask.verb} ${ask.target}` : ask.target);
 
 /// A card's status, from its window, its screen, its tab's BEL and — when
-/// the CLI's own state names its session — whether that session is busy or
-/// has a stream still running.
+/// the CLI's own state names its session — what the CLI says it is doing:
+/// waiting on you, busy, idle at the prompt with a background shell still
+/// running ("shell"), or idle with a stream still running.
 export function cardStatus({ dead = false, screen = null, rang = false, activity = null, now, claude = null }) {
   if (dead || screen?.error) return "error";
-  if (screen?.ask) return "waiting";
-  if (claude?.status === "busy" || claude?.workflows?.some(running)) return "working";
+  if (screen?.ask || claude?.status === "waiting") return "waiting";
+  if (claude?.status === "busy" || claude?.status === "shell" || claude?.workflows?.some(running)) return "working";
   if (screen?.working) return "working";
   if (rang) return "done";
   if (activity != null && now / 1000 - activity < RECENT_SECS) return "done";
@@ -200,6 +201,59 @@ export function matchClaude(s, title, state) {
     .sort((a, b) => score(b) - score(a) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0] ?? null;
 }
 
+/// What a tool call does to its target, for "Bash wants to run …".
+const VERBS = { Bash: "run", Edit: "edit", MultiEdit: "edit", NotebookEdit: "edit", Write: "write", WebFetch: "fetch", Read: "read" };
+
+/// A busy session's call in flight, as what it's doing.
+const DOING = {
+  Bash: "running a command", Edit: "editing files", MultiEdit: "editing files", NotebookEdit: "editing a notebook",
+  Write: "writing files", Read: "reading files", Grep: "searching", Glob: "searching", WebFetch: "fetching a page",
+  WebSearch: "searching the web", Agent: "running subagents", Task: "running subagents", Workflow: "starting a stream",
+};
+
+/// The CLI's reasons for waiting that are not a tool call, in words.
+const WAITING = {
+  "input needed": ["input needed", "Needs your input in its terminal"],
+  "dialog open": ["dialog open", "A dialog is open in its terminal"],
+  "sandbox request": ["network access", "A sandboxed command wants network access"],
+  "worker request": ["subagent asks", "A subagent needs your approval"],
+  "goal proposal": ["goal proposed", "Proposed a session goal"],
+};
+
+/// The ask a waiting session puts to you, from its call in flight: a
+/// question with its options, a plan to approve, a tool to allow — or, when
+/// it waits on something else, the CLI's own words for it.
+export function claudeAsk(sess) {
+  if (sess?.status !== "waiting") return null;
+  const p = sess.pending;
+  const toolAsk = !["dialog open", "sandbox request", "worker request", "goal proposal"].includes(sess.waitingFor);
+  if (p && toolAsk) {
+    if (p.question) return { kind: "question", tool: "Claude", verb: null, target: p.question, options: p.options ?? [], more: p.more ?? 0 };
+    if (p.tool === "ExitPlanMode") return { kind: "plan", tool: "Claude", verb: null, target: "Approve the plan?" };
+    return { kind: "permission", tool: p.tool, verb: VERBS[p.tool] ?? "use", target: p.target ?? "" };
+  }
+  return { kind: "input", tool: "Claude", verb: null, target: sess.jobNeeds ?? WAITING[sess.waitingFor]?.[1] ?? "Needs you in its terminal" };
+}
+
+/// The status, qualified: what kind of working or waiting this is, for the
+/// card's chip. Null when there is nothing to add to the plain status.
+export function claudeDoing(sess, status, ask) {
+  if (status === "waiting") {
+    if (ask?.kind === "question") return "question for you";
+    if (ask?.kind === "plan") return "plan to approve";
+    if (ask?.verb) return `approve ${ask.tool}`;
+    return WAITING[sess?.waitingFor]?.[0] ?? null;
+  }
+  if (status !== "working" || !sess) return null;
+  if (sess.status === "busy") {
+    const t = sess.pending?.tool;
+    return !t ? "thinking" : DOING[t] ?? `using ${t}`;
+  }
+  if (sess.status === "shell") return "background shell";
+  if (sess.workflows?.some(running)) return "stream running";
+  return null;
+}
+
 /// "7m08s", "1h02m": how long a stream has run.
 export function elapsed(ms) {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -249,6 +303,7 @@ export function backgroundCards(state, taken, places, label, nowMs) {
     if (!place) continue;
     const status = cardStatus({ claude: sess, activity: sess.updatedAt ? sess.updatedAt / 1000 : null, now: nowMs });
     const streams = claudeStreams(sess, nowMs);
+    const ask = status === "waiting" ? claudeAsk(sess) : null;
     cards.push({
       id: `claude|${sess.sessionId}`,
       name: sess.name || base(sess.cwd),
@@ -268,8 +323,10 @@ export function backgroundCards(state, taken, places, label, nowMs) {
       streams,
       where: claudeWhere(sess),
       detail: status === "working" ? sess.jobDetail ?? null : null,
+      doing: claudeDoing(sess, status, ask),
+      running: status === "working" ? sess.shells ?? [] : [],
       claudeId: sess.sessionId,
-      ask: null,
+      ask,
       tab: null,
     });
   }
@@ -303,6 +360,9 @@ export function sessionCards(hosts, open, screens, keyOf, labelOf, nowMs, claude
       const sess = conn ? null : matchClaude(s, title, claude);
       const status = cardStatus({ dead: s.dead, screen, rang: !!tab?.rang, activity: s.activity, now: nowMs, claude: sess });
       const fromFiles = sess?.workflows?.length ? claudeStreams(sess, nowMs) : null;
+      // The files know a question the screen parser doesn't; the screen
+      // still has the ask when the files don't reach (SSH, unmatched).
+      const ask = status === "waiting" ? claudeAsk(sess) ?? screen?.ask ?? null : null;
       const streams = fromFiles ?? screen?.streams ?? [];
       cards.push({
         id,
@@ -323,8 +383,10 @@ export function sessionCards(hosts, open, screens, keyOf, labelOf, nowMs, claude
         streams,
         where: claudeWhere(sess),
         detail: status === "working" ? sess?.jobDetail ?? null : null,
+        doing: claudeDoing(sess, status, ask),
+        running: status === "working" ? sess?.shells ?? [] : [],
         claudeId: sess?.sessionId ?? null,
-        ask: status === "waiting" ? screen.ask : null,
+        ask,
         tab,
       });
     }

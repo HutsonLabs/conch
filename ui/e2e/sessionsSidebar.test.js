@@ -159,7 +159,9 @@ describe.skipIf(!ready)("sessions in the sidebar", () => {
       const [wait, work, old] = await cards(ui);
       expect(wait.name).toBe("Publish provenance 0.4.2");
       expect(wait.cls).toContain("waiting");
-      expect(wait.text).toContain("waiting on you");
+      // The chip qualifies the status; the plain one is its tooltip.
+      expect(wait.text).toContain("approve Bash");
+      expect(await ui.page.getAttribute("#sessions-root .scard.waiting .chip", "title")).toBe("waiting on you");
       expect(wait.text).toContain("Local"); // localLabel(): "This Mac" in the Mac app
       expect(wait.text).toContain("cargo publish -p provenance");
       expect(wait.text).toContain("Answer it in the session's terminal");
