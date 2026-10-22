@@ -352,7 +352,9 @@ fn app_sources() -> Vec<(String, String)> {
         .into_iter()
         .map(|f| {
             let src = std::fs::read_to_string(&f).unwrap();
-            let code = src.split("#[cfg(test)]").next().unwrap().to_string();
+            // Up to the first top-level `#[cfg(test)]` (the test modules); an
+            // indented one is a test-only field or helper inside app code.
+            let code = src.split("\n#[cfg(test)]").next().unwrap().to_string();
             (f.strip_prefix(&root).unwrap().to_string_lossy().into_owned(), code)
         })
         .collect()
