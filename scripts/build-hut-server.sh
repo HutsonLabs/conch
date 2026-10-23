@@ -84,7 +84,7 @@ CURRENT="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$TAURI/crates/hut-server/Cargo.
 [[ -n "$CURRENT" ]] || die "could not read the version from crates/hut-server/Cargo.toml"
 VERSION="${VERSION:-$CURRENT}"
 
-command -v cargo-zigbuild >/dev/null || die "cargo-zigbuild not found (cargo install cargo-zigbuild; brew install zig)"
+command -v cargo-zigbuild >/dev/null || die "cargo-zigbuild not found (cargo binstall cargo-zigbuild; brew install zig)"
 INSTALLED_TARGETS="$(rustup target list --installed)"
 for t in "${LINUX_TARGETS[@]}" "$MAC_TARGET"; do
   grep -qx "$t" <<<"$INSTALLED_TARGETS" || die "rust target $t is not installed (rustup target add $t)"

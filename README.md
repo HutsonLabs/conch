@@ -288,7 +288,7 @@ contract with Spaces is
 ## Run
 
 ```sh
-cargo install tauri-cli --locked   # once
+cargo binstall tauri-cli          # once; prebuilt (brew install cargo-binstall)
 cd src-tauri && cargo tauri dev
 ```
 

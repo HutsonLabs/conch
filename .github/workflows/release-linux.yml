@@ -71,7 +71,7 @@ jobs:
     # the debian:bookworm-slim base the container image is built from. Bookworm
     # sets the floor at glibc 2.36. scripts/build-linux.sh uses the same image.
     container:
-      image: rust:1-bookworm
+      image: rust:1.99.1-bookworm
     steps:
       # Each matrix leg must land on the machine it claims: a mislabeled deb
       # is worse than a missing one, and it would poison the Flatpak built
@@ -331,7 +331,7 @@ jobs:
 
   # Wrap each deb in a Flatpak and attach the single-file bundle to the same
   # release. Runs on the bare runner, not in a container: flatpak-builder needs
-  # user namespaces and a working bwrap, which the rust:1-bookworm container
+  # user namespaces and a working bwrap, which the rust:1.99.1-bookworm container
   # does not give us.
   #
   # This is a second *packaging* of the deb, not a second build — the binary

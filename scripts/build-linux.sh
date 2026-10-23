@@ -8,7 +8,7 @@
 #   scripts/build-linux.sh 26.10.17            # both arches
 #   scripts/build-linux.sh 26.10.17 amd64      # one
 #
-# Each arch builds in a rust:1-bookworm container of the host's own platform:
+# Each arch builds in a rust:1.99.1-bookworm container of the host's own platform:
 # natively when the host matches, and amd64 cross-compiled from an arm64 host
 # (an Apple Silicon Mac building both). amd64 under qemu does not work — bun
 # aborts and the tauri CLI panics — and arm64 from an amd64 host isn't
@@ -128,7 +128,7 @@ build() { # <deb arch> <rpm arch> <rust target, "" = native>
     -e TAURI_SIGNING_PRIVATE_KEY -e TAURI_SIGNING_PRIVATE_KEY_PASSWORD= -e CI=true \
     -v "$ROOT":/work:ro -v "$OUT":/out \
     -v "th-cargo-$HOST":/usr/local/cargo/registry -v "th-target-$arch":/target \
-    rust:1-bookworm bash -c 'rm -rf /target/release/bundle /target/*/release/bundle; '"$COMMON" _ "$arch" "$target"
+    rust:1.99.1-bookworm bash -c 'rm -rf /target/release/bundle /target/*/release/bundle; '"$COMMON" _ "$arch" "$target"
   local deb="term.hut_${VERSION}_${arch}.deb" rpm="term.hut-${VERSION}-1.${rpm_arch}.rpm"
   for f in "$deb" "$deb.sig" "$rpm" "$rpm.sig"; do
     [[ -s "$OUT/$f" ]] || { echo "linux $arch: $f was not produced" >&2; exit 1; }

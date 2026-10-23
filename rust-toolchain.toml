@@ -1,0 +1,4 @@
+# Keep in step with the rust:<version> images in scripts/ and CI.
+[toolchain]
+channel = "1.99.1"
+profile = "minimal"
