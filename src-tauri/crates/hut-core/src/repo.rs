@@ -12,7 +12,7 @@
 // the app has always shown. What the app computes locally (the status
 // service's pushed snapshots, the worktree watcher's events) stays out.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
@@ -995,8 +995,60 @@ pub fn is_lfs_pointer(path: &Path, file: &str) -> bool {
 // Worktrees
 // ---------------------------------------------------------------------------
 
-/// A worktree Claude (or `create_worktree`) made under
-/// `<repo>/.claude/worktrees/`.
+/// Where the worktrees the app follows live, relative to the repo root:
+/// `.worktrees/` (the convention a repo opts into with its own Claude Code
+/// WorktreeCreate hook) and `.claude/worktrees/` (Claude Code's default).
+pub const WORKTREE_DIRS: [&str; 2] = [".worktrees", ".claude/worktrees"];
+
+/// Whether `path` is a worktree under one of the [`WORKTREE_DIRS`].
+pub fn is_followed_worktree(path: &str) -> bool {
+    WORKTREE_DIRS.iter().any(|d| path.contains(&format!("/{d}/")))
+}
+
+/// Where a new worktree goes: `<repo>/.worktrees` once the repo uses it,
+/// else Claude Code's default `<repo>/.claude/worktrees`.
+pub fn new_worktree_root(repo: &Path) -> PathBuf {
+    match repo.join(WORKTREE_DIRS[0]) {
+        p if p.is_dir() => p,
+        _ => repo.join(WORKTREE_DIRS[1]),
+    }
+}
+
+/// What a non-recursive watch on `repo`'s worktrees should sit on now: for
+/// each of the [`WORKTREE_DIRS`], the deepest existing dir on the way to it
+/// (`.claude/worktrees`, else `.claude`, else the repo root), deduplicated.
+/// Empty only if the repo itself is gone.
+pub fn worktree_watch_paths(repo: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for dir in WORKTREE_DIRS {
+        let found = Path::new(dir)
+            .ancestors()
+            .map(|a| if a.as_os_str().is_empty() { repo.to_path_buf() } else { repo.join(a) })
+            .find(|p| p.exists());
+        if let Some(p) = found {
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// Whether a watch event on [`worktree_watch_paths`] can change the
+/// worktree list: a change inside one of the [`WORKTREE_DIRS`], or one of
+/// the dirs on the way to them appearing or going. Everything else a
+/// fallback watch on `.claude` or the repo root sees (file saves, .git
+/// churn) is noise.
+pub fn worktree_event_matters(repo: &Path, path: &Path) -> bool {
+    WORKTREE_DIRS.iter().any(|d| path.parent() == Some(&repo.join(d)))
+        || matches!(
+            path.file_name().and_then(|n| n.to_str()),
+            Some(".worktrees" | ".claude" | "worktrees")
+        )
+}
+
+/// A worktree Claude (or `create_worktree`) made under one of the
+/// [`WORKTREE_DIRS`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Worktree {
     pub name: String,
@@ -1005,8 +1057,8 @@ pub struct Worktree {
     pub branch: Option<String>,
 }
 
-/// The worktrees under `.claude/worktrees`, from `git worktree list`; when
-/// git can't say (the anchor isn't a repo yet), the directory's
+/// The worktrees under the [`WORKTREE_DIRS`], from `git worktree list`; when
+/// git can't say (the anchor isn't a repo yet), those directories'
 /// subdirectories.
 pub fn list_worktrees(repo: &Path) -> Vec<Worktree> {
     let Some(listed) = run(repo, &["worktree", "list", "--porcelain"])
@@ -1017,7 +1069,7 @@ pub fn list_worktrees(repo: &Path) -> Vec<Worktree> {
     };
     parse_worktree_list(&listed.stdout)
         .into_iter()
-        .filter(|(p, _)| p.contains("/.claude/worktrees/"))
+        .filter(|(p, _)| is_followed_worktree(p))
         .map(|(p, branch)| Worktree {
             name: p.rsplit('/').next().unwrap_or(&p).to_string(),
             path: p,
@@ -1026,12 +1078,12 @@ pub fn list_worktrees(repo: &Path) -> Vec<Worktree> {
         .collect()
 }
 
-/// The subdirectories of `<repo>/.claude/worktrees`.
+/// The subdirectories of each of `<repo>`'s [`WORKTREE_DIRS`].
 pub fn scan_worktrees(repo: &Path) -> Vec<Worktree> {
-    let Ok(rd) = std::fs::read_dir(repo.join(".claude/worktrees")) else {
-        return Vec::new();
-    };
-    rd.flatten()
+    WORKTREE_DIRS
+        .iter()
+        .filter_map(|d| std::fs::read_dir(repo.join(d)).ok())
+        .flat_map(|rd| rd.flatten())
         .filter(|e| e.path().is_dir())
         .map(|e| Worktree {
             name: e.file_name().to_string_lossy().into_owned(),
@@ -1069,7 +1121,7 @@ pub struct CreatedWorktree {
 }
 
 /// Make a worktree for a background agent at
-/// `<repo>/.claude/worktrees/<slug>` on a new `hut/<slug>` branch off HEAD,
+/// `<new_worktree_root>/<slug>` on a new `hut/<slug>` branch off HEAD,
 /// the slug taken from `name` and numbered until both the directory and
 /// the branch are free.
 pub fn create_worktree(repo: &Path, name: &str) -> Result<CreatedWorktree, CoreError> {
@@ -1077,7 +1129,7 @@ pub fn create_worktree(repo: &Path, name: &str) -> Result<CreatedWorktree, CoreE
         s if s.is_empty() => "task".to_string(),
         s => s,
     };
-    let root = repo.join(".claude/worktrees");
+    let root = new_worktree_root(repo);
     std::fs::create_dir_all(&root)?;
     let (slug, dir, branch) = (0..100)
         .map(|n| {

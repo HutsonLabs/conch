@@ -1,5 +1,6 @@
 // Worktree awareness. The app *follows* Claude's worktrees — it never creates
-// them. Each anchored repo is watched at `.claude/worktrees/`; when Claude
+// them. Each anchored repo is watched at `.worktrees/` and `.claude/worktrees/`
+// (`hut_core::repo::WORKTREE_DIRS`); when Claude
 // spins up a worktree there, we surface it as a child anchor nested under the
 // repo. Also exposes a git branch + dirty readout for the anchor status.
 //
@@ -33,23 +34,13 @@ pub struct WatchState {
     watchers: WatcherMap,
 }
 
-/// Immediate subdirectories of `<repo>/.claude/worktrees` — the worktrees
-/// Claude has created. Empty if the dir doesn't exist.
+/// Immediate subdirectories of `<repo>`'s worktree dirs — the worktrees
+/// Claude has created. Empty if neither dir exists.
 fn scan_worktrees(repo: &str) -> Vec<serde_json::Value> {
-    let dir = std::path::Path::new(repo).join(".claude/worktrees");
-    let mut out = vec![];
-    if let Ok(rd) = std::fs::read_dir(&dir) {
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                out.push(serde_json::json!({
-                    "name": e.file_name().to_string_lossy().into_owned(),
-                    "path": p.to_string_lossy().into_owned(),
-                }));
-            }
-        }
-    }
-    out
+    hut_core::repo::scan_worktrees(std::path::Path::new(repo))
+        .into_iter()
+        .map(|w| serde_json::json!({ "name": w.name, "path": w.path }))
+        .collect()
 }
 
 /// Parse `git worktree list --porcelain`: blank-line-separated blocks, each
@@ -75,7 +66,7 @@ pub(crate) fn parse_worktree_list(out: &str) -> Vec<(String, Option<String>)> {
 
 /// The worktrees currently present under a repo (for the initial scan), from
 /// `git worktree list --porcelain` — git is the source of truth. Still
-/// filtered to `.claude/worktrees` paths: the auto-follow flow only tracks
+/// filtered to the worktree dirs' paths: the auto-follow flow only tracks
 /// Claude's worktrees. Falls back to the original directory scan if git fails
 /// (e.g. the anchor isn't a repo yet). An SSH workspace's list is its
 /// hut-server's; one that wasn't sent there lists nothing here.
@@ -96,7 +87,7 @@ pub fn list_worktrees(
     };
     entries
         .into_iter()
-        .filter(|(p, _)| p.contains("/.claude/worktrees/"))
+        .filter(|(p, _)| hut_core::repo::is_followed_worktree(p))
         .map(|(p, b)| {
             let name = p.rsplit('/').next().unwrap_or(&p).to_string();
             serde_json::json!({ "name": name, "path": p, "branch": b })
@@ -166,7 +157,7 @@ fn slugify(s: &str) -> String {
     out.trim_matches('-').to_string()
 }
 
-/// Create a git worktree under `<repo>/.claude/worktrees/<slug>` on a fresh
+/// Create a git worktree under `<new_worktree_root>/<slug>` on a fresh
 /// `hut/<slug>` branch off HEAD, for an autonomous background agent to work in
 /// isolation. Returns { path, name, branch }. This is the one place the app
 /// *creates* a worktree (elsewhere it only follows Claude's); the caller
@@ -184,7 +175,7 @@ pub fn create_worktree(
         let s = slugify(&name);
         if s.is_empty() { "task".to_string() } else { s }
     };
-    let wt_root = std::path::Path::new(&repo_path).join(".claude/worktrees");
+    let wt_root = hut_core::repo::new_worktree_root(std::path::Path::new(&repo_path));
     std::fs::create_dir_all(&wt_root).map_err(|e| e.to_string())?;
 
     // Find a slug whose worktree dir AND branch are both free.
@@ -1698,7 +1689,7 @@ pub fn git_check_lfs(
     Ok(is_lfs_pointer(&buf[..n]))
 }
 
-/// Watch `<repo>/.claude/worktrees` for Claude-created worktrees. On any change
+/// Watch `<repo>/.worktrees` and `<repo>/.claude/worktrees` for Claude-created worktrees. On any change
 /// we re-scan and emit the full list, so the frontend reconciles nested anchors
 /// (robust against FSEvents coalescing / empty event paths). Replaces any
 /// existing watcher for this anchor. An SSH workspace's worktrees are
@@ -1747,25 +1738,12 @@ pub(crate) fn deduped_sink(inner: WorktreeSink) -> WorktreeSink {
     })
 }
 
-/// The deepest existing dir on the way to `<repo>/.claude/worktrees` — what a
-/// NonRecursive watch should sit on right now. `.claude/worktrees` if present,
-/// else `.claude` (we'll see worktrees/ appear), else the repo root (we'll see
-/// .claude appear). None only if the repo itself is gone.
-fn desired_watch_path(repo: &str) -> Option<std::path::PathBuf> {
-    let root = std::path::Path::new(repo);
-    for p in [root.join(".claude/worktrees"), root.join(".claude"), root.to_path_buf()] {
-        if p.exists() {
-            return Some(p);
-        }
-    }
-    None
-}
-
 /// The watch seam: register (or re-register) the notify watcher for one
 /// anchor's worktrees, reporting every re-scan through `sink`.
 ///
-/// The watch is NonRecursive (recursively watching `.claude/worktrees` would
-/// mean watching entire checked-out trees), so a watch armed on a fallback
+/// The watches are NonRecursive (recursively watching a worktree dir would
+/// mean watching entire checked-out trees), and sit where
+/// `hut_core::repo::worktree_watch_paths` says, so a watch armed on a fallback
 /// parent dir cannot see one level deeper. When an event shows a deeper
 /// target dir now exists, the callback RE-ARMS: it re-runs this fn off the
 /// event thread, replacing itself in the map with a watcher on the real dir.
@@ -1779,16 +1757,13 @@ pub(crate) fn arm_worktree_watch(
     sink: WorktreeSink,
     rearm: bool,
 ) -> Result<(), String> {
-    let Some(watch_path) = desired_watch_path(&repo_path) else {
+    let watch_paths = hut_core::repo::worktree_watch_paths(std::path::Path::new(&repo_path));
+    if watch_paths.is_empty() {
         // Repo dir itself is missing (deleted anchor path): nothing to follow.
         return Ok(());
-    };
+    }
 
-    // Is this watch sitting on a fallback parent (waiting for `.claude` /
-    // `worktrees` to appear) rather than the worktrees dir itself?
-    let on_fallback = watch_path != std::path::Path::new(&repo_path).join(".claude/worktrees");
-
-    let armed = watch_path.clone();
+    let armed = watch_paths.clone();
     let cb_watchers = watchers.clone();
     let cb_id = anchor_id.clone();
     let cb_repo = repo_path.clone();
@@ -1801,13 +1776,9 @@ pub(crate) fn arm_worktree_watch(
             // drop everything else before any stat/scan/broadcast. Pathless
             // events (FSEvents coalescing) pass through — better a spurious
             // scan than a missed re-arm.
-            if on_fallback
-                && !ev.paths.is_empty()
+            if !ev.paths.is_empty()
                 && !ev.paths.iter().any(|p| {
-                    matches!(
-                        p.file_name().and_then(|n| n.to_str()),
-                        Some(".claude") | Some("worktrees")
-                    )
+                    hut_core::repo::worktree_event_matters(std::path::Path::new(&cb_repo), p)
                 })
             {
                 return;
@@ -1815,7 +1786,8 @@ pub(crate) fn arm_worktree_watch(
             // A deeper target dir appeared since we armed: re-point the watch.
             // Off-thread because re-arming drops this very watcher, and a
             // notify backend must not be torn down from its own callback.
-            if desired_watch_path(&cb_repo).is_some_and(|want| want != armed) {
+            let want = hut_core::repo::worktree_watch_paths(std::path::Path::new(&cb_repo));
+            if !want.is_empty() && want != armed {
                 let (w, id, repo, s) =
                     (cb_watchers.clone(), cb_id.clone(), cb_repo.clone(), cb_sink.clone());
                 std::thread::spawn(move || {
@@ -1825,9 +1797,9 @@ pub(crate) fn arm_worktree_watch(
             cb_sink(scan_worktrees(&cb_repo));
         })
         .map_err(|e| e.to_string())?;
-    watcher
-        .watch(&watch_path, RecursiveMode::NonRecursive)
-        .map_err(|e| e.to_string())?;
+    for p in &watch_paths {
+        watcher.watch(p, RecursiveMode::NonRecursive).map_err(|e| e.to_string())?;
+    }
 
     // Insert under the lock; drop any replaced watcher after releasing it
     // (stopping a notify backend can wait on its event thread, which must
@@ -2440,6 +2412,34 @@ mod watch_rearm_tests {
             "an anchor with no .claude dir yet must still surface worktrees \
              created later in the run"
         );
+    }
+
+    /// A repo whose WorktreeCreate hook puts worktrees in `<repo>/.worktrees`
+    /// is followed too, alongside an existing `.claude/worktrees` — the root
+    /// watch waiting for `.worktrees` must not be dropped once `.claude` exists.
+    #[test]
+    fn dot_worktrees_dir_is_followed_next_to_claude_worktrees() {
+        let repo = temp_repo("dotworktrees");
+        std::fs::create_dir_all(repo.join(".claude/worktrees")).unwrap();
+        let map: WatcherMap = Arc::default();
+        let (sink, rx) = channel_sink();
+        arm_worktree_watch(
+            map.clone(),
+            "anchor-dotworktrees".into(),
+            repo.to_string_lossy().into_owned(),
+            sink,
+            false,
+        )
+        .unwrap();
+
+        std::thread::sleep(Duration::from_millis(250));
+        std::fs::create_dir(repo.join(".worktrees")).unwrap();
+        std::thread::sleep(Duration::from_millis(750));
+        std::fs::create_dir(repo.join(".worktrees/hooked")).unwrap();
+
+        let seen = saw_worktree(&rx, "hooked", Duration::from_secs(5));
+        let _ = std::fs::remove_dir_all(&repo);
+        assert!(seen, "a worktree under .worktrees must be scanned and reported");
     }
 
     /// A re-arm that lands AFTER unwatch_worktrees removed the anchor must not

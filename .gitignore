@@ -15,7 +15,8 @@ docs/anthropic.claude-code-*.vsix
 src-tauri/target-linux/
 docs/design
 scratchpad.md
-.claude/
+.claude/*
+!.claude/hooks/
 .worktrees
 .impeccable
 prompt.md

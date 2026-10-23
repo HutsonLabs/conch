@@ -11,9 +11,9 @@
 //   (HEAD, index, refs) makes a terminal's commit or checkout show within
 //   ~200 ms; a 5 s poll covers everything else, and `poke` (the frontend's
 //   command-finished hook) asks for a tick now.
-// - The worktree watcher (`Worktrees`): per anchor, a non-recursive watch on
-//   `<repo>/.claude/worktrees` (or the nearest parent that exists, re-armed
-//   deeper once the directory appears) that emits `worktree://changed`
+// - The worktree watcher (`Worktrees`): per anchor, non-recursive watches on
+//   `<repo>/.worktrees` and `<repo>/.claude/worktrees` (or the nearest parent
+//   that exists, re-armed deeper once the directory appears) that emits `worktree://changed`
 //   { anchorId, repoPath, worktrees } with a fresh scan whenever it changes.
 //
 // Both emit to an `EventSink` under the app's event names, so hut-server
@@ -33,7 +33,7 @@ use notify::Watcher;
 use serde_json::{json, Value};
 
 use crate::git::{operation, run, status_letter};
-use crate::repo::{diff_stat_with, scan_worktrees};
+use crate::repo::{diff_stat_with, scan_worktrees, worktree_event_matters, worktree_watch_paths};
 use crate::sync::LockExt;
 use crate::EventSink;
 
@@ -358,7 +358,7 @@ impl Worktrees {
         Worktrees { sink, watchers: WatcherMap::default() }
     }
 
-    /// Follow `repo`'s `.claude/worktrees` for `anchor`, replacing that
+    /// Follow `repo`'s worktree dirs (`repo::WORKTREE_DIRS`) for `anchor`, replacing that
     /// anchor's previous watch; a scan is emitted at once. A repo directory
     /// that doesn't exist has nothing to follow.
     pub fn watch(&self, anchor: &str, repo: &str) -> Result<(), crate::CoreError> {
@@ -392,52 +392,45 @@ fn deduped(sink: ScanSink) -> ScanSink {
     })
 }
 
-/// The worktrees under `<repo>/.claude/worktrees`, as the app emits them:
+/// The worktrees under `<repo>`'s worktree dirs, as the app emits them:
 /// `{ name, path }`.
 fn scan(repo: &str) -> Vec<Value> {
     scan_worktrees(Path::new(repo)).into_iter().map(|w| json!({ "name": w.name, "path": w.path })).collect()
 }
 
-/// The deepest existing dir on the way to `<repo>/.claude/worktrees`: what
-/// a non-recursive watch should sit on now. None only if the repo is gone.
-fn desired_watch_path(repo: &str) -> Option<PathBuf> {
-    let root = Path::new(repo);
-    [root.join(".claude/worktrees"), root.join(".claude"), root.to_path_buf()].into_iter().find(|p| p.exists())
-}
-
-/// Register (or re-register) one anchor's watcher. The watch is
+/// Register (or re-register) one anchor's watcher. The watches are
 /// non-recursive (a recursive one would walk whole checkouts), so a watch on
 /// a fallback parent re-arms itself deeper once the directory it waits for
-/// exists. A scan follows every (re-)arm, catching anything created before
+/// exists (`repo::worktree_watch_paths`). A scan follows every (re-)arm, catching anything created before
 /// the new watch went live.
 fn arm(watchers: WatcherMap, anchor: String, repo: String, sink: ScanSink, rearm: bool) -> Result<(), crate::CoreError> {
-    let Some(watch_path) = desired_watch_path(&repo) else { return Ok(()) };
-    let on_fallback = watch_path != Path::new(&repo).join(".claude/worktrees");
-    let armed = watch_path.clone();
+    let watch_paths = worktree_watch_paths(Path::new(&repo));
+    if watch_paths.is_empty() {
+        return Ok(());
+    }
+    let armed = watch_paths.clone();
     let (cb_watchers, cb_anchor, cb_repo, cb_sink) = (watchers.clone(), anchor.clone(), repo.clone(), sink.clone());
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         let Ok(ev) = res else { return };
         // A fallback watch sees every child's churn; only the dirs it waits
         // for matter. Pathless events pass: better a spurious scan than a
         // missed re-arm.
-        if on_fallback
-            && !ev.paths.is_empty()
-            && !ev.paths.iter().any(|p| matches!(p.file_name().and_then(|n| n.to_str()), Some(".claude" | "worktrees")))
-        {
+        if !ev.paths.is_empty() && !ev.paths.iter().any(|p| worktree_event_matters(Path::new(&cb_repo), p)) {
             return;
         }
         // Off-thread: re-arming drops this very watcher, and a backend must
         // not be torn down from its own callback.
-        if desired_watch_path(&cb_repo).is_some_and(|want| want != armed) {
+        let want = worktree_watch_paths(Path::new(&cb_repo));
+        if !want.is_empty() && want != armed {
             let (w, a, r, s) = (cb_watchers.clone(), cb_anchor.clone(), cb_repo.clone(), cb_sink.clone());
             std::thread::spawn(move || arm(w, a, r, s, true));
         }
         cb_sink(scan(&cb_repo));
     })
     .map_err(|e| crate::CoreError::Io(e.to_string()))?;
-    watcher
-        .watch(&watch_path, notify::RecursiveMode::NonRecursive)
-        .map_err(|e| crate::CoreError::Io(e.to_string()))?;
+    for p in &watch_paths {
+        watcher.watch(p, notify::RecursiveMode::NonRecursive).map_err(|e| crate::CoreError::Io(e.to_string()))?;
+    }
     // A re-arm only lands while the anchor is still watched: an unwatch may
     // have raced it. The replaced watcher drops outside the lock.
     let replaced = {

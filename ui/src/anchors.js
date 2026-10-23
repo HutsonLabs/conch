@@ -199,17 +199,18 @@ function paintGit(chip, id) {
 // Surface each worktree Claude created under a repo as a nested child anchor,
 // and prune child anchors whose worktree dir is gone (purged out of band —
 // possibly while the app wasn't running). Pruning is scoped to paths under the
-// repo's `.claude/worktrees/` root, so nothing the user anchored by hand is
-// ever touched.
+// repo's worktree roots (`.worktrees/`, `.claude/worktrees/`), so nothing the
+// user anchored by hand is ever touched.
 function reconcileWorktrees(anchorId, worktreeList) {
   anchorId = resolveId(anchorId);
   const parent = state.anchors.find((a) => a.id === anchorId);
   if (!parent) return;
   const ops = [];
   const live = new Set((worktreeList || []).map((wt) => wt.path));
-  const wtRoot = parent.path.replace(/\/+$/, "") + "/.claude/worktrees/";
+  const base = parent.path.replace(/\/+$/, "");
+  const wtRoots = [base + "/.worktrees/", base + "/.claude/worktrees/"];
   const stale = state.anchors.filter(
-    (a) => a.parentId === anchorId && a.path.startsWith(wtRoot) && !live.has(a.path)
+    (a) => a.parentId === anchorId && wtRoots.some((r) => a.path.startsWith(r)) && !live.has(a.path)
   );
   if (stale.length) {
     state.anchors = state.anchors.filter((a) => !stale.includes(a));
