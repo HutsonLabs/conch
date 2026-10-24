@@ -8,14 +8,19 @@
  * postMessage, and the frame reports back; the index's thumbnails never trace. While on, the element
  * under the pointer or focus is outlined and labeled with its section › block › element
  * path; a click (or Enter/Space) selects it instead of activating it and opens a comment
- * panel. Alt+click passes the click through and still logs it. Esc clears the selection; Esc
- * again (or with nothing selected) turns it off. */
+ * panel. The comment is assigned to the agent (it fixes it: scripts/trace-wait.sh hands it
+ * over) or to you (a note). Alt+click passes the click through and still logs it. Esc clears
+ * the selection; Esc again (or with nothing selected) turns it off. `#trace=<id>` in the URL
+ * outlines a comment's element again (the Comments page's "Show"). */
 
 (() => {
+  if (window.__mockupsTrace) return;
+  window.__mockupsTrace = true;
   const root = document.documentElement;
   const script = document.currentScript;
   const endpoint = new URL(script?.dataset.traceEndpoint || '/__trace', location.href).href;
   const STORAGE = 'mockups-trace';
+  const ASSIGNEE = 'mockups-trace-assignee';
   let on = false;
   let available = false;
   let hovered = null;
@@ -46,7 +51,7 @@
       body: JSON.stringify({
         at: new Date().toISOString(),
         page: location.pathname + location.search,
-        url: location.pathname + location.search + location.hash,
+        url: location.pathname + location.search + location.hash.replace(/#trace=[^&]*/, ''),
         layout: layout(),
         theme: root.dataset.theme || root.getAttribute('data-theme') || null,
         viewport: { w: innerWidth, h: innerHeight },
@@ -54,21 +59,38 @@
         ...event,
       }),
     })
-      .then(res => {
+      // A comment comes back with its id ({ id: "C3" }); anything else, as {}.
+      .then(async res => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         available = true;
         warning.hidden = true;
-        return true;
+        return res.status === 200 ? res.json() : {};
       })
       .catch(err => {
         available = false;
         warn(`Not logged (${err.message}). ${RESTART}`);
-        return false;
+        return null;
       });
 
   /* ---- describing a target ---- */
   const isOurs = el => Boolean(el.closest?.('.site-trace, [data-toggle-trace]'));
   const textOf = el => (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+
+  // A selector that finds the element again on the same page: the nearest id, then
+  // tag:nth-of-type steps.
+  const selectorOf = el => {
+    const steps = [];
+    for (let n = el; n && n !== document.documentElement; n = n.parentElement) {
+      if (n.id && document.querySelectorAll(`#${CSS.escape(n.id)}`).length === 1) {
+        steps.unshift(`#${CSS.escape(n.id)}`);
+        return steps.join(' > ');
+      }
+      const same = n.parentElement ? [...n.parentElement.children].filter(c => c.tagName === n.tagName) : [];
+      const tag = n.tagName.toLowerCase();
+      steps.unshift(same.length > 1 ? `${tag}:nth-of-type(${same.indexOf(n) + 1})` : tag);
+    }
+    return steps.join(' > ');
+  };
 
   const describe = el => {
     const axes = {};
@@ -83,6 +105,7 @@
       icon: el.getAttribute('data-i') || el.querySelector?.(':scope > svg[data-i]')?.getAttribute('data-i') || null,
       axes,
       text: textOf(el),
+      selector: selectorOf(el),
       rect: { x: Math.round(r.left + scrollX), y: Math.round(r.top + scrollY), w: Math.round(r.width), h: Math.round(r.height) },
     };
   };
@@ -145,14 +168,37 @@
       <span>Comment on the selected element</span>
       <textarea rows="3" placeholder="What should change here? Ctrl+Enter sends."></textarea>
     </label>
+    <div class="site-trace__assign" role="radiogroup" aria-label="Assign to">
+      <span>Assign to</span>
+      <label><input type="radio" name="site-trace-assignee" value="agent"> Agent <small>fixes it</small></label>
+      <label><input type="radio" name="site-trace-assignee" value="me"> Me <small>a note</small></label>
+    </div>
     <div class="site-trace__actions">
       <span class="site-trace__status" role="status"></span>
+      <a class="site-trace__btn site-trace__link" href="/comments" target="_blank">All comments</a>
       <button type="button" class="site-trace__btn" data-trace-cancel>Cancel</button>
       <button type="submit" class="site-trace__btn site-trace__btn--pri">Send</button>
     </div>`;
   const path = panel.querySelector('.site-trace__path');
   const textarea = panel.querySelector('textarea');
   const status = panel.querySelector('.site-trace__status');
+  const pref = (k, d) => {
+    try {
+      return localStorage.getItem(k) ?? d;
+    } catch {
+      return d;
+    }
+  };
+  const setPref = (k, v) => {
+    try {
+      localStorage.setItem(k, v);
+    } catch {}
+  };
+  const assignee = () => panel.querySelector('input[name="site-trace-assignee"]:checked')?.value ?? 'agent';
+  for (const r of panel.querySelectorAll('input[name="site-trace-assignee"]')) {
+    r.checked = r.value === pref(ASSIGNEE, 'agent');
+    r.addEventListener('change', () => setPref(ASSIGNEE, assignee()));
+  }
 
   const warning = make('site-trace__warning');
   warning.setAttribute('role', 'alert');
@@ -251,9 +297,10 @@
     const text = textarea.value.trim();
     if (!text || !selected) return;
     status.textContent = 'Sending…';
-    send({ type: 'comment', text, target: describe(selected), path: pathOf(selected) }).then(ok => {
-      if (ok) textarea.value = '';
-      status.textContent = ok ? 'Comment logged' : 'Not logged: see the warning';
+    const who = assignee();
+    send({ type: 'comment', text, assignee: who, target: describe(selected), path: pathOf(selected) }).then(res => {
+      if (res) textarea.value = '';
+      status.textContent = res ? `${res.id ?? 'Comment'} logged · ${who === 'agent' ? 'assigned to the agent' : 'assigned to you'}` : 'Not logged: see the warning';
     });
   });
   textarea.addEventListener('keydown', e => {
@@ -334,7 +381,7 @@
   const reposition = () => {
     if (selected) {
       place(selectBox, selected);
-      placePanel(selected);
+      if (!panel.hidden) placePanel(selected);
     }
     if (hovered) {
       place(hoverBox, hovered);
@@ -343,6 +390,33 @@
   };
   addEventListener('scroll', reposition, { passive: true, capture: true });
   addEventListener('resize', reposition);
+
+  /* ---- a comment's element, shown again (#trace=<id>) ---- */
+  const showComment = async id => {
+    let comment = null;
+    try {
+      comment = (await (await fetch(`${endpoint}/comments`)).json()).find(c => c.id === id);
+    } catch {}
+    if (!comment) return warn(`Comment ${id} is not in the log.`);
+    // The app renders after load: look for the element for a few seconds.
+    for (let i = 0; i < 20; i++) {
+      let node = null;
+      try {
+        node = comment.target?.selector ? document.querySelector(comment.target.selector) : null;
+      } catch {}
+      if (node) {
+        node.scrollIntoView({ block: 'center', inline: 'nearest' });
+        selected = node;
+        place(selectBox, node);
+        hoverLabel.textContent = `${comment.id} · ${comment.status} · “${comment.text.slice(0, 80)}”`;
+        placeLabel(node);
+        return;
+      }
+      await new Promise(r => setTimeout(r, 250));
+    }
+    // Comments from before selectors were logged have none to look for.
+    warn(`${comment.id}: its element (${comment.target?.selector ?? 'no selector'}) is not on this page any more.`);
+  };
 
   /* ---- toggle ---- */
   const framed = window !== window.top;
@@ -357,10 +431,7 @@
       if (b.classList.contains('site-trace__toggle')) b.textContent = on ? LABEL_ON : LABEL_OFF;
     });
     if (framed) parent.postMessage({ mockupsTraceState: on }, location.origin);
-    else
-      try {
-        localStorage.setItem(STORAGE, on ? 'on' : 'off');
-      } catch {}
+    else setPref(STORAGE, on ? 'on' : 'off');
     if (!on) {
       clearHover();
       clearSelection();
@@ -396,11 +467,9 @@
       b.title = available ? 'Trace clicks and comment on any element (Alt+Shift+T)' : `Click tracing needs the trace endpoint. ${RESTART}`;
     });
     if (!available || framed) return;
-    let stored = null;
-    try {
-      stored = localStorage.getItem(STORAGE);
-    } catch {}
-    if (stored === 'on') setOn(true, { restored: true });
+    const shown = /#trace=([\w-]+)/.exec(location.hash)?.[1];
+    if (shown) return showComment(shown);
+    if (pref(STORAGE, 'off') === 'on') setOn(true, { restored: true });
   };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();

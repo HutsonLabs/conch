@@ -11,12 +11,13 @@
 // stands in for the macOS app's chrome (traffic lights, the glass) unless
 // ?chrome=web asks for the plain browser page `th web` serves.
 //
-// Every page gets trace/trace.js (Alt+Shift+T, or the "trace" pill): pick an
-// element, write a comment. /__trace logs it to trace/events.jsonl (gitignored)
-// and this terminal prints it, after Spaces' "design system/tools/serve.py".
-// An agent running this server also runs scripts/trace-wait.sh in the
-// background: it exits on each new comment (act on it, run it again) and once
-// this server stops.
+// Every page gets trace/trace.js (Alt+Shift+T, or the "Comment" pill): pick an
+// element, write a comment, assign it to the agent or to yourself. /__trace logs
+// it to trace/events.jsonl (gitignored) with an id (C1, C2…) and this terminal
+// prints it, after Spaces' "design system/tools/serve.py"; /comments lists them
+// with their status. An agent running this server also runs scripts/trace-wait.sh
+// in the background (it exits on each new comment assigned to the agent and once
+// this server stops) and reports progress with scripts/trace-status.sh.
 // Pages reload themselves when ui/ or docs/mockups/ change on disk.
 import { readdirSync, statSync, readFileSync, existsSync, mkdirSync, appendFileSync, writeFileSync, watch } from "node:fs";
 import { dirname, extname, join, resolve, sep } from "node:path";
@@ -73,6 +74,8 @@ const card = (href: string, thumb: string, title: string, sub: string) => `<a cl
 function indexPage() {
   const apps = VIEWS.map((v) => card(v.href, v.thumb, v.title, v.sub)).join("\n");
   const cards = mockups().map((m) => card(m.href, m.href, m.title, `${m.name} · ${m.date}`)).join("\n");
+  const all = comments();
+  const open = all.filter((c) => c.status === "open" || c.status === "working").length;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>term.hut — mockups</title>
 <style>
@@ -97,6 +100,11 @@ kbd{font:12px "SF Mono",Menlo,monospace;padding:1px 5px;border:1px solid hsl(237
 <p>The real <code>ui/</code> from this working tree, on a demo backend: this repo's files (read-only; saves stay in memory), made-up servers and agents, a scripted shell. To comment on anything, press <b>💬 Comment</b> (bottom right of the app, or in the toolbar over the iPhone and iPad) or <kbd>⌥⇧T</kbd>, then click it.</p>
 <div class="grid">
 ${apps}
+</div>
+<h2>Comments</h2>
+<p>Every comment left with the trace: where it points, who it's assigned to, what happened to it. The agent marks its own <i>working</i>, then <i>done</i> with the commit.</p>
+<div class="grid">
+${card("/comments", "/comments", "Comments", `${open} open of ${all.length} · /comments`)}
 </div>
 <h2>Mockups</h2>
 <p>Newest first. Each one is a self-contained page in <code>docs/mockups/</code>.</p>
@@ -195,41 +203,78 @@ function serveFile(base: string, rel: string) {
   return new Response(Bun.file(file), { headers: { "cache-control": "no-cache" } });
 }
 
-/* ---- the trace log, and its monitor ---- */
+/* ---- the trace log, its comments and the monitor ---- */
 
-const where = (ev: any) =>
-  (ev.path ?? []).map((p: any) => p.name).join(" › ") || (ev.target?.id ? `#${ev.target.id}` : `<${ev.target?.tag ?? "?"}>`);
-const summarize = (ev: any) =>
-  ev.type === "comment"
-    ? `[comment] ${ev.layout ?? ""} ${ev.page}  ${where(ev)}\n          “${ev.text}”`
-    : ev.type === "click"
-      ? `[click]   ${ev.layout ?? ""} ${ev.page}  ${where(ev)}${ev.through ? "  (through)" : ""}`
-      : `[${ev.type}] ${ev.page}`;
+type TraceEvent = Record<string, any> & { type?: string; received?: string };
+// A comment folded with the status events that name it.
+type Comment = TraceEvent & { id: string; status: string; assignee: string; history: TraceEvent[] };
+const TRACE_STATUSES = new Set(["open", "working", "done", "wontfix"]);
+const ASSIGNEES = new Set(["agent", "me"]);
 
-function logEvent(ev: object) {
-  mkdirSync(dirname(LOG), { recursive: true });
-  const line = { received: new Date().toISOString(), ...ev };
-  appendFileSync(LOG, JSON.stringify(line) + "\n");
-  say(summarize(line));
-}
-
-function listComments() {
-  if (!existsSync(LOG)) return say(`monitor: watching ${LOG} · 0 comments in the log`);
-  const events = readFileSync(LOG, "utf8").split("\n").filter(Boolean).flatMap((l) => {
+function readEvents(): TraceEvent[] {
+  if (!existsSync(LOG)) return [];
+  return readFileSync(LOG, "utf8").split("\n").filter(Boolean).flatMap((l) => {
     try {
       return [JSON.parse(l)];
     } catch {
       return [];
     }
   });
-  const comments = events.filter((e) => e.type === "comment");
-  say(`monitor: watching ${LOG} · ${comments.length} comment${comments.length === 1 ? "" : "s"} in the log`);
-  for (const c of comments) say(`  ${String(c.received).slice(0, 16)}  ${summarize(c)}`);
 }
 
-async function trace(req: Request) {
+// A comment logged before ids existed is named by its place among the log's
+// comments (the third is C3), the same count a new one is numbered by, so old
+// and new never collide and a restart names them the same.
+function comments(): Comment[] {
+  const byId = new Map<string, Comment>();
+  let n = 0;
+  for (const e of readEvents()) {
+    if (e.type === "comment") {
+      const id = e.id ?? `C${n + 1}`;
+      n++;
+      byId.set(id, { ...e, id, status: "open", assignee: e.assignee ?? "agent", history: [] });
+      continue;
+    }
+    const c = e.type === "status" ? byId.get(e.id) : undefined;
+    if (!c) continue;
+    if (e.status) c.status = e.status;
+    if (e.assignee) c.assignee = e.assignee;
+    c.history.push(e);
+  }
+  return [...byId.values()];
+}
+
+const where = (ev: TraceEvent) =>
+  (ev.path ?? []).map((p: any) => p.name).join(" › ") || (ev.target?.id ? `#${ev.target.id}` : `<${ev.target?.tag ?? "?"}>`);
+const summarize = (ev: TraceEvent) =>
+  ev.type === "comment"
+    ? `[comment ${ev.id ?? ""} → ${ev.assignee ?? "agent"}] ${ev.layout ?? ""} ${ev.page}  ${where(ev)}\n          “${ev.text}”`
+    : ev.type === "status"
+      ? `[${ev.id} ${ev.status ?? ""}${ev.assignee ? ` → ${ev.assignee}` : ""}] ${ev.note ?? ""}${ev.commit ? ` (${ev.commit})` : ""}`
+      : ev.type === "click"
+        ? `[click]   ${ev.layout ?? ""} ${ev.page}  ${where(ev)}${ev.through ? "  (through)" : ""}`
+        : `[${ev.type}] ${ev.page ?? ""}`;
+
+function logEvent(ev: TraceEvent) {
+  mkdirSync(dirname(LOG), { recursive: true });
+  const line = { received: new Date().toISOString(), ...ev };
+  appendFileSync(LOG, JSON.stringify(line) + "\n");
+  say(summarize(line));
+  return line;
+}
+
+function listComments() {
+  const all = comments();
+  const open = all.filter((c) => c.status === "open" || c.status === "working");
+  say(`monitor: watching ${LOG} · ${all.length} comment${all.length === 1 ? "" : "s"}, ${open.length} open`);
+  for (const c of open) say(`  ${String(c.received).slice(0, 16)}  ${summarize(c)}${c.status === "working" ? "  (working)" : ""}`);
+}
+
+async function trace(req: Request, path: string) {
+  if (path === "/__trace/comments") return Response.json(comments(), { headers: { "cache-control": "no-store" } });
+  if (path !== "/__trace") return new Response("not found", { status: 404 });
   if (req.method === "HEAD") return new Response(null, { status: 204 });
-  if (req.method === "GET") return new Response(existsSync(LOG) ? Bun.file(LOG) : "", { headers: { "content-type": "text/plain; charset=utf-8" } });
+  if (req.method === "GET") return new Response(existsSync(LOG) ? Bun.file(LOG) : "", { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
   if (req.method === "DELETE") {
     mkdirSync(dirname(LOG), { recursive: true });
     writeFileSync(LOG, "");
@@ -239,12 +284,26 @@ async function trace(req: Request) {
   if (req.method !== "POST") return new Response("method not allowed", { status: 405 });
   const body = await req.text();
   if (body.length > 64 * 1024) return new Response("Body too large", { status: 413 });
-  let ev;
+  let ev: TraceEvent;
   try {
     ev = JSON.parse(body);
     if (!ev || typeof ev !== "object" || Array.isArray(ev)) throw 0;
   } catch {
     return new Response("Body must be a JSON object", { status: 400 });
+  }
+  if (ev.type === "comment") {
+    if (typeof ev.text !== "string" || !ev.text.trim()) return new Response("A comment needs text", { status: 400 });
+    const n = readEvents().filter((e) => e.type === "comment").length + 1;
+    const line = logEvent({ ...ev, id: `C${n}`, assignee: ASSIGNEES.has(ev.assignee) ? ev.assignee : "agent" });
+    return Response.json({ id: line.id });
+  }
+  if (ev.type === "status") {
+    if (!comments().some((c) => c.id === ev.id)) return new Response("Unknown comment id", { status: 400 });
+    if (ev.status !== undefined && !TRACE_STATUSES.has(ev.status)) return new Response(`status is one of ${[...TRACE_STATUSES].join(", ")}`, { status: 400 });
+    if (ev.assignee !== undefined && !ASSIGNEES.has(ev.assignee)) return new Response("assignee is agent or me", { status: 400 });
+    const note = typeof ev.note === "string" ? ev.note.slice(0, 20_000) : undefined;
+    const line = logEvent({ type: "status", id: ev.id, status: ev.status, assignee: ev.assignee, note, commit: ev.commit, by: ev.by ?? "me", at: new Date().toISOString() });
+    return Response.json({ id: line.id });
   }
   logEvent(ev);
   return new Response(null, { status: 204 });
@@ -301,7 +360,8 @@ Bun.serve<WsData, {}>({
     const url = new URL(req.url);
     const path = decodeURIComponent(url.pathname);
     if (path === "/app/ws") return server.upgrade(req, { data: {} }) ? undefined : new Response("upgrade failed", { status: 400 });
-    if (path === "/__trace") return trace(req);
+    if (path === "/__trace" || path.startsWith("/__trace/")) return trace(req, path);
+    if (path === "/comments" || path === "/comments/") return serveFile(join(ROOT, "trace"), "/comments.html")!;
     if (path === "/__reload") return reloadStream();
     if (path.startsWith("/__mockups/")) return serveFile(join(ROOT, "trace"), path.slice("/__mockups".length)) ?? new Response("not found", { status: 404 });
     if (path === "/") return htmlResponse(withTrace(indexPage()));
@@ -344,5 +404,5 @@ Bun.serve<WsData, {}>({
     },
   },
 });
-say(`mockups: http://${HOST}:${PORT}/ · the app at /app/ · trace endpoint /__trace`);
+say(`mockups: http://${HOST}:${PORT}/ · the app at /app/ · comments at /comments · trace endpoint /__trace`);
 listComments();

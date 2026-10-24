@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>term.hut — comments</title>
+<!-- Served at /comments by serve.ts; reads /__trace/comments and posts status events to /__trace.
+     Standalone values, the index page's (Catppuccin Mocha), as the trace's own are. -->
+<style>
+body{margin:0;background:hsl(240,23%,9%);color:hsl(226,64%,88%);font:14px/1.55 "Avenir Next",-apple-system,sans-serif;-webkit-font-smoothing:antialiased}
+main{max-width:960px;margin:0 auto;padding:40px 28px 80px}
+a{color:hsl(267,84%,81%)}
+h1{font-size:28px;letter-spacing:-.02em;margin:0 0 6px}
+p{color:hsl(228,24%,72%);margin:0 0 20px}
+code,kbd{font:12px "Maple Mono","SF Mono",Menlo,monospace}
+kbd{padding:1px 5px;border:1px solid hsl(237,16%,26%);border-radius:4px}
+.tools{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin:20px 0}
+.seg{display:inline-flex;border:1px solid hsl(237,16%,22%);border-radius:8px;overflow:hidden}
+.seg button{font:500 12px inherit;font-family:inherit;padding:5px 12px;border:0;background:transparent;color:hsl(228,24%,72%);cursor:pointer}
+.seg button+button{border-left:1px solid hsl(237,16%,22%)}
+.seg button[aria-pressed="true"]{background:hsla(267,84%,81%,.14);color:hsl(267,84%,81%)}
+.count{margin-left:auto;font-size:12px;color:hsl(230,13%,55%)}
+.list{display:flex;flex-direction:column;gap:12px}
+.item{display:grid;gap:8px;padding:14px 16px;background:hsl(240,21%,12%);border:1px solid hsl(237,16%,20%);border-radius:14px}
+.item[data-status="done"],.item[data-status="wontfix"]{opacity:.68}
+.head{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.head strong{font:600 13px "Maple Mono","SF Mono",Menlo,monospace}
+.head time{margin-left:auto;font-size:12px;color:hsl(230,13%,55%)}
+.chip{font-size:11px;padding:1px 8px;border-radius:999px;border:1px solid currentColor}
+.chip[data-s="open"]{color:#89b4fa}.chip[data-s="working"]{color:#f9e2af}.chip[data-s="done"]{color:#a6e3a1}.chip[data-s="wontfix"]{color:#6c7086}
+.chip[data-a="agent"]{color:#cba6f7}.chip[data-a="me"]{color:#94e2d5}
+.text{margin:0;font-size:15px;white-space:pre-wrap;color:inherit}
+.where{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:hsl(230,13%,55%)}
+.where code{overflow-wrap:anywhere}
+.history{margin:0;padding-left:20px;font-size:12px;color:hsl(228,24%,72%)}
+.actions{display:flex;flex-wrap:wrap;gap:8px}
+.actions button{font:500 12px inherit;font-family:inherit;padding:4px 12px;border-radius:6px;border:1px solid hsl(237,16%,26%);background:transparent;color:inherit;cursor:pointer}
+.actions button:hover{background:rgba(255,255,255,.06)}
+.actions button.pri{background:#cba6f7;border-color:#cba6f7;color:#1e1e2e}
+.actions button.quiet{border-color:transparent;color:hsl(228,24%,72%)}
+.empty{padding:32px;text-align:center;color:hsl(230,13%,55%);border:1px dashed hsl(237,16%,22%);border-radius:14px}
+</style>
+</head>
+<body>
+<main>
+<p><a href="/">← mockups</a></p>
+<h1>Comments</h1>
+<p>Comments left with <b>💬 Comment</b> (or <kbd>⌥⇧T</kbd>) on any mockup or <a href="/app/">the app</a>. One assigned to the <b>agent</b> is handed to the agent watching this server (<code>scripts/trace-wait.sh</code>); it marks it <i>working</i>, then <i>done</i> with the commit (<code>scripts/trace-status.sh</code>). One assigned to <b>me</b> is a note for you. The log is <code>docs/mockups/trace/events.jsonl</code>.</p>
+<div class="tools">
+  <span id="status-seg"></span>
+  <span id="who-seg"></span>
+  <span class="count" id="count"></span>
+</div>
+<div class="list" id="list" aria-live="polite"></div>
+</main>
+<script>
+  const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  const LABEL = { open: 'Open', working: 'Working', done: 'Done', wontfix: "Won't fix" };
+  const isOpen = c => c.status === 'open' || c.status === 'working';
+  let filter = 'open';
+  let who = 'all';
+  let last = '';
+  let data = [];
+
+  const seg = (host, label, options, current, onPick) => {
+    const g = document.createElement('div');
+    g.className = 'seg';
+    g.setAttribute('role', 'group');
+    g.setAttribute('aria-label', label);
+    for (const [v, t] of options) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = t;
+      b.setAttribute('aria-pressed', String(v === current));
+      b.onclick = () => {
+        for (const o of g.children) o.setAttribute('aria-pressed', String(o === b));
+        onPick(v);
+        render();
+      };
+      g.append(b);
+    }
+    document.getElementById(host).append(g);
+  };
+  seg('status-seg', 'Status', [['open', 'Open'], ['done', 'Done'], ['all', 'All']], filter, v => (filter = v));
+  seg('who-seg', 'Assigned to', [['all', 'Anyone'], ['agent', 'Agent'], ['me', 'Me']], who, v => (who = v));
+
+  const when = iso => (iso ? new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '');
+  const where = c => (c.path ?? []).map(p => p.name).join(' › ');
+  const button = (label, act, cls = '') => `<button type="button" class="${cls}" data-act="${act}">${label}</button>`;
+
+  const render = () => {
+    const rows = data
+      .filter(c => (filter === 'all' ? true : filter === 'open' ? isOpen(c) : !isOpen(c)))
+      .filter(c => who === 'all' || c.assignee === who)
+      .sort((a, b) => String(b.received).localeCompare(String(a.received)));
+    document.getElementById('count').textContent = `${rows.length} shown · ${data.filter(isOpen).length} open of ${data.length}`;
+    const list = document.getElementById('list');
+    if (!rows.length) {
+      list.innerHTML = `<div class="empty">${data.length ? 'Nothing here with these filters.' : 'No comments yet. Press 💬 Comment on any page, click an element and write one.'}</div>`;
+      return;
+    }
+    list.innerHTML = rows
+      .map(c => {
+        const notes = c.history
+          .map(h => `<li>${when(h.at ?? h.received)} · ${esc(h.by ?? '')}${h.status ? ` · <b>${esc(LABEL[h.status] ?? h.status)}</b>` : ''}${h.assignee ? ` · assigned to ${esc(h.assignee)}` : ''}${h.note ? ` — ${esc(h.note)}` : ''}${h.commit ? ` · <code>${esc(h.commit)}</code>` : ''}</li>`)
+          .join('');
+        return `<article class="item" data-id="${esc(c.id)}" data-status="${esc(c.status)}">
+          <div class="head">
+            <strong>${esc(c.id)}</strong>
+            <span class="chip" data-s="${esc(c.status)}">${esc(LABEL[c.status] ?? c.status)}</span>
+            <span class="chip" data-a="${esc(c.assignee)}">${c.assignee === 'agent' ? 'Agent' : 'Me'}</span>
+            <time datetime="${esc(c.received)}">${when(c.received)}</time>
+          </div>
+          <p class="text">${esc(c.text)}</p>
+          <div class="where"><a href="${esc(c.url ?? c.page)}#trace=${esc(c.id)}" target="_blank">Show on ${esc(c.page)}</a><code>${esc(where(c))}</code>${c.layout ? `<span>${esc(c.layout)}</span>` : ''}${c.viewport ? `<span>${c.viewport.w} × ${c.viewport.h}</span>` : ''}</div>
+          ${notes ? `<ol class="history">${notes}</ol>` : ''}
+          <div class="actions">
+            ${c.assignee === 'agent' ? button('Assign to me', 'assign-me', 'quiet') : button('Assign to agent', 'assign-agent')}
+            ${isOpen(c) ? button('Mark done', 'done', 'pri') + button("Won't fix", 'wontfix', 'quiet') : button('Reopen', 'reopen', 'quiet')}
+          </div>
+        </article>`;
+      })
+      .join('');
+  };
+
+  // Polled rather than pushed: the agent's status posts land here within a few seconds.
+  const load = async () => {
+    try {
+      const text = await (await fetch('/__trace/comments', { cache: 'no-store' })).text();
+      if (text === last) return;
+      last = text;
+      data = JSON.parse(text);
+      render();
+    } catch {
+      document.getElementById('count').textContent = 'The mockups server is not answering.';
+    }
+  };
+
+  document.getElementById('list').addEventListener('click', async e => {
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    const id = b.closest('[data-id]').dataset.id;
+    const act = b.dataset.act;
+    const body = { type: 'status', id, by: 'me' };
+    if (act === 'assign-me') body.assignee = 'me';
+    // Handing it to the agent reopens it, so the agent's next trace-wait.sh --open lists it.
+    if (act === 'assign-agent') Object.assign(body, { assignee: 'agent', status: 'open' });
+    if (act === 'done' || act === 'wontfix') body.status = act;
+    if (act === 'reopen') body.status = 'open';
+    b.disabled = true;
+    await fetch('/__trace', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    await load();
+  });
+
+  load();
+  setInterval(load, 3000);
+</script>
+</body>
+</html>

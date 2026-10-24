@@ -23,6 +23,11 @@
 .site-trace__field{display:grid;gap:4px;font-size:12px;color:var(--tr-ink-3)}
 .site-trace__field textarea{font:13px/1.45 inherit;font-family:inherit;color:var(--tr-ink);resize:vertical;padding:8px;border:1px solid var(--tr-line);border-radius:6px;background:var(--tr-well)}
 .site-trace__field textarea:focus{outline:2px solid var(--tr-acc);outline-offset:0;border-color:transparent}
+.site-trace__assign{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;font-size:12px;color:var(--tr-ink-3)}
+.site-trace__assign label{display:inline-flex;align-items:center;gap:5px;color:var(--tr-ink);cursor:pointer}
+.site-trace__assign small{color:var(--tr-ink-4)}
+.site-trace__assign input{accent-color:var(--tr-acc);margin:0}
+.site-trace__link{text-decoration:none;border-color:transparent;color:var(--tr-ink-3)}
 .site-trace__actions{display:flex;align-items:center;justify-content:end;gap:8px}
 .site-trace__status{margin-inline-end:auto;font-size:11px;color:var(--tr-ink-3)}
 .site-trace__btn{font:500 12px inherit;font-family:inherit;padding:4px 12px;border-radius:6px;border:1px solid var(--tr-line);background:transparent;color:var(--tr-ink);cursor:pointer}
