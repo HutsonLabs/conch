@@ -44,13 +44,13 @@ const REPOS = [
 ];
 const WT = [
   { id: "main", repo: "term.hut", name: "main", branch: "main", state: "idle", agent: null, add: 0, del: 0 },
-  { id: "ssh", repo: "term.hut", name: "Reconnect keeps the tmux pane", branch: "hut/ssh-drop-212", state: "working", agent: "claude", add: 142, del: 38, issue: 212, pr: 88, ci: "run", turn: "Editing src-tauri/src/reconnect.rs" },
-  { id: "r1", repo: "term.hut", race: 219, name: "Group sessions by host · A", branch: "hut/sessions-host-219-a", state: "done", agent: "claude", add: 211, del: 44, issue: 219, tests: "48/48", time: "6m 12s", cost: "41k tok", files: 6 },
-  { id: "r2", repo: "term.hut", race: 219, name: "Group sessions by host · B", branch: "hut/sessions-host-219-b", state: "working", agent: "codex", add: 96, del: 12, issue: 219, tests: "—", time: "7m 40s", cost: "28k tok", files: 3, turn: "Running bun test ui/test" },
-  { id: "r3", repo: "term.hut", race: 219, name: "Group sessions by host · C", branch: "hut/sessions-host-219-c", state: "waiting", agent: "claude", mode: "plan", add: 0, del: 0, issue: 219, tests: "—", time: "2m 03s", cost: "9k tok", files: 0, unread: true },
-  { id: "hero", repo: "term.hut", name: "Landing hero spacing", branch: "hut/landing-hero-231", state: "waiting", agent: "claude", add: 18, del: 9, issue: 231, unread: true },
-  { id: "sp1", repo: "spaces", host: "m4mini", name: "Runner label matching", branch: "hut/runner-labels-77", state: "working", agent: "claude", add: 64, del: 20, issue: 77, turn: "Reading crates/actions/src/labels.rs", ci: "ok" },
-  { id: "sp2", repo: "spaces", host: "m4mini", name: "Wiki search ranking", branch: "hut/wiki-search-81", state: "sleep", agent: "claude", add: 31, del: 2, issue: 81 },
+  { id: "ssh", repo: "term.hut", name: "Reconnect keeps the tmux pane", branch: "hut/212-ssh-drop", state: "working", agent: "claude", add: 142, del: 38, issue: 212, pr: 88, ci: "run", turn: "Editing src-tauri/src/reconnect.rs" },
+  { id: "r1", repo: "term.hut", race: 219, name: "Group sessions by host · A", branch: "hut/219-sessions-host-a", state: "done", agent: "claude", add: 211, del: 44, issue: 219, tests: "48/48", time: "6m 12s", cost: "41k tok", files: 6 },
+  { id: "r2", repo: "term.hut", race: 219, name: "Group sessions by host · B", branch: "hut/219-sessions-host-b", state: "working", agent: "codex", add: 96, del: 12, issue: 219, tests: "—", time: "7m 40s", cost: "28k tok", files: 3, turn: "Running bun test ui/test" },
+  { id: "r3", repo: "term.hut", race: 219, name: "Group sessions by host · C", branch: "hut/219-sessions-host-c", state: "waiting", agent: "claude", mode: "plan", add: 0, del: 0, issue: 219, tests: "—", time: "2m 03s", cost: "9k tok", files: 0, unread: true },
+  { id: "hero", repo: "term.hut", name: "Landing hero spacing", branch: "hut/231-landing-hero", state: "waiting", agent: "claude", add: 18, del: 9, issue: 231, unread: true },
+  { id: "sp1", repo: "spaces", host: "m4mini", name: "Runner label matching", branch: "hut/77-runner-labels", state: "working", agent: "claude", add: 64, del: 20, issue: 77, turn: "Reading crates/actions/src/labels.rs", ci: "ok" },
+  { id: "sp2", repo: "spaces", host: "m4mini", name: "Wiki search ranking", branch: "hut/81-wiki-search", state: "idle", ended: true, agent: "claude", add: 31, del: 2, issue: 81 },
 ];
 const ISSUES = {
   "term.hut": [
@@ -69,11 +69,11 @@ const ISSUES = {
 };
 const PULLS = {
   "term.hut": [
-    { n: 88, t: "fix(remote): reattach the tmux pane after an SSH drop", head: "hut/ssh-drop-212", state: "open", ci: "run", age: "40m", issue: 212, wt: "ssh", review: "requested" },
+    { n: 88, t: "fix(remote): reattach the tmux pane after an SSH drop", head: "hut/212-ssh-drop", state: "open", ci: "run", age: "40m", issue: 212, wt: "ssh", review: "requested" },
     { n: 86, t: "feat(sidebar): Sessions — one card per shell running an agent", head: "hut/sessions", state: "merged", ci: "ok", age: "2d" },
     { n: 84, t: "docs(mockups): trace with a Comments page", head: "hut/trace", state: "closed", ci: "ok", age: "3d" },
   ],
-  spaces: [{ n: 41, t: "fix(actions): match runner labels exactly", head: "hut/runner-labels-77", state: "open", ci: "ok", age: "3h", issue: 77, wt: "sp1" }],
+  spaces: [{ n: 41, t: "fix(actions): match runner labels exactly", head: "hut/77-runner-labels", state: "open", ci: "ok", age: "3h", issue: 77, wt: "sp1" }],
 };
 const RUNS = [
   { id: 1290, t: "ci · !88 fix(remote): reattach the tmux pane", wf: "ci.yml", ci: "run", age: "running 4m", jobs: [["macos-arm64", "m4mini", "ok", "2m 51s"], ["linux-amd64", "dev", "run", "3m 58s"], ["linux-arm64", "m4mini-linux", "queued", "—"]] },
@@ -262,19 +262,20 @@ function agentBody(body) {
   const att = (S.prompt[w.id] || []).map((f) => `<span class="att">${f.endsWith(".png") ? "🖼" : "📄"} ${esc(f)}</span>`).join("");
   let screen = `<span class="c">✻</span> <span class="w">Claude Code</span> <span class="dim">· ${esc(repoOf(w).path)}${w.branch !== "main" ? "/.worktrees/" + esc(w.branch.split("/")[1]) : ""}</span>\n\n`;
   const T = {
-    ssh: `<span class="dim">&gt;</span> Fix #212: after an SSH drop the tmux pane is lost until reopen. Spaces issue attached.\n\n<span class="c">●</span> Read <span class="w">src-tauri/src/reconnect.rs</span> <span class="dim">(312 lines)</span>\n<span class="c">●</span> The reattach path calls <span class="w">tmux attach -t</span> before the remote socket is back. I'll wait on <span class="w">hut-server ping</span> first.\n<span class="c">●</span> Update(<span class="w">src-tauri/src/reconnect.rs</span>)\n  <span class="ok">+  wait_for_socket(&amp;conn, Duration::from_secs(8)).await?;</span>\n  <span class="ok">+  tmux::reattach(&amp;conn, &amp;pane.session, pane.window).await?;</span>\n<span class="c">●</span> Bash(<span class="w">cargo test -p hut-core reconnect</span>)\n  <span class="ok">test reconnect::reattaches_after_drop ... ok</span>\n<span class="c">●</span> Pushed <span class="w">hut/ssh-drop-212</span>, opened <span class="b">!88</span> on Spaces. CI is running on the spacer runners.\n\n<span class="y">✶ Waiting for linux-arm64…</span> <span class="dim">(4m · esc to interrupt)</span>`,
+    ssh: `<span class="dim">&gt;</span> Fix #212: after an SSH drop the tmux pane is lost until reopen. Spaces issue attached.\n\n<span class="c">●</span> Read <span class="w">src-tauri/src/reconnect.rs</span> <span class="dim">(312 lines)</span>\n<span class="c">●</span> The reattach path calls <span class="w">tmux attach -t</span> before the remote socket is back. I'll wait on <span class="w">hut-server ping</span> first.\n<span class="c">●</span> Update(<span class="w">src-tauri/src/reconnect.rs</span>)\n  <span class="ok">+  wait_for_socket(&amp;conn, Duration::from_secs(8)).await?;</span>\n  <span class="ok">+  tmux::reattach(&amp;conn, &amp;pane.session, pane.window).await?;</span>\n<span class="c">●</span> Bash(<span class="w">cargo test -p hut-core reconnect</span>)\n  <span class="ok">test reconnect::reattaches_after_drop ... ok</span>\n<span class="c">●</span> Pushed <span class="w">hut/212-ssh-drop</span>, opened <span class="b">!88</span> on Spaces. CI is running on the spacer runners.\n\n<span class="y">✶ Waiting for linux-arm64…</span> <span class="dim">(4m · esc to interrupt)</span>`,
     r1: `<span class="dim">&gt;</span> #219 Sessions sidebar: group by host. (fan-out A of 3)\n\n<span class="c">●</span> Added <span class="w">ui/src/hostGroups.js</span> — pure, groups cards by connection, This Mac first.\n<span class="c">●</span> Bash(<span class="w">bun test ui/test</span>)  <span class="ok">48 pass · 0 fail</span>\n<span class="c">●</span> Done. 6 files, +211 −44. Ready for review.\n\n<span class="dim">Review the diff (⌘⇧Y) or compare the three attempts.</span>`,
-    r2: `<span class="t">codex</span> <span class="dim">· hut/sessions-host-219-b</span>\n\n<span class="dim">&gt;</span> #219 Sessions sidebar: group by host. (fan-out B of 3)\n\n• Edited ui/src/agentSessionsUi.js (+96 −12)\n• Running <span class="w">bun test ui/test</span> …`,
+    r2: `<span class="t">codex</span> <span class="dim">· hut/219-sessions-host-b</span>\n\n<span class="dim">&gt;</span> #219 Sessions sidebar: group by host. (fan-out B of 3)\n\n• Edited ui/src/agentSessionsUi.js (+96 −12)\n• Running <span class="w">bun test ui/test</span> …`,
     r3: `<span class="dim">&gt;</span> #219 Sessions sidebar: group by host. (fan-out C of 3, plan mode)\n\n<span class="c">●</span> Here is my plan:\n  1. Keep grouping in <span class="w">agentSessions.js</span>'s model, not the DOM.\n  2. Groups are servers from <span class="w">servers.js</span>; This Mac first, offline last.\n  3. Persist collapsed groups in uistate.\n  4. Tests in ui/test/agentSessions.test.js.\n\n<span class="pbox"><span class="w">Would you like to proceed?</span>\n<span class="choice" data-choice="1">❯ 1. Yes, and auto-accept edits</span>\n<span class="choice" data-choice="2">  2. Yes, and manually approve edits</span>\n<span class="choice" data-choice="3">  3. No, keep planning</span></span>`,
     hero: `<span class="dim">&gt;</span> #231 the landing hero is cramped on narrow windows.\n\n<span class="c">●</span> The hero's padding is fixed at 42px. Which breakpoint should it collapse at?\n<span class="pbox"><span class="choice" data-choice="1">❯ 1. 720px (the docs' breakpoint)</span>\n<span class="choice" data-choice="2">  2. 600px</span>\n<span class="choice" data-choice="3">  3. Use clamp() and no breakpoint</span></span>\n<span class="dim">Tip: open the worktree's browser and pick the element in Design mode.</span>`,
     sp1: `<span class="dim">&gt;</span> Spaces #77 runner labels: linux-arm64 jobs land on amd64.\n\n<span class="c">●</span> Read <span class="w">crates/actions/src/labels.rs</span>\n<span class="c">●</span> Matching is by prefix: <span class="w">linux</span> matches <span class="w">linux-arm64</span>. Switching to exact set match.\n\n<span class="y">✶ Thinking…</span>`,
-    sp2: `<span class="dim">Hibernated 3h ago: the TUI was stopped and its session saved. Wake resumes it with --resume.</span>`,
+    sp2: `<span class="dim">&gt;</span> Spaces #81 wiki search: rank title matches first.\n\n<span class="c">●</span> Done — title matches boosted ×3, tests pass.\n\n<span class="dim">Session ended 3h ago (you typed /exit). The worktree and its session id stay; resume it in a new tab.</span>`,
   };
   screen += T[w.id] || "";
   if (S.answered?.[w.id]) screen += `\n\n<span class="ok">✓</span> ${esc(S.answered[w.id])}\n<span class="y">✶ Working…</span>`;
-  screen += `\n\n<span class="pbox"><span class="p">&gt;</span> ${att}<span class="cur"></span></span><span class="dim">  ? for shortcuts · drop files here to attach</span>`;
+  const pasted = S.pasted?.[w.id] ? `<span class="w">${esc(S.pasted[w.id])}</span> ` : "";
+  screen += `\n\n<span class="pbox"><span class="p">&gt;</span> ${att}${pasted}<span class="cur"></span></span><span class="dim">  ${pasted || att ? "pasted, not sent — review it and press ↵ yourself" : "? for shortcuts · drop files here to attach"}</span>`;
   body.innerHTML = `<div class="term" tabindex="0">${screen}</div><div class="drop">Drop to attach to ${esc(w.name)} ${ORCA("drag files to agents")}</div>
-   ${w.state === "sleep" ? `<div class="tray"><span>Hibernated · frees the TUI's memory, keeps the session ${ORCA("agent hibernation")}</span><button class="btn pri" data-act="wake">Wake</button></div>` : ""}`;
+   ${w.ended ? `<div class="tray"><span>Session ended · <code style="font:11px var(--font-mono)">claude --resume 7f3a…</code></span><button class="btn pri" data-act="resume">Resume in a new tab</button></div>` : ""}`;
   body.addEventListener("dragover", (e) => { e.preventDefault(); body.classList.add("dragover"); });
   body.addEventListener("dragleave", () => body.classList.remove("dragover"));
   body.addEventListener("drop", (e) => {
@@ -284,7 +285,7 @@ function agentBody(body) {
   });
 }
 function shellBody(body) {
-  body.innerHTML = `<div class="term"><span class="p">~/code/term.hut</span> <span class="dim">main</span> <span class="p">❯</span> git worktree list\n/Users/hutson/code/term.hut                         9a83d06 [main]\n/Users/hutson/code/term.hut/.worktrees/ssh-drop-212   4c1e9a2 [hut/ssh-drop-212]\n/Users/hutson/code/term.hut/.worktrees/sessions-host-219-a  b17d0e3 [hut/sessions-host-219-a]\n/Users/hutson/code/term.hut/.worktrees/sessions-host-219-b  b17d0e3 [hut/sessions-host-219-b]\n/Users/hutson/code/term.hut/.worktrees/sessions-host-219-c  9a83d06 [hut/sessions-host-219-c]\n/Users/hutson/code/term.hut/.worktrees/landing-hero-231  e0aa1f4 [hut/landing-hero-231]\n\n<span class="dim">Real git worktrees: plain git works in every one of them.</span>\n\n<span class="p">~/code/term.hut</span> <span class="dim">main</span> <span class="p">❯</span> <span class="cur"></span>\n\n<span class="dim">Try the CLI tab:</span> <span class="choice" data-act="cli">th worktree …</span></div>`;
+  body.innerHTML = `<div class="term"><span class="p">~/code/term.hut</span> <span class="dim">main</span> <span class="p">❯</span> git worktree list\n/Users/hutson/code/term.hut                         9a83d06 [main]\n/Users/hutson/code/term.hut/.worktrees/212-ssh-drop   4c1e9a2 [hut/212-ssh-drop]\n/Users/hutson/code/term.hut/.worktrees/219-sessions-host-a  b17d0e3 [hut/219-sessions-host-a]\n/Users/hutson/code/term.hut/.worktrees/219-sessions-host-b  b17d0e3 [hut/219-sessions-host-b]\n/Users/hutson/code/term.hut/.worktrees/219-sessions-host-c  9a83d06 [hut/219-sessions-host-c]\n/Users/hutson/code/term.hut/.worktrees/231-landing-hero  e0aa1f4 [hut/231-landing-hero]\n\n<span class="dim">Real git worktrees: plain git works in every one of them.</span>\n\n<span class="p">~/code/term.hut</span> <span class="dim">main</span> <span class="p">❯</span> <span class="cur"></span>\n\n<span class="dim">Try the CLI tab:</span> <span class="choice" data-act="cli">th worktree …</span></div>`;
 }
 
 /* review: the worktree's diff, each line annotatable, sent to the agent or posted to the PR */
@@ -307,7 +308,7 @@ function diffBody(body) {
   const saved = notes.filter((n) => !n.draft);
   body.innerHTML = `<div class="dhead">${agentMark(w.agent)}<b style="color:var(--text)">${esc(w.name)}</b><span>· ${w.files || DIFF.length} files · <span style="color:var(--green)">+${w.add}</span> <span style="color:var(--red)">−${w.del}</span></span>${ORCA("annotate AI diff")}<span class="sp"></span><span class="dim" style="font-size:11.5px;color:var(--ctp-overlay1)">Hover a line, click + to comment</span></div>
     <div style="flex:1;min-height:0;overflow:auto;padding-bottom:70px">${html}</div>
-    ${saved.length ? `<div class="tray"><span><b>${saved.length}</b> comment${saved.length > 1 ? "s" : ""} on this diff</span><button class="btn" data-act="notes-pr" title="Post them as a review on the Spaces pull request">Post to Spaces review</button><button class="btn pri" data-act="notes-send">Send to agent ↵</button></div>` : ""}`;
+    ${saved.length ? `<div class="tray"><span><b>${saved.length}</b> comment${saved.length > 1 ? "s" : ""} on this diff</span><button class="btn" data-act="notes-copy">Copy as prompt</button><button class="btn" data-act="notes-pr" title="Post them as a review on the Spaces pull request">Post as Spaces review</button><button class="btn pri" data-act="notes-send" title="Pastes into the agent's terminal without pressing Enter">Paste into terminal</button></div>` : ""}`;
   const ta = $(".note textarea", body); if (ta) ta.focus();
 }
 
@@ -325,7 +326,7 @@ function browserBody(body) {
       <pre>&lt;${esc(S.pick.split(".")[0])} class="${esc(S.pick.split(".")[1] || "")}"&gt;…\n\npadding: 42px 22px 26px;\nfont-size: ${S.pick.startsWith("h1") ? "30px" : "14px"}; max-width: 460px;</pre>
       <div class="shot">cropped screenshot · 412 × 96</div>
       <textarea class="in" id="dm-ask" placeholder="What should change? e.g. tighten on narrow windows" style="min-height:48px"></textarea>
-      <div style="display:flex;gap:6px;justify-content:flex-end;margin-top:8px"><button class="btn pri" data-act="dm-send">Send to ${esc(w.agent ? w.name : "agent")}</button></div></div>` : ""}`;
+      <div style="display:flex;gap:6px;justify-content:flex-end;margin-top:8px"><button class="btn" data-act="toast" data-msg="Copied the element's HTML, CSS and screenshot path">Copy</button><button class="btn pri" data-act="dm-send" title="Pastes into the agent's terminal without pressing Enter">Paste into terminal</button></div></div>` : ""}`;
   if (S.design) {
     const page = $("#page");
     page.addEventListener("mouseover", (e) => { const el = e.target.closest("[data-el]"); $$(".dm-hover", page).forEach((x) => x.classList.remove("dm-hover")); if (el) el.classList.add("dm-hover"); });
@@ -370,7 +371,7 @@ function prBody(body, tab) {
       <div class="cmt"><span class="av" style="--c:var(--ctp-teal)">R</span><div class="bd"><div class="hd"><b>reviewer</b> commented on <code>reconnect.rs:88</code></div>8s is long on a LAN — make it a setting or back off?</div></div>
       <div class="box" style="display:flex;align-items:center;gap:10px"><span class="ci ${p.ci}" style="width:9px;height:9px;border-radius:50%"></span><div style="flex:1">${green ? "All checks passed on the spacer runners" : "Checks running: 1 passed, 1 running, 1 queued"}</div>
         <select class="in" style="width:auto;padding:5px 8px"><option>Squash</option><option>Rebase</option><option>Merge commit</option></select><button class="btn pri" data-act="merge" ${green || S.merged ? "" : "disabled"} title="${green ? "" : "Waits for CI"}">${S.merged && p.n === 88 ? "Merged" : "Merge"}</button></div>
-      <div class="acts"><button class="btn" data-act="review-to-agent" data-wt="${p.wt}">Send review comments to the agent</button><button class="btn" data-act="toast" data-msg="Approved !${p.n} on Spaces">Approve</button><button class="btn" data-act="toast" data-msg="Requested changes on !${p.n}">Request changes</button></div>`
+      <div class="acts"><button class="btn" data-act="review-to-agent" data-wt="${p.wt}" title="Pastes into the agent's terminal without pressing Enter">Paste review into the terminal</button><button class="btn" data-act="toast" data-msg="Approved !${p.n} on Spaces">Approve</button><button class="btn" data-act="toast" data-msg="Requested changes on !${p.n}">Request changes</button></div>`
     : sec === "files" ? `<p style="color:var(--ctp-overlay1);font-size:12px">The same diff as the worktree's review tab; Spaces review comments show inline.</p>${DIFF.slice(1).map((f) => `<div class="dfile" style="margin:0 0 12px">${`<div class="fh">${f.f}</div>`}${f.lines.map((l) => l[0] === "h" ? `<div class="dl h"><span class="n"></span><span class="tx">${esc(l[1])}</span></div>` : `<div class="dl ${l[0] === " " ? "" : l[0]}"><span class="n">${l[1]}</span><span class="tx">${esc(l[2])}</span></div>`).join("")}<div class="note"><div class="who"><b>reviewer</b></div>Name the 8s.</div></div>`).join("")}`
     : `${run.jobs.map(([j, rn, st, d]) => `<div class="chk" data-act="run" data-id="${run.id}"><span class="ci ${st === "queued" ? "" : st}" style="width:8px;height:8px;border-radius:50%;${st === "queued" ? "background:var(--ctp-overlay0)" : ""}"></span><span class="t">${j}</span><span class="m">${rn}</span><span class="m">${d}</span></div>`).join("")}<p style="font-size:12px;color:var(--ctp-overlay1)">.workflows/ci.yml on the Spaces runners — m4mini (macos-arm64, linux-arm64 in Apple container) and dev (linux-amd64).</p>`}
   </div>`;
@@ -390,18 +391,18 @@ function compareBody(body, tab) {
   <div class="cmp">${ws.map((w) => `<div class="lane ${S.winner === w.id ? "win" : ""}"><div class="lh"><span class="ab ${w.state}"></span>${agentMark(w.agent)}<b>${w.agent === "codex" ? "Codex" : "Claude Code"}${w.mode ? " · plan" : ""}</b><span class="sp"></span><span class="chip ${w.state}">${w.state}</span></div>
     <div class="stats"><span>files <b>${w.files}</b></span><span>diff <b style="color:var(--green)">+${w.add}</b> <b style="color:var(--red)">−${w.del}</b></span><span>tests <b>${w.tests}</b></span><span>time <b>${w.time}</b></span><span>cost <b>${w.cost}</b></span><span>branch <b style="font-weight:400;font-size:10px">${w.branch.slice(-5)}</b></span></div>
     <div class="lt">${w.id === "r1" ? "+ ui/src/hostGroups.js (new, pure)\n~ agentSessionsUi.js renders groups\n~ agent-cards.css: .grp header\n+ ui/test/hostGroups.test.js (9 tests)\n~ uistate: collapsed hosts persist" : w.id === "r2" ? "~ agentSessionsUi.js: groups inline in render\n  (no separate model; harder to test)\n… running tests" : "Plan only — waiting for approval.\nGroups in the model, servers.js as source."}</div>
-    <div class="la"><button class="btn" data-act="goto" data-wt="${w.id}">Open</button><button class="btn" data-act="goto-diff" data-wt="${w.id}" ${w.add ? "" : "disabled"}>Diff</button><span style="flex:1"></span><button class="btn pri" data-act="winner" data-wt="${w.id}" ${w.state === "done" ? "" : "disabled"}>Pick</button></div></div>`).join("")}</div>`;
+    <div class="la"><button class="btn" data-act="goto" data-wt="${w.id}">Open</button><button class="btn" data-act="goto-diff" data-wt="${w.id}" ${w.add ? "" : "disabled"}>Diff</button><span style="flex:1"></span><button class="btn pri" data-act="winner" data-wt="${w.id}" ${w.state === "done" ? "" : "disabled"}>Keep</button></div></div>`).join("")}</div>`;
 }
 
 /* the th CLI: scriptable worktrees, browser and notifications */
 const CLI = [
-  ["th worktree create --from spaces#224 --agent claude", `<span class="ok">✓</span> worktree <span class="w">hut/release-notes-224</span> at .worktrees/release-notes-224\n<span class="ok">✓</span> claude started in a new tab (accept edits)\n<span class="dim">  linked to HutsonLabs/term.hut#224</span>`],
-  ["th wt ls", `ID     BRANCH                       AGENT   STATE    ISSUE\nssh    hut/ssh-drop-212             claude  working  #212 !88\nr1     hut/sessions-host-219-a      claude  done     #219\nr2     hut/sessions-host-219-b      codex   working  #219\nr3     hut/sessions-host-219-c      claude  waiting  #219\nhero   hut/landing-hero-231         claude  waiting  #231`],
+  ["th worktree create --from spaces#224 --agent claude", `<span class="ok">✓</span> worktree <span class="w">hut/224-release-notes</span> at .worktrees/224-release-notes\n<span class="ok">✓</span> claude started in a new tab (accept edits)\n<span class="dim">  linked to HutsonLabs/term.hut#224</span>`],
+  ["th wt ls", `ID     BRANCH                       AGENT   STATE    ISSUE\nssh    hut/212-ssh-drop             claude  working  #212 !88\nr1     hut/219-sessions-host-a      claude  done     #219\nr2     hut/219-sessions-host-b      codex   working  #219\nr3     hut/219-sessions-host-c      claude  waiting  #219\nhero   hut/231-landing-hero         claude  waiting  #231`],
   ["th fanout spaces#219 --agents claude:2,codex:1", `<span class="ok">✓</span> 3 worktrees from main@9a83d06, one prompt\n  a claude  b codex  c claude (plan)\n<span class="dim">  th compare 219 · th pick 219 a</span>`],
   ["th browser snapshot hero --selector 'section.hero'", `<span class="ok">✓</span> wrote .term-hut/snapshots/hero-section.png (412×96) and its HTML/CSS`],
   ["th browser click hero 'a.cta' && th browser fill hero '#email' a@b.c", `<span class="ok">✓</span> clicked a.cta · filled #email`],
-  ["th notify --wait r1 && th pick 219 r1 --pr", `<span class="dim">waiting for r1…</span> done\n<span class="ok">✓</span> pushed hut/sessions-host-219-a · opened <span class="b">!89</span> on Spaces · archived b, c`],
-  ["th checkpoint ssh 'before backoff change'", `<span class="ok">✓</span> checkpoint #8 on hut/ssh-drop-212 (refs/hut/checkpoints/ssh/8)`],
+  ["th notify --wait r1 && th pick 219 r1 --pr", `<span class="dim">waiting for r1…</span> done\n<span class="ok">✓</span> pushed hut/219-sessions-host-a · opened <span class="b">!89</span> on Spaces · b, c removed when their sessions end`],
+  ["th checkpoint ssh 'before backoff change'", `<span class="ok">✓</span> checkpoint #8 on hut/212-ssh-drop (refs/hut/checkpoints/ssh/8)`],
 ];
 function cliBody(body) {
   const shown = S.cliN ?? 2;
@@ -413,7 +414,7 @@ function checkpointsBody(body) {
   const w = wt(S.sel);
   const cps = [["now", "Working tree", "uncommitted · +142 −38", "now"], ["", "Before turn 7 · Update reconnect.rs", "auto · after Bash(cargo test)", "2m"], ["auto", "Before turn 6 · Read tmux.rs", "auto", "6m"], ["", "before backoff change", "manual · th checkpoint", "11m"], ["auto", "Before turn 4", "auto", "18m"], ["auto", "Worktree created from main@9a83d06", "auto", "41m"]];
   body.innerHTML = `<div class="doc"><h1>Checkpoints <span class="num">${esc(w.branch)}</span></h1><div class="meta">A snapshot before each agent turn, as a ref under <code>refs/hut/checkpoints/</code> — no commits on the branch. ${ORCA("worktree checkpoints")}</div>
-  <div class="tl">${cps.map(([k, t, m, when], i) => `<div class="cp ${k}"><div class="t">${esc(t)}<span class="sp"></span>${i ? `<button class="mini" data-act="toast" data-msg="Showing diff to checkpoint">Diff</button><button class="mini" data-act="toast" data-msg="Restored ${esc(t)} — the current tree was checkpointed first">Restore</button><button class="mini" data-act="toast" data-msg="Branched hut/ssh-drop-212-cp${i}">Branch</button>` : ""}</div><div class="m">${esc(m)} · ${when}</div></div>`).join("")}</div>
+  <div class="tl">${cps.map(([k, t, m, when], i) => `<div class="cp ${k}"><div class="t">${esc(t)}<span class="sp"></span>${i ? `<button class="mini" data-act="toast" data-msg="Showing diff to checkpoint">Diff</button><button class="mini" data-act="toast" data-msg="Restored ${esc(t)} — the current tree was checkpointed first">Restore</button><button class="mini" data-act="toast" data-msg="Branched hut/212-ssh-drop-cp${i}">Branch</button>` : ""}</div><div class="m">${esc(m)} · ${when}</div></div>`).join("")}</div>
   <div class="acts"><button class="btn pri" data-act="toast" data-msg="Checkpoint #8 saved">Checkpoint now</button></div></div>`;
 }
 function automationsBody(body) {
@@ -435,7 +436,7 @@ function mobileBody(body) {
     <div class="bubble"><div class="app">Spaces · 12m</div><b>CI running on !88</b>linux-arm64 queued on m4mini-linux</div></div>
     <div class="phone"><div class="ps"><span>9:41</span><span>●●● ▮</span></div><div class="ph">Inbox</div><div class="pl">
       <div class="pc"><div class="t"><span class="ab ${ans ? "working" : "waiting"}"></span>Group sessions by host · C</div><div class="s">term.hut · plan mode · 2m</div>
-        ${ans ? `<div class="ask">✓ ${esc(ans)} — working</div>` : `<div class="ask">Would you like to proceed with the plan?<div class="bs"><button class="y" data-act="m-ans" data-a="Approved, auto-accept edits">Yes</button><button data-act="m-ans" data-a="Approved, manual edits">Manual</button><button data-act="m-ans" data-a="Keep planning">No</button></div></div>`}</div>
+        ${ans ? `<div class="ask" style="font:11px/1.5 var(--font-mono)">❯ 1. Yes, and auto-accept edits<br><span style="color:var(--green)">✓ typed 1 in the terminal</span> — working</div>` : `<div class="ask">Would you like to proceed with the plan?<div style="font-size:10.5px;color:#999;margin-top:4px">Answer it in the session's terminal</div><div class="bs"><button class="y" data-act="m-ans" data-a="1">Open terminal</button></div></div>`}</div>
       <div class="pc"><div class="t"><span class="ab waiting"></span>Landing hero spacing</div><div class="s">term.hut · asks · 4m</div></div>
       <div class="pc"><div class="t"><span class="ab done"></span>Group sessions by host · A</div><div class="s">done · 48/48 tests</div></div>
       <div class="pc"><div class="t"><span class="ab working"></span>Runner label matching</div><div class="s">spaces · m4mini · turn 6</div></div>
@@ -474,10 +475,9 @@ function wtMenu(btn, id) {
   const r = btn.getBoundingClientRect();
   layer().append(h(`<div class="menu" style="top:${r.bottom + 4}px;left:${r.left - 180}px">
     <button data-act="goto" data-wt="${id}">Open</button><button data-act="mark-unread" data-wt="${id}">Mark as unread ${ORCA("unread state")}</button>
-    <button data-act="${w.state === "sleep" ? "wake" : "hibernate"}" data-wt="${id}">${w.state === "sleep" ? "Wake" : "Hibernate"} ${ORCA("agent hibernation")}</button>
     <button data-act="checkpoints" data-wt="${id}">Checkpoints…</button><hr>
     ${w.issue ? `<button data-act="issue" data-repo="${w.repo}" data-n="${w.issue}">Spaces issue #${w.issue}</button>` : ""}<button data-act="openpr" data-wt="${id}">Open pull request on Spaces</button><hr>
-    <button class="danger" data-act="toast" data-msg="Archived ${esc(w.branch)} — the worktree is removed, the branch kept">Archive worktree</button></div>`));
+    <button class="danger" data-act="toast" data-msg="Removes the worktree once its session has ended; the branch stays">Remove worktree</button></div>`));
 }
 
 /* quick open across worktrees, files, agents, Spaces and commands */
@@ -521,9 +521,9 @@ function fanoutSheet(repo = "term.hut", n = 224, single = false) {
     <p class="lead">${single ? "One worktree, one agent, linked to the issue." : "One prompt, up to five agents, each in its own worktree from the same base. Compare, then merge the winner."}</p>
     <label>Task from Spaces</label><select class="in" id="fo-issue">${ISSUES[repo].filter((x) => !x.closed).map((x) => `<option value="${x.n}" ${x.n === i.n ? "selected" : ""}>#${x.n} ${esc(x.t)}</option>`).join("")}</select>
     <label>Prompt</label><textarea class="in" id="fo-prompt">Fix ${esc(repo)}#${i.n}: ${esc(i.t)}. The issue and its comments are attached. Run the tests before you finish.</textarea>
-    <div class="two"><div><label>Base</label><select class="in"><option>main @ 9a83d06</option><option>hut/ssh-drop-212</option></select></div><div><label>Where</label><select class="in"><option>This Mac</option><option>m4mini (SSH)</option><option>dev (SSH)</option></select></div></div>
+    <div class="two"><div><label>Base</label><select class="in"><option>main @ 9a83d06</option><option>hut/212-ssh-drop</option></select></div><div><label>Where</label><select class="in"><option>This Mac</option><option>m4mini (SSH)</option><option>dev (SSH)</option></select></div></div>
     <label>Agents</label><div class="agents">${[["claude", "Claude Code", "claude"], ["codex", "Codex", "codex"], ["cursor", "Cursor CLI", "cursor-agent"], ["opencode", "OpenCode", "opencode"]].map(([k, nm, bin]) => `<div class="arow">${k === "claude" ? agentMark("claude") : k === "codex" ? agentMark("codex") : '<span style="width:15px"></span>'}<span class="nm">${nm}<span>${bin}</span></span><div class="step"><button data-d="-1" data-k="${k}">−</button><b data-c="${k}">${counts[k]}</b><button data-d="1" data-k="${k}">+</button></div></div>`).join("")}</div>
-    <div class="two"><div><label>Permission mode</label><select class="in"><option>Accept edits</option><option>Plan</option><option>Default</option><option>Bypass</option></select></div><div><label>Branches</label><input class="in" value="hut/${i.t.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 22)}-${i.n}-{a,b,c}" style="font:11.5px var(--font-mono)"></div></div>
+    <div class="two"><div><label>Permission mode</label><select class="in"><option>Accept edits</option><option>Plan</option><option>Default</option><option>Bypass</option></select></div><div><label>Branches</label><input class="in" value="hut/${i.n}-${i.t.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 22)}-{a,b,c}" title="hut/&lt;n&gt;-… links the branch to issue n on Spaces when pushed" style="font:11.5px var(--font-mono)"></div></div>
     <div class="acts"><span class="hint" id="fo-hint"></span><button class="btn" data-x>Cancel</button><button class="btn pri" id="fo-go"></button></div></div></div>`);
   layer().append(el);
   const sum = () => Object.values(counts).reduce((a, b) => a + b, 0);
@@ -542,7 +542,7 @@ function fanoutSheet(repo = "term.hut", n = 224, single = false) {
       made.forEach((a, j) => {
         const id = `n${num}${j}`;
         if (wt(id)) return;
-        WT.push({ id, repo, race: s > 1 ? num : undefined, name: s > 1 ? `${iss.t.split(" ").slice(0, 4).join(" ")} · ${letters[j].toUpperCase()}` : iss.t, branch: `hut/${slug}-${num}${s > 1 ? "-" + letters[j] : ""}`, state: "working", agent: a === "codex" ? "codex" : "claude", add: 0, del: 0, issue: num, tests: "—", time: "0s", cost: "0 tok", files: 0, turn: "Reading the issue" });
+        WT.push({ id, repo, race: s > 1 ? num : undefined, name: s > 1 ? `${iss.t.split(" ").slice(0, 4).join(" ")} · ${letters[j].toUpperCase()}` : iss.t, branch: `hut/${num}-${slug}${s > 1 ? "-" + letters[j] : ""}`, state: "working", agent: a === "codex" ? "codex" : "claude", add: 0, del: 0, issue: num, tests: "—", time: "0s", cost: "0 tok", files: 0, turn: "Reading the issue" });
       });
       iss.wt = s === 1 ? `n${num}0` : undefined; if (s > 1) iss.race = true;
       closeAll(); select(made.length ? `n${num}0` : S.sel); S.view = "sessions"; render();
@@ -586,19 +586,19 @@ function act(name, d, el) {
     mobile: () => openTab("mobile", { kind: "mobile", title: "iPhone" }),
     wtmenu: () => { wtMenu(el, d.wt); return false; },
     "mark-unread": () => { wt(d.wt).unread = true; INBOX.filter((n) => n.wt === d.wt).forEach((n) => (n.read = false)); toast("Marked unread — it stays bold until you open it"); },
-    hibernate: () => { wt(d.wt).state = "sleep"; toast("Hibernated: TUI stopped, session saved; Wake resumes it"); },
-    wake: () => { const w = wt(d.wt || S.sel); w.state = "working"; w.turn = "Resumed (claude --resume)"; toast("Woke " + w.name); },
+    resume: () => { const w = wt(S.sel); w.ended = false; w.state = "working"; w.turn = "Resumed"; toast("Opened a tab running claude --resume in " + w.branch); },
     design: () => { S.design = !S.design; if (!S.design) S.pick = null; },
     unpick: () => { S.pick = null; },
-    "dm-send": () => { const w = wt(S.sel); (S.prompt[w.id] ||= []).push(`${S.pick}.html`, `${S.pick}.png`); const ask = $("#dm-ask")?.value || "tighten on narrow windows"; S.answered = { ...S.answered, [w.id]: `Design mode: ${S.pick} — “${ask}” (HTML, CSS, screenshot attached)` }; w.state = "working"; S.pick = null; S.design = false; S.active[w.id] = "agent"; toast("Sent the element to the agent"); },
+    "dm-send": () => { const w = wt(S.sel); (S.prompt[w.id] ||= []).push(`${S.pick}.html`, `${S.pick}.png`); const ask = $("#dm-ask")?.value || "tighten on narrow windows"; S.pasted = { ...S.pasted, [w.id]: `${S.pick}: ${ask}` }; S.pick = null; S.design = false; S.active[w.id] = "agent"; toast("Pasted the element into the terminal — not sent"); },
     "note-save": () => { const n = S.notes.find((x) => x.id === +d.note); n.text = $(`[data-note="${d.note}"] textarea`).value || "(empty)"; n.draft = false; },
     "note-cancel": () => { S.notes = S.notes.filter((x) => x.id !== +d.note); },
     "note-del": () => { S.notes = S.notes.filter((x) => x.id !== +d.note); },
-    "notes-send": () => { const w = wt(S.sel), ns = S.notes.filter((n) => n.wt === w.id && !n.draft); S.answered = { ...S.answered, [w.id]: `Review: ${ns.length} comments — ${ns.map((n) => `${n.key.split(":")[0].split("/").pop()}:${n.key.match(/\d+$/)[0]} “${n.text}”`).join("; ")}` }; S.notes = S.notes.filter((n) => n.wt !== w.id); w.state = "working"; S.active[w.id] = "agent"; toast(`Sent ${ns.length} comments to ${w.name}`); },
+    "notes-send": () => { const w = wt(S.sel), ns = S.notes.filter((n) => n.wt === w.id && !n.draft); S.pasted = { ...S.pasted, [w.id]: `Review notes: ${ns.map((n) => `${n.key.split(":")[0].split("/").pop()}:${n.key.match(/\d+$/)[0]} — ${n.text}`).join("; ")}` }; S.active[w.id] = "agent"; toast(`Pasted ${ns.length} note${ns.length > 1 ? "s" : ""} into the terminal — not sent; press ↵ there`); },
+    "notes-copy": () => { const ns = S.notes.filter((n) => n.wt === S.sel && !n.draft); toast(`Copied ${ns.length} note${ns.length > 1 ? "s" : ""} as a prompt`); },
     "notes-pr": () => { const ns = S.notes.filter((n) => n.wt === S.sel && !n.draft); toast(`Posted ${ns.length} comments as a pending review on Spaces`); },
-    "review-to-agent": () => { const w = wt(d.wt); select(w.id); S.answered = { ...S.answered, [w.id]: "Spaces review on !88: reconnect.rs:88 “8s is long on a LAN — make it a setting or back off?”" }; S.active[w.id] = "agent"; toast("Sent the Spaces review to the agent"); },
-    merge: () => { S.merged = true; toast("Squash-merged !88 on Spaces · closes #212 · worktree can be archived", ["Archive", () => toast("Archived hut/ssh-drop-212")]); },
-    winner: () => { S.winner = d.wt; const w = wt(d.wt); toast(`Picked ${w.branch.slice(-1).toUpperCase()}: push, open a PR on Spaces, archive the others?`, ["Do it", () => { PULLS["term.hut"].unshift({ n: 89, t: "feat(sidebar): group sessions by host", head: w.branch, state: "open", ci: "run", age: "now", issue: 219, wt: w.id }); w.pr = 89; w.ci = "run"; render(); toast("Opened !89 on Spaces · archived B and C"); }]); },
+    "review-to-agent": () => { const w = wt(d.wt); select(w.id); S.pasted = { ...S.pasted, [w.id]: "Spaces review on !88 — reconnect.rs:88: 8s is long on a LAN, make it a setting or back off?" }; S.active[w.id] = "agent"; toast("Pasted the Spaces review into the terminal — not sent"); },
+    merge: () => { S.merged = true; toast("Squash-merged !88 on Spaces · closes #212 · worktree can be archived", ["Archive", () => toast("Archived hut/212-ssh-drop")]); },
+    winner: () => { S.winner = d.wt; const w = wt(d.wt); toast(`Keep ${w.branch.slice(-1).toUpperCase()}: push and open a PR on Spaces; remove the other worktrees once their sessions end?`, ["Do it", () => { PULLS["term.hut"].unshift({ n: 89, t: "feat(sidebar): group sessions by host", head: w.branch, state: "open", ci: "run", age: "now", issue: 219, wt: w.id }); w.pr = 89; w.ci = "run"; render(); toast("Opened !89 on Spaces · B and C are removed when their sessions end"); }]); },
     openpr: () => { toast("Pushed and opened a pull request on Spaces — title and body from the agent's summary"); },
     "spaces-web": () => toast("Would open spaces.hutson.cloud in the browser"),
     "fix-ci": () => { fanoutSheet("term.hut", 224, true); },
@@ -608,7 +608,7 @@ function act(name, d, el) {
     nt: () => { const n = INBOX.find((x) => x.id === d.id); n.read = true; closeAll(); if (n.go === "pr88") openPr("term.hut", 88); else select(n.go); },
     "nt-toggle": () => { const n = INBOX.find((x) => x.id === d.id); n.read = !n.read; render(); inboxPop(); return false; },
     "read-all": () => { INBOX.forEach((n) => (n.read = true)); WT.forEach((w) => (w.unread = false)); render(); inboxPop(); return false; },
-    "m-ans": () => { S.mobileAns = d.a; const w = wt("r3"); w.state = "working"; w.turn = "Editing agentSessions.js"; S.answered = { ...S.answered, r3: `${d.a} (from iPhone)` }; },
+    "m-ans": () => { S.mobileAns = d.a; const w = wt("r3"); w.state = "working"; w.turn = "Editing agentSessions.js"; S.answered = { ...S.answered, r3: "Yes, and auto-accept edits (typed 1 from the iPhone's terminal)" }; toast("On the phone: the session's terminal opens; 1 on the key row answers it"); },
     sprepo: () => { S.spRepo = S.spRepo === "term.hut" ? "spaces" : "term.hut"; },
     toast: () => toast(d.msg),
   };
@@ -619,7 +619,7 @@ function act(name, d, el) {
 document.addEventListener("click", (e) => {
   if (e.target.closest("#guide")) return;
   const choice = e.target.closest("[data-choice]");
-  if (choice) { const w = wt(S.sel); S.answered = { ...S.answered, [w.id]: choice.textContent.replace(/^[❯\s\d.]+/, "") }; w.state = "working"; w.turn = "Working"; w.unread = false; render(); return; }
+  if (choice) { const w = wt(S.sel); S.answered = { ...S.answered, [w.id]: choice.textContent.replace(/^[❯\s\d.]+/, "") + ` (typed ${choice.dataset.choice} in the terminal)` }; w.state = "working"; w.turn = "Working"; w.unread = false; render(); return; }
   const a = e.target.closest("[data-act]");
   if (a) { e.stopPropagation(); return act(a.dataset.act, a.dataset, a); }
   const v = e.target.closest("[data-view]"); if (v) { S.view = v.dataset.view; return render(); }
