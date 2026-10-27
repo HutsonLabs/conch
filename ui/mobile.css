@@ -389,24 +389,30 @@ html.mobile #branch-menu { display: none !important; }
 html.mobile #branch-menu .bm-row, html.mobile #branch-menu button { min-height: 42px; font-size: 15px; }
 html.mobile #branch-menu .bm-filter { font-size: 16px; min-height: 40px; }
 
-/* Files / Changes: the desktop's segmented control, with the dirty count */
+/* Files / Changes / Sessions: the desktop's segmented control, icons and
+   counts only (three labels don't fit a phone's width); the label stays in
+   the DOM, clipped, as the button's name. */
 html.mobile #sidebar #tree-toolbar { display: block; flex: none; margin: 10px 14px 6px; padding: 0; border: 0; min-height: 0; }
 html.mobile #sidebar #tree-toolbar > :not(#tree-tabs) { display: none !important; }
-html.mobile #sidebar #tree-tabs { position: relative; display: grid; grid-template-columns: 1fr 1fr; margin: 0; padding: 3px;
+html.mobile #sidebar #tree-tabs { position: relative; display: grid; grid-template-columns: 1fr 1fr 1fr; margin: 0; padding: 3px;
   border: 0; border-radius: 99px; background: var(--m-soft); }
 html.mobile #sidebar #tree-tabs::before { content: ""; position: absolute; top: 3px; bottom: 3px; left: 3px;
-  width: calc(50% - 3px); border-radius: 99px; background: var(--surface);
+  width: calc((100% - 6px) / 3); border-radius: 99px; background: var(--surface);
   box-shadow: 0 1px 4px color-mix(in srgb, var(--glass-shade) 25%, transparent), inset 0 1px 0 var(--glass-rim);
   transition: transform 0.42s cubic-bezier(0.32, 0.72, 0, 1); }
 html.mobile #sidebar[data-view="git"] #tree-tabs::before { transform: translateX(100%); }
+html.mobile #sidebar[data-view="sessions"] #tree-tabs::before { transform: translateX(200%); }
 html.mobile #sidebar #tree-tabs button { position: relative; z-index: 1; height: 34px; display: flex; align-items: center;
   justify-content: center; gap: 7px; padding: 0; border: 0; border-radius: 99px; background: transparent !important;
   color: var(--ctp-subtext0); font: 600 14px var(--font-ui); transition: color 0.2s; min-width: 0; }
 html.mobile #sidebar #tree-tabs button.active { color: var(--text); }
-html.mobile #sidebar #tree-tabs button svg { width: 16px; height: 16px; flex: none; }
-html.mobile #sidebar #tree-tabs .seg-label { display: inline; }
+html.mobile #sidebar #tree-tabs button svg { width: 18px; height: 18px; flex: none; }
+html.mobile #sidebar #tree-tabs .seg-label { display: inline; position: absolute; width: 1px; height: 1px;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 html.mobile #sidebar #tree-tabs .seg-count:not([hidden]) { display: inline-block; font: 700 10.5px var(--font-mono);
   padding: 1px 6px; border-radius: 99px; background: color-mix(in srgb, var(--yellow) 22%, transparent); color: var(--yellow); }
+html.mobile #sidebar #tree-tabs .seg-count.ask:not([hidden]) { background: color-mix(in srgb, var(--accent) 26%, transparent);
+  color: var(--text); }
 html.mobile #sidebar #tree-tabs .hut-tip { display: none; }
 html.mobile #sidebar #git-banner { margin: 0 14px 6px; }
 
