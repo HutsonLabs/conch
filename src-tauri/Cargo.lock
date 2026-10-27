@@ -2420,7 +2420,7 @@ checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 
 [[package]]
 name = "hut-client"
-version = "26.10.41"
+version = "26.10.42"
 dependencies = [
  "hut-proto",
  "hut-server",
@@ -2434,7 +2434,7 @@ dependencies = [
 
 [[package]]
 name = "hut-core"
-version = "26.10.41"
+version = "26.10.42"
 dependencies = [
  "ignore",
  "libc",
@@ -2448,7 +2448,7 @@ dependencies = [
 
 [[package]]
 name = "hut-proto"
-version = "26.10.41"
+version = "26.10.42"
 dependencies = [
  "prost",
  "serde",
@@ -2457,7 +2457,7 @@ dependencies = [
 
 [[package]]
 name = "hut-server"
-version = "26.10.41"
+version = "26.10.42"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -6062,7 +6062,7 @@ dependencies = [
 
 [[package]]
 name = "term-hut"
-version = "26.10.41"
+version = "26.10.42"
 dependencies = [
  "axum",
  "axum-server",
