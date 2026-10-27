@@ -47,6 +47,7 @@ import { confirmDialog } from "./toast.js";
 import { serverDirSetting } from "./remoteIncident.js";
 import { accelFromEvent, accelLabel } from "./quickTerm.js";
 import { quickHotkeyProblem } from "./quickSync.js";
+import { notchProblem } from "./notchSync.js";
 
 // The row types that are not a stored preference: each reports on something
 // outside the app (a symlink, a binary, the running version) and acts on it,
@@ -248,6 +249,19 @@ export const SECTIONS = [
               warn: () => quickHotkeyProblem() },
             { key: "quickHideOnBlur", type: "toggle", label: "Hide when you click away", desktop: true,
               hint: "Put it away when you click into another window." },
+          ]
+        : [] },
+      // GUI only: the overlay is a native window. Inspired by Vibe Notch.
+      { title: "Notch", fields: window.__TAURI__
+        ? [
+            { key: "notch", type: "toggle", label: "Agents in the notch", desktop: true,
+              hint: "What your agents are doing — on this Mac and your servers — under the " +
+                "notch (or the menu bar), from any app. Click it for the list.",
+              warn: () => notchProblem() },
+            { key: "notchApprovals", type: "toggle", label: "Answer permission prompts", desktop: true,
+              hint: "Allow or deny Claude Code's prompts from the notch. Adds a PermissionRequest " +
+                "hook to ~/.claude/settings.json here and on each server; the terminal's prompt " +
+                "stays up, and whichever you answer first wins." },
           ]
         : [] },
     ],

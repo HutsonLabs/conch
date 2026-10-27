@@ -70,6 +70,7 @@ use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -840,6 +841,9 @@ fn bind_socket(path: &Path, n: usize) -> std::io::Result<UnixListener> {
 /// points, and the channel that connections' frames, finished commands'
 /// replies and the services' events arrive on.
 struct Session {
+    /// A client is being served (`serve`): what the notch's broker asks
+    /// before it holds a hook (hut_core::notch).
+    attached: Arc<AtomicBool>,
     replay: ReplayBuffer,
     faults: Arc<Faults>,
     services: Arc<Services>,
@@ -887,6 +891,22 @@ enum Input {
     Push(Event),
 }
 
+/// Sets the flag for as long as it lives.
+struct Attached(Arc<AtomicBool>);
+
+impl Attached {
+    fn on(flag: &Arc<AtomicBool>) -> Attached {
+        flag.store(true, Ordering::SeqCst);
+        Attached(flag.clone())
+    }
+}
+
+impl Drop for Attached {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 impl Session {
     fn new(faults: Faults, budget: usize, silence: Duration) -> Self {
         let (sender, inputs) = mpsc::channel();
@@ -899,8 +919,10 @@ impl Session {
             let event = Event::new(name, &payload);
             let _ = pushes.lock().unwrap_or_else(|p| p.into_inner()).send(Input::Push(event));
         };
-        let services = Services::new(Arc::new(sink));
+        let attached = Arc::new(AtomicBool::new(false));
+        let services = Services::new(Arc::new(sink), attached.clone());
         Self {
+            attached,
             replay: ReplayBuffer::new(REPLAY_CAPACITY),
             faults: Arc::new(faults),
             services: Arc::new(services),
@@ -968,6 +990,8 @@ impl Session {
     fn serve(&mut self, conn: Connection, listeners: &Listeners, server_log: &ServerLog) -> Option<Connection> {
         server_log.set_stream(Some(conn.stderr));
         log(Level::Info, "client connected");
+        // Attached until this returns, whichever way it does.
+        let _attached = Attached::on(&self.attached);
 
         self.conn += 1;
         self.synced = false;

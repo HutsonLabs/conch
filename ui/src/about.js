@@ -13,6 +13,7 @@ import { copyText } from "./clipboard.js";
 
 const REPO = "https://github.com/HutsonLabs/term.hut";
 const GOGH = "https://github.com/Gogh-Co/Gogh";
+const VIBE_NOTCH = "https://github.com/farouqaldori/vibe-notch";
 
 let close = null; // non-null exactly while the dialog is up
 
@@ -45,6 +46,13 @@ export async function openAbout() {
   gogh.rel = "noopener noreferrer";
   const credit = el("p", "about-legal about-credit");
   credit.append("Terminal themes from ", gogh, " · MIT");
+  // The notch (notch.rs, notch.html) is Vibe Notch's idea (Apache-2.0).
+  const vibe = el("a", "about-link", "Vibe Notch");
+  vibe.href = VIBE_NOTCH;
+  vibe.target = "_blank";
+  vibe.rel = "noopener noreferrer";
+  const notchCredit = el("p", "about-legal about-credit");
+  notchCredit.append("The notch is inspired by ", vibe, " by Farouq Aldori · Apache-2.0");
   panel.append(
     icon,
     el("h2", "about-name", "term.hut"),
@@ -53,6 +61,7 @@ export async function openAbout() {
     link,
     el("p", "about-legal", "© HutsonLabs · PolyForm Noncommercial 1.0.0"),
     credit,
+    notchCredit,
   );
 
   let v = null;

@@ -88,6 +88,11 @@ pub struct ClaudeSession {
     /// The tool call in flight — run by a busy session, asked of you by a
     /// waiting one. Read only for those two.
     pub pending: Option<Pending>,
+    /// The tmux pane it runs in, as the CLI records it
+    /// (`<session>:@<window>.%<pane>`): how a host's sessions are matched to
+    /// its windows where this process tree isn't the one that has the panes
+    /// (an SSH host's, read through its hut-server).
+    pub tmux: Option<String>,
 }
 
 /// The transcript's last tool call that has no result yet.
@@ -283,6 +288,7 @@ fn read_sessions(root: &Path, procs: &HashMap<u32, Proc>) -> Vec<ClaudeSession> 
             job_needs: job.as_ref().and_then(|j| str_of(j, "needs")),
             shells: job.as_ref().map(running_shells).unwrap_or_default(),
             pending,
+            tmux: str_of(&v, "tmux"),
             updated_at: v.get("updatedAt").and_then(Value::as_u64),
             job_state: job.as_ref().and_then(|j| str_of(j, "state")),
             job_detail: job.as_ref().and_then(|j| str_of(j, "detail")),
@@ -367,7 +373,7 @@ fn pending_call(text: &str) -> Option<Pending> {
     Some(describe_call(tool, &input))
 }
 
-fn describe_call(tool: String, input: &Value) -> Pending {
+pub(crate) fn describe_call(tool: String, input: &Value) -> Pending {
     let first_line = |s: String| s.lines().next().unwrap_or("").trim().to_string();
     if tool == "AskUserQuestion" {
         let qs = input.get("questions").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -576,6 +582,7 @@ mod tests {
             job_needs: None,
             shells: vec![],
             pending: None,
+            tmux: None,
         };
         let panes = match_panes(&procs, &[100, 200, 300], &[s(101)]);
         assert_eq!(

@@ -1,5 +1,9 @@
 // Agent control is out of the UI (owner decision 2026-09-26; see "Agent
 // control leaves the UI" in docs/plans/remote-server.md's Coordinator log).
+// One part came back on 2026-10-26: the notch answers Claude Code's
+// permission prompts through its PermissionRequest hook (notch_decide,
+// hut_core::notch), never by typing into the PTY. The commands below — the
+// old answer path, stop and delete — stay gone.
 // Nothing in the app answers a stalled permission prompt (the old ⌘⇧A
 // palette's ⌥A allow once, ⌥D deny), stops an agent (⌥⌫) or deletes one
 // (⇧⌥⌫); the palette itself is gone too (noFleetNotify.test.js). New agents

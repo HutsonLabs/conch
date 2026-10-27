@@ -1,14 +1,17 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capabilities of every GUI window: main, the win-<n> windows File ▸ New Window opens, and the quick terminal (quick.rs)",
-  "windows": ["main", "win-*", "quick"],
+  "description": "Capabilities of every GUI window: main, the win-<n> windows File ▸ New Window opens, and the quick terminal (quick.rs) and the notch (notch.rs)",
+  "windows": ["main", "win-*", "quick", "notch"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",
     "core:window:allow-minimize",
     "core:window:allow-toggle-maximize",
     "core:window:allow-close",
+    "core:window:allow-show",
+    "core:window:allow-unminimize",
+    "core:window:allow-set-focus",
     "core:event:default",
     "dialog:default",
     {

@@ -56,10 +56,24 @@ enum Cmd {
     },
     /// Print the server version and exit.
     Version,
+    /// Claude Code's PermissionRequest hook (hut_core::notch): the request on
+    /// stdin goes to the notch of every term.hut attached to this host, and
+    /// the first answer is printed. Run through ~/.term-hut/bin/hut-hook.
+    #[command(hide = true)]
+    Hook,
 }
 
 fn main() -> ExitCode {
     match Cli::parse().cmd {
+        Cmd::Hook => {
+            let mut input = String::new();
+            let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut input);
+            let home = std::env::home_dir().unwrap_or_default();
+            if let Some(out) = hut_core::notch::run_hook(&home, &input) {
+                println!("{out}");
+            }
+            ExitCode::SUCCESS
+        }
         Cmd::Version => {
             println!("{}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS

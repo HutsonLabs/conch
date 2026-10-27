@@ -87,6 +87,13 @@ export const DEFAULTS = {
   quickHotkey: QUICK_HOTKEY_DEFAULT,
   // Put it away when focus goes elsewhere, as Ghostty's does by default.
   quickHideOnBlur: true,
+  // The notch (notch.rs, notchSync.js): the agents' state at the top of the
+  // screen, from any app. Off until asked for, like the quick terminal: it
+  // floats over every other app. With it, the permission prompts are
+  // answered there too, through a PermissionRequest hook it keeps in each
+  // host's ~/.claude/settings.json; off leaves them to the terminal alone.
+  notch: false,
+  notchApprovals: true,
   // Agents
   // What the new-agent dialog (newAgent.js) opens on. These are launch
   // defaults, not a policy: the dialog shows all three as chips and any launch

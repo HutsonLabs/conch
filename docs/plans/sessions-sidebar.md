@@ -12,9 +12,15 @@ http://127.0.0.1:4747/agent-sidebar.html) next to the app (`/app/`) while workin
   chrome measure a little differently from the app's. That is mockup drift, not
   design: landing this changes no existing size, padding or font (owner comment,
   2026-10-22). Only the items below change.
-- **No agent control.** The owner decision of 2026-09-26 ("Agent control leaves the
-  UI") stands: nothing answers a permission prompt, stops or deletes an agent from
-  the UI. `ui/test/noAgentControl.test.js` and `src-tauri/tests/no_agent_control.rs`
+- **No agent control — except the notch's prompts.** The owner decision of
+  2026-09-26 ("Agent control leaves the UI") stands for stopping and deleting.
+  Answering a permission prompt came back on 2026-10-26 (owner: "build this into
+  term.hut"), in one place only: the notch (`src-tauri/src/notch.rs`,
+  `hut_core::notch`), through Claude Code's own `PermissionRequest` hook rather
+  than keystrokes into the PTY, with the terminal's prompt up the whole time —
+  whichever is answered first wins. The Sessions cards still don't answer.
+  Before that: nothing answered a permission prompt, stopped or deleted an agent
+  from the UI. `ui/test/noAgentControl.test.js` and `src-tauri/tests/no_agent_control.rs`
   forbid the old commands (`sessions_list`, `agent_answer_permission`, `agent_stop`,
   …) — none may come back. The mockup is consistent with this: a waiting card *shows*
   the ask and says "Answer it in the session's terminal"; answering happens in the

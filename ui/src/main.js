@@ -75,6 +75,7 @@ import { openSettings } from "./settingsModal.js";
 import { initRemoteUi } from "./remoteUi.js";
 import { maybeOfferTmux } from "./tmuxOfferUi.js";
 import { initQuickTerminal } from "./quickSync.js";
+import { initNotch } from "./notchSync.js";
 import { applyTheme, resolveTheme, loadCatalog } from "./themes.js";
 import { terminalTheme } from "./theme.js";
 import { setPressed } from "./a11y.js";
@@ -551,6 +552,7 @@ async function bootstrap() {
     // The app store updates a phone; a quick terminal is a desktop hotkey.
     initUpdate(); // update pill left of ⌘P; a no-op in the browser
     initQuickTerminal(); // hands the quick terminal's hotkey to Rust; a no-op in the browser
+    initNotch(); // the notch overlay's feed (notchSync.js); a no-op in the browser
   }
   initTree(); // registers its onAnchorChange listener synchronously
   initDnd(); // tree-row drags + Finder drops; needs the tree's DOM in place

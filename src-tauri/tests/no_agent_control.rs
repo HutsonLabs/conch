@@ -29,6 +29,12 @@
 //! What agent launching, ⌘⇧Y review, `th agent run` and the remaining
 //! routed commands use is pinned as kept.
 //!
+//! One part came back on 2026-10-26: the notch answers Claude Code's
+//! permission prompts through its PermissionRequest hook (`notch_decide`,
+//! `hut_core::notch`), with the terminal's own prompt up meanwhile. The old
+//! answer path (`agent_answer_permission`, keystrokes into the PTY) stays
+//! gone with stop and delete.
+//!
 //! A plain-text scan of the sources, like tests/no_fleet_notify.rs: whole-line
 //! comments are dropped first, so a name only counts where it is code.
 //! Needs nothing — no daemon, no Docker.

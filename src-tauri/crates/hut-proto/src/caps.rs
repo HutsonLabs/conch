@@ -255,6 +255,15 @@ static COMMAND_CAPS: &[CommandCap] = &[
     read("agent_context", On(Agents)),
     read("claude_trust_status", On(Agents)),
     mutation("claude_trust_grant", On(Agents)),
+    // What the host's Claude Code sessions are doing (hut_core::claude_state),
+    // for the Sessions sidebar and the notch.
+    read("claude_state", On(Agents)),
+    // The notch (hut_core::notch): the daemon's broker for the host's
+    // PermissionRequest hooks, the hook entry in ~/.claude/settings.json,
+    // and an answer to a waiting request.
+    mutation("notch_listen", On(Agents)),
+    mutation("notch_decide", On(Agents)),
+    mutation("notch_hook_remove", On(Agents)),
     // ---- local only
     // Connection management: these make or tear down the SSH link the server
     // rides on, so they can't go through it.

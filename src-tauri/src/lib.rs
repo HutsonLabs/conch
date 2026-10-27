@@ -38,6 +38,7 @@ mod lsp;
 mod lsp_install;
 mod nav;
 mod new_agent;
+mod notch;
 mod ports;
 #[cfg(desktop)]
 mod quick;
@@ -2596,12 +2597,17 @@ fn spawn_manual_update_check(app: &tauri::AppHandle) {
 }
 
 /// What the Claude Code processes on this machine are doing, from the CLI's
-/// own files (hut_core::claude_state), for the Sessions sidebar. `pane_pids`
-/// are the tmux panes' shell pids to resolve to the claude under each.
+/// own files (hut_core::claude_state), for the Sessions sidebar and the
+/// notch. `pane_pids` are the tmux panes' shell pids to resolve to the
+/// claude under each. An SSH host's is its hut-server's.
 #[tauri::command(async)]
-fn claude_state(pane_pids: Vec<u32>) -> hut_core::claude_state::ClaudeState {
+fn claude_state(
+    pane_pids: Vec<u32>,
+    conn: Option<ssh::SshConn>,
+) -> Result<hut_core::claude_state::ClaudeState, String> {
+    remote::local_only(conn.as_ref())?;
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
-    hut_core::claude_state::claude_state(&home, &pane_pids)
+    Ok(hut_core::claude_state::claude_state(&home, &pane_pids))
 }
 
 /// Manual check for any frontend surface. Fire-and-forget: every outcome
@@ -2673,6 +2679,13 @@ pub fn run() {
     // first: everything below is dead weight on a path that runs per pane,
     // and cli::parse would read `__disclaim` as a file to open.
     disclaim::maybe_exec_trampoline();
+    // Claude Code's PermissionRequest hook (notch.rs), through
+    // ~/.term-hut/bin/hut-hook: as short-lived as the trampoline, and no
+    // more of the app than hut_core::notch.
+    #[cfg(desktop)]
+    if std::env::args().nth(1).as_deref() == Some("hook") {
+        std::process::exit(notch::hook_main());
+    }
     // Every panic from here on, on any thread, lands in <logs>/panic.log.
     crash::install_hook();
     // And what the remote sessions, the SSH pool and hut-client do, in
@@ -2871,6 +2884,7 @@ pub fn run() {
             }
             #[cfg(desktop)]
             app.manage(quick::QuickState::default());
+            app.manage(notch::NotchState::default());
             app.manage(complete::CompleteState::default());
             // Freezes get written down while they happen (hang.rs).
             #[cfg(desktop)]
@@ -2946,6 +2960,13 @@ pub fn run() {
             quick::quick_terminal_configure,
             #[cfg(desktop)]
             quick::quick_terminal_hide,
+            #[cfg(desktop)]
+            notch::notch_window_configure,
+            #[cfg(desktop)]
+            notch::notch_window_frame,
+            notch::notch_listen,
+            notch::notch_decide,
+            notch::notch_hook_remove,
             #[cfg(desktop)]
             secure_input::secure_input,
             #[cfg(desktop)]

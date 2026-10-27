@@ -25,6 +25,7 @@ import { getUiState, saveUiState } from "./uistate.js";
 import { listSessions, projectFor, shellsReady } from "./shellPersist.js";
 import { focusShell, newTab, showShell, tmuxPanes } from "./terminals.js";
 import { agentOf } from "./agentIcons.js";
+import { notchCards, notchOn } from "./notchSync.js";
 import {
   STATUS_LABEL, backgroundCards, filterCards, groupCards, orderCards, sessionCards, waitingCount,
 } from "./agentSessions.js";
@@ -70,6 +71,9 @@ export function initSessionsView() {
   rootEl.setAttribute("role", "listbox");
   rootEl.setAttribute("aria-label", "Sessions");
   rootEl.addEventListener("keydown", onKey);
+  // The notch's click on a card, and its switch coming on (notchSync.js).
+  window.addEventListener("notch-open-session", (e) => openSessionById(e.detail));
+  window.addEventListener("sessions-refresh", () => schedule(0));
   render();
   schedule(0);
 }
@@ -137,28 +141,35 @@ async function load() {
       const text = await capture(conn, s.session);
       if (text != null) screens.set(id, text);
     })));
-    const local = hosts.find((h) => !h.conn)?.sessions ?? [];
-    const claude = await claudeState(local.map((s) => s.pid).filter((p) => p != null));
+    // Each host's Claude state: this machine's by its panes' pids, an SSH
+    // host's from its hut-server (matched to windows by tmux pane).
+    const claude = new Map();
+    await Promise.all(hosts.map(async ({ conn, sessions }) => {
+      const pids = conn ? [] : sessions.map((s) => s.pid).filter((p) => p != null);
+      claude.set(conn ? connKey(conn) : "", await claudeState(pids, conn));
+    }));
     if (seq !== loadSeq) return;
     const now = Date.now();
     const shells = sessionCards(hosts, open, screens, connKey, (c) => (c ? connLabel(c) : localLabel()), now, claude);
     const taken = new Set(shells.map((c) => c.claudeId).filter(Boolean));
     const places = allAnchors().filter((a) => !a.connection && a.path).map((a) => ({ path: a.path, project: projectFor(a) ?? a.name }));
-    cards = [...shells, ...backgroundCards(claude, taken, places, localLabel(), now)];
+    cards = [...shells, ...backgroundCards(claude.get("") ?? null, taken, places, localLabel(), now)];
     loaded = true;
     render();
+    notchCards(orderCards(withNames(cards)), hosts.map((h) => h.conn));
   } catch {
     // Nothing here may throw into the sidebar: the next poll tries again.
   } finally {
-    if (seq === loadSeq) schedule(shown ? SHOWN_MS : HIDDEN_MS);
+    // The notch shows them from any app: it wants them as fresh as the view.
+    if (seq === loadSeq) schedule(shown || notchOn() ? SHOWN_MS : HIDDEN_MS);
   }
 }
 
-/// Claude Code's own state on this machine (hut_core::claude_state), or null
-/// when the app can't read it (an older backend, the browser preview): the
-/// cards then go by their screens alone.
-function claudeState(panePids) {
-  const ask = invoke("claude_state", { panePids });
+/// Claude Code's own state on a host (hut_core::claude_state), or null when
+/// the app can't read it (an older backend or hut-server, the browser
+/// preview): the cards then go by their screens alone.
+function claudeState(panePids, conn) {
+  const ask = invoke("claude_state", conn ? { panePids, conn } : { panePids });
   return Promise.race([ask.catch(() => null), new Promise((r) => setTimeout(() => r(null), CAPTURE_MS))]);
 }
 
@@ -444,6 +455,12 @@ export function select(c) {
   sel = c.id;
   render();
   return bringUp(c, false);
+}
+
+/// The notch's click on a card (notchSync.js): its terminal, as ↵ opens it.
+function openSessionById(id) {
+  const c = cards.find((x) => x.id === id);
+  if (c) openTerminal(c);
 }
 
 /// ↵ / the ask / Open terminal: the same, then the caret in the agent's shell.

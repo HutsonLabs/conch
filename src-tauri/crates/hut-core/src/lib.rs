@@ -35,6 +35,7 @@ pub mod git_watch;
 pub mod history;
 pub mod lsp;
 pub mod lsp_install;
+pub mod notch;
 pub mod pty;
 pub mod repo;
 pub mod search;

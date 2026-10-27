@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>term.hut notch</title>
+    <!-- The notch (src-tauri/src/notch.rs, src/notch.js): the agents' state
+         under the MacBook notch, and Claude Code's permission prompts to
+         answer. Inspired by Vibe Notch (github.com/farouqaldori/vibe-notch).
+         The window is transparent and sized to what shows; the panel is
+         black whatever the theme, so it reads as the notch growing. -->
+    <link rel="stylesheet" href="typefaces/typefaces.css" />
+    <style>
+      :root {
+        --font-mono: "Maple Mono NF", "SF Mono", Menlo, monospace;
+        --font-ui: "Alan Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+        --text: #f2f2f2;
+        --dim: #9b9b9b;
+        --faint: #5c5c5c;
+        --line: #262626;
+        --working: #e08a5b;
+        --waiting: #f5c451;
+        --done: #4fd072;
+        --error: #ff6159;
+        --notch-w: 0px;
+        --notch-h: 32px;
+        color-scheme: dark;
+      }
+      html, body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: transparent;
+        color: var(--text);
+        font-family: var(--font-ui);
+        font-size: 12px;
+        -webkit-user-select: none;
+        user-select: none;
+        cursor: default;
+      }
+      #notch {
+        position: absolute;
+        top: 0;
+        left: 50%;
+        transform: translateX(-50%);
+        background: #000;
+        border-radius: 0 0 12px 12px;
+        overflow: hidden;
+        transition: border-radius 160ms ease;
+      }
+      #notch.expanded { border-radius: 0 0 18px 18px; }
+      #bar {
+        height: var(--notch-h);
+        display: flex;
+        align-items: center;
+        padding: 0 12px;
+        gap: 8px;
+      }
+      #bar .gap { flex: 0 0 var(--notch-w); }
+      #bar .side { flex: 1 1 0; display: flex; align-items: center; gap: 6px; min-width: 0; }
+      #bar .side.right { justify-content: flex-end; }
+      #count { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--dim); }
+      #count.waiting { color: var(--waiting); }
+      .glyph { width: 10px; height: 10px; flex: 0 0 10px; border-radius: 50%; }
+      .glyph.working {
+        border: 2px solid var(--working);
+        border-right-color: transparent;
+        box-sizing: border-box;
+        animation: spin 900ms linear infinite;
+      }
+      .glyph.waiting { background: var(--waiting); animation: pulse 1.2s ease-in-out infinite; }
+      .glyph.done { background: var(--done); }
+      .glyph.error { background: var(--error); }
+      .glyph.idle { background: var(--faint); }
+      @keyframes spin { to { transform: rotate(360deg); } }
+      @keyframes pulse { 50% { opacity: 0.35; } }
+      #body { padding: 4px 14px 12px; max-height: 440px; overflow-y: auto; }
+      #notch:not(.expanded) #body { display: none; }
+      .ask {
+        border: 1px solid #3a3320;
+        background: #15130c;
+        border-radius: 10px;
+        padding: 10px 12px;
+        margin: 4px 0 8px;
+      }
+      .ask-head { display: flex; gap: 6px; align-items: baseline; color: var(--dim); }
+      .ask-head .tool { color: var(--waiting); font-weight: 600; }
+      .ask-head .where { margin-left: auto; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .ask-target {
+        font-family: var(--font-mono);
+        font-size: 11.5px;
+        color: var(--text);
+        background: #0b0b0b;
+        border-radius: 6px;
+        padding: 6px 8px;
+        margin: 6px 0 0;
+        white-space: pre-wrap;
+        word-break: break-all;
+        max-height: 72px;
+        overflow: hidden;
+      }
+      .ask-desc { color: var(--dim); margin-top: 6px; }
+      .ask-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 10px; }
+      .ask-actions button, .foot button {
+        font: inherit;
+        border: 0;
+        border-radius: 7px;
+        padding: 5px 14px;
+        cursor: pointer;
+      }
+      .ask-actions .deny { background: #2a2a2a; color: var(--text); }
+      .ask-actions .allow { background: var(--done); color: #04210d; font-weight: 600; }
+      .ask-actions button:disabled { opacity: 0.5; cursor: default; }
+      .ask-actions .deny:hover:not(:disabled) { background: #3a3a3a; }
+      .ask-actions .allow:hover:not(:disabled) { filter: brightness(1.1); }
+      .row {
+        display: grid;
+        grid-template-columns: 10px minmax(0, 1fr) auto;
+        gap: 4px 10px;
+        align-items: center;
+        padding: 7px 8px;
+        border-radius: 8px;
+        cursor: pointer;
+      }
+      .row:hover { background: #161616; }
+      .row .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .row .host { color: var(--faint); white-space: nowrap; }
+      .row .what {
+        grid-column: 2 / 4;
+        color: var(--dim);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        font-size: 11px;
+      }
+      .row.waiting .what { color: var(--waiting); }
+      .row.error .what { color: var(--error); }
+      .empty { color: var(--faint); padding: 8px; text-align: center; }
+      .foot {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-top: 6px;
+        padding-top: 8px;
+        border-top: 1px solid var(--line);
+        color: var(--faint);
+        font-size: 11px;
+      }
+      .foot button { background: transparent; color: var(--dim); padding: 2px 6px; }
+      .foot button:hover { color: var(--text); }
+    </style>
+  </head>
+  <body>
+    <div id="notch">
+      <div id="bar">
+        <span class="side left"><span id="glyph" class="glyph idle"></span></span>
+        <span class="gap"></span>
+        <span class="side right"><span id="count"></span></span>
+      </div>
+      <div id="body"></div>
+    </div>
+    <script type="module" src="src/notch.js"></script>
+  </body>
+</html>
