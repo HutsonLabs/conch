@@ -115,6 +115,8 @@ export class TabStrip {
       }
       e.ic.style.color = tab.iconColor ?? "";
       e.row.title = tab.subtitle ?? tab.title;
+      // The last message a program in the tab sent (OSC 9/777/99, terminals.js).
+      if (tab.note) e.row.title += `\n${tab.note}`;
       const active = tab.id === activeId;
       e.row.classList.toggle("active", active);
       e.row.classList.toggle("dirty", !!tab.dirty);
@@ -122,6 +124,13 @@ export class TabStrip {
       e.row.classList.toggle("conflict", !!tab.conflict);
       // A shell in the tab rang (BEL) and hasn't been looked at since.
       e.row.classList.toggle("rang", !!tab.rang);
+      // A program's OSC 9;4 progress (terminals.js): a spinner, a percent
+      // bar along the tab's foot, or an error tint.
+      const pg = tab.progress?.state;
+      e.row.classList.toggle("pg-busy", pg === "indeterminate");
+      e.row.classList.toggle("pg-value", pg === "value" || (pg === "error" && tab.progress.pct != null));
+      e.row.classList.toggle("pg-error", pg === "error");
+      e.row.style.setProperty("--pg", `${tab.progress?.pct ?? 0}%`);
       e.row.setAttribute("aria-selected", String(active));
       // Roving tabindex: the strip is one tab stop and the arrows move within
       // it, so ⇥ out of the terminal doesn't have to walk every open tab.
@@ -134,7 +143,11 @@ export class TabStrip {
       const g = tab.gstat ?? "";
       e.gstat.textContent = g;
       e.gstat.className = g ? `tab-gstat gstat ${g.toLowerCase()}` : "tab-gstat";
-      this.el.appendChild(e.row); // append moves an existing row — re-orders in place
+      // Re-order in place, but only a row that is out of place: moving a row
+      // (even onto itself) blurs whatever has focus inside it — an open
+      // rename field — and a strip re-renders on every title tick.
+      const at = this.el.children[seen.size - 1] ?? null;
+      if (at !== e.row) this.el.insertBefore(e.row, at);
     }
     for (const [id, e] of this.els) {
       if (seen.has(id)) continue;
@@ -193,10 +206,15 @@ export class TabStrip {
   /// Swap a tab's label for a text field. `commit` gets the trimmed name;
   /// Escape, an empty name, or an unchanged one just puts the label back.
   /// A tab that closed mid-edit drops the field with its row.
-  beginRename(id, commit) {
+  ///
+  /// `value` opens the field on something other than the label (a terminal
+  /// tab's prefix), and `empty` lets an emptied field commit "" — the owner's
+  /// reset. Returns false when the row isn't on screen to edit (a lone tab's
+  /// hidden strip), so the owner can ask some other way.
+  beginRename(id, commit, { value, empty = false } = {}) {
     const e = this.els.get(id);
-    if (!e || !e.name.isConnected) return;
-    const before = e.name.textContent;
+    if (!e || !e.name.isConnected || !e.row.getClientRects().length) return false;
+    const before = value ?? e.name.textContent;
     const field = el("input", "tab-edit");
     field.value = before;
     field.spellcheck = false;
@@ -210,7 +228,7 @@ export class TabStrip {
       closed = true;
       // render() keeps writing to the detached label, so it's already current.
       field.replaceWith(e.name);
-      if (name && name !== before) commit(name);
+      if (name !== null && (name || empty) && name !== before) commit(name);
     };
     // The row's own handlers would re-select the tab and steal the caret.
     field.addEventListener("mousedown", (ev) => ev.stopPropagation());
@@ -222,5 +240,6 @@ export class TabStrip {
       if (ev.key === "Enter") close(field.value.trim());
       else if (ev.key === "Escape") close(null);
     });
+    return true;
   }
 }

@@ -3,7 +3,8 @@
 // tab to a new panel, which takes the next fixed slot (2 right of 1, 3 full
 // width along the bottom, 4 right of 3); the focused panel wears the accent
 // edge and the others dim; a shell running Claude Code wears its icon and
-// name; closing a panel closes its tabs and the later panels shift up.
+// name; closing a panel closes its tabs and the later panels shift up; a
+// terminal tab renames (#23) by double-click and by its right-click menu.
 import { test, expect, describe } from "bun:test";
 import { browserPath, openUi, playwright } from "./harness.js";
 
@@ -332,6 +333,54 @@ describe.skipIf(!ready)("panels", () => {
       await ui.page.keyboard.press("Meta+2"); // only one tab here: stays on it
       expect((await front())[1]).toBe(0);
       expect((await front())[0]).toBe(before);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a terminal tab renames: a pinned name holds through OSC titles, a prefix follows them, empty resets (#23)", async () => {
+    const ui = await boot();
+    try {
+      const enc = (s) => [...new TextEncoder().encode(s)];
+      const osc = (s) => ui.backend.emit(`pty://output/${ui.spawns()[0]}`, { gen: 1, bytes: enc(`\x1b]0;${s}\x07`) });
+      const name = async () => (await ui.panels())[0].tabs[0].name;
+      const tab = ".panel .pane-tab[data-tab^='term:']";
+      const stored = () => ui.page.evaluate(async () =>
+        Object.values((await import("/src/uistate.js")).getUiState().termTabLabels ?? {})[0] ?? null);
+      osc("zsh");
+      expect(await ui.until(async () => (await name()) === "zsh")).toBe(true);
+
+      // Double-click: type a name, Enter. The shell re-titling doesn't move it.
+      await ui.page.dblclick(tab);
+      await ui.page.keyboard.press("Meta+a");
+      await ui.page.keyboard.type("db");
+      await ui.page.keyboard.press("Enter");
+      expect(await ui.until(async () => (await name()) === "db")).toBe(true);
+      osc("vim notes.md");
+      await new Promise((r) => setTimeout(r, 200));
+      expect(await name()).toBe("db");
+      expect(await stored()).toEqual([{ m: "name", t: "db" }]);
+
+      // Right-click ▸ prefix: worn ahead of the live title, and follows it.
+      await ui.page.click(tab, { button: "right" });
+      await ui.page.waitForSelector(".tree-menu");
+      await ui.page.click(".tree-menu button:has-text('Set a prefix on the tab')");
+      await ui.page.keyboard.type("prod");
+      await ui.page.keyboard.press("Enter");
+      expect(await ui.until(async () => (await name()) === "prod: vim notes.md")).toBe(true);
+      osc("ssh db-01");
+      expect(await ui.until(async () => (await name()) === "prod: ssh db-01")).toBe(true);
+      expect(await stored()).toEqual([{ m: "prefix", t: "prod" }]);
+
+      // Emptying the field is the reset: back to the automatic title.
+      await ui.page.click(tab, { button: "right" });
+      await ui.page.waitForSelector(".tree-menu");
+      await ui.page.click(".tree-menu button:has-text('Set a prefix on the tab')");
+      await ui.page.keyboard.press("Backspace");
+      await ui.page.keyboard.press("Enter");
+      expect(await ui.until(async () => (await name()) === "ssh db-01")).toBe(true);
+      expect(await stored()).toBeNull();
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

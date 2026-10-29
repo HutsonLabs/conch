@@ -324,7 +324,7 @@ export const KEYMAP = [
     ],
   },
   {
-    // All four act on the panel the caret is in (main.js routes them).
+    // The chorded four act on the panel the caret is in (main.js routes them).
     title: "Tabs",
     items: [
       // ⌘W belongs to the native Window menu (close the window), so the tab
@@ -338,6 +338,14 @@ export const KEYMAP = [
         run: (e) => api.selectTab(+e.key - 1) },
       { keys: "⌘\\", label: "Move the tab to a new panel", on: ["\\"],
         run: () => api.moveTabToPanel?.() },
+      // The front terminal tab's rename (terminals.js, #23) — palette rows;
+      // double-click, F2 and the tab's right-click reach the same thing.
+      { keys: "", label: "Rename the terminal tab",
+        run: () => window.dispatchEvent(new CustomEvent("term-tab-rename", { detail: "name" })) },
+      { keys: "", label: "Set a prefix on the terminal tab",
+        run: () => window.dispatchEvent(new CustomEvent("term-tab-rename", { detail: "prefix" })) },
+      { keys: "", label: "Give the terminal tab its automatic title back",
+        run: () => window.dispatchEvent(new CustomEvent("term-tab-rename", { detail: "reset" })) },
     ],
   },
   {
