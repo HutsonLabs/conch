@@ -4,6 +4,7 @@
 #
 #   scripts/spaces-dispatch.sh nightly.yml dry_run=false --wait   # cut a release
 #   scripts/spaces-dispatch.sh ui.yml --wait
+#   SPACES_REF=my-branch scripts/spaces-dispatch.sh ui.yml --wait   # another ref (default main)
 #
 # The new run is the newest run of that workflow created after the dispatch.
 # Auth as scripts/spaces-release.sh: SPACES_TOKEN, else ~/code/.spaces-tok.
@@ -33,7 +34,7 @@ runs() { curl -sS "${AUTH[@]}" "$API/actions/runs?limit=30" | jq -c '.workflow_r
 before=$(runs | jq --arg n "$NAME" '[.[] | select(.title == $n or (.path // "" | endswith($n + ".yml"))) | .id] | max // 0')
 
 code=$(curl -sS -o /dev/stderr -w '%{http_code}' "${AUTH[@]}" -H 'content-type: application/json' \
-  -X POST --data "$(jq -nc --argjson i "$inputs" '{ref:"main", inputs:$i}')" \
+  -X POST --data "$(jq -nc --argjson i "$inputs" --arg r "${SPACES_REF:-main}" '{ref:$r, inputs:$i}')" \
   "$API/actions/workflows/$WF/dispatches")
 [[ "$code" == 2* ]] || { echo "dispatch $WF: HTTP $code" >&2; exit 1; }
 
