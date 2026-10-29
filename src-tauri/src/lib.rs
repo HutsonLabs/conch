@@ -2250,8 +2250,10 @@ fn macos_glass(config: &mut tauri::utils::config::WindowConfig) {
         ..Default::default()
     });
     // The traffic lights sit in the sidebar's 44px top row with their centre
-    // on y = 26 (the 52px titlebar row's middle) and the close button's left
-    // edge at x = 20, as in the mockup.
+    // on y = 26 (the 52px titlebar row's middle, and the sidebar toggle
+    // group's) and the close button's left edge at x = 12: the sidebar's own
+    // 0.75rem inset, which the segmented control below and the toggle group's
+    // right edge keep too.
     //
     // What tao does with the position (inset_traffic_lights, tao 0.37
     // platform_impl/macos/view.rs): x is the close button's frame origin, in
@@ -2269,7 +2271,7 @@ fn macos_glass(config: &mut tauri::utils::config::WindowConfig) {
     //
     // and a centre of 26 wants y = 28 (buttons span 19..33). The old
     // { x: 16, y: 20 } put them on 18, the middle of the 34px titlebar.
-    config.traffic_light_position = Some(LogicalPosition { x: 20.0, y: 28.0 });
+    config.traffic_light_position = Some(LogicalPosition { x: 12.0, y: 28.0 });
 }
 
 /// File ▸ New Window (⌥⇧⌘N): another native window onto this same backend.

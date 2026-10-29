@@ -545,11 +545,11 @@
         --sb-ease: cubic-bezier(0.32, 0.72, 0, 1); }
       html:not(.mobile) { --sbw-c: min(var(--sbw), 45vw); --titlebar-h: 3.25rem; }
       /* The traffic lights are drawn by AppKit in points at a fixed spot
-         (lib.rs: centre y = 26, close button at x = 20) and ignore the UI
-         scale, which only scales rem. So in the macOS app everything laid
-         out around them is in px: the row's centre, the crumb row (twice
-         it), the sidebar's top row, and the closed toggle right of the zoom
-         button. The toggle's own size stays rem, and the capsule's slide is
+         (lib.rs: centre y = 26, close button at x = 12, zoom button's right
+         edge at 72) and ignore the UI scale, which only scales rem. So in
+         the macOS app everything laid out around them is in px: the row's
+         centre, the crumb row (twice it), the sidebar's top row, and the
+         closed toggle 4px right of the zoom button. The toggle's own size stays rem, and the capsule's slide is
          the toggle's left edge plus its (rem) width and gap. */
       html.mac:not(.mobile) { --sb-row: 26px; --titlebar-h: 52px; }
       html.mobile #sb-lead, html.mobile #sb-edge, html.mobile #win-controls-left { display: none !important; }
@@ -584,7 +584,7 @@
          could reach the LSP status or the tools, and only the transform
          animates. --cap-shift is the slide, per platform. */
       html { --cap-shift: calc(5.25rem + var(--lead-w, 5.5rem) - 0.125rem); }
-      html.mac { --cap-shift: calc(84px + var(--lead-w, 5.5rem) - 0.125rem); }
+      html.mac { --cap-shift: calc(76px + var(--lead-w, 5.5rem) - 0.125rem); }
       html.web, html.fullscreen { --cap-shift: calc(0.75rem + var(--lead-w, 5.5rem)); }
       html.csd { --cap-shift: calc(var(--wcl-w, 0px) + var(--lead-w, 5.5rem) + 0.625rem); }
       #session-status { flex: 0 1 auto; min-width: 0; transition: transform 0.34s var(--sb-ease); }
@@ -625,7 +625,7 @@
       /* At the window's left edge a right-aligned tooltip would leave it. */
       #sb-lead .hut-tip { right: auto; left: -0.25rem; }
       body:not([data-files="on"]):not([data-peek]) #sb-lead { left: 5.25rem; }
-      html.mac body:not([data-files="on"]):not([data-peek]) #sb-lead { left: 84px; }
+      html.mac body:not([data-files="on"]):not([data-peek]) #sb-lead { left: 76px; }
       html.web body:not([data-files="on"]):not([data-peek]) #sb-lead,
       html.fullscreen body:not([data-files="on"]):not([data-peek]) #sb-lead { left: 0.75rem; }
       html.csd #sb-lead { left: calc(var(--sbw-c) - var(--lead-w, 5.5rem) - 0.625rem); }
