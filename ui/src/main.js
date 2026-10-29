@@ -24,6 +24,7 @@ import {
   blockAction,
   toggleSecureInput,
   secureInputAvailable,
+  copyCursorLineLink,
   splitActive,
   moveSplitFocus,
   toggleBroadcast,
@@ -499,6 +500,8 @@ async function bootstrap() {
     blockAction,
     toggleSecureInput,
     secureInputAvailable,
+    activeTerm,
+    copyCursorLineLink,
     // ⌘⇧H — the command history palette. Bring the terminal forward first:
     // re-running lands in a shell, and watching it run is the point.
     commandHistory: () => {
@@ -601,7 +604,8 @@ async function bootstrap() {
   initOpenWith();
   // Open in term.hut from Spaces: a termhut:// link waiting from the browser.
   // After the opens above, for the same reason.
-  initSpacesLink();
+  // A line link (#25) needs the terminal on screen to show its line.
+  initSpacesLink({ showTerminal: () => setPanel("terminal", true) });
   // No tmux, no persistent shells — say so once, with the install line, now
   // that the first workspace is on screen to install it into. Not awaited:
   // the offer is a dialog, and boot has nothing left that needs its answer.
