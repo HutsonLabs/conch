@@ -43,5 +43,6 @@ scripts/spaces-issues.sh close-milestone "$M"
 
 [[ $release == 1 ]] || exit 0
 scripts/spaces-dispatch.sh nightly.yml dry_run=false --wait
-git pull -q --ff-only origin main
-echo "released $(git describe --tags --abbrev=0)"
+# The release commit and tag are made on the runner: fetch both before naming it.
+git fetch -q --tags origin && git merge -q --ff-only origin/main
+echo "released $(git describe --tags --abbrev=0 --match 'v*' origin/main)"
