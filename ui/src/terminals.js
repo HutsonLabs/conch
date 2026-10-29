@@ -91,7 +91,10 @@ import { mintPaneKey } from "./shellKeys.js";
 import { isMobile } from "./platform.js";
 import { buildPreamble } from "./shellRestore.js";
 import { crumb } from "./hangWatch.js";
-import { parseProgress, tabProgress } from "./oscSignals.js";
+import {
+  parseProgress, tabProgress, parseOsc9Message, parseOsc777, kittyAssembler, messageText,
+  markAttention, clearAttention, tabNote,
+} from "./oscSignals.js";
 import {
   initShellPersistence, shellsReady, hostReady, sessionFor, projectFor, wasLiveAtBoot,
   loadSnapshot, saveSnapshot, dropShell, resetSession,
@@ -555,6 +558,7 @@ function renderStrip() {
       agent: focusedPaneOf(t)?.agent ?? null,
       rang: [...t.panes.values()].some((p) => p.rang),
       progress: tabProgress([...t.panes.values()].map((p) => p.progress)),
+      note: tabNote(t.panes.values()),
     })),
     active?.tid,
   );
@@ -903,15 +907,6 @@ function makePane(tab, { id, n }) {
     return true;
   });
 
-  // OSC 9 — what a program says to its tab (oscSignals.js). `9;4;…` is
-  // ConEmu's progress report: a spinner, a percent bar or an error tint on
-  // the tab until the program clears it or the shell exits.
-  term.parser.registerOscHandler(9, (data) => {
-    const progress = parseProgress(data);
-    if (progress && progress.state !== "invalid") setProgress(pane, progress.state === "clear" ? null : progress);
-    return true;
-  });
-
   // XTVERSION (CSI > Ps q) — "what terminal are you?". xterm.js answers OSC 11
   // and DECRQM but not this one, so without a handler we sit silent, and a TUI
   // that asks concludes we're an unknown terminal that also can't be probed
@@ -946,21 +941,43 @@ function makePane(tab, { id, n }) {
   // (xterm focuses its helper textarea on any interaction).
   host.addEventListener("focusin", () => {
     if (tab.focus !== id) setFocus(tab, pane);
-    if (pane.rang) {
-      pane.rang = false;
-      renderStrip();
-    }
+    if (clearAttention(pane)) renderStrip();
   });
 
   // A BEL marks the tab until the pane is focused — Claude Code rings when it
   // finishes or wants input, and a shell waiting in a tab you aren't looking
   // at otherwise gives no sign. Under tmux only the ringing pane's own client
   // hears it (`bell-action current`, pty.rs render_conf). One rung while
-  // you're typing in the pane needs no mark.
-  term.onBell(() => {
-    if (pane.rang || (document.hasFocus() && host.contains(document.activeElement))) return;
-    pane.rang = true;
-    renderStrip();
+  // you're typing in the pane needs no mark. OSC 9/777/99 messages (below)
+  // mark it the same way and leave their text as the tab's tooltip.
+  const typingHere = () => document.hasFocus() && host.contains(document.activeElement);
+  const attend = (msg) => {
+    if (markAttention(pane, { focused: typingHere(), note: msg ? messageText(msg) : null })) renderStrip();
+  };
+  term.onBell(() => attend(null));
+  // OSC 9 — `9;4;…` is ConEmu's progress report: a spinner, a percent bar or
+  // an error tint on the tab until the program clears it or the shell exits.
+  // Any other text is iTerm2's message (oscSignals.js tells them apart).
+  term.parser.registerOscHandler(9, (data) => {
+    const progress = parseProgress(data);
+    if (progress) {
+      if (progress.state !== "invalid") setProgress(pane, progress.state === "clear" ? null : progress);
+    } else {
+      const msg = parseOsc9Message(data);
+      if (msg) attend(msg);
+    }
+    return true;
+  });
+  term.parser.registerOscHandler(777, (data) => {
+    const msg = parseOsc777(data);
+    if (msg) attend(msg);
+    return !!msg; // 777's other sub-commands aren't ours to swallow
+  });
+  const kitty = kittyAssembler();
+  term.parser.registerOscHandler(99, (data) => {
+    const msg = kitty.feed(data);
+    if (msg) attend(msg);
+    return true;
   });
 
   // Right-click menu. xterm draws its selection itself rather than as a DOM

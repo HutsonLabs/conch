@@ -115,6 +115,8 @@ export class TabStrip {
       }
       e.ic.style.color = tab.iconColor ?? "";
       e.row.title = tab.subtitle ?? tab.title;
+      // The last message a program in the tab sent (OSC 9/777/99, terminals.js).
+      if (tab.note) e.row.title += `\n${tab.note}`;
       const active = tab.id === activeId;
       e.row.classList.toggle("active", active);
       e.row.classList.toggle("dirty", !!tab.dirty);
