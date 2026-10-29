@@ -92,6 +92,10 @@ import { isMobile } from "./platform.js";
 import { buildPreamble } from "./shellRestore.js";
 import { crumb } from "./hangWatch.js";
 import {
+  parseProgress, tabProgress, parseOsc9Message, parseOsc777, kittyAssembler, messageText,
+  markAttention, clearAttention, tabNote,
+} from "./oscSignals.js";
+import {
   initShellPersistence, shellsReady, hostReady, sessionFor, projectFor, wasLiveAtBoot,
   loadSnapshot, saveSnapshot, dropShell, resetSession,
 } from "./shellPersist.js";
@@ -553,6 +557,8 @@ function renderStrip() {
       key: t.tree ? leafIds(t.tree)[0] : undefined,
       agent: focusedPaneOf(t)?.agent ?? null,
       rang: [...t.panes.values()].some((p) => p.rang),
+      progress: tabProgress([...t.panes.values()].map((p) => p.progress)),
+      note: tabNote(t.panes.values()),
     })),
     active?.tid,
   );
@@ -566,6 +572,15 @@ function setTitle(pane, tab, title) {
   if (pane.title === title) return;
   pane.title = title;
   if (tab.focus === pane.id) renderStrip();
+}
+
+/// A shell's OSC 9;4 progress (null for none), repainting the strip only on a
+/// change — curl reports on every chunk, mostly the same percent.
+function setProgress(pane, progress) {
+  const was = pane.progress ?? null;
+  if (was === progress || (was && progress && was.state === progress.state && was.pct === progress.pct)) return;
+  pane.progress = progress;
+  renderStrip();
 }
 
 // --- WebGL hand-off ---
@@ -926,21 +941,43 @@ function makePane(tab, { id, n }) {
   // (xterm focuses its helper textarea on any interaction).
   host.addEventListener("focusin", () => {
     if (tab.focus !== id) setFocus(tab, pane);
-    if (pane.rang) {
-      pane.rang = false;
-      renderStrip();
-    }
+    if (clearAttention(pane)) renderStrip();
   });
 
   // A BEL marks the tab until the pane is focused — Claude Code rings when it
   // finishes or wants input, and a shell waiting in a tab you aren't looking
   // at otherwise gives no sign. Under tmux only the ringing pane's own client
   // hears it (`bell-action current`, pty.rs render_conf). One rung while
-  // you're typing in the pane needs no mark.
-  term.onBell(() => {
-    if (pane.rang || (document.hasFocus() && host.contains(document.activeElement))) return;
-    pane.rang = true;
-    renderStrip();
+  // you're typing in the pane needs no mark. OSC 9/777/99 messages (below)
+  // mark it the same way and leave their text as the tab's tooltip.
+  const typingHere = () => document.hasFocus() && host.contains(document.activeElement);
+  const attend = (msg) => {
+    if (markAttention(pane, { focused: typingHere(), note: msg ? messageText(msg) : null })) renderStrip();
+  };
+  term.onBell(() => attend(null));
+  // OSC 9 — `9;4;…` is ConEmu's progress report: a spinner, a percent bar or
+  // an error tint on the tab until the program clears it or the shell exits.
+  // Any other text is iTerm2's message (oscSignals.js tells them apart).
+  term.parser.registerOscHandler(9, (data) => {
+    const progress = parseProgress(data);
+    if (progress) {
+      if (progress.state !== "invalid") setProgress(pane, progress.state === "clear" ? null : progress);
+    } else {
+      const msg = parseOsc9Message(data);
+      if (msg) attend(msg);
+    }
+    return true;
+  });
+  term.parser.registerOscHandler(777, (data) => {
+    const msg = parseOsc777(data);
+    if (msg) attend(msg);
+    return !!msg; // 777's other sub-commands aren't ours to swallow
+  });
+  const kitty = kittyAssembler();
+  term.parser.registerOscHandler(99, (data) => {
+    const msg = kitty.feed(data);
+    if (msg) attend(msg);
+    return true;
   });
 
   // Right-click menu. xterm draws its selection itself rather than as a DOM
@@ -2110,6 +2147,7 @@ async function spawn(pane, preamble = null, { at = anchor, rethrow = false } = {
   for (const d of pane.decos) d?.dispose();
   pane.decos.length = 0;
   pane.osc7 = null;
+  setProgress(pane, null);
   if (preamble) {
     try {
       pane.term.write(preamble);
@@ -2222,6 +2260,7 @@ async function wire(tab, pane) {
       // link captures the screen — a failed attempt's own exit must not
       // capture the half-drawn one it left behind.
       crumb(`exit ${pane.id}${e.payload?.lost ? " (link lost)" : ""}`);
+      setProgress(pane, null); // a dead program's bar would spin forever
       if (e.payload?.lost) {
         if (!pane.link.active) pane.lostKept = captureBuffer(pane.term, { tmux: !!pane.tmux });
         pane.link.lost();

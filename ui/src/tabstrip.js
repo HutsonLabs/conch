@@ -115,6 +115,8 @@ export class TabStrip {
       }
       e.ic.style.color = tab.iconColor ?? "";
       e.row.title = tab.subtitle ?? tab.title;
+      // The last message a program in the tab sent (OSC 9/777/99, terminals.js).
+      if (tab.note) e.row.title += `\n${tab.note}`;
       const active = tab.id === activeId;
       e.row.classList.toggle("active", active);
       e.row.classList.toggle("dirty", !!tab.dirty);
@@ -122,6 +124,13 @@ export class TabStrip {
       e.row.classList.toggle("conflict", !!tab.conflict);
       // A shell in the tab rang (BEL) and hasn't been looked at since.
       e.row.classList.toggle("rang", !!tab.rang);
+      // A program's OSC 9;4 progress (terminals.js): a spinner, a percent
+      // bar along the tab's foot, or an error tint.
+      const pg = tab.progress?.state;
+      e.row.classList.toggle("pg-busy", pg === "indeterminate");
+      e.row.classList.toggle("pg-value", pg === "value" || (pg === "error" && tab.progress.pct != null));
+      e.row.classList.toggle("pg-error", pg === "error");
+      e.row.style.setProperty("--pg", `${tab.progress?.pct ?? 0}%`);
       e.row.setAttribute("aria-selected", String(active));
       // Roving tabindex: the strip is one tab stop and the arrows move within
       // it, so ⇥ out of the terminal doesn't have to walk every open tab.
