@@ -858,6 +858,11 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             app.state(),
             arg(&a, "patch")?,
         )?),
+        // The config file is the server user's (config.rs), as a served
+        // page's settings are the server's to keep.
+        "config_read" => j(crate::config::config_read()?),
+        "config_write" => j(crate::config::config_write(arg(&a, "sets")?, arg(&a, "keybinds")?)?),
+        "config_ensure" => j(crate::config::config_ensure()?),
         _ => Err(format!("unknown command: {cmd}")),
     }
 }

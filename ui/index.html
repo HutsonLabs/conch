@@ -1481,6 +1481,18 @@
       /* Room for "Maple Mono NF (default)" and most installed family names. */
       select.settings-font { width: 13rem; }
       .settings-hotkey { width: 6rem; text-align: center; font-family: var(--font-mono); cursor: pointer; }
+      /* Settings ▸ Key Bindings (keybindsUi.js): search + Reset all, then a
+         card per keymap section, one row per action. */
+      .kb-bar { display: flex; gap: 0.5rem; align-items: center; margin-bottom: 0.25rem; }
+      .kb-search { flex: 1; width: auto; }
+      .kb-id { font-family: var(--font-mono); }
+      .kb-keys { flex: none; max-width: 11rem; text-align: right; font: 0.75rem var(--font-mono);
+        color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .kb-record { flex: none; min-width: 5.5rem; }
+      .kb-recording .kb-record { border-color: var(--accent); color: var(--accent); }
+      .kb-link { border: 0; background: transparent; padding: 0; color: var(--accent);
+        font: 600 0.625rem var(--font-ui); cursor: pointer; }
+      .kb-link:hover { text-decoration: underline; }
       /* The stepper: − value + in one pill, the unit after it. */
       .settings-number { flex: none; display: flex; align-items: stretch; }
       .settings-number .settings-input { width: 4.25rem; border-radius: 0; border-left: 0; border-right: 0;

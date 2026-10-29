@@ -18,6 +18,7 @@ import { diffKeys } from "./winState.js";
 import { QUICK_HOTKEY_DEFAULT } from "./quickTerm.js";
 import { isMobile, isPhone } from "./platform.js";
 import { migrateThemeId } from "./themes.js";
+import { layered } from "./configFile.js";
 
 // The macOS app (index.html's head script puts html.vibrant on it before any
 // module runs): the one place real desktop vibrancy sits behind the glass,
@@ -317,8 +318,39 @@ for (const adopt of [adoptGoghTheme, adoptTransparency]) {
   if (next) saveUiState({ settings: next });
 }
 
-let cache = { ...DEFAULTS, ...(getUiState().settings || {}) };
+// The config file's layer (~/.config/term.hut/config.toml, configFile.js):
+// the keys it sets win over the stored ones. configSync.js feeds it on launch
+// and on every save of the file; until the backend answers, the copy the last
+// read left in uistate ("configFile") stands in, so a theme the file pins
+// doesn't flash the stored one first.
+let fileLayer = { ...(getUiState().configFile?.values || {}) };
+// Who writes a modal change back to the file (configSync.js); null where
+// there is no file (the phone, the iPad, a test).
+let fileWriter = null;
+
+let cache = layered(DEFAULTS, getUiState().settings, fileLayer);
 const listeners = new Set();
+
+/// The setting keys the config file pins.
+export const fileKeys = () => Object.keys(fileLayer);
+
+/// Install (or clear, with null) the function that writes changed file keys
+/// back to the config file: `(sets) => void`.
+export function setFileWriter(fn) {
+  fileWriter = fn;
+}
+
+/// Adopt the config file's settings (configFile.js fileSettings's `values`)
+/// and tell subscribers what moved — the hot reload. A key no longer in the
+/// file falls back to the stored value, or the default.
+export function adoptFileSettings(values) {
+  fileLayer = { ...(values || {}) };
+  const next = layered(DEFAULTS, freshShared("settings") || getUiState().settings, fileLayer);
+  const changed = diffKeys(cache, next);
+  cache = next;
+  if (!Object.keys(changed).length) return;
+  for (const fn of listeners) fn(changed, cache);
+}
 
 /// Every preference, defaults filled in. Callers may read it freely but must
 /// not mutate it — go through setSettings so subscribers hear about the change.
@@ -343,6 +375,14 @@ export function setSettings(patch) {
   // Merged onto the stored set, not our cache of it: another window may have
   // changed a different preference a moment ago (uistate.js, New Window).
   saveUiState({ settings: { ...(freshShared("settings") || getUiState().settings || {}), ...changed } });
+  // A key the config file pins goes back to the file too, or its next save
+  // (or the next launch) would put the old value back.
+  const toFile = {};
+  for (const k of Object.keys(changed)) if (Object.hasOwn(fileLayer, k)) toFile[k] = changed[k];
+  if (Object.keys(toFile).length) {
+    fileLayer = { ...fileLayer, ...toFile };
+    fileWriter?.(toFile);
+  }
   for (const fn of listeners) fn(changed, cache);
 }
 
@@ -351,7 +391,7 @@ export function setSettings(patch) {
 // this window too.
 onSharedChange((keys) => {
   if (!keys.includes("settings")) return;
-  const next = { ...DEFAULTS, ...(getUiState().settings || {}) };
+  const next = layered(DEFAULTS, getUiState().settings, fileLayer);
   const changed = diffKeys(cache, next);
   if (!Object.keys(changed).length) return;
   cache = next;

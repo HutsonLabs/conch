@@ -3159,6 +3159,15 @@ export async function openTextInEditor(title, ext, text) {
     toast(`Couldn't save that output: ${e}`, "err");
     return null;
   }
+  await openLocalInEditor(path);
+  return path;
+}
+
+/// Open a file on this machine (the server's, in a served page) as an
+/// ordinary tab, whatever the active anchor is: a scratch file, or the
+/// config file (configSync.js), which an SSH workspace must not go looking
+/// for on its host.
+export async function openLocalInEditor(path) {
   window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
   let tab = anyTab(path);
   if (!tab) {
@@ -3168,7 +3177,6 @@ export async function openTextInEditor(title, ext, text) {
   }
   await activateTab(tab);
   rememberOpen();
-  return path;
 }
 
 // --- Git diff mode ---

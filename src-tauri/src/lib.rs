@@ -55,6 +55,8 @@ mod scratch;
 mod secure_input;
 #[cfg(desktop)]
 mod clipboard;
+// ~/.config/term.hut/config.toml: parse, write-back and the watcher.
+mod config;
 mod shells;
 // Open in term.hut from Spaces: the termhut:// link, the ticket redeem and
 // the clone on this computer (docs/plans/spaces-open.md).
@@ -2865,6 +2867,10 @@ pub fn run() {
             app.manage(AppState::default());
             app.manage(UpdateAvailable::default());
             app.manage(workspace::WorkspaceState::default());
+            // The config file, watched from launch (the phone has none).
+            app.manage(config::ConfigState::default());
+            #[cfg(desktop)]
+            config::watch(app.handle());
             app.manage(ssh::SshManager::default());
             app.manage(ports::PortForwards::default());
             // SSH workspaces' hut-server sessions, made by their first command.
@@ -3146,6 +3152,9 @@ pub fn run() {
             update_install,
             workspace::workspace_load,
             workspace::workspace_update,
+            config::config_read,
+            config::config_write,
+            config::config_ensure,
             remote::session::remote_state,
             remote::session::remote_settings,
             remote::session::remote_remedy
