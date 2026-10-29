@@ -39,6 +39,7 @@ pub mod notch;
 pub mod pty;
 pub mod repo;
 pub mod search;
+pub mod shell_integration;
 mod sync;
 pub mod toolpath;
 pub mod watch;

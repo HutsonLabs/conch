@@ -489,6 +489,12 @@ pub(crate) fn pty_spawn_impl(
             if let Some(l) = &lang {
                 inherit.push(("LANG".into(), l.clone()));
             }
+            // Which pane this shell is in, for termhut://pane/<id>?line=<n>
+            // links (#25). On the tmux window too: it is per window there.
+            let pane_env = spaces_link::pane_env(&term_id);
+            if let Some((k, v)) = &pane_env {
+                inherit.push(((*k).into(), v.clone()));
+            }
 
             // Persistent shell (Tier 3a): hand the PTY to a tmux client pinned to
             // this pane's window in the project's session, rather than to a login
@@ -501,6 +507,7 @@ pub(crate) fn pty_spawn_impl(
             // `session` is None whenever tmux is unavailable or the caller opted
             // out, which is what puts the pane back on the plain-login-shell
             // path with Tier 1 catching the fall.
+            let mut integration_env: Vec<(String, String)> = Vec::new();
             let mut cmd = match session.as_deref() {
                 Some(name) => {
                     // Checked again here even though the frontend checks: this is
@@ -531,15 +538,25 @@ pub(crate) fn pty_spawn_impl(
                     cmd
                 }
                 None => {
+                    // A login shell, with OSC 133/7 shell integration unless
+                    // the setting is off (shells::plain_launch).
+                    let launch = shells::plain_launch(&shell);
                     let mut cmd = disclaim::session_command(std::ffi::OsStr::new(&shell));
-                    cmd.args(["-l"]);
+                    cmd.args(&launch.args);
+                    integration_env = launch.env;
                     cmd
                 }
             };
+            for (k, v) in &integration_env {
+                cmd.env(k, v);
+            }
             cmd.env("TERM", "xterm-256color");
             cmd.env("TERM_PROGRAM", "term.hut");
             if let Some(l) = &lang {
                 cmd.env("LANG", l);
+            }
+            if let Some((k, v)) = &pane_env {
+                cmd.env(k, v);
             }
             // Let `claude` launched inside this terminal auto-connect to our IDE
             // server (same env contract the VS Code extension uses).
@@ -2981,6 +2998,8 @@ pub fn run() {
             shells::tmux_probe,
             #[cfg(desktop)]
             shells::tmux_style,
+            #[cfg(desktop)]
+            shells::shell_integration,
             #[cfg(desktop)]
             shells::tmux_list,
             #[cfg(desktop)]

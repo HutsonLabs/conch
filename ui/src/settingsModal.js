@@ -228,6 +228,9 @@ export const SECTIONS = [
         { key: "termBlocks", type: "toggle", label: "Command blocks",
           hint: "Exit and duration on every command, the command pinned while you scroll its output, " +
             "and block actions (⇧⌘↑ selects). Needs shell integration (OSC 133)." },
+        { key: "shellIntegration", type: "toggle", label: "Shell integration", desktop: true,
+          hint: "Start a local zsh, bash or fish with the command marks and cwd reports blocks need, " +
+            "without touching your dotfiles. Applies to shells opened from now on (a persistent shell keeps what it started with); not remote shells." },
         { key: "termScrollback", type: "number", label: "Scrollback", min: 100, max: 200000,
           step: 1000, unit: "lines" },
       ] },

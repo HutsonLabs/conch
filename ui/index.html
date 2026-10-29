@@ -2048,6 +2048,12 @@
          rule over the first row after the hole. Never takes the pointer. */
       .xterm-decoration.tmux-drop { pointer-events: none;
         border-top: 1px dashed color-mix(in srgb, var(--ctp-overlay0) 70%, transparent); }
+      /* The line a termhut://pane/…?line= link went to (terminals.js
+         revealLine): a brief wash that fades, then the marker goes. */
+      .xterm-decoration.line-flash { pointer-events: none;
+        background: color-mix(in srgb, var(--ctp-yellow) 35%, transparent);
+        animation: line-flash 1.5s ease-out forwards; }
+      @keyframes line-flash { to { background: transparent; } }
 
       /* Command blocks (blockView.js). The chip is an xterm decoration on the
          command row; the rest is one overlay inside .xterm-screen, above the
