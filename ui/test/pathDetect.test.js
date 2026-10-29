@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { detectPaths, normalizePath, homeOf } from "../src/pathDetect.js";
+import { detectPaths, detectUrls, normalizePath, homeOf } from "../src/pathDetect.js";
 
 const one = (text) => {
   const hits = detectPaths(text);
@@ -123,4 +123,14 @@ test("homeOf recognizes mac, linux and root homes", () => {
   expect(homeOf("/root/app")).toBe("/root");
   expect(homeOf("/opt/thing")).toBe(null);
   expect(homeOf(null)).toBe(null);
+});
+
+// --- detectUrls (hint mode's URL matcher) ---
+
+test("detectUrls: any scheme, trimmed of trailing punctuation and unopened brackets", () => {
+  expect(detectUrls("see https://x.io/a, and (ssh://h/b).")).toEqual([
+    { url: "https://x.io/a", start: 4, end: 18 },
+    { url: "ssh://h/b", start: 25, end: 34 },
+  ]);
+  expect(detectUrls("https://en.wikipedia.org/wiki/Foo_(bar)")[0].url).toBe("https://en.wikipedia.org/wiki/Foo_(bar)");
 });

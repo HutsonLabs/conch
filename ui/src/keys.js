@@ -70,6 +70,10 @@ function bumpZoom(delta) {
 const terminalFocused = () =>
   document.getElementById("terminal-pane").contains(document.activeElement);
 
+/// Raise (or drop) the terminal's hint labels — termHintsUi.js, loaded on
+/// first use so the keymap doesn't pull the terminal graph in.
+const termHints = (mode) => import("./termHintsUi.js").then((m) => m.toggleTermHints(mode));
+
 /// Whether the caret is on a file-tree row. The tree owns ⌘C/⌘X/⌘V/⌘D (and
 /// more) through its own delegated keydown handler, so the global entries
 /// that would collide (⌘D split) decline while it has focus and let the
@@ -241,6 +245,18 @@ export const KEYMAP = [
       // Also documentation only: the vendored xterm's shouldColumnSelect is
       // patched for it (ui/vendor/xterm/README.md).
       { keys: "⌥⌘drag", label: "Select a rectangle (a column of a TUI, without its borders)" },
+      // Hint mode (#26, termHintsUi.js — loaded on first use, like the agent
+      // review): a label on every link, path, git hash and address on
+      // screen; typing one acts on it, ⇧ on its last key copies instead, Esc
+      // lets go. kitty's ⌃⇧E / Alacritty's ⌃⇧O are readline's and the
+      // shell's on a Mac, so ⌘⇧J — free here, in editorKeymap.js and in the
+      // menu bar. Copy and Paste are the palette's.
+      { keys: "⌘⇧J", label: "Hint: Open — label the links, paths and hashes on screen, type one to open it",
+        on: ["J"], guard: () => terminalFocused(), run: () => termHints("open") },
+      { keys: "", label: "Hint: Copy — label the links, paths and hashes on screen, type one to copy it",
+        guard: () => terminalFocused(), run: () => termHints("copy") },
+      { keys: "", label: "Hint: Paste — label the links, paths and hashes on screen, type one to paste it at the prompt",
+        guard: () => terminalFocused(), run: () => termHints("paste") },
       // Needs OSC 133 marks (shell integration); a no-op without them. Only
       // while the terminal has focus — ⌘↑/⌘↓ mean line-start/end and history
       // elsewhere, and those owners must keep them. With ⇧ (same e.key, so

@@ -248,6 +248,17 @@ async function pasteToPane(pane, text, { fan = false } = {}) {
   for (const p of all) ownWrite(() => p.term.paste(text));
 }
 
+/// The focused shell for hint mode (⌘⇧J, termHintsUi.js): its xterm, its
+/// session key and host (to resolve a path, to open a localhost link through
+/// its forward), and a paste that goes through the gate like any other —
+/// unfanned, it's the app inserting a target, not the user typing. Null with
+/// no shell.
+export function hintPane() {
+  const pane = focusedPaneOf(active);
+  if (!pane) return null;
+  return { term: pane.term, termId: pane.id, conn: pane.conn, paste: (text) => pasteToPane(pane, text) };
+}
+
 /// Whether ⌘C has something to copy — keys.js's guard, so a selection-less ⌘C
 /// falls through untouched and behaves exactly as before.
 export function hasTerminalSelection() {
