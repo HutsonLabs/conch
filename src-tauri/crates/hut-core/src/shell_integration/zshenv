@@ -1,0 +1,58 @@
+# term.hut shell integration for zsh (hut-core shell_integration.rs).
+# Written by term.hut; edits are overwritten.
+#
+# zsh read this .zshenv because term.hut pointed ZDOTDIR here. Put the
+# user's ZDOTDIR back first, so .zprofile, .zshrc, .zlogin and every nested
+# zsh are theirs, then read their .zshenv as zsh would have.
+if [[ -n ${TERM_HUT_ZDOTDIR+x} ]]; then
+  ZDOTDIR=$TERM_HUT_ZDOTDIR
+  unset TERM_HUT_ZDOTDIR
+else
+  unset ZDOTDIR
+fi
+if [[ -r ${ZDOTDIR:-$HOME}/.zshenv ]]; then
+  source "${ZDOTDIR:-$HOME}/.zshenv"
+fi
+
+# The hooks go in at the first prompt, once .zshrc has had its say: a prompt
+# that already marks itself (term.hut's own snippet, or anything putting 133
+# in PS1) is left alone, and our precmd runs after every hook of theirs, so
+# the B mark lands on the prompt they finally built.
+if [[ -o interactive && -n $TERM_HUT_SHELL_INTEGRATION ]]; then
+  unset TERM_HUT_SHELL_INTEGRATION
+  __th_si_init() {
+    precmd_functions=(${precmd_functions:#__th_si_init})
+    unfunction __th_si_init
+    if (( ${+functions[_th_precmd]} )) || [[ $PS1 == *133\;* ]]; then
+      return
+    fi
+    # Inside tmux (term.hut's persistent shells) each sequence is wrapped in
+    # a passthrough envelope so it reaches term.hut instead of stopping at
+    # tmux, after a sequence that makes tmux draw what came before it first
+    # (a passthrough otherwise overtakes the output it follows): an
+    # erase-below from the hooks, where nothing is drawn below yet, and from
+    # the prompt a region reset between cursor save/restore, which erases
+    # nothing. As the snippet in ui/src/terminals.js does.
+    __th_si_osc() {
+      if [[ -n $TMUX ]]; then builtin printf "${2-\\e[J}"'\ePtmux;\e\e]%s\a\e\\' "$1"
+      else builtin printf '\e]%s\a' "$1"; fi
+    }
+    typeset -gi __th_si_ran=0
+    __th_si_preexec() {
+      __th_si_ran=1
+      __th_si_osc '133;C'
+    }
+    __th_si_precmd() {
+      local st=$?
+      (( __th_si_ran )) && __th_si_osc "133;D;$st"
+      __th_si_ran=0
+      __th_si_osc "7;file://$HOST$PWD"
+      __th_si_osc '133;A'
+      [[ $PS1 == *$'\e]133;B'* ]] || PS1+="%{$(__th_si_osc '133;B' '\e7\e[r\e8')%}"
+    }
+    preexec_functions+=(__th_si_preexec)
+    precmd_functions+=(__th_si_precmd)
+    __th_si_precmd
+  }
+  precmd_functions+=(__th_si_init)
+fi

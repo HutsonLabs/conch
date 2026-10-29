@@ -66,6 +66,12 @@ export const DEFAULTS = {
   // whose output you're scrolled into, selection and folds. Off, a failed
   // command gets the plain red dot it always had.
   termBlocks: true,
+  // Shell integration (shellIntegration.js): a local zsh, bash or fish
+  // starts with the OSC 133 / OSC 7 hooks command blocks, exit chips and the
+  // cwd stand on, without a line in any dotfile. Off, it starts as the user's
+  // own config has it. A tmux-backed shell gets it when its window is new;
+  // remote shells are not covered either way.
+  shellIntegration: true,
   // How many workspaces beyond the active one keep their terminal tabs parked
   // (live shells + scrollback) when switched away from. Beyond the cap the
   // least-recently-used workspace's shells are hung up. 0 = old behavior
