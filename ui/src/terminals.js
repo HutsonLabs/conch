@@ -1607,7 +1607,7 @@ export function searchSources() {
     for (const tab of list) {
       const t = {
         key: `${parked?.anchor?.id ?? ""}|${tab.tid}`,
-        title: focusedPaneOf(tab)?.title ?? `Shell ${tab.n}`,
+        title: tabTitle(tab), // what the strip says, a renamed tab's label included
         live: !parked,
         anchorId: parked?.anchor?.id ?? null,
         project: parked ? (parked.anchor?.path?.split("/").filter(Boolean).pop() ?? "No project") : null,
