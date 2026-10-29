@@ -50,6 +50,34 @@ function urlRanges(text) {
   return out;
 }
 
+/// Every URL in `text`, any scheme, as [{ url, start, end }] — the same
+/// scanner that carves URLs out of the path candidates above, trimmed for
+/// acting on: trailing sentence punctuation goes, and so does a closing
+/// bracket the URL never opened ("(see https://x.io/y)"), while a balanced one
+/// stays (wikipedia's "Foo_(bar)"). Hint mode (termHints.js) reads this.
+export function detectUrls(text) {
+  if (!text || text.length > 4096) return [];
+  const out = [];
+  URL_RE.lastIndex = 0;
+  for (let m; (m = URL_RE.exec(text)); ) {
+    const url = trimUrl(m[0]);
+    if (url.length > url.indexOf("://") + 3) out.push({ url, start: m.index, end: m.index + url.length });
+  }
+  return out;
+}
+
+const OPENER = { ")": "(", "]": "[", "}": "{", ">": "<" };
+const count = (s, c) => s.split(c).length - 1;
+
+function trimUrl(u) {
+  for (;;) {
+    const last = u[u.length - 1];
+    const pair = OPENER[last];
+    if (/[.,;:!?'"`]/.test(last) || (pair && count(u, last) > count(u, pair))) u = u.slice(0, -1);
+    else return u;
+  }
+}
+
 const overlaps = (ranges, s, e) => ranges.some(([rs, re]) => s < re && e > rs);
 
 /// Whether `path` is plausible enough to be worth a stat. Pure digits/dots

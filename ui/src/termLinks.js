@@ -87,12 +87,24 @@ async function resolveBases(path, termId) {
   return bases.map((b) => normalizePath(`${b}/${path}`));
 }
 
+/// An existing file for one detected `path`, as an absolute path, or null:
+/// the same resolve-then-stat the ⌘-click links do (hint mode's open reads it
+/// too — termHintsUi.js).
+export async function resolveFile(path, termId) {
+  const conn = activeConn();
+  for (const abs of await resolveBases(path, termId)) {
+    if (await isFile(abs, conn)) return abs;
+  }
+  return null;
+}
+
 /// Rebuild the logical (unwrap-joined) line containing buffer row `y`
 /// (1-based), with a per-character map back to buffer cells so match indices
 /// convert to link ranges. Empty cells read as spaces to keep string offsets
 /// aligned with columns; a wide char contributes its one glyph at its left
-/// cell and skips the zero-width right half.
-function logicalLine(term, y) {
+/// cell and skips the zero-width right half. Hint mode reads the viewport
+/// through it too.
+export function logicalLine(term, y) {
   const buf = term.buffer.active;
   let first = y - 1;
   while (first > 0 && buf.getLine(first)?.isWrapped) first--;
@@ -130,11 +142,8 @@ export function attachPathLinks(term, termId) {
       // the buffer scrolled meanwhile xterm has already dropped this request.
       Promise.all(
         candidates.map(async (c) => {
-          const conn = activeConn();
-          for (const abs of await resolveBases(c.path, termId)) {
-            if (await isFile(abs, conn)) return { c, abs, conn };
-          }
-          return null;
+          const abs = await resolveFile(c.path, termId);
+          return abs ? { c, abs } : null;
         }),
       )
         .then((hits) => {

@@ -1986,6 +1986,17 @@
       .split-divider:hover::after { background: var(--border-strong); }
       .split-divider.dragging::after { background: var(--accent); }
       .xterm { height: 100%; }
+      /* Hint mode (⌘⇧J — termHintsUi.js): a tint over each target and a
+         label on its first cell, laid on the cell grid above the renderer
+         (WebGL or DOM alike). The typed part of a label dims as it's typed. */
+      .term-hints { position: absolute; z-index: 6; pointer-events: none; }
+      .term-hint-mark { position: absolute;
+        background: color-mix(in srgb, var(--yellow) 18%, transparent); }
+      .term-hint-label { position: absolute; padding: 0 0.1875rem; border-radius: 0.1875rem;
+        font: 700 0.75rem/1.2 var(--font-mono); text-transform: uppercase;
+        color: var(--bg); background: var(--yellow); box-shadow: 0 0 0 1px var(--bg); }
+      .term-hint-label[hidden] { display: none; }
+      .term-hint-label .typed { opacity: 0.45; }
 
       /* Broadcast input (⌘⇧I — terminals.js, broadcast.js). Typing into the
          wrong place is the whole risk, so it is loud: a peach banner over the
