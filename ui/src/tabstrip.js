@@ -134,7 +134,11 @@ export class TabStrip {
       const g = tab.gstat ?? "";
       e.gstat.textContent = g;
       e.gstat.className = g ? `tab-gstat gstat ${g.toLowerCase()}` : "tab-gstat";
-      this.el.appendChild(e.row); // append moves an existing row — re-orders in place
+      // Re-order in place, but only a row that is out of place: moving a row
+      // (even onto itself) blurs whatever has focus inside it — an open
+      // rename field — and a strip re-renders on every title tick.
+      const at = this.el.children[seen.size - 1] ?? null;
+      if (at !== e.row) this.el.insertBefore(e.row, at);
     }
     for (const [id, e] of this.els) {
       if (seen.has(id)) continue;
@@ -193,10 +197,15 @@ export class TabStrip {
   /// Swap a tab's label for a text field. `commit` gets the trimmed name;
   /// Escape, an empty name, or an unchanged one just puts the label back.
   /// A tab that closed mid-edit drops the field with its row.
-  beginRename(id, commit) {
+  ///
+  /// `value` opens the field on something other than the label (a terminal
+  /// tab's prefix), and `empty` lets an emptied field commit "" — the owner's
+  /// reset. Returns false when the row isn't on screen to edit (a lone tab's
+  /// hidden strip), so the owner can ask some other way.
+  beginRename(id, commit, { value, empty = false } = {}) {
     const e = this.els.get(id);
-    if (!e || !e.name.isConnected) return;
-    const before = e.name.textContent;
+    if (!e || !e.name.isConnected || !e.row.getClientRects().length) return false;
+    const before = value ?? e.name.textContent;
     const field = el("input", "tab-edit");
     field.value = before;
     field.spellcheck = false;
@@ -210,7 +219,7 @@ export class TabStrip {
       closed = true;
       // render() keeps writing to the detached label, so it's already current.
       field.replaceWith(e.name);
-      if (name && name !== before) commit(name);
+      if (name !== null && (name || empty) && name !== before) commit(name);
     };
     // The row's own handlers would re-select the tab and steal the caret.
     field.addEventListener("mousedown", (ev) => ev.stopPropagation());
@@ -222,5 +231,6 @@ export class TabStrip {
       if (ev.key === "Enter") close(field.value.trim());
       else if (ev.key === "Escape") close(null);
     });
+    return true;
   }
 }
