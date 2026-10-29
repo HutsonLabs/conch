@@ -272,7 +272,8 @@ pub fn shell_integration(enabled: bool) {
     SHELL_INTEGRATION.store(enabled, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// How a plain local login shell starts: integrated when the setting is on
+/// How a local login shell starts (plain, or a new tmux window's through
+/// prepare_local): integrated when the setting is on
 /// and the scripts could be written under `$HOME/.term-hut`, `-l` and
 /// nothing more otherwise. Not under Flatpak, where the shell runs on the
 /// host and the sandbox's `$HOME` and environment aren't its.
@@ -383,7 +384,14 @@ pub fn prepare_local(
     shell: Option<&str>,
     env: &[(String, String)],
 ) -> Result<Attach, String> {
-    local_tmux()?.prepare(project, session, cwd, shell, env).map_err(|e| e.to_string())
+    // A new window starts the shell integrated, as a plain one would be
+    // (plain_launch; its variables ride the argv, see tmux_command); an
+    // existing window keeps the shell it has.
+    let command = match shell.filter(|s| !s.is_empty()) {
+        Some(sh) => hut_core::shell_integration::tmux_command(sh, &plain_launch(sh)),
+        None => Vec::new(),
+    };
+    local_tmux()?.prepare(project, session, cwd, shell, env, &command).map_err(|e| e.to_string())
 }
 
 /// A UTF-8 locale for the shells we start, or `None` when the environment
@@ -1591,7 +1599,7 @@ mod flatpak_host {
         let info = tmux_probe();
         assert!(info.available, "probe: path={:?} version={:?}", info.path, info.version);
         let tmux = local_tmux().unwrap();
-        let at = tmux.prepare("fp-test", "hut_fptest", Some("/tmp"), Some("/bin/sh"), &[]).unwrap();
+        let at = tmux.prepare("fp-test", "hut_fptest", Some("/tmp"), Some("/bin/sh"), &[], &[]).unwrap();
         assert_eq!(at.client, "fp-test/1");
         assert!(tmux_list().unwrap().contains("hut_fptest"));
         tmux_kill(vec!["hut_fptest".into()]).unwrap();

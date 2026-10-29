@@ -16,14 +16,26 @@ if set -q TERM_HUT_SHELL_INTEGRATION; and status is-interactive
         set -e XDG_DATA_DIRS
     end
 
+    # Inside tmux (term.hut's persistent shells) each sequence is wrapped in
+    # a passthrough envelope so it reaches term.hut instead of stopping at
+    # tmux, after a sequence that makes tmux draw what came before it first:
+    # an erase-below from the hooks, a region reset between cursor
+    # save/restore from the prompt. As the snippet in ui/src/terminals.js.
     function __th_si_osc
-        printf '\e]%s\a' $argv[1]
+        if set -q TMUX
+            set -l pre '\e[J'
+            set -q argv[2]; and set pre $argv[2]
+            printf $pre'\ePtmux;\e\e]%s\a\e\\\\' $argv[1]
+        else
+            printf '\e]%s\a' $argv[1]
+        end
     end
 
     # fish 4 marks its own prompts and commands (133 A, C, D): only the cwd
-    # and the end-of-prompt mark are ours to add there.
+    # and the end-of-prompt mark are ours to add there. Not inside tmux,
+    # which keeps fish's own marks to itself.
     set -l major (string split . -- $version)[1]
-    if test "$major" -lt 4
+    if test "$major" -lt 4; or set -q TMUX
         function __th_si_preexec --on-event fish_preexec
             set -g __th_si_ran 1
             __th_si_osc '133;C'
@@ -52,7 +64,7 @@ if set -q TERM_HUT_SHELL_INTEGRATION; and status is-interactive
         functions -c fish_prompt __th_si_user_prompt
         function fish_prompt
             __th_si_user_prompt
-            __th_si_osc '133;B'
+            __th_si_osc '133;B' '\e7\e[r\e8'
         end
     end
 end

@@ -13,7 +13,19 @@ unset __th_si_f
 
 # A prompt that already marks itself is left alone.
 if [[ -n $__th_si_on && $- == *i* && $PS1 != *133\;* && $PROMPT_COMMAND != *133\;* ]]; then
-  __th_si_osc() { builtin printf '\e]%s\a' "$1"; }
+  # Inside tmux (term.hut's persistent shells) each sequence is wrapped in a
+  # passthrough envelope so it reaches term.hut instead of stopping at tmux,
+  # after an erase-below that makes tmux draw what came before it first (a
+  # passthrough otherwise overtakes the output it follows). The prompt's B
+  # uses a region reset between cursor save/restore instead, which erases
+  # nothing. As the snippet in ui/src/terminals.js does.
+  if [[ -n ${TMUX-} ]]; then
+    __th_si_osc() { builtin printf '\e[J\ePtmux;\e\e]%s\a\e\\' "$1"; }
+    __th_si_b='\[\e7\e[r\e8\ePtmux;\e\e]133;B\a\e\\\]'
+  else
+    __th_si_osc() { builtin printf '\e]%s\a' "$1"; }
+    __th_si_b='\[\e]133;B\a\]'
+  fi
   __th_si_ran=0
   # Set as the prompt is finished (__th_si_prompt, last in PROMPT_COMMAND)
   # and cleared by the first thing that runs after it, so the DEBUG trap
@@ -36,7 +48,7 @@ if [[ -n $__th_si_on && $- == *i* && $PS1 != *133\;* && $PROMPT_COMMAND != *133\
     __th_si_osc '133;A'
   }
   __th_si_prompt() {
-    [[ $PS1 == *'133;B'* ]] || PS1="$PS1"'\[\e]133;B\a\]'
+    [[ $PS1 == *'133;B'* ]] || PS1="$PS1$__th_si_b"
     __th_si_ready=1
   }
   # First, to see the command's status; last, to mark the prompt the

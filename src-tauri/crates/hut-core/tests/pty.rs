@@ -330,6 +330,56 @@ fn a_tmux_pane_uses_the_shells_layout() {
     p.kill("t1");
 }
 
+/// Shell integration (Spaces #32): a NEW window's shell starts integrated,
+/// and its OSC 133 / OSC 7 reach the pty through tmux (wrapped in
+/// passthrough by the scripts). zsh, so skipped where there is none.
+#[test]
+fn a_new_tmux_window_runs_the_integrated_shell() {
+    let Some(zsh) = ["/bin/zsh", "/usr/bin/zsh"].into_iter().find(|p| Path::new(p).is_file()) else {
+        eprintln!("skipped: zsh is not installed");
+        return;
+    };
+    let srv = Server::new("integrated");
+    std::fs::write(srv.home.join(".zshrc"), "PS1='zsh$ '\necho rc-ran-$((40+2))\n").unwrap();
+    let scripts = TempDir::new("si-tmux");
+    let (p, rec) = ptys(Some(&srv));
+    let home = srv.home.path().to_string_lossy().into_owned();
+    let integrated = |id: &str| SpawnPty {
+        shell: Some(zsh.into()),
+        env: vec![("HOME".into(), home.clone())],
+        integration: Some(scripts.path().to_path_buf()),
+        ..req(id, pane("hut_sh_si"))
+    };
+    let gen = p.spawn(integrated("t1")).unwrap();
+    assert!(saw(&rec, "t1", gen, "rc-ran-42"), "the user's .zshrc didn't run: {:?}", output(&rec, "t1", gen));
+    // The first prompt is drawn before the client attaches (new-session
+    // -d), and a passthrough with no client to pass to is dropped: the
+    // marks are looked for from the next prompt on.
+    run(&p, "t1", "echo ready-$((1+1))");
+    assert!(saw(&rec, "t1", gen, "ready-2"), "{:?}", output(&rec, "t1", gen));
+    assert!(saw(&rec, "t1", gen, "\x1b]133;A\x07"), "no OSC 133;A: {:?}", output(&rec, "t1", gen));
+    assert!(saw(&rec, "t1", gen, "\x1b]7;file://"), "no OSC 7: {:?}", output(&rec, "t1", gen));
+    run(&p, "t1", "false");
+    assert!(saw(&rec, "t1", gen, "\x1b]133;D;1\x07"), "{:?}", output(&rec, "t1", gen));
+
+    // A pane whose window is already there keeps the shell it has: one
+    // started without integration stays without it on a reattach that asks.
+    let plain = SpawnPty {
+        shell: Some(zsh.into()),
+        env: vec![("HOME".into(), home.clone())],
+        ..req("t2", pane("hut_sh_plain"))
+    };
+    let gen2 = p.spawn(plain).unwrap();
+    assert!(saw(&rec, "t2", gen2, "rc-ran-42"), "{:?}", output(&rec, "t2", gen2));
+    p.kill("t2");
+    let gen2 = p.spawn(SpawnPty { tmux: pane("hut_sh_plain"), ..integrated("t2") }).unwrap();
+    run(&p, "t2", "echo again-$((2+2))");
+    assert!(saw(&rec, "t2", gen2, "again-4"), "{:?}", output(&rec, "t2", gen2));
+    assert!(!output(&rec, "t2", gen2).contains("133;"), "{:?}", output(&rec, "t2", gen2));
+    p.kill("t1");
+    p.kill("t2");
+}
+
 /// Launched from Finder, term.hut has no locale, and tmux without one
 /// prints the tab in a `-F` format as `_` — the first pane then failed with
 /// `tmux new-window printed "@24_3\n"`.

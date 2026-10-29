@@ -606,6 +606,23 @@ pub fn write_conf(home: &Path, style: &TmuxStyle, tmux_bin: &str, version: &str)
     Ok(path)
 }
 
+/// The tail of a `new-session` / `new-window` that creates a pane's window:
+/// its variables (`-e`, on the window, since the server outlives the spawn),
+/// its directory (`-c`), and last the shell `command` it starts, when there
+/// is one. tmux execs a command of more than one word directly, with no
+/// `sh -c` in between, so nothing in it is ever re-parsed.
+pub fn window_args(args: &mut Vec<String>, env: &[(String, String)], cwd: Option<&str>, command: &[String]) {
+    for (k, v) in env {
+        args.push("-e".into());
+        args.push(format!("{k}={v}"));
+    }
+    if let Some(dir) = cwd {
+        args.push("-c".into());
+        args.push(dir.into());
+    }
+    args.extend(command.iter().cloned());
+}
+
 /// The client's argv, after the binary: attach the pane's grouped session
 /// (creating it in the project's group the first time) and pin it to the
 /// pane's window, by id — `=<client>:@<n>` selects that window in the
@@ -840,6 +857,11 @@ impl Tmux {
     /// `$SHELL`, no IDE port), so the shell is pinned as `default-shell` and
     /// the variables go on the window itself (`-e`) rather than being
     /// inherited.
+    ///
+    /// `command` is the shell a NEW window starts, argv and all (the shell
+    /// integration's, see `shell_integration::tmux_command`); empty leaves
+    /// it to tmux's default-shell as a login shell. A window that already
+    /// exists keeps the shell it has.
     pub fn prepare(
         &self,
         project: &str,
@@ -847,22 +869,14 @@ impl Tmux {
         cwd: Option<&str>,
         shell: Option<&str>,
         env: &[(String, String)],
+        command: &[String],
     ) -> Result<Attach, CoreError> {
         check_project(project)?;
         check_session(session)?;
         let cwd = cwd.filter(|s| !s.is_empty());
         let shell = shell.filter(|s| !s.is_empty());
         let exact = format!("={project}");
-        let with_env = |args: &mut Vec<String>| {
-            for (k, v) in env {
-                args.push("-e".into());
-                args.push(format!("{k}={v}"));
-            }
-            if let Some(dir) = cwd {
-                args.push("-c".into());
-                args.push(dir.into());
-            }
-        };
+        let with_env = |args: &mut Vec<String>| window_args(args, env, cwd, command);
         if self.run(&["has-session", "-t", &exact]).is_err() {
             // May start the server, which reads `$SHELL` for its default
             // shell: hand it the resolved one.
@@ -986,8 +1000,8 @@ pub struct SpawnPty {
     /// The tmux window to attach, or None for a plain login shell.
     pub tmux: Option<TmuxPane>,
     /// The shell-integration scripts' directory (`shell_integration::dir`),
-    /// or None for none. Only a plain login shell is integrated: a tmux
-    /// pane's shell is the server's to start.
+    /// or None for none. A tmux pane's shell gets it only when its window
+    /// is new: an existing window keeps the shell it started with.
     pub integration: Option<PathBuf>,
 }
 
@@ -1182,34 +1196,39 @@ impl Ptys {
             .or_else(|| std::env::var("SHELL").ok().filter(|s| !s.is_empty()))
             .unwrap_or_else(|| "/bin/sh".into());
         let cwd = req.cwd.as_deref().filter(|s| !s.is_empty());
-        let mut integration = crate::shell_integration::Launch { args: vec![], env: vec![] };
+        // What the shell's environment will hold: the request's variables
+        // over ours. Scripts that can't be written leave the shell as it was.
+        let getenv = |k: &str| {
+            let ours = || std::env::var(k).ok();
+            req.env.iter().rev().find(|(n, _)| n == k).map(|(_, v)| v.clone()).or_else(ours)
+        };
+        let dir = req.integration.as_deref().filter(|d| crate::shell_integration::install(d).is_ok());
+        let launch = crate::shell_integration::launch(&shell, dir, getenv);
+        // The variables that only the shell itself needs (on a tmux pane,
+        // they go on its window instead).
+        let mut shell_env: &[(String, String)] = &launch.env;
         let mut cmd = match tmux {
             Some((tmux, pane)) => {
                 // Project session and window first, so the client has
-                // something to pin itself to.
-                let attach = tmux.prepare(&pane.project, &pane.session, cwd, Some(&shell), &req.env)?;
+                // something to pin itself to. A new window starts the
+                // integrated shell (its variables in the argv, see
+                // tmux_command); an existing one keeps the one it has.
+                let command = crate::shell_integration::tmux_command(&shell, &launch);
+                let attach = tmux.prepare(&pane.project, &pane.session, cwd, Some(&shell), &req.env, &command)?;
                 let mut cmd = tmux.client(&pane.project, &attach)?;
                 cmd.env("SHELL", &shell);
+                shell_env = &[];
                 cmd
             }
             None => {
                 let mut cmd = CommandBuilder::new(&shell);
-                // What the shell's environment will hold: the request's
-                // variables over ours.
-                let getenv = |k: &str| {
-                    let ours = || std::env::var(k).ok();
-                    req.env.iter().rev().find(|(n, _)| n == k).map(|(_, v)| v.clone()).or_else(ours)
-                };
-                // Scripts that can't be written leave the shell as it was.
-                let dir = req.integration.as_deref().filter(|d| crate::shell_integration::install(d).is_ok());
-                integration = crate::shell_integration::launch(&shell, dir, getenv);
-                cmd.args(&integration.args);
+                cmd.args(&launch.args);
                 cmd
             }
         };
         cmd.env("TERM", "xterm-256color");
         cmd.env("TERM_PROGRAM", "term.hut");
-        for (k, v) in req.env.iter().chain(&integration.env) {
+        for (k, v) in req.env.iter().chain(shell_env) {
             cmd.env(k, v);
         }
         match cwd {
@@ -1359,6 +1378,47 @@ mod sessions_tests {
         assert_eq!((s[1].pid, s[1].activity, s[1].clients, s[1].command.as_deref()), (None, None, 0, None));
         assert_eq!(s[1].title, None);
         assert_eq!(s[1].cwd.as_deref(), Some("/tmp/a\tb"));
+    }
+
+    /// A new window carries the integrated shell's variables and argv:
+    /// variables and directory as options, the command last, word by word.
+    #[test]
+    fn window_args_carry_the_integrated_shell() {
+        let dir = std::path::Path::new("/h/.term-hut/shell-integration");
+        let launch = crate::shell_integration::launch("/bin/zsh", Some(dir), |_| None);
+        let command = crate::shell_integration::tmux_command("/bin/zsh", &launch);
+        let env = vec![("LANG".to_string(), "en_US.UTF-8".to_string())];
+        let mut args: Vec<String> = ["new-window", "-d", "-n", "hut_sh_a"].map(String::from).to_vec();
+        window_args(&mut args, &env, Some("/w"), &command);
+        assert_eq!(
+            args,
+            [
+                "new-window",
+                "-d",
+                "-n",
+                "hut_sh_a",
+                "-e",
+                "LANG=en_US.UTF-8",
+                "-c",
+                "/w",
+                "/usr/bin/env",
+                "TERM_HUT_SHELL_INTEGRATION=/h/.term-hut/shell-integration",
+                "ZDOTDIR=/h/.term-hut/shell-integration/zsh",
+                "/bin/zsh",
+                "-l",
+            ]
+        );
+    }
+
+    /// Off (or an unknown shell), a new window is what it always was:
+    /// tmux's default-shell, no command of ours.
+    #[test]
+    fn window_args_without_integration_leave_the_shell_to_tmux() {
+        let launch = crate::shell_integration::launch("/bin/zsh", None, |_| None);
+        assert!(crate::shell_integration::tmux_command("/bin/zsh", &launch).is_empty());
+        let mut args: Vec<String> = vec!["new-window".into()];
+        window_args(&mut args, &[], None, &[]);
+        assert_eq!(args, ["new-window"]);
     }
 
     /// The format asks for what the parser reads, the title before the cwd
