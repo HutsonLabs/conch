@@ -24,6 +24,9 @@ run() { # run NAME CMD...
   rm -f "$log"
 }
 run "ui unit" bun test ui/test
-run "ui e2e" bun test ui/e2e
+# A fresh worktree has no ui/e2e/node_modules; without them the e2e suites skip
+# and "pass" with 0 tests. Install them, and make a missing browser fail.
+[[ -d ui/e2e/node_modules ]] || (cd ui/e2e && bun install --frozen-lockfile >/dev/null && bunx playwright-core install chromium-headless-shell >/dev/null)
+HUT_E2E_REQUIRED=1 run "ui e2e" bun test ui/e2e
 [[ $rust == yes ]] && run "cargo test" cargo test --manifest-path src-tauri/Cargo.toml --workspace --quiet
 echo "check: all green"
