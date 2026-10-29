@@ -985,6 +985,10 @@ pub struct SpawnPty {
     pub env: Vec<(String, String)>,
     /// The tmux window to attach, or None for a plain login shell.
     pub tmux: Option<TmuxPane>,
+    /// The shell-integration scripts' directory (`shell_integration::dir`),
+    /// or None for none. Only a plain login shell is integrated: a tmux
+    /// pane's shell is the server's to start.
+    pub integration: Option<PathBuf>,
 }
 
 /// Grace the process groups get to honor SIGHUP before SIGTERM, and then
@@ -1178,6 +1182,7 @@ impl Ptys {
             .or_else(|| std::env::var("SHELL").ok().filter(|s| !s.is_empty()))
             .unwrap_or_else(|| "/bin/sh".into());
         let cwd = req.cwd.as_deref().filter(|s| !s.is_empty());
+        let mut integration = crate::shell_integration::Launch { args: vec![], env: vec![] };
         let mut cmd = match tmux {
             Some((tmux, pane)) => {
                 // Project session and window first, so the client has
@@ -1189,13 +1194,22 @@ impl Ptys {
             }
             None => {
                 let mut cmd = CommandBuilder::new(&shell);
-                cmd.arg("-l");
+                // What the shell's environment will hold: the request's
+                // variables over ours.
+                let getenv = |k: &str| {
+                    let ours = || std::env::var(k).ok();
+                    req.env.iter().rev().find(|(n, _)| n == k).map(|(_, v)| v.clone()).or_else(ours)
+                };
+                // Scripts that can't be written leave the shell as it was.
+                let dir = req.integration.as_deref().filter(|d| crate::shell_integration::install(d).is_ok());
+                integration = crate::shell_integration::launch(&shell, dir, getenv);
+                cmd.args(&integration.args);
                 cmd
             }
         };
         cmd.env("TERM", "xterm-256color");
         cmd.env("TERM_PROGRAM", "term.hut");
-        for (k, v) in &req.env {
+        for (k, v) in req.env.iter().chain(&integration.env) {
             cmd.env(k, v);
         }
         match cwd {

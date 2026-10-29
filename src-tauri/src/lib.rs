@@ -499,6 +499,7 @@ pub(crate) fn pty_spawn_impl(
             // `session` is None whenever tmux is unavailable or the caller opted
             // out, which is what puts the pane back on the plain-login-shell
             // path with Tier 1 catching the fall.
+            let mut integration_env: Vec<(String, String)> = Vec::new();
             let mut cmd = match session.as_deref() {
                 Some(name) => {
                     // Checked again here even though the frontend checks: this is
@@ -529,11 +530,18 @@ pub(crate) fn pty_spawn_impl(
                     cmd
                 }
                 None => {
+                    // A login shell, with OSC 133/7 shell integration unless
+                    // the setting is off (shells::plain_launch).
+                    let launch = shells::plain_launch(&shell);
                     let mut cmd = disclaim::session_command(std::ffi::OsStr::new(&shell));
-                    cmd.args(["-l"]);
+                    cmd.args(&launch.args);
+                    integration_env = launch.env;
                     cmd
                 }
             };
+            for (k, v) in &integration_env {
+                cmd.env(k, v);
+            }
             cmd.env("TERM", "xterm-256color");
             cmd.env("TERM_PROGRAM", "term.hut");
             if let Some(l) = &lang {
@@ -2975,6 +2983,8 @@ pub fn run() {
             shells::tmux_probe,
             #[cfg(desktop)]
             shells::tmux_style,
+            #[cfg(desktop)]
+            shells::shell_integration,
             #[cfg(desktop)]
             shells::tmux_list,
             #[cfg(desktop)]

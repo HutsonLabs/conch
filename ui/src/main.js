@@ -74,6 +74,7 @@ import { ensureFontLoaded, loadBundledFonts } from "./fontloader.js";
 import { openSettings } from "./settingsModal.js";
 import { initRemoteUi } from "./remoteUi.js";
 import { maybeOfferTmux } from "./tmuxOfferUi.js";
+import { syncShellIntegration } from "./shellIntegration.js";
 import { initQuickTerminal } from "./quickSync.js";
 import { initNotch } from "./notchSync.js";
 import { applyTheme, resolveTheme, loadCatalog } from "./themes.js";
@@ -446,6 +447,17 @@ async function bootstrap() {
   // a reap that landed after the first spawn would kill the tab we had just
   // opened.
   await invoke("reap_orphans").catch(() => {});
+  // The Shell integration setting, which the spawn reads in the backend:
+  // there before the first shell starts, and kept current after.
+  if (!isMobile) {
+    await syncShellIntegration({
+      invoke,
+      enabled: () => settings().shellIntegration,
+      onChange: (fn) => onSettingsChange((changed) => {
+        if ("shellIntegration" in changed) fn();
+      }),
+    }).ready;
+  }
   // Async anchor listeners (setAnchor and friends) fail silently otherwise —
   // a swallowed throw there is how a workspace switch half-happens.
   window.addEventListener("unhandledrejection", (e) =>

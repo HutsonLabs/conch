@@ -150,6 +150,7 @@ fn req(term_id: &str, tmux: Option<TmuxPane>) -> SpawnPty {
         shell: Some("/bin/sh".into()),
         env: vec![],
         tmux,
+        integration: None,
     }
 }
 

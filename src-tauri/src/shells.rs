@@ -258,6 +258,34 @@ pub fn tmux_style(style: TmuxStyle) -> Result<(), String> {
     tmux.reload().map_err(|e| e.to_string())
 }
 
+// --- Shell integration: OSC 133 / OSC 7 for plain shells -------------------
+
+/// The `shellIntegration` setting, as the page last sent it (at launch,
+/// before the first spawn, and on every change). On until told otherwise.
+static SHELL_INTEGRATION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Turn shell integration (hut_core::shell_integration) on or off for the
+/// plain login shells spawned from now on. A shell already running keeps
+/// what it started with.
+#[tauri::command]
+pub fn shell_integration(enabled: bool) {
+    SHELL_INTEGRATION.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// How a plain local login shell starts: integrated when the setting is on
+/// and the scripts could be written under `$HOME/.term-hut`, `-l` and
+/// nothing more otherwise. Not under Flatpak, where the shell runs on the
+/// host and the sandbox's `$HOME` and environment aren't its.
+pub fn plain_launch(shell: &str) -> hut_core::shell_integration::Launch {
+    use hut_core::shell_integration as si;
+    let dir = if SHELL_INTEGRATION.load(std::sync::atomic::Ordering::Relaxed) && !crate::hostspawn::under_flatpak() {
+        home().ok().map(|h| si::dir(&h)).filter(|d| si::install(d).is_ok())
+    } else {
+        None
+    };
+    si::launch(shell, dir.as_deref(), |k| std::env::var(k).ok())
+}
+
 // --- Windows: list, kill, prepare ------------------------------------------
 
 /// Every window on our server, raw (hut_core::pty::Tmux::list's format).
