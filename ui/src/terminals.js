@@ -56,6 +56,7 @@ import { setLigatures } from "./termLigatures.js";
 import { createSecureInput } from "./secureInput.js";
 import { BLOCK_LINES, BLOCK_CHARS, tailLines } from "./termAsk.js";
 import { cleanTitle } from "./termTitle.js";
+import { makeLabel, labelledTitle, editValue, packLabels, unpackLabel } from "./tabLabel.js";
 import { makeResizeGate } from "./ptyResize.js";
 import {
   createTmuxStream, createTmuxSync, splitTitle, exactOutput, resizeLikeTmux, repaintedAway, REFRESH_KEY, CLAIM_KEY,
@@ -532,7 +533,13 @@ function saveTrees() {
   if (anchorKey === undefined) return;
   const all = { ...(getUiState().termSplits || {}) };
   all[treeKey()] = tabs.map((t) => serialize(t.tree));
-  saveUiState({ termSplits: all });
+  // Renames (tabLabel.js) ride beside the trees, index for index — in their
+  // own key, so the trees' format (which the orphan sweep reads) is unchanged.
+  const names = { ...(getUiState().termTabLabels || {}) };
+  const packed = packLabels(tabs.map((t) => t.label));
+  if (packed) names[treeKey()] = packed;
+  else delete names[treeKey()];
+  saveUiState({ termSplits: all, termTabLabels: names });
 }
 
 // --- Tab strip ---
@@ -549,7 +556,10 @@ function renderStrip() {
     // shell hides the terminal, the way the pane's own × did.
     tabs.map((t) => ({
       id: t.tid,
-      title: focusedPaneOf(t)?.title ?? `Shell ${t.n}`,
+      title: tabTitle(t),
+      // The panels dress the auto title themselves (an agent's name first).
+      auto: autoTitle(t),
+      label: t.label,
       subtitle: t.panes.size > 1 ? `${t.panes.size} splits` : undefined,
       closable: tabs.length > 1 || panelsEnabled(),
       // Stable across restarts — the tab's first shell key — so the panels
@@ -582,6 +592,48 @@ function setProgress(pane, progress) {
   pane.progress = progress;
   renderStrip();
 }
+
+// --- Tab rename (#23, tabLabel.js) ---
+// Per tab: a pinned name the shell's OSC titles can't move, or a prefix ahead
+// of them. The panes keep their own titles either way; only the tab's label
+// is dressed.
+
+const autoTitle = (t) => focusedPaneOf(t)?.title ?? `Shell ${t.n}`;
+const tabTitle = (t) => labelledTitle(autoTitle(t), t.label);
+
+function setTabLabel(tab, label) {
+  tab.label = label;
+  renderStrip();
+  saveTrees();
+}
+
+/// Edit `tid`'s name ("name") or prefix ("prefix") in place on its tab, or
+/// drop the rename ("reset"). An emptied field is a reset too.
+function renameTab(tid, mode) {
+  const tab = tabs.find((t) => t.tid === tid) ?? active;
+  if (!tab) return;
+  if (mode === "reset") return setTabLabel(tab, null);
+  const value = editValue(mode, tab.label, tabTitle(tab));
+  const commit = (text) => {
+    setTabLabel(tab, makeLabel(mode, text));
+    if (tab === active) focusedPaneOf(tab)?.term.focus();
+  };
+  // A first name starts from the label as the strip shows it (the panels may
+  // show an agent's name there), so leave `value` to the strip.
+  const fresh = mode === "name" && tab.label?.mode !== "name";
+  if (strip.beginRename(tab.tid, commit, { value: fresh ? undefined : value, empty: true })) return;
+  // A lone tab's strip isn't on screen to edit in: ask instead.
+  const text = window.prompt(mode === "name" ? "Tab name (empty: automatic)" : "Tab prefix (empty: none)", value);
+  if (text != null && text.trim() !== value) commit(text);
+}
+
+/// The tab's right-click rows (the panels put theirs below).
+const tabMenu = (tid) => [
+  { label: "Rename the tab…", run: () => renameTab(tid, "name") },
+  { label: "Set a prefix on the tab…", run: () => renameTab(tid, "prefix") },
+  { label: "Use the automatic title", disabled: !tabs.find((t) => t.tid === tid)?.label,
+    run: () => renameTab(tid, "reset") },
+];
 
 // --- WebGL hand-off ---
 
@@ -2496,8 +2548,9 @@ function activate(tab) {
 /// partial tree.
 ///
 /// `seen` is the cross-tab duplicate-key guard (see splitTree.deserialize);
-/// restoreTabs passes one Set for a whole workspace.
-export async function newTab(treeData = null, { seen } = {}) {
+/// restoreTabs passes one Set for a whole workspace, and each tab's persisted
+/// rename as `label`.
+export async function newTab(treeData = null, { seen, label = null } = {}) {
   if (totalShells() >= MAX_SHELLS) return null;
   const epoch = anchorEpoch;
   const tn = ++tabSeq;
@@ -2509,7 +2562,7 @@ export async function newTab(treeData = null, { seen } = {}) {
   stackEl().appendChild(host);
   if (panelsEnabled()) (hostResize ??= new ResizeObserver(scheduleFit)).observe(host);
   const tab = { tid: `tab${tn}`, n: tn, host, tree: null, panes: new Map(),
-    focus: null, divs: [], cast: null };
+    focus: null, divs: [], cast: null, label };
 
   // A restored tree carries its own keys; only a fresh tab mints one.
   let tree = treeData ? deserialize(treeData, seen ?? new Set()) : null;
@@ -2910,10 +2963,12 @@ async function restoreTabs(epoch) {
   // One `seen` set for the whole workspace: duplicate pane keys must be
   // rejected across tabs, because the backend's session map is not per-tab.
   const seen = new Set();
-  for (const data of list) {
+  // Renames are stored index for index with the trees (saveTrees).
+  const labels = list === stored ? getUiState().termTabLabels?.[treeKey()] : null;
+  for (const [i, data] of list.entries()) {
     if (epoch !== anchorEpoch) return; // a newer switch owns the pane now
     if (totalShells() >= MAX_SHELLS) break;
-    await newTab(data, { seen });
+    await newTab(data, { seen, label: Array.isArray(labels) ? unpackLabel(labels[i]) : null });
   }
   if (epoch !== anchorEpoch) return;
   if (!tabs.length) await newTab();
@@ -3112,6 +3167,11 @@ export function initTerminals() {
   if (panelsEnabled() || isMobile) setInterval(pollCommands, COMMAND_POLL_MS);
   // The strip rides in the header, between the title and the new-tab button,
   // instead of on its own row under it.
+  // Rename: double-click / F2, the tab's right-click, the palette's rows
+  // (keys.js sends term-tab-rename). The phone renames its own way
+  // (mobileStore.js tabNames).
+  const rename = isMobile ? {} : { onRename: (tid) => renameTab(tid, "name"), menu: tabMenu };
+  if (!isMobile) window.addEventListener("term-tab-rename", (e) => renameTab(active?.tid, e.detail));
   strip = panelsEnabled()
     ? ownerStrip("term", {
         onSelect: selectTab,
@@ -3119,10 +3179,13 @@ export function initTerminals() {
         focus: () => focusedPaneOf(active)?.term.focus(),
         hostOf: (tid) => tabs.find((t) => t.tid === tid)?.host ?? null,
         newTab: () => newTab(),
+        ...rename,
       })
     : new TabStrip("terminal-pane", {
         onSelect: selectTab,
         onClose: closeTab,
+        onRename: rename.onRename,
+        onMenu: rename.menu && ((tid, ev) => showMenu(ev.clientX, ev.clientY, tabMenu(tid))),
         mount: {
           parent: paneHeader(),
           before: document.getElementById("term-new"),
