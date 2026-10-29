@@ -4,7 +4,7 @@
 // only place in the module where an off-by-one would be silent.
 import { test, expect } from "bun:test";
 import {
-  previewKind, osOwns, dualView, isMarkdown, opensAsSource, mimeFor, hexDump, HEX_LIMIT, readsText, viewLabel,
+  previewKind, osOwns, dualView, isMarkdown, opensAsSource, mimeFor, hexDump, HEX_LIMIT, readsText, viewLabel, readOnlyPath,
 } from "../src/preview.js";
 
 test("known binary formats route to their viewer", () => {
@@ -182,4 +182,19 @@ test("a .bpmn file opens as the diagram, with its XML behind the toggle", () => 
   expect(mimeFor("order.bpmn")).toBe("application/xml");
   // It's ours to edit, never the OS's to open.
   expect(osOwns("order.bpmn")).toBe(false);
+});
+
+test("a Claude Code session log opens as its transcript, with the raw JSON behind the toggle", () => {
+  const log = "/Users/ada/.claude/projects/-Users-ada-src-orbit/5f0c8a2e-3b1d-4e6a-9c7f-2d8e1a4b6c90.jsonl";
+  expect(previewKind(log)).toBe("transcript");
+  expect(previewKind(log, { gui: false })).toBe("transcript");
+  expect(dualView(log)).toBe("transcript");
+  expect(readsText("transcript")).toBe(true);
+  expect(viewLabel("transcript")).toBe("the transcript");
+  // A log is never written to, from either side of the toggle.
+  expect(readOnlyPath(log)).toBe(true);
+  expect(readOnlyPath("/Users/ada/src/orbit/events.jsonl")).toBe(false);
+  // Any other .jsonl is just text.
+  expect(previewKind("/Users/ada/src/orbit/events.jsonl")).toBe(null);
+  expect(dualView("/Users/ada/src/orbit/events.jsonl")).toBe(null);
 });

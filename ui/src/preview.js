@@ -7,6 +7,9 @@
 //   media     mp4/webm/mp3/wav/… — same, through <video>/<audio>
 //   notebook  .ipynb, rendered from its JSON with the app's markdown +
 //             highlighter, so a notebook reads instead of showing raw cells
+//   transcript  a Claude Code session log (~/.claude/projects/…/*.jsonl),
+//             its turns drawn as a conversation by claudeLogView.js; the
+//             toggle shows the raw JSON, read-only too (readOnlyPath)
 //   drawing   .excalidraw, in excali-rust's <excali-editor>
 //             (excalidrawEditor.js, ui/vendor/excali) — a drawing you edit,
 //             and the only drawing view there is: when the module fails to
@@ -33,6 +36,9 @@ import { div, el, mkBtn } from "./dom.js";
 import { humanSize } from "./treeMeta.js";
 import { renderMarkdown } from "./markdown.js";
 import { highlightInto } from "./codeBlocks.js";
+import { isClaudeLog } from "./claudeLog.js";
+import { renderClaudeLog } from "./claudeLogView.js";
+import { branchAction, branchSpecOfLog } from "./claudeBranch.js";
 // The drawing editor is loaded on demand too (excalidrawEditor.js imports its
 // ~1.5 MB module the first time a drawing opens).
 // Loaded on demand: the bpmn-js bundle is 586 KB, and most sessions never open
@@ -122,6 +128,7 @@ const viewFor = (ext) => TYPES[ext]?.[0] ?? null;
 /// Which viewer owns `path`, or null when the editor should just read it as
 /// text. `gui` false (a browser client) claims PDFs too — see the header.
 export function previewKind(path, { gui = true } = {}) {
+  if (isClaudeLog(path)) return "transcript"; // by where it lives, not its extension
   const ext = extOf(path);
   if (SOURCE_FIRST.has(ext)) return null; // opens as code; the toggle renders it
   const kind = viewFor(ext);
@@ -148,6 +155,7 @@ export const isMarkdown = (path) => MARKDOWN_EXTS.has(extOf(path));
 /// view exists but the header doesn't offer it. editor.js's header toggle
 /// flips the open tab between them in place.
 export function dualView(path) {
+  if (isClaudeLog(path)) return "transcript";
   const ext = extOf(path);
   if (MARKDOWN_EXTS.has(ext)) return null; // rendered by chord only, never by the toggle
   if (!SOURCE_FIRST.has(ext) && !TEXT_BACKED.has(ext)) return null;
@@ -172,8 +180,13 @@ export const isPreviewable = (path, opts) => previewKind(path, opts) !== null;
 /// Views whose payload is text rather than bytes. editor.js reads this to pick
 /// fs_read_text over fs_read_bytes — a notebook, a scene, a document and a
 /// page are all text that happens to render.
-const TEXT_VIEWS = new Set(["notebook", "drawing", "markdown", "html", "bpmn"]);
+const TEXT_VIEWS = new Set(["notebook", "drawing", "markdown", "html", "bpmn", "transcript"]);
 export const readsText = (view) => TEXT_VIEWS.has(view);
+
+/// Files the editor never writes, from either side of the toggle: a session
+/// log is the CLI's record of what happened, so its raw JSON opens read-only
+/// too (editor.js buildFileState).
+export const readOnlyPath = (path) => isClaudeLog(path);
 
 /// What the header toggle calls a view, in a sentence that reads "Show ___".
 /// No markdown row: the toggle never sees a markdown tab any more (dualView
@@ -184,6 +197,7 @@ const VIEW_LABELS = {
   drawing: "the drawing",
   html: "the rendered page",
   bpmn: "the diagram",
+  transcript: "the transcript",
 };
 export const viewLabel = (view) => VIEW_LABELS[view] ?? "the rendered view";
 
@@ -493,6 +507,20 @@ export function renderPreview(host, tab, payload, actions = [], hooks = {}) {
     const doc = div("preview-doc");
     renderMarkdown(doc, payload.text ?? "");
     body.appendChild(doc);
+  } else if (tab.view === "transcript") {
+    // Read-only like the markdown view: no save hook. payload.turn opens it
+    // at a search hit; the view's reveal goes to hooks.transcript for the
+    // next one. The header's one action of its own is "Branch in split"
+    // (claudeBranch.js): a new claude process, `--resume <id>
+    // --fork-session`, started by hooks.branch — this log is only read.
+    disposeView = renderClaudeLog(body, payload.text ?? "", {
+      turn: payload.turn ?? null,
+      truncated: payload.truncated ?? null,
+      onReady: (live) => {
+        hooks.transcript?.(live);
+        if (hooks.branch) onActions([branchAction(branchSpecOfLog(tab.path, live.log), hooks.branch)]);
+      },
+    });
   } else if (tab.view === "html") {
     body.classList.add("preview-fill");
     disposeView = renderHtml(body, tab, payload, onActions);

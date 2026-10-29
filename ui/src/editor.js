@@ -9,7 +9,7 @@ import { invoke, listen } from "./tauri.js";
 import { copyText } from "./clipboard.js";
 import { saveUiState, getUiState } from "./uistate.js";
 import { getSetting, setSettings, onSettingsChange } from "./settings.js";
-import { activePath, activeConn, onAnchorChange } from "./anchors.js";
+import { activePath, activeConn, onAnchorChange, connKey } from "./anchors.js";
 import { showMenu } from "./menu.js";
 import { tildify, div, mkBtn } from "./dom.js";
 import { renderUnifiedDiff, renderHunkDiff } from "./diff.js";
@@ -17,6 +17,7 @@ import { formatBlame, commitTitle } from "./gitFormat.js";
 import { toast, toastCard, choiceDialog, promptDialog, confirmDialog } from "./toast.js";
 import {
   previewKind, osOwns, dualView, isMarkdown, opensAsSource, renderPreview, readsText, viewLabel, assetBase,
+  readOnlyPath,
 } from "./preview.js";
 import { humanSize } from "./treeMeta.js";
 import {
@@ -1564,7 +1565,8 @@ const makeCore = (g) => createEditorCore(bindFx(g, {
     if (tab.conflict) setStatus("changed on disk — reload or keep your edits", "err");
     else if (tab.truncated) {
       setStatus(`read-only — the first ${humanSize(tab.state.doc.length)} of ${humanSize(tab.size)}`, "");
-    } else setStatus(tab.dirty ? "editing…" : "saved", tab.dirty ? "" : "saved");
+    } else if (readOnlyPath(tab.path)) setStatus("read-only", "");
+    else setStatus(tab.dirty ? "editing…" : "saved", tab.dirty ? "" : "saved");
     paintConflict();
     // On open: clear the old buffer's bars, fetch this file's straight away.
     gitGutter.clear();
@@ -1620,7 +1622,7 @@ function buildFileState(tab, text, { cursor, locate } = {}) {
   tab.lastSaved = text;
   tab.state = EditorState.create({
     doc: text,
-    extensions: baseExtensions(lang, !!tab.truncated, usesProseFont(tab.path), tab.path),
+    extensions: baseExtensions(lang, !!tab.truncated || readOnlyPath(tab.path), usesProseFont(tab.path), tab.path),
     selection: { anchor: resolveCaret(text, cursor | 0, locate) },
   });
 }
@@ -1812,6 +1814,7 @@ let disposePreviewFn = null;
 /// Drop the object URLs the preview in the pane is holding.
 function disposePreview() {
   drawingLive = null;
+  transcriptLive = null;
   disposePreviewFn?.();
   disposePreviewFn = null;
 }
@@ -1925,6 +1928,57 @@ async function resolveDrawingConflict(tab, keep) {
   }
 }
 
+// --- Claude Code session logs ----------------------------------------------
+// preview.js's "transcript" view (claudeLogView.js). A long session's log
+// can pass fs_read_text's 12 MB cap, so it is read with fs_read_head at that
+// size instead: the transcript of its first 12 MB, saying where it stops,
+// beats an error.
+
+const CLAUDE_LOG_MAX = 12 * 1024 * 1024;
+
+/// The transcript view in the pane right now ({ tab, reveal, log }), or null.
+let transcriptLive = null;
+
+/// `{ text, truncated }` for a session log; `truncated` is a sentence, or null.
+export async function readClaudeLog(path, conn = null) {
+  const head = await invoke("fs_read_head", { path, max: CLAUDE_LOG_MAX, conn });
+  const truncated = head.truncated
+    ? `Showing the first ${humanSize(head.text.length)} of ${humanSize(head.size)} — the later turns are past what the pane reads.`
+    : null;
+  return { text: head.text, truncated };
+}
+
+/// Open a session log at turn `n` (a search hit): in its transcript, scrolled
+/// there, whether or not the log was already open. A log toggled to its raw
+/// JSON comes back as the transcript.
+export async function openClaudeLogAt(path, n) {
+  useGroup(F);
+  const tab = anyTab(path);
+  if (tab && transcriptLive?.tab === tab) {
+    await openInEditor(path);
+    if (transcriptLive?.tab === tab) transcriptLive.reveal(n);
+    return;
+  }
+  if (!tab) {
+    const fresh = makeTab(path);
+    fresh.turn = n;
+    tabs.push(fresh);
+    F = groupOfTab(fresh);
+    await activateTab(fresh);
+    useGroup(F);
+    rememberOpen();
+    return;
+  }
+  tab.turn = n;
+  await openInEditor(path); // a transcript behind another tab reloads at the turn
+  useGroup(F);
+  if (core.activeTab === tab && tab.kind === "file") {
+    await core.flushSave();
+    useGroup(F);
+    becomePreview(tab, "transcript");
+  }
+}
+
 /// Fetch what `tab.view` needs and paint it. Notebooks are text; everything
 /// else is bytes.
 async function loadPreview(tab) {
@@ -1942,9 +1996,16 @@ async function loadPreview(tab) {
   try {
     // Notebooks, scenes, documents and pages are all text their viewer parses;
     // the rest decode bytes (preview.js owns the list).
-    payload = readsText(tab.view)
-      ? { text: await invoke("fs_read_text", { path: tab.path, conn }) }
-      : { bytes: new Uint8Array(await invoke("fs_read_bytes", { path: tab.path, conn })) };
+    payload = tab.view === "transcript"
+      ? await readClaudeLog(tab.path, conn)
+      : readsText(tab.view)
+        ? { text: await invoke("fs_read_text", { path: tab.path, conn }) }
+        : { bytes: new Uint8Array(await invoke("fs_read_bytes", { path: tab.path, conn })) };
+    // A search hit's turn is used once: the tab reopened later starts at the top.
+    if (tab.turn != null) {
+      payload.turn = tab.turn;
+      delete tab.turn;
+    }
     // A page's relative assets are served by the `hutasset:` scheme, and the
     // scheme serves nothing it wasn't pointed at — one directory per page,
     // granted here, on whichever machine the page is (a server's are read
@@ -1988,6 +2049,26 @@ async function loadPreview(tab) {
       if (tok !== previewToken || core.activeTab !== tab) return;
       setViewActions(list);
     }),
+    // The transcript's way to a later search hit in the same log.
+    ...(tab.view === "transcript"
+      ? {
+        transcript: (live) => inGroup(g, () => {
+          if (tok === previewToken && core.activeTab === tab) transcriptLive = { tab, ...live };
+        }),
+        // "Branch in split": a new claude in a new split (claudeBranchUi.js,
+        // loaded on first click — this module stays clear of the terminals').
+        // The split opens on the machine the terminals are on, which has to
+        // be the one the log (and so the session) is on.
+        branch: (b) => {
+          const host = (c) => (c ? connKey(c) : "");
+          if (host(conn) !== host(activeConn())) {
+            toast("This session is on another machine than the terminal — switch to its project to branch it.", "err");
+            return;
+          }
+          import("./claudeBranchUi.js").then((m) => m.launchBranch(b));
+        },
+      }
+      : {}),
     ...(tab.view === "bpmn"
       ? { save: (contents) => invoke("fs_write_text", { path: tab.path, contents, conn }) }
       : {}),

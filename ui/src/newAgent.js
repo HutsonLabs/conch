@@ -26,6 +26,7 @@ import { showMenuBelow } from "./menu.js";
 import { copyText } from "./clipboard.js";
 import { allAnchors, activeAnchor } from "./anchors.js";
 import { getSetting, setSettings } from "./settings.js";
+import { shq } from "./shq.js";
 
 // The data leg, seamed: bun's suite shares one module
 // registry, so tests inject their own invoke instead of fighting over the
@@ -83,17 +84,10 @@ export const PROMPT_PLACEHOLDER = "what should the agent do?";
 /// Where opening prompts live on the target host (new_agent.rs writes there).
 export const PROMPT_DIR = "~/.term-hut/prompts";
 
-/// Shell-quote one token for the printed line, prettily: bare when it needs
-/// nothing, double quotes with `\`-escapes for `$ ` " \` when it does (the
-/// mockup's `--label "seed audit"`), and a `~/` prefix left outside the quotes
-/// so the shell still expands it (`~/"my dir"` is valid sh).
-export function shq(tok) {
-  const s = String(tok);
-  if (s !== "" && /^[A-Za-z0-9@%_+=:,.\/~-]+$/.test(s)) return s;
-  const dq = (t) => '"' + t.replace(/[$`"\\]/g, (c) => "\\" + c) + '"';
-  if (s.startsWith("~/")) return "~/" + dq(s.slice(2));
-  return dq(s);
-}
+/// Shell-quote one token for the printed line (shq.js, shared with a Claude
+/// branch's command line). Re-exported: the tests and new_agent.rs's
+/// validator are written against this module's spelling.
+export { shq };
 
 /// `<label-slug>` for the prompt-file name: lowercase, [a-z0-9-] only.
 export function labelSlug(label) {

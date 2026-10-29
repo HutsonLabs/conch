@@ -62,6 +62,15 @@ const names = () => getUiState().sessionNames ?? {};
 
 /// Wire the view to its root and the segment's count. Starts the slow poll
 /// for the count straight away.
+/// The Claude session a terminal shows, as the last read matched it:
+/// `{ sessionId, cwd }`, or null when no card for that shell knows one. Read
+/// by a branch (claudeBranchUi.js), which starts a new process; nothing here
+/// reaches the session itself.
+export function claudeOfShell(termId) {
+  const c = cards.find((x) => x.tab?.termId === termId && x.claudeId);
+  return c ? { sessionId: c.claudeId, cwd: c.cwd ?? null } : null;
+}
+
 export function initSessionsView() {
   rootEl = document.getElementById("sessions-root");
   countEl = document.getElementById("sessions-count");
