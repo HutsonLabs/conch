@@ -22,6 +22,7 @@ import { saveActiveFile } from "./editor.js";
 import { toggleFileHistory } from "./localHistoryUi.js";
 import { openAbout } from "./about.js";
 import { invoke, listen, forThisWindow, inApp } from "./tauri.js";
+import { isMobile } from "./platform.js";
 
 const ZOOM_MIN = 50;
 const ZOOM_MAX = 200;
@@ -196,6 +197,15 @@ export const KEYMAP = [
       // The titlebar's More… menu was its pointer way in; off macOS (no app
       // menu) the palette is now.
       { keys: "", label: "About term.hut", run: () => openAbout() },
+      // The config file (configSync.js). Saving it applies it on its own;
+      // Reload is for a file changed where the watcher can't see it (a
+      // synced folder that swaps the directory). Sent as events like Ports,
+      // so the keymap doesn't load the editor's graph for them. No file on
+      // the phone or the iPad, so no rows there.
+      { keys: "", label: "Open config file — ~/.config/term.hut/config.toml", hide: () => isMobile,
+        run: () => window.dispatchEvent(new CustomEvent("config-open")) },
+      { keys: "", label: "Reload config", hide: () => isMobile,
+        run: () => window.dispatchEvent(new CustomEvent("config-reload")) },
     ],
   },
   {

@@ -21,7 +21,9 @@
 // (commandPalette.js) owns "paletteRecent": the ids of the last few commands
 // run from it, most recent first, so they lead the list next time. The Ports
 // card (portsUi.js) owns "portsIgnored": per connection, the processes (or
-// :ports) its "Ignore" silenced.
+// :ports) its "Ignore" silenced. The config file (configSync.js) leaves
+// "configFile" behind: its last-read settings and keybind lines, which boot
+// paints with until the backend reads the file again.
 //
 // Deliberately NOT persisted here: the file-explorer sidebar's open state (it
 // always starts open — a product decision) and the window's size/position

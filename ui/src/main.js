@@ -40,6 +40,7 @@ import {
 } from "./panels.js";
 import { initStartScreen, focusStartScreen } from "./startScreen.js";
 import { initKeys } from "./keys.js";
+import { initConfig } from "./configSync.js";
 import { initEditorTerminal } from "./editorTerminalUi.js";
 import { initRunGutter } from "./runGutterUi.js";
 import { initLspStatus } from "./lspStatusUi.js";
@@ -463,6 +464,7 @@ async function bootstrap() {
   initPanelChrome();
   initStartScreen({ showPanel, quickOpen: () => openQuickOpen() });
   initSettings(); // gear / cmd+, / native menu item, plus live terminal prefs
+  initConfig(); // ~/.config/term.hut/config.toml over the stored settings, live on save
   initTerminals(); // tab strip + xterm stack; the first tab waits for the anchor
   // Remote ports forward to this machine's localhost — on a phone there is
   // nobody there to open them.
