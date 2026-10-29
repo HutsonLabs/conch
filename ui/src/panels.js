@@ -27,6 +27,7 @@ import { showMenu } from "./menu.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import { fileIcon } from "./icons.js";
 import { terminalLook } from "./agentIcons.js";
+import { labelledTitle } from "./tabLabel.js";
 import { isIpad } from "./platform.js";
 
 // The iPad shows one panel of mixed tabs, never two side by side
@@ -123,7 +124,9 @@ function load() {
 // --- The owners' side ---
 
 /// What terminals.js and editor.js build instead of a TabStrip on the
-/// desktop. `cb`: { onSelect(id), onClose(id), focus(), hostOf?(id), newTab? }.
+/// desktop. `cb`: { onSelect(id), onClose(id), focus(), hostOf?(id), newTab?,
+/// onRename?(id) — double-click / F2 on its tab, menu?(id) — rows of its own
+/// atop the tab's right-click menu }.
 /// render() takes the same list a TabStrip does, plus `key` (stable across
 /// restarts) and, for shells, `agent` (the foreground command) / `kind`.
 export function ownerStrip(owner, cb) {
@@ -136,7 +139,12 @@ export function ownerStrip(owner, cb) {
       o.active = activeId == null ? null : String(activeId);
       sync();
     },
-    beginRename() {},
+    // A rename edits the tab where it is shown: in its panel's strip.
+    beginRename(id, commit, opts) {
+      const ref = refOf(owner, id);
+      const fr = frames[panels.indexOf(panelOf(ref))];
+      return fr ? fr.strip.beginRename(ref, commit, opts) : false;
+    },
   };
 }
 
@@ -409,10 +417,15 @@ export function focusedKind() {
 /// agent and a file look the same on every device.
 export function tabLook(owner, it) {
   if (owner === "term") {
-    const look = terminalLook(it.agent, it.title);
+    // A renamed tab (tabLabel.js) also hands over its `auto` title and its
+    // `label`: the agent's name stands in for the auto title, then the rename
+    // dresses whichever won.
+    const auto = it.auto ?? it.title;
+    const look = terminalLook(it.agent, auto);
     // An agent's own title (its task) is more specific than its name; a
     // shell's prompt title is not.
-    const title = look.label && (!it.title || /^Shell \d+$/.test(it.title)) ? look.label : it.title;
+    const named = look.label && (!auto || /^Shell \d+$/.test(auto)) ? look.label : auto;
+    const title = labelledTitle(named, it.label);
     return { title, icon: look.icon, iconColor: look.color, agent: look.agent };
   }
   const name = it.path ? it.path.slice(it.path.lastIndexOf("/") + 1) : it.title;
@@ -463,6 +476,11 @@ function makeFrame(i) {
       owners[o].cb?.onClose(id);
     },
     onMenu: (ref, ev) => tabMenu(ref, ev),
+    // Double-click / F2: the owner's, if it renames (the terminal does).
+    onRename: (ref) => {
+      const [o, id] = split(ref);
+      owners[o].cb?.onRename?.(id);
+    },
   });
   // A click on a frame's empty header still focuses the panel.
   head.addEventListener("mousedown", (e) => {
@@ -479,7 +497,10 @@ function tabMenu(ref, ev) {
   const at = panels.indexOf(p);
   const what = "Move";
   const next = panels.length;
-  const entries = [];
+  // The owner's own rows first (the terminal's rename), then the moves.
+  const [o, id] = split(ref);
+  const entries = [...(owners[o].cb?.menu?.(id) ?? [])];
+  if (entries.length) entries.push("-");
   // One panel (the iPad): nowhere to move a tab to.
   if (MAX_PANELS > 1) entries.push({
     label: next < MAX_PANELS ? `${what} to a new panel ${SLOT_NAMES[next]}` : `${what} to a new panel (four is the most)`,
@@ -494,14 +515,8 @@ function tabMenu(ref, ev) {
       run: () => moveTab(ref, i),
     });
   });
-  if (entries.length) entries.push("-");
-  entries.push({
-    label: "Close the tab",
-    run: () => {
-      const [o, id] = split(ref);
-      owners[o].cb?.onClose(id);
-    },
-  });
+  if (entries.length && entries.at(-1) !== "-") entries.push("-");
+  entries.push({ label: "Close the tab", run: () => owners[o].cb?.onClose(id) });
   showMenu(ev.clientX, ev.clientY, entries);
 }
 

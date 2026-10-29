@@ -3,7 +3,8 @@
 // legacy fallback), their arrangement (order / sizes / stacking, under the
 // "layout" key, owned by layout.js), the terminal's split trees per workspace
 // (termSplits, keyed by anchor path — structure + ratios only, owned by
-// terminals.js; restore spawns fresh shells into the remembered geometry),
+// terminals.js; restore spawns fresh shells into the remembered geometry; its
+// tabs' renames ride beside it in termTabLabels, index for index),
 // and the editor's open file + cursor per
 // workspace (editorFiles, keyed by anchor path) — to localStorage, so the app
 // reopens the way you left it. The editor's full tab set (editorOpen) also
