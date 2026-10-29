@@ -28,7 +28,7 @@ for b in "$@"; do
   echo "merged: $b"
 done
 
-scripts/check.sh
+scripts/check.sh  # CHECK_SKIP_E2E passes through from the environment
 
 git checkout -q main
 git merge -q --ff-only origin/main

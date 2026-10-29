@@ -5,6 +5,7 @@
 #   scripts/check.sh            # ui unit + e2e; cargo test --workspace if src-tauri/ differs from origin/main
 #   scripts/check.sh --rust     # force the cargo tests
 #   scripts/check.sh --ui       # ui unit + e2e only
+#   CHECK_SKIP_E2E=svgPreview scripts/check.sh   # leave out e2e files (comma-separated basenames), named in the output
 #
 # Prints one summary line per suite and exits non-zero on the first failure.
 set -euo pipefail
@@ -27,6 +28,11 @@ run "ui unit" bun test ui/test
 # A fresh worktree has no ui/e2e/node_modules; without them the e2e suites skip
 # and "pass" with 0 tests. Install them, and make a missing browser fail.
 [[ -d ui/e2e/node_modules ]] || (cd ui/e2e && bun install --frozen-lockfile >/dev/null && bunx playwright-core install chromium-headless-shell >/dev/null)
-HUT_E2E_REQUIRED=1 run "ui e2e" bun test ui/e2e
+e2e=(ui/e2e)
+if [[ -n "${CHECK_SKIP_E2E:-}" ]]; then
+  e2e=(); skip=",$CHECK_SKIP_E2E,"
+  for f in ui/e2e/*.test.js; do b=$(basename "$f" .test.js); [[ $skip == *",$b,"* ]] && echo "skip ui e2e $b (CHECK_SKIP_E2E)" || e2e+=("$f"); done
+fi
+HUT_E2E_REQUIRED=1 run "ui e2e" bun test "${e2e[@]}"
 [[ $rust == yes ]] && run "cargo test" cargo test --manifest-path src-tauri/Cargo.toml --workspace --quiet
 echo "check: all green"
