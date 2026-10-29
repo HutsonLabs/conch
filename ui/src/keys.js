@@ -180,6 +180,11 @@ export const KEYMAP = [
       // project chip's right-click menu has the same for any project.
       { keys: "", label: "Stop this project's shells",
         run: () => window.dispatchEvent(new CustomEvent("sessions-stop-project")) },
+      // Full-text search over what was said in this project's Claude Code
+      // sessions (claudeLogSearch.js); a hit opens the transcript at the
+      // turn. Read-only. No chord, like Ports; loaded on first use.
+      { keys: "", label: "Search Claude Sessions — what you and Claude said in this project",
+        run: () => import("./claudeLogSearch.js").then((m) => m.openClaudeLogSearch()) },
       // Bound on the capital: with ⇧ held, e.key is "F", which is what lets
       // this coexist with plain ⌘F below (see the shiftKey bail in onKey).
       { keys: "⌘⇧F", label: "Search in project files", on: ["F"],
