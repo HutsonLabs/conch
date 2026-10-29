@@ -293,6 +293,16 @@ export const KEYMAP = [
         guard: () => api.secureInputAvailable(), run: () => api.toggleSecureInput() },
       { keys: "", label: "Rerun a command block",
         guard: () => !!api.blockTarget(), run: () => api.blockAction("rerun") },
+      // Branch the claude in the focused terminal (claudeBranchUi.js): a NEW
+      // `claude --resume <id> --fork-session` in a fresh split or tab; the
+      // running one is left alone. No chord; the transcript's header has
+      // the same as a button. Loaded on first use.
+      { keys: "", label: "Branch this Claude session in a split — claude --resume --fork-session",
+        guard: () => api.focusedShell()?.agent === "claude",
+        run: () => import("./claudeBranchUi.js").then((m) => m.branchFocusedShell("split")) },
+      { keys: "", label: "Branch this Claude session in a new tab — claude --resume --fork-session",
+        guard: () => api.focusedShell()?.agent === "claude",
+        run: () => import("./claudeBranchUi.js").then((m) => m.branchFocusedShell("tab")) },
       // ⌘D is also the editor's "select the next occurrence"; editorOwns is
       // what says so (typing() would decline too, since CodeMirror's content
       // is contenteditable, but the collision deserves to be named).

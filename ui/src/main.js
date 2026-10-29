@@ -25,6 +25,7 @@ import {
   toggleSecureInput,
   secureInputAvailable,
   splitActive,
+  focusedShell,
   moveSplitFocus,
   toggleBroadcast,
 } from "./terminals.js";
@@ -507,6 +508,8 @@ async function bootstrap() {
       splitActive(dir);
     },
     splitFocusMove: moveSplitFocus,
+    // The ⌘⇧P Claude-branch rows' guard: claude in the focused shell.
+    focusedShell,
     // ⌘⇧I — broadcast input across the tab's panes, on screen for the same
     // reason: the banner is the warning, and a hidden one warns nobody.
     toggleBroadcast: () => {

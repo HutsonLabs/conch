@@ -9,7 +9,7 @@ import { invoke, listen } from "./tauri.js";
 import { copyText } from "./clipboard.js";
 import { saveUiState, getUiState } from "./uistate.js";
 import { getSetting, setSettings, onSettingsChange } from "./settings.js";
-import { activePath, activeConn, onAnchorChange } from "./anchors.js";
+import { activePath, activeConn, onAnchorChange, connKey } from "./anchors.js";
 import { showMenu } from "./menu.js";
 import { tildify, div, mkBtn } from "./dom.js";
 import { renderUnifiedDiff, renderHunkDiff } from "./diff.js";
@@ -2055,6 +2055,18 @@ async function loadPreview(tab) {
         transcript: (live) => inGroup(g, () => {
           if (tok === previewToken && core.activeTab === tab) transcriptLive = { tab, ...live };
         }),
+        // "Branch in split": a new claude in a new split (claudeBranchUi.js,
+        // loaded on first click — this module stays clear of the terminals').
+        // The split opens on the machine the terminals are on, which has to
+        // be the one the log (and so the session) is on.
+        branch: (b) => {
+          const host = (c) => (c ? connKey(c) : "");
+          if (host(conn) !== host(activeConn())) {
+            toast("This session is on another machine than the terminal — switch to its project to branch it.", "err");
+            return;
+          }
+          import("./claudeBranchUi.js").then((m) => m.launchBranch(b));
+        },
       }
       : {}),
     ...(tab.view === "bpmn"

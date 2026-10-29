@@ -92,6 +92,7 @@ import { mintPaneKey } from "./shellKeys.js";
 import { isMobile } from "./platform.js";
 import { buildPreamble } from "./shellRestore.js";
 import { crumb } from "./hangWatch.js";
+import { agentOf } from "./agentIcons.js";
 import {
   parseProgress, tabProgress, parseOsc9Message, parseOsc777, kittyAssembler, messageText,
   markAttention, clearAttention, tabNote,
@@ -2625,7 +2626,38 @@ export async function runInNewTab(command) {
   // newTab directly.
   window.dispatchEvent(new CustomEvent("show-panel", { detail: "terminal" }));
   const tab = await newTab();
-  const pane = focusedPaneOf(tab);
+  return runInFreshPane(focusedPaneOf(tab), command);
+}
+
+/// runInNewTab's twin for a split of the tab in front (`dir` as splitActive
+/// takes it): the same fresh shell, the same wait for its prompt — a
+/// Claude branch (claudeBranch.js) opens beside the terminal it came from.
+export async function runInNewSplit(command, dir = "row") {
+  window.dispatchEvent(new CustomEvent("show-panel", { detail: "terminal" }));
+  return runInFreshPane(await splitActive(dir), command);
+}
+
+/// Whether a new split has a tab to go in and a shell to spend: what
+/// claudeBranch.branchTarget weighs.
+export const shellRoom = () => ({ hasTab: !!active, full: totalShells() >= MAX_SHELLS });
+
+/// The focused shell of the tab in front: its id, its directory (OSC 7, else
+/// the workspace's) and the agent in it — tmux's foreground program, else
+/// the command OSC 133 saw start (agentIcons.agentOf) — or null.
+export function focusedShell() {
+  const pane = focusedPaneOf(active);
+  if (!pane) return null;
+  const started = (pane.spans?.running()?.command ?? "").trim().split(/\s+/)[0];
+  return {
+    termId: pane.id,
+    cwd: pane.osc7?.path ?? (pane.anchor ?? anchor)?.path ?? null,
+    agent: agentOf(pane.agent, pane.title ?? "") ?? agentOf(started, pane.title ?? ""),
+  };
+}
+
+/// Type `command` and ↩ into a shell this module just started for it, once it
+/// is listening. Never an existing shell: whatever runs in those is theirs.
+async function runInFreshPane(pane, command) {
   if (!pane) {
     // At the shell budget, newTab returns null. Say so and hand the command
     // over — silently doing nothing after a button press reads as a bug.

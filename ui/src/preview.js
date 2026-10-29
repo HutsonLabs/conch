@@ -38,6 +38,7 @@ import { renderMarkdown } from "./markdown.js";
 import { highlightInto } from "./codeBlocks.js";
 import { isClaudeLog } from "./claudeLog.js";
 import { renderClaudeLog } from "./claudeLogView.js";
+import { branchAction, branchSpecOfLog } from "./claudeBranch.js";
 // The drawing editor is loaded on demand too (excalidrawEditor.js imports its
 // ~1.5 MB module the first time a drawing opens).
 // Loaded on demand: the bpmn-js bundle is 586 KB, and most sessions never open
@@ -507,13 +508,18 @@ export function renderPreview(host, tab, payload, actions = [], hooks = {}) {
     renderMarkdown(doc, payload.text ?? "");
     body.appendChild(doc);
   } else if (tab.view === "transcript") {
-    // Read-only like the markdown view: no save hook, nothing on offer but
-    // the caller's actions. payload.turn opens it at a search hit; the
-    // view's reveal goes to hooks.transcript for the next one.
+    // Read-only like the markdown view: no save hook. payload.turn opens it
+    // at a search hit; the view's reveal goes to hooks.transcript for the
+    // next one. The header's one action of its own is "Branch in split"
+    // (claudeBranch.js): a new claude process, `--resume <id>
+    // --fork-session`, started by hooks.branch — this log is only read.
     disposeView = renderClaudeLog(body, payload.text ?? "", {
       turn: payload.turn ?? null,
       truncated: payload.truncated ?? null,
-      onReady: hooks.transcript,
+      onReady: (live) => {
+        hooks.transcript?.(live);
+        if (hooks.branch) onActions([branchAction(branchSpecOfLog(tab.path, live.log), hooks.branch)]);
+      },
     });
   } else if (tab.view === "html") {
     body.classList.add("preview-fill");
