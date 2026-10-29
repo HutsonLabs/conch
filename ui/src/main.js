@@ -83,6 +83,7 @@ import { initNativeMenuGuard } from "./menu.js";
 import { resetTarget, reconnectWorkspace } from "./reset.js";
 import { initPorts } from "./portsUi.js";
 import { initSessionsPanel } from "./shellSessionsUi.js";
+import { initTerminalSearch } from "./termSearchUi.js";
 import { isMobile, isPhone, isIpad } from "./platform.js";
 import { initHangWatch } from "./hangWatch.js";
 
@@ -469,6 +470,7 @@ async function bootstrap() {
   if (!isMobile) initPorts(); // remote ports: forwards list, the busy-host listener reads, the Ports panel
   initSessionsPanel(); // the Shell sessions panel: every running shell, and Stop
   initFind(); // ⌘F bar for the terminal
+  initTerminalSearch(); // Search All Terminals, from the palette
   initKeys({
     showPanel,
     cyclePanel,

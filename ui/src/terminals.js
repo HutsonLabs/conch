@@ -1507,6 +1507,48 @@ export function focusShell(termId) {
   return true;
 }
 
+/// Every shell with a buffer to search, parked workspaces included, in tab
+/// order — the sources termSearch.js searchTerminals reads (#27). A parked
+/// tab carries its workspace's anchor id, which is how a result there gets
+/// back to it; evicted workspaces are gone from `retained`, so their
+/// disposed xterms are never offered.
+export function searchSources() {
+  const out = [];
+  const add = (list, parked) => {
+    for (const tab of list) {
+      const t = {
+        key: `${parked?.anchor?.id ?? ""}|${tab.tid}`,
+        title: focusedPaneOf(tab)?.title ?? `Shell ${tab.n}`,
+        live: !parked,
+        anchorId: parked?.anchor?.id ?? null,
+        project: parked ? (parked.anchor?.path?.split("/").filter(Boolean).pop() ?? "No project") : null,
+      };
+      for (const pane of tab.panes.values()) {
+        out.push({ tab: t, termId: pane.id, title: pane.title ?? t.title, term: pane.term });
+      }
+    }
+  };
+  add(tabs, null);
+  for (const entry of retained.values()) add(entry.tabs, entry);
+  return out;
+}
+
+/// Show a Search All Terminals result (termSearch.js navTarget): its tab in
+/// front, its split focused, scrolled to the line with the hit selected.
+/// Live workspace only — the caller switches to a parked one first. False
+/// when the shell is gone.
+export function revealInShell({ termId, scrollTo, select }) {
+  const found = paneByTermId(termId);
+  if (!found) return false;
+  if (found.tab !== active) selectTab(found.tab.tid);
+  setFocus(found.tab, found.pane);
+  const { term } = found.pane;
+  term.scrollToLine(scrollTo);
+  if (select) term.select(select.col, select.row, select.length);
+  term.focus();
+  return true;
+}
+
 /// Bring a shell's tab to the front and make it the tab's focused split,
 /// leaving the keyboard where it is — the Sessions view selecting a session
 /// (agentSessionsUi.js), where a stray ↵ must not reach an agent's prompt.
