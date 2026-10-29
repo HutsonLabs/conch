@@ -288,6 +288,10 @@ export const KEYMAP = [
         guard: () => api.secureInputAvailable(), run: () => api.toggleSecureInput() },
       { keys: "", label: "Rerun a command block",
         guard: () => !!api.blockTarget(), run: () => api.blockAction("rerun") },
+      // #25 — termhut://pane/<id>?line=<n>; the right-click menu offers the
+      // line under the pointer.
+      { keys: "", label: "Copy link to the cursor line",
+        guard: () => !!api.activeTerm?.(), run: () => api.copyCursorLineLink() },
       // ⌘D is also the editor's "select the next occurrence"; editorOwns is
       // what says so (typing() would decline too, since CodeMirror's content
       // is contenteditable, but the collision deserves to be named).

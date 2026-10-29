@@ -33,8 +33,9 @@ import {
 } from "./spacesLink.js";
 
 /// Desktop only: the link came from this machine's browser.
-export function initSpacesLink() {
+export function initSpacesLink({ showTerminal } = {}) {
   if (!window.__TAURI__) return;
+  if (showTerminal) revealTerminal = showTerminal;
   listen("spaces://clone", drain);
   drain();
 }
@@ -51,9 +52,27 @@ async function drain() {
     return;
   }
   for (const item of items) {
+    // A line link (#25) goes at once: it never waits behind a clone panel.
+    if (item.pane) {
+      goToLine(item);
+      continue;
+    }
     running = running.then(() => (item.error ? toast(item.error, "err", 8000) : openFromSpaces(item)));
   }
   await running;
+}
+
+/// termhut://pane/<id>?line=<n> (lineLinks.js): the backend has put the
+/// window up; bring the terminal forward and the pane's line into view.
+/// Dynamic import: terminals.js reaches this module's imports in turn.
+let revealTerminal = () => {};
+async function goToLine({ pane, line }) {
+  const { revealLine } = await import("./terminals.js");
+  revealTerminal();
+  const how = revealLine(pane, line);
+  if (how === false) toast("That terminal isn't open in this workspace.", "err", 6000);
+  else if (how === "trimmed") toast(`Line ${line} has scrolled out of the scrollback — showing the top.`, "info", 6000);
+  else if (how === "past") toast(`That terminal hasn't reached line ${line} yet — showing the bottom.`, "info", 6000);
 }
 
 /// Ask about a forge the first time, then walk the steps.

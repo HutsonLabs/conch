@@ -91,6 +91,7 @@ import { mintPaneKey } from "./shellKeys.js";
 import { isMobile } from "./platform.js";
 import { buildPreamble } from "./shellRestore.js";
 import { crumb } from "./hangWatch.js";
+import { buildLineLink, lineAt, resolveLine, trimTracker } from "./lineLinks.js";
 import {
   initShellPersistence, shellsReady, hostReady, sessionFor, projectFor, wasLiveAtBoot,
   loadSnapshot, saveSnapshot, dropShell, resetSession,
@@ -731,6 +732,11 @@ function makePane(tab, { id, n }) {
   if (settings().termLigatures) setLigatures(term, pane, true);
   // A password prompt is output like any other: look once it has landed.
   term.onWriteParsed(() => secure.output(pane));
+  // Line links (#25) count lines from the shell's first: keep up with what
+  // scrollback trims off the top.
+  pane.trim = trimTracker();
+  pane.trimMark = null;
+  term.onWriteParsed(() => observeTrim(pane));
   // Command blocks (blockView.js): the chips, the sticky header, selection
   // and folds over this pane's spans. The actions live below, by the spans.
   pane.blocks = createBlockView({
@@ -956,8 +962,16 @@ function makePane(tab, { id, n }) {
     // The block under the pointer, when blocks are on: its actions lead.
     const under = settings().termBlocks ? pane.blocks.blockAtY(ev.clientY) : null;
     if (under != null) pane.blocks.select(under, { scroll: false });
+    // The buffer row under the pointer, for "Copy link to line" (#25).
+    const cell = cellPx(term);
+    const screen = host.querySelector(".xterm-screen");
+    const row = cell?.height && screen
+      ? term.buffer.active.viewportY + Math.floor((ev.clientY - screen.getBoundingClientRect().top) / cell.height)
+      : null;
+    const rowLink = row != null && row >= 0 && row < term.buffer.active.length ? lineLinkOf(pane, row) : null;
     showMenu(ev.clientX, ev.clientY, [
       ...(sel ? [{ label: "Copy", run: () => copyShown(sel) }] : []),
+      ...(rowLink ? [{ label: "Copy link to line", run: () => copyShown(rowLink) }] : []),
       ...(under != null ? [...blockMenu(pane, under), "-"] : []),
       // A menu click can't reach the clipboard over plain http — only the
       // browser's own paste can (clipboard.js) — so say that instead of
@@ -1518,6 +1532,66 @@ export function showShell(termId) {
   setFocus(found.tab, found.pane);
   if (keep && keep !== document.activeElement) keep.focus?.({ preventScroll: true });
   return true;
+}
+
+// --- Line links (#25, lineLinks.js) ---
+
+/// After output: read how far the trim anchor has moved, and put a fresh one
+/// on the cursor's row when it is gone or nearing the top. Normal buffer
+/// only — the alternate screen has no scrollback and no lines to link.
+function observeTrim(pane) {
+  const term = pane.term;
+  const buf = term?.buffer.active;
+  if (!buf || buf.type === "alternate") return;
+  const mark = pane.trimMark;
+  const line = mark == null ? null : mark.isDisposed ? -1 : mark.line;
+  if (!pane.trim.observe(line, term.rows)) return;
+  mark?.dispose();
+  pane.trimMark = term.registerMarker(0) ?? null;
+  if (pane.trimMark) pane.trim.anchor(pane.trimMark.line);
+}
+
+/// The link to buffer row `row` of `pane` (null on the alternate screen).
+function lineLinkOf(pane, row) {
+  if (pane.term.buffer.active.type === "alternate") return null;
+  observeTrim(pane);
+  return buildLineLink(pane.id, lineAt(row, pane.trim.trimmed));
+}
+
+/// Copy a link to the focused shell's cursor line (the palette's row).
+export function copyCursorLineLink() {
+  const pane = active && focusedPaneOf(active);
+  if (!pane?.term) return false;
+  const buf = pane.term.buffer.active;
+  const url = lineLinkOf(pane, buf.baseY + buf.cursorY);
+  if (!url) return false;
+  copyShown(url);
+  return true;
+}
+
+/// Follow a line link: bring `termId`'s shell forward and scroll `line` into
+/// view with a brief highlight. False when no shell in this workspace has
+/// that id; otherwise "trimmed" / "past" when the line isn't in the buffer
+/// (shown: the top / the bottom), else null.
+export function revealLine(termId, line) {
+  const found = paneByTermId(termId);
+  if (!found) return false;
+  focusShell(termId);
+  const { pane } = found;
+  const term = pane.term;
+  observeTrim(pane);
+  const buf = term.buffer.active;
+  const at = resolveLine(line, { trimmed: pane.trim.trimmed, length: buf.length, rows: term.rows });
+  term.scrollToLine(at.top);
+  try {
+    const marker = term.registerMarker(at.row - (buf.baseY + buf.cursorY));
+    const deco = marker && term.registerDecoration({ marker, x: 0, width: term.cols, height: 1 });
+    deco?.onRender((elm) => elm.classList.add("line-flash"));
+    setTimeout(() => marker?.dispose(), 1600);
+  } catch {
+    // Decorations unavailable: the scroll alone still lands on the line.
+  }
+  return at.clipped;
 }
 
 /// Each shell's command history, tagged with the pane it came from, ready for
@@ -2107,6 +2181,9 @@ async function spawn(pane, preamble = null, { at = anchor, rethrow = false } = {
   // buffer that was just reset — none of them survive into the new shell.
   pane.spans.reset();
   pane.blocks.reset();
+  pane.trim?.reset();
+  pane.trimMark?.dispose();
+  pane.trimMark = null;
   for (const d of pane.decos) d?.dispose();
   pane.decos.length = 0;
   pane.osc7 = null;

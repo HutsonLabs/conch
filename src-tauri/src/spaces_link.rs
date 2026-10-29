@@ -24,7 +24,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tauri::{Emitter, Manager};
@@ -80,34 +80,113 @@ pub(crate) fn forge_root(raw: &str) -> Result<String, String> {
     Ok(url.to_string())
 }
 
+// --- Line links (#25) --------------------------------------------------------
+
+/// A link to a terminal line, `termhut://pane/<id>?line=<n>`, checked: the
+/// pane's durable key (ui/src/shellKeys.js, exported to its shell as
+/// $TERMHUT_PANE_ID) and the 1-based absolute line (ui/src/lineLinks.js).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PaneLink {
+    pub pane: String,
+    pub line: u64,
+}
+
+/// The pane keys the frontend mints and will look up: `sh_` and 6–32 of
+/// `[a-z0-9]` (shellKeys.js PANE_KEY_RE).
+pub(crate) fn pane_key_ok(k: &str) -> bool {
+    k.strip_prefix("sh_").is_some_and(|r| {
+        (6..=32).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    })
+}
+
+/// What a shell is told about its pane, so a script can build a line link
+/// for itself: `TERMHUT_PANE_ID=<key>`. None for a term id that isn't a pane
+/// key (no link could reach it).
+pub(crate) fn pane_env(term_id: &str) -> Option<(&'static str, String)> {
+    pane_key_ok(term_id).then(|| ("TERMHUT_PANE_ID", term_id.to_string()))
+}
+
+/// Check a `termhut://pane/<id>?line=<n>` link; Err is the toast's sentence.
+pub(crate) fn parse_pane_link(raw: &str) -> Result<PaneLink, String> {
+    let bad = || "That link to a terminal line isn't valid.".to_string();
+    let url = tauri::Url::parse(raw.trim()).map_err(|_| bad())?;
+    if url.scheme() != "termhut" || url.host_str() != Some("pane") {
+        return Err(bad());
+    }
+    let pane = url.path().trim_start_matches('/');
+    let pane = pane.strip_suffix('/').unwrap_or(pane);
+    if !pane_key_ok(pane) {
+        return Err(bad());
+    }
+    let line = url
+        .query_pairs()
+        .find(|(k, _)| k == "line")
+        .filter(|(_, v)| !v.is_empty() && v.len() <= 13 && v.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|(_, v)| v.parse::<u64>().ok())
+        .filter(|n| (1..=1u64 << 40).contains(n))
+        .ok_or_else(bad)?;
+    Ok(PaneLink { pane: pane.to_string(), line })
+}
+
+/// How long a line link counts as the same delivery: macOS reports a cold
+/// start's link twice, but the same line clicked again later is meant.
+const PANE_REPEAT: Duration = Duration::from_secs(2);
+
 // --- The queue --------------------------------------------------------------
 
 /// Links handed to us from outside, waiting for the main window to claim
-/// them: `{ forge, ticket }`, or `{ error }` for one that was refused (the
-/// frontend toasts it). `seen` drops a link delivered twice — macOS's cold
-/// start reports it both to `get_current` and as an open event, and a
-/// ticket can be redeemed only once.
+/// them: `{ forge, ticket }`, `{ pane, line }`, or `{ error }` for one that
+/// was refused (the frontend toasts it). `seen` drops a clone link delivered
+/// twice — macOS's cold start reports it both to `get_current` and as an
+/// open event, and a ticket can be redeemed only once. A line link may be
+/// followed any number of times, so `recent` drops only the same one again
+/// within PANE_REPEAT.
 #[derive(Default)]
 pub(crate) struct PendingLinks {
     queue: Mutex<Vec<Value>>,
     seen: Mutex<std::collections::HashSet<String>>,
+    recent: Mutex<Option<(String, Instant)>>,
 }
 
 impl PendingLinks {
     /// Queue `urls`, answering whether anything was added.
     pub(crate) fn push(&self, urls: &[String]) -> bool {
+        self.push_at(urls, Instant::now())
+    }
+
+    /// `push`, at `now` (the tests' clock).
+    pub(crate) fn push_at(&self, urls: &[String], now: Instant) -> bool {
         let mut added = false;
         for raw in urls {
             // file:// opens and anything not ours belong to queue_opens.
             if !raw.starts_with("termhut:") {
                 continue;
             }
-            if !self.seen.lock().unwrap().insert(raw.clone()) {
+            // Routed by host: termhut://pane/… is a line link, everything
+            // else goes to parse_link (which names what it doesn't know).
+            let is_pane = tauri::Url::parse(raw.trim()).is_ok_and(|u| u.host_str() == Some("pane"));
+            if is_pane {
+                let mut recent = self.recent.lock().unwrap();
+                let repeat = recent
+                    .as_ref()
+                    .is_some_and(|(r, at)| r == raw && now.saturating_duration_since(*at) < PANE_REPEAT);
+                *recent = Some((raw.clone(), now));
+                if repeat {
+                    continue;
+                }
+            } else if !self.seen.lock().unwrap().insert(raw.clone()) {
                 continue;
             }
-            let item = match parse_link(raw) {
-                Ok(l) => json!({ "forge": l.forge, "ticket": l.ticket }),
-                Err(e) => json!({ "error": e }),
+            let item = if is_pane {
+                match parse_pane_link(raw) {
+                    Ok(l) => json!({ "pane": l.pane, "line": l.line }),
+                    Err(e) => json!({ "error": e }),
+                }
+            } else {
+                match parse_link(raw) {
+                    Ok(l) => json!({ "forge": l.forge, "ticket": l.ticket }),
+                    Err(e) => json!({ "error": e }),
+                }
             };
             self.queue.lock().unwrap().push(item);
             added = true;
@@ -528,6 +607,71 @@ mod tests {
         assert_eq!(items[0], json!({ "forge": "https://s.example/", "ticket": "t1" }));
         assert!(items[1]["error"].as_str().unwrap().contains("https"));
         assert!(q.take().is_empty(), "drained");
+    }
+
+    // --- Line links (#25) ---
+
+    #[test]
+    fn a_line_link_names_the_pane_and_the_line() {
+        let l = parse_pane_link("termhut://pane/sh_lx2k9a7q3f?line=42").unwrap();
+        assert_eq!(l, PaneLink { pane: "sh_lx2k9a7q3f".into(), line: 42 });
+        assert_eq!(parse_pane_link(" termhut://pane/sh_lx2k9a7q3f/?line=1&x=y ").unwrap().line, 1);
+        for bad in [
+            "termhut://pane/sh_lx2k9a7q3f",
+            "termhut://pane/sh_lx2k9a7q3f?line=",
+            "termhut://pane/sh_lx2k9a7q3f?line=0",
+            "termhut://pane/sh_lx2k9a7q3f?line=-1",
+            "termhut://pane/sh_lx2k9a7q3f?line=99999999999999999999",
+            "termhut://pane/?line=3",
+            "termhut://pane/t1?line=3",
+            "termhut://pane/sh_BAD%21x?line=3",
+            "termhut://pane/sh_lx2k9a7q3f/more?line=3",
+            "termhut://clone/sh_lx2k9a7q3f?line=3",
+        ] {
+            assert!(parse_pane_link(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_shell_is_told_its_pane_only_when_the_pane_has_a_key() {
+        assert_eq!(pane_env("sh_lx2k9a7q3f"), Some(("TERMHUT_PANE_ID", "sh_lx2k9a7q3f".to_string())));
+        // An older or foreign term id names nothing a link could reach.
+        assert_eq!(pane_env("t1"), None);
+        assert_eq!(pane_env("sh_x;rm"), None);
+    }
+
+    #[test]
+    fn the_queue_routes_each_termhut_link_by_its_host() {
+        let q = PendingLinks::default();
+        let t0 = Instant::now();
+        assert!(q.push_at(
+            &[
+                "termhut://pane/sh_lx2k9a7q3f?line=7".into(),
+                "termhut://clone?forge=https://s.example/&ticket=t1".into(),
+                "termhut://pane/nope?line=7".into(),
+                "termhut://somewhere?x=1".into(),
+            ],
+            t0,
+        ));
+        let items = q.take();
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[0], json!({ "pane": "sh_lx2k9a7q3f", "line": 7 }));
+        assert_eq!(items[1], json!({ "forge": "https://s.example/", "ticket": "t1" }));
+        assert!(items[2]["error"].is_string(), "a bad line link is toasted");
+        assert!(items[3]["error"].as_str().unwrap().contains("termhut://somewhere"));
+    }
+
+    #[test]
+    fn a_line_link_opens_again_later_but_not_twice_at_once() {
+        let q = PendingLinks::default();
+        let link = "termhut://pane/sh_lx2k9a7q3f?line=7".to_string();
+        let t0 = Instant::now();
+        assert!(q.push_at(std::slice::from_ref(&link), t0));
+        // A cold start's double report.
+        assert!(!q.push_at(std::slice::from_ref(&link), t0 + Duration::from_millis(300)));
+        // Clicked again a while later: it goes to the line again.
+        assert!(q.push_at(std::slice::from_ref(&link), t0 + Duration::from_secs(5)));
+        assert_eq!(q.take().len(), 2);
     }
 
     // --- The redeem answer ---

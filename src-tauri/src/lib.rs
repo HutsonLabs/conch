@@ -487,6 +487,12 @@ pub(crate) fn pty_spawn_impl(
             if let Some(l) = &lang {
                 inherit.push(("LANG".into(), l.clone()));
             }
+            // Which pane this shell is in, for termhut://pane/<id>?line=<n>
+            // links (#25). On the tmux window too: it is per window there.
+            let pane_env = spaces_link::pane_env(&term_id);
+            if let Some((k, v)) = &pane_env {
+                inherit.push(((*k).into(), v.clone()));
+            }
 
             // Persistent shell (Tier 3a): hand the PTY to a tmux client pinned to
             // this pane's window in the project's session, rather than to a login
@@ -538,6 +544,9 @@ pub(crate) fn pty_spawn_impl(
             cmd.env("TERM_PROGRAM", "term.hut");
             if let Some(l) = &lang {
                 cmd.env("LANG", l);
+            }
+            if let Some((k, v)) = &pane_env {
+                cmd.env(k, v);
             }
             // Let `claude` launched inside this terminal auto-connect to our IDE
             // server (same env contract the VS Code extension uses).
