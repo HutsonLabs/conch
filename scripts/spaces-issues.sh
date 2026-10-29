@@ -7,6 +7,7 @@
 #   scripts/spaces-issues.sh close <number> [comment]
 #   scripts/spaces-issues.sh close-milestone <milestone>
 #   scripts/spaces-issues.sh list [milestone]                           # number, state, title
+#   scripts/spaces-issues.sh show <number>                              # title and body
 #
 # Auth as scripts/spaces-release.sh: SPACES_TOKEN, else ~/code/.spaces-tok.
 set -euo pipefail
@@ -63,5 +64,7 @@ case "$cmd" in
     q="/issues?state=all&type=issues&limit=100"
     [[ -z "${1:-}" ]] || q+="&milestones=$(jq -rn --arg m "$1" '$m|@uri')"
     api GET "$q" | jq -r '.[] | "#\(.number)\t\(.state)\t\(.milestone.title // "-")\t\(.title)"' | sort -t'#' -k2 -n ;;
-  *) sed -n '2,10p' "$0"; exit 2 ;;
+  show)
+    api GET "/issues/${1:?number}" | jq -r '"#\(.number) \(.title)\n[\(.milestone.title // "-")]\n\n\(.body)"' ;;
+  *) sed -n '2,11p' "$0"; exit 2 ;;
 esac
