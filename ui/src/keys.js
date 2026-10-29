@@ -193,6 +193,11 @@ export const KEYMAP = [
       { keys: "⌘↩", label: "In search: open every result as one editable buffer" },
       { keys: "⌘F", label: "Find in the terminal",
         on: ["f"], guard: () => !!findTarget(), run: () => api.openFind(findTarget()) },
+      // Every open shell's scrollback, parked workspaces too (termSearchUi.js,
+      // #27). No chord: ⌥⌘F is Filter output over a block and the editor find
+      // bar's replace row. Sent as an event, like Ports.
+      { keys: "", label: "Search All Terminals",
+        run: () => window.dispatchEvent(new CustomEvent("terminal-search-open")) },
       // ⌘⇧/ — ⌘? — bound on the shifted character like ⌘⇧F. It was ⌘/, which
       // the editor needs for toggle-comment (editorKeymap.js): a global,
       // unguarded ⌘/ stole the one chord every code editor shares.

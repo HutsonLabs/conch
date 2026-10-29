@@ -1316,6 +1316,11 @@
         text-overflow: ellipsis; }
       .psearch-hit { color: var(--text); background: color-mix(in srgb, var(--accent) 22%, transparent);
         border-radius: 0.125rem; }
+      /* Search All Terminals (ui/src/termSearchUi.js) — the same list, grouped
+         by tab, with the split's title where a file's line number would be. */
+      .tsearch .psearch-line { max-width: 8rem; overflow: hidden; text-overflow: ellipsis;
+        white-space: nowrap; text-align: left; }
+      .tsearch .psearch-input.nomatch { color: var(--red); }
       /* ⇧F12 references (ui/src/refsPanel.js) — the project-search list with a
          title where the query input would be: the results are the server's
          answer, so there is nothing to type. */
