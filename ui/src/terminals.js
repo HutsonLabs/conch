@@ -91,6 +91,7 @@ import { mintPaneKey } from "./shellKeys.js";
 import { isMobile } from "./platform.js";
 import { buildPreamble } from "./shellRestore.js";
 import { crumb } from "./hangWatch.js";
+import { parseProgress, tabProgress } from "./oscSignals.js";
 import {
   initShellPersistence, shellsReady, hostReady, sessionFor, projectFor, wasLiveAtBoot,
   loadSnapshot, saveSnapshot, dropShell, resetSession,
@@ -553,6 +554,7 @@ function renderStrip() {
       key: t.tree ? leafIds(t.tree)[0] : undefined,
       agent: focusedPaneOf(t)?.agent ?? null,
       rang: [...t.panes.values()].some((p) => p.rang),
+      progress: tabProgress([...t.panes.values()].map((p) => p.progress)),
     })),
     active?.tid,
   );
@@ -566,6 +568,15 @@ function setTitle(pane, tab, title) {
   if (pane.title === title) return;
   pane.title = title;
   if (tab.focus === pane.id) renderStrip();
+}
+
+/// A shell's OSC 9;4 progress (null for none), repainting the strip only on a
+/// change — curl reports on every chunk, mostly the same percent.
+function setProgress(pane, progress) {
+  const was = pane.progress ?? null;
+  if (was === progress || (was && progress && was.state === progress.state && was.pct === progress.pct)) return;
+  pane.progress = progress;
+  renderStrip();
 }
 
 // --- WebGL hand-off ---
@@ -889,6 +900,15 @@ function makePane(tab, { id, n }) {
   // this works for remote shells too; titlebar.js prefers it when present.
   term.parser.registerOscHandler(7, (data) => {
     pane.osc7 = parseOsc7(data) ?? pane.osc7;
+    return true;
+  });
+
+  // OSC 9 — what a program says to its tab (oscSignals.js). `9;4;…` is
+  // ConEmu's progress report: a spinner, a percent bar or an error tint on
+  // the tab until the program clears it or the shell exits.
+  term.parser.registerOscHandler(9, (data) => {
+    const progress = parseProgress(data);
+    if (progress && progress.state !== "invalid") setProgress(pane, progress.state === "clear" ? null : progress);
     return true;
   });
 
@@ -2110,6 +2130,7 @@ async function spawn(pane, preamble = null, { at = anchor, rethrow = false } = {
   for (const d of pane.decos) d?.dispose();
   pane.decos.length = 0;
   pane.osc7 = null;
+  setProgress(pane, null);
   if (preamble) {
     try {
       pane.term.write(preamble);
@@ -2222,6 +2243,7 @@ async function wire(tab, pane) {
       // link captures the screen — a failed attempt's own exit must not
       // capture the half-drawn one it left behind.
       crumb(`exit ${pane.id}${e.payload?.lost ? " (link lost)" : ""}`);
+      setProgress(pane, null); // a dead program's bar would spin forever
       if (e.payload?.lost) {
         if (!pane.link.active) pane.lostKept = captureBuffer(pane.term, { tmux: !!pane.tmux });
         pane.link.lost();
