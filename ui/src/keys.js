@@ -23,6 +23,9 @@ import { toggleFileHistory } from "./localHistoryUi.js";
 import { openAbout } from "./about.js";
 import { invoke, listen, forThisWindow, inApp } from "./tauri.js";
 import { isMobile } from "./platform.js";
+import { actionsOf, resolveBindings, eventChord, effectiveKeys } from "./keybinds.js";
+import { keybindLines, onKeybinds } from "./configSync.js";
+import { toast } from "./toast.js";
 
 const ZOOM_MIN = 50;
 const ZOOM_MAX = 200;
@@ -193,7 +196,8 @@ export const KEYMAP = [
       // ⌘⇧/ — ⌘? — bound on the shifted character like ⌘⇧F. It was ⌘/, which
       // the editor needs for toggle-comment (editorKeymap.js): a global,
       // unguarded ⌘/ stole the one chord every code editor shares.
-      { keys: "⌘⇧/", label: "This cheat sheet", on: ["?"], run: () => toggleCheatSheet() },
+      // Named for the config file; the sheet's own close key looks it up.
+      { keys: "⌘⇧/", label: "This cheat sheet", on: ["?"], action: "cheat-sheet", run: () => toggleCheatSheet() },
       // The titlebar's More… menu was its pointer way in; off macOS (no app
       // menu) the palette is now.
       { keys: "", label: "About term.hut", run: () => openAbout() },
@@ -441,6 +445,11 @@ export const KEYMAP = [
   },
 ];
 
+// `action` names a row for the config file's keybind lines when its label
+// would make a clumsy id; every other row that runs something is named from
+// its menu id or its label (keybinds.js actionsOf) — nothing to add for a new
+// row to be rebindable.
+
 // e.key -> entry, flattened once at load; sections are display-only.
 const BINDINGS = new Map();
 for (const s of KEYMAP) for (const it of s.items) for (const k of it.on ?? []) BINDINGS.set(k, it);
@@ -489,14 +498,16 @@ function openCheatSheet() {
     for (const it of section.items) {
       if (!it.keys) continue; // palette-only: nothing to learn here
       const row = div("keys-row");
-      row.append(div("keys-combo", it.keys), div("keys-label", it.label));
+      row.append(div("keys-combo", keysOf(it)), div("keys-label", it.label));
       panel.appendChild(row);
     }
   }
   overlay.appendChild(panel);
 
   const onSheetKey = (e) => {
-    if (e.key !== "Escape" && !(e.key === "?" && e.metaKey)) return;
+    // Escape, or whatever chord opens the sheet now.
+    const chord = eventChord(e);
+    if (e.key !== "Escape" && !(chord && bindings().byChord.get(chord) === "cheat-sheet")) return;
     e.preventDefault();
     e.stopPropagation();
     closeSheet();
@@ -517,8 +528,82 @@ function openCheatSheet() {
 
 const toggleCheatSheet = () => (closeSheet ? closeSheet() : openCheatSheet());
 
+// --- Rebinding -----------------------------------------------------------
+// The config file's `keybind = <chord>=<action>` lines (configSync.js),
+// resolved against the table above by keybinds.js. Every row that runs
+// something is an action; a chord moved onto one runs it ahead of everything
+// below, and a chord taken away (`unbind`, or a default moved elsewhere)
+// falls through untouched. The table itself never changes, so the sheet, the
+// palette and the menu bar read what they always did, through keysOf.
+
+let ACTIONS = null; // keybinds.js actionsOf(KEYMAP), built on first use
+let BY_ROW = null; // KEYMAP row -> action
+let BY_ID = null; // action id -> action
+let MENU_CHORDS = null; // the default chords of the rows the menu bar carries
+let RES = null; // resolveBindings(ACTIONS, the file's lines); null when stale
+
+function bindings() {
+  if (!ACTIONS) {
+    ACTIONS = actionsOf(KEYMAP);
+    BY_ROW = new Map(ACTIONS.map((a) => [a.row, a]));
+    BY_ID = new Map(ACTIONS.map((a) => [a.id, a]));
+    MENU_CHORDS = new Set(ACTIONS.filter((a) => a.row.menu).flatMap((a) => a.defaults));
+  }
+  RES ??= resolveBindings(ACTIONS, keybindLines());
+  return RES;
+}
+
+/// Every rebindable action (keybinds.js actionsOf), for the Key Bindings pane.
+export const keymapActions = () => (bindings(), ACTIONS);
+
+/// The keymap as the config file leaves it (keybinds.js resolveBindings).
+export const currentBindings = () => bindings();
+
+/// What a KEYMAP row answers to now: the row's own `keys` until the config
+/// file changes its chords. The sheet and the palette print this.
+export function keysOf(row) {
+  bindings();
+  const a = BY_ROW.get(row);
+  if (a) return effectiveKeys(a, RES);
+  return typeof row.keys === "function" ? row.keys() : row.keys;
+}
+
+onKeybinds(() => {
+  RES = null;
+  const { errors } = bindings();
+  if (!errors.length) return;
+  for (const err of errors) console.warn(`config.toml: ${err}`);
+  const more = errors.length > 1 ? ` (+${errors.length - 1} more in the console)` : "";
+  toast(`config.toml: ${errors[0]}${more}`, "err");
+});
+
+/// Whether the config file's lines decide this keydown: a chord moved onto
+/// an action runs it (its guard still asked — ⌘K moved to Clear stays out of
+/// a sentence being typed); a chord taken away is left alone. True when
+/// onKey has nothing more to do.
+function rebound(e, chord) {
+  const res = bindings();
+  const id = res.custom.get(chord);
+  if (id) {
+    const { row } = BY_ID.get(id);
+    if (row.guard && !row.guard()) return true;
+    e.preventDefault();
+    e.stopPropagation();
+    runEntry(row);
+    return true;
+  }
+  if (res.released.has(chord)) {
+    // Left alone, macOS would hand a menu item's old accelerator to the menu.
+    if (MENU_CHORDS.has(chord)) e.preventDefault();
+    return true;
+  }
+  return false;
+}
+
 function onKey(e) {
   if (modalOpen()) return;
+  const pressed = eventChord(e);
+  if (pressed && rebound(e, pressed)) return;
   // ⌘ only, never ⌃: Ctrl-B / Ctrl-K / Ctrl-P are readline bindings the
   // terminal must keep receiving.
   const mod = e.metaKey && !e.ctrlKey;

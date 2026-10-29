@@ -44,7 +44,10 @@ const resolve = (v) => (typeof v === "function" ? v() : v);
 /// one call to the next, but never an `on` key), or the CodeMirror key name
 /// for the editor's rows. No KEYMAP row is function-valued or hidden today;
 /// both stay for the next experiment whose switch should reshape a row.
-export function collectCommands({ globalSections = [], editorBindings = [], editorFocused = false } = {}) {
+///   keysFor          optional: a KEYMAP row → the chords it answers to now
+///                    (keys.js keysOf, with the config file's keybind lines
+///                    applied); undefined falls back to the row's own keys.
+export function collectCommands({ globalSections = [], editorBindings = [], editorFocused = false, keysFor } = {}) {
   const out = [];
   for (const section of globalSections) {
     for (const it of section.items ?? []) {
@@ -54,7 +57,7 @@ export function collectCommands({ globalSections = [], editorBindings = [], edit
         id: `${section.title}:${on.length ? on.join(",") : resolve(it.label)}`,
         title: resolve(it.label),
         section: section.title,
-        keys: resolve(it.keys),
+        keys: keysFor?.(it) ?? resolve(it.keys),
         kind: "global",
         // Multi-chord rows (⌘↑ ⌘↓) dispatch on e.key; the palette fires the
         // first one, which is the row's headline action.

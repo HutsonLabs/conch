@@ -116,6 +116,11 @@ const ICONS = {
   ]),
   // Tabler "code".
   editor: stroked(["m7 8l-4 4l4 4m10-8l4 4l-4 4M14 4l-4 16"]),
+  // Tabler "keyboard".
+  keys: stroked([
+    "M2 8a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z",
+    "M6 10v.01M10 10v.01M14 10v.01M18 10v.01M6 14v.01M18 14v.01M10 14l4 .01",
+  ]),
   // Tabler "microscope".
   experiments: stroked([
     "M5 21h14M6 18h2m-1 0v3m2-10l3 3l6-6l-3-3zm1.5 1.5L9 14m8-11l3 3m-8 15a6 6 0 0 0 3.715-10.712",
@@ -340,6 +345,21 @@ export const SECTIONS = [
     ],
   }),
   section({
+    // Every global shortcut, rebindable (keybindsUi.js). The pane writes the
+    // config file's keybind lines, and the phone and the iPad have no config
+    // file, so it's the desktop's alone. Loaded when first shown: it reads
+    // the keymap, whose graph is the whole app's.
+    id: "keys",
+    title: "Key Bindings",
+    icon: ICONS.keys,
+    desktop: true,
+    groups: [],
+    render: (host) =>
+      import("./keybindsUi.js")
+        .then((m) => m.renderKeyBindings(host))
+        .catch((e) => console.error("Key Bindings pane failed to load", e)),
+  }),
+  section({
     // Last on the rail on purpose: nothing here is load-bearing, and a pane
     // full of switches that change what the app *has* should not sit above the
     // panes that change how it behaves. Between trials it has no fields, and
@@ -374,7 +394,9 @@ const shown = (sections) => sections.filter((s) => s.fields.length || s.render);
 /// and then a section, left with nothing goes too.
 export function forPhone(sections) {
   return shown(
-    sections.map((s) => {
+    // A whole pane marked `desktop` (Key Bindings, which writes the config
+    // file the phone doesn't have) goes as well.
+    sections.filter((s) => !s.desktop).map((s) => {
       const groups = s.groups
         .map((g) => ({ ...g, fields: g.fields.filter((f) => !f.desktop) }))
         .filter((g) => g.fields.length);

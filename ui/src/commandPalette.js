@@ -24,7 +24,7 @@
 // KEYMAP back: a cycle, harmless because neither side touches the other's
 // exports until a key is pressed.
 import { div, el } from "./dom.js";
-import { KEYMAP, runEntry } from "./keys.js";
+import { KEYMAP, runEntry, keysOf } from "./keys.js";
 import { EDITOR_BINDINGS } from "./editorKeymap.js";
 import { activeEditorView, focusEditor } from "./editor.js";
 import { getUiState, saveUiState } from "./uistate.js";
@@ -137,6 +137,7 @@ export function openCommandPalette() {
   restoreFocus = document.activeElement;
   all = collectCommands({
     globalSections: KEYMAP,
+    keysFor: keysOf, // the config file's rebinds
     editorBindings: EDITOR_BINDINGS,
     editorFocused: !!activeEditorView(),
   });
