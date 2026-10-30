@@ -28,8 +28,9 @@
 #                        their packages with. Required for the linux jobs.
 #   TERMHUT_RELEASE_ENV  the contents of the release .env (APPLE_* notarization
 #                        and App Store Connect creds, SIGNING_KEYCHAIN_PASSWORD,
-#                        ...). Unset: the mac jobs symlink the human clone's
-#                        ~/code/term.hut/.env (with a warning).
+#                        ...). Unset: the mac jobs symlink the runner
+#                        clone's ~/runners/term.hut/.env on the mini (with a
+#                        warning), and fail if it isn't there.
 #   RELEASES_TOKEN       GitHub PAT that can upload release assets to the
 #                        mirror HutsonLabs/termhut.hutsonlabs.com. Unset:
 #                        publish-release.sh uses the mini's git credential
@@ -102,8 +103,8 @@ jobs:
           fail=0
           echo "delta: changed=$CHANGED since ${LAST:-<none>}"
           if [ -n "$RELEASE_ENV" ]; then echo "ok: TERMHUT_RELEASE_ENV secret set"
-          elif [ -f "$HOME/code/term.hut/.env" ]; then echo "::warning::TERMHUT_RELEASE_ENV not set; a release would symlink $HOME/code/term.hut/.env"
-          else echo "::error::no TERMHUT_RELEASE_ENV secret and no $HOME/code/term.hut/.env"; fail=1; fi
+          elif [ -f "$HOME/runners/term.hut/.env" ]; then echo "::warning::TERMHUT_RELEASE_ENV not set; a release would symlink $HOME/runners/term.hut/.env"
+          else echo "::error::no TERMHUT_RELEASE_ENV secret and no $HOME/runners/term.hut/.env"; fail=1; fi
           if security find-identity -v -p codesigning | grep -qF FE9B9ADD91CB67176BFE80FF725F77539D75BD96; then
             echo "ok: Developer ID identity visible"
           else
@@ -162,8 +163,9 @@ jobs:
             printf '%s\n' "$RELEASE_ENV" > .env
             echo "wrote .env from the TERMHUT_RELEASE_ENV secret"
           else
-            echo "::warning::TERMHUT_RELEASE_ENV secret not set; linking $HOME/code/term.hut/.env"
-            ln -sf "$HOME/code/term.hut/.env" .env
+            [ -f "$HOME/runners/term.hut/.env" ] || { echo "::error::no TERMHUT_RELEASE_ENV secret and no $HOME/runners/term.hut/.env"; exit 1; }
+            echo "::warning::TERMHUT_RELEASE_ENV secret not set; linking $HOME/runners/term.hut/.env"
+            ln -sf "$HOME/runners/term.hut/.env" .env
           fi
 
       # Git auth for the rest of the job (push, and publish-release.sh's
@@ -312,8 +314,9 @@ jobs:
             umask 077
             printf '%s\n' "$RELEASE_ENV" > .env
           else
-            echo "::warning::TERMHUT_RELEASE_ENV secret not set; linking $HOME/code/term.hut/.env"
-            ln -sf "$HOME/code/term.hut/.env" .env
+            [ -f "$HOME/runners/term.hut/.env" ] || { echo "::error::no TERMHUT_RELEASE_ENV secret and no $HOME/runners/term.hut/.env"; exit 1; }
+            echo "::warning::TERMHUT_RELEASE_ENV secret not set; linking $HOME/runners/term.hut/.env"
+            ln -sf "$HOME/runners/term.hut/.env" .env
           fi
       - name: testflight
         env:

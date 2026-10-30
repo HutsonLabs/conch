@@ -8,11 +8,12 @@
 # can't half-run where it can't finish (2026-10-21: a release started on the
 # M5 Max bumped versions, then died on the missing toolchain).
 #
-# From another machine: ssh 10.1.2.2 and run the script in ~/code/term.hut.
+# From another machine: ssh 10.1.2.2 and run the script in ~/runners/term.hut
+# (the runner clone, with the release .env beside it).
 RELEASE_MAC_HOST="m4mini64"
 
 if [[ "$(uname -s)" == "Darwin" && "$(hostname -s)" != "$RELEASE_MAC_HOST" ]]; then
   echo "$(basename "$0"): refusing to run on $(hostname -s) — releases run on the runners only." >&2
-  echo "  ssh 10.1.2.2 and run it in ~/code/term.hut (macOS), or 10.1.2.5 (linux, ssh hutsonphd@)." >&2
+  echo "  ssh 10.1.2.2 and run it in ~/runners/term.hut (macOS), or 10.1.2.5 (linux, ssh hutsonphd@)." >&2
   exit 1
 fi
