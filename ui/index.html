@@ -541,17 +541,19 @@
          --glass-filter*, --glass-ring-sidebar, --glass-capsule-shadow,
          --glass-menu-*), which already turn solid under Reduce transparency
          (html[data-glass="solid"]) and on the phone. */
-      html { --sbw: 16.5rem; --sb-gap: 0.5rem; --sb-row: 1.625rem;
+      html { --sbw: 16.5rem; --sb-gap: 0.5rem; --sb-row: 1.625rem; --sb-inset: 0.75rem;
         --sb-ease: cubic-bezier(0.32, 0.72, 0, 1); }
       html:not(.mobile) { --sbw-c: min(var(--sbw), 45vw); --titlebar-h: 3.25rem; }
       /* The traffic lights are drawn by AppKit in points at a fixed spot
          (lib.rs: centre y = 26, close button at x = 12, zoom button's right
          edge at 72) and ignore the UI scale, which only scales rem. So in
          the macOS app everything laid out around them is in px: the row's
-         centre, the crumb row (twice it), the sidebar's top row, and the
-         closed toggle 4px right of the zoom button. The toggle's own size stays rem, and the capsule's slide is
+         centre, the crumb row (twice it), the sidebar's top row, the
+         closed toggle 4px right of the zoom button, and the sidebar's side
+         inset (--sb-inset), so the Files / Git / Sessions control starts
+         on the close button's left edge at any UI scale. The toggle's own size stays rem, and the capsule's slide is
          the toggle's left edge plus its (rem) width and gap. */
-      html.mac:not(.mobile) { --sb-row: 26px; --titlebar-h: 52px; }
+      html.mac:not(.mobile) { --sb-row: 26px; --titlebar-h: 52px; --sb-inset: 12px; }
       html.mobile #sb-lead, html.mobile #sb-edge, html.mobile #win-controls-left { display: none !important; }
 
       /* The crumb row: the main column's top 3.25rem, so it starts on the
@@ -612,7 +614,7 @@
          window controls GNOME put on the left (--wcl-w). A peek shows the
          open home. */
       #sb-lead { position: fixed; z-index: 7; top: calc(var(--sb-row) - 0.875rem);
-        left: calc(var(--sbw-c) - var(--lead-w, 5.5rem) - 0.75rem); display: flex; gap: 0.125rem;
+        left: calc(var(--sbw-c) - var(--lead-w, 5.5rem) - var(--sb-inset)); display: flex; gap: 0.125rem;
         -webkit-app-region: no-drag; transition: left 0.34s var(--sb-ease); }
       #sb-lead button { -webkit-app-region: no-drag; position: relative; width: 1.75rem; height: 1.75rem;
         padding: 0; border: 0; border-radius: 0.5rem; background: transparent;
@@ -899,6 +901,62 @@
       .title-menu.open { visibility: visible; opacity: 1; transform: none; pointer-events: auto;
         transition: opacity 0.14s, transform 0.14s, visibility 0s; }
 
+      /* The bell (notifyUi.js): one round button in its own capsule, the
+         badge pinned to its corner — accent for news, red when an error is
+         among it. */
+      #tb-notify button { -webkit-app-region: no-drag; position: relative; width: 1.625rem;
+        height: 1.625rem; padding: 0; border: 0; border-radius: 50%; background: transparent;
+        display: grid; place-items: center; color: var(--ctp-overlay2); cursor: pointer; }
+      #tb-notify button:hover, #tb-notify button[aria-expanded="true"] {
+        background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
+      #tb-notify button:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+      #notify-btn .nb-on, #notify-btn .nb-off { display: grid; }
+      #notify-btn [hidden] { display: none; }
+      #notify-btn svg { width: 0.9375rem; height: 0.9375rem; display: block; }
+      #notify-badge { position: absolute; top: -0.125rem; right: -0.25rem; min-width: 0.875rem;
+        height: 0.875rem; padding: 0 0.1875rem; box-sizing: border-box; border-radius: 99px;
+        background: var(--accent); color: var(--bg); font: 600 0.5625rem/0.875rem var(--font-ui);
+        text-align: center; pointer-events: none; }
+      #notify-badge.err { background: var(--red); }
+      #notify-menu { right: 0.875rem; left: auto; width: 22rem; max-width: calc(100vw - 1.5rem);
+        transform-origin: top right; padding: 0; display: flex; flex-direction: column; overflow: hidden; }
+      #notify-menu .notif-head { display: flex; align-items: center; gap: 0.25rem; flex: none;
+        padding: 0.5rem 0.5rem 0.375rem 0.75rem; }
+      #notify-menu .notif-title { flex: 1; font: 600 0.75rem var(--font-ui); color: var(--text); }
+      #notify-menu .notif-head button { border: 0; background: transparent; cursor: pointer;
+        color: var(--subtext); font: 0.6875rem var(--font-ui); border-radius: 0.375rem;
+        height: 1.5rem; padding: 0 0.4375rem; display: grid; place-items: center; }
+      #notify-menu .notif-head button:hover:not(:disabled) {
+        background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text); }
+      #notify-menu .notif-head button:disabled { opacity: 0.45; cursor: default; }
+      #notify-menu .notif-dnd svg { width: 0.875rem; height: 0.875rem; display: block; }
+      #notify-menu .notif-dnd[aria-pressed="true"] { color: var(--accent); }
+      #notify-menu .notif-list { overflow-y: auto; padding: 0 0.375rem 0.375rem;
+        display: flex; flex-direction: column; gap: 0.125rem; }
+      #notify-menu .notif-empty { color: var(--subtext); font-size: 0.6875rem;
+        padding: 1rem 0.5rem 1.25rem; text-align: center; }
+      .notif-item { display: flex; align-items: flex-start; gap: 0.375rem; position: relative;
+        padding: 0.375rem 0.375rem 0.375rem 0.75rem; border-radius: 0.5rem; outline: none; }
+      .notif-item::before { content: ""; position: absolute; left: 0.3125rem; top: 0.5rem;
+        bottom: 0.5rem; width: 0.1875rem; border-radius: 99px; background: var(--accent); }
+      .notif-item.ok::before { background: var(--green); }
+      .notif-item.err::before { background: var(--red); }
+      .notif-item:hover, .notif-item:focus-visible, .notif-item:focus-within {
+        background: color-mix(in srgb, var(--text) 7%, transparent); }
+      .notif-item.unread { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+      .notif-item.acts { cursor: pointer; }
+      .notif-body { flex: 1; min-width: 0; padding-left: 0.25rem; }
+      .notif-text { font-size: 0.6875rem; line-height: 1.45; color: var(--text-alt);
+        white-space: pre-wrap; word-break: break-word; display: -webkit-box;
+        -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; user-select: text; }
+      .notif-meta { margin-top: 0.125rem; font-size: 0.625rem; color: var(--subtext); }
+      .notif-acts { flex: none; display: flex; gap: 0.0625rem; opacity: 0; transition: opacity 0.12s; }
+      .notif-item:hover .notif-acts, .notif-item:focus-within .notif-acts { opacity: 1; }
+      .notif-act { width: 1.375rem; height: 1.375rem; padding: 0; border: 0; border-radius: 0.375rem;
+        background: transparent; color: var(--subtext); cursor: pointer; display: grid; place-items: center; }
+      .notif-act:hover { background: color-mix(in srgb, var(--text) 10%, transparent); color: var(--text); }
+      .notif-act.done { color: var(--green); }
+      .notif-act svg { width: 0.75rem; height: 0.75rem; display: block; }
       #path-menu, #server-menu { display: flex; flex-direction: column; gap: 0.125rem; }
       #branch-menu button { display: block; width: 100%; text-align: left;
         border: 0; background: transparent; color: var(--subtext);
@@ -1186,9 +1244,20 @@
         cursor: pointer; user-select: none; }
       .paste-ask input { width: 0.875rem; height: 0.875rem; margin: 0;
         accent-color: var(--accent); }
-      #toasts { position: fixed; z-index: 200; right: 0.875rem; bottom: 0.875rem;
+      /* Under the titlebar's right end, below the bell they're kept in —
+         each drops in from under the bar and fades out on its way. */
+      #toasts { position: fixed; z-index: 200; right: 0.875rem;
+        top: calc(var(--titlebar-h) + 0.125rem);
         display: flex; flex-direction: column; align-items: flex-end; gap: 0.375rem;
         pointer-events: none; }
+      #toasts .toast { animation: toast-in 0.2s var(--sb-ease, ease-out); }
+      #toasts .toast.leaving { opacity: 0; transform: translateY(-0.375rem);
+        transition: opacity 0.15s, transform 0.15s; pointer-events: none; }
+      @keyframes toast-in { from { opacity: 0; transform: translateY(-0.625rem); } }
+      @media (prefers-reduced-motion: reduce) {
+        #toasts .toast { animation: none; }
+        #toasts .toast.leaving { transition: none; }
+      }
       .toast { pointer-events: auto; cursor: pointer; max-width: 26.25rem;
         background: var(--surface); border: 1px solid var(--border);
         border-left-width: 0.1875rem; border-radius: 0.5rem; padding: 0.4375rem 0.75rem;
@@ -2335,7 +2404,7 @@
       html.mac:not(.mobile) #sb-top { height: 44px; }
 
       /* Files / Changes: a segmented control with a sliding thumb. */
-      html:not(.mobile) #tree-toolbar { display: block; flex: none; margin: 0.375rem 0.75rem 0.5rem;
+      html:not(.mobile) #tree-toolbar { display: block; flex: none; margin: 0.375rem var(--sb-inset) 0.5rem;
         padding: 0; font-size: inherit; text-transform: none; letter-spacing: 0; }
       html:not(.mobile) #tree-toolbar > button[data-tree-new],
       html:not(.mobile) #tree-toolbar > #git-stage-all { display: none; }
@@ -3426,6 +3495,19 @@
         <span id="update-btn-text"></span>
         <span class="hut-tip">Install &amp; relaunch</span>
       </button>
+      <!-- The bell (notifyUi.js): every toast's message, kept until it's
+           dismissed, and a badge for the ones not yet seen. Its own capsule
+           at the row's right end, opposite the crumbs; the toasts drop in
+           under it. -->
+      <nav id="tb-notify" class="tb-cap" aria-label="Notifications">
+        <button id="notify-btn" aria-label="Notifications" aria-haspopup="true" aria-expanded="false"
+          aria-controls="notify-menu">
+          <span class="nb-on"></span>
+          <span class="nb-off" hidden></span>
+          <span id="notify-badge" hidden></span>
+          <span class="hut-tip"><span class="hut-tip-text">Notifications</span> <kbd>⌘⇧B</kbd></span>
+        </button>
+      </nav>
       <!-- Search and settings, a capsule of their own (macOS and the
            browser). Off macOS titlebar.js moves both into #sb-lead. -->
       <nav id="tb-tools" class="tb-cap" aria-label="Tools">
@@ -3474,6 +3556,14 @@
     <div id="server-menu" class="title-menu" role="menu" aria-label="Locations"></div>
     <div id="path-menu" class="title-menu"></div>
     <div id="branch-menu" class="title-menu"></div>
+    <div id="notify-menu" class="title-menu" role="dialog" aria-label="Notifications">
+      <div class="notif-head">
+        <span class="notif-title">Notifications</span>
+        <button class="notif-dnd" aria-pressed="false" aria-label="Do not disturb"></button>
+        <button class="notif-clear" title="Dismiss all (⌘⇧X)">Clear all</button>
+      </div>
+      <div class="notif-list" role="list"></div>
+    </div>
     <div id="main">
       <aside id="sidebar" aria-label="Project files" data-view="files">
         <!-- The sidebar's top row: the traffic lights' row on macOS, and the
