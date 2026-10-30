@@ -2707,6 +2707,13 @@ pub fn run() {
     if std::env::args().nth(1).as_deref() == Some("hook") {
         std::process::exit(notch::hook_main());
     }
+    // A pane's OSC 9/777/99 tap, which the tmux server starts per window
+    // through pipe-pane (shells::local_tmux): it lives as long as the pane,
+    // so no more of the app than hut_core::osc_tap.
+    #[cfg(desktop)]
+    if std::env::args().nth(1).as_deref() == Some(hut_core::osc_tap::SUBCOMMAND) {
+        std::process::exit(hut_core::osc_tap::main(std::env::args().nth(2)));
+    }
     // Every panic from here on, on any thread, lands in <logs>/panic.log.
     crash::install_hook();
     // And what the remote sessions, the SSH pool and hut-client do, in

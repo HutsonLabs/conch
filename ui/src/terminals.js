@@ -1019,7 +1019,9 @@ function makePane(tab, { id, n }) {
   // at otherwise gives no sign. Under tmux only the ringing pane's own client
   // hears it (`bell-action current`, pty.rs render_conf). One rung while
   // you're typing in the pane needs no mark. OSC 9/777/99 messages (below)
-  // mark it the same way and leave their text as the tab's tooltip.
+  // mark it the same way and leave their text as the tab's tooltip; tmux
+  // drops those, so under it they come from the pane's tap
+  // (hut_core::osc_tap), which has tmux pass them on in this same stream.
   const typingHere = () => document.hasFocus() && host.contains(document.activeElement);
   const attend = (msg) => {
     if (markAttention(pane, { focused: typingHere(), note: msg ? messageText(msg) : null })) renderStrip();

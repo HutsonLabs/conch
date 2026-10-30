@@ -482,16 +482,22 @@ pub fn remove_hook(home: &Path) -> Result<(), CoreError> {
 
 /// The link, swapped in atomically when it points elsewhere.
 fn link_hook(home: &Path, exe: &Path) -> Result<(), CoreError> {
-    let link = home.join(HOOK_LINK);
-    if std::fs::read_link(&link).is_ok_and(|t| t == exe) {
+    swap_link(&home.join(HOOK_LINK), exe)
+}
+
+/// `link` pointed at `exe`, swapped in atomically when it points elsewhere
+/// (the hook's, and osc_tap's LINK).
+pub(crate) fn swap_link(link: &Path, exe: &Path) -> Result<(), CoreError> {
+    if std::fs::read_link(link).is_ok_and(|t| t == exe) {
         return Ok(());
     }
-    let dir = link.parent().expect("HOOK_LINK has a parent");
+    let dir = link.parent().expect("a link under $HOME has a parent");
     std::fs::create_dir_all(dir).map_err(|e| CoreError::Io(format!("{}: {e}", dir.display())))?;
-    let tmp = dir.join(format!(".hut-hook-{}", std::process::id()));
+    let name = link.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = dir.join(format!(".{name}-{}", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
     std::os::unix::fs::symlink(exe, &tmp).map_err(|e| CoreError::Io(format!("linking {}: {e}", tmp.display())))?;
-    std::fs::rename(&tmp, &link).map_err(|e| {
+    std::fs::rename(&tmp, link).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         CoreError::Io(format!("replacing {}: {e}", link.display()))
     })

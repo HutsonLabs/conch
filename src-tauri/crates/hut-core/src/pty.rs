@@ -26,6 +26,11 @@
 //   the window option `@hut_session`. Windows from before `@hut` are named
 //   by their identity and are adopted (tagged and renamed) on attach.
 //
+// - each pane's output piped (`pipe-pane -O`) to its OSC 9/777/99 tap
+//   (`osc_tap`), when the caller names a binary for it ([`Tmux::with_tap`]),
+//   which hands tmux-dropped messages back to the pane's client. The pipe is
+//   reserved for it: a pane has only one.
+//
 // The tmux server owns the shell, so the shell outlives the pty client, the
 // process that spawned it, and hut-server itself. Only names in the `hut_`
 // namespace are ever created or killed; a window the user opened in a
@@ -582,6 +587,11 @@ pub fn render_conf(style: &TmuxStyle, tmux_bin: &str, version: &str) -> String {
     out.push_str(
         "bind r { source-file ~/.term-hut/tmux.conf ; display-message \"tmux config reloaded\" }\n\n",
     );
+    // Not a setting: the one tmux feature term.hut keeps for itself.
+    out.push_str(
+        "# pipe-pane is term.hut's: each pane's pipe is the tap that brings its\n\
+         # OSC 9/777/99 messages to the tab. A pipe of your own replaces it.\n\n",
+    );
     out.push_str("# Yours, if present.\n");
     out.push_str("source-file -q ~/.term-hut/tmux.local.conf\n");
     out
@@ -675,6 +685,8 @@ pub struct Tmux {
     socket: String,
     home: PathBuf,
     wrap: Wrap,
+    /// The binary each pane's OSC tap runs (`osc_tap`), if any.
+    tap: Option<PathBuf>,
 }
 
 impl Tmux {
@@ -688,7 +700,16 @@ impl Tmux {
     /// tmux at `bin`, found by the caller, with every invocation passed
     /// through `wrap` — for a binary this process cannot run directly.
     pub fn at(bin: PathBuf, socket: &str, home: &Path, wrap: Wrap) -> Tmux {
-        Tmux { bin, socket: socket.to_string(), home: home.to_path_buf(), wrap }
+        Tmux { bin, socket: socket.to_string(), home: home.to_path_buf(), wrap, tap: None }
+    }
+
+    /// Give each pane's window an OSC 9/777/99 tap (`osc_tap`) run by `exe`,
+    /// which must answer `osc-tap <tty>` — this process's own binary,
+    /// usually. A path the tmux server can exec: under a sandbox whose
+    /// binaries it can't reach, leave it off and panes stay bell-only.
+    pub fn with_tap(mut self, exe: PathBuf) -> Tmux {
+        self.tap = Some(exe);
+        self
     }
 
     /// The binary this drives.
@@ -956,10 +977,25 @@ impl Tmux {
         // Per window, not global: the user's own windows in a project
         // session keep tmux's ordinary close-on-exit.
         self.run(&["set-option", "-w", "-t", &window, "remain-on-exit", "on"])?;
+        if let Some(exe) = &self.tap {
+            self.tap_window(&window, exe);
+        }
         if let Some(sh) = shell {
             let _ = self.run(&["set-option", "-g", "default-shell", sh]);
         }
         Ok(Attach { client, window })
+    }
+
+    /// Start the window's tap unless its pane already has a pipe: a new
+    /// window, one from before the tap, or one whose tap has gone get one
+    /// here, at every attach; a live one is never replaced. Best effort — a
+    /// window without a tap still rings its bell, so nothing here can fail
+    /// the attach.
+    fn tap_window(&self, window: &str, exe: &Path) {
+        let piped = self.run(&["display-message", "-p", "-t", window, "#{pane_pipe}"]);
+        if piped.is_ok_and(|p| p.trim() == "0") {
+            let _ = self.run(&["pipe-pane", "-O", "-t", window, &crate::osc_tap::pipe_command(exe)]);
+        }
     }
 
     /// The pane's client, ready for a pty: the grouped session pinned to
