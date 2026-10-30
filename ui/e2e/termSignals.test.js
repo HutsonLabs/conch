@@ -120,4 +120,33 @@ describe.skipIf(!ready)("terminal signals", () => {
       await ui.close();
     }
   }, T);
+
+  // Under tmux (#35) a pane's message reaches the tab through its tap
+  // (hut_core::osc_tap): tmux forwards the tap's passthrough copy unwrapped,
+  // in the middle of whatever it is drawing, and a read can split it. That
+  // is the shell's own output stream, so the in-band path above handles it.
+  test("a message the tmux tap delivers mid-redraw, split across reads, marks a background tab", async () => {
+    const ui = await boot();
+    try {
+      const [a] = ui.ids();
+      const before = await ui.mark();
+      expect(before.rang).toBe(false);
+      ui.out(a, "\x1b[?25l\x1b[1;1Hbuilding\x1b[K\x1b]777;noti");
+      await ui.settle();
+      expect((await ui.mark()).rang).toBe(false);
+      ui.out(a, "fy;Build;done\x07\x1b[2;1H\x1b[?25h");
+      await ui.settle();
+      const m = await ui.mark();
+      expect(m.rang).toBe(true);
+      expect(m.tip).toBe(`${before.tip}\nBuild: done`);
+      // kitty's, base64, in two sequences the tap passes on one by one.
+      ui.out(a, "\x1b]99;i=3:d=0:e=1;VGVzdHM=\x1b\\\x1b]99;i=3:p=bo");
+      ui.out(a, "dy:e=1;YWxsIGdyZWVu\x1b\\");
+      await ui.settle();
+      expect((await ui.mark()).tip).toBe(`${before.tip}\nTests: all green`);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
 });

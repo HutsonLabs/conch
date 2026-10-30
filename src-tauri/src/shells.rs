@@ -120,10 +120,29 @@ fn hut_dir() -> Result<PathBuf, String> {
     Ok(home()?.join(".term-hut"))
 }
 
-/// This machine's tmux server (`tmux -L hut`, configured from `$HOME`).
+/// This machine's tmux server (`tmux -L hut`, configured from `$HOME`),
+/// its panes tapped for OSC 9/777/99 by this binary when it can be.
 fn local_tmux() -> Result<Tmux, String> {
     let bin = tmux_path().ok_or("tmux is not installed")?;
-    Ok(Tmux::at(bin, SOCKET, &home()?, crate::hostspawn::wrap_command))
+    let tmux = Tmux::at(bin, SOCKET, &home()?, crate::hostspawn::wrap_command);
+    Ok(match local_tap() {
+        Some(exe) => tmux.with_tap(exe),
+        None => tmux,
+    })
+}
+
+/// This binary, as each pane's OSC tap (`osc-tap`, lib.rs run; see
+/// hut_core::osc_tap), unless the tmux server can't run it for as long as
+/// the pane lives: under Flatpak the server is the host's and the binary is
+/// in the sandbox, and an AppImage's binary is gone once the app quits
+/// (its mount goes with it). Those panes ring their bell and nothing more.
+/// Tauri's path rather than std's: after a deb/rpm upgrade Linux reports
+/// the running image as "<path> (deleted)".
+fn local_tap() -> Option<PathBuf> {
+    if crate::hostspawn::under_flatpak() || std::env::var_os("APPIMAGE").is_some() {
+        return None;
+    }
+    tauri::utils::platform::current_exe().ok()
 }
 
 /// Is this error tmux's way of saying "nobody is home"? A list against a
@@ -655,15 +674,36 @@ pub fn remote_attach_cmd(
            T rename-window -t \"$W\" \"$C\"; \
          esac; \
          T set-option -w -t \"$W\" remain-on-exit on; \
+         {tap}\
          {size_probe}\
          exec \"$TMUXBIN\" -u -L {sock} -f \"$HUTCONF\" new-session -A{client_flags} -s \"$C\" -t {proj_exact} \\; \
            select-window -t \"=$C:$W\"",
         sock = SOCKET,
+        tap = remote_tap(),
         size_probe = mobile_client_flags(&p),
         // `$F` unquoted: empty, or the two words `-f ignore-size`.
         client_flags = if cfg!(mobile) { " $F" } else { "" },
     );
     Ok(remote_tmux(&body))
+}
+
+/// The remote attach's OSC 9/777/99 tap (hut_core::osc_tap), the local
+/// one's (Tmux::prepare) in `sh`: on a window whose pane has no pipe yet,
+/// pipe its output to `hut-server osc-tap`, found through the link the
+/// daemon keeps (osc_tap::LINK) — a hut-server's name carries its version
+/// and its directory is a setting, so the link is the one fixed place. No
+/// link (no hut-server on this host, or none started since it learned the
+/// tap) leaves the pane bell-only, and the next attach tries again.
+///
+/// The pipe command is single-quoted, so `$HOME` waits for the `sh -c` tmux
+/// runs it with, and `#{pane_tty}` is tmux's to expand.
+fn remote_tap() -> String {
+    use hut_core::osc_tap::{LINK, SUBCOMMAND};
+    format!(
+        "if [ -x \"$HOME/{LINK}\" ] && [ \"$(T display-message -p -t \"$W\" '#{{pane_pipe}}' 2>/dev/null)\" = 0 ]; then \
+           T pipe-pane -O -t \"$W\" 'exec \"$HOME/{LINK}\" {SUBCOMMAND} \"#{{pane_tty}}\"'; \
+         fi; "
+    )
 }
 
 /// The heredoc that writes the generated config on a remote host. Unquoted
@@ -1331,6 +1371,10 @@ mod tests {
         assert!(cmd.contains("T set-option -w -t \"$W\" @hut 'hut_k3f9x2m1p0qa_sh_abc123'"));
         assert!(cmd.contains("C='term-hut'/\"$2\""));
         assert!(cmd.contains("T set-option -w -t \"$W\" remain-on-exit on"));
+        // The tap: only through the daemon's link, only on a window with no
+        // pipe, and its command left for tmux's `sh -c` to expand.
+        assert!(cmd.contains("if [ -x \"$HOME/.term-hut/bin/hut-tap\" ] && [ \"$(T display-message -p -t \"$W\" '#{pane_pipe}' 2>/dev/null)\" = 0 ]; then"));
+        assert!(cmd.contains("T pipe-pane -O -t \"$W\" 'exec \"$HOME/.term-hut/bin/hut-tap\" osc-tap \"#{pane_tty}\"'; fi; "));
         assert!(cmd.contains(
             "exec \"$TMUXBIN\" -u -L hut -f \"$HUTCONF\" new-session -A -s \"$C\" -t '=term-hut' \\; select-window -t \"=$C:$W\""
         ));
@@ -1452,6 +1496,25 @@ mod tests {
         ctl(&["new-session", "-d", "-s", "hut_x_sh_old", "-t", "=proj"]);
         let (c3, _) = attach("hut_x_sh_old");
         assert_eq!(c3, "proj/3");
+
+        // No hut-server link on this host: no tap, the pane is bell-only.
+        let pipe = |w: &str| ctl(&["display-message", "-p", "-t", w, "#{pane_pipe}"]);
+        assert_eq!(pipe(&w1), "0");
+        // With one (a stand-in that says how it was started), the next
+        // attach pipes the pane to it, once, with the pane's own tty.
+        let tap = home.join(hut_core::osc_tap::LINK);
+        std::fs::create_dir_all(tap.parent().unwrap()).unwrap();
+        std::fs::write(&tap, "#!/bin/sh\necho \"$@\" >> \"$HOME/tapped\"\nexec cat >/dev/null\n").unwrap();
+        std::fs::set_permissions(&tap, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        assert_eq!(attach("hut_x_sh_a"), (c1.clone(), w1.clone()));
+        assert_eq!(attach("hut_x_sh_a"), (c1.clone(), w1.clone()));
+        assert_eq!(pipe(&w1), "1");
+        let tty = ctl(&["display-message", "-p", "-t", &w1, "#{pane_tty}"]);
+        let tapped = (0..50).find_map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            std::fs::read_to_string(home.join("tapped")).ok().filter(|t| !t.is_empty())
+        });
+        assert_eq!(tapped.as_deref(), Some(format!("osc-tap {tty}\n").as_str()));
         let sessions = ctl(&["list-sessions", "-F", "#{session_name}"]);
         assert!(!sessions.lines().any(|l| l == "hut_x_sh_old"), "{sessions}");
 
