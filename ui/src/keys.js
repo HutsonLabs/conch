@@ -26,6 +26,7 @@ import { isMobile } from "./platform.js";
 import { actionsOf, resolveBindings, eventChord, effectiveKeys } from "./keybinds.js";
 import { keybindLines, onKeybinds } from "./configSync.js";
 import { toast } from "./toast.js";
+import { toggleNotifications, clearNotifications, toggleDoNotDisturb } from "./notifyUi.js";
 
 const ZOOM_MIN = 50;
 const ZOOM_MAX = 200;
@@ -232,6 +233,14 @@ export const KEYMAP = [
       { keys: "⌘+", label: "Zoom in", on: ["=", "+"], run: () => bumpZoom(1) },
       { keys: "⌘−", label: "Zoom out", on: ["-"], run: () => bumpZoom(-1) },
       { keys: "⌘0", label: "Reset zoom to 100%", on: ["0"], run: () => bumpZoom(0) },
+      // The titlebar's bell (notifyUi.js). Bound on the capitals like ⌘⇧F;
+      // ⌘⇧B sits by ⌘B's sidebar, and ⌘⇧X is free in the editor (⌘⇧K, the
+      // obvious "clear", is its delete-line).
+      { keys: "⌘⇧B", label: "Notifications — every message the app showed, until dismissed", on: ["B"],
+        run: () => toggleNotifications() },
+      { keys: "⌘⇧X", label: "Dismiss all notifications", on: ["X"], run: () => clearNotifications() },
+      { keys: "", label: "Do not disturb — keep notifications in the bell, no popups",
+        run: () => toggleDoNotDisturb() },
     ],
   },
   {

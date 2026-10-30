@@ -31,6 +31,7 @@ import {
   toggleBroadcast,
 } from "./terminals.js";
 import { initTitlebar } from "./titlebar.js";
+import { initNotifications } from "./notifyUi.js";
 import { initUpdate } from "./update.js";
 import { initIde } from "./ide.js";
 import { initOpenWith } from "./openWith.js";
@@ -553,6 +554,7 @@ async function bootstrap() {
   // one pane, the one its tab strip chose.
   if (!isPhone) onAnchorChange(followWorkspacePanels);
   initTitlebar(); // path/branch dropdowns; registers its listener too
+  initNotifications(); // the bell and its menu
   // hut-server workspaces: the remote:// events, the incident card and its
   // remedies. Before initAnchors, so the first emit hydrates the workspace.
   initRemoteUi({

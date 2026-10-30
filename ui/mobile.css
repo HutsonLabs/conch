@@ -82,7 +82,7 @@ html.mobile .xterm-helper-textarea { font-size: 16px !important; }
 html.mobile[data-glass="solid"] .m-glass.tint, html.ipad[data-glass="solid"] .m-glass.tint { background: var(--accent); }
 
 /* --- the desktop chrome that has no phone counterpart ------------------------ */
-html.mobile #titlebar, html.mobile #server-menu, html.mobile #path-menu,
+html.mobile #titlebar, html.mobile #server-menu, html.mobile #path-menu, html.mobile #notify-menu,
 html.mobile #sidebar-gutter, html.mobile #start-screen, html.mobile .pane-close,
 html.mobile .pane-grip, html.mobile .pane-gutter, html.mobile #lsp-progress { display: none !important; }
 
@@ -740,9 +740,10 @@ html.mobile .tree-menu { min-width: 230px; border-radius: 18px; padding: 6px; z-
 html.mobile .tree-menu button { min-height: 44px; padding: 0 14px; font-size: 15px; border-radius: 12px; }
 html.mobile .tree-menu button.danger { color: var(--red); }
 
-/* toasts: above the floating controls, full width */
+/* toasts: above the floating controls, full width — the phone has no
+   titlebar bell to drop them from under */
 html.mobile #toasts { left: calc(14px + var(--m-sal)); right: calc(14px + var(--m-sar));
-  bottom: calc(var(--m-float) + 66px); align-items: stretch; z-index: 150; }
+  top: auto; bottom: calc(var(--m-float) + 66px); align-items: stretch; z-index: 150; }
 html.mobile body[data-mtab="search"] #toasts { bottom: calc(var(--m-float) + 128px); }
 html.mobile body[data-mtyping] #toasts { bottom: calc(var(--m-kb) + var(--m-kacc-h) + 20px); }
 html.mobile .toast { max-width: none; font-size: 13.5px; padding: 10px 12px; border-radius: 14px; }
@@ -772,6 +773,7 @@ html.ipad .m-projects { min-width: 300px; }
    so the toggle group, the sidebar's top row and the title capsule all clear
    the status bar's blur; the sides and the bottom take theirs too. */
 html.ipad #titlebar { top: var(--m-sat); right: calc(var(--sb-gap) + var(--m-sar)); }
+html.ipad #toasts { top: calc(var(--m-sat) + var(--titlebar-h) + 0.125rem); right: calc(0.875rem + var(--m-sar)); }
 html.ipad body #panes { top: calc(var(--titlebar-h) + var(--m-sat));
   bottom: calc(var(--sb-gap) + var(--m-sab)); right: calc(var(--sb-gap) + var(--m-sar)); }
 html.ipad #sb-lead { top: calc(var(--sb-row) - 0.875rem + var(--m-sat)); }

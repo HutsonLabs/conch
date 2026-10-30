@@ -12,16 +12,51 @@
 // that produced it.
 
 import { asDialog, announce } from "./a11y.js";
+import { emptyLog, addEntry } from "./notifyLog.js";
 
 const TOAST_MS = { ok: 2500, info: 4000, err: 8000 };
 
 // A burst of failures (a batch delete over a dropped SSH connection, say) would
-// otherwise stack toasts up past the top of the window, where the oldest are
-// unreadable and unclickable. Keep the newest few; the rest have already been
-// superseded by the time they'd be read.
+// otherwise stack toasts up under the titlebar past the point of reading. Keep
+// the newest few; the rest have already been superseded by the time they'd be
+// read — and the bell (notifyUi.js) still has every one.
 const TOAST_MAX = 4;
 
 let host = null;
+
+// What the toasts said, for the bell. The toast leaves on its timer; its
+// entry stays until it's dismissed.
+let log = emptyLog();
+const subs = new Set();
+// Do not disturb: messages go straight to the bell, no popup.
+let quiet = false;
+// The bell's menu is open: a new message shows up in it, so no popup on top.
+let shownElsewhere = false;
+
+export const notifyLog = () => log;
+export const notifyQuiet = () => quiet;
+
+/// Replace the log (notifyUi.js's dismiss / clear / mark-read) and tell
+/// everyone watching it.
+export function setNotifyLog(next) {
+  if (next === log) return;
+  log = next;
+  for (const fn of subs) fn(log);
+}
+
+export function onNotifyLog(fn) {
+  subs.add(fn);
+  return () => subs.delete(fn);
+}
+
+export function setNotifyQuiet(on) {
+  quiet = !!on;
+  for (const fn of subs) fn(log);
+}
+
+export function setNotifyShownElsewhere(on) {
+  shownElsewhere = !!on;
+}
 
 function toastHost() {
   if (host) return host;
@@ -31,31 +66,56 @@ function toastHost() {
   return host;
 }
 
-/// Show a transient message. `kind` is "info" (default), "ok" or "err";
-/// errors linger longest. Clicking one dismisses it early — and runs
+/// Show a transient message under the titlebar's right end, below the bell.
+/// `kind` is "info" (default), "ok" or "err"; errors linger longest, and
+/// hovering one holds it. Clicking one dismisses it early — and runs
 /// `onClick` first, for the toast that is itself the button (a program's copy
-/// a browser refused until the user clicks).
+/// a browser refused until the user clicks). Every message is also kept in
+/// the bell's menu until it is dismissed there; with Do not disturb on, or
+/// the menu open, that is the only place it goes.
 export function toast(message, kind = "info", ms, onClick) {
+  setNotifyLog(addEntry(log, { message, kind, onClick }));
+  if (quiet || shownElsewhere) {
+    // Do not disturb mutes the popup, not the bad news for a screen reader.
+    if (kind === "err" || shownElsewhere) announce(message, kind === "err");
+    return () => {};
+  }
   const el = document.createElement("div");
   el.className = `toast ${kind}`;
   el.textContent = String(message);
+  let timer = null;
   const drop = () => {
     clearTimeout(timer);
-    el.remove();
+    if (!el.isConnected || el.classList.contains("leaving")) return;
+    el.classList.add("leaving");
+    setTimeout(() => el.remove(), 160);
+  };
+  const arm = () => {
+    clearTimeout(timer);
+    timer = setTimeout(drop, ms ?? TOAST_MS[kind] ?? TOAST_MS.info);
   };
   el.addEventListener("click", () => {
     onClick?.();
     drop();
   });
+  // Reading a long one shouldn't race its timer.
+  el.addEventListener("mouseenter", () => clearTimeout(timer));
+  el.addEventListener("mouseleave", arm);
   const parent = toastHost();
   parent.appendChild(el);
-  const transient = parent.querySelectorAll(".toast:not(.card)");
+  const transient = parent.querySelectorAll(".toast:not(.card):not(.leaving)");
   for (let i = 0; i < transient.length - TOAST_MAX; i++) transient[i].remove();
-  // A toast appears in a corner nobody is looking at and leaves on a timer, so
-  // it has no on-screen anchor a screen reader would reach on its own.
+  // A toast leaves on a timer and has no on-screen anchor a screen reader
+  // would reach on its own.
   announce(message, kind === "err");
-  const timer = setTimeout(drop, ms ?? TOAST_MS[kind] ?? TOAST_MS.info);
+  arm();
   return drop;
+}
+
+/// Hide every toast on screen now (the bell's Dismiss all). Cards stay —
+/// each has an owner that decides when it goes.
+export function dropToasts() {
+  host?.querySelectorAll(".toast:not(.card)").forEach((t) => t.remove());
 }
 
 /// Seat a caller-built card among the toasts: same corner, same chrome, but

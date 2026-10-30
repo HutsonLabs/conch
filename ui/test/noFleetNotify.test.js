@@ -19,6 +19,12 @@
 //     rang the bell, the dock badge, and the `expNotifications` and
 //     `agentNotify` switches.
 //
+// A titlebar bell came back on 2026-10-29 (owner request), as something
+// smaller: notifyUi.js keeps the app's own toasts until they're dismissed —
+// no OS banners, no agent feed, no dock badge, all of which stay gone (the
+// tests below still pin them). So "bell" and initNotifications are no longer
+// removed names, and the page may have a bell again.
+//
 // The ⌘⇧A fleet palette (fleetPalette.js) followed on 2026-10-10, with
 // fleet_list behind it (src-tauri/tests/no_fleet_notify.rs): ⌘⇧Y review
 // reads agents_list on the workspace's host, and the new-agent dialog takes
@@ -68,9 +74,8 @@ test("no module imports a removed module", () => {
 /// and a11y.js's `announce()` or lspAutoInstall.js's `unattended()` do not.
 const GONE_NAMES = [
   "dashboard", // dashboard.js and everything named after it (#dashboard-btn, toggleDashboard)
-  "bell", // the titlebar bell: #bell-btn, #bell-menu, BELL_SVG, notifyBell, paintBell
   "exp fleet", "exp notifications", "agent notify", "hk auto clean",
-  "send os notification", "init notifications", "os notify",
+  "send os notification", "os notify",
   "diff inbox", "agent edited", "session tree", "external sessions",
   "fleet notify", "agents blocked", "set dock badge", "notify after ms",
   "focus fleet filter", "fleet pane", "refresh dashboard", // dashboard.js's own exports
@@ -81,14 +86,14 @@ test("the name scan is precise", () => {
   // Guards the scan below: a split that missed these would pass vacuously,
   // and one that flagged the others would fail on code with nothing to do
   // with the removed surfaces.
-  for (const flagged of ["notifyBell", "BELL_RINGING_SVG", "bell-btn", "expFleet", "agentNotify",
+  for (const flagged of ["expFleet", "agentNotify",
     "hkAutoCleanDays", "sendOsNotification", "mountDiffInbox", "fleet-notify", "set_dock_badge",
     "toggleDashboard", "fleet-pane", "agentEdited", "NOTIFY_AFTER_MS",
     "openFleetPalette", "fleet_list", "fleetTime", "fleet-palette"]) {
     expect([flagged, goneName(flagged)]).toEqual([flagged, true]);
   }
   for (const fine of ["agents_list", "announce", "unattended", "labelled",
-    "openNewAgentDialog", "initNewAgent", "notify", "toggleAgentReview"]) {
+    "openNewAgentDialog", "initNewAgent", "notify", "toggleAgentReview", "paintBell", "initNotifications"]) {
     expect([fine, goneName(fine)]).toEqual([fine, null]);
   }
 });
@@ -223,7 +228,7 @@ test("the new-agent dialog has an entry point: a keymap row the palette can run"
 
 const html = () => readFileSync(join(UI, "index.html"), "utf8");
 
-test("the page has no fleet pane, fleet button or bell", () => {
+test("the page has no fleet pane or fleet button", () => {
   const page = html();
   for (const id of ["fleet-pane", "dashboard-btn", "bell-btn", "bell-menu"]) {
     expect([id, page.includes(id)]).toEqual([id, false]);
@@ -233,8 +238,6 @@ test("the page has no fleet pane, fleet button or bell", () => {
   for (const flag of ["data-exp-fleet", "data-exp-notifications", "data-fleet"]) {
     expect([flag, page.includes(flag)]).toEqual([flag, false]);
   }
-  const bell = tokens(page).filter(({ tok }) => words(tok).includes("bell"));
-  expect(bell.map(({ line, tok }) => `index.html:${line}: ${tok}`)).toEqual([]);
 });
 
 test("the new-agent dialog's styles stay", () => {
@@ -266,8 +269,7 @@ test("agent-cards.css keeps only what the new-agent dialog wears", () => {
 
 /// Phrases that describe a removed surface as something the app has.
 const GONE_PHRASES = [
-  "fleet dashboard", "fleet panel", "the fleet's filter", "dashboard", "the bell", "bell menu",
-  "titlebar bell", "diff inbox", "broom", "housekeeping drawer", "announce://", "fleet-notify",
+  "fleet dashboard", "fleet panel", "the fleet's filter", "dashboard", "diff inbox", "broom", "housekeeping drawer", "announce://", "fleet-notify",
   "notify.js", "unattended.js", "agentcard.js", "sessiontree.js", "sessionslist.js",
   "diffinbox", "housekeeping.js", "⌘3",
   "fleet palette", "fleetpalette", "fleet_list", "the fleet", "fleet entry", "⌘⇧a",
@@ -289,11 +291,11 @@ test("no comment describes a removed surface as something the app has", () => {
   expect({ files, found }).toEqual({ files: [], found: [] });
 });
 
-test("the README no longer offers the fleet panel or the bell", () => {
+test("the README no longer offers the fleet panel", () => {
   const readme = readFileSync(join(REPO, "README.md"), "utf8");
   const found = [];
   readme.split("\n").forEach((line, n) => {
-    const hit = ["⌘3", "⌘⇧D", "Terminal / Editor / Fleet", "bell", "fleet view", "the fleet panel",
+    const hit = ["⌘3", "⌘⇧D", "Terminal / Editor / Fleet", "fleet view", "the fleet panel",
       "⌘⇧A", "fleet"].find((p) => line.includes(p));
     if (hit) found.push(`README.md:${n + 1}: [${hit}] ${line.trim()}`);
   });
