@@ -40,6 +40,12 @@ fn tmux_bin() -> PathBuf {
         .expect("tmux is not installed; the pty suite needs it (brew install tmux)")
 }
 
+/// Whether the tests can run tmux at all; the ones that need it otherwise
+/// skip (most of this file still assumes it, see `tmux_bin`).
+fn tmux_installed() -> bool {
+    hut_core::pty::find_tmux(None).is_some()
+}
+
 /// Where tmux keeps the socket `-L name` names:
 /// `${TMUX_TMPDIR:-/tmp}/tmux-<uid>/<name>`.
 fn tmux_socket_path(name: &str) -> PathBuf {
@@ -327,6 +333,37 @@ fn a_tmux_pane_uses_the_shells_layout() {
     assert!(!row[4].is_empty(), "the pane's foreground command: {listing:?}");
     assert!(row[0].starts_with('@'), "{listing:?}");
     assert_eq!(&row[1..4], ["hut_sh_a", PROJECT, "0"], "{listing:?}");
+    p.kill("t1");
+}
+
+/// OSC 9;4 progress (Spaces #34): tmux reads a pane's report itself and
+/// re-emits it to the attached client, the clear included, because the
+/// config gives `xterm*` the `progressbar` feature. Skipped without tmux,
+/// and on a tmux too old to know the report (no `pane_pb_progress`).
+#[test]
+fn progress_reaches_the_attached_client() {
+    if !tmux_installed() {
+        eprintln!("skipped: tmux is not installed");
+        return;
+    }
+    let srv = Server::new("progress");
+    let (p, rec) = ptys(Some(&srv));
+    let gen = p.spawn(req("t1", pane("hut_sh_pb"))).unwrap();
+    run(&p, "t1", "echo up-$((3*3))");
+    assert!(saw(&rec, "t1", gen, "up-9"), "{:?}", output(&rec, "t1", gen));
+    let window = format!("={PROJECT}:={PROJECT}/1");
+    if srv.ctl(&["display-message", "-p", "-t", &window, "#{pane_pb_progress}"]).trim().is_empty() {
+        eprintln!("skipped: this tmux does not read OSC 9;4");
+        p.kill("t1");
+        return;
+    }
+    // The typed line echoes `\033` as text: only tmux's re-emission is ESC.
+    run(&p, "t1", "printf '\\033]9;4;1;40\\007'; echo set-$((2*4))");
+    assert!(saw(&rec, "t1", gen, "set-8"), "{:?}", output(&rec, "t1", gen));
+    assert!(saw(&rec, "t1", gen, "\x1b]9;4;1;40"), "no progress: {:?}", output(&rec, "t1", gen));
+    run(&p, "t1", "printf '\\033]9;4;0\\007'; echo clear-$((3*4))");
+    assert!(saw(&rec, "t1", gen, "clear-12"), "{:?}", output(&rec, "t1", gen));
+    assert!(saw(&rec, "t1", gen, "\x1b]9;4;0"), "no clear: {:?}", output(&rec, "t1", gen));
     p.kill("t1");
 }
 
