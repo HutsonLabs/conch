@@ -459,8 +459,12 @@ pub fn render_conf(style: &TmuxStyle, tmux_bin: &str, version: &str) -> String {
     out.push_str("set -g default-terminal \"tmux-256color\"\n");
     // Full lists rather than `-a` appends: the file is re-sourced live on
     // every theme switch, and appends would stack a copy per switch.
+    // `progressbar`: tmux 3.7 reads a pane's OSC 9;4 progress report
+    // itself and re-emits it only to a terminal with this feature, so
+    // without it the tab never sees curl's or cargo's bar (oscSignals.js).
+    // An older tmux takes the unknown name silently: no version gate.
     out.push_str(
-        "set -s terminal-features \"xterm*:clipboard:ccolour:cstyle:focus:title:RGB:hyperlinks:usstyle:extkeys,screen*:title,rxvt*:ignorefkeys\"\n",
+        "set -s terminal-features \"xterm*:clipboard:ccolour:cstyle:focus:title:RGB:hyperlinks:usstyle:extkeys:progressbar,screen*:title,rxvt*:ignorefkeys\"\n",
     );
     out.push_str("set -s extended-keys on\n");
     out.push_str("set -s escape-time 10\n");
@@ -1341,6 +1345,30 @@ impl Drop for Ptys {
 #[cfg(feature = "pty")]
 fn pty_err(e: impl std::fmt::Display) -> CoreError {
     CoreError::Io(e.to_string())
+}
+
+#[cfg(test)]
+mod conf_tests {
+    use super::*;
+
+    /// tmux forwards a pane's OSC 9;4 progress report only to an outer
+    /// terminal with the `progressbar` feature, so the `xterm*` entry (the
+    /// one term.hut's clients match) carries it, for every tmux version: an
+    /// unknown feature name is accepted silently by an older one.
+    #[test]
+    fn terminal_features_forward_progress() {
+        for version in ["3.2a", "3.7c", ""] {
+            let conf = render_conf(&TmuxStyle::default(), "/usr/bin/tmux", version);
+            let line = conf.lines().find(|l| l.starts_with("set -s terminal-features ")).expect("terminal-features");
+            let xterm = line
+                .trim_start_matches("set -s terminal-features ")
+                .trim_matches('"')
+                .split(',')
+                .find(|e| e.starts_with("xterm*:"))
+                .expect("an xterm* entry");
+            assert!(xterm.split(':').any(|f| f == "progressbar"), "{version}: {line}");
+        }
+    }
 }
 
 #[cfg(test)]
