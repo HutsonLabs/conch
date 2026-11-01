@@ -16,7 +16,6 @@ src-tauri/target-linux/
 docs/design
 scratchpad.md
 .claude/*
-!.claude/hooks/
 .worktrees
 .impeccable
 prompt.md
