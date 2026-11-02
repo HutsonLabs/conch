@@ -33,7 +33,7 @@ export const DEFAULTS = {
   // Gogh later renames or drops still paints as it did. null for Default.
   themeSource: null,
   fontMono: "", // "" = the Maple Mono NF stack from :root
-  fontUi: "", // "" = the Alan Sans stack from :root
+  fontUi: "", // "" = the Oak Sans stack from :root
   uiScale: 100, // percent; scales the whole app via the root font-size
   // How much glass the sidebar and panels wear, 0–100. 0 swaps every glass
   // surface (the sidebar, the capsules, the translucent panels, the wall
@@ -556,7 +556,7 @@ function cssStack(prop) {
 /// modal's font menus can't drift from what's actually shipped. Both are
 /// bundled as woff2 (ui/typefaces/typefaces.css).
 export const MONO_FAMILY = "Maple Mono NF";
-export const UI_FAMILY = "Alan Sans";
+export const UI_FAMILY = "Oak Sans";
 
 // Glyphs chosen to render at visibly different widths across families.
 const PROBE = "MWil1i0Oo@#%mmmmmmmmwww";

@@ -32,7 +32,7 @@ let familiesPromise = null;
 // are already declared, so "loading" one is only fetching the bytes — which
 // still has to happen before xterm measures a grid, for the same reason as
 // loadFamily below.
-export const APP_FAMILIES = new Set(["alan sans", "maple mono nf"]);
+export const APP_FAMILIES = new Set(["oak sans", "maple mono nf"]);
 
 // --- Fonts the *server* bundles --------------------------------------------
 //

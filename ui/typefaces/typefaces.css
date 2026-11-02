@@ -5,8 +5,8 @@
    (src-tauri/src/fonts.rs).
 
    woff2, converted from the upstream TTFs with fontTools:
-   * Alan Sans — the Google Fonts variable build (300–900, upright only),
-     OFL, AlanSans-OFL.txt.
+   * Oak Sans v2.000 — the variable build (300–900, upright only), OFL,
+     OakSans-OFL.txt (github.com/Walven/OakSans).
    * Maple Mono NF v7.9 — the four faces the app renders (USED_FACES in
      ui/src/fontloader.js); upstream publishes no Nerd Font woff2. OFL,
      MapleMono-LICENSE.txt.
@@ -14,8 +14,8 @@
    Paths are relative to this file, so a --base-path survives. font-display:
    block because the bytes are local: a fallback flash would be all cost. */
 @font-face {
-  font-family: "Alan Sans";
-  src: url("AlanSans-Variable.woff2") format("woff2");
+  font-family: "Oak Sans";
+  src: url("OakSans-Variable.woff2") format("woff2");
   font-weight: 300 900;
   font-style: normal;
   font-display: block;

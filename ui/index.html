@@ -328,7 +328,7 @@
            the chrome font: every non-mono label, button and input.
 
            Both heads ship with the app as woff2 (ui/typefaces/typefaces.css):
-           Maple Mono NF for mono, Alan Sans for the chrome. A family the user
+           Maple Mono NF for mono, Oak Sans for the chrome. A family the user
            picks instead may live in ~/Library/Fonts, which WebKit can't see as
            a system font — ui/src/fontloader.js loads it off disk as an
            @font-face. The rest of each stack is what macOS always has.
@@ -343,7 +343,7 @@
            All three are overridden on <html> by ui/src/settings.js when the user
            picks their own families / editor size in the settings modal. */
         --font-mono: "Maple Mono NF", "SF Mono", Menlo, "Twemoji Mozilla", monospace;
-        --font-ui: "Alan Sans", -apple-system, BlinkMacSystemFont, "Twemoji Mozilla", sans-serif;
+        --font-ui: "Oak Sans", -apple-system, BlinkMacSystemFont, "Twemoji Mozilla", sans-serif;
         --editor-font-size: 0.8125rem;
 
         /* Markdown syntax markers in the editor (#, -, *, `, [](), |): visible

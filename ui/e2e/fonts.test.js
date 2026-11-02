@@ -1,5 +1,5 @@
 // The bundled faces (ui/typefaces/typefaces.css) and the font menus in
-// Settings › Appearance: Alan Sans and Maple Mono NF render from the app's
+// Settings › Appearance: Oak Sans and Maple Mono NF render from the app's
 // own woff2 with nothing installed, and each font menu lists the built-in
 // families first, the installed ones (font_families) under them, and keeps a
 // stored family that's on neither list.
@@ -44,11 +44,11 @@ describe.skipIf(!ready)("fonts", () => {
           .filter((f) => f.status === "loaded")
           .map((f) => `${f.family.replace(/"/g, "")} ${f.weight} ${f.style}`);
       });
-      expect(loaded).toContain("Alan Sans 300 900 normal");
+      expect(loaded).toContain("Oak Sans 300 900 normal");
       expect(loaded).toContain("Maple Mono NF 400 normal");
       expect(loaded).toContain("Maple Mono NF 700 italic");
       const ui0 = await ui.page.evaluate(() => getComputedStyle(document.body).fontFamily);
-      expect(ui0.startsWith('"Alan Sans"')).toBe(true);
+      expect(ui0.startsWith('"Oak Sans"')).toBe(true);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
@@ -63,7 +63,7 @@ describe.skipIf(!ready)("fonts", () => {
       expect(await menu(ui, "fontUi")).toEqual({
         value: "",
         groups: [
-          ["Built in", ["Alan Sans (default)", "Maple Mono NF"]],
+          ["Built in", ["Oak Sans (default)", "Maple Mono NF"]],
           ["Installed", ["Fira Code", "Iosevka"]],
         ],
       });
