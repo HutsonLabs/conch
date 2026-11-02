@@ -25,6 +25,16 @@ export const ANCHORS = [
   { id: "p3", path: "/home/dev/code/api", connection: BOX, lastUsed: 2 },
 ];
 
+// Commands a phone has no business calling: they are about the machine the
+// app runs on, and on iOS there is no such machine to ask (docs/mobile.md
+// "Local-only code"). Shared by every suite that drives the touch app.
+export const LOCAL_ONLY = [
+  "cli_install", "cli_status", "lsp_install_probe", "lsp_install_start", "lsp_workspace_langs",
+  "update_check", "update_status", "update_install", "font_faces", "serve_status",
+  "quick_terminal_configure", "secure_input", "open_new_window", "ports_scan", "ports_list",
+  "take_pending_opens", "tmux_probe", "tmux_style", "tmux_list", "resolve_local_dir",
+];
+
 const dir = (name) => ({ name, isDir: true, size: null, mtime: 0 });
 const file = (name) => ({ name, isDir: false, size: 120, mtime: 0 });
 const TREE = {

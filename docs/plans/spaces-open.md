@@ -23,9 +23,10 @@ lives in Spaces at `docs/termhut-local.md`.
 4. Spaces adds the key to the user's SSH keys (so clone, fetch and push over
    Spaces SSH work from this computer), uses up the ticket and returns the
    repository, the launch and the user.
-5. term.hut shows a folder picker every time ("Where should
-   HutsonLabs/spaces go?"), clones into the chosen folder, or opens the
-   checkout already there, and opens it.
+5. term.hut shows one sheet saying where the clone goes (this computer or
+   one of the user's SSH servers, and a folder there), defaults already
+   chosen, before step 3: the key it sends is that place's. It clones into
+   the folder, or opens the checkout already there, and opens it.
 
 ## Spaces
 
@@ -110,19 +111,33 @@ releases.
 - **Deep link.** `tauri-plugin-deep-link`, scheme `termhut`, as today.
 - **Link.** `termhut://clone?forge=<url>&ticket=<t>`. `forge` must be
   `https`, or `http` to `localhost`/`127.0.0.1` for development; anything
-  else is dropped with a toast. The first link from a forge asks once: "Open
-  repositories from Spaces at <host>?" (Open / Cancel). Trusted forges are
-  remembered.
-- **Progress.** One small panel, "Opening HutsonLabs/spaces from Spaces",
-  with steps: Setting up your key, Choosing a folder, Cloning, Opening. A
-  failed step shows the server's message and Retry.
-- **Key.** Without `~/.ssh/id_ed25519.pub`, run the existing `ssh_keygen`.
-  Send that public key and the computer name as `device`.
-- **Folder.** Always show the native folder picker, titled "Where should
-  <full_name> go?", starting in the last folder chosen for that forge
-  (else `~/code/<owner>`). The repository goes in `<chosen>/<name>`, unless
-  the chosen folder itself is a checkout of this repository.
-- **Clone.** On this computer, not over SSH. Use `repo.ssh_url` when it is
+  else is dropped with a toast.
+- **Sheet.** One sheet, "Open from Spaces": "Clone from <host> onto
+  <place> in <folder>" with **Change…** and one button, **Clone**. The
+  place is this computer ("This Mac"; only where there is one, never the
+  iPad) or any saved SSH server: the one this forge's last clone went to,
+  else the active project's, else the only server. The folder is the last
+  one used for this forge on that place, else `~/code` (on a server, the
+  first of the usual checkout roots its home has). **Change…** lists the
+  places and the folder: the native picker on this computer, a typed path
+  (`~` is its home) on a server. The repository isn't named yet: the
+  ticket is redeemed only after the place is chosen, because the key sent
+  is the place's. The first link from a forge folds the trust question in
+  ("term.hut will add <place>'s key to your account at <host>.") and the
+  button reads **Trust & Clone**. Trusted forges are remembered.
+- **Progress.** The sheet becomes "Opening HutsonLabs/spaces from Spaces",
+  with steps: Setting up your key, Choosing a folder (the sheet's choice,
+  confirmed), Cloning, Opening. A failed step shows the server's message
+  and Retry; Retry after the redeem never redeems again.
+- **Key.** This computer: without `~/.ssh/id_ed25519.pub`, run the existing
+  `ssh_keygen`, and send that public key and the computer name as `device`.
+  A server: make `~/.ssh/id_ed25519` there if missing (`ssh-keygen -t
+  ed25519 -N ''`), and send its public key and the server's host name.
+- **Folder.** The repository goes in `<folder>/<name>`, unless the folder
+  itself is a checkout of this repository. A server's folder is made if
+  missing.
+- **Clone.** On the chosen place: this computer, or the server over the
+  app's own SSH connection to it (every argument shell-quoted). Use `repo.ssh_url` when it is
   set and a key was sent, else `repo.clone_url`. If the target has no `.git`,
   `git clone <url> <target>` with
   `GIT_SSH_COMMAND="ssh -o StrictHostKeyChecking=accept-new"`, so `origin`
@@ -137,4 +152,5 @@ releases.
   it out when clean. `work_on_issue`: `git checkout -b <branch>
   origin/<ref>` when clean and the branch doesn't exist, else check it out.
   A dirty tree is left alone and opened with a toast.
-- **Open.** Open the folder locally, as File › Open does.
+- **Open.** Open the folder locally, as File › Open does, or as a project
+  on the server, as "Add a project on <server>" does.

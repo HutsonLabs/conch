@@ -16,10 +16,17 @@
 //  - `spaces_start_folder` says where the folder picker starts;
 //  - `spaces_clone` clones the repository into the chosen folder on this
 //    computer (or opens the checkout already there), carries out the launch
-//    on a clean tree, and answers the folder's path.
+//    on a clean tree, and answers the folder's path;
+//  - `spaces_server_redeem` and `spaces_server_clone` are the same two
+//    steps for a clone onto an SSH server ("Onto a server" below): the key
+//    posted is the server's own, and every git step runs there, over the
+//    app's pooled SSH connection (`SshManager::exec`, as host_facts and the
+//    remote tmux probe reach a host). The iPad has no local machine, so this
+//    is its only way; the desktop offers it beside "This Mac".
 //
-// The frontend (ui/src/spacesLinkUi.js) asks once per forge, shows the
-// folder picker, and opens the folder as File › Open does.
+// The frontend (ui/src/spacesLinkUi.js) shows one sheet — where the clone
+// goes, the forge's trust folded in — and opens the folder as a project
+// there.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -351,13 +358,18 @@ pub async fn spaces_redeem(
     device: Option<String>,
 ) -> Result<Value, String> {
     let forge = forge_root(&forge)?;
-    let client = reqwest::Client::builder()
+    let body = json!({ "ticket": ticket, "public_key": public_key, "device": device });
+    redeem(&http()?, &forge, &body).await
+}
+
+/// The client a redeem posts with: bounded, so a forge that never answers
+/// fails the step instead of holding the panel.
+fn http() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(60))
         .build()
-        .map_err(|e| e.to_string())?;
-    let body = json!({ "ticket": ticket, "public_key": public_key, "device": device });
-    redeem(&client, &forge, &body).await
+        .map_err(|e| e.to_string())
 }
 
 // --- The folder --------------------------------------------------------------
@@ -439,12 +451,40 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     Err(if err.is_empty() { format!("git {} failed", args.first().unwrap_or(&"")) } else { err })
 }
 
+/// The machine a clone lands on: this computer (`Here`) or an SSH server
+/// (`Remote`, "Onto a server" below). clone_and_launch walks the same steps
+/// on either, so a server's checkout is found, refused or brought to the
+/// launch by exactly the rules this computer's is.
+pub(crate) trait Host {
+    /// git in `dir`: its trimmed stdout, or its stderr as the error.
+    fn git(&self, dir: &Path, args: &[&str]) -> Result<String, String>;
+    /// Does `dir/.git` exist?
+    fn is_checkout(&self, dir: &Path) -> bool;
+    /// `dir` with its symlinks resolved, as the project is anchored.
+    fn real(&self, dir: &Path) -> PathBuf;
+}
+
+/// This computer.
+pub(crate) struct Here;
+
+impl Host for Here {
+    fn git(&self, dir: &Path, args: &[&str]) -> Result<String, String> {
+        git(dir, args)
+    }
+    fn is_checkout(&self, dir: &Path) -> bool {
+        dir.join(".git").exists()
+    }
+    fn real(&self, dir: &Path) -> PathBuf {
+        dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())
+    }
+}
+
 /// The `origin` of the checkout at `dir`, if it is one and has one.
-fn origin_of(dir: &Path) -> Option<String> {
-    if !dir.join(".git").exists() {
+fn origin_of(host: &impl Host, dir: &Path) -> Option<String> {
+    if !host.is_checkout(dir) {
         return None;
     }
-    git(dir, &["remote", "get-url", "origin"]).ok().filter(|o| !o.is_empty())
+    host.git(dir, &["remote", "get-url", "origin"]).ok().filter(|o| !o.is_empty())
 }
 
 /// What a launch asks of a clean tree, as git argument lists, given the
@@ -487,46 +527,51 @@ pub(crate) fn launch_steps(launch: &Value, current: Option<&str>, branch_exists:
 /// folder's path, and whether its uncommitted changes left it as it was.
 /// `resp` is the redeem answer; `key_sent` whether it carried our key.
 pub(crate) fn clone_and_launch(chosen: &Path, resp: &Value, key_sent: bool) -> Result<Value, String> {
+    clone_and_launch_on(&Here, chosen, resp, key_sent)
+}
+
+/// clone_and_launch on `host`.
+pub(crate) fn clone_and_launch_on(host: &impl Host, chosen: &Path, resp: &Value, key_sent: bool) -> Result<Value, String> {
     check_launch(resp)?;
     let repo = &resp["repo"];
     let urls: Vec<&str> = ["clone_url", "ssh_url"].iter().filter_map(|k| repo[*k].as_str()).collect();
     let name = repo["name"].as_str().unwrap_or_default();
-    let target = clone_target(chosen, name, origin_of(chosen).as_deref(), &urls);
-    if target.join(".git").exists() {
-        match origin_of(&target) {
+    let target = clone_target(chosen, name, origin_of(host, chosen).as_deref(), &urls);
+    if host.is_checkout(&target) {
+        match origin_of(host, &target) {
             Some(o) if same_repo(&o, &urls) => {}
             _ => return Err(format!("{} is a checkout of another repository", target.display())),
         }
     } else {
         let url = clone_url(repo, key_sent).ok_or("Spaces sent no URL to clone")?;
         let target_s = target.to_string_lossy();
-        git(chosen, &["clone", "-q", "--", url, &target_s])?;
-        set_identity(&target, &resp["user"]);
+        host.git(chosen, &["clone", "-q", "--", url, &target_s])?;
+        set_identity(host, &target, &resp["user"]);
     }
-    let dirty = !git(&target, &["status", "--porcelain"])?.is_empty();
+    let dirty = !host.git(&target, &["status", "--porcelain"])?.is_empty();
     if !dirty {
-        let current = git(&target, &["symbolic-ref", "-q", "--short", "HEAD"]).ok();
+        let current = host.git(&target, &["symbolic-ref", "-q", "--short", "HEAD"]).ok();
         let branch = resp["launch"]["branch"].as_str().unwrap_or_default();
         let exists = !branch.is_empty()
-            && git(&target, &["rev-parse", "-q", "--verify", &format!("refs/heads/{branch}")]).is_ok();
+            && host.git(&target, &["rev-parse", "-q", "--verify", &format!("refs/heads/{branch}")]).is_ok();
         for step in launch_steps(&resp["launch"], current.as_deref(), exists) {
             let step: Vec<&str> = step.iter().map(String::as_str).collect();
-            git(&target, &step)?;
+            host.git(&target, &step)?;
         }
     }
-    let root = target.canonicalize().unwrap_or(target);
+    let root = host.real(&target);
     Ok(json!({ "root": root.to_string_lossy(), "dirty": dirty }))
 }
 
 /// Who commits in a new clone, when the global config doesn't say: the
 /// Spaces user. Best effort; a commit without them asks git's own way.
-fn set_identity(target: &Path, user: &Value) {
+fn set_identity(host: &impl Host, target: &Path, user: &Value) {
     let name = user["full_name"].as_str().filter(|s| !s.is_empty()).or(user["login"].as_str());
     for (key, value) in [("user.name", name), ("user.email", user["email"].as_str())] {
         let Some(value) = value.filter(|v| !v.is_empty()) else { continue };
         // `git config --get` exits 1 for a key that isn't set.
-        if git(target, &["config", "--global", "--get", key]).is_err() {
-            let _ = git(target, &["config", "--local", key, value]);
+        if host.git(target, &["config", "--global", "--get", key]).is_err() {
+            let _ = host.git(target, &["config", "--local", key, value]);
         }
     }
 }
@@ -540,6 +585,192 @@ pub fn spaces_clone(chosen: String, resp: Value, key_sent: bool) -> Result<Value
         return Err(format!("{} isn't a folder", chosen.display()));
     }
     clone_and_launch(&chosen, &resp, key_sent)
+}
+
+// --- Onto a server -----------------------------------------------------------
+//
+// The same flow with the clone on an SSH server the user has saved: the
+// iPad's only destination, and one of the desktop's. Nothing new dials: each
+// step is one `SshManager::exec` on the pooled connection the server's
+// projects already use, as host_facts and ports_scan reach a host — not the
+// hut-server session, which serves a project's files and git once it is
+// open, and may still be installing when the link arrives.
+//
+// Everything that reaches the remote shell is quoted (`q`, ssh.rs's rule):
+// the folder typed in the sheet, the clone URL and every git argument. The
+// refs and the repository name were already checked by check_launch
+// (ref_ok, name_ok), so quoting is the second fence, not the only one.
+
+/// git and ssh-keygen where a non-login shell may not look for them.
+const REMOTE_PATH: &str = "PATH=\"$PATH:/usr/local/bin:/opt/homebrew/bin\"; export PATH; ";
+
+/// How long a step on the server may take: a clone of a big repository
+/// over a slow link is minutes, not EXEC_DEADLINE's seconds.
+const REMOTE_STEP: Duration = Duration::from_secs(15 * 60);
+
+fn q(s: &str) -> String {
+    crate::ssh::quote_arg(s)
+}
+
+/// Make sure the server has ~/.ssh/id_ed25519, as spaces_key does here, and
+/// print its public half and the server's name as `key\t…` / `device\t…`
+/// lines. A key made here has no passphrase, like ssh_keygen's: git on the
+/// server has no one to type one. stdin is /dev/null so a key that does have
+/// one fails `ssh-keygen -y` rather than waiting for it.
+pub(crate) const SERVER_KEY_SCRIPT: &str = r#"K="$HOME/.ssh/id_ed25519"
+if [ ! -f "$K" ] && [ ! -f "$K.pub" ]; then
+  mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh" &&
+  ssh-keygen -q -t ed25519 -N '' -C "$(id -un)@$(hostname)" -f "$K" </dev/null >/dev/null || exit 1
+fi
+if [ -f "$K.pub" ]; then P=$(cat "$K.pub"); else P=$(ssh-keygen -y -f "$K" </dev/null) || exit 1; fi
+printf 'key\t%s\n' "$P"
+printf 'device\t%s\n' "$(hostname -s 2>/dev/null || uname -n)"
+"#;
+
+/// Read SERVER_KEY_SCRIPT's answer: the public key and the server's name
+/// (`host`, the name it is saved under, when it printed none).
+pub(crate) fn read_server_key(out: &str, host: &str) -> Result<(String, String), String> {
+    let field = |k: &str| {
+        out.lines()
+            .filter_map(|l| l.split_once('\t'))
+            .find(|(key, _)| *key == k)
+            .map(|(_, v)| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    let key = field("key")
+        .filter(|k| k.starts_with("ssh-") || k.starts_with("ecdsa-"))
+        .ok_or_else(|| format!("{host} has no public key at ~/.ssh/id_ed25519.pub"))?;
+    Ok((key, field("device").unwrap_or_else(|| host.to_string())))
+}
+
+/// A folder typed for the server, as a shell word: `~` and `~/…` are under
+/// $HOME (servers.js expandHome's rule, for a path the frontend couldn't
+/// expand), a relative path is taken from home as splitTyped takes it, an
+/// absolute one is itself. `~user` isn't ours to resolve.
+pub(crate) fn remote_dir_word(path: &str) -> Result<String, String> {
+    let p = path.trim();
+    if p.is_empty() || p.contains(['\0', '\n', '\r']) {
+        return Err("That isn't a folder name.".into());
+    }
+    if p == "~" {
+        return Ok("\"$HOME\"".into());
+    }
+    if let Some(rest) = p.strip_prefix("~/") {
+        return Ok(format!("\"$HOME\"/{}", q(rest)));
+    }
+    if p.starts_with('~') {
+        return Err(format!("{p}: write the folder as ~/… or a full path."));
+    }
+    if p.starts_with('/') {
+        return Ok(q(p));
+    }
+    Ok(format!("\"$HOME\"/{}", q(p)))
+}
+
+/// The command that makes the chosen folder on the server (a fresh
+/// server's ~/code may not exist yet) and prints its real path.
+pub(crate) fn remote_prepare(path: &str) -> Result<String, String> {
+    Ok(format!("D={}; mkdir -p -- \"$D\" && cd -- \"$D\" && pwd -P", remote_dir_word(path)?))
+}
+
+/// The command for one git step in `dir` on the server: never prompting,
+/// a Spaces host key accepted the first time — the local git()'s rules.
+pub(crate) fn remote_git(dir: &Path, args: &[&str]) -> String {
+    let args: Vec<String> = args.iter().map(|a| q(a)).collect();
+    format!(
+        "{REMOTE_PATH}cd -- {} && GIT_SSH_COMMAND='ssh -o StrictHostKeyChecking=accept-new' GIT_TERMINAL_PROMPT=0 git {}",
+        q(&dir.to_string_lossy()),
+        args.join(" ")
+    )
+}
+
+/// A server, reached by `run` (a command → stdout, stderr, exit code):
+/// `SshManager::exec_within` in the app, `sh -c` in the tests, so the very
+/// strings a server runs are run against a real repository there.
+pub(crate) struct Remote<F: Fn(&str) -> Result<(String, String, i32), String>> {
+    pub run: F,
+}
+
+impl<F: Fn(&str) -> Result<(String, String, i32), String>> Remote<F> {
+    /// stdout of `cmd`, trimmed, or its stderr (else `what` failed) as the error.
+    fn ok(&self, cmd: &str, what: &str) -> Result<String, String> {
+        let (out, err, code) = (self.run)(cmd)?;
+        if code == 0 {
+            return Ok(out.trim().to_string());
+        }
+        let err = err.trim();
+        Err(if err.is_empty() { format!("{what} failed") } else { err.to_string() })
+    }
+
+    /// The chosen folder, made if missing, as its real path on the server.
+    pub(crate) fn prepare(&self, path: &str) -> Result<PathBuf, String> {
+        let real = self.ok(&remote_prepare(path)?, &format!("making {path}"))?;
+        let real = real.lines().last().unwrap_or_default().trim();
+        if !real.starts_with('/') {
+            return Err(format!("{path} isn't a folder on the server"));
+        }
+        Ok(PathBuf::from(real))
+    }
+}
+
+impl<F: Fn(&str) -> Result<(String, String, i32), String>> Host for Remote<F> {
+    fn git(&self, dir: &Path, args: &[&str]) -> Result<String, String> {
+        self.ok(&remote_git(dir, args), &format!("git {}", args.first().unwrap_or(&"")))
+    }
+    fn is_checkout(&self, dir: &Path) -> bool {
+        let cmd = format!("[ -e {} ]", q(&dir.join(".git").to_string_lossy()));
+        matches!((self.run)(&cmd), Ok((_, _, 0)))
+    }
+    fn real(&self, dir: &Path) -> PathBuf {
+        let cmd = format!("cd -- {} && pwd -P", q(&dir.to_string_lossy()));
+        self.ok(&cmd, "pwd")
+            .ok()
+            .and_then(|p| p.lines().last().map(str::to_string))
+            .filter(|p| p.starts_with('/'))
+            .map_or_else(|| dir.to_path_buf(), PathBuf::from)
+    }
+}
+
+/// The key step for a server: make sure it has ~/.ssh/id_ed25519, and
+/// redeem the ticket with that key and the server's name, so Spaces lets the
+/// server (not this device) clone, fetch and push. Answers the redeem
+/// response, as spaces_redeem does.
+#[tauri::command(async)]
+pub fn spaces_server_redeem(
+    ssh_mgr: tauri::State<'_, crate::ssh::SshManager>,
+    conn: crate::ssh::SshConn,
+    forge: String,
+    ticket: String,
+) -> Result<Value, String> {
+    let forge = forge_root(&forge)?;
+    let (out, err, code) = ssh_mgr.exec(&conn, &format!("{REMOTE_PATH}{SERVER_KEY_SCRIPT}"))?;
+    if code != 0 {
+        let err = err.trim();
+        return Err(format!(
+            "Couldn't set up a key on {}{}",
+            conn.host,
+            if err.is_empty() { String::new() } else { format!(": {err}") }
+        ));
+    }
+    let (public_key, device) = read_server_key(&out, &conn.host)?;
+    let body = json!({ "ticket": ticket, "public_key": public_key, "device": device });
+    crate::ssh::block_on(async { redeem(&http()?, &forge, &body).await })
+}
+
+/// The Cloning step on a server: `chosen` is the folder from the sheet (as
+/// typed: `~` is the server's home), `resp` the redeem answer. Answers
+/// `{ root, dirty }` with the root a path on the server.
+#[tauri::command(async)]
+pub fn spaces_server_clone(
+    ssh_mgr: tauri::State<'_, crate::ssh::SshManager>,
+    conn: crate::ssh::SshConn,
+    chosen: String,
+    resp: Value,
+    key_sent: bool,
+) -> Result<Value, String> {
+    let remote = Remote { run: |cmd: &str| ssh_mgr.exec_within(&conn, cmd, REMOTE_STEP) };
+    let chosen = remote.prepare(&chosen)?;
+    clone_and_launch_on(&remote, &chosen, &resp, key_sent)
 }
 
 #[cfg(test)]
@@ -940,6 +1171,130 @@ mod tests {
         run(&other.join("r"), &["init", "-q"]);
         run(&other.join("r"), &["remote", "add", "origin", "https://s.example/x/r.git"]);
         let e = clone_and_launch(&other, &resp(&url, open("main")), false).unwrap_err();
+        assert!(e.ends_with("is a checkout of another repository"), "{e}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // --- Onto a server ---
+
+    #[test]
+    fn a_folder_typed_for_the_server_is_one_shell_word_under_its_home() {
+        assert_eq!(remote_dir_word("~").unwrap(), "\"$HOME\"");
+        assert_eq!(remote_dir_word(" ~/code ").unwrap(), "\"$HOME\"/'code'");
+        assert_eq!(remote_dir_word("code/o").unwrap(), "\"$HOME\"/'code/o'");
+        assert_eq!(remote_dir_word("/srv/git").unwrap(), "'/srv/git'");
+        // Quotes, `$`, backticks and `;` stay inside the word.
+        assert_eq!(remote_dir_word("/x/it's $(rm -rf ~);`id`").unwrap(), "'/x/it'\\''s $(rm -rf ~);`id`'");
+        for bad in ["", "  ", "~root/x", "/a\nb", "/a\0b"] {
+            assert!(remote_dir_word(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn every_git_argument_reaches_the_server_quoted() {
+        let cmd = remote_git(Path::new("/h/co de"), &["clone", "-q", "--", "https://s.example/o/r.git", "/h/co de/r"]);
+        assert!(cmd.starts_with(REMOTE_PATH), "{cmd}");
+        assert!(cmd.ends_with(
+            "cd -- '/h/co de' && GIT_SSH_COMMAND='ssh -o StrictHostKeyChecking=accept-new' GIT_TERMINAL_PROMPT=0 \
+             git 'clone' '-q' '--' 'https://s.example/o/r.git' '/h/co de/r'"
+        ), "{cmd}");
+        assert!(remote_git(Path::new("/h"), &["checkout", "a'b"]).ends_with("git 'checkout' 'a'\\''b'"));
+    }
+
+    #[test]
+    fn the_servers_key_answer_is_read_by_line() {
+        let out = "motd\nkey\tssh-ed25519 AAAA dev@box\ndevice\tbuild-box\n";
+        assert_eq!(read_server_key(out, "box").unwrap(), ("ssh-ed25519 AAAA dev@box".into(), "build-box".into()));
+        // No name printed: the one the server is saved under.
+        assert_eq!(read_server_key("key\tssh-ed25519 AAAA\n", "box").unwrap().1, "box");
+        assert!(read_server_key("key\t\ndevice\tbox\n", "box").is_err());
+        assert!(read_server_key("key\tnot a key\n", "box").is_err());
+    }
+
+    /// A "server" that is `sh -c` on this machine with `home` as its $HOME:
+    /// the commands the app sends over SSH, run for real.
+    fn sh_server(home: &Path) -> Remote<impl Fn(&str) -> Result<(String, String, i32), String>> {
+        let home = home.to_path_buf();
+        Remote {
+            run: move |cmd: &str| {
+                let out = Command::new("sh")
+                    .arg("-c")
+                    .arg(cmd)
+                    .env("HOME", &home)
+                    .env("GIT_AUTHOR_NAME", "t")
+                    .env("GIT_AUTHOR_EMAIL", "t@t")
+                    .env("GIT_COMMITTER_NAME", "t")
+                    .env("GIT_COMMITTER_EMAIL", "t@t")
+                    .output()
+                    .map_err(|e| e.to_string())?;
+                Ok((
+                    String::from_utf8_lossy(&out.stdout).into_owned(),
+                    String::from_utf8_lossy(&out.stderr).into_owned(),
+                    out.status.code().unwrap_or(-1),
+                ))
+            },
+        }
+    }
+
+    #[test]
+    fn the_server_makes_its_key_once_and_names_itself() {
+        let home = tmp("srvkey");
+        let server = sh_server(&home);
+        let script = format!("{REMOTE_PATH}{SERVER_KEY_SCRIPT}");
+        let (out, err, code) = (server.run)(&script).unwrap();
+        assert_eq!(code, 0, "{err}");
+        let (key, device) = read_server_key(&out, "box").unwrap();
+        assert!(key.starts_with("ssh-ed25519 "), "{key}");
+        assert!(!device.is_empty());
+        assert!(home.join(".ssh/id_ed25519").exists());
+        // Again: the same key, not a new one.
+        let (again, _, _) = (server.run)(&script).unwrap();
+        assert_eq!(read_server_key(&again, "box").unwrap().0, key);
+        // A private key without its .pub has its public half derived.
+        std::fs::remove_file(home.join(".ssh/id_ed25519.pub")).unwrap();
+        let (derived, _, _) = (server.run)(&script).unwrap();
+        assert!(read_server_key(&derived, "box").unwrap().0.starts_with("ssh-ed25519 "));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_clone_onto_a_server_lands_where_the_sheet_said_and_takes_the_launch() {
+        let root = tmp("srvclone");
+        let url = origin(&root);
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let server = sh_server(&home);
+        // A folder that doesn't exist yet, with a space and a quote in it.
+        let chosen = server.prepare("~/co de's").unwrap();
+        assert_eq!(chosen, home.join("co de's"));
+        assert!(chosen.is_dir());
+        let open = json!({ "action": "open", "ref": "feature", "path": null, "line": null, "fetch": null, "branch": null });
+        let v = clone_and_launch_on(&server, &chosen, &resp(&url, open.clone()), false).unwrap();
+        let r = chosen.join("r");
+        assert_eq!(v, json!({ "root": r.to_string_lossy(), "dirty": false }));
+        assert_eq!(head(&r), "feature");
+        // The checkout already there is opened, not cloned again; choosing it
+        // itself opens it too (clone_target, as on this computer).
+        clone_and_launch_on(&server, &chosen, &resp(&url, open.clone()), false).unwrap();
+        let v = clone_and_launch_on(&server, &server.prepare(&r.to_string_lossy()).unwrap(), &resp(&url, open), false).unwrap();
+        assert_eq!(v["root"], json!(r.to_string_lossy()));
+        assert!(!r.join("r").exists());
+        let pr = json!({ "action": "checkout_pr", "ref": "main", "fetch": "refs/pull/7/head", "branch": "pr-7" });
+        clone_and_launch_on(&server, &chosen, &resp(&url, pr), false).unwrap();
+        assert_eq!(head(&r), "pr-7");
+        // A dirty tree is left as it is.
+        std::fs::write(r.join("README"), "edited\n").unwrap();
+        let issue = json!({ "action": "work_on_issue", "ref": "main", "fetch": null, "branch": "issue-3" });
+        let v = clone_and_launch_on(&server, &chosen, &resp(&url, issue), false).unwrap();
+        assert_eq!(v["dirty"], json!(true));
+        assert_eq!(head(&r), "pr-7");
+        // Someone else's checkout where this one would go is refused.
+        let other = server.prepare("~/elsewhere").unwrap();
+        std::fs::create_dir_all(other.join("r")).unwrap();
+        run(&other.join("r"), &["init", "-q"]);
+        run(&other.join("r"), &["remote", "add", "origin", "https://s.example/x/r.git"]);
+        let open = json!({ "action": "open", "ref": "main", "path": null, "line": null, "fetch": null, "branch": null });
+        let e = clone_and_launch_on(&server, &other, &resp(&url, open), false).unwrap_err();
         assert!(e.ends_with("is a checkout of another repository"), "{e}");
         let _ = std::fs::remove_dir_all(root);
     }

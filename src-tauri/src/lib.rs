@@ -59,7 +59,8 @@ mod clipboard;
 mod config;
 mod shells;
 // Open in term.hut from Spaces: the termhut:// link, the ticket redeem and
-// the clone on this computer (docs/plans/spaces-open.md).
+// the clone, on this computer or on a server (docs/plans/spaces-open.md).
+// On every platform: the iPad clones onto its servers.
 mod spaces_link;
 mod ssh;
 #[cfg(target_os = "linux")]
@@ -3182,6 +3183,8 @@ pub fn run() {
             spaces_link::spaces_start_folder,
             #[cfg(desktop)]
             spaces_link::spaces_clone,
+            spaces_link::spaces_server_redeem,
+            spaces_link::spaces_server_clone,
             ports::ports_scan,
             ports::ports_forward,
             ports::ports_unforward,

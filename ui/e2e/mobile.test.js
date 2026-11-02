@@ -10,7 +10,7 @@
 // composeLine, deviceKey, hostForm, platform); this is the wiring.
 import { test, expect, describe } from "bun:test";
 import { browserPath, playwright } from "./harness.js";
-import { bootPhone, bootIpad, STUDIO, BOX, KEY, OSC, claudeSession, gitSnapshot } from "./mobileFixture.js";
+import { bootPhone, bootIpad, STUDIO, BOX, KEY, OSC, claudeSession, gitSnapshot, LOCAL_ONLY } from "./mobileFixture.js";
 
 const pw = await playwright();
 const ready = !!pw && !!browserPath();
@@ -21,15 +21,6 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const texts = (ui, sel) => ui.page.$$eval(sel, (els) => els.map((e) => e.textContent.trim()));
 const writes = (ui) => ui.backend.callsOf("pty_write").map((w) => w.data).join("");
 
-// Commands a phone has no business calling: they are about the machine the
-// app runs on, and on iOS there is no such machine to ask (docs/mobile.md
-// "Local-only code").
-const LOCAL_ONLY = [
-  "cli_install", "cli_status", "lsp_install_probe", "lsp_install_start", "lsp_workspace_langs",
-  "update_check", "update_status", "update_install", "font_faces", "serve_status",
-  "quick_terminal_configure", "secure_input", "open_new_window", "ports_scan", "ports_list",
-  "take_pending_opens", "tmux_probe", "tmux_style", "tmux_list", "resolve_local_dir",
-];
 
 const probeOk = { user: "dev", hostname: "build-box", port: 22, identities: ["~/.ssh/id_ed25519"], fromConfig: false,
   diagnosis: { kind: "ok", method: "publickey" } };
