@@ -1030,6 +1030,14 @@ mod tests {
             "spaces_clone",
             "clones into a folder on THIS machine for Open in term.hut, which only the native window runs (spacesLinkUi.js)",
         ),
+        (
+            "spaces_server_redeem",
+            "redeems a launch ticket with a server's key over the app's own SSH link (spacesLinkUi.js, native only)",
+        ),
+        (
+            "spaces_server_clone",
+            "clones onto a server over the app's own SSH link for Open in term.hut, which only the native window runs (spacesLinkUi.js)",
+        ),
     ];
 
     /// Web-only commands: arms with no registry entry, by design.

@@ -13,6 +13,15 @@ import {
   rememberFolder,
   openTarget,
   dirtyNote,
+  lastPlace,
+  rememberPlace,
+  clonePlaces,
+  defaultPlace,
+  serverFolder,
+  keyOwner,
+  sheetWords,
+  chosenFolder,
+  placeLabel,
 } from "../src/spacesLink.js";
 
 const REPO = {
@@ -84,4 +93,89 @@ test("open opens the folder; edit_file opens the file at its line too", () => {
 
 test("a dirty checkout says it was left as it is", () => {
   expect(dirtyNote("/r")).toBe("/r has uncommitted changes, so term.hut opened it as it is.");
+});
+
+// --- Where the clone goes (one sheet, smart defaults) ---
+
+const STUDIO = { host: "studio", user: "hutson" };
+const BOX = { host: "build-box", user: "dev", port: 2222 };
+
+test("the places are this computer where there is one, then every saved server once", () => {
+  const all = clonePlaces({ local: true, localLabel: "This Mac", servers: [STUDIO, BOX, { ...STUDIO }] });
+  expect(all.map((p) => [p.key, p.label])).toEqual([
+    ["local", "This Mac"], ["hutson@studio:0", "studio"], ["dev@build-box:2222", "build-box"],
+  ]);
+  expect(all[0].conn).toBe(null);
+  expect(all[2].conn).toEqual(BOX);
+  // The iPad: no local machine, so servers only.
+  expect(clonePlaces({ local: false, servers: [STUDIO] }).map((p) => p.key)).toEqual(["hutson@studio:0"]);
+  expect(clonePlaces()).toEqual([]);
+});
+
+test("the sheet starts on the forge's last place, then the active project's, then the only server", () => {
+  const ipad = clonePlaces({ servers: [STUDIO, BOX] });
+  const mac = clonePlaces({ local: true, localLabel: "This Mac", servers: [STUDIO, BOX] });
+  const key = (p) => p?.key ?? null;
+  expect(key(defaultPlace(ipad, { last: "dev@build-box:2222", active: "hutson@studio:0" }))).toBe("dev@build-box:2222");
+  // A last place since forgotten falls through to the active project's.
+  expect(key(defaultPlace(ipad, { last: "x@gone:0", active: "hutson@studio:0" }))).toBe("hutson@studio:0");
+  expect(key(defaultPlace(mac, { active: "local" }))).toBe("local");
+  expect(key(defaultPlace(mac, { active: "dev@build-box:2222" }))).toBe("dev@build-box:2222");
+  // No local place to be the active one's: the only server.
+  const one = clonePlaces({ servers: [BOX] });
+  expect(key(defaultPlace(one, { active: "local" }))).toBe("dev@build-box:2222");
+  // Several and nothing to go on: the first (this computer on a desktop).
+  expect(key(defaultPlace(mac, {}))).toBe("local");
+  expect(key(defaultPlace(ipad, {}))).toBe("hutson@studio:0");
+  expect(defaultPlace([], {})).toBe(null);
+});
+
+test("the place and the folder are remembered per forge, the folder per place", () => {
+  const s = memoryStorage();
+  expect(lastPlace(s, FORGE)).toBe(null);
+  rememberPlace(s, FORGE, "hutson@studio:0");
+  rememberPlace(s, "http://localhost:3000/", "local");
+  expect(lastPlace(s, FORGE)).toBe("hutson@studio:0");
+  expect(lastPlace(s, "http://localhost:3000/")).toBe("local");
+  rememberFolder(s, FORGE, "~/src", "hutson@studio:0");
+  rememberFolder(s, FORGE, "/Users/me/code");
+  expect(lastFolder(s, FORGE, "hutson@studio:0")).toBe("~/src");
+  expect(lastFolder(s, FORGE, "dev@build-box:2222")).toBe(null);
+  // This computer's folder is kept where it was before servers were a place.
+  expect(lastFolder(s, FORGE)).toBe("/Users/me/code");
+  expect(lastFolder(s, FORGE, "local")).toBe("/Users/me/code");
+  expect(JSON.parse(s.getItem("hut.spaces.lastFolder"))[FORGE]).toBe("/Users/me/code");
+});
+
+test("a server's default folder is its first usual checkout root, else ~/code", () => {
+  const d = (name) => ({ name, isDir: true });
+  expect(serverFolder("/home/dev", [d("Desktop"), d("src"), d("code"), { name: "projects", isDir: false }])).toBe("~/code");
+  expect(serverFolder("/home/dev/", [d("projects"), d("src")])).toBe("~/src");
+  expect(serverFolder("/home/dev", [])).toBe("~/code");
+  expect(serverFolder(null)).toBe("~/code");
+});
+
+test("the sheet is one line and one button; a forge's first link folds the trust line in", () => {
+  const [mac, studio] = clonePlaces({ local: true, localLabel: "This Mac", servers: [STUDIO] });
+  expect(sheetWords({ forge: FORGE, place: studio, folder: "~/code", trusted: false })).toEqual({
+    title: "Open from Spaces",
+    line: "Clone from spaces.hutson.cloud onto studio in ~/code",
+    trust: "term.hut will add studio's key to your account at spaces.hutson.cloud.",
+    primary: "Trust & Clone",
+  });
+  const local = sheetWords({ forge: FORGE, place: mac, folder: "/Users/me/code", trusted: true });
+  expect(local.line).toBe("Clone from spaces.hutson.cloud onto This Mac in /Users/me/code");
+  expect([local.trust, local.primary]).toEqual([null, "Clone"]);
+  expect(keyOwner(mac)).toBe("this Mac's");
+  expect(sheetWords({ forge: FORGE, place: studio, folder: "", trusted: true }).line).toBe(
+    "Clone from spaces.hutson.cloud onto studio in …");
+  expect(placeLabel(studio)).toBe("hutson@studio");
+  expect(placeLabel(mac)).toBe("This Mac");
+});
+
+test("the folder sent is the field's, its ~ expanded when the server's home is known", () => {
+  expect(chosenFolder("  ~/code ", "/home/dev")).toBe("/home/dev/code");
+  expect(chosenFolder("~/code")).toBe("~/code"); // the server expands it (remote_dir_word)
+  expect(chosenFolder("/srv/git", "/home/dev")).toBe("/srv/git");
+  expect(chosenFolder("   ")).toBe(null);
 });

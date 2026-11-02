@@ -212,6 +212,14 @@ const UI_CONN_NOT_DISPATCHED: &[(&str, &str)] = &[
     ("tmux_kill_remote", "SSH shell persistence, native window only, over the host's SSH channel"),
     ("tmux_style_remote", "SSH shell persistence, native window only, over the host's SSH channel"),
     ("tmux_capture_remote", "SSH shell persistence, native window only, over the host's SSH channel"),
+    (
+        "spaces_server_redeem",
+        "Open in term.hut onto a server, native window only: the server's key over its pooled SSH connection, before any project is open there",
+    ),
+    (
+        "spaces_server_clone",
+        "Open in term.hut onto a server, native window only: git over the server's pooled SSH connection, before the project (and its session) exists",
+    ),
 ];
 
 /// Commands the frontend sent with a conn only to ask a paired device about
