@@ -16,7 +16,7 @@
 import { getUiState, saveUiState, freshShared, onSharedChange } from "./uistate.js";
 import { diffKeys } from "./winState.js";
 import { QUICK_HOTKEY_DEFAULT } from "./quickTerm.js";
-import { isMobile, isPhone } from "./platform.js";
+import { isMobile } from "./platform.js";
 import { migrateThemeId } from "./themes.js";
 import { layered } from "./configFile.js";
 
@@ -43,9 +43,9 @@ export const DEFAULTS = {
   // the page's painted wall (26.10.22). The OS's Reduce transparency forces
   // solid whatever this says (applyGlass). The phone starts at full glass
   // too: its controls float over the app's own scrolling content, which is
-  // real (docs/mockups/ios). The iPad keeps the Mac's shell but has no
-  // desktop behind it, so it starts solid, as the Mac looks at 0.
-  transparency: VIBRANT || isPhone ? 100 : 0,
+  // real (docs/mockups/ios). The iPad starts at full glass as well, over
+  // the wall the page paints in place of a desktop (docs/mockups/ipad-parity).
+  transparency: VIBRANT || isMobile ? 100 : 0,
   termFontSize: isMobile ? 12 : 13, // a phone wants the columns
   editorFontSize: 13,
   // Terminal

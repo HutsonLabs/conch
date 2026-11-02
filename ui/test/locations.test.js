@@ -373,3 +373,19 @@ test("a move applies like anchors.rs: unknown before goes last, unknown id chang
   expect(moved(anchors, { id: "gone", before: "a" })).toEqual(["a", "b", "c"]);
   expect(moved(anchors, { id: "b", before: "b" })).toEqual(["a", "b", "c"]);
 });
+
+// The touch app has no "this machine" (docs/mockups/ipad-parity #1, #2).
+test("remote-only: ⌘P lists server projects, then a project per server and a new server", () => {
+  const m = projectPickerModel(state({ activeAnchorId: "b1" }), "", { ...L, remoteOnly: true });
+  expect(m.rows.map((r) => r.anchor?.id ?? r.title)).toEqual([
+    "b1", "b1w", "b2", "Add a project on box…", "Add a project on ci…", "Add a server…",
+  ]);
+  expect(m.rows.some((r) => r.kind === "none")).toBe(false);
+  expect(m.rows.at(-2).conn).toEqual(CI);
+  expect(m.rows.at(-1).kind).toBe("server");
+});
+
+test("remote-only: the server menu has no row for this machine", () => {
+  const rows = serverMenuEntries(state({ activeAnchorId: "b1" }), { ...L, remoteOnly: true });
+  expect(labels(rows).filter((l) => l.startsWith("["))).toEqual(["[box]", "[ci]"]);
+});

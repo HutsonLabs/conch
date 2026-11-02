@@ -749,31 +749,26 @@ html.mobile body[data-mtyping] #toasts { bottom: calc(var(--m-kb) + var(--m-kacc
 html.mobile .toast { max-width: none; font-size: 13.5px; padding: 10px 12px; border-radius: 14px; }
 html.mobile .toast .ri-btn { min-height: 36px; font-size: 14px; }
 
-/* --- the iPad: the Mac's sidebar shell, one panel ------------------------------- */
-/* The title is the project's name only, as a glass capsule; tapping it opens
-   Projects (ipadShell.js) — the sidebar already shows Files / Changes. */
-html.ipad #session-status { background: none; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; padding: 0; }
-html.ipad #session-status > :not(#status-path) { display: none !important; }
-html.ipad #session-status #status-path { height: 38px; border-radius: 19px; padding: 0 14px 0 18px; gap: 7px;
-  font: 600 14px var(--font-ui); color: var(--text); background: var(--m-glass-bg);
-  -webkit-backdrop-filter: var(--m-glass-filter); backdrop-filter: var(--m-glass-filter); box-shadow: var(--m-glass-shadow); }
-html.ipad #session-status #status-path .crumb-ic { display: none; }
-html.ipad #session-status #status-path-text:empty::before { content: "Projects"; }
-html.ipad #session-status #status-path .mi { width: 15px; height: 15px; color: var(--ctp-overlay2); }
-html.ipad #path-menu { display: none !important; }
-/* One panel: nothing to split into or number. */
-html.ipad .panel-num, html.ipad .panel-close { display: none !important; }
-html.ipad .split-btn, html.ipad [data-split] { display: none !important; }
-html.ipad #sidebar .tree-item { min-height: 32px; }
-html.ipad .m-projects { min-width: 300px; }
+/* --- the iPad: the Mac's shell, no local machine ---------------------------- */
+/* docs/mockups/ipad-parity. The titlebar keeps the Mac's server › project ›
+   branch crumbs, the panels their numbers, close and split buttons. Rows
+   take a finger's height only when there is no fine pointer (no trackpad,
+   no mouse); with one, the Mac's density. */
+@media not (any-pointer: fine) {
+  html.ipad #sidebar .tree-item { min-height: 32px; }
+}
 
 /* The safe area: the desktop shell lays out from the window's edges, which on
    the iPad sit under the status bar (and, windowed, the window controls) and
    the home indicator. Everything that starts at top 0 moves down by the inset,
    so the toggle group, the sidebar's top row and the title capsule all clear
    the status bar's blur; the sides and the bottom take theirs too. */
+/* --wc-pad (index.html): the window's corner padding, as on the Mac — the
+   bell's right inset, the toasts' edge. Under Stage Manager the system's own
+   window controls take the top-left corner. */
+html.ipad { --wc-pad: 20px; }
 html.ipad #titlebar { top: var(--m-sat); right: calc(var(--sb-gap) + var(--m-sar)); }
-html.ipad #toasts { top: calc(var(--m-sat) + var(--titlebar-h) + 0.125rem); right: calc(0.875rem + var(--m-sar)); }
+html.ipad #toasts { top: calc(var(--m-sat) + var(--titlebar-h) + 0.125rem); right: calc(var(--wc-pad) + var(--m-sar)); }
 html.ipad body #panes { top: calc(var(--titlebar-h) + var(--m-sat));
   bottom: calc(var(--sb-gap) + var(--m-sab)); right: calc(var(--sb-gap) + var(--m-sar)); }
 html.ipad #sb-lead { top: calc(var(--sb-row) - 0.875rem + var(--m-sat)); }
@@ -784,7 +779,7 @@ html.ipad #sidebar { padding-left: var(--m-sal); padding-bottom: var(--m-sab); b
 html.ipad body:not([data-files="on"]):not([data-peek]) #sb-lead { left: calc(0.75rem + var(--m-sal)); }
 html.ipad { --cap-shift: calc(0.75rem + var(--m-sal) + var(--lead-w, 5.5rem)); }
 
-/* The ground: the Mac's solid look at any Transparency. With no desktop
-   behind the window, the painted glows and the veil (index.html's wall) only
-   clash on the iPad, so it keeps the plain --bg-alt-2 the Mac shows at 0. */
-html.ipad, html.ipad body { background: var(--bg-alt-2); }
+/* The ground: no desktop behind an iOS window, so the glass frosts the
+   wall the page paints (index.html, as on Linux and in the browser); solid
+   (Transparency 0, Reduce transparency) is the plain --bg-alt-2. */
+html.ipad[data-glass="solid"], html.ipad[data-glass="solid"] body { background: var(--bg-alt-2); }

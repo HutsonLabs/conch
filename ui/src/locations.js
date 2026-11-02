@@ -66,7 +66,8 @@ const placeName = (conn, localLabel) => (conn ? conn.host : localLabel);
 /// Location rows: `{ kind: "location", key, conn, name, detail, selected }`.
 /// Actions: `{ kind: "action", action, label, conn?, danger? }`, `action`
 /// one of openFolder, reconnect, connection, forget, connect.
-export function serverMenuEntries(state, { localLabel }) {
+/// `remoteOnly` (the touch app): no row for this machine.
+export function serverMenuEntries(state, { localLabel, remoteOnly = false }) {
   const selected = selectedLocation(state);
   const row = (key, conn) => ({
     kind: "location",
@@ -77,7 +78,7 @@ export function serverMenuEntries(state, { localLabel }) {
     selected: key === selected,
   });
   const places = serverPlaces(state);
-  const entries = [row(LOCAL_HOST, null), ...[...places].map(([key, conn]) => row(key, conn))];
+  const entries = [...(remoteOnly ? [] : [row(LOCAL_HOST, null)]), ...[...places].map(([key, conn]) => row(key, conn))];
   const conn = locationConn(state, selected);
   if (conn) {
     const act = (action, label) => ({ kind: "action", action, label, conn });
@@ -124,9 +125,14 @@ export function projectMenuModel(state, { localLabel }) {
 /// place and path, so a query matches either (filterCommands, title first).
 /// `sel` is the row ⏎ takes with no query: the first that isn't where you
 /// stand, so ⌘P ⏎ flips back to the previous project.
-export function projectPickerModel(state, query, { localLabel }) {
+///
+/// `remoteOnly` (the touch app, which has no "this machine"): only server
+/// projects, and the trailing rows add a project on each server and add a
+/// server, in place of "Open folder…" and "No project".
+export function projectPickerModel(state, query, { localLabel, remoteOnly = false }) {
   const recency = (a) => (typeof a.lastUsed === "number" ? a.lastUsed : -Infinity);
   const projects = state.anchors
+    .filter((a) => !remoteOnly || a.connection)
     .map((a, i) => ({ a, i }))
     .sort((x, y) => recency(y.a) - recency(x.a) || x.i - y.i)
     .map(({ a }) => ({
@@ -137,12 +143,21 @@ export function projectPickerModel(state, query, { localLabel }) {
       section: `${placeName(a.connection ?? null, localLabel)} ${a.path.replace(/^\/(Users|home)\/[^/]+/, "~")}`,
       active: a.id === state.activeAnchorId,
     }));
-  const { conn } = projectMenuModel(state, { localLabel }).open;
-  const rows = [
-    ...projects,
-    { kind: "open", conn, title: conn ? `Open folder on ${conn.host}…` : "Open folder…", section: "" },
-    { kind: "none", title: "No project", section: "", active: !state.activeAnchorId },
-  ];
+  const tail = remoteOnly
+    ? [
+        ...serverGroups(state.servers, state.anchors).map((g) => ({
+          kind: "open", conn: g.conn, title: `Add a project on ${g.conn.host}…`, section: "",
+        })),
+        { kind: "server", title: "Add a server…", section: "" },
+      ]
+    : (() => {
+        const { conn } = projectMenuModel(state, { localLabel }).open;
+        return [
+          { kind: "open", conn, title: conn ? `Open folder on ${conn.host}…` : "Open folder…", section: "" },
+          { kind: "none", title: "No project", section: "", active: !state.activeAnchorId },
+        ];
+      })();
+  const rows = [...projects, ...tail];
   const shown = filterCommands(rows, query);
   const firstOther = shown.findIndex((r) => r.kind === "project" && !r.active);
   return { rows: shown, sel: String(query ?? "").trim() || firstOther < 0 ? 0 : firstOther };

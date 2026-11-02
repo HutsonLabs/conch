@@ -42,6 +42,27 @@ export const isIpad = rootHas("ipad");
 /// run a local shell in, forward a port to, or install a language server on.
 export const isMobile = isPhone || isIpad;
 
+// What this device can do, rather than which device it is. Gate a feature on
+// the capability it needs, so a new desktop feature reaches the iPad unless
+// there is a reason it can't (docs/mockups/ipad-parity): the iPad is the Mac's
+// shell minus a local machine, not a big phone. isPhone stays the test for
+// the phone's own layout.
+
+/// A "this machine" to run local shells on, open local folders, forward
+/// ports to, install language servers on, take Finder drops from.
+export const hasLocalMachine = !isMobile;
+
+/// ~/.config/term.hut/config.toml exists to open, watch and reload.
+export const hasConfigFile = !isMobile;
+
+/// System-wide hotkeys and overlays (the quick terminal, the notch) and the
+/// app's own updater: a desktop app's, never an App Store app's.
+export const hasDesktopShell = !isMobile;
+
+/// Room and a pointer for the desktop's tab menus, tab rename and Key
+/// Bindings: everything but the phone.
+export const hasDesktopChrome = !isPhone;
+
 /// Whether the backend runs on the machine showing this page — the only case
 /// where "this machine's file manager" means anything to the person clicking:
 /// the desktop app, or a browser on `th web` over loopback. A browser across

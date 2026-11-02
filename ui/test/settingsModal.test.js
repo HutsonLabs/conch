@@ -1025,3 +1025,10 @@ test("the phone's schema drops the desktop-only rows and the panes they emptied"
   expect(mod.SECTIONS.find((s) => s.id === "terminal").fields.some((f) => f.key === "tmux")).toBe(true);
   expect(mod.SECTIONS.find((s) => s.id === "general").groups.length).toBe(3);
 });
+
+test("the iPad's schema is the phone's plus Key Bindings, for a hardware keyboard", () => {
+  const ids = mod.forPhone(mod.SECTIONS, { ipad: true }).map((s) => s.id);
+  expect(ids).toEqual(["general", "appearance", "terminal", "editor", "keys"]);
+  const keys = mod.forPhone(mod.SECTIONS, { ipad: true }).flatMap((s) => s.fields.map((f) => f.key));
+  expect(keys).not.toContain("quickTerminal");
+});

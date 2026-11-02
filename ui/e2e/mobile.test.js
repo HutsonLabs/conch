@@ -859,7 +859,7 @@ describe.skipIf(!ready)("phone layout", () => {
 });
 
 describe.skipIf(!ready)("iPad", () => {
-  test("the iPad keeps the Mac's sidebar shell: one panel, the title is the project's name and opens Projects", async () => {
+  test("the iPad keeps the Mac's chrome minus this machine: crumbs and their menus, tab menus, two panels in a wide window", async () => {
     const ui = await bootIpad(pw);
     try {
       ui.connect(STUDIO);
@@ -868,33 +868,101 @@ describe.skipIf(!ready)("iPad", () => {
       expect(cls).toContain("ipad");
       expect(cls).not.toContain("mobile");
       expect(await ui.page.$(".m-app")).toBeNull(); // not the phone's layer
-      expect(await ui.page.isVisible("#titlebar")).toBe(true);
-      expect(await ui.page.isVisible("#sidebar")).toBe(true);
-      expect(await ui.page.isVisible("#tree-tabs")).toBe(true);
-      // The title: the project's name only.
-      expect((await ui.page.textContent("#status-path")).trim()).toBe("term.hut");
-      for (const gone of ["#status-server", "#status-git"]) expect(await ui.page.isVisible(gone)).toBe(false);
-      // One panel, never side by side.
-      expect(await ui.page.$$eval(".panel:not([hidden])", (els) => els.length)).toBe(1);
-      // Its tabs' menu has nowhere to move a tab to.
-      await ui.page.click(".panel .pane-tab", { button: "right" });
-      expect(await texts(ui, ".tree-menu button")).toEqual(["Close the tab"]);
+      for (const sel of ["#titlebar", "#sidebar", "#tree-tabs", "#status-server", "#status-path"]) {
+        expect(await ui.page.isVisible(sel)).toBe(true);
+      }
+      expect((await ui.page.textContent("#status-path-text")).trim()).toBe("term.hut");
+      // Full glass by default, over the page's own wall.
+      expect(await ui.page.getAttribute("html", "data-glass")).toBe("frost");
+      // The server crumb: the Mac's server menu, with no row for this machine.
+      await ui.page.click("#status-server");
+      await ui.page.waitForSelector("#server-menu.open");
+      const servers = await texts(ui, "#server-menu .loc-row");
+      expect(servers.some((r) => /studio/.test(r))).toBe(true);
+      expect(servers.some((r) => /this (mac|machine)|^local/i.test(r))).toBe(false);
       await ui.page.keyboard.press("Escape");
-      // The title opens Projects: every server's projects, and a way to add one.
+      // The project crumb: the server's projects, never "No project".
       await ui.page.click("#status-path");
-      await ui.page.waitForSelector(".tree-menu.m-projects");
-      const rows = await texts(ui, ".tree-menu button");
-      expect(rows).toContain("excali-rust");
-      expect(rows).toContain("Add a server…");
-      expect(rows.some((r) => /this (mac|machine)/i.test(r))).toBe(false);
-      expect(await ui.page.isVisible("#path-menu")).toBe(false);
-      await ui.page.click(".tree-menu button:text-is('excali-rust')");
-      await sleep(200);
-      expect(ui.backend.applied).toContainEqual({ op: "setActive", id: "p2" });
+      await ui.page.waitForSelector("#path-menu.open");
+      expect(await ui.page.$("#path-menu .anchor-none")).toBeNull();
+      expect(await texts(ui, "#path-menu .anchor-add")).toEqual(["+ Open folder on studio…"]);
+      await ui.page.keyboard.press("Escape");
+      // ⌘P: server projects only, then adding one.
+      const picker = await ui.page.evaluate(async () =>
+        (await import("/src/anchors.js")).projectPickerRows("").rows.map((r) => r.title));
+      expect(picker).not.toContain("No project");
+      expect(picker.at(-1)).toBe("Add a server…");
+      // A tab's menu is the Mac's: rename, and a second panel (1180pt is wide).
+      await ui.page.click(".panel .pane-tab", { button: "right" });
+      const menu = await texts(ui, ".tree-menu button");
+      expect(menu.some((r) => /^Rename/.test(r))).toBe(true);
+      expect(menu.some((r) => /new panel on the right/.test(r))).toBe(true);
+      await ui.page.keyboard.press("Escape");
+      // The shell's own menu has the splits back.
+      await ui.page.click(".term-split .xterm-screen >> visible=true", { button: "right" });
+      expect((await texts(ui, ".tree-menu button")).some((r) => /^Split right/.test(r))).toBe(true);
+      await ui.page.keyboard.press("Escape");
+      // A narrower window (Split View, portrait) has room for one panel.
+      expect(await ui.page.evaluate(async () => (await import("/src/panels.js")).panelLimit(900))).toBe(1);
+      // The bell sits the window padding in from the right edge.
+      const bell = await ui.page.locator("#tb-notify").boundingBox();
+      expect(Math.round(1180 - (bell.x + bell.width))).toBe(20);
       // The touch app's rule holds: nothing about this machine.
       const asked = new Set(ui.backend.calls.map((c) => c.cmd));
       expect(LOCAL_ONLY.filter((c) => asked.has(c) && c !== "tmux_list")).toEqual([]);
       expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a long-press on a tab opens its menu", async () => {
+    const ui = await bootIpad(pw);
+    try {
+      ui.connect(STUDIO);
+      await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+      const box = await ui.page.locator(".panel .pane-tab").first().boundingBox();
+      const at = [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }];
+      const cdp = await ui.page.context().newCDPSession(ui.page);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: at });
+      await sleep(700);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await ui.page.waitForSelector(".tree-menu");
+      expect((await texts(ui, ".tree-menu button")).some((r) => /^Rename/.test(r))).toBe(true);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  // The guard against the next drift (docs/mockups/ipad-parity, Phase 0):
+  // every control the desktop page shows in the same world and window, the
+  // iPad shows too, unless it is on this list of things an iPad can't have.
+  test("parity: the iPad shows every desktop control but the ones it can't have", async () => {
+    const IPAD_REMOVED = new Set([
+      "update-pill", // the App Store updates the app
+      "ports-btn", // forwards land on this machine's localhost
+    ]);
+    const chrome = (ui) => ui.page.evaluate(() =>
+      [...document.querySelectorAll("#titlebar [id], #sidebar [id], #sb-lead [id]")]
+        .filter((e) => e.offsetParent || e.getClientRects().length)
+        .map((e) => e.id));
+    const desk = await bootIpad(pw, { desk: true });
+    let mac;
+    try {
+      desk.connect(STUDIO);
+      await desk.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+      mac = await chrome(desk);
+    } finally {
+      await desk.close();
+    }
+    const ui = await bootIpad(pw);
+    try {
+      ui.connect(STUDIO);
+      await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+      const ipad = new Set(await chrome(ui));
+      expect(mac.length).toBeGreaterThan(10);
+      expect(mac.filter((id) => !ipad.has(id) && !IPAD_REMOVED.has(id))).toEqual([]);
     } finally {
       await ui.close();
     }

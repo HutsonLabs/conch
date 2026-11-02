@@ -101,8 +101,9 @@ export const IPAD = {
 };
 
 /// Boot the iPad page: the same fake world, an iPad's window, studio's
-/// term.hut the active project.
-export async function bootIpad(pw, { extra = null } = {}) {
+/// term.hut the active project. `desk`: the desktop page in the same world
+/// and window size, to hold the iPad against (the parity test).
+export async function bootIpad(pw, { extra = null, desk = false } = {}) {
   const touch = () => Object.defineProperty(navigator, "maxTouchPoints", { get: () => 5 });
   const ui = await openUi(
     pw,
@@ -123,8 +124,8 @@ export async function bootIpad(pw, { extra = null } = {}) {
       b.on("host_facts", () => ({ os: "Darwin", distro: "", shell: "/bin/zsh" }));
       extra?.(b);
     },
-    [touch],
-    { device: IPAD, query: "?mobile=1" },
+    desk ? null : [touch],
+    desk ? { device: { viewport: IPAD.viewport }, query: "?mobile=0" } : { device: IPAD, query: "?mobile=1" },
   );
   ui.page.setDefaultTimeout(8000);
   const connect = (conn, state = "connected") => ui.backend.emit("remote://state", { conn, state });

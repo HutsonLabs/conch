@@ -6,14 +6,15 @@
 //
 // In a served page (`th web`) the same commands reach the server through its
 // WebSocket, so the file is the server user's. The phone and the iPad have
-// no config file: initConfig does nothing there, and the palette hides the
-// two rows.
+// no config file: initConfig does nothing there, the palette hides the two
+// rows, and the iPad's Key Bindings pane keeps its lines in the UI state
+// instead (writeKeybinds).
 import { invoke, listen } from "./tauri.js";
 import { DEFAULTS, adoptFileSettings, setFileWriter } from "./settings.js";
 import { fileSettings } from "./configFile.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import { toast } from "./toast.js";
-import { isMobile } from "./platform.js";
+import { hasConfigFile } from "./platform.js";
 
 let keybinds = [...(getUiState().configFile?.keybinds ?? [])];
 const keybindListeners = new Set();
@@ -52,7 +53,7 @@ function apply(report, { announce = false } = {}) {
 
 /// Read the file again (the palette's Reload config).
 export async function reloadConfig({ announce = false } = {}) {
-  if (isMobile) return;
+  if (!hasConfigFile) return;
   try {
     apply(await invoke("config_read"), { announce });
   } catch (e) {
@@ -63,7 +64,7 @@ export async function reloadConfig({ announce = false } = {}) {
 /// Open the file in the editor, made with its explanatory header if it
 /// doesn't exist yet (the palette's Open config file).
 export async function openConfigFile() {
-  if (isMobile) return;
+  if (!hasConfigFile) return;
   try {
     const path = await invoke("config_ensure");
     const { openLocalInEditor } = await import("./editor.js");
@@ -85,7 +86,14 @@ function write(args) {
 /// Replace the file's keybind lines (Settings ▸ Key Bindings), and apply the
 /// answer at once rather than waiting for the watcher.
 export async function writeKeybinds(lines) {
-  if (isMobile) return;
+  if (!hasConfigFile) {
+    // No file to write (the iPad): the lines live in the UI state, where
+    // the next launch reads them back (keybinds, above).
+    keybinds = [...lines];
+    for (const fn of keybindListeners) fn(keybinds);
+    saveUiState({ configFile: { ...getUiState().configFile, keybinds } });
+    return;
+  }
   try {
     apply(await write({ keybinds: lines }));
   } catch (e) {
@@ -96,7 +104,7 @@ export async function writeKeybinds(lines) {
 export function initConfig() {
   window.addEventListener("config-open", () => openConfigFile());
   window.addEventListener("config-reload", () => reloadConfig({ announce: true }));
-  if (isMobile) return;
+  if (!hasConfigFile) return;
   // The modal's change to a key the file pins. Not applied from the answer:
   // the watcher announces the file, and an answer arriving after a newer
   // change would put the older value back for a moment.

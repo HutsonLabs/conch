@@ -1,0 +1,12 @@
+# kit (~/code/devkit): each value's one source and the files derived from it.
+
+[[value]]
+# The macOS window's corner padding in points: the traffic lights' top and
+# left inset, the bell's right inset (docs/mockups/ipad-parity).
+name = "window-pad"
+source = { file = "src-tauri/src/lib.rs", pattern = 'const WINDOW_PAD: f64 = (\d+)\.0;' }
+pins = [
+  { file = "ui/index.html", pattern = '--sb-inset: 12px; --wc-pad: (\d+)px;' },
+  # The iPad's, until it is read from the system's window controls.
+  { file = "ui/mobile.css", pattern = 'html\.ipad \{ --wc-pad: (\d+)px; \}' },
+]

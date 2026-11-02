@@ -14,7 +14,7 @@
 // below, which is a different question with a different answer.
 import { invoke } from "./tauri.js";
 import { fontAvailable } from "./settings.js";
-import { isMobile } from "./platform.js";
+import { hasLocalMachine } from "./platform.js";
 
 // One stylesheet for every family we inject, appended once.
 let styleEl = null;
@@ -149,7 +149,7 @@ export function ensureFontLoaded(stack) {
   if (fontAvailable(family)) return Promise.resolve(true);
   // A phone has no user font index to ask (font_faces is desktop-only):
   // what isn't bundled isn't there.
-  if (isMobile) return Promise.resolve(false);
+  if (!hasLocalMachine) return Promise.resolve(false);
 
   let load = loads.get(key);
   if (!load) {

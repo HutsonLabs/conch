@@ -2228,6 +2228,10 @@ fn main_window_config(app: &tauri::AppHandle) -> tauri::utils::config::WindowCon
     config
 }
 
+/// The window's corner padding in points (macOS traffic lights). One source:
+/// .devkit.toml pins ui/index.html's --wc-pad to it.
+const WINDOW_PAD: f64 = 20.0;
+
 /// The macOS window behind the glass sidebar (docs/mockups/sidebar): a
 /// transparent window and webview with the system's sidebar material under
 /// them, so whatever the page leaves unpainted is real vibrancy. The page is
@@ -2271,7 +2275,13 @@ fn macos_glass(config: &mut tauri::utils::config::WindowConfig) {
     //
     // and a centre of 26 wants y = 28 (buttons span 19..33). The old
     // { x: 16, y: 20 } put them on 18, the middle of the 34px titlebar.
-    config.traffic_light_position = Some(LogicalPosition { x: 12.0, y: 28.0 });
+    //
+    // One window padding (docs/mockups/ipad-parity): the circles' top inset
+    // — (52 − 12) / 2 = 20, centring them on the sidebar's action buttons —
+    // is also their left inset and the bell's right inset (index.html
+    // --wc-pad, pinned to WINDOW_PAD by .devkit.toml). The 14pt frame sits
+    // 1pt outside the 12pt circle, hence x = WINDOW_PAD − 1.
+    config.traffic_light_position = Some(LogicalPosition { x: WINDOW_PAD - 1.0, y: 28.0 });
 }
 
 /// File ▸ New Window (⌥⇧⌘N): another native window onto this same backend.

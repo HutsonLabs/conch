@@ -22,7 +22,7 @@ import { saveActiveFile } from "./editor.js";
 import { toggleFileHistory } from "./localHistoryUi.js";
 import { openAbout } from "./about.js";
 import { invoke, listen, forThisWindow, inApp } from "./tauri.js";
-import { isMobile } from "./platform.js";
+import { hasConfigFile } from "./platform.js";
 import { actionsOf, resolveBindings, eventChord, effectiveKeys } from "./keybinds.js";
 import { keybindLines, onKeybinds } from "./configSync.js";
 import { toast } from "./toast.js";
@@ -222,9 +222,9 @@ export const KEYMAP = [
       // synced folder that swaps the directory). Sent as events like Ports,
       // so the keymap doesn't load the editor's graph for them. No file on
       // the phone or the iPad, so no rows there.
-      { keys: "", label: "Open config file — ~/.config/term.hut/config.toml", hide: () => isMobile,
+      { keys: "", label: "Open config file — ~/.config/term.hut/config.toml", hide: () => !hasConfigFile,
         run: () => window.dispatchEvent(new CustomEvent("config-open")) },
-      { keys: "", label: "Reload config", hide: () => isMobile,
+      { keys: "", label: "Reload config", hide: () => !hasConfigFile,
         run: () => window.dispatchEvent(new CustomEvent("config-reload")) },
     ],
   },

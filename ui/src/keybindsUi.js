@@ -7,6 +7,7 @@
 // ~/.config/term.hut/config.toml shows are one thing, and a hand edit
 // repaints it. The rules — ids, chords, what a rebind writes — are
 // keybinds.js's; this is the DOM.
+import { hasConfigFile } from "./platform.js";
 import { div, el, mkBtn } from "./dom.js";
 import { keymapActions, currentBindings } from "./keys.js";
 import { keybindLines, onKeybinds, writeKeybinds } from "./configSync.js";
@@ -14,10 +15,11 @@ import { chordLabel, effectiveKeys, eventChord, findConflict, isChanged, matchAc
 
 /// Build the pane into `host` (settingsModal.js's Key Bindings section).
 export function renderKeyBindings(host) {
-  host.appendChild(div("settings-pane-blurb",
-    "Every shortcut that runs something. Record a new chord to rebind it — the change is " +
-    "written to ~/.config/term.hut/config.toml as a keybind line, and a line typed there " +
-    "shows up here."));
+  host.appendChild(div("settings-pane-blurb", hasConfigFile
+    ? "Every shortcut that runs something. Record a new chord to rebind it — the change is " +
+      "written to ~/.config/term.hut/config.toml as a keybind line, and a line typed there " +
+      "shows up here."
+    : "Every shortcut that runs something, for a hardware keyboard. Record a new chord to rebind it."));
   const bar = div("kb-bar");
   const search = el("input", "settings-input kb-search");
   search.type = "search";

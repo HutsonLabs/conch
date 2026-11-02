@@ -30,9 +30,17 @@ import { terminalLook } from "./agentIcons.js";
 import { labelledTitle } from "./tabLabel.js";
 import { isIpad } from "./platform.js";
 
-// The iPad shows one panel of mixed tabs, never two side by side
-// (docs/mockups/ios "iPad").
-export const MAX_PANELS = isIpad ? 1 : 4;
+// Up to four panels on the desktop. The iPad has room for two side by side
+// in a landscape window at least IPAD_WIDE points wide, and one below that
+// (portrait, Split View, Slide Over, a narrow Stage Manager window); a window
+// that narrows folds its second panel into the first (docs/mockups/ipad-parity).
+export const MAX_PANELS = isIpad ? 2 : 4;
+export const IPAD_WIDE = 1100;
+
+/// How many panels fit right now.
+export function panelLimit(width = typeof window === "undefined" ? Infinity : window.innerWidth) {
+  return isIpad && width < IPAD_WIDE ? 1 : MAX_PANELS;
+}
 const GAP = 8; // px between panels — the gutter's hit target too
 const MIN_SHARE = 0.18; // a gutter drag stops short of crushing a panel
 const SLOT_NAMES = ["", "on the right", "along the bottom", "bottom right"];
@@ -169,7 +177,7 @@ function place(ref, owner) {
     index = focused ? panels.indexOf(focused) : 0;
   }
   if (index === "new") index = panels.length;
-  index = Math.max(0, Math.min(index, MAX_PANELS - 1));
+  index = Math.max(0, Math.min(index, panelLimit() - 1));
   while (panels.length <= index) panels.push(newPanel());
   const p = panels[index];
   // Beside the tab in front, the way a browser opens one.
@@ -245,7 +253,7 @@ function movable(ref) {
 }
 
 export function canMoveToNewPanel(ref) {
-  return panels.length < MAX_PANELS && movable(ref);
+  return panels.length < panelLimit() && movable(ref);
 }
 
 /// Move a tab to panel `to` (an index, or "new" for the next slot).
@@ -501,9 +509,10 @@ function tabMenu(ref, ev) {
   const [o, id] = split(ref);
   const entries = [...(owners[o].cb?.menu?.(id) ?? [])];
   if (entries.length) entries.push("-");
-  // One panel (the iPad): nowhere to move a tab to.
-  if (MAX_PANELS > 1) entries.push({
-    label: next < MAX_PANELS ? `${what} to a new panel ${SLOT_NAMES[next]}` : `${what} to a new panel (four is the most)`,
+  // One panel (a narrow iPad window): nowhere to move a tab to.
+  const limit = panelLimit();
+  if (limit > 1) entries.push({
+    label: next < limit ? `${what} to a new panel ${SLOT_NAMES[next]}` : `${what} to a new panel (${limit === 4 ? "four" : "two"} is the most)`,
     disabled: !canMoveToNewPanel(ref),
     run: () => moveTab(ref, "new"),
   });
@@ -666,7 +675,7 @@ function onTabPointerDown(e) {
 
 function nextSlotZone(box) {
   const n = panels.length;
-  if (!drag || n >= MAX_PANELS || !canMoveToNewPanel(drag.ref)) return null;
+  if (!drag || n >= panelLimit() || !canMoveToNewPanel(drag.ref)) return null;
   const label = `New panel ${n + 1} ${SLOT_NAMES[n]}`;
   if (n === 2) {
     const h = box.height * 0.4;
@@ -835,6 +844,23 @@ export function initPanels() {
   const ro = new ResizeObserver(() => placeEngines());
   for (const f of frames) ro.observe(f.body);
   ro.observe(panesEl);
+  if (isIpad) window.addEventListener("resize", foldToLimit);
+}
+
+/// A window that narrowed below its panel count: the extra panels' tabs join
+/// the last panel that still fits, in order, its front tab staying in front.
+function foldToLimit() {
+  const limit = panelLimit();
+  if (panels.length <= limit) return;
+  const keep = panels[limit - 1];
+  for (const p of panels.slice(limit)) {
+    keep.refs.push(...p.refs);
+    if (p === focused) focused = keep;
+  }
+  panels = panels.slice(0, limit);
+  compact();
+  render();
+  persist();
 }
 
 /// For tests and the e2e harness: the arrangement as plain data.

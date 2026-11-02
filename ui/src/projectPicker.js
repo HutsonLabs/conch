@@ -3,7 +3,9 @@
 // switches to it (owner request 2026-09-29: "command p should open a project
 // selector. command o should open a file."). Opens on the previous project,
 // so ⌘P ⏎ flips between the last two. The list's last rows are the project
-// menu's own "+ Open folder…" and "No project".
+// menu's own "+ Open folder…" and "No project" — on the iPad and phone, which
+// have no "this machine", server projects only, then "Add a project on <server>…"
+// and "Add a server…" (locations.js projectPickerModel remoteOnly).
 //
 // The rows are locations.js projectPickerModel (pure, unit-tested); this is
 // quickopen.js's overlay around them (same .modal-overlay class, so keys.js
@@ -68,6 +70,7 @@ function choose(i) {
   closeProjectPicker();
   if (r.kind === "project") setActiveAnchor(r.anchor.id);
   else if (r.kind === "none") setActiveAnchor(null);
+  else if (r.kind === "server") import("./mobileServerSheet.js").then((m) => m.openServerSheet());
   else if (r.conn) openFolderOnServer(r.conn);
   else addFolder();
 }

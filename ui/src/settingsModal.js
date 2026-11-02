@@ -39,7 +39,7 @@ import { getUiState, saveUiState } from "./uistate.js";
 import { APP_FAMILIES, userFamilies } from "./fontloader.js";
 import { runInNewTab } from "./terminals.js";
 import { refreshTmux, tmuxInfo, TMUX_HINT } from "./shellPersist.js";
-import { isMobile } from "./platform.js";
+import { isMobile, isIpad } from "./platform.js";
 import { watchTmuxInstall } from "./tmuxOfferUi.js";
 import { invoke } from "./tauri.js";
 import { DEFAULT_SOURCE, DEFAULT_THEME_ID, applyTheme, cardColors, catalogNow, fromSource, loadCatalog, resolveTheme } from "./themes.js";
@@ -367,13 +367,15 @@ export const SECTIONS = [
   }),
   section({
     // Every global shortcut, rebindable (keybindsUi.js). The pane writes the
-    // config file's keybind lines, and the phone and the iPad have no config
-    // file, so it's the desktop's alone. Loaded when first shown: it reads
-    // the keymap, whose graph is the whole app's.
+    // config file's keybind lines; the iPad, which has a hardware keyboard
+    // more often than not and no config file, keeps them in the UI state
+    // (configSync.js writeKeybinds). Not on the phone. Loaded when first
+    // shown: it reads the keymap, whose graph is the whole app's.
     id: "keys",
     title: "Key Bindings",
     icon: ICONS.keys,
     desktop: true,
+    ipad: true,
     groups: [],
     render: (host) =>
       import("./keybindsUi.js")
@@ -413,11 +415,14 @@ const shown = (sections) => sections.filter((s) => s.fields.length || s.render);
 /// completion (it runs a local claude CLI) and the open-elsewhere choice
 /// (every file there is remote, and remote files always preview). A group,
 /// and then a section, left with nothing goes too.
-export function forPhone(sections) {
+///
+/// `ipad`: the iPad's schema — the same, but a pane marked `ipad` (Key
+/// Bindings) stays.
+export function forPhone(sections, { ipad = false } = {}) {
   return shown(
     // A whole pane marked `desktop` (Key Bindings, which writes the config
     // file the phone doesn't have) goes as well.
-    sections.filter((s) => !s.desktop).map((s) => {
+    sections.filter((s) => !s.desktop || (ipad && s.ipad)).map((s) => {
       const groups = s.groups
         .map((g) => ({ ...g, fields: g.fields.filter((f) => !f.desktop) }))
         .filter((g) => g.fields.length);
@@ -426,7 +431,7 @@ export function forPhone(sections) {
   );
 }
 
-const SHOWN = isMobile ? forPhone(SECTIONS) : shown(SECTIONS);
+const SHOWN = isMobile ? forPhone(SECTIONS, { ipad: isIpad }) : shown(SECTIONS);
 
 // Where a fresh ⌘, lands, and where an unknown id falls back to: the pane
 // people come for most, and one that asks the backend nothing (General's rows

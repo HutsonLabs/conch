@@ -89,7 +89,7 @@ import {
   serialize, deserialize,
 } from "./splitTree.js";
 import { mintPaneKey } from "./shellKeys.js";
-import { isMobile } from "./platform.js";
+import { isMobile, isPhone, hasDesktopChrome } from "./platform.js";
 import { buildPreamble } from "./shellRestore.js";
 import { crumb } from "./hangWatch.js";
 import { buildLineLink, lineAt, resolveLine, trimTracker } from "./lineLinks.js";
@@ -1109,7 +1109,7 @@ function makePane(tab, { id, n }) {
         : []),
       "-",
       // No splits on a phone: one tmux window per tab (docs/mobile.md).
-      ...(isMobile ? [] : [
+      ...(isPhone ? [] : [
         { label: "Split right (⌘D)", disabled: full, run: () => splitActive("row") },
         { label: "Split down (⌘⇧D)", disabled: full, run: () => splitActive("col") },
       ]),
@@ -3360,8 +3360,10 @@ export function initTerminals() {
   // Rename: double-click / F2, the tab's right-click, the palette's rows
   // (keys.js sends term-tab-rename). The phone renames its own way
   // (mobileStore.js tabNames).
-  const rename = isMobile ? {} : { onRename: (tid) => renameTab(tid, "name"), menu: tabMenu };
-  if (!isMobile) window.addEventListener("term-tab-rename", (e) => renameTab(active?.tid, e.detail));
+  // Tab menus and rename everywhere but the phone: the iPad gets them on a
+  // long-press (tabstrip.js) or a trackpad's secondary click.
+  const rename = hasDesktopChrome ? { onRename: (tid) => renameTab(tid, "name"), menu: tabMenu } : {};
+  if (hasDesktopChrome) window.addEventListener("term-tab-rename", (e) => renameTab(active?.tid, e.detail));
   strip = panelsEnabled()
     ? ownerStrip("term", {
         onSelect: selectTab,

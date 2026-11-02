@@ -90,7 +90,7 @@ import { resetTarget, reconnectWorkspace } from "./reset.js";
 import { initPorts } from "./portsUi.js";
 import { initSessionsPanel } from "./shellSessionsUi.js";
 import { initTerminalSearch } from "./termSearchUi.js";
-import { isMobile, isPhone, isIpad } from "./platform.js";
+import { isMobile, isPhone, isIpad, hasLocalMachine, hasDesktopShell } from "./platform.js";
 import { initHangWatch } from "./hangWatch.js";
 
 // The phone layout (html.mobile, mobileUi.js), once it is up: it owns which
@@ -456,7 +456,7 @@ async function bootstrap() {
   await invoke("reap_orphans").catch(() => {});
   // The Shell integration setting, which the spawn reads in the backend:
   // there before the first shell starts, and kept current after.
-  if (!isMobile) {
+  if (hasLocalMachine) {
     await syncShellIntegration({
       invoke,
       enabled: () => settings().shellIntegration,
@@ -486,7 +486,7 @@ async function bootstrap() {
   initTerminals(); // tab strip + xterm stack; the first tab waits for the anchor
   // Remote ports forward to this machine's localhost — on a phone there is
   // nobody there to open them.
-  if (!isMobile) initPorts(); // remote ports: forwards list, the busy-host listener reads, the Ports panel
+  if (hasLocalMachine) initPorts(); // remote ports: forwards list, the busy-host listener reads, the Ports panel
   initSessionsPanel(); // the Shell sessions panel: every running shell, and Stop
   initFind(); // ⌘F bar for the terminal
   initTerminalSearch(); // Search All Terminals, from the palette
@@ -574,7 +574,7 @@ async function bootstrap() {
     gitWatches,
   });
   initNewAgent(); // the new-agent dialog's new-agent-open listener
-  if (!isMobile) {
+  if (hasDesktopShell) {
     // The app store updates a phone; a quick terminal is a desktop hotkey.
     initUpdate(); // update pill left of ⌘P; a no-op in the browser
     initQuickTerminal(); // hands the quick terminal's hotkey to Rust; a no-op in the browser
@@ -587,7 +587,7 @@ async function bootstrap() {
   // Installs a workspace's missing servers on open; its onAnchorChange listener
   // must precede initAnchors' first emit. Not from a phone: an install is a
   // decision for the machine you're sitting at.
-  if (!isMobile) initLspAutoInstall();
+  if (hasLocalMachine) initLspAutoInstall();
   initIde(activeTerm);
   // The terminal's onAnchorChange listener must be registered before
   // initAnchors emits, so the first emit opens the first tab in the loaded
@@ -597,18 +597,18 @@ async function bootstrap() {
   // On a phone every terminal is on a server: "No project" there would be a
   // local shell, and there is no local anything. The terminals stay with the
   // last project instead, ready for the accessory to return to.
-  onAnchorChange(isMobile ? (a) => a?.connection && setTerminalAnchor(a) : setTerminalAnchor);
+  onAnchorChange(hasLocalMachine ? setTerminalAnchor : (a) => a?.connection && setTerminalAnchor(a));
   if (isPhone) {
     const { initMobile } = await import("./mobileUi.js");
     mobile = initMobile({ soloPanel, quickOpen: () => openQuickOpen(), openSettings: () => openSettings() });
   } else if (isIpad) {
     const { initIpad } = await import("./ipadShell.js");
-    initIpad({ openSettings: () => openSettings() });
+    initIpad();
   }
   await initAnchors();
   // Files from Finder / `th <path>`, and the local tmux offer: this machine's
   // business, and a phone has no "this machine".
-  if (isMobile) return;
+  if (!hasLocalMachine) return;
   // Last: a file waiting from Finder / `th <path>` anchors its own workspace,
   // which must override — not race — the active anchor initAnchors just
   // restored.

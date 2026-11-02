@@ -196,6 +196,12 @@ export class TabStrip {
         this.onSelect?.(id);
         this.onMenu(id, ev);
       });
+      // A finger has no right button, and WKWebView doesn't turn a
+      // long-press into a contextmenu: hold a tab to get the same menu.
+      onLongPress(row, (at) => {
+        this.onSelect?.(id);
+        this.onMenu(id, at);
+      });
     }
     // Double-click is where people already reach for a tab rename; the menu
     // entry is the discoverable path to the same thing.
@@ -242,4 +248,36 @@ export class TabStrip {
     });
     return true;
   }
+}
+
+const LONG_PRESS_MS = 500;
+const LONG_PRESS_SLOP = 8; // px a finger may wander before it is a drag
+
+/// Call `fn({ clientX, clientY })` when a touch rests on `el` for
+/// LONG_PRESS_MS without moving, and swallow the click that follows it.
+/// Mouse and pen are left alone: they have a right button.
+export function onLongPress(el, fn) {
+  let timer = 0, start = null, fired = false;
+  const cancel = () => { clearTimeout(timer); timer = 0; start = null; };
+  el.addEventListener("pointerdown", (e) => {
+    fired = false;
+    if (e.pointerType !== "touch") return;
+    start = { x: e.clientX, y: e.clientY };
+    timer = setTimeout(() => {
+      fired = true;
+      const at = { clientX: start.x, clientY: start.y };
+      cancel();
+      fn(at);
+    }, LONG_PRESS_MS);
+  });
+  el.addEventListener("pointermove", (e) => {
+    if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > LONG_PRESS_SLOP) cancel();
+  });
+  for (const t of ["pointerup", "pointercancel", "pointerleave"]) el.addEventListener(t, cancel);
+  el.addEventListener("click", (e) => {
+    if (!fired) return;
+    fired = false;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
 }

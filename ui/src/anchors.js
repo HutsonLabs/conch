@@ -16,6 +16,7 @@
 // + Connect a server…) and the project menu (#path-menu: the selected
 // location's projects only, its + Open folder…, No project). titlebar.js owns
 // opening and closing them.
+import { hasLocalMachine } from "./platform.js";
 import { invoke, listen } from "./tauri.js";
 import { el, mkBtn } from "./dom.js";
 import { openSshModal } from "./sshModal.js";
@@ -132,7 +133,7 @@ export { connLabel } from "./hostPaths.js";
 
 /// The ⌘P project picker's rows for `query` (locations.js projectPickerModel).
 export function projectPickerRows(query) {
-  return projectPickerModel(state, query, { localLabel: localLabel() });
+  return projectPickerModel(state, query, { localLabel: localLabel(), remoteOnly: !hasLocalMachine });
 }
 
 /// The location selected in the server menu (locations.js): its key, and the
@@ -516,7 +517,8 @@ const SERVER_ACTIONS = {
   reconnect: (conn) => reconnectServer(conn),
   connection: (conn) => checkServerConnection(conn),
   forget: (conn) => forgetServer(conn),
-  connect: () => connectServer(),
+  // The touch app adds a server through the phone's sheet (key and all).
+  connect: () => (hasLocalMachine ? connectServer() : import("./mobileServerSheet.js").then((m) => m.openServerSheet())),
 };
 
 /// Point a saved server at a new address (the phone's Edit server): the
@@ -805,7 +807,12 @@ function renderProjectMenu() {
   for (const { anchor, depth } of model.items) root.appendChild(renderChip(anchor, depth));
   if (model.empty) root.appendChild(el("div", "title-menu-empty", model.empty));
   const { conn } = model.open;
-  root.appendChild(mkBtn(model.open.label, "anchor-add", () => (conn ? openFolderOnServer(conn) : addFolder())));
+  // The touch app has no local folders and no local terminal for "No
+  // project" to leave you in: a server's own "Open folder on …" only.
+  if (conn || hasLocalMachine) {
+    root.appendChild(mkBtn(model.open.label, "anchor-add", () => (conn ? openFolderOnServer(conn) : addFolder())));
+  }
+  if (!hasLocalMachine) return;
   root.appendChild(el("div", "anchor-sep"));
   root.appendChild(renderNoProject());
 }
@@ -817,7 +824,7 @@ function renderServerMenu() {
   const root = serverMenu();
   if (!root) return;
   root.textContent = "";
-  for (const e of serverMenuEntries(state, { localLabel: localLabel() })) {
+  for (const e of serverMenuEntries(state, { localLabel: localLabel(), remoteOnly: !hasLocalMachine })) {
     if (e === "-") {
       const sep = el("div", "anchor-sep");
       sep.setAttribute("role", "separator");
@@ -880,13 +887,15 @@ function serverItem(e) {
 /// What local means where this page runs: this Mac in the app there, the
 /// machine serving the page anywhere else.
 export function localLabel() {
+  // No local machine: the server crumb, before one is chosen, reads "Servers".
+  if (!hasLocalMachine) return "Servers";
   const mac = /Mac/.test(navigator.platform) && !document.documentElement.classList.contains("web");
   return mac ? "This Mac" : "Local";
 }
 
 /// Repaint the server rows' badges when a server's state moves.
 function paintServerRows() {
-  const entries = serverMenuEntries(state, { localLabel: localLabel() });
+  const entries = serverMenuEntries(state, { localLabel: localLabel(), remoteOnly: !hasLocalMachine });
   for (const row of serverMenu()?.querySelectorAll(".loc-row") ?? []) {
     const e = entries.find((x) => x !== "-" && x.kind === "location" && x.key === row.dataset.location);
     const mark = row.querySelector(".srv-mark");
