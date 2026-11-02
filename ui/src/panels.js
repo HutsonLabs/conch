@@ -433,7 +433,9 @@ export function tabLook(owner, it) {
     // An agent's own title (its task) is more specific than its name; a
     // shell's prompt title is not.
     const named = look.label && (!auto || /^Shell \d+$/.test(auto)) ? look.label : auto;
-    const title = labelledTitle(named, it.label);
+    let title = labelledTitle(named, it.label);
+    // Another device's shell, watched (terminals.js watchShell).
+    if (it.watch) title = `${it.watch === "ro" ? "Read-only" : "Shared"} · ${title}`;
     return { title, icon: look.icon, iconColor: look.color, agent: look.agent };
   }
   const name = it.path ? it.path.slice(it.path.lastIndexOf("/") + 1) : it.title;

@@ -874,6 +874,7 @@ impl SshManager {
         term_id: &str,
         session: Option<&str>,
         project: Option<&str>,
+        watch: crate::Watch,
     ) -> Result<RemotePty, String> {
         let out_event = format!("pty://output/{term_id}");
         let exit_event = format!("pty://exit/{term_id}");
@@ -908,6 +909,11 @@ impl SshManager {
             // which is what puts the pane back on this plain login shell with
             // Tier 1 catching the fall.
             let cmd = match session {
+                // Another term.hut's window, watched (crate::Watch).
+                Some(name) if watch != crate::Watch::Own => {
+                    let project = project.ok_or("a watched shell needs a project")?;
+                    shells::remote_watch_cmd(name, project, watch == crate::Watch::Writable)?
+                }
                 Some(name) => {
                     let project = project.ok_or("a persistent shell needs a project")?;
                     shells::remote_attach_cmd(name, project, cwd.as_deref())?

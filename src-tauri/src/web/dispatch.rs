@@ -337,6 +337,8 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
                 None,
                 // Browser shells are owned through claim_term above.
                 None,
+                // No tmux for a browser, so nothing to watch either.
+                crate::Watch::Own,
             );
             match spawned {
                 Ok(spawn_gen) => {

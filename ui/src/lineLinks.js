@@ -1,4 +1,19 @@
-// Links to a terminal line (#25): `termhut://pane/<id>?line=<n>`.
+// Links to a terminal line (#25): `termhut://pane/<id>?line=<n>`, and across
+// devices (docs/mockups/ipad-parity) with where the shell lives and what the
+// line says:
+//
+//   termhut://pane/<id>?line=<n>&hash=<h>&prev=<h>&host=<user@host:port>
+//     &path=<project>&install=<installId>
+//
+// `host`, `path` and `install` say which server, which project on it and
+// which term.hut made the shell (its tmux window is `hut_<install>_<id>`,
+// shellKeys.js sessionName), so another device can open that project and
+// watch the window. A shell on the Mac itself has none of them: only that
+// Mac can follow its links. `hash` and `prev` are short hashes of the line's
+// text and of the line above it. Line numbers are each device's own count of
+// what it has drawn (a device that attaches later starts from tmux's
+// replay), so on another device the line is found by its text, the number
+// only breaking ties; on the device that made the link the number is exact.
 //
 // `<id>` is the pane's durable key (shellKeys.js mintPaneKey), the same one
 // its shell sees as $TERMHUT_PANE_ID. `<n>` is the 1-based absolute line of
@@ -20,10 +35,41 @@ const MAX_LINE = 2 ** 40;
 
 const okLine = (n) => Number.isInteger(n) && n >= 1 && n <= MAX_LINE;
 
+const HASH_RE = /^[0-9a-f]{8}$/;
+const INSTALL_RE = /^[a-z0-9]{4,24}$/;
+// user@host:port as connLabel spells it: a host name, an IPv4 or a bracketed
+// IPv6, an optional user and port. Nothing a shell or a URL would trip on.
+const HOST_RE = /^(?:[A-Za-z0-9._-]{1,64}@)?(?:[A-Za-z0-9.-]{1,253}|\[[0-9A-Fa-f:.]{2,45}\])(?::\d{1,5})?$/;
+const okPath = (p) => typeof p === "string" && p.startsWith("/") && p.length <= 4096 && !/[\0\n\r]/.test(p);
+
+/// A line's text, hashed for a link: FNV-1a over its UTF-16 units, trailing
+/// whitespace dropped (a terminal pads lines with blanks), as 8 hex digits.
+export function lineHash(text) {
+  const t = String(text ?? "").replace(/\s+$/, "");
+  let h = 0x811c9dc5;
+  for (let i = 0; i < t.length; i++) {
+    h ^= t.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0");
+}
+
 /// The link to `line` of pane `paneId`, or null when either is not one.
-export function buildLineLink(paneId, line) {
+/// `where` adds what another device needs: `{ hash, prev, host, path,
+/// install }`, each left out when missing or malformed.
+export function buildLineLink(paneId, line, where = {}) {
   if (!isPaneKey(paneId) || !okLine(line)) return null;
-  return `termhut://pane/${paneId}?line=${line}`;
+  const q = new URLSearchParams({ line: String(line) });
+  const { hash, prev, host, path, install } = where;
+  if (HASH_RE.test(hash ?? "")) q.set("hash", hash);
+  if (HASH_RE.test(prev ?? "")) q.set("prev", prev);
+  // The three that place the shell travel together, or not at all.
+  if (HOST_RE.test(host ?? "") && okPath(path) && INSTALL_RE.test(install ?? "")) {
+    q.set("host", host);
+    q.set("path", path);
+    q.set("install", install);
+  }
+  return `termhut://pane/${paneId}?${q}`;
 }
 
 /// `{ pane, line }` from a link, or null for anything that isn't a well-made
@@ -42,7 +88,64 @@ export function parseLineLink(raw) {
   const spelled = url.searchParams.get("line") ?? "";
   if (!/^\d{1,13}$/.test(spelled)) return null;
   const line = Number(spelled);
-  return okLine(line) ? { pane, line } : null;
+  if (!okLine(line)) return null;
+  const out = { pane, line };
+  const get = (k) => url.searchParams.get(k);
+  if (HASH_RE.test(get("hash") ?? "")) out.hash = get("hash");
+  if (HASH_RE.test(get("prev") ?? "")) out.prev = get("prev");
+  if (HOST_RE.test(get("host") ?? "") && okPath(get("path")) && INSTALL_RE.test(get("install") ?? "")) {
+    out.host = get("host");
+    out.path = get("path");
+    out.install = get("install");
+  }
+  return out;
+}
+
+/// `{ user, host, port }` from a link's `host` (user@host:port), port null
+/// when it isn't spelled out.
+export function parseLinkHost(spelled) {
+  if (!HOST_RE.test(spelled ?? "")) return null;
+  const m = /^(?:([^@]+)@)?(\[[^\]]+\]|[^:]+)(?::(\d+))?$/.exec(spelled);
+  if (!m) return null;
+  return { user: m[1] ?? null, host: m[2].replace(/^\[|\]$/g, ""), port: m[3] ? Number(m[3]) : null };
+}
+
+/// Whether saved connection `conn` is the server a link's host names: the
+/// same host, and the same user and port where the link says them (22 and
+/// none are the same port).
+export function sameServer(conn, spelled) {
+  const want = parseLinkHost(spelled);
+  if (!conn?.host || !want) return false;
+  const port = (p) => (p == null || p === 0 ? 22 : Number(p));
+  return conn.host === want.host
+    && (want.user == null || (conn.user ?? null) === want.user)
+    && (want.port == null || port(conn.port) === want.port);
+}
+
+/// A connection as a link's host: user@host, and :port when it isn't 22.
+export function linkHostOf(conn) {
+  if (!conn?.host) return null;
+  const host = conn.host.includes(":") ? `[${conn.host}]` : conn.host;
+  const port = conn.port && conn.port !== 22 ? `:${conn.port}` : "";
+  return `${conn.user ? `${conn.user}@` : ""}${host}${port}`;
+}
+
+/// Which of `lines` (a buffer's logical lines, oldest first; index i is
+/// line i + 1) a link means: one whose text hashes to `hash` — preferring
+/// one whose line above hashes to `prev` — nearest to `line` when `near`
+/// (the device that made the link, whose numbers are its own) and the most
+/// recent otherwise. Null when no line matches; with no hash, `line` itself.
+export function findLinkedLine(lines, { line, hash, prev }, { near = true } = {}) {
+  if (!hash) return okLine(line) && line <= lines.length ? line : null;
+  let hits = [];
+  for (let i = 0; i < lines.length; i++) if (lineHash(lines[i]) === hash) hits.push(i + 1);
+  if (prev) {
+    const both = hits.filter((n) => n > 1 && lineHash(lines[n - 2]) === prev);
+    if (both.length) hits = both;
+  }
+  if (!hits.length) return null;
+  if (!near) return hits.at(-1);
+  return hits.reduce((best, n) => (Math.abs(n - line) < Math.abs(best - line) ? n : best));
 }
 
 /// The absolute line of buffer row `row` (0-based) once `trimmed` lines have

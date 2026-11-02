@@ -607,16 +607,23 @@ async function bootstrap() {
   }
   await initAnchors();
   // Files from Finder / `th <path>`, and the local tmux offer: this machine's
-  // business, and a phone has no "this machine".
-  if (!hasLocalMachine) return;
+  // business, and a phone has no "this machine". termhut:// links are every
+  // device's: a line link to a shell on a server follows you to the iPad
+  // (paneLinkUi.js), a clone link lands on a server there. A line link needs
+  // the terminal on screen to show its line.
+  const linkOpts = { showTerminal: () => setPanel("terminal", true) };
+  if (!hasLocalMachine) {
+    initSpacesLink(linkOpts);
+    return;
+  }
   // Last: a file waiting from Finder / `th <path>` anchors its own workspace,
   // which must override — not race — the active anchor initAnchors just
   // restored.
   initOpenWith();
   // Open in term.hut from Spaces: a termhut:// link waiting from the browser.
   // After the opens above, for the same reason.
-  // A line link (#25) needs the terminal on screen to show its line.
-  initSpacesLink({ showTerminal: () => setPanel("terminal", true) });
+  initSpacesLink(linkOpts);
+
   // No tmux, no persistent shells — say so once, with the install line, now
   // that the first workspace is on screen to install it into. Not awaited:
   // the offer is a dialog, and boot has nothing left that needs its answer.

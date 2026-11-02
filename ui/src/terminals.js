@@ -88,11 +88,11 @@ import {
   leaf, splitLeaf, removeLeaf, leafIds, count, setRatio, layout, navigate,
   serialize, deserialize,
 } from "./splitTree.js";
-import { mintPaneKey } from "./shellKeys.js";
+import { mintPaneKey, sessionName } from "./shellKeys.js";
 import { isMobile, isPhone, hasDesktopChrome } from "./platform.js";
 import { buildPreamble } from "./shellRestore.js";
 import { crumb } from "./hangWatch.js";
-import { buildLineLink, lineAt, resolveLine, trimTracker } from "./lineLinks.js";
+import { buildLineLink, lineAt, resolveLine, trimTracker, lineHash, linkHostOf, findLinkedLine } from "./lineLinks.js";
 import { agentOf } from "./agentIcons.js";
 import {
   parseProgress, tabProgress, parseOsc9Message, parseOsc777, kittyAssembler, messageText,
@@ -100,7 +100,7 @@ import {
 } from "./oscSignals.js";
 import {
   initShellPersistence, shellsReady, hostReady, sessionFor, projectFor, wasLiveAtBoot,
-  loadSnapshot, saveSnapshot, dropShell, resetSession,
+  loadSnapshot, saveSnapshot, dropShell, resetSession, myInstallId,
 } from "./shellPersist.js";
 
 const MAX_SHELLS = 12; // a soft ceiling on shells (tabs + splits together)
@@ -545,11 +545,13 @@ const treeKey = () => anchor?.path ?? "";
 function saveTrees() {
   if (anchorKey === undefined) return;
   const all = { ...(getUiState().termSplits || {}) };
-  all[treeKey()] = tabs.map((t) => serialize(t.tree));
+  // A watched shell (another device's) is never ours to restore or sweep.
+  const own = tabs.filter((t) => !t.watch);
+  all[treeKey()] = own.map((t) => serialize(t.tree));
   // Renames (tabLabel.js) ride beside the trees, index for index — in their
   // own key, so the trees' format (which the orphan sweep reads) is unchanged.
   const names = { ...(getUiState().termTabLabels || {}) };
-  const packed = packLabels(tabs.map((t) => t.label));
+  const packed = packLabels(own.map((t) => t.label));
   if (packed) names[treeKey()] = packed;
   else delete names[treeKey()];
   saveUiState({ termSplits: all, termTabLabels: names });
@@ -569,7 +571,8 @@ function renderStrip() {
     // shell hides the terminal, the way the pane's own × did.
     tabs.map((t) => ({
       id: t.tid,
-      title: tabTitle(t),
+      title: t.watch ? `${watchWord(t.watch)} · ${tabTitle(t)}` : tabTitle(t),
+      watch: t.watch?.mode ?? null,
       // The panels dress the auto title themselves (an agent's name first).
       auto: autoTitle(t),
       label: t.label,
@@ -642,6 +645,10 @@ function renameTab(tid, mode) {
 
 /// The tab's right-click rows (the panels put theirs below).
 const tabMenu = (tid) => [
+  // A shell another device runs, watched (followLinkedShell): read-only until asked.
+  ...(tabs.find((t) => t.tid === tid)?.watch?.mode === "ro"
+    ? [{ label: "Allow typing in this shell", run: () => allowTyping(tid) }, "-"]
+    : []),
   { label: "Rename the tab…", run: () => renameTab(tid, "name") },
   { label: "Set a prefix on the tab…", run: () => renameTab(tid, "prefix") },
   { label: "Use the automatic title", disabled: !tabs.find((t) => t.tid === tid)?.label,
@@ -722,7 +729,7 @@ function makePane(tab, { id, n }) {
   // `conn` is the host the shell is on (tabs belong to the anchor they were
   // made for, parked or not): what the Ports watch reads and forwards for.
   const pane = { id, n, tab, term: null, fit: null, search: null, webgl: null, images: null, host,
-    gate: createSpawnGate(), title: `Shell ${n}`, conn: anchor?.connection ?? null };
+    gate: createSpawnGate(), title: `Shell ${n}`, conn: anchor?.connection ?? null, watch: tab.watch ?? null };
   tab.panes.set(id, pane);
   applySplits(tab); // position the host before xterm measures it
 
@@ -1696,11 +1703,55 @@ function observeTrim(pane) {
   if (pane.trimMark) pane.trim.anchor(pane.trimMark.line);
 }
 
+/// The logical line (soft-wrapped rows joined) holding buffer row `row`:
+/// `{ text, row }` with its first row, and the one above it (null at the top).
+function logicalAt(pane, row) {
+  const buf = pane.term.buffer.active;
+  let start = Math.max(0, Math.min(row, buf.length - 1));
+  while (start > 0 && buf.getLine(start)?.isWrapped) start--;
+  const read = (from) => {
+    let text = buf.getLine(from)?.translateToString(true) ?? "";
+    for (let i = from + 1; i < buf.length && buf.getLine(i)?.isWrapped; i++) text += buf.getLine(i).translateToString(true);
+    return text;
+  };
+  let prev = null;
+  if (start > 0) {
+    let p = start - 1;
+    while (p > 0 && buf.getLine(p)?.isWrapped) p--;
+    prev = read(p);
+  }
+  return { text: read(start), row: start, prev };
+}
+
+/// Every logical line of `pane`'s buffer, oldest first: `{ text, row }`.
+function paneLogicalLines(pane) {
+  const buf = pane.term.buffer.active;
+  const out = [];
+  for (let i = 0; i < buf.length; i++) {
+    const row = buf.getLine(i);
+    if (!row) break;
+    const text = row.translateToString(true);
+    if (row.isWrapped && out.length) out[out.length - 1].text += text;
+    else out.push({ text, row: i });
+  }
+  return out;
+}
+
 /// The link to buffer row `row` of `pane` (null on the alternate screen).
+/// A shell on a server says where it lives (host, project, the install that
+/// made it), so another device can follow it; every link says what the line
+/// reads, so a device whose numbering differs can still find it.
 function lineLinkOf(pane, row) {
   if (pane.term.buffer.active.type === "alternate") return null;
   observeTrim(pane);
-  return buildLineLink(pane.id, lineAt(row, pane.trim.trimmed));
+  const at = logicalAt(pane, row);
+  const where = { hash: lineHash(at.text), prev: at.prev == null ? null : lineHash(at.prev) };
+  const conn = pane.anchor?.connection ?? pane.conn ?? null;
+  const install = pane.watch?.install ?? (pane.tmux?.conn ? myInstallId() : null);
+  if (conn && install && pane.anchor?.path) {
+    Object.assign(where, { host: linkHostOf(conn), path: pane.anchor.path, install });
+  }
+  return buildLineLink(pane.id, lineAt(row, pane.trim.trimmed), where);
 }
 
 /// Copy a link to the focused shell's cursor line (the palette's row).
@@ -1737,6 +1788,54 @@ export function revealLine(termId, line) {
     // Decorations unavailable: the scroll alone still lands on the line.
   }
   return at.clipped;
+}
+
+/// Follow a link (lineLinks.js parseLineLink) to a shell in this workspace:
+/// by number when it has no text hash, else to the line whose text it names
+/// — nearest its number when `near` (this device made the link), the most
+/// recent otherwise. Answers as revealLine does, plus "moved" when the text
+/// is no longer in the buffer (shown: the numbered line).
+export function revealLinked(link, { near = true } = {}) {
+  const found = paneByTermId(link.pane);
+  if (!found) return false;
+  if (!link.hash) return revealLine(link.pane, link.line);
+  const { pane } = found;
+  observeTrim(pane);
+  const logical = paneLogicalLines(pane);
+  // The link's own number as a logical index, to break ties near it.
+  const target = link.line - 1 - pane.trim.trimmed;
+  const after = logical.findIndex((l) => l.row > target);
+  const idx = after < 0 ? logical.length : after;
+  const n = findLinkedLine(logical.map((l) => l.text), { line: idx, hash: link.hash, prev: link.prev }, { near });
+  if (n == null) return revealLine(link.pane, link.line) === false ? false : "moved";
+  return revealLine(link.pane, lineAt(logical[n - 1].row, pane.trim.trimmed));
+}
+
+/// Watch a shell another term.hut runs on this workspace's server: a tab of
+/// its own, attached to that install's tmux window read-only (shells.rs
+/// remote_watch_cmd), never saved, swept or killed by this device. Resolves
+/// to the tab, or null when there is no room or the workspace isn't on a
+/// server.
+export async function watchShell({ pane: key, install }) {
+  if (!anchor?.connection) return null;
+  const existing = tabs.find((t) => t.watch && t.tree && leafIds(t.tree)[0] === key);
+  if (existing) {
+    activate(existing);
+    return existing;
+  }
+  return newTab(null, { watch: { key, install, mode: "ro" } });
+}
+
+/// What a watched tab's title starts with (panels.js tabLook says it too).
+export const watchWord = (w) => (w?.mode ?? w) === "ro" ? "Read-only" : "Shared";
+
+/// Let a watched shell take typing: re-attach the tab without read-only.
+function allowTyping(tid) {
+  const tab = tabs.find((t) => t.tid === tid);
+  if (!tab?.watch) return;
+  tab.watch.mode = "rw";
+  for (const p of tab.panes.values()) spawn(p);
+  renderStrip();
 }
 
 /// Each shell's command history, tagged with the pane it came from, ready for
@@ -2302,7 +2401,9 @@ async function spawn(pane, preamble = null, { at = anchor, rethrow = false } = {
   // was granted to the old one.
   pane.pasteUnguarded = false;
   // Tier 3a or not, decided once per spawn (shellPersist.js sessionFor).
-  const session = sessionFor(pane.id, { conn: at?.connection ?? null });
+  const session = pane.watch
+    ? sessionName(pane.id, pane.watch.install)
+    : sessionFor(pane.id, { conn: at?.connection ?? null });
   pane.tmux = session ? { session, conn: at?.connection ?? null } : null;
   pane.tmuxUp = false;
   pane.tstream.reset();
@@ -2373,6 +2474,8 @@ async function spawn(pane, preamble = null, { at = anchor, rethrow = false } = {
       // The session that window belongs to: the project's, named after its
       // folder. `tmux -L hut attach -t <this>` from any terminal joins it.
       project: projectFor(at),
+      // Another device's shell, watched (watchShell): "ro" or "rw".
+      watch: pane.watch?.mode ?? null,
     });
     pane.gate.settle(token, gen);
     crumb(`spawned ${pane.id} gen ${gen}`);
@@ -2683,7 +2786,7 @@ function activate(tab) {
 /// `seen` is the cross-tab duplicate-key guard (see splitTree.deserialize);
 /// restoreTabs passes one Set for a whole workspace, and each tab's persisted
 /// rename as `label`.
-export async function newTab(treeData = null, { seen, label = null } = {}) {
+export async function newTab(treeData = null, { seen, label = null, watch = null } = {}) {
   if (totalShells() >= MAX_SHELLS) return null;
   const epoch = anchorEpoch;
   const tn = ++tabSeq;
@@ -2695,7 +2798,7 @@ export async function newTab(treeData = null, { seen, label = null } = {}) {
   stackEl().appendChild(host);
   if (panelsEnabled()) (hostResize ??= new ResizeObserver(scheduleFit)).observe(host);
   const tab = { tid: `tab${tn}`, n: tn, host, tree: null, panes: new Map(),
-    focus: null, divs: [], cast: null, label };
+    focus: null, divs: [], cast: null, label, watch };
 
   // A restored tree carries its own keys; only a fresh tab mints one.
   let tree = treeData ? deserialize(treeData, seen ?? new Set()) : null;
@@ -2703,7 +2806,8 @@ export async function newTab(treeData = null, { seen, label = null } = {}) {
   // Restored panes may have a shell (and a snapshot) waiting for them; a
   // freshly minted one certainly does not, so it skips the disk read.
   const restoring = !!tree;
-  if (!tree) tree = leaf(mintPaneKey());
+  // A watched shell keeps its owner's key: it names the window to attach.
+  if (!tree) tree = leaf(watch ? watch.key : mintPaneKey());
   // `n` is just the "Shell n" placeholder, allocated in layout order.
   const allocs = leafIds(tree).map((id) => ({ id, n: ++seq }));
   tab.tree = tree;
@@ -2845,7 +2949,8 @@ function waitForPrompt(pane, ms = 1500) {
 function destroyPane(pane, { keepSession = false } = {}) {
   pane.link?.clear();
   invoke("pty_kill", { termId: pane.id });
-  if (!keepSession) dropShell(pane.id, anchor?.connection ?? null);
+  // A watched shell is its owner's: closing the tab only detaches.
+  if (!keepSession && !pane.watch) dropShell(pane.id, anchor?.connection ?? null);
   pane.unlisten?.();
   forgetShell(pane.id);
   // A deferred resize for a pane that no longer exists would reach a dead
@@ -3276,6 +3381,7 @@ const SNAPSHOT_MS = 45_000;
 /// Write one pane's tail. Parked workspaces included — those are exactly the
 /// panes whose history the user cannot currently see and would most miss.
 function snapshotPane(pane) {
+  if (pane.watch) return; // its owner keeps its scrollback
   try {
     saveSnapshot(pane.id, captureBuffer(pane.term, { tmux: !!pane.tmux }), {
       cwd: pane.osc7?.path ?? null,

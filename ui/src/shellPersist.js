@@ -46,6 +46,10 @@ let bootLive = new Set(); // pane keys that had a window when we booted
 let readyPromise = null;
 let installId = null; // ours, for scoping remote window names — see shellKeys.js
 
+/// This install's id (null until the local probe has asked), for links to
+/// our remote shells that another device can follow (lineLinks.js).
+export const myInstallId = () => installId;
+
 /// Per-host state for remote anchors, keyed by connKey.
 ///
 /// Lazy, not part of boot. A remote probe is a round trip to a machine that

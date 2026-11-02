@@ -179,7 +179,10 @@ impl PendingLinks {
             }
             let item = if is_pane {
                 match parse_pane_link(raw) {
-                    Ok(l) => json!({ "pane": l.pane, "line": l.line }),
+                    // The whole link rides along: its cross-device half (host,
+                    // project, install, line hashes) is the frontend's to check
+                    // and use (ui/src/lineLinks.js parseLineLink).
+                    Ok(l) => json!({ "pane": l.pane, "line": l.line, "url": raw.trim() }),
                     Err(e) => json!({ "error": e }),
                 }
             } else {
@@ -200,7 +203,6 @@ impl PendingLinks {
 }
 
 /// Queue deep-link URLs, put the main window on screen and nudge it.
-#[cfg(desktop)]
 pub(crate) fn queue_links(app: &tauri::AppHandle, urls: Vec<tauri::Url>) {
     let urls: Vec<String> = urls.into_iter().map(String::from).collect();
     let Some(pending) = app.try_state::<PendingLinks>() else { return };
@@ -226,6 +228,7 @@ pub fn take_pending_spaces_links(webview: tauri::Webview, state: tauri::State<Pe
 /// (`{ publicKey, device }`). Without ~/.ssh/id_ed25519 the connect modal's
 /// own `ssh_keygen` makes one first; a private key without its `.pub` gets
 /// its public half derived, as `ssh_pubkey` does.
+#[cfg(desktop)]
 #[tauri::command(async)]
 pub fn spaces_key() -> Result<Value, String> {
     let identity = crate::ssh::HostStore::current().default_identity();
@@ -238,6 +241,8 @@ pub fn spaces_key() -> Result<Value, String> {
 
 /// What this computer is called, for the key's title in Spaces ("term.hut
 /// (Hutson's MacBook)"): the Mac's Computer Name, else the host name.
+/// Desktop only, with spaces_key: on a phone the key is a server's.
+#[cfg(desktop)]
 fn device_name() -> String {
     #[cfg(target_os = "macos")]
     if let Some(name) = Command::new("/usr/sbin/scutil")
@@ -655,7 +660,10 @@ mod tests {
         ));
         let items = q.take();
         assert_eq!(items.len(), 4);
-        assert_eq!(items[0], json!({ "pane": "sh_lx2k9a7q3f", "line": 7 }));
+        assert_eq!(
+            items[0],
+            json!({ "pane": "sh_lx2k9a7q3f", "line": 7, "url": "termhut://pane/sh_lx2k9a7q3f?line=7" })
+        );
         assert_eq!(items[1], json!({ "forge": "https://s.example/", "ticket": "t1" }));
         assert!(items[2]["error"].is_string(), "a bad line link is toasted");
         assert!(items[3]["error"].as_str().unwrap().contains("termhut://somewhere"));

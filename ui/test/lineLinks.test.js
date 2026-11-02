@@ -100,3 +100,52 @@ test("the tracker asks for a new anchor once the old one nears the top", () => {
   expect(t.observe(30, 24)).toBe(false);
   expect(t.observe(23, 24)).toBe(true);
 });
+
+// Across devices (docs/mockups/ipad-parity): where the shell lives, and what
+// the line reads.
+import { lineHash, findLinkedLine, sameServer, linkHostOf, parseLinkHost } from "../src/lineLinks.js";
+
+const WHERE = { host: "dev@box:2222", path: "/home/dev/api", install: "k3f9x2m1p0qa" };
+
+test("a cross-device link carries the server, the project, the install and the line's text", () => {
+  const url = buildLineLink(PANE, 9, { hash: lineHash("$ cargo test"), prev: lineHash("ok"), ...WHERE });
+  expect(parseLineLink(url)).toEqual({ pane: PANE, line: 9, hash: lineHash("$ cargo test"), prev: lineHash("ok"), ...WHERE });
+});
+
+test("the server travels whole or not at all, and only well-formed", () => {
+  const plain = { pane: PANE, line: 3 };
+  expect(parseLineLink(buildLineLink(PANE, 3, { host: "box", path: "/x" }))).toEqual(plain); // no install
+  expect(parseLineLink(buildLineLink(PANE, 3, { ...WHERE, path: "relative" }))).toEqual(plain);
+  expect(parseLineLink(buildLineLink(PANE, 3, { ...WHERE, host: "box;rm -rf /" }))).toEqual(plain);
+  expect(parseLineLink(buildLineLink(PANE, 3, { ...WHERE, install: "NOPE!" }))).toEqual(plain);
+  expect(parseLineLink(buildLineLink(PANE, 3, { hash: "xyz" }))).toEqual(plain);
+});
+
+test("a line hash ignores the blanks a terminal pads with", () => {
+  expect(lineHash("abc   ")).toBe(lineHash("abc"));
+  expect(lineHash("abc")).not.toBe(lineHash("abd"));
+  expect(lineHash("")).toMatch(/^[0-9a-f]{8}$/);
+});
+
+test("a linked line is found by its text: the line above settles a repeat, the number breaks a tie here, the latest wins elsewhere", () => {
+  const lines = ["$ make", "ok", "$ make", "fail", "$ make", "ok"];
+  const at = (n, opts) => findLinkedLine(lines, { line: n, hash: lineHash("$ make"), prev: lineHash("fail") }, opts);
+  expect(at(1)).toBe(5); // only one "$ make" follows "fail"
+  const any = (n, near) => findLinkedLine(lines, { line: n, hash: lineHash("$ make") }, { near });
+  expect(any(2, true)).toBe(1);
+  expect(any(4, true)).toBe(3);
+  expect(any(1, false)).toBe(5);
+  expect(findLinkedLine(lines, { line: 2, hash: lineHash("gone") })).toBeNull();
+  expect(findLinkedLine(lines, { line: 2 })).toBe(2); // no text to go on: the number
+});
+
+test("a link's host matches a saved server by host, and by user and port where it says them", () => {
+  expect(sameServer({ host: "box", user: "dev", port: 2222 }, "dev@box:2222")).toBe(true);
+  expect(sameServer({ host: "box", user: "dev", port: 22 }, "box")).toBe(true);
+  expect(sameServer({ host: "box", user: "dev" }, "box:22")).toBe(true);
+  expect(sameServer({ host: "box", user: "dev", port: 2222 }, "box:22")).toBe(false);
+  expect(sameServer({ host: "box", user: "dev" }, "ops@box")).toBe(false);
+  expect(linkHostOf({ host: "box", user: "dev", port: 2222 })).toBe("dev@box:2222");
+  expect(linkHostOf({ host: "box", port: 22 })).toBe("box");
+  expect(parseLinkHost("[::1]:2200")).toEqual({ user: null, host: "::1", port: 2200 });
+});

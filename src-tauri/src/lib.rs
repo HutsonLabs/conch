@@ -60,7 +60,6 @@ mod config;
 mod shells;
 // Open in term.hut from Spaces: the termhut:// link, the ticket redeem and
 // the clone on this computer (docs/plans/spaces-open.md).
-#[cfg(desktop)]
 mod spaces_link;
 mod ssh;
 #[cfg(target_os = "linux")]
@@ -366,10 +365,34 @@ fn pty_spawn(
     project: Option<String>,
     px_width: Option<u16>,
     px_height: Option<u16>,
+    watch: Option<String>,
 ) -> Result<u64, String> {
     let owner = Some(webview.label().to_string());
     let size = PtyGrid::new(cols, rows, px_width, px_height);
-    pty_spawn_impl(app, state, ssh_mgr, term_id, cwd, size, conn, session, project, owner)
+    let watch = Watch::parse(watch.as_deref())?;
+    pty_spawn_impl(app, state, ssh_mgr, term_id, cwd, size, conn, session, project, owner, watch)
+}
+
+/// Whether a spawn watches another term.hut's shell rather than running its
+/// own (a termhut://pane link followed on another device): `"ro"` read-only,
+/// `"rw"` with typing allowed. Remote tmux shells only (shells.rs
+/// remote_watch_cmd).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Watch {
+    Own,
+    ReadOnly,
+    Writable,
+}
+
+impl Watch {
+    pub(crate) fn parse(raw: Option<&str>) -> Result<Self, String> {
+        match raw {
+            None => Ok(Watch::Own),
+            Some("ro") => Ok(Watch::ReadOnly),
+            Some("rw") => Ok(Watch::Writable),
+            Some(other) => Err(format!("unknown watch mode {other:?}")),
+        }
+    }
 }
 
 /// A terminal's size as the PTY's winsize carries it: cells, and the text
@@ -426,8 +449,12 @@ pub(crate) fn pty_spawn_impl(
     session: Option<String>,
     project: Option<String>,
     owner: Option<String>,
+    watch: Watch,
 ) -> Result<u64, String> {
     let my_gen = state.gen.fetch_add(1, Ordering::SeqCst) + 1;
+    if watch != Watch::Own && (conn.is_none() || session.is_none()) {
+        return Err("only a shell on a server can be watched".into());
+    }
     let installed = spawn_session_owned(&state, &term_id, my_gen, owner.as_deref(), || {
         // Remote anchor: open an SSH PTY channel; the reader task inside
         // spawn_pty emits the same per-tab output / exit events as the local
@@ -450,6 +477,7 @@ pub(crate) fn pty_spawn_impl(
                 &term_id,
                 session.as_deref(),
                 project.as_deref(),
+                watch,
             )?;
             return Ok(PtyKind::Remote(Arc::new(remote)));
         }
@@ -2796,11 +2824,13 @@ pub fn run() {
 
     // The desktop's own plugins; a phone has no updater (the App Store is),
     // no global hotkey and no window frame to remember.
+    // termhut:// links (spaces_link.rs), on every platform: a link to a
+    // shell on a server follows you to the iPad. On the desktop after
+    // single-instance, whose `deep-link` feature hands a second launch's
+    // link to this plugin.
+    let builder = builder.plugin(tauri_plugin_deep_link::init());
     #[cfg(desktop)]
     let builder = builder
-        // termhut:// links (spaces_link.rs). After single-instance, whose
-        // `deep-link` feature hands a second launch's link to this plugin.
-        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         // The quick terminal's global hotkey (quick.rs). Nothing is registered
         // until a window pushes the user's settings down.
@@ -2912,7 +2942,6 @@ pub fn run() {
             // termhut:// links (Open in term.hut from Spaces), queued like
             // the opens above: one that launched the app (get_current) and
             // every one after (on_open_url). A link seen twice is dropped.
-            #[cfg(desktop)]
             {
                 use tauri_plugin_deep_link::DeepLinkExt;
                 app.manage(spaces_link::PendingLinks::default());
@@ -3144,7 +3173,6 @@ pub fn run() {
             ssh::ssh_install_key,
             ssh::ssh_forget_host_key,
             ssh::ssh_config_hosts,
-            #[cfg(desktop)]
             spaces_link::take_pending_spaces_links,
             #[cfg(desktop)]
             spaces_link::spaces_key,
@@ -3420,6 +3448,14 @@ mod fs_ops_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn watch_modes_parse_and_refuse_anything_else() {
+        assert_eq!(crate::Watch::parse(None), Ok(crate::Watch::Own));
+        assert_eq!(crate::Watch::parse(Some("ro")), Ok(crate::Watch::ReadOnly));
+        assert_eq!(crate::Watch::parse(Some("rw")), Ok(crate::Watch::Writable));
+        assert!(crate::Watch::parse(Some("own")).is_err());
+    }
+
     use super::*;
 
     // --- Which workspace a file opened from Finder lands in ---

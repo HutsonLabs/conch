@@ -935,6 +935,39 @@ describe.skipIf(!ready)("iPad", () => {
     }
   }, T);
 
+  test("a termhut://pane link from another device opens its project and watches that shell read-only, scrolled to the line", async () => {
+    const key = "sh_abcdef123";
+    const url = "termhut://pane/" + key + "?line=40&hash=" + "LINEHASH" +
+      "&host=hutson%40studio&path=%2FUsers%2Fhutson%2Fcode%2Fexcali-rust&install=otherdev1";
+    const ui = await bootIpad(pw);
+    try {
+      ui.connect(STUDIO);
+      await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+      const hash = await ui.page.evaluate(async () => (await import("/src/lineLinks.js")).lineHash("cargo test: 12 passed"));
+      // As spacesLinkUi.js hands it over (the queue itself is the app's, not a page's).
+      const item = { pane: key, line: 40, url: url.replace("LINEHASH", hash) };
+      ui.page.evaluate(async (item) => (await import("/src/paneLinkUi.js")).followPaneLink(item), item);
+      // excali-rust (p2) opens, then a watcher tab attaches to the other install's window.
+      await ui.page.waitForFunction(() => document.body.textContent.includes("Read-only ·"));
+      expect(ui.backend.applied).toContainEqual({ op: "setActive", id: "p2" });
+      const spawn = ui.backend.callsOf("pty_spawn").find((a) => a.termId === key);
+      expect(spawn).toMatchObject({ session: "hut_otherdev1_" + key, watch: "ro", conn: STUDIO });
+      // The replay arrives; the line is found by its text, not its number.
+      ui.backend.emit("pty://output/" + key, { gen: 1, bytes: [...new TextEncoder().encode("a\r\nb\r\ncargo test: 12 passed\r\n$ ")] });
+      await sleep(600);
+      // Allow typing re-attaches without read-only.
+      await ui.page.click(".panel .pane-tab:has-text('Read-only')", { button: "right" });
+      await ui.page.click(".tree-menu button:text-is('Allow typing in this shell')");
+      await ui.page.waitForFunction(() => document.body.textContent.includes("Shared ·"));
+      expect(ui.backend.callsOf("pty_spawn").filter((a) => a.termId === key).at(-1).watch).toBe("rw");
+      // Closing it detaches only: nothing of the other device's is killed.
+      expect(ui.backend.callsOf("tmux_kill_remote").flatMap((a) => a.sessions)).not.toContain("hut_otherdev1_" + key);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   // The guard against the next drift (docs/mockups/ipad-parity, Phase 0):
   // every control the desktop page shows in the same world and window, the
   // iPad shows too, unless it is on this list of things an iPad can't have.

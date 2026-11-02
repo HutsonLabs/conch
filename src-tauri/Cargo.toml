@@ -25,6 +25,14 @@ crate-type = ["staticlib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+# The termhut:// scheme, declared in tauri.conf.json (desktop: the macOS
+# bundle's CFBundleURLTypes; mobile: the iOS app's, gen/apple Info.plist).
+# On every platform: links follow you to the iPad (docs/mockups/ipad-parity).
+tauri-plugin-deep-link = "2"
+# HTTPS in-process: redeeming a Spaces launch ticket (src/spaces_link.rs),
+# and on a phone, which has no curl, the hut-server install's fallback
+# (download the release asset, verify its sha256, upload it over SFTP).
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 # The Tauri-free command implementations (fs, search, git) the local arms
 # call, the same code hut-server runs on a remote host. Without its `pty`
 # feature (portable-pty) here: the desktop table below turns it back on, and
@@ -96,22 +104,10 @@ tauri-plugin-window-state = "2"
 # `deep-link`: a second launch carrying a termhut:// link forwards it to the
 # running app (Open in term.hut from Spaces, src/spaces_link.rs).
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
-# The termhut:// scheme, declared in tauri.conf.json so the macOS bundle
-# carries it in CFBundleURLTypes.
-tauri-plugin-deep-link = "2"
-# Redeeming a Spaces launch ticket over HTTPS (src/spaces_link.rs). Same
-# reqwest the updater already pulls in.
-reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 # serve-web: `th web` serves the same ui/ to a browser over HTTP + WebSocket.
 axum = { version = "0.8", features = ["ws"] }
 axum-server = { version = "0.7", features = ["tls-rustls"] }
 include_dir = "0.7"
-
-# iOS/Android only: a phone has no curl to run, so the hut-server install's
-# fallback (download the release asset here, verify its sha256, upload it over
-# SFTP) fetches over HTTPS in-process. Same reqwest the desktop's updater uses.
-[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
-reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 
 # iOS only: the WKWebView's form accessory bar off (src/ios_keyboard.rs).
 # Already in the graph through wry.

@@ -32,7 +32,8 @@ import {
   openTarget, dirtyNote,
 } from "./spacesLink.js";
 
-/// Desktop only: the link came from this machine's browser.
+/// Every platform: a clone link came from this machine's browser; a line
+/// link may come from anywhere (paneLinkUi.js).
 export function initSpacesLink({ showTerminal } = {}) {
   if (!window.__TAURI__) return;
   if (showTerminal) revealTerminal = showTerminal;
@@ -66,13 +67,11 @@ async function drain() {
 /// window up; bring the terminal forward and the pane's line into view.
 /// Dynamic import: terminals.js reaches this module's imports in turn.
 let revealTerminal = () => {};
-async function goToLine({ pane, line }) {
-  const { revealLine } = await import("./terminals.js");
-  revealTerminal();
-  const how = revealLine(pane, line);
-  if (how === false) toast("That terminal isn't open in this workspace.", "err", 6000);
-  else if (how === "trimmed") toast(`Line ${line} has scrolled out of the scrollback — showing the top.`, "info", 6000);
-  else if (how === "past") toast(`That terminal hasn't reached line ${line} yet — showing the bottom.`, "info", 6000);
+/// Across devices too: paneLinkUi.js opens the shell's project on its
+/// server, or watches another device's shell there.
+async function goToLine(item) {
+  const { followPaneLink } = await import("./paneLinkUi.js");
+  await followPaneLink(item, { showTerminal: () => revealTerminal() });
 }
 
 /// Ask about a forge the first time, then walk the steps.

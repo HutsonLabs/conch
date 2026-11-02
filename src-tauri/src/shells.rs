@@ -687,6 +687,34 @@ pub fn remote_attach_cmd(
     Ok(remote_tmux(&body))
 }
 
+/// Watch another term.hut's shell on this host (a termhut://pane link
+/// followed on another device, docs/mockups/ipad-parity): find the window
+/// whose `@hut` is `session` — `hut_<their install>_<pane key>`, which this
+/// install never creates, sweeps or kills — in the project's session, and
+/// attach to it through a session of our own grouped with the project's
+/// (`view_<pid>`, gone when we detach: destroy-unattached). Never creates a
+/// window: a shell that has ended says so and exits 3.
+///
+/// `ignore-size` always — a watcher must never reflow the owner's window to
+/// its own size — and `read-only` unless `writable` (the viewer's "Allow
+/// typing"). Both are tmux ≥ 3.2 client flags, which MIN_VERSION requires.
+pub fn remote_watch_cmd(session: &str, project: &str, writable: bool) -> Result<String, String> {
+    check_session(session)?;
+    check_project(project)?;
+    let (s, proj_exact) = (sh_quote(session), sh_quote(&format!("={project}")));
+    let body = format!(
+        "set -- $(T list-windows -t {proj_exact} -F '#{{window_id}} #{{?@hut,#{{@hut}},-}}' 2>/dev/null \
+           | awk -v id={s} '$2 == id {{ print $1; exit }}'); \
+         if [ -z \"$1\" ]; then printf '\\r\\nThat shell has ended.\\r\\n'; exit 3; fi; \
+         W=\"$1\"; V=\"view_$$\"; \
+         T new-session -d -s \"$V\" -t {proj_exact} \\; set-option -t \"$V\" destroy-unattached on \\; select-window -t \"=$V:$W\"; \
+         exec \"$TMUXBIN\" -u -L {sock} -f \"$HUTCONF\" attach-session -f {flags} -t \"=$V\"",
+        sock = SOCKET,
+        flags = if writable { "ignore-size" } else { "read-only,ignore-size" },
+    );
+    Ok(remote_tmux(&body))
+}
+
 /// The remote attach's OSC 9/777/99 tap (hut_core::osc_tap), the local
 /// one's (Tmux::prepare) in `sh`: on a window whose pane has no pipe yet,
 /// pipe its output to `hut-server osc-tap`, found through the link the
@@ -1347,6 +1375,24 @@ mod tests {
     /// The remote spawn string is a SHELL SCRIPT, not an exec array, so the
     /// namespace guards are doing more work here than they do locally: a name
     /// that got past them would be interpolated straight into `sh`.
+    /// Watching another install's shell (a termhut://pane link followed on
+    /// another device): the same guards, never a new window, always
+    /// ignore-size, read-only unless asked, through a throwaway session.
+    #[test]
+    fn remote_watch_attaches_without_creating_or_resizing() {
+        assert!(remote_watch_cmd("hut_a;id", "proj", false).is_err());
+        assert!(remote_watch_cmd("hut_sh_abc123", "p;id", false).is_err());
+        let ro = remote_watch_cmd("hut_k3f9x2m1p0qa_sh_abc123", "term-hut", false).unwrap();
+        assert!(ro.contains("-v id='hut_k3f9x2m1p0qa_sh_abc123'"));
+        assert!(ro.contains("attach-session -f read-only,ignore-size"));
+        assert!(ro.contains("destroy-unattached on"));
+        assert!(ro.contains("That shell has ended."));
+        assert!(!ro.contains("new-window"), "a watcher never makes the window");
+        assert!(!ro.contains("kill-"), "nor ends anything");
+        let rw = remote_watch_cmd("hut_k3f9x2m1p0qa_sh_abc123", "term-hut", true).unwrap();
+        assert!(rw.contains("attach-session -f ignore-size -t"));
+    }
+
     #[test]
     fn remote_attach_refuses_anything_outside_the_namespace() {
         assert!(remote_attach_cmd("dev", "proj", None).is_err());
