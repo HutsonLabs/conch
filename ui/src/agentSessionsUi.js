@@ -5,29 +5,35 @@
 // what a screen says, the order — are agentSessions.js's (pure, bun-tested);
 // this is the DOM and the IO.
 //
-// Read-only, by owner decision (2026-09-26, noAgentControl.test.js): the
-// listing is shellPersist.listSessions (tmux_sessions, the Shell sessions
-// panel's), each agent's screen is tmux_capture's, and nothing here answers a
-// prompt, stops an agent or removes one. A waiting card shows the ask and
-// says where to answer it: the session's own terminal, which ↵ (or a click on
-// the ask) opens.
+// The listing is shellPersist.listSessions (tmux_sessions, the Shell
+// sessions panel's) and each agent's screen is tmux_capture's. Nothing here
+// answers a prompt (owner decision 2026-09-26, noAgentControl.test.js): a
+// waiting card shows the ask and says where to answer it — the session's own
+// terminal, which ↵ (or a click on the ask) opens. Ending a session is back
+// (owner request 2026-11-01): the card's menu and ⌫ end one, the ⋯ menu
+// every finished or idle one, always behind a confirm, by stopping its tmux
+// shell (shellPersist.stopSessions — tmux_kill, the Shell sessions panel's
+// Stop). The segment also carries an idle count (shellSessions.js
+// staleTargets) that opens that panel.
 //
 // tree.js owns the segment and the filter bar and calls in here: showing the
 // view, the filter's text, the ⋯ menu and + (the ⌘⇧N new-agent dialog).
 import { invoke } from "./tauri.js";
 import { activeAnchor, allAnchors, connKey, localLabel, setActiveAnchor } from "./anchors.js";
 import { connLabel } from "./hostPaths.js";
-import { toast } from "./toast.js";
+import { confirmDialog, toast } from "./toast.js";
 import { div, el } from "./dom.js";
 import { showMenu, showMenuBelow } from "./menu.js";
 import { getSetting, setSettings } from "./settings.js";
 import { getUiState, saveUiState } from "./uistate.js";
-import { listSessions, projectFor, shellsReady } from "./shellPersist.js";
+import { listSessions, projectFor, shellsReady, stopSessions } from "./shellPersist.js";
+import { sessionRows, staleTargets } from "./shellSessions.js";
 import { focusShell, newTab, showShell, tmuxPanes } from "./terminals.js";
 import { agentOf } from "./agentIcons.js";
 import { notchCards, notchOn } from "./notchSync.js";
 import {
-  STATUS_LABEL, backgroundCards, filterCards, groupCards, orderCards, sessionCards, waitingCount,
+  STATUS_LABEL, backgroundCards, endPrompt, endable, filterCards, groupCards, orderCards, restingCards,
+  sessionCards, waitingCount,
 } from "./agentSessions.js";
 
 /// Re-read while the view is up; slower behind Files or Git, where only the
@@ -48,6 +54,8 @@ const CHEV = '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" vie
 
 let rootEl = null;
 let countEl = null;
+let idleEl = null;
+let idleCount = 0;
 let shown = false;
 let cards = [];
 let loaded = false;
@@ -71,9 +79,22 @@ export function claudeOfShell(termId) {
   return c ? { sessionId: c.claudeId, cwd: c.cwd ?? null } : null;
 }
 
+/// Each tmux-backed agent's status as the last read saw it, by
+/// `hostKey|session` — what the Shell sessions panel's Stop idle goes by.
+export function agentStatuses() {
+  return new Map(cards.filter(endable).map((c) => [c.id, c.status]));
+}
+
+const openShellSessions = () => window.dispatchEvent(new CustomEvent("sessions-open"));
+
 export function initSessionsView() {
   rootEl = document.getElementById("sessions-root");
   countEl = document.getElementById("sessions-count");
+  idleEl = document.getElementById("sessions-idle");
+  idleEl?.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    openShellSessions();
+  });
   if (!rootEl) return;
   ensureStyles();
   rootEl.tabIndex = 0;
@@ -123,12 +144,16 @@ export function sessionsMoreMenu(ev, btn) {
     };
     return { label, run: flip, check: { on: !!getSetting(key), run: flip } };
   };
+  const resting = restingCards(cards);
   showMenuBelow(ev, btn, [
     opt("Group by server", "sessionsGroup"),
     opt("Show the ask on waiting cards", "sessionsShowAsk"),
     opt("Show subagent and shell counts", "sessionsShowCounts"),
     "-",
     { label: "New session…  ⌘⇧N", run: newSession },
+    { label: resting.length ? `End finished and idle sessions (${resting.length})…` : "End finished and idle sessions",
+      disabled: !resting.length, run: () => endSessions(withNames(resting)) },
+    { label: "Manage all sessions and shells…  ⌘⇧U", run: openShellSessions },
   ]);
 }
 
@@ -159,10 +184,14 @@ async function load() {
     }));
     if (seq !== loadSeq) return;
     const now = Date.now();
+    const rows = sessionRows(hosts, open, connKey, (c) => (c ? connLabel(c) : localLabel()));
     const shells = sessionCards(hosts, open, screens, connKey, (c) => (c ? connLabel(c) : localLabel()), now, claude);
     const taken = new Set(shells.map((c) => c.claudeId).filter(Boolean));
     const places = allAnchors().filter((a) => !a.connection && a.path).map((a) => ({ path: a.path, project: projectFor(a) ?? a.name }));
     cards = [...shells, ...backgroundCards(claude.get("") ?? null, taken, places, localLabel(), now)];
+    idleCount = staleTargets(rows, {
+      nowMs: now, minutes: Math.max(1, Number(getSetting("sessionsIdleMinutes")) || 60), agents: agentStatuses(),
+    }).length;
     loaded = true;
     render();
     notchCards(orderCards(withNames(cards)), hosts.map((h) => h.conn));
@@ -201,8 +230,43 @@ function paintCount() {
   const n = waitingCount(cards);
   countEl.hidden = !n;
   countEl.textContent = n ? String(n) : "";
+  if (idleEl) {
+    idleEl.hidden = !idleCount;
+    idleEl.textContent = idleCount ? String(idleCount) : "";
+    idleEl.title = `${idleCount} idle — shells and agents with nothing to do. Click to review and stop them (⌘⇧U)`;
+  }
   const seg = document.getElementById("sessions-view");
-  if (seg) seg.title = n ? `Sessions · ${n} waiting on you` : "Sessions";
+  if (seg) {
+    seg.title = [n ? `${n} waiting on you` : "", idleCount ? `${idleCount} idle` : ""].filter(Boolean)
+      .reduce((t, part) => `${t} · ${part}`, "Sessions");
+  }
+}
+
+/// End sessions: stop each one's tmux shell, after a confirm that always
+/// shows. One stopSessions per host; the next read redraws the cards.
+async function endSessions(list) {
+  const targets = list.filter(endable);
+  if (!targets.length) return;
+  if (!(await confirmDialog({ ...endPrompt(targets), danger: true }))) {
+    rootEl?.focus({ preventScroll: true });
+    return;
+  }
+  const byHost = new Map();
+  for (const c of targets) {
+    if (!byHost.has(c.hostKey)) byHost.set(c.hostKey, { conn: c.conn, names: [] });
+    byHost.get(c.hostKey).names.push(c.session);
+  }
+  for (const { conn, names } of byHost.values()) {
+    try {
+      await stopSessions(names, conn);
+    } catch (e) {
+      toast(`Couldn't end ${names.length === 1 ? "the session" : "those sessions"} — ${e}`, "err");
+    }
+  }
+  cards = cards.filter((c) => !targets.some((t) => t.id === c.id));
+  render();
+  rootEl?.focus({ preventScroll: true });
+  schedule(0);
 }
 
 function render() {
@@ -409,18 +473,20 @@ function renameInput(c) {
   return input;
 }
 
-/// The card's menu. Not here, by owner decision: stopping or removing a
-/// session — that is agent control (noAgentControl.test.js).
+/// The card's menu. Answering a prompt is not here, by owner decision
+/// (noAgentControl.test.js); ending the session is, behind a confirm.
 function menu(c, x, y) {
   sel = c.id;
   render();
-  showMenu(x, y, [
+  const items = [
     { label: "Open terminal", run: () => openTerminal(c) },
     { label: "Show changes", run: () => select(c).then(() => document.getElementById("git-toggle")?.click()) },
     "-",
     { label: "Rename…", run: () => { renaming = c.id; render(); } },
     { label: "New shell in this session", run: () => select(c).then(() => newTab()) },
-  ]);
+  ];
+  if (endable(c)) items.push("-", { label: "End session…  ⌫", run: () => endSessions([c]) });
+  showMenu(x, y, items);
 }
 
 function onKey(ev) {
@@ -432,6 +498,8 @@ function onKey(ev) {
     if (next) select(next);
   } else if (ev.key === "Enter" && list[at]) {
     openTerminal(list[at]);
+  } else if ((ev.key === "Backspace" || ev.key === "Delete") && endable(list[at])) {
+    endSessions([list[at]]);
   } else return;
   ev.preventDefault();
   ev.stopPropagation();

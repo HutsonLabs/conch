@@ -199,10 +199,10 @@ describe.skipIf(!ready)("sessions in the sidebar", () => {
       await ui.page.keyboard.press("Enter");
       await until(() => ui.page.evaluate(() => !!document.activeElement?.closest(".term-split")));
 
-      // Its menu: no Stop, no Remove.
+      // Its menu: End session (since 2026-11-01), no Remove, nothing that answers.
       await ui.page.click("#sessions-root .scard.waiting", { button: "right" });
       const items = await ui.page.$$eval(".tree-menu button", (els) => els.map((e) => e.textContent.trim()));
-      expect(items).toEqual(["Open terminal", "Show changes", "Rename…", "New shell in this session"]);
+      expect(items).toEqual(["Open terminal", "Show changes", "Rename…", "New shell in this session", "End session…  ⌫"]);
       await ui.page.keyboard.press("Escape");
 
       // Rename… names the card here, and keeps it.
@@ -215,7 +215,8 @@ describe.skipIf(!ready)("sessions in the sidebar", () => {
       // ⋯: the view's options, persisted.
       await ui.page.click("#tree-more-btn");
       const opts = await ui.page.$$eval(".tree-menu button", (els) => els.map((e) => e.firstChild.textContent.trim()));
-      expect(opts).toEqual(["Group by server", "Show the ask on waiting cards", "Show subagent and shell counts", "New session…  ⌘⇧N"]);
+      expect(opts).toEqual(["Group by server", "Show the ask on waiting cards", "Show subagent and shell counts", "New session…  ⌘⇧N",
+        "End finished and idle sessions (1)…", "Manage all sessions and shells…  ⌘⇧U"]);
       await ui.page.click(".tree-menu button:has-text('Show the ask on waiting cards')");
       await until(async () => !(await ui.page.$("#sessions-root .scard .ask")));
       await ui.page.click("#tree-more-btn");
@@ -226,6 +227,15 @@ describe.skipIf(!ready)("sessions in the sidebar", () => {
         const { getSetting } = await import("/src/settings.js");
         return [getSetting("sessionsGroup"), getSetting("sessionsShowAsk"), getSetting("sessionsShowCounts")];
       })).toEqual([true, false, true]);
+
+      // ⋯ › End finished and idle: the idle claude, behind a confirm, by its tmux shell.
+      await ui.page.click("#tree-more-btn");
+      await ui.page.click(".tree-menu button:has-text('End finished and idle sessions')");
+      await ui.page.waitForSelector(".confirm-overlay");
+      expect(await ui.page.textContent(".confirm-overlay")).toContain("This stops claude and its shell in term-hut.");
+      await ui.page.click(".confirm-overlay .modal-btn.primary");
+      await until(() => ui.backend.callsOf("tmux_kill").length === 1);
+      expect(ui.backend.callsOf("tmux_kill")[0].sessions).toEqual(["hut_old"]);
 
       for (const cmd of DELETED) expect(ui.backend.callsOf(cmd)).toEqual([]);
       expect(ui.errors).toEqual([]);

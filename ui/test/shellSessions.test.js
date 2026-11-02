@@ -3,7 +3,8 @@
 // and how the rows group and read.
 import { test, expect } from "bun:test";
 import {
-  groupOf, idleFor, idleTargets, isIdle, sessionRows, sessionsSummary, shellName, stopPrompt, tildePath,
+  autoStopTargets, groupOf, idleFor, idleTargets, isIdle, quietSpan, sessionRows, sessionsSummary, shellName,
+  stalePrompt, staleTargets, stopPrompt, tildePath, watchedElsewhere,
 } from "../src/shellSessions.js";
 
 const s = (session, project, command, extra = {}) => ({
@@ -109,4 +110,92 @@ test("a project's Stop reaches its shells on its own host only, and always asks"
   // idle and off-screen: still asks
   const quiet = projectStopPrompt(projectTargets(rows, "zeta", ""), "zeta");
   expect(quiet).toEqual({ title: "Stop zeta's shell?", body: "This ends it in tmux.", confirmLabel: "Stop" });
+});
+
+// --- Stop idle by quiet time, and the background cleanup ---------------------
+
+const NOW = 1_000_000_000_000; // ms
+const ago = (mins) => NOW / 1000 - mins * 60; // a tmux activity time
+
+test("a tab here is one of its shell's clients; anything beyond it is someone else", () => {
+  expect(watchedElsewhere({ clients: 1, tab: { termId: "t" } })).toBe(false);
+  expect(watchedElsewhere({ clients: 2, tab: { termId: "t" } })).toBe(true);
+  expect(watchedElsewhere({ clients: 1, tab: null })).toBe(true);
+  expect(watchedElsewhere({ clients: null, tab: null })).toBe(false);
+});
+
+test("Stop idle: quiet shells in tabs or not, finished agents — never busy, watched or quick ones", () => {
+  const open = new Map([
+    ["|hut_sh_tab", { termId: "t1", title: "", live: false }],
+    ["|hut_sh_agent", { termId: "t2", title: "", live: true }],
+  ]);
+  const rows = sessionRows([{
+    conn: null,
+    sessions: [
+      s("hut_sh_old", "p", "zsh", { activity: ago(120) }),
+      s("hut_sh_new", "p", "zsh", { activity: ago(5) }), // not quiet long enough
+      s("hut_sh_tab", "p", "zsh", { activity: ago(90), clients: 1 }), // its tab is the client
+      s("hut_sh_seen", "p", "zsh", { activity: ago(90), clients: 1 }), // a tmux attach elsewhere
+      s("hut_sh_cargo", "p", "cargo", { activity: ago(300) }), // a program, not an agent
+      s("hut_sh_agent", "p", "claude", { activity: ago(90), clients: 1 }),
+      s("hut_sh_busy", "p", "claude", { activity: ago(90) }),
+      s("hut_sh_nocard", "p", "claude", { activity: ago(90) }),
+      s("hut_quick_p", "p", "zsh", { activity: ago(900) }),
+      s("hut_sh_dead", "p", "node", { activity: ago(1), dead: true }),
+    ],
+  }], open, keyOf, labelOf);
+  const agents = new Map([["|hut_sh_agent", "done"], ["|hut_sh_busy", "working"]]);
+  expect(staleTargets(rows, { nowMs: NOW, minutes: 60, agents }).map((r) => r.session).sort())
+    .toEqual(["hut_sh_agent", "hut_sh_dead", "hut_sh_old", "hut_sh_tab"]);
+  // A lower bar reaches the fresher shell too.
+  expect(staleTargets(rows, { nowMs: NOW, minutes: 5, agents }).map((r) => r.session)).toContain("hut_sh_new");
+});
+
+test("Stop idle on an SSH host, which has no activity times, keeps the old rule", () => {
+  const box = { host: "box" };
+  const remote = (session, command) => s(session, "api", command, { activity: null, clients: null, pid: null });
+  const open = new Map([["ssh:box|hut_x_sh_b", { termId: "t1", title: "", live: true }]]);
+  const rows = sessionRows([{ conn: box, sessions: [remote("hut_x_sh_a", "zsh"), remote("hut_x_sh_b", "zsh"), remote("hut_x_sh_c", "claude")] }],
+    open, keyOf, labelOf);
+  const agents = new Map([["ssh:box|hut_x_sh_c", "idle"]]);
+  expect(staleTargets(rows, { nowMs: NOW, minutes: 60, agents }).map((r) => r.session)).toEqual(["hut_x_sh_a"]);
+});
+
+test("Stop idle asks when a tab or an agent is in it, and says how quiet", () => {
+  const bare = { idle: true, tab: null, command: "zsh" };
+  const tabbed = { idle: true, tab: { termId: "t" }, command: "zsh" };
+  const agent = { idle: false, tab: null, command: "claude" };
+  expect(stalePrompt([bare, bare], 60)).toBe(null);
+  const ask = stalePrompt([bare, tabbed, agent], 60);
+  expect(ask.title).toBe("Stop 3 idle sessions?");
+  expect(ask.body).toBe("2 shells at a prompt and 1 agent with nothing in flight (claude), quiet for over 1 hour. The tab showing one says it exited.");
+  expect(ask.confirmLabel).toBe("Stop 3");
+  expect(quietSpan(45)).toBe("45 minutes");
+  expect(quietSpan(180)).toBe("3 hours");
+  expect(quietSpan(90)).toBe("90 minutes");
+});
+
+test("the footer counts what Stop idle would reach when told", () => {
+  const rows = [s("a", "p", "zsh"), s("b", "p", "zsh")].map((r) => ({ ...r, idle: true, tab: null }));
+  expect(sessionsSummary(rows, 1)).toBe("2 shells · 1 idle");
+  expect(sessionsSummary(rows, 0)).toBe("2 shells");
+});
+
+test("the background cleanup: tab-less shells at a prompt past the hours, nothing else", () => {
+  const open = new Map([["|hut_sh_tab", { termId: "t1", title: "", live: false }]]);
+  const rows = sessionRows([{
+    conn: null,
+    sessions: [
+      s("hut_sh_old", "p", "zsh", { activity: ago(5 * 60) }),
+      s("hut_sh_young", "p", "zsh", { activity: ago(60) }),
+      s("hut_sh_tab", "p", "zsh", { activity: ago(5 * 60), clients: 1 }),
+      s("hut_sh_agent", "p", "claude", { activity: ago(5 * 60) }),
+      s("hut_sh_seen", "p", "zsh", { activity: ago(5 * 60), clients: 1 }),
+      s("hut_quick_p", "p", "zsh", { activity: ago(5 * 60) }),
+      s("hut_sh_dead", "p", "node", { activity: ago(1), dead: true }),
+      s("hut_sh_unknown", "p", "zsh", { activity: null }),
+    ],
+  }], open, keyOf, labelOf);
+  expect(autoStopTargets(rows, NOW, 4).map((r) => r.session).sort()).toEqual(["hut_sh_dead", "hut_sh_old"]);
+  expect(autoStopTargets(rows, NOW, 0)).toEqual([]); // off
 });

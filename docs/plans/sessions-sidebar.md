@@ -22,7 +22,10 @@ http://127.0.0.1:4747/agent-sidebar.html) next to the app (`/app/`) while workin
   Before that: nothing answered a permission prompt, stopped or deleted an agent
   from the UI. `ui/test/noAgentControl.test.js` and `src-tauri/tests/no_agent_control.rs`
   forbid the old commands (`sessions_list`, `agent_answer_permission`, `agent_stop`,
-  …) — none may come back. The mockup is consistent with this: a waiting card *shows*
+  …) — none may come back. Ending a session came back on 2026-11-01 (owner
+  request): the card's menu and ⌫ end one, the ⋯ menu every finished or idle
+  one, behind a confirm, by stopping its tmux shell (`tmux_kill`, the Shell
+  sessions panel's Stop) — not through any of those commands. The mockup is consistent with this: a waiting card *shows*
   the ask and says "Answer it in the session's terminal"; answering happens in the
   terminal itself. Don't add allow/deny buttons to the card.
 - Desktop first. The mobile layout (`html.mobile`, `mobileUi.js`) keeps its own
@@ -129,8 +132,8 @@ One card per session, newest activity first (mockup `card()` ~line 874, "Session
   card answers it.
 - Selecting a card makes it the current session (3).
 - Right-click: the mockup's `sessionMenu` (~line 1152) — **Open terminal**, **Show
-  changes**, **Rename…**, **New shell in this session** — but **not** its **Stop
-  session** or **Remove session**: both are agent control (Ground rules).
+  changes**, **Rename…**, **New shell in this session**, and since 2026-11-01
+  **End session…** (its tmux shell, behind a confirm). Not **Remove session**.
 - Empty state: "No sessions" with a pointer to ⌘⇧N. The mockup's ⌘N "New session…"
   is the app's existing ⌘⇧N new-agent dialog; don't take ⌘N.
 

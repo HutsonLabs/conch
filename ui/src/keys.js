@@ -180,10 +180,11 @@ export const KEYMAP = [
       // like ⌘⇧N above, so the keymap doesn't load the terminal graph.
       { keys: "", label: "Ports — remote listeners, forwarded to this machine",
         run: () => window.dispatchEvent(new CustomEvent("ports-open")) },
-      // Every persistent shell, every project and host (shellSessionsUi.js),
-      // with a Stop for each: closing a tab only hides its shell. No chord,
-      // like Ports; the start screen's shell counts open it too.
-      { keys: "", label: "Shell sessions — every running shell, and stop them",
+      // Every persistent shell and agent, every project and host
+      // (shellSessionsUi.js), with a Stop for each and Stop idle for the lot.
+      // ⌘⇧U, bound on the capital like ⌘⇧N; the start screen's shell counts,
+      // the Sessions view's idle count and its ⋯ menu open it too.
+      { keys: "⌘⇧U", label: "Shell sessions — every running shell and agent, and stop the idle ones", on: ["U"],
         run: () => window.dispatchEvent(new CustomEvent("sessions-open")) },
       // The current project's shells only, always behind a confirm; the
       // project chip's right-click menu has the same for any project.

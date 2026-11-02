@@ -122,6 +122,17 @@ export const DEFAULTS = {
   sessionsGroup: false,
   sessionsShowAsk: true,
   sessionsShowCounts: true,
+  // Idle sessions (shellSessions.js). "Stop idle" — in the Shell sessions
+  // panel (⌘⇧U) and on the Sessions view's idle count — reaches shells at a
+  // prompt and finished agents quiet for this many minutes.
+  sessionsIdleMinutes: 60,
+  // The background cleanup: shells at a prompt that no tab shows, quiet this
+  // many hours, are stopped without asking. 0 = off; agents are never touched.
+  sessionsAutoStopHours: 0,
+  // Closing the last terminal tab (terminals.js closeTab): "idle" ends its
+  // shells when they sit at a prompt and keeps them otherwise, "keep" always
+  // keeps them running in tmux (the old behavior), "always" ends them.
+  termCloseLastTab: "idle",
   // ⌘F find bar toggles (findBar.js) — one set for the terminal and the editor
   // bars both. Persisted like any other preference so the bar reopens the way
   // it was left.

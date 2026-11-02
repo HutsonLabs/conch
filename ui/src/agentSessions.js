@@ -7,10 +7,12 @@
 // whose foreground program is Claude Code, Codex, Gemini or aider
 // (agentIcons.agentOf). What it is doing is read off its screen — the text
 // tmux_capture returns, the same read-only capture command blocks use — and
-// off its tab's BEL mark. Reading only: nothing here, or in the view, answers
-// a prompt, stops an agent or removes one (owner decision 2026-09-26,
-// noAgentControl.test.js). A waiting card shows the ask; the answer is typed
-// in the session's own terminal.
+// off its tab's BEL mark. Nothing here answers a prompt (owner decision
+// 2026-09-26, noAgentControl.test.js): a waiting card shows the ask and the
+// answer is typed in the session's own terminal. Ending a session came back
+// on 2026-11-01 (owner request): it stops the agent's tmux shell, the same
+// tmux_kill the Shell sessions panel's Stop runs — endable and endPrompt
+// below decide which cards can go and what the confirm says.
 import { agentOf, terminalLook } from "./agentIcons.js";
 
 /// The programs that make a shell a session. The other agentIcons entries
@@ -422,6 +424,35 @@ export function filterCards(cards, query) {
   const q = String(query ?? "").trim().toLowerCase();
   if (!q) return cards;
   return cards.filter((c) => [c.name, c.project, c.host].some((f) => String(f ?? "").toLowerCase().includes(q)));
+}
+
+/// Can this card be ended from the view? Only one with a tmux shell behind
+/// it: a background job (no pane here) has nothing for tmux_kill to reach.
+export const endable = (c) => !!c?.session && !c.background;
+
+/// The cards "End finished and idle sessions" reaches: nothing in flight,
+/// nothing waiting on you.
+export const restingCards = (cards) => cards.filter((c) => endable(c) && (c.status === "done" || c.status === "idle"));
+
+/// The confirm before ending sessions. Always asked: an agent's context is
+/// what goes with it. Names a working or waiting one, since that is work cut
+/// off mid-way.
+export function endPrompt(cards) {
+  const n = cards.length;
+  const busy = cards.filter((c) => c.status === "working" || c.status === "waiting");
+  const open = cards.filter((c) => c.tab).length;
+  const head = n === 1
+    ? `This stops ${cards[0].agent ?? "the agent"} and its shell in ${cards[0].project}.`
+    : `This stops ${n} agents and their shells.`;
+  const mid = !busy.length ? ""
+    : busy.length === 1 ? ` “${busy[0].name}” is ${STATUS_LABEL[busy[0].status]}.`
+    : ` ${busy.length} of them are working or waiting on you.`;
+  const tail = open ? ` ${open === 1 ? "A tab showing one says" : `${open} tabs showing them say`} it exited.` : "";
+  return {
+    title: n === 1 ? `End “${cards[0].name}”?` : `End ${n} sessions?`,
+    body: head + mid + tail,
+    confirmLabel: n === 1 ? "End" : `End ${n}`,
+  };
 }
 
 /// The Sessions segment's count: sessions waiting on you.

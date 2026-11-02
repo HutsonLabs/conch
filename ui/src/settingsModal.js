@@ -243,6 +243,24 @@ export const SECTIONS = [
           hint: "Shells (and scrollback) kept alive for projects you switch away from; the oldest beyond this is hung up." },
         { key: "tmuxOffer", type: "toggle", label: "Offer tmux at launch", desktop: true,
           hint: "Ask to install tmux when the app starts without it." },
+        { key: "termCloseLastTab", type: "select", label: "Closing the last tab",
+          options: [
+            ["idle", "ends its shell if at a prompt"],
+            ["keep", "keeps its shell running"],
+            ["always", "ends its shell"],
+          ],
+          hint: "Other tabs always end their shells. A kept shell lives on in tmux — the start screen " +
+            "counts it and ⌘⇧U lists it." },
+      ] },
+      { title: "Idle sessions", fields: [
+        { key: "sessionsIdleMinutes", type: "number", label: "Idle after", min: 5, max: 1440, step: 5,
+          unit: "minutes",
+          hint: "What Stop idle (⌘⇧U, and the Sessions view's idle count) reaches: shells at a prompt and " +
+            "finished agents this quiet, open in a tab or not." },
+        { key: "sessionsAutoStopHours", type: "number", label: "Stop idle shells after", min: 0, max: 168,
+          unit: "hours",
+          hint: "Stop shells at a prompt that no tab shows once they've been quiet this long. " +
+            "0 is off. Agents are never stopped on their own." },
       ] },
       // GUI only, like Updates: a served browser page has no hotkey to set.
       { title: "Quick terminal", fields: window.__TAURI__

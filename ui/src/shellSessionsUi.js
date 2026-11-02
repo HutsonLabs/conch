@@ -1,31 +1,43 @@
 // The Shell sessions panel: every persistent shell term.hut has running, in
 // every project, on this machine and on each SSH host already reached — and
-// a Stop for each. Closing a tab, a panel or a window only hides a shell (it
-// lives on in `tmux -L hut`), so this is where one is actually ended. The
+// a Stop for each. Closing the last tab (unless termCloseLastTab ends it), a
+// parked project or a window only hides a shell (it lives on in
+// `tmux -L hut`), so this is where one is actually ended. The
 // rules are shellSessions.js's (pure, bun-tested); the list and the kill are
 // shellPersist.js's (tmux_sessions / tmux_kill in shells.rs, the same
 // commands `th sessions` runs).
 //
-// Reached from the command palette ("Shell sessions…") and the start
-// screen's shell counts. Shaped like the Ports panel (portsUi.js): the
-// .qopen shell, a column header, a keyboard-first list.
+// Reached from ⌘⇧U, the command palette ("Shell sessions…"), the start
+// screen's shell counts and the Sessions view (its idle count, its ⋯ menu).
+// Shaped like the Ports panel (portsUi.js): the .qopen shell, a column
+// header, a keyboard-first list.
+//
+// "Stop idle" reaches whatever has been quiet for the sessionsIdleMinutes
+// setting — shells at a prompt, in a tab or not, and agents whose Sessions
+// card says finished or idle (staleTargets). The background cleanup
+// (initSessionsPanel) stops tab-less shells at a prompt after
+// sessionsAutoStopHours, when that is on.
 import { invoke } from "./tauri.js";
 import { activeAnchor, allAnchors, connKey, localLabel, setActiveAnchor } from "./anchors.js";
 import { connLabel } from "./hostPaths.js";
 import { toast, confirmDialog } from "./toast.js";
+import { getSetting } from "./settings.js";
+import { agentStatuses } from "./agentSessionsUi.js";
 import { div, el, mkBtn } from "./dom.js";
 import { asDialog } from "./a11y.js";
 import { listSessions, projectFor, shellsReady, stopSessions } from "./shellPersist.js";
 import { focusShell, tmuxPanes } from "./terminals.js";
 import { ensurePortsStyles } from "./portsUi.js";
 import {
-  groupOf, idleFor, idleTargets, projectStopPrompt, projectTargets, sessionRows, sessionsSummary,
-  stopPrompt, tildePath,
+  autoStopTargets, groupOf, idleFor, projectStopPrompt, projectTargets, quietSpan, sessionRows,
+  sessionsSummary, stalePrompt, staleTargets, stopPrompt, tildePath,
 } from "./shellSessions.js";
 
 /// Re-list while the panel is up: a shell's program changes, one exits,
 /// another window opens one.
 const REFRESH_MS = 4000;
+/// How often the background cleanup looks, when it is on.
+const SWEEP_MS = 5 * 60 * 1000;
 
 let panelEl = null; // the overlay, while open
 let listEl, footEl, idleBtn;
@@ -61,7 +73,7 @@ export function openSessionsPanel() {
   panel.tabIndex = -1;
   panel.setAttribute("aria-label", "Shell sessions");
   const head = div("ports-head");
-  idleBtn = mkBtn("Stop idle", "pc-btn sessions-idle", () => stop(idleTargets(rows)));
+  idleBtn = mkBtn("Stop idle", "pc-btn sessions-idle", () => stopIdle());
   head.append(el("span", "ports-title", "Shell sessions"),
     el("span", "ports-sub", "every shell still running, open in a tab or not"), idleBtn);
   const cols = div("sessions-row ports-cols");
@@ -133,6 +145,16 @@ function goTo(r) {
   }
   closeSessionsPanel();
   setActiveAnchor(anchor.id);
+}
+
+const idleMinutes = () => Math.max(1, Number(getSetting("sessionsIdleMinutes")) || 60);
+const stale = () => staleTargets(rows, { nowMs: Date.now(), minutes: idleMinutes(), agents: agentStatuses() });
+
+/// "Stop idle": everything quiet past the threshold, asking first when a tab
+/// or an agent is among them.
+function stopIdle() {
+  const targets = stale();
+  return stop(targets, stalePrompt(targets, idleMinutes()));
 }
 
 /// Stop shells, asking first when any of them is running a program. One
@@ -233,10 +255,11 @@ function render() {
     listEl.appendChild(row);
   });
   listEl.querySelector(".sel")?.scrollIntoView({ block: "nearest" });
-  const idle = idleTargets(rows).length;
+  const idle = stale().length;
   idleBtn.disabled = !idle;
   idleBtn.textContent = idle ? `Stop idle (${idle})` : "Stop idle";
-  idleBtn.title = "Stop every shell sitting at its prompt that no tab shows";
+  idleBtn.title = `Stop every shell at a prompt and every finished agent quiet for over ${quietSpan(idleMinutes())}`
+    + " — Settings › Terminal › Idle sessions sets how long";
   footEl.textContent = "";
   for (const [k, label] of [["↑↓", "pick"], ["⏎", "go to"], ["⌫", "stop"], ["esc", "close"]]) {
     const s = el("span");
@@ -244,11 +267,41 @@ function render() {
     s.append(` ${label}`);
     footEl.appendChild(s);
   }
-  footEl.appendChild(el("span", "qf-note", sessionsSummary(rows)));
+  footEl.appendChild(el("span", "qf-note", sessionsSummary(rows, idle)));
+}
+
+/// The background cleanup (sessionsAutoStopHours): stop tab-less shells at a
+/// prompt that have been quiet that long, on every host already reached, and
+/// say so. Every window runs it; another window's tabs are clients of their
+/// shells, which keeps them out (watchedElsewhere).
+async function sweep() {
+  const hours = Number(getSetting("sessionsAutoStopHours")) || 0;
+  if (!(hours > 0)) return;
+  await shellsReady();
+  const all = sessionRows(await listSessions(), tmuxPanes(), connKey, (c) => (c ? connLabel(c) : localLabel()));
+  const targets = autoStopTargets(all, Date.now(), hours);
+  if (!targets.length) return;
+  const byHost = new Map();
+  for (const r of targets) {
+    if (!byHost.has(r.hostKey)) byHost.set(r.hostKey, { conn: r.conn, names: [] });
+    byHost.get(r.hostKey).names.push(r.session);
+  }
+  let n = 0;
+  for (const { conn, names } of byHost.values()) {
+    try {
+      await stopSessions(names, conn);
+      n += names.length;
+    } catch {
+      // A host gone quiet: the next sweep tries again.
+    }
+  }
+  if (n) toast(`Stopped ${n} idle shell${n === 1 ? "" : "s"} — quiet over ${quietSpan(hours * 60)} with no tab`, "info");
+  if (panelEl) await load();
 }
 
 export function initSessionsPanel() {
   window.addEventListener("sessions-open", () => openSessionsPanel());
+  setInterval(() => sweep().catch(() => {}), SWEEP_MS);
   // detail: an anchor id, or none for the active project.
   window.addEventListener("sessions-stop-project", (e) => {
     const id = e.detail?.anchorId;

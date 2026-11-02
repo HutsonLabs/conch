@@ -2866,14 +2866,25 @@ function destroyTab(tab, opts) {
 }
 
 /// Close a tab: kill its shells, drop their listeners and xterms. Closing the
-/// last tab closes the terminal PANEL instead — the pane would have nothing to
-/// show, and killing the last shell to get there would make "close" mean
-/// "destroy" for one tab only. Hidden, it keeps running (in tmux, beyond the
-/// app too) and the start screen counts it; ⌘1 brings it back as it was.
+/// last tab closes the terminal PANEL as well — the pane would have nothing
+/// to show. Whether its shells go with it is the termCloseLastTab setting
+/// (lastTabEnds): kept, they run on (in tmux, beyond the app too), the start
+/// screen counts them and ⌘1 brings the tab back as it was; ended, the
+/// workspace is left with no tabs and the panel opens a fresh one the next
+/// time it shows (ensureTab).
 export function closeTab(tid) {
   const i = tabs.findIndex((t) => t.tid === tid);
   if (i < 0) return;
   if (tabs.length < 2) {
+    const tab = tabs[i];
+    // The phone never hides its terminal, so there the tab stays.
+    if (panelsEnabled() && lastTabEnds(settings().termCloseLastTab, tab)) {
+      destroyTab(tab);
+      tabs = [];
+      active = null;
+      renderStrip();
+      saveTrees();
+    }
     window.dispatchEvent(new CustomEvent("hide-panel", { detail: "terminal" }));
     return;
   }
@@ -2891,6 +2902,21 @@ export function closeTab(tid) {
 
 export function closeActiveTab() {
   if (active) closeTab(active.tid);
+}
+
+/// Does closing the last tab end its shells? "keep" never, "always" always,
+/// "idle" (the default) when every split sits at its prompt: no command
+/// running, no agent.
+function lastTabEnds(mode, tab) {
+  if (mode === "always") return true;
+  if (mode === "keep") return false;
+  return [...tab.panes.values()].every((p) => !p.spans?.running() && !p.agent);
+}
+
+/// The terminal panel came up: a workspace whose last tab closed with its
+/// shells gets a fresh one rather than an empty pane.
+export function ensureTab() {
+  if (!tabs.length && anchorKey !== undefined) newTab();
 }
 
 /// Read a terminal's scrollback as plain-text logical lines. The vendored

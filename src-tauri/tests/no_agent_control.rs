@@ -35,6 +35,11 @@
 //! answer path (`agent_answer_permission`, keystrokes into the PTY) stays
 //! gone with stop and delete.
 //!
+//! Ending a session came back to the UI on 2026-11-01 (owner request), but
+//! not through these: the Sessions view stops an agent's tmux shell with
+//! `tmux_kill` / `tmux_kill_remote`, the Shell sessions panel's Stop, which
+//! this suite never listed.
+//!
 //! A plain-text scan of the sources, like tests/no_fleet_notify.rs: whole-line
 //! comments are dropped first, so a name only counts where it is code.
 //! Needs nothing — no daemon, no Docker.

@@ -29,6 +29,7 @@ import {
   focusedShell,
   moveSplitFocus,
   toggleBroadcast,
+  ensureTab,
 } from "./terminals.js";
 import { initTitlebar } from "./titlebar.js";
 import { initNotifications } from "./notifyUi.js";
@@ -215,6 +216,7 @@ function setPanel(name, on) {
   const hadFocus = !on && document.getElementById(`${name}-pane`)?.contains(document.activeElement);
   paintPanel(name, on);
   applyLayout();
+  if (on && name === "terminal") ensureTab();
   if (panelOn("terminal")) scheduleFit();
   window.dispatchEvent(new Event("resize"));
   persistPanels();

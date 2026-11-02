@@ -29,9 +29,14 @@ has to guess from its bytes.
   keeps its shells and their jobs across a restart, the server simply being on
   the far side of the SSH connection. Remote window names carry the id of the
   term.hut that minted them, so two machines sharing a host never reap each
-  other's shells. Closing a tab only hides its shell; **Shell sessions** in
-  the command palette lists every one still running, in every project and
-  host, and stops them (one, a project's, or every idle one) —
+  other's shells. Closing the last tab ends its shell if it sits at a prompt
+  (Settings › Terminal › Persistent shells); other shells — parked projects,
+  agents — run on. **Shell sessions** (⌘⇧U, or the idle count on the
+  sidebar's Sessions tab) lists every one still running, in every project
+  and host, and stops them: one, a project's, or every shell and finished
+  agent quiet past **Idle after** (Settings › Terminal › Idle sessions, which
+  can also stop tab-less idle shells on its own). A Sessions card ends its
+  agent from its menu (or ⌫); the ⋯ menu ends every finished or idle one —
   `th sessions` and `th sessions kill <name>|--project <p>` from a shell.
 - **⌘⇧Y shows what the agent changed.** Review lists the active workspace's
   agent's edits, turn by turn, on whichever host the workspace lives. Nothing

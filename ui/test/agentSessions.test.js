@@ -7,7 +7,7 @@ import { test, expect } from "bun:test";
 import {
   readScreen, cardStatus, sessionCards, orderCards, filterCards, waitingCount, groupCards, sessionName, askText,
   matchClaude, claudeStreams, claudeWhere, placeFor, backgroundCards, elapsed,
-  claudeAsk, claudeDoing,
+  claudeAsk, claudeDoing, endable, endPrompt, restingCards,
   STATUS_LABEL,
 } from "../src/agentSessions.js";
 
@@ -379,4 +379,33 @@ test("cards: a shell running behind an idle prompt is working, with the command"
   const state = { sessions: [ed], panes: [{ panePid: 200, pid: 7497, sessionPid: null, client: true }] };
   const [c] = sessionCards(hosts, new Map(), new Map([["|hut_e", "✻ Baked for 2m 40s · 1 shell still running\n❯ "]]), () => "", () => "Local", 0, state);
   expect(c).toMatchObject({ status: "working", doing: "background shell", running: ["desktop/scripts/build.sh --install"] });
+});
+
+// --- Ending a session (owner request 2026-11-01) -----------------------------
+
+const endCard = (id, status, extra = {}) => ({
+  id: `|${id}`, name: id, status, session: id, project: "p", agent: "claude", tab: null, background: false, ...extra,
+});
+
+test("only a card with a tmux shell can be ended; finished and idle ones are the resting set", () => {
+  const cards = [
+    endCard("a", "done"), endCard("b", "idle"), endCard("c", "working"), endCard("d", "waiting"),
+    endCard("e", "idle", { background: true, session: null }),
+  ];
+  expect(endable(cards[0])).toBe(true);
+  expect(endable(cards[4])).toBe(false);
+  expect(restingCards(cards).map((c) => c.name)).toEqual(["a", "b"]);
+});
+
+test("ending always asks, and names work that would be cut off", () => {
+  const one = endPrompt([endCard("fix-tests", "idle")]);
+  expect(one.title).toBe("End “fix-tests”?");
+  expect(one.body).toBe("This stops claude and its shell in p.");
+  expect(one.confirmLabel).toBe("End");
+  const busy = endPrompt([endCard("ship", "working", { tab: { termId: "t" } })]);
+  expect(busy.body).toBe("This stops claude and its shell in p. “ship” is working. A tab showing one says it exited.");
+  const many = endPrompt([endCard("a", "done"), endCard("b", "waiting"), endCard("c", "working")]);
+  expect(many.title).toBe("End 3 sessions?");
+  expect(many.body).toBe("This stops 3 agents and their shells. 2 of them are working or waiting on you.");
+  expect(many.confirmLabel).toBe("End 3");
 });
