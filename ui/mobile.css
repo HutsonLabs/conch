@@ -779,6 +779,24 @@ html.ipad #sidebar { padding-left: var(--m-sal); padding-bottom: var(--m-sab); b
 html.ipad body:not([data-files="on"]):not([data-peek]) #sb-lead { left: calc(0.75rem + var(--m-sal)); }
 html.ipad { --cap-shift: calc(0.75rem + var(--m-sal) + var(--lead-w, 5.5rem)); }
 
+/* Windowed, around the system's window controls (ipadShell.js measures them
+   into --wc-cy, their centre's y, and --wc-right, their right edge; mockup
+   #10 and #12). The top row is sized around them, as the Mac's is around its
+   traffic lights: the sidebar's buttons and the crumbs centre on the
+   controls' row, the top inset is the row itself rather than the safe area,
+   the window padding P (the bell's and toasts' right inset) is the
+   controls' own top inset, and with the sidebar closed the toggle group and
+   the crumbs start right of them. */
+html.ipad[data-wc] {
+  --m-sat: 0px;
+  --sb-row: var(--wc-cy);
+  --titlebar-h: max(calc(2 * var(--wc-cy)), 2.25rem);
+  --wc-pad: max(var(--sb-gap), calc(var(--wc-cy) - 7px));
+  --cap-shift: calc(var(--wc-right) + 0.5rem + var(--lead-w, 5.5rem));
+}
+html.ipad[data-wc] #sidebar #sb-top { height: calc(var(--titlebar-h) - 0.5rem); }
+html.ipad[data-wc] body:not([data-files="on"]):not([data-peek]) #sb-lead { left: calc(var(--wc-right) + 0.5rem); }
+
 /* The ground: no desktop behind an iOS window, so the glass frosts the
    wall the page paints (index.html, as on Linux and in the browser); solid
    (Transparency 0, Reduce transparency) is the plain --bg-alt-2. */

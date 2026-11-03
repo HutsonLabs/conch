@@ -155,6 +155,15 @@ const totalShells = () => tabs.reduce((s, t) => s + t.panes.size, 0);
 /// switches and split-focus moves for free.
 export const activeTerm = () => focusedPaneOf(active)?.term ?? null;
 export const activeSearch = () => focusedPaneOf(active)?.search ?? null;
+/// The xterm whose host holds `el` — the shell under a finger or the pointer,
+/// which with two panels need not be the focused one (termScroll.js).
+export function termAt(el) {
+  if (!el) return null;
+  for (const tab of tabs) {
+    for (const pane of tab.panes.values()) if (pane.term && pane.host?.contains(el)) return pane.term;
+  }
+  return null;
+}
 /// The focused shell's backend session key — what session_info is asked about.
 export const activeTermId = () => focusedPaneOf(active)?.id ?? null;
 

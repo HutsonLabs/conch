@@ -1064,4 +1064,61 @@ describe.skipIf(!ready)("iPad", () => {
       await ui.close();
     }
   }, T);
+
+  test("the iPad scrolls a terminal by finger and by trackpad, and lays its top row out around the window controls", async () => {
+    let wc = { cy: 30, right: 96 };
+    const ui = await bootIpad(pw, { extra: (b) => b.on("ios_window_controls", () => wc) });
+    try {
+      ui.connect(STUDIO);
+      await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+      const [spawn] = ui.backend.callsOf("pty_spawn");
+      const bytes = [...new TextEncoder().encode(Array.from({ length: 300 }, (_, i) => `line ${i}`).join("\r\n"))];
+      ui.backend.emit(`pty://output/${spawn.termId}`, { gen: 1, bytes });
+      await sleep(300);
+      const r = await ui.page.locator(".term-split .xterm-screen >> visible=true").boundingBox();
+      const viewportY = () => ui.page.evaluate(async () =>
+        (await import("/src/terminals.js")).activeTerm().buffer.active.viewportY);
+      const bottom = await viewportY();
+      // A finger: down, back into history.
+      await touchDrag(ui, { x: r.x + r.width / 2, y: r.y + 60 }, { x: r.x + r.width / 2, y: r.y + r.height - 20 });
+      await sleep(200);
+      const afterFinger = await viewportY();
+      expect(afterFinger).toBeLessThan(bottom);
+      // The trackpad, as the shell forwards it (ios_window.rs): content
+      // moving down 200pt is history too, then up again toward the end.
+      const pad = (a) => ui.page.evaluate((a) => window.__hutTrackpad(...a), a);
+      const x = r.x + r.width / 2, y = r.y + r.height / 2;
+      await pad(["began", x, y, 0, 0]);
+      for (let i = 0; i < 5; i++) await pad(["changed", x, y, 40, 0]);
+      await pad(["ended", x, y, 0, 0]);
+      const afterPad = await viewportY();
+      expect(afterPad).toBeLessThan(afterFinger);
+      await pad(["began", x, y, 0, 0]);
+      for (let i = 0; i < 5; i++) await pad(["changed", x, y, -40, 0]);
+      await pad(["ended", x, y, 0, 0]);
+      expect(await viewportY()).toBeGreaterThan(afterPad);
+      // Over the sidebar, the shell's scroll is not the terminal's.
+      const before = await viewportY();
+      await pad(["began", 100, 300, 0, 0]);
+      await pad(["changed", 100, 300, 200, 0]);
+      await pad(["ended", 100, 300, 0, 0]);
+      expect(await viewportY()).toBe(before);
+
+      // Windowed: the sidebar's buttons, the crumbs and the bell centre on
+      // the controls' row (y 30), and the bell's right inset is the
+      // controls' top inset (30 − 7).
+      await ui.page.waitForFunction(() => document.documentElement.hasAttribute("data-wc"));
+      await sleep(100);
+      const mid = async (sel) => { const b = await ui.page.locator(sel).first().boundingBox(); return { y: b.y + b.height / 2, right: b.x + b.width }; };
+      for (const sel of ["#sb-lead", "#status-server", "#tb-notify button"]) expect([sel, Math.round((await mid(sel)).y)]).toEqual([sel, 30]);
+      expect(Math.round(1180 - (await mid("#tb-notify")).right)).toBe(23);
+      // Full screen: no controls, the plain layout.
+      wc = null;
+      await ui.page.evaluate(() => window.dispatchEvent(new Event("resize")));
+      await ui.page.waitForFunction(() => !document.documentElement.hasAttribute("data-wc"));
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
 });

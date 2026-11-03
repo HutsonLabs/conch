@@ -34,6 +34,8 @@ mod ide;
 mod ios_a11y;
 #[cfg(target_os = "ios")]
 mod ios_keyboard;
+#[cfg(target_os = "ios")]
+mod ios_window;
 mod lsp;
 mod lsp_install;
 mod nav;
@@ -2426,9 +2428,13 @@ fn create_main_window(app: &tauri::AppHandle) {
     match tauri::WebviewWindowBuilder::from_config(app, &config)
         .and_then(|b| b.initialization_script(MOBILE_INIT_SCRIPT).build())
     {
-        // The key row is what sits on the keyboard, not WebKit's own bar.
+        // The key row is what sits on the keyboard, not WebKit's own bar;
+        // a trackpad or mouse scroll reaches the terminal (ios_window.rs).
         #[cfg(target_os = "ios")]
-        Ok(w) => ios_keyboard::hide_form_accessory(&w),
+        Ok(w) => {
+            ios_keyboard::hide_form_accessory(&w);
+            ios_window::forward_trackpad_scroll(&w);
+        }
         #[cfg(not(target_os = "ios"))]
         Ok(_) => {}
         Err(e) => eprintln!("window create failed: {e}"),
@@ -3028,6 +3034,8 @@ pub fn run() {
             reduce_transparency::os_reduce_transparency,
             #[cfg(target_os = "ios")]
             ios_a11y::os_reduce_transparency,
+            #[cfg(target_os = "ios")]
+            ios_window::ios_window_controls,
             #[cfg(desktop)]
             quick::quick_terminal_configure,
             #[cfg(desktop)]

@@ -4,7 +4,9 @@
 // platform.js hasLocalMachine), the main area takes two panels in a wide
 // window (panels.js panelLimit), and tabs get the Mac's menu on a long-press
 // (tabstrip.js onLongPress). What is the iPad's own lives here: coming back
-// from the background, and the phone's key row over the software keyboard.
+// from the background, the phone's key row over the software keyboard,
+// scrolling a terminal by finger or trackpad (termScroll.js), and the top
+// row laid out around the system's window controls.
 import { anchorsSnapshot } from "./anchors.js";
 import { serverGroups } from "./servers.js";
 import { remoteStatus } from "./remoteUi.js";
@@ -13,6 +15,7 @@ import { invoke, listen } from "./tauri.js";
 import { div } from "./dom.js";
 import { initTyping } from "./mobileTyping.js";
 import { openKeyEditor } from "./mobileKeyEditor.js";
+import { initTermScroll } from "./termScroll.js";
 
 export function initIpad() {
   // Back from the background (the shell's app://resumed), as on the phone
@@ -30,6 +33,44 @@ export function initIpad() {
     }),
   ).catch(() => {});
   initKeyRow();
+  initTermScroll();
+  initWindowControls();
+}
+
+/// The window controls (docs/mockups/ipad-parity #10, #12). Windowed, iPadOS
+/// draws its close / minimise / tile buttons in the window's top-left corner,
+/// over whatever the page put there. The shell measures them
+/// (ios_window_controls: their centre's y and their right edge, CSS px, or
+/// null when the window is full screen and shows none), and mobile.css lays
+/// the top row out around them, as the Mac does around its traffic lights:
+/// the sidebar's buttons and the crumbs centred on the controls' row, the
+/// bell's right inset the controls' top inset. Re-measured on every resize
+/// (entering or leaving a window is one) and on coming back to the front.
+function initWindowControls() {
+  const root = document.documentElement;
+  const apply = (wc) => {
+    if (!wc || !(wc.cy > 0)) {
+      delete root.dataset.wc;
+      root.style.removeProperty("--wc-cy");
+      root.style.removeProperty("--wc-right");
+      return;
+    }
+    root.style.setProperty("--wc-cy", `${Math.round(wc.cy)}px`);
+    root.style.setProperty("--wc-right", `${Math.round(wc.right)}px`);
+    root.dataset.wc = "";
+  };
+  const measure = () => invoke("ios_window_controls").then(apply, () => {});
+  let timer = 0;
+  // A resize reports the new size before UIKit has placed the controls for
+  // it, so measure again once the window has settled.
+  const later = () => {
+    measure();
+    clearTimeout(timer);
+    timer = setTimeout(measure, 400);
+  };
+  measure();
+  window.addEventListener("resize", later);
+  Promise.resolve(listen("app://resumed", later)).catch(() => {});
 }
 
 /// The phone's key row (mobileTyping.js), docked on the software keyboard:
