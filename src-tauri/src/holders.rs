@@ -355,7 +355,7 @@ fn session_row(rec: &HolderRecord, project: Option<String>, on_host: bool) -> Tm
         // A host pid under Flatpak, which nothing here may signal.
         pid: (!on_host).then_some(rec.shell_pid),
         activity: None,
-        clients: 0,
+        clients: rec.attached,
         command: None,
         title: None,
         cwd: Some(rec.cwd.clone()),
@@ -912,12 +912,13 @@ mod tests {
             cwd: "/w/x".into(),
             cmd: vec![],
             started: 0,
+            attached: 1,
             socket: PathBuf::new(),
-            attached: 0,
         };
         assert_eq!(list_line(&rec, Some("proj")), "@h42\thut_sh_a\tproj\t0\t\t/w/x");
         let row = session_row(&rec, Some("proj".into()), false);
         assert_eq!((row.window.as_str(), row.session.as_str(), row.pid), ("@h42", "hut_sh_a", Some(43)));
+        assert_eq!(row.clients, 1);
         assert_eq!(session_row(&rec, None, true).pid, None);
     }
 
@@ -935,8 +936,8 @@ mod tests {
             cwd: String::new(),
             cmd: vec![],
             started: 0,
+            attached: 1,
             socket: PathBuf::new(),
-            attached: 0,
         };
         prune_projects(tmp.path(), &[live]);
         assert_eq!(load_project(tmp.path(), "hut_a"), None);
