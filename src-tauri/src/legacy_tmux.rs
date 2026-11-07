@@ -107,10 +107,13 @@ fn check_window_id(id: &str) -> bool {
 }
 
 /// Is this error tmux's way of saying "nobody is home"? No server is no
-/// legacy panes.
+/// legacy panes. That includes a server on its way out: after a
+/// `kill-server` (or a SIGTERM) it closes every new connection until it has
+/// finished, and the client says "server exited unexpectedly" (every time
+/// right after one on Debian's tmux 3.3a).
 #[cfg_attr(not(desktop), allow(dead_code))]
 fn no_server(err: &str) -> bool {
-    err.contains("no server running") || err.contains("error connecting to")
+    err.contains("no server running") || err.contains("error connecting to") || err.contains("server exited unexpectedly")
 }
 
 /// Where a tmux binary may be, as a `sh` word list: `$PATH`, then the usual
@@ -535,6 +538,17 @@ mod tests {
         assert!(!check_client("term-hut/x"));
         assert!(!check_client("a;b/1"));
         assert!(check_window_id("@7") && !check_window_id("7") && !check_window_id("@7;id"));
+    }
+
+    /// No server, a socket nobody answers on, and a server that is ending
+    /// (it hangs up on a new client) are all no legacy panes; any other
+    /// error is still one.
+    #[test]
+    fn a_server_that_is_gone_or_going_is_no_server() {
+        assert!(no_server("no server running on /tmp/tmux-501/hut"));
+        assert!(no_server("error connecting to /tmp/tmux-501/hut (Connection refused)"));
+        assert!(no_server("server exited unexpectedly"));
+        assert!(!no_server("can't find window: @9"));
     }
 
     /// The scripts are shell scripts, so the guards do real work: a name
