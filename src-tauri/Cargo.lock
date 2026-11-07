@@ -2456,6 +2456,7 @@ dependencies = [
 name = "hut-proto"
 version = "26.11.4"
 dependencies = [
+ "base64 0.22.1",
  "hut-proto",
  "prost",
  "serde",

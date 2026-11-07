@@ -13,6 +13,12 @@
 //! stay in the app. Nothing is left of the legacy SSH arms or the
 //! `HUT_REMOTE_LEGACY` switch that kept them.
 //!
+//! #46 adds hut-server's `term` capability for holder panes. Its `term.*`
+//! requests are protocol messages, not dispatch commands, so they sit beside
+//! the inventory rather than in it; an SSH workspace's terminals move to the
+//! session only when its server advertises `term`, and none does yet, so
+//! every assertion below about terminals is the no-`term` routing.
+//!
 //! Device pairing is gone (owner decision 2026-09-26): SSH is the only remote
 //! transport, so `ConnKind` is local or SSH, and the carriers that existed
 //! only for a paired device (its app, and refusal) go with it. The companions
@@ -28,7 +34,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use hut_proto::caps::{carrier, command_cap, command_caps, Carrier, ConnKind, Route, COMPANIONS};
+use hut_proto::caps::{
+    carrier, carrier_for, command_cap, command_caps, term_requests, Cap, Carrier, ConnKind, Route, COMPANIONS,
+};
 
 const DISPATCH: &str = include_str!("../src/web/dispatch.rs");
 
@@ -112,6 +120,46 @@ fn the_cap_table_names_only_real_conn_commands() {
     let conn = conn_commands(DISPATCH);
     let stale: Vec<_> = command_caps().iter().map(|c| c.name).filter(|c| !conn.contains(*c)).collect();
     assert!(stale.is_empty(), "COMMAND_CAPS lists commands dispatch.rs doesn't route with a conn: {stale:?}");
+}
+
+#[test]
+fn the_term_requests_are_no_dispatch_commands() {
+    // `term.*` rides only the hut-proto session: no dispatch arm answers
+    // it, and a dispatch command can't be named like one.
+    let conn = conn_commands(DISPATCH);
+    for row in term_requests() {
+        assert!(row.name.starts_with("term."), "{}", row.name);
+        assert_eq!(row.route, Route::Cap(Cap::Term), "{}", row.name);
+        assert!(!conn.contains(row.name) && !DISPATCH.contains(&format!("\"{}\"", row.name)), "{} in dispatch.rs", row.name);
+    }
+    assert!(command_caps().iter().all(|c| !matches!(c.route, Route::Cap(Cap::Term))), "a dispatch command routed to term");
+}
+
+#[test]
+fn a_hello_without_term_routes_every_command_as_today() {
+    // What the app asks for today, and what hut-server serves today: no
+    // `term`, so the negotiated caps change nothing.
+    let today = ["fs", "search", "git", "watch", "lsp", "agents"].map(String::from);
+    let mut cmds: Vec<String> = conn_commands(DISPATCH).into_iter().collect();
+    cmds.extend(["pty_write", "pty_resize", "pty_kill", "cli_status"].map(String::from));
+    cmds.extend(COMPANIONS.map(String::from));
+    for cmd in &cmds {
+        for kind in [ConnKind::Local, ConnKind::Ssh] {
+            assert_eq!(carrier_for(cmd, kind, &today), carrier(cmd, kind), "{cmd} over {kind:?}");
+            assert_eq!(carrier_for(cmd, kind, &[]), carrier(cmd, kind), "{cmd} over {kind:?}, no caps");
+        }
+    }
+}
+
+#[test]
+fn a_hello_with_term_moves_only_the_terminals_to_the_session() {
+    let caps = ["fs", "search", "git", "watch", "lsp", "agents", "term"].map(String::from);
+    for cmd in conn_commands(DISPATCH).iter().map(String::as_str).chain(["pty_write", "pty_resize", "pty_kill"]) {
+        let terminal = cmd.starts_with("pty_");
+        let want = if terminal { Carrier::Session } else { carrier(cmd, ConnKind::Ssh) };
+        assert_eq!(carrier_for(cmd, ConnKind::Ssh, &caps), want, "{cmd} over SSH");
+        assert_eq!(carrier_for(cmd, ConnKind::Local, &caps), Carrier::App, "{cmd} on a local workspace");
+    }
 }
 
 // --- T8.1: the cut-over -----------------------------------------------------------

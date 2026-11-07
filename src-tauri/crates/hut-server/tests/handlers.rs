@@ -621,6 +621,20 @@ fn no_terminal_command_is_served() {
     server.ok("fs_list", json!({ "path": dir }));
 }
 
+/// The `term` capability is in the cap table (#46) but this build doesn't
+/// serve it yet (#47): no `term` in the Hello (`hello_advertises_every_cap`),
+/// and each `term.*` request is refused as unserved, naming the capability.
+#[test]
+fn term_is_not_served_yet() {
+    use hut_proto::caps::term_requests;
+    assert!(!hut_server::handlers::served_caps().contains(&"term".to_string()));
+    for row in term_requests() {
+        let r = hut_server::handlers::check(row.name).expect_err(row.name);
+        assert_eq!(r.kind, Kind::Unsupported, "{}: {r:?}", row.name);
+        assert!(r.detail.contains("the `term` capability"), "{}: {}", row.name, r.detail);
+    }
+}
+
 /// Agent control left the UI (owner decision 2026-09-26): nothing answers,
 /// stops or deletes an agent, and nothing reads the CLI's session history or
 /// a repo's changed files through the server any more, so those commands are

@@ -138,3 +138,79 @@ fn an_ssh_workspaces_terminals_still_ride_their_ssh_channel() {
         assert_eq!(carrier(cmd, ConnKind::Local), Carrier::App, "{cmd} on a local workspace");
     }
 }
+
+// ---- `term`: the terminal capability (#46) --------------------------------------
+//
+// `term` is hut-server's terminal capability for holder panes: it reaches
+// each shell's holder and multiplexes its output over the session. Its
+// requests (`term.*`) are protocol messages with no dispatch arm, listed
+// beside the dispatch commands so routing, resend policy and `th api` read
+// them from the same table. An SSH workspace's terminals go to it only when
+// the server advertises it; otherwise they keep their own SSH channel.
+
+#[test]
+fn term_is_a_capability_named_term() {
+    assert_eq!(Cap::Term.name(), "term");
+}
+
+#[test]
+fn the_term_requests_are_routed_to_term_and_classed() {
+    use hut_proto::caps::term_requests;
+    let names: Vec<&str> = term_requests().iter().map(|c| c.name).collect();
+    assert_eq!(names, ["term.attach", "term.snapshot", "term.spawn", "term.write", "term.resize", "term.kill"]);
+    for row in term_requests() {
+        assert_eq!(row.route, Route::Cap(Cap::Term), "{}", row.name);
+        assert_eq!(command_cap(row.name), Some(row), "{} is found by command_cap", row.name);
+        assert!(command_caps().iter().all(|c| c.name != row.name), "{} is no dispatch command", row.name);
+    }
+    // Attaching and snapshotting only look; a lost one is resent. Input,
+    // a resize, a spawn or a kill changes the shell, so a lost one is never
+    // resent blindly: typing twice is worse than typing once.
+    for cmd in ["term.attach", "term.snapshot"] {
+        assert_eq!(classify(cmd), RequestClass::Read, "{cmd}");
+        assert_eq!(after_daemon_restart(cmd), Unacked::Resend, "{cmd}");
+    }
+    for cmd in ["term.write", "term.resize", "term.spawn", "term.kill"] {
+        assert_eq!(classify(cmd), RequestClass::Mutation, "{cmd}");
+        assert_eq!(after_daemon_restart(cmd), Unacked::VerifyFirst, "{cmd}");
+    }
+}
+
+#[test]
+fn the_term_events_belong_to_term() {
+    use hut_proto::caps::TERM_EVENTS;
+    assert_eq!(TERM_EVENTS, ["term.output", "term.gap", "term.exited"]);
+}
+
+#[test]
+fn a_hello_without_term_routes_terminals_as_today() {
+    use hut_proto::caps::{carrier, carrier_for, route, Carrier, ConnKind, COMPANIONS};
+    let today: Vec<String> = ["fs", "search", "git", "watch", "lsp", "agents"].map(String::from).to_vec();
+    let rows = command_caps().iter().chain(hut_proto::caps::term_requests()).map(|c| c.name);
+    let terminals = ["pty_write", "pty_resize", "pty_kill"];
+    for cmd in rows.chain(COMPANIONS).chain(terminals).chain(["cli_status", "no_such_command"]) {
+        for caps in [&[][..], &today[..]] {
+            for kind in [ConnKind::Local, ConnKind::Ssh] {
+                assert_eq!(carrier_for(cmd, kind, caps), carrier(cmd, kind), "{cmd} over {kind:?} with {caps:?}");
+            }
+            assert_eq!(route(cmd, caps), command_cap(cmd).map(|c| c.route).or(terminals.contains(&cmd).then_some(Route::SshTerminal)), "{cmd}");
+        }
+    }
+    assert_eq!(route("pty_spawn", &today), Some(Route::SshTerminal));
+    assert_eq!(carrier_for("pty_write", ConnKind::Ssh, &today), Carrier::SshChannel);
+}
+
+#[test]
+fn a_hello_with_term_routes_terminals_to_it() {
+    use hut_proto::caps::{carrier_for, route, Carrier, ConnKind};
+    let caps = ["fs", "term"].map(String::from);
+    for cmd in ["pty_spawn", "pty_write", "pty_resize", "pty_kill"] {
+        assert_eq!(route(cmd, &caps), Some(Route::Cap(Cap::Term)), "{cmd}");
+        assert_eq!(carrier_for(cmd, ConnKind::Ssh, &caps), Carrier::Session, "{cmd} on an SSH workspace");
+        assert_eq!(carrier_for(cmd, ConnKind::Local, &caps), Carrier::App, "{cmd} on a local workspace");
+    }
+    // Nothing else moves.
+    assert_eq!(route("fs_list", &caps), Some(Route::Cap(Cap::Fs)));
+    assert_eq!(route("ssh_probe", &caps), Some(Route::LocalOnly));
+    assert_eq!(carrier_for("ports_scan", ConnKind::Ssh, &caps), Carrier::App);
+}

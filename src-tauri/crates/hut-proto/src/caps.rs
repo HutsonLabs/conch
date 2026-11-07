@@ -5,6 +5,12 @@
 // (`recovery::classify` looks the class up here, so routing and resend policy
 // come from the same row). The src-tauri/tests/command_caps.rs meta-test
 // (T0.3) keeps this table in step with dispatch.rs.
+//
+// Beside the dispatch commands sit the `term` capability's requests
+// (`term.*`, shapes in `term.rs`): protocol messages with no dispatch arm,
+// classed and routed here all the same so resend policy and `th api` read
+// them from this one table. Which carrier an SSH workspace's terminals take
+// depends on whether its server advertises `term` ([`carrier_for`]).
 
 /// A capability a `hut-server` advertises in its `Hello`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,6 +21,9 @@ pub enum Cap {
     Watch,
     Lsp,
     Agents,
+    /// Terminals in holder panes: the server reaches each shell's holder and
+    /// multiplexes it over the session (`term.*`, events [`TERM_EVENTS`]).
+    Term,
 }
 
 impl Cap {
@@ -27,6 +36,7 @@ impl Cap {
             Cap::Watch => "watch",
             Cap::Lsp => "lsp",
             Cap::Agents => "agents",
+            Cap::Term => "term",
         }
     }
 }
@@ -38,9 +48,11 @@ pub enum Route {
     Cap(Cap),
     /// Always runs in the local app (connection management and the like).
     LocalOnly,
-    /// A terminal. SSH workspaces keep it on its own SSH channel (tmux over
-    /// SSH), outside the server, exactly as Zed does, so "Open terminal on
-    /// host" works while the server is down. The server serves no terminal.
+    /// A terminal. SSH workspaces keep it on its own SSH channel (tmux or
+    /// `hut-server attach` over SSH), outside the server, exactly as Zed
+    /// does, so "Open terminal on host" works while the server is down. A
+    /// server that advertises `term` serves it instead ([`route`]); with no
+    /// `term` this is where it runs.
     SshTerminal,
 }
 
@@ -69,10 +81,20 @@ pub fn command_caps() -> &'static [CommandCap] {
     COMMAND_CAPS
 }
 
-/// The table entry for `cmd`, if it is a `conn`-taking command.
-pub fn command_cap(cmd: &str) -> Option<&'static CommandCap> {
-    COMMAND_CAPS.iter().find(|c| c.name == cmd)
+/// The `term` capability's requests, which no dispatch arm answers.
+pub fn term_requests() -> &'static [CommandCap] {
+    TERM_REQUESTS
 }
+
+/// The table entry for `cmd`: a `conn`-taking dispatch command or a
+/// `term.*` request.
+pub fn command_cap(cmd: &str) -> Option<&'static CommandCap> {
+    COMMAND_CAPS.iter().chain(TERM_REQUESTS).find(|c| c.name == cmd)
+}
+
+/// The events a `term` server pushes (shapes in `term.rs`): a pane's
+/// output under the holder's seq, a hole in it, and its shell's exit.
+pub const TERM_EVENTS: [&str; 3] = ["term.output", "term.gap", "term.exited"];
 
 /// Served commands the table doesn't list, because their dispatch arm reads
 /// no `conn`: each acts on what a routed command started (a watch, an
@@ -91,6 +113,18 @@ const TERMINAL_COMPANIONS: [&str; 3] = ["pty_write", "pty_resize", "pty_kill"];
 /// terminals ride their own channel, see [`carrier`]).
 pub fn served_by_server(cmd: &str) -> bool {
     COMPANIONS.contains(&cmd) || command_cap(cmd).is_some_and(|c| matches!(c.route, Route::Cap(_)))
+}
+
+/// Where `cmd` runs for a remote workspace whose server advertised `caps`
+/// (the negotiated `Hello` caps), `None` if it is no table row or terminal
+/// companion. `pty_spawn` and its companions go to [`Cap::Term`] when `term`
+/// is among `caps`, else to [`Route::SshTerminal`] as always; every other
+/// route is the row's.
+pub fn route(cmd: &str, caps: &[String]) -> Option<Route> {
+    let row = command_cap(cmd).map(|c| c.route);
+    let row = row.or_else(|| TERMINAL_COMPANIONS.contains(&cmd).then_some(Route::SshTerminal))?;
+    let term = caps.iter().any(|c| c == Cap::Term.name());
+    Some(if row == Route::SshTerminal && term { Route::Cap(Cap::Term) } else { row })
 }
 
 /// What a command's `conn` names: nothing (this machine) or an SSH host.
@@ -122,11 +156,19 @@ pub enum Carrier {
 /// companions), which keep their own SSH channel; anything else is the
 /// app's, whose arm ignores or refuses the conn.
 pub fn carrier(cmd: &str, conn: ConnKind) -> Carrier {
-    let route = command_cap(cmd).map(|c| c.route);
+    carrier_for(cmd, conn, &[])
+}
+
+/// [`carrier`] for a workspace whose server advertised `caps`: the same,
+/// except that with `term` an SSH workspace's terminals run on its session
+/// ([`route`]).
+pub fn carrier_for(cmd: &str, conn: ConnKind, caps: &[String]) -> Carrier {
+    let route = route(cmd, caps);
     match conn {
         ConnKind::Local => Carrier::App,
         _ if route == Some(Route::LocalOnly) => Carrier::App,
-        ConnKind::Ssh if route == Some(Route::SshTerminal) || TERMINAL_COMPANIONS.contains(&cmd) => Carrier::SshChannel,
+        ConnKind::Ssh if route == Some(Route::SshTerminal) => Carrier::SshChannel,
+        ConnKind::Ssh if route == Some(Route::Cap(Cap::Term)) => Carrier::Session,
         _ if served_by_server(cmd) => Carrier::Session,
         ConnKind::Ssh => Carrier::App,
     }
@@ -244,8 +286,9 @@ static COMMAND_CAPS: &[CommandCap] = &[
     read("lsp_workspace_langs", On(Lsp)),
     read("lsp_install_probe", On(Lsp)),
     mutation("lsp_install_start", On(Lsp)),
-    // ---- terminals: tmux-backed shells on an SSH workspace's own channel,
-    // never the server
+    // ---- terminals: tmux- or holder-backed shells on an SSH workspace's
+    // own channel, or on its session when the server advertises `term`
+    // (`route`)
     mutation("pty_spawn", SshTerminal),
     // ---- agents: detached Claude agents and the agent dir
     mutation("new_agent_launch", On(Agents)),
@@ -290,4 +333,18 @@ static COMMAND_CAPS: &[CommandCap] = &[
     // ⌘I's host facts (src/complete.rs): uname/$SHELL/os-release read by the
     // app itself, over the workspace's pooled SSH session for a remote one.
     read("host_facts", LocalOnly),
+];
+
+/// The `term` capability's requests: protocol messages hut-server answers
+/// for holder panes (args and replies in `term.rs`). Attaching and taking a
+/// snapshot only look, so a lost one is resent; input, a resize, a spawn or
+/// a kill changes the shell, so a lost one is never resent blindly (typed
+/// input applied twice is worse than once).
+static TERM_REQUESTS: &[CommandCap] = &[
+    read("term.attach", On(Term)),
+    read("term.snapshot", On(Term)),
+    mutation("term.spawn", On(Term)),
+    mutation("term.write", On(Term)),
+    mutation("term.resize", On(Term)),
+    mutation("term.kill", On(Term)),
 ];
