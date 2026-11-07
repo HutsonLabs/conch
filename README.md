@@ -286,10 +286,8 @@ branch, then ahead/behind and line changes.
   General ▸ Remote) installs somewhere else when the home directory is mounted `noexec`.
 - **Terminals don't need it.** SSH terminals use their own channel, never the
   server's daemon, so they still work when it is down. Use one to fix the
-  host. Under `terminal.backend = "holder"` the channel runs `hut-server
-  attach <pane>` (tmux otherwise), and the same command over a plain
-  `ssh -t <host>`, with the installed binary's path above, joins the same
-  shell from any terminal.
+  host. With holders the channel runs `hut-server attach <pane>` (else tmux
+  attach); over a plain `ssh -t` it joins the same shell from any terminal.
 - **When it fails,** term.hut retries on its own first, then shows one message
   per workspace with buttons (Retry, Reinstall server, Copy diagnostics, …).
   `th remote doctor <host>` checks each stage of the connection from the
