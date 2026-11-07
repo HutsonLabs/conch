@@ -7,9 +7,9 @@
 //   2. a link with a server (host, project, install): that project opens on
 //      that server (anchors.js anchorRemote, reusing one already open), and
 //      once its tabs are back the shell is looked for again;
-//   3. still not there and made by ANOTHER term.hut: its tmux window is
+//   3. still not there and made by ANOTHER term.hut: its legacy tmux window is
 //      watched in a tab of its own, read-only (terminals.js watchShell), and
-//      the line is found by its text once tmux has replayed the scrollback;
+//      the line is found by its text once the attach has replayed the scrollback;
 //      made by THIS one, the shell has ended.
 //
 // A link with no server is a shell on the computer that made it, which no
@@ -84,7 +84,7 @@ export async function followPaneLink(item, { showTerminal = () => {} } = {}) {
     return;
   }
   toast(`Watching a shell from another device — read-only. The tab's menu has "Allow typing".`, "info", 6000);
-  // tmux replays the window's scrollback as the client attaches: wait for
+  // The attach replays the scrollback as it starts: wait for
   // the line's text to arrive rather than settling for the first frame.
   how = await until(() => {
     const v = revealLinked(link, { near: false });

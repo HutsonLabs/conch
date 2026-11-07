@@ -125,18 +125,10 @@ enum Cmd {
     /// the first answer is printed. Run through ~/.term-hut/bin/hut-hook.
     #[command(hide = true)]
     Hook,
-    /// A pane's OSC 9/777/99 tap (hut_core::osc_tap): tmux's pipe-pane runs
-    /// it on the pane's output, through ~/.term-hut/bin/hut-tap.
-    #[command(name = "osc-tap", hide = true)]
-    OscTap {
-        /// The pane's tty (`#{pane_tty}`).
-        tty: String,
-    },
 }
 
 fn main() -> ExitCode {
     match Cli::parse().cmd {
-        Cmd::OscTap { tty } => ExitCode::from(hut_core::osc_tap::main(Some(tty)) as u8),
         Cmd::Hook => {
             let mut input = String::new();
             let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut input);

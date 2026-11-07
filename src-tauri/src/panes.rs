@@ -1,69 +1,32 @@
 //! The pane transport seam: every place the app spawns, attaches, writes to,
 //! resizes, lists or kills a persistent shell goes through a [`PaneBackend`].
 //!
-//! A pane is a shell that outlives the app (shells.rs, Tier 3a). Today one
-//! backend holds them, tmux (`tmux -L hut`, shells::TmuxPanes); the shell
-//! holders (`hut-server hold`, docs/hut-server-next.html) are the next, for
-//! local panes (#42) and for remote ones (#43, where Route::SshTerminal's
-//! channel runs `hut-server attach` instead of a tmux client). Callers name
-//! the operation, never the backend:
+//! A pane is a shell that outlives the app, held by a shell holder
+//! (`hut-server hold`, docs/hut-server-next.html): this machine's by
+//! holders::HolderPanes (#42), an SSH host's by remote::holders (#43), whose
+//! channel runs `hut-server attach` (Route::SshTerminal) or which
+//! remote::term shows over the workspace's session (#48). Holders are the
+//! only backend for new panes (#52); a phone, which has no local shell,
+//! holds its hosts' panes the same way ([`RemoteOnly`]). Callers name the
+//! operation, never the backend:
 //!
-//! * spawn + attach: `local_attach` hands back the command a local PTY runs
-//!   to show the pane (creating it first), `remote_attach` the `sh` an SSH
-//!   PTY channel execs (Route::SshTerminal, ssh.rs spawn_pty). Either way the
-//!   result is one process on one PTY whose bytes we forward, so the
-//!   generations, gates and replay downstream don't know which backend it is.
-//! * write / resize: bytes and winsize to that attached PTY ([`PaneIo`]).
+//! * spawn + attach: `local_attach` hands back what shows a local pane
+//!   (creating it first), `remote_attach` the `sh` an SSH PTY channel execs.
+//!   Either way the result is one stream of the pane's bytes we forward, so
+//!   the generations, gates and replay downstream don't know which it is.
+//! * write / resize: bytes and winsize to that attached pane ([`PaneIo`]).
 //! * list / kill: the Sessions view, the orphan sweep, closing a pane and
 //!   `th sessions`, locally and over `ssh exec`.
 //!
-//! Which backend: the `terminal.backend` setting ("tmux" | "holder", default
-//! holder since #50), pushed by the page (terminalBackend.js) the way shell
-//! integration is. "holder" holds local panes in holders
-//! (holders::HolderPanes, #42) and a host's in holders there
-//! (remote::holders, #43); a phone, whose setting panel does not offer it,
-//! defaults to tmux (and, told "holder", falls back to it whole and says so
-//! in the log). An explicit "tmux" is honored until the setting goes (#52).
-//!
-//! The setting decides what a NEW pane is created in. A pane that already
-//! exists keeps the backend it was created in: under "holder", a pane with
-//! no holder but a tmux window (made before the setting changed) is listed,
-//! attached and stopped through tmux, here and on a host. And a live
-//! terminal remembers the backend it was attached by (its PtyKind: a holder
-//! attachment is `PtyKind::Holder`), so a setting changed under it never
-//! sends its keystrokes to the other backend.
-
-use std::sync::atomic::{AtomicU8, Ordering};
+//! A pane made before the upgrade, still in term.hut's old tmux server, is
+//! listed, attached (as plain PTY output) and stopped through
+//! legacy_tmux.rs until it ends; nothing makes a new one there.
 
 use crate::ssh::{SshConn, SshManager};
 use crate::PtyGrid;
 
-pub(crate) use hut_core::pty::TmuxSession;
-
-/// The `terminal.backend` setting.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BackendKind {
-    // The discriminants are CONFIGURED's values.
-    Tmux = 0,
-    Holder = 1,
-}
-
-impl BackendKind {
-    pub fn parse(raw: &str) -> Result<Self, String> {
-        match raw {
-            "tmux" => Ok(BackendKind::Tmux),
-            "holder" => Ok(BackendKind::Holder),
-            other => Err(format!("unknown terminal backend {other:?} (tmux or holder)")),
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            BackendKind::Tmux => "tmux",
-            BackendKind::Holder => "holder",
-        }
-    }
-}
+pub(crate) use hut_core::pty::PaneSession;
+use hut_proto::holders::HolderRecord;
 
 /// A local pane to spawn (if missing) and attach to.
 #[cfg(desktop)]
@@ -82,8 +45,9 @@ pub(crate) struct LocalPane<'a> {
     pub size: PtyGrid,
 }
 
-/// What shows a local pane: a command on a PTY of ours (tmux's client), or
-/// a holder's socket the app speaks to itself (holders::Attachment).
+/// What shows a local pane: a holder's socket the app speaks to itself
+/// (holders::Attachment), or, for a legacy pane, a command on a PTY of ours
+/// (legacy_tmux.rs).
 #[cfg(desktop)]
 pub(crate) enum LocalAttach {
     Pty(portable_pty::CommandBuilder),
@@ -149,11 +113,9 @@ pub(crate) enum PaneIo<'a> {
 /// operation, guards included: the names reaching here come from the page,
 /// and this is the boundary where they become an argv or a script.
 pub(crate) trait PaneBackend: Send + Sync {
-    fn kind(&self) -> BackendKind;
-
     /// Make sure the pane exists (creating it in `cwd` with `shell`) and
-    /// return what shows it: the command a PTY of ours runs, or an
-    /// attachment to its holder.
+    /// return what shows it: an attachment to its holder, or the command a
+    /// PTY of ours runs.
     #[cfg(desktop)]
     fn local_attach(&self, pane: &LocalPane<'_>) -> Result<LocalAttach, String>;
 
@@ -166,7 +128,7 @@ pub(crate) trait PaneBackend: Send + Sync {
     /// This machine's panes, raw, for the page's parser (shellReconcile.js).
     fn list_raw(&self) -> Result<String, String>;
     /// This machine's panes, parsed (the Sessions view, `th sessions`).
-    fn list(&self) -> Result<Vec<TmuxSession>, String>;
+    fn list(&self) -> Result<Vec<PaneSession>, String>;
     /// Stop these panes. Names outside our namespace are skipped.
     fn kill(&self, sessions: &[String]) -> Result<(), String>;
 
@@ -206,103 +168,95 @@ pub(crate) trait PaneBackend: Send + Sync {
     }
 }
 
-static TMUX: crate::shells::TmuxPanes = crate::shells::TmuxPanes;
 #[cfg(desktop)]
-static HOLDER: crate::holders::HolderPanes = crate::holders::HolderPanes;
+static HOLDERS: crate::holders::HolderPanes = crate::holders::HolderPanes;
+#[cfg(mobile)]
+static HOLDERS: RemoteOnly = RemoteOnly;
 
-/// What a pane gets before the page has said (the first spawn of a page
-/// that never pushes the setting, `th sessions`): holders, except on a
-/// phone, which has none.
-const DEFAULT: BackendKind = if cfg!(mobile) { BackendKind::Tmux } else { BackendKind::Holder };
-
-/// The `terminal.backend` setting as the page last sent it; DEFAULT until
-/// then.
-static CONFIGURED: AtomicU8 = AtomicU8::new(DEFAULT as u8);
-
-fn configured() -> BackendKind {
-    match CONFIGURED.load(Ordering::Relaxed) {
-        1 => BackendKind::Holder,
-        _ => BackendKind::Tmux,
-    }
-}
-
-/// The backend a setting gets, and the log line when that is not the one
-/// it asked for.
-pub(crate) fn resolve(kind: BackendKind) -> (&'static dyn PaneBackend, Option<String>) {
-    match kind {
-        BackendKind::Tmux => (&TMUX, None),
-        // Local panes in holders, and a host's in holders there.
-        #[cfg(desktop)]
-        BackendKind::Holder => (&HOLDER, None),
-        // A phone has only remote panes; its settings don't offer holders.
-        #[cfg(mobile)]
-        BackendKind::Holder => (
-            &TMUX,
-            Some("terminal.backend = \"holder\" is not available on this device yet; panes use tmux".into()),
-        ),
-    }
-}
-
-/// The backend new panes use.
+/// The backend: holders, for every pane.
 pub(crate) fn backend() -> &'static dyn PaneBackend {
-    resolve(configured()).0
+    &HOLDERS
 }
 
-/// The backend a live terminal was attached by, whatever the setting says
-/// now.
-pub(crate) fn of(kind: BackendKind) -> &'static dyn PaneBackend {
-    resolve(kind).0
+/// Every pane on this machine: the Shell sessions panel, the Sessions
+/// view's idle count, the idle auto-stop and `th sessions`.
+pub(crate) fn list_every() -> Result<Vec<PaneSession>, String> {
+    backend().list()
 }
 
-/// Every pane on this machine, in either backend, whatever the setting:
-/// the Shell sessions panel, the Sessions view's idle count, the idle
-/// auto-stop and `th sessions` (which runs in a process the page never sent
-/// the setting to). The setting only decides where a new pane goes; a pane
-/// made under the other one is still running and still needs listing and
-/// stopping. The holders' backend lists both (its holders, then the tmux
-/// windows); a phone has no local panes but tmux's.
-pub(crate) fn list_every() -> Result<Vec<TmuxSession>, String> {
-    #[cfg(desktop)]
-    return HOLDER.list();
-    #[cfg(mobile)]
-    return TMUX.list();
-}
-
-/// Stop panes in whichever backend holds them, whatever the setting: under
-/// "holder" the holders' backend already does both; under tmux, a pane
-/// still in a holder from when the setting was "holder" is stopped there,
-/// and the rest go to tmux as before (skipped when tmux isn't installed, as
-/// when only holders ever ran).
+/// Stop panes, wherever on this machine they are held.
 pub(crate) fn kill_every(sessions: &[String]) -> Result<(), String> {
-    #[cfg(desktop)]
-    if configured() == BackendKind::Tmux {
-        crate::holders::kill_held(sessions)?;
-        if crate::shells::tmux_path().is_none() {
-            return Ok(());
-        }
-    }
     backend().kill(sessions)
 }
 
-/// Record the setting. Returns the fallback line it logged, if any.
-fn set_configured(kind: BackendKind) -> Option<String> {
-    let before = CONFIGURED.swap(kind as u8, Ordering::Relaxed);
-    let (_, fallback) = resolve(kind);
-    if let Some(why) = &fallback {
-        // Once per change, not per spawn.
-        if before != kind as u8 {
-            tracing::warn!(backend = kind.as_str(), "{why}");
-        }
+/// A phone's backend: no local shells, a host's panes in holders there
+/// (remote::holders), as on the desktop.
+#[cfg(mobile)]
+pub(crate) struct RemoteOnly;
+
+#[cfg(mobile)]
+impl PaneBackend for RemoteOnly {
+    fn remote_attach(&self, ssh: &SshManager, conn: &SshConn, pane: &RemotePane<'_>) -> Result<RemoteAttach, String> {
+        crate::remote::holders::remote_attach(ssh, conn, pane)
     }
-    fallback
+
+    fn list_raw(&self) -> Result<String, String> {
+        Ok(String::new())
+    }
+
+    fn list(&self) -> Result<Vec<PaneSession>, String> {
+        Ok(Vec::new())
+    }
+
+    fn kill(&self, _sessions: &[String]) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn list_remote(&self, ssh: &SshManager, conn: &SshConn) -> Result<String, String> {
+        crate::remote::holders::list_remote(ssh, conn)
+    }
+
+    fn kill_remote(&self, ssh: &SshManager, conn: &SshConn, sessions: &[String]) -> Result<(), String> {
+        crate::remote::holders::kill_remote(ssh, conn, sessions)
+    }
 }
 
-/// The page's copy of `terminal.backend`, at launch before the first spawn
-/// and on every change. Panes already attached keep theirs.
-#[tauri::command]
-pub(crate) fn terminal_backend(backend: String) -> Result<(), String> {
-    set_configured(BackendKind::parse(&backend)?);
-    Ok(())
+/// One holder as a listing line, the shape the page's parser
+/// (shellReconcile.js parseWindows) reads: an id (`@h<pid>`, unique while
+/// the holder lives), the pane, its project, never dead (a holder whose
+/// shell is gone leaves the listing), the foreground program when the
+/// listing could say it (empty otherwise), and the directory the shell
+/// started in.
+pub(crate) fn list_line(rec: &HolderRecord, project: Option<&str>) -> String {
+    let clean = |s: &str| s.replace(['\t', '\n'], " ");
+    format!(
+        "@h{}\t{}\t{}\t0\t{}\t{}",
+        rec.pid,
+        rec.pane,
+        clean(project.unwrap_or("")),
+        clean(rec.foreground.as_deref().unwrap_or("")),
+        clean(&rec.cwd)
+    )
+}
+
+/// One holder as the Shell sessions panel's and `th sessions`' row. A
+/// holder at its prompt is idle by the same rules as any row
+/// (shellSessions.js); a record that keeps no last output (an older
+/// holder's) has none.
+pub(crate) fn session_row(rec: &HolderRecord, project: Option<String>, on_host: bool) -> PaneSession {
+    PaneSession {
+        window: format!("@h{}", rec.pid),
+        session: rec.pane.clone(),
+        project: project.unwrap_or_default(),
+        dead: false,
+        // A host pid under Flatpak, which nothing here may signal.
+        pid: (!on_host).then_some(rec.shell_pid),
+        activity: (rec.activity > 0).then_some(rec.activity / 1000),
+        clients: rec.attached,
+        command: rec.foreground.clone(),
+        title: None,
+        cwd: Some(rec.cwd.clone()),
+    }
 }
 
 /// `hut-server attach --seq-marks`'s marks (hut_proto::attach::seq_mark,
@@ -384,36 +338,6 @@ impl SeqMarks {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_setting_parses_and_rejects_anything_else() {
-        assert_eq!(BackendKind::parse("tmux"), Ok(BackendKind::Tmux));
-        assert_eq!(BackendKind::parse("holder"), Ok(BackendKind::Holder));
-        assert!(BackendKind::parse("screen").is_err());
-    }
-
-    #[test]
-    fn tmux_resolves_to_tmux_quietly() {
-        let (b, why) = resolve(BackendKind::Tmux);
-        assert_eq!(b.kind(), BackendKind::Tmux);
-        assert_eq!(why, None);
-    }
-
-    #[test]
-    fn holders_are_the_default_and_an_explicit_tmux_is_honored() {
-        // Nothing set yet (the page hasn't pushed it, or never will: `th
-        // sessions`, a served page's first spawn): holders.
-        assert_eq!(configured(), BackendKind::Holder);
-        assert_eq!(backend().kind(), BackendKind::Holder);
-        let (b, why) = resolve(BackendKind::Holder);
-        assert_eq!(b.kind(), BackendKind::Holder);
-        assert_eq!(why, None);
-        // A config.toml that says tmux still gets tmux, and back.
-        assert_eq!(set_configured(BackendKind::Tmux), None);
-        assert_eq!(backend().kind(), BackendKind::Tmux);
-        assert_eq!(set_configured(BackendKind::Holder), None);
-        assert_eq!(backend().kind(), BackendKind::Holder);
-    }
 
     #[test]
     fn seq_marks_come_out_of_the_stream_and_say_where_it_is() {

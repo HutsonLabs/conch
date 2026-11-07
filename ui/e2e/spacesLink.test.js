@@ -99,7 +99,7 @@ describe.skipIf(!ready)("Open in term.hut", () => {
         .toEqual(["/Users/hutson/code/spaces", STUDIO]);
       // Nothing about "this machine".
       const all = asked(ui);
-      expect([...LOCAL_ONLY, ...LOCAL_SPACES].filter((c) => all.has(c) && c !== "tmux_list")).toEqual([]);
+      expect([...LOCAL_ONLY, ...LOCAL_SPACES].filter((c) => all.has(c))).toEqual([]);
       // Remembered for the forge's next link.
       expect(await ui.page.evaluate(() => [localStorage.getItem("hut.spaces.lastPlace"), localStorage.getItem("hut.spaces.lastFolder")]))
         .toEqual([JSON.stringify({ [FORGE]: "hutson@studio:0" }), JSON.stringify({ [`hutson@studio:0 ${FORGE}`]: "~/code" })]);

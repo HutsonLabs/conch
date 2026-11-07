@@ -1,19 +1,17 @@
-// A host's panes held by shell holders: the `terminal.backend = "holder"`
-// side of the pane seam (panes.rs) on an SSH host (#43). holders.rs is the
+// A host's panes held by shell holders: the pane seam's (panes.rs) backend
+// on an SSH host (#43), on the desktop and on a phone. holders.rs is the
 // same backend on this machine.
 //
 // Making, listing and stopping panes runs over the workspace's pooled SSH
 // connection, never the hut-server session, so a pane opens and keeps
-// working with the daemon down or not yet started, as tmux panes did
-// (Route::SshTerminal). Showing one is remote::term's (#48): over the
+// working with the daemon down or not yet started (Route::SshTerminal). Showing one is remote::term's (#48): over the
 // session when it advertises `term`, else over the attach below:
 //
 // - The binary is the installed, SHA-checked `hut-server` (install.rs), at
 //   the path its install resolved. A host that hasn't got it is installed
 //   first, as the daemon's first connect does; the path is kept per host
-//   for the run (and forgotten when it stops executing). Persistence needs
-//   hut-server exactly as it needed tmux: a host it can't be installed on
-//   gets plain shells (`holders_probe_remote`).
+//   for the run (and forgotten when it stops executing). A host it can't be
+//   installed on gets plain shells (`holders_probe_remote`).
 // - Spawn: `hut-server hold --pane <id> …` started over an exec channel
 //   (backgrounded with its stdio closed, so the channel ends; the holder is
 //   in a session of its own), which waits until the holder is listed. A
@@ -23,30 +21,30 @@
 //   reset on every spawn (terminals.js), so the screen comes back from the
 //   holder's snapshot, then live. The seq marks are taken out before the
 //   bytes reach the tab (panes::SeqMarks), which keeps the seq they say.
-// - The pane id (`hut_…`) is the holder's id, the same name a tmux window
-//   carried, so the page's reconcile and termhut://pane links see one pane.
+// - The pane id (`hut_…`) is the holder's id, so the page's reconcile and
+//   termhut://pane links see one pane.
 // - Which project a pane is in is kept beside it on the host, one file per
 //   pane (`~/.term-hut/panes/<id>.project`), as holders.rs keeps local ones.
-// - A pane made in tmux before the setting changed keeps tmux: a listing
-//   carries the host's holders and its tmux windows, and a pane with a tmux
-//   window but no holder is attached, listed and stopped through tmux.
+// - A pane made before the upgrade to holders is legacy (legacy_tmux.rs): a
+//   listing carries the host's holders and its legacy panes, and a pane with
+//   a legacy window but no holder is attached, listed and stopped there.
 // - Stopping a pane: SIGHUP to its shell's process group (what the holder's
 //   own `Signal` does), and SIGKILL after a grace if the same holder is
 //   still there.
 //
-// Watching another term.hut's pane (crate::Watch) stays tmux's: attach has
-// no read-only or ignore-size mode yet.
+// Watching another term.hut's pane (crate::Watch) reaches only a legacy
+// pane (legacy_tmux.rs): attach has no read-only or ignore-size mode yet.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use hut_proto::RemoteError;
-use hut_server::holders::{HolderRecord, EXIT_PANE_HELD};
+use hut_proto::holders::{HolderRecord, EXIT_PANE_HELD};
 use serde::Serialize;
 
 use super::install::{self, InstallOptions};
-use crate::panes::{HeldPane, PaneBackend, RemoteAttach, RemotePane};
-use crate::shells::{check_project, check_session, TmuxPanes, REMOTE_TMUX_DEADLINE};
+use crate::panes::{HeldPane, RemoteAttach, RemotePane};
+use crate::shells::{check_project, check_session, REMOTE_PANE_DEADLINE};
 use crate::ssh::{quote_arg as q, SshConn, SshManager};
 
 /// Where a host keeps which project each holder pane is in, under `$HOME`.
@@ -54,7 +52,7 @@ const PANES_DIR: &str = ".term-hut/panes";
 
 /// The listing script's section markers (see `list_script`).
 const PROJECTS_MARK: &str = "#hut-projects";
-const TMUX_MARK: &str = "#hut-tmux";
+const LEGACY_MARK: &str = "#hut-legacy";
 
 /// How long a new holder has to show up in `hut-server holders`: 100 polls
 /// of 50 ms.
@@ -123,7 +121,7 @@ fn install_failed(e: &RemoteError) -> String {
 /// Run `script` on the host; a binary that no longer executes is forgotten,
 /// so the next call installs it again.
 fn exec(ssh: &SshManager, conn: &SshConn, bin: &str, script: &str) -> Result<(String, String, i32), String> {
-    let (out, err, code) = ssh.exec_within(conn, script, REMOTE_TMUX_DEADLINE)?;
+    let (out, err, code) = ssh.exec_within(conn, script, REMOTE_PANE_DEADLINE)?;
     if EXEC_FAILED.contains(&code) {
         forget_bin(conn, bin);
     }
@@ -147,9 +145,9 @@ fn record_needle(pane: &str) -> String {
 }
 
 /// Lists the host's panes: `hut-server holders --json`, then each holder
-/// pane's project (`PROJECTS_MARK`, `<id>\t<project>` lines), then the tmux
-/// windows (`TMUX_MARK`, LIST_FORMAT lines; nothing on a host without tmux
-/// or with no server). Fails only with the holders listing.
+/// pane's project (`PROJECTS_MARK`, `<id>\t<project>` lines), then the
+/// legacy panes (`LEGACY_MARK`, the same lines; legacy_tmux.rs, nothing on
+/// a host with none). Fails only with the holders listing.
 fn list_script(bin: &str) -> String {
     format!(
         "{bin} holders --json || exit $?; \
@@ -157,10 +155,10 @@ fn list_script(bin: &str) -> String {
          for f in \"$HOME\"/{PANES_DIR}/hut_*.project; do \
            [ -f \"$f\" ] || continue; n=${{f##*/}}; printf '%s\\t%s\\n' \"${{n%.project}}\" \"$(cat \"$f\")\"; \
          done; \
-         echo '{TMUX_MARK}'; \
-         ( {tmux} ) 2>/dev/null; true",
+         echo '{LEGACY_MARK}'; \
+         ( {legacy} ) 2>/dev/null; true",
         bin = q(bin),
-        tmux = crate::shells::remote_list_script(),
+        legacy = crate::legacy_tmux::remote_list_script(),
     )
 }
 
@@ -246,14 +244,14 @@ struct HostPanes {
     /// Live holders of our namespace (`hut_`).
     holders: Vec<HolderRecord>,
     projects: HashMap<String, String>,
-    /// The tmux windows, raw (LIST_FORMAT lines).
-    tmux: String,
+    /// The legacy panes, raw (listing lines).
+    legacy: String,
 }
 
 impl HostPanes {
     fn parse(out: &str) -> Result<HostPanes, String> {
         let (json, rest) = out.split_once(&format!("\n{PROJECTS_MARK}\n")).ok_or("hut-server holders said nothing")?;
-        let (projects, tmux) = rest.split_once(&format!("{TMUX_MARK}\n")).unwrap_or((rest, ""));
+        let (projects, legacy) = rest.split_once(&format!("{LEGACY_MARK}\n")).unwrap_or((rest, ""));
         let all: Vec<HolderRecord> =
             serde_json::from_str(json.trim()).map_err(|e| format!("reading `hut-server holders --json`: {e}"))?;
         Ok(HostPanes {
@@ -263,7 +261,7 @@ impl HostPanes {
                 .filter_map(|l| l.split_once('\t'))
                 .map(|(p, proj)| (p.to_string(), proj.to_string()))
                 .collect(),
-            tmux: tmux.to_string(),
+            legacy: legacy.to_string(),
         })
     }
 
@@ -271,21 +269,21 @@ impl HostPanes {
         self.holders.iter().find(|r| r.pane == pane)
     }
 
-    /// Whether a tmux window is `pane` (LIST_FORMAT's second field is the
-    /// window's identity).
-    fn in_tmux(&self, pane: &str) -> bool {
-        self.tmux.lines().any(|l| l.split('\t').nth(1) == Some(pane))
+    /// Whether a legacy pane is `pane` (a listing line's second field is
+    /// the pane's identity).
+    fn in_legacy(&self, pane: &str) -> bool {
+        self.legacy.lines().any(|l| l.split('\t').nth(1) == Some(pane))
     }
 
-    /// Both backends' panes as LIST_FORMAT lines, for the page's parser:
-    /// holders as holders.rs lists local ones, then the tmux windows.
+    /// Every pane as listing lines, for the page's parser: holders as
+    /// holders.rs lists local ones, then the legacy panes.
     fn raw(&self) -> String {
         let mut out: String = self
             .holders
             .iter()
-            .map(|r| crate::holders::list_line(r, self.projects.get(&r.pane).map(String::as_str)) + "\n")
+            .map(|r| crate::panes::list_line(r, self.projects.get(&r.pane).map(String::as_str)) + "\n")
             .collect();
-        out.push_str(&self.tmux);
+        out.push_str(&self.legacy);
         out
     }
 }
@@ -295,8 +293,8 @@ impl HostPanes {
 enum Plan {
     /// Its holder is up: attach.
     Attach,
-    /// It is a tmux window from before the setting changed: tmux's attach.
-    Tmux,
+    /// It is a legacy pane, from before holders: shown where it is.
+    Legacy,
     /// Neither: start its holder, then attach.
     Spawn,
 }
@@ -304,8 +302,8 @@ enum Plan {
 fn plan(host: &HostPanes, pane: &str) -> Plan {
     if host.holder(pane).is_some() {
         Plan::Attach
-    } else if host.in_tmux(pane) {
-        Plan::Tmux
+    } else if host.in_legacy(pane) {
+        Plan::Legacy
     } else {
         Plan::Spawn
     }
@@ -324,7 +322,7 @@ fn list(ssh: &SshManager, conn: &SshConn, bin: &str) -> Result<HostPanes, String
 /// [`PaneBackend::remote_attach`] for holders.
 pub(crate) fn remote_attach(ssh: &SshManager, conn: &SshConn, pane: &RemotePane<'_>) -> Result<RemoteAttach, String> {
     if pane.watch != crate::Watch::Own {
-        return TmuxPanes.remote_attach(ssh, conn, pane);
+        return crate::legacy_tmux::remote_attach(pane);
     }
     // The boundary where a page's string becomes part of a script.
     check_session(pane.session)?;
@@ -332,7 +330,7 @@ pub(crate) fn remote_attach(ssh: &SshManager, conn: &SshConn, pane: &RemotePane<
     let bin = server_bin(ssh, conn).map_err(|e| install_failed(&e))?;
     match plan(&list(ssh, conn, &bin)?, pane.session) {
         Plan::Attach => {}
-        Plan::Tmux => return TmuxPanes.remote_attach(ssh, conn, pane),
+        Plan::Legacy => return crate::legacy_tmux::remote_attach(pane),
         Plan::Spawn => {
             let script =
                 spawn_script(&bin, pane.session, pane.project, pane.cwd, pane.size.cols, pane.size.rows);
@@ -346,15 +344,15 @@ pub(crate) fn remote_attach(ssh: &SshManager, conn: &SshConn, pane: &RemotePane<
     Ok(RemoteAttach { cmd: attach_cmd(&bin, pane.session), holder: Some(holder) })
 }
 
-/// [`PaneBackend::list_remote`] for holders: the host's holders and tmux
-/// windows.
+/// [`PaneBackend::list_remote`] for holders: the host's holders and legacy
+/// panes.
 pub(crate) fn list_remote(ssh: &SshManager, conn: &SshConn) -> Result<String, String> {
     let bin = server_bin(ssh, conn).map_err(|e| install_failed(&e))?;
     Ok(list(ssh, conn, &bin)?.raw())
 }
 
-/// [`PaneBackend::kill_remote`] for holders: each pane in whichever backend
-/// holds it. Names outside our namespace, and panes in neither, are skipped.
+/// [`PaneBackend::kill_remote`] for holders: each pane where it is held.
+/// Names outside our namespace, and panes in neither, are skipped.
 pub(crate) fn kill_remote(ssh: &SshManager, conn: &SshConn, sessions: &[String]) -> Result<(), String> {
     let names: Vec<&String> = sessions.iter().filter(|n| check_session(n).is_ok()).collect();
     if names.is_empty() {
@@ -366,9 +364,9 @@ pub(crate) fn kill_remote(ssh: &SshManager, conn: &SshConn, sessions: &[String])
     if !held.is_empty() {
         let _ = exec(ssh, conn, &bin, &kill_script(&bin, &held));
     }
-    let in_tmux: Vec<String> = names.iter().filter(|n| host.in_tmux(n)).map(|n| n.to_string()).collect();
-    if !in_tmux.is_empty() {
-        TmuxPanes.kill_remote(ssh, conn, &in_tmux)?;
+    let legacy: Vec<String> = names.iter().filter(|n| host.in_legacy(n)).map(|n| n.to_string()).collect();
+    if !legacy.is_empty() {
+        crate::legacy_tmux::kill_remote(ssh, conn, &legacy);
     }
     Ok(())
 }
@@ -384,10 +382,9 @@ pub struct HoldersInfo {
 }
 
 /// Can `conn`'s host hold panes: is hut-server installed there, installing
-/// it if not (the `terminal.backend = "holder"` counterpart of
-/// tmux_probe_remote, which shellPersist.js asks instead).
+/// it if not.
 ///
-/// As there, a host that answered "no" is an ordinary host whose panes are
+/// A host that answered "no" is an ordinary host whose panes are
 /// plain shells: an install that failed for good (an unsupported host, no
 /// writable exec dir) is `available: false`. One that could not be done for
 /// now (the host unreachable, a download that may yet work) is an Err the
@@ -437,21 +434,21 @@ pub(super) mod tests {
     // --- Reading a listing ---
 
     #[test]
-    fn a_listing_carries_holders_projects_and_tmux_windows() {
+    fn a_listing_carries_holders_projects_and_legacy_panes() {
         let recs = [record("hut_a", 10, 11), record("other", 12, 13)];
         let out = format!(
-            "{}\n{PROJECTS_MARK}\nhut_a\tproj\n{TMUX_MARK}\n@3\thut_b\tproj\t0\tzsh\t/w\n",
+            "{}\n{PROJECTS_MARK}\nhut_a\tproj\n{LEGACY_MARK}\n@3\thut_b\tproj\t0\tzsh\t/w\n",
             serde_json::to_string(&recs).unwrap()
         );
         let host = HostPanes::parse(&out).unwrap();
         // Only our namespace.
         assert_eq!(host.holders.iter().map(|r| r.pane.as_str()).collect::<Vec<_>>(), ["hut_a"]);
         assert_eq!(plan(&host, "hut_a"), Plan::Attach);
-        assert_eq!(plan(&host, "hut_b"), Plan::Tmux, "a tmux pane keeps tmux");
+        assert_eq!(plan(&host, "hut_b"), Plan::Legacy, "a legacy pane stays where it is");
         assert_eq!(plan(&host, "hut_c"), Plan::Spawn);
         assert_eq!(host.raw(), "@h10\thut_a\tproj\t0\t\t/w\n@3\thut_b\tproj\t0\tzsh\t/w\n");
-        // A host with no tmux, or none of its windows ours, lists holders alone.
-        let bare = HostPanes::parse(&format!("[]\n{PROJECTS_MARK}\n{TMUX_MARK}\n")).unwrap();
+        // A host with no legacy panes lists holders alone.
+        let bare = HostPanes::parse(&format!("[]\n{PROJECTS_MARK}\n{LEGACY_MARK}\n")).unwrap();
         assert_eq!((bare.raw().as_str(), plan(&bare, "hut_a")), ("", Plan::Spawn));
         assert!(HostPanes::parse("sh: hut-server: not found").is_err());
     }
@@ -464,7 +461,7 @@ pub(super) mod tests {
         let at_prompt = HolderRecord { foreground: Some("zsh".into()), ..record("hut_a", 10, 11) };
         let busy = HolderRecord { foreground: Some("vim".into()), ..record("hut_b", 12, 13) };
         let json = serde_json::to_string(&[at_prompt, busy]).unwrap();
-        let host = HostPanes::parse(&format!("{json}\n{PROJECTS_MARK}\nhut_a\tp\n{TMUX_MARK}\n")).unwrap();
+        let host = HostPanes::parse(&format!("{json}\n{PROJECTS_MARK}\nhut_a\tp\n{LEGACY_MARK}\n")).unwrap();
         assert_eq!(host.raw(), "@h10\thut_a\tp\t0\tzsh\t/w\n@h12\thut_b\t\t0\tvim\t/w\n");
     }
 

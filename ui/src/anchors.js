@@ -762,7 +762,7 @@ function renderChip(a, depth) {
       ...(a.connection
         ? [{ label: "Connection…", run: () => openSshModal({ anchor: a }) }]
         : []),
-      // Closing tabs only hides a project's shells (tmux keeps them); this
+      // Closing tabs only hides a project's shells (their holders keep them); this
       // ends them, after a confirm (shellSessionsUi.js stopProjectShells).
       // An event, not an import: that module imports this one.
       {

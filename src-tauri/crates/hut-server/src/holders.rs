@@ -27,8 +27,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
-
 use crate::paths::{self, PathEnv, MAX_SOCKET_PATH_LEN};
 use crate::pid_file;
 
@@ -47,8 +45,9 @@ const RECORD_WAIT: Duration = Duration::from_millis(500);
 /// How long `spawn` waits for a new holder to be ready.
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The holder exit code for "another live holder already has this pane".
-pub const EXIT_PANE_HELD: u8 = 2;
+// The record and the "already held" exit code are hut_proto::holders', so an
+// app without this crate (the phone's) reads a host's listing the same way.
+pub use hut_proto::holders::{HolderRecord, EXIT_PANE_HELD};
 
 /// The holders dir in use on this host.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,41 +58,6 @@ pub struct HoldersDir {
     pub fallback_root: Option<PathBuf>,
 }
 
-/// What a live holder says about itself in its lock file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HolderRecord {
-    pub pane: String,
-    /// The holder process.
-    pub pid: u32,
-    /// The shell it runs (its session and process group leader).
-    pub shell_pid: u32,
-    /// The hut-server version the holder runs from.
-    pub version: String,
-    /// The directory the shell started in.
-    pub cwd: String,
-    /// The shell's argv.
-    pub cmd: Vec<String>,
-    /// When the holder started, in Unix milliseconds.
-    pub started: u64,
-    /// Clients attached right now; the holder rewrites its record as this
-    /// changes. Absent (0) in a record from before it was kept.
-    #[serde(default)]
-    pub attached: u32,
-    /// When the shell last printed, in Unix milliseconds, kept to within
-    /// `hold::ACTIVITY_STEP` (the holder rewrites its record at most that
-    /// often for it); its start until it prints. Absent (0) in a record
-    /// from before it was kept.
-    #[serde(default)]
-    pub activity: u64,
-    /// The program in the terminal's foreground (`zsh` at a prompt, `vim`,
-    /// `sleep`…), as tmux's `pane_current_command`: not kept in the record
-    /// but read by `list` from the OS, so a listing says it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub foreground: Option<String>,
-    /// The holder's socket.
-    #[serde(skip)]
-    pub socket: PathBuf,
-}
 
 /// The name of the program in the foreground of `shell_pid`'s terminal:
 /// the leader of the terminal's foreground process group, which is the

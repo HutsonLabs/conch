@@ -213,7 +213,7 @@ export function emitBlockDone(block) {
 
 /// One pane's finished blocks, announced (emitBlockDone) in the order they
 /// finished. A block may have to wait for something first — `wait`, a
-/// promise: its exact text from tmux's history — and the ones behind it wait
+/// promise — and the ones behind it wait
 /// with it, so a quick command never overtakes a slow fetch. A wait that
 /// rejects (or a fetch that throws) still announces its block, which then
 /// reads whatever output it has.

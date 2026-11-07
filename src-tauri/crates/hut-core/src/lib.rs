@@ -22,8 +22,6 @@
 // probe and launch share, here and on every SSH host. `history` is the
 // local history (improvement #6): every save and watched change of a text
 // file, kept in `~/.term-hut/history/` on the host that owns the file.
-// `osc_tap` is the per-pane tap that gets OSC 9/777/99 messages past tmux:
-// a subcommand of the app and of hut-server, started by the tmux server.
 
 pub mod agent_context;
 pub mod agents;
@@ -38,7 +36,6 @@ pub mod history;
 pub mod lsp;
 pub mod lsp_install;
 pub mod notch;
-pub mod osc_tap;
 pub mod pty;
 pub mod repo;
 pub mod search;

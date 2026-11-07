@@ -18,7 +18,7 @@
 // - D without C (empty command line — zsh emits A B D for a bare Enter): the
 //   span completes but is not "ran", so it earns no badge and no notification.
 // - A prompt at or above an older span's rows whose rows have been wiped
-//   (`clear` under tmux, which blanks rows rather than scrolling them): the
+//   (a `clear` that blanks rows rather than scrolling them): the
 //   older spans are dropped. Only wiped ones — a prompt mark that landed on
 //   the wrong row (above rows still showing their text) drops nothing.
 
@@ -100,11 +100,11 @@ export function createCmdSpans({ maxSpans = 200, readCommand = null, isBlank = n
       const closed = cur && cur.execMark ? close(null, mark, null) : null;
       if (cur) cur = null; // an A B A (prompt redrawn, nothing ran) — drop it
       // A prompt is drawn below everything before it — unless the screen
-      // was wiped (`clear` under tmux blanks its rows in place, markers and
+      // was wiped (a `clear` that blanks its rows in place, markers and
       // all), and then spans whose rows reach this one name text that is
       // gone. Dropped only when every one of their rows from here down is
-      // blank: a mark that landed above live rows (a passthrough tmux put on
-      // the wrong row) must not take the blocks below it with it.
+      // blank: a mark that landed above live rows must not take the blocks
+      // below it with it.
       const at = lineOf(mark);
       if (at != null && isBlank) {
         for (let i = spans.length - 1; i >= 0; i--) {
@@ -232,7 +232,7 @@ export function createCmdSpans({ maxSpans = 200, readCommand = null, isBlank = n
     },
 
     /// Drop every span `stale(span)` says no longer stands on its rows
-    /// (terminals.js, once tmux has repainted a resized pane over them).
+    /// (a repaint over their rows).
     /// The running one too: its D then has nothing to close.
     dropIf(stale) {
       for (let i = spans.length - 1; i >= 0; i--) {

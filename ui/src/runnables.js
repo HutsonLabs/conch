@@ -465,8 +465,8 @@ const pyLauncher = (l, what) => (l === "uv" ? `uv run ${what}` : l === "poetry" 
 
 /// Which reporter file a runner can write next to its usual output, and the
 /// flag that asks for it. The run reads it back through fs_read_text: the
-/// block's rows are the second source, because under tmux (the persistent
-/// tier) the rows may be gone from xterm's buffer by the time the run ends.
+/// block's rows are the second source, because a long run's rows may be gone
+/// from xterm's buffer (its scrollback cap) by the time the run ends.
 export const REPORTERS = {
   bun: { format: "junit", ext: "xml", flag: (p) => `--reporter=junit --reporter-outfile=${shellQuote(p)}` },
   vitest: { format: "junit", ext: "xml", flag: (p) => `--reporter=default --reporter=junit --outputFile.junit=${shellQuote(p)}` },

@@ -200,7 +200,7 @@ pub fn claude_complete_cancel(state: State<'_, CompleteState>, id: u64) {
 // the distro and the login shell over the pooled SSH connection, not this
 // Mac's: GNU `find` on a Linux box, BSD `find` on a Mac. Not a hut-server
 // command (it isn't in `routes_through_server`), so it runs here and reaches
-// the host by `SshManager::exec`, as `tmux_probe_remote` does.
+// the host by `SshManager::exec`, as remote::holders' listing does.
 
 /// The probe. `key<TAB>value` lines, so a missing tool is a missing line
 /// rather than a parse error. `sw_vers` names macOS by its product version

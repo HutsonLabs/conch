@@ -33,7 +33,7 @@ export const MAX_COMMAND_CHARS = 2000;
 /// lines within `maxChars` (joined with "\n"; one line longer than that
 /// keeps its end), trailing blank lines skipped. `note`: a line the caller
 /// will append — room for it is kept within both caps. terminals.js reads
-/// xterm rows and tmux's exact copies through this one rule. Returns the
+/// xterm rows through this one rule. Returns the
 /// lines, and how many lines above them were read and let go (`shifted`);
 /// the lines `prev()` was never asked for are the caller's to count.
 export function tailLines(prev, { maxLines, maxChars, note = null }) {

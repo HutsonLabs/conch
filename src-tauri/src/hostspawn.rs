@@ -161,11 +161,11 @@ pub fn command<S: AsRef<std::ffi::OsStr>>(prog: S) -> std::process::Command {
 }
 
 /// Rewrite a fully-built one-shot `Command` to run on the host: the
-/// `std::process` counterpart of `wrap_session`, for callers (hut_core's tmux
-/// driver) that build their own. cwd and set variables become flags; removed
-/// variables, which the portal cannot carry, become `env -u` on the far side
-/// -- which is what keeps a host-session `$TMUX` from making tmux refuse to
-/// nest. Outside a Flatpak this is the identity function.
+/// `std::process` counterpart of `wrap_session`, for callers (the legacy
+/// pane path, the clipboard) that build their own. cwd and set variables
+/// become flags; removed variables, which the portal cannot carry, become
+/// `env -u` on the far side. Outside a Flatpak this is the identity
+/// function.
 pub fn wrap_command(cmd: std::process::Command) -> std::process::Command {
     wrap(cmd, false)
 }
@@ -175,8 +175,8 @@ pub fn wrap_command(cmd: std::process::Command) -> std::process::Command {
 /// cancelled install — ends the host process too, where a signal alone
 /// only reaches it if it can be caught and forwarded. For the
 /// language-server tooling (hut_core::toolpath), whose every command is
-/// ours to end. Not for tmux: its server outlives the client it was
-/// started by.
+/// ours to end. Not for anything meant to outlive the command that
+/// started it.
 pub fn wrap_command_watched(cmd: std::process::Command) -> std::process::Command {
     wrap(cmd, true)
 }

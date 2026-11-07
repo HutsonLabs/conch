@@ -3,14 +3,14 @@
 //
 // An agent's source of truth is `$HOME/.term-hut/agents/*/` on the host, and
 // agents_list reads it fresh on every boot rather than trusting anything the
-// last run wrote down. Persistent shells work the same way: the window list
-// of term.hut's tmux server (`tmux -L hut list-windows -a`) is authoritative
+// last run wrote down. Persistent shells work the same way: the host's pane
+// listing (pane_list: its shell holders, and any legacy tmux windows) is authoritative
 // about which shells exist, and the persisted split trees are authoritative
 // about which panes WANT one. Reconciling is just intersecting the two, and
 // every launch must do it before spawning anything.
 //
 // Three outcomes, and all three matter:
-//   attach  — pane and window both exist. Re-attach; tmux owns the shell and
+//   attach  — pane and holder both exist. Re-attach; the holder owns the shell and
 //             its scrollback, so this is the good path.
 //   replay  — pane persisted, window gone (host rebooted, server killed,
 //             someone closed it from another client). Fall back to Tier 1: a

@@ -70,26 +70,14 @@ export const DEFAULTS = {
   // Shell integration (shellIntegration.js): a local zsh, bash or fish
   // starts with the OSC 133 / OSC 7 hooks command blocks, exit chips and the
   // cwd stand on, without a line in any dotfile. Off, it starts as the user's
-  // own config has it. A tmux-backed shell gets it when its window is new;
-  // remote shells are not covered either way.
+  // own config has it. A shell holder's shell gets it when it starts; remote
+  // shells are not covered either way.
   shellIntegration: true,
-  // Which backend holds persistent shells (terminalBackend.js, panes.rs):
-  // a shell holder per shell (the default since #50), or "tmux", honored
-  // where the user chose it until the setting goes (#52). Panes already in
-  // tmux keep it either way, until they end (paneRoute.js).
-  "terminal.backend": "holder",
   // How many workspaces beyond the active one keep their terminal tabs parked
   // (live shells + scrollback) when switched away from. Beyond the cap the
   // least-recently-used workspace's shells are hung up. 0 = old behavior
   // (every switch kills the outgoing shells).
   termRetainAnchors: 3,
-  // The launch offer to install tmux, from when persistent shells needed it.
-  // Holders don't, so it is never shown (tmuxOffer.js, #50); the key stays
-  // until #52 deletes the install path with it.
-  tmuxOffer: true,
-  // tmux's one-line status bar inside each pane (project name, running
-  // command). Off makes tmux invisible: the pane looks like a plain shell.
-  tmuxStatus: true,
   // The quick terminal (quick.rs, quick.js): a global hotkey that drops a
   // shell down from the top of the screen from any app. Off until asked for:
   // a global hotkey takes its keys from every other app on the Mac, and ⌃`
@@ -136,7 +124,7 @@ export const DEFAULTS = {
   sessionsAutoStopHours: 0,
   // Closing the last terminal tab (terminals.js closeTab): "idle" ends its
   // shells when they sit at a prompt and keeps them otherwise, "keep" always
-  // keeps them running in tmux (the old behavior), "always" ends them.
+  // keeps them running in their holders (the old behavior), "always" ends them.
   termCloseLastTab: "idle",
   // ⌘F find bar toggles (findBar.js) — one set for the terminal and the editor
   // bars both. Persisted like any other preference so the bar reopens the way

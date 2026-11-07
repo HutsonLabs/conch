@@ -7,7 +7,7 @@
 // What rides the pool: connect, auth, host keys and the agent (the connect
 // modal's probe and fixes), the hut-server install and its doctor (exec,
 // SFTP/SCP upload), the exec channel `hut-server proxy` runs on
-// (remote::transport), and the workspace's terminals (tmux over their own
+// (remote::transport), and the workspace's terminals (holders over their own
 // channels, kept off the server as Zed keeps them). A workspace's files,
 // search, git, watches, language servers and agents are its hut-server's
 // (remote::session); the SFTP/exec arms that served them are gone.
@@ -197,7 +197,6 @@ enum RemoteIo {
     Channel(ChannelIo),
     /// A holder pane, over the workspace's session or a channel of its own
     /// (remote::term).
-    #[cfg(desktop)]
     Pane(crate::remote::term::Registered),
 }
 
@@ -215,17 +214,15 @@ impl RemotePty {
     pub fn write(&self, data: &[u8]) -> Result<(), String> {
         match &self.io {
             RemoteIo::Channel(io) => io.write(data),
-            #[cfg(desktop)]
             RemoteIo::Pane(p) => p.pane().write(data),
         }
     }
 
     // Propagate an xterm resize to the remote PTY, pixel size included (a
-    // remote tmux needs it as much as a local one — see main.rs pty_resize).
+    // remote program needs it as much as a local one — see lib.rs pty_resize).
     pub fn resize(&self, size: crate::PtyGrid) -> Result<(), String> {
         match &self.io {
             RemoteIo::Channel(io) => io.resize(size),
-            #[cfg(desktop)]
             RemoteIo::Pane(p) => p.pane().resize(size),
         }
     }
@@ -373,11 +370,11 @@ impl Drop for Pooled {
 /// How long a failed dial answers for the callers that queued behind it.
 ///
 /// Launch sends about five callers at a host at once (the PTY spawn, the
-/// tmux probe, the install's connect, a ports scan, git). With the host
+/// holders probe, the install's connect, a ports scan, git). With the host
 /// blackholed, the first dials for CONNECT_TIMEOUT and fails; each of the
 /// others then took the gate, found the pool empty and dialed another
 /// CONNECT_TIMEOUT of its own, so the last one waited ~50 s — long enough for
-/// the tmux probe to give up on the host and the reconnect card to sit in
+/// the host probe to give up on the host and the reconnect card to sit in
 /// "trying" far past its schedule. A caller that waited on an attempt which
 /// failed while it waited, moments ago, gets that attempt's answer instead.
 const SHARED_FAILURE: Duration = Duration::from_secs(3);
@@ -868,7 +865,6 @@ impl SshManager {
 
     /// The app handle, once set: for a caller that needs the app's other
     /// state on a connection's behalf (remote::holders' install settings).
-    #[cfg(desktop)]
     pub fn app_handle(&self) -> Option<tauri::AppHandle> {
         self.app.lock().unwrap().clone()
     }
@@ -937,15 +933,14 @@ impl SshManager {
         //
         // Persistent shell (Tier 3a, remote): with a session name, the
         // channel's PTY goes to the pane backend's client on the far host
-        // instead: a tmux client pinned to this pane's window in the
-        // project's session there, or `hut-server attach` to the pane's
-        // holder (remote::holders), which remote::term shows over the
+        // instead: `hut-server attach` to the pane's holder
+        // (remote::holders), which remote::term shows over the
         // workspace's session instead while it has `term`. The shape is
         // identical from here — one
         // process on one PTY whose bytes we forward — so generations, gates
         // and replay are untouched, and a re-attach after a restart is just
         // another spawn_pty. `session` is None whenever the remote has no
-        // persistence (no tmux, or no hut-server for holders), which is what
+        // persistence (no hut-server for holders), which is what
         // puts the pane back on this plain login shell with Tier 1 catching
         // the fall.
         //
@@ -973,7 +968,6 @@ impl SshManager {
         // A holder pane goes by remote::term: over the workspace's session
         // when it advertises `term`, over a channel of its own (this same
         // attach, resumed where the tab is) when it doesn't (#48).
-        #[cfg(desktop)]
         if let Some(held) = &attach.holder {
             let shown = crate::remote::term::open_remote(app, conn, held, size, my_gen, term_id)?;
             return Ok(RemotePty { io: RemoteIo::Pane(shown) });
@@ -1054,7 +1048,7 @@ impl SshManager {
 
     // One-shot command. Returns (stdout, stderr, exit_code). Used by the fs and
     // git phases for their remote equivalents, and by the remote half of
-    // persistent shells (shells.rs) to probe, list and reap tmux windows.
+    // persistent shells (remote::holders) to list and stop a host's panes.
     // Bounded by EXEC_DEADLINE; a lost connection is an error, never a
     // partial answer with exit 0 (ExecFold).
     pub fn exec(&self, conn: &SshConn, cmd: &str) -> Result<(String, String, i32), String> {
@@ -1062,7 +1056,7 @@ impl SshManager {
     }
 
     /// `exec` with its own deadline: shorter for the questions a workspace
-    /// waits on (the tmux probe, list and capture), longer for a host-side
+    /// waits on (a host's pane listing), longer for a host-side
     /// download. On expiry the channel is closed and the call fails "timed
     /// out". The dial, if one is needed first, isn't counted: it has its own
     /// CONNECT_TIMEOUT.

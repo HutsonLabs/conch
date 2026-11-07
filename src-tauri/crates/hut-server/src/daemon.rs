@@ -174,7 +174,6 @@ pub fn run(args: RunArgs) -> ExitCode {
     };
     install_panic_hook(server_log);
     log(Level::Info, format_args!("hut-server {} starting, pid {}", env!("CARGO_PKG_VERSION"), std::process::id()));
-    link_osc_tap();
 
     faults.report_malformed();
     faults.fire("startup");
@@ -212,18 +211,6 @@ pub fn run(args: RunArgs) -> ExitCode {
     };
     remove_own_files(&args);
     status
-}
-
-/// Point ~/.term-hut/bin/hut-tap at this binary, the OSC tap a pane's
-/// tmux window on this host runs (hut_core::osc_tap): the SSH attach
-/// (shells.rs remote_attach_cmd) has no other way to find a hut-server, whose
-/// name carries its version and whose directory is a setting. Best effort:
-/// without it a pane rings its bell and nothing more.
-fn link_osc_tap() {
-    let (Some(home), Ok(exe)) = (std::env::home_dir(), std::env::current_exe()) else { return };
-    if let Err(e) = hut_core::osc_tap::link(&home, &exe) {
-        log(Level::Warn, format_args!("linking the OSC tap: {e}"));
-    }
 }
 
 /// `EVENT_BUDGET`, or `HUT_SERVER_EVENT_BUDGET` when set.

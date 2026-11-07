@@ -8,14 +8,7 @@
 // and the tools that copied it). Not the Kitty graphics protocol: the addon
 // has no parser for it.
 //
-// Through tmux (term.hut's persistent shells), sixel is the protocol that
-// works properly: tmux ≥ 3.4 built with sixel (Homebrew's is) learns from our
-// DA1 reply that the outer terminal draws sixel, keeps the image in the pane
-// and redraws it on a reattach. That only holds while the PTY reports its
-// pixel size — see ptyPixels. OSC 1337 crosses tmux only wrapped in its
-// passthrough (ESC P tmux; …), which imgcat does on its own; tmux then knows
-// nothing about the image, so it is gone on the next redraw and text that
-// tmux puts after it can land on top of it.
+// A program sizes a sixel from the PTY's pixel size — see ptyPixels.
 
 /// Largest single image the decoders will build, in pixels: 2^23, a 4096 x
 /// 2048 canvas, which is a full-resolution 16" Retina screenshot (3456 x
@@ -55,12 +48,12 @@ export function imageAddonOptions() {
 /// cells of `cell` CSS px — the same numbers xterm answers CSI 14 t with, so
 /// a program that reads one and asks for the other gets one story.
 ///
-/// It matters most under tmux. A tmux client whose PTY says 0 x 0 assumes
-/// 16 x 32 px cells, so it rescales every sixel from that guess to the real
+/// It mattered most under tmux (legacy panes): a client whose PTY said 0 x 0
+/// assumed 16 x 32 px cells, so it rescaled every sixel from that guess to the real
 /// cell size (a 64 px wide image arrives 36 px wide at 9 px cells). And it
 /// reads the size once, as it attaches — a later resize that leaves the
 /// cells alone doesn't correct it — so pty_spawn carries this as well as
-/// pty_resize. (Probed against tmux 3.7c, term.hut's own attach sequence.)
+/// pty_resize.
 ///
 /// An unknown or nonsensical cell size gives 0 x 0, which is what the PTY
 /// said before anyone asked — never a wrong number. Clamped to the winsize's

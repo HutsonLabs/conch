@@ -1,13 +1,13 @@
 // The quick terminal's page (ui/quick.html): one xterm on one shell, in the
 // borderless window src-tauri/src/quick.rs drops down on the global hotkey.
 //
-// The shell is the active project's quick window on the `-L hut` tmux server
+// The shell is the active project's quick pane, held by a shell holder
 // (shellKeys.js quickSession), so hiding the window, quitting the app or
 // switching projects and back all come back to the same shell. Each press
 // re-reads the active project (quick://shown); a different one re-attaches
-// this one xterm to that project's quick window, and the old window keeps
-// running in tmux for when it is active again. Without tmux it is a plain
-// login shell that lives as long as the app does.
+// this one xterm to that project's quick pane, and the old one keeps running
+// in its holder for when it is active again. On a host that can't hold
+// panes it is a plain login shell that lives as long as the app does.
 //
 // None of the main window's boot runs here — no layout, no sweep, no
 // anchors UI — which is why this is its own page rather than index.html with
@@ -29,8 +29,6 @@ import { openExternal } from "./links.js";
 import { createSpawnGate } from "./spawnGate.js";
 import { connLabel } from "./hostPaths.js";
 import { projectSession, quickSession } from "./shellKeys.js";
-import { tmuxStyle } from "./tmuxStyle.js";
-import { createTmuxStream, createTmuxSync, resizeLikeTmux, REFRESH_KEY, DROP_OSC } from "./tmuxStream.js";
 import { accelLabel, activeAnchorOf, targetKey, whereLabel } from "./quickTerm.js";
 
 // The backend's session id for this shell. Not a pane key (`sh_…`), so no
@@ -54,17 +52,6 @@ const term = new Terminal({
   theme: terminalTheme("--ctp-mantle"), // quick.html paints the page mantle
   allowTransparency: true, // the page behind is the background (theme.js)
 });
-let viaTmux = false; // a tmux client is on the PTY (attach)
-// How much of the scrollback is tmux's history line for line (tmuxStream.js).
-const sync = createTmuxSync(term);
-// Resized the way tmux resizes the pane behind it (tmuxStream.js).
-const plainResize = term.resize.bind(term);
-term.resize = (cols, rows) =>
-  viaTmux
-    ? resizeLikeTmux(term, plainResize, cols, rows, {
-      statusRows: tmuxStyle().status ? 1 : 0, known: sync.known, more: sync.more, onOverwrite: () => sync.overwritten(),
-    })
-    : plainResize(cols, rows);
 const fit = new FitAddon();
 term.loadAddon(fit);
 term.loadAddon(new WebLinksAddon((_e, uri) => openExternal(uri)));
@@ -79,15 +66,6 @@ try {
 
 const gate = createSpawnGate();
 let attached = null; // targetKey of the shell on screen; null: none yet, or it ended
-// A tmux client's bytes go through the same filter as a pane's (see
-// tmuxStream.js): a full-screen program gets xterm's alternate screen.
-const tstream = createTmuxStream({
-  rows: () => term.rows,
-  statusRows: () => (tmuxStyle().status ? 1 : 0),
-  onRefresh: () => {
-    if (viaTmux) invoke("pty_write", { termId: TERM_ID, data: REFRESH_KEY }).catch(() => {});
-  },
-});
 
 term.onData((data) => invoke("pty_write", { termId: TERM_ID, data }).catch(() => {}));
 term.onResize(({ cols, rows }) =>
@@ -97,20 +75,13 @@ new ResizeObserver(() => fit.fit()).observe(host);
 
 listen(`pty://output/${TERM_ID}`, (e) => {
   if (!gate.passesOutput(e.payload.gen)) return;
-  const bytes = new Uint8Array(e.payload.bytes);
-  if (viaTmux) term.write(tstream.feed(bytes), () => sync.drawn());
-  else term.write(bytes);
+  term.write(new Uint8Array(e.payload.bytes));
 });
-// OSC 52: a program's copy (vim, tmux copy mode, Claude Code) — see
+// OSC 52: a program's copy (vim, Claude Code) — see
 // terminals.js. This window is always native, so the app path is there.
 term.parser.registerOscHandler(52, (data) => {
   const text = parseOsc52(data);
   if (text) copyOutsideGesture(text);
-  return true;
-});
-// Where tmux skipped lines on screen: its history is ahead of the scrollback.
-term.parser.registerOscHandler(DROP_OSC, () => {
-  if (viaTmux) sync.skipped();
   return true;
 });
 listen(`pty://exit/${TERM_ID}`, (e) => {
@@ -126,14 +97,15 @@ listen(`pty://exit/${TERM_ID}`, (e) => {
   invoke("quick_terminal_hide").catch(() => {});
 });
 
-/// The tmux window to attach for `anchor`, or null for a plain login shell.
-/// A remote host is probed where it lives, which also writes its config.
+/// The pane to attach for `anchor`, or null for a plain login shell. This
+/// machine always holds panes; a remote host is asked whether it can (which
+/// installs hut-server there if it isn't yet).
 async function sessionFor(anchor, project) {
   const conn = anchor?.connection ?? null;
   try {
-    if (!conn) return (await invoke("tmux_probe"))?.available ? quickSession(project) : null;
+    if (!conn) return quickSession(project);
     const id = await invoke("install_id");
-    const probe = await invoke("tmux_probe_remote", { conn, style: tmuxStyle() });
+    const probe = await invoke("holders_probe_remote", { conn });
     return probe?.available ? quickSession(project, id) : null;
   } catch {
     return null;
@@ -145,10 +117,6 @@ async function attach(anchor) {
   const session = await sessionFor(anchor, project);
   const token = gate.begin();
   term.reset();
-  viaTmux = !!session;
-  tstream.reset();
-  sync.reset();
-  term.options.scrollOnEraseInDisplay = viaTmux; // see terminals.js spawn
   try {
     const gen = await invoke("pty_spawn", {
       termId: TERM_ID,

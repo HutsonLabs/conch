@@ -27,6 +27,7 @@ pub mod error;
 pub mod heartbeat;
 pub mod hello;
 pub mod hold;
+pub mod holders;
 pub mod install;
 pub mod manifest;
 pub mod proxy_exit;

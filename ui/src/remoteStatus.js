@@ -286,7 +286,7 @@ export function savesDeferred(entry) {
 const SETTLED = ["connected", "disconnected"];
 
 /// ⌘⇧R / the server menu's "Reconnect" on a remote workspace: drop the SSH
-/// pool (its terminals ride it), forget that the host had no tmux (so its
+/// pool (its terminals ride it), forget that the host couldn't hold panes (so its
 /// shells are probed afresh), and run the session's Retry: a first connect
 /// again when none ever succeeded (replacing one that is stuck), else a new
 /// round of reconnect attempts, which drops even a link that looks healthy

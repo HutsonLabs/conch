@@ -300,7 +300,7 @@ html.mobile #terminal-stack .xterm .scrollbar { display: none !important; }
 /* A command's ✓ chip sits at the row's right end, which on a phone is on top
    of the command itself; only the ones that failed keep theirs. */
 html.mobile .blk-chip.ok { display: none; }
-/* Split controls: one tmux window per tab on a phone (docs/mobile.md). */
+/* Split controls: one shell per tab on a phone (docs/mobile.md). */
 html.mobile .split-btn, html.mobile [data-split] { display: none !important; }
 
 /* the editor: the path on one quiet line, then the code; the view's own tabs

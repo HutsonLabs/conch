@@ -35,7 +35,7 @@
 // file that is missing, half-written or shaped differently is skipped, and
 // the sidebar falls back to the screen.
 //
-// Matching a tmux pane to its session is the process tree's job: the pane's
+// Matching a pane to its session is the process tree's job: the pane's
 // shell pid is an ancestor of the `claude` process, and that process's pid
 // names its sessions file. A `claude agents` client (the fleet view showing
 // a background job) has no file of its own; the caller matches it by the
@@ -88,11 +88,6 @@ pub struct ClaudeSession {
     /// The tool call in flight — run by a busy session, asked of you by a
     /// waiting one. Read only for those two.
     pub pending: Option<Pending>,
-    /// The tmux pane it runs in, as the CLI records it
-    /// (`<session>:@<window>.%<pane>`): how a host's sessions are matched to
-    /// its windows where this process tree isn't the one that has the panes
-    /// (an SSH host's, read through its hut-server).
-    pub tmux: Option<String>,
 }
 
 /// The transcript's last tool call that has no result yet.
@@ -134,11 +129,11 @@ pub struct WorkflowAgent {
     pub worktree: Option<String>,
 }
 
-/// The `claude` process under a tmux pane.
+/// The `claude` process under a pane.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct PaneClaude {
-    /// The pane's shell pid, as the tmux listing reports it.
+    /// The pane's shell pid, as the pane listing reports it.
     pub pane_pid: u32,
     pub pid: u32,
     /// Its pid when it has a sessions file — an exact match.
@@ -158,7 +153,7 @@ pub struct ClaudeState {
 const STALE_RUNNING: Duration = Duration::from_secs(20 * 60);
 const SHOW_FINISHED: Duration = Duration::from_secs(5 * 60);
 
-/// Everything under `home`'s ~/.claude, with `pane_pids` (the tmux panes'
+/// Everything under `home`'s ~/.claude, with `pane_pids` (the panes'
 /// shell pids) resolved to the claude process each one runs.
 pub fn claude_state(home: &Path, pane_pids: &[u32]) -> ClaudeState {
     let procs = processes();
@@ -288,7 +283,6 @@ fn read_sessions(root: &Path, procs: &HashMap<u32, Proc>) -> Vec<ClaudeSession> 
             job_needs: job.as_ref().and_then(|j| str_of(j, "needs")),
             shells: job.as_ref().map(running_shells).unwrap_or_default(),
             pending,
-            tmux: str_of(&v, "tmux"),
             updated_at: v.get("updatedAt").and_then(Value::as_u64),
             job_state: job.as_ref().and_then(|j| str_of(j, "state")),
             job_detail: job.as_ref().and_then(|j| str_of(j, "detail")),
@@ -582,7 +576,6 @@ mod tests {
             job_needs: None,
             shells: vec![],
             pending: None,
-            tmux: None,
         };
         let panes = match_panes(&procs, &[100, 200, 300], &[s(101)]);
         assert_eq!(

@@ -4,7 +4,7 @@
 // "never reused within a run", restarting at t1 with every page load, and
 // splitTree.serialize deliberately threw them away ("a leaf serializes to 0")
 // because a PTY had nothing to restore into anyway. Once a shell outlives the
-// app — a tmux window on the host, a scrollback snapshot on disk — that
+// app — a shell holder on the host, a scrollback snapshot on disk — that
 // counter becomes actively harmful: nothing on the second launch can say
 // which surviving shell belongs to which pane, so every launch would strand a
 // fresh daemon per pane and never collect the last one's.
@@ -54,11 +54,9 @@ const INSTALL_ID_RE = /^[a-z0-9]{4,24}$/;
 
 export const isInstallId = (id) => typeof id === "string" && INSTALL_ID_RE.test(id);
 
-/// The host-side identity for a pane. Its tmux window carries it in the
-/// `@hut` option, and the window and its grouped client session are named
-/// after the pane's place in the project instead (`term-hut/2`), so a user
-/// looking at `tmux -L hut ls` sees projects (hut_core::pty explains the
-/// pairing). The window list reports this identity, not the display name.
+/// The host-side identity for a pane: its shell holder's name (and, for a
+/// legacy pane from before the upgrade, its tmux window's `@hut`). The
+/// listing reports this identity.
 /// One namespace (`hut_`) so boot reconciliation can tell our windows apart
 /// from one the user opened in the project session — we must never adopt,
 /// resize, or reap one of those.
@@ -116,12 +114,13 @@ const SESSION_RE = /^hut_[A-Za-z0-9_]+$/;
 export const isOurSession = (name) =>
   typeof name === "string" && name.length <= 64 && SESSION_RE.test(name);
 
-/// The tmux session a project's panes live in: the anchor folder's name,
-/// made into something tmux accepts as a session name (no `.`, no `:`) and
+/// The project a pane belongs to: the anchor folder's name, made into
+/// something safe as a name (no `.`, no `:`, the shape legacy tmux sessions
+/// were given too) and
 /// a shell accepts as a bare word. `term.hut` becomes `term-hut`; a folder
 /// named entirely of punctuation becomes `workspace`. Deterministic on
 /// purpose — it is what makes the session findable again on the next launch,
-/// and what a user types after `tmux -L hut attach -t`.
+/// and what the Shell sessions panel groups by.
 ///
 /// Two folders with the same basename share a session. Their panes still
 /// cannot collide — every window is tagged with its own pane key — so the cost
@@ -139,7 +138,7 @@ export function projectSession(path) {
 }
 
 /// Mirrors Rust's check_project — what a project name must look like to be
-/// handed to tmux at all.
+/// handed to the backend at all.
 const PROJECT_RE = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,47}$/;
 
 export const isProjectName = (name) =>
@@ -162,7 +161,7 @@ export function quickSession(project, installId = null) {
 /// A quick-terminal window, scoped or not. The boot sweep must leave these
 /// alone: no split tree persists them, so to the pane-key reconcile they look
 /// like orphans, and collecting one is exactly the loss the quick terminal
-/// exists to avoid. They end when their shell does (tmux's pane-died hook).
+/// exists to avoid. They end when their shell does.
 const QUICK_RE = /^hut_(?:[a-z0-9]{4,24}_)?quick_[A-Za-z0-9_]+$/;
 
 export const isQuickSession = (name) =>

@@ -24,7 +24,7 @@
 //                Runners that can write a report next to their usual output
 //                (bun / vitest / pytest JUnit, jest --json) are asked to, into
 //                /tmp on the run's host, and it is read back with fs_read_text:
-//                under tmux (the persistent tier) a long run's rows may be gone
+//                a long run's rows may be gone
 //                from xterm's buffer by the time D arrives, the file is whole.
 //                The rows are the second source; with neither, the exit code.
 //   the agent    "Ask agent to fix" types the test, its file:line and its

@@ -29,11 +29,8 @@
 // And a prompt that already marks itself is left alone: a PS1 or
 // PROMPT_COMMAND carrying `133;`, or the zsh snippet's own `_th_precmd`.
 //
-// A local tmux pane's shell gets the same, when its window is new: the
-// window is created running the integrated shell ([`tmux_command`]) instead
-// of tmux's default-shell, and the scripts wrap every sequence in tmux's
-// passthrough envelope (the server's config allows it). A window that
-// already exists keeps the shell it has. Remote shells are not covered.
+// A local holder's shell gets the same: the holder is handed the integrated
+// shell's argv and environment. Remote shells are not covered.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -73,7 +70,7 @@ pub fn detect(path: &str) -> Option<Shell> {
     }
 }
 
-/// `<home>/.term-hut/shell-integration`, beside tmux.conf.
+/// `<home>/.term-hut/shell-integration`.
 pub fn dir(home: &Path) -> PathBuf {
     home.join(".term-hut/shell-integration")
 }
@@ -143,26 +140,6 @@ pub fn launch(shell: &str, dir: Option<&Path>, getenv: impl Fn(&str) -> Option<S
     Launch { args, env }
 }
 
-/// What a new tmux window runs for `shell` started as `launch` says: the
-/// whole argv when `launch` integrates it, and nothing (tmux's own
-/// default-shell, a login shell) when it doesn't, so a window with the
-/// setting off is started exactly as before.
-///
-/// The variables go through `env` in the argv rather than tmux's `-e`: on
-/// `new-session`, `-e` lands in the session's environment, and every later
-/// window in the project (the user's own `new-window` too, and one opened
-/// with the setting off) would inherit the guard and ZDOTDIR.
-pub fn tmux_command(shell: &str, launch: &Launch) -> Vec<String> {
-    if !launch.env.iter().any(|(k, _)| k == GUARD) {
-        return vec![];
-    }
-    let mut argv = vec!["/usr/bin/env".to_string()];
-    argv.extend(launch.env.iter().map(|(k, v)| format!("{k}={v}")));
-    argv.push(shell.to_string());
-    argv.extend(launch.args.iter().cloned());
-    argv
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,39 +206,6 @@ mod tests {
         let l = launch("fish", Some(Path::new(DIR)), |k| (k == "XDG_DATA_DIRS").then(|| "/nix/share".into()));
         assert_eq!(env_of(&l, "XDG_DATA_DIRS").as_deref(), Some("/h/.term-hut/shell-integration/xdg:/nix/share"));
         assert_eq!(env_of(&l, GUARD).as_deref(), Some(DIR));
-    }
-
-    #[test]
-    fn a_tmux_window_runs_the_integrated_shell_by_argv() {
-        let dir = Some(Path::new(DIR));
-        let bash = launch("/bin/bash", dir, none);
-        assert_eq!(
-            tmux_command("/bin/bash", &bash),
-            [
-                "/usr/bin/env",
-                "TERM_HUT_SHELL_INTEGRATION=/h/.term-hut/shell-integration",
-                "/bin/bash",
-                "--rcfile",
-                "/h/.term-hut/shell-integration/bash/term-hut.bash",
-                "-i"
-            ]
-        );
-        // The variables ride the command, not `-e`: on new-session, `-e`
-        // lands in the session's environment, which every later window in
-        // the project (the user's own included) would inherit.
-        assert_eq!(
-            tmux_command("/bin/zsh", &launch("/bin/zsh", dir, none)),
-            [
-                "/usr/bin/env",
-                "TERM_HUT_SHELL_INTEGRATION=/h/.term-hut/shell-integration",
-                "ZDOTDIR=/h/.term-hut/shell-integration/zsh",
-                "/bin/zsh",
-                "-l"
-            ]
-        );
-        // Not integrated: no command, so tmux starts its default-shell.
-        assert!(tmux_command("/bin/sh", &launch("/bin/sh", dir, none)).is_empty());
-        assert!(tmux_command("/bin/zsh", &launch("/bin/zsh", None, none)).is_empty());
     }
 
     #[test]

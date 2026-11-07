@@ -43,11 +43,10 @@ describe.skipIf(!ready)("shell sessions", () => {
         anchors: [{ id: "a1", name: "term.hut", path: "/Users/h/term.hut", lastUsed: 1 }] }));
       b.on("fs_list", () => ({ entries: [], capped: false, total: 0 }));
       b.on("pty_spawn", () => 1);
-      b.on("tmux_probe", () => ({ available: true, version: "3.5", install_hint: "", socket: "hut" }));
-      b.on("tmux_list", () => "");
+      b.on("pane_list", () => "");
       b.on("resolve_local_dir", () => "/Users/h");
-      b.on("tmux_sessions", () => live);
-      b.on("tmux_kill", ({ sessions }) => {
+      b.on("pane_sessions", () => live);
+      b.on("pane_kill", ({ sessions }) => {
         live = live.filter((s) => !sessions.includes(s.session));
         return null;
       });
@@ -75,8 +74,8 @@ describe.skipIf(!ready)("shell sessions", () => {
       // Stop idle: both shells at a prompt for over an hour, no question asked.
       expect(await ui.page.textContent(".sessions-idle")).toBe("Stop idle (2)");
       await ui.page.click(".sessions-idle");
-      await until(() => ui.backend.callsOf("tmux_kill").length === 1);
-      expect(ui.backend.callsOf("tmux_kill")[0].sessions).toEqual(["hut_sh_c", "hut_sh_a"]);
+      await until(() => ui.backend.callsOf("pane_kill").length === 1);
+      expect(ui.backend.callsOf("pane_kill")[0].sessions).toEqual(["hut_sh_c", "hut_sh_a"]);
       expect(await ui.page.$(".confirm-overlay")).toBe(null);
       await until(async () => (await rows()).length === 2);
 
@@ -87,11 +86,11 @@ describe.skipIf(!ready)("shell sessions", () => {
       await ui.page.waitForSelector(".confirm-overlay");
       expect(await ui.page.textContent(".confirm-overlay")).toContain("“vim” is running in term-hut.");
       await ui.page.click(".confirm-overlay .modal-btn:not(.primary)");
-      expect(ui.backend.callsOf("tmux_kill").length).toBe(1);
+      expect(ui.backend.callsOf("pane_kill").length).toBe(1);
       await ui.page.keyboard.press("Backspace");
       await ui.page.click(".confirm-overlay .modal-btn.primary");
-      await until(() => ui.backend.callsOf("tmux_kill").length === 2);
-      expect(ui.backend.callsOf("tmux_kill")[1].sessions).toEqual(["hut_sh_b"]);
+      await until(() => ui.backend.callsOf("pane_kill").length === 2);
+      expect(ui.backend.callsOf("pane_kill")[1].sessions).toEqual(["hut_sh_b"]);
       await until(async () => (await rows()).length === 1);
 
       await ui.page.keyboard.press("Escape");

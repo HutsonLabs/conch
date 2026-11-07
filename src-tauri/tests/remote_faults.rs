@@ -190,7 +190,6 @@ fn a_holder_pane_loses_no_keystroke_when_the_daemon_dies_mid_typing() {
     let _clear = ClearHolders(fx);
     let app = app("faults-term-cap", fx, &[("HUT_TEST_SERVED_PANES", "1")]);
     let mut c = app.client();
-    c.call("terminal_backend", json!({ "backend": "holder" })).expect("terminal_backend");
     call(&mut c, "fs_list", json!({ "path": fx.home() })).expect("a session, with term");
     let (pane, term) = ("hut_faultsit_sh_cap1", "t-faults-cap");
     spawn_holder_pane(&mut c, fx, term, pane);

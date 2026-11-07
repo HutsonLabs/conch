@@ -36,7 +36,7 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 # The Tauri-free command implementations (fs, search, git) the local arms
 # call, the same code hut-server runs on a remote host. Without its `pty`
 # feature (portable-pty) here: the desktop table below turns it back on, and
-# iOS/Android keep only the tmux and argv helpers the remote path shares.
+# iOS/Android keep only the pane names the remote path shares.
 hut-core = { path = "crates/hut-core", default-features = false }
 # The wire protocol, install planner, manifest and recovery policy that
 # src/remote/ drives (the SSH install, `th remote doctor`).

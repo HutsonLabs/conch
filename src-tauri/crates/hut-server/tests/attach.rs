@@ -496,8 +496,8 @@ fn attach_real_holders_lists_last_output_and_the_foreground_program() {
         // the holder started.
         let activity = r["activity"].as_u64().expect("activity listed");
         assert!(activity >= h.rec.started, "{r}");
-        // The terminal's foreground process group, as tmux's
-        // pane_current_command: here the shell exec'd sleep.
+        // The terminal's foreground process group, as a
+        // listing shows it: here the shell exec'd sleep.
         if r["foreground"] == "sleep" {
             break;
         }

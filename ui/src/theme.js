@@ -56,9 +56,8 @@ if (GL2 && !GL2.prototype.hutOverAlpha) {
   GL2.prototype.hutOverAlpha = true;
 }
 
-/// A token as `#rrggbb`, alpha dropped — the form a tmux config takes.
-/// Exported for the persistent-shell layer, which paints tmux's status line
-/// in the same tokens the chrome around it uses (shellPersist.js).
+/// A token as `#rrggbb`, alpha dropped (quickSync.js paints the quick
+/// terminal's window with it).
 export function hexOf(name) {
   const [r, g, b] = rgba(v(name)).match(/\d+/g).map(Number);
   return "#" + [r, g, b].map((n) => n.toString(16).padStart(2, "0")).join("");

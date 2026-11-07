@@ -1,8 +1,9 @@
 // The sidebar's third segment, Sessions (docs/plans/sessions-sidebar.md; the
 // approved mockup was docs/mockups/agent-sidebar.html, at f4d14f9): Files | Git |
 // Sessions as icons and counts with a third-wide thumb, and the Sessions view's
-// cards — one per shell running an agent, read off harness.js's fake tmux
-// (tmux_sessions for the listing, tmux_capture for each agent's screen). A
+// cards — one per shell running an agent, read off harness.js's fake
+// backend (pane_sessions for the listing, claude_state for what each agent's
+// Claude Code says it is doing). A
 // waiting card shows its ask and opens its terminal; selecting a card in
 // another project switches the workspace and the title bar's capsule; the
 // card's menu and the ⋯ options hold no agent control. The pure rules are
@@ -18,29 +19,28 @@ const T = 60_000;
 const enc = (s) => [...new TextEncoder().encode(s)];
 const now = () => Math.floor(Date.now() / 1000);
 
-const ASK = [
-  "⏺ Bash(cargo test -p provenance)",
-  "  ⎿  test result: ok. 48 passed; 0 failed",
-  "╭────────────────────────────────────────────╮",
-  "│ Bash command                               │",
-  "│                                            │",
-  "│   cargo publish -p provenance              │",
-  "│   Publish provenance 0.4.2 to crates.io    │",
-  "│                                            │",
-  "│ Do you want to proceed?                    │",
-  "│ ❯ 1. Yes                                   │",
-  "│   2. Yes, and don't ask again              │",
-  "│   3. No, and tell Claude what to do (esc)  │",
-  "╰────────────────────────────────────────────╯",
-].join("\n");
-const WORKING = [
-  "⏺ Task(Explore: find every reconnect call site)",
-  "  ⎿  Searching… (14 tool uses)",
-  "⏺ Task(Check keepalive defaults on Linux)",
-  "  ⎿  Reading ssh_config(5)…",
-  "",
-  "✶ Waddling… (4m 12s · esc to interrupt)",
-].join("\n");
+// Claude Code's own state (hut_core::claude_state) for the panes' shells:
+// the first pane's claude waits on a Bash permission, hut_other's runs a
+// stream with two agents still going, hut_old's sits idle at its prompt.
+const CLAUDE = {
+  panes: [
+    { panePid: 11, sessionPid: 111 },
+    { panePid: 13, sessionPid: 113 },
+    { panePid: 14, sessionPid: 114 },
+  ],
+  sessions: [
+    { pid: 111, sessionId: "s-wait", kind: "interactive", status: "waiting", waitingFor: "permission prompt",
+      pending: { tool: "Bash", target: "cargo publish -p provenance" }, cwd: "/Users/h/provenance",
+      repo: "/Users/h/provenance", workflows: [], updatedAt: 0 },
+    { pid: 113, sessionId: "s-work", kind: "interactive", status: "busy", cwd: "/Users/h/term-hut",
+      repo: "/Users/h/term-hut", updatedAt: 0, workflows: [{
+        id: "wf_1", name: "reconnects", startedAt: Date.now(), finished: false,
+        agents: [{ id: "a1", label: "explore", done: false }, { id: "a2", label: "keepalive", done: false }],
+      }] },
+    { pid: 114, sessionId: "s-old", kind: "interactive", status: "idle", cwd: "/Users/h/term-hut",
+      repo: "/Users/h/term-hut", workflows: [], updatedAt: 0 },
+  ],
+};
 
 const DELETED = ["agent_answer_permission", "agent_answer_text", "agent_stop", "agent_forget", "sessions_list", "session_delete"];
 
@@ -68,20 +68,20 @@ async function boot() {
       spawned ??= a;
       return 1;
     });
-    b.on("tmux_probe", () => ({ available: true, version: "3.5", install_hint: "", socket: "hut" }));
-    b.on("tmux_list", () => "");
+    b.on("pane_list", () => "");
     b.on("resolve_local_dir", () => "/Users/h");
-    const win = (session, project, command, ago) => ({
-      window: `@${session}`, session, project, dead: false, pid: 1, activity: now() - ago, clients: 1, command,
+    const win = (session, project, command, ago, pid) => ({
+      window: `@h${pid}`, session, project, dead: false, pid, activity: now() - ago, clients: 1, command,
       cwd: `/Users/h/${project}`,
     });
-    b.on("tmux_sessions", () => [
-      ...(spawned ? [win(spawned.session, spawned.project, "claude", 5)] : []),
-      win("hut_zsh1", spawned?.project ?? "provenance", "zsh", 900),
-      win("hut_other", "term-hut", "2.1.296", 1),
-      win("hut_old", "term-hut", "claude", 7200),
+    b.on("pane_sessions", () => [
+      ...(spawned ? [win(spawned.session, spawned.project, "claude", 5, 11)] : []),
+      win("hut_zsh1", spawned?.project ?? "provenance", "zsh", 900, 12),
+      win("hut_other", "term-hut", "2.1.296", 1, 13),
+      win("hut_old", "term-hut", "claude", 7200, 14),
     ]);
-    b.on("tmux_capture", ({ session }) => (session === spawned?.session ? ASK : session === "hut_other" ? WORKING : "> "));
+    // The first pane's claude runs only once that pane's shell does.
+    b.on("claude_state", () => (spawned ? CLAUDE : { panes: CLAUDE.panes.slice(1), sessions: CLAUDE.sessions.slice(1) }));
   });
   ui.page.setDefaultTimeout(5000);
   await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
@@ -109,8 +109,9 @@ describe.skipIf(!ready)("sessions in the sidebar", () => {
     try {
       const segs = await ui.page.$$eval("#tree-tabs > button", (els) => els.map((e) => e.id));
       expect(segs).toEqual(["files-view", "git-toggle", "sessions-view"]);
-      // Labels: still the buttons' names, but clipped out of sight.
-      for (const name of ["Files", "Git", "Sessions"]) {
+      // Labels: still the buttons' names, but clipped out of sight. (The
+      // Sessions one may already carry its waiting count.)
+      for (const name of ["Files", "Git", /^Sessions(\s*\d+)?$/]) {
         expect(await ui.page.getByRole("button", { name, exact: true }).count()).toBe(1);
       }
       const label = await ui.page.$eval("#sessions-view .seg-label", (e) => {
@@ -155,7 +156,10 @@ describe.skipIf(!ready)("sessions in the sidebar", () => {
     const ui = await boot();
     try {
       await ui.page.click("#sessions-view");
-      await until(async () => (await cards(ui)).length === 3);
+      // Once a read has the first pane's shell in it (its claude is then
+      // that pane's card, not a background one).
+      await until(async () => (await cards(ui)).some((c) => c.name === "Publish provenance 0.4.2"), 12_000);
+      expect((await cards(ui)).length).toBe(3);
       const [wait, work, old] = await cards(ui);
       expect(wait.name).toBe("Publish provenance 0.4.2");
       expect(wait.cls).toContain("waiting");
@@ -167,7 +171,7 @@ describe.skipIf(!ready)("sessions in the sidebar", () => {
       expect(wait.text).toContain("Answer it in the session's terminal");
       expect(await ui.page.textContent("#sessions-root .scard.waiting .ask")).toContain("Bash wants to run");
       expect(work.name).toBe("Claude Code · term-hut");
-      expect(work.text).toContain("working");
+      expect(work.cls).toContain("working");
       // Two subagents (the robot) and the project's two shells (the window).
       expect(await ui.page.$eval("#sessions-root .scard.working .cnt.live", (e) => e.textContent)).toBe("2");
       expect(await ui.page.$eval("#sessions-root .scard.working .cnt:not(.live)", (e) => e.textContent)).toBe("2");
@@ -228,14 +232,14 @@ describe.skipIf(!ready)("sessions in the sidebar", () => {
         return [getSetting("sessionsGroup"), getSetting("sessionsShowAsk"), getSetting("sessionsShowCounts")];
       })).toEqual([true, false, true]);
 
-      // ⋯ › End finished and idle: the idle claude, behind a confirm, by its tmux shell.
+      // ⋯ › End finished and idle: the idle claude, behind a confirm, by its shell.
       await ui.page.click("#tree-more-btn");
       await ui.page.click(".tree-menu button:has-text('End finished and idle sessions')");
       await ui.page.waitForSelector(".confirm-overlay");
       expect(await ui.page.textContent(".confirm-overlay")).toContain("This stops claude and its shell in term-hut.");
       await ui.page.click(".confirm-overlay .modal-btn.primary");
-      await until(() => ui.backend.callsOf("tmux_kill").length === 1);
-      expect(ui.backend.callsOf("tmux_kill")[0].sessions).toEqual(["hut_old"]);
+      await until(() => ui.backend.callsOf("pane_kill").length === 1);
+      expect(ui.backend.callsOf("pane_kill")[0].sessions).toEqual(["hut_old"]);
 
       for (const cmd of DELETED) expect(ui.backend.callsOf(cmd)).toEqual([]);
       expect(ui.errors).toEqual([]);

@@ -1,8 +1,8 @@
 // What a terminal tab is running, as far as its tab is concerned. A shell
 // whose foreground program is a known agent or full-screen TUI wears that
 // program's icon and name in the panels' strips (panels.js); everything else
-// is a shell. Pure — the foreground command comes from tmux's
-// #{pane_current_command} (shellReconcile.js parses it out of the window
+// is a shell. Pure — the foreground command comes from the pane listing
+// (shellReconcile.js parses it out of the pane
 // listing terminals.js polls), the title from the program's own OSC 0/2.
 
 const SVG = (body, attrs = 'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"') =>
@@ -17,7 +17,7 @@ export const SHELL_ICON =
   '<polyline points="20,20 34,32 20,44" /><line x1="38" y1="43.5" x2="48" y2="43.5" />' +
   "</svg>";
 
-// Keyed by the program name tmux reports. `label` replaces the tab's title
+// Keyed by the program name the listing reports. `label` replaces the tab's title
 // unless the program set a more specific one (agents title their task).
 const AGENTS = {
   claude: {
@@ -71,11 +71,11 @@ const resolve = (cmd) => {
   return a.alias ? { ...AGENTS[a.alias], label: a.label } : a;
 };
 
-/// The agent/TUI `cmd` names, or null for a plain shell. tmux reports a
+/// The agent/TUI `cmd` names, or null for a plain shell. The listing reports a
 /// script's interpreter, not the script — Claude Code installed from npm runs
 /// as `node` — so a node process whose title is Claude Code's is Claude too.
 /// The native install runs ~/.local/share/claude/versions/<version>; Linux
-/// sees the name it renames itself to (`claude`), but macOS tmux reads the
+/// sees the name it renames itself to (`claude`), but macOS reads the
 /// kernel's p_comm, which stays the binary's file name — a bare version
 /// (`2.1.296`). No other program names its binary that way.
 export function agentOf(cmd, title = "") {

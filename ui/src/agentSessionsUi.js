@@ -5,14 +5,14 @@
 // what a screen says, the order — are agentSessions.js's (pure, bun-tested);
 // this is the DOM and the IO.
 //
-// The listing is shellPersist.listSessions (tmux_sessions, the Shell
-// sessions panel's) and each agent's screen is tmux_capture's. Nothing here
+// The listing is shellPersist.listSessions (pane_sessions, the Shell
+// sessions panel's), with Claude Code's own state. Nothing here
 // answers a prompt (owner decision 2026-09-26, noAgentControl.test.js): a
 // waiting card shows the ask and says where to answer it — the session's own
 // terminal, which ↵ (or a click on the ask) opens. Ending a session is back
 // (owner request 2026-11-01): the card's menu and ⌫ end one, the ⋯ menu
-// every finished or idle one, always behind a confirm, by stopping its tmux
-// shell (shellPersist.stopSessions — tmux_kill, the Shell sessions panel's
+// every finished or idle one, always behind a confirm, by stopping its
+// shell (shellPersist.stopSessions — pane_kill, the Shell sessions panel's
 // Stop). The segment also carries an idle count (shellSessions.js
 // staleTargets) that opens that panel.
 //
@@ -28,8 +28,7 @@ import { getSetting, setSettings } from "./settings.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import { listSessions, projectFor, shellsReady, stopSessions } from "./shellPersist.js";
 import { sessionRows, staleTargets } from "./shellSessions.js";
-import { focusShell, newTab, showShell, tmuxPanes } from "./terminals.js";
-import { agentOf } from "./agentIcons.js";
+import { focusShell, newTab, showShell, persistentPanes } from "./terminals.js";
 import { notchCards, notchOn } from "./notchSync.js";
 import {
   STATUS_LABEL, backgroundCards, endPrompt, endable, filterCards, groupCards, orderCards, restingCards,
@@ -40,7 +39,7 @@ import {
 /// segment's waiting count shows.
 const SHOWN_MS = 4000;
 const HIDDEN_MS = 10000;
-/// A capture that hangs (a host gone to sleep) is a card without a screen.
+/// A Claude state read that hangs is a card that goes by the listing alone.
 const CAPTURE_MS = 3000;
 
 // Tabler robot (outline): running subagents; Tabler app-window: open shells —
@@ -79,7 +78,7 @@ export function claudeOfShell(termId) {
   return c ? { sessionId: c.claudeId, cwd: c.cwd ?? null } : null;
 }
 
-/// Each tmux-backed agent's status as the last read saw it, by
+/// Each persistent agent shell's status as the last read saw it, by
 /// `hostKey|session` — what the Shell sessions panel's Stop idle goes by.
 export function agentStatuses() {
   return new Map(cards.filter(endable).map((c) => [c.id, c.status]));
@@ -167,21 +166,14 @@ async function load() {
   try {
     await shellsReady();
     const hosts = await listSessions();
-    const open = tmuxPanes();
+    const open = persistentPanes();
+    // No screens: the cards go by Claude Code's own state and the listing.
     const screens = new Map();
-    await Promise.all(hosts.flatMap(({ conn, sessions }) => sessions.map(async (s) => {
-      const id = `${conn ? connKey(conn) : ""}|${s.session}`;
-      if (s.dead || !agentOf(s.command, open.get(id)?.title || s.title || "")) return;
-      const text = await capture(conn, s.session);
-      if (text != null) screens.set(id, text);
-    })));
-    // Each host's Claude state: this machine's by its panes' pids, an SSH
-    // host's from its hut-server (matched to windows by tmux pane).
+    // This machine's Claude state, by its panes' pids. An SSH host's panes
+    // aren't in a process tree it can match against.
     const claude = new Map();
-    await Promise.all(hosts.map(async ({ conn, sessions }) => {
-      const pids = conn ? [] : sessions.map((s) => s.pid).filter((p) => p != null);
-      claude.set(conn ? connKey(conn) : "", await claudeState(pids, conn));
-    }));
+    const local = hosts.find((h) => !h.conn);
+    if (local) claude.set("", await claudeState(local.sessions.map((s) => s.pid).filter((p) => p != null)));
     if (seq !== loadSeq) return;
     const now = Date.now();
     const rows = sessionRows(hosts, open, connKey, (c) => (c ? connLabel(c) : localLabel()));
@@ -205,17 +197,9 @@ async function load() {
 
 /// Claude Code's own state on a host (hut_core::claude_state), or null when
 /// the app can't read it (an older backend or hut-server, the browser
-/// preview): the cards then go by their screens alone.
-function claudeState(panePids, conn) {
-  const ask = invoke("claude_state", conn ? { panePids, conn } : { panePids });
-  return Promise.race([ask.catch(() => null), new Promise((r) => setTimeout(() => r(null), CAPTURE_MS))]);
-}
-
-/// The screen only (history 0): the prompt, the spinner and the last lines.
-function capture(conn, session) {
-  const ask = conn
-    ? invoke("tmux_capture_remote", { conn, session, history: 0 })
-    : invoke("tmux_capture", { session, history: 0 });
+/// preview): the cards then go by the listing alone.
+function claudeState(panePids) {
+  const ask = invoke("claude_state", { panePids });
   return Promise.race([ask.catch(() => null), new Promise((r) => setTimeout(() => r(null), CAPTURE_MS))]);
 }
 
@@ -242,7 +226,7 @@ function paintCount() {
   }
 }
 
-/// End sessions: stop each one's tmux shell, after a confirm that always
+/// End sessions: stop each one's shell, after a confirm that always
 /// shows. One stopSessions per host; the next read redraws the cards.
 async function endSessions(list) {
   const targets = list.filter(endable);
@@ -505,14 +489,14 @@ function onKey(ev) {
   ev.stopPropagation();
 }
 
-/// The project's workspace for a card: the anchor whose tmux project and
+/// The project's workspace for a card: the anchor whose project and
 /// host are the card's.
 const anchorFor = (c) => allAnchors().find(
   (a) => projectFor(a) === c.project && (a.connection ? connKey(a.connection) : "") === c.hostKey,
 );
 
 const liveTab = (c) => {
-  const t = tmuxPanes().get(c.id);
+  const t = persistentPanes().get(c.id);
   return t?.live ? t : null;
 };
 
@@ -560,7 +544,7 @@ async function bringUp(c, focus) {
   if (!tab) {
     const anchor = anchorFor(c);
     if (!anchor) {
-      if (focus) toast(`No project here opens “${c.project}” — tmux -L hut attach -t ${c.project}`, "info");
+      if (focus) toast(`No project here opens “${c.project}”`, "info");
       return;
     }
     if (anchor.id !== activeAnchor()?.id) {
@@ -575,7 +559,7 @@ async function bringUp(c, focus) {
     return;
   }
   if (tab) showShell(tab.termId);
-  else if (focus) toast(`“${c.name}” isn't open in a tab here — tmux -L hut attach -t ${c.project}`, "info");
+  else if (focus) toast(`“${c.name}” isn't open in a tab here`, "info");
   if (!focus && shown) rootEl.focus({ preventScroll: true });
 }
 

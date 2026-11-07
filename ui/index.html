@@ -1604,7 +1604,7 @@
       .settings-seg-btn { border: 0; background: transparent; color: var(--subtext); cursor: pointer;
         font: 0.6875rem var(--font-ui); padding: 0.125rem 0.625rem; border-radius: 0.3125rem; }
       .settings-seg-btn[aria-checked="true"] { background: var(--ctp-surface2); color: var(--text); }
-      /* Status rows (the th CLI, tmux, updates): one button in the control slot. */
+      /* Status rows (the th CLI, updates): one button in the control slot. */
       .settings-action { flex: none; }
       /* A switch drawn over a real checkbox. */
       .settings-check { flex: none; display: flex; align-items: center; }
@@ -2162,10 +2162,6 @@
       .cmd-exit-badge::before { content: ""; width: 0.375rem; height: 0.375rem;
         border-radius: 50%; background: color-mix(in srgb, var(--red) 85%, transparent); }
 
-      /* Where tmux skipped lines on screen (terminals.js noteDrop): a dashed
-         rule over the first row after the hole. Never takes the pointer. */
-      .xterm-decoration.tmux-drop { pointer-events: none;
-        border-top: 1px dashed color-mix(in srgb, var(--ctp-overlay0) 70%, transparent); }
       /* The line a termhut://pane/…?line= link went to (terminals.js
          revealLine): a brief wash that fades, then the marker goes. */
       .xterm-decoration.line-flash { pointer-events: none;

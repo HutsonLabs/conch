@@ -42,12 +42,10 @@ async function boot() {
     });
     b.on("pty_spawn", () => 1);
     b.on("host_facts", () => ({ os: "Darwin", distro: "", shell: "/bin/zsh" }));
-    b.on("tmux_probe", () => ({ available: true, path: "/opt/homebrew/bin/tmux", version: "3.7c",
-      socket: "hut", too_old: false, install_hint: "" }));
-    // One row per spawned shell, in LIST_FORMAT: id, identity, project,
-    // pane_dead, command, cwd.
-    b.on("tmux_list", () => b.callsOf("pty_spawn")
-      .map((s, i) => `@${i}\thut_${s.termId}\tproj\t0\t${running.get(s.termId) ?? "zsh"}\t${ROOT}`)
+    // One row per spawned shell, in LIST_FORMAT: id (a holder's `@h<pid>`),
+    // identity, project, pane_dead, command, cwd.
+    b.on("pane_list", () => b.callsOf("pty_spawn")
+      .map((s, i) => `@h${i}\thut_${s.termId}\tproj\t0\t${running.get(s.termId) ?? "zsh"}\t${ROOT}`)
       .join("\n"));
   });
   ui.page.setDefaultTimeout(5000);

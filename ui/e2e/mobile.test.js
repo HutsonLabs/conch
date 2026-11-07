@@ -819,29 +819,24 @@ describe.skipIf(!ready)("phone layout", () => {
     }
   }, T);
 
-  test("a phone's tmux terminal takes the window's size when it comes to the front", async () => {
+  test("a phone's remote shells persist in shell holders on the host", async () => {
     const ui = await bootPhone(pw, {
       extra: (b) => {
         b.on("install_id", () => "abc123");
-        b.on("tmux_probe_remote", () => ({ available: true, install_hint: "", socket: "hut", version: "3.7c" }));
-        b.on("tmux_list_remote", () => "");
+        b.on("holders_probe_remote", () => ({ available: true, path: "/home/dev/.hut_server/hut-server-stable-1" }));
+        b.on("pane_list_remote", () => "");
       },
     });
     try {
       await openProject(ui);
       const [spawn] = ui.backend.callsOf("pty_spawn");
-      expect(spawn.session).toBeTruthy();
-      const claims = () => ui.backend.callsOf("pty_write").filter((w) => w.data === "\u{10FFFB}").length;
-      expect(claims()).toBe(0); // not before the client is up
+      expect(spawn.session).toMatch(/^hut_abc123_sh_/);
+      expect(ui.backend.callsOf("holders_probe_remote").length).toBe(1);
+      expect(ui.backend.callsOf("pane_list_remote").length).toBeGreaterThan(0);
+      // The pane's bytes go straight in: nothing is typed back into it.
       ui.out(spawn.termId, "\x1b[H\x1b[2J$ ");
-      await ui.page.waitForFunction(() => true);
       await sleep(300);
-      expect(claims()).toBe(1);
-      // Reaching for it claims again (once the throttle has passed).
-      await sleep(1100);
-      await ui.page.click(".term-split .xterm-screen >> visible=true");
-      await sleep(200);
-      expect(claims()).toBe(2);
+      expect(ui.backend.callsOf("pty_write")).toEqual([]);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
@@ -900,7 +895,7 @@ describe.skipIf(!ready)("iPad", () => {
       expect(Math.round(1180 - (bell.x + bell.width))).toBe(20);
       // The touch app's rule holds: nothing about this machine.
       const asked = new Set(ui.backend.calls.map((c) => c.cmd));
-      expect(LOCAL_ONLY.filter((c) => asked.has(c) && c !== "tmux_list")).toEqual([]);
+      expect(LOCAL_ONLY.filter((c) => asked.has(c))).toEqual([]);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
@@ -952,7 +947,7 @@ describe.skipIf(!ready)("iPad", () => {
       await ui.page.waitForFunction(() => document.body.textContent.includes("Shared ·"));
       expect(ui.backend.callsOf("pty_spawn").filter((a) => a.termId === key).at(-1).watch).toBe("rw");
       // Closing it detaches only: nothing of the other device's is killed.
-      expect(ui.backend.callsOf("tmux_kill_remote").flatMap((a) => a.sessions)).not.toContain("hut_otherdev1_" + key);
+      expect(ui.backend.callsOf("pane_kill_remote").flatMap((a) => a.sessions)).not.toContain("hut_otherdev1_" + key);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

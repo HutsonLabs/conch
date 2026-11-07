@@ -8,8 +8,8 @@
 //   1. The reporter file the run asked for (runnables.js REPORTERS): JUnit
 //      XML from bun / vitest / pytest, jest's --json. Written by the runner,
 //      read back with fs_read_text on the file's host, so it is whole even
-//      when the terminal's rows aren't — under tmux (the persistent tier) a
-//      long run's early rows may already be gone from xterm's buffer when
+//      when the terminal's rows aren't — a long run's early rows may
+//      already be gone from xterm's buffer (its scrollback cap) when
 //      OSC 133 D arrives.
 //   2. The block's output (#2's block.output()), parsed per runner — the
 //      only source for cargo and go, and the fallback for the rest. Where a

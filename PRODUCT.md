@@ -69,11 +69,11 @@ and `~/.claude` credentials, so term.hut contains zero Anthropic auth code.
   focused panel's tabs. The terminal session stays alive in every view.
 - Interactive agent work happens in the `claude` TUI running in an ordinary
   terminal tab, in the anchor's cwd or worktree. Persistence is the tier every
-  other shell in the app gets: `tmux` reattaches the live TUI across a restart
-  (one session per project, a window per pane, on term.hut's own `-L hut`
-  server), and scrollback replays where it isn't installed — on a remote
-  anchor as well as a local one, with the server on whichever host owns the
-  shell. A launch without tmux offers to install it, once, dismissably.
+  other shell in the app gets: a shell holder per shell (`hut-server hold`)
+  reattaches the live TUI across a restart, and scrollback replays where a
+  host can't run one — on a remote anchor as well as a local one, with the
+  holder on whichever host owns the shell. Nothing to install. (Shells left
+  in term.hut's old tmux server at upgrade run on as legacy until they end.)
 - Multiple concurrent workspaces, some local and some remote over SSH; every
   file/process backend command takes an optional connection, and local behavior
   is unchanged when it is absent.

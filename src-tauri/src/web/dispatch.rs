@@ -291,7 +291,7 @@ async fn lsp_dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Option<Va
 }
 
 /// Tests only: the integration suites' `th web` serves persistent shells
-/// (pty_spawn's `session`, and `terminal_backend`) as the webview gets them.
+/// (pty_spawn's `session`) as the webview gets them.
 pub const SERVED_PANES_ENV: &str = "HUT_TEST_SERVED_PANES";
 
 fn served_panes() -> bool {
@@ -325,14 +325,14 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
                     arg(&a, "pxHeight")?,
                 ),
                 arg::<Option<SshConn>>(&a, "conn")?,
-                // No persistent (tmux-backed) shells for served browser
+                // No persistent (held) shells for served browser
                 // clients — deliberately, not as an oversight.
                 //
                 // Two reasons. Ownership: a browser's shells are reaped when
                 // ITS client is gone, on a grace timer the webview knows
                 // nothing about, while the boot orphan sweep reconciles
                 // against the split trees the webview persisted — which never
-                // contain a browser's pane keys. A tmux-backed browser shell
+                // contain a browser's pane keys. A held browser shell
                 // would therefore be swept as an orphan by the next GUI
                 // launch, killing a live remote user's session. Sizing: the
                 // ladder assumes one client per window so pane size can be
@@ -350,7 +350,8 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
                 if served_panes() { arg(&a, "project")? } else { None },
                 // Browser shells are owned through claim_term above.
                 None,
-                // No tmux for a browser, so nothing to watch either.
+                // No persistent shells for a browser, so nothing to watch
+                // either.
                 crate::Watch::Own,
             );
             match spawned {
@@ -397,26 +398,16 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         // Shell persistence (ui/src/shellPersist.js) is webview-only, and for
         // the same reason as reap_orphans: a browser's reconcile runs against
         // ITS persisted pane keys, so served literally these would kill the
-        // webview's tmux windows as "orphans", sweep its snapshots as stale,
-        // and mint scoped remote names it would then reap. Browser shells are
-        // never tmux-backed anyway (see pty_spawn). So each answers exactly
+        // webview's panes as "orphans", sweep its snapshots as stale, and
+        // mint scoped remote names it would then reap. Browser shells are
+        // never held anyway (see pty_spawn). So each answers exactly
         // what the frontend reads as "not available here", instead of an
         // unknown command it happens to swallow.
-        "tmux_probe" | "tmux_probe_remote" => j(crate::shells::TmuxInfo {
-            install_hint: crate::shells::install_hint(),
-            socket: crate::shells::SOCKET.into(),
-            ..Default::default()
-        }),
         "holders_probe_remote" => Ok(json!({ "available": false })),
-        "tmux_style" | "tmux_style_remote" => Ok(Value::Null),
         // The window's Shell integration setting is the app's: a browser's
         // copy (its own localStorage) must not flip it for every shell.
         "shell_integration" => Ok(Value::Null),
-        // Likewise which backend holds the app's panes (panes.rs), but
-        // under SERVED_PANES_ENV (see pty_spawn).
-        "terminal_backend" if served_panes() => j(crate::panes::terminal_backend(arg(&a, "backend")?)?),
-        "terminal_backend" => Ok(Value::Null),
-        "tmux_list" | "tmux_list_remote" | "tmux_sessions" | "tmux_kill" | "tmux_kill_remote" | "tmux_capture" | "tmux_capture_remote" | "install_id" => {
+        "pane_list" | "pane_list_remote" | "pane_sessions" | "pane_kill" | "pane_kill_remote" | "install_id" => {
             Err("shell persistence is not served to browser clients".into())
         }
         "shell_snapshot_save" | "shell_snapshot_load" => Ok(Value::Null),
@@ -1021,7 +1012,7 @@ mod tests {
             "gui_windows",
             "the native windows' labels, for shellPersist.js's boot sweep, which a browser never runs",
         ),
-        ("pty_live_ids", "input to the same webview-only sweep; a browser's shells are never tmux-backed"),
+        ("pty_live_ids", "input to the same webview-only sweep; a browser's shells are never held"),
         ("quick_terminal_configure", "a global hotkey on THIS machine, for the native quick terminal window"),
         ("quick_terminal_hide", "hides the native quick terminal window (quick.rs)"),
         ("notch_window_configure", "builds or destroys THIS machine's native notch overlay window (notch.rs)"),

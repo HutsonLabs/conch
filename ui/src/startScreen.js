@@ -101,7 +101,7 @@ async function render() {
     editorHasFile: !!ui.editorFiles?.[key]?.file,
   };
   // Paint at once with what is known locally, then again with the counts:
-  // the screen must never wait on tmux (or a remote host) to appear.
+  // the screen must never wait on a pane listing (or a remote host) to appear.
   paint(startModel(base));
   const { local, shellsOf } = await gatherCounts(anchors).catch(() => ({ local: null, shellsOf: () => null }));
   if (seq !== renderSeq || !showing()) return;
@@ -148,14 +148,12 @@ function paint(model) {
     );
   }
   if (model.strays.length) {
-    const s = section(
-      "Other tmux sessions",
+    card.appendChild(section(
+      "Other projects' shells",
       // No workspace to switch to; the Shell sessions panel shows them
       // shell by shell, with a Stop.
       model.strays.map((p) => row({ label: p.label, meta: p.meta, onClick: openSessions })),
-    );
-    s.appendChild(el("p", "ss-note", "tmux -L hut attach -t <name>"));
-    card.appendChild(s);
+    ));
   }
   root.appendChild(card);
   if (hadFocus) {

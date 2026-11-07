@@ -1,5 +1,12 @@
 # Escape fidelity: the tmux baseline (the "before" record)
 
+> **History.** The tmux backend was removed in #52: term.hut no longer runs
+> shells in tmux, `scripts/fidelity/run.js` no longer has a tmux backend,
+> and the `fidelity_capture` example and `ui/src/tmuxStream.js` this run
+> used are gone. This file is kept as the historical baseline the holders
+> were gated against ([fidelity-holder.md](fidelity-holder.md)); its
+> commands below no longer run.
+
 Spaces #38. What reaches xterm.js when a program in a term.hut pane prints
 the escape sequences agents and TUIs rely on, with tmux as the backend. This
 is the record M8 measures holders against (#51 reruns the same harness with

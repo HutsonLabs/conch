@@ -6,13 +6,13 @@
 //     &path=<project>&install=<installId>
 //
 // `host`, `path` and `install` say which server, which project on it and
-// which term.hut made the shell (its tmux window is `hut_<install>_<id>`,
+// which term.hut made the shell (its pane is `hut_<install>_<id>`,
 // shellKeys.js sessionName), so another device can open that project and
 // watch the window. A shell on the Mac itself has none of them: only that
 // Mac can follow its links. `hash` and `prev` are short hashes of the line's
 // text and of the line above it. Line numbers are each device's own count of
-// what it has drawn (a device that attaches later starts from tmux's
-// replay), so on another device the line is found by its text, the number
+// what it has drawn (a device that attaches later starts from the
+// holder's replay), so on another device the line is found by its text, the number
 // only breaking ties; on the device that made the link the number is exact.
 //
 // `<id>` is the pane's durable key (shellKeys.js mintPaneKey), the same one

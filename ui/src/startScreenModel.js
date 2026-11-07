@@ -3,11 +3,11 @@
 // reports. startScreen.js does the DOM and the IO.
 //
 // The counts are the point. Closing the terminal panel hides it and nothing
-// more — every shell keeps running in tmux — so the screen says how many are
-// still there, per project, which is also the only place the app shows the
-// state of the whole `tmux -L hut` server at a glance.
+// more — every shell keeps running in its holder — so the screen says how
+// many are still there, per project, which is also the only place the app
+// shows every shell on this machine at a glance.
 
-/// Live shells per tmux project, from parseWindows rows (shellReconcile.js).
+/// Live shells per project, from parseWindows rows (shellReconcile.js).
 /// Only windows that are ours (a pane key) and still alive count: a user's
 /// own window in a project session is not a term.hut shell, and a dead one
 /// is a window the pane-died hook is about to collect.
@@ -52,13 +52,13 @@ export function relLabel(path, root) {
 ///
 ///   anchor        — the active anchor, or null ("No project")
 ///   anchors       — every anchor, for the switcher
-///   shellsOf      — anchor → live tmux shells for it, or null when unknown
-///                   (no tmux there, or a host not probed yet)
+///   shellsOf      — anchor → live shells for it, or null when unknown
+///                   (no holders there, or a host not probed yet)
 ///   appShells     — the terminal panel's own panes in this workspace, the
-///                   count used when tmux can't answer for it
+///                   count used when the listing can't answer for it
 ///   localCounts   — the local server's Map project → shells, or null; its
 ///                   projects no local anchor claims are listed as strays
-///   projectOf     — anchor → its tmux project name (shellPersist projectFor)
+///   projectOf     — anchor → its project name (shellPersist projectFor)
 ///   recent        — recentFiles(...) for this workspace
 ///   editorHasFile — whether the editor has something to show
 export function startModel({
@@ -94,7 +94,7 @@ export function startModel({
     })
     .sort((x, y) => (y.shells > 0) - (x.shells > 0));
 
-  // ...then local tmux projects no local anchor accounts for (opened from
+  // ...then local projects no local anchor accounts for (opened from
   // another client, or a workspace since removed). Informational: there is
   // no workspace to switch to.
   const claimed = new Set(

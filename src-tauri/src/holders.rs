@@ -1,5 +1,5 @@
-//! Local panes held by shell holders: the `terminal.backend = "holder"` side
-//! of the pane seam (panes.rs) on this machine (#42).
+//! Local panes held by shell holders: the pane seam's (panes.rs) backend on
+//! this machine (#42), and since #52 the only one.
 //!
 //! A holder (`hut-server hold`, hut_server::hold) owns one shell's PTY,
 //! numbers and keeps its output, keeps its screen, and serves holder
@@ -14,8 +14,7 @@
 //!   On macOS it starts through the `__disclaim` trampoline (disclaim.rs), so
 //!   the shell's privacy prompts name the tool, not term.hut; under Flatpak
 //!   through `flatpak-spawn --host` (hostspawn.rs), with no `--watch-bus`:
-//!   the holder must outlive the sandbox that started it, as tmux's server
-//!   does.
+//!   the holder must outlive the sandbox that started it.
 //! * Attaching is in-process: no PTY of ours, no client process. The app
 //!   connects to the holder's socket ([`Attachment`]) and turns its replies
 //!   into the same `pty://output/<term_id>` bytes a PTY reader emits, so the
@@ -26,18 +25,17 @@
 //!   up a reader too far behind) is re-attached from the last seq painted, a
 //!   `Gap` falling back to a Snapshot repaint.
 //! * Shell integration (OSC 133/7) is the plain shell's (shells::plain_launch),
-//!   handed to the holder as the shell's argv and environment, as tmux gets
-//!   it through tmux_command.
+//!   handed to the holder as the shell's argv and environment.
 //! * Discovery is the holders dir (hut_server::holders): an app restart lists
 //!   the live holders, the page keeps the panes whose ids it saved, and each
 //!   re-attaches with an ordinary pty_spawn. A holder does not know which
 //!   project its pane is in, so the app keeps that beside it, one small file
 //!   per pane under `~/.term-hut/panes/`.
 //!
-//! * A pane made in tmux before `terminal.backend` became "holder" keeps
-//!   tmux: listing carries this machine's tmux windows beside the holders,
-//!   and a pane with a window but no holder is attached and stopped through
-//!   tmux (panes.rs).
+//! * A pane made before the upgrade to holders, still in the old server, is
+//!   legacy (legacy_tmux.rs): listing carries those beside the holders, and
+//!   a pane with no holder but a legacy window is attached and stopped
+//!   there. A pane with neither gets a holder.
 //!
 //! Remote panes are remote::holders' (#43): the same holders on an SSH
 //! host, started and attached over the workspace's own SSH connection.
@@ -55,7 +53,7 @@ use hut_proto::hold::{read_frame, write_frame, HoldError, Reply, Request, HOLD_P
 use hut_proto::install::{prune_unused, LiveHolders};
 use hut_server::holders::{HolderRecord, HoldersDir, SpawnOpts, EXIT_PANE_HELD};
 
-use crate::panes::{BackendKind, LocalAttach, LocalPane, PaneBackend, RemoteAttach, RemotePane, TmuxSession};
+use crate::panes::{session_row, LocalAttach, LocalPane, PaneBackend, PaneSession, RemoteAttach, RemotePane};
 use crate::ssh::{SshConn, SshManager};
 use crate::PtyGrid;
 
@@ -75,13 +73,12 @@ const WRITE_CHUNK: usize = 64 * 1024;
 const REATTACH_TRIES: u32 = 3;
 
 /// Between the SIGHUP that stops a pane and the SIGKILL for a shell that
-/// ignored it (tmux's kill-window closes the PTY, which nothing ignores).
+/// ignored it.
 const KILL_GRACE: Duration = Duration::from_secs(3);
 
 /// Painted before a Snapshot's screen: out of the alternate screen, then a
 /// full erase, which the page's session panes (scrollOnEraseInDisplay)
-/// scroll into the scrollback rather than lose, as tmux's client's own
-/// clear does. Whatever was above (the Tier-1 preamble on a restart, the old
+/// scroll into the scrollback rather than lose. Whatever was above (the Tier-1 preamble on a restart, the old
 /// screen after a gap) stays readable there.
 const REPAINT: &[u8] = b"\x1b[?1049l\x1b[H\x1b[2J";
 
@@ -372,58 +369,17 @@ fn our_holders(dir: &HoldersDir) -> Result<Vec<HolderRecord>, String> {
     Ok(all.into_iter().filter(|r| crate::shells::check_session(&r.pane).is_ok()).collect())
 }
 
-/// One holder as a line of hut_core::pty::LIST_FORMAT, the shape the page's
-/// parser (shellReconcile.js parseWindows) reads: a window id (`@h<pid>`,
-/// unique while the holder lives), the pane, its project, never dead (a
-/// holder whose shell is gone leaves the dir), the foreground program when
-/// the listing could say it (empty otherwise), and the directory the shell
-/// started in.
-pub(crate) fn list_line(rec: &HolderRecord, project: Option<&str>) -> String {
-    let clean = |s: &str| s.replace(['\t', '\n'], " ");
-    format!(
-        "@h{}\t{}\t{}\t0\t{}\t{}",
-        rec.pid,
-        rec.pane,
-        clean(project.unwrap_or("")),
-        clean(rec.foreground.as_deref().unwrap_or("")),
-        clean(&rec.cwd)
-    )
-}
-
-/// One holder as the Shell sessions panel's and `th sessions`' row. Its
-/// foreground program and last output are what tmux's row carries as
-/// `pane_current_command` and `window_activity`, so a holder at its prompt
-/// is idle by the same rules (shellSessions.js); a record that keeps no
-/// last output (an older holder's) has none.
-pub(crate) fn session_row(rec: &HolderRecord, project: Option<String>, on_host: bool) -> TmuxSession {
-    TmuxSession {
-        window: format!("@h{}", rec.pid),
-        session: rec.pane.clone(),
-        project: project.unwrap_or_default(),
-        dead: false,
-        // A host pid under Flatpak, which nothing here may signal.
-        pid: (!on_host).then_some(rec.shell_pid),
-        activity: (rec.activity > 0).then_some(rec.activity / 1000),
-        clients: rec.attached,
-        command: rec.foreground.clone(),
-        title: None,
-        cwd: Some(rec.cwd.clone()),
-    }
-}
-
 /// The holders in `dir` as rows, each with the project kept for it under
 /// `panes_base`.
-fn holder_rows(dir: &HoldersDir, panes_base: Option<&Path>, on_host: bool) -> Result<Vec<TmuxSession>, String> {
+fn holder_rows(dir: &HoldersDir, panes_base: Option<&Path>, on_host: bool) -> Result<Vec<PaneSession>, String> {
     Ok(our_holders(dir)?
         .iter()
         .map(|r| session_row(r, panes_base.and_then(|b| load_project(b, &r.pane)), on_host))
         .collect())
 }
 
-/// Stop the panes among `sessions` that this machine's holders hold,
-/// whatever `terminal.backend` says now (panes::kill_every): a pane made
-/// while it was "holder" is still in its holder after it went back to tmux.
-pub(crate) fn kill_held(sessions: &[String]) -> Result<(), String> {
+/// Stop the panes among `sessions` that this machine's holders hold.
+fn kill_held(sessions: &[String]) -> Result<(), String> {
     kill_in(&hut_server::holders::holders_dir(), panes_dir().as_deref(), sessions)
 }
 
@@ -710,21 +666,11 @@ impl Attachment {
 
 // --- The backend ----------------------------------------------------------------
 
-/// This machine's tmux panes, for the ones made before the setting changed:
-/// none when tmux isn't installed or has no server.
-fn tmux_panes() -> Vec<TmuxSession> {
-    crate::shells::TmuxPanes.list().unwrap_or_default()
-}
-
 /// Holders as a [`PaneBackend`]: new panes in holders, here and on a host
-/// (remote::holders); a pane already in tmux stays there.
+/// (remote::holders); a legacy pane stays where it is until it ends.
 pub struct HolderPanes;
 
 impl PaneBackend for HolderPanes {
-    fn kind(&self) -> BackendKind {
-        BackendKind::Holder
-    }
-
     /// The pane's holder, started first if it has none, attached for an
     /// empty screen.
     fn local_attach(&self, pane: &LocalPane<'_>) -> Result<LocalAttach, String> {
@@ -736,11 +682,11 @@ impl PaneBackend for HolderPanes {
         dir.prepare().map_err(|e| format!("holders dir {}: {e}", dir.dir.display()))?;
         let rec = match dir.lookup(pane.session).map_err(|e| e.to_string())? {
             Some(rec) => rec,
-            // Made in tmux before the setting changed: it stays there.
-            None if tmux_panes().iter().any(|t| t.session == pane.session) => {
-                return crate::shells::TmuxPanes.local_attach(pane);
-            }
             None => {
+                // A legacy pane, from before holders: shown where it is.
+                if let Some(cmd) = crate::legacy_tmux::local_attach(pane)? {
+                    return Ok(LocalAttach::Pty(cmd));
+                }
                 let opts = spawn_opts(pane, crate::shells::plain_launch(pane.shell));
                 let trampoline = crate::disclaim::trampoline();
                 let cmd = hold_command(&hold_exe()?, trampoline.as_deref(), &opts.args(&dir), on_host);
@@ -762,7 +708,7 @@ impl PaneBackend for HolderPanes {
         crate::remote::holders::remote_attach(ssh, conn, pane)
     }
 
-    /// The holders, then the tmux windows from before the setting changed.
+    /// The holders, then the legacy panes.
     fn list_raw(&self) -> Result<String, String> {
         let recs = our_holders(&hut_server::holders::holders_dir())?;
         let base = panes_dir();
@@ -770,28 +716,23 @@ impl PaneBackend for HolderPanes {
             prune_projects(base, &recs);
         }
         let project = |pane: &str| base.as_deref().and_then(|b| load_project(b, pane));
-        let mut out: String = recs.iter().map(|r| list_line(r, project(&r.pane).as_deref()) + "\n").collect();
-        // Empty with no tmux, or no server.
-        out.push_str(&crate::shells::TmuxPanes.list_raw().unwrap_or_default());
+        let mut out: String =
+            recs.iter().map(|r| crate::panes::list_line(r, project(&r.pane).as_deref()) + "\n").collect();
+        out.push_str(&crate::legacy_tmux::list_raw());
         Ok(out)
     }
 
-    fn list(&self) -> Result<Vec<TmuxSession>, String> {
+    fn list(&self) -> Result<Vec<PaneSession>, String> {
         let on_host = crate::hostspawn::sessions_run_on_host();
         let mut rows = holder_rows(&hut_server::holders::holders_dir(), panes_dir().as_deref(), on_host)?;
-        rows.extend(tmux_panes());
+        rows.extend(crate::legacy_tmux::list());
         Ok(rows)
     }
 
-    /// Each pane in whichever backend holds it.
+    /// Each pane where it is held: its holder, or the legacy server.
     fn kill(&self, sessions: &[String]) -> Result<(), String> {
         kill_held(sessions)?;
-        let tmux = tmux_panes();
-        let in_tmux: Vec<String> = sessions.iter().filter(|n| tmux.iter().any(|t| &t.session == *n)).cloned().collect();
-        if !in_tmux.is_empty() {
-            crate::shells::TmuxPanes.kill(&in_tmux)?;
-        }
-        Ok(())
+        crate::legacy_tmux::kill(sessions)
     }
 
     fn list_remote(&self, ssh: &SshManager, conn: &SshConn) -> Result<String, String> {
@@ -806,6 +747,7 @@ impl PaneBackend for HolderPanes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::panes::list_line;
     use hut_proto::hold::fake::FakeHolder;
     use hut_proto::hold::Info;
     use std::sync::mpsc;
@@ -1211,7 +1153,7 @@ mod tests {
         let mut reap = Reap(vec![rec.clone()]);
         let base = tmp.path().join("panes");
         save_project(&base, "hut_idle", "proj").unwrap();
-        let row = |want: &dyn Fn(&TmuxSession) -> bool| {
+        let row = |want: &dyn Fn(&PaneSession) -> bool| {
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
                 let rows = holder_rows(&dir, Some(&base), false).unwrap();

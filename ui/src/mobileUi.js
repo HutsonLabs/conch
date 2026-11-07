@@ -31,7 +31,7 @@ import { chipModel, retryIfDown } from "./remoteStatus.js";
 import { incidentMessage } from "./remoteIncident.js";
 import { serverGroups } from "./servers.js";
 import {
-  newTab, runInNewTab, scheduleFit, claimSize, tabStates, clearActiveTerm, activeOsc7, focusTerminal,
+  newTab, runInNewTab, scheduleFit, tabStates, clearActiveTerm, activeOsc7, focusTerminal,
 } from "./terminals.js";
 import {
   initialNav, current, push, pop, popTo, replaceTop, switchTab, openFromSearch, goTo, accessory,
@@ -173,7 +173,7 @@ const shortPath = (p) => p.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)|^\/root(?=\
 const serverLabel = (conn) => serverNames()[connKey(conn)] || hostName(conn);
 const stateOf = (conn) => chipModel(remoteStatus.get(conn), hostName(conn));
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
-/// A tab's look: panels.js's, as on the desktop. Without tmux to name the
+/// A tab's look: panels.js's, as on the desktop. Without a listing to name the
 /// foreground program, a shell titled by Claude Code is Claude Code too (the
 /// same reading broadcast.js isAgentPane makes).
 const look = (owner, it) =>
@@ -927,10 +927,7 @@ function enterProject(route) {
   if (activeAnchor()?.id !== a.id) setActiveAnchor(a.id);
   let pane = route.pane === "editor" ? "editor" : "terminal";
   opts.soloPanel(pane);
-  if (pane === "terminal") requestAnimationFrame(() => {
-    scheduleFit();
-    claimSize();
-  });
+  if (pane === "terminal") requestAnimationFrame(() => scheduleFit());
   paintTabs();
   typing?.refresh();
 }
@@ -1134,10 +1131,7 @@ function terminalActions(a) {
     } },
     { label: "Clear", run: () => clearActiveTerm() },
     { label: "Reconnect", run: () => reconnectServer(a.connection) },
-    { label: "Fit to this screen", run: () => {
-      claimSize();
-      scheduleFit();
-    } },
+    { label: "Fit to this screen", run: () => scheduleFit() },
     { label: "Close tab", run: () => front && closeTabRef(front) },
   ];
 }

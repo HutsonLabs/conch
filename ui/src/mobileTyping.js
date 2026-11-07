@@ -13,14 +13,14 @@
 // getting keys into the focused xterm or editor.
 //
 // Terminal keys go in through xterm's own `input()`, as if typed: the bytes
-// take exactly the path a keystroke does (the tmux stream, broadcast, the
+// take exactly the path a keystroke does (broadcast, the
 // paste gate). Editor keys run through CodeMirror: text as an input
 // transaction, arrows and recorded combos through the view's own keymap
 // (vim and emacs included), indent and undo as its commands.
 import { el, div, mkBtn } from "./dom.js";
 import { ROW_SETTING, normalizeRow, rowButtons, createKeyRow, editorAction } from "./keyRow.js";
 import { composeVisible, composeSubmit, createComposeHistory } from "./composeLine.js";
-import { activeTerm, promptState, runCommandInShell, claimSize } from "./terminals.js";
+import { activeTerm, promptState, runCommandInShell } from "./terminals.js";
 import { activeEditorView } from "./editor.js";
 import { getSetting, onSettingsChange } from "./settings.js";
 import { undo, redo, indentMore, indentLess, runScopeHandlers } from "../vendor/codemirror/codemirror.js";
@@ -219,11 +219,8 @@ export function initTyping(host, { customize = () => {}, guardFocus = true } = {
   // what you came to read. Here a terminal or an editor keeps the focus only
   // when the user just reached for it: a tap in it, or on the row itself.
   let intent = 0;
-  // Reaching for a terminal is also using it: its window takes this
-  // screen's size (terminals.js claimSize).
   const wants = () => {
     intent = Date.now();
-    claimSize();
   };
   document.addEventListener("pointerdown", (e) => {
     if (e.target?.closest?.("#terminal-stack, #editor-host, .m-kacc, .find-bar")) wants();

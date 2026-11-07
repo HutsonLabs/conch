@@ -184,7 +184,6 @@ fn holder_panes_move_onto_the_term_cap_and_share_it() {
     let _clear = ClearHolders(fx);
     let app = app("cutover-term-cap", fx, &[("HUT_TEST_SERVED_PANES", "1")]);
     let mut c = app.client();
-    c.call("terminal_backend", json!({ "backend": "holder" })).expect("terminal_backend");
 
     // No session yet: the pane's own channel.
     let (p1, t1) = ("hut_cutoverit_sh_one", "t-cutover-one");

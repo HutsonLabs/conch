@@ -18,11 +18,9 @@
 // falling back to the pane's own attach channel (#48).
 
 pub mod doctor;
-#[cfg(desktop)]
 pub mod holders;
 pub mod install;
 pub mod session;
-#[cfg(desktop)]
 pub mod term;
 pub mod transport;
 pub mod wake;

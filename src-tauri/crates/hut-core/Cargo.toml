@@ -8,11 +8,10 @@ license = "PolyForm-Noncommercial-1.0.0"
 # No tauri dependency, ever: hut-server links this crate and must build as a
 # static musl binary for hosts that have no GUI stack.
 
-# `pty`: local shells on a pty (`pty::Ptys`, and the tmux client a local pane
-# attaches through). On by default, which is what hut-server and the desktop
-# app get; the iOS/Android app turns it off, since a phone has no local shell
-# and portable-pty must stay out of its link. The tmux helpers the remote path
-# shares (argv, config, version checks) build either way.
+# `pty`: local shells on a pty (`pty::Ptys`). On by default, which is what
+# hut-server and the desktop app get; the iOS/Android app turns it off, since
+# a phone has no local shell and portable-pty must stay out of its link. The
+# pane names and rows (`check_session`, `PaneSession`) build either way.
 [features]
 default = ["pty"]
 pty = ["dep:portable-pty"]

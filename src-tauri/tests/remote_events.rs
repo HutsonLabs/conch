@@ -17,7 +17,7 @@
 //! daemon still holding everything and replays nothing.
 //!
 //! SSH terminals are the exception, exactly as in Zed: `pty_spawn` keeps
-//! its own SSH channel and tmux, so a terminal opens while hut-server is
+//! its own SSH channel, so a terminal opens while hut-server is
 //! down or not even installed.
 //!
 //! Two carriers:
@@ -445,8 +445,8 @@ fn ssh_a_restarted_daemon_is_given_back_the_watches_and_documents() {
     assert!(wait_change(&mut c, &root, &evt, Duration::from_secs(5)).is_some(), "the watch fires again");
 }
 
-/// Plan §4, "Keep a way in": an SSH terminal is its own SSH channel and
-/// tmux, not the server's. With no hut-server installed or running on the
+/// Plan §4, "Keep a way in": an SSH terminal is its own SSH channel, not
+/// the server's. With no hut-server installed or running on the
 /// host, a terminal still opens and runs, and opening it installs and
 /// starts nothing.
 #[test]

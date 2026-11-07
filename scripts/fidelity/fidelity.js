@@ -7,43 +7,42 @@
 // marker line `[fid:<name>]`, pausing in between so a backend flushes it on
 // its own; run.js runs the fixture in a real pane, records the bytes at two
 // boundaries (the backend's client output, and what terminals.js hands
-// xterm.write after the stream layer), and `classify` judges each:
+// xterm.write), and `classify` judges each:
 //
 //   passed     the probe's exact bytes are there
 //   rewritten  not exactly, but its kin is: the same message or mode in
-//              another spelling (a hyperlink given an id, two modes merged,
-//              the alternate screen said through a marked title)
+//              another spelling (a hyperlink given an id, two modes merged)
 //   dropped    neither
 //
 // Where it looks: a probe with a payload (a message, a link, a clipboard
-// write) is unique in the stream, and may come late (osc_tap's re-send
-// trails the program), so it is searched for everywhere; a bare mode looks
+// write) is unique in the stream, and may come late, so it is searched for
+// everywhere; a bare mode looks
 // only between its marker and the next, so one backend's own mode switches
 // elsewhere don't count for it. The burst is judged on the lines that reach
 // xterm's buffer — its native scrollback — when the caller has them.
 //
-// No tmux, no xterm here: ui/test/fidelity.test.js pins it offline.
-
-import { ALT_MARK, DROP_OSC } from "../../ui/src/tmuxStream.js";
+// No holder, no xterm here: ui/test/fidelity.test.js pins it offline. (The
+// tmux backend this was first run against went in #52; its last table is
+// docs/fidelity-tmux-baseline.md, kept as history.)
 
 const E = "\x1b";
 const BEL = "\x07";
 const ST = "\x1b\\";
 
-/// The backends a run can go through: tmux, and the per-shell `hut-server
-/// hold` (docs/hut-server-next.html) a pane runs under when
-/// `terminal.backend = "holder"`, read either of the two ways the app reads
-/// one: `hut-server attach` (a local pane's Attachment, a remote pane's own
-/// channel) or the session's `term` capability (#47/#48).
-export const BACKENDS = ["tmux", "holder-attach", "holder-cap"];
+/// The backends a run can go through: the per-shell `hut-server hold`
+/// (docs/hut-server-next.html) every pane runs under, read either of the
+/// two ways the app reads one: `hut-server attach` (a local pane's
+/// Attachment, a remote pane's own channel) or the session's `term`
+/// capability (#47/#48).
+export const BACKENDS = ["holder-attach", "holder-cap"];
 
 /// Older names: `holder` was the attach path before the cap had one (#45).
 const ALIASES = { holder: "holder-attach" };
 
-/// The backend `env.HUT_FIDELITY_BACKEND` names (tmux when unset); throws
-/// for one that isn't one.
+/// The backend `env.HUT_FIDELITY_BACKEND` names (holder-attach when unset);
+/// throws for one that isn't one.
 export function backendFrom(env = process.env) {
-  const named = (env.HUT_FIDELITY_BACKEND ?? "").trim() || "tmux";
+  const named = (env.HUT_FIDELITY_BACKEND ?? "").trim() || "holder-attach";
   const b = ALIASES[named] ?? named;
   if (!BACKENDS.includes(b)) throw new Error(`HUT_FIDELITY_BACKEND=${named}: expected ${[...BACKENDS, ...Object.keys(ALIASES)].join("|")}`);
   return b;
@@ -142,11 +141,11 @@ export const PROBES = [
   {
     name: "alt-enter", label: "alt screen enter (?1049h)",
     bytes: `${E}[?1049h`, after: "fid-alt-screen",
-    kin: new RegExp(`\\x1b\\[\\?(?:1049|1047|47)h|\\x1b\\][02];${ALT_MARK}`), scope: "window",
+    kin: /\x1b\[\?(?:1049|1047|47)h/, scope: "window",
   },
   {
     name: "alt-leave", label: "alt screen leave (?1049l)",
-    bytes: `${E}[?1049l`, kin: new RegExp(`\\x1b\\[\\?(?:1049|1047|47)l|\\x1b\\][02];(?!${ALT_MARK})`), scope: "window",
+    bytes: `${E}[?1049l`, kin: /\x1b\[\?(?:1049|1047|47)l/, scope: "window",
   },
   {
     name: "burst", label: `${BURST_LINES}-line burst (native scrollback)`,
@@ -163,8 +162,8 @@ const marker = (p) => `[fid:${p.name}]`;
 
 /// The fixture's output, segment by segment: the pauses go between them.
 function segments() {
-  // A pane title of its own first, so the titles a backend sends (tmux's
-  // alternate-screen mark) don't carry the machine's hostname into the table.
+  // A pane title of its own first, so a title a backend sends doesn't carry
+  // the machine's hostname into the table.
   const out = [`${E}]2;fid-pane${BEL}`];
   for (const p of PROBES) {
     out.push(`${marker(p)}\n`);
@@ -211,7 +210,7 @@ export function show(bytes, max = 60) {
   let out = "";
   for (const ch of s) {
     const c = ch.codePointAt(0);
-    out += c === 0x1b ? "\\e" : c === 0x07 ? "\\a" : c < 0x20 || c === 0x7f ? `\\x${c.toString(16).padStart(2, "0")}` : ch === ALT_MARK ? "⟨ALT_MARK⟩" : ch;
+    out += c === 0x1b ? "\\e" : c === 0x07 ? "\\a" : c < 0x20 || c === 0x7f ? `\\x${c.toString(16).padStart(2, "0")}` : ch;
   }
   return out.length > max ? out.slice(0, max) + "…" : out;
 }
@@ -228,9 +227,7 @@ export function classify(bytes, { lines } = {}) {
     const row = { name: p.name, label: p.label, sent: show(p.bytes) };
     if (p.burst) {
       const v = burstVerdict(lines ?? (at[i] < 0 ? [] : s.slice(at[i], end < 0 ? s.length : end).match(/fid-line-\d{3}/g) ?? []));
-      // Where the stream layer marked skipped lines (tmuxStream.js).
-      const marks = s.split(`\x1b]${DROP_OSC};`).length - 1;
-      return { ...row, ...v, seen: v.seen + (marks ? `, ${marks} skipped-lines mark${marks > 1 ? "s" : ""} (OSC ${DROP_OSC})` : "") };
+      return { ...row, ...v };
     }
     let hay = s;
     if (p.scope === "window") {
@@ -275,10 +272,8 @@ function burstVerdict(rows) {
 const WORD = { passed: "passed through", rewritten: "rewritten", dropped: "dropped" };
 
 /// The table, as markdown: a row per probe, a column per boundary
-/// (`client`: the backend's output; `written`: what xterm.write got). With
-/// `stream` (rows for the same bytes put through tmuxStream.js instead), a
-/// last column says what that layer would have made of them.
-export function table({ client, written, stream }, { backend, version = "", date = "" } = {}) {
+/// (`client`: the backend's output; `written`: what xterm.write got).
+export function table({ client, written }, { backend, version = "", date = "" } = {}) {
   const count = (rows) => {
     const c = { passed: 0, rewritten: 0, dropped: 0 };
     for (const r of rows) c[r.verdict]++;
@@ -289,13 +284,12 @@ export function table({ client, written, stream }, { backend, version = "", date
     `Backend: **${backend}**${version ? ` (${version})` : ""}${date ? ` · recorded ${date}` : ""}`,
     "",
     `At xterm.write — ${count(written)}`,
-    ...(stream ? ["", `Through tmuxStream.js instead — ${count(stream)}`] : []),
     "",
-    `| Probe | Sent | Backend's client output | At xterm.write |${stream ? " Through tmuxStream.js |" : ""}`,
-    `| --- | --- | --- | --- |${stream ? " --- |" : ""}`,
+    "| Probe | Sent | Backend's client output | At xterm.write |",
+    "| --- | --- | --- | --- |",
   ];
   for (const [i, w] of written.entries()) {
-    out.push(`| ${w.label} | \`${w.sent.replace(/\|/g, "\\|")}\` | ${cell(client[i])} | ${cell(w)} |${stream ? ` ${cell(stream[i])} |` : ""}`);
+    out.push(`| ${w.label} | \`${w.sent.replace(/\|/g, "\\|")}\` | ${cell(client[i])} | ${cell(w)} |`);
   }
   return out.join("\n") + "\n";
 }

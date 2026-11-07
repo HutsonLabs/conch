@@ -24,15 +24,15 @@
 //! works, and 24 reads in flight at once, past the `MaxSessions` limit of 10
 //! that one exec channel per legacy command runs into.
 //!
-//! Panes held by shell holders on the host (`terminal.backend = "holder"`,
-//! #43, src/remote/holders.rs) are the other route: `pty_spawn` with a pane
+//! Panes held by shell holders on the host (#43, src/remote/holders.rs) are
+//! the other route: `pty_spawn` with a pane
 //! id keeps its own SSH channel (`Route::SshTerminal`), which runs
 //! `hut-server attach` (installing hut-server and starting the pane's
-//! `hut-server hold` over exec channels first) instead of a tmux client. The
+//! `hut-server hold` over exec channels first). The
 //! pane survives a dropped connection, an app restart and the daemon being
 //! killed (it never needs the daemon), a plain `ssh -t host hut-server
-//! attach <pane>` joins the same shell (#45), and a pane made in tmux before
-//! the setting changed stays in tmux.
+//! attach <pane>` joins the same shell (#45), and a legacy pane, left in the
+//! host's old tmux server from before holders, is attached where it is.
 //! A browser never gets persistent shells, so these cases start the app with
 //! `HUT_TEST_SERVED_PANES=1`, under which `th web` serves them as the
 //! webview gets them.
@@ -619,7 +619,6 @@ fn a_holder_pane_survives_a_dropped_connection_and_an_app_restart() {
     let term = "t-route-held";
     let app1 = pane_app(fx, "route-held-1");
     let mut c = app1.client();
-    c.call("terminal_backend", json!({ "backend": "holder" })).expect("terminal_backend");
 
     // First open: hut-server is installed, the pane's holder started, the
     // channel attached to it.
@@ -658,7 +657,6 @@ fn a_holder_pane_survives_a_dropped_connection_and_an_app_restart() {
     drop(app1);
     let app2 = pane_app(fx, "route-held-2");
     let mut c = app2.client();
-    c.call("terminal_backend", json!({ "backend": "holder" })).expect("terminal_backend");
     spawn_pane(&mut c, fx, term, pane);
     let seen = c.painted_until(term, "again-2", Duration::from_secs(30));
     assert!(seen.contains("again-2"), "the pane outlived the app: {seen:?}");
@@ -681,7 +679,6 @@ fn a_holder_pane_keeps_working_when_the_daemon_dies() {
     let _clear = ClearPanes(fx);
     let app = pane_app(fx, "route-held-daemon");
     let mut c = app.client();
-    c.call("terminal_backend", json!({ "backend": "holder" })).expect("terminal_backend");
     call(&mut c, "fs_list", json!({ "path": repo(fx) })).expect("a session first");
     let before = daemons(fx);
     assert_eq!(before.len(), 1, "{before:?}");
@@ -721,7 +718,6 @@ fn a_plain_ssh_attach_joins_the_apps_holder_pane() {
     let _clear = ClearPanes(fx);
     let app = pane_app(fx, "route-held-ssh");
     let mut c = app.client();
-    c.call("terminal_backend", json!({ "backend": "holder" })).expect("terminal_backend");
     let (pane, term) = ("hut_routeit_sh_shared", "t-route-shared");
     spawn_pane(&mut c, fx, term, pane);
     type_in(&mut c, term, "echo fromapp-$((3*5))\n");
@@ -797,10 +793,12 @@ fn a_plain_ssh_attach_joins_the_apps_holder_pane() {
     assert!(painted.contains("after-25"), "the tab is still live: {painted:?}");
 }
 
-/// A pane made in tmux keeps tmux once the backend becomes "holder"; a new
-/// pane is a holder.
+/// A pane left in the host's old tmux server by a term.hut from before
+/// holders (made here by hand, as nothing in the app makes one now) is
+/// attached where it is, as plain output, and nothing new is made in tmux:
+/// a new pane is a holder.
 #[test]
-fn a_tmux_pane_keeps_tmux_after_the_backend_changes() {
+fn a_legacy_pane_is_attached_where_it_is_and_new_panes_are_holders() {
     if !enabled("remote_route") {
         return;
     }
@@ -808,21 +806,22 @@ fn a_tmux_pane_keeps_tmux_after_the_backend_changes() {
     let _serial = serial();
     reset_servers(fx);
     let _clear = ClearPanes(fx);
+    let (old, term) = ("hut_routeit_sh_intmux", "t-route-tmux");
+    fx.exec_as(
+        "hut",
+        &format!(
+            "cd && W=$(tmux -L hut -f /dev/null new-session -d -P -F '#{{window_id}}' -s proj -n proj/1) && \
+             tmux -L hut set-option -w -t \"$W\" @hut {old} && tmux -L hut set-option -w -t \"$W\" @hut_session proj/1"
+        ),
+    );
+    assert!(tmux_panes(fx).iter().any(|p| p == old), "the legacy window: {:?}", tmux_panes(fx));
     let app = pane_app(fx, "route-held-tmux");
     let mut c = app.client();
-    c.call("terminal_backend", json!({ "backend": "tmux" })).expect("terminal_backend");
 
-    let (old, term) = ("hut_routeit_sh_intmux", "t-route-tmux");
-    spawn_pane(&mut c, fx, term, old);
-    type_in(&mut c, term, "echo intmux-$((3*3))\n");
-    assert!(c.painted_until(term, "intmux-9", Duration::from_secs(20)).contains("intmux-9"));
-    assert!(tmux_panes(fx).iter().any(|p| p == old), "a tmux window: {:?}", tmux_panes(fx));
-
-    c.call("terminal_backend", json!({ "backend": "holder" })).expect("terminal_backend");
     spawn_pane(&mut c, fx, term, old);
     type_in(&mut c, term, "echo still-$((4*4))\n");
     assert!(c.painted_until(term, "still-16", Duration::from_secs(20)).contains("still-16"));
-    assert!(holder_pid(fx, old).is_none(), "no holder for a tmux pane: {:?}", holders(fx));
+    assert!(holder_pid(fx, old).is_none(), "no holder for a legacy pane: {:?}", holders(fx));
     assert_eq!(tmux_panes(fx).iter().filter(|p| *p == old).count(), 1, "the same window: {:?}", tmux_panes(fx));
 
     let (new, term2) = ("hut_routeit_sh_fresh", "t-route-fresh");
@@ -830,5 +829,5 @@ fn a_tmux_pane_keeps_tmux_after_the_backend_changes() {
     type_in(&mut c, term2, "echo fresh-$((5*5))\n");
     assert!(c.painted_until(term2, "fresh-25", Duration::from_secs(20)).contains("fresh-25"));
     assert!(holder_pid(fx, new).is_some(), "a new pane is a holder: {:?}", holders(fx));
-    assert!(!tmux_panes(fx).iter().any(|p| p == new));
+    assert_eq!(tmux_panes(fx), [old], "nothing new in tmux");
 }

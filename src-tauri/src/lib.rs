@@ -32,6 +32,7 @@ mod fonts;
 mod holders;
 mod hostspawn;
 mod ide;
+mod legacy_tmux;
 #[cfg(target_os = "ios")]
 mod ios_a11y;
 #[cfg(target_os = "ios")]
@@ -124,15 +125,9 @@ enum PtyKind {
 }
 
 impl PtyKind {
-    /// The pane backend this terminal was attached by, which its writes and
-    /// resizes go through whatever `terminal.backend` says now. A plain
-    /// shell's PTY writes as tmux's client's does.
+    /// The pane backend its writes and resizes go through.
     fn backend(&self) -> &'static dyn panes::PaneBackend {
-        match self {
-            #[cfg(desktop)]
-            PtyKind::Holder(_) => panes::of(panes::BackendKind::Holder),
-            _ => panes::of(panes::BackendKind::Tmux),
-        }
+        panes::backend()
     }
 }
 
@@ -303,9 +298,9 @@ impl PtySession {
 
     #[cfg(desktop)]
     fn hangup(&self) {
-        // A holder's pane is let go of, not hung up: like tmux's client
-        // going, the shell stays for the next attach (closing a pane stops
-        // it separately, through the backend's kill).
+        // A holder's pane is let go of, not hung up: the shell stays for
+        // the next attach (closing a pane stops it separately, through the
+        // backend's kill).
         if let PtyKind::Holder(att) = &self.kind {
             att.detach();
             return;
@@ -366,9 +361,8 @@ struct AppState {
 
 /// The login shell when neither the passwd database (Flatpak) nor `$SHELL`
 /// names one, as a daemon or a container started without one sees: zsh, the
-/// macOS default, where it is installed, else `/bin/sh`. tmux falls back to
-/// `/bin/sh` by itself for a shell it can't run; a holder execs what it is
-/// given, so a missing `/bin/zsh` (Debian) failed the pane.
+/// macOS default, where it is installed, else `/bin/sh`. A holder execs what
+/// it is given, so a missing `/bin/zsh` (Debian) failed the pane.
 #[cfg(desktop)]
 fn fallback_shell(exists: impl Fn(&str) -> bool) -> &'static str {
     if exists("/bin/zsh") { "/bin/zsh" } else { "/bin/sh" }
@@ -415,7 +409,7 @@ fn pty_spawn(
 
 /// Whether a spawn watches another term.hut's shell rather than running its
 /// own (a termhut://pane link followed on another device): `"ro"` read-only,
-/// `"rw"` with typing allowed. Remote tmux shells only (shells.rs
+/// `"rw"` with typing allowed. A host's legacy panes only (legacy_tmux.rs
 /// remote_watch_cmd).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Watch {
@@ -437,11 +431,10 @@ impl Watch {
 
 /// A terminal's size as the PTY's winsize carries it: cells, and the text
 /// area in CSS px (0 when the caller didn't say). The pixels have to be
-/// there when the PTY OPENS: a tmux client takes its cell size from the
-/// winsize it attaches with and does not re-read it on a later SIGWINCH that
-/// leaves the cells alone, so a pixel size that only arrives by resize
-/// leaves every sixel scaled for tmux's 16x32 guess (probed against tmux
-/// 3.7c; see pty_resize and ui/src/termImages.js).
+/// there when the PTY OPENS: a client that attaches with a winsize may take
+/// its cell size from it and not re-read it on a later SIGWINCH that leaves
+/// the cells alone, so a pixel size that only arrives by resize can leave
+/// every sixel scaled for a guess (see pty_resize and ui/src/termImages.js).
 #[derive(Clone, Copy)]
 pub(crate) struct PtyGrid {
     pub cols: u16,
@@ -501,11 +494,10 @@ pub(crate) fn pty_spawn_impl(
         // path.
         if let Some(conn) = conn {
             // The remote ladder is the local one rebuilt on `ssh exec`: a
-            // session name here means a tmux window in the project's session
-            // on the far host rather than a bare login shell, and None means
-            // that host hasn't got tmux (or the caller is a browser client,
-            // which never gets one). See shells::remote_attach_cmd, and
-            // remote::holders for a host's panes in holders.
+            // session name here means a pane in a holder on the far host
+            // rather than a bare login shell, and None means that host can't
+            // hold one (or the caller is a browser client, which never gets
+            // one). See remote::holders.
             if let Some(name) = session.as_deref() {
                 shells::check_session(name)?;
             }
@@ -538,40 +530,37 @@ pub(crate) fn pty_spawn_impl(
             let shell = hostspawn::login_shell()
                 .or_else(|| std::env::var("SHELL").ok().filter(|s| !s.is_empty()))
                 .unwrap_or_else(|| fallback_shell(|p| std::path::Path::new(p).is_file()).into());
-            // What a shell inside tmux needs from us, and would otherwise not get:
-            // the server outlives this launch, so the IDE port has to be pushed
-            // into it rather than inherited (see shells::prepare_local).
+            // What a held shell needs from us, and would otherwise not get: its
+            // holder outlives this launch, so the IDE port has to be pushed
+            // into it rather than inherited.
             let mut inherit: Vec<(String, String)> = Vec::new();
             if let Some(ide) = app.try_state::<ide::IdeServer>() {
                 inherit.push(("ENABLE_IDE_INTEGRATION".into(), "true".into()));
                 inherit.push(("CLAUDE_CODE_SSE_PORT".into(), ide.port.to_string()));
             }
             // A daemon has no locale; a shell without one has no UTF-8 (see
-            // shells::utf8_locale). Goes to the tmux window AND to the process
+            // shells::utf8_locale). Goes to a pane's holder AND to the process
             // we spawn here, whichever it is.
             let lang = shells::utf8_locale();
             if let Some(l) = &lang {
                 inherit.push(("LANG".into(), l.clone()));
             }
             // Which pane this shell is in, for termhut://pane/<id>?line=<n>
-            // links (#25). On the tmux window too: it is per window there.
+            // links (#25). To a pane's holder too.
             let pane_env = spaces_link::pane_env(&term_id);
             if let Some((k, v)) = &pane_env {
                 inherit.push(((*k).into(), v.clone()));
             }
 
-            // Persistent shell (Tier 3a): hand the PTY to the pane backend's
-            // client (a tmux client pinned to this pane's window in the
-            // project's session), rather than to a login shell directly. The
-            // backend spawns the login shell itself, so from here the two
-            // cases are the same shape — a process
-            // on a PTY whose bytes we forward — and every generation, gate, and
-            // replay mechanism downstream keeps working unmodified. A re-attach
-            // is still just a pty_spawn.
+            // Persistent shell (Tier 3a): the pane backend (panes.rs) holds the
+            // login shell itself, in a holder, and hands back what shows it,
+            // so from here the cases are the same shape — bytes we forward —
+            // and every generation, gate, and replay mechanism downstream
+            // keeps working unmodified. A re-attach is still just a pty_spawn.
             //
-            // `session` is None whenever tmux is unavailable or the caller opted
-            // out, which is what puts the pane back on the plain-login-shell
-            // path with Tier 1 catching the fall.
+            // `session` is None whenever the caller opted out, which is what
+            // puts the pane back on the plain-login-shell path with Tier 1
+            // catching the fall.
             let mut integration_env: Vec<(String, String)> = Vec::new();
             let mut cmd = match session.as_deref() {
                 // The pane backend (panes.rs) makes sure the pane exists and
@@ -664,11 +653,10 @@ pub(crate) fn pty_spawn_impl(
             //
             // It also holds the writer until the read side ends, i.e. until no
             // process has the slave open. The writer's last drop types `\n` and
-            // VEOF into the pty (portable-pty's Drop), and a tmux client that has
-            // not yet acted on its SIGHUP lets the tmux server read those as C-j
-            // C-d and hand them to the pane: the persistent shell exits, and with
-            // exit-empty the whole `tmux -L hut` server. Held here, the last drop
-            // comes after the client is gone (hut_core::pty does the same).
+            // VEOF into the pty (portable-pty's Drop), and a client (a legacy
+            // pane's) that has not yet acted on its SIGHUP would hand those to
+            // the shell it shows as C-j C-d. Held here, the last drop comes
+            // after the client is gone (hut_core::pty does the same).
             let keep_writer = writer.clone();
             let app_reader = app.clone();
             let out_event = format!("pty://output/{term_id}");
@@ -877,7 +865,7 @@ fn reap_orphans_impl(state: &AppState, label: &str) {
 /// Terminal ids with a session right now, live or still spawning. The boot
 /// sweeps in ui/src/shellPersist.js treat these as wanted on top of every open
 /// window's persisted panes: a pane another window has just minted is in here
-/// (spawn_session claims the slot before its tmux window is created) before
+/// (spawn_session claims the slot before its holder is started) before
 /// that window has written it to its layout.
 #[tauri::command]
 fn pty_live_ids(state: State<'_, AppState>) -> Vec<String> {
@@ -887,11 +875,11 @@ fn pty_live_ids(state: State<'_, AppState>) -> Vec<String> {
 /// A GUI window other than main is gone for good: hang up the shells it
 /// spawned and let go of everything it held under its client id — tree and
 /// file watchers, git status stakes, listing tokens, and what SSH hosts keep
-/// for it. Its tmux windows and snapshots are the frontend's to retire (it
+/// for it. Its panes and snapshots are the frontend's to retire (it
 /// owns the pane keys; see `gui://window-closed` in shellPersist.js).
 ///
 /// Main is deliberately left alone: closing it has always kept the process
-/// (and, for tmux-backed panes, the shells) for the next main to reap or
+/// (and the held shells) for the next main to reap or
 /// re-attach, and a `th web` daemon relies on that.
 fn release_gui_window(app: &tauri::AppHandle, label: &str) {
     if label == MAIN_WINDOW {
@@ -1107,8 +1095,8 @@ fn write_session(state: &AppState, term_id: &str, data: &[u8]) -> Result<(), Str
 
 /// `px_width`/`px_height` are the text area in CSS px — the winsize's
 /// ws_xpixel/ws_ypixel — and optional, so an older caller still resizes.
-/// Inline images need them (see PtyGrid for tmux, which wants them from
-/// the spawn on); chafa, timg and friends size their output from them too.
+/// Inline images need them (see PtyGrid, which wants them from the spawn
+/// on); chafa, timg and friends size their output from them too.
 #[tauri::command(async)]
 fn pty_resize(
     state: State<'_, AppState>,
@@ -2727,7 +2715,7 @@ fn spawn_manual_update_check(app: &tauri::AppHandle) {
 
 /// What the Claude Code processes on this machine are doing, from the CLI's
 /// own files (hut_core::claude_state), for the Sessions sidebar and the
-/// notch. `pane_pids` are the tmux panes' shell pids to resolve to the
+/// notch. `pane_pids` are the panes' shell pids to resolve to the
 /// claude under each. An SSH host's is its hut-server's.
 #[tauri::command(async)]
 fn claude_state(
@@ -2814,13 +2802,6 @@ pub fn run() {
     #[cfg(desktop)]
     if std::env::args().nth(1).as_deref() == Some("hook") {
         std::process::exit(notch::hook_main());
-    }
-    // A pane's OSC 9/777/99 tap, which the tmux server starts per window
-    // through pipe-pane (shells::local_tmux): it lives as long as the pane,
-    // so no more of the app than hut_core::osc_tap.
-    #[cfg(desktop)]
-    if std::env::args().nth(1).as_deref() == Some(hut_core::osc_tap::SUBCOMMAND) {
-        std::process::exit(hut_core::osc_tap::main(std::env::args().nth(2)));
     }
     // A local pane's shell holder (holders.rs), run from the copy of this
     // binary in ~/.term-hut/bin: it lives as long as its shell, so no more of
@@ -3122,27 +3103,16 @@ pub fn run() {
             #[cfg(desktop)]
             clipboard::clipboard_write,
             #[cfg(desktop)]
-            shells::tmux_probe,
-            #[cfg(desktop)]
-            shells::tmux_style,
-            #[cfg(desktop)]
             shells::shell_integration,
-            panes::terminal_backend,
             #[cfg(desktop)]
-            shells::tmux_list,
+            shells::pane_list,
             #[cfg(desktop)]
-            shells::tmux_kill,
+            shells::pane_kill,
             #[cfg(desktop)]
-            shells::tmux_sessions,
-            #[cfg(desktop)]
-            shells::tmux_capture,
-            shells::tmux_probe_remote,
-            #[cfg(desktop)]
+            shells::pane_sessions,
             remote::holders::holders_probe_remote,
-            shells::tmux_style_remote,
-            shells::tmux_list_remote,
-            shells::tmux_kill_remote,
-            shells::tmux_capture_remote,
+            shells::pane_list_remote,
+            shells::pane_kill_remote,
             shells::install_id,
             shells::shell_snapshot_save,
             shells::shell_snapshot_load,
@@ -3366,7 +3336,7 @@ fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
     } = &event
     {
         // A closed extra window ends its shells and lets go of its
-        // watchers; the windows still open retire its tmux windows,
+        // watchers; the windows still left retire its panes,
         // snapshots and layout blob (ui/src/shellPersist.js).
         if label != MAIN_WINDOW {
             release_gui_window(app, label);

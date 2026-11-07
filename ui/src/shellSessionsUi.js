@@ -1,10 +1,10 @@
 // The Shell sessions panel: every persistent shell term.hut has running, in
 // every project, on this machine and on each SSH host already reached — and
 // a Stop for each. Closing the last tab (unless termCloseLastTab ends it), a
-// parked project or a window only hides a shell (it lives on in
-// `tmux -L hut`), so this is where one is actually ended. The
+// parked project or a window only hides a shell (it lives on in its shell
+// holder), so this is where one is actually ended. The
 // rules are shellSessions.js's (pure, bun-tested); the list and the kill are
-// shellPersist.js's (tmux_sessions / tmux_kill in shells.rs, the same
+// shellPersist.js's (pane_sessions / pane_kill in shells.rs, the same
 // commands `th sessions` runs).
 //
 // Reached from ⌘⇧U, the command palette ("Shell sessions…"), the start
@@ -25,8 +25,9 @@ import { getSetting } from "./settings.js";
 import { agentStatuses } from "./agentSessionsUi.js";
 import { div, el, mkBtn } from "./dom.js";
 import { asDialog } from "./a11y.js";
-import { holdersOn, listSessions, projectFor, shellsReady, stopSessions } from "./shellPersist.js";
-import { focusShell, tmuxPanes } from "./terminals.js";
+import { listSessions, projectFor, shellsReady, stopSessions } from "./shellPersist.js";
+import { focusShell, persistentPanes } from "./terminals.js";
+import { LEGACY_LABEL } from "./legacyTmux.js";
 import { ensurePortsStyles } from "./portsUi.js";
 import {
   autoStopTargets, groupOf, idleFor, projectStopPrompt, projectTargets, quietSpan, sessionRows,
@@ -104,7 +105,7 @@ async function load() {
   const hosts = await listSessions();
   if (seq !== loadSeq || !panelEl) return;
   const keep = rows[sel]?.window;
-  rows = sessionRows(hosts, tmuxPanes(), connKey, (c) => (c ? connLabel(c) : localLabel()), { holders: holdersOn() });
+  rows = sessionRows(hosts, persistentPanes(), connKey, (c) => (c ? connLabel(c) : localLabel()));
   loaded = true;
   const at = rows.findIndex((r) => r.window === keep);
   if (at >= 0) sel = at;
@@ -140,7 +141,7 @@ function goTo(r) {
     (a) => projectFor(a) === r.project && (a.connection ? connKey(a.connection) : "") === r.hostKey,
   );
   if (!anchor) {
-    toast(`No project here opens “${r.project}” — tmux -L hut attach -t ${r.project}`, "info");
+    toast(`No project here opens “${r.project}”`, "info");
     return;
   }
   closeSessionsPanel();
@@ -158,8 +159,8 @@ function stopIdle() {
 }
 
 /// Stop shells, asking first when any of them is running a program. One
-/// tmux_kill per host; the list is read again afterwards rather than
-/// trimmed by hand, so what is shown is what tmux says.
+/// pane_kill per host; the list is read again afterwards rather than
+/// trimmed by hand, so what is shown is what the host says.
 async function stop(targets, ask = stopPrompt(targets)) {
   if (!targets.length) return;
   if (ask && !(await confirmDialog({ ...ask, danger: true }))) {
@@ -194,7 +195,7 @@ export async function stopProjectShells(anchor) {
   }
   await shellsReady();
   const hostKey = anchor.connection ? connKey(anchor.connection) : "";
-  const all = sessionRows(await listSessions(), tmuxPanes(), connKey, (c) => (c ? connLabel(c) : localLabel()));
+  const all = sessionRows(await listSessions(), persistentPanes(), connKey, (c) => (c ? connLabel(c) : localLabel()));
   const targets = projectTargets(all, project, hostKey);
   if (!targets.length) {
     toast(`No shells running in ${label}`, "info");
@@ -233,9 +234,9 @@ function render() {
     const prog = el("span", r.idle ? "sr-prog" : "sr-prog busy");
     prog.append(r.dead ? "exited" : r.command || "?");
     if (r.tab?.title) prog.appendChild(el("span", "pr-dim", ` ${r.tab.title}`));
-    // Still in tmux from before holders were the default: it runs on there
-    // until it ends; its next shell is a holder.
-    if (r.legacy) prog.appendChild(el("span", "pr-dim sr-legacy", " legacy (tmux)"));
+    // Still in tmux from before the upgrade: it runs on there until it
+    // ends; its next shell is a holder.
+    if (r.legacy) prog.appendChild(el("span", "pr-dim sr-legacy", ` ${LEGACY_LABEL}`));
     const state = r.tab ? (r.tab.live ? "open in a tab" : "open, other project")
       : r.clients > 0 ? "attached elsewhere"
       : r.idle ? (idleFor(r.activity, now) || "idle") : (idleFor(r.activity, now) || "running");
@@ -281,7 +282,7 @@ async function sweep() {
   const hours = Number(getSetting("sessionsAutoStopHours")) || 0;
   if (!(hours > 0)) return;
   await shellsReady();
-  const all = sessionRows(await listSessions(), tmuxPanes(), connKey, (c) => (c ? connLabel(c) : localLabel()));
+  const all = sessionRows(await listSessions(), persistentPanes(), connKey, (c) => (c ? connLabel(c) : localLabel()));
   const targets = autoStopTargets(all, Date.now(), hours);
   if (!targets.length) return;
   const byHost = new Map();

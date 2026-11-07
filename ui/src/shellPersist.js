@@ -1,51 +1,38 @@
-// The impure half of persistent shells: probing the host, reconciling at
-// boot, styling tmux, and moving snapshots to and from disk. The decisions
+// The impure half of persistent shells: probing hosts, reconciling at
+// boot, and moving snapshots to and from disk. The decisions
 // all live in pure modules next door (shellKeys.js, shellReconcile.js,
 // shellRestore.js) where they are unit-tested; this is the IO that carries
 // them out.
 //
 // The ladder, top rung first:
 //
-//   Tier 3a — a shell holder (`hut-server hold`, holders.rs; the default
-//             since #50) or tmux owns the shell, outside the app. The
-//             process, its jobs and its real scrollback survive an app
-//             restart, a webview reload, and an LRU eviction. Under holders,
-//             panes already in tmux run on there as legacy until they end
-//             (paneRoute.js). tmux is probed on PATH, never bundled, and no
-//             longer offered at launch (tmuxOffer.js). Every project
-//             gets a session named after its folder and every pane a window
-//             in it (shells.rs explains the pairing), so `tmux -L hut attach
-//             -t <project>` from any terminal joins a project's shells.
-//             Applies to REMOTE anchors too — the same rung rebuilt on
-//             `ssh exec`, with the server on the far host (see hostReady).
+//   Tier 3a — a shell holder (`hut-server hold`, src-tauri/src/holders.rs)
+//             owns the shell, outside the app. The process, its jobs and its
+//             real scrollback survive an app restart, a webview reload, and
+//             an LRU eviction. Panes still in tmux from before the upgrade
+//             run on there as legacy until they end (legacyTmux.js). Applies
+//             to REMOTE anchors too — the same rung rebuilt on `ssh exec`,
+//             with hut-server holding the shells on the far host (see
+//             hostReady).
 //   Tier 1  — a plain-text scrollback tail on disk, replayed above a fresh
-//             shell. No dependencies, so it is what catches the fall when
-//             tmux is absent, too old, or the window simply died.
+//             shell. No dependencies, so it is what catches the fall when a
+//             host can't hold panes, or the holder simply died.
 //
-// Nothing here may ever throw into a boot path. A host with no tmux, a corrupt
-// snapshot, a tmux that changed its output format — every one of those has to
+// Nothing here may ever throw into a boot path. A host without hut-server, a
+// corrupt snapshot, a listing that can't be read — every one of those has to
 // degrade to "an ordinary empty shell", which is precisely what the app did
 // before any of this existed.
 import { invoke, listen, inApp, ownLabel } from "./tauri.js";
 import { connKey } from "./anchors.js";
 import { getUiState, windowStates, dropWindowState, dropStaleWindowStates } from "./uistate.js";
 import { retirer } from "./winState.js";
-import { onSettingsChange, settings } from "./settings.js";
-import { tmuxStyle } from "./tmuxStyle.js";
 import { serializedLeafKeys } from "./splitTree.js";
 import { isPaneKey, isProjectName, projectSession, sessionName } from "./shellKeys.js";
 import { parseWindowNames, parseWindows, reconcileShells } from "./shellReconcile.js";
-import { legacyTmuxNames } from "./paneRoute.js";
 import { countShells } from "./startScreenModel.js";
 import { makeSnapshot, parseSnapshot } from "./shellRestore.js";
 import { isMobile } from "./platform.js";
 
-/// Fallback only — the real hint comes from tmux_probe, so Rust owns the one
-/// string a user might paste. Used when the probe itself fails to answer.
-export const TMUX_HINT =
-  typeof navigator !== "undefined" && /Mac/.test(navigator.platform ?? "") ? "brew install tmux" : "sudo apt install tmux";
-
-let info = { available: false, install_hint: TMUX_HINT, socket: "hut" };
 let bootLive = new Set(); // pane keys that had a window when we booted
 let readyPromise = null;
 let installId = null; // ours, for scoping remote window names — see shellKeys.js
@@ -71,48 +58,11 @@ const hosts = new Map(); // connKey → Promise<{ available }>
 const hostAvailable = new Map(); // connKey → boolean, once settled
 const hostConns = new Map(); // connKey → conn, for restyling every known host
 
-/// Whether this machine's panes persist. Under `terminal.backend = "holder"`
-/// they live in shell holders (src-tauri/src/holders.rs), which need no tmux;
-/// under tmux, only when the probe found one. Every local gate
-/// below asks this rather than the probe; the commands it opens (tmux_list,
-/// tmux_kill, tmux_sessions) go to whichever backend panes.rs resolves.
-const localPersists = () => info.available || holderBackend();
-
-/// `terminal.backend = "holder"`, which a phone doesn't offer. On an SSH host
-/// that holds panes in holders there (src-tauri/src/remote/holders.rs), which
-/// need hut-server rather than tmux: hostReady asks `holders_probe_remote`
-/// (installing hut-server if it isn't yet) instead of the tmux probe.
-const holderBackend = () => !isMobile && settings()["terminal.backend"] === "holder";
-
-/// Whether new panes here go to shell holders (paneRoute.js, the Shell
-/// sessions panel's legacy mark).
-export const holdersOn = holderBackend;
-
-/// Per host (connKey, "" for this machine), the panes in a tmux window and
-/// no holder, by host-side name: what a spawn under holders still attaches
-/// through tmux (paneRoute.js). Replaced whole by each listing of the host
-/// (boot, hostReady, terminals.js's command poll), since a listing is all of
-/// it.
-const legacyTmux = new Map();
-
-/// Record a host's listing (shellReconcile.js parseWindows rows).
-export function noteWindows(conn, rows) {
-  legacyTmux.set(conn ? connKey(conn) : "", legacyTmuxNames(rows));
-}
-
-/// Is this pane a legacy tmux window on its host, as last listed?
-export const inLegacyTmux = (session, conn = null) => !!legacyTmux.get(conn ? connKey(conn) : "")?.has(session);
-
-/// A legacy pane's tmux client ended: its window most likely went with it,
-/// so its next shell is a holder. (A window that is still there is listed
-/// again by the next poll.)
-export function forgetLegacyTmux(session, conn = null) {
-  legacyTmux.get(conn ? connKey(conn) : "")?.delete(session);
-}
-
-/// What the settings panel and the launch offer show: whether tmux is
-/// installed, which version, and what to run if it isn't.
-export const tmuxInfo = () => info;
+/// Whether this machine's panes persist: on every desktop app, where shell
+/// holders (src-tauri/src/holders.rs) need nothing installed. A phone has no
+/// local shells at all. The commands this opens (pane_list, pane_kill,
+/// pane_sessions) list and stop holders and legacy panes alike.
+const localPersists = () => !isMobile;
 
 /// Pane keys persisted by EVERY workspace, not just the active one. The
 /// orphan sweep reconciles against this union — scoping it to the booting
@@ -164,38 +114,11 @@ async function liveShellKeys(closing = null) {
   return { keys: [...keys], labels };
 }
 
-/// Repaint every server we know about from the current theme: the local one
-/// and each remote host that answered "available". Fire-and-forget — a
-/// restyle that fails costs colours, not shells.
-function restyle() {
-  const style = tmuxStyle();
-  if (info.available) invoke("tmux_style", { style }).catch(() => {});
-  for (const [key, conn] of hostConns) {
-    if (hostAvailable.get(key)) invoke("tmux_style_remote", { conn, style }).catch(() => {});
-  }
-}
-
-/// Style the server, probe the host, collect orphans, and drop snapshots
-/// nothing will ask for. Called once at boot; every later caller awaits the
+/// List this machine's panes, collect orphans, and drop snapshots nothing
+/// will ask for. Called once at boot; every later caller awaits the
 /// same promise, so the reconcile can never run twice and race its own sweep.
 export function initShellPersistence() {
   readyPromise ??= (async () => {
-    // The config has to be on disk before the first client could start a
-    // server, and it is painted from the theme — so it goes first, and it
-    // goes from here rather than from Rust, which cannot see the tokens.
-    //
-    // A phone has no local tmux (no local shell at all): its info stays
-    // "unavailable" without asking, and only the remote half below runs.
-    if (isMobile) {
-      info = { available: false, install_hint: info.install_hint, socket: info.socket };
-    } else {
-      await invoke("tmux_style", { style: tmuxStyle() }).catch(() => {});
-      try {
-        info = await invoke("tmux_probe");
-      } catch {
-        info = { available: false, install_hint: info.install_hint, socket: info.socket };
-      }
-    }
     // Ours for the whole run. Only remote names use it, but it is fetched
     // here so a remote workspace opening later never has to wait for it.
     try {
@@ -206,34 +129,22 @@ export function initShellPersistence() {
       // failure here disables remote persistence rather than downgrading it.
       installId = null;
     }
-    // A theme switch repaints the status line inside every open pane; the
-    // status toggle is the same repaint. Registered once, here, so a host
-    // probed later is covered too.
-    window.addEventListener("theme-changed", restyle);
-    onSettingsChange((patch) => {
-      if ("tmuxStatus" in patch) restyle();
-      // The other backend may hold panes where this one could not.
-      if ("terminal.backend" in patch) forgetUnavailableHosts();
-    });
     // Another window closed: its shells end with it (main.rs hung up its
-    // terminals; its tmux windows and snapshots are retired here).
+    // terminals; its panes and snapshots are retired here).
     if (inApp) listen("gui://window-closed", (e) => retireWindow(e.payload?.label));
     // A connection to a host just came up (a dial after a dead link, or
-    // ⌘⇧R's fresh one): a "no tmux" settled while it was unreachable — or
-    // before tmux was installed — gets asked again by the next spawn there.
+    // ⌘⇧R's fresh one): a "no" settled while it was unreachable gets asked
+    // again by the next spawn there.
     listen("ssh://state", (e) => {
       if (e.payload?.up) forgetHostKey(e.payload.key);
     });
     let listed = null;
     if (localPersists()) {
       try {
-        const rows = parseWindows(await invoke("tmux_list"));
-        noteWindows(null, rows);
-        listed = rows.map((w) => w.name);
+        listed = parseWindows(await invoke("pane_list")).map((w) => w.name);
       } catch {
-        // A tmux that lists but cannot be understood is a tmux we should not
-        // hand shells to. Falling back to Tier 1 loses jobs, not data.
-        info = { ...info, available: false };
+        // Not listed, so nothing can be told from an orphan: this boot
+        // sweeps nothing.
       }
     }
     let live;
@@ -247,7 +158,7 @@ export function initShellPersistence() {
       return;
     }
     const wanted = live.keys;
-    // Prune snapshots even when tmux is unavailable — Tier 1 writes them
+    // Prune snapshots even when nothing was listed — Tier 1 writes them
     // regardless, so the directory grows on every host.
     invoke("shell_snapshot_prune", { keep: wanted }).catch(() => {});
     // Layouts of windows nobody retired go now; their panes are not in
@@ -260,14 +171,14 @@ export function initShellPersistence() {
     const { attach, orphans } = reconcileShells(wanted, listed);
     bootLive = new Set(attach);
     // Ids, never "everything", so this can only reach what we enumerated.
-    if (orphans.length) invoke("tmux_kill", { sessions: orphans }).catch(() => {});
+    if (orphans.length) invoke("pane_kill", { sessions: orphans }).catch(() => {});
   })();
   return readyPromise;
 }
 
 /// A closed window's shells end with it. main.rs has already hung up its
-/// terminals; what outlives that is its tmux windows (a hangup only detaches
-/// a client), its snapshots and its layout blob. Exactly one open window does
+/// terminals; what outlives that is its panes (a hangup only detaches from
+/// a holder), its snapshots and its layout blob. Exactly one open window does
 /// the retiring (winState.js retirer); with none open, the next boot's sweep
 /// collects the lot, since the blob is then stale and none of its panes are
 /// wanted.
@@ -289,15 +200,15 @@ async function retireWindow(label) {
     invoke("shell_snapshot_prune", { keep: keys }).catch(() => {});
     if (!dead.length) return;
     if (localPersists()) {
-      const names = new Set(parseWindowNames(await invoke("tmux_list")));
+      const names = new Set(parseWindowNames(await invoke("pane_list")));
       const sessions = dead.map((k) => sessionName(k)).filter((n) => names.has(n));
-      if (sessions.length) invoke("tmux_kill", { sessions }).catch(() => {});
+      if (sessions.length) invoke("pane_kill", { sessions }).catch(() => {});
     }
     if (!installId) return;
     for (const [key, conn] of hostConns) {
       if (!hostAvailable.get(key)) continue;
       const sessions = dead.map((k) => sessionName(k, installId));
-      invoke("tmux_kill_remote", { conn, sessions }).catch(() => {});
+      invoke("pane_kill_remote", { conn, sessions }).catch(() => {});
     }
   } catch {
     // Leaves them for the next boot's sweep.
@@ -306,32 +217,13 @@ async function retireWindow(label) {
 
 export const shellsReady = () => readyPromise ?? initShellPersistence();
 
-/// Ask again whether tmux is installed — after the launch offer's install
-/// has run, or when the settings row is looked at. Promotes the ladder in
-/// place: nothing existed on the server to reconcile, so new panes simply
-/// start getting windows. Never demotes — a probe that fails transiently
-/// must not strand the windows already open.
-export async function refreshTmux() {
-  await shellsReady();
-  try {
-    const fresh = await invoke("tmux_probe");
-    if (fresh?.available && !info.available) {
-      await invoke("tmux_style", { style: tmuxStyle() }).catch(() => {});
-    }
-    if (fresh?.available || !info.available) info = fresh;
-  } catch {
-    // Keep what we knew.
-  }
-  return info;
-}
-
 /// Is this connection one we can persist shells on? Every SSH one is.
 const persistable = (conn) => !!conn;
 
 /// How long hostReady waits on each of its backend calls before settling
 /// "unavailable, retry later". The backend bounds them itself (a dial is
-/// CONNECT_TIMEOUT, 10 s, each tmux exec 15 s, and the probe is up to two of
-/// those), so this is the backstop for a call that never comes back at all:
+/// CONNECT_TIMEOUT, 10 s, each exec 15 s, and the probe may install
+/// hut-server), so this is the backstop for a call that never comes back at all:
 /// `restoreTabs` awaits hostReady before a workspace's first terminal, and a
 /// hung call there used to mean no terminal until restart. An object so a
 /// test can shorten them.
@@ -346,18 +238,13 @@ function within(p, ms) {
   return Promise.race([p, late]).finally(() => clearTimeout(timer));
 }
 
-/// Forget a host's settled "no tmux", so the next spawn there probes again.
+/// Forget a host's settled "no", so the next spawn there probes again.
 /// A pending probe is left to finish, and a settled "yes" stays: its panes
 /// are attached already, and a second reconcile would only re-run the sweep.
 /// Called when a connection to the host comes up (`ssh://state`), which also
 /// covers ⌘⇧R's redial.
 export function forgetHost(conn) {
   if (persistable(conn)) forgetHostKey(connKey(conn));
-}
-
-/// forgetHost for every host that said no.
-function forgetUnavailableHosts() {
-  for (const key of [...hostAvailable.keys()]) forgetHostKey(key);
 }
 
 function forgetHostKey(key) {
@@ -371,13 +258,13 @@ function forgetHostKey(key) {
 /// host awaits the same promise, so the sweep cannot run twice and race
 /// itself — the same discipline `readyPromise` gives the local host.
 ///
-/// Never throws and never rejects. A host without tmux (or too old a one)
+/// Never throws and never rejects. A host hut-server can't be installed on
 /// resolves "unavailable" for the run: its panes get a plain login shell with
 /// Tier 1 catching the fall. A host that could not be ASKED — unreachable,
 /// a connection lost mid-probe, a call that timed out — resolves
 /// `{ available: false, retry: true, unreachable, error }` and is NOT
 /// cached: the next caller probes again. Caching that answer (as this once did) turned a
-/// launch with the Wi-Fi down into "no tmux on that host" until restart:
+/// launch with the Wi-Fi down into "no persistence on that host" until restart:
 /// fresh shells for every pane, and live windows never re-attached.
 export function hostReady(conn) {
   if (!persistable(conn)) return Promise.resolve({ available: false });
@@ -393,7 +280,7 @@ export function hostReady(conn) {
     };
     // `unreachable`: the probe itself got no answer, so the host can't take
     // a spawn either. A list that fails after a probe got through is more
-    // likely a wedged tmux server: a plain shell still works there.
+    // likely a wedged host-side listing: a plain shell still works there.
     const retryLater = (e, unreachable) => {
       if (current()) hosts.delete(key);
       return { available: false, retry: true, unreachable, error: String(e?.message ?? e ?? "host unreachable") };
@@ -405,33 +292,24 @@ export function hostReady(conn) {
       if (!installId) return settle(false);
       let probe;
       try {
-        // The tmux probe writes the host's config too, painted from the
-        // theme as of now — a later switch repaints it through restyle().
-        // Under holders, hut-server is what the host needs (installed on
-        // the way if it isn't). Either rejects only when the host could not
-        // be asked, or the install could not be done for now.
-        probe = await within(
-          holderBackend()
-            ? invoke("holders_probe_remote", { conn })
-            : invoke("tmux_probe_remote", { conn, style: tmuxStyle() }),
-          hostTimeouts.probeMs,
-        );
+        // hut-server is what the host needs to hold panes (installed on
+        // the way if it isn't). Rejects only when the host could not be
+        // asked, or the install could not be done for now.
+        probe = await within(invoke("holders_probe_remote", { conn }), hostTimeouts.probeMs);
       } catch (e) {
         return retryLater(e, true);
       }
       if (!probe?.available) return settle(false);
       let listed;
       try {
-        listed = await within(invoke("tmux_list_remote", { conn }), hostTimeouts.listMs);
+        listed = await within(invoke("pane_list_remote", { conn }), hostTimeouts.listMs);
       } catch (e) {
-        // The probe just got through, so this is the link (or a tmux
-        // server too wedged to list): ask again next time, don't decide.
+        // The probe just got through, so this is the link (or a host too
+        // wedged to list): ask again next time, don't decide.
         return retryLater(e, false);
       }
       try {
-        const rows = parseWindows(listed);
-        noteWindows(conn, rows);
-        const windows = rows.map((w) => w.name);
+        const windows = parseWindows(listed).map((w) => w.name);
         const wanted = (await liveShellKeys()).keys;
         const { attach, orphans } = reconcileShells(wanted, windows, installId);
         // One shared `bootLive` across hosts: pane keys are globally unique,
@@ -439,11 +317,11 @@ export function hostReady(conn) {
         // is only ever asked "was this pane live when we found it".
         for (const k of attach) bootLive.add(k);
         if (orphans.length) {
-          invoke("tmux_kill_remote", { conn, sessions: orphans }).catch(() => {});
+          invoke("pane_kill_remote", { conn, sessions: orphans }).catch(() => {});
         }
       } catch {
-        // Same rule as locally: a tmux we cannot understand is one we should
-        // not hand a live shell to.
+        // A listing we cannot understand is a host we should not hand a
+        // live shell to.
         return settle(false);
       }
       return settle(true);
@@ -453,14 +331,14 @@ export function hostReady(conn) {
   return hosts.get(key);
 }
 
-/// The host window a pane should attach to, or null to spawn a plain login
+/// The host-side pane name a pane should attach to, or null to spawn a plain login
 /// shell.
 ///
 /// `conn` is the pane's anchor connection — null for a local anchor, an SSH
 /// descriptor for a remote one. A remote pane gets a name only once
 /// `hostReady(conn)` has resolved available, so callers must await that first;
 /// unprobed, this answers null and the pane would spawn a fresh shell beside
-/// its own still-running window.
+/// its own still-running one.
 export function sessionFor(paneKey, { conn = null } = {}) {
   if (!isPaneKey(paneKey)) return null;
   if (persistable(conn)) {
@@ -472,18 +350,17 @@ export function sessionFor(paneKey, { conn = null } = {}) {
   return sessionName(paneKey);
 }
 
-/// The tmux session a pane's project lives in — the anchor's folder name,
-/// sanitised (shellKeys.js). Paired with `sessionFor`: a spawn that has a
-/// window name needs the session that window belongs to, and both come from
-/// the same anchor. Null when the anchor has no usable path.
+/// The project a pane belongs to — the anchor's folder name, sanitised
+/// (shellKeys.js). Paired with `sessionFor`: a spawn that has a pane name
+/// needs its project, and both come from the same anchor. Null when the anchor has no usable path.
 export function projectFor(anchor) {
   const name = projectSession(anchor?.path);
   return isProjectName(name) ? name : null;
 }
 
-/// Live shells per tmux project on one host: the local server for a null
-/// `conn`, that SSH host's otherwise. Null when the host isn't using tmux (not
-/// installed, or a remote host not probed yet — this never probes, since the
+/// Live shells per project on one host: this machine's for a null `conn`,
+/// that SSH host's otherwise. Null when the host doesn't hold panes (a phone,
+/// or a remote host not probed yet — this never probes, since the
 /// start screen that asks must not wait on a sleeping machine). Never throws.
 ///
 /// Counted over the same scoped names the sweep uses, so a remote host shared
@@ -492,18 +369,18 @@ export async function shellCounts(conn = null) {
   try {
     if (persistable(conn)) {
       if (!hostAvailable.get(connKey(conn)) || !installId) return null;
-      return countShells(parseWindows(await invoke("tmux_list_remote", { conn }), installId));
+      return countShells(parseWindows(await invoke("pane_list_remote", { conn }), installId));
     }
     if (!localPersists()) return null;
-    return countShells(parseWindows(await invoke("tmux_list")));
+    return countShells(parseWindows(await invoke("pane_list")));
   } catch {
     return null;
   }
 }
 
 /// Every shell the Shell sessions panel (shellSessionsUi.js) lists, host by
-/// host: `[{ conn, sessions }]`, the local server first (conn null). Local
-/// rows are tmux_sessions' (pid, last activity, attached clients included);
+/// host: `[{ conn, sessions }]`, this machine first (conn null). Local
+/// rows are pane_sessions' (pid, last activity, attached clients included);
 /// a remote host's come from the ordinary window list, so those three are
 /// null, and only from hosts already probed — like shellCounts, this never
 /// wakes a sleeping machine. Scoped like the sweep: a shared remote host
@@ -513,7 +390,7 @@ export async function listSessions() {
   const out = [];
   if (localPersists()) {
     try {
-      out.push({ conn: null, sessions: await invoke("tmux_sessions") });
+      out.push({ conn: null, sessions: await invoke("pane_sessions") });
     } catch {
       // The panel says "nothing here" for this host.
     }
@@ -521,7 +398,7 @@ export async function listSessions() {
   for (const [key, conn] of hostConns) {
     if (!hostAvailable.get(key) || !installId) continue;
     try {
-      const rows = parseWindows(await invoke("tmux_list_remote", { conn }), installId);
+      const rows = parseWindows(await invoke("pane_list_remote", { conn }), installId);
       out.push({
         conn,
         sessions: rows.filter((w) => w.paneKey).map((w) => ({
@@ -537,18 +414,17 @@ export async function listSessions() {
 }
 
 /// Stop shells by their host-side names (the panel's `session` field) on one
-/// host. Killing the client session first makes an attached tab's client
-/// exit cleanly, so the tab shows "[process exited]" (or its split closes)
-/// rather than a lost link to reconnect. The window's snapshot is kept: a
-/// workspace that still lists the pane replays it above a fresh shell, as
-/// for any window that died while the app was away.
+/// host. An attached tab sees its shell exit, so it shows "[process exited]"
+/// (or its split closes) rather than a lost link to reconnect. The pane's
+/// snapshot is kept: a workspace that still lists the pane replays it above
+/// a fresh shell, as for any shell that died while the app was away.
 export async function stopSessions(sessions, conn = null) {
   if (!sessions.length) return;
-  if (conn) await invoke("tmux_kill_remote", { conn, sessions });
-  else await invoke("tmux_kill", { sessions });
+  if (conn) await invoke("pane_kill_remote", { conn, sessions });
+  else await invoke("pane_kill", { sessions });
 }
 
-/// Did this pane have a live window when the app started? Decides whether
+/// Did this pane have a live shell when the app started? Decides whether
 /// its Tier-1 snapshot is labelled "restored" (the shell is gone) or
 /// "snapshot" (the live shell is about to replay below it).
 export const wasLiveAtBoot = (paneKey) => bootLive.has(paneKey);
@@ -576,9 +452,9 @@ export function saveSnapshot(paneKey, tail, meta) {
   }
 }
 
-/// Kill one pane's window, wherever it lives. The single place that decides
+/// Stop one pane's shell, wherever it lives. The single place that decides
 /// local-vs-remote for a reap, so `dropShell` and `resetSession` cannot drift
-/// apart on it — killing the LOCAL `hut_<paneKey>` for a pane whose window is
+/// apart on it — killing the LOCAL `hut_<paneKey>` for a pane whose shell is
 /// a scoped name on some SSH host would leave the real one running forever and,
 /// worse, could collide with a local pane that legitimately owns that name.
 ///
@@ -586,16 +462,16 @@ export function saveSnapshot(paneKey, tail, meta) {
 function killSession(paneKey, conn) {
   if (persistable(conn)) {
     if (!hostAvailable.get(connKey(conn)) || !installId) return Promise.resolve();
-    return invoke("tmux_kill_remote", {
+    return invoke("pane_kill_remote", {
       conn,
       sessions: [sessionName(paneKey, installId)],
     }).catch(() => {});
   }
   if (!localPersists() || conn) return Promise.resolve();
-  return invoke("tmux_kill", { sessions: [sessionName(paneKey)] }).catch(() => {});
+  return invoke("pane_kill", { sessions: [sessionName(paneKey)] }).catch(() => {});
 }
 
-/// Forget a pane for good: kill its window and delete its snapshot. For a
+/// Forget a pane for good: stop its shell and delete its snapshot. For a
 /// pane the USER closed — not one merely evicted from the retain LRU, whose
 /// whole point now is that it can be re-attached later.
 export function dropShell(paneKey, conn = null) {
@@ -610,9 +486,9 @@ export function dropShell(paneKey, conn = null) {
     .catch(() => {});
 }
 
-/// Kill a pane's window but keep its snapshot — what ⌘R (restart) needs.
+/// Stop a pane's shell but keep its snapshot — what ⌘R (restart) needs.
 /// Re-attaching to a surviving shell is the opposite of a restart, so the
-/// window has to go first; the snapshot stays because restart() has always
+/// shell has to go first; the snapshot stays because restart() has always
 /// replayed the old scrollback above the new shell.
 export async function resetSession(paneKey, conn = null) {
   if (!isPaneKey(paneKey)) return;

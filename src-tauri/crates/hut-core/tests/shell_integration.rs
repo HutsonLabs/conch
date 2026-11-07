@@ -61,7 +61,7 @@ impl Run {
         let scripts = TempDir::new("si-scripts");
         shell_integration::install(scripts.path()).unwrap();
         let rec = Recorder::new();
-        let ptys = Ptys::new(None, rec.sink());
+        let ptys = Ptys::new(rec.sink());
         let gen = ptys
             .spawn(SpawnPty {
                 term_id: "t1".into(),
@@ -76,7 +76,6 @@ impl Run {
                     ("ZDOTDIR".into(), String::new()),
                     ("BASH_SILENCE_DEPRECATION_WARNING".into(), "1".into()),
                 ],
-                tmux: None,
                 integration: Some(scripts.path().to_path_buf()),
             })
             .unwrap();

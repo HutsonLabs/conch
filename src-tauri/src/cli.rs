@@ -42,21 +42,21 @@ enum Cmd {
     Agent(AgentCmd),
     /// The hut-server remote on an SSH host: install it, or diagnose a host.
     Remote(RemoteCmd),
-    /// List this machine's persistent shells (`tmux -L hut` and shell
-    /// holders), or stop some.
+    /// List this machine's persistent shells (shell holders, and any legacy
+    /// pane from before them), or stop some.
     Sessions(SessionsCmd),
 }
 
 /// `th sessions …`: the Shell sessions panel (shellSessionsUi.js) from a
-/// shell. Bare, it lists every term.hut shell on this machine, on its tmux
-/// server and in its shell holders (whichever `terminal.backend` is set);
-/// `kill` stops them by name, the same tmux_kill the panel's Stop runs. A tab
+/// shell. Bare, it lists every term.hut shell on this machine, in its shell
+/// holders and any legacy pane left from before them (legacy_tmux.rs);
+/// `kill` stops them by name, the same pane_kill the panel's Stop runs. A tab
 /// showing a stopped shell sees it exit.
 #[derive(Args)]
 struct SessionsCmd {
     #[command(subcommand)]
     action: Option<SessionsAction>,
-    /// Print the list as JSON (`hut_core::pty::TmuxSession` per shell).
+    /// Print the list as JSON (`hut_core::pty::PaneSession` per shell).
     #[arg(long)]
     json: bool,
 }
@@ -368,7 +368,7 @@ fn shell_sessions_list(json: bool) -> Result<(), String> {
 }
 
 /// The plain listing, columns padded to their widest cell.
-pub(crate) fn sessions_table(list: &[hut_core::pty::TmuxSession]) -> Vec<String> {
+pub(crate) fn sessions_table(list: &[hut_core::pty::PaneSession]) -> Vec<String> {
     if list.is_empty() {
         return vec!["no shells running".into()];
     }
@@ -410,7 +410,7 @@ pub(crate) fn sessions_table(list: &[hut_core::pty::TmuxSession]) -> Vec<String>
 fn sessions_kill(names: &[String], project: Option<&str>) -> Result<(), String> {
     let list = crate::shells::cli_sessions()?;
     let targets = sessions_targets(&list, names, project)?;
-    crate::shells::tmux_kill(targets.clone())?;
+    crate::shells::pane_kill(targets.clone())?;
     for t in &targets {
         println!("stopped {t}");
     }
@@ -419,7 +419,7 @@ fn sessions_kill(names: &[String], project: Option<&str>) -> Result<(), String> 
 
 /// Which session names a `th sessions kill` reaches.
 pub(crate) fn sessions_targets(
-    list: &[hut_core::pty::TmuxSession],
+    list: &[hut_core::pty::PaneSession],
     names: &[String],
     project: Option<&str>,
 ) -> Result<Vec<String>, String> {
@@ -1886,8 +1886,8 @@ fn install_cli(path: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    fn shell(session: &str, project: &str, command: &str, clients: u32) -> hut_core::pty::TmuxSession {
-        hut_core::pty::TmuxSession {
+    fn shell(session: &str, project: &str, command: &str, clients: u32) -> hut_core::pty::PaneSession {
+        hut_core::pty::PaneSession {
             window: "@1".into(),
             session: session.into(),
             project: project.into(),
@@ -1911,7 +1911,7 @@ mod tests {
     }
 
     /// A holder pane's row, as holders.rs lists one.
-    fn held(session: &str, project: &str, foreground: Option<&str>, attached: u32) -> hut_core::pty::TmuxSession {
+    fn held(session: &str, project: &str, foreground: Option<&str>, attached: u32) -> hut_core::pty::PaneSession {
         let rec = hut_server::holders::HolderRecord {
             pane: session.into(),
             pid: 7,
@@ -1925,11 +1925,11 @@ mod tests {
             foreground: foreground.map(String::from),
             socket: Default::default(),
         };
-        crate::holders::session_row(&rec, Some(project.into()), false)
+        crate::panes::session_row(&rec, Some(project.into()), false)
     }
 
     #[test]
-    fn sessions_table_lists_tmux_and_holder_panes_alike() {
+    fn sessions_table_lists_legacy_and_holder_panes_alike() {
         let t = sessions_table(&[
             shell("hut_sh_a", "proj", "vim", 1),
             held("hut_sh_held", "proj", Some("zsh"), 2),

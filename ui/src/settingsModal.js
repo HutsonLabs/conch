@@ -9,8 +9,8 @@
 // The schema is also a router. Each section is a pane behind a rail item, and
 // **only the pane you are looking at is mounted**: a pane is built the first
 // time it is selected and cached from then on. That is not a rendering nicety
-// — three of these rows (updates, the th symlink, tmux) probe the backend
-// to paint themselves, and a flat form fired all three the moment the gear
+// — two of these rows (updates, the th symlink) probe the backend
+// to paint themselves, and a flat form fired them all the moment the gear
 // was clicked. Now the probe happens when you go looking for its answer.
 //
 // Each pane is titled groups of rows on cards. A row shows its label, a hint
@@ -37,10 +37,7 @@ import {
 } from "./settings.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import { APP_FAMILIES, userFamilies } from "./fontloader.js";
-import { runInNewTab } from "./terminals.js";
-import { refreshTmux, tmuxInfo, TMUX_HINT } from "./shellPersist.js";
 import { isMobile, isIpad } from "./platform.js";
-import { watchTmuxInstall } from "./tmuxOfferUi.js";
 import { invoke } from "./tauri.js";
 import { DEFAULT_SOURCE, DEFAULT_THEME_ID, applyTheme, cardColors, catalogNow, fromSource, loadCatalog, resolveTheme } from "./themes.js";
 import { confirmDialog } from "./toast.js";
@@ -52,7 +49,7 @@ import { notchProblem } from "./notchSync.js";
 // The row types that are not a stored preference: each reports on something
 // outside the app (a symlink, a binary, the running version) and acts on it,
 // so neither the DEFAULTS check nor Reset applies to them.
-const UNSTORED = ["cli", "tmux", "updates"];
+const UNSTORED = ["cli", "updates"];
 
 // The font menus: the families the app ships first, then every installed one
 // (src-tauri/src/fonts.rs font_families). Only the bundled two are certain, so
@@ -216,8 +213,7 @@ export const SECTIONS = [
           options: [["block", "block"], ["bar", "bar"], ["underline", "underline"]] },
         { key: "termCursorBlink", type: "toggle", label: "Blink cursor" },
         { key: "termImages", type: "toggle", label: "Inline images",
-          hint: "Draw sixel and iTerm2 images (imgcat, chafa, plots) where they're printed. " +
-            "Under tmux, sixel survives a reattach; iTerm2 images don't." },
+          hint: "Draw sixel and iTerm2 images (imgcat, chafa, plots) where they're printed." },
         { key: "termLigatures", type: "toggle", label: "Ligatures",
           hint: "Draw => != :: -> joined, as the editor does. " +
             "A typeface without them draws the characters as before." },
@@ -235,17 +231,8 @@ export const SECTIONS = [
           step: 1000, unit: "lines" },
       ] },
       { title: "Persistent shells", fields: [
-        { key: "tmux", type: "tmux", label: "tmux", desktop: true,
-          hint: "Only the tmux backend needs it: shell holders, the default, keep shells and their jobs alive without it." },
-        { key: "tmuxStatus", type: "toggle", label: "Status line",
-          hint: "The one-line bar at the foot of each persistent shell: project name, running command. Off, tmux is invisible." },
         { key: "termRetainAnchors", type: "number", label: "Parked projects", min: 0, max: 8,
           hint: "Shells (and scrollback) kept alive for projects you switch away from; the oldest beyond this is hung up." },
-        { key: "terminal.backend", type: "select", label: "Backend", desktop: true,
-          options: [["holder", "shell holders"], ["tmux", "tmux"]],
-          hint: "What keeps shells alive: a shell holder per shell (the default; no tmux needed), or tmux. " +
-            "Shells already open keep the one they started with: those still in tmux run on there as legacy " +
-            "(Shell sessions marks them) until they end." },
         { key: "termCloseLastTab", type: "select", label: "Closing the last tab",
           options: [
             ["idle", "ends its shell if at a prompt"],
@@ -270,7 +257,7 @@ export const SECTIONS = [
         ? [
             { key: "quickTerminal", type: "toggle", label: "Quick terminal", desktop: true,
               hint: "A hotkey that drops a shell down from the top of the screen, from any " +
-                "app, in the active project — the same shell every time, kept by tmux." },
+                "app, in the active project — the same shell every time, kept in its shell holder." },
             { key: "quickHotkey", type: "hotkey", label: "Hotkey", desktop: true,
               hint: "Click, then press the keys. Needs ⌃, ⌥ or ⌘ (or an F-key).",
               // Rust's answer to the last push (quickSync.js): another app
@@ -412,7 +399,7 @@ export const MOVED = {
 const shown = (sections) => sections.filter((s) => s.fields.length || s.render);
 
 /// The schema as a phone shows it: no field marked `desktop` — the rows
-/// about this machine (the th symlink, local tmux and its launch offer, the
+/// about this machine (the th symlink, the
 /// updater; the App Store updates the app), the quick terminal's global
 /// hotkey, the editor's shortcut tips (the phone layout hides them), inline
 /// completion (it runs a local claude CLI) and the open-elsewhere choice
@@ -763,7 +750,6 @@ class SettingsModal {
 
   fieldNode(f, query = "") {
     return f.type === "cli" ? this.cliRow(f)
-      : f.type === "tmux" ? this.tmuxRow(f)
       : f.type === "updates" ? this.updatesRow(f)
       : f.type === "themes" ? this.themesRow(f, query)
       : this.row(f);
@@ -893,8 +879,8 @@ class SettingsModal {
     const hint = div("settings-hint");
     if (f.hint) hint.textContent = f.hint;
     else hint.hidden = true;
-    // A long hint is one clipped line until asked for; the status rows (tmux,
-    // the CLI) grow theirs at runtime, so they always carry the ⓘ.
+    // A long hint is one clipped line until asked for; the status rows (the
+    // CLI, updates) grow theirs at runtime, so they always carry the ⓘ.
     if ((f.hint?.length ?? 0) > LONG_HINT || UNSTORED.includes(f.type)) {
       const info = mkBtn("i", "settings-info", () => {
         const open = !row.classList.contains("open");
@@ -1009,72 +995,6 @@ class SettingsModal {
       } catch (e) {
         paint(null, String(e));
       }
-    };
-    paint(null);
-    refresh();
-    return row;
-  }
-
-  /// Persistent shells: is tmux installed, and a button to install it.
-  ///
-  /// tmux is NOT bundled, so the app has to be honest about a capability it
-  /// may or may not have: this row is the only place that says out loud
-  /// whether your shells will survive a restart, and the fallback (Tier 1
-  /// scrollback replay) is described rather than left to be discovered.
-  ///
-  /// The install runs the package-manager command in a NEW terminal tab
-  /// rather than as a hidden child process. A package manager should be
-  /// watchable, answerable and interruptible, and this app happens to have a
-  /// terminal — hiding a brew install behind a spinner in a modal would be
-  /// strictly worse than showing it. The modal closes so you can see it.
-  tmuxRow(f) {
-    const { row, btn, status } = this.actionRow(f, "Install");
-    btn.addEventListener("click", () => install());
-
-    const paint = (info) => {
-      if (!info) {
-        status.textContent = "Checking…";
-        btn.disabled = true;
-        return;
-      }
-      if (info.available) {
-        btn.textContent = "Installed";
-        btn.disabled = true;
-        status.textContent =
-          `tmux ${info.version} — shells, and the jobs in them, survive quitting term.hut. ` +
-          `Each project gets a tmux session named after its folder, with a window per pane; ` +
-          `join one from any terminal with \`tmux -L ${info.socket ?? "hut"} attach -t <project>\`. ` +
-          `Overrides go in ~/.term-hut/tmux.local.conf. ` +
-          `A remote project needs tmux on that host too, and is probed when you open it.`;
-        return;
-      }
-      // Absent is not an error state — the app works, one rung lower — so
-      // this is a hint, not a warning.
-      btn.textContent = "Install";
-      btn.disabled = false;
-      status.textContent = info.too_old
-        ? `tmux ${info.version} is too old — 3.2 or newer is needed. ${f.hint} Update it with \`${info.install_hint}\`.`
-        : `tmux isn't installed. ${f.hint} Installs with \`${info.install_hint}\`.`;
-    };
-
-    const refresh = () =>
-      invoke("tmux_probe")
-        .then((info) => {
-          paint(info);
-          // Installed since boot (from a terminal, say): promote the ladder
-          // in place so the next pane gets a window.
-          if (info?.available && !tmuxInfo().available) refreshTmux().catch(() => {});
-        })
-        .catch(() => paint({ available: false, install_hint: TMUX_HINT }));
-    const install = async () => {
-      btn.disabled = true;
-      const info = tmuxInfo();
-      // Closed first: the install is about to appear in a terminal tab, and
-      // leaving a modal over it would hide the very thing worth watching.
-      this.close();
-      window.dispatchEvent(new CustomEvent("show-panel", { detail: "terminal" }));
-      await runInNewTab(info?.install_hint ?? TMUX_HINT);
-      watchTmuxInstall();
     };
     paint(null);
     refresh();

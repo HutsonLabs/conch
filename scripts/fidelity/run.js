@@ -2,16 +2,13 @@
 // The escape-fidelity harness (Spaces #38): run the fixture in a real pane,
 // record what reaches xterm.js, and print the table (fidelity.js).
 //
-//   bun scripts/fidelity/run.js [--write docs/fidelity-tmux-baseline.md]
-//   HUT_FIDELITY_BACKEND=holder-attach bun scripts/fidelity/run.js [--write docs/fidelity-holder.md]
+//   bun scripts/fidelity/run.js [--write docs/fidelity-holder.md]
 //   HUT_FIDELITY_BACKEND=holder-cap bun scripts/fidelity/run.js [--write docs/fidelity-holder.md]
-//   HUT_FIDELITY_BACKEND=tmux|holder-attach|holder-cap   (tmux by default;
-//   holder is holder-attach)
+//   HUT_FIDELITY_BACKEND=holder-attach|holder-cap   (holder-attach by
+//   default; holder is holder-attach)
 //
-// tmux: hut-core's fidelity_capture example (cargo, built on first run)
-// runs the fixture through hut_core::pty::Ptys on a scratch tmux server with
-// render_conf's config and the OSC tap — the app's local path — and streams
-// the client's pty reads.
+// The tmux backend this harness was first run against went with tmux in
+// #52; docs/fidelity-tmux-baseline.md keeps its last table as history.
 //
 // holder-attach: the fixture runs under a real `hut-server hold` (built on
 // first run) in a scratch holders dir, and is read through the attach path a
@@ -27,15 +24,11 @@
 // (snapshot painted, `term.attach` from its seq, `term.output` painted from
 // the rendered seq on); the key goes in as `term.write`.
 //
-// tmux reads go through tmuxStream.js the way terminals.js does for a tmux
-// pane (the repaint key goes back to the client). Holder reads go to
-// xterm.write as they are, as terminals.js does for a holder pane once #50
-// stops routing holder panes through tmuxStream; the same reads are also
-// put through tmuxStream.js into a second xterm, for the table's last
-// column: what the older routing would have made of them. Into the vendored
-// xterm.js; what `term.write` is handed is the second boundary.
+// Reads go to xterm.write as they are, as terminals.js does for every pane:
+// into the vendored xterm.js; what `term.write` is handed is the second
+// boundary.
 //
-// A backend is a function (fixturePath, { onChunk(bytes, send), onStatusRows(n) })
+// A backend is a function (fixturePath, { onChunk(bytes, send) })
 // resolving to { version, holes? } once the fixture is done.
 
 import { createRequire } from "node:module";
@@ -43,46 +36,9 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { backendFrom, classify, createSeqMarkStrip, fixtureBytes, fixtureScript, table, DONE } from "./fidelity.js";
-import { createTmuxStream, REFRESH_KEY } from "../../ui/src/tmuxStream.js";
 
 const ROOT = resolve(import.meta.dir, "../..");
 const COLS = 80, ROWS = 24;
-
-/// The tmux backend: the capture example's JSON lines, fed to `onChunk` as
-/// they arrive. Resolves with the run's facts once the fixture is done.
-async function captureTmux(fixture, { onChunk, onStatusRows }) {
-  const proc = Bun.spawn(
-    ["cargo", "run", "-q", "--manifest-path", join(ROOT, "src-tauri/Cargo.toml"), "-p", "hut-core",
-      "--example", "fidelity_capture", "--", fixture, DONE],
-    { stdin: "pipe", stdout: "pipe", stderr: "inherit" },
-  );
-  const send = (bytes) => {
-    proc.stdin.write(Buffer.from(bytes).toString("hex") + "\n");
-    proc.stdin.flush();
-  };
-  let meta = {}, ended = null, rest = "";
-  const dec = new TextDecoder();
-  for await (const part of proc.stdout) {
-    rest += dec.decode(part, { stream: true });
-    let nl;
-    while ((nl = rest.indexOf("\n")) >= 0) {
-      const line = rest.slice(0, nl);
-      rest = rest.slice(nl + 1);
-      if (!line.trim()) continue;
-      const msg = JSON.parse(line);
-      if (msg.chunk) await onChunk(new Uint8Array(msg.chunk), send);
-      else if ("tmux" in msg) {
-        meta = msg;
-        onStatusRows(/^set -g status on$/m.test(msg.conf ?? "") ? 1 : 0);
-      }
-      else if ("end" in msg) ended = msg.end;
-    }
-  }
-  proc.stdin.end();
-  const code = await proc.exited;
-  if (code !== 0 || !ended) throw new Error(`fidelity_capture exited ${code}${ended === false ? " (the fixture never finished)" : ""}`);
-  return { version: `tmux ${meta.tmux}` };
-}
 
 /// The holder backend: `hut-server hold` running the fixture, read through
 /// `hut-server attach`. Resolves once the fixture's shell has exited.
@@ -196,7 +152,7 @@ async function captureHolderCap(fixture, { onChunk }) {
   return { version: `hut-server ${server}, holder protocol v1, term cap (in-process Terms)`, holes };
 }
 
-const CAPTURE = { tmux: captureTmux, "holder-attach": captureHolder, "holder-cap": captureHolderCap };
+const CAPTURE = { "holder-attach": captureHolder, "holder-cap": captureHolderCap };
 
 async function main() {
   const backend = backendFrom();
@@ -206,38 +162,18 @@ async function main() {
   })();
   const require = createRequire(import.meta.url);
   const { Terminal } = require("../../ui/vendor/xterm/xterm.js");
-  const newTerm = () => new Terminal({ cols: COLS, rows: ROWS, allowProposedApi: true, scrollback: 10000 });
-  const term = newTerm();
-  // A holder pane bypasses tmuxStream (#50); this second terminal shows
-  // what routing it through tmuxStream anyway would hand xterm.
-  const holder = backend !== "tmux";
-  const shadow = holder ? newTerm() : null;
+  const term = new Terminal({ cols: COLS, rows: ROWS, allowProposedApi: true, scrollback: 10000 });
 
-  const client = [], written = [], viaStream = [];
-  let statusRows = 1; // render_conf's default, until the backend's config says
-  let sendKey = null, refreshes = 0;
-  const streamFor = (onRefresh) => createTmuxStream({ rows: () => term.rows, statusRows: () => statusRows, onRefresh });
-  // tmux's repaint key goes back to the client; the shadow only counts
-  // them (in a holder pane the key would be typed into the shell).
-  const stream = holder ? null : streamFor(() => sendKey?.(new TextEncoder().encode(REFRESH_KEY)));
-  const shadowStream = holder ? streamFor(() => refreshes++) : null;
+  const client = [], written = [];
   const dir = mkdtempSync(join(tmpdir(), "hut-fidelity-"));
   try {
     const fixture = join(dir, "fixture.sh");
     writeFileSync(fixture, fixtureScript());
     const facts = await CAPTURE[backend](fixture, {
-      onStatusRows: (n) => (statusRows = n),
-      onChunk: async (bytes, send) => {
-        sendKey = send;
+      onChunk: async (bytes) => {
         client.push(bytes);
-        const out = stream ? stream.feed(bytes) : bytes;
-        written.push(out);
-        await new Promise((r) => term.write(out, r));
-        if (shadow) {
-          const via = shadowStream.feed(bytes);
-          viaStream.push(via);
-          await new Promise((r) => shadow.write(via, r));
-        }
+        written.push(bytes);
+        await new Promise((r) => term.write(bytes, r));
       },
     });
     const join_ = (parts) => Buffer.concat(parts.map((p) => Buffer.from(p)));
@@ -250,18 +186,14 @@ async function main() {
       {
         client: classify(join_(client)),
         written: classify(join_(written), { lines: rowsOf(term) }),
-        stream: shadow ? classify(join_(viaStream), { lines: rowsOf(shadow) }) : undefined,
       },
       { backend, version: facts.version, date: new Date().toISOString().slice(0, 10) },
     );
-    if (holder) {
-      // Byte-identical as a whole, not only probe by probe: everything the
-      // fixture printed (each \n a \r\n, the pty's onlcr), in one run.
-      const want = Buffer.from(Buffer.from(fixtureBytes()).toString("latin1").replace(/\n/g, "\r\n"), "latin1");
-      const whole = (parts) => (join_(parts).includes(want) ? "byte-identical" : "NOT byte-identical");
-      md += `\nThe fixture's ${want.length} bytes as a whole (\\n as \\r\\n): at xterm.write ${whole(written)}; through tmuxStream.js ${whole(viaStream)}.\n`;
-    }
-    if (shadow) md += `\ntmuxStream.js asked for ${refreshes} tmux repaint${refreshes === 1 ? "" : "s"} (REFRESH_KEY) on these bytes.\n`;
+    // Byte-identical as a whole, not only probe by probe: everything the
+    // fixture printed (each \n a \r\n, the pty's onlcr), in one run.
+    const want = Buffer.from(Buffer.from(fixtureBytes()).toString("latin1").replace(/\n/g, "\r\n"), "latin1");
+    const whole = (parts) => (join_(parts).includes(want) ? "byte-identical" : "NOT byte-identical");
+    md += `\nThe fixture's ${want.length} bytes as a whole (\\n as \\r\\n): at xterm.write ${whole(written)}.\n`;
     if (facts.holes?.length) md += `\nHoles the app would have repainted over with a snapshot: ${facts.holes.join("; ")}.\n`;
     process.stdout.write(md);
     if (outPath) {

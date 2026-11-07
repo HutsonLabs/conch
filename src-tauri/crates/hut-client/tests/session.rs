@@ -43,7 +43,7 @@ fn client(host: &FakeHost, caps: &[&str]) -> (Arc<RemoteClient>, Events) {
 /// The app's own `Hello` asks for every capability hut-server serves, in the
 /// app's order, and no `pty`: the server's terminal capability served only
 /// paired devices and went with them (coordinator decision 2026-09-26). It
-/// asks for `term`, which carries holder panes only (#48); a tmux pane keeps
+/// asks for `term`, which carries holder panes only (#48); a legacy pane keeps
 /// its own SSH channel.
 #[test]
 fn the_apps_hello_asks_for_every_served_cap_and_no_pty() {

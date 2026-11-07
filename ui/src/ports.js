@@ -111,10 +111,10 @@ function parsePs(lines) {
   return procs;
 }
 
-/// Shells and the multiplexers term.hut runs them under: a listener with
+/// Shells, and the multiplexer a person may run them under: a listener with
 /// one of these among its ancestors (and no agent) was started by a person
 /// at a prompt.
-export const SHELLS = new Set(["zsh", "bash", "fish", "sh", "dash", "ksh", "tcsh", "csh", "nu", "elvish", "xonsh", "tmux", "screen"]);
+export const SHELLS = new Set(["zsh", "bash", "fish", "sh", "dash", "ksh", "tcsh", "csh", "nu", "elvish", "xonsh", "screen"]);
 
 /// Who started `pid`: walk its ancestors. An agent anywhere above wins (an
 /// agent's `npm run dev` runs under a shell the agent spawned); otherwise

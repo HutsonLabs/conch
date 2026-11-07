@@ -20,26 +20,20 @@ has to guess from its bytes.
   itself, and the CLI's own TUI is simply better at it — while term.hut already
   has an excellent pane for running programs. Persistence is the tier every
   other shell gets: each shell runs under its own shell holder
-  (`hut-server hold`, the default), so a restart reattaches the live TUI —
-  no tmux needed, and none is offered at launch. Under the `tmux` backend
-  every project gets a tmux session named after its
-  folder with a window per pane, on term.hut's own server — `tmux -L hut
-  attach -t <project>` joins it from any terminal — styled to match the app
-  and tuned for agents (true colour, extended keys, OSC passthrough, a 10 ms
-  escape delay). That holds for remote anchors too — a host with `tmux` on it
-  keeps its shells and their jobs across a restart, the server simply being on
-  the far side of the SSH connection. Remote window names carry the id of the
-  term.hut that minted them, so two machines sharing a host never reap each
-  other's shells. `terminal.backend` (Settings ▸ Terminal ▸ Persistent
-  shells ▸ Backend) picks what keeps them: `holder`, the default, which runs
-  each shell under its own `hut-server hold` on the machine or host it lives
-  on (no tmux needed; on a host, `hut-server attach <pane>` over a plain
-  `ssh -t` joins one from any terminal and `hut-server holders` lists them),
-  or `tmux`, kept for whoever chose it until holders replace it. A pane keeps
-  the backend it was made in: shells already running in tmux when holders
-  became the default run on there as legacy — Shell sessions marks them
-  "legacy (tmux)" — until they end, and the next shell is a holder. On the
-  phone and iPad persistent shells stay on tmux. Closing
+  (`hut-server hold`, run as term.hut's own binary), so a restart reattaches
+  the live TUI — nothing to install. That holds for remote anchors too, on
+  the phone and iPad as well as the Mac: the host's hut-server (installed
+  over SSH on first use, SHA-checked) holds its shells, so they and their
+  jobs survive a restart, the holder simply being on the far side of the SSH
+  connection; `hut-server attach <pane>` over a plain `ssh -t` joins one from
+  any terminal and `hut-server holders` lists them. A host the server can't
+  be installed on gets plain shells, with their scrollback replayed. Pane
+  names carry the id of the term.hut that minted them, so two machines
+  sharing a host never reap each other's shells. Shells that were running in
+  term.hut's tmux server (`tmux -L hut`, the backend before holders) when it
+  was upgraded run on there as legacy: Shell sessions marks them "legacy
+  (tmux)", a tab still attaches to one (as plain output) and Stop ends it;
+  when one ends, its pane's next shell is a holder. Closing
   the last tab ends its shell if it sits at a prompt
   (Settings › Terminal › Persistent shells); other shells — parked projects,
   agents — run on. **Shell sessions** (⌘⇧U, or the idle count on the
@@ -169,21 +163,10 @@ evicted first, and drops any single image over 2^23 pixels (8.4 MP, a
 full-resolution 16" Retina screenshot), so a runaway `cat` of a huge PNG
 can't bloat the webview. *Settings ▸ Terminal ▸ Inline images* turns it off.
 
-Under tmux (persistent shells) what works depends on the protocol:
-
-- **Sixel works properly** with a tmux built with sixel support (3.4+;
-  Homebrew's is): tmux learns from the terminal's DA1 reply that it can draw
-  sixel, keeps the image in the pane, and redraws it on a reattach. term.hut
-  puts the pane's pixel size on the PTY from the spawn on, which tmux needs
-  to draw the image at its real size — tmux reads it once, as it attaches.
-  A tmux built without sixel shows nothing.
-- **iTerm2 images only get through wrapped** in tmux's passthrough
-  (`allow-passthrough` is on in term.hut's tmux config, 3.3+), which iTerm2's
-  `imgcat` does by itself. tmux doesn't know the picture is there, so it is
-  gone after the next redraw or reattach, and text tmux writes after it can
-  land on top of it. Prefer sixel inside tmux.
-- **Without tmux** both protocols simply work; the saved scrollback that
-  replays after a restart is text only.
+Both protocols work in persistent shells as in plain ones: a shell holder
+passes the bytes through untouched. The saved scrollback that replays after
+a restart is text only, and a holder's reattach repaints the screen as text,
+so an image doesn't survive a restart.
 
 The Kitty graphics protocol isn't supported: the addon has no parser for it.
 
@@ -290,8 +273,8 @@ branch, then ahead/behind and line changes.
   General ▸ Remote) installs somewhere else when the home directory is mounted `noexec`.
 - **Terminals don't need it.** SSH terminals use their own channel, never the
   server's daemon, so they still work when it is down. Use one to fix the
-  host. With holders the channel runs `hut-server attach <pane>` (else tmux
-  attach); over a plain `ssh -t` it joins the same shell from any terminal.
+  host. The channel runs `hut-server attach <pane>`; over a plain `ssh -t`
+  it joins the same shell from any terminal.
 - **When it fails,** term.hut retries on its own first, then shows one message
   per workspace with buttons (Retry, Reinstall server, Copy diagnostics, …).
   `th remote doctor <host>` checks each stage of the connection from the

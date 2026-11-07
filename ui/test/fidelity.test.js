@@ -1,7 +1,7 @@
 // Pins the escape-fidelity harness's pure half (scripts/fidelity/fidelity.js,
 // Spaces #38, holder backend #45, both holder paths #51): the backend switch, attach's seq-mark strip, the fixture's bytes, and the verdicts —
 // passed through / rewritten / dropped — it gives each probe. Fast and
-// offline: no tmux, no cargo. The live run is `bun scripts/fidelity/run.js`.
+// offline: no holder, no cargo. (The tmux backend went in #52.) The live run is `bun scripts/fidelity/run.js`.
 import { test, expect } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
@@ -10,7 +10,6 @@ import { join } from "node:path";
 import {
   PROBES, BURST_LINES, backendFrom, createSeqMarkStrip, fixtureBytes, fixtureScript, classify, table, show,
 } from "../../scripts/fidelity/fidelity.js";
-import { ALT_MARK } from "../src/tmuxStream.js";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -27,14 +26,15 @@ const cat = (...parts) => {
 const verdicts = (rows) => Object.fromEntries(rows.map((r) => [r.name, r.verdict]));
 const burstLines = (n = BURST_LINES) => Array.from({ length: n }, (_, i) => `fid-line-${String(i + 1).padStart(3, "0")}`);
 
-test("the backend is an explicit option: tmux by default, or a holder path, nothing else", () => {
-  expect(backendFrom({})).toBe("tmux");
-  expect(backendFrom({ HUT_FIDELITY_BACKEND: "tmux" })).toBe("tmux");
+test("the backend is an explicit option: holder-attach by default, or holder-cap, nothing else", () => {
+  expect(backendFrom({})).toBe("holder-attach");
   expect(backendFrom({ HUT_FIDELITY_BACKEND: "holder-attach" })).toBe("holder-attach");
   expect(backendFrom({ HUT_FIDELITY_BACKEND: "holder-cap" })).toBe("holder-cap");
   // #45's name for the attach path still works.
   expect(backendFrom({ HUT_FIDELITY_BACKEND: " holder " })).toBe("holder-attach");
-  expect(() => backendFrom({ HUT_FIDELITY_BACKEND: "screen" })).toThrow(/tmux\|holder-attach\|holder-cap\|holder/);
+  expect(() => backendFrom({ HUT_FIDELITY_BACKEND: "screen" })).toThrow(/holder-attach\|holder-cap\|holder/);
+  // The retired backend is just another unknown name.
+  expect(() => backendFrom({ HUT_FIDELITY_BACKEND: "tmux" })).toThrow();
 });
 
 test("holder: attach's seq marks come out, split or whole, and nothing else does", () => {
@@ -128,9 +128,6 @@ test("the burst: every line in xterm's buffer passes, missing ones drop", () => 
   const r = classify(bytes, { lines: some }).find((x) => x.name === "burst");
   expect(r.verdict).toBe("dropped");
   expect(r.seen).toMatch(/150 of 300/);
-  // The stream layer's mark where tmux skipped lines is counted.
-  const marked = cat(bytes, enc.encode("\x1b]7769;\x07"));
-  expect(classify(marked, { lines: some }).find((x) => x.name === "burst").seen).toMatch(/1 skipped-lines mark \(OSC 7769\)/);
 });
 
 test("the burst arrives in order or it is rewritten", () => {
@@ -138,13 +135,15 @@ test("the burst arrives in order or it is rewritten", () => {
   expect(r.verdict).toBe("rewritten");
 });
 
-test("alt screen through a title mark: rewritten in the client's bytes, passed after the stream layer", () => {
-  // What tmux sends for ?1049h under render_conf (smcup@): a marked title.
+test("alt screen said any other way than its modes is dropped", () => {
   const full = dec.decode(fixtureBytes());
-  const client = full.replace("\x1b[?1049h", `\x1b]2;${ALT_MARK}sh\x07`).replace("\x1b[?1049l", "\x1b]2;sh\x07");
+  const client = full.replace("\x1b[?1049h", "\x1b]2;sh\x07").replace("\x1b[?1049l", "\x1b]2;sh\x07");
   const v = verdicts(classify(enc.encode(client), { lines: burstLines() }));
-  expect(v["alt-enter"]).toBe("rewritten");
-  expect(v["alt-leave"]).toBe("rewritten");
+  expect(v["alt-enter"]).toBe("dropped");
+  expect(v["alt-leave"]).toBe("dropped");
+  // ?1047 is the same screen's older spelling.
+  const older = full.replace("\x1b[?1049h", "\x1b[?1047h");
+  expect(verdicts(classify(enc.encode(older), { lines: burstLines() }))["alt-enter"]).toBe("rewritten");
 });
 
 test("show() makes bytes readable and short", () => {
@@ -155,19 +154,15 @@ test("show() makes bytes readable and short", () => {
 
 test("the table has a row per probe and both boundaries", () => {
   const rows = classify(fixtureBytes(), { lines: burstLines() });
-  const md = table({ client: rows, written: rows }, { backend: "tmux", version: "tmux 3.7c" });
+  const md = table({ client: rows, written: rows }, { backend: "holder-attach", version: "hut-server 26.11.4" });
   expect(md).toContain("| Probe |");
   for (const p of PROBES) expect(md).toContain(p.label);
   expect(md).toMatch(/passed through: \d+ · rewritten: \d+ · dropped: \d+/);
 });
 
-test("the table can carry a tmuxStream column beside the real path", () => {
+test("the table has the two boundaries' columns, nothing more", () => {
   const rows = classify(fixtureBytes(), { lines: burstLines() });
-  const via = rows.map((r) => (r.name === "osc9" ? { ...r, verdict: "dropped", seen: "—" } : r));
-  const md = table({ client: rows, written: rows, stream: via }, { backend: "holder-cap" });
-  expect(md).toContain("| Through tmuxStream.js |");
-  expect(md).toContain("Through tmuxStream.js instead — passed through: 13 · rewritten: 0 · dropped: 1");
-  expect(md).toMatch(/\| OSC 9 message \(iTerm2\) .*\| passed through — .* \| dropped \|\n/);
-  // Without it, the baseline's four columns.
-  expect(table({ client: rows, written: rows }, { backend: "tmux" })).not.toContain("tmuxStream");
+  const md = table({ client: rows, written: rows }, { backend: "holder-cap" });
+  expect(md).toContain("| Probe | Sent | Backend's client output | At xterm.write |\n");
+  expect(md).not.toContain("Through");
 });

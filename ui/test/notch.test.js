@@ -1,9 +1,8 @@
 // The notch (src/notchModel.js): the collapsed bar, when the overlay is up,
-// and how an ask reads; and an SSH host's sessions matched to its windows
-// (agentSessions.js matchRemote), which the notch and the Sessions cards share.
+// and how an ask reads; and the cards it shares with the Sessions view.
 import { test, expect } from "bun:test";
 import { askVerb, askWhere, baseName, cardLine, collapsedWidth, countOf, expandedWidth, glyphOf, shouldShow } from "../src/notchModel.js";
-import { matchRemote, sessionCards } from "../src/agentSessions.js";
+import { sessionCards } from "../src/agentSessions.js";
 
 const card = (status, extra = {}) => ({ id: status, name: status, status, host: "Local", hostKey: "", ...extra });
 
@@ -50,21 +49,10 @@ test("the bar fits the notch, with room for the glyph and the count", () => {
   expect(expandedWidth({ hasNotch: true, notchWidth: 185 })).toBe(420);
 });
 
-test("an SSH host's window is matched to the session the CLI recorded in it", () => {
-  const here = { sessionId: "a", tmux: "proj-1:@3.%7", cwd: "/srv/app/sub", repo: "/srv/app", updatedAt: 5 };
-  const otherServer = { sessionId: "b", tmux: "0:@3.%0", cwd: "/home/u/else", updatedAt: 9 };
-  const otherWindow = { sessionId: "c", tmux: "proj-1:@30.%1", cwd: "/srv/app", updatedAt: 9 };
-  const state = { sessions: [otherServer, here, otherWindow], panes: [] };
-  expect(matchRemote({ window: "@3", cwd: "/srv/app" }, state)).toBe(here);
-  expect(matchRemote({ window: "@4", cwd: "/srv/app" }, state)).toBe(null);
-  expect(matchRemote({ window: "@3", cwd: "/srv/app" }, null)).toBe(null);
-});
-
-test("cards read each host's own Claude state", () => {
+test("an SSH host's cards go unmatched to Claude state: its panes aren't in this process tree", () => {
   const conn = { host: "b", user: "u", port: 22 };
-  const hosts = [{ conn, sessions: [{ session: "hut_x", window: "@3", project: "app", command: "claude", cwd: "/srv/app", title: "✳ Fix it" }] }];
-  const claude = new Map([["u@b", { sessions: [{ sessionId: "s9", tmux: "p:@3.%1", cwd: "/srv/app", status: "busy", workflows: [], shells: [] }], panes: [] }]]);
+  const hosts = [{ conn, sessions: [{ session: "hut_x", window: "@h3", project: "app", command: "claude", cwd: "/srv/app", title: "✳ Fix it" }] }];
+  const claude = new Map([["u@b", { sessions: [{ sessionId: "s9", cwd: "/srv/app", status: "busy", workflows: [], shells: [] }], panes: [] }]]);
   const [c] = sessionCards(hosts, new Map(), new Map(), () => "u@b", () => "b", 0, claude);
-  expect(c.claudeId).toBe("s9");
-  expect(c.status).toBe("working");
+  expect(c.claudeId).toBe(null);
 });

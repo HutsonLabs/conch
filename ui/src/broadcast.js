@@ -5,11 +5,8 @@
 // terminals.js does the fan-out (one pty_write per target, so a local shell
 // and an SSH one are the same case) and paints the banner and outlines.
 //
-// Why not tmux's synchronize-panes: each term.hut pane is its own tmux
-// *window* with its own client pty (shellPersist.js), and synchronize-panes
-// works on the panes of one window — there is nothing for it to synchronize.
-// And a pane with no tmux behind it (a host without it, a Flatpak) would need
-// the fan-out anyway. One path for every pane is the one that gets tested.
+// Each term.hut pane is its own shell (a holder's, or a plain one), so the
+// fan-out is ours: one path for every pane is the one that gets tested.
 //
 // The risk the whole design answers is typing into the wrong place, so the
 // rules lean one way:

@@ -79,7 +79,6 @@ import { ensureFontLoaded, loadBundledFonts } from "./fontloader.js";
 import { openSettings } from "./settingsModal.js";
 import { initRemoteUi } from "./remoteUi.js";
 import { syncShellIntegration } from "./shellIntegration.js";
-import { syncTerminalBackend } from "./terminalBackend.js";
 import { initQuickTerminal } from "./quickSync.js";
 import { initNotch } from "./notchSync.js";
 import { applyTheme, resolveTheme, loadCatalog } from "./themes.js";
@@ -464,14 +463,6 @@ async function bootstrap() {
         if ("shellIntegration" in changed) fn();
       }),
     }).ready;
-    // And which backend holds the persistent ones (terminal.backend).
-    await syncTerminalBackend({
-      invoke,
-      backend: () => settings()["terminal.backend"],
-      onChange: (fn) => onSettingsChange((changed) => {
-        if ("terminal.backend" in changed) fn();
-      }),
-    }).ready;
   }
   // Async anchor listeners (setAnchor and friends) fail silently otherwise —
   // a swallowed throw there is how a workspace switch half-happens.
@@ -614,7 +605,7 @@ async function bootstrap() {
     initIpad();
   }
   await initAnchors();
-  // Files from Finder / `th <path>`, and the local tmux offer: this machine's
+  // Files from Finder / `th <path>`: this machine's
   // business, and a phone has no "this machine". termhut:// links are every
   // device's: a line link to a shell on a server follows you to the iPad
   // (paneLinkUi.js), a clone link lands on a server there. A line link needs
@@ -631,9 +622,6 @@ async function bootstrap() {
   // Open in term.hut from Spaces: a termhut:// link waiting from the browser.
   // After the opens above, for the same reason.
   initSpacesLink(linkOpts);
-
-  // No launch offer to install tmux: shell holders, the default, need none
-  // (#50; tmuxOffer.js).
 }
 
 bootstrap();

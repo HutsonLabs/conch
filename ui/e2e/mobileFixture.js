@@ -32,7 +32,7 @@ export const LOCAL_ONLY = [
   "cli_install", "cli_status", "lsp_install_probe", "lsp_install_start", "lsp_workspace_langs",
   "update_check", "update_status", "update_install", "font_faces", "serve_status",
   "quick_terminal_configure", "secure_input", "open_new_window", "ports_scan", "ports_list",
-  "take_pending_opens", "tmux_probe", "tmux_style", "tmux_list", "resolve_local_dir",
+  "take_pending_opens", "pane_list", "pane_sessions", "pane_kill", "resolve_local_dir",
 ];
 
 const dir = (name) => ({ name, isDir: true, size: null, mtime: 0 });

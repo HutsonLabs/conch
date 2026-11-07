@@ -1,18 +1,18 @@
 // The Shell sessions panel's decisions, kept pure so bun can pin them
 // (ui/test/shellSessions.test.js); shellSessionsUi.js does the DOM and the IO.
 //
-// Closing a tab or a panel only hides a shell: tmux keeps it running, every
+// Closing a tab or a panel only hides a shell: its holder keeps it running, every
 // project's, on every host — which is the point of persistence, and also how
 // a machine ends up with forty forgotten shells. The panel lists all of them
 // (shellPersist.listSessions) and stops the ones you pick. The rules here:
 // which shells are idle, what "Stop idle" and the background cleanup reach,
 // and when a Stop has to ask.
 import { isQuickSession } from "./shellKeys.js";
-import { isHolderWindow } from "./paneRoute.js";
+import { isLegacyWindow } from "./legacyTmux.js";
 
 /// Foreground programs that mean "a shell at its prompt": nothing would be
-/// lost by stopping it beyond the shell itself. tmux reports a login shell
-/// as `-zsh` on some systems, and a path on others.
+/// lost by stopping it beyond the shell itself. A listing may report a login
+/// shell as `-zsh` on some systems, and a path on others.
 const SHELLS = new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "mksh", "tcsh", "csh", "nu", "pwsh", "elvish", "xonsh"]);
 
 export function shellName(command) {
@@ -21,21 +21,21 @@ export function shellName(command) {
 }
 
 /// Is this shell sitting at a prompt (or already dead)? An unknown command
-/// (an older tmux that left it blank) is not idle: when in doubt, ask.
+/// (a listing that left it blank) is not idle: when in doubt, ask.
 export const isIdle = (s) => !!s && (s.dead || SHELLS.has(shellName(s.command)));
 
 /// The panel's rows: one per shell, grouped by host then project (local
 /// first, then hosts in the order given; projects and shells alphabetical),
 /// each with the tab it is open in, if any.
 ///
-///   hosts    listSessions(): `[{ conn, sessions: [TmuxSession] }]`
-///   open     terminals.tmuxPanes(): `connKey|session` → `{ termId, title, live }`
+///   hosts    listSessions(): `[{ conn, sessions: [PaneSession] }]`
+///   open     terminals.persistentPanes(): `connKey|session` → `{ termId, title, live }`
 ///   keyOf    anchors.connKey, for a conn (null → "")
 ///   labelOf  conn → the host's label ("this Mac" for null is the caller's)
-///   holders  new panes go to shell holders here (shellPersist.js holdersOn):
-///            a shell still in a tmux window is then `legacy` — it runs on
-///            until it ends, and the panel says "legacy (tmux)" (#50)
-export function sessionRows(hosts, open, keyOf, labelOf, { holders = false } = {}) {
+///
+/// A shell that is not in a holder is `legacy`: still in its tmux window from
+/// before the upgrade, running on until it ends (legacyTmux.js).
+export function sessionRows(hosts, open, keyOf, labelOf) {
   const rows = [];
   for (const { conn, sessions } of hosts ?? []) {
     const hostKey = conn ? keyOf(conn) : "";
@@ -51,7 +51,7 @@ export function sessionRows(hosts, open, keyOf, labelOf, { holders = false } = {
         host,
         tab: open?.get(`${hostKey}|${s.session}`) ?? null,
         idle: isIdle(s),
-        legacy: holders && !isHolderWindow(s.window),
+        legacy: isLegacyWindow(s.window),
       });
     }
   }
@@ -66,7 +66,7 @@ export const groupOf = (r) => (r.hostKey ? `${r.project} · ${r.host}` : r.proje
 /// "idle" count when no threshold applies.
 export const idleTargets = (rows) => rows.filter((r) => r.idle && !r.tab && !(r.clients > 0));
 
-/// Seconds since a shell last printed anything, or null where tmux doesn't
+/// Seconds since a shell last printed anything, or null where the listing doesn't
 /// say (an SSH host's rows).
 export const quietSecs = (r, nowMs) => (r.activity == null ? null : Math.max(0, nowMs / 1000 - r.activity));
 
@@ -88,7 +88,7 @@ export const rowKey = (r) => `${r.hostKey}|${r.session}`;
 ///   * an agent whose card says finished or idle (`agents`: rowKey → card
 ///     status; an agent with no card yet counts as busy);
 ///   * a shell whose program already exited.
-/// Never one another client is watching (a tmux attach from a terminal,
+/// Never one another client is watching (an attach from a terminal,
 /// another window), and never a quick-terminal shell, which is meant to be
 /// there when the hotkey is pressed. An SSH host's rows carry no activity
 /// time, so there only a shell at its prompt that no tab shows qualifies.
@@ -182,13 +182,13 @@ export function projectStopPrompt(targets, label) {
   const open = targets.filter((r) => r.tab).length;
   return {
     title: `Stop ${label}'s ${n === 1 ? "shell" : `${n} shells`}?`,
-    body: `This ends ${n === 1 ? "it" : "every one of them"} in tmux.${what}`
+    body: `This ends ${n === 1 ? "it" : "every one of them"}.${what}`
       + (open ? ` ${open === 1 ? "A tab showing one says" : `${open} tabs showing them say`} it exited.` : ""),
     confirmLabel: n === 1 ? "Stop" : `Stop ${n}`,
   };
 }
 
-/// "idle 5m" / "idle 3h" / "idle 2d" from tmux's last-activity seconds, or ""
+/// "idle 5m" / "idle 3h" / "idle 2d" from the last-activity seconds, or ""
 /// when unknown (a remote host) or under a minute.
 export function idleFor(activitySecs, nowMs) {
   if (activitySecs == null) return "";

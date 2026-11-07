@@ -21,7 +21,7 @@
 //    steps for a clone onto an SSH server ("Onto a server" below): the key
 //    posted is the server's own, and every git step runs there, over the
 //    app's pooled SSH connection (`SshManager::exec`, as host_facts and the
-//    remote tmux probe reach a host). The iPad has no local machine, so this
+//    remote holders probe reach a host). The iPad has no local machine, so this
 //    is its only way; the desktop offers it beside "This Mac".
 //
 // The frontend (ui/src/spacesLinkUi.js) shows one sheet — where the clone

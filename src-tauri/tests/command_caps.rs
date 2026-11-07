@@ -191,8 +191,8 @@ fn every_conn_command_runs_on_its_workspace_session_over_ssh() {
 
 #[test]
 fn ssh_terminals_stay_on_their_ssh_channel() {
-    // The plan's one exception ("SSH terminals keep today's
-    // tmux-over-SSH-channel path, as Zed does"), asserted by name so it
+    // The plan's one exception ("SSH terminals keep their own SSH channel,
+    // as Zed does"), asserted by name so it
     // can't widen or vanish unnoticed.
     let terminals: Vec<&str> =
         command_caps().iter().filter(|c| c.route == Route::SshTerminal).map(|c| c.name).collect();
@@ -255,12 +255,9 @@ fn an_ssh_conn_on_a_command_the_server_does_not_serve_stays_in_the_app() {
 /// in the native window (dispatch refuses it to browsers), beside the SSH
 /// terminals it keeps alive.
 const UI_CONN_NOT_DISPATCHED: &[(&str, &str)] = &[
-    ("tmux_probe_remote", "SSH shell persistence, native window only, over the host's SSH channel"),
     ("holders_probe_remote", "SSH shell persistence in holders, native window only, over the host's SSH channel"),
-    ("tmux_list_remote", "SSH shell persistence, native window only, over the host's SSH channel"),
-    ("tmux_kill_remote", "SSH shell persistence, native window only, over the host's SSH channel"),
-    ("tmux_style_remote", "SSH shell persistence, native window only, over the host's SSH channel"),
-    ("tmux_capture_remote", "SSH shell persistence, native window only, over the host's SSH channel"),
+    ("pane_list_remote", "SSH shell persistence, native window only, over the host's SSH channel"),
+    ("pane_kill_remote", "SSH shell persistence, native window only, over the host's SSH channel"),
     (
         "spaces_server_redeem",
         "Open in term.hut onto a server, native window only: the server's key over its pooled SSH connection, before any project is open there",
@@ -360,7 +357,7 @@ fn ui_conn_commands() -> BTreeSet<String> {
 #[test]
 fn every_command_the_ui_sends_with_a_conn_is_routed_by_the_cap_table() {
     let ui = ui_conn_commands();
-    for cmd in ["fs_list", "fs_write_text", "git_status", "tmux_list_remote"] {
+    for cmd in ["fs_list", "fs_write_text", "git_status", "pane_list_remote"] {
         assert!(ui.contains(cmd), "the ui scan missed {cmd}; found {ui:?}");
     }
     let dispatched = conn_commands(DISPATCH);

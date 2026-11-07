@@ -56,7 +56,7 @@ pub enum CoreError {
     /// "bad agent id: …", "bad session name: …".
     Invalid(String),
     /// A program this needs isn't installed; carries its name:
-    /// "tmux is not installed".
+    /// "<tool> is not installed".
     NotInstalled(String),
     /// A language server that couldn't start or answer; carries the reason,
     /// e.g. "rust-analyzer not found", "server exited before answering

@@ -13,7 +13,7 @@
 //!   state file no longer reports a sync port. The document itself stays:
 //!   `--workspace` loads and watches it as before.
 //! - **hut-server's `pty` capability.** It served paired devices' terminals.
-//!   An SSH workspace's terminals keep their own SSH channel (tmux over SSH),
+//!   An SSH workspace's terminals keep their own SSH channel (holders over SSH),
 //!   as Zed's are separate SSH sessions, so the server serves no terminal
 //!   and advertises no `pty` (hut-proto's caps tests, hut-server's handler
 //!   tests, hut-client's hello test). `hut_core::pty` stays: the app's own
@@ -141,7 +141,7 @@ fn the_app_asks_no_server_for_a_pty() {
 
 #[test]
 fn the_app_keeps_its_own_terminals_on_hut_core_pty() {
-    // Local shells (and an SSH workspace's tmux-over-SSH ones) run on it.
+    // The pane names and rows (check_session, PaneSession) live there.
     assert!(read("src/shells.rs").contains("hut_core::pty"), "src/shells.rs no longer uses hut_core::pty");
     assert!(root().join("crates/hut-core/src/pty.rs").exists(), "hut_core::pty is gone");
 }

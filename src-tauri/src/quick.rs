@@ -7,8 +7,8 @@
 // app — labelled `quick`. It is built on the first press and only ever hidden
 // after that, so the shell in it stays attached between presses. What makes it
 // survive more than that is the tier every other shell already has: the page
-// attaches to a dedicated tmux window per project (`hut_quick_<project>`, see
-// ui/src/shellKeys.js quickSession) on the `-L hut` server, so a restart, or a
+// attaches to a dedicated persistent shell per project (`hut_quick_<project>`,
+// see ui/src/shellKeys.js quickSession) in a shell holder, so a restart, or a
 // press after switching projects and back, finds the same shell with its
 // scrollback and jobs.
 //
@@ -192,8 +192,8 @@ pub fn quick_terminal_configure(
         None if enabled => {
             build(&app);
         }
-        // Off: the window goes, and with it the tmux client in it. The tmux
-        // window stays, for when it's switched back on.
+        // Off: the window goes, and with it its attach. The shell stays in
+        // its holder, for when it's switched back on.
         Some(w) if !enabled => {
             let _ = w.destroy();
         }

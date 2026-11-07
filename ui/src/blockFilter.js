@@ -27,7 +27,7 @@ export function logicalLines(rows, first = 0) {
 }
 
 /// The lines of `text` with no rows to go back to (a block whose exact text
-/// came from tmux's history, not the screen).
+/// came from elsewhere than the screen).
 export const textLines = (text) => String(text ?? "").split("\n").map((t) => ({ text: t, row: null }));
 
 /// Filter `lines` by `query`. Options are the find bar's toggles (findBar.js)

@@ -45,7 +45,7 @@ import { createSpawnGate } from "./spawnGate.js";
 import { createCmdSpans } from "./cmdSpans.js";
 import { fmtDur, agentMessage, createDoneQueue, AGENT_LINES, AGENT_CHARS } from "./blocks.js";
 import { createBlockView } from "./blockView.js";
-import { logicalLines, textLines } from "./blockFilter.js";
+import { logicalLines } from "./blockFilter.js";
 import { openBlockFilter } from "./blockFilterUi.js";
 import { outputName } from "./cmdHistory.js";
 import { noteOutput, noteEnter, forgetShell, openTermLink } from "./portsUi.js";
@@ -58,11 +58,6 @@ import { BLOCK_LINES, BLOCK_CHARS, tailLines } from "./termAsk.js";
 import { cleanTitle } from "./termTitle.js";
 import { makeLabel, labelledTitle, editValue, packLabels, unpackLabel } from "./tabLabel.js";
 import { makeResizeGate } from "./ptyResize.js";
-import {
-  createTmuxStream, createTmuxSync, splitTitle, exactOutput, resizeLikeTmux, repaintedAway, REFRESH_KEY, CLAIM_KEY,
-  COPY_MODE_KEY, DROP_OSC,
-  DROPPED_NOTE, HISTORY_LIMIT as TMUX_HISTORY_LIMIT,
-} from "./tmuxStream.js";
 import { createLinkWatch, linkCopy } from "./linkWatch.js";
 import { connLabel } from "./hostPaths.js";
 import { connKey } from "./anchors.js";
@@ -74,7 +69,6 @@ import { showMenu } from "./menu.js";
 import { settings, termFontPx, monoStack, onSettingsChange } from "./settings.js";
 import { planSwitch, planCapChange, planRemove } from "./anchorRetain.js";
 import { terminalTheme } from "./theme.js";
-import { tmuxStyle } from "./tmuxStyle.js";
 import { needsConfirm } from "./pasteGate.js";
 import { confirmPaste } from "./pasteConfirm.js";
 import {
@@ -101,9 +95,7 @@ import {
 import {
   initShellPersistence, shellsReady, hostReady, sessionFor, projectFor, wasLiveAtBoot,
   loadSnapshot, saveSnapshot, dropShell, resetSession, myInstallId,
-  holdersOn, inLegacyTmux, forgetLegacyTmux, noteWindows,
 } from "./shellPersist.js";
-import { paneBackend, viaTmux } from "./paneRoute.js";
 
 const MAX_SHELLS = 12; // a soft ceiling on shells (tabs + splits together)
 const GAP = 6; // px between splits — the visual gap doubles as the drag target
@@ -297,7 +289,7 @@ async function copyShown(text) {
   if (await copyText(text)) toast(copySummary(text), "ok", 2200);
 }
 
-/// A program's OSC 52 copy (vim "+y, a tmux copy-mode yank, Claude Code). It
+/// A program's OSC 52 copy (vim "+y, Claude Code). It
 /// lands outside any gesture, so it goes the native way; a browser that
 /// refuses gets a toast to click, which is a gesture.
 async function copyFromProgram(text) {
@@ -366,7 +358,7 @@ let hostResize = null;
 
 /// A new font size (or face) can land on the same cols x rows with a
 /// different cell, and then term.onResize never fires — the PTY would keep
-/// the old ws_xpixel/ws_ypixel, and tmux would scale sixels for the old
+/// the old ws_xpixel/ws_ypixel, and a program would scale sixels for the old
 /// cell. So every fit also compares the pixel size with what the PTY was
 /// last told (pane.ptyPx) and, when only that moved, sends the same grid
 /// through the resize gate. Nothing before the spawn (pty_spawn carries it),
@@ -381,31 +373,6 @@ function pushPixels(pane) {
 
 const isVisible = () =>
   document.body.dataset.terminal === "on" && stackEl().clientHeight > 0;
-
-// --- Whose size a tmux window takes ---
-// The desktop and the phone attach the same project's windows. tmux sizes a
-// window to the client used last (window-size latest), and a phone beside a
-// desktop attaches ignore-size so merely connecting reflows nothing. Using
-// one is what claims it: CLAIM_KEY (user-keys[92]) makes this client the
-// latest and lifts its ignore-size, so a TUI in the pane (Claude Code)
-// redraws at this screen's width — the phone's while you hold the phone,
-// the desktop's again once its window has the focus.
-const CLAIM_GAP_MS = 1000;
-function claim(pane) {
-  if (!viaTmux(pane) || !pane.tmuxUp) return;
-  const now = Date.now();
-  if (now - (pane.claimedAt ?? 0) < CLAIM_GAP_MS) return;
-  pane.claimedAt = now;
-  invoke("pty_write", { termId: pane.id, data: CLAIM_KEY }).catch(() => {});
-}
-
-/// Claim the windows of the tab in front (see claim). The desktop calls it
-/// on a window focus or a tab switch; the phone also when its terminal view
-/// comes up or is touched.
-export function claimSize() {
-  if (!active || document.hidden || !isVisible()) return;
-  for (const p of active.panes.values()) claim(p);
-}
 
 // --- Secure keyboard entry (secureInput.js) ---
 // On while the shell with the keyboard sits at a password prompt — or, from
@@ -769,16 +736,6 @@ function makePane(tab, { id, n }) {
     // drew. The command-block chips (blockView.js) are decorations too.
     allowProposedApi: true,
   });
-  // A tmux client's screen is resized the way tmux resizes the pane behind
-  // it (tmuxStream.js resizeLikeTmux), so its repaint lands on its markers.
-  const plainResize = term.resize.bind(term);
-  term.resize = (cols, rows) =>
-    viaTmux(pane)
-      ? resizeLikeTmux(term, plainResize, cols, rows, {
-        statusRows: tmuxStatusRows(), known: pane.tmuxSync.known, more: pane.tmuxSync.more,
-        onOverwrite: (from, to) => tmuxOverwritten(pane, from, to),
-      })
-      : plainResize(cols, rows);
   const fit = new FitAddon();
   const search = new SearchAddon(); // ⌘F, driven by find.js
   term.loadAddon(fit);
@@ -804,27 +761,10 @@ function makePane(tab, { id, n }) {
     cmdCol: 0, // cursor column when B arrived: where the prompt ends
     decos: [], // exit-badge decorations, dropped on respawn
     osc7: null, // { host, path } from the shell's last OSC 7 cwd report
-    // Persistent shells: { session, conn, backend } while one is attached
-    // (a tmux client or a shell holder, paneRoute.js), else null; only a
-    // tmux client's (viaTmux) goes through tmuxStream.js. The client's byte
-    // filter; rows where
-    // tmux skipped lines on screen; blocks' exact output fetched from
-    // tmux's history because of them (span id -> text, or null: unplaceable);
-    // how much of xterm's scrollback is tmux's history line for line
-    // (tmuxStream.js createTmuxSync); and finished blocks waiting their
-    // turn to be announced (doneQueue, any pane).
-    tmux: null,
-    tstream: createTmuxStream({
-      rows: () => term.rows,
-      statusRows: tmuxStatusRows,
-      onRefresh: () => {
-        if (viaTmux(pane)) invoke("pty_write", { termId: id, data: REFRESH_KEY }).catch(() => {});
-      },
-    }),
-    drops: [],
-    exact: new Map(),
-    tmuxSync: createTmuxSync(term),
-    repaint: null, // rows a resize had tmux repaint, checked for blocks painted over (checkRepaint)
+    // Persistent shells: { session, conn } while one is attached (a shell
+    // holder, or a legacy pane's tmux window), else null; and finished
+    // blocks waiting their turn to be announced (doneQueue, any pane).
+    persist: null,
     doneQueue: createDoneQueue(),
   });
   if (settings().termImages) giveImages(pane);
@@ -855,28 +795,9 @@ function makePane(tab, { id, n }) {
   // Serve-web output sequencing (dedup / gap replay / respawn epochs). The
   // webview transport sends unsequenced frames that pass straight through.
   pane.cursor = createOutputCursor({
-    // A tmux client's bytes pass through tmuxStream.js on the way in: it
-    // gives a full-screen program in the pane xterm's alternate screen and
-    // marks where tmux skipped lines. Other shells' bytes — a shell
-    // holder's included — go straight in, byte for byte.
-    write: (b) => {
-      if (!viaTmux(pane)) return pane.term.write(b);
-      pane.term.write(pane.tstream.feed(b), () => {
-        pane.tmuxSync.drawn();
-        checkRepaint(pane);
-        // The client is up. A phone attached beside a desktop starts
-        // ignore-size; in front, it takes the window's size right away.
-        if (!pane.tmuxUp) {
-          pane.tmuxUp = true;
-          if (isMobile && pane.tab === active && isVisible()) claim(pane);
-        }
-      });
-    },
-    reset: () => {
-      pane.tstream.reset();
-      pane.tmuxSync.reset();
-      pane.term.reset();
-    },
+    // Every shell's bytes go straight in, byte for byte.
+    write: (b) => pane.term.write(b),
+    reset: () => pane.term.reset(),
     fetchReplay: (fromSeq) => fetchReplay(pane, fromSeq),
   });
 
@@ -885,9 +806,7 @@ function makePane(tab, { id, n }) {
   // The raw title is kept too: its animation frame is how broadcast.js tells
   // an agent TUI from a shell.
   term.onTitleChange((raw) => {
-    // tmux flags a full-screen program in the pane on the title (see
-    // tmuxStream.js); the flag is the stream filter's, not the tab's.
-    const t = splitTitle(raw).title;
+    const t = raw;
     pane.rawTitle = t;
     setTitle(pane, tab, cleanTitle(t) || `Shell ${n}`);
     castCheckAgent(tab, pane);
@@ -925,8 +844,7 @@ function makePane(tab, { id, n }) {
     if (sel) copyShown(sel);
   });
 
-  // OSC 52 — a program setting the clipboard. tmux.conf has set-clipboard on,
-  // so a copy inside tmux (copy mode, or an app it relays) arrives here too.
+  // OSC 52 — a program setting the clipboard.
   // Writes only: a read request is refused in parseOsc52.
   term.parser.registerOscHandler(52, (data) => {
     const text = parseOsc52(data);
@@ -983,13 +901,6 @@ function makePane(tab, { id, n }) {
     );
     return true; // consume the sequence
   });
-  // Where tmuxStream.js saw tmux skip lines: the first row after the hole,
-  // which is the top of the screen the moment the capped scroll ends.
-  term.parser.registerOscHandler(DROP_OSC, () => {
-    if (viaTmux(pane)) noteDrop(pane);
-    return true;
-  });
-
   // OSC 7 — the shell reports its cwd as file://host/path on every prompt
   // (same snippet as the 133 marks). Unlike the lsof poll in session_info,
   // this works for remote shells too; titlebar.js prefers it when present.
@@ -1037,12 +948,9 @@ function makePane(tab, { id, n }) {
 
   // A BEL marks the tab until the pane is focused — Claude Code rings when it
   // finishes or wants input, and a shell waiting in a tab you aren't looking
-  // at otherwise gives no sign. Under tmux only the ringing pane's own client
-  // hears it (`bell-action current`, pty.rs render_conf). One rung while
-  // you're typing in the pane needs no mark. OSC 9/777/99 messages (below)
-  // mark it the same way and leave their text as the tab's tooltip; tmux
-  // drops those, so under it they come from the pane's tap
-  // (hut_core::osc_tap), which has tmux pass them on in this same stream.
+  // at otherwise gives no sign. One rung while you're typing in the pane
+  // needs no mark. OSC 9/777/99 messages (below) mark it the same way and
+  // leave their text as the tab's tooltip.
   const typingHere = () => document.hasFocus() && host.contains(document.activeElement);
   const attend = (msg) => {
     if (markAttention(pane, { focused: typingHere(), note: msg ? messageText(msg) : null })) renderStrip();
@@ -1129,7 +1037,7 @@ function makePane(tab, { id, n }) {
           }]
         : []),
       "-",
-      // No splits on a phone: one tmux window per tab (docs/mobile.md).
+      // No splits on a phone: one shell per tab (docs/mobile.md).
       ...(isPhone ? [] : [
         { label: "Split right (⌘D)", disabled: full, run: () => splitActive("row") },
         { label: "Split down (⌘⇧D)", disabled: full, run: () => splitActive("col") },
@@ -1145,9 +1053,6 @@ function makePane(tab, { id, n }) {
         : tab.panes.size > 1
           ? [{ label: "Broadcast input to this tab (⌘⇧I)", run: () => toggleBroadcast() }]
           : []),
-      ...(viaTmux(pane)
-        ? [{ label: "tmux history (copy mode)", run: () => openTmuxHistory(pane) }]
-        : []),
       { label: "Clear", run: () => term.clear() },
       ...(secureAvailable()
         ? [{ label: secure.manual ? "Secure keyboard entry ✓" : "Secure keyboard entry", run: () => toggleSecureInput() }]
@@ -1203,16 +1108,6 @@ function handleOsc133(pane, kind, rest) {
     // line; the column is only available now, from the live cursor — and
     // without it the "command" would include the prompt itself.
     pane.cmdCol = pane.term.buffer.active.cursorX ?? 0;
-    // Under tmux B overtakes the prompt it ends: tmux writes a passthrough
-    // the moment it reads it, and draws the prompt text read before it only
-    // afterwards. So the column is taken again once this write has been
-    // parsed, when the prompt is on screen and nothing has been typed yet.
-    if (viaTmux(pane)) {
-      const once = pane.term.onWriteParsed(() => {
-        once.dispose();
-        pane.cmdCol = pane.term.buffer.active.cursorX ?? 0;
-      });
-    }
     pane.spans.commandStart(mark);
   }
   else if (kind === "C") pane.spans.commandExec(mark, Date.now());
@@ -1226,10 +1121,7 @@ function handleOsc133(pane, kind, rest) {
       durationMs: done.durationMs ?? null, startedAt: done.startedAt, endedAt: done.endedAt,
       output: () => blockOutput(pane.id, done.id),
     };
-    // A block tmux skipped rows of finishes once its exact text is in from
-    // tmux's history, so a reader of the feed (#9) never parses the holes —
-    // and the ones after it wait their turn, so the feed stays in order.
-    pane.doneQueue.push(block, fetchExact(pane, done.id));
+    pane.doneQueue.push(block, null);
   }
 }
 
@@ -1284,213 +1176,15 @@ function rowBlank(pane, line) {
   return !row || !row.translateToString(true).trim();
 }
 
-// --- tmux's skipped lines (tmuxStream.js) ---
-// A burst of output can scroll a tmux pane faster than tmux redraws it, and
-// tmux then skips the lines in between on the outer screen; its own history
-// keeps them. The rows are marked (noteDrop), the block's text is fetched
-// from that history when it finishes (fetchExact), and whatever reads a
-// block's output prefers that text — or says the screen's copy has holes.
-
-/// Rows of a tmux client's screen that are its status line (at the bottom).
-const tmuxStatusRows = () => (tmuxStyle().status ? 1 : 0);
-
-/// The first row after a hole: the top of the screen as the capped scroll
-/// ends. Drawn as a dashed rule across it once tmux has painted text below
-/// it: a run of blank lines (`printf '\n%.0s' {1..50}`) scrolls the same
-/// way, and a hole among blank lines is nothing anyone would miss — a
-/// quiet one is only ruled if tmux's copy turns out to differ (fetchExact).
-function noteDrop(pane) {
-  const term = pane.term;
-  const buf = term.buffer.active;
-  if (buf.type !== "normal") return;
-  const mark = term.registerMarker(-buf.cursorY);
-  if (!mark) return;
-  pane.drops = pane.drops.filter((d) => !d.mark.isDisposed);
-  const drop = { mark, deco: null };
-  pane.drops.push(drop);
-  // tmux kept the lines it skipped: from here up, its history is not
-  // xterm's scrollback line for line any more (resizeLikeTmux).
-  pane.tmuxSync.skipped();
-  // tmux repaints the screen in the same write as the scroll.
-  const once = term.onWriteParsed(() => {
-    once.dispose();
-    if (!mark.isDisposed && textBelow(pane, mark.line, mark.line + term.rows - 1 - tmuxStatusRows())) ruleDrop(pane, drop);
-  });
-}
-
-/// Any row with text in [from, to]?
-function textBelow(pane, from, to) {
-  for (let l = Math.max(0, from); l <= to; l++) if (!rowBlank(pane, l)) return true;
-  return false;
-}
-
-function ruleDrop(pane, drop) {
-  if (drop.deco || drop.mark.isDisposed) return;
-  try {
-    drop.deco = pane.term.registerDecoration({ marker: drop.mark, x: 0, width: pane.term.cols, height: 1 }) ?? null;
-    drop.deco?.onRender((elm) => {
-      elm.classList.add("tmux-drop");
-      elm.title = "tmux skipped lines here — right-click ▸ tmux history for all of them";
-    });
-    if (drop.deco) pane.decos.push(drop.deco);
-  } catch {
-    // Decorations unavailable: the mark still feeds the block text.
-  }
-}
-
-/// The drops whose rows fall in (start, end]: the hole lies between a
-/// marked row and the one above it.
-function dropsWithin(pane, start, end) {
-  return pane.drops.filter(({ mark: m }) => !m.isDisposed && m.line > start && m.line <= end);
-}
-
-/// A scroll of exactly one screenful looks the same as a capped one; once
-/// tmux's copy shows nothing was missing, the marks in (start, end] go.
-function clearDrops(pane, start, end) {
-  const gone = new Set(dropsWithin(pane, start, end));
-  pane.drops = pane.drops.filter((d) => {
-    if (!gone.has(d)) return !d.mark.isDisposed;
-    d.deco?.dispose();
-    d.mark.dispose();
-    return false;
-  });
-}
-
-/// Rows of the hole-starting kind in (start, end].
-function dropsIn(pane, start, end) {
-  return dropsWithin(pane, start, end).map(({ mark: m }) => m.line);
-}
-
-/// Should [start, end]'s rows, as xterm has them, say tmux skipped some?
-/// When a hole has text after it within the range — not over blank lines.
-function noteDropped(pane, start, end) {
-  if (!viaTmux(pane)) return false;
-  return dropsWithin(pane, start, end).some(({ mark: m }) => textBelow(pane, m.line, end));
-}
-
-/// For a finished block with a hole in it: fetch the pane's text from tmux
-/// and place the block in it (tmuxStream.js exactOutput). Resolves when
-/// pane.exact has its answer, within a few seconds either way; null when the
-/// block has no hole (or no tmux), so the caller doesn't wait at all.
-///
-/// The capture is bounded (`history` lines above tmux's screen), never
-/// tmux's whole history: the block's rows above the screen, plus the lines
-/// tmux skipped — which nothing says the number of — so a first guess of a
-/// few screenfuls more, then wider while the block's head isn't in it and
-/// tmux had more to give, up to all it keeps.
-function fetchExact(pane, id) {
-  const g = viaTmux(pane) ? pane.blocks.geom(id) : null;
-  if (!g?.out || g.cmd == null) return null;
-  const holes = dropsIn(pane, g.cmd, g.out[1]);
-  if (!holes.length) return null;
-  const first = holes[0];
-  const last = holes[holes.length - 1];
-  const head = rowsLines(pane, g.cmd, first - 1);
-  const cmdLines = rowsLines(pane, g.cmd, Math.min(g.out[0], first) - 1).length;
-  const tail = rowsLines(pane, last, g.out[1]);
-  const seen = rowsLines(pane, g.out[0], g.out[1]).join("").replace(/\s+/g, "");
-  const rows = pane.term.rows;
-  const above = Math.max(0, pane.term.buffer.active.baseY - g.cmd);
-  const { session, conn } = pane.tmux;
-  const deadline = Date.now() + 4000;
-  const capture = (history) => {
-    const left = deadline - Date.now();
-    if (left <= 0) return Promise.resolve(null);
-    const ask = conn
-      ? invoke("tmux_capture_remote", { conn, session, history })
-      : invoke("tmux_capture", { session, history });
-    return Promise.race([ask.catch(() => null), new Promise((r) => setTimeout(() => r(null), left))]);
-  };
-  const place = async () => {
-    for (let want = above + rows * 4 + 500; ; want *= 8) {
-      const history = Math.min(want, TMUX_HISTORY_LIMIT);
-      const text = await capture(history);
-      if (text == null) return null;
-      const found = exactOutput({ history: text, head, cmdLines, tail, near: rows * 3 });
-      if (found != null) return found;
-      // Not in this slice, and tmux had no older lines to give.
-      if (history >= TMUX_HISTORY_LIMIT || text.split("\n").length < history) return null;
-    }
-  };
-  return place().then((text) => {
-    pane.exact.set(id, text);
-    const now = pane.blocks.geom(id);
-    if (text != null && now?.out) {
-      const lo = now.cmd ?? now.top;
-      if (text.replace(/\s+/g, "") === seen) clearDrops(pane, lo, now.out[1]);
-      // Lines really were skipped: say so where, blank screen or not.
-      else for (const d of dropsWithin(pane, lo, now.out[1])) ruleDrop(pane, d);
-    }
-    // Only the blocks still on record keep theirs.
-    if (pane.exact.size > 64) {
-      for (const k of pane.exact.keys()) if (!pane.blocks.geom(k)) pane.exact.delete(k);
-    }
-  });
-}
-
-/// A block's (or a span's) output: tmux's exact copy when one was fetched,
-/// else the rows — with a note when tmux skipped some of them.
+/// A block's (or a span's) output: its rows as text.
 function outputText(pane, id, start, end) {
-  const exact = id != null ? pane.exact.get(id) : null;
-  if (typeof exact === "string") return exact;
-  const text = rowsText(pane, start, end);
-  if (!noteDropped(pane, start, end)) return text;
-  return text ? `${text}\n${DROPPED_NOTE}` : DROPPED_NOTE;
+  return rowsText(pane, start, end);
 }
 
 /// outputText's tail-only twin, for rowsTail's readers: the same caps
-/// (termAsk.js tailLines) whichever copy it reads, the note within them.
+/// (termAsk.js tailLines).
 function outputTail(pane, id, start, end, caps) {
-  const exact = id != null ? pane.exact.get(id) : null;
-  if (typeof exact === "string") {
-    const all = exact.split("\n");
-    let i = all.length;
-    const { lines, shifted } = tailLines(() => (i > 0 ? all[--i] : null), caps);
-    return { text: lines.join("\n"), earlier: i + shifted };
-  }
-  const note = noteDropped(pane, start, end) ? DROPPED_NOTE : null;
-  const tail = rowsTail(pane, start, end, { ...caps, note });
-  if (note) tail.text = tail.text ? `${tail.text}\n${note}` : note;
-  return tail;
-}
-
-/// "tmux history": tmux's copy mode, over every line it kept — the way to
-/// the lines it skipped on screen. ↑↓ / PgUp to move, q to leave.
-function openTmuxHistory(pane) {
-  if (!viaTmux(pane)) return;
-  pane.term.scrollToBottom();
-  pane.term.focus();
-  invoke("pty_write", { termId: pane.id, data: COPY_MODE_KEY }).catch(() => {});
-  toast("tmux history — ↑ ↓ PgUp PgDn to scroll, / to search, q to leave", "info");
-}
-
-/// Rows a resize may have tmux paint other text over (resizeLikeTmux):
-/// their hole marks go (tmux's repaint is its own exact text), the blocks
-/// on them are checked once it has repainted (checkRepaint), and xterm's
-/// scrollback is tmux's history again only from the screen's top down.
-function tmuxOverwritten(pane, from, to) {
-  pane.drops = pane.drops.filter((d) => {
-    if (d.mark.isDisposed) return false;
-    if (d.mark.line < from || d.mark.line >= to) return true;
-    d.deco?.dispose();
-    d.mark.dispose();
-    return false;
-  });
-  pane.tmuxSync.overwritten();
-  pane.repaint = { from, to, until: Date.now() + 3000 };
-}
-
-/// After each write for a few seconds past such a resize: a block whose
-/// command row no longer reads its command was painted over — it goes,
-/// rather than name text that isn't there.
-function checkRepaint(pane) {
-  const r = pane.repaint;
-  if (!r) return;
-  if (Date.now() > r.until || !viaTmux(pane)) {
-    pane.repaint = null;
-    return;
-  }
-  pane.spans.dropIf((s) => repaintedAway(s, r.from, r.to, (a, b) => rowsLines(pane, a, b).join("")));
+  return rowsTail(pane, start, end, caps);
 }
 
 /// The tail of an inclusive [start, end] range, read from the bottom up
@@ -1572,7 +1266,7 @@ function paneByTermId(termId) {
 }
 
 /// How many shells the terminal panel holds for the live workspace — every
-/// split of every tab. What the start screen reports when tmux can't.
+/// split of every tab. What the start screen reports when the pane listing can't.
 export function workspaceShellCount() {
   let n = 0;
   for (const tab of tabs) n += tab.panes.size;
@@ -1618,16 +1312,16 @@ export function remoteShells() {
   return out;
 }
 
-/// Every pane attached to a tmux window, parked workspaces included, keyed
-/// `connKey|session` ("" for the local server): what the Shell sessions
+/// Every persistent pane, parked workspaces included, keyed
+/// `connKey|session` ("" for this machine): what the Shell sessions
 /// panel (shellSessionsUi.js) marks as open in a tab. `live` says the tab is
 /// in the workspace on screen, where focusShell can bring it forward.
-export function tmuxPanes() {
+export function persistentPanes() {
   const out = new Map();
   for (const tab of allTabs()) {
     for (const pane of tab.panes.values()) {
-      if (!pane.tmux?.session) continue;
-      const key = `${pane.tmux.conn ? connKey(pane.tmux.conn) : ""}|${pane.tmux.session}`;
+      if (!pane.persist?.session) continue;
+      const key = `${pane.persist.conn ? connKey(pane.persist.conn) : ""}|${pane.persist.session}`;
       out.set(key, { termId: pane.id, title: pane.title ?? "", live: tabs.includes(tab), rang: !!pane.rang });
     }
   }
@@ -1761,7 +1455,7 @@ function lineLinkOf(pane, row) {
   const at = logicalAt(pane, row);
   const where = { hash: lineHash(at.text), prev: at.prev == null ? null : lineHash(at.prev) };
   const conn = pane.anchor?.connection ?? pane.conn ?? null;
-  const install = pane.watch?.install ?? (pane.tmux?.conn ? myInstallId() : null);
+  const install = pane.watch?.install ?? (pane.persist?.conn ? myInstallId() : null);
   if (conn && install && pane.anchor?.path) {
     Object.assign(where, { host: linkHostOf(conn), path: pane.anchor.path, install });
   }
@@ -1826,8 +1520,8 @@ export function revealLinked(link, { near = true } = {}) {
 }
 
 /// Watch a shell another term.hut runs on this workspace's server: a tab of
-/// its own, attached to that install's tmux window read-only (shells.rs
-/// remote_watch_cmd), never saved, swept or killed by this device. Resolves
+/// its own, attached to that install's legacy tmux window read-only (src-tauri
+/// legacy_tmux.rs), never saved, swept or killed by this device. Resolves
 /// to the tab, or null when there is no room or the workspace isn't on a
 /// server.
 export async function watchShell({ pane: key, install }) {
@@ -2102,12 +1796,9 @@ async function runBlockAction(pane, what, id) {
 }
 
 /// "Filter output": the block's output lines in blockFilterUi's panel. Read
-/// off the rows, so each line can go back to its own; a block tmux skipped
-/// lines of is filtered over its exact text instead (pane.exact), complete
-/// but with no row to jump to for any line.
+/// off the rows, so each line can go back to its own.
 function filterBlock(pane, g) {
-  const exact = pane.exact.get(g.id);
-  const lines = typeof exact === "string" ? textLines(exact) : logicalLines(blockRows(pane, g.out[0], g.out[1]), g.out[0]);
+  const lines = logicalLines(blockRows(pane, g.out[0], g.out[1]), g.out[0]);
   openBlockFilter({
     host: pane.host,
     command: g.command,
@@ -2267,17 +1958,8 @@ const HINT_DISMISS_KEY = "term-hut-osc133-hint-dismissed";
 let hintEl = null;
 
 const ZSH_SNIPPET = `# term.hut shell integration: OSC 133 command marks + OSC 7 cwd reports.
-# Inside tmux (term.hut's persistent shells) each sequence is wrapped in a
-# passthrough envelope so it reaches term.hut instead of stopping at tmux,
-# after a sequence that makes tmux draw what came before it first (a
-# passthrough otherwise overtakes the output it follows): an erase-below
-# from the hooks, where nothing is drawn below yet, and from the prompt a
-# region reset between cursor save/restore, which erases nothing.
 autoload -Uz add-zsh-hook
-_th_osc() {
-  if [[ -n "$TMUX" ]]; then printf "\${2-\\\\e[J}"'\\ePtmux;\\e\\e]%s\\a\\e\\\\' "$1"
-  else printf '\\e]%s\\a' "$1"; fi
-}
+_th_osc() { printf '\\e]%s\\a' "$1" }
 _th_ran=0
 _th_preexec() { _th_ran=1; _th_osc '133;C' }
 _th_precmd() {
@@ -2289,7 +1971,7 @@ _th_precmd() {
 }
 add-zsh-hook preexec _th_preexec
 add-zsh-hook precmd _th_precmd
-PS1="$PS1%{$(_th_osc '133;B' '\\e7\\e[r\\e8')%}"
+PS1="$PS1%{$(_th_osc '133;B')%}"
 `;
 
 function hideIntegrationHint() {
@@ -2299,7 +1981,7 @@ function hideIntegrationHint() {
 
 function maybeShowIntegrationHint() {
   // Not on the phone: pinned over the terminal's bottom rows, it hid the
-  // prompt and tmux's status line until dismissed — the desktop is where
+  // prompt until dismissed — the desktop is where
   // the zsh snippet gets set up anyway.
   if (isMobile) return;
   if (hintEl || tabs.some((t) => [...t.panes.values()].some((p) => p.spans.seen))) return;
@@ -2418,25 +2100,12 @@ async function spawn(pane, preamble = null, { at = anchor, rethrow = false } = {
   const session = pane.watch
     ? sessionName(pane.id, pane.watch.install)
     : sessionFor(pane.id, { conn: at?.connection ?? null });
-  // Which backend attaches it, decided before its first byte arrives: a
-  // tmux client's bytes go through tmuxStream.js, a holder's straight in.
+  // The backend decides what attaches it (a holder, or a legacy pane's
+  // window); either way its bytes go straight into xterm.
   const conn = at?.connection ?? null;
-  const backend = paneBackend({
-    session, watch: !!pane.watch, holders: holdersOn(), legacy: !!session && inLegacyTmux(session, conn),
-  });
-  pane.tmux = session ? { session, conn, backend } : null;
-  pane.tmuxUp = false;
-  pane.tstream.reset();
-  pane.drops = [];
-  pane.exact.clear();
-  pane.tmuxSync.reset(); // counted again once the client has drawn its screen
-  pane.repaint = null;
+  pane.persist = session ? { session, conn } : null;
   try {
     pane.term.reset();
-    // A tmux client starts by clearing the screen (ED 2). Kept off-screen
-    // rather than erased, the replayed scrollback above it survives — the
-    // client's own screen is drawn below it, as a plain shell's would be.
-    pane.term.options.scrollOnEraseInDisplay = viaTmux(pane);
   } catch {
     // A renderer throw must not keep the pane wired to the old shell.
   }
@@ -2464,10 +2133,10 @@ async function spawn(pane, preamble = null, { at = anchor, rethrow = false } = {
   // Which workspace this shell belongs to — a reconnect must reach the same
   // one even if the pane has been parked behind another since.
   pane.anchor = at;
-  crumb(`spawn ${pane.id}${session ? ` ${backend} ${session}` : ""} in ${at?.path ?? "~"}`);
+  crumb(`spawn ${pane.id}${session ? ` ${session}` : ""} in ${at?.path ?? "~"}`);
   try {
-    // The pixel size has to be on the PTY from the start: a tmux client
-    // reads it once, as it attaches (termImages.js ptyPixels).
+    // The pixel size has to be on the PTY from the start (termImages.js
+    // ptyPixels).
     pane.ptyPx = ptyPixels(pane.term.cols, pane.term.rows, cellPx(pane.term));
     const gen = await invoke("pty_spawn", {
       termId: pane.id,
@@ -2476,23 +2145,17 @@ async function spawn(pane, preamble = null, { at = anchor, rethrow = false } = {
       rows: pane.term.rows,
       ...pane.ptyPx,
       conn: at?.connection ?? null,
-      // Tier 3a. When tmux is available this makes the backend put a tmux
-      // client on the PTY instead of a login shell, pinned to this pane's
-      // window (`hut_<paneKey>`) in the project's session — which CREATES
-      // the window the first time and RE-ATTACHES to it afterwards, with no
-      // branch here between the two. That sameness is the point: a re-attach
-      // is an ordinary pty_spawn, so the spawn gate's token guard and the
-      // replay cursor keep working untouched, and tmux's scrollback arrives
-      // as ordinary pty bytes.
+      // Tier 3a. The backend attaches this pane's shell holder (`hut_<paneKey>`)
+      // instead of starting a login shell — which STARTS the holder the
+      // first time and RE-ATTACHES to it afterwards, with no branch here
+      // between the two. That sameness is the point: a re-attach is an
+      // ordinary pty_spawn, so the spawn gate's token guard and the replay
+      // cursor keep working untouched.
       //
       // The pane's size is pushed by the ordinary pty_resize path (term
-      // .onResize → pty_resize), which resizes the tmux client's PTY and so
-      // the window behind it (window-size latest). That assumes we are the
-      // window's only viewer; a second client on the same window from
-      // outside term.hut will fight it.
+      // .onResize → pty_resize).
       session,
-      // The session that window belongs to: the project's, named after its
-      // folder. `tmux -L hut attach -t <this>` from any terminal joins it.
+      // The project the pane belongs to, named after its folder.
       project: projectFor(at),
       // Another device's shell, watched (watchShell): "ro" or "rw".
       watch: pane.watch?.mode ?? null,
@@ -2570,13 +2233,10 @@ async function wire(tab, pane) {
       crumb(`exit ${pane.id}${e.payload?.lost ? " (link lost)" : ""}`);
       setProgress(pane, null); // a dead program's bar would spin forever
       if (e.payload?.lost) {
-        if (!pane.link.active) pane.lostKept = captureBuffer(pane.term, { tmux: viaTmux(pane) });
+        if (!pane.link.active) pane.lostKept = captureBuffer(pane.term);
         pane.link.lost();
         return;
       }
-      // A legacy tmux pane's client ended with its window: its next shell
-      // is a holder.
-      if (viaTmux(pane)) forgetLegacyTmux(pane.tmux.session, pane.tmux.conn);
       // A split whose shell ends collapses back into its sibling; the last
       // shell of a tab keeps the banner instead (today's single-terminal
       // behavior — the pane must show something).
@@ -2792,7 +2452,6 @@ function activate(tab) {
   paintCastBanner(); // before the fit: the banner takes height from the stack
   fitNow();
   focusedPaneOf(tab)?.term.focus();
-  claimSize();
   // With no project open the titlebar reads its path and branch off the front
   // tab's shell, so a tab switch moves it the same way a `cd` does. Announced
   // rather than called: titlebar.js imports this module, not the other way.
@@ -2901,7 +2560,7 @@ export async function runInNewSplit(command, dir = "row") {
 export const shellRoom = () => ({ hasTab: !!active, full: totalShells() >= MAX_SHELLS });
 
 /// The focused shell of the tab in front: its id, its directory (OSC 7, else
-/// the workspace's) and the agent in it — tmux's foreground program, else
+/// the workspace's) and the agent in it — the listing's foreground program, else
 /// the command OSC 133 saw start (agentIcons.agentOf) — or null.
 export function focusedShell() {
   const pane = focusedPaneOf(active);
@@ -2996,7 +2655,7 @@ function destroyTab(tab, opts) {
 /// Close a tab: kill its shells, drop their listeners and xterms. Closing the
 /// last tab closes the terminal PANEL as well — the pane would have nothing
 /// to show. Whether its shells go with it is the termCloseLastTab setting
-/// (lastTabEnds): kept, they run on (in tmux, beyond the app too), the start
+/// (lastTabEnds): kept, they run on (in their holders, beyond the app too), the start
 /// screen counts them and ⌘1 brings the tab back as it was; ended, the
 /// workspace is left with no tabs and the panel opens a fresh one the next
 /// time it shows (ensureTab).
@@ -3053,14 +2712,11 @@ export function ensureTab() {
 /// they belong to. Plain text only — colors and attributes don't survive, a
 /// deliberate fidelity tradeoff. Reads the NORMAL buffer: when a TUI's alt
 /// screen is up, the scrollback worth keeping is underneath it.
-function captureBuffer(term, { tmux = false } = {}) {
+function captureBuffer(term) {
   const buf = term.buffer.normal;
   const lines = [];
   let cur = null;
-  // A tmux client's last row is its status line, not something the shell
-  // printed: replayed, it would read as one more line of output.
-  const rows = tmux && tmuxStyle().status ? buf.length - 1 : buf.length;
-  for (let y = 0; y < rows; y++) {
+  for (let y = 0; y < buf.length; y++) {
     const line = buf.getLine(y);
     if (!line) break;
     const text = line.translateToString(true); // trimRight: drop pad cells
@@ -3084,7 +2740,7 @@ function captureBuffer(term, { tmux = false } = {}) {
 /// "── restarted ──" divider, so the fresh shell starts with its history.
 async function restart(tab, pane) {
   pane.link.clear(); // a restart supersedes any reconnect in progress
-  const kept = captureBuffer(pane.term, { tmux: viaTmux(pane) }); // before spawn resets the screen
+  const kept = captureBuffer(pane.term); // before spawn resets the screen
   setTitle(pane, tab, `Shell ${pane.n}`); // the old shell's OSC title is no longer true
   if (tab === active) fitNow(); // spawn reads term.cols/rows
   const preamble = kept.length
@@ -3101,7 +2757,7 @@ async function restart(tab, pane) {
 }
 
 /// One reconnect attempt for a pane whose link died: spawn again in the
-/// workspace it belongs to. Unlike restart() the tmux window is left alone,
+/// workspace it belongs to. Unlike restart() the pane's holder is left alone,
 /// so with a persistent shell behind the pane this RE-ATTACHES — the same
 /// shell, its job still running — and without one it's a fresh login shell,
 /// which the divider says. The screen from the moment the link died goes
@@ -3110,13 +2766,13 @@ async function restart(tab, pane) {
 async function reattach(pane) {
   const at = pane.anchor ?? anchor;
   const kept = pane.lostKept ?? [];
-  // A host that couldn't be asked about tmux when the workspace opened (the
+  // A host that couldn't be asked about holders when the workspace opened (the
   // link was already down) has no settled answer: ask now, before deciding
-  // between re-attaching the pane's window and a fresh shell. Instant for a
+  // between re-attaching the pane's holder and a fresh shell. Instant for a
   // host that has answered. If it still can't be reached, it can't take a
   // spawn either — so this attempt fails here and linkWatch schedules the
-  // next, rather than spawning a plain shell beside the pane's live window.
-  // (A host that answered the probe but not the listing — a wedged tmux —
+  // next, rather than spawning a plain shell beside the pane's live holder.
+  // (A host that answered the probe but not the listing —
   // gets its plain shell: waiting wouldn't bring the pane back.)
   const ready = await hostReady(at?.connection ?? null);
   if (ready?.unreachable) throw new Error(ready.error || "the host is unreachable");
@@ -3262,7 +2918,7 @@ export function selectTabIndex(n) {
 /// plain single tab when nothing (valid) is stored. Fresh shells throughout.
 async function restoreTabs(epoch) {
   // Awaited before the first spawn: until the probe and the boot reconcile
-  // have run we do not know whether tmux exists, so sessionFor() would answer
+  // have run we do not know whether panes persist, so sessionFor() would answer
   // "no" and this workspace would spawn fresh shells alongside its own
   // still-running windows — which the sweep would then not collect, because
   // its keys ARE in the persisted tree. One await turns that into a re-attach.
@@ -3406,7 +3062,7 @@ const SNAPSHOT_MS = 45_000;
 function snapshotPane(pane) {
   if (pane.watch) return; // its owner keeps its scrollback
   try {
-    saveSnapshot(pane.id, captureBuffer(pane.term, { tmux: viaTmux(pane) }), {
+    saveSnapshot(pane.id, captureBuffer(pane.term), {
       cwd: pane.osc7?.path ?? null,
       title: pane.title ?? null,
     });
@@ -3428,8 +3084,8 @@ function snapshotAll() {
 /// are best-effort; the timer is what makes that acceptable.
 // --- What each shell is running ---
 // The panels give a shell running a known agent or full-screen TUI that
-// program's icon and name (agentIcons.js). tmux knows each pane's foreground
-// program; one `list-windows` per host answers for every shell on it. Local
+// program's icon and name (agentIcons.js). The pane listing says each pane's
+// foreground program; one listing per host answers for every shell on it. Local
 // is a cheap exec, so every few seconds; a remote host costs an SSH exec, so
 // half as often. Only while the window is in front — nobody reads a tab icon
 // in a background window.
@@ -3442,10 +3098,10 @@ async function pollCommands() {
   const hosts = new Map(); // connKey -> { conn, panes }
   for (const t of tabs) {
     for (const p of t.panes.values()) {
-      if (!p.tmux?.session) continue;
-      const k = p.tmux.conn ? connKey(p.tmux.conn) : "";
+      if (!p.persist?.session) continue;
+      const k = p.persist.conn ? connKey(p.persist.conn) : "";
       if (k && !remoteTick) continue;
-      if (!hosts.has(k)) hosts.set(k, { conn: p.tmux.conn, panes: [] });
+      if (!hosts.has(k)) hosts.set(k, { conn: p.persist.conn, panes: [] });
       hosts.get(k).panes.push(p);
     }
   }
@@ -3453,15 +3109,13 @@ async function pollCommands() {
   for (const { conn, panes } of hosts.values()) {
     let rows;
     try {
-      rows = parseWindows(await (conn ? invoke("tmux_list_remote", { conn }) : invoke("tmux_list")));
+      rows = parseWindows(await (conn ? invoke("pane_list_remote", { conn }) : invoke("pane_list")));
     } catch {
       continue; // a host that's down keeps its last answer
     }
-    // Which of its panes are still legacy tmux windows (paneRoute.js).
-    noteWindows(conn, rows);
     const cmd = new Map(rows.map((w) => [w.name, w.command]));
     for (const p of panes) {
-      const now = cmd.get(p.tmux.session) ?? null;
+      const now = cmd.get(p.persist.session) ?? null;
       if (p.agent === now) continue;
       p.agent = now;
       changed = true;
@@ -3478,7 +3132,7 @@ function initSnapshots() {
 /// Build the strip and the stack and wire the pane-level plumbing. The first
 /// tab is not opened here — setAnchor does it, once the active anchor is known.
 export function initTerminals() {
-  // Style and probe tmux, reconcile the host's windows against every
+  // List the host's panes, reconcile them against every
   // workspace's persisted panes, and sweep orphans — once, before the first
   // spawn.
   // restoreTabs awaits the same promise.
@@ -3518,8 +3172,6 @@ export function initTerminals() {
   // Secure input follows the keyboard: a pane, panel or window switch
   // re-decides it (off unless the shell now in front is at a prompt).
   for (const ev of ["focus", "blur"]) window.addEventListener(ev, () => secure.check());
-  window.addEventListener("focus", claimSize);
-  document.addEventListener("visibilitychange", claimSize);
   document.addEventListener("focusin", () => secure.check());
   document.addEventListener("focusout", () => setTimeout(() => secure.check(), 0));
   makeCastBanner();

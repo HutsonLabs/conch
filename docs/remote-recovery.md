@@ -73,7 +73,7 @@ These recoveries came later than the table above:
   pressed twice within 2 minutes.
 - **SSH.** Reconnecting really closes the old connection. Dials use TCP
   keepalive plus a ping watchdog. Remote commands have deadlines. When the
-  host refuses a new channel, term.hut redials once. A failed tmux check is
+  host refuses a new channel, term.hut redials once. A failed holders probe is
   asked again later instead of being remembered for the rest of the run.
 - **Wake and network changes** are never dropped while a connect is running,
   and Linux watches for network changes too.

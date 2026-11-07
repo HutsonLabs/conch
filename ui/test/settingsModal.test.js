@@ -4,7 +4,7 @@
 // list — the schema is meant to change, the router is not:
 //
 //   * a pane is built the FIRST time it is shown, so the rows that probe the
-//     backend (the th CLI symlink, tmux, the version) do not fire a call each
+//     backend (the th CLI symlink, the version) do not fire a call each
 //     at whoever pressed ⌘,;
 //   * the search box filters the rail on label *and* hint, because half of
 //     what a person searches for is only in the explanation;
@@ -368,8 +368,8 @@ test("each probing pane asks only its own question", () => {
   withModal(undefined, () => {
     tab("general").click(); // the th link and the version live here
     expect(invokes).toEqual(["cli_status"]);
-    tab("terminal").click(); // the tmux row lives here
-    expect(invokes).toEqual(["cli_status", "tmux_probe"]);
+    tab("terminal").click(); // nothing here probes the backend
+    expect(invokes).toEqual(["cli_status"]);
   });
 });
 
@@ -1014,15 +1014,15 @@ test("the phone's schema drops the desktop-only rows and the panes they emptied"
   const general = phone.find((s) => s.id === "general");
   expect(general.groups.map((g) => g.title)).toEqual(["Remote"]);
   const keys = phone.flatMap((s) => s.fields.map((f) => f.key));
-  for (const k of ["tmux", "tmuxOffer", "quickTerminal", "quickHotkey", "quickHideOnBlur",
+  for (const k of ["quickTerminal", "quickHotkey", "quickHideOnBlur",
     "editorHints", "editorGhostText", "editorOpenExternal", "cliLink", "updates"]) {
     expect(keys).not.toContain(k);
   }
-  for (const k of ["theme", "termFontSize", "termScrollback", "tmuxStatus", "editorWrap", "lspEnabled", "remoteServerDir"]) {
+  for (const k of ["theme", "termFontSize", "termScrollback", "editorWrap", "lspEnabled", "remoteServerDir"]) {
     expect(keys).toContain(k);
   }
   // The desktop's schema is untouched.
-  expect(mod.SECTIONS.find((s) => s.id === "terminal").fields.some((f) => f.key === "tmux")).toBe(true);
+  expect(mod.SECTIONS.find((s) => s.id === "terminal").fields.some((f) => f.key === "termRetainAnchors")).toBe(true);
   expect(mod.SECTIONS.find((s) => s.id === "general").groups.length).toBe(3);
 });
 

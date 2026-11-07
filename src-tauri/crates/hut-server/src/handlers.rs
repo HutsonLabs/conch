@@ -24,8 +24,7 @@
 // created, and is served alongside it.
 //
 // The app's own terminal commands are not served here: `pty_spawn` and its
-// companions ride an SSH workspace's own SSH channel (tmux or a holder over
-// SSH), as Zed's terminals are separate SSH sessions, so they are unknown
+// companions ride an SSH workspace's own SSH channel (a holder over SSH), as Zed's terminals are separate SSH sessions, so they are unknown
 // commands to the server. What the server serves instead is the `term`
 // capability (`term`): holder panes multiplexed over the session, which a
 // client uses only once it negotiates `term` (`hut_proto::caps::route`).

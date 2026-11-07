@@ -85,7 +85,6 @@ fn a_local_holder_pane_survives_the_app_quitting_and_comes_back_on_relaunch() {
     let dir = holders_dir(&home);
     let _reap = Reap(dir.clone(), pane);
     let mut c = app.client();
-    c.call("terminal_backend", json!({ "backend": "holder" })).expect("terminal_backend");
 
     // First launch: the pane's holder is started from the copied binary.
     spawn_pane(&mut c, &home, term, pane);
@@ -108,7 +107,6 @@ fn a_local_holder_pane_survives_the_app_quitting_and_comes_back_on_relaunch() {
     // Relaunch: the same pane id re-attaches to the same holder, its
     // screen painted from the holder's snapshot, and it is live.
     let mut c = app.client();
-    c.call("terminal_backend", json!({ "backend": "holder" })).expect("terminal_backend");
     spawn_pane(&mut c, &home, term, pane);
     let seen = c.painted_until(term, "held-42", Duration::from_secs(20));
     assert!(seen.contains("held-42"), "the screen came back: {seen:?}\n{}", app.log());

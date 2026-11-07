@@ -83,12 +83,9 @@ export async function playwright() {
 function fakeBackend() {
   // font_faces is asked at boot for a UI or mono family the machine doesn't
   // have (always, on a CI runner), and a real backend answers a list; a null
-  // would stop main.js before the editor exists. tmux_probe likewise always
-  // answers an object (shellPersist.js keeps it, and a theme switch reads it
-  // to restyle tmux): here, no tmux.
+  // would stop main.js before the editor exists.
   const handlers = new Map([
     ["font_faces", () => []],
-    ["tmux_probe", () => ({ available: false, install_hint: "", socket: "hut" })],
   ]);
   const sockets = new Set();
   const calls = [];

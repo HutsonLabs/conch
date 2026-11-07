@@ -48,8 +48,8 @@ pub enum Route {
     Cap(Cap),
     /// Always runs in the local app (connection management and the like).
     LocalOnly,
-    /// A terminal. SSH workspaces keep it on its own SSH channel (tmux or
-    /// `hut-server attach` over SSH), outside the server, exactly as Zed
+    /// A terminal. SSH workspaces keep it on its own SSH channel (`hut-server
+    /// attach` over SSH), outside the server, exactly as Zed
     /// does, so "Open terminal on host" works while the server is down. A
     /// server that advertises `term` serves it instead ([`route`]); with no
     /// `term` this is where it runs.
@@ -286,7 +286,7 @@ static COMMAND_CAPS: &[CommandCap] = &[
     read("lsp_workspace_langs", On(Lsp)),
     read("lsp_install_probe", On(Lsp)),
     mutation("lsp_install_start", On(Lsp)),
-    // ---- terminals: tmux- or holder-backed shells on an SSH workspace's
+    // ---- terminals: holder-backed shells on an SSH workspace's
     // own channel, or on its session when the server advertises `term`
     // (`route`)
     mutation("pty_spawn", SshTerminal),

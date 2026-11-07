@@ -8,7 +8,7 @@
 //
 // The prompt is recognised by its text: the cursor's row, up to the cursor,
 // ending in "password:" or the like. That is the only signal there is over
-// tmux or ssh, where the shell's own terminal (and whether it has echo off)
+// a shell holder or ssh, where the shell's own terminal (and whether it has echo off)
 // is on another side of a pipe.
 //
 // No DOM and no invoke here: terminals.js hands in the pieces, and

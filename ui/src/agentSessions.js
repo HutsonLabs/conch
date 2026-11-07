@@ -2,16 +2,16 @@
 // bun can pin them (ui/test/agentSessions.test.js); agentSessionsUi.js does
 // the DOM and the IO.
 //
-// A session is a shell running an agent: a window in term.hut's tmux
-// listing (shellPersist.listSessions, the Shell sessions panel's source)
-// whose foreground program is Claude Code, Codex, Gemini or aider
-// (agentIcons.agentOf). What it is doing is read off its screen — the text
-// tmux_capture returns, the same read-only capture command blocks use — and
-// off its tab's BEL mark. Nothing here answers a prompt (owner decision
+// A session is a shell running an agent: a pane in term.hut's listing
+// (shellPersist.listSessions, the Shell sessions panel's source) whose
+// foreground program is Claude Code, Codex, Gemini or aider
+// (agentIcons.agentOf). What it is doing is read off Claude Code's own state
+// (claude_state), off a screen's text where the caller has one, and off its
+// tab's BEL mark. Nothing here answers a prompt (owner decision
 // 2026-09-26, noAgentControl.test.js): a waiting card shows the ask and the
 // answer is typed in the session's own terminal. Ending a session came back
-// on 2026-11-01 (owner request): it stops the agent's tmux shell, the same
-// tmux_kill the Shell sessions panel's Stop runs — endable and endPrompt
+// on 2026-11-01 (owner request): it stops the agent's shell, the same
+// pane_kill the Shell sessions panel's Stop runs — endable and endPrompt
 // below decide which cards can go and what the confirm says.
 import { agentOf, terminalLook } from "./agentIcons.js";
 
@@ -170,9 +170,9 @@ export function sessionName(title, label, project) {
 // one-line detail, and each workflow's agents. It beats the screen wherever
 // it reaches — a Stream fanned out behind an idle prompt is busy there — and
 // the screen stays for what only it shows (the ask) and for SSH hosts whose
-// hut-server can't read it. An SSH host's is read there by its hut-server;
-// its panes aren't in this machine's process tree, so its sessions are
-// matched by the tmux pane the CLI records instead (matchRemote).
+// hut-server can't read it. An SSH host's panes aren't in this machine's
+// process tree, so its sessions go unmatched: their cards go by the screen
+// and the listing alone.
 
 const running = (wf) => !wf.finished && (!wf.agents.length || wf.agents.some((a) => !a.done));
 
@@ -204,19 +204,6 @@ export function matchClaude(s, title, state) {
   return sessions
     .filter((x) => x.name?.toLowerCase() === name)
     .sort((a, b) => score(b) - score(a) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0] ?? null;
-}
-
-/// The session an SSH host's window runs, or null: the one whose recorded
-/// tmux pane (`<session>:@<window>.%<pane>`) is in that window, in the
-/// window's directory — window ids are per tmux server, and the CLI's record
-/// doesn't say which server, so the directory rules out another server's
-/// window with the same id. The most recently active if several.
-export function matchRemote(s, state) {
-  if (!s?.window || !state?.sessions) return null;
-  const inWindow = (x) => typeof x.tmux === "string" && x.tmux.includes(`:${s.window}.`);
-  return state.sessions
-    .filter((x) => inWindow(x) && sameTree(x, s.cwd))
-    .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0] ?? null;
 }
 
 /// What a tool call does to its target, for "Bash wants to run …".
@@ -353,9 +340,9 @@ export function backgroundCards(state, taken, places, label, nowMs) {
 
 /// The cards, one per agent shell, in listing order.
 ///
-///   hosts    listSessions(): `[{ conn, sessions: [TmuxSession] }]`
-///   open     tmuxPanes(): `connKey|session` → `{ termId, title, live, rang }`
-///   screens  `connKey|session` → that window's captured screen text
+///   hosts    listSessions(): `[{ conn, sessions: [PaneSession] }]`
+///   open     persistentPanes(): `connKey|session` → `{ termId, title, live, rang }`
+///   screens  `connKey|session` → that pane's screen text, where known
 ///   keyOf    anchors.connKey; labelOf: conn → the host's name
 ///   claude   claude_state() per host (hostKey → state, "" for this
 ///            machine), or this machine's alone, or null
@@ -375,10 +362,9 @@ export function sessionCards(hosts, open, screens, keyOf, labelOf, nowMs, claude
       if (!AGENTS.has(agent)) continue;
       const text = screens?.get(id);
       const screen = typeof text === "string" ? readScreen(text) : null;
-      // Only this machine's panes are in the process tree claude_state read;
-      // a host's are matched by the pane its CLI records.
+      // Only this machine's panes are in the process tree claude_state read.
       const state = claude instanceof Map ? claude.get(hostKey) : conn ? null : claude;
-      const sess = conn ? matchRemote(s, state) : matchClaude(s, title, state);
+      const sess = conn ? null : matchClaude(s, title, state);
       const status = cardStatus({ dead: s.dead, screen, rang: !!tab?.rang, activity: s.activity, now: nowMs, claude: sess });
       const fromFiles = sess?.workflows?.length ? claudeStreams(sess, nowMs) : null;
       // The files know a question the screen parser doesn't; the screen
@@ -426,8 +412,8 @@ export function filterCards(cards, query) {
   return cards.filter((c) => [c.name, c.project, c.host].some((f) => String(f ?? "").toLowerCase().includes(q)));
 }
 
-/// Can this card be ended from the view? Only one with a tmux shell behind
-/// it: a background job (no pane here) has nothing for tmux_kill to reach.
+/// Can this card be ended from the view? Only one with a shell behind it: a
+/// background job (no pane here) has nothing for pane_kill to reach.
 export const endable = (c) => !!c?.session && !c.background;
 
 /// The cards "End finished and idle sessions" reaches: nothing in flight,

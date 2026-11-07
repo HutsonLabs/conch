@@ -66,9 +66,11 @@ path once #50 lands: holder panes no longer go through
 pane through it, since `pane.tmux` was set from the session name, not the
 backend).
 
-**Through tmuxStream.js**, the last column: the same reads also put through
-`createTmuxStream` into a second xterm, to show what the pre-#50 routing
-would have handed xterm. On this fixture it changes nothing (it only
+**Through tmuxStream.js**, the last column of the tables below as recorded
+(the harness no longer produces it: `ui/src/tmuxStream.js` went with tmux
+in #52, and a rerun prints the first four columns only): the same reads also
+put through `createTmuxStream` into a second xterm, to show what the pre-#50
+routing would have handed xterm. On this fixture it changes nothing (it only
 splices on tmux's own cues, an `ALT_MARK` title or a run of exactly
 rows−status bare line feeds, and asks for no repaint), so the gate does not
 depend on #50 for these probes. It would still act on a holder program that

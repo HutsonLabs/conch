@@ -109,7 +109,7 @@ test("a project's Stop reaches its shells on its own host only, and always asks"
   expect(ask.confirmLabel).toBe("Stop 2");
   // idle and off-screen: still asks
   const quiet = projectStopPrompt(projectTargets(rows, "zeta", ""), "zeta");
-  expect(quiet).toEqual({ title: "Stop zeta's shell?", body: "This ends it in tmux.", confirmLabel: "Stop" });
+  expect(quiet).toEqual({ title: "Stop zeta's shell?", body: "This ends it.", confirmLabel: "Stop" });
 });
 
 // --- Stop idle by quiet time, and the background cleanup ---------------------
@@ -200,13 +200,13 @@ test("the background cleanup: tab-less shells at a prompt past the hours, nothin
   expect(autoStopTargets(rows, NOW, 0)).toEqual([]); // off
 });
 
-// Shell holders (terminal.backend = "holder"): tmux_sessions lists their
-// panes beside tmux's, as holders.rs session_row makes them — window `@h<pid>`,
+// Shell holders: pane_sessions lists their panes beside any legacy tmux
+// ones, as holders.rs session_row makes them — window `@h<pid>`,
 // the terminal's foreground program as the command, the last output as the
 // activity, attached clients as clients. A host's come through its window
 // lines (remote::holders), the command field included. The panel, the
 // Sessions view's idle count and the auto-stop read them by the same rules.
-test("holder panes sit beside tmux ones and go idle, auto-stop and Stop the same way", async () => {
+test("holder panes sit beside legacy tmux ones and go idle, auto-stop and Stop the same way", async () => {
   const { parseWindows } = await import("../src/shellReconcile.js");
   const held = (session, project, command, extra = {}) =>
     s(session, project, command, { window: `@h${session.length}`, ...extra });

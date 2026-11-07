@@ -192,7 +192,7 @@ test("Open goes to the host's address unless the server is on its loopback", () 
 test("a pane is busy when OSC 133 says so, else when its title isn't a prompt", () => {
   expect(paneBusy({ running: true, integrated: true })).toBe(true);
   expect(paneBusy({ integrated: true, title: "vite" })).toBe(false);
-  for (const idle of ["", "zsh", "-bash", "/bin/zsh", "Shell 2", "dev@build-01: ~/srv/api", "tmux"]) {
+  for (const idle of ["", "zsh", "-bash", "/bin/zsh", "Shell 2", "dev@build-01: ~/srv/api", "screen"]) {
     expect(paneBusy({ title: idle })).toBe(false);
   }
   expect(paneBusy({ title: "npm run dev" })).toBe(true);
