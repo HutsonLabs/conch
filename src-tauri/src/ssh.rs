@@ -246,7 +246,9 @@ impl ChannelIo {
     pub(crate) fn write(&self, data: &[u8]) -> Result<(), String> {
         let half = self.half()?;
         let fut = half.data_bytes(data.to_vec());
-        match block_on(tokio::time::timeout(REMOTE_WRITE_TIMEOUT, fut)) {
+        // The timer is made inside the runtime: a holder pane writes from
+        // threads of its own (remote::term), outside it.
+        match block_on(async move { tokio::time::timeout(REMOTE_WRITE_TIMEOUT, fut).await }) {
             Ok(r) => r.map_err(|e| e.to_string()),
             Err(_) => Err("remote shell is not accepting input (flow control)".into()),
         }
@@ -2876,6 +2878,21 @@ mod pool_tests {
         let out = tokio::spawn(async move { m.exec_inner(&c, "echo again", EXEC_DEADLINE).await }).await.unwrap();
         assert_eq!(out.unwrap().0, "again");
         assert_eq!(server.stats.dials(), 2);
+    }
+
+    /// A holder pane's channel (remote::term) is written from the pane's
+    /// own threads, outside the runtime: the switch to the channel hands it
+    /// the input queued meanwhile from one. The write mustn't need a
+    /// runtime there; it panicked, and every key typed after the daemon
+    /// died was lost with it (#48, remote-it run 420).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pty_channel_takes_input_from_a_thread_outside_the_runtime() {
+        let server = TestServer::start(10).await;
+        let mgr = Arc::new(SshManager::default());
+        let size = crate::PtyGrid { cols: 80, rows: 24, px_width: 0, px_height: 0 };
+        let io = mgr.pty_channel(&server.conn(), "attach".into(), size, |_| {}, |_| {}).unwrap();
+        let wrote = std::thread::spawn(move || io.write(b"echo typed\n")).join();
+        assert!(matches!(wrote, Ok(Ok(()))), "{wrote:?}");
     }
 
     /// The connect modal's probe dials under the host's gate and never
