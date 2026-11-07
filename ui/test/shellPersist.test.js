@@ -153,3 +153,29 @@ test("a listing that fails after the probe got through is retried, but isn't 'un
   }
   expect(await sp.hostReady(conn)).toEqual({ available: true });
 });
+
+// terminal.backend = "holder" (src-tauri/src/holders.rs): this machine's
+// panes persist in shell holders, whether or not tmux is installed. Under
+// tmux (the default) the probe still decides.
+test("under the holder backend local panes persist without tmux; under tmux the probe decides", async () => {
+  const { setSettings } = await import("../src/settings.js");
+  backend.tmux_kill = () => null;
+  backend.tmux_list = () => `@h7\thut_${PANE}\tproj\t0\t\t/w\n`;
+  try {
+    // The local probe above found no tmux.
+    expect(sp.tmuxInfo().available).toBe(false);
+    expect(sp.sessionFor(PANE)).toBe(null);
+    setSettings({ "terminal.backend": "holder" });
+    expect(sp.sessionFor(PANE)).toBe(`hut_${PANE}`);
+    // Stopping and counting this machine's panes reach the backend too.
+    const before = calls.filter((c) => c === "tmux_kill").length;
+    await sp.resetSession(PANE);
+    expect(calls.filter((c) => c === "tmux_kill").length - before).toBe(1);
+    expect(await sp.shellCounts()).not.toBe(null);
+  } finally {
+    setSettings({ "terminal.backend": "tmux" });
+    delete backend.tmux_kill;
+    delete backend.tmux_list;
+  }
+  expect(sp.sessionFor(PANE)).toBe(null);
+});

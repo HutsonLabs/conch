@@ -27,7 +27,7 @@ import { invoke, listen, inApp, ownLabel } from "./tauri.js";
 import { connKey } from "./anchors.js";
 import { getUiState, windowStates, dropWindowState, dropStaleWindowStates } from "./uistate.js";
 import { retirer } from "./winState.js";
-import { onSettingsChange } from "./settings.js";
+import { onSettingsChange, settings } from "./settings.js";
 import { tmuxStyle } from "./tmuxStyle.js";
 import { serializedLeafKeys } from "./splitTree.js";
 import { isPaneKey, isProjectName, projectSession, sessionName } from "./shellKeys.js";
@@ -66,6 +66,14 @@ export const myInstallId = () => installId;
 const hosts = new Map(); // connKey → Promise<{ available }>
 const hostAvailable = new Map(); // connKey → boolean, once settled
 const hostConns = new Map(); // connKey → conn, for restyling every known host
+
+/// Whether this machine's panes persist. Under `terminal.backend = "holder"`
+/// they live in shell holders (src-tauri/src/holders.rs), which need no tmux;
+/// under tmux, the default, only when the probe found one. Every local gate
+/// below asks this rather than the probe; the commands it opens (tmux_list,
+/// tmux_kill, tmux_sessions) go to whichever backend panes.rs resolves.
+const localPersists = () =>
+  info.available || (!isMobile && settings()["terminal.backend"] === "holder");
 
 /// What the settings panel and the launch offer show: whether tmux is
 /// installed, which version, and what to run if it isn't.
@@ -180,7 +188,7 @@ export function initShellPersistence() {
       if (e.payload?.up) forgetHostKey(e.payload.key);
     });
     let listed = null;
-    if (info.available) {
+    if (localPersists()) {
       try {
         listed = parseWindowNames(await invoke("tmux_list"));
       } catch {
@@ -209,7 +217,7 @@ export function initShellPersistence() {
     // window's shells just as closing it would (only main's layout is
     // restored at launch, so nothing would ever re-attach them).
     if (inApp) dropStaleWindowStates(live.labels);
-    if (!info.available || !listed) return;
+    if (!localPersists() || !listed) return;
     const { attach, orphans } = reconcileShells(wanted, listed);
     bootLive = new Set(attach);
     // Ids, never "everything", so this can only reach what we enumerated.
@@ -241,7 +249,7 @@ async function retireWindow(label) {
     dropWindowState(label);
     invoke("shell_snapshot_prune", { keep: keys }).catch(() => {});
     if (!dead.length) return;
-    if (info.available) {
+    if (localPersists()) {
       const names = new Set(parseWindowNames(await invoke("tmux_list")));
       const sessions = dead.map((k) => sessionName(k)).filter((n) => names.has(n));
       if (sessions.length) invoke("tmux_kill", { sessions }).catch(() => {});
@@ -407,7 +415,7 @@ export function sessionFor(paneKey, { conn = null } = {}) {
       ? sessionName(paneKey, installId)
       : null;
   }
-  if (!info.available) return null;
+  if (!localPersists()) return null;
   return sessionName(paneKey);
 }
 
@@ -433,7 +441,7 @@ export async function shellCounts(conn = null) {
       if (!hostAvailable.get(connKey(conn)) || !installId) return null;
       return countShells(parseWindows(await invoke("tmux_list_remote", { conn }), installId));
     }
-    if (!info.available) return null;
+    if (!localPersists()) return null;
     return countShells(parseWindows(await invoke("tmux_list")));
   } catch {
     return null;
@@ -450,7 +458,7 @@ export async function shellCounts(conn = null) {
 /// out rather than failing the rest.
 export async function listSessions() {
   const out = [];
-  if (info.available) {
+  if (localPersists()) {
     try {
       out.push({ conn: null, sessions: await invoke("tmux_sessions") });
     } catch {
@@ -530,7 +538,7 @@ function killSession(paneKey, conn) {
       sessions: [sessionName(paneKey, installId)],
     }).catch(() => {});
   }
-  if (!info.available || conn) return Promise.resolve();
+  if (!localPersists() || conn) return Promise.resolve();
   return invoke("tmux_kill", { sessions: [sessionName(paneKey)] }).catch(() => {});
 }
 
