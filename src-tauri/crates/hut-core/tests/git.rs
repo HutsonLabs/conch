@@ -129,6 +129,20 @@ fn stub_git(dir: &Path, body: &str) -> std::path::PathBuf {
     p
 }
 
+/// `git::run_with` on a stub just written. On Linux an exec can fail with
+/// ETXTBSY ("Text file busy") while another test thread's fork still holds
+/// the stub's write fd between its fork and exec; that is the harness, not
+/// the runner, so retry it briefly. Any other result is returned as is.
+fn run_stub(git: &Path, dir: &Path, args: &[&str], timeout: Duration) -> Result<git::Output, CoreError> {
+    for _ in 0..50 {
+        match git::run_with(git, dir, args, timeout) {
+            Err(e) if format!("{e:?}").contains("Text file busy") => std::thread::sleep(Duration::from_millis(20)),
+            other => return other,
+        }
+    }
+    git::run_with(git, dir, args, timeout)
+}
+
 /// The runner hands back git's output and exit status, and passes the
 /// prompt and lock switches through the environment.
 #[test]
@@ -138,7 +152,7 @@ fn run_with_reports_output_and_exit_status() {
         t.path(),
         "echo \"$GIT_TERMINAL_PROMPT$GIT_OPTIONAL_LOCKS $*\"; echo oops >&2; exit 3",
     );
-    let o = git::run_with(&git, t.path(), &["status"], Duration::from_secs(5)).unwrap();
+    let o = run_stub(&git, t.path(), &["status"], Duration::from_secs(5)).unwrap();
     assert_eq!(o.stdout, format!("00 -C {} status\n", t.path().display()));
     assert_eq!(o.stderr, "oops\n");
     assert!(!o.success);
@@ -151,7 +165,7 @@ fn run_with_kills_a_hung_git_at_the_deadline() {
     let t = TempDir::new("git-hang");
     let git = stub_git(t.path(), "exec sleep 30");
     let start = Instant::now();
-    let e = git::run_with(&git, t.path(), &["fetch"], Duration::from_secs(1)).unwrap_err();
+    let e = run_stub(&git, t.path(), &["fetch"], Duration::from_secs(1)).unwrap_err();
     assert_eq!(e, CoreError::Git("git fetch timed out after 1s".into()));
     assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
 }
