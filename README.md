@@ -29,7 +29,14 @@ has to guess from its bytes.
   keeps its shells and their jobs across a restart, the server simply being on
   the far side of the SSH connection. Remote window names carry the id of the
   term.hut that minted them, so two machines sharing a host never reap each
-  other's shells. Closing the last tab ends its shell if it sits at a prompt
+  other's shells. `terminal.backend` (Settings ▸ Terminal ▸ Persistent
+  shells ▸ Backend) picks what keeps them: `tmux`, the default, or `holder`,
+  opt-in until holders replace tmux, which runs each shell under its own
+  `hut-server hold` on the machine or host it lives on (no tmux needed; on
+  a host, `hut-server attach <pane>` over a plain `ssh -t` joins one from
+  any terminal and `hut-server holders` lists them). A pane keeps the backend
+  it was made in. Closing
+  the last tab ends its shell if it sits at a prompt
   (Settings › Terminal › Persistent shells); other shells — parked projects,
   agents — run on. **Shell sessions** (⌘⇧U, or the idle count on the
   sidebar's Sessions tab) lists every one still running, in every project
@@ -277,8 +284,12 @@ branch, then ahead/behind and line changes.
 - **Settings.** `remote.upload_binary_over_ssh` downloads on your machine and
   uploads, for hosts with no internet access. `remote.server_dir` (Settings ▸
   General ▸ Remote) installs somewhere else when the home directory is mounted `noexec`.
-- **Terminals don't need it.** SSH terminals use their own channel and tmux,
-  so they still work when the server is down. Use one to fix the host.
+- **Terminals don't need it.** SSH terminals use their own channel, never the
+  server's daemon, so they still work when it is down. Use one to fix the
+  host. Under `terminal.backend = "holder"` the channel runs `hut-server
+  attach <pane>` (tmux otherwise), and the same command over a plain
+  `ssh -t <host>`, with the installed binary's path above, joins the same
+  shell from any terminal.
 - **When it fails,** term.hut retries on its own first, then shows one message
   per workspace with buttons (Retry, Reinstall server, Copy diagnostics, …).
   `th remote doctor <host>` checks each stage of the connection from the

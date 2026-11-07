@@ -66,8 +66,18 @@ server needs from a host, and what to do when it can't start.
 ## When the server can't start
 
 Terminals on a remote server don't go through the server. They use their own SSH
-channel and tmux, as in Zed, so **a terminal on the host still works when the
-server is down**. You can use it to fix whatever stopped the server.
+channel, as in Zed, so **a terminal on the host still works when the server is
+down**. You can use it to fix whatever stopped the server. The channel runs
+`hut-server attach <pane>`, which joins the pane's shell holder (its own
+`hut-server hold` process, never the daemon), when `terminal.backend` is
+`"holder"`, and a tmux client otherwise (the default until holders replace
+tmux). A holder pane lives on through a dropped connection, an app restart
+and a killed daemon. From any plain terminal, `ssh -t <host>
+~/.hut_server/hut-server-stable-<version> attach <pane>` (the installed
+binary; see `remote.server_dir` for where else it may be) joins the same
+shell (`~.` after Enter detaches, leaving it running), and `… holders`
+lists the host's panes. A host the server can't be
+installed on gets plain shells.
 
 term.hut retries on its own first. It retries downloads, falls back to
 uploading, reinstalls a corrupt binary once, moves off a `noexec` home, prunes

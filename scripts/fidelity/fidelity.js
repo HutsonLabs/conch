@@ -30,19 +30,43 @@ const E = "\x1b";
 const BEL = "\x07";
 const ST = "\x1b\\";
 
-/// The backends a run can go through. `holder` is the per-shell hut-server
-/// hold (docs/hut-server-next.html), which #51 reruns this against.
+/// The backends a run can go through: tmux, and the per-shell `hut-server
+/// hold` (docs/hut-server-next.html) a pane runs under when
+/// `terminal.backend = "holder"`.
 export const BACKENDS = ["tmux", "holder"];
 
 /// The backend `env.HUT_FIDELITY_BACKEND` names (tmux when unset); throws
-/// for one that can't run yet, or isn't one.
+/// for one that isn't one.
 export function backendFrom(env = process.env) {
   const b = (env.HUT_FIDELITY_BACKEND ?? "").trim() || "tmux";
   if (!BACKENDS.includes(b)) throw new Error(`HUT_FIDELITY_BACKEND=${b}: expected ${BACKENDS.join("|")}`);
-  if (b === "holder") {
-    throw new Error("HUT_FIDELITY_BACKEND=holder: the holder backend is not available yet (it lands with #39/#42; #51 wires it in here)");
-  }
   return b;
+}
+
+/// `hut-server attach --seq-marks`'s marks (hut_proto::attach::seq_mark,
+/// `ESC ] 7707 ; seq=N BEL`) taken out of its stdout chunk by chunk, as the
+/// app's panes::SeqMarks does before a holder pane's bytes reach the page:
+/// a mark split across chunks is held until it is whole, and what is left
+/// is the pane's bytes, unchanged.
+export function createSeqMarkStrip() {
+  const MARK = "\x1b]7707;seq=";
+  let held = "";
+  return (bytes) => {
+    let s = held + Buffer.from(bytes).toString("latin1");
+    held = "";
+    s = s.replace(/\x1b\]7707;seq=\d+\x07/g, "");
+    // A tail that may still become a mark waits for the next chunk.
+    const esc = s.lastIndexOf("\x1b");
+    if (esc >= 0) {
+      const tail = s.slice(esc);
+      const partial = tail.length <= MARK.length ? MARK.startsWith(tail) : /^\x1b\]7707;seq=\d*$/.test(tail);
+      if (partial) {
+        held = tail;
+        s = s.slice(0, esc);
+      }
+    }
+    return new Uint8Array(Buffer.from(s, "latin1"));
+  };
 }
 
 /// How many lines the burst prints: more than a screenful many times over,

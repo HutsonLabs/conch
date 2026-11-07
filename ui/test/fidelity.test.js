@@ -1,5 +1,5 @@
 // Pins the escape-fidelity harness's pure half (scripts/fidelity/fidelity.js,
-// Spaces #38): the backend switch, the fixture's bytes, and the verdicts —
+// Spaces #38, holder backend #45): the backend switch, attach's seq-mark strip, the fixture's bytes, and the verdicts —
 // passed through / rewritten / dropped — it gives each probe. Fast and
 // offline: no tmux, no cargo. The live run is `bun scripts/fidelity/run.js`.
 import { test, expect } from "bun:test";
@@ -8,7 +8,7 @@ import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  PROBES, BURST_LINES, backendFrom, fixtureBytes, fixtureScript, classify, table, show,
+  PROBES, BURST_LINES, backendFrom, createSeqMarkStrip, fixtureBytes, fixtureScript, classify, table, show,
 } from "../../scripts/fidelity/fidelity.js";
 import { ALT_MARK } from "../src/tmuxStream.js";
 
@@ -27,11 +27,34 @@ const cat = (...parts) => {
 const verdicts = (rows) => Object.fromEntries(rows.map((r) => [r.name, r.verdict]));
 const burstLines = (n = BURST_LINES) => Array.from({ length: n }, (_, i) => `fid-line-${String(i + 1).padStart(3, "0")}`);
 
-test("the backend is an explicit option: tmux by default, holder not yet, nothing else", () => {
+test("the backend is an explicit option: tmux by default, or holder, nothing else", () => {
   expect(backendFrom({})).toBe("tmux");
   expect(backendFrom({ HUT_FIDELITY_BACKEND: "tmux" })).toBe("tmux");
-  expect(() => backendFrom({ HUT_FIDELITY_BACKEND: "holder" })).toThrow(/not available yet.*#39.*#42/);
+  expect(backendFrom({ HUT_FIDELITY_BACKEND: " holder " })).toBe("holder");
   expect(() => backendFrom({ HUT_FIDELITY_BACKEND: "screen" })).toThrow(/tmux\|holder/);
+});
+
+test("holder: attach's seq marks come out, split or whole, and nothing else does", () => {
+  const strip = createSeqMarkStrip();
+  const text = (b) => dec.decode(b);
+  expect(text(strip(enc.encode("\x1b]7707;seq=0\x07hello")))).toBe("hello");
+  // A mark cut across reads is held until it is whole.
+  expect(text(strip(enc.encode("a\x1b]77")))).toBe("a");
+  expect(text(strip(enc.encode("07;seq=12")))).toBe("");
+  expect(text(strip(enc.encode("34\x07b")))).toBe("b");
+  // Another OSC, even one that starts like a mark, is the pane's own.
+  expect(text(strip(enc.encode("\x1b]9;fid-osc9\x07")))).toBe("\x1b]9;fid-osc9\x07");
+  expect(text(strip(enc.encode("\x1b]7")))).toBe("");
+  expect(text(strip(enc.encode("501;blocked\x07")))).toBe("\x1b]7501;blocked\x07");
+  // Every byte value survives (not just UTF-8 text).
+  const raw = Uint8Array.from({ length: 256 }, (_, i) => i).filter((b) => b !== 0x1b);
+  expect(Buffer.from(strip(raw)).equals(Buffer.from(raw))).toBe(true);
+  // The fixture's bytes with marks between every segment: exactly the fixture's bytes.
+  const s2 = createSeqMarkStrip();
+  const fb = fixtureBytes();
+  const out = [];
+  for (let i = 0; i < fb.length; i += 97) out.push(s2(cat(enc.encode(`\x1b]7707;seq=${i}\x07`), fb.subarray(i, i + 97))));
+  expect(Buffer.from(cat(...out)).equals(Buffer.from(fb))).toBe(true);
 });
 
 test("the probes cover the issue's list", () => {

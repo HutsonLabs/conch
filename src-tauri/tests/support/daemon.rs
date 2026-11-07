@@ -32,8 +32,10 @@
 //!   variables: a daemon is configured by its [`DaemonOpts`] only.
 //!
 //! When the test process exits, the wrapper stops the app, kills the tmux
-//! servers and hut-server daemons that ran under its home (by the home's
-//! name in their command line), and removes the home.
+//! servers, hut-server daemons and local shell holders that ran under its
+//! home (by the home's name in their command line), and removes the home.
+//! [`Daemon::relaunch`] quits the app alone and starts it again on the same
+//! home, as a user's quit and relaunch would.
 //!
 //! On Linux, `th web` still initializes GTK, so CI has to provide a display
 //! (Xvfb), as docker/entrypoint.sh does.
@@ -101,7 +103,26 @@ impl Daemon {
             std::fs::DirBuilder::new().mode(0o700).create(home.join(".tmux")).unwrap();
         }
         setup(&home);
+        Daemon::launch(home, opts)
+    }
 
+    /// Quit the app the way a user does (the process ends; its home, and
+    /// any shell holder it started, stay) and start it again on the same
+    /// home with `opts`.
+    pub fn relaunch(self, opts: DaemonOpts) -> Daemon {
+        let Daemon { home, _stdin, _child, .. } = self;
+        {
+            use std::io::Write;
+            let mut stdin = _stdin.into_inner().unwrap();
+            stdin.write_all(b"keep\n").expect("tell the wrapper to keep the home");
+        }
+        _child.into_inner().unwrap().wait().expect("the wrapper exits once the app has");
+        Daemon::launch(home, opts)
+    }
+
+    /// Run `term-hut web` on `home` under the wrapper (see the module
+    /// comment).
+    fn launch(home: PathBuf, opts: DaemonOpts) -> Daemon {
         let sock = home.join("web.sock");
         let log = home.join("web.log");
         // The wrapper finds the hut-server daemons by the home's name in
@@ -113,8 +134,10 @@ impl Daemon {
             "-c",
             r#""$0" web --socket-path "$1" --no-token >"$2" 2>&1 &
                pid=$!
-               read _ || true
+               read line || true
                kill "$pid" 2>/dev/null
+               # A relaunch: the app goes, everything else stays.
+               if [ "$line" = keep ]; then wait "$pid"; exit 0; fi
                for s in "$3"/.tmux/tmux-*/*; do
                  [ -S "$s" ] || continue
                  for t in /opt/homebrew/bin/tmux /usr/local/bin/tmux /usr/bin/tmux /bin/tmux; do
@@ -124,6 +147,10 @@ impl Daemon {
                for p in $(pgrep -f -- "${3##*/}/"); do
                  case "$(ps -o comm= -p "$p")" in
                    *hut-server*) kill "$p" 2>/dev/null ;;
+                   # A local shell holder (the app's own binary, copied
+                   # into the home as hold-<version>); its shell hangs
+                   # up with it.
+                   */hold-*|hold-*) kill -9 "$p" 2>/dev/null ;;
                  esac
                done
                rm -rf "$3""#,
@@ -285,6 +312,20 @@ impl WsClient {
         };
         self.ws.get_ref().set_read_timeout(Some(Duration::from_secs(120))).unwrap();
         result
+    }
+
+    /// What terminal `term` has painted (its `pty://output/<term>` bytes)
+    /// until it shows `want`, or `within` runs out.
+    pub fn painted_until(&mut self, term: &str, want: &str, within: Duration) -> String {
+        let event = format!("pty://output/{term}");
+        let deadline = Instant::now() + within;
+        let mut seen = Vec::new();
+        while !String::from_utf8_lossy(&seen).contains(want) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Some((_, p)) = self.wait_event(left, |n, _| n == event) else { break };
+            seen.extend(p["bytes"].as_array().into_iter().flatten().filter_map(|b| b.as_u64().map(|b| b as u8)));
+        }
+        String::from_utf8_lossy(&seen).into_owned()
     }
 
     fn read_frame(&mut self) -> Result<Value, tungstenite::Error> {

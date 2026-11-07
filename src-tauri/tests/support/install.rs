@@ -390,28 +390,34 @@ impl Fixture {
     }
 
     pub fn sh_raw(&self, script: &str) -> Output {
-        Command::new("ssh")
-            .args([
-                "-F",
-                "/dev/null",
-                "-i",
-                self.var("HUT_SSH_IT_KEY"),
-                "-p",
-                self.var("HUT_SSH_IT_PORT"),
-                "-o",
-                "IdentitiesOnly=yes",
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "StrictHostKeyChecking=yes",
-                "-o",
-                &format!("UserKnownHostsFile={}", self.var("HUT_SSH_IT_KNOWN_HOSTS")),
-                &format!("{}@{}", self.var("HUT_SSH_IT_USER"), self.var("HUT_SSH_IT_HOST")),
-                script,
-            ])
-            .stdin(Stdio::null())
-            .output()
-            .expect("spawn ssh")
+        self.ssh_command(&[], script).stdin(Stdio::null()).output().expect("spawn ssh")
+    }
+
+    /// The system ssh client, as a human runs it, logged in to the host as
+    /// `hut` to run `script`, with `flags` before the destination (`-tt`
+    /// for a terminal on the host).
+    pub fn ssh_command(&self, flags: &[&str], script: &str) -> Command {
+        let mut cmd = Command::new("ssh");
+        cmd.args([
+            "-F",
+            "/dev/null",
+            "-i",
+            self.var("HUT_SSH_IT_KEY"),
+            "-p",
+            self.var("HUT_SSH_IT_PORT"),
+            "-o",
+            "IdentitiesOnly=yes",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "StrictHostKeyChecking=yes",
+            "-o",
+            &format!("UserKnownHostsFile={}", self.var("HUT_SSH_IT_KNOWN_HOSTS")),
+        ])
+        .args(flags)
+        .arg(format!("{}@{}", self.var("HUT_SSH_IT_USER"), self.var("HUT_SSH_IT_HOST")))
+        .arg(script);
+        cmd
     }
 
     /// Run `script` in the container with `docker exec`, as `user` (`hut`

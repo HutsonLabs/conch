@@ -29,8 +29,10 @@
 //! id keeps its own SSH channel (`Route::SshTerminal`), which runs
 //! `hut-server attach` (installing hut-server and starting the pane's
 //! `hut-server hold` over exec channels first) instead of a tmux client. The
-//! pane survives a dropped connection and an app restart, never needs the
-//! daemon, and a pane made in tmux before the setting changed stays in tmux.
+//! pane survives a dropped connection, an app restart and the daemon being
+//! killed (it never needs the daemon), a plain `ssh -t host hut-server
+//! attach <pane>` joins the same shell (#45), and a pane made in tmux before
+//! the setting changed stays in tmux.
 //! A browser never gets persistent shells, so these cases start the app with
 //! `HUT_TEST_SERVED_PANES=1`, under which `th web` serves them as the
 //! webview gets them.
@@ -559,19 +561,6 @@ fn spawn_pane(c: &mut WsClient, fx: &Fixture, term: &str, pane: &str) -> u64 {
     gen.as_u64().expect("a generation")
 }
 
-/// What `term` has painted until it shows `want` (or `within` runs out).
-fn painted_until(c: &mut WsClient, term: &str, want: &str, within: Duration) -> String {
-    let event = format!("pty://output/{term}");
-    let deadline = std::time::Instant::now() + within;
-    let mut seen = Vec::new();
-    while !String::from_utf8_lossy(&seen).contains(want) {
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
-        let Some((_, p)) = c.wait_event(left, |n, _| n == event) else { break };
-        seen.extend(p["bytes"].as_array().into_iter().flatten().filter_map(|b| b.as_u64().map(|b| b as u8)));
-    }
-    String::from_utf8_lossy(&seen).into_owned()
-}
-
 fn type_in(c: &mut WsClient, term: &str, text: &str) {
     call(c, "pty_write", json!({ "termId": term, "data": text })).expect("pty_write");
 }
@@ -629,7 +618,7 @@ fn a_holder_pane_survives_a_dropped_connection_and_an_app_restart() {
     // channel attached to it.
     spawn_pane(&mut c, fx, term, pane);
     type_in(&mut c, term, "echo held-$((6*7))\n");
-    let seen = painted_until(&mut c, term, "held-42", Duration::from_secs(20));
+    let seen = c.painted_until(term, "held-42", Duration::from_secs(20));
     assert!(seen.contains("held-42"), "the pane ran the command: {seen:?}");
     assert!(!seen.contains("\x1b]7707;"), "attach's seq marks never reach the tab: {seen:?}");
     let pid = holder_pid(fx, pane).unwrap_or_else(|| panic!("a holder for {pane}: {:?}", holders(fx)));
@@ -651,10 +640,10 @@ fn a_holder_pane_survives_a_dropped_connection_and_an_app_restart() {
 
     // Reconnect: the same pane, its screen back, live.
     spawn_pane(&mut c, fx, term, pane);
-    let seen = painted_until(&mut c, term, "held-42", Duration::from_secs(20));
+    let seen = c.painted_until(term, "held-42", Duration::from_secs(20));
     assert!(seen.contains("held-42"), "the screen came back: {seen:?}");
     type_in(&mut c, term, "echo again-$((1+1))\n");
-    assert!(painted_until(&mut c, term, "again-2", Duration::from_secs(20)).contains("again-2"));
+    assert!(c.painted_until(term, "again-2", Duration::from_secs(20)).contains("again-2"));
 
     // The app quits and starts again (a home of its own: nothing kept on
     // this side): the pane is found on the host and re-attached.
@@ -664,11 +653,11 @@ fn a_holder_pane_survives_a_dropped_connection_and_an_app_restart() {
     let mut c = app2.client();
     c.call("terminal_backend", json!({ "backend": "holder" })).expect("terminal_backend");
     spawn_pane(&mut c, fx, term, pane);
-    let seen = painted_until(&mut c, term, "again-2", Duration::from_secs(30));
+    let seen = c.painted_until(term, "again-2", Duration::from_secs(30));
     assert!(seen.contains("again-2"), "the pane outlived the app: {seen:?}");
     assert_eq!(holder_pid(fx, pane), Some(pid), "the same holder");
     type_in(&mut c, term, "echo third-$((1+2))\n");
-    assert!(painted_until(&mut c, term, "third-3", Duration::from_secs(20)).contains("third-3"));
+    assert!(c.painted_until(term, "third-3", Duration::from_secs(20)).contains("third-3"));
     assert!(daemons(fx).is_empty(), "still no daemon: {:?}", daemons(fx));
 }
 
@@ -692,11 +681,113 @@ fn a_holder_pane_keeps_working_when_the_daemon_dies() {
 
     let (pane, term) = ("hut_routeit_sh_held2", "t-route-held2");
     spawn_pane(&mut c, fx, term, pane);
+    let pid = holder_pid(fx, pane).unwrap_or_else(|| panic!("a holder for {pane}: {:?}", holders(fx)));
     fx.exec_as("root", &format!("kill -9 {}", before[0].0));
     type_in(&mut c, term, "echo alive-$((2*21))\n");
-    let seen = painted_until(&mut c, term, "alive-42", Duration::from_secs(20));
+    let seen = c.painted_until(term, "alive-42", Duration::from_secs(20));
     assert!(seen.contains("alive-42"), "typing works with the daemon gone: {seen:?}");
-    assert!(holder_pid(fx, pane).is_some());
+    assert_eq!(holder_pid(fx, pane), Some(pid), "the holder outlived the daemon");
+
+    // The next command brings a daemon back; the pane is untouched by it.
+    call(&mut c, "fs_list", json!({ "path": repo(fx) })).expect("served by a new daemon");
+    type_in(&mut c, term, "echo still-$((2*22))\n");
+    let seen = c.painted_until(term, "still-44", Duration::from_secs(20));
+    assert!(seen.contains("still-44"), "the same tab, still live: {seen:?}");
+    assert_eq!(holder_pid(fx, pane), Some(pid), "the same holder");
+}
+
+/// `ssh -t host hut-server attach <pane>`, from a plain terminal with no
+/// term.hut in it, joins the shell the app's tab is on: it paints the
+/// screen, what either side types the other sees, and detaching with `~.`
+/// leaves the shell (and the tab) running.
+#[test]
+fn a_plain_ssh_attach_joins_the_apps_holder_pane() {
+    use std::io::{Read, Write};
+    use std::sync::Mutex;
+
+    if !enabled("remote_route") {
+        return;
+    }
+    let fx = fixture();
+    let _serial = serial();
+    reset_servers(fx);
+    let _clear = ClearPanes(fx);
+    let app = pane_app(fx, "route-held-ssh");
+    let mut c = app.client();
+    c.call("terminal_backend", json!({ "backend": "holder" })).expect("terminal_backend");
+    let (pane, term) = ("hut_routeit_sh_shared", "t-route-shared");
+    spawn_pane(&mut c, fx, term, pane);
+    type_in(&mut c, term, "echo fromapp-$((3*5))\n");
+    assert!(c.painted_until(term, "fromapp-15", Duration::from_secs(20)).contains("fromapp-15"));
+    let pid = holder_pid(fx, pane).unwrap_or_else(|| panic!("a holder for {pane}: {:?}", holders(fx)));
+
+    // A terminal on the host (-tt) arms attach's detach key; ssh's own
+    // escape is off (-e none) so `~.` reaches attach, as it would through
+    // a human's ssh only after `~~.`.
+    let mut ssh = fx
+        .ssh_command(&["-tt", "-e", "none"], &format!("{} attach {}", q(&fx.default_binary()), q(pane)))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn ssh");
+    let mut stdin = ssh.stdin.take().unwrap();
+    let out = Arc::new(Mutex::new(Vec::new()));
+    let reader = {
+        let (out, mut stdout) = (out.clone(), ssh.stdout.take().unwrap());
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n @ 1..) = stdout.read(&mut buf) {
+                out.lock().unwrap().extend_from_slice(&buf[..n]);
+            }
+        })
+    };
+    let ssh_saw = |want: &str| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let seen = String::from_utf8_lossy(&out.lock().unwrap()).into_owned();
+            if seen.contains(want) || std::time::Instant::now() > deadline {
+                return seen;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    // The screen as the app left it.
+    let seen = ssh_saw("fromapp-15");
+    assert!(seen.contains("fromapp-15"), "attach painted the pane's screen: {seen:?}");
+    assert!(!seen.contains("\x1b]7707;"), "no seq marks without --seq-marks: {seen:?}");
+
+    // ssh types, the tab sees it; the tab types, ssh sees it.
+    stdin.write_all(b"echo fromssh-$((6*7))\n").unwrap();
+    let painted = c.painted_until(term, "fromssh-42", Duration::from_secs(20));
+    assert!(painted.contains("fromssh-42"), "the tab is on the same shell: {painted:?}");
+    type_in(&mut c, term, "echo fromtab-$((9*9))\n");
+    let seen = ssh_saw("fromtab-81");
+    assert!(seen.contains("fromtab-81"), "ssh is on the same shell: {seen:?}");
+    assert_eq!(holder_pid(fx, pane), Some(pid), "one holder, two clients");
+
+    // `~.` after a newline detaches: attach exits 1, the shell stays.
+    stdin.write_all(b"~.").unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(st) = ssh.try_wait().unwrap() {
+            break st;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = ssh.kill();
+            panic!("~. did not detach: {:?}", String::from_utf8_lossy(&out.lock().unwrap()));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let _ = reader.join();
+    let mut err = String::new();
+    let _ = ssh.stderr.take().unwrap().read_to_string(&mut err);
+    assert_eq!(status.code(), Some(1), "detached, not ended: {err}");
+    assert_eq!(holder_pid(fx, pane), Some(pid), "the shell outlived the detach");
+    type_in(&mut c, term, "echo after-$((5*5))\n");
+    let painted = c.painted_until(term, "after-25", Duration::from_secs(20));
+    assert!(painted.contains("after-25"), "the tab is still live: {painted:?}");
 }
 
 /// A pane made in tmux keeps tmux once the backend becomes "holder"; a new
@@ -717,20 +808,20 @@ fn a_tmux_pane_keeps_tmux_after_the_backend_changes() {
     let (old, term) = ("hut_routeit_sh_intmux", "t-route-tmux");
     spawn_pane(&mut c, fx, term, old);
     type_in(&mut c, term, "echo intmux-$((3*3))\n");
-    assert!(painted_until(&mut c, term, "intmux-9", Duration::from_secs(20)).contains("intmux-9"));
+    assert!(c.painted_until(term, "intmux-9", Duration::from_secs(20)).contains("intmux-9"));
     assert!(tmux_panes(fx).iter().any(|p| p == old), "a tmux window: {:?}", tmux_panes(fx));
 
     c.call("terminal_backend", json!({ "backend": "holder" })).expect("terminal_backend");
     spawn_pane(&mut c, fx, term, old);
     type_in(&mut c, term, "echo still-$((4*4))\n");
-    assert!(painted_until(&mut c, term, "still-16", Duration::from_secs(20)).contains("still-16"));
+    assert!(c.painted_until(term, "still-16", Duration::from_secs(20)).contains("still-16"));
     assert!(holder_pid(fx, old).is_none(), "no holder for a tmux pane: {:?}", holders(fx));
     assert_eq!(tmux_panes(fx).iter().filter(|p| *p == old).count(), 1, "the same window: {:?}", tmux_panes(fx));
 
     let (new, term2) = ("hut_routeit_sh_fresh", "t-route-fresh");
     spawn_pane(&mut c, fx, term2, new);
     type_in(&mut c, term2, "echo fresh-$((5*5))\n");
-    assert!(painted_until(&mut c, term2, "fresh-25", Duration::from_secs(20)).contains("fresh-25"));
+    assert!(c.painted_until(term2, "fresh-25", Duration::from_secs(20)).contains("fresh-25"));
     assert!(holder_pid(fx, new).is_some(), "a new pane is a holder: {:?}", holders(fx));
     assert!(!tmux_panes(fx).iter().any(|p| p == new));
 }
