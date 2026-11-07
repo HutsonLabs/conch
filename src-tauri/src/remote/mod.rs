@@ -12,8 +12,12 @@
 // it: it is the only way to an SSH workspace's files, search, git, watches,
 // language servers and agents (the legacy SFTP/exec arms are gone, Phase 8).
 // `wake` retries those sessions when the Mac wakes or its network changes.
+// `holders` holds a host's panes in shell holders over the workspace's own
+// SSH connection (Route::SshTerminal), installing hut-server for them.
 
 pub mod doctor;
+#[cfg(desktop)]
+pub mod holders;
 pub mod install;
 pub mod session;
 pub mod transport;

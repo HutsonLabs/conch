@@ -173,7 +173,7 @@ pub struct TmuxInfo {
 /// none of them while the SSH link stays perfectly healthy, and an unbounded
 /// exec held `hostReady`, and every terminal of the workspace behind it, for
 /// the rest of the run (ssh::EXEC_DEADLINE has the general case).
-const REMOTE_TMUX_DEADLINE: std::time::Duration = std::time::Duration::from_secs(15);
+pub(crate) const REMOTE_TMUX_DEADLINE: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// What decides the install command, as `key<TAB>value` lines: the kernel,
 /// every package manager present (searched beyond PATH, which is launchd's
@@ -895,10 +895,17 @@ pub fn tmux_list_remote(
     crate::panes::backend().list_remote(&ssh_mgr, &conn)
 }
 
+/// The script that lists a host's tmux windows (list_remote_tmux's), for a
+/// caller that runs it inside a script of its own (remote::holders, which
+/// lists the panes made before `terminal.backend` became "holder"). Exits
+/// 127 on a host without tmux.
+pub(crate) fn remote_list_script() -> String {
+    remote_tmux(&format!("T list-windows -a -F {}", sh_quote(LIST_FORMAT)))
+}
+
 /// tmux_list_remote's body (TmuxPanes::list_remote).
 fn list_remote_tmux(ssh_mgr: &crate::ssh::SshManager, conn: &crate::ssh::SshConn) -> Result<String, String> {
-    let ls = format!("T list-windows -a -F {}", sh_quote(LIST_FORMAT));
-    let (out, err, code) = ssh_mgr.exec_within(conn, &remote_tmux(&ls), REMOTE_TMUX_DEADLINE)?;
+    let (out, err, code) = ssh_mgr.exec_within(conn, &remote_list_script(), REMOTE_TMUX_DEADLINE)?;
     if code != 0 {
         let err = err.trim();
         if no_server(err) {
@@ -968,12 +975,18 @@ impl crate::panes::PaneBackend for TmuxPanes {
         Ok(crate::panes::LocalAttach::Pty(cmd))
     }
 
-    fn remote_attach(&self, pane: &crate::panes::RemotePane<'_>) -> Result<String, String> {
-        match pane.watch {
-            crate::Watch::Own => remote_attach_cmd(pane.session, pane.project, pane.cwd),
+    fn remote_attach(
+        &self,
+        _ssh: &crate::ssh::SshManager,
+        _conn: &crate::ssh::SshConn,
+        pane: &crate::panes::RemotePane<'_>,
+    ) -> Result<crate::panes::RemoteAttach, String> {
+        let cmd = match pane.watch {
+            crate::Watch::Own => remote_attach_cmd(pane.session, pane.project, pane.cwd)?,
             // Another term.hut's window, watched (crate::Watch).
-            w => remote_watch_cmd(pane.session, pane.project, w == crate::Watch::Writable),
-        }
+            w => remote_watch_cmd(pane.session, pane.project, w == crate::Watch::Writable)?,
+        };
+        Ok(crate::panes::RemoteAttach::plain(cmd))
     }
 
     fn list_raw(&self) -> Result<String, String> {

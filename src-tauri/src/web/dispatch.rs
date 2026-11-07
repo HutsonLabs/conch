@@ -290,6 +290,14 @@ async fn lsp_dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Option<Va
     Ok(Some(v))
 }
 
+/// Tests only: the integration suites' `th web` serves persistent shells
+/// (pty_spawn's `session`, and `terminal_backend`) as the webview gets them.
+pub const SERVED_PANES_ENV: &str = "HUT_TEST_SERVED_PANES";
+
+fn served_panes() -> bool {
+    std::env::var(SERVED_PANES_ENV).as_deref() == Ok("1")
+}
+
 /// One arm per registered command, in generate_handler! order. State params
 /// come from `app.state()` (the fn signature pins the type), AppHandle params
 /// from a clone.
@@ -333,8 +341,13 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
                 //
                 // Browser clients keep the replay ring (web/replay.rs), which
                 // is the continuity mechanism actually built for them.
-                None,
-                None,
+                //
+                // Except under SERVED_PANES_ENV, which only the integration
+                // suites set: there the frame's `session`/`project` are the
+                // webview's, so a suite can drive the persistent remote route
+                // (Route::SshTerminal) through a headless app.
+                if served_panes() { arg(&a, "session")? } else { None },
+                if served_panes() { arg(&a, "project")? } else { None },
                 // Browser shells are owned through claim_term above.
                 None,
                 // No tmux for a browser, so nothing to watch either.
@@ -394,11 +407,14 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             socket: crate::shells::SOCKET.into(),
             ..Default::default()
         }),
+        "holders_probe_remote" => Ok(json!({ "available": false })),
         "tmux_style" | "tmux_style_remote" => Ok(Value::Null),
         // The window's Shell integration setting is the app's: a browser's
         // copy (its own localStorage) must not flip it for every shell.
         "shell_integration" => Ok(Value::Null),
-        // Likewise which backend holds the app's panes (panes.rs).
+        // Likewise which backend holds the app's panes (panes.rs), but
+        // under SERVED_PANES_ENV (see pty_spawn).
+        "terminal_backend" if served_panes() => j(crate::panes::terminal_backend(arg(&a, "backend")?)?),
         "terminal_backend" => Ok(Value::Null),
         "tmux_list" | "tmux_list_remote" | "tmux_sessions" | "tmux_kill" | "tmux_kill_remote" | "tmux_capture" | "tmux_capture_remote" | "install_id" => {
             Err("shell persistence is not served to browser clients".into())

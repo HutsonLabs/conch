@@ -34,8 +34,13 @@
 //!   project its pane is in, so the app keeps that beside it, one small file
 //!   per pane under `~/.term-hut/panes/`.
 //!
-//! Remote panes are not here: until #43 they are tmux's, and this backend's
-//! remote methods hand straight to it.
+//! * A pane made in tmux before `terminal.backend` became "holder" keeps
+//!   tmux: listing carries this machine's tmux windows beside the holders,
+//!   and a pane with a window but no holder is attached and stopped through
+//!   tmux (panes.rs).
+//!
+//! Remote panes are remote::holders' (#43): the same holders on an SSH
+//! host, started and attached over the workspace's own SSH connection.
 
 use std::ffi::OsString;
 use std::io;
@@ -50,7 +55,7 @@ use hut_proto::hold::{read_frame, write_frame, HoldError, Reply, Request, HOLD_P
 use hut_proto::install::{prune_unused, LiveHolders};
 use hut_server::holders::{HolderRecord, HoldersDir, SpawnOpts, EXIT_PANE_HELD};
 
-use crate::panes::{BackendKind, LocalAttach, LocalPane, PaneBackend, RemotePane, TmuxSession};
+use crate::panes::{BackendKind, LocalAttach, LocalPane, PaneBackend, RemoteAttach, RemotePane, TmuxSession};
 use crate::ssh::{SshConn, SshManager};
 use crate::PtyGrid;
 
@@ -372,7 +377,7 @@ fn our_holders(dir: &HoldersDir) -> Result<Vec<HolderRecord>, String> {
 /// unique while the holder lives), the pane, its project, never dead (a
 /// holder whose shell is gone leaves the dir), no foreground command known,
 /// and the directory the shell started in.
-fn list_line(rec: &HolderRecord, project: Option<&str>) -> String {
+pub(crate) fn list_line(rec: &HolderRecord, project: Option<&str>) -> String {
     let clean = |s: &str| s.replace(['\t', '\n'], " ");
     format!("@h{}\t{}\t{}\t0\t\t{}", rec.pid, rec.pane, clean(project.unwrap_or("")), clean(&rec.cwd))
 }
@@ -676,8 +681,14 @@ impl Attachment {
 
 // --- The backend ----------------------------------------------------------------
 
-/// Holders as a [`PaneBackend`]: local panes in holders, remote ones in tmux
-/// until #43.
+/// This machine's tmux panes, for the ones made before the setting changed:
+/// none when tmux isn't installed or has no server.
+fn tmux_panes() -> Vec<TmuxSession> {
+    crate::shells::TmuxPanes.list().unwrap_or_default()
+}
+
+/// Holders as a [`PaneBackend`]: new panes in holders, here and on a host
+/// (remote::holders); a pane already in tmux stays there.
 pub struct HolderPanes;
 
 impl PaneBackend for HolderPanes {
@@ -696,6 +707,10 @@ impl PaneBackend for HolderPanes {
         dir.prepare().map_err(|e| format!("holders dir {}: {e}", dir.dir.display()))?;
         let rec = match dir.lookup(pane.session).map_err(|e| e.to_string())? {
             Some(rec) => rec,
+            // Made in tmux before the setting changed: it stays there.
+            None if tmux_panes().iter().any(|t| t.session == pane.session) => {
+                return crate::shells::TmuxPanes.local_attach(pane);
+            }
             None => {
                 let opts = spawn_opts(pane, crate::shells::plain_launch(pane.shell));
                 let trampoline = crate::disclaim::trampoline();
@@ -714,10 +729,11 @@ impl PaneBackend for HolderPanes {
         Ok(LocalAttach::Holder(att))
     }
 
-    fn remote_attach(&self, pane: &RemotePane<'_>) -> Result<String, String> {
-        crate::shells::TmuxPanes.remote_attach(pane)
+    fn remote_attach(&self, ssh: &SshManager, conn: &SshConn, pane: &RemotePane<'_>) -> Result<RemoteAttach, String> {
+        crate::remote::holders::remote_attach(ssh, conn, pane)
     }
 
+    /// The holders, then the tmux windows from before the setting changed.
     fn list_raw(&self) -> Result<String, String> {
         let recs = our_holders(&hut_server::holders::holders_dir())?;
         let base = panes_dir();
@@ -725,29 +741,41 @@ impl PaneBackend for HolderPanes {
             prune_projects(base, &recs);
         }
         let project = |pane: &str| base.as_deref().and_then(|b| load_project(b, pane));
-        Ok(recs.iter().map(|r| list_line(r, project(&r.pane).as_deref()) + "\n").collect())
+        let mut out: String = recs.iter().map(|r| list_line(r, project(&r.pane).as_deref()) + "\n").collect();
+        // Empty with no tmux, or no server.
+        out.push_str(&crate::shells::TmuxPanes.list_raw().unwrap_or_default());
+        Ok(out)
     }
 
     fn list(&self) -> Result<Vec<TmuxSession>, String> {
         let recs = our_holders(&hut_server::holders::holders_dir())?;
         let base = panes_dir();
         let on_host = crate::hostspawn::sessions_run_on_host();
-        Ok(recs
+        let mut rows: Vec<TmuxSession> = recs
             .iter()
             .map(|r| session_row(r, base.as_deref().and_then(|b| load_project(b, &r.pane)), on_host))
-            .collect())
+            .collect();
+        rows.extend(tmux_panes());
+        Ok(rows)
     }
 
+    /// Each pane in whichever backend holds it.
     fn kill(&self, sessions: &[String]) -> Result<(), String> {
-        kill_in(&hut_server::holders::holders_dir(), panes_dir().as_deref(), sessions)
+        kill_in(&hut_server::holders::holders_dir(), panes_dir().as_deref(), sessions)?;
+        let tmux = tmux_panes();
+        let in_tmux: Vec<String> = sessions.iter().filter(|n| tmux.iter().any(|t| &t.session == *n)).cloned().collect();
+        if !in_tmux.is_empty() {
+            crate::shells::TmuxPanes.kill(&in_tmux)?;
+        }
+        Ok(())
     }
 
     fn list_remote(&self, ssh: &SshManager, conn: &SshConn) -> Result<String, String> {
-        crate::shells::TmuxPanes.list_remote(ssh, conn)
+        crate::remote::holders::list_remote(ssh, conn)
     }
 
     fn kill_remote(&self, ssh: &SshManager, conn: &SshConn, sessions: &[String]) -> Result<(), String> {
-        crate::shells::TmuxPanes.kill_remote(ssh, conn, sessions)
+        crate::remote::holders::kill_remote(ssh, conn, sessions)
     }
 }
 

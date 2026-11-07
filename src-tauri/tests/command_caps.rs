@@ -208,6 +208,7 @@ fn an_ssh_conn_on_a_command_the_server_does_not_serve_stays_in_the_app() {
 /// terminals it keeps alive.
 const UI_CONN_NOT_DISPATCHED: &[(&str, &str)] = &[
     ("tmux_probe_remote", "SSH shell persistence, native window only, over the host's SSH channel"),
+    ("holders_probe_remote", "SSH shell persistence in holders, native window only, over the host's SSH channel"),
     ("tmux_list_remote", "SSH shell persistence, native window only, over the host's SSH channel"),
     ("tmux_kill_remote", "SSH shell persistence, native window only, over the host's SSH channel"),
     ("tmux_style_remote", "SSH shell persistence, native window only, over the host's SSH channel"),

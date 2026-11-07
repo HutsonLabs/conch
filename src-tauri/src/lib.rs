@@ -494,7 +494,8 @@ pub(crate) fn pty_spawn_impl(
             // session name here means a tmux window in the project's session
             // on the far host rather than a bare login shell, and None means
             // that host hasn't got tmux (or the caller is a browser client,
-            // which never gets one). See shells::remote_attach_cmd.
+            // which never gets one). See shells::remote_attach_cmd, and
+            // remote::holders for a host's panes in holders.
             if let Some(name) = session.as_deref() {
                 shells::check_session(name)?;
             }
@@ -3126,6 +3127,8 @@ pub fn run() {
             #[cfg(desktop)]
             shells::tmux_capture,
             shells::tmux_probe_remote,
+            #[cfg(desktop)]
+            remote::holders::holders_probe_remote,
             shells::tmux_style_remote,
             shells::tmux_list_remote,
             shells::tmux_kill_remote,

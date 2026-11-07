@@ -179,3 +179,44 @@ test("under the holder backend local panes persist without tmux; under tmux the 
   }
   expect(sp.sessionFor(PANE)).toBe(null);
 });
+
+// terminal.backend = "holder" on an SSH host (src-tauri/src/remote/holders.rs):
+// a host's panes persist when hut-server is (or can be) installed there,
+// tmux or not, and its listing is the holders' plus any tmux windows.
+test("under the holder backend a host persists on hut-server, not tmux", async () => {
+  const { setSettings } = await import("../src/settings.js");
+  const holderProbes = () => calls.filter((c) => c === "holders_probe_remote").length;
+  let holders = async () => ({ available: true, path: "/h/.hut_server/hut-server-stable-1" });
+  backend.holders_probe_remote = () => holders();
+  probe = async () => ({ available: false, socket: "hut", install_hint: "sudo apt install tmux" });
+  try {
+    setSettings({ "terminal.backend": "holder" });
+    const conn = host();
+    const tmuxBefore = probes();
+    expect(await sp.hostReady(conn)).toEqual({ available: true });
+    expect(probes() - tmuxBefore).toBe(0);
+    expect(sp.sessionFor(PANE, { conn })).toBe(`hut_test1234_${PANE}`);
+
+    // An install that can't be done for now is retried, not cached.
+    const down = host();
+    holders = async () => {
+      throw new Error("hut-server could not be installed (Connect): no route to host");
+    };
+    expect((await sp.hostReady(down)).retry).toBe(true);
+    // One that can't be done here at all is a host of plain shells.
+    holders = async () => ({ available: false, reason: "hut-server could not be installed (Probe): unsupported" });
+    expect(await sp.hostReady(down)).toEqual({ available: false });
+    expect(sp.sessionFor(PANE, { conn: down })).toBe(null);
+
+    // Changing the backend asks a host that said no again.
+    const before = holderProbes();
+    setSettings({ "terminal.backend": "tmux" });
+    probe = async () => ({ available: true, socket: "hut", install_hint: "" });
+    expect(await sp.hostReady(down)).toEqual({ available: true });
+    expect(holderProbes() - before).toBe(0);
+  } finally {
+    setSettings({ "terminal.backend": "tmux" });
+    delete backend.holders_probe_remote;
+    probe = async () => ({ available: true, socket: "hut", install_hint: "" });
+  }
+});

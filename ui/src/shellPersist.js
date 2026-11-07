@@ -72,8 +72,13 @@ const hostConns = new Map(); // connKey → conn, for restyling every known host
 /// under tmux, the default, only when the probe found one. Every local gate
 /// below asks this rather than the probe; the commands it opens (tmux_list,
 /// tmux_kill, tmux_sessions) go to whichever backend panes.rs resolves.
-const localPersists = () =>
-  info.available || (!isMobile && settings()["terminal.backend"] === "holder");
+const localPersists = () => info.available || holderBackend();
+
+/// `terminal.backend = "holder"`, which a phone doesn't offer. On an SSH host
+/// that holds panes in holders there (src-tauri/src/remote/holders.rs), which
+/// need hut-server rather than tmux: hostReady asks `holders_probe_remote`
+/// (installing hut-server if it isn't yet) instead of the tmux probe.
+const holderBackend = () => !isMobile && settings()["terminal.backend"] === "holder";
 
 /// What the settings panel and the launch offer show: whether tmux is
 /// installed, which version, and what to run if it isn't.
@@ -177,6 +182,8 @@ export function initShellPersistence() {
     window.addEventListener("theme-changed", restyle);
     onSettingsChange((patch) => {
       if ("tmuxStatus" in patch) restyle();
+      // The other backend may hold panes where this one could not.
+      if ("terminal.backend" in patch) forgetUnavailableHosts();
     });
     // Another window closed: its shells end with it (main.rs hung up its
     // terminals; its tmux windows and snapshots are retired here).
@@ -316,6 +323,11 @@ export function forgetHost(conn) {
   if (persistable(conn)) forgetHostKey(connKey(conn));
 }
 
+/// forgetHost for every host that said no.
+function forgetUnavailableHosts() {
+  for (const key of [...hostAvailable.keys()]) forgetHostKey(key);
+}
+
 function forgetHostKey(key) {
   if (hostAvailable.get(key) === false) {
     hosts.delete(key);
@@ -361,10 +373,17 @@ export function hostReady(conn) {
       if (!installId) return settle(false);
       let probe;
       try {
-        // The probe writes the host's config too, painted from the theme
-        // as of now — a later switch repaints it through restyle(). It
-        // rejects only when the host could not be asked (shells.rs).
-        probe = await within(invoke("tmux_probe_remote", { conn, style: tmuxStyle() }), hostTimeouts.probeMs);
+        // The tmux probe writes the host's config too, painted from the
+        // theme as of now — a later switch repaints it through restyle().
+        // Under holders, hut-server is what the host needs (installed on
+        // the way if it isn't). Either rejects only when the host could not
+        // be asked, or the install could not be done for now.
+        probe = await within(
+          holderBackend()
+            ? invoke("holders_probe_remote", { conn })
+            : invoke("tmux_probe_remote", { conn, style: tmuxStyle() }),
+          hostTimeouts.probeMs,
+        );
       } catch (e) {
         return retryLater(e, true);
       }

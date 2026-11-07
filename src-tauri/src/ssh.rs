@@ -819,6 +819,13 @@ impl SshManager {
         *self.app.lock().unwrap() = Some(app);
     }
 
+    /// The app handle, once set: for a caller that needs the app's other
+    /// state on a connection's behalf (remote::holders' install settings).
+    #[cfg(desktop)]
+    pub fn app_handle(&self) -> Option<tauri::AppHandle> {
+        self.app.lock().unwrap().clone()
+    }
+
     // Announce a connection's liveness on `ssh://state` so the titlebar can say
     // "disconnected" instead of leaving the user to infer it from three panes
     // that quietly stopped responding. Emitted on every established connection
@@ -876,6 +883,44 @@ impl SshManager {
     ) -> Result<RemotePty, String> {
         let out_event = format!("pty://output/{term_id}");
         let exit_event = format!("pty://exit/{term_id}");
+        // A login shell started in `cwd`. We `exec` a shell rather than
+        // `request_shell` so we can cd first; `exec` with a PTY attached is
+        // still fully interactive. Single-quote the path (escaping embedded
+        // quotes) so odd characters can't break out of the command.
+        //
+        // Persistent shell (Tier 3a, remote): with a session name, the
+        // channel's PTY goes to the pane backend's client on the far host
+        // instead: a tmux client pinned to this pane's window in the
+        // project's session there, or `hut-server attach` to the pane's
+        // holder (remote::holders). The shape is identical from here — one
+        // process on one PTY whose bytes we forward — so generations, gates
+        // and replay are untouched, and a re-attach after a restart is just
+        // another spawn_pty. `session` is None whenever the remote has no
+        // persistence (no tmux, or no hut-server for holders), which is what
+        // puts the pane back on this plain login shell with Tier 1 catching
+        // the fall.
+        //
+        // Which command attaches is the pane backend's (panes.rs), asked
+        // before the channel opens: the holders' own `ssh exec`s (install,
+        // start the holder) run first, on the same pooled connection.
+        let attach = match session {
+            Some(name) => {
+                let project = project.ok_or(if watch == crate::Watch::Own {
+                    "a persistent shell needs a project"
+                } else {
+                    "a watched shell needs a project"
+                })?;
+                crate::panes::backend().remote_attach(
+                    self,
+                    conn,
+                    &crate::panes::RemotePane { session: name, project, cwd: cwd.as_deref(), watch, size },
+                )?
+            }
+            None => crate::panes::RemoteAttach::plain(match cwd.as_deref().filter(|s| !s.is_empty()) {
+                Some(dir) => format!("cd '{}' 2>/dev/null; exec \"$SHELL\" -l", dir.replace('\'', "'\\''")),
+                None => "exec \"$SHELL\" -l".to_string(),
+            }),
+        };
         block_on(async {
             let link = self.connection(conn).await?;
             // Closed if the PTY request, the attach command or the exec fails.
@@ -892,44 +937,7 @@ impl SshManager {
                 )
                 .await
                 .map_err(|e| e.to_string())?;
-            // A login shell started in `cwd`. We `exec` a shell rather than
-            // `request_shell` so we can cd first; `exec` with a PTY attached is
-            // still fully interactive. Single-quote the path (escaping embedded
-            // quotes) so odd characters can't break out of the command.
-            //
-            // Persistent shell (Tier 3a, remote): with a session name, the
-            // channel's PTY goes to a tmux client on the far host instead,
-            // pinned to this pane's window in the project's session there. The
-            // shape is identical from here — one process on one PTY whose
-            // bytes we forward — so generations, gates and replay are
-            // untouched, and a re-attach after a restart is just another
-            // spawn_pty. `session` is None whenever the remote hasn't got tmux,
-            // which is what puts the pane back on this plain login shell with
-            // Tier 1 catching the fall.
-            // Which command attaches is the pane backend's (panes.rs).
-            let cmd = match session {
-                Some(name) => {
-                    let project = project.ok_or(if watch == crate::Watch::Own {
-                        "a persistent shell needs a project"
-                    } else {
-                        "a watched shell needs a project"
-                    })?;
-                    crate::panes::backend().remote_attach(&crate::panes::RemotePane {
-                        session: name,
-                        project,
-                        cwd: cwd.as_deref(),
-                        watch,
-                    })?
-                }
-                None => match cwd.as_deref().filter(|s| !s.is_empty()) {
-                    Some(dir) => format!(
-                        "cd '{}' 2>/dev/null; exec \"$SHELL\" -l",
-                        dir.replace('\'', "'\\''")
-                    ),
-                    None => "exec \"$SHELL\" -l".to_string(),
-                },
-            };
-            channel.exec(true, cmd).await.map_err(|e| e.to_string())?;
+            channel.exec(true, attach.cmd).await.map_err(|e| e.to_string())?;
 
             let (read, write) = channel.keep().split();
             let write: PtyWriter = Arc::new(Mutex::new(Some(Arc::new(write))));
@@ -940,8 +948,22 @@ impl SshManager {
             // the second instead of a "[process exited]" banner.
             let key = conn.key();
             let slot = write.clone();
+            // A holder attach's seq marks come out here (the tab must never
+            // see them); what's left is the pane's bytes.
+            let mut marks = attach.seq_marks.then(crate::panes::SeqMarks::default);
             tauri::async_runtime::spawn(async move {
                 let lost = pump_pty(read, link.kill, slot, |bytes| {
+                    let stripped;
+                    let bytes = match marks.as_mut() {
+                        Some(m) => {
+                            stripped = m.feed(bytes);
+                            if stripped.is_empty() {
+                                return;
+                            }
+                            &stripped[..]
+                        }
+                        None => bytes,
+                    };
                     let _ = crate::web::emit_all(&app, &out_event, serde_json::json!({ "gen": my_gen, "bytes": bytes }));
                 })
                 .await;

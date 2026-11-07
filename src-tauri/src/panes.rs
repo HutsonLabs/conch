@@ -19,13 +19,17 @@
 //!
 //! Which backend: the `terminal.backend` setting ("tmux" | "holder", default
 //! tmux), pushed by the page (terminalBackend.js) the way shell integration
-//! is. "holder" holds local panes in holders (holders::HolderPanes, #42);
-//! its remote panes stay tmux's until #43, and a phone, which has no local
-//! panes, falls back to tmux whole and says so in the log.
+//! is. "holder" holds local panes in holders (holders::HolderPanes, #42) and
+//! a host's in holders there (remote::holders, #43); a phone, whose setting
+//! panel does not offer it, falls back to tmux whole and says so in the log.
 //!
-//! A live terminal remembers the backend it was attached by (its PtyKind:
-//! a holder attachment is `PtyKind::Holder`), so a setting changed under it
-//! never sends its keystrokes to the other backend.
+//! The setting decides what a NEW pane is created in. A pane that already
+//! exists keeps the backend it was created in: under "holder", a pane with
+//! no holder but a tmux window (made before the setting changed) is listed,
+//! attached and stopped through tmux, here and on a host. And a live
+//! terminal remembers the backend it was attached by (its PtyKind: a holder
+//! attachment is `PtyKind::Holder`), so a setting changed under it never
+//! sends its keystrokes to the other backend.
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -90,6 +94,25 @@ pub(crate) struct RemotePane<'a> {
     pub cwd: Option<&'a str>,
     /// Another term.hut's pane, watched rather than owned (crate::Watch).
     pub watch: crate::Watch,
+    /// The tab's size, for a pane the backend has to create.
+    pub size: PtyGrid,
+}
+
+/// What an SSH PTY channel execs to show a remote pane.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct RemoteAttach {
+    /// The `sh` the channel execs.
+    pub cmd: String,
+    /// Its output carries `hut-server attach --seq-marks` marks, which are
+    /// taken out (remote::holders::SeqMarks) before the bytes reach the tab.
+    pub seq_marks: bool,
+}
+
+impl RemoteAttach {
+    /// A command whose output is the pane's bytes as they are.
+    pub fn plain(cmd: String) -> Self {
+        RemoteAttach { cmd, seq_marks: false }
+    }
 }
 
 /// The attached PTY of a live terminal: what write and resize reach. A local
@@ -118,9 +141,11 @@ pub(crate) trait PaneBackend: Send + Sync {
     #[cfg(desktop)]
     fn local_attach(&self, pane: &LocalPane<'_>) -> Result<LocalAttach, String>;
 
-    /// The `sh` an SSH PTY channel execs to create (if missing) and show a
-    /// remote pane, or to watch someone else's.
-    fn remote_attach(&self, pane: &RemotePane<'_>) -> Result<String, String>;
+    /// What an SSH PTY channel execs to create (if missing) and show a
+    /// remote pane, or to watch someone else's. Called before the channel
+    /// opens: a backend may run its own `ssh exec`s on `conn` first (the
+    /// holders install hut-server and start the pane's holder).
+    fn remote_attach(&self, ssh: &SshManager, conn: &SshConn, pane: &RemotePane<'_>) -> Result<RemoteAttach, String>;
 
     /// This machine's panes, raw, for the page's parser (shellReconcile.js).
     fn list_raw(&self) -> Result<String, String>;
@@ -184,10 +209,10 @@ fn configured() -> BackendKind {
 pub(crate) fn resolve(kind: BackendKind) -> (&'static dyn PaneBackend, Option<String>) {
     match kind {
         BackendKind::Tmux => (&TMUX, None),
-        // Local panes in holders; its remote side is tmux's until #43.
+        // Local panes in holders, and a host's in holders there.
         #[cfg(desktop)]
         BackendKind::Holder => (&HOLDER, None),
-        // A phone has only remote panes, and they have no holders yet (#43).
+        // A phone has only remote panes; its settings don't offer holders.
         #[cfg(mobile)]
         BackendKind::Holder => (
             &TMUX,
@@ -228,6 +253,77 @@ pub(crate) fn terminal_backend(backend: String) -> Result<(), String> {
     Ok(())
 }
 
+/// `hut-server attach --seq-marks`'s marks (hut_proto::attach::seq_mark,
+/// `ESC ] 7707 ; seq=N BEL`) taken out of a channel's output, chunk by chunk:
+/// a mark split across two reads is held until it is whole. What's left is
+/// the pane's bytes. A mark says the next byte is holder output `N`, so
+/// counting the bytes after it, `seq` is where this attach would reattach
+/// from (`--from-seq`); None before the first mark (a snapshot's screen).
+#[derive(Debug, Default)]
+pub(crate) struct SeqMarks {
+    held: Vec<u8>,
+    seq: Option<u64>,
+}
+
+/// A seq mark up to its digits.
+const SEQ_MARK_HEAD: &[u8] = b"\x1b]7707;seq=";
+
+/// More digits than a u64 has: not a mark.
+const SEQ_MARK_DIGITS: usize = 20;
+
+impl SeqMarks {
+    /// `input` without its marks (and without the start of one it ends in).
+    pub fn feed(&mut self, input: &[u8]) -> Vec<u8> {
+        let data = if self.held.is_empty() {
+            std::borrow::Cow::Borrowed(input)
+        } else {
+            let mut d = std::mem::take(&mut self.held);
+            d.extend_from_slice(input);
+            std::borrow::Cow::Owned(d)
+        };
+        let mut out = Vec::with_capacity(data.len());
+        let mut i = 0;
+        while i < data.len() {
+            if data[i] == 0x1b {
+                let rest = &data[i..];
+                let n = rest.len().min(SEQ_MARK_HEAD.len());
+                if rest[..n] == SEQ_MARK_HEAD[..n] {
+                    if n < SEQ_MARK_HEAD.len() {
+                        self.held = rest.to_vec();
+                        break;
+                    }
+                    let digits = &rest[n..];
+                    match digits.iter().position(|b| !b.is_ascii_digit()) {
+                        None if digits.len() <= SEQ_MARK_DIGITS => {
+                            self.held = rest.to_vec();
+                            break;
+                        }
+                        Some(d) if d > 0 && d <= SEQ_MARK_DIGITS && digits[d] == 0x07 => {
+                            self.seq = std::str::from_utf8(&digits[..d]).ok().and_then(|t| t.parse().ok());
+                            i += n + d + 1;
+                            continue;
+                        }
+                        // Not a mark after all: the bytes are the pane's.
+                        _ => {}
+                    }
+                }
+            }
+            out.push(data[i]);
+            if let Some(seq) = &mut self.seq {
+                *seq += 1;
+            }
+            i += 1;
+        }
+        out
+    }
+
+    /// The holder seq of the next byte, once a mark has said.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn seq(&self) -> Option<u64> {
+        self.seq
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,5 +354,29 @@ mod tests {
         assert_eq!(backend().kind(), BackendKind::Holder);
         assert_eq!(set_configured(BackendKind::Tmux), None);
         assert_eq!(backend().kind(), BackendKind::Tmux);
+    }
+
+    #[test]
+    fn seq_marks_come_out_of_the_stream_and_say_where_it_is() {
+        let mark = |n: u64| hut_proto::attach::seq_mark(n);
+        let mut m = SeqMarks::default();
+        // A snapshot's screen, then the mark for its seq, then live output.
+        let first = [b"SCREEN".as_slice(), &mark(100), b"abc"].concat();
+        assert_eq!(m.feed(&first), b"SCREENabc");
+        assert_eq!(m.seq(), Some(103));
+        // A mark split across reads, anywhere in it, is held until whole.
+        let jump = [b"de".as_slice(), &mark(200), b"xyz"].concat();
+        for cut in 0..jump.len() {
+            let mut m = SeqMarks { seq: Some(103), ..Default::default() };
+            let mut out = m.feed(&jump[..cut]);
+            out.extend(m.feed(&jump[cut..]));
+            assert_eq!(out, b"dexyz", "cut at {cut}");
+            assert_eq!(m.seq(), Some(203), "cut at {cut}");
+        }
+        // Other escapes, and OSCs that only look like the start of one, pass.
+        let mut m = SeqMarks::default();
+        assert_eq!(m.feed(b"\x1b[31mred\x1b]7707;title\x07\x1b]0;t\x07"), b"\x1b[31mred\x1b]7707;title\x07\x1b]0;t\x07");
+        assert_eq!(m.seq(), None);
+        assert_eq!(m.feed(b"\x1b]7707;seq=12x"), b"\x1b]7707;seq=12x");
     }
 }

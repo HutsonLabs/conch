@@ -24,6 +24,17 @@
 //! works, and 24 reads in flight at once, past the `MaxSessions` limit of 10
 //! that one exec channel per legacy command runs into.
 //!
+//! Panes held by shell holders on the host (`terminal.backend = "holder"`,
+//! #43, src/remote/holders.rs) are the other route: `pty_spawn` with a pane
+//! id keeps its own SSH channel (`Route::SshTerminal`), which runs
+//! `hut-server attach` (installing hut-server and starting the pane's
+//! `hut-server hold` over exec channels first) instead of a tmux client. The
+//! pane survives a dropped connection and an app restart, never needs the
+//! daemon, and a pane made in tmux before the setting changed stays in tmux.
+//! A browser never gets persistent shells, so these cases start the app with
+//! `HUT_TEST_SERVED_PANES=1`, under which `th web` serves them as the
+//! webview gets them.
+//!
 //! Gated behind `HUT_SSH_IT=1`, in its own fixture scope (`route`), because
 //! the cases kill hut-server processes on the host. They run one at a time.
 //!
@@ -528,4 +539,198 @@ fn a_binary_removed_from_the_host_is_installed_again() {
 
     call(&mut c, "fs_list", json!({ "path": repo(fx) })).expect("served by a reinstalled binary");
     assert!(fx.exists(&fx.default_binary()), "installed again at {}", fx.default_binary());
+}
+
+// --- panes in shell holders (Route::SshTerminal, #43) -------------------------------------
+
+/// A `th web` that serves persistent shells as the webview gets them.
+fn pane_app(fx: &Fixture, name: &str) -> Daemon {
+    app(name, fx, &[("HUT_TEST_SERVED_PANES", "1")])
+}
+
+/// Open (or re-open) terminal `term` on pane `pane` of the fixture host.
+fn spawn_pane(c: &mut WsClient, fx: &Fixture, term: &str, pane: &str) -> u64 {
+    let gen = call(
+        c,
+        "pty_spawn",
+        json!({ "termId": term, "cwd": fx.home(), "cols": 80, "rows": 24, "session": pane, "project": "proj" }),
+    )
+    .unwrap_or_else(|e| panic!("pty_spawn {pane}: {e}"));
+    gen.as_u64().expect("a generation")
+}
+
+/// What `term` has painted until it shows `want` (or `within` runs out).
+fn painted_until(c: &mut WsClient, term: &str, want: &str, within: Duration) -> String {
+    let event = format!("pty://output/{term}");
+    let deadline = std::time::Instant::now() + within;
+    let mut seen = Vec::new();
+    while !String::from_utf8_lossy(&seen).contains(want) {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let Some((_, p)) = c.wait_event(left, |n, _| n == event) else { break };
+        seen.extend(p["bytes"].as_array().into_iter().flatten().filter_map(|b| b.as_u64().map(|b| b as u8)));
+    }
+    String::from_utf8_lossy(&seen).into_owned()
+}
+
+fn type_in(c: &mut WsClient, term: &str, text: &str) {
+    call(c, "pty_write", json!({ "termId": term, "data": text })).expect("pty_write");
+}
+
+/// The host's live holders, `(pane, pid)`.
+fn holders(fx: &Fixture) -> Vec<(String, u64)> {
+    let out = fx.exec_as("hut", &format!("{} holders --json", q(&fx.default_binary())));
+    let recs: Vec<Value> = serde_json::from_str(out.trim()).unwrap_or_else(|e| panic!("{e}: {out}"));
+    recs.iter().map(|r| (r["pane"].as_str().unwrap_or_default().to_string(), r["pid"].as_u64().unwrap_or(0))).collect()
+}
+
+fn holder_pid(fx: &Fixture, pane: &str) -> Option<u64> {
+    holders(fx).into_iter().find(|(p, _)| p == pane).map(|(_, pid)| pid)
+}
+
+/// The panes (`@hut`) of the host's `tmux -L hut` windows.
+fn tmux_panes(fx: &Fixture) -> Vec<String> {
+    fx.exec_as("hut", "tmux -L hut list-windows -a -F '#{@hut}' 2>/dev/null || true")
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// Ends every holder and tmux pane on the host however the case ends: no
+/// shell outlives it.
+struct ClearPanes<'a>(&'a Fixture);
+impl Drop for ClearPanes<'_> {
+    fn drop(&mut self) {
+        self.0.exec_as(
+            "root",
+            "pkill -9 -f '[h]ut-server hold' || true; pkill -9 -u hut -f '[t]mux' || true",
+        );
+    }
+}
+
+/// A holder pane opens with the daemon never started, survives its SSH
+/// connection dropping and the app restarting, and comes back with its
+/// screen each time.
+#[test]
+fn a_holder_pane_survives_a_dropped_connection_and_an_app_restart() {
+    if !enabled("remote_route") {
+        return;
+    }
+    let fx = fixture();
+    let _serial = serial();
+    reset_servers(fx);
+    let _clear = ClearPanes(fx);
+    let pane = "hut_routeit_sh_held1";
+    let term = "t-route-held";
+    let app1 = pane_app(fx, "route-held-1");
+    let mut c = app1.client();
+    c.call("terminal_backend", json!({ "backend": "holder" })).expect("terminal_backend");
+
+    // First open: hut-server is installed, the pane's holder started, the
+    // channel attached to it.
+    spawn_pane(&mut c, fx, term, pane);
+    type_in(&mut c, term, "echo held-$((6*7))\n");
+    let seen = painted_until(&mut c, term, "held-42", Duration::from_secs(20));
+    assert!(seen.contains("held-42"), "the pane ran the command: {seen:?}");
+    assert!(!seen.contains("\x1b]7707;"), "attach's seq marks never reach the tab: {seen:?}");
+    let pid = holder_pid(fx, pane).unwrap_or_else(|| panic!("a holder for {pane}: {:?}", holders(fx)));
+    assert!(!tmux_panes(fx).iter().any(|p| p == pane), "not a tmux window");
+    // No daemon: a holder pane needs only its own channel.
+    assert!(daemons(fx).is_empty(), "{:?}", daemons(fx));
+    assert!(proxies(fx).is_empty(), "{:?}", proxies(fx));
+    let state = call(&mut c, "remote_state", json!({})).expect("remote_state");
+    assert_eq!(state["state"], "idle", "no session was opened: {state}");
+
+    // The SSH connection drops (sshd's side of it is killed): the terminal
+    // ends, the shell does not.
+    fx.exec_as("root", "pkill -9 -f '[s]shd(-session)?: hut' || true");
+    assert!(
+        c.wait_event(Duration::from_secs(30), |n, _| n == format!("pty://exit/{term}")).is_some(),
+        "the terminal saw its channel go"
+    );
+    assert_eq!(holder_pid(fx, pane), Some(pid), "the holder outlived the connection");
+
+    // Reconnect: the same pane, its screen back, live.
+    spawn_pane(&mut c, fx, term, pane);
+    let seen = painted_until(&mut c, term, "held-42", Duration::from_secs(20));
+    assert!(seen.contains("held-42"), "the screen came back: {seen:?}");
+    type_in(&mut c, term, "echo again-$((1+1))\n");
+    assert!(painted_until(&mut c, term, "again-2", Duration::from_secs(20)).contains("again-2"));
+
+    // The app quits and starts again (a home of its own: nothing kept on
+    // this side): the pane is found on the host and re-attached.
+    drop(c);
+    drop(app1);
+    let app2 = pane_app(fx, "route-held-2");
+    let mut c = app2.client();
+    c.call("terminal_backend", json!({ "backend": "holder" })).expect("terminal_backend");
+    spawn_pane(&mut c, fx, term, pane);
+    let seen = painted_until(&mut c, term, "again-2", Duration::from_secs(30));
+    assert!(seen.contains("again-2"), "the pane outlived the app: {seen:?}");
+    assert_eq!(holder_pid(fx, pane), Some(pid), "the same holder");
+    type_in(&mut c, term, "echo third-$((1+2))\n");
+    assert!(painted_until(&mut c, term, "third-3", Duration::from_secs(20)).contains("third-3"));
+    assert!(daemons(fx).is_empty(), "still no daemon: {:?}", daemons(fx));
+}
+
+/// With the daemon running and then killed, a holder pane keeps working:
+/// its channel never went through the daemon.
+#[test]
+fn a_holder_pane_keeps_working_when_the_daemon_dies() {
+    if !enabled("remote_route") {
+        return;
+    }
+    let fx = fixture();
+    let _serial = serial();
+    reset_servers(fx);
+    let _clear = ClearPanes(fx);
+    let app = pane_app(fx, "route-held-daemon");
+    let mut c = app.client();
+    c.call("terminal_backend", json!({ "backend": "holder" })).expect("terminal_backend");
+    call(&mut c, "fs_list", json!({ "path": repo(fx) })).expect("a session first");
+    let before = daemons(fx);
+    assert_eq!(before.len(), 1, "{before:?}");
+
+    let (pane, term) = ("hut_routeit_sh_held2", "t-route-held2");
+    spawn_pane(&mut c, fx, term, pane);
+    fx.exec_as("root", &format!("kill -9 {}", before[0].0));
+    type_in(&mut c, term, "echo alive-$((2*21))\n");
+    let seen = painted_until(&mut c, term, "alive-42", Duration::from_secs(20));
+    assert!(seen.contains("alive-42"), "typing works with the daemon gone: {seen:?}");
+    assert!(holder_pid(fx, pane).is_some());
+}
+
+/// A pane made in tmux keeps tmux once the backend becomes "holder"; a new
+/// pane is a holder.
+#[test]
+fn a_tmux_pane_keeps_tmux_after_the_backend_changes() {
+    if !enabled("remote_route") {
+        return;
+    }
+    let fx = fixture();
+    let _serial = serial();
+    reset_servers(fx);
+    let _clear = ClearPanes(fx);
+    let app = pane_app(fx, "route-held-tmux");
+    let mut c = app.client();
+    c.call("terminal_backend", json!({ "backend": "tmux" })).expect("terminal_backend");
+
+    let (old, term) = ("hut_routeit_sh_intmux", "t-route-tmux");
+    spawn_pane(&mut c, fx, term, old);
+    type_in(&mut c, term, "echo intmux-$((3*3))\n");
+    assert!(painted_until(&mut c, term, "intmux-9", Duration::from_secs(20)).contains("intmux-9"));
+    assert!(tmux_panes(fx).iter().any(|p| p == old), "a tmux window: {:?}", tmux_panes(fx));
+
+    c.call("terminal_backend", json!({ "backend": "holder" })).expect("terminal_backend");
+    spawn_pane(&mut c, fx, term, old);
+    type_in(&mut c, term, "echo still-$((4*4))\n");
+    assert!(painted_until(&mut c, term, "still-16", Duration::from_secs(20)).contains("still-16"));
+    assert!(holder_pid(fx, old).is_none(), "no holder for a tmux pane: {:?}", holders(fx));
+    assert_eq!(tmux_panes(fx).iter().filter(|p| *p == old).count(), 1, "the same window: {:?}", tmux_panes(fx));
+
+    let (new, term2) = ("hut_routeit_sh_fresh", "t-route-fresh");
+    spawn_pane(&mut c, fx, term2, new);
+    type_in(&mut c, term2, "echo fresh-$((5*5))\n");
+    assert!(painted_until(&mut c, term2, "fresh-25", Duration::from_secs(20)).contains("fresh-25"));
+    assert!(holder_pid(fx, new).is_some(), "a new pane is a holder: {:?}", holders(fx));
+    assert!(!tmux_panes(fx).iter().any(|p| p == new));
 }
