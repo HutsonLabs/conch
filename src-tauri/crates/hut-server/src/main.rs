@@ -7,9 +7,11 @@
 // one already running. The daemon owns the project state (fs, search, git,
 // watch, lsp, agents via hut-core) and outlives dropped connections
 // until it has been idle for 10 minutes. `version` lets the installer check
-// for the exact version match Zed requires.
+// for the exact version match Zed requires. `hold` runs one shell's holder
+// (hold.rs), which outlives the daemon and any connection.
 
 use clap::{Parser, Subcommand};
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -54,6 +56,35 @@ enum Cmd {
         #[arg(long, value_parser = hut_server::attempt::parse_client, default_value = "0")]
         client: u64,
     },
+    /// Hold one shell: own its PTY, keep its numbered output and screen,
+    /// and serve holder protocol v1 on `holders/<pane>.sock` until it exits.
+    Hold {
+        /// The pane id: names the socket and is the shell's `HUT_PANE`.
+        #[arg(long)]
+        pane: String,
+        #[arg(long)]
+        cwd: PathBuf,
+        /// Extra environment for the shell, `K=V`; repeatable.
+        #[arg(long = "env", value_parser = parse_env)]
+        env: Vec<(OsString, OsString)>,
+        #[arg(long, default_value_t = 80)]
+        cols: u16,
+        #[arg(long, default_value_t = 24)]
+        rows: u16,
+        /// Output bytes kept for reattaching; older ones become a gap.
+        #[arg(long, default_value_t = hut_server::hold::DEFAULT_BUFFER)]
+        buffer: usize,
+        /// How long to stay after the shell exits, for a reader on its way.
+        #[arg(long, default_value_t = hut_server::hold::DEFAULT_LINGER.as_millis() as u64)]
+        linger_ms: u64,
+        /// The holders dir, instead of the host's (tests, and spawners that
+        /// already resolved it).
+        #[arg(long, hide = true)]
+        dir: Option<PathBuf>,
+        /// The shell and its arguments; `$SHELL` if none.
+        #[arg(last = true)]
+        argv: Vec<OsString>,
+    },
     /// Print the server version and exit.
     Version,
     /// Claude Code's PermissionRequest hook (hut_core::notch): the request on
@@ -82,6 +113,10 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        Cmd::Hold { pane, cwd, env, cols, rows, buffer, linger_ms, dir, argv } => {
+            let linger = std::time::Duration::from_millis(linger_ms);
+            hut_server::hold::run(hut_server::hold::HoldArgs { pane, cwd, env, argv, cols, rows, buffer, linger, dir })
+        }
         Cmd::Version => {
             println!("{}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
@@ -98,5 +133,13 @@ fn main() -> ExitCode {
         Cmd::Proxy { identifier, reconnect, generation, client } => {
             hut_server::proxy::run(&identifier, reconnect, hut_server::opener::Attempt { generation, client })
         }
+    }
+}
+
+/// `K=V` for `hold --env`.
+fn parse_env(s: &str) -> Result<(OsString, OsString), String> {
+    match s.split_once('=') {
+        Some((k, v)) if !k.is_empty() => Ok((k.into(), v.into())),
+        _ => Err(format!("expected K=V, got {s:?}")),
     }
 }

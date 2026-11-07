@@ -93,7 +93,7 @@ impl ServerPaths {
         let tmp_root = PathBuf::from(format!("/tmp/hut-{}", env.uid));
         let mut name = encode_identifier(identifier);
         if !fits(&tmp_root.join(&name)) {
-            name = shorten(&name, identifier);
+            name = shorten(&name, identifier, SHORT_NAME_PREFIX);
         }
 
         let default = data_dir(env).join("server_state").join(&name);
@@ -172,7 +172,7 @@ pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
 /// parent, and the empty identifier becomes a lone `%`, which no escape
 /// produces. The encoding is injective: distinct identifiers never share a
 /// daemon.
-fn encode_identifier(identifier: &str) -> String {
+pub(crate) fn encode_identifier(identifier: &str) -> String {
     if identifier.is_empty() {
         return "%".into();
     }
@@ -189,18 +189,18 @@ fn encode_identifier(identifier: &str) -> String {
 }
 
 /// The name for an identifier whose encoding `encoded` is too long for any
-/// socket path: its first `SHORT_NAME_PREFIX` bytes, then `%h` and a 64-bit
+/// socket path: its first `prefix` bytes (`SHORT_NAME_PREFIX` for a daemon), then `%h` and a 64-bit
 /// FNV-1a hash of the whole identifier in hex. `encode_identifier` never
 /// writes `%h` (its escapes are `%` and two uppercase hex digits), so a
 /// shortened name can't collide with a plain one, and two shortened ones
 /// only on a hash collision. FNV-1a because the name must be the same from
 /// every build that looks for this daemon, which std's hasher doesn't promise.
-fn shorten(encoded: &str, identifier: &str) -> String {
+pub(crate) fn shorten(encoded: &str, identifier: &str, prefix: usize) -> String {
     let hash = identifier
         .bytes()
         .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
     // The encoding is ASCII, so any byte offset is a char boundary.
-    format!("{}%h{hash:016x}", &encoded[..encoded.len().min(SHORT_NAME_PREFIX)])
+    format!("{}%h{hash:016x}", &encoded[..encoded.len().min(prefix)])
 }
 
 /// `<data>`: the per-user term-hut data dir (see the module comment).
@@ -224,13 +224,13 @@ pub fn logs_dir(env: &PathEnv) -> PathBuf {
 /// `path`, or its closest ancestor that exists: the data dir may not have
 /// been created yet, and it will be created on whatever filesystem that
 /// ancestor is on.
-fn nearest_existing(path: &Path) -> PathBuf {
+pub(crate) fn nearest_existing(path: &Path) -> PathBuf {
     path.ancestors().find(|p| p.exists()).unwrap_or(Path::new("/")).to_path_buf()
 }
 
 /// Whether `path` is on NFS or SMB, where Unix sockets and `flock` can't be
 /// trusted. Unknown (the path is missing, statfs fails) counts as local.
-fn is_network_fs(path: &Path) -> bool {
+pub(crate) fn is_network_fs(path: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
     let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
         return false;

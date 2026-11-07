@@ -1,0 +1,368 @@
+// Where shell holders (`hut-server hold`, see `hold`) live, and how anyone
+// else finds, lists, reaps and starts them without speaking to a daemon.
+//
+// Holders outlive the daemon and the release that started them, so their
+// dir belongs to no daemon version: `<data>/holders/` (`<data>` as in
+// `paths`), never under `server_state/<id>/`. Each holder has two files
+// there, named from its pane id:
+// - `<name>.sock`, 0600, where it speaks holder protocol v1;
+// - `<name>.lock`, a `pid_file` lock it holds for its whole life, so "live"
+//   means "holds the lock", exactly as for the daemon. After the pid line it
+//   holds a JSON `HolderRecord` (pane, pid, shell pid, version, cwd, argv,
+//   start time), so `holders` listings and prune (which must skip any
+//   version a live holder runs from) need no connection.
+//
+// As in `paths`, a data dir whose socket paths would be too long, or which
+// sits on a network filesystem, moves to `$XDG_RUNTIME_DIR/hut/.holders` or
+// `/tmp/hut-<uid>/.holders`. The leading `.` keeps it from ever meeting a
+// daemon's state dir in the same root (identifiers' leading dots are
+// escaped). The choice is made once per host, not per pane: a pane id too
+// long for the budget is shortened like an identifier, so every holder of
+// one user is in one dir and a lister reads one place.
+
+use std::fs::{File, OpenOptions};
+use std::io::Read;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+use crate::paths::{self, PathEnv, MAX_SOCKET_PATH_LEN};
+use crate::pid_file;
+
+/// Bytes a holder's file name (`<name>.sock`) may take; with the dir it must
+/// fit `MAX_SOCKET_PATH_LEN`. Leaves `~/Library/Application Support/
+/// term-hut/holders/` room on a typical macOS home.
+const NAME_BUDGET: usize = 40;
+
+/// What a shortened pane name keeps of the encoded id before its hash.
+const SHORT_PANE_PREFIX: usize = 16;
+
+/// How long `lookup` waits for a holder that holds its lock to finish
+/// writing its record (it does so right after starting the shell).
+const RECORD_WAIT: Duration = Duration::from_millis(500);
+
+/// How long `spawn` waits for a new holder to be ready.
+const SPAWN_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The holder exit code for "another live holder already has this pane".
+pub const EXIT_PANE_HELD: u8 = 2;
+
+/// The holders dir in use on this host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoldersDir {
+    pub dir: PathBuf,
+    /// The shared fallback root (`$XDG_RUNTIME_DIR/hut` or `/tmp/hut-<uid>`)
+    /// the dir moved into, which `prepare` must vet; `None` otherwise.
+    pub fallback_root: Option<PathBuf>,
+}
+
+/// What a live holder says about itself in its lock file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HolderRecord {
+    pub pane: String,
+    /// The holder process.
+    pub pid: u32,
+    /// The shell it runs (its session and process group leader).
+    pub shell_pid: u32,
+    /// The hut-server version the holder runs from.
+    pub version: String,
+    /// The directory the shell started in.
+    pub cwd: String,
+    /// The shell's argv.
+    pub cmd: Vec<String>,
+    /// When the holder started, in Unix milliseconds.
+    pub started: u64,
+    /// The holder's socket.
+    #[serde(skip)]
+    pub socket: PathBuf,
+}
+
+/// The holders dir for this process's environment.
+pub fn holders_dir() -> HoldersDir {
+    HoldersDir::resolve_on_host(&PathEnv::from_process())
+}
+
+impl HoldersDir {
+    /// A holders dir at an explicit path (tests, and `hold --dir`).
+    pub fn at(dir: impl Into<PathBuf>) -> Self {
+        Self { dir: dir.into(), fallback_root: None }
+    }
+
+    /// `resolve_with`, asking the filesystem whether the data dir is on a
+    /// network mount.
+    pub fn resolve_on_host(env: &PathEnv) -> Self {
+        let data = paths::data_dir(env);
+        Self::resolve_with(env, paths::is_network_fs(&paths::nearest_existing(&data)))
+    }
+
+    /// Plan the dir without touching the filesystem (see the module comment).
+    pub fn resolve_with(env: &PathEnv, data_on_network_fs: bool) -> Self {
+        let fits = |dir: &Path| dir.as_os_str().len() + 1 + NAME_BUDGET <= MAX_SOCKET_PATH_LEN;
+        let default = paths::data_dir(env).join("holders");
+        if !data_on_network_fs && fits(&default) {
+            return Self { dir: default, fallback_root: None };
+        }
+        let runtime = env.xdg_runtime_dir.as_ref().map(|r| r.join("hut")).filter(|root| fits(&root.join(".holders")));
+        let root = runtime.unwrap_or_else(|| PathBuf::from(format!("/tmp/hut-{}", env.uid)));
+        Self { dir: root.join(".holders"), fallback_root: Some(root) }
+    }
+
+    /// Create the dir (0700), vetting a shared fallback root.
+    pub fn prepare(&self) -> std::io::Result<()> {
+        match &self.fallback_root {
+            None => {
+                if let Some(parent) = self.dir.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+            }
+            Some(root) => paths::private_dir(root)?,
+        }
+        paths::private_dir(&self.dir)
+    }
+
+    /// The socket of `pane`'s holder.
+    pub fn socket(&self, pane: &str) -> PathBuf {
+        self.dir.join(format!("{}.sock", file_name(pane)))
+    }
+
+    /// The lock (pid + record) file of `pane`'s holder.
+    pub fn lock_file(&self, pane: &str) -> PathBuf {
+        self.dir.join(format!("{}.lock", file_name(pane)))
+    }
+
+    /// The live holder for `pane`, if any.
+    pub fn lookup(&self, pane: &str) -> std::io::Result<Option<HolderRecord>> {
+        self.read_lock(&self.lock_file(pane))
+    }
+
+    /// Every live holder in the dir. One whose record can't be read (it is
+    /// mid-start, or not ours) is left out rather than failing the list.
+    pub fn list(&self) -> std::io::Result<Vec<HolderRecord>> {
+        let entries = match std::fs::read_dir(&self.dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) => return Err(e),
+        };
+        let mut out = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|e| e == "lock") {
+                if let Ok(Some(rec)) = self.read_lock(&path) {
+                    out.push(rec);
+                }
+            }
+        }
+        out.sort_by(|a, b| a.started.cmp(&b.started).then_with(|| a.pane.cmp(&b.pane)));
+        Ok(out)
+    }
+
+    /// Remove dead holders' files: every lock nobody holds (taken first, so
+    /// a holder starting for that pane waits rather than losing its new
+    /// socket) and its socket, and every socket with no lock beside it that
+    /// nothing answers on. Returns how many holders' files went.
+    pub fn reap_stale(&self) -> std::io::Result<usize> {
+        let entries = match std::fs::read_dir(&self.dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(e),
+        };
+        let mut reaped = 0;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            match path.extension().and_then(|e| e.to_str()) {
+                Some("lock") => {
+                    let Ok(file) = OpenOptions::new().read(true).open(&path) else {
+                        continue;
+                    };
+                    if pid_file::flock(&file, libc::LOCK_EX | libc::LOCK_NB) && pid_file::same_file(&file, &path) {
+                        let _ = std::fs::remove_file(path.with_extension("sock"));
+                        let _ = std::fs::remove_file(&path);
+                        reaped += 1;
+                    }
+                }
+                Some("sock") if !path.with_extension("lock").exists() && UnixStream::connect(&path).is_err() => {
+                    let _ = std::fs::remove_file(&path);
+                    reaped += 1;
+                }
+                _ => {}
+            }
+        }
+        Ok(reaped)
+    }
+
+    fn read_lock(&self, lock: &Path) -> std::io::Result<Option<HolderRecord>> {
+        let Some(pid) = pid_file::holder(lock)? else {
+            return Ok(None);
+        };
+        let deadline = Instant::now() + RECORD_WAIT;
+        loop {
+            let mut text = String::new();
+            File::open(lock)?.read_to_string(&mut text)?;
+            let rec = text.split_once('\n').and_then(|(_, json)| serde_json::from_str::<HolderRecord>(json).ok());
+            if let Some(mut rec) = rec.filter(|r| r.pid == pid) {
+                rec.socket = self.socket(&rec.pane);
+                return Ok(Some(rec));
+            }
+            if Instant::now() >= deadline {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("{} is held by {pid} but has no holder record", lock.display()),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// A pane id as a file name: encoded like a daemon identifier, and
+/// shortened (prefix + hash) past `NAME_BUDGET`.
+fn file_name(pane: &str) -> String {
+    let name = paths::encode_identifier(pane);
+    if name.len() + ".sock".len() <= NAME_BUDGET {
+        name
+    } else {
+        paths::shorten(&name, pane, SHORT_PANE_PREFIX)
+    }
+}
+
+/// What to start a holder with.
+#[derive(Debug, Clone)]
+pub struct SpawnOpts {
+    pub pane: String,
+    pub cwd: PathBuf,
+    /// Extra environment for the shell, over the spawner's own.
+    pub env: Vec<(String, String)>,
+    /// The shell's argv; empty means `$SHELL` (or `/bin/sh`).
+    pub argv: Vec<String>,
+    pub cols: u16,
+    pub rows: u16,
+    /// Output buffer bytes; `None` is the holder's default.
+    pub buffer: Option<usize>,
+    /// How long the holder stays after its shell exits; `None` is the
+    /// default.
+    pub linger: Option<Duration>,
+}
+
+impl SpawnOpts {
+    /// The `hold` arguments these options make, `--dir` included.
+    pub fn args(&self, dir: &HoldersDir) -> Vec<String> {
+        let mut a = vec![
+            "hold".into(),
+            "--pane".into(),
+            self.pane.clone(),
+            "--cwd".into(),
+            self.cwd.to_string_lossy().into_owned(),
+            "--cols".into(),
+            self.cols.to_string(),
+            "--rows".into(),
+            self.rows.to_string(),
+            "--dir".into(),
+            dir.dir.to_string_lossy().into_owned(),
+        ];
+        for (k, v) in &self.env {
+            a.push("--env".into());
+            a.push(format!("{k}={v}"));
+        }
+        if let Some(b) = self.buffer {
+            a.extend(["--buffer".into(), b.to_string()]);
+        }
+        if let Some(l) = self.linger {
+            a.extend(["--linger-ms".into(), l.as_millis().to_string()]);
+        }
+        a.push("--".into());
+        a.extend(self.argv.iter().cloned());
+        a
+    }
+}
+
+/// Start a holder from this very binary (`<current_exe> hold …`) in `dir`.
+pub fn spawn(dir: &HoldersDir, opts: &SpawnOpts) -> std::io::Result<HolderRecord> {
+    spawn_with(&std::env::current_exe()?, dir, opts)
+}
+
+/// Start `exe hold …` detached (stdio null; the holder makes its own
+/// session) and wait until it holds its lock, has written its record and
+/// is listening. The child is reaped on a thread of ours, so a holder that
+/// exits while we live leaves no zombie. A pane that already has a live
+/// holder is `AlreadyExists`.
+pub fn spawn_with(exe: &Path, dir: &HoldersDir, opts: &SpawnOpts) -> std::io::Result<HolderRecord> {
+    let mut child = Command::new(exe)
+        .args(opts.args(dir))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let pid = child.id();
+    let deadline = Instant::now() + SPAWN_TIMEOUT;
+    let result = loop {
+        if let Ok(Some(rec)) = dir.lookup(&opts.pane) {
+            if rec.pid == pid && rec.socket.exists() {
+                break Ok(rec);
+            }
+        }
+        if let Some(status) = child.try_wait()? {
+            break Err(if status.code() == Some(EXIT_PANE_HELD.into()) {
+                std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!("pane {} already has a holder", opts.pane),
+                )
+            } else {
+                std::io::Error::other(format!("holder for {} exited before it was ready ({status})", opts.pane))
+            });
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("holder for {} not ready within {SPAWN_TIMEOUT:?}", opts.pane),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    std::thread::spawn(move || child.wait());
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env(home: &str) -> PathEnv {
+        PathEnv { home: home.into(), xdg_data_home: None, xdg_runtime_dir: None, uid: 501 }
+    }
+
+    #[test]
+    fn holders_dir_is_beside_server_state_not_under_it() {
+        let d = HoldersDir::resolve_with(&env("/home/u"), false);
+        assert_eq!(d.dir, paths::data_dir(&env("/home/u")).join("holders"));
+        assert_eq!(d.fallback_root, None);
+    }
+
+    #[test]
+    fn holders_dir_falls_back_for_long_homes_and_network_fs() {
+        let long = format!("/home/{}", "h".repeat(80));
+        let d = HoldersDir::resolve_with(&env(&long), false);
+        assert_eq!(d.dir, PathBuf::from("/tmp/hut-501/.holders"));
+        let mut e = env("/home/u");
+        e.xdg_runtime_dir = Some("/run/user/501".into());
+        let d = HoldersDir::resolve_with(&e, true);
+        assert_eq!(d.dir, PathBuf::from("/run/user/501/hut/.holders"));
+        assert_eq!(d.fallback_root, Some(PathBuf::from("/run/user/501/hut")));
+    }
+
+    #[test]
+    fn holders_file_names_fit_and_stay_distinct() {
+        let d = HoldersDir::at("/x");
+        assert_eq!(d.socket("p1"), PathBuf::from("/x/p1.sock"));
+        assert_eq!(d.socket("a/b"), PathBuf::from("/x/a%2Fb.sock"));
+        let long_a = "p".repeat(60) + "a";
+        let long_b = "p".repeat(60) + "b";
+        let (a, b) = (file_name(&long_a), file_name(&long_b));
+        assert!(a.len() + 5 <= NAME_BUDGET && b.len() + 5 <= NAME_BUDGET);
+        assert_ne!(a, b);
+    }
+}

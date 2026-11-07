@@ -66,8 +66,16 @@ impl PidLock {
     /// Write our pid (and a newline, which keeps a longer old pid's tail
     /// from parsing) over the start of the file, then cut what is left.
     fn record_pid(&mut self) -> std::io::Result<()> {
+        self.record("")
+    }
+
+    /// Rewrite the file as our pid's line followed by `rest` (a holder's
+    /// record, for listers that don't connect). `holder` reads only the
+    /// first line; a reader catching the rewrite half done sees our pid
+    /// line and a torn `rest`, which it must retry.
+    pub fn record(&mut self, rest: &str) -> std::io::Result<()> {
         self.file.rewind()?;
-        writeln!(self.file, "{}", std::process::id())?;
+        write!(self.file, "{}\n{rest}", std::process::id())?;
         self.file.flush()?;
         let len = self.file.stream_position()?;
         self.file.set_len(len)
@@ -105,7 +113,7 @@ fn probe(path: &Path, remove_stale: bool) -> std::io::Result<Option<u32>> {
         let mut text = String::new();
         file.rewind()?;
         file.read_to_string(&mut text)?;
-        if let Ok(pid) = text.trim().parse() {
+        if let Some(pid) = parse_pid(&text) {
             return Ok(Some(pid));
         }
         if Instant::now() >= deadline {
@@ -118,12 +126,18 @@ fn probe(path: &Path, remove_stale: bool) -> std::io::Result<Option<u32>> {
     }
 }
 
-fn flock(file: &File, op: libc::c_int) -> bool {
+/// The pid a locked file names: the whole (trimmed) text, as a daemon
+/// writes it, or the first line when more follows it (a holder's record).
+fn parse_pid(text: &str) -> Option<u32> {
+    text.trim().parse().ok().or_else(|| text.split_once('\n')?.0.parse().ok())
+}
+
+pub(crate) fn flock(file: &File, op: libc::c_int) -> bool {
     unsafe { libc::flock(file.as_raw_fd(), op) == 0 }
 }
 
 /// Whether `path` still names the inode `file` has open.
-fn same_file(file: &File, path: &Path) -> bool {
+pub(crate) fn same_file(file: &File, path: &Path) -> bool {
     match (file.metadata(), std::fs::metadata(path)) {
         (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
         _ => false,

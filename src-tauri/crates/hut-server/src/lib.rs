@@ -11,11 +11,15 @@
 // says whether a daemon is alive; `log` is the rotating server log that is
 // also streamed to the client over the stderr socket; `attempt` records
 // which client attempt the daemon last accepted; `opener` is how the
-// daemon tells one proxy's three connections from another's.
+// daemon tells one proxy's three connections from another's. `hold` is a
+// shell holder process (`hut-server hold`), and `holders` is where holders
+// live and how anyone finds, lists, reaps or starts them.
 
 pub mod attempt;
 pub mod daemon;
 pub mod handlers;
+pub mod hold;
+pub mod holders;
 pub mod log;
 pub mod opener;
 pub mod paths;
