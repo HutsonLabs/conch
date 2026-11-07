@@ -319,19 +319,16 @@ pub fn tmux_list() -> Result<String, String> {
 /// Every term.hut shell on our server, parsed, with what the Shell sessions
 /// panel (shellSessionsUi.js) and `th sessions` show: project, pid, cwd,
 /// foreground program, last activity, attached clients. Stopping one is
-/// tmux_kill with its `session`.
+/// tmux_kill with its `session`. Panes in shell holders are listed beside
+/// tmux's whichever `terminal.backend` is set (panes::list_every).
 #[tauri::command(async)]
 pub fn tmux_sessions() -> Result<Vec<TmuxSession>, String> {
-    crate::panes::backend().list()
+    crate::panes::list_every()
 }
 
 /// `th sessions` / `th sessions kill`: the same list and kill, from a shell.
-/// None when tmux isn't installed (nothing to list, nothing to stop).
-pub fn cli_sessions() -> Result<Option<Vec<TmuxSession>>, String> {
-    if tmux_path().is_none() {
-        return Ok(None);
-    }
-    tmux_sessions().map(Some)
+pub fn cli_sessions() -> Result<Vec<TmuxSession>, String> {
+    tmux_sessions()
 }
 
 /// Kill panes' windows (and their client sessions) by name — the orphan
@@ -340,10 +337,12 @@ pub fn cli_sessions() -> Result<Option<Vec<TmuxSession>>, String> {
 /// Takes an explicit list rather than a "kill everything" flag: a bulk
 /// action can then only ever reach what the caller actually enumerated.
 /// Names outside our namespace are skipped, so even a caller that lost its
-/// mind cannot make this collect a window the user created.
+/// mind cannot make this collect a window the user created. A pane in a
+/// shell holder is stopped there, whichever `terminal.backend` is set
+/// (panes::kill_every).
 #[tauri::command(async)]
 pub fn tmux_kill(sessions: Vec<String>) -> Result<(), String> {
-    crate::panes::backend().kill(&sessions)
+    crate::panes::kill_every(&sessions)
 }
 
 /// A pane's exact text from tmux's own history (hut_core::pty::Tmux::capture):

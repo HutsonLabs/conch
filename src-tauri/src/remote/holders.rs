@@ -424,6 +424,8 @@ mod tests {
             cmd: vec![],
             started: 0,
             attached: 0,
+            activity: 0,
+            foreground: None,
             socket: PathBuf::new(),
         }
     }
@@ -448,6 +450,18 @@ mod tests {
         let bare = HostPanes::parse(&format!("[]\n{PROJECTS_MARK}\n{TMUX_MARK}\n")).unwrap();
         assert_eq!((bare.raw().as_str(), plan(&bare, "hut_a")), ("", Plan::Spawn));
         assert!(HostPanes::parse("sh: hut-server: not found").is_err());
+    }
+
+    #[test]
+    fn a_hosts_holder_says_its_foreground_program_so_the_panel_can_call_it_idle() {
+        // As `hut-server holders --json` lists it: the program in the
+        // terminal's foreground, which the page reads from the command
+        // field as it does a tmux window's (shellSessions.js isIdle).
+        let at_prompt = HolderRecord { foreground: Some("zsh".into()), ..record("hut_a", 10, 11) };
+        let busy = HolderRecord { foreground: Some("vim".into()), ..record("hut_b", 12, 13) };
+        let json = serde_json::to_string(&[at_prompt, busy]).unwrap();
+        let host = HostPanes::parse(&format!("{json}\n{PROJECTS_MARK}\nhut_a\tp\n{TMUX_MARK}\n")).unwrap();
+        assert_eq!(host.raw(), "@h10\thut_a\tp\t0\tzsh\t/w\n@h12\thut_b\t\t0\tvim\t/w\n");
     }
 
     #[test]
@@ -662,8 +676,10 @@ mod tests {
         let host = listed(home, &bin);
         let rec = host.holder(pane).expect("the holder is listed").clone();
         assert_eq!(plan(&host, pane), Plan::Attach);
-        // Its project beside it, its cwd the home a missing dir fell back to.
-        assert!(host.raw().starts_with(&format!("@h{}\t{pane}\tproj\t0\t\t", rec.pid)), "{}", host.raw());
+        // Its project beside it, its login shell at its prompt in the
+        // foreground, its cwd the home a missing dir fell back to.
+        let fg = rec.foreground.clone().expect("the listing says the foreground program");
+        assert!(host.raw().starts_with(&format!("@h{}\t{pane}\tproj\t0\t{fg}\t", rec.pid)), "{}", host.raw());
         assert_eq!(std::fs::canonicalize(&rec.cwd).unwrap(), std::fs::canonicalize(home).unwrap());
         // A second spawn (another window, a race) is as good as the first.
         let (_, err, code) = run(home, &spawn_script(&bin, pane, "proj", None, 80, 24));

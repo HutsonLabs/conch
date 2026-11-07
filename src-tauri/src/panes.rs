@@ -232,6 +232,36 @@ pub(crate) fn of(kind: BackendKind) -> &'static dyn PaneBackend {
     resolve(kind).0
 }
 
+/// Every pane on this machine, in either backend, whatever the setting:
+/// the Shell sessions panel, the Sessions view's idle count, the idle
+/// auto-stop and `th sessions` (which runs in a process the page never sent
+/// the setting to). The setting only decides where a new pane goes; a pane
+/// made under the other one is still running and still needs listing and
+/// stopping. The holders' backend lists both (its holders, then the tmux
+/// windows); a phone has no local panes but tmux's.
+pub(crate) fn list_every() -> Result<Vec<TmuxSession>, String> {
+    #[cfg(desktop)]
+    return HOLDER.list();
+    #[cfg(mobile)]
+    return TMUX.list();
+}
+
+/// Stop panes in whichever backend holds them, whatever the setting: under
+/// "holder" the holders' backend already does both; under tmux, a pane
+/// still in a holder from when the setting was "holder" is stopped there,
+/// and the rest go to tmux as before (skipped when tmux isn't installed, as
+/// when only holders ever ran).
+pub(crate) fn kill_every(sessions: &[String]) -> Result<(), String> {
+    #[cfg(desktop)]
+    if configured() == BackendKind::Tmux {
+        crate::holders::kill_held(sessions)?;
+        if crate::shells::tmux_path().is_none() {
+            return Ok(());
+        }
+    }
+    backend().kill(sessions)
+}
+
 /// Record the setting. Returns the fallback line it logged, if any.
 fn set_configured(kind: BackendKind) -> Option<String> {
     let before = CONFIGURED.swap(kind as u8, Ordering::Relaxed);

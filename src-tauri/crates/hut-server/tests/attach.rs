@@ -476,3 +476,31 @@ fn attach_real_holders_lists_attached_clients() {
     assert!(text.lines().nth(1).unwrap().starts_with("p3 "), "{text}");
     drop(h);
 }
+
+#[test]
+fn attach_real_holders_lists_last_output_and_the_foreground_program() {
+    let tmp = scratch();
+    let (dir, cwd) = holders_dir(&tmp);
+    let h = hold(&dir, &cwd, "p4", "printf 'up'; exec sleep 30");
+    let mut a = attach(&dir, &["p4"]);
+    a.stdout_until("up");
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let out = Command::new(BIN).arg("holders").arg("--json").arg("--dir").arg(&dir.dir).output().unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let r = &v.as_array().unwrap()[0];
+        // When the shell last printed, to the holder's step: never before
+        // the holder started.
+        let activity = r["activity"].as_u64().expect("activity listed");
+        assert!(activity >= h.rec.started, "{r}");
+        // The terminal's foreground process group, as tmux's
+        // pane_current_command: here the shell exec'd sleep.
+        if r["foreground"] == "sleep" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "foreground never sleep: {r}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(a);
+    drop(h);
+}

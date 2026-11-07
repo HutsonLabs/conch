@@ -42,12 +42,14 @@ enum Cmd {
     Agent(AgentCmd),
     /// The hut-server remote on an SSH host: install it, or diagnose a host.
     Remote(RemoteCmd),
-    /// List this machine's persistent shells (`tmux -L hut`), or stop some.
+    /// List this machine's persistent shells (`tmux -L hut` and shell
+    /// holders), or stop some.
     Sessions(SessionsCmd),
 }
 
 /// `th sessions …`: the Shell sessions panel (shellSessionsUi.js) from a
-/// shell. Bare, it lists every term.hut shell on this machine's tmux server;
+/// shell. Bare, it lists every term.hut shell on this machine, on its tmux
+/// server and in its shell holders (whichever `terminal.backend` is set);
 /// `kill` stops them by name, the same tmux_kill the panel's Stop runs. A tab
 /// showing a stopped shell sees it exit.
 #[derive(Args)]
@@ -354,9 +356,7 @@ pub fn parse() -> Launch {
 /// `th sessions`: one line per shell — name, project, foreground program,
 /// pid, attached-or-not, cwd — or the JSON list.
 fn shell_sessions_list(json: bool) -> Result<(), String> {
-    let Some(list) = crate::shells::cli_sessions()? else {
-        return Err("tmux is not installed: there are no persistent shells".into());
-    };
+    let list = crate::shells::cli_sessions()?;
     if json {
         println!("{}", serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?);
         return Ok(());
@@ -408,9 +408,7 @@ pub(crate) fn sessions_table(list: &[hut_core::pty::TmuxSession]) -> Vec<String>
 /// `th sessions kill`: the named shells, plus every one in `--project`.
 /// A name that isn't running is an error, so a typo doesn't read as done.
 fn sessions_kill(names: &[String], project: Option<&str>) -> Result<(), String> {
-    let Some(list) = crate::shells::cli_sessions()? else {
-        return Err("tmux is not installed: there are no persistent shells".into());
-    };
+    let list = crate::shells::cli_sessions()?;
     let targets = sessions_targets(&list, names, project)?;
     crate::shells::tmux_kill(targets.clone())?;
     for t in &targets {
@@ -1910,6 +1908,48 @@ mod tests {
         assert_eq!(t[1], "hut_sh_a   proj     vim      42   attached  /p");
         assert_eq!(t[2], "hut_sh_bb  p        zsh      42   detached  /p");
         assert_eq!(sessions_table(&[]), ["no shells running"]);
+    }
+
+    /// A holder pane's row, as holders.rs lists one.
+    fn held(session: &str, project: &str, foreground: Option<&str>, attached: u32) -> hut_core::pty::TmuxSession {
+        let rec = hut_server::holders::HolderRecord {
+            pane: session.into(),
+            pid: 7,
+            shell_pid: 8,
+            version: "1".into(),
+            cwd: "/h".into(),
+            cmd: vec!["/bin/zsh".into(), "-l".into()],
+            started: 1_000,
+            attached,
+            activity: 2_000,
+            foreground: foreground.map(String::from),
+            socket: Default::default(),
+        };
+        crate::holders::session_row(&rec, Some(project.into()), false)
+    }
+
+    #[test]
+    fn sessions_table_lists_tmux_and_holder_panes_alike() {
+        let t = sessions_table(&[
+            shell("hut_sh_a", "proj", "vim", 1),
+            held("hut_sh_held", "proj", Some("zsh"), 2),
+            held("hut_sh_h2", "other", None, 0),
+        ]);
+        assert_eq!(t[0], "SESSION      PROJECT  COMMAND  PID            CWD");
+        assert_eq!(t[1], "hut_sh_a     proj     vim      42   attached  /p");
+        // A holder: its foreground program, its shell's pid, attached while
+        // any client is.
+        assert_eq!(t[2], "hut_sh_held  proj     zsh      8    attached  /h");
+        // One whose program the OS wouldn't say: blank, as an old tmux's.
+        assert_eq!(t[3], "hut_sh_h2    other             8    detached  /h");
+    }
+
+    #[test]
+    fn sessions_targets_reach_holder_panes_by_name_and_project() {
+        let list = [shell("hut_sh_a", "x", "zsh", 0), held("hut_sh_h", "x", Some("zsh"), 0), held("hut_sh_i", "y", None, 0)];
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(sessions_targets(&list, &names(&["hut_sh_i"]), None).unwrap(), ["hut_sh_i"]);
+        assert_eq!(sessions_targets(&list, &[], Some("x")).unwrap(), ["hut_sh_a", "hut_sh_h"]);
     }
 
     #[test]

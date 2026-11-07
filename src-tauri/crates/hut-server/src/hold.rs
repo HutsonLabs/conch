@@ -163,7 +163,8 @@ struct State {
     exited: Option<i32>,
     conns: HashMap<u64, Conn>,
     next_conn: u64,
-    /// The lock and the record in it, rewritten as `attached` changes.
+    /// The lock and the record in it, rewritten as `attached` changes and
+    /// as output moves `activity`.
     record: Option<(PidLock, HolderRecord)>,
 }
 
@@ -193,6 +194,20 @@ impl State {
         }
     }
 
+    /// Note output at `now` (Unix ms): the record's `activity` is rewritten
+    /// once it is `ACTIVITY_STEP` behind, so output costs a file write at
+    /// most that often.
+    fn note_output(&mut self, now: u64) {
+        if let Some((lock, rec)) = &mut self.record {
+            if activity_due(rec.activity, now) {
+                rec.activity = now;
+                if let Ok(json) = serde_json::to_string(rec) {
+                    let _ = lock.record(&json);
+                }
+            }
+        }
+    }
+
     /// Rewrite the record if the number of attached clients changed, so
     /// `holders` can list it without connecting.
     fn sync_attached(&mut self) {
@@ -206,6 +221,20 @@ impl State {
             }
         }
     }
+}
+
+/// How stale the record's `activity` may get while the shell prints: the
+/// idle thresholds that read it (the Shell sessions panel's) are minutes.
+pub const ACTIVITY_STEP: Duration = Duration::from_secs(30);
+
+/// Whether output at `now` moves a recorded `activity` of `last` (both Unix
+/// ms).
+fn activity_due(last: u64, now: u64) -> bool {
+    now >= last.saturating_add(ACTIVITY_STEP.as_millis() as u64)
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
 struct Holder {
@@ -305,6 +334,8 @@ fn start(args: HoldArgs) -> std::io::Result<ExitCode> {
         cmd: argv,
         started,
         attached: 0,
+        activity: started,
+        foreground: None,
         socket: sock_path.clone(),
     };
     {
@@ -434,6 +465,7 @@ fn read_pty(mut master: File, holder: &Holder) {
         let seq = st.out.push(bytes);
         st.screen.process(bytes);
         st.push_attached(&Reply::Output { seq, bytes: bytes.to_vec() });
+        st.note_output(now_ms());
     }
 }
 
@@ -584,6 +616,15 @@ fn shell_cwd(pid: u32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hold_activity_moves_once_a_step_behind() {
+        let step = ACTIVITY_STEP.as_millis() as u64;
+        assert!(!activity_due(1_000, 1_000));
+        assert!(!activity_due(1_000, 1_000 + step - 1));
+        assert!(activity_due(1_000, 1_000 + step));
+        assert!(activity_due(0, step));
+    }
 
     #[test]
     fn hold_buffer_numbers_bytes_and_drops_the_oldest() {

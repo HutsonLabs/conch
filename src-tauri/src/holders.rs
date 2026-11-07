@@ -375,14 +375,27 @@ fn our_holders(dir: &HoldersDir) -> Result<Vec<HolderRecord>, String> {
 /// One holder as a line of hut_core::pty::LIST_FORMAT, the shape the page's
 /// parser (shellReconcile.js parseWindows) reads: a window id (`@h<pid>`,
 /// unique while the holder lives), the pane, its project, never dead (a
-/// holder whose shell is gone leaves the dir), no foreground command known,
-/// and the directory the shell started in.
+/// holder whose shell is gone leaves the dir), the foreground program when
+/// the listing could say it (empty otherwise), and the directory the shell
+/// started in.
 pub(crate) fn list_line(rec: &HolderRecord, project: Option<&str>) -> String {
     let clean = |s: &str| s.replace(['\t', '\n'], " ");
-    format!("@h{}\t{}\t{}\t0\t\t{}", rec.pid, rec.pane, clean(project.unwrap_or("")), clean(&rec.cwd))
+    format!(
+        "@h{}\t{}\t{}\t0\t{}\t{}",
+        rec.pid,
+        rec.pane,
+        clean(project.unwrap_or("")),
+        clean(rec.foreground.as_deref().unwrap_or("")),
+        clean(&rec.cwd)
+    )
 }
 
-fn session_row(rec: &HolderRecord, project: Option<String>, on_host: bool) -> TmuxSession {
+/// One holder as the Shell sessions panel's and `th sessions`' row. Its
+/// foreground program and last output are what tmux's row carries as
+/// `pane_current_command` and `window_activity`, so a holder at its prompt
+/// is idle by the same rules (shellSessions.js); a record that keeps no
+/// last output (an older holder's) has none.
+pub(crate) fn session_row(rec: &HolderRecord, project: Option<String>, on_host: bool) -> TmuxSession {
     TmuxSession {
         window: format!("@h{}", rec.pid),
         session: rec.pane.clone(),
@@ -390,12 +403,28 @@ fn session_row(rec: &HolderRecord, project: Option<String>, on_host: bool) -> Tm
         dead: false,
         // A host pid under Flatpak, which nothing here may signal.
         pid: (!on_host).then_some(rec.shell_pid),
-        activity: None,
+        activity: (rec.activity > 0).then_some(rec.activity / 1000),
         clients: rec.attached,
-        command: None,
+        command: rec.foreground.clone(),
         title: None,
         cwd: Some(rec.cwd.clone()),
     }
+}
+
+/// The holders in `dir` as rows, each with the project kept for it under
+/// `panes_base`.
+fn holder_rows(dir: &HoldersDir, panes_base: Option<&Path>, on_host: bool) -> Result<Vec<TmuxSession>, String> {
+    Ok(our_holders(dir)?
+        .iter()
+        .map(|r| session_row(r, panes_base.and_then(|b| load_project(b, &r.pane)), on_host))
+        .collect())
+}
+
+/// Stop the panes among `sessions` that this machine's holders hold,
+/// whatever `terminal.backend` says now (panes::kill_every): a pane made
+/// while it was "holder" is still in its holder after it went back to tmux.
+pub(crate) fn kill_held(sessions: &[String]) -> Result<(), String> {
+    kill_in(&hut_server::holders::holders_dir(), panes_dir().as_deref(), sessions)
 }
 
 /// Send `sig` to a holder's shell over its socket.
@@ -748,20 +777,15 @@ impl PaneBackend for HolderPanes {
     }
 
     fn list(&self) -> Result<Vec<TmuxSession>, String> {
-        let recs = our_holders(&hut_server::holders::holders_dir())?;
-        let base = panes_dir();
         let on_host = crate::hostspawn::sessions_run_on_host();
-        let mut rows: Vec<TmuxSession> = recs
-            .iter()
-            .map(|r| session_row(r, base.as_deref().and_then(|b| load_project(b, &r.pane)), on_host))
-            .collect();
+        let mut rows = holder_rows(&hut_server::holders::holders_dir(), panes_dir().as_deref(), on_host)?;
         rows.extend(tmux_panes());
         Ok(rows)
     }
 
     /// Each pane in whichever backend holds it.
     fn kill(&self, sessions: &[String]) -> Result<(), String> {
-        kill_in(&hut_server::holders::holders_dir(), panes_dir().as_deref(), sessions)?;
+        kill_held(sessions)?;
         let tmux = tmux_panes();
         let in_tmux: Vec<String> = sessions.iter().filter(|n| tmux.iter().any(|t| &t.session == *n)).cloned().collect();
         if !in_tmux.is_empty() {
@@ -972,13 +996,28 @@ mod tests {
             cmd: vec![],
             started: 0,
             attached: 1,
+            activity: 0,
+            foreground: None,
             socket: PathBuf::new(),
         };
         assert_eq!(list_line(&rec, Some("proj")), "@h42\thut_sh_a\tproj\t0\t\t/w/x");
         let row = session_row(&rec, Some("proj".into()), false);
         assert_eq!((row.window.as_str(), row.session.as_str(), row.pid), ("@h42", "hut_sh_a", Some(43)));
         assert_eq!(row.clients, 1);
+        // A record that keeps no last output, and a listing that could not
+        // say the foreground program: neither is made up.
+        assert_eq!((row.activity, row.command), (None, None));
         assert_eq!(session_row(&rec, None, true).pid, None);
+
+        // The foreground program is the window line's command field (which
+        // a host's rows are read from) and the row's command, as tmux's
+        // pane_current_command is: what decides "at a prompt" (idle).
+        let rec = HolderRecord { activity: 1_700_000_123_456, foreground: Some("zsh".into()), ..rec };
+        assert_eq!(list_line(&rec, Some("proj")), "@h42\thut_sh_a\tproj\t0\tzsh\t/w/x");
+        let row = session_row(&rec, Some("proj".into()), false);
+        assert_eq!(row.command.as_deref(), Some("zsh"));
+        // Last output in Unix seconds, as tmux's window_activity.
+        assert_eq!(row.activity, Some(1_700_000_123));
     }
 
     #[test]
@@ -996,6 +1035,8 @@ mod tests {
             cmd: vec![],
             started: 0,
             attached: 1,
+            activity: 0,
+            foreground: None,
             socket: PathBuf::new(),
         };
         prune_projects(tmp.path(), &[live]);
@@ -1147,6 +1188,62 @@ mod tests {
         ended.recv_timeout(Duration::from_secs(5)).expect("the reader ends with the shell");
         until("the holder to leave", || dir.lookup("hut_survive").ok().flatten().is_none());
         assert!(our_holders(&dir).unwrap().is_empty());
+        until("the holder to exit", || unsafe { libc::kill(rec.pid as libc::pid_t, 0) } != 0);
+        reap.0.clear();
+    }
+
+    #[test]
+    fn a_holders_row_says_its_foreground_program_and_last_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = HoldersDir::at(tmp.path().join("holders"));
+        dir.prepare().unwrap();
+        let opts = SpawnOpts {
+            pane: "hut_idle".into(),
+            cwd: tmp.path().into(),
+            env: vec![("PS1".into(), "$ ".into())],
+            argv: vec!["/bin/sh".into()],
+            cols: 80,
+            rows: 24,
+            buffer: None,
+            linger: Some(Duration::from_millis(100)),
+        };
+        let rec = spawn_holder(test_hold_command(&opts.args(&dir)), &dir, "hut_idle").unwrap();
+        let mut reap = Reap(vec![rec.clone()]);
+        let base = tmp.path().join("panes");
+        save_project(&base, "hut_idle", "proj").unwrap();
+        let row = |want: &dyn Fn(&TmuxSession) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let rows = holder_rows(&dir, Some(&base), false).unwrap();
+                assert_eq!(rows.len(), 1);
+                if want(&rows[0]) {
+                    return rows[0].clone();
+                }
+                assert!(Instant::now() < deadline, "row never as wanted: {:?}", rows[0]);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+
+        // At its prompt: the shell is the foreground program, so the panel
+        // can call it idle; and it says when it last printed.
+        let at_prompt = row(&|r| r.command.is_some());
+        assert_eq!((at_prompt.session.as_str(), at_prompt.project.as_str()), ("hut_idle", "proj"));
+        let shell = at_prompt.command.clone().unwrap();
+        assert!(["sh", "bash", "dash", "zsh"].contains(&shell.as_str()), "{shell}");
+        assert!(at_prompt.activity.is_some_and(|a| a >= rec.started / 1000));
+        assert_eq!(at_prompt.pid, Some(rec.shell_pid));
+
+        // Running something: that program, so it is not idle.
+        let (att, _painted, ended) = attach(&dir, &rec);
+        att.write(b"sleep 30\n").unwrap();
+        row(&|r| r.command.as_deref() == Some("sleep"));
+        // And back at the prompt once it ends (^C, so no sleep outlives the
+        // test).
+        att.write(b"\x03").unwrap();
+        row(&|r| r.command.as_deref() == Some(shell.as_str()));
+
+        kill_in(&dir, None, &["hut_idle".into()]).unwrap();
+        ended.recv_timeout(Duration::from_secs(5)).expect("the reader ends with the shell");
         until("the holder to exit", || unsafe { libc::kill(rec.pid as libc::pid_t, 0) } != 0);
         reap.0.clear();
     }

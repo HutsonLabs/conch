@@ -9,7 +9,7 @@
 // - `<name>.lock`, a `pid_file` lock it holds for its whole life, so "live"
 //   means "holds the lock", exactly as for the daemon. After the pid line it
 //   holds a JSON `HolderRecord` (pane, pid, shell pid, version, cwd, argv,
-//   start time, attached clients), so `holders` listings and prune (which must skip any
+//   start time, attached clients, last output), so `holders` listings and prune (which must skip any
 //   version a live holder runs from) need no connection.
 //
 // As in `paths`, a data dir whose socket paths would be too long, or which
@@ -79,9 +79,59 @@ pub struct HolderRecord {
     /// changes. Absent (0) in a record from before it was kept.
     #[serde(default)]
     pub attached: u32,
+    /// When the shell last printed, in Unix milliseconds, kept to within
+    /// `hold::ACTIVITY_STEP` (the holder rewrites its record at most that
+    /// often for it); its start until it prints. Absent (0) in a record
+    /// from before it was kept.
+    #[serde(default)]
+    pub activity: u64,
+    /// The program in the terminal's foreground (`zsh` at a prompt, `vim`,
+    /// `sleep`…), as tmux's `pane_current_command`: not kept in the record
+    /// but read by `list` from the OS, so a listing says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foreground: Option<String>,
     /// The holder's socket.
     #[serde(skip)]
     pub socket: PathBuf,
+}
+
+/// The name of the program in the foreground of `shell_pid`'s terminal:
+/// the leader of the terminal's foreground process group, which is the
+/// shell itself at its prompt. None where the OS won't say (no such
+/// process, no terminal, another user's).
+#[cfg(target_os = "macos")]
+pub fn foreground(shell_pid: u32) -> Option<String> {
+    fn bsdinfo(pid: u32) -> Option<libc::proc_bsdinfo> {
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        let got = unsafe {
+            libc::proc_pidinfo(pid as libc::c_int, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size)
+        };
+        (got == size).then_some(info)
+    }
+    let tpgid = bsdinfo(shell_pid)?.e_tpgid;
+    if tpgid == 0 {
+        return None;
+    }
+    let fg = bsdinfo(tpgid)?;
+    // pbi_name is the longer name; pbi_comm the 16-byte one.
+    let name = if fg.pbi_name[0] != 0 { &fg.pbi_name[..] } else { &fg.pbi_comm[..] };
+    let name = unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) };
+    Some(name.to_string_lossy().into_owned()).filter(|n| !n.is_empty())
+}
+
+/// As on macOS, from `/proc`: the stat line's `tpgid` (the 8th field, the
+/// 6th after the parenthesised name), then that process's `comm`.
+#[cfg(not(target_os = "macos"))]
+pub fn foreground(shell_pid: u32) -> Option<String> {
+    let stat = std::fs::read_to_string(format!("/proc/{shell_pid}/stat")).ok()?;
+    let after = &stat[stat.rfind(')')? + 1..];
+    let tpgid: i64 = after.split_whitespace().nth(5)?.parse().ok()?;
+    if tpgid <= 0 {
+        return None;
+    }
+    let comm = std::fs::read_to_string(format!("/proc/{tpgid}/comm")).ok()?;
+    Some(comm.trim_end().to_string()).filter(|n| !n.is_empty())
 }
 
 /// The holders dir for this process's environment.
@@ -154,7 +204,8 @@ impl HoldersDir {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().is_some_and(|e| e == "lock") {
-                if let Ok(Some(rec)) = self.read_lock(&path) {
+                if let Ok(Some(mut rec)) = self.read_lock(&path) {
+                    rec.foreground = foreground(rec.shell_pid);
                     out.push(rec);
                 }
             }

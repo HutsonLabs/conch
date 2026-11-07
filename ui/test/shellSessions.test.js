@@ -199,3 +199,47 @@ test("the background cleanup: tab-less shells at a prompt past the hours, nothin
   expect(autoStopTargets(rows, NOW, 4).map((r) => r.session).sort()).toEqual(["hut_sh_dead", "hut_sh_old"]);
   expect(autoStopTargets(rows, NOW, 0)).toEqual([]); // off
 });
+
+// Shell holders (terminal.backend = "holder"): tmux_sessions lists their
+// panes beside tmux's, as holders.rs session_row makes them — window `@h<pid>`,
+// the terminal's foreground program as the command, the last output as the
+// activity, attached clients as clients. A host's come through its window
+// lines (remote::holders), the command field included. The panel, the
+// Sessions view's idle count and the auto-stop read them by the same rules.
+test("holder panes sit beside tmux ones and go idle, auto-stop and Stop the same way", async () => {
+  const { parseWindows } = await import("../src/shellReconcile.js");
+  const held = (session, project, command, extra = {}) =>
+    s(session, project, command, { window: `@h${session.length}`, ...extra });
+  const box = { host: "box" };
+  const id = "abcd1234";
+  const hostLines = [
+    `@h10\thut_${id}_sh_remote1\tapi\t0\tzsh\t/srv`, // a holder at its prompt
+    `@h11\thut_${id}_sh_remote2\tapi\t0\tvim\t/srv`, // a holder running vim
+    `@h12\thut_${id}_sh_remote3\tapi\t0\t\t/srv`, // the host couldn't say
+    `@3\thut_${id}_sh_remote4\tapi\t0\tzsh\t/srv`, // a tmux window from before
+  ].join("\n");
+  const remote = parseWindows(hostLines, id).filter((w) => w.paneKey).map((w) => ({
+    window: w.id, session: w.name, project: w.project ?? "", dead: w.dead,
+    pid: null, activity: null, clients: null, command: w.command, cwd: w.cwd,
+  }));
+  const rows = sessionRows([
+    { conn: null, sessions: [
+      s("hut_sh_tmux", "p", "zsh", { activity: ago(120) }),
+      held("hut_sh_held", "p", "zsh", { activity: ago(120) }),
+      held("hut_sh_vim", "p", "vim", { activity: ago(120) }),
+      held("hut_sh_unknown", "p", null, { activity: ago(120) }),
+      held("hut_sh_watched", "p", "zsh", { activity: ago(120), clients: 1 }),
+      held("hut_sh_fresh", "p", "zsh", { activity: ago(5) }),
+    ] },
+    { conn: box, sessions: remote },
+  ], new Map(), keyOf, labelOf);
+
+  expect(rows.find((r) => r.session === "hut_sh_held").idle).toBe(true);
+  expect(rows.find((r) => r.session === `hut_${id}_sh_remote1`).command).toBe("zsh");
+  // Stop idle (and the Sessions view's count, which is the same list).
+  expect(staleTargets(rows, { nowMs: NOW, minutes: 60 }).map((r) => r.session).sort())
+    .toEqual(["hut_sh_held", "hut_sh_tmux", `hut_${id}_sh_remote1`, `hut_${id}_sh_remote4`].sort());
+  // The background cleanup: local, quiet, at a prompt, nobody watching.
+  expect(autoStopTargets(rows, NOW, 1).map((r) => r.session).sort()).toEqual(["hut_sh_held", "hut_sh_tmux"]);
+  expect(sessionsSummary(rows, 4)).toBe("10 shells · 4 idle");
+});
