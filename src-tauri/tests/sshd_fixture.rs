@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock};
 
 /// Whether the suite should run. Otherwise it says why, once.
 fn enabled() -> bool {
@@ -48,6 +48,13 @@ fn enabled() -> bool {
 /// Held by every case that sets asset-server faults or downloads from it.
 static ASSETS: Mutex<()> = Mutex::new(());
 
+/// Read-held by every script run in [`SCOPE`]; write-held by a case that
+/// removes the scope's asset server behind the script's back. The script's
+/// own lock serializes its runs, but not a bare `docker rm`: one landing
+/// while another case's `up` was past `ensure_assets` failed that `up` with
+/// "No such container" when it read the asset server's port.
+static ASSET_CONTAINER: RwLock<()> = RwLock::new(());
+
 fn script() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("scripts/sshd-fixture.sh")
 }
@@ -58,6 +65,7 @@ const SCOPE: &str = "selftest";
 /// Run `sshd-fixture.sh` with `args` in the self-test's scope, returning its
 /// raw output.
 fn fixture(args: &[&str]) -> Output {
+    let _running = ASSET_CONTAINER.read().unwrap_or_else(|p| p.into_inner());
     fixture_in(SCOPE, args)
 }
 
@@ -210,7 +218,10 @@ fn no_egress_blocks_the_internet_but_not_the_assets() {
 
     // Recreate the asset server under the running container. The second `up`
     // is identical, so it reuses the sshd container.
-    let out = Command::new("docker").args(["rm", "-f", h.var("HUT_SSH_IT_ASSET_CONTAINER")]).output().unwrap();
+    let out = {
+        let _no_up_running = ASSET_CONTAINER.write().unwrap_or_else(|p| p.into_inner());
+        Command::new("docker").args(["rm", "-f", h.var("HUT_SSH_IT_ASSET_CONTAINER")]).output().unwrap()
+    };
     assert!(out.status.success());
     let again = up("no-egress", &["--no-egress"]);
     assert_eq!(again["HUT_SSH_IT_PORT"], h.var("HUT_SSH_IT_PORT"), "the sshd container was replaced");

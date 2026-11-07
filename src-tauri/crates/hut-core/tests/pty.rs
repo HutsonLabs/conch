@@ -685,7 +685,16 @@ fn an_exited_pane_removes_its_window() {
     run(&p, "t1", "echo a-$((2+2))");
     assert!(saw(&rec, "t1", gen, "a-4"), "{:?}", output(&rec, "t1", gen));
     run(&p, "t1", "exit");
-    assert!(exited(&rec, "t1", gen), "no exit event");
+    // Failed once on the Linux runner (run 415) and not since, there or in
+    // a repro: say where the pane, its window and its client got to.
+    assert!(
+        exited(&rec, "t1", gen),
+        "no exit event; windows {:?}, sessions {:?}, panes {:?}, output {:?}",
+        srv.idents(),
+        srv.sessions(),
+        srv.tmux().list(),
+        output(&rec, "t1", gen)
+    );
     assert!(
         eventually(WAIT, || srv.idents() == ["hut_sh_keep"]),
         "windows left: {:?}",

@@ -631,10 +631,16 @@ fn a_full_disk_prunes_old_versions_then_retries() {
     let _serial = serial();
     let fx = Fixture::up("roomy", &["--small-home=16m"]);
     let client = Client::new(&fx);
+    // The two versions prune may take free 12 MiB: room for the transfer
+    // (the .gz and the binary it unpacks to, side by side) with margin.
+    // Sized to the 3 MiB each all four had, they freed 6 MiB, which
+    // hut-server outgrew with the holders (x86_64 musl: a 4.7 MB binary
+    // from a 2 MB .gz). The two
+    // that stay are small, so the four still fit the 16 MiB home.
     fx.sh(
         "rm -f ~/.fill && mkdir -p ~/.hut_server && cd ~/.hut_server && \
-         for v in stable-0.0.1 stable-0.0.2 stable-0.0.3 nightly-0.0.1; do \
-           dd if=/dev/zero of=hut-server-$v bs=1024 count=3072 2>/dev/null && chmod 755 hut-server-$v; \
+         for v in stable-0.0.1:6144 stable-0.0.2:6144 stable-0.0.3:1024 nightly-0.0.1:1024; do \
+           f=hut-server-${v%:*}; dd if=/dev/zero of=$f bs=1024 count=${v#*:} 2>/dev/null && chmod 755 $f; \
          done && (dd if=/dev/zero of=~/.fill bs=64k 2>/dev/null || true) && \
          ! printf x > ~/.one-more-byte 2>/dev/null",
     );

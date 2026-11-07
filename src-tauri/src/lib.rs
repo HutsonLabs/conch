@@ -364,6 +364,16 @@ struct AppState {
     gui_closed: Mutex<std::collections::HashSet<String>>,
 }
 
+/// The login shell when neither the passwd database (Flatpak) nor `$SHELL`
+/// names one, as a daemon or a container started without one sees: zsh, the
+/// macOS default, where it is installed, else `/bin/sh`. tmux falls back to
+/// `/bin/sh` by itself for a shell it can't run; a holder execs what it is
+/// given, so a missing `/bin/zsh` (Debian) failed the pane.
+#[cfg(desktop)]
+fn fallback_shell(exists: impl Fn(&str) -> bool) -> &'static str {
+    if exists("/bin/zsh") { "/bin/zsh" } else { "/bin/sh" }
+}
+
 /// Spawn the shell for terminal tab `term_id`, in `cwd`. Any shell already
 /// running under that id is replaced and hung up (see PtySession::hangup).
 /// Returns the spawn generation so the frontend can filter the replaced
@@ -527,7 +537,7 @@ pub(crate) fn pty_spawn_impl(
             // the ordinary answer everywhere else.
             let shell = hostspawn::login_shell()
                 .or_else(|| std::env::var("SHELL").ok().filter(|s| !s.is_empty()))
-                .unwrap_or_else(|| "/bin/zsh".into());
+                .unwrap_or_else(|| fallback_shell(|p| std::path::Path::new(p).is_file()).into());
             // What a shell inside tmux needs from us, and would otherwise not get:
             // the server outlives this launch, so the IDE port has to be pushed
             // into it rather than inherited (see shells::prepare_local).
@@ -3522,6 +3532,14 @@ mod fs_ops_tests {
 
 #[cfg(test)]
 mod tests {
+    /// With no `$SHELL`, a host without zsh still gets a shell that exists.
+    #[cfg(desktop)]
+    #[test]
+    fn the_fallback_shell_is_one_the_host_has() {
+        assert_eq!(crate::fallback_shell(|p| p == "/bin/zsh"), "/bin/zsh");
+        assert_eq!(crate::fallback_shell(|_| false), "/bin/sh");
+    }
+
     #[test]
     fn watch_modes_parse_and_refuse_anything_else() {
         assert_eq!(crate::Watch::parse(None), Ok(crate::Watch::Own));

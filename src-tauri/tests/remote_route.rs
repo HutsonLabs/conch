@@ -578,10 +578,17 @@ fn holder_pid(fx: &Fixture, pane: &str) -> Option<u64> {
 
 /// The panes (`@hut`) of the host's `tmux -L hut` windows.
 fn tmux_panes(fx: &Fixture) -> Vec<String> {
-    fx.exec_as("hut", "tmux -L hut list-windows -a -F '#{@hut}' 2>/dev/null || true")
+    // `list-windows -a` lists a window once per session it is linked into,
+    // and every attached client has its own session in the project's group:
+    // one window per id, as hut-core's pty tests count them.
+    let mut rows: Vec<String> = fx
+        .exec_as("hut", "tmux -L hut list-windows -a -F '#{window_id} #{@hut}' 2>/dev/null || true")
         .lines()
         .map(str::to_string)
-        .collect()
+        .collect();
+    rows.sort();
+    rows.dedup();
+    rows.iter().filter_map(|r| r.split_once(' ').map(|(_, hut)| hut.to_string())).collect()
 }
 
 /// Ends every holder and tmux pane on the host however the case ends: no

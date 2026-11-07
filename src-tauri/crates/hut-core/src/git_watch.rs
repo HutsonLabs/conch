@@ -415,6 +415,11 @@ fn arm(watchers: WatcherMap, anchor: String, repo: String, sink: ScanSink, rearm
     let real_repo = std::fs::canonicalize(&repo).unwrap_or_else(|_| repo.clone().into());
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         let Ok(ev) = res else { return };
+        // inotify reports opens: the scan's own open of a watched dir would
+        // trigger the next scan, forever. Reads never change the list.
+        if ev.kind.is_access() {
+            return;
+        }
         // A fallback watch sees every child's churn; only the dirs it waits
         // for matter. Pathless events pass: better a spurious scan than a
         // missed re-arm.

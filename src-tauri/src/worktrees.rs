@@ -1777,6 +1777,12 @@ pub(crate) fn arm_worktree_watch(
     let mut watcher =
         notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             let Ok(ev) = res else { return };
+            // inotify reports opens: the scan below opening a watched dir
+            // (`.claude/worktrees`, which matters by name) would trigger the
+            // next scan, forever. Reads never change the worktree list.
+            if ev.kind.is_access() {
+                return;
+            }
             // A fallback parent watch sees every immediate-child event (file
             // saves, .git churn). Only the dirs it is waiting for matter;
             // drop everything else before any stat/scan/broadcast. Pathless
@@ -2566,6 +2572,30 @@ mod watch_rearm_tests {
         let _ = std::fs::remove_file(&link);
         let _ = std::fs::remove_dir_all(&real);
         assert!(seen, "a worktree under a symlinked anchor must be scanned and reported");
+    }
+
+    /// An idle watch stays idle. inotify reports a dir being opened, and a
+    /// scan opens the watched `.claude/worktrees`: taken as a change, every
+    /// scan caused the next, a loop that spun a core per anchor and, through
+    /// its re-arms, used up the user's inotify instances (which failed the
+    /// re-arm tests beside it on Linux).
+    #[test]
+    fn a_scan_does_not_trigger_the_next() {
+        let repo = temp_repo("idle");
+        std::fs::create_dir_all(repo.join(".claude/worktrees/one")).unwrap();
+        let map: WatcherMap = Arc::default();
+        let (sink, rx) = channel_sink();
+        arm_worktree_watch(map.clone(), "anchor-idle".into(), repo.to_string_lossy().into_owned(), sink, false)
+            .unwrap();
+        // The post-arm scan, and whatever it set off.
+        assert!(saw_worktree(&rx, "one", Duration::from_secs(5)));
+        std::thread::sleep(Duration::from_millis(500));
+        while rx.try_recv().is_ok() {}
+        std::thread::sleep(Duration::from_millis(500));
+        let scans = rx.try_iter().count();
+        map.lock().unwrap().clear();
+        let _ = std::fs::remove_dir_all(&repo);
+        assert_eq!(scans, 0, "nothing changed, yet the watch kept scanning");
     }
 
     /// The emit dedupe seam: identical consecutive scans reach the inner sink
