@@ -35,7 +35,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hut_proto::caps::{
-    carrier, carrier_for, command_cap, command_caps, term_requests, Cap, Carrier, ConnKind, Route, COMPANIONS,
+    carrier, carrier_for, command_cap, command_caps, layout_requests, term_requests, Cap, Carrier, ConnKind, Route,
+    COMPANIONS,
 };
 
 const DISPATCH: &str = include_str!("../src/web/dispatch.rs");
@@ -133,6 +134,27 @@ fn the_term_requests_are_no_dispatch_commands() {
         assert!(!conn.contains(row.name) && !DISPATCH.contains(&format!("\"{}\"", row.name)), "{} in dispatch.rs", row.name);
     }
     assert!(command_caps().iter().all(|c| !matches!(c.route, Route::Cap(Cap::Term))), "a dispatch command routed to term");
+}
+
+#[test]
+fn the_layout_requests_are_no_dispatch_commands() {
+    // `layout.*` (#57) rides only the hut-proto session, like `term.*`, and
+    // the app asks for `layout` only once it applies the host's layout
+    // (#58): advertising it moves no dispatch command.
+    let conn = conn_commands(DISPATCH);
+    for row in layout_requests() {
+        assert!(row.name.starts_with("layout."), "{}", row.name);
+        assert_eq!(row.route, Route::Cap(Cap::Layout), "{}", row.name);
+        assert!(!conn.contains(row.name) && !DISPATCH.contains(&format!("\"{}\"", row.name)), "{} in dispatch.rs", row.name);
+    }
+    assert!(command_caps().iter().all(|c| !matches!(c.route, Route::Cap(Cap::Layout))), "a dispatch command routed to layout");
+    let with = ["fs", "search", "git", "watch", "lsp", "agents", "term", "layout"].map(String::from);
+    let without = ["fs", "search", "git", "watch", "lsp", "agents", "term"].map(String::from);
+    for cmd in &conn {
+        for kind in [ConnKind::Local, ConnKind::Ssh] {
+            assert_eq!(carrier_for(cmd, kind, &with), carrier_for(cmd, kind, &without), "{cmd} over {kind:?}");
+        }
+    }
 }
 
 #[test]

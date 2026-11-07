@@ -10,7 +10,9 @@
 // (`term.*`, shapes in `term.rs`): protocol messages with no dispatch arm,
 // classed and routed here all the same so resend policy and `th api` read
 // them from this one table. Which carrier an SSH workspace's terminals take
-// depends on whether its server advertises `term` ([`carrier_for`]).
+// depends on whether its server advertises `term` ([`carrier_for`]). The
+// `layout` capability's requests (`layout.*`, `layout.rs`) are the same kind
+// of row: protocol messages, served by the session of an SSH workspace.
 
 /// A capability a `hut-server` advertises in its `Hello`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +26,9 @@ pub enum Cap {
     /// Terminals in holder panes: the server reaches each shell's holder and
     /// multiplexes it over the session (`term.*`, events [`TERM_EVENTS`]).
     Term,
+    /// The host's per-project layout document (`layout.*`, event
+    /// [`LAYOUT_EVENTS`]).
+    Layout,
 }
 
 impl Cap {
@@ -37,6 +42,7 @@ impl Cap {
             Cap::Lsp => "lsp",
             Cap::Agents => "agents",
             Cap::Term => "term",
+            Cap::Layout => "layout",
         }
     }
 }
@@ -86,16 +92,25 @@ pub fn term_requests() -> &'static [CommandCap] {
     TERM_REQUESTS
 }
 
-/// The table entry for `cmd`: a `conn`-taking dispatch command or a
-/// `term.*` request.
+/// The `layout` capability's requests, which no dispatch arm answers.
+pub fn layout_requests() -> &'static [CommandCap] {
+    LAYOUT_REQUESTS
+}
+
+/// The table entry for `cmd`: a `conn`-taking dispatch command, or a
+/// `term.*` or `layout.*` request.
 pub fn command_cap(cmd: &str) -> Option<&'static CommandCap> {
-    COMMAND_CAPS.iter().chain(TERM_REQUESTS).find(|c| c.name == cmd)
+    COMMAND_CAPS.iter().chain(TERM_REQUESTS).chain(LAYOUT_REQUESTS).find(|c| c.name == cmd)
 }
 
 /// The events a `term` server pushes (shapes in `term.rs`): a pane's
 /// output under the holder's seq, a hole in it, its shell's exit, and its
 /// holder's new size.
 pub const TERM_EVENTS: [&str; 4] = ["term.output", "term.gap", "term.exited", "term.resized"];
+
+/// The event a `layout` server pushes (`layout.rs`): a project's layout
+/// changed, with the ops that changed it.
+pub const LAYOUT_EVENTS: [&str; 1] = ["layout.changed"];
 
 /// Served commands the table doesn't list, because their dispatch arm reads
 /// no `conn`: each acts on what a routed command started (a watch, an
@@ -348,4 +363,16 @@ static TERM_REQUESTS: &[CommandCap] = &[
     mutation("term.write", On(Term)),
     mutation("term.resize", On(Term)),
     mutation("term.kill", On(Term)),
+];
+
+/// The `layout` capability's requests (`layout.rs`). A get only looks, so a
+/// lost one is resent; every change is a mutation, since one applied twice
+/// splits twice or closes a pane opened since.
+static LAYOUT_REQUESTS: &[CommandCap] = &[
+    read("layout.get", On(Layout)),
+    mutation("layout.split", On(Layout)),
+    mutation("layout.close", On(Layout)),
+    mutation("layout.move", On(Layout)),
+    mutation("layout.rename", On(Layout)),
+    mutation("layout.resize", On(Layout)),
 ];

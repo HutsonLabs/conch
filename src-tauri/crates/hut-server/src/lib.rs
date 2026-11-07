@@ -23,6 +23,7 @@ pub mod daemon;
 pub mod handlers;
 pub mod hold;
 pub mod holders;
+pub mod layout;
 pub mod log;
 pub mod opener;
 pub mod paths;

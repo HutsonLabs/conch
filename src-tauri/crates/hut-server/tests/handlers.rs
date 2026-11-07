@@ -408,7 +408,7 @@ fn hello_advertises_every_cap() {
     let _ = daemon.wait();
     let mut caps = hello.caps.clone();
     caps.sort();
-    assert_eq!(caps, ["agents", "fs", "git", "lsp", "search", "term", "watch"], "{:?}", hello.caps);
+    assert_eq!(caps, ["agents", "fs", "git", "layout", "lsp", "search", "term", "watch"], "{:?}", hello.caps);
 }
 
 // ---------------------------------------------------------------------------

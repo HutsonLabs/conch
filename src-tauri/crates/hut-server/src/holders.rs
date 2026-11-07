@@ -141,6 +141,30 @@ impl HoldersDir {
         paths::private_dir(&self.dir)
     }
 
+    /// Where project layouts live (`hut_core::layout::Store`): beside the
+    /// holders, so they too belong to no daemon version, `layouts` next to
+    /// `holders` and `.layouts` next to a fallback's `.holders`.
+    pub fn layouts_dir(&self) -> PathBuf {
+        let hidden = self.dir.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'));
+        self.dir.with_file_name(if hidden { ".layouts" } else { "layouts" })
+    }
+
+    /// Create [`HoldersDir::layouts_dir`] (0700), vetting a shared fallback
+    /// root as [`HoldersDir::prepare`] does.
+    pub fn prepare_layouts(&self) -> std::io::Result<PathBuf> {
+        let dir = self.layouts_dir();
+        match &self.fallback_root {
+            None => {
+                if let Some(parent) = dir.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+            }
+            Some(root) => paths::private_dir(root)?,
+        }
+        paths::private_dir(&dir)?;
+        Ok(dir)
+    }
+
     /// The socket of `pane`'s holder.
     pub fn socket(&self, pane: &str) -> PathBuf {
         self.dir.join(format!("{}.sock", file_name(pane)))
@@ -371,6 +395,15 @@ mod tests {
         let d = HoldersDir::resolve_with(&e, true);
         assert_eq!(d.dir, PathBuf::from("/run/user/501/hut/.holders"));
         assert_eq!(d.fallback_root, Some(PathBuf::from("/run/user/501/hut")));
+    }
+
+    #[test]
+    fn layouts_sit_beside_the_holders_wherever_they_are() {
+        let d = HoldersDir::resolve_with(&env("/home/u"), false);
+        assert_eq!(d.layouts_dir(), paths::data_dir(&env("/home/u")).join("layouts"));
+        let long = format!("/home/{}", "h".repeat(80));
+        let d = HoldersDir::resolve_with(&env(&long), false);
+        assert_eq!(d.layouts_dir(), PathBuf::from("/tmp/hut-501/.layouts"));
     }
 
     #[test]

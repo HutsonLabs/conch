@@ -28,6 +28,8 @@
 // commands to the server. What the server serves instead is the `term`
 // capability (`term`): holder panes multiplexed over the session, which a
 // client uses only once it negotiates `term` (`hut_proto::caps::route`).
+// Beside it is the `layout` capability (`layout`): each project's layout
+// document, kept beside the holders dir and pushed as `layout.changed`.
 //
 // Each client has one connection at a time, and the laptop multiplexes
 // several subscribers over it (the GUI webview and browser tabs share one
@@ -84,12 +86,13 @@ use hut_proto::{Kind, Remedy, RemoteError, Stage};
 use serde::de::DeserializeOwned;
 
 use crate::holders;
+use crate::layout::Layouts;
 use crate::paths::{data_dir, private_dir, PathEnv};
 use crate::term::Terms;
 use serde_json::{json, Value};
 
 /// The capabilities this build serves, advertised in the daemon's `Hello`.
-pub const SERVED: [Cap; 7] = [Cap::Fs, Cap::Search, Cap::Git, Cap::Watch, Cap::Lsp, Cap::Agents, Cap::Term];
+pub const SERVED: [Cap; 8] = [Cap::Fs, Cap::Search, Cap::Git, Cap::Watch, Cap::Lsp, Cap::Agents, Cap::Term, Cap::Layout];
 
 /// Served commands the cap table doesn't list, because their dispatch arm
 /// reads no `conn` (see the module comment).
@@ -150,6 +153,8 @@ pub struct Services {
     notch: notch::Broker,
     /// The holder panes' connections (`term.*`).
     terms: Arc<Terms>,
+    /// The projects' layouts (`layout.*`).
+    layouts: Layouts,
 }
 
 impl Services {
@@ -170,6 +175,7 @@ impl Services {
             lsp: Lsp::new(sink.clone()),
             installs: Installs::new(sink.clone()),
             terms: Arc::new(Terms::new(holders::holders_dir(), sink.clone())),
+            layouts: Layouts::new(holders::holders_dir(), sink.clone()),
             notch: notch::Broker::new(sink, move || attached.load(std::sync::atomic::Ordering::SeqCst)),
         }
     }
@@ -556,6 +562,7 @@ fn dispatch(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
             done(s.watches.watch_files(&a.client()?, paths))
         }
         _ if cmd.starts_with("term.") => s.terms.run(cmd, a.0),
+        _ if cmd.starts_with("layout.") => s.layouts.run(cmd, a.0),
         _ if cmd.starts_with("lsp_") => lsp(s, cmd, a),
         _ => agent(s, cmd, a),
     }
