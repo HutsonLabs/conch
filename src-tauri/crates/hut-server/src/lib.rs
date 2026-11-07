@@ -44,7 +44,8 @@ pub const IDLE_ENV: &str = "HUT_SERVER_IDLE_MS";
 /// `locked` (right after the pid file is locked, before the log exists),
 /// or `startup` (after the pid file is written, before the sockets are
 /// bound).
-/// Both fire on the daemon's main loop, so `panic@` crashes the daemon. The
+/// Both fire outside any handler (a request's on its client's thread, which
+/// then wedges for `hang@`), so `panic@` crashes the daemon. The
 /// third, `handler-panic@<cmd>`, panics inside the command's handler
 /// instead, where the panic is contained and the request fails.
 /// An injected panic's message names its point, so the failure matrix can
@@ -81,3 +82,17 @@ pub const SILENCE_LIMIT: Duration = Duration::from_secs(3 * hut_proto::heartbeat
 /// Env var overriding `SILENCE_LIMIT`, in milliseconds, so tests don't wait
 /// 15 s.
 pub const SILENCE_ENV: &str = "HUT_SERVER_SILENCE_MS";
+
+/// Bytes of pushed events waiting to be written to one client past which
+/// it is dropped as fallen behind (#53). Every event goes to every client,
+/// so a client that reads slower than the services push (a stalled link
+/// that hasn't hit `STALL_LIMIT` yet, a slow one behind a shell's flood)
+/// would otherwise grow the daemon without bound. Dropped, it is detached
+/// like any other: its events are held to `EVENT_BUDGET`, and its resync's
+/// `Ack` reports what it lost (a pane's output recovers by its seq). The
+/// other clients never wait for it.
+pub const BACKLOG_LIMIT: usize = 32 * 1024 * 1024;
+
+/// Env var overriding `BACKLOG_LIMIT`, in bytes, so tests can overflow it
+/// cheaply.
+pub const BACKLOG_ENV: &str = "HUT_SERVER_BACKLOG_BYTES";

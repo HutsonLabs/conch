@@ -24,7 +24,7 @@ fn a_panic_record_reaches_the_file_while_the_stream_is_stalled() {
     let chunk = [b'x'; 4096];
     while (&ours).write(&chunk).is_ok() {}
     ours.set_nonblocking(false).unwrap();
-    log.set_stream(Some(ours));
+    log.add_stream(1, ours);
 
     let stalled = std::thread::spawn(move || log.log(Level::Info, "stuck behind the stalled client"));
     // Let that thread get into its blocked stream write.

@@ -151,10 +151,10 @@ fn proxy(identifier: &str, reconnect: bool, attempt: opener::Attempt) -> (ProxyE
 fn stale_fresh_connect(paths: &ServerPaths, attempt: opener::Attempt) -> Option<String> {
     let record = attempt::read(&attempt::file_for(&paths.pid_file));
     let opener::Attempt { generation, client } = attempt;
-    if !attempt::superseded(record, client, generation) {
+    if !attempt::superseded(record.as_deref(), client, generation) {
         return None;
     }
-    let newer = record.map_or(0, |(_, g)| g);
+    let newer = record.iter().flatten().filter(|(c, _)| *c == client).map(|(_, g)| *g).max().unwrap_or(0);
     Some(format!(
         "the server already serves a newer connection attempt (generation {newer}) than this one \
          (generation {generation}); left it running"

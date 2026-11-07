@@ -39,7 +39,7 @@ pub const WAIT: Duration = Duration::from_secs(5);
 const TEST_IDLE_MS: &str = "20000";
 
 /// Env vars the harness never lets leak in from the developer's shell.
-const SCRUBBED: [&str; 7] = [
+const SCRUBBED: [&str; 8] = [
     "XDG_DATA_HOME",
     "XDG_RUNTIME_DIR",
     "XDG_STATE_HOME",
@@ -47,6 +47,7 @@ const SCRUBBED: [&str; 7] = [
     "HUT_SERVER_IDLE_MS",
     "HUT_SERVER_EVENT_BUDGET",
     "HUT_SERVER_SILENCE_MS",
+    "HUT_SERVER_BACKLOG_BYTES",
 ];
 
 // ---------------------------------------------------------------------------
@@ -596,10 +597,32 @@ pub fn socket_with(path: &Path, token: &hut_server::opener::Token) -> UnixStream
 
 /// `socket_with` for the client's attempt `generation`.
 pub fn socket_with_generation(path: &Path, token: &hut_server::opener::Token, generation: u64) -> UnixStream {
+    socket_as(path, token, generation, 0)
+}
+
+/// `socket_with` for client `client`'s attempt `generation`.
+pub fn socket_as(path: &Path, token: &hut_server::opener::Token, generation: u64, client: u64) -> UnixStream {
     let mut s = UnixStream::connect(path).unwrap_or_else(|e| panic!("connect {}: {e}", path.display()));
-    let attempt = hut_server::opener::Attempt { generation, client: 0 };
+    let attempt = hut_server::opener::Attempt { generation, client };
     s.write_all(&hut_server::opener::encode(token, attempt)).expect("write the opener");
     s
+}
+
+/// `connect_raw` as client `client`'s attempt `generation`.
+pub fn connect_raw_as(p: &RunPaths, client: u64, generation: u64) -> [UnixStream; 3] {
+    assert!(
+        wait_until(WAIT, || p.sockets().iter().all(|s| is_socket(s))),
+        "daemon sockets never appeared in {}",
+        p.dir.display()
+    );
+    let token = hut_server::opener::new_token();
+    p.sockets().map(|path| socket_as(path, &token, generation, client))
+}
+
+/// `connect` as client `client`'s attempt `generation`.
+pub fn connect_as(p: &RunPaths, client: u64, generation: u64) -> Link {
+    let [stdin, stdout, stderr] = connect_raw_as(p, client, generation);
+    Link::new(stdin, stdout, stderr)
 }
 
 // ---------------------------------------------------------------------------

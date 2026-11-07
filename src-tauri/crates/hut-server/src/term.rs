@@ -19,12 +19,18 @@
 //   (`ReplayBuffer::trim_events`). Trimming output is safe because the
 //   holder still has the bytes: the client sees a jump in seq and asks
 //   again (`hut_proto::term`'s gap rule).
-// - There is one holder connection per pane, shared by whatever the client
-//   sends for it (`term.write`, `term.resize` ride it, attached or not). An
-//   attach always opens a fresh one in its place, so one pane has exactly
-//   one stream, from the seq the client asked for; a superseded
-//   connection's reader stops without pushing anything more. Several
-//   clients on one pane (M9) would fan this one stream out instead.
+// - There is one holder connection per pane, shared by whatever any client
+//   sends for it (`term.write`, `term.resize` ride it, attached or not; the
+//   last resize wins, as at the holder), and its one stream fans out to
+//   every client with the daemon's other events (#53). An attach from a
+//   seq at or past where the pane's stream has got to is already served by
+//   it. One from an earlier seq (a client that missed output, or a second
+//   client arriving) opens a fresh connection in the old one's place from
+//   that seq, so one pane still has exactly one stream; a superseded
+//   connection's reader stops without pushing anything more. Another client
+//   is given output again that it already has, which it drops (output
+//   below the seq it has shown is ignored, `hut_proto::term`), and never
+//   loses its stream.
 // - A holder hangs up a reader that falls behind (`hold`'s `SEND_QUEUE`)
 //   rather than stall its shell, and expects it to catch up by attaching
 //   again. So a pane's connection that ends with its shell still running
@@ -153,10 +159,14 @@ impl Terms {
         }
     }
 
-    /// Connect afresh to the pane's holder, replacing any connection it had,
-    /// and attach from `from_seq`.
+    /// Attach from `from_seq`: nothing to do if the pane's stream is
+    /// already there, else connect afresh to the pane's holder, replacing
+    /// any connection it had.
     fn attach(self: &Arc<Self>, a: Attach) -> Result<Value, RemoteError> {
-        self.attach_from(&a.pane, a.from_seq)?;
+        let streaming = lock(&self.links).get(&a.pane).and_then(|link| *lock(&link.next));
+        if streaming.is_none_or(|next| a.from_seq < next) {
+            self.attach_from(&a.pane, a.from_seq)?;
+        }
         Ok(json!({}))
     }
 
@@ -472,6 +482,42 @@ mod tests {
         drop(intruder);
         let got: Vec<(u64, Vec<u8>)> = outputs(&pushed).into_iter().map(|o| (o.seq, o.bytes)).collect();
         assert_eq!(got, [(0, b"abc".to_vec()), (3, b"def".to_vec())]);
+        served.finish();
+    }
+
+    /// Another client attaching (#53) must not cost the first its stream:
+    /// an attach at or past where the pane's stream has got to is already
+    /// served by it, and one from an earlier seq replays from there on the
+    /// one stream (clients drop output below what they have shown), so
+    /// every client's `from_seq` is honoured without a second holder
+    /// connection.
+    #[test]
+    fn term_a_second_clients_attach_never_takes_the_stream_away() {
+        let script = vec![
+            Step::Output(b"abcdef".to_vec()),
+            Step::await_request(|r| *r == Request::Attach { from_seq: 0 }),
+            Step::await_request(|r| *r == Request::Attach { from_seq: 2 }),
+            Step::Output(b"g".to_vec()),
+        ];
+        let (_tmp, dir, _lock, served) = fake_pane(script);
+        let pushed: Pushed = Arc::default();
+        let sink = {
+            let pushed = pushed.clone();
+            move |name: &str, v: Value| lock(&pushed).push((name.to_string(), v))
+        };
+        let terms = Arc::new(Terms::new(dir, Arc::new(sink)));
+        terms.run(term::ATTACH, &json!({ "pane": "p1", "from_seq": 0 })).unwrap();
+        wait_for("abcdef", || outputs(&pushed).len() == 1);
+        // Where the stream is now: nothing to replay, nothing to reopen.
+        terms.run(term::ATTACH, &json!({ "pane": "p1", "from_seq": 6 })).unwrap();
+        terms.run(term::ATTACH, &json!({ "pane": "p1", "from_seq": 2 })).unwrap();
+        wait_for("cdef then g", || outputs(&pushed).len() == 3);
+        std::thread::sleep(Duration::from_millis(100));
+        let got: Vec<(u64, Vec<u8>)> = outputs(&pushed).into_iter().map(|o| (o.seq, o.bytes)).collect();
+        assert_eq!(got, [(0, b"abcdef".to_vec()), (2, b"cdef".to_vec()), (6, b"g".to_vec())]);
+        let attaches: Vec<Request> =
+            served.received().into_iter().filter(|r| matches!(r, Request::Attach { .. })).collect();
+        assert_eq!(attaches, [Request::Attach { from_seq: 0 }, Request::Attach { from_seq: 2 }]);
         served.finish();
     }
 

@@ -29,7 +29,7 @@
 // capability (`term`): holder panes multiplexed over the session, which a
 // client uses only once it negotiates `term` (`hut_proto::caps::route`).
 //
-// The daemon has one connection at a time, but the laptop multiplexes
+// Each client has one connection at a time, and the laptop multiplexes
 // several subscribers over it (the GUI webview and browser tabs share one
 // connection per host). So the per-client registrations of the app's web
 // dispatch (a tree watch, the open files, a repo's status watch) are keyed

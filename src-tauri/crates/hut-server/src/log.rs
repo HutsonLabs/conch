@@ -7,11 +7,11 @@
 // the limit per identifier.
 //
 // `ServerLog` is the daemon's logger on top of it: every record goes to the
-// file and down the stderr socket too (Zed's `MultiWrite`), so the client
-// sees the server's log live. Records logged while no client is connected
-// (startup, the gap between proxies) are kept, up to `BACKLOG_MAX_BYTES`, and
-// handed to the next client before anything live, as Zed's (unbounded)
-// channel hands them over. A
+// file and down every connected client's stderr socket too (Zed's
+// `MultiWrite`), so each client sees the server's log live. Records logged
+// while no client is connected (startup, the gap between proxies) are kept,
+// up to `BACKLOG_MAX_BYTES`, and handed to the next client before anything
+// live, as Zed's (unbounded) channel hands them over. A
 // record is one `<utc time> <LEVEL> <message>` line; a panic's backtrace is
 // the only multi-line record.
 //
@@ -128,37 +128,35 @@ impl Level {
     }
 }
 
-/// Where records go on the client's side.
+/// Where records go on the clients' side.
 struct StreamSink {
-    /// The connected client's stderr socket, if any.
-    stream: Option<UnixStream>,
-    /// Records logged while `stream` was `None`, oldest first.
+    /// The connected clients' stderr sockets, each under its connection's
+    /// key.
+    streams: Vec<(u64, UnixStream)>,
+    /// Records logged while no stream was connected, oldest first.
     backlog: VecDeque<String>,
     backlog_bytes: usize,
 }
 
 impl StreamSink {
     fn write(&mut self, record: &str) {
-        match &mut self.stream {
-            Some(stream) => {
-                if stream.write_all(record.as_bytes()).is_err() {
-                    self.stream = None;
-                }
+        if self.streams.is_empty() {
+            self.backlog_bytes += record.len();
+            self.backlog.push_back(record.to_owned());
+            while self.backlog_bytes > BACKLOG_MAX_BYTES {
+                let Some(old) = self.backlog.pop_front() else { break };
+                self.backlog_bytes -= old.len();
             }
-            None => {
-                self.backlog_bytes += record.len();
-                self.backlog.push_back(record.to_owned());
-                while self.backlog_bytes > BACKLOG_MAX_BYTES {
-                    let Some(old) = self.backlog.pop_front() else { break };
-                    self.backlog_bytes -= old.len();
-                }
-            }
+            return;
         }
+        // A stream that fails (or stalls past its timeout) is dropped; the
+        // others carry on.
+        self.streams.retain_mut(|(_, stream)| stream.write_all(record.as_bytes()).is_ok());
     }
 }
 
-/// The daemon's process-wide logger: the rotating file plus the client's
-/// stderr socket, each behind its own lock.
+/// The daemon's process-wide logger: the rotating file plus the clients'
+/// stderr sockets, each behind its own lock.
 pub struct ServerLog {
     file: Mutex<RotatingLogFile>,
     stream: Mutex<StreamSink>,
@@ -173,7 +171,7 @@ impl ServerLog {
         let file = RotatingLogFile::open(path)?;
         Ok(SERVER_LOG.get_or_init(|| ServerLog {
             file: Mutex::new(file),
-            stream: Mutex::new(StreamSink { stream: None, backlog: VecDeque::new(), backlog_bytes: 0 }),
+            stream: Mutex::new(StreamSink { streams: Vec::new(), backlog: VecDeque::new(), backlog_bytes: 0 }),
         }))
     }
 
@@ -182,16 +180,21 @@ impl ServerLog {
         SERVER_LOG.get()
     }
 
-    /// Start streaming records to a client, beginning with the backlog of
-    /// records logged while none was connected; `None` stops streaming.
-    pub fn set_stream(&self, stream: Option<UnixStream>) {
+    /// Start streaming records to a client's connection `key`, beginning
+    /// with the backlog of records logged while none was connected.
+    pub fn add_stream(&self, key: u64, mut stream: UnixStream) {
         let mut sink = lock(&self.stream);
-        sink.stream = stream.and_then(|mut s| {
-            let _ = s.set_write_timeout(Some(STREAM_WRITE_TIMEOUT));
-            let backlog: String = sink.backlog.drain(..).collect();
-            sink.backlog_bytes = 0;
-            s.write_all(backlog.as_bytes()).ok().map(|()| s)
-        });
+        let _ = stream.set_write_timeout(Some(STREAM_WRITE_TIMEOUT));
+        let backlog: String = sink.backlog.drain(..).collect();
+        sink.backlog_bytes = 0;
+        if stream.write_all(backlog.as_bytes()).is_ok() {
+            sink.streams.push((key, stream));
+        }
+    }
+
+    /// Stop streaming to connection `key`.
+    pub fn remove_stream(&self, key: u64) {
+        lock(&self.stream).streams.retain(|(k, _)| *k != key);
     }
 
     /// Write one record to both sinks.

@@ -1,29 +1,42 @@
 // `hut-server run`: the resident daemon for one identifier.
 //
 // It writes its pid file, binds the stdin/stdout/stderr sockets, and serves
-// one connection (a proxy) at a time: frames arriving on the stdin socket are
-// hut-proto envelopes from the client, replies go out on the stdout socket,
-// and every log line is also streamed on the stderr socket. The hut-proto
-// replay buffer lives here, not in the proxy, so a proxy killed mid-stream
-// loses nothing: the next `proxy --reconnect` attaches and the client's
-// `FlushBufferedMessages` replays both directions. With no connection for
-// `IDLE_TIMEOUT` the daemon exits.
+// any number of connections (proxies), each on its own thread: frames
+// arriving on a connection's stdin socket are hut-proto envelopes from its
+// client, replies go out on its stdout socket, and every log line is also
+// streamed on each connected stderr socket. The hut-proto replay buffers live
+// here, not in the proxies, so a proxy killed mid-stream loses nothing: the
+// next `proxy --reconnect` attaches and the client's `FlushBufferedMessages`
+// replays both directions. With no connection for `IDLE_TIMEOUT` the daemon
+// exits.
 //
-// The newest connection wins. After a sleep or a network change the old SSH
-// session is usually half-open on this side (sshd may not notice for hours),
-// so its proxy lives on, silent, or stalls with our writes to it blocked.
-// Zed serves such a connection until it closes, leaving the client's
-// reconnect waiting in the listen backlog; we deviate, as the plan's
-// forgiveness rules require: while serving, the daemon keeps looking for a
-// newer complete connection, between frames and while a write is blocked,
-// and when one arrives it closes the current one (its proxy exits) and
-// serves the newcomer from the same replay buffer. A connection whose writes
-// make no progress for `STALL_LIMIT` is closed without waiting for one: its
-// client has missed its heartbeats and is about to reconnect anyway. Nor
-// is one that has sent nothing for `SILENCE_LIMIT` (three heartbeat
-// intervals; a live client pings sooner): with nothing to push, a dead
-// half-open connection would otherwise be served forever, and the idle
-// timer, which only runs with nobody attached, would never start.
+// Clients (#53). Each proxy names its client (`proxy --client`, carried in
+// its opener), and each client id has its own session (`ClientSession`, on
+// its own thread): a replay buffer, a session nonce, and at most one
+// connection. A Mac and an iPad on one host are two clients, served side by
+// side; one that stalls never holds up the other. Requests are answered to
+// the client that sent them; what the services push (watch and git events,
+// a language server's diagnostics, a holder pane's output) fans out to
+// every client (`Slot::offer`). A client detached for `IDLE_TIMEOUT` while
+// others stay is forgotten, its buffer with it; it resyncs against a session
+// nonce that is no longer there, is refused, and starts afresh.
+//
+// The newest connection wins, per client id. After a sleep or a network
+// change the old SSH session is usually half-open on this side (sshd may not
+// notice for hours), so its proxy lives on, silent, or stalls with our
+// writes to it blocked. Zed serves such a connection until it closes,
+// leaving the client's reconnect waiting in the listen backlog; we deviate,
+// as the plan's forgiveness rules require: the main thread keeps accepting,
+// and when a newer complete connection of a client arrives it is handed to
+// that client's thread, which closes the current one (its proxy exits),
+// between frames or while a write is blocked, and serves the newcomer from
+// the same replay buffer. Another client's connection is never displaced. A
+// connection whose writes make no progress for `STALL_LIMIT` is closed
+// without waiting for one: its client has missed its heartbeats and is about
+// to reconnect anyway. Nor is one that has sent nothing for `SILENCE_LIMIT`
+// (three heartbeat intervals; a live client pings sooner): with nothing to
+// push, a dead half-open connection would otherwise be served forever, and
+// the idle timer, which only runs with nobody attached, would never start.
 //
 // A "connection" is three socket connections that carry the same opener
 // token (`opener`), never the oldest one waiting on each socket: an orphan (a
@@ -31,35 +44,36 @@
 // later proxy in turn. "Newer" means the client's later attempt: the
 // proxy's `--generation`, which the client raises with every proxy it
 // starts, and between equal generations the proxy that started connecting
-// later. A proxy of a lower generation than the last one accepted is
-// refused outright, attached client or not: it is an attempt the client
-// abandoned, whose proxy started late on the host (#15). Arrival order alone
-// can't tell, since such a proxy can start connecting after the client's
-// live one. Each accepted proxy's client id and generation are also written
-// beside the pid file (`attempt`), where a fresh proxy, which kills the
-// daemon instead of connecting to it, checks it is not such a stray too.
+// later. A proxy of a lower generation than the last one accepted of its
+// client is refused outright, attached client or not: it is an attempt the
+// client abandoned, whose proxy started late on the host (#15). Arrival
+// order can't tell, since such a proxy can start connecting after the
+// client's live one. Each client's highest accepted generation is also
+// written beside the pid file (`attempt`), where a fresh proxy, which kills
+// the daemon instead of connecting to it, checks it is not such a stray too.
 //
 // Each served command runs on its own thread (`handlers`), as Zed runs each
 // request as its own task: a 60 s `git push` must not hold up the heartbeat
 // or the reads behind it, so replies can go out in any order.
 //
-// What the served capabilities push (watch and git events, a language
-// server's diagnostics, a holder pane's output) arrives here as `Event`s and goes
-// out like a reply, through the same replay buffer. The services that push
-// belong to the daemon, not to a connection, so they keep pushing while no
-// client is attached: a reply or event that finishes then is buffered and
-// reaches the next client in its resync, like any other unacked send. Only
-// events are bounded while detached (`EVENT_BUDGET`): past it the oldest go,
-// never a reply, and the resync's `Ack` says how many were lost. Every
-// connection's end counts as detached, a takeover included, so what piled
-// up behind a stalled proxy is held to the budget before the newcomer's
-// resync, and the stall limit bounds how much can pile up at all. A new
-// connection writes nothing until the client's first message, so the
-// resync's resend comes first and the ids the client sees never skip; until
-// then it counts as detached too, and its pile is held to the budget.
+// Pushed events go out like a reply, through each client's replay buffer.
+// The services that push belong to the daemon, not to a connection, so they
+// keep pushing while a client is detached: a reply or event that finishes
+// then is buffered and reaches its next connection in the resync, like any
+// other unacked send. Only events are bounded while detached
+// (`EVENT_BUDGET`): past it the oldest go, never a reply, and the resync's
+// `Ack` says how many were lost. Every connection's end counts as detached, a
+// takeover included, so what piled up behind a stalled proxy is held to the
+// budget before the newcomer's resync. While attached, what waits to be
+// written is bounded by `BACKLOG_LIMIT`: a client further behind than that
+// is dropped (and so detached and budgeted), however recently it read, so
+// no client can grow the daemon without limit. A new connection writes
+// nothing until the client's first message, so the resync's resend comes
+// first and the ids the client sees never skip; until then it counts as
+// detached too, and its pile is held to the budget.
 //
-// Plain threads and blocking sockets, no async runtime: there is one client
-// at a time, and keeping the binary small matters more than it would for the
+// Plain threads and blocking sockets, no async runtime: a host has a client
+// or two, and keeping the binary small matters more than it would for the
 // app (it is downloaded to every host).
 
 use std::cell::RefCell;
@@ -70,7 +84,7 @@ use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -87,7 +101,8 @@ use crate::attempt::{self, ClientId};
 use crate::opener::{self, Token};
 use crate::pid_file::PidLock;
 use crate::{
-    EVENT_BUDGET, EVENT_BUDGET_ENV, FAULT_ENV, IDLE_ENV, IDLE_TIMEOUT, SILENCE_ENV, SILENCE_LIMIT, STALL_LIMIT,
+    BACKLOG_ENV, BACKLOG_LIMIT, EVENT_BUDGET, EVENT_BUDGET_ENV, FAULT_ENV, IDLE_ENV, IDLE_TIMEOUT, SILENCE_ENV,
+    SILENCE_LIMIT, STALL_LIMIT,
 };
 
 /// Unacknowledged server → client envelopes kept for replay: no limit, as in
@@ -112,15 +127,17 @@ const PAIR_WAIT: Duration = Duration::from_secs(5);
 /// leaves.
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 
-/// While serving, how often the daemon looks for a newer connection: between
-/// frames from the client, and while a write to it is blocked.
+/// While serving, how often a client's thread looks for a newer connection
+/// of its client: between frames from the client, and while a write to it
+/// is blocked.
 const TAKEOVER_CHECK: Duration = Duration::from_millis(100);
 
 /// A panic's exit status, the same as an unwinding panic out of `main`.
 const PANIC_EXIT: i32 = 101;
 
-/// While no client is attached, how often what the services pushed is
-/// taken into the replay buffer (and held to the event budget).
+/// While a client is detached, how often what the services pushed is taken
+/// into its replay buffer (and held to the event budget); also how often
+/// the main thread checks the idle timer.
 const DETACHED_TICK: Duration = Duration::from_millis(100);
 
 /// The largest event pushed: the frame limit less room for the envelope.
@@ -185,30 +202,8 @@ pub fn run(args: RunArgs) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let idle = idle_timeout();
-    let mut session = Session::new(faults, event_budget(), silence_limit());
-    let mut newer = None;
-    let status = loop {
-        let conn = match newer.take() {
-            Some(conn) => conn,
-            None => match session.await_connection(&listeners, idle) {
-                Ok(Some(conn)) => conn,
-                Ok(None) => {
-                    log(Level::Info, format_args!("no connection for {idle:?}, exiting"));
-                    break ExitCode::SUCCESS;
-                }
-                Err(e) => {
-                    log(Level::Error, format_args!("accepting connections failed: {e}"));
-                    break ExitCode::FAILURE;
-                }
-            },
-        };
-        newer = session.serve(conn, &listeners, server_log);
-        // However briefly, nothing is attached now: what piled up behind the
-        // last connection (a stalled one's backlog, before a takeover) is
-        // held to the budget before the next resync resends it.
-        session.absorb_detached();
-    };
+    let shared = Shared::new(faults, server_log);
+    let status = serve_clients(&shared, &listeners);
     remove_own_files(&args);
     status
 }
@@ -216,6 +211,11 @@ pub fn run(args: RunArgs) -> ExitCode {
 /// `EVENT_BUDGET`, or `HUT_SERVER_EVENT_BUDGET` when set.
 fn event_budget() -> usize {
     std::env::var(EVENT_BUDGET_ENV).ok().and_then(|v| v.parse().ok()).unwrap_or(EVENT_BUDGET)
+}
+
+/// `BACKLOG_LIMIT`, or `HUT_SERVER_BACKLOG_BYTES` when set.
+fn backlog_limit() -> usize {
+    std::env::var(BACKLOG_ENV).ok().and_then(|v| v.parse().ok()).unwrap_or(BACKLOG_LIMIT)
 }
 
 /// `SILENCE_LIMIT`, or `HUT_SERVER_SILENCE_MS` when set.
@@ -235,9 +235,9 @@ thread_local! {
 }
 
 /// Log a panic (with Zed's thread/location/backtrace text) to the file and
-/// down the stderr socket, then exit: a panic outside a request handler (on
-/// the main loop, a reader, a service's own thread) is a crash, which is
-/// what the client's crash-loop breaker counts.
+/// down the stderr sockets, then exit: a panic outside a request handler (on
+/// the main thread, a client's, a reader, a service's own thread) is a
+/// crash, which is what the client's crash-loop breaker counts.
 ///
 /// A request handler's panic is contained instead (`run_contained`): it is
 /// logged, the request gets an `Error` reply, and the daemon, its language
@@ -345,9 +345,10 @@ fn remove_own_files(args: &RunArgs) {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FaultAction {
-    /// `panic@<point>`: on the main loop, so the daemon crashes.
+    /// `panic@<point>`: outside a handler, so the daemon crashes.
     Panic,
-    /// `hang@<point>`: on the main loop, so the daemon wedges.
+    /// `hang@<point>`: outside a handler, so the daemon (or, for a
+    /// request, its client's thread) wedges.
     Hang,
     /// `handler-panic@<cmd>`: inside the command's handler, where the panic
     /// is contained.
@@ -383,7 +384,7 @@ impl Faults {
     }
 
     /// Panic or hang if a fault is set for `point`, on the calling thread
-    /// (the main loop's).
+    /// (the main thread's, or a client's).
     fn fire(&self, point: &str) {
         for (action, p) in &self.points {
             if p != point {
@@ -420,9 +421,7 @@ impl Faults {
 const STREAMS: [&str; 3] = ["stdin", "stdout", "stderr"];
 
 /// The bound sockets, and the connections accepted on them that are not
-/// yet a whole proxy (see `opener`). Only the main loop thread uses them; the
-/// matching state sits in a `RefCell` because a blocked write looks for a
-/// newer connection through the same shared reference as the loop.
+/// yet a whole proxy (see `opener`). Only the main thread uses them.
 struct Listeners {
     sockets: [UnixListener; 3],
     /// Where the attempt each accepted proxy belongs to is recorded
@@ -447,17 +446,16 @@ struct Connection {
 type Rank = (u64, Instant);
 
 /// Connections accepted but not yet served. Everything here is
-/// non-blocking, so looking for a newcomer never holds up the attached
-/// client.
+/// non-blocking, so a half-made connection never holds up the main thread.
 #[derive(Default)]
 struct Matching {
     /// Accepted, their opener still arriving.
     greeting: Vec<Greeting>,
     /// Opener read, waiting for the rest of their proxy's connections.
     partial: HashMap<Token, Partial>,
-    /// The highest generation accepted so far: a proxy below it is an
-    /// attempt the client already moved on from, and is refused.
-    accepted: Option<u64>,
+    /// Each client's highest generation accepted so far: a proxy below it
+    /// is an attempt the client already moved on from, and is refused.
+    accepted: HashMap<ClientId, u64>,
     /// Until when accepting is paused after a transient failure.
     backoff_until: Option<Instant>,
     /// Whether the last accept failed transiently: the failure is logged
@@ -520,38 +518,10 @@ impl Listeners {
         Ok(Self { sockets, record: attempt::file_for(&args.pid_file), matching: RefCell::default() })
     }
 
-    /// The next proxy's connections, or `None` once `idle` passes with none.
-    fn accept(&self, idle: Duration) -> std::io::Result<Option<Connection>> {
-        let deadline = Instant::now() + idle;
-        loop {
-            if let Some(conn) = self.gather(None)? {
-                return Ok(Some(conn));
-            }
-            let now = Instant::now();
-            let left = deadline.saturating_duration_since(now);
-            if left.is_zero() {
-                return Ok(None);
-            }
-            // Wake for a new connection, an opener's bytes, or the first
-            // connection whose pair wait runs out.
-            let next = self.matching.borrow().next_deadline();
-            self.wait(next.map_or(left, |d| d.saturating_duration_since(now).min(left)))?;
-        }
-    }
-
-    /// The connections of a proxy newer than the one served (of rank
-    /// `current`), if all three have arrived; never blocks, so the current
-    /// client is not held up by half a connection.
-    fn newcomer(&self, current: Rank) -> Option<Connection> {
-        self.gather(Some(current)).unwrap_or_else(|e| {
-            log(Level::Warn, format_args!("accepting a newer connection failed: {e}"));
-            None
-        })
-    }
-
     /// Accept everything waiting, read what openers have arrived, drop
-    /// what has waited too long, and return the newest proxy whose three
-    /// connections are all here, if it is newer than `than`. An accept that
+    /// what has waited too long, and return each client's newest proxy
+    /// whose three connections are all here, if it is newer than the one
+    /// `than` says the client has (`take_newest`). An accept that
     /// fails leaves everything already accepted where it is: a proxy's stdin
     /// is never dropped because accepting its stdout failed.
     ///
@@ -560,12 +530,13 @@ impl Listeners {
     /// `ACCEPT_BACKOFF` instead of failing: it costs a waiting proxy a
     /// moment, where exiting would cost the session. Only an error that
     /// says the listener itself is broken is returned.
-    fn gather(&self, than: Option<Rank>) -> std::io::Result<Option<Connection>> {
+    fn gather(&self, than: impl Fn(ClientId) -> Option<Rank>) -> std::io::Result<Vec<Connection>> {
         let mut matching = self.matching.borrow_mut();
         if matching.backoff_until.is_some_and(|until| Instant::now() < until) {
             matching.read_openers();
             matching.expire(Instant::now());
-            return Ok(self.recorded(matching.take_newest(than)));
+            let conns = matching.take_newest(than);
+            return Ok(self.recorded(&matching, conns));
         }
         matching.backoff_until = None;
         'sockets: for (which, listener) in self.sockets.iter().enumerate() {
@@ -592,19 +563,20 @@ impl Listeners {
         }
         matching.read_openers();
         matching.expire(Instant::now());
-        Ok(self.recorded(matching.take_newest(than)))
+        let conns = matching.take_newest(than);
+        Ok(self.recorded(&matching, conns))
     }
 
-    /// Record the attempt a just-accepted proxy belongs to, for a late fresh
-    /// proxy of an older one to find (`attempt`). It only ever names the
-    /// highest generation accepted: nothing lower is.
-    fn recorded(&self, conn: Option<Connection>) -> Option<Connection> {
-        if let Some(conn) = &conn {
-            if let Err(e) = attempt::write(&self.record, conn.client, conn.rank.0) {
+    /// Record the attempts just-accepted proxies belong to, for a late
+    /// fresh proxy of an older one to find (`attempt`). It only ever names
+    /// each client's highest generation accepted: nothing lower is.
+    fn recorded(&self, matching: &Matching, conns: Vec<Connection>) -> Vec<Connection> {
+        if !conns.is_empty() {
+            if let Err(e) = attempt::write(&self.record, &matching.accepted) {
                 log(Level::Warn, format_args!("recording the accepted attempt in {} failed: {e}", self.record.display()));
             }
         }
-        conn
+        conns
     }
 
     /// Sleep until a socket has a connection waiting, a greeting has bytes,
@@ -742,44 +714,57 @@ impl Matching {
         });
     }
 
-    /// The newest proxy whose three connections are all here, if it is
-    /// newer than `than` (the one being served). "Newest" is the highest
-    /// rank: the client's latest attempt by its generation, and between
-    /// equal generations the proxy that started connecting last, however
-    /// slowly an earlier one's connects trickle in. Every other whole proxy
-    /// is refused: the newest wins anyway, so serving an older one first
-    /// would only delay it, and one older than the client being served, or
-    /// of a generation below one already accepted (served or gone by now),
-    /// is an attempt the client has moved on from (#15).
-    fn take_newest(&mut self, than: Option<Rank>) -> Option<Connection> {
-        let complete: Vec<(Token, Rank)> =
-            self.partial.iter().filter(|(_, p)| p.complete()).map(|(t, p)| (*t, (p.generation, p.since))).collect();
-        let floor = self.accepted;
-        let newest = complete
+    /// Each client's newest proxy whose three connections are all here, if
+    /// it is newer than `than(client)` (the client's connection being
+    /// served, or waiting to be). "Newest" is the highest rank: the
+    /// client's latest attempt by its generation, and between equal
+    /// generations the proxy that started connecting last, however slowly
+    /// an earlier one's connects trickle in. Every other whole proxy of the
+    /// same client is refused: the newest wins anyway, so serving an older
+    /// one first would only delay it, and one older than the client's
+    /// connection, or of a generation below one already accepted of the
+    /// client (served or gone by now), is an attempt the client has moved
+    /// on from (#15). Another client's proxies are never compared.
+    fn take_newest(&mut self, than: impl Fn(ClientId) -> Option<Rank>) -> Vec<Connection> {
+        let complete: Vec<(Token, ClientId, Rank)> = self
+            .partial
             .iter()
-            .filter(|(_, rank)| floor.is_none_or(|floor| rank.0 >= floor))
-            .filter(|(_, rank)| than.is_none_or(|than| *rank > than))
-            .max_by_key(|(_, rank)| *rank)
-            .map(|(t, _)| *t);
-        for (token, (generation, _)) in complete {
-            if Some(token) != newest {
+            .filter(|(_, p)| p.complete())
+            .map(|(t, p)| (*t, p.client, (p.generation, p.since)))
+            .collect();
+        let mut newest: HashMap<ClientId, (Token, Rank)> = HashMap::new();
+        for &(token, client, rank) in &complete {
+            let floor = self.accepted.get(&client);
+            if floor.is_some_and(|floor| rank.0 < *floor) || than(client).is_some_and(|than| rank <= than) {
+                continue;
+            }
+            if newest.get(&client).is_none_or(|(_, best)| rank > *best) {
+                newest.insert(client, (token, rank));
+            }
+        }
+        for (token, client, (generation, _)) in complete {
+            if newest.get(&client).map(|(t, _)| *t) != Some(token) {
                 if let Some(partial) = self.partial.remove(&token) {
                     refuse(&partial);
                 }
                 log(Level::Info, format_args!("a client's older attempt (generation {generation}) connected; refused it"));
             }
         }
-        let partial = self.partial.remove(&newest?)?;
-        self.accepted = Some(self.accepted.map_or(partial.generation, |g| g.max(partial.generation)));
-        let [stdin, stdout, stderr] = partial.streams.map(|s| s.expect("complete"));
-        // Served with blocking reads and timed writes.
-        for s in [&stdin, &stdout, &stderr] {
-            if let Err(e) = s.set_nonblocking(false) {
+        let mut conns = Vec::new();
+        for (token, _) in newest.into_values() {
+            let Some(partial) = self.partial.remove(&token) else { continue };
+            let floor = self.accepted.entry(partial.client).or_insert(partial.generation);
+            *floor = (*floor).max(partial.generation);
+            let [stdin, stdout, stderr] = partial.streams.map(|s| s.expect("complete"));
+            // Served with blocking reads and timed writes.
+            let blocking = [&stdin, &stdout, &stderr].iter().try_for_each(|s| s.set_nonblocking(false));
+            if let Err(e) = blocking {
                 log(Level::Warn, format_args!("a client's connection can't be made blocking; dropped it: {e}"));
-                return None;
+                continue;
             }
+            conns.push(Connection { stdin, stdout, stderr, rank: (partial.generation, partial.since), client: partial.client });
         }
-        Some(Connection { stdin, stdout, stderr, rank: (partial.generation, partial.since), client: partial.client })
+        conns
     }
 
     /// When the first waiting connection's pair wait runs out.
@@ -833,34 +818,278 @@ fn bind_socket(path: &Path, n: usize) -> std::io::Result<UnixListener> {
 }
 
 // ---------------------------------------------------------------------------
-// The session
+// The clients
 // ---------------------------------------------------------------------------
 
-/// What outlives a connection: the replay buffer (our unacked sends and the
-/// client's watermark), the services and what they started, the fault
-/// points, and the channel that connections' frames, finished commands'
-/// replies and the services' events arrive on.
-struct Session {
-    /// A client is being served (`serve`): what the notch's broker asks
-    /// before it holds a hook (hut_core::notch).
-    attached: Arc<AtomicBool>,
-    replay: ReplayBuffer,
-    faults: Arc<Faults>,
+/// What every client shares: the services and what they started, the fault
+/// points, the limits, and the clients themselves.
+struct Shared {
+    faults: Faults,
     services: Arc<Services>,
-    /// Bytes of events kept for replay while no client is attached.
+    /// Bytes of events kept for replay while a client is detached.
     budget: usize,
-    /// How long the attached client may send nothing before it is dropped.
+    /// How long an attached client may send nothing before it is dropped.
     silence: Duration,
-    inputs: mpsc::Receiver<Input>,
+    /// How long the daemon (and a detached client's session) lives with
+    /// nobody attached.
+    idle: Duration,
+    clients: Arc<Clients>,
+    presence: Arc<Presence>,
+    server_log: &'static ServerLog,
+    /// Numbers connections: the log stream's keys, and what tells a
+    /// connection's inputs from an earlier one's.
+    conns: AtomicU64,
+}
+
+/// Every client the daemon has a session for, by id.
+type Clients = Mutex<HashMap<ClientId, Arc<Slot>>>;
+
+impl Shared {
+    fn new(faults: Faults, server_log: &'static ServerLog) -> Arc<Shared> {
+        let backlog = backlog_limit();
+        let clients: Arc<Clients> = Arc::default();
+        let sink = {
+            let clients = clients.clone();
+            move |name: &str, payload: serde_json::Value| {
+                let event = Event::new(name, &payload);
+                let len = event.encoded_len();
+                if len > MAX_EVENT_LEN {
+                    log(Level::Warn, format_args!("dropped a {} event too large to send ({len} bytes)", event.name));
+                    return;
+                }
+                // Poison-tolerant like hut-core's locks (#13): every service
+                // pushes through here, and a panic one of them caught
+                // mid-push must not cost the rest their events.
+                for slot in lock(&clients).values() {
+                    slot.offer(&event, len, backlog);
+                }
+            }
+        };
+        let presence = Arc::new(Presence { flag: Arc::new(AtomicBool::new(false)), state: Mutex::new((0, Instant::now())) });
+        let services = Services::new(Arc::new(sink), presence.flag.clone());
+        Arc::new(Shared {
+            faults,
+            services: Arc::new(services),
+            budget: event_budget(),
+            silence: silence_limit(),
+            idle: idle_timeout(),
+            clients,
+            presence,
+            server_log,
+            conns: AtomicU64::new(0),
+        })
+    }
+
+    /// The rank of the connection client `client` is served on or about to
+    /// be, if any: only a newer one of the same client takes over.
+    fn rank_of(&self, client: ClientId) -> Option<Rank> {
+        lock(&self.clients).get(&client).and_then(|slot| lock(&slot.handoff).rank)
+    }
+
+    /// Hand a newly accepted connection to its client's thread, starting a
+    /// session for a client seen for the first time.
+    fn route(self: &Arc<Self>, conn: Connection) {
+        self.presence.touch();
+        // The clients' lock is held throughout, so a session that expires
+        // can't miss a connection handed to it.
+        let mut clients = lock(&self.clients);
+        let slot = clients.entry(conn.client).or_insert_with(|| self.start_client(conn.client)).clone();
+        let mut handoff = lock(&slot.handoff);
+        handoff.rank = Some(conn.rank);
+        // One that never got served: it is as displaced as a served one.
+        if handoff.newer.replace(conn).is_some() {
+            log(Level::Info, "a newer client connected; dropped one still waiting");
+        }
+        drop(handoff);
+        let _ = slot.sender.send(Input::Wake);
+    }
+
+    /// A new client's slot, its session running on a thread of its own.
+    fn start_client(self: &Arc<Self>, client: ClientId) -> Arc<Slot> {
+        let (sender, inputs) = mpsc::channel();
+        let slot = Arc::new(Slot {
+            sender,
+            queued: AtomicUsize::new(0),
+            dropped: AtomicU64::new(0),
+            behind: AtomicBool::new(false),
+            handoff: Mutex::default(),
+        });
+        let session = ClientSession {
+            shared: self.clone(),
+            client,
+            slot: slot.clone(),
+            replay: ReplayBuffer::new(REPLAY_CAPACITY),
+            inputs,
+            conn: 0,
+            synced: false,
+            nonce: session_nonce(),
+            lost: 0,
+        };
+        std::thread::spawn(move || session.run());
+        slot
+    }
+}
+
+/// Accept connections and hand each to its client until nobody has been
+/// attached for the idle timeout.
+fn serve_clients(shared: &Arc<Shared>, listeners: &Listeners) -> ExitCode {
+    loop {
+        match listeners.gather(|client| shared.rank_of(client)) {
+            Ok(conns) => conns.into_iter().for_each(|conn| shared.route(conn)),
+            Err(e) => {
+                log(Level::Error, format_args!("accepting connections failed: {e}"));
+                return ExitCode::FAILURE;
+            }
+        }
+        let idle_for = shared.presence.idle_for();
+        if idle_for.is_some_and(|d| d >= shared.idle) {
+            log(Level::Info, format_args!("no connection for {:?}, exiting", shared.idle));
+            return ExitCode::SUCCESS;
+        }
+        // Wake for a new connection, an opener's bytes, the first
+        // connection whose pair wait runs out, or the idle timer (a client
+        // detaching doesn't wake this thread).
+        let now = Instant::now();
+        let mut timeout = DETACHED_TICK;
+        if let Some(d) = idle_for {
+            timeout = timeout.min(shared.idle - d);
+        }
+        if let Some(next) = listeners.matching.borrow().next_deadline() {
+            timeout = timeout.min(next.saturating_duration_since(now));
+        }
+        if let Err(e) = listeners.wait(timeout) {
+            log(Level::Error, format_args!("accepting connections failed: {e}"));
+            return ExitCode::FAILURE;
+        }
+    }
+}
+
+/// How many connections are served, and since when none has been: the
+/// idle timer, and the flag the notch's broker asks before it holds a hook
+/// (hut_core::notch).
+struct Presence {
+    flag: Arc<AtomicBool>,
+    /// Connections being served, and when the last one ended (or the daemon
+    /// started, or a connection was last accepted).
+    state: Mutex<(usize, Instant)>,
+}
+
+impl Presence {
+    /// Count a connection as served for as long as the guard lives.
+    fn attach(self: &Arc<Self>) -> Attached {
+        lock(&self.state).0 += 1;
+        self.flag.store(true, Ordering::SeqCst);
+        Attached(self.clone())
+    }
+
+    /// A connection was accepted: the idle timer starts over.
+    fn touch(&self) {
+        let mut state = lock(&self.state);
+        if state.0 == 0 {
+            state.1 = Instant::now();
+        }
+    }
+
+    /// How long nobody has been attached; `None` while someone is.
+    fn idle_for(&self) -> Option<Duration> {
+        let state = lock(&self.state);
+        (state.0 == 0).then(|| state.1.elapsed())
+    }
+}
+
+/// One served connection, counted for as long as it lives.
+struct Attached(Arc<Presence>);
+
+impl Drop for Attached {
+    fn drop(&mut self) {
+        let mut state = lock(&self.0.state);
+        state.0 -= 1;
+        if state.0 == 0 {
+            state.1 = Instant::now();
+            self.0.flag.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+/// A client's end that others reach it by: the main thread hands it
+/// connections, the services' fan-out offers it events, and its commands'
+/// handlers send it their replies.
+struct Slot {
     sender: mpsc::Sender<Input>,
+    /// Bytes of events offered and not yet taken by the client's thread.
+    queued: AtomicUsize,
+    /// Events refused since its thread last counted them lost.
+    dropped: AtomicU64,
+    /// More than the backlog limit was waiting: events are refused until
+    /// the client's thread has dropped its connection and drained.
+    behind: AtomicBool,
+    handoff: Mutex<Handoff>,
+}
+
+/// A connection on its way from the main thread to a client's thread.
+#[derive(Default)]
+struct Handoff {
+    /// The newest connection accepted for the client, not yet served.
+    newer: Option<Connection>,
+    /// The rank of the connection served or waiting, if any.
+    rank: Option<Rank>,
+}
+
+impl Slot {
+    /// Queue a pushed event for the client, unless more than `backlog`
+    /// bytes already wait for it: then it, and every event until the
+    /// client's thread catches up, is counted lost instead (`behind`).
+    fn offer(&self, event: &Event, len: usize, backlog: usize) {
+        if !self.behind.load(Ordering::SeqCst) {
+            if self.queued.fetch_add(len, Ordering::SeqCst) + len <= backlog
+                && self.sender.send(Input::Push(event.clone(), len)).is_ok()
+            {
+                return;
+            }
+            self.queued.fetch_sub(len, Ordering::SeqCst);
+            self.behind.store(true, Ordering::SeqCst);
+        }
+        self.dropped.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn take_newer(&self) -> Option<Connection> {
+        lock(&self.handoff).newer.take()
+    }
+
+    /// The connection served ended with no newer one waiting: any rank of
+    /// this client may connect next (above the generation floor).
+    fn release(&self) {
+        let mut handoff = lock(&self.handoff);
+        if handoff.newer.is_none() {
+            handoff.rank = None;
+        }
+    }
+
+    fn behind(&self) -> bool {
+        self.behind.load(Ordering::SeqCst)
+    }
+}
+
+/// What outlives a client's connection: its replay buffer (our unacked sends
+/// and its watermark) and its session nonce, and the channel its
+/// connections' frames, its commands' replies and the services' events
+/// arrive on.
+struct ClientSession {
+    shared: Arc<Shared>,
+    client: ClientId,
+    slot: Arc<Slot>,
+    replay: ReplayBuffer,
+    inputs: mpsc::Receiver<Input>,
     /// The current connection's number; inputs from earlier ones are stale.
     conn: u64,
     /// Whether the current connection may be written to: not until the
     /// client's first message, so a resync's resend goes out first.
     synced: bool,
-    /// This daemon's session, random per process: stated in `Hello`, and a
-    /// `FlushBufferedMessages` naming another is refused.
+    /// This session's nonce, random per client session: stated in `Hello`,
+    /// and a `FlushBufferedMessages` naming another is refused.
     nonce: String,
+    /// Events the fan-out refused (`Slot::offer`), for the next resync.
+    lost: u64,
 }
 
 /// Why serving a connection stopped mid-write; either way the reply stays
@@ -870,15 +1099,18 @@ enum Stop {
     WriteFailed(std::io::Error),
     /// The write made no progress for `STALL_LIMIT`.
     Stalled,
-    /// A newer connection arrived while the write was blocked.
+    /// More than the backlog limit of events waited for the client.
+    Behind,
+    /// A newer connection of the client arrived while the write was blocked.
     Replaced(Connection),
-    /// The client resumed another daemon's session (its flush named one
-    /// that isn't ours); it was told, and is dropped.
+    /// The client resumed another session (its flush named one that isn't
+    /// ours); it was told, and is dropped.
     Refused,
 }
 
-/// What the daemon waits for: a connection's frames (tagged with its
-/// number) and the end of them, a command's reply, or a pushed event.
+/// What a client's thread waits for: a connection's frames (tagged with its
+/// number) and the end of them, a command's reply, a pushed event, or a
+/// newer connection.
 enum Input {
     Frame(u64, Envelope),
     /// An unreadable frame; the connection is dropped.
@@ -887,85 +1119,82 @@ enum Input {
     Closed(u64),
     /// A finished command's reply to request `.0`.
     Reply(u32, Payload),
-    /// Something a service pushed.
-    Push(Event),
+    /// Something a service pushed, and its encoded length.
+    Push(Event, usize),
+    /// A newer connection waits in the slot's handoff.
+    Wake,
 }
 
-/// Sets the flag for as long as it lives.
-struct Attached(Arc<AtomicBool>);
-
-impl Attached {
-    fn on(flag: &Arc<AtomicBool>) -> Attached {
-        flag.store(true, Ordering::SeqCst);
-        Attached(flag.clone())
-    }
-}
-
-impl Drop for Attached {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
-    }
-}
-
-impl Session {
-    fn new(faults: Faults, budget: usize, silence: Duration) -> Self {
-        let (sender, inputs) = mpsc::channel();
-        let pushes = Mutex::new(sender.clone());
-        let sink = move |name: &str, payload: serde_json::Value| {
-            // Fails only once the daemon is exiting. Poison-tolerant like
-            // hut-core's locks (#13): every service pushes through here, and
-            // a panic one of them caught mid-push must not cost the rest
-            // their events.
-            let event = Event::new(name, &payload);
-            let _ = pushes.lock().unwrap_or_else(|p| p.into_inner()).send(Input::Push(event));
-        };
-        let attached = Arc::new(AtomicBool::new(false));
-        let services = Services::new(Arc::new(sink), attached.clone());
-        Self {
-            attached,
-            replay: ReplayBuffer::new(REPLAY_CAPACITY),
-            faults: Arc::new(faults),
-            services: Arc::new(services),
-            budget,
-            silence,
-            inputs,
-            sender,
-            conn: 0,
-            synced: false,
-            nonce: session_nonce(),
+impl ClientSession {
+    /// Serve the client's connections, one at a time, until it has been
+    /// detached for the idle timeout.
+    fn run(mut self) {
+        while let Some(mut conn) = self.await_connection() {
+            loop {
+                let newer = self.serve(conn);
+                // However briefly, nothing is attached now: what piled up
+                // behind the last connection (a stalled one's backlog,
+                // before a takeover) is held to the budget before the next
+                // resync resends it.
+                self.absorb_detached();
+                match newer {
+                    Some(c) => conn = c,
+                    None => break,
+                }
+            }
+            self.slot.release();
         }
     }
 
-    /// Wait up to `idle` for the next connection, meanwhile taking what the
+    /// Wait for the client's next connection, meanwhile taking what the
     /// services push (and commands finish) into the replay buffer, held to
-    /// the event budget.
-    fn await_connection(&mut self, listeners: &Listeners, idle: Duration) -> std::io::Result<Option<Connection>> {
-        let deadline = Instant::now() + idle;
+    /// the event budget. After the idle timeout the session is forgotten.
+    fn await_connection(&mut self) -> Option<Connection> {
+        let since = Instant::now();
         loop {
             self.absorb_detached();
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Ok(None);
+            if let Some(conn) = self.slot.take_newer() {
+                return Some(conn);
             }
-            if let Some(conn) = listeners.accept(left.min(DETACHED_TICK))? {
-                self.absorb_detached();
-                return Ok(Some(conn));
+            if since.elapsed() >= self.shared.idle {
+                let mut clients = lock(&self.shared.clients);
+                if lock(&self.slot.handoff).newer.is_none() {
+                    clients.remove(&self.client);
+                    log(Level::Info, format_args!("client {:x} gone for {:?}; forgot its session", self.client, self.shared.idle));
+                    return None;
+                }
+                continue;
             }
+            if let Ok(input) = self.inputs.recv_timeout(DETACHED_TICK) {
+                self.take_detached(input);
+            }
+        }
+    }
+
+    /// Buffer a reply or event that arrived with no connection to write to.
+    /// Frames from connections that have gone are stale: the client resends
+    /// them after its flush.
+    fn take_detached(&mut self, input: Input) {
+        match input {
+            Input::Reply(to, payload) => drop(self.buffer(Some(to), payload)),
+            Input::Push(event, len) => {
+                self.slot.queued.fetch_sub(len, Ordering::SeqCst);
+                drop(self.buffer(None, Payload::Event(event)));
+            }
+            Input::Frame(..) | Input::Bad(..) | Input::Closed(_) | Input::Wake => {}
         }
     }
 
     /// Buffer every reply and event waiting, then drop the oldest events
-    /// past the budget. Frames from connections that have gone are stale:
-    /// the client resends them after its flush.
+    /// past the budget. Drained, the client is no longer behind: what the
+    /// fan-out refused meanwhile is counted lost, and it queues again.
     fn absorb_detached(&mut self) {
         while let Ok(input) = self.inputs.try_recv() {
-            match input {
-                Input::Reply(to, payload) => drop(self.buffer(Some(to), payload)),
-                Input::Push(event) => drop(self.buffer_event(event)),
-                Input::Frame(..) | Input::Bad(..) | Input::Closed(_) => {}
-            }
+            self.take_detached(input);
         }
-        self.replay.trim_events(self.budget);
+        self.slot.behind.store(false, Ordering::SeqCst);
+        self.lost += self.slot.dropped.swap(0, Ordering::SeqCst);
+        self.replay.trim_events(self.shared.budget);
     }
 
     /// Buffer an envelope for the client without writing it; the replay
@@ -976,32 +1205,22 @@ impl Session {
             .expect("the replay buffer is unbounded (REPLAY_CAPACITY)")
     }
 
-    /// Buffer a pushed event, unless it could never be framed.
-    fn buffer_event(&mut self, event: Event) -> Option<Envelope> {
-        if event.encoded_len() > MAX_EVENT_LEN {
-            log(Level::Warn, format_args!("dropped a {} event too large to send ({} bytes)", event.name, event.encoded_len()));
-            return None;
-        }
-        Some(self.buffer(None, Payload::Event(event)))
-    }
-
-    /// Serve one proxy until it goes away or a newer one arrives; returns
-    /// the newer one.
-    fn serve(&mut self, conn: Connection, listeners: &Listeners, server_log: &ServerLog) -> Option<Connection> {
-        server_log.set_stream(Some(conn.stderr));
-        log(Level::Info, "client connected");
+    /// Serve one proxy until it goes away or a newer one of the client
+    /// arrives; returns the newer one.
+    fn serve(&mut self, conn: Connection) -> Option<Connection> {
+        let id = self.shared.conns.fetch_add(1, Ordering::SeqCst) + 1;
+        self.shared.server_log.add_stream(id, conn.stderr);
+        log(Level::Info, format_args!("client connected (client {:x}, connection {id})", self.client));
         // Attached until this returns, whichever way it does.
-        let _attached = Attached::on(&self.attached);
+        let _attached = self.shared.presence.attach();
 
-        self.conn += 1;
+        self.conn = id;
         self.synced = false;
-        let (id, tx) = (self.conn, self.sender.clone());
         // When the reader last got a byte from the client.
         let heard = Arc::new(Mutex::new(Instant::now()));
-        let reader = conn.stdin.try_clone();
-        match reader {
+        match conn.stdin.try_clone() {
             Ok(stdin) => {
-                let heard = heard.clone();
+                let (heard, tx) = (heard.clone(), self.slot.sender.clone());
                 std::thread::spawn(move || read_frames(stdin, id, tx, &heard));
             }
             Err(e) => log(Level::Error, format_args!("cloning the stdin socket failed: {e}")),
@@ -1010,21 +1229,29 @@ impl Session {
         if let Err(e) = conn.stdout.set_write_timeout(Some(TAKEOVER_CHECK)) {
             log(Level::Warn, format_args!("setting the stdout socket's write timeout failed: {e}"));
         }
-        let out = Out { stream: &conn.stdout, listeners, rank: conn.rank };
+        let slot = self.slot.clone();
+        let out = Out { stream: &conn.stdout, slot: &slot };
         let newer = loop {
             // Checked before every frame too, so a client that never pauses
             // can't keep a newer one waiting.
-            if let Some(newer) = listeners.newcomer(conn.rank) {
+            if let Some(newer) = self.slot.take_newer() {
                 break Some(newer);
             }
-            if lock(&heard).elapsed() >= self.silence {
-                log(Level::Warn, format_args!("nothing from the client for {:?}; dropped it", self.silence));
+            if self.slot.behind() {
+                log(Level::Warn, "the client fell behind (too many events waiting for it); dropped it");
+                break None;
+            }
+            if lock(&heard).elapsed() >= self.shared.silence {
+                log(Level::Warn, format_args!("nothing from the client for {:?}; dropped it", self.shared.silence));
                 break None;
             }
             let sent = match self.inputs.recv_timeout(TAKEOVER_CHECK) {
                 Ok(Input::Frame(c, env)) if c == id => self.handle(env, &out),
                 Ok(Input::Reply(to, payload)) => self.reply(&out, to, payload),
-                Ok(Input::Push(event)) => self.push(&out, event),
+                Ok(Input::Push(event, len)) => {
+                    self.slot.queued.fetch_sub(len, Ordering::SeqCst);
+                    self.push(&out, event)
+                }
                 Ok(Input::Bad(c, e)) if c == id => {
                     log(Level::Warn, format_args!("unreadable frame from the client, dropping the connection: {e:?}"));
                     break None;
@@ -1032,9 +1259,9 @@ impl Session {
                 Ok(Input::Closed(c)) if c == id => break None,
                 // An earlier connection's leftovers: its queued frames are
                 // dropped, and the client resends them after its flush.
-                Ok(Input::Frame(..) | Input::Bad(..) | Input::Closed(_)) => Ok(()),
+                Ok(Input::Frame(..) | Input::Bad(..) | Input::Closed(_) | Input::Wake) => Ok(()),
                 Err(mpsc::RecvTimeoutError::Timeout) => Ok(()),
-                Err(mpsc::RecvTimeoutError::Disconnected) => unreachable!("the session holds a sender"),
+                Err(mpsc::RecvTimeoutError::Disconnected) => unreachable!("the slot holds a sender"),
             };
             match sent {
                 Ok(()) => {}
@@ -1044,6 +1271,10 @@ impl Session {
                 }
                 Err(Stop::Stalled) => {
                     log(Level::Warn, format_args!("the client read nothing for {STALL_LIMIT:?}; dropped it"));
+                    break None;
+                }
+                Err(Stop::Behind) => {
+                    log(Level::Warn, "the client fell behind (too many events waiting for it); dropped it");
                     break None;
                 }
                 Err(Stop::Replaced(newer)) => break Some(newer),
@@ -1059,19 +1290,20 @@ impl Session {
         if newer.is_some() {
             log(Level::Info, "a newer client connected; dropped this one");
         }
-        log(Level::Info, "client disconnected");
-        server_log.set_stream(None);
+        log(Level::Info, format_args!("client disconnected (client {:x}, connection {id})", self.client));
+        self.shared.server_log.remove_stream(id);
         newer
     }
 
     fn handle(&mut self, env: Envelope, out: &Out) -> Result<(), Stop> {
         if let Some(Payload::FlushBufferedMessages(flush)) = &env.payload {
             if !flush.session.is_empty() && flush.session != self.nonce {
-                // Another daemon's client (ours was killed and replaced, by
-                // another app's fresh connect or a restart): its ack and
-                // ids mean nothing here. Say whose session this is, outside
-                // the sequence (id 0, unbuffered), apply nothing, and drop
-                // the connection before its resends are read.
+                // Another session's client (ours was killed and replaced, by
+                // another app's fresh connect or a restart, or forgotten):
+                // its ack and ids mean nothing here. Say whose session this
+                // is, outside the sequence (id 0, unbuffered), apply
+                // nothing, and drop the connection before its resends are
+                // read.
                 log(Level::Warn, "a client resumed another daemon's session; refused it");
                 let refusal = Envelope {
                     id: 0,
@@ -1087,9 +1319,10 @@ impl Session {
             // must not be dropped as duplicates. So only its ack counts;
             // id 0 never names a real message, which makes this ack-only.
             self.replay.receive(&Envelope { id: 0, ack_id: env.ack_id, ..Default::default() });
-            let lost_events = self.replay.take_lost_events();
+            let refused = std::mem::take(&mut self.lost) + self.slot.dropped.swap(0, Ordering::SeqCst);
+            let lost_events = self.replay.take_lost_events() + refused;
             if lost_events > 0 {
-                log(Level::Info, format_args!("{lost_events} events were dropped while no client was attached"));
+                log(Level::Info, format_args!("{lost_events} events were dropped while the client was away or behind"));
             }
             // The Ack goes first, numbered ahead of the resend: the client
             // waits only a few seconds for it, and behind a resend of a
@@ -1132,20 +1365,21 @@ impl Session {
             }
             Some(Payload::Ping(_)) => self.reply(out, env.id, Payload::Ack(Ack::default())),
             Some(Payload::Request(req)) => {
-                self.faults.fire(&req.cmd);
+                self.shared.faults.fire(&req.cmd);
                 if let Err(e) = handlers::check(&req.cmd) {
                     return self.reply(out, env.id, Payload::Error(error_payload(&e)));
                 }
-                let (to, tx, services, faults) = (env.id, self.sender.clone(), self.services.clone(), self.faults.clone());
+                // Answered to this client, whichever connection it is on by then.
+                let (to, tx, shared) = (env.id, self.slot.sender.clone(), self.shared.clone());
                 std::thread::spawn(move || {
                     let payload = run_contained(&req.cmd, || {
-                        faults.fire_in_handler(&req.cmd);
-                        match handlers::run(&services, &req.cmd, &req.args) {
+                        shared.faults.fire_in_handler(&req.cmd);
+                        match handlers::run(&shared.services, &req.cmd, &req.args) {
                             Ok(result) => Payload::Response(Response { result }),
                             Err(e) => Payload::Error(error_payload(&e)),
                         }
                     });
-                    // Fails only once the daemon is exiting.
+                    // Fails only once the client's session is forgotten.
                     let _ = tx.send(Input::Reply(to, payload));
                 });
                 Ok(())
@@ -1168,14 +1402,12 @@ impl Session {
     /// to the event budget: a client that attaches and then says nothing
     /// (a laptop asleep mid-reconnect) must not grow the buffer unbounded.
     fn push(&mut self, out: &Out, event: Event) -> Result<(), Stop> {
-        match self.buffer_event(event) {
-            Some(env) if self.synced => out.write_frame(&env),
-            Some(_) => {
-                self.replay.trim_events(self.budget);
-                Ok(())
-            }
-            None => Ok(()),
+        let env = self.buffer(None, Payload::Event(event));
+        if self.synced {
+            return out.write_frame(&env);
         }
+        self.replay.trim_events(self.shared.budget);
+        Ok(())
     }
 
     /// Write a buffered envelope, once the connection is synced; until then
@@ -1190,20 +1422,18 @@ impl Session {
 }
 
 /// The current connection's stdout socket (with its `TAKEOVER_CHECK` write
-/// timeout), and where to look for a newer connection while a write to it
-/// is blocked.
+/// timeout), and the client's slot, where a newer connection or the news
+/// that the client fell behind turns up while a write to it is blocked.
 struct Out<'a> {
     stream: &'a UnixStream,
-    listeners: &'a Listeners,
-    /// How new the connection's proxy is.
-    rank: Rank,
+    slot: &'a Slot,
 }
 
 impl Out<'_> {
     /// Write one whole frame. A write that times out is resumed where it
     /// stopped, so a slow client still gets an intact stream; it only ends
-    /// if the socket fails, a newer connection is waiting, or nothing has
-    /// gone out for `STALL_LIMIT`.
+    /// if the socket fails, a newer connection of the client is waiting,
+    /// the client fell behind, or nothing has gone out for `STALL_LIMIT`.
     fn write_frame(&self, env: &Envelope) -> Result<(), Stop> {
         let frame = encode_frame(env).map_err(|e| {
             Stop::WriteFailed(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{e:?}")))
@@ -1220,8 +1450,11 @@ impl Out<'_> {
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
-                    if let Some(newer) = self.listeners.newcomer(self.rank) {
+                    if let Some(newer) = self.slot.take_newer() {
                         return Err(Stop::Replaced(newer));
+                    }
+                    if self.slot.behind() {
+                        return Err(Stop::Behind);
                     }
                     if progress.elapsed() >= STALL_LIMIT {
                         return Err(Stop::Stalled);
@@ -1266,14 +1499,16 @@ fn read_frames(mut stdin: UnixStream, conn: u64, tx: mpsc::Sender<Input>, heard:
     let _ = tx.send(Input::Closed(conn));
 }
 
-/// Lock, ignoring poisoning: the value is a plain timestamp.
+/// Lock, ignoring poisoning: what is behind these locks (a timestamp, a
+/// count, a handoff, the clients' slots) stays consistent between
+/// statements.
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// A new daemon session's nonce: 16 random bytes as hex (the pid and the
+/// A new client session's nonce: 16 random bytes as hex (the pid and the
 /// clock if `/dev/urandom` can't be read, which still differs between
-/// daemons).
+/// sessions).
 fn session_nonce() -> String {
     let mut bytes = [0u8; 16];
     let random = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).is_ok();
