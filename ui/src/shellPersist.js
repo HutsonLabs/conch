@@ -31,6 +31,7 @@ import { isPaneKey, isProjectName, projectSession, sessionName } from "./shellKe
 import { parseWindowNames, parseWindows, reconcileShells } from "./shellReconcile.js";
 import { countShells } from "./startScreenModel.js";
 import { makeSnapshot, parseSnapshot } from "./shellRestore.js";
+import { leafIdsOf, parseHolder } from "./hostLayout.js";
 import { isMobile } from "./platform.js";
 
 let bootLive = new Set(); // pane keys that had a window when we booted
@@ -75,6 +76,15 @@ export function persistedPaneKeys(state = getUiState()) {
     if (!Array.isArray(trees)) continue;
     for (const tree of trees) {
       for (const k of serializedLeafKeys(tree)) if (isPaneKey(k)) keys.add(k);
+    }
+  }
+  // A remote project's host layout (#58, terminals.js) is the truth there:
+  // a pane in the last copy of it is wanted even if this window's trees
+  // never got to save it.
+  for (const saved of Object.values(state?.termHostLayouts || {})) {
+    for (const id of leafIdsOf(saved?.doc)) {
+      const k = parseHolder(id)?.key;
+      if (k) keys.add(k);
     }
   }
   return [...keys];
@@ -350,6 +360,13 @@ export function sessionFor(paneKey, { conn = null } = {}) {
   return sessionName(paneKey);
 }
 
+/// Whether `conn`'s host holds this install's panes (its probe came back
+/// available): what a remote project's host layout needs to name a new
+/// pane's holder.
+export function hostHolds(conn) {
+  return persistable(conn) && !!hostAvailable.get(connKey(conn)) && !!installId;
+}
+
 /// The project a pane belongs to — the anchor's folder name, sanitised
 /// (shellKeys.js). Paired with `sessionFor`: a spawn that has a pane name
 /// needs its project, and both come from the same anchor. Null when the anchor has no usable path.
@@ -459,12 +476,15 @@ export function saveSnapshot(paneKey, tail, meta) {
 /// worse, could collide with a local pane that legitimately owns that name.
 ///
 /// Returns a promise so `resetSession` can await it; `dropShell` doesn't.
-function killSession(paneKey, conn) {
+function killSession(paneKey, conn, holder = null) {
   if (persistable(conn)) {
     if (!hostAvailable.get(connKey(conn)) || !installId) return Promise.resolve();
+    // A pane of a host's layout may be another install's holder (#58):
+    // closing it here ends that shell, as closing it there would.
+    const name = holder && parseHolder(holder)?.key === paneKey ? holder : sessionName(paneKey, installId);
     return invoke("pane_kill_remote", {
       conn,
-      sessions: [sessionName(paneKey, installId)],
+      sessions: [name],
     }).catch(() => {});
   }
   if (!localPersists() || conn) return Promise.resolve();
@@ -474,10 +494,10 @@ function killSession(paneKey, conn) {
 /// Forget a pane for good: stop its shell and delete its snapshot. For a
 /// pane the USER closed — not one merely evicted from the retain LRU, whose
 /// whole point now is that it can be re-attached later.
-export function dropShell(paneKey, conn = null) {
+export function dropShell(paneKey, conn = null, holder = null) {
   if (!isPaneKey(paneKey)) return;
   bootLive.delete(paneKey);
-  killSession(paneKey, conn);
+  killSession(paneKey, conn, holder);
   // Snapshots are Tier 1 and always local — a remote pane's scrollback tail is
   // written on THIS machine, since it is our xterm that holds the buffer.
   // Kept: every open window's panes, not just ours (see liveShellKeys).

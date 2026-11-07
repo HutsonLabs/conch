@@ -7,7 +7,12 @@
 //   2. a link with a server (host, project, install): that project opens on
 //      that server (anchors.js anchorRemote, reusing one already open), and
 //      once its tabs are back the shell is looked for again;
-//   3. still not there and made by ANOTHER term.hut: its legacy tmux window is
+//   3. the project follows its host's layout (#58, terminals.js linkedPane):
+//      the link's pane key is looked up there, which names its holder,
+//      whichever device opened it; its tab is then shown here, attached to
+//      that holder, read-write like any pane of the layout, and the line
+//      found in it;
+//   4. still not there and made by ANOTHER term.hut: its legacy tmux window is
 //      watched in a tab of its own, read-only (terminals.js watchShell), and
 //      the line is found by its text once the attach has replayed the scrollback;
 //      made by THIS one, the shell has ended.
@@ -49,7 +54,7 @@ function serverFor(spelled) {
 /// `showTerminal()` brings the terminal panel forward.
 export async function followPaneLink(item, { showTerminal = () => {} } = {}) {
   const link = (item.url && parseLineLink(item.url)) || { pane: item.pane, line: item.line };
-  const { revealLinked, watchShell } = await import("./terminals.js");
+  const { revealLinked, watchShell, linkedPane } = await import("./terminals.js");
   showTerminal();
   const mine = !link.install || link.install === myInstallId();
   let how = revealLinked(link, { near: mine });
@@ -72,6 +77,12 @@ export async function followPaneLink(item, { showTerminal = () => {} } = {}) {
     showTerminal();
     // The project's own tabs come back first; the shell may be one of them.
     how = await until(() => revealLinked(link, { near: mine }), mine ? 4000 : 1500);
+    if (how !== false) return report(how, link.line);
+  }
+  // The host's layout knows every device's panes: one there is shown here,
+  // on its holder.
+  if (await linkedPane(link).catch(() => null)) {
+    how = await until(() => revealLinked(link, { near: mine }), 4000);
     if (how !== false) return report(how, link.line);
   }
   if (mine) {

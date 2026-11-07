@@ -4,7 +4,9 @@
 // "layout" key, owned by layout.js), the terminal's split trees per workspace
 // (termSplits, keyed by anchor path — structure + ratios only, owned by
 // terminals.js; restore spawns fresh shells into the remembered geometry; its
-// tabs' renames ride beside it in termTabLabels, index for index),
+// tabs' renames ride beside it in termTabLabels, index for index; a remote
+// project's last copy of its host layout, with the edits made offline, is
+// termHostLayouts, keyed by connection|path, owned by terminals.js),
 // and the editor's open file + cursor per
 // workspace (editorFiles, keyed by anchor path) — to localStorage, so the app
 // reopens the way you left it. The editor's full tab set (editorOpen) also

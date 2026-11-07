@@ -97,8 +97,10 @@ import {
 } from "./oscSignals.js";
 import {
   initShellPersistence, shellsReady, hostReady, sessionFor, projectFor, wasLiveAtBoot,
-  loadSnapshot, saveSnapshot, dropShell, resetSession, myInstallId,
+  loadSnapshot, saveSnapshot, dropShell, resetSession, myInstallId, hostHolds,
 } from "./shellPersist.js";
+import { docView, buildTabOps, planReconcile, findPane, parseHolder } from "./hostLayout.js";
+import { createLayoutSync } from "./hostLayoutSync.js";
 
 const MAX_SHELLS = 12; // a soft ceiling on shells (tabs + splits together)
 const GAP = 6; // px between splits — the visual gap doubles as the drag target
@@ -109,8 +111,12 @@ const MIN_PANE = 80; // px — a divider drag can't shrink a split below this
 // ui/vendor/xterm/README.md when the bundle is re-vendored.
 const XTVERSION_NAME = "xterm.js(6.0.0)";
 
-// tabs: [{ tid, n, host, tree, panes: Map<termId, pane>, focus, divs, cast }]
-// pane: { id, n, tab, term, fit, search, webgl, host, gate, cursor, title, unlisten }
+// tabs: [{ tid, n, host, tree, panes: Map<termId, pane>, focus, divs, cast,
+//          hostTab, holders, exact }]
+// pane: { id, n, tab, term, fit, search, webgl, host, gate, cursor, title, unlisten, holder }
+// `hostTab`, `holders` and `exact` tie a remote workspace's tab to its
+// project's layout on the host (see "Host layout" below): the tab's id
+// there, each pane key's holder, and whether the tree shows every leaf.
 // `cast` is the tab's broadcast (broadcast.js), null while it is off.
 let tabs = []; // the ACTIVE workspace's tabs
 let strip = null;
@@ -516,6 +522,7 @@ function makeDivider(tab) {
     tab.tree = setRatio(tab.tree, d.path, 0.5);
     fitNow();
     saveTrees();
+    layoutResize(tab, d.path);
   });
   tab.host.appendChild(d);
   return d;
@@ -556,6 +563,7 @@ function startDividerDrag(e, tab, d) {
     d.releasePointerCapture(ev.pointerId);
     fitNow();
     saveTrees();
+    layoutResize(tab, path);
   };
   d.addEventListener("pointermove", onMove);
   d.addEventListener("pointerup", onUp);
@@ -571,8 +579,11 @@ const treeKey = () => anchor?.path ?? "";
 function saveTrees() {
   if (anchorKey === undefined) return;
   const all = { ...(getUiState().termSplits || {}) };
-  // A watched shell (another device's) is never ours to restore or sweep.
-  const own = tabs.filter((t) => !t.watch);
+  // A watched shell (another device's) is never ours to restore or sweep,
+  // and neither is a pane of a host's layout that another install's holder
+  // runs: the trees name panes by key, and only this install's holders
+  // answer to a bare key here. The host layout's copy keeps those.
+  const own = tabs.filter((t) => !t.watch).map((t) => ({ tree: ownTree(t), label: t.label })).filter((t) => t.tree);
   all[treeKey()] = own.map((t) => serialize(t.tree));
   // Renames (tabLabel.js) ride beside the trees, index for index — in their
   // own key, so the trees' format (which the orphan sweep reads) is unchanged.
@@ -581,6 +592,249 @@ function saveTrees() {
   if (packed) names[treeKey()] = packed;
   else delete names[treeKey()];
   saveUiState({ termSplits: all, termTabLabels: names });
+}
+
+/// `tab`'s tree without the panes another install's holders run.
+function ownTree(tab) {
+  let tree = tab.tree;
+  for (const key of leafIds(tab.tree)) {
+    const install = parseHolder(tab.holders?.[key])?.install;
+    if (install && install !== myInstallId()) tree = removeLeaf(tree, key);
+  }
+  return tree;
+}
+
+// --- Host layout (#58: hostLayout.js, hostLayoutSync.js) ---
+// A remote workspace whose host holds its panes takes its tabs from the
+// project's layout on the host (hut_core::layout), so every device attached
+// to that host shows the same tabs and splits. A pane there is its holder's
+// id, so a split made on the Mac opens on the iPad attached to the same
+// shell. The rules (host is the truth while connected; local edits show at
+// once and go out as ops; offline edits queue on the cached copy and replay
+// on reconnect; a mutation of unknown fate is never resent) are
+// hostLayoutSync.js's. Here:
+//
+// - Opening: with a saved copy, the tabs are built from it straight away
+//   (offline, too: what the user left is what opens), then the host is
+//   asked. Without one (the first time, or a host that just got hut-server),
+//   the workspace opens from its own saved trees as before, then adopts the
+//   host's layout: tabs of panes the host doesn't have are added to it as
+//   new tabs, so no device's shells are dropped by adopting.
+// - Every structural edit here (split, close, new tab, close tab, divider,
+//   rename) is sent as its op once the workspace has adopted the layout.
+// - Every change of the copy reconciles the tabs to it (planReconcile): a
+//   pane another device added is attached to its holder, one closed there
+//   is let go of here (its holder is the closer's to end).
+// - A local workspace, a host without holders and no copy, or a daemon
+//   without the `layout` cap keep the local layout, exactly as before.
+// What the doc doesn't model stays local: focus, the panels' placement,
+// watched tabs, broadcast.
+
+/// The front workspace's restore (setAnchor's restoreTabs), for a link that
+/// has to wait for it.
+let restoreRun = null;
+
+/// `${connKey}|${path}` -> { key, conn, path, sync, adopted }
+const layouts = new Map();
+
+const layoutKey = (a) => (a?.connection && a?.path ? `${connKey(a.connection)}|${a.path}` : null);
+
+function layoutStore(key) {
+  return {
+    load: () => getUiState().termHostLayouts?.[key] ?? null,
+    save: (state) => saveUiState({ termHostLayouts: { ...(getUiState().termHostLayouts || {}), [key]: state } }),
+  };
+}
+
+/// Workspace `a`'s copy of its host layout, made on first ask: null for a
+/// local workspace, or a host that neither holds panes nor left a copy.
+function layoutFor(a = anchor) {
+  const key = layoutKey(a);
+  if (!key) return null;
+  let entry = layouts.get(key);
+  if (entry) return entry;
+  const store = layoutStore(key);
+  if (!store.load() && !hostHolds(a.connection)) return null;
+  const conn = a.connection;
+  entry = { key, conn, path: a.path, adopted: false };
+  entry.sync = createLayoutSync({
+    project: a.path,
+    request: (cmd, args) => invoke(cmd, { conn, ...args }),
+    store,
+    onView: (doc) => {
+      if (entry.adopted && entry.key === layoutKey(anchor)) scheduleReconcile(entry, doc);
+    },
+  });
+  layouts.set(key, entry);
+  return entry;
+}
+
+/// The front workspace's copy, when its tabs follow it.
+function activeLayout() {
+  const entry = layouts.get(layoutKey(anchor));
+  return entry?.adopted && entry.sync.managed() ? entry : null;
+}
+
+/// The holder a pane key of `tab` runs in on its host.
+const holderOf = (tab, key) => tab?.holders?.[key] ?? tab?.panes.get(key)?.holder ?? sessionName(key, myInstallId());
+
+/// A host tab id this device mints for a tab it opens.
+const mintHostTab = () => "tab_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+
+/// Send a local edit of `tab` to the host's layout.
+function layoutSend(tab, op) {
+  const entry = activeLayout();
+  if (!entry || !tab || tab.watch || !tab.hostTab) return;
+  entry.sync.send(op).catch(() => {});
+}
+
+function layoutResize(tab, path) {
+  // A tree with leaves the app doesn't show has other paths on the host.
+  if (tab.exact === false || path == null) return;
+  const node = path.split("").reduce((n, step) => n?.[step], tab.tree);
+  if (node?.ratio != null) layoutSend(tab, { op: "resize", tab: tab.hostTab, path, ratio: node.ratio });
+}
+
+/// Take up the host's layout for the front workspace, opened from its own
+/// saved trees: once the host has answered, the tabs it lacks go to it as
+/// new tabs, and the tabs follow it from then on.
+/// `atOpen`: right as the workspace opens, when a blank tab it opened with
+/// can still go unnoticed.
+async function adoptLayout(entry, epoch, { atOpen = false } = {}) {
+  await entry.sync.sync();
+  if (epoch !== anchorEpoch || entry.adopted || !entry.sync.managed()) return;
+  const shown = docView(entry.sync.view());
+  const there = new Set(shown.flatMap((v) => Object.keys(v.holders)));
+  entry.adopted = true;
+  for (const tab of [...tabs]) {
+    if (tab.watch || leafIds(tab.tree).some((k) => there.has(k))) continue;
+    // The blank tab a workspace opens with when it had nothing saved is no
+    // shell anyone wants kept over the host's own tabs.
+    if (atOpen && tab.blank && shown.length) {
+      destroyTab(tab);
+      tabs = tabs.filter((t) => t !== tab);
+      if (active === tab) active = null;
+      continue;
+    }
+    tab.hostTab = mintHostTab();
+    tab.holders = Object.fromEntries(leafIds(tab.tree).map((k) => [k, holderOf(tab, k)]));
+    for (const op of buildTabOps(tab.tree, (k) => tab.holders[k], { tab: tab.hostTab })) {
+      entry.sync.send(op).catch(() => {});
+    }
+  }
+  scheduleReconcile(entry, entry.sync.view());
+}
+
+// One reconcile at a time; the newest view wins.
+let reconcileNext = null;
+let reconciling = null;
+
+function scheduleReconcile(entry, doc) {
+  reconcileNext = { entry, doc };
+  reconciling ??= (async () => {
+    while (reconcileNext) {
+      const { entry: e, doc: d } = reconcileNext;
+      reconcileNext = null;
+      if (e.key !== layoutKey(anchor)) continue;
+      try {
+        await reconcileTabs(d);
+      } catch (err) {
+        console.error("host layout: reconcile failed", err);
+      }
+    }
+    reconciling = null;
+  })();
+  return reconciling;
+}
+
+/// Make the front workspace's tabs show the host layout `doc`.
+async function reconcileTabs(doc) {
+  const epoch = anchorEpoch;
+  const view = docView(doc);
+  const own = tabs.filter((t) => !t.watch);
+  const plan = planReconcile(own.map((t) => ({ tid: t.tid, hostTab: t.hostTab ?? null, keys: leafIds(t.tree) })), view);
+  const was = active;
+  // Gone from the host: let go here. Whoever closed them ended the shells.
+  for (const tid of plan.close) {
+    const tab = tabs.find((t) => t.tid === tid);
+    if (!tab) continue;
+    destroyTab(tab, { keepSession: true });
+    tabs = tabs.filter((t) => t !== tab);
+    if (active === tab) active = null;
+  }
+  const fresh = [];
+  for (const step of plan.tabs) {
+    const tab = step.tid && tabs.find((t) => t.tid === step.tid);
+    if (!tab) continue;
+    for (const key of step.remove) {
+      const p = tab.panes.get(key);
+      if (!p) continue;
+      destroyPane(p, { keepSession: true });
+      tab.panes.delete(key);
+    }
+    Object.assign(tab, {
+      hostTab: step.view.id, tree: step.view.tree, holders: step.view.holders,
+      exact: step.view.exact, label: step.view.label,
+    });
+    for (const key of step.add) fresh.push({ tab, pane: makePane(tab, { id: key, n: ++seq }) });
+    if (!tab.panes.has(tab.focus)) {
+      tab.focus = null;
+      setFocus(tab, tab.panes.get(leafIds(tab.tree)[0]));
+    }
+    applySplits(tab);
+    castSync(tab);
+  }
+  // Tabs the host has that this device doesn't show yet.
+  const order = [];
+  for (const step of plan.tabs) {
+    if (step.tid) {
+      const tab = tabs.find((t) => t.tid === step.tid);
+      if (tab) order.push(tab);
+      continue;
+    }
+    const tab = await newTab(serialize(step.view.tree), { view: step.view });
+    if (epoch !== anchorEpoch) return;
+    if (tab) order.push(tab);
+  }
+  tabs = [...order, ...tabs.filter((t) => !order.includes(t))];
+  const front = was && tabs.includes(was) ? was : tabs[0] ?? null;
+  if (front && active !== front) activate(front);
+  if (!front) active = null;
+  renderStrip();
+  fitNow();
+  saveTrees();
+  await Promise.all(fresh.map(async ({ tab, pane }) => {
+    await wire(tab, pane);
+    if (epoch !== anchorEpoch || !tab.panes.has(pane.id)) return pane.unlisten?.();
+    await spawn(pane);
+  }));
+}
+
+/// Where a `termhut://pane` link's shell is in the front workspace's host
+/// layout, once that is up to date: `{tab, holder}`, or null (no layout
+/// here, or not in it). Its tab is on screen by the time this answers.
+export async function linkedPane(link) {
+  // The workspace may still be restoring (its host probed, its tabs built).
+  await restoreRun;
+  const entry = layoutFor();
+  if (!entry) return null;
+  if (!entry.adopted) await adoptLayout(entry, anchorEpoch);
+  else await entry.sync.sync();
+  await reconciling;
+  if (!entry.sync.managed()) return null;
+  return findPane(entry.sync.view(), link.pane, link.install ?? null);
+}
+
+/// The host's word on every adopted copy on `conn`'s host (a connect, a
+/// refresh after lost events): pushes don't cover what changed meanwhile.
+function resyncHost(conn) {
+  if (!conn?.host) return;
+  const k = connKey(conn);
+  for (const entry of layouts.values()) {
+    if (connKey(entry.conn) !== k) continue;
+    if (entry.adopted) entry.sync.sync();
+    else if (entry.key === layoutKey(anchor)) adoptLayout(entry, anchorEpoch);
+  }
 }
 
 // --- Tab strip ---
@@ -647,6 +901,7 @@ function setTabLabel(tab, label) {
   tab.label = label;
   renderStrip();
   saveTrees();
+  layoutSend(tab, { op: "rename", tab: tab.hostTab, label });
 }
 
 /// Edit `tid`'s name ("name") or prefix ("prefix") in place on its tab, or
@@ -755,7 +1010,10 @@ function makePane(tab, { id, n }) {
   // `conn` is the host the shell is on (tabs belong to the anchor they were
   // made for, parked or not): what the Ports watch reads and forwards for.
   const pane = { id, n, tab, term: null, fit: null, search: null, webgl: null, images: null, host,
-    gate: createSpawnGate(), title: `Shell ${n}`, conn: anchor?.connection ?? null, watch: tab.watch ?? null };
+    gate: createSpawnGate(), title: `Shell ${n}`, conn: anchor?.connection ?? null, watch: tab.watch ?? null,
+    // The holder a host's layout names for this pane (another device's,
+    // perhaps); null for this install's own name, worked out at spawn.
+    holder: tab.holders?.[id] ?? null };
   tab.panes.set(id, pane);
   applySplits(tab); // position the host before xterm measures it
 
@@ -2103,13 +2361,17 @@ export async function splitActive(dir) {
   if (!active || totalShells() >= MAX_SHELLS) return null;
   const tab = active;
   const alloc = allocId();
-  const tree = splitLeaf(tab.tree, tab.focus, dir, alloc.id);
+  const target = tab.focus;
+  const tree = splitLeaf(tab.tree, target, dir, alloc.id);
   if (!tree) return null;
   tab.tree = tree;
   const pane = makePane(tab, alloc);
   renderStrip();
   castSync(tab); // a split of a broadcasting tab joins it
   saveTrees();
+  layoutSend(tab, {
+    op: "split", leaf: { pane: holderOf(tab, alloc.id) }, target: holderOf(tab, target), tab: tab.hostTab, dir, ratio: 0.5,
+  });
   await wire(tab, pane);
   setFocus(tab, pane);
   fitNow(); // the shell is spawned from term.cols/rows, so size the grid first
@@ -2129,9 +2391,12 @@ export function closeSplit(tab, paneId) {
     return;
   }
   const wasFocused = tab.focus === paneId;
+  const holder = holderOf(tab, paneId);
   destroyPane(pane);
   tab.panes.delete(paneId);
   tab.tree = removeLeaf(tab.tree, paneId);
+  if (tab.holders) delete tab.holders[paneId];
+  layoutSend(tab, { op: "close", leaf: holder, tab: tab.hostTab });
   if (wasFocused) {
     tab.focus = null;
     setFocus(tab, tab.panes.get(leafIds(tab.tree)[0]));
@@ -2163,7 +2428,7 @@ async function spawn(pane, preamble = null, { at = anchor, rethrow = false } = {
   // Tier 3a or not, decided once per spawn (shellPersist.js sessionFor).
   const session = pane.watch
     ? sessionName(pane.id, pane.watch.install)
-    : sessionFor(pane.id, { conn: at?.connection ?? null });
+    : pane.holder ?? sessionFor(pane.id, { conn: at?.connection ?? null });
   // The backend decides what attaches it (a holder, or a legacy pane's
   // window); either way its bytes go straight into xterm.
   const conn = at?.connection ?? null;
@@ -2539,8 +2804,15 @@ function activate(tab) {
 /// `seen` is the cross-tab duplicate-key guard (see splitTree.deserialize);
 /// restoreTabs passes one Set for a whole workspace, and each tab's persisted
 /// rename as `label`.
-export async function newTab(treeData = null, { seen, label = null, watch = null } = {}) {
+///
+/// `view` is a tab of the host's layout (docView's) being shown here: its
+/// tree, its holders and its host id, and nothing goes back to the host.
+/// A fresh tab of a workspace that follows its host layout goes there as a
+/// new tab.
+export async function newTab(treeData = null, { seen, label = null, watch = null, view = null } = {}) {
   if (totalShells() >= MAX_SHELLS) return null;
+  // A host tab is shown whole or not at all, never as a fresh shell.
+  if (view && (!treeData || count(view.tree) > MAX_SHELLS - totalShells())) return null;
   const epoch = anchorEpoch;
   const tn = ++tabSeq;
   // Shown before term.open: xterm measures the cell grid off a laid-out
@@ -2551,7 +2823,8 @@ export async function newTab(treeData = null, { seen, label = null, watch = null
   stackEl().appendChild(host);
   if (panelsEnabled()) (hostResize ??= new ResizeObserver(scheduleFit)).observe(host);
   const tab = { tid: `tab${tn}`, n: tn, host, tree: null, panes: new Map(),
-    focus: null, divs: [], cast: null, label, watch };
+    focus: null, divs: [], cast: null, label: view ? view.label : label, watch,
+    hostTab: view?.id ?? null, holders: view ? { ...view.holders } : null, exact: view?.exact ?? true };
 
   // A restored tree carries its own keys; only a fresh tab mints one.
   let tree = treeData ? deserialize(treeData, seen ?? new Set()) : null;
@@ -2559,6 +2832,11 @@ export async function newTab(treeData = null, { seen, label = null, watch = null
   // Restored panes may have a shell (and a snapshot) waiting for them; a
   // freshly minted one certainly does not, so it skips the disk read.
   const restoring = !!tree;
+  if (view && !tree) {
+    host.remove();
+    active?.host.classList.add("active");
+    return null;
+  }
   // A watched shell keeps its owner's key: it names the window to attach.
   if (!tree) tree = leaf(watch ? watch.key : mintPaneKey());
   // `n` is just the "Shell n" placeholder, allocated in layout order.
@@ -2566,6 +2844,12 @@ export async function newTab(treeData = null, { seen, label = null, watch = null
   tab.tree = tree;
   tab.focus = allocs[0].id;
   tabs.push(tab);
+  // Opened blank (not restored, not a host tab): adoptLayout's to drop.
+  tab.blank = !restoring && !watch;
+  if (!restoring && !watch && activeLayout()) {
+    tab.hostTab = mintHostTab();
+    layoutSend(tab, { op: "split", leaf: { pane: holderOf(tab, allocs[0].id) }, tab: tab.hostTab });
+  }
   // In the panels a host is only laid out once a panel shows it, and xterm
   // measures on open — so the panels learn about the tab first.
   if (panelsEnabled()) renderStrip();
@@ -2703,7 +2987,7 @@ function destroyPane(pane, { keepSession = false } = {}) {
   pane.link?.clear();
   invoke("pty_kill", { termId: pane.id });
   // A watched shell is its owner's: closing the tab only detaches.
-  if (!keepSession && !pane.watch) dropShell(pane.id, anchor?.connection ?? null);
+  if (!keepSession && !pane.watch) dropShell(pane.id, anchor?.connection ?? null, pane.holder);
   pane.unlisten?.();
   forgetShell(pane.id);
   // A deferred resize for a pane that no longer exists would reach a dead
@@ -2742,6 +3026,7 @@ export function closeTab(tid) {
       active = null;
       renderStrip();
       saveTrees();
+      layoutSend(tab, { op: "close", tab: tab.hostTab });
     }
     window.dispatchEvent(new CustomEvent("hide-panel", { detail: "terminal" }));
     return;
@@ -2749,6 +3034,7 @@ export function closeTab(tid) {
   const tab = tabs[i];
   destroyTab(tab);
   tabs.splice(i, 1);
+  layoutSend(tab, { op: "close", tab: tab.hostTab });
   if (active === tab) {
     active = null;
     activate(tabs[Math.min(i, tabs.length - 1)]);
@@ -3003,6 +3289,23 @@ async function restoreTabs(epoch) {
   // only for now: that answer isn't cached, and a reattach asks again.
   await hostReady(anchor?.connection ?? null);
   if (epoch !== anchorEpoch) return;
+  // A remote project with a copy of its host layout opens from that copy,
+  // offline as well; the host's word follows (layoutFor, above).
+  const hosted = layoutFor();
+  if (hosted?.sync.managed()) {
+    hosted.adopted = true;
+    const seen = new Set();
+    for (const v of docView(hosted.sync.view())) {
+      if (epoch !== anchorEpoch) return;
+      if (totalShells() >= MAX_SHELLS) break;
+      await newTab(serialize(v.tree), { seen, view: v });
+    }
+    if (epoch !== anchorEpoch) return;
+    if (!tabs.length) await newTab();
+    else activate(tabs[0]);
+    hosted.sync.sync();
+    return;
+  }
   const stored = getUiState().termSplits?.[treeKey()];
   const list = Array.isArray(stored) && stored.length ? stored : [null];
   // One `seen` set for the whole workspace: duplicate pane keys must be
@@ -3018,6 +3321,7 @@ async function restoreTabs(epoch) {
   if (epoch !== anchorEpoch) return;
   if (!tabs.length) await newTab();
   else activate(tabs[0]);
+  if (hosted) adoptLayout(hosted, epoch, { atOpen: true });
 }
 
 /// Park the current workspace's tabs under `key`: hide the hosts, drop the
@@ -3102,6 +3406,8 @@ export async function setAnchor(next) {
         restoredTab = tabs.find((t) => t.tid === entry.activeTid) ?? tabs[0];
         crumb(`restore parked ${tabs.length} tab(s)`);
         activate(restoredTab); // re-adds WebGL, refits, repaints the strip
+        // Parked, it heard nothing of its host layout: ask.
+        resyncHost(next?.connection);
       }
     }
   } catch (e) {
@@ -3110,7 +3416,8 @@ export async function setAnchor(next) {
   if (!restoredTab) {
     // Nothing parked for this anchor (or the restore failed): rebuild from
     // the persisted split geometry with fresh shells in the new cwd.
-    await restoreTabs(epoch);
+    restoreRun = restoreTabs(epoch);
+    await restoreRun;
     if (epoch !== anchorEpoch) return; // superseded mid-restore
   }
   // The single terminal always took focus on a workspace switch. Only when
@@ -3295,6 +3602,16 @@ export function initTerminals() {
   window.addEventListener("online", () => {
     for (const p of lostPanes()) p.link.nudge();
   });
+  // The host layout (#58): pushes, and a resync on every connect and every
+  // refresh after lost events (src-tauri/src/remote/session.rs).
+  listen("layout://changed", (e) => {
+    const p = e.payload;
+    if (p?.conn) layouts.get(`${connKey(p.conn)}|${p.project}`)?.sync.changed(p);
+  });
+  listen("remote://state", (e) => {
+    if (e.payload?.state === "connected") resyncHost(e.payload.conn);
+  });
+  listen("remote://refresh", (e) => resyncHost(e.payload?.conn));
   listen("ssh://state", (e) => {
     if (!e.payload?.up) return;
     for (const p of lostPanes()) {

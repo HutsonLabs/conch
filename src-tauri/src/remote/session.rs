@@ -52,7 +52,11 @@
 //   to apply: it also names its host as `conn`, so an edit that arrives
 //   after the user switched workspaces still lands on that host's files.
 //   The notch's `notch://ask` and `notch://gone` name it too: the answer
-//   goes back to the host whose hook asked.
+//   goes back to the host whose hook asked. A host's `layout.changed`
+//   (#58, its per-project layout document) reaches the window as
+//   `layout://changed`, its payload plus `conn`; the window's `layout.*`
+//   requests ride the session like any served command (`Sessions::route`
+//   sends them by their cap; no dispatch arm answers them).
 //   Any other name a host sends is dropped: the app's own events
 //   (`remote://*`, `file://open`, …) and terminal output are
 //   never a host's to raise;
@@ -1449,6 +1453,14 @@ impl Drop for Session {
 fn relay(conn: &SshConn, emit: Emit) -> Emit {
     let conn = conn.clone();
     Arc::new(move |name: &str, mut payload: Value| {
+        // The host's layout (#58): the window applies it to that host's
+        // project, whatever workspace is in front, so it names its host.
+        if name == hut_proto::layout::CHANGED {
+            if let Some(changed) = payload.as_object_mut() {
+                changed.insert("conn".into(), conn_json(&conn));
+            }
+            return emit(LAYOUT_CHANGED, payload);
+        }
         if !server_event(name) {
             tracing::warn!(host = %conn.host, event = name, "dropped an event that is not a namespace the server pushes");
             return;
@@ -1486,7 +1498,11 @@ fn hosted_server_key(key: &str, conn: &SshConn) -> String {
 /// watches, and language servers (`lsp://diagnostics`, `lsp://status`,
 /// `lsp://install`, …). Not `pty://`: an SSH terminal is its own channel,
 /// never the server's.
-const SERVER_EVENT_NAMESPACES: [&str; 5] = ["fs://", "git://", "lsp://", "worktree://", "notch://"];
+/// What the window hears a host's `layout.changed` as: its payload and the
+/// host's `conn` (ui/src/hostLayoutSync.js).
+const LAYOUT_CHANGED: &str = "layout://changed";
+
+const SERVER_EVENT_NAMESPACES: [&str; 5] =["fs://", "git://", "lsp://", "worktree://", "notch://"];
 
 /// Whether an event a host's server pushed is one to re-emit: named under
 /// one of [`SERVER_EVENT_NAMESPACES`].
@@ -4174,6 +4190,79 @@ mod tests {
         ssh("lsp://apply-edit", json!({ "changes": {} }));
         let edits = events.lock().unwrap().clone();
         assert_eq!(edits[0].1["conn"], json!({ "host": "box" }));
+    }
+
+    /// The host's `layout.changed` (#58) reaches the window as
+    /// `layout://changed`, its payload untouched but for the host it came
+    /// from, so the window applies it to that host's project whatever
+    /// workspace is in front.
+    #[test]
+    fn a_hosts_layout_change_reaches_the_window_naming_its_host() {
+        let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+        let sink = events.clone();
+        let emit: Emit = Arc::new(move |name: &str, payload: Value| sink.lock().unwrap().push((name.to_string(), payload)));
+        let ssh = relay(&conn("box"), emit);
+        let changed = json!({ "project": "/srv/p", "rev": 3, "ops": [{ "rev": 3, "op": "close", "leaf": "hut_ab12_sh_x1y2z3", "tab": "t1" }] });
+        ssh("layout.changed", changed.clone());
+        let mut want = changed;
+        want["conn"] = json!({ "host": "box" });
+        assert_eq!(*events.lock().unwrap(), [("layout://changed".to_string(), want)]);
+    }
+
+    /// The window's `layout.*` requests ride the session to a real
+    /// hut-server's layout (no dispatch arm answers them, `Sessions::route`
+    /// sends them by their cap), and the change is pushed back as
+    /// `layout://changed` naming the host; a `layout.get` after it answers
+    /// the ops since the rev the window had.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_windows_layout_requests_reach_the_hosts_layout_and_come_back_as_events() {
+        let home = Home::new();
+        let h = Harness::new(&home);
+        let c = conn("box");
+        // The test home's holders dir doesn't fit a socket path, so the
+        // daemon's layouts go to the shared fallback (`/tmp/hut-<uid>`): a
+        // project of this home's own, its file removed after.
+        let project = home.path().join("proj").to_string_lossy().into_owned();
+        let _gone = LayoutFileGone(project.clone());
+        let args = json!({ "conn": { "host": "box" }, "project": project });
+        assert_eq!(h.sessions.route("gui", "layout.get", &args), Some(c.clone()));
+        let got = h.sessions.call_as("gui", &c, "layout.get", args.clone()).await.expect("layout.get");
+        assert_eq!(got["rev"], 0);
+        assert_eq!(got["doc"]["tabs"], json!([]));
+
+        let mut split = args.clone();
+        split["leaf"] = json!({ "pane": "hut_ab12_sh_x1y2z3" });
+        split["tab"] = json!("tab_a1");
+        let reply = h.sessions.call_as("gui", &c, "layout.split", split).await.expect("layout.split");
+        assert_eq!(reply["rev"], 1);
+        assert_eq!(reply["ops"][0]["tab"], "tab_a1");
+        assert!(eventually(|| !h.events("layout://changed").is_empty()).await, "no layout://changed");
+        let pushed = h.events("layout://changed").remove(0);
+        assert_eq!(pushed["conn"], json!({ "host": "box" }));
+        assert_eq!(pushed["project"], json!(project));
+        assert_eq!(pushed["ops"], reply["ops"]);
+
+        let mut since = args;
+        since["since_rev"] = json!(0);
+        let got = h.sessions.call_as("gui", &c, "layout.get", since).await.expect("layout.get since");
+        assert_eq!(got["rev"], 1);
+        assert_eq!(got["ops"], reply["ops"]);
+    }
+
+    /// Removes a project's layout file from the daemon's fallback layouts
+    /// dir when dropped.
+    struct LayoutFileGone(String);
+
+    impl Drop for LayoutFileGone {
+        fn drop(&mut self) {
+            let file = hut_core::layout::Store::new("").file(&self.0);
+            let dir = PathBuf::from(format!("/tmp/hut-{}/.layouts", unsafe { libc::getuid() }));
+            for f in [file.clone(), file.with_extension("lock")] {
+                if let Some(name) = f.file_name() {
+                    let _ = std::fs::remove_file(dir.join(name));
+                }
+            }
+        }
     }
 
     /// A host's `lsp://status` reaches the app under the key the app gave
