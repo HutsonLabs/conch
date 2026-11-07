@@ -304,8 +304,9 @@ pub fn parse() -> Launch {
     let first = std::env::args().nth(1).unwrap_or_default();
     // Pane control from a shell in a pane (#59): hut-server's verbs, through
     // a local daemon's ctl.sock if one runs, else on this machine's holders
-    // directly (hut_server::ctl). `th open split` opens a file named so.
-    if matches!(first.as_str(), "split" | "send" | "read" | "wait") {
+    // directly (hut_server::ctl); `th api` lists that daemon's methods (#60).
+    // `th open split` opens a file named so.
+    if matches!(first.as_str(), "split" | "send" | "read" | "wait" | "api") {
         std::process::exit(hut_server::ctl::th_status(std::env::args_os()));
     }
     if !matches!(

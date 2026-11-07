@@ -29,6 +29,10 @@
 // - `term.wait{pane, pattern, timeout_ms, scrollback}`: read every
 //   `WAIT_POLL` until the regex (multi-line: `^`/`$` match at lines)
 //   matches; the reply is the matching line.
+// - `api.list`: this daemon's methods for `th api list/describe` (api.rs):
+//   these verbs and the cap table's, each with its class, whether this
+//   daemon serves it and a JSON example. It only describes; it runs
+//   nothing.
 //
 // `ctl.sock`: each daemon listens on `<ctl dir>/<version>-<pid>.sock`, the
 // ctl dir beside the holders dir (`ctl` next to `holders`, `.ctl` next to a
@@ -52,9 +56,9 @@
 // binary is run under that name: every daemon keeps `~/.term-hut/bin/th`
 // pointing at itself (`link_th`), and holders put that dir first on their
 // shells' PATH (hold.rs), so an agent in a pane on the host just runs
-// `th`. Its help lists these verbs and nothing else. The app's own `th`
-// forwards these verbs here, so on the Mac they work the same against its
-// holders. Exit statuses: 0 done (wait: matched), 1 wait timed out, 2 usage
+// `th`. Its help lists these verbs and `th api`, and nothing else. The
+// app's own `th` forwards them here, so on the Mac they work the same
+// against its holders. Exit statuses: 0 done (wait: matched), 1 wait timed out, 2 usage
 // (no pane, a bad regex), 3 failed (refused, the layout said no, a holder
 // that wouldn't start), 80 the pane has no holder, 81 its holder went away
 // (wait: the shell exited before the text showed), 82 protocol mismatch.
@@ -144,7 +148,7 @@ pub struct Ctl {
 }
 
 #[derive(Deserialize)]
-struct SplitArgs {
+pub(crate) struct SplitArgs {
     pane: String,
     #[serde(default)]
     dir: Dir,
@@ -157,20 +161,20 @@ struct SplitArgs {
 }
 
 #[derive(Deserialize)]
-struct SendArgs {
+pub(crate) struct SendArgs {
     pane: String,
     text: String,
 }
 
 #[derive(Deserialize)]
-struct ReadArgs {
+pub(crate) struct ReadArgs {
     pane: String,
     #[serde(default)]
     scrollback: u32,
 }
 
 #[derive(Deserialize)]
-struct WaitArgs {
+pub(crate) struct WaitArgs {
     pane: String,
     pattern: String,
     timeout_ms: u64,
@@ -217,6 +221,7 @@ impl Ctl {
                 let a: WaitArgs = parse(cmd, args)?;
                 wait(&self.holders, &a).map(|line| json!({ "line": line }))
             }
+            crate::api::LIST => Ok(crate::api::list()),
             _ => Err(CtlError::new(EXIT_USAGE, format!("unknown command: {cmd}"))),
         }
     }
@@ -675,6 +680,70 @@ enum Verb {
         #[arg(long, default_value_t = 0)]
         scrollback: u32,
     },
+    /// List or describe the methods of the running daemon (this th's own
+    /// when none runs): each request's class, events, and JSON examples.
+    Api {
+        #[command(subcommand)]
+        verb: ApiVerb,
+    },
+}
+
+#[derive(Subcommand)]
+enum ApiVerb {
+    /// Every method, one per line: name, class (or event), capability.
+    List {
+        /// The list as JSON: `{version, source, methods}`.
+        #[arg(long)]
+        json: bool,
+    },
+    /// One method: what it is, where it runs, and an example.
+    Describe {
+        method: String,
+        /// The method as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// The methods to show: the live daemon's, over ctl.sock, or this build's
+/// when none runs or the one running predates `api.list`. Its version,
+/// where the list came from (`daemon` or `static`), and the list.
+fn api_methods(holders: &HoldersDir) -> (String, &'static str, Vec<hut_proto::api::Method>) {
+    let own = || (env!("CARGO_PKG_VERSION").to_string(), "static", crate::api::methods());
+    let Some(s) = connect_live(&ctl_dir(holders)) else { return own() };
+    let Ok(v) = request_on(s, crate::api::LIST, &json!({})) else { return own() };
+    let version = v["version"].as_str().unwrap_or("?").to_string();
+    match serde_json::from_value(v["methods"].clone()) {
+        Ok(methods) => (version, "daemon", methods),
+        Err(_) => own(),
+    }
+}
+
+/// `th api …`'s output.
+fn api(holders: &HoldersDir, verb: ApiVerb) -> Result<Option<String>, CtlError> {
+    let (version, source, methods) = api_methods(holders);
+    match verb {
+        ApiVerb::List { json: true } => {
+            Ok(Some(json!({ "version": version, "source": source, "methods": methods }).to_string()))
+        }
+        ApiVerb::List { json: false } => {
+            let header = match source {
+                "daemon" => format!("# hut-server {version}: the running daemon's methods"),
+                _ => format!("# th {version}: no daemon answered, so this build's own methods"),
+            };
+            Ok(Some(hut_proto::api::render_list(&header, &methods).trim_end().to_string()))
+        }
+        ApiVerb::Describe { method, json } => {
+            let m = methods.iter().find(|m| m.name == method).ok_or_else(|| {
+                CtlError::new(EXIT_USAGE, format!("no method {method:?} (`th api list` lists them)"))
+            })?;
+            Ok(Some(if json {
+                serde_json::to_string_pretty(m).unwrap_or_default()
+            } else {
+                hut_proto::api::render_describe(m).trim_end().to_string()
+            }))
+        }
+    }
 }
 
 /// `th <verb> …` with `args` (argv, the program name first): ask the live
@@ -746,6 +815,7 @@ pub fn th_status(args: impl IntoIterator<Item = OsString>) -> i32 {
                 let v = call(WAIT, args)?;
                 Ok(v["line"].as_str().map(str::to_string))
             }
+            Verb::Api { verb } => api(&holders, verb),
         }
     })();
     match result {

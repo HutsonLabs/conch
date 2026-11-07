@@ -1,0 +1,10 @@
+fs_write_text
+  kind:   request, mutation: never resent blindly after a daemon restart
+  over:   a hut-proto session, `fs` capability
+  served: yes
+  args:
+  {
+    "baseHash": "9b2d6c0e",
+    "contents": "hello\n",
+    "path": "~/src/app/README.md"
+  }

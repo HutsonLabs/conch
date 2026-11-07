@@ -404,7 +404,7 @@ fn ctl_th_help_lists_only_the_pane_verbs() {
         let o = run(cmd);
         assert!(o.status.success(), "{}", stderr(&o));
         let help = stdout(&o);
-        for verb in ["split", "send", "read", "wait"] {
+        for verb in ["split", "send", "read", "wait", "api"] {
             assert!(help.contains(&format!("  {verb} ")), "{verb} missing:\n{help}");
         }
         for app in ["web", "sessions", "install-cli", "remote", "agent", "hold", "proxy", "attach", "run"] {
@@ -420,4 +420,66 @@ fn ctl_holder_shells_have_th_on_path() {
     h.spawn(&home, CALLER, "echo \"P=$PATH\"; exec sleep 30");
     let want = format!("P={}:", home.path().join(".term-hut/bin").display());
     assert!(shows(&home, CALLER, &want));
+}
+
+/// Every name `th api list --json` printed, and where it got them.
+fn api_list(home: &Home) -> (String, Vec<String>) {
+    let o = run(th(home, None, &["api", "list", "--json"]));
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).expect("JSON");
+    let names = v["methods"].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap().to_string()).collect();
+    (v["source"].as_str().unwrap().to_string(), names)
+}
+
+/// Every cap table row, its companions and events, and the ctl verbs.
+fn every_row() -> Vec<String> {
+    use hut_proto::caps::*;
+    let mut want: Vec<&str> = vec![ctl::SPLIT, ctl::SEND, ctl::READ, ctl::WAIT];
+    want.extend(command_caps().iter().chain(term_requests()).chain(layout_requests()).map(|c| c.name));
+    want.extend(COMPANIONS);
+    want.extend(TERM_EVENTS);
+    want.extend(LAYOUT_EVENTS);
+    want.into_iter().map(String::from).collect()
+}
+
+#[test]
+fn ctl_api_lists_every_row_from_the_daemon_or_the_table() {
+    let home = Home::new();
+    // No daemon: this th's own table, saying so.
+    let (source, names) = api_list(&home);
+    assert_eq!(source, "static");
+    for row in every_row() {
+        assert!(names.contains(&row), "{row} not listed");
+    }
+    let text = stdout(&run(th(&home, None, &["api", "list"])));
+    assert!(text.lines().next().unwrap().contains("no daemon"), "{text}");
+    assert!(text.contains("term.output") && text.contains("event"), "{text}");
+
+    // A daemon: its own list, over ctl.sock.
+    let _c = Client::connect_as(&home, "ws", "aa", 1);
+    let ctl_dir = home.data_dir().join("ctl");
+    wait_until(WAIT, || std::fs::read_dir(&ctl_dir).is_ok_and(|mut d| d.next().is_some()));
+    let (source, names) = api_list(&home);
+    assert_eq!(source, "daemon");
+    for row in every_row() {
+        assert!(names.contains(&row), "{row} not listed by the daemon");
+    }
+    let text = stdout(&run(th(&home, None, &["api", "list"])));
+    assert!(text.lines().next().unwrap().contains("daemon"), "{text}");
+}
+
+#[test]
+fn ctl_api_describe_shows_a_method_or_refuses_an_unknown_one() {
+    let home = Home::new();
+    let o = run(th(&home, None, &["api", "describe", "pane.split"]));
+    assert!(o.status.success(), "{}", stderr(&o));
+    let text = stdout(&o);
+    assert!(text.starts_with("pane.split\n"), "{text}");
+    assert!(text.contains("ctl.sock") && text.contains("mutation") && text.contains("\"pane\""), "{text}");
+    let o = run(th(&home, None, &["api", "describe", "layout.changed", "--json"]));
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).expect("JSON");
+    assert_eq!(v["kind"], "event");
+    let o = run(th(&home, None, &["api", "describe", "no_such_thing"]));
+    assert_eq!(o.status.code(), Some(ctl::EXIT_USAGE));
+    assert!(stderr(&o).contains("no_such_thing"), "{}", stderr(&o));
 }

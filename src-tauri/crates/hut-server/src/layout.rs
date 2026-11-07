@@ -32,7 +32,7 @@ pub struct Layouts {
 
 /// `layout.get`'s args.
 #[derive(Deserialize)]
-struct Get {
+pub(crate) struct Get {
     project: String,
     #[serde(default)]
     since_rev: Option<u64>,

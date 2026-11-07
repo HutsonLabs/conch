@@ -17,8 +17,9 @@
 // live and how anyone finds, lists, reaps or starts them. `attach` bridges
 // stdio to one holder (`hut-server attach`) and lists them (`holders`).
 // `ctl` is the daemon's `ctl.sock` and `th split/send/read/wait`, which
-// agents in a pane drive panes with.
+// agents in a pane drive panes with; `api` lists every method for `th api`.
 
+pub mod api;
 pub mod attach;
 pub mod attempt;
 pub mod ctl;

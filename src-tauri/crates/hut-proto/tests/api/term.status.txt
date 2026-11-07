@@ -1,0 +1,15 @@
+term.status
+  kind:   event, pushed by the daemon
+  over:   a hut-proto session, `term` capability
+  served: yes
+  payload:
+  {
+    "pane": "hut_sh_k3v9",
+    "records": [
+      {
+        "app": "claude",
+        "msg": "Running the tests",
+        "state": "working"
+      }
+    ]
+  }

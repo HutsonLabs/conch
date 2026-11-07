@@ -1,0 +1,9 @@
+term.attach
+  kind:   request, read: resent after a daemon restart
+  over:   a hut-proto session, `term` capability
+  served: yes
+  args:
+  {
+    "from_seq": 0,
+    "pane": "hut_sh_k3v9"
+  }

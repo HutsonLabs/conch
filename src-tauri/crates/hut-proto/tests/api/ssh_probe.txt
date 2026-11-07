@@ -1,0 +1,13 @@
+ssh_probe
+  kind:   request, mutation: never resent blindly after a daemon restart
+  over:   the app itself (its web dispatch), never the daemon
+  served: no
+  args:
+  {
+    "conn": {
+      "host": "devbox",
+      "port": null,
+      "user": null
+    },
+    "trustHostKey": false
+  }
