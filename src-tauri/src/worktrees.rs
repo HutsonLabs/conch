@@ -1768,6 +1768,12 @@ pub(crate) fn arm_worktree_watch(
     let cb_id = anchor_id.clone();
     let cb_repo = repo_path.clone();
     let cb_sink = sink.clone();
+    // FSEvents reports resolved paths (/private/var/… for a /var/… anchor, the
+    // target of a symlinked checkout), inotify the path as watched: match
+    // events against both spellings of the repo, or every event under a
+    // symlinked anchor is dropped as noise and worktrees are never followed.
+    let real_repo = std::fs::canonicalize(&repo_path)
+        .unwrap_or_else(|_| std::path::PathBuf::from(&repo_path));
     let mut watcher =
         notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             let Ok(ev) = res else { return };
@@ -1779,6 +1785,7 @@ pub(crate) fn arm_worktree_watch(
             if !ev.paths.is_empty()
                 && !ev.paths.iter().any(|p| {
                     hut_core::repo::worktree_event_matters(std::path::Path::new(&cb_repo), p)
+                        || hut_core::repo::worktree_event_matters(&real_repo, p)
                 })
             {
                 return;
@@ -2529,6 +2536,36 @@ mod watch_rearm_tests {
         let seen = saw_worktree(&rx, "demo", Duration::from_secs(5));
         let _ = std::fs::remove_dir_all(&repo);
         assert!(seen, "filtering must not eat the .claude/worktrees creation events");
+    }
+
+    /// An anchor opened through a symlink (a symlinked checkout, or macOS's
+    /// /var -> /private/var) still follows worktrees: FSEvents reports the
+    /// resolved path, which must not be filtered out as unrelated churn.
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_anchor_still_follows_worktrees() {
+        let real = temp_repo("symlink-real");
+        std::fs::create_dir_all(real.join(".claude/worktrees")).unwrap();
+        let link = std::env::temp_dir().join(format!("hut-wt-symlink-link-{}", std::process::id()));
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let map: WatcherMap = Arc::default();
+        let (sink, rx) = channel_sink();
+        arm_worktree_watch(
+            map.clone(),
+            "anchor-symlink".into(),
+            link.to_string_lossy().into_owned(),
+            sink,
+            false,
+        )
+        .unwrap();
+
+        std::thread::sleep(Duration::from_millis(250));
+        std::fs::create_dir(real.join(".claude/worktrees/linked")).unwrap();
+        let seen = saw_worktree(&rx, "linked", Duration::from_secs(5));
+        let _ = std::fs::remove_file(&link);
+        let _ = std::fs::remove_dir_all(&real);
+        assert!(seen, "a worktree under a symlinked anchor must be scanned and reported");
     }
 
     /// The emit dedupe seam: identical consecutive scans reach the inner sink

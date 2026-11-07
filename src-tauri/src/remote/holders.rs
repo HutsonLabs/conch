@@ -707,9 +707,13 @@ mod tests {
         b.write("echo again-$((1+1))\n");
         until("live output", || b.screen().contains("again-2"));
 
-        // Stopping the pane ends the shell, the holder and the attach.
+        // Stopping the pane ends the shell, the holder and the attach. The
+        // channel stays up meanwhile, as the app's does (the kill is an exec
+        // of its own): `Child::wait` closes the child's stdin first, and that
+        // EOF would race the holder's `Exited` into a Detached exit.
         let (_, err, code) = run(home, &kill_script(&bin, &[&rec]));
         assert_eq!(code, 0, "kill: {err}");
+        let _channel = b.child.stdin.take();
         assert_eq!(b.child.wait().unwrap().code(), Some(hut_proto::attach::AttachExit::Exited.code()));
         until("the holder to leave", || listed(home, &bin).holder(pane).is_none());
         assert!(listed(home, &bin).projects.is_empty(), "its project file went with it");

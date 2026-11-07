@@ -410,12 +410,18 @@ fn arm(watchers: WatcherMap, anchor: String, repo: String, sink: ScanSink, rearm
     }
     let armed = watch_paths.clone();
     let (cb_watchers, cb_anchor, cb_repo, cb_sink) = (watchers.clone(), anchor.clone(), repo.clone(), sink.clone());
+    // FSEvents reports resolved paths (/private/var/…, a symlinked checkout's
+    // target), inotify the path as watched: match events against both.
+    let real_repo = std::fs::canonicalize(&repo).unwrap_or_else(|_| repo.clone().into());
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         let Ok(ev) = res else { return };
         // A fallback watch sees every child's churn; only the dirs it waits
         // for matter. Pathless events pass: better a spurious scan than a
         // missed re-arm.
-        if !ev.paths.is_empty() && !ev.paths.iter().any(|p| worktree_event_matters(Path::new(&cb_repo), p)) {
+        let matters = |p: &std::path::PathBuf| {
+            worktree_event_matters(Path::new(&cb_repo), p) || worktree_event_matters(&real_repo, p)
+        };
+        if !ev.paths.is_empty() && !ev.paths.iter().any(matters) {
             return;
         }
         // Off-thread: re-arming drops this very watcher, and a backend must
