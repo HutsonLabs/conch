@@ -591,45 +591,4 @@ mod tests {
         assert_eq!(got, [(0, b"abc".to_vec()), (1, b"bc".to_vec()), (3, b"d".to_vec())]);
         served.finish();
     }
-
-    fn resizes(pushed: &Pushed) -> Vec<(u16, u16)> {
-        lock(pushed)
-            .iter()
-            .filter(|(n, _)| n == term::RESIZED)
-            .map(|(_, v)| serde_json::from_value::<term::Resized>(v.clone()).unwrap())
-            .map(|r| (r.cols, r.rows))
-            .collect()
-    }
-
-    /// Every client is told the pane's size (#55): its own `term.resize`
-    /// at once, and one another client made straight at the holder (the
-    /// app's local attachment) from the holder's `Info`, asked after the
-    /// output that follows a resize.
-    #[test]
-    fn term_every_client_hears_the_panes_new_size() {
-        let script = vec![
-            Step::await_request(|r| *r == Request::Attach { from_seq: 0 }),
-            Step::await_request(|r| *r == Request::Resize { cols: 120, rows: 40 }),
-            Step::Output(b"redrawn".to_vec()),
-        ];
-        let (_tmp, dir, _lock, served) = fake_pane(script);
-        let pushed: Pushed = Arc::default();
-        let sink = {
-            let pushed = pushed.clone();
-            move |name: &str, v: Value| lock(&pushed).push((name.to_string(), v))
-        };
-        let terms = Arc::new(Terms::new(dir.clone(), Arc::new(sink)));
-        terms.run(term::ATTACH, &json!({ "pane": "p1", "from_seq": 0 })).unwrap();
-        terms.run(term::RESIZE, &json!({ "pane": "p1", "cols": 100, "rows": 30 })).unwrap();
-        assert_eq!(resizes(&pushed), [(100, 30)]);
-
-        // Another client, straight at the holder.
-        let mut other = UnixStream::connect(dir.socket("p1")).unwrap();
-        hello(&mut other).unwrap();
-        write_frame(&mut other, &Request::Resize { cols: 120, rows: 40 }).unwrap();
-        wait_for("the other client's size", || resizes(&pushed).len() == 2);
-        assert_eq!(resizes(&pushed), [(100, 30), (120, 40)]);
-        drop(other);
-        served.finish();
-    }
 }

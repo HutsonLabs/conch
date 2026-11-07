@@ -360,6 +360,13 @@ fn a_second_daemon_for_the_same_files_is_refused() {
     let _ = first.wait();
 }
 
+/// Which socket file is at `path`, if any: its inode, and its change time
+/// so a freed inode number used again still reads as a new file.
+fn socket_id(path: &std::path::Path) -> Option<(u64, i64, i64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path).ok().filter(|_| is_socket(path)).map(|m| (m.ino(), m.ctime(), m.ctime_nsec()))
+}
+
 /// A daemon that died without cleaning up (kill -9, host crash) leaves its
 /// pid file and socket files behind; the next `run` must not trip on them.
 #[test]
@@ -371,11 +378,22 @@ fn a_stale_pid_file_and_orphan_sockets_do_not_block_a_new_daemon() {
         drop(UnixListener::bind(sock).unwrap());
         assert!(is_socket(sock));
     }
+    let orphans = p.sockets().map(socket_id);
 
     let mut daemon = home.spawn_run(&p);
     assert!(
         wait_until(WAIT, || read_pid(&p.pid_file) == Some(daemon.id())),
         "the new daemon records its pid; daemon exited: {:?}",
+        daemon.try_wait()
+    );
+    // The daemon writes its pid as it locks, before it removes the orphans
+    // and binds its own (`daemon::run`), so a socket at each path isn't
+    // ready yet: `connect` would take an orphan for the daemon's. The
+    // proxy never sees orphans here, as it removes them before starting a
+    // daemon (`proxy::spawn_daemon`); this test starts one itself.
+    assert!(
+        wait_until(WAIT, || p.sockets().map(socket_id).iter().zip(&orphans).all(|(now, was)| now.is_some() && now != was)),
+        "the new daemon binds its own sockets in the orphans' place; daemon exited: {:?}",
         daemon.try_wait()
     );
     let mut link = connect(&p);

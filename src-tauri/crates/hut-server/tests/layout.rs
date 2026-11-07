@@ -81,8 +81,23 @@ fn hello_advertises_layout() {
     }
 }
 
-/// The Mac and the iPad each open twenty tabs and split each, all sent
-/// before either reads a reply, so the daemon runs them at once.
+/// The revision each of `sent`'s splits (0 the Mac's, 1 the iPad's) made.
+fn answers(mac: &mut Client, ipad: &mut Client, sent: Vec<(u8, u32)>) -> Vec<u64> {
+    let mut revs = Vec::new();
+    for (who, id) in sent {
+        let c = if who == 0 { &mut *mac } else { &mut *ipad };
+        let reply = c.wait_reply(id, WAIT);
+        let done = changed(reply_result("layout.split", reply).expect("the split applied"));
+        assert_eq!(done.ops.len(), 1);
+        assert_eq!(done.ops[0].rev, done.rev);
+        revs.push(done.rev);
+    }
+    revs
+}
+
+/// The Mac and the iPad each open twenty tabs, then split each: each
+/// round is all sent before either reads a reply, so the daemon runs it at
+/// once.
 #[test]
 fn two_clients_editing_at_once_serialize_and_both_see_every_change() {
     let home = Home::new();
@@ -90,25 +105,23 @@ fn two_clients_editing_at_once_serialize_and_both_see_every_change() {
     let mut ipad = Client::connect_as(&home, "ws", IPAD, 1);
     assert_eq!(get(&mut mac, None), Got { rev: 0, doc: Some(Layout::empty(PROJECT)), ops: None });
 
+    // The daemon runs each request on its own thread, so one client's
+    // requests apply in any order (daemon.rs): a split of `mac{i}` is sent
+    // only once the split that made `mac{i}` has been answered.
+    let mut revs = Vec::new();
     let mut sent = Vec::new();
     for i in 0..20 {
         sent.push((0, send(&mut mac, "split", json!({ "leaf": { "pane": format!("mac{i}") } }))));
         sent.push((1, send(&mut ipad, "split", json!({ "leaf": { "pane": format!("ipad{i}") } }))));
     }
+    revs.extend(answers(&mut mac, &mut ipad, sent));
+    let mut sent = Vec::new();
     for i in 0..20 {
         let dir = if i % 2 == 0 { "row" } else { "col" };
         sent.push((0, send(&mut mac, "split", json!({ "leaf": { "pane": format!("mac{i}b") }, "target": format!("mac{i}"), "dir": dir }))));
         sent.push((1, send(&mut ipad, "split", json!({ "leaf": { "agent": format!("ag_{i}") }, "target": format!("ipad{i}") }))));
     }
-    let mut revs = Vec::new();
-    for (who, id) in sent {
-        let c = if who == 0 { &mut mac } else { &mut ipad };
-        let reply = c.wait_reply(id, WAIT);
-        let done = changed(reply_result("layout.split", reply).expect("the split applied"));
-        assert_eq!(done.ops.len(), 1);
-        assert_eq!(done.ops[0].rev, done.rev);
-        revs.push(done.rev);
-    }
+    revs.extend(answers(&mut mac, &mut ipad, sent));
     revs.sort();
     assert_eq!(revs, (1..=80).collect::<Vec<_>>(), "one revision per change, none shared");
 

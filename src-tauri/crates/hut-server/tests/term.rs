@@ -326,3 +326,53 @@ fn term_a_flood_while_attached_arrives_whole() {
         &expected[at.saturating_sub(40)..(at + 40).min(expected.len())]
     );
 }
+
+fn resized_of(e: &Pushed) -> (u16, u16) {
+    let r: hut_proto::term::Resized = serde_json::from_value(e.payload.clone()).expect("a term.resized payload");
+    (r.cols, r.rows)
+}
+
+/// Every client is told the pane's size (#55): its own `term.resize` at
+/// once, and one another client made straight at the holder (the app's
+/// local attachment) from the holder's `Info`, asked after the output that
+/// follows a resize. The other client is a second connection to the real
+/// holder, which serves many at once; the fake holder hangs up all but the
+/// newest, so it can't stand in for this.
+#[test]
+fn term_every_client_hears_the_panes_new_size() {
+    use hut_proto::hold::{read_frame, write_frame, Reply, Request, HOLD_PROTO};
+
+    let home = Home::new();
+    let holders = Holders::of(&home);
+    let work = home.scratch("work");
+    let mut c = Client::connect(&home, "ws");
+    let resized = |e: &Pushed| e.name == "term.resized" && e.payload["pane"] == "p1";
+
+    let script = "echo ready; while read l; do echo \"got:$l\"; done";
+    assert_eq!(c.ok("term.spawn", spawn_args("p1", &work, script)), json!({}));
+    assert_eq!(c.ok("term.attach", json!({ "pane": "p1", "from_seq": 0 })), json!({}));
+    let mut out = Stream::new("p1", 0);
+    out.until(&mut c, "ready");
+    // The first output asks the holder its size, which is news.
+    let first = c.wait_event(WAIT, resized).expect("term.resized for the pane's first size");
+    assert_eq!(resized_of(&first), (80, 24));
+
+    assert_eq!(c.ok("term.resize", json!({ "pane": "p1", "cols": 100, "rows": 30 })), json!({}));
+    let own = c.wait_event(WAIT, resized).expect("term.resized for our own resize");
+    assert_eq!(resized_of(&own), (100, 30));
+
+    // Another client, straight at the holder: it resizes, then types, and
+    // the shell's output after the resize gets the daemon to ask.
+    let rec = holders.0.lookup("p1").unwrap().expect("p1's holder");
+    let mut other = std::os::unix::net::UnixStream::connect(&rec.socket).unwrap();
+    write_frame(&mut other, &Request::Hello { proto: HOLD_PROTO }).unwrap();
+    assert!(matches!(read_frame::<Reply>(&mut other).unwrap(), Some(Reply::Hello { .. })));
+    write_frame(&mut other, &Request::Resize { cols: 120, rows: 40 }).unwrap();
+    write_frame(&mut other, &Request::Write { bytes: b"after\n".to_vec() }).unwrap();
+    out.until(&mut c, "got:after");
+    let theirs = c.wait_event(WAIT, resized).expect("term.resized for the other client's size");
+    assert_eq!(resized_of(&theirs), (120, 40));
+    c.settle(Duration::from_millis(200));
+    assert!(c.take_events(resized).is_empty(), "no other size was reported");
+    drop(other);
+}
