@@ -58,6 +58,12 @@ enum Cmd {
         /// attempt is a newer one of the same client.
         #[arg(long, value_parser = hut_server::attempt::parse_client, default_value = "0")]
         client: u64,
+        /// An explicit Restart server: replace the running daemon even
+        /// while it holds other clients' sessions (a fresh connect alone
+        /// attaches to such a daemon). A stray of an older attempt still
+        /// leaves it alone.
+        #[arg(long, conflicts_with = "reconnect")]
+        replace: bool,
     },
     /// Say whether the daemon for `identifier` is running, its pid, and the
     /// clients it holds a session for.
@@ -179,8 +185,13 @@ fn main() -> ExitCode {
             })
         }
         Cmd::Status { identifier, json } => hut_server::status::run(&identifier, json),
-        Cmd::Proxy { identifier, reconnect, generation, client } => {
-            hut_server::proxy::run(&identifier, reconnect, hut_server::opener::Attempt { generation, client, fresh: !reconnect })
+        Cmd::Proxy { identifier, reconnect, generation, client, replace } => {
+            let mode = match (reconnect, replace) {
+                (true, _) => hut_server::proxy::Mode::Reconnect,
+                (false, true) => hut_server::proxy::Mode::Replace,
+                (false, false) => hut_server::proxy::Mode::Fresh,
+            };
+            hut_server::proxy::run(&identifier, mode, hut_server::opener::Attempt { generation, client, fresh: !reconnect })
         }
     }
 }

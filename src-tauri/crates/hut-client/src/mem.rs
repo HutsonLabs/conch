@@ -25,7 +25,7 @@ use crate::transport::{Attempt, BoxFuture, Connection, StatusSink, Transport};
 pub const SCRUBBED_ENV: [&str; 5] =
     ["XDG_DATA_HOME", "XDG_RUNTIME_DIR", "XDG_STATE_HOME", "HUT_SERVER_FAULT", "HUT_SERVER_IDLE_MS"];
 
-/// Runs `hut-server proxy --identifier <id> [--reconnect] --generation <n>`
+/// Runs `hut-server proxy --identifier <id> [--reconnect|--replace] --generation <n>`
 /// locally.
 #[derive(Debug, Clone)]
 pub struct MemTransport {
@@ -57,7 +57,7 @@ impl Transport for MemTransport {
     /// stdio, and returns at once: whether the daemon came up shows in the
     /// stream and the exit status.
     fn connect(&self, reconnect: bool, status: StatusSink) -> BoxFuture<'_, Result<Connection, RemoteError>> {
-        self.connect_attempt(Attempt { reconnect, generation: 0, client: 0 }, status)
+        self.connect_attempt(Attempt { reconnect, replace: false, generation: 0, client: 0 }, status)
     }
 
     fn connect_attempt(&self, attempt: Attempt, status: StatusSink) -> BoxFuture<'_, Result<Connection, RemoteError>> {
@@ -67,6 +67,9 @@ impl Transport for MemTransport {
             cmd.args(["proxy", "--identifier", &self.identifier]);
             if attempt.reconnect {
                 cmd.arg("--reconnect");
+            }
+            if attempt.replace {
+                cmd.arg("--replace");
             }
             cmd.args(["--generation", &attempt.generation.to_string()]);
             if attempt.client != 0 {

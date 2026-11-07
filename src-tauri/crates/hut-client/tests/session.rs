@@ -563,10 +563,11 @@ async fn an_abandoned_fresh_connect_finishing_late_cannot_kill_the_live_daemon()
     assert_eq!(events.count(|e| matches!(e, ClientEvent::ServerRestarted { .. })), restarts);
 }
 
-/// A restarted app is a new client, with a new id: its fresh connect
-/// replaces the daemon whatever generations the old one reached.
+/// A restarted app is a new client, with a new id: its fresh connect joins
+/// the daemon the old one left (#54), as a session of its own, whatever
+/// generations the old one reached; it neither replaces it nor is refused.
 #[tokio::test(start_paused = true)]
-async fn another_clients_fresh_connect_still_replaces_the_daemon() {
+async fn another_clients_fresh_connect_joins_the_daemon() {
     let host = FakeHost::new();
     let (first, _events) = connected(Arc::new(host.clone()), "ws").await;
     for _ in 0..3 {
@@ -574,12 +575,67 @@ async fn another_clients_fresh_connect_still_replaces_the_daemon() {
         assert!(wait_for(Duration::from_secs(10), || first.state() == LinkState::Connected).await);
     }
     assert_eq!(host.generation(), 1);
-    // The app quits; its daemon lives on, recording the old client's
-    // attempt 4.
+    // The app quits; its daemon lives on, holding the old client's session
+    // (attempt 4).
     first.shutdown().await;
-    let (_second, _) = connected(Arc::new(host.clone()), "ws").await;
-    assert_eq!(host.generation(), 2, "the second client's first connect replaced the daemon");
+    let (second, _) = connected(Arc::new(host.clone()), "ws").await;
+    assert_eq!(host.generation(), 1, "the second client joined the daemon");
     assert_eq!(host.superseded(), 0);
     let calls = host.connects();
     assert_ne!(calls[0].client, calls.last().unwrap().client, "two clients, two ids");
+    assert!(!calls.last().unwrap().replace, "a plain fresh connect");
+    assert!(matches!(second.request("fs_list", json!({})).await, Ok(Outcome::Done(_))));
+}
+
+/// Restart server replaces the daemon even while another client holds a
+/// session in it (`Attempt::replace`); the next fresh connect after that is
+/// a plain one again.
+#[tokio::test(start_paused = true)]
+async fn restart_server_replaces_a_shared_daemon() {
+    let host = FakeHost::new();
+    let (first, _) = connected(Arc::new(host.clone()), "ws").await;
+    first.shutdown().await;
+    let (second, _) = connected(Arc::new(host.clone()), "ws").await;
+    assert_eq!(host.generation(), 1, "shared");
+
+    second.restart();
+    assert!(wait_for(Duration::from_secs(30), || host.generation() == 2 && second.state() == LinkState::Connected).await);
+    let last = *host.connects().last().unwrap();
+    assert!(last.replace && !last.reconnect, "{last:?}");
+    assert!(matches!(second.request("fs_list", json!({})).await, Ok(Outcome::Done(_))));
+
+    host.kill_daemon();
+    assert!(wait_for(Duration::from_secs(60), || host.generation() == 3 && second.state() == LinkState::Connected).await);
+    let fresh: Vec<_> = host.connects().into_iter().filter(|c| !c.reconnect).collect();
+    assert!(!fresh.last().unwrap().replace, "only the restart replaced: {fresh:?}");
+}
+
+/// The fresh-session fallback after failed resumes (#5) joins a shared
+/// daemon like any fresh connect; only when the join itself fails (no
+/// answer to `Hello`: our session can't be made to work there) does the
+/// next fresh attempt replace it.
+#[tokio::test(start_paused = true)]
+async fn a_shared_daemon_is_replaced_only_once_joining_it_fails() {
+    let host = FakeHost::new();
+    let (first, _) = connected(Arc::new(host.clone()), "ws").await;
+    first.shutdown().await;
+    let (second, _) = connected(Arc::new(host.clone()), "ws").await;
+    let before = host.connects().len();
+
+    host.set_stall_new_links(true);
+    host.sever_link();
+    assert!(
+        wait_for(Duration::from_secs(300), || host.connects().iter().any(|c| c.replace)).await,
+        "a replace came: {:?}",
+        host.connects()
+    );
+    let after: Vec<_> = host.connects().into_iter().skip(before).collect();
+    let fresh: Vec<_> = after.iter().filter(|c| !c.reconnect).collect();
+    assert!(fresh.len() >= 2 && !fresh[0].replace, "the fallback joined first: {after:?}");
+    let first_replace = after.iter().position(|c| c.replace).unwrap();
+    assert!(after[..first_replace].iter().any(|c| !c.reconnect), "a join came before the replace: {after:?}");
+
+    host.set_stall_new_links(false);
+    assert!(wait_for(Duration::from_secs(120), || second.state() == LinkState::Connected && host.generation() >= 2).await);
+    assert!(matches!(second.request("fs_list", json!({})).await, Ok(Outcome::Done(_))));
 }

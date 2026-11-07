@@ -358,8 +358,8 @@ async fn assert_tripped_incident_is_shown(client: &Arc<hut_client::RemoteClient>
 
 #[tokio::test(start_paused = true)]
 async fn a_resume_that_reaches_another_daemon_is_a_restart_not_a_merged_session() {
-    // Another app's fresh connect killed our daemon and started its own
-    // under the identifier. Our `--reconnect` finds that one running: its
+    // Another app's Restart server replaced our daemon with its own under
+    // the identifier. Our `--reconnect` finds that one running: its
     // replies must never answer our requests, our resends must never run
     // there, and the workspace comes back as after a restart.
     let host = FakeHost::new();

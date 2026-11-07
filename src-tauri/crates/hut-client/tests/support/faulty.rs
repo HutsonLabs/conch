@@ -143,7 +143,7 @@ impl<T: DaemonControl> FaultyTransport<T> {
 
 impl<T: Transport> Transport for FaultyTransport<T> {
     fn connect(&self, reconnect: bool, status: StatusSink) -> BoxFuture<'_, Result<Connection, RemoteError>> {
-        self.connect_attempt(hut_client::Attempt { reconnect, generation: 0, client: 0 }, status)
+        self.connect_attempt(hut_client::Attempt { reconnect, replace: false, generation: 0, client: 0 }, status)
     }
 
     fn connect_attempt(

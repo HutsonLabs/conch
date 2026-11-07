@@ -71,6 +71,12 @@ pub struct Attempt {
     /// `proxy --reconnect`: attach to the running daemon instead of
     /// replacing it.
     pub reconnect: bool,
+    /// `proxy --replace` (never with `reconnect`): an explicit Restart
+    /// server, or a join that didn't work for us. A fresh connect alone
+    /// attaches to a daemon other clients hold sessions in (#54); this one
+    /// replaces it all the same. A stray of an older attempt still leaves
+    /// the daemon alone.
+    pub replace: bool,
     /// `proxy --generation`: the client numbers its proxy starts in order,
     /// and the daemon refuses one below the highest it has accepted
     /// (`ProxyExit::Superseded`), so an attempt the client abandoned can't
@@ -79,14 +85,16 @@ pub struct Attempt {
     /// `proxy --client`: this client's random id, the same for all its
     /// attempts (0: none). A fresh proxy leaves a live daemon alone whose
     /// last accepted attempt is a newer one of the same client, rather than
-    /// kill it; another client's (a restarted app's) replaces it as ever.
+    /// kill it, and attaches to one holding another client's session (an
+    /// iPad's, or this app's before a restart) as a new session of its own.
     pub client: u64,
 }
 
 /// A way to start `hut-server proxy` for one workspace.
 pub trait Transport: Send + Sync + 'static {
     /// Start a proxy: a fresh one (`reconnect = false`, which kills any
-    /// daemon already running for the workspace and spawns a new one), or
+    /// daemon already running for the workspace and spawns a new one,
+    /// unless other clients hold sessions in it: then it attaches), or
     /// `proxy --reconnect`, which attaches to the running daemon and exits
     /// with `ProxyExit::ServerNotRunning` if there is none. `Err` is a
     /// failure before a proxy was running (connect, auth, install), with the

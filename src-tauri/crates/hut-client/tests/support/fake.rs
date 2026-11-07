@@ -14,7 +14,13 @@
 //!   large reply without a large request).
 //!
 //! Its connect follows `hut-server proxy`: a fresh connect kills any daemon
-//! and starts a new one (a new *generation*, with an empty replay buffer); a
+//! and starts a new one (a new *generation*, with an empty replay buffer),
+//! unless another client id has used the daemon (#54): then it joins it as
+//! a new session of its own (an empty replay buffer and a new session id,
+//! the same generation). The fake keeps one session at a time, so the other
+//! client's resume is refused and it starts afresh, as a forgotten one
+//! would. A `replace` connect (Restart server) kills the daemon regardless;
+//! a
 //! `--reconnect` attaches to the running daemon, taking over from the
 //! current link, or, with no daemon, gives a connection that ends at once
 //! with exit 90 (`ProxyExit::ServerNotRunning`). Like hut-server, the
@@ -64,6 +70,7 @@ pub const FAKE_BUILD: &str = "fake-build";
 pub struct ConnectCall {
     pub at: Instant,
     pub reconnect: bool,
+    pub replace: bool,
     pub generation: u64,
     pub client: u64,
 }
@@ -148,16 +155,24 @@ struct Daemon {
     /// client id (hut-server's `attempt` record).
     accepted: u64,
     client: u64,
+    /// Every client id it has served (hut-server's record of sessions).
+    clients: HashSet<u64>,
+    /// Sessions started in it: a join is a new one.
+    sessions: u32,
 }
 
 impl Daemon {
     fn new(generation: u32) -> Self {
-        Self { generation, replay: ReplayBuffer::new(usize::MAX), accepted: 0, client: 0 }
+        Self { generation, replay: ReplayBuffer::new(usize::MAX), accepted: 0, client: 0, clients: HashSet::new(), sessions: 1 }
     }
 
     /// Its session, as its `Hello` states it.
     fn session(&self) -> String {
-        format!("fake-session-{}", self.generation)
+        if self.sessions == 1 {
+            format!("fake-session-{}", self.generation)
+        } else {
+            format!("fake-session-{}.{}", self.generation, self.sessions)
+        }
     }
 }
 
@@ -433,15 +448,15 @@ impl Default for FakeHost {
 
 impl Transport for FakeHost {
     fn connect(&self, reconnect: bool, status: StatusSink) -> BoxFuture<'_, Result<Connection, RemoteError>> {
-        self.connect_attempt(Attempt { reconnect, generation: 0, client: 0 }, status)
+        self.connect_attempt(Attempt { reconnect, replace: false, generation: 0, client: 0 }, status)
     }
 
     fn connect_attempt(&self, attempt: Attempt, status: StatusSink) -> BoxFuture<'_, Result<Connection, RemoteError>> {
-        let Attempt { reconnect, generation, client } = attempt;
+        let Attempt { reconnect, replace, generation, client } = attempt;
         Box::pin(async move {
             let (statuses, delay, install) = {
                 let mut st = self.st.lock().unwrap();
-                st.connects.push(ConnectCall { at: Instant::now(), reconnect, generation, client });
+                st.connects.push(ConnectCall { at: Instant::now(), reconnect, replace, generation, client });
                 let fresh_delay = if reconnect { Duration::ZERO } else { std::mem::take(&mut st.next_fresh_delay) };
                 (st.statuses.clone(), st.connect_delay + fresh_delay, st.install_delay)
             };
@@ -486,16 +501,25 @@ impl Transport for FakeHost {
                     st.superseded += 1;
                     return Ok(dead_connection(EXIT_SUPERSEDED));
                 }
-                // Zed's fresh connect: kill whatever runs, start anew.
-                st.daemon = None;
-                end_link(&mut st, Some(EXIT_SERVER_NOT_RUNNING));
-                st.generation += 1;
-                st.daemon = Some(Daemon::new(st.generation));
+                let shared = st.daemon.as_ref().is_some_and(|d| d.clients.iter().any(|&c| c != client));
+                if shared && !replace {
+                    // Another client's daemon: join it as a new session.
+                    let daemon = st.daemon.as_mut().unwrap();
+                    daemon.replay = ReplayBuffer::new(usize::MAX);
+                    daemon.sessions += 1;
+                } else {
+                    // Zed's fresh connect: kill whatever runs, start anew.
+                    st.daemon = None;
+                    end_link(&mut st, Some(EXIT_SERVER_NOT_RUNNING));
+                    st.generation += 1;
+                    st.daemon = Some(Daemon::new(st.generation));
+                }
             }
             // The newest connection wins (the coordinator's wave-2 deviation).
             if let Some(daemon) = st.daemon.as_mut() {
                 daemon.accepted = daemon.accepted.max(generation);
                 daemon.client = client;
+                daemon.clients.insert(client);
             }
             end_link(&mut st, Some(EXIT_FORWARDING));
             Ok(open_link(&self.st, &mut st))

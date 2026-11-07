@@ -199,16 +199,19 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 /// the id and generation it last accepted, and a fresh proxy that finds its
 /// own id there with a higher generation leaves the daemon alone and exits
 /// `Superseded` too. Restart server and the fresh-session fallback are new
-/// attempts, numbered higher, so they still replace it.
+/// attempts, numbered higher, so they are never taken for strays.
 ///
 /// The flags cost no compatibility: the server installed on a host is
-/// always this app's exact version (a new app installs its own, and its
-/// first, fresh connect replaces any daemon running), and the socket opener
-/// already ties proxy and daemon to one build.
+/// always this app's exact version (a new app installs its own, under its
+/// own daemon identifier: one per host account × version), and the socket
+/// opener already ties proxy and daemon to one build.
 ///
-/// A second app's (or a restarted one's) first attempt never has to outrank
-/// this one's hundredth: it has another client id, so its fresh connect
-/// replaces the daemon, and the order starts over there.
+/// A second app's (an iPad's, or this one restarted) first attempt never
+/// has to outrank this one's hundredth: it has another client id, and the
+/// daemon keeps generations per client. Its fresh connect attaches to the
+/// daemon as a session of its own (#54) rather than replacing it; only a
+/// `replace` attempt (Restart server, or a join that didn't work) does,
+/// and the other clients then resume, are refused, and start afresh.
 const ABANDONED_CONNECT_WAIT: Duration = Duration::from_secs(30);
 
 /// How long a closed link's proxy gets to exit and finish its log stream
@@ -728,8 +731,9 @@ impl RemoteClient {
     }
 
     /// Restart server: what an app restart does, without one. The next
-    /// attempt starts a fresh daemon (killing the running one) instead of
-    /// resuming it: reads it never answered are resent, mutations come back
+    /// attempt starts a fresh daemon (killing the running one, even one
+    /// other clients share: `Attempt::replace`; they recover through their
+    /// own reconnect, and holders keep every shell) instead of resuming it: reads it never answered are resent, mutations come back
     /// `Unverified`, and the registry is replayed. From `Connected` the link
     /// is dropped for it at once; a resume attempt in flight is abandoned
     /// for a fresh one at once (a fresh one in flight just goes on);
@@ -743,6 +747,7 @@ impl RemoteClient {
                 tracing::warn!(workspace = %s.config.workspace, "restart server requested");
                 i.established = false;
             }
+            i.replace_next = true;
         }
         s.restarts.send_modify(|n| *n += 1);
         s.force_round(End::Restart);
@@ -887,9 +892,9 @@ struct Inner {
     /// a plain count from 1 is enough, never reset (the order must hold
     /// across fresh connects too, or a stray from before one could outrank
     /// the attempts after it). Another client (another app, or this one
-    /// restarted) gets a daemon to itself by its own fresh connect, and one
-    /// that reaches ours anyway is refused for its session (the flush) if
-    /// not for its generation.
+    /// restarted) has generations of its own in the daemon: its fresh
+    /// connect joins it as a session of its own, and one that resumes ours
+    /// is refused for its session (the flush) if not for its generation.
     attempts: u64,
     /// Liveness of the live link.
     heartbeat: Option<Heartbeat>,
@@ -966,6 +971,11 @@ struct Inner {
     /// Resume attempts in a row that reached a proxy and failed
     /// (`RESUME_FAILURES_BEFORE_FRESH`).
     resume_failures: u32,
+    /// The next fresh connect replaces the daemon even while other clients
+    /// hold sessions in it (`Attempt::replace`): set by Restart server, and
+    /// when joining the daemon didn't work for us (no answer to `Hello`, or
+    /// another build's proto). Cleared once a fresh session is up.
+    replace_next: bool,
     /// The app is in front of the user (`set_foreground`): the heartbeat
     /// gives up after fewer misses.
     foreground: bool,
@@ -1017,6 +1027,7 @@ impl Inner {
             closed: false,
             timeouts: 0,
             resume_failures: 0,
+            replace_next: false,
             foreground: false,
         }
     }
@@ -1378,7 +1389,7 @@ impl Shared {
             let mut i = self.lock();
             i.last_status = None;
             i.attempts += 1;
-            Attempt { reconnect, generation: i.attempts, client: self.id }
+            Attempt { reconnect, replace: !reconnect && i.replace_next, generation: i.attempts, client: self.id }
         };
         let (sink, mut stages) = StatusSink::channel();
         // The transport's connect runs on a task of its own, never inside
@@ -1761,7 +1772,8 @@ impl Shared {
 
     // ---- sessions ----------------------------------------------------------------
 
-    /// Start a fresh proxy (killing any daemon for the workspace) and
+    /// Start a fresh proxy (replacing the workspace's daemon, or joining it
+    /// while other clients hold sessions there and this isn't a `replace`) and
     /// handshake with the new daemon: `Hello` first, and its `proto` must
     /// match ours. A mismatch restarts the daemon once (a stale daemon from
     /// another build), then is a `Bug`. A daemon that dies before answering
@@ -1794,6 +1806,7 @@ impl Shared {
                 Some(Ok(theirs)) => match negotiate(&self.config.hello, &theirs) {
                     Ok(negotiated) => {
                         let mut i = self.lock();
+                        i.replace_next = false;
                         i.negotiated = Some(negotiated.clone());
                         i.daemon_session = theirs.session;
                         drop(i);
@@ -1801,6 +1814,9 @@ impl Shared {
                     }
                     Err(mismatch) => {
                         self.teardown().await;
+                        // Another build's daemon: ours can't work in it, so
+                        // the restart replaces it even if it is shared.
+                        self.lock().replace_next = true;
                         match recovery.on_mismatch(mismatch) {
                             HandshakeAction::RestartDaemon => continue,
                             HandshakeAction::GiveUp(err) => return Err(Failure::Attempt(err)),
@@ -1809,6 +1825,9 @@ impl Shared {
                 },
                 Some(Err(())) => {
                     self.teardown().await;
+                    // Joined a daemon that doesn't answer: the next fresh
+                    // attempt replaces it, shared or not.
+                    self.lock().replace_next = true;
                     let secs = hello_timeout.unwrap_or_default().as_secs();
                     return Err(Failure::Attempt(
                         RemoteError::new(Stage::Handshake, Kind::Transient, Remedy::Retry)
@@ -2144,7 +2163,7 @@ impl Shared {
                 }
                 // Our daemon is gone: another now holds the identifier. Its
                 // replies and sequence are not ours, so this is a restart
-                // (the fresh connect replaces that daemon), never a resume.
+                // (a fresh session, in that daemon), never a resume.
                 Some(Some(Err(_their_session))) => {
                     self.teardown().await;
                 }
@@ -2163,7 +2182,15 @@ impl Shared {
                 Ok(session) => session?,
                 Err(limit) => {
                     self.teardown().await;
-                    let showing = self.lock().last_status;
+                    let showing = {
+                        let mut i = self.lock();
+                        // Stuck waiting for `Hello`: as a bounded attempt's
+                        // Hello timeout, the next one replaces the daemon.
+                        if i.last_status == Some(ConnectStatus::Handshaking) {
+                            i.replace_next = true;
+                        }
+                        i.last_status
+                    };
                     return Err(Failure::Attempt(gave_up(showing, limit)));
                 }
             }

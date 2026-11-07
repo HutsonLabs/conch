@@ -8,7 +8,10 @@
 // version, so a Mac and an iPad reach the same daemon, and one whose record
 // (`attempt`) names a session of any other client is attached to, never
 // killed; the opener's fresh flag has the daemon start a new session of
-// ours there. `--reconnect` attaches to the running daemon instead and fails with
+// ours there. `--replace` (an explicit Restart server) is the exception: it
+// replaces even a shared daemon, since holders keep every shell and the other
+// clients recover through their reconnect, but a stray of an older attempt is
+// still refused first (#15). `--reconnect` attaches to the running daemon instead and fails with
 // `ProxyExit::ServerNotRunning` if there is none. `--generation` is the
 // client's attempt number, passed on to the daemon, which refuses an attempt
 // older than the one it last accepted (`ProxyExit::Superseded`; see `opener`).
@@ -77,9 +80,22 @@ const KILL_WAIT: Duration = Duration::from_secs(5);
 /// relayed.
 const DEATH_GRACE: Duration = Duration::from_secs(1);
 
+/// How a proxy treats a running daemon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// A fresh connect: start a daemon, replacing one only this client
+    /// holds a session in, attaching to one shared with other clients.
+    Fresh,
+    /// `--replace`: an explicit Restart server, which replaces the daemon
+    /// whoever else holds a session in it.
+    Replace,
+    /// `--reconnect`: attach to the running daemon, never start one.
+    Reconnect,
+}
+
 /// Run the proxy for `identifier`; the exit status is the process's.
-pub fn run(identifier: &str, reconnect: bool, attempt: opener::Attempt) -> ExitCode {
-    let (exit, why) = proxy(identifier, reconnect, attempt);
+pub fn run(identifier: &str, mode: Mode, attempt: opener::Attempt) -> ExitCode {
+    let (exit, why) = proxy(identifier, mode, attempt);
     write_stderr_line(&format!("hut-server proxy: {why}\n"));
     ExitCode::from(exit.code() as u8)
 }
@@ -113,7 +129,8 @@ impl Daemon {
 /// Everything up to the proxy's exit: the reason and a line for stderr. A
 /// proxy always ends with a failure code, as in Zed: even a client closing
 /// stdin is `Forwarding` (the daemon is still there to reattach to).
-fn proxy(identifier: &str, reconnect: bool, attempt: opener::Attempt) -> (ProxyExit, String) {
+fn proxy(identifier: &str, mode: Mode, attempt: opener::Attempt) -> (ProxyExit, String) {
+    let reconnect = mode == Mode::Reconnect;
     let paths = ServerPaths::resolve_on_host(&PathEnv::from_process(), identifier);
     if let Err(e) = paths.prepare() {
         return (ProxyExit::StateDir, format!("state dir {}: {e}", paths.state_dir.display()));
@@ -137,7 +154,7 @@ fn proxy(identifier: &str, reconnect: bool, attempt: opener::Attempt) -> (ProxyE
                 if let Some(why) = stale_fresh_connect(record.as_deref(), attempt) {
                     return (ProxyExit::Superseded, why);
                 }
-                if attempt::others(record.as_deref(), attempt.client) {
+                if mode == Mode::Fresh && attempt::others(record.as_deref(), attempt.client) {
                     // Shared (#54): attach, as a new session of our client.
                     Daemon { pid, child: None }
                 } else {

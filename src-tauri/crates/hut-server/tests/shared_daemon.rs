@@ -7,6 +7,12 @@
 //! client has used is still replaced, as before, and the #15 stray rules
 //! (a fresh proxy of an older attempt leaves the daemon alone) still hold.
 //! Different versions are different identifiers, so different daemons.
+//!
+//! An explicit Restart server (`proxy --replace`) is the one fresh connect
+//! that replaces a shared daemon: holders keep every shell, and the other
+//! clients recover through their normal reconnect (their resume is refused
+//! by the new daemon, and they start a fresh session there). A stray of an
+//! older attempt is refused first all the same (#15).
 
 mod support;
 
@@ -167,6 +173,71 @@ fn a_forgotten_client_no_longer_holds_the_daemon() {
     );
     let (_again, _) = fresh(&home, "aa", 2);
     assert!(wait_dead(daemon, WAIT), "the Mac's own daemon again, so replaced");
+}
+
+/// Client A's explicit Restart server replaces the daemon B also uses. B's
+/// proxy sees the daemon go; B's `--reconnect` reaches the new one, whose
+/// refusal of B's old session (an `Ack` naming the new one) sends B to a
+/// fresh session there, which works.
+#[test]
+fn an_explicit_restart_replaces_a_shared_daemon_and_the_other_client_recovers() {
+    let home = Home::new();
+    let (_a, _) = fresh(&home, "aa", 1);
+    let daemon = home.daemon_pid("ws");
+    let mut b = Proxy::spawn_attempt(&home, "ws", false, Some(1), Some("bb"));
+    let mut b_s = Session::new();
+    let b_session = handshake(&mut b.link, &mut b_s).session;
+    assert!(!b_session.is_empty());
+    ping_ok(&mut b.link, &mut b_s);
+
+    let mut restart = Proxy::spawn_with(&home, "ws", false, Some(2), Some("aa"), &["--replace"]);
+    let mut a_s = Session::new();
+    handshake(&mut restart.link, &mut a_s);
+    assert!(wait_dead(daemon, WAIT), "the shared daemon was replaced");
+    let replaced = home.daemon_pid("ws");
+    assert_ne!(replaced, daemon);
+    assert_eq!(b.exit_code(WAIT), Some(ProxyExit::ServerNotRunning.code()), "{}", b.link.side_text());
+
+    // B resumes: refused, for the new daemon's session.
+    let mut resume = Proxy::spawn_attempt(&home, "ws", true, Some(2), Some("bb"));
+    let mut flush = b_s.flush_request(100);
+    flush.payload = Some(hut_proto::envelope::Payload::FlushBufferedMessages(
+        hut_proto::envelope::FlushBufferedMessages { session: b_session },
+    ));
+    resume.link.send(&flush);
+    let refusal = resume.link.expect("the refusal");
+    assert_eq!(refusal.id, 0, "out of sequence");
+    assert!(matches!(refusal.payload, Some(hut_proto::envelope::Payload::Ack(ref a)) if !a.session.is_empty()));
+    assert_eq!(resume.exit_code(WAIT), Some(ProxyExit::Forwarding.code()));
+
+    // So B starts afresh, and joins: A's session is there now.
+    let (mut b2, mut b2_s) = fresh(&home, "bb", 3);
+    ping_ok(&mut b2.link, &mut b2_s);
+    ping_ok(&mut restart.link, &mut a_s);
+    assert_eq!(home.daemon_pid("ws"), replaced, "B joined, it didn't replace");
+}
+
+/// A stray of an older attempt never kills a newer one, `--replace` or not.
+#[test]
+fn a_stray_explicit_restart_is_still_superseded() {
+    let home = Home::new();
+    let (_first, _) = fresh(&home, "aa", 1);
+    let daemon = home.daemon_pid("ws");
+    let (mut b, mut b_s) = fresh(&home, "bb", 1);
+    let (mut live, mut live_s) = fresh(&home, "aa", 3);
+
+    let mut stale = Proxy::spawn_with(&home, "ws", false, Some(2), Some("aa"), &["--replace"]);
+    assert_eq!(stale.exit_code(WAIT), Some(ProxyExit::Superseded.code()), "{}", stale.link.side_text());
+    assert_eq!(home.daemon_pid("ws"), daemon);
+    ping_ok(&mut live.link, &mut live_s);
+    ping_ok(&mut b.link, &mut b_s);
+}
+
+#[test]
+fn replace_and_reconnect_do_not_mix() {
+    let home = Home::new();
+    let out = home.command().args(["proxy", "--identifier", "ws", "--reconnect", "--replace"]).output().unwrap();
+    assert!(!out.status.success());
 }
 
 #[test]

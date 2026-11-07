@@ -524,8 +524,21 @@ impl Proxy {
 
     /// `spawn`, passing `--generation` and `--client` when given.
     pub fn spawn_attempt(home: &Home, id: &str, reconnect: bool, generation: Option<u64>, client: Option<&str>) -> Self {
+        Self::spawn_with(home, id, reconnect, generation, client, &[])
+    }
+
+    /// `spawn_attempt` with `extra` arguments (`--replace`).
+    pub fn spawn_with(
+        home: &Home,
+        id: &str,
+        reconnect: bool,
+        generation: Option<u64>,
+        client: Option<&str>,
+        extra: &[&str],
+    ) -> Self {
         let mut cmd = home.command();
         cmd.args(["proxy", "--identifier", id]);
+        cmd.args(extra);
         if reconnect {
             cmd.arg("--reconnect");
         }
