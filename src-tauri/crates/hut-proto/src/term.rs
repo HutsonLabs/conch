@@ -21,6 +21,8 @@
 //   `ReplayBuffer::trim_events`). Either way the client asks for
 //   `term.snapshot{pane}`, answered with the holder's `Snapshot` (live
 //   output continues at its `seq`), and drops any output before that seq.
+//   A terminal that already shows the pane gets [`REPAINT`] before the
+//   snapshot's screen: the screen is painted for a fresh terminal.
 // - `term.write` and `term.resize` are the holder's `Write` and `Resize`;
 //   `term.kill{pane}` ends the shell. Each answers `{}` and is a mutation:
 //   never resent blindly after a daemon restart (`caps.rs`).
@@ -42,6 +44,16 @@ pub const KILL: &str = "term.kill";
 pub const OUTPUT: &str = "term.output";
 pub const GAP: &str = "term.gap";
 pub const EXITED: &str = "term.exited";
+
+/// What a terminal already showing the pane is sent before a snapshot's
+/// `screen_vt`, which paints for a fresh one and so sets only the modes
+/// that are on: whatever the pane was in before the hole (a full-screen
+/// program that quit meanwhile) is turned off. Off the alternate screen
+/// (`screen_vt` goes back to it if it is on), mouse reporting and its
+/// encodings off, then a soft reset (DECSTR: scroll region, origin, SGR,
+/// cursor and keypad modes). The scrollback stays.
+pub const REPAINT: &[u8] =
+    b"\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1015l\x1b[!p";
 
 /// `term.snapshot` and `term.kill` args: just the pane.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

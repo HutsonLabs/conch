@@ -178,7 +178,10 @@ fn attach_from_seq_past_a_gap_repaints_from_a_snapshot() {
     .unwrap();
     let mut b = run_bridge(served.path(), BridgeOpts { from_seq: Some(1), seq_marks: true, ..opts() });
     assert_eq!(b.end(), Ended::Exited(0));
-    let mut want = b"<screen>".to_vec();
+    // The terminal showed the pane before the gap: its modes are undone
+    // first.
+    let mut want = hut_proto::term::REPAINT.to_vec();
+    want.extend(b"<screen>");
     want.extend(seq_mark(8));
     want.extend(b"z");
     assert_eq!(b.seen, want, "the replay after the gap is replaced by the screen, marked at its seq");

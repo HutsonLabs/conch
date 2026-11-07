@@ -16,9 +16,10 @@
 // - fresh: `Snapshot`, whose screen is painted, then `Attach` from the
 //   snapshot's seq, so nothing is missed or doubled;
 // - `--from-seq N` (a reconnect): `Attach{N}`, the bytes from N verbatim.
-//   If they have fallen out (`Gap`), a `Snapshot` repaints the screen and
-//   output resumes from its seq; replayed bytes it already covers are
-//   dropped.
+//   If they have fallen out (`Gap`), a `Snapshot` repaints the screen
+//   (after `hut_proto::term::REPAINT`, the terminal showing what came
+//   before) and output resumes from its seq; replayed bytes it already
+//   covers are dropped.
 // Then stdin becomes `Write`s and `Output` goes to stdout until the shell
 // exits (`Exited`), stdin closes, or the human types the detach key.
 //
@@ -227,7 +228,9 @@ pub fn bridge(
             Event::Reply(Reply::Snapshot { screen_vt, seq, .. }) if awaiting_snapshot => {
                 awaiting_snapshot = false;
                 floor = seq;
-                let mut bytes = screen_vt;
+                // After a `Gap` the terminal shows the pane from before it.
+                let mut bytes = if attached { hut_proto::term::REPAINT.to_vec() } else { Vec::new() };
+                bytes.extend(screen_vt);
                 if opts.seq_marks {
                     bytes.extend(seq_mark(seq));
                 }

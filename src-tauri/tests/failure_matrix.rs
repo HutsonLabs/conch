@@ -131,6 +131,11 @@ struct Row {
     shared: Vec<Cover>,
 }
 
+/// Why the snapshot floor's rows (#49) are covered below the transport.
+const SNAPSHOT_FLOOR: &str = "the floor is remote::term's TermPane and hut-server attach, run against a real holder \
+     (a 2 KiB buffer a busy shell outruns), hut-server's own Terms and real `hut-server attach` runs; the docker sshd \
+     fixture can't drop a pane's pushed output or hold back its channel on cue";
+
 /// Rows covered only in a layer below the transport, and why that layer
 /// is the right (or, for now, the only) place.
 const SHARED_ONLY: &[(&str, &str)] = &[
@@ -139,6 +144,15 @@ const SHARED_ONLY: &[(&str, &str)] = &[
         "the restart-once recovery is RemoteClient's (hut-client), over the Transport trait; staging \
          a daemon of another protocol on a host needs a daemon build that speaks one, which no \
          fixture has",
+    ),
+    (
+        "Long sleep with a busy shell (its output outran the holder's buffer)",
+        SNAPSHOT_FLOOR,
+    ),
+    ("Daemon crash mid-output in a shell", SNAPSHOT_FLOOR),
+    (
+        "Replay overflow (the daemon's event budget dropped a shell's output)",
+        SNAPSHOT_FLOOR,
     ),
     (
         "Offline editing.",
@@ -258,6 +272,30 @@ fn forgive() -> Vec<Row> {
             ssh: vec![rust_test!("tests/remote_install.rs", an_unsupported_host_fails_at_probe_with_zero_bytes_transferred)],
             shared: vec![],
         },
+        Row {
+            plan: "Long sleep with a busy shell (its output outran the holder's buffer)",
+            ssh: vec![],
+            shared: vec![
+                rust_test!("src/remote/term.rs", term_a_long_sleep_over_a_busy_pane_ends_on_the_holders_screen),
+                rust_test!("crates/hut-server/tests/attach.rs", attach_from_seq_past_a_gap_repaints_from_a_snapshot),
+            ],
+        },
+        Row {
+            plan: "Daemon crash mid-output in a shell",
+            ssh: vec![],
+            shared: vec![rust_test!("src/remote/term.rs", term_a_daemon_crash_mid_output_ends_on_the_holders_screen)],
+        },
+        Row {
+            plan: "Replay overflow (the daemon's event budget dropped a shell's output)",
+            ssh: vec![],
+            shared: vec![
+                rust_test!("src/remote/term.rs", term_a_replay_overflow_repaints_the_pane_from_a_snapshot_not_afresh),
+                rust_test!(
+                    "src/remote/term.rs",
+                    term_output_below_the_rendered_seq_is_dropped_and_a_jump_repaints_from_a_snapshot
+                ),
+            ],
+        },
     ]
 }
 
@@ -376,7 +414,7 @@ fn not_run(cover: &Cover) -> Option<String> {
 #[test]
 fn every_row_of_forgive_automatically_is_indexed() {
     let plan = plan_failures();
-    assert_eq!(plan.len(), 12, "the table parsed: {plan:?}");
+    assert_eq!(plan.len(), 15, "the table parsed: {plan:?}");
     let indexed: BTreeSet<&str> = forgive().iter().map(|r| r.plan).collect();
     assert_eq!(indexed, plan, "the index and the table disagree");
 }

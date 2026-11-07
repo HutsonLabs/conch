@@ -22,7 +22,9 @@
 //   output below it is dropped (a second `term.attach` replaces the server's
 //   stream from the seq it names), and a jump past it, or a `term.gap`, asks
 //   for `term.snapshot` (`hut_proto::term`'s gap rule), holding output that
-//   comes meanwhile.
+//   comes meanwhile, and the tab is repainted from it (after `REPAINT`,
+//   which undoes the modes it was left in): the snapshot floor (#49), so
+//   a pane whose bytes are gone shows the holder's screen, never a blank.
 // - Leaving the cap: the session goes down (not `Connected`, `term` no
 //   longer negotiated, a fresh daemon without it), or a request on it
 //   fails. Leaving the channel: the session is back with `term`, once input
@@ -530,7 +532,10 @@ impl TermPane {
             }) {
                 Ok(snap) => {
                     tracing::info!(pane = %me.pane, seq = snap.seq, "repainted a remote holder pane from a snapshot");
-                    me.screen.output(&snap.screen_vt);
+                    // The tab shows the pane from before the hole.
+                    let mut paint = proto::REPAINT.to_vec();
+                    paint.extend_from_slice(&snap.screen_vt);
+                    me.screen.output(&paint);
                     st.rendered = Some(snap.seq);
                     for out in held {
                         me.take_output(&mut st, out);
@@ -1431,9 +1436,10 @@ mod tests {
         lock(&world.holder).output.extend_from_slice(b"abcdef");
         pane.on_cap_event(proto::OUTPUT, out(14, b"ef"));
         until("the snapshot", || world.requests(proto::SNAPSHOT) == 2);
-        until("its screen", || painted(&tab) == b"<screen>ab<screen>");
+        let repainted = [b"<screen>ab".as_slice(), proto::REPAINT, SCREEN].concat();
+        until("its screen, after the modes of before are undone", || painted(&tab) == repainted);
         world.print(b"g");
-        until("live again", || painted(&tab) == b"<screen>ab<screen>g");
+        until("live again", || painted(&tab) == [repainted.as_slice(), b"g"].concat());
         // A gap says so outright.
         pane.on_cap_event(proto::GAP, serde_json::to_value(Gap { pane: "p1".into(), from: 0, to: 5 }).unwrap());
         until("a third snapshot", || world.requests(proto::SNAPSHOT) == 3);
@@ -1517,18 +1523,36 @@ mod tests {
         terms: Mutex<Option<(Arc<hut_server::term::Terms>, u64)>>,
         epoch: AtomicU64,
         pane: Mutex<Weak<TermPane>>,
+        /// The session is down while its daemon lives on (a sleep, a link
+        /// being resumed): nothing is run, nothing pushed reaches the pane.
+        asleep: AtomicBool,
+        /// The daemon's event budget drops what it pushes for the pane
+        /// (`ReplayBuffer::trim_events`), the session still up.
+        dropping: AtomicBool,
     }
 
     impl Daemon {
+        fn new(dir: hut_server::holders::HoldersDir) -> Arc<Daemon> {
+            Arc::new(Daemon {
+                dir,
+                terms: Mutex::default(),
+                epoch: AtomicU64::new(0),
+                pane: Mutex::new(Weak::new()),
+                asleep: AtomicBool::new(false),
+                dropping: AtomicBool::new(false),
+            })
+        }
+
         fn start(self: &Arc<Self>) {
             let n = self.epoch.fetch_add(1, Ordering::SeqCst) + 1;
             let me = Arc::downgrade(self);
             // What a dead daemon's holder connections still read goes
-            // nowhere.
+            // nowhere, nor what a daemon pushes while the session is down
+            // or over its budget.
             let sink = move |name: &str, payload: Value| {
                 let Some(d) = me.upgrade() else { return };
                 let live = lock(&d.terms).as_ref().map(|(_, live)| *live);
-                if live != Some(n) {
+                if live != Some(n) || d.asleep.load(Ordering::SeqCst) || d.dropping.load(Ordering::SeqCst) {
                     return;
                 }
                 let pane = lock(&d.pane).upgrade();
@@ -1554,12 +1578,15 @@ mod tests {
 
     impl Cap for Daemon {
         fn up(&self) -> bool {
-            lock(&self.terms).is_some()
+            lock(&self.terms).is_some() && !self.asleep.load(Ordering::SeqCst)
         }
         fn epoch(&self) -> u64 {
             self.epoch.load(Ordering::SeqCst)
         }
         fn request(&self, cmd: &str, args: Value) -> Sent {
+            if self.asleep.load(Ordering::SeqCst) {
+                return Sent::NotRun("reconnecting".into());
+            }
             let Some((terms, _)) = lock(&self.terms).clone() else { return Sent::NotRun("no daemon".into()) };
             match terms.run(cmd, &args) {
                 Ok(v) => Sent::Done(v),
@@ -1576,6 +1603,8 @@ mod tests {
         bin: String,
         pane: String,
         children: Mutex<Vec<Arc<ShChannel>>>,
+        /// The SSH connection can't take a channel yet: an open waits.
+        held_back: AtomicBool,
     }
 
     struct ShChannel {
@@ -1585,6 +1614,9 @@ mod tests {
 
     impl Channels for ShChannels {
         fn open(&self, from_seq: Option<u64>, _: PtyGrid, out: Arc<ChannelOut>) -> Result<Arc<dyn Channel>, String> {
+            while self.held_back.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
             let mut cmd = super::super::holders::attach_cmd(&self.bin, &self.pane);
             if let Some(seq) = from_seq {
                 cmd.push_str(&format!(" --from-seq {seq}"));
@@ -1650,13 +1682,34 @@ mod tests {
         vt.screen().contents()
     }
 
-    #[test]
-    fn term_a_real_holder_keeps_every_key_when_its_daemon_dies_mid_typing_and_returns_to_the_cap() {
+    /// What `bytes` show, and in which modes: the alternate screen, mouse
+    /// reporting.
+    fn vt_state(bytes: &[u8]) -> (String, bool, vt100::MouseProtocolMode) {
+        let mut vt = vt100::Parser::new(24.try_into().unwrap(), 80.try_into().unwrap(), 0);
+        vt.process(bytes);
+        let s = vt.screen();
+        (s.contents(), s.alternate_screen(), s.mouse_protocol_mode())
+    }
+
+    /// A real pane on the stand-in host, shown over a live daemon. Its
+    /// fields drop in order: the pane, its attaches, then its holder.
+    struct Real {
+        pane: Arc<TermPane>,
+        tab: Arc<Tab>,
+        channels: Arc<ShChannels>,
+        daemon: Arc<Daemon>,
+        _reap: Reap,
+    }
+
+    /// `pane_id`'s holder started with `extra` hold flags (`--buffer N`),
+    /// and a tab showing it.
+    fn real(pane_id: &str, extra: &str) -> Real {
         let (home, bin) = host();
         let reap = Reap(home);
         let home = reap.0.path();
-        let pane_id = "hut_term_cutover";
-        let (_, err, code) = run(home, &super::super::holders::spawn_script(&bin, pane_id, "proj", None, 80, 24));
+        let script = super::super::holders::spawn_script(&bin, pane_id, "proj", None, 80, 24)
+            .replacen(" hold --pane", &format!(" hold {extra} --pane"), 1);
+        let (_, err, code) = run(home, &script);
         assert_eq!(code, 0, "spawn: {err}");
         let env = hut_server::paths::PathEnv {
             home: home.into(),
@@ -1664,19 +1717,86 @@ mod tests {
             xdg_runtime_dir: None,
             uid: unsafe { libc::getuid() },
         };
-        let daemon = Arc::new(Daemon {
-            dir: hut_server::holders::HoldersDir::resolve_with(&env, false),
-            terms: Mutex::default(),
-            epoch: AtomicU64::new(0),
-            pane: Mutex::new(Weak::new()),
-        });
+        let daemon = Daemon::new(hut_server::holders::HoldersDir::resolve_with(&env, false));
         daemon.start();
-        let channels = Arc::new(ShChannels { home: home.into(), bin, pane: pane_id.into(), children: Mutex::default() });
+        let channels = Arc::new(ShChannels {
+            home: home.into(),
+            bin,
+            pane: pane_id.into(),
+            children: Mutex::default(),
+            held_back: AtomicBool::new(false),
+        });
         let tab = Arc::new(Tab::default());
         let pane =
             TermPane::build(pane_id.into(), daemon.clone(), channels.clone(), tab.clone(), size(), Duration::from_millis(150));
         *lock(&daemon.pane) = Arc::downgrade(&pane);
         pane.start().expect("shown");
+        Real { pane, tab, channels, daemon, _reap: reap }
+    }
+
+    impl Real {
+        /// The holder's screen now, asked of it directly.
+        fn holder_screen(&self) -> String {
+            vt(&self.holder_vt())
+        }
+
+        /// The holder's `term.snapshot` screen, as VT.
+        fn holder_vt(&self) -> Vec<u8> {
+            let dir = self.daemon.dir.clone();
+            let terms = Arc::new(hut_server::term::Terms::new(dir, Arc::new(|_: &str, _: Value| {})));
+            let v = terms.run(proto::SNAPSHOT, &json!({ "pane": self.pane.pane })).expect("the holder's snapshot");
+            serde_json::from_value::<Snapshot>(v).unwrap().screen_vt
+        }
+
+        /// Whether the holder's screen shows `text`.
+        fn holder_shows(&self, text: &str) -> bool {
+            self.holder_screen().contains(text)
+        }
+
+        /// Wait until the tab shows what the holder's screen does, in the
+        /// same modes: which screen, the mouse's.
+        fn shows_the_holders_screen(&self) {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let (tab, holder) = (vt_state(&painted(&self.tab)), vt_state(&self.holder_vt()));
+                if tab == holder {
+                    return;
+                }
+                assert!(Instant::now() < deadline, "the tab:\n{tab:?}\n--- the holder:\n{holder:?}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+
+    /// A busy pane: `line-0` to `line-20`, a pause mid-output, then far
+    /// more lines than a 2 KiB holder buffer keeps, ending with `<tag>-42`.
+    fn busy(tag: &str) -> Vec<u8> {
+        format!(
+            "i=0; while [ $i -lt 400 ]; do echo line-$i-xxxxxxxxxxxxxxxx; \
+             if [ $i = 20 ]; then sleep 0.5; fi; i=$((i+1)); done; echo {tag}-$((40+2))\n"
+        )
+        .into_bytes()
+    }
+
+    /// A full-screen program (the alternate screen, mouse reporting) shows
+    /// `FULL-2`, pauses, quits, and the pane goes [`busy`].
+    fn full_screen_then(tag: &str) -> Vec<u8> {
+        let mut cmd = b"printf '\\033[?1049h\\033[?1000hFULL-%s\\n' $((1+1)); sleep 0.5; printf '\\033[?1000l\\033[?1049l'; "
+            .to_vec();
+        cmd.extend(busy(tag));
+        cmd
+    }
+
+    /// Typed, and its output on the tab.
+    fn typed_and_shown(r: &Real, line: &[u8], shows: &str) {
+        r.pane.write(line).unwrap();
+        until(shows, || vt(&painted(&r.tab)).contains(shows));
+    }
+
+    #[test]
+    fn term_a_real_holder_keeps_every_key_when_its_daemon_dies_mid_typing_and_returns_to_the_cap() {
+        let r = real("hut_term_cutover", "");
+        let (pane, tab, channels, daemon) = (r.pane.clone(), r.tab.clone(), r.channels.clone(), r.daemon.clone());
 
         // Over the cap: no attach of its own.
         pane.write(b"echo ca$((1+1))p\n").unwrap();
@@ -1705,5 +1825,85 @@ mod tests {
         assert!(!painted(&tab).windows(5).any(|w| w == b"\x1b]770"), "no seq mark reaches the tab");
         assert!(lock(&tab.exits).is_empty());
         pane.shut();
+    }
+
+    // --- The snapshot floor (docs/remote-recovery.md, "A pane's output the
+    // replay can't cover"): whatever dropped the pane's output, it ends
+    // showing the holder's current screen, the same pane, never lost ---
+
+    #[test]
+    fn term_a_long_sleep_over_a_busy_pane_ends_on_the_holders_screen() {
+        let r = real("hut_term_sleep", "--buffer 2048");
+        typed_and_shown(&r, &full_screen_then("slept"), "FULL-2");
+        // The Mac sleeps mid-output: the app runs nothing, and what the
+        // daemon reads meanwhile is pushed to nobody (its budget drops it).
+        r.daemon.asleep.store(true, Ordering::SeqCst);
+        until("the busy pane to finish", || r.holder_shows("slept-42"));
+        // On wake the session is reconnecting: the pane's own channel takes
+        // over from where the tab is, which the holder no longer has.
+        r.daemon.changed();
+        until("the snapshot", || vt(&painted(&r.tab)).contains("slept-42"));
+        r.shows_the_holders_screen();
+        // The session resumes: back to the cap, and live.
+        r.daemon.asleep.store(false, Ordering::SeqCst);
+        r.daemon.changed();
+        until("the channel closed", || r.channels.running() == 0);
+        typed_and_shown(&r, b"echo back-$((2+3))\n", "back-5");
+        r.shows_the_holders_screen();
+        assert_eq!(lock(&r.channels.children).len(), 1, "one channel, while the session was down");
+        assert!(lock(&r.tab.exits).is_empty(), "the pane was never lost");
+        r.pane.shut();
+    }
+
+    #[test]
+    fn term_a_daemon_crash_mid_output_ends_on_the_holders_screen() {
+        let r = real("hut_term_crash", "--buffer 2048");
+        // The crash comes mid-output, and the SSH connection is slow to give
+        // the pane a channel: by then the holder's buffer has moved on.
+        r.channels.held_back.store(true, Ordering::SeqCst);
+        typed_and_shown(&r, &busy("crashed"), "line-20");
+        r.daemon.kill();
+        until("the busy pane to finish", || r.holder_shows("crashed-42"));
+        r.channels.held_back.store(false, Ordering::SeqCst);
+        until("the snapshot", || vt(&painted(&r.tab)).contains("crashed-42"));
+        r.shows_the_holders_screen();
+        // The proxy starts a fresh daemon: back to the cap.
+        r.daemon.start();
+        until("the channel closed", || r.channels.running() == 0);
+        typed_and_shown(&r, b"echo back-$((2+3))\n", "back-5");
+        r.shows_the_holders_screen();
+        assert!(lock(&r.tab.exits).is_empty(), "the pane was never lost");
+        r.pane.shut();
+    }
+
+    #[test]
+    fn term_a_replay_overflow_repaints_the_pane_from_a_snapshot_not_afresh() {
+        let r = real("hut_term_overflow", "--buffer 2048");
+        // The daemon's event budget drops the pane's output while the
+        // session stays up: the next output lands past the hole.
+        typed_and_shown(&r, &full_screen_then("dropped"), "FULL-2");
+        r.daemon.dropping.store(true, Ordering::SeqCst);
+        until("the busy pane to finish", || r.holder_shows("dropped-42"));
+        r.daemon.dropping.store(false, Ordering::SeqCst);
+        typed_and_shown(&r, b"echo hole-$((3+4))\n", "hole-7");
+        r.shows_the_holders_screen();
+
+        // A session too far behind to resume starts afresh with a fresh
+        // daemon, as it always has (`remote://restarted`); the pane is
+        // attached again from where the tab is, and the holder's `Gap`
+        // repaints it.
+        r.daemon.dropping.store(true, Ordering::SeqCst);
+        r.pane.write(&busy("restarted")).unwrap();
+        until("the busy pane to finish", || r.holder_shows("restarted-42"));
+        r.daemon.start();
+        r.daemon.dropping.store(false, Ordering::SeqCst);
+        r.pane.resume();
+        until("the snapshot", || vt(&painted(&r.tab)).contains("restarted-42"));
+        r.shows_the_holders_screen();
+        typed_and_shown(&r, b"echo back-$((2+3))\n", "back-5");
+        r.shows_the_holders_screen();
+        assert!(lock(&r.channels.children).is_empty(), "the cap carried it throughout");
+        assert!(lock(&r.tab.exits).is_empty(), "the pane was never lost");
+        r.pane.shut();
     }
 }

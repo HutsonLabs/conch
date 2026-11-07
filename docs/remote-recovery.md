@@ -26,6 +26,9 @@ forever, and never happens without leaving a record.
 | Daemon crash (panic) | The proxy restarts it and the client rehydrates the session. Crash-loop breaker: 3 crashes in 5 min → stop, `Bug`, with the panic text from the server log. |
 | Link drop / sleep / Wi-Fi change | Zed's heartbeat, reconnect, and flush. **In addition,** after the 3 Zed attempts, keep a slow background retry (every 30 s, backing off to 5 min). The attempt counter resets on macOS wake and on network-reachability changes. |
 | Host outside the supported targets | `Unsupported`, detected at `Probe` before any download. |
+| Long sleep with a busy shell (its output outran the holder's buffer) | On wake the pane resumes from the last byte its tab showed (`from_seq`), on its own channel while the session reconnects. The holder answers `Gap`, so the pane gets the holder's snapshot and is repainted to its current screen, not left blank or started fresh. Modes a program left on (alternate screen, mouse) are turned off first, and scrollback stays. Then the pane goes back to the session. |
+| Daemon crash mid-output in a shell | The pane's own `hut-server attach` takes over from the last byte its tab showed. If the holder no longer has it, the `Gap` repaints the pane from the holder's snapshot. Once a fresh daemon runs, the pane goes back to it from where the tab is. |
+| Replay overflow (the daemon's event budget dropped a shell's output) | Output past the next byte the pane expected, or a `term.gap`, makes the pane ask for `term.snapshot` and repaint from it. Terminals are never forced fresh. When the session itself starts again with a fresh daemon, the rest of it restarts as before, while each pane attaches from where its tab is and repaints from a snapshot if the holder no longer has those bytes. |
 
 ### Never lose work
 
