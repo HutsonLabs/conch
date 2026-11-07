@@ -5,6 +5,7 @@
 #   scripts/spaces-issues.sh milestone <title> [description]          # prints its id
 #   scripts/spaces-issues.sh issue <milestone> <title> <body-file> [label,...]   # prints its number
 #   scripts/spaces-issues.sh close <number> [comment]
+#   scripts/spaces-issues.sh comment <number> <text>
 #   scripts/spaces-issues.sh close-milestone <milestone>
 #   scripts/spaces-issues.sh list [milestone]                           # number, state, title
 #   scripts/spaces-issues.sh show <number>                              # title and body
@@ -58,6 +59,8 @@ case "$cmd" in
     n="${1:?number}"
     [[ -z "${2:-}" ]] || api POST "/issues/$n/comments" "$(jq -nc --arg b "$2" '{body:$b}')" >/dev/null
     api PATCH "/issues/$n" '{"state":"closed"}' >/dev/null; echo "closed #$n" ;;
+  comment)
+    n="${1:?number}"; api POST "/issues/$n/comments" "$(jq -nc --arg b "${2:?text}" '{body:$b}')" >/dev/null; echo "commented on #$n" ;;
   close-milestone)
     mid=$(milestone_id "${1:?milestone}"); [[ -n "$mid" ]] || { echo "no milestone '$1'" >&2; exit 1; }
     api PATCH "/milestones/$mid" '{"state":"closed"}' >/dev/null; echo "closed milestone $1" ;;
