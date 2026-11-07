@@ -913,6 +913,7 @@ mod tests {
             cmd: vec![],
             started: 0,
             socket: PathBuf::new(),
+            attached: 0,
         };
         assert_eq!(list_line(&rec, Some("proj")), "@h42\thut_sh_a\tproj\t0\t\t/w/x");
         let row = session_row(&rec, Some("proj".into()), false);
@@ -935,6 +936,7 @@ mod tests {
             cmd: vec![],
             started: 0,
             socket: PathBuf::new(),
+            attached: 0,
         };
         prune_projects(tmp.path(), &[live]);
         assert_eq!(load_project(tmp.path(), "hut_a"), None);
