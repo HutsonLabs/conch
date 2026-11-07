@@ -983,6 +983,10 @@ mod tests {
         ),
         ("update_check", "swaps the .app; update.js and the settings section gate on __TAURI__"),
         (
+            "ios_window_controls",
+            "where THIS iPad's native window controls sit, read from its WKWebView; a browser has none to dodge",
+        ),
+        (
             "ui_heartbeat",
             "the hang watchdog's pulse from THIS machine's windows (hang.rs); hangWatch.js only beats inApp",
         ),
