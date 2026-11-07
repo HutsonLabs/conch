@@ -18,10 +18,12 @@
 //!   `th sessions`, locally and over `ssh exec`.
 //!
 //! Which backend: the `terminal.backend` setting ("tmux" | "holder", default
-//! tmux), pushed by the page (terminalBackend.js) the way shell integration
-//! is. "holder" holds local panes in holders (holders::HolderPanes, #42) and
-//! a host's in holders there (remote::holders, #43); a phone, whose setting
-//! panel does not offer it, falls back to tmux whole and says so in the log.
+//! holder since #50), pushed by the page (terminalBackend.js) the way shell
+//! integration is. "holder" holds local panes in holders
+//! (holders::HolderPanes, #42) and a host's in holders there
+//! (remote::holders, #43); a phone, whose setting panel does not offer it,
+//! defaults to tmux (and, told "holder", falls back to it whole and says so
+//! in the log). An explicit "tmux" is honored until the setting goes (#52).
 //!
 //! The setting decides what a NEW pane is created in. A pane that already
 //! exists keeps the backend it was created in: under "holder", a pane with
@@ -41,8 +43,9 @@ pub(crate) use hut_core::pty::TmuxSession;
 /// The `terminal.backend` setting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BackendKind {
-    Tmux,
-    Holder,
+    // The discriminants are CONFIGURED's values.
+    Tmux = 0,
+    Holder = 1,
 }
 
 impl BackendKind {
@@ -207,8 +210,14 @@ static TMUX: crate::shells::TmuxPanes = crate::shells::TmuxPanes;
 #[cfg(desktop)]
 static HOLDER: crate::holders::HolderPanes = crate::holders::HolderPanes;
 
-/// The `terminal.backend` setting as the page last sent it; tmux until then.
-static CONFIGURED: AtomicU8 = AtomicU8::new(0);
+/// What a pane gets before the page has said (the first spawn of a page
+/// that never pushes the setting, `th sessions`): holders, except on a
+/// phone, which has none.
+const DEFAULT: BackendKind = if cfg!(mobile) { BackendKind::Tmux } else { BackendKind::Holder };
+
+/// The `terminal.backend` setting as the page last sent it; DEFAULT until
+/// then.
+static CONFIGURED: AtomicU8 = AtomicU8::new(DEFAULT as u8);
 
 fn configured() -> BackendKind {
     match CONFIGURED.load(Ordering::Relaxed) {
@@ -391,17 +400,19 @@ mod tests {
     }
 
     #[test]
-    fn holder_resolves_to_holders_and_tmux_stays_the_default() {
-        // Nothing set yet: tmux.
-        assert_eq!(configured(), BackendKind::Tmux);
+    fn holders_are_the_default_and_an_explicit_tmux_is_honored() {
+        // Nothing set yet (the page hasn't pushed it, or never will: `th
+        // sessions`, a served page's first spawn): holders.
+        assert_eq!(configured(), BackendKind::Holder);
+        assert_eq!(backend().kind(), BackendKind::Holder);
         let (b, why) = resolve(BackendKind::Holder);
         assert_eq!(b.kind(), BackendKind::Holder);
         assert_eq!(why, None);
-        // Through the command, as the page sets it, and back.
-        assert_eq!(set_configured(BackendKind::Holder), None);
-        assert_eq!(backend().kind(), BackendKind::Holder);
+        // A config.toml that says tmux still gets tmux, and back.
         assert_eq!(set_configured(BackendKind::Tmux), None);
         assert_eq!(backend().kind(), BackendKind::Tmux);
+        assert_eq!(set_configured(BackendKind::Holder), None);
+        assert_eq!(backend().kind(), BackendKind::Holder);
     }
 
     #[test]

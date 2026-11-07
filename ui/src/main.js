@@ -78,7 +78,6 @@ import {
 import { ensureFontLoaded, loadBundledFonts } from "./fontloader.js";
 import { openSettings } from "./settingsModal.js";
 import { initRemoteUi } from "./remoteUi.js";
-import { maybeOfferTmux } from "./tmuxOfferUi.js";
 import { syncShellIntegration } from "./shellIntegration.js";
 import { syncTerminalBackend } from "./terminalBackend.js";
 import { initQuickTerminal } from "./quickSync.js";
@@ -633,10 +632,8 @@ async function bootstrap() {
   // After the opens above, for the same reason.
   initSpacesLink(linkOpts);
 
-  // No tmux, no persistent shells — say so once, with the install line, now
-  // that the first workspace is on screen to install it into. Not awaited:
-  // the offer is a dialog, and boot has nothing left that needs its answer.
-  maybeOfferTmux();
+  // No launch offer to install tmux: shell holders, the default, need none
+  // (#50; tmuxOffer.js).
 }
 
 bootstrap();

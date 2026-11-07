@@ -12,8 +12,10 @@
 //! * **Tier 3a — tmux.** The multiplexer everyone already has, or can get with
 //!   one package-manager command. It owns the shell in its own server, so the
 //!   process, its jobs, and its real scrollback outlive us. term.hut does not
-//!   bundle it: it is probed on PATH (and the usual install prefixes) and, when
-//!   absent, offered at launch — which is why Tier 1 has to stand alone.
+//!   bundle it: it is probed on PATH (and the usual install prefixes) — which
+//!   is why Tier 1 has to stand alone. Since #50 shell holders (holders.rs)
+//!   are the default and tmux is the legacy backend, no longer offered at
+//!   launch.
 //!
 //! ## How a term.hut pane maps onto tmux
 //!

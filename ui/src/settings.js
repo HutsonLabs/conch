@@ -74,17 +74,18 @@ export const DEFAULTS = {
   // remote shells are not covered either way.
   shellIntegration: true,
   // Which backend holds persistent shells (terminalBackend.js, panes.rs):
-  // "tmux", or "holder" — which falls back to tmux, with a log line, until
-  // the shell holders land.
-  "terminal.backend": "tmux",
+  // a shell holder per shell (the default since #50), or "tmux", honored
+  // where the user chose it until the setting goes (#52). Panes already in
+  // tmux keep it either way, until they end (paneRoute.js).
+  "terminal.backend": "holder",
   // How many workspaces beyond the active one keep their terminal tabs parked
   // (live shells + scrollback) when switched away from. Beyond the cap the
   // least-recently-used workspace's shells are hung up. 0 = old behavior
   // (every switch kills the outgoing shells).
   termRetainAnchors: 3,
-  // Persistent shells ride tmux (shellPersist.js). When it isn't installed
-  // the app offers to install it once per launch; the offer's own "don't ask
-  // again" flips this off, and the Terminal pane can flip it back on.
+  // The launch offer to install tmux, from when persistent shells needed it.
+  // Holders don't, so it is never shown (tmuxOffer.js, #50); the key stays
+  // until #52 deletes the install path with it.
   tmuxOffer: true,
   // tmux's one-line status bar inside each pane (project name, running
   // command). Off makes tmux invisible: the pane looks like a plain shell.

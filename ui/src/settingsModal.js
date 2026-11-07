@@ -236,23 +236,23 @@ export const SECTIONS = [
       ] },
       { title: "Persistent shells", fields: [
         { key: "tmux", type: "tmux", label: "tmux", desktop: true,
-          hint: "Without it, a restart replays saved scrollback into a fresh shell — history, but not your running jobs." },
+          hint: "Only the tmux backend needs it: shell holders, the default, keep shells and their jobs alive without it." },
         { key: "tmuxStatus", type: "toggle", label: "Status line",
           hint: "The one-line bar at the foot of each persistent shell: project name, running command. Off, tmux is invisible." },
         { key: "termRetainAnchors", type: "number", label: "Parked projects", min: 0, max: 8,
           hint: "Shells (and scrollback) kept alive for projects you switch away from; the oldest beyond this is hung up." },
         { key: "terminal.backend", type: "select", label: "Backend", desktop: true,
-          options: [["tmux", "tmux"], ["holder", "shell holders"]],
-          hint: "What keeps shells alive: tmux, or a shell holder per shell (no tmux needed). Shells already open keep the one they started with." },
-        { key: "tmuxOffer", type: "toggle", label: "Offer tmux at launch", desktop: true,
-          hint: "Ask to install tmux when the app starts without it." },
+          options: [["holder", "shell holders"], ["tmux", "tmux"]],
+          hint: "What keeps shells alive: a shell holder per shell (the default; no tmux needed), or tmux. " +
+            "Shells already open keep the one they started with: those still in tmux run on there as legacy " +
+            "(Shell sessions marks them) until they end." },
         { key: "termCloseLastTab", type: "select", label: "Closing the last tab",
           options: [
             ["idle", "ends its shell if at a prompt"],
             ["keep", "keeps its shell running"],
             ["always", "ends its shell"],
           ],
-          hint: "Other tabs always end their shells. A kept shell lives on in tmux — the start screen " +
+          hint: "Other tabs always end their shells. A kept shell lives on — the start screen " +
             "counts it and ⌘⇧U lists it." },
       ] },
       { title: "Idle sessions", fields: [

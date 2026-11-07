@@ -25,7 +25,7 @@ import { getSetting } from "./settings.js";
 import { agentStatuses } from "./agentSessionsUi.js";
 import { div, el, mkBtn } from "./dom.js";
 import { asDialog } from "./a11y.js";
-import { listSessions, projectFor, shellsReady, stopSessions } from "./shellPersist.js";
+import { holdersOn, listSessions, projectFor, shellsReady, stopSessions } from "./shellPersist.js";
 import { focusShell, tmuxPanes } from "./terminals.js";
 import { ensurePortsStyles } from "./portsUi.js";
 import {
@@ -104,7 +104,7 @@ async function load() {
   const hosts = await listSessions();
   if (seq !== loadSeq || !panelEl) return;
   const keep = rows[sel]?.window;
-  rows = sessionRows(hosts, tmuxPanes(), connKey, (c) => (c ? connLabel(c) : localLabel()));
+  rows = sessionRows(hosts, tmuxPanes(), connKey, (c) => (c ? connLabel(c) : localLabel()), { holders: holdersOn() });
   loaded = true;
   const at = rows.findIndex((r) => r.window === keep);
   if (at >= 0) sel = at;
@@ -212,8 +212,8 @@ function render() {
   listEl.textContent = "";
   if (!rows.length) {
     listEl.appendChild(div("qopen-empty", loaded
-      ? "No shells running. With tmux installed, every terminal tab's shell is listed here — and keeps running after its tab closes, until it is stopped."
-      : "Reading tmux…"));
+      ? "No shells running. Every terminal tab's shell is listed here — and keeps running after its tab closes, until it is stopped."
+      : "Reading shells…"));
   }
   let group = null;
   rows.forEach((r, i) => {
@@ -233,6 +233,9 @@ function render() {
     const prog = el("span", r.idle ? "sr-prog" : "sr-prog busy");
     prog.append(r.dead ? "exited" : r.command || "?");
     if (r.tab?.title) prog.appendChild(el("span", "pr-dim", ` ${r.tab.title}`));
+    // Still in tmux from before holders were the default: it runs on there
+    // until it ends; its next shell is a holder.
+    if (r.legacy) prog.appendChild(el("span", "pr-dim sr-legacy", " legacy (tmux)"));
     const state = r.tab ? (r.tab.live ? "open in a tab" : "open, other project")
       : r.clients > 0 ? "attached elsewhere"
       : r.idle ? (idleFor(r.activity, now) || "idle") : (idleFor(r.activity, now) || "running");

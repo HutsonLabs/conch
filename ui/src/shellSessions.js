@@ -8,6 +8,7 @@
 // which shells are idle, what "Stop idle" and the background cleanup reach,
 // and when a Stop has to ask.
 import { isQuickSession } from "./shellKeys.js";
+import { isHolderWindow } from "./paneRoute.js";
 
 /// Foreground programs that mean "a shell at its prompt": nothing would be
 /// lost by stopping it beyond the shell itself. tmux reports a login shell
@@ -31,7 +32,10 @@ export const isIdle = (s) => !!s && (s.dead || SHELLS.has(shellName(s.command)))
 ///   open     terminals.tmuxPanes(): `connKey|session` → `{ termId, title, live }`
 ///   keyOf    anchors.connKey, for a conn (null → "")
 ///   labelOf  conn → the host's label ("this Mac" for null is the caller's)
-export function sessionRows(hosts, open, keyOf, labelOf) {
+///   holders  new panes go to shell holders here (shellPersist.js holdersOn):
+///            a shell still in a tmux window is then `legacy` — it runs on
+///            until it ends, and the panel says "legacy (tmux)" (#50)
+export function sessionRows(hosts, open, keyOf, labelOf, { holders = false } = {}) {
   const rows = [];
   for (const { conn, sessions } of hosts ?? []) {
     const hostKey = conn ? keyOf(conn) : "";
@@ -47,6 +51,7 @@ export function sessionRows(hosts, open, keyOf, labelOf) {
         host,
         tab: open?.get(`${hostKey}|${s.session}`) ?? null,
         idle: isIdle(s),
+        legacy: holders && !isHolderWindow(s.window),
       });
     }
   }

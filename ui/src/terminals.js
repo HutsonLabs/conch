@@ -101,7 +101,9 @@ import {
 import {
   initShellPersistence, shellsReady, hostReady, sessionFor, projectFor, wasLiveAtBoot,
   loadSnapshot, saveSnapshot, dropShell, resetSession, myInstallId,
+  holdersOn, inLegacyTmux, forgetLegacyTmux, noteWindows,
 } from "./shellPersist.js";
+import { paneBackend, viaTmux } from "./paneRoute.js";
 
 const MAX_SHELLS = 12; // a soft ceiling on shells (tabs + splits together)
 const GAP = 6; // px between splits — the visual gap doubles as the drag target
@@ -390,7 +392,7 @@ const isVisible = () =>
 // the desktop's again once its window has the focus.
 const CLAIM_GAP_MS = 1000;
 function claim(pane) {
-  if (!pane.tmux || !pane.tmuxUp) return;
+  if (!viaTmux(pane) || !pane.tmuxUp) return;
   const now = Date.now();
   if (now - (pane.claimedAt ?? 0) < CLAIM_GAP_MS) return;
   pane.claimedAt = now;
@@ -771,7 +773,7 @@ function makePane(tab, { id, n }) {
   // it (tmuxStream.js resizeLikeTmux), so its repaint lands on its markers.
   const plainResize = term.resize.bind(term);
   term.resize = (cols, rows) =>
-    pane.tmux
+    viaTmux(pane)
       ? resizeLikeTmux(term, plainResize, cols, rows, {
         statusRows: tmuxStatusRows(), known: pane.tmuxSync.known, more: pane.tmuxSync.more,
         onOverwrite: (from, to) => tmuxOverwritten(pane, from, to),
@@ -802,8 +804,10 @@ function makePane(tab, { id, n }) {
     cmdCol: 0, // cursor column when B arrived: where the prompt ends
     decos: [], // exit-badge decorations, dropped on respawn
     osc7: null, // { host, path } from the shell's last OSC 7 cwd report
-    // Persistent shells (tmuxStream.js): { session, conn } while a tmux
-    // client is on the PTY, else null; the client's byte filter; rows where
+    // Persistent shells: { session, conn, backend } while one is attached
+    // (a tmux client or a shell holder, paneRoute.js), else null; only a
+    // tmux client's (viaTmux) goes through tmuxStream.js. The client's byte
+    // filter; rows where
     // tmux skipped lines on screen; blocks' exact output fetched from
     // tmux's history because of them (span id -> text, or null: unplaceable);
     // how much of xterm's scrollback is tmux's history line for line
@@ -814,7 +818,7 @@ function makePane(tab, { id, n }) {
       rows: () => term.rows,
       statusRows: tmuxStatusRows,
       onRefresh: () => {
-        if (pane.tmux) invoke("pty_write", { termId: id, data: REFRESH_KEY }).catch(() => {});
+        if (viaTmux(pane)) invoke("pty_write", { termId: id, data: REFRESH_KEY }).catch(() => {});
       },
     }),
     drops: [],
@@ -853,9 +857,10 @@ function makePane(tab, { id, n }) {
   pane.cursor = createOutputCursor({
     // A tmux client's bytes pass through tmuxStream.js on the way in: it
     // gives a full-screen program in the pane xterm's alternate screen and
-    // marks where tmux skipped lines. Other shells' bytes go straight in.
+    // marks where tmux skipped lines. Other shells' bytes — a shell
+    // holder's included — go straight in, byte for byte.
     write: (b) => {
-      if (!pane.tmux) return pane.term.write(b);
+      if (!viaTmux(pane)) return pane.term.write(b);
       pane.term.write(pane.tstream.feed(b), () => {
         pane.tmuxSync.drawn();
         checkRepaint(pane);
@@ -981,7 +986,7 @@ function makePane(tab, { id, n }) {
   // Where tmuxStream.js saw tmux skip lines: the first row after the hole,
   // which is the top of the screen the moment the capped scroll ends.
   term.parser.registerOscHandler(DROP_OSC, () => {
-    if (pane.tmux) noteDrop(pane);
+    if (viaTmux(pane)) noteDrop(pane);
     return true;
   });
 
@@ -1140,7 +1145,7 @@ function makePane(tab, { id, n }) {
         : tab.panes.size > 1
           ? [{ label: "Broadcast input to this tab (⌘⇧I)", run: () => toggleBroadcast() }]
           : []),
-      ...(pane.tmux
+      ...(viaTmux(pane)
         ? [{ label: "tmux history (copy mode)", run: () => openTmuxHistory(pane) }]
         : []),
       { label: "Clear", run: () => term.clear() },
@@ -1202,7 +1207,7 @@ function handleOsc133(pane, kind, rest) {
     // the moment it reads it, and draws the prompt text read before it only
     // afterwards. So the column is taken again once this write has been
     // parsed, when the prompt is on screen and nothing has been typed yet.
-    if (pane.tmux) {
+    if (viaTmux(pane)) {
       const once = pane.term.onWriteParsed(() => {
         once.dispose();
         pane.cmdCol = pane.term.buffer.active.cursorX ?? 0;
@@ -1359,7 +1364,7 @@ function dropsIn(pane, start, end) {
 /// Should [start, end]'s rows, as xterm has them, say tmux skipped some?
 /// When a hole has text after it within the range — not over blank lines.
 function noteDropped(pane, start, end) {
-  if (!pane.tmux) return false;
+  if (!viaTmux(pane)) return false;
   return dropsWithin(pane, start, end).some(({ mark: m }) => textBelow(pane, m.line, end));
 }
 
@@ -1374,7 +1379,7 @@ function noteDropped(pane, start, end) {
 /// few screenfuls more, then wider while the block's head isn't in it and
 /// tmux had more to give, up to all it keeps.
 function fetchExact(pane, id) {
-  const g = pane.tmux ? pane.blocks.geom(id) : null;
+  const g = viaTmux(pane) ? pane.blocks.geom(id) : null;
   if (!g?.out || g.cmd == null) return null;
   const holes = dropsIn(pane, g.cmd, g.out[1]);
   if (!holes.length) return null;
@@ -1452,7 +1457,7 @@ function outputTail(pane, id, start, end, caps) {
 /// "tmux history": tmux's copy mode, over every line it kept — the way to
 /// the lines it skipped on screen. ↑↓ / PgUp to move, q to leave.
 function openTmuxHistory(pane) {
-  if (!pane.tmux) return;
+  if (!viaTmux(pane)) return;
   pane.term.scrollToBottom();
   pane.term.focus();
   invoke("pty_write", { termId: pane.id, data: COPY_MODE_KEY }).catch(() => {});
@@ -1481,7 +1486,7 @@ function tmuxOverwritten(pane, from, to) {
 function checkRepaint(pane) {
   const r = pane.repaint;
   if (!r) return;
-  if (Date.now() > r.until || !pane.tmux) {
+  if (Date.now() > r.until || !viaTmux(pane)) {
     pane.repaint = null;
     return;
   }
@@ -2413,7 +2418,13 @@ async function spawn(pane, preamble = null, { at = anchor, rethrow = false } = {
   const session = pane.watch
     ? sessionName(pane.id, pane.watch.install)
     : sessionFor(pane.id, { conn: at?.connection ?? null });
-  pane.tmux = session ? { session, conn: at?.connection ?? null } : null;
+  // Which backend attaches it, decided before its first byte arrives: a
+  // tmux client's bytes go through tmuxStream.js, a holder's straight in.
+  const conn = at?.connection ?? null;
+  const backend = paneBackend({
+    session, watch: !!pane.watch, holders: holdersOn(), legacy: !!session && inLegacyTmux(session, conn),
+  });
+  pane.tmux = session ? { session, conn, backend } : null;
   pane.tmuxUp = false;
   pane.tstream.reset();
   pane.drops = [];
@@ -2425,7 +2436,7 @@ async function spawn(pane, preamble = null, { at = anchor, rethrow = false } = {
     // A tmux client starts by clearing the screen (ED 2). Kept off-screen
     // rather than erased, the replayed scrollback above it survives — the
     // client's own screen is drawn below it, as a plain shell's would be.
-    pane.term.options.scrollOnEraseInDisplay = !!pane.tmux;
+    pane.term.options.scrollOnEraseInDisplay = viaTmux(pane);
   } catch {
     // A renderer throw must not keep the pane wired to the old shell.
   }
@@ -2453,7 +2464,7 @@ async function spawn(pane, preamble = null, { at = anchor, rethrow = false } = {
   // Which workspace this shell belongs to — a reconnect must reach the same
   // one even if the pane has been parked behind another since.
   pane.anchor = at;
-  crumb(`spawn ${pane.id}${session ? ` tmux ${session}` : ""} in ${at?.path ?? "~"}`);
+  crumb(`spawn ${pane.id}${session ? ` ${backend} ${session}` : ""} in ${at?.path ?? "~"}`);
   try {
     // The pixel size has to be on the PTY from the start: a tmux client
     // reads it once, as it attaches (termImages.js ptyPixels).
@@ -2559,10 +2570,13 @@ async function wire(tab, pane) {
       crumb(`exit ${pane.id}${e.payload?.lost ? " (link lost)" : ""}`);
       setProgress(pane, null); // a dead program's bar would spin forever
       if (e.payload?.lost) {
-        if (!pane.link.active) pane.lostKept = captureBuffer(pane.term, { tmux: !!pane.tmux });
+        if (!pane.link.active) pane.lostKept = captureBuffer(pane.term, { tmux: viaTmux(pane) });
         pane.link.lost();
         return;
       }
+      // A legacy tmux pane's client ended with its window: its next shell
+      // is a holder.
+      if (viaTmux(pane)) forgetLegacyTmux(pane.tmux.session, pane.tmux.conn);
       // A split whose shell ends collapses back into its sibling; the last
       // shell of a tab keeps the banner instead (today's single-terminal
       // behavior — the pane must show something).
@@ -3070,7 +3084,7 @@ function captureBuffer(term, { tmux = false } = {}) {
 /// "── restarted ──" divider, so the fresh shell starts with its history.
 async function restart(tab, pane) {
   pane.link.clear(); // a restart supersedes any reconnect in progress
-  const kept = captureBuffer(pane.term, { tmux: !!pane.tmux }); // before spawn resets the screen
+  const kept = captureBuffer(pane.term, { tmux: viaTmux(pane) }); // before spawn resets the screen
   setTitle(pane, tab, `Shell ${pane.n}`); // the old shell's OSC title is no longer true
   if (tab === active) fitNow(); // spawn reads term.cols/rows
   const preamble = kept.length
@@ -3392,7 +3406,7 @@ const SNAPSHOT_MS = 45_000;
 function snapshotPane(pane) {
   if (pane.watch) return; // its owner keeps its scrollback
   try {
-    saveSnapshot(pane.id, captureBuffer(pane.term, { tmux: !!pane.tmux }), {
+    saveSnapshot(pane.id, captureBuffer(pane.term, { tmux: viaTmux(pane) }), {
       cwd: pane.osc7?.path ?? null,
       title: pane.title ?? null,
     });
@@ -3443,6 +3457,8 @@ async function pollCommands() {
     } catch {
       continue; // a host that's down keeps its last answer
     }
+    // Which of its panes are still legacy tmux windows (paneRoute.js).
+    noteWindows(conn, rows);
     const cmd = new Map(rows.map((w) => [w.name, w.command]));
     for (const p of panes) {
       const now = cmd.get(p.tmux.session) ?? null;

@@ -63,6 +63,10 @@ beforeAll(async () => {
   globalThis.document = loadDoc;
   globalThis.getComputedStyle = () => ({ getPropertyValue: () => "" });
   try {
+    // These pin the tmux side; holders (the default since #50) are pinned
+    // per test below, as a config.toml's explicit "tmux" is here.
+    const { setSettings } = await import("../src/settings.js");
+    setSettings({ "terminal.backend": "tmux" });
     sp = await import("../src/shellPersist.js");
   } finally {
     globalThis.document = prev.document;
@@ -156,7 +160,7 @@ test("a listing that fails after the probe got through is retried, but isn't 'un
 
 // terminal.backend = "holder" (src-tauri/src/holders.rs): this machine's
 // panes persist in shell holders, whether or not tmux is installed. Under
-// tmux (the default) the probe still decides.
+// an explicit tmux the probe still decides.
 test("under the holder backend local panes persist without tmux; under tmux the probe decides", async () => {
   const { setSettings } = await import("../src/settings.js");
   backend.tmux_kill = () => null;
@@ -219,4 +223,39 @@ test("under the holder backend a host persists on hut-server, not tmux", async (
     delete backend.holders_probe_remote;
     probe = async () => ({ available: true, socket: "hut", install_hint: "" });
   }
+});
+
+// #50: under holders, a host's panes still in a tmux window (made before
+// holders were the default) are attached through tmux until they end;
+// paneRoute.js reads it from here before the spawn.
+test("under the holder backend a host's tmux-only panes are legacy until listed otherwise", async () => {
+  const { setSettings } = await import("../src/settings.js");
+  backend.holders_probe_remote = async () => ({ available: true, path: "/h/hut-server" });
+  const list = backend.tmux_list_remote;
+  const old = `hut_test1234_${PANE}`;
+  const held = "hut_test1234_sh_held01";
+  backend.tmux_list_remote = () => `@h9\t${held}\tproj\t0\tzsh\t/w\n@3\t${old}\tproj\t0\tvim\t/w\n`;
+  try {
+    setSettings({ "terminal.backend": "holder" });
+    expect(sp.holdersOn()).toBe(true);
+    const conn = host();
+    expect(await sp.hostReady(conn)).toEqual({ available: true });
+    expect(sp.inLegacyTmux(old, conn)).toBe(true);
+    expect(sp.inLegacyTmux(held, conn)).toBe(false);
+    // Another host's (and this machine's) list is its own.
+    expect(sp.inLegacyTmux(old, host())).toBe(false);
+    expect(sp.inLegacyTmux(old)).toBe(false);
+    // Its client ended: its next shell is a holder.
+    sp.forgetLegacyTmux(old, conn);
+    expect(sp.inLegacyTmux(old, conn)).toBe(false);
+    // A later listing (the command poll) replaces the host's whole.
+    const { parseWindows } = await import("../src/shellReconcile.js");
+    sp.noteWindows(conn, parseWindows(`@4\t${held}\tproj\t0\tzsh\t/w\n`));
+    expect(sp.inLegacyTmux(held, conn)).toBe(true);
+  } finally {
+    setSettings({ "terminal.backend": "tmux" });
+    delete backend.holders_probe_remote;
+    backend.tmux_list_remote = list;
+  }
+  expect(sp.holdersOn()).toBe(false);
 });

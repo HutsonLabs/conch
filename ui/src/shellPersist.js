@@ -6,10 +6,13 @@
 //
 // The ladder, top rung first:
 //
-//   Tier 3a — tmux owns the shell in its own server. The process, its jobs
-//             and its real scrollback survive an app restart, a webview
-//             reload, and an LRU eviction. Probed on PATH, never bundled;
-//             offered at launch when absent (tmuxOffer.js). Every project
+//   Tier 3a — a shell holder (`hut-server hold`, holders.rs; the default
+//             since #50) or tmux owns the shell, outside the app. The
+//             process, its jobs and its real scrollback survive an app
+//             restart, a webview reload, and an LRU eviction. Under holders,
+//             panes already in tmux run on there as legacy until they end
+//             (paneRoute.js). tmux is probed on PATH, never bundled, and no
+//             longer offered at launch (tmuxOffer.js). Every project
 //             gets a session named after its folder and every pane a window
 //             in it (shells.rs explains the pairing), so `tmux -L hut attach
 //             -t <project>` from any terminal joins a project's shells.
@@ -32,6 +35,7 @@ import { tmuxStyle } from "./tmuxStyle.js";
 import { serializedLeafKeys } from "./splitTree.js";
 import { isPaneKey, isProjectName, projectSession, sessionName } from "./shellKeys.js";
 import { parseWindowNames, parseWindows, reconcileShells } from "./shellReconcile.js";
+import { legacyTmuxNames } from "./paneRoute.js";
 import { countShells } from "./startScreenModel.js";
 import { makeSnapshot, parseSnapshot } from "./shellRestore.js";
 import { isMobile } from "./platform.js";
@@ -69,7 +73,7 @@ const hostConns = new Map(); // connKey → conn, for restyling every known host
 
 /// Whether this machine's panes persist. Under `terminal.backend = "holder"`
 /// they live in shell holders (src-tauri/src/holders.rs), which need no tmux;
-/// under tmux, the default, only when the probe found one. Every local gate
+/// under tmux, only when the probe found one. Every local gate
 /// below asks this rather than the probe; the commands it opens (tmux_list,
 /// tmux_kill, tmux_sessions) go to whichever backend panes.rs resolves.
 const localPersists = () => info.available || holderBackend();
@@ -79,6 +83,32 @@ const localPersists = () => info.available || holderBackend();
 /// need hut-server rather than tmux: hostReady asks `holders_probe_remote`
 /// (installing hut-server if it isn't yet) instead of the tmux probe.
 const holderBackend = () => !isMobile && settings()["terminal.backend"] === "holder";
+
+/// Whether new panes here go to shell holders (paneRoute.js, the Shell
+/// sessions panel's legacy mark).
+export const holdersOn = holderBackend;
+
+/// Per host (connKey, "" for this machine), the panes in a tmux window and
+/// no holder, by host-side name: what a spawn under holders still attaches
+/// through tmux (paneRoute.js). Replaced whole by each listing of the host
+/// (boot, hostReady, terminals.js's command poll), since a listing is all of
+/// it.
+const legacyTmux = new Map();
+
+/// Record a host's listing (shellReconcile.js parseWindows rows).
+export function noteWindows(conn, rows) {
+  legacyTmux.set(conn ? connKey(conn) : "", legacyTmuxNames(rows));
+}
+
+/// Is this pane a legacy tmux window on its host, as last listed?
+export const inLegacyTmux = (session, conn = null) => !!legacyTmux.get(conn ? connKey(conn) : "")?.has(session);
+
+/// A legacy pane's tmux client ended: its window most likely went with it,
+/// so its next shell is a holder. (A window that is still there is listed
+/// again by the next poll.)
+export function forgetLegacyTmux(session, conn = null) {
+  legacyTmux.get(conn ? connKey(conn) : "")?.delete(session);
+}
 
 /// What the settings panel and the launch offer show: whether tmux is
 /// installed, which version, and what to run if it isn't.
@@ -197,7 +227,9 @@ export function initShellPersistence() {
     let listed = null;
     if (localPersists()) {
       try {
-        listed = parseWindowNames(await invoke("tmux_list"));
+        const rows = parseWindows(await invoke("tmux_list"));
+        noteWindows(null, rows);
+        listed = rows.map((w) => w.name);
       } catch {
         // A tmux that lists but cannot be understood is a tmux we should not
         // hand shells to. Falling back to Tier 1 loses jobs, not data.
@@ -397,7 +429,9 @@ export function hostReady(conn) {
         return retryLater(e, false);
       }
       try {
-        const windows = parseWindowNames(listed);
+        const rows = parseWindows(listed);
+        noteWindows(conn, rows);
+        const windows = rows.map((w) => w.name);
         const wanted = (await liveShellKeys()).keys;
         const { attach, orphans } = reconcileShells(wanted, windows, installId);
         // One shared `bootLive` across hosts: pane keys are globally unique,

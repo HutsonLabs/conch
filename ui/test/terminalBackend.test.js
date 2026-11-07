@@ -23,8 +23,8 @@ function source(initial) {
   return src;
 }
 
-test("tmux is the default", () => {
-  expect(DEFAULTS["terminal.backend"]).toBe("tmux");
+test("holders are the default (#50)", () => {
+  expect(DEFAULTS["terminal.backend"]).toBe("holder");
   expect(BACKENDS).toEqual(["tmux", "holder"]);
 });
 
@@ -54,10 +54,10 @@ test("a change is sent again; an unchanged value is not sent twice", () => {
   ]);
 });
 
-test("anything unknown is tmux", () => {
+test("anything unknown is the default, holders", () => {
   const src = source("screen");
   syncTerminalBackend(src.fx);
-  expect(src.calls).toEqual([["terminal_backend", { backend: "tmux" }]]);
+  expect(src.calls).toEqual([["terminal_backend", { backend: "holder" }]]);
 });
 
 test("a backend without the command is not an error, and stop unsubscribes", async () => {

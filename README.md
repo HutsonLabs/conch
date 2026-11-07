@@ -19,9 +19,10 @@ has to guess from its bytes.
   cwd. term.hut used to render the headless stream
   itself, and the CLI's own TUI is simply better at it — while term.hut already
   has an excellent pane for running programs. Persistence is the tier every
-  other shell gets: with `tmux` installed (offered at launch, or Settings ▸
-  Terminal ▸ Persistent shells) a restart reattaches the live TUI; without
-  it, scrollback replays. Every project gets a tmux session named after its
+  other shell gets: each shell runs under its own shell holder
+  (`hut-server hold`, the default), so a restart reattaches the live TUI —
+  no tmux needed, and none is offered at launch. Under the `tmux` backend
+  every project gets a tmux session named after its
   folder with a window per pane, on term.hut's own server — `tmux -L hut
   attach -t <project>` joins it from any terminal — styled to match the app
   and tuned for agents (true colour, extended keys, OSC passthrough, a 10 ms
@@ -30,12 +31,15 @@ has to guess from its bytes.
   the far side of the SSH connection. Remote window names carry the id of the
   term.hut that minted them, so two machines sharing a host never reap each
   other's shells. `terminal.backend` (Settings ▸ Terminal ▸ Persistent
-  shells ▸ Backend) picks what keeps them: `tmux`, the default, or `holder`,
-  opt-in until holders replace tmux, which runs each shell under its own
-  `hut-server hold` on the machine or host it lives on (no tmux needed; on
-  a host, `hut-server attach <pane>` over a plain `ssh -t` joins one from
-  any terminal and `hut-server holders` lists them). A pane keeps the backend
-  it was made in. Closing
+  shells ▸ Backend) picks what keeps them: `holder`, the default, which runs
+  each shell under its own `hut-server hold` on the machine or host it lives
+  on (no tmux needed; on a host, `hut-server attach <pane>` over a plain
+  `ssh -t` joins one from any terminal and `hut-server holders` lists them),
+  or `tmux`, kept for whoever chose it until holders replace it. A pane keeps
+  the backend it was made in: shells already running in tmux when holders
+  became the default run on there as legacy — Shell sessions marks them
+  "legacy (tmux)" — until they end, and the next shell is a holder. On the
+  phone and iPad persistent shells stay on tmux. Closing
   the last tab ends its shell if it sits at a prompt
   (Settings › Terminal › Persistent shells); other shells — parked projects,
   agents — run on. **Shell sessions** (⌘⇧U, or the idle count on the
