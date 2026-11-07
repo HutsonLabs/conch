@@ -392,6 +392,7 @@
   </table>
 
   <h2 id="ideas">What term.hut could borrow</h2>
+  <p>The full proposal, animated: <a href="hut-server-next.html" style="color:var(--violet)">hut-server, next</a>.</p>
   <div class="tldr">
     <div class="card"><h3>Drop tmux by having hut-server own PTYs</h3><p>hut-server is already resident, version-locked and comes back after a disconnect. If it held each PTY with a VT parser (e.g. the <code>vt100</code> / <code>alacritty_terminal</code> crates), a reconnect could send a screen snapshot plus the bytes since then over hut-proto. tmux would no longer be needed, and its install prompt could go. The cost: shells would then depend on hut-server, which today they deliberately don't.</p></div>
     <div class="card"><h3>Optional Tailscale identity</h3><p>Rex's built-in tsnet node needs no sshd and works from iOS with no keys. term.hut could offer a tailnet listener on hut-server as an alternative to SSH, keeping SSH as the default because it works with every host.</p></div>
