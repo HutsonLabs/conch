@@ -39,6 +39,7 @@ import { getUiState, saveUiState } from "./uistate.js";
 import { APP_FAMILIES, userFamilies } from "./fontloader.js";
 import { isMobile, isIpad } from "./platform.js";
 import { invoke } from "./tauri.js";
+import { omarchySource } from "./omarchyTheme.js";
 import { DEFAULT_SOURCE, DEFAULT_THEME_ID, applyTheme, cardColors, catalogNow, fromSource, loadCatalog, resolveTheme } from "./themes.js";
 import { confirmDialog } from "./toast.js";
 import { serverDirSetting } from "./remoteIncident.js";
@@ -1053,7 +1054,8 @@ class SettingsModal {
       }
       paint();
     };
-    add([DEFAULT_SOURCE]);
+    // Omarchy's own palette, when the desktop is Omarchy (omarchyTheme.js).
+    add([DEFAULT_SOURCE, ...(omarchySource() ? [omarchySource()] : [])]);
     // Gogh's arrive with the catalog (loaded as the modal opened).
     const cat = catalogNow();
     if (cat) add(cat);

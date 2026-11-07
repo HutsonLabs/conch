@@ -82,6 +82,9 @@ export function initDesktopChrome(win, { invoke, listen }) {
   const apply = (c) => {
     if (!c) return;
     chrome = c;
+    // A tiling compositor (Hyprland under Omarchy) owns the frame: no
+    // buttons (the layout comes empty) and square corners, always.
+    document.documentElement.classList.toggle("tiling", !!c.tiling);
     applyButtonLayout(c.layout);
     // Only the first answer carries it; the pushes are desktop-wide.
     if ("square" in c) square(c.square);

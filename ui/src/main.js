@@ -82,6 +82,7 @@ import { syncShellIntegration } from "./shellIntegration.js";
 import { initQuickTerminal } from "./quickSync.js";
 import { initNotch } from "./notchSync.js";
 import { applyTheme, resolveTheme, loadCatalog } from "./themes.js";
+import { initOmarchyTheme } from "./omarchyTheme.js";
 import { terminalTheme } from "./theme.js";
 import { setPressed } from "./a11y.js";
 import { initNativeMenuGuard } from "./menu.js";
@@ -117,6 +118,8 @@ window.addEventListener("theme-changed", () => {
 applyThemeSettings();
 applyCssSettings();
 applyGlass();
+// Omarchy's desktop palette, followed live (Linux; nothing elsewhere).
+if (document.documentElement.classList.contains("round")) initOmarchyTheme({ invoke, listen }, { settings, setSettings });
 // A Gogh theme stored without its colors (or with ones that won't parse —
 // a hand-edited blob): Default paints for now, and the catalog, which boot
 // otherwise never loads, is asked once for the real thing.

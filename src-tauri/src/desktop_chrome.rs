@@ -22,6 +22,13 @@
 //!
 //! The window's maximized / tiled / fullscreen state is pushed per window as
 //! `desktop://window-state`: square corners then, like every other window.
+//!
+//! **A tiling compositor** (Hyprland — Omarchy's — sway, niri, river, i3)
+//! places, sizes, rounds and borders every window itself, and none of them
+//! has titlebar buttons. There the window keeps tao's bare surface (no GTK
+//! shadow, which would sit inside the tile as a dead margin), the button
+//! layout is empty, and the corners are always square: the compositor's own
+//! rounding, if any, is the only one drawn.
 
 use serde::Serialize;
 use tauri::{Emitter, Manager};
@@ -46,11 +53,38 @@ pub struct Chrome {
     /// Absent from the settings-change pushes, which go to every window.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub square: Option<bool>,
+    /// A tiling compositor (`tiling`): no buttons, no frame, square corners.
+    pub tiling: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
 struct WindowState {
     square: bool,
+}
+
+/// Whether this session runs under a tiling compositor. Hyprland sets
+/// HYPRLAND_INSTANCE_SIGNATURE even where XDG_CURRENT_DESKTOP is left unset
+/// (a bare `Hyprland` from a TTY).
+pub fn tiling() -> bool {
+    use std::sync::OnceLock;
+    static TILING: OnceLock<bool> = OnceLock::new();
+    *TILING.get_or_init(|| {
+        tiling_session(
+            std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref(),
+            std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some(),
+        )
+    })
+}
+
+/// XDG_CURRENT_DESKTOP is a colon-separated list ("Hyprland",
+/// "sway:wlroots"); any tiling compositor in it counts.
+fn tiling_session(desktop: Option<&str>, hyprland: bool) -> bool {
+    const TILING: [&str; 5] = ["hyprland", "sway", "niri", "river", "i3"];
+    hyprland
+        || desktop.is_some_and(|d| {
+            d.split(':')
+                .any(|n| TILING.contains(&n.trim().to_ascii_lowercase().as_str()))
+        })
 }
 
 fn read(settings: &gtk::Settings) -> Chrome {
@@ -60,12 +94,19 @@ fn read(settings: &gtk::Settings) -> Chrome {
             .property::<Option<String>>(key)
             .unwrap_or_else(|| fallback.into())
     };
+    let tiling = tiling();
     Chrome {
-        layout: get("gtk-decoration-layout", "menu:minimize,maximize,close"),
+        // The compositor manages the window; there is nothing to click.
+        layout: if tiling {
+            String::new()
+        } else {
+            get("gtk-decoration-layout", "menu:minimize,maximize,close")
+        },
         double_click: get("gtk-titlebar-double-click", "toggle-maximize"),
         middle_click: get("gtk-titlebar-middle-click", "none"),
         right_click: get("gtk-titlebar-right-click", "menu"),
         square: None,
+        tiling,
     }
 }
 
@@ -100,7 +141,7 @@ pub fn desktop_chrome(
                 .gtk_window()
                 .ok()
                 .and_then(|w| w.window())
-                .map(|g| square(g.state())),
+                .map(|g| tiling() || square(g.state())),
             ..read(&s)
         });
         let _ = tx.send(chrome);
@@ -128,7 +169,7 @@ fn adopt_on_main(window: &tauri::WebviewWindow) -> Result<(), String> {
     watch_settings(window.app_handle());
 
     let wayland = gtk_win.display().type_().name() == "GdkWaylandDisplay";
-    if wayland {
+    if wayland && !tiling() {
         install_css(&gtk_win);
         gtk_win.style_context().add_class(CSS_CLASS);
         // tao made the window app-paintable for transparency, which also stops
@@ -140,7 +181,7 @@ fn adopt_on_main(window: &tauri::WebviewWindow) -> Result<(), String> {
     let target = window.label().to_string();
     let app = window.app_handle().clone();
     gtk_win.connect_window_state_event(move |_, ev| {
-        let square = square(ev.new_window_state());
+        let square = tiling() || square(ev.new_window_state());
         let _ = app.emit_to(
             target.as_str(),
             "desktop://window-state",
@@ -202,5 +243,21 @@ fn watch_settings(app: &tauri::AppHandle) {
         settings.connect_notify_local(Some(key), move |s, _| {
             let _ = app.emit("desktop://chrome", read(s));
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tiling_session;
+
+    #[test]
+    fn tiling_compositors_and_not() {
+        assert!(tiling_session(Some("Hyprland"), false));
+        assert!(tiling_session(Some("sway:wlroots"), false));
+        assert!(tiling_session(None, true), "a bare Hyprland from a TTY");
+        assert!(!tiling_session(Some("GNOME"), false));
+        assert!(!tiling_session(Some("KDE"), false));
+        assert!(!tiling_session(Some("ubuntu:GNOME"), false));
+        assert!(!tiling_session(None, false));
     }
 }

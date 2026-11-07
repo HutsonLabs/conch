@@ -26,6 +26,8 @@ mod crash;
 mod hang;
 #[cfg(target_os = "linux")]
 mod desktop_chrome;
+#[cfg(any(target_os = "linux", test))]
+mod omarchy;
 mod disclaim;
 mod fonts;
 #[cfg(desktop)]
@@ -2978,6 +2980,8 @@ pub fn run() {
             app.manage(config::ConfigState::default());
             #[cfg(desktop)]
             config::watch(app.handle());
+            #[cfg(target_os = "linux")]
+            omarchy::watch(app.handle());
             app.manage(ssh::SshManager::default());
             app.manage(ports::PortForwards::default());
             // SSH workspaces' hut-server sessions, made by their first command.
@@ -3081,6 +3085,8 @@ pub fn run() {
             open_new_window,
             #[cfg(target_os = "linux")]
             desktop_chrome::desktop_chrome,
+            #[cfg(target_os = "linux")]
+            omarchy::omarchy_theme,
             #[cfg(target_os = "macos")]
             reduce_transparency::os_reduce_transparency,
             #[cfg(target_os = "ios")]
