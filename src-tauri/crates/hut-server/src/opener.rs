@@ -28,7 +28,10 @@
 // with `SUPERSEDED` on its stdin connection, the one socket the daemon
 // otherwise never writes to, and exits `ProxyExit::Superseded`. The opener
 // carries the client's id (`proxy --client`) too, which the daemon records
-// with the generation for fresh proxies to check (`attempt`).
+// with the generation for fresh proxies to check (`attempt`), and whether
+// the proxy is a fresh connect: one that attaches to a daemon shared with
+// other clients (#54) starts a new session of its client there, where a
+// `--reconnect` resumes the one it has.
 //
 // The opener is internal to hut-server: the proxy and the daemon are always
 // the same binary (the proxy only ever runs the daemon it ships with), so
@@ -39,8 +42,8 @@ use std::io::Read;
 use crate::attempt::ClientId;
 
 /// What every opener starts with: "hut" and the opener format's version
-/// (3: the generation and the client's id follow the token).
-pub const MAGIC: [u8; 4] = *b"hut\x03";
+/// (4: the generation, the client's id and the fresh flag follow the token).
+pub const MAGIC: [u8; 4] = *b"hut\x04";
 
 /// Random bytes per proxy.
 pub const TOKEN_LEN: usize = 16;
@@ -51,8 +54,11 @@ pub const GENERATION_LEN: usize = 8;
 /// The client id's bytes (a little-endian `u64`).
 pub const CLIENT_LEN: usize = 8;
 
+/// The fresh flag's byte (1 for a fresh connect, else 0).
+pub const FRESH_LEN: usize = 1;
+
 /// Bytes a proxy writes first on each of its connections.
-pub const LEN: usize = MAGIC.len() + TOKEN_LEN + GENERATION_LEN + CLIENT_LEN;
+pub const LEN: usize = MAGIC.len() + TOKEN_LEN + GENERATION_LEN + CLIENT_LEN + FRESH_LEN;
 
 /// What the daemon writes on a refused proxy's stdin connection before
 /// closing it: a newer attempt holds the daemon.
@@ -81,11 +87,15 @@ pub struct Attempt {
     pub generation: u64,
     /// The client's id (`proxy --client`), 0 if none was given.
     pub client: ClientId,
+    /// A fresh connect (no `proxy --reconnect`): the client starts a new
+    /// session, so the daemon drops whatever session it had for the client.
+    pub fresh: bool,
 }
 
 /// Where the generation and the client id start.
 const GENERATION_AT: usize = MAGIC.len() + TOKEN_LEN;
 const CLIENT_AT: usize = GENERATION_AT + GENERATION_LEN;
+const FRESH_AT: usize = CLIENT_AT + CLIENT_LEN;
 
 /// The opener carrying `token` and `attempt`.
 pub fn encode(token: &Token, attempt: Attempt) -> [u8; LEN] {
@@ -93,7 +103,8 @@ pub fn encode(token: &Token, attempt: Attempt) -> [u8; LEN] {
     out[..MAGIC.len()].copy_from_slice(&MAGIC);
     out[MAGIC.len()..GENERATION_AT].copy_from_slice(token);
     out[GENERATION_AT..CLIENT_AT].copy_from_slice(&attempt.generation.to_le_bytes());
-    out[CLIENT_AT..].copy_from_slice(&attempt.client.to_le_bytes());
+    out[CLIENT_AT..FRESH_AT].copy_from_slice(&attempt.client.to_le_bytes());
+    out[FRESH_AT] = u8::from(attempt.fresh);
     out
 }
 
@@ -105,7 +116,12 @@ pub fn parse(bytes: &[u8; LEN]) -> Option<(Token, Attempt)> {
     let mut token = [0u8; TOKEN_LEN];
     token.copy_from_slice(&bytes[MAGIC.len()..GENERATION_AT]);
     let u64_at = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().expect("8 bytes"));
-    Some((token, Attempt { generation: u64_at(GENERATION_AT), client: u64_at(CLIENT_AT) }))
+    let fresh = match bytes[FRESH_AT] {
+        0 => false,
+        1 => true,
+        _ => return None,
+    };
+    Some((token, Attempt { generation: u64_at(GENERATION_AT), client: u64_at(CLIENT_AT), fresh }))
 }
 
 #[cfg(test)]
@@ -115,15 +131,18 @@ mod tests {
     #[test]
     fn an_opener_round_trips_its_token_and_attempt() {
         let token = new_token();
-        for attempt in [Attempt { generation: 0, client: 0 }, Attempt { generation: u64::MAX - 1, client: 0xfeed_beef }] {
+        for attempt in [
+            Attempt { generation: 0, client: 0, fresh: false },
+            Attempt { generation: u64::MAX - 1, client: 0xfeed_beef, fresh: true },
+        ] {
             assert_eq!(parse(&encode(&token, attempt)), Some((token, attempt)));
         }
     }
 
     #[test]
     fn the_previous_scheme_is_refused() {
-        let mut old = encode(&new_token(), Attempt { generation: 7, client: 1 });
-        old[3] = 2;
+        let mut old = encode(&new_token(), Attempt { generation: 7, client: 1, fresh: false });
+        old[3] = 3;
         assert_eq!(parse(&old), None);
     }
 }

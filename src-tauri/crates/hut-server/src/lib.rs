@@ -10,7 +10,8 @@
 // the sockets, pid file, and log live; `pid_file` is the locked pid file that
 // says whether a daemon is alive; `log` is the rotating server log that is
 // also streamed to the client over the stderr socket; `attempt` records
-// which client attempt the daemon last accepted; `opener` is how the
+// which client attempts the daemon accepted, per client it holds a session
+// for, and `status` prints that with the daemon's pid; `opener` is how the
 // daemon tells one proxy's three connections from another's. `hold` is a
 // shell holder process (`hut-server hold`), and `holders` is where holders
 // live and how anyone finds, lists, reaps or starts them. `attach` bridges
@@ -27,6 +28,7 @@ pub mod opener;
 pub mod paths;
 pub mod pid_file;
 pub mod proxy;
+pub mod status;
 pub mod term;
 
 use std::time::Duration;

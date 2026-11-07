@@ -603,7 +603,7 @@ pub fn socket_with_generation(path: &Path, token: &hut_server::opener::Token, ge
 /// `socket_with` for client `client`'s attempt `generation`.
 pub fn socket_as(path: &Path, token: &hut_server::opener::Token, generation: u64, client: u64) -> UnixStream {
     let mut s = UnixStream::connect(path).unwrap_or_else(|e| panic!("connect {}: {e}", path.display()));
-    let attempt = hut_server::opener::Attempt { generation, client };
+    let attempt = hut_server::opener::Attempt { generation, client, fresh: false };
     s.write_all(&hut_server::opener::encode(token, attempt)).expect("write the opener");
     s
 }

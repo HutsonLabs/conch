@@ -511,6 +511,9 @@ fn remote_doctor(host: &str, opts: &RemoteOpts, json: bool) -> Result<(), String
         if let Some(holders) = report.holders_text() {
             println!("{:<10} {holders}", "holders");
         }
+        if let Some(daemon) = report.daemon_text() {
+            println!("{:<10} {daemon}", "daemon");
+        }
     }
     if report.ok {
         Ok(())

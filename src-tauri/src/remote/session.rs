@@ -307,6 +307,9 @@ fn doctor_text(report: &super::doctor::Report) -> String {
     if let Some(holders) = report.holders_text() {
         out.push_str(&format!("{:<10} {holders}\n", "holders"));
     }
+    if let Some(daemon) = report.daemon_text() {
+        out.push_str(&format!("{:<10} {daemon}\n", "daemon"));
+    }
     out
 }
 
@@ -771,7 +774,8 @@ impl Sessions {
     /// `retry`, or by its variant name, `Retry`) for `conn`: `Retry` starts
     /// a new round of attempts (replacing a first connect in flight,
     /// dropping a `Connected` link), `RestartServer` (`restart_server`)
-    /// replaces the daemon with a fresh one, `ReinstallServer` and
+    /// replaces the daemon with a fresh one (or, while another client holds
+    /// a session in it, only our session: #54), `ReinstallServer` and
     /// `UploadInsteadOfDownload` do too after discarding the verified binary
     /// (the latter installing by upload from then on), `ShowServerLog`
     /// answers the daemon's log lines, `CopyDiagnostics` the doctor report,
@@ -2084,77 +2088,34 @@ pub fn conn_json(conn: &SshConn) -> Value {
 /// up to 30 bytes long. 36^7 names are plenty for one user's hosts.
 const IDENTIFIER_LEN: usize = 7;
 
-/// The `--identifier` of `conn`'s workspace daemon: stable for the anchor
-/// and this app install, distinct between anchors and between installs, and
-/// short and plain enough for a socket path (Zed's per-workspace
-/// `workspace-<id>`, shortened as [`IDENTIFIER_LEN`] explains). Per install
-/// because a fresh connect kills whatever daemon holds the identifier: two
-/// Macs (or a dev and a release build) on one user@host must each have
-/// their own.
+/// The `--identifier` of `conn`'s workspace daemon: one per host account ×
+/// app version (#54), short and plain enough for a socket path (Zed's
+/// per-workspace `workspace-<id>`, shortened as [`IDENTIFIER_LEN`]
+/// explains). Every app of this version opening the anchor, a Mac and an
+/// iPad alike, names the same daemon, and a fresh connect attaches to it
+/// while it holds another client's session rather than killing it
+/// (`hut-server proxy`). Another version is another daemon, as the server
+/// installed for it is another binary. A dev build is a version of its own,
+/// so it never shares a release build's daemon.
 pub fn identifier(conn: &SshConn) -> String {
-    identifier_for(&install_id(), conn)
+    identifier_for(&server_build(), conn)
 }
 
-/// [`identifier`] for the install `install`.
-fn identifier_for(install: &str, conn: &SshConn) -> String {
-    short_name(&format!("{install}\0{}", conn.key()))
+/// [`identifier`] for the server build `build` ([`server_build`]).
+fn identifier_for(build: &str, conn: &SshConn) -> String {
+    short_name(&format!("{build}\0{}", conn.key()))
 }
 
-/// This app install's id: random, minted on first use and kept in
-/// `~/.term.hut/remote/` (a dev build keeps its own), so a restarted app
-/// finds the daemons it left running. Without a home to keep it in, the
-/// process gets one of its own, which only costs a restart of its daemons.
-#[cfg(not(test))]
-fn install_id() -> String {
-    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    ID.get_or_init(|| {
-        let dir = std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".term.hut/remote"));
-        match dir.map(|dir| install_id_at(&dir)) {
-            Some(Ok(id)) => id,
-            other => {
-                if let Some(Err(e)) = other {
-                    tracing::warn!(error = %e, "keeping this install's id failed: its daemons last this run only");
-                }
-                random_hex().unwrap_or_else(|_| format!("pid-{}", std::process::id()))
-            }
-        }
-    })
-    .clone()
-}
-
-/// Unit tests never read the user's home.
-#[cfg(test)]
-fn install_id() -> String {
-    "test-install".to_string()
-}
-
-/// The install id kept in `dir` (created 0700 if need be), minting one.
-fn install_id_at(dir: &Path) -> Result<String, String> {
-    use std::os::unix::fs::PermissionsExt;
-    let file = dir.join(if cfg!(debug_assertions) { "install-id-dev" } else { "install-id" });
-    if let Ok(text) = std::fs::read_to_string(&file) {
-        let id = text.trim();
-        if id.len() >= 16 && id.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Ok(id.to_string());
-        }
+/// The server this app installs, `hut-server-{channel}-{version}`, with
+/// `-dev` for a debug build.
+fn server_build() -> String {
+    let manifest = hut_proto::manifest::embedded();
+    let name = hut_proto::install::binary_name(manifest.channel, &manifest.version);
+    if cfg!(debug_assertions) {
+        format!("{name}-dev")
+    } else {
+        name
     }
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
-    let id = random_hex()?;
-    // Written whole, then renamed into place: a torn write never leaves a
-    // short id that a later run would take.
-    let tmp = dir.join(format!(".install-id.{}", std::process::id()));
-    std::fs::write(&tmp, &id).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &file).map_err(|e| format!("{}: {e}", file.display()))?;
-    Ok(id)
-}
-
-/// 16 random bytes as hex.
-fn random_hex() -> Result<String, String> {
-    use std::io::Read;
-    let mut bytes = [0u8; 16];
-    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).map_err(|e| format!("/dev/urandom: {e}"))?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// The identifier of `conn`'s daemon when every session runs the local
@@ -2420,23 +2381,20 @@ mod tests {
         }
     }
 
-    /// Two app installs (two Macs, or a dev and a release build) opening
-    /// the same user@host must not share a daemon: each fresh connect kills
-    /// whatever daemon holds the identifier. So the identifier is this
-    /// install's as well as the anchor's, and the install's id is kept, so a
-    /// restarted app finds the daemon it left.
+    /// #54: the daemon is per host account × version. Two apps of one
+    /// version (a Mac and an iPad) opening the same anchor name one daemon;
+    /// another version, or a dev build, names another.
     #[test]
-    fn identifiers_are_per_install_and_the_install_id_is_kept() {
+    fn identifiers_are_per_account_and_version() {
         let a = conn("box");
-        assert_ne!(identifier_for("install-a", &a), identifier_for("install-b", &a), "two installs, two daemons");
-        assert_eq!(identifier_for("install-a", &a), identifier_for("install-a", &conn("box")), "stable");
-        let root = std::env::temp_dir().join(format!("hut-install-id-{}", std::process::id()));
-        let (dir, other) = (root.join("a"), root.join("b"));
-        let first = install_id_at(&dir).expect("minted");
-        assert!(first.len() >= 16, "random enough: {first:?}");
-        assert_eq!(install_id_at(&dir).unwrap(), first, "kept across runs");
-        assert_ne!(install_id_at(&other).unwrap(), first, "another install gets its own");
-        let _ = std::fs::remove_dir_all(&root);
+        let v1 = "hut-server-stable-26.11.5";
+        assert_eq!(identifier_for(v1, &a), identifier_for(v1, &conn("box")), "two apps of one version share");
+        assert_ne!(identifier_for(v1, &a), identifier_for("hut-server-stable-26.11.6", &a), "versions don't");
+        assert_ne!(identifier_for(v1, &a), identifier_for("hut-server-stable-26.11.5-dev", &a), "nor a dev build");
+        let me = SshConn { host: "box".into(), user: Some("me".into()), port: None };
+        assert_ne!(identifier_for(v1, &a), identifier_for(v1, &me), "another account doesn't");
+        assert_eq!(identifier(&a), identifier_for(&server_build(), &a), "this app's own version");
+        assert!(server_build().contains(&hut_proto::manifest::embedded().version));
     }
 
     // ---- one session per conn (T3.2) -----------------------------------------

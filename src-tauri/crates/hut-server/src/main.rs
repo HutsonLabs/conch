@@ -4,7 +4,8 @@
 // The client installs it at ~/.hut_server/hut-server-{channel}-{version} and
 // reaches it through `proxy`, which each connection spawns: a fresh connect
 // starts a `run` daemon for the identifier, `--reconnect` reattaches to the
-// one already running. The daemon owns the project state (fs, search, git,
+// one already running, and `status` says whether one runs and whom it
+// serves. The daemon owns the project state (fs, search, git,
 // watch, lsp, agents via hut-core) and outlives dropped connections
 // until it has been idle for 10 minutes. `version` lets the installer check
 // for the exact version match Zed requires. `hold` runs one shell's holder
@@ -57,6 +58,15 @@ enum Cmd {
         /// attempt is a newer one of the same client.
         #[arg(long, value_parser = hut_server::attempt::parse_client, default_value = "0")]
         client: u64,
+    },
+    /// Say whether the daemon for `identifier` is running, its pid, and the
+    /// clients it holds a session for.
+    Status {
+        #[arg(long)]
+        identifier: String,
+        /// Print a JSON object instead of a line of text.
+        #[arg(long)]
+        json: bool,
     },
     /// Hold one shell: own its PTY, keep its numbered output and screen,
     /// and serve holder protocol v1 on `holders/<pane>.sock` until it exits.
@@ -168,8 +178,9 @@ fn main() -> ExitCode {
                 stderr_socket,
             })
         }
+        Cmd::Status { identifier, json } => hut_server::status::run(&identifier, json),
         Cmd::Proxy { identifier, reconnect, generation, client } => {
-            hut_server::proxy::run(&identifier, reconnect, hut_server::opener::Attempt { generation, client })
+            hut_server::proxy::run(&identifier, reconnect, hut_server::opener::Attempt { generation, client, fresh: !reconnect })
         }
     }
 }

@@ -492,20 +492,22 @@ fn a_late_fresh_proxy_of_an_older_attempt_leaves_the_daemon_alone() {
     assert!(live.child.try_wait().unwrap().is_none(), "the live proxy is still running");
 }
 
-/// Another client's fresh connect (a restarted app has a new id) replaces
-/// the daemon whatever its generation: nobody is locked out by a record.
+/// Another client's fresh connect (an iPad, or a restarted app with a new
+/// id) attaches to the daemon whatever its generation (#54): nobody is
+/// locked out by a record, and nobody's session is killed by another's.
 #[test]
-fn a_fresh_proxy_of_another_client_still_replaces_the_daemon() {
+fn a_fresh_proxy_of_another_client_attaches_to_the_daemon() {
     let home = Home::new();
-    let (_s, mut live, daemon) = live_on_attempt_3(&home);
+    let (mut s, mut live, daemon) = live_on_attempt_3(&home);
 
     let mut other = Proxy::spawn_attempt(&home, "ws", false, Some(1), Some("bb"));
     let mut s2 = Session::new();
     handshake(&mut other.link, &mut s2);
-    assert!(wait_dead(daemon, WAIT), "the old daemon was replaced");
-    assert_ne!(home.daemon_pid("ws"), daemon);
-    assert_eq!(live.exit_code(WAIT), Some(ProxyExit::ServerNotRunning.code()));
+    assert_eq!(home.daemon_pid("ws"), daemon, "the same daemon");
+    assert!(pid_alive(daemon));
     ping_ok(&mut other.link, &mut s2);
+    ping_ok(&mut live.link, &mut s);
+    assert!(live.child.try_wait().unwrap().is_none(), "the live proxy is still running");
 }
 
 /// The same client's fresh connect at the recorded generation or above (a

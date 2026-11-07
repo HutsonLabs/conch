@@ -51,6 +51,12 @@
 // client's live one. Each client's highest accepted generation is also
 // written beside the pid file (`attempt`), where a fresh proxy, which kills
 // the daemon instead of connecting to it, checks it is not such a stray too.
+// That record names only the clients the daemon holds a session for, and a
+// fresh proxy that finds another client there attaches instead of killing
+// (#54: one daemon per host account × version, shared by a Mac and an
+// iPad). Its opener says it is fresh, so its client's old session, if the
+// daemon still holds one, ends and a new one starts: the client numbers a
+// fresh session's messages from 1 again.
 //
 // Each served command runs on its own thread (`handlers`), as Zed runs each
 // request as its own task: a 60 s `git push` must not hold up the heartbeat
@@ -427,6 +433,8 @@ struct Listeners {
     /// Where the attempt each accepted proxy belongs to is recorded
     /// (`attempt`).
     record: PathBuf,
+    /// What the record last said, so it is only rewritten on a change.
+    recorded: RefCell<Option<Vec<(ClientId, u64)>>>,
     matching: RefCell<Matching>,
 }
 
@@ -439,6 +447,8 @@ struct Connection {
     rank: Rank,
     /// Its client's id, from the opener.
     client: ClientId,
+    /// A fresh connect's: the client starts a new session (`opener`).
+    fresh: bool,
 }
 
 /// How new a proxy is: its client's attempt generation first, then when the
@@ -480,6 +490,8 @@ struct Partial {
     generation: u64,
     /// Its client's id, from the opener.
     client: ClientId,
+    /// Whether it is a fresh connect, from the opener.
+    fresh: bool,
     /// When its first connection was accepted; the rest must follow within
     /// `PAIR_WAIT` of it.
     since: Instant,
@@ -515,7 +527,12 @@ impl Listeners {
         for l in &sockets {
             l.set_nonblocking(true)?;
         }
-        Ok(Self { sockets, record: attempt::file_for(&args.pid_file), matching: RefCell::default() })
+        Ok(Self {
+            sockets,
+            record: attempt::file_for(&args.pid_file),
+            recorded: RefCell::default(),
+            matching: RefCell::default(),
+        })
     }
 
     /// Accept everything waiting, read what openers have arrived, drop
@@ -535,8 +552,7 @@ impl Listeners {
         if matching.backoff_until.is_some_and(|until| Instant::now() < until) {
             matching.read_openers();
             matching.expire(Instant::now());
-            let conns = matching.take_newest(than);
-            return Ok(self.recorded(&matching, conns));
+            return Ok(matching.take_newest(than));
         }
         matching.backoff_until = None;
         'sockets: for (which, listener) in self.sockets.iter().enumerate() {
@@ -563,20 +579,29 @@ impl Listeners {
         }
         matching.read_openers();
         matching.expire(Instant::now());
-        let conns = matching.take_newest(than);
-        Ok(self.recorded(&matching, conns))
+        Ok(matching.take_newest(than))
     }
 
-    /// Record the attempts just-accepted proxies belong to, for a late
-    /// fresh proxy of an older one to find (`attempt`). It only ever names
-    /// each client's highest generation accepted: nothing lower is.
-    fn recorded(&self, matching: &Matching, conns: Vec<Connection>) -> Vec<Connection> {
-        if !conns.is_empty() {
-            if let Err(e) = attempt::write(&self.record, &matching.accepted) {
-                log(Level::Warn, format_args!("recording the accepted attempt in {} failed: {e}", self.record.display()));
-            }
+    /// Record the clients the daemon holds a session for (`live`), each with
+    /// its highest generation accepted, for a fresh proxy to find
+    /// (`attempt`): a late one of an older attempt leaves the daemon alone,
+    /// and another client's attaches instead of killing it. Rewritten only
+    /// when it changes: a client accepted, a newer attempt, a session
+    /// forgotten.
+    fn record(&self, live: &[ClientId]) {
+        let matching = self.matching.borrow();
+        let mut now: Vec<(ClientId, u64)> =
+            matching.accepted.iter().filter(|(c, _)| live.contains(c)).map(|(c, g)| (*c, *g)).collect();
+        now.sort();
+        let mut recorded = self.recorded.borrow_mut();
+        if recorded.as_ref() == Some(&now) {
+            return;
         }
-        conns
+        let accepted: HashMap<ClientId, u64> = now.iter().copied().collect();
+        match attempt::write(&self.record, &accepted) {
+            Ok(()) => *recorded = Some(now),
+            Err(e) => log(Level::Warn, format_args!("recording the accepted attempt in {} failed: {e}", self.record.display())),
+        }
     }
 
     /// Sleep until a socket has a connection waiting, a greeting has bytes,
@@ -668,16 +693,18 @@ impl Matching {
     /// File a greeting with a whole opener under its proxy's token.
     fn file(&mut self, g: Greeting) {
         let which = STREAMS[g.which];
-        let Some((token, opener::Attempt { generation, client })) = opener::parse(&g.read) else {
+        let Some((token, opener::Attempt { generation, client, fresh })) = opener::parse(&g.read) else {
             log(
                 Level::Warn,
                 format_args!("a {which} connection didn't start with an opener (another build's proxy?); dropped it"),
             );
             return;
         };
-        let partial =
-            self.partial.entry(token).or_insert_with(|| Partial { streams: Default::default(), generation, client, since: g.since });
-        if (partial.generation, partial.client) != (generation, client) {
+        let partial = self
+            .partial
+            .entry(token)
+            .or_insert_with(|| Partial { streams: Default::default(), generation, client, fresh, since: g.since });
+        if (partial.generation, partial.client, partial.fresh) != (generation, client, fresh) {
             log(Level::Warn, format_args!("a {which} connection whose attempt differs from its token's; dropped it"));
             return;
         }
@@ -762,7 +789,8 @@ impl Matching {
                 log(Level::Warn, format_args!("a client's connection can't be made blocking; dropped it: {e}"));
                 continue;
             }
-            conns.push(Connection { stdin, stdout, stderr, rank: (partial.generation, partial.since), client: partial.client });
+            let rank = (partial.generation, partial.since);
+            conns.push(Connection { stdin, stdout, stderr, rank, client: partial.client, fresh: partial.fresh });
         }
         conns
     }
@@ -893,6 +921,16 @@ impl Shared {
         // The clients' lock is held throughout, so a session that expires
         // can't miss a connection handed to it.
         let mut clients = lock(&self.clients);
+        if conn.fresh {
+            // A fresh connect is a new session of the client (#54: it found
+            // the daemon shared and attached). The old one ends, its
+            // connection and its buffer with it, and the replies its
+            // commands still owe go nowhere: they answer another session's ids.
+            if let Some(old) = clients.remove(&conn.client) {
+                old.retire();
+                log(Level::Info, format_args!("client {:x} started a new session; ended its old one", conn.client));
+            }
+        }
         let slot = clients.entry(conn.client).or_insert_with(|| self.start_client(conn.client)).clone();
         let mut handoff = lock(&slot.handoff);
         handoff.rank = Some(conn.rank);
@@ -912,6 +950,7 @@ impl Shared {
             queued: AtomicUsize::new(0),
             dropped: AtomicU64::new(0),
             behind: AtomicBool::new(false),
+            retired: AtomicBool::new(false),
             handoff: Mutex::default(),
         });
         let session = ClientSession {
@@ -941,6 +980,8 @@ fn serve_clients(shared: &Arc<Shared>, listeners: &Listeners) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         }
+        let live: Vec<ClientId> = lock(&shared.clients).keys().copied().collect();
+        listeners.record(&live);
         let idle_for = shared.presence.idle_for();
         if idle_for.is_some_and(|d| d >= shared.idle) {
             log(Level::Info, format_args!("no connection for {:?}, exiting", shared.idle));
@@ -1023,6 +1064,8 @@ struct Slot {
     /// More than the backlog limit was waiting: events are refused until
     /// the client's thread has dropped its connection and drained.
     behind: AtomicBool,
+    /// The client started a new session (a fresh connect): this one ends.
+    retired: AtomicBool,
     handoff: Mutex<Handoff>,
 }
 
@@ -1068,6 +1111,18 @@ impl Slot {
     fn behind(&self) -> bool {
         self.behind.load(Ordering::SeqCst)
     }
+
+    /// End this session: its thread drops its connection (and any waiting
+    /// one) and exits.
+    fn retire(&self) {
+        self.retired.store(true, Ordering::SeqCst);
+        drop(lock(&self.handoff).newer.take());
+        let _ = self.sender.send(Input::Wake);
+    }
+
+    fn retired(&self) -> bool {
+        self.retired.load(Ordering::SeqCst)
+    }
 }
 
 /// What outlives a client's connection: its replay buffer (our unacked sends
@@ -1106,6 +1161,8 @@ enum Stop {
     /// The client resumed another session (its flush named one that isn't
     /// ours); it was told, and is dropped.
     Refused,
+    /// The client started a new session while the write was blocked.
+    Retired,
 }
 
 /// What a client's thread waits for: a connection's frames (tagged with its
@@ -1132,6 +1189,9 @@ impl ClientSession {
         while let Some(mut conn) = self.await_connection() {
             loop {
                 let newer = self.serve(conn);
+                if self.slot.retired() {
+                    return;
+                }
                 // However briefly, nothing is attached now: what piled up
                 // behind the last connection (a stalled one's backlog,
                 // before a takeover) is held to the budget before the next
@@ -1153,13 +1213,19 @@ impl ClientSession {
         let since = Instant::now();
         loop {
             self.absorb_detached();
+            if self.slot.retired() {
+                return None;
+            }
             if let Some(conn) = self.slot.take_newer() {
                 return Some(conn);
             }
             if since.elapsed() >= self.shared.idle {
                 let mut clients = lock(&self.shared.clients);
                 if lock(&self.slot.handoff).newer.is_none() {
-                    clients.remove(&self.client);
+                    // Ours, not a newer session of the client's.
+                    if clients.get(&self.client).is_some_and(|s| Arc::ptr_eq(s, &self.slot)) {
+                        clients.remove(&self.client);
+                    }
                     log(Level::Info, format_args!("client {:x} gone for {:?}; forgot its session", self.client, self.shared.idle));
                     return None;
                 }
@@ -1237,6 +1303,10 @@ impl ClientSession {
             if let Some(newer) = self.slot.take_newer() {
                 break Some(newer);
             }
+            if self.slot.retired() {
+                log(Level::Info, "the client started a new session; dropped this one's connection");
+                break None;
+            }
             if self.slot.behind() {
                 log(Level::Warn, "the client fell behind (too many events waiting for it); dropped it");
                 break None;
@@ -1278,7 +1348,7 @@ impl ClientSession {
                     break None;
                 }
                 Err(Stop::Replaced(newer)) => break Some(newer),
-                Err(Stop::Refused) => break None,
+                Err(Stop::Refused | Stop::Retired) => break None,
             }
         };
         // Stops the reader thread if we ended the connection first, and lets
@@ -1455,6 +1525,9 @@ impl Out<'_> {
                     }
                     if self.slot.behind() {
                         return Err(Stop::Behind);
+                    }
+                    if self.slot.retired() {
+                        return Err(Stop::Retired);
                     }
                     if progress.elapsed() >= STALL_LIMIT {
                         return Err(Stop::Stalled);

@@ -11,14 +11,19 @@
 // proxy's own client with a higher generation, the proxy is a stale attempt
 // and exits `ProxyExit::Superseded` instead, leaving the daemon alone.
 //
-// In every other case a fresh connect replaces the daemon as it always has:
-// another client (a restarted app gets a new id, so it is never blocked), a
-// proxy without a client id, no file or an unreadable one, or a dead daemon.
+// The same file says whom the daemon serves (#54): one daemon per host
+// account × version is shared by every client of that version, so a fresh
+// proxy that finds a live daemon whose record names any other client
+// attaches to it instead of killing it (`others`), and only replaces a
+// daemon no one but its own client holds a session in, as it always has
+// (no file, an unreadable one, or one naming only this client).
 //
-// The daemon serves many clients (#53), each with its own generations, so
-// the file has a line per client it has accepted, `<client as 16 hex
-// digits> <generation>`, its highest generation. It is written to a
-// temporary name and renamed into place so a reader never sees half of it.
+// The file has a line per client the daemon holds a session for, `<client
+// as 16 hex digits> <generation>`, its highest generation accepted. A
+// client whose session the daemon has forgotten (detached for the idle
+// timeout) loses its line, so it no longer holds the daemon. It is written
+// to a temporary name and renamed into place so a reader never sees half
+// of it.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -31,7 +36,8 @@ pub fn file_for(pid_file: &Path) -> PathBuf {
     pid_file.with_file_name("attempt")
 }
 
-/// Record the highest generation accepted of each client.
+/// Record the highest generation accepted of each client the daemon holds
+/// a session for.
 pub fn write(path: &Path, accepted: &HashMap<ClientId, u64>) -> std::io::Result<()> {
     let staging = path.with_file_name(".attempt.tmp");
     let mut lines: Vec<String> = accepted.iter().map(|(client, generation)| format!("{client:016x} {generation}\n")).collect();
@@ -59,6 +65,13 @@ pub fn read(path: &Path) -> Option<Vec<(ClientId, u64)>> {
 /// proxy without a client id (0) is never stale.
 pub fn superseded(record: Option<&[(ClientId, u64)]>, client: ClientId, generation: u64) -> bool {
     client != 0 && record.is_some_and(|r| r.iter().any(|&(c, g)| c == client && generation < g))
+}
+
+/// Whether the record of a live daemon names a client other than `client`:
+/// someone else holds a session there, so a fresh connect attaches rather
+/// than kill it.
+pub fn others(record: Option<&[(ClientId, u64)]>, client: ClientId) -> bool {
+    record.is_some_and(|r| r.iter().any(|&(c, _)| c != client))
 }
 
 /// Parse `--client`: 1 to 16 hex digits.
@@ -95,5 +108,15 @@ mod tests {
         assert!(!superseded(rec, 6, 1), "another client replaces");
         assert!(!superseded(rec, 0, 1), "no client id replaces");
         assert!(!superseded(None, 5, 1), "no record replaces");
+    }
+
+    #[test]
+    fn any_other_client_in_the_record_holds_the_daemon() {
+        let rec: &[(ClientId, u64)] = &[(5, 10), (7, 3)];
+        assert!(others(Some(rec), 5));
+        assert!(others(Some(rec), 9));
+        assert!(!others(Some(&[(5, 10)]), 5), "only our own session");
+        assert!(others(Some(&[(0, 1)]), 5), "a proxy without an id is someone too");
+        assert!(!others(None, 5), "no record");
     }
 }

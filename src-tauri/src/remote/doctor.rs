@@ -10,7 +10,9 @@
 // `hut-server proxy` over an exec channel (spawn), exchanges `Hello`
 // (handshake), sends one `Ping`, and makes one read request, the way the
 // client's session will. Once install passes it also lists the host's live
-// shell holders per version (the versions prune keeps).
+// shell holders per version (the versions prune keeps), and the workspace's
+// daemon (`hut-server status`): one per host account × version, shared by
+// every app of this version (#54), so it says which clients it serves.
 
 use std::time::Duration;
 
@@ -23,7 +25,7 @@ use hut_proto::proxy_exit::remote_error_for_exit;
 use hut_proto::{ConnectStatus, Envelope, Kind, Remedy, RemoteError, Stage};
 use russh::client::Msg;
 use russh::{Channel, ChannelMsg};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::install::{self, InstallOptions};
 use crate::ssh::{quote_arg as q, Closing, SshConn, SshManager};
@@ -104,6 +106,22 @@ pub struct Report {
     /// The host's live holders per version (what prune keeps), once install
     /// passed; `Err` says why they couldn't be listed.
     pub holders: Option<Result<LiveHolders, String>>,
+    /// The workspace's daemon (`hut-server status`), once install passed;
+    /// `Err` says why it couldn't be asked.
+    pub daemon: Option<Result<DaemonStatus, String>>,
+}
+
+/// `hut-server status --json`: the workspace daemon for this host account
+/// and version, and the clients it holds a session for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DaemonStatus {
+    pub identifier: String,
+    pub running: bool,
+    #[serde(default)]
+    pub pid: Option<u32>,
+    /// Client ids, 16 hex digits each.
+    #[serde(default)]
+    pub clients: Vec<String>,
 }
 
 impl Report {
@@ -126,8 +144,25 @@ impl Report {
         })
     }
 
+    /// The `daemon` line of the text report: `running, pid 4242, 2
+    /// clients (…)`, `not running`, or why it couldn't be asked; `None`
+    /// before install passed.
+    pub fn daemon_text(&self) -> Option<String> {
+        Some(match self.daemon.as_ref()? {
+            Err(why) => format!("unknown ({why})"),
+            Ok(st) if !st.running => format!("{}: not running", st.identifier),
+            Ok(st) => {
+                let pid = st.pid.map(|p| format!(", pid {p}")).unwrap_or_default();
+                let n = st.clients.len();
+                let clients = if n == 1 { "1 client".to_string() } else { format!("{n} clients") };
+                let ids = if n == 0 { String::new() } else { format!(" ({})", st.clients.join(", ")) };
+                format!("{}: running{pid}, {clients}{ids}", st.identifier)
+            }
+        })
+    }
+
     fn new() -> Self {
-        Report { ok: true, checks: Vec::new(), error: None, holders: None }
+        Report { ok: true, checks: Vec::new(), error: None, holders: None, daemon: None }
     }
 
     fn pass(&mut self, check: Check) {
@@ -161,6 +196,12 @@ pub fn run(ssh: &SshManager, conn: &SshConn, opts: &InstallOptions) -> Report {
     }
     report.holders = Some(match ssh.exec(conn, &install::sh(LIVE_HOLDERS_SCRIPT)) {
         Ok((out, _, 0)) => Ok(LiveHolders::parse(&out)),
+        Ok((_, stderr, code)) => Err(format!("exit {code}: {}", stderr.trim())),
+        Err(why) => Err(why),
+    });
+    let status = format!("{} status --identifier {} --json", q(&installed.binary), q(&super::session::identifier(conn)));
+    report.daemon = Some(match ssh.exec(conn, &status) {
+        Ok((out, _, 0)) => serde_json::from_str(out.trim()).map_err(|e| format!("{e}: {}", out.trim())),
         Ok((_, stderr, code)) => Err(format!("exit {code}: {}", stderr.trim())),
         Err(why) => Err(why),
     });
@@ -332,6 +373,25 @@ mod tests {
         assert_eq!(report.holders_text().as_deref(), Some("26.11.3 ×2, 26.11.4 ×1, unknown version ×1"));
         report.holders = Some(Err("exit 1: nope".into()));
         assert_eq!(report.holders_text().as_deref(), Some("unknown (exit 1: nope)"));
+    }
+
+    #[test]
+    fn daemon_text_names_the_shared_daemon_and_its_clients() {
+        let mut report = Report::new();
+        assert_eq!(report.daemon_text(), None);
+        let st = |json: &str| serde_json::from_str::<DaemonStatus>(json).unwrap();
+        report.daemon = Some(Ok(st(r#"{"identifier":"fnkz6il","running":false,"pid":null,"clients":[]}"#)));
+        assert_eq!(report.daemon_text().as_deref(), Some("fnkz6il: not running"));
+        report.daemon =
+            Some(Ok(st(r#"{"identifier":"fnkz6il","running":true,"pid":42,"clients":["00000000000000aa","00000000000000bb"]}"#)));
+        assert_eq!(
+            report.daemon_text().as_deref(),
+            Some("fnkz6il: running, pid 42, 2 clients (00000000000000aa, 00000000000000bb)")
+        );
+        report.daemon = Some(Ok(st(r#"{"identifier":"x","running":true,"pid":7,"clients":["00000000000000aa"]}"#)));
+        assert_eq!(report.daemon_text().as_deref(), Some("x: running, pid 7, 1 client (00000000000000aa)"));
+        report.daemon = Some(Err("exit 2: unknown subcommand".into()));
+        assert_eq!(report.daemon_text().as_deref(), Some("unknown (exit 2: unknown subcommand)"));
     }
 
     /// A check that fails returns early; the proxy channel must be closed on

@@ -4,7 +4,11 @@
 // A fresh connect kills any daemon already running for the identifier,
 // removes its sockets, spawns a new `run` (in its own session, stdio null, so
 // it outlives this proxy and the SSH channel), and polls for the sockets.
-// `--reconnect` attaches to the running daemon instead and fails with
+// Unless that daemon is shared (#54): the identifier is per host account ×
+// version, so a Mac and an iPad reach the same daemon, and one whose record
+// (`attempt`) names a session of any other client is attached to, never
+// killed; the opener's fresh flag has the daemon start a new session of
+// ours there. `--reconnect` attaches to the running daemon instead and fails with
 // `ProxyExit::ServerNotRunning` if there is none. `--generation` is the
 // client's attempt number, passed on to the daemon, which refuses an attempt
 // older than the one it last accepted (`ProxyExit::Superseded`; see `opener`).
@@ -127,34 +131,45 @@ fn proxy(identifier: &str, reconnect: bool, attempt: opener::Attempt) -> (ProxyE
             None => return (ProxyExit::ServerNotRunning, "asked to reconnect, but no server is running".into()),
         }
     } else {
-        if let Some(pid) = existing {
-            if let Some(why) = stale_fresh_connect(&paths, attempt) {
-                return (ProxyExit::Superseded, why);
+        let record = existing.and_then(|_| attempt::read(&attempt::file_for(&paths.pid_file)));
+        match existing {
+            Some(pid) => {
+                if let Some(why) = stale_fresh_connect(record.as_deref(), attempt) {
+                    return (ProxyExit::Superseded, why);
+                }
+                if attempt::others(record.as_deref(), attempt.client) {
+                    // Shared (#54): attach, as a new session of our client.
+                    Daemon { pid, child: None }
+                } else {
+                    if let Err(why) = kill_daemon(pid, &paths) {
+                        return (ProxyExit::KillFailed, why);
+                    }
+                    match spawn_daemon(&paths) {
+                        Ok(daemon) => daemon,
+                        Err(failure) => return failure,
+                    }
+                }
             }
-            if let Err(why) = kill_daemon(pid, &paths) {
-                return (ProxyExit::KillFailed, why);
-            }
-        }
-        match spawn_daemon(&paths) {
-            Ok(daemon) => daemon,
-            Err(failure) => return failure,
+            None => match spawn_daemon(&paths) {
+                Ok(daemon) => daemon,
+                Err(failure) => return failure,
+            },
         }
     };
     relay(&paths, &mut daemon, attempt)
 }
 
 /// Why this fresh connect must leave the live daemon alone, if it must: the
-/// daemon's record names our client with a higher generation, so a newer
+/// daemon's `record` names our client with a higher generation, so a newer
 /// attempt of ours already reached it and this one is a stray the client
-/// abandoned (`attempt`). Anything else, a restarted app's new client id
-/// included, replaces the daemon as ever.
-fn stale_fresh_connect(paths: &ServerPaths, attempt: opener::Attempt) -> Option<String> {
-    let record = attempt::read(&attempt::file_for(&paths.pid_file));
-    let opener::Attempt { generation, client } = attempt;
-    if !attempt::superseded(record.as_deref(), client, generation) {
+/// abandoned (`attempt`). This comes before attaching to a shared daemon:
+/// a stray must not start a session there either.
+fn stale_fresh_connect(record: Option<&[(attempt::ClientId, u64)]>, attempt: opener::Attempt) -> Option<String> {
+    let opener::Attempt { generation, client, .. } = attempt;
+    if !attempt::superseded(record, client, generation) {
         return None;
     }
-    let newer = record.iter().flatten().filter(|(c, _)| *c == client).map(|(_, g)| *g).max().unwrap_or(0);
+    let newer = record.into_iter().flatten().filter(|(c, _)| *c == client).map(|(_, g)| *g).max().unwrap_or(0);
     Some(format!(
         "the server already serves a newer connection attempt (generation {newer}) than this one \
          (generation {generation}); left it running"
