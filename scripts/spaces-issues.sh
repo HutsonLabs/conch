@@ -8,6 +8,7 @@
 #   scripts/spaces-issues.sh close-milestone <milestone>
 #   scripts/spaces-issues.sh list [milestone]                           # number, state, title
 #   scripts/spaces-issues.sh show <number>                              # title and body
+#   scripts/spaces-issues.sh relabel <number> +label -label...          # add/remove labels
 #
 # Auth as scripts/spaces-release.sh: SPACES_TOKEN, else ~/code/.spaces-tok.
 set -euo pipefail
@@ -66,5 +67,18 @@ case "$cmd" in
     api GET "$q" | jq -r '.[] | "#\(.number)\t\(.state)\t\(.milestone.title // "-")\t\(.title)"' | sort -t'#' -k2 -n ;;
   show)
     api GET "/issues/${1:?number}" | jq -r '"#\(.number) \(.title)\n[\(.milestone.title // "-")]\n\n\(.body)"' ;;
-  *) sed -n '2,11p' "$0"; exit 2 ;;
+  relabel)
+    n="${1:?number}"; shift
+    all=$(api GET "/labels?limit=100")
+    for spec in "$@"; do
+      name="${spec:1}"; id=$(jq -r --arg n "$name" '.[] | select(.name == $n) | .id' <<<"$all")
+      [[ -n "$id" ]] || { echo "no label '$name'" >&2; exit 1; }
+      case "$spec" in
+        +*) api POST "/issues/$n/labels" "{\"labels\":[$id]}" >/dev/null ;;
+        -*) api DELETE "/issues/$n/labels/$id" >/dev/null ;;
+        *) echo "label spec must start with + or -: $spec" >&2; exit 2 ;;
+      esac
+    done
+    api GET "/issues/$n" | jq -r '"#\(.number) \([.labels[].name] | join(","))"' ;;
+  *) sed -n '2,12p' "$0"; exit 2 ;;
 esac
