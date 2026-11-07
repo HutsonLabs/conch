@@ -1,0 +1,314 @@
+//! #59: agents on the host drive term.hut panes (docs/hut-server-next.html
+//! §7): `th split/send/read/wait`, run as `hut-server th …`, against real
+//! holders in the test home. Every test's name starts with `ctl_`, so
+//! `cargo test -p hut-server --test ctl` runs them all.
+//!
+//! - With no daemon, `th` talks to the holders (and the layout files)
+//!   directly; with one, through its `ctl.sock`, so a split reaches every
+//!   attached client as `layout.changed`.
+//! - The calling pane is `HUT_PANE` unless `--pane` names one.
+//! - A peer of another uid is refused. No test can connect as another user
+//!   without root, so that one runs the daemon's server in-process with the
+//!   peer-uid seam saying "another uid"; the real lookup is checked to
+//!   report our own uid.
+//!
+//! A `Holders` guard kills every holder (and its shell's group) left in the
+//! home's holders dir, and `Home` kills the daemons, so a failing test
+//! leaves no process behind.
+
+mod support;
+
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::time::{Duration, Instant};
+
+use hut_core::layout::{Changed, Node, Op};
+use hut_server::ctl;
+use hut_server::holders::{self, HoldersDir, SpawnOpts};
+use serde_json::json;
+
+use support::*;
+
+const PROJECT: &str = "/home/u/term.hut";
+const CALLER: &str = "hut_abcd_sh_caller1";
+
+/// Kills every holder left in the home's holders dir on drop.
+struct Holders(HoldersDir);
+
+impl Holders {
+    fn of(home: &Home) -> Holders {
+        Holders(HoldersDir::at(home.data_dir().join("holders")))
+    }
+
+    /// Start `pane`'s holder running `/bin/sh -c script` in `home`.
+    fn spawn(&self, home: &Home, pane: &str, script: &str) {
+        let opts = SpawnOpts {
+            pane: pane.into(),
+            cwd: home.path().to_path_buf(),
+            env: vec![("HOME".into(), home.path().to_string_lossy().into_owned())],
+            argv: vec!["/bin/sh".into(), "-c".into(), script.into()],
+            cols: 80,
+            rows: 24,
+            buffer: None,
+            linger: None,
+        };
+        holders::spawn_with(std::path::Path::new(BIN), &self.0, &opts).expect("a holder");
+    }
+
+    fn live(&self) -> Vec<String> {
+        self.0.list().unwrap_or_default().into_iter().map(|r| r.pane).collect()
+    }
+}
+
+impl Drop for Holders {
+    fn drop(&mut self) {
+        for rec in self.0.list().unwrap_or_default() {
+            unsafe {
+                libc::kill(-(rec.shell_pid as i32), libc::SIGKILL);
+                libc::kill(rec.pid as i32, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+/// `hut-server th <args>` in `home`, as pane `caller` (none: no HUT_PANE).
+fn th(home: &Home, caller: Option<&str>, args: &[&str]) -> Command {
+    let mut cmd = home.command();
+    cmd.arg("th").args(args).env_remove("HUT_PANE");
+    if let Some(p) = caller {
+        cmd.env("HUT_PANE", p);
+    }
+    cmd
+}
+
+fn run(mut cmd: Command) -> Output {
+    cmd.output().expect("run hut-server th")
+}
+
+fn stdout(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+fn stderr(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+/// `th read` of `pane` until it shows `needle`.
+fn shows(home: &Home, pane: &str, needle: &str) -> bool {
+    let mut last = String::new();
+    let ok = wait_until(WAIT, || {
+        last = stdout(&run(th(home, Some(pane), &["read"])));
+        last.contains(needle)
+    });
+    if !ok {
+        eprintln!("pane {pane} never showed {needle:?}; last read:\n{last}");
+    }
+    ok
+}
+
+#[test]
+fn ctl_read_prints_the_calling_panes_screen() {
+    let home = Home::new();
+    let h = Holders::of(&home);
+    h.spawn(&home, CALLER, "echo hello-read; exec sleep 30");
+    assert!(shows(&home, CALLER, "hello-read"));
+
+    // --pane overrides HUT_PANE; --scrollback reaches above the screen.
+    h.spawn(&home, "hut_sh_other1", "i=0; while [ $i -lt 40 ]; do echo line-$i; i=$((i+1)); done; exec sleep 30");
+    let mut screen = String::new();
+    wait_until(WAIT, || {
+        screen = stdout(&run(th(&home, Some(CALLER), &["read", "--pane", "hut_sh_other1"])));
+        screen.contains("line-39")
+    });
+    assert!(screen.contains("line-39") && !screen.contains("line-2\n"), "the screen alone:\n{screen}");
+    let more = stdout(&run(th(&home, Some(CALLER), &["read", "--pane", "hut_sh_other1", "--scrollback", "100"])));
+    assert!(more.contains("line-0\n") && more.contains("line-39"), "with scrollback:\n{more}");
+}
+
+#[test]
+fn ctl_needs_a_pane_and_a_live_holder() {
+    let home = Home::new();
+    let _h = Holders::of(&home);
+    let o = run(th(&home, None, &["read"]));
+    assert_eq!(o.status.code(), Some(ctl::EXIT_USAGE), "{}", stderr(&o));
+    assert!(stderr(&o).contains("HUT_PANE"), "{}", stderr(&o));
+    let o = run(th(&home, Some("hut_sh_nobody"), &["read"]));
+    assert_eq!(o.status.code(), Some(ctl::EXIT_NOT_FOUND), "{}", stderr(&o));
+}
+
+#[test]
+fn ctl_send_types_into_a_pane() {
+    let home = Home::new();
+    let h = Holders::of(&home);
+    h.spawn(&home, CALLER, "exec /bin/sh");
+    let o = run(th(&home, Some(CALLER), &["send", "--enter", "echo sent-$((40+2))"]));
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(shows(&home, CALLER, "sent-42"));
+}
+
+#[test]
+fn ctl_wait_matches_times_out_and_sees_the_shell_go() {
+    let home = Home::new();
+    let h = Holders::of(&home);
+    h.spawn(&home, CALLER, "sleep 0.5; echo done-7; exec sleep 30");
+    let o = run(th(&home, Some(CALLER), &["wait", "--for", r"done-\d", "--timeout", "10"]));
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert_eq!(stdout(&o).trim(), "done-7");
+
+    let start = Instant::now();
+    let o = run(th(&home, Some(CALLER), &["wait", "--for", "never-shown", "--timeout", "0.3"]));
+    assert_eq!(o.status.code(), Some(ctl::EXIT_TIMED_OUT), "{}", stderr(&o));
+    assert!(start.elapsed() < Duration::from_secs(4));
+
+    let o = run(th(&home, Some(CALLER), &["wait", "--for", "(", "--timeout", "1"]));
+    assert_eq!(o.status.code(), Some(ctl::EXIT_USAGE), "a bad regex: {}", stderr(&o));
+
+    // The shell exits before the text shows: the holder goes.
+    h.spawn(&home, "hut_sh_short1", "sleep 0.3; exit 0");
+    let o = run(th(&home, Some("hut_sh_short1"), &["wait", "--for", "never-shown", "--timeout", "20"]));
+    assert_eq!(o.status.code(), Some(ctl::EXIT_HOLDER_GONE), "{}", stderr(&o));
+}
+
+/// The layout files of `home`.
+fn layouts(home: &Home) -> hut_core::layout::Store {
+    hut_core::layout::Store::new(home.data_dir().join("layouts"))
+}
+
+/// Put CALLER in a tab of PROJECT's layout, and its project file beside it
+/// as a remote host keeps it.
+fn lay_out_caller(home: &Home, c: Option<&mut Client>) {
+    let op = json!({ "project": PROJECT, "leaf": { "pane": CALLER } });
+    match c {
+        Some(c) => {
+            c.ok("layout.split", op);
+        }
+        None => {
+            let op: Op = serde_json::from_value(json!({ "op": "split", "leaf": { "pane": CALLER } })).unwrap();
+            layouts(home).apply(PROJECT, op).unwrap();
+        }
+    }
+    let panes = home.path().join(".term-hut/panes");
+    std::fs::create_dir_all(&panes).unwrap();
+    std::fs::write(panes.join(format!("{CALLER}.project")), "term-hut").unwrap();
+}
+
+fn new_pane_of(o: &Output) -> String {
+    let id = stdout(o).trim().to_string();
+    assert!(id.starts_with("hut_abcd_sh_") && id != CALLER, "a new holder id of the caller's install: {id:?}");
+    id
+}
+
+#[test]
+fn ctl_split_through_the_daemon_reaches_every_client() {
+    let home = Home::new();
+    let h = Holders::of(&home);
+    h.spawn(&home, CALLER, "exec sleep 30");
+    let mut mac = Client::connect_as(&home, "ws", "aa", 1);
+    let mut ipad = Client::connect_as(&home, "ws", "bb", 1);
+    lay_out_caller(&home, Some(&mut mac));
+
+    // The daemon listens on ctl.sock: ours alone.
+    let ctl_dir = home.data_dir().join("ctl");
+    let mut socks = Vec::new();
+    wait_until(WAIT, || {
+        socks = std::fs::read_dir(&ctl_dir).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+        !socks.is_empty()
+    });
+    assert_eq!(socks.len(), 1, "{socks:?}");
+    assert!(is_socket(&socks[0]));
+    assert_eq!(mode(&socks[0]) & 0o777, 0o600);
+    assert_eq!(mode(&ctl_dir) & 0o777, 0o700);
+
+    let o = run(th(&home, Some(CALLER), &["split", "--", "echo", "split-ran"]));
+    assert!(o.status.success(), "{}", stderr(&o));
+    let pane = new_pane_of(&o);
+    assert!(h.live().contains(&pane), "the new pane has a holder");
+    assert!(shows(&home, &pane, "split-ran"));
+    let project = std::fs::read_to_string(home.path().join(format!(".term-hut/panes/{pane}.project"))).unwrap();
+    assert_eq!(project, "term-hut", "the new pane is listed under the caller's project");
+
+    for c in [&mut mac, &mut ipad] {
+        c.settle(Duration::from_millis(300));
+        let pushed: Vec<Changed> = c
+            .take_events(|e| e.name == "layout.changed")
+            .into_iter()
+            .map(|e| serde_json::from_value(e.payload).unwrap())
+            .collect();
+        let split = pushed.iter().flat_map(|c| &c.ops).find_map(|ch| match &ch.op {
+            Op::Split(s) if s.leaf == Node::Pane(pane.clone()) => Some(s.clone()),
+            _ => None,
+        });
+        let split = split.unwrap_or_else(|| panic!("no layout.changed for {pane}: {pushed:?}"));
+        assert_eq!(split.target.as_deref(), Some(CALLER), "the caller is split");
+    }
+    let doc = layouts(&home).load(PROJECT).unwrap();
+    assert_eq!(doc.tabs.len(), 1);
+    assert_eq!(doc.leaves(), vec![CALLER, pane.as_str()]);
+}
+
+#[test]
+fn ctl_split_without_a_daemon_writes_the_layout() {
+    let home = Home::new();
+    let h = Holders::of(&home);
+    h.spawn(&home, CALLER, "exec sleep 30");
+    lay_out_caller(&home, None);
+    let o = run(th(&home, Some(CALLER), &["split", "--dir", "col"]));
+    assert!(o.status.success(), "{}", stderr(&o));
+    let pane = new_pane_of(&o);
+    assert!(h.live().contains(&pane));
+    let doc = layouts(&home).load(PROJECT).unwrap();
+    assert_eq!(doc.leaves(), vec![CALLER, pane.as_str()]);
+}
+
+#[test]
+fn ctl_split_refuses_a_pane_in_no_layout() {
+    let home = Home::new();
+    let h = Holders::of(&home);
+    h.spawn(&home, CALLER, "exec sleep 30");
+    let o = run(th(&home, Some(CALLER), &["split"]));
+    assert_eq!(o.status.code(), Some(ctl::EXIT_FAILED), "{}", stderr(&o));
+    assert!(stderr(&o).contains("no project's layout"), "{}", stderr(&o));
+    assert_eq!(h.live(), vec![CALLER.to_string()], "nothing was started");
+
+    // Named, the project gets the pane in a new tab.
+    let o = run(th(&home, Some(CALLER), &["split", "--project", PROJECT]));
+    assert!(o.status.success(), "{}", stderr(&o));
+    let pane = new_pane_of(&o);
+    let doc = layouts(&home).load(PROJECT).unwrap();
+    assert_eq!(doc.leaves(), vec![pane.as_str()]);
+}
+
+#[test]
+fn ctl_refuses_a_peer_of_another_uid() {
+    let home = Home::new();
+    let h = Holders::of(&home);
+    h.spawn(&home, CALLER, "echo hello-uid; exec sleep 30");
+    let dir = HoldersDir::at(home.data_dir().join("holders"));
+    let me = unsafe { libc::geteuid() };
+
+    // The real lookup: a socket pair's peer is us.
+    let (a, _b) = UnixStream::pair().unwrap();
+    assert_eq!(ctl::client_uid(&a).unwrap(), me);
+
+    let sock: PathBuf = home.scratch("ctl").join("t.sock");
+    let ctl = std::sync::Arc::new(ctl::Ctl::direct(dir.clone(), home.path().to_path_buf()));
+    ctl::listen_at(&sock, ctl.clone(), |_| Ok(unsafe { libc::geteuid() } + 1)).unwrap();
+    assert_eq!(std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777, 0o600);
+    let err = ctl::request(&sock, ctl::READ, &json!({ "pane": CALLER })).unwrap_err();
+    assert_eq!(err.exit, ctl::EXIT_FAILED);
+    assert!(err.msg.contains("uid"), "{}", err.msg);
+
+    // The same server with the real lookup answers.
+    let ok_sock = home.scratch("ctl").join("u.sock");
+    ctl::listen_at(&ok_sock, ctl, ctl::client_uid).unwrap();
+    let mut text = String::new();
+    wait_until(WAIT, || {
+        text = ctl::request(&ok_sock, ctl::READ, &json!({ "pane": CALLER }))
+            .map(|v| v["text"].as_str().unwrap_or_default().to_string())
+            .unwrap_or_default();
+        text.contains("hello-uid")
+    });
+    assert!(text.contains("hello-uid"), "{text}");
+}

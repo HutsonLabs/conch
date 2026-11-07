@@ -2474,6 +2474,7 @@ dependencies = [
  "hut-proto",
  "libc",
  "prost",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",

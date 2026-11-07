@@ -16,9 +16,12 @@
 // shell holder process (`hut-server hold`), and `holders` is where holders
 // live and how anyone finds, lists, reaps or starts them. `attach` bridges
 // stdio to one holder (`hut-server attach`) and lists them (`holders`).
+// `ctl` is the daemon's `ctl.sock` and `th split/send/read/wait`, which
+// agents in a pane drive panes with.
 
 pub mod attach;
 pub mod attempt;
+pub mod ctl;
 pub mod daemon;
 pub mod handlers;
 pub mod hold;

@@ -32,6 +32,8 @@ serde_json = "1"
 base64 = "0.22"
 # The holder's screen (hold.rs says why vt100 over alacritty_terminal).
 vt100 = "0.18"
+# `th wait --for <regex>` (ctl.rs); hut-core already builds it.
+regex = "1"
 
 [dev-dependencies]
 # The scripted holder (hut_proto::hold::fake) that attach is tested against.

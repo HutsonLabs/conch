@@ -304,4 +304,9 @@ fn what_launching_review_and_the_cli_use_stays() {
     // `th agent run` spawns through the app's agents module.
     let cli = app_code("src/cli.rs");
     assert!(cli.contains("crate::agents::spawn_with"), "th agent run lost its spawn");
+    // Pane control on the host (#59): `th split/send/read/wait` over ctl.sock.
+    let ctl = code(&root().join("crates/hut-server/src/ctl.rs"));
+    for kept in ["pane.split", "pane.send", "term.read", "term.wait"] {
+        assert!(ctl.contains(&format!("\"{kept}\"")), "ctl.sock stopped answering {kept}");
+    }
 }

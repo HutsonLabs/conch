@@ -11,7 +11,8 @@
 // for the exact version match Zed requires. `hold` runs one shell's holder
 // (hold.rs), which outlives the daemon and any connection; `attach` bridges
 // stdio to one (attach.rs), and `holders` lists them (or prints one's
-// screen).
+// screen). `th` is the pane control agents on the host use (ctl.rs), also
+// run as `th …` through a link named `th`.
 
 use clap::{Parser, Subcommand};
 use std::ffi::OsString;
@@ -142,6 +143,13 @@ enum Cmd {
         #[arg(long, hide = true)]
         dir: Option<PathBuf>,
     },
+    /// Drive panes from a shell in one: `th split|send|read|wait` (ctl.rs),
+    /// through the daemon's ctl.sock when one runs.
+    #[command(disable_help_flag = true)]
+    Th {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<OsString>,
+    },
     /// Print the server version and exit.
     Version,
     /// Claude Code's PermissionRequest hook (hut_core::notch): the request on
@@ -152,7 +160,13 @@ enum Cmd {
 }
 
 fn main() -> ExitCode {
+    // Run through a link named `th`: the verbs are its.
+    let mut argv = std::env::args_os();
+    if argv.next().as_deref().map(std::path::Path::new).and_then(|p| p.file_name()) == Some("th".as_ref()) {
+        return hut_server::ctl::main_from(std::iter::once("th".into()).chain(argv));
+    }
     match Cli::parse().cmd {
+        Cmd::Th { args } => hut_server::ctl::main_from(std::iter::once("th".into()).chain(args)),
         Cmd::Hook => {
             let mut input = String::new();
             let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut input);
