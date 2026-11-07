@@ -11,3 +11,13 @@ prost = "0.14"
 # scripts/build-hut-server.sh.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[features]
+# `hold::fake`: a scripted holder that speaks protocol v1 over a Unix socket,
+# for tests in other crates (`hut-proto = { path = …, features = ["fake"] }`
+# under [dev-dependencies]) until, and alongside, the real `hut-server hold`.
+fake = []
+
+[dev-dependencies]
+# Our own tests use the fake holder too.
+hut-proto = { path = ".", features = ["fake"] }

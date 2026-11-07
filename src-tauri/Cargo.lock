@@ -2450,6 +2450,7 @@ dependencies = [
 name = "hut-proto"
 version = "26.11.4"
 dependencies = [
+ "hut-proto",
  "prost",
  "serde",
  "serde_json",
