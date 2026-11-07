@@ -8,7 +8,8 @@
 // watch, lsp, agents via hut-core) and outlives dropped connections
 // until it has been idle for 10 minutes. `version` lets the installer check
 // for the exact version match Zed requires. `hold` runs one shell's holder
-// (hold.rs), which outlives the daemon and any connection.
+// (hold.rs), which outlives the daemon and any connection; `attach` bridges
+// stdio to one (attach.rs), and `holders` lists them.
 
 use clap::{Parser, Subcommand};
 use std::ffi::OsString;
@@ -85,6 +86,38 @@ enum Cmd {
         #[arg(last = true)]
         argv: Vec<OsString>,
     },
+    /// Bridge this terminal (or any stdio) to pane <PANE>'s holder: paint
+    /// its screen, then pass keys in and output out until the shell exits.
+    /// Type `~.` after Enter to detach (when stdin is a terminal). Exits 0
+    /// when the shell exits, 1 when detached or stdio closed (the shell
+    /// keeps running), 80 if the pane has no holder, 81 if the holder went
+    /// away, 82 on a protocol mismatch.
+    Attach {
+        pane: String,
+        /// Reattach from this output offset, replaying exactly what was
+        /// missed (a snapshot if it has fallen out), instead of painting
+        /// the screen.
+        #[arg(long)]
+        from_seq: Option<u64>,
+        /// The detach key's escape character, or `none`.
+        #[arg(long, short = 'e', default_value = "~", value_parser = parse_escape)]
+        escape: Escape,
+        /// Mark each jump in the output stream with `ESC ] 7707 ; seq=N BEL`,
+        /// so a byte-counting client knows the seq to reattach from.
+        #[arg(long)]
+        seq_marks: bool,
+        #[arg(long, hide = true)]
+        dir: Option<PathBuf>,
+    },
+    /// List live holders: pane, pid, version, attached clients, age, cwd,
+    /// command.
+    Holders {
+        /// Print a JSON array of records instead of a table.
+        #[arg(long)]
+        json: bool,
+        #[arg(long, hide = true)]
+        dir: Option<PathBuf>,
+    },
     /// Print the server version and exit.
     Version,
     /// Claude Code's PermissionRequest hook (hut_core::notch): the request on
@@ -117,6 +150,10 @@ fn main() -> ExitCode {
             let linger = std::time::Duration::from_millis(linger_ms);
             hut_server::hold::run(hut_server::hold::HoldArgs { pane, cwd, env, argv, cols, rows, buffer, linger, dir })
         }
+        Cmd::Attach { pane, from_seq, escape, seq_marks, dir } => {
+            hut_server::attach::run(hut_server::attach::AttachArgs { pane, from_seq, escape: escape.0, seq_marks, dir })
+        }
+        Cmd::Holders { json, dir } => hut_server::attach::list(dir, json),
         Cmd::Version => {
             println!("{}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
@@ -141,5 +178,17 @@ fn parse_env(s: &str) -> Result<(OsString, OsString), String> {
     match s.split_once('=') {
         Some((k, v)) if !k.is_empty() => Ok((k.into(), v.into())),
         _ => Err(format!("expected K=V, got {s:?}")),
+    }
+}
+
+/// `attach --escape`: one ASCII character, or `none`.
+#[derive(Clone)]
+struct Escape(Option<u8>);
+
+fn parse_escape(s: &str) -> Result<Escape, String> {
+    match s.as_bytes() {
+        b"none" => Ok(Escape(None)),
+        [c] if c.is_ascii() => Ok(Escape(Some(*c))),
+        _ => Err(format!("expected one character or `none`, got {s:?}")),
     }
 }

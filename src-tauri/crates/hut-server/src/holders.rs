@@ -9,7 +9,7 @@
 // - `<name>.lock`, a `pid_file` lock it holds for its whole life, so "live"
 //   means "holds the lock", exactly as for the daemon. After the pid line it
 //   holds a JSON `HolderRecord` (pane, pid, shell pid, version, cwd, argv,
-//   start time), so `holders` listings and prune (which must skip any
+//   start time, attached clients), so `holders` listings and prune (which must skip any
 //   version a live holder runs from) need no connection.
 //
 // As in `paths`, a data dir whose socket paths would be too long, or which
@@ -75,6 +75,10 @@ pub struct HolderRecord {
     pub cmd: Vec<String>,
     /// When the holder started, in Unix milliseconds.
     pub started: u64,
+    /// Clients attached right now; the holder rewrites its record as this
+    /// changes. Absent (0) in a record from before it was kept.
+    #[serde(default)]
+    pub attached: u32,
     /// The holder's socket.
     #[serde(skip)]
     pub socket: PathBuf,

@@ -16,6 +16,7 @@
 // a `Duration` since an arbitrary origin: the caller owns the clock, so tests
 // drive it by hand and production passes `Instant::elapsed` of a fixed start.
 
+pub mod attach;
 pub mod caps;
 pub mod codec;
 pub mod dev_build;

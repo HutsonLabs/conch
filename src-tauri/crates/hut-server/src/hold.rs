@@ -163,6 +163,8 @@ struct State {
     exited: Option<i32>,
     conns: HashMap<u64, Conn>,
     next_conn: u64,
+    /// The lock and the record in it, rewritten as `attached` changes.
+    record: Option<(PidLock, HolderRecord)>,
 }
 
 impl State {
@@ -187,6 +189,21 @@ impl State {
     fn drop_conn(&mut self, id: u64) {
         if let Some(c) = self.conns.remove(&id) {
             let _ = c.stream.shutdown(std::net::Shutdown::Both);
+            self.sync_attached();
+        }
+    }
+
+    /// Rewrite the record if the number of attached clients changed, so
+    /// `holders` can list it without connecting.
+    fn sync_attached(&mut self) {
+        let n = self.conns.values().filter(|c| c.attached).count() as u32;
+        if let Some((lock, rec)) = &mut self.record {
+            if rec.attached != n {
+                rec.attached = n;
+                if let Ok(json) = serde_json::to_string(rec) {
+                    let _ = lock.record(&json);
+                }
+            }
         }
     }
 }
@@ -237,7 +254,7 @@ fn start(args: HoldArgs) -> std::io::Result<ExitCode> {
     dir.prepare()?;
     let _ = dir.reap_stale();
     let lock_path = dir.lock_file(&args.pane);
-    let Some(mut pid_lock) = PidLock::acquire(&lock_path)? else {
+    let Some(pid_lock) = PidLock::acquire(&lock_path)? else {
         eprintln!("hut-server hold: pane {} already has a live holder", args.pane);
         return Ok(ExitCode::from(EXIT_PANE_HELD));
     };
@@ -268,6 +285,7 @@ fn start(args: HoldArgs) -> std::io::Result<ExitCode> {
             exited: None,
             conns: HashMap::new(),
             next_conn: 0,
+            record: None,
         }),
         master: Mutex::new(master.try_clone()?),
         shell_pid: child.id(),
@@ -286,9 +304,14 @@ fn start(args: HoldArgs) -> std::io::Result<ExitCode> {
         cwd: holder.start_cwd.clone(),
         cmd: argv,
         started,
+        attached: 0,
         socket: sock_path.clone(),
     };
-    pid_lock.record(&serde_json::to_string(&record).map_err(std::io::Error::other)?)?;
+    {
+        let mut st = lock(&holder.state);
+        let (file, record) = st.record.insert((pid_lock, record));
+        file.record(&serde_json::to_string(record).map_err(std::io::Error::other)?)?;
+    }
 
     let (drained_tx, drained) = mpsc::channel::<()>();
     {
@@ -339,7 +362,8 @@ fn start(args: HoldArgs) -> std::io::Result<ExitCode> {
     while holder.writers.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
-    drop(pid_lock);
+    // Dropping the lock is the last thing: until then the pane is ours.
+    drop(lock(&holder.state).record.take());
     Ok(ExitCode::SUCCESS)
 }
 
@@ -483,6 +507,7 @@ fn serve(mut stream: UnixStream, id: u64, holder: &Holder) {
                 if let Some(c) = st.conns.get_mut(&id) {
                     c.attached = true;
                 }
+                st.sync_attached();
                 for r in replies {
                     st.send(id, r);
                 }

@@ -13,8 +13,10 @@
 // which client attempt the daemon last accepted; `opener` is how the
 // daemon tells one proxy's three connections from another's. `hold` is a
 // shell holder process (`hut-server hold`), and `holders` is where holders
-// live and how anyone finds, lists, reaps or starts them.
+// live and how anyone finds, lists, reaps or starts them. `attach` bridges
+// stdio to one holder (`hut-server attach`) and lists them (`holders`).
 
+pub mod attach;
 pub mod attempt;
 pub mod daemon;
 pub mod handlers;

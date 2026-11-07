@@ -34,6 +34,8 @@ base64 = "0.22"
 vt100 = "0.18"
 
 [dev-dependencies]
+# The scripted holder (hut_proto::hold::fake) that attach is tested against.
+hut-proto = { path = "../hut-proto", features = ["fake"] }
 # kill/getsid/getuid for lifecycle assertions, and temp HOMEs for isolation.
 libc = "0.2"
 # JSON request args and results for the command-dispatch tests.
