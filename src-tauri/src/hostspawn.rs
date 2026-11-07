@@ -52,7 +52,6 @@
 use portable_pty::CommandBuilder;
 
 /// `/usr/bin/flatpak-spawn`, present in every Flatpak runtime.
-#[cfg(target_os = "linux")]
 const FLATPAK_SPAWN: &str = "/usr/bin/flatpak-spawn";
 
 /// Are we running inside a Flatpak sandbox?
@@ -182,44 +181,49 @@ pub fn wrap_command_watched(cmd: std::process::Command) -> std::process::Command
     wrap(cmd, true)
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
 fn wrap(cmd: std::process::Command, watch: bool) -> std::process::Command {
-    #[cfg(target_os = "linux")]
     if under_flatpak() {
-        let mut out = std::process::Command::new(FLATPAK_SPAWN);
-        out.arg("--host");
-        if watch {
-            out.arg("--watch-bus");
-        }
-        if let Some(dir) = cmd.get_current_dir() {
-            let mut flag = std::ffi::OsString::from("--directory=");
-            flag.push(dir);
-            out.arg(flag);
-        }
-        let mut unset = Vec::new();
-        for (k, v) in cmd.get_envs() {
-            match v {
-                Some(v) => {
-                    let mut flag = std::ffi::OsString::from("--env=");
-                    flag.push(k);
-                    flag.push("=");
-                    flag.push(v);
-                    out.arg(flag);
-                }
-                None => unset.push(k.to_os_string()),
-            }
-        }
-        out.arg("--");
-        if !unset.is_empty() {
-            out.arg("env");
-            for k in unset {
-                out.arg("-u").arg(k);
-            }
-        }
-        out.arg(cmd.get_program()).args(cmd.get_args());
-        return out;
+        return host_wrap(cmd, watch);
     }
     cmd
+}
+
+/// The Flatpak arm of `wrap_command` / `wrap_command_watched`, whether or not
+/// this process is in one: `cmd` as `flatpak-spawn --host` runs it. Pure, so
+/// the argv a sandboxed spawn would make is testable anywhere.
+pub fn host_wrap(cmd: std::process::Command, watch: bool) -> std::process::Command {
+    let mut out = std::process::Command::new(FLATPAK_SPAWN);
+    out.arg("--host");
+    if watch {
+        out.arg("--watch-bus");
+    }
+    if let Some(dir) = cmd.get_current_dir() {
+        let mut flag = std::ffi::OsString::from("--directory=");
+        flag.push(dir);
+        out.arg(flag);
+    }
+    let mut unset = Vec::new();
+    for (k, v) in cmd.get_envs() {
+        match v {
+            Some(v) => {
+                let mut flag = std::ffi::OsString::from("--env=");
+                flag.push(k);
+                flag.push("=");
+                flag.push(v);
+                out.arg(flag);
+            }
+            None => unset.push(k.to_os_string()),
+        }
+    }
+    out.arg("--");
+    if !unset.is_empty() {
+        out.arg("env");
+        for k in unset {
+            out.arg("-u").arg(k);
+        }
+    }
+    out.arg(cmd.get_program()).args(cmd.get_args());
+    out
 }
 
 /// The user's login shell **on the host**, when there is a host to ask.

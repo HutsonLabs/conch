@@ -28,6 +28,8 @@ mod hang;
 mod desktop_chrome;
 mod disclaim;
 mod fonts;
+#[cfg(desktop)]
+mod holders;
 mod hostspawn;
 mod ide;
 #[cfg(target_os = "ios")]
@@ -113,8 +115,25 @@ enum PtyKind {
         // hangup() posts the escalation request here (see supervise_child).
         hangup: Arc<HangupControl>,
     },
+    // A local pane in a shell holder (holders.rs), attached over its socket
+    // rather than a PTY of ours.
+    #[cfg(desktop)]
+    Holder(Arc<holders::Attachment>),
     // Remote shell over SSH; the writable half of the russh PTY channel.
     Remote(Arc<ssh::RemotePty>),
+}
+
+impl PtyKind {
+    /// The pane backend this terminal was attached by, which its writes and
+    /// resizes go through whatever `terminal.backend` says now. A plain
+    /// shell's PTY writes as tmux's client's does.
+    fn backend(&self) -> &'static dyn panes::PaneBackend {
+        match self {
+            #[cfg(desktop)]
+            PtyKind::Holder(_) => panes::of(panes::BackendKind::Holder),
+            _ => panes::of(panes::BackendKind::Tmux),
+        }
+    }
 }
 
 struct PtySession {
@@ -284,6 +303,13 @@ impl PtySession {
 
     #[cfg(desktop)]
     fn hangup(&self) {
+        // A holder's pane is let go of, not hung up: like tmux's client
+        // going, the shell stays for the next attach (closing a pane stops
+        // it separately, through the backend's kill).
+        if let PtyKind::Holder(att) = &self.kind {
+            att.detach();
+            return;
+        }
         let PtyKind::Local { master, shell_pid, hangup, .. } = &self.kind else { return };
         // Under Flatpak the session runs in a parallel PID namespace, so the
         // pty's foreground pgid names a *host* group — signalling it here
@@ -494,11 +520,6 @@ pub(crate) fn pty_spawn_impl(
         }
         #[cfg(desktop)]
         {
-            let pty_system = native_pty_system();
-            let pair = pty_system
-                .openpty(size.pty_size())
-                .map_err(|e| e.to_string())?;
-
             // Under Flatpak the shell has to come from the host's passwd
             // database: `$SHELL` here is the runtime's /bin/sh, so reading it
             // hands a bare `sh` to somebody whose shell is zsh. Falls through to
@@ -546,13 +567,36 @@ pub(crate) fn pty_spawn_impl(
                 // says what attaches to it.
                 Some(name) => {
                     let project = project.as_deref().ok_or("a persistent shell needs a project")?;
-                    panes::backend().local_attach(&panes::LocalPane {
+                    let attach = panes::backend().local_attach(&panes::LocalPane {
                         session: name,
                         project,
                         cwd: cwd.as_deref(),
                         shell: &shell,
                         inherit: &inherit,
-                    })?
+                        size,
+                    })?;
+                    match attach {
+                        panes::LocalAttach::Pty(cmd) => cmd,
+                        // A holder's socket, read here rather than a PTY:
+                        // the same per-tab events, the same generation.
+                        panes::LocalAttach::Holder(att) => {
+                            let out_app = app.clone();
+                            let exit_app = app.clone();
+                            let out_event = format!("pty://output/{term_id}");
+                            let exit_event = format!("pty://exit/{term_id}");
+                            att.start(
+                                move |bytes| {
+                                    web::emit_all(
+                                        &out_app,
+                                        &out_event,
+                                        serde_json::json!({ "gen": my_gen, "bytes": bytes.to_vec() }),
+                                    )
+                                },
+                                move || web::emit_all(&exit_app, &exit_event, serde_json::json!({ "gen": my_gen })),
+                            );
+                            return Ok(PtyKind::Holder(att));
+                        }
+                    }
                 }
                 None => {
                     // A login shell, with OSC 133/7 shell integration unless
@@ -594,6 +638,9 @@ pub(crate) fn pty_spawn_impl(
             // everywhere else.
             let cmd = hostspawn::wrap_session(cmd);
 
+            let pair = native_pty_system()
+                .openpty(size.pty_size())
+                .map_err(|e| e.to_string())?;
             let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
             let shell_pid = child.process_id();
             drop(pair.slave);
@@ -949,6 +996,8 @@ fn session_info(
         term_id.and_then(|id| guard.get(&id)).and_then(|s| match &s.kind {
             #[cfg(desktop)]
             PtyKind::Local { shell_pid, .. } => *shell_pid,
+            #[cfg(desktop)]
+            PtyKind::Holder(att) => att.shell_pid,
             PtyKind::Remote(_) | PtyKind::Pending => None,
         })
     };
@@ -1014,25 +1063,33 @@ fn write_session(state: &AppState, term_id: &str, data: &[u8]) -> Result<(), Str
     enum Target {
         #[cfg(desktop)]
         Local(Arc<Mutex<Box<dyn Write + Send>>>),
+        #[cfg(desktop)]
+        Holder(Arc<holders::Attachment>),
         Remote(Arc<ssh::RemotePty>),
     }
-    // Through the pane backend (panes.rs), which writes to the attached PTY.
-    let backend = panes::backend();
-    let target = {
+    // Through the pane backend (panes.rs) the terminal was attached by.
+    let (backend, target) = {
         let guard = state.sessions.lock().unwrap();
         match guard.get(term_id) {
-            Some(s) => match &s.kind {
-                #[cfg(desktop)]
-                PtyKind::Local { writer, .. } => Target::Local(writer.clone()),
-                PtyKind::Remote(remote) => Target::Remote(remote.clone()),
-                PtyKind::Pending => return Err("terminal is still starting".into()),
-            },
+            Some(s) => (
+                s.kind.backend(),
+                match &s.kind {
+                    #[cfg(desktop)]
+                    PtyKind::Local { writer, .. } => Target::Local(writer.clone()),
+                    #[cfg(desktop)]
+                    PtyKind::Holder(att) => Target::Holder(att.clone()),
+                    PtyKind::Remote(remote) => Target::Remote(remote.clone()),
+                    PtyKind::Pending => return Err("terminal is still starting".into()),
+                },
+            ),
             None => return Err("no pty session".into()),
         }
     };
     match target {
         #[cfg(desktop)]
         Target::Local(writer) => backend.write(panes::PaneIo::LocalWriter(&writer), data),
+        #[cfg(desktop)]
+        Target::Holder(att) => backend.write(panes::PaneIo::Holder(&att), data),
         Target::Remote(remote) => backend.write(panes::PaneIo::Remote(&remote), data),
     }
 }
@@ -1054,19 +1111,26 @@ fn pty_resize(
 }
 
 fn resize_session(state: &AppState, term_id: &str, size: PtyGrid) -> Result<(), String> {
-    // Through the pane backend (panes.rs), which resizes the attached PTY.
-    let backend = panes::backend();
-    let remote = {
+    // Through the pane backend (panes.rs) the terminal was attached by.
+    let (backend, remote) = {
         let guard = state.sessions.lock().unwrap();
         match guard.get(term_id) {
             Some(s) => match &s.kind {
                 // A local resize is one non-blocking ioctl — fine under the lock.
                 #[cfg(desktop)]
                 PtyKind::Local { master, .. } => {
-                    return backend.resize(panes::PaneIo::LocalMaster(master.as_ref()), size);
+                    return s.kind.backend().resize(panes::PaneIo::LocalMaster(master.as_ref()), size);
+                }
+                // A holder's is one small frame on a local socket, which its
+                // holder reads promptly; with the lock released all the same.
+                #[cfg(desktop)]
+                PtyKind::Holder(att) => {
+                    let (backend, att) = (s.kind.backend(), att.clone());
+                    drop(guard);
+                    return backend.resize(panes::PaneIo::Holder(&att), size);
                 }
                 // Remote goes over the wire; send it with the lock released.
-                PtyKind::Remote(remote) => remote.clone(),
+                PtyKind::Remote(remote) => (s.kind.backend(), remote.clone()),
                 // The spawn in flight got its size at open; the next resize
                 // after it lands will apply.
                 PtyKind::Pending => return Ok(()),
@@ -2746,6 +2810,13 @@ pub fn run() {
     #[cfg(desktop)]
     if std::env::args().nth(1).as_deref() == Some(hut_core::osc_tap::SUBCOMMAND) {
         std::process::exit(hut_core::osc_tap::main(std::env::args().nth(2)));
+    }
+    // A local pane's shell holder (holders.rs), run from the copy of this
+    // binary in ~/.term-hut/bin: it lives as long as its shell, so no more of
+    // the app than hut_server::hold.
+    #[cfg(desktop)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(holders::SUBCOMMAND)) {
+        std::process::exit(holders::hold_main(std::env::args_os().skip(2).collect()));
     }
     // Every panic from here on, on any thread, lands in <logs>/panic.log.
     crash::install_hook();

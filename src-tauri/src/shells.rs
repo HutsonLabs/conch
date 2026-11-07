@@ -941,7 +941,7 @@ impl crate::panes::PaneBackend for TmuxPanes {
     /// window in the project's session, rather than a login shell directly.
     /// tmux spawns the login shell itself inside its own server.
     #[cfg(desktop)]
-    fn local_attach(&self, pane: &crate::panes::LocalPane<'_>) -> Result<portable_pty::CommandBuilder, String> {
+    fn local_attach(&self, pane: &crate::panes::LocalPane<'_>) -> Result<crate::panes::LocalAttach, String> {
         // Checked again here even though the frontend checks: this is
         // the boundary where a string becomes an argv.
         check_session(pane.session)?;
@@ -965,7 +965,7 @@ impl crate::panes::PaneBackend for TmuxPanes {
         cmd.env_remove("TMUX");
         cmd.env_remove("TMUX_PANE");
         cmd.env("SHELL", pane.shell);
-        Ok(cmd)
+        Ok(crate::panes::LocalAttach::Pty(cmd))
     }
 
     fn remote_attach(&self, pane: &crate::panes::RemotePane<'_>) -> Result<String, String> {

@@ -1,0 +1,1067 @@
+//! Local panes held by shell holders: the `terminal.backend = "holder"` side
+//! of the pane seam (panes.rs) on this machine (#42).
+//!
+//! A holder (`hut-server hold`, hut_server::hold) owns one shell's PTY,
+//! numbers and keeps its output, keeps its screen, and serves holder
+//! protocol v1 on a socket in the holders dir until the shell exits. It is
+//! in its own session, so it outlives the app; the app attaches to it rather
+//! than running it:
+//!
+//! * The holder is this app's own binary in `hold` mode (lib.rs run, the way
+//!   `osc-tap` and `hook` are), copied on the first holder spawn of a launch
+//!   to `~/.term-hut/bin/hold-<version>` and run from there, so an update
+//!   that replaces the app never pulls the file out from under a live shell.
+//!   On macOS it starts through the `__disclaim` trampoline (disclaim.rs), so
+//!   the shell's privacy prompts name the tool, not term.hut; under Flatpak
+//!   through `flatpak-spawn --host` (hostspawn.rs), with no `--watch-bus`:
+//!   the holder must outlive the sandbox that started it, as tmux's server
+//!   does.
+//! * Attaching is in-process: no PTY of ours, no client process. The app
+//!   connects to the holder's socket ([`Attachment`]) and turns its replies
+//!   into the same `pty://output/<term_id>` bytes a PTY reader emits, so the
+//!   page cannot tell the backends apart. A tab's xterm is reset on every
+//!   spawn (terminals.js spawn), so a spawn attaches from the holder's
+//!   `Snapshot`, which paints the screen as it is now, and then from the
+//!   snapshot's seq on. A connection lost while the tab lives (a holder hangs
+//!   up a reader too far behind) is re-attached from the last seq painted, a
+//!   `Gap` falling back to a Snapshot repaint.
+//! * Shell integration (OSC 133/7) is the plain shell's (shells::plain_launch),
+//!   handed to the holder as the shell's argv and environment, as tmux gets
+//!   it through tmux_command.
+//! * Discovery is the holders dir (hut_server::holders): an app restart lists
+//!   the live holders, the page keeps the panes whose ids it saved, and each
+//!   re-attaches with an ordinary pty_spawn. A holder does not know which
+//!   project its pane is in, so the app keeps that beside it, one small file
+//!   per pane under `~/.term-hut/panes/`.
+//!
+//! Remote panes are not here: until #43 they are tmux's, and this backend's
+//! remote methods hand straight to it.
+
+use std::ffi::OsString;
+use std::io;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use hut_proto::hold::{read_frame, write_frame, HoldError, Reply, Request, HOLD_PROTO};
+use hut_server::holders::{HolderRecord, HoldersDir, SpawnOpts, EXIT_PANE_HELD};
+
+use crate::panes::{BackendKind, LocalAttach, LocalPane, PaneBackend, RemotePane, TmuxSession};
+use crate::ssh::{SshConn, SshManager};
+use crate::PtyGrid;
+
+/// argv[1] that makes this binary a holder (lib.rs run).
+pub const SUBCOMMAND: &str = "hold";
+
+/// How long a new holder has to come up.
+const SPAWN_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long a holder has to answer `Hello`.
+const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The largest `Write` frame: a paste is cut into these.
+const WRITE_CHUNK: usize = 64 * 1024;
+
+/// Tries at re-attaching a connection that was lost while the tab lives.
+const REATTACH_TRIES: u32 = 3;
+
+/// Between the SIGHUP that stops a pane and the SIGKILL for a shell that
+/// ignored it (tmux's kill-window closes the PTY, which nothing ignores).
+const KILL_GRACE: Duration = Duration::from_secs(3);
+
+/// Painted before a Snapshot's screen: out of the alternate screen, then a
+/// full erase, which the page's session panes (scrollOnEraseInDisplay)
+/// scroll into the scrollback rather than lose, as tmux's client's own
+/// clear does. Whatever was above (the Tier-1 preamble on a restart, the old
+/// screen after a gap) stays readable there.
+const REPAINT: &[u8] = b"\x1b[?1049l\x1b[H\x1b[2J";
+
+// --- Hold mode ---------------------------------------------------------------
+
+/// `term-hut hold …`: hut-server's `hold` flags, which
+/// hut_server::holders::SpawnOpts::args writes.
+#[derive(clap::Parser)]
+#[command(name = "hold", no_binary_name = true)]
+struct HoldCli {
+    #[arg(long)]
+    pane: String,
+    #[arg(long)]
+    cwd: PathBuf,
+    #[arg(long = "env", value_parser = parse_env)]
+    env: Vec<(OsString, OsString)>,
+    #[arg(long, default_value_t = 80)]
+    cols: u16,
+    #[arg(long, default_value_t = 24)]
+    rows: u16,
+    #[arg(long, default_value_t = hut_server::hold::DEFAULT_BUFFER)]
+    buffer: usize,
+    #[arg(long, default_value_t = hut_server::hold::DEFAULT_LINGER.as_millis() as u64)]
+    linger_ms: u64,
+    #[arg(long)]
+    dir: Option<PathBuf>,
+    #[arg(last = true)]
+    argv: Vec<OsString>,
+}
+
+/// `K=V` for `--env`.
+fn parse_env(s: &str) -> Result<(OsString, OsString), String> {
+    match s.split_once('=') {
+        Some((k, v)) if !k.is_empty() => Ok((k.into(), v.into())),
+        _ => Err(format!("expected K=V, got {s:?}")),
+    }
+}
+
+/// Run as a holder: `args` are what follows `hold`. Returns the process
+/// exit code (hut_server::hold::run's: 0, `EXIT_PANE_HELD`, or 1).
+pub fn hold_main(args: Vec<OsString>) -> i32 {
+    use clap::Parser;
+    let cli = match HoldCli::try_parse_from(args) {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = e.print();
+            return 64;
+        }
+    };
+    let code = hut_server::hold::run(hut_server::hold::HoldArgs {
+        pane: cli.pane,
+        cwd: cli.cwd,
+        env: cli.env,
+        argv: cli.argv,
+        cols: cli.cols,
+        rows: cli.rows,
+        buffer: cli.buffer,
+        linger: Duration::from_millis(cli.linger_ms),
+        dir: cli.dir,
+    });
+    if code == ExitCode::SUCCESS {
+        0
+    } else if code == ExitCode::from(EXIT_PANE_HELD) {
+        EXIT_PANE_HELD.into()
+    } else {
+        1
+    }
+}
+
+// --- Starting a holder -------------------------------------------------------
+
+/// Where this version's holders run from.
+fn hold_bin(home: &Path) -> PathBuf {
+    home.join(".term-hut/bin").join(format!("hold-{}", env!("CARGO_PKG_VERSION")))
+}
+
+/// Copy `exe` to `dest` unless a copy is already there. Through a temporary
+/// name and a rename, so a holder already running from `dest` keeps its
+/// file. A copy of a different size (a rebuilt dev binary of the same
+/// version) is replaced the same way.
+fn install_hold_bin(exe: &Path, dest: &Path) -> io::Result<()> {
+    let want = std::fs::metadata(exe)?.len();
+    if std::fs::metadata(dest).is_ok_and(|m| m.len() == want) {
+        return Ok(());
+    }
+    let parent = dest.parent().ok_or_else(|| io::Error::other("no bin dir"))?;
+    std::fs::create_dir_all(parent)?;
+    let name = dest.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = parent.join(format!(".{name}.{}", std::process::id()));
+    let done = std::fs::copy(exe, &tmp).and_then(|_| {
+        // A copy of a downloaded app keeps its quarantine flag, and a
+        // quarantined binary exec'd outside its bundle is Gatekeeper's to
+        // stop.
+        #[cfg(target_os = "macos")]
+        if let Ok(c) = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(tmp.as_os_str())) {
+            unsafe { libc::removexattr(c.as_ptr(), c"com.apple.quarantine".as_ptr(), 0) };
+        }
+        std::fs::rename(&tmp, dest)
+    });
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
+}
+
+/// This launch's hold binary: installed on the first holder spawn, and the
+/// running binary itself if that fails (a read-only home), which still
+/// works until the app is next updated.
+fn hold_exe() -> Result<PathBuf, String> {
+    static EXE: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
+    EXE.get_or_init(|| {
+        // Tauri's path rather than std's (shells::local_tap says why).
+        let exe = tauri::utils::platform::current_exe().map_err(|e| e.to_string())?;
+        let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+            return Ok(exe);
+        };
+        let dest = hold_bin(&home);
+        match install_hold_bin(&exe, &dest) {
+            Ok(()) => Ok(dest),
+            Err(e) => {
+                tracing::warn!(dest = %dest.display(), "holders: could not install the hold binary ({e}); running the app's own");
+                Ok(exe)
+            }
+        }
+    })
+    .clone()
+}
+
+/// The command that starts a holder: `hold_bin` with `args` (SpawnOpts::args),
+/// through the disclaim trampoline when there is one, or on the host under
+/// Flatpak. stdio is null: the holder speaks only on its socket.
+fn hold_command(hold_bin: &Path, trampoline: Option<&Path>, args: &[String], on_host: bool) -> Command {
+    let mut cmd = match trampoline {
+        // The host can't run a trampoline from inside the sandbox, and has
+        // no TCC to disclaim from.
+        Some(t) if !on_host => {
+            let mut c = Command::new(t);
+            c.arg(crate::disclaim::ARG).arg(hold_bin);
+            c
+        }
+        _ => Command::new(hold_bin),
+    };
+    cmd.args(args);
+    if on_host {
+        // Not watched: the holder outlives the flatpak-spawn that started
+        // it, which dies with the sandbox.
+        cmd = crate::hostspawn::host_wrap(cmd, false);
+    }
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd
+}
+
+/// Run `cmd` (hold_command) and wait until `pane`'s holder in `dir` is up:
+/// it holds its lock, has written its record and is listening. A holder
+/// that lost the race to another (`EXIT_PANE_HELD`, a second window
+/// spawning the same pane) is as good: the winner is the pane's holder. Not
+/// matched by pid, which under Flatpak is flatpak-spawn's.
+fn spawn_holder(mut cmd: Command, dir: &HoldersDir, pane: &str) -> io::Result<HolderRecord> {
+    let mut child = cmd.spawn()?;
+    let deadline = Instant::now() + SPAWN_TIMEOUT;
+    let result = loop {
+        if let Ok(Some(rec)) = dir.lookup(pane) {
+            if rec.socket.exists() {
+                break Ok(rec);
+            }
+        }
+        if let Some(status) = child.try_wait()? {
+            if status.code() == Some(EXIT_PANE_HELD.into()) {
+                if let Some(rec) = dir.lookup(pane)? {
+                    break Ok(rec);
+                }
+            }
+            break Err(io::Error::other(format!("the holder for {pane} exited before it was ready ({status})")));
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("the holder for {pane} was not ready within {SPAWN_TIMEOUT:?}"),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    // Reaped by us while we live; after that it is launchd's (or init's).
+    std::thread::spawn(move || child.wait());
+    result
+}
+
+/// What a new pane's holder starts: the login shell, integrated as a plain
+/// shell is (shells::plain_launch), in `cwd` or HOME, with what it needs
+/// from us.
+fn spawn_opts(pane: &LocalPane<'_>, launch: hut_core::shell_integration::Launch) -> SpawnOpts {
+    let cwd = pane
+        .cwd
+        .filter(|c| !c.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("/"));
+    let mut env = vec![("SHELL".to_string(), pane.shell.to_string())];
+    env.extend(pane.inherit.iter().cloned());
+    env.extend(launch.env);
+    let mut argv = vec![pane.shell.to_string()];
+    argv.extend(launch.args);
+    SpawnOpts {
+        pane: pane.session.to_string(),
+        cwd,
+        env,
+        argv,
+        cols: pane.size.cols.max(1),
+        rows: pane.size.rows.max(1),
+        buffer: None,
+        linger: None,
+    }
+}
+
+// --- Which project a pane is in ----------------------------------------------
+
+/// `~/.term-hut/panes`: one `<pane>.json` per holder pane, `{"project": …}`.
+fn panes_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".term-hut/panes"))
+}
+
+fn save_project(base: &Path, pane: &str, project: &str) -> io::Result<()> {
+    std::fs::create_dir_all(base)?;
+    let json = serde_json::json!({ "project": project }).to_string();
+    let path = base.join(format!("{pane}.json"));
+    if std::fs::read_to_string(&path).is_ok_and(|s| s == json) {
+        return Ok(());
+    }
+    std::fs::write(path, json)
+}
+
+fn load_project(base: &Path, pane: &str) -> Option<String> {
+    let text = std::fs::read_to_string(base.join(format!("{pane}.json"))).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    v.get("project")?.as_str().map(str::to_string)
+}
+
+/// Remove the files of panes with no live holder.
+fn prune_projects(base: &Path, live: &[HolderRecord]) {
+    let Ok(entries) = std::fs::read_dir(base) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if let Some(pane) = name.strip_suffix(".json") {
+            if !live.iter().any(|r| r.pane == pane) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+}
+
+// --- Listing and stopping -----------------------------------------------------
+
+/// The live holders of our panes (the `hut_` namespace) in `dir`.
+fn our_holders(dir: &HoldersDir) -> Result<Vec<HolderRecord>, String> {
+    let all = dir.list().map_err(|e| e.to_string())?;
+    Ok(all.into_iter().filter(|r| crate::shells::check_session(&r.pane).is_ok()).collect())
+}
+
+/// One holder as a line of hut_core::pty::LIST_FORMAT, the shape the page's
+/// parser (shellReconcile.js parseWindows) reads: a window id (`@h<pid>`,
+/// unique while the holder lives), the pane, its project, never dead (a
+/// holder whose shell is gone leaves the dir), no foreground command known,
+/// and the directory the shell started in.
+fn list_line(rec: &HolderRecord, project: Option<&str>) -> String {
+    let clean = |s: &str| s.replace(['\t', '\n'], " ");
+    format!("@h{}\t{}\t{}\t0\t\t{}", rec.pid, rec.pane, clean(project.unwrap_or("")), clean(&rec.cwd))
+}
+
+fn session_row(rec: &HolderRecord, project: Option<String>, on_host: bool) -> TmuxSession {
+    TmuxSession {
+        window: format!("@h{}", rec.pid),
+        session: rec.pane.clone(),
+        project: project.unwrap_or_default(),
+        dead: false,
+        // A host pid under Flatpak, which nothing here may signal.
+        pid: (!on_host).then_some(rec.shell_pid),
+        activity: None,
+        clients: 0,
+        command: None,
+        title: None,
+        cwd: Some(rec.cwd.clone()),
+    }
+}
+
+/// Send `sig` to a holder's shell over its socket.
+fn signal(socket: &Path, sig: i32) -> io::Result<()> {
+    let mut s = UnixStream::connect(socket)?;
+    hello(&mut s)?;
+    write_frame(&mut s, &Request::Signal { sig })
+}
+
+/// Stop `sessions`' holders in `dir`: SIGHUP their shells, and SIGKILL any
+/// that is still there after KILL_GRACE. Names outside our namespace, and
+/// panes with no holder, are skipped.
+fn kill_in(dir: &HoldersDir, panes_base: Option<&Path>, sessions: &[String]) -> Result<(), String> {
+    for name in sessions.iter().filter(|n| crate::shells::check_session(n).is_ok()) {
+        if let Some(base) = panes_base {
+            let _ = std::fs::remove_file(base.join(format!("{name}.json")));
+        }
+        let Ok(Some(rec)) = dir.lookup(name) else { continue };
+        if signal(&rec.socket, libc::SIGHUP).is_err() {
+            continue;
+        }
+        let (dir, name) = (dir.clone(), name.clone());
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + KILL_GRACE;
+            while Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(100));
+                match dir.lookup(&name) {
+                    Ok(Some(r)) if r.pid == rec.pid => {}
+                    _ => return,
+                }
+            }
+            let _ = signal(&rec.socket, libc::SIGKILL);
+        });
+    }
+    Ok(())
+}
+
+// --- Attaching ----------------------------------------------------------------
+
+/// Say `Hello` and wait for the holder's.
+fn hello(s: &mut UnixStream) -> io::Result<()> {
+    s.set_read_timeout(Some(HELLO_TIMEOUT))?;
+    write_frame(s, &Request::Hello { proto: HOLD_PROTO })?;
+    match read_frame::<Reply>(s)? {
+        Some(Reply::Hello { .. }) => {}
+        other => return Err(io::Error::other(format!("the holder did not say hello ({other:?})"))),
+    }
+    s.set_read_timeout(None)
+}
+
+/// One connection's replies, turned into the bytes the tab paints and the
+/// requests that follow from them. Pure: the socket loop is Attachment's.
+#[derive(Debug)]
+struct Painter {
+    /// Everything before this output offset is painted (or covered by a
+    /// painted Snapshot).
+    seq: u64,
+    /// Waiting for a Snapshot: from a fresh attach (`then_attach`, not yet
+    /// attached) or after a Gap (attached; output until the Snapshot is
+    /// covered by it and dropped).
+    want_snapshot: Option<bool>,
+}
+
+/// What one reply comes to.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Turn {
+    paint: Vec<u8>,
+    send: Option<Request>,
+    exited: Option<i32>,
+}
+
+impl Painter {
+    /// A connection for an empty screen (`from` None: the screen comes from a
+    /// Snapshot) or for one painted up to `from`.
+    fn new(from: Option<u64>) -> Self {
+        match from {
+            None => Painter { seq: 0, want_snapshot: Some(true) },
+            Some(seq) => Painter { seq, want_snapshot: None },
+        }
+    }
+
+    /// The requests a new connection opens with, after Hello and Resize.
+    fn opening(&self) -> Request {
+        match self.want_snapshot {
+            Some(_) => Request::Snapshot,
+            None => Request::Attach { from_seq: self.seq },
+        }
+    }
+
+    fn on(&mut self, reply: Reply) -> Turn {
+        let mut turn = Turn::default();
+        match reply {
+            Reply::Snapshot { screen_vt, seq, .. } => {
+                let Some(then_attach) = self.want_snapshot.take() else { return turn };
+                turn.paint.extend_from_slice(REPAINT);
+                turn.paint.extend_from_slice(&screen_vt);
+                self.seq = seq;
+                if then_attach {
+                    turn.send = Some(Request::Attach { from_seq: seq });
+                }
+            }
+            // The bytes from where we were are gone: repaint the screen.
+            Reply::Gap { .. } if self.want_snapshot.is_none() => {
+                self.want_snapshot = Some(false);
+                turn.send = Some(Request::Snapshot);
+            }
+            Reply::Output { seq, bytes } if self.want_snapshot.is_none() => {
+                let end = seq + bytes.len() as u64;
+                if end > self.seq {
+                    // Skip what an overlapping replay repeats; a hole (which
+                    // v1 reports as a Gap first) is painted over.
+                    let skip = self.seq.saturating_sub(seq) as usize;
+                    turn.paint.extend_from_slice(&bytes[skip..]);
+                    self.seq = end;
+                }
+            }
+            Reply::Exited { status } => turn.exited = Some(status),
+            _ => {}
+        }
+        turn
+    }
+}
+
+/// A local pane attached over its holder's socket: what pty_write and
+/// pty_resize reach (PaneIo::Holder), and the reader that emits its output.
+pub(crate) struct Attachment {
+    pane: String,
+    dir: HoldersDir,
+    /// The holder attached to: a re-attach must find the same one, or the
+    /// seqs it has painted mean nothing.
+    holder_pid: u32,
+    /// The shell's pid, when it is ours to ask about (not under Flatpak).
+    pub shell_pid: Option<u32>,
+    /// The current connection, for writes and resizes; the reader reads its
+    /// own clone.
+    conn: Mutex<UnixStream>,
+    size: Mutex<(u16, u16)>,
+    seq: AtomicU64,
+    detached: AtomicBool,
+    /// The first connection's read half and state, until `start`.
+    first: Mutex<Option<(UnixStream, Painter)>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Connect to `socket` for a screen painted up to `from` (None: empty) at
+/// `size`: Hello, Resize, then Attach or Snapshot.
+fn open(socket: &Path, size: (u16, u16), from: Option<u64>) -> io::Result<(UnixStream, UnixStream, Painter)> {
+    let mut s = UnixStream::connect(socket)?;
+    hello(&mut s)?;
+    write_frame(&mut s, &Request::Resize { cols: size.0, rows: size.1 })?;
+    let painter = Painter::new(from);
+    write_frame(&mut s, &painter.opening())?;
+    let reader = s.try_clone()?;
+    Ok((s, reader, painter))
+}
+
+impl Attachment {
+    /// Attach to `rec`'s holder for an empty screen of `size`. Nothing is
+    /// read until `start`.
+    pub(crate) fn open(dir: HoldersDir, rec: &HolderRecord, size: (u16, u16), own_pids: bool) -> io::Result<Arc<Self>> {
+        let (conn, reader, painter) = open(&rec.socket, size, None)?;
+        Ok(Arc::new(Attachment {
+            pane: rec.pane.clone(),
+            dir,
+            holder_pid: rec.pid,
+            shell_pid: own_pids.then_some(rec.shell_pid),
+            conn: Mutex::new(conn),
+            size: Mutex::new(size),
+            seq: AtomicU64::new(0),
+            detached: AtomicBool::new(false),
+            first: Mutex::new(Some((reader, painter))),
+        }))
+    }
+
+    /// Read on a thread of its own: `output` gets the bytes to paint, and
+    /// `exit` runs once when the shell has exited, the holder is gone, or
+    /// the attachment was detached. Once only.
+    pub(crate) fn start(
+        self: &Arc<Self>,
+        output: impl Fn(&[u8]) + Send + 'static,
+        exit: impl FnOnce() + Send + 'static,
+    ) {
+        let Some((mut reader, mut painter)) = lock(&self.first).take() else { return };
+        let me = self.clone();
+        std::thread::spawn(move || {
+            loop {
+                if me.pump(&mut reader, &mut painter, &output) {
+                    break;
+                }
+                match me.reattach() {
+                    Some((r, p)) => (reader, painter) = (r, p),
+                    None => break,
+                }
+            }
+            exit();
+        });
+    }
+
+    /// Read one connection until it ends. True when the pane is done (its
+    /// shell exited); false when the connection was lost.
+    fn pump(&self, reader: &mut UnixStream, painter: &mut Painter, output: &impl Fn(&[u8])) -> bool {
+        loop {
+            let reply = match read_frame::<Reply>(reader) {
+                Ok(Some(r)) => r,
+                // A later version's frame kind: skip it.
+                Err(e) if e.get_ref().and_then(|e| e.downcast_ref()) == Some(&HoldError::Unknown) => continue,
+                Ok(None) | Err(_) => return false,
+            };
+            let turn = painter.on(reply);
+            self.seq.store(painter.seq, Ordering::SeqCst);
+            if !turn.paint.is_empty() {
+                output(&turn.paint);
+            }
+            if let Some(req) = turn.send {
+                if write_frame(&mut *lock(&self.conn), &req).is_err() {
+                    return false;
+                }
+            }
+            if turn.exited.is_some() {
+                return true;
+            }
+        }
+    }
+
+    /// A new connection to the same holder after a lost one, from the last
+    /// seq painted. None once detached, or when the holder is gone.
+    fn reattach(&self) -> Option<(UnixStream, Painter)> {
+        for attempt in 0..REATTACH_TRIES {
+            if self.detached.load(Ordering::SeqCst) {
+                return None;
+            }
+            let rec = match self.dir.lookup(&self.pane) {
+                Ok(Some(rec)) if rec.pid == self.holder_pid => rec,
+                _ => return None,
+            };
+            let size = *lock(&self.size);
+            if let Ok((conn, reader, painter)) = open(&rec.socket, size, Some(self.seq.load(Ordering::SeqCst))) {
+                *lock(&self.conn) = conn;
+                // A detach that ran meanwhile shut the old connection, not
+                // this one.
+                if self.detached.load(Ordering::SeqCst) {
+                    let _ = lock(&self.conn).shutdown(std::net::Shutdown::Both);
+                    return None;
+                }
+                return Some((reader, painter));
+            }
+            std::thread::sleep(Duration::from_millis(100 * u64::from(attempt + 1)));
+        }
+        None
+    }
+
+    /// The last output offset painted.
+    #[cfg(test)]
+    fn seq(&self) -> u64 {
+        self.seq.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn write(&self, data: &[u8]) -> Result<(), String> {
+        let mut conn = lock(&self.conn);
+        for chunk in data.chunks(WRITE_CHUNK) {
+            write_frame(&mut *conn, &Request::Write { bytes: chunk.to_vec() }).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// v1 has no pixel size: cells only.
+    pub(crate) fn resize(&self, size: PtyGrid) -> Result<(), String> {
+        let (cols, rows) = (size.cols.max(1), size.rows.max(1));
+        *lock(&self.size) = (cols, rows);
+        write_frame(&mut *lock(&self.conn), &Request::Resize { cols, rows }).map_err(|e| e.to_string())
+    }
+
+    /// Let go of the pane, leaving its shell running: the tab closed, was
+    /// replaced, or its window reloaded. The reader ends and reports exit.
+    pub(crate) fn detach(&self) {
+        self.detached.store(true, Ordering::SeqCst);
+        let _ = lock(&self.conn).shutdown(std::net::Shutdown::Both);
+    }
+}
+
+// --- The backend ----------------------------------------------------------------
+
+/// Holders as a [`PaneBackend`]: local panes in holders, remote ones in tmux
+/// until #43.
+pub struct HolderPanes;
+
+impl PaneBackend for HolderPanes {
+    fn kind(&self) -> BackendKind {
+        BackendKind::Holder
+    }
+
+    /// The pane's holder, started first if it has none, attached for an
+    /// empty screen.
+    fn local_attach(&self, pane: &LocalPane<'_>) -> Result<LocalAttach, String> {
+        // The boundary where a page's string names a socket and an argv.
+        crate::shells::check_session(pane.session)?;
+        crate::shells::check_project(pane.project)?;
+        let on_host = crate::hostspawn::sessions_run_on_host();
+        let dir = hut_server::holders::holders_dir();
+        dir.prepare().map_err(|e| format!("holders dir {}: {e}", dir.dir.display()))?;
+        let rec = match dir.lookup(pane.session).map_err(|e| e.to_string())? {
+            Some(rec) => rec,
+            None => {
+                let opts = spawn_opts(pane, crate::shells::plain_launch(pane.shell));
+                let trampoline = crate::disclaim::trampoline();
+                let cmd = hold_command(&hold_exe()?, trampoline.as_deref(), &opts.args(&dir), on_host);
+                spawn_holder(cmd, &dir, pane.session).map_err(|e| e.to_string())?
+            }
+        };
+        if let Some(base) = panes_dir() {
+            if let Err(e) = save_project(&base, pane.session, pane.project) {
+                tracing::warn!(pane = pane.session, "holders: could not record the pane's project: {e}");
+            }
+        }
+        let size = (pane.size.cols.max(1), pane.size.rows.max(1));
+        let att = Attachment::open(dir, &rec, size, !on_host)
+            .map_err(|e| format!("attaching to the holder of {}: {e}", pane.session))?;
+        Ok(LocalAttach::Holder(att))
+    }
+
+    fn remote_attach(&self, pane: &RemotePane<'_>) -> Result<String, String> {
+        crate::shells::TmuxPanes.remote_attach(pane)
+    }
+
+    fn list_raw(&self) -> Result<String, String> {
+        let recs = our_holders(&hut_server::holders::holders_dir())?;
+        let base = panes_dir();
+        if let Some(base) = &base {
+            prune_projects(base, &recs);
+        }
+        let project = |pane: &str| base.as_deref().and_then(|b| load_project(b, pane));
+        Ok(recs.iter().map(|r| list_line(r, project(&r.pane).as_deref()) + "\n").collect())
+    }
+
+    fn list(&self) -> Result<Vec<TmuxSession>, String> {
+        let recs = our_holders(&hut_server::holders::holders_dir())?;
+        let base = panes_dir();
+        let on_host = crate::hostspawn::sessions_run_on_host();
+        Ok(recs
+            .iter()
+            .map(|r| session_row(r, base.as_deref().and_then(|b| load_project(b, &r.pane)), on_host))
+            .collect())
+    }
+
+    fn kill(&self, sessions: &[String]) -> Result<(), String> {
+        kill_in(&hut_server::holders::holders_dir(), panes_dir().as_deref(), sessions)
+    }
+
+    fn list_remote(&self, ssh: &SshManager, conn: &SshConn) -> Result<String, String> {
+        crate::shells::TmuxPanes.list_remote(ssh, conn)
+    }
+
+    fn kill_remote(&self, ssh: &SshManager, conn: &SshConn, sessions: &[String]) -> Result<(), String> {
+        crate::shells::TmuxPanes.kill_remote(ssh, conn, sessions)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hut_proto::hold::fake::FakeHolder;
+    use hut_proto::hold::Info;
+    use std::sync::mpsc;
+
+    // --- Painter, against the fake holder's state machine ---
+
+    /// Run a painter's conversation with `fake` until it settles: every
+    /// request it sends is answered and every answer fed back. Returns the
+    /// bytes painted.
+    fn converse(fake: &mut FakeHolder, painter: &mut Painter, first: Request) -> Vec<u8> {
+        let mut painted = Vec::new();
+        let mut queue = vec![first];
+        while let Some(req) = queue.pop() {
+            for reply in fake.handle(&req).expect("fake accepts") {
+                let turn = painter.on(reply);
+                painted.extend(turn.paint);
+                queue.extend(turn.send);
+            }
+        }
+        painted
+    }
+
+    fn fake() -> FakeHolder {
+        let mut f = FakeHolder::new(Info { cols: 80, rows: 24, ..Info::default() });
+        f.handle(&Request::Hello { proto: HOLD_PROTO }).unwrap();
+        f
+    }
+
+    #[test]
+    fn a_fresh_attach_paints_the_snapshot_then_follows_from_its_seq() {
+        let mut f = fake().with_screen(b"SCREEN").with_output(b"old output");
+        let mut p = Painter::new(None);
+        assert_eq!(p.opening(), Request::Snapshot);
+        let painted = converse(&mut f, &mut p, Request::Snapshot);
+        assert_eq!(painted, [REPAINT, b"SCREEN"].concat());
+        assert_eq!(p.seq, 10);
+        // Attached from the snapshot's seq: nothing replayed twice.
+        assert_eq!(f.received().last(), Some(&Request::Attach { from_seq: 10 }));
+        let live = f.output(b"new");
+        let painted: Vec<u8> = live.into_iter().flat_map(|r| p.on(r).paint).collect();
+        assert_eq!(painted, b"new");
+        assert_eq!(p.seq, 13);
+    }
+
+    #[test]
+    fn a_reattach_replays_from_the_last_seq_painted() {
+        let mut f = fake().with_output(b"0123456789");
+        let mut p = Painter::new(Some(4));
+        assert_eq!(p.opening(), Request::Attach { from_seq: 4 });
+        let first = p.opening();
+        assert_eq!(converse(&mut f, &mut p, first), b"456789");
+        assert_eq!(p.seq, 10);
+    }
+
+    #[test]
+    fn a_gap_falls_back_to_a_snapshot() {
+        let mut f = fake().with_capacity(4).with_screen(b"SCREEN").with_output(b"0123456789");
+        let mut p = Painter::new(Some(2));
+        // Gap [2, 6), then output from 6 which the snapshot covers, then the
+        // snapshot: only the repaint is painted.
+        let first = p.opening();
+        let painted = converse(&mut f, &mut p, first);
+        assert_eq!(painted, [REPAINT, b"SCREEN"].concat());
+        assert_eq!(p.seq, 10);
+        // Already attached: no second Attach.
+        assert_eq!(f.received().iter().filter(|r| matches!(r, Request::Attach { .. })).count(), 1);
+        let live: Vec<u8> = f.output(b"x").into_iter().flat_map(|r| p.on(r).paint).collect();
+        assert_eq!(live, b"x");
+    }
+
+    #[test]
+    fn overlapping_output_is_painted_once() {
+        let mut p = Painter::new(Some(5));
+        assert_eq!(p.on(Reply::Output { seq: 0, bytes: b"01234".to_vec() }).paint, b"");
+        assert_eq!(p.on(Reply::Output { seq: 3, bytes: b"3456".to_vec() }).paint, b"56");
+        assert_eq!(p.seq, 7);
+        assert_eq!(p.on(Reply::Exited { status: 3 }).exited, Some(3));
+    }
+
+    // --- Hold mode, spawning and the Flatpak / disclaim argv ---
+
+    fn args_of(cmd: &Command) -> Vec<String> {
+        std::iter::once(cmd.get_program())
+            .chain(cmd.get_args())
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn hold_starts_through_the_disclaim_trampoline() {
+        let args = vec!["hold".to_string(), "--pane".into(), "hut_x".into()];
+        let cmd = hold_command(Path::new("/h/.term-hut/bin/hold-1"), Some(Path::new("/App/term-hut")), &args, false);
+        assert_eq!(args_of(&cmd), ["/App/term-hut", "__disclaim", "/h/.term-hut/bin/hold-1", "hold", "--pane", "hut_x"]);
+        let plain = hold_command(Path::new("/h/hold-1"), None, &args, false);
+        assert_eq!(args_of(&plain), ["/h/hold-1", "hold", "--pane", "hut_x"]);
+    }
+
+    #[test]
+    fn under_flatpak_hold_runs_on_the_host_unwatched_and_undisclaimed() {
+        let args = vec!["hold".to_string(), "--pane".into(), "hut_x".into(), "--".into(), "/bin/zsh".into()];
+        let cmd = hold_command(Path::new("/h/.term-hut/bin/hold-1"), Some(Path::new("/app/bin/term-hut")), &args, true);
+        assert_eq!(
+            args_of(&cmd),
+            ["/usr/bin/flatpak-spawn", "--host", "--", "/h/.term-hut/bin/hold-1", "hold", "--pane", "hut_x", "--", "/bin/zsh"]
+        );
+    }
+
+    #[test]
+    fn a_new_pane_gets_the_integrated_login_shell_and_our_environment() {
+        let inherit = vec![("LANG".to_string(), "en_US.UTF-8".to_string())];
+        let pane = LocalPane {
+            session: "hut_sh_a",
+            project: "proj",
+            cwd: Some("/work"),
+            shell: "/bin/zsh",
+            inherit: &inherit,
+            size: PtyGrid::new(100, 30, None, None),
+        };
+        let launch = hut_core::shell_integration::Launch {
+            args: vec!["-l".into()],
+            env: vec![("ZDOTDIR".into(), "/h/.term-hut/si/zsh".into())],
+        };
+        let opts = spawn_opts(&pane, launch);
+        assert_eq!(opts.pane, "hut_sh_a");
+        assert_eq!(opts.cwd, PathBuf::from("/work"));
+        assert_eq!(opts.argv, ["/bin/zsh", "-l"]);
+        assert_eq!((opts.cols, opts.rows), (100, 30));
+        for want in [("SHELL", "/bin/zsh"), ("LANG", "en_US.UTF-8"), ("ZDOTDIR", "/h/.term-hut/si/zsh")] {
+            assert!(opts.env.iter().any(|(k, v)| k == want.0 && v == want.1), "{want:?} in {:?}", opts.env);
+        }
+    }
+
+    #[test]
+    fn hold_mode_parses_what_spawn_opts_write() {
+        use clap::Parser;
+        let opts = SpawnOpts {
+            pane: "hut_p".into(),
+            cwd: "/w".into(),
+            env: vec![("A".into(), "1=2".into())],
+            argv: vec!["/bin/sh".into(), "-l".into()],
+            cols: 90,
+            rows: 20,
+            buffer: Some(1000),
+            linger: Some(Duration::from_millis(50)),
+        };
+        let args = opts.args(&HoldersDir::at("/d"));
+        assert_eq!(args[0], SUBCOMMAND);
+        let cli = HoldCli::try_parse_from(args[1..].iter().map(OsString::from)).unwrap();
+        assert_eq!(cli.pane, "hut_p");
+        assert_eq!(cli.env, vec![(OsString::from("A"), OsString::from("1=2"))]);
+        assert_eq!((cli.cols, cli.rows, cli.buffer, cli.linger_ms), (90, 20, 1000, 50));
+        assert_eq!(cli.dir, Some(PathBuf::from("/d")));
+        assert_eq!(cli.argv, vec![OsString::from("/bin/sh"), OsString::from("-l")]);
+    }
+
+    #[test]
+    fn the_hold_binary_is_copied_once_and_replaced_by_rename() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = tmp.path().join("term-hut");
+        std::fs::write(&exe, b"binary v1").unwrap();
+        let dest = hold_bin(tmp.path());
+        assert!(dest.ends_with(format!(".term-hut/bin/hold-{}", env!("CARGO_PKG_VERSION"))));
+        install_hold_bin(&exe, &dest).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"binary v1");
+        // A live holder's file: the same inode stays readable after a
+        // replacement.
+        let held = std::fs::File::open(&dest).unwrap();
+        std::fs::write(&exe, b"binary v1 rebuilt").unwrap();
+        install_hold_bin(&exe, &dest).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"binary v1 rebuilt");
+        let mut old = String::new();
+        io::Read::read_to_string(&mut &held, &mut old).unwrap();
+        assert_eq!(old, "binary v1");
+        // Present and the same: left alone.
+        let before = std::fs::metadata(&dest).unwrap().modified().unwrap();
+        install_hold_bin(&exe, &dest).unwrap();
+        assert_eq!(std::fs::metadata(&dest).unwrap().modified().unwrap(), before);
+    }
+
+    #[test]
+    fn a_holder_lists_as_a_window_line_the_page_parses() {
+        let rec = HolderRecord {
+            pane: "hut_sh_a".into(),
+            pid: 42,
+            shell_pid: 43,
+            version: "1".into(),
+            cwd: "/w/x".into(),
+            cmd: vec![],
+            started: 0,
+            socket: PathBuf::new(),
+        };
+        assert_eq!(list_line(&rec, Some("proj")), "@h42\thut_sh_a\tproj\t0\t\t/w/x");
+        let row = session_row(&rec, Some("proj".into()), false);
+        assert_eq!((row.window.as_str(), row.session.as_str(), row.pid), ("@h42", "hut_sh_a", Some(43)));
+        assert_eq!(session_row(&rec, None, true).pid, None);
+    }
+
+    #[test]
+    fn a_panes_project_is_kept_beside_it_and_pruned_with_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        save_project(tmp.path(), "hut_a", "p1").unwrap();
+        save_project(tmp.path(), "hut_b", "p2").unwrap();
+        assert_eq!(load_project(tmp.path(), "hut_a").as_deref(), Some("p1"));
+        let live = HolderRecord {
+            pane: "hut_b".into(),
+            pid: 1,
+            shell_pid: 1,
+            version: String::new(),
+            cwd: String::new(),
+            cmd: vec![],
+            started: 0,
+            socket: PathBuf::new(),
+        };
+        prune_projects(tmp.path(), &[live]);
+        assert_eq!(load_project(tmp.path(), "hut_a"), None);
+        assert_eq!(load_project(tmp.path(), "hut_b").as_deref(), Some("p2"));
+    }
+
+    // --- A real holder: this test binary, re-run as one ---
+
+    /// Not a test of its own: when the tests below re-run this binary with
+    /// HUT_TEST_HOLD set, this is the holder's body (lib.rs run's `hold`
+    /// dispatch, minus the app).
+    #[test]
+    fn hold_entry() {
+        let Some(raw) = std::env::var("HUT_TEST_HOLD").ok() else { return };
+        let args: Vec<String> = serde_json::from_str(&raw).unwrap();
+        std::process::exit(hold_main(args.into_iter().map(OsString::from).collect()));
+    }
+
+    fn test_hold_command(args: &[String]) -> Command {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["holders::tests::hold_entry", "--exact", "--nocapture", "--test-threads=1", "-q"])
+            .env("HUT_TEST_HOLD", serde_json::to_string(&args[1..]).unwrap())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        cmd
+    }
+
+    /// Kills a test's holder and its shell however the test ends.
+    struct Reap(Vec<HolderRecord>);
+    impl Drop for Reap {
+        fn drop(&mut self) {
+            for r in &self.0 {
+                unsafe {
+                    libc::killpg(r.shell_pid as libc::pid_t, libc::SIGKILL);
+                    libc::kill(r.pid as libc::pid_t, libc::SIGKILL);
+                }
+            }
+        }
+    }
+
+    /// Wait until `f` is true, up to 10 s.
+    fn until(what: &str, f: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !f() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Attach and collect what the tab would paint; the channel says when
+    /// the reader ended.
+    fn attach(dir: &HoldersDir, rec: &HolderRecord) -> (Arc<Attachment>, Arc<Mutex<Vec<u8>>>, mpsc::Receiver<()>) {
+        let att = Attachment::open(dir.clone(), rec, (80, 24), true).unwrap();
+        let painted = Arc::new(Mutex::new(Vec::new()));
+        let (tx, rx) = mpsc::channel();
+        let sink = painted.clone();
+        att.start(move |b| sink.lock().unwrap().extend_from_slice(b), move || {
+            let _ = tx.send(());
+        });
+        (att, painted, rx)
+    }
+
+    fn screen_of(bytes: &[u8]) -> String {
+        let mut vt = vt100::Parser::new(24.try_into().unwrap(), 80.try_into().unwrap(), 0);
+        vt.process(bytes);
+        vt.screen().contents()
+    }
+
+    #[test]
+    fn a_shell_survives_its_attachment_and_comes_back_with_its_screen() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = HoldersDir::at(tmp.path().join("holders"));
+        dir.prepare().unwrap();
+        let opts = SpawnOpts {
+            pane: "hut_survive".into(),
+            cwd: tmp.path().into(),
+            env: vec![("PS1".into(), "$ ".into())],
+            argv: vec!["/bin/sh".into()],
+            cols: 80,
+            rows: 24,
+            buffer: None,
+            linger: Some(Duration::from_millis(100)),
+        };
+        let rec = spawn_holder(test_hold_command(&opts.args(&dir)), &dir, "hut_survive").unwrap();
+        let mut reap = Reap(vec![rec.clone()]);
+
+        // First launch: attach, type, see it.
+        let (att, painted, ended) = attach(&dir, &rec);
+        att.write(b"echo survived-$((40+2))\n").unwrap();
+        until("the echo", || screen_of(&painted.lock().unwrap()).contains("survived-42"));
+        let seq = att.seq();
+        assert!(seq > 0);
+
+        // Quit: the attachment goes, the shell stays.
+        att.detach();
+        ended.recv_timeout(Duration::from_secs(5)).expect("the reader ends on detach");
+        drop(att);
+
+        // Relaunch: rediscover the pane from the holders dir and re-attach
+        // for an empty screen, which comes back from the holder's Snapshot.
+        let listed = our_holders(&dir).unwrap();
+        assert_eq!(listed.iter().map(|r| (r.pane.as_str(), r.pid)).collect::<Vec<_>>(), [("hut_survive", rec.pid)]);
+        assert!(list_line(&listed[0], None).starts_with(&format!("@h{}\thut_survive\t", rec.pid)));
+        let (att, painted, ended) = attach(&dir, &listed[0]);
+        until("the old screen", || screen_of(&painted.lock().unwrap()).contains("survived-42"));
+        assert!(att.seq() >= seq);
+        // And it is live.
+        att.write(b"echo again-$((1+1))\n").unwrap();
+        until("live output", || screen_of(&painted.lock().unwrap()).contains("again-2"));
+
+        // A connection the holder drops (as it does a reader too far
+        // behind) is re-attached from the last seq, without a repaint.
+        let before = painted.lock().unwrap().len();
+        let _ = lock(&att.conn).shutdown(std::net::Shutdown::Both);
+        std::thread::sleep(Duration::from_millis(300));
+        att.write(b"echo third-$((1+2))\n").unwrap();
+        until("output after a re-attach", || screen_of(&painted.lock().unwrap()).contains("third-3"));
+        let after = painted.lock().unwrap()[before..].to_vec();
+        assert!(!after.windows(REPAINT.len()).any(|w| w == REPAINT), "re-attached from its seq, not repainted");
+
+        // Stopping the pane ends the shell, the holder and the attachment.
+        kill_in(&dir, None, &["hut_survive".into()]).unwrap();
+        ended.recv_timeout(Duration::from_secs(5)).expect("the reader ends with the shell");
+        until("the holder to leave", || dir.lookup("hut_survive").ok().flatten().is_none());
+        assert!(our_holders(&dir).unwrap().is_empty());
+        until("the holder to exit", || unsafe { libc::kill(rec.pid as libc::pid_t, 0) } != 0);
+        reap.0.clear();
+    }
+}

@@ -1,7 +1,8 @@
 // Which backend holds persistent shells (src-tauri/src/panes.rs): tmux, or
-// the shell holders once they land (#42, #43; until then the backend falls
-// back to tmux and logs it). The `terminal.backend` setting picks; the
-// backend holds its own copy, since the spawn reads it there.
+// the shell holders (local panes since #42; remote ones stay tmux's until
+// #43, and a phone falls back to tmux and logs it). The `terminal.backend`
+// setting picks; the backend holds its own copy, since the spawn reads it
+// there.
 
 export const BACKENDS = ["tmux", "holder"];
 

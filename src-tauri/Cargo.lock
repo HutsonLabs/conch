@@ -6084,6 +6084,7 @@ dependencies = [
  "hut-client",
  "hut-core",
  "hut-proto",
+ "hut-server",
  "if-addrs",
  "ignore",
  "include_dir",
@@ -6112,12 +6113,14 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tauri-plugin-window-state",
+ "tempfile",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite 0.26.2",
  "tracing",
  "tracing-log",
  "tracing-subscriber",
+ "vt100",
 ]
 
 [[package]]

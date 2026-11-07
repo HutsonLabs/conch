@@ -19,8 +19,13 @@
 //!
 //! Which backend: the `terminal.backend` setting ("tmux" | "holder", default
 //! tmux), pushed by the page (terminalBackend.js) the way shell integration
-//! is. Until #42 / #43 land there is no holder backend, so "holder" resolves
-//! to tmux and says so in the log.
+//! is. "holder" holds local panes in holders (holders::HolderPanes, #42);
+//! its remote panes stay tmux's until #43, and a phone, which has no local
+//! panes, falls back to tmux whole and says so in the log.
+//!
+//! A live terminal remembers the backend it was attached by (its PtyKind:
+//! a holder attachment is `PtyKind::Holder`), so a setting changed under it
+//! never sends its keystrokes to the other backend.
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -66,6 +71,16 @@ pub(crate) struct LocalPane<'a> {
     /// Environment the pane's shell needs from us that it would not inherit
     /// (a pane outlives this launch): the IDE port, LANG, the pane id.
     pub inherit: &'a [(String, String)],
+    /// The tab's size, for a pane the backend has to create.
+    pub size: PtyGrid,
+}
+
+/// What shows a local pane: a command on a PTY of ours (tmux's client), or
+/// a holder's socket the app speaks to itself (holders::Attachment).
+#[cfg(desktop)]
+pub(crate) enum LocalAttach {
+    Pty(portable_pty::CommandBuilder),
+    Holder(std::sync::Arc<crate::holders::Attachment>),
 }
 
 /// A remote pane, attached over an SSH PTY channel (Route::SshTerminal).
@@ -85,6 +100,9 @@ pub(crate) enum PaneIo<'a> {
     LocalWriter(&'a std::sync::Mutex<Box<dyn std::io::Write + Send>>),
     #[cfg(desktop)]
     LocalMaster(&'a (dyn portable_pty::MasterPty + Send)),
+    /// A local pane attached over its holder's socket.
+    #[cfg(desktop)]
+    Holder(&'a crate::holders::Attachment),
     Remote(&'a crate::ssh::RemotePty),
 }
 
@@ -95,9 +113,10 @@ pub(crate) trait PaneBackend: Send + Sync {
     fn kind(&self) -> BackendKind;
 
     /// Make sure the pane exists (creating it in `cwd` with `shell`) and
-    /// return the command whose PTY shows it.
+    /// return what shows it: the command a PTY of ours runs, or an
+    /// attachment to its holder.
     #[cfg(desktop)]
-    fn local_attach(&self, pane: &LocalPane<'_>) -> Result<portable_pty::CommandBuilder, String>;
+    fn local_attach(&self, pane: &LocalPane<'_>) -> Result<LocalAttach, String>;
 
     /// The `sh` an SSH PTY channel execs to create (if missing) and show a
     /// remote pane, or to watch someone else's.
@@ -115,8 +134,8 @@ pub(crate) trait PaneBackend: Send + Sync {
     /// Stop these panes on a host.
     fn kill_remote(&self, ssh: &SshManager, conn: &SshConn, sessions: &[String]) -> Result<(), String>;
 
-    /// Keystrokes to an attached pane. Every backend so far attaches through
-    /// a PTY, so this is the PTY's write.
+    /// Keystrokes to an attached pane: the PTY's write, or a holder's
+    /// `Write`.
     fn write(&self, io: PaneIo<'_>, data: &[u8]) -> Result<(), String> {
         match io {
             #[cfg(desktop)]
@@ -126,6 +145,8 @@ pub(crate) trait PaneBackend: Send + Sync {
             }
             #[cfg(desktop)]
             PaneIo::LocalMaster(_) => Err("a pane is written through its writer".into()),
+            #[cfg(desktop)]
+            PaneIo::Holder(h) => h.write(data),
             PaneIo::Remote(remote) => remote.write(data),
         }
     }
@@ -137,12 +158,16 @@ pub(crate) trait PaneBackend: Send + Sync {
             PaneIo::LocalMaster(m) => m.resize(size.pty_size()).map_err(|e| e.to_string()),
             #[cfg(desktop)]
             PaneIo::LocalWriter(_) => Err("a pane is resized through its master".into()),
+            #[cfg(desktop)]
+            PaneIo::Holder(h) => h.resize(size),
             PaneIo::Remote(remote) => remote.resize(size),
         }
     }
 }
 
 static TMUX: crate::shells::TmuxPanes = crate::shells::TmuxPanes;
+#[cfg(desktop)]
+static HOLDER: crate::holders::HolderPanes = crate::holders::HolderPanes;
 
 /// The `terminal.backend` setting as the page last sent it; tmux until then.
 static CONFIGURED: AtomicU8 = AtomicU8::new(0);
@@ -159,17 +184,27 @@ fn configured() -> BackendKind {
 pub(crate) fn resolve(kind: BackendKind) -> (&'static dyn PaneBackend, Option<String>) {
     match kind {
         BackendKind::Tmux => (&TMUX, None),
-        // No holder backend yet (#42 local, #43 remote).
+        // Local panes in holders; its remote side is tmux's until #43.
+        #[cfg(desktop)]
+        BackendKind::Holder => (&HOLDER, None),
+        // A phone has only remote panes, and they have no holders yet (#43).
+        #[cfg(mobile)]
         BackendKind::Holder => (
             &TMUX,
-            Some("terminal.backend = \"holder\" is not available in this build yet; panes use tmux".into()),
+            Some("terminal.backend = \"holder\" is not available on this device yet; panes use tmux".into()),
         ),
     }
 }
 
-/// The backend new and live panes use.
+/// The backend new panes use.
 pub(crate) fn backend() -> &'static dyn PaneBackend {
     resolve(configured()).0
+}
+
+/// The backend a live terminal was attached by, whatever the setting says
+/// now.
+pub(crate) fn of(kind: BackendKind) -> &'static dyn PaneBackend {
+    resolve(kind).0
 }
 
 /// Record the setting. Returns the fallback line it logged, if any.
@@ -212,15 +247,15 @@ mod tests {
     }
 
     #[test]
-    fn holder_falls_back_to_tmux_with_a_log_line() {
+    fn holder_resolves_to_holders_and_tmux_stays_the_default() {
+        // Nothing set yet: tmux.
+        assert_eq!(configured(), BackendKind::Tmux);
         let (b, why) = resolve(BackendKind::Holder);
-        assert_eq!(b.kind(), BackendKind::Tmux);
-        assert!(why.as_deref().is_some_and(|w| w.contains("holder") && w.contains("tmux")), "{why:?}");
-        // Through the command, as the page sets it: logged, and new panes
-        // still get tmux.
-        let logged = set_configured(BackendKind::Holder);
-        assert!(logged.is_some());
-        assert_eq!(backend().kind(), BackendKind::Tmux);
+        assert_eq!(b.kind(), BackendKind::Holder);
+        assert_eq!(why, None);
+        // Through the command, as the page sets it, and back.
+        assert_eq!(set_configured(BackendKind::Holder), None);
+        assert_eq!(backend().kind(), BackendKind::Holder);
         assert_eq!(set_configured(BackendKind::Tmux), None);
         assert_eq!(backend().kind(), BackendKind::Tmux);
     }

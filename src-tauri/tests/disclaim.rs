@@ -73,3 +73,61 @@ fn trampoline_makes_the_command_its_own_responsible_process() {
     let _ = child.wait();
     assert_eq!(got, pid, "trampolined command must be disclaimed (self-responsible)");
 }
+
+/// A local pane's holder (src/holders.rs) starts as
+/// `term-hut __disclaim <hold binary> hold …`: the holder is its own
+/// responsible process, and so is everything its shell runs. Through the
+/// app binary's own `hold` mode, as the app spawns it.
+#[test]
+fn a_pane_holder_starts_disclaimed_and_its_shell_inherits_that() {
+    use hut_server::holders::{HoldersDir, SpawnOpts};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = HoldersDir::at(tmp.path().join("holders"));
+    dir.prepare().expect("holders dir");
+    let opts = SpawnOpts {
+        pane: "hut_disclaim".into(),
+        cwd: tmp.path().into(),
+        env: vec![],
+        argv: vec!["/bin/sh".into()],
+        cols: 80,
+        rows: 24,
+        buffer: None,
+        linger: Some(Duration::from_millis(100)),
+    };
+    let mut child = Command::new(bin())
+        .arg("__disclaim")
+        .arg(bin())
+        .args(opts.args(&dir))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn holder");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let rec = loop {
+        if let Ok(Some(rec)) = dir.lookup("hut_disclaim") {
+            break Some(rec);
+        }
+        if Instant::now() >= deadline || matches!(child.try_wait(), Ok(Some(_))) {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let kill = |pid: u32, shell: u32| unsafe {
+        libc::killpg(shell as libc::pid_t, libc::SIGKILL);
+        libc::kill(pid as libc::pid_t, libc::SIGKILL);
+    };
+    let Some(rec) = rec else {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("the holder did not come up");
+    };
+    // SETEXEC keeps the pid: the trampoline is the holder.
+    let (holder, shell) = (responsible_pid(rec.pid as i32), responsible_pid(rec.shell_pid as i32));
+    kill(rec.pid, rec.shell_pid);
+    let _ = child.wait();
+    assert_eq!(rec.pid, child.id(), "the holder is the trampoline's pid");
+    assert_eq!(holder, rec.pid as i32, "the holder must be disclaimed (self-responsible)");
+    assert_eq!(shell, rec.pid as i32, "the shell is the holder's responsibility, not term.hut's");
+}

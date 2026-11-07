@@ -47,6 +47,15 @@ pub fn session_command(prog: &OsStr) -> CommandBuilder {
     CommandBuilder::new(prog)
 }
 
+/// The trampoline to start a `std::process::Command` through, for callers
+/// that build their own (holders.rs): this binary on macOS, None elsewhere.
+pub fn trampoline() -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "macos")]
+    return std::env::current_exe().ok();
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
 /// Trampoline entry: when invoked as `term-hut __disclaim <prog> [args…]`,
 /// exec `<prog>` disclaimed and never return. Must run before any other
 /// argv handling (cli::parse would read `__disclaim` as a file to open) and
