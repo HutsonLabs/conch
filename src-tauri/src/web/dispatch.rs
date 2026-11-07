@@ -1006,6 +1006,10 @@ mod tests {
         ("update_install", "swaps the .app and relaunches; GUI-only by construction"),
         ("open_new_window", "opens a native window on THIS machine; a browser opens a tab (keys.js)"),
         (
+            "pick_path",
+            "opens a GTK chooser over THIS Linux machine's window (linux_picker.rs); a browser types a path instead (anchors.js addFolder)",
+        ),
+        (
             "desktop_chrome",
             "GTK titlebar settings for THIS machine's undecorated Linux window; desktopChrome.js runs only under html.round and tolerates a failed invoke",
         ),
