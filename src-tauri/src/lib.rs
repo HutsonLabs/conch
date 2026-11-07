@@ -59,6 +59,7 @@ mod secure_input;
 mod clipboard;
 // ~/.config/term.hut/config.toml: parse, write-back and the watcher.
 mod config;
+mod panes;
 mod shells;
 // Open in term.hut from Spaces: the termhut:// link, the ticket redeem and
 // the clone, on this computer or on a server (docs/plans/spaces-open.md).
@@ -420,7 +421,7 @@ impl PtyGrid {
     }
 
     #[cfg(desktop)]
-    fn pty_size(self) -> PtySize {
+    pub(crate) fn pty_size(self) -> PtySize {
         PtySize {
             rows: self.rows,
             cols: self.cols,
@@ -527,10 +528,11 @@ pub(crate) fn pty_spawn_impl(
                 inherit.push(((*k).into(), v.clone()));
             }
 
-            // Persistent shell (Tier 3a): hand the PTY to a tmux client pinned to
-            // this pane's window in the project's session, rather than to a login
-            // shell directly. tmux spawns the login shell itself inside its own
-            // server, so from here the two cases are the same shape — a process
+            // Persistent shell (Tier 3a): hand the PTY to the pane backend's
+            // client (a tmux client pinned to this pane's window in the
+            // project's session), rather than to a login shell directly. The
+            // backend spawns the login shell itself, so from here the two
+            // cases are the same shape — a process
             // on a PTY whose bytes we forward — and every generation, gate, and
             // replay mechanism downstream keeps working unmodified. A re-attach
             // is still just a pty_spawn.
@@ -540,33 +542,17 @@ pub(crate) fn pty_spawn_impl(
             // path with Tier 1 catching the fall.
             let mut integration_env: Vec<(String, String)> = Vec::new();
             let mut cmd = match session.as_deref() {
+                // The pane backend (panes.rs) makes sure the pane exists and
+                // says what attaches to it.
                 Some(name) => {
-                    // Checked again here even though the frontend checks: this is
-                    // the boundary where a string becomes an argv.
-                    shells::check_session(name)?;
                     let project = project.as_deref().ok_or("a persistent shell needs a project")?;
-                    shells::check_project(project)?;
-                    let bin = shells::tmux_path().ok_or("tmux is not installed")?;
-                    // Project session and window first, so the client below has
-                    // something to pin itself to.
-                    let attach = shells::prepare_local(project, name, cwd.as_deref(), Some(&shell), &inherit)?;
-                    let mut cmd = if hostspawn::under_flatpak() {
-                        // env_remove below cannot cross to the host (see
-                        // hostspawn), so the unset happens over there.
-                        let mut cmd = portable_pty::CommandBuilder::new("env");
-                        cmd.args(["-u", "TMUX", "-u", "TMUX_PANE"]);
-                        cmd.arg(bin.as_os_str());
-                        cmd
-                    } else {
-                        disclaim::session_command(bin.as_os_str())
-                    };
-                    cmd.args(shells::attach_args(project, &attach)?);
-                    // See shells::tmux_cmd — an inherited $TMUX makes every client
-                    // refuse to nest.
-                    cmd.env_remove("TMUX");
-                    cmd.env_remove("TMUX_PANE");
-                    cmd.env("SHELL", &shell);
-                    cmd
+                    panes::backend().local_attach(&panes::LocalPane {
+                        session: name,
+                        project,
+                        cwd: cwd.as_deref(),
+                        shell: &shell,
+                        inherit: &inherit,
+                    })?
                 }
                 None => {
                     // A login shell, with OSC 133/7 shell integration unless
@@ -1030,6 +1016,8 @@ fn write_session(state: &AppState, term_id: &str, data: &[u8]) -> Result<(), Str
         Local(Arc<Mutex<Box<dyn Write + Send>>>),
         Remote(Arc<ssh::RemotePty>),
     }
+    // Through the pane backend (panes.rs), which writes to the attached PTY.
+    let backend = panes::backend();
     let target = {
         let guard = state.sessions.lock().unwrap();
         match guard.get(term_id) {
@@ -1044,10 +1032,8 @@ fn write_session(state: &AppState, term_id: &str, data: &[u8]) -> Result<(), Str
     };
     match target {
         #[cfg(desktop)]
-        Target::Local(writer) => {
-            writer.lock().unwrap().write_all(data).map_err(|e| e.to_string())
-        }
-        Target::Remote(remote) => remote.write(data),
+        Target::Local(writer) => backend.write(panes::PaneIo::LocalWriter(&writer), data),
+        Target::Remote(remote) => backend.write(panes::PaneIo::Remote(&remote), data),
     }
 }
 
@@ -1068,6 +1054,8 @@ fn pty_resize(
 }
 
 fn resize_session(state: &AppState, term_id: &str, size: PtyGrid) -> Result<(), String> {
+    // Through the pane backend (panes.rs), which resizes the attached PTY.
+    let backend = panes::backend();
     let remote = {
         let guard = state.sessions.lock().unwrap();
         match guard.get(term_id) {
@@ -1075,7 +1063,7 @@ fn resize_session(state: &AppState, term_id: &str, size: PtyGrid) -> Result<(), 
                 // A local resize is one non-blocking ioctl — fine under the lock.
                 #[cfg(desktop)]
                 PtyKind::Local { master, .. } => {
-                    return master.resize(size.pty_size()).map_err(|e| e.to_string());
+                    return backend.resize(panes::PaneIo::LocalMaster(master.as_ref()), size);
                 }
                 // Remote goes over the wire; send it with the lock released.
                 PtyKind::Remote(remote) => remote.clone(),
@@ -1086,7 +1074,7 @@ fn resize_session(state: &AppState, term_id: &str, size: PtyGrid) -> Result<(), 
             None => return Err("no pty session".into()),
         }
     };
-    remote.resize(size)
+    backend.resize(panes::PaneIo::Remote(&remote), size)
 }
 
 /// Newest fs_list token seen per (client, listed path). fs_list echoes its
@@ -3057,6 +3045,7 @@ pub fn run() {
             shells::tmux_style,
             #[cfg(desktop)]
             shells::shell_integration,
+            panes::terminal_backend,
             #[cfg(desktop)]
             shells::tmux_list,
             #[cfg(desktop)]

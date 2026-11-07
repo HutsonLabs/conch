@@ -313,7 +313,7 @@ pub fn plain_launch(shell: &str) -> hut_core::shell_integration::Launch {
 /// No server yet is an empty list.
 #[tauri::command(async)]
 pub fn tmux_list() -> Result<String, String> {
-    local_tmux()?.list().map_err(|e| e.to_string())
+    crate::panes::backend().list_raw()
 }
 
 /// Every term.hut shell on our server, parsed, with what the Shell sessions
@@ -322,7 +322,7 @@ pub fn tmux_list() -> Result<String, String> {
 /// tmux_kill with its `session`.
 #[tauri::command(async)]
 pub fn tmux_sessions() -> Result<Vec<TmuxSession>, String> {
-    local_tmux()?.sessions().map_err(|e| e.to_string())
+    crate::panes::backend().list()
 }
 
 /// `th sessions` / `th sessions kill`: the same list and kill, from a shell.
@@ -343,10 +343,7 @@ pub fn cli_sessions() -> Result<Option<Vec<TmuxSession>>, String> {
 /// mind cannot make this collect a window the user created.
 #[tauri::command(async)]
 pub fn tmux_kill(sessions: Vec<String>) -> Result<(), String> {
-    if !sessions.iter().any(|n| check_session(n).is_ok()) {
-        return Ok(());
-    }
-    local_tmux()?.kill(&sessions).map_err(|e| e.to_string())
+    crate::panes::backend().kill(&sessions)
 }
 
 /// A pane's exact text from tmux's own history (hut_core::pty::Tmux::capture):
@@ -895,8 +892,13 @@ pub fn tmux_list_remote(
     ssh_mgr: tauri::State<'_, crate::ssh::SshManager>,
     conn: crate::ssh::SshConn,
 ) -> Result<String, String> {
+    crate::panes::backend().list_remote(&ssh_mgr, &conn)
+}
+
+/// tmux_list_remote's body (TmuxPanes::list_remote).
+fn list_remote_tmux(ssh_mgr: &crate::ssh::SshManager, conn: &crate::ssh::SshConn) -> Result<String, String> {
     let ls = format!("T list-windows -a -F {}", sh_quote(LIST_FORMAT));
-    let (out, err, code) = ssh_mgr.exec_within(&conn, &remote_tmux(&ls), REMOTE_TMUX_DEADLINE)?;
+    let (out, err, code) = ssh_mgr.exec_within(conn, &remote_tmux(&ls), REMOTE_TMUX_DEADLINE)?;
     if code != 0 {
         let err = err.trim();
         if no_server(err) {
@@ -919,11 +921,87 @@ pub fn tmux_kill_remote(
     conn: crate::ssh::SshConn,
     sessions: Vec<String>,
 ) -> Result<(), String> {
-    let Some(body) = remote_kill_body(&sessions) else {
-        return Ok(());
-    };
-    let _ = ssh_mgr.exec(&conn, &remote_tmux(&body));
-    Ok(())
+    crate::panes::backend().kill_remote(&ssh_mgr, &conn, &sessions)
+}
+
+// --- The pane backend ------------------------------------------------------
+
+/// tmux as a [`crate::panes::PaneBackend`]: the only one until the holders
+/// land (#42, #43). Everything above and below is its implementation; the
+/// Tauri commands in this file go through crate::panes::backend() rather
+/// than straight to it, so a holder backend slots in behind the same names.
+pub struct TmuxPanes;
+
+impl crate::panes::PaneBackend for TmuxPanes {
+    fn kind(&self) -> crate::panes::BackendKind {
+        crate::panes::BackendKind::Tmux
+    }
+
+    /// Persistent shell (Tier 3a): a tmux client pinned to this pane's
+    /// window in the project's session, rather than a login shell directly.
+    /// tmux spawns the login shell itself inside its own server.
+    #[cfg(desktop)]
+    fn local_attach(&self, pane: &crate::panes::LocalPane<'_>) -> Result<portable_pty::CommandBuilder, String> {
+        // Checked again here even though the frontend checks: this is
+        // the boundary where a string becomes an argv.
+        check_session(pane.session)?;
+        check_project(pane.project)?;
+        let bin = tmux_path().ok_or("tmux is not installed")?;
+        // Project session and window first, so the client below has
+        // something to pin itself to.
+        let attach = prepare_local(pane.project, pane.session, pane.cwd, Some(pane.shell), pane.inherit)?;
+        let mut cmd = if crate::hostspawn::under_flatpak() {
+            // env_remove below cannot cross to the host (see
+            // hostspawn), so the unset happens over there.
+            let mut cmd = portable_pty::CommandBuilder::new("env");
+            cmd.args(["-u", "TMUX", "-u", "TMUX_PANE"]);
+            cmd.arg(bin.as_os_str());
+            cmd
+        } else {
+            crate::disclaim::session_command(bin.as_os_str())
+        };
+        cmd.args(attach_args(pane.project, &attach)?);
+        // See tmux_cmd — an inherited $TMUX makes every client refuse to nest.
+        cmd.env_remove("TMUX");
+        cmd.env_remove("TMUX_PANE");
+        cmd.env("SHELL", pane.shell);
+        Ok(cmd)
+    }
+
+    fn remote_attach(&self, pane: &crate::panes::RemotePane<'_>) -> Result<String, String> {
+        match pane.watch {
+            crate::Watch::Own => remote_attach_cmd(pane.session, pane.project, pane.cwd),
+            // Another term.hut's window, watched (crate::Watch).
+            w => remote_watch_cmd(pane.session, pane.project, w == crate::Watch::Writable),
+        }
+    }
+
+    fn list_raw(&self) -> Result<String, String> {
+        local_tmux()?.list().map_err(|e| e.to_string())
+    }
+
+    fn list(&self) -> Result<Vec<TmuxSession>, String> {
+        local_tmux()?.sessions().map_err(|e| e.to_string())
+    }
+
+    fn kill(&self, sessions: &[String]) -> Result<(), String> {
+        if !sessions.iter().any(|n| check_session(n).is_ok()) {
+            return Ok(());
+        }
+        local_tmux()?.kill(sessions).map_err(|e| e.to_string())
+    }
+
+    fn list_remote(&self, ssh: &crate::ssh::SshManager, conn: &crate::ssh::SshConn) -> Result<String, String> {
+        list_remote_tmux(ssh, conn)
+    }
+
+    fn kill_remote(&self, ssh: &crate::ssh::SshManager, conn: &crate::ssh::SshConn, sessions: &[String]) -> Result<(), String> {
+        let Some(body) = remote_kill_body(sessions) else {
+            return Ok(());
+        };
+        let _ = ssh.exec(conn, &remote_tmux(&body));
+        Ok(())
+    }
 }
 
 /// The script behind tmux_kill_remote, or None when no name is ours.

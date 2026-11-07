@@ -398,6 +398,8 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         // The window's Shell integration setting is the app's: a browser's
         // copy (its own localStorage) must not flip it for every shell.
         "shell_integration" => Ok(Value::Null),
+        // Likewise which backend holds the app's panes (panes.rs).
+        "terminal_backend" => Ok(Value::Null),
         "tmux_list" | "tmux_list_remote" | "tmux_sessions" | "tmux_kill" | "tmux_kill_remote" | "tmux_capture" | "tmux_capture_remote" | "install_id" => {
             Err("shell persistence is not served to browser clients".into())
         }

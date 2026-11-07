@@ -36,8 +36,6 @@ use russh::keys::{load_secret_key, HashAlg, PrivateKeyWithHashAlg, PublicKey};
 use russh::{Channel, ChannelMsg, Disconnect, MethodKind};
 use tokio::sync::watch;
 
-use crate::shells;
-
 // --- Host store --------------------------------------------------------------
 //
 // Where the client side of SSH keeps its files: known_hosts, the config the
@@ -908,15 +906,20 @@ impl SshManager {
             // spawn_pty. `session` is None whenever the remote hasn't got tmux,
             // which is what puts the pane back on this plain login shell with
             // Tier 1 catching the fall.
+            // Which command attaches is the pane backend's (panes.rs).
             let cmd = match session {
-                // Another term.hut's window, watched (crate::Watch).
-                Some(name) if watch != crate::Watch::Own => {
-                    let project = project.ok_or("a watched shell needs a project")?;
-                    shells::remote_watch_cmd(name, project, watch == crate::Watch::Writable)?
-                }
                 Some(name) => {
-                    let project = project.ok_or("a persistent shell needs a project")?;
-                    shells::remote_attach_cmd(name, project, cwd.as_deref())?
+                    let project = project.ok_or(if watch == crate::Watch::Own {
+                        "a persistent shell needs a project"
+                    } else {
+                        "a watched shell needs a project"
+                    })?;
+                    crate::panes::backend().remote_attach(&crate::panes::RemotePane {
+                        session: name,
+                        project,
+                        cwd: cwd.as_deref(),
+                        watch,
+                    })?
                 }
                 None => match cwd.as_deref().filter(|s| !s.is_empty()) {
                     Some(dir) => format!(

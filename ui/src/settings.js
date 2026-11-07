@@ -73,6 +73,10 @@ export const DEFAULTS = {
   // own config has it. A tmux-backed shell gets it when its window is new;
   // remote shells are not covered either way.
   shellIntegration: true,
+  // Which backend holds persistent shells (terminalBackend.js, panes.rs):
+  // "tmux", or "holder" — which falls back to tmux, with a log line, until
+  // the shell holders land.
+  "terminal.backend": "tmux",
   // How many workspaces beyond the active one keep their terminal tabs parked
   // (live shells + scrollback) when switched away from. Beyond the cap the
   // least-recently-used workspace's shells are hung up. 0 = old behavior

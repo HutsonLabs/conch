@@ -80,6 +80,7 @@ import { openSettings } from "./settingsModal.js";
 import { initRemoteUi } from "./remoteUi.js";
 import { maybeOfferTmux } from "./tmuxOfferUi.js";
 import { syncShellIntegration } from "./shellIntegration.js";
+import { syncTerminalBackend } from "./terminalBackend.js";
 import { initQuickTerminal } from "./quickSync.js";
 import { initNotch } from "./notchSync.js";
 import { applyTheme, resolveTheme, loadCatalog } from "./themes.js";
@@ -462,6 +463,14 @@ async function bootstrap() {
       enabled: () => settings().shellIntegration,
       onChange: (fn) => onSettingsChange((changed) => {
         if ("shellIntegration" in changed) fn();
+      }),
+    }).ready;
+    // And which backend holds the persistent ones (terminal.backend).
+    await syncTerminalBackend({
+      invoke,
+      backend: () => settings()["terminal.backend"],
+      onChange: (fn) => onSettingsChange((changed) => {
+        if ("terminal.backend" in changed) fn();
       }),
     }).ready;
   }
