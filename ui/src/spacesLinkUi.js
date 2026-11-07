@@ -45,6 +45,7 @@
 // step: the ticket is spent once Spaces answers, so a later step's Retry
 // never redeems it again.
 import { invoke, listen } from "./tauri.js";
+import { pickPath } from "./picker.js";
 import { div, el, mkBtn } from "./dom.js";
 import { toast } from "./toast.js";
 import { asDialog } from "./a11y.js";
@@ -281,7 +282,8 @@ class LinkPanel {
 
   /// This computer's folder: the native picker, starting at the field's.
   async pickLocal() {
-    const picked = await window.__TAURI__?.dialog?.open({
+    if (!window.__TAURI__) return;
+    const picked = await pickPath({
       directory: true,
       multiple: false,
       title: pickerTitle(null),

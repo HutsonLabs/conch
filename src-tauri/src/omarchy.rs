@@ -259,8 +259,13 @@ pub fn watch(app: &tauri::AppHandle) {
     let app = app.clone();
     let watched = home.clone();
     let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        if res.is_err() {
-            return;
+        // Our own read below opens the theme's files, and notify reports an
+        // open as an Access event: answering those re-read the files, which
+        // reported another open — a loop that held a core at 100% for as
+        // long as the app ran. A theme switch writes, renames or deletes.
+        match res {
+            Ok(ev) if !matches!(ev.kind, notify::EventKind::Access(_)) => {}
+            _ => return,
         }
         // Mid-switch the theme is briefly missing: keep the last palette
         // rather than announcing none.

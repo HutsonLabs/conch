@@ -18,6 +18,7 @@
 // opening and closing them.
 import { hasLocalMachine } from "./platform.js";
 import { invoke, listen } from "./tauri.js";
+import { pickPath } from "./picker.js";
 import { el, mkBtn } from "./dom.js";
 import { openSshModal } from "./sshModal.js";
 import { openServerPicker } from "./serverPicker.js";
@@ -346,7 +347,7 @@ export async function addFolder() {
   let picked;
   if (dialog) {
     try {
-      picked = await dialog.open({
+      picked = await pickPath({
         directory: true,
         multiple: false,
         title: "Anchor a folder",

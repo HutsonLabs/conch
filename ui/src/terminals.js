@@ -26,7 +26,8 @@
 // oldest. Only the focused split of the active tab gets the addon; a tab
 // switch or a split-focus change moves it. Everything else — parked
 // workspaces included — keeps rendering into the DOM renderer, which is what
-// a hidden xterm would use anyway.
+// a hidden xterm would use anyway. Linux's webview never gets it
+// (termRenderer.js): there it froze the window.
 //
 // Images: every pane carries @xterm/addon-image (sixel and iTerm2's OSC 1337)
 // unless Settings ▸ Terminal ▸ Inline images is off, with the memory caps in
@@ -42,6 +43,7 @@ import { invoke, listen, bootId } from "./tauri.js";
 import { parseWindows } from "./shellReconcile.js";
 import { createOutputCursor } from "./replayCursor.js";
 import { createSpawnGate } from "./spawnGate.js";
+import { webglTerminals } from "./termRenderer.js";
 import { createCmdSpans } from "./cmdSpans.js";
 import { fmtDur, agentMessage, createDoneQueue, AGENT_LINES, AGENT_CHARS } from "./blocks.js";
 import { createBlockView } from "./blockView.js";
@@ -687,7 +689,7 @@ function dropWebgl(pane) {
 }
 
 function giveWebgl(pane) {
-  if (!pane || pane.webgl) return;
+  if (!pane || pane.webgl || !webglTerminals()) return;
   try {
     pane.webgl = new WebglAddon();
     pane.term.loadAddon(pane.webgl);

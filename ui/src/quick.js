@@ -27,6 +27,7 @@ import { terminalTheme } from "./theme.js";
 import { ensureFontLoaded } from "./fontloader.js";
 import { openExternal } from "./links.js";
 import { createSpawnGate } from "./spawnGate.js";
+import { webglTerminals } from "./termRenderer.js";
 import { connLabel } from "./hostPaths.js";
 import { projectSession, quickSession } from "./shellKeys.js";
 import { accelLabel, activeAnchorOf, targetKey, whereLabel } from "./quickTerm.js";
@@ -56,12 +57,14 @@ const fit = new FitAddon();
 term.loadAddon(fit);
 term.loadAddon(new WebLinksAddon((_e, uri) => openExternal(uri)));
 term.open(host);
-try {
-  const webgl = new WebglAddon();
-  webgl.onContextLoss(() => webgl.dispose());
-  term.loadAddon(webgl);
-} catch {
-  // No WebGL: the DOM renderer draws it.
+if (webglTerminals()) {
+  try {
+    const webgl = new WebglAddon();
+    webgl.onContextLoss(() => webgl.dispose());
+    term.loadAddon(webgl);
+  } catch {
+    // No WebGL: the DOM renderer draws it.
+  }
 }
 
 const gate = createSpawnGate();

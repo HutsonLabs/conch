@@ -6,6 +6,7 @@
 // so the whole graph shares one @codemirror/state instance — see that file's
 // README for how it's built.
 import { invoke, listen } from "./tauri.js";
+import { pickPath } from "./picker.js";
 import { copyText } from "./clipboard.js";
 import { saveUiState, getUiState } from "./uistate.js";
 import { getSetting, setSettings, onSettingsChange } from "./settings.js";
@@ -1855,7 +1856,7 @@ function drawingDoc(tab) {
 async function pickLibraryFile() {
   const dialog = window.__TAURI__?.dialog;
   if (dialog) {
-    const path = await dialog.open({
+    const path = await pickPath({
       multiple: false,
       directory: false,
       title: "Import library",

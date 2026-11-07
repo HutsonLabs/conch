@@ -84,3 +84,9 @@ export const isMacHere =
 
 /// What this machine calls its file manager, for "Show in …".
 export const fileManagerName = isMacHere ? "Finder" : "File Manager";
+
+/// Linux's webview (WebKitGTK), from its user agent: what draws the window
+/// differs there (termRenderer.js) and so does the picker (picker.js).
+export function linuxWebview(ua = globalThis.navigator?.userAgent ?? "") {
+  return /Linux/.test(ua) && !/Android/.test(ua);
+}
