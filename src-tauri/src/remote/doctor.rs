@@ -9,13 +9,15 @@
 // belongs to. Only the stages after install are its own: it starts
 // `hut-server proxy` over an exec channel (spawn), exchanges `Hello`
 // (handshake), sends one `Ping`, and makes one read request, the way the
-// client's session will.
+// client's session will. Once install passes it also lists the host's live
+// shell holders per version (the versions prune keeps).
 
 use std::time::Duration;
 
 use hut_proto::codec::{encode_frame, FrameDecoder};
 use hut_proto::envelope::{Payload, Ping, Request};
 use hut_proto::heartbeat::{HEARTBEAT_TIMEOUT, INITIAL_CONNECT_TIMEOUT};
+use hut_proto::install::{LiveHolders, LIVE_HOLDERS_SCRIPT};
 use hut_proto::hello::{negotiate, Hello, PROTO_VERSION};
 use hut_proto::proxy_exit::remote_error_for_exit;
 use hut_proto::{ConnectStatus, Envelope, Kind, Remedy, RemoteError, Stage};
@@ -99,11 +101,33 @@ pub struct Report {
     pub checks: Vec<CheckResult>,
     /// The first failure's error, the same one the connect path reports.
     pub error: Option<RemoteError>,
+    /// The host's live holders per version (what prune keeps), once install
+    /// passed; `Err` says why they couldn't be listed.
+    pub holders: Option<Result<LiveHolders, String>>,
 }
 
 impl Report {
+    /// The `holders` line of the text report: `26.11.3 ×2, 26.11.4 ×1`,
+    /// `none`, or why they couldn't be listed; `None` before install passed.
+    pub fn holders_text(&self) -> Option<String> {
+        Some(match self.holders.as_ref()? {
+            Err(why) => format!("unknown ({why})"),
+            Ok(live) => {
+                let mut parts: Vec<String> = live.by_version.iter().map(|(v, n)| format!("{v} ×{n}")).collect();
+                if live.unknown > 0 {
+                    parts.push(format!("unknown version ×{}", live.unknown));
+                }
+                if parts.is_empty() {
+                    "none".to_string()
+                } else {
+                    parts.join(", ")
+                }
+            }
+        })
+    }
+
     fn new() -> Self {
-        Report { ok: true, checks: Vec::new(), error: None }
+        Report { ok: true, checks: Vec::new(), error: None, holders: None }
     }
 
     fn pass(&mut self, check: Check) {
@@ -135,6 +159,11 @@ pub fn run(ssh: &SshManager, conn: &SshConn, opts: &InstallOptions) -> Report {
     for check in [Check::Connect, Check::Auth, Check::Probe, Check::Install] {
         report.pass(check);
     }
+    report.holders = Some(match ssh.exec(conn, &install::sh(LIVE_HOLDERS_SCRIPT)) {
+        Ok((out, _, 0)) => Ok(LiveHolders::parse(&out)),
+        Ok((_, stderr, code)) => Err(format!("exit {code}: {}", stderr.trim())),
+        Err(why) => Err(why),
+    });
     let command = format!("{} proxy --identifier {IDENTIFIER}", q(&installed.binary));
     match ssh.exec_stream(conn, &command) {
         Ok(channel) => crate::ssh::block_on(session_checks(channel, report)),
@@ -290,6 +319,20 @@ impl Session {
 mod tests {
     use super::*;
     use crate::ssh::test_server::{eventually, TestServer};
+
+    #[test]
+    fn holders_text_counts_live_holders_per_version() {
+        let mut report = Report::new();
+        assert_eq!(report.holders_text(), None);
+        report.holders = Some(Ok(LiveHolders::default()));
+        assert_eq!(report.holders_text().as_deref(), Some("none"));
+        let mut live = LiveHolders::from_versions(["26.11.3", "26.11.4", "26.11.3"]);
+        live.unknown = 1;
+        report.holders = Some(Ok(live));
+        assert_eq!(report.holders_text().as_deref(), Some("26.11.3 ×2, 26.11.4 ×1, unknown version ×1"));
+        report.holders = Some(Err("exit 1: nope".into()));
+        assert_eq!(report.holders_text().as_deref(), Some("unknown (exit 1: nope)"));
+    }
 
     /// A check that fails returns early; the proxy channel must be closed on
     /// the host all the same, not left counting against MaxSessions (#15).

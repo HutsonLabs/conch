@@ -302,6 +302,9 @@ fn doctor_text(report: &super::doctor::Report) -> String {
             }
         }
     }
+    if let Some(holders) = report.holders_text() {
+        out.push_str(&format!("{:<10} {holders}\n", "holders"));
+    }
     out
 }
 

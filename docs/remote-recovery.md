@@ -19,7 +19,7 @@ forever, and never happens without leaving a record.
 | Interrupted transfer / partial `.gz` | Temp names plus atomic `mv` mean nothing half-written is ever used. The retry starts clean. |
 | Existing binary corrupt (hash mismatch, or `version` fails or prints the wrong version) | Delete it and reinstall **once**. A second failure is `Bug`, with both hashes in `tried[]`. |
 | `$HOME` mounted `noexec` / exec permission denied | Try `$XDG_DATA_HOME/term-hut/server`, then a `remote.server_dir` setting. If both fail, the error is `Fixable` and names the setting. |
-| Disk full / quota | Prune old `hut-server-*` versions (keep current + previous), then retry once. Otherwise `Fixable`, with the path and the free space. |
+| Disk full / quota | Prune old `hut-server-*` versions (keep current + previous, and any version a live holder runs from; if the holders can't be listed, delete none), then retry once. Otherwise `Fixable`, with the path and the free space. |
 | Socket path too long (>~100 bytes) or `$HOME` on NFS | Short state dir at `$XDG_RUNTIME_DIR/hut` or `/tmp/hut-<uid>` (0700, owner-checked). |
 | Stale pid file / orphan sockets / old daemon still running | Clean up and restart (the Zed proxy behavior). |
 | Proto mismatch at handshake | Because of the exact-version rule, this means an old daemon is running: kill it, start the right one, retry once. |

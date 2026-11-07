@@ -106,6 +106,8 @@ fn doctor_runs_every_stage_in_order_on_a_healthy_host() {
         assert!(ok, "{name} failed on a healthy host: {report}");
     }
     assert_eq!(fx.sha256(&fx.default_binary()), fx.release.binary_sha256, "doctor didn't install the server");
+    // Once install passed, the host's live holders per version (#41).
+    assert!(report["holders"]["Ok"]["by_version"].is_object(), "no holders listing: {report}");
 }
 
 /// Without `--json`, each stage is one line naming it and saying pass or

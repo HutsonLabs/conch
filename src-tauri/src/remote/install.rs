@@ -23,8 +23,8 @@
 //   the `remote.server_dir` setting, which must be absolute (or under `~/`)
 //   and private to the user, since nobody else may swap the binary between
 //   its verification and its launch; a full disk prunes old `hut-server-*`
-//   versions (keeping the current and previous) and stale transfer temps,
-//   and retries once;
+//   versions (keeping the current, the previous, and any a live holder runs
+//   from) and stale transfer temps, and retries once;
 // - a host outside the supported targets is refused at `Probe`, before a
 //   single byte moves.
 //
@@ -395,7 +395,7 @@ fn host_path(path: &str, home: &str) -> Option<String> {
 
 /// `sh -c <script>`: every host step runs under POSIX sh, whatever the
 /// user's login shell is.
-fn sh(script: &str) -> String {
+pub(crate) fn sh(script: &str) -> String {
     format!("sh -c {}", q(script))
 }
 
@@ -905,7 +905,8 @@ printf 'out=%s\n' "$out""#,
     }
 
     /// Delete old versions of this channel, and stale transfer temps of any
-    /// version, from the current dir.
+    /// version, from the current dir. A version a live holder runs from
+    /// stays; if the holders can't be listed, no version goes.
     fn prune(&mut self) -> StepOutcome {
         let script = format!(
             "find {d} -maxdepth 1 -type f -name 'hut-server-*-download-*' -mmin +{STALE_TEMP_MINUTES} \
@@ -917,7 +918,9 @@ printf 'out=%s\n' "$out""#,
             Err(e) => return StepOutcome::Failed(format!("prune {}: {e}", self.dir)),
         };
         let installed: Vec<String> = listing.lines().map(str::to_string).collect();
-        let old = planner::prune_candidates(&installed, self.manifest.channel, &self.manifest.version);
+        let live = self.exec(planner::LIVE_HOLDERS_SCRIPT).ok().map(|out| planner::LiveHolders::parse(&out));
+        let prefix = planner::binary_prefix(self.manifest.channel);
+        let old = planner::prune_unused(&installed, &prefix, &self.manifest.version, live.as_ref());
         if old.is_empty() {
             return StepOutcome::Ok;
         }

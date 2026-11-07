@@ -14,6 +14,10 @@
 // Pure functions only: the caller runs `uname -sm`, `ls -1 ~/.hut_server`,
 // and `command -v curl wget` and passes the raw output.
 
+use std::collections::BTreeMap;
+
+use serde::Serialize;
+
 /// Where release assets are published.
 const RELEASES: &str = "https://termhut.hutsonlabs.com/releases/download";
 
@@ -184,25 +188,148 @@ pub fn plan_install(
 /// Old versions to delete when the disk is full: every
 /// `hut-server-{channel}-{version}` in `installed` except `current` and the
 /// newest version older than it. Other channels and non-binary entries are
-/// left alone.
+/// left alone. This is the rule with no live holders; prune itself calls
+/// `prune_unused`, which also keeps their versions.
 ///
 /// Versions compare numerically (`26.10.0` is newer than `26.9.10`); an entry
 /// whose version is not all dot-separated numbers is not a binary.
 pub fn prune_candidates(installed: &[String], channel: Channel, current: &str) -> Vec<String> {
+    prune_unused(installed, &binary_prefix(channel), current, Some(&LiveHolders::default()))
+}
+
+/// `hut-server-{channel}-`: what every installed binary's name starts with.
+pub fn binary_prefix(channel: Channel) -> String {
+    format!("hut-server-{}-", channel.as_str())
+}
+
+/// The one prune rule, for the remote `~/.hut_server/hut-server-{channel}-*`
+/// binaries (prefix `binary_prefix`) and the app's local holder copies alike:
+/// of the entries in `installed` named `{prefix}{version}`, every one except
+/// `current`, the newest version older than it, and any version a live
+/// holder runs from. Old holders run until their shells exit, so their
+/// binary stays until then.
+///
+/// `live` is `None` when the holders couldn't be listed at all; then, as
+/// when any live holder's version is unknown, nothing can be proved unused
+/// and nothing is deleted.
+pub fn prune_unused(installed: &[String], prefix: &str, current: &str, live: Option<&LiveHolders>) -> Vec<String> {
+    let Some(live) = live.filter(|l| l.unknown == 0) else {
+        return Vec::new();
+    };
     let Some(current) = parse_version(current) else {
         return Vec::new();
     };
-    let prefix = format!("hut-server-{}-", channel.as_str());
+    let in_use: Vec<Vec<u64>> = live.by_version.keys().filter_map(|v| parse_version(v)).collect();
     let binaries: Vec<(&String, Vec<u64>)> = installed
         .iter()
-        .filter_map(|name| Some((name, parse_version(name.strip_prefix(&prefix)?)?)))
+        .filter_map(|name| Some((name, parse_version(name.strip_prefix(prefix)?)?)))
         .collect();
     let previous = binaries.iter().map(|(_, v)| v).filter(|v| **v < current).max().cloned();
     binaries
         .into_iter()
-        .filter(|(_, v)| *v != current && Some(v) != previous.as_ref())
+        .filter(|(_, v)| *v != current && Some(v) != previous.as_ref() && !in_use.contains(v))
         .map(|(name, _)| name.clone())
         .collect()
+}
+
+/// The live holders on a host, by the version each runs from.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct LiveHolders {
+    /// Live holders per version.
+    pub by_version: BTreeMap<String, u32>,
+    /// Live holders whose version couldn't be read; while any exist, prune
+    /// deletes nothing.
+    pub unknown: u32,
+}
+
+/// Lists the host's live holders without running any `hut-server` (the
+/// installed ones may predate `hut-server holders`, or be the very binary a
+/// full disk kept from arriving): it reads their lock files directly. One
+/// line per lock whose pid is alive: `pid`, the record after the pid line,
+/// and the process's argv, tab-separated. Parse it with `LiveHolders::parse`.
+///
+/// It reads every dir `hut_server::holders::holders_dir` can pick (the data
+/// dir's `holders/`, `$XDG_RUNTIME_DIR/hut/.holders`, `/tmp/hut-<uid>/
+/// .holders`), so a host that moved its dir is still covered. "Alive" is
+/// `kill -0` on the lock's pid rather than the lock itself (`sh` has no
+/// portable `flock`); a dead holder's pid reused by another process shows up
+/// with that process's argv, which the parser drops.
+pub const LIVE_HOLDERS_SCRIPT: &str = r#"case $(uname -s) in
+  Darwin) data="$HOME/Library/Application Support/term-hut" ;;
+  *) data="${XDG_DATA_HOME:-$HOME/.local/share}/term-hut" ;;
+esac
+for f in "$data/holders"/*.lock "${XDG_RUNTIME_DIR:-/nonexistent}/hut/.holders"/*.lock "/tmp/hut-$(id -u)/.holders"/*.lock; do
+  [ -f "$f" ] || continue
+  pid=$(head -n 1 "$f" 2>/dev/null)
+  case $pid in ''|*[!0-9]*) continue ;; esac
+  kill -0 "$pid" 2>/dev/null || continue
+  printf '%s\t%s\t%s\n' "$pid" "$(tail -n +2 "$f" 2>/dev/null | tr -d '\n\t')" "$(ps -o args= -p "$pid" 2>/dev/null | head -n 1)"
+done
+exit 0
+"#;
+
+impl LiveHolders {
+    /// Holders known only by version (the app's local `HoldersDir::list`).
+    pub fn from_versions<S: Into<String>>(versions: impl IntoIterator<Item = S>) -> Self {
+        let mut live = LiveHolders::default();
+        for v in versions {
+            *live.by_version.entry(v.into()).or_default() += 1;
+        }
+        live
+    }
+
+    /// `LIVE_HOLDERS_SCRIPT`'s output. A holder's version is its record's,
+    /// when the record names the lock's pid; otherwise the version in the
+    /// name of the binary it runs (`hut-server-{channel}-{version}`, or a
+    /// local `hold-{version}` copy). An argv without a `hold` subcommand is
+    /// another process on a dead holder's pid and is left out; a holder
+    /// whose version neither says is `unknown`.
+    pub fn parse(scan: &str) -> Self {
+        let mut live = LiveHolders::default();
+        for line in scan.lines().filter(|l| !l.trim().is_empty()) {
+            let mut parts = line.splitn(3, '\t');
+            let pid: Option<u64> = parts.next().and_then(|p| p.trim().parse().ok());
+            let record = parts.next().unwrap_or("");
+            let argv = parts.next().unwrap_or("").trim();
+            let from_record = serde_json::from_str::<serde_json::Value>(record)
+                .ok()
+                .filter(|r| r.get("pid").and_then(|p| p.as_u64()) == pid && pid.is_some())
+                .and_then(|r| r.get("version")?.as_str().map(str::to_string));
+            let version = match from_record {
+                Some(v) => Some(v),
+                None if argv.is_empty() => None,
+                None => match argv_version(argv) {
+                    Ok(v) => v,
+                    Err(NotAHolder) => continue,
+                },
+            };
+            match version {
+                Some(v) => *live.by_version.entry(v).or_default() += 1,
+                None => live.unknown += 1,
+            }
+        }
+        live
+    }
+}
+
+struct NotAHolder;
+
+/// The version in a holder's binary name, from its argv: `Ok(None)` for a
+/// holder whose binary names none, `Err` for a process that isn't a holder.
+fn argv_version(argv: &str) -> Result<Option<String>, NotAHolder> {
+    let words: Vec<&str> = argv.split_whitespace().collect();
+    let Some(hold) = words.iter().position(|w| *w == "hold") else {
+        return Err(NotAHolder);
+    };
+    let version = words[..hold].iter().find_map(|w| {
+        let base = w.rsplit('/').next()?;
+        let v = match base.strip_prefix("hut-server-") {
+            Some(rest) => rest.split_once('-')?.1,
+            None => base.strip_prefix("hold-")?,
+        };
+        parse_version(v).map(|_| v.to_string())
+    });
+    Ok(version)
 }
 
 /// `26.9.10` → `[26, 9, 10]`; `None` unless every part is a number.
