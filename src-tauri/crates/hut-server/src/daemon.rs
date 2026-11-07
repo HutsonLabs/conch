@@ -44,7 +44,7 @@
 // or the reads behind it, so replies can go out in any order.
 //
 // What the served capabilities push (watch and git events, a language
-// server's diagnostics) arrives here as `Event`s and goes
+// server's diagnostics, a holder pane's output) arrives here as `Event`s and goes
 // out like a reply, through the same replay buffer. The services that push
 // belong to the daemon, not to a connection, so they keep pushing while no
 // client is attached: a reply or event that finishes then is buffered and

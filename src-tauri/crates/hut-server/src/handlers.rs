@@ -23,9 +23,12 @@
 // reads no `conn` (`COMPANIONS`). Each acts on something a routed command
 // created, and is served alongside it.
 //
-// There are no terminals here. An SSH workspace's terminals keep their own
-// SSH channel (tmux over SSH), as Zed's are separate SSH sessions, so
-// `pty_spawn` and its companions are unknown commands to the server.
+// The app's own terminal commands are not served here: `pty_spawn` and its
+// companions ride an SSH workspace's own SSH channel (tmux or a holder over
+// SSH), as Zed's terminals are separate SSH sessions, so they are unknown
+// commands to the server. What the server serves instead is the `term`
+// capability (`term`): holder panes multiplexed over the session, which a
+// client uses only once it negotiates `term` (`hut_proto::caps::route`).
 //
 // The daemon has one connection at a time, but the laptop multiplexes
 // several subscribers over it (the GUI webview and browser tabs share one
@@ -81,11 +84,13 @@ use hut_proto::codec::MAX_FRAME_LEN;
 use hut_proto::{Kind, Remedy, RemoteError, Stage};
 use serde::de::DeserializeOwned;
 
+use crate::holders;
 use crate::paths::{data_dir, private_dir, PathEnv};
+use crate::term::Terms;
 use serde_json::{json, Value};
 
 /// The capabilities this build serves, advertised in the daemon's `Hello`.
-pub const SERVED: [Cap; 6] = [Cap::Fs, Cap::Search, Cap::Git, Cap::Watch, Cap::Lsp, Cap::Agents];
+pub const SERVED: [Cap; 7] = [Cap::Fs, Cap::Search, Cap::Git, Cap::Watch, Cap::Lsp, Cap::Agents, Cap::Term];
 
 /// Served commands the cap table doesn't list, because their dispatch arm
 /// reads no `conn` (see the module comment).
@@ -144,6 +149,8 @@ pub struct Services {
     installs: Installs,
     /// The notch's end of this host's PermissionRequest hooks.
     notch: notch::Broker,
+    /// The holder panes' connections (`term.*`).
+    terms: Arc<Terms>,
 }
 
 impl Services {
@@ -163,6 +170,7 @@ impl Services {
             worktrees: Worktrees::new(sink.clone()),
             lsp: Lsp::new(sink.clone()),
             installs: Installs::new(sink.clone()),
+            terms: Arc::new(Terms::new(holders::holders_dir(), sink.clone())),
             notch: notch::Broker::new(sink, move || attached.load(std::sync::atomic::Ordering::SeqCst)),
         }
     }
@@ -548,6 +556,7 @@ fn dispatch(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
             let paths: Vec<String> = a.get("paths")?;
             done(s.watches.watch_files(&a.client()?, paths))
         }
+        _ if cmd.starts_with("term.") => s.terms.run(cmd, a.0),
         _ if cmd.starts_with("lsp_") => lsp(s, cmd, a),
         _ => agent(s, cmd, a),
     }

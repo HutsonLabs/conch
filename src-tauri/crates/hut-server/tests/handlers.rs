@@ -408,7 +408,7 @@ fn hello_advertises_every_cap() {
     let _ = daemon.wait();
     let mut caps = hello.caps.clone();
     caps.sort();
-    assert_eq!(caps, ["agents", "fs", "git", "lsp", "search", "watch"], "{:?}", hello.caps);
+    assert_eq!(caps, ["agents", "fs", "git", "lsp", "search", "term", "watch"], "{:?}", hello.caps);
 }
 
 // ---------------------------------------------------------------------------
@@ -621,17 +621,14 @@ fn no_terminal_command_is_served() {
     server.ok("fs_list", json!({ "path": dir }));
 }
 
-/// The `term` capability is in the cap table (#46) but this build doesn't
-/// serve it yet (#47): no `term` in the Hello (`hello_advertises_every_cap`),
-/// and each `term.*` request is refused as unserved, naming the capability.
+/// The `term` capability (#47) is served: each `term.*` request passes the
+/// check (tests/term.rs drives them against real holders).
 #[test]
-fn term_is_not_served_yet() {
+fn term_is_served() {
     use hut_proto::caps::term_requests;
-    assert!(!hut_server::handlers::served_caps().contains(&"term".to_string()));
+    assert!(hut_server::handlers::served_caps().contains(&"term".to_string()));
     for row in term_requests() {
-        let r = hut_server::handlers::check(row.name).expect_err(row.name);
-        assert_eq!(r.kind, Kind::Unsupported, "{}: {r:?}", row.name);
-        assert!(r.detail.contains("the `term` capability"), "{}: {}", row.name, r.detail);
+        hut_server::handlers::check(row.name).unwrap_or_else(|e| panic!("{}: {e:?}", row.name));
     }
 }
 
