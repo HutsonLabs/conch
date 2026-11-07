@@ -32,14 +32,20 @@ const ST = "\x1b\\";
 
 /// The backends a run can go through: tmux, and the per-shell `hut-server
 /// hold` (docs/hut-server-next.html) a pane runs under when
-/// `terminal.backend = "holder"`.
-export const BACKENDS = ["tmux", "holder"];
+/// `terminal.backend = "holder"`, read either of the two ways the app reads
+/// one: `hut-server attach` (a local pane's Attachment, a remote pane's own
+/// channel) or the session's `term` capability (#47/#48).
+export const BACKENDS = ["tmux", "holder-attach", "holder-cap"];
+
+/// Older names: `holder` was the attach path before the cap had one (#45).
+const ALIASES = { holder: "holder-attach" };
 
 /// The backend `env.HUT_FIDELITY_BACKEND` names (tmux when unset); throws
 /// for one that isn't one.
 export function backendFrom(env = process.env) {
-  const b = (env.HUT_FIDELITY_BACKEND ?? "").trim() || "tmux";
-  if (!BACKENDS.includes(b)) throw new Error(`HUT_FIDELITY_BACKEND=${b}: expected ${BACKENDS.join("|")}`);
+  const named = (env.HUT_FIDELITY_BACKEND ?? "").trim() || "tmux";
+  const b = ALIASES[named] ?? named;
+  if (!BACKENDS.includes(b)) throw new Error(`HUT_FIDELITY_BACKEND=${named}: expected ${[...BACKENDS, ...Object.keys(ALIASES)].join("|")}`);
   return b;
 }
 
@@ -269,8 +275,10 @@ function burstVerdict(rows) {
 const WORD = { passed: "passed through", rewritten: "rewritten", dropped: "dropped" };
 
 /// The table, as markdown: a row per probe, a column per boundary
-/// (`client`: the backend's output; `written`: what xterm.write got).
-export function table({ client, written }, { backend, version = "", date = "" } = {}) {
+/// (`client`: the backend's output; `written`: what xterm.write got). With
+/// `stream` (rows for the same bytes put through tmuxStream.js instead), a
+/// last column says what that layer would have made of them.
+export function table({ client, written, stream }, { backend, version = "", date = "" } = {}) {
   const count = (rows) => {
     const c = { passed: 0, rewritten: 0, dropped: 0 };
     for (const r of rows) c[r.verdict]++;
@@ -281,12 +289,13 @@ export function table({ client, written }, { backend, version = "", date = "" } 
     `Backend: **${backend}**${version ? ` (${version})` : ""}${date ? ` · recorded ${date}` : ""}`,
     "",
     `At xterm.write — ${count(written)}`,
+    ...(stream ? ["", `Through tmuxStream.js instead — ${count(stream)}`] : []),
     "",
-    "| Probe | Sent | Backend's client output | At xterm.write |",
-    "| --- | --- | --- | --- |",
+    `| Probe | Sent | Backend's client output | At xterm.write |${stream ? " Through tmuxStream.js |" : ""}`,
+    `| --- | --- | --- | --- |${stream ? " --- |" : ""}`,
   ];
   for (const [i, w] of written.entries()) {
-    out.push(`| ${w.label} | \`${w.sent.replace(/\|/g, "\\|")}\` | ${cell(client[i])} | ${cell(w)} |`);
+    out.push(`| ${w.label} | \`${w.sent.replace(/\|/g, "\\|")}\` | ${cell(client[i])} | ${cell(w)} |${stream ? ` ${cell(stream[i])} |` : ""}`);
   }
   return out.join("\n") + "\n";
 }

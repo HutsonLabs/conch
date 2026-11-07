@@ -1,5 +1,5 @@
 // Pins the escape-fidelity harness's pure half (scripts/fidelity/fidelity.js,
-// Spaces #38, holder backend #45): the backend switch, attach's seq-mark strip, the fixture's bytes, and the verdicts —
+// Spaces #38, holder backend #45, both holder paths #51): the backend switch, attach's seq-mark strip, the fixture's bytes, and the verdicts —
 // passed through / rewritten / dropped — it gives each probe. Fast and
 // offline: no tmux, no cargo. The live run is `bun scripts/fidelity/run.js`.
 import { test, expect } from "bun:test";
@@ -27,11 +27,14 @@ const cat = (...parts) => {
 const verdicts = (rows) => Object.fromEntries(rows.map((r) => [r.name, r.verdict]));
 const burstLines = (n = BURST_LINES) => Array.from({ length: n }, (_, i) => `fid-line-${String(i + 1).padStart(3, "0")}`);
 
-test("the backend is an explicit option: tmux by default, or holder, nothing else", () => {
+test("the backend is an explicit option: tmux by default, or a holder path, nothing else", () => {
   expect(backendFrom({})).toBe("tmux");
   expect(backendFrom({ HUT_FIDELITY_BACKEND: "tmux" })).toBe("tmux");
-  expect(backendFrom({ HUT_FIDELITY_BACKEND: " holder " })).toBe("holder");
-  expect(() => backendFrom({ HUT_FIDELITY_BACKEND: "screen" })).toThrow(/tmux\|holder/);
+  expect(backendFrom({ HUT_FIDELITY_BACKEND: "holder-attach" })).toBe("holder-attach");
+  expect(backendFrom({ HUT_FIDELITY_BACKEND: "holder-cap" })).toBe("holder-cap");
+  // #45's name for the attach path still works.
+  expect(backendFrom({ HUT_FIDELITY_BACKEND: " holder " })).toBe("holder-attach");
+  expect(() => backendFrom({ HUT_FIDELITY_BACKEND: "screen" })).toThrow(/tmux\|holder-attach\|holder-cap\|holder/);
 });
 
 test("holder: attach's seq marks come out, split or whole, and nothing else does", () => {
@@ -156,4 +159,15 @@ test("the table has a row per probe and both boundaries", () => {
   expect(md).toContain("| Probe |");
   for (const p of PROBES) expect(md).toContain(p.label);
   expect(md).toMatch(/passed through: \d+ · rewritten: \d+ · dropped: \d+/);
+});
+
+test("the table can carry a tmuxStream column beside the real path", () => {
+  const rows = classify(fixtureBytes(), { lines: burstLines() });
+  const via = rows.map((r) => (r.name === "osc9" ? { ...r, verdict: "dropped", seen: "—" } : r));
+  const md = table({ client: rows, written: rows, stream: via }, { backend: "holder-cap" });
+  expect(md).toContain("| Through tmuxStream.js |");
+  expect(md).toContain("Through tmuxStream.js instead — passed through: 13 · rewritten: 0 · dropped: 1");
+  expect(md).toMatch(/\| OSC 9 message \(iTerm2\) .*\| passed through — .* \| dropped \|\n/);
+  // Without it, the baseline's four columns.
+  expect(table({ client: rows, written: rows }, { backend: "tmux" })).not.toContain("tmuxStream");
 });
