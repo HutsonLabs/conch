@@ -286,6 +286,57 @@ fn forgive() -> Vec<Row> {
             shared: vec![rust_test!("src/remote/term.rs", term_a_daemon_crash_mid_output_ends_on_the_holders_screen)],
         },
         Row {
+            plan: "Another device on the same daemon drops and rejoins",
+            ssh: vec![rust_test!("tests/remote_chaos.rs", two_apps_one_drops_and_rejoins_while_the_other_types)],
+            shared: vec![
+                rust_test!(
+                    "crates/hut-server/tests/two_clients.rs",
+                    one_client_drops_and_rejoins_repeatedly_while_the_other_types
+                ),
+                rust_test!(
+                    "crates/hut-server/tests/many_clients.rs",
+                    a_reconnect_replaces_only_its_own_clients_connection_and_replays_its_own_buffer
+                ),
+            ],
+        },
+        Row {
+            plan: "Daemon crash with two devices on it",
+            ssh: vec![rust_test!("tests/remote_chaos.rs", two_apps_on_a_killed_daemon_lose_and_double_nothing)],
+            shared: vec![
+                rust_test!(
+                    "crates/hut-server/tests/two_clients.rs",
+                    a_daemon_killed_under_two_clients_loses_and_doubles_nothing_for_either
+                ),
+                rust_test!(
+                    "crates/hut-server/tests/two_clients.rs",
+                    a_fresh_connect_right_behind_anothers_handshake_joins_its_new_daemon
+                ),
+            ],
+        },
+        Row {
+            plan: "Restart server while another device shares the daemon",
+            ssh: vec![rust_test!(
+                "tests/remote_chaos.rs",
+                restart_server_on_one_app_replaces_the_shared_daemon_and_the_other_recovers
+            )],
+            shared: vec![
+                rust_test!(
+                    "crates/hut-server/tests/shared_daemon.rs",
+                    an_explicit_restart_replaces_a_shared_daemon_and_the_other_client_recovers
+                ),
+                rust_test!("crates/hut-client/tests/session.rs", restart_server_replaces_a_shared_daemon),
+                rust_test!("crates/hut-client/tests/session.rs", a_shared_daemon_is_replaced_only_once_joining_it_fails),
+            ],
+        },
+        Row {
+            plan: "Two app versions on one host account",
+            ssh: vec![rust_test!("tests/remote_chaos.rs", two_app_versions_run_two_daemons_that_share_the_holders)],
+            shared: vec![rust_test!(
+                "crates/hut-server/tests/two_clients.rs",
+                two_versions_run_two_daemons_that_share_the_holders
+            )],
+        },
+        Row {
             plan: "Replay overflow (the daemon's event budget dropped a shell's output)",
             ssh: vec![],
             shared: vec![
@@ -414,7 +465,7 @@ fn not_run(cover: &Cover) -> Option<String> {
 #[test]
 fn every_row_of_forgive_automatically_is_indexed() {
     let plan = plan_failures();
-    assert_eq!(plan.len(), 15, "the table parsed: {plan:?}");
+    assert_eq!(plan.len(), 19, "the table parsed: {plan:?}");
     let indexed: BTreeSet<&str> = forgive().iter().map(|r| r.plan).collect();
     assert_eq!(indexed, plan, "the index and the table disagree");
 }

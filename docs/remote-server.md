@@ -44,10 +44,43 @@ server needs from a host, and what to do when it can't start.
   `$XDG_RUNTIME_DIR/hut/` or `/tmp/hut-<uid>/`. The log is
   `server-<id>.log`, in `~/.local/share/term-hut/logs/` on Linux or
   `~/Library/Logs/term-hut/` on macOS. An idle server exits after 10 minutes
-  with no connection. `<id>` is a short hash of the host and of this app
-  install (a random id kept in `~/.term.hut/remote/` on your Mac), so two Macs,
-  or a release and a dev build, working on the same account each run their own
-  server instead of replacing each other's.
+  with no connection. `<id>` is a short hash of the server version and the
+  SSH account (`user@host:port`), so every device on one version shares one
+  server per account (see below), while another version, or a dev build, runs
+  its own beside it.
+
+## One server, every device
+
+A Mac and an iPad working on the same host account at the same version use
+the same server. It serves any number of devices at once: each has its own
+session, with its own replay buffer, so one device dropping off, sleeping or
+reconnecting never disturbs another. Pushed updates (file changes, git
+status, terminal output) go to every device, and a reply only to the one
+that asked. A device that stops reading altogether is dropped once its
+backlog passes 32 MB, and catches up when it reconnects, rather than holding
+up the others.
+
+- **A fresh connect joins.** When a device connects and finds the server
+  already holding another device's session, it attaches to it as a new
+  session. Only a server no other device holds a session in is replaced on
+  a fresh connect, as before.
+- **Terminals are shared.** A shell holder pane can be open on several
+  devices at once. Each shows every byte once; the device that last focused
+  or typed in a pane sets its size, and the others letterbox it.
+- **Versions don't mix.** After you update term.hut on one device, it
+  installs and starts the new version's server; a device still on the old
+  version keeps its own. Both reach the same shells, because shell holders
+  belong to the account, not to a version.
+
+To see who a server is serving, run on the host:
+
+```sh
+~/.hut_server/hut-server-stable-<version> status --identifier <id> [--json]
+```
+
+It prints whether the server runs, its pid, and the devices (client ids) it
+holds a session for. `th remote doctor` prints the same as its `daemon`
+line.
 
 ## Settings
 
@@ -98,7 +131,11 @@ Doctor runs each stage of a connection in order and prints pass or fail for
 each: connect, auth, probe, install, spawn, handshake, ping, and one read. A
 failed stage shows the same error the app would show, including what was
 tried and the suggested remedy. It uses its own server identifier, so it never
-replaces a workspace's running server. It exits non-zero when a stage fails.
+replaces a workspace's running server. Once the install passed it also prints
+the host's live shell holders per version (`holders`) and the workspace's
+server for this account and version (`daemon`: its identifier, whether it
+runs, its pid, and the devices it serves). It exits non-zero when a stage
+fails.
 
 ## The buttons
 
@@ -125,6 +162,12 @@ and reopening term.hut does, without the restart. Requests the old server
 never answered are sent again if they only read, and edits it may or may not
 have made are checked on the host, as after a crash. Open files, watches and
 language servers are given back to the new server.
+
+It is the one connect that replaces a server other devices share
+(`hut-server proxy --replace`); an ordinary connect would join it. Shells are
+untouched, since they live in their holders. The other devices see their
+server go, find they can't resume their old session on the new one, and
+start a fresh session there, joining it, on their own.
 
 Use it when the workspace looks connected but nothing it asks for comes back.
 The server answers the heartbeat on its own, so a request stuck on a hung

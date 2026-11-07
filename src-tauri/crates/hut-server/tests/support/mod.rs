@@ -142,7 +142,13 @@ impl Home {
     }
 
     pub fn command(&self) -> Command {
-        let mut cmd = Command::new(BIN);
+        self.command_of(Path::new(BIN))
+    }
+
+    /// `command` running the hut-server binary at `bin` instead: another
+    /// copy of it, as another version's install is (#56).
+    pub fn command_of(&self, bin: &Path) -> Command {
+        let mut cmd = Command::new(bin);
         for k in SCRUBBED {
             cmd.env_remove(k);
         }
@@ -548,6 +554,12 @@ impl Proxy {
         if let Some(client) = client {
             cmd.args(["--client", client]);
         }
+        Self::from_command(cmd)
+    }
+
+    /// Spawn `cmd`, a `proxy` command line built by the caller, with its
+    /// stdio wired to a `Link`.
+    pub fn from_command(mut cmd: Command) -> Self {
         let mut child =
             cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("spawn proxy");
         let stdin: ChildStdin = child.stdin.take().unwrap();
@@ -830,8 +842,19 @@ pub struct Client {
 impl Client {
     /// A fresh `proxy` for `id` (starting its daemon), handshaken.
     pub fn connect(home: &Home, id: &str) -> Self {
+        Self::over(Proxy::spawn(home, id, false))
+    }
+
+    /// Client `client`'s fresh connect for `id` at attempt `generation`,
+    /// handshaken: another device (or the same one again) on the daemon.
+    pub fn connect_as(home: &Home, id: &str, client: &str, generation: u64) -> Self {
+        Self::over(Proxy::spawn_attempt(home, id, false, Some(generation), Some(client)))
+    }
+
+    /// A fresh session over `proxy`, handshaken.
+    pub fn over(proxy: Proxy) -> Self {
         let mut c = Self {
-            proxy: Proxy::spawn(home, id, false),
+            proxy,
             s: Session::new(),
             events: Vec::new(),
             replies: Vec::new(),
@@ -988,7 +1011,17 @@ impl Client {
     /// which is returned once that resend has been received too (a `Ping`
     /// sent after the flush is answered behind it).
     pub fn reconnect(&mut self, home: &Home, id: &str) -> hut_proto::envelope::Ack {
-        self.proxy = Proxy::spawn(home, id, true);
+        self.resume_over(Proxy::spawn(home, id, true))
+    }
+
+    /// `reconnect` as client `client`'s attempt `generation`.
+    pub fn reconnect_as(&mut self, home: &Home, id: &str, client: &str, generation: u64) -> hut_proto::envelope::Ack {
+        self.resume_over(Proxy::spawn_attempt(home, id, true, Some(generation), Some(client)))
+    }
+
+    /// Zed's resync over `proxy`, a `--reconnect` one (see `reconnect`).
+    pub fn resume_over(&mut self, proxy: Proxy) -> hut_proto::envelope::Ack {
+        self.proxy = proxy;
         let flush = self.s.flush_request(self.last_sent + 1);
         self.proxy.link.send(&flush);
         for resend in self.s.replay.flush() {

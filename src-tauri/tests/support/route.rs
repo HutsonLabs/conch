@@ -190,3 +190,51 @@ pub fn set_server_fault(fx: &Fixture, spec: &str) {
 pub fn clear_server_fault(fx: &Fixture) {
     fx.exec_as("hut", "rm -f ~/.ssh/environment");
 }
+
+// --- panes in shell holders (Route::SshTerminal) ------------------------------
+
+/// A `th web` that serves persistent shells as the webview gets them
+/// (`HUT_TEST_SERVED_PANES`), plus `env`.
+pub fn pane_app(name: &str, fx: &Fixture) -> Daemon {
+    pane_app_with(name, fx, &[])
+}
+
+/// [`pane_app`] with more environment.
+pub fn pane_app_with(name: &str, fx: &Fixture, env: &[(&str, &str)]) -> Daemon {
+    let mut all = vec![("HUT_TEST_SERVED_PANES", "1")];
+    all.extend_from_slice(env);
+    app(name, fx, &all)
+}
+
+/// Open (or re-open) terminal `term` on pane `pane` of the fixture host.
+pub fn spawn_pane(c: &mut WsClient, fx: &Fixture, term: &str, pane: &str) -> u64 {
+    let gen = call(
+        c,
+        "pty_spawn",
+        json!({ "termId": term, "cwd": fx.home(), "cols": 80, "rows": 24, "session": pane, "project": "proj" }),
+    )
+    .unwrap_or_else(|e| panic!("pty_spawn {pane}: {e}"));
+    gen.as_u64().expect("a generation")
+}
+
+pub fn type_in(c: &mut WsClient, term: &str, text: &str) {
+    call(c, "pty_write", json!({ "termId": term, "data": text })).expect("pty_write");
+}
+
+/// The host's live holders, `(pane, pid)`.
+pub fn holders(fx: &Fixture) -> Vec<(String, u64)> {
+    let out = fx.exec_as("hut", &format!("{} holders --json", q(&fx.default_binary())));
+    let recs: Vec<Value> = serde_json::from_str(out.trim()).unwrap_or_else(|e| panic!("{e}: {out}"));
+    recs.iter().map(|r| (r["pane"].as_str().unwrap_or_default().to_string(), r["pid"].as_u64().unwrap_or(0))).collect()
+}
+
+pub fn holder_pid(fx: &Fixture, pane: &str) -> Option<u64> {
+    holders(fx).into_iter().find(|(p, _)| p == pane).map(|(_, pid)| pid)
+}
+
+/// The `--client` of a `hut-server proxy` command line (16 hex digits).
+pub fn proxy_client(args: &str) -> Option<String> {
+    let mut words = args.split_whitespace();
+    words.by_ref().find(|w| *w == "--client")?;
+    words.next().map(str::to_string)
+}

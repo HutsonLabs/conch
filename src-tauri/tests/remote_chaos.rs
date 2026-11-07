@@ -21,6 +21,14 @@
 //!   delivered through sshd's `PermitUserEnvironment`). A fresh daemon
 //!   replaces it; the mutations are verified on the host, never resent
 //!   blindly, and never applied twice; the read is retried transparently.
+//! - #56, Mac + iPad on one daemon: two apps (two homes, two client ids)
+//!   share the host account's daemon and a pane in a shell holder. One
+//!   drops and rejoins again and again while the other types; the daemon
+//!   is killed -9 under both; Restart server on one replaces the shared
+//!   daemon while the other recovers; and two app versions run two daemons
+//!   that reach the same holders (version skew). Either app's tab shows
+//!   every line the shell printed exactly once. hut-server's own
+//!   tests/two_clients.rs runs the same stories without docker.
 //!
 //! Gated behind `HUT_SSH_IT=1`, in its own fixture scope (`chaos`). The
 //! cases run one at a time, and a guard restores the link and clears the
@@ -36,13 +44,15 @@ use std::sync::{MutexGuard, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use serde_json::{json, Value};
 
-use support::daemon::Daemon;
+use support::daemon::{Daemon, WsClient};
 use support::install::{enabled, q, serial, Fixture};
 use support::route::{
-    app, call, clear_server_fault, conn, cut_link, daemons, drain_events, named, reset_servers, restore_link,
-    server_logs, set_server_fault, wait_state,
+    app, call, clear_server_fault, conn, cut_link, daemons, drain_events, holder_pid, holders, named, pane_app_with,
+    proxies, proxy_client, reset_servers, restore_link, server_logs, set_server_fault, spawn_pane, type_in,
+    wait_state,
 };
 
 fn fixture() -> &'static Fixture {
@@ -87,6 +97,10 @@ impl Drop for Case {
     fn drop(&mut self) {
         restore_link(self.fx);
         clear_server_fault(self.fx);
+        // No shell a pane case opened outlives it.
+        self.fx.exec_as("root", "pkill -9 -f '[h]ut-server[^ ]* hold ' || true");
+        // Nor the other version's install (`OtherVersion::install`).
+        self.fx.exec_as("hut", "rm -f ~/.hut_server/hut-server-stable-0.0.1");
     }
 }
 
@@ -290,4 +304,462 @@ fn a_killed_daemon_never_applies_an_unanswered_mutation_twice() {
         json!({ "from": format!("{dir}/a.txt"), "to": format!("{dir}/b.txt"), "overwrite": false, "keepBoth": false }),
     );
     assert_eq!(again, Ok(json!({ "path": format!("{dir}/b.txt") })));
+}
+
+// --- #56: Mac + iPad on one daemon ---------------------------------------------------------
+
+/// Two apps (each its own home, so its own client id) on the fixture's one
+/// account: the "Mac" and the "iPad". Both run the same build, so both name
+/// the same daemon (#54).
+fn mac_and_ipad(fx: &Fixture, case: &str) -> (Daemon, Daemon) {
+    let env = [("HUT_REMOTE_HEARTBEAT_MS", "1000")];
+    (pane_app_with(&format!("chaos-{case}-mac"), fx, &env), pane_app_with(&format!("chaos-{case}-ipad"), fx, &env))
+}
+
+/// Open a session for `c`'s app, and return the `--client` of the proxy it
+/// added on the host (the one not in `before`).
+fn connect_client(fx: &Fixture, c: &mut WsClient, before: &[String]) -> String {
+    call(c, "fs_list", json!({ "path": fx.home() })).expect("a session");
+    let ids: Vec<String> = proxies(fx).iter().filter_map(|(_, a)| proxy_client(a)).collect();
+    ids.into_iter().find(|id| !before.contains(id)).unwrap_or_else(|| panic!("no new proxy: {:?}", proxies(fx)))
+}
+
+/// Type `echo m-$((1000+k))` into `term`: the tab shows `m-<1000+k>` only
+/// as the command's output, never in the typed line it echoes.
+fn type_marker(c: &mut WsClient, term: &str, k: usize) {
+    type_in(c, term, &format!("echo m-$((1000+{k}))\n"));
+}
+
+fn marker(k: usize) -> String {
+    format!("m-{}", 1000 + k)
+}
+
+/// What one tab has painted since its pane opened, read as it arrives.
+struct Tab {
+    who: &'static str,
+    term: &'static str,
+    seen: String,
+}
+
+impl Tab {
+    fn new(who: &'static str, term: &'static str) -> Tab {
+        Tab { who, term, seen: String::new() }
+    }
+
+    /// Read on until the tab shows marker `k`.
+    fn until(&mut self, c: &mut WsClient, k: usize) {
+        self.until_text(c, &marker(k));
+    }
+
+    /// Read on until the tab shows `want`.
+    fn until_text(&mut self, c: &mut WsClient, want: &str) {
+        let deadline = Instant::now() + Duration::from_secs(40);
+        while !self.seen.contains(want) && Instant::now() < deadline {
+            let left = deadline.saturating_duration_since(Instant::now());
+            self.seen.push_str(&c.painted_until(self.term, want, left.min(Duration::from_secs(5))));
+        }
+        assert!(self.seen.contains(&want), "{}: never painted {want}: {:?}", self.who, self.seen);
+    }
+
+    /// Every marker in `ks` painted exactly once: nothing lost, nothing
+    /// painted twice.
+    fn assert_each_once(&mut self, c: &mut WsClient, ks: std::ops::Range<usize>) {
+        self.assert_once(c, ks.map(marker));
+    }
+
+    /// Each of `wants` painted exactly once.
+    fn assert_once(&mut self, c: &mut WsClient, wants: impl IntoIterator<Item = String>) {
+        self.seen.push_str(&c.painted_until(self.term, "\u{0}never", Duration::from_secs(2)));
+        for want in wants {
+            let n = self.seen.matches(&want).count();
+            assert_eq!(n, 1, "{}: {want} painted {n} times: {:?}", self.who, self.seen);
+        }
+    }
+}
+
+/// The iPad's proxy is killed five times while the Mac types into the pane
+/// they share; each time the iPad reconnects to the same daemon with
+/// `--reconnect`. Both tabs show every line exactly once, and the Mac's
+/// session is never disturbed.
+#[test]
+fn two_apps_one_drops_and_rejoins_while_the_other_types() {
+    if !enabled("remote_chaos") {
+        return;
+    }
+    let case = Case::start();
+    let fx = case.fx;
+    let (mac_app, ipad_app) = mac_and_ipad(fx, "rejoin");
+    let (mut mac, mut ipad) = (mac_app.client(), ipad_app.client());
+    let mac_id = connect_client(fx, &mut mac, &[]);
+    let ipad_id = connect_client(fx, &mut ipad, &[mac_id.clone()]);
+    let daemon = daemons(fx);
+    assert_eq!(daemon.len(), 1, "the iPad joined the Mac's daemon: {daemon:?}");
+    let mut ipad_obs = ipad_app.client();
+    let mut mac_obs = mac_app.client();
+
+    let pane = "hut_chaosit_sh_shared";
+    let (mut on_mac, mut on_ipad) = (Tab::new("mac", "t-mac"), Tab::new("ipad", "t-ipad"));
+    spawn_pane(&mut mac, fx, on_mac.term, pane);
+    spawn_pane(&mut ipad, fx, on_ipad.term, pane);
+    let holder = holder_pid(fx, pane).unwrap_or_else(|| panic!("a holder for {pane}: {:?}", holders(fx)));
+
+    let mut k = 0;
+    for _ in 0..5 {
+        type_marker(&mut mac, on_mac.term, k);
+        k += 1;
+        // `[ ]` keeps the pattern from matching the `sh -c` running pkill.
+        fx.exec_as("root", &format!("pkill -9 -f '[ ]--client {ipad_id}' || true"));
+        type_marker(&mut mac, on_mac.term, k);
+        k += 1;
+        assert!(
+            wait_state(&mut ipad_obs, &conn(), "connected", Duration::from_secs(40)).is_some(),
+            "the iPad reconnected"
+        );
+        on_mac.until(&mut mac, k - 1);
+        on_ipad.until(&mut ipad, k - 1);
+    }
+    on_mac.assert_each_once(&mut mac, 0..k);
+    on_ipad.assert_each_once(&mut ipad, 0..k);
+
+    assert_eq!(daemons(fx), daemon, "the same daemon throughout");
+    assert_eq!(holder_pid(fx, pane), Some(holder), "the same holder throughout");
+    let px: Vec<String> = proxies(fx).iter().filter_map(|(_, a)| proxy_client(a)).collect();
+    assert!(px.contains(&mac_id) && px.contains(&ipad_id), "both are attached: {px:?}");
+    let events = drain_events(&mut mac_obs, Duration::from_secs(1));
+    assert!(
+        named(&events, "remote://state").iter().all(|s| s["state"] == "connected"),
+        "the Mac never noticed: {events:?}"
+    );
+    assert!(named(&events, "remote://restarted").is_empty(), "{events:?}");
+}
+
+/// The daemon both apps are on is killed -9 while the pane they share is
+/// printing. The pane never needed it (its holder keeps the shell, and each
+/// tab carries on over its own channel from where it is), both apps come
+/// back on one fresh daemon (the first fresh connect starts it, the second
+/// joins), and both tabs show every line exactly once.
+#[test]
+fn two_apps_on_a_killed_daemon_lose_and_double_nothing() {
+    if !enabled("remote_chaos") {
+        return;
+    }
+    let case = Case::start();
+    let fx = case.fx;
+    let (mac_app, ipad_app) = mac_and_ipad(fx, "kill");
+    let (mut mac, mut ipad) = (mac_app.client(), ipad_app.client());
+    let mac_id = connect_client(fx, &mut mac, &[]);
+    connect_client(fx, &mut ipad, &[mac_id]);
+    let before = daemons(fx);
+    assert_eq!(before.len(), 1, "{before:?}");
+    let (mut mac_obs, mut ipad_obs) = (mac_app.client(), ipad_app.client());
+
+    let pane = "hut_chaosit_sh_killed";
+    let (mut on_mac, mut on_ipad) = (Tab::new("mac", "t-mac"), Tab::new("ipad", "t-ipad"));
+    spawn_pane(&mut mac, fx, on_mac.term, pane);
+    spawn_pane(&mut ipad, fx, on_ipad.term, pane);
+    let holder = holder_pid(fx, pane).unwrap_or_else(|| panic!("a holder for {pane}: {:?}", holders(fx)));
+    for k in 0..5 {
+        type_marker(&mut mac, on_mac.term, k);
+    }
+    on_mac.until(&mut mac, 4);
+    on_ipad.until(&mut ipad, 4);
+
+    // 100 lines over a few seconds; the daemon dies once they have begun.
+    // (Nothing is typed while it is dying: a keystroke whose fate is
+    // unknown is never sent twice, so it may be dropped, by design.)
+    let burst = |i: usize| format!("b-{}", 1000 + i);
+    type_in(&mut mac, on_mac.term, "i=0; while [ $i -lt 100 ]; do echo b-$((1000+i)); i=$((i+1)); sleep 0.03; done\n");
+    on_mac.until_text(&mut mac, &burst(0));
+    fx.exec_as("root", &format!("kill -9 {}", before[0].0));
+    on_mac.until_text(&mut mac, &burst(99));
+    on_ipad.until_text(&mut ipad, &burst(99));
+    for (who, obs) in [("mac", &mut mac_obs), ("ipad", &mut ipad_obs)] {
+        assert!(
+            obs.wait_event(Duration::from_secs(40), |n, p| n == "remote://restarted" && p["conn"] == conn()).is_some(),
+            "{who}: remote://restarted"
+        );
+        assert!(wait_state(obs, &conn(), "connected", Duration::from_secs(40)).is_some(), "{who} reconnected");
+    }
+    call(&mut mac, "fs_list", json!({ "path": fx.home() })).expect("the Mac is served");
+    call(&mut ipad, "fs_list", json!({ "path": fx.home() })).expect("the iPad is served");
+    let after = daemons(fx);
+    assert_eq!(after.len(), 1, "both on one fresh daemon: {after:?}");
+    assert_ne!(after[0].0, before[0].0, "a fresh daemon");
+
+    for k in 5..10 {
+        type_marker(&mut mac, on_mac.term, k);
+    }
+    on_mac.until(&mut mac, 9);
+    on_ipad.until(&mut ipad, 9);
+    for tab in [(&mut on_mac, &mut mac), (&mut on_ipad, &mut ipad)] {
+        tab.0.assert_once(tab.1, (0..10).map(marker).chain((0..100).map(burst)));
+    }
+    assert_eq!(holder_pid(fx, pane), Some(holder), "the same holder throughout");
+}
+
+/// Restart server on the Mac replaces the daemon the iPad shares
+/// (`proxy --replace`), where a fresh connect would have joined it. The
+/// pane's holder keeps the shell, the iPad's resume is refused by the new
+/// daemon and it starts a fresh session there, joining it, and both tabs
+/// show every line exactly once.
+#[test]
+fn restart_server_on_one_app_replaces_the_shared_daemon_and_the_other_recovers() {
+    if !enabled("remote_chaos") {
+        return;
+    }
+    let case = Case::start();
+    let fx = case.fx;
+    let (mac_app, ipad_app) = mac_and_ipad(fx, "restart");
+    let (mut mac, mut ipad) = (mac_app.client(), ipad_app.client());
+    let mac_id = connect_client(fx, &mut mac, &[]);
+    let ipad_id = connect_client(fx, &mut ipad, &[mac_id.clone()]);
+    let before = daemons(fx);
+    assert_eq!(before.len(), 1, "{before:?}");
+    let mut ipad_obs = ipad_app.client();
+
+    let pane = "hut_chaosit_sh_restart";
+    let (mut on_mac, mut on_ipad) = (Tab::new("mac", "t-mac"), Tab::new("ipad", "t-ipad"));
+    spawn_pane(&mut mac, fx, on_mac.term, pane);
+    spawn_pane(&mut ipad, fx, on_ipad.term, pane);
+    let holder = holder_pid(fx, pane).unwrap_or_else(|| panic!("a holder for {pane}: {:?}", holders(fx)));
+    for k in 0..3 {
+        type_marker(&mut mac, on_mac.term, k);
+    }
+    on_mac.until(&mut mac, 2);
+    on_ipad.until(&mut ipad, 2);
+
+    call(&mut mac, "remote_remedy", json!({ "remedy": "RestartServer" })).expect("Restart server");
+    call(&mut mac, "fs_list", json!({ "path": fx.home() })).expect("the Mac is served by the new daemon");
+    let after = daemons(fx);
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert_ne!(after[0].0, before[0].0, "Restart server replaced the shared daemon");
+    assert!(
+        ipad_obs.wait_event(Duration::from_secs(40), |n, p| n == "remote://restarted" && p["conn"] == conn()).is_some(),
+        "the iPad's session started again on the new daemon"
+    );
+    call(&mut ipad, "fs_list", json!({ "path": fx.home() })).expect("the iPad is served");
+    assert_eq!(daemons(fx), after, "the iPad joined the new daemon, it didn't replace it");
+    let px: Vec<String> = proxies(fx).iter().filter_map(|(_, a)| proxy_client(a)).collect();
+    assert!(px.contains(&mac_id) && px.contains(&ipad_id), "both are attached: {px:?}");
+
+    for k in 3..8 {
+        type_marker(&mut ipad, on_ipad.term, k);
+    }
+    on_mac.until(&mut mac, 7);
+    on_ipad.until(&mut ipad, 7);
+    on_mac.assert_each_once(&mut mac, 0..8);
+    on_ipad.assert_each_once(&mut ipad, 0..8);
+    assert_eq!(holder_pid(fx, pane), Some(holder), "the shell outlived the restart");
+}
+
+// --- version skew -----------------------------------------------------------------------------
+
+/// The iPad on another app version. Every app this suite starts is the one
+/// build under test, which names one daemon, so the other version's client
+/// stands in here: what it does on the host is what that app would do. Its
+/// version is installed beside this one's (`~/.hut_server/hut-server-stable-
+/// <other>`, a copy of the binary, since only one release is cross-built:
+/// what matters is a second installed binary and a second identifier, and
+/// holder protocol v1 is the same in every version), and it runs that
+/// binary's `proxy` under an identifier of its own over the system ssh,
+/// speaking hut-proto itself.
+struct OtherVersion {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    frames: std::sync::mpsc::Receiver<hut_proto::Envelope>,
+    replay: hut_proto::replay::ReplayBuffer,
+    /// Each pane's output as it is painted, the way the app paints it.
+    painted: Vec<u8>,
+    next: u64,
+}
+
+impl OtherVersion {
+    /// The other version's binary on the host: this one's, installed again
+    /// under another version's name.
+    fn install(fx: &Fixture) -> String {
+        let other = format!("{}/.hut_server/hut-server-stable-0.0.1", fx.home());
+        fx.exec_as("hut", &format!("cp {} {o} && chmod 755 {o}", q(&fx.default_binary()), o = q(&other)));
+        other
+    }
+
+    fn start(fx: &Fixture, bin: &str, identifier: &str) -> OtherVersion {
+        use std::io::Read;
+        use std::process::Stdio;
+        let script = format!("{} proxy --identifier {} --generation 1 --client 00000000000000bb", q(bin), q(identifier));
+        let mut child = fx
+            .ssh_command(&[], &script)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("ssh the other version's proxy");
+        let stdin = child.stdin.take().unwrap();
+        let mut stdout = child.stdout.take().unwrap();
+        let (tx, frames) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut dec = hut_proto::codec::FrameDecoder::new();
+            let mut buf = [0u8; 8192];
+            while let Ok(n @ 1..) = stdout.read(&mut buf) {
+                dec.push(&buf[..n]);
+                while let Ok(Some(env)) = dec.next_frame() {
+                    if tx.send(env).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        let mut me = OtherVersion {
+            child,
+            stdin,
+            frames,
+            replay: hut_proto::replay::ReplayBuffer::new(1024),
+            painted: Vec::new(),
+            next: 0,
+        };
+        let hello = me.send(hut_proto::envelope::Payload::Hello(hut_proto::hello::Hello {
+            proto: hut_proto::hello::PROTO_VERSION,
+            build: "0.0.1".into(),
+            ..Default::default()
+        }));
+        let reply = me.reply(hello);
+        assert!(matches!(reply.payload, Some(hut_proto::envelope::Payload::Hello(_))), "{reply:?}");
+        me
+    }
+
+    fn send(&mut self, payload: hut_proto::envelope::Payload) -> u32 {
+        use std::io::Write;
+        let env = self.replay.send(hut_proto::Envelope { payload: Some(payload), ..Default::default() }).expect("room");
+        self.stdin.write_all(&hut_proto::codec::encode_frame(&env).unwrap()).expect("write to the proxy");
+        self.stdin.flush().unwrap();
+        env.id
+    }
+
+    /// The next reply or `None` by `deadline`, painting the output that
+    /// arrives first: dropped where already painted, a hole a loss.
+    fn pump(&mut self, deadline: Instant) -> Option<hut_proto::Envelope> {
+        use hut_proto::envelope::Payload;
+        loop {
+            let env = self.frames.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok()?;
+            if self.replay.receive(&env) != hut_proto::replay::Receipt::Deliver {
+                continue;
+            }
+            let Some(Payload::Event(e)) = &env.payload else { return Some(env) };
+            if e.name != "term.output" {
+                assert_ne!(e.name, "term.gap", "the other version lost output: {:?}", String::from_utf8_lossy(&e.payload));
+                continue;
+            }
+            let out: hut_proto::term::Output = serde_json::from_slice(&e.payload).expect("term.output");
+            let end = out.seq + out.bytes.len() as u64;
+            if end <= self.next {
+                continue;
+            }
+            assert!(out.seq <= self.next, "the other version: a hole at {}..{}", self.next, out.seq);
+            self.painted.extend_from_slice(&out.bytes[(self.next - out.seq) as usize..]);
+            self.next = end;
+        }
+    }
+
+    fn reply(&mut self, to: u32) -> hut_proto::Envelope {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            match self.pump(deadline) {
+                Some(env) if env.responding_to == Some(to) => return env,
+                Some(_) => continue,
+                None => panic!("the other version's daemon never answered message {to}"),
+            }
+        }
+    }
+
+    fn call(&mut self, cmd: &str, args: Value) -> Result<Value, String> {
+        use hut_proto::envelope::{Payload, Request};
+        let id = self.send(Payload::Request(Request { cmd: cmd.into(), args: serde_json::to_vec(&args).unwrap() }));
+        match self.reply(id).payload {
+            Some(Payload::Response(r)) => Ok(serde_json::from_slice(&r.result).unwrap_or(Value::Null)),
+            Some(Payload::Error(e)) => Err(e.message),
+            other => panic!("{cmd}: {other:?}"),
+        }
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.painted).into_owned()
+    }
+
+    /// Read on until the pane shows marker `k`.
+    fn until(&mut self, k: usize) {
+        let deadline = Instant::now() + Duration::from_secs(40);
+        while !self.text().contains(&marker(k)) {
+            assert!(Instant::now() < deadline, "the other version never painted {}: {:?}", marker(k), self.text());
+            let _ = self.pump(Instant::now() + Duration::from_millis(200));
+        }
+    }
+}
+
+impl Drop for OtherVersion {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Version skew: the Mac on this version, the iPad on another. Two
+/// identifiers, two installed binaries, two daemons on the one account,
+/// and both reach the pane the Mac opened through the shared holders dir.
+/// Each sees every line typed on either side exactly once, and killing
+/// this version's daemon leaves the other version's client typing on.
+#[test]
+fn two_app_versions_run_two_daemons_that_share_the_holders() {
+    if !enabled("remote_chaos") {
+        return;
+    }
+    let case = Case::start();
+    let fx = case.fx;
+    let mac_app = pane_app_with("chaos-skew-mac", fx, &[("HUT_REMOTE_HEARTBEAT_MS", "1000")]);
+    let mut mac = mac_app.client();
+    connect_client(fx, &mut mac, &[]);
+    let pane = "hut_chaosit_sh_skew";
+    let mut on_mac = Tab::new("mac", "t-mac");
+    spawn_pane(&mut mac, fx, on_mac.term, pane);
+    let holder = holder_pid(fx, pane).unwrap_or_else(|| panic!("a holder for {pane}: {:?}", holders(fx)));
+
+    let bin = OtherVersion::install(fx);
+    let mut ipad = OtherVersion::start(fx, &bin, "skew-other");
+    let both = daemons(fx);
+    assert_eq!(both.len(), 2, "one daemon per version: {both:?}");
+    assert!(both.iter().any(|(_, a)| a.contains("hut-server-stable-0.0.1 ")), "{both:?}");
+    // The other version's spawn finds the pane held: one holder, shared.
+    let spawn = json!({ "pane": pane, "cwd": fx.home(), "argv": ["/bin/sh"], "cols": 80, "rows": 24 });
+    ipad.call("term.spawn", spawn).expect("term.spawn");
+    assert_eq!(holder_pid(fx, pane), Some(holder), "not a holder per version");
+    let snap = ipad.call("term.snapshot", json!({ "pane": pane })).expect("term.snapshot");
+    ipad.next = snap["seq"].as_u64().expect("a snapshot seq");
+    ipad.call("term.attach", json!({ "pane": pane, "from_seq": ipad.next })).expect("term.attach");
+
+    // Typed on each side in turn.
+    for k in 0..6 {
+        if k % 2 == 0 {
+            type_marker(&mut mac, on_mac.term, k);
+        } else {
+            let line = base64::engine::general_purpose::STANDARD.encode(format!("echo m-$((1000+{k}))\n"));
+            ipad.call("term.write", json!({ "pane": pane, "bytes": line })).expect("term.write");
+        }
+        on_mac.until(&mut mac, k);
+        ipad.until(k);
+    }
+
+    // This version's daemon dies; the other version's goes on.
+    let ours = both.iter().find(|(_, a)| !a.contains("hut-server-stable-0.0.1 ")).unwrap().0;
+    fx.exec_as("root", &format!("kill -9 {ours}"));
+    for k in 6..9 {
+        let line = base64::engine::general_purpose::STANDARD.encode(format!("echo m-$((1000+{k}))\n"));
+        ipad.call("term.write", json!({ "pane": pane, "bytes": line })).expect("term.write");
+        ipad.until(k);
+    }
+    on_mac.until(&mut mac, 8);
+
+    on_mac.assert_each_once(&mut mac, 0..9);
+    let _ = ipad.pump(Instant::now() + Duration::from_secs(1));
+    for k in 0..9 {
+        assert_eq!(ipad.text().matches(&marker(k)).count(), 1, "the other version: {} {:?}", marker(k), ipad.text());
+    }
+    assert_eq!(holder_pid(fx, pane), Some(holder), "the same holder throughout");
 }

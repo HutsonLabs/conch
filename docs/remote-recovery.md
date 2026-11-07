@@ -28,6 +28,10 @@ forever, and never happens without leaving a record.
 | Host outside the supported targets | `Unsupported`, detected at `Probe` before any download. |
 | Long sleep with a busy shell (its output outran the holder's buffer) | On wake the pane resumes from the last byte its tab showed (`from_seq`), on its own channel while the session reconnects. The holder answers `Gap`, so the pane gets the holder's snapshot and is repainted to its current screen, not left blank or started fresh. Modes a program left on (alternate screen, mouse) are turned off first, and scrollback stays. Then the pane goes back to the session. |
 | Daemon crash mid-output in a shell | The pane's own `hut-server attach` takes over from the last byte its tab showed. If the holder no longer has it, the `Gap` repaints the pane from the holder's snapshot. Once a fresh daemon runs, the pane goes back to it from where the tab is. |
+| Another device on the same daemon drops and rejoins | Each device has its own session and replay buffer on the daemon it shares (one per host account × version), so one device's drop and `--reconnect` never touches another's. A pane both show is re-attached from where the rejoining tab is; the other tab drops the output it already showed, so neither loses or repeats a byte. |
+| Daemon crash with two devices on it | Both resumes find no daemon, so both connect afresh: the first starts a new daemon and the second joins it (the daemon records a device before its session answers, so a second fresh connect never takes the new daemon for nobody's and replaces it). Each pane re-attaches from where its tab is. |
+| Restart server while another device shares the daemon | Restart server (`proxy --replace`) is the one fresh connect that replaces a shared daemon. Holders keep every shell. The other devices' resumes are refused by the new daemon, so they start a fresh session there, joining it. |
+| Two app versions on one host account | Each version runs its own daemon (another identifier, another installed binary), and both reach the same shell holders, which belong to the account. One version's daemon dying leaves the other's devices working. |
 | Replay overflow (the daemon's event budget dropped a shell's output) | Output past the next byte the pane expected, or a `term.gap`, makes the pane ask for `term.snapshot` and repaint from it. Terminals are never forced fresh. When the session itself starts again with a fresh daemon, the rest of it restarts as before, while each pane attaches from where its tab is and repaints from a snapshot if the holder no longer has those bytes. |
 
 ### Never lose work
@@ -64,8 +68,13 @@ These recoveries came later than the table above:
   error, and the rest of the workspace keeps working. After three timeouts in a
   row, term.hut offers **Restart server**.
 - **A server that is alive but can't be resumed.** After two failed resumes,
-  term.hut starts a fresh server, as an app restart would. Reads are resent,
-  and mutations are checked rather than retried.
+  term.hut starts a fresh session, as an app restart would. Reads are resent,
+  and mutations are checked rather than retried. When other devices share
+  the server, the fresh session joins it rather than replacing it under
+  them; only if joining fails too (no answer, another protocol) is the
+  server replaced. **Restart server** always replaces it, shared or not: the
+  other devices recover on their own, as after a crash, and shells live on
+  in their holders.
 - **Large transfers on a slow link** count as traffic, so they don't look like
   a dead link, and a resend that is still arriving isn't cut off.
 - **Retry and ⌘⇧R** reconnect even a link that looks healthy, and cancel a

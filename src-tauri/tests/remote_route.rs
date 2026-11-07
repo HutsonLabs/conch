@@ -56,7 +56,8 @@ use serde_json::{json, Value};
 use support::daemon::{Daemon, WsClient};
 use support::install::{assert_zed_order, enabled, q, serial, Fixture, SETTING_DIR};
 use support::route::{
-    app, call, conn, daemons, dead_conn, drain_events, hellos, named, proxies, reset_servers, wait_state,
+    app, call, conn, daemons, dead_conn, drain_events, hellos, holder_pid, holders, named, pane_app, proxies,
+    reset_servers, spawn_pane, type_in, wait_state,
 };
 
 const SCOPE: &str = "route";
@@ -545,37 +546,6 @@ fn a_binary_removed_from_the_host_is_installed_again() {
 
 // --- panes in shell holders (Route::SshTerminal, #43) -------------------------------------
 
-/// A `th web` that serves persistent shells as the webview gets them.
-fn pane_app(fx: &Fixture, name: &str) -> Daemon {
-    app(name, fx, &[("HUT_TEST_SERVED_PANES", "1")])
-}
-
-/// Open (or re-open) terminal `term` on pane `pane` of the fixture host.
-fn spawn_pane(c: &mut WsClient, fx: &Fixture, term: &str, pane: &str) -> u64 {
-    let gen = call(
-        c,
-        "pty_spawn",
-        json!({ "termId": term, "cwd": fx.home(), "cols": 80, "rows": 24, "session": pane, "project": "proj" }),
-    )
-    .unwrap_or_else(|e| panic!("pty_spawn {pane}: {e}"));
-    gen.as_u64().expect("a generation")
-}
-
-fn type_in(c: &mut WsClient, term: &str, text: &str) {
-    call(c, "pty_write", json!({ "termId": term, "data": text })).expect("pty_write");
-}
-
-/// The host's live holders, `(pane, pid)`.
-fn holders(fx: &Fixture) -> Vec<(String, u64)> {
-    let out = fx.exec_as("hut", &format!("{} holders --json", q(&fx.default_binary())));
-    let recs: Vec<Value> = serde_json::from_str(out.trim()).unwrap_or_else(|e| panic!("{e}: {out}"));
-    recs.iter().map(|r| (r["pane"].as_str().unwrap_or_default().to_string(), r["pid"].as_u64().unwrap_or(0))).collect()
-}
-
-fn holder_pid(fx: &Fixture, pane: &str) -> Option<u64> {
-    holders(fx).into_iter().find(|(p, _)| p == pane).map(|(_, pid)| pid)
-}
-
 /// The panes (`@hut`) of the host's `tmux -L hut` windows.
 fn tmux_panes(fx: &Fixture) -> Vec<String> {
     // `list-windows -a` lists a window once per session it is linked into,
@@ -617,7 +587,7 @@ fn a_holder_pane_survives_a_dropped_connection_and_an_app_restart() {
     let _clear = ClearPanes(fx);
     let pane = "hut_routeit_sh_held1";
     let term = "t-route-held";
-    let app1 = pane_app(fx, "route-held-1");
+    let app1 = pane_app("route-held-1", fx);
     let mut c = app1.client();
 
     // First open: hut-server is installed, the pane's holder started, the
@@ -655,7 +625,7 @@ fn a_holder_pane_survives_a_dropped_connection_and_an_app_restart() {
     // this side): the pane is found on the host and re-attached.
     drop(c);
     drop(app1);
-    let app2 = pane_app(fx, "route-held-2");
+    let app2 = pane_app("route-held-2", fx);
     let mut c = app2.client();
     spawn_pane(&mut c, fx, term, pane);
     let seen = c.painted_until(term, "again-2", Duration::from_secs(30));
@@ -677,7 +647,7 @@ fn a_holder_pane_keeps_working_when_the_daemon_dies() {
     let _serial = serial();
     reset_servers(fx);
     let _clear = ClearPanes(fx);
-    let app = pane_app(fx, "route-held-daemon");
+    let app = pane_app("route-held-daemon", fx);
     let mut c = app.client();
     call(&mut c, "fs_list", json!({ "path": repo(fx) })).expect("a session first");
     let before = daemons(fx);
@@ -716,7 +686,7 @@ fn a_plain_ssh_attach_joins_the_apps_holder_pane() {
     let _serial = serial();
     reset_servers(fx);
     let _clear = ClearPanes(fx);
-    let app = pane_app(fx, "route-held-ssh");
+    let app = pane_app("route-held-ssh", fx);
     let mut c = app.client();
     let (pane, term) = ("hut_routeit_sh_shared", "t-route-shared");
     spawn_pane(&mut c, fx, term, pane);
@@ -815,7 +785,7 @@ fn a_legacy_pane_is_attached_where_it_is_and_new_panes_are_holders() {
         ),
     );
     assert!(tmux_panes(fx).iter().any(|p| p == old), "the legacy window: {:?}", tmux_panes(fx));
-    let app = pane_app(fx, "route-held-tmux");
+    let app = pane_app("route-held-tmux", fx);
     let mut c = app.client();
 
     spawn_pane(&mut c, fx, term, old);

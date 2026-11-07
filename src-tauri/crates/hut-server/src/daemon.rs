@@ -974,7 +974,18 @@ impl Shared {
 fn serve_clients(shared: &Arc<Shared>, listeners: &Listeners) -> ExitCode {
     loop {
         match listeners.gather(|client| shared.rank_of(client)) {
-            Ok(conns) => conns.into_iter().for_each(|conn| shared.route(conn)),
+            Ok(conns) => {
+                // Recorded before their sessions start: once a client's
+                // handshake is answered, another client's fresh connect
+                // must find it here and join, not take the daemon for
+                // nobody's and replace it (#56).
+                if !conns.is_empty() {
+                    let mut live: Vec<ClientId> = lock(&shared.clients).keys().copied().collect();
+                    live.extend(conns.iter().map(|c| c.client));
+                    listeners.record(&live);
+                }
+                conns.into_iter().for_each(|conn| shared.route(conn))
+            }
             Err(e) => {
                 log(Level::Error, format_args!("accepting connections failed: {e}"));
                 return ExitCode::FAILURE;

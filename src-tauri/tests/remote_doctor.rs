@@ -108,6 +108,22 @@ fn doctor_runs_every_stage_in_order_on_a_healthy_host() {
     assert_eq!(fx.sha256(&fx.default_binary()), fx.release.binary_sha256, "doctor didn't install the server");
     // Once install passed, the host's live holders per version (#41).
     assert!(report["holders"]["Ok"]["by_version"].is_object(), "no holders listing: {report}");
+    // And the workspace's daemon for this account × version (#54): its
+    // identifier, whether it runs, and the clients it serves. Doctor's own
+    // proxy runs under an identifier of its own, so it is never that one.
+    let daemon = &report["daemon"]["Ok"];
+    assert!(daemon["identifier"].as_str().is_some_and(|id| !id.is_empty()), "no daemon status: {report}");
+    assert_ne!(daemon["identifier"], "doctor", "{report}");
+    assert!(daemon["running"].is_boolean(), "{report}");
+    assert!(daemon["clients"].is_array(), "{report}");
+
+    // The text report has a line for it.
+    let run = client.doctor(&fx, &[], &[]);
+    let line = run.stdout.lines().find(|l| l.split_whitespace().next() == Some("daemon"));
+    let line = line.unwrap_or_else(|| panic!("no daemon line:\n{}", run.stdout));
+    let id = daemon["identifier"].as_str().unwrap();
+    assert!(line.contains(&format!("{id}: ")), "{line}");
+    assert!(line.contains("running"), "{line}");
 }
 
 /// Without `--json`, each stage is one line naming it and saying pass or
