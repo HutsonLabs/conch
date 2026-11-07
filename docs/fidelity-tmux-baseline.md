@@ -11,7 +11,7 @@ regressions against this one.
 ```sh
 bun scripts/fidelity/run.js                                        # print the table
 bun scripts/fidelity/run.js --write docs/fidelity-tmux-baseline.md # refresh this file's table
-HUT_FIDELITY_BACKEND=holder bun scripts/fidelity/run.js            # fails until #39/#42 land
+HUT_FIDELITY_BACKEND=holder bun scripts/fidelity/run.js            # the holder run (docs/fidelity-holder.md)
 bun test ui/test/fidelity.test.js                                  # the harness's own tests (offline, fast)
 ```
 

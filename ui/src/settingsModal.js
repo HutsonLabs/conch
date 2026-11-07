@@ -243,7 +243,7 @@ export const SECTIONS = [
           hint: "Shells (and scrollback) kept alive for projects you switch away from; the oldest beyond this is hung up." },
         { key: "terminal.backend", type: "select", label: "Backend", desktop: true,
           options: [["tmux", "tmux"], ["holder", "shell holders"]],
-          hint: "What keeps shells alive. Shell holders aren't in this build yet: choosing them keeps tmux." },
+          hint: "What keeps shells alive: tmux, or a shell holder per shell (no tmux needed). Shells already open keep the one they started with." },
         { key: "tmuxOffer", type: "toggle", label: "Offer tmux at launch", desktop: true,
           hint: "Ask to install tmux when the app starts without it." },
         { key: "termCloseLastTab", type: "select", label: "Closing the last tab",
