@@ -28,6 +28,8 @@ mod hang;
 mod desktop_chrome;
 #[cfg(any(target_os = "linux", test))]
 mod omarchy;
+#[cfg(any(target_os = "linux", test))]
+mod term_window;
 mod disclaim;
 mod fonts;
 #[cfg(desktop)]
@@ -402,11 +404,13 @@ fn pty_spawn(
     px_width: Option<u16>,
     px_height: Option<u16>,
     watch: Option<String>,
+    command: Option<Vec<String>>,
 ) -> Result<u64, String> {
     let owner = Some(webview.label().to_string());
     let size = PtyGrid::new(cols, rows, px_width, px_height);
     let watch = Watch::parse(watch.as_deref())?;
-    pty_spawn_impl(app, state, ssh_mgr, term_id, cwd, size, conn, session, project, owner, watch)
+    let command = command.filter(|c| !c.is_empty());
+    pty_spawn_impl(app, state, ssh_mgr, term_id, cwd, size, conn, session, project, owner, watch, command)
 }
 
 /// Whether a spawn watches another term.hut's shell rather than running its
@@ -485,8 +489,14 @@ pub(crate) fn pty_spawn_impl(
     project: Option<String>,
     owner: Option<String>,
     watch: Watch,
+    // A program to run in place of the login shell (a terminal window's `-e`,
+    // term_window.rs): local only, never held.
+    command: Option<Vec<String>>,
 ) -> Result<u64, String> {
     let my_gen = state.gen.fetch_add(1, Ordering::SeqCst) + 1;
+    if command.is_some() && (conn.is_some() || session.is_some()) {
+        return Err("a command runs in a local, unheld terminal only".into());
+    }
     if watch != Watch::Own && (conn.is_none() || session.is_none()) {
         return Err("only a shell on a server can be watched".into());
     }
@@ -610,6 +620,14 @@ pub(crate) fn pty_spawn_impl(
                             return Ok(PtyKind::Holder(att));
                         }
                     }
+                }
+                // The command itself, as a terminal's `-e` runs it: no shell
+                // in between, so its exit is the window's.
+                None if command.is_some() => {
+                    let argv = command.as_deref().unwrap_or_default();
+                    let mut cmd = disclaim::session_command(std::ffi::OsStr::new(&argv[0]));
+                    cmd.args(&argv[1..]);
+                    cmd
                 }
                 None => {
                     // A login shell, with OSC 133/7 shell integration unless
@@ -2848,6 +2866,12 @@ pub fn run() {
         cli::Launch::Gui => None,
     };
 
+    #[cfg(target_os = "linux")]
+    let term_window_launch = term_window::parse(
+        &std::env::args().skip(1).collect::<Vec<_>>(),
+        &std::env::current_dir().unwrap_or_else(|_| "/".into()),
+    );
+
     let builder = tauri::Builder::default();
 
     // Must be first: a second `th web`/GUI launch lands its argv here and the
@@ -2876,6 +2900,13 @@ pub fn run() {
                     }
                 }
             } else {
+                // The desktop asking for a terminal (xdg-terminal-exec):
+                // one terminal window, not the workspace.
+                #[cfg(target_os = "linux")]
+                if let Some(l) = term_window::parse(&argv[1..], std::path::Path::new(&cwd)) {
+                    term_window::open(app, l);
+                    return;
+                }
                 create_main_window(app);
                 // `th somefile.rs` while the app is already running: the second
                 // process forwards its argv here and exits, so this is the only
@@ -3064,6 +3095,14 @@ pub fn run() {
                     web::start(app.handle().clone(), opts.clone())
                         .map_err(std::io::Error::other)?;
                     workspace::init(app.handle().clone(), opts);
+                }
+                // Launched as the desktop's terminal with nothing running yet:
+                // just that terminal's window.
+                #[cfg(target_os = "linux")]
+                None if term_window_launch.is_some() => {
+                    if let Some(l) = term_window_launch.clone() {
+                        term_window::open(app.handle(), l);
+                    }
                 }
                 None => {
                     create_main_window(&app.handle().clone());

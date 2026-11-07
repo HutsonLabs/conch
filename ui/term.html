@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>term.hut</title>
+    <!-- A terminal window the desktop asked for (src-tauri/src/term_window.rs,
+         src/termWindow.js): one xterm on one shell or command, edge to edge.
+         Like quick.html, not index.html with a flag: none of the workspace
+         boots behind a window that only ever shows a terminal. -->
+    <link rel="stylesheet" href="vendor/xterm/xterm.css" />
+    <link rel="stylesheet" href="typefaces/typefaces.css" />
+    <style>
+      :root {
+        --font-mono: "Maple Mono NF", "SF Mono", Menlo, "Twemoji Mozilla", monospace;
+        --font-ui: "Oak Sans", -apple-system, BlinkMacSystemFont, "Twemoji Mozilla", sans-serif;
+        color-scheme: dark;
+      }
+      html, body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: var(--ctp-base);
+        cursor: default;
+      }
+      #term {
+        position: absolute;
+        inset: 0.375rem 0.375rem 0.375rem 0.625rem;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="term"></div>
+    <script src="vendor/xterm/xterm.js"></script>
+    <script src="vendor/xterm/addon-fit.js"></script>
+    <script src="vendor/xterm/addon-webgl.js"></script>
+    <script src="vendor/xterm/addon-web-links.js"></script>
+    <script type="module" src="src/termWindow.js"></script>
+  </body>
+</html>

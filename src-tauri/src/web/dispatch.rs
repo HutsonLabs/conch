@@ -353,6 +353,8 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
                 // No persistent shells for a browser, so nothing to watch
                 // either.
                 crate::Watch::Own,
+                // A terminal window's `-e` is the desktop app's alone.
+                None,
             );
             match spawned {
                 Ok(spawn_gen) => {

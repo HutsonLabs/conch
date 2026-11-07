@@ -1,0 +1,22 @@
+[Desktop Entry]
+Type=Application
+Name=term.hut Terminal
+GenericName=Terminal
+Comment=A term.hut terminal window
+# The terminal role (src-tauri/src/term_window.rs): what xdg-terminal-exec,
+# and so Omarchy's Super+Return and its menus' TUIs, open when this is first
+# in ~/.config/xdg-terminals.list. term.hut.desktop stays the workspace.
+Categories=System;TerminalEmulator;
+Keywords=terminal;shell;console;
+Exec=term-hut --terminal
+# xdg-terminal-exec's spelling of each request (its README, "Desktop entry
+# extensions"): a trailing = joins the value to the flag.
+X-TerminalArgExec=-e
+X-TerminalArgDir=--dir=
+X-TerminalArgAppId=--app-id=
+X-TerminalArgTitle=--title=
+X-TerminalArgHold=--hold
+Icon=term-hut
+StartupWMClass=term-hut
+Terminal=false
+StartupNotify=true
