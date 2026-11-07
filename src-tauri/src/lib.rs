@@ -3110,9 +3110,12 @@ pub fn run() {
             shells::pane_kill,
             #[cfg(desktop)]
             shells::pane_sessions,
+            #[cfg(desktop)]
+            shells::pane_capture,
             remote::holders::holders_probe_remote,
             shells::pane_list_remote,
             shells::pane_kill_remote,
+            shells::pane_capture_remote,
             shells::install_id,
             shells::shell_snapshot_save,
             shells::shell_snapshot_load,

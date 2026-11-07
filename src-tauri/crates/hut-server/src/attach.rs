@@ -2,7 +2,7 @@
 // (`hold`), the command at the end of a pane's own SSH channel
 // (`Route::SshTerminal`) and what a human runs as
 // `ssh -t host hut-server attach p1`. Also `hut-server holders`, the list
-// of live holders.
+// of live holders, and `holders --screen <pane>`, one pane's screen as text.
 //
 // The bridge (`bridge`) is generic over its stdin and stdout and takes
 // resizes from a channel, so it is tested without a TTY; `run` is the thin
@@ -346,6 +346,55 @@ pub fn connect(dir: &HoldersDir, pane: &str) -> Result<UnixStream, Ended> {
         Err(e) => return Err(Ended::HolderGone(format!("pane {pane}'s holder: {e}"))),
     };
     UnixStream::connect(&rec.socket).map_err(|e| Ended::HolderGone(format!("connecting to pane {pane}'s holder: {e}")))
+}
+
+/// Pane `pane`'s screen as plain text (hut_core::screen), with up to
+/// `history` lines above it: `Hello` and one `Snapshot`, nothing that
+/// attaches, sizes, writes to or signals the pane.
+pub fn screen(dir: &HoldersDir, pane: &str, history: u32) -> Result<String, Ended> {
+    let mut s = connect(dir, pane)?;
+    let gone = |e: std::io::Error| Ended::HolderGone(format!("reading pane {pane}'s screen: {e}"));
+    s.set_read_timeout(Some(HELLO_TIMEOUT)).map_err(gone)?;
+    write_frame(&mut s, &Request::Hello { proto: HOLD_PROTO }).map_err(gone)?;
+    loop {
+        match read_frame::<Reply>(&mut s) {
+            Ok(Some(Reply::Hello { proto })) => {
+                if agree(HOLD_PROTO, proto) != Some(proto) {
+                    return Err(Ended::Mismatch(format!(
+                        "the holder answered protocol {proto}; this read speaks up to {HOLD_PROTO}"
+                    )));
+                }
+                write_frame(&mut s, &Request::Snapshot).map_err(gone)?;
+            }
+            Ok(Some(Reply::Snapshot { cols, rows, screen_vt, tail, .. })) => {
+                return Ok(hut_core::screen::screen_text(cols, rows, &screen_vt, &tail, history));
+            }
+            Ok(Some(_)) => {}
+            Err(e) if e.get_ref().and_then(|e| e.downcast_ref()) == Some(&HoldError::Unknown) => {}
+            Ok(None) => return Err(Ended::HolderGone("the holder hung up".into())),
+            Err(e) => return Err(gone(e)),
+        }
+    }
+}
+
+/// `hut-server holders --screen <pane>`: [`screen`] on stdout. Exits as
+/// attach does when the pane has no holder or it can't be read.
+pub fn print_screen(dir: Option<PathBuf>, pane: &str, history: u32) -> ExitCode {
+    let dir = dir.map(HoldersDir::at).unwrap_or_else(holders::holders_dir);
+    match screen(&dir, pane, history) {
+        Ok(text) => {
+            println!("{text}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            let why = match &e {
+                Ended::NotFound(m) | Ended::HolderGone(m) | Ended::Mismatch(m) => m.clone(),
+                other => format!("{other:?}"),
+            };
+            eprintln!("hut-server holders: {why}");
+            ExitCode::from(e.exit().code() as u8)
+        }
+    }
 }
 
 /// `hut-server attach`'s arguments.

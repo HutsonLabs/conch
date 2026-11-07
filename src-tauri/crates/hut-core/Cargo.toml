@@ -35,6 +35,9 @@ notify = "8"
 # Shells on a pty (the app's own pty crate): openpty, spawn on the slave,
 # resize through the master.
 portable-pty = { version = "0.9", optional = true }
+# A holder pane's screen as text (screen.rs): its Snapshot painted on the
+# same terminal model the holder keeps it in (hut-server's hold.rs).
+vt100 = "0.18"
 # Signals: hanging up a shell's process group, killing a language server's.
 libc = "0.2"
 

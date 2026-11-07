@@ -6,7 +6,8 @@
 // this is the DOM and the IO.
 //
 // The listing is shellPersist.listSessions (pane_sessions, the Shell
-// sessions panel's), with Claude Code's own state. Nothing here
+// sessions panel's), with Claude Code's own state, and each agent's screen
+// is pane_capture's (its holder's snapshot as text, read only). Nothing here
 // answers a prompt (owner decision 2026-09-26, noAgentControl.test.js): a
 // waiting card shows the ask and says where to answer it — the session's own
 // terminal, which ↵ (or a click on the ask) opens. Ending a session is back
@@ -29,9 +30,10 @@ import { getUiState, saveUiState } from "./uistate.js";
 import { listSessions, projectFor, shellsReady, stopSessions } from "./shellPersist.js";
 import { sessionRows, staleTargets } from "./shellSessions.js";
 import { focusShell, newTab, showShell, persistentPanes } from "./terminals.js";
+import { agentOf } from "./agentIcons.js";
 import { notchCards, notchOn } from "./notchSync.js";
 import {
-  STATUS_LABEL, backgroundCards, endPrompt, endable, filterCards, groupCards, orderCards, restingCards,
+  STATUS_LABEL, backgroundCards, endPrompt, endable, filterCards, groupCards, orderCards, panePid, restingCards,
   sessionCards, waitingCount,
 } from "./agentSessions.js";
 
@@ -39,7 +41,8 @@ import {
 /// segment's waiting count shows.
 const SHOWN_MS = 4000;
 const HIDDEN_MS = 10000;
-/// A Claude state read that hangs is a card that goes by the listing alone.
+/// A screen or Claude state read that hangs (a host gone to sleep) is a card
+/// that goes by what the other reads said.
 const CAPTURE_MS = 3000;
 
 // Tabler robot (outline): running subagents; Tabler app-window: open shells —
@@ -167,13 +170,21 @@ async function load() {
     await shellsReady();
     const hosts = await listSessions();
     const open = persistentPanes();
-    // No screens: the cards go by Claude Code's own state and the listing.
     const screens = new Map();
-    // This machine's Claude state, by its panes' pids. An SSH host's panes
-    // aren't in a process tree it can match against.
+    await Promise.all(hosts.flatMap(({ conn, sessions }) => sessions.map(async (s) => {
+      const id = `${conn ? connKey(conn) : ""}|${s.session}`;
+      if (s.dead || !agentOf(s.command, open.get(id)?.title || s.title || "")) return;
+      const text = await capture(conn, s.session);
+      if (text != null) screens.set(id, text);
+    })));
+    // Each host's Claude state, by its panes' pids (agentSessions.panePid):
+    // this machine's here, an SSH host's from its hut-server, against that
+    // host's own process tree.
     const claude = new Map();
-    const local = hosts.find((h) => !h.conn);
-    if (local) claude.set("", await claudeState(local.sessions.map((s) => s.pid).filter((p) => p != null)));
+    await Promise.all(hosts.map(async ({ conn, sessions }) => {
+      const pids = sessions.map(panePid).filter((p) => p != null);
+      claude.set(conn ? connKey(conn) : "", await claudeState(pids, conn));
+    }));
     if (seq !== loadSeq) return;
     const now = Date.now();
     const rows = sessionRows(hosts, open, connKey, (c) => (c ? connLabel(c) : localLabel()));
@@ -197,9 +208,17 @@ async function load() {
 
 /// Claude Code's own state on a host (hut_core::claude_state), or null when
 /// the app can't read it (an older backend or hut-server, the browser
-/// preview): the cards then go by the listing alone.
-function claudeState(panePids) {
-  const ask = invoke("claude_state", { panePids });
+/// preview): the cards then go by their screens and the listing.
+function claudeState(panePids, conn) {
+  const ask = invoke("claude_state", conn ? { panePids, conn } : { panePids });
+  return Promise.race([ask.catch(() => null), new Promise((r) => setTimeout(() => r(null), CAPTURE_MS))]);
+}
+
+/// The screen only (history 0): the prompt, the spinner and the last lines.
+function capture(conn, session) {
+  const ask = conn
+    ? invoke("pane_capture_remote", { conn, session, history: 0 })
+    : invoke("pane_capture", { session, history: 0 });
   return Promise.race([ask.catch(() => null), new Promise((r) => setTimeout(() => r(null), CAPTURE_MS))]);
 }
 

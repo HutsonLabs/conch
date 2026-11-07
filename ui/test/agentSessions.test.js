@@ -6,7 +6,7 @@
 import { test, expect } from "bun:test";
 import {
   readScreen, cardStatus, sessionCards, orderCards, filterCards, waitingCount, groupCards, sessionName, askText,
-  matchClaude, claudeStreams, claudeWhere, placeFor, backgroundCards, elapsed,
+  matchClaude, panePid, claudeStreams, claudeWhere, placeFor, backgroundCards, elapsed,
   claudeAsk, claudeDoing, endable, endPrompt, restingCards,
   STATUS_LABEL,
 } from "../src/agentSessions.js";
@@ -317,6 +317,38 @@ test("cards: a local pane matched to its session takes the files' streams over t
   const [c] = sessionCards(hosts, new Map(), new Map([["|hut_e", "❯ "]]), () => "", () => "Local", 1_000 + 60_000, state);
   expect(c).toMatchObject({ status: "working", claudeId: "ed", subagents: 2, detail: EDITOR.jobDetail });
   expect(c.streams[0]).toMatchObject({ done: 1, total: 3, elapsed: "1m00s" });
+});
+
+test("a pane's pid for matching: its shell's where the listing has it, else its holder's", () => {
+  // This machine's rows carry the shell's pid; a host's listing has only
+  // the holder's, in its window id, and the holder is the shell's parent.
+  expect(panePid({ window: "@h42", pid: 43 })).toBe(43);
+  expect(panePid({ window: "@h42", pid: null })).toBe(42);
+  expect(panePid({ window: "@3", pid: null })).toBe(null); // a legacy pane's tmux window
+  expect(panePid({ window: "@hx", pid: null })).toBe(null);
+  expect(panePid(null)).toBe(null);
+});
+
+test("cards: a host's holder pane is matched to its Claude session by its holder, read there", () => {
+  const conn = { host: "box", user: "dev" };
+  const hosts = [{ conn, sessions: [
+    { session: "hut_i_sh_a", project: "editor", command: "claude", window: "@h900", pid: null, cwd: "/r/editor", activity: 0, title: "✳ editor" },
+    { session: "hut_i_sh_b", project: "editor", command: "claude", window: "@h950", pid: null, cwd: "/r/editor", activity: 0 },
+  ] }];
+  // The host's claude_state, asked with the holders' pids: the claude under
+  // holder 900 is EDITOR; nothing runs under 950's.
+  const state = { sessions: [{ ...EDITOR, pid: 7497 }], panes: [{ panePid: 900, pid: 7497, sessionPid: 7497, client: false }] };
+  const claude = new Map([["box", state]]);
+  const screens = new Map([["box|hut_i_sh_b", BOXED]]);
+  const [a, b] = sessionCards(hosts, new Map(), screens, () => "box", () => "box", 1_000 + 60_000, claude);
+  expect(a).toMatchObject({ status: "working", claudeId: "ed", hostKey: "box" });
+  expect(a.streams[0]).toMatchObject({ done: 1, total: 3 });
+  // The other goes by its screen: the holder's, read on the host.
+  expect(b).toMatchObject({ status: "waiting", claudeId: null });
+  expect(b.ask).toBeTruthy();
+  // Another host's state never matches this one's panes.
+  const elsewhere = sessionCards(hosts, new Map(), new Map(), () => "box", () => "box", 0, new Map([["other", state]]));
+  expect(elsewhere[0].claudeId).toBe(null);
 });
 
 test("the CLI's status: shell is working (a command behind an idle prompt), waiting is waiting", () => {

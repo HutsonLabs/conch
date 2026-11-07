@@ -3,7 +3,9 @@
 // Sessions as icons and counts with a third-wide thumb, and the Sessions view's
 // cards — one per shell running an agent, read off harness.js's fake
 // backend (pane_sessions for the listing, claude_state for what each agent's
-// Claude Code says it is doing). A
+// Claude Code says it is doing, pane_capture for each agent's screen, read
+// from its holder — what the cards go by when Claude Code's state can't be
+// had). A
 // waiting card shows its ask and opens its terminal; selecting a card in
 // another project switches the workspace and the title bar's capsule; the
 // card's menu and the ⋯ options hold no agent control. The pure rules are
@@ -42,6 +44,31 @@ const CLAUDE = {
   ],
 };
 
+// The same agents' screens, as pane_capture reads them off their holders.
+const ASK = [
+  "⏺ Bash(cargo test -p provenance)",
+  "  ⎿  test result: ok. 48 passed; 0 failed",
+  "╭────────────────────────────────────────────╮",
+  "│ Bash command                               │",
+  "│                                            │",
+  "│   cargo publish -p provenance              │",
+  "│   Publish provenance 0.4.2 to crates.io    │",
+  "│                                            │",
+  "│ Do you want to proceed?                    │",
+  "│ ❯ 1. Yes                                   │",
+  "│   2. Yes, and don't ask again              │",
+  "│   3. No, and tell Claude what to do (esc)  │",
+  "╰────────────────────────────────────────────╯",
+].join("\n");
+const WORKING = [
+  "⏺ Task(Explore: find every reconnect call site)",
+  "  ⎿  Searching… (14 tool uses)",
+  "⏺ Task(Check keepalive defaults on Linux)",
+  "  ⎿  Reading ssh_config(5)…",
+  "",
+  "✶ Waddling… (4m 12s · esc to interrupt)",
+].join("\n");
+
 const DELETED = ["agent_answer_permission", "agent_answer_text", "agent_stop", "agent_forget", "sessions_list", "session_delete"];
 
 const until = async (fn, ms = 5000) => {
@@ -54,7 +81,9 @@ const until = async (fn, ms = 5000) => {
   }
 };
 
-async function boot() {
+/// `screens`: Claude Code's state can't be read (an older hut-server, a
+/// browser preview), so the cards go by the agents' screens.
+async function boot({ screens = false } = {}) {
   let spawned = null; // the first pane's { termId, session, project }
   const ui = await openUi(pw, (b) => {
     b.on("font_families", () => []);
@@ -81,7 +110,14 @@ async function boot() {
       win("hut_old", "term-hut", "claude", 7200, 14),
     ]);
     // The first pane's claude runs only once that pane's shell does.
-    b.on("claude_state", () => (spawned ? CLAUDE : { panes: CLAUDE.panes.slice(1), sessions: CLAUDE.sessions.slice(1) }));
+    if (screens) {
+      b.on("claude_state", () => {
+        throw "unknown command claude_state";
+      });
+      b.on("pane_capture", ({ session }) => (session === spawned?.session ? ASK : session === "hut_other" ? WORKING : "> "));
+    } else {
+      b.on("claude_state", () => (spawned ? CLAUDE : { panes: CLAUDE.panes.slice(1), sessions: CLAUDE.sessions.slice(1) }));
+    }
   });
   ui.page.setDefaultTimeout(5000);
   await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
@@ -241,6 +277,38 @@ describe.skipIf(!ready)("sessions in the sidebar", () => {
       await until(() => ui.backend.callsOf("pane_kill").length === 1);
       expect(ui.backend.callsOf("pane_kill")[0].sessions).toEqual(["hut_old"]);
 
+      for (const cmd of DELETED) expect(ui.backend.callsOf(cmd)).toEqual([]);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("cards go by the agents' screens, read from their holders, where Claude Code's state can't be had", async () => {
+    const ui = await boot({ screens: true });
+    try {
+      await ui.page.click("#sessions-view");
+      await until(async () => (await cards(ui)).some((c) => c.cls.includes("waiting")), 12_000);
+      expect((await cards(ui)).length).toBe(3);
+      const [wait, work, old] = await cards(ui);
+      expect(wait.name).toBe("Publish provenance 0.4.2");
+      expect(wait.cls).toContain("waiting");
+      expect(wait.text).toContain("cargo publish -p provenance");
+      expect(wait.text).toContain("Answer it in the session's terminal");
+      expect(await ui.page.textContent("#sessions-root .scard.waiting .ask")).toContain("Bash wants to run");
+      expect(work.name).toBe("Claude Code · term-hut");
+      expect(work.cls).toContain("working");
+      expect(old.text).toContain("idle");
+      // The waiting count on the segment comes from the screen too.
+      expect(await ui.page.textContent("#sessions-count")).toBe("1");
+
+      // Each agent's screen alone (no history), by its pane; never a plain
+      // shell's; and reading one types, sizes and stops nothing.
+      const reads = ui.backend.callsOf("pane_capture");
+      expect(new Set(reads.map((r) => r.session))).toEqual(new Set([ui.spawned().session, "hut_other", "hut_old"]));
+      expect(reads.every((r) => r.history === 0)).toBe(true);
+      expect(ui.backend.callsOf("pty_write")).toEqual([]);
+      expect(ui.backend.callsOf("pane_kill")).toEqual([]);
       for (const cmd of DELETED) expect(ui.backend.callsOf(cmd)).toEqual([]);
       expect(ui.errors).toEqual([]);
     } finally {

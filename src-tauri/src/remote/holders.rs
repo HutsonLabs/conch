@@ -32,6 +32,11 @@
 //   own `Signal` does), and SIGKILL after a grace if the same holder is
 //   still there.
 //
+// - Reading a pane's screen (the Sessions view's agent cards): its holder's
+//   snapshot as text (hut_core::screen), from the session's `term.snapshot`
+//   when the term cap carries the host, else `hut-server holders --screen`
+//   over SSH; a legacy pane's from its window.
+//
 // Watching another term.hut's pane (crate::Watch) reaches only a legacy
 // pane (legacy_tmux.rs): attach has no read-only or ignore-size mode yet.
 
@@ -203,6 +208,12 @@ pub(super) fn attach_cmd(bin: &str, pane: &str) -> String {
     format!("exec {} attach {} --escape none --seq-marks", q(bin), q(pane))
 }
 
+/// Prints `pane`'s screen and `history` lines above it as text; exits
+/// with attach's not-found status (80) when it has no holder.
+fn screen_script(bin: &str, pane: &str, history: u32) -> String {
+    format!("exec {} holders --screen {} --history {history}", q(bin), q(pane))
+}
+
 /// Stops `holders`: SIGHUP to each shell's process group now (the shell
 /// itself if it has none), and, after KILL_GRACE_SECS, SIGKILL to those whose
 /// holder is still the same one. The sleeper's stdio is closed, so the
@@ -371,6 +382,30 @@ pub(crate) fn kill_remote(ssh: &SshManager, conn: &SshConn, sessions: &[String])
     Ok(())
 }
 
+/// A host's pane's screen as text, with up to `history` lines above it
+/// (shells::pane_capture_remote): the holder's snapshot over the session's
+/// term cap when it carries the host, else read by the host's hut-server
+/// over SSH; a legacy pane's from its window. Read only.
+pub(crate) fn capture_remote(ssh: &SshManager, conn: &SshConn, pane: &str, history: u32) -> Result<String, String> {
+    check_session(pane)?;
+    let history = history.min(hut_core::screen::MAX_HISTORY);
+    // A pane the session can't snapshot (gone, or not a holder's) may still
+    // be a legacy pane: SSH says.
+    if let Some(Ok(s)) = super::term::snapshot(conn, pane) {
+        return Ok(hut_core::screen::screen_text(s.cols, s.rows, &s.screen_vt, &s.tail, history));
+    }
+    let bin = server_bin(ssh, conn).map_err(|e| install_failed(&e))?;
+    let (out, err, code) = exec(ssh, conn, &bin, &screen_script(&bin, pane, history))?;
+    if code == 0 {
+        return Ok(out.strip_suffix('\n').unwrap_or(&out).to_string());
+    }
+    if code == hut_proto::attach::AttachExit::NotFound.code() {
+        return crate::legacy_tmux::capture_remote(ssh, conn, pane, history)
+            .ok_or_else(|| format!("{pane} has no holder on {}", conn.host));
+    }
+    Err(failed("hut-server holders --screen", &err, code))
+}
+
 /// What `holders_probe_remote` answers.
 #[derive(Debug, Serialize)]
 pub struct HoldersInfo {
@@ -503,7 +538,17 @@ pub(super) mod tests {
         unsafe { libc::dup2(3, 1) };
         let code = match args.first().map(String::as_str) {
             Some("hold") => crate::holders::hold_main(args[1..].iter().map(Into::into).collect()),
-            Some("holders") => exit_code(hut_server::attach::list(None, args.iter().any(|a| a == "--json"))),
+            Some("holders") => {
+                let flag = |name: &str| args.iter().position(|a| a == name).map(|i| args[i + 1].clone());
+                match flag("--screen") {
+                    Some(pane) => exit_code(hut_server::attach::print_screen(
+                        None,
+                        &pane,
+                        flag("--history").map_or(0, |h| h.parse().unwrap()),
+                    )),
+                    None => exit_code(hut_server::attach::list(None, args.iter().any(|a| a == "--json"))),
+                }
+            }
             Some("attach") => {
                 let flag = |name: &str| args.iter().position(|a| a == name).map(|i| args[i + 1].clone());
                 exit_code(hut_server::attach::run(hut_server::attach::AttachArgs {
@@ -707,6 +752,17 @@ pub(super) mod tests {
         until("the old screen", || b.screen().contains("remote-42"));
         b.write("echo again-$((1+1))\n");
         until("live output", || b.screen().contains("again-2"));
+
+        // Its screen read as text over SSH (the agent cards' read): the
+        // lines, no escapes, nothing attached or written by the read; a
+        // pane with no holder exits not-found.
+        let read = |p: &str| run(home, &screen_script(&bin, p, 0));
+        let (text, err, code) = read(pane);
+        assert_eq!(code, 0, "screen: {err}");
+        assert!(text.lines().any(|l| l == "again-2") && !text.contains('\x1b'), "{text:?}");
+        let (more, _, _) = run(home, &screen_script(&bin, pane, 50));
+        assert!(more.lines().count() >= text.lines().count(), "{more:?}");
+        assert_eq!(read("hut_rmt_sh_none").2, hut_proto::attach::AttachExit::NotFound.code());
 
         // Stopping the pane ends the shell, the holder and the attach. The
         // channel stays up meanwhile, as the app's does (the kill is an exec

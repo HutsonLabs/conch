@@ -15,6 +15,8 @@
 //!   generated config, no OSC tap);
 //! * watch another install's legacy pane on a host (a termhut://pane link,
 //!   crate::Watch), read-only unless typing is allowed;
+//! * read its screen (capture-pane, wrapped lines joined) for the Sessions
+//!   view's agent cards, as a holder pane's is read from its holder;
 //! * stop it: its client session, then its window.
 //!
 //! It never creates a pane, never reconfigures the server (no config is
@@ -120,10 +122,31 @@ const BIN_DIRS: &str = concat!(
     "\"$HOME/.nix-profile/bin\" \"$HOME/.local/share/mise/shims\" \"$HOME/.local/bin\"",
 );
 
+/// capture-pane's `-S` for the screen and `history` lines above it.
+fn capture_start(history: u32) -> String {
+    if history == 0 {
+        "0".into()
+    } else {
+        format!("-{history}")
+    }
+}
+
+/// Pick the window whose identity is `session` out of `#{window_id}
+/// #{@hut} #{window_name}` lines (tab-separated).
+#[cfg_attr(not(desktop), allow(dead_code))]
+fn window_of(listing: &str, session: &str) -> Option<String> {
+    listing.lines().find_map(|line| {
+        let f: Vec<&str> = line.splitn(3, '\t').collect();
+        let [id, hut, name] = f[..] else { return None };
+        let ours = hut == session || (hut.is_empty() && name == session);
+        (ours && check_window_id(id)).then(|| id.to_string())
+    })
+}
+
 // --- This machine -------------------------------------------------------------------
 
 #[cfg(desktop)]
-pub(crate) use local::{kill, list, list_raw, local_attach};
+pub(crate) use local::{capture, kill, list, list_raw, local_attach};
 
 #[cfg(desktop)]
 mod local {
@@ -239,6 +262,16 @@ mod local {
             Ok(())
         }
 
+        /// `session`'s screen and `history` lines above it, wrapped lines
+        /// joined, or None when it has no window here.
+        pub fn capture(&self, session: &str, history: u32) -> Result<Option<String>, String> {
+            check_session(session)?;
+            let listing = self.listing("#{window_id}\t#{@hut}\t#{window_name}")?;
+            let Some(window) = window_of(&listing, session) else { return Ok(None) };
+            let start = capture_start(history);
+            self.run(&["capture-pane", "-p", "-J", "-S", &start, "-E", "-", "-t", &window]).map(Some)
+        }
+
         /// The argv (after the binary) that attaches `session`'s window in
         /// `project`, or None when it has no window here. Through the pane's
         /// own grouped client session, created in the project's group if it
@@ -280,6 +313,12 @@ mod local {
     /// This machine's legacy panes, as the Shell sessions panel's rows.
     pub(crate) fn list() -> Vec<PaneSession> {
         Server::local().and_then(|s| s.sessions().ok()).unwrap_or_default()
+    }
+
+    /// `session`'s screen (and `history` lines above it) when it is a
+    /// legacy pane here, else None.
+    pub(crate) fn capture(session: &str, history: u32) -> Option<String> {
+        Server::local()?.capture(session, history).ok().flatten()
     }
 
     /// Stop those of `sessions` that are legacy panes here.
@@ -371,6 +410,30 @@ pub(crate) fn kill_remote(ssh: &SshManager, conn: &SshConn, sessions: &[String])
     if let Some(body) = remote_kill_body(sessions) {
         let _ = ssh.exec_within(conn, &remote(&body), crate::shells::REMOTE_PANE_DEADLINE);
     }
+}
+
+/// The script that prints `session`'s screen (and `history` lines above
+/// it) on a host, as `Server::capture` does here; exits 1 when it has no
+/// window.
+fn remote_capture_body(session: &str, history: u32) -> Result<String, String> {
+    check_session(session)?;
+    let s = sh_quote(session);
+    // "0" or "-<digits>": nothing to quote.
+    let start = capture_start(history);
+    Ok(format!(
+        "W=$(T list-windows -a -F '#{{window_id}} #{{?@hut,#{{@hut}},-}} #{{window_name}}' 2>/dev/null \
+           | awk -v id={s} '$2 == id || ($2 == \"-\" && $3 == id) {{ print $1; exit }}'); \
+         case \"$W\" in @[0-9]*) ;; *) echo 'no such pane' >&2; exit 1 ;; esac; \
+         T capture-pane -p -J -S {start} -E - -t \"$W\""
+    ))
+}
+
+/// `session`'s screen on `conn`'s host when it is a legacy pane there,
+/// else None.
+pub(crate) fn capture_remote(ssh: &SshManager, conn: &SshConn, session: &str, history: u32) -> Option<String> {
+    let body = remote_capture_body(session, history).ok()?;
+    let (out, _, code) = ssh.exec_within(conn, &remote(&body), crate::shells::REMOTE_PANE_DEADLINE).ok()?;
+    (code == 0).then_some(out)
 }
 
 /// The `sh` an SSH PTY channel execs to show a host's legacy pane: find
@@ -476,6 +539,21 @@ mod tests {
 
     /// The scripts are shell scripts, so the guards do real work: a name
     /// that got past them would be interpolated into `sh`.
+    #[test]
+    fn a_capture_reads_the_screen_or_as_many_lines_above_as_asked() {
+        assert_eq!(capture_start(0), "0");
+        assert_eq!(capture_start(240), "-240");
+        let listing = "@1\thut_sh_a\tproj/1\n@2\t\thut_sh_old\n@x\thut_sh_bad\tw\n";
+        assert_eq!(window_of(listing, "hut_sh_a"), Some("@1".into()));
+        assert_eq!(window_of(listing, "hut_sh_old"), Some("@2".into()), "named, from before @hut");
+        assert_eq!(window_of(listing, "hut_sh_bad"), None, "not a window id");
+        assert_eq!(window_of(listing, "hut_sh_none"), None);
+        assert!(remote_capture_body("mine", 0).is_err());
+        assert!(remote_capture_body("hut_x;rm -rf ~", 0).is_err());
+        let body = remote_capture_body("hut_x_sh_a", 3).unwrap();
+        assert!(body.contains("capture-pane -p -J -S -3 -E - -t \"$W\""), "{body}");
+    }
+
     #[test]
     fn remote_scripts_refuse_anything_outside_the_namespace() {
         for (s, p) in [("dev", "proj"), ("hut_a;id", "proj"), ("hut_a$(id)", "proj"), ("hut_a'b", "proj"), ("", "proj"), ("hut_sh_a", "p;id"), ("hut_sh_a", "")] {
@@ -615,6 +693,17 @@ mod tests {
         assert_eq!(server.attach_args("hut_sh_a", "other").unwrap(), None);
         assert_eq!(srv.windows(), before, "looking never makes a window");
 
+        // Its screen, read; a pane with no window has none here.
+        srv.ctl(&["send-keys", "-t", &a, "echo captured-$((3*4))", "Enter"]);
+        let found = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            server.capture("hut_sh_a", 0).unwrap().is_some_and(|t| t.lines().any(|l| l == "captured-12"))
+        });
+        assert!(found, "the capture never showed the output: {:?}", server.capture("hut_sh_a", 0));
+        assert_eq!(server.capture("hut_sh_none", 0).unwrap(), None);
+        assert!(server.capture("mine", 0).is_err(), "outside the namespace");
+        assert_eq!(srv.windows(), before, "reading never makes a window");
+
         server.kill(&["hut_sh_b".into(), "mine".into()]).unwrap();
         assert_eq!(srv.windows(), ["first", "mine", "proj/1"]);
         let sessions = srv.ctl(&["list-sessions", "-F", "#{session_name}"]);
@@ -661,6 +750,16 @@ mod tests {
         assert_eq!(code, 3, "{gone}");
         assert!(gone.contains("That shell has ended."), "{gone}");
         assert_eq!(srv.windows(), before, "attaching never makes a window");
+
+        srv.ctl(&["send-keys", "-t", &a, "echo captured-$((3*4))", "Enter"]);
+        let capture = |id: &str| srv.sh(shell, &remote(&remote_capture_body(id, 0).unwrap()));
+        let found = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            capture("hut_x_sh_a").0.lines().any(|l| l == "captured-12")
+        });
+        assert!(found, "the capture never showed the output: {:?}", capture("hut_x_sh_a"));
+        assert_eq!(capture("hut_x_sh_none").1, 1);
+        assert_eq!(srv.windows(), before, "reading never makes a window");
 
         let (_, code) = srv.sh(shell, &remote(&remote_kill_body(&["hut_x_sh_b".into(), "mine".into()]).unwrap()));
         assert_eq!(code, 0);

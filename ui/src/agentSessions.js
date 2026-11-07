@@ -6,8 +6,8 @@
 // (shellPersist.listSessions, the Shell sessions panel's source) whose
 // foreground program is Claude Code, Codex, Gemini or aider
 // (agentIcons.agentOf). What it is doing is read off Claude Code's own state
-// (claude_state), off a screen's text where the caller has one, and off its
-// tab's BEL mark. Nothing here answers a prompt (owner decision
+// (claude_state), off its screen — the text pane_capture reads from the
+// pane's holder, a read-only snapshot — and off its tab's BEL mark. Nothing here answers a prompt (owner decision
 // 2026-09-26, noAgentControl.test.js): a waiting card shows the ask and the
 // answer is typed in the session's own terminal. Ending a session came back
 // on 2026-11-01 (owner request): it stops the agent's shell, the same
@@ -170,9 +170,11 @@ export function sessionName(title, label, project) {
 // one-line detail, and each workflow's agents. It beats the screen wherever
 // it reaches — a Stream fanned out behind an idle prompt is busy there — and
 // the screen stays for what only it shows (the ask) and for SSH hosts whose
-// hut-server can't read it. An SSH host's panes aren't in this machine's
-// process tree, so its sessions go unmatched: their cards go by the screen
-// and the listing alone.
+// hut-server can't read it. An SSH host's is read there, by its hut-server,
+// against that host's process tree: a pane is matched by its holder's pid
+// (panePid), the parent of the pane's shell. Claude Code's sessions file
+// records nothing of a holder's (no HUT_PANE), so the process tree is the
+// one link a holder pane has to its session.
 
 const running = (wf) => !wf.finished && (!wf.agents.length || wf.agents.some((a) => !a.done));
 
@@ -184,6 +186,17 @@ const under = (dir, root) => !!dir && !!root && (dir === root || dir.startsWith(
 const sameTree = (sess, dir) =>
   !!dir && [sess.repo, sess.cwd].some((d) => under(d, dir) || under(dir, d));
 
+/// The pid claude_state resolves a pane by: its shell's where the listing
+/// has it (this machine's), else its holder's, from the holder's window id
+/// (`@h<pid>`, panes.rs list_line) — an SSH host's listing has only that,
+/// and the holder is the shell's parent, so the claude under the shell is
+/// under it too. Null for a legacy pane on a host (a tmux window id).
+export function panePid(s) {
+  if (s?.pid != null) return s.pid;
+  const m = /^@h(\d+)$/.exec(s?.window ?? "");
+  return m ? Number(m[1]) : null;
+}
+
 /// The session a pane runs, or null.
 ///
 /// A pane whose claude has a sessions file is that session — the process
@@ -193,7 +206,8 @@ const sameTree = (sess, dir) =>
 /// then the most recently active. Its list view ("2 awaiting input · claude
 /// agents") shows no one session.
 export function matchClaude(s, title, state) {
-  const pane = state?.panes?.find((p) => p.panePid === s.pid);
+  const pid = panePid(s);
+  const pane = pid == null ? null : state?.panes?.find((p) => p.panePid === pid);
   if (!pane) return null;
   const sessions = state.sessions ?? [];
   if (pane.sessionPid != null) return sessions.find((x) => x.pid === pane.sessionPid) ?? null;
@@ -362,9 +376,9 @@ export function sessionCards(hosts, open, screens, keyOf, labelOf, nowMs, claude
       if (!AGENTS.has(agent)) continue;
       const text = screens?.get(id);
       const screen = typeof text === "string" ? readScreen(text) : null;
-      // Only this machine's panes are in the process tree claude_state read.
+      // Each host's state is read against its own process tree.
       const state = claude instanceof Map ? claude.get(hostKey) : conn ? null : claude;
-      const sess = conn ? null : matchClaude(s, title, state);
+      const sess = matchClaude(s, title, state);
       const status = cardStatus({ dead: s.dead, screen, rang: !!tab?.rang, activity: s.activity, now: nowMs, claude: sess });
       const fromFiles = sess?.workflows?.length ? claudeStreams(sess, nowMs) : null;
       // The files know a question the screen parser doesn't; the screen

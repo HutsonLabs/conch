@@ -507,3 +507,41 @@ fn attach_real_holders_lists_last_output_and_the_foreground_program() {
     drop(a);
     drop(h);
 }
+
+/// `hut-server holders --screen <pane>`: the pane's screen as plain text
+/// (hut_core::screen), read without attaching, resizing or writing — the
+/// pane's own client count and size stay as they were.
+#[test]
+fn holders_screen_prints_the_panes_screen_as_text() {
+    let tmp = scratch();
+    let (dir, cwd) = holders_dir(&tmp);
+    let h = hold(&dir, &cwd, "p5", "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do printf 'row %s\\n' $i; done; printf '\\033[1m? Do you want to proceed?\\033[0m'; exec sleep 30");
+    let screen = |args: &[&str]| {
+        Command::new(BIN).arg("holders").arg("--dir").arg(&dir.dir).arg("--screen").arg("p5").args(args).output().unwrap()
+    };
+    let deadline = Instant::now() + WAIT;
+    let out = loop {
+        let out = screen(&[]);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let text = String::from_utf8(out.stdout).unwrap();
+        if text.contains("proceed?") {
+            break text;
+        }
+        assert!(Instant::now() < deadline, "the screen never showed the ask: {text:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    // 24 rows: rows 8..30 and the ask, no escapes, no history.
+    assert_eq!(out.lines().next(), Some("row 8"), "{out}");
+    assert_eq!(out.trim_end().lines().last(), Some("? Do you want to proceed?"));
+    assert!(!out.contains('\x1b'));
+    // With history, the rows above it too, as far as asked.
+    let more = String::from_utf8(screen(&["--history", "3"]).stdout).unwrap();
+    assert_eq!(more.lines().take(4).collect::<Vec<_>>(), ["row 5", "row 6", "row 7", "row 8"]);
+    let rec = dir.lookup("p5").unwrap().unwrap();
+    assert_eq!(rec.attached, 0, "reading the screen attaches nothing");
+    // A pane with no holder: attach's not-found status, nothing printed.
+    let none = Command::new(BIN).arg("holders").arg("--dir").arg(&dir.dir).arg("--screen").arg("nope").output().unwrap();
+    assert_eq!(none.status.code(), Some(AttachExit::NotFound.code()));
+    assert!(none.stdout.is_empty());
+    drop(h);
+}

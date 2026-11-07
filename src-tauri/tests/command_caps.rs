@@ -259,6 +259,10 @@ const UI_CONN_NOT_DISPATCHED: &[(&str, &str)] = &[
     ("pane_list_remote", "SSH shell persistence, native window only, over the host's SSH channel"),
     ("pane_kill_remote", "SSH shell persistence, native window only, over the host's SSH channel"),
     (
+        "pane_capture_remote",
+        "a host's holder pane's screen for the agent cards, native window only: the term cap's term.snapshot when the session carries the host, else over its SSH channel",
+    ),
+    (
         "spaces_server_redeem",
         "Open in term.hut onto a server, native window only: the server's key over its pooled SSH connection, before any project is open there",
     ),

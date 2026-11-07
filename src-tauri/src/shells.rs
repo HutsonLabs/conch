@@ -135,6 +135,29 @@ pub fn pane_kill(sessions: Vec<String>) -> Result<(), String> {
     crate::panes::kill_every(&sessions)
 }
 
+/// A pane's screen as plain text, and `history` lines above it (none by
+/// default): what the Sessions view reads an agent's state off (its ask,
+/// its spinner; agentSessionsUi.js). From the pane's holder's snapshot
+/// (holders::capture), a legacy pane's from its window. A read: nothing
+/// attaches to, sizes, writes to or signals the pane.
+#[tauri::command(async)]
+pub fn pane_capture(session: String, history: Option<u32>) -> Result<String, String> {
+    check_session(&session)?;
+    let history = history.unwrap_or(0).min(hut_core::screen::MAX_HISTORY);
+    #[cfg(desktop)]
+    {
+        if let Some(text) = crate::holders::capture(&session, history)? {
+            return Ok(text);
+        }
+        if let Some(text) = crate::legacy_tmux::capture(&session, history) {
+            return Ok(text);
+        }
+    }
+    #[cfg(not(desktop))]
+    let _ = history;
+    Err(format!("{session} has no holder here"))
+}
+
 /// A UTF-8 locale for the shells we start, or `None` when the environment
 /// already carries one and nothing needs doing.
 ///
@@ -211,6 +234,19 @@ pub fn pane_kill_remote(
     sessions: Vec<String>,
 ) -> Result<(), String> {
     crate::panes::backend().kill_remote(&ssh_mgr, &conn, &sessions)
+}
+
+/// A host's pane's screen as text, as pane_capture reads one here
+/// (remote::holders::capture_remote): over the workspace's session when its
+/// term cap carries the host, else over the host's SSH channel.
+#[tauri::command(async)]
+pub fn pane_capture_remote(
+    ssh_mgr: tauri::State<'_, crate::ssh::SshManager>,
+    conn: crate::ssh::SshConn,
+    session: String,
+    history: Option<u32>,
+) -> Result<String, String> {
+    crate::remote::holders::capture_remote(&ssh_mgr, &conn, &session, history.unwrap_or(0))
 }
 
 // --- Install identity ------------------------------------------------------

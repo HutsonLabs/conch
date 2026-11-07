@@ -9,7 +9,8 @@
 // until it has been idle for 10 minutes. `version` lets the installer check
 // for the exact version match Zed requires. `hold` runs one shell's holder
 // (hold.rs), which outlives the daemon and any connection; `attach` bridges
-// stdio to one (attach.rs), and `holders` lists them.
+// stdio to one (attach.rs), and `holders` lists them (or prints one's
+// screen).
 
 use clap::{Parser, Subcommand};
 use std::ffi::OsString;
@@ -115,6 +116,13 @@ enum Cmd {
         /// Print a JSON array of records instead of a table.
         #[arg(long)]
         json: bool,
+        /// Print pane <PANE>'s screen as plain text instead (read only:
+        /// nothing attaches to or writes to the pane).
+        #[arg(long, value_name = "PANE")]
+        screen: Option<String>,
+        /// With --screen: up to this many lines from above the screen too.
+        #[arg(long, default_value_t = 0, requires = "screen")]
+        history: u32,
         #[arg(long, hide = true)]
         dir: Option<PathBuf>,
     },
@@ -145,7 +153,8 @@ fn main() -> ExitCode {
         Cmd::Attach { pane, from_seq, escape, seq_marks, dir } => {
             hut_server::attach::run(hut_server::attach::AttachArgs { pane, from_seq, escape: escape.0, seq_marks, dir })
         }
-        Cmd::Holders { json, dir } => hut_server::attach::list(dir, json),
+        Cmd::Holders { screen: Some(pane), history, dir, .. } => hut_server::attach::print_screen(dir, &pane, history),
+        Cmd::Holders { json, dir, .. } => hut_server::attach::list(dir, json),
         Cmd::Version => {
             println!("{}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS

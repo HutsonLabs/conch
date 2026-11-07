@@ -418,6 +418,27 @@ fn kill_in(dir: &HoldersDir, panes_base: Option<&Path>, sessions: &[String]) -> 
     Ok(())
 }
 
+// --- Reading a screen -----------------------------------------------------------
+
+/// `pane`'s screen as text, and `history` lines above it, from its holder's
+/// Snapshot (hut_server::attach::screen: Hello and a Snapshot, nothing that
+/// attaches, sizes or writes), or None when no holder here has it.
+pub(crate) fn capture(pane: &str, history: u32) -> Result<Option<String>, String> {
+    capture_in(&hut_server::holders::holders_dir(), pane, history)
+}
+
+fn capture_in(dir: &HoldersDir, pane: &str, history: u32) -> Result<Option<String>, String> {
+    crate::shells::check_session(pane)?;
+    if dir.lookup(pane).map_err(|e| e.to_string())?.is_none() {
+        return Ok(None);
+    }
+    match hut_server::attach::screen(dir, pane, history) {
+        Ok(text) => Ok(Some(text)),
+        Err(hut_server::attach::Ended::NotFound(_)) => Ok(None),
+        Err(e) => Err(format!("reading the screen of {pane}: {e:?}")),
+    }
+}
+
 // --- Attaching ----------------------------------------------------------------
 
 /// Say `Hello` and wait for the holder's.
@@ -1186,6 +1207,37 @@ mod tests {
 
         kill_in(&dir, None, &["hut_idle".into()]).unwrap();
         ended.recv_timeout(Duration::from_secs(5)).expect("the reader ends with the shell");
+        until("the holder to exit", || unsafe { libc::kill(rec.pid as libc::pid_t, 0) } != 0);
+        reap.0.clear();
+    }
+
+    /// The Sessions view reads an agent's screen through the holder: its
+    /// text, nothing that attaches, sizes or writes; a pane no holder here
+    /// has is None (a legacy pane's, or none).
+    #[test]
+    fn a_holders_screen_is_read_as_text_without_attaching() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = HoldersDir::at(tmp.path().join("holders"));
+        dir.prepare().unwrap();
+        let opts = SpawnOpts {
+            pane: "hut_screen".into(),
+            cwd: tmp.path().into(),
+            env: vec![("PS1".into(), "$ ".into())],
+            argv: vec!["/bin/sh".into(), "-c".into(), "printf 'row-1\\nDo you want to proceed?\\n'; exec sleep 30".into()],
+            cols: 60,
+            rows: 10,
+            buffer: None,
+            linger: Some(Duration::from_millis(100)),
+        };
+        let rec = spawn_holder(test_hold_command(&opts.args(&dir)), &dir, "hut_screen").unwrap();
+        let mut reap = Reap(vec![rec.clone()]);
+        let read = || capture_in(&dir, "hut_screen", 0).unwrap().unwrap_or_default();
+        until("the screen", || read().contains("proceed?"));
+        assert_eq!(read(), "row-1\nDo you want to proceed?");
+        assert_eq!(dir.lookup("hut_screen").unwrap().unwrap().attached, 0);
+        assert_eq!(capture_in(&dir, "hut_none", 0).unwrap(), None);
+        assert!(capture_in(&dir, "../x", 0).is_err());
+        kill_in(&dir, None, &["hut_screen".into()]).unwrap();
         until("the holder to exit", || unsafe { libc::kill(rec.pid as libc::pid_t, 0) } != 0);
         reap.0.clear();
     }

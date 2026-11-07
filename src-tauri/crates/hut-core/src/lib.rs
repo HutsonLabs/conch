@@ -38,6 +38,7 @@ pub mod lsp_install;
 pub mod notch;
 pub mod pty;
 pub mod repo;
+pub mod screen;
 pub mod search;
 pub mod shell_integration;
 mod sync;

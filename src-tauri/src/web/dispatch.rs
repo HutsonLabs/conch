@@ -407,7 +407,8 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         // The window's Shell integration setting is the app's: a browser's
         // copy (its own localStorage) must not flip it for every shell.
         "shell_integration" => Ok(Value::Null),
-        "pane_list" | "pane_list_remote" | "pane_sessions" | "pane_kill" | "pane_kill_remote" | "install_id" => {
+        "pane_list" | "pane_list_remote" | "pane_sessions" | "pane_kill" | "pane_kill_remote" | "pane_capture"
+        | "pane_capture_remote" | "install_id" => {
             Err("shell persistence is not served to browser clients".into())
         }
         "shell_snapshot_save" | "shell_snapshot_load" => Ok(Value::Null),

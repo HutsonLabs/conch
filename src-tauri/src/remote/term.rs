@@ -888,6 +888,23 @@ pub(crate) fn tap(conn: &crate::ssh::SshConn, relay: super::session::Emit) -> su
     })
 }
 
+/// Pane `pane`'s `term.snapshot` over `conn`'s session, for reading its
+/// screen (remote::holders::capture_remote): None when the session can't
+/// carry it now (not `Connected`, no `term`), so the caller asks the host
+/// over SSH instead. A read: it attaches, sizes and writes nothing.
+pub(crate) fn snapshot(conn: &crate::ssh::SshConn, pane: &str) -> Option<Result<Snapshot, String>> {
+    let link = host(&conn.key());
+    if !link.up() {
+        return None;
+    }
+    match link.request(proto::SNAPSHOT, json!({ "pane": pane })) {
+        Sent::Done(v) => Some(serde_json::from_value(v).map_err(|e| format!("an unreadable snapshot: {e}"))),
+        Sent::Failed(why) if why.starts_with("gone:") => Some(Err(why)),
+        // Down, refused or unanswered: SSH may still reach it.
+        Sent::NotRun(_) | Sent::Failed(_) | Sent::Unknown(_) => None,
+    }
+}
+
 /// A shown pane, let go of when its tab's terminal goes.
 pub(crate) struct Registered {
     link: Arc<HostLink>,
