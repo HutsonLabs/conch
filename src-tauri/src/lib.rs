@@ -584,14 +584,25 @@ pub(crate) fn pty_spawn_impl(
                         panes::LocalAttach::Holder(att) => {
                             let out_app = app.clone();
                             let exit_app = app.clone();
+                            let size_app = app.clone();
                             let out_event = format!("pty://output/{term_id}");
                             let exit_event = format!("pty://exit/{term_id}");
+                            let size_event = format!("pty://size/{term_id}");
                             att.start(
                                 move |bytes| {
                                     web::emit_all(
                                         &out_app,
                                         &out_event,
                                         serde_json::json!({ "gen": my_gen, "bytes": bytes.to_vec() }),
+                                    )
+                                },
+                                // The holder's size, for a page another client
+                                // took it from (ui/src/resizePolicy.js).
+                                move |cols, rows| {
+                                    web::emit_all(
+                                        &size_app,
+                                        &size_event,
+                                        serde_json::json!({ "gen": my_gen, "cols": cols, "rows": rows }),
                                     )
                                 },
                                 move || web::emit_all(&exit_app, &exit_event, serde_json::json!({ "gen": my_gen })),

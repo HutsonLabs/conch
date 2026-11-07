@@ -6,7 +6,8 @@
 use std::collections::BTreeMap;
 
 use hut_proto::caps::{command_cap, Cap, Route, TERM_EVENTS};
-use hut_proto::term::{self, Attach, Exited, Gap, Output, Pane, Resize, Snapshot, Spawn, Write};
+use hut_proto::term::{self, Attach, Exited, Gap, Output, Pane, Resize, Resized, SizeWatch, Ask, Snapshot, Spawn, Write, PROBE_GAP};
+use std::time::{Duration, Instant};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -22,7 +23,7 @@ fn the_names_are_the_caps_tables() {
     for name in [term::ATTACH, term::SNAPSHOT, term::SPAWN, term::WRITE, term::RESIZE, term::KILL] {
         assert_eq!(command_cap(name).map(|c| c.route), Some(Route::Cap(Cap::Term)), "{name}");
     }
-    assert_eq!(TERM_EVENTS, [term::OUTPUT, term::GAP, term::EXITED]);
+    assert_eq!(TERM_EVENTS, [term::OUTPUT, term::GAP, term::EXITED, term::RESIZED]);
 }
 
 #[test]
@@ -89,4 +90,50 @@ fn gap_and_exited_say_what_the_holder_said() {
 #[test]
 fn bad_base64_is_refused() {
     assert!(serde_json::from_value::<Write>(json!({ "pane": "p1", "bytes": "not base64!" })).is_err());
+}
+
+#[test]
+fn resized_names_the_panes_new_size() {
+    pinned(Resized { pane: "p1".into(), cols: 120, rows: 40 }, json!({ "pane": "p1", "cols": 120, "rows": 40 }));
+}
+
+#[test]
+fn a_size_watch_asks_after_output_once_a_gap_and_again_at_its_end() {
+    let t0 = Instant::now();
+    let mut w = SizeWatch::default();
+    assert_eq!(w.on_output(t0), Ask::Now, "the first output asks");
+    let half = PROBE_GAP / 2;
+    // Output within the gap may follow a resize too: one ask at its end.
+    assert_eq!(w.on_output(t0 + half), Ask::After(PROBE_GAP - half));
+    assert_eq!(w.on_output(t0 + half), Ask::No, "already due");
+    assert_eq!(w.on_output(t0 + PROBE_GAP * 2), Ask::No, "still due until asked");
+    w.ask(t0 + PROBE_GAP);
+    assert_eq!(w.on_output(t0 + PROBE_GAP * 3), Ask::Now);
+}
+
+#[test]
+fn a_size_watch_reports_only_news() {
+    let mut t = Instant::now();
+    let mut w = SizeWatch::default();
+    let mut next = |w: &mut SizeWatch| {
+        t += PROBE_GAP * 2;
+        assert_eq!(w.on_output(t), Ask::Now);
+    };
+    next(&mut w);
+    // What it answers is news the first time only.
+    assert_eq!(w.on_info(100, 30), Some((100, 30)));
+    assert_eq!(w.on_info(100, 30), None);
+    // A resize of our own is known already, and so not news when answered.
+    assert!(w.resized(90, 20));
+    assert!(!w.resized(90, 20));
+    next(&mut w);
+    assert_eq!(w.on_info(90, 20), None);
+    assert_eq!(w.on_info(120, 40), Some((120, 40)));
+    // An answer to an Info asked before our latest resize is stale.
+    next(&mut w);
+    assert!(w.resized(80, 24));
+    assert_eq!(w.on_info(120, 40), None);
+    next(&mut w);
+    assert_eq!(w.on_info(80, 24), None);
+    assert_eq!(w.on_info(70, 20), Some((70, 20)));
 }

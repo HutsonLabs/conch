@@ -27,8 +27,16 @@
 //   `term.kill{pane}` ends the shell. Each answers `{}` and is a mutation:
 //   never resent blindly after a daemon restart (`caps.rs`).
 // - `term.exited{pane, status}` is the holder's `Exited`.
+// - `term.resized{pane, cols, rows}`: the pane's holder is now that size.
+//   Holder v1 says nothing when another client resizes it, so the server
+//   pushes this for every `term.resize` it runs and whenever a holder
+//   `Info`, asked after output (`SizeWatch`), shows a size it didn't know:
+//   a client the size came from someone else stops sizing the pane and
+//   shows it at that size (the most recent client sets it, ui/src/
+//   resizePolicy.js).
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -44,6 +52,7 @@ pub const KILL: &str = "term.kill";
 pub const OUTPUT: &str = "term.output";
 pub const GAP: &str = "term.gap";
 pub const EXITED: &str = "term.exited";
+pub const RESIZED: &str = "term.resized";
 
 /// What a terminal already showing the pane is sent before a snapshot's
 /// `screen_vt`, which paints for a fresh one and so sets only the modes
@@ -147,6 +156,92 @@ pub struct Gap {
 pub struct Exited {
     pub pane: String,
     pub status: i32,
+}
+
+/// `term.resized`: the pane's holder is `cols` x `rows` now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resized {
+    pub pane: String,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+/// The least time between two `Info`s a [`SizeWatch`] asks for.
+pub const PROBE_GAP: Duration = Duration::from_millis(250);
+
+/// When to ask a holder's `Info` ([`SizeWatch::on_output`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ask {
+    /// Now.
+    Now,
+    /// After this long: the last ask was too recent, and output since may
+    /// follow a resize.
+    After(Duration),
+    /// An ask is already due.
+    No,
+}
+
+/// What one connection to a holder knows of its size, for telling its
+/// clients when another client resized it. Holder v1 pushes nothing on a
+/// resize, but a program redraws on SIGWINCH, so output follows one: after
+/// output (at most once a `PROBE_GAP`, and once more at its end if output
+/// came meanwhile) the connection asks the holder's `Info`, whose
+/// `cols`/`rows` are news only when they differ from what it knew, its own
+/// resizes included. Used by the term cap's links (hut-server `term.rs`)
+/// and the app's local attachments.
+#[derive(Debug, Default, Clone)]
+pub struct SizeWatch {
+    known: Option<(u16, u16)>,
+    asked: Option<Instant>,
+    /// An ask is waiting for the gap to pass.
+    owed: bool,
+    /// Our resizes so far, and how many there had been at the last ask:
+    /// an answer to an `Info` asked before our latest resize is stale.
+    resizes: u64,
+    asked_after: u64,
+}
+
+impl SizeWatch {
+    /// Output came at `now`: when to ask the holder's `Info`. For `Now`
+    /// the ask is noted; for `After`, call [`SizeWatch::ask`] when sending
+    /// it.
+    pub fn on_output(&mut self, now: Instant) -> Ask {
+        match self.asked.map(|t| now.saturating_duration_since(t)) {
+            Some(since) if since < PROBE_GAP => {
+                if self.owed {
+                    return Ask::No;
+                }
+                self.owed = true;
+                Ask::After(PROBE_GAP - since)
+            }
+            _ if self.owed => Ask::No,
+            _ => {
+                self.ask(now);
+                Ask::Now
+            }
+        }
+    }
+
+    /// An `Info` is being asked at `now`.
+    pub fn ask(&mut self, now: Instant) {
+        self.asked = Some(now);
+        self.owed = false;
+        self.asked_after = self.resizes;
+    }
+
+    /// This connection resized the holder: whether that is a new size.
+    pub fn resized(&mut self, cols: u16, rows: u16) -> bool {
+        self.resizes += 1;
+        self.known.replace((cols, rows)) != Some((cols, rows))
+    }
+
+    /// The holder's `Info` says `cols` x `rows`: the size, if it is news.
+    pub fn on_info(&mut self, cols: u16, rows: u16) -> Option<(u16, u16)> {
+        if self.asked_after != self.resizes {
+            return None;
+        }
+        (self.known.replace((cols, rows)) != Some((cols, rows))).then_some((cols, rows))
+    }
 }
 
 /// Bytes as a standard base64 string.

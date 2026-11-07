@@ -31,7 +31,7 @@ import { chipModel, retryIfDown } from "./remoteStatus.js";
 import { incidentMessage } from "./remoteIncident.js";
 import { serverGroups } from "./servers.js";
 import {
-  newTab, runInNewTab, scheduleFit, tabStates, clearActiveTerm, activeOsc7, focusTerminal,
+  newTab, runInNewTab, scheduleFit, claimFront, tabStates, clearActiveTerm, activeOsc7, focusTerminal,
 } from "./terminals.js";
 import {
   initialNav, current, push, pop, popTo, replaceTop, switchTab, openFromSearch, goTo, accessory,
@@ -927,7 +927,10 @@ function enterProject(route) {
   if (activeAnchor()?.id !== a.id) setActiveAnchor(a.id);
   let pane = route.pane === "editor" ? "editor" : "terminal";
   opts.soloPanel(pane);
-  if (pane === "terminal") requestAnimationFrame(() => scheduleFit());
+  if (pane === "terminal") requestAnimationFrame(() => {
+    scheduleFit();
+    claimFront();
+  });
   paintTabs();
   typing?.refresh();
 }
@@ -1131,7 +1134,10 @@ function terminalActions(a) {
     } },
     { label: "Clear", run: () => clearActiveTerm() },
     { label: "Reconnect", run: () => reconnectServer(a.connection) },
-    { label: "Fit to this screen", run: () => scheduleFit() },
+    { label: "Fit to this screen", run: () => {
+      claimFront();
+      scheduleFit();
+    } },
     { label: "Close tab", run: () => front && closeTabRef(front) },
   ];
 }

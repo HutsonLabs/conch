@@ -58,6 +58,7 @@ import { BLOCK_LINES, BLOCK_CHARS, tailLines } from "./termAsk.js";
 import { cleanTitle } from "./termTitle.js";
 import { makeLabel, labelledTitle, editValue, packLabels, unpackLabel } from "./tabLabel.js";
 import { makeResizeGate } from "./ptyResize.js";
+import { createResizePolicy } from "./resizePolicy.js";
 import { createLinkWatch, linkCopy } from "./linkWatch.js";
 import { connLabel } from "./hostPaths.js";
 import { connKey } from "./anchors.js";
@@ -339,10 +340,55 @@ export function fitNow() {
   for (const tab of fittable()) {
     applySplits(tab);
     for (const p of tab.panes.values()) {
-      p.fit.fit();
+      fitPane(p);
       pushPixels(p);
     }
   }
+}
+
+// --- Whose size a held pane takes ---
+// Several clients may show one holder (another window on serve-web, the
+// iPad, `hut-server attach`), and it has one size: the client that last
+// focused or typed into the pane sets it (resizePolicy.js). The others show
+// the pane at the holder's size, letterboxed in their host, and send
+// nothing until they are used.
+
+/// FitAddon's fit, with the size the policy says to show: this host's fit
+/// while this client drives the pane, the holder's while another does.
+function fitPane(pane) {
+  const d = pane.fit.proposeDimensions();
+  if (!d || isNaN(d.cols) || isNaN(d.rows)) return;
+  showSize(pane, pane.sizing.fitted(d.cols, d.rows));
+}
+
+/// Size the xterm. While this client drives, term.onResize sends it on.
+function showSize(pane, size) {
+  if (!size || (pane.term.cols === size.cols && pane.term.rows === size.rows)) return;
+  pane.term._core._renderService.clear();
+  pane.term.resize(size.cols, size.rows);
+}
+
+/// The pane was used here: take its size back if another client has it.
+/// Nothing at all while this client already drives, so a keystroke costs
+/// no resize.
+function claimSize(pane) {
+  showSize(pane, pane.sizing.claim());
+}
+
+/// Take the size of every pane of the tab in front: a phone showing its
+/// terminal, or asked to fit it to this screen, is using it.
+export function claimFront() {
+  if (!active || document.hidden || !isVisible()) return;
+  for (const p of active.panes.values()) claimSize(p);
+}
+
+/// The backend says the holder is `cols` x `rows` (pty://size): another
+/// client's size, unless it is this one's own.
+function heardSize(pane, cols, rows) {
+  const size = pane.sizing.holder(cols, rows);
+  if (!size) return;
+  pane.resizeGate.cancel(); // a fit still owed would size it back
+  showSize(pane, size);
 }
 
 /// The tabs on screen. One — the active tab — in the old two-pane layout;
@@ -364,7 +410,7 @@ let hostResize = null;
 /// through the resize gate. Nothing before the spawn (pty_spawn carries it),
 /// nothing while a send is already owed (that one reads the pixels fresh).
 function pushPixels(pane) {
-  if (!pane.ptyPx || !pane.resizeGate || pane.resizeGate.pending) return;
+  if (!pane.ptyPx || !pane.resizeGate || pane.resizeGate.pending || !pane.sizing.driving) return;
   const { cols, rows } = pane.term;
   const px = ptyPixels(cols, rows, cellPx(pane.term));
   if (px.pxWidth === pane.ptyPx.pxWidth && px.pxHeight === pane.ptyPx.pxHeight) return;
@@ -766,6 +812,9 @@ function makePane(tab, { id, n }) {
     // blocks waiting their turn to be announced (doneQueue, any pane).
     persist: null,
     doneQueue: createDoneQueue(),
+    // Whether this client sets the holder's size or shows another's
+    // (resizePolicy.js; fitPane, claimSize).
+    sizing: createResizePolicy(),
   });
   if (settings().termImages) giveImages(pane);
   if (settings().termLigatures) setLigatures(term, pane, true);
@@ -941,7 +990,11 @@ function makePane(tab, { id, n }) {
   // Clicking anywhere in a split makes it the focused one — the split ⌘F/⌘K/
   // restart and the context menu act on. focusin covers keyboard paths too
   // (xterm focuses its helper textarea on any interaction).
+  // Focusing the pane, or a tap on it (a phone's keyboard may stay down), is
+  // using it: it takes the holder's size back from another client.
+  host.addEventListener("pointerdown", () => claimSize(pane));
   host.addEventListener("focusin", () => {
+    claimSize(pane);
     if (tab.focus !== id) setFocus(tab, pane);
     if (clearAttention(pane)) renderStrip();
   });
@@ -1071,6 +1124,10 @@ function makePane(tab, { id, n }) {
       return;
     }
     secure.typed(pane, data); // ↩ answers a password prompt: secure input off before the next key
+    // Typing is using the pane; xterm's own replies (a query's answer, a
+    // focus report) are not, or two clients would answer each other's
+    // redraws with resizes.
+    if (castTyped(pane)) claimSize(pane);
     invoke("pty_write", { termId: id, data });
     // Return in a remote shell may be a dev server starting: the Ports watch
     // reads the host's listeners for a while (portsUi.js).
@@ -1086,9 +1143,14 @@ function makePane(tab, { id, n }) {
   // size rides along, read when the resize is sent (termImages.js ptyPixels).
   pane.resizeGate = makeResizeGate((cols, rows) => {
     pane.ptyPx = ptyPixels(cols, rows, cellPx(term));
+    pane.sizing.sent(cols, rows);
     invoke("pty_resize", { termId: id, cols, rows, ...pane.ptyPx }).catch(() => {});
   });
-  term.onResize(({ cols, rows }) => pane.resizeGate.push(cols, rows));
+  // Only the client driving the pane's size sends it (resizePolicy.js); a
+  // passive one's xterm follows the holder.
+  term.onResize(({ cols, rows }) => {
+    if (pane.sizing.driving) pane.resizeGate.push(cols, rows);
+  });
   return pane;
 }
 
@@ -2138,6 +2200,7 @@ async function spawn(pane, preamble = null, { at = anchor, rethrow = false } = {
     // The pixel size has to be on the PTY from the start (termImages.js
     // ptyPixels).
     pane.ptyPx = ptyPixels(pane.term.cols, pane.term.rows, cellPx(pane.term));
+    pane.sizing.sent(pane.term.cols, pane.term.rows);
     const gen = await invoke("pty_spawn", {
       termId: pane.id,
       cwd: at?.path ?? null,
@@ -2209,7 +2272,7 @@ async function fetchReplay(pane, fromSeq) {
 /// Wire a shell's output/exit listeners. Separate from makePane because
 /// listen() is async and the caller wants the pane object synchronously.
 async function wire(tab, pane) {
-  const [offOut, offExit, offResync] = await Promise.all([
+  const [offOut, offExit, offSize, offResync] = await Promise.all([
     listen(`pty://output/${pane.id}`, (e) => {
       // A replaced shell's reader may still be draining; its bytes carry the
       // old generation and must not paint into the new shell's screen — even
@@ -2243,6 +2306,11 @@ async function wire(tab, pane) {
       if (tab.panes.size > 1) closeSplit(tab, pane.id);
       else pane.term.write("\r\n[process exited]\r\n");
     }),
+    // The holder's size, when another client may have set it.
+    listen(`pty://size/${pane.id}`, (e) => {
+      if (!pane.gate.passesOutput(e.payload.gen)) return;
+      heardSize(pane, e.payload.cols, e.payload.rows);
+    }),
     // Browser transport only: fired locally after a WS reopen, and when the
     // server says its broadcast ring lapped us. Never fires in the webview.
     listen("ws://resync", () => {
@@ -2252,6 +2320,7 @@ async function wire(tab, pane) {
   pane.unlisten = () => {
     offOut();
     offExit();
+    offSize();
     offResync();
   };
 }

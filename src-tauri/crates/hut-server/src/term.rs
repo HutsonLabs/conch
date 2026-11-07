@@ -36,6 +36,13 @@
 //   again. So a pane's connection that ends with its shell still running
 //   is reopened and attached from the seq after the last output it pushed,
 //   and the stream goes on unbroken.
+// - Every client is told the pane's size, `term.resized`: at once for a
+//   `term.resize` it runs, and for one another client made straight at the
+//   holder (the app's local attachment, `hut-server attach`) once the
+//   holder's `Info`, asked on the pane's connection after output
+//   (`hut_proto::term::SizeWatch`), shows a size it didn't know. A client
+//   the size isn't its own stops sizing the pane until it is used again
+//   (#55, the most recent client sets the size).
 // - `term.snapshot` and `term.kill` use a short connection of their own, so
 //   a reply never has to be picked out of the stream. A kill is the app's
 //   (src-tauri/src/holders.rs `kill_in`, and the SSH `kill_script`):
@@ -58,7 +65,7 @@ use std::time::{Duration, Instant};
 
 use hut_core::EventSink;
 use hut_proto::hold::{agree, read_frame, write_frame, HoldError, Reply, Request, HOLD_PROTO};
-use hut_proto::term::{self, Attach, Exited, Gap, Output, Pane, Resize, Snapshot, Spawn, Write};
+use hut_proto::term::{self, Attach, Exited, Gap, Output, Pane, Ask, Resize, Resized, SizeWatch, Snapshot, Spawn, Write};
 use hut_proto::{Kind, Remedy, RemoteError, Stage};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -84,6 +91,8 @@ pub struct Terms {
     dir: HoldersDir,
     sink: Arc<dyn EventSink>,
     links: Mutex<HashMap<String, Arc<Link>>>,
+    /// What is known of each pane's size, across its connections.
+    sizes: Mutex<HashMap<String, SizeWatch>>,
 }
 
 /// One pane's connection to its holder: the write half, shared by every
@@ -109,7 +118,7 @@ impl Link {
 impl Terms {
     /// No pane connected yet; holders are looked for in `dir`.
     pub fn new(dir: HoldersDir, sink: Arc<dyn EventSink>) -> Terms {
-        Terms { dir, sink, links: Mutex::new(HashMap::new()) }
+        Terms { dir, sink, links: Mutex::new(HashMap::new()), sizes: Mutex::new(HashMap::new()) }
     }
 
     /// Run `term.*` request `cmd` with its args.
@@ -123,7 +132,10 @@ impl Terms {
             }
             term::RESIZE => {
                 let Resize { pane, cols, rows } = parse(cmd, args)?;
-                self.send(&pane, &Request::Resize { cols, rows })
+                let done = self.send(&pane, &Request::Resize { cols, rows })?;
+                lock(&self.sizes).entry(pane.clone()).or_default().resized(cols, rows);
+                self.push(term::RESIZED, &Resized { pane, cols, rows });
+                Ok(done)
             }
             term::SNAPSHOT => self.snapshot(&parse::<Pane>(cmd, args)?.pane),
             term::KILL => self.kill(&parse::<Pane>(cmd, args)?.pane),
@@ -254,6 +266,9 @@ impl Terms {
             match reply {
                 Reply::Output { seq, bytes } => {
                     *lock(&link.next) = Some(seq + bytes.len() as u64);
+                    // Output may follow another client's resize: ask.
+                    let ask = lock(&self.sizes).entry(pane.into()).or_default().on_output(Instant::now());
+                    self.ask_size(pane, link, ask);
                     for (i, piece) in bytes.chunks(OUTPUT_CHUNK).enumerate() {
                         let seq = seq + (i * OUTPUT_CHUNK) as u64;
                         self.push(term::OUTPUT, &Output { pane: pane.into(), seq, bytes: piece.to_vec() });
@@ -265,10 +280,17 @@ impl Terms {
                 }
                 Reply::Exited { status } => {
                     exited = true;
+                    lock(&self.sizes).remove(pane);
                     self.push(term::EXITED, &Exited { pane: pane.into(), status });
                 }
+                Reply::Info(info) => {
+                    let news = lock(&self.sizes).entry(pane.into()).or_default().on_info(info.cols, info.rows);
+                    if let Some((cols, rows)) = news {
+                        self.push(term::RESIZED, &Resized { pane: pane.into(), cols, rows });
+                    }
+                }
                 // Answers this connection never asks for.
-                Reply::Hello { .. } | Reply::Snapshot { .. } | Reply::Info(_) => {}
+                Reply::Hello { .. } | Reply::Snapshot { .. } => {}
             }
         }
         let next = *lock(&link.next);
@@ -282,6 +304,28 @@ impl Terms {
                 }
             }
             _ => self.forget(pane, link),
+        }
+    }
+
+    /// Ask the pane's holder its `Info` on `link`, now or after the wait.
+    fn ask_size(self: &Arc<Self>, pane: &str, link: &Arc<Link>, ask: Ask) {
+        match ask {
+            Ask::Now => {
+                let _ = link.send(&Request::Info);
+            }
+            Ask::After(wait) => {
+                let (terms, pane, link) = (self.clone(), pane.to_string(), link.clone());
+                std::thread::spawn(move || {
+                    std::thread::sleep(wait);
+                    if let Some(w) = lock(&terms.sizes).get_mut(&pane) {
+                        w.ask(Instant::now());
+                    }
+                    if terms.current(&pane, &link) {
+                        let _ = link.send(&Request::Info);
+                    }
+                });
+            }
+            Ask::No => {}
         }
     }
 
@@ -545,6 +589,47 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         let got: Vec<(u64, Vec<u8>)> = outputs(&pushed).into_iter().map(|o| (o.seq, o.bytes)).collect();
         assert_eq!(got, [(0, b"abc".to_vec()), (1, b"bc".to_vec()), (3, b"d".to_vec())]);
+        served.finish();
+    }
+
+    fn resizes(pushed: &Pushed) -> Vec<(u16, u16)> {
+        lock(pushed)
+            .iter()
+            .filter(|(n, _)| n == term::RESIZED)
+            .map(|(_, v)| serde_json::from_value::<term::Resized>(v.clone()).unwrap())
+            .map(|r| (r.cols, r.rows))
+            .collect()
+    }
+
+    /// Every client is told the pane's size (#55): its own `term.resize`
+    /// at once, and one another client made straight at the holder (the
+    /// app's local attachment) from the holder's `Info`, asked after the
+    /// output that follows a resize.
+    #[test]
+    fn term_every_client_hears_the_panes_new_size() {
+        let script = vec![
+            Step::await_request(|r| *r == Request::Attach { from_seq: 0 }),
+            Step::await_request(|r| *r == Request::Resize { cols: 120, rows: 40 }),
+            Step::Output(b"redrawn".to_vec()),
+        ];
+        let (_tmp, dir, _lock, served) = fake_pane(script);
+        let pushed: Pushed = Arc::default();
+        let sink = {
+            let pushed = pushed.clone();
+            move |name: &str, v: Value| lock(&pushed).push((name.to_string(), v))
+        };
+        let terms = Arc::new(Terms::new(dir.clone(), Arc::new(sink)));
+        terms.run(term::ATTACH, &json!({ "pane": "p1", "from_seq": 0 })).unwrap();
+        terms.run(term::RESIZE, &json!({ "pane": "p1", "cols": 100, "rows": 30 })).unwrap();
+        assert_eq!(resizes(&pushed), [(100, 30)]);
+
+        // Another client, straight at the holder.
+        let mut other = UnixStream::connect(dir.socket("p1")).unwrap();
+        hello(&mut other).unwrap();
+        write_frame(&mut other, &Request::Resize { cols: 120, rows: 40 }).unwrap();
+        wait_for("the other client's size", || resizes(&pushed).len() == 2);
+        assert_eq!(resizes(&pushed), [(100, 30), (120, 40)]);
+        drop(other);
         served.finish();
     }
 }

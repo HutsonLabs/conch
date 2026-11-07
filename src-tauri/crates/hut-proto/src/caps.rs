@@ -93,8 +93,9 @@ pub fn command_cap(cmd: &str) -> Option<&'static CommandCap> {
 }
 
 /// The events a `term` server pushes (shapes in `term.rs`): a pane's
-/// output under the holder's seq, a hole in it, and its shell's exit.
-pub const TERM_EVENTS: [&str; 3] = ["term.output", "term.gap", "term.exited"];
+/// output under the holder's seq, a hole in it, its shell's exit, and its
+/// holder's new size.
+pub const TERM_EVENTS: [&str; 4] = ["term.output", "term.gap", "term.exited", "term.resized"];
 
 /// Served commands the table doesn't list, because their dispatch arm reads
 /// no `conn`: each acts on what a routed command started (a watch, an

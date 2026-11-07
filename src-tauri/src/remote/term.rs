@@ -43,6 +43,13 @@
 //   channel, the switch back closes it only after `IDLE` with nothing
 //   written to it, by which time `attach` has handed its stdin to the
 //   holder; writes and that switch are serialized (`io`).
+// - Size: a fresh pane is sized to the tab (attaching is using it, as with
+//   tmux's `window-size latest`); after that only the tab's own resizes
+//   size it: going back to the cap doesn't (#55). `term.resized`, the
+//   holder's size whoever set it, goes to the tab as `pty://size`, on
+//   either transport, for the page to tell another client's size from its
+//   own (ui/src/resizePolicy.js). A channel's `hut-server attach` sizes
+//   the holder to its PTY as it starts: a switch to the channel does.
 // - The pane ends (the tab's `pty://exit`) when its shell exits
 //   (`term.exited`, a `gone:` answer, the channel's attach ending), or with
 //   `lost` when neither transport can carry it (the SSH connection is gone).
@@ -61,7 +68,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-use hut_proto::term::{self as proto, Output, Snapshot};
+use hut_proto::term::{self as proto, Output, Resized, Snapshot};
 use serde_json::{json, Value};
 
 use crate::panes::SeqMarks;
@@ -122,6 +129,8 @@ pub(crate) trait Channel: Send + Sync {
 pub(crate) trait Screen: Send + Sync {
     fn output(&self, bytes: &[u8]);
     fn exit(&self, lost: bool);
+    /// The holder is `cols` x `rows` now (`pty://size/<term>`).
+    fn size(&self, _cols: u16, _rows: u16) {}
 }
 
 /// Which transport carries the pane.
@@ -351,6 +360,14 @@ impl TermPane {
 
     /// A `term.*` event the session pushed for this pane.
     pub(crate) fn on_cap_event(self: &Arc<Self>, name: &str, payload: Value) {
+        if name == proto::RESIZED {
+            match serde_json::from_value::<Resized>(payload) {
+                Ok(r) if !matches!(self.lock().mode, Mode::Ended) => self.screen.size(r.cols, r.rows),
+                Ok(_) => {}
+                Err(e) => tracing::warn!(pane = %self.pane, "an unreadable term.resized: {e}"),
+            }
+            return;
+        }
         let mut st = self.lock();
         if !matches!(st.mode, Mode::Cap | Mode::ToCap) {
             return;
@@ -454,13 +471,17 @@ impl TermPane {
     }
 
     fn attach_cap(self: &Arc<Self>) -> Result<(), Trouble> {
-        let (size, epoch) = {
+        // Sized when fresh, or when the tab was resized on the way.
+        let (size, epoch, resize) = {
             let mut st = self.lock();
+            let resize = st.rendered.is_none() || st.resize_due;
             st.resize_due = false;
-            (st.size, st.epoch)
+            (st.size, st.epoch, resize)
         };
         let current = |st: &State| st.epoch == epoch && matches!(st.mode, Mode::ToCap);
-        self.call(proto::RESIZE, json!({ "pane": self.pane, "cols": size.cols, "rows": size.rows }))?;
+        if resize {
+            self.call(proto::RESIZE, json!({ "pane": self.pane, "cols": size.cols, "rows": size.rows }))?;
+        }
         let rendered = self.lock().rendered;
         let from = match rendered {
             Some(seq) => seq,
@@ -939,6 +960,7 @@ pub(crate) fn open_remote(
         app: app.clone(),
         out: format!("pty://output/{term_id}"),
         exit: format!("pty://exit/{term_id}"),
+        size: format!("pty://size/{term_id}"),
         gen,
         key: conn.key(),
     });
@@ -956,6 +978,7 @@ struct TabScreen {
     app: tauri::AppHandle,
     out: String,
     exit: String,
+    size: String,
     gen: u64,
     key: String,
 }
@@ -963,6 +986,10 @@ struct TabScreen {
 impl Screen for TabScreen {
     fn output(&self, bytes: &[u8]) {
         crate::web::emit_all(&self.app, &self.out, json!({ "gen": self.gen, "bytes": bytes }));
+    }
+
+    fn size(&self, cols: u16, rows: u16) {
+        crate::web::emit_all(&self.app, &self.size, json!({ "gen": self.gen, "cols": cols, "rows": rows }));
     }
 
     fn exit(&self, lost: bool) {
@@ -1041,11 +1068,15 @@ mod tests {
     struct Tab {
         bytes: Mutex<Vec<u8>>,
         exits: Mutex<Vec<bool>>,
+        sizes: Mutex<Vec<(u16, u16)>>,
     }
 
     impl Screen for Tab {
         fn output(&self, bytes: &[u8]) {
             lock(&self.bytes).extend_from_slice(bytes);
+        }
+        fn size(&self, cols: u16, rows: u16) {
+            lock(&self.sizes).push((cols, rows));
         }
         fn exit(&self, lost: bool) {
             lock(&self.exits).push(lost);
@@ -1341,6 +1372,33 @@ mod tests {
         until("the echo", || painted(&tab).ends_with(b"id\n"));
         assert_eq!(world.typed(), b"pwd\nid\n");
         assert_eq!(painted(&tab), screen_then(&world, 2), "nothing missed, nothing twice");
+    }
+
+    /// Only a fresh attach sizes the pane (#55): going back to the cap is
+    /// not using the pane, and another client may have it by then.
+    #[test]
+    fn term_a_pane_back_on_the_cap_is_not_resized_again() {
+        let world = World::new();
+        let (_pane, _tab) = shown(&world);
+        world.start_daemon();
+        until("the cap attach", || world.requests(proto::ATTACH) == 1);
+        assert_eq!(world.requests(proto::RESIZE), 0);
+    }
+
+    /// The pane's new size, whoever set it, reaches the tab, on either
+    /// transport (the page decides whether it is another client's).
+    #[test]
+    fn term_the_holders_new_size_reaches_the_tab() {
+        let world = World::new();
+        world.up.store(true, Ordering::SeqCst);
+        let (pane, tab) = shown(&world);
+        let resized = |cols: u16, rows: u16| json!({ "pane": "p1", "cols": cols, "rows": rows });
+        pane.on_cap_event(proto::RESIZED, resized(120, 40));
+        world.kill_daemon();
+        pane.write(b"x").unwrap();
+        until("the channel", || world.open_channels() == 1);
+        pane.on_cap_event(proto::RESIZED, resized(90, 20));
+        assert_eq!(*lock(&tab.sizes), [(120, 40), (90, 20)]);
     }
 
     #[test]

@@ -24,6 +24,14 @@
 //!   snapshot's seq on. A connection lost while the tab lives (a holder hangs
 //!   up a reader too far behind) is re-attached from the last seq painted, a
 //!   `Gap` falling back to a Snapshot repaint.
+//! * Size: the most recent client sets it (#55, ui/src/resizePolicy.js).
+//!   Attaching sizes the holder to the tab, as tmux's `window-size latest`
+//!   did; after that only the page's pty_resize does: a re-attach after a
+//!   lost connection doesn't. Holder v1 says nothing when another client
+//!   (another app's attachment, the term cap, `hut-server attach`) resizes
+//!   it, so after output the attachment asks its `Info`
+//!   (`hut_proto::term::SizeWatch`); the size, when it is news, and each of
+//!   our own resizes go to the page as `pty://size/<term_id>`.
 //! * Shell integration (OSC 133/7) is the plain shell's (shells::plain_launch),
 //!   handed to the holder as the shell's argv and environment.
 //! * Discovery is the holders dir (hut_server::holders): an app restart lists
@@ -51,6 +59,7 @@ use std::time::{Duration, Instant};
 
 use hut_proto::hold::{read_frame, write_frame, HoldError, Reply, Request, HOLD_PROTO};
 use hut_proto::install::{prune_unused, LiveHolders};
+use hut_proto::term::{Ask, SizeWatch};
 use hut_server::holders::{HolderRecord, HoldersDir, SpawnOpts, EXIT_PANE_HELD};
 
 use crate::panes::{session_row, LocalAttach, LocalPane, PaneBackend, PaneSession, RemoteAttach, RemotePane};
@@ -539,22 +548,33 @@ pub(crate) struct Attachment {
     /// own clone.
     conn: Mutex<UnixStream>,
     size: Mutex<(u16, u16)>,
+    /// What is known of the holder's size, and who hears of it.
+    sizes: Mutex<SizeWatch>,
+    on_size: Mutex<Option<SizeFn>>,
+    /// A resize the lost connection may not have delivered: the re-attach
+    /// sends it.
+    resize_owed: AtomicBool,
     seq: AtomicU64,
     detached: AtomicBool,
     /// The first connection's read half and state, until `start`.
     first: Mutex<Option<(UnixStream, Painter)>>,
 }
 
+/// Told the holder's size, `(cols, rows)`.
+type SizeFn = Arc<dyn Fn(u16, u16) + Send + Sync>;
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// Connect to `socket` for a screen painted up to `from` (None: empty) at
-/// `size`: Hello, Resize, then Attach or Snapshot.
-fn open(socket: &Path, size: (u16, u16), from: Option<u64>) -> io::Result<(UnixStream, UnixStream, Painter)> {
+/// Connect to `socket` for a screen painted up to `from` (None: empty):
+/// Hello, Resize to `size` if given, then Attach or Snapshot.
+fn open(socket: &Path, size: Option<(u16, u16)>, from: Option<u64>) -> io::Result<(UnixStream, UnixStream, Painter)> {
     let mut s = UnixStream::connect(socket)?;
     hello(&mut s)?;
-    write_frame(&mut s, &Request::Resize { cols: size.0, rows: size.1 })?;
+    if let Some((cols, rows)) = size {
+        write_frame(&mut s, &Request::Resize { cols, rows })?;
+    }
     let painter = Painter::new(from);
     write_frame(&mut s, &painter.opening())?;
     let reader = s.try_clone()?;
@@ -565,7 +585,9 @@ impl Attachment {
     /// Attach to `rec`'s holder for an empty screen of `size`. Nothing is
     /// read until `start`.
     pub(crate) fn open(dir: HoldersDir, rec: &HolderRecord, size: (u16, u16), own_pids: bool) -> io::Result<Arc<Self>> {
-        let (conn, reader, painter) = open(&rec.socket, size, None)?;
+        let (conn, reader, painter) = open(&rec.socket, Some(size), None)?;
+        let mut sizes = SizeWatch::default();
+        sizes.resized(size.0, size.1);
         Ok(Arc::new(Attachment {
             pane: rec.pane.clone(),
             dir,
@@ -573,21 +595,27 @@ impl Attachment {
             shell_pid: own_pids.then_some(rec.shell_pid),
             conn: Mutex::new(conn),
             size: Mutex::new(size),
+            sizes: Mutex::new(sizes),
+            on_size: Mutex::new(None),
+            resize_owed: AtomicBool::new(false),
             seq: AtomicU64::new(0),
             detached: AtomicBool::new(false),
             first: Mutex::new(Some((reader, painter))),
         }))
     }
 
-    /// Read on a thread of its own: `output` gets the bytes to paint, and
-    /// `exit` runs once when the shell has exited, the holder is gone, or
-    /// the attachment was detached. Once only.
+    /// Read on a thread of its own: `output` gets the bytes to paint,
+    /// `size` the holder's size whenever it changes (our resizes and
+    /// another client's), and `exit` runs once when the shell has exited,
+    /// the holder is gone, or the attachment was detached. Once only.
     pub(crate) fn start(
         self: &Arc<Self>,
         output: impl Fn(&[u8]) + Send + 'static,
+        size: impl Fn(u16, u16) + Send + Sync + 'static,
         exit: impl FnOnce() + Send + 'static,
     ) {
         let Some((mut reader, mut painter)) = lock(&self.first).take() else { return };
+        *lock(&self.on_size) = Some(Arc::new(size));
         let me = self.clone();
         std::thread::spawn(move || {
             loop {
@@ -605,13 +633,29 @@ impl Attachment {
 
     /// Read one connection until it ends. True when the pane is done (its
     /// shell exited); false when the connection was lost.
-    fn pump(&self, reader: &mut UnixStream, painter: &mut Painter, output: &impl Fn(&[u8])) -> bool {
+    fn pump(self: &Arc<Self>, reader: &mut UnixStream, painter: &mut Painter, output: &impl Fn(&[u8])) -> bool {
         loop {
             let reply = match read_frame::<Reply>(reader) {
                 Ok(Some(r)) => r,
                 // A later version's frame kind: skip it.
                 Err(e) if e.get_ref().and_then(|e| e.downcast_ref()) == Some(&HoldError::Unknown) => continue,
                 Ok(None) | Err(_) => return false,
+            };
+            let reply = match reply {
+                Reply::Info(info) => {
+                    let news = lock(&self.sizes).on_info(info.cols, info.rows);
+                    if let Some((cols, rows)) = news {
+                        self.tell_size(cols, rows);
+                    }
+                    continue;
+                }
+                // Output may follow another client's resize: ask.
+                Reply::Output { .. } => {
+                    let ask = lock(&self.sizes).on_output(Instant::now());
+                    self.ask_size(ask);
+                    reply
+                }
+                reply => reply,
             };
             let turn = painter.on(reply);
             self.seq.store(painter.seq, Ordering::SeqCst);
@@ -640,8 +684,10 @@ impl Attachment {
                 Ok(Some(rec)) if rec.pid == self.holder_pid => rec,
                 _ => return None,
             };
-            let size = *lock(&self.size);
+            // Not sized again: another client may have the pane since.
+            let size = self.resize_owed.load(Ordering::SeqCst).then(|| *lock(&self.size));
             if let Ok((conn, reader, painter)) = open(&rec.socket, size, Some(self.seq.load(Ordering::SeqCst))) {
+                self.resize_owed.store(false, Ordering::SeqCst);
                 *lock(&self.conn) = conn;
                 // A detach that ran meanwhile shut the old connection, not
                 // this one.
@@ -674,7 +720,40 @@ impl Attachment {
     pub(crate) fn resize(&self, size: PtyGrid) -> Result<(), String> {
         let (cols, rows) = (size.cols.max(1), size.rows.max(1));
         *lock(&self.size) = (cols, rows);
-        write_frame(&mut *lock(&self.conn), &Request::Resize { cols, rows }).map_err(|e| e.to_string())
+        let sent = write_frame(&mut *lock(&self.conn), &Request::Resize { cols, rows });
+        self.resize_owed.store(sent.is_err(), Ordering::SeqCst);
+        if lock(&self.sizes).resized(cols, rows) {
+            self.tell_size(cols, rows);
+        }
+        sent.map_err(|e| e.to_string())
+    }
+
+    /// Ask the holder its `Info`, now or after the wait. The answer comes
+    /// to the reader (`pump`).
+    fn ask_size(self: &Arc<Self>, ask: Ask) {
+        match ask {
+            Ask::Now => {
+                let _ = write_frame(&mut *lock(&self.conn), &Request::Info);
+            }
+            Ask::After(wait) => {
+                let me = self.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(wait);
+                    if !me.detached.load(Ordering::SeqCst) {
+                        lock(&me.sizes).ask(Instant::now());
+                        let _ = write_frame(&mut *lock(&me.conn), &Request::Info);
+                    }
+                });
+            }
+            Ask::No => {}
+        }
+    }
+
+    fn tell_size(&self, cols: u16, rows: u16) {
+        let tell = lock(&self.on_size).clone();
+        if let Some(tell) = tell {
+            tell(cols, rows);
+        }
     }
 
     /// Let go of the pane, leaving its shell running: the tab closed, was
@@ -1078,11 +1157,20 @@ mod tests {
     /// Attach and collect what the tab would paint; the channel says when
     /// the reader ended.
     fn attach(dir: &HoldersDir, rec: &HolderRecord) -> (Arc<Attachment>, Arc<Mutex<Vec<u8>>>, mpsc::Receiver<()>) {
-        let att = Attachment::open(dir.clone(), rec, (80, 24), true).unwrap();
+        attach_sized(dir, rec, (80, 24), |_, _| {})
+    }
+
+    fn attach_sized(
+        dir: &HoldersDir,
+        rec: &HolderRecord,
+        size: (u16, u16),
+        on_size: impl Fn(u16, u16) + Send + Sync + 'static,
+    ) -> (Arc<Attachment>, Arc<Mutex<Vec<u8>>>, mpsc::Receiver<()>) {
+        let att = Attachment::open(dir.clone(), rec, size, true).unwrap();
         let painted = Arc::new(Mutex::new(Vec::new()));
         let (tx, rx) = mpsc::channel();
         let sink = painted.clone();
-        att.start(move |b| sink.lock().unwrap().extend_from_slice(b), move || {
+        att.start(move |b| sink.lock().unwrap().extend_from_slice(b), on_size, move || {
             let _ = tx.send(());
         });
         (att, painted, rx)
@@ -1238,6 +1326,105 @@ mod tests {
         assert_eq!(capture_in(&dir, "hut_none", 0).unwrap(), None);
         assert!(capture_in(&dir, "../x", 0).is_err());
         kill_in(&dir, None, &["hut_screen".into()]).unwrap();
+        until("the holder to exit", || unsafe { libc::kill(rec.pid as libc::pid_t, 0) } != 0);
+        reap.0.clear();
+    }
+
+    /// The newest SIGWINCH count and `stty size` the test shell printed
+    /// (`W<n> <rows> <cols>` per SIGWINCH).
+    fn winches(painted: &Mutex<Vec<u8>>) -> (u32, String) {
+        let text = String::from_utf8_lossy(&painted.lock().unwrap()).into_owned();
+        text.split(['\r', '\n'])
+            .filter_map(|l| l.rfind('W').map(|i| &l[i + 1..]))
+            .filter_map(|l| l.split_once(' ').and_then(|(n, size)| Some((n.parse().ok()?, size.trim().to_string()))))
+            .max_by_key(|(n, _)| *n)
+            .unwrap_or_default()
+    }
+
+    /// One client of a pane, as the page drives it (ui/src/resizePolicy.js):
+    /// it sizes the pane while it drives, stops when the holder is reported
+    /// at a size not its own, and takes it back when used.
+    struct Client {
+        att: Arc<Attachment>,
+        painted: Arc<Mutex<Vec<u8>>>,
+        mine: (u16, u16),
+        passive: Arc<AtomicBool>,
+        _ended: mpsc::Receiver<()>,
+    }
+
+    impl Client {
+        fn attach(dir: &HoldersDir, rec: &HolderRecord, mine: (u16, u16)) -> Client {
+            let passive = Arc::new(AtomicBool::new(false));
+            let p = passive.clone();
+            let (att, painted, ended) =
+                attach_sized(dir, rec, mine, move |c, r| p.store((c, r) != mine, Ordering::SeqCst));
+            Client { att, painted, mine, passive, _ended: ended }
+        }
+
+        /// Focused or typed into.
+        fn used(&self) {
+            if self.passive.load(Ordering::SeqCst) {
+                self.passive.store(false, Ordering::SeqCst);
+                self.att.resize(PtyGrid::new(self.mine.0, self.mine.1, None, None)).unwrap();
+            }
+        }
+
+        fn passive(&self) -> bool {
+            self.passive.load(Ordering::SeqCst)
+        }
+    }
+
+    /// Two clients on one real holder, the focus going back and forth
+    /// (#55): each switch resizes the holder exactly once, to the size of
+    /// the client switched to; the other hears of it and stops sizing it;
+    /// and once the switching stops, so do the resizes.
+    #[test]
+    fn switching_focus_between_two_clients_resizes_the_holder_once_per_switch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = HoldersDir::at(tmp.path().join("holders"));
+        dir.prepare().unwrap();
+        let script = r#"trap 'n=$((n+1)); echo "W$n $(stty size)"' WINCH; echo ready; while :; do sleep 0.05; done"#;
+        let opts = SpawnOpts {
+            pane: "hut_latest".into(),
+            cwd: tmp.path().into(),
+            env: vec![],
+            argv: vec!["/bin/sh".into(), "-c".into(), script.into()],
+            cols: 80,
+            rows: 24,
+            buffer: None,
+            linger: Some(Duration::from_millis(100)),
+        };
+        let rec = spawn_holder(test_hold_command(&opts.args(&dir)), &dir, "hut_latest").unwrap();
+        let mut reap = Reap(vec![rec.clone()]);
+
+        // Attaching is using: each client sizes the pane as it arrives (the
+        // first at the size the pane has, once its SIGWINCH trap is set).
+        let a = Client::attach(&dir, &rec, (80, 24));
+        until("the trap", || String::from_utf8_lossy(&a.painted.lock().unwrap()).contains("ready"));
+        let b = Client::attach(&dir, &rec, (90, 20));
+        until("b's size", || winches(&b.painted) == (1, "20 90".into()));
+        until("a to hear of b's size", || a.passive());
+        assert!(!b.passive());
+
+        let mut want = 1;
+        for (to, from) in [(&a, &b), (&b, &a), (&a, &b), (&b, &a)] {
+            to.used();
+            to.used(); // already driving: nothing more
+            want += 1;
+            let size = format!("{} {}", to.mine.1, to.mine.0);
+            until("the switch's one resize", || winches(&to.painted) == (want, size.clone()));
+            until("the other client to hear of it", || from.passive());
+            assert!(!to.passive());
+            // Typing on where it is changes nothing.
+            to.used();
+        }
+
+        // No storm: with nobody switching, nobody resizes.
+        std::thread::sleep(Duration::from_millis(800));
+        assert_eq!(winches(&a.painted).0, want);
+        assert_eq!(winches(&b.painted).0, want);
+
+        kill_in(&dir, None, &["hut_latest".into()]).unwrap();
         until("the holder to exit", || unsafe { libc::kill(rec.pid as libc::pid_t, 0) } != 0);
         reap.0.clear();
     }
