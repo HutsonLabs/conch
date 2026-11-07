@@ -1,24 +1,24 @@
 {
-  "version": "26.11.3",
+  "version": "26.11.4",
   "channel": "stable",
   "assets": [
     {
       "target": "x86_64-unknown-linux-musl",
-      "name": "hut-server-stable-26.11.3-x86_64-unknown-linux-musl.gz",
-      "sha256": "cbe37d07beda6003e9412999fe0ff5cac45d6bdcc8aa410a03ec6c7cebb0b867",
-      "binary_sha256": "0ef47aaa6abfde1fb0892e957d0c97bea7095d44e67fa6597a1e65b26f4a781f"
+      "name": "hut-server-stable-26.11.4-x86_64-unknown-linux-musl.gz",
+      "sha256": "7026961d8840e88f5cc1df55a8bb1079f24882cd7107032d5b0fbc3b89f2b770",
+      "binary_sha256": "a824011e9d12b68e27685626eeaa8b9f994eb491fd990d03b89f532b53af2ef9"
     },
     {
       "target": "aarch64-unknown-linux-musl",
-      "name": "hut-server-stable-26.11.3-aarch64-unknown-linux-musl.gz",
-      "sha256": "fdccc777cf48f1e1c2101923656c555a75b902c6d24d7cb892769bcb11b68ffa",
-      "binary_sha256": "4362fd6103575dfd3f5aa69ec8c43a924cc1fb9d171542c6abdd54cdd0dcee0d"
+      "name": "hut-server-stable-26.11.4-aarch64-unknown-linux-musl.gz",
+      "sha256": "91b10c033bd7598deadfb445737df52de737993d83ead126d78b92df697cd942",
+      "binary_sha256": "aaf4ec99dd72cd7a002af6a952e4a41c0ff1e1d5f8b6a3fa1ae6b5bf6e2ff8fa"
     },
     {
       "target": "aarch64-apple-darwin",
-      "name": "hut-server-stable-26.11.3-aarch64-apple-darwin.gz",
-      "sha256": "58d456eb711f2c26b0eb8d513acf085f45309ff20d6834ef786816aaec760c57",
-      "binary_sha256": "804bc4609f9bb39fdaf9dc80789f8cbb5ab246666fa983a084a8926dd560bcec"
+      "name": "hut-server-stable-26.11.4-aarch64-apple-darwin.gz",
+      "sha256": "226a544dbbec313a8fffb337ea7c1d22866c1ae11733af593537e67c59904614",
+      "binary_sha256": "ea460de74b1bc80c2539a6a0529864a790c4010acd297929db58cdc31679ed82"
     }
   ]
 }
