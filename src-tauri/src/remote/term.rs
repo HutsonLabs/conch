@@ -50,6 +50,10 @@
 //   either transport, for the page to tell another client's size from its
 //   own (ui/src/resizePolicy.js). A channel's `hut-server attach` sizes
 //   the holder to its PTY as it starts: a switch to the channel does.
+// - Program status (OSC 7501, #61): `term.status`, the pane's records
+//   whole, goes to the tab as `pty://status` whichever transport carries
+//   the output; only the session says it, so a pane on its channel hears
+//   no change until the session is back.
 // - The pane ends (the tab's `pty://exit`) when its shell exits
 //   (`term.exited`, a `gone:` answer, the channel's attach ending), or with
 //   `lost` when neither transport can carry it (the SSH connection is gone).
@@ -68,7 +72,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-use hut_proto::term::{self as proto, Output, Resized, Snapshot};
+use hut_proto::program_status::StatusRecord;
+use hut_proto::term::{self as proto, Output, Resized, Snapshot, Status};
 use serde_json::{json, Value};
 
 use crate::panes::SeqMarks;
@@ -131,6 +136,8 @@ pub(crate) trait Screen: Send + Sync {
     fn exit(&self, lost: bool);
     /// The holder is `cols` x `rows` now (`pty://size/<term>`).
     fn size(&self, _cols: u16, _rows: u16) {}
+    /// The pane's program status records now (`pty://status/<term>`).
+    fn status(&self, _records: &[StatusRecord]) {}
 }
 
 /// Which transport carries the pane.
@@ -365,6 +372,15 @@ impl TermPane {
                 Ok(r) if !matches!(self.lock().mode, Mode::Ended) => self.screen.size(r.cols, r.rows),
                 Ok(_) => {}
                 Err(e) => tracing::warn!(pane = %self.pane, "an unreadable term.resized: {e}"),
+            }
+            return;
+        }
+        // Whichever transport carries the output: only the session says it.
+        if name == proto::STATUS {
+            match serde_json::from_value::<Status>(payload) {
+                Ok(s) if !matches!(self.lock().mode, Mode::Ended) => self.screen.status(&s.records),
+                Ok(_) => {}
+                Err(e) => tracing::warn!(pane = %self.pane, "an unreadable term.status: {e}"),
             }
             return;
         }
@@ -961,6 +977,7 @@ pub(crate) fn open_remote(
         out: format!("pty://output/{term_id}"),
         exit: format!("pty://exit/{term_id}"),
         size: format!("pty://size/{term_id}"),
+        status: format!("pty://status/{term_id}"),
         gen,
         key: conn.key(),
     });
@@ -979,6 +996,7 @@ struct TabScreen {
     out: String,
     exit: String,
     size: String,
+    status: String,
     gen: u64,
     key: String,
 }
@@ -990,6 +1008,10 @@ impl Screen for TabScreen {
 
     fn size(&self, cols: u16, rows: u16) {
         crate::web::emit_all(&self.app, &self.size, json!({ "gen": self.gen, "cols": cols, "rows": rows }));
+    }
+
+    fn status(&self, records: &[StatusRecord]) {
+        crate::web::emit_all(&self.app, &self.status, json!({ "gen": self.gen, "records": records }));
     }
 
     fn exit(&self, lost: bool) {
@@ -1069,6 +1091,7 @@ mod tests {
         bytes: Mutex<Vec<u8>>,
         exits: Mutex<Vec<bool>>,
         sizes: Mutex<Vec<(u16, u16)>>,
+        statuses: Mutex<Vec<Vec<StatusRecord>>>,
     }
 
     impl Screen for Tab {
@@ -1077,6 +1100,9 @@ mod tests {
         }
         fn size(&self, cols: u16, rows: u16) {
             lock(&self.sizes).push((cols, rows));
+        }
+        fn status(&self, records: &[StatusRecord]) {
+            lock(&self.statuses).push(records.to_vec());
         }
         fn exit(&self, lost: bool) {
             lock(&self.exits).push(lost);
@@ -1399,6 +1425,23 @@ mod tests {
         until("the channel", || world.open_channels() == 1);
         pane.on_cap_event(proto::RESIZED, resized(90, 20));
         assert_eq!(*lock(&tab.sizes), [(120, 40), (90, 20)]);
+    }
+
+    /// The pane's program status (OSC 7501, #61) reaches the tab whole, on
+    /// either transport.
+    #[test]
+    fn term_the_panes_program_status_reaches_the_tab() {
+        use hut_proto::program_status::State;
+        let world = World::new();
+        world.up.store(true, Ordering::SeqCst);
+        let (pane, tab) = shown(&world);
+        pane.on_cap_event(proto::STATUS, json!({ "pane": "p1", "records": [{ "state": "blocked", "kind": "question" }] }));
+        world.kill_daemon();
+        pane.write(b"x").unwrap();
+        until("the channel", || world.open_channels() == 1);
+        pane.on_cap_event(proto::STATUS, json!({ "pane": "p1", "records": [{ "state": "done" }] }));
+        let states: Vec<Vec<State>> = lock(&tab.statuses).iter().map(|r| r.iter().map(|r| r.state).collect()).collect();
+        assert_eq!(states, [vec![State::Blocked], vec![State::Done]]);
     }
 
     #[test]

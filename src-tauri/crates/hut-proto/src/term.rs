@@ -34,11 +34,19 @@
 //   a client the size came from someone else stops sizing the pane and
 //   shows it at that size (the most recent client sets it, ui/src/
 //   resizePolicy.js).
+// - `term.status{pane, records}`: the pane's program status records (OSC
+//   7501, `program_status`), whole, each time they change, and at once to
+//   a client attaching to a pane that has some. Holder v1 doesn't say them
+//   either: the holder keeps them in its `HolderRecord`, which the server
+//   reads whenever it asks the holder's `Info` after output (`SizeWatch`),
+//   the holder having rewritten the record before it sent that output.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+
+use crate::program_status::StatusRecord;
 
 /// Request names, as `caps::term_requests` lists them.
 pub const ATTACH: &str = "term.attach";
@@ -53,6 +61,7 @@ pub const OUTPUT: &str = "term.output";
 pub const GAP: &str = "term.gap";
 pub const EXITED: &str = "term.exited";
 pub const RESIZED: &str = "term.resized";
+pub const STATUS: &str = "term.status";
 
 /// What a terminal already showing the pane is sent before a snapshot's
 /// `screen_vt`, which paints for a fresh one and so sets only the modes
@@ -164,6 +173,14 @@ pub struct Resized {
     pub pane: String,
     pub cols: u16,
     pub rows: u16,
+}
+
+/// `term.status`: the pane's program status records now, least recently
+/// updated first; empty when it has none left.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Status {
+    pub pane: String,
+    pub records: Vec<StatusRecord>,
 }
 
 /// The least time between two `Info`s a [`SizeWatch`] asks for.

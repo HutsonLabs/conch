@@ -9,6 +9,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::program_status::StatusRecord;
+
 /// The holder exit code for "another live holder already has this pane".
 pub const EXIT_PANE_HELD: u8 = 2;
 
@@ -38,6 +40,12 @@ pub struct HolderRecord {
     /// from before it was kept.
     #[serde(default)]
     pub activity: u64,
+    /// The shell's program status records (OSC 7501,
+    /// `program_status`), least recently updated first; the holder
+    /// rewrites its record as they change. Absent (none) when it has none,
+    /// and in a record from before they were kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub status: Vec<StatusRecord>,
     /// The program in the terminal's foreground (`zsh` at a prompt, `vim`,
     /// `sleep`…): not kept in the record
     /// but read by `list` from the OS, so a listing says it.

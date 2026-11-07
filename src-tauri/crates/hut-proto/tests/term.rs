@@ -6,7 +6,8 @@
 use std::collections::BTreeMap;
 
 use hut_proto::caps::{command_cap, Cap, Route, TERM_EVENTS};
-use hut_proto::term::{self, Attach, Exited, Gap, Output, Pane, Resize, Resized, SizeWatch, Ask, Snapshot, Spawn, Write, PROBE_GAP};
+use hut_proto::program_status::{State, StatusRecord};
+use hut_proto::term::{self, Attach, Exited, Gap, Output, Pane, Resize, Resized, SizeWatch, Ask, Snapshot, Spawn, Status, Write, PROBE_GAP};
 use std::time::{Duration, Instant};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -23,7 +24,7 @@ fn the_names_are_the_caps_tables() {
     for name in [term::ATTACH, term::SNAPSHOT, term::SPAWN, term::WRITE, term::RESIZE, term::KILL] {
         assert_eq!(command_cap(name).map(|c| c.route), Some(Route::Cap(Cap::Term)), "{name}");
     }
-    assert_eq!(TERM_EVENTS, [term::OUTPUT, term::GAP, term::EXITED, term::RESIZED]);
+    assert_eq!(TERM_EVENTS, [term::OUTPUT, term::GAP, term::EXITED, term::RESIZED, term::STATUS]);
 }
 
 #[test]
@@ -136,4 +137,22 @@ fn a_size_watch_reports_only_news() {
     next(&mut w);
     assert_eq!(w.on_info(80, 24), None);
     assert_eq!(w.on_info(70, 20), Some((70, 20)));
+}
+
+#[test]
+fn status_carries_the_panes_program_status_records_whole() {
+    let done = StatusRecord {
+        id: None,
+        state: State::Done,
+        kind: None,
+        progress: None,
+        app: Some("brew".into()),
+        title: None,
+        msg: Some("Upgraded 12 packages".into()),
+    };
+    pinned(
+        Status { pane: "p1".into(), records: vec![done] },
+        json!({ "pane": "p1", "records": [{ "state": "done", "app": "brew", "msg": "Upgraded 12 packages" }] }),
+    );
+    pinned(Status { pane: "p1".into(), records: vec![] }, json!({ "pane": "p1", "records": [] }));
 }

@@ -32,6 +32,12 @@
 //!   it, so after output the attachment asks its `Info`
 //!   (`hut_proto::term::SizeWatch`); the size, when it is news, and each of
 //!   our own resizes go to the page as `pty://size/<term_id>`.
+//! * Program status (OSC 7501, #61): the holder keeps the pane's records in
+//!   its record (hut_server::hold), written before the output that changed
+//!   them. The attachment reads the record when it starts and whenever an
+//!   `Info` it asked after output comes back, and tells the page
+//!   (`pty://status/<term_id>`) when the records differ from what it last
+//!   told.
 //! * Shell integration (OSC 133/7) is the plain shell's (shells::plain_launch),
 //!   handed to the holder as the shell's argv and environment.
 //! * Discovery is the holders dir (hut_server::holders): an app restart lists
@@ -59,6 +65,7 @@ use std::time::{Duration, Instant};
 
 use hut_proto::hold::{read_frame, write_frame, HoldError, Reply, Request, HOLD_PROTO};
 use hut_proto::install::{prune_unused, LiveHolders};
+use hut_proto::program_status::StatusRecord;
 use hut_proto::term::{Ask, SizeWatch};
 use hut_server::holders::{HolderRecord, HoldersDir, SpawnOpts, EXIT_PANE_HELD};
 
@@ -551,6 +558,9 @@ pub(crate) struct Attachment {
     /// What is known of the holder's size, and who hears of it.
     sizes: Mutex<SizeWatch>,
     on_size: Mutex<Option<SizeFn>>,
+    /// The program status last told, and who hears of it.
+    status: Mutex<Vec<StatusRecord>>,
+    on_status: Mutex<Option<StatusFn>>,
     /// A resize the lost connection may not have delivered: the re-attach
     /// sends it.
     resize_owed: AtomicBool,
@@ -562,6 +572,9 @@ pub(crate) struct Attachment {
 
 /// Told the holder's size, `(cols, rows)`.
 type SizeFn = Arc<dyn Fn(u16, u16) + Send + Sync>;
+
+/// Told the pane's program status records.
+type StatusFn = Arc<dyn Fn(&[StatusRecord]) + Send + Sync>;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -597,11 +610,41 @@ impl Attachment {
             size: Mutex::new(size),
             sizes: Mutex::new(sizes),
             on_size: Mutex::new(None),
+            status: Mutex::new(Vec::new()),
+            on_status: Mutex::new(None),
             resize_owed: AtomicBool::new(false),
             seq: AtomicU64::new(0),
             detached: AtomicBool::new(false),
             first: Mutex::new(Some((reader, painter))),
         }))
+    }
+
+    /// Who hears the pane's program status: told what it is now, if it has
+    /// any, and then whenever it changes. Before `start`.
+    pub(crate) fn on_status(&self, tell: impl Fn(&[StatusRecord]) + Send + Sync + 'static) {
+        *lock(&self.on_status) = Some(Arc::new(tell));
+        self.check_status();
+    }
+
+    /// Read the pane's program status off the holder's record and tell it
+    /// if it changed. A record that can't be read now waits for the next
+    /// look.
+    fn check_status(&self) {
+        let Ok(Some(rec)) = self.dir.lookup(&self.pane) else { return };
+        if rec.pid != self.holder_pid {
+            return;
+        }
+        {
+            let mut known = lock(&self.status);
+            if *known == rec.status {
+                return;
+            }
+            *known = rec.status.clone();
+        }
+        let tell = lock(&self.on_status).clone();
+        if let Some(tell) = tell {
+            tell(&rec.status);
+        }
     }
 
     /// Read on a thread of its own: `output` gets the bytes to paint,
@@ -647,6 +690,8 @@ impl Attachment {
                     if let Some((cols, rows)) = news {
                         self.tell_size(cols, rows);
                     }
+                    // Asked after output: the record has what it changed.
+                    self.check_status();
                     continue;
                 }
                 // Output may follow another client's resize: ask.
@@ -1039,6 +1084,7 @@ mod tests {
             started: 0,
             attached: 1,
             activity: 0,
+            status: vec![],
             foreground: None,
             socket: PathBuf::new(),
         };
@@ -1078,6 +1124,7 @@ mod tests {
             started: 0,
             attached: 1,
             activity: 0,
+            status: vec![],
             foreground: None,
             socket: PathBuf::new(),
         };
@@ -1180,6 +1227,53 @@ mod tests {
         let mut vt = vt100::Parser::new(24.try_into().unwrap(), 80.try_into().unwrap(), 0);
         vt.process(bytes);
         vt.screen().contents()
+    }
+
+    /// OSC 7501 (#61): a pane that prints `state=blocked` is heard as such
+    /// by its tab (the attachment reads the holder's record after output),
+    /// and its `done` survives the prompt that follows; a second attachment,
+    /// like a relaunch, is told the status the pane has at once.
+    #[test]
+    fn a_panes_program_status_reaches_its_tab() {
+        use hut_proto::program_status::State;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = HoldersDir::at(tmp.path().join("holders"));
+        dir.prepare().unwrap();
+        let opts = SpawnOpts {
+            pane: "hut_status".into(),
+            cwd: tmp.path().into(),
+            env: vec![("PS1".into(), "$ ".into())],
+            argv: vec!["/bin/sh".into()],
+            cols: 80,
+            rows: 24,
+            buffer: None,
+            linger: Some(Duration::from_millis(100)),
+        };
+        let rec = spawn_holder(test_hold_command(&opts.args(&dir)), &dir, "hut_status").unwrap();
+        let _reap = Reap(vec![rec.clone()]);
+        let heard: Arc<Mutex<Vec<Vec<State>>>> = Arc::default();
+        let last = |h: &Mutex<Vec<Vec<State>>>| h.lock().unwrap().last().cloned();
+
+        let att = Attachment::open(dir.clone(), &rec, (80, 24), true).unwrap();
+        let sink = heard.clone();
+        att.on_status(move |r| sink.lock().unwrap().push(r.iter().map(|r| r.state).collect()));
+        att.start(|_| {}, |_, _| {}, || {});
+        assert!(heard.lock().unwrap().is_empty(), "nothing to tell yet");
+        att.write(b"printf '\\033]7501;state=blocked:kind=permission\\007'\n").unwrap();
+        until("blocked", || last(&heard) == Some(vec![State::Blocked]));
+        att.write(b"printf '\\033]7501;state=done\\007\\033]133;A\\007'\n").unwrap();
+        until("done", || last(&heard) == Some(vec![State::Done]));
+        att.write(b"echo after\n").unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(last(&heard), Some(vec![State::Done]), "done survives the prompt");
+
+        let again = Attachment::open(dir.clone(), &rec, (80, 24), true).unwrap();
+        let told: Arc<Mutex<Vec<Vec<State>>>> = Arc::default();
+        let sink = told.clone();
+        again.on_status(move |r| sink.lock().unwrap().push(r.iter().map(|r| r.state).collect()));
+        assert_eq!(last(&told), Some(vec![State::Done]));
+        att.detach();
+        again.detach();
     }
 
     #[test]

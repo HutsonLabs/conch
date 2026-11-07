@@ -104,9 +104,9 @@ pub fn command_cap(cmd: &str) -> Option<&'static CommandCap> {
 }
 
 /// The events a `term` server pushes (shapes in `term.rs`): a pane's
-/// output under the holder's seq, a hole in it, its shell's exit, and its
-/// holder's new size.
-pub const TERM_EVENTS: [&str; 4] = ["term.output", "term.gap", "term.exited", "term.resized"];
+/// output under the holder's seq, a hole in it, its shell's exit, its
+/// holder's new size, and its program status records (OSC 7501).
+pub const TERM_EVENTS: [&str; 5] = ["term.output", "term.gap", "term.exited", "term.resized", "term.status"];
 
 /// The event a `layout` server pushes (`layout.rs`): a project's layout
 /// changed, with the ops that changed it.

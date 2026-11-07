@@ -376,3 +376,45 @@ fn term_every_client_hears_the_panes_new_size() {
     assert!(c.take_events(resized).is_empty(), "no other size was reported");
     drop(other);
 }
+
+/// OSC 7501 (#61): a pane that prints `state=blocked` has every client told
+/// (`term.status`, from the holder's record), and a client attaching later
+/// hears it at once; `done` outlives the prompt after it.
+#[test]
+fn term_a_panes_program_status_reaches_every_client() {
+    use hut_proto::program_status::State;
+    use hut_proto::term::Status;
+
+    let home = Home::new();
+    let _holders = Holders::of(&home);
+    let work = home.scratch("work");
+    let mut c = Client::connect_as(&home, "ws", "aa", 1);
+    let status = |e: &Pushed| e.name == "term.status" && e.payload["pane"] == "p1";
+    let states = |e: &Pushed| -> Vec<State> {
+        let s: Status = serde_json::from_value(e.payload.clone()).expect("a term.status payload");
+        s.records.iter().map(|r| r.state).collect()
+    };
+
+    let script = "echo ready; read l; printf '\\033]7501;state=blocked:kind=question\\007asked\\n'; \
+                  read l; printf '\\033]7501;state=done\\007\\033]133;A\\007$ '; exec sleep 30";
+    assert_eq!(c.ok("term.spawn", spawn_args("p1", &work, script)), json!({}));
+    assert_eq!(c.ok("term.attach", json!({ "pane": "p1", "from_seq": 0 })), json!({}));
+    let mut out = Stream::new("p1", 0);
+    out.until(&mut c, "ready");
+    assert_eq!(c.ok("term.write", json!({ "pane": "p1", "bytes": b64(b"\n") })), json!({}));
+    out.until(&mut c, "asked");
+    let blocked = c.wait_event(WAIT, status).expect("term.status for blocked");
+    assert_eq!(states(&blocked), [State::Blocked]);
+
+    // A second client arrives, from where the stream is (a replay would
+    // come to both): it hears the status without new output.
+    let mut late = Client::connect_as(&home, "ws", "bb", 1);
+    assert_eq!(late.ok("term.attach", json!({ "pane": "p1", "from_seq": out.next })), json!({}));
+    let heard = late.wait_event(WAIT, status).expect("term.status on attach");
+    assert_eq!(states(&heard), [State::Blocked]);
+
+    assert_eq!(c.ok("term.write", json!({ "pane": "p1", "bytes": b64(b"\n") })), json!({}));
+    out.until(&mut c, "$ ");
+    let done = c.wait_event(WAIT, |e| status(e) && states(e) != [State::Blocked]).expect("term.status for done");
+    assert_eq!(states(&done), [State::Done], "done survives the prompt");
+}

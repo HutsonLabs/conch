@@ -461,6 +461,7 @@ pub(super) mod tests {
             started: 0,
             attached: 0,
             activity: 0,
+            status: vec![],
             foreground: None,
             socket: PathBuf::new(),
         }

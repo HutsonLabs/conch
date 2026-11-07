@@ -43,6 +43,12 @@
 //   (`hut_proto::term::SizeWatch`), shows a size it didn't know. A client
 //   the size isn't its own stops sizing the pane until it is used again
 //   (#55, the most recent client sets the size).
+// - Every client is told the pane's program status (OSC 7501), `term.status`
+//   with its records whole: the holder keeps them in its record, written
+//   before the output that changed them, and the daemon reads that record
+//   whenever the pane's `Info` comes back (asked after output, as above),
+//   pushing it when it differs from what it last pushed; and on every
+//   `term.attach`, so a client arriving late hears a `done` from before.
 // - `term.snapshot` and `term.kill` use a short connection of their own, so
 //   a reply never has to be picked out of the stream. A kill is the app's
 //   (src-tauri/src/holders.rs `kill_in`, and the SSH `kill_script`):
@@ -65,7 +71,8 @@ use std::time::{Duration, Instant};
 
 use hut_core::EventSink;
 use hut_proto::hold::{agree, read_frame, write_frame, HoldError, Reply, Request, HOLD_PROTO};
-use hut_proto::term::{self, Attach, Exited, Gap, Output, Pane, Ask, Resize, Resized, SizeWatch, Snapshot, Spawn, Write};
+use hut_proto::program_status::StatusRecord;
+use hut_proto::term::{self, Attach, Exited, Gap, Output, Pane, Ask, Resize, Resized, SizeWatch, Snapshot, Spawn, Status, Write};
 use hut_proto::{Kind, Remedy, RemoteError, Stage};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -93,6 +100,8 @@ pub struct Terms {
     links: Mutex<HashMap<String, Arc<Link>>>,
     /// What is known of each pane's size, across its connections.
     sizes: Mutex<HashMap<String, SizeWatch>>,
+    /// The program status last pushed for each pane.
+    statuses: Mutex<HashMap<String, Vec<StatusRecord>>>,
 }
 
 /// One pane's connection to its holder: the write half, shared by every
@@ -118,7 +127,13 @@ impl Link {
 impl Terms {
     /// No pane connected yet; holders are looked for in `dir`.
     pub fn new(dir: HoldersDir, sink: Arc<dyn EventSink>) -> Terms {
-        Terms { dir, sink, links: Mutex::new(HashMap::new()), sizes: Mutex::new(HashMap::new()) }
+        Terms {
+            dir,
+            sink,
+            links: Mutex::new(HashMap::new()),
+            sizes: Mutex::new(HashMap::new()),
+            statuses: Mutex::new(HashMap::new()),
+        }
     }
 
     /// Run `term.*` request `cmd` with its args.
@@ -179,7 +194,23 @@ impl Terms {
         if streaming.is_none_or(|next| a.from_seq < next) {
             self.attach_from(&a.pane, a.from_seq)?;
         }
+        self.tell_status(&a.pane, true);
         Ok(json!({}))
+    }
+
+    /// Read the pane's program status off its holder's record and push it
+    /// if it changed since the last push, or with `always`, if it has any.
+    /// A record that can't be read now is left for the next look.
+    fn tell_status(&self, pane: &str, always: bool) {
+        let Ok(Some(rec)) = self.dir.lookup(pane) else { return };
+        let mut statuses = lock(&self.statuses);
+        let known = statuses.get(pane).map_or(&[][..], Vec::as_slice);
+        if known == rec.status.as_slice() && !(always && !rec.status.is_empty()) {
+            return;
+        }
+        statuses.insert(pane.to_string(), rec.status.clone());
+        drop(statuses);
+        self.push(term::STATUS, &Status { pane: pane.into(), records: rec.status });
     }
 
     fn attach_from(self: &Arc<Self>, pane: &str, from_seq: u64) -> Result<(), RemoteError> {
@@ -281,6 +312,7 @@ impl Terms {
                 Reply::Exited { status } => {
                     exited = true;
                     lock(&self.sizes).remove(pane);
+                    lock(&self.statuses).remove(pane);
                     self.push(term::EXITED, &Exited { pane: pane.into(), status });
                 }
                 Reply::Info(info) => {
@@ -288,6 +320,8 @@ impl Terms {
                     if let Some((cols, rows)) = news {
                         self.push(term::RESIZED, &Resized { pane: pane.into(), cols, rows });
                     }
+                    // Asked after output: the record has what it changed.
+                    self.tell_status(pane, false);
                 }
                 // Answers this connection never asks for.
                 Reply::Hello { .. } | Reply::Snapshot { .. } => {}
@@ -478,6 +512,7 @@ mod tests {
             started: 0,
             attached: 0,
             activity: 0,
+            status: vec![],
             foreground: None,
             socket: PathBuf::new(),
         };

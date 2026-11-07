@@ -132,6 +132,19 @@
         text-overflow: ellipsis;
         font-size: 11px;
       }
+      /* A program reporting OSC 7501 (programStatus.js): a square glyph and
+         its name as a tag, so it never reads as an agent. */
+      .row.program { grid-template-columns: 10px minmax(0, 1fr) auto auto; }
+      .row.program .what { grid-column: 2 / 5; }
+      .row.program .glyph { border-radius: 2px; }
+      .row .tag {
+        font: 10px ui-monospace, Menlo, monospace;
+        color: var(--dim);
+        border: 1px solid #333;
+        border-radius: 4px;
+        padding: 0 5px;
+        white-space: nowrap;
+      }
       .row.waiting .what { color: var(--waiting); }
       .row.error .what { color: var(--error); }
       .empty { color: var(--faint); padding: 8px; text-align: center; }

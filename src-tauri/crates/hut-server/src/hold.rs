@@ -21,6 +21,15 @@
 // from small and its behaviour easy to pin. It doesn't report the alt
 // screen in that output, so `Snapshot` adds `?1049h` in front itself.
 //
+// The same bytes are looked through for program status (OSC 7501,
+// `hut_proto::program_status`, #61): the holder keeps the pane's records,
+// dropping `working`/`blocked` at each new prompt (OSC 133 `A`), and writes
+// them into its record whenever they change, before the output that changed
+// them goes to any client, so whoever reads the record after that output
+// sees them. Holder v1 itself never carries them. A `?` query is answered on
+// the shell's input. Nothing is taken out of the output: clients get every
+// byte as printed.
+//
 // Threads: one reads the PTY (buffer, screen, pushes to attached clients),
 // one accepts, and each connection has a reader and a writer; a client that
 // falls `SEND_QUEUE` frames behind is hung up rather than stalling the shell,
@@ -45,6 +54,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hut_proto::hold::{agree, read_frame, write_frame, HoldError, Info, Reply, Request, HOLD_PROTO};
+use hut_proto::program_status::{self, Records, Scan, Seen};
 
 use crate::holders::{self, HolderRecord, HoldersDir, EXIT_PANE_HELD};
 use crate::pid_file::PidLock;
@@ -163,9 +173,12 @@ struct State {
     exited: Option<i32>,
     conns: HashMap<u64, Conn>,
     next_conn: u64,
-    /// The lock and the record in it, rewritten as `attached` changes and
-    /// as output moves `activity`.
+    /// The lock and the record in it, rewritten as `attached` changes, as
+    /// output moves `activity`, and as the program status changes.
     record: Option<(PidLock, HolderRecord)>,
+    /// OSC 7501 / OSC 133 `A` / RIS in the output, and the records kept.
+    scan: Scan,
+    status: Records,
 }
 
 impl State {
@@ -206,6 +219,28 @@ impl State {
                 }
             }
         }
+    }
+
+    /// Look through output for program status; true if a `?` query wants
+    /// an answer. A change is written to the record at once.
+    fn note_status(&mut self, bytes: &[u8]) -> bool {
+        let (mut changed, mut query) = (false, false);
+        let (scan, status) = (&mut self.scan, &mut self.status);
+        scan.feed(bytes, |seen| {
+            if let Seen::Report(body) = &seen {
+                query |= program_status::parse_report(body) == Some(program_status::Report::Query);
+            }
+            changed |= status.on(&seen);
+        });
+        if changed {
+            if let Some((lock, rec)) = &mut self.record {
+                rec.status = self.status.list().to_vec();
+                if let Ok(json) = serde_json::to_string(rec) {
+                    let _ = lock.record(&json);
+                }
+            }
+        }
+        query
     }
 
     /// Rewrite the record if the number of attached clients changed, so
@@ -315,6 +350,8 @@ fn start(args: HoldArgs) -> std::io::Result<ExitCode> {
             conns: HashMap::new(),
             next_conn: 0,
             record: None,
+            scan: Scan::default(),
+            status: Records::default(),
         }),
         master: Mutex::new(master.try_clone()?),
         shell_pid: child.id(),
@@ -335,6 +372,7 @@ fn start(args: HoldArgs) -> std::io::Result<ExitCode> {
         started,
         attached: 0,
         activity: started,
+        status: vec![],
         foreground: None,
         socket: sock_path.clone(),
     };
@@ -464,8 +502,13 @@ fn read_pty(mut master: File, holder: &Holder) {
         let mut st = lock(&holder.state);
         let seq = st.out.push(bytes);
         st.screen.process(bytes);
+        let query = st.note_status(bytes);
         st.push_attached(&Reply::Output { seq, bytes: bytes.to_vec() });
         st.note_output(now_ms());
+        drop(st);
+        if query {
+            let _ = lock(&holder.master).write_all(program_status::QUERY_REPLY);
+        }
     }
 }
 

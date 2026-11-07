@@ -397,3 +397,60 @@ fn hold_runs_the_shell_with_its_pane_env_and_cwd_and_is_listed() {
     assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
     assert_eq!(PathBuf::from(&info.cwd).canonicalize().unwrap(), cwd);
 }
+
+/// OSC 7501 (#61): a pane that prints `state=blocked` has it in its holder's
+/// record, readable without connecting, and the bytes still reach the client
+/// exactly as printed.
+#[test]
+fn hold_keeps_a_panes_program_status_in_its_record() {
+    use hut_proto::program_status::{Kind, State};
+    let s = scratch();
+    // "Apply?" in base64.
+    let report = "\x1b]7501;state=blocked:kind=permission:app=tf:msg=QXBwbHk/\x1b\\";
+    let script = "read go; printf '\\033]7501;state=blocked:kind=permission:app=tf:msg=QXBwbHk/\\033\\\\after'; exec sleep 30";
+    let h = hold(&s, opts(&s, "p1", script));
+    let mut c = Client::connect(&h.rec);
+    c.send(Request::Attach { from_seq: 0 });
+    assert!(s.dir.lookup("p1").unwrap().unwrap().status.is_empty());
+    c.send(Request::Write { bytes: b"\n".to_vec() });
+    let (_, text) = c.output_until("after");
+    assert!(text.contains(report), "the report passes through untouched: {text:?}");
+
+    let rec = s.dir.lookup("p1").unwrap().unwrap();
+    assert_eq!(rec.status.len(), 1);
+    let st = &rec.status[0];
+    assert_eq!((st.state, st.kind, st.app.as_deref(), st.msg.as_deref()), (State::Blocked, Some(Kind::Permission), Some("tf"), Some("Apply?")));
+}
+
+/// `done` survives the shell prompt (OSC 133 `A`) that follows the program;
+/// `working` doesn't.
+#[test]
+fn hold_done_survives_the_shell_prompt() {
+    use hut_proto::program_status::State;
+    let s = scratch();
+    let script = "printf '\\033]7501;state=done:app=brew\\007\\033]7501;state=working:id=w\\007\\033]133;A\\007$ '; exec sleep 30";
+    let h = hold(&s, opts(&s, "p1", script));
+    let mut c = Client::connect(&h.rec);
+    c.send(Request::Attach { from_seq: 0 });
+    c.output_until("$ ");
+    let states = || -> Vec<(Option<String>, State)> {
+        s.dir.lookup("p1").unwrap().unwrap().status.into_iter().map(|r| (r.id, r.state)).collect()
+    };
+    // The record is written before the output goes out, but the three may
+    // come in more than one read.
+    wait_for("done alone after the prompt", || states() == [(None, State::Done)]);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(states(), [(None, State::Done)]);
+}
+
+/// Feature detection: the holder answers `OSC 7501 ; ?` on the shell's input.
+#[test]
+fn hold_answers_the_program_status_query() {
+    let s = scratch();
+    // The reply comes in on stdin; `od` shows it as text once it has 8 bytes.
+    let script = "stty raw -echo; printf '\\033]7501;?\\033\\\\'; head -c 8 | od -An -c; exec sleep 30";
+    let h = hold(&s, opts(&s, "p1", script));
+    let mut c = Client::connect(&h.rec);
+    c.send(Request::Attach { from_seq: 0 });
+    c.output_until("033   ]   7   5   0   1   ;   ?");
+}

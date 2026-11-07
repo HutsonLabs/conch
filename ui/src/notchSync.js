@@ -16,6 +16,10 @@
 // machine and every host listed since: a hook nothing listens to answers
 // nothing, but the settings file should say what the app does.
 //
+// Beside them, the shells whose programs report their status with OSC 7501
+// (programStatus.js), pushed as they change; a click on one brings its
+// shell forward (`notch-open-pane`).
+//
 // The overlay asks for the state when its page loads (`notch://ready`) and
 // says which card was clicked (`notch://open`); only the main window feeds
 // it, so a second window's poll doesn't make it flicker between two lists.
@@ -23,6 +27,7 @@ import { invoke, listen, inApp, ownLabel } from "./tauri.js";
 import { settings, onSettingsChange } from "./settings.js";
 import { connKey, localLabel } from "./anchors.js";
 import { connLabel } from "./hostPaths.js";
+import { programStatuses } from "./programStatus.js";
 
 /// Host key → conn, for every host a load has listed.
 const hosts = new Map();
@@ -68,7 +73,11 @@ const slim = (c) => ({
 
 function push() {
   if (!notchOn()) return;
-  const payload = { cards: cards.map(slim), asks: [...asks.values()].sort((a, b) => (a.at ?? 0) - (b.at ?? 0)) };
+  const payload = {
+    cards: cards.map(slim),
+    asks: [...asks.values()].sort((a, b) => (a.at ?? 0) - (b.at ?? 0)),
+    programs: programStatuses(),
+  };
   window.__TAURI__?.event?.emitTo?.("notch", "notch://state", payload).catch?.(() => {});
 }
 
@@ -146,6 +155,7 @@ export function initNotch() {
     push();
   });
   listen("notch://ready", () => push());
+  window.addEventListener("program-status", () => push());
   listen("notch://open", async (e) => {
     const w = window.__TAURI__?.window?.getCurrentWindow?.();
     try {
@@ -155,6 +165,7 @@ export function initNotch() {
     } catch {
       // The card still opens in the window as it is.
     }
-    window.dispatchEvent(new CustomEvent("notch-open-session", { detail: e.payload?.id }));
+    if (e.payload?.term) window.dispatchEvent(new CustomEvent("notch-open-pane", { detail: e.payload.term }));
+    else window.dispatchEvent(new CustomEvent("notch-open-session", { detail: e.payload?.id }));
   });
 }

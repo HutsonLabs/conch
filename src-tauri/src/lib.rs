@@ -590,6 +590,17 @@ pub(crate) fn pty_spawn_impl(
                             let out_event = format!("pty://output/{term_id}");
                             let exit_event = format!("pty://exit/{term_id}");
                             let size_event = format!("pty://size/{term_id}");
+                            // The pane's program status (OSC 7501), for the
+                            // notch (ui/src/programStatus.js).
+                            let status_app = app.clone();
+                            let status_event = format!("pty://status/{term_id}");
+                            att.on_status(move |records| {
+                                web::emit_all(
+                                    &status_app,
+                                    &status_event,
+                                    serde_json::json!({ "gen": my_gen, "records": records }),
+                                )
+                            });
                             att.start(
                                 move |bytes| {
                                     web::emit_all(

@@ -31,6 +31,7 @@ pub mod holders;
 pub mod install;
 pub mod layout;
 pub mod manifest;
+pub mod program_status;
 pub mod proxy_exit;
 pub mod recovery;
 pub mod replay;

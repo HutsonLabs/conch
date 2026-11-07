@@ -179,7 +179,7 @@ fn the_term_requests_are_routed_to_term_and_classed() {
 #[test]
 fn the_term_events_belong_to_term() {
     use hut_proto::caps::TERM_EVENTS;
-    assert_eq!(TERM_EVENTS, ["term.output", "term.gap", "term.exited", "term.resized"]);
+    assert_eq!(TERM_EVENTS, ["term.output", "term.gap", "term.exited", "term.resized", "term.status"]);
 }
 
 #[test]

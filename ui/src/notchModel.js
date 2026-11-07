@@ -1,6 +1,11 @@
 // What the notch (notch.js) shows, as plain functions of the state the main
 // window pushes (notchSync.js): the collapsed bar's glyph and count, whether
 // the overlay is up at all, and how an ask reads.
+//
+// Beside the agents' cards it shows programs that report their status with
+// OSC 7501 (programStatus.js, #61): each record becomes a card of its own,
+// marked `program`, whose status the bar counts like an agent's (`blocked`
+// reads as waiting), named by its `app` so it can't pass for an agent.
 
 /// Statuses that put the overlay up: an agent at work, one that needs you,
 /// one that just finished or failed.
@@ -43,13 +48,84 @@ export function askWhere(ask, cards) {
   return host ? `${name} · ${host}` : name;
 }
 
+/// OSC 7501 states as the cards' statuses.
+const PROGRAM_STATUS = { idle: "idle", working: "working", blocked: "waiting", done: "done", error: "error" };
+
+/// What a blocked program waits for, in words.
+const KINDS = { permission: "Needs your approval", question: "Has a question", auth: "Needs a login" };
+
+/// Text a program sent, for showing outside the terminal: no direction
+/// overrides or invisible formatting (the protocol's Security section).
+const plain = (s) => (s == null ? null : String(s).replace(/[\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, ""));
+
+/// The panes' program status records (programStatus.js programStatuses)
+/// as notch cards: one per record, its `app` from the nearest record above
+/// it that has one, named by its title or the pane's.
+export function programCards(programs) {
+  const out = [];
+  for (const p of programs ?? []) {
+    const byId = new Map(p.records.map((r) => [r.id ?? "", r]));
+    const appOf = (r) => {
+      for (let id = r.id ?? ""; ; id = id.includes("/") ? id.slice(0, id.lastIndexOf("/")) : "") {
+        const a = byId.get(id)?.app;
+        if (a) return a;
+        if (!id) return null;
+      }
+    };
+    for (const r of p.records) {
+      const status = PROGRAM_STATUS[r.state];
+      if (!status) continue;
+      out.push({
+        id: `${p.termId}|${r.id ?? ""}`,
+        program: true,
+        termId: p.termId,
+        name: plain(r.title) || p.name || "Shell",
+        host: p.host ?? "",
+        app: plain(appOf(r)),
+        status,
+        kind: r.kind ?? null,
+        progress: r.progress ?? null,
+        msg: plain(r.msg),
+      });
+    }
+  }
+  return out;
+}
+
 /// A card's second line: what it's doing, or its status in words.
 export function cardLine(c) {
+  if (c.program) return programLine(c);
   if (c.status === "waiting") return c.ask?.target ? `Waiting · ${c.ask.target}` : "Waiting on you";
   if (c.status === "error") return "Stopped on an error";
   if (c.status === "done") return "Finished";
   if (c.status === "working") return c.detail || c.doing || "Working";
   return "Idle";
+}
+
+/// A program's line: its message, else its state in words, with its
+/// progress while it has one.
+function programLine(c) {
+  const words =
+    c.status === "waiting" ? (KINDS[c.kind] ?? "Waiting on you")
+    : c.status === "error" ? "Failed"
+    : c.status === "done" ? "Finished"
+    : c.status === "working" ? "Working"
+    : "Idle";
+  const line = c.msg || words;
+  return c.progress != null && (c.status === "working" || c.status === "waiting") ? `${line} · ${c.progress}%` : line;
+}
+
+/// How a card's row reads (notch.js rowEl): its classes, glyph, name, host,
+/// the program's tag (none for an agent) and its line.
+export function rowParts(c) {
+  return {
+    cls: `row ${c.program ? "program " : ""}${c.status}`,
+    glyph: `glyph ${c.status}`,
+    name: c.name,
+    host: c.host,
+    tag: c.program ? c.app || "program" : null,
+    what: cardLine(c),
+  };
 }
 
 /// The collapsed bar's width: the notch with room either side for the glyph

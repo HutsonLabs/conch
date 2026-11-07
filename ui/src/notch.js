@@ -9,7 +9,11 @@
 // leaves, or a few seconds after the last touch (an inactive app's window
 // may never hear the pointer leave), never while an ask is waiting that you
 // haven't put away.
-import { askVerb, askWhere, cardLine, collapsedWidth, countOf, expandedWidth, glyphOf, shouldShow } from "./notchModel.js";
+//
+// Programs that report their status (OSC 7501, programStatus.js) are rows
+// beside the agents', marked with the program's name; clicking one brings
+// its shell forward. Nothing here answers them.
+import { askVerb, askWhere, collapsedWidth, countOf, expandedWidth, glyphOf, programCards, rowParts, shouldShow } from "./notchModel.js";
 
 const T = window.__TAURI__;
 const invoke = (cmd, args) => T.core.invoke(cmd, args);
@@ -95,12 +99,15 @@ function askEl(a) {
 }
 
 function rowEl(c) {
-  const row = el("div", `row ${c.status}`);
-  row.append(el("span", `glyph ${c.status === "idle" ? "idle" : c.status}`), el("span", "name", c.name), el("span", "host", c.host));
-  row.append(el("span", "what", cardLine(c)));
+  const p = rowParts(c);
+  const row = el("div", p.cls);
+  row.append(el("span", p.glyph), el("span", "name", p.name));
+  if (p.tag) row.append(el("span", "tag", p.tag));
+  row.append(el("span", "host", p.host));
+  row.append(el("span", "what", p.what));
   row.addEventListener("click", (e) => {
     e.stopPropagation();
-    T.event.emitTo("main", "notch://open", { id: c.id });
+    T.event.emitTo("main", "notch://open", c.program ? { term: c.termId } : { id: c.id });
     pinned = false;
     hovered = false;
     paint();
@@ -112,7 +119,7 @@ function paintBody() {
   bodyEl.textContent = "";
   for (const a of openAsks()) bodyEl.append(askEl(a));
   const live = cards.filter((c) => c.status !== "idle");
-  if (!live.length && !openAsks().length) bodyEl.append(el("div", "empty", "No agent is working."));
+  if (!live.length && !openAsks().length) bodyEl.append(el("div", "empty", "Nothing is working."));
   for (const c of live) bodyEl.append(rowEl(c));
   const foot = el("div", "foot");
   const open = el("button", null, "Open term.hut");
@@ -186,7 +193,7 @@ document.getElementById("bar").addEventListener("click", () => {
 
 T.event.listen("notch://state", (e) => {
   const p = e.payload ?? {};
-  cards = p.cards ?? [];
+  cards = [...(p.cards ?? []), ...programCards(p.programs)];
   const before = new Set(asks.map((a) => a.key));
   asks = (p.asks ?? []).map((a) => ({ ...a, key: `${a.hostKey ?? ""}|${a.id}` }));
   const keys = new Set(asks.map((a) => a.key));

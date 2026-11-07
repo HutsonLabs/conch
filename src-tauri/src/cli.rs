@@ -1931,6 +1931,7 @@ mod tests {
             started: 1_000,
             attached,
             activity: 2_000,
+            status: vec![],
             foreground: foreground.map(String::from),
             socket: Default::default(),
         };
