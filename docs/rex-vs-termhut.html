@@ -1,0 +1,450 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rex vs term.hut — how Rex works without SSH or tmux</title>
+<style>
+  :root{
+    --bg:#121216; --panel:#1a1a20; --panel2:#22222a; --line:#34343f; --text:#e6e6ee; --dim:#9a9aab;
+    --violet:#a78bfa; --violet2:#7c5cf0; --teal:#5eead4; --amber:#fbbf24; --red:#f87171; --green:#86efac; --blue:#7dd3fc;
+    --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:15px/1.55 -apple-system,BlinkMacSystemFont,"Inter",system-ui,sans-serif}
+  main{max-width:1120px;margin:0 auto;padding:48px 28px 96px}
+  h1{font-size:34px;line-height:1.15;margin:0 0 10px;letter-spacing:-.02em}
+  h2{font-size:22px;margin:64px 0 6px;letter-spacing:-.01em}
+  h3{font-size:15px;margin:0 0 6px;color:var(--violet)}
+  p{margin:8px 0;color:#cfcfda}
+  .lede{font-size:17px;color:var(--dim);max-width:820px}
+  code{font-family:var(--mono);font-size:.88em;background:#26262f;padding:1px 5px;border-radius:4px;color:#e9e3ff}
+  nav{display:flex;flex-wrap:wrap;gap:8px;margin:22px 0 0}
+  nav a{color:var(--text);text-decoration:none;font-size:13px;padding:5px 11px;border:1px solid var(--line);border-radius:999px;background:var(--panel)}
+  nav a:hover{border-color:var(--violet)}
+  .tldr{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:28px 0 0}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
+  .card ul{margin:6px 0 0;padding-left:18px} .card li{margin:4px 0;color:#cfcfda}
+  .tag{display:inline-block;font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;padding:2px 8px;border-radius:999px;margin-right:6px}
+  .t-th{background:#2a2342;color:var(--violet)} .t-rx{background:#163a36;color:var(--teal)}
+  .stage{background:var(--panel);border:1px solid var(--line);border-radius:14px;margin:16px 0 0;overflow:hidden}
+  .stage svg{display:block;width:100%;height:auto}
+  .controls{display:flex;align-items:center;gap:10px;padding:10px 14px;border-top:1px solid var(--line);background:var(--panel2)}
+  .controls button{font:inherit;font-size:13px;color:var(--text);background:#2c2c36;border:1px solid var(--line);border-radius:7px;padding:5px 12px;cursor:pointer}
+  .controls button:hover{border-color:var(--violet)}
+  .caption{flex:1;font-size:13.5px;color:#d9d9e4;min-height:1.5em}
+  .dots{display:flex;gap:5px} .dots i{width:7px;height:7px;border-radius:50%;background:#3a3a46;display:block} .dots i.on{background:var(--violet)}
+  table{width:100%;border-collapse:collapse;margin:16px 0 0;font-size:14px}
+  th,td{text-align:left;vertical-align:top;padding:10px 12px;border-bottom:1px solid var(--line)}
+  th{color:var(--dim);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.05em}
+  td:first-child{color:var(--dim);width:18%}
+  .note{font-size:13px;color:var(--dim);margin-top:10px}
+  .src{font-size:12.5px;color:var(--dim)} .src code{font-size:11.5px}
+  /* svg */
+  svg text{font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif;fill:var(--text)}
+  svg .mono{font-family:var(--mono)}
+  svg .lbl{font-size:13px;font-weight:600} svg .sub{font-size:11px;fill:var(--dim)} svg .tiny{font-size:10px;fill:var(--dim)}
+  svg .box{fill:#25252e;stroke:#44444f;stroke-width:1.2}
+  svg .box.th{stroke:var(--violet2)} svg .box.rx{stroke:#2bb3a0}
+  svg .box.hot{fill:#2a2440} svg .box.hotr{fill:#16302d}
+  svg .wire{fill:none;stroke:#4a4a58;stroke-width:2}
+  svg .wire.th{stroke:#6d55c9} svg .wire.rx{stroke:#2a9d8e}
+  svg .wire.dash{stroke-dasharray:6 6}
+  svg .flow{stroke-dasharray:4 10;animation:flow 1.1s linear infinite}
+  @keyframes flow{to{stroke-dashoffset:-28}}
+  svg .lane{font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase}
+  [data-at]{transition:opacity .45s ease}
+  .pulse{animation:pulse 1.6s ease-in-out infinite;transform-box:fill-box;transform-origin:center}
+  @keyframes pulse{50%{opacity:.35}}
+  .breathe{animation:breathe 2s ease-in-out infinite} @keyframes breathe{50%{stroke-opacity:.25}}
+  @media (prefers-reduced-motion: reduce){ .flow,.pulse,.breathe{animation:none} }
+  @media (max-width:800px){ .tldr{grid-template-columns:1fr} }
+</style>
+</head>
+<body>
+<main>
+  <h1>Rex vs term.hut</h1>
+  <p class="lede">Both keep your shells and agents running after the app closes, on your Mac or a remote host. term.hut gets there with <b>SSH plus tmux</b>. Rex builds both jobs into its own server: <b>it owns the terminals itself</b> and <b>clients talk to it over a WebSocket API</b>, with the network (a Unix socket's owner or a Tailscale login) telling it who you are.</p>
+  <nav>
+    <a href="#stack">1 · The stack</a><a href="#tmux">2 · Replacing tmux</a><a href="#ssh">3 · Replacing SSH</a>
+    <a href="#planes">4 · Two channels</a><a href="#clients">5 · Many clients, one layout</a><a href="#compare">Same vs different</a><a href="#ideas">What term.hut could borrow</a>
+  </nav>
+
+  <div class="tldr">
+    <div class="card"><h3>How Rex avoids tmux</h3><ul>
+      <li>The <code>rex</code> server holds each PTY and keeps parsing its output, so it always has the current screen plus about 64 MiB of scrollback (<code>rex capture</code> can print it as text, HTML or VT).</li>
+      <li>Sessions, windows (tabs), panes and blocks live <i>in the server</i>. The app just shows them. Every client sees the same layout.</li>
+      <li>Reconnecting means: get a snapshot, apply events numbered after it, then open a stream for each block. There's no <code>tmux attach</code> and no redraw.</li>
+    </ul></div>
+    <div class="card"><h3>How Rex avoids SSH</h3><ul>
+      <li>Transport is HTTP/WebSocket on a Unix socket, or on a network listener (built-in Tailscale, Tailscale Serve, a tailnet address, plain HTTP on a VPN).</li>
+      <li>There are <b>no passwords or keys</b>. The caller's identity comes from the connection itself: the peer uid on a Unix socket, or Tailscale's WhoIs on the tailnet. WireGuard handles encryption.</li>
+      <li>A root <code>login-server</code> works like sshd: it reads <code>accounts.jsonc</code>, opens a PAM session and passes you to a Rex server running as your own account.</li>
+      <li>SSH is still optional, but only to forward the server's socket (<code>ssh -L</code>).</li>
+    </ul></div>
+  </div>
+
+  <!-- ========================= 1. STACK ========================= -->
+  <h2 id="stack">1 · The stack under a keystroke</h2>
+  <p>A key you type, and the output that comes back, crossing each layer. term.hut sends it through four hops on a remote host. Rex sends it through one server.</p>
+  <div class="stage">
+  <svg viewBox="0 0 1080 380" aria-label="Stack comparison">
+    <defs>
+      <path id="p-th" d="M150 110 H 930"/>
+      <path id="p-th-back" d="M930 110 H 150"/>
+      <path id="p-rx" d="M150 285 H 930"/>
+      <path id="p-rx-back" d="M930 285 H 150"/>
+    </defs>
+    <text x="24" y="40" class="lane" fill="#a78bfa" style="fill:var(--violet)">term.hut · remote anchor</text>
+    <line x1="150" y1="110" x2="930" y2="110" class="wire th"/>
+    <g>
+      <rect x="40" y="70" width="140" height="80" rx="10" class="box th"/>
+      <text x="110" y="104" text-anchor="middle" class="lbl">term.hut app</text>
+      <text x="110" y="122" text-anchor="middle" class="sub">xterm.js renders</text>
+      <text x="110" y="136" text-anchor="middle" class="sub">layout lives here</text>
+    </g>
+    <g>
+      <rect x="230" y="78" width="190" height="64" rx="10" class="box"/>
+      <text x="325" y="104" text-anchor="middle" class="lbl">SSH channel</text>
+      <text x="325" y="122" text-anchor="middle" class="sub">russh · key auth · encrypted</text>
+    </g>
+    <g>
+      <rect x="455" y="78" width="110" height="64" rx="10" class="box"/>
+      <text x="510" y="104" text-anchor="middle" class="lbl">sshd</text>
+      <text x="510" y="122" text-anchor="middle" class="sub">PAM · login</text>
+    </g>
+    <g>
+      <rect x="600" y="70" width="160" height="80" rx="10" class="box th hot"/>
+      <text x="680" y="100" text-anchor="middle" class="lbl">tmux -L hut</text>
+      <text x="680" y="118" text-anchor="middle" class="sub">session per project</text>
+      <text x="680" y="132" text-anchor="middle" class="sub">window per pane · keeps state</text>
+    </g>
+    <g>
+      <rect x="795" y="78" width="70" height="64" rx="10" class="box"/>
+      <text x="830" y="115" text-anchor="middle" class="lbl">PTY</text>
+    </g>
+    <g>
+      <rect x="900" y="70" width="140" height="80" rx="10" class="box"/>
+      <text x="970" y="104" text-anchor="middle" class="lbl mono">zsh / claude</text>
+      <text x="970" y="122" text-anchor="middle" class="sub">your process</text>
+    </g>
+    <text x="540" y="180" text-anchor="middle" class="sub">files, git, LSP go to hut-server on a separate SSH channel. Terminals never pass through it.</text>
+
+    <line x1="20" y1="205" x2="1060" y2="205" stroke="#2c2c36"/>
+
+    <text x="24" y="232" class="lane" style="fill:var(--teal)">Rex · remote host</text>
+    <line x1="150" y1="285" x2="930" y2="285" class="wire rx"/>
+    <g>
+      <rect x="40" y="245" width="140" height="80" rx="10" class="box rx"/>
+      <text x="110" y="279" text-anchor="middle" class="lbl">Rex app</text>
+      <text x="110" y="297" text-anchor="middle" class="sub">renders a stream</text>
+      <text x="110" y="311" text-anchor="middle" class="sub">holds no layout of its own</text>
+    </g>
+    <g>
+      <rect x="230" y="253" width="220" height="64" rx="10" class="box"/>
+      <text x="340" y="279" text-anchor="middle" class="lbl">WebSocket / HTTP</text>
+      <text x="340" y="297" text-anchor="middle" class="sub">Unix socket, or Tailscale (WireGuard)</text>
+    </g>
+    <g>
+      <rect x="490" y="240" width="370" height="90" rx="12" class="box rx hotr"/>
+      <text x="675" y="266" text-anchor="middle" class="lbl">rex server (runs as your account)</text>
+      <text x="675" y="286" text-anchor="middle" class="sub">PTY + terminal emulator per block · screen + 64 MiB scrollback</text>
+      <text x="675" y="302" text-anchor="middle" class="sub">sessions → windows → panes → blocks · events with seq numbers</text>
+      <text x="675" y="318" text-anchor="middle" class="sub">identifies callers: peer uid / Tailscale WhoIs</text>
+    </g>
+    <g>
+      <rect x="900" y="245" width="140" height="80" rx="10" class="box"/>
+      <text x="970" y="279" text-anchor="middle" class="lbl mono">zsh / claude</text>
+      <text x="970" y="297" text-anchor="middle" class="sub">your process</text>
+    </g>
+    <text x="540" y="358" text-anchor="middle" class="sub">One process holds the transport, the identity check, the multiplexer and the terminal state.</text>
+
+    <!-- packets -->
+    <g id="pk1"><circle r="6" fill="var(--violet)"/><animateMotion dur="3.2s" repeatCount="indefinite"><mpath href="#p-th"/></animateMotion></g>
+    <g><circle r="5" fill="var(--amber)"/><animateMotion dur="3.2s" begin="1.6s" repeatCount="indefinite"><mpath href="#p-th-back"/></animateMotion></g>
+    <g><circle r="6" fill="var(--teal)"/><animateMotion dur="3.2s" repeatCount="indefinite"><mpath href="#p-rx"/></animateMotion></g>
+    <g><circle r="5" fill="var(--amber)"/><animateMotion dur="3.2s" begin="1.6s" repeatCount="indefinite"><mpath href="#p-rx-back"/></animateMotion></g>
+    <g transform="translate(860 362)"><circle cx="0" cy="-4" r="5" fill="var(--violet)"/><text x="10" y="0" class="tiny">keystroke</text><circle cx="78" cy="-4" r="5" fill="var(--amber)"/><text x="88" y="0" class="tiny">output</text></g>
+  </svg>
+  </div>
+
+  <!-- ========================= 2. TMUX ========================= -->
+  <h2 id="tmux">2 · Replacing tmux: the laptop sleeps, then wakes</h2>
+  <p>Both keep the shell alive. They differ in what survives and in how the client gets back to the same state.</p>
+  <div class="stage" data-scene="reattach">
+  <svg viewBox="0 0 1080 400">
+    <text x="24" y="36" class="lane" style="fill:var(--violet)">term.hut</text>
+    <rect x="40" y="56" width="150" height="76" rx="10" class="box th"/>
+    <text x="115" y="90" text-anchor="middle" class="lbl">term.hut app</text>
+    <text x="115" y="108" text-anchor="middle" class="sub" data-at="0" data-until="1">attached</text>
+    <text x="115" y="108" text-anchor="middle" class="sub" style="fill:var(--red)" data-at="1" data-until="2">asleep / offline</text>
+    <text x="115" y="108" text-anchor="middle" class="sub" style="fill:var(--green)" data-at="3">screen repainted</text>
+
+    <line x1="190" y1="94" x2="560" y2="94" class="wire th flow" data-at="0" data-until="0"/>
+    <g data-at="1" data-until="2"><line x1="190" y1="94" x2="560" y2="94" class="wire dash" stroke="var(--red)" style="stroke:var(--red)"/>
+      <text x="375" y="86" text-anchor="middle" class="lbl" style="fill:var(--red)">✕ SSH connection gone</text></g>
+    <g data-at="2" data-until="2"><line x1="190" y1="94" x2="560" y2="94" class="wire th flow"/>
+      <text x="375" y="84" text-anchor="middle" class="sub">① new TCP + SSH handshake + key auth</text></g>
+    <g data-at="3"><line x1="190" y1="94" x2="560" y2="94" class="wire th flow"/>
+      <text x="375" y="84" text-anchor="middle" class="sub">② <tspan class="mono">tmux -L hut attach -t project</tspan> on a fresh PTY</text>
+      <text x="375" y="118" text-anchor="middle" class="sub">③ tmux redraws the visible screen as escape codes</text></g>
+
+    <rect x="560" y="48" width="200" height="92" rx="12" class="box th hot"/>
+    <rect x="560" y="48" width="200" height="92" rx="12" fill="none" stroke="var(--violet)" stroke-width="2" class="breathe" data-at="1" data-until="2"/>
+    <text x="660" y="78" text-anchor="middle" class="lbl">tmux server on host</text>
+    <text x="660" y="96" text-anchor="middle" class="sub">window = pane · keeps PTY + grid</text>
+    <text x="660" y="112" text-anchor="middle" class="sub">scrollback in tmux's own buffer</text>
+    <text x="660" y="128" text-anchor="middle" class="sub" data-at="1" data-until="2" style="fill:var(--green)">shell still running ✓</text>
+    <line x1="760" y1="94" x2="890" y2="94" class="wire"/>
+    <rect x="890" y="62" width="150" height="64" rx="10" class="box"/>
+    <text x="965" y="99" text-anchor="middle" class="lbl mono">claude</text>
+    <text x="660" y="170" text-anchor="middle" class="tiny">The app's tab layout is in the app. tmux mirrors it as windows so it can be rebuilt.</text>
+
+    <line x1="20" y1="196" x2="1060" y2="196" stroke="#2c2c36"/>
+
+    <text x="24" y="226" class="lane" style="fill:var(--teal)">Rex</text>
+    <rect x="40" y="246" width="150" height="76" rx="10" class="box rx"/>
+    <text x="115" y="280" text-anchor="middle" class="lbl">Rex app</text>
+    <text x="115" y="298" text-anchor="middle" class="sub" data-at="0" data-until="1">attached</text>
+    <text x="115" y="298" text-anchor="middle" class="sub" style="fill:var(--red)" data-at="1" data-until="2">asleep / offline</text>
+    <text x="115" y="298" text-anchor="middle" class="sub" style="fill:var(--green)" data-at="4">in sync, no redraw</text>
+
+    <line x1="190" y1="284" x2="560" y2="284" class="wire rx flow" data-at="0" data-until="0"/>
+    <g data-at="1" data-until="2"><line x1="190" y1="284" x2="560" y2="284" class="wire dash" style="stroke:var(--red)"/>
+      <text x="375" y="276" text-anchor="middle" class="lbl" style="fill:var(--red)">✕ WebSocket closed</text></g>
+    <g data-at="2" data-until="2"><line x1="190" y1="284" x2="560" y2="284" class="wire rx flow"/>
+      <text x="375" y="274" text-anchor="middle" class="sub">① reconnect (Tailscale already knows who you are)</text></g>
+    <g data-at="3"><line x1="190" y1="272" x2="560" y2="272" class="wire rx flow"/>
+      <text x="375" y="262" text-anchor="middle" class="sub">② <tspan class="mono">session.bootstrap</tspan> → layout snapshot @ seq 4127</text></g>
+    <g data-at="3"><text x="375" y="294" text-anchor="middle" class="sub">③ apply events with seq &gt; 4127 (in order, none missing)</text></g>
+    <g data-at="4"><line x1="190" y1="314" x2="560" y2="314" class="wire rx flow" style="stroke:var(--teal)"/>
+      <text x="375" y="334" text-anchor="middle" class="sub">④ <tspan class="mono">data.connect</tspan> ticket → WebSocket <tspan class="mono">/api/data</tspan> per block</text></g>
+
+    <rect x="560" y="232" width="200" height="104" rx="12" class="box rx hotr"/>
+    <rect x="560" y="232" width="200" height="104" rx="12" fill="none" stroke="var(--teal)" stroke-width="2" class="breathe" data-at="1" data-until="2"/>
+    <text x="660" y="262" text-anchor="middle" class="lbl">rex server</text>
+    <text x="660" y="280" text-anchor="middle" class="sub">PTY + parsed screen per block</text>
+    <text x="660" y="296" text-anchor="middle" class="sub">layout + event log (seq)</text>
+    <text x="660" y="324" text-anchor="middle" class="sub" data-at="1" data-until="2" style="fill:var(--green)">shell still running ✓</text>
+    <line x1="760" y1="284" x2="890" y2="284" class="wire"/>
+    <rect x="890" y="252" width="150" height="64" rx="10" class="box"/>
+    <text x="965" y="289" text-anchor="middle" class="lbl mono">claude</text>
+    <text x="660" y="372" text-anchor="middle" class="tiny">With the login server, account servers keep running through login-server restarts and package upgrades.</text>
+    <text x="660" y="386" text-anchor="middle" class="tiny">On the shared server, an upgrade ends every session.</text>
+  </svg>
+  <div class="controls"><button data-act="prev">◀</button><button data-act="play">❚❚</button><button data-act="next">▶</button><div class="dots"></div><div class="caption"></div></div>
+  </div>
+
+  <!-- ========================= 3. SSH ========================= -->
+  <h2 id="ssh">3 · Replacing SSH: who are you?</h2>
+  <p>SSH proves identity with a key the client holds. Rex has no keys yet. The network path vouches for the caller, and Rex trusts that.</p>
+  <div class="stage" data-scene="auth">
+  <svg viewBox="0 0 1080 420">
+    <text x="24" y="36" class="lane" style="fill:var(--violet)">SSH (term.hut)</text>
+    <rect x="40" y="56" width="140" height="70" rx="10" class="box th"/><text x="110" y="88" text-anchor="middle" class="lbl">Mac</text><text x="110" y="106" text-anchor="middle" class="sub">~/.ssh/id_ed25519</text>
+    <rect x="330" y="56" width="140" height="70" rx="10" class="box"/><text x="400" y="88" text-anchor="middle" class="lbl">sshd (root)</text><text x="400" y="106" text-anchor="middle" class="sub">authorized_keys</text>
+    <rect x="600" y="56" width="120" height="70" rx="10" class="box"/><text x="660" y="95" text-anchor="middle" class="lbl">PAM</text>
+    <rect x="850" y="56" width="190" height="70" rx="10" class="box th hot"/><text x="945" y="88" text-anchor="middle" class="lbl">shell as alice</text><text x="945" y="106" text-anchor="middle" class="sub">then tmux / hut-server</text>
+    <line x1="180" y1="91" x2="330" y2="91" class="wire th"/><line x1="470" y1="91" x2="600" y2="91" class="wire th"/><line x1="720" y1="91" x2="850" y2="91" class="wire th"/>
+    <g data-at="0"><text x="255" y="80" text-anchor="middle" class="sub">signs a challenge 🔑</text></g>
+    <g data-at="1"><text x="535" y="80" text-anchor="middle" class="sub">key matches ✓</text></g>
+    <g data-at="2"><text x="785" y="80" text-anchor="middle" class="sub">session opened</text></g>
+    <text x="540" y="156" text-anchor="middle" class="tiny">The proof is cryptographic and travels with the client, so it works from any network.</text>
+
+    <line x1="20" y1="178" x2="1060" y2="178" stroke="#2c2c36"/>
+
+    <text x="24" y="208" class="lane" style="fill:var(--teal)">Rex login server</text>
+    <rect x="40" y="228" width="140" height="70" rx="10" class="box rx"/><text x="110" y="260" text-anchor="middle" class="lbl">Mac / iPad</text><text x="110" y="278" text-anchor="middle" class="sub">no key, no password</text>
+    <rect x="235" y="228" width="150" height="70" rx="10" class="box"/><text x="310" y="258" text-anchor="middle" class="lbl">Tailscale</text><text x="310" y="276" text-anchor="middle" class="sub">WireGuard tunnel</text>
+    <rect x="440" y="222" width="190" height="82" rx="10" class="box rx"/><text x="535" y="250" text-anchor="middle" class="lbl">rex login-server</text><text x="535" y="268" text-anchor="middle" class="sub">runs as root</text><text x="535" y="284" text-anchor="middle" class="sub mono">/etc/rex/accounts.jsonc</text>
+    <rect x="680" y="228" width="110" height="70" rx="10" class="box"/><text x="735" y="258" text-anchor="middle" class="lbl">PAM</text><text x="735" y="276" text-anchor="middle" class="sub">no password asked</text>
+    <rect x="840" y="222" width="200" height="82" rx="10" class="box rx hotr"/><text x="940" y="250" text-anchor="middle" class="lbl">rex server as alice</text><text x="940" y="268" text-anchor="middle" class="sub">started, or reused</text><text x="940" y="284" text-anchor="middle" class="sub">= her personal server</text>
+    <line x1="180" y1="263" x2="235" y2="263" class="wire rx"/><line x1="385" y1="263" x2="440" y2="263" class="wire rx"/><line x1="630" y1="263" x2="680" y2="263" class="wire rx"/><line x1="790" y1="263" x2="840" y2="263" class="wire rx"/>
+
+    <g data-at="0"><rect x="240" y="320" width="300" height="26" rx="6" fill="#16302d"/><text x="390" y="338" text-anchor="middle" class="sub mono" style="fill:var(--teal)">WhoIs → tailscale:alice@example.com</text></g>
+    <g data-at="1"><rect x="420" y="354" width="230" height="26" rx="6" fill="#16302d"/><text x="535" y="372" text-anchor="middle" class="sub mono" style="fill:var(--teal)">principal may use: alice, root</text></g>
+    <g data-at="2"><rect x="670" y="320" width="150" height="26" rx="6" fill="#16302d"/><text x="745" y="338" text-anchor="middle" class="sub mono" style="fill:var(--teal)">account ok ✓</text></g>
+    <g data-at="3"><path d="M635 250 C 700 190, 800 190, 860 226" class="wire rx flow" style="stroke:var(--teal)"/><text x="748" y="196" text-anchor="middle" class="sub" style="fill:var(--teal)">connection handed over</text></g>
+    <text x="540" y="406" text-anchor="middle" class="tiny">Locally, a Unix socket's peer uid (<tspan class="mono">peer:1000</tspan>) plays the same role. Plain HTTP or another VPN can't identify anyone and needs --allow-anonymous.</text>
+  </svg>
+  <div class="controls"><button data-act="prev">◀</button><button data-act="play">❚❚</button><button data-act="next">▶</button><div class="dots"></div><div class="caption"></div></div>
+  </div>
+
+  <!-- ========================= 4. PLANES ========================= -->
+  <h2 id="planes">4 · Two channels in each design</h2>
+  <p>Both split "control" from "terminal bytes". term.hut sends both through one SSH connection. Rex sends both over HTTP: a JSON method API and a WebSocket per block.</p>
+  <div class="stage">
+  <svg viewBox="0 0 1080 360">
+    <defs>
+      <path id="th-ctl" d="M180 110 C 300 110, 330 80, 470 80"/>
+      <path id="th-pty" d="M180 140 C 300 140, 330 200, 470 200"/>
+      <path id="rx-ctl" d="M720 110 C 790 110, 800 90, 880 90"/>
+      <path id="rx-ctl-back" d="M880 120 C 800 120, 790 120, 720 120"/>
+      <path id="rx-dat" d="M880 230 C 800 230, 790 180, 720 160"/>
+    </defs>
+    <text x="24" y="36" class="lane" style="fill:var(--violet)">term.hut: one SSH connection</text>
+    <rect x="40" y="80" width="140" height="90" rx="10" class="box th"/><text x="110" y="120" text-anchor="middle" class="lbl">term.hut</text><text x="110" y="138" text-anchor="middle" class="sub">pooled russh</text>
+    <rect x="190" y="60" width="64" height="180" rx="8" fill="none" stroke="#6d55c9" stroke-dasharray="3 4"/><text x="222" y="256" text-anchor="middle" class="tiny">1 TCP</text>
+    <use href="#th-ctl" class="wire th"/><use href="#th-pty" class="wire th"/>
+    <rect x="470" y="50" width="150" height="62" rx="10" class="box th hot"/><text x="545" y="76" text-anchor="middle" class="lbl">hut-server</text><text x="545" y="94" text-anchor="middle" class="sub">files · git · search · LSP</text>
+    <rect x="470" y="170" width="150" height="62" rx="10" class="box th hot"/><text x="545" y="196" text-anchor="middle" class="lbl">tmux</text><text x="545" y="214" text-anchor="middle" class="sub">shells · agents' TUIs</text>
+    <text x="330" y="66" text-anchor="middle" class="tiny">hut-proto channel</text>
+    <text x="330" y="226" text-anchor="middle" class="tiny">one PTY channel per pane</text>
+    <g><rect x="-14" y="-7" width="28" height="14" rx="3" fill="var(--violet)"/><animateMotion dur="2.6s" repeatCount="indefinite"><mpath href="#th-ctl"/></animateMotion></g>
+    <g><circle r="5" fill="var(--amber)"/><animateMotion dur="1.8s" repeatCount="indefinite"><mpath href="#th-pty"/></animateMotion></g>
+    <text x="330" y="290" text-anchor="middle" class="sub">If hut-server dies, terminals keep working.</text>
+    <text x="330" y="306" text-anchor="middle" class="sub">The editor and tree need it. The shells don't.</text>
+
+    <line x1="660" y1="30" x2="660" y2="330" stroke="#2c2c36"/>
+
+    <text x="690" y="36" class="lane" style="fill:var(--teal)">Rex: control API + data sockets</text>
+    <rect x="880" y="60" width="170" height="200" rx="12" class="box rx hotr"/>
+    <text x="965" y="88" text-anchor="middle" class="lbl">rex server</text>
+    <text x="965" y="110" text-anchor="middle" class="sub">block.* session.* client.*</text>
+    <text x="965" y="126" text-anchor="middle" class="sub">server.* data.* hosts.*</text>
+    <text x="965" y="150" text-anchor="middle" class="sub">self-describing:</text>
+    <text x="965" y="166" text-anchor="middle" class="sub mono">rex api describe …</text>
+    <text x="965" y="190" text-anchor="middle" class="sub">JSON Schema in/out</text>
+    <text x="965" y="238" text-anchor="middle" class="sub mono">/api/data</text>
+    <rect x="690" y="90" width="30" height="90" rx="6" class="box rx"/>
+    <text x="705" y="200" text-anchor="middle" class="tiny">client</text>
+    <use href="#rx-ctl" class="wire rx"/><use href="#rx-ctl-back" class="wire rx dash"/><use href="#rx-dat" class="wire rx"/>
+    <g><rect x="-16" y="-7" width="32" height="14" rx="3" fill="var(--teal)"/><animateMotion dur="2.4s" repeatCount="indefinite"><mpath href="#rx-ctl"/></animateMotion></g>
+    <g><rect x="-13" y="-6" width="26" height="12" rx="3" fill="#3b82f6"/><text y="4" text-anchor="middle" class="tiny mono" style="fill:#fff;font-size:8px">seq</text><animateMotion dur="1.4s" repeatCount="indefinite"><mpath href="#rx-ctl-back"/></animateMotion></g>
+    <g><circle r="5" fill="var(--amber)"/><animateMotion dur="1.6s" repeatCount="indefinite"><mpath href="#rx-dat"/></animateMotion></g>
+    <text x="800" y="76" text-anchor="middle" class="tiny">method call</text>
+    <text x="800" y="140" text-anchor="middle" class="tiny">event stream</text>
+    <text x="800" y="246" text-anchor="middle" class="tiny">terminal stream (ticket)</text>
+    <text x="860" y="290" text-anchor="middle" class="sub">The CLI, Lua scripts, agents and the app all</text>
+    <text x="860" y="306" text-anchor="middle" class="sub">call the same API. The CLI is generated from it.</text>
+  </svg>
+  </div>
+
+  <!-- ========================= 5. CLIENTS ========================= -->
+  <h2 id="clients">5 · Many clients, one layout</h2>
+  <p>Because the layout lives in Rex's server, an agent that runs <code>rex split</code> changes what every attached Mac and iPad shows. term.hut's layout lives in each app.</p>
+  <div class="stage" data-scene="clients">
+  <svg viewBox="0 0 1080 380">
+    <defs>
+      <path id="ag-srv" d="M180 300 C 300 300, 380 220, 450 200"/>
+      <path id="srv-mac" d="M630 170 C 700 120, 760 90, 840 90"/>
+      <path id="srv-ipad" d="M630 210 C 700 260, 760 290, 840 290"/>
+    </defs>
+    <text x="24" y="36" class="lane" style="fill:var(--teal)">Rex</text>
+    <rect x="40" y="262" width="140" height="76" rx="10" class="box"/><text x="110" y="292" text-anchor="middle" class="lbl">agent in a block</text><text x="110" y="312" text-anchor="middle" class="sub mono">rex split</text>
+    <rect x="450" y="120" width="180" height="140" rx="12" class="box rx hotr"/>
+    <text x="540" y="146" text-anchor="middle" class="lbl">rex server</text>
+    <text x="540" y="164" text-anchor="middle" class="sub">session work › tab 1</text>
+    <!-- server layout -->
+    <rect x="480" y="178" width="120" height="66" rx="4" fill="#0f1f1d" stroke="#2a9d8e"/>
+    <rect x="484" y="182" width="112" height="58" rx="2" fill="#173733" data-at="0" data-until="0"/>
+    <g data-at="1"><rect x="484" y="182" width="54" height="58" rx="2" fill="#173733"/><rect x="542" y="182" width="54" height="58" rx="2" fill="#1f4a44"/></g>
+    <use href="#ag-srv" class="wire rx"/><use href="#srv-mac" class="wire rx"/><use href="#srv-ipad" class="wire rx"/>
+    <g data-at="0" data-until="0"><g><rect x="-22" y="-8" width="44" height="16" rx="3" fill="var(--teal)"/><text y="4" text-anchor="middle" class="mono" style="font-size:8.5px;fill:#05211d">split</text><animateMotion dur="1.6s" repeatCount="indefinite"><mpath href="#ag-srv"/></animateMotion></g></g>
+    <g data-at="1" data-until="1">
+      <g><rect x="-26" y="-8" width="52" height="16" rx="3" fill="#3b82f6"/><text y="4" text-anchor="middle" class="mono" style="font-size:8.5px;fill:#fff">event 4128</text><animateMotion dur="1.4s" repeatCount="indefinite"><mpath href="#srv-mac"/></animateMotion></g>
+      <g><rect x="-26" y="-8" width="52" height="16" rx="3" fill="#3b82f6"/><text y="4" text-anchor="middle" class="mono" style="font-size:8.5px;fill:#fff">event 4128</text><animateMotion dur="1.4s" repeatCount="indefinite"><mpath href="#srv-ipad"/></animateMotion></g>
+    </g>
+    <!-- mac -->
+    <rect x="840" y="50" width="200" height="90" rx="10" class="box rx"/><text x="940" y="70" text-anchor="middle" class="sub">Rex for Mac</text>
+    <rect x="858" y="78" width="164" height="52" rx="3" fill="#0f1f1d"/>
+    <rect x="861" y="81" width="158" height="46" rx="2" fill="#173733" data-at="0" data-until="1"/>
+    <g data-at="2"><rect x="861" y="81" width="77" height="46" rx="2" fill="#173733"/><rect x="942" y="81" width="77" height="46" rx="2" fill="#1f4a44"/></g>
+    <!-- ipad -->
+    <rect x="840" y="244" width="200" height="96" rx="12" class="box rx"/><text x="940" y="264" text-anchor="middle" class="sub">Rex for iOS</text>
+    <rect x="858" y="272" width="164" height="56" rx="3" fill="#0f1f1d"/>
+    <rect x="861" y="275" width="158" height="50" rx="2" fill="#173733" data-at="0" data-until="1"/>
+    <g data-at="2"><rect x="861" y="275" width="77" height="50" rx="2" fill="#173733"/><rect x="942" y="275" width="77" height="50" rx="2" fill="#1f4a44"/></g>
+    <text x="540" y="292" text-anchor="middle" class="tiny">Clients can also be targets:</text>
+    <text x="540" y="306" text-anchor="middle" class="tiny mono">rex -C studio actions</text>
+    <text x="540" y="320" text-anchor="middle" class="tiny">(the agent drives the Mac app itself)</text>
+    <text x="540" y="362" text-anchor="middle" class="sub">term.hut: each app owns its panels. tmux windows and agent directories are the shared record; another device rebuilds from them.</text>
+  </svg>
+  <div class="controls"><button data-act="prev">◀</button><button data-act="play">❚❚</button><button data-act="next">▶</button><div class="dots"></div><div class="caption"></div></div>
+  </div>
+
+  <!-- ========================= COMPARE ========================= -->
+  <h2 id="compare">What's the same</h2>
+  <table>
+    <tr><th>Topic</th><th>Both</th></tr>
+    <tr><td>Sessions outlive the app</td><td>Shells and agents keep running when you close the app, and a later client finds them. term.hut does it with tmux + <code>nohup</code>'d agents behind a FIFO; Rex with its server.</td></tr>
+    <tr><td>A resident server on the host</td><td>term.hut installs <code>hut-server</code> (version-locked, SHA-checked, exits after 10 min idle). Rex installs a <code>rex</code> server from distro packages (deb/rpm/apk/FreeBSD/Nix), run per user, shared or behind a login server.</td></tr>
+    <tr><td>Mac + iPad</td><td>Both have a Mac app and an iOS/iPad app that use the same remote hosts.</td></tr>
+    <tr><td>Built for agents</td><td>Each shows agent state across sessions: term.hut in the notch (Claude Code hooks, answer permission prompts), Rex through its Program Status escape (OSC 7501: idle/working/blocked/done/error). Each has a CLI an agent can drive (<code>th</code> / <code>rex</code>), and Rex ships an agent skill installed with <code>rex skill setup</code>.</td></tr>
+    <tr><td>Scriptable</td><td><code>th agent run</code> from cron vs. <code>rex do</code> Lua scripts with <code>rex.on</code> event handlers.</td></tr>
+    <tr><td>Local by default</td><td>Rex listens only on Unix sockets until you add a listener. term.hut's local mode needs no network at all.</td></tr>
+  </table>
+
+  <h2>What's different</h2>
+  <table>
+    <tr><th>Topic</th><th><span class="tag t-th">term.hut</span></th><th><span class="tag t-rx">Rex</span></th></tr>
+    <tr><td>Multiplexer</td><td>tmux (<code>-L hut</code>), one session per project and one window per pane. Without tmux, scrollback only replays.</td><td>Built into the server. It owns the PTYs, parses their output, and keeps the screen + ~64 MiB scrollback per block.</td></tr>
+    <tr><td>Transport</td><td>SSH (russh, pooled, ControlMaster-style). Terminals use PTY channels, and hut-proto runs over another channel.</td><td>HTTP + WebSocket on a Unix socket or network listener. A JSON method API plus <code>/api/data</code> streams opened with one-time tickets.</td></tr>
+    <tr><td>Identity</td><td>SSH keys from <code>~/.ssh</code> and sshd's rules.</td><td>No keys or passwords (yet). Identity comes from the peer uid or Tailscale WhoIs. A root login server maps principals to accounts and opens a PAM session.</td></tr>
+    <tr><td>Encryption</td><td>SSH.</td><td>Delegated to WireGuard (Tailscale), Tailscale Serve HTTPS, your VPN, or an SSH socket forward.</td></tr>
+    <tr><td>Reaching a host</td><td>Any host you can SSH to. hut-server is optional for terminals.</td><td>The host needs Rex installed plus Tailscale, a VPN or an SSH forward. iOS can't use the SSH forward.</td></tr>
+    <tr><td>Where layout lives</td><td>In each app. tmux windows mirror the panes.</td><td>In the server (session → window → pane/floating layer → block). Every client sees it live through numbered events.</td></tr>
+    <tr><td>Reattach</td><td>New SSH connection, then <code>tmux attach</code>, then tmux repaints.</td><td>Snapshot, then replay events after its seq, then open a data stream per block. If a client falls more than 8 MiB of events behind, the server drops it and it starts with a fresh snapshot.</td></tr>
+    <tr><td>Scope</td><td>Terminal <i>plus</i> file tree, CodeMirror + LSP editor, git, review of agent edits, previews, drawings.</td><td>Terminal-first. A "block" is a terminal today, and the server supports block plugins.</td></tr>
+    <tr><td>Config</td><td>Settings UI / JSON.</td><td>Lua <code>init.lua</code>: bindings, key modes, key sequences, custom actions.</td></tr>
+    <tr><td>Stack</td><td>Tauri + WKWebView + xterm.js. Also runs as <code>th web</code> in a browser or container.</td><td>Native Mac app (Sparkle updates). The server can also accept browser WebSockets (<code>--websocket-origin-pattern</code>).</td></tr>
+    <tr><td>Failure isolation</td><td>Shells don't depend on hut-server. A crashed hut-server leaves terminals working.</td><td>Everything runs through the server. Restarting a personal or shared server ends its sessions. Login-server account servers survive upgrades.</td></tr>
+  </table>
+
+  <h2 id="ideas">What term.hut could borrow</h2>
+  <div class="tldr">
+    <div class="card"><h3>Drop tmux by having hut-server own PTYs</h3><p>hut-server is already resident, version-locked and comes back after a disconnect. If it held each PTY with a VT parser (e.g. the <code>vt100</code> / <code>alacritty_terminal</code> crates), a reconnect could send a screen snapshot plus the bytes since then over hut-proto. tmux would no longer be needed, and its install prompt could go. The cost: shells would then depend on hut-server, which today they deliberately don't.</p></div>
+    <div class="card"><h3>Optional Tailscale identity</h3><p>Rex's built-in tsnet node needs no sshd and works from iOS with no keys. term.hut could offer a tailnet listener on hut-server as an alternative to SSH, keeping SSH as the default because it works with every host.</p></div>
+    <div class="card"><h3>Numbered event log for layout</h3><p>Rex's snapshot plus gap-free <code>seq</code> events is a simple way to keep the Mac and iPad on the same layout. term.hut's <code>termhut://pane</code> links already follow a shell across devices. Keeping the layout on the host would let a split on one device show up on the other.</p></div>
+    <div class="card"><h3>A status escape, not only hooks</h3><p>OSC 7501 lets <i>any</i> program report blocked/done, not just agents with hook support. Parsing it next to the OSC 133 handling would feed the notch for builds, deploys and other agents.</p></div>
+  </div>
+
+  <p class="src" style="margin-top:40px">Sources: <code>docs/rex/linux/server-modes.md</code>, <code>remote-access.md</code>, <code>login-server.md</code>, <code>automate/cli.md</code>, <code>automate/server-api.md</code>, <code>reference/api.md</code> (<code>data.connect</code>, <code>session.attach_all</code>), <code>reference/cli.md</code> (<code>rex server run</code>), <code>reference/privacy.md</code>, <code>build/program-status.md</code>; term.hut <code>README.md</code>, <code>PRODUCT.md</code>, <code>docs/remote-server.md</code>, <code>src-tauri/src/ssh.rs</code>. The docs don't describe Rex's terminal wire format (<code>rex.data.terminal.v1</code>), so this page doesn't say whether it sends raw bytes or screen diffs.</p>
+</main>
+
+<script>
+const SCENES = {
+  reattach: [
+    "Attached. Keystrokes and output flow over the live connection.",
+    "The lid closes: the connection drops. Both hosts keep the shell running, in tmux for term.hut and in the rex server for Rex.",
+    "The Mac wakes. term.hut opens a new SSH connection and authenticates with the key again. Rex reconnects, and Tailscale already identifies the caller.",
+    "term.hut runs tmux attach, and tmux redraws the screen as escape codes. Rex fetches a layout snapshot plus the events numbered after it.",
+    "Rex opens a data stream per block with a one-time ticket. The layout was never lost, so nothing needs rebuilding."
+  ],
+  auth: [
+    "SSH: the client signs a challenge with its key. Rex: Tailscale's WhoIs names the caller. Rex never sees a key.",
+    "sshd matches the key in authorized_keys. Rex's login server looks up which accounts that principal may use in accounts.jsonc.",
+    "Both open a PAM session for the account. Rex's PAM policy never asks for a password, the same as SSH with keys.",
+    "Rex starts (or reuses) a server running as that account and hands the connection to it. Its sessions survive login-server restarts."
+  ],
+  clients: [
+    "An agent running inside a block calls `rex split`. That is a call to the server's API, not a keypress sent to the app.",
+    "The server changes the layout it owns and sends event 4128 to every attached client.",
+    "The Mac and the iPad apply the same event and show the same split. No client holds a copy of the layout that could disagree."
+  ]
+};
+document.querySelectorAll('.stage[data-scene]').forEach(stage=>{
+  const caps = SCENES[stage.dataset.scene], n = caps.length;
+  const svg = stage.querySelector('svg'), cap = stage.querySelector('.caption'), dots = stage.querySelector('.dots');
+  const playBtn = stage.querySelector('[data-act=play]');
+  dots.innerHTML = caps.map(()=>'<i></i>').join('');
+  let step = 0, playing = !matchMedia('(prefers-reduced-motion: reduce)').matches, timer;
+  function render(){
+    svg.querySelectorAll('[data-at]').forEach(el=>{
+      const a = +el.dataset.at, u = el.dataset.until===undefined ? Infinity : +el.dataset.until;
+      el.style.opacity = (step>=a && step<=u) ? 1 : 0;
+    });
+    cap.textContent = caps[step];
+    [...dots.children].forEach((d,i)=>d.classList.toggle('on', i===step));
+    playBtn.textContent = playing ? '❚❚' : '▶︎ play';
+  }
+  function tick(){ step = (step+1)%n; render(); }
+  function sched(){ clearInterval(timer); if(playing) timer = setInterval(tick, 3800); }
+  stage.querySelector('[data-act=next]').onclick=()=>{ step=(step+1)%n; render(); sched(); };
+  stage.querySelector('[data-act=prev]').onclick=()=>{ step=(step-1+n)%n; render(); sched(); };
+  playBtn.onclick=()=>{ playing=!playing; render(); sched(); };
+  render(); sched();
+});
+</script>
+</body>
+</html>
