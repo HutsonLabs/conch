@@ -993,6 +993,10 @@ mod tests {
         ),
         ("update_check", "swaps the .app; update.js and the settings section gate on __TAURI__"),
         (
+            "omarchy_theme",
+            "THIS Linux desktop's Omarchy palette, for its native window; a browser keeps its own theme (omarchyTheme.js ignores a failed invoke)",
+        ),
+        (
             "ios_window_controls",
             "where THIS iPad's native window controls sit, read from its WKWebView; a browser has none to dodge",
         ),
