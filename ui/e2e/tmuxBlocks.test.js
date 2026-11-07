@@ -34,7 +34,8 @@ async function boot() {
       socket: "hut", too_old: false, install_hint: "" }));
     b.on("tmux_list", () => "");
     b.on("tmux_capture", () => CAPTURE);
-  });
+    // Holders are the default since #50; this suite is about a tmux pane.
+  }, [() => localStorage.setItem("termhut.ui.v1", JSON.stringify({ settings: { "terminal.backend": "tmux" } }))]);
   ui.page.setDefaultTimeout(5000);
   await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
   const [spawn] = ui.backend.callsOf("pty_spawn");
