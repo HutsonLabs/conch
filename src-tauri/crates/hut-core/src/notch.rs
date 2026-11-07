@@ -486,8 +486,8 @@ fn link_hook(home: &Path, exe: &Path) -> Result<(), CoreError> {
 }
 
 /// `link` pointed at `exe`, swapped in atomically when it points elsewhere
-/// (the hook's, and osc_tap's LINK).
-pub(crate) fn swap_link(link: &Path, exe: &Path) -> Result<(), CoreError> {
+/// (the hook's, osc_tap's LINK, and hut-server's `th`).
+pub fn swap_link(link: &Path, exe: &Path) -> Result<(), CoreError> {
     if std::fs::read_link(link).is_ok_and(|t| t == exe) {
         return Ok(());
     }

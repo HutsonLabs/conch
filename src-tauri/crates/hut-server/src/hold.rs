@@ -464,6 +464,7 @@ fn spawn_shell(args: &HoldArgs) -> std::io::Result<(File, std::process::Child, V
         .env("TERM_PROGRAM", "term.hut")
         .env("HUT_PANE", &args.pane)
         .envs(args.env.iter().map(|(k, v)| (k, v)))
+        .env("PATH", shell_path(&args.env))
         .stdin(Stdio::from(slave.try_clone()?))
         .stdout(Stdio::from(slave.try_clone()?))
         .stderr(Stdio::from(slave));
@@ -485,6 +486,25 @@ fn spawn_shell(args: &HoldArgs) -> std::io::Result<(File, std::process::Child, V
     drop(cmd);
     let argv = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     Ok((File::from(master), child, argv))
+}
+
+/// The shell's PATH: `$HOME/.term-hut/bin` (where the daemon links `th`,
+/// ctl.rs) in front of the one it would have had, `env`'s over ours, unless
+/// it is on it already. A login shell's profile may still rebuild PATH.
+fn shell_path(env: &[(OsString, OsString)]) -> OsString {
+    let get = |k: &str| env.iter().rev().find(|(ek, _)| ek == k).map(|(_, v)| v.clone()).or_else(|| std::env::var_os(k));
+    let path = get("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
+    let Some(home) = get("HOME").filter(|h| !h.is_empty()) else { return path };
+    let bin = std::path::Path::new(&home).join(".term-hut/bin");
+    if std::env::split_paths(&path).any(|p| p == bin) {
+        return path;
+    }
+    let mut out = bin.into_os_string();
+    if !path.is_empty() {
+        out.push(":");
+        out.push(&path);
+    }
+    out
 }
 
 /// Read the PTY until it closes: number, keep, parse and push every byte.

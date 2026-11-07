@@ -312,3 +312,112 @@ fn ctl_refuses_a_peer_of_another_uid() {
     });
     assert!(text.contains("hello-uid"), "{text}");
 }
+
+// --- `th` on the host: the link and PATH (#59b) ------------------------------------
+
+/// `~/.term-hut/bin/th` in `home`.
+fn th_link(home: &Home) -> PathBuf {
+    home.path().join(ctl::TH_LINK)
+}
+
+/// `~/.term-hut/bin/th <args>` in `home`, as pane `caller`.
+fn linked_th(home: &Home, caller: Option<&str>, args: &[&str]) -> Command {
+    let mut cmd = home.command_of(&th_link(home));
+    cmd.args(args).env_remove("HUT_PANE");
+    if let Some(p) = caller {
+        cmd.env("HUT_PANE", p);
+    }
+    cmd
+}
+
+/// Wait until the link points at `bin`.
+fn links_to(home: &Home, bin: &std::path::Path) -> bool {
+    let mut last = None;
+    let ok = wait_until(WAIT, || {
+        last = std::fs::read_link(th_link(home)).ok();
+        last.as_deref() == Some(bin)
+    });
+    if !ok {
+        eprintln!("th links to {last:?}, not {}", bin.display());
+    }
+    ok
+}
+
+#[test]
+fn ctl_the_daemon_links_th_and_th_works_through_the_link() {
+    let home = Home::new();
+    let h = Holders::of(&home);
+    h.spawn(&home, CALLER, "echo hello-link; exec sleep 30");
+    let _c = Client::connect_as(&home, "ws", "aa", 1);
+    assert!(links_to(&home, std::path::Path::new(BIN)));
+    let mut last = String::new();
+    let ok = wait_until(WAIT, || {
+        let o = run(linked_th(&home, Some(CALLER), &["read"]));
+        last = format!("{}{}", stdout(&o), stderr(&o));
+        last.contains("hello-link")
+    });
+    assert!(ok, "th read through the link: {last}");
+}
+
+#[test]
+fn ctl_the_th_link_follows_the_daemon_binary() {
+    let home = Home::new();
+    // A link left at a binary since pruned.
+    let link = th_link(&home);
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(home.path().join(".hut_server/hut-server-stable-0.0.1"), &link).unwrap();
+    let _c = Client::connect_as(&home, "ws", "aa", 1);
+    assert!(links_to(&home, std::path::Path::new(BIN)), "re-pointed at the running daemon's binary");
+
+    // Another version's daemon starts: the link follows it.
+    let other = home.scratch("bin").join("hut-server-stable-99.0.0");
+    std::fs::copy(BIN, &other).unwrap();
+    let p = home.run_paths("other");
+    let mut cmd = home.command_of(&other);
+    cmd.arg("run")
+        .arg("--log-file")
+        .arg(&p.log_file)
+        .arg("--pid-file")
+        .arg(&p.pid_file)
+        .arg("--stdin-socket")
+        .arg(&p.stdin_socket)
+        .arg("--stdout-socket")
+        .arg(&p.stdout_socket)
+        .arg("--stderr-socket")
+        .arg(&p.stderr_socket)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut child = cmd.spawn().unwrap();
+    let ok = links_to(&home, &other);
+    unsafe { libc::kill(child.id() as i32, libc::SIGKILL) };
+    let _ = child.wait();
+    assert!(ok, "re-pointed at the newer daemon's binary");
+}
+
+#[test]
+fn ctl_th_help_lists_only_the_pane_verbs() {
+    let home = Home::new();
+    let _c = Client::connect_as(&home, "ws", "aa", 1);
+    assert!(links_to(&home, std::path::Path::new(BIN)));
+    for cmd in [th(&home, None, &["--help"]), linked_th(&home, None, &["--help"])] {
+        let o = run(cmd);
+        assert!(o.status.success(), "{}", stderr(&o));
+        let help = stdout(&o);
+        for verb in ["split", "send", "read", "wait"] {
+            assert!(help.contains(&format!("  {verb} ")), "{verb} missing:\n{help}");
+        }
+        for app in ["web", "sessions", "install-cli", "remote", "agent", "hold", "proxy", "attach", "run"] {
+            assert!(!help.contains(&format!("  {app} ")), "{app} listed:\n{help}");
+        }
+    }
+}
+
+#[test]
+fn ctl_holder_shells_have_th_on_path() {
+    let home = Home::new();
+    let h = Holders::of(&home);
+    h.spawn(&home, CALLER, "echo \"P=$PATH\"; exec sleep 30");
+    let want = format!("P={}:", home.path().join(".term-hut/bin").display());
+    assert!(shows(&home, CALLER, &want));
+}

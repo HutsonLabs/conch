@@ -49,7 +49,10 @@
 // or `{"error", "exit"}`, `exit` being the status `th` exits with.
 //
 // The CLI (`main_from`) is `hut-server th …`, and `th …` itself when the
-// binary is run under that name (a `th` link to it); the app's own `th`
+// binary is run under that name: every daemon keeps `~/.term-hut/bin/th`
+// pointing at itself (`link_th`), and holders put that dir first on their
+// shells' PATH (hold.rs), so an agent in a pane on the host just runs
+// `th`. Its help lists these verbs and nothing else. The app's own `th`
 // forwards these verbs here, so on the Mac they work the same against its
 // holders. Exit statuses: 0 done (wait: matched), 1 wait timed out, 2 usage
 // (no pane, a bad regex), 3 failed (refused, the layout said no, a holder
@@ -80,6 +83,10 @@ pub const SPLIT: &str = "pane.split";
 pub const SEND: &str = "pane.send";
 pub const READ: &str = "term.read";
 pub const WAIT: &str = "term.wait";
+
+/// The link, under $HOME, every daemon points at its own binary, so `th` is
+/// at a fixed place on the host; hold puts its dir on each shell's PATH.
+pub const TH_LINK: &str = ".term-hut/bin/th";
 
 pub const EXIT_TIMED_OUT: i32 = 1;
 pub const EXIT_USAGE: i32 = 2;
@@ -539,6 +546,7 @@ fn connect_live(dir: &Path) -> Option<UnixStream> {
 /// socket's path, to remove on the way out; `None` (logged) if it couldn't
 /// be bound, which costs only `th`'s pushes.
 pub fn serve_daemon(layout: impl Fn(&Value) -> Result<Value, String> + Send + Sync + 'static) -> Option<PathBuf> {
+    link_th();
     let holders = holders::holders_dir();
     let dir = ctl_dir(&holders);
     let prepared = match &holders.fallback_root {
@@ -563,6 +571,19 @@ pub fn serve_daemon(layout: impl Fn(&Value) -> Result<Value, String> + Send + Sy
             log(Level::Warn, format_args!("ctl.sock: {}: {e}", path.display()));
             None
         }
+    }
+}
+
+/// Point [`TH_LINK`] at this daemon's own binary, as the notch points
+/// `hut-hook` (hut_core::notch::swap_link: an atomic replace, nothing done
+/// when it already points here). Every daemon start does it, so the newest
+/// daemon to start owns the link, and one left at a binary a later install
+/// pruned (#41 keeps only the current, previous and live holders' versions)
+/// is re-pointed by the next start.
+fn link_th() {
+    let (Some(home), Ok(exe)) = (std::env::home_dir(), std::env::current_exe()) else { return };
+    if let Err(e) = hut_core::notch::swap_link(&home.join(TH_LINK), &exe) {
+        log(Level::Warn, format_args!("th link: {e}"));
     }
 }
 
