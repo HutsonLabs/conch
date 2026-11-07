@@ -2834,6 +2834,12 @@ pub fn run() {
     if std::env::args().nth(1).as_deref() == Some("hook") {
         std::process::exit(notch::hook_main());
     }
+    // Omarchy's menu row (term_window.rs MENU_ENTRY): make term.hut the
+    // default terminal and exit, no app.
+    #[cfg(target_os = "linux")]
+    if std::env::args().nth(1).as_deref() == Some(term_window::SET_DEFAULT_ARG) {
+        std::process::exit(term_window::set_default_main());
+    }
     // A local pane's shell holder (holders.rs), run from the copy of this
     // binary in ~/.term-hut/bin: it lives as long as its shell, so no more of
     // the app than hut_server::hold.
@@ -3024,6 +3030,11 @@ pub fn run() {
             config::watch(app.handle());
             #[cfg(target_os = "linux")]
             omarchy::watch(app.handle());
+            // term.hut in Omarchy's Setup > Defaults > Terminal (once).
+            #[cfg(target_os = "linux")]
+            if let Some(home) = std::env::var_os("HOME") {
+                term_window::register_menu(std::path::Path::new(&home));
+            }
             app.manage(ssh::SshManager::default());
             app.manage(ports::PortForwards::default());
             // SSH workspaces' hut-server sessions, made by their first command.

@@ -101,6 +101,121 @@ pub fn title(l: &Launch) -> String {
         .unwrap_or_else(|| "term.hut".into())
 }
 
+/// The desktop entry xdg-terminal-exec runs (packaging/linux).
+pub const DESKTOP_ID: &str = "term.hut-terminal.desktop";
+/// The flag that makes term.hut the default terminal and exits: what the
+/// Omarchy menu row (MENU_ENTRY) runs.
+pub const SET_DEFAULT_ARG: &str = "--set-default-terminal";
+
+/// `~/.config/xdg-terminals.list` with term.hut first: what Omarchy's own
+/// omarchy-default-terminal writes for its four, except that the terminals
+/// already listed stay behind it as fallbacks.
+pub fn default_list(current: Option<&str>) -> String {
+    let mut out = String::from(
+        "# Terminal emulator preference order for xdg-terminal-exec\n\
+         # The first found and valid terminal will be used\n",
+    );
+    out.push_str(DESKTOP_ID);
+    out.push('\n');
+    for line in current.unwrap_or("").lines().map(str::trim) {
+        if !line.is_empty() && !line.starts_with('#') && line != DESKTOP_ID {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Make term.hut the default terminal for `home`.
+pub fn set_default(home: &Path) -> std::io::Result<()> {
+    let dir = home.join(".config");
+    std::fs::create_dir_all(&dir)?;
+    let list = dir.join("xdg-terminals.list");
+    let next = default_list(std::fs::read_to_string(&list).ok().as_deref());
+    let tmp = dir.join("xdg-terminals.list.term-hut");
+    std::fs::write(&tmp, next)?;
+    std::fs::rename(tmp, list)
+}
+
+/// Omarchy's Setup > Defaults > Terminal row for term.hut, beside its
+/// Alacritty, Foot, Ghostty and Kitty: same shape as theirs
+/// (default/omarchy/omarchy-menu.jsonc), checked when term.hut is what
+/// omarchy-default-terminal reports.
+pub const MENU_ID: &str = "setup.default.terminal.termhut";
+const MENU_ENTRY: &str = r#"  "setup.default.terminal.termhut": {"icon":"\u{f120}","label":"term.hut","checked":"[[ \"$(omarchy-default-terminal)\" == \"term.hut-terminal.desktop\" ]]","action":"term-hut --set-default-terminal"},"#;
+
+/// `~/.config/omarchy/extensions/omarchy-menu.jsonc` (Omarchy's user overlay
+/// on its menu, merged by id) with term.hut's row, or None when it already
+/// has one or can't safely take it. The row goes right after the top-level
+/// `{` line — the overlay's JSONC allows the trailing comma — so the file's
+/// own entries and comments are untouched. A file whose `{` isn't on a line
+/// of its own is left alone rather than risked: Omarchy drops every user
+/// entry when the overlay fails to parse.
+pub fn menu_with_entry(current: Option<&str>) -> Option<String> {
+    let entry = MENU_ENTRY.replace("\\u{f120}", "\u{f120}");
+    let Some(text) = current else {
+        return Some(format!(
+            "{{\n  // term.hut: its row under Setup > Defaults > Terminal.\n{entry}\n}}\n"
+        ));
+    };
+    if text.contains(MENU_ID) {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len() + entry.len() + 1);
+    let mut done = false;
+    for line in text.split_inclusive('\n') {
+        out.push_str(line);
+        if !done && line.trim() == "{" {
+            if !line.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(&entry);
+            out.push('\n');
+            done = true;
+        }
+    }
+    done.then_some(out)
+}
+
+/// Add term.hut's row to Omarchy's menu, once, when this is Omarchy (its
+/// config dir exists). Omarchy watches the file, so the row appears at once.
+pub fn register_menu(home: &Path) {
+    let omarchy = home.join(".config/omarchy");
+    if !omarchy.is_dir() {
+        return;
+    }
+    let ext = omarchy.join("extensions");
+    let path = ext.join("omarchy-menu.jsonc");
+    let current = std::fs::read_to_string(&path).ok();
+    if let Some(next) = menu_with_entry(current.as_deref()) {
+        let _ = std::fs::create_dir_all(&ext);
+        let tmp = ext.join("omarchy-menu.jsonc.term-hut");
+        if std::fs::write(&tmp, next).is_ok() {
+            let _ = std::fs::rename(tmp, path);
+        }
+    }
+}
+
+/// `term-hut --set-default-terminal`: the menu row's action. Says so the
+/// way Omarchy's own default switch does, with a notification.
+#[cfg(target_os = "linux")]
+pub fn set_default_main() -> i32 {
+    let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else {
+        eprintln!("term-hut: no HOME");
+        return 1;
+    };
+    register_menu(&home);
+    if let Err(e) = set_default(&home) {
+        eprintln!("term-hut: can't write ~/.config/xdg-terminals.list: {e}");
+        return 1;
+    }
+    let _ = std::process::Command::new("omarchy-notification-send")
+        .args(["-g", "\u{f120}", "term.hut is now the default terminal"])
+        .status();
+    println!("term.hut is now the default terminal ({DESKTOP_ID})");
+    0
+}
+
 /// The lowest `term-<n>` not in use.
 fn next_label<'a>(labels: impl Iterator<Item = &'a str>) -> String {
     let used: std::collections::HashSet<u32> = labels
@@ -266,6 +381,71 @@ mod tests {
         .unwrap();
         assert_eq!(l.dir, None, "a missing directory falls back to HOME");
         assert_eq!(l.app_id, None);
+    }
+
+    #[test]
+    fn default_list_puts_term_hut_first_and_keeps_the_rest() {
+        let fresh = default_list(None);
+        assert_eq!(
+            fresh
+                .lines()
+                .filter(|l| !l.starts_with('#'))
+                .collect::<Vec<_>>(),
+            [DESKTOP_ID]
+        );
+        let omarchys = "# Terminal emulator preference order for xdg-terminal-exec\n# The first found and valid terminal will be used\ncom.mitchellh.ghostty.desktop\n";
+        let next = default_list(Some(omarchys));
+        assert_eq!(
+            next.lines()
+                .filter(|l| !l.starts_with('#'))
+                .collect::<Vec<_>>(),
+            [DESKTOP_ID, "com.mitchellh.ghostty.desktop"]
+        );
+        assert_eq!(default_list(Some(&next)), next, "idempotent");
+    }
+
+    #[test]
+    fn menu_row_goes_in_once_without_touching_the_rest() {
+        let fresh = menu_with_entry(None).unwrap();
+        assert!(fresh.starts_with("{\n") && fresh.contains(MENU_ID) && fresh.ends_with("}\n"));
+        assert!(
+            fresh.contains('\u{f120}'),
+            "the glyph itself, not an escape"
+        );
+        assert!(fresh.contains(r#""action":"term-hut --set-default-terminal""#));
+        assert_eq!(menu_with_entry(Some(&fresh)), None, "already there");
+        // Omarchy's sample overlay: comments only.
+        let sample =
+            "{\n  // Add your own entries here.\n  // \"my.entry\": {\"label\":\"x\"},\n}\n";
+        let next = menu_with_entry(Some(sample)).unwrap();
+        assert!(next.starts_with("{\n  \"setup.default.terminal.termhut\""));
+        assert!(next.ends_with(
+            "  // Add your own entries here.\n  // \"my.entry\": {\"label\":\"x\"},\n}\n"
+        ));
+        // A one-line object isn't risked.
+        assert_eq!(menu_with_entry(Some("{ \"a\": {\"label\":\"x\"} }")), None);
+    }
+
+    #[test]
+    fn register_and_set_default_on_disk() {
+        let home = std::env::temp_dir().join(format!("termhut-default-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        register_menu(&home);
+        assert!(
+            !home.join(".config/omarchy/extensions").exists(),
+            "not Omarchy: nothing written"
+        );
+        std::fs::create_dir_all(home.join(".config/omarchy")).unwrap();
+        register_menu(&home);
+        register_menu(&home);
+        let menu =
+            std::fs::read_to_string(home.join(".config/omarchy/extensions/omarchy-menu.jsonc"))
+                .unwrap();
+        assert_eq!(menu.matches(MENU_ID).count(), 1);
+        set_default(&home).unwrap();
+        let list = std::fs::read_to_string(home.join(".config/xdg-terminals.list")).unwrap();
+        assert!(list.contains(DESKTOP_ID));
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
