@@ -1370,7 +1370,11 @@ mod tests {
         };
 
         // At its prompt: the shell is the foreground program, so the panel
-        // can call it idle; and it says when it last printed.
+        // can call it idle; and it says when it last printed. Read once the
+        // prompt is on screen: before that the name may still be a
+        // launcher's (macOS's /bin/sh is `sh` until it execs bash).
+        let (att, painted, ended) = attach(&dir, &rec);
+        until("the prompt", || screen_of(&painted.lock().unwrap()).contains("$ "));
         let at_prompt = row(&|r| r.command.is_some());
         assert_eq!((at_prompt.session.as_str(), at_prompt.project.as_str()), ("hut_idle", "proj"));
         let shell = at_prompt.command.clone().unwrap();
@@ -1379,7 +1383,6 @@ mod tests {
         assert_eq!(at_prompt.pid, Some(rec.shell_pid));
 
         // Running something: that program, so it is not idle.
-        let (att, _painted, ended) = attach(&dir, &rec);
         att.write(b"sleep 30\n").unwrap();
         row(&|r| r.command.as_deref() == Some("sleep"));
         // And back at the prompt once it ends (^C, so no sleep outlives the

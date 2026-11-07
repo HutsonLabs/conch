@@ -436,6 +436,22 @@ fn start(args: HoldArgs) -> std::io::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// The signals a shell starts with at their default disposition (see
+/// `spawn_shell`); std already resets SIGPIPE and the mask.
+const SHELL_DEFAULT_SIGNALS: [libc::c_int; 11] = [
+    libc::SIGHUP,
+    libc::SIGINT,
+    libc::SIGQUIT,
+    libc::SIGTERM,
+    libc::SIGTSTP,
+    libc::SIGTTIN,
+    libc::SIGTTOU,
+    libc::SIGCHLD,
+    libc::SIGWINCH,
+    libc::SIGUSR1,
+    libc::SIGUSR2,
+];
+
 /// Open a PTY of the requested size and start the shell on it, in its own
 /// session with the PTY as its controlling terminal. Returns the master,
 /// the child and the argv it runs.
@@ -476,6 +492,13 @@ fn spawn_shell(args: &HoldArgs) -> std::io::Result<(File, std::process::Child, V
             // stdin is the slave by now: make it our controlling terminal.
             if libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
                 return Err(std::io::Error::last_os_error());
+            }
+            // Default signal handling, whatever whoever started the holder
+            // ignored (a script's background job ignores SIGINT and SIGQUIT,
+            // nohup SIGHUP): an ignore survives exec, and in the shell it
+            // would leave ^C, ^\ and a pane's stop (SIGHUP) reaching nothing.
+            for sig in SHELL_DEFAULT_SIGNALS {
+                libc::signal(sig, libc::SIG_DFL);
             }
             Ok(())
         });

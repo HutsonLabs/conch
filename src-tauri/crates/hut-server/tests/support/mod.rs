@@ -174,7 +174,7 @@ impl Home {
 
     /// Start `hut-server run` directly, stdio null.
     pub fn spawn_run(&self, p: &RunPaths) -> Child {
-        self.run_command(p).spawn().expect("spawn hut-server run")
+        self.run_command(p).spawn_locked().expect("spawn hut-server run")
     }
 
     /// The command `spawn_run` runs, to adjust before spawning.
@@ -293,7 +293,7 @@ fn ps(pid: u32) -> Option<(String, String)> {
 /// State and command line for a pid, or `None` if there is no such process.
 #[cfg(not(target_os = "linux"))]
 fn ps(pid: u32) -> Option<(String, String)> {
-    let out = Command::new("ps").args(["-o", "stat=", "-o", "command=", "-p", &pid.to_string()]).output().ok()?;
+    let out = Command::new("ps").args(["-o", "stat=", "-o", "command=", "-p", &pid.to_string()]).output_locked().ok()?;
     let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if !out.status.success() || line.is_empty() {
         return None;
@@ -322,6 +322,35 @@ pub fn signal(pid: u32, sig: i32) {
 }
 
 /// Wait for a child to exit, killing it if it hasn't by `timeout`.
+/// Starts every child a test binary that uses this module starts.
+///
+/// On macOS, std makes a child's stdio pipes with `pipe()` and only then
+/// marks them close-on-exec, so a child that another test thread starts in
+/// between inherits those pipe ends. A proxy's stdin write end kept that way
+/// in some long-lived process (another test's daemon, say) means closing
+/// ours is no EOF, and the proxy runs on until that process exits
+/// (`closing_stdin_ends_the_proxy_without_claiming_the_server_died`, once
+/// in a few thousand runs under load). One lock around every spawn closes
+/// the window: no fork happens while any pipe is still inheritable.
+pub trait SpawnLocked {
+    fn spawn_locked(&mut self) -> std::io::Result<Child>;
+    /// `output`, spawned under the same lock and waited on outside it.
+    fn output_locked(&mut self) -> std::io::Result<std::process::Output>;
+}
+
+static SPAWN: Mutex<()> = Mutex::new(());
+
+impl SpawnLocked for Command {
+    fn spawn_locked(&mut self) -> std::io::Result<Child> {
+        let _held = SPAWN.lock().unwrap_or_else(|e| e.into_inner());
+        self.spawn()
+    }
+
+    fn output_locked(&mut self) -> std::io::Result<std::process::Output> {
+        self.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn_locked()?.wait_with_output()
+    }
+}
+
 pub fn wait_child(child: &mut Child, timeout: Duration) -> Option<ExitStatus> {
     let deadline = Instant::now() + timeout;
     loop {
@@ -366,7 +395,7 @@ pub fn mode(path: &Path) -> u32 {
 
 /// The pid of an exited process, for stale pid files.
 pub fn dead_pid() -> u32 {
-    let mut c = Command::new("true").spawn().unwrap();
+    let mut c = Command::new("true").spawn_locked().unwrap();
     let pid = c.id();
     c.wait().unwrap();
     pid
@@ -561,7 +590,7 @@ impl Proxy {
     /// stdio wired to a `Link`.
     pub fn from_command(mut cmd: Command) -> Self {
         let mut child =
-            cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("spawn proxy");
+            cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn_locked().expect("spawn proxy");
         let stdin: ChildStdin = child.stdin.take().unwrap();
         let link = Link::new(stdin, child.stdout.take().unwrap(), child.stderr.take().unwrap());
         Self { child, link }
@@ -787,7 +816,7 @@ pub fn seed_repo(dir: &Path) {
     let out = Command::new("/bin/sh")
         .arg(repo_root().join("docker/sshd-test/seed-repo.sh"))
         .arg(dir)
-        .output()
+        .output_locked()
         .expect("run seed-repo.sh");
     assert!(out.status.success(), "seed-repo.sh failed: {}", String::from_utf8_lossy(&out.stderr));
 }
@@ -802,7 +831,7 @@ pub fn sh(dir: &Path, script: &str) -> String {
         .env("GIT_AUTHOR_EMAIL", "t@hut.test")
         .env("GIT_COMMITTER_NAME", "t")
         .env("GIT_COMMITTER_EMAIL", "t@hut.test")
-        .output()
+        .output_locked()
         .expect("spawn sh");
     assert!(out.status.success(), "sh failed: {script}\n{}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8_lossy(&out.stdout).into_owned()

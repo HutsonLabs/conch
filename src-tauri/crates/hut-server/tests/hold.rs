@@ -454,3 +454,43 @@ fn hold_answers_the_program_status_query() {
     c.send(Request::Attach { from_seq: 0 });
     c.output_until("033   ]   7   5   0   1   ;   ?");
 }
+
+/// A holder started by something that ignores SIGINT (a script's
+/// background job, say) still gives its shell default signal handling, as
+/// a terminal must: else ^C reaches nothing the shell runs. The ignore is
+/// set with `trap '' INT` and survives the `exec` into the holder.
+#[test]
+fn hold_gives_the_shell_default_signals_whatever_its_starter_ignored() {
+    let s = scratch();
+    let o = opts(&s, "p1", "printf up; read x; kill -INT $$; exit 7");
+    let mut starter = std::process::Command::new("/bin/sh")
+        .args(["-c", "trap '' INT; exec \"$0\" \"$@\"", BIN])
+        .args(o.args(&s.dir))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rec = None;
+    wait_for("the holder", || {
+        rec = s.dir.lookup("p1").ok().flatten().filter(|r| r.socket.exists());
+        rec.is_some()
+    });
+    let h = Held { rec: rec.unwrap(), dir: s.dir.clone() };
+    std::thread::spawn(move || starter.wait());
+    let mut c = Client::connect(&h.rec);
+    c.send(Request::Attach { from_seq: 0 });
+    c.output_until("up");
+    c.send(Request::Write { bytes: b"go\n".to_vec() });
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match c.rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(Reply::Exited { status }) => {
+                assert_eq!(status, 128 + libc::SIGINT, "the shell's SIGINT is not ignored");
+                break;
+            }
+            Ok(Reply::Output { .. }) => {}
+            other => panic!("expected Exited, got {other:?}"),
+        }
+    }
+}

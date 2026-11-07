@@ -189,7 +189,7 @@ fn a_fresh_connect_cleans_up_a_stale_pid_file_and_orphan_sockets() {
 #[test]
 fn a_pid_file_naming_an_unrelated_process_is_not_the_daemon() {
     let home = Home::new();
-    let mut bystander = Command::new("sleep").arg("30").spawn().unwrap();
+    let mut bystander = Command::new("sleep").arg("30").spawn_locked().unwrap();
     std::fs::create_dir_all(home.state_dir("ws")).unwrap();
     std::fs::write(home.pid_file("ws"), bystander.id().to_string()).unwrap();
 
@@ -404,7 +404,7 @@ fn reconnect_works(home: &Home, id: &str, what: &str) {
 
 /// Every `hut-server run` process for this home's `id`.
 fn daemons(home: &Home, id: &str) -> Vec<u32> {
-    let out = Command::new("pgrep").arg("-f").arg(home.pid_file(id)).output().expect("pgrep");
+    let out = Command::new("pgrep").arg("-f").arg(home.pid_file(id)).output_locked().expect("pgrep");
     String::from_utf8_lossy(&out.stdout).split_whitespace().filter_map(|p| p.parse().ok()).filter(|p| pid_alive(*p)).collect()
 }
 
@@ -454,7 +454,7 @@ fn a_daemon_stalled_right_after_locking_can_be_replaced() {
     let p = home.proxy_paths("ws");
     let mut cmd = home.run_command(&p);
     cmd.env("HUT_SERVER_FAULT", "hang@locked");
-    let mut stalled = cmd.spawn().unwrap();
+    let mut stalled = cmd.spawn_locked().unwrap();
     assert!(
         wait_until(WAIT, || read_pid(&p.pid_file) == Some(stalled.id())),
         "the pid is in the file as soon as it is locked"
@@ -487,7 +487,7 @@ fn a_displaced_proxy_exits_even_with_its_relays_blocked() {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .spawn_locked()
         .unwrap();
     // Its stdout is never read; its stderr is, so only stdout jams.
     let _unread = a.stdout.take().unwrap();
