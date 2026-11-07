@@ -42,12 +42,13 @@ fn client(host: &FakeHost, caps: &[&str]) -> (Arc<RemoteClient>, Events) {
 
 /// The app's own `Hello` asks for every capability hut-server serves, in the
 /// app's order, and no `pty`: the server's terminal capability served only
-/// paired devices and went with them (coordinator decision 2026-09-26); an
-/// SSH workspace's terminals keep their own SSH channel.
+/// paired devices and went with them (coordinator decision 2026-09-26). It
+/// asks for `term`, which carries holder panes only (#48); a tmux pane keeps
+/// its own SSH channel.
 #[test]
 fn the_apps_hello_asks_for_every_served_cap_and_no_pty() {
     let caps = hut_client::ClientConfig::new("ws").hello.caps;
-    assert_eq!(caps, ["fs", "search", "git", "watch", "lsp", "agents"]);
+    assert_eq!(caps, ["fs", "search", "git", "watch", "lsp", "agents", "term"]);
 }
 
 #[tokio::test(start_paused = true)]

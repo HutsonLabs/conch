@@ -98,8 +98,10 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::transport::{Attempt, BoxFuture, ByteStream, Connection, StatusSink, Transport};
 
-/// Every cap the app can use, in the order it prefers them.
-const APP_CAPS: [&str; 6] = ["fs", "search", "git", "watch", "lsp", "agents"];
+/// Every cap the app can use, in the order it prefers them. `term` carries
+/// holder panes only (src-tauri/src/remote/term.rs): a tmux pane keeps its
+/// own SSH channel whatever is negotiated.
+const APP_CAPS: [&str; 7] = ["fs", "search", "git", "watch", "lsp", "agents", "term"];
 
 /// Default `ClientConfig::request_timeout`: how long a request may go
 /// unanswered on a live link before its caller gets a `TimedOut` (#4). The

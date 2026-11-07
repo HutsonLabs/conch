@@ -13,13 +13,17 @@
 // language servers and agents (the legacy SFTP/exec arms are gone, Phase 8).
 // `wake` retries those sessions when the Mac wakes or its network changes.
 // `holders` holds a host's panes in shell holders over the workspace's own
-// SSH connection (Route::SshTerminal), installing hut-server for them.
+// SSH connection (Route::SshTerminal), installing hut-server for them, and
+// `term` shows each one over the session's `term` cap while it has one,
+// falling back to the pane's own attach channel (#48).
 
 pub mod doctor;
 #[cfg(desktop)]
 pub mod holders;
 pub mod install;
 pub mod session;
+#[cfg(desktop)]
+pub mod term;
 pub mod transport;
 pub mod wake;
 

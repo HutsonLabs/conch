@@ -175,9 +175,11 @@ impl SshConn {
     }
 }
 
-// A live remote terminal: the writable half of a russh PTY channel. The
-// readable half is consumed by a background task (see `spawn_pty`) that mirrors
-// the local PTY's `pty://output` / `pty://exit` events.
+// A live remote terminal: the writable half of a russh PTY channel, or a
+// holder pane (remote::term, over the workspace's session or such a
+// channel). The readable half is consumed by a background task (see
+// `pty_channel`) that mirrors the local PTY's `pty://output` /
+// `pty://exit` events.
 //
 // The write half sits in a slot the reader can empty. A russh session runs
 // until every sender on it is dropped or it is told to disconnect, and each
@@ -187,7 +189,16 @@ impl SshConn {
 // takes the half out of the slot on its way to reporting `lost`, and later
 // keystrokes get an error instead of a session to ride.
 pub struct RemotePty {
-    write: PtyWriter,
+    io: RemoteIo,
+}
+
+enum RemoteIo {
+    /// The channel's own PTY.
+    Channel(ChannelIo),
+    /// A holder pane, over the workspace's session or a channel of its own
+    /// (remote::term).
+    #[cfg(desktop)]
+    Pane(crate::remote::term::Registered),
 }
 
 type PtyWriter = Arc<Mutex<Option<Arc<russh::ChannelWriteHalf<client::Msg>>>>>;
@@ -199,15 +210,40 @@ type PtyWriter = Arc<Mutex<Option<Arc<russh::ChannelWriteHalf<client::Msg>>>>>;
 const REMOTE_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl RemotePty {
-    // The write half, unless the connection under it was killed. Cloned out
-    // of the slot so the lock is never held across the send.
-    fn half(&self) -> Result<Arc<russh::ChannelWriteHalf<client::Msg>>, String> {
-        self.write.lock().unwrap().clone().ok_or_else(|| "the connection to the host is gone".to_string())
-    }
-
     // Route keystrokes to the remote shell. Blocks briefly on the channel send,
     // bounded by REMOTE_WRITE_TIMEOUT (see above).
     pub fn write(&self, data: &[u8]) -> Result<(), String> {
+        match &self.io {
+            RemoteIo::Channel(io) => io.write(data),
+            #[cfg(desktop)]
+            RemoteIo::Pane(p) => p.pane().write(data),
+        }
+    }
+
+    // Propagate an xterm resize to the remote PTY, pixel size included (a
+    // remote tmux needs it as much as a local one — see main.rs pty_resize).
+    pub fn resize(&self, size: crate::PtyGrid) -> Result<(), String> {
+        match &self.io {
+            RemoteIo::Channel(io) => io.resize(size),
+            #[cfg(desktop)]
+            RemoteIo::Pane(p) => p.pane().resize(size),
+        }
+    }
+}
+
+/// The write half of a PTY channel (`SshManager::pty_channel`), in the slot
+/// its reader empties when the connection is killed.
+pub(crate) struct ChannelIo(PtyWriter);
+
+impl ChannelIo {
+    // The write half, unless the connection under it was killed (or the
+    // channel closed). Cloned out of the slot so the lock is never held
+    // across the send.
+    fn half(&self) -> Result<Arc<russh::ChannelWriteHalf<client::Msg>>, String> {
+        self.0.lock().unwrap().clone().ok_or_else(|| "the connection to the host is gone".to_string())
+    }
+
+    pub(crate) fn write(&self, data: &[u8]) -> Result<(), String> {
         let half = self.half()?;
         let fut = half.data_bytes(data.to_vec());
         match block_on(tokio::time::timeout(REMOTE_WRITE_TIMEOUT, fut)) {
@@ -216,12 +252,21 @@ impl RemotePty {
         }
     }
 
-    // Propagate an xterm resize to the remote PTY, pixel size included (a
-    // remote tmux needs it as much as a local one — see main.rs pty_resize).
-    pub fn resize(&self, size: crate::PtyGrid) -> Result<(), String> {
+    pub(crate) fn resize(&self, size: crate::PtyGrid) -> Result<(), String> {
         let half = self.half()?;
         let (w, h) = (size.px_width as u32, size.px_height as u32);
         block_on(half.window_change(size.cols as u32, size.rows as u32, w, h)).map_err(|e| e.to_string())
+    }
+
+    /// Close the channel, without waiting: the far end hangs its command
+    /// up, and the reader ends.
+    #[cfg_attr(not(desktop), allow(dead_code))]
+    pub(crate) fn close(&self) {
+        if let Some(half) = self.0.lock().unwrap().take() {
+            tauri::async_runtime::spawn(async move {
+                let _ = half.close().await;
+            });
+        }
     }
 }
 
@@ -892,7 +937,9 @@ impl SshManager {
         // channel's PTY goes to the pane backend's client on the far host
         // instead: a tmux client pinned to this pane's window in the
         // project's session there, or `hut-server attach` to the pane's
-        // holder (remote::holders). The shape is identical from here — one
+        // holder (remote::holders), which remote::term shows over the
+        // workspace's session instead while it has `term`. The shape is
+        // identical from here — one
         // process on one PTY whose bytes we forward — so generations, gates
         // and replay are untouched, and a re-attach after a restart is just
         // another spawn_pty. `session` is None whenever the remote has no
@@ -921,6 +968,59 @@ impl SshManager {
                 None => "exec \"$SHELL\" -l".to_string(),
             }),
         };
+        // A holder pane goes by remote::term: over the workspace's session
+        // when it advertises `term`, over a channel of its own (this same
+        // attach, resumed where the tab is) when it doesn't (#48).
+        #[cfg(desktop)]
+        if let Some(held) = &attach.holder {
+            let shown = crate::remote::term::open_remote(app, conn, held, size, my_gen, term_id)?;
+            return Ok(RemotePty { io: RemoteIo::Pane(shown) });
+        }
+        // Reader: forward raw remote bytes to the webview, then emit the
+        // replaced/exited signal keyed by generation (frontend filters stale).
+        // `lost` tells the two endings apart: the shell exited (EOF/close),
+        // or the connection under it died — the UI offers a reconnect for
+        // the second instead of a "[process exited]" banner.
+        let key = conn.key();
+        let out_app = app.clone();
+        let io = self.pty_channel(
+            conn,
+            attach.cmd,
+            size,
+            move |bytes| crate::web::emit_all(&out_app, &out_event, serde_json::json!({ "gen": my_gen, "bytes": bytes })),
+            move |lost| {
+                if lost {
+                    // Announce the dead link now rather than on the next command
+                    // that trips over it: the titlebar badge and the terminal's
+                    // reconnect card should agree from the same moment.
+                    use tauri::Manager;
+                    let _ = app.state::<SshManager>().pooled(&key);
+                }
+                crate::web::emit_all(&app, &exit_event, serde_json::json!({ "gen": my_gen, "lost": lost }));
+            },
+        )?;
+        Ok(RemotePty { io: RemoteIo::Channel(io) })
+    }
+
+    /// A channel on `key`'s connection saw it die: drop it from the pool
+    /// now, so the titlebar badge agrees with the terminal's reconnect card.
+    #[cfg_attr(not(desktop), allow(dead_code))]
+    pub(crate) fn connection_lost(&self, key: &str) {
+        let _ = self.pooled(key);
+    }
+
+    /// Open a PTY channel at `size` on `conn`'s pooled connection, exec
+    /// `cmd` on it, and hand its output to `data` as it comes, then how it
+    /// ended to `end` (`lost`: the connection died, rather than the command
+    /// ending). Returns the write half.
+    pub(crate) fn pty_channel(
+        &self,
+        conn: &SshConn,
+        cmd: String,
+        size: crate::PtyGrid,
+        mut data: impl FnMut(&[u8]) + Send + 'static,
+        end: impl FnOnce(bool) + Send + 'static,
+    ) -> Result<ChannelIo, String> {
         block_on(async {
             let link = self.connection(conn).await?;
             // Closed if the PTY request, the attach command or the exec fails.
@@ -937,47 +1037,16 @@ impl SshManager {
                 )
                 .await
                 .map_err(|e| e.to_string())?;
-            channel.exec(true, attach.cmd).await.map_err(|e| e.to_string())?;
+            channel.exec(true, cmd).await.map_err(|e| e.to_string())?;
 
             let (read, write) = channel.keep().split();
             let write: PtyWriter = Arc::new(Mutex::new(Some(Arc::new(write))));
-            // Reader task: forward raw remote bytes to the webview, then emit the
-            // replaced/exited signal keyed by generation (frontend filters stale).
-            // `lost` tells the two endings apart: the shell exited (EOF/close),
-            // or the connection under it died — the UI offers a reconnect for
-            // the second instead of a "[process exited]" banner.
-            let key = conn.key();
             let slot = write.clone();
-            // A holder attach's seq marks come out here (the tab must never
-            // see them); what's left is the pane's bytes.
-            let mut marks = attach.seq_marks.then(crate::panes::SeqMarks::default);
             tauri::async_runtime::spawn(async move {
-                let lost = pump_pty(read, link.kill, slot, |bytes| {
-                    let stripped;
-                    let bytes = match marks.as_mut() {
-                        Some(m) => {
-                            stripped = m.feed(bytes);
-                            if stripped.is_empty() {
-                                return;
-                            }
-                            &stripped[..]
-                        }
-                        None => bytes,
-                    };
-                    let _ = crate::web::emit_all(&app, &out_event, serde_json::json!({ "gen": my_gen, "bytes": bytes }));
-                })
-                .await;
-                if lost {
-                    // Announce the dead link now rather than on the next command
-                    // that trips over it: the titlebar badge and the terminal's
-                    // reconnect card should agree from the same moment.
-                    use tauri::Manager;
-                    let _ = app.state::<SshManager>().pooled(&key);
-                }
-                let _ = crate::web::emit_all(&app, &exit_event, serde_json::json!({ "gen": my_gen, "lost": lost }));
+                let lost = pump_pty(read, link.kill, slot, |bytes| data(bytes)).await;
+                end(lost);
             });
-
-            Ok(RemotePty { write })
+            Ok(ChannelIo(write))
         })
     }
 

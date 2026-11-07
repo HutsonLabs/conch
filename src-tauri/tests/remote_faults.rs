@@ -13,7 +13,10 @@
 //!   sshd's `PermitUserEnvironment`): each panic is a crash the client
 //!   restarts from, and the third within 5 minutes trips the breaker, which
 //!   ends the workspace `disconnected` with one `Bug` carrying the panic
-//!   text.
+//!   text;
+//! - a holder pane riding the `term` cap (#48) whose daemon is killed
+//!   mid-typing: the pane moves to its own `hut-server attach` channel with
+//!   no keystroke lost or doubled, and back to the cap once a daemon is.
 //!
 //! Gated behind `HUT_SSH_IT=1`, in its own fixture scope (`faults`), because
 //! the cases kill hut-server processes and plant faults on the host. They
@@ -26,11 +29,12 @@
 mod support;
 
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use support::install::{enabled, serial, Fixture};
+use support::daemon::WsClient;
+use support::install::{enabled, q, serial, Fixture};
 use support::route::{
     app, call, clear_server_fault, conn, daemons, drain_events, named, reset_servers, set_server_fault,
 };
@@ -127,4 +131,106 @@ fn a_crash_loop_trips_the_breaker_with_the_panic_text() {
     assert_eq!(incidents[0]["error"], state["error"]);
     std::thread::sleep(Duration::from_secs(2));
     assert!(daemons(fx).is_empty(), "a tripped breaker starts no more daemons: {:?}", daemons(fx));
+}
+
+// --- a holder pane on the term cap (#48) -----------------------------------------
+
+/// Ends every holder on the host however the case ends: no shell outlives
+/// it.
+struct ClearHolders<'a>(&'a Fixture);
+
+impl Drop for ClearHolders<'_> {
+    fn drop(&mut self) {
+        self.0.exec_as("root", "pkill -9 -f '[h]ut-server hold' || true");
+    }
+}
+
+/// Open terminal `term` on holder pane `pane`.
+fn spawn_holder_pane(c: &mut WsClient, fx: &Fixture, term: &str, pane: &str) {
+    call(
+        c,
+        "pty_spawn",
+        json!({ "termId": term, "cwd": fx.home(), "cols": 80, "rows": 24, "session": pane, "project": "proj" }),
+    )
+    .unwrap_or_else(|e| panic!("pty_spawn {pane}: {e}"));
+}
+
+fn type_in(c: &mut WsClient, term: &str, text: &str) {
+    call(c, "pty_write", json!({ "termId": term, "data": text })).expect("pty_write");
+}
+
+/// How many `hut-server attach` runs the host has for `pane`: a pane on
+/// its own channel has one, a pane on the term cap none.
+fn attaches(fx: &Fixture, pane: &str) -> usize {
+    let out = fx.exec_as("hut", &format!("pgrep -f {} || true", q(&format!("[a]ttach {pane}"))));
+    out.lines().filter(|l| !l.trim().is_empty()).count()
+}
+
+fn wait_for(what: &str, within: Duration, mut f: impl FnMut() -> bool) {
+    let deadline = Instant::now() + within;
+    while !f() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The issue's acceptance: a holder pane on the term cap, its daemon
+/// killed mid-typing. The keys typed after the kill reach the shell over
+/// the pane's own channel, every one once; the pane keeps working; and once
+/// a daemon serves the workspace again the pane is back on the cap, its
+/// channel gone, without a repaint or a repeat.
+#[test]
+fn a_holder_pane_loses_no_keystroke_when_the_daemon_dies_mid_typing() {
+    if !enabled("remote_faults") {
+        return;
+    }
+    let fx = fixture();
+    let _serial = serial();
+    reset_servers(fx);
+    let _clear = ClearHolders(fx);
+    let app = app("faults-term-cap", fx, &[("HUT_TEST_SERVED_PANES", "1")]);
+    let mut c = app.client();
+    c.call("terminal_backend", json!({ "backend": "holder" })).expect("terminal_backend");
+    call(&mut c, "fs_list", json!({ "path": fx.home() })).expect("a session, with term");
+    let (pane, term) = ("hut_faultsit_sh_cap1", "t-faults-cap");
+    spawn_holder_pane(&mut c, fx, term, pane);
+    let mut seen = String::new();
+
+    // On the cap: no channel of its own.
+    type_in(&mut c, term, "echo cap-$((1+1))\n");
+    seen += &c.painted_until(term, "cap-2\r\n", Duration::from_secs(20));
+    assert!(seen.contains("cap-2\r\n"), "the pane ran the command over the cap: {seen:?}");
+    assert_eq!(attaches(fx, pane), 0, "a pane on the term cap has no attach of its own");
+
+    // Half a command, then the daemon dies, then the rest.
+    type_in(&mut c, term, "echo ab");
+    seen += &c.painted_until(term, "echo ab", Duration::from_secs(20));
+    let before = daemons(fx);
+    assert_eq!(before.len(), 1, "{before:?}");
+    fx.exec_as("root", &format!("kill -9 {}", before[0].0));
+    for key in ["c", "d", "-", "$((6*7))", "\n"] {
+        type_in(&mut c, term, key);
+    }
+    seen += &c.painted_until(term, "abcd-42\r\n", Duration::from_secs(30));
+    assert!(seen.contains("abcd-42\r\n"), "every key after the kill reached the shell: {seen:?}");
+    assert_eq!(seen.matches("abcd-42\r\n").count(), 1, "and only once: {seen:?}");
+    type_in(&mut c, term, "echo still-$((2*22))\n");
+    seen += &c.painted_until(term, "still-44\r\n", Duration::from_secs(20));
+    assert!(seen.contains("still-44\r\n"), "the pane keeps working: {seen:?}");
+
+    // A daemon again (the client's own restart, or this command's): the
+    // pane goes back to the cap and its channel goes.
+    call(&mut c, "fs_list", json!({ "path": fx.home() })).expect("served by a new daemon");
+    wait_for("the pane's channel to go", Duration::from_secs(30), || attaches(fx, pane) == 0);
+    type_in(&mut c, term, "echo back-$((2+3))\n");
+    seen += &c.painted_until(term, "back-5\r\n", Duration::from_secs(20));
+    assert!(seen.contains("back-5\r\n"), "typing works back on the cap: {seen:?}");
+    for line in ["cap-2\r\n", "abcd-42\r\n", "still-44\r\n", "back-5\r\n"] {
+        assert_eq!(seen.matches(line).count(), 1, "{line:?} once, never replayed by a switch: {seen:?}");
+    }
+    assert!(!seen.contains("\x1b]7707;"), "no seq mark reaches the tab: {seen:?}");
+    assert!(
+        c.wait_event(Duration::from_millis(500), |n, _| n == format!("pty://exit/{term}")).is_none(),
+        "the terminal never ended"
+    );
 }

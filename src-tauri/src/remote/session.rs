@@ -5,7 +5,9 @@
 // serves (`fs`, `search`, `git`, `watch`, `lsp`, `agents`) runs on the
 // workspace's `RemoteClient` (`hut_proto::caps::carrier`); there is no other
 // path to an SSH workspace's files. Terminals stay on their own SSH channel
-// (plan §4, "Keep a way in"). The
+// (plan §4, "Keep a way in"), except holder panes, which ride the session
+// while it advertises `term` (remote::term, hooked in by `watch` and `tap`
+// on each session's emit and event sink). The
 // conn-less companions of a watch or an install (`fs_unwatch`,
 // `unwatch_worktrees`, `lsp_install_cancel`, and an `fs_watch_files` that
 // names no `conn`) carry nothing that names a host, so `Sessions::route`
@@ -492,7 +494,13 @@ impl Sessions {
                 client.set_foreground(self.foreground.load(Ordering::Relaxed));
                 client.set_rehydrator(Arc::new(rehydrate));
                 let emit = self.install_hook(conn);
+                // The host's holder panes follow the link, and get the
+                // `term.*` it pushes (remote::term).
+                #[cfg(desktop)]
+                let emit = super::term::watch(conn, &client, emit);
                 let relay = relay(conn, emit.clone());
+                #[cfg(desktop)]
+                let relay = super::term::tap(conn, relay);
                 client.set_event_sink(relay.clone());
                 Session::start(conn_json(conn), client, emit, relay, self.gate_wait)
             })

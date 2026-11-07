@@ -103,15 +103,28 @@ pub(crate) struct RemotePane<'a> {
 pub(crate) struct RemoteAttach {
     /// The `sh` the channel execs.
     pub cmd: String,
-    /// Its output carries `hut-server attach --seq-marks` marks, which are
-    /// taken out (remote::holders::SeqMarks) before the bytes reach the tab.
-    pub seq_marks: bool,
+    /// A pane in a shell holder: `cmd` is its `hut-server attach
+    /// --seq-marks`, and the pane is shown by remote::term, over the
+    /// workspace's session when it advertises `term` and over `cmd`'s
+    /// channel when not (#48).
+    #[cfg_attr(not(desktop), allow(dead_code))]
+    pub holder: Option<HeldPane>,
+}
+
+/// A host's holder pane, as remote::term reaches it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(desktop), allow(dead_code))]
+pub(crate) struct HeldPane {
+    /// The host's installed hut-server.
+    pub bin: String,
+    /// The pane id, its holder's name.
+    pub pane: String,
 }
 
 impl RemoteAttach {
     /// A command whose output is the pane's bytes as they are.
     pub fn plain(cmd: String) -> Self {
-        RemoteAttach { cmd, seq_marks: false }
+        RemoteAttach { cmd, holder: None }
     }
 }
 
@@ -302,6 +315,12 @@ const SEQ_MARK_HEAD: &[u8] = b"\x1b]7707;seq=";
 const SEQ_MARK_DIGITS: usize = 20;
 
 impl SeqMarks {
+    /// Marks for an attach that starts at `seq` (`--from-seq`, which marks
+    /// only where the stream jumps), or unknown until the first mark.
+    pub fn at(seq: Option<u64>) -> Self {
+        SeqMarks { held: Vec::new(), seq }
+    }
+
     /// `input` without its marks (and without the start of one it ends in).
     pub fn feed(&mut self, input: &[u8]) -> Vec<u8> {
         let data = if self.held.is_empty() {
@@ -348,7 +367,6 @@ impl SeqMarks {
     }
 
     /// The holder seq of the next byte, once a mark has said.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn seq(&self) -> Option<u64> {
         self.seq
     }

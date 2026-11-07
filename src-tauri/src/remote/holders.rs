@@ -2,9 +2,11 @@
 // side of the pane seam (panes.rs) on an SSH host (#43). holders.rs is the
 // same backend on this machine.
 //
-// Everything runs over the workspace's pooled SSH connection, never the
-// hut-server session, so a pane opens and keeps working with the daemon
-// down or not yet started, as tmux panes did (Route::SshTerminal):
+// Making, listing and stopping panes runs over the workspace's pooled SSH
+// connection, never the hut-server session, so a pane opens and keeps
+// working with the daemon down or not yet started, as tmux panes did
+// (Route::SshTerminal). Showing one is remote::term's (#48): over the
+// session when it advertises `term`, else over the attach below:
 //
 // - The binary is the installed, SHA-checked `hut-server` (install.rs), at
 //   the path its install resolved. A host that hasn't got it is installed
@@ -43,7 +45,7 @@ use hut_server::holders::{HolderRecord, EXIT_PANE_HELD};
 use serde::Serialize;
 
 use super::install::{self, InstallOptions};
-use crate::panes::{PaneBackend, RemoteAttach, RemotePane};
+use crate::panes::{HeldPane, PaneBackend, RemoteAttach, RemotePane};
 use crate::shells::{check_project, check_session, TmuxPanes, REMOTE_TMUX_DEADLINE};
 use crate::ssh::{quote_arg as q, SshConn, SshManager};
 
@@ -166,7 +168,7 @@ fn list_script(bin: &str) -> String {
 /// missing or gone) at `cols`×`rows`, its project recorded beside it. Exits
 /// 0 once the holder is listed (or another holder already had the pane),
 /// with hold's status if it exits first, and 124 if it is not up in time.
-fn spawn_script(bin: &str, pane: &str, project: &str, cwd: Option<&str>, cols: u16, rows: u16) -> String {
+pub(super) fn spawn_script(bin: &str, pane: &str, project: &str, cwd: Option<&str>, cols: u16, rows: u16) -> String {
     let dir = cwd.filter(|c| !c.is_empty()).unwrap_or("");
     format!(
         "H={bin}; \
@@ -198,7 +200,8 @@ fn spawn_script(bin: &str, pane: &str, project: &str, cwd: Option<&str>, cols: u
 
 /// What the pane's PTY channel execs: a fresh attach to its holder. Detach
 /// key off, since every key is the pane's; seq marks on (module comment).
-fn attach_cmd(bin: &str, pane: &str) -> String {
+/// remote::term adds `--from-seq` to resume one mid-session.
+pub(super) fn attach_cmd(bin: &str, pane: &str) -> String {
     format!("exec {} attach {} --escape none --seq-marks", q(bin), q(pane))
 }
 
@@ -339,7 +342,8 @@ pub(crate) fn remote_attach(ssh: &SshManager, conn: &SshConn, pane: &RemotePane<
             }
         }
     }
-    Ok(RemoteAttach { cmd: attach_cmd(&bin, pane.session), seq_marks: true })
+    let holder = HeldPane { bin: bin.clone(), pane: pane.session.to_string() };
+    Ok(RemoteAttach { cmd: attach_cmd(&bin, pane.session), holder: Some(holder) })
 }
 
 /// [`PaneBackend::list_remote`] for holders: the host's holders and tmux
@@ -408,7 +412,7 @@ pub fn holders_probe_remote(ssh_mgr: tauri::State<'_, SshManager>, conn: SshConn
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
@@ -523,7 +527,7 @@ mod tests {
     }
 
     /// A temp HOME with the stand-in at `<home>/bin/hut-server`.
-    fn host() -> (tempfile::TempDir, String) {
+    pub(in crate::remote) fn host() -> (tempfile::TempDir, String) {
         // Short, under /tmp: the holders' socket paths must fit sun_path.
         let home = tempfile::Builder::new().prefix("hh").tempdir_in("/tmp").unwrap();
         let bin = home.path().join("bin/hut-server");
@@ -548,14 +552,14 @@ mod tests {
 
     /// `sh -c script` as the host would run it: HOME the temp home, no tmux
     /// server of the user's in reach, SHELL a plain sh.
-    fn sh(home: &Path, script: &str) -> Command {
+    pub(in crate::remote) fn sh(home: &Path, script: &str) -> Command {
         let mut c = Command::new("/bin/sh");
         c.arg("-c").arg(script).env_clear().env("HOME", home).env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
             .env("TMUX_TMPDIR", home).env("SHELL", "/bin/sh").env("PS1", "$ ");
         c
     }
 
-    fn run(home: &Path, script: &str) -> (String, String, i32) {
+    pub(in crate::remote) fn run(home: &Path, script: &str) -> (String, String, i32) {
         let out = sh(home, script).stdin(Stdio::null()).output().unwrap();
         (
             String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -566,7 +570,7 @@ mod tests {
 
     /// Kills every holder in the temp home, and its shell, however the test
     /// ends; then the home goes.
-    struct Reap(tempfile::TempDir);
+    pub(in crate::remote) struct Reap(pub(in crate::remote) tempfile::TempDir);
     impl Drop for Reap {
         fn drop(&mut self) {
             let env = hut_server::paths::PathEnv {
