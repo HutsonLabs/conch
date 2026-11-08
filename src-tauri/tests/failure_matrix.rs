@@ -2,7 +2,9 @@
 //! gate of the remote-server plan: "the full failure matrix is green over
 //! `server/Ssh`"). SSH is the only remote
 //! transport since device pairing was removed (owner decision 2026-09-26),
-//! so the matrix has one transport column.
+//! so the matrix has one transport column. The tailnet listener (#64–#67)
+//! is a second carrier into the same daemon, never an install path; its
+//! rows are covered locally, below the transport (see [`TAILNET`]).
 //!
 //! Every row of "Forgive automatically" and every guarantee of "Never lose
 //! work" is listed here, by the page's own words, with the tests that
@@ -136,6 +138,11 @@ const SNAPSHOT_FLOOR: &str = "the floor is remote::term's TermPane and hut-serve
      (a 2 KiB buffer a busy shell outruns), hut-server's own Terms and real `hut-server attach` runs; the docker sshd \
      fixture can't drop a pane's pushed output or hold back its channel on cue";
 
+/// Why the tailnet rows (#67) are covered below the transport.
+const TAILNET: &str = "the docker sshd fixture has no tailscaled and no tailnet; hut-server's own listener (bound to \
+     loopback through its test seam, with a faked LocalAPI) runs in front of a real daemon, real proxies and a real \
+     holder in hut-server's and hut-client's tests, and `Preferred` chooses between it and SSH there";
+
 /// Rows covered only in a layer below the transport, and why that layer
 /// is the right (or, for now, the only) place.
 const SHARED_ONLY: &[(&str, &str)] = &[
@@ -153,6 +160,14 @@ const SHARED_ONLY: &[(&str, &str)] = &[
     (
         "Replay overflow (the daemon's event budget dropped a shell's output)",
         SNAPSHOT_FLOOR,
+    ),
+    (
+        "Tailnet link drops mid-session (Tailscale down on either device, or `hut-server tailnet off`)",
+        TAILNET,
+    ),
+    (
+        "Tailnet connection refused (another Tailscale login, a tagged node, a caller not on a tailnet address, the host's tailscaled unreachable)",
+        TAILNET,
     ),
     (
         "Offline editing.",
@@ -347,6 +362,40 @@ fn forgive() -> Vec<Row> {
                 ),
             ],
         },
+        Row {
+            plan: "Tailnet link drops mid-session (Tailscale down on either device, or `hut-server tailnet off`)",
+            ssh: vec![],
+            shared: vec![
+                rust_test!(
+                    "crates/hut-server/tests/tailnet.rs",
+                    the_tailnet_drops_mid_stream_and_the_session_goes_on_over_ssh_and_back
+                ),
+                rust_test!(
+                    "crates/hut-client/tests/tailnet_daemon.rs",
+                    over_a_real_daemon_the_tailnet_drops_and_ssh_carries_on_and_back
+                ),
+                rust_test!("crates/hut-client/tests/tailnet.rs", a_mid_session_switch_resumes_from_the_replay_buffer),
+            ],
+        },
+        Row {
+            plan: "Tailnet connection refused (another Tailscale login, a tagged node, a caller not on a tailnet address, the host's tailscaled unreachable)",
+            ssh: vec![],
+            shared: vec![
+                rust_test!("crates/hut-server/tests/tailnet.rs", another_login_is_refused),
+                rust_test!("crates/hut-server/tests/tailnet.rs", a_tagged_node_is_refused_even_as_the_owner),
+                rust_test!("crates/hut-server/tests/tailnet.rs", everyone_is_refused_when_this_host_is_tagged),
+                rust_test!(
+                    "crates/hut-server/tests/tailnet.rs",
+                    plain_tcp_from_a_non_tailnet_address_is_refused_without_asking_whois
+                ),
+                rust_test!("crates/hut-server/tests/tailnet.rs", no_tailscaled_refuses_everyone),
+                rust_test!(
+                    "crates/hut-server/tests/tailnet.rs",
+                    a_localapi_outage_while_listening_refuses_new_connections_until_tailscaled_is_back
+                ),
+                rust_test!("crates/hut-client/tests/tailnet.rs", a_refused_tailnet_link_sends_the_next_attempts_over_ssh),
+            ],
+        },
     ]
 }
 
@@ -465,7 +514,7 @@ fn not_run(cover: &Cover) -> Option<String> {
 #[test]
 fn every_row_of_forgive_automatically_is_indexed() {
     let plan = plan_failures();
-    assert_eq!(plan.len(), 19, "the table parsed: {plan:?}");
+    assert_eq!(plan.len(), 21, "the table parsed: {plan:?}");
     let indexed: BTreeSet<&str> = forgive().iter().map(|r| r.plan).collect();
     assert_eq!(indexed, plan, "the index and the table disagree");
 }

@@ -12,8 +12,12 @@
 // names another. WireGuard encrypts and authenticates every packet on those
 // addresses, so there is no key or handshake of our own.
 //
-// Whom it admits. Before it reads a byte, each connection is put to the
-// host's tailscaled: WhoIs at its remote address. It is admitted only if
+// Whom it admits. Before it reads a byte, a connection whose remote
+// address isn't a tailnet one is refused for that alone: it didn't come
+// over Tailscale (the listener's address is reachable from the LAN on a
+// host that forwards, or from the host itself), and WhoIs is not asked.
+// Every other connection is put to the host's tailscaled: WhoIs at its
+// remote address. It is admitted only if
 // the caller's node belongs to the same Tailscale user as this host's
 // node and carries no tags. A tagged node, another login, a lookup that
 // fails or can't be read, a host that is itself tagged (no login owns it),
@@ -159,24 +163,37 @@ pub fn is_tailnet(ip: IpAddr) -> bool {
 /// no way to ask for any other, and `serve` refuses an unspecified one
 /// regardless.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BindAddrs(Vec<SocketAddr>);
+pub struct BindAddrs {
+    addrs: Vec<SocketAddr>,
+    /// Whether a loopback caller is put to WhoIs like a tailnet one rather
+    /// than refused for its address: only the loopback test seam's, where
+    /// every caller is loopback.
+    loopback_callers: bool,
+}
 
 impl BindAddrs {
     /// `ips` (this host's, from tailscaled) that are tailnet addresses, at
     /// `port`, and the rest, refused.
     pub fn tailnet(ips: &[IpAddr], port: u16) -> (BindAddrs, Vec<IpAddr>) {
         let (ok, refused): (Vec<IpAddr>, Vec<IpAddr>) = ips.iter().partition(|ip| is_tailnet(**ip) && !ip.is_unspecified());
-        (BindAddrs(ok.into_iter().map(|ip| SocketAddr::new(ip, port)).collect()), refused)
+        (BindAddrs { addrs: ok.into_iter().map(|ip| SocketAddr::new(ip, port)).collect(), loopback_callers: false }, refused)
     }
 
     /// Loopback at `port` (0: any free port), for tests, which can't bind
-    /// a tailnet address. Never used by the daemon.
+    /// a tailnet address; its (loopback) callers are put to WhoIs as if
+    /// they came over the tailnet. Never used by the daemon.
     pub fn loopback_for_tests(port: u16) -> BindAddrs {
-        BindAddrs(vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)])
+        BindAddrs { addrs: vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)], loopback_callers: true }
+    }
+
+    /// The same addresses, refusing a loopback caller as the daemon's
+    /// listener does: for a test of that refusal.
+    pub fn refusing_loopback_callers(self) -> BindAddrs {
+        BindAddrs { loopback_callers: false, ..self }
     }
 
     pub fn addrs(&self) -> &[SocketAddr] {
-        &self.0
+        &self.addrs
     }
 }
 
@@ -187,6 +204,9 @@ impl BindAddrs {
 /// Why a connection was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
+    /// The caller's address isn't a tailnet one: it didn't come over
+    /// Tailscale.
+    NotTailnet(IpAddr),
     /// No LocalAPI was found on this host.
     NoTailscaled,
     /// tailscaled's LocalAPI didn't answer.
@@ -206,6 +226,7 @@ pub enum Refusal {
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Refusal::NotTailnet(ip) => write!(f, "{ip} is not a tailnet address: only a connection over Tailscale is admitted"),
             Refusal::NoTailscaled => write!(f, "no tailscaled was found on this host"),
             Refusal::Unreachable(why) => write!(f, "{why}"),
             Refusal::StatusFailed(why) => write!(f, "this host's owner is unknown: {why}"),
@@ -217,9 +238,18 @@ impl std::fmt::Display for Refusal {
     }
 }
 
-/// Ask `api` who is at `remote`, and admit only this host's owner (see the
-/// module comment). `None`: no tailscaled, so nobody.
+/// Refuse `remote` unless it is a tailnet address, then ask `api` who is
+/// there and admit only this host's owner (see the module comment).
+/// `None`: no tailscaled, so nobody.
 pub fn admit(api: Option<&LocalApi>, remote: SocketAddr) -> Result<Caller, Refusal> {
+    if !is_tailnet(remote.ip()) {
+        return Err(Refusal::NotTailnet(remote.ip()));
+    }
+    ask(api, remote)
+}
+
+/// `admit` past the address check: WhoIs and the owner check.
+fn ask(api: Option<&LocalApi>, remote: SocketAddr) -> Result<Caller, Refusal> {
     let api = api.ok_or(Refusal::NoTailscaled)?;
     let host = api.status().map_err(|e| match e {
         ApiError::Unreachable(why) => Refusal::Unreachable(why),
@@ -281,12 +311,18 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
+        // Stop accepting first: the accept thread owns the listening
+        // sockets, which close as it ends. Cutting the connections before
+        // that would let a client's immediate reconnect in through a
+        // listener that is going away.
         self.stop.store(true, Ordering::SeqCst);
-        for (_, conn) in lock(&self.conns).drain() {
-            let _ = conn.shutdown(std::net::Shutdown::Both);
-        }
         if let Some(t) = self.thread.take() {
             let _ = t.join();
+        }
+        // A connection still being admitted sees `stop` once it has
+        // registered here, and closes itself (`handle`).
+        for (_, conn) in lock(&self.conns).drain() {
+            let _ = conn.shutdown(std::net::Shutdown::Both);
         }
     }
 }
@@ -298,7 +334,8 @@ impl Drop for Server {
 pub fn serve(addrs: BindAddrs, api: Option<LocalApi>, target: Target) -> std::io::Result<Server> {
     let mut listeners = Vec::new();
     let mut failures = Vec::new();
-    for addr in addrs.0 {
+    let loopback_callers = addrs.loopback_callers;
+    for addr in addrs.addrs {
         if addr.ip().is_unspecified() {
             return Err(std::io::Error::other(format!("refusing to bind {addr}: not a single address")));
         }
@@ -317,11 +354,8 @@ pub fn serve(addrs: BindAddrs, api: Option<LocalApi>, target: Target) -> std::io
     let local = listeners.iter().filter_map(|l| l.local_addr().ok()).collect();
     let stop = Arc::new(AtomicBool::new(false));
     let conns: Arc<Mutex<HashMap<u64, TcpStream>>> = Arc::default();
-    let shared = Arc::new(Gate { api, target, conns: conns.clone(), next: AtomicU64::new(0) });
-    let thread = {
-        let stop = stop.clone();
-        std::thread::spawn(move || accept_loop(&listeners, &stop, &shared))
-    };
+    let shared = Arc::new(Gate { api, target, loopback_callers, stop: stop.clone(), conns: conns.clone(), next: AtomicU64::new(0) });
+    let thread = std::thread::spawn(move || accept_loop(&listeners, &shared));
     Ok(Server { local, stop, conns, thread: Some(thread) })
 }
 
@@ -329,13 +363,17 @@ pub fn serve(addrs: BindAddrs, api: Option<LocalApi>, target: Target) -> std::io
 struct Gate {
     api: Option<LocalApi>,
     target: Target,
+    /// `BindAddrs::loopback_callers`.
+    loopback_callers: bool,
+    /// Set when the listener stops.
+    stop: Arc<AtomicBool>,
     /// Admitted connections, to close when the listener stops.
     conns: Arc<Mutex<HashMap<u64, TcpStream>>>,
     next: AtomicU64,
 }
 
-fn accept_loop(listeners: &[TcpListener], stop: &AtomicBool, gate: &Arc<Gate>) {
-    while !stop.load(Ordering::SeqCst) {
+fn accept_loop(listeners: &[TcpListener], gate: &Arc<Gate>) {
+    while !gate.stop.load(Ordering::SeqCst) {
         let mut fds: Vec<libc::pollfd> =
             listeners.iter().map(|l| libc::pollfd { fd: l.as_raw_fd(), events: libc::POLLIN, revents: 0 }).collect();
         let ms = ACCEPT_TICK.as_millis() as i32;
@@ -345,6 +383,7 @@ fn accept_loop(listeners: &[TcpListener], stop: &AtomicBool, gate: &Arc<Gate>) {
         for l in listeners {
             loop {
                 match l.accept() {
+                    Ok((stream, _)) if gate.stop.load(Ordering::SeqCst) => drop(stream),
                     Ok((stream, remote)) => {
                         let gate = gate.clone();
                         std::thread::spawn(move || handle(&gate, stream, remote));
@@ -366,7 +405,12 @@ fn accept_loop(listeners: &[TcpListener], stop: &AtomicBool, gate: &Arc<Gate>) {
 /// One connection: admit it or refuse it, read its opener, and relay it into
 /// the daemon until either side ends.
 fn handle(gate: &Gate, stream: TcpStream, remote: SocketAddr) {
-    let caller = match admit(gate.api.as_ref(), remote) {
+    let checked = if gate.loopback_callers && remote.ip().is_loopback() {
+        ask(gate.api.as_ref(), remote)
+    } else {
+        admit(gate.api.as_ref(), remote)
+    };
+    let caller = match checked {
         Ok(caller) => caller,
         Err(why) => {
             log(Level::Warn, format_args!("tailnet: refused {remote}: {}", refusal_line(remote, &why)));
@@ -379,6 +423,12 @@ fn handle(gate: &Gate, stream: TcpStream, remote: SocketAddr) {
     let id = gate.next.fetch_add(1, Ordering::SeqCst);
     if let Ok(clone) = stream.try_clone() {
         lock(&gate.conns).insert(id, clone);
+    }
+    if gate.stop.load(Ordering::SeqCst) {
+        // The listener stopped while this one was being admitted.
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+        lock(&gate.conns).remove(&id);
+        return;
     }
     relay(gate, stream, &who);
     lock(&gate.conns).remove(&id);
@@ -615,7 +665,7 @@ fn status_report(data: &Path, setting: Settings) -> serde_json::Value {
         Ok(h) if !h.tags.is_empty() => (vec![], None, Refusal::HostTagged(h.tags.clone()).to_string()),
         Ok(h) => {
             let (addrs, _) = BindAddrs::tailnet(&h.ips, setting.port);
-            (addrs.0.iter().map(|a| a.to_string()).collect(), h.login.clone(), "ok".to_string())
+            (addrs.addrs.iter().map(|a| a.to_string()).collect(), h.login.clone(), "ok".to_string())
         }
         Err(why) => (vec![], None, why.clone()),
     };
@@ -649,6 +699,7 @@ mod tests {
         assert!(matches!(decide(&host(1, &[]), caller(1, 1, &["tag:x"])), Err(Refusal::Tagged { .. })));
         assert!(matches!(decide(&host(1, &["tag:srv"]), caller(1, 1, &[])), Err(Refusal::HostTagged(_))));
         assert_eq!(admit(None, "100.64.0.1:1".parse().unwrap()), Err(Refusal::NoTailscaled));
+        assert_eq!(admit(None, "192.168.1.4:1".parse().unwrap()), Err(Refusal::NotTailnet("192.168.1.4".parse().unwrap())));
     }
 
     #[test]

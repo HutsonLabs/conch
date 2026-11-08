@@ -108,6 +108,17 @@ impl FakeTailscaled {
     fn requests(&self) -> Vec<String> {
         self.requests.lock().unwrap().clone()
     }
+
+    /// Whether anything was asked a WhoIs.
+    fn asked_whois(&self) -> bool {
+        self.requests().iter().any(|r| r.contains("/localapi/v0/whois"))
+    }
+
+    /// tailscaled goes away: its socket is gone, so every call fails to
+    /// connect, as when tailscaled stops or restarts.
+    fn stop(&self) {
+        std::fs::remove_file(&self.path).unwrap();
+    }
 }
 
 /// The server log of this test process: the listener under test runs here,
@@ -385,4 +396,277 @@ fn a_daemon_with_the_setting_on_binds_only_what_is_a_tailnet_address() {
     assert!(TcpStream::connect_timeout(&"127.0.0.1:7601".parse().unwrap(), Duration::from_millis(300)).is_err());
     let _ = child.kill();
     let _ = child.wait();
+}
+
+// ---------------------------------------------------------------------------
+// #67: what the listener refuses, and why it says so
+// ---------------------------------------------------------------------------
+
+/// Plain TCP that didn't come over Tailscale (the LAN, a loopback, any
+/// interface but the tailnet one) is refused for its address alone: WhoIs
+/// is never asked, so even a tailscaled that would name the owner (here,
+/// faked to name the owner for every address) admits nobody that way.
+#[test]
+fn plain_tcp_from_a_non_tailnet_address_is_refused_without_asking_whois() {
+    process_log();
+    let home = Home::new();
+    let fake = FakeTailscaled::start(&home.scratch("ts"), &["100.64.0.7"], None, Whois::Node { user: OWNER, login: OWNER_LOGIN, tags: vec![] });
+
+    // The check itself, for addresses a test can't connect from.
+    for remote in ["192.168.1.4:50000", "10.0.0.2:22", "[fe80::1]:7488", "100.128.0.1:1", "127.0.0.1:9"] {
+        let remote: SocketAddr = remote.parse().unwrap();
+        let refused = tailnet::admit(Some(&fake.api()), remote).expect_err(&remote.to_string());
+        assert_eq!(refused, tailnet::Refusal::NotTailnet(remote.ip()), "{remote}");
+    }
+    assert!(!fake.asked_whois(), "WhoIs was asked about a non-tailnet address: {:?}", fake.requests());
+    // A tailnet address is put to WhoIs as before.
+    let caller = tailnet::admit(Some(&fake.api()), "100.64.0.9:41000".parse().unwrap()).expect("the owner, over the tailnet");
+    assert_eq!(caller.login, OWNER_LOGIN);
+    assert!(fake.asked_whois());
+
+    // And through a listener that takes loopback for what it is: not the
+    // tailnet. The connection is closed unanswered, nothing reaches the
+    // daemon, and the log says why.
+    let fake = FakeTailscaled::start(&home.scratch("ts2"), &["100.64.0.7"], None, Whois::Node { user: OWNER, login: OWNER_LOGIN, tags: vec![] });
+    let (p, mut child) = daemon(&home);
+    let server = tailnet::serve(BindAddrs::loopback_for_tests(0).refusing_loopback_callers(), Some(fake.api()), target(&p)).unwrap();
+    let mut link = tailnet_client(server.local_addrs()[0], 0xdd, 1);
+    assert!(refused(&mut link), "plain TCP from loopback was refused");
+    assert!(logged("tailnet: refused 127.0.0.1:"), "{}", log_text());
+    assert!(logged("127.0.0.1 is not a tailnet address"), "the log says why: {}", log_text());
+    assert!(!fake.asked_whois(), "{:?}", fake.requests());
+    let daemon_log = std::fs::read_to_string(&p.log_file).unwrap_or_default();
+    assert!(!daemon_log.contains("client dd"), "{daemon_log}");
+    drop(server);
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// tailscaled goes away while the listener runs (it stopped, restarted,
+/// crashed): every new connection is refused, and the log names the
+/// LocalAPI it couldn't reach. A connection admitted before stays: it was
+/// admitted once, as an SSH session is authenticated once. When tailscaled
+/// is back, the owner is admitted again without restarting anything.
+#[test]
+fn a_localapi_outage_while_listening_refuses_new_connections_until_tailscaled_is_back() {
+    process_log();
+    let home = Home::new();
+    let (p, mut child) = daemon(&home);
+    let dir = home.scratch("ts");
+    let owner = || Whois::Node { user: OWNER, login: OWNER_LOGIN, tags: vec![] };
+    let fake = FakeTailscaled::start(&dir, &["100.64.0.7"], None, owner());
+    let server = tailnet::serve(BindAddrs::loopback_for_tests(0), Some(fake.api()), target(&p)).unwrap();
+    let addr = server.local_addrs()[0];
+    let (mut before, mut bs) = (tailnet_client(addr, 0xe1, 1), Session::new());
+    handshake(&mut before, &mut bs);
+
+    fake.stop();
+    let mut during = tailnet_client(addr, 0xe2, 1);
+    assert!(refused(&mut during), "a new connection during the outage was refused");
+    let socket = dir.join("tailscaled.sock");
+    assert!(logged(&format!("{}: tailscaled is not reachable", socket.display())), "the log names the LocalAPI: {}", log_text());
+    ping_ok(&mut before, &mut bs);
+
+    let _back = FakeTailscaled::start(&dir, &["100.64.0.7"], None, owner());
+    let (mut after, mut afs) = (tailnet_client(addr, 0xe3, 1), Session::new());
+    handshake(&mut after, &mut afs);
+    ping_ok(&mut after, &mut afs);
+    let daemon_log = std::fs::read_to_string(&p.log_file).unwrap_or_default();
+    assert!(!daemon_log.contains("client e2"), "{daemon_log}");
+    drop(server);
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+// ---------------------------------------------------------------------------
+// #67: the tailnet drops mid-session, SSH carries on, and back
+// ---------------------------------------------------------------------------
+
+/// Kills every holder left in `dir` (and its shell's process group) on drop.
+struct Holders(hut_server::holders::HoldersDir);
+
+impl Holders {
+    fn of(home: &Home) -> Holders {
+        Holders(hut_server::holders::HoldersDir::at(home.data_dir().join("holders")))
+    }
+
+    fn pid(&self, pane: &str) -> Option<u32> {
+        self.0.lookup(pane).ok().flatten().map(|r| r.pid)
+    }
+}
+
+impl Drop for Holders {
+    fn drop(&mut self) {
+        for rec in self.0.list().unwrap_or_default() {
+            unsafe {
+                libc::kill(-(rec.shell_pid as i32), libc::SIGKILL);
+                libc::kill(rec.pid as i32, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+/// A shell that echoes nothing typed and answers each line `l` with
+/// `got:l`, so what a pane shows is exactly known (two_clients.rs's).
+const SHELL: &str = "stty -echo; echo ready; while read l; do echo \"got:$l\"; done";
+
+fn type_line(c: &mut Client, pane: &str, line: &str) {
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD.encode(format!("{line}\n"));
+    c.ok("term.write", json!({ "pane": pane, "bytes": bytes }));
+}
+
+/// What one client has painted of a pane, kept as the app keeps it
+/// (src/remote/term.rs `take_output`): output below where it is was
+/// replayed and is dropped, and a hole is a loss.
+struct Painted {
+    who: &'static str,
+    pane: &'static str,
+    next: u64,
+    bytes: Vec<u8>,
+}
+
+impl Painted {
+    fn new(who: &'static str, pane: &'static str) -> Painted {
+        Painted { who, pane, next: 0, bytes: Vec::new() }
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.bytes).into_owned()
+    }
+
+    fn paint(&mut self, out: hut_proto::term::Output) {
+        let end = out.seq + out.bytes.len() as u64;
+        if end <= self.next {
+            return;
+        }
+        assert!(out.seq <= self.next, "{}: {}..{} never arrived (painted {:?})", self.who, self.next, out.seq, self.text());
+        self.bytes.extend_from_slice(&out.bytes[(self.next - out.seq) as usize..]);
+        self.next = end;
+    }
+
+    fn take(&mut self, c: &mut Client) {
+        for e in c.take_events(|e| e.name == "term.output" && e.payload["pane"] == self.pane) {
+            self.paint(serde_json::from_value(e.payload).expect("a term.output payload"));
+        }
+    }
+
+    fn until(&mut self, c: &mut Client, needle: &str) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        self.take(c);
+        while !self.text().contains(needle) {
+            let pane = self.pane;
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Some(e) = c.wait_event(left, |e| e.name == "term.output" && e.payload["pane"] == pane) else {
+                panic!("{}: no {needle:?} within 10 s; painted {:?}", self.who, self.text());
+            };
+            self.paint(serde_json::from_value(e.payload).expect("a term.output payload"));
+        }
+    }
+
+    fn assert_exactly(&mut self, c: &mut Client, want: &str) {
+        c.settle(Duration::from_millis(300));
+        self.take(c);
+        assert_eq!(self.text(), want, "{}: painted {}", self.who, self.pane);
+        assert!(c.gaps.is_empty(), "{}: holes in the session's ids: {:?}", self.who, c.gaps);
+    }
+}
+
+/// Client `client`'s attempt `generation` over the tailnet listener at
+/// `addr`, as the `Proxy` a `Client` runs over: the TCP connection is its
+/// link. There is no proxy process; `child` is a placeholder that has
+/// already exited.
+fn over_tailnet(addr: SocketAddr, client: u64, generation: u64, fresh: bool) -> Proxy {
+    let mut tcp = TcpStream::connect(addr).unwrap();
+    let attempt = hut_server::opener::Attempt { generation, client, fresh };
+    tcp.write_all(&hut_server::opener::encode(&[0; hut_server::opener::TOKEN_LEN], attempt)).unwrap();
+    let reader = tcp.try_clone().unwrap();
+    let child = std::process::Command::new("/usr/bin/true").spawn_locked().unwrap();
+    Proxy { child, link: Link::new(tcp, reader, std::io::empty()) }
+}
+
+/// The iPad is on the tailnet while the Mac, over SSH, types into a shell
+/// they both show. The tailnet goes (the listener and every connection it
+/// relayed, mid-stream): the iPad resumes the same session over SSH
+/// (`proxy --reconnect`, the same client id) and re-attaches from where its
+/// screen is. Then the tailnet is back, the SSH link drops, and it resumes
+/// over the tailnet again. Each client ends with exactly the shell's
+/// output: nothing lost, nothing painted twice, no hole in the session's
+/// ids; one daemon and one holder throughout, and the iPad's session was
+/// never started afresh.
+#[test]
+fn the_tailnet_drops_mid_stream_and_the_session_goes_on_over_ssh_and_back() {
+    process_log();
+    let home = Home::new();
+    let holders = Holders::of(&home);
+    let work = home.scratch("work");
+    let fake = FakeTailscaled::start(&home.scratch("ts"), &["100.64.0.7"], None, Whois::Node { user: OWNER, login: OWNER_LOGIN, tags: vec![] });
+    let target = target(&home.proxy_paths("ws"));
+
+    // The Mac's fresh connect over SSH starts the daemon, as it must: the
+    // listener lives in a running daemon.
+    let mut mac = Client::connect_as(&home, "ws", "aa", 1);
+    let daemon = home.daemon_pid("ws");
+    let server = tailnet::serve(BindAddrs::loopback_for_tests(0), Some(fake.api()), target.clone()).unwrap();
+    let mut ipad = Client::over(over_tailnet(server.local_addrs()[0], 0xbb, 1, true));
+    assert!(logged("is client bb (generation 1)"), "{}", log_text());
+
+    mac.ok("term.spawn", json!({ "pane": "p1", "cwd": work, "argv": ["/bin/sh", "-c", SHELL], "cols": 80, "rows": 24 }));
+    let holder = holders.pid("p1").expect("a holder");
+    mac.ok("term.attach", json!({ "pane": "p1", "from_seq": 0 }));
+    ipad.ok("term.attach", json!({ "pane": "p1", "from_seq": 0 }));
+    let (mut on_mac, mut on_ipad) = (Painted::new("mac", "p1"), Painted::new("ipad", "p1"));
+    on_mac.until(&mut mac, "ready\r\n");
+    on_ipad.until(&mut ipad, "ready\r\n");
+
+    let mut n = 0;
+    let type_three = |mac: &mut Client, n: &mut usize| {
+        for _ in 0..3 {
+            type_line(mac, "p1", &format!("l{n}"));
+            *n += 1;
+        }
+    };
+
+    // The tailnet goes mid-stream: some of these lines are in flight to
+    // the iPad when it does.
+    type_three(&mut mac, &mut n);
+    drop(server);
+    assert!(ipad.proxy.link.frames_eof(WAIT), "the iPad's tailnet link ended");
+    type_three(&mut mac, &mut n);
+    on_mac.until(&mut mac, &format!("got:l{}\r\n", n - 1));
+
+    // Over SSH: the same client, resuming.
+    ipad.reconnect_as(&home, "ws", "bb", 2);
+    on_ipad.take(&mut ipad);
+    ipad.ok("term.attach", json!({ "pane": "p1", "from_seq": on_ipad.next }));
+    on_ipad.until(&mut ipad, &format!("got:l{}\r\n", n - 1));
+    type_three(&mut mac, &mut n);
+    on_ipad.until(&mut ipad, &format!("got:l{}\r\n", n - 1));
+
+    // The tailnet is back; the SSH link drops mid-stream; the iPad resumes
+    // over the tailnet.
+    let server = tailnet::serve(BindAddrs::loopback_for_tests(0), Some(fake.api()), target).unwrap();
+    type_three(&mut mac, &mut n);
+    ipad.kill_proxy();
+    type_three(&mut mac, &mut n);
+    on_mac.until(&mut mac, &format!("got:l{}\r\n", n - 1));
+    ipad.resume_over(over_tailnet(server.local_addrs()[0], 0xbb, 3, false));
+    assert!(logged("is client bb (generation 3)"), "{}", log_text());
+    on_ipad.take(&mut ipad);
+    ipad.ok("term.attach", json!({ "pane": "p1", "from_seq": on_ipad.next }));
+    on_ipad.until(&mut ipad, &format!("got:l{}\r\n", n - 1));
+    type_three(&mut mac, &mut n);
+
+    let want = format!("ready\r\n{}", (0..n).map(|i| format!("got:l{i}\r\n")).collect::<String>());
+    on_mac.until(&mut mac, &format!("got:l{}\r\n", n - 1));
+    on_ipad.until(&mut ipad, &format!("got:l{}\r\n", n - 1));
+    on_mac.assert_exactly(&mut mac, &want);
+    on_ipad.assert_exactly(&mut ipad, &want);
+    assert!(mac.proxy.child.try_wait().unwrap().is_none(), "the Mac's proxy was never displaced");
+    assert_eq!(home.daemon_pid("ws"), daemon, "one daemon throughout");
+    assert_eq!(holders.pid("p1"), Some(holder), "one holder throughout");
+    let daemon_log = std::fs::read_to_string(home.log_file("ws")).unwrap_or_default();
+    assert!(!daemon_log.contains("older attempt"), "no attempt was refused as stale: {daemon_log}");
+    assert!(!daemon_log.contains("client bb started a new session"), "the iPad's session was never started afresh: {daemon_log}");
+    drop(server);
 }
