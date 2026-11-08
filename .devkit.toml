@@ -10,3 +10,12 @@ pins = [
   # The iPad's, until it is read from the system's window controls.
   { file = "ui/mobile.css", pattern = 'html\.ipad \{ --wc-pad: (\d+)px; \}' },
 ]
+
+[[value]]
+# The bun version: the one the UI suites pin, and the one the linux packages
+# build with.
+name = "bun-version"
+source = { file = ".workflows/ui.yml", pattern = 'BUN_VERSION: ([0-9.]+)' }
+pins = [
+  { file = "scripts/build-linux.sh", pattern = '(?m)^BUN_VERSION=([0-9.]+)$' },
+]

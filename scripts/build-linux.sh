@@ -29,6 +29,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/scripts/lib/runner-only.sh"
 USAGE="usage: scripts/build-linux.sh <version> [amd64|arm64]"
+# The bun the build uses; .workflows/ui.yml's BUN_VERSION is the source (kit sync).
+BUN_VERSION=1.4.2
 VERSION="${1:?$USAGE}"
 ARCHES="${2:-amd64 arm64}"
 case "$(uname -m)" in
@@ -96,8 +98,11 @@ COMMON='
     libwebkit2gtk-4.1-dev$S libgtk-3-dev$S libayatana-appindicator3-dev$S librsvg2-dev$S \
     libxdo-dev$S libssl-dev$S file wget curl unzip xdg-utils rpm >/tmp/apt.log 2>&1 \
     || { tail -30 /tmp/apt.log; exit 1; }
-  export BUN_INSTALL=/usr/local
-  curl -fsSL https://bun.sh/install | bash >/dev/null 2>&1
+  # bun, pinned, from the npm registry: bun.sh/install fetches GitHub release
+  # assets, which have failed the amd64 build with a 504.
+  case "$(uname -m)" in x86_64) BP=bun-linux-x64 ;; *) BP=bun-linux-aarch64 ;; esac
+  curl -fsSL --retry 3 "https://registry.npmjs.org/@oven/$BP/-/$BP-$BUN_VERSION.tgz" | tar -xzf - -C /tmp
+  install -m 755 /tmp/package/bin/bun /usr/local/bin/bun
   mkdir /build
   cd /work
   tar --exclude=src-tauri/target --exclude=src-tauri/target-linux --exclude=releases \
@@ -110,10 +115,10 @@ COMMON='
       PKG_CONFIG_LIBDIR=/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/share/pkgconfig \
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=x86_64-linux-gnu-gcc \
       CC_x86_64_unknown_linux_gnu=x86_64-linux-gnu-gcc CXX_x86_64_unknown_linux_gnu=x86_64-linux-gnu-g++
-    bunx @tauri-apps/cli build --bundles deb,rpm --target "$TARGET"
+    bun x @tauri-apps/cli build --bundles deb,rpm --target "$TARGET"
     B=/target/$TARGET/release/bundle
   else
-    bunx @tauri-apps/cli build --bundles deb,rpm
+    bun x @tauri-apps/cli build --bundles deb,rpm
     B=/target/release/bundle
   fi
   cp $B/deb/*.deb $B/deb/*.deb.sig $B/rpm/*.rpm $B/rpm/*.rpm.sig /out/
@@ -125,7 +130,7 @@ build() { # <deb arch> <rpm arch> <rust target, "" = native>
   # Stale bundles in the cached target dir must not be staged as this
   # version's: clear the bundle dirs before building.
   "${ENGINE[@]}" --rm --platform "linux/$HOST" \
-    -e TAURI_SIGNING_PRIVATE_KEY -e TAURI_SIGNING_PRIVATE_KEY_PASSWORD= -e CI=true \
+    -e TAURI_SIGNING_PRIVATE_KEY -e TAURI_SIGNING_PRIVATE_KEY_PASSWORD= -e CI=true -e BUN_VERSION="$BUN_VERSION" \
     -v "$ROOT":/work:ro -v "$OUT":/out \
     -v "th-cargo-$HOST":/usr/local/cargo/registry -v "th-target-$arch":/target \
     rust:1.99.1-bookworm bash -c 'rm -rf /target/release/bundle /target/*/release/bundle; '"$COMMON" _ "$arch" "$target"
