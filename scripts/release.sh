@@ -45,6 +45,11 @@ for CRATE_TOML in "$ROOT"/src-tauri/crates/*/Cargo.toml; do
   grep -q "^version = \"$VERSION\"" "$CRATE_TOML" || { echo "version bump failed in $CRATE_TOML" >&2; exit 1; }
 done
 
+# Where cargo builds: CARGO_TARGET_DIR when the caller keeps one (the nightly
+# points it at a cache on the runner that outlives the job's wiped
+# workspace), else the checkout's own target/.
+TARGET="${CARGO_TARGET_DIR:-$ROOT/src-tauri/target}"
+
 # --- hut-server --------------------------------------------------------------
 # zig (for cargo zigbuild) comes from Homebrew, which a CI runner's PATH may lack.
 export PATH="$HOME/.cargo/bin:$PATH:/opt/homebrew/bin"
@@ -54,7 +59,9 @@ export PATH="$HOME/.cargo/bin:$PATH:/opt/homebrew/bin"
 # the CI debs built at the tag embed it as committed. The .gz assets are staged
 # in releases/ for publish-release.sh. HUT_SERVER_CHANNEL=nightly is for a
 # separate nightly train; today's nightlies are stable-channel releases.
-"$ROOT/scripts/build-hut-server.sh" --out "$ROOT/releases" --channel "${HUT_SERVER_CHANNEL:-stable}"
+# Its own dir under $TARGET, never the app's (build-hut-server.sh says why).
+CARGO_TARGET_DIR="$TARGET/hut-server-release" \
+  "$ROOT/scripts/build-hut-server.sh" --out "$ROOT/releases" --channel "${HUT_SERVER_CHANNEL:-stable}"
 
 # --- build (signing + notarization creds from .env) --------------------------
 if [[ -f "$ROOT/.env" ]]; then
@@ -118,13 +125,16 @@ export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
 # floor, macOS 26, is declared by LSMinimumSystemVersion in src-tauri/Info.plist
 # (whose keys win over the generated ones). Restore minimumSystemVersion to
 # 26.0 once a fixed linker ships.
-(cd "$ROOT/src-tauri" && cargo tauri build --config "{\"bundle\":{\"macOS\":{\"signingIdentity\":\"$SIGNING_IDENTITY\"}}}")
+# A cached target dir keeps an earlier release's bundles: none may be staged
+# as this one's.
+rm -rf "$TARGET/release/bundle"
+(cd "$ROOT/src-tauri" && CARGO_TARGET_DIR="$TARGET" cargo tauri build --config "{\"bundle\":{\"macOS\":{\"signingIdentity\":\"$SIGNING_IDENTITY\"}}}")
 
 # --- stage the dmg -----------------------------------------------------------
-DMG="$ROOT/src-tauri/target/release/bundle/dmg/term.hut_${VERSION}_aarch64.dmg"
+DMG="$TARGET/release/bundle/dmg/term.hut_${VERSION}_aarch64.dmg"
 [[ -f "$DMG" ]] || { echo "expected dmg not found: $DMG" >&2; exit 1; }
 
-APP="$ROOT/src-tauri/target/release/bundle/macos/term.hut.app"
+APP="$TARGET/release/bundle/macos/term.hut.app"
 codesign --verify --deep --strict "$APP"
 echo "==> codesign OK"
 
@@ -146,7 +156,7 @@ echo "==> staged releases/term.hut_${VERSION}.dmg"
 
 # Stage the in-place-update artifact (the .app tarball + minisign signature
 # that tauri-plugin-updater downloads) under a versioned name.
-UPDATER="$ROOT/src-tauri/target/release/bundle/macos/term.hut.app.tar.gz"
+UPDATER="$TARGET/release/bundle/macos/term.hut.app.tar.gz"
 [[ -f "$UPDATER" && -f "$UPDATER.sig" ]] || { echo "updater artifact not found: $UPDATER(.sig)" >&2; exit 1; }
 cp "$UPDATER" "$ROOT/releases/term.hut_${VERSION}.app.tar.gz"
 cp "$UPDATER.sig" "$ROOT/releases/term.hut_${VERSION}.app.tar.gz.sig"
