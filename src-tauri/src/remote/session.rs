@@ -257,6 +257,10 @@ pub(crate) fn timing_from_env() -> Timing {
 pub fn for_app(app: tauri::AppHandle) -> Sessions {
     let timing = timing_from_env();
     let settings = Arc::new(InstallSettings::default());
+    let tailnet = Arc::new(super::tailnet::TailnetHosts::load({
+        use tauri::Manager;
+        app.path().app_config_dir().unwrap_or_default().join(super::tailnet::FILE)
+    }));
     let transport_for: TransportFor = match std::env::var_os(MEM_SERVER_ENV) {
         Some(bin) => {
             let home = std::env::var_os(MEM_HOME_ENV).or_else(|| std::env::var_os("HOME")).unwrap_or_default();
@@ -265,8 +269,11 @@ pub fn for_app(app: tauri::AppHandle) -> Sessions {
                 Arc::new(MemTransport::new(bin.clone(), home.clone(), mem_identifier(conn, &home))) as Arc<dyn Transport>
             })
         }
+        // SSH, or the host's tailnet listener first when this device has
+        // a record for it (#66, `tailnet`): read at every attempt, so
+        // turning it on or off applies from the next one.
         None => {
-            let (app, settings) = (app.clone(), settings.clone());
+            let (app, settings, hosts) = (app.clone(), settings.clone(), tailnet.clone());
             Arc::new(move |conn: &SshConn| {
                 let transport = super::transport::SshTransport::new(
                     app.clone(),
@@ -275,13 +282,16 @@ pub fn for_app(app: tauri::AppHandle) -> Sessions {
                     settings.clone(),
                 )
                 .with_reconnect_timeout(timing.reconnect_timeout);
-                Arc::new(transport) as Arc<dyn Transport>
+                let ssh = Arc::new(transport) as Arc<dyn Transport>;
+                let target = super::tailnet::target_for(hosts.clone(), conn.clone());
+                Arc::new(hut_client::tailnet::Preferred::new(target, Some(ssh))) as Arc<dyn Transport>
             })
         }
     };
     let events = app.clone();
     let emit: Emit = Arc::new(move |name: &str, payload: Value| crate::web::emit_all(&events, name, payload));
-    let mut sessions = Sessions::new(transport_for, emit).with_timing(timing).with_install_settings(settings);
+    let mut sessions =
+        Sessions::new(transport_for, emit).with_timing(timing).with_install_settings(settings).with_tailnet_hosts(tailnet);
     if std::env::var_os(MEM_SERVER_ENV).is_none() {
         // The doctor runs with the options the workspace's install would.
         let settings = sessions.install_settings().clone();
@@ -314,6 +324,9 @@ fn doctor_text(report: &super::doctor::Report) -> String {
     if let Some(daemon) = report.daemon_text() {
         out.push_str(&format!("{:<10} {daemon}\n", "daemon"));
     }
+    if let Some(tailnet) = report.tailnet_text() {
+        out.push_str(&format!("{:<10} {tailnet}\n", "tailnet"));
+    }
     out
 }
 
@@ -324,6 +337,9 @@ pub struct Sessions {
     timing: Timing,
     diagnose: Option<Diagnose>,
     settings: Arc<InstallSettings>,
+    /// Each host's tailnet listener, for the hosts this device reaches
+    /// over Tailscale too (#66).
+    tailnet: Arc<super::tailnet::TailnetHosts>,
     sessions: Mutex<HashMap<SshConn, Arc<Session>>>,
     /// How long a command waits on a first connect ([`GATE_WAIT`]).
     gate_wait: Duration,
@@ -404,6 +420,7 @@ impl Sessions {
             timing: Timing::default(),
             diagnose: None,
             settings: Arc::default(),
+            tailnet: Arc::default(),
             sessions: Mutex::default(),
             gate_wait: GATE_WAIT,
             routes: Arc::default(),
@@ -437,6 +454,18 @@ impl Sessions {
     pub fn with_install_settings(mut self, settings: Arc<InstallSettings>) -> Self {
         self.settings = settings;
         self
+    }
+
+    /// Keep the hosts' tailnet records in `hosts`, the store the
+    /// transports read theirs from.
+    pub fn with_tailnet_hosts(mut self, hosts: Arc<super::tailnet::TailnetHosts>) -> Self {
+        self.tailnet = hosts;
+        self
+    }
+
+    /// The hosts' tailnet records (`remote_tailnet`).
+    pub fn tailnet_hosts(&self) -> &Arc<super::tailnet::TailnetHosts> {
+        &self.tailnet
     }
 
     /// The install settings: the window's, and what remedies asked for.

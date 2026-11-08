@@ -60,15 +60,15 @@ test("a changed host key is refused, with only the deliberate, dangerous way thr
 test("a rejected key offers the password once when the server takes one, and copy/share always", () => {
   const withPw = probeView(probe({ kind: "authRejected", tried: ["~/.ssh/id_ed25519"], offersPassword: true }));
   expect(withPw.secret).toBe("password");
-  expect(withPw.fixes.map((f) => f.id)).toEqual(["installKey", "copyKey", "shareKey"]);
+  expect(withPw.fixes.map((f) => f.id)).toEqual(["installKey", "copyKey", "shareKey", "tailnet"]);
   expect(withPw.title).toBe("dev@box doesn't know this iPhone's key yet.");
   const noPw = probeView(probe({ kind: "authRejected", tried: [], offersPassword: false }));
   expect(noPw.secret).toBeNull();
-  expect(noPw.fixes.map((f) => f.id)).toEqual(["copyKey", "shareKey"]);
+  expect(noPw.fixes.map((f) => f.id)).toEqual(["copyKey", "shareKey", "tailnet"]);
 });
 
 test("the other causes each name one fix", () => {
-  expect(probeView(probe({ kind: "tcp", detail: "timed out" })).fixes[0].id).toBe("retry");
+  expect(probeView(probe({ kind: "tcp", detail: "timed out" })).fixes.map((f) => f.id)).toEqual(["retry", "tailnet"]);
   expect(probeView(probe({ kind: "noIdentities" })).fixes[0].id).toBe("keygen");
   expect(probeView(probe({ kind: "keyEncrypted", path: "~/.ssh/k" })).secret).toBe("passphrase");
   expect(probeView(probe({ kind: "weird" })).tone).toBe("bad");

@@ -10,8 +10,9 @@ hut-proto = { path = "../hut-proto" }
 # Request args and results are JSON, as in web/dispatch.rs.
 serde_json = "1"
 # The client is async (the app already runs on tokio); `process` is for
-# MemTransport, which spawns the real `hut-server proxy`.
-tokio = { version = "1", features = ["rt", "sync", "time", "macros", "io-util", "process"] }
+# MemTransport, which spawns the real `hut-server proxy`; `net` for the
+# tailnet transport's TCP dial (#66).
+tokio = { version = "1", features = ["rt", "sync", "time", "macros", "io-util", "process", "net"] }
 # The client's own diagnostics (link transitions, attempts, proxy exits,
 # heartbeat misses, request timeouts). Events only: the app installs the
 # subscriber that writes them to its log.
@@ -27,4 +28,4 @@ tempfile = "3"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 # `test-util` for tokio::time::pause: heartbeat and retry timing runs on a
 # paused clock.
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "macros", "io-util", "process", "test-util"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "macros", "io-util", "process", "net", "test-util"] }

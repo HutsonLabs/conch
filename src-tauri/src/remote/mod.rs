@@ -15,12 +15,15 @@
 // `holders` holds a host's panes in shell holders over the workspace's own
 // SSH connection (Route::SshTerminal), installing hut-server for them, and
 // `term` shows each one over the session's `term` cap while it has one,
-// falling back to the pane's own attach channel (#48).
+// falling back to the pane's own attach channel (#48). `tailnet` keeps the
+// hosts this device also reaches over their tailnet listener (#66), which
+// the session's transport tries before SSH.
 
 pub mod doctor;
 pub mod holders;
 pub mod install;
 pub mod session;
+pub mod tailnet;
 pub mod term;
 pub mod transport;
 pub mod wake;

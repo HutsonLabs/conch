@@ -76,6 +76,11 @@ export function parseForm(form) {
 ///
 /// Fix ids: trust, forgetHostKey, keygen, unlock, installKey, copyKey,
 /// shareKey. `device` names this device in the copy ("this iPhone").
+/// The way in that needs no key on the server: its Tailscale listener (#66),
+/// at the host as typed (a MagicDNS name or a 100.x address) and the
+/// listener's default port.
+export const TAILNET_FIX = { id: "tailnet", label: "Use Tailscale instead" };
+
 export function probeView(probe, { device = "this iPhone" } = {}) {
   const d = probe?.diagnosis;
   const host = probe?.hostname ?? "the server";
@@ -88,7 +93,9 @@ export function probeView(probe, { device = "this iPhone" } = {}) {
         tone: "bad",
         title: `Couldn't reach ${host}:${port}.`,
         detail: d.detail ?? "",
-        fixes: [{ id: "retry", label: "Try again" }],
+        // Unreachable the usual way: the server may still be reachable over
+        // its Tailscale listener (#66).
+        fixes: [{ id: "retry", label: "Try again" }, TAILNET_FIX],
         secret: null,
         done: false,
       };
@@ -138,6 +145,9 @@ export function probeView(probe, { device = "this iPhone" } = {}) {
       const fixes = [];
       if (d.offersPassword) fixes.push({ id: "installKey", label: "Install key and connect" });
       fixes.push({ id: "copyKey", label: "Copy key" }, { id: "shareKey", label: "Share key" });
+      // No key on the server: its Tailscale listener needs none, only this
+      // device signed in to the server owner's tailnet (#66).
+      fixes.push(TAILNET_FIX);
       return {
         tone: "warn",
         title: `${who} doesn't know ${device}'s key yet.`,

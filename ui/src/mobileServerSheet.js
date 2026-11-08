@@ -18,6 +18,7 @@ import { incidentMessage } from "./remoteIncident.js";
 import { remoteKey, retryIfDown } from "./remoteStatus.js";
 import { emptyForm, formFromServer, parseForm, probeView, autoFix } from "./hostForm.js";
 import { ensureDeviceKey } from "./deviceKey.js";
+import { tailnetNote } from "./tailnetToggle.js";
 import { serverNames, setServerName, deviceName } from "./mobileStore.js";
 import { ICONS } from "./mobileIcons.js";
 
@@ -302,6 +303,20 @@ class ServerSheet {
           await invoke("ssh_install_key", { conn, password, pubkey });
         })) await this.connect();
         return;
+      }
+      // No way in with this device's key: the server's Tailscale listener
+      // at the host as typed. Kept only if something answers there; else
+      // the reason (most often: nothing listens while no Mac that started
+      // the server is connected to it), and nothing is left behind.
+      case "tailnet": {
+        let st;
+        if (!(await step("Trying Tailscale…", async () => {
+          st = await invoke("remote_tailnet", { conn, on: true, name: conn.host });
+        }))) return;
+        if (st?.check?.ok) return this.connected({ title: tailnetNote(st).title });
+        await invoke("remote_tailnet", { conn, on: false, forgetOnly: true }).catch(() => {});
+        const n = tailnetNote(st);
+        return this.note(n?.tone ?? "bad", n?.title ?? "Tailscale didn't answer.", n?.detail);
       }
       case "copyKey":
       case "shareKey": {

@@ -70,6 +70,12 @@ pub async fn dispatch(
             arg::<SshConn>(&args, "conn")?;
             return sessions.window_command(cmd, &args).await.expect("a window command");
         }
+        // "Also allow over Tailscale" (#66): this device's record of the
+        // host's tailnet listener, set over SSH or by hand.
+        "remote_tailnet" => {
+            arg::<SshConn>(&args, "conn")?;
+            return crate::remote::tailnet::command(app, &args).await;
+        }
         _ => {}
     }
 

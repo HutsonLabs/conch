@@ -24,6 +24,7 @@ import { asDialog } from "./a11y.js";
 import { hostName, mountConnectStages, remoteStatus } from "./remoteUi.js";
 import { incidentMessage } from "./remoteIncident.js";
 import { remoteKey, retryIfDown } from "./remoteStatus.js";
+import { mountTailnetToggle } from "./tailnetToggle.js";
 
 // How long a new workspace's dialog waits for the backend's first connect
 // report before closing: a backend that never reports one (the legacy SSH
@@ -76,6 +77,9 @@ class SshModal {
     // and the one place the dialog names it — with what it reads.
     this.panel.appendChild(div("ssh-hint", "Connects over SSH using your ~/.ssh keys and config"));
     this.buildForm();
+    // Checking an existing workspace: whether this device also reaches the
+    // host over Tailscale (#66). Off unless turned on here.
+    if (this.anchor?.connection) mountTailnetToggle(this.panel, this.anchor.connection, { invoke });
 
     // Where the probe result renders. Separate from the form so a re-probe
     // never disturbs what the user typed.

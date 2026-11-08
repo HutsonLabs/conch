@@ -13,6 +13,11 @@
 // shell holders per version (the versions prune keeps), and the workspace's
 // daemon (`hut-server status`): one per host account × version, shared by
 // every app of this version (#54), so it says which clients it serves.
+// Last, the host's tailnet listener (#66): its setting (`hut-server tailnet
+// status`) and, when it is on, whether its address is reachable from here
+// and admits us (a `Hello` answered over it). It is a line of the report,
+// not a check: SSH works without it, and a listener only runs while a
+// daemon started over SSH is up, which the line says when nothing listens.
 
 use std::time::Duration;
 
@@ -109,6 +114,19 @@ pub struct Report {
     /// The workspace's daemon (`hut-server status`), once install passed;
     /// `Err` says why it couldn't be asked.
     pub daemon: Option<Result<DaemonStatus, String>>,
+    /// The host's tailnet listener, once install passed; `Err` says why it
+    /// couldn't be asked. Not serialized whole: `tailnet_json`.
+    #[serde(serialize_with = "tailnet_json")]
+    pub tailnet: Option<Result<super::tailnet::DoctorTailnet, String>>,
+}
+
+fn tailnet_json<S: serde::Serializer>(t: &Option<Result<super::tailnet::DoctorTailnet, String>>, s: S) -> Result<S::Ok, S::Error> {
+    use serde::Serialize as _;
+    match t {
+        None => s.serialize_none(),
+        Some(Ok(t)) => t.json().serialize(s),
+        Some(Err(why)) => serde_json::json!({ "error": why }).serialize(s),
+    }
 }
 
 /// `hut-server status --json`: the workspace daemon for this host account
@@ -161,8 +179,16 @@ impl Report {
         })
     }
 
+    /// The `tailnet` line of the text report; `None` before install passed.
+    pub fn tailnet_text(&self) -> Option<String> {
+        Some(match self.tailnet.as_ref()? {
+            Ok(t) => t.text(),
+            Err(why) => format!("unknown ({why})"),
+        })
+    }
+
     fn new() -> Self {
-        Report { ok: true, checks: Vec::new(), error: None, holders: None, daemon: None }
+        Report { ok: true, checks: Vec::new(), error: None, holders: None, daemon: None, tailnet: None }
     }
 
     fn pass(&mut self, check: Check) {
@@ -206,7 +232,7 @@ pub fn run(ssh: &SshManager, conn: &SshConn, opts: &InstallOptions) -> Report {
         Err(why) => Err(why),
     });
     let command = format!("{} proxy --identifier {IDENTIFIER}", q(&installed.binary));
-    match ssh.exec_stream(conn, &command) {
+    let mut report = match ssh.exec_stream(conn, &command) {
         Ok(channel) => crate::ssh::block_on(session_checks(channel, report)),
         Err(why) => {
             let err = RemoteError::new(Stage::Spawn, Kind::Transient, Remedy::Retry)
@@ -214,7 +240,9 @@ pub fn run(ssh: &SshManager, conn: &SshConn, opts: &InstallOptions) -> Report {
                 .with_detail(format!("opening the proxy channel: {why}"));
             report.fail(Check::Spawn, err)
         }
-    }
+    };
+    report.tailnet = Some(super::tailnet::doctor_check(ssh, conn, &installed.binary));
+    report
 }
 
 /// Spawn, handshake, ping and read, over the proxy's exec channel.

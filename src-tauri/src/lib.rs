@@ -3293,6 +3293,7 @@ pub fn run() {
             config::config_ensure,
             remote::session::remote_state,
             remote::session::remote_settings,
+            remote::tailnet::remote_tailnet,
             remote::session::remote_remedy
             ]);
             move |invoke| match web::dispatch::take_remote_invoke(invoke) {

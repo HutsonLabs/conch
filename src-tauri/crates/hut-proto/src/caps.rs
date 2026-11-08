@@ -352,6 +352,9 @@ static COMMAND_CAPS: &[CommandCap] = &[
     // by the app's session manager whether or not the server is reachable.
     read("remote_state", LocalOnly),
     mutation("remote_remedy", LocalOnly),
+    // "Also allow over Tailscale" (#66): this device's record of the host's
+    // tailnet listener, and `hut-server tailnet on|off` run over SSH.
+    mutation("remote_tailnet", LocalOnly),
     // Drive the local Finder / LaunchServices; for a remote path they are a
     // no-op or an error by design (main.rs).
     mutation("fs_reveal", LocalOnly),

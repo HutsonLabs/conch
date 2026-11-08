@@ -99,7 +99,8 @@ enum RemoteAction {
         json: bool,
     },
     /// Check each stage of a connection to an SSH host: connect, auth, probe,
-    /// install, spawn, handshake, ping, one read.
+    /// install, spawn, handshake, ping, one read; then the host's tailnet
+    /// listener, when it is on: reachable from here, and admitting us.
     Doctor {
         /// `[user@]host[:port]`, or a ~/.ssh/config alias.
         host: String,
@@ -520,6 +521,9 @@ fn remote_doctor(host: &str, opts: &RemoteOpts, json: bool) -> Result<(), String
         }
         if let Some(daemon) = report.daemon_text() {
             println!("{:<10} {daemon}", "daemon");
+        }
+        if let Some(tailnet) = report.tailnet_text() {
+            println!("{:<10} {tailnet}", "tailnet");
         }
     }
     if report.ok {
