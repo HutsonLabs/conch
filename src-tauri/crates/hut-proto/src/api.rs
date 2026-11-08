@@ -249,6 +249,9 @@ pub fn example(name: &str) -> Option<&'static str> {
         "ssh_install_key" => {
             r#"{"conn": {"host": "devbox", "user": null, "port": null}, "password": "…", "pubkey": "ssh-ed25519 AAAAC3Nza… me@mac"}"#
         }
+        "remote_tailnet" => {
+            r#"{"conn": {"host": "devbox", "user": null, "port": null}, "on": true, "name": null, "port": null, "check": true, "forgetOnly": false}"#
+        }
         "remote_remedy" => r#"{"conn": {"host": "devbox", "user": null, "port": null}, "remedy": "retry", "serverDir": null}"#,
         "fs_reveal" | "fs_open_default" => r#"{"path": "~/src/app/README.md", "conn": null}"#,
         "ports_forward" => {

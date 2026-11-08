@@ -162,8 +162,15 @@ mod tests {
             let read = if m.on == ON_APP || m.on == ON_SSH {
                 // The app's arm; `remote_state`/`remote_remedy` share one in
                 // dispatch and are read apart in session.rs.
-                let arms = app.iter().filter_map(|src| arm(src, &m.name)).map(reads);
-                arms.max_by_key(|r| r.len()).unwrap_or_default()
+                let arms = app.iter().filter_map(|src| arm(src, &m.name));
+                let mut r = arms.clone().map(reads).max_by_key(|r| r.len()).unwrap_or_default();
+                // `remote_tailnet`'s arm hands its args to remote/tailnet.rs.
+                if arms.into_iter().any(|t| t.contains("tailnet::command(")) {
+                    let src = std::fs::read_to_string(app_root.join("remote/tailnet.rs")).unwrap();
+                    let body = &src[src.find("fn command(").expect("tailnet::command")..];
+                    r.extend(reads(&body[..body.find("\n}\n").unwrap_or(body.len())]));
+                }
+                r
             } else {
                 let text = arm(handlers, &m.name).unwrap_or_else(|| panic!("no arm for {}", m.name));
                 let mut r = reads(text);
