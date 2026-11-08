@@ -314,8 +314,8 @@ curl -fsSL https://termhut.hutsonlabs.com/releases/latest/download/termhut-insta
 [`termhut-install.sh`](scripts/termhut-install.sh) installs the release's
 package with apt, dnf, zypper or pacman. Every release ships a deb (Debian 12+,
 Ubuntu 22.04+), an rpm (Fedora, openSUSE Tumbleweed) and a Flatpak bundle, for
-x86_64 and aarch64, and for Arch and Omarchy an x86_64 pacman package,
-`term-hut-bin`, which CI builds from the deb
+x86_64 and aarch64, and for Arch and Omarchy a pacman package for both,
+`term-hut-bin`, which CI builds from the debs
 ([`packaging/aur/PKGBUILD`](packaging/aur/PKGBUILD)). The deb and rpm update
 themselves in place; on Arch, run the installer again.
 

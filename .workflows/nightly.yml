@@ -8,7 +8,9 @@
 #                and tag, the publish, and TestFlight.
 #   linux-arm64  the M4 mini's spacer container (Apple `container`), and
 #   linux-amd64  10.1.2.5: the debs and rpms, each built natively by
-#                scripts/build-linux.sh in the runner's Docker engine.
+#                scripts/build-linux.sh in the runner's Docker engine; then,
+#                on 10.1.2.5, both arches' Arch packages from those debs
+#                (scripts/build-arch.sh).
 #
 # spacer has no artifact actions and wipes each job's workspace, so the jobs
 # hand their output on through the Spaces release for the tag: the mac job
@@ -269,10 +271,40 @@ jobs:
           DEB="releases/term.hut_${VERSION}_${ARCH}.deb" RPM="releases/term.hut-${VERSION}-1.${RPM_ARCH}.rpm"
           scripts/spaces-release.sh upload "v$VERSION" "$DEB" "$DEB.sig" "$RPM" "$RPM.sig"
 
+  # The Arch packages (term-hut-bin, x86_64 and aarch64): both debs, from the
+  # release, repackaged in an archlinux container. That image is amd64 only,
+  # so both arches build on the amd64 runner (scripts/build-arch.sh).
+  arch:
+    needs: [release, linux]
+    runs-on: linux-amd64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v${{ needs.release.outputs.version }}
+      - name: tools
+        run: command -v jq >/dev/null || apk add --no-cache jq
+      - name: debs
+        env:
+          SPACES_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.release.outputs.version }}
+        run: scripts/spaces-release.sh download "v$VERSION" releases
+      - name: build
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+        run: scripts/build-arch.sh "$VERSION"
+      - name: upload
+        env:
+          SPACES_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          scripts/spaces-release.sh upload "v$VERSION" \
+            "releases/term-hut-bin-$VERSION-1-x86_64.pkg.tar.zst" \
+            "releases/term-hut-bin-$VERSION-1-aarch64.pkg.tar.zst"
+
   # Everything from the Spaces release, published again in full: the linux
   # packages reach the GitHub mirror, and latest.json names every platform.
   publish:
-    needs: [release, linux]
+    needs: [release, linux, arch]
     runs-on: macos
     steps:
       - uses: actions/checkout@v4

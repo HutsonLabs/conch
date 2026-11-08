@@ -12,8 +12,8 @@
 # inside the app; the Arch package is updated by this script.
 #
 # The Arch package is the deb's contents repackaged by CI
-# (packaging/aur/PKGBUILD, scripts/aur-publish.sh) and attached to each
-# release. It is x86_64 only -- an aarch64 Arch install gets the Flatpak.
+# (packaging/aur/PKGBUILD, scripts/build-arch.sh) and attached to each
+# release, for x86_64 and aarch64.
 #
 # Environment:
 #   TERMHUT_VERSION   install this version instead of the latest (e.g. 26.10.1)
@@ -64,8 +64,7 @@ fetch() {
 # Package manager first, not /etc/os-release: derivatives name their parent
 # inconsistently, but the tool on PATH is what installs the package.
 if command -v pacman >/dev/null; then
-  [ "$ARCH" = x86_64 ] || die "the Arch package is x86_64 only; use the Flatpak from the release page"
-  PKG="term-hut-bin-$VERSION-1-x86_64.pkg.tar.zst"
+  PKG="term-hut-bin-$VERSION-1-$ARCH.pkg.tar.zst"
   fetch "$PKG"
   # A local file, so pacman's LocalFileSigLevel (Optional) applies; the same
   # package from a URL would need a signature.

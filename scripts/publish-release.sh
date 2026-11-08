@@ -110,6 +110,14 @@ if [[ -z "${HUT_SKIP_LINUX:-}" ]]; then
       done
     done
   done
+  # The Arch packages (scripts/build-arch.sh, amd64 hosts only): the nightly
+  # always has them; a hand-cut release from the mini has none unless they
+  # were built on 10.1.2.5 and copied into releases/.
+  for a in x86_64 aarch64; do
+    g="$ROOT/releases/term-hut-bin-$VERSION-1-$a.pkg.tar.zst"
+    if [[ -s "$g" ]]; then ASSETS+=("$g")
+    else echo "warning: $(basename "$g") not staged — Arch installs of $VERSION fail (scripts/build-arch.sh $VERSION)" >&2; fi
+  done
 fi
 
 git -C "$ROOT" ls-remote --exit-code --tags origin "$TAG" >/dev/null \
@@ -176,6 +184,8 @@ GH_BODY="### Downloads
 - **Linux deb** (Debian 12+ / Ubuntu 22.04+) — \`term.hut_${VERSION}_amd64.deb\`, \`term.hut_${VERSION}_arm64.deb\`
 - **Linux rpm** (Fedora, openSUSE Tumbleweed) — \`term.hut-${VERSION}-1.x86_64.rpm\`, \`term.hut-${VERSION}-1.aarch64.rpm\`
   (\`sudo dnf install ./term.hut-${VERSION}-1.x86_64.rpm\`)
+- **Arch, Omarchy** — \`term-hut-bin-${VERSION}-1-x86_64.pkg.tar.zst\`, \`term-hut-bin-${VERSION}-1-aarch64.pkg.tar.zst\`
+  (\`sudo pacman -U ./term-hut-bin-${VERSION}-1-x86_64.pkg.tar.zst\`)
 - **Windows** (via WSL 2) — download and run \`termhut-wsl.cmd\`, or in PowerShell:
   \`& ([scriptblock]::Create((irm $SITE/releases/latest/download/termhut-wsl.ps1)))\`
 

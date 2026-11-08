@@ -5,18 +5,25 @@
 #   scripts/aur-publish.sh 26.10.1 --push   # ...then push to the AUR
 #
 # Arch only, as a non-root user with passwordless sudo (makepkg refuses root;
-# sudo installs the package's dependencies and the package itself). In CI it
-# runs in an archlinux container, in the aur job of
-# .github/workflows/release-linux.yml, once both debs are on the release.
+# sudo installs the package's dependencies and the package itself). The
+# nightly runs it through scripts/build-arch.sh, in an archlinux container on
+# the linux-amd64 runner, once both arches' debs are built.
 #
-# The package is built for this machine's arch and installed, and
-# `term-hut --version` has to answer: that is the check that the bookworm-built
-# binary still loads against Arch's current libraries. The checksums cover both
-# arches' debs, so both have to be on the release first.
+# AUR_ARCHES (default: this machine's) names the pacman arches to build, of
+# x86_64 and aarch64. Each is the release deb repackaged, nothing compiled, so
+# a foreign arch builds here too (CARCH overridden, its dependencies not
+# installed). The package for this machine's arch is installed, and
+# `term-hut --version` has to answer: that is the check that the
+# bookworm-built binary still loads against Arch's current libraries. (There
+# is no official aarch64 archlinux image to repeat it in.)
 #
-# The built package is left in $PKGDEST when that's set (makepkg's own
-# variable), for the release: termhut-install.sh installs it on Arch while the
-# AUR itself is out of reach.
+# The checksums cover both arches' debs. They come from AUR_DEBS, a directory
+# holding term.hut_<version>_{amd64,arm64}.deb, when that's set, else from the
+# release, so both have to be there first.
+#
+# The built packages are left in $PKGDEST when that's set (makepkg's own
+# variable), for the release: termhut-install.sh installs them on Arch while
+# the AUR itself is out of reach.
 #
 # --push needs an SSH key registered to the AUR account that owns the package
 # (in CI: the AUR_SSH_KEY secret, loaded by the workflow). The first push
@@ -45,11 +52,37 @@ cd "$WORK/aur"
 
 cp "$ROOT/packaging/aur/PKGBUILD" "$ROOT/LICENSE" .
 sed -i -e "s/^pkgver=.*/pkgver=$VERSION/" -e "s/^pkgrel=.*/pkgrel=1/" PKGBUILD
+# makepkg uses a source already in the build dir instead of downloading it.
+if [[ -n "${AUR_DEBS:-}" ]]; then
+  for a in amd64 arm64; do cp "$AUR_DEBS/term.hut_${VERSION}_$a.deb" .; done
+fi
 updpkgsums
 makepkg --printsrcinfo > .SRCINFO
 
-makepkg -sf --noconfirm
-sudo pacman -U --noconfirm "${PKGDEST:-.}/$PKG-$VERSION"-1-*.pkg.tar.*
+NATIVE="$(uname -m)"
+ARCHES="${AUR_ARCHES:-$NATIVE}"
+for a in $ARCHES; do
+  case "$a" in x86_64|aarch64) ;; *) echo "unsupported pacman arch: $a" >&2; exit 1 ;; esac
+  if [[ "$a" == "$NATIVE" ]]; then
+    makepkg -sf --noconfirm
+  else
+    # CARCH is one of the variables makepkg lets the environment override.
+    CARCH="$a" makepkg -df --noconfirm
+  fi
+  built="${PKGDEST:-$PWD}/$PKG-$VERSION-1-$a.pkg.tar.zst"
+  [[ -s "$built" ]] || { echo "$built was not produced" >&2; exit 1; }
+  # A package that claims one arch and carries the other's binary is worse
+  # than none.
+  bin="$(bsdtar -xOf "$built" usr/bin/term-hut | file -b -)"
+  case "$a:$bin" in
+    x86_64:*x86-64*|aarch64:*aarch64*) echo "==> $(basename "$built"): $bin" ;;
+    *) echo "$(basename "$built") carries the wrong binary: $bin" >&2; exit 1 ;;
+  esac
+done
+
+[[ " $ARCHES " == *" $NATIVE "* ]] \
+  || { echo "==> built $PKG $VERSION for $ARCHES (none native: not installed, not pushed)"; exit 0; }
+sudo pacman -U --noconfirm "${PKGDEST:-.}/$PKG-$VERSION-1-$NATIVE.pkg.tar.zst"
 got="$(term-hut --version)"
 echo "==> $got"
 [[ "$got" == *"$VERSION"* ]] || { echo "installed binary reports '$got', not $VERSION" >&2; exit 1; }
