@@ -11,7 +11,8 @@
 //!   `osc-tap` and `hook` are), copied on the first holder spawn of a launch
 //!   to `~/.term-hut/bin/hold-<version>` and run from there, so an update
 //!   that replaces the app never pulls the file out from under a live shell.
-//!   On macOS it starts through the `__disclaim` trampoline (disclaim.rs), so
+//!   On macOS the copy is re-signed ad hoc (resign_copy): outside the bundle
+//!   the release signature is invalid and the kernel kills it. It starts through the `__disclaim` trampoline (disclaim.rs), so
 //!   the shell's privacy prompts name the tool, not term.hut; under Flatpak
 //!   through `flatpak-spawn --host` (hostspawn.rs), with no `--watch-bus`:
 //!   the holder must outlive the sandbox that started it.
@@ -171,13 +172,19 @@ fn hold_bin(home: &Path) -> PathBuf {
     home.join(".term-hut/bin").join(format!("hold-{}", env!("CARGO_PKG_VERSION")))
 }
 
-/// Copy `exe` to `dest` unless a copy is already there. Through a temporary
-/// name and a rename, so a holder already running from `dest` keeps its
-/// file. A copy of a different size (a rebuilt dev binary of the same
-/// version) is replaced the same way.
+/// Copy `exe` to `dest` unless this version's copy is already there.
+/// Through a temporary name and a rename, so a holder already running from
+/// `dest` keeps its file. A copy made from a different-sized `exe` (a
+/// rebuilt dev binary of the same version) is replaced the same way.
 fn install_hold_bin(exe: &Path, dest: &Path) -> io::Result<()> {
+    install_hold_bin_with(exe, dest, resign_copy)
+}
+
+/// install_hold_bin, with `resign` run on the copy before it is renamed
+/// into place.
+fn install_hold_bin_with(exe: &Path, dest: &Path, resign: impl Fn(&Path) -> io::Result<()>) -> io::Result<()> {
     let want = std::fs::metadata(exe)?.len();
-    if std::fs::metadata(dest).is_ok_and(|m| m.len() == want) {
+    if copied_from(dest) == Some(want) {
         return Ok(());
     }
     let parent = dest.parent().ok_or_else(|| io::Error::other("no bin dir"))?;
@@ -192,12 +199,80 @@ fn install_hold_bin(exe: &Path, dest: &Path) -> io::Result<()> {
         if let Ok(c) = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(tmp.as_os_str())) {
             unsafe { libc::removexattr(c.as_ptr(), c"com.apple.quarantine".as_ptr(), 0) };
         }
+        resign(&tmp)?;
+        mark_copied_from(&tmp, want)?;
         std::fs::rename(&tmp, dest)
     });
     if done.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     done
+}
+
+/// The xattr naming the size of the `exe` a macOS copy was made from: the
+/// re-signed copy's own size is not the app's.
+#[cfg(target_os = "macos")]
+const COPIED_FROM: &std::ffi::CStr = c"com.hutsonlabs.termhut.copied-from-len";
+
+/// The size of the binary `dest` was copied from, if it is there: on macOS
+/// its COPIED_FROM mark (a copy without one, made before the re-sign, is
+/// never current), elsewhere its own size.
+fn copied_from(dest: &Path) -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        let c = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(dest.as_os_str())).ok()?;
+        let mut buf = [0u8; 32];
+        let n = unsafe { libc::getxattr(c.as_ptr(), COPIED_FROM.as_ptr(), buf.as_mut_ptr().cast(), buf.len(), 0, 0) };
+        let n = usize::try_from(n).ok()?;
+        std::str::from_utf8(&buf[..n]).ok()?.parse().ok()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        std::fs::metadata(dest).ok().map(|m| m.len())
+    }
+}
+
+/// Mark `copy` as made from a binary of `len` bytes (copied_from).
+fn mark_copied_from(copy: &Path, len: u64) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let c = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(copy.as_os_str()))
+            .map_err(io::Error::other)?;
+        let v = len.to_string();
+        let r = unsafe { libc::setxattr(c.as_ptr(), COPIED_FROM.as_ptr(), v.as_ptr().cast(), v.len(), 0, 0) };
+        if r != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (copy, len);
+    Ok(())
+}
+
+/// Re-sign a copy of the app's binary ad hoc, keeping its entitlements and
+/// hardened runtime. A release's signature binds the bundle's Info.plist;
+/// outside the bundle there is none, AMFI calls the signature invalid and
+/// the kernel SIGKILLs the copy at exec, so every holder "exited before it
+/// was ready". An ad-hoc signature binds nothing outside the file. Nothing
+/// to do off macOS.
+fn resign_copy(copy: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let out = Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-", "--preserve-metadata=entitlements,flags"])
+            .arg(copy)
+            .stdin(Stdio::null())
+            .output()?;
+        if !out.status.success() {
+            return Err(io::Error::other(format!(
+                "codesign: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )));
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = copy;
+    Ok(())
 }
 
 /// This launch's hold binary: installed on the first holder spawn, and the
@@ -1055,21 +1130,49 @@ mod tests {
         std::fs::write(&exe, b"binary v1").unwrap();
         let dest = hold_bin(tmp.path());
         assert!(dest.ends_with(format!(".term-hut/bin/hold-{}", env!("CARGO_PKG_VERSION"))));
-        install_hold_bin(&exe, &dest).unwrap();
+        let install = |exe: &Path, dest: &Path| install_hold_bin_with(exe, dest, |_| Ok(()));
+        install(&exe, &dest).unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), b"binary v1");
         // A live holder's file: the same inode stays readable after a
         // replacement.
         let held = std::fs::File::open(&dest).unwrap();
         std::fs::write(&exe, b"binary v1 rebuilt").unwrap();
-        install_hold_bin(&exe, &dest).unwrap();
+        install(&exe, &dest).unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), b"binary v1 rebuilt");
         let mut old = String::new();
         io::Read::read_to_string(&mut &held, &mut old).unwrap();
         assert_eq!(old, "binary v1");
         // Present and the same: left alone.
         let before = std::fs::metadata(&dest).unwrap().modified().unwrap();
-        install_hold_bin(&exe, &dest).unwrap();
+        install(&exe, &dest).unwrap();
         assert_eq!(std::fs::metadata(&dest).unwrap().modified().unwrap(), before);
+    }
+
+    /// A copy made before copies were re-signed has no mark, and is
+    /// replaced even though it is the app's size.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_unmarked_copy_is_replaced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = tmp.path().join("term-hut");
+        std::fs::write(&exe, b"binary v1").unwrap();
+        let dest = tmp.path().join("hold-1");
+        std::fs::copy(&exe, &dest).unwrap();
+        assert_eq!(copied_from(&dest), None);
+        install_hold_bin_with(&exe, &dest, |_| Ok(())).unwrap();
+        assert_eq!(copied_from(&dest), Some(9));
+    }
+
+    /// The re-signed copy of a real binary (this test's own) still runs.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_resigned_copy_runs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let dest = tmp.path().join("hold-1");
+        install_hold_bin(&exe, &dest).unwrap();
+        let ok = Command::new(&dest).arg("--list").stdout(Stdio::null()).status().unwrap();
+        assert!(ok.success());
     }
 
     #[test]
