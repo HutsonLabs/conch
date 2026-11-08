@@ -123,10 +123,13 @@ fn install_failed(e: &RemoteError) -> String {
     }
 }
 
-/// Run `script` on the host; a binary that no longer executes is forgotten,
-/// so the next call installs it again.
+/// Run `script` on the host under POSIX sh (install::sh): an `ssh exec`
+/// goes through the login shell, and zsh's (macOS's default) aborts the
+/// whole listing on `list_script`'s glob when no pane has a project yet.
+/// A binary that no longer executes is forgotten, so the next call installs
+/// it again.
 fn exec(ssh: &SshManager, conn: &SshConn, bin: &str, script: &str) -> Result<(String, String, i32), String> {
-    let (out, err, code) = ssh.exec_within(conn, script, REMOTE_PANE_DEADLINE)?;
+    let (out, err, code) = ssh.exec_within(conn, &install::sh(script), REMOTE_PANE_DEADLINE)?;
     if EXEC_FAILED.contains(&code) {
         forget_bin(conn, bin);
     }
@@ -701,6 +704,33 @@ pub(super) mod tests {
             drop(self.child.stdin.take());
             self.child.wait().unwrap().code().unwrap_or(-1)
         }
+    }
+
+    /// A Mac's login shell is zsh, which fails a glob that matches nothing:
+    /// a host with no holder panes yet failed its listing, read as "can't
+    /// hold panes", and every tab there got a plain shell (no agent icon, no
+    /// Sessions card). Run as `ssh exec` runs it, through the login shell.
+    #[test]
+    fn a_listing_survives_a_zsh_login_shell_on_a_host_with_no_panes() {
+        if !Path::new("/bin/zsh").exists() {
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join("hut-server");
+        std::fs::write(&bin, "#!/bin/sh\necho '[]'\n").unwrap();
+        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let out = Command::new("/bin/zsh")
+            .arg("-c")
+            .arg(install::sh(&list_script(&bin.to_string_lossy())))
+            .env_clear()
+            .env("HOME", home.path())
+            .env("PATH", "/usr/bin:/bin")
+            .env("TMUX_TMPDIR", home.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(HostPanes::parse(&stdout).unwrap().raw(), "");
     }
 
     fn listed(home: &Path, bin: &str) -> HostPanes {

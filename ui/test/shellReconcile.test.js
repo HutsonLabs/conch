@@ -45,18 +45,12 @@ test("parseWindows reads the list format and dedupes grouped sessions", () => {
   expect(rows[3].command).toBe("nvim");
 });
 
-test("parseWindows still reads a listing from before the command column", () => {
-  const rows = parseWindows("@0\thut_sh_abc123\tp\t0\t/x\ty");
-  expect(rows[0].command).toBe(null);
-  expect(rows[0].cwd).toBe("/x\ty");
-});
-
 test("parseWindows skips junk instead of failing the boot", () => {
   expect(parseWindows("")).toEqual([]);
   expect(parseWindows(null)).toEqual([]);
   expect(parseWindows("no server running on /tmp/tmux-501/hut")).toEqual([]);
-  expect(parseWindows("garbage\n\n@7\thut_sh_a1b2c3\tp\t0\t/x").length).toBe(1);
-  expect(parseWindows("@7\t\tp\t0\t/x")).toEqual([]); // a window with no name
+  expect(parseWindows("garbage\n\n@7\thut_sh_a1b2c3\tp\t0\tzsh\t/x").length).toBe(1);
+  expect(parseWindows("@7\t\tp\t0\tzsh\t/x")).toEqual([]); // a window with no name
 });
 
 test("parseWindowNames is the deduped name list", () => {

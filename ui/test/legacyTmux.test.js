@@ -8,7 +8,7 @@ import { existsSync, readFileSync } from "node:fs";
 
 import { DEFAULTS } from "../src/settings.js";
 import { fileSettings } from "../src/configFile.js";
-import { isHolderWindow, isLegacyWindow, legacyNames, LEGACY_LABEL } from "../src/legacyTmux.js";
+import { isLegacyWindow, LEGACY_LABEL } from "../src/legacyTmux.js";
 import { parseWindows } from "../src/shellReconcile.js";
 import { sessionRows } from "../src/shellSessions.js";
 
@@ -33,21 +33,12 @@ test("the backend setting is gone; a config.toml that still names it is ignored,
   expect(read.values).toEqual({});
 });
 
-test("a holder's row is told from a legacy tmux window by its id", () => {
-  expect(isHolderWindow("@h10")).toBe(true);
-  expect(isHolderWindow("@3")).toBe(false);
+test("a legacy tmux window is told from a holder's row by its id", () => {
   expect(isLegacyWindow("@3")).toBe(true);
   expect(isLegacyWindow("@h10")).toBe(false);
   // A tmux window id is @<n>; nothing else here is either.
-  expect(isHolderWindow("@hut_sh_a")).toBe(false);
   expect(isLegacyWindow("@hut_sh_a")).toBe(false);
-  expect(isHolderWindow(null)).toBe(false);
   expect(isLegacyWindow(undefined)).toBe(false);
-});
-
-test("upgrade: a tmux window with no holder is legacy; a holder wins over a window of its name", () => {
-  expect([...legacyNames(parseWindows(LISTING))]).toEqual(["hut_sh_old"]);
-  expect([...legacyNames([])]).toEqual([]);
 });
 
 test("Shell sessions marks tmux rows legacy, and holder rows not", () => {

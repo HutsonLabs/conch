@@ -21,10 +21,9 @@
 //
 // Three rules that are easy to get wrong and expensive to get wrong:
 //
-// 1. Windows outside the `hut_` namespace are NEVER ours. A user can open a
-//    window of their own in a project session (`tmux -L hut attach -t proj`,
-//    then prefix-c), and reaping it — or resizing it to some pane's grid —
-//    would be us destroying state we never created.
+// 1. Panes outside the `hut_` namespace are NEVER ours (a window a user
+//    opened in a legacy tmux project session, say), and reaping one would
+//    be us destroying state we never created.
 //
 // 2. `paneKeys` must be the union across EVERY workspace, not just the one
 //    booting. Split trees are persisted per anchor path and workspaces are
@@ -42,27 +41,20 @@ import {
   isOurSession, isQuickSession, isScopedSession, paneKeyOf, sessionName,
 } from "./shellKeys.js";
 
-/// Parse `list-windows -a` in the format shells.rs asks for: one line per
-/// window per session, tab-separated
+/// Parse a pane listing (pane_list / pane_list_remote): one line per pane,
+/// tab-separated
 ///   `@id  name  project  pane_dead  command  cwd`
-/// where `name` is the window's `@hut` identity when it has one (every
-/// window we create does) and its tmux name otherwise, and `command` is the
-/// pane's foreground program (the panels' agent icons, agentIcons.js).
-/// Grouped sessions (one per pane, sharing the project's windows) list every
-/// window once per session, so rows are deduped on the window id. Unknown
-/// shapes are skipped rather than allowed to fail the whole boot — the
-/// format is a CLI's output, and a tmux upgrade must cost a re-probe at
-/// worst.
+/// as panes.rs list_line writes a holder's (`@h<pid>`) and legacy_tmux.rs
+/// LIST_FORMAT a legacy tmux window's (`@<n>`). `command` is the pane's
+/// foreground program (the panels' agent icons, agentIcons.js), empty when
+/// the OS wouldn't say. Legacy windows in grouped sessions are listed once
+/// per session, so rows are deduped on the id. Unknown shapes are skipped
+/// rather than allowed to fail the whole boot.
 export function parseWindows(stdout, installId = null) {
   const out = [];
   const seen = new Set();
   for (const line of String(stdout ?? "").split("\n")) {
-    const [id, name, project, dead, ...rest] = line.split("\t");
-    // A listing from before `command` joined the format has the cwd right
-    // after pane_dead — and a cwd is absolute, which no command name is.
-    const old = rest.length > 0 && rest[0].startsWith("/");
-    const command = old ? null : rest[0] || null;
-    const cwd = old ? rest : rest.slice(1);
+    const [id, name, project, dead, command, ...cwd] = line.split("\t");
     if (!id || !id.startsWith("@") || !name) continue;
     if (seen.has(id)) continue;
     seen.add(id);
@@ -71,10 +63,10 @@ export function parseWindows(stdout, installId = null) {
       name,
       project: project || null,
       paneKey: paneKeyOf(name, installId), // null for windows that aren't ours
-      // remain-on-exit keeps a dead pane's window around for a beat while
-      // the hook that collects it runs; a dead window is a gone shell.
+      // A legacy window whose shell exited is listed for a beat
+      // (remain-on-exit); a holder's leaves the listing with its shell.
       dead: dead === "1",
-      command,
+      command: command || null,
       cwd: cwd.length ? cwd.join("\t") : null,
     });
   }
@@ -102,7 +94,7 @@ export const parseWindowNames = (stdout) => parseWindows(stdout).map((w) => w.na
 ///
 /// The consequence to accept: a window this install minted and then forgot
 /// (localStorage cleared) is no longer collectable by anyone. That is the
-/// right trade — leaking a shell is recoverable with `tmux -L hut kill-window`,
+/// right trade — leaking a shell is recoverable with `th sessions kill`,
 /// killing a colleague's live shell is not.
 export function reconcileShells(paneKeys, windows, installId = null) {
   const wanted = new Set(paneKeys);
