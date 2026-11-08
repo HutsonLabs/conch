@@ -1,10 +1,21 @@
 //! Device pairing is gone (owner decision 2026-09-26, reversing plan owner
-//! decision 3; docs/plans/remote-server.md, "Coordinator log"). SSH is the
-//! only remote transport, and nothing of the paired-device ("peer")
-//! experiment is left: no mTLS identity, pairing store, invite, discovery,
-//! peer RPC listener, `PeerTransport`, `th peer`, peer events, or the
-//! `ConnKind::Peer` and `Carrier::Device`/`Carrier::Refused` the cap table
-//! kept for it.
+//! decision 3; docs/plans/remote-server.md, "Coordinator log"), and nothing
+//! of the paired-device ("peer") experiment is left: no mTLS identity,
+//! pairing store, invite, discovery, peer RPC listener, `PeerTransport`,
+//! `th peer`, peer events, or the `ConnKind::Peer` and
+//! `Carrier::Device`/`Carrier::Refused` the cap table kept for it.
+//!
+//! On 2026-11-06 the owner approved one opt-in way in besides SSH (Spaces
+//! #62, docs/hut-server-next.html §8), reversing "SSH is the only remote
+//! transport": a tailnet listener in hut-server that feeds the same hut-proto
+//! frames into the same daemon. It is off by default, binds only the host's
+//! tailnet addresses, and admits only the Tailscale login that owns the host
+//! (WhoIs through tailscaled). SSH stays the default and the only install
+//! path; pairing and mTLS stay gone. So this suite allows exactly two things
+//! it used to forbid, and nothing else: a `Carrier::Tailnet` beside the
+//! existing carriers, and a TCP listener in hut-server's tailnet module
+//! (`crates/hut-server/src/tailnet.rs` or `tailnet/`). Neither has to
+//! exist yet (#65 adds them); both pass whether or not they do.
 //!
 //! This suite pins the removal. Most of it is a plain-text scan of the
 //! sources, like tests/command_caps.rs: the app's `src/` and every crate's
@@ -468,20 +479,77 @@ fn no_event_is_about_pairing() {
     assert!(found.is_empty(), "events about pairing (peer://…, workspace://peers): {found:#?}");
 }
 
+/// The carriers a local or SSH workspace had when pairing went.
+const CARRIERS: &[&str] = &["App", "Session", "SshChannel"];
+
+/// The one carrier added since: the opt-in tailnet listener (2026-11-06).
+const ADDED_CARRIER: &str = "Tailnet";
+
+/// Whether `variants` (the names of `enum Carrier`) are the existing
+/// carriers, with or without `Tailnet`, and nothing else.
+fn check_carriers(variants: &[String]) -> Result<(), String> {
+    let missing: Vec<&&str> = CARRIERS.iter().filter(|c| !variants.iter().any(|v| v == *c)).collect();
+    let extra: Vec<&String> =
+        variants.iter().filter(|v| !CARRIERS.contains(&v.as_str()) && v.as_str() != ADDED_CARRIER).collect();
+    if !missing.is_empty() || !extra.is_empty() {
+        return Err(format!("carriers {variants:?}: missing {missing:?}, not allowed {extra:?}"));
+    }
+    Ok(())
+}
+
+/// The variant names of `pub enum {name}` in hut-proto's caps.rs.
+fn cap_enum(name: &str) -> Vec<String> {
+    let caps = source(&root().join("crates/hut-proto/src/caps.rs"));
+    let at = caps.blank.find(&format!("pub enum {name} {{")).unwrap_or_else(|| panic!("caps.rs has no enum {name}"));
+    let (from, to) = block_at(&caps.blank, at).unwrap();
+    // A variant may carry data (`Tailnet { .. }`, `Tailnet(..)`): its name
+    // is the identifier it starts with, and its fields are skipped.
+    let body = &caps.blank[from + 1..to - 1];
+    let mut out = Vec::new();
+    let (mut depth, mut start) = (0usize, 0usize);
+    for (k, c) in body.char_indices().chain([(body.len(), ',')]) {
+        match c {
+            '{' | '(' => depth += 1,
+            '}' | ')' => depth -= 1,
+            ',' if depth == 0 => {
+                let item = caps.code[from + 1 + start..from + 1 + k].trim();
+                let name: String = item.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+                if !name.is_empty() {
+                    out.push(name);
+                }
+                start = k + 1;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+#[test]
+fn the_carrier_check_allows_tailnet_and_nothing_else() {
+    // Guards the cap table test below: today's carriers pass, with or
+    // without Tailnet; Device, Refused, or any other new carrier fails, and
+    // so does losing one of the three.
+    let v = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    assert_eq!(check_carriers(&v(&["App", "Session", "SshChannel"])), Ok(()));
+    assert_eq!(check_carriers(&v(&["App", "Session", "SshChannel", "Tailnet"])), Ok(()));
+    for bad in [
+        v(&["App", "Session", "SshChannel", "Device"]),
+        v(&["App", "Session", "SshChannel", "Refused"]),
+        v(&["App", "Session", "SshChannel", "Tailnet", "Quic"]),
+        v(&["App", "Session", "Tailnet"]),
+    ] {
+        assert!(check_carriers(&bad).is_err(), "{bad:?} passed");
+    }
+}
+
 #[test]
 fn the_cap_table_knows_only_local_and_ssh_workspaces() {
+    assert_eq!(cap_enum("ConnKind"), ["Local", "Ssh"], "a conn names this machine or an SSH host");
+    let carriers = cap_enum("Carrier");
+    assert!(carriers.contains(&"SshChannel".to_string()), "enum Carrier parsed: {carriers:?}");
+    check_carriers(&carriers).unwrap_or_else(|e| panic!("the carriers are a local or SSH workspace's, plus Tailnet: {e}"));
     let caps = source(&root().join("crates/hut-proto/src/caps.rs"));
-    let variants = |name: &str| -> Vec<String> {
-        let at = caps.blank.find(&format!("pub enum {name} {{")).unwrap_or_else(|| panic!("caps.rs has no enum {name}"));
-        let (from, to) = block_at(&caps.blank, at).unwrap();
-        caps.code[from + 1..to - 1]
-            .split(',')
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
-            .collect()
-    };
-    assert_eq!(variants("ConnKind"), ["Local", "Ssh"], "a conn names this machine or an SSH host");
-    assert_eq!(variants("Carrier"), ["App", "Session", "SshChannel"], "the carriers of a local or SSH workspace");
     assert!(!caps.code.contains("DEVICE_COMMANDS"), "caps.rs still lists what a paired device's app runs");
 }
 
@@ -577,7 +645,12 @@ fn no_comment_describes_pairing_as_a_feature() {
 
 /// The `[dependencies]` table of src-tauri/Cargo.toml, by crate name.
 fn app_dependencies() -> BTreeSet<String> {
-    let toml = std::fs::read_to_string(root().join("Cargo.toml")).unwrap();
+    dependencies(&root().join("Cargo.toml"))
+}
+
+/// Every dependency table of the manifest at `path`, by crate name.
+fn dependencies(path: &Path) -> BTreeSet<String> {
+    let toml = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
     let mut out = BTreeSet::new();
     let mut in_deps = false;
     for line in toml.lines() {
@@ -603,6 +676,97 @@ fn the_peer_only_dependencies_are_gone() {
     assert!(deps.contains("hut-core") && deps.contains("axum-server"), "Cargo.toml parsed: {deps:?}");
     let left: Vec<&str> = ["mdns-sd", "rcgen"].into_iter().filter(|d| deps.contains(*d)).collect();
     assert!(left.is_empty(), "dependencies only pairing used: {left:?}");
+}
+
+// --- the tailnet listener, and what stays gone around it -------------------------------
+
+/// Whether `file` (relative to src-tauri/) is hut-server's tailnet module,
+/// the one place a crate may open a network listener.
+fn is_tailnet_module(file: &str) -> bool {
+    let file = file.replace('\\', "/");
+    file == "crates/hut-server/src/tailnet.rs" || file.starts_with("crates/hut-server/src/tailnet/")
+}
+
+/// Names that open a network socket. A crate's sockets are Unix sockets
+/// (the daemon's, ctl.sock, a holder's) and the SSH proxy's stdio.
+const NET_LISTENERS: &[&str] = &["TcpListener", "TcpSocket", "UdpSocket", "socket2"];
+
+/// Words that name TLS, certificates, invites or discovery: the pairing
+/// experiment's machinery. The tailnet listener trusts tailscaled's WhoIs,
+/// not a certificate. (The app's own `th web` TLS lives in src/, which this
+/// scan leaves alone.)
+const TRUST_WORDS: &[&str] = &[
+    "tls", "rustls", "mtls", "cert", "certs", "certificate", "certificates", "x509", "rcgen", "invite", "invites",
+    "invitation", "mdns", "discovery", "bonjour", "zeroconf",
+];
+
+/// The crates' production sources (not the app's `src/`).
+fn crate_sources() -> Vec<Source> {
+    sources().into_iter().filter(|s| s.file.replace('\\', "/").starts_with("crates/")).collect()
+}
+
+#[test]
+fn the_tailnet_module_is_named_exactly() {
+    assert!(is_tailnet_module("crates/hut-server/src/tailnet.rs"));
+    assert!(is_tailnet_module("crates/hut-server/src/tailnet/whois.rs"));
+    for not in ["crates/hut-server/src/daemon.rs", "crates/hut-core/src/tailnet.rs", "crates/hut-server/src/tailnets.rs", "src/tailnet.rs"] {
+        assert!(!is_tailnet_module(not), "{not} counted as the tailnet module");
+    }
+}
+
+#[test]
+fn only_the_tailnet_module_opens_a_network_listener() {
+    let mut found = Vec::new();
+    for src in crate_sources().into_iter().filter(|s| !is_tailnet_module(&s.file)) {
+        for (n, tok) in tokens(&src.code) {
+            if NET_LISTENERS.contains(&tok) {
+                found.push(format!("{}:{n}: {tok}", src.file));
+            }
+        }
+    }
+    assert!(found.is_empty(), "network listeners outside crates/hut-server/src/tailnet: {found:#?}");
+}
+
+#[test]
+fn the_tailnet_listener_never_binds_every_address() {
+    // It binds only the host's tailnet addresses (100.64.0.0/10, fd7a:115c:a1e0::/48).
+    let mut found = Vec::new();
+    for src in crate_sources().into_iter().filter(|s| is_tailnet_module(&s.file)) {
+        for (n, line) in src.code.lines().enumerate() {
+            if ["0.0.0.0", "[::]", "UNSPECIFIED"].iter().any(|a| line.contains(a)) {
+                found.push(format!("{}:{}: {}", src.file, n + 1, line.trim()));
+            }
+        }
+    }
+    assert!(found.is_empty(), "the tailnet listener binds an unspecified address: {found:#?}");
+}
+
+#[test]
+fn no_crate_names_tls_certificates_invites_or_discovery() {
+    let mut found = Vec::new();
+    for src in crate_sources() {
+        for (n, tok) in tokens(&src.code) {
+            if words(tok).iter().any(|w| TRUST_WORDS.contains(&w.as_str())) {
+                found.push(format!("{}:{n}: {tok}", src.file));
+            }
+        }
+    }
+    assert!(found.is_empty(), "TLS, certificate, invite or discovery code in the crates: {found:#?}");
+}
+
+#[test]
+fn no_crate_depends_on_tls_or_discovery() {
+    let banned = ["rustls", "tokio-rustls", "native-tls", "openssl", "rcgen", "x509-parser", "mdns-sd", "webpki"];
+    let mut found = Vec::new();
+    for krate in std::fs::read_dir(root().join("crates")).unwrap().flatten() {
+        let manifest = krate.path().join("Cargo.toml");
+        if !manifest.exists() {
+            continue;
+        }
+        let deps = dependencies(&manifest);
+        found.extend(deps.iter().filter(|d| banned.contains(&d.as_str())).map(|d| format!("{}: {d}", manifest.display())));
+    }
+    assert!(found.is_empty(), "crates depending on TLS or discovery: {found:?}");
 }
 
 // --- an existing user's state, end to end ------------------------------------------

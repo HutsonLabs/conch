@@ -82,6 +82,31 @@ It prints whether the server runs, its pid, and the devices (client ids) it
 holds a session for. `th remote doctor` prints the same as its `daemon`
 line.
 
+## Reaching a server over Tailscale (opt-in)
+
+*Lands with #65 and #66; approved by the owner on 2026-11-06 (#62). Until
+then, SSH is the only way in.*
+
+SSH is the default and stays the only way to install a server. A host can
+also open a second door: a tailnet listener in hut-server that carries the
+same hut-proto frames into the same daemon, so a device with a Tailscale login
+but no SSH keys (an iPad, say) reaches the same sessions, replay and shells.
+
+- **Off by default.** Nothing listens until you turn it on for that host.
+- **Tailnet addresses only.** It binds the host's own Tailscale addresses
+  (`100.x.y.z`, `fd7a:115c:a1e0::/48`), never `0.0.0.0` or a LAN address.
+- **Who gets in: the host's owner, and only them.** For each connection
+  hut-server asks the host's `tailscaled` (its LocalAPI WhoIs) who is
+  calling, and admits it only when that is the Tailscale login that owns the
+  host. Tagged devices, other users of the tailnet, a WhoIs that fails, and a
+  host where `tailscaled` isn't running are all refused.
+- **What stays on SSH.** Installing and upgrading the server, and the SHA-256
+  check against the app's manifest, happen only over SSH; the listener serves
+  a server that is already installed, at the app's exact version.
+- **What stays gone.** Device pairing, invites, discovery and mTLS
+  certificates don't come back: Tailscale's identity is the only one trusted.
+  `src-tauri/tests/no_peer.rs` pins this.
+
 ## Settings
 
 - **`remote.server_dir`** (Settings ▸ General ▸ Remote ▸ server directory). Where the
