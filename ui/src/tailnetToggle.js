@@ -57,7 +57,8 @@ export class TailnetToggle {
   /// Read this device's setting for the host, checking the listener when on.
   async load() {
     try {
-      this.state = await this.invoke("remote_tailnet", { conn: this.conn, check: true });
+      // An app or browser without the command answers nothing: off.
+      this.state = (await this.invoke("remote_tailnet", { conn: this.conn, check: true })) ?? { on: false };
     } catch {
       this.state = { on: false };
     }
@@ -74,7 +75,7 @@ export class TailnetToggle {
     this.draw();
     try {
       const args = { conn: this.conn, on, ...(name ? { name } : {}), ...(port ? { port } : {}) };
-      this.state = await this.invoke("remote_tailnet", args);
+      this.state = (await this.invoke("remote_tailnet", args)) ?? { ...was, check: undefined };
     } catch (e) {
       this.state = { ...was, check: undefined, error: String(e) };
     }

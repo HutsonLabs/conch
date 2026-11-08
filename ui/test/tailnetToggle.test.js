@@ -80,3 +80,11 @@ test("on but nothing listening says so plainly; a refusal says it turned us away
   expect(refused.tone).toBe("bad");
   expect(refused.title).toContain("turned this device away");
 });
+
+test("a backend that answers nothing reads as off and never throws", async () => {
+  const h = harness([null, undefined]);
+  await h.toggle.load();
+  expect(h.last()).toEqual({ checked: false, busy: false, note: null });
+  await h.toggle.set(true);
+  expect(h.last().busy).toBe(false);
+});
