@@ -12,7 +12,8 @@
 // (hold.rs), which outlives the daemon and any connection; `attach` bridges
 // stdio to one (attach.rs), and `holders` lists them (or prints one's
 // screen). `th` is the pane control agents on the host use (ctl.rs), also
-// run as `th …` through a link named `th`.
+// run as `th …` through a link named `th`. `tailnet on|off|status` is the
+// opt-in tailnet listener's setting (tailnet/mod.rs).
 
 use clap::{Parser, Subcommand};
 use std::ffi::OsString;
@@ -150,6 +151,16 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<OsString>,
     },
+    /// The opt-in tailnet listener (`remote.tailnet`, off by default):
+    /// turn it on or off, or say what it would listen on and whom it would
+    /// admit. A running daemon picks a change up within a second.
+    Tailnet {
+        #[command(subcommand)]
+        cmd: TailnetCmd,
+        /// Print a JSON object instead of a line of text.
+        #[arg(long, global = true)]
+        json: bool,
+    },
     /// Print the server version and exit.
     Version,
     /// Claude Code's PermissionRequest hook (hut_core::notch): the request on
@@ -185,6 +196,14 @@ fn main() -> ExitCode {
         }
         Cmd::Holders { screen: Some(pane), history, dir, .. } => hut_server::attach::print_screen(dir, &pane, history),
         Cmd::Holders { json, dir, .. } => hut_server::attach::list(dir, json),
+        Cmd::Tailnet { cmd, json } => {
+            let cmd = match cmd {
+                TailnetCmd::On { port } => hut_server::tailnet::Command::On { port },
+                TailnetCmd::Off => hut_server::tailnet::Command::Off,
+                TailnetCmd::Status => hut_server::tailnet::Command::Status,
+            };
+            hut_server::tailnet::cli(cmd, json)
+        }
         Cmd::Version => {
             println!("{}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
@@ -208,6 +227,20 @@ fn main() -> ExitCode {
             hut_server::proxy::run(&identifier, mode, hut_server::opener::Attempt { generation, client, fresh: !reconnect })
         }
     }
+}
+
+#[derive(Subcommand)]
+enum TailnetCmd {
+    /// Listen on this host's tailnet addresses, admitting only its owner.
+    On {
+        /// The TCP port (default 7488, or the one set before).
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
+        port: Option<u16>,
+    },
+    /// Stop listening, and close every tailnet connection.
+    Off,
+    /// The setting, this host's tailnet addresses, and its owner.
+    Status,
 }
 
 /// `K=V` for `hold --env`.

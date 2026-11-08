@@ -39,7 +39,7 @@ pub const WAIT: Duration = Duration::from_secs(5);
 const TEST_IDLE_MS: &str = "20000";
 
 /// Env vars the harness never lets leak in from the developer's shell.
-const SCRUBBED: [&str; 8] = [
+const SCRUBBED: [&str; 9] = [
     "XDG_DATA_HOME",
     "XDG_RUNTIME_DIR",
     "XDG_STATE_HOME",
@@ -48,6 +48,7 @@ const SCRUBBED: [&str; 8] = [
     "HUT_SERVER_EVENT_BUDGET",
     "HUT_SERVER_SILENCE_MS",
     "HUT_SERVER_BACKLOG_BYTES",
+    "HUT_SERVER_TAILSCALED",
 ];
 
 // ---------------------------------------------------------------------------

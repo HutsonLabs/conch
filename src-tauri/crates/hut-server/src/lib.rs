@@ -18,6 +18,9 @@
 // stdio to one holder (`hut-server attach`) and lists them (`holders`).
 // `ctl` is the daemon's `ctl.sock` and `th split/send/read/wait`, which
 // agents in a pane drive panes with; `api` lists every method for `th api`.
+// `tailnet` is the opt-in listener on the host's tailnet addresses that
+// admits only the host owner's devices (WhoIs through tailscaled) and
+// relays them into the daemon like a proxy.
 
 pub mod api;
 pub mod attach;
@@ -34,6 +37,7 @@ pub mod paths;
 pub mod pid_file;
 pub mod proxy;
 pub mod status;
+pub mod tailnet;
 pub mod term;
 
 use std::time::Duration;

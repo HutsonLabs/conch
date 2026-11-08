@@ -215,6 +215,27 @@ fn a_hello_with_term_routes_terminals_to_it() {
     assert_eq!(carrier_for("ports_scan", ConnKind::Ssh, &caps), Carrier::App);
 }
 
+#[test]
+fn a_session_over_the_tailnet_carries_what_the_ssh_session_would() {
+    // #65: the tailnet listener feeds the same frames into the same daemon,
+    // so it carries exactly the session's commands; a terminal without
+    // `term` still takes its SSH channel, and the app's own stay the app's.
+    use hut_proto::caps::{carrier_for, carrier_over_tailnet, Carrier, ConnKind};
+    let rows: Vec<&str> = command_caps().iter().chain(hut_proto::caps::term_requests()).map(|c| c.name).collect();
+    for caps in [vec![], vec!["fs".to_string(), "term".to_string()]] {
+        for cmd in rows.iter().copied().chain(["pty_write", "cli_status"]) {
+            let expected = match carrier_for(cmd, ConnKind::Ssh, &caps) {
+                Carrier::Session => Carrier::Tailnet,
+                other => other,
+            };
+            assert_eq!(carrier_over_tailnet(cmd, &caps), expected, "{cmd} with {caps:?}");
+        }
+    }
+    assert_eq!(carrier_over_tailnet("fs_list", &[]), Carrier::Tailnet);
+    assert_eq!(carrier_over_tailnet("pty_spawn", &[]), Carrier::SshChannel);
+    assert_eq!(carrier_over_tailnet("pty_spawn", &["term".to_string()]), Carrier::Tailnet);
+}
+
 // ---- `layout`: the host's layout document (#57) ----------------------------------
 //
 // `layout` is a project's terminal layout kept on the host (hut-core

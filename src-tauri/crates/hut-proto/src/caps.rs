@@ -164,6 +164,11 @@ pub enum Carrier {
     /// server as Zed keeps them, so "Open terminal on host" works while the
     /// server is down.
     SshChannel,
+    /// The workspace's hut-server session, reached over the host's opt-in
+    /// tailnet listener instead of an SSH proxy (hut-server's `tailnet`):
+    /// the same frames into the same daemon, so it carries exactly what
+    /// `Session` would ([`carrier_over_tailnet`]).
+    Tailnet,
 }
 
 /// Where `cmd` runs for a workspace whose `conn` is of kind `conn`. A local
@@ -187,6 +192,17 @@ pub fn carrier_for(cmd: &str, conn: ConnKind, caps: &[String]) -> Carrier {
         ConnKind::Ssh if route == Some(Route::Cap(Cap::Term)) => Carrier::Session,
         _ if served_by_server(cmd) => Carrier::Session,
         ConnKind::Ssh => Carrier::App,
+    }
+}
+
+/// [`carrier_for`] for an SSH workspace whose session reaches hut-server
+/// over the tailnet listener: what the session would carry goes over the
+/// tailnet connection; the rest is unchanged (a terminal without `term`
+/// still needs its own SSH channel).
+pub fn carrier_over_tailnet(cmd: &str, caps: &[String]) -> Carrier {
+    match carrier_for(cmd, ConnKind::Ssh, caps) {
+        Carrier::Session => Carrier::Tailnet,
+        other => other,
     }
 }
 
