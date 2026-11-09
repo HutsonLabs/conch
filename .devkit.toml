@@ -18,4 +18,6 @@ name = "bun-version"
 source = { file = ".workflows/ui.yml", pattern = 'BUN_VERSION: ([0-9.]+)' }
 pins = [
   { file = "scripts/build-linux.sh", pattern = '(?m)^BUN_VERSION=([0-9.]+)$' },
+  # The Arch packages' signer runs on it.
+  { file = "scripts/build-arch.sh", pattern = '(?m)^BUN_VERSION=([0-9.]+)$' },
 ]

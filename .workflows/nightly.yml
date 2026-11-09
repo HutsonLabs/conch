@@ -27,7 +27,8 @@
 # Secrets (Spaces, repo or org level):
 #   TAURI_SIGNING_PRIVATE_KEY  the updater key (the mac keychain's
 #                        term.hut-updater-key), for the linux runners to sign
-#                        their packages with. Required for the linux jobs.
+#                        their packages with. Required for the linux and arch
+#                        jobs.
 #   TERMHUT_RELEASE_ENV  the contents of the release .env (APPLE_* notarization
 #                        and App Store Connect creds, SIGNING_KEYCHAIN_PASSWORD,
 #                        ...). Unset: the mac jobs symlink the runner
@@ -304,8 +305,11 @@ jobs:
         run: scripts/spaces-release.sh download "v$VERSION" releases
       - name: build
         env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           VERSION: ${{ needs.release.outputs.version }}
-        run: scripts/build-arch.sh "$VERSION"
+        run: |
+          [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] || { echo "::error::TAURI_SIGNING_PRIVATE_KEY secret not set"; exit 1; }
+          scripts/build-arch.sh "$VERSION"
       - name: upload
         env:
           SPACES_TOKEN: ${{ github.token }}
@@ -313,7 +317,9 @@ jobs:
         run: |
           scripts/spaces-release.sh upload "v$VERSION" \
             "releases/term-hut-bin-$VERSION-1-x86_64.pkg.tar.zst" \
-            "releases/term-hut-bin-$VERSION-1-aarch64.pkg.tar.zst"
+            "releases/term-hut-bin-$VERSION-1-x86_64.pkg.tar.zst.sig" \
+            "releases/term-hut-bin-$VERSION-1-aarch64.pkg.tar.zst" \
+            "releases/term-hut-bin-$VERSION-1-aarch64.pkg.tar.zst.sig"
 
   # Everything from the Spaces release, published again in full: the linux
   # packages reach the GitHub mirror, and latest.json names every platform.

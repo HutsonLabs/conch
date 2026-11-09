@@ -115,7 +115,10 @@ if [[ -z "${HUT_SKIP_LINUX:-}" ]]; then
   # were built on 10.1.2.5 and copied into releases/.
   for a in x86_64 aarch64; do
     g="$ROOT/releases/term-hut-bin-$VERSION-1-$a.pkg.tar.zst"
-    if [[ -s "$g" ]]; then ASSETS+=("$g")
+    if [[ -s "$g" ]]; then
+      # An Arch install updates itself from it, so it ships signed.
+      [[ -s "$g.sig" ]] || { echo "$(basename "$g").sig not staged — scripts/build-arch.sh signs it" >&2; exit 1; }
+      ASSETS+=("$g" "$g.sig")
     else echo "warning: $(basename "$g") not staged — Arch installs of $VERSION fail (scripts/build-arch.sh $VERSION)" >&2; fi
   done
 fi

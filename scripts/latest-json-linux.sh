@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# Add the linux debs and rpms to a release's latest.json, in place.
+# Add the linux debs, rpms and Arch packages to a release's latest.json, in place.
 #
 # publish-release.sh calls this with the packages build-linux.sh staged
 # locally (<sig-dir> = releases/), before uploading them. Without a <sig-dir>
 # it reads the .sigs already on the mirror's release (a HUT_SKIP_LINUX
 # publish); the nightly's final publish has every package staged.
 #
-# Each deb that has a `.deb.sig` on the release becomes `linux-<arch>-deb`, and
-# each rpm with an `.rpm.sig` `linux-<arch>-rpm`: the keys tauri-plugin-updater
-# looks up for a deb or rpm install (update_linux.rs). A missing .sig (that
+# Each deb that has a `.deb.sig` on the release becomes `linux-<arch>-deb`,
+# each rpm with an `.rpm.sig` `linux-<arch>-rpm`, and each Arch package with a
+# `.pkg.tar.zst.sig` `linux-<arch>-pacman`: the keys a deb, rpm or Arch install
+# looks up (update_linux.rs). A missing .sig (that
 # arch's build failed, or hasn't run) just leaves its entry out. With a
 # <sig-dir>, a .sig found there is used instead of the release's copy.
 #
@@ -29,7 +30,8 @@ have="$(jq -r .version "$LATEST")"
 # rpm's
 for pair in amd64:x86_64 arm64:aarch64; do
   deb_arch="${pair%%:*}" arch="${pair##*:}"
-  for pkg in "deb:term.hut_${VERSION}_${deb_arch}.deb" "rpm:term.hut-${VERSION}-1.${arch}.rpm"; do
+  for pkg in "deb:term.hut_${VERSION}_${deb_arch}.deb" "rpm:term.hut-${VERSION}-1.${arch}.rpm" \
+             "pacman:term-hut-bin-${VERSION}-1-${arch}.pkg.tar.zst"; do
     kind="${pkg%%:*}" FILE="${pkg#*:}"
     if [[ -n "$SIG_DIR" && -s "$SIG_DIR/$FILE.sig" ]]; then
       sig="$(cat "$SIG_DIR/$FILE.sig")"

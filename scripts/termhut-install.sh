@@ -8,8 +8,9 @@
 #   openSUSE                        the rpm, through zypper
 #   Arch, Omarchy, Manjaro, Endeavour  term-hut-bin, through pacman
 #
-# Run it again to update. The deb and the rpm also update themselves from
-# inside the app; the Arch package is updated by this script.
+# Run it again to update. The deb, the rpm and the Arch package also update
+# themselves from inside the app (from 26.11.10 on; an older Arch install is
+# updated by this script once).
 #
 # The Arch package is the deb's contents repackaged by CI
 # (packaging/aur/PKGBUILD, scripts/build-arch.sh) and attached to each

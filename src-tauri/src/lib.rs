@@ -2608,11 +2608,20 @@ async fn fetch_update(
     }
 }
 
-/// Can this install replace itself? Only a deb or rpm can (see
+/// Can this install replace itself? A deb, rpm or Arch install can (see
 /// update_linux.rs); every macOS install can, so there's no macOS twin.
 #[cfg(target_os = "linux")]
 fn installs_in_place() -> bool {
     update_linux::delivery().installs_in_place()
+}
+
+/// Download and install an update over this copy.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+async fn install_update(update: &tauri_plugin_updater::Update) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    return update_linux::install(update).await;
+    #[cfg(not(target_os = "linux"))]
+    update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())
 }
 
 /// Restart on the new build once it's installed.
@@ -2727,7 +2736,7 @@ fn spawn_manual_update_check(app: &tauri::AppHandle) {
         if !rx.await.unwrap_or(false) {
             return;
         }
-        if let Err(e) = update.download_and_install(|_, _| {}, || {}).await {
+        if let Err(e) = install_update(&update).await {
             eprintln!("update install: {e}");
             app.dialog()
                 .message(format!("Couldn't install term.hut {}: {e}", update.version))
@@ -2784,10 +2793,7 @@ async fn update_install(app: tauri::AppHandle) -> Result<(), String> {
             show_manual_update(&app, &update.version, &update.current_version);
             return Err("this install updates by hand".into());
         }
-        update
-            .download_and_install(|_, _| {}, || {})
-            .await
-            .map_err(|e| e.to_string())?;
+        install_update(&update).await?;
         relaunch_updated(&app);
         Ok(())
     }

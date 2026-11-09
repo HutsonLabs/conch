@@ -1,15 +1,16 @@
 //! The Linux side of in-place updates; main.rs owns the shared flow (the
 //! watcher, the pill, the "Check for Updates…" dialogs).
 //!
-//! Only a deb or an rpm install can replace itself: the updater downloads the
-//! signed package named by latest.json's `linux-<arch>-deb` (or `-rpm`) entry
-//! and runs `dpkg -i` (`rpm -U`) behind pkexec. Everything else is told where
-//! the new version is instead:
+//! A deb, an rpm or an Arch install replaces itself. For a deb or rpm the
+//! updater downloads the signed package named by latest.json's
+//! `linux-<arch>-deb` (or `-rpm`) entry and runs `dpkg -i` (`rpm -U`) behind
+//! pkexec. The Arch package (term-hut-bin) is the deb's contents, bundle
+//! marker included, but pacman owns the files, so a `dpkg -i` there would be
+//! wrong: it reads `linux-<arch>-pacman` instead, and [`install`] downloads
+//! that package (its signature checked like every update's) and runs
+//! `pacman -U` on it behind pkexec. Everything else is told where the new
+//! version is instead:
 //!
-//! - the Arch package (term-hut-bin) is the deb's contents, binary and bundle
-//!   marker included, but pacman owns the files — termhut-install.sh (or an
-//!   AUR helper, once it's on the AUR) updates it, and a `dpkg -i` there would
-//!   be wrong even if dpkg existed;
 //! - the Flatpak is a single-file bundle with no remote, so `flatpak update`
 //!   has nothing to pull — the next bundle comes from the release page;
 //! - WSL runs that same Flatpak, installed by termhut-wsl, which is also what
@@ -21,8 +22,6 @@ use tauri::AppHandle;
 
 const RELEASES: &str = "https://termhut.hutsonlabs.com/releases";
 const AUR_PACKAGE: &str = "term-hut-bin";
-const INSTALLER: &str =
-    "https://termhut.hutsonlabs.com/releases/latest/download/termhut-install.sh";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Delivery {
@@ -50,7 +49,7 @@ pub fn delivery() -> Delivery {
 impl Delivery {
     /// Can the updater install over this copy itself?
     pub fn installs_in_place(self) -> bool {
-        matches!(self, Delivery::Deb | Delivery::Rpm)
+        matches!(self, Delivery::Deb | Delivery::Rpm | Delivery::Aur)
     }
 }
 
@@ -66,10 +65,53 @@ fn pacman_owns() -> bool {
 }
 
 /// The latest.json entry to read. A deb or rpm leaves it to the updater, which
-/// looks up `linux-<arch>-<deb|rpm>` from the bundle marker; the others never
-/// install, so they read the deb's entry just for its version.
+/// looks up `linux-<arch>-<deb|rpm>` from the bundle marker; the Arch package
+/// carries the deb's marker, so it names its own `linux-<arch>-pacman`; the
+/// others never install, so they read the deb's entry just for its version.
 pub fn lookup_target(d: Delivery) -> Option<String> {
-    (!d.installs_in_place()).then(|| format!("linux-{}-deb", std::env::consts::ARCH))
+    let arch = std::env::consts::ARCH;
+    match d {
+        Delivery::Deb | Delivery::Rpm => None,
+        Delivery::Aur => Some(format!("linux-{arch}-pacman")),
+        Delivery::Flatpak { .. } | Delivery::Unpackaged => Some(format!("linux-{arch}-deb")),
+    }
+}
+
+/// Download and install `update` over this copy. The deb and rpm go through
+/// the updater's own installer; the Arch package is written out and handed to
+/// `pacman -U`, which pkexec asks the password for.
+pub async fn install(update: &tauri_plugin_updater::Update) -> Result<(), String> {
+    if delivery() != Delivery::Aur {
+        return update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string());
+    }
+    // download() checks the signature against tauri.conf.json's pubkey.
+    let bytes = update.download(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+    let dir = std::env::temp_dir().join(format!("term-hut-update-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let pkg = dir.join(pacman_file(&update.version));
+    std::fs::write(&pkg, bytes).map_err(|e| e.to_string())?;
+    let status = tokio::process::Command::new("pkexec")
+        .args(["pacman", "-U", "--noconfirm"])
+        .arg(&pkg)
+        .status()
+        .await
+        .map_err(|e| format!("pkexec: {e}"));
+    let done = match status {
+        Ok(s) if s.success() => Ok(()),
+        // pkexec's own codes: the password dialog was dismissed, or refused.
+        Ok(s) if matches!(s.code(), Some(126 | 127)) => Err("the password prompt was cancelled".into()),
+        Ok(s) => Err(format!("pacman didn't install it ({s}); try: sudo pacman -U {}", pkg.display())),
+        Err(e) => Err(e),
+    };
+    if done.is_ok() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    done
+}
+
+/// The Arch package's file name, as scripts/build-arch.sh stages it.
+fn pacman_file(version: &str) -> String {
+    format!("{AUR_PACKAGE}-{version}-1-{}.pkg.tar.zst", std::env::consts::ARCH)
 }
 
 /// WSL's kernel says so in /proc/version, which a Flatpak sandbox shares.
@@ -94,10 +136,7 @@ pub fn manual_steps(d: Delivery, version: &str) -> String {
         Delivery::Flatpak { wsl: false } => format!(
             "Download term.hut_{version}_{arch}.flatpak from the release page and install it over this one:\n\nflatpak install --user ./term.hut_{version}_{arch}.flatpak"
         ),
-        Delivery::Aur => format!(
-            "Update by running the installer again:\n\ncurl -fsSL {INSTALLER} | sh"
-        ),
-        Delivery::Deb | Delivery::Rpm | Delivery::Unpackaged => {
+        Delivery::Deb | Delivery::Rpm | Delivery::Aur | Delivery::Unpackaged => {
             "This copy wasn't installed from a package, so it can't update itself. The release page has the deb, the rpm and the Flatpak."
                 .into()
         }
@@ -165,12 +204,15 @@ mod tests {
         assert_eq!(lookup_target(Delivery::Flatpak { wsl: false }), want);
         assert_eq!(lookup_target(Delivery::Flatpak { wsl: true }), want);
         assert_eq!(lookup_target(Delivery::Unpackaged), want);
-        assert_eq!(lookup_target(Delivery::Aur), want);
     }
 
     #[test]
-    fn the_arch_steps_rerun_the_installer() {
-        assert!(manual_steps(Delivery::Aur, "26.10.1").contains("termhut-install.sh | sh"));
+    fn the_arch_package_updates_itself_from_its_own_entry() {
+        assert!(Delivery::Aur.installs_in_place());
+        let arch = std::env::consts::ARCH;
+        assert_eq!(lookup_target(Delivery::Aur), Some(format!("linux-{arch}-pacman")));
+        // The name scripts/latest-json-linux.sh points the entry at.
+        assert_eq!(pacman_file("26.11.10"), format!("term-hut-bin-26.11.10-1-{arch}.pkg.tar.zst"));
     }
 
     #[test]

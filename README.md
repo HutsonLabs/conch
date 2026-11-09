@@ -316,8 +316,9 @@ package with apt, dnf, zypper or pacman. Every release ships a deb (Debian 12+,
 Ubuntu 22.04+), an rpm (Fedora, openSUSE Tumbleweed) and a Flatpak bundle, for
 x86_64 and aarch64, and for Arch and Omarchy a pacman package for both,
 `term-hut-bin`, which CI builds from the debs
-([`packaging/aur/PKGBUILD`](packaging/aur/PKGBUILD)). The deb and rpm update
-themselves in place; on Arch, run the installer again.
+([`packaging/aur/PKGBUILD`](packaging/aur/PKGBUILD)). All three update
+themselves in place (the app asks for your password); an Arch install older
+than 26.11.10 needs the installer run once more to get there.
 
 ### Container (web mode)
 
