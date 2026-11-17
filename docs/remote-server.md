@@ -20,7 +20,7 @@ server needs from a host, and what to do when it can't start.
   app's exactly, so updating term.hut installs a new server the next time you
   connect. Only the latest version is kept: each install deletes older ones
   (a pane still running on one keeps running), and empties and removes
-  `~/.hut_server`, where releases before 26.11.10 installed. A newer version
+  `~/.hut_server`, where releases through 26.11.10 installed. A newer version
   stays, so an older term.hut on another machine never deletes it.
 - **Supported hosts.** Linux on `x86_64-unknown-linux-musl` or
   `aarch64-unknown-linux-musl` (static binaries that run on any distro,

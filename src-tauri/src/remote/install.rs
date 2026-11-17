@@ -26,7 +26,7 @@
 //   versions and stale transfer temps, and retries once;
 // - every install that ends `Done` prunes too, so only the latest version
 //   stays (holders on an old one keep running from the deleted file), and
-//   empties and removes the pre-26.11.10 `~/.hut_server`;
+//   empties and removes the `~/.hut_server` of releases through 26.11.10;
 // - a host outside the supported targets is refused at `Probe`, before a
 //   single byte moves.
 //
@@ -914,7 +914,7 @@ printf 'out=%s\n' "$out""#,
         self.extract(&tmp, compressed, "upload")
     }
 
-    /// Empty and remove the dir releases before 26.11.10 installed into
+    /// Empty and remove the dir releases through 26.11.10 installed into
     /// (`LEGACY_SERVER_DIR`): its binaries are all older than this one.
     /// Best effort; anything else left in it keeps it.
     fn remove_legacy_dir(&self) {

@@ -824,7 +824,7 @@ pub fn data_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// What releases before 26.11.10 kept in `~/.term.hut`, moved under
+/// What releases through 26.11.10 kept in `~/.term.hut`, moved under
 /// hut_proto's ROOT_DIR once: `web/` (the token and state.json, which paired
 /// browsers and phones need kept) and `wsl/` (scripts/wsl). `remote/` held
 /// an install id nothing reads any more (shells::install_id keeps its own);

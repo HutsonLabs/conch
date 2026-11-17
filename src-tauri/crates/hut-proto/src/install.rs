@@ -27,7 +27,7 @@ pub const ROOT_DIR: &str = ".hutsonlabs/term.hut";
 /// Where `hut-server` is installed, under `$HOME`: ROOT_DIR's `server/`.
 pub const SERVER_DIR: &str = ".hutsonlabs/term.hut/server";
 
-/// Where releases before 26.11.10 installed it, under `$HOME`. Emptied and
+/// Where releases through 26.11.10 installed it, under `$HOME`. Emptied and
 /// removed after an install into SERVER_DIR.
 pub const LEGACY_SERVER_DIR: &str = ".hut_server";
 

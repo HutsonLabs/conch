@@ -62,7 +62,7 @@ fn assert_install_command(fx: &Fixture, detail: &str) {
 
 /// An install leaves only the latest version: older ones in the install dir
 /// go on every connect, not only on a full disk, as does the dir releases
-/// before 26.11.10 installed into (`~/.hut_server`).
+/// through 26.11.10 installed into (`~/.hut_server`).
 #[test]
 fn an_install_keeps_only_the_latest_and_removes_the_legacy_dir() {
     if !enabled(SUITE) {
