@@ -1,4 +1,5 @@
-//! Prune never removes a `hut-server` version a live holder runs from (#41).
+//! Prune keeps only the latest `hut-server` version (and any newer one), and
+//! `th remote doctor`'s holder scan (#41).
 //! `cargo test -p hut-proto --test prune_holders` runs them all.
 //!
 //! The planner (`prune_unused`) and the scan's parser (`LiveHolders::parse`)
@@ -35,32 +36,23 @@ fn sorted(mut v: Vec<String>) -> Vec<String> {
 }
 
 #[test]
-fn prune_keeps_a_live_holders_version_and_removes_an_unused_one() {
-    let live = LiveHolders::from_versions(["26.11.3"]);
-    let got = prune_unused(&installed(), STABLE, "26.11.5", Some(&live));
-    assert_eq!(got, vec!["hut-server-stable-26.11.2"]);
-}
-
-#[test]
-fn prune_with_no_live_holders_is_current_plus_previous() {
-    let got = sorted(prune_unused(&installed(), STABLE, "26.11.5", Some(&LiveHolders::default())));
-    assert_eq!(got, vec!["hut-server-stable-26.11.2", "hut-server-stable-26.11.3"]);
+fn prune_removes_every_older_version_of_the_channel() {
+    let got = sorted(prune_unused(&installed(), STABLE, "26.11.5"));
+    assert_eq!(got, vec!["hut-server-stable-26.11.2", "hut-server-stable-26.11.3", "hut-server-stable-26.11.4"]);
     assert_eq!(got, sorted(prune_candidates(&installed(), Channel::Stable, "26.11.5")));
 }
 
 #[test]
-fn prune_deletes_nothing_when_holders_are_unknown() {
-    assert!(prune_unused(&installed(), STABLE, "26.11.5", None).is_empty());
-    let mut live = LiveHolders::from_versions(["26.11.3"]);
-    live.unknown = 1;
-    assert!(prune_unused(&installed(), STABLE, "26.11.5", Some(&live)).is_empty());
+fn prune_never_removes_a_newer_version() {
+    // An older client on a shared host leaves the newer client's binary.
+    let got = sorted(prune_unused(&installed(), STABLE, "26.11.3"));
+    assert_eq!(got, vec!["hut-server-stable-26.11.2"]);
 }
 
 #[test]
 fn prune_works_for_local_hold_copies_by_prefix() {
-    let local = names(&["hold-26.11.5", "hold-26.11.4", "hold-26.11.3", "hold-26.11.2", "hold-26.11.2.tmp"]);
-    let live = LiveHolders::from_versions(["26.11.2"]);
-    assert_eq!(prune_unused(&local, "hold-", "26.11.5", Some(&live)), vec!["hold-26.11.3"]);
+    let local = names(&["hold", "hold-26.11.5", "hold-26.11.4", "hold-26.11.3", "hold-26.11.2.tmp"]);
+    assert_eq!(sorted(prune_unused(&local, "hold-", "26.11.5")), vec!["hold-26.11.3", "hold-26.11.4"]);
 }
 
 #[test]
@@ -68,10 +60,10 @@ fn parse_reads_versions_from_records_and_falls_back_to_argv() {
     let rec = |pid: u32, v: &str| format!(r#"{{"pane":"p","pid":{pid},"shell_pid":9,"version":"{v}","cwd":"/","cmd":[],"started":0}}"#);
     let scan = [
         // A record that matches its lock's pid.
-        format!("100\t{}\t/home/u/.hut_server/hut-server-stable-26.11.3 hold --pane p1", rec(100, "26.11.3")),
+        format!("100\t{}\t/home/u/.hutsonlabs/term.hut/server/hut-server-stable-26.11.3 hold --pane p1", rec(100, "26.11.3")),
         format!("101\t{}\t/x/hut-server-stable-26.11.3 hold --pane p2", rec(101, "26.11.3")),
         // Mid-rewrite: no record yet, so the binary it runs from says.
-        "102\t\t/home/u/.hut_server/hut-server-nightly-26.11.4 hold --pane p3".to_string(),
+        "102\t\t/home/u/.hutsonlabs/term.hut/server/hut-server-nightly-26.11.4 hold --pane p3".to_string(),
         // A local copy.
         "103\t{\"garbled\t/Users/u/.term-hut/bin/hold-26.10.9 hold --pane p4".to_string(),
         // The lock's pid now belongs to something else: not a holder.
@@ -147,12 +139,8 @@ fn scan(home: &Path, runtime: &Path) -> LiveHolders {
 
 /// Versions no real holder on this machine runs (the scan also reads the
 /// host-wide `/tmp/hut-<uid>/.holders`).
-fn test_installed() -> Vec<String> {
-    names(&["hut-server-stable-1.0.5", "hut-server-stable-1.0.4", "hut-server-stable-1.0.3", "hut-server-stable-1.0.2"])
-}
-
 #[test]
-fn scan_keeps_a_live_holders_version_and_the_disk_full_prune_still_frees_space() {
+fn scan_counts_live_holders_by_version_and_skips_dead_ones() {
     let s = Scratch::new("live");
     let home = s.0.join("home");
     let runtime = s.0.join("run");
@@ -164,8 +152,6 @@ fn scan_keeps_a_live_holders_version_and_the_disk_full_prune_still_frees_space()
     let live = scan(&home, &runtime);
     assert_eq!(live.by_version.get("1.0.3"), Some(&1));
     assert!(!live.by_version.contains_key("1.0.2"), "a dead holder counted as live");
-    // The disk-full prune: N-3 goes, N-2 stays.
-    assert_eq!(prune_unused(&test_installed(), STABLE, "1.0.5", Some(&live)), vec!["hut-server-stable-1.0.2"]);
 }
 
 #[test]

@@ -261,7 +261,7 @@ impl Fixture {
 
     /// Where a default install puts the binary.
     pub fn default_binary(&self) -> String {
-        format!("{}/.hut_server/{}", self.home(), binary_name(self.release))
+        format!("{}/.hutsonlabs/term.hut/server/{}", self.home(), binary_name(self.release))
     }
 
     /// Where the `$XDG_DATA_HOME` fallback puts it (XDG_DATA_HOME is unset on
@@ -287,8 +287,8 @@ impl Fixture {
     /// Remove everything an install could have left on the host.
     pub fn reset(&self) {
         self.sh(&format!(
-            "chmod -R u+w ~/.hut_server ~/.local/share/term-hut {SETTING_DIR} 2>/dev/null; \
-             rm -rf ~/.hut_server ~/.local/share/term-hut {SETTING_DIR}"
+            "chmod -R u+w ~/.hutsonlabs ~/.hut_server ~/.local/share/term-hut {SETTING_DIR} 2>/dev/null; \
+             rm -rf ~/.hutsonlabs ~/.hut_server ~/.local/share/term-hut {SETTING_DIR}"
         ));
     }
 

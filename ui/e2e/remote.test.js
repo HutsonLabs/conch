@@ -229,7 +229,7 @@ describe.skipIf(!ready)("remote workspaces in the browser", () => {
       await ui.state("connected");
       const spawn = {
         stage: "spawn", kind: "fixable", retryable: true, remedy: "reinstall_server",
-        tried: ["started ~/.hut_server/hut-server-26.9.3", "reinstalled"], detail: "exited with status 127", status: null,
+        tried: ["started ~/.hutsonlabs/term.hut/server/hut-server-26.9.3", "reinstalled"], detail: "exited with status 127", status: null,
       };
       await ui.state("disconnected", { error: spawn });
       const card = ui.page.locator(".remote-incident");

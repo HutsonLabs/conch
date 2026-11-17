@@ -13,7 +13,7 @@ w.addEventListener ??= () => {};
 // The backend, scripted per test.
 const calls = [];
 const listeners = {};
-let probe = async () => ({ available: true, path: "/h/.hut_server/hut-server-stable-1" });
+let probe = async () => ({ available: true, path: "/h/.hutsonlabs/term.hut/server/hut-server-stable-1" });
 const backend = {
   install_id: () => "test1234",
   holders_probe_remote: () => probe(),

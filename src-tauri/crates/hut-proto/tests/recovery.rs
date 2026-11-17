@@ -405,7 +405,7 @@ fn install_cases() -> Vec<Case> {
             env: env(),
             start: curl(0),
             steps: vec![
-                (StepOutcome::DiskFull { path: "/home/u/.hut_server".into(), free_bytes: 4096 }, act(PruneOldVersions)),
+                (StepOutcome::DiskFull { path: "/home/u/.hutsonlabs/term.hut/server".into(), free_bytes: 4096 }, act(PruneOldVersions)),
                 (StepOutcome::Ok, curl(0)),
                 (StepOutcome::Ok, act(Verify)),
                 (StepOutcome::Ok, act(Done)),
@@ -418,7 +418,7 @@ fn install_cases() -> Vec<Case> {
             start: act(LocalDownload),
             steps: vec![
                 (StepOutcome::Ok, act(Upload { via: UploadVia::Sftp })),
-                (StepOutcome::DiskFull { path: "/home/u/.hut_server".into(), free_bytes: 0 }, act(PruneOldVersions)),
+                (StepOutcome::DiskFull { path: "/home/u/.hutsonlabs/term.hut/server".into(), free_bytes: 0 }, act(PruneOldVersions)),
                 (StepOutcome::Ok, act(Upload { via: UploadVia::Sftp })),
             ],
         },
@@ -428,15 +428,15 @@ fn install_cases() -> Vec<Case> {
             env: env(),
             start: curl(0),
             steps: vec![
-                (StepOutcome::DiskFull { path: "/home/u/.hut_server".into(), free_bytes: 4096 }, act(PruneOldVersions)),
+                (StepOutcome::DiskFull { path: "/home/u/.hutsonlabs/term.hut/server".into(), free_bytes: 4096 }, act(PruneOldVersions)),
                 (StepOutcome::Ok, curl(0)),
                 (
-                    StepOutcome::DiskFull { path: "/home/u/.hut_server".into(), free_bytes: 2048 },
+                    StepOutcome::DiskFull { path: "/home/u/.hutsonlabs/term.hut/server".into(), free_bytes: 2048 },
                     Exp::GiveUp {
                         stage: Stage::Install,
                         kind: Kind::Fixable,
                         remedy: Remedy::Retry,
-                        detail: &["/home/u/.hut_server", "2048"],
+                        detail: &["/home/u/.hutsonlabs/term.hut/server", "2048"],
                         tried: &[],
                     },
                 ),
@@ -560,7 +560,7 @@ fn prune_keeps_current_and_previous_by_version_not_by_string() {
     .collect();
     let mut got = prune_candidates(&installed, Channel::Stable, "26.10.0");
     got.sort();
-    assert_eq!(got, vec!["hut-server-stable-26.8.54", "hut-server-stable-26.9.9"]);
+    assert_eq!(got, vec!["hut-server-stable-26.8.54", "hut-server-stable-26.9.10", "hut-server-stable-26.9.9"]);
 }
 
 #[test]

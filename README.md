@@ -262,7 +262,7 @@ the like) and completes paths as you type. The titlebar reads server, folder,
 branch, then ahead/behind and line changes.
 
 - **Install.** The first connect installs the server to
-  `~/.hut_server/hut-server-stable-<version>`, at exactly the app's version.
+  `~/.hutsonlabs/term.hut/server/hut-server-stable-<version>`, at exactly the app's version.
   The host downloads it from the term.hut GitHub releases with `curl` or
   `wget`, and term.hut checks its SHA-256 against a manifest built into the
   app before running it.

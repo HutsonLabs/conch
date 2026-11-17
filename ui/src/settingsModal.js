@@ -165,7 +165,7 @@ export const SECTIONS = [
       ] },
       { title: "Remote", fields: [
         { key: "remoteServerDir", type: "text", label: "Server directory",
-          placeholder: "~/.hut_server (default)",
+          placeholder: "~/.hutsonlabs/term.hut/server (default)",
           hint: "Where term.hut installs its server on remote servers, for a host whose home " +
             "directory can't run programs (mounted noexec). An absolute path, or one under ~/. " +
             "Used for every install from the next connect on.",

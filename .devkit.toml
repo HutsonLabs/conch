@@ -21,3 +21,14 @@ pins = [
   # The Arch packages' signer runs on it.
   { file = "scripts/build-arch.sh", pattern = '(?m)^BUN_VERSION=([0-9.]+)$' },
 ]
+
+[[value]]
+# The per-user term.hut dir under $HOME, on every machine (hut_proto's
+# ROOT_DIR): the remote server's binaries and the web daemon's state.
+name = "home-root"
+source = { file = "src-tauri/crates/hut-proto/src/install.rs", pattern = 'pub const ROOT_DIR: &str = "([^"]+)";' }
+pins = [
+  { file = "src-tauri/crates/hut-proto/src/install.rs", pattern = 'pub const SERVER_DIR: &str = "([^"]+)/server";' },
+  { file = "scripts/wsl/termhut-wsl.sh", pattern = 'WEB_DIR="\$HOME/([^"]+)/web"' },
+  { file = "scripts/wsl/termhut-wsl.sh", pattern = 'WSL_DIR="\$HOME/([^"]+)/wsl"' },
+]

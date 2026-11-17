@@ -1,7 +1,7 @@
 // hut-server: the resident remote server term.hut runs on SSH hosts,
 // mirroring Zed's remote server (docs/plans/remote-server.md).
 //
-// The client installs it at ~/.hut_server/hut-server-{channel}-{version} and
+// The client installs it at ~/.hutsonlabs/term.hut/server/hut-server-{channel}-{version} and
 // reaches it through `proxy`, which each connection spawns: a fresh connect
 // starts a `run` daemon for the identifier, `--reconnect` reattaches to the
 // one already running, and `status` says whether one runs and whom it

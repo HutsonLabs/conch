@@ -261,7 +261,7 @@ fn a_daemon_killed_under_two_clients_loses_and_doubles_nothing_for_either() {
 }
 
 /// Copy this build's hut-server to `dir/<name>`: another version's install,
-/// a binary of its own (`~/.hut_server/hut-server-stable-<version>`).
+/// a binary of its own (`~/.hutsonlabs/term.hut/server/hut-server-stable-<version>`).
 fn install_copy(dir: &Path, name: &str) -> PathBuf {
     let bin = dir.join(name);
     std::fs::copy(BIN, &bin).expect("copy hut-server");

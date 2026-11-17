@@ -76,7 +76,7 @@ async function device(host, install, { init, active = "a1", probe = true } = {})
     b.on("install_id", () => install);
     b.on("holders_probe_remote", () => {
       if (!probe) throw "no route to host";
-      return { available: true, path: "/home/dev/.hut_server/hut-server-stable-1" };
+      return { available: true, path: "/home/dev/.hutsonlabs/term.hut/server/hut-server-stable-1" };
     });
     b.on("pane_list_remote", () => "");
     b.on("pty_spawn", () => ++gen);

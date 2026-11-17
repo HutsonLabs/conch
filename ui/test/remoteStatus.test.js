@@ -31,7 +31,7 @@ const spawnFailed = {
   stage: "spawn",
   kind: "fixable",
   retryable: false,
-  tried: ["exec ~/.hut_server/hut-server-stable-1.2.3: permission denied", "alt dir: noexec"],
+  tried: ["exec ~/.hutsonlabs/term.hut/server/hut-server-stable-1.2.3: permission denied", "alt dir: noexec"],
   remedy: "set_server_directory",
   detail: "$HOME is mounted noexec",
   status: "starting_proxy",

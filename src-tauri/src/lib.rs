@@ -2807,8 +2807,8 @@ async fn update_install(app: tauri::AppHandle) -> Result<(), String> {
 /// iOS hands an app `HOME` = its sandbox container, whose top level the app
 /// may not write on a device (only Documents/, Library/ and tmp/ are its).
 /// Every "this machine" path the shared code keeps under `~` (the install id
-/// in ~/.term.hut/remote that keys this phone's hut-server instances, the
-/// server cache, shell snapshots) therefore moves to a private, writable home
+/// that keys this phone's hut-server instances, the server cache, shell
+/// snapshots) therefore moves to a private, writable home
 /// in Library/, before anything reads HOME or starts a thread. Tauri's own
 /// app data dir (and with it ssh::HostStore) follows it.
 #[cfg(target_os = "ios")]
@@ -2999,6 +2999,11 @@ pub fn run() {
         .setup(move |app| {
             #[cfg(desktop)]
             cli::ensure_cli_symlink();
+            // ~/.term.hut's leftovers, moved under ~/.hutsonlabs/term.hut.
+            #[cfg(desktop)]
+            if let Some(home) = std::env::var_os("HOME") {
+                cli::tidy_legacy_home(std::path::Path::new(&home));
+            }
             // A phone's known_hosts and device key live in the app's own
             // storage, not a ~/.ssh shared with OpenSSH (ssh::HostStore).
             #[cfg(mobile)]

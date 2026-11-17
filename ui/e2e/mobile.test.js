@@ -823,7 +823,7 @@ describe.skipIf(!ready)("phone layout", () => {
     const ui = await bootPhone(pw, {
       extra: (b) => {
         b.on("install_id", () => "abc123");
-        b.on("holders_probe_remote", () => ({ available: true, path: "/home/dev/.hut_server/hut-server-stable-1" }));
+        b.on("holders_probe_remote", () => ({ available: true, path: "/home/dev/.hutsonlabs/term.hut/server/hut-server-stable-1" }));
         b.on("pane_list_remote", () => "");
       },
     });

@@ -23,8 +23,10 @@
 //   the `remote.server_dir` setting, which must be absolute (or under `~/`)
 //   and private to the user, since nobody else may swap the binary between
 //   its verification and its launch; a full disk prunes old `hut-server-*`
-//   versions (keeping the current, the previous, and any a live holder runs
-//   from) and stale transfer temps, and retries once;
+//   versions and stale transfer temps, and retries once;
+// - every install that ends `Done` prunes too, so only the latest version
+//   stays (holders on an old one keep running from the deleted file), and
+//   empties and removes the pre-26.11.10 `~/.hut_server`;
 // - a host outside the supported targets is refused at `Probe`, before a
 //   single byte moves.
 //
@@ -326,10 +328,11 @@ echo "home=$HOME"
 echo "xdg=${{XDG_DATA_HOME:-$HOME/.local/share}}/term-hut/server"
 echo "uname=$(uname -sm 2>/dev/null)"
 for t in curl wget; do p=$(command -v "$t" 2>/dev/null) && echo "tool=$p"; done
-ls -1 "$HOME/.hut_server" 2>/dev/null | sed 's/^/ls=/'
+ls -1 "$HOME/{SERVER_DIR}" 2>/dev/null | sed 's/^/ls=/'
 d="${{XDG_DATA_HOME:-$HOME/.local/share}}/term-hut/server"; [ -f "$d"/{binary} ] && echo "alt=$d"{setting}
 exit 0"#,
         setting = setting.unwrap_or_default(),
+        SERVER_DIR = planner::SERVER_DIR,
     );
     let (out, err, code) = ssh.exec(conn, &sh(&script)).map_err(probe_failed)?;
     if code != 0 {
@@ -450,7 +453,8 @@ impl<'a> Installer<'a> {
         opts: &InstallOptions,
     ) -> Self {
         let binary_name = planner::binary_name(manifest.channel, &manifest.version);
-        let dir = facts.existing_alternate.clone().unwrap_or_else(|| format!("{}/.hut_server", facts.home));
+        let dir =
+            facts.existing_alternate.clone().unwrap_or_else(|| format!("{}/{}", facts.home, planner::SERVER_DIR));
         let exists = facts.existing_alternate.is_some() || facts.probe.installed.contains(&binary_name);
         let value = std::env::var(dev_build::ENV_VAR).ok();
         let target = facts.probe.target.as_ref().ok().copied();
@@ -483,6 +487,12 @@ impl<'a> Installer<'a> {
         loop {
             action = match action {
                 InstallAction::Done => {
+                    // Only the latest version stays. Best effort: a tidy
+                    // that fails never fails the connect.
+                    if let StepOutcome::Failed(e) = self.prune() {
+                        tracing::warn!("remote install: {e}");
+                    }
+                    self.remove_legacy_dir();
                     return Ok(Installed { binary: self.binary(), tried: recovery.tried().to_vec() });
                 }
                 InstallAction::GiveUp(mut err) => {
@@ -904,9 +914,22 @@ printf 'out=%s\n' "$out""#,
         self.extract(&tmp, compressed, "upload")
     }
 
-    /// Delete old versions of this channel, and stale transfer temps of any
-    /// version, from the current dir. A version a live holder runs from
-    /// stays; if the holders can't be listed, no version goes.
+    /// Empty and remove the dir releases before 26.11.10 installed into
+    /// (`LEGACY_SERVER_DIR`): its binaries are all older than this one.
+    /// Best effort; anything else left in it keeps it.
+    fn remove_legacy_dir(&self) {
+        let script = format!(
+            "d=\"$HOME/{legacy}\"\n[ -d \"$d\" ] || exit 0\nrm -f \"$d\"/hut-server-*\nrmdir \"$d\" 2>/dev/null\nexit 0",
+            legacy = planner::LEGACY_SERVER_DIR
+        );
+        if let Err(e) = self.exec(&script) {
+            tracing::warn!("remote install: removing ~/{}: {e}", planner::LEGACY_SERVER_DIR);
+        }
+    }
+
+    /// Delete every older version of this channel (`prune_unused`), and
+    /// stale transfer temps of any version, from the current dir. Holders
+    /// still running from an old binary keep running.
     fn prune(&mut self) -> StepOutcome {
         let script = format!(
             "find {d} -maxdepth 1 -type f -name 'hut-server-*-download-*' -mmin +{STALE_TEMP_MINUTES} \
@@ -918,9 +941,8 @@ printf 'out=%s\n' "$out""#,
             Err(e) => return StepOutcome::Failed(format!("prune {}: {e}", self.dir)),
         };
         let installed: Vec<String> = listing.lines().map(str::to_string).collect();
-        let live = self.exec(planner::LIVE_HOLDERS_SCRIPT).ok().map(|out| planner::LiveHolders::parse(&out));
         let prefix = planner::binary_prefix(self.manifest.channel);
-        let old = planner::prune_unused(&installed, &prefix, &self.manifest.version, live.as_ref());
+        let old = planner::prune_unused(&installed, &prefix, &self.manifest.version);
         if old.is_empty() {
             return StepOutcome::Ok;
         }

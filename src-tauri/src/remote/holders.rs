@@ -514,7 +514,7 @@ pub(super) mod tests {
 
     #[test]
     fn scripts_quote_what_they_are_given() {
-        let s = spawn_script("/h/.hut_server/hut-server-stable-1", "hut_a", "proj", Some("/srv/it's"), 100, 30);
+        let s = spawn_script("/h/.hutsonlabs/term.hut/server/hut-server-stable-1", "hut_a", "proj", Some("/srv/it's"), 100, 30);
         assert!(s.contains("D='/srv/it'\\''s'"), "{s}");
         assert!(s.contains("--pane 'hut_a' --cwd \"$D\" --cols 100 --rows 30 -- \"${SHELL:-/bin/sh}\" -l"), "{s}");
         assert!(s.contains("grep -F -q '\"pane\":\"hut_a\"'"), "{s}");

@@ -812,14 +812,41 @@ impl WebOpts {
 
 // --- paths ------------------------------------------------------------------
 
+/// The web daemon's dir: `~/.hutsonlabs/term.hut/web` (hut_proto's ROOT_DIR).
 pub fn data_dir() -> Result<PathBuf, String> {
     use std::os::unix::fs::PermissionsExt;
-    let home = std::env::var("HOME").map_err(|_| "no HOME")?;
-    let dir = PathBuf::from(home).join(".term.hut/web");
+    let home = PathBuf::from(std::env::var("HOME").map_err(|_| "no HOME")?);
+    tidy_legacy_home(&home);
+    let dir = home.join(hut_proto::install::ROOT_DIR).join("web");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     // Holds the connection token and the control secret: owner-only.
     let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
     Ok(dir)
+}
+
+/// What releases before 26.11.10 kept in `~/.term.hut`, moved under
+/// hut_proto's ROOT_DIR once: `web/` (the token and state.json, which paired
+/// browsers and phones need kept) and `wsl/` (scripts/wsl). `remote/` held
+/// an install id nothing reads any more (shells::install_id keeps its own);
+/// it goes. `~/.term.hut` itself goes once nothing else is in it. Best
+/// effort, and a no-op after the first run.
+pub fn tidy_legacy_home(home: &Path) {
+    let legacy = home.join(".term.hut");
+    if !legacy.is_dir() {
+        return;
+    }
+    let root = home.join(hut_proto::install::ROOT_DIR);
+    for sub in ["web", "wsl"] {
+        let (old, new) = (legacy.join(sub), root.join(sub));
+        if old.is_dir() && !new.exists() && std::fs::create_dir_all(&root).is_ok() {
+            if let Err(e) = std::fs::rename(&old, &new) {
+                tracing::warn!(old = %old.display(), new = %new.display(), "could not move a legacy dir: {e}");
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(legacy.join("remote"));
+    let _ = std::fs::remove_file(legacy.join(".DS_Store"));
+    let _ = std::fs::remove_dir(&legacy);
 }
 
 pub fn state_path() -> Result<PathBuf, String> {
@@ -1917,6 +1944,28 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn legacy_term_hut_dirs_move_under_the_root_once() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        std::fs::create_dir_all(h.join(".term.hut/web")).unwrap();
+        std::fs::write(h.join(".term.hut/web/token"), "tok").unwrap();
+        std::fs::create_dir_all(h.join(".term.hut/remote")).unwrap();
+        std::fs::write(h.join(".term.hut/remote/install-id"), "x").unwrap();
+        tidy_legacy_home(h);
+        assert_eq!(std::fs::read_to_string(h.join(".hutsonlabs/term.hut/web/token")).unwrap(), "tok");
+        assert!(!h.join(".term.hut").exists());
+
+        // A dir the new root already has is not overwritten, and anything
+        // unknown keeps ~/.term.hut.
+        std::fs::create_dir_all(h.join(".term.hut/web")).unwrap();
+        std::fs::create_dir_all(h.join(".term.hut/peer")).unwrap();
+        std::fs::write(h.join(".term.hut/web/token"), "stale").unwrap();
+        tidy_legacy_home(h);
+        assert_eq!(std::fs::read_to_string(h.join(".hutsonlabs/term.hut/web/token")).unwrap(), "tok");
+        assert!(h.join(".term.hut/peer").is_dir());
+    }
     #[test]
     fn sessions_table_pads_columns_and_says_attached() {
         let t = sessions_table(&[shell("hut_sh_a", "proj", "vim", 1), shell("hut_sh_bb", "p", "zsh", 0)]);
@@ -2094,13 +2143,13 @@ mod tests {
         // Its output goes to a log, since nobody is left to read it.
         let args = ["web".to_string(), "--port".into(), "7000".into()];
         assert_eq!(
-            flatpak_daemon_argv("com.hutsonlabs.termhut", &args, "/home/u/.term.hut/web/daemon.log"),
+            flatpak_daemon_argv("com.hutsonlabs.termhut", &args, "/home/u/.hutsonlabs/term.hut/web/daemon.log"),
             [
                 "sh",
                 "-c",
                 r#"log=$1; shift; exec setsid -f "$@" >>"$log" 2>&1 </dev/null"#,
                 "sh",
-                "/home/u/.term.hut/web/daemon.log",
+                "/home/u/.hutsonlabs/term.hut/web/daemon.log",
                 "flatpak",
                 "run",
                 "com.hutsonlabs.termhut",

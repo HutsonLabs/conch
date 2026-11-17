@@ -1,7 +1,7 @@
 //! T1.4: the install planner, from canned probe output.
 //!
 //! Zed parity (docs/plans/remote-server.md, "Zed behavior we copy exactly"):
-//! - `zed_parity::binary_location` — "~/.hut_server/hut-server-{channel}-{version}"
+//! - `zed_parity::binary_location` — "~/.hutsonlabs/term.hut/server/hut-server-{channel}-{version}"
 //! - `zed_parity::version_rule`    — "exact match to the client, or install"
 //! - `zed_parity::install_source`  — "remote host downloads from the GitHub
 //!   release asset, curl then wget"
@@ -17,7 +17,7 @@ use hut_proto::install::{
 
 const V: &str = "26.9.10";
 const CURL_AND_WGET: &str = "/usr/bin/curl\n/usr/bin/wget\n";
-const NO_DIR: &str = "ls: cannot access '/home/hutson/.hut_server': No such file or directory\n";
+const NO_DIR: &str = "ls: cannot access '/home/hutson/.hutsonlabs/term.hut/server': No such file or directory\n";
 
 fn url(channel: &str, target: &str) -> String {
     format!(

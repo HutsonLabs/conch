@@ -15,11 +15,13 @@ server needs from a host, and what to do when it can't start.
 
 ## What gets installed, and where
 
-- **The binary.** `~/.hut_server/hut-server-{channel}-{version}`, for example
-  `~/.hut_server/hut-server-stable-26.9.11`. Its version always matches the
+- **The binary.** `~/.hutsonlabs/term.hut/server/hut-server-{channel}-{version}`, for example
+  `~/.hutsonlabs/term.hut/server/hut-server-stable-26.9.11`. Its version always matches the
   app's exactly, so updating term.hut installs a new server the next time you
-  connect. The previous version is kept, and older ones are pruned when the
-  disk fills up.
+  connect. Only the latest version is kept: each install deletes older ones
+  (a pane still running on one keeps running), and empties and removes
+  `~/.hut_server`, where releases before 26.11.10 installed. A newer version
+  stays, so an older term.hut on another machine never deletes it.
 - **Supported hosts.** Linux on `x86_64-unknown-linux-musl` or
   `aarch64-unknown-linux-musl` (static binaries that run on any distro,
   Alpine included), and Apple Silicon macOS (`aarch64-apple-darwin`). Other
@@ -75,7 +77,7 @@ up the others.
 To see who a server is serving, run on the host:
 
 ```sh
-~/.hut_server/hut-server-stable-<version> status --identifier <id> [--json]
+~/.hutsonlabs/term.hut/server/hut-server-stable-<version> status --identifier <id> [--json]
 ```
 
 It prints whether the server runs, its pid, and the devices (client ids) it
@@ -110,7 +112,7 @@ but no SSH keys (an iPad, say) reaches the same sessions, replay and shells.
 ## Settings
 
 - **`remote.server_dir`** (Settings ▸ General ▸ Remote ▸ server directory). Where the
-  server is installed when `~/.hut_server` can't run programs, such as a
+  server is installed when `~/.hutsonlabs/term.hut/server` can't run programs, such as a
   `noexec` home directory. term.hut tries `$XDG_DATA_HOME/term-hut/server`
   first, then this directory. It must be absolute or start with `~/`, and it
   must be private to you, because nobody else may be able to swap the binary
@@ -129,7 +131,7 @@ down**. You can use it to fix whatever stopped the server. The channel runs
 `hut-server attach <pane>`, which joins the pane's shell holder (its own
 `hut-server hold` process, never the daemon). A holder pane lives on through a dropped connection, an app restart
 and a killed daemon. From any plain terminal, `ssh -t <host>
-~/.hut_server/hut-server-stable-<version> attach <pane>` (the installed
+~/.hutsonlabs/term.hut/server/hut-server-stable-<version> attach <pane>` (the installed
 binary; see `remote.server_dir` for where else it may be) joins the same
 shell (`~.` after Enter detaches, leaving it running), and `… holders`
 lists the host's panes. A host the server can't be
@@ -224,7 +226,7 @@ neither `curl` nor `wget`.
 
 Opens Settings ▸ General on its Remote row, where you set `remote.server_dir` to a directory on
 the host that can run programs and that only you can write to. Retry
-afterwards installs there. It is offered when `~/.hut_server` and
+afterwards installs there. It is offered when `~/.hutsonlabs/term.hut/server` and
 `$XDG_DATA_HOME/term-hut/server` are both mounted `noexec`, or both refuse to
 run the binary.
 

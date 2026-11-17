@@ -100,7 +100,7 @@ impl Drop for Case {
         // No shell a pane case opened outlives it.
         self.fx.exec_as("root", "pkill -9 -f '[h]ut-server[^ ]* hold ' || true");
         // Nor the other version's install (`OtherVersion::install`).
-        self.fx.exec_as("hut", "rm -f ~/.hut_server/hut-server-stable-0.0.1");
+        self.fx.exec_as("hut", "rm -f ~/.hutsonlabs/term.hut/server/hut-server-stable-0.0.1");
     }
 }
 
@@ -557,7 +557,7 @@ fn restart_server_on_one_app_replaces_the_shared_daemon_and_the_other_recovers()
 /// The iPad on another app version. Every app this suite starts is the one
 /// build under test, which names one daemon, so the other version's client
 /// stands in here: what it does on the host is what that app would do. Its
-/// version is installed beside this one's (`~/.hut_server/hut-server-stable-
+/// version is installed beside this one's (`~/.hutsonlabs/term.hut/server/hut-server-stable-
 /// <other>`, a copy of the binary, since only one release is cross-built:
 /// what matters is a second installed binary and a second identifier, and
 /// holder protocol v1 is the same in every version), and it runs that
@@ -577,7 +577,7 @@ impl OtherVersion {
     /// The other version's binary on the host: this one's, installed again
     /// under another version's name.
     fn install(fx: &Fixture) -> String {
-        let other = format!("{}/.hut_server/hut-server-stable-0.0.1", fx.home());
+        let other = format!("{}/.hutsonlabs/term.hut/server/hut-server-stable-0.0.1", fx.home());
         fx.exec_as("hut", &format!("cp {} {o} && chmod 755 {o}", q(&fx.default_binary()), o = q(&other)));
         other
     }

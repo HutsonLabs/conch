@@ -79,7 +79,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use hut_proto::hold::{read_frame, write_frame, HoldError, Reply, Request, HOLD_PROTO};
-use hut_proto::install::{prune_unused, LiveHolders};
+use hut_proto::install::prune_unused;
 use hut_proto::program_status::StatusRecord;
 use hut_proto::term::{Ask, SizeWatch};
 use hut_server::holders::{HolderRecord, HoldersDir, SpawnOpts, EXIT_PANE_HELD};
@@ -360,14 +360,10 @@ fn hold_exe() -> Result<PathBuf, String> {
                 (dest, r)
             }
         };
-        // Then the copies no live holder runs from, by the rule every
-        // install shares (hut_proto::install::prune_unused). Never fatal.
+        // Then the older versioned copies, by the rule every install shares
+        // (hut_proto::install::prune_unused). Never fatal.
         if let Some(bin) = dest.parent() {
-            let live = hut_server::holders::holders_dir()
-                .list()
-                .ok()
-                .map(|recs| LiveHolders::from_versions(recs.into_iter().map(|r| r.version)));
-            match prune_hold_bins(bin, live.as_ref()) {
+            match prune_hold_bins(bin) {
                 Ok(gone) if !gone.is_empty() => tracing::info!(?gone, "holders: pruned old hold binaries"),
                 Ok(_) => {}
                 Err(e) => tracing::warn!(bin = %bin.display(), "holders: could not prune old hold binaries: {e}"),
@@ -384,16 +380,17 @@ fn hold_exe() -> Result<PathBuf, String> {
     .clone()
 }
 
-/// Delete the `hold-<version>` copies in `bin` that
-/// hut_proto::install::prune_unused gives up: not this version, not the one
-/// before it, none a live holder runs from, and nothing at all while `live`
-/// is unknown (None). Returns the names deleted.
-fn prune_hold_bins(bin: &Path, live: Option<&LiveHolders>) -> io::Result<Vec<String>> {
+/// Delete the `hold-<version>` copies in `bin` older than this version
+/// (hut_proto::install::prune_unused): only the latest stays, and holders
+/// still running from an old copy keep running from the deleted file. A
+/// release's holders run from `hold`, which this never touches. Returns the
+/// names deleted.
+fn prune_hold_bins(bin: &Path) -> io::Result<Vec<String>> {
     let entries: Vec<String> = std::fs::read_dir(bin)?
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
-    let gone = prune_unused(&entries, "hold-", env!("CARGO_PKG_VERSION"), live);
+    let gone = prune_unused(&entries, "hold-", env!("CARGO_PKG_VERSION"));
     for name in &gone {
         std::fs::remove_file(bin.join(name))?;
     }
@@ -1348,24 +1345,19 @@ mod tests {
 
     #[test]
     fn old_hold_binaries_go_by_the_shared_prune_rule() {
-        use hut_proto::install::LiveHolders;
         let tmp = tempfile::tempdir().unwrap();
         let bin = tmp.path();
         let cur = env!("CARGO_PKG_VERSION");
-        for name in ["hold-1.0.0", "hold-1.0.1", "hold-1.0.2", "hold-1.0.3", "hut-tap", &format!("hold-{cur}")] {
+        for name in ["hold", "hold-1.0.0", "hold-1.0.1", "hut-tap", "hold-999.0.0", &format!("hold-{cur}")] {
             std::fs::write(bin.join(name), b"x").unwrap();
         }
-        // Unknown liveness: nothing goes.
-        assert_eq!(prune_hold_bins(bin, None).unwrap(), Vec::<String>::new());
-        // 1.0.1 has a live holder; 1.0.3 is the previous version, kept.
-        let live = LiveHolders::from_versions(["1.0.1"]);
-        let mut gone = prune_hold_bins(bin, Some(&live)).unwrap();
+        let mut gone = prune_hold_bins(bin).unwrap();
         gone.sort();
-        assert_eq!(gone, ["hold-1.0.0", "hold-1.0.2"]);
+        assert_eq!(gone, ["hold-1.0.0", "hold-1.0.1"]);
         let mut left: Vec<String> =
             std::fs::read_dir(bin).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         left.sort();
-        let mut want = vec!["hold-1.0.1".to_string(), "hold-1.0.3".into(), "hut-tap".into(), format!("hold-{cur}")];
+        let mut want = vec!["hold".to_string(), "hut-tap".into(), "hold-999.0.0".into(), format!("hold-{cur}")];
         want.sort();
         assert_eq!(left, want);
     }

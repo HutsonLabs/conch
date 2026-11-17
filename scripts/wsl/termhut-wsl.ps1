@@ -218,8 +218,8 @@ if ($LASTEXITCODE -ne 0) {
         $url = $null
     }
     if (-not $url) {
-        Invoke-Wsl tail -n 30 "$LinuxHome/.term.hut/wsl/serve.log"
-        Fail "the server didn't come up within 60s (the log is above: ~/.term.hut/wsl/serve.log)"
+        Invoke-Wsl tail -n 30 "$LinuxHome/.hutsonlabs/term.hut/wsl/serve.log"
+        Fail "the server didn't come up within 60s (the log is above: ~/.hutsonlabs/term.hut/wsl/serve.log)"
     }
 }
 $url = ($url | Select-Object -First 1).Trim()

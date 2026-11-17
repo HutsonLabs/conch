@@ -21,7 +21,7 @@
 # process it was started for. A daemon that forks away from its launcher is
 # killed with it, and `th web status/stop` from a second `flatpak run` can't
 # see the server's pid. So this script supervises the sandbox, reads
-# ~/.term.hut/web/state.json itself, and stops the server through its loopback
+# ~/.hutsonlabs/term.hut/web/state.json itself, and stops the server through its loopback
 # control endpoint -- the same one `th web stop` uses.
 #
 # Environment:
@@ -33,10 +33,10 @@ set -euo pipefail
 
 APP_ID=com.hutsonlabs.termhut
 SITE=https://termhut.hutsonlabs.com
-WEB_DIR="$HOME/.term.hut/web"
+WEB_DIR="$HOME/.hutsonlabs/term.hut/web"
 STATE_FILE="$WEB_DIR/state.json"
 TOKEN_FILE="$WEB_DIR/token"
-WSL_DIR="$HOME/.term.hut/wsl"
+WSL_DIR="$HOME/.hutsonlabs/term.hut/wsl"
 LOG="$WSL_DIR/serve.log"
 export LC_ALL=C
 

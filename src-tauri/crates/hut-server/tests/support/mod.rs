@@ -2,7 +2,7 @@
 //!
 //! Every test gets its own `Home`: a temp dir used as `$HOME`, with the XDG
 //! variables and hut-server's own env knobs scrubbed, so nothing touches the
-//! user's real `~/.hut_server`, `~/Library`, or `~/.local`. Homes live under
+//! user's real `~/.hutsonlabs/term.hut/server`, `~/Library`, or `~/.local`. Homes live under
 //! `/tmp` rather than `$TMPDIR` because macOS's `$TMPDIR` is long enough to
 //! push socket paths past the fallback threshold; the fallback tests make
 //! long homes on purpose.

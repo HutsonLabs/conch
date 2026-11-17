@@ -60,8 +60,32 @@ fn assert_install_command(fx: &Fixture, detail: &str) {
 
 // --- T3.1: first connect ------------------------------------------------------------
 
+/// An install leaves only the latest version: older ones in the install dir
+/// go on every connect, not only on a full disk, as does the dir releases
+/// before 26.11.10 installed into (`~/.hut_server`).
+#[test]
+fn an_install_keeps_only_the_latest_and_removes_the_legacy_dir() {
+    if !enabled(SUITE) {
+        return;
+    }
+    let _serial = serial();
+    let fx = Fixture::up("plain", &[]);
+    let client = Client::new(&fx);
+    fx.sh(
+        "mkdir -p ~/.hutsonlabs/term.hut/server ~/.hut_server && \
+         for f in ~/.hutsonlabs/term.hut/server/hut-server-stable-0.0.1 ~/.hut_server/hut-server-stable-0.0.2; do \
+           printf x > $f && chmod 755 $f; done",
+    );
+
+    let binary = client.install(&fx, &[], &[]).assert_ok();
+    assert_eq!(fx.ls(&format!("{}/.hutsonlabs/term.hut/server", fx.home())), [binary_name(fx.release)]);
+    assert!(!fx.exists(&format!("{}/.hut_server", fx.home())), "the legacy dir is still there");
+    assert_runs(&fx, &binary);
+}
+
+
 /// The host downloads the asset itself with `curl`, into a temp name, and
-/// the extracted binary is the manifest's, at `~/.hut_server/`. Nothing else
+/// the extracted binary is the manifest's, at `~/.hutsonlabs/term.hut/server/`. Nothing else
 /// is left behind in the install dir.
 #[test]
 fn first_connect_downloads_with_curl_on_the_host() {
@@ -77,7 +101,7 @@ fn first_connect_downloads_with_curl_on_the_host() {
     assert_eq!(binary, fx.default_binary());
     assert_eq!(fx.sha256(&binary), fx.release.binary_sha256);
     assert_runs(&fx, &binary);
-    assert_eq!(fx.ls(&format!("{}/.hut_server", fx.home())), [binary_name(fx.release)], "temp files left behind");
+    assert_eq!(fx.ls(&format!("{}/.hutsonlabs/term.hut/server", fx.home())), [binary_name(fx.release)], "temp files left behind");
     assert!(run.tried().is_empty(), "a clean install tried nothing: {:?}", run.tried());
 
     let (remote, local) = fx.split_log();
@@ -351,7 +375,7 @@ fn a_retry_after_an_interrupted_transfer_starts_clean() {
     assert!(tried[0].contains("curl"), "{tried:?}");
     let faults: Vec<String> = fx.log().into_iter().map(|d| d.fault).collect();
     assert_eq!(faults, ["truncate", "ok"]);
-    assert_eq!(fx.ls(&format!("{}/.hut_server", fx.home())), [binary_name(fx.release)], "temp files left behind");
+    assert_eq!(fx.ls(&format!("{}/.hutsonlabs/term.hut/server", fx.home())), [binary_name(fx.release)], "temp files left behind");
 }
 
 // --- T3.4: self-healing -------------------------------------------------------------
@@ -512,7 +536,7 @@ fn a_noexec_home_without_the_setting_asks_for_a_server_dir() {
         "{err:?}"
     );
     assert!(err.detail.contains("remote.server_dir"), "the message doesn't name the setting: {}", err.detail);
-    assert!(!mentioning(&err.tried, ".hut_server").is_empty(), "{:?}", err.tried);
+    assert!(!mentioning(&err.tried, "term.hut/server").is_empty(), "{:?}", err.tried);
     assert!(!mentioning(&err.tried, "term-hut/server").is_empty(), "the XDG dir wasn't tried: {:?}", err.tried);
     assert_failed_during_last_stage(&run, &err);
 }
@@ -534,9 +558,9 @@ fn a_noexec_home_falls_back_to_the_server_dir_setting() {
     assert_eq!(fx.sha256(&binary), fx.release.binary_sha256);
     assert_runs(&fx, &binary);
     let tried = run.tried();
-    assert!(!mentioning(&tried, ".hut_server").is_empty(), "{tried:?}");
+    assert!(!mentioning(&tried, "term.hut/server").is_empty(), "{tried:?}");
     assert!(!mentioning(&tried, "term-hut/server").is_empty(), "the XDG dir wasn't tried: {tried:?}");
-    assert!(!fx.exists(&fx.default_binary()), "a binary that can't run was left in ~/.hut_server");
+    assert!(!fx.exists(&fx.default_binary()), "a binary that can't run was left in ~/.hutsonlabs/term.hut/server");
     assert!(!fx.exists(&fx.xdg_binary()), "a binary that can't run was left in the XDG dir");
 }
 
@@ -631,14 +655,14 @@ fn a_full_disk_prunes_old_versions_then_retries() {
     let _serial = serial();
     let fx = Fixture::up("roomy", &["--small-home=16m"]);
     let client = Client::new(&fx);
-    // The two versions prune may take free 12 MiB: room for the transfer
+    // The older versions prune takes free 13 MiB: room for the transfer
     // (the .gz and the binary it unpacks to, side by side) with margin.
     // Sized to the 3 MiB each all four had, they freed 6 MiB, which
     // hut-server outgrew with the holders (x86_64 musl: a 4.7 MB binary
-    // from a 2 MB .gz). The two
-    // that stay are small, so the four still fit the 16 MiB home.
+    // from a 2 MB .gz). The nightly
+    // that stays is small, so the four still fit the 16 MiB home.
     fx.sh(
-        "rm -f ~/.fill && mkdir -p ~/.hut_server && cd ~/.hut_server && \
+        "rm -f ~/.fill && mkdir -p ~/.hutsonlabs/term.hut/server && cd ~/.hutsonlabs/term.hut/server && \
          for v in stable-0.0.1:6144 stable-0.0.2:6144 stable-0.0.3:1024 nightly-0.0.1:1024; do \
            f=hut-server-${v%:*}; dd if=/dev/zero of=$f bs=1024 count=${v#*:} 2>/dev/null && chmod 755 $f; \
          done && (dd if=/dev/zero of=~/.fill bs=64k 2>/dev/null || true) && \
@@ -648,15 +672,14 @@ fn a_full_disk_prunes_old_versions_then_retries() {
     let run = client.install(&fx, &[], &[]);
     let binary = run.assert_ok();
     assert_eq!(fx.sha256(&binary), fx.release.binary_sha256);
-    let left = fx.ls(&format!("{}/.hut_server", fx.home()));
+    let left = fx.ls(&format!("{}/.hutsonlabs/term.hut/server", fx.home()));
     assert_eq!(
         left,
         [
             "hut-server-nightly-0.0.1".to_string(),
-            "hut-server-stable-0.0.3".to_string(),
             binary_name(fx.release),
         ],
-        "prune must keep the previous version and other channels"
+        "prune keeps only the latest version, and other channels"
     );
     assert!(!mentioning(&run.tried(), "disk full").is_empty(), "{:?}", run.tried());
     fx.sh("rm -f ~/.fill");
@@ -677,7 +700,7 @@ fn a_full_disk_reclaims_stale_transfer_temps() {
     let stale = [format!("{}-download-4242.gz", binary_name(fx.release)), "hut-server-stable-0.0.1-download-17.gz".into()];
     let fresh = "hut-server-stable-0.0.1-download-99.gz".to_string();
     fx.sh(&format!(
-        "rm -f ~/.fill && mkdir -p ~/.hut_server && cd ~/.hut_server && \
+        "rm -f ~/.fill && mkdir -p ~/.hutsonlabs/term.hut/server && cd ~/.hutsonlabs/term.hut/server && \
          for f in {a} {b}; do dd if=/dev/zero of=$f bs=1024 count=6144 2>/dev/null && touch -d 2000-01-01 $f; done && \
          dd if=/dev/zero of={fresh} bs=1024 count=1 2>/dev/null && \
          (dd if=/dev/zero of=~/.fill bs=64k 2>/dev/null || true) && \
@@ -692,7 +715,7 @@ fn a_full_disk_reclaims_stale_transfer_temps() {
     assert_eq!(fx.sha256(&binary), fx.release.binary_sha256);
     let mut want = vec![fresh, binary_name(fx.release)];
     want.sort();
-    assert_eq!(fx.ls(&format!("{}/.hut_server", fx.home())), want, "stale temps must go, a fresh one stays");
+    assert_eq!(fx.ls(&format!("{}/.hutsonlabs/term.hut/server", fx.home())), want, "stale temps must go, a fresh one stays");
     assert!(!mentioning(&run.tried(), "disk full").is_empty(), "{:?}", run.tried());
     fx.sh("rm -f ~/.fill");
 }
@@ -739,7 +762,7 @@ fn an_unsupported_host_fails_at_probe_with_zero_bytes_transferred() {
     assert!(err.tried.is_empty(), "nothing is tried on an unsupported host: {:?}", err.tried);
     assert!(err.detail.contains("FreeBSD"), "the message doesn't name the platform: {}", err.detail);
     assert!(fx.log().is_empty(), "bytes moved: {:?}", fx.log());
-    assert!(fx.ls(&format!("{}/.hut_server", fx.home())).is_empty(), "something was uploaded");
+    assert!(fx.ls(&format!("{}/.hutsonlabs/term.hut/server", fx.home())).is_empty(), "something was uploaded");
     assert!(client.cached().is_empty(), "the client downloaded: {:?}", client.cached());
     assert_eq!(run.stages(), [ConnectStatus::Connecting, ConnectStatus::Authenticating, ConnectStatus::Probing]);
     assert_eq!(err.status, Some(ConnectStatus::Probing));

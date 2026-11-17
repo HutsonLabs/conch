@@ -3,20 +3,33 @@
 // transport/ssh.rs`, `ensure_server_binary`), with the GitHub release as the
 // download source:
 //
-// - the binary lives at `~/.hut_server/hut-server-{channel}-{version}`, and
-//   only an exact version match is reused;
+// - the binary lives at `~/.hutsonlabs/term.hut/server/hut-server-{channel}-{version}`
+//   (SERVER_DIR; Zed's is `~/.zed_server`), and only an exact version match
+//   is reused;
 // - the host downloads it itself with `curl`, falling back to `wget`;
 // - if it can't (neither tool, or `remote.upload_binary_over_ssh` is set), the
 //   client downloads it locally and uploads it;
 // - a host outside the supported targets is refused at probe time, before a
 //   single byte is transferred.
 //
-// Pure functions only: the caller runs `uname -sm`, `ls -1 ~/.hut_server`,
+// Pure functions only: the caller runs `uname -sm`, `ls -1` of SERVER_DIR,
 // and `command -v curl wget` and passes the raw output.
 
 use std::collections::BTreeMap;
 
 use serde::Serialize;
+
+/// The per-user term.hut dir under `$HOME`, on every machine it runs on:
+/// the remote server's binaries (SERVER_DIR) and the web daemon's state
+/// (`web/`) live under it.
+pub const ROOT_DIR: &str = ".hutsonlabs/term.hut";
+
+/// Where `hut-server` is installed, under `$HOME`: ROOT_DIR's `server/`.
+pub const SERVER_DIR: &str = ".hutsonlabs/term.hut/server";
+
+/// Where releases before 26.11.10 installed it, under `$HOME`. Emptied and
+/// removed after an install into SERVER_DIR.
+pub const LEGACY_SERVER_DIR: &str = ".hut_server";
 
 /// Where release assets are published.
 const RELEASES: &str = "https://termhut.hutsonlabs.com/releases/download";
@@ -94,14 +107,14 @@ pub enum Downloader {
 pub struct Probe {
     /// `Ok(target)`, or `Err(why)` for an unsupported OS/arch.
     pub target: Result<Target, String>,
-    /// Entry names in `~/.hut_server`.
+    /// Entry names in SERVER_DIR.
     pub installed: Vec<String>,
     /// Download tools present on the host, in preference order.
     pub downloaders: Vec<Downloader>,
 }
 
 impl Probe {
-    /// Parse the raw output of `uname -sm`, `ls -1 ~/.hut_server` (which may
+    /// Parse the raw output of `uname -sm`, `ls -1` of SERVER_DIR (which may
     /// be an error message when the dir doesn't exist), and
     /// `command -v curl wget`.
     pub fn parse(uname_sm: &str, ls_server_dir: &str, command_v: &str) -> Probe {
@@ -141,7 +154,7 @@ impl Probe {
 /// How to get the right binary onto the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallPlan {
-    /// `~/.hut_server/{binary}` is already the exact version.
+    /// `SERVER_DIR/{binary}` is already the exact version.
     UseExisting { binary: String },
     /// The host fetches `url` itself, trying `tools` in order.
     RemoteDownload { url: String, tools: Vec<Downloader> },
@@ -185,16 +198,14 @@ pub fn plan_install(
     }
 }
 
-/// Old versions to delete when the disk is full: every
-/// `hut-server-{channel}-{version}` in `installed` except `current` and the
-/// newest version older than it. Other channels and non-binary entries are
-/// left alone. This is the rule with no live holders; prune itself calls
-/// `prune_unused`, which also keeps their versions.
+/// Old versions to delete: every `hut-server-{channel}-{version}` in
+/// `installed` older than `current`. Other channels and non-binary entries
+/// are left alone.
 ///
 /// Versions compare numerically (`26.10.0` is newer than `26.9.10`); an entry
 /// whose version is not all dot-separated numbers is not a binary.
 pub fn prune_candidates(installed: &[String], channel: Channel, current: &str) -> Vec<String> {
-    prune_unused(installed, &binary_prefix(channel), current, Some(&LiveHolders::default()))
+    prune_unused(installed, &binary_prefix(channel), current)
 }
 
 /// `hut-server-{channel}-`: what every installed binary's name starts with.
@@ -202,43 +213,31 @@ pub fn binary_prefix(channel: Channel) -> String {
     format!("hut-server-{}-", channel.as_str())
 }
 
-/// The one prune rule, for the remote `~/.hut_server/hut-server-{channel}-*`
+/// The one prune rule, for the remote `SERVER_DIR/hut-server-{channel}-*`
 /// binaries (prefix `binary_prefix`) and the app's local holder copies alike:
-/// of the entries in `installed` named `{prefix}{version}`, every one except
-/// `current`, the newest version older than it, and any version a live
-/// holder runs from. Old holders run until their shells exit, so their
-/// binary stays until then.
-///
-/// `live` is `None` when the holders couldn't be listed at all; then, as
-/// when any live holder's version is unknown, nothing can be proved unused
-/// and nothing is deleted.
-pub fn prune_unused(installed: &[String], prefix: &str, current: &str, live: Option<&LiveHolders>) -> Vec<String> {
-    let Some(live) = live.filter(|l| l.unknown == 0) else {
-        return Vec::new();
-    };
+/// of the entries in `installed` named `{prefix}{version}`, every one older
+/// than `current`. Only the latest version stays. A holder still running
+/// from an old binary keeps running: a deleted file stays open to the
+/// processes executing it. A newer version stays, so an older client sharing
+/// the host never deletes a newer one's binary.
+pub fn prune_unused(installed: &[String], prefix: &str, current: &str) -> Vec<String> {
     let Some(current) = parse_version(current) else {
         return Vec::new();
     };
-    let in_use: Vec<Vec<u64>> = live.by_version.keys().filter_map(|v| parse_version(v)).collect();
-    let binaries: Vec<(&String, Vec<u64>)> = installed
+    installed
         .iter()
-        .filter_map(|name| Some((name, parse_version(name.strip_prefix(prefix)?)?)))
-        .collect();
-    let previous = binaries.iter().map(|(_, v)| v).filter(|v| **v < current).max().cloned();
-    binaries
-        .into_iter()
-        .filter(|(_, v)| *v != current && Some(v) != previous.as_ref() && !in_use.contains(v))
-        .map(|(name, _)| name.clone())
+        .filter(|name| name.strip_prefix(prefix).and_then(parse_version).is_some_and(|v| v < current))
+        .cloned()
         .collect()
 }
 
-/// The live holders on a host, by the version each runs from.
+/// The live holders on a host, by the version each runs from (`th remote
+/// doctor` reports them).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct LiveHolders {
     /// Live holders per version.
     pub by_version: BTreeMap<String, u32>,
-    /// Live holders whose version couldn't be read; while any exist, prune
-    /// deletes nothing.
+    /// Live holders whose version couldn't be read.
     pub unknown: u32,
 }
 

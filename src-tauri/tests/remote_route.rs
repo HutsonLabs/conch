@@ -437,7 +437,7 @@ fn search_and_git_reads_share_one_channel() {
 
 // --- the window's remote settings --------------------------------------------------------
 
-/// A host whose `$HOME` is mounted `noexec`: neither `~/.hut_server` nor the
+/// A host whose `$HOME` is mounted `noexec`: neither `~/.hutsonlabs/term.hut/server` nor the
 /// `$XDG_DATA_HOME` dir can run the binary.
 fn noexec() -> &'static Fixture {
     static FX: OnceLock<Fixture> = OnceLock::new();

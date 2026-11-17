@@ -31,7 +31,7 @@ BIN="$(command -v term.hut || command -v term-hut || command -v th || command -v
 ARGS=(web --host "${HUT_HOST:-0.0.0.0}" --port "${HUT_PORT:-6767}")
 
 # Auth: explicit token, token file, or none; default is a minted token
-# persisted in ~/.term.hut/web/token (printed in the startup log).
+# persisted in ~/.hutsonlabs/term.hut/web/token (printed in the startup log).
 [[ -n "${HUT_TOKEN:-}"      ]] && ARGS+=(--token "$HUT_TOKEN")
 [[ -n "${HUT_TOKEN_FILE:-}" ]] && ARGS+=(--token-file "$HUT_TOKEN_FILE")
 [[ -n "${HUT_NO_TOKEN:-}"   ]] && ARGS+=(--no-token)

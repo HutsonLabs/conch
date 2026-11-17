@@ -365,7 +365,7 @@ fn ctl_the_th_link_follows_the_daemon_binary() {
     // A link left at a binary since pruned.
     let link = th_link(&home);
     std::fs::create_dir_all(link.parent().unwrap()).unwrap();
-    std::os::unix::fs::symlink(home.path().join(".hut_server/hut-server-stable-0.0.1"), &link).unwrap();
+    std::os::unix::fs::symlink(home.path().join(".hutsonlabs/term.hut/server/hut-server-stable-0.0.1"), &link).unwrap();
     let _c = Client::connect_as(&home, "ws", "aa", 1);
     assert!(links_to(&home, std::path::Path::new(BIN)), "re-pointed at the running daemon's binary");
 
