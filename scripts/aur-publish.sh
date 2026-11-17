@@ -6,16 +6,16 @@
 #
 # Arch only, as a non-root user with passwordless sudo (makepkg refuses root;
 # sudo installs the package's dependencies and the package itself). The
-# nightly runs it through scripts/build-arch.sh, in an archlinux container on
-# the linux-amd64 runner, once both arches' debs are built.
+# nightly runs it through scripts/build-arch.sh, in an Omarchy container
+# (scripts/omarchy-image.sh) on each arch's own runner, once both arches'
+# debs are built.
 #
 # AUR_ARCHES (default: this machine's) names the pacman arches to build, of
 # x86_64 and aarch64. Each is the release deb repackaged, nothing compiled, so
 # a foreign arch builds here too (CARCH overridden, its dependencies not
 # installed). The package for this machine's arch is installed, and
 # `term-hut --version` has to answer: that is the check that the
-# bookworm-built binary still loads against Arch's current libraries. (There
-# is no official aarch64 archlinux image to repeat it in.)
+# bookworm-built binary still loads against Arch's current libraries.
 #
 # The checksums cover both arches' debs. They come from AUR_DEBS, a directory
 # holding term.hut_<version>_{amd64,arm64}.deb, when that's set, else from the

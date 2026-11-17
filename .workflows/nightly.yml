@@ -8,9 +8,9 @@
 #                and tag, the publish, and TestFlight.
 #   linux-arm64  the M4 mini's spacer container (Apple `container`), and
 #   linux-amd64  10.1.2.5: the debs and rpms, each built natively by
-#                scripts/build-linux.sh in the runner's Docker engine; then,
-#                on 10.1.2.5, both arches' Arch packages from those debs
-#                (scripts/build-arch.sh).
+#                scripts/build-linux.sh in the runner's Docker engine; then
+#                each arch's Arch package, built and run in an Omarchy
+#                container of that arch (scripts/build-arch.sh).
 #
 # spacer has no artifact actions and wipes each job's workspace, so the jobs
 # hand their output on through the Spaces release for the tag: the mac job
@@ -286,12 +286,21 @@ jobs:
           DEB="releases/term.hut_${VERSION}_${ARCH}.deb" RPM="releases/term.hut-${VERSION}-1.${RPM_ARCH}.rpm"
           scripts/spaces-release.sh upload "v$VERSION" "$DEB" "$DEB.sig" "$RPM" "$RPM.sig"
 
-  # The Arch packages (term-hut-bin, x86_64 and aarch64): both debs, from the
-  # release, repackaged in an archlinux container. That image is amd64 only,
-  # so both arches build on the amd64 runner (scripts/build-arch.sh).
+  # The Arch packages (term-hut-bin), one arch per runner: each built from
+  # both debs (the PKGBUILD's checksums cover both), then installed and run
+  # in an Omarchy container of its own arch (scripts/build-arch.sh,
+  # scripts/omarchy-image.sh), and added to the Spaces release.
   arch:
     needs: [release, linux]
-    runs-on: linux-amd64
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: linux-amd64
+            arch: x86_64
+          - runner: linux-arm64
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -314,12 +323,10 @@ jobs:
         env:
           SPACES_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.release.outputs.version }}
+          ARCH: ${{ matrix.arch }}
         run: |
-          scripts/spaces-release.sh upload "v$VERSION" \
-            "releases/term-hut-bin-$VERSION-1-x86_64.pkg.tar.zst" \
-            "releases/term-hut-bin-$VERSION-1-x86_64.pkg.tar.zst.sig" \
-            "releases/term-hut-bin-$VERSION-1-aarch64.pkg.tar.zst" \
-            "releases/term-hut-bin-$VERSION-1-aarch64.pkg.tar.zst.sig"
+          PKG="releases/term-hut-bin-$VERSION-1-$ARCH.pkg.tar.zst"
+          scripts/spaces-release.sh upload "v$VERSION" "$PKG" "$PKG.sig"
 
   # Everything from the Spaces release, published again in full: the linux
   # packages reach the GitHub mirror, and latest.json names every platform.
