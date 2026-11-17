@@ -7,12 +7,26 @@
 //! in its own session, so it outlives the app; the app attaches to it rather
 //! than running it:
 //!
-//! * The holder is this app's own binary in `hold` mode (lib.rs run, the way
-//!   `osc-tap` and `hook` are), copied on the first holder spawn of a launch
-//!   to `~/.term-hut/bin/hold-<version>` and run from there, so an update
-//!   that replaces the app never pulls the file out from under a live shell.
-//!   On macOS the copy is re-signed ad hoc (resign_copy): outside the bundle
-//!   the release signature is invalid and the kernel kills it. It starts through the `__disclaim` trampoline (disclaim.rs), so
+//! * The holder runs from a copy outside the app, made on the first holder
+//!   spawn of a launch, so an update that replaces the app never pulls the
+//!   file out from under a live shell (a replaced copy keeps its inode).
+//!   Holders are their shells' TCC responsible process (the trampoline
+//!   below), so what macOS grants (Full Disk Access, Local Network) is
+//!   granted to the holder, and the copy's identity has to survive updates:
+//!   - A macOS release bundles `Contents/Helpers/hold` (scripts/release.sh):
+//!     hut-server, whose `hold` is this app's, Developer ID-signed with the
+//!     fixed identifier (release.sh's `HOLD_ID`). It is copied as it is to
+//!     `~/.term-hut/bin/hold`, one path for every version, and TCC knows it
+//!     by identifier and team, so a grant made once outlives every update.
+//!   - Anywhere else (a dev build, Linux) it is this app's own binary in
+//!     `hold` mode (lib.rs run, the way `osc-tap` and `hook` are), copied to
+//!     `~/.term-hut/bin/hold-<version>`. On macOS that copy is re-signed ad
+//!     hoc (resign_copy): outside the bundle the release signature is
+//!     invalid and the kernel kills it. An ad-hoc identity is the build's
+//!     hash, so grants to it last one build; a dev build never touches the
+//!     release's `hold`.
+//!
+//!   It starts through the `__disclaim` trampoline (disclaim.rs), so
 //!   the shell's privacy prompts name the tool, not term.hut; under Flatpak
 //!   through `flatpak-spawn --host` (hostspawn.rs), with no `--watch-bus`:
 //!   the holder must outlive the sandbox that started it.
@@ -167,9 +181,45 @@ pub fn hold_main(args: Vec<OsString>) -> i32 {
 
 // --- Starting a holder -------------------------------------------------------
 
-/// Where this version's holders run from.
+/// Where this version's holders run from when they are the app's own
+/// binary (no bundled helper).
 fn hold_bin(home: &Path) -> PathBuf {
     home.join(".term-hut/bin").join(format!("hold-{}", env!("CARGO_PKG_VERSION")))
+}
+
+/// Where the bundled, Developer ID-signed holder is installed: one path for
+/// every version, so the grants TCC keeps for it stay put.
+fn signed_hold_bin(home: &Path) -> PathBuf {
+    home.join(".term-hut/bin/hold")
+}
+
+/// The signed holder a macOS release bundles beside the app's executable
+/// (`Contents/MacOS/term-hut` → `Contents/Helpers/hold`), if there is one.
+fn bundled_hold(exe: &Path) -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let helper = exe.parent()?.parent()?.join("Helpers/hold");
+    helper.is_file().then_some(helper)
+}
+
+/// Copy the signed `helper` to `dest` as it is (its signature is its
+/// identity) unless `dest` already holds the same bytes. Through a temporary
+/// name and a rename, as install_hold_bin.
+fn install_signed_hold(helper: &Path, dest: &Path) -> io::Result<()> {
+    if same_contents(helper, dest) {
+        return Ok(());
+    }
+    place_copy(helper, dest, |_| Ok(()))
+}
+
+/// Whether `a` and `b` are both there and byte for byte the same.
+fn same_contents(a: &Path, b: &Path) -> bool {
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(ma), Ok(mb)) if ma.len() == mb.len() => {}
+        _ => return false,
+    }
+    matches!((std::fs::read(a), std::fs::read(b)), (Ok(x), Ok(y)) if x == y)
 }
 
 /// Copy `exe` to `dest` unless this version's copy is already there.
@@ -187,11 +237,21 @@ fn install_hold_bin_with(exe: &Path, dest: &Path, resign: impl Fn(&Path) -> io::
     if copied_from(dest) == Some(want) {
         return Ok(());
     }
+    place_copy(exe, dest, |tmp| {
+        resign(tmp)?;
+        mark_copied_from(tmp, want)
+    })
+}
+
+/// Copy `src` to a temporary name beside `dest`, unquarantine it, run
+/// `prepare` on it, and rename it over `dest`. A holder already running
+/// from `dest` keeps its file.
+fn place_copy(src: &Path, dest: &Path, prepare: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
     let parent = dest.parent().ok_or_else(|| io::Error::other("no bin dir"))?;
     std::fs::create_dir_all(parent)?;
     let name = dest.file_name().unwrap_or_default().to_string_lossy();
     let tmp = parent.join(format!(".{name}.{}", std::process::id()));
-    let done = std::fs::copy(exe, &tmp).and_then(|_| {
+    let done = std::fs::copy(src, &tmp).and_then(|_| {
         // A copy of a downloaded app keeps its quarantine flag, and a
         // quarantined binary exec'd outside its bundle is Gatekeeper's to
         // stop.
@@ -199,8 +259,7 @@ fn install_hold_bin_with(exe: &Path, dest: &Path, resign: impl Fn(&Path) -> io::
         if let Ok(c) = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(tmp.as_os_str())) {
             unsafe { libc::removexattr(c.as_ptr(), c"com.apple.quarantine".as_ptr(), 0) };
         }
-        resign(&tmp)?;
-        mark_copied_from(&tmp, want)?;
+        prepare(&tmp)?;
         std::fs::rename(&tmp, dest)
     });
     if done.is_err() {
@@ -275,19 +334,32 @@ fn resign_copy(copy: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// This launch's hold binary: installed on the first holder spawn, and the
-/// running binary itself if that fails (a read-only home), which still
-/// works until the app is next updated.
+/// This launch's hold binary: the bundled signed holder installed to its
+/// one path, or else this binary's copy for this version; installed on the
+/// first holder spawn. If that fails (a read-only home) it is the file it
+/// would have copied, which still works until the app is next updated.
 fn hold_exe() -> Result<PathBuf, String> {
     static EXE: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
     EXE.get_or_init(|| {
         // Tauri's path rather than std's (shells::local_tap says why).
         let exe = tauri::utils::platform::current_exe().map_err(|e| e.to_string())?;
+        let helper = bundled_hold(&exe);
+        let src = helper.clone().unwrap_or_else(|| exe.clone());
         let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
-            return Ok(exe);
+            return Ok(src);
         };
-        let dest = hold_bin(&home);
-        let installed = install_hold_bin(&exe, &dest);
+        let (dest, installed) = match &helper {
+            Some(h) => {
+                let dest = signed_hold_bin(&home);
+                let r = install_signed_hold(h, &dest);
+                (dest, r)
+            }
+            None => {
+                let dest = hold_bin(&home);
+                let r = install_hold_bin(&exe, &dest);
+                (dest, r)
+            }
+        };
         // Then the copies no live holder runs from, by the rule every
         // install shares (hut_proto::install::prune_unused). Never fatal.
         if let Some(bin) = dest.parent() {
@@ -304,8 +376,8 @@ fn hold_exe() -> Result<PathBuf, String> {
         match installed {
             Ok(()) => Ok(dest),
             Err(e) => {
-                tracing::warn!(dest = %dest.display(), "holders: could not install the hold binary ({e}); running the app's own");
-                Ok(exe)
+                tracing::warn!(dest = %dest.display(), src = %src.display(), "holders: could not install the hold binary ({e}); running it in place");
+                Ok(src)
             }
         }
     })
@@ -1146,6 +1218,44 @@ mod tests {
         let before = std::fs::metadata(&dest).unwrap().modified().unwrap();
         install(&exe, &dest).unwrap();
         assert_eq!(std::fs::metadata(&dest).unwrap().modified().unwrap(), before);
+    }
+
+    #[test]
+    fn the_signed_hold_is_copied_as_it_is_to_one_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let helper = tmp.path().join("hold-src");
+        std::fs::write(&helper, b"signed v1").unwrap();
+        let dest = signed_hold_bin(tmp.path());
+        assert!(dest.ends_with(".term-hut/bin/hold"));
+        install_signed_hold(&helper, &dest).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"signed v1");
+        // The same bytes: left alone.
+        let before = std::fs::metadata(&dest).unwrap().modified().unwrap();
+        install_signed_hold(&helper, &dest).unwrap();
+        assert_eq!(std::fs::metadata(&dest).unwrap().modified().unwrap(), before);
+        // An update of the same size: replaced by rename, a live holder's
+        // inode kept.
+        let held = std::fs::File::open(&dest).unwrap();
+        std::fs::write(&helper, b"signed v2").unwrap();
+        install_signed_hold(&helper, &dest).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"signed v2");
+        let mut old = String::new();
+        io::Read::read_to_string(&mut &held, &mut old).unwrap();
+        assert_eq!(old, "signed v1");
+    }
+
+    #[test]
+    fn the_bundled_hold_is_found_beside_the_executable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let contents = tmp.path().join("term.hut.app/Contents");
+        std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+        let exe = contents.join("MacOS/term-hut");
+        std::fs::write(&exe, b"app").unwrap();
+        assert_eq!(bundled_hold(&exe), None);
+        std::fs::create_dir_all(contents.join("Helpers")).unwrap();
+        std::fs::write(contents.join("Helpers/hold"), b"hold").unwrap();
+        let want = cfg!(target_os = "macos").then(|| contents.join("Helpers/hold"));
+        assert_eq!(bundled_hold(&exe), want);
     }
 
     /// A copy made before copies were re-signed has no mark, and is

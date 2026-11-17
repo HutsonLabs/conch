@@ -101,6 +101,31 @@ if ! grep -qF -- "$SIGNING_IDENTITY" <<<"$IDENTITIES"; then
 fi
 echo "==> signing with $SIGNING_IDENTITY"
 
+# --- the hold helper ---------------------------------------------------------
+# Every local shell runs under a holder (src-tauri/src/holders.rs), which is
+# the shell's TCC responsible process: Full Disk Access and Local Network are
+# granted to it, not to term.hut. So it ships as its own signed helper with
+# a fixed identity: the darwin hut-server built above (its `hold` is the
+# app's), Developer ID-signed with identifier HOLD_ID, at
+# Contents/Helpers/hold. The app copies it as it is to ~/.term-hut/bin/hold,
+# and TCC knows it by identifier + team, so a user's grant survives every
+# update. Changing HOLD_ID drops those grants once. Signed here, before the
+# bundle: Tauri copies bundle.macOS.files without re-signing them and signs
+# the app without --deep, so this signature is the one that ships. The
+# remote asset itself stays unsigned (the manifest hashes it as built).
+HOLD_ID="com.hutsonlabs.termhut.hold"
+HOLD_SRC="$TARGET/hut-server-release/aarch64-apple-darwin/release/hut-server"
+HOLD="$TARGET/hold-helper/hold"
+[[ -f "$HOLD_SRC" ]] || { echo "expected darwin hut-server not found: $HOLD_SRC" >&2; exit 1; }
+mkdir -p "$(dirname "$HOLD")"
+cp "$HOLD_SRC" "$HOLD"
+codesign --force --sign "$SIGNING_IDENTITY" --identifier "$HOLD_ID" \
+  --options runtime --timestamp --entitlements "$ROOT/src-tauri/entitlements.plist" "$HOLD"
+codesign --verify --strict "$HOLD"
+codesign -d -r- "$HOLD" 2>&1 | grep -qF "identifier \"$HOLD_ID\" and anchor apple generic" \
+  || { echo "hold helper's designated requirement is not by identifier + Developer ID:" >&2; codesign -d -r- "$HOLD" >&2; exit 1; }
+echo "==> signed the hold helper as $HOLD_ID"
+
 # bundle_dmg.sh drives Finder over AppleEvents to lay out the dmg window. An
 # SSH session can't reach Finder — the send times out (-1712) and the bundle
 # step dies — and TCC can't grant it, so `launchctl asuser` doesn't help either.
@@ -128,7 +153,7 @@ export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
 # A cached target dir keeps an earlier release's bundles: none may be staged
 # as this one's.
 rm -rf "$TARGET/release/bundle"
-(cd "$ROOT/src-tauri" && CARGO_TARGET_DIR="$TARGET" cargo tauri build --config "{\"bundle\":{\"macOS\":{\"signingIdentity\":\"$SIGNING_IDENTITY\"}}}")
+(cd "$ROOT/src-tauri" && CARGO_TARGET_DIR="$TARGET" cargo tauri build --config "{\"bundle\":{\"macOS\":{\"signingIdentity\":\"$SIGNING_IDENTITY\",\"files\":{\"Helpers/hold\":\"$HOLD\"}}}}")
 
 # --- stage the dmg -----------------------------------------------------------
 DMG="$TARGET/release/bundle/dmg/term.hut_${VERSION}_aarch64.dmg"
@@ -136,6 +161,8 @@ DMG="$TARGET/release/bundle/dmg/term.hut_${VERSION}_aarch64.dmg"
 
 APP="$TARGET/release/bundle/macos/term.hut.app"
 codesign --verify --deep --strict "$APP"
+codesign -d "$APP/Contents/Helpers/hold" 2>&1 | grep -qx "Identifier=$HOLD_ID" \
+  || { echo "the bundled hold helper lost its identifier $HOLD_ID" >&2; exit 1; }
 echo "==> codesign OK"
 
 # Tauri notarizes the .app but not the dmg itself — submit and staple it here.
