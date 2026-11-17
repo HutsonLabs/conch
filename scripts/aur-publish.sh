@@ -6,9 +6,9 @@
 #
 # Arch only, as a non-root user with passwordless sudo (makepkg refuses root;
 # sudo installs the package's dependencies and the package itself). The
-# nightly runs it through scripts/build-arch.sh, in an Omarchy container
-# (scripts/omarchy-image.sh) on each arch's own runner, once both arches'
-# debs are built.
+# nightly runs it through scripts/build-arch.sh, in an Arch Linux container
+# (scripts/arch-image.sh) on each arch's own runner, once both arches' debs
+# are built.
 #
 # AUR_ARCHES (default: this machine's) names the pacman arches to build, of
 # x86_64 and aarch64. Each is the release deb repackaged, nothing compiled, so
@@ -59,6 +59,8 @@ fi
 updpkgsums
 makepkg --printsrcinfo > .SRCINFO
 
+# The release ships .pkg.tar.zst; Arch Linux ARM's makepkg.conf defaults to .xz.
+export PKGEXT=.pkg.tar.zst
 NATIVE="$(uname -m)"
 ARCHES="${AUR_ARCHES:-$NATIVE}"
 for a in $ARCHES; do
@@ -73,7 +75,9 @@ for a in $ARCHES; do
   [[ -s "$built" ]] || { echo "$built was not produced" >&2; exit 1; }
   # A package that claims one arch and carries the other's binary is worse
   # than none.
-  bin="$(bsdtar -xOf "$built" usr/bin/term-hut | file -b -)"
+  # -S: file's own seccomp sandbox kills it (SIGSYS) reading a pipe in some
+  # container runtimes (file 5.48 under Apple container).
+  bin="$(bsdtar -xOf "$built" usr/bin/term-hut | file -S -b -)"
   case "$a:$bin" in
     x86_64:*x86-64*|aarch64:*aarch64*) echo "==> $(basename "$built"): $bin" ;;
     *) echo "$(basename "$built") carries the wrong binary: $bin" >&2; exit 1 ;;

@@ -1,0 +1,113 @@
+# Finish a release whose nightly stopped after `release` pushed the tag:
+# build its Arch packages, then publish and TestFlight, as nightly.yml's
+# arch, publish and testflight jobs do (keep them in step). A nightly rerun
+# checks out the tag, so it can't pick up a fix to the build scripts; the arch
+# job here takes them from main, while publish and testflight build the tag.
+#
+#   scripts/spaces-dispatch.sh finish-release.yml version=26.11.11 --wait
+#
+# The tag's dmg, debs and rpms must already be on its Spaces release.
+name: finish-release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'The tagged version to finish (e.g. 26.11.11)'
+        type: string
+        required: true
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  arch:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: linux-amd64
+            arch: x86_64
+          - runner: linux-arm64
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: tools
+        run: command -v jq >/dev/null || apk add --no-cache jq
+      - name: debs
+        env:
+          SPACES_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: scripts/spaces-release.sh download "v$VERSION" releases
+      - name: build
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] || { echo "::error::TAURI_SIGNING_PRIVATE_KEY secret not set"; exit 1; }
+          scripts/build-arch.sh "$VERSION"
+      - name: upload
+        env:
+          SPACES_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          PKG="releases/term-hut-bin-$VERSION-1-$ARCH.pkg.tar.zst"
+          scripts/spaces-release.sh upload "v$VERSION" "$PKG" "$PKG.sig"
+
+  publish:
+    needs: arch
+    runs-on: macos
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v${{ inputs.version }}
+          fetch-depth: 0
+      - name: git auth
+        env:
+          JOB_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "GIT_CONFIG_COUNT=1"
+            echo "GIT_CONFIG_KEY_0=http.extraheader"
+            echo "GIT_CONFIG_VALUE_0=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$JOB_TOKEN" | base64 | tr -d '\n')"
+          } >> "$GITHUB_ENV"
+      - name: publish
+        env:
+          GITHUB_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          SPACES_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          scripts/spaces-release.sh download "v$VERSION" releases
+          scripts/publish-release.sh "$VERSION"
+
+  testflight:
+    needs: publish
+    runs-on: macos
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v${{ inputs.version }}
+      - name: .env
+        env:
+          RELEASE_ENV: ${{ secrets.TERMHUT_RELEASE_ENV }}
+        run: |
+          if [ -n "$RELEASE_ENV" ]; then
+            umask 077
+            printf '%s\n' "$RELEASE_ENV" > .env
+          else
+            [ -f "$HOME/runners/term.hut/.env" ] || { echo "::error::no TERMHUT_RELEASE_ENV secret and no $HOME/runners/term.hut/.env"; exit 1; }
+            ln -sf "$HOME/runners/term.hut/.env" .env
+          fi
+      - name: cargo cache
+        run: |
+          CACHE="$HOME/runners/cache/term.hut-target"
+          mkdir -p "$CACHE"
+          echo "CARGO_TARGET_DIR=$CACHE" >> "$GITHUB_ENV"
+      - name: testflight
+        env:
+          VERSION: ${{ inputs.version }}
+        run: scripts/testflight.sh --external --notes "$VERSION"

@@ -7,10 +7,11 @@
 #   scripts/build-arch.sh 26.11.7
 #
 # Runs scripts/aur-publish.sh (build, install, `term-hut --version`; no AUR
-# push) natively, in an Omarchy container of this machine's arch
-# (scripts/omarchy-image.sh): the nightly runs it on the linux-amd64 runner
-# (10.1.2.5) for x86_64 and the linux-arm64 runner (the M4 mini) for aarch64,
-# so each package is installed and run on the Omarchy it's for. Both debs
+# push) natively, in an Arch Linux container of this machine's arch
+# (scripts/arch-image.sh: archlinux:base, or Arch Linux ARM on aarch64): the
+# nightly runs it on the linux-amd64 runner (10.1.2.5) for x86_64 and the
+# linux-arm64 runner (the M4 mini) for aarch64, so each package is installed
+# and run on an Arch of the arch it's for. Both debs
 # must be in releases/: the PKGBUILD's checksums cover both arches.
 #
 # The package is signed with the updater key (<pkg>.sig, as build-linux.sh's
@@ -51,7 +52,7 @@ if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
 fi
 export TAURI_SIGNING_PRIVATE_KEY
 
-IMAGE="$("$ROOT/scripts/omarchy-image.sh")"
+IMAGE="$("$ROOT/scripts/arch-image.sh")"
 echo "==> building term-hut-bin $VERSION ($ARCH) in $IMAGE"
 
 OUT="$(mktemp -d "${TMPDIR:-/tmp}/th-arch.XXXXXX")"
@@ -59,12 +60,14 @@ trap 'rm -rf "$OUT"' EXIT
 
 # makepkg refuses root, so a builder user with passwordless sudo runs it, on
 # a copy of what it needs (the mount is read-only and root's). The system is
-# brought up to date first, as an Omarchy user's would be.
+# brought up to date first, as an Arch user's would be. pacman's sandbox is
+# off: it fails under some container runtimes (seccomp EINVAL).
 "${RUN[@]}" --rm \
   -e TAURI_SIGNING_PRIVATE_KEY -e BUN_VERSION="$BUN_VERSION" -e BUN_PKG="$BUN_PKG" -e ARCH="$ARCH" \
   -v "$ROOT":/work:ro -v "$OUT":/out "$IMAGE" bash -euc '
     V=$1
     pacman-key --init >/dev/null 2>&1 || true
+    grep -q "^DisableSandbox" /etc/pacman.conf || sed -i "/^\[options\]/a DisableSandbox" /etc/pacman.conf
     pacman -Syu --noconfirm --needed base-devel pacman-contrib file sudo >/tmp/pacman.log 2>&1 \
       || { tail -30 /tmp/pacman.log; exit 1; }
     id builder >/dev/null 2>&1 || useradd -m builder
