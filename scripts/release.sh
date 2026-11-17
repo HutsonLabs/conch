@@ -161,8 +161,11 @@ DMG="$TARGET/release/bundle/dmg/term.hut_${VERSION}_aarch64.dmg"
 
 APP="$TARGET/release/bundle/macos/term.hut.app"
 codesign --verify --deep --strict "$APP"
-codesign -d "$APP/Contents/Helpers/hold" 2>&1 | grep -qx "Identifier=$HOLD_ID" \
-  || { echo "the bundled hold helper lost its identifier $HOLD_ID" >&2; exit 1; }
+# `codesign -d` prints only Executable=; Identifier= needs -v. Captured first:
+# under pipefail, `grep -q` quitting early can SIGPIPE codesign and fail the check.
+HOLD_SIG="$(codesign -dv "$APP/Contents/Helpers/hold" 2>&1)"
+grep -qx "Identifier=$HOLD_ID" <<<"$HOLD_SIG" \
+  || { echo "the bundled hold helper lost its identifier $HOLD_ID:" >&2; echo "$HOLD_SIG" >&2; exit 1; }
 echo "==> codesign OK"
 
 # Tauri notarizes the .app but not the dmg itself — submit and staple it here.
