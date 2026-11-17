@@ -25,7 +25,8 @@
 #
 # Done once per engine: an image that's already there is reused. Needs ~20 GB
 # free while it builds (the ISO, the root image, the restored tree and its
-# tarball), all removed after. OMARCHY_VERSION picks another release.
+# tarball) under /var/tmp (OMARCHY_WORKDIR), all removed after.
+# OMARCHY_VERSION picks another release.
 set -euo pipefail
 
 OMARCHY_VERSION="${OMARCHY_VERSION:-4.5.0}"
@@ -58,7 +59,9 @@ if "${CLI[@]}" image inspect "$IMAGE" >/dev/null 2>&1; then
 fi
 
 echo "==> building $IMAGE from $ISO_URL" >&2
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/th-omarchy.XXXXXX")"
+# On disk, not $TMPDIR: the spacer runner containers mount /tmp as a tmpfs
+# (8 GB on the mini, 31 GB on 10.1.2.5), too small for the ~20 GB unpack.
+WORK="$(mktemp -d "${OMARCHY_WORKDIR:-/var/tmp}/th-omarchy.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
 "${RUN[@]}" --rm --platform "$PLATFORM" -v "$WORK":/w alpine:3 sh -euc '
