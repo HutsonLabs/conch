@@ -72,7 +72,7 @@ use std::time::{Duration, Instant};
 use hut_core::EventSink;
 use hut_proto::hold::{agree, read_frame, write_frame, HoldError, Reply, Request, HOLD_PROTO};
 use hut_proto::program_status::StatusRecord;
-use hut_proto::term::{self, Attach, Exited, Gap, Output, Pane, Ask, Resize, Resized, SizeWatch, Snapshot, Spawn, Status, Write};
+use hut_proto::term::{self, Attach, Exited, Gap, Output, Pane, Ask, Resize, Resized, SizeWatch, Snapshot, SnapshotArgs, Spawn, Status, Write};
 use hut_proto::{Kind, Remedy, RemoteError, Stage};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -152,7 +152,10 @@ impl Terms {
                 self.push(term::RESIZED, &Resized { pane, cols, rows });
                 Ok(done)
             }
-            term::SNAPSHOT => self.snapshot(&parse::<Pane>(cmd, args)?.pane),
+            term::SNAPSHOT => {
+                let SnapshotArgs { pane, max_tail } = parse(cmd, args)?;
+                self.snapshot(&pane, max_tail)
+            }
             term::KILL => self.kill(&parse::<Pane>(cmd, args)?.pane),
             _ => Err(bug(format!("unknown command: {cmd}"))),
         }
@@ -384,7 +387,10 @@ impl Terms {
         link.close();
     }
 
-    fn snapshot(&self, pane: &str) -> Result<Value, RemoteError> {
+    /// The holder's snapshot, its tail cut to the last `max_tail` bytes
+    /// when asked (the holder sends its whole tail over the local socket;
+    /// only the session's copy is cut).
+    fn snapshot(&self, pane: &str, max_tail: Option<u64>) -> Result<Value, RemoteError> {
         let mut s = self.open(pane)?;
         let fail = |e: io::Error| failed(format!("pane {pane}'s snapshot: {e}"));
         write_frame(&mut s, &Request::Snapshot).map_err(fail)?;
@@ -392,7 +398,8 @@ impl Terms {
         loop {
             match read_frame::<Reply>(&mut s) {
                 Ok(Some(Reply::Snapshot { cols, rows, screen_vt, tail, seq })) => {
-                    let snap = Snapshot { cols, rows, screen_vt, tail, seq };
+                    let mut snap = Snapshot { cols, rows, screen_vt, tail, seq };
+                    snap.cap_tail(max_tail);
                     return serde_json::to_value(snap).map_err(|e| bug(format!("a snapshot doesn't serialize: {e}")));
                 }
                 Ok(Some(_)) => {}

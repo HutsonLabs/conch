@@ -926,15 +926,20 @@ pub(crate) fn tap(conn: &crate::ssh::SshConn, relay: super::session::Emit) -> su
 }
 
 /// Pane `pane`'s `term.snapshot` over `conn`'s session, for reading its
-/// screen (remote::holders::capture_remote): None when the session can't
-/// carry it now (not `Connected`, no `term`), so the caller asks the host
-/// over SSH instead. A read: it attaches, sizes and writes nothing.
-pub(crate) fn snapshot(conn: &crate::ssh::SshConn, pane: &str) -> Option<Result<Snapshot, String>> {
+/// screen and `history` lines above it (remote::holders::capture_remote):
+/// None when the session can't carry it now (not `Connected`, no `term`),
+/// so the caller asks the host over SSH instead. A read: it attaches, sizes
+/// and writes nothing. It asks for only the tail `history` needs (none for
+/// the screen alone), so a poll doesn't pull the holder's whole tail (up to
+/// 4 MiB, base64) over a slow link; a server that predates `max_tail` sends
+/// it whole, which still reads.
+pub(crate) fn snapshot(conn: &crate::ssh::SshConn, pane: &str, history: u32) -> Option<Result<Snapshot, String>> {
     let link = host(&conn.key());
     if !link.up() {
         return None;
     }
-    match link.request(proto::SNAPSHOT, json!({ "pane": pane })) {
+    let max_tail = proto::tail_for_history(history);
+    match link.request(proto::SNAPSHOT, json!({ "pane": pane, "max_tail": max_tail })) {
         Sent::Done(v) => Some(serde_json::from_value(v).map_err(|e| format!("an unreadable snapshot: {e}"))),
         Sent::Failed(why) if why.starts_with("gone:") => Some(Err(why)),
         // Down, refused or unanswered: SSH may still reach it.

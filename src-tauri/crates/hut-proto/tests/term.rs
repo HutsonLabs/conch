@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use hut_proto::caps::{command_cap, Cap, Route, TERM_EVENTS};
 use hut_proto::program_status::{State, StatusRecord};
-use hut_proto::term::{self, Attach, Exited, Gap, Output, Pane, Resize, Resized, SizeWatch, Ask, Snapshot, Spawn, Status, Write, PROBE_GAP};
+use hut_proto::term::{self, Attach, Exited, Gap, Output, Pane, Resize, Resized, SizeWatch, Ask, Snapshot, SnapshotArgs, Spawn, Status, Write, PROBE_GAP};
 use std::time::{Duration, Instant};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -44,8 +44,35 @@ fn resize_names_the_size() {
 }
 
 #[test]
-fn snapshot_and_kill_name_only_the_pane() {
+fn kill_names_only_the_pane() {
     pinned(Pane { pane: "p1".into() }, json!({ "pane": "p1" }));
+}
+
+#[test]
+fn snapshot_args_cap_the_tail_and_stay_compatible() {
+    // No `max_tail` (an older client) is the whole tail, and isn't sent.
+    pinned(SnapshotArgs { pane: "p1".into(), max_tail: None }, json!({ "pane": "p1" }));
+    pinned(SnapshotArgs { pane: "p1".into(), max_tail: Some(0) }, json!({ "pane": "p1", "max_tail": 0 }));
+    // A server that predates it reads the args as just the pane.
+    let old: Pane = serde_json::from_value(json!({ "pane": "p1", "max_tail": 0 })).unwrap();
+    assert_eq!(old, Pane { pane: "p1".into() });
+
+    let snap = Snapshot { cols: 80, rows: 24, screen_vt: b"vt".to_vec(), tail: b"abcdef".to_vec(), seq: 6 };
+    let capped = |max| {
+        let mut s = snap.clone();
+        s.cap_tail(max);
+        s.tail
+    };
+    assert_eq!(capped(None), b"abcdef");
+    assert_eq!(capped(Some(0)), b"");
+    assert_eq!(capped(Some(2)), b"ef");
+    assert_eq!(capped(Some(100)), b"abcdef");
+
+    // The screen alone wants no tail; history a bounded one.
+    assert_eq!(term::tail_for_history(0), 0);
+    assert!(term::tail_for_history(1) >= 64 * 1024);
+    assert!(term::tail_for_history(100) < term::MAX_TAIL as u64);
+    assert_eq!(term::tail_for_history(u32::MAX), term::MAX_TAIL as u64);
 }
 
 #[test]

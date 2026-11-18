@@ -70,8 +70,9 @@ pub const DEFAULT_LINGER: Duration = Duration::from_secs(5);
 /// `MAX_HOLD_FRAME_LEN`.
 const REPLAY_CHUNK: usize = 1024 * 1024;
 
-/// Most raw output a `Snapshot`'s `tail` carries.
-const MAX_TAIL: usize = 4 * 1024 * 1024;
+// Most raw output a `Snapshot`'s `tail` carries (and a `term.snapshot` with
+// no `max_tail` sends).
+use hut_proto::term::MAX_TAIL;
 
 /// Frames a connection may have queued before it is hung up.
 const SEND_QUEUE: usize = 256;

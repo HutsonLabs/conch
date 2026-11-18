@@ -259,7 +259,8 @@ pub fn example(name: &str) -> Option<&'static str> {
         }
         // ---- term (shapes in term.rs)
         "term.attach" => r#"{"pane": "hut_sh_k3v9", "from_seq": 0}"#,
-        "term.snapshot" | "term.kill" => r#"{"pane": "hut_sh_k3v9"}"#,
+        "term.snapshot" => r#"{"pane": "hut_sh_k3v9", "max_tail": 0}"#,
+        "term.kill" => r#"{"pane": "hut_sh_k3v9"}"#,
         "term.spawn" => {
             r#"{"pane": "hut_sh_k3v9", "cwd": "~/src/app", "env": {"TERM_PROGRAM": "term.hut"}, "argv": ["/bin/zsh", "-l"], "cols": 80, "rows": 24}"#
         }
@@ -349,7 +350,7 @@ mod tests {
     #[test]
     fn api_term_examples_are_their_types() {
         parses::<term::Attach>(term::ATTACH);
-        parses::<term::Pane>(term::SNAPSHOT);
+        parses::<term::SnapshotArgs>(term::SNAPSHOT);
         parses::<term::Spawn>(term::SPAWN);
         parses::<term::Write>(term::WRITE);
         parses::<term::Resize>(term::RESIZE);

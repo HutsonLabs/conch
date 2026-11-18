@@ -21,6 +21,12 @@
 //   `ReplayBuffer::trim_events`). Either way the client asks for
 //   `term.snapshot{pane}`, answered with the holder's `Snapshot` (live
 //   output continues at its `seq`), and drops any output before that seq.
+//   `term.snapshot{pane, max_tail}` caps the snapshot's `tail` at its last
+//   `max_tail` bytes (0: none), for a reader that wants the screen and
+//   little or no scrollback (the agent cards, remote::holders): the whole
+//   tail is up to 4 MiB, base64 on the wire, every poll. A server that
+//   predates `max_tail` ignores it and sends the whole tail, which still
+//   reads; a client that sends none gets the whole tail, as before.
 //   A terminal that already shows the pane gets [`REPAINT`] before the
 //   snapshot's screen: the screen is painted for a fresh terminal.
 // - `term.write` and `term.resize` are the holder's `Write` and `Resize`;
@@ -73,10 +79,52 @@ pub const STATUS: &str = "term.status";
 pub const REPAINT: &[u8] =
     b"\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1015l\x1b[!p";
 
-/// `term.snapshot` and `term.kill` args: just the pane.
+/// `term.kill` args: just the pane.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pane {
     pub pane: String,
+}
+
+/// Most raw output a holder's `Snapshot` `tail` carries (hut-server
+/// `hold.rs`): the whole tail a snapshot with no `max_tail` sends.
+pub const MAX_TAIL: usize = 4 * 1024 * 1024;
+
+/// `term.snapshot` args: the pane, and at most how many bytes of `tail` to
+/// send (the last ones; 0 for none). None, or a client that predates it:
+/// the whole tail the holder keeps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotArgs {
+    pub pane: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tail: Option<u64>,
+}
+
+/// The `max_tail` a reader of the screen and `history` lines above it asks
+/// for: none for the screen alone, else room for that many lines of raw
+/// output (escapes and all), so the agent cards never pull the 4 MiB tail.
+pub fn tail_for_history(history: u32) -> u64 {
+    /// Raw bytes allowed per history line: a colored, wrapped line is a
+    /// few hundred.
+    const PER_LINE: u64 = 512;
+    /// The least a history read gets, for a TUI's redraws between lines.
+    const MIN: u64 = 64 * 1024;
+    if history == 0 {
+        0
+    } else {
+        (u64::from(history) * PER_LINE).clamp(MIN, MAX_TAIL as u64)
+    }
+}
+
+impl Snapshot {
+    /// Keep only the last `max` bytes of `tail` (all of it for None).
+    pub fn cap_tail(&mut self, max: Option<u64>) {
+        if let Some(max) = max {
+            let max = usize::try_from(max).unwrap_or(usize::MAX);
+            if self.tail.len() > max {
+                self.tail.drain(..self.tail.len() - max);
+            }
+        }
+    }
 }
 
 /// `term.spawn` args: `hut-server hold`'s flags.

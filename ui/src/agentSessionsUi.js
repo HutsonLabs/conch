@@ -43,6 +43,10 @@ const HIDDEN_MS = 10000;
 /// A screen or Claude state read that hangs (a host gone to sleep) is a card
 /// that goes by what the other reads said.
 const CAPTURE_MS = 3000;
+/// Each pane's screen read still running, by card id: a poll that comes
+/// round before the last one's read finished (a slow link) waits on that
+/// read rather than starting another, so reads never pile up on the link.
+const capturing = new Map();
 
 // Tabler robot (outline): running subagents; Tabler app-window: open shells —
 // never the term.hut mark's >_ (owner comment on the mockup).
@@ -173,7 +177,7 @@ async function load() {
     await Promise.all(hosts.flatMap(({ conn, sessions }) => sessions.map(async (s) => {
       const id = `${conn ? connKey(conn) : ""}|${s.session}`;
       if (s.dead || !agentOf(s.command, open.get(id)?.title || s.title || "")) return;
-      const text = await capture(conn, s.session);
+      const text = await capture(conn, s.session, id);
       if (text != null) screens.set(id, text);
     })));
     // Each host's Claude state, by its panes' pids (agentSessions.panePid):
@@ -214,11 +218,17 @@ function claudeState(panePids, conn) {
 }
 
 /// The screen only (history 0): the prompt, the spinner and the last lines.
-function capture(conn, session) {
-  const ask = conn
-    ? invoke("pane_capture_remote", { conn, session, history: 0 })
-    : invoke("pane_capture", { session, history: 0 });
-  return Promise.race([ask.catch(() => null), new Promise((r) => setTimeout(() => r(null), CAPTURE_MS))]);
+/// One read per pane at a time (`capturing`), keyed by its card id.
+function capture(conn, session, id) {
+  let ask = capturing.get(id);
+  if (!ask) {
+    ask = (conn
+      ? invoke("pane_capture_remote", { conn, session, history: 0 })
+      : invoke("pane_capture", { session, history: 0 })
+    ).catch(() => null).finally(() => capturing.delete(id));
+    capturing.set(id, ask);
+  }
+  return Promise.race([ask, new Promise((r) => setTimeout(() => r(null), CAPTURE_MS))]);
 }
 
 const withNames = (list) => {

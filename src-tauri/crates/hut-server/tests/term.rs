@@ -156,6 +156,19 @@ fn term_spawn_attach_write_resize_snapshot_and_kill_a_real_holder() {
     let mut screen = vt100::Parser::new(snap.rows.try_into().unwrap(), snap.cols.try_into().unwrap(), 0);
     screen.process(&snap.screen_vt);
     assert!(screen.screen().contents().contains("got:hi"), "{:?}", screen.screen().contents());
+    assert!(String::from_utf8_lossy(&snap.tail).contains("got:hi"), "no max_tail: the whole tail");
+
+    // `max_tail` caps the tail at its last bytes (0: none); the screen and
+    // seq are the same.
+    let snapshot = |c: &mut Client, max_tail: u64| -> hut_proto::term::Snapshot {
+        serde_json::from_value(c.ok("term.snapshot", json!({ "pane": "p1", "max_tail": max_tail }))).expect("a Snapshot")
+    };
+    let bare = snapshot(&mut c, 0);
+    assert!(bare.tail.is_empty(), "max_tail 0 sends no tail: {:?}", bare.tail);
+    assert_eq!((bare.screen_vt.as_slice(), bare.seq), (snap.screen_vt.as_slice(), snap.seq));
+    let short = snapshot(&mut c, 4);
+    assert_eq!(short.tail, snap.tail[snap.tail.len() - 4..], "the last 4 bytes");
+    assert_eq!(snapshot(&mut c, 1 << 30).tail, snap.tail, "a cap above the tail keeps it whole");
 
     assert_eq!(c.ok("term.kill", json!({ "pane": "p1" })), json!({}));
     let exited = c.wait_event(WAIT, |e| e.name == "term.exited").expect("term.exited after term.kill");

@@ -394,7 +394,7 @@ pub(crate) fn capture_remote(ssh: &SshManager, conn: &SshConn, pane: &str, histo
     let history = history.min(hut_core::screen::MAX_HISTORY);
     // A pane the session can't snapshot (gone, or not a holder's) may still
     // be a legacy pane: SSH says.
-    if let Some(Ok(s)) = super::term::snapshot(conn, pane) {
+    if let Some(Ok(s)) = super::term::snapshot(conn, pane, history) {
         return Ok(hut_core::screen::screen_text(s.cols, s.rows, &s.screen_vt, &s.tail, history));
     }
     let bin = server_bin(ssh, conn).map_err(|e| install_failed(&e))?;
