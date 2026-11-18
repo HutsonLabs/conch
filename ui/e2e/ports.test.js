@@ -1,7 +1,8 @@
 // Remote ports (portsUi.js), driven through the real terminal on harness.js's
 // fake backend: a remote workspace's shell prints Vite's banner, the host's
-// listeners are read, the port is forwarded and the card says so; "Ignore"
-// stops it and silences its process for good; the Ports panel (from the command palette) lists the
+// listeners are read, the port is forwarded quietly (one line only when
+// "ports.announce" asks for it); the Ports panel (from the command palette)
+// ignores a process for good with "i", lists the
 // forward and what else is listening and forwards from the keyboard; a
 // localhost link in the remote shell opens on the forwarded port, and Open
 // on a server listening on the network goes to the host's own address. A local
@@ -89,10 +90,9 @@ describe.skipIf(!ready)("remote ports", () => {
       // Only the printed port: 8080 was already listening on the first look.
       expect(ui.backend.callsOf("ports_forward")[0]).toMatchObject({ conn: BOX, remoteHost: "localhost", remotePort: 5173 });
 
-      const card = await ui.page.waitForSelector(".ports-card");
-      expect(await card.textContent()).toContain("node is listening on dev@build-box:5173");
-      expect(await card.textContent()).toContain("Started in zsh.");
-      expect(await card.textContent()).toContain("Forwarded to localhost:5174.");
+      // Quiet by default: no popup, just the forward.
+      await new Promise((r) => setTimeout(r, 200));
+      expect(await ui.page.$("#toasts .toast")).toBe(null);
 
       // A localhost link in the remote shell opens on the forwarded port.
       await ui.page.evaluate(async (conn) => {
@@ -101,20 +101,20 @@ describe.skipIf(!ready)("remote ports", () => {
       await until(() => ui.backend.callsOf("plugin:opener|open_url").length === 1);
       expect(ui.backend.callsOf("plugin:opener|open_url")[0].url).toBe("http://localhost:5174/src/App.tsx");
 
-      // Ignore: the forward goes, the card with it, and node on this host
-      // is remembered across restarts.
-      await ui.page.click(".ports-card >> text=Ignore");
-      await until(() => ui.backend.callsOf("ports_unforward").length === 1);
-      expect(await ui.page.$(".ports-card")).toBe(null);
-      expect(await ui.page.evaluate(() => JSON.parse(localStorage.getItem("termhut.ui.v1") ?? "{}").portsIgnored))
-        .toEqual({ "dev@build-box:0": ["node"] });
-
       // The panel, from the command palette.
       await ui.page.click(".term-split");
       await ui.page.keyboard.press("Meta+Shift+P");
       await ui.page.keyboard.type("ports");
       await ui.page.keyboard.press("Enter");
       await ui.page.waitForSelector(".ports-panel");
+      await until(async () => (await ui.page.$$(".ports-item")).length === 2);
+      // i on the forward: it goes, and node on this host is remembered
+      // across restarts.
+      await ui.page.keyboard.press("i");
+      await until(() => ui.backend.callsOf("ports_unforward").length === 1);
+      expect(await ui.page.evaluate(() => JSON.parse(localStorage.getItem("termhut.ui.v1") ?? "{}").portsIgnored))
+        .toEqual({ "dev@build-box:0": ["node"] });
+
       const rows = () => ui.page.$$eval(".ports-item", (els) => els.map((e) => e.textContent));
       await until(async () => (await rows()).length === 2);
       const [vite, api] = await rows();
@@ -140,6 +140,22 @@ describe.skipIf(!ready)("remote ports", () => {
       await until(() => ui.backend.callsOf("ports_unforward").length === 2);
       await ui.page.keyboard.press("Escape");
       expect(await ui.page.$(".ports-panel")).toBe(null);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("ports.announce \"toast\": one line naming the process and the local port; a click opens the panel", async () => {
+    const ui = await boot();
+    try {
+      await ui.page.evaluate(async () => (await import("/src/settings.js")).setSettings({ "ports.announce": "toast" }));
+      ui.out("  ➜  Local:   http://localhost:5173/\r\n");
+      await until(() => ui.backend.callsOf("ports_forward").length === 1);
+      const t = await ui.page.waitForSelector("#toasts .toast");
+      expect(await t.textContent()).toBe("node → localhost:5174");
+      await t.click();
+      await ui.page.waitForSelector(".ports-panel");
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

@@ -3,7 +3,7 @@
 // anything has been asked of it), this machine's glyph beside it, and the
 // server menu's Reconnect. Shared by the titlebar's server button, the server
 // menu's rows and the folder picker, so they can never disagree about a host.
-import { remoteStatus, hostName } from "./remoteUi.js";
+import { remoteStatus, hostName, isWedged } from "./remoteUi.js";
 import { chipModel } from "./remoteStatus.js";
 import { connKey, activeConn } from "./anchors.js";
 import { invoke } from "./tauri.js";
@@ -33,8 +33,15 @@ export function serverMark() {
 /// Where `conn` stands, as a badge tone and a sentence. `down` is the legacy
 /// transport's word that the pooled connection died (ssh://state), for a
 /// host the remote store has nothing on.
+///
+/// A connected server whose requests have stopped coming back (remoteUi.js
+/// isWedged) is "Not answering": the link is fine, the daemon isn't, and its
+/// menu offers Restart server.
 export function serverState(conn, down = false) {
   const model = chipModel(remoteStatus.get(conn), hostName(conn));
+  if (model?.tone === "ok" && isWedged(conn)) {
+    return { tone: "warn", label: "Not answering", tooltip: `term.hut's server on ${hostName(conn)} isn't answering` };
+  }
   if (model) return { tone: model.tone, label: model.label, tooltip: model.tooltip };
   if (down) return { tone: "bad", label: "Disconnected", tooltip: `Disconnected from ${hostName(conn)}` };
   return { tone: "idle", label: "", tooltip: hostName(conn) };

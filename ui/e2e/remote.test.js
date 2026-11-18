@@ -222,34 +222,84 @@ describe.skipIf(!ready)("remote workspaces in the browser", () => {
     }
   }, T);
 
-  test("the incident card names the failure, and its buttons run the remedies", async () => {
+  test("an outage is one line; its details and remedies are in the server menu", async () => {
     const host = makeHost({ [F]: "v1\n" });
     const ui = await boot(host);
     try {
       await ui.state("connected");
       const spawn = {
         stage: "spawn", kind: "fixable", retryable: true, remedy: "reinstall_server",
-        tried: ["started ~/.hutsonlabs/term.hut/server/hut-server-26.9.3", "reinstalled"], detail: "exited with status 127", status: null,
+        tried: ["started ~/.hutsonlabs/term.hut/server/hut-server-26.9.3", "reinstalled"],
+        detail: "exited with status 127\nline 2\nline 3\nline 4\nline 5", status: null,
       };
+      // Reconnecting says nothing in the corner: the chip already does.
+      await ui.state("reconnecting");
+      expect(await ui.page.$$eval("#toasts .toast", (els) => els.length)).toBe(0);
+      // Reconnecting gave up: one line, no card.
       await ui.state("disconnected", { error: spawn });
-      const card = ui.page.locator(".remote-incident");
-      await card.waitFor();
-      expect(await card.locator(".ri-headline").textContent()).toBe("Couldn't start term.hut's server on build-box");
-      expect(await card.locator(".ri-detail").textContent()).toBe("exited with status 127");
-      expect(await card.locator(".ri-actions button").allTextContents())
+      const line = ui.page.locator("#toasts .toast");
+      await line.waitFor();
+      expect(await line.allTextContents()).toEqual(["Lost connection to build-box — click for details"]);
+      expect(await ui.page.$(".remote-incident")).toBe(null);
+      // The requests failing meanwhile are its symptoms: the bell, no popup.
+      await ui.page.evaluate(async () => (await import("/src/toast.js")).toast("Couldn't save main.rs: connection lost", "err"));
+      expect(await line.count()).toBe(1);
+      expect(await ui.page.evaluate(async () => (await import("/src/toast.js")).notifyLog().entries.map((e) => e.message)))
+        .toContain("Couldn't save main.rs: connection lost");
+
+      // Its click opens the server menu, details on top.
+      await line.click();
+      const box = ui.page.locator("#server-menu.open .srv-incident");
+      await box.waitFor();
+      expect(await box.locator(".si-headline").textContent()).toBe("Couldn't start term.hut's server on build-box");
+      expect(await box.locator(".si-detail").textContent()).toBe(spawn.detail);
+      // Folded to three lines until asked.
+      const lines = () => box.locator(".si-detail").evaluate((e) =>
+        Math.round(e.getBoundingClientRect().height / parseFloat(getComputedStyle(e).lineHeight)));
+      expect(await lines()).toBe(3);
+      await box.getByText("Show more").click();
+      expect(await lines()).toBe(5);
+      expect(await box.locator(".si-tried summary").textContent()).toBe("Tried 2 things");
+      expect(await box.locator(".si-actions button").allTextContents())
         .toEqual(["Reinstall server", "Retry", "Open terminal on host", "Copy diagnostics"]);
-      await card.getByText("Retry").click();
+      await box.getByText("Retry").click();
       expect(await until(() => ui.backend.callsOf("remote_remedy").length === 1)).toBe(true);
       expect(ui.backend.callsOf("remote_remedy")[0]).toEqual({ conn: BOX, remedy: "retry" });
-      // The terminal needs only SSH: it opens with the server down, and never
-      // goes through the backend's remedy.
+      // The chip opens it again. The terminal needs only SSH: it opens with
+      // the server down, and never goes through the backend's remedy.
+      await ui.page.click("#status-server");
       const spawnsBefore = ui.backend.callsOf("pty_spawn").length;
-      await card.getByText("Open terminal on host").click();
+      await box.getByText("Open terminal on host").click();
       expect(await until(() => ui.backend.callsOf("pty_spawn").length > spawnsBefore)).toBe(true);
       expect(ui.backend.callsOf("remote_remedy").length).toBe(1);
-      // Recovery takes the card down.
+      // Recovery takes the details away.
       await ui.state("connected");
-      expect(await until(async () => (await card.count()) === 0)).toBe(true);
+      expect(await ui.page.$$eval("#server-menu .srv-incident", (els) => els.length)).toBe(0);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a server that stops answering says so on the chip, with Restart server in its menu", async () => {
+    const host = makeHost({ [F]: "v1\n" });
+    const ui = await boot(host);
+    try {
+      await ui.state("connected");
+      for (let n = 1; n <= 3; n++) {
+        ui.backend.emit("remote://timeout", { conn: BOX, cmd: "fs_list", afterMs: 30000, consecutive: n, wedged: n === 3 });
+      }
+      await ui.page.waitForTimeout(50);
+      expect(await ui.page.textContent("#status-server-state")).toBe("Not answering");
+      // The first timeout is a connection note: the bell only, by default.
+      expect(await ui.page.locator("#toasts .toast").allTextContents())
+        .toEqual(["term.hut's server on build-box isn't answering — click for details"]);
+      await ui.page.click("#status-server");
+      const box = ui.page.locator("#server-menu.open .srv-incident");
+      expect(await box.locator(".si-actions button").allTextContents())
+        .toEqual(["Restart server", "Show server log", "Copy diagnostics"]);
+      await box.getByText("Restart server").click();
+      expect(await until(() => ui.backend.callsOf("remote_remedy").some((c) => c.remedy === "restart_server"))).toBe(true);
+      expect(await until(async () => (await ui.page.textContent("#status-server-state")) === "")).toBe(true);
     } finally {
       await ui.close();
     }

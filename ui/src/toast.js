@@ -1,11 +1,17 @@
-// App-level toast + confirm, replacing window.alert / window.confirm.
+// App-level notifications + confirm, replacing window.alert / window.confirm.
 //
 // The native WebKit dialogs block the event loop, ignore the app's chrome
 // entirely, and — for the destructive ones — put a system prompt in front of an
 // operation that is already recoverable (deletes go to the Trash, discards
-// restore from the index). These two do the same jobs in the app's own skin:
+// restore from the index). These do the same jobs in the app's own skin:
 // errors report themselves without stopping the world, and the questions that
 // genuinely deserve a stop get a real dialog reusing the .modal CSS.
+//
+// Every notification goes through notify(): one line under the titlebar's
+// bell that leaves on its own, and an entry in the bell's log (notifyUi.js)
+// that stays until it's dismissed. The popup is the part that gets rationed —
+// Do not disturb, a category switched off in Settings ▸ Notifications, a
+// burst in one category — and whatever is rationed out is still in the bell.
 //
 // The git commit box keeps its own inline toast (tree.js commitToast) — that
 // one is deliberately anchored under the message field, next to the button
@@ -14,13 +20,25 @@
 import { asDialog, announce } from "./a11y.js";
 import { emptyLog, addEntry } from "./notifyLog.js";
 
-const TOAST_MS = { ok: 2500, info: 4000, err: 8000 };
+/// What a notification is about. Each has a popup switch in Settings ▸
+/// Notifications (setNotifyPopups); Do not disturb is the master switch over
+/// all of them.
+export const CATEGORIES = ["error", "done", "info", "connection", "ports"];
 
-// A burst of failures (a batch delete over a dropped SSH connection, say) would
-// otherwise stack toasts up under the titlebar past the point of reading. Keep
-// the newest few; the rest have already been superseded by the time they'd be
-// read — and the bell (notifyUi.js) still has every one.
-const TOAST_MAX = 4;
+/// How long a popup stays, by kind; hovering one holds it.
+export const NOTIFY_MS = { ok: 1500, info: 3000, err: 6000 };
+
+/// Popups on screen at once: the newest two. A burst past that has been
+/// superseded by the time it would be read — and the bell has every one.
+export const NOTIFY_MAX = 2;
+
+/// One popup per category per this long; the rest of a burst goes to the
+/// bell only. A repeat of a message already on screen isn't a new popup —
+/// it bumps that one's ×N.
+export const RATE_MS = 3000;
+
+const KIND_OF = { error: "err", done: "ok" };
+const CAT_OF = { err: "error", ok: "done" };
 
 let host = null;
 
@@ -32,6 +50,14 @@ const subs = new Set();
 let quiet = false;
 // The bell's menu is open: a new message shows up in it, so no popup on top.
 let shownElsewhere = false;
+// Settings ▸ Notifications: which categories may pop up (cat → bool).
+let popupOk = () => true;
+// Whether a notification is already explained elsewhere (a remote
+// workspace's open incident, remoteUi.js): the bell only.
+let covered = () => false;
+// The visible popups, by key, and when each category last put one up.
+const shown = new Map();
+const lastPopup = new Map();
 
 export const notifyLog = () => log;
 export const notifyQuiet = () => quiet;
@@ -58,6 +84,17 @@ export function setNotifyShownElsewhere(on) {
   shownElsewhere = !!on;
 }
 
+/// Install the per-category popup switch: `(cat) => bool`.
+export function setNotifyPopups(fn) {
+  popupOk = typeof fn === "function" ? fn : () => true;
+}
+
+/// Install the check that holds a popup back because something on screen
+/// already explains it: `({ cat, key, kind, text, ws }) => bool`.
+export function setNotifyCovered(fn) {
+  covered = typeof fn === "function" ? fn : () => false;
+}
+
 function toastHost() {
   if (host) return host;
   host = document.createElement("div");
@@ -66,45 +103,110 @@ function toastHost() {
   return host;
 }
 
-/// Show a transient message under the titlebar's right end, below the bell.
-/// `kind` is "info" (default), "ok" or "err"; errors linger longest, and
-/// hovering one holds it. Clicking one dismisses it early — and runs
-/// `onClick` first, for the toast that is itself the button (a program's copy
-/// a browser refused until the user clicks). Every message is also kept in
-/// the bell's menu until it is dismissed there; with Do not disturb on, or
-/// the menu open, that is the only place it goes.
-export function toast(message, kind = "info", ms, onClick) {
-  setNotifyLog(addEntry(log, { message, kind, onClick }));
-  if (quiet || shownElsewhere) {
+/// What a notification's click runs, whatever shape it was given in: a
+/// function, or `{ label, run }`.
+const runOf = (action) => (typeof action === "function" ? action : action?.run ?? null);
+
+/// Say something. `cat` is one of CATEGORIES (default from `kind`); `kind`
+/// is "info", "ok" or "err" (default from `cat`) and picks the color and the
+/// timer; `key` names the thing it's about — a second notify with the same
+/// key replaces the first on screen and in the bell, counting ×N, instead of
+/// stacking (default: the category and the text). `action` is a function the
+/// popup's click runs, or `{ label, run }` for a popup that shows it as a
+/// button; either way the bell's entry runs it too. `ms` shortens the timer
+/// (or sets it outright for a popup with an action — something to click
+/// needs its own time). `ws` names the remote workspace it's about, when it
+/// isn't the one on screen (setNotifyCovered). Returns a function that takes
+/// the popup down.
+export function notify({ cat, key, kind, text, action = null, ms, ws } = {}) {
+  kind ??= KIND_OF[cat] ?? "info";
+  cat ??= CAT_OF[kind] ?? "info";
+  const message = String(text ?? "");
+  key ??= `${cat}:${message}`;
+  const run = runOf(action);
+  setNotifyLog(addEntry(log, { message, kind, key, onClick: run }));
+  if (quiet || shownElsewhere || !popupOk(cat) || covered({ cat, key, kind, text: message, ws })) {
     // Do not disturb mutes the popup, not the bad news for a screen reader.
     if (kind === "err" || shownElsewhere) announce(message, kind === "err");
     return () => {};
   }
+  const base = NOTIFY_MS[kind] ?? NOTIFY_MS.info;
+  const dur = ms == null ? base : run ? ms : Math.min(ms, base);
+  const live = shown.get(key);
+  if (live?.el.isConnected && !live.el.classList.contains("leaving")) {
+    live.update(message, kind, dur, action);
+    return live.drop;
+  }
+  const now = Date.now();
+  if (now - (lastPopup.get(cat) ?? -Infinity) < RATE_MS) return () => {};
+  lastPopup.set(cat, now);
+  return popup(key, message, kind, dur, action);
+}
+
+function popup(key, message, kind, dur, action) {
   const el = document.createElement("div");
-  el.className = `toast ${kind}`;
-  el.textContent = String(message);
+  const textEl = document.createElement("span");
+  textEl.className = "toast-text";
+  const countEl = document.createElement("span");
+  countEl.className = "toast-count";
+  el.append(textEl, countEl);
+  let count = 1;
+  let ms = dur;
+  let act = action;
+  let actBtn = null;
   let timer = null;
+  const paint = (msg, k) => {
+    el.className = `toast ${k}`;
+    // One line on screen; the bell keeps the rest.
+    textEl.textContent = msg.split("\n")[0];
+    el.title = msg;
+    countEl.textContent = count > 1 ? `×${count}` : "";
+    actBtn?.remove();
+    actBtn = null;
+    if (act?.label) {
+      actBtn = document.createElement("button");
+      actBtn.className = "toast-act";
+      actBtn.textContent = act.label;
+      actBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        runOf(act)?.();
+        drop();
+      });
+      el.appendChild(actBtn);
+    }
+  };
   const drop = () => {
     clearTimeout(timer);
+    if (shown.get(key)?.el === el) shown.delete(key);
     if (!el.isConnected || el.classList.contains("leaving")) return;
     el.classList.add("leaving");
     setTimeout(() => el.remove(), 160);
   };
   const arm = () => {
     clearTimeout(timer);
-    timer = setTimeout(drop, ms ?? TOAST_MS[kind] ?? TOAST_MS.info);
+    timer = setTimeout(drop, ms);
   };
+  const update = (msg, k, d, a) => {
+    count++;
+    ms = d;
+    act = a ?? act;
+    paint(msg, k);
+    if (!el.matches(":hover")) arm();
+  };
+  paint(message, kind);
   el.addEventListener("click", () => {
-    onClick?.();
+    // A labelled action is its button's; a bare one is the whole popup's.
+    if (!act?.label) runOf(act)?.();
     drop();
   });
-  // Reading a long one shouldn't race its timer.
+  // Reading one shouldn't race its timer.
   el.addEventListener("mouseenter", () => clearTimeout(timer));
   el.addEventListener("mouseleave", arm);
   const parent = toastHost();
   parent.appendChild(el);
-  const transient = parent.querySelectorAll(".toast:not(.card):not(.leaving)");
-  for (let i = 0; i < transient.length - TOAST_MAX; i++) transient[i].remove();
+  shown.set(key, { el, drop, update });
+  const transient = parent.querySelectorAll(".toast:not(.leaving)");
+  for (let i = 0; i < transient.length - NOTIFY_MAX; i++) transient[i].remove();
   // A toast leaves on a timer and has no on-screen anchor a screen reader
   // would reach on its own.
   announce(message, kind === "err");
@@ -112,22 +214,16 @@ export function toast(message, kind = "info", ms, onClick) {
   return drop;
 }
 
-/// Hide every toast on screen now (the bell's Dismiss all). Cards stay —
-/// each has an owner that decides when it goes.
-export function dropToasts() {
-  host?.querySelectorAll(".toast:not(.card)").forEach((t) => t.remove());
+/// The old call: `toast(message, kind, ms, onClick)`, a notify whose
+/// category follows its kind ("err" an error, "ok" done, else info).
+export function toast(message, kind = "info", ms, onClick) {
+  return notify({ text: message, kind, ms, action: onClick ?? null });
 }
 
-/// Seat a caller-built card among the toasts: same corner, same chrome, but
-/// no timer and no click-to-dismiss — it stays until its owner calls the
-/// returned `drop` (the remote incident message, which leaves when the
-/// workspace recovers). Never trimmed by the TOAST_MAX cap either: the cap
-/// exists for bursts of superseded messages, and a card is the one message
-/// standing in for a whole burst.
-export function toastCard(el) {
-  el.classList.add("toast", "card");
-  toastHost().appendChild(el);
-  return () => el.remove();
+/// Hide every toast on screen now (the bell's Dismiss all).
+export function dropToasts() {
+  host?.querySelectorAll(".toast").forEach((t) => t.remove());
+  shown.clear();
 }
 
 /// Ask a yes/no question. Resolves true only if the confirm button is chosen;

@@ -12,10 +12,10 @@ import { saveUiState, getUiState } from "./uistate.js";
 import { getSetting, setSettings, onSettingsChange } from "./settings.js";
 import { activePath, activeConn, onAnchorChange, connKey } from "./anchors.js";
 import { showMenu } from "./menu.js";
-import { tildify, div, mkBtn } from "./dom.js";
+import { tildify, div } from "./dom.js";
 import { renderUnifiedDiff, renderHunkDiff } from "./diff.js";
 import { formatBlame, commitTitle } from "./gitFormat.js";
-import { toast, toastCard, choiceDialog, promptDialog, confirmDialog } from "./toast.js";
+import { toast, notify, choiceDialog, promptDialog, confirmDialog } from "./toast.js";
 import {
   previewKind, osOwns, dualView, isMarkdown, opensAsSource, renderPreview, readsText, viewLabel, assetBase,
   readOnlyPath,
@@ -3522,25 +3522,24 @@ async function restoreRemoteBuffers(conn, root) {
 }
 
 /// A restored backup of a file the host no longer has: say so, and offer to
-/// drop the edits (and the tab that can't show them) or keep them for later —
-/// the file may yet come back, so nothing goes without the user's word.
+/// drop the edits (and the tab that can't show them). Left alone, they stay —
+/// the file may yet come back, so nothing goes without the user's word. The
+/// offer outlasts the popup: the bell's entry still discards on a click.
 function offerDiscard(tab, conn) {
   const name = tab.path.split("/").pop();
-  const card = div("remote-orphan");
-  card.appendChild(div("ro-text",
-    `${name} is gone from ${hostName(conn)} — your unsaved edits to it are kept in this app`));
-  const actions = div("ri-actions");
-  let drop = () => {};
-  actions.append(
-    mkBtn("Discard", "ri-btn", () => {
-      drop();
-      remoteSaver.discard(tab.path, conn);
-      if (tabs.includes(tab)) closeEditorTab(tab.id);
-    }),
-    mkBtn("Keep", "ri-btn primary", () => drop()),
-  );
-  card.appendChild(actions);
-  drop = toastCard(card);
+  notify({
+    cat: "info",
+    key: `orphan:${remoteKey(conn)}:${tab.path}`,
+    text: `${name} is gone from ${hostName(conn)} — your unsaved edits to it are kept here`,
+    ms: 10_000,
+    action: {
+      label: "Discard",
+      run: () => {
+        remoteSaver.discard(tab.path, conn);
+        if (tabs.includes(tab)) closeEditorTab(tab.id);
+      },
+    },
+  });
 }
 
 /// Whether a tab's file is on this machine. A tab's conn is bound when it

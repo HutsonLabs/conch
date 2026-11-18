@@ -559,8 +559,8 @@ async function bootstrap() {
   if (!isPhone) onAnchorChange(followWorkspacePanels);
   initTitlebar(); // path/branch dropdowns; registers its listener too
   initNotifications(); // the bell and its menu
-  // hut-server workspaces: the remote:// events, the incident card and its
-  // remedies. Before initAnchors, so the first emit hydrates the workspace.
+  // hut-server workspaces: the remote:// events, the incident details (in
+  // the server menu) and their remedies. Before initAnchors, so the first emit hydrates the workspace.
   initRemoteUi({
     openTerminal: () => {
       setPanel("terminal", true);

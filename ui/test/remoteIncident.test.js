@@ -460,7 +460,7 @@ test("a backend that refuses the server directory doesn't break the page, and st
   expect(src.calls).toEqual([["remote_settings", { serverDir: "/opt/hut" }]]);
 });
 
-// --- the incident card's lifecycle ---------------------------------------------
+// --- the incident's lifecycle ---------------------------------------------------
 
 const down = (error) => ({ state: "disconnected", status: null, error });
 
@@ -528,6 +528,21 @@ test("cards are per workspace", () => {
   expect(board.change("b", down(err("session"))).card).toBe("new");
   board.dismiss("a");
   expect(board.change("b", down(err("spawn", { kind: "bug" }))).card).toBe("update");
+});
+
+test("covers: a workspace's request failures are explained while it is down or its incident is open", () => {
+  const board = createIncidentBoard();
+  expect(board.covers("k")).toBe(false);
+  board.change("k", { state: "connected", status: null, error: null });
+  expect(board.covers("k")).toBe(false);
+  // Reconnecting: no incident yet, but the link is down.
+  board.change("k", { state: "reconnecting", status: null, error: null });
+  expect(board.covers("k")).toBe(true);
+  board.change("k", down(err("session", { kind: "transient" })));
+  expect(board.covers("k")).toBe(true);
+  expect(board.covers("other")).toBe(false);
+  board.change("k", { state: "connected", status: null, error: null });
+  expect(board.covers("k")).toBe(false);
 });
 
 test("a comeback that walks the connect stages again is still a reconnect", () => {

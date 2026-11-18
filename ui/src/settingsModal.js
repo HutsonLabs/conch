@@ -119,6 +119,11 @@ const ICONS = {
     "M2 8a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z",
     "M6 10v.01M10 10v.01M14 10v.01M18 10v.01M6 14v.01M18 14v.01M10 14l4 .01",
   ]),
+  // Tabler "bell", the titlebar bell's own glyph (notifyUi.js).
+  notifications: stroked([
+    "M10 5a2 2 0 1 1 4 0a7 7 0 0 1 4 6v3a4 4 0 0 0 2 3H4a4 4 0 0 0 2-3v-3a7 7 0 0 1 4-6",
+    "M9 17v1a3 3 0 0 0 6 0v-1",
+  ]),
   // Tabler "microscope".
   experiments: stroked([
     "M5 21h14M6 18h2m-1 0v3m2-10l3 3l6-6l-3-3zm1.5 1.5L9 14m8-11l3 3m-8 15a6 6 0 0 0 3.715-10.712",
@@ -353,6 +358,26 @@ export const SECTIONS = [
           hint: "PDFs and binaries. Images, audio, video and notebooks always preview " +
             "in the pane; anything with no viewer falls back to a hex dump. Remote and " +
             "browser sessions have no desktop app to hand off to, so they preview either way." },
+      ] },
+    ],
+  }),
+  section({
+    id: "notifications",
+    title: "Notifications",
+    icon: ICONS.notifications,
+    blurb:
+      "Which messages pop up under the bell. Every one is kept in the bell either way, " +
+      "and the bell's Do not disturb holds all popups whatever these say.",
+    groups: [
+      { title: "Pop up", fields: [
+        { key: "notify.error", type: "toggle", label: "Errors",
+          hint: "Something failed: a save, a push, a lost connection." },
+        { key: "notify.done", type: "toggle", label: "Done",
+          hint: "Something finished: copied, saved, pushed." },
+        { key: "notify.connection", type: "toggle", label: "Connection",
+          hint: "A remote request that timed out, a server that restarted. The titlebar chip shows the link either way." },
+        { key: "ports.announce", type: "toggle", values: ["off", "toast"], label: "Ports",
+          hint: "A port forwarded on its own, as one line that opens the Ports panel." },
       ] },
     ],
   }),
@@ -1352,14 +1377,16 @@ class SettingsModal {
   }
 
   /// A checkbox underneath (keyboard, forms and screen readers know it), drawn
-  /// as a switch by CSS.
+  /// as a switch by CSS. `values: [off, on]` stores those instead of false /
+  /// true, for a setting with words for its two states ("ports.announce").
   toggle(f) {
     const wrap = div("settings-check");
     const input = el("input", "settings-switch");
     input.type = "checkbox";
     input.setAttribute("role", "switch");
-    input.checked = !!settings()[f.key];
-    input.addEventListener("change", () => setSettings({ [f.key]: input.checked }));
+    input.checked = f.values ? settings()[f.key] === f.values[1] : !!settings()[f.key];
+    input.addEventListener("change", () =>
+      setSettings({ [f.key]: f.values ? f.values[input.checked ? 1 : 0] : input.checked }));
     wrap.appendChild(input);
     return wrap;
   }

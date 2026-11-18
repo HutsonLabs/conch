@@ -22,6 +22,18 @@ test("a repeat of the newest folds into it with a count", () => {
   expect(log.entries).toHaveLength(2);
 });
 
+test("entries merge by key wherever they are, taking the newest text", () => {
+  let log = addEntry(emptyLog(), { message: "Lost connection to box", kind: "err", key: "lost:box", at: 1 });
+  log = add(log, "Pushed main", "ok", 2);
+  log = addEntry(log, { message: "Lost connection to box (again)", kind: "err", key: "lost:box", at: 3 });
+  expect(log.entries.map((e) => e.message)).toEqual(["Lost connection to box (again)", "Pushed main"]);
+  expect(log.entries[0]).toMatchObject({ count: 2, at: 3, key: "lost:box" });
+  // An older repeat without a key folds too, not only the newest.
+  log = add(log, "Pushed main", "ok", 4);
+  expect(log.entries).toHaveLength(2);
+  expect(log.entries[0]).toMatchObject({ message: "Pushed main", count: 2 });
+});
+
 test("the log keeps the newest LOG_MAX", () => {
   let log = emptyLog();
   for (let i = 0; i < LOG_MAX + 5; i++) log = add(log, `m${i}`);

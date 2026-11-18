@@ -4,9 +4,10 @@
 //
 // The message says what failed and where ("Couldn't start term.hut's server
 // on build-box"), what was already tried (collapsed), and offers the remedy
-// buttons. It never shows a raw error string as the headline, and it never
-// repeats per command: every request that fails inside one incident is
-// covered by the one message already on screen.
+// buttons — in the titlebar's server menu (remoteUi.js incidentSections). It
+// never shows a raw error string as the headline, and it never repeats per
+// command: every request that fails inside one incident is covered by the
+// one message already there (createIncidentBoard covers).
 //
 // No DOM and no Tauri: the remedy runner takes its effects injected.
 
@@ -117,8 +118,9 @@ export function createIncidentLog() {
   };
 }
 
-/// The incident card's lifecycle, per workspace: which store changes put a
-/// card up, redraw it or take it down, and which are a comeback.
+/// The incident's lifecycle, per workspace: which store changes open its
+/// details (and the one "lost connection" line), redraw them or close them,
+/// and which are a comeback.
 /// `change(key, entry)` → `{ card, reconnected }`, where `card` is `"new"`,
 /// `"update"`, `"close"` or null; `dismiss(key)` is the card's close button;
 /// `current(key)` is the error the card shows.
@@ -157,6 +159,11 @@ export function createIncidentBoard() {
     },
     dismiss: (key) => void shown.delete(key),
     current: (key) => log.current(key),
+    /// Whether a per-request failure on `key` is already explained: its
+    /// incident is open, or the workspace has been down (reconnecting,
+    /// disconnected) since it was last connected — the requests failing
+    /// then are the outage's symptoms, not news of their own.
+    covers: (key) => log.covers(key) || wasDown.has(key),
   };
 }
 

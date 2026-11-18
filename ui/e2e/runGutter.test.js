@@ -272,8 +272,9 @@ describe.skipIf(!ready)("run / test gutter", () => {
       const cmd3 = await ui.typed(fresh, from3);
       expect(cmd3).toMatch(/^bun test /);
       expect(ui.writes().slice(from3).some((w) => w.termId === shell || w.termId === agent)).toBe(false);
-      expect(await until(() => ui.page.evaluate(() =>
-        [...document.querySelectorAll(".toast")].some((t) => t.textContent.startsWith("Every shell here was busy — running in a new tab"))))).toBe(true);
+      // Said in the bell (the popup may be rationed behind an earlier info).
+      expect(await until(() => ui.page.evaluate(async () =>
+        (await import("/src/toast.js")).notifyLog().entries.some((e) => e.message.startsWith("Every shell here was busy — running in a new tab"))))).toBe(true);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

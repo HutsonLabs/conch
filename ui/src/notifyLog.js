@@ -2,7 +2,7 @@
 // still shows for a moment and leaves on its timer; what it said stays here
 // until it's dismissed, so a message that landed while you were looking at
 // another pane is still there to read. No DOM, no storage: toast.js feeds
-// it, notifyUi.js paints it, ui/test/notifyLog.test.js pins it.
+// it (notify), notifyUi.js paints it, ui/test/notifyLog.test.js pins it.
 //
 // Session-only on purpose. A toast reports something about the app as it is
 // now ("Pushed main", "Connection lost"); after a relaunch it would describe
@@ -17,17 +17,19 @@ export function emptyLog() {
   return { entries: [], nextId: 1 };
 }
 
-/// Record a message. A repeat of the newest entry (same text and kind)
-/// folds into it — its count goes up and it moves to now — instead of
-/// stacking copies; it goes unread again either way.
-export function addEntry(log, { message, kind = "info", at = Date.now(), onClick = null }) {
+/// Record a message. One about the same thing as an entry already in the
+/// log (same `key`; without one, same text and kind) folds into it — its
+/// count goes up, its text becomes the newest, and it moves to the top at
+/// now — instead of stacking copies; it goes unread again either way.
+export function addEntry(log, { message, kind = "info", key, at = Date.now(), onClick = null }) {
   const text = String(message);
-  const head = log.entries[0];
-  if (head && head.message === text && head.kind === kind) {
-    const bumped = { ...head, at, count: head.count + 1, read: false, onClick: onClick ?? head.onClick };
-    return { ...log, entries: [bumped, ...log.entries.slice(1)] };
+  key ??= `${kind}:${text}`;
+  const had = log.entries.find((e) => e.key === key);
+  if (had) {
+    const bumped = { ...had, message: text, kind, at, count: had.count + 1, read: false, onClick: onClick ?? had.onClick };
+    return { ...log, entries: [bumped, ...log.entries.filter((e) => e !== had)] };
   }
-  const entry = { id: log.nextId, message: text, kind, at, count: 1, read: false, onClick };
+  const entry = { id: log.nextId, key, message: text, kind, at, count: 1, read: false, onClick };
   return { entries: [entry, ...log.entries].slice(0, LOG_MAX), nextId: log.nextId + 1 };
 }
 

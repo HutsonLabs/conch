@@ -22,7 +22,7 @@ import { activeConn, connLabel } from "./anchors.js";
 import { restartActiveTab, restartAllTabs, veilWorkspace } from "./terminals.js";
 import { refreshTree } from "./tree.js";
 import { reloadActiveFile } from "./editor.js";
-import { toast } from "./toast.js";
+import { toast, notify } from "./toast.js";
 import { remoteStatus } from "./remoteUi.js";
 import { reconnectSession } from "./remoteStatus.js";
 import { forgetHost } from "./shellPersist.js";
@@ -93,9 +93,12 @@ async function reconnectAll(conn) {
     }
   }
   if (session && session.state !== "connected") {
-    // The incident card and the chip carry the why; this only says the
-    // reconnect didn't land (yet).
-    if (session.state === "disconnected") toast(`Couldn't reconnect — ${connLabel(conn)}`, "err");
+    // The chip and its menu carry the why; this only says the reconnect
+    // didn't land (yet). A "remote:" key: the answer to ⌘⇧R, not one of the
+    // outage's symptoms the bell keeps quietly (remoteUi.js covers).
+    if (session.state === "disconnected") {
+      notify({ cat: "error", key: `remote:reconnect:${connLabel(conn)}`, text: `Couldn't reconnect — ${connLabel(conn)}` });
+    }
     else toast(`${session.restarted ? "Restarting server" : "Reconnecting"} — ${connLabel(conn)}…`);
   } else if (failed.length) toast(`Reconnect incomplete — ${failed.join(", ")}`, "err");
   // Nothing was reconnected: saying so would be the lie that sends people

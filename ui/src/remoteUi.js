@@ -3,18 +3,19 @@
 // docs/plans/remote-server.md "Failure handling and forgiveness", T5.7, T8.2).
 //
 // One store per page holds where every remote workspace stands; the titlebar
-// chip, the incident card, the editor's save policy and the connection
+// chip, the incident details, the editor's save policy and the connection
 // dialog's stage list all read it, so they can never disagree about a host.
 // This module owns the singletons (store, backup store, saver), feeds the
-// store from the backend's remote:// events, and paints the incident card —
-// one per workspace per incident, in the toast corner, staying until the
-// workspace recovers or the user closes it.
+// store from the backend's remote:// events, and draws the incident details
+// into the titlebar's server menu (incidentSections) — opened from the
+// server chip, which already says the workspace is down. The toast corner
+// gets one line per outage, and only once reconnecting gives up.
 //
 // Settings and the terminal are injected by initRemoteUi (main.js): both of
 // those modules import half the app, and the editor imports this one.
 import { invoke, listen } from "./tauri.js";
 import { activeConn, allAnchors, onAnchorChange, setActiveAnchor, placeLabel } from "./anchors.js";
-import { toast, toastCard } from "./toast.js";
+import { notify, setNotifyCovered } from "./toast.js";
 import { announce } from "./a11y.js";
 import { copyText } from "./clipboard.js";
 import { div, el, mkBtn } from "./dom.js";
@@ -53,8 +54,9 @@ export const remoteSaver = createRemoteSaver({
 });
 
 const incidents = createIncidentBoard();
-const cards = new Map(); // key -> drop() of the incident card on screen
-const wedgedCards = new Map(); // key -> drop() of the "server isn't answering" card
+const wedged = new Map(); // key -> the "server isn't answering" notice
+const incidentSubs = new Set();
+let remedies = null; // remedyFx, once initRemoteUi has run
 const lastState = new Map(); // key -> the state before the latest event
 const stagesSeen = new Map(); // key -> connect statuses reported, in order
 const reconnectSubs = new Set();
@@ -153,138 +155,163 @@ function remedyFx(opts) {
   };
 }
 
-/// Draw (or redraw in place) the incident card for `key`.
-function paintIncident(key, fx, isNew) {
+/// Run `fn()` whenever the incident details change (one opens, updates or
+/// heals, or a server stops answering): anchors.js redraws the server menu.
+export function onIncidentsChange(fn) {
+  incidentSubs.add(fn);
+  return () => incidentSubs.delete(fn);
+}
+
+const incidentsChanged = () => { for (const fn of incidentSubs) fn(); };
+
+/// Whether `conn`'s server is up but not answering (WEDGED_TIMEOUTS requests
+/// in a row timed out), until its state next changes or it's restarted: the
+/// chip says "Not answering" (serverUi.js serverState).
+export const isWedged = (conn) => wedged.has(remoteKey(conn));
+
+/// What the server menu shows for `key`: `{ headline, detail, tried,
+/// actions }` (remoteIncident.js incidentMessage), or null when nothing is
+/// wrong there.
+export function incidentFor(key) {
   const conn = connFromKey(key);
-  const msg = incidentMessage(incidents.current(key), { host: hostName(conn) });
-  const card = div("remote-incident");
-  card.setAttribute("role", "group");
-  card.setAttribute("aria-label", msg.headline);
-  const head = div("ri-head");
-  head.appendChild(div("ri-headline", msg.headline));
-  const close = mkBtn("×", "ri-close", () => {
-    cards.get(key)?.();
-    cards.delete(key);
-    incidents.dismiss(key); // the incident stays open: no new card until it heals
-  });
-  close.setAttribute("aria-label", "Dismiss");
-  head.appendChild(close);
-  card.appendChild(head);
-  if (msg.detail) card.appendChild(div("ri-detail", msg.detail));
+  const error = incidents.current(key);
+  if (error) return incidentMessage(error, { host: hostName(conn) });
+  if (!wedged.has(key)) return null;
+  return {
+    headline: `term.hut's server on ${hostName(conn)} isn't answering`,
+    detail: wedged.get(key),
+    tried: null,
+    actions: ["restart_server", "show_server_log", "copy_diagnostics"].map((remedy) => ({ remedy, label: REMEDY_LABELS[remedy] })),
+  };
+}
+
+/// The detail is the backend's own words (a path, an exit status, stderr):
+/// past three lines it's folded, with a toggle to read the rest.
+const DETAIL_FOLD = 3;
+
+/// The incident details for the server menu, one block per workspace with
+/// something wrong — the selected server's first: the headline, the detail
+/// (folded past three lines), what was tried (collapsed) and the remedies.
+/// The remedy buttons are menu items: a click runs it and the menu closes.
+export function incidentSections(selectedKey) {
+  const keys = new Set([...lastState.keys(), ...wedged.keys()]);
+  const order = [...keys].filter((k) => incidentFor(k))
+    .sort((a, b) => (b === selectedKey) - (a === selectedKey));
+  return order.map((key) => incidentSection(key));
+}
+
+function incidentSection(key) {
+  const conn = connFromKey(key);
+  const msg = incidentFor(key);
+  const box = div("srv-incident");
+  box.dataset.location = key;
+  box.setAttribute("role", "group");
+  box.setAttribute("aria-label", msg.headline);
+  box.appendChild(div("si-headline", msg.headline));
+  if (msg.detail) {
+    const detail = div("si-detail folded", msg.detail);
+    box.appendChild(detail);
+    if (msg.detail.split("\n").length > DETAIL_FOLD || msg.detail.length > 160) {
+      const more = mkBtn("Show more", "si-more", (e) => {
+        e.stopPropagation();
+        const folded = detail.classList.toggle("folded");
+        more.textContent = folded ? "Show more" : "Show less";
+        more.setAttribute("aria-expanded", String(!folded));
+      });
+      more.setAttribute("aria-expanded", "false");
+      box.appendChild(more);
+    }
+  }
   if (msg.tried) {
-    const tried = el("details", "ri-tried");
+    const tried = el("details", "si-tried");
     tried.open = !msg.tried.collapsed;
     tried.appendChild(el("summary", null, msg.tried.summary));
     const list = el("ol");
     for (const item of msg.tried.items) list.appendChild(el("li", null, item));
     tried.appendChild(list);
-    card.appendChild(tried);
+    box.appendChild(tried);
   }
-  const actions = div("ri-actions");
-  const buttons = msg.actions.map(({ remedy, label }, i) =>
-    mkBtn(label, i === 0 ? "ri-btn primary" : "ri-btn", async () => {
-      for (const b of buttons) b.disabled = true;
-      try {
-        await runRemedy(fx, conn, remedy);
-        if (remedy === "copy_diagnostics" || remedy === "copy_install_command") {
-          toast(remedy === "copy_diagnostics" ? "Diagnostics copied" : "Install command copied", "ok");
-        }
-      } catch (e) {
-        toast(`${REMEDY_LABELS[remedy]} didn't work: ${e}`, "err");
-      } finally {
-        for (const b of buttons) b.disabled = false;
-      }
-    }),
-  );
-  actions.append(...buttons);
-  card.appendChild(actions);
-  cards.get(key)?.();
-  cards.set(key, toastCard(card));
-  if (isNew) announce(msg.headline, true);
+  const actions = div("si-actions");
+  for (const [i, { remedy, label }] of msg.actions.entries()) {
+    const b = mkBtn(label, i === 0 ? "si-btn primary" : "si-btn", () => runIncidentRemedy(conn, remedy));
+    b.setAttribute("role", "menuitem");
+    b.tabIndex = -1;
+    actions.appendChild(b);
+  }
+  box.appendChild(actions);
+  return box;
 }
 
+/// A remedy from the server menu. What it says back is keyed per workspace
+/// ("remote:" keys are never held back by covers below: they *are* the
+/// incident's own news).
+async function runIncidentRemedy(conn, remedy) {
+  const key = remoteKey(conn);
+  try {
+    await runRemedy(remedies, conn, remedy);
+    if (remedy === "copy_diagnostics" || remedy === "copy_install_command") {
+      notify({ cat: "done", key: `remote:copied:${key}`,
+        text: remedy === "copy_diagnostics" ? "Diagnostics copied" : "Install command copied" });
+    }
+    if (remedy === "restart_server" && wedged.delete(key)) incidentsChanged();
+  } catch (e) {
+    notify({ cat: "error", key: `remote:remedy:${key}`, text: `${REMEDY_LABELS[remedy]} didn't work: ${e}` });
+  }
+}
+
+/// Open the titlebar's server menu, where the details are (titlebar.js).
+const showDetails = () => window.dispatchEvent(new CustomEvent("server-menu-open"));
+
 /// A request to `key`'s server timed out (`remote://timeout`). The first of
-/// a run is a toast naming the request; the run reaching WEDGED_TIMEOUTS is
-/// a card offering Restart server, since the link looks fine (no incident
-/// card would ever come up for it) and Retry would resume the same stuck
-/// daemon. The card goes when the workspace's state next changes (the
-/// restart under way) or is dismissed.
-function onTimeout(key, p, fx) {
+/// a run is a connection note naming the request (it may still finish — the
+/// bell keeps it; it pops up only with Settings ▸ Notifications ▸
+/// Connection on); the run reaching WEDGED_TIMEOUTS puts "Not answering" on
+/// the chip and Restart server in its menu, since the link looks fine (no
+/// incident would ever come up for it) and Retry would resume the same stuck
+/// daemon — with one line saying so. It clears when the workspace's state
+/// next changes (the restart under way) or Restart server is run.
+function onTimeout(key, p) {
   const conn = connFromKey(key);
   const notice = timeoutNotice(p, hostName(conn));
   if (!notice) return;
   if (!notice.wedged) {
-    toast(notice.text, "err");
+    notify({ cat: "connection", key: `remote:timeout:${key}`, kind: "info", text: notice.text });
     return;
   }
-  wedgedCards.get(key)?.();
-  const card = div("remote-incident");
-  card.setAttribute("role", "group");
-  card.setAttribute("aria-label", notice.text);
-  const head = div("ri-head");
-  head.appendChild(div("ri-headline", `term.hut's server on ${hostName(conn)} isn't answering`));
-  const drop = () => {
-    wedgedCards.get(key)?.();
-    wedgedCards.delete(key);
-  };
-  const close = mkBtn("×", "ri-close", drop);
-  close.setAttribute("aria-label", "Dismiss");
-  head.appendChild(close);
-  card.appendChild(head);
-  card.appendChild(div("ri-detail", notice.text));
-  const actions = div("ri-actions");
-  const buttons = [
-    ["restart_server", "ri-btn primary"],
-    ["show_server_log", "ri-btn"],
-    ["copy_diagnostics", "ri-btn"],
-  ].map(([remedy, cls]) =>
-    mkBtn(REMEDY_LABELS[remedy], cls, async () => {
-      for (const b of buttons) b.disabled = true;
-      try {
-        await runRemedy(fx, conn, remedy);
-        if (remedy === "copy_diagnostics") toast("Diagnostics copied", "ok");
-        if (remedy === "restart_server") drop();
-      } catch (e) {
-        toast(`${REMEDY_LABELS[remedy]} didn't work: ${e}`, "err");
-      } finally {
-        for (const b of buttons) b.disabled = false;
-      }
-    }),
-  );
-  actions.append(...buttons);
-  card.appendChild(actions);
-  wedgedCards.set(key, toastCard(card));
-  announce(notice.text, true);
+  wedged.set(key, notice.text);
+  incidentsChanged();
+  notify({ cat: "error", key: `remote:wedged:${key}`, ms: 4000, action: showDetails,
+    text: `term.hut's server on ${hostName(conn)} isn't answering — click for details` });
 }
 
-/// One store change → the connect stages, the incident card and the
-/// reconnect hook (remoteIncident.js createIncidentBoard decides the card).
-function onChange(key, entry, fx) {
+/// One store change → the connect stages, the incident details and the
+/// reconnect hook (remoteIncident.js createIncidentBoard decides).
+function onChange(key, entry) {
   const prev = lastState.get(key);
   lastState.set(key, entry.state);
-  if (prev !== entry.state && wedgedCards.has(key)) {
-    wedgedCards.get(key)();
-    wedgedCards.delete(key);
-  }
+  let changed = prev !== entry.state && wedged.delete(key);
   if (entry.state === "connecting") {
     const seen = prev === "connecting" ? stagesSeen.get(key) ?? [] : [];
     if (entry.status) seen.push(entry.status);
     stagesSeen.set(key, seen);
   }
   const { card, reconnected } = incidents.change(key, entry);
-  if (card === "close") {
-    cards.get(key)?.();
-    cards.delete(key);
-  } else if (card) {
-    paintIncident(key, fx, card === "new");
+  if (card) changed = true;
+  // Reconnecting gave up: one line per outage, pointing at the details.
+  if (card === "new") {
+    const host = hostName(connFromKey(key));
+    announce(incidentFor(key)?.headline ?? `Lost connection to ${host}`, true);
+    notify({ cat: "error", key: `remote:lost:${key}`, ms: 4000, action: showDetails,
+      text: `Lost connection to ${host} — click for details` });
   }
+  if (changed) incidentsChanged();
   if (reconnected) {
     const conn = connFromKey(key);
     for (const fn of reconnectSubs) fn(conn);
   }
 }
 
-/// Wire the store to the backend and the incident card to the store.
+/// Wire the store to the backend and the incident details to the store.
 /// `opts`: `{ openTerminal(), openSettings(pane), showText(title, ext, text),
 /// serverDir(),
 /// onServerDirChange(fn), relistTree(), gitWatches() }` — `serverDir` and
@@ -296,11 +323,20 @@ function onChange(key, entry, fx) {
 /// `[{root, conn}]`).
 export function initRemoteUi(opts) {
   syncServerDir({ invoke, serverDir: opts.serverDir, onChange: opts.onServerDirChange });
-  const fx = remedyFx(opts);
-  remoteStatus.subscribe((key, entry) => onChange(key, entry, fx));
-  remoteStatus.onTimeout((key, p) => onTimeout(key, p, fx));
+  remedies = remedyFx(opts);
+  remoteStatus.subscribe(onChange);
+  remoteStatus.onTimeout(onTimeout);
   remoteStatus.onRestarted((key, rehydrated) => {
-    toast(restartNote(hostName(connFromKey(key)), rehydrated), "info");
+    notify({ cat: "connection", key: `remote:restarted:${key}`, text: restartNote(hostName(connFromKey(key)), rehydrated) });
+  });
+  // While a workspace is down (or its incident is open), the failures of the
+  // requests it can't answer are its symptoms: they go to the bell, not up
+  // as popups of their own. The workspace is the one a notify names, else
+  // the one on screen.
+  setNotifyCovered((n) => {
+    if (n.cat !== "error" || String(n.key ?? "").startsWith("remote:")) return false;
+    const key = n.ws ?? (activeConn() ? remoteKey(activeConn()) : null);
+    return !!key && incidents.covers(key);
   });
   // Events from the host were lost (dropped while the link was down, or
   // gone with a daemon that died): re-read what they would have said.

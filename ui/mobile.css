@@ -740,14 +740,14 @@ html.mobile .tree-menu { min-width: 230px; border-radius: 18px; padding: 6px; z-
 html.mobile .tree-menu button { min-height: 44px; padding: 0 14px; font-size: 15px; border-radius: 12px; }
 html.mobile .tree-menu button.danger { color: var(--red); }
 
-/* toasts: above the floating controls, full width — the phone has no
-   titlebar bell to drop them from under */
+/* toasts: above the floating controls, kept to one line like the Mac's —
+   the phone has no titlebar bell to drop them from under */
 html.mobile #toasts { left: calc(14px + var(--m-sal)); right: calc(14px + var(--m-sar));
   top: auto; bottom: calc(var(--m-float) + 66px); align-items: stretch; z-index: 150; }
 html.mobile body[data-mtab="search"] #toasts { bottom: calc(var(--m-float) + 128px); }
 html.mobile body[data-mtyping] #toasts { bottom: calc(var(--m-kb) + var(--m-kacc-h) + 20px); }
-html.mobile .toast { max-width: none; font-size: 13.5px; padding: 10px 12px; border-radius: 14px; }
-html.mobile .toast .ri-btn { min-height: 36px; font-size: 14px; }
+html.mobile .toast { font-size: 13.5px; padding: 10px 12px; border-radius: 14px; }
+html.mobile .toast .toast-act { min-height: 36px; font-size: 14px; }
 
 /* --- the iPad: the Mac's shell, no local machine ---------------------------- */
 /* docs/mockups/ipad-parity. The titlebar keeps the Mac's server › project ›

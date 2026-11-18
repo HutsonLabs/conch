@@ -230,12 +230,20 @@ export function diffPorts(prev, next) {
 /// forwarded: that's the host's furniture, not something just started.
 /// `ignored` is the host's "Ignore" list (ignoreEntry), kept across restarts:
 /// those never forward or announce themselves, however they started.
+/// Never a port an agent CLI itself listens on (agentListener): Claude Code
+/// opens its own (IDE bridge, OAuth callback, MCP) all the time, and none is
+/// something to browse to. What an agent *starts* (its `npm run dev`) still
+/// counts.
 export function autoForward(l, { baseline, hinted, dismissed, forwarded, ignored } = {}) {
-  if (!l || l.port < PRIVILEGED) return false;
+  if (!l || l.port < PRIVILEGED || agentListener(l)) return false;
   if (dismissed?.has(l.port) || forwarded?.has(l.port) || isIgnored(l, ignored)) return false;
   if (hinted?.has(l.port)) return true;
   return !baseline?.has(l.port) && l.pid != null;
 }
+
+/// Whether the listener's own process is an agent CLI (AGENT_NAMES), as
+/// opposed to a child it started — a vite under claude is the user's server.
+export const agentListener = (l) => !!l?.process && AGENT_NAMES.has(String(l.process).toLowerCase());
 
 /// A pane's busy-ness, from what terminals.js knows about it: OSC 133's
 /// running command when the shell is integrated (the sure signal), else its

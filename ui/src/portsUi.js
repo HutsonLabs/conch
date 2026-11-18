@@ -19,14 +19,15 @@
 // Forwards are the daemon's (ports.rs), shared by every window; this module
 // keeps each host's last listener table, which ports existed on the first
 // look (the host's furniture, listed but never auto-forwarded) and which the
-// user said not to forward. The card's "Ignore" is kept across restarts and
+// user said not to forward. The panel's "Ignore" is kept across restarts and
 // windows (uistate "portsIgnored", per host): by process name, so a daemon
 // that keeps rebinding fresh ports is silenced once, not once per port.
 import { invoke, listen } from "./tauri.js";
 import { connKey } from "./anchors.js";
 import { connLabel } from "./hostPaths.js";
 import { openExternal } from "./links.js";
-import { toast, toastCard } from "./toast.js";
+import { toast, notify } from "./toast.js";
+import { getSetting } from "./settings.js";
 import { div, el, mkBtn } from "./dom.js";
 import { asDialog } from "./a11y.js";
 import { getUiState, saveUiState } from "./uistate.js";
@@ -37,8 +38,6 @@ import {
   ignoreEntry, isIgnored, browserUrl,
 } from "./ports.js";
 
-/// How long the "X is listening" card stays up untouched.
-const CARD_MS = 15_000;
 /// Output kept per shell so a URL split across two frames is still seen.
 const TAIL = 160;
 /// A hint already acted on isn't acted on again for this long (a dev
@@ -85,7 +84,7 @@ function setIgnored(key, list) {
   saveUiState({ portsIgnored: m });
 }
 
-/// The card's "Ignore": that process (or port) on that host never forwards
+/// The panel's "Ignore" (i): that process (or port) on that host never forwards
 /// or announces itself again. Forwarding it by hand lifts it (unignore).
 function ignore(h, l) {
   const entry = ignoreEntry(l);
@@ -203,7 +202,7 @@ function maybeForward(h, l, hinted = new Set([l.port])) {
 // --- forwarding ------------------------------------------------------------------
 
 /// Forward `l` (a listener, or `{ port }`) on host `h`. With `announce`, a
-/// forward this call created puts up the "X is listening" card. Without it
+/// forward this call created is announced (announceForward). Without it
 /// the user asked (the panel, a link), which lifts any "don't forward".
 async function forward(h, l, { announce = false } = {}) {
   if (!announce) {
@@ -222,7 +221,7 @@ async function forward(h, l, { announce = false } = {}) {
   return f;
 }
 
-/// `dismiss`: never auto-forward that port again this session (the card's
+/// `dismiss`: never auto-forward that port again this session (the panel's
 /// "Ignore", next to its lasting entry); `stop`: not while its listener
 /// lasts (⌫ in the panel).
 async function unforward(f, { dismiss = false, stop = false } = {}) {
@@ -269,37 +268,16 @@ export async function openTermLink(uri, conn) {
   openExternal(rewriteLink(uri, fw));
 }
 
-// --- the card ----------------------------------------------------------------------
+// --- the announcement ---------------------------------------------------------------
 
+/// A forward made without asking. Quiet by default — the Ports panel lists
+/// it either way; with Settings ▸ Notifications ▸ Ports ("ports.announce":
+/// "toast") one line, "vite → localhost:5173", that opens the panel.
 function announceForward(h, l, f) {
-  const card = div("ports-card");
-  const who = l.process ?? "Something";
-  card.appendChild(div("pc-head", `${who} is listening on ${h.label}:${l.port}`));
-  const by = l.startedBy;
-  const lines = [];
-  if (by) lines.push(by.kind === "agent" ? `Started by agent “${by.name}”.` : `Started in ${by.name}.`);
-  lines.push(`Forwarded to localhost:${f.localPort}.`);
-  card.appendChild(div("pc-body", lines.join(" ")));
-  addressOf(h); // so Open doesn't wait on the lookup
-  const actions = div("pc-actions");
-  let drop = null;
-  const done = () => {
-    clearTimeout(timer);
-    drop?.();
-  };
-  actions.append(
-    mkBtn("Open", "pc-btn primary", () => { done(); openInBrowser(f); }),
-    mkBtn("Preview", "pc-btn", () => { done(); openPreview(f, h.label); }),
-    mkBtn("Ignore", "pc-btn", () => {
-      done();
-      ignore(h, l);
-      unforward(f, { dismiss: true });
-    }),
-  );
-  card.appendChild(actions);
-  ensureStyles();
-  drop = toastCard(card);
-  const timer = setTimeout(done, CARD_MS);
+  if (getSetting("ports.announce") !== "toast") return;
+  addressOf(h); // so Open in the panel doesn't wait on the lookup
+  notify({ cat: "ports", key: `ports:${h.key}:${l.port}`, action: () => openPortsPanel(),
+    text: `${l.process ?? `${h.label}:${l.port}`} → localhost:${f.localPort}` });
 }
 
 // --- preview -------------------------------------------------------------------------
@@ -363,7 +341,8 @@ export function closePortsPanel() {
 }
 
 /// Open the Ports panel (or re-focus it). Keyboard: ↑↓ pick a row, ⏎ opens
-/// a forward or forwards a listener, ⌫ stops / forgets a forward, ⎋ closes.
+/// a forward or forwards a listener, ⌫ stops / forgets a forward, p previews
+/// a forward, i ignores the process, ⎋ closes.
 export function openPortsPanel() {
   ensureStyles();
   if (panelEl) {
@@ -405,6 +384,8 @@ function onPanelKey(e) {
   else if (e.key === "ArrowUp") sel = Math.max(0, sel - 1);
   else if (e.key === "Enter" && r) primary(r);
   else if ((e.key === "Backspace" || e.key === "Delete") && r?.forward) unforward(r.forward, { stop: true });
+  else if (e.key === "i" && !e.metaKey && !e.ctrlKey && r) ignoreRow(r);
+  else if (e.key === "p" && !e.metaKey && !e.ctrlKey && r?.forward) { closePortsPanel(); openPreview(r.forward, r.host); }
   else return;
   e.preventDefault();
   e.stopPropagation();
@@ -421,7 +402,15 @@ function primary(r) {
   }
 }
 
-const hostOf = (r) => hosts.get(r.hostKey).conn;
+/// "Ignore" on a row: its process (or port) on that host never forwards by
+/// itself again, and a forward it has stops.
+function ignoreRow(r) {
+  const h = hostState(hostOf(r));
+  ignore(h, r.listener ?? h.listeners.find((x) => x.port === r.remotePort) ?? { port: r.remotePort, process: r.process });
+  if (r.forward) unforward(r.forward, { dismiss: true });
+}
+
+const hostOf = (r) => hosts.get(r.hostKey)?.conn ?? r.forward?.conn;
 
 function renderPanel() {
   if (!panelEl) return;
@@ -460,7 +449,7 @@ function renderPanel() {
     listEl.appendChild(row);
   });
   footEl.textContent = "";
-  for (const [k, label] of [["↑↓", "pick"], ["⏎", "open / forward"], ["⌫", "stop forwarding"], ["esc", "close"]]) {
+  for (const [k, label] of [["↑↓", "pick"], ["⏎", "open / forward"], ["⌫", "stop forwarding"], ["p", "preview"], ["i", "ignore"], ["esc", "close"]]) {
     const s = el("span");
     s.appendChild(el("b", null, k));
     s.append(` ${label}`);
@@ -488,13 +477,9 @@ export function initPorts() {
 
 // --- styles --------------------------------------------------------------------------------
 // Module-owned, like newAgent.js's (index.html is coordinator-owned):
-// the card, the panel's six-column grid, and the preview frame. Everything
+// the panel's six-column grid, and the preview frame. Everything
 // .qopen already provides (the panel shell, the footer) is reused.
 const CSS = `
-.ports-card{border-left-color:var(--ctp-teal);min-width:17.5rem;max-width:24rem}
-.ports-card .pc-head{color:var(--text);font-size:0.75rem;font-weight:600}
-.ports-card .pc-body{margin-top:0.1875rem;color:var(--subtext)}
-.ports-card .pc-actions{display:flex;flex-wrap:wrap;gap:0.375rem;margin-top:0.5rem}
 .pc-btn{border:0;cursor:pointer;font:0.6875rem var(--font-ui);padding:0.1875rem 0.5rem;
   border-radius:0.3125rem;background:var(--bg-alt);color:var(--text-alt)}
 .pc-btn:hover{color:var(--accent)}

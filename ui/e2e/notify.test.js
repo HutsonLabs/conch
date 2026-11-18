@@ -97,6 +97,70 @@ describe.skipIf(!ready)("notifications", () => {
     }
   }, T);
 
+  test("a key replaces its popup with a count; a burst pops up once; two at most; one line each", async () => {
+    const ui = await boot();
+    try {
+      const notify = (o) => ui.page.evaluate(async (o) => { (await import("/src/toast.js")).notify(o); }, o);
+      const popups = () => ui.page.$$eval("#toasts .toast:not(.leaving)", (els) =>
+        els.map((e) => e.querySelector(".toast-text").textContent + e.querySelector(".toast-count").textContent));
+      await notify({ cat: "error", key: "push", text: "Push failed\nremote: rejected" });
+      await notify({ cat: "error", key: "push", text: "Push failed\nremote: rejected" });
+      // Same key: one popup, counted, first line only; the bell has the rest.
+      expect(await popups()).toEqual(["Push failed×2"]);
+      // Another error inside RATE_MS: the bell only.
+      await notify({ cat: "error", text: "Pull failed" });
+      expect(await popups()).toEqual(["Push failed×2"]);
+      // Other categories pop up; the newest two stay.
+      await notify({ cat: "done", text: "Saved" });
+      await notify({ cat: "info", text: "Indexing" });
+      expect(await popups()).toEqual(["Saved", "Indexing"]);
+      await ui.page.click("#notify-btn");
+      expect(await ui.items()).toEqual(["Indexing", "Saved", "Pull failed", "Push failed\nremote: rejected"]);
+      await ui.page.keyboard.press("Escape");
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a long message is one line, cut short; an error takes two at most", async () => {
+    const ui = await boot();
+    try {
+      const long = "word ".repeat(80);
+      const box = (cat) => ui.page.evaluate(async ([cat, long]) => {
+        (await import("/src/toast.js")).notify({ cat, text: long });
+        const t = [...document.querySelectorAll("#toasts .toast")].pop();
+        const r = t.getBoundingClientRect();
+        const lh = parseFloat(getComputedStyle(t.querySelector(".toast-text")).lineHeight);
+        return { w: r.width, lines: Math.round(t.querySelector(".toast-text").getBoundingClientRect().height / lh),
+          rem: parseFloat(getComputedStyle(document.documentElement).fontSize),
+          mono: getComputedStyle(t).fontFamily.includes("Mono") };
+      }, [cat, long]);
+      const info = await box("info");
+      expect(info.lines).toBe(1);
+      expect(info.w).toBeLessThanOrEqual(22 * info.rem + 1);
+      expect(info.mono).toBe(false);
+      expect((await box("error")).lines).toBe(2);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a category switched off in Settings goes to the bell only", async () => {
+    const ui = await boot();
+    try {
+      await ui.page.evaluate(async () => (await import("/src/settings.js")).setSettings({ "notify.done": false }));
+      await ui.toast("Copied", "ok");
+      await ui.page.evaluate(async () => (await import("/src/toast.js")).notify({ cat: "connection", text: "Server restarted" }));
+      await sleep(50);
+      expect(await ui.page.$$eval("#toasts .toast", (els) => els.length)).toBe(0);
+      expect(await ui.badge()).toBe("2");
+      await ui.toast("Push failed", "err");
+      expect(await ui.page.$$eval("#toasts .toast", (els) => els.length)).toBe(1);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("Do not disturb keeps the popup away but not the entry", async () => {
     const ui = await boot();
     try {

@@ -4,13 +4,16 @@
 // since the menu was last open (red when one of those is an error); opening
 // the menu reads them. Each entry can be copied or dismissed, an entry whose
 // toast was a button (a copy the browser refused) still runs it on a click,
-// and Do not disturb sends messages here without the popup.
+// and Do not disturb sends messages here without the popup. Settings ▸
+// Notifications says which categories pop up at all (popupAllowed).
 //
 // ⌘⇧B opens and closes the menu, ⌘⇧X dismisses everything (keys.js); in the
 // menu ↑/↓ move between entries and ⌫ dismisses the one in focus.
 import {
   notifyLog, setNotifyLog, onNotifyLog, notifyQuiet, setNotifyQuiet, setNotifyShownElsewhere, dropToasts,
+  setNotifyPopups,
 } from "./toast.js";
+import { getSetting } from "./settings.js";
 import { ageLabel, badgeOf, clearAll, dismiss, markAllRead } from "./notifyLog.js";
 import { div, el } from "./dom.js";
 import { getUiState, saveUiState } from "./uistate.js";
@@ -212,7 +215,17 @@ function menuKeys(e) {
   }
 }
 
+/// Whether a category may pop up (Settings ▸ Notifications). Ports follow
+/// their own setting, which also decides whether a forward is announced at
+/// all; info, and anything without a switch, always may.
+export function popupAllowed(cat) {
+  if (cat === "ports") return getSetting("ports.announce") === "toast";
+  const on = getSetting(`notify.${cat}`);
+  return on === undefined ? true : !!on;
+}
+
 export function initNotifications() {
+  setNotifyPopups(popupAllowed);
   const btn = bellBtn();
   const menu = menuEl();
   if (!btn || !menu) return;

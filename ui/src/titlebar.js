@@ -13,7 +13,7 @@ import { invoke, listen } from "./tauri.js";
 import {
   activePath, activeConn, connKey, connLabel, onAnchorChange, onLocationChange, selectedPlace, placeLabel,
 } from "./anchors.js";
-import { remoteStatus } from "./remoteUi.js";
+import { remoteStatus, onIncidentsChange } from "./remoteUi.js";
 import { serverMark, localMark, paintMark } from "./serverUi.js";
 import { aheadBehind } from "./gitSnapshot.js";
 import { div, el, mkBtn, tildify } from "./dom.js";
@@ -132,7 +132,7 @@ function paintConn() {
   btn.title =
     `Remote server ${connLabel(c)}` +
     (s.tone === "idle" ? "" : `\n${s.tooltip}`) +
-    (s.tone === "bad" ? "\nReconnect from this menu" : "");
+    (s.tone === "bad" || s.tone === "warn" ? "\nClick for details" : "");
   const onIt = activeConn() && connKey(activeConn()) === key;
   sessionStatus().classList.toggle("offline", !!onIt && s.tone === "bad");
   pathBtn().title = path ? `Project folder on remote server ${connLabel(c)}\n${path}` : "Project folder";
@@ -782,6 +782,14 @@ export function initTitlebar() {
   // The hut-server store: repaint when the selected server moves.
   remoteStatus.subscribe((key) => {
     if (selectedPlace().key === key) paintConn();
+  });
+  // A server that stops answering (or starts again) moves the chip too.
+  onIncidentsChange(paintConn);
+  // "Lost connection to … — click for details": the details are this menu.
+  window.addEventListener("server-menu-open", () => {
+    // After the click that asked has finished bubbling (the window closes
+    // menus on any click outside them).
+    setTimeout(() => { if (!serverMenu().classList.contains("open")) toggleServerMenu(); }, 0);
   });
   refresh();
   // No poll: anchored readouts are event-driven above. Only the anchorless

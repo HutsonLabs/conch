@@ -1,7 +1,7 @@
 import { test, expect } from "bun:test";
 import {
   splitAddr, normAddr, targetHost, startedBy, parseScan, localUrlPorts, freshUrlPorts, diffPorts,
-  autoForward, ignoreEntry, isIgnored, browserUrl, paneBusy, dueHosts, localPortOf, rewriteLink, ownerLabel, ago, portRows,
+  autoForward, agentListener, ignoreEntry, isIgnored, browserUrl, paneBusy, dueHosts, localPortOf, rewriteLink, ownerLabel, ago, portRows,
   portsSummary,
 } from "../src/ports.js";
 
@@ -163,6 +163,16 @@ test("auto-forward: new and ours, or printed — never the furniture, never dism
   expect(autoForward(l(9000), ctx)).toBe(false);
   expect(autoForward(l(3000), ctx)).toBe(false);
   expect(autoForward(l(80), { hinted: new Set([80]) })).toBe(false);
+});
+
+test("auto-forward: never an agent's own port, but what an agent starts still counts", () => {
+  const agent = { name: "claude", kind: "agent" };
+  expect(autoForward({ port: 54321, pid: 7, process: "claude", startedBy: agent }, {})).toBe(false);
+  expect(autoForward({ port: 54321, pid: 7, process: "Claude" }, { hinted: new Set([54321]) })).toBe(false);
+  expect(autoForward({ port: 5173, pid: 8, process: "node", startedBy: agent }, {})).toBe(true);
+  expect(agentListener({ process: "codex" })).toBe(true);
+  expect(agentListener({ process: "vite" })).toBe(false);
+  expect(agentListener({ process: null })).toBe(false);
 });
 
 test("ignored: by process name on every port, by :port when the owner is unknown", () => {

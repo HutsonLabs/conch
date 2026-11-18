@@ -23,7 +23,7 @@ import { el, mkBtn } from "./dom.js";
 import { openSshModal } from "./sshModal.js";
 import { openServerPicker } from "./serverPicker.js";
 import { serverMark, localMark, paintMark, reconnectServer } from "./serverUi.js";
-import { remoteStatus } from "./remoteUi.js";
+import { remoteStatus, incidentSections, onIncidentsChange } from "./remoteUi.js";
 import { connLabel, serverLabel, hostKey, LOCAL_HOST } from "./hostPaths.js";
 import {
   selectedLocation, locationConn, serverMenuEntries, projectMenuModel, projectPickerModel, chooseLocation, activationOps, removal,
@@ -888,13 +888,22 @@ function renderProjectMenu() {
   root.appendChild(renderNoProject());
 }
 
-/// The server menu (role=menu): a radio row per location — this machine, then
+/// The server menu (role=menu): what is wrong with a server, when something
+/// is (remoteUi.js incidentSections: the headline, the detail, what was
+/// tried, the remedies), then a radio row per location — this machine, then
 /// each server with its status badge — the selected server's actions, and
 /// + Connect a server…. titlebar.js opens it and drives its keyboard.
 function renderServerMenu() {
   const root = serverMenu();
   if (!root) return;
   root.textContent = "";
+  const incidents = incidentSections(selectedPlace().key);
+  if (incidents.length) {
+    root.append(...incidents);
+    const sep = el("div", "anchor-sep");
+    sep.setAttribute("role", "separator");
+    root.appendChild(sep);
+  }
   for (const e of serverMenuEntries(state, { localLabel: localLabel(), remoteOnly: !hasLocalMachine })) {
     if (e === "-") {
       const sep = el("div", "anchor-sep");
@@ -1095,6 +1104,7 @@ export async function initAnchors() {
   listen("anchors://changed", (e) => takeDoc(e.payload));
   // The server rows' badges follow each server's connection.
   remoteStatus.subscribe(() => paintServerRows());
+  onIncidentsChange(() => renderServerMenu());
   // Free freshness for chips: fold every git://status snapshot into whichever
   // anchor owns that root. The active anchor's root is always watched
   // (tree.js), so its chip tracks branch switches and dirtiness with zero

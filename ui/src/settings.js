@@ -211,11 +211,25 @@ export const DEFAULTS = {
   // Remote (Settings ▸ Remote): where term.hut's server is installed on SSH
   // hosts whose default directory can't run programs (a noexec $HOME) — the
   // `remote.server_dir` of docs/plans/remote-server.md §2, and what the
-  // incident card's "Set server directory…" remedy opens. "" = the default.
+  // server menu's "Set server directory…" remedy opens. "" = the default.
   // The backend is told it at launch and on every change (remote_settings,
   // remoteIncident.js syncServerDir), so every install uses it, and every
   // remote_remedy carries it too (runRemedy).
   remoteServerDir: "",
+  // Notifications (toast.js notify, Settings ▸ Notifications): whether each
+  // category may pop up under the bell. Whatever doesn't still lands in the
+  // bell's log, and Do not disturb (the bell's own switch) holds every popup
+  // whatever these say. Info always may. Connection notes — a request that
+  // timed out, a server that restarted — are bell-only by default: the
+  // titlebar chip already shows the link, and losing it is an error.
+  "notify.error": true,
+  "notify.done": true,
+  "notify.connection": false,
+  // A port forwarded on its own (portsUi.js announceForward): "off" says
+  // nothing — the Ports panel lists it either way; "toast" puts up one line,
+  // "vite → localhost:5173", that opens the panel. Settings ▸ Notifications
+  // shows it as the Ports switch.
+  "ports.announce": "off", // off | toast
   // The phone's two key rows (keyRow.js, Settings › Keyboard › Key rows):
   // the terminal's and the editor's, each an ordered list of key ids and
   // recorded combos ("combo:ctrl+alt+x"). null = the shipped row.
