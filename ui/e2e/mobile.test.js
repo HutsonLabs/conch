@@ -156,6 +156,42 @@ describe.skipIf(!ready)("phone layout", () => {
     }
   }, T);
 
+  test("server names the phone kept in localStorage move to the anchors doc once", async () => {
+    const seed = () => localStorage.setItem("hut.mobile.serverNames",
+      JSON.stringify({ "hutson@studio:0": "Studio Mac", "dev@build-box:2222": "Box", "@gone:0": "Gone" }));
+    const ui = await bootPhone(pw, { init: [seed], doc: { serverNames: { "dev@build-box:2222": "Build box" } } });
+    try {
+      await ui.page.waitForFunction(() => localStorage.getItem("hut.mobile.serverNames") === null);
+      const named = (ui.backend.applied ?? []).filter((o) => o.op === "nameServer");
+      // build-box already has a name in the doc; gone is no server here.
+      expect(named).toEqual([{ op: "nameServer", server: STUDIO, name: "Studio Mac" }]);
+      await ui.page.waitForFunction(() => document.body.textContent.includes("Studio Mac"));
+      expect(await ui.page.evaluate(() => document.body.textContent.includes("Build box"))).toBe(true);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a server's Name in the sheet goes to the anchors doc, not the descriptor", async () => {
+    const ui = await bootPhone(pw, { extra: (b) => b.on("ssh_probe", () => probeOk) });
+    try {
+      await ui.page.click('[aria-label="Add a server"]');
+      await ui.page.fill(".m-drawer input[aria-label=Host]", "dev@build-box:2200");
+      await ui.page.fill(".m-drawer input[aria-label=Name]", "Lab box");
+      await ui.page.click('.m-drawer [aria-label="Connect"]');
+      await ui.page.waitForFunction(() => document.querySelector(".m-note.ok"));
+      await sleep(100);
+      const conn = { host: "build-box", user: "dev", port: 2200 };
+      expect(ui.backend.applied).toContainEqual({ op: "upsertServer", server: conn });
+      expect(ui.backend.applied).toContainEqual({ op: "nameServer", server: conn, name: "Lab box" });
+      expect(await ui.page.evaluate(() => localStorage.getItem("hut.mobile.serverNames"))).toBeNull();
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("a changed host key is refused: no trust button, only the deliberate removal", async () => {
     const ui = await bootPhone(pw, {
       extra: (b) => b.on("ssh_probe", () => probe({ kind: "hostKeyChanged", fingerprint: "SHA256:new" })),

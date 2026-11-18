@@ -13,7 +13,7 @@
 // Settings and the terminal are injected by initRemoteUi (main.js): both of
 // those modules import half the app, and the editor imports this one.
 import { invoke, listen } from "./tauri.js";
-import { activeConn, allAnchors, onAnchorChange, setActiveAnchor } from "./anchors.js";
+import { activeConn, allAnchors, onAnchorChange, setActiveAnchor, placeLabel } from "./anchors.js";
 import { toast, toastCard } from "./toast.js";
 import { announce } from "./a11y.js";
 import { copyText } from "./clipboard.js";
@@ -70,10 +70,11 @@ export function connFromKey(key) {
   return { host: m[2], ...(m[1] ? { user: m[1] } : {}), ...(port ? { port } : {}) };
 }
 
-/// How a message names the host: the bare host name (the headline reads
-/// "…on build-box", not "…on dev@build-box:22").
+/// How a message names the host: the name this device gave it, else the
+/// bare host name (the headline reads "…on Build box" or "…on build-box",
+/// not "…on dev@build-box:22"). anchors.js placeLabel.
 export function hostName(conn) {
-  return conn.host;
+  return placeLabel(conn);
 }
 
 /// Run `fn()` whenever a workspace comes back (connected after being

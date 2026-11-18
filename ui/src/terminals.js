@@ -63,7 +63,7 @@ import { makeResizeGate } from "./ptyResize.js";
 import { createResizePolicy } from "./resizePolicy.js";
 import { createLinkWatch, linkCopy } from "./linkWatch.js";
 import { connLabel } from "./hostPaths.js";
-import { connKey, localLabel } from "./anchors.js";
+import { connKey, placeTag } from "./anchors.js";
 import { dropProgramStatus, seenProgramStatus, setProgramStatus } from "./programStatus.js";
 import { el, mkBtn } from "./dom.js";
 import { toast } from "./toast.js";
@@ -2586,7 +2586,7 @@ async function wire(tab, pane) {
     // Its programs' status (OSC 7501), for the notch (programStatus.js).
     listen(`pty://status/${pane.id}`, (e) => {
       if (!pane.gate.passesOutput(e.payload.gen)) return;
-      const where = { name: tabTitle(tab), host: pane.conn ? connLabel(pane.conn) : localLabel() };
+      const where = { name: tabTitle(tab), host: placeTag(pane.conn) };
       setProgramStatus(pane.id, where, e.payload.records);
     }),
     // Browser transport only: fired locally after a WS reopen, and when the

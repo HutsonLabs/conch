@@ -6,7 +6,7 @@
 // module decides how a client folds that doc into its local view; it is DOM-
 // free so bun can test it directly.
 import { namesPlace, landing, locationKey } from "./locations.js";
-import { LOCAL_HOST } from "./hostPaths.js";
+import { LOCAL_HOST, hostKey } from "./hostPaths.js";
 
 /// Should `incoming` (a doc carrying `rev` + `epoch`) replace what we have at
 /// `local` ({ rev, epoch })? Stale and duplicate echoes — including the
@@ -80,6 +80,8 @@ export function adoptDoc(local, incoming) {
   const servers = Array.isArray(incoming.servers) ? incoming.servers : [];
   // And the Spaces forges Open in term.hut may open from (trustForge).
   const trustedForges = Array.isArray(incoming.trustedForges) ? incoming.trustedForges : [];
+  // And this device's names for its places (nameServer).
+  const serverNames = serverNamesOf(incoming);
 
   const prev = local.anchors.find((a) => a.id === local.activeAnchorId) ?? null;
   let activeAnchorId = local.activeAnchorId ?? null;
@@ -95,5 +97,28 @@ export function adoptDoc(local, incoming) {
     prev?.path !== next?.path ||
     JSON.stringify(prev?.connection ?? null) !== JSON.stringify(next?.connection ?? null);
 
-  return { state: { anchors, activeAnchorId, servers, location, trustedForges }, activeChanged };
+  return { state: { anchors, activeAnchorId, servers, location, trustedForges, serverNames }, activeChanged };
+}
+
+/// Which names the phone sheet once kept in localStorage (`old`, connKey →
+/// name) move into the doc: those of a server `snap` (anchorsSnapshot) still
+/// knows — saved, or named by a project — that has no name there yet. A
+/// name for a server since forgotten stays behind. `[conn, name]` pairs.
+export function namesToMigrate(old, snap) {
+  if (!old || typeof old !== "object" || Array.isArray(old)) return [];
+  const known = new Map();
+  for (const c of [...(snap.servers ?? []), ...(snap.anchors ?? []).map((a) => a.connection).filter(Boolean)]) {
+    known.set(hostKey(c), c);
+  }
+  const named = serverNamesOf(snap);
+  return Object.entries(old)
+    .filter(([k, name]) => typeof name === "string" && name.trim() && known.has(k) && !named[k])
+    .map(([k, name]) => [known.get(k), name.trim()]);
+}
+
+/// A doc's `serverNames` (hostKey → name), or none for a doc from before
+/// names or a malformed one.
+export function serverNamesOf(doc) {
+  const n = doc?.serverNames;
+  return n && typeof n === "object" && !Array.isArray(n) ? n : {};
 }

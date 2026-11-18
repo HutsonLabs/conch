@@ -132,12 +132,77 @@ describe.skipIf(!ready)("remote servers", () => {
       await ui.page.getByRole("menuitem", { name: "+ Connect a server…" }).click();
       const modal = ui.page.locator(".ssh-modal");
       await modal.waitFor();
-      expect(await modal.locator(".ssh-field label").allTextContents()).toEqual(["Host", "User", "Port"]);
+      expect(await modal.locator(".ssh-field label").allTextContents()).toEqual(["Host", "User", "Port", "Name"]);
       await ui.page.fill(".ssh-modal input", "dev@build-box");
+      await modal.locator(".ssh-field input").last().fill("Build box");
       await ui.page.getByRole("button", { name: "Connect", exact: true }).click();
       await ui.page.locator(".server-picker").waitFor({ timeout: 8000 });
+      // The name rides apart from the descriptor, which stays bare.
       expect(ui.ops()).toContainEqual({ op: "upsertServer", server: { host: "build-box", user: "dev" } });
-      expect(await ui.page.locator('#server-menu .loc-row[data-location="dev@build-box:0"]').count()).toBe(1);
+      expect(ui.ops()).toContainEqual({ op: "nameServer", server: { host: "build-box", user: "dev" }, name: "Build box" });
+      const row = ui.page.locator('#server-menu .loc-row[data-location="dev@build-box:0"]');
+      expect(await row.count()).toBe(1);
+      expect(await row.locator(".loc-name").textContent()).toBe("Build box");
+      expect(await row.locator(".loc-detail").textContent()).toBe("dev@build-box");
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("Rename… names a server on this device: the menu, the titlebar, and its projects' connection untouched", async () => {
+    const anchor = { id: "a1", path: APP, connection: BOX };
+    const ui = await boot({ anchors: [anchor], activeAnchorId: null, servers: [BOX], location: BOX_KEY });
+    try {
+      await openServerMenu(ui);
+      await ui.page.getByRole("menuitem", { name: "Rename…" }).click();
+      const prompt = ui.page.locator(".confirm-overlay");
+      await prompt.waitFor();
+      expect(await prompt.locator(".prompt-input").getAttribute("placeholder")).toBe("build-box");
+      await prompt.locator(".prompt-input").fill("  Build box ");
+      await prompt.getByRole("button", { name: "Rename" }).click();
+      await prompt.waitFor({ state: "detached" });
+      expect(ui.ops()).toContainEqual({ op: "nameServer", server: BOX, name: "Build box" });
+      expect(ui.ops().some((o) => o.op === "patch")).toBe(false);
+      expect(await ui.page.locator("#status-server-host").textContent()).toBe("Build box");
+      const row = ui.page.locator(`#server-menu .loc-row[data-location="${BOX_KEY}"]`);
+      expect(await row.locator(".loc-name").textContent()).toBe("Build box");
+      expect(await row.locator(".loc-detail").textContent()).toBe("dev@build-box:22");
+      expect(await ui.page.locator(`#server-menu .loc-item:has(.loc-row[data-location="${BOX_KEY}"]) .loc-forget`).getAttribute("title"))
+        .toBe("Forget Build box");
+
+      // Empty: back to its host.
+      await openServerMenu(ui);
+      await ui.page.getByRole("menuitem", { name: "Rename…" }).click();
+      await prompt.waitFor();
+      expect(await prompt.locator(".prompt-input").inputValue()).toBe("Build box");
+      await prompt.locator(".prompt-input").fill("");
+      await prompt.getByRole("button", { name: "Rename" }).click();
+      await prompt.waitFor({ state: "detached" });
+      expect(ui.ops()).toContainEqual({ op: "nameServer", server: BOX, name: "" });
+      expect(await row.locator(".loc-name").textContent()).toBe("build-box");
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("this machine is renamed the same way, its usual label left under the name", async () => {
+    const ui = await boot({ anchors: [], activeAnchorId: null, servers: [BOX], serverNames: { [BOX_KEY]: "Build box" } });
+    try {
+      const local = ui.page.locator('#server-menu .loc-row[data-location="local"]');
+      await openServerMenu(ui);
+      expect(await ui.page.locator(`#server-menu .loc-row[data-location="${BOX_KEY}"] .loc-name`).textContent()).toBe("Build box");
+      const usual = await local.locator(".loc-name").textContent();
+      await ui.page.getByRole("menuitem", { name: "Rename…" }).click();
+      const prompt = ui.page.locator(".confirm-overlay");
+      await prompt.waitFor();
+      await prompt.locator(".prompt-input").fill("Studio");
+      await prompt.locator(".prompt-input").press("Enter");
+      await prompt.waitFor({ state: "detached" });
+      expect(ui.ops()).toContainEqual({ op: "nameServer", server: "local", name: "Studio" });
+      expect(await local.locator(".loc-name").textContent()).toBe("Studio");
+      expect(await local.locator(".loc-detail").textContent()).toBe(usual);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

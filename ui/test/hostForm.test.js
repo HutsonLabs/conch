@@ -2,7 +2,7 @@
 // diagnosis reads there — TOFU, a changed key refused, the password used once.
 import { test, expect } from "bun:test";
 import {
-  emptyForm, formFromServer, parseForm, probeView, autoFix, serverTitle, serverId, serverAddress,
+  emptyForm, formFromServer, parseForm, probeView, autoFix, serverId, serverAddress,
 } from "../src/hostForm.js";
 
 const form = (f) => ({ ...emptyForm(), ...f });
@@ -83,12 +83,10 @@ test("Password, once: a typed password installs the key without another tap, onl
   expect(autoFix(probe({ kind: "ok", method: "x" }), { auth: "password", password: "pw" })).toBeNull();
 });
 
-test("servers read as nickname or host; ids match the backend's pool key", () => {
+test("ids match the backend's pool key; addresses leave the defaults out", () => {
   const c = { host: "box", user: "dev", port: 2222 };
   expect(serverId(c)).toBe("dev@box:2222");
   expect(serverId({ host: "box" })).toBe("@box:0");
-  expect(serverTitle(c, { "dev@box:2222": "Build box" })).toBe("Build box");
-  expect(serverTitle(c)).toBe("box");
   expect(serverAddress(c)).toBe("dev@box:2222");
   expect(serverAddress({ host: "box", port: 22 })).toBe("box");
 });

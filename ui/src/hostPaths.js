@@ -36,6 +36,15 @@ export function connLabel(c) {
   return `${c.user ? `${c.user}@` : ""}${c.host}${c.port ? `:${c.port}` : ""}`;
 }
 
+/// What a place is called on this device: the name given it here (the
+/// anchors doc's `serverNames`, keyed by hostKey, so "local" names this
+/// machine and two addresses of one machine keep a name each), else a
+/// server's host, else `localLabel` for this machine. The one rendering of a
+/// place's name; connLabel stays its address.
+export function serverLabel(conn, names = null, localLabel = "") {
+  return names?.[hostKey(conn ?? null)] || (conn ? conn.host : localLabel);
+}
+
 /// Are two things on the same filesystem? The precondition for comparing any
 /// two paths at all.
 export const sameHost = (a, b) => hostKey(a) === hostKey(b);

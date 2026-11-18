@@ -1,8 +1,10 @@
-// What the phone layout keeps on the device, beside the anchors doc: server
-// nicknames (the doc's servers are bare descriptors, and the desktop passes
-// them verbatim to commands, so a name can't ride in them) and the
-// accessory's place (mobileNav.js saveNav). localStorage, like uistate.js.
-import { connKey } from "./anchors.js";
+// What the phone layout keeps on the device, beside the anchors doc: tab
+// renames and the accessory's place (mobileNav.js saveNav). localStorage,
+// like uistate.js. Server names moved into the anchors doc's `serverNames`
+// (anchors.js nameServer), so every layout on the device shares them;
+// migrateServerNames brings over the ones kept here before.
+import { anchorsSnapshot, nameServer, serverName } from "./anchors.js";
+import { namesToMigrate } from "./anchorsSync.js";
 
 const NAMES = "hut.mobile.serverNames";
 const NAV = "hut.mobile.nav";
@@ -24,17 +26,22 @@ function write(key, value) {
   }
 }
 
-/// connKey → nickname.
-export const serverNames = () => read(NAMES, {});
-
-/// Name `conn` (empty: no name). `was`, when the server was edited to a new
-/// address, drops the old address's name.
-export function setServerName(conn, name, was = null) {
-  const names = serverNames();
-  if (was) delete names[connKey(was)];
-  if (name) names[connKey(conn)] = name;
-  else delete names[connKey(conn)];
-  write(NAMES, names);
+/// Once, after the anchors doc loads: the names the phone sheet kept here
+/// (connKey → name) go to the doc (anchorsSync.js namesToMigrate), and the
+/// old key goes once the doc holds them — kept for another launch if saving
+/// failed. A name for a server since forgotten is dropped with it.
+export async function migrateServerNames() {
+  const old = read(NAMES, null);
+  if (old == null) return;
+  const moving = namesToMigrate(old, anchorsSnapshot());
+  for (const [conn, name] of moving) await nameServer(conn, name);
+  if (moving.every(([conn]) => serverName(conn))) {
+    try {
+      localStorage.removeItem(NAMES);
+    } catch {
+      // Unreadable storage: nothing to keep migrating from either.
+    }
+  }
 }
 
 /// The tab strip's renames: a tab's stable key (mobileTabs.js keyOf) → name.

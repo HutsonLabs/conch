@@ -25,8 +25,7 @@
 // it, so a second window's poll doesn't make it flicker between two lists.
 import { invoke, listen, inApp, ownLabel } from "./tauri.js";
 import { settings, onSettingsChange } from "./settings.js";
-import { connKey, localLabel } from "./anchors.js";
-import { connLabel } from "./hostPaths.js";
+import { connKey, placeTag } from "./anchors.js";
 import { programStatuses } from "./programStatus.js";
 
 /// Host key → conn, for every host a load has listed.
@@ -108,7 +107,7 @@ async function listenOn(conn) {
 function addAsk(a, conn) {
   const hostKey = keyOf(conn ?? a.conn ?? null);
   const c = conn ?? a.conn ?? null;
-  asks.set(`${hostKey}|${a.id}`, { ...a, hostKey, conn: c, hostLabel: c ? connLabel(c) : localLabel() });
+  asks.set(`${hostKey}|${a.id}`, { ...a, hostKey, conn: c, hostLabel: placeTag(c) });
 }
 
 function dropAsk(a) {

@@ -31,9 +31,10 @@ import { mountTailnetToggle } from "./tailnetToggle.js";
 // arms) has no stages to show, and the probe already proved the connection.
 const FIRST_REPORT_MS = 3000;
 
-// Resolves to { host, user, port, path } once a probe succeeds — `path` being
-// the server's home directory, where the folder picker (serverPicker.js)
-// starts — or null if the user backs out. Only one modal exists at a time.
+// Resolves to { host, user, port, path, name } once a probe succeeds — `path`
+// being the server's home directory, where the folder picker (serverPicker.js)
+// starts, and `name`, when one was typed, what this device is to call it
+// (anchors.js nameServer) — or null if the user backs out. Only one modal exists at a time.
 // `onClose` runs once the modal is gone, however it closed.
 //
 // Resolving doesn't close it: the caller creates the workspace, whose server
@@ -141,6 +142,10 @@ class SshModal {
 
     this.userInput = this.field(form, "User", "from ~/.ssh/config", c.user ?? "");
     this.portInput = this.field(form, "Port", "22", c.port ? String(c.port) : "");
+    // A new server's name on this device. Kept apart from the descriptor
+    // (conn()), which is passed verbatim as its projects' connection; a saved
+    // one is renamed from the server menu.
+    if (!this.anchor) this.nameInput = this.field(form, "Name", "optional", "");
     this.panel.appendChild(form);
   }
 
@@ -326,7 +331,8 @@ class SshModal {
       return this.showError(`Can't open the home folder on ${conn.host}: ${e}`, true);
     }
     this.setBusy(false);
-    this.done({ ...conn, path });
+    const name = this.nameInput?.value.trim();
+    this.done({ ...conn, path, ...(name ? { name } : {}) });
     this.follow(conn);
   }
 

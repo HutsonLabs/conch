@@ -24,16 +24,16 @@ import { openSshModal } from "./sshModal.js";
 import { openServerPicker } from "./serverPicker.js";
 import { serverMark, localMark, paintMark, reconnectServer } from "./serverUi.js";
 import { remoteStatus } from "./remoteUi.js";
-import { connLabel } from "./hostPaths.js";
+import { connLabel, serverLabel, hostKey, LOCAL_HOST } from "./hostPaths.js";
 import {
   selectedLocation, locationConn, serverMenuEntries, projectMenuModel, projectPickerModel, chooseLocation, activationOps, removal,
   siblingIds, stepOp, dropOp, applyMove,
 } from "./locations.js";
 import { asButton } from "./a11y.js";
-import { toast, confirmDialog } from "./toast.js";
+import { toast, confirmDialog, promptDialog } from "./toast.js";
 import { showMenu } from "./menu.js";
 import { offerTrust, grantTrust } from "./claudeTrust.js";
-import { adoptDoc, shouldAdopt, mergeAliases, resolveAlias, healActive } from "./anchorsSync.js";
+import { adoptDoc, shouldAdopt, mergeAliases, resolveAlias, healActive, serverNamesOf } from "./anchorsSync.js";
 
 // Anchor { id, path, lastSessionId, agentId, permMode, parentId?,
 //          connection? { host, user?, port? } }       // SSH; absent ⇒ local folder
@@ -54,7 +54,12 @@ import { adoptDoc, shouldAdopt, mergeAliases, resolveAlias, healActive } from ".
 //
 // `trustedForges` lists the Spaces forges the user said yes to opening
 // repositories from (spacesLinkUi.js).
-let state = { anchors: [], activeAnchorId: null, servers: [], location: null, trustedForges: [] };
+//
+// `serverNames` is this device's names for its places: hostKey (connKey, or
+// "local" for this machine) → name (anchors.rs nameServer). Apart from the
+// servers because a server object is passed verbatim as a project's
+// `connection`; per device because anchors.json is.
+let state = { anchors: [], activeAnchorId: null, servers: [], location: null, trustedForges: [], serverNames: {} };
 // Backend doc revision + store epoch last adopted. The rev drops
 // stale/duplicate anchors://changed echoes (including the broadcast of our
 // own mutations); the epoch spots a restarted backend — whose revs start over
@@ -110,7 +115,57 @@ export function anchorsSnapshot() {
     anchors: state.anchors.slice(),
     servers: state.servers.slice(),
     activeAnchorId: state.activeAnchorId,
+    serverNames: { ...state.serverNames },
   };
+}
+
+/// The name this device gave a place (`conn` null: this machine), or "".
+export function serverName(conn) {
+  return state.serverNames[hostKey(conn ?? null)] ?? "";
+}
+
+/// What a place is called here: its name, else a server's host, else this
+/// machine's label (hostPaths.js serverLabel). Every message that names a
+/// server to a person reads it from this; an address stays connLabel.
+export function placeLabel(conn) {
+  return serverLabel(conn ?? null, state.serverNames, localLabel());
+}
+
+/// How a list of places tags one: its name, else its address (connLabel),
+/// else this machine's label — for the lists (sessions, the notch) where an
+/// unnamed server has always read as user@host:port.
+export function placeTag(conn) {
+  return serverName(conn) || (conn ? connLabel(conn) : localLabel());
+}
+
+/// Name a place on this device (`conn` null: this machine); an empty name
+/// clears it. Local, so it works with every server unreachable.
+export function nameServer(conn, name) {
+  const key = hostKey(conn ?? null);
+  const clean = String(name ?? "").trim();
+  const names = { ...state.serverNames };
+  if (clean) names[key] = clean;
+  else delete names[key];
+  if (names[key] === state.serverNames[key]) return Promise.resolve();
+  state.serverNames = names;
+  render();
+  return apply([{ op: "nameServer", server: conn ?? LOCAL_HOST, name: clean }]);
+}
+
+/// The server menu's Rename…: ask for the place's name (empty: its own
+/// again).
+export async function renameServer(conn) {
+  const fallback = conn ? conn.host : localLabel();
+  const name = await promptDialog({
+    title: `Rename ${placeLabel(conn)}`,
+    body: conn
+      ? `What this device calls ${connLabel(conn)}. Leave it empty for ${fallback}.`
+      : `What this device calls itself in the server menu. Leave it empty for ${fallback}.`,
+    value: serverName(conn),
+    placeholder: fallback,
+    confirmLabel: "Rename",
+  });
+  if (name != null) await nameServer(conn, name);
 }
 
 /// A project's last git readout ({ branch, dirty }), or null before one.
@@ -416,8 +471,9 @@ export async function connectServer() {
   const whenClosed = new Promise((r) => (closed = r));
   const result = await openSshModal({ onClose: () => closed() });
   if (!result) return; // cancelled
-  const { path: home, ...conn } = result;
+  const { path: home, name, ...conn } = result;
   saveServer(conn);
+  if (name) nameServer(conn, name);
   await whenClosed;
   if (remoteStatus.get(conn)?.state === "disconnected") return;
   await openFolderOnServer(conn, home);
@@ -517,6 +573,7 @@ const SERVER_ACTIONS = {
   openFolder: (conn) => openFolderOnServer(conn),
   reconnect: (conn) => reconnectServer(conn),
   connection: (conn) => checkServerConnection(conn),
+  rename: (conn) => renameServer(conn),
   forget: (conn) => forgetServer(conn),
   // The touch app adds a server through the phone's sheet (key and all).
   connect: () => (hasLocalMachine ? connectServer() : import("./mobileServerSheet.js").then((m) => m.openServerSheet())),
@@ -529,6 +586,13 @@ const SERVER_ACTIONS = {
 export async function replaceServer(from, to) {
   if (connKey(from) === connKey(to)) return;
   const ops = [];
+  // Its name moves with it (removeServer drops the old key's).
+  const name = serverName(from);
+  if (name) {
+    const names = { ...state.serverNames, [connKey(to)]: name };
+    delete names[connKey(from)];
+    state.serverNames = names;
+  }
   for (const a of state.anchors) {
     if (!a.connection || connKey(a.connection) !== connKey(from)) continue;
     a.connection = { ...to };
@@ -536,7 +600,12 @@ export async function replaceServer(from, to) {
   }
   state.servers = [...state.servers.filter((s) => connKey(s) !== connKey(from)), to];
   render();
-  await apply([{ op: "removeServer", server: from }, { op: "upsertServer", server: to }, ...ops]);
+  await apply([
+    { op: "removeServer", server: from },
+    { op: "upsertServer", server: to },
+    ...(name ? [{ op: "nameServer", server: to, name }] : []),
+    ...ops,
+  ]);
 }
 
 /// Take a server out of term.hut: the saved server and every project on it
@@ -547,7 +616,7 @@ export async function forgetServer(conn) {
     .map((a) => a.id);
   const n = ids.filter((id) => !state.anchors.find((a) => a.id === id)?.parentId).length;
   const ok = await confirmDialog({
-    title: `Forget ${conn.host}?`,
+    title: `Forget ${placeLabel(conn)}?`,
     body:
       (n ? `Its ${n} project${n === 1 ? "" : "s"} leave${n === 1 ? "s" : ""} the list too. ` : "") +
       "Nothing on the server is deleted; connect to it again any time.",
@@ -556,6 +625,7 @@ export async function forgetServer(conn) {
   });
   if (!ok) return;
   state.servers = state.servers.filter((s) => connKey(s) !== connKey(conn));
+  state.serverNames = Object.fromEntries(Object.entries(state.serverNames).filter(([k]) => k !== connKey(conn)));
   await removeAnchors(ids, [{ op: "removeServer", server: conn }]);
 }
 
@@ -879,8 +949,8 @@ function serverItem(e) {
     forgetServer(e.conn);
   });
   del.tabIndex = -1;
-  del.title = `Forget ${e.conn.host}`;
-  del.setAttribute("aria-label", `Forget ${e.conn.host}`);
+  del.title = `Forget ${e.name}`;
+  del.setAttribute("aria-label", `Forget ${e.name}`);
   item.appendChild(del);
   return item;
 }
@@ -984,6 +1054,7 @@ export async function initAnchors() {
         servers: Array.isArray(loaded.servers) ? loaded.servers : [],
         trustedForges: Array.isArray(loaded.trustedForges) ? loaded.trustedForges : [],
         location: typeof loaded.location === "string" ? loaded.location : null,
+        serverNames: serverNamesOf(loaded),
       };
       if (typeof loaded.rev === "number") rev = loaded.rev;
       epoch = loaded.epoch ?? null;

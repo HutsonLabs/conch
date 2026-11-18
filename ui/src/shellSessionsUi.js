@@ -18,8 +18,7 @@
 // (initSessionsPanel) stops tab-less shells at a prompt after
 // sessionsAutoStopHours, when that is on.
 import { invoke } from "./tauri.js";
-import { activeAnchor, allAnchors, connKey, localLabel, setActiveAnchor } from "./anchors.js";
-import { connLabel } from "./hostPaths.js";
+import { activeAnchor, allAnchors, connKey, placeTag, setActiveAnchor } from "./anchors.js";
 import { toast, confirmDialog } from "./toast.js";
 import { getSetting } from "./settings.js";
 import { agentStatuses } from "./agentSessionsUi.js";
@@ -105,7 +104,7 @@ async function load() {
   const hosts = await listSessions();
   if (seq !== loadSeq || !panelEl) return;
   const keep = rows[sel]?.window;
-  rows = sessionRows(hosts, persistentPanes(), connKey, (c) => (c ? connLabel(c) : localLabel()));
+  rows = sessionRows(hosts, persistentPanes(), connKey, placeTag);
   loaded = true;
   const at = rows.findIndex((r) => r.window === keep);
   if (at >= 0) sel = at;
@@ -195,7 +194,7 @@ export async function stopProjectShells(anchor) {
   }
   await shellsReady();
   const hostKey = anchor.connection ? connKey(anchor.connection) : "";
-  const all = sessionRows(await listSessions(), persistentPanes(), connKey, (c) => (c ? connLabel(c) : localLabel()));
+  const all = sessionRows(await listSessions(), persistentPanes(), connKey, placeTag);
   const targets = projectTargets(all, project, hostKey);
   if (!targets.length) {
     toast(`No shells running in ${label}`, "info");
@@ -282,7 +281,7 @@ async function sweep() {
   const hours = Number(getSetting("sessionsAutoStopHours")) || 0;
   if (!(hours > 0)) return;
   await shellsReady();
-  const all = sessionRows(await listSessions(), persistentPanes(), connKey, (c) => (c ? connLabel(c) : localLabel()));
+  const all = sessionRows(await listSessions(), persistentPanes(), connKey, placeTag);
   const targets = autoStopTargets(all, Date.now(), hours);
   if (!targets.length) return;
   const byHost = new Map();

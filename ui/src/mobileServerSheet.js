@@ -12,14 +12,14 @@ import { div, el, mkBtn } from "./dom.js";
 import { asDialog } from "./a11y.js";
 import { copyText } from "./clipboard.js";
 import { confirmDialog, toast } from "./toast.js";
-import { connKey, saveServer, replaceServer } from "./anchors.js";
+import { connKey, saveServer, replaceServer, serverName, nameServer } from "./anchors.js";
 import { mountConnectStages, remoteStatus, hostName } from "./remoteUi.js";
 import { incidentMessage } from "./remoteIncident.js";
 import { remoteKey, retryIfDown } from "./remoteStatus.js";
 import { emptyForm, formFromServer, parseForm, probeView, autoFix } from "./hostForm.js";
 import { ensureDeviceKey } from "./deviceKey.js";
 import { tailnetNote } from "./tailnetToggle.js";
-import { serverNames, setServerName, deviceName } from "./mobileStore.js";
+import { deviceName } from "./mobileStore.js";
 import { ICONS } from "./mobileIcons.js";
 
 // How long the sheet waits for the backend's first connect report before
@@ -50,7 +50,7 @@ class ServerSheet {
   constructor(server, check, done) {
     this.server = server;
     this.check = check;
-    this.form = server ? formFromServer(server, serverNames()[connKey(server)] ?? "") : emptyForm();
+    this.form = server ? formFromServer(server, serverName(server)) : emptyForm();
     this.resolve = done;
     this.busy = false;
     this.probe = null;
@@ -341,7 +341,8 @@ class ServerSheet {
     this.note("ok", v.title);
     if (this.server && connKey(this.server) !== connKey(conn)) await replaceServer(this.server, conn);
     else saveServer(conn);
-    setServerName(conn, this.nameIn.value.trim(), this.server);
+    // replaceServer carried the old name over; what was typed wins.
+    nameServer(conn, this.nameIn.value);
     await retryIfDown(conn, { invoke, store: remoteStatus });
     for (const i of this.sheet.querySelectorAll("input")) i.disabled = true;
     this.connectBtn.hidden = true;

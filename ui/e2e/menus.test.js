@@ -116,9 +116,9 @@ describe.skipIf(!ready)("titlebar menus: server menu lists every location, proje
       // A server row carries its status badge; this machine has none.
       expect(await locRow(ui, BOX_KEY).locator(".srv-mark").getAttribute("data-tone")).toBe("idle");
       expect(await locRow(ui, "local").locator(".srv-mark").count()).toBe(0);
-      // With this machine selected there are no server actions.
+      // With this machine selected its only action is renaming it.
       const actions = await menu.locator('[role="menuitem"]').allTextContents();
-      expect(actions).toEqual(["+ Connect a server…"]);
+      expect(actions).toEqual(["Rename…", "+ Connect a server…"]);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
@@ -172,7 +172,7 @@ describe.skipIf(!ready)("titlebar menus: server menu lists every location, proje
       await openServerMenu(ui);
       expect(await locRow(ui, BOX_KEY).getAttribute("aria-checked")).toBe("true");
       expect(await serverMenu(ui).locator('[role="menuitem"]').allTextContents()).toEqual([
-        "Open folder on build-box…", "Reconnect", "Connection…", "Forget server…", "+ Connect a server…",
+        "Open folder on build-box…", "Reconnect", "Connection…", "Rename…", "Forget server…", "+ Connect a server…",
       ]);
       expect(ui.errors).toEqual([]);
     } finally {

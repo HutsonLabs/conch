@@ -179,11 +179,6 @@ export function autoFix(probe, { auth, password }) {
   return d?.kind === "authRejected" && d.offersPassword ? "installKey" : null;
 }
 
-/// How a server reads in a list: its nickname, else its host.
-export function serverTitle(conn, names = {}) {
-  return names?.[serverId(conn)] || conn?.host || "";
-}
-
 /// The descriptor's identity, spelled as the backend's pool key (anchors.js
 /// connKey): user@host:port, defaults spelled out as empty / 0.
 export function serverId(conn) {

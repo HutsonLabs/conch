@@ -20,8 +20,7 @@
 // tree.js owns the segment and the filter bar and calls in here: showing the
 // view, the filter's text, the ⋯ menu and + (the ⌘⇧N new-agent dialog).
 import { invoke } from "./tauri.js";
-import { activeAnchor, allAnchors, connKey, localLabel, setActiveAnchor } from "./anchors.js";
-import { connLabel } from "./hostPaths.js";
+import { activeAnchor, allAnchors, connKey, localLabel, placeTag, setActiveAnchor } from "./anchors.js";
 import { confirmDialog, toast } from "./toast.js";
 import { div, el } from "./dom.js";
 import { showMenu, showMenuBelow } from "./menu.js";
@@ -187,8 +186,8 @@ async function load() {
     }));
     if (seq !== loadSeq) return;
     const now = Date.now();
-    const rows = sessionRows(hosts, open, connKey, (c) => (c ? connLabel(c) : localLabel()));
-    const shells = sessionCards(hosts, open, screens, connKey, (c) => (c ? connLabel(c) : localLabel()), now, claude);
+    const rows = sessionRows(hosts, open, connKey, placeTag);
+    const shells = sessionCards(hosts, open, screens, connKey, placeTag, now, claude);
     const taken = new Set(shells.map((c) => c.claudeId).filter(Boolean));
     const places = allAnchors().filter((a) => !a.connection && a.path).map((a) => ({ path: a.path, project: projectFor(a) ?? a.name }));
     cards = [...shells, ...backgroundCards(claude.get("") ?? null, taken, places, localLabel(), now)];

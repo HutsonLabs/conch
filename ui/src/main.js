@@ -608,6 +608,9 @@ async function bootstrap() {
     initIpad();
   }
   await initAnchors();
+  // The phone's server sheet (iPhone, iPad, a page with no local machine)
+  // once kept its server names in localStorage; they move to the anchors doc.
+  if (isPhone || isIpad || !hasLocalMachine) import("./mobileStore.js").then((m) => m.migrateServerNames()).catch(() => {});
   // Files from Finder / `th <path>`: this machine's
   // business, and a phone has no "this machine". termhut:// links are every
   // device's: a line link to a shell on a server follows you to the iPad

@@ -85,10 +85,12 @@ test("the server menu lists every location, this machine first, the selected one
   ]);
 });
 
-test("with this machine selected the server menu is the locations, then + Connect a server…", () => {
+test("with this machine selected the server menu is the locations, its Rename…, then + Connect a server…", () => {
   expect(labels(serverMenuEntries(state(), L))).toEqual([
-    "[This Mac]", "[box]", "[ci]", "-", "+ Connect a server…",
+    "[This Mac]", "[box]", "[ci]", "-", "Rename…", "-", "+ Connect a server…",
   ]);
+  expect(serverMenuEntries(state(), L).find((e) => e.action === "rename")).toEqual(
+    { kind: "action", action: "rename", label: "Rename…", conn: null });
   const connect = serverMenuEntries(state(), L).at(-1);
   expect(connect).toEqual({ kind: "action", action: "connect", label: "+ Connect a server…" });
 });
@@ -98,7 +100,7 @@ test("with a server selected its actions follow the locations", () => {
   expect(labels(entries)).toEqual([
     "[This Mac]", "[box]", "[ci]",
     "-",
-    "Open folder on box…", "Reconnect", "Connection…",
+    "Open folder on box…", "Reconnect", "Connection…", "Rename…",
     "-",
     "Forget server…",
     "-",
@@ -106,7 +108,7 @@ test("with a server selected its actions follow the locations", () => {
   ]);
   expect(entries.find((e) => e.kind === "location" && e.selected).key).toBe(BOX_KEY);
   const actions = entries.filter((e) => e !== "-" && e.kind === "action" && e.action !== "connect");
-  expect(actions.map((a) => a.action)).toEqual(["openFolder", "reconnect", "connection", "forget"]);
+  expect(actions.map((a) => a.action)).toEqual(["openFolder", "reconnect", "connection", "rename", "forget"]);
   for (const a of actions) expect(a.conn).toEqual(BOX);
   expect(actions.find((a) => a.action === "forget").danger).toBe(true);
 });
@@ -119,7 +121,23 @@ test("a server selected in No project gets its actions too", () => {
 
 test("a server only a project names is a location too", () => {
   const entries = serverMenuEntries(state({ servers: [] }), L);
-  expect(labels(entries)).toEqual(["[This Mac]", "[box]", "-", "+ Connect a server…"]);
+  expect(labels(entries)).toEqual(["[This Mac]", "[box]", "-", "Rename…", "-", "+ Connect a server…"]);
+});
+
+test("named places read as their names everywhere, the address (or this machine's label) under them", () => {
+  const serverNames = { [BOX_KEY]: "Build box", local: "Studio" };
+  const rows = serverMenuEntries(state({ serverNames }), L).filter((e) => e !== "-" && e.kind === "location");
+  expect(rows.map((r) => [r.name, r.detail])).toEqual([
+    ["Studio", "This Mac"], ["Build box", "dev@box:22"], ["ci", "ci:2222"],
+  ]);
+  expect(labels(serverMenuEntries(state({ serverNames, activeAnchorId: "b1" }), L))).toContain("Open folder on Build box…");
+  const m = projectMenuModel(state({ serverNames, activeAnchorId: null, location: BOX_KEY, anchors: [] }), L);
+  expect(m.empty).toBe("No projects on Build box yet");
+  expect(m.open.label).toBe("+ Open folder on Build box…");
+  expect(projectMenuModel(state({ serverNames, anchors: [] }), L).empty).toBe("No projects on Studio yet");
+  // The picker's section reads the name, so a query for it finds the projects.
+  const picked = projectPickerModel(state({ serverNames }), "build box", L).rows.filter((r) => r.kind === "project");
+  expect(picked.map((r) => r.anchor.id)).toContain("b1");
 });
 
 test("the project menu lists only the selected location's projects, worktrees under their parent", () => {
@@ -388,4 +406,6 @@ test("remote-only: ⌘P lists server projects, then a project per server and a n
 test("remote-only: the server menu has no row for this machine", () => {
   const rows = serverMenuEntries(state({ activeAnchorId: "b1" }), { ...L, remoteOnly: true });
   expect(labels(rows).filter((l) => l.startsWith("["))).toEqual(["[box]", "[ci]"]);
+  // Nor a Rename… for it, with nothing selected.
+  expect(labels(serverMenuEntries(state({ activeAnchorId: null }), { ...L, remoteOnly: true }))).not.toContain("Rename…");
 });

@@ -45,7 +45,7 @@ import { fileIcon } from "./icons.js";
 import { ensureDeviceKey, parsePubkey, fingerprint, shortFingerprint } from "./deviceKey.js";
 import { serverAddress } from "./hostForm.js";
 import { openServerSheet, shareKey } from "./mobileServerSheet.js";
-import { serverNames, loadNav, storeNav, deviceName, tabNames, setTabName } from "./mobileStore.js";
+import { loadNav, storeNav, deviceName, tabNames, setTabName } from "./mobileStore.js";
 import { initTyping } from "./mobileTyping.js";
 import { openKeyEditor } from "./mobileKeyEditor.js";
 import { ICONS } from "./mobileIcons.js";
@@ -170,7 +170,8 @@ const baseName = (p) => p.replace(/\/+$/, "").split("/").pop() || p;
 /// Linux's /home/<you>, root's /root). The server's real home isn't known
 /// until it's asked, and this is only for reading.
 const shortPath = (p) => p.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)|^\/root(?=\/|$)/, "~");
-const serverLabel = (conn) => serverNames()[connKey(conn)] || hostName(conn);
+/// The name this device gave a server, else its host (anchors.js placeLabel).
+const serverLabel = (conn) => hostName(conn);
 const stateOf = (conn) => chipModel(remoteStatus.get(conn), hostName(conn));
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 /// A tab's look: panels.js's, as on the desktop. Without a listing to name the

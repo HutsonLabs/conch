@@ -11,8 +11,10 @@
 //    setActive, upsertServer / removeServer for the saved remote servers the
 //    titlebar's server menu lists, setLocation for the location selected
 //    there — "local" or a server's key — so standing in No project on a
-//    server survives a restart, and trustForge for the Spaces forges Open in
-//    term.hut may open from) instead of writing whole blobs, so two
+//    server survives a restart, trustForge for the Spaces forges Open in
+//    term.hut may open from, and nameServer for this device's display names
+//    of its servers and of itself, `serverNames`) instead of writing whole
+//    blobs, so two
 //    clients' changes interleave instead of last-writer-wins clobbering each
 //    other;
 //  - every change is persisted tmp+rename (mirroring workspace.rs::persist)
@@ -334,6 +336,42 @@ fn apply_ops(
                 // location it named goes back to this machine.
                 if kind == "removeServer" && doc.get("location").and_then(Value::as_str) == Some(&key) {
                     doc["location"] = json!("local");
+                }
+                // Nor keep a name for it: connecting to it again starts over.
+                if kind == "removeServer" {
+                    if let Some(names) = doc.get_mut("serverNames").and_then(Value::as_object_mut) {
+                        names.remove(&key);
+                    }
+                }
+            }
+            // A display name for a server, kept on this device only (the
+            // server object itself is passed verbatim as a project's
+            // `connection`, so a name can't ride in it). `server` is a
+            // descriptor, keyed like the servers are, or "local" for this
+            // machine (no server key is without its `@`). An empty name
+            // clears it.
+            "nameServer" => {
+                let key = match op.get("server") {
+                    Some(Value::String(s)) if s == "local" => s.clone(),
+                    Some(s) if s.get("host").and_then(Value::as_str).is_some() => server_key(s),
+                    _ => return Err("nameServer: server must be a descriptor or \"local\"".into()),
+                };
+                let name = op
+                    .get("name")
+                    .filter(|n| n.is_string() || n.is_null())
+                    .ok_or("nameServer: name must be a string or null")?
+                    .as_str()
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if !doc.get("serverNames").map(|s| s.is_object()).unwrap_or(false) {
+                    doc["serverNames"] = json!({});
+                }
+                let names = doc["serverNames"].as_object_mut().unwrap();
+                if name.is_empty() {
+                    names.remove(&key);
+                } else {
+                    names.insert(key, json!(name));
                 }
             }
             "trustForge" => {
@@ -1373,6 +1411,38 @@ mod tests {
         // A server without a host is malformed, and the batch fails whole.
         assert!(apply_ops(&mut doc, &[json!({ "op": "upsertServer", "server": {} })]).is_err());
         assert!(apply_ops(&mut doc, &[json!({ "op": "removeServer" })]).is_err());
+    }
+
+    /// This device's names for its servers and itself (`serverNames`): keyed
+    /// like the servers (two descriptors of one key share a name; two
+    /// addresses of one machine don't), "local" for this machine, trimmed,
+    /// cleared by an empty name, and dropped with the server. A doc from
+    /// before names loads and takes one.
+    #[test]
+    fn servers_are_named_by_key_and_lose_the_name_when_removed() {
+        let mut doc = json!({ "anchors": [], "activeAnchorId": null,
+                              "servers": [{ "host": "box", "user": "dev" }, { "host": "ci", "port": 2222 }] });
+        apply_ops(
+            &mut doc,
+            &[
+                json!({ "op": "nameServer", "server": { "host": "box", "user": "dev", "port": null }, "name": "  Build box " }),
+                json!({ "op": "nameServer", "server": { "host": "ci", "port": 2222 }, "name": "CI" }),
+                json!({ "op": "nameServer", "server": "local", "name": "Studio" }),
+            ],
+        )
+        .unwrap();
+        assert_eq!(doc["serverNames"], json!({ "dev@box:0": "Build box", "@ci:2222": "CI", "local": "Studio" }));
+
+        apply_ops(&mut doc, &[json!({ "op": "nameServer", "server": { "host": "ci", "port": 2222 }, "name": " " })]).unwrap();
+        apply_ops(&mut doc, &[json!({ "op": "nameServer", "server": "local", "name": null })]).unwrap();
+        assert_eq!(doc["serverNames"], json!({ "dev@box:0": "Build box" }));
+
+        apply_ops(&mut doc, &[json!({ "op": "removeServer", "server": { "host": "box", "user": "dev" } })]).unwrap();
+        assert_eq!(doc["serverNames"], json!({}));
+
+        assert!(apply_ops(&mut doc, &[json!({ "op": "nameServer", "server": "elsewhere", "name": "x" })]).is_err());
+        assert!(apply_ops(&mut doc, &[json!({ "op": "nameServer", "server": "local", "name": 7 })]).is_err());
+        assert!(apply_ops(&mut doc, &[json!({ "op": "nameServer", "name": "x" })]).is_err());
     }
 
     /// A saved server re-saved with only its connection (a project opened

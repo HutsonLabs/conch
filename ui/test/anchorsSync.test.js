@@ -4,7 +4,22 @@
 // list, and the active anchor staying per-client view state so one client's
 // switch never yanks another's window.
 import { test, expect } from "bun:test";
-import { adoptDoc, shouldAdopt, mergeAliases, resolveAlias, healActive } from "../src/anchorsSync.js";
+import { adoptDoc, shouldAdopt, mergeAliases, resolveAlias, healActive, namesToMigrate } from "../src/anchorsSync.js";
+
+test("the phone's old localStorage names move to the doc: known servers with no name there yet", () => {
+  const box = { host: "box", user: "dev" };
+  const ci = { host: "ci", port: 2222 };
+  const lab = { host: "lab" };
+  const snap = {
+    servers: [box, ci],
+    anchors: [{ id: "p", path: "/x", connection: lab }],
+    serverNames: { "@ci:2222": "CI (named here)" },
+  };
+  const old = { "dev@box:0": " Build box ", "@ci:2222": "CI", "@lab:0": "Lab", "@gone:0": "Gone", "dev@box:22": "", bad: 7 };
+  expect(namesToMigrate(old, snap)).toEqual([[box, "Build box"], [lab, "Lab"]]);
+  expect(namesToMigrate(null, snap)).toEqual([]);
+  expect(namesToMigrate(["x"], snap)).toEqual([]);
+});
 
 const a = (id, extra = {}) => ({ id, path: `/w/${id}`, ...extra });
 
@@ -87,6 +102,10 @@ test("trusted forges are the backend's verbatim, and none without the field", ()
   const res = adoptDoc(local, { anchors: [], trustedForges: ["https://s.example/"], rev: 2 });
   expect(res.state.trustedForges).toEqual(["https://s.example/"]);
   expect(adoptDoc(local, { anchors: [], rev: 3 }).state.trustedForges).toEqual([]);
+  // This device's place names come along too; a doc from before them has none.
+  expect(adoptDoc(local, { anchors: [], serverNames: { local: "Studio" }, rev: 4 }).state.serverNames).toEqual({ local: "Studio" });
+  expect(adoptDoc(local, { anchors: [], rev: 5 }).state.serverNames).toEqual({});
+  expect(adoptDoc(local, { anchors: [], serverNames: ["x"], rev: 6 }).state.serverNames).toEqual({});
 });
 
 test("losing the active anchor falls back to the doc's active, then first, then null", () => {

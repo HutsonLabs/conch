@@ -11,7 +11,7 @@
 // the old status readout.
 import { invoke, listen } from "./tauri.js";
 import {
-  activePath, activeConn, connKey, connLabel, onAnchorChange, onLocationChange, selectedPlace, localLabel,
+  activePath, activeConn, connKey, connLabel, onAnchorChange, onLocationChange, selectedPlace, placeLabel,
 } from "./anchors.js";
 import { remoteStatus } from "./remoteUi.js";
 import { serverMark, localMark, paintMark } from "./serverUi.js";
@@ -116,16 +116,16 @@ function paintConn() {
   const path = activePath();
   if (!c) {
     delete btn.dataset.tone;
-    serverHost().textContent = localLabel();
+    serverHost().textContent = placeLabel(null);
     serverStateEl().hidden = true;
-    btn.title = `${localLabel()}\nChoose where to work`;
+    btn.title = `${placeLabel(null)}\nChoose where to work`;
     sessionStatus().classList.remove("offline");
     pathBtn().title = path ? `Project folder\n${path}` : "Project folder";
     return;
   }
   const s = paintMark(btn.querySelector(".srv-mark"), c, downConns.has(connKey(c)));
   btn.dataset.tone = s.tone;
-  serverHost().textContent = c.host;
+  serverHost().textContent = placeLabel(c);
   const words = s.tone === "ok" || s.tone === "idle" ? "" : s.label;
   serverStateEl().textContent = words;
   serverStateEl().hidden = !words;

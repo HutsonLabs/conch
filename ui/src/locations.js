@@ -21,7 +21,7 @@
 // forgotten) gives way to this machine.
 //
 // DOM-free so bun can test it; anchors.js and titlebar.js render it.
-import { hostKey, connLabel, LOCAL_HOST } from "./hostPaths.js";
+import { hostKey, connLabel, serverLabel, LOCAL_HOST } from "./hostPaths.js";
 import { serverGroups } from "./servers.js";
 import { filterCommands } from "./commands.js";
 
@@ -56,8 +56,10 @@ export function selectedLocation(state) {
   return namesPlace(state, state.location) ? state.location : LOCAL_HOST;
 }
 
-/// What a location is called: this machine's label, or the server's host.
-const placeName = (conn, localLabel) => (conn ? conn.host : localLabel);
+/// What a location is called: the name this device gave it (the doc's
+/// `serverNames`, hostPaths.js serverLabel), else this machine's label or the
+/// server's host.
+const placeName = (state, conn, localLabel) => serverLabel(conn, state.serverNames, localLabel);
 
 /// The server menu, top to bottom: a row per location (this machine, then
 /// every server in serverGroups order), then — for a selected server — its
@@ -65,7 +67,10 @@ const placeName = (conn, localLabel) => (conn ? conn.host : localLabel);
 ///
 /// Location rows: `{ kind: "location", key, conn, name, detail, selected }`.
 /// Actions: `{ kind: "action", action, label, conn?, danger? }`, `action`
-/// one of openFolder, reconnect, connection, forget, connect.
+/// one of openFolder, reconnect, connection, rename, forget, connect. This
+/// machine, selected, has its rename too (`conn` null). A named place's
+/// detail line keeps what it would be called otherwise: the address, or
+/// this machine's label.
 /// `remoteOnly` (the touch app): no row for this machine.
 export function serverMenuEntries(state, { localLabel, remoteOnly = false }) {
   const selected = selectedLocation(state);
@@ -73,8 +78,8 @@ export function serverMenuEntries(state, { localLabel, remoteOnly = false }) {
     kind: "location",
     key,
     conn,
-    name: placeName(conn, localLabel),
-    detail: conn ? connLabel(conn) : "",
+    name: placeName(state, conn, localLabel),
+    detail: conn ? connLabel(conn) : state.serverNames?.[LOCAL_HOST] ? localLabel : "",
     selected: key === selected,
   });
   const places = serverPlaces(state);
@@ -84,12 +89,15 @@ export function serverMenuEntries(state, { localLabel, remoteOnly = false }) {
     const act = (action, label) => ({ kind: "action", action, label, conn });
     entries.push(
       "-",
-      act("openFolder", `Open folder on ${conn.host}…`),
+      act("openFolder", `Open folder on ${placeName(state, conn)}…`),
       act("reconnect", "Reconnect"),
       act("connection", "Connection…"),
+      act("rename", "Rename…"),
       "-",
       { ...act("forget", "Forget server…"), danger: true },
     );
+  } else if (!remoteOnly) {
+    entries.push("-", { kind: "action", action: "rename", label: "Rename…", conn: null });
   }
   entries.push("-", { kind: "action", action: "connect", label: "+ Connect a server…" });
   return entries;
@@ -111,8 +119,8 @@ export function projectMenuModel(state, { localLabel }) {
   }
   return {
     items,
-    empty: items.length ? null : `No projects on ${placeName(conn, localLabel)} yet`,
-    open: { label: conn ? `+ Open folder on ${conn.host}…` : "+ Open folder…", conn },
+    empty: items.length ? null : `No projects on ${placeName(state, conn, localLabel)} yet`,
+    open: { label: conn ? `+ Open folder on ${placeName(state, conn)}…` : "+ Open folder…", conn },
   };
 }
 
@@ -140,20 +148,20 @@ export function projectPickerModel(state, query, { localLabel, remoteOnly = fals
       anchor: a,
       title: a.path.replace(/\/+$/, "").split("/").pop() || a.path,
       // Home collapsed to ~, or "hut" would match every project under /Users/hutson.
-      section: `${placeName(a.connection ?? null, localLabel)} ${a.path.replace(/^\/(Users|home)\/[^/]+/, "~")}`,
+      section: `${placeName(state, a.connection ?? null, localLabel)} ${a.path.replace(/^\/(Users|home)\/[^/]+/, "~")}`,
       active: a.id === state.activeAnchorId,
     }));
   const tail = remoteOnly
     ? [
         ...serverGroups(state.servers, state.anchors).map((g) => ({
-          kind: "open", conn: g.conn, title: `Add a project on ${g.conn.host}…`, section: "",
+          kind: "open", conn: g.conn, title: `Add a project on ${placeName(state, g.conn)}…`, section: "",
         })),
         { kind: "server", title: "Add a server…", section: "" },
       ]
     : (() => {
         const { conn } = projectMenuModel(state, { localLabel }).open;
         return [
-          { kind: "open", conn, title: conn ? `Open folder on ${conn.host}…` : "Open folder…", section: "" },
+          { kind: "open", conn, title: conn ? `Open folder on ${placeName(state, conn)}…` : "Open folder…", section: "" },
           { kind: "none", title: "No project", section: "", active: !state.activeAnchorId },
         ];
       })();

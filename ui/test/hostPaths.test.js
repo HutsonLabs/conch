@@ -8,8 +8,21 @@ import {
   normDir,
   isUnder,
   displayPath,
+  serverLabel,
   LOCAL_HOST,
 } from "../src/hostPaths.js";
+
+test("a place reads as its name on this device, else its host, else this machine's label", () => {
+  const box = { host: "box", user: "dev", port: 2222 };
+  const names = { "dev@box:2222": "Build box", local: "Studio" };
+  expect(serverLabel(box, names)).toBe("Build box");
+  expect(serverLabel(box)).toBe("box");
+  // Keyed by the whole address: the same machine by another way in is unnamed.
+  expect(serverLabel({ host: "box", user: "dev" }, names)).toBe("box");
+  expect(serverLabel(null, names, "This Mac")).toBe("Studio");
+  expect(serverLabel(null, {}, "This Mac")).toBe("This Mac");
+  expect(serverLabel(undefined, null, "Local")).toBe("Local");
+});
 
 const HOME = "/Users/dev";
 const ROOT = "/Users/dev/repos/app";
