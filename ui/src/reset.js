@@ -19,7 +19,7 @@
 // next call dials fresh — and only then restarts what was riding on it.
 import { invoke } from "./tauri.js";
 import { activeConn, connLabel } from "./anchors.js";
-import { restartActiveTab, restartAllTabs } from "./terminals.js";
+import { restartActiveTab, restartAllTabs, veilWorkspace } from "./terminals.js";
 import { refreshTree } from "./tree.js";
 import { reloadActiveFile } from "./editor.js";
 import { toast } from "./toast.js";
@@ -57,6 +57,17 @@ export async function resetTarget(name) {
 /// it keeps one shortcut from meaning two different things per workspace.
 export async function reconnectWorkspace() {
   const conn = activeConn();
+  // The progress bar over every shell until they're all back: the session
+  // redial and the restarts below repaint each screen several times over.
+  const release = conn ? veilWorkspace(`Reconnecting to ${connLabel(conn)}`) : () => {};
+  try {
+    await reconnectAll(conn);
+  } finally {
+    release();
+  }
+}
+
+async function reconnectAll(conn) {
   let session = null;
   if (conn) {
     // Unconditional by design: a half-open link our keepalives haven't timed

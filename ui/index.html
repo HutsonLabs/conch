@@ -2074,6 +2074,36 @@
       @media (prefers-reduced-motion: reduce) {
         .link-dot[data-tone="busy"] { animation: none; }
       }
+      /* A shell being replaced (terminals.js setVeil, termBar.js): the screen
+         goes while it resets and replays, and a terminal-style progress bar
+         sits in the middle of the pane on the panel itself, in the
+         terminal's own font. Fades both ways, so a reset is one smooth swap
+         rather than a run of repaints. */
+      .term-split .xterm { transition: opacity 0.16s ease; }
+      .term-split.veiled .xterm { opacity: 0; }
+      .term-veil { position: absolute; inset: 0; z-index: 5; display: flex;
+        flex-direction: column; align-items: center; justify-content: center;
+        gap: 0.375rem; padding: 0.75rem; box-sizing: border-box;
+        font: 0.75rem/1.4 var(--font-mono); color: var(--text-alt); text-align: center;
+        opacity: 0; transition: opacity 0.16s ease; pointer-events: none; }
+      .term-veil.on { opacity: 1; pointer-events: auto; }
+      .term-veil-title { color: var(--text); max-width: 100%; overflow: hidden;
+        text-overflow: ellipsis; white-space: nowrap; }
+      .term-veil-line { white-space: pre; color: var(--subtext); letter-spacing: 0; }
+      .term-veil-fill { color: var(--accent); }
+      .term-veil-status { font-size: 0.6875rem; min-height: 1.4em; }
+      .term-veil-detail { font-size: 0.625rem; color: var(--subtext); max-width: 32rem;
+        white-space: pre-wrap; word-break: break-word; max-height: 4.5rem; overflow: hidden; }
+      .term-veil-actions { display: flex; gap: 1rem; margin-top: 0.25rem; }
+      .term-veil-actions:empty { display: none; }
+      .term-veil-act { font: inherit; font-size: 0.625rem; color: var(--subtext);
+        background: none; border: 0; padding: 0.125rem 0.25rem; cursor: pointer;
+        border-radius: 0.25rem; }
+      .term-veil-act:hover:not(:disabled) { color: var(--text); background: var(--surface); }
+      .term-veil-act:disabled { opacity: 0.4; cursor: default; }
+      @media (prefers-reduced-motion: reduce) {
+        .term-split .xterm, .term-veil { transition: none; }
+      }
       /* The focused split — the one ⌘F / ⌘K / restart act on — wears a subtle
          accent edge, and only once the tab actually holds splits: a lone
          terminal with a permanent border would just be noise. */

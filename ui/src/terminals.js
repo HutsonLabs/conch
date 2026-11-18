@@ -62,6 +62,7 @@ import { makeLabel, labelledTitle, editValue, packLabels, unpackLabel } from "./
 import { makeResizeGate } from "./ptyResize.js";
 import { createResizePolicy } from "./resizePolicy.js";
 import { createLinkWatch, linkCopy } from "./linkWatch.js";
+import { barText, countdownFraction } from "./termBar.js";
 import { connLabel } from "./hostPaths.js";
 import { connKey, placeTag } from "./anchors.js";
 import { dropProgramStatus, seenProgramStatus, setProgramStatus } from "./programStatus.js";
@@ -2998,6 +2999,8 @@ function waitForPrompt(pane, ms = 1500) {
 ///     nothing but the xterm.
 function destroyPane(pane, { keepSession = false } = {}) {
   pane.link?.clear();
+  pane.veils?.clear();
+  renderVeil(pane);
   invoke("pty_kill", { termId: pane.id });
   // A watched shell is its owner's: closing the tab only detaches.
   if (!keepSession && !pane.watch) dropShell(pane.id, anchor?.connection ?? null, pane.holder);
@@ -3122,8 +3125,23 @@ async function restart(tab, pane) {
   // first, and the spawn below creates a fresh one under the same name. The
   // snapshot is deliberately left alone: restart has always replayed the old
   // scrollback above the new shell, and that is still what happens here.
-  await resetSession(pane.id, anchor?.connection ?? null);
-  await spawn(pane, preamble);
+  // The screen is reset and the scrollback replayed under the veil, not in
+  // front of you. Under a workspace reconnect's veil it just stays up.
+  const own = !pane.veils?.has("workspace");
+  if (own) {
+    const conn = anchor?.connection ?? null;
+    setVeil(pane, "restart", {
+      title: "Restarting shell",
+      status: conn ? connLabel(conn) : "",
+      delay: VEIL_DELAY,
+    });
+  }
+  try {
+    await resetSession(pane.id, anchor?.connection ?? null);
+    await spawn(pane, preamble);
+  } finally {
+    if (own) setVeil(pane, "restart", null);
+  }
 }
 
 /// One reconnect attempt for a pane whose link died: spawn again in the
@@ -3169,17 +3187,34 @@ async function reattach(pane) {
   pane.lostKept = null;
 }
 
-/// Draw (or clear) the reconnect card over a pane. The card is a small .modal
-/// scoped to the pane rather than the window: the terminal behind it stays
-/// visible (dimmed) so you can still read what you were doing, and every other
-/// tab and pane — local shells, the editor — carries on unblocked.
+/// Draw (or clear) what a pane shows while its link is down. While it is
+/// still trying (the countdown, an attempt in flight) that is the veil: the
+/// terminal-style progress bar, with the screen hidden so the resets and
+/// replays each attempt makes underneath never flash past. Once it has
+/// stopped it is the card — a small .modal scoped to the pane, the screen
+/// readable (dimmed) behind it — because now there is a decision to make.
+/// Every other tab and pane carries on unblocked either way.
 function paintLink(tab, pane, state) {
-  clearInterval(pane.linkTick);
-  pane.linkTick = null;
   const at = pane.anchor ?? anchor;
   const host = at?.connection ? connLabel(at.connection) : "the host";
   const copy = linkCopy(state, host);
-  if (!copy) {
+  const act = (fn) => () => {
+    fn();
+    pane.term.focus();
+  };
+  setVeil(pane, "link", copy?.busy ? {
+    title: copy.title,
+    // Live: the countdown ticks down with the bar.
+    status: () => linkCopy(pane.link.state(), host)?.status ?? "",
+    detail: copy.detail,
+    from: state.phase === "waiting" ? state.from : null,
+    at: state.phase === "waiting" ? state.at : null,
+    actions: [
+      { label: "⏎ reconnect now", run: act(() => pane.link.retry()), off: state.phase === "trying" },
+      { label: "esc stop", run: act(() => pane.link.cancel()) },
+    ],
+  } : null);
+  if (!copy || copy.busy) {
     pane.linkCard?.remove();
     pane.linkCard = null;
     return;
@@ -3203,39 +3238,140 @@ function paintLink(tab, pane, state) {
   panel.setAttribute("aria-live", "polite");
   const head = el("div", "link-head");
   const dot = el("span", "link-dot");
-  dot.dataset.tone = copy.busy ? "busy" : "bad";
+  dot.dataset.tone = "bad";
   head.append(dot, el("span", "modal-title link-title", copy.title));
   panel.append(head, el("div", "link-status", copy.status));
   if (copy.detail) panel.append(el("div", "link-detail", copy.detail));
   const actions = el("div", "modal-actions");
-  const act = (fn) => () => {
-    fn();
-    pane.term.focus();
-  };
-  if (copy.busy) {
-    actions.append(mkBtn("Cancel", "modal-btn", act(() => pane.link.cancel())));
-    const now = mkBtn("Reconnect now", "modal-btn primary", act(() => pane.link.retry()));
-    now.disabled = state.phase === "trying";
-    actions.append(now);
-  } else {
-    actions.append(
-      mkBtn(tab.panes.size > 1 ? "Close split" : "Close tab", "modal-btn",
-        () => closeSplit(tab, pane.id)),
-      mkBtn("Reconnect", "modal-btn primary", act(() => pane.link.retry())),
-    );
-  }
+  actions.append(
+    mkBtn(tab.panes.size > 1 ? "Close split" : "Close tab", "modal-btn",
+      () => closeSplit(tab, pane.id)),
+    mkBtn("Reconnect", "modal-btn primary", act(() => pane.link.retry())),
+  );
   panel.append(actions);
-  panel.append(el("div", "link-hint",
-    copy.busy ? "⏎ reconnect now · esc stop" : "⏎ reconnect"));
+  panel.append(el("div", "link-hint", "⏎ reconnect"));
   card.append(panel);
-  // The countdown only: tick the status line once a second until it fires.
-  if (state.phase === "waiting") {
-    const status = panel.querySelector(".link-status");
-    pane.linkTick = setInterval(() => {
-      const c = linkCopy(pane.link.state(), host);
-      if (c) status.textContent = c.status;
-    }, 1000);
+}
+
+// --- The reset veil ---
+//
+// While a pane's shell is being replaced — a reconnect attempt, its countdown,
+// a restart, a whole workspace reconnecting — the xterm goes through resets,
+// replays and dividers that read as flicker. The veil hides the screen and
+// puts a terminal-style progress bar (termBar.js) in the middle of the pane
+// instead. Several reasons can hold it at once (pane.veils, keyed); the
+// newest one's words are shown, and it lifts when the last one lets go.
+
+/// A local restart is over before this: no veil flashes up for it.
+const VEIL_DELAY = 150;
+/// Bar width in cells, and the sweep's frame time.
+const VEIL_CELLS = 32;
+const VEIL_FRAME_MS = 60;
+const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
+/// Hold (spec) or release (null) the veil for one reason. A spec's `status`
+/// may be a function, re-read every tick (a countdown). `from`/`at` (ms
+/// epochs) make the bar a countdown; without them it sweeps. `delay` holds
+/// it back so a quick reset never shows it at all.
+function setVeil(pane, key, spec) {
+  pane.veils ??= new Map();
+  pane.veils.delete(key);
+  if (spec) pane.veils.set(key, spec);
+  renderVeil(pane);
+}
+
+function renderVeil(pane) {
+  const spec = pane.veils?.size ? [...pane.veils.values()].at(-1) : null;
+  const v = pane.veil;
+  if (!spec) {
+    if (!v) return;
+    clearInterval(v.tick);
+    clearTimeout(v.showT);
+    pane.host.classList.remove("veiled");
+    v.root.remove();
+    pane.veil = null;
+    return;
   }
+  if (!v) {
+    const root = el("div", "term-veil");
+    root.setAttribute("role", "status");
+    root.setAttribute("aria-live", "polite");
+    // Keep the keyboard in the terminal: Return / Escape answer a reconnect
+    // from there, and a restarting shell takes typing as soon as it's back.
+    root.addEventListener("mousedown", (e) => {
+      if (e.target.closest("button")) return;
+      e.preventDefault();
+      pane.term.focus();
+    });
+    const title = el("div", "term-veil-title");
+    const line = el("div", "term-veil-line");
+    const bar = el("span", "term-veil-fill");
+    line.append("[", bar, "]");
+    const status = el("div", "term-veil-status");
+    const detail = el("div", "term-veil-detail");
+    const actions = el("div", "term-veil-actions");
+    root.append(title, line, status, detail, actions);
+    pane.host.appendChild(root);
+    const show = () => {
+      root.classList.add("on");
+      pane.host.classList.add("veiled");
+    };
+    pane.veil = { root, title, bar, status, detail, actions, frame: 0, spec: null, show, shown: false };
+    if (spec.delay) pane.veil.showT = setTimeout(() => { pane.veil.shown = true; show(); }, spec.delay);
+    else {
+      pane.veil.shown = true;
+      show();
+    }
+    pane.veil.tick = setInterval(() => drawVeil(pane), VEIL_FRAME_MS);
+  } else if (!v.shown) {
+    // A reason that won't wait (a dropped link) overtakes a held-back one.
+    if (!spec.delay) {
+      clearTimeout(v.showT);
+      v.shown = true;
+      v.show();
+    }
+  }
+  const w = pane.veil;
+  if (w.spec !== spec) {
+    w.spec = spec;
+    w.title.textContent = spec.title ?? "";
+    w.detail.textContent = spec.detail ?? "";
+    w.detail.hidden = !spec.detail;
+    w.actions.replaceChildren(...(spec.actions ?? []).map((a) => {
+      const b = mkBtn(a.label, "term-veil-act", a.run);
+      b.disabled = !!a.off;
+      return b;
+    }));
+  }
+  drawVeil(pane);
+}
+
+/// One frame: the bar and the (possibly live) status line. Text only, and
+/// only what changed — the veil itself never re-lays out.
+function drawVeil(pane) {
+  const v = pane.veil;
+  if (!v?.spec) return;
+  const { spec } = v;
+  const still = reducedMotion();
+  if (!still) v.frame++;
+  const text = spec.at != null
+    ? barText(VEIL_CELLS, { fraction: countdownFraction(spec.from ?? spec.at, spec.at, Date.now()) })
+    // Reduced motion: the block parks in the middle instead of sweeping.
+    : barText(VEIL_CELLS, { frame: still ? Math.floor((VEIL_CELLS - 5) / 2) : v.frame });
+  if (v.bar.textContent !== text) v.bar.textContent = text;
+  const status = typeof spec.status === "function" ? spec.status() : spec.status ?? "";
+  if (v.status.textContent !== status) v.status.textContent = status;
+}
+
+/// Veil every pane of the workspace in front while its connection is
+/// replaced (reset.js reconnectWorkspace); returns the release. The panes'
+/// own restarts run underneath without swapping the words.
+export function veilWorkspace(title, status = "") {
+  const panes = tabs.flatMap((t) => [...t.panes.values()]);
+  for (const p of panes) setVeil(p, "workspace", { title, status });
+  return () => {
+    for (const p of panes) if (p.veils) setVeil(p, "workspace", null);
+  };
 }
 
 /// Every pane still waiting on a dead link, across the active and parked

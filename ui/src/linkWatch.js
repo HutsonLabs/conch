@@ -11,7 +11,7 @@
 // Pure: the attempt and the timers are injected, the phases go out through
 // onChange, and terminals.js does the drawing. Phases:
 //   live     — nothing to show
-//   waiting  — attempt `attempt` of `of` starts at `at` (ms epoch)
+//   waiting  — attempt `attempt` of `of` starts at `at`, counted from `from` (ms epochs)
 //   trying   — attempt in flight (`attempt` of `of`; 0 of 0 for a manual one)
 //   down     — gave up (`error`), or the user cancelled (`cancelled`)
 
@@ -51,7 +51,8 @@ export function createLinkWatch({
       return;
     }
     const ms = delays[n - 1];
-    set({ phase: "waiting", attempt: n, of: delays.length, at: now() + ms, error: error ?? null });
+    const from = now();
+    set({ phase: "waiting", attempt: n, of: delays.length, from, at: from + ms, error: error ?? null });
     timer = setTimer(() => {
       timer = null;
       run(n);
