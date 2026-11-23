@@ -171,6 +171,8 @@ enum Cmd {
 }
 
 fn main() -> ExitCode {
+    // `hut-server __disclaim <prog> …` (disclaim.rs): exec'd, never returns.
+    hut_server::disclaim::maybe_exec_trampoline();
     // Run through a link named `th`: the verbs are its.
     let mut argv = std::env::args_os();
     if argv.next().as_deref().map(std::path::Path::new).and_then(|p| p.file_name()) == Some("th".as_ref()) {

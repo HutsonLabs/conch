@@ -249,8 +249,7 @@ impl Ctl {
             argv.extend(["-c".into(), format!("{cmd}; exec \"${{SHELL:-/bin/sh}}\" -l")]);
         }
         let opts = SpawnOpts { pane: pane.clone(), cwd, env: Vec::new(), argv, cols: 80, rows: 24, buffer: None, linger: None };
-        let exe = exe_of(caller.pid).map_or_else(std::env::current_exe, Ok).map_err(|e| failed(e.to_string()))?;
-        let rec = holders::spawn_with(&exe, &self.holders, &opts)
+        let rec = holders::spawn(&self.holders, &opts, exe_of(caller.pid))
             .map_err(|e| failed(format!("starting pane {pane}'s holder: {e}")))?;
         self.copy_pane_project(&a.pane, &pane);
 

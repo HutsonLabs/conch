@@ -321,9 +321,63 @@ impl SpawnOpts {
     }
 }
 
-/// Start a holder from this very binary (`<current_exe> hold …`) in `dir`.
-pub fn spawn(dir: &HoldersDir, opts: &SpawnOpts) -> std::io::Result<HolderRecord> {
-    spawn_with(&std::env::current_exe()?, dir, opts)
+/// Start a holder for `opts` in `dir` from this server (term.rs, ctl.rs):
+/// from [`hold_exe`], through the [`crate::disclaim`] trampoline on a Mac.
+/// `fallback` is the binary to hold with when there is no signed holder,
+/// this one when None.
+pub fn spawn(dir: &HoldersDir, opts: &SpawnOpts, fallback: Option<PathBuf>) -> std::io::Result<HolderRecord> {
+    let me = std::env::current_exe();
+    let fallback = match fallback {
+        Some(f) => f,
+        None => me.as_ref().map_err(|e| std::io::Error::new(e.kind(), e.to_string()))?.clone(),
+    };
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
+    let exe = hold_exe(home.as_deref(), &fallback);
+    match me {
+        Ok(me) if cfg!(target_os = "macos") => {
+            let mut cmd = Command::new(me);
+            cmd.arg(crate::disclaim::ARG).arg(&exe).args(opts.args(dir));
+            match spawn_cmd(cmd, dir, opts) {
+                // This server's binary was pruned from under it: start the
+                // holder undisclaimed rather than not at all.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => spawn_with(&exe, dir, opts),
+                r => r,
+            }
+        }
+        _ => spawn_with(&exe, dir, opts),
+    }
+}
+
+/// Where term.hut on a Mac installs its Developer ID-signed holder
+/// (the app's holders.rs `signed_hold_bin`): one path for every version.
+pub fn signed_hold_bin(home: &Path) -> PathBuf {
+    home.join(".term-hut/bin/hold")
+}
+
+/// The binary to start holders from: on a Mac, the app's signed holder
+/// when it is there and is this server's version — the identity macOS
+/// keeps Local Network and Full Disk Access grants for, which this
+/// server's ad-hoc signed binary never keeps (disclaim.rs) — and
+/// `fallback` otherwise.
+pub fn hold_exe(home: Option<&Path>, fallback: &Path) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        if let Some(signed) = home.map(signed_hold_bin) {
+            if signed.is_file() && reports_version(&signed, env!("CARGO_PKG_VERSION")) {
+                return signed;
+            }
+        }
+    }
+    fallback.to_path_buf()
+}
+
+/// Whether `exe version` prints `want`.
+fn reports_version(exe: &Path, want: &str) -> bool {
+    Command::new(exe)
+        .arg("version")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == want)
 }
 
 /// Start `exe hold …` detached (stdio null; the holder makes its own
@@ -332,8 +386,15 @@ pub fn spawn(dir: &HoldersDir, opts: &SpawnOpts) -> std::io::Result<HolderRecord
 /// exits while we live leaves no zombie. A pane that already has a live
 /// holder is `AlreadyExists`.
 pub fn spawn_with(exe: &Path, dir: &HoldersDir, opts: &SpawnOpts) -> std::io::Result<HolderRecord> {
-    let mut child = Command::new(exe)
-        .args(opts.args(dir))
+    let mut cmd = Command::new(exe);
+    cmd.args(opts.args(dir));
+    spawn_cmd(cmd, dir, opts)
+}
+
+/// spawn_with for a prepared `cmd` that ends up as the holder in the same
+/// pid (a direct `hold`, or the disclaim trampoline that execs one).
+fn spawn_cmd(mut cmd: Command, dir: &HoldersDir, opts: &SpawnOpts) -> std::io::Result<HolderRecord> {
+    let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -373,6 +434,29 @@ pub fn spawn_with(exe: &Path, dir: &HoldersDir, opts: &SpawnOpts) -> std::io::Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn holders_start_from_the_signed_hold_only_when_it_is_this_version() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let fallback = Path::new("/usr/bin/false");
+        // No signed hold: the fallback.
+        assert_eq!(hold_exe(Some(home.path()), fallback), fallback);
+        let signed = signed_hold_bin(home.path());
+        std::fs::create_dir_all(signed.parent().unwrap()).unwrap();
+        let write = |version: &str| {
+            std::fs::write(&signed, format!("#!/bin/sh\necho {version}\n")).unwrap();
+            std::fs::set_permissions(&signed, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        // Another version's hold: the fallback.
+        write("0.0.1");
+        assert_eq!(hold_exe(Some(home.path()), fallback), fallback);
+        // This version's: the signed hold on a Mac, never elsewhere.
+        write(env!("CARGO_PKG_VERSION"));
+        let want = if cfg!(target_os = "macos") { signed.clone() } else { fallback.to_path_buf() };
+        assert_eq!(hold_exe(Some(home.path()), fallback), want);
+        assert_eq!(hold_exe(None, fallback), fallback);
+    }
 
     fn env(home: &str) -> PathEnv {
         PathEnv { home: home.into(), xdg_data_home: None, xdg_runtime_dir: None, uid: 501 }
