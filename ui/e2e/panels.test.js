@@ -384,4 +384,45 @@ describe.skipIf(!ready)("panels", () => {
       await ui.close();
     }
   }, T);
+
+  test("tabs are a fixed width; a full row scrolls sideways, shading the edges with more tabs", async () => {
+    const ui = await boot();
+    try {
+      await ui.page.click(".term-tab.shown .term-split");
+      for (let i = 0; i < 11; i++) await ui.page.keyboard.press("Meta+t");
+      expect(await ui.until(async () => (await ui.panels())[0].tabs.length === 12)).toBe(true);
+      const strip = () => ui.page.evaluate(() => {
+        const s = document.querySelector(".panel .pane-tabs");
+        const b = s.getBoundingClientRect();
+        const tabs = [...s.querySelectorAll(".pane-tab")];
+        const a = s.querySelector(".pane-tab.active").getBoundingClientRect();
+        return {
+          widths: [...new Set(tabs.map((t) => Math.round(t.getBoundingClientRect().width)))],
+          over: s.scrollWidth > s.clientWidth, scroll: s.scrollLeft,
+          left: s.classList.contains("more-left"), right: s.classList.contains("more-right"),
+          activeIn: a.left >= b.left - 1 && a.right <= b.right + 1,
+          bar: s.offsetHeight - s.clientHeight,
+        };
+      });
+      // Every tab the same width, the row overflows with no scrollbar, and
+      // the newest (front, last) tab has been scrolled into view.
+      let st = await strip();
+      expect(st.widths.length).toBe(1);
+      expect(st.over).toBe(true);
+      expect(st.bar).toBe(0);
+      expect(st.activeIn).toBe(true);
+      expect(await ui.until(async () => { const s = await strip(); return s.left && !s.right; })).toBe(true);
+      // ⌘1 fronts the first tab: back to the start, shade on the right only.
+      await ui.page.keyboard.press("Meta+1");
+      expect(await ui.until(async () => { const s = await strip(); return s.scroll === 0 && !s.left && s.right; })).toBe(true);
+      // A vertical wheel over the row scrolls it sideways.
+      const box = await ui.page.locator(".panel .pane-tabs").first().boundingBox();
+      await ui.page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await ui.page.mouse.wheel(0, 120);
+      expect(await ui.until(async () => { const s = await strip(); return s.scroll > 0 && s.left; })).toBe(true);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
 });

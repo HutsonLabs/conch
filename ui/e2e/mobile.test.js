@@ -908,7 +908,10 @@ describe.skipIf(!ready)("iPad", () => {
       await ui.page.waitForSelector("#path-menu.open");
       expect(await ui.page.$("#path-menu .anchor-none")).toBeNull();
       expect(await texts(ui, "#path-menu .anchor-add")).toEqual(["+ Open folder on studio…"]);
-      await ui.page.keyboard.press("Escape");
+      // Escape with focus still on the crumb leaves this menu open, so close
+      // it the way it opened — it would otherwise sit over the first tab.
+      await ui.page.click("#status-path");
+      await ui.page.waitForSelector("#path-menu:not(.open)");
       // ⌘P: server projects only, then adding one.
       const picker = await ui.page.evaluate(async () =>
         (await import("/src/anchors.js")).projectPickerRows("").rows.map((r) => r.title));

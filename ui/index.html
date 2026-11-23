@@ -2701,7 +2701,25 @@
          to a cap rather than splitting the whole row, so one tab doesn't read
          as a header-wide bar. */
       .panel .pane-tabs[data-count="1"] { display: flex; }
-      .panel .pane-tab { flex: 0 1 11rem; min-width: 3.5rem; }
+      /* Every tab is the same fixed width. When they outrun the row the strip
+         scrolls sideways — wheel, trackpad, or the active tab pulled into
+         view (tabstrip.js) — with no scrollbar; a soft shade laps over the
+         edge that has more tabs behind it (.more-left / .more-right). The
+         shades are sticky flex items whose negative margins cancel their
+         own width and the gap, so they take no room in the row. */
+      .panel .pane-tabs { --tab-gap: 0.1875rem; --tab-shade: 0.875rem;
+        overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
+        overscroll-behavior-x: contain; }
+      .panel .pane-tabs::-webkit-scrollbar { display: none; }
+      .panel .pane-tabs::before, .panel .pane-tabs::after { content: ""; flex: none;
+        position: sticky; z-index: 1; align-self: stretch; width: var(--tab-shade);
+        pointer-events: none; opacity: 0; transition: opacity 0.15s ease; }
+      .panel .pane-tabs::before { left: 0; margin-right: calc(-1 * (var(--tab-shade) + var(--tab-gap)));
+        background: linear-gradient(to right, color-mix(in srgb, var(--glass-shade) 38%, transparent), transparent); }
+      .panel .pane-tabs::after { right: 0; margin-left: calc(-1 * (var(--tab-shade) + var(--tab-gap)));
+        background: linear-gradient(to left, color-mix(in srgb, var(--glass-shade) 38%, transparent), transparent); }
+      .panel .pane-tabs.more-left::before, .panel .pane-tabs.more-right::after { opacity: 1; }
+      .panel .pane-tab { flex: none; width: 11rem; min-width: 0; }
       .pane-tab .tab-ic { flex: none; display: flex; width: 0.8125rem; height: 0.8125rem;
         margin-right: 0.0625rem; }
       .pane-tab .tab-ic[hidden] { display: none; }
@@ -2723,14 +2741,14 @@
          first line) — on the body, which panels.js measures to lay the
          shell and the editor over, so both start that far down. */
       html:not(.mobile) .panel > .panel-body { margin-top: 0.5rem; }
-      html:not(.mobile) .panel-header .pane-tabs { align-items: center; gap: 0.125rem; }
-      html:not(.mobile) .panel .pane-tab { flex: 0 1 auto; min-width: 3.5rem; max-width: 12rem;
+      html:not(.mobile) .panel-header .pane-tabs { align-items: center; gap: 0.125rem; --tab-gap: 0.125rem; }
+      html:not(.mobile) .panel .pane-tab { flex: none; width: 11rem;
         height: 1.625rem; margin-right: 0.125rem; box-sizing: border-box; gap: 0.5rem; padding: 0 0.5rem 0 0.625rem;
         border-radius: var(--r-tabs); font-size: var(--font-size-tabs);
         color: var(--ctp-overlay2); }
       html:not(.mobile) .panel .pane-tab:hover { color: var(--text); }
       html:not(.mobile) .panel .pane-tab.active { background: var(--surface); color: var(--text); }
-      html:not(.mobile) .panel .pane-tab .tab-name { flex: 0 1 auto; }
+      html:not(.mobile) .panel .pane-tab .tab-name { flex: 1 1 auto; }
       html:not(.mobile) .panel .pane-tab .tab-gstat { width: auto; min-width: 0.5rem; }
       html:not(.mobile) .panel .pane-tab .tab-x { opacity: 0.5; }
       html:not(.mobile) .panel .pane-tab:hover .tab-x { opacity: 0.8; }

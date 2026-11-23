@@ -7,7 +7,9 @@
 //
 // Tabs split the panel's width evenly (flex: 1 1 0) rather than sizing to their
 // labels, so the row reads as one control and a tab never wanders under the
-// grip. Owners hand over a plain list of {id, title, subtitle?, dirty?,
+// grip. In a panel every tab is one fixed width instead, and a strip with more
+// tabs than fit scrolls sideways (no scrollbar) with a shade over each edge
+// that has tabs beyond it. Owners hand over a plain list of {id, title, subtitle?, dirty?,
 // conflict?, rang?, closable?, gstat?, icon?, iconColor?} and the strip diffs it
 // against what's on screen. `icon` is an SVG string worn left of the label —
 // the panels' mixed strips (panels.js) use it to tell a shell from a file from
@@ -52,6 +54,19 @@ export class TabStrip {
     this.el = el("div", "pane-tabs");
     this.el.setAttribute("role", "tablist");
     this.el.addEventListener("keydown", (e) => this.onKey(e));
+    // Overflow: tabs are a fixed width (index.html), so a full strip scrolls
+    // sideways with its scrollbar hidden. A plain mouse wheel only says "up /
+    // down", so turn that into sideways travel; trackpads already send dx.
+    this.el.addEventListener("scroll", () => this.shade(), { passive: true });
+    this.el.addEventListener("wheel", (e) => {
+      if (e.ctrlKey || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;
+      if (this.el.scrollWidth <= this.el.clientWidth) return;
+      this.el.scrollLeft += e.deltaY;
+      e.preventDefault();
+    }, { passive: false });
+    if (typeof ResizeObserver === "function")
+      new ResizeObserver(() => this.shade()).observe(this.el);
+    this.activeId = null;
     const pane = document.getElementById(paneId);
     if (mount) mount.parent.insertBefore(this.el, mount.before ?? null);
     else pane.insertBefore(this.el, pane.querySelector(".pane-header").nextSibling);
@@ -156,7 +171,34 @@ export class TabStrip {
     }
     // One tab needs no strip; the pane header already names it.
     this.el.dataset.count = tabs.length;
+    // A newly fronted tab is pulled into view; a title tick leaves the
+    // scroll where the user put it.
+    if (activeId !== this.activeId) {
+      this.activeId = activeId;
+      this.reveal(this.els.get(activeId)?.row);
+    }
+    this.shade();
     for (const fn of watchers) fn(this, tabs, activeId);
+  }
+
+  /// Scroll the strip just far enough that `row` is wholly visible, clear
+  /// of the edge shades.
+  reveal(row) {
+    if (!row || this.el.scrollWidth <= this.el.clientWidth) return;
+    const pad = 16; // the shade's width, so the tab doesn't sit under it
+    const r = row.getBoundingClientRect(), b = this.el.getBoundingClientRect();
+    const left = r.left - b.left + this.el.scrollLeft;
+    const right = left + r.width;
+    if (left - pad < this.el.scrollLeft) this.el.scrollLeft = Math.max(0, left - pad);
+    else if (right + pad > this.el.scrollLeft + this.el.clientWidth)
+      this.el.scrollLeft = right + pad - this.el.clientWidth;
+  }
+
+  /// Shade whichever edge has tabs scrolled out past it.
+  shade() {
+    const { scrollLeft, scrollWidth, clientWidth } = this.el;
+    this.el.classList.toggle("more-left", scrollLeft > 1);
+    this.el.classList.toggle("more-right", scrollLeft + clientWidth < scrollWidth - 1);
   }
 
   make(id) {
