@@ -40,8 +40,6 @@
 #     to the public mirror HutsonLabs/termhut.hutsonlabs.com.
 name: nightly
 on:
-  schedule:
-    - cron: '0 7 * * *'
   workflow_dispatch:
 
 concurrency:

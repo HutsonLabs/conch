@@ -46,8 +46,6 @@
 # anything.
 name: nightly
 on:
-  schedule:
-    - cron: '0 7 * * *'
   workflow_dispatch:
     inputs:
       dry_run:
