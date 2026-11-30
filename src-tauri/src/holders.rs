@@ -578,6 +578,58 @@ fn kill_in(dir: &HoldersDir, panes_base: Option<&Path>, sessions: &[String]) -> 
     Ok(())
 }
 
+// --- After an update ------------------------------------------------------------
+
+/// How long after launch the sweep waits, so the panes of every window the
+/// app reopens have reattached first: a holder a tab is about to show must
+/// not read as detached.
+const STALE_SWEEP_DELAY: Duration = Duration::from_secs(90);
+
+/// The shells a holder's foreground can name while it sits at its prompt
+/// (shellSessions.js's SHELLS, the same idle rule the Shell sessions panel uses).
+const SHELLS: &[&str] = &["sh", "bash", "zsh", "fish", "dash", "ksh", "mksh", "tcsh", "csh", "nu", "pwsh", "elvish", "xonsh"];
+
+/// After an update, the previous version's holders keep their shells
+/// running, as they should, but the ones nobody shows and that are only
+/// sitting at a prompt are dead weight: an old binary per shell, forever.
+/// Shortly after launch, stop those. A shell that is running something
+/// (an agent, a build, an editor) or is open in a tab is left alone,
+/// whatever version holds it.
+pub(crate) fn sweep_stale_after_update() {
+    std::thread::spawn(|| {
+        std::thread::sleep(STALE_SWEEP_DELAY);
+        let dir = hut_server::holders::holders_dir();
+        let Ok(recs) = our_holders(&dir) else { return };
+        let stale = stale_holders(&recs, env!("CARGO_PKG_VERSION"));
+        if !stale.is_empty() {
+            eprintln!("holders: stopping {} idle holder(s) from older versions: {}", stale.len(), stale.join(", "));
+            let _ = kill_in(&dir, panes_dir().as_deref(), &stale);
+        }
+    });
+}
+
+/// The panes among `recs` held by a version older than `current`, with no
+/// client attached and a shell at its prompt in the foreground.
+fn stale_holders(recs: &[HolderRecord], current: &str) -> Vec<String> {
+    let Some(current) = numeric_version(current) else { return Vec::new() };
+    recs.iter()
+        .filter(|r| r.attached == 0)
+        .filter(|r| numeric_version(&r.version).is_some_and(|v| v < current))
+        .filter(|r| r.foreground.as_deref().is_some_and(at_prompt))
+        .map(|r| r.pane.clone())
+        .collect()
+}
+
+fn at_prompt(foreground: &str) -> bool {
+    let name = foreground.trim_start_matches('-').rsplit('/').next().unwrap_or("");
+    SHELLS.contains(&name)
+}
+
+/// `26.11.15` → `[26, 11, 15]`; None unless every part is a number.
+fn numeric_version(v: &str) -> Option<Vec<u64>> {
+    v.split('.').map(|p| p.parse().ok()).collect()
+}
+
 // --- Reading a screen -----------------------------------------------------------
 
 /// `pane`'s screen as text, and `history` lines above it, from its holder's
@@ -1729,5 +1781,29 @@ mod tests {
         kill_in(&dir, None, &["hut_latest".into()]).unwrap();
         until("the holder to exit", || unsafe { libc::kill(rec.pid as libc::pid_t, 0) } != 0);
         reap.0.clear();
+    }
+
+    #[test]
+    fn stale_holders_are_old_detached_and_at_a_prompt() {
+        let base = |pane: &str, version: &str, attached: u32, fg: Option<&str>| {
+            let mut r: HolderRecord = serde_json::from_value(serde_json::json!({
+                "pane": pane, "pid": 1, "shell_pid": 2, "version": version, "cwd": "/",
+                "cmd": ["/bin/zsh", "-l"], "started": 0, "socket": "/nonexistent.sock",
+            }))
+            .unwrap();
+            r.attached = attached;
+            r.foreground = fg.map(str::to_string);
+            r
+        };
+        let recs = vec![
+            base("old_idle", "26.11.14", 0, Some("-zsh")),
+            base("old_attached", "26.11.14", 1, Some("zsh")),
+            base("old_busy", "26.11.14", 0, Some("claude")),
+            base("old_unknown", "26.11.14", 0, None),
+            base("current_idle", "26.11.15", 0, Some("zsh")),
+            base("newer_idle", "26.12.1", 0, Some("bash")),
+        ];
+        assert_eq!(stale_holders(&recs, "26.11.15"), vec!["old_idle".to_string()]);
+        assert!(stale_holders(&recs, "dev").is_empty());
     }
 }

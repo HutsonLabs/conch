@@ -165,7 +165,7 @@ pub fn run(args: RunArgs) -> ExitCode {
     // The lock comes first: a second daemon must leave everything, the log
     // included, untouched.
     // Before anything that may fail for want of descriptors.
-    raise_fd_limit();
+    hut_core::rlimit::raise_fd_limit();
     let faults = Faults::from_env();
     // Held for the daemon's life; dropping it releases the lock.
     let _pid_lock = match PidLock::acquire(&args.pid_file) {
@@ -328,27 +328,6 @@ fn run_contained(cmd: &str, handler: impl FnOnce() -> Payload) -> Payload {
             .with_detail(format!("{cmd}: the server hit a bug running this command: {message}"));
         Payload::Error(error_payload(&error))
     })
-}
-
-/// Raise the soft limit on open files to the hard one. macOS hosts start
-/// at 256, and every proxy waiting to pair, every watch and language server
-/// takes descriptors; running out costs a reconnect at best. macOS refuses
-/// a soft limit past `kern.maxfilesperproc` even when the hard one is
-/// unlimited, so smaller steps are tried after it.
-fn raise_fd_limit() {
-    let mut rl = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut rl) } != 0 {
-        return;
-    }
-    for target in [rl.rlim_max, 1 << 20, 1 << 16, 10240] {
-        if target <= rl.rlim_cur || target > rl.rlim_max {
-            continue;
-        }
-        let raised = libc::rlimit { rlim_cur: target, rlim_max: rl.rlim_max };
-        if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raised) } == 0 {
-            return;
-        }
-    }
 }
 
 /// On a clean exit, remove the pid file and sockets, but only while the pid

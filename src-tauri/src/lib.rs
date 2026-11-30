@@ -2828,6 +2828,10 @@ pub fn run() {
     // first: everything below is dead weight on a path that runs per pane,
     // and cli::parse would read `__disclaim` as a file to open.
     disclaim::maybe_exec_trampoline();
+    // macOS launches GUI apps at 256 open files; every pane, language server
+    // and watch spends some, so a few open projects ran the app out ("too
+    // many open files"). Before anything else opens a descriptor.
+    hut_core::rlimit::raise_fd_limit();
     // Claude Code's PermissionRequest hook (notch.rs), through
     // ~/.term-hut/bin/hut-hook: as short-lived as the trampoline, and no
     // more of the app than hut_core::notch.
@@ -2999,6 +3003,10 @@ pub fn run() {
         .setup(move |app| {
             #[cfg(desktop)]
             cli::ensure_cli_symlink();
+            // An update leaves the previous version's idle, detached
+            // holders behind; stop them once the windows have reattached.
+            #[cfg(desktop)]
+            holders::sweep_stale_after_update();
             // ~/.term.hut's leftovers, moved under ~/.hutsonlabs/term.hut.
             #[cfg(desktop)]
             if let Some(home) = std::env::var_os("HOME") {
