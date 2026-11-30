@@ -27,6 +27,7 @@ pub mod attach;
 pub mod attempt;
 pub mod ctl;
 pub mod daemon;
+pub mod disclaim;
 pub mod handlers;
 pub mod hold;
 pub mod holders;

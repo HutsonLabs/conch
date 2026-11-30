@@ -181,7 +181,7 @@ impl Terms {
             buffer: None,
             linger: None,
         };
-        match holders::spawn(&self.dir, &opts) {
+        match holders::spawn(&self.dir, &opts, None) {
             Ok(_) => Ok(json!({})),
             // Another holder already has the pane: as good as started.
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(json!({})),
