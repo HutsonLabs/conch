@@ -345,6 +345,17 @@ export function newShellInFocused() {
   newShellIn(i);
 }
 
+/// ⌘⇧T: a new shell in a panel of its own — the next free slot, or the
+/// focused panel when every slot is taken. False when it had to fall back.
+export function newShellInNewPanel() {
+  if (enabled && panels.length < panelLimit()) {
+    newShellIn("new");
+    return true;
+  }
+  newShellInFocused();
+  return false;
+}
+
 function newShellIn(index) {
   pending = { owner: "term", index, at: Date.now() };
   if (!engineOn("term")) window.dispatchEvent(new CustomEvent("show-panel", { detail: "terminal" }));

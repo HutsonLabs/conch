@@ -33,6 +33,7 @@ import {
 } from "./terminals.js";
 import { initTitlebar } from "./titlebar.js";
 import { initTopbar } from "./topbar.js";
+import { toast } from "./toast.js";
 import { initNotifications } from "./notifyUi.js";
 import { initUpdate } from "./update.js";
 import { initIde } from "./ide.js";
@@ -40,7 +41,7 @@ import { initOpenWith } from "./openWith.js";
 import { initSpacesLink } from "./spacesLinkUi.js";
 import { initLayout, applyLayout, paneOrder } from "./layout.js";
 import {
-  initPanels, panelsEnabled, enginesChanged, showKind, focusedKind, newShellInFocused,
+  initPanels, panelsEnabled, enginesChanged, showKind, focusedKind, newShellInFocused, newShellInNewPanel,
   closeFocusedTab, cycleFocusedTab, selectFocusedTab, cyclePanelFocus, moveFocusedTab,
 } from "./panels.js";
 import { initStartScreen, focusStartScreen } from "./startScreen.js";
@@ -549,6 +550,12 @@ async function bootstrap() {
       toggleBroadcast();
     },
     newTab: () => tabAction("open"),
+    // ⌘⇧T — a new shell in a panel of its own (panels.js). Without panels
+    // (or with nothing open) it is ⌘T. Says so when every slot is taken.
+    newPanel: () => {
+      if (!panelsEnabled() || !openPanels().length) return tabAction("open");
+      if (!newShellInNewPanel()) toast("Every panel slot is taken — the shell opened in this panel");
+    },
     // ⌘\ — the focused tab into a new panel (panels.js).
     moveTabToPanel: () => moveFocusedTab(),
     closeTab: () => tabAction("close"),

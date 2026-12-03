@@ -2061,6 +2061,7 @@ fn install_menu(app: &tauri::App) -> tauri::Result<()> {
         .item(&item("new-file", "New File", "CmdOrCtrl+N")?)
         .item(&item("new-folder", "New Folder", "Alt+CmdOrCtrl+N")?)
         .item(&item("new-tab", "New Tab", "CmdOrCtrl+T")?)
+        .item(&item("new-panel", "New Panel", "Shift+CmdOrCtrl+T")?)
         .item(&item("new-agent", "New Agent…", "Shift+CmdOrCtrl+N")?)
         .item(&item("new-window", "New Window", "Alt+Shift+CmdOrCtrl+N")?)
         .separator()
@@ -2078,8 +2079,14 @@ fn install_menu(app: &tauri::App) -> tauri::Result<()> {
         .minimize()
         .fullscreen()
         .build()?;
+    // Help: the two ways to find a shortcut — the ⌘⇧/ sheet and the ⌘⇧P
+    // palette (keys.js KEYMAP rows "cheat-sheet" / "command-palette").
+    let help_menu = SubmenuBuilder::new(app, "Help")
+        .item(&item("cheat-sheet", "Keyboard Shortcuts", "Shift+CmdOrCtrl+Slash")?)
+        .item(&item("command-palette", "Command Palette…", "Shift+CmdOrCtrl+P")?)
+        .build()?;
     let menu = MenuBuilder::new(app)
-        .items(&[&app_menu, &file_menu, &edit_menu, &window_menu])
+        .items(&[&app_menu, &file_menu, &edit_menu, &window_menu, &help_menu])
         .build()?;
     app.set_menu(menu)?;
     app.on_menu_event(|app, event| {

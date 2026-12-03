@@ -670,6 +670,17 @@
       html:not(.mobile) body[data-topbar="auto"][data-tb-show] #titlebar { opacity: 1; translate: none;
         pointer-events: auto; }
       html:not(.mobile) body[data-topbar="auto"][data-tb-show] #titlebar > * { pointer-events: auto; }
+      /* Dropped in over the content, the bar brings its own ground: a strip
+         of the sidebar's glass from window edge to edge (past the bar's
+         --sb-gap insets; the open sidebar sits above it), a hairline under
+         it and the peek's cast shadow below. It rides the bar's fade and
+         slide, and goes opaque with every other glass surface. */
+      html:not(.mobile) body[data-topbar="auto"] #titlebar::before { content: ""; position: absolute;
+        z-index: -1; top: 0; bottom: 0; left: calc(-1 * var(--sb-gap)); right: calc(-1 * var(--sb-gap));
+        pointer-events: none; background: var(--glass-bg);
+        -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter);
+        box-shadow: inset 0 -1px 0 var(--glass-edge),
+          0 0.5rem 1.5rem color-mix(in srgb, var(--glass-shade) 30%, transparent); }
       html:not(.mobile) body[data-topbar="auto"]:not([data-tb-show]):not([data-files="on"]):not([data-peek])
         :is(#sb-lead, #win-controls-left) { opacity: 0; pointer-events: none; }
       html:not(.mobile) #win-controls-left { transition: opacity 0.18s ease; }
@@ -1216,7 +1227,13 @@
          are generated from the same keymap that dispatches them. Two columns:
          the chord in mono so the glyphs line up down the page, the description
          in the UI face. */
-      .keys-modal { width: 28.75rem; }
+      .keys-modal { width: 30rem; display: flex; flex-direction: column; overflow: hidden; }
+      /* The filter stays put; the rows scroll under it. */
+      .keys-filter.settings-input { width: 100%; box-sizing: border-box; margin-bottom: 0.625rem; }
+      .keys-list { flex: 1; min-height: 0; overflow-y: auto; }
+      .keys-empty { color: var(--subtext); font-size: 0.75rem; padding: 0.5rem 0; }
+      .keys-foot { color: var(--subtext); font-size: 0.6875rem; margin-top: 0.625rem;
+        padding-top: 0.5rem; border-top: 1px solid var(--border); }
       .keys-section { color: var(--subtext); font-size: 0.625rem; text-transform: uppercase;
         letter-spacing: 0.5px; margin: 0.75rem 0 0.25rem; }
       .keys-section:first-of-type { margin-top: 0; }

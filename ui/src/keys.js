@@ -22,8 +22,8 @@ import { saveActiveFile } from "./editor.js";
 import { toggleFileHistory } from "./localHistoryUi.js";
 import { openAbout } from "./about.js";
 import { invoke, listen, forThisWindow, inApp } from "./tauri.js";
-import { hasConfigFile } from "./platform.js";
-import { actionsOf, resolveBindings, eventChord, effectiveKeys } from "./keybinds.js";
+import { hasConfigFile, isMobile } from "./platform.js";
+import { actionsOf, resolveBindings, eventChord, effectiveKeys, parseChord, rowChords } from "./keybinds.js";
 import { keybindLines, onKeybinds } from "./configSync.js";
 import { toast } from "./toast.js";
 import { toggleNotifications, clearNotifications, toggleDoNotDisturb } from "./notifyUi.js";
@@ -148,6 +148,13 @@ export const KEYMAP = [
       { keys: "⌘⌥← ⌘⌥→", label: "Previous / next open pane" },
       { keys: "⌘B", label: "Toggle the file sidebar", on: ["b"],
         run: () => document.getElementById("files-toggle").click() },
+      // The top bar's pin (topbar.js, Settings ▸ Appearance ▸ Layout): ⌘B's
+      // neighbour, as VS Code's ⌥⌘B is its other bar. ⌥ is Meta in the
+      // terminal, but never with ⌘ held; nothing in the editor binds it.
+      // `direct`: onKey takes it ahead of its ⌥ bail. The phone and the iPad
+      // have no top bar to hide.
+      { keys: "⌥⌘B", label: "Toggle the top bar — pinned, or hidden until the pointer reaches the top edge",
+        action: "toggle-top-bar", direct: true, hide: () => isMobile, run: () => toggleTopbar() },
       { keys: "⌘P", label: "Switch project", on: ["p"], menu: "switch-project", run: () => openProjectPicker() },
       { keys: "⌘O", label: "Quick open a file", on: ["o"], menu: "quick-open", run: () => api.quickOpen() },
       // Bound on the capital, like ⌘⇧F below — and, VS Code's other spelling
@@ -156,7 +163,7 @@ export const KEYMAP = [
       // teaches the shortcuts has to sit on the one shortcut people already
       // know, from every panel.
       { keys: "⌘⇧P F1", label: "Command palette — every command, with its key", on: ["P"],
-        run: () => openCommandPalette() },
+        menu: "command-palette", run: () => openCommandPalette() },
       // The agent change review (agentReviewUi.js, #3): the workspace's
       // agent's changes, per turn and per hunk, to keep, stage or undo; the
       // same chord closes it. The mockup's ⌘⇧R is Reconnect's (Recovery,
@@ -213,7 +220,8 @@ export const KEYMAP = [
       // the editor needs for toggle-comment (editorKeymap.js): a global,
       // unguarded ⌘/ stole the one chord every code editor shares.
       // Named for the config file; the sheet's own close key looks it up.
-      { keys: "⌘⇧/", label: "This cheat sheet", on: ["?"], action: "cheat-sheet", run: () => toggleCheatSheet() },
+      { keys: "⌘⇧/", label: "This cheat sheet", on: ["?"], action: "cheat-sheet", menu: "cheat-sheet",
+        run: () => toggleCheatSheet() },
       // The titlebar's More… menu was its pointer way in; off macOS (no app
       // menu) the palette is now.
       { keys: "", label: "About term.hut", run: () => openAbout() },
@@ -390,6 +398,10 @@ export const KEYMAP = [
       // ⌘W belongs to the native Window menu (close the window), so the tab
       // close is the shifted one.
       { keys: "⌘T", label: "New shell / file / agent", on: ["t"], menu: "new-tab", run: () => api.newTab() },
+      // ⌘T's shifted twin: the same new shell, in a panel of its own (the
+      // focused one when all four slots are full). Bound on the capital like
+      // ⌘⇧F; nothing in the editor or the menu bar has it.
+      { keys: "⌘⇧T", label: "New shell in a new panel", on: ["T"], menu: "new-panel", run: () => api.newPanel() },
       { keys: "⌘⇧W", label: "Close the tab", on: ["W"], menu: "close-tab", run: () => api.closeTab() },
       { keys: "⌃⇥ ⌃⇧⇥", label: "Next / previous tab" },
       // On the start screen, with no tab to jump to, ⌘1 / ⌘2 still bring
@@ -515,6 +527,17 @@ const FILE_CHORDS = {
   "⌃⌘KeyO": "connect-server",
 };
 
+/// ⌥⌘B: pin the top bar, or unpin it (topbar.js hides it at once). Unpinned,
+/// the toast says how to get it back — the bar it would have said it in is gone.
+function toggleTopbar() {
+  const pinned = !settings().topbarPinned;
+  setSettings({ topbarPinned: pinned });
+  if (pinned) return;
+  const row = KEYMAP.flatMap((s) => s.items).find((it) => it.action === "toggle-top-bar");
+  const keys = keysOf(row);
+  toast(`Top bar hidden — point at the window's top edge${keys ? `, or ${keys} to pin it` : ""}`);
+}
+
 /// Another window onto this backend. In the app, a native window (main.rs
 /// open_window — the menu item calls that directly, so this is the served
 /// fallback's path and the palette's). In a served page, another tab of it
@@ -543,15 +566,51 @@ function openCheatSheet() {
   const panel = div("modal keys-modal");
   panel.tabIndex = -1;
   panel.appendChild(el("h2", "modal-title", "Keyboard shortcuts"));
+  // A filter over the label, the chord and the section: "tab", "panel",
+  // "⌘⇧" or "cmd+shift+t" all narrow it.
+  const filter = el("input", "settings-input keys-filter");
+  filter.type = "search";
+  filter.placeholder = "Filter — an action or a chord";
+  filter.spellcheck = false;
+  filter.setAttribute("aria-label", "Filter shortcuts");
+  const list = div("keys-list");
+  const empty = div("keys-empty", "No shortcut matches.");
+  panel.append(filter, list, empty);
+  const groups = [];
   for (const section of KEYMAP) {
-    panel.appendChild(div("keys-section", section.title));
+    const head = div("keys-section", section.title);
+    const rows = [];
     for (const it of section.items) {
-      if (!it.keys) continue; // palette-only: nothing to learn here
+      if (!it.keys || it.hide?.()) continue; // palette-only: nothing to learn here
+      const keys = keysOf(it);
+      if (!keys) continue;
       const row = div("keys-row");
-      row.append(div("keys-combo", keysOf(it)), div("keys-label", it.label));
-      panel.appendChild(row);
+      row.append(div("keys-combo", keys), div("keys-label", resolveLabel(it.label)));
+      rows.push({ row, text: `${section.title} ${resolveLabel(it.label)} ${keys}`.toLowerCase(), chords: rowChords(keys).chords });
     }
+    if (!rows.length) continue;
+    list.append(head, ...rows.map((r) => r.row));
+    groups.push({ head, rows });
   }
+  const applyFilter = () => {
+    const q = filter.value.trim().toLowerCase();
+    const chord = parseChord(q);
+    let any = false;
+    for (const { head, rows } of groups) {
+      let shown = 0;
+      for (const r of rows) {
+        const hit = !q || r.text.includes(q) || (!!chord && r.chords.includes(chord));
+        r.row.hidden = !hit;
+        if (hit) shown++;
+      }
+      head.hidden = !shown;
+      any ||= shown > 0;
+    }
+    empty.hidden = any;
+  };
+  filter.addEventListener("input", applyFilter);
+  applyFilter();
+  panel.appendChild(div("keys-foot", "Rebind any of these in Settings ▸ Key Bindings · ⌘⇧P runs every command by name"));
   overlay.appendChild(panel);
 
   const onSheetKey = (e) => {
@@ -573,8 +632,10 @@ function openCheatSheet() {
   document.addEventListener("keydown", onSheetKey, true);
   document.body.appendChild(overlay);
   release = asDialog(overlay, panel);
-  panel.focus();
+  filter.focus();
 }
+
+const resolveLabel = (l) => (typeof l === "function" ? l() : l);
 
 const toggleCheatSheet = () => (closeSheet ? closeSheet() : openCheatSheet());
 
@@ -650,10 +711,24 @@ function rebound(e, chord) {
   return false;
 }
 
+/// The rows marked `direct` (an ⌥ or ⌃ chord with ⌘ — onKey's bails below
+/// would drop it) run straight off their chord, matched on e.code like
+/// FILE_CHORDS. True when it ran one.
+function direct(e, chord) {
+  const id = bindings().byChord.get(chord);
+  const row = id && BY_ID.get(id).row;
+  if (!row?.direct || row.hide?.() || (row.guard && !row.guard(e))) return false;
+  e.preventDefault();
+  e.stopPropagation();
+  runEntry(row, e);
+  return true;
+}
+
 function onKey(e) {
   if (modalOpen()) return;
   const pressed = eventChord(e);
   if (pressed && rebound(e, pressed)) return;
+  if (pressed && direct(e, pressed)) return;
   // ⌘ only, never ⌃: Ctrl-B / Ctrl-K / Ctrl-P are readline bindings the
   // terminal must keep receiving.
   const mod = e.metaKey && !e.ctrlKey;

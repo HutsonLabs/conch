@@ -94,6 +94,39 @@ describe.skipIf(!ready)("layout", () => {
     }
   }, T);
 
+  test("⌥⌘B pins and unpins the bar, ⌘⇧T opens a shell in a new panel, and the sheet filters", async () => {
+    const ui = await boot({ fresh: true });
+    try {
+      await ui.page.keyboard.press("Alt+Meta+KeyB");
+      expect(await ui.attr("data-topbar")).toBe("pinned");
+      await ui.page.keyboard.press("Alt+Meta+KeyB");
+      expect(await ui.attr("data-topbar")).toBe("auto");
+      expect(await ui.page.evaluate(async () => (await import("/src/settings.js")).getSetting("topbarPinned"))).toBe(false);
+
+      const panels = () => ui.page.evaluate(() => document.querySelectorAll(".panel:not([hidden])").length);
+      expect(await panels()).toBe(1);
+      await ui.page.keyboard.press("Meta+Shift+KeyT");
+      await ui.page.waitForFunction(() => document.querySelectorAll(".panel:not([hidden])").length === 2);
+      expect(await ui.page.$$eval(".panel:not([hidden]) .pane-tab[data-tab^='term:']", (t) => t.length)).toBe(2);
+
+      await ui.page.keyboard.press("Meta+Shift+Slash");
+      await ui.page.waitForSelector(".keys-modal .keys-filter:focus");
+      const visible = () => ui.page.$$eval(".keys-row:not([hidden]) .keys-label", (r) => r.map((e) => e.textContent));
+      const all = (await visible()).length;
+      await ui.page.keyboard.type("top bar");
+      expect((await visible()).some((l) => l.startsWith("Toggle the top bar"))).toBe(true);
+      expect((await visible()).length).toBeLessThan(all);
+      // A chord typed out finds its row, whatever order the modifiers come in.
+      await ui.page.fill(".keys-filter", "shift+cmd+t");
+      expect(await visible()).toEqual(["New shell in a new panel"]);
+      await ui.page.keyboard.press("Escape");
+      expect(await ui.page.$(".keys-modal")).toBe(null);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("an install from before the layout settings keeps its chrome", async () => {
     const ui = await boot({ fresh: true, query: "" });
     try {
