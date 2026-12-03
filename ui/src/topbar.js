@@ -1,0 +1,168 @@
+// The top bar's pin and reveal (Settings ▸ Appearance ▸ Layout).
+//
+// Pinned, the bar holds its row above the panels as it always has. Unpinned
+// (a new install's default) the panels take the window's top and the bar
+// waits off screen: the pointer in the window's top EDGE px drops it in over
+// the content — crumbs, bell, search and settings, and the window's controls
+// (the macOS traffic lights through `window_buttons`, our own buttons off
+// macOS in CSS) — and it leaves again a moment after the pointer moves off
+// it. An open titlebar menu or keyboard focus inside the bar holds it out.
+//
+// The bar's contents (crumbs, bell, tools) and the single-tab row are plain
+// body attributes index.html keys off; this paints them from the settings.
+import { getSetting, onSettingsChange } from "./settings.js";
+import { invoke } from "./tauri.js";
+
+/// The reveal zone: the window's top this many px.
+export const EDGE = 10;
+/// How long the bar stays after the pointer leaves it, ms.
+const LINGER = 450;
+
+const KEEP = "#titlebar, #sb-lead, #win-controls-left, .title-menu, #toasts";
+
+/// Whether a pointer at `y` (with `target` under it) should bring the bar in
+/// (`"show"`), keep it as it is (`"keep"`) or let it go (`"hide"`), given
+/// whether it's showing and how tall the bar is. Pure, for tests.
+export function revealAction({ y, overKeep, shown, barBottom }) {
+  if (y <= EDGE) return "show";
+  if (!shown) return "keep";
+  if (overKeep || y <= barBottom) return "keep";
+  return "hide";
+}
+
+/// The body attributes that paint the layout settings. Pure, for tests.
+export function layoutAttrs(s) {
+  return {
+    topbar: s.topbarPinned ? "pinned" : "auto",
+    tbCrumbs: s.topbarCrumbs === false ? "off" : "on",
+    tbBell: s.topbarBell === false ? "off" : "on",
+    tbTools: s.topbarTools === false ? "off" : "on",
+    tabsSingle: s.tabsHideSingle ? "hide" : "show",
+    sbPeek: s.sidebarPeek === false ? "off" : "on",
+  };
+}
+
+const KEYS = ["topbarPinned", "topbarCrumbs", "topbarBell", "topbarTools", "tabsHideSingle", "sidebarPeek"];
+
+export function initTopbar() {
+  const root = document.documentElement;
+  const body = document.body;
+  if (root.classList.contains("mobile")) return;
+  const bar = document.getElementById("titlebar");
+  const mac = root.classList.contains("mac") && !!window.__TAURI__;
+
+  const auto = () => body.dataset.topbar === "auto";
+  const shown = () => body.hasAttribute("data-tb-show");
+  const sidebarShown = () => body.dataset.files === "on" || body.dataset.peek !== undefined;
+
+  // The traffic lights: out with the bar, except over an open (or peeking)
+  // sidebar, whose top row is theirs. Asked only on a change.
+  let lights = null;
+  const syncLights = () => {
+    if (!mac) return;
+    const want = !auto() || shown() || sidebarShown();
+    if (want === lights) return;
+    lights = want;
+    invoke("window_buttons", { visible: want }).catch(() => {});
+  };
+
+  let timer = null;
+  const reveal = (on) => {
+    clearTimeout(timer);
+    timer = null;
+    if (on === shown()) return;
+    body.toggleAttribute("data-tb-show", on);
+    syncLights();
+  };
+  // Something that holds the bar out: a titlebar menu open, or the keyboard
+  // inside the bar.
+  const held = () =>
+    !!document.querySelector(".title-menu.open") || !!document.activeElement?.closest?.("#titlebar, #sb-lead");
+  // Where the pointer was last seen: a hold ending under a pointer that
+  // rests on the bar must not take the bar from under it. null once it has
+  // left the window.
+  let last = null;
+  const actionAt = (p) =>
+    p
+      ? revealAction({ ...p, shown: shown(), barBottom: (bar?.getBoundingClientRect().bottom ?? 0) + 4 })
+      : "hide";
+  const hideSoon = () => {
+    if (timer || !shown()) return;
+    timer = setTimeout(() => {
+      timer = null;
+      if (auto() && !held() && actionAt(last) === "hide") reveal(false);
+    }, LINGER);
+  };
+
+  const apply = () => {
+    const a = layoutAttrs({
+      topbarPinned: getSetting("topbarPinned"),
+      topbarCrumbs: getSetting("topbarCrumbs"),
+      topbarBell: getSetting("topbarBell"),
+      topbarTools: getSetting("topbarTools"),
+      tabsHideSingle: getSetting("tabsHideSingle"),
+      sidebarPeek: getSetting("sidebarPeek"),
+    });
+    body.dataset.topbar = a.topbar;
+    body.dataset.tbCrumbs = a.tbCrumbs;
+    body.dataset.tbBell = a.tbBell;
+    body.dataset.tbTools = a.tbTools;
+    body.dataset.tabsSingle = a.tabsSingle;
+    body.dataset.sbPeek = a.sbPeek;
+    if (!auto()) reveal(false);
+    syncLights();
+    // The panels gained or gave up the bar's row.
+    window.dispatchEvent(new Event("resize"));
+  };
+  apply();
+  onSettingsChange((changed) => {
+    if (KEYS.some((k) => k in changed)) apply();
+  });
+
+  window.addEventListener(
+    "pointermove",
+    (e) => {
+      last = { y: e.clientY, overKeep: !!e.target?.closest?.(KEEP) };
+      if (!auto()) return;
+      const act = actionAt(last);
+      if (act === "show") reveal(true);
+      else if (act === "keep") {
+        if (shown()) {
+          clearTimeout(timer);
+          timer = null;
+        }
+      } else hideSoon();
+    },
+    { capture: true, passive: true },
+  );
+  // Out of the window: let it go (a menu or focus in the bar still holds it).
+  document.documentElement.addEventListener("mouseleave", () => {
+    last = null;
+    if (auto()) hideSoon();
+  });
+  // A menu closing, or focus leaving the bar, ends a hold.
+  document.addEventListener("focusout", () => auto() && shown() && hideSoon());
+  document.addEventListener("click", () => auto() && shown() && setTimeout(() => !held() && hideSoon(), 0));
+  // ⇥ into the bar's buttons brings it in, as the pointer would.
+  document.addEventListener("focusin", (e) => {
+    if (auto() && e.target?.closest?.("#titlebar")) reveal(true);
+  });
+
+  // A titlebar menu opened from the keyboard (⌘⇧B, the palette) brings the
+  // bar in under it; the last one closing lets it go.
+  const menus = new MutationObserver(() => {
+    if (!auto()) return;
+    if (document.querySelector(".title-menu.open")) reveal(true);
+    else hideSoon();
+  });
+  for (const m of document.querySelectorAll(".title-menu")) menus.observe(m, { attributes: true, attributeFilter: ["class"] });
+
+  // The sidebar opening, closing or peeking moves the lights' home.
+  new MutationObserver(syncLights).observe(body, { attributes: true, attributeFilter: ["data-files", "data-peek"] });
+  // Fullscreen and back can bring AppKit's buttons back on their own.
+  window.addEventListener("resize", () => {
+    if (!mac || lights !== false) return;
+    lights = null;
+    syncLights();
+  });
+}

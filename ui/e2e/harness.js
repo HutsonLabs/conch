@@ -131,11 +131,28 @@ function fakeBackend() {
 /// (`?mobile=1`). `origin` is where the page claims to be served from — a
 /// LAN host by default; `http://localhost:6767` for a browser on this machine
 /// (platform.js backendIsHere). Nothing listens there: every request is
-/// answered by the routes below.
-export async function openUi(pw, setup, init, { device = null, query = "", origin = ORIGIN } = {}) {
+/// answered by the routes below. `fresh` leaves a new install's minimal
+/// layout (an unpinned top bar and sidebar, no tab row for one tab); without
+/// it the page starts as an install from before those settings did — bar
+/// and sidebar pinned — which is the chrome every other suite drives.
+export async function openUi(pw, setup, init, { device = null, query = "", origin = ORIGIN, fresh = false } = {}) {
   const browser = await pw.chromium.launch({ executablePath: browserPath(), headless: true });
   const page = await browser.newPage(device ?? { viewport: { width: 1400, height: 900 } });
   if (init) await page.addInitScript(...init);
+  if (!fresh)
+    await page.addInitScript((key) => {
+      // The app's own page only: a sandboxed frame (the HTML viewer) has no
+      // storage to read.
+      if (window !== window.top) return;
+      try {
+        const blob = JSON.parse(localStorage.getItem(key) || "{}");
+        if (blob.settings?.topbarPinned !== undefined) return;
+        blob.settings = { ...(blob.settings || {}), topbarPinned: true, sidebarPinned: true, tabsHideSingle: false };
+        localStorage.setItem(key, JSON.stringify(blob));
+      } catch {
+        // no storage: the page starts as a new install
+      }
+    }, "termhut.ui.v1");
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e?.stack ?? e)));
   const backend = fakeBackend();

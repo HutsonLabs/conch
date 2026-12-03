@@ -495,9 +495,14 @@ test("an install whose stored settings still switch the old experiments on opens
     for (const t of tabs()) t.click(); // every pane builds without throwing
     expect(tab("housekeeping")).toBeUndefined();
     expect(tab("experiments")).toBeUndefined();
-    for (const q of ["fleet", "notification", "auto-clean", "bell"]) {
+    for (const q of ["fleet", "auto-clean"]) {
       type(q);
       expect([q, shownTabs().map((t) => t.id)]).toEqual([q, []]);
+    }
+    // The top bar's own bell switch (Appearance ▸ Layout) is the one match.
+    for (const q of ["notification", "bell"]) {
+      type(q);
+      expect([q, shownTabs().map((t) => t.id)]).toEqual([q, ["set-tab-appearance"]]);
     }
   });
 });
@@ -1031,4 +1036,23 @@ test("the iPad's schema is the phone's plus Key Bindings, for a hardware keyboar
   expect(ids).toEqual(["general", "appearance", "terminal", "editor", "notifications", "keys"]);
   const keys = mod.forPhone(mod.SECTIONS, { ipad: true }).flatMap((s) => s.fields.map((f) => f.key));
   expect(keys).not.toContain("quickTerminal");
+});
+
+test("a new install starts minimal; one that predates the layout keys keeps its chrome", () => {
+  const { adoptLayout } = settingsMod;
+  const minimal = { topbarPinned: false, sidebarPinned: false, tabsHideSingle: true };
+  const kept = { topbarPinned: true, sidebarPinned: true, tabsHideSingle: false };
+  expect(adoptLayout({})).toEqual(minimal);
+  expect(adoptLayout(undefined)).toEqual(minimal);
+  expect(adoptLayout({ settings: { theme: "x" } })).toEqual(kept);
+  expect(adoptLayout({ panels: { terminal: true } })).toEqual(kept);
+  // Settled already, either way: nothing to write.
+  expect(adoptLayout({ settings: { topbarPinned: false } })).toBe(null);
+  expect(adoptLayout({ settings: { topbarPinned: true } })).toBe(null);
+});
+
+test("the Layout group is desktop-only", () => {
+  const keys = mod.forPhone(mod.SECTIONS).flatMap((s) => s.fields.map((f) => f.key));
+  for (const k of ["topbarPinned", "sidebarPinned", "sidebarPeek", "tabsHideSingle", "topbarCrumbs", "topbarBell", "topbarTools"])
+    expect(keys).not.toContain(k);
 });

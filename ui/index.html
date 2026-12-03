@@ -570,7 +570,9 @@
         left: calc(var(--sbw-c) + var(--sb-gap)); right: var(--sb-gap);
         display: flex; align-items: center; gap: 0.5rem; padding: 0;
         -webkit-app-region: drag; container-type: inline-size;
-        transition: left 0.34s var(--sb-ease); }
+        transition: opacity 0.18s ease, translate 0.18s ease; }
+      html.sb-anim:not(.sb-dragging) #titlebar {
+        transition: left 0.34s var(--sb-ease), opacity 0.18s ease, translate 0.18s ease; }
       body:not([data-files="on"]) #titlebar { left: var(--sb-gap); }
       .tb-sp { flex: 1; align-self: stretch; min-width: 0.5rem; }
 
@@ -621,7 +623,8 @@
          open home. */
       #sb-lead { position: fixed; z-index: 7; top: calc(var(--sb-row) - 0.875rem);
         left: calc(var(--sbw-c) - var(--lead-w, 5.5rem) - var(--sb-inset)); display: flex; gap: 0.125rem;
-        -webkit-app-region: no-drag; transition: left 0.34s var(--sb-ease); }
+        -webkit-app-region: no-drag; transition: opacity 0.18s ease; }
+      html.sb-anim:not(.sb-dragging) #sb-lead { transition: left 0.34s var(--sb-ease), opacity 0.18s ease; }
       #sb-lead button { -webkit-app-region: no-drag; position: relative; width: 1.75rem; height: 1.75rem;
         padding: 0; border: 0; border-radius: 0.5rem; background: transparent;
         display: grid; place-items: center; color: var(--ctp-overlay2); cursor: pointer;
@@ -644,13 +647,43 @@
       /* The slide is for an open, close or peek someone asked for (tree.js
          adds html.sb-anim around one) — never the first layout at launch, nor
          a gutter drag, where the edge follows the pointer. */
-      html:not(.sb-anim) :is(#titlebar, #session-status, #sb-lead, #panes, #sidebar),
-      html.sb-dragging :is(#titlebar, #session-status, #sb-lead, #panes, #sidebar) { transition: none !important; }
+      html:not(.sb-anim) :is(#session-status, #panes, #sidebar),
+      html.sb-dragging :is(#session-status, #panes, #sidebar) { transition: none !important; }
 
 
       /* Peek's hot zone: the window's left edge, below the top row. */
       #sb-edge { position: fixed; z-index: 3; left: 0; top: 3.75rem; bottom: 0; width: 0.5rem; display: none; }
       html:not(.mobile) body:not([data-files="on"]) #sb-edge { display: block; }
+      body[data-sb-peek="off"] #sb-edge { display: none !important; }
+
+      /* The top bar, unpinned (Settings ▸ Appearance ▸ Layout; topbar.js):
+         the panels take the window's top and the bar — crumbs, bell, search
+         and settings, and the window's controls — waits off screen until
+         the pointer reaches the window's top 10px, then drops in over the
+         content and leaves again once the pointer does. The sidebar's
+         toggle group goes with it while the sidebar is shut; open (or
+         peeking), the sidebar's top row keeps its own. */
+      html:not(.mobile) body[data-topbar="auto"] #panes { top: var(--sb-gap); }
+      html:not(.mobile) body[data-topbar="auto"] #titlebar { z-index: 3; opacity: 0;
+        translate: 0 -0.75rem; pointer-events: none; }
+      html:not(.mobile) body[data-topbar="auto"] #titlebar > * { pointer-events: none; }
+      html:not(.mobile) body[data-topbar="auto"][data-tb-show] #titlebar { opacity: 1; translate: none;
+        pointer-events: auto; }
+      html:not(.mobile) body[data-topbar="auto"][data-tb-show] #titlebar > * { pointer-events: auto; }
+      html:not(.mobile) body[data-topbar="auto"]:not([data-tb-show]):not([data-files="on"]):not([data-peek])
+        :is(#sb-lead, #win-controls-left) { opacity: 0; pointer-events: none; }
+      html:not(.mobile) #win-controls-left { transition: opacity 0.18s ease; }
+      /* What the bar carries, each switchable on its own. */
+      body[data-tb-crumbs="off"] #session-status,
+      body[data-tb-bell="off"] #tb-notify,
+      body[data-tb-tools="off"] #tb-tools,
+      body[data-tb-tools="off"] #sb-lead :is(#palette-btn, #settings-btn) { display: none !important; }
+      /* One tab in the window (panels.js marks body.solo-tab): its header row
+         says nothing the content doesn't, so the panel gives the row up and
+         starts at its inset. A second tab — ⌘T, or a file opened — brings
+         the row back. */
+      html:not(.mobile) body[data-tabs-single="hide"].solo-tab .pane-header.panel-header { display: none; }
+      html:not(.mobile) body[data-tabs-single="hide"].solo-tab .panel > .panel-body { margin-top: var(--panel-inset); }
 
       /* Our own minimize / maximize / close, for the window we build
          undecorated off macOS (create_main_window). Hidden everywhere else:

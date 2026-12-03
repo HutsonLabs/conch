@@ -16,6 +16,7 @@
 // the root, right-click acts on the entry (or the multi-selection). Names are
 // typed into an inline row rather than a modal, and deletes go to the Trash
 // (see fs_trash) so a misclick is recoverable.
+import { setSettings, onSettingsChange } from "./settings.js";
 import { invoke, listen } from "./tauri.js";
 import { fileManagerName, backendIsHere } from "./platform.js";
 import { copyText } from "./clipboard.js";
@@ -2126,6 +2127,8 @@ function animateShell() {
   animTimer = setTimeout(() => document.documentElement.classList.remove("sb-anim"), 450);
 }
 
+const isMobileShell = () => document.documentElement.classList.contains("mobile");
+
 /// Whether the sidebar is on screen: open, or peeking over the content.
 const sidebarShown = () =>
   document.body.dataset.files === "on" || document.body.dataset.peek !== undefined;
@@ -2364,9 +2367,19 @@ export function initTree() {
   toggle.addEventListener("click", () => {
     animateShell();
 
-    // A peek pins open; otherwise the toggle flips.
-    if (document.body.dataset.peek !== undefined) return setFilesSidebar(true);
-    setFilesSidebar(document.body.dataset.files !== "on");
+    // A peek pins open; otherwise the toggle flips. Either way the pin
+    // (Settings ▸ Appearance ▸ Layout) follows, so the next launch opens
+    // the sidebar as it was left.
+    const on = document.body.dataset.peek !== undefined || document.body.dataset.files !== "on";
+    if (!isMobileShell()) setSettings({ sidebarPinned: on });
+    setFilesSidebar(on);
+  });
+  // The pin changed in Settings (or another window): open or shut to match.
+  onSettingsChange((changed) => {
+    if (!("sidebarPinned" in changed) || isMobileShell()) return;
+    if ((document.body.dataset.files === "on") === !!changed.sidebarPinned) return;
+    animateShell();
+    setFilesSidebar(!!changed.sidebarPinned);
   });
   paintToggle(document.body.dataset.files === "on");
   initPeek();
