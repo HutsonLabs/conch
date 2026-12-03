@@ -191,6 +191,24 @@ export const SECTIONS = [
         { key: "theme", type: "themes", label: "Theme",
           hint: "Default and every Gogh theme. Hover to preview, click to keep; the terminal and the editor follow." },
       ] },
+      // The phone and the iPad have their own shell: no top bar to hide, no
+      // edge to peek from.
+      { title: "Layout", fields: [
+        { key: "topbarPinned", type: "toggle", label: "Pin the top bar", desktop: true,
+          hint: "Off, the bar and the window's controls stay hidden until you point at the window's top edge." },
+        { key: "sidebarPinned", type: "toggle", label: "Pin the sidebar", desktop: true,
+          hint: "Open at launch. ⌘B pins and unpins it too." },
+        { key: "sidebarPeek", type: "toggle", label: "Peek the sidebar from the left edge", desktop: true,
+          hint: "With the sidebar unpinned, pointing at the window's left edge slides it out." },
+        { key: "tabsHideSingle", type: "toggle", label: "Hide tabs with one tab open", desktop: true,
+          hint: "The tab row comes back with a second tab (⌘T, or a file opened)." },
+        { key: "topbarCrumbs", type: "toggle", label: "Location in the top bar", desktop: true,
+          hint: "Server › project › branch, and the branch's changes." },
+        { key: "topbarBell", type: "toggle", label: "Notifications bell", desktop: true,
+          hint: "Off, notifications still pop up; ⌘⇧B opens the list." },
+        { key: "topbarTools", type: "toggle", label: "Search and settings buttons", desktop: true,
+          hint: "⌘O and ⌘, reach them either way." },
+      ] },
       { title: "Fonts", fields: [
         { key: "fontUi", type: "font", label: "Interface font",
           builtIn: [UI_FAMILY, MONO_FAMILY],

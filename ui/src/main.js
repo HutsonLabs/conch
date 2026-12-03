@@ -32,6 +32,7 @@ import {
   ensureTab,
 } from "./terminals.js";
 import { initTitlebar } from "./titlebar.js";
+import { initTopbar } from "./topbar.js";
 import { initNotifications } from "./notifyUi.js";
 import { initUpdate } from "./update.js";
 import { initIde } from "./ide.js";
@@ -68,6 +69,7 @@ import { getUiState, saveUiState } from "./uistate.js";
 import {
   settings,
   setSettings,
+  getSetting,
   onSettingsChange,
   applyCssSettings,
   applyGlass,
@@ -419,7 +421,7 @@ function followWorkspacePanels(anchor) {
   }
   // Coming back out of "No project": undo the close it did. Any other switch
   // leaves the sidebar as the user left it — ⌘B is theirs, not the router's.
-  if (fromNoProject) setFilesSidebar(true);
+  if (fromNoProject) setFilesSidebar(sidebarStartsOpen());
   let set = getUiState().panelsByRoot?.[key];
   if (set) set = { ...set };
   else {
@@ -436,15 +438,21 @@ function followWorkspacePanels(anchor) {
   persistPanels(); // adopts/refreshes this workspace's entry
 }
 
-/// Restore the persisted panel layout. The file explorer is exempt — it always
-/// starts open (product decision).
+/// Whether the file sidebar opens at launch: pinned (Settings ▸ Appearance ▸
+/// Layout, which ⌘B keeps), or always on a phone or iPad, whose sidebar is a
+/// pane of its own with no edge to peek from.
+const sidebarStartsOpen = () => isMobile || !!getSetting("sidebarPinned");
+
+/// Restore the persisted panel layout. The file explorer is exempt: it opens
+/// as the sidebar pin says, not as it was left in this workspace.
 function restoreLayout() {
   const saved = isMobile ? { terminal: true } : getUiState().panels || { terminal: true };
   for (const p of PANELS) paintPanel(p, !!saved[p]);
-  document.body.dataset.files = "on";
+  const open = sidebarStartsOpen();
+  document.body.dataset.files = open ? "on" : "off";
   const files = document.getElementById("files-toggle");
-  files.classList.add("active");
-  setPressed(files, true);
+  files.classList.toggle("active", open);
+  setPressed(files, open);
 }
 
 async function bootstrap() {
@@ -558,6 +566,7 @@ async function bootstrap() {
   // one pane, the one its tab strip chose.
   if (!isPhone) onAnchorChange(followWorkspacePanels);
   initTitlebar(); // path/branch dropdowns; registers its listener too
+  initTopbar(); // the top bar's pin and reveal, and what it carries
   initNotifications(); // the bell and its menu
   // hut-server workspaces: the remote:// events, the incident details (in
   // the server menu) and their remedies. Before initAnchors, so the first emit hydrates the workspace.

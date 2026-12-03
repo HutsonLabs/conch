@@ -52,6 +52,28 @@ export const DEFAULTS = {
   transparency: VIBRANT || isMobile ? 100 : 0,
   termFontSize: isMobile ? 12 : 13, // a phone wants the columns
   editorFontSize: 13,
+  // Layout (Settings ▸ Appearance ▸ Layout; topbar.js, tree.js, panels.js).
+  // A first start is the minimal one: no top bar until the pointer reaches
+  // the window's top edge, no sidebar until it reaches the left edge, and no
+  // tab row while one tab is open. An install that predates these keys keeps
+  // the chrome it had (adoptLayout below). Desktop only: the phone has its
+  // own shell.
+  //
+  // Pinned, the top bar holds its row above the panels; unpinned it drops in
+  // over them, and the window's controls with it.
+  topbarPinned: false,
+  // Pinned, the sidebar is open at launch and ⌘B's last state is kept here;
+  // unpinned it starts shut and peeks out from the left edge.
+  sidebarPinned: false,
+  // The left-edge peek of a shut sidebar.
+  sidebarPeek: true,
+  // Hide the panel's tab row while the window holds a single tab.
+  tabsHideSingle: true,
+  // What the top bar carries: the location crumbs (server › project ›
+  // branch), the notifications bell, and the search and settings buttons.
+  topbarCrumbs: true,
+  topbarBell: true,
+  topbarTools: true,
   // Terminal
   termCursorStyle: "block", // block | bar | underline
   termCursorBlink: true,
@@ -242,6 +264,25 @@ const LEGACY = {
   editorWrap: "editorWrap",
 };
 
+// The minimal first start (topbarPinned, sidebarPinned and tabsHideSingle
+// above) is for a new install. One that predates the keys keeps what it had:
+// a pinned top bar, a sidebar open at launch, and a panel's tab row from its
+// first tab — an update that hid the app's chrome would read as a bug. A new
+// install writes its values down too, so the next launch isn't mistaken for
+// an old one.
+/// The layout keys to store for the uistate blob `ui` as it stands before
+/// migrate() runs, or null when they are already settled. Pure, for tests.
+export function adoptLayout(ui) {
+  const stored = ui?.settings;
+  if (stored && stored.topbarPinned !== undefined) return null;
+  const old = !!stored || ui?.panels !== undefined || ui?.layout !== undefined;
+  return old
+    ? { topbarPinned: true, sidebarPinned: true, tabsHideSingle: false }
+    : { topbarPinned: false, sidebarPinned: false, tabsHideSingle: true };
+}
+// Read before migrate() gives every install a settings object; stored after.
+const layoutAdopted = adoptLayout(getUiState());
+
 function migrate() {
   const ui = getUiState();
   if (ui.settings) return; // already on the new shape
@@ -252,6 +293,7 @@ function migrate() {
   saveUiState({ settings: adopted });
 }
 migrate();
+if (layoutAdopted) saveUiState({ settings: { ...(getUiState().settings || {}), ...layoutAdopted } });
 
 // Appearance used to offer "follow system" plus a light/dark pair. One picker
 // replaced all three, so whoever had following on keeps the theme it was

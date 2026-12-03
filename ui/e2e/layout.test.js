@@ -1,0 +1,112 @@
+// The minimal first start (topbar.js, Settings ▸ Appearance ▸ Layout) through
+// the real UI on harness.js's fake backend: a new install opens with the top
+// bar and the sidebar out of the way and no tab row for its one tab; the
+// window's top 10px brings the bar in and moving off lets it go; the pins in
+// Settings put the old chrome back live; and an install from before the
+// settings keeps it.
+import { test, expect, describe } from "bun:test";
+import { browserPath, openUi, playwright } from "./harness.js";
+
+const pw = await playwright();
+const ready = !!pw && !!browserPath() && process.platform === "darwin";
+if (!ready) console.warn("ui/e2e: playwright-core or Chromium missing, or not a Mac — skipping layout");
+
+const T = 60_000;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function boot(opts) {
+  let pid = 0;
+  const ui = await openUi(
+    pw,
+    (b) => {
+      b.on("font_families", () => []);
+      b.on("anchors_load", () => ({ rev: 1, anchors: [{ id: "l1", path: "/Users/me/site", lastUsed: 1 }],
+        activeAnchorId: "l1", servers: [] }));
+      b.on("fs_list", () => ({ entries: [], capped: false, total: 0 }));
+      b.on("pty_spawn", () => ++pid);
+      b.on("host_facts", () => ({ os: "Darwin", distro: "", shell: "/bin/zsh" }));
+    },
+    null,
+    opts,
+  );
+  ui.page.setDefaultTimeout(5000);
+  await ui.page.waitForSelector("body[data-topbar]");
+  await ui.page.waitForSelector(".panel:not([hidden])");
+  ui.attr = (name) => ui.page.evaluate((n) => document.body.getAttribute(n), name);
+  ui.headerShown = () =>
+    ui.page.$eval(".panel:not([hidden]) .panel-header", (e) => getComputedStyle(e).display !== "none");
+  ui.setting = (patch) => ui.page.evaluate(async (p) => (await import("/src/settings.js")).setSettings(p), patch);
+  return ui;
+}
+
+describe.skipIf(!ready)("layout", () => {
+  test("a new install starts minimal, and the top edge brings the bar in", async () => {
+    const ui = await boot({ fresh: true });
+    try {
+      expect(await ui.attr("data-topbar")).toBe("auto");
+      expect(await ui.attr("data-files")).toBe("off");
+      expect(await ui.attr("data-tb-show")).toBe(null);
+      // The panels take the bar's row.
+      expect(await ui.page.$eval("#panes", (e) => e.getBoundingClientRect().top)).toBeLessThan(20);
+      // One tab: no header row.
+      expect(await ui.headerShown()).toBe(false);
+
+      await ui.page.mouse.move(700, 400);
+      await ui.page.mouse.move(700, 4);
+      expect(await ui.attr("data-tb-show")).toBe("");
+      await ui.page.waitForFunction(() => getComputedStyle(document.getElementById("titlebar")).opacity === "1");
+      // Onto the bar holds it; well clear lets it go after a moment.
+      await ui.page.mouse.move(700, 30);
+      await sleep(600);
+      expect(await ui.attr("data-tb-show")).toBe("");
+      await ui.page.mouse.move(700, 500);
+      await sleep(700);
+      expect(await ui.attr("data-tb-show")).toBe(null);
+
+      // A second tab brings the header back.
+      await ui.page.keyboard.press("Meta+t");
+      await ui.page.waitForFunction(() => !document.body.classList.contains("solo-tab"));
+      expect(await ui.headerShown()).toBe(true);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("the pins put the bar and the sidebar back, live; ⌘B keeps the sidebar's", async () => {
+    const ui = await boot({ fresh: true });
+    try {
+      await ui.setting({ topbarPinned: true, sidebarPinned: true });
+      expect(await ui.attr("data-topbar")).toBe("pinned");
+      expect(await ui.attr("data-files")).toBe("on");
+      await ui.page.waitForFunction(() => getComputedStyle(document.getElementById("titlebar")).opacity === "1");
+      expect(await ui.page.$eval("#panes", (e) => e.getBoundingClientRect().top)).toBeGreaterThan(40);
+      await ui.page.click("#files-toggle");
+      expect(await ui.attr("data-files")).toBe("off");
+      expect(await ui.page.evaluate(async () => (await import("/src/settings.js")).getSetting("sidebarPinned"))).toBe(false);
+      // What the bar carries switches off one by one.
+      await ui.setting({ topbarCrumbs: false, topbarBell: false });
+      expect(await ui.page.$eval("#session-status", (e) => getComputedStyle(e).display)).toBe("none");
+      expect(await ui.page.$eval("#tb-notify", (e) => getComputedStyle(e).display)).toBe("none");
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("an install from before the layout settings keeps its chrome", async () => {
+    const ui = await boot({ fresh: true, query: "" });
+    try {
+      // A previous launch's blob, then a restart.
+      await ui.page.evaluate(() => localStorage.setItem("termhut.ui.v1", JSON.stringify({ settings: { theme: "default" } })));
+      await ui.page.reload();
+      await ui.page.waitForSelector("body[data-topbar]");
+      await ui.page.waitForSelector(".panel:not([hidden])");
+      expect(await ui.attr("data-topbar")).toBe("pinned");
+      expect(await ui.attr("data-files")).toBe("on");
+      expect(await ui.attr("data-tabs-single")).toBe("show");
+    } finally {
+      await ui.close();
+    }
+  }, T);
+});

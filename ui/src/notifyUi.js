@@ -153,9 +153,12 @@ export function openNotifications() {
   for (const e of notifyLog().entries) if (!e.read) fresh.add(e.id);
   paintMenu();
   menu.classList.add("open");
+  // The bell can be switched off (Settings ▸ Appearance ▸ Layout): then the
+  // menu takes the bell's corner, under the top bar's row.
   const r = btn.getBoundingClientRect();
-  menu.style.right = Math.max(6, window.innerWidth - r.right) + "px";
-  menu.style.top = r.bottom + 6 + "px";
+  const off = !r.width;
+  menu.style.right = (off ? 12 : Math.max(6, window.innerWidth - r.right)) + "px";
+  menu.style.top = (off ? document.getElementById("titlebar")?.offsetHeight || 52 : r.bottom + 6) + "px";
   setNotifyLog(markAllRead(notifyLog()));
   (menu.querySelector(".notif-item") ?? menu.querySelector(".notif-dnd")).focus();
   ageTimer = setInterval(paintMenu, 30_000);

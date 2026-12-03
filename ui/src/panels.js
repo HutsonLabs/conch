@@ -565,6 +565,9 @@ function render() {
   if (was !== String(n) && (was === "0" || n === 0))
     window.dispatchEvent(new CustomEvent("panes-empty", { detail: n === 0 }));
   const { rects, gutters } = slotRects(n);
+  // One tab in the whole window: index.html can drop its header row
+  // (Settings ▸ Appearance ▸ Layout, "Hide tabs with one tab open").
+  document.body.classList.toggle("solo-tab", n === 1 && panels[0].refs.length === 1);
   frames.forEach((fr, i) => {
     const p = panels[i];
     fr.el.hidden = !p;

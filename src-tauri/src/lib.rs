@@ -53,6 +53,8 @@ mod ports;
 mod quick;
 #[cfg(target_os = "macos")]
 mod reduce_transparency;
+#[cfg(target_os = "macos")]
+mod window_buttons;
 // The quick terminal is a desktop global-hotkey window; on mobile only its
 // label survives, for the window-registry filters that skip it.
 #[cfg(mobile)]
@@ -3134,6 +3136,8 @@ pub fn run() {
             linux_picker::pick_path,
             #[cfg(target_os = "macos")]
             reduce_transparency::os_reduce_transparency,
+            #[cfg(target_os = "macos")]
+            window_buttons::window_buttons,
             #[cfg(target_os = "ios")]
             ios_a11y::os_reduce_transparency,
             #[cfg(target_os = "ios")]
