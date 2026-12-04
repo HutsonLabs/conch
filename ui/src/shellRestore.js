@@ -89,11 +89,13 @@ export function buildPreamble(snapshot, { mode = "replay", now = Date.now() } = 
   if (!lines.length) return null;
   const when = snapshot.savedAt ? agoLabel(snapshot.savedAt, now) : "earlier";
   const head = truncated ? rule("earlier output trimmed") + "\r\n" : "";
-  const foot =
-    mode === "attach"
-      ? rule(`snapshot from ${when} · live session below`)
-      : rule(`restored from ${when} · new shell below`);
-  return head + lines.join("\r\n") + "\r\n" + foot + "\r\n";
+  // A re-attached session gets no rule: the shell is the same one, its own
+  // repaint takes over the visible screen, and the reconnect is shown by the
+  // veil's progress bar (terminals.js spawnRestoring) rather than narrated in
+  // the scrollback. A shell that is gone still says so — old output above a
+  // brand-new prompt must not read as that prompt's.
+  const foot = mode === "attach" ? "" : rule(`restored from ${when} · new shell below`) + "\r\n";
+  return head + lines.join("\r\n") + "\r\n" + foot;
 }
 
 /// The rules buildPreamble writes, as captureBuffer reads them back: plain
@@ -101,7 +103,7 @@ export function buildPreamble(snapshot, { mode = "replay", now = Date.now() } = 
 /// "live session below" is left alone.
 const ATTACH_RULE = /^── snapshot from .+ · live session below ──$/;
 const MARKER_RULE =
-  /^── (?:restored from .+ · new shell below|snapshot from .+ · live session below|earlier output trimmed) ──$/;
+  /^── (?:restored from .+ · new shell below|snapshot from .+ · live session below|earlier output trimmed|reconnected(?: · new shell)?|new shell below) ──$/;
 
 /// How far back an attach rule's overlap is looked for. A re-attach repaints
 /// the holder's visible screen, so the overlap is one screenful; this is a generous

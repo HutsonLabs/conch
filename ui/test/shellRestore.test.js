@@ -48,14 +48,12 @@ test("the replay marker says the shell below is new", () => {
   expect(p).toContain("\x1b[2m"); // dim, like restart()'s "── restarted ──"
 });
 
-/// On the attach path the daemon replays its own scrollback below us, so the
-/// snapshot is a second copy of roughly the same text. It must be labelled as
-/// a pre-restart snapshot rather than passed off as continuous history.
-test("the attach marker warns that the live session follows", () => {
+/// A re-attached session is the same shell: its repaint takes over the
+/// visible screen, and the veil's progress bar says it reconnected. Nothing
+/// is written into the scrollback about it.
+test("a re-attached session gets no rule", () => {
   const p = buildPreamble({ savedAt: NOW, tail: ["$ ls"] }, { mode: "attach", now: NOW });
-  expect(p).toContain("snapshot from just now");
-  expect(p).toContain("live session below");
-  expect(p).not.toContain("new shell below");
+  expect(p).toBe("$ ls\r\n");
 });
 
 test("a trimmed tail says so at the top", () => {
@@ -117,30 +115,37 @@ test("relaunching a dead shell keeps one restored rule, not one per launch", () 
   expect(p).toContain("$ make\r\nok\r\n$ run0\r\n$ run1\r\n$ run2\r\n$ run3");
 });
 
-/// tmux draws on xterm's main screen, and a re-attach repaints only its
-/// visible screen — not its history. So above an attach rule is the only copy
-/// of the older history; just the repainted screenful is a duplicate.
-test("an attach rule goes, the history above it stays, the repainted screen isn't doubled", () => {
-  const history = ["$ make", "built", "$ ls", "a.txt"];
-  const shown = asCaptured(buildPreamble({ savedAt: NOW, tail: history }, { mode: "attach", now: NOW }));
-  const tail = [...shown, "$ ls", "a.txt", "$ pwd"]; // tmux repaints its last screenful below the rule
+/// Scrollback from before attach rules were dropped still carries them. tmux
+/// drew on xterm's main screen and a re-attach repainted only its visible
+/// screen below the rule, so the history above is kept and just the
+/// repainted screenful is dropped as a duplicate.
+const LEGACY_ATTACH = "── snapshot from 5m ago · live session below ──";
+test("a legacy attach rule goes, the history above it stays, the repainted screen isn't doubled", () => {
+  const tail = ["$ make", "built", "$ ls", "a.txt", LEGACY_ATTACH, "$ ls", "a.txt", "$ pwd"];
   expect(stripMarkers(tail)).toEqual(["$ make", "built", "$ ls", "a.txt", "$ pwd"]);
   const p = buildPreamble(parseSnapshot(makeSnapshot(tail, { now: NOW })), { mode: "attach", now: NOW });
-  expect(p.match(/live session below/g).length).toBe(1);
+  expect(p).not.toContain("──");
   expect(p.match(/\$ ls/g).length).toBe(1);
-  expect(p).toContain("$ make\r\nbuilt");
 });
 
-test("1500 lines above an attach rule survive, relaunch after relaunch", () => {
+/// A holder's repaint (home + erase display, in place) overwrites the bottom
+/// of what went back up rather than appending below it.
+test("1500 lines survive re-attach after re-attach, with no rule and no doubling", () => {
   const history = Array.from({ length: 1500 }, (_, i) => `old${i}`);
-  const screen = (t) => t.slice(-40); // a re-attach repaints one screenful
   let tail = history;
   for (let i = 0; i < 3; i++) {
     const shown = asCaptured(buildPreamble(parseSnapshot(makeSnapshot(tail, { now: NOW })), { mode: "attach", now: NOW }));
-    tail = [...shown, ...screen(tail), `new${i}`];
+    tail = [...shown, `new${i}`];
   }
   const kept = parseSnapshot(makeSnapshot(tail, { now: NOW })).tail;
   expect(kept).toEqual([...history, "new0", "new1", "new2"]);
+});
+
+/// Reconnects used to write a rule each time; the ones already in a pane's
+/// scrollback are dropped, not carried forward.
+test("old reconnect rules are dropped", () => {
+  const tail = ["a", "── reconnected ──", "── reconnected ──", "b", "── reconnected · new shell ──", "── new shell below ──", "c"];
+  expect(stripMarkers(tail)).toEqual(["a", "b", "c"]);
 });
 
 /// No overlap, no loss: a repaint that doesn't match the end of the snapshot

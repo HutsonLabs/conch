@@ -89,7 +89,7 @@ import {
 } from "./splitTree.js";
 import { mintPaneKey, sessionName } from "./shellKeys.js";
 import { isMobile, isPhone, hasDesktopChrome } from "./platform.js";
-import { buildPreamble } from "./shellRestore.js";
+import { buildPreamble, stripMarkers } from "./shellRestore.js";
 import { crumb } from "./hangWatch.js";
 import { buildLineLink, lineAt, resolveLine, trimTracker, lineHash, linkHostOf, findLinkedLine } from "./lineLinks.js";
 import { agentOf } from "./agentIcons.js";
@@ -2516,16 +2516,29 @@ async function spawn(pane, preamble = null, { at = anchor, rethrow = false } = {
 /// — unlabelled, old output is indistinguishable from output the shell just
 /// produced, which is how someone ends up reading a stale error as a live one.
 async function spawnRestoring(pane) {
-  let preamble = null;
+  // The re-attach (or fresh spawn) runs under the veil's progress bar, the
+  // same one a reconnect shows, instead of being narrated in the scrollback.
+  // Held back so a quick local attach never flashes it.
+  const conn = anchor?.connection ?? null;
+  setVeil(pane, "restore", {
+    title: "Reconnecting session",
+    status: conn ? connLabel(conn) : "",
+    delay: VEIL_DELAY,
+  });
   try {
-    const snap = await loadSnapshot(pane.id);
-    preamble = buildPreamble(snap, {
-      mode: wasLiveAtBoot(pane.id) ? "attach" : "replay",
-    });
-  } catch {
-    // Losing the history must never cost us the shell.
+    let preamble = null;
+    try {
+      const snap = await loadSnapshot(pane.id);
+      preamble = buildPreamble(snap, {
+        mode: wasLiveAtBoot(pane.id) ? "attach" : "replay",
+      });
+    } catch {
+      // Losing the history must never cost us the shell.
+    }
+    await spawn(pane, preamble);
+  } finally {
+    setVeil(pane, "restore", null);
   }
-  await spawn(pane, preamble);
 }
 
 /// IO half of the replay pull: ask the server ring for everything from
@@ -3164,10 +3177,17 @@ async function reattach(pane) {
   // gets its plain shell: waiting wouldn't bring the pane back.)
   const ready = await hostReady(at?.connection ?? null);
   if (ready?.unreachable) throw new Error(ready.error || "the host is unreachable");
+  // Re-attaching the same shell writes no divider: the veil's progress bar
+  // already said what was happening, and a rule per reconnect only piles up
+  // in the scrollback. The holder's repaint takes over the visible screen,
+  // so the history above it reads as one continuous session. Only a shell
+  // that is genuinely new gets a rule — old output above a fresh prompt must
+  // not pass for that shell's. Earlier launches' and reconnects' rules are
+  // dropped from what goes back up.
   const same = !!sessionFor(pane.id, { conn: at?.connection ?? null });
-  const mark = same ? "reconnected" : "reconnected · new shell";
-  const preamble = kept.length
-    ? kept.join("\r\n") + `\r\n\x1b[2m── ${mark} ──\x1b[0m\r\n`
+  const lines = stripMarkers(kept);
+  const preamble = lines.length
+    ? lines.join("\r\n") + (same ? "\r\n" : "\r\n\x1b[2m── new shell below ──\x1b[0m\r\n")
     : null;
   if (tabs.some((t) => t === active && t.panes.get(pane.id) === pane)) fitNow();
   try {
