@@ -69,6 +69,21 @@ test("scrollback trimming: a lost head starts at row 0, a lost tail drops the bl
   expect(blockGeoms([done], 99)).toEqual([]);
 });
 
+test("`clear`: a block whose D landed on row 0 has no rows, so no sticky over the new prompt", () => {
+  const s = createCmdSpans();
+  s.promptStart(m(4));
+  s.commandStart(m(4));
+  s.commandExec(m(5), 1000);
+  // ED 2 + ED 3 took the rows and their markers; the cursor is home.
+  for (const k of ["promptMark", "cmdMark", "execMark"]) s.blocks().at(-1)[k].isDisposed = true;
+  const done = s.commandEnd(0, m(0), 1010);
+  s.promptStart(m(0));
+  expect(blockGeom(done, 0)).toBe(null);
+  const gs = blockGeoms(s.blocks(), 0);
+  expect(gs).toEqual([]);
+  expect(stickyBlock(gs, 0)).toBe(null);
+});
+
 test("only spans that ran are blocks; a waiting prompt isn't", () => {
   const s = createCmdSpans();
   run(s, 0);

@@ -66,6 +66,12 @@ export function blockGeom(span, lastLine) {
   if (span.done) {
     const end = lineOf(span.endMark);
     if (end == null) return null; // its last row went, so every row did
+    // D on the buffer's first row: every row the block had sat above it and
+    // is gone. That is `clear` — ED 2/3 drop the old rows (markers and all)
+    // and home the cursor before D — and without this the cleared command
+    // would come back as a one-row block on line 0, its sticky header
+    // painted over the new prompt.
+    if (end === 0) return null;
     bottom = end - 1;
   } else bottom = lastLine;
   // A head trimmed by scrollback leaves the block starting at the buffer's
