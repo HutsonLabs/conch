@@ -2695,6 +2695,13 @@
         background: var(--bg-alt); border-radius: var(--r-panel); overflow: hidden;
         outline: 1px solid transparent; outline-offset: -1px; transition: outline-color 0.15s ease; }
       .panel[hidden] { display: none; }
+      /* One panel: no gap around it. The pane area runs to the window's
+         edges (and the open sidebar's), and the lone panel drops its rounded
+         corners and rim — the window's own corners round it. */
+      html:not(.mobile) body.panels #panes[data-count="1"] { right: 0; bottom: 0; left: var(--sbw-c); }
+      html:not(.mobile) body.panels:not([data-files="on"]) #panes[data-count="1"] { left: 0; }
+      html:not(.mobile) body.panels[data-topbar="auto"] #panes[data-count="1"] { top: 0; }
+      html:not(.mobile) body.panels #panes[data-count="1"] .panel { border-radius: 0; box-shadow: none; }
       /* The panels' material (docs/mockups/sidebar .pane): the sidebar's glass
          at 80% tint (84% light) with a lighter blur, a softened rim and the
          hairline edge, and no drop shadow — they sit in the same sheet as the
