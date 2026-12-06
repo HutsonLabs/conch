@@ -670,17 +670,19 @@
       html:not(.mobile) body[data-topbar="auto"][data-tb-show] #titlebar { opacity: 1; translate: none;
         pointer-events: auto; }
       html:not(.mobile) body[data-topbar="auto"][data-tb-show] #titlebar > * { pointer-events: auto; }
-      /* Dropped in over the content, the bar brings its own ground: a strip
-         of the sidebar's glass from window edge to edge (past the bar's
-         --sb-gap insets; the open sidebar sits above it), a hairline under
-         it and the peek's cast shadow below. It rides the bar's fade and
-         slide, and goes opaque with every other glass surface. */
-      html:not(.mobile) body[data-topbar="auto"] #titlebar::before { content: ""; position: absolute;
+      /* Shown, it pushes the panels down rather than covering their top. */
+      html:not(.mobile) body[data-topbar="auto"][data-tb-show] #panes { top: var(--titlebar-h); }
+      /* The bar's ground, pinned or dropped in: a strip of the sidebar's
+         glass from window edge to edge (past the bar's --sb-gap insets, so
+         it starts on the open sidebar's edge), with the sidebar's top rim
+         and a hairline under it — one sheet with the sidebar. Unpinned, it
+         rides the bar's fade and slide; it goes opaque with every other
+         glass surface. */
+      html:not(.mobile) #titlebar::before { content: ""; position: absolute;
         z-index: -1; top: 0; bottom: 0; left: calc(-1 * var(--sb-gap)); right: calc(-1 * var(--sb-gap));
         pointer-events: none; background: var(--glass-bg);
         -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter);
-        box-shadow: inset 0 -1px 0 var(--glass-edge),
-          0 0.5rem 1.5rem color-mix(in srgb, var(--glass-shade) 30%, transparent); }
+        box-shadow: inset 0 1px 0 var(--glass-rim), inset 0 -1px 0 var(--glass-edge); }
       html:not(.mobile) body[data-topbar="auto"]:not([data-tb-show]):not([data-files="on"]):not([data-peek])
         :is(#sb-lead, #win-controls-left) { opacity: 0; pointer-events: none; }
       html:not(.mobile) #win-controls-left { transition: opacity 0.18s ease; }
@@ -2700,7 +2702,7 @@
          corners and rim — the window's own corners round it. */
       html:not(.mobile) body.panels #panes[data-count="1"] { right: 0; bottom: 0; left: var(--sbw-c); }
       html:not(.mobile) body.panels:not([data-files="on"]) #panes[data-count="1"] { left: 0; }
-      html:not(.mobile) body.panels[data-topbar="auto"] #panes[data-count="1"] { top: 0; }
+      html:not(.mobile) body.panels[data-topbar="auto"]:not([data-tb-show]) #panes[data-count="1"] { top: 0; }
       html:not(.mobile) body.panels #panes[data-count="1"] .panel { border-radius: 0; box-shadow: none; }
       /* The panels' material (docs/mockups/sidebar .pane): the sidebar's glass
          at 80% tint (84% light) with a lighter blur, a softened rim and the
