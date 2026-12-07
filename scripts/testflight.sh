@@ -63,8 +63,13 @@
 #   APPLE_KEY_ID                  API key id
 #   APPLE_API_KEY_PATH            optional; else
 #                                 ~/.appstoreconnect/private_keys/AuthKey_<APPLE_KEY_ID>.p8
-#   SIGNING_KEYCHAIN_PASSWORD     unlocks term-hut-signing.keychain-db for a
-#                                 headless (SSH) codesign, as release.sh does
+#
+# The Apple Distribution identity the export signs with is in the shared
+# apple-signing keychain, unlocked (and put on the search list) by devkit's
+# `kit sign unlock` through scripts/lib/signing.sh, as release.sh does, so a
+# headless (SSH, runner) export reaches it. It used to live only in iceberg's
+# keychain, which this script never unlocked: every export from 11-23 on
+# failed with errSecInternalComponent.
 #
 # GOTCHAS
 #   * productName "term.hut" has a dot; tauri-cli's own export step names
@@ -79,6 +84,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/scripts/lib/runner-only.sh"
+source "$ROOT/scripts/lib/signing.sh"
 cd "$ROOT"
 
 DRY_RUN=0
@@ -159,11 +165,9 @@ AUTH=(-allowProvisioningUpdates
       -authenticationKeyIssuerID "$ISSUER_ID")
 
 export PATH="$HOME/.cargo/bin:$PATH:/opt/homebrew/bin"
-# Headless codesign (SSH): the dedicated signing keychain, as release.sh.
-SIGNING_KEYCHAIN="$HOME/Library/Keychains/term-hut-signing.keychain-db"
-if [[ -f "$SIGNING_KEYCHAIN" && -n "${SIGNING_KEYCHAIN_PASSWORD:-}" ]]; then
-  security unlock-keychain -p "$SIGNING_KEYCHAIN_PASSWORD" "$SIGNING_KEYCHAIN"
-fi
+# Headless codesign (SSH, runner): the shared apple-signing keychain holds
+# Apple Distribution, as release.sh (scripts/lib/signing.sh).
+signing_unlock || fail "the apple-signing keychain is locked, so the export can't sign"
 
 echo "> term.hut $MARKETING (build $BUILD) for iOS$([ "$STEP" = all ] || echo ", step $STEP")"
 

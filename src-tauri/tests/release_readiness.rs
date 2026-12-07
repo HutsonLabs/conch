@@ -15,12 +15,13 @@
 //! - **Release.** `scripts/release.sh` builds the server after the version
 //!   bump and before the app, and a failed server build stops the release
 //!   before anything is signed. Run in a scratch copy against stub tools
-//!   (`cargo`, `security`, `codesign`, `xcrun`, `spctl`), so nothing is
+//!   (`cargo`, `security`, `kit`, `codesign`, `xcrun`, `spctl`), so nothing is
 //!   built, signed or notarized for real.
 //! - **Signing identity.** The Developer ID identity is not pinned in
 //!   `src-tauri/tauri.conf.json` (a plain `cargo tauri build` is an unsigned
 //!   dev build); release.sh supplies it at build time with `--config`, and
-//!   stops before building when the keychain doesn't hold it.
+//!   unlocks the shared apple-signing keychain (`kit sign unlock`) and stops
+//!   before building when the identity isn't there or the unlock fails.
 //! - **Docs.** The README's "Remote development" section, and
 //!   docs/remote-server.md, which explains every remedy button the incident
 //!   message can show.
@@ -588,12 +589,14 @@ fn publish_refuses_unknown_options_and_extra_arguments() {
 // --- (3) release.sh ordering ----------------------------------------------------
 
 /// The Developer ID Application identity (its SHA-1) release.sh signs with
-/// unless APPLE_SIGNING_IDENTITY names another.
-const PINNED_IDENTITY: &str = "FE9B9ADD91CB67176BFE80FF725F77539D75BD96";
+/// unless APPLE_SIGNING_IDENTITY names another: the shared apple-signing
+/// keychain's (`kit sign identity developer-id`).
+const PINNED_IDENTITY: &str = "DABE738AA854E6CE4FA33E69C1F0AFC5830C8646";
 
 /// A scratch copy of the files release.sh edits and runs, at this checkout's
 /// version, with every tool that builds, signs or notarizes stubbed: each
-/// logs `name args` to `calls.log`. The stub `cargo` fails every call when
+/// logs `name args` to `calls.log`. The stub `kit` knows `kit sign`, and its
+/// `sign unlock` fails while the file `locked` exists. The stub `cargo` fails every call when
 /// `server_ok` is false; otherwise it writes a placeholder hut-server for
 /// each `--target` it is given, and fails `cargo tauri`, which ends the run
 /// right where the app build starts.
@@ -606,7 +609,7 @@ impl ReleaseFixture {
         let s = Scratch::new(tag);
         let root = s.path("repo");
         let v = current_version();
-        for name in ["release.sh", "build-hut-server.sh"] {
+        for name in ["release.sh", "build-hut-server.sh", "lib/signing.sh"] {
             write_exec(&root.join("scripts").join(name), &fs::read_to_string(script(name)).unwrap());
         }
         stub_runner_guard(&root);
@@ -667,7 +670,32 @@ impl ReleaseFixture {
                 ids = identities.display()
             ),
         );
-        for tool in ["codesign", "xcrun", "spctl"] {
+        write_exec(
+            &bin.join("kit"),
+            &format!(
+                "#!/bin/sh\necho \"kit $*\" >> '{log}'\n\
+                 [ \"$1\" = sign ] || exit 2\n\
+                 case \"$2\" in\n\
+                 \x20 path) echo '{home}/Library/Keychains/apple-signing.keychain-db' ;;\n\
+                 \x20 unlock) [ -e '{locked}' ] && {{ echo 'kit sign: wrong password' >&2; exit 1; }} ;;\n\
+                 esac\nexit 0\n",
+                log = log.display(),
+                home = s.path("home").display(),
+                locked = s.path("locked").display()
+            ),
+        );
+        // `codesign -d -r-` reports the hold helper's designated requirement
+        // as release.sh's sign step expects it.
+        write_exec(
+            &bin.join("codesign"),
+            &format!(
+                "#!/bin/sh\necho \"codesign $*\" >> '{}'\n\
+                 [ \"$1 $2\" = '-d -r-' ] && echo 'designated => identifier \"com.hutsonlabs.termhut.hold\" and anchor apple generic'\n\
+                 echo stub-secret\nexit 0\n",
+                log.display()
+            ),
+        );
+        for tool in ["xcrun", "spctl"] {
             write_exec(
                 &bin.join(tool),
                 &format!("#!/bin/sh\necho \"{tool} $*\" >> '{}'\necho stub-secret\nexit 0\n", log.display()),
@@ -761,9 +789,12 @@ fn release_builds_the_server_after_the_bump_and_before_the_app() {
 
 // --- (4) the signing identity ---------------------------------------------------
 
-/// The `--config` override that makes `cargo tauri build` sign with `id`.
-fn signing_config(id: &str) -> String {
-    format!("{{\"bundle\":{{\"macOS\":{{\"signingIdentity\":\"{id}\"}}}}}}")
+/// The identity the logged `cargo tauri build --config <json>` call signs
+/// with (its bundle.macOS.signingIdentity), if that call was made.
+fn built_identity(calls: &[String]) -> Option<String> {
+    let json = calls.iter().find_map(|c| c.strip_prefix("cargo tauri build --config "))?;
+    let conf: serde_json::Value = serde_json::from_str(json).ok()?;
+    conf["bundle"]["macOS"]["signingIdentity"].as_str().map(str::to_string)
 }
 
 #[test]
@@ -787,17 +818,12 @@ fn release_passes_the_signing_identity_to_tauri_build() {
     let f = ReleaseFixture::new("release-identity", true);
     let out = f.release(&next_version());
     let calls = f.calls();
-    let build = calls
-        .iter()
-        .find(|c| c.starts_with("cargo tauri build"))
-        .unwrap_or_else(|| panic!("the app build ran: {calls:?}\n{}", describe(&out)));
-    assert_eq!(
-        build,
-        &format!("cargo tauri build --config {}", signing_config(PINNED_IDENTITY)),
-        "release.sh signs with the pinned identity by default"
-    );
+    let build = built_identity(&calls).unwrap_or_else(|| panic!("the app build ran: {calls:?}\n{}", describe(&out)));
+    assert_eq!(build, PINNED_IDENTITY, "release.sh signs with the pinned identity by default");
+    let unlock = call_index(&calls, "kit sign unlock").expect("the shared keychain was unlocked");
     let check = call_index(&calls, "security find-identity -v -p codesigning").expect("the identity was checked");
     let app = call_index(&calls, "cargo tauri").unwrap();
+    assert!(unlock < check, "the keychain is unlocked before the identity check: {calls:?}");
     assert!(check < app, "the identity is checked before the app build: {calls:?}");
 }
 
@@ -812,8 +838,9 @@ fn release_signs_with_apple_signing_identity_when_set() {
     .unwrap();
     let out = f.release_with(&next_version(), &[("APPLE_SIGNING_IDENTITY", other)]);
     let calls = f.calls();
-    assert!(
-        calls.contains(&format!("cargo tauri build --config {}", signing_config(other))),
+    assert_eq!(
+        built_identity(&calls).as_deref(),
+        Some(other),
         "APPLE_SIGNING_IDENTITY overrides the pinned identity: {calls:?}\n{}",
         describe(&out)
     );
@@ -833,6 +860,21 @@ fn release_stops_before_building_when_the_identity_is_missing() {
     let err = text(&out.stderr);
     assert!(err.contains(PINNED_IDENTITY), "the error names the identity:\n{err}");
     assert!(err.contains("APPLE_SIGNING_IDENTITY"), "the error says how to choose another:\n{err}");
+}
+
+#[test]
+fn release_stops_before_building_when_the_keychain_wont_unlock() {
+    let f = ReleaseFixture::new("release-locked", true);
+    fs::write(f.s.path("locked"), "").unwrap();
+    let out = f.release(&next_version());
+    let calls = f.calls();
+    assert!(!out.status.success(), "a locked keychain fails the release:\n{}", describe(&out));
+    assert!(call_index(&calls, "kit sign unlock").is_some(), "the unlock was tried: {calls:?}");
+    assert!(call_index(&calls, "cargo tauri").is_none(), "nothing is built unsigned: {calls:?}");
+    for signer in ["codesign", "xcrun", "spctl"] {
+        assert!(call_index(&calls, signer).is_none(), "{signer} ran with the keychain locked: {calls:?}");
+    }
+    assert!(text(&out.stderr).contains("kit sign"), "the error says what failed:\n{}", describe(&out));
 }
 
 #[test]

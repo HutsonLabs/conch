@@ -383,8 +383,9 @@ cd src-tauri && cargo tauri build \
 ```
 
 Releases go through `scripts/release.sh`, which does this with the release
-identity (or `APPLE_SIGNING_IDENTITY` from the environment or `.env`), refuses
-to build if the keychain doesn't hold it, then notarizes.
+identity (or `APPLE_SIGNING_IDENTITY` from the environment or `.env`): it
+unlocks the shared apple-signing keychain with devkit's `kit sign unlock`,
+refuses to build if the identity isn't there, then notarizes.
 
 ## Agent-awareness roadmap
 

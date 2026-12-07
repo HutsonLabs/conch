@@ -5,7 +5,7 @@
 #
 #   scripts/ci/preflight.sh delta         CHANGED, LAST: what a release would cover
 #   scripts/ci/preflight.sh env           RELEASE_ENV: the release .env (scripts/ci/release-env.sh)
-#   scripts/ci/preflight.sh identity      the Developer ID identity, or its keychain
+#   scripts/ci/preflight.sh identity      the shared apple-signing keychain and its Developer ID identity
 #   scripts/ci/preflight.sh updater-key   term.hut-updater-key in the keychain
 #   scripts/ci/preflight.sh secrets       UPDATER_KEY: the linux jobs' signing secret
 #   scripts/ci/preflight.sh push          the job token can push (git auth from scripts/ci/git-auth.sh)
@@ -13,9 +13,18 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-IDENTITY="FE9B9ADD91CB67176BFE80FF725F77539D75BD96"
+IDENTITY="DABE738AA854E6CE4FA33E69C1F0AFC5830C8646"   # release.sh's default
 MIRROR="HutsonLabs/termhut.hutsonlabs.com"
 err() { echo "::error::$*"; exit 1; }
+# devkit's `kit sign` owns the shared apple-signing keychain
+# (scripts/lib/signing.sh); the runner's PATH may lack ~/.local/bin.
+kit() {
+  local k
+  k="$(type -P kit || echo "$HOME/.local/bin/kit")"
+  [[ -x "$k" ]] || err "kit not found (PATH or ~/.local/bin); release.sh unlocks the signing keychain with it"
+  "$k" "$@"
+}
+unlock() { kit sign unlock --quiet || err "kit sign unlock failed: the shared apple-signing keychain is locked"; }
 
 case "${1:-}" in
   delta)
@@ -24,16 +33,19 @@ case "${1:-}" in
   env)
     "$ROOT/scripts/ci/release-env.sh" --check ;;
   identity)
-    if grep -qF "$IDENTITY" <<<"$(security find-identity -v -p codesigning 2>&1 || true)"; then
-      echo "ok: Developer ID identity visible"
-    else
-      echo "::warning::Developer ID identity not in the search list yet (release.sh unlocks term-hut-signing first)"
-      [[ -f "$HOME/Library/Keychains/term-hut-signing.keychain-db" ]] || err "no term-hut-signing keychain"
-      echo "ok: term-hut-signing keychain present"
-    fi ;;
+    kit sign status || err "kit sign status: the shared apple-signing keychain isn't ready"
+    unlock
+    echo "ok: apple-signing keychain unlocks"
+    grep -qF "$IDENTITY" <<<"$(security find-identity -v -p codesigning 2>&1 || true)" \
+      || err "Developer ID identity $IDENTITY not a valid codesigning identity after the unlock"
+    echo "ok: Developer ID identity visible"
+    KIT_ID="$(kit sign identity developer-id 2>/dev/null || true)"
+    [[ -z "$KIT_ID" || "$KIT_ID" == "$IDENTITY" ]] \
+      || echo "::warning::kit sign identity developer-id is $KIT_ID, but release.sh pins $IDENTITY" ;;
   updater-key)
+    unlock
     security find-generic-password -s term.hut-updater-key -a hutson >/dev/null 2>&1 \
-      || err "term.hut-updater-key not in the keychain"
+      || err "term.hut-updater-key not in the keychain search list (on the mini it is in apple-signing)"
     echo "ok: updater key in keychain" ;;
   secrets)
     [[ -n "${UPDATER_KEY:-}" ]] || err "TAURI_SIGNING_PRIVATE_KEY secret not set; the linux jobs can't sign their packages"

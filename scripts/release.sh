@@ -30,6 +30,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/scripts/lib/runner-only.sh"
+source "$ROOT/scripts/lib/signing.sh"
 CONF="$ROOT/src-tauri/tauri.conf.json"
 CARGO="$ROOT/src-tauri/Cargo.toml"
 CURRENT="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$CONF")"
@@ -121,12 +122,13 @@ load_env() {
   fi
 }
 
-# On a machine provisioned by scripts/setup-signing-keychain.sh, the Developer
-# ID identity and the updater key live in a dedicated keychain that unlocks
-# non-interactively, so a release can be cut over SSH — the login keychain is
-# unreachable from an SSH security session even while logged in at the console.
-# On the original machine those secrets are in the login keychain and this is a
-# no-op.
+# The Developer ID identity and the updater key live in the shared
+# apple-signing keychain (scripts/lib/signing.sh, devkit's `kit sign`), which
+# unlocks non-interactively, so a release can be cut over SSH or from the
+# runner — the login keychain is unreachable from an SSH security session even
+# while logged in at the console. Unlocking also puts it on the search list,
+# which is how the `security find-generic-password -s term.hut-updater-key`
+# below finds the updater key.
 #
 # The Developer ID identity is not pinned in tauri.conf.json, so a plain
 # `cargo tauri build` is an unsigned dev build; the release supplies it here, at
@@ -134,25 +136,23 @@ load_env() {
 # list (after the unlock above): without this check a missing identity would
 # fail late in the bundle step, or not at all. APPLE_SIGNING_IDENTITY (from the
 # environment or .env) names a different one — Tauri honors that variable too.
+# The default is the shared keychain's Developer ID Application (team
+# M9Z3N2R97A; `kit sign identity developer-id`).
 SIGNING_IDENTITY=""
 load_signing() {
   [[ -z "$SIGNING_IDENTITY" ]] || return 0
   load_env
-  local SIGNING_KEYCHAIN="$HOME/Library/Keychains/term-hut-signing.keychain-db"
-  if [[ -f "$SIGNING_KEYCHAIN" && -n "${SIGNING_KEYCHAIN_PASSWORD:-}" ]]; then
-    security unlock-keychain -p "$SIGNING_KEYCHAIN_PASSWORD" "$SIGNING_KEYCHAIN"
-    echo "==> unlocked term-hut-signing keychain"
-  fi
-  local ID="${APPLE_SIGNING_IDENTITY:-FE9B9ADD91CB67176BFE80FF725F77539D75BD96}"
+  signing_unlock || exit 1
+  local ID="${APPLE_SIGNING_IDENTITY:-DABE738AA854E6CE4FA33E69C1F0AFC5830C8646}"
   local IDENTITIES
   IDENTITIES="$(security find-identity -v -p codesigning 2>&1 || true)"
   if ! grep -qF -- "$ID" <<<"$IDENTITIES"; then
     echo "error: signing identity $ID is not a valid codesigning identity" >&2
     echo "       (security find-identity -v -p codesigning lists:" >&2
     echo "       ${IDENTITIES//$'\n'/$'\n'       }" >&2
-    echo "       ) Provision it with scripts/setup-signing-keychain.sh and set" >&2
-    echo "       SIGNING_KEYCHAIN_PASSWORD in .env, or set APPLE_SIGNING_IDENTITY" >&2
-    echo "       to an identity this machine has." >&2
+    echo "       ) It lives in the shared apple-signing keychain: check" >&2
+    echo "       \`kit sign status\` (devkit's \`kit sign\` sets it up), or set" >&2
+    echo "       APPLE_SIGNING_IDENTITY to an identity this machine has." >&2
     exit 1
   fi
   SIGNING_IDENTITY="$ID"

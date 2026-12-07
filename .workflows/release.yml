@@ -4,10 +4,11 @@
 # tag, cuts a full release — the same artifacts as a hand-cut one
 # (.claude/skills/release), on three runners:
 #
-#   macos        the M4 mini (10.1.2.2), host mode: holds the term-hut-signing
-#                keychain, the updater key and Xcode. Version bump, hut-server,
-#                the signed/notarized dmg + updater tarball, the release commit
-#                and tag, the publish, and TestFlight.
+#   macos        the M4 mini (10.1.2.2), host mode: holds the shared
+#                apple-signing keychain (devkit's `kit sign`: Developer ID,
+#                Apple Distribution, the updater key) and Xcode. Version
+#                bump, hut-server, the signed/notarized dmg + updater tarball,
+#                the release commit and tag, the publish, and TestFlight.
 #   linux-arm64  the M4 mini's spacer container (Apple `container`), and
 #   linux-amd64  10.1.2.5: the debs and rpms, each built natively by
 #                scripts/build-linux.sh in the runner's Docker engine; then
@@ -39,10 +40,12 @@
 #                        their packages with. Required for the linux and arch
 #                        jobs.
 #   TERMHUT_RELEASE_ENV  the contents of the release .env (APPLE_* notarization
-#                        and App Store Connect creds, SIGNING_KEYCHAIN_PASSWORD,
-#                        ...). Unset: the mac jobs symlink the runner
-#                        clone's ~/runners/term.hut/.env on the mini (with a
-#                        warning), and fail if it isn't there.
+#                        and App Store Connect creds, ...; the signing
+#                        keychain's password is the mini's kit secret
+#                        apple-signing, not in it). Unset: the mac jobs
+#                        symlink the runner clone's ~/runners/term.hut/.env
+#                        on the mini (with a warning), and fail if it isn't
+#                        there.
 #   RELEASES_TOKEN       GitHub PAT that can upload release assets to the
 #                        mirror HutsonLabs/termhut.hutsonlabs.com. Unset:
 #                        publish-release.sh uses the mini's git credential
