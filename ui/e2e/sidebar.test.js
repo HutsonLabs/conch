@@ -151,6 +151,32 @@ describe.skipIf(!ready)("glass sidebar", () => {
     }
   }, T);
 
+  test("closed, the toggle group wears the crumbs' capsule (.tb-cap) on their row; open, it doesn't", async () => {
+    const ui = await boot();
+    try {
+      const capped = () => ui.page.evaluate(() => document.getElementById("sb-lead").classList.contains("tb-cap"));
+      const look = (sel) => ui.page.evaluate((s) => {
+        const cs = getComputedStyle(document.querySelector(s));
+        return { bg: cs.backgroundColor, radius: cs.borderTopLeftRadius, shadow: cs.boxShadow };
+      }, sel);
+      expect(await capped()).toBe(false);
+      await ui.page.click("#files-toggle");
+      await settle(ui);
+      expect(await capped()).toBe(true);
+      expect(await look("#sb-lead")).toEqual(await look("#session-status"));
+      const t = await box(ui, "#sb-lead");
+      const cap = await box(ui, "#session-status");
+      expect(near(t.height, cap.height)).toBe(true);
+      expect(near(t.top, cap.top)).toBe(true);
+      await ui.page.click("#files-toggle");
+      await settle(ui);
+      expect(await capped()).toBe(false);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("the crumb capsule sits on the main panel's left edge, and clears the toggle when closed", async () => {
     const ui = await boot();
     try {

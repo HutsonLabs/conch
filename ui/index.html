@@ -633,6 +633,12 @@
       #sb-lead button:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
       #files-toggle svg { width: 1.0625rem; height: 1.0625rem; display: block; }
       #sb-lead #palette-btn svg, #sb-lead #settings-btn svg { width: 0.9375rem; height: 0.9375rem; }
+      /* In the top bar (sidebar closed; titlebar.js adds .tb-cap) the group
+         is a capsule like the crumbs': 2rem tall on the same centre, and
+         round 1.625rem buttons like the bell's — the same 5.5rem wide, so
+         --lead-w and the slides don't move. */
+      #sb-lead.tb-cap { margin-top: -0.125rem; }
+      #sb-lead.tb-cap button { width: 1.625rem; height: 1.625rem; border-radius: 50%; }
       /* At the window's left edge a right-aligned tooltip would leave it. */
       #sb-lead .hut-tip { right: auto; left: -0.25rem; }
       body:not([data-files="on"]):not([data-peek]) #sb-lead { left: 5.25rem; }
