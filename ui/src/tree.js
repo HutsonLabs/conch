@@ -16,7 +16,8 @@
 // the root, right-click acts on the entry (or the multi-selection). Names are
 // typed into an inline row rather than a modal, and deletes go to the Trash
 // (see fs_trash) so a misclick is recoverable.
-import { setSettings, onSettingsChange } from "./settings.js";
+import { setSettings, settings, onSettingsChange } from "./settings.js";
+import { VIEWS, TAB_KEYS, visibleViews, showSwitcher, activeView, thumbIndex } from "./sidebarTabs.js";
 import { invoke, listen } from "./tauri.js";
 import { fileManagerName, backendIsHere } from "./platform.js";
 import { copyText } from "./clipboard.js";
@@ -1668,7 +1669,8 @@ async function startCreate(dirPath, kind) {
 /// selected folder — or beside the selected file, or at the root with nothing
 /// selected — with the sidebar opened on the file tree to show it.
 export function newTreeEntry(isDir) {
-  if (!rootPath) return;
+  // Files hidden (Settings ▸ Layout): there is no tree to put the row in.
+  if (!rootPath || (!isMobileShell() && !visibleViews(settings()).includes("files"))) return;
   setFilesSidebar(true);
   document.getElementById("files-view")?.click();
   const row = rowIndex.get(sel.anchor ?? "");
@@ -2389,15 +2391,31 @@ export function initTree() {
 
   // Three toolbar tabs swap the sidebar between the file tree, the
   // changed-files view and the agent sessions (data-view on #sidebar; CSS
-  // shows one root and hides the others). All three stay visible whichever
+  // shows one root and hides the others). The tabs stay visible whichever
   // view is active. The filter bar serves all three; Sessions keeps its own
   // query (agentSessionsUi.js), so the input swaps text on the way in and out.
+  //
+  // Settings ▸ Appearance ▸ Layout hides tabs (sidebarTabs.js): a hidden
+  // tab's segment goes, the thumb spans the rest, and with one left the
+  // switcher goes and the view moves up. A hidden view can't be opened — the
+  // status bar's churn, a card's Show changes, ⌘N's inline row: setView
+  // refuses it, so those do nothing. The phone keeps its own views.
   const filesView = document.getElementById("files-view");
   const gitToggle = document.getElementById("git-toggle");
   const sessionsView = document.getElementById("sessions-view");
+  const tabsEl = document.getElementById("tree-tabs");
+  const segs = { files: filesView, git: gitToggle, sessions: sessionsView };
+  const shownViews = () => (isMobileShell() ? VIEWS : visibleViews(settings()));
+  const paintThumb = () => {
+    const views = shownViews();
+    tabsEl?.style.setProperty("--seg-n", String(views.length));
+    tabsEl?.style.setProperty("--seg-i", String(thumbIndex(sidebar.dataset.view, views)));
+  };
   const setView = (view) => {
+    if (!shownViews().includes(view)) return;
     const was = sidebar.dataset.view;
     sidebar.dataset.view = view;
+    paintThumb();
     filesView.classList.toggle("active", view === "files");
     gitToggle.classList.toggle("active", view === "git");
     sessionsView?.classList.toggle("active", view === "sessions");
@@ -2422,6 +2440,18 @@ export function initTree() {
   initSessionsView();
   gitToggle.addEventListener("click", () => {
     if (gitToggle.getAttribute("aria-disabled") !== "true") setView("git");
+  });
+  const paintTabs = () => {
+    const views = shownViews();
+    for (const v of VIEWS) if (segs[v]) segs[v].hidden = !views.includes(v);
+    sidebar.dataset.tabs = showSwitcher(views) ? String(views.length) : "1";
+    const next = activeView(sidebar.dataset.view, views);
+    if (next !== sidebar.dataset.view) setView(next);
+    else paintThumb();
+  };
+  paintTabs();
+  onSettingsChange((changed) => {
+    if (Object.values(TAB_KEYS).some((k) => k in changed)) paintTabs();
   });
   // Stage everything at once — `git add -- .` via the per-path stage command.
   stageAllBtn?.addEventListener("click", (ev) => {
@@ -2532,6 +2562,7 @@ export function initTree() {
   const createAtRoot = (kind) => {
     if (!rootPath) return;
     if (sidebar.dataset.view !== "files") setView("files");
+    if (sidebar.dataset.view !== "files") return; // Files is hidden (Settings ▸ Layout)
     startCreate(rootPath, kind);
   };
   newBtn?.addEventListener("click", (ev) => {

@@ -46,6 +46,7 @@ import { serverDirSetting } from "./remoteIncident.js";
 import { accelFromEvent, accelLabel } from "./quickTerm.js";
 import { quickHotkeyProblem } from "./quickSync.js";
 import { notchProblem } from "./notchSync.js";
+import { lockedKey } from "./sidebarTabs.js";
 
 // The row types that are not a stored preference: each reports on something
 // outside the app (a symlink, a binary, the running version) and acts on it,
@@ -74,6 +75,10 @@ const isInstalled = (name) =>
   APP_FAMILIES.has(name.toLowerCase()) || installed?.has(name.toLowerCase()) || fontAvailable(name);
 
 // Until the list lands, say nothing rather than flash a wrong warning.
+/// The sidebar tab switches' lock: the last one on can't go off.
+const sidebarTabLock = (key) =>
+  lockedKey(settings()) === key ? "At least one sidebar tab stays on. Turn another on first." : "";
+
 const missingFont = (value) => {
   const name = value.trim();
   if (!name || installed === null) return null;
@@ -200,6 +205,12 @@ export const SECTIONS = [
           hint: "Open at launch. ⌘B pins and unpins it too." },
         { key: "sidebarPeek", type: "toggle", label: "Peek the sidebar from the left edge", desktop: true,
           hint: "With the sidebar unpinned, pointing at the window's left edge slides it out." },
+        // The sidebar's tabs: one of the three always stays (the last switch
+        // locks); with one left, the switcher goes and its view moves up.
+        { key: "sidebarFiles", type: "toggle", label: "Sidebar tab: Files", desktop: true, lock: sidebarTabLock,
+          hint: "Hide the tabs you don't use. With one left, the switcher goes and its view moves up." },
+        { key: "sidebarGit", type: "toggle", label: "Sidebar tab: Git", desktop: true, lock: sidebarTabLock },
+        { key: "sidebarSessions", type: "toggle", label: "Sidebar tab: Sessions", desktop: true, lock: sidebarTabLock },
         { key: "tabsHideSingle", type: "toggle", label: "Hide tabs with one tab open", desktop: true,
           hint: "The tab row comes back with a second tab (⌘T, or a file opened)." },
         { key: "topbarCrumbs", type: "toggle", label: "Location in the top bar", desktop: true,
@@ -1408,6 +1419,21 @@ class SettingsModal {
     input.addEventListener("change", () =>
       setSettings({ [f.key]: f.values ? f.values[input.checked ? 1 : 0] : input.checked }));
     wrap.appendChild(input);
+    // `lock(key)`: why the switch can't move right now (the last sidebar tab
+    // on), or "". Disabled, with the reason as its tooltip; repainted on
+    // every change, so the lock lifts the moment another tab comes back.
+    if (f.lock) {
+      const paint = () => {
+        const why = f.lock(f.key);
+        input.checked = !!settings()[f.key];
+        input.disabled = !!why;
+        wrap.classList.toggle("locked", !!why);
+        wrap.title = why;
+        input.title = why;
+      };
+      paint();
+      this.painting.painters.push(paint);
+    }
     return wrap;
   }
 

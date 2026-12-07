@@ -19,6 +19,7 @@ import { QUICK_HOTKEY_DEFAULT } from "./quickTerm.js";
 import { isMobile } from "./platform.js";
 import { migrateThemeId } from "./themes.js";
 import { layered } from "./configFile.js";
+import { guardSidebarTabs } from "./sidebarTabs.js";
 
 // The macOS app (index.html's head script puts html.vibrant on it before any
 // module runs): the one place real desktop vibrancy sits behind the glass,
@@ -67,6 +68,11 @@ export const DEFAULTS = {
   sidebarPinned: false,
   // The left-edge peek of a shut sidebar.
   sidebarPeek: true,
+  // Which of the sidebar's tabs show (sidebarTabs.js). At least one stays
+  // on; with one, the switcher goes.
+  sidebarFiles: true,
+  sidebarGit: true,
+  sidebarSessions: true,
   // Hide the panel's tab row while the window holds a single tab.
   tabsHideSingle: true,
   // What the top bar carries: the location crumbs (server › project ›
@@ -381,7 +387,7 @@ export function adoptTransparency(stored) {
   return rest;
 }
 
-for (const adopt of [adoptGoghTheme, adoptTransparency]) {
+for (const adopt of [adoptGoghTheme, adoptTransparency, guardSidebarTabs]) {
   const next = adopt(getUiState().settings);
   if (next) saveUiState({ settings: next });
 }

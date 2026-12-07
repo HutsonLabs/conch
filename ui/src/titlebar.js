@@ -727,6 +727,8 @@ function initSidebarLead() {
 
 /// Open the git view in the file sidebar (showing the sidebar if it's shut).
 function openGitView() {
+  // The Git tab hidden (Settings ▸ Layout): nothing to open.
+  if (document.getElementById("git-toggle")?.hidden) return;
   if (document.body.dataset.files !== "on") document.getElementById("files-toggle")?.click();
   document.getElementById("git-toggle")?.click();
 }

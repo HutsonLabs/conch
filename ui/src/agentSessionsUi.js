@@ -490,9 +490,11 @@ function renameInput(c) {
 function menu(c, x, y) {
   sel = c.id;
   render();
+  const gitTab = document.getElementById("git-toggle");
   const items = [
     { label: "Open terminal", run: () => openTerminal(c) },
-    { label: "Show changes", run: () => select(c).then(() => document.getElementById("git-toggle")?.click()) },
+    // Not with the Git tab hidden (Settings ▸ Layout): there is no view to show.
+    ...(gitTab && !gitTab.hidden ? [{ label: "Show changes", run: () => select(c).then(() => gitTab.click()) }] : []),
     "-",
     { label: "Rename…", run: () => { renaming = c.id; render(); } },
     { label: "New shell in this session", run: () => select(c).then(() => newTab()) },
