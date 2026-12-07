@@ -880,7 +880,10 @@ const commitAmendEl = document.getElementById("git-amend");
 function updateCommitBox() {
   // Amending needs no staged entries — a message-only amend is legitimate.
   const amend = !!commitAmendEl?.checked;
-  commitBtn.textContent = amend ? "Amend" : "Commit";
+  // Icon-only: the verb lives in the accessible name and the tooltip.
+  const verb = amend ? "Amend" : "Commit";
+  commitBtn.setAttribute("aria-label", verb);
+  commitBtn.title = `${verb} (⌘↵)`;
   commitBtn.disabled = !commitMsgEl.value.trim() || (!amend && !gitEntries.some((e) => e.index));
   paintGitCount();
 }

@@ -432,6 +432,50 @@ describe.skipIf(!ready)("glass sidebar", () => {
     }
   }, T);
 
+  test("the commit row is round icon buttons, Commit (codicon git-commit) alone at its right end, named for screen readers", async () => {
+    const ui = await boot();
+    try {
+      ui.backend.emit("git://status", {
+        root: ROOT,
+        snapshot: { branch: "main", entries: [{ path: "notes.md", status: "M", index: "M" }] },
+      });
+      await ui.page.waitForSelector("#git-count:not([hidden])");
+      await ui.page.click("#git-toggle");
+      await ui.page.waitForFunction(() => document.getElementById("sidebar").dataset.view === "git");
+      const btn = ui.page.getByRole("button", { name: "Commit", exact: true });
+      expect(await btn.getAttribute("id")).toBe("git-commit-btn");
+      expect(await btn.getAttribute("title")).toBe("Commit (⌘↵)");
+      expect((await btn.textContent()).trim()).toBe(""); // icon only
+      expect(await ui.page.locator("#git-commit-btn svg path").count()).toBe(1);
+      expect(await ui.page.locator("#git-stash svg path").count()).toBe(1); // codicon git-stash
+      // One row of 28px buttons; Commit at the row's right end, after stash.
+      const row = await box(ui, "#git-commit-row");
+      const c = await box(ui, "#git-commit-btn");
+      const st = await box(ui, "#git-stash");
+      expect(near(c.width, 28) && near(c.height, 28)).toBe(true);
+      expect(near(st.width, 28)).toBe(true);
+      expect(near(c.right, row.right)).toBe(true);
+      expect(st.right).toBeLessThan(c.left);
+      // Disabled with no message; enabled with one; the icon is the full
+      // foreground, not the old dark-on-accent label.
+      expect(await btn.isDisabled()).toBe(true);
+      await ui.page.fill("#git-commit-msg", "fix: a thing");
+      expect(await btn.isDisabled()).toBe(false);
+      const colors = await ui.page.evaluate(() => {
+        const s = (id) => getComputedStyle(document.getElementById(id));
+        return { btn: s("git-commit-btn").color, text: s("git-commit-msg").color };
+      });
+      expect(colors.btn).toBe(colors.text);
+      // Amend renames it.
+      await ui.page.check("#git-amend");
+      await ui.page.getByRole("button", { name: "Amend", exact: true }).waitFor();
+      expect(await ui.page.getAttribute("#git-commit-btn", "title")).toBe("Amend (⌘↵)");
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("the filter bar sits between the tabs and the tree, and narrows both views", async () => {
     const ui = await boot();
     try {
