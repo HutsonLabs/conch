@@ -539,31 +539,32 @@
       html { --sbw: 16.5rem; --sb-gap: 0.5rem; --sb-row: 1.625rem; --sb-inset: 0.75rem;
         --sb-ease: cubic-bezier(0.32, 0.72, 0, 1); }
       html:not(.mobile) { --sbw-c: min(var(--sbw), 45vw); --titlebar-h: 3.25rem; }
-      /* The traffic lights are drawn by AppKit in points at a fixed spot
-         (lib.rs: centre y = 26, circles from x = --wc-pad, zoom button's
-         right edge at --wc-pad + 59) and ignore the UI scale, which only
-         scales rem. So in the macOS app everything laid out around them is
-         in px: the row's centre, the crumb row (twice it), the sidebar's top
-         row, the closed toggle 4px right of the zoom button, and the
-         sidebar's side inset (--sb-inset). The toggle's own size stays rem,
-         and the capsule's slide is the toggle's left edge plus its (rem)
-         width and gap.
+      /* The traffic lights are AppKit's fixed-size 14pt buttons, but the
+         row they sit on grows with the UI scale like everything else: the
+         row's centre (--sb-row), the crumb row (twice it) and the sidebar's
+         top row stay rem — 26px, 52px and 44px at 100% — and the page moves
+         the lights down onto the row's centre as the scale changes
+         (topbar.js lightsFor → lib.rs window_buttons). Across, they stay
+         where AppKit draws them, so what's laid out beside them is px: the
+         circles from x = --wc-pad, the zoom button's right edge at --wc-pad
+         + 59, the closed toggle 4px right of it, and the sidebar's side
+         inset (--sb-inset). The toggle's own size stays rem, and the
+         capsule's slide is the toggle's left edge plus its (rem) width and
+         gap.
 
          --wc-pad, the window's corner padding: the lights' top inset,
          which centres them on the sidebar's action buttons, is their left
          inset and the bell's right inset too (docs/mockups/ipad-parity).
          Elsewhere it is the plain --sb-gap edge. */
       html { --wc-pad: var(--sb-gap); }
-      html.mac:not(.mobile) { --sb-row: 26px; --titlebar-h: 52px; --sb-inset: 12px; --wc-pad: 20px; }
+      html.mac:not(.mobile) { --sb-inset: 12px; --wc-pad: 20px; }
       /* --panes-top: where the panels start below the top bar — level with
          the top of the sidebar's switcher beside them (#tree-tabs: the
-         sidebar's top row, --sb-top-h, in points on macOS like the lights,
-         and the toolbar's top margin, --sb-tools-top), a little inside the
+         sidebar's top row, --sb-top-h, and the toolbar's top margin, --sb-tools-top), a little inside the
          bar's row. The bar's edges and the glass arm under it end there
          too. The iPad sizes its rows itself (mobile.css). */
       html:not(.mobile) { --sb-top-h: 2.75rem; --sb-tools-top: 0.375rem;
         --panes-top: calc(var(--sb-top-h) + var(--sb-tools-top)); }
-      html.mac:not(.mobile) { --sb-top-h: 44px; }
       html.ipad { --panes-top: var(--titlebar-h); }
       /* No switcher (one sidebar tab on): nothing to be level with, so the
          panels keep the bar's full row. */

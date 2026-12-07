@@ -123,6 +123,8 @@ objc2 = "0.6"
 # src/reduce_transparency.rs reads and observes. Already in the graph through tauri.
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
+# Retained/Weak for the traffic lights' frame observers (src/window_buttons.rs).
+objc2 = "0.6"
 # The notch's overlay (src/notch.rs) reads where the notch is (NSScreen) and
 # lifts its window above the menu bar (NSWindow's level).
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace", "NSScreen", "NSWindow", "NSResponder", "NSView", "NSControl", "NSButton", "objc2-core-foundation"] }

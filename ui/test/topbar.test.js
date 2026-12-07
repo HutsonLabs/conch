@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { revealAction, layoutAttrs, pinButton, EDGE } from "../src/topbar.js";
+import { revealAction, layoutAttrs, pinButton, lightsFor, LIGHTS_ROW, EDGE } from "../src/topbar.js";
 
 test("the window's top edge brings the bar in; it stays while the pointer is on it", () => {
   const base = { overKeep: false, barBottom: 56 };
@@ -36,4 +36,22 @@ test("the pin button: pinned, an up chevron that unpins; unpinned, a down one th
   expect(pinButton(true, "⌃⌘T").label).toBe("Unpin the top bar (⌃⌘T)");
   expect(pinButton(false, "").label).toBe("Pin the top bar");
   expect(pinButton(true).label).toBe("Unpin the top bar");
+});
+
+test("the traffic lights follow the chrome at the window's top-left", () => {
+  // The top bar showing (pinned, or brought in): on its row, sidebar or not.
+  expect(lightsFor({ scale: 100, barShown: true, sidebarOpen: false })).toEqual({ visible: true, yCenter: 26 });
+  expect(lightsFor({ scale: 100, barShown: true, sidebarOpen: true })).toEqual({ visible: true, yCenter: 26 });
+  // The bar away, the sidebar open: its header row, the same centre.
+  expect(lightsFor({ scale: 100, barShown: false, sidebarOpen: true })).toEqual({ visible: true, yCenter: 26 });
+  // Nothing at the top-left: gone.
+  expect(lightsFor({ scale: 100, barShown: false, sidebarOpen: false }).visible).toBe(false);
+});
+
+test("the traffic lights' row grows with the UI scale, as --sb-row does", () => {
+  expect(LIGHTS_ROW).toBe(26);
+  expect(lightsFor({ scale: 125, barShown: true, sidebarOpen: false }).yCenter).toBe(32.5);
+  expect(lightsFor({ scale: 150, barShown: false, sidebarOpen: true }).yCenter).toBe(39);
+  expect(lightsFor({ scale: 80, barShown: true, sidebarOpen: true }).yCenter).toBeCloseTo(20.8);
+  expect(lightsFor({ barShown: true, sidebarOpen: false }).yCenter).toBe(26);
 });

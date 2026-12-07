@@ -2399,6 +2399,10 @@ fn macos_glass(config: &mut tauri::utils::config::WindowConfig) {
     // --wc-pad, pinned to WINDOW_PAD by .devkit.toml). The 14pt frame sits
     // 1pt outside the 12pt circle, hence x = WINDOW_PAD − 1, and the circle's
     // top is the frame's + 1 = y − 8, hence y = WINDOW_PAD + 8 (= 28).
+    //
+    // That's the row at 100% UI scale. The row grows with the scale (--sb-row
+    // is rem), and the page moves the lights' centre with it at runtime
+    // (window_buttons.rs, which keeps x here too).
     config.traffic_light_position = Some(LogicalPosition { x: WINDOW_PAD - 1.0, y: WINDOW_PAD + 8.0 });
 }
 

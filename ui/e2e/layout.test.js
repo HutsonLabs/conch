@@ -7,6 +7,8 @@
 // Settings put the old chrome back live; and an install from before the
 // settings keeps it.
 import { test, expect, describe } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { browserPath, openUi, playwright } from "./harness.js";
 
 const pw = await playwright();
@@ -481,6 +483,110 @@ describe.skipIf(!ready)("layout", () => {
       const [panelTop, barBottom] = await p.evaluate(() => [document.querySelector(".panel:not([hidden])"),
         document.getElementById("titlebar")].map((e, i) => e.getBoundingClientRect()[i ? "bottom" : "top"]));
       expectNear(panelTop, barBottom, 0.5);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("on macOS the top bar grows with the UI scale: its row, the wells' gap above, and the lights follow", async () => {
+    // The design site's stand-in lights (design/routes.ts DEVICE_POST), put
+    // on the page as the design does, so the mockup's are checked with the
+    // app's.
+    const routes = readFileSync(join(import.meta.dir, "../../design/routes.ts"), "utf8");
+    const demo = routes.match(/<style>\n(html\.demo-mac[\s\S]*?)<\/style>/)[1];
+    const ui = await boot({ fresh: true, init: MAC });
+    try {
+      const p = ui.page;
+      await p.evaluate((css) => {
+        document.documentElement.classList.add("demo-mac");
+        const st = document.createElement("style");
+        st.textContent = css;
+        document.head.appendChild(st);
+      }, demo);
+      await p.waitForFunction(() => +document.getElementById("terminal-stack").dataset.cellH > 0);
+      const settle = () => sleep(450);
+      // The stand-in: shown, and its circles' centre (12px) from the top.
+      const standIn = () => p.evaluate(() => {
+        const s = getComputedStyle(document.documentElement, "::after");
+        return { shown: s.visibility !== "hidden" && s.display !== "none", mid: parseFloat(s.top) + 6,
+          left: parseFloat(s.left) };
+      });
+      const row = () => p.$eval("#chrome-probe", (e) => parseFloat(getComputedStyle(e).paddingTop));
+      // Each well's top (the gap above it) and centre, and the bar's height.
+      const wells = () => p.evaluate(() => {
+        const out = {};
+        for (const id of ["session-status", "sb-lead", "tb-pin"]) {
+          const r = document.getElementById(id).getBoundingClientRect();
+          out[id] = { top: r.top, mid: r.top + r.height / 2 };
+        }
+        out.bar = document.getElementById("titlebar").getBoundingClientRect().height;
+        return out;
+      });
+      await ui.setting({ topbarPinned: true, sidebarPinned: true });
+      await settle();
+      const at100 = await wells();
+      for (const scale of [100, 125, 150]) {
+        const k = scale / 100;
+        await ui.setting({ uiScale: scale, topbarPinned: true, sidebarPinned: true });
+        await settle();
+        // The row's centre is --sb-row: 26px × the scale, the bar twice it.
+        const ROW = 26 * k;
+        expectNear(await row(), ROW, 0.5);
+        const w = await wells();
+        expectNear(w.bar, 52 * k, 0.5);
+        for (const id of ["session-status", "sb-lead", "tb-pin"]) {
+          // Every well on the row, and the gap above it grows with the scale.
+          expectNear(w[id].mid, ROW, 1);
+          expectNear(w[id].top, at100[id].top * k, 1);
+          expect(w[id].top).toBeGreaterThanOrEqual(10 * k - 0.5);
+        }
+        // Both shown: the lights on the row, --wc-pad in.
+        expect(await ui.attr("data-lights")).toBe("on");
+        let li = await standIn();
+        expect(li.shown).toBe(true);
+        expectNear(li.mid, ROW, 0.5);
+        expectNear(li.left, 20, 0.5);
+
+        // The bar away, the sidebar open: its header row holds them.
+        await ui.setting({ topbarPinned: false });
+        await p.mouse.move(700, 500);
+        await p.waitForFunction(() => !document.body.hasAttribute("data-tb-show"));
+        await settle();
+        expect(await ui.attr("data-lights")).toBe("on");
+        li = await standIn();
+        expect(li.shown).toBe(true);
+        expectNear(li.mid, ROW, 0.5);
+        const lead = await p.$eval("#sb-lead", (e) => { const r = e.getBoundingClientRect(); return r.top + r.height / 2; });
+        expectNear(lead, ROW, 1);
+        // The panel's first line, with the bar away, on the same row.
+        const [one] = await lines(ui);
+        expectNear(one.term.mid, ROW);
+
+        // Nothing at the top-left: they go…
+        await ui.setting({ sidebarPinned: false });
+        await settle();
+        expect(await ui.attr("data-lights")).toBe("off");
+        expect((await standIn()).shown).toBe(false);
+        const [solo] = await lines(ui);
+        expectNear(solo.term.mid, ROW);
+        // …and come back with the bar brought in by the pointer.
+        await p.mouse.move(700, 4);
+        await p.waitForSelector("body[data-tb-show]");
+        expect(await ui.attr("data-lights")).toBe("on");
+        expect((await standIn()).shown).toBe(true);
+        await p.mouse.move(700, 500);
+        await p.waitForFunction(() => !document.body.hasAttribute("data-tb-show"));
+        expect(await ui.attr("data-lights")).toBe("off");
+      }
+      if (process.env.SHOTS) {
+        await ui.setting({ topbarPinned: true, sidebarPinned: true });
+        for (const scale of [100, 150]) {
+          await ui.setting({ uiScale: scale });
+          await settle();
+          await p.screenshot({ path: `${process.env.SHOTS}/mac-${scale}.png`, clip: { x: 0, y: 0, width: 640, height: 140 } });
+        }
+      }
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

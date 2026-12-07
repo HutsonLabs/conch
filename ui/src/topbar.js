@@ -41,6 +41,20 @@ export function pinButton(pinned, keys = "") {
   return { dir: pinned ? "up" : "down", label };
 }
 
+/// The traffic lights' row centre at 100% (lib.rs; index.html's --sb-row,
+/// 1.625rem), CSS px — the same as AppKit's points, the page being unzoomed.
+export const LIGHTS_ROW = 26;
+
+/// The macOS traffic lights for the chrome showing at the window's top-left:
+/// on the top bar's row while it shows (pinned, or brought in), on the
+/// sidebar's header row (the same row) with the bar away and the sidebar
+/// open or peeking, and gone with nothing there. `yCenter` is the row's
+/// centre, which grows with the UI scale (percent) as --sb-row does. Pure,
+/// for tests.
+export function lightsFor({ scale = 100, barShown, sidebarOpen }) {
+  return { visible: !!(barShown || sidebarOpen), yCenter: (LIGHTS_ROW * scale) / 100 };
+}
+
 /// The body attributes that paint the layout settings. Pure, for tests.
 export function layoutAttrs(s) {
   return {
@@ -61,21 +75,28 @@ export function initTopbar() {
   const body = document.body;
   if (root.classList.contains("mobile")) return;
   const bar = document.getElementById("titlebar");
-  const mac = root.classList.contains("mac") && !!window.__TAURI__;
+  // The macOS chrome: the real app asks AppKit; the design site's stand-in
+  // lights (design/routes.ts) read body[data-lights], as the real ones would.
+  const mac = root.classList.contains("mac");
+  const native = mac && !!window.__TAURI__;
 
   const auto = () => body.dataset.topbar === "auto";
   const shown = () => body.hasAttribute("data-tb-show");
   const sidebarShown = () => body.dataset.files === "on" || body.dataset.peek !== undefined;
 
   // The traffic lights: out with the bar, except over an open (or peeking)
-  // sidebar, whose top row is theirs. Asked only on a change.
-  let lights = null;
-  const syncLights = () => {
+  // sidebar, whose top row is theirs; centred on the row at the UI scale.
+  // Asked only on a change (`force`: again anyway — AppKit can put them back
+  // on its own).
+  let lights = "";
+  const syncLights = (force) => {
     if (!mac) return;
-    const want = !auto() || shown() || sidebarShown();
-    if (want === lights) return;
-    lights = want;
-    invoke("window_buttons", { visible: want }).catch(() => {});
+    const want = lightsFor({ scale: getSetting("uiScale") ?? 100, barShown: !auto() || shown(), sidebarOpen: sidebarShown() });
+    const key = `${want.visible} ${want.yCenter}`;
+    if (key === lights && force !== true) return;
+    lights = key;
+    body.dataset.lights = want.visible ? "on" : "off";
+    if (native) invoke("window_buttons", { visible: want.visible, center: want.yCenter }).catch(() => {});
   };
 
   let timer = null;
@@ -164,6 +185,8 @@ export function initTopbar() {
   apply();
   onSettingsChange((changed) => {
     if (KEYS.some((k) => k in changed)) apply();
+    // The row grew or shrank with the scale (⌘+/⌘−, Settings).
+    else if ("uiScale" in changed) syncLights();
   });
 
   window.addEventListener(
@@ -205,11 +228,8 @@ export function initTopbar() {
   for (const m of document.querySelectorAll(".title-menu")) menus.observe(m, { attributes: true, attributeFilter: ["class"] });
 
   // The sidebar opening, closing or peeking moves the lights' home.
-  new MutationObserver(syncLights).observe(body, { attributes: true, attributeFilter: ["data-files", "data-peek"] });
-  // Fullscreen and back can bring AppKit's buttons back on their own.
-  window.addEventListener("resize", () => {
-    if (!mac || lights !== false) return;
-    lights = null;
-    syncLights();
-  });
+  new MutationObserver(() => syncLights()).observe(body, { attributes: true, attributeFilter: ["data-files", "data-peek"] });
+  // Fullscreen and back can bring AppKit's buttons back, or back to its own
+  // spot, on their own: ask again.
+  window.addEventListener("resize", () => native && syncLights(true));
 }

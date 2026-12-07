@@ -206,8 +206,11 @@ const DEVICE_PRE = (device: string | null) =>
 // After the app's head scripts: the phone's safe-area insets, or the macOS
 // window — its traffic lights and the desktop behind the glass, which the
 // app's vibrancy shows through (html.mac/.vibrant, as the head script sets in
-// the real app). The stand-in lights sit where lib.rs puts the real ones: the
-// 12px circles --wc-pad in from the top and left, centred on the icon row (26).
+// the real app). The stand-in lights sit where the real ones go: the 12px
+// circles --wc-pad in from the left, centred on the icon row (--sb-row, which
+// grows with the UI scale, as window_buttons.rs moves the real ones), and
+// hidden when topbar.js hides the real ones (body[data-lights="off"]: the
+// top bar away and the sidebar closed).
 const DEVICE_POST = (device: string | null, chrome: string | null) => {
   if (device === "phone") return `<style>html.mobile{--m-sat:47px;--m-sab:34px}</style>`;
   if (device || chrome === "web") return "";
@@ -221,7 +224,8 @@ const DEVICE_POST = (device: string | null, chrome: string | null) => {
 <style>
 html.demo-mac::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
   background:radial-gradient(ellipse at 18% 12%,#6a4a9e 0,transparent 55%),radial-gradient(ellipse at 85% 85%,#1f5a7a 0,transparent 55%),linear-gradient(160deg,#2a1f45,#141a2c)}
-html.demo-mac::after{content:"";position:fixed;top:var(--wc-pad);left:var(--wc-pad);width:12px;height:12px;border-radius:50%;z-index:2147483000;pointer-events:none;
+html.demo-mac:has(body[data-lights="off"])::after{visibility:hidden}
+html.demo-mac::after{content:"";position:fixed;top:calc(var(--sb-row) - 6px);left:var(--wc-pad);width:12px;height:12px;border-radius:50%;z-index:2147483000;pointer-events:none;
   background:#ff5f57;box-shadow:20px 0 0 #febc2e,40px 0 0 #28c840;filter:saturate(.9)}
 </style>`;
 };
