@@ -1049,6 +1049,10 @@ function placeGroups(entries) {
     const g = groupFor(e.panelId);
     live.add(g);
     Object.assign(g.root.style, e.rect);
+    // The header's padding where the panel meets the window's edge, so its
+    // row lines up with the window's controls (panels.js edgeLayout).
+    for (const [k, v] of Object.entries({ l: e.pad?.l, r: e.pad?.r, t: e.pad?.t }))
+      g.root.style.setProperty(`--ed-pad-${k}`, v == null ? "" : `${v}px`);
     g.root.classList.toggle("shown", e.front != null);
     g.root.classList.toggle("dim", !!e.dim && e.front != null);
   }

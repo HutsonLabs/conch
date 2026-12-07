@@ -354,6 +354,24 @@ export function fitNow() {
       pushPixels(p);
     }
   }
+  publishCell();
+}
+
+/// The panels centre a shell's first row on the window's control row
+/// (panels.js edgeLayout), which takes the cell's height: publish it on the
+/// stack, and re-place the shells when a font or size change moves it.
+function publishCell() {
+  const p = fittable()[0]?.panes.values().next().value;
+  const h = p?.term._core._renderService?.dimensions?.css?.cell?.height;
+  if (!h) return;
+  // FitAddon keeps the scrollbar's width clear of text (proposeDimensions):
+  // the panels mirror the text's left margin on the right, so they count it.
+  const sw = p.term.options.scrollback === 0 ? 0 : p.term.options.overviewRuler?.width || 14;
+  const stack = stackEl();
+  if (stack.dataset.cellH === String(h) && stack.dataset.scrollW === String(sw)) return;
+  stack.dataset.cellH = String(h);
+  stack.dataset.scrollW = String(sw);
+  relayoutPanels();
 }
 
 // --- Whose size a held pane takes ---

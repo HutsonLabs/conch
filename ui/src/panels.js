@@ -609,19 +609,172 @@ function paintFocus() {
 /// comes or goes, which changes the active shell's box.
 export const relayoutPanels = () => enabled && placeEngines();
 
+// --- Lining the outer panels up with the window's chrome ---
+// The split layout is the reference: each panel a well --sb-gap in from the
+// window (and the open sidebar), a shell's text 10px inside it. A lone panel
+// runs flush to the window instead (index.html), so its content keeps that
+// spacing itself: --sb-gap more on each flush side. And where a panel meets
+// the window's own edge, its first line lines up with the window's
+// controls, which share one row with the sidebar's header icons:
+//   - top (the top bar hidden): the first line is centred on that row,
+//     --sb-row down (the traffic lights' centre, y = 26 on macOS);
+//   - left (the sidebar closed): the text starts where the controls do,
+//     --chrome-x in (the traffic lights' left edge, --wc-pad; the toggle
+//     well's in a browser; GNOME's left controls');
+//   - right: mirrored, --chrome-x in from the window's right edge — where
+//     the top bar's last button ends on macOS.
+// The text never comes nearer a panel's edge than --panel-inset. With both
+// bars hidden there's nothing in the corner to collide with: the traffic
+// lights go out with the bar (topbar.js) and the toggle group fades.
+
+/// The chrome's metrics, in px, as index.html resolves them (a hidden probe
+/// carries the variables, so UI scale and the platform classes apply).
+let probe = null;
+function chromeMetrics() {
+  if (!probe) {
+    probe = el("div");
+    probe.id = "chrome-probe";
+    probe.setAttribute("aria-hidden", "true");
+    document.body.appendChild(probe);
+  }
+  const s = getComputedStyle(probe);
+  return { x: parseFloat(s.paddingLeft), row: parseFloat(s.paddingTop), gap: parseFloat(s.paddingRight),
+    inset: parseFloat(s.paddingBottom) };
+}
+
+/// The first line of the editor's header row: half its content box.
+let edLineHalf = 0;
+const edObserved = new WeakSet();
+let edRo = null;
+function editorLineHalf() {
+  edRo ??= new ResizeObserver(() => {
+    const was = edLineHalf;
+    measureEditorLine();
+    if (edLineHalf !== was) placeEngines();
+  });
+  for (const h of document.querySelectorAll("#panes #editor-header")) {
+    if (edObserved.has(h)) continue;
+    edObserved.add(h);
+    edRo.observe(h);
+  }
+  measureEditorLine();
+  return edLineHalf;
+}
+function measureEditorLine() {
+  for (const h of document.querySelectorAll("#panes #editor-header")) {
+    if (!h.clientHeight) continue;
+    const s = getComputedStyle(h);
+    edLineHalf = (h.clientHeight - parseFloat(s.paddingTop) - parseFloat(s.paddingBottom)) / 2;
+    return;
+  }
+}
+
+/// A shell's cell height, and the width its scrollbar keeps clear of text,
+/// which terminals.js publishes on #terminal-stack whenever it fits.
+const stackData = (k) => parseFloat(document.getElementById("terminal-stack")?.dataset[k]) || 0;
+
+/// Where a panel's content goes, as insets from its body's edges: the
+/// shell's host (`term`), the editor's (`ed`, plus its header's padding,
+/// `edPad`), and the frame's own tab row (`head`, CSS variables).
+function edgeLayout(fr, base, m, state) {
+  const f = fr.el.getBoundingClientRect();
+  const b = fr.body.getBoundingClientRect();
+  const near = (a, c) => Math.abs(a - c) < 1;
+  const outer = { l: near(f.left, base.left), r: near(f.right, base.right), t: near(f.top, base.top), b: near(f.bottom, base.bottom) };
+  // How far the pane area's outer edges sit in from the window (or the
+  // sidebar): a lone panel's are flush, a split's are --sb-gap in.
+  const off = state.lone ? 0 : m.gap;
+  // A flush side keeps the split's well spacing.
+  const ref = state.lone ? m.gap : 0;
+  const body = { l: b.left - f.left, t: b.top - f.top, r: f.right - b.right, b: f.bottom - b.bottom };
+  const toWindowL = outer.l && !state.sidebar;
+  const toWindowT = outer.t && !state.bar;
+  // Where the text starts, from the frame's edge, on a side at the window.
+  const atX = Math.max(m.inset, m.x - off);
+  const row = m.row - off; // the chrome row's centre, from the frame's top
+  const headHidden = fr.head.offsetHeight === 0;
+
+  const term = { l: 10, t: 0, r: 10, b: 8 };
+  const ed = { l: 0, t: 0, r: 0, b: 0 };
+  const edPad = { l: null, r: null, t: null };
+  const head = { l: null, r: null, row: null };
+  if (outer.l) {
+    if (toWindowL) {
+      term.l = atX - body.l;
+      ed.l = ref;
+      edPad.l = atX - body.l - ref;
+      head.l = atX;
+    } else if (ref) {
+      term.l += ref;
+      ed.l = ref;
+      head.l = m.inset + ref;
+    }
+  }
+  if (outer.r) {
+    // The scrollbar's strip, which no text enters, may run into the margin.
+    term.r = Math.max(0, atX - stackData("scrollW") - body.r);
+    ed.r = ref;
+    edPad.r = atX - body.r - ref;
+    head.r = atX;
+  }
+  if (outer.b) {
+    term.b += ref;
+    ed.b = ref;
+  }
+  if (toWindowT) {
+    head.row = row;
+    // With no tab row the body is the panel's top: its first line goes on
+    // the chrome row's centre.
+    if (headHidden) {
+      const ch = stackData("cellH");
+      if (ch) term.t = Math.max(-body.t, row - ch / 2 - body.t);
+      const half = editorLineHalf();
+      if (half) edPad.t = Math.max(0, row - half - body.t);
+    }
+  }
+  // The terminal pane's own chrome (the banner, the find bar, the hint)
+  // spans the shell's host and its 10px margins.
+  const pane = { l: term.l - 10, t: term.t, r: term.r - 10, b: term.b - 8 };
+  return { b, term, ed, edPad, head, pane };
+}
+
 /// Lay the engines' content over the panel bodies: each shown shell's host,
 /// and the editor pane over the panel whose front tab is a file.
 function placeEngines() {
   const base = panesEl.getBoundingClientRect();
+  const desktop = !document.documentElement.classList.contains("mobile");
+  const body = document.body;
+  const m = desktop ? chromeMetrics() : null;
+  const state = {
+    lone: panels.length === 1,
+    sidebar: body.dataset.files === "on",
+    bar: body.dataset.topbar !== "auto" || body.hasAttribute("data-tb-show"),
+  };
+  const layouts = new Map();
+  for (const p of panels) {
+    const fr = frames[panels.indexOf(p)];
+    const L = desktop ? edgeLayout(fr, base, m, state) : { b: fr.body.getBoundingClientRect(), term: { l: 10, t: 0, r: 10, b: 8 },
+      ed: { l: 0, t: 0, r: 0, b: 0 }, edPad: {}, head: {}, pane: { l: 0, t: 0, r: 0, b: 0 } };
+    layouts.set(p, L);
+    const v = (n) => (n == null ? "" : `${n}px`);
+    fr.el.style.setProperty("--ph-l", v(L.head.l));
+    fr.el.style.setProperty("--ph-r", v(L.head.r));
+    fr.el.style.setProperty("--ph-row", v(L.head.row));
+    fr.el.toggleAttribute("data-edge-t", L.head.row != null);
+  }
+  for (const fr of frames) if (fr.el.hidden) fr.el.removeAttribute("data-edge-t");
   // Shells sit inset from the well's edges, as they did in their own pane;
-  // the editor runs edge to edge (its gutters are its margin).
-  const rectOf = (p, [x, bottom] = [0, 0]) => {
-    const b = frames[panels.indexOf(p)].body.getBoundingClientRect();
+  // the editor runs edge to edge (its gutters are its margin). Both keep
+  // the outer panels' alignment (edgeLayout).
+  const rectOf = (p, kind) => {
+    const L = layouts.get(p);
+    const b = L.b;
+    const i = L[kind];
     return {
-      left: `${b.left - base.left + x}px`,
-      top: `${b.top - base.top}px`,
-      width: `${Math.max(0, b.width - 2 * x)}px`,
-      height: `${Math.max(0, b.height - bottom)}px`,
+      left: `${b.left - base.left + i.l}px`,
+      top: `${b.top - base.top + i.t}px`,
+      width: `${Math.max(0, b.width - i.l - i.r)}px`,
+      height: `${Math.max(0, b.height - i.t - i.b)}px`,
     };
   };
   const shown = new Set();
@@ -636,7 +789,7 @@ function placeEngines() {
   const ap = activeRef ? panels.find((p) => p.front === activeRef) ?? null : null;
   let bannerH = 0;
   if (ap) {
-    const r = rectOf(ap);
+    const r = rectOf(ap, "pane");
     tp.style.setProperty("--term-l", r.left);
     tp.style.setProperty("--term-t", r.top);
     tp.style.setProperty("--term-w", r.width);
@@ -649,7 +802,7 @@ function placeEngines() {
     const host = p.front ? hostOf(p.front) : null;
     if (!host) continue;
     shown.add(host);
-    const r = rectOf(p, [10, 8]);
+    const r = rectOf(p, "term");
     if (p === ap && bannerH) {
       r.top = `${parseFloat(r.top) + bannerH}px`;
       r.height = `${Math.max(0, parseFloat(r.height) - bannerH)}px`;
@@ -664,7 +817,8 @@ function placeEngines() {
   // editor shows the ones whose front tab is a file.
   owners.editor.cb?.place?.(panels.filter((p) => p.refs.some(isEditor)).map((p) => ({
     panelId: p.id,
-    rect: rectOf(p),
+    rect: rectOf(p, "ed"),
+    pad: layouts.get(p).edPad,
     front: p.front && isEditor(p.front) ? split(p.front)[1] : null,
     dim: dim && p !== focused,
   })));

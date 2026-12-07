@@ -27,8 +27,9 @@ async function boot(opts) {
       b.on("fs_list", () => ({ entries: [], capped: false, total: 0 }));
       b.on("pty_spawn", () => ++pid);
       b.on("host_facts", () => ({ os: "Darwin", distro: "", shell: "/bin/zsh" }));
+      b.on("fs_read_text", ({ withHash }) => (withHash ? { text: "let a = 1;\n", hash: "h" } : "let a = 1;\n"));
     },
-    null,
+    opts?.init ?? null,
     opts,
   );
   ui.page.setDefaultTimeout(5000);
@@ -40,6 +41,70 @@ async function boot(opts) {
   ui.setting = (patch) => ui.page.evaluate(async (p) => (await import("/src/settings.js")).setSettings(p), patch);
   return ui;
 }
+
+// The macOS app's chrome (html.mac, the traffic lights at --wc-pad, centred
+// on --sb-row) in the harness's plain browser: the class goes on as soon as
+// <html> exists, and html.web, which the head script adds, comes off.
+const MAC = [
+  () => {
+    const fix = () => {
+      const h = document.documentElement;
+      if (!h) return false;
+      h.classList.add("mac");
+      h.classList.remove("web");
+      return true;
+    };
+    if (!fix()) new MutationObserver((_, o) => fix() && o.disconnect()).observe(document, { childList: true });
+    document.addEventListener("DOMContentLoaded", fix);
+  },
+];
+
+/// Where the outer panels' first lines sit: per visible panel, its frame,
+/// its tab row's first item and last button (when shown), the shell's
+/// first row centre, text start and the right edge its text may reach
+/// (FitAddon keeps the scrollbar's strip clear), and the editor header's
+/// row centre, first item and content end.
+const lines = (ui) => ui.page.evaluate(async () => {
+  const T = await import("/src/terminals.js");
+  const shown = (e) => !!e && e.getClientRects().length > 0;
+  const box = (e) => e.getBoundingClientRect();
+  return [...document.querySelectorAll(".panel:not([hidden])")].map((f) => {
+    const F = box(f);
+    const inside = (e) => {
+      const b = box(e);
+      return b.width > 0 && b.left >= F.left - 1 && b.right <= F.right + 1;
+    };
+    const o = { frame: { left: F.left, top: F.top, right: F.right } };
+    const head = f.querySelector(".panel-header");
+    if (shown(head)) {
+      const items = [...head.children].filter((e) => shown(e) && box(e).width > 0);
+      const tab = head.querySelector(".pane-tab");
+      o.head = { left: box(items[0]).left, right: box(items.at(-1)).right, mid: box(tab).top + box(tab).height / 2 };
+    }
+    const host = [...document.querySelectorAll(".term-tab.shown")].find(inside);
+    if (host) {
+      const s = host.querySelector(".xterm-screen");
+      const t = T.termAt(s);
+      const cell = t._core._renderService.dimensions.css.cell;
+      const sw = t.options.scrollback === 0 ? 0 : t.options.overviewRuler?.width || 14;
+      const v = host.querySelector(".xterm-viewport");
+      o.term = { mid: box(s).top + cell.height / 2, left: box(s).left, right: box(host).right - sw,
+        fits: box(s).left + t.cols * cell.width <= box(host).right - sw + 0.5 && v.scrollWidth <= v.clientWidth };
+    }
+    const ed = [...document.querySelectorAll("#panes .shown#editor-pane, #panes .ed-clone.shown")].find(inside);
+    if (ed) {
+      const h = ed.querySelector("#editor-header");
+      const lead = ed.querySelector("#editor-lead");
+      const first = [...lead.children].find((e) => shown(e) && box(e).width > 0);
+      o.ed = { mid: box(lead).top + box(lead).height / 2, left: box(first).left,
+        right: box(h).right - parseFloat(getComputedStyle(h).paddingRight) };
+    }
+    return o;
+  });
+});
+const expectNear = (a, b, tol = 1) => {
+  if (!(Math.abs(a - b) <= tol)) throw new Error(`expected ${a} within ${tol}px of ${b}`);
+};
 
 describe.skipIf(!ready)("layout", () => {
   test("a new install starts minimal, and the top edge brings the bar in", async () => {
@@ -282,6 +347,147 @@ describe.skipIf(!ready)("layout", () => {
       expect(await ui.attr("data-topbar")).toBe("pinned");
       // Both second clicks reached the document, default intact.
       expect(await ui.page.evaluate(() => window.__dbl)).toEqual([false, "up", false, "up"]);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("the outer panels' first line lines up with the window's controls, in every layout", async () => {
+    const ui = await boot({ fresh: true, init: MAC });
+    try {
+      const p = ui.page;
+      const W = await p.evaluate(() => innerWidth);
+      const ROW = 26; // the traffic lights' centre (lib.rs), --sb-row
+      const PAD = 20; // their left edge, --wc-pad
+      const GAP = 8; // the split's wells, --sb-gap; a shell's text sits 10px in
+      const settle = () => sleep(450);
+      const cellH = () => p.evaluate(() => +document.getElementById("terminal-stack").dataset.cellH);
+      const sidebarRight = () => p.$eval("#sidebar", (e) => e.getBoundingClientRect().right);
+      await p.waitForFunction(() => +document.getElementById("terminal-stack").dataset.cellH > 0);
+      await settle();
+
+      // Both hidden (a new install): the first row on the lights' row, the
+      // text from their left edge, the right margin its mirror. The lights
+      // go out with the bar here, so nothing sits over the text.
+      let [one] = await lines(ui);
+      expectNear(one.term.mid, ROW);
+      expectNear(one.term.left, PAD);
+      expectNear(W - one.term.right, PAD);
+      expect(one.term.fits).toBe(true);
+
+      // A bigger font: still centred, and re-fitted.
+      const was = await cellH();
+      await ui.setting({ termFontSize: 18 });
+      await p.waitForFunction((h) => +document.getElementById("terminal-stack").dataset.cellH > h, was);
+      await settle();
+      [one] = await lines(ui);
+      expectNear(one.term.mid, ROW);
+      expect(one.term.fits).toBe(true);
+      await ui.setting({ termFontSize: 13 });
+      await p.waitForFunction((h) => +document.getElementById("terminal-stack").dataset.cellH === h, was);
+      await settle();
+
+      // The sidebar open, the bar hidden: centred on the row of the
+      // sidebar's header icons; the left keeps the split's spacing.
+      await ui.setting({ sidebarPinned: true });
+      await settle();
+      [one] = await lines(ui);
+      const sb = await sidebarRight();
+      expectNear(one.term.mid, ROW);
+      expectNear(one.term.left, sb + GAP + 10);
+      expectNear(W - one.term.right, PAD);
+
+      // Both shown: the panel's top is level with the sidebar switcher's.
+      await ui.setting({ topbarPinned: true });
+      await settle();
+      const tops = () => p.evaluate(() => [...document.querySelectorAll(".panel:not([hidden])")]
+        .map((e) => e.getBoundingClientRect().top).concat(document.getElementById("tree-tabs").getBoundingClientRect().top));
+      const level = async () => {
+        const t = await tops();
+        for (const top of t.slice(0, -1)) expectNear(top, t.at(-1), 0.5);
+      };
+      await level();
+      [one] = await lines(ui);
+      expectNear(one.term.left, sb + GAP + 10);
+      expectNear(W - one.term.right, PAD);
+
+      // The sidebar closed, the bar shown: the text starts at the lights'
+      // left edge.
+      await p.click("#files-toggle");
+      await settle();
+      [one] = await lines(ui);
+      expectNear(one.term.left, PAD);
+      expectNear(W - one.term.right, PAD);
+
+      // The editor alone in the panel: its header row takes the same places.
+      await p.evaluate(async () => {
+        await (await import("/src/editor.js")).openInEditor("/Users/me/site/a.js");
+        window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
+      });
+      await p.waitForSelector("#panes .shown #editor-lead");
+      await p.click(".panel:not([hidden]) .pane-tab[data-tab^='term:'] .tab-x");
+      await p.waitForFunction(() => document.body.classList.contains("solo-tab"));
+      await settle();
+      [one] = await lines(ui);
+      expectNear(one.ed.left, PAD);
+      expectNear(W - one.ed.right, PAD);
+      await ui.setting({ topbarPinned: false });
+      await p.mouse.move(700, 500);
+      await p.waitForFunction(() => !document.body.hasAttribute("data-tb-show"));
+      await settle();
+      [one] = await lines(ui);
+      expectNear(one.ed.mid, ROW);
+      expectNear(one.ed.left, PAD);
+
+      // Two panels, both bars hidden: their tab rows on the lights' row,
+      // the first panel's row from the lights' left edge, the second's
+      // ending at the mirror; between them, the split's own spacing.
+      await p.keyboard.press("Meta+Shift+KeyT");
+      await p.waitForFunction(() => document.querySelectorAll(".panel:not([hidden])").length === 2);
+      await p.click(".panel[data-i='0'] .pane-tab[data-tab^='editor:']");
+      await settle();
+      let [a, b] = await lines(ui);
+      expectNear(a.head.mid, ROW);
+      expectNear(b.head.mid, ROW);
+      expectNear(a.head.left, PAD);
+      expectNear(W - b.head.right, PAD);
+      expectNear(a.ed.left, PAD);
+      expectNear(b.term.left, b.frame.left + 10);
+      expect(b.term.fits).toBe(true);
+
+      // Both shown again: the top panels level with the switcher, dropped
+      // in or pinned.
+      await ui.setting({ sidebarPinned: true });
+      await p.mouse.move(700, 400);
+      await p.mouse.move(700, 4);
+      await p.waitForSelector("body[data-tb-show]");
+      await p.mouse.move(700, 30);
+      await settle();
+      await level();
+      await ui.setting({ topbarPinned: true });
+      await settle();
+      await level();
+      [a, b] = await lines(ui);
+      expectNear(a.ed.left, (await sidebarRight()) + GAP + 16); // the split's own spacing
+      expectNear(W - b.head.right, PAD);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("off macOS the outer panels' text starts at the toggle group's well", async () => {
+    const ui = await boot({ fresh: true });
+    try {
+      const p = ui.page;
+      await p.waitForFunction(() => +document.getElementById("terminal-stack").dataset.cellH > 0);
+      await ui.setting({ topbarPinned: true });
+      await sleep(450);
+      const [one] = await lines(ui);
+      const well = await p.$eval("#sb-lead", (e) => e.getBoundingClientRect().left);
+      expectNear(one.term.left, well);
+      expect(one.term.fits).toBe(true);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
