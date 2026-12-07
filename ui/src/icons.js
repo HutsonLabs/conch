@@ -90,3 +90,10 @@ export function folderIcon(name, open) {
   if (named) return svg(named, fallback);
   return svg(fallback);
 }
+
+/// The titlebar's project crumb (#status-path): catppuccin's folder-git for a
+/// git project, the plain closed folder otherwise.
+export function projectIcon(isGit) {
+  if (!data) return "";
+  return svg(isGit ? "folder_git" : data.defaults.folder, data.defaults.folder);
+}

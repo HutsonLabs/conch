@@ -22,6 +22,7 @@ import { showMenu } from "./menu.js";
 import { openQuickOpen } from "./quickopen.js";
 import { activeTermId, activeOsc7 } from "./terminals.js";
 import { initDesktopChrome } from "./desktopChrome.js";
+import { projectIcon, iconsReady } from "./icons.js";
 
 const pathBtn = () => document.getElementById("status-path");
 const pathText = () => document.getElementById("status-path-text");
@@ -259,6 +260,7 @@ async function runSync(kind, path) {
 /// {branch, op} shim from the no-anchor fallback below).
 function paintGitReadout(snap) {
   lastBranch = snap?.branch ?? null;
+  paintProjectIcon(isGitSnap(snap));
   // Mid-rebase the head is often detached (branch null) while op is set, so
   // the op alone still earns the readout: "rebasing" beats a blank chip.
   const opLabel = GIT_OP_LABEL[snap?.op] ?? null;
@@ -275,6 +277,42 @@ function paintGitReadout(snap) {
   if (sep) sep.hidden = !(snap?.branch || opLabel);
 }
 
+/// Whether a readout snapshot describes a git repo. The status service sends
+/// a snapshot for any watched root, with `error` set when git status failed
+/// (not a repo); a repo always has a branch, a detached head or an operation.
+/// No snapshot yet (still resolving) reads as not git until one lands.
+function isGitSnap(snap) {
+  return !!snap && !snap.error && !!(snap.branch || snap.detached || snap.op);
+}
+
+// The git-ness last painted on the project crumb, so the icon repaints once
+// the vendored icon data lands (iconsReady) and only when it flips after that.
+let crumbGit = false;
+let crumbPainted = null;
+
+/// The project crumb's icon: catppuccin folder-git for a git project, the
+/// plain folder otherwise. Inlined (not an img) so its CSS-var colors follow
+/// the theme like the tree's; .crumb-ic keeps the box the old glyph had. Until
+/// the icon data loads, the static glyph in index.html stays.
+function paintProjectIcon(isGit) {
+  crumbGit = isGit;
+  const markup = projectIcon(isGit);
+  if (!markup || crumbPainted === isGit) return;
+  const old = pathBtn()?.querySelector(".crumb-ic");
+  if (!old) return;
+  const tpl = document.createElement("template");
+  tpl.innerHTML = markup.trim();
+  const icon = tpl.content.firstElementChild;
+  if (!icon) return;
+  icon.setAttribute("class", "crumb-ic");
+  icon.setAttribute("width", "1em");
+  icon.setAttribute("height", "1em");
+  icon.setAttribute("aria-hidden", "true");
+  icon.dataset.git = String(isGit);
+  old.replaceWith(icon);
+  crumbPainted = isGit;
+}
+
 /// Repaint the path + branch readout. Active anchor first, shell cwd fallback.
 /// With an anchor the git half comes straight from the snapshot cache (the
 /// git://status listener repaints on every event); the backend is only asked
@@ -283,6 +321,7 @@ async function refresh() {
   let cwd = activePath();
   let branch = null;
   let op = null;
+  let error = null;
   paintConn();
   if (cwd) {
     lastCwd = cwd;
@@ -305,6 +344,7 @@ async function refresh() {
       const g7 = await invoke("git_status", { path: cwd, conn: null }).catch(() => null);
       branch = g7?.branch ?? null;
       op = g7?.op ?? null;
+      error = g7 ? g7.error ?? null : "no status";
     } else {
       [cwd, branch] = await invoke("session_info", { termId: activeTermId() });
     }
@@ -313,7 +353,7 @@ async function refresh() {
   }
   lastCwd = cwd ?? null;
   paintPath(cwd);
-  paintGitReadout({ branch, op });
+  paintGitReadout({ branch, op, error });
 }
 
 /// A project reads as its folder's name, the way Zed's title bar names it —
@@ -798,6 +838,7 @@ export function initTitlebar() {
     setTimeout(() => { if (!serverMenu().classList.contains("open")) toggleServerMenu(); }, 0);
   });
   refresh();
+  iconsReady.then(() => paintProjectIcon(crumbGit));
   // No poll: anchored readouts are event-driven above. Only the anchorless
   // fallback (shell cwd + one-shot git_status) still needs nudging — a
   // finished command (OSC 133 D, after every prompt) is when the cwd or the

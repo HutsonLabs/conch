@@ -1,7 +1,7 @@
 // Pins folder-name → icon choices in the tree (ui/src/icons.js), including
 // the names we add on top of upstream catppuccin/vscode-icons.
 import { test, expect, beforeAll } from "bun:test";
-import { folderIcon, iconsReady } from "../src/icons.js";
+import { folderIcon, projectIcon, iconsReady } from "../src/icons.js";
 
 const data = await Bun.file(new URL("../vendor/catppuccin-icons/icons.data.json", import.meta.url)).json();
 
@@ -45,4 +45,10 @@ test("design folders get catppuccin's folder-styles", () => {
 test("an unrelated folder keeps the default folder icon", () => {
   expect(folderIcon("zzz-unmapped", false)).toBe(data.iconSvgs[data.defaults.folder]);
   expect(folderIcon("zzz-unmapped", true)).toBe(data.iconSvgs[data.defaults.folderExpanded]);
+});
+
+test("the project breadcrumb shows catppuccin's folder-git for a git project, folder otherwise", () => {
+  expect(data.iconSvgs.folder_git).toBeTruthy();
+  expect(projectIcon(true)).toBe(data.iconSvgs.folder_git);
+  expect(projectIcon(false)).toBe(data.iconSvgs[data.defaults.folder]);
 });
