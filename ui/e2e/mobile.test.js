@@ -1000,6 +1000,7 @@ describe.skipIf(!ready)("iPad", () => {
     const IPAD_REMOVED = new Set([
       "update-pill", // the App Store updates the app
       "ports-btn", // forwards land on this machine's localhost
+      "tb-pin-cap", "tb-pin", // no top-bar pin on the iPad (Settings and ⌥⌘B leave it out too)
     ]);
     const chrome = (ui) => ui.page.evaluate(() =>
       [...document.querySelectorAll("#titlebar [id], #sidebar [id], #sb-lead [id]")]

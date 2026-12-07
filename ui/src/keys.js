@@ -529,7 +529,8 @@ const FILE_CHORDS = {
 
 /// ⌥⌘B: pin the top bar, or unpin it (topbar.js hides it at once). Unpinned,
 /// the toast says how to get it back — the bar it would have said it in is gone.
-function toggleTopbar() {
+/// The bar's up chevron (topbar.js) unpins by this path too.
+export function toggleTopbar() {
   const pinned = !settings().topbarPinned;
   setSettings({ topbarPinned: pinned });
   if (pinned) return;
@@ -538,11 +539,11 @@ function toggleTopbar() {
 }
 
 /// ⌥⌘B as it's bound now (it can be rebound), or "" unbound.
-function topbarKeys() {
+export function topbarKeys() {
   return keysOf(KEYMAP.flatMap((s) => s.items).find((it) => it.action === "toggle-top-bar")) || "";
 }
 
-/// Pin the top bar — a double-click on the revealed bar (topbar.js) — and say
+/// Pin the top bar — the revealed bar's down chevron (topbar.js) — and say
 /// how to undo it, by ⌥⌘B's path so Settings stays in step.
 export function pinTopbar() {
   if (settings().topbarPinned) return;

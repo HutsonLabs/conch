@@ -72,17 +72,6 @@ export function applyButtonLayout(layout, doc = document) {
 /// must be the target.
 const onDragRegion = (e) => e.target instanceof Element && e.target.hasAttribute("data-tauri-drag-region");
 
-/// A double-click on the top bar while it's unpinned and revealed pins it
-/// (topbar.js) instead of running the desktop's action. topbar.js stops the
-/// event first when it's listening first; this covers the other order.
-export function pinningTopbar(e, body = document.body) {
-  return (
-    e.button === 0 && e.detail === 2 &&
-    body?.dataset.topbar === "auto" && body.hasAttribute("data-tb-show") &&
-    !!e.target?.closest?.("#titlebar")
-  );
-}
-
 /// Wire it all for the window `win` (Tauri's current window), over tauri.js's
 /// `invoke` and `listen`. Linux only —
 /// the backend has no `desktop_chrome` elsewhere, and the invoke's failure
@@ -108,7 +97,7 @@ export function initDesktopChrome(win, { invoke, listen }) {
   window.addEventListener(
     "mousedown",
     (e) => {
-      if (!chrome || !onDragRegion(e) || pinningTopbar(e)) return;
+      if (!chrome || !onDragRegion(e)) return;
       const action = titlebarAction(chrome, e.button, e.detail);
       if (!action) return;
       e.preventDefault();

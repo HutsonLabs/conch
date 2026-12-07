@@ -1,8 +1,9 @@
 // The minimal first start (topbar.js, Settings ▸ Appearance ▸ Layout) through
 // the real UI on harness.js's fake backend: a new install opens with the top
 // bar and the sidebar out of the way and no tab row for its one tab; the
-// window's top 10px brings the bar in and moving off lets it go, and a
-// double-click on its empty area pins it; the pins in
+// window's top 10px brings the bar in and moving off lets it go, and the
+// chevron at its right pins and unpins it (a double-click is the window's);
+// the pins in
 // Settings put the old chrome back live; and an install from before the
 // settings keeps it.
 import { test, expect, describe } from "bun:test";
@@ -172,32 +173,115 @@ describe.skipIf(!ready)("layout", () => {
     }
   }, T);
 
-  test("a double-click on the revealed bar's empty area pins it, with a toast; not on a crumb", async () => {
+  test("the chevron at the bar's right unpins it (up) and pins it (down), with a toast", async () => {
     const ui = await boot({ fresh: true });
     try {
-      expect(await ui.attr("data-topbar")).toBe("auto");
-      await ui.page.mouse.move(700, 400);
+      await ui.setting({ topbarPinned: true });
+      await ui.page.waitForSelector("body[data-topbar='pinned']");
+      const pin = () =>
+        ui.page.$eval("#tb-pin", (b) => {
+          const r = b.getBoundingClientRect();
+          const items = [...document.querySelectorAll("#titlebar > *")].filter((e) => {
+            const q = e.getBoundingClientRect();
+            return getComputedStyle(e).display !== "none" && q.width > 0;
+          });
+          const rights = items.map((e) => e.getBoundingClientRect().right);
+          const shown = [...b.querySelectorAll("svg")].filter((s) => getComputedStyle(s).display !== "none");
+          return {
+            x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height,
+            right: b.parentElement.getBoundingClientRect().right, rightmost: Math.max(...rights), bar: document.getElementById("titlebar").getBoundingClientRect().right, win: innerWidth,
+            dir: b.dataset.dir, label: b.getAttribute("aria-label"), title: b.title,
+            icon: shown.length === 1 ? shown[0].getAttribute("class") : null,
+            drag: b.closest("[data-tauri-drag-region]") !== null && b.hasAttribute("data-tauri-drag-region"),
+            region: getComputedStyle(b).webkitAppRegion ?? getComputedStyle(b).getPropertyValue("-webkit-app-region"),
+            well: b.parentElement.classList.contains("tb-cap"),
+          };
+        });
+      // Pinned: the bar's last item, inside its right inset, an up chevron.
+      let p = await pin();
+      expect(p.rightmost).toBe(p.right);
+      expect(p.right).toBeLessThanOrEqual(p.bar);
+      expect(p.right).toBeLessThan(p.win - 4);
+      expect(p.w).toBeCloseTo(26, 1);
+      expect(p.h).toBeCloseTo(26, 1);
+      expect(p.well).toBe(true);
+      expect(p.drag).toBe(false);
+      expect(p.dir).toBe("up");
+      expect(p.icon).toBe("tb-pin-up");
+      expect(p.label).toBe("Unpin the top bar (⌥⌘B)");
+      expect(p.title).toBe("Unpin the top bar (⌥⌘B)");
+      // A click unpins it by ⌥⌘B's path: the setting, and its toast.
+      await ui.page.mouse.move(p.x, p.y);
+      await ui.page.mouse.click(p.x, p.y);
+      await ui.page.waitForSelector("body[data-topbar='auto']");
+      expect(await ui.page.evaluate(async () => (await import("/src/settings.js")).getSetting("topbarPinned"))).toBe(false);
+      await ui.page.waitForFunction(() => /Top bar hidden/.test(document.getElementById("toasts")?.textContent ?? ""));
+      // Under the pointer it stays out, flipped to pin; off it, it goes.
+      await sleep(700);
+      expect(await ui.attr("data-tb-show")).toBe("");
+      expect((await pin()).dir).toBe("down");
+      await ui.page.mouse.move(p.x, 400, { steps: 4 });
+      await ui.page.waitForFunction(() => !document.body.hasAttribute("data-tb-show"));
+      await ui.page.waitForFunction(() => getComputedStyle(document.getElementById("titlebar")).opacity === "0");
+
+      // Revealed: a down chevron that pins it.
       await ui.page.mouse.move(700, 4);
       await ui.page.waitForFunction(() => getComputedStyle(document.getElementById("titlebar")).opacity === "1");
-      // On a crumb: the crumb's, the bar stays unpinned.
-      await ui.page.dblclick("#status-path");
-      await ui.page.keyboard.press("Escape");
-      expect(await ui.attr("data-topbar")).toBe("auto");
-      // On the spacer: pinned, through the setting, and said so.
+      p = await pin();
+      expect(p.dir).toBe("down");
+      expect(p.icon).toBe("tb-pin-down");
+      expect(p.label).toBe("Pin the top bar (⌥⌘B)");
+      expect(p.rightmost).toBe(p.right);
+      // (One popup per category per 3s, toast.js RATE_MS: past the last.)
+      await sleep(3000);
+      await ui.page.mouse.move(p.x, p.y, { steps: 4 });
+      await ui.page.mouse.click(p.x, p.y);
+      await ui.page.waitForSelector("body[data-topbar='pinned']");
+      await ui.page.waitForFunction(() => /Top bar pinned/.test(document.getElementById("toasts")?.textContent ?? ""));
+      expect((await pin()).dir).toBe("up");
+      // Settings and ⌥⌘B keep it in step.
+      await ui.page.keyboard.press("Alt+Meta+KeyB");
+      await ui.page.waitForSelector("body[data-topbar='auto']");
+      expect((await pin()).dir).toBe("down");
+      await ui.setting({ topbarPinned: true });
+      await ui.page.waitForSelector("body[data-topbar='pinned']");
+      expect((await pin()).label).toBe("Unpin the top bar (⌥⌘B)");
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a double-click on the bar is the window's: it neither pins nor unpins, nor is it swallowed", async () => {
+    const ui = await boot({ fresh: true });
+    try {
+      await ui.page.evaluate(() => {
+        window.__dbl = [];
+        document.addEventListener("mousedown", (e) => e.detail === 2 && window.__dbl.push(e.defaultPrevented));
+        document.addEventListener("mouseup", (e) => e.detail === 2 && window.__dbl.push("up"));
+      });
+      const spacer = () =>
+        ui.page.$eval("#titlebar .tb-sp", (e) => {
+          const r = e.getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        });
+      // Revealed, unpinned.
+      await ui.page.mouse.move(700, 400);
       await ui.page.mouse.move(700, 4);
       await ui.page.waitForSelector("body[data-tb-show]");
-      const sp = await ui.page.$eval("#titlebar .tb-sp", (e) => {
-        const r = e.getBoundingClientRect();
-        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-      });
+      let sp = await spacer();
       await ui.page.mouse.dblclick(sp.x, sp.y);
+      await sleep(200);
+      expect(await ui.attr("data-topbar")).toBe("auto");
+      // Pinned.
+      await ui.setting({ topbarPinned: true });
       await ui.page.waitForSelector("body[data-topbar='pinned']");
-      expect(await ui.page.evaluate(async () => (await import("/src/settings.js")).getSetting("topbarPinned"))).toBe(true);
-      await ui.page.waitForFunction(() => /Top bar pinned/.test(document.getElementById("toasts")?.textContent ?? ""));
-      expect(await ui.page.$eval("#panes", (e) => e.getBoundingClientRect().top)).toBeGreaterThan(40);
-      // Pinned, a double-click doesn't unpin it: that's ⌥⌘B's, or Settings'.
+      sp = await spacer();
       await ui.page.mouse.dblclick(sp.x, sp.y);
+      await sleep(200);
       expect(await ui.attr("data-topbar")).toBe("pinned");
+      // Both second clicks reached the document, default intact.
+      expect(await ui.page.evaluate(() => window.__dbl)).toEqual([false, "up", false, "up"]);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

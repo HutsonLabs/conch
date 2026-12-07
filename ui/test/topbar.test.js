@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { revealAction, layoutAttrs, dblclickPins, EDGE } from "../src/topbar.js";
+import { revealAction, layoutAttrs, pinButton, EDGE } from "../src/topbar.js";
 
 test("the window's top edge brings the bar in; it stays while the pointer is on it", () => {
   const base = { overKeep: false, barBottom: 56 };
@@ -29,17 +29,11 @@ test("the language server status is off unless asked for: a missing key hides it
   expect(layoutAttrs({ topbarLsp: undefined }).tbLsp).toBe("off");
 });
 
-test("a double-click on the revealed, unpinned bar's empty area pins it; pinned, it's the window's again", () => {
-  const base = { pinned: false, shown: true, button: 0, detail: 2, onDrag: true };
-  expect(dblclickPins(base)).toBe(true);
-  // Pinned: the double-click zooms or maximizes the window, as it always has.
-  expect(dblclickPins({ ...base, pinned: true })).toBe(false);
-  // Off screen there's nothing to double-click.
-  expect(dblclickPins({ ...base, shown: false })).toBe(false);
-  // A crumb, a button, a menu: theirs.
-  expect(dblclickPins({ ...base, onDrag: false })).toBe(false);
-  // Only the left button's second click.
-  expect(dblclickPins({ ...base, detail: 1 })).toBe(false);
-  expect(dblclickPins({ ...base, detail: 3 })).toBe(false);
-  expect(dblclickPins({ ...base, button: 1 })).toBe(false);
+test("the pin button: pinned, an up chevron that unpins; unpinned, a down one that pins; with the chord as bound", () => {
+  expect(pinButton(true, "⌥⌘B")).toEqual({ dir: "up", label: "Unpin the top bar (⌥⌘B)" });
+  expect(pinButton(false, "⌥⌘B")).toEqual({ dir: "down", label: "Pin the top bar (⌥⌘B)" });
+  // Rebound, or unbound.
+  expect(pinButton(true, "⌃⌘T").label).toBe("Unpin the top bar (⌃⌘T)");
+  expect(pinButton(false, "").label).toBe("Pin the top bar");
+  expect(pinButton(true).label).toBe("Unpin the top bar");
 });
