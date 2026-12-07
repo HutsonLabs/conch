@@ -35,6 +35,13 @@ test(".workflows folders get catppuccin's folder-admin", () => {
   }
 });
 
+test("design folders get catppuccin's folder-styles", () => {
+  for (const name of ["design", "design-system", "design system", "Design"]) {
+    expect(folderIcon(name, false)).toBe(data.iconSvgs.folder_styles);
+    expect(folderIcon(name, true)).toBe(data.iconSvgs.folder_styles_open);
+  }
+});
+
 test("an unrelated folder keeps the default folder icon", () => {
   expect(folderIcon("zzz-unmapped", false)).toBe(data.iconSvgs[data.defaults.folder]);
   expect(folderIcon("zzz-unmapped", true)).toBe(data.iconSvgs[data.defaults.folderExpanded]);

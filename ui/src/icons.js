@@ -51,6 +51,9 @@ const FOLDER_OVERRIDES = {
   flatpack: ["folder_linux", "folder_linux_open"],
   flathub: ["folder_linux", "folder_linux_open"],
   ".workflows": ["folder_admin", "folder_admin_open"],
+  design: ["folder_styles", "folder_styles_open"],
+  "design-system": ["folder_styles", "folder_styles_open"],
+  "design system": ["folder_styles", "folder_styles_open"],
 };
 
 function svg(name, fallback) {
