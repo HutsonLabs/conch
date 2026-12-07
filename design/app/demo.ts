@@ -1,7 +1,8 @@
-// The demo world behind the clickable app (/app/ on design/serve.ts): the
-// real ui/, in a plain browser, talking to this instead of the Rust backend.
-// It answers the browser transport's WebSocket (ui/src/tauri.js: invoke and
-// listen ride <base>/ws) the way src-tauri/src/web does.
+// The demo world behind the clickable app (/app/ on the design site, served by
+// `kit trace` through design/routes.ts): the real ui/, in a plain browser,
+// talking to this instead of the Rust backend. It answers the browser
+// transport's WebSocket (ui/src/tauri.js: invoke and listen ride <base>/ws,
+// which routes.ts sends to its side server) the way src-tauri/src/web does.
 //
 // Files are this repo's, read-only: the term.hut project lists and opens the
 // working tree as it is on disk, and a save lands in memory, never on disk.

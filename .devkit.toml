@@ -32,3 +32,13 @@ pins = [
   { file = "scripts/wsl/termhut-wsl.sh", pattern = 'WEB_DIR="\$HOME/([^"]+)/web"' },
   { file = "scripts/wsl/termhut-wsl.sh", pattern = 'WSL_DIR="\$HOME/([^"]+)/wsl"' },
 ]
+
+[trace]
+# The design site (kit trace): design/ and its mockups, and the clickable app
+# at /app/ (ui/ on the demo backend; design/routes.ts answers its pages, fonts
+# and device frames, the mount serves ui/'s files and reloads pages on change).
+root = "design"
+mounts = { "/app" = "ui" }
+routes = "design/routes.ts"
+host = "0.0.0.0"
+port = 4747
