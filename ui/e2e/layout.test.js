@@ -94,7 +94,7 @@ describe.skipIf(!ready)("layout", () => {
       // What the bar carries switches off one by one.
       await ui.setting({ topbarCrumbs: false, topbarBell: false });
       expect(await ui.page.$eval("#session-status", (e) => getComputedStyle(e).display)).toBe("none");
-      expect(await ui.page.$eval("#tb-notify", (e) => getComputedStyle(e).display)).toBe("none");
+      expect(await ui.page.$eval("#notify-btn", (e) => getComputedStyle(e).display)).toBe("none");
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

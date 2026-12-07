@@ -153,11 +153,15 @@ export function openNotifications() {
   for (const e of notifyLog().entries) if (!e.read) fresh.add(e.id);
   paintMenu();
   menu.classList.add("open");
-  // The bell can be switched off (Settings ▸ Appearance ▸ Layout): then the
-  // menu takes the bell's corner, under the top bar's row.
+  // The bell sits in the toggle group at the window's left, so the menu
+  // opens under it from its left edge (kept on screen). The bell can be
+  // switched off (Settings ▸ Appearance ▸ Layout): then the menu takes the
+  // window's top-left corner, under the top bar's row.
   const r = btn.getBoundingClientRect();
   const off = !r.width;
-  menu.style.right = (off ? 12 : Math.max(6, window.innerWidth - r.right)) + "px";
+  const room = window.innerWidth - menu.offsetWidth - 6;
+  menu.style.left = Math.max(6, Math.min(off ? 12 : r.left, room)) + "px";
+  menu.style.right = "auto";
   menu.style.top = (off ? document.getElementById("titlebar")?.offsetHeight || 52 : r.bottom + 6) + "px";
   setNotifyLog(markAllRead(notifyLog()));
   (menu.querySelector(".notif-item") ?? menu.querySelector(".notif-dnd")).focus();

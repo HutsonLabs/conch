@@ -569,6 +569,9 @@
       html.sb-anim:not(.sb-dragging) #titlebar {
         transition: left 0.34s var(--sb-ease), opacity 0.18s ease, translate 0.18s ease; }
       body:not([data-files="on"]) #titlebar { left: var(--sb-gap); }
+      /* Its right end sits --wc-pad in from the window's (the row itself
+         ends --sb-gap in). */
+      #titlebar { padding-right: calc(var(--wc-pad) - var(--sb-gap)); }
       .tb-sp { flex: 1; align-self: stretch; min-width: 0.5rem; }
 
       /* Bear's recessed glass well (Bear Beta's Design.swift BearGlass.Ink,
@@ -605,10 +608,10 @@
          if it had moved, the project crumb ellipsizes before the capsule
          could reach the LSP status or the tools, and only the transform
          animates. --cap-shift is the slide, per platform. */
-      html { --cap-shift: calc(5.25rem + var(--lead-w, 3.625rem) - 0.125rem); }
-      html.mac { --cap-shift: calc(var(--wc-pad) + 63px + var(--lead-w, 3.625rem) - 0.125rem); }
-      html.web, html.fullscreen { --cap-shift: calc(0.75rem + var(--lead-w, 3.625rem)); }
-      html.csd { --cap-shift: calc(var(--wcl-w, 0px) + var(--lead-w, 3.625rem) + 0.625rem); }
+      html { --cap-shift: calc(5.25rem + var(--lead-w, 5.375rem) - 0.125rem); }
+      html.mac { --cap-shift: calc(var(--wc-pad) + 63px + var(--lead-w, 5.375rem) - 0.125rem); }
+      html.web, html.fullscreen { --cap-shift: calc(0.75rem + var(--lead-w, 5.375rem)); }
+      html.csd { --cap-shift: calc(var(--wcl-w, 0px) + var(--lead-w, 5.375rem) + 0.625rem); }
       #session-status { flex: 0 1 auto; min-width: 0; transition: transform 0.34s var(--sb-ease); }
       body:not([data-files="on"]) #session-status { transform: translateX(var(--cap-shift));
         margin-right: var(--cap-shift); }
@@ -628,28 +631,27 @@
       /* The sidebar toggle's two homes, one element sliding between them:
          the top-right of the open sidebar, or — closed — right of the traffic
          lights (macOS), at the window's edge (a browser or a fullscreen
-         window: no lights). Settings joins it (titlebar.js) and
-         the group, --lead-w wide, ends the sidebar's top row when open and
-         starts the window's when closed — off macOS (html.csd) after any
-         window controls GNOME put on the left (--wcl-w). A peek shows the
-         open home. */
+         window: no lights). The bell follows it, settings joins after
+         (titlebar.js), and the group, --lead-w wide, ends the sidebar's
+         top row when open and starts the window's when closed —
+         off macOS (html.csd) after any window controls GNOME put on the
+         left (--wcl-w). A peek shows the open home. */
       #sb-lead { position: fixed; z-index: 7; top: calc(var(--sb-row) - 0.875rem);
-        left: calc(var(--sbw-c) - var(--lead-w, 3.625rem) - var(--sb-inset)); display: flex; gap: 0.125rem;
+        left: calc(var(--sbw-c) - var(--lead-w, 5.375rem) - var(--sb-inset)); display: flex; gap: 0.125rem;
         -webkit-app-region: no-drag; transition: opacity 0.18s ease; }
       html.sb-anim:not(.sb-dragging) #sb-lead { transition: left 0.34s var(--sb-ease), opacity 0.18s ease; }
       #sb-lead button { -webkit-app-region: no-drag; position: relative; width: 1.75rem; height: 1.75rem;
         padding: 0; border: 0; border-radius: 0.5rem; background: transparent;
         display: grid; place-items: center; color: var(--ctp-overlay2); cursor: pointer;
         transition: background 0.15s, color 0.15s; }
-      #sb-lead button:hover { background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text); }
+      #sb-lead button:hover, #sb-lead button[aria-expanded="true"] { background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text); }
       #sb-lead button:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
       #files-toggle svg { width: 1.0625rem; height: 1.0625rem; display: block; }
       #sb-lead #settings-btn svg { width: 0.9375rem; height: 0.9375rem; }
       /* Open or closed the group is a well like the crumbs' (.tb-cap): 2rem
-         tall on the same centre, 1.625rem buttons like the bell's. A
-         0.125rem inset (not the well's 0.1875rem) keeps it 3.625rem — two
-         1.625rem buttons, their gap and the inset — so --lead-w and the
-         slides hold. */
+         tall on the same centre, 1.625rem buttons. A 0.125rem inset (not
+         the well's 0.1875rem) keeps it 5.375rem — three 1.625rem buttons,
+         their two gaps and the inset — so --lead-w and the slides hold. */
       #sb-lead.tb-cap { margin-top: -0.125rem; padding: 0 0.125rem; }
       #sb-lead.tb-cap button { width: 1.625rem; height: 1.625rem; border-radius: var(--well-door-r); }
       /* At the window's left edge a right-aligned tooltip would leave it. */
@@ -658,7 +660,7 @@
       html.mac body:not([data-files="on"]):not([data-peek]) #sb-lead { left: calc(var(--wc-pad) + 63px); }
       html.web body:not([data-files="on"]):not([data-peek]) #sb-lead,
       html.fullscreen body:not([data-files="on"]):not([data-peek]) #sb-lead { left: 0.75rem; }
-      html.csd #sb-lead { left: calc(var(--sbw-c) - var(--lead-w, 3.625rem) - 0.625rem); }
+      html.csd #sb-lead { left: calc(var(--sbw-c) - var(--lead-w, 5.375rem) - 0.625rem); }
       html.csd body:not([data-files="on"]):not([data-peek]) #sb-lead { left: calc(0.5rem + var(--wcl-w, 0px)); }
       /* GNOME's left-hand window controls hold the window's top-left corner. */
       html.csd #win-controls-left { position: fixed; z-index: 7; left: 0.5rem; margin: 0;
@@ -707,7 +709,7 @@
       html:not(.mobile) #win-controls-left { transition: opacity 0.18s ease; }
       /* What the bar carries, each switchable on its own. */
       body[data-tb-crumbs="off"] #session-status,
-      body[data-tb-bell="off"] #tb-notify,
+      body[data-tb-bell="off"] #notify-btn,
       body[data-tb-tools="off"] #tb-tools,
       body[data-tb-tools="off"] #sb-lead #settings-btn { display: none !important; }
       /* One tab in the window (panels.js marks body.solo-tab): its header row
@@ -945,7 +947,7 @@
         #status-lsp { display: none; }
       }
       /* With the sidebar closed the slid capsule holds --cap-shift more of
-         the row (its margin-right) — the toggle group's ~6.25rem — so the
+         the row (its margin-right) — the toggle group's ~8rem — so the
          same steps come that much sooner. (A container query can't read a
          variable, hence the spelled-out widths.) */
       @container (max-width: 36.25rem) {
@@ -972,28 +974,19 @@
       .title-menu.open { visibility: visible; opacity: 1; transform: none; pointer-events: auto;
         transition: opacity 0.14s, transform 0.14s, visibility 0s; }
 
-      /* The bell (notifyUi.js): one round button in its own capsule, the
-         badge pinned to its corner — accent for news, red when an error is
-         among it. */
-      /* Its right edge sits --wc-pad in from the window's (the titlebar
-         itself ends --sb-gap in). */
-      #tb-notify { margin-right: calc(var(--wc-pad) - var(--sb-gap)); }
-      #tb-notify button { -webkit-app-region: no-drag; position: relative; width: 1.625rem;
-        height: 1.625rem; padding: 0; border: 0; border-radius: var(--well-door-r); background: transparent;
-        display: grid; place-items: center; color: var(--ctp-overlay2); cursor: pointer; }
-      #tb-notify button:hover, #tb-notify button[aria-expanded="true"] {
-        background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
-      #tb-notify button:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+      /* The bell (notifyUi.js): the middle button of the toggle group
+         (#sb-lead, which styles it), the badge pinned to its corner —
+         accent for news, red when an error is among it — inside the well. */
       #notify-btn .nb-on, #notify-btn .nb-off { display: grid; }
       #notify-btn [hidden] { display: none; }
       #notify-btn svg { width: 0.9375rem; height: 0.9375rem; display: block; }
-      #notify-badge { position: absolute; top: -0.125rem; right: -0.25rem; min-width: 0.875rem;
+      #notify-badge { position: absolute; top: -0.125rem; right: -0.125rem; min-width: 0.875rem;
         height: 0.875rem; padding: 0 0.1875rem; box-sizing: border-box; border-radius: 99px;
         background: var(--accent); color: var(--bg); font: 600 0.5625rem/0.875rem var(--font-ui);
         text-align: center; pointer-events: none; }
       #notify-badge.err { background: var(--red); }
-      #notify-menu { right: 0.875rem; left: auto; width: 22rem; max-width: calc(100vw - 1.5rem);
-        transform-origin: top right; padding: 0; display: flex; flex-direction: column; overflow: hidden; }
+      #notify-menu { left: 0.875rem; right: auto; width: 22rem; max-width: calc(100vw - 1.5rem);
+        transform-origin: top left; padding: 0; display: flex; flex-direction: column; overflow: hidden; }
       #notify-menu .notif-head { display: flex; align-items: center; gap: 0.25rem; flex: none;
         padding: 0.5rem 0.5rem 0.375rem 0.75rem; }
       #notify-menu .notif-title { flex: 1; font: 600 0.75rem var(--font-ui); color: var(--text); }
@@ -3643,8 +3636,9 @@
     <div id="win-controls-left" class="win-controls"></div>
     <!-- The sidebar toggle: one element with two homes (docs/mockups/sidebar).
          Open, it ends the sidebar's top row; closed, it sits right of the
-         traffic lights (macOS) or at the window's edge. titlebar.js moves
-         settings in beside it, and the group is what slides. -->
+         traffic lights (macOS) or at the window's edge. The bell follows it,
+         titlebar.js moves settings in after the bell, and the group is what
+         slides. -->
     <div id="sb-lead" class="tb-cap">
       <button id="files-toggle" title="Hide sidebar (⌘B)" aria-label="Toggle sidebar">
         <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24"
@@ -3652,6 +3646,16 @@
           <!-- hugeicons:layout-align-left -->
           <path d="M11 3h2c3.771 0 5.657 0 6.828 1.172S21 7.229 21 11v2c0 3.771 0 5.657-1.172 6.828S16.771 21 13 21h-2c-3.771 0-5.657 0-6.828-1.172S3 16.771 3 13v-2c0-3.771 0-5.657 1.172-6.828S7.229 3 11 3M8.005 16.005v-8" />
         </svg>
+      </button>
+      <!-- The bell (notifyUi.js): every toast's message, kept until it's
+           dismissed, and a badge for the ones not yet seen. Between the
+           toggle and settings; its menu opens under it. -->
+      <button id="notify-btn" aria-label="Notifications" aria-haspopup="true" aria-expanded="false"
+        aria-controls="notify-menu">
+        <span class="nb-on"></span>
+        <span class="nb-off" hidden></span>
+        <span id="notify-badge" hidden></span>
+        <span class="hut-tip"><span class="hut-tip-text">Notifications</span> <kbd>⌘⇧B</kbd></span>
       </button>
     </div>
     <!-- Peek: with the sidebar closed, the window's left edge slides it back
@@ -3710,19 +3714,6 @@
         <span id="update-btn-text"></span>
         <span class="hut-tip">Install &amp; relaunch</span>
       </button>
-      <!-- The bell (notifyUi.js): every toast's message, kept until it's
-           dismissed, and a badge for the ones not yet seen. Its own capsule
-           at the row's right end, opposite the crumbs; the toasts drop in
-           under it. -->
-      <nav id="tb-notify" class="tb-cap" aria-label="Notifications">
-        <button id="notify-btn" aria-label="Notifications" aria-haspopup="true" aria-expanded="false"
-          aria-controls="notify-menu">
-          <span class="nb-on"></span>
-          <span class="nb-off" hidden></span>
-          <span id="notify-badge" hidden></span>
-          <span class="hut-tip"><span class="hut-tip-text">Notifications</span> <kbd>⌘⇧B</kbd></span>
-        </button>
-      </nav>
       <!-- Settings, in a capsule of its own in the markup; on every
            desktop shell titlebar.js moves it into #sb-lead. -->
       <nav id="tb-tools" class="tb-cap" aria-label="Tools">

@@ -702,9 +702,10 @@ function initWindowControls() {
 /// (--lead-w) and, off macOS, from the width of any window controls GNOME put
 /// on the left (--wcl-w): measured here, and again whenever either changes
 /// (a button layout change, fullscreen hiding the controls, UI scale).
-/// Settings leaves the right-hand capsule and joins the toggle on every
-/// desktop shell (macOS, iPad, Linux, the browser) — the real button, so
-/// its handler and tooltip come along. The phone has its own chrome.
+/// Settings leaves the right-hand capsule and joins the toggle and the bell
+/// (which the markup already puts there) on every desktop shell (macOS,
+/// iPad, Linux, the browser) — the real button, so its handler and tooltip
+/// come along. The phone has its own chrome.
 function initSidebarLead() {
   const root = document.documentElement;
   const lead = document.getElementById("sb-lead");

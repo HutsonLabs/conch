@@ -43,12 +43,13 @@ describe.skipIf(!ready)("notifications", () => {
         const t = document.querySelector("#toasts .toast").getBoundingClientRect();
         const bar = document.getElementById("titlebar").getBoundingClientRect();
         const bell = document.getElementById("notify-btn").getBoundingClientRect();
-        return { top: t.top, barBottom: bar.bottom, right: t.right, bellRight: bell.right, w: innerWidth };
+        return { top: t.top, barBottom: bar.bottom, right: t.right, bellLeft: bell.left, w: innerWidth };
       });
       expect(geo.top).toBeGreaterThanOrEqual(geo.barBottom - 1);
       expect(geo.top).toBeLessThan(geo.barBottom + 40);
       expect(geo.w - geo.right).toBeLessThan(40);
-      expect(geo.w - geo.bellRight).toBeLessThan(80);
+      // The bell is in the toggle group, at the window's left.
+      expect(geo.bellLeft).toBeLessThan(geo.w / 3);
       await ui.page.waitForFunction(() => !document.querySelector("#toasts .toast"));
       expect(await ui.badge()).toBe("1");
       await ui.toast("Push failed", "err");
@@ -57,6 +58,15 @@ describe.skipIf(!ready)("notifications", () => {
 
       await ui.page.click("#notify-btn");
       expect(await ui.menuOpen()).toBe(true);
+      // The menu opens under the bell, from its left edge.
+      const anchor = await ui.page.evaluate(() => {
+        const b = document.getElementById("notify-btn").getBoundingClientRect();
+        const m = document.getElementById("notify-menu").getBoundingClientRect();
+        return { dx: m.left - b.left, dy: m.top - b.bottom };
+      });
+      expect(Math.abs(anchor.dx)).toBeLessThanOrEqual(1);
+      expect(anchor.dy).toBeGreaterThanOrEqual(0);
+      expect(anchor.dy).toBeLessThan(12);
       // Opening reads them, and takes the popups out of the menu's way.
       expect(await ui.badge()).toBe("");
       expect(await ui.page.$$eval("#toasts .toast", (els) => els.length)).toBe(0);

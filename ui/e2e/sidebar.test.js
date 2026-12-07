@@ -93,7 +93,7 @@ const state = (ui) =>
 
 const near = (a, b, tol = 1) => Math.abs(a - b) <= tol;
 
-/// The toggle group (toggle, search, settings) in its open home: on the
+/// The toggle group (toggle, bell, settings) in its open home: on the
 /// sidebar's top row, at its right end.
 async function expectOpenHome(ui) {
   const sb = await box(ui, "#sidebar");
@@ -151,7 +151,7 @@ describe.skipIf(!ready)("glass sidebar", () => {
     }
   }, T);
 
-  test("the toggle group wears the crumbs' well (.tb-cap) open and closed, as do the bell, the switcher, the filter and New / ⋯", async () => {
+  test("the toggle group (toggle, bell, settings) wears the crumbs' well (.tb-cap) open and closed, as do the switcher, the filter and New / ⋯", async () => {
     const ui = await boot();
     try {
       const capped = () => ui.page.evaluate(() => document.getElementById("sb-lead").classList.contains("tb-cap"));
@@ -165,7 +165,13 @@ describe.skipIf(!ready)("glass sidebar", () => {
       expect(well.shadow).toContain("inset");
       expect(await capped()).toBe(true);
       expect(await look("#sb-lead")).toEqual(well);
-      for (const sel of ["#tb-notify", "#tree-tabs", "#tree-filter", "#sb-foot-tools"]) expect(await look(sel)).toEqual(well);
+      // The bell is the group's middle button, in the one well (no capsule of
+      // its own on the right), and the group is three buttons wide: 5.375rem.
+      expect(await ui.page.evaluate(() => [...document.getElementById("sb-lead").children].map((e) => e.id)))
+        .toEqual(["files-toggle", "notify-btn", "settings-btn"]);
+      expect(await ui.page.$("#tb-notify")).toBe(null);
+      expect(near((await box(ui, "#sb-lead")).width, 86)).toBe(true);
+      for (const sel of ["#tree-tabs", "#tree-filter", "#sb-foot-tools"]) expect(await look(sel)).toEqual(well);
       const open = await box(ui, "#sb-lead");
       await ui.page.click("#files-toggle");
       await settle(ui);
@@ -508,7 +514,7 @@ describe.skipIf(!ready)("glass sidebar", () => {
     try {
       const inLead = await ui.page.evaluate(() =>
         [...document.getElementById("sb-lead").children].map((e) => e.id));
-      expect(inLead).toEqual(["files-toggle", "settings-btn"]);
+      expect(inLead).toEqual(["files-toggle", "notify-btn", "settings-btn"]);
       expect(await shown(ui, "#tb-tools")).toBe(false);
       await ui.page.click("#settings-btn");
       await ui.page.waitForSelector(".settings-modal");
@@ -524,7 +530,7 @@ describe.skipIf(!ready)("glass sidebar", () => {
       expect(await ui.page.evaluate(() => document.documentElement.classList.contains("csd"))).toBe(true);
       const inLead = await ui.page.evaluate(() =>
         [...document.getElementById("sb-lead").children].map((e) => e.id));
-      expect(inLead).toEqual(["files-toggle", "settings-btn"]);
+      expect(inLead).toEqual(["files-toggle", "notify-btn", "settings-btn"]);
       expect(await shown(ui, "#tb-tools")).toBe(false);
       expect((await box(ui, "#tb-tools")).width).toBe(0);
 
@@ -534,10 +540,13 @@ describe.skipIf(!ready)("glass sidebar", () => {
       expect(lead.right).toBeLessThanOrEqual(sb.right);
       expect(sb.right - lead.right).toBeLessThanOrEqual(16);
       expect(lead.bottom).toBeLessThanOrEqual(44);
-      // One row of two, in order.
+      // One row of three, in order: toggle, bell, settings.
       const t = await box(ui, "#files-toggle");
+      const b = await box(ui, "#notify-btn");
       const s = await box(ui, "#settings-btn");
-      expect(t.right).toBeLessThanOrEqual(s.left);
+      expect(t.right).toBeLessThanOrEqual(b.left);
+      expect(b.right).toBeLessThanOrEqual(s.left);
+      expect(near(t.top, b.top)).toBe(true);
       expect(near(t.top, s.top)).toBe(true);
 
       // Closed: the group starts the window's row, the crumbs right after it.

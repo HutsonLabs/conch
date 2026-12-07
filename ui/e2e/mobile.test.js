@@ -929,9 +929,9 @@ describe.skipIf(!ready)("iPad", () => {
       await ui.page.keyboard.press("Escape");
       // A narrower window (Split View, portrait) has room for one panel.
       expect(await ui.page.evaluate(async () => (await import("/src/panels.js")).panelLimit(900))).toBe(1);
-      // The bell sits the window padding in from the right edge.
-      const bell = await ui.page.locator("#tb-notify").boundingBox();
-      expect(Math.round(1180 - (bell.x + bell.width))).toBe(20);
+      // The bell sits in the toggle group, between the toggle and settings.
+      expect(await ui.page.evaluate(() => [...document.getElementById("sb-lead").children].map((e) => e.id)))
+        .toEqual(["files-toggle", "notify-btn", "settings-btn"]);
       // The touch app's rule holds: nothing about this machine.
       const asked = new Set(ui.backend.calls.map((c) => c.cmd));
       expect(LOCAL_ONLY.filter((c) => asked.has(c))).toEqual([]);
@@ -1138,14 +1138,12 @@ describe.skipIf(!ready)("iPad", () => {
       await pad(["ended", 100, 300, 0, 0]);
       expect(await viewportY()).toBe(before);
 
-      // Windowed: the sidebar's buttons, the crumbs and the bell centre on
-      // the controls' row (y 30), and the bell's right inset is the
-      // controls' top inset (30 − 7).
+      // Windowed: the sidebar's buttons (the bell among them) and the
+      // crumbs centre on the controls' row (y 30).
       await ui.page.waitForFunction(() => document.documentElement.hasAttribute("data-wc"));
       await sleep(100);
       const mid = async (sel) => { const b = await ui.page.locator(sel).first().boundingBox(); return { y: b.y + b.height / 2, right: b.x + b.width }; };
-      for (const sel of ["#sb-lead", "#status-server", "#tb-notify button"]) expect([sel, Math.round((await mid(sel)).y)]).toEqual([sel, 30]);
-      expect(Math.round(1180 - (await mid("#tb-notify")).right)).toBe(23);
+      for (const sel of ["#sb-lead", "#status-server", "#notify-btn"]) expect([sel, Math.round((await mid(sel)).y)]).toEqual([sel, 30]);
       // Full screen: no controls, the plain layout.
       wc = null;
       await ui.page.evaluate(() => window.dispatchEvent(new Event("resize")));
