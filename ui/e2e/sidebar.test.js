@@ -250,6 +250,43 @@ describe.skipIf(!ready)("glass sidebar", () => {
     }
   }, T);
 
+  test("the crumbs left of the last one are muted until hovered", async () => {
+    const ui = await boot();
+    try {
+      // Every direct child of a crumb, at rest (opacity settles after 0.15s).
+      const dim = (sel) =>
+        ui.page.evaluate((s) => [...document.querySelector(s).children]
+          .filter((e) => getComputedStyle(e).display !== "none")
+          .map((e) => getComputedStyle(e).opacity), sel);
+      const settled = (sel, want) =>
+        ui.page.waitForFunction(([s, w]) => [...document.querySelector(s).children]
+          .filter((e) => getComputedStyle(e).display !== "none")
+          .every((e) => getComputedStyle(e).opacity === w), [sel, want], { timeout: 3000 });
+      // No repo: the project is last — the server is muted, the project isn't.
+      ui.backend.emit("git://status", { root: ROOT, snapshot: { error: "not a git repository" } });
+      await ui.page.waitForFunction(() => document.getElementById("status-path-text").textContent === "proj");
+      await settled("#status-server", "0.5");
+      await settled("#status-path", "1");
+      // A branch: server and project muted, the branch full.
+      ui.backend.emit("git://status", { root: ROOT, snapshot: { branch: "main", entries: [] } });
+      await ui.page.waitForSelector("#status-git-sep:not([hidden])");
+      await settled("#status-path", "0.5");
+      await settled("#status-server", "0.5");
+      expect((await dim("#status-git")).every((o) => o === "1")).toBe(true);
+      expect(await ui.page.evaluate(() => getComputedStyle(document.querySelector(".crumb-sep")).opacity)).toBe("0.5");
+      // Hover brings a muted crumb back, its pill with it.
+      await ui.page.hover("#status-path");
+      await settled("#status-path", "1");
+      expect(await ui.page.evaluate(() => getComputedStyle(document.getElementById("status-path")).backgroundColor))
+        .not.toBe("rgba(0, 0, 0, 0)");
+      await ui.page.mouse.move(600, 400);
+      await settled("#status-path", "0.5");
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("closed, the left edge peeks the sidebar over the content; leaving drops it, the toggle pins it", async () => {
     const ui = await boot();
     try {

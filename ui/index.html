@@ -627,6 +627,20 @@
         pointer-events: none; }
       .crumb-sep[hidden] { display: none; }
       .crumb-ic { flex: none; width: 0.875rem; height: 0.875rem; display: block; }
+      /* Every crumb but the last one shown steps back: the server while a
+         project shows, the project too while a branch does, and the
+         chevrons between them. Opacity on the crumb's contents, not a
+         colour, so the catppuccin folder icons (their own fills) fade with
+         the glyphs and text alike, and so it stacks with .offline's dim on
+         the button. Hovered, focused or open, a crumb is back to full along
+         with its pill. A disconnected server's red stays loud. The :where()
+         keeps the conditions from outweighing the :not()s. */
+      #session-status .crumb > *, #session-status .crumb-sep { transition: opacity 0.15s; }
+      :where(#session-status:has(#status-path-text:not(:empty)))
+        #status-server:not(:hover, :focus-visible, [aria-expanded="true"], [data-tone="bad"]) > *,
+      :where(#session-status:has(#status-git-sep:not([hidden])))
+        #status-path:not(:hover, :focus-visible, [aria-expanded="true"]) > *,
+      :where(#session-status:has(#status-path-text:not(:empty))) .crumb-sep { opacity: 0.5; }
 
       /* The sidebar toggle's two homes, one element sliding between them:
          the top-right of the open sidebar, or — closed — right of the traffic
