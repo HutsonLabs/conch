@@ -485,7 +485,8 @@ fn dispatch(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
         "git_blame_line" => reply(repo::blame_line(&a.path("path")?, &a.get::<String>("file")?, a.get("line")?)),
         "git_log" => {
             let file: Option<String> = a.get("file")?;
-            reply(repo::log(&a.path("path")?, a.get("limit")?, a.get("skip")?, file.as_deref()))
+            let rev: Option<String> = a.get("rev")?;
+            reply(repo::log(&a.path("path")?, a.get("limit")?, a.get("skip")?, file.as_deref(), rev.as_deref()))
         }
         "git_show" => {
             let file: Option<String> = a.get("file")?;
@@ -523,7 +524,10 @@ fn dispatch(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
         "git_stash_apply" => done(repo::stash_apply(&a.path("path")?, a.get("index")?, a.get("pop")?)),
         "git_stash_drop" => done(repo::stash_drop(&a.path("path")?, a.get("index")?)),
         "git_fetch" => done(repo::fetch(&a.path("path")?)),
-        "git_pull" => reply(repo::pull(&a.path("path")?)),
+        "git_pull" => {
+            let merge: Option<bool> = a.get("merge")?;
+            reply(if merge.unwrap_or(false) { repo::merge_upstream(&a.path("path")?) } else { repo::pull(&a.path("path")?) })
+        }
         "git_push" => reply(repo::push(&a.path("path")?)),
         "create_worktree" => reply(repo::create_worktree(&a.path("repoPath")?, &a.get::<String>("name")?)),
         "remove_worktree" => {

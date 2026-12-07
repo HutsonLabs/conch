@@ -266,3 +266,83 @@ fn review_base_on_an_unborn_head() {
     let r = hut_core::repo::review_base(t.path(), Some(&all)).unwrap();
     assert!(r.files.iter().all(|f| f.head.is_none()), "{:?}", r.files);
 }
+
+// --- the commit guard: incoming commits and the merge that keeps the index ------------
+
+/// `up` with a.txt and b.txt, cloned to `me` (with an identity of its own,
+/// for the merge commit hut-core makes outside `sh`'s env), then one commit
+/// upstream that touches only a.txt and has been fetched.
+fn behind_clone() -> (TempDir, std::path::PathBuf) {
+    let t = TempDir::new("guard");
+    sh(
+        t.path(),
+        "git init -q -b main up && cd up && printf 'a\\n' > a.txt && printf 'b\\n' > b.txt \
+         && git add -A && git commit -q -m init && cd .. && git clone -q up me \
+         && git -C me config user.name me && git -C me config user.email me@hut.test \
+         && cd up && printf 'a2\\n' >> a.txt && git commit -q -am upstream-change && cd ../me && git fetch -q",
+    );
+    let me = t.path().join("me");
+    (t, me)
+}
+
+#[test]
+fn log_walks_a_range_and_refuses_an_option() {
+    let (_t, me) = behind_clone();
+    let got = hut_core::repo::log(&me, Some(5), None, None, Some("HEAD..@{u}")).unwrap();
+    assert_eq!(got.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), vec!["upstream-change"]);
+    assert!(hut_core::repo::log(&me, None, None, None, Some("--all")).is_err());
+}
+
+/// Diverged with a staged change the merge doesn't touch: the merge goes in
+/// and the change is still staged (not merely in the work tree), with an
+/// unstaged edit beside it left alone.
+#[test]
+fn merge_upstream_keeps_the_index() {
+    let (_t, me) = behind_clone();
+    sh(
+        &me,
+        "printf 'm\\n' > m.txt && git add m.txt && git commit -q -m local \
+         && printf 'b2\\n' >> b.txt && git add b.txt && printf 'new\\n' > n.txt && git add n.txt \
+         && printf 'b3\\n' >> b.txt",
+    );
+    hut_core::repo::merge_upstream(&me).unwrap();
+    assert_eq!(sh(&me, "git rev-list --count HEAD..@{u}").trim(), "0", "upstream merged");
+    assert_eq!(sh(&me, "git rev-list --parents -n1 HEAD").split_whitespace().count(), 3, "a merge commit");
+    assert_eq!(sh(&me, "git diff --cached --name-only"), "b.txt\nn.txt\n");
+    assert_eq!(sh(&me, "git show :b.txt"), "b\nb2\n", "the staged version, not the work tree's");
+    assert_eq!(std::fs::read_to_string(me.join("b.txt")).unwrap(), "b\nb2\nb3\n");
+}
+
+/// A staged change to a file the merge brings in: git's refusal, verbatim,
+/// and the repo exactly as it was — still diverged, still staged.
+#[test]
+fn merge_upstream_refusal_leaves_the_repo_as_it_was() {
+    let (_t, me) = behind_clone();
+    sh(&me, "printf 'm\\n' > m.txt && git add m.txt && git commit -q -m local && printf 'mine\\n' >> a.txt && git add a.txt");
+    let head = sh(&me, "git rev-parse HEAD");
+    let err = hut_core::repo::merge_upstream(&me).unwrap_err().to_string();
+    assert!(err.contains("a.txt"), "{err}");
+    assert_eq!(sh(&me, "git rev-parse HEAD"), head);
+    assert_eq!(sh(&me, "git diff --cached --name-only"), "a.txt\n");
+}
+
+/// Conflicting commits: the merge is aborted, no MERGE_HEAD is left, and the
+/// staged change is staged again.
+#[test]
+fn merge_upstream_aborts_a_conflicted_merge() {
+    let (_t, me) = behind_clone();
+    sh(&me, "printf 'other\\n' >> a.txt && git commit -q -am local && printf 'b2\\n' >> b.txt && git add b.txt");
+    let head = sh(&me, "git rev-parse HEAD");
+    let err = hut_core::repo::merge_upstream(&me).unwrap_err().to_string();
+    assert!(err.contains("CONFLICT") && err.contains("aborted"), "{err}");
+    assert_eq!(sh(&me, "git rev-parse HEAD"), head);
+    assert!(!me.join(".git/MERGE_HEAD").exists());
+    assert_eq!(sh(&me, "git diff --cached --name-only"), "b.txt\n");
+}
+
+#[test]
+fn merge_upstream_without_an_upstream_is_refused() {
+    let t = committed();
+    let err = hut_core::repo::merge_upstream(t.path()).unwrap_err().to_string();
+    assert!(err.contains("no upstream"), "{err}");
+}

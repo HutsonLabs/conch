@@ -676,6 +676,7 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "limit")?,
             arg(&a, "skip")?,
             arg(&a, "file")?,
+            arg(&a, "rev")?,
             arg(&a, "conn")?,
         )?),
         "git_show" => j(crate::worktrees::git_show(
@@ -766,7 +767,7 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             j(crate::worktrees::git_push(arg(&a, "path")?, arg(&a, "conn")?)?)
         }
         "git_pull" => {
-            j(crate::worktrees::git_pull(arg(&a, "path")?, arg(&a, "conn")?)?)
+            j(crate::worktrees::git_pull(arg(&a, "path")?, arg(&a, "merge")?, arg(&a, "conn")?)?)
         }
         "watch_worktrees" => j(crate::worktrees::watch_worktrees(
             app.clone(),

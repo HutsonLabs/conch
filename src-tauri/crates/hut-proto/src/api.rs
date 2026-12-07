@@ -164,7 +164,7 @@ pub fn example(name: &str) -> Option<&'static str> {
         }
         "fs_search" => r#"{"root": "~/src/app", "query": "main.rs"}"#,
         // ---- git
-        "git_status" | "git_diff_stat" | "git_branches" | "git_stash_list" | "git_fetch" | "git_pull" | "git_push"
+        "git_status" | "git_diff_stat" | "git_branches" | "git_stash_list" | "git_fetch" | "git_push"
         | "git_submodule_status" => r#"{"path": "~/src/app"}"#,
         "git_file_diff" => r#"{"path": "~/src/app", "file": "src/main.rs", "staged": false}"#,
         "git_review_base" => r#"{"path": "~/src/app", "heads": ["main"]}"#,
@@ -172,7 +172,8 @@ pub fn example(name: &str) -> Option<&'static str> {
             r#"{"path": "~/src/app", "file": "src/main.rs"}"#
         }
         "git_blame_line" => r#"{"path": "~/src/app", "file": "src/main.rs", "line": 12}"#,
-        "git_log" => r#"{"path": "~/src/app", "limit": 50, "skip": 0, "file": null}"#,
+        "git_pull" => r#"{"path": "~/src/app", "merge": false}"#,
+        "git_log" => r#"{"path": "~/src/app", "limit": 50, "skip": 0, "file": null, "rev": null}"#,
         "git_show" => r#"{"path": "~/src/app", "hash": "4f1c2ab", "file": null}"#,
         "git_stage_hunk" | "git_unstage_hunk" => {
             r#"{"path": "~/src/app", "patch": "--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1 +1 @@\n-fn main() {}\n+fn main() { run() }\n"}"#

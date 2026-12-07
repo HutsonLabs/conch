@@ -418,18 +418,28 @@ fn commit_from(f: &[&str]) -> Commit {
 
 /// Commit history, newest first: `limit` (default 50) from `skip` (default
 /// 0), or one file's with `--follow` so a rename doesn't end the trail. An
-/// unborn HEAD is empty history.
+/// unborn HEAD is empty history. `rev` is what to walk instead of HEAD — a
+/// range like `HEAD..@{u}`, the commits a pull would bring in (the commit
+/// guard's list, ui/src/pullGuard.js); one that could parse as an option is
+/// refused.
 pub fn log(
     path: &Path,
     limit: Option<u32>,
     skip: Option<u32>,
     file: Option<&str>,
+    rev: Option<&str>,
 ) -> Result<Vec<Commit>, CoreError> {
     // \x01 separates records: a subject can hold anything but NUL and SOH.
     let fmt = format!("--format={LOG_FIELDS}%x01");
     let n = format!("-n{}", limit.unwrap_or(50));
     let sk = format!("--skip={}", skip.unwrap_or(0));
     let mut args = vec!["log", &n, &sk, &fmt];
+    if let Some(r) = rev {
+        if r.is_empty() || r.starts_with('-') {
+            return Err(CoreError::Refused(format!("invalid revision: {r:?}")));
+        }
+        args.push(r);
+    }
     if let Some(f) = file {
         args.extend(["--follow", "--", f]);
     }
@@ -857,6 +867,69 @@ pub fn fetch(path: &Path) -> Result<(), CoreError> {
 /// merge); returns git's summary line.
 pub fn pull(path: &Path) -> Result<String, CoreError> {
     git_out(path, &["pull", "--ff-only"]).map(|s| s.trim().to_string())
+}
+
+/// Merge the current branch's upstream into it, as far as it was last
+/// fetched, keeping what is staged staged: the commit guard's "Merge &
+/// commit" on a branch that has diverged from its upstream
+/// (ui/src/pullGuard.js), whose commit comes straight after. Returns git's
+/// summary.
+///
+/// git refuses a merge while the index differs from HEAD at all ("Your local
+/// changes … would be overwritten by merge", even for a file the merge never
+/// touches), and `--autostash` hands the changes back unstaged, which would
+/// leave the commit that follows with nothing in it. So the staged changes
+/// leave as a binary patch, the index goes back to HEAD (the work tree keeps
+/// every change, so a merge that would touch one of those files still
+/// refuses, now with the right file named), the merge runs, and the patch
+/// goes back onto the index — which at every path it names is the old HEAD's
+/// content, since the merge didn't touch those paths. A merge that stops on
+/// conflicts is aborted: a failed guard merge leaves the repo as it found
+/// it, with git's words to show.
+pub fn merge_upstream(path: &Path) -> Result<String, CoreError> {
+    // No upstream (or an unborn branch): say so before anything moves.
+    let up = run(path, &["rev-parse", "--verify", "--quiet", "@{u}"])?;
+    if !up.success {
+        return Err(CoreError::Refused("this branch has no upstream to merge".into()));
+    }
+    let staged = git_out(path, &["diff", "--cached", "--binary"])?;
+    if !staged.is_empty() {
+        git_out(path, &["reset", "-q"])?;
+    }
+    let merged = run(path, &["merge", "--no-edit", "@{u}"]).and_then(|o| {
+        if o.success {
+            return Ok(o.stdout.trim().to_string());
+        }
+        // Conflicts leave MERGE_HEAD behind; anything else (a refusal) left
+        // nothing to undo.
+        let mid = run(path, &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]).is_ok_and(|m| m.success);
+        if mid {
+            let _ = run(path, &["merge", "--abort"]);
+        }
+        let msg = [o.stdout.trim(), o.stderr.trim()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        Err(CoreError::Git(match (msg.is_empty(), mid) {
+            (true, _) => "git merge failed".into(),
+            (false, true) => format!("{msg}\nThe merge was aborted; nothing changed."),
+            (false, false) => msg,
+        }))
+    });
+    if !staged.is_empty() {
+        let o = run_input(path, &["apply", "--cached", "--binary", "-"], staged.as_bytes())?;
+        if !o.success {
+            // The changes themselves are safe in the work tree; only which
+            // of them were staged is lost.
+            let why = o.stderr.trim();
+            return Err(CoreError::Git(format!(
+                "{}your staged changes couldn't be staged again; they are still in the working tree, unstaged ({why})",
+                if merged.is_ok() { "The merge went in, but " } else { "" }
+            )));
+        }
+    }
+    merged
 }
 
 /// How a push landed.

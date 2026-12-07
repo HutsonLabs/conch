@@ -1078,12 +1078,22 @@ pub fn git_push(
 /// Pull the current branch, fast-forward only — a diverged branch surfaces as
 /// an error toast instead of a surprise merge commit. Returns git's summary
 /// line ("Already up to date.", "Updating ab12..cd34", ...) for the toast.
+///
+/// `merge` asks for that merge commit on purpose: the commit guard's "Merge &
+/// commit" on a diverged branch (ui/src/pullGuard.js), which merges the
+/// upstream as last fetched and keeps the staged changes staged for the
+/// commit that follows (`hut_core::repo::merge_upstream`, which a remote
+/// anchor's hut-server runs too).
 #[tauri::command(async)]
 pub fn git_pull(
     path: String,
+    merge: Option<bool>,
     conn: Option<SshConn>,
 ) -> Result<String, String> {
     crate::remote::local_only(conn.as_ref())?;
+    if merge.unwrap_or(false) {
+        return hut_core::repo::merge_upstream(std::path::Path::new(&path)).map_err(|e| e.to_string());
+    }
     git_out(&path, &["pull", "--ff-only"]).map(|s| s.trim().to_string())
 }
 
@@ -1293,13 +1303,16 @@ fn check_rev(rev: &str) -> Result<(), String> {
 /// seconds), subject, refs: string[]}]`, newest first. `limit` (default 50) +
 /// `skip` (default 0) page; `file` scopes to one path with `--follow` so
 /// renames don't truncate the trail. An unborn HEAD reads as empty history,
-/// not an error; everything else propagates verbatim.
+/// not an error; everything else propagates verbatim. `rev` walks a revision
+/// or range instead of HEAD — `HEAD..@{u}` is what a pull would bring in, the
+/// commit guard's list (ui/src/pullGuard.js).
 #[tauri::command(async)]
 pub fn git_log(
     path: String,
     limit: Option<u32>,
     skip: Option<u32>,
     file: Option<String>,
+    rev: Option<String>,
     conn: Option<SshConn>,
 ) -> Result<Vec<serde_json::Value>, String> {
     crate::remote::local_only(conn.as_ref())?;
@@ -1307,6 +1320,10 @@ pub fn git_log(
     let n = format!("-n{}", limit.unwrap_or(50));
     let sk = format!("--skip={}", skip.unwrap_or(0));
     let mut args: Vec<&str> = vec!["log", &n, &sk, &fmt];
+    if let Some(r) = rev.as_deref() {
+        check_rev(r)?;
+        args.push(r);
+    }
     if let Some(f) = file.as_deref() {
         args.push("--follow");
         args.push("--");
