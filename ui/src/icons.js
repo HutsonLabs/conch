@@ -39,6 +39,12 @@ const EXTRA_EXT = {
   excalidraw: "drawio",
 };
 
+/// Folder names upstream doesn't map, as [closed, open] icon names. Same
+/// reason as EXTRA_EXT for living here. (package/packages are upstream's.)
+const EXTRA_FOLDER = {
+  packaging: ["folder_packages", "folder_packages_open"],
+};
+
 function svg(name, fallback) {
   if (!data) return "";
   return data.iconSvgs[name] || data.iconSvgs[fallback] || "";
@@ -68,7 +74,7 @@ export function folderIcon(name, open) {
   if (!data) return "";
   const lower = name.toLowerCase();
   const table = open ? data.folderNamesExpanded : data.folderNames;
-  const named = table[lower];
+  const named = table[lower] ?? EXTRA_FOLDER[lower]?.[open ? 1 : 0];
   const fallback = open ? data.defaults.folderExpanded : data.defaults.folder;
   if (named) return svg(named, fallback);
   return svg(fallback);
