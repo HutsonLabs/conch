@@ -2397,8 +2397,9 @@ fn macos_glass(config: &mut tauri::utils::config::WindowConfig) {
     // — (52 − 12) / 2 = 20, centring them on the sidebar's action buttons —
     // is also their left inset and the bell's right inset (index.html
     // --wc-pad, pinned to WINDOW_PAD by .devkit.toml). The 14pt frame sits
-    // 1pt outside the 12pt circle, hence x = WINDOW_PAD − 1.
-    config.traffic_light_position = Some(LogicalPosition { x: WINDOW_PAD - 1.0, y: 28.0 });
+    // 1pt outside the 12pt circle, hence x = WINDOW_PAD − 1, and the circle's
+    // top is the frame's + 1 = y − 8, hence y = WINDOW_PAD + 8 (= 28).
+    config.traffic_light_position = Some(LogicalPosition { x: WINDOW_PAD - 1.0, y: WINDOW_PAD + 8.0 });
 }
 
 /// File ▸ New Window (⌥⇧⌘N): another native window onto this same backend.
