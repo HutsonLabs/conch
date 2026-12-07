@@ -565,6 +565,9 @@
         --panes-top: calc(var(--sb-top-h) + var(--sb-tools-top)); }
       html.mac:not(.mobile) { --sb-top-h: 44px; }
       html.ipad { --panes-top: var(--titlebar-h); }
+      /* No switcher (one sidebar tab on): nothing to be level with, so the
+         panels keep the bar's full row. */
+      html:not(.mobile):has(#sidebar[data-tabs="1"]) { --panes-top: var(--titlebar-h); }
       html.mobile #sb-lead, html.mobile #sb-edge, html.mobile #win-controls-left { display: none !important; }
 
       /* The crumb row: the main column's top 3.25rem, so it starts on the

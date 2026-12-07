@@ -471,6 +471,13 @@ describe.skipIf(!ready)("layout", () => {
       [a, b] = await lines(ui);
       expectNear(a.ed.left, (await sidebarRight()) + GAP + 16); // the split's own spacing
       expectNear(W - b.head.right, PAD);
+      // One sidebar tab on: no switcher, and the panels keep the bar's row.
+      await ui.setting({ sidebarGit: false, sidebarSessions: false });
+      await p.waitForSelector("#sidebar[data-tabs='1']");
+      await settle();
+      const [panelTop, barBottom] = await p.evaluate(() => [document.querySelector(".panel:not([hidden])"),
+        document.getElementById("titlebar")].map((e, i) => e.getBoundingClientRect()[i ? "bottom" : "top"]));
+      expectNear(panelTop, barBottom, 0.5);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
