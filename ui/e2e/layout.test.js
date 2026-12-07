@@ -50,11 +50,17 @@ describe.skipIf(!ready)("layout", () => {
       expect(await ui.page.$eval("#panes", (e) => e.getBoundingClientRect().top)).toBeLessThan(20);
       // One tab: no header row.
       expect(await ui.headerShown()).toBe(false);
+      // Flush to the window's top, the lone panel keeps the sidebar's top rim.
+      const shadow = () =>
+        ui.page.$eval(".panel:not([hidden])", (e) => getComputedStyle(e).boxShadow);
+      expect(await shadow()).toContain("inset");
 
       await ui.page.mouse.move(700, 400);
       await ui.page.mouse.move(700, 4);
       expect(await ui.attr("data-tb-show")).toBe("");
       await ui.page.waitForFunction(() => getComputedStyle(document.getElementById("titlebar")).opacity === "1");
+      // Under the bar's own hairline, it needs no rim.
+      expect(await shadow()).toBe("none");
       // Onto the bar holds it; well clear lets it go after a moment.
       await ui.page.mouse.move(700, 30);
       await sleep(600);

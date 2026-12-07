@@ -2704,6 +2704,11 @@
       html:not(.mobile) body.panels:not([data-files="on"]) #panes[data-count="1"] { left: 0; }
       html:not(.mobile) body.panels[data-topbar="auto"]:not([data-tb-show]) #panes[data-count="1"] { top: 0; }
       html:not(.mobile) body.panels #panes[data-count="1"] .panel { border-radius: 0; box-shadow: none; }
+      /* Flush to the window's top (bar hidden), it keeps the sidebar's top
+         rim so the two read as one edge — without it the rimless panel
+         looks taller than the sidebar beside it. */
+      html:not(.mobile) body.panels[data-topbar="auto"]:not([data-tb-show]) #panes[data-count="1"] .panel {
+        box-shadow: inset 0 1px 0 var(--glass-rim); }
       /* The panels' material (docs/mockups/sidebar .pane): the sidebar's glass
          at 80% tint (84% light) with a lighter blur, a softened rim and the
          hairline edge, and no drop shadow — they sit in the same sheet as the
