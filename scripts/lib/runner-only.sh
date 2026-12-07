@@ -10,9 +10,14 @@
 #
 # From another machine: ssh 10.1.2.2 and run the script in ~/runners/term.hut
 # (the runner clone, with the release .env beside it).
+#
+# macOS renames a host to `<name>-2`, `-3`, … when another device on the
+# network claims the same Bonjour name (2026-12-07: the mini came back as
+# `m4mini64-2` and the release refused it), so that conflict suffix still
+# counts as the mini.
 RELEASE_MAC_HOST="m4mini64"
 
-if [[ "$(uname -s)" == "Darwin" && "$(hostname -s)" != "$RELEASE_MAC_HOST" ]]; then
+if [[ "$(uname -s)" == "Darwin" && ! "$(hostname -s)" =~ ^${RELEASE_MAC_HOST}(-[0-9]+)?$ ]]; then
   echo "$(basename "$0"): refusing to run on $(hostname -s) — releases run on the runners only." >&2
   echo "  ssh 10.1.2.2 and run it in ~/runners/term.hut (macOS), or 10.1.2.5 (linux, ssh hutsonphd@)." >&2
   exit 1
