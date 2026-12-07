@@ -1056,3 +1056,34 @@ test("the Layout group is desktop-only", () => {
   for (const k of ["topbarPinned", "sidebarPinned", "sidebarPeek", "tabsHideSingle", "topbarCrumbs", "topbarBell", "topbarTools", "topbarLsp"])
     expect(keys).not.toContain(k);
 });
+
+test("Appearance ends with the theme card: Transparency over the grid, under every other row", () => {
+  const appearance = mod.SECTIONS.find((s) => s.id === "appearance");
+  const last = appearance.groups[appearance.groups.length - 1];
+  expect(last.fields.map((f) => f.key)).toEqual(["transparency", "theme"]);
+  expect(appearance.groups.slice(0, -1).flatMap((g) => g.fields).some((f) => f.type === "themes")).toBe(false);
+});
+
+test("on kit trace's design site, pins left in Settings belong to its pane and land on the panel", () => {
+  const w = globalThis.window;
+  // The app: no tracer, nothing set.
+  withModal("appearance", () => expect(w.devkitTrace).toBe(undefined));
+  w.__devkitTraceLoaded = true;
+  try {
+    withModal("appearance", () => {
+      expect(w.devkitTrace.view()).toBe("settings:appearance");
+      expect(w.devkitTrace.root()).toBe(panel());
+      tab("general").click();
+      expect(w.devkitTrace.view()).toBe("settings:general");
+    });
+    expect("devkitTrace" in w).toBe(false); // put back as it was
+    // A page's own devkitTrace comes back when Settings closes.
+    const own = { view: () => "tv" };
+    w.devkitTrace = own;
+    withModal("appearance", () => expect(w.devkitTrace.view()).toBe("settings:appearance"));
+    expect(w.devkitTrace).toBe(own);
+    delete w.devkitTrace;
+  } finally {
+    delete w.__devkitTraceLoaded;
+  }
+});

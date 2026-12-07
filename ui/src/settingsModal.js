@@ -23,7 +23,7 @@
 // whichever pane you left (uistate's `settingsPane`). Ids of panes that were
 // folded into others (MOVED) still work, and light the row they meant.
 import { div, el, mkBtn } from "./dom.js";
-import { asDialog } from "./a11y.js";
+import { asDialog, isTraceUi } from "./a11y.js";
 import {
   DEFAULTS,
   settings,
@@ -189,13 +189,6 @@ export const SECTIONS = [
     title: "Appearance",
     icon: ICONS.appearance,
     groups: [
-      { title: "Theme", fields: [
-        // The phone has no glass to thin (html.mobile paints solid).
-        { key: "transparency", type: "transparency", label: "Transparency", desktop: true,
-          hint: "Glass for the sidebar and panels. 0 is solid. The system's Reduce transparency makes it solid too." },
-        { key: "theme", type: "themes", label: "Theme",
-          hint: "Default and every Gogh theme. Hover to preview, click to keep; the terminal and the editor follow." },
-      ] },
       // The phone and the iPad have their own shell: no top bar to hide, no
       // edge to peek from.
       { title: "Layout", fields: [
@@ -237,6 +230,15 @@ export const SECTIONS = [
           unit: "%", slider: true, hint: "The whole app — ⌘+ / ⌘− / ⌘0 adjust it too." },
         { key: "termFontSize", type: "number", label: "Terminal text", min: 8, max: 32, unit: "px" },
         { key: "editorFontSize", type: "number", label: "Editor text", min: 8, max: 32, unit: "px" },
+      ] },
+      // Last on the pane: the grid scrolls in place, so it sits at the
+      // bottom, below every other row.
+      { title: "Theme", fields: [
+        // The phone has no glass to thin (html.mobile paints solid).
+        { key: "transparency", type: "transparency", label: "Transparency", desktop: true,
+          hint: "Glass for the sidebar and panels. 0 is solid. The system's Reduce transparency makes it solid too." },
+        { key: "theme", type: "themes", label: "Theme",
+          hint: "Default and every Gogh theme. Hover to preview, click to keep; the terminal and the editor follow." },
       ] },
     ],
   }),
@@ -602,6 +604,10 @@ class SettingsModal {
     // keys.js stands down while a modal is up.
     this.onKey = (e) => {
       if (document.querySelector(".confirm-overlay")) return; // a dialog on top owns the keys
+      // kit trace's comment box has its own Esc, and Esc while commenting
+      // leaves comment mode, not Settings (see traceView).
+      if (isTraceUi(e.target) && e.target.closest(".dkt-compose")) return;
+      if (e.key === "Escape" && this.traceWasOn) return;
       if (e.key === "Escape") {
         e.stopPropagation();
         if (!this.menu.hidden) this.setMenu(false);
@@ -614,7 +620,8 @@ class SettingsModal {
       }
     };
     this.overlay.addEventListener("mousedown", (e) => {
-      if (e.target === this.overlay) this.close();
+      // While kit trace is commenting, a click is a pin, never a dismissal.
+      if (e.target === this.overlay) { if (!document.documentElement.classList.contains("dkt-on")) this.close(); }
       else if (!this.menuWrap.contains(e.target)) this.setMenu(false);
     });
     document.addEventListener("keydown", this.onKey, true);
@@ -622,6 +629,7 @@ class SettingsModal {
     document.body.appendChild(this.overlay);
     this.releaseDialog = asDialog(this.overlay, this.panel);
     this.panel.focus();
+    this.traceView();
 
     // The Gogh catalog (ui/themes/gogh.json, ~80 KB gzipped) loads now, not at
     // boot: the theme cards fill in when it lands, and a search typed before
@@ -1442,8 +1450,39 @@ class SettingsModal {
     document.removeEventListener("keydown", this.onKey, true);
     this.unsubscribe?.();
     this.releaseDialog?.();
+    this.endTraceView?.();
     this.overlay.remove();
     openModal = null;
+  }
+
+  /// On the design site (devkit's `kit trace`, which defines
+  /// __devkitTraceLoaded; the app never does), pins left in Settings belong
+  /// to the pane they were left on: the view is "settings:<pane>" and they
+  /// sit on the panel, so they show only while that pane is up and the
+  /// page's own pins come back when Settings closes. The tracer reads
+  /// window.devkitTrace afresh on every draw, hover and click.
+  traceView() {
+    if (!window.__devkitTraceLoaded) return;
+    const had = Object.prototype.hasOwnProperty.call(window, "devkitTrace");
+    const prev = window.devkitTrace;
+    window.devkitTrace = {
+      ...prev,
+      view: () => {
+        if (this.query) return "settings:search";
+        if (isMobile && !this.panel.classList.contains("drilled")) return "settings";
+        return `settings:${this.active}`;
+      },
+      root: () => this.panel,
+    };
+    // The tracer's own Esc runs before ours and turns comment mode off, so
+    // whether it was on is taken first, on the way down from window.
+    const before = () => (this.traceWasOn = document.documentElement.classList.contains("dkt-on"));
+    window.addEventListener("keydown", before, true);
+    this.endTraceView = () => {
+      window.removeEventListener("keydown", before, true);
+      if (had) window.devkitTrace = prev;
+      else delete window.devkitTrace;
+    };
   }
 }
 

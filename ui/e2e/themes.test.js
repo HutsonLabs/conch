@@ -1,9 +1,9 @@
 // Themes on Gogh (docs/mockups/themes/plan.md) in a real page: Default is
 // what a fresh install paints, a stored Gogh theme paints from its stored
 // colors with no catalog fetch at boot, a retired id is migrated, and
-// Settings › Appearance is the Transparency slider over a scrolling grid of
-// every theme — hover previews the whole app, a click keeps it, leaving the
-// grid reverts, and the settings search finds themes by name.
+// Settings › Appearance ends with the Transparency slider over a scrolling
+// grid of every theme — hover previews the whole app, a click keeps it,
+// leaving the grid reverts, and the settings search finds themes by name.
 import { test, expect, describe } from "bun:test";
 import { browserPath, openUi, playwright } from "./harness.js";
 
@@ -83,8 +83,17 @@ describe.skipIf(!ready)("themes", () => {
       await openAppearance(ui);
       expect(ui.catalogFetches).toBe(1);
       const p = ui.page;
-      // Transparency first in the card, solid on the web; no text sample.
-      expect(await p.$eval(".settings-card .settings-row", (r) => r.dataset.key)).toBe("transparency");
+      // The theme card is the pane's last, the grid at its very bottom under
+      // every other row; Transparency first in it, solid on the web; no text sample.
+      const card = await p.$eval("#set-pane-appearance", (pane) => {
+        const cards = pane.querySelectorAll(".settings-card");
+        const last = cards[cards.length - 1];
+        return {
+          keys: [...last.children].map((r) => r.dataset.key),
+          gridLast: pane.lastElementChild === last && last.lastElementChild.matches(".settings-themes-wrap"),
+        };
+      });
+      expect(card).toEqual({ keys: ["transparency", "theme"], gridLast: true });
       expect(await p.textContent(".settings-glass-value")).toBe("Solid");
       expect(await p.$(".settings-preview")).toBe(null);
       // The grid scrolls in place rather than pushing the page.

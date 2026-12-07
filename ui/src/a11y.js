@@ -25,6 +25,14 @@ const FOCUSABLE = [
 
 let seq = 0;
 
+/// devkit's `kit trace` (the design site, never the app itself) draws its
+/// comment box, pins and Comment pill in #devkit-trace, outside every dialog.
+/// A dialog must let focus and keys go there, or the comment box can't be
+/// typed into while a modal is up.
+export function isTraceUi(node) {
+  return !!node?.closest?.("#devkit-trace");
+}
+
 /// Visible focusables in DOM order. `offsetParent` is null for anything
 /// `display: none`, which is how the SSH modal's collapsed fix steps and the
 /// settings modal's hidden rows drop out without bookkeeping.
@@ -65,7 +73,7 @@ export function asDialog(overlay, panel, { label } = {}) {
   const restoreTo = document.activeElement;
 
   const onKey = (e) => {
-    if (e.key !== "Tab") return;
+    if (e.key !== "Tab" || isTraceUi(e.target)) return;
     // A dialog stacked on top of this one owns the keyboard (the confirm that
     // the SSH modal's fixes raise). Same guard the Escape handlers use.
     if (panel.closest(".modal-overlay") !== topOverlay()) return;
@@ -95,7 +103,7 @@ export function asDialog(overlay, panel, { label } = {}) {
   // us, gets pulled back. Cheaper and more robust than trying to enumerate
   // every way focus can leave.
   const onFocusIn = (e) => {
-    if (panel.contains(e.target)) return;
+    if (panel.contains(e.target) || isTraceUi(e.target)) return;
     if (panel.closest(".modal-overlay") !== topOverlay()) return;
     panel.focus();
   };
