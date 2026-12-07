@@ -2,7 +2,7 @@
 # Run a Spaces workflow (.workflows/<file>) on main and, with --wait, follow it
 # to the end: exit 0 on success, 1 on any other conclusion.
 #
-#   scripts/spaces-dispatch.sh nightly.yml dry_run=false --wait   # cut a release
+#   scripts/spaces-dispatch.sh release.yml dry_run=false --wait   # cut a release
 #   scripts/spaces-dispatch.sh ui.yml --wait
 #   SPACES_REF=my-branch scripts/spaces-dispatch.sh ui.yml --wait   # another ref (default main)
 #

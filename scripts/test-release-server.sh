@@ -33,7 +33,7 @@
 # argument exits non-zero with a message and builds nothing.
 #
 # The static checks cover the rest of F2.1/F2.2 at grep level: release.sh
-# builds the server before the app and forwards the channel, nightly CI
+# builds the server before the app and forwards the channel, the release workflow
 # commits the manifest, publish-release.sh uploads the .gz files and the
 # manifest, and a CI job runs the HUT_SSH_IT=1 suites (GitHub-hosted since
 # 2026-10-08; the web-container runner never existed). publish-release.sh's asset verification is run for real against a
@@ -91,7 +91,7 @@ check "publish-release.sh adds the server assets to ASSETS" \
 # F2.2: a CI job runs the docker-backed suites.
 ci_runs_ssh_it() {
   local wf
-  for wf in "$ROOT"/.github/workflows/*.yml; do
+  for wf in "$ROOT"/.workflows/*.yml; do
     awk '
       /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { job = 0; it = 0 }
       /runs-on:/                        { job = 1 }
@@ -162,12 +162,15 @@ keeps_rustflags() {
 }
 check "build-hut-server.sh keeps RUSTFLAGS alongside the remap" keeps_rustflags
 
-# release.sh passes the channel through, and nightly CI commits the manifest
-# release.sh rewrote, so the tag embeds the hashes of the assets it publishes.
+# release.sh passes the channel through, and the release workflow commits the
+# manifest release.sh rewrote, so the tag embeds the hashes of the assets it
+# publishes (.workflows/release.yml runs scripts/ci/commit-release.sh).
 check "release.sh forwards HUT_SERVER_CHANNEL as --channel" \
   bash -c 'grep -v "^[[:space:]]*#" "$1" | grep "build-hut-server\.sh" | grep -q -- "--channel[[:space:]]*\"\${HUT_SERVER_CHANNEL"' _ "$RELEASE"
-check "nightly.yml commits src-tauri/hut-server-manifest.json" \
-  bash -c 'grep -v "^[[:space:]]*#" "$1" | grep -q "src-tauri/hut-server-manifest\.json"' _ "$ROOT/.github/workflows/nightly.yml"
+check "release.yml commits src-tauri/hut-server-manifest.json" \
+  bash -c 'grep -v "^[[:space:]]*#" "$1" | grep -q "scripts/ci/commit-release\.sh" &&
+           grep -v "^[[:space:]]*#" "$2" | grep -q "src-tauri/hut-server-manifest\.json"' \
+  _ "$ROOT/.workflows/release.yml" "$ROOT/scripts/ci/commit-release.sh"
 
 # --- publish-release.sh refuses assets it can't vouch for ----------------------
 # Each case copies publish-release.sh into a scratch repo (it resolves ROOT

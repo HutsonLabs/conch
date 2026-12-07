@@ -1,8 +1,10 @@
-# Finish a release whose nightly stopped after `release` pushed the tag:
-# build its Arch packages, then publish and TestFlight, as nightly.yml's
-# arch, publish and testflight jobs do (keep them in step). A nightly rerun
-# checks out the tag, so it can't pick up a fix to the build scripts; the arch
-# job here takes them from main, while publish and testflight build the tag.
+# Finish a release whose release.yml run stopped after `release` pushed the
+# tag: build its Arch packages, then publish and TestFlight, with the same
+# steps as release.yml's arch, publish and testflight jobs (keep them in
+# step; the shared plumbing is in scripts/ci/). A release.yml rerun checks
+# out the tag, so it can't pick up a fix to the build scripts; the arch job
+# here takes them from main, while publish and testflight build the tag with
+# main's scripts/ci/ and testflight.sh laid over it.
 #
 #   scripts/spaces-dispatch.sh finish-release.yml version=26.11.11 --wait
 #
@@ -16,8 +18,9 @@ on:
         type: string
         required: true
 
+# Shared with release.yml.
 concurrency:
-  group: nightly
+  group: release
   cancel-in-progress: false
 
 jobs:
@@ -32,82 +35,103 @@ jobs:
             arch: aarch64
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - name: checkout main
+        uses: actions/checkout@v4
         with:
           ref: main
-      - name: tools
+      - name: install tools
         run: command -v jq >/dev/null || apk add --no-cache jq
-      - name: debs
+      - name: updater signing key
+        env:
+          UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: scripts/ci/preflight.sh secrets
+      - name: fetch the debs
         env:
           SPACES_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
         run: scripts/spaces-release.sh download "v$VERSION" releases
-      - name: build
+      - name: build the Arch package
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           VERSION: ${{ inputs.version }}
-        run: |
-          [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] || { echo "::error::TAURI_SIGNING_PRIVATE_KEY secret not set"; exit 1; }
-          scripts/build-arch.sh "$VERSION"
-      - name: upload
+        run: scripts/build-arch.sh "$VERSION"
+      - name: check package and signature
+        env:
+          VERSION: ${{ inputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: scripts/ci/artifacts.sh --check arch "$VERSION" "$ARCH"
+      - name: upload to the Spaces release
         env:
           SPACES_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
           ARCH: ${{ matrix.arch }}
-        run: |
-          PKG="releases/term-hut-bin-$VERSION-1-$ARCH.pkg.tar.zst"
-          scripts/spaces-release.sh upload "v$VERSION" "$PKG" "$PKG.sig"
+        run: scripts/spaces-release.sh upload "v$VERSION" $(scripts/ci/artifacts.sh arch "$VERSION" "$ARCH")
 
   publish:
     needs: arch
     runs-on: macos
     steps:
-      - uses: actions/checkout@v4
+      - name: checkout main
+        uses: actions/checkout@v4
         with:
-          ref: v${{ inputs.version }}
+          ref: main
           fetch-depth: 0
+      # The tag's tree, with main's CI scripts over it: a tag cut before
+      # scripts/ci/ (or testflight.sh --step) existed can still be finished.
+      - name: switch to the tag, keeping main's CI scripts
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          MAIN="$(git rev-parse HEAD)"
+          git checkout -q "v$VERSION"
+          git checkout -q "$MAIN" -- scripts/ci scripts/testflight.sh
+          git log -1 --format='at %h %s'
       - name: git auth
         env:
           JOB_TOKEN: ${{ github.token }}
-        run: |
-          {
-            echo "GIT_CONFIG_COUNT=1"
-            echo "GIT_CONFIG_KEY_0=http.extraheader"
-            echo "GIT_CONFIG_VALUE_0=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$JOB_TOKEN" | base64 | tr -d '\n')"
-          } >> "$GITHUB_ENV"
+        run: scripts/ci/git-auth.sh
+      - name: fetch the release's assets
+        env:
+          SPACES_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: scripts/spaces-release.sh download "v$VERSION" releases
       - name: publish
         env:
           GITHUB_TOKEN: ${{ secrets.RELEASES_TOKEN }}
           SPACES_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
-        run: |
-          scripts/spaces-release.sh download "v$VERSION" releases
-          scripts/publish-release.sh "$VERSION"
+        run: scripts/publish-release.sh "$VERSION"
 
   testflight:
     needs: publish
     runs-on: macos
     steps:
-      - uses: actions/checkout@v4
+      - name: checkout main
+        uses: actions/checkout@v4
         with:
-          ref: v${{ inputs.version }}
-      - name: .env
-        env:
-          RELEASE_ENV: ${{ secrets.TERMHUT_RELEASE_ENV }}
-        run: |
-          if [ -n "$RELEASE_ENV" ]; then
-            umask 077
-            printf '%s\n' "$RELEASE_ENV" > .env
-          else
-            [ -f "$HOME/runners/term.hut/.env" ] || { echo "::error::no TERMHUT_RELEASE_ENV secret and no $HOME/runners/term.hut/.env"; exit 1; }
-            ln -sf "$HOME/runners/term.hut/.env" .env
-          fi
-      - name: cargo cache
-        run: |
-          CACHE="$HOME/runners/cache/term.hut-target"
-          mkdir -p "$CACHE"
-          echo "CARGO_TARGET_DIR=$CACHE" >> "$GITHUB_ENV"
-      - name: testflight
+          ref: main
+          fetch-depth: 0
+      # The tag's tree, with main's CI scripts over it: a tag cut before
+      # scripts/ci/ (or testflight.sh --step) existed can still be finished.
+      - name: switch to the tag, keeping main's CI scripts
         env:
           VERSION: ${{ inputs.version }}
-        run: scripts/testflight.sh --external --notes "$VERSION"
+        run: |
+          MAIN="$(git rev-parse HEAD)"
+          git checkout -q "v$VERSION"
+          git checkout -q "$MAIN" -- scripts/ci scripts/testflight.sh
+          git log -1 --format='at %h %s'
+      - name: release .env
+        env:
+          RELEASE_ENV: ${{ secrets.TERMHUT_RELEASE_ENV }}
+        run: scripts/ci/release-env.sh
+      - name: cargo cache
+        run: scripts/ci/cargo-cache.sh
+      - name: archive iOS app
+        run: scripts/testflight.sh --step archive
+      - name: sign and upload to App Store Connect
+        run: scripts/testflight.sh --step export
+      - name: external TestFlight testers
+        env:
+          VERSION: ${{ inputs.version }}
+        run: scripts/testflight.sh --step external --external --notes "$VERSION"

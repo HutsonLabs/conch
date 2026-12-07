@@ -8,9 +8,9 @@
 # Branches are merged (--no-ff) in the order given on a fresh `land/<slug>`
 # branch from origin/main; a conflict stops here with the merge in progress so
 # it can be resolved by hand, then rerun with the remaining branches. The gate
-# is scripts/check.sh (cargo too when src-tauri/ changed). The release is the
-# nightly workflow with dry_run=false (scripts/spaces-dispatch.sh), which
-# builds on the runners, tags, publishes and ships TestFlight.
+# is scripts/check.sh (cargo too when src-tauri/ changed). The release is
+# .workflows/release.yml with dry_run=false (scripts/spaces-dispatch.sh),
+# which builds on the runners, tags, publishes and ships TestFlight.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -42,7 +42,7 @@ done
 scripts/spaces-issues.sh close-milestone "$M"
 
 [[ $release == 1 ]] || exit 0
-scripts/spaces-dispatch.sh nightly.yml dry_run=false --wait
+scripts/spaces-dispatch.sh release.yml dry_run=false --wait
 # The release commit and tag are made on the runner: fetch both before naming it.
 git fetch -q --tags origin && git merge -q --ff-only origin/main
 echo "released $(git describe --tags --abbrev=0 --match 'v*' origin/main)"
