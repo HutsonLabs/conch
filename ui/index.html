@@ -2871,6 +2871,19 @@
         background: radial-gradient(circle at 100% 100%, transparent calc(var(--pc-r) - 0.25px),
           var(--glass-edge) calc(var(--pc-r) + 0.25px), var(--glass-edge) calc(var(--pc-r) + 0.75px),
           transparent calc(var(--pc-r) + 1.25px)); }
+      /* Split (or no panel, the start screen's card): the panels are cards
+         with gaps round and between them, and the gaps are the sidebar's and
+         the bar's surface, not the bare wall. The sheet (body::before) drops
+         its arm to the window's bottom, so its L fills out to the whole
+         window — the same polygon, so one glass and one blur of the wall's
+         gradient run on from the sidebar and the bar under every card. Each
+         card draws its own edge (--panel-glass-ring), so the L's hairlines,
+         which would cut along the cards' tops and down the sidebar's gap, go;
+         a peek keeps its own glass and ring. Solid, the gaps are the
+         sidebar's --bg-alt like the rest of the sheet. */
+      html:not(.mobile) body.panels:has(#panes:not([data-count="1"]))::before { --sb-arm: 100%; }
+      html:not(.mobile) body.panels:has(#panes:not([data-count="1"])) #titlebar::before { background: none; }
+      html:not(.mobile) body.panels:not([data-peek]):has(#panes:not([data-count="1"])) #sidebar { background: none; }
       /* The panels' material (docs/mockups/sidebar .pane): the sidebar's glass
          at 80% tint (84% light) with a lighter blur, a softened rim and the
          hairline edge, and no drop shadow — they sit in the same sheet as the

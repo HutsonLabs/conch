@@ -501,6 +501,76 @@ describe.skipIf(!ready)("layout", () => {
     }
   }, T);
 
+  test("split panels sit on the sidebar's and the bar's surface: the gaps are that surface", async () => {
+    const ui = await boot();
+    try {
+      // The pixel at (x, y) of a screenshot, as [r, g, b].
+      const pixels = async (pts) => {
+        const png = (await ui.page.screenshot()).toString("base64");
+        return ui.page.evaluate(async ([src, pts]) => {
+          const img = new Image();
+          img.src = `data:image/png;base64,${src}`;
+          await img.decode();
+          const c = document.createElement("canvas");
+          c.width = img.width;
+          c.height = img.height;
+          const g = c.getContext("2d");
+          g.drawImage(img, 0, 0);
+          const k = img.width / innerWidth;
+          return pts.map(([x, y]) => [...g.getImageData(Math.round(x * k), Math.round(y * k), 1, 1).data].slice(0, 3));
+        }, [png, pts]);
+      };
+      const near = (a, b) => a.every((v, i) => Math.abs(v - b[i]) <= 3);
+      // Opaque (the browser's default): one plain colour.
+      expect(await ui.page.evaluate(() => document.documentElement.dataset.glass)).toBe("solid");
+      await ui.page.keyboard.press("Meta+Shift+KeyT");
+      await ui.page.waitForFunction(() => document.querySelectorAll(".panel:not([hidden])").length === 2);
+      await ui.page.mouse.move(700, 500);
+      // The solid cards' soft drop shadow falls across the narrow gaps; it is
+      // the cards', not the ground's, so it is lifted to read the ground.
+      await ui.page.addStyleTag({ content: ".panel { box-shadow: none !important; }" });
+      await sleep(500);
+      const geo = await ui.page.evaluate(() => {
+        const r = (e) => e.getBoundingClientRect();
+        const sb = r(document.getElementById("sidebar"));
+        const [a, b] = [...document.querySelectorAll(".panel:not([hidden])")].map(r);
+        return { sb: { right: sb.right }, a: { left: a.left, right: a.right, top: a.top, bottom: a.bottom },
+          b: { left: b.left, right: b.right }, h: innerHeight, w: innerWidth };
+      });
+      const y = (geo.a.top + geo.a.bottom) / 2;
+      const [sidebar, beside, between, right, below] = await pixels([
+        [geo.sb.right - 12, geo.h - 12], // the sidebar's empty foot
+        [(geo.sb.right + geo.a.left) / 2, y], // the gap at the sidebar's edge
+        [(geo.a.right + geo.b.left) / 2, y], // between the panels
+        [(geo.b.right + geo.w) / 2, y], // at the window's right
+        [(geo.a.left + geo.a.right) / 2, (geo.a.bottom + geo.h) / 2], // under them
+      ]);
+      for (const p of [beside, between, right, below]) expect(near(p, sidebar)).toBe(true);
+      // Frosted: the one sheet (body::before) covers the window under the
+      // cards; nothing between it and them frosts a second copy of the wall.
+      await ui.setting({ transparency: 100, reduceTransparency: "off" });
+      await ui.page.waitForFunction(() => document.documentElement.dataset.glass === "frost");
+      const frost = await ui.page.evaluate(() => {
+        const s = getComputedStyle(document.body, "::before");
+        return { sheet: s.backdropFilter, arm: s.getPropertyValue("--sb-arm").trim(),
+          under: ["#main", "#panes", ".panel-grid"].map((q) => getComputedStyle(document.querySelector(q)).backdropFilter),
+          bg: ["#main", "#panes", ".panel-grid"].map((q) => getComputedStyle(document.querySelector(q)).backgroundColor) };
+      });
+      expect(frost.sheet).not.toBe("none");
+      expect(frost.arm).toBe("100%");
+      expect(frost.under).toEqual(["none", "none", "none"]);
+      expect(frost.bg).toEqual(["rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)"]);
+      // Back to one panel, the sheet is the L again, beside the panel.
+      await ui.page.click(".panel[data-i='1'] .panel-close");
+      await ui.page.waitForFunction(() => document.querySelectorAll(".panel:not([hidden])").length === 1);
+      expect(await ui.page.evaluate(() => getComputedStyle(document.body, "::before").getPropertyValue("--sb-arm").trim()))
+        .not.toBe("100%");
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("an install from before the layout settings keeps its chrome", async () => {
     const ui = await boot({ fresh: true, query: "" });
     try {
