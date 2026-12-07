@@ -74,6 +74,9 @@ export const DEFAULTS = {
   topbarCrumbs: true,
   topbarBell: true,
   topbarTools: true,
+  // The language server's status chip (#status-lsp) at the bar's right:
+  // opt-in, so a missing key — a new install or one from before — is off.
+  topbarLsp: false,
   // Terminal
   termCursorStyle: "block", // block | bar | underline
   termCursorBlink: true,

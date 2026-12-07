@@ -729,6 +729,10 @@
       body[data-tb-bell="off"] #notify-btn,
       body[data-tb-tools="off"] #tb-tools,
       body[data-tb-tools="off"] #sb-lead #settings-btn { display: none !important; }
+      /* The language server's status is opt-in (topbarLsp): hidden until
+         topbar.js says "on", so it never flashes in before the settings land.
+         The phone carries it in the editor's header, not the bar. */
+      html:not(.mobile) body:not([data-tb-lsp="on"]) #status-lsp { display: none !important; }
       /* One tab in the window (panels.js marks body.solo-tab): its header row
          says nothing the content doesn't, so the panel gives the row up and
          starts at its inset. A second tab — ⌘T, or a file opened — brings

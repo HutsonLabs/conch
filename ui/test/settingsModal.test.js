@@ -1053,6 +1053,6 @@ test("a new install starts minimal; one that predates the layout keys keeps its 
 
 test("the Layout group is desktop-only", () => {
   const keys = mod.forPhone(mod.SECTIONS).flatMap((s) => s.fields.map((f) => f.key));
-  for (const k of ["topbarPinned", "sidebarPinned", "sidebarPeek", "tabsHideSingle", "topbarCrumbs", "topbarBell", "topbarTools"])
+  for (const k of ["topbarPinned", "sidebarPinned", "sidebarPeek", "tabsHideSingle", "topbarCrumbs", "topbarBell", "topbarTools", "topbarLsp"])
     expect(keys).not.toContain(k);
 });

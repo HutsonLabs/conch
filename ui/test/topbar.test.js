@@ -14,11 +14,19 @@ test("the window's top edge brings the bar in; it stays while the pointer is on 
 
 test("the layout settings paint as body attributes", () => {
   expect(layoutAttrs({ topbarPinned: false, tabsHideSingle: true })).toEqual({
-    topbar: "auto", tbCrumbs: "on", tbBell: "on", tbTools: "on", tabsSingle: "hide", sbPeek: "on",
+    topbar: "auto", tbCrumbs: "on", tbBell: "on", tbTools: "on", tbLsp: "off", tabsSingle: "hide", sbPeek: "on",
   });
   expect(
     layoutAttrs({ topbarPinned: true, topbarCrumbs: false, topbarBell: false, topbarTools: false, tabsHideSingle: false, sidebarPeek: false }),
-  ).toEqual({ topbar: "pinned", tbCrumbs: "off", tbBell: "off", tbTools: "off", tabsSingle: "show", sbPeek: "off" });
+  ).toEqual({ topbar: "pinned", tbCrumbs: "off", tbBell: "off", tbTools: "off", tbLsp: "off", tabsSingle: "show", sbPeek: "off" });
+  expect(layoutAttrs({ topbarLsp: true }).tbLsp).toBe("on");
+});
+
+test("the language server status is off unless asked for: a missing key hides it", async () => {
+  const { DEFAULTS } = await import("../src/settings.js");
+  expect(DEFAULTS.topbarLsp).toBe(false);
+  expect(layoutAttrs({}).tbLsp).toBe("off");
+  expect(layoutAttrs({ topbarLsp: undefined }).tbLsp).toBe("off");
 });
 
 test("a double-click on the revealed, unpinned bar's empty area pins it; pinned, it's the window's again", () => {

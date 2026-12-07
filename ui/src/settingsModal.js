@@ -208,6 +208,8 @@ export const SECTIONS = [
           hint: "Off, notifications still pop up; ⌘⇧B opens the list." },
         { key: "topbarTools", type: "toggle", label: "Settings button", desktop: true,
           hint: "⌘, opens Settings either way." },
+        { key: "topbarLsp", type: "toggle", label: "Language server status", desktop: true,
+          hint: "Whether the file in front has a server running, and its menu: install, restart, turn off." },
       ] },
       { title: "Fonts", fields: [
         { key: "fontUi", type: "font", label: "Interface font",

@@ -11,7 +11,7 @@
 // pinTopbar, ⌥⌘B's path); pinned, a double-click there is the window's again
 // — zoom on macOS, maximize elsewhere.
 //
-// The bar's contents (crumbs, bell, tools) and the single-tab row are plain
+// The bar's contents (crumbs, bell, tools, the language server's status) and the single-tab row are plain
 // body attributes index.html keys off; this paints them from the settings.
 import { getSetting, onSettingsChange } from "./settings.js";
 import { invoke } from "./tauri.js";
@@ -53,12 +53,13 @@ export function layoutAttrs(s) {
     tbCrumbs: s.topbarCrumbs === false ? "off" : "on",
     tbBell: s.topbarBell === false ? "off" : "on",
     tbTools: s.topbarTools === false ? "off" : "on",
+    tbLsp: s.topbarLsp === true ? "on" : "off",
     tabsSingle: s.tabsHideSingle ? "hide" : "show",
     sbPeek: s.sidebarPeek === false ? "off" : "on",
   };
 }
 
-const KEYS = ["topbarPinned", "topbarCrumbs", "topbarBell", "topbarTools", "tabsHideSingle", "sidebarPeek"];
+const KEYS = ["topbarPinned", "topbarCrumbs", "topbarBell", "topbarTools", "topbarLsp", "tabsHideSingle", "sidebarPeek"];
 
 export function initTopbar() {
   const root = document.documentElement;
@@ -116,6 +117,7 @@ export function initTopbar() {
       topbarCrumbs: getSetting("topbarCrumbs"),
       topbarBell: getSetting("topbarBell"),
       topbarTools: getSetting("topbarTools"),
+      topbarLsp: getSetting("topbarLsp"),
       tabsHideSingle: getSetting("tabsHideSingle"),
       sidebarPeek: getSetting("sidebarPeek"),
     });
@@ -123,6 +125,7 @@ export function initTopbar() {
     body.dataset.tbCrumbs = a.tbCrumbs;
     body.dataset.tbBell = a.tbBell;
     body.dataset.tbTools = a.tbTools;
+    body.dataset.tbLsp = a.tbLsp;
     body.dataset.tabsSingle = a.tabsSingle;
     body.dataset.sbPeek = a.sbPeek;
     if (!auto()) reveal(false);

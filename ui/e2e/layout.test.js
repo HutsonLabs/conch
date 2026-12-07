@@ -117,6 +117,28 @@ describe.skipIf(!ready)("layout", () => {
     }
   }, T);
 
+  test("the language server status is off by default; Settings ▸ Layout brings it back, live", async () => {
+    const ui = await boot({ fresh: true });
+    try {
+      await ui.setting({ topbarPinned: true });
+      expect(await ui.attr("data-tb-lsp")).toBe("off");
+      // Whatever lspStatusUi.js has to say, the bar doesn't carry it.
+      await ui.page.evaluate(() => { document.getElementById("status-lsp").hidden = false; });
+      const display = () => ui.page.$eval("#status-lsp", (e) => getComputedStyle(e).display);
+      expect(await display()).toBe("none");
+      await ui.page.click("#settings-btn");
+      await ui.page.waitForSelector("#set-topbarLsp");
+      expect(await ui.page.$eval("#set-topbarLsp", (e) => e.checked)).toBe(false);
+      await ui.page.click("#set-topbarLsp");
+      await ui.page.waitForSelector("body[data-tb-lsp='on']");
+      expect(await display()).toBe("flex");
+      expect(await ui.page.evaluate(async () => (await import("/src/settings.js")).getSetting("topbarLsp"))).toBe(true);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("⌥⌘B pins and unpins the bar, ⌘⇧T opens a shell in a new panel, and the sheet filters", async () => {
     const ui = await boot({ fresh: true });
     try {
