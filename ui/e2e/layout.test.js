@@ -117,17 +117,23 @@ describe.skipIf(!ready)("layout", () => {
       expect(await ui.page.$eval("#panes", (e) => e.getBoundingClientRect().top)).toBeLessThan(20);
       // One tab: no header row.
       expect(await ui.headerShown()).toBe(false);
-      // Flush to the window's top, the lone panel keeps the sidebar's top rim.
-      const shadow = () =>
-        ui.page.$eval(".panel:not([hidden])", (e) => getComputedStyle(e).boxShadow);
-      expect(await shadow()).toContain("inset");
+      // Flush to the window's top, the lone panel keeps the sidebar's top rim,
+      // its top-left corner square against the window's edge.
+      const look = () => ui.page.$eval(".panel:not([hidden])", (e) => {
+        const s = getComputedStyle(e);
+        return { shadow: s.boxShadow, corner: s.borderTopLeftRadius };
+      });
+      expect((await look()).shadow).toContain("inset");
+      expect((await look()).corner).toBe("0px");
 
       await ui.page.mouse.move(700, 400);
       await ui.page.mouse.move(700, 4);
       expect(await ui.attr("data-tb-show")).toBe("");
       await ui.page.waitForFunction(() => getComputedStyle(document.getElementById("titlebar")).opacity === "1");
-      // Under the bar's own hairline, it needs no rim.
-      expect(await shadow()).toBe("none");
+      // Under the bar, in the glass, it draws its own edge and rounds its
+      // top-left corner like a split card.
+      expect((await look()).shadow).toContain("inset");
+      expect((await look()).corner).toBe("12px");
       // Onto the bar holds it; well clear lets it go after a moment.
       await ui.page.mouse.move(700, 30);
       await sleep(600);
@@ -154,24 +160,21 @@ describe.skipIf(!ready)("layout", () => {
       expect(await ui.attr("data-files")).toBe("on");
       await ui.page.waitForFunction(() => getComputedStyle(document.getElementById("titlebar")).opacity === "1");
       expect(await ui.page.$eval("#panes", (e) => e.getBoundingClientRect().top)).toBeGreaterThan(40);
-      // Both beside it, the lone panel's top-left corner (and the pane area
-      // clipping the shells laid over it) rounds like the sidebar toggle's well.
-      const corner = () => ui.page.evaluate(() => [".panel:not([hidden])", "#panes"]
-        .map((s) => getComputedStyle(document.querySelector(s)).borderTopLeftRadius));
-      const well = await ui.page.$eval("#sb-lead", (e) => getComputedStyle(e).borderTopLeftRadius);
-      expect(well).toBe("10px");
-      expect(await corner()).toEqual([well, well]);
-      // Without the bar, square again.
+      // Under the bar, the lone panel's top-left corner rounds like a split
+      // card's (--r-panel), in the glass of its left gap.
+      const corner = () => ui.page.$eval(".panel:not([hidden])", (e) => getComputedStyle(e).borderTopLeftRadius);
+      expect(await corner()).toBe("12px");
+      // Without the bar, flush to the window's top: square.
       await ui.setting({ topbarPinned: false });
       await ui.page.mouse.move(700, 500);
       await ui.page.waitForFunction(() => !document.body.hasAttribute("data-tb-show"));
-      expect(await corner()).toEqual(["0px", "0px"]);
+      expect(await corner()).toBe("0px");
       await ui.setting({ topbarPinned: true });
-      expect(await corner()).toEqual([well, well]);
+      expect(await corner()).toBe("12px");
       await ui.page.click("#files-toggle");
       expect(await ui.attr("data-files")).toBe("off");
-      // Without the sidebar, too.
-      expect(await corner()).toEqual(["0px", "0px"]);
+      // Without the sidebar the left gap stays, and so does the corner.
+      expect(await corner()).toBe("12px");
       expect(await ui.page.evaluate(async () => (await import("/src/settings.js")).getSetting("sidebarPinned"))).toBe(false);
       // What the bar carries switches off one by one.
       await ui.setting({ topbarCrumbs: false, topbarBell: false });
@@ -560,14 +563,70 @@ describe.skipIf(!ready)("layout", () => {
       expect(frost.arm).toBe("100%");
       expect(frost.under).toEqual(["none", "none", "none"]);
       expect(frost.bg).toEqual(["rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)"]);
-      // Back to one panel, the sheet is the L again, beside the panel.
+      // Back to one panel, the sheet still runs under it: the lone panel's
+      // left gap is the same surface.
       await ui.page.click(".panel[data-i='1'] .panel-close");
       await ui.page.waitForFunction(() => document.querySelectorAll(".panel:not([hidden])").length === 1);
       expect(await ui.page.evaluate(() => getComputedStyle(document.body, "::before").getPropertyValue("--sb-arm").trim()))
-        .not.toBe("100%");
+        .toBe("100%");
+      await ui.setting({ transparency: 0 });
+      await ui.page.waitForFunction(() => document.documentElement.dataset.glass === "solid");
+      await sleep(500);
+      const lone = await ui.page.$eval(".panel:not([hidden])", (e) => e.getBoundingClientRect().left);
+      const [foot, gap] = await pixels([[geo.sb.right - 12, geo.h - 12], [(geo.sb.right + lone) / 2, y]]);
+      expect(near(gap, foot)).toBe(true);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
+    }
+  }, T);
+
+  test("a lone panel's left edge lines up with the crumb capsule's well, on every chrome", async () => {
+    for (const init of [MAC, null]) {
+      const ui = await boot({ fresh: true, init });
+      try {
+        const p = ui.page;
+        const settle = () => sleep(450);
+        const left = (q) => p.$eval(q, (e) => e.getBoundingClientRect().left);
+        const panel = () => left(".panel:not([hidden])");
+        const show = async () => {
+          await p.mouse.move(700, 400);
+          await p.mouse.move(700, 4);
+          await p.waitForSelector("body[data-tb-show]");
+          await p.mouse.move(700, 30);
+          await settle();
+        };
+        const hide = async () => {
+          await p.mouse.move(700, 500);
+          await p.waitForFunction(() => !document.body.hasAttribute("data-tb-show"));
+          await settle();
+        };
+        // The sidebar open: pinned, dropped in and hidden, the panel's left
+        // edge is the capsule's well's, --sb-gap past the sidebar.
+        await ui.setting({ sidebarPinned: true, topbarPinned: true });
+        await settle();
+        const sb = await p.$eval("#sidebar", (e) => e.getBoundingClientRect().right);
+        expectNear(await panel(), await left("#session-status"), 0.5);
+        expectNear(await panel(), sb + 8, 0.5);
+        await ui.setting({ topbarPinned: false });
+        await show();
+        expectNear(await panel(), await left("#session-status"), 0.5);
+        await hide();
+        expectNear(await panel(), sb + 8, 0.5); // the same edge with the bar away
+        // Closed: the same --sb-gap from the window, where the crumb row
+        // starts (the capsule slides on past the toggle).
+        await p.evaluate(() => document.getElementById("files-toggle").click());
+        await p.waitForFunction(() => document.body.dataset.files !== "on");
+        await settle();
+        expectNear(await panel(), 8, 0.5);
+        await show();
+        expectNear(await panel(), await left("#titlebar"), 0.5);
+        // It runs on to the window's right edge.
+        expect(await p.$eval(".panel:not([hidden])", (e) => innerWidth - e.getBoundingClientRect().right)).toBe(0);
+        expect(ui.errors).toEqual([]);
+      } finally {
+        await ui.close();
+      }
     }
   }, T);
 

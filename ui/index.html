@@ -570,18 +570,25 @@
       html:not(.mobile):has(#sidebar[data-tabs="1"]) { --panes-top: var(--titlebar-h); }
       html.mobile #sb-lead, html.mobile #sb-edge, html.mobile #win-controls-left { display: none !important; }
 
+      /* --main-x: the main column's left edge — the panels' (#panes) and the
+         crumb row's, one variable so the two can't drift: --sb-gap past the
+         open sidebar, --sb-gap in from the window with it closed. With the
+         sidebar open the crumb capsule's well starts on it, level with the
+         panel's edge below; closed, the capsule slides past the toggle
+         (--cap-shift) and the row stays on the edge. */
+      body { --main-x: calc(var(--sbw-c) + var(--sb-gap)); }
+      body:not([data-files="on"]) { --main-x: var(--sb-gap); }
       /* The crumb row: the main column's top 3.25rem, so it starts on the
          main panel's left edge and slides with it. container-type so its
          contents can respond to the column narrowing (the @container rules
          after #settings-btn). Its empty space drags the window. */
       #titlebar { position: absolute; z-index: 2; top: 0; height: var(--titlebar-h);
-        left: calc(var(--sbw-c) + var(--sb-gap)); right: var(--sb-gap);
+        left: var(--main-x); right: var(--sb-gap);
         display: flex; align-items: center; gap: 0.5rem; padding: 0;
         -webkit-app-region: drag; container-type: inline-size;
         transition: opacity 0.18s ease, translate 0.18s ease; }
       html.sb-anim:not(.sb-dragging) #titlebar {
         transition: left 0.34s var(--sb-ease), opacity 0.18s ease, translate 0.18s ease; }
-      body:not([data-files="on"]) #titlebar { left: var(--sb-gap); }
       /* Its right end sits --wc-pad in from the window's (the row itself
          ends --sb-gap in). */
       #titlebar { padding-right: calc(var(--wc-pad) - var(--sb-gap)); }
@@ -737,15 +744,12 @@
          and a hairline under the bar that turns down the sidebar's edge.
          The glass beneath is the sidebar's own sheet (body::before, with the
          sidebar rules), whose arm runs under the bar — one surface. Unpinned,
-         the edges ride the bar's fade and slide. The hairline is a background
-         so it can stop short of a rounded panel corner (--pc-r, below). */
+         the edges ride the bar's fade and slide. */
       html:not(.mobile) #titlebar::before { content: ""; position: absolute;
         z-index: -1; top: 0; bottom: calc(var(--titlebar-h) - var(--panes-top));
         left: calc(-1 * var(--sb-gap)); right: calc(-1 * var(--sb-gap));
         pointer-events: none;
-        background: linear-gradient(var(--glass-edge), var(--glass-edge))
-            right bottom / calc(100% - var(--pc-r)) 1px no-repeat;
-        box-shadow: inset 0 1px 0 var(--glass-rim); }
+        box-shadow: inset 0 1px 0 var(--glass-rim), inset 0 -1px 0 var(--glass-edge); }
       html:not(.mobile) body[data-topbar="auto"]:not([data-tb-show]):not([data-files="on"]):not([data-peek])
         :is(#sb-lead, #win-controls-left) { opacity: 0; pointer-events: none; }
       html:not(.mobile) #win-controls-left { transition: opacity 0.18s ease; }
@@ -2562,13 +2566,12 @@
          shadow. Below it all, the rules above stay the phone's (html.mobile). */
       html:not(.mobile) #main { inset: 0; padding: 0; display: block; }
       html:not(.mobile) body #panes { position: absolute; top: var(--panes-top); bottom: var(--sb-gap);
-        right: var(--sb-gap); left: calc(var(--sbw-c) + var(--sb-gap));
+        right: var(--sb-gap); left: var(--main-x);
         transition: left 0.34s var(--sb-ease); }
-      html:not(.mobile) body:not([data-files="on"]) #panes { left: var(--sb-gap); }
       html:not(.mobile) #sidebar { position: fixed; z-index: 4; left: 0; top: 0; bottom: 0;
         width: var(--sbw-c); max-width: none; display: flex; flex-direction: column;
         padding: 0; border-radius: 0; overflow: visible; font-size: 0.8125rem;
-        --sb-seam-top: calc(var(--panes-top) - 1px + var(--pc-r) + min(var(--pc-r), 1px));
+        --sb-seam-top: calc(var(--panes-top) - 1px);
         background: linear-gradient(var(--glass-edge), var(--glass-edge))
             right bottom / 1px calc(100% - var(--sb-seam-top)) no-repeat;
         box-shadow: inset 0 1px 0 var(--glass-rim);
@@ -2586,16 +2589,7 @@
       html:not(.mobile) body::before { content: ""; position: fixed; z-index: 0; top: 0; bottom: 0;
         left: 0; width: calc(100% + var(--sbw-c)); pointer-events: none;
         --sb-arm: var(--panes-top);
-        clip-path: polygon(0 0, 100% 0, 100% var(--sb-arm),
-          calc(var(--sbw-c) + var(--pc-r)) var(--sb-arm),
-          calc(var(--sbw-c) + var(--pc-r) * 0.8049) calc(var(--sb-arm) + var(--pc-r) * 0.0192),
-          calc(var(--sbw-c) + var(--pc-r) * 0.6173) calc(var(--sb-arm) + var(--pc-r) * 0.0761),
-          calc(var(--sbw-c) + var(--pc-r) * 0.4444) calc(var(--sb-arm) + var(--pc-r) * 0.1685),
-          calc(var(--sbw-c) + var(--pc-r) * 0.2929) calc(var(--sb-arm) + var(--pc-r) * 0.2929),
-          calc(var(--sbw-c) + var(--pc-r) * 0.1685) calc(var(--sb-arm) + var(--pc-r) * 0.4444),
-          calc(var(--sbw-c) + var(--pc-r) * 0.0761) calc(var(--sb-arm) + var(--pc-r) * 0.6173),
-          calc(var(--sbw-c) + var(--pc-r) * 0.0192) calc(var(--sb-arm) + var(--pc-r) * 0.8049),
-          var(--sbw-c) calc(var(--sb-arm) + var(--pc-r)),
+        clip-path: polygon(0 0, 100% 0, 100% var(--sb-arm), var(--sbw-c) var(--sb-arm),
           var(--sbw-c) 100%, 0 100%);
         background: var(--glass-bg);
         -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter);
@@ -2845,55 +2839,38 @@
         background: var(--bg-alt); border-radius: var(--r-panel); overflow: hidden;
         outline: 1px solid transparent; outline-offset: -1px; transition: outline-color 0.15s ease; }
       .panel[hidden] { display: none; }
-      /* One panel: no gap around it. The pane area runs to the window's
-         edges (and the open sidebar's), and the lone panel drops its rounded
-         corners and rim — the window's own corners round it. */
-      html:not(.mobile) body.panels #panes[data-count="1"] { right: 0; bottom: 0; left: var(--sbw-c); }
-      html:not(.mobile) body.panels:not([data-files="on"]) #panes[data-count="1"] { left: 0; }
+      /* One panel: its left edge keeps the split's gap, on --main-x (#panes
+         above) — level with the crumb capsule's well above it with the
+         sidebar open, and the same edge with the bar hidden or the sidebar
+         closed — and it runs flush to the window on the other sides (to the
+         window's top too while the bar is hidden), where the window's own
+         corners round it. Where it meets glass it draws its own edge, like a
+         split card: a hairline down its left and along its top under the bar
+         (the --panel-glass-ring's colours), its top-left corner rounding at
+         --r-panel while the bar is shown; its corners at the window's edges
+         stay square. Flush to the window's top (bar hidden) it keeps the
+         sidebar's top rim so the two read as one edge. */
+      html:not(.mobile) body.panels #panes[data-count="1"] { right: 0; bottom: 0; }
       html:not(.mobile) body.panels[data-topbar="auto"]:not([data-tb-show]) #panes[data-count="1"] { top: 0; }
-      html:not(.mobile) body.panels #panes[data-count="1"] .panel { border-radius: 0; box-shadow: none; }
-      /* Flush to the window's top (bar hidden), it keeps the sidebar's top
-         rim so the two read as one edge — without it the rimless panel
-         looks taller than the sidebar beside it. */
+      html:not(.mobile) body.panels #panes[data-count="1"] .panel { border-radius: var(--r-panel) 0 0 0;
+        box-shadow: inset 0 1px 0 color-mix(in srgb, var(--glass-rim) 60%, transparent),
+          inset 1px 1px 0 var(--glass-edge); }
       html:not(.mobile) body.panels[data-topbar="auto"]:not([data-tb-show]) #panes[data-count="1"] .panel {
-        box-shadow: inset 0 1px 0 var(--glass-rim); }
-      /* With the open sidebar and the top bar (pinned or dropped in) both
-         beside it, the lone panel's top-left corner — the inner corner of
-         their L — rounds at the toolbar wells' radius (--well-r), and the
-         surface follows it: the sheet's clip (body::before) runs an arc
-         into the corner, the two hairlines stop short of it (#sidebar's
-         --sb-seam-top, #titlebar::before's background) and #sidebar::after
-         draws the curve between them. --pc-r is 0 everywhere else, which
-         leaves every one of those as it was. #panes clips to the curve too:
-         the shells and the editor are laid over the panel, not inside it.
-         Split panels keep their own --r-panel corners in the gap. */
-      html:not(.mobile) body { --pc-r: 0px; }
-      html:not(.mobile) body.panels[data-files="on"]:not([data-peek]):has(#panes[data-count="1"]):is([data-topbar="pinned"], [data-tb-show]) {
-        --pc-r: var(--well-r); }
-      html:not(.mobile) body.panels[data-files="on"]:not([data-peek]):has(#panes[data-count="1"]):is([data-topbar="pinned"], [data-tb-show]) #panes {
-        border-top-left-radius: var(--pc-r); overflow: clip; }
-      html:not(.mobile) body.panels[data-files="on"]:not([data-peek]):has(#panes[data-count="1"]):is([data-topbar="pinned"], [data-tb-show]) .panel {
-        border-top-left-radius: var(--pc-r); }
-      html:not(.mobile) body.panels[data-files="on"]:not([data-peek]):has(#panes[data-count="1"]):is([data-topbar="pinned"], [data-tb-show]) #sidebar::after {
-        content: ""; position: absolute; pointer-events: none;
-        top: calc(var(--panes-top) - 1px); right: calc(-1 * var(--pc-r));
-        width: calc(var(--pc-r) + 1px); height: calc(var(--pc-r) + 1px);
-        background: radial-gradient(circle at 100% 100%, transparent calc(var(--pc-r) - 0.25px),
-          var(--glass-edge) calc(var(--pc-r) + 0.25px), var(--glass-edge) calc(var(--pc-r) + 0.75px),
-          transparent calc(var(--pc-r) + 1.25px)); }
-      /* Split (or no panel, the start screen's card): the panels are cards
-         with gaps round and between them, and the gaps are the sidebar's and
-         the bar's surface, not the bare wall. The sheet (body::before) drops
-         its arm to the window's bottom, so its L fills out to the whole
-         window — the same polygon, so one glass and one blur of the wall's
-         gradient run on from the sidebar and the bar under every card. Each
-         card draws its own edge (--panel-glass-ring), so the L's hairlines,
-         which would cut along the cards' tops and down the sidebar's gap, go;
-         a peek keeps its own glass and ring. Solid, the gaps are the
-         sidebar's --bg-alt like the rest of the sheet. */
-      html:not(.mobile) body.panels:has(#panes:not([data-count="1"]))::before { --sb-arm: 100%; }
-      html:not(.mobile) body.panels:has(#panes:not([data-count="1"])) #titlebar::before { background: none; }
-      html:not(.mobile) body.panels:not([data-peek]):has(#panes:not([data-count="1"])) #sidebar { background: none; }
+        border-radius: 0; box-shadow: inset 0 1px 0 var(--glass-rim), inset 1px 0 0 var(--glass-edge); }
+      /* The panels sit on the sidebar's and the bar's surface: in the gaps
+         round a split's cards (or the start screen's card) and beside a lone
+         panel, the glass is the sheet's (body::before), not the bare wall.
+         The sheet drops its arm to the window's bottom, so its L fills out
+         to the whole window — the same polygon, so one glass and one blur of
+         the wall's gradient run on from the sidebar and the bar under every
+         card. Each card draws its own edge, so the L's hairlines, which
+         would cut along the cards' tops and down the sidebar's gap, go; a
+         peek keeps its own glass and ring. Solid, the gaps are the sidebar's
+         --bg-alt like the rest of the sheet. (The :has() outweighs the
+         unpinned bar's --sb-arm: 0px.) */
+      html:not(.mobile) body.panels:has(#panes)::before { --sb-arm: 100%; }
+      html:not(.mobile) body.panels #titlebar::before { box-shadow: inset 0 1px 0 var(--glass-rim); }
+      html:not(.mobile) body.panels:not([data-peek]) #sidebar { background: none; }
       /* The panels' material (docs/mockups/sidebar .pane): the sidebar's glass
          at 80% tint (84% light) with a lighter blur, a softened rim and the
          hairline edge, and no drop shadow — they sit in the same sheet as the

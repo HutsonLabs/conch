@@ -198,17 +198,18 @@ describe.skipIf(!ready)("glass sidebar", () => {
     const ui = await boot();
     try {
       const open = { cap: await box(ui, "#session-status"), panes: await box(ui, "#panes"), bar: await box(ui, "#titlebar") };
-      // One panel runs flush to the sidebar; the crumb row keeps its 8px inset.
+      // One panel keeps the 8px gap past the sidebar, and the crumb row
+      // starts on its edge.
       expect(near(open.cap.left, open.bar.left)).toBe(true);
-      expect(near(open.panes.left, (await box(ui, "#sidebar")).right)).toBe(true);
-      expect(near(open.bar.left, open.panes.left + 8)).toBe(true);
+      expect(near(open.panes.left, (await box(ui, "#sidebar")).right + 8)).toBe(true);
+      expect(near(open.bar.left, open.panes.left)).toBe(true);
 
       await ui.page.click("#files-toggle");
       await settle(ui);
       const closed = { cap: await box(ui, "#session-status"), panes: await box(ui, "#panes"), bar: await box(ui, "#titlebar") };
       // The crumb row stays on the panel's edge; the capsule slides (by
       // transform, mockup .tbar>.cap:first-child) just past the toggle.
-      expect(closed.panes.left).toBe(0);
+      expect(closed.panes.left).toBe(8);
       expect(closed.bar.left).toBe(8);
       const t = await box(ui, "#sb-lead");
       expect(closed.cap.left).toBeGreaterThanOrEqual(t.right);
@@ -323,7 +324,7 @@ describe.skipIf(!ready)("glass sidebar", () => {
       await settle(ui);
       expect(await state(ui)).toMatchObject({ files: "on", peek: false });
       expect(await shown(ui, "#sidebar")).toBe(true);
-      expect(near((await box(ui, "#panes")).left, (await box(ui, "#sidebar")).right)).toBe(true);
+      expect(near((await box(ui, "#panes")).left, (await box(ui, "#sidebar")).right + 8)).toBe(true);
 
       // Pinned, leaving no longer hides it.
       await ui.page.mouse.move(800, 400, { steps: 4 });
@@ -367,8 +368,8 @@ describe.skipIf(!ready)("glass sidebar", () => {
       };
       await drag(g.left + g.width / 2, 330);
       expect(near(await width(), 330)).toBe(true);
-      expect(near((await box(ui, "#panes")).left, await width())).toBe(true); // the main column follows
-      expect(near((await box(ui, "#session-status")).left, (await box(ui, "#panes")).left + 8)).toBe(true);
+      expect(near((await box(ui, "#panes")).left, (await width()) + 8)).toBe(true); // the main column follows
+      expect(near((await box(ui, "#session-status")).left, (await box(ui, "#panes")).left)).toBe(true);
       await expectOpenHome(ui);
 
       let gg = await box(ui, "#sidebar-gutter");
