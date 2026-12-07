@@ -39,9 +39,13 @@ const EXTRA_EXT = {
   excalidraw: "drawio",
 };
 
-/// Folder names upstream doesn't map, as [closed, open] icon names. Same
-/// reason as EXTRA_EXT for living here. (package/packages are upstream's.)
-const EXTRA_FOLDER = {
+/// Our folder-name choices as [closed, open] icon names, checked BEFORE
+/// upstream's tables so they win where upstream maps the name differently
+/// (e.g. upstream sends frontend to folder_client). Same reason as EXTRA_EXT
+/// for living here. (package/packages are upstream's.)
+const FOLDER_OVERRIDES = {
+  ui: ["folder_themes", "folder_themes_open"],
+  frontend: ["folder_themes", "folder_themes_open"],
   packaging: ["folder_packages", "folder_packages_open"],
   flatpak: ["folder_linux", "folder_linux_open"],
   flatpack: ["folder_linux", "folder_linux_open"],
@@ -77,7 +81,7 @@ export function folderIcon(name, open) {
   if (!data) return "";
   const lower = name.toLowerCase();
   const table = open ? data.folderNamesExpanded : data.folderNames;
-  const named = table[lower] ?? EXTRA_FOLDER[lower]?.[open ? 1 : 0];
+  const named = FOLDER_OVERRIDES[lower]?.[open ? 1 : 0] ?? table[lower];
   const fallback = open ? data.defaults.folderExpanded : data.defaults.folder;
   if (named) return svg(named, fallback);
   return svg(fallback);

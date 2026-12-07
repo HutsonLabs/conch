@@ -21,6 +21,13 @@ test("flatpak, flatpack and flathub folders get catppuccin's folder-linux", () =
   }
 });
 
+test("ui and frontend folders get catppuccin's folder-themes, over upstream's frontend mapping", () => {
+  for (const name of ["ui", "frontend", "UI", "Frontend"]) {
+    expect(folderIcon(name, false)).toBe(data.iconSvgs.folder_themes);
+    expect(folderIcon(name, true)).toBe(data.iconSvgs.folder_themes_open);
+  }
+});
+
 test("an unrelated folder keeps the default folder icon", () => {
   expect(folderIcon("zzz-unmapped", false)).toBe(data.iconSvgs[data.defaults.folder]);
   expect(folderIcon("zzz-unmapped", true)).toBe(data.iconSvgs[data.defaults.folderExpanded]);
