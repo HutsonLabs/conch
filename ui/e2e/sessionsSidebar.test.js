@@ -158,7 +158,7 @@ describe.skipIf(!ready)("sessions in the sidebar", () => {
       expect(label.display).not.toBe("none");
       // The segment keeps its height.
       expect(await ui.page.$eval("#sessions-view", (e) => e.getBoundingClientRect().height)).toBe(26);
-      expect(await ui.page.$eval("#sessions-view svg", (e) => e.getAttribute("viewBox"))).toBe("0 0 32 32");
+      expect(await ui.page.$eval("#sessions-view svg", (e) => e.getAttribute("viewBox"))).toBe("0 0 24 24");
 
       // The waiting count on the Sessions segment, before it is ever opened.
       await until(async () => (await ui.page.textContent("#sessions-count")) === "1", 12_000);
