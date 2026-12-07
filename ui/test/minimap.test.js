@@ -4,8 +4,13 @@
 import { test, expect } from "bun:test";
 import { layout, lineAtY, scrollFor, inkRuns, LINE_PX } from "../src/minimap.js";
 import { ligatureRanges, setLigatures, LIGATURES } from "../src/termLigatures.js";
+import { DEFAULTS } from "../src/settings.js";
 
 // --- minimap ---
+
+test("the minimap ships off: a missing setting means no strip", () => {
+  expect(DEFAULTS.editorMinimap).toBe(false);
+});
 
 test("a file that fits is drawn whole from the top, the box where the viewport is", () => {
   // 100 lines, 2px each = 200px on a 600px strip; 20px lines in the editor.

@@ -185,8 +185,9 @@ export const DEFAULTS = {
   // removed. Off hides the column and skips the per-save diff.
   editorGitGutter: true,
   // The minimap down a code buffer's right edge (minimapUi.js): the file in
-  // miniature, git changes and problems marked, click or drag to scroll.
-  editorMinimap: true,
+  // miniature, git changes and problems marked, click or drag to scroll. Off
+  // by default: the strip is not built at all and the text takes its width.
+  editorMinimap: false,
   // AI inline completion (ghostTextUi.js): a dim suggestion after the caret
   // from the user's own `claude` CLI, Tab to accept. "manual" answers \u2325\
   // only; "auto" also asks 600ms after typing stops at the end of a line.

@@ -1,6 +1,8 @@
-// The editor minimap (#10, minimapUi.js) on harness.js's fake backend: a code
-// buffer gets the strip and it draws ink, a click on it scrolls the editor,
-// the setting takes it away live, and a markdown buffer never has one. The
+// The editor minimap (#10, minimapUi.js) on harness.js's fake backend: off by
+// default (no canvas, the text takes the full width); turned on in Settings ▸
+// Editor a code buffer gets the strip live and it draws ink, a click on it
+// scrolls the editor, turning it off takes it away live, and a markdown buffer
+// never has one. The
 // arithmetic is pinned by ui/test/minimap.test.js.
 import { test, expect, describe } from "bun:test";
 import { browserPath, openUi, playwright } from "./harness.js";
@@ -50,11 +52,47 @@ const inked = (ui) => ui.page.evaluate(() => {
   return n;
 });
 
+/// The scroller's right edge against the editor's: equal when nothing is
+/// reserved beside the text.
+const widths = (ui) => ui.page.evaluate(() => {
+  const s = document.querySelector("#editor-host .cm-scroller").getBoundingClientRect();
+  const e = document.querySelector("#editor-host .cm-editor").getBoundingClientRect();
+  return { scrollerRight: s.right, editorRight: e.right };
+});
+
+/// Flip the Minimap switch in Settings ▸ Editor, the way a user would.
+async function toggleInSettings(ui) {
+  await ui.page.evaluate(async () => (await import("/src/settingsModal.js")).openSettings("editor"));
+  await ui.page.locator("#set-editorMinimap").click();
+  await ui.page.keyboard.press("Escape");
+  await ui.page.waitForFunction(async () => !(await import("/src/settingsModal.js")).isSettingsOpen());
+}
+
+const shown = (ui) => ui.page.waitForFunction(() =>
+  document.querySelector("#editor-host .cm-content")?.textContent.includes("fn f0"));
+
 describe.skipIf(!ready)("editor minimap", () => {
-  test("a code buffer has a strip with ink; a click scrolls; off in settings takes it away", async () => {
+  test("off by default: no strip, the text takes the full width", async () => {
     const ui = await boot();
     try {
       await ui.open(CODE);
+      await shown(ui);
+      expect(await ui.page.evaluate(() => !!document.querySelector("#editor-host .cm-minimap"))).toBe(false);
+      expect(await ui.page.evaluate(() => !!document.querySelector("#editor-host .cm-has-minimap"))).toBe(false);
+      const w = await widths(ui);
+      expect(Math.abs(w.editorRight - w.scrollerRight)).toBeLessThanOrEqual(1);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("on in Settings: a strip with ink, live; a click scrolls; off takes it away live", async () => {
+    const ui = await boot();
+    try {
+      await ui.open(CODE);
+      await shown(ui);
+      await toggleInSettings(ui);
       await ui.page.waitForSelector("#editor-host .cm-editor.cm-has-minimap .cm-minimap");
       // Sized and painted can land in different frames (the spacer runner
       // under launchd read a sized, still-blank canvas): wait for the ink.
@@ -82,10 +120,10 @@ describe.skipIf(!ready)("editor minimap", () => {
       await ui.page.mouse.click(box.x + 30, box.y + box.height - 10);
       await ui.page.waitForFunction(() => document.querySelector("#editor-host .cm-scroller").scrollTop > 1000);
 
-      await ui.page.evaluate(async () => (await import("/src/settings.js")).setSettings({ editorMinimap: false }));
+      await toggleInSettings(ui);
       await ui.page.waitForFunction(() => !document.querySelector("#editor-host .cm-minimap"));
-      await ui.page.evaluate(async () => (await import("/src/settings.js")).setSettings({ editorMinimap: true }));
-      await ui.page.waitForSelector("#editor-host .cm-minimap");
+      const w = await widths(ui);
+      expect(Math.abs(w.editorRight - w.scrollerRight)).toBeLessThanOrEqual(1);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
@@ -95,6 +133,7 @@ describe.skipIf(!ready)("editor minimap", () => {
   test("a markdown buffer has none", async () => {
     const ui = await boot();
     try {
+      await ui.page.evaluate(async () => (await import("/src/settings.js")).setSettings({ editorMinimap: true }));
       await ui.open(MD);
       await ui.page.waitForFunction(() => document.querySelector("#editor-host .cm-content")?.textContent.includes("Some prose"));
       expect(await ui.page.evaluate(() => !!document.querySelector("#editor-host .cm-minimap"))).toBe(false);
