@@ -11,7 +11,7 @@
 //
 // Chromium comes from Playwright's cache (~/Library/Caches/ms-playwright on
 // macOS, ~/.cache/ms-playwright on Linux); `browserPath()` is null when there
-// is none, and the suites skip. HUT_E2E_REQUIRED=1 (CI, .github/workflows/ui.yml)
+// is none, and the suites skip. HUT_E2E_REQUIRED=1 (CI, .workflows/ui.yml)
 // turns a missing playwright-core or Chromium into a failure instead.
 
 import { createHash } from "node:crypto";

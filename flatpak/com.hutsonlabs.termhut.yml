@@ -1,7 +1,7 @@
 # Flatpak manifest for term.hut.
 #
 # Built from the released amd64/arm64 .deb rather than from source: the deb is
-# already the shipped Linux artifact (.github/workflows/release-linux.yml), and
+# already the shipped Linux artifact (.workflows/release.yml's linux job), and
 # a cargo build in here would duplicate 25 minutes of CI for the same bytes.
 # Tauri has no `flatpak` bundle target — this is the route its own docs take.
 #

@@ -1,8 +1,8 @@
 # Web-mode term.hut (`th web`) in a container. The image installs the
 # released Linux deb from the release site (termhut.hutsonlabs.com) rather
 # than building from source — the deb is the shipped artifact, and a source
-# build here would duplicate .github/workflows/release-linux.yml for 25
-# minutes of cargo.
+# build here would duplicate the release's linux job (.workflows/release.yml,
+# scripts/build-linux.sh) for 25 minutes of cargo.
 #
 #   docker build --build-arg VERSION=26.8.19 -t ghcr.io/hutsonlabs/term.hut .
 #

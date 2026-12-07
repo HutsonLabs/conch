@@ -1,9 +1,13 @@
-# Runner labels actionlint should accept: the spacer runners on Spaces
-# (.workflows/) and the self-hosted GitHub runner (.github/workflows/).
+# actionlint's config for the Spaces workflows in .workflows/ (Spaces reads
+# only that directory; nothing in .github/ runs anywhere). It stays here
+# because actionlint finds its config at .github/actionlint.yaml on its own:
+#
+#   actionlint .workflows/*.yml
+#
+# Runner labels it should accept: the spacer runners.
 self-hosted-runner:
   labels:
-    - macos-arm64
+    - macos
     - linux-amd64
     - linux-arm64
     - docker
-    - dmg

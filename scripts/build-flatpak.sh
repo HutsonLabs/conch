@@ -6,9 +6,9 @@
 #   scripts/build-flatpak.sh 26.8.47 arm64      # explicit
 #
 # Linux only — flatpak-builder does not run on macOS, so this is the one
-# release artifact that cannot be produced from the mac. In CI it runs in the
-# flatpak job of .github/workflows/release-linux.yml, right after the deb job
-# that produced its input.
+# release artifact that cannot be produced from the mac. No CI job runs it
+# (.workflows/release.yml has none): run it on a linux host once the release's
+# debs exist.
 #
 # The deb is taken from releases/ when it is staged there and downloaded from
 # the public mirror otherwise, so this works both as "finish the release I just
