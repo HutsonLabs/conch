@@ -88,8 +88,24 @@ describe.skipIf(!ready)("layout", () => {
       expect(await ui.attr("data-files")).toBe("on");
       await ui.page.waitForFunction(() => getComputedStyle(document.getElementById("titlebar")).opacity === "1");
       expect(await ui.page.$eval("#panes", (e) => e.getBoundingClientRect().top)).toBeGreaterThan(40);
+      // Both beside it, the lone panel's top-left corner (and the pane area
+      // clipping the shells laid over it) rounds like the sidebar toggle's well.
+      const corner = () => ui.page.evaluate(() => [".panel:not([hidden])", "#panes"]
+        .map((s) => getComputedStyle(document.querySelector(s)).borderTopLeftRadius));
+      const well = await ui.page.$eval("#sb-lead", (e) => getComputedStyle(e).borderTopLeftRadius);
+      expect(well).toBe("10px");
+      expect(await corner()).toEqual([well, well]);
+      // Without the bar, square again.
+      await ui.setting({ topbarPinned: false });
+      await ui.page.mouse.move(700, 500);
+      await ui.page.waitForFunction(() => !document.body.hasAttribute("data-tb-show"));
+      expect(await corner()).toEqual(["0px", "0px"]);
+      await ui.setting({ topbarPinned: true });
+      expect(await corner()).toEqual([well, well]);
       await ui.page.click("#files-toggle");
       expect(await ui.attr("data-files")).toBe("off");
+      // Without the sidebar, too.
+      expect(await corner()).toEqual(["0px", "0px"]);
       expect(await ui.page.evaluate(async () => (await import("/src/settings.js")).getSetting("sidebarPinned"))).toBe(false);
       // What the bar carries switches off one by one.
       await ui.setting({ topbarCrumbs: false, topbarBell: false });
