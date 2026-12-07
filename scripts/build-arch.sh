@@ -9,7 +9,7 @@
 # Runs scripts/aur-publish.sh (build, install, `term-hut --version`; no AUR
 # push) natively, in an Arch Linux container of this machine's arch
 # (scripts/arch-image.sh: archlinux:base, or Arch Linux ARM on aarch64): the
-# nightly runs it on the linux-amd64 runner (10.1.2.5) for x86_64 and the
+# release workflow runs it on the linux-amd64 runner (10.1.2.5) for x86_64 and the
 # linux-arm64 runner (the M4 mini) for aarch64, so each package is installed
 # and run on an Arch of the arch it's for. Both debs
 # must be in releases/: the PKGBUILD's checksums cover both arches.

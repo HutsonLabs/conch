@@ -6,7 +6,7 @@
 #
 # Arch only, as a non-root user with passwordless sudo (makepkg refuses root;
 # sudo installs the package's dependencies and the package itself). The
-# nightly runs it through scripts/build-arch.sh, in an Arch Linux container
+# release workflow runs it through scripts/build-arch.sh, in an Arch Linux container
 # (scripts/arch-image.sh) on each arch's own runner, once both arches' debs
 # are built.
 #

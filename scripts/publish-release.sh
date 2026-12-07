@@ -22,7 +22,7 @@
 #                 github.com entry in the macOS git credential store
 #                 (populated by `gh auth setup-git`)
 #   SPACES_TOKEN  write access to HutsonLabs/term.hut releases on Spaces
-#                 (the nightly passes its job token); falls back to
+#                 (the release workflow passes its job token); falls back to
 #                 ~/code/.spaces-tok (on both the M5 Max and the M4 mini);
 #                 without either the Spaces half is skipped, with a warning
 #
@@ -56,9 +56,9 @@ done
 [[ -n "$VERSION" ]] || { echo "$USAGE" >&2; exit 1; }
 TAG="v$VERSION"
 # The dmg and the linux debs and rpms (both arches, with their updater .sigs)
-# must be staged: release.sh builds them all, and the nightly's finishing job
+# must be staged: release.sh builds them all, and the release workflow's publish job
 # downloads them from the Spaces release its mac and linux jobs filled.
-# HUT_SKIP_LINUX=1 (the nightly's mac job, before the linux jobs have run)
+# HUT_SKIP_LINUX=1 (the release workflow's mac job, before the linux jobs run)
 # publishes without them. The mac files carry no arch: Apple silicon is the
 # only macOS build.
 ASSETS=("$ROOT/releases/term.hut_${VERSION}.dmg")
@@ -110,7 +110,7 @@ if [[ -z "${HUT_SKIP_LINUX:-}" ]]; then
       done
     done
   done
-  # The Arch packages (scripts/build-arch.sh, amd64 hosts only): the nightly
+  # The Arch packages (scripts/build-arch.sh, amd64 hosts only): a CI release
   # always has them; a hand-cut release from the mini has none unless they
   # were built on 10.1.2.5 and copied into releases/.
   for a in x86_64 aarch64; do
@@ -163,7 +163,7 @@ jq -n \
 # HUT_SKIP_LINUX publish, any already on the release).
 "$ROOT/scripts/latest-json-linux.sh" "$VERSION" "$LATEST" "$ROOT/releases"
 
-# Get-or-create, so a re-run (or the nightly's finishing job) reuses it.
+# Get-or-create, so a re-run (or the release workflow's publish job) reuses it.
 GH_REL_ID="$(curl -s "${GH_AUTH[@]}" "$GH_API/releases/tags/$TAG" | jq -r '.id // empty')"
 if [[ -z "$GH_REL_ID" ]]; then
   # The stub repo has no matching commit history; GitHub cuts the tag at the

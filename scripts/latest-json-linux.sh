@@ -4,7 +4,7 @@
 # publish-release.sh calls this with the packages build-linux.sh staged
 # locally (<sig-dir> = releases/), before uploading them. Without a <sig-dir>
 # it reads the .sigs already on the mirror's release (a HUT_SKIP_LINUX
-# publish); the nightly's final publish has every package staged.
+# publish); the release workflow's final publish has every package staged.
 #
 # Each deb that has a `.deb.sig` on the release becomes `linux-<arch>-deb`,
 # each rpm with an `.rpm.sig` `linux-<arch>-rpm`, and each Arch package with a

@@ -10,7 +10,7 @@
 # is skipped, one of a different size replaced; latest.json is always
 # replaced, since a re-run rewrites its pub_date.
 #
-# The nightly's jobs hand their output to each other through the release
+# The release workflow's jobs hand their output to each other through the release
 # (spacer has no artifact actions and wipes each job's workspace): the mac
 # job uploads the dmg half, each linux job its arch's packages, and the
 # finishing job downloads the lot and runs publish-release.sh on it.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the linux debs and rpms, signed for the in-place updater, in docker,
 # and stage them with their .sigs in releases/. release.sh runs this after the
-# dmg for both arches; .workflows/nightly.yml runs it once per arch on the
+# dmg for both arches; .workflows/release.yml runs it once per arch on the
 # linux-amd64 (10.1.2.5) and linux-arm64 (the M4 mini) runners, natively.
 # publish-release.sh uploads what it staged and names the packages in
 # latest.json.
@@ -21,7 +21,7 @@
 # named volumes (th-cargo-<host arch>, th-target-<arch>), so only our own
 # crates rebuild between releases.
 #
-# Signing key: TAURI_SIGNING_PRIVATE_KEY if set (the nightly's secret on the
+# Signing key: TAURI_SIGNING_PRIVATE_KEY if set (the release workflow's secret on the
 # linux runners), else the login keychain's term.hut-updater-key (the private
 # half of tauri.conf.json's pubkey; its password is empty).
 set -euo pipefail
