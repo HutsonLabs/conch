@@ -59,7 +59,10 @@ async function boot() {
   }, [path, cursor ?? null]);
   ui.buffer = () => page.evaluate(async () =>
     (await import("/src/editor.js")).activeEditorView()?.state.doc.toString() ?? null);
-  ui.img = () => page.$("#preview-host img.preview-img");
+  // The image on show: flipping to the markup hides #preview-host but leaves
+  // its last render in place (editor.js showPane), so a bare
+  // `#preview-host img` still matches behind the editor.
+  ui.img = () => page.$("#preview-host:not([hidden]) img.preview-img");
   // The workspace's first emit empties the editor pane, so wait for the
   // project before opening anything (see multibuffer.test.js).
   await until(() => page.evaluate(async (root) => {
@@ -84,10 +87,10 @@ describe.skipIf(!ready)("SVG files", () => {
       expect(await toggle.getAttribute("title")).toBe("Show the source");
       await toggle.click();
       expect(await until(async () => ((await ui.buffer()) === SVG ? true : null))).toBe(true);
-      expect(await ui.img()).toBe(null);
+      expect((await ui.img()) === null).toBe(true);
       expect(await toggle.getAttribute("title")).toBe("Show the image");
       await toggle.click();
-      expect(await until(() => ui.img())).not.toBe(null);
+      expect((await until(() => ui.img())) !== null).toBe(true);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
@@ -102,7 +105,7 @@ describe.skipIf(!ready)("SVG files", () => {
       const head = await ui.page.evaluate(async () =>
         (await import("/src/editor.js")).activeEditorView().state.selection.main.head);
       expect(head).toBe(SVG.indexOf("<circle"));
-      expect(await ui.img()).toBe(null);
+      expect((await ui.img()) === null).toBe(true);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
