@@ -10,7 +10,7 @@
 # build/tf/ios/logs/ (git-ignored).
 #
 # USAGE
-#   scripts/testflight.sh [--dry-run] [--build N]
+#   scripts/testflight.sh [--dry-run] [--build N] [--step S]
 #                         [--external [G]] [--notes "…"] [--no-submit]
 #   scripts/testflight.sh -h | --help
 #
@@ -27,6 +27,12 @@
 #   --notes "…" "What to Test" shown to testers (with --external).
 #   --no-submit Add to the external group but don't submit for Beta App
 #               Review (with --external).
+#   --step S    Run one phase only, so CI can report each as its own step:
+#               archive (build/tf/ios/term.hut.xcarchive), export (sign and
+#               upload it, or export the .ipa with --dry-run) or external
+#               (the --external hand-off). Later phases take the build
+#               number from the archive unless --build says otherwise, and
+#               must run in the same checkout. Default: all three in order.
 #
 # VERSIONS
 #   Marketing version (CFBundleShortVersionString) = tauri.conf.json's
@@ -81,7 +87,8 @@ EXTERNAL=0
 EXTERNAL_GROUP="${TERMHUT_TF_EXTERNAL_GROUP:-public beta}"
 NOTES=""
 NO_SUBMIT=0
-usage() { sed -n '/^# USAGE/,/^#               Review (with --external)/p' "$0" | sed 's/^# \{0,1\}//'; }
+STEP=all
+usage() { sed -n '/^# USAGE/,/^#               must run in the same checkout/p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY_RUN=1 ;;
@@ -93,13 +100,27 @@ while [ $# -gt 0 ]; do
     --notes) NOTES="${2?--notes needs a value}"; shift ;;
     --notes=*) NOTES="${1#*=}" ;;
     --no-submit) NO_SUBMIT=1 ;;
+    --step) STEP="${2:?--step needs a value}"; shift ;;
+    --step=*) STEP="${1#*=}" ;;
     -h|--help) usage; exit 0 ;;
     *) echo "testflight: unknown flag '$1'" >&2; usage >&2; exit 2 ;;
   esac
   shift
 done
 
+case "$STEP" in all|archive|export|external) ;; *) echo "testflight: unknown step '$STEP' (archive, export, external)" >&2; exit 2 ;; esac
+runs() { [ "$STEP" = all ] || [ "$STEP" = "$1" ]; }
+
 fail() { echo "testflight: $*" >&2; exit 1; }
+# A failure's cause is rarely on its first error: line (an export's codesign
+# failure names the real one in the lines around it), and CI wipes the
+# workspace after the job, so the log's tail goes to the job output.
+tail_log() {
+  [ -f "$1" ] || return 0
+  echo "----- last ${2:-60} lines of $1 -----" >&2
+  tail -n "${2:-60}" "$1" >&2
+  echo "----- end of $(basename "$1") -----" >&2
+}
 
 # --- config (no hardcoded secrets) ------------------------------------------
 [ -f .env ] || fail "no .env at $ROOT"
@@ -111,20 +132,26 @@ KEY_PATH="${APPLE_API_KEY_PATH:-$HOME/.appstoreconnect/private_keys/AuthKey_${KE
 [ -f "$KEY_PATH" ] || fail "ASC API key not found at $KEY_PATH"
 
 MARKETING="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' src-tauri/tauri.conf.json)"
-if [ -z "$BUILD" ]; then
+
+BUILDDIR="$ROOT/build/tf/ios"
+LOGDIR="$BUILDDIR/logs"
+ARCHIVE="$BUILDDIR/term.hut.xcarchive"
+APP="$ARCHIVE/Products/Applications/term.hut.app"
+EXPORTDIR="$BUILDDIR/export"
+PLIST="$BUILDDIR/ExportOptions.plist"
+APPLE_DIR="$ROOT/src-tauri/gen/apple"
+mkdir -p "$LOGDIR"
+
+if [ -z "$BUILD" ] && ! runs archive; then
+  # A later phase on its own ships the archive an earlier step built.
+  [ -d "$APP" ] || fail "no archive at $ARCHIVE — run --step archive first"
+  BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")"
+elif [ -z "$BUILD" ]; then
   # One clock read, so an hour or day rollover can't mix two timestamps.
   read -r D H M < <(date -u '+%y%m%d %H %M')
   BUILD="$D.$(( 10#$H * 100 + 10#$M ))"
 fi
 [[ "$BUILD" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || fail "build number '$BUILD' must be 1-3 period-separated integers"
-
-BUILDDIR="$ROOT/build/tf/ios"
-LOGDIR="$BUILDDIR/logs"
-ARCHIVE="$BUILDDIR/term.hut.xcarchive"
-EXPORTDIR="$BUILDDIR/export"
-PLIST="$BUILDDIR/ExportOptions.plist"
-APPLE_DIR="$ROOT/src-tauri/gen/apple"
-mkdir -p "$LOGDIR"
 
 AUTH=(-allowProvisioningUpdates
       -authenticationKeyPath "$KEY_PATH"
@@ -138,9 +165,10 @@ if [[ -f "$SIGNING_KEYCHAIN" && -n "${SIGNING_KEYCHAIN_PASSWORD:-}" ]]; then
   security unlock-keychain -p "$SIGNING_KEYCHAIN_PASSWORD" "$SIGNING_KEYCHAIN"
 fi
 
-echo "> term.hut $MARKETING (build $BUILD) for iOS"
+echo "> term.hut $MARKETING (build $BUILD) for iOS$([ "$STEP" = all ] || echo ", step $STEP")"
 
 # --- archive ----------------------------------------------------------------
+if runs archive; then
 # tauri reads the API key as APPLE_API_KEY / APPLE_API_ISSUER /
 # APPLE_API_KEY_PATH and the team as APPLE_DEVELOPMENT_TEAM.
 echo "> archive (cargo tauri ios build --archive-only)"
@@ -167,11 +195,11 @@ if ! (cd src-tauri && CARGO_PROFILE_RELEASE_DEBUG=line-tables-only CARGO_PROFILE
       cargo tauri ios build --ci --target aarch64 --archive-only \
         --config "{\"bundle\":{\"iOS\":{\"bundleVersion\":\"$BUILD\"}}}") >"$LOGDIR/archive.log" 2>&1; then
   grep -E 'error(\[|:)|Error ' "$LOGDIR/archive.log" | grep -v prebuilt-modules | head -30 || true
+  tail_log "$LOGDIR/archive.log"
   fail "archive failed — see $LOGDIR/archive.log"
 fi
 [ -d "$APPLE_DIR/build/term-hut_iOS.xcarchive" ] || fail "no archive at $APPLE_DIR/build/term-hut_iOS.xcarchive"
 mv "$APPLE_DIR/build/term-hut_iOS.xcarchive" "$ARCHIVE"
-APP="$ARCHIVE/Products/Applications/term.hut.app"
 [ -d "$APP" ] || fail "no app in the archive ($APP)"
 GOT_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")"
 GOT_MKT="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")"
@@ -181,9 +209,13 @@ GOT_MKT="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/
 # The archive is unsigned (tauri leaves signing to the export when the API key
 # is set); an ad-hoc signature carries the entitlements into the export.
 codesign --force --sign - --entitlements "$APPLE_DIR/term-hut_iOS/term-hut_iOS.entitlements" \
-  "$APP" >"$LOGDIR/adhoc-sign.log" 2>&1 || fail "ad-hoc sign failed — see $LOGDIR/adhoc-sign.log"
+  "$APP" >"$LOGDIR/adhoc-sign.log" 2>&1 || { tail_log "$LOGDIR/adhoc-sign.log"; fail "ad-hoc sign failed — see $LOGDIR/adhoc-sign.log"; }
+echo "> archived $ARCHIVE"
+fi
 
 # --- ExportOptions.plist ------------------------------------------------------
+if runs export; then
+[ -d "$APP" ] || fail "no archive at $ARCHIVE — run --step archive first"
 if [ "$DRY_RUN" -eq 1 ]; then DESTINATION=export; else DESTINATION=upload; fi
 cat >"$PLIST" <<PLIST_EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -212,6 +244,14 @@ if [ "$DRY_RUN" -eq 1 ]; then echo "> export signed .ipa (dry run, no upload)"; 
 if ! xcodebuild -exportArchive -archivePath "$ARCHIVE" -exportOptionsPlist "$PLIST" \
       -exportPath "$EXPORTDIR" "${AUTH[@]}" >"$LOGDIR/export.log" 2>&1; then
   grep -E 'error:' "$LOGDIR/export.log" | head -30 || true
+  tail_log "$LOGDIR/export.log"
+  # xcodebuild keeps the export's own account of each signing step in an
+  # .xcdistributionlogs bundle under $TMPDIR, which export.log names.
+  DISTLOGS="$(grep -oE "/[^' ]*\.xcdistributionlogs" "$LOGDIR/export.log" | tail -1 || true)"
+  if [ -n "$DISTLOGS" ] && [ -d "$DISTLOGS" ]; then
+    for f in "$DISTLOGS"/IDEDistribution.standard.log "$DISTLOGS"/IDEDistributionPipeline.log; do tail_log "$f"; done
+  fi
+  tail_log "$LOGDIR/archive.log" 30
   fail "$([ "$DRY_RUN" -eq 1 ] && echo export || echo upload) failed — see $LOGDIR/export.log"
 fi
 
@@ -222,12 +262,13 @@ if [ "$DRY_RUN" -eq 1 ]; then
 else
   echo "Uploaded term.hut $MARKETING (build $BUILD) — processing; it appears in TestFlight shortly."
 fi
+fi
 
 # --- external testers ---------------------------------------------------------
 # The upload reaches internal testers only. --external waits for processing and
 # puts the build in the named external group + Beta App Review (asc_beta.py is
 # idempotent, so a re-run after a long processing wait picks up where it left).
-if [ "$EXTERNAL" -eq 1 ] && [ "$DRY_RUN" -eq 0 ]; then
+if runs external && [ "$EXTERNAL" -eq 1 ] && [ "$DRY_RUN" -eq 0 ]; then
   echo "> external TestFlight group \"$EXTERNAL_GROUP\""
   if ! python3 -I scripts/asc_beta.py --version "$MARKETING" --build "$BUILD" \
         --group "$EXTERNAL_GROUP" ${NOTES:+--notes "$NOTES"} \
