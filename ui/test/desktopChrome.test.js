@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { parseButtonLayout, titlebarAction, applyButtonLayout } from "../src/desktopChrome.js";
+import { parseButtonLayout, titlebarAction, applyButtonLayout, pinningTopbar } from "../src/desktopChrome.js";
 
 test("GNOME's default layout: the three buttons on the right, appmenu dropped", () => {
   expect(parseButtonLayout("appmenu:minimize,maximize,close")).toEqual({
@@ -52,4 +52,15 @@ test("applying a layout moves, orders and hides the buttons", () => {
   expect(left.kids).toEqual([]);
   expect(right.kids.map((b) => b.id)).toEqual(["win-min", "win-max", "win-close"]);
   expect(btn["win-max"].hidden).toBe(false);
+});
+
+test("a double-click on the revealed, unpinned top bar pins it rather than running the desktop's action", () => {
+  const body = (topbar, show) => ({ dataset: { topbar }, hasAttribute: (n) => n === "data-tb-show" && show });
+  const onBar = { closest: (sel) => (sel === "#titlebar" ? {} : null) };
+  const e = { button: 0, detail: 2, target: onBar };
+  expect(pinningTopbar(e, body("auto", true))).toBe(true);
+  expect(pinningTopbar(e, body("pinned", false))).toBe(false); // pinned: the desktop's
+  expect(pinningTopbar(e, body("auto", false))).toBe(false);
+  expect(pinningTopbar({ ...e, detail: 1 }, body("auto", true))).toBe(false); // a drag
+  expect(pinningTopbar({ ...e, target: { closest: () => null } }, body("auto", true))).toBe(false);
 });

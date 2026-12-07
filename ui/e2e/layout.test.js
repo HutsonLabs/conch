@@ -1,7 +1,8 @@
 // The minimal first start (topbar.js, Settings ▸ Appearance ▸ Layout) through
 // the real UI on harness.js's fake backend: a new install opens with the top
 // bar and the sidebar out of the way and no tab row for its one tab; the
-// window's top 10px brings the bar in and moving off lets it go; the pins in
+// window's top 10px brings the bar in and moving off lets it go, and a
+// double-click on its empty area pins it; the pins in
 // Settings put the old chrome back live; and an install from before the
 // settings keeps it.
 import { test, expect, describe } from "bun:test";
@@ -127,6 +128,38 @@ describe.skipIf(!ready)("layout", () => {
       expect(await visible()).toEqual(["New shell in a new panel"]);
       await ui.page.keyboard.press("Escape");
       expect(await ui.page.$(".keys-modal")).toBe(null);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a double-click on the revealed bar's empty area pins it, with a toast; not on a crumb", async () => {
+    const ui = await boot({ fresh: true });
+    try {
+      expect(await ui.attr("data-topbar")).toBe("auto");
+      await ui.page.mouse.move(700, 400);
+      await ui.page.mouse.move(700, 4);
+      await ui.page.waitForFunction(() => getComputedStyle(document.getElementById("titlebar")).opacity === "1");
+      // On a crumb: the crumb's, the bar stays unpinned.
+      await ui.page.dblclick("#status-path");
+      await ui.page.keyboard.press("Escape");
+      expect(await ui.attr("data-topbar")).toBe("auto");
+      // On the spacer: pinned, through the setting, and said so.
+      await ui.page.mouse.move(700, 4);
+      await ui.page.waitForSelector("body[data-tb-show]");
+      const sp = await ui.page.$eval("#titlebar .tb-sp", (e) => {
+        const r = e.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      });
+      await ui.page.mouse.dblclick(sp.x, sp.y);
+      await ui.page.waitForSelector("body[data-topbar='pinned']");
+      expect(await ui.page.evaluate(async () => (await import("/src/settings.js")).getSetting("topbarPinned"))).toBe(true);
+      await ui.page.waitForFunction(() => /Top bar pinned/.test(document.getElementById("toasts")?.textContent ?? ""));
+      expect(await ui.page.$eval("#panes", (e) => e.getBoundingClientRect().top)).toBeGreaterThan(40);
+      // Pinned, a double-click doesn't unpin it: that's ⌥⌘B's, or Settings'.
+      await ui.page.mouse.dblclick(sp.x, sp.y);
+      expect(await ui.attr("data-topbar")).toBe("pinned");
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

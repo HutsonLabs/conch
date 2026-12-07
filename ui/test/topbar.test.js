@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { revealAction, layoutAttrs, EDGE } from "../src/topbar.js";
+import { revealAction, layoutAttrs, dblclickPins, EDGE } from "../src/topbar.js";
 
 test("the window's top edge brings the bar in; it stays while the pointer is on it", () => {
   const base = { overKeep: false, barBottom: 56 };
@@ -19,4 +19,19 @@ test("the layout settings paint as body attributes", () => {
   expect(
     layoutAttrs({ topbarPinned: true, topbarCrumbs: false, topbarBell: false, topbarTools: false, tabsHideSingle: false, sidebarPeek: false }),
   ).toEqual({ topbar: "pinned", tbCrumbs: "off", tbBell: "off", tbTools: "off", tabsSingle: "show", sbPeek: "off" });
+});
+
+test("a double-click on the revealed, unpinned bar's empty area pins it; pinned, it's the window's again", () => {
+  const base = { pinned: false, shown: true, button: 0, detail: 2, onDrag: true };
+  expect(dblclickPins(base)).toBe(true);
+  // Pinned: the double-click zooms or maximizes the window, as it always has.
+  expect(dblclickPins({ ...base, pinned: true })).toBe(false);
+  // Off screen there's nothing to double-click.
+  expect(dblclickPins({ ...base, shown: false })).toBe(false);
+  // A crumb, a button, a menu: theirs.
+  expect(dblclickPins({ ...base, onDrag: false })).toBe(false);
+  // Only the left button's second click.
+  expect(dblclickPins({ ...base, detail: 1 })).toBe(false);
+  expect(dblclickPins({ ...base, detail: 3 })).toBe(false);
+  expect(dblclickPins({ ...base, button: 1 })).toBe(false);
 });

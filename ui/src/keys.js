@@ -533,9 +533,22 @@ function toggleTopbar() {
   const pinned = !settings().topbarPinned;
   setSettings({ topbarPinned: pinned });
   if (pinned) return;
-  const row = KEYMAP.flatMap((s) => s.items).find((it) => it.action === "toggle-top-bar");
-  const keys = keysOf(row);
+  const keys = topbarKeys();
   toast(`Top bar hidden — point at the window's top edge${keys ? `, or ${keys} to pin it` : ""}`);
+}
+
+/// ⌥⌘B as it's bound now (it can be rebound), or "" unbound.
+function topbarKeys() {
+  return keysOf(KEYMAP.flatMap((s) => s.items).find((it) => it.action === "toggle-top-bar")) || "";
+}
+
+/// Pin the top bar — a double-click on the revealed bar (topbar.js) — and say
+/// how to undo it, by ⌥⌘B's path so Settings stays in step.
+export function pinTopbar() {
+  if (settings().topbarPinned) return;
+  setSettings({ topbarPinned: true });
+  const keys = topbarKeys();
+  toast(`Top bar pinned — ${keys ? `${keys} to unpin it` : "unpin it in Settings ▸ Appearance"}`);
 }
 
 /// Another window onto this backend. In the app, a native window (main.rs

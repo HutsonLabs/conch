@@ -7,6 +7,9 @@
 // (the macOS traffic lights through `window_buttons`, our own buttons off
 // macOS in CSS) — and it leaves again a moment after the pointer moves off
 // it. An open titlebar menu or keyboard focus inside the bar holds it out.
+// A double-click on the revealed bar's empty area pins it (keys.js
+// pinTopbar, ⌥⌘B's path); pinned, a double-click there is the window's again
+// — zoom on macOS, maximize elsewhere.
 //
 // The bar's contents (crumbs, bell, tools) and the single-tab row are plain
 // body attributes index.html keys off; this paints them from the settings.
@@ -29,6 +32,19 @@ export function revealAction({ y, overKeep, shown, barBottom }) {
   if (overKeep || y <= barBottom) return "keep";
   return "hide";
 }
+
+/// Whether a mousedown should pin the bar: the left button's second click,
+/// on the bar's own drag region (`onDrag`: not a crumb, button or menu),
+/// while it's unpinned and revealed. Pure, for tests.
+export function dblclickPins({ pinned, shown, button, detail, onDrag }) {
+  return button === 0 && detail === 2 && !pinned && shown && onDrag;
+}
+
+/// The bar's empty area: an element of it carrying the drag-region attribute
+/// itself — #titlebar, its spacer, the crumbs' capsule — the same rule as
+/// Tauri's drag script and desktopChrome.js.
+const onBarDrag = (t) =>
+  t instanceof Element && t.hasAttribute("data-tauri-drag-region") && !!t.closest("#titlebar");
 
 /// The body attributes that paint the layout settings. Pure, for tests.
 export function layoutAttrs(s) {
@@ -143,6 +159,37 @@ export function initTopbar() {
   // A menu closing, or focus leaving the bar, ends a hold.
   document.addEventListener("focusout", () => auto() && shown() && hideSoon());
   document.addEventListener("click", () => auto() && shown() && setTimeout(() => !held() && hideSoon(), 0));
+  // A double-click on the revealed bar's empty area pins it. Taken in the
+  // capture phase on window, ahead of Tauri's drag script (a document
+  // listener) and desktopChrome.js, and stopped there, so this double-click
+  // doesn't also zoom or maximize the window: Windows and Linux act on the
+  // second mousedown, macOS on the mouseup after it, which is swallowed too.
+  // A single click still drags the window from the revealed bar.
+  let swallowUp = false;
+  window.addEventListener(
+    "mousedown",
+    (e) => {
+      const pin = dblclickPins({
+        pinned: !auto(), shown: shown(), button: e.button, detail: e.detail, onDrag: onBarDrag(e.target),
+      });
+      if (!pin) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      swallowUp = true;
+      import("./keys.js").then((m) => m.pinTopbar());
+    },
+    true,
+  );
+  window.addEventListener(
+    "mouseup",
+    (e) => {
+      if (!swallowUp || e.button !== 0) return;
+      swallowUp = false;
+      e.stopImmediatePropagation();
+    },
+    true,
+  );
+
   // ⇥ into the bar's buttons brings it in, as the pointer would.
   document.addEventListener("focusin", (e) => {
     if (auto() && e.target?.closest?.("#titlebar")) reveal(true);
