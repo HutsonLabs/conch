@@ -2124,7 +2124,7 @@ let animTimer = null;
 function animateShell() {
   document.documentElement.classList.add("sb-anim");
   clearTimeout(animTimer);
-  animTimer = setTimeout(() => document.documentElement.classList.remove("sb-anim"), 450);
+  animTimer = setTimeout(() => document.documentElement.classList.remove("sb-anim", "sb-snap"), 450);
 }
 
 const isMobileShell = () => document.documentElement.classList.contains("mobile");
@@ -2366,6 +2366,9 @@ export function initTree() {
   const toggle = document.getElementById("files-toggle");
   toggle.addEventListener("click", () => {
     animateShell();
+    // Pinned from a peek, the sidebar is already in place: its glass
+    // (index.html body::before) lands under it at once rather than sliding.
+    if (document.body.dataset.peek !== undefined) document.documentElement.classList.add("sb-snap");
 
     // A peek pins open; otherwise the toggle flips. Either way the pin
     // (Settings ▸ Appearance ▸ Layout) follows, so the next launch opens

@@ -555,8 +555,11 @@ describe.skipIf(!ready)("glass sidebar", () => {
     try {
       const glass = () => ui.page.evaluate(() => ({
         mode: document.documentElement.dataset.glass,
-        filter: getComputedStyle(document.getElementById("sidebar")).backdropFilter,
+        // The sidebar's glass is the sheet under it and the top bar (body::before).
+        filter: getComputedStyle(document.body, "::before").backdropFilter,
         capsule: getComputedStyle(document.getElementById("session-status")).backdropFilter,
+        sidebar: getComputedStyle(document.getElementById("sidebar")).backdropFilter,
+        bar: getComputedStyle(document.getElementById("titlebar"), "::before").backdropFilter,
       }));
       // The browser has no desktop vibrancy behind it, so the default is solid.
       const before = await glass();
@@ -576,6 +579,9 @@ describe.skipIf(!ready)("glass sidebar", () => {
       const frost = await glass();
       expect(frost.filter).not.toBe("none");
       expect(frost.capsule).not.toBe("none");
+      // One sheet: the pinned sidebar and the bar frost nothing of their own.
+      expect(frost.sidebar).toBe("none");
+      expect(frost.bar).toBe("none");
 
       await slide(0);
       await ui.page.waitForFunction(() => document.documentElement.dataset.glass === "solid");

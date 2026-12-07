@@ -680,16 +680,16 @@
       html:not(.mobile) body[data-topbar="auto"][data-tb-show] #titlebar > * { pointer-events: auto; }
       /* Shown, it pushes the panels down rather than covering their top. */
       html:not(.mobile) body[data-topbar="auto"][data-tb-show] #panes { top: var(--titlebar-h); }
-      /* The bar's ground, pinned or dropped in: a strip of the sidebar's
-         glass from window edge to edge (past the bar's --sb-gap insets, so
-         it starts on the open sidebar's edge), with the sidebar's top rim
-         and a hairline under it — one sheet with the sidebar. Unpinned, it
-         rides the bar's fade and slide; it goes opaque with every other
-         glass surface. */
+      /* The bar's edges, pinned or dropped in: from window edge to edge
+         (past the bar's --sb-gap insets, so they start on the open sidebar's
+         edge, which draws no hairline beside them), the sidebar's top rim
+         and a hairline under the bar that turns down the sidebar's edge.
+         The glass beneath is the sidebar's own sheet (body::before, with the
+         sidebar rules), whose arm runs under the bar — one surface. Unpinned,
+         the edges ride the bar's fade and slide. */
       html:not(.mobile) #titlebar::before { content: ""; position: absolute;
         z-index: -1; top: 0; bottom: 0; left: calc(-1 * var(--sb-gap)); right: calc(-1 * var(--sb-gap));
-        pointer-events: none; background: var(--glass-bg);
-        -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter);
+        pointer-events: none;
         box-shadow: inset 0 1px 0 var(--glass-rim), inset 0 -1px 0 var(--glass-edge); }
       html:not(.mobile) body[data-topbar="auto"]:not([data-tb-show]):not([data-files="on"]):not([data-peek])
         :is(#sb-lead, #win-controls-left) { opacity: 0; pointer-events: none; }
@@ -2484,8 +2484,12 @@
 
       /* ---- The glass sidebar and the main column (desktop) ----------------
          docs/mockups/sidebar: one sheet of glass from the window's top to its
-         bottom, flush with its left edge — the window's own corners round it
-         and a hairline on its right is the only seam. Closed, it slides out
+         bottom, flush with its left edge — the window's own corners round it.
+         Beside the top bar it runs on into the bar's strip of the same glass
+         with no seam, so the two read as one surface over the theme's wall;
+         its right-hand hairline starts under the bar, meeting the bar's own
+         to trace one edge round the panels (full height while an unpinned
+         bar is away, and on a peek, which floats over it). Closed, it slides out
          to the left; a peek (tree.js) slides it back over the content with a
          shadow. Below it all, the rules above stay the phone's (html.mobile). */
       html:not(.mobile) #main { inset: 0; padding: 0; display: block; }
@@ -2496,14 +2500,40 @@
       html:not(.mobile) #sidebar { position: fixed; z-index: 4; left: 0; top: 0; bottom: 0;
         width: var(--sbw-c); max-width: none; display: flex; flex-direction: column;
         padding: 0; border-radius: 0; overflow: visible; font-size: 0.8125rem;
+        --sb-seam-top: calc(var(--titlebar-h) - 1px);
+        background: linear-gradient(var(--glass-edge), var(--glass-edge))
+            right bottom / 1px calc(100% - var(--sb-seam-top)) no-repeat;
+        box-shadow: inset 0 1px 0 var(--glass-rim);
+        transition: transform 0.34s var(--sb-ease), opacity 0.24s ease, visibility 0s; }
+      html:not(.mobile) body[data-topbar="auto"]:not([data-tb-show]) #sidebar { --sb-seam-top: 0px; }
+      /* The glass itself is painted once, under the sidebar and the top
+         bar's strip together (they are clear over it): one L-shaped sheet,
+         so its blur of the theme's wall runs on across the corner instead of
+         each surface frosting its own copy and meeting in a step. It slides
+         with the sidebar (the same translate the sidebar's transform makes;
+         its arm overhangs the window's right edge by the sidebar's width to
+         cover the slide), and its arm comes and goes with an unpinned bar.
+         A pin from a peek lands at once (tree.js html.sb-snap), the peeking
+         sidebar having worn its own glass until then. */
+      html:not(.mobile) body::before { content: ""; position: fixed; z-index: 0; top: 0; bottom: 0;
+        left: 0; width: calc(100% + var(--sbw-c)); pointer-events: none;
+        --sb-arm: var(--titlebar-h);
+        clip-path: polygon(0 0, 100% 0, 100% var(--sb-arm), var(--sbw-c) var(--sb-arm),
+          var(--sbw-c) 100%, 0 100%);
         background: var(--glass-bg);
         -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter);
-        box-shadow: var(--glass-ring-sidebar);
-        transition: transform 0.34s var(--sb-ease), opacity 0.24s ease, visibility 0s; }
+        transition: clip-path 0.18s ease; }
+      html.sb-anim:not(.sb-dragging):not(.sb-snap):not(.mobile) body::before {
+        transition: clip-path 0.18s ease, translate 0.34s var(--sb-ease); }
+      html.sb-dragging:not(.mobile) body::before { transition: none; }
+      html:not(.mobile) body:not([data-files="on"])::before { translate: calc(-1 * var(--sbw-c)) 0; }
+      html:not(.mobile) body[data-topbar="auto"]:not([data-tb-show])::before { --sb-arm: 0px; }
       html:not(.mobile) body:not([data-files="on"]):not([data-peek]) #sidebar {
         transform: translateX(-100%); opacity: 0; pointer-events: none; visibility: hidden;
         transition: transform 0.34s var(--sb-ease), opacity 0.24s ease, visibility 0s linear 0.34s; }
-      html:not(.mobile) body[data-peek] #sidebar { box-shadow: var(--glass-peek-shadow); }
+      html:not(.mobile) body[data-peek] #sidebar { background: var(--glass-bg);
+        -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter);
+        box-shadow: var(--glass-peek-shadow); }
 
       /* The resize gutter: a 0.5rem zone centred on the sidebar's right edge,
          with a grip line on hover; double-click resets (layout.js). */
