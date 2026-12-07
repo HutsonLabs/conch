@@ -1014,16 +1014,16 @@ test("the phone's schema drops the desktop-only rows and the panes they emptied"
   expect(ids).not.toContain("cli");
   expect(ids).not.toContain("updates");
   expect(ids).not.toContain("experiments"); // empty, so not shown
-  expect(ids).toEqual(["general", "appearance", "terminal", "editor", "notifications"]); // General keeps the server directory
+  expect(ids).toEqual(["general", "appearance", "terminal", "editor", "git", "notifications"]); // General keeps the server directory
   // A group the phone emptied goes with its rows.
   const general = phone.find((s) => s.id === "general");
   expect(general.groups.map((g) => g.title)).toEqual(["Remote"]);
   const keys = phone.flatMap((s) => s.fields.map((f) => f.key));
   for (const k of ["quickTerminal", "quickHotkey", "quickHideOnBlur",
-    "editorHints", "editorGhostText", "editorOpenExternal", "cliLink", "updates"]) {
+    "editorHints", "editorGhostText", "editorOpenExternal", "cliLink", "updates", "gitAutoFetch", "gitAutoFetchMinutes"]) {
     expect(keys).not.toContain(k);
   }
-  for (const k of ["theme", "termFontSize", "termScrollback", "editorWrap", "lspEnabled", "remoteServerDir"]) {
+  for (const k of ["theme", "termFontSize", "termScrollback", "editorWrap", "lspEnabled", "remoteServerDir", "gitPullGuard"]) {
     expect(keys).toContain(k);
   }
   // The desktop's schema is untouched.
@@ -1033,7 +1033,7 @@ test("the phone's schema drops the desktop-only rows and the panes they emptied"
 
 test("the iPad's schema is the phone's plus Key Bindings, for a hardware keyboard", () => {
   const ids = mod.forPhone(mod.SECTIONS, { ipad: true }).map((s) => s.id);
-  expect(ids).toEqual(["general", "appearance", "terminal", "editor", "notifications", "keys"]);
+  expect(ids).toEqual(["general", "appearance", "terminal", "editor", "git", "notifications", "keys"]);
   const keys = mod.forPhone(mod.SECTIONS, { ipad: true }).flatMap((s) => s.fields.map((f) => f.key));
   expect(keys).not.toContain("quickTerminal");
 });

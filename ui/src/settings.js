@@ -248,6 +248,16 @@ export const DEFAULTS = {
   // remoteIncident.js syncServerDir), so every install uses it, and every
   // remote_remedy carries it too (runRemedy).
   remoteServerDir: "",
+  // Git (Settings ▸ Git). Fetch every project's repo in the background
+  // (autoFetchUi.js) — local ones, and remote ones whose host is connected —
+  // every this-many minutes, so the ↓ count and the commit guard know about
+  // upstream commits without a manual Fetch. A fetch only moves
+  // remote-tracking refs, never anyone's work, so it's on by default.
+  gitAutoFetch: true,
+  gitAutoFetchMinutes: 5, // one of autoFetch.js FETCH_MINUTES
+  // The commit guard (pullGuard.js): the git view's Commit stops on a modal
+  // when the branch is behind its upstream, offering the merge first.
+  gitPullGuard: true,
   // Notifications (toast.js notify, Settings ▸ Notifications): whether each
   // category may pop up under the bell. Whatever doesn't still lands in the
   // bell's log, and Do not disturb (the bell's own switch) holds every popup

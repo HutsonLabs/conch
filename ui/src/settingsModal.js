@@ -47,6 +47,7 @@ import { accelFromEvent, accelLabel } from "./quickTerm.js";
 import { quickHotkeyProblem } from "./quickSync.js";
 import { notchProblem } from "./notchSync.js";
 import { lockedKey } from "./sidebarTabs.js";
+import { FETCH_MINUTES } from "./autoFetch.js";
 
 // The row types that are not a stored preference: each reports on something
 // outside the app (a symlink, a binary, the running version) and acts on it,
@@ -123,6 +124,11 @@ const ICONS = {
   keys: stroked([
     "M2 8a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z",
     "M6 10v.01M10 10v.01M14 10v.01M18 10v.01M6 14v.01M18 14v.01M10 14l4 .01",
+  ]),
+  // Tabler "git-branch".
+  git: stroked([
+    "M5 18a2 2 0 1 0 4 0a2 2 0 1 0-4 0M5 6a2 2 0 1 0 4 0a2 2 0 1 0-4 0m10 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0",
+    "M7 8v8m2-10h8a2 2 0 0 1 2 2v1a5 5 0 0 1-5 5H9",
   ]),
   // Tabler "bell", the titlebar bell's own glyph (notifyUi.js).
   notifications: stroked([
@@ -391,6 +397,25 @@ export const SECTIONS = [
           hint: "PDFs and binaries. Images, audio, video and notebooks always preview " +
             "in the pane; anything with no viewer falls back to a hex dump. Remote and " +
             "browser sessions have no desktop app to hand off to, so they preview either way." },
+      ] },
+    ],
+  }),
+  section({
+    id: "git",
+    title: "Git",
+    icon: ICONS.git,
+    groups: [
+      { title: "Upstream", fields: [
+        { key: "gitAutoFetch", type: "toggle", label: "Fetch automatically", desktop: true,
+          hint: "Fetch every project's repo in the background, so the ↓ count shows upstream " +
+            "commits without a manual Fetch. Remote projects are fetched while their server is " +
+            "connected. A fetch never touches your files or branches." },
+        { key: "gitAutoFetchMinutes", type: "select", numeric: true, label: "Fetch every", desktop: true,
+          options: FETCH_MINUTES.map((m) => [String(m), `${m} minutes`]) },
+        { key: "gitPullGuard", type: "toggle", label: "Warn before committing behind",
+          hint: "When the branch is behind its upstream, Commit stops on a warning that offers " +
+            "to merge first, or to commit anyway. Commits made in a terminal or by an agent " +
+            "aren't checked." },
       ] },
     ],
   }),
@@ -1273,7 +1298,8 @@ class SettingsModal {
       sel.value = current;
     };
     fill();
-    sel.addEventListener("change", () => setSettings({ [f.key]: sel.value }));
+    // `numeric` keeps a number a number: the options' values are strings.
+    sel.addEventListener("change", () => setSettings({ [f.key]: f.numeric ? Number(sel.value) : sel.value }));
     this.painting.painters.push(() => {
       if (document.activeElement !== sel) fill();
     });

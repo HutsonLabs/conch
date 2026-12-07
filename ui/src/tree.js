@@ -31,6 +31,8 @@ import { toast, confirmDialog, choiceDialog } from "./toast.js";
 import { setPressed, asDialog } from "./a11y.js";
 import { refPills, commitTitle, relDate } from "./gitFormat.js";
 import { snapshotMaps, bannerFor, isNotRepo } from "./gitSnapshot.js";
+import { guardCommit } from "./pullGuard.js";
+import { fetchRepo, lastFetchedAt } from "./autoFetchUi.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import { diffEntries } from "./treeReconcile.js";
 import {
@@ -971,12 +973,26 @@ function initCommitBox() {
     commitToastEl.hidden = true;
     commitBtn.disabled = true;
     await withSpinner(commitBtn, async () => {
+      // Pinned now: the guard can take a while (a fetch, a modal), and the
+      // commit must land in the repo it was asked for, whatever the user
+      // switches to meanwhile.
+      const path = rootPath;
+      const conn = activeConn();
+      const amend = !!commitAmendEl?.checked;
+      // The commit guard (pullGuard.js): behind the upstream, a modal offers
+      // the merge first. Not for an amend — it rewrites a commit already on
+      // this base rather than adding one.
+      if (!amend && settings().gitPullGuard) {
+        const verdict = await guardCommit({ path, conn, invoke, fetchedAt: lastFetchedAt, fetchRepo });
+        pokeGit(); // the fetch or merge moved refs; repaint ↓ either way
+        if (verdict !== "commit") return;
+      }
       try {
         const out = await invoke("git_commit", {
-          path: rootPath,
+          path,
           message: commitMsgEl.value.trim(),
-          amend: !!commitAmendEl?.checked,
-          conn: activeConn(),
+          amend,
+          conn,
         });
         commitMsgEl.value = "";
         if (commitAmendEl) commitAmendEl.checked = false;
