@@ -167,9 +167,9 @@ describe.skipIf(!ready)("sessions in the sidebar", () => {
       const at = async (view) => {
         await ui.page.waitForTimeout(400); // the thumb's slide
         const t = await thumb(ui);
-        expect(Math.abs(t.width - (t.tabs - 4) / 3)).toBeLessThan(1);
+        expect(Math.abs(t.width - (t.tabs - 6) / 3)).toBeLessThan(1);
         const i = ["files", "git", "sessions"].indexOf(view);
-        expect(Math.abs(t.left - (2 + ((t.tabs - 4) * i) / 3))).toBeLessThan(1);
+        expect(Math.abs(t.left - (3 + ((t.tabs - 6) * i) / 3))).toBeLessThan(1);
         expect(await ui.page.$eval("#sidebar", (e) => e.dataset.view)).toBe(view);
       };
       await at("files");

@@ -151,7 +151,7 @@ describe.skipIf(!ready)("glass sidebar", () => {
     }
   }, T);
 
-  test("closed, the toggle group wears the crumbs' capsule (.tb-cap) on their row; open, it doesn't", async () => {
+  test("the toggle group wears the crumbs' well (.tb-cap) open and closed, as do the bell, the switcher, the filter and New / ⋯", async () => {
     const ui = await boot();
     try {
       const capped = () => ui.page.evaluate(() => document.getElementById("sb-lead").classList.contains("tb-cap"));
@@ -159,21 +159,29 @@ describe.skipIf(!ready)("glass sidebar", () => {
         const cs = getComputedStyle(document.querySelector(s));
         return { bg: cs.backgroundColor, radius: cs.borderTopLeftRadius, shadow: cs.boxShadow };
       }, sel);
-      expect(await capped()).toBe(false);
-      const openW = (await box(ui, "#sb-lead")).width;
+      // Bear's recessed well: a 10px corner, a translucent fill, inset edges.
+      const well = await look("#session-status");
+      expect(well.radius).toBe("10px");
+      expect(well.shadow).toContain("inset");
+      expect(await capped()).toBe(true);
+      expect(await look("#sb-lead")).toEqual(well);
+      for (const sel of ["#tb-notify", "#tree-tabs", "#tree-filter", "#sb-foot-tools"]) expect(await look(sel)).toEqual(well);
+      const open = await box(ui, "#sb-lead");
       await ui.page.click("#files-toggle");
       await settle(ui);
       expect(await capped()).toBe(true);
-      // Capping keeps the group's width, so --lead-w and the slides hold.
-      expect(near((await box(ui, "#sb-lead")).width, openW)).toBe(true);
-      expect(await look("#sb-lead")).toEqual(await look("#session-status"));
+      // Open or closed the group keeps its width and its row's centre, so
+      // --lead-w, the slides and the traffic-light centring hold.
       const t = await box(ui, "#sb-lead");
+      expect(near(t.width, open.width)).toBe(true);
+      expect(near(t.top + t.height / 2, open.top + open.height / 2)).toBe(true);
+      expect(await look("#sb-lead")).toEqual(well);
       const cap = await box(ui, "#session-status");
       expect(near(t.height, cap.height)).toBe(true);
       expect(near(t.top, cap.top)).toBe(true);
       await ui.page.click("#files-toggle");
       await settle(ui);
-      expect(await capped()).toBe(false);
+      expect(near((await box(ui, "#sb-lead")).width, open.width)).toBe(true);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
@@ -578,8 +586,9 @@ describe.skipIf(!ready)("glass sidebar", () => {
       await ui.page.waitForFunction(() => document.documentElement.dataset.glass === "frost");
       const frost = await glass();
       expect(frost.filter).not.toBe("none");
-      expect(frost.capsule).not.toBe("none");
-      // One sheet: the pinned sidebar and the bar frost nothing of their own.
+      // One sheet: the pinned sidebar, the bar and the crumbs' well (pressed
+      // into the sheet, Bear's recessed glass) frost nothing of their own.
+      expect(frost.capsule).toBe("none");
       expect(frost.sidebar).toBe("none");
       expect(frost.bar).toBe("none");
 

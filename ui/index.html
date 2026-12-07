@@ -252,12 +252,10 @@
            from these needs no solid rule of its own:
              --glass-bg               the sidebar tint     → --bg-alt
              --glass-filter           blur 28 / sat 170    → none (the sidebar)
-             --glass-filter-capsule   blur 20 / sat 160    → none (the crumb/tools capsules)
              --glass-filter-menu      blur 30 / sat 180    → none (popovers, .title-menu)
              --glass-menu-bg          --bg at 70%          → --bg-alt
              --glass-ring             rim + 1px edge, inset all round (capsules)
              --glass-ring-sidebar     rim + right-hand hairline (the sidebar)
-             --glass-capsule-shadow   ring + soft lift (the capsules)
              --glass-menu-shadow      ring + deep drop (popovers)
              --glass-peek-shadow      sidebar ring + the peek's cast shadow
            --glass-shadow is the mockup's general float shadow, per appearance. */
@@ -272,12 +270,10 @@
           0 0.0625rem 0.125rem color-mix(in srgb, var(--glass-shade) 40%, transparent);
         --glass-bg: color-mix(in srgb, var(--glass-tint) var(--glass-mix, 100%), var(--bg-alt));
         --glass-filter: blur(1.75rem) saturate(170%);
-        --glass-filter-capsule: blur(1.25rem) saturate(160%);
         --glass-filter-menu: blur(1.875rem) saturate(180%);
         --glass-menu-bg: color-mix(in srgb, var(--bg) 70%, transparent);
         --glass-ring: inset 0 1px 0 var(--glass-rim), inset 0 0 0 1px var(--glass-edge);
         --glass-ring-sidebar: inset 0 1px 0 var(--glass-rim), inset -1px 0 0 var(--glass-edge);
-        --glass-capsule-shadow: var(--glass-ring), 0 0.125rem 0.625rem color-mix(in srgb, var(--glass-shade) 18%, transparent);
         --glass-menu-shadow: var(--glass-ring), 0 1.125rem 3.125rem color-mix(in srgb, var(--glass-shade) 45%, transparent);
         --glass-peek-shadow: var(--glass-ring-sidebar), 0.75rem 0 2.5rem color-mix(in srgb, var(--glass-shade) 40%, transparent);
         /* The panels' lighter cousin of it: mostly opaque so terminal and
@@ -413,7 +409,6 @@
       html[data-glass="solid"], html.mobile {
         --glass-bg: var(--bg-alt);
         --glass-filter: none;
-        --glass-filter-capsule: none;
         --glass-filter-menu: none;
         --glass-menu-bg: var(--bg-alt);
       }
@@ -538,7 +533,7 @@
          and main-column rules here are desktop-only.
 
          The surfaces wear the theme's glass tokens (:root: --glass-bg,
-         --glass-filter*, --glass-ring-sidebar, --glass-capsule-shadow,
+         --glass-filter*, --glass-ring-sidebar, the .tb-cap wells' --well-*,
          --glass-menu-*), which already turn solid under Reduce transparency
          (html[data-glass="solid"]) and on the phone. */
       html { --sbw: 16.5rem; --sb-gap: 0.5rem; --sb-row: 1.625rem; --sb-inset: 0.75rem;
@@ -576,13 +571,28 @@
       body:not([data-files="on"]) #titlebar { left: var(--sb-gap); }
       .tb-sp { flex: 1; align-self: stretch; min-width: 0.5rem; }
 
-      /* A glass capsule: server › project › branch on the left, search and
-         settings on the right. */
+      /* Bear's recessed glass well (Bear Beta's Design.swift BearGlass.Ink,
+         its design site's mac.css .tb-pill): behind every icon button or
+         button group in the top bar and the sidebar's header and foot — the
+         crumbs, the bell, the toggle group, the view switcher, the
+         filter and New / ⋯. A group shares one well. Pressed into the one
+         glass surface rather than floating on it: a 10px corner, a 1px
+         edge, an inner shadow from above and a light lip below; the buttons
+         inside round to 7px (Bear's doors). Dark is Bear's near-black at
+         60% — here the theme's --glass-shade, which is its crust's hue at 2%
+         lightness, as Bear's rgb(6,3,16) is its Den's — and light Bear's
+         black at 5%. --well-hover is a well's own hover (the filter). */
+      html { --well-r: 0.625rem; --well-door-r: 0.4375rem;
+        --well-bg: color-mix(in srgb, var(--glass-shade) 60%, transparent);
+        --well-hover: color-mix(in srgb, var(--glass-shade) 66%, transparent);
+        --well-edge: rgba(0, 0, 0, 0.3); --well-inner: rgba(0, 0, 0, 0.55); --well-lip: rgba(255, 255, 255, 0.06);
+        --well-shadow: inset 0 0 0 1px var(--well-edge), inset 0 1px 1.5px var(--well-inner),
+          inset 0 -1px 0 var(--well-lip), 0 1px 0 var(--well-lip); }
+      html[data-appearance="light"] { --well-bg: rgba(0, 0, 0, 0.05); --well-hover: rgba(0, 0, 0, 0.075);
+        --well-edge: rgba(0, 0, 0, 0.1); --well-inner: rgba(0, 0, 0, 0.16); --well-lip: rgba(255, 255, 255, 0.55); }
       .tb-cap { display: flex; align-items: center; flex: none; height: 2rem;
-        padding: 0 0.1875rem; border-radius: 99px;
-        background: var(--glass-bg);
-        -webkit-backdrop-filter: var(--glass-filter-capsule); backdrop-filter: var(--glass-filter-capsule);
-        box-shadow: var(--glass-capsule-shadow); }
+        padding: 0 0.1875rem; border-radius: var(--well-r);
+        background: var(--well-bg); box-shadow: var(--well-shadow); }
       /* With the sidebar closed the capsule makes room for the traffic lights
          and the toggle by sliding, not by re-laying out the row: past the
          lights and the toggle on macOS, past the lone toggle in a browser or
@@ -602,7 +612,7 @@
         margin-right: var(--cap-shift); }
       #session-status .crumb { -webkit-app-region: no-drag; flex: none; min-width: 0; height: 1.625rem;
         display: flex; align-items: center; gap: 0.375rem; padding: 0 0.625rem; border: 0;
-        border-radius: 99px; background: transparent; color: var(--subtext);
+        border-radius: var(--well-door-r); background: transparent; color: var(--subtext);
         font: 0.78125rem var(--font-ui); white-space: nowrap; cursor: pointer; }
       #session-status .crumb:hover, #session-status .crumb[aria-expanded="true"] {
         background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text); }
@@ -633,14 +643,13 @@
       #sb-lead button:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
       #files-toggle svg { width: 1.0625rem; height: 1.0625rem; display: block; }
       #sb-lead #settings-btn svg { width: 0.9375rem; height: 0.9375rem; }
-      /* In the top bar (sidebar closed; titlebar.js adds .tb-cap) the group
-         is a capsule like the crumbs': 2rem tall on the same centre, and
-         round 1.625rem buttons like the bell's. A 0.125rem inset (not the
-         capsule's 0.1875rem) keeps it the open group's 3.625rem — two
-         1.75rem buttons and their gap — so --lead-w and the slides don't
-         move when it caps. */
+      /* Open or closed the group is a well like the crumbs' (.tb-cap): 2rem
+         tall on the same centre, 1.625rem buttons like the bell's. A
+         0.125rem inset (not the well's 0.1875rem) keeps it 3.625rem — two
+         1.625rem buttons, their gap and the inset — so --lead-w and the
+         slides hold. */
       #sb-lead.tb-cap { margin-top: -0.125rem; padding: 0 0.125rem; }
-      #sb-lead.tb-cap button { width: 1.625rem; height: 1.625rem; border-radius: 50%; }
+      #sb-lead.tb-cap button { width: 1.625rem; height: 1.625rem; border-radius: var(--well-door-r); }
       /* At the window's left edge a right-aligned tooltip would leave it. */
       #sb-lead .hut-tip { right: auto; left: -0.25rem; }
       body:not([data-files="on"]):not([data-peek]) #sb-lead { left: 5.25rem; }
@@ -896,7 +905,7 @@
          titlebar.js moves it in beside the toggle (#sb-lead) — every
          desktop shell does; the capsule stays hidden so it never flashes. */
       #tb-tools button { -webkit-app-region: no-drag; position: relative; width: 1.625rem;
-        height: 1.625rem; padding: 0; border: 0; border-radius: 50%; background: transparent;
+        height: 1.625rem; padding: 0; border: 0; border-radius: var(--well-door-r); background: transparent;
         display: grid; place-items: center; color: var(--ctp-overlay2); cursor: pointer; }
       #tb-tools button:hover { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
       #settings-btn svg { width: 0.9375rem; height: 0.9375rem; display: block; }
@@ -968,7 +977,7 @@
          itself ends --sb-gap in). */
       #tb-notify { margin-right: calc(var(--wc-pad) - var(--sb-gap)); }
       #tb-notify button { -webkit-app-region: no-drag; position: relative; width: 1.625rem;
-        height: 1.625rem; padding: 0; border: 0; border-radius: 50%; background: transparent;
+        height: 1.625rem; padding: 0; border: 0; border-radius: var(--well-door-r); background: transparent;
         display: grid; place-items: center; color: var(--ctp-overlay2); cursor: pointer; }
       #tb-notify button:hover, #tb-notify button[aria-expanded="true"] {
         background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
@@ -2557,19 +2566,22 @@
         padding: 0; font-size: inherit; text-transform: none; letter-spacing: 0; }
       html:not(.mobile) #tree-toolbar > button[data-tree-new],
       html:not(.mobile) #tree-toolbar > #git-stage-all { display: none; }
+      /* The switcher sits in a well like .tb-cap's (not the class: the
+         phone styles the same element its own way), 2rem tall, its thumb a
+         7px door. */
       html:not(.mobile) #tree-tabs { position: relative; display: grid; grid-template-columns: 1fr 1fr 1fr;
-        margin: 0; padding: 2px; border: 0; border-radius: 99px;
-        background: color-mix(in srgb, var(--text) 7%, transparent); }
-      html:not(.mobile) #tree-tabs::before { content: ""; position: absolute; top: 2px; bottom: 2px;
-        left: 2px; width: calc((100% - 4px) / 3); border-radius: 99px;
+        margin: 0; padding: 3px; border: 0; border-radius: var(--well-r);
+        background: var(--well-bg); box-shadow: var(--well-shadow); }
+      html:not(.mobile) #tree-tabs::before { content: ""; position: absolute; top: 3px; bottom: 3px;
+        left: 3px; width: calc((100% - 6px) / 3); border-radius: var(--well-door-r);
         background: color-mix(in srgb, var(--bg) 70%, transparent);
         box-shadow: 0 1px 3px color-mix(in srgb, var(--glass-shade) 25%, transparent), inset 0 1px 0 var(--glass-rim);
         transition: left 0.3s var(--sb-ease); }
-      html:not(.mobile) #sidebar[data-view="git"] #tree-tabs::before { left: calc(2px + (100% - 4px) / 3); }
-      html:not(.mobile) #sidebar[data-view="sessions"] #tree-tabs::before { left: calc(2px + (100% - 4px) * 2 / 3); }
+      html:not(.mobile) #sidebar[data-view="git"] #tree-tabs::before { left: calc(3px + (100% - 6px) / 3); }
+      html:not(.mobile) #sidebar[data-view="sessions"] #tree-tabs::before { left: calc(3px + (100% - 6px) * 2 / 3); }
       html:not(.mobile) #tree-tabs button { position: relative; z-index: 1; height: 1.625rem;
         display: flex; align-items: center; justify-content: center; gap: 0.375rem; padding: 0;
-        border: 0; border-radius: 99px; background: transparent; color: var(--ctp-subtext0);
+        border: 0; border-radius: var(--well-door-r); background: transparent; color: var(--ctp-subtext0);
         font: 500 0.75rem var(--font-ui); transition: color 0.2s; }
       html:not(.mobile) #tree-tabs button:hover { background: transparent; color: var(--text); }
       html:not(.mobile) #tree-tabs button.active { background: transparent; color: var(--text); }
@@ -2684,26 +2696,31 @@
       html:not(.mobile) #git-commit-row :is(#git-pull-btn, #git-push-btn, #git-stash) svg {
         width: 0.875rem; height: 0.875rem; display: block; }
 
-      /* The bar under the tabs: Filter, New, ⋯. */
+      /* The bar under the tabs: Filter in its well, New and ⋯ sharing one
+         (#sb-foot-tools, a .tb-cap). */
       html:not(.mobile) #sb-foot { display: flex; flex: none; align-items: center; gap: 0.25rem;
         padding: 0.25rem 0.875rem 0.25rem; }
       html:not(.mobile) #sidebar #sb-foot #tree-filter { flex: 1; min-width: 0; height: 1.75rem;
-        display: flex; align-items: center; gap: 0.375rem; padding: 0 0.5625rem; border-radius: 99px;
-        background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--ctp-overlay1); }
+        display: flex; align-items: center; gap: 0.375rem; padding: 0 0.5625rem; border-radius: var(--well-r);
+        background: var(--well-bg); box-shadow: var(--well-shadow); color: var(--ctp-overlay1); }
+      html:not(.mobile) #sb-foot #tree-filter:hover { background: var(--well-hover); }
       html:not(.mobile) #sb-foot #tree-filter:focus-within {
-        box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 60%, transparent); }
+        box-shadow: var(--well-shadow), 0 0 0 2px color-mix(in srgb, var(--accent) 60%, transparent); }
       html:not(.mobile) #sb-foot #tree-filter svg { flex: none; display: block; }
       html:not(.mobile) #sb-foot #tree-filter input { flex: 1; min-width: 0; padding: 0; border: 0;
         outline: 0; background: none; color: var(--text); font: 0.75rem var(--font-ui); }
       html:not(.mobile) #sb-foot #tree-filter input::placeholder { color: var(--ctp-overlay1); }
       html:not(.mobile) #sb-foot #tree-filter-x { padding: 0 0.125rem; border-radius: 50%; line-height: 1; }
       html:not(.mobile) #sb-foot #tree-filter-input:placeholder-shown + #tree-filter-x { display: none; }
-      html:not(.mobile) #sidebar #sb-foot > button { display: grid; place-items: center; flex: none;
-        width: 1.75rem; height: 1.75rem; padding: 0; border: 0; border-radius: 50%; background: transparent;
+      html:not(.mobile) #sb-foot-tools { height: 1.75rem; padding: 0 0.125rem; gap: 0.125rem; }
+      html:not(.mobile) #sidebar #sb-foot-tools > button { display: grid; place-items: center; flex: none;
+        width: 1.5rem; height: 1.5rem; padding: 0; border: 0; border-radius: var(--well-door-r); background: transparent;
         color: var(--ctp-overlay2); cursor: pointer; }
-      html:not(.mobile) #sidebar #sb-foot > button:hover {
+      html:not(.mobile) #sidebar #sb-foot-tools > button:hover {
         background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
-      html:not(.mobile) #sidebar #sb-foot > #tree-more-btn.active { color: var(--accent); }
+      html:not(.mobile) #sidebar #sb-foot-tools > #tree-more-btn.active { color: var(--accent); }
+      /* The phone lays New and ⋯ out on their own (mobile.css). */
+      html.mobile #sb-foot-tools { display: contents; }
 
       /* Move grips + snap zones. Each pane gets a grip pill at its top-center
          (visible on pane hover); dragging it shows #snap-overlay over the
@@ -3614,7 +3631,7 @@
          Open, it ends the sidebar's top row; closed, it sits right of the
          traffic lights (macOS) or at the window's edge. titlebar.js moves
          settings in beside it, and the group is what slides. -->
-    <div id="sb-lead">
+    <div id="sb-lead" class="tb-cap">
       <button id="files-toggle" title="Hide sidebar (⌘B)" aria-label="Toggle sidebar">
         <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24"
           fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
@@ -3772,10 +3789,12 @@
             <input id="tree-filter-input" type="text" placeholder="Filter files" spellcheck="false" aria-label="Filter files" />
             <button id="tree-filter-x" title="Clear filter (Esc)" aria-label="Clear filter">×</button>
           </div>
+          <div id="sb-foot-tools" class="tb-cap">
           <button id="tree-new-btn" title="New file, folder, BPMN diagram or drawing" aria-label="New file, folder, BPMN diagram or drawing" aria-haspopup="menu"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg></button>
           <!-- Filter / hide-ignored / sort / collapse-all live in here rather
                than as four more icons: they are per-session settings. -->
           <button id="tree-more-btn" class="tree-tool" title="Tree options…" aria-haspopup="menu"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" /></svg></button>
+          </div>
         </div>
         <!-- Git trouble/op banner (src/tree.js setGitBanner): a failed status
              read or an in-progress merge/rebase/cherry-pick. Sits above both

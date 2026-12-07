@@ -722,12 +722,6 @@ function initSidebarLead() {
     ro.observe(lead);
     if (wcl) ro.observe(wcl);
   }
-  // Closed (and not peeking), the group sits in the top bar, so it wears the
-  // crumbs' capsule (.tb-cap); open, it is part of the sidebar's top row.
-  const body = document.body;
-  const group = () => lead.classList.toggle("tb-cap", body.dataset.files !== "on" && body.dataset.peek === undefined);
-  group();
-  new MutationObserver(group).observe(body, { attributes: true, attributeFilter: ["data-files", "data-peek"] });
 }
 
 /// Open the git view in the file sidebar (showing the sidebar if it's shut).
