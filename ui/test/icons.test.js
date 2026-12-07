@@ -28,6 +28,13 @@ test("ui and frontend folders get catppuccin's folder-themes, over upstream's fr
   }
 });
 
+test(".workflows folders get catppuccin's folder-admin", () => {
+  for (const name of [".workflows", ".Workflows"]) {
+    expect(folderIcon(name, false)).toBe(data.iconSvgs.folder_admin);
+    expect(folderIcon(name, true)).toBe(data.iconSvgs.folder_admin_open);
+  }
+});
+
 test("an unrelated folder keeps the default folder icon", () => {
   expect(folderIcon("zzz-unmapped", false)).toBe(data.iconSvgs[data.defaults.folder]);
   expect(folderIcon("zzz-unmapped", true)).toBe(data.iconSvgs[data.defaults.folderExpanded]);
