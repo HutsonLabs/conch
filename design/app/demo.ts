@@ -1,4 +1,4 @@
-// The demo world behind the clickable app (/app/ on docs/mockups/serve.ts): the
+// The demo world behind the clickable app (/app/ on design/serve.ts): the
 // real ui/, in a plain browser, talking to this instead of the Rust backend.
 // It answers the browser transport's WebSocket (ui/src/tauri.js: invoke and
 // listen ride <base>/ws) the way src-tauri/src/web does.
@@ -12,7 +12,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, normalize, relative } from "node:path";
 import { createHash } from "node:crypto";
 
-export const REPO = normalize(join(import.meta.dir, "../../.."));
+export const REPO = normalize(join(import.meta.dir, "../.."));
 
 const STUDIO = { host: "studio", user: "hutson" };
 const BOX = { host: "build-box", user: "dev", port: 2222 };

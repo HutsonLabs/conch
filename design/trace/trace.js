@@ -1,7 +1,7 @@
 /* Click and comment trace for the mockups site and the clickable app. Not part of the app.
  * Ported from Spaces' "design system/tools/trace/trace.js" (itself from qflow-design-system).
- * docs/mockups/serve.ts injects it into every page it serves, answers /__trace, logs each
- * event to docs/mockups/trace/events.jsonl and prints every comment in its terminal.
+ * design/serve.ts injects it into every page it serves, answers /__trace, logs each
+ * event to design/trace/events.jsonl and prints every comment in its terminal.
  *
  * Toggle: the floating "Comment" button (bottom right) or Alt+Shift+T. In a frame (the
  * device views, /view/phone and /view/ipad) the framing page's own button drives it by
@@ -29,7 +29,7 @@
 
   const RESTART =
     script?.dataset.traceHint ||
-    'Serve the site with "bun docs/mockups/serve.ts" (it answers /__trace); a page opened from disk or another server cannot log.';
+    'Serve the site with "bun design/serve.ts" (it answers /__trace); a page opened from disk or another server cannot log.';
   // A section is a landmark, a dialog, or any ancestor with an id (term.hut's regions are
   // id'd: #titlebar, #sidebar, #tree-root, #panels…).
   const SECTION = 'dialog, [role="dialog"], main, nav, header, aside, footer, [role="region"], [id]:not(svg *)';

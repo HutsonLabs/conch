@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Wait for the next comment assigned to the agent with the mockups trace
-# (docs/mockups/trace/trace.js), print it and exit; or exit once the mockups server
-# (docs/mockups/serve.ts) stops. An agent runs this in the background beside the
+# (design/trace/trace.js), print it and exit; or exit once the mockups server
+# (design/serve.ts) stops. An agent runs this in the background beside the
 # server, acts on what it prints (scripts/trace-status.sh <id> working, then done
 # with the commit), and runs it again, so the watch lives exactly as long as the
 # server and the session that started it.
@@ -15,7 +15,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-LOG="${TRACE_LOG:-docs/mockups/trace/events.jsonl}"
+LOG="${TRACE_LOG:-design/trace/events.jsonl}"
 URL="http://${HOST:-127.0.0.1}:${PORT:-4747}/__trace"
 
 up() { curl -sfI -m 2 "$URL" >/dev/null 2>&1; }

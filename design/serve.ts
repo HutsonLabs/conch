@@ -1,8 +1,8 @@
 // The mockups site: the clickable app, an index of every mockup folder, and a
 // click-and-comment trace over all of it.
 //
-//   bun docs/mockups/serve.ts            # http://127.0.0.1:4747
-//   PORT=8080 HOST=0.0.0.0 bun docs/mockups/serve.ts   # e.g. to open it on a phone
+//   bun design/serve.ts            # http://127.0.0.1:4747
+//   PORT=8080 HOST=0.0.0.0 bun design/serve.ts   # e.g. to open it on a phone
 //
 // /app/ is the real app: this working tree's ui/, served as `th web` serves it,
 // its backend the demo world in app/demo.ts (this repo's files read-only, the
@@ -18,7 +18,7 @@
 // with their status. An agent running this server also runs scripts/trace-wait.sh
 // in the background (it exits on each new comment assigned to the agent and once
 // this server stops) and reports progress with scripts/trace-status.sh.
-// Pages reload themselves when ui/ or docs/mockups/ change on disk.
+// Pages reload themselves when ui/ or design/ change on disk.
 import { readdirSync, statSync, readFileSync, existsSync, mkdirSync, appendFileSync, writeFileSync, watch } from "node:fs";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { backend, REPO } from "./app/demo.ts";
@@ -107,7 +107,7 @@ ${apps}
 ${card("/comments", "/comments", "Comments", `${open} open of ${all.length} · /comments`)}
 </div>
 <h2>Mockups</h2>
-<p>Newest first. Each one is a self-contained page in <code>docs/mockups/</code>.</p>
+<p>Newest first. Each one is a self-contained page in <code>design/</code>.</p>
 <div class="grid">
 ${cards}
 </div></main></body></html>`;

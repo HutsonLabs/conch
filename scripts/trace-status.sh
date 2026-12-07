@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Report progress on a mockups trace comment (docs/mockups/trace/trace.js) to the
+# Report progress on a mockups trace comment (design/trace/trace.js) to the
 # mockups server, so the Comments page (/comments) and its terminal show what happened.
 #
 #   scripts/trace-status.sh C3 working "Looking at the sidebar's agent rows"

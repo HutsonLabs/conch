@@ -1,6 +1,7 @@
 // Screenshots of the phone and iPad layouts, taken on mobileFixture.js's fake
 // world in an iPhone-sized page (and an iPad-sized one) — to hold the built
-// thing up against the mockup (docs/mockups/ios/index.html), screen by screen.
+// layouts up for review, screen by screen. (The iOS mockup they were once
+// compared against was removed; it's in git history at 0237796a under design/ios.)
 //
 //   bun ui/e2e/mobileShots.js [outDir]
 //
@@ -10,11 +11,12 @@
 // key row can be seen where it docks. 1x: headless Chromium's WebGL draws no
 // xterm text at 2x.
 import { mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { browserPath, playwright } from "./harness.js";
 import { bootPhone, bootIpad, phoneInsets, STUDIO, BOX, OSC, claudeSession, gitSnapshot } from "./mobileFixture.js";
 
-const OUT = process.argv[2] ?? join(import.meta.dir, "../../docs/mockups/ios/shots");
+const OUT = process.argv[2] ?? join(tmpdir(), "term.hut-mobile-shots");
 const pw = await playwright();
 if (!pw || !browserPath()) {
   console.error("mobileShots: playwright-core or Chromium missing (bun install in ui/e2e)");
