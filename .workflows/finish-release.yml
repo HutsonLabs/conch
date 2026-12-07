@@ -4,7 +4,8 @@
 # step; the shared plumbing is in scripts/ci/). A release.yml rerun checks
 # out the tag, so it can't pick up a fix to the build scripts; the arch job
 # here takes them from main, while publish and testflight build the tag with
-# main's scripts/ci/ and testflight.sh laid over it.
+# main's scripts/ci/, testflight.sh and scripts/lib/signing.sh (which
+# testflight.sh sources) laid over it.
 #
 #   scripts/spaces-dispatch.sh finish-release.yml version=26.11.11 --wait
 #
@@ -77,14 +78,15 @@ jobs:
           ref: main
           fetch-depth: 0
       # The tag's tree, with main's CI scripts over it: a tag cut before
-      # scripts/ci/ (or testflight.sh --step) existed can still be finished.
+      # scripts/ci/ (or testflight.sh --step, or the scripts/lib/signing.sh it
+      # sources) existed can still be finished.
       - name: switch to the tag, keeping main's CI scripts
         env:
           VERSION: ${{ inputs.version }}
         run: |
           MAIN="$(git rev-parse HEAD)"
           git checkout -q "v$VERSION"
-          git checkout -q "$MAIN" -- scripts/ci scripts/testflight.sh
+          git checkout -q "$MAIN" -- scripts/ci scripts/lib/signing.sh scripts/testflight.sh
           git log -1 --format='at %h %s'
       - name: git auth
         env:
@@ -112,14 +114,15 @@ jobs:
           ref: main
           fetch-depth: 0
       # The tag's tree, with main's CI scripts over it: a tag cut before
-      # scripts/ci/ (or testflight.sh --step) existed can still be finished.
+      # scripts/ci/ (or testflight.sh --step, or the scripts/lib/signing.sh it
+      # sources) existed can still be finished.
       - name: switch to the tag, keeping main's CI scripts
         env:
           VERSION: ${{ inputs.version }}
         run: |
           MAIN="$(git rev-parse HEAD)"
           git checkout -q "v$VERSION"
-          git checkout -q "$MAIN" -- scripts/ci scripts/testflight.sh
+          git checkout -q "$MAIN" -- scripts/ci scripts/lib/signing.sh scripts/testflight.sh
           git log -1 --format='at %h %s'
       - name: release .env
         env:
