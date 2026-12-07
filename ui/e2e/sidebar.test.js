@@ -207,9 +207,10 @@ describe.skipIf(!ready)("glass sidebar", () => {
       await ui.page.click("#files-toggle");
       await settle(ui);
       const closed = { cap: await box(ui, "#session-status"), panes: await box(ui, "#panes"), bar: await box(ui, "#titlebar") };
-      // The crumb row stays on the panel's edge; the capsule slides (by
-      // transform, mockup .tbar>.cap:first-child) just past the toggle.
-      expect(closed.panes.left).toBe(8);
+      // The lone panel runs to the window's edge (its gap inside it); the
+      // crumb row keeps --sb-gap, the capsule sliding (by transform, mockup
+      // .tbar>.cap:first-child) just past the toggle.
+      expect(closed.panes.left).toBe(0);
       expect(closed.bar.left).toBe(8);
       const t = await box(ui, "#sb-lead");
       expect(closed.cap.left).toBeGreaterThanOrEqual(t.right);

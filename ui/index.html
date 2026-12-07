@@ -575,7 +575,8 @@
          open sidebar, --sb-gap in from the window with it closed. With the
          sidebar open the crumb capsule's well starts on it, level with the
          panel's edge below; closed, the capsule slides past the toggle
-         (--cap-shift) and the row stays on the edge. */
+         (--cap-shift) and the row stays on the edge. (A lone panel leaves it
+         with the sidebar closed, flush to the window's edge: below.) */
       body { --main-x: calc(var(--sbw-c) + var(--sb-gap)); }
       body:not([data-files="on"]) { --main-x: var(--sb-gap); }
       /* The crumb row: the main column's top 3.25rem, so it starts on the
@@ -2849,7 +2850,12 @@
          (the --panel-glass-ring's colours), its top-left corner rounding at
          --r-panel while the bar is shown; its corners at the window's edges
          stay square. Flush to the window's top (bar hidden) it keeps the
-         sidebar's top rim so the two read as one edge. */
+         sidebar's top rim so the two read as one edge.
+         With the sidebar closed there's nothing at its left to line up with
+         but the window: it runs flush to the window's left edge too, the
+         gap moving inside it (panels.js keeps the text at --chrome-x), so
+         it drops the left hairline and the rounded corner and keeps only the
+         top edge under the bar. A split keeps its gaps on every side. */
       html:not(.mobile) body.panels #panes[data-count="1"] { right: 0; bottom: 0; }
       html:not(.mobile) body.panels[data-topbar="auto"]:not([data-tb-show]) #panes[data-count="1"] { top: 0; }
       html:not(.mobile) body.panels #panes[data-count="1"] .panel { border-radius: var(--r-panel) 0 0 0;
@@ -2857,6 +2863,12 @@
           inset 1px 1px 0 var(--glass-edge); }
       html:not(.mobile) body.panels[data-topbar="auto"]:not([data-tb-show]) #panes[data-count="1"] .panel {
         border-radius: 0; box-shadow: inset 0 1px 0 var(--glass-rim), inset 1px 0 0 var(--glass-edge); }
+      html:not(.mobile) body.panels:not([data-files="on"]) #panes[data-count="1"] { left: 0; }
+      html:not(.mobile) body.panels:not([data-files="on"]) #panes[data-count="1"] .panel { border-radius: 0;
+        box-shadow: inset 0 1px 0 color-mix(in srgb, var(--glass-rim) 60%, transparent),
+          inset 0 1px 0 var(--glass-edge); }
+      html:not(.mobile) body.panels[data-topbar="auto"]:not([data-tb-show]):not([data-files="on"]) #panes[data-count="1"] .panel {
+        box-shadow: inset 0 1px 0 var(--glass-rim); }
       /* The panels sit on the sidebar's and the bar's surface: in the gaps
          round a split's cards (or the start screen's card) and beside a lone
          panel, the glass is the sheet's (body::before), not the bare wall.

@@ -612,10 +612,11 @@ export const relayoutPanels = () => enabled && placeEngines();
 // --- Lining the outer panels up with the window's chrome ---
 // The split layout is the reference: each panel a well --sb-gap in from the
 // window (and the open sidebar), a shell's text 10px inside it. A lone panel
-// keeps the left gap (its edge on the crumb capsule's, index.html --main-x)
-// but runs flush to the window on its other sides, so its content keeps the
-// split's spacing itself there: --sb-gap more on each flush side. And where
-// a panel meets
+// keeps the left gap past the open sidebar (its edge on the crumb capsule's,
+// index.html --main-x) but runs flush to the window on its other sides —
+// its left too with the sidebar closed — so its content keeps the split's
+// spacing itself there: --sb-gap more on each flush side. And where a panel
+// meets
 // the window's own edge, its first line lines up with the window's
 // controls, which share one row with the sidebar's header icons:
 //   - top (the top bar hidden): the first line is centred on that row,
@@ -625,11 +626,10 @@ export const relayoutPanels = () => enabled && placeEngines();
 //     well's in a browser; GNOME's left controls');
 //   - right: mirrored, --chrome-x in from the window's right edge — where
 //     the top bar's last button ends on macOS.
-// The text never comes nearer a panel's edge than --panel-inset — except a
-// lone panel's left, which keeps the place it had when the panel ran flush
-// to the window (--chrome-x, at least --panel-inset in from the window), so
-// the text may sit nearer the panel's edge (4px in a browser), though never
-// nearer than half --panel-inset. With both
+// The text never comes nearer a panel's edge than --panel-inset — on a lone
+// panel's left (flush to the window), never nearer the window than --sb-gap
+// plus half --panel-inset either (GNOME's 8px --chrome-x becomes 12px), where
+// it sat while that panel kept the gap outside it. With both
 // bars hidden there's nothing in the corner to collide with: the traffic
 // lights go out with the bar (topbar.js) and the toggle group fades.
 
@@ -688,8 +688,8 @@ function edgeLayout(fr, base, m, state) {
   const near = (a, c) => Math.abs(a - c) < 1;
   const outer = { l: near(f.left, base.left), r: near(f.right, base.right), t: near(f.top, base.top), b: near(f.bottom, base.bottom) };
   // How far the pane area's outer edges sit in from the window (or the
-  // sidebar): --sb-gap on the left; on the other sides a lone panel's are
-  // flush, a split's --sb-gap in.
+  // sidebar): a lone panel's are flush (bar the left past the open sidebar,
+  // which is never at the window), a split's --sb-gap in.
   const off = state.lone ? 0 : m.gap;
   // A flush side keeps the split's well spacing.
   const ref = state.lone ? m.gap : 0;
@@ -698,7 +698,7 @@ function edgeLayout(fr, base, m, state) {
   const toWindowT = outer.t && !state.bar;
   // Where the text starts, from the frame's edge, on a side at the window.
   const atX = Math.max(m.inset, m.x - off);
-  const atL = state.lone ? Math.max(m.inset / 2, Math.max(m.inset, m.x) - m.gap) : Math.max(m.inset, m.x - m.gap);
+  const atL = state.lone ? Math.max(m.gap + m.inset / 2, m.inset, m.x) : atX;
   const row = m.row - off; // the chrome row's centre, from the frame's top
   const headHidden = fr.head.offsetHeight === 0;
 

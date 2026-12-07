@@ -130,10 +130,10 @@ describe.skipIf(!ready)("layout", () => {
       await ui.page.mouse.move(700, 4);
       expect(await ui.attr("data-tb-show")).toBe("");
       await ui.page.waitForFunction(() => getComputedStyle(document.getElementById("titlebar")).opacity === "1");
-      // Under the bar, in the glass, it draws its own edge and rounds its
-      // top-left corner like a split card.
+      // Under the bar it draws its top edge; the sidebar closed, it runs to
+      // the window's left edge, so that corner stays square.
       expect((await look()).shadow).toContain("inset");
-      expect((await look()).corner).toBe("12px");
+      expect((await look()).corner).toBe("0px");
       // Onto the bar holds it; well clear lets it go after a moment.
       await ui.page.mouse.move(700, 30);
       await sleep(600);
@@ -173,8 +173,8 @@ describe.skipIf(!ready)("layout", () => {
       expect(await corner()).toBe("12px");
       await ui.page.click("#files-toggle");
       expect(await ui.attr("data-files")).toBe("off");
-      // Without the sidebar the left gap stays, and so does the corner.
-      expect(await corner()).toBe("12px");
+      // Without the sidebar it runs to the window's left edge: square.
+      expect(await corner()).toBe("0px");
       expect(await ui.page.evaluate(async () => (await import("/src/settings.js")).getSetting("sidebarPinned"))).toBe(false);
       // What the bar carries switches off one by one.
       await ui.setting({ topbarCrumbs: false, topbarBell: false });
@@ -581,7 +581,7 @@ describe.skipIf(!ready)("layout", () => {
     }
   }, T);
 
-  test("a lone panel's left edge lines up with the crumb capsule's well, on every chrome", async () => {
+  test("a lone panel's left edge lines up with the crumb capsule's well, or the window's with the sidebar closed, on every chrome", async () => {
     for (const init of [MAC, null]) {
       const ui = await boot({ fresh: true, init });
       try {
@@ -613,14 +613,16 @@ describe.skipIf(!ready)("layout", () => {
         expectNear(await panel(), await left("#session-status"), 0.5);
         await hide();
         expectNear(await panel(), sb + 8, 0.5); // the same edge with the bar away
-        // Closed: the same --sb-gap from the window, where the crumb row
-        // starts (the capsule slides on past the toggle).
+        // Closed: nothing at its left but the window, so it runs to the
+        // window's edge, the gap inside it; the crumb row keeps --sb-gap
+        // (the capsule slides on past the toggle).
         await p.evaluate(() => document.getElementById("files-toggle").click());
         await p.waitForFunction(() => document.body.dataset.files !== "on");
         await settle();
-        expectNear(await panel(), 8, 0.5);
+        expect(await panel()).toBe(0);
         await show();
-        expectNear(await panel(), await left("#titlebar"), 0.5);
+        expect(await panel()).toBe(0);
+        expectNear(await left("#titlebar"), 8, 0.5);
         // It runs on to the window's right edge.
         expect(await p.$eval(".panel:not([hidden])", (e) => innerWidth - e.getBoundingClientRect().right)).toBe(0);
         expect(ui.errors).toEqual([]);
