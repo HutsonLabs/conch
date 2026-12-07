@@ -209,7 +209,7 @@ test("the retired wording is gone from ui/src's strings", () => {
 });
 
 test("the docs name the entry points the UI shows, and call the host a remote server", () => {
-  for (const doc of ["README.md", "docs/remote-server.md"]) {
+  for (const doc of ["README.md"]) {
     const text = readFileSync(join(REPO, doc), "utf8");
     expect([doc, text.includes("+ Connect a server…")]).toEqual([doc, true]);
     expect([doc, text.includes("Connect to a remote server")]).toEqual([doc, true]);

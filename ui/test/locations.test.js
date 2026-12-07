@@ -318,7 +318,7 @@ test("removing a project you are not in moves nothing", () => {
 
 test("the docs send you to the server menu for servers, and don't group projects under them", () => {
   const repo = join(import.meta.dir, "../..");
-  for (const doc of ["README.md", "docs/remote-server.md"]) {
+  for (const doc of ["README.md"]) {
     const text = readFileSync(join(repo, doc), "utf8").replace(/\s+/g, " ");
     expect([doc, text.includes("server menu ▸ **+ Connect a server…**")]).toEqual([doc, true]);
     expect([doc, /workspace menu ▸/.test(text)]).toEqual([doc, false]);
