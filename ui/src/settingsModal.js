@@ -206,8 +206,8 @@ export const SECTIONS = [
           hint: "Server › project › branch, and the branch's changes." },
         { key: "topbarBell", type: "toggle", label: "Notifications bell", desktop: true,
           hint: "Off, notifications still pop up; ⌘⇧B opens the list." },
-        { key: "topbarTools", type: "toggle", label: "Search and settings buttons", desktop: true,
-          hint: "⌘O and ⌘, reach them either way." },
+        { key: "topbarTools", type: "toggle", label: "Settings button", desktop: true,
+          hint: "⌘, opens Settings either way." },
       ] },
       { title: "Fonts", fields: [
         { key: "fontUi", type: "font", label: "Interface font",

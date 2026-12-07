@@ -160,9 +160,12 @@ describe.skipIf(!ready)("glass sidebar", () => {
         return { bg: cs.backgroundColor, radius: cs.borderTopLeftRadius, shadow: cs.boxShadow };
       }, sel);
       expect(await capped()).toBe(false);
+      const openW = (await box(ui, "#sb-lead")).width;
       await ui.page.click("#files-toggle");
       await settle(ui);
       expect(await capped()).toBe(true);
+      // Capping keeps the group's width, so --lead-w and the slides hold.
+      expect(near((await box(ui, "#sb-lead")).width, openW)).toBe(true);
       expect(await look("#sb-lead")).toEqual(await look("#session-status"));
       const t = await box(ui, "#sb-lead");
       const cap = await box(ui, "#session-status");
@@ -492,12 +495,12 @@ describe.skipIf(!ready)("glass sidebar", () => {
     }
   }, T);
 
-  test("in the browser too, search and settings join the toggle and the tools capsule is gone", async () => {
+  test("in the browser too, settings joins the toggle (no search button) and the tools capsule is gone", async () => {
     const ui = await boot();
     try {
       const inLead = await ui.page.evaluate(() =>
         [...document.getElementById("sb-lead").children].map((e) => e.id));
-      expect(inLead).toEqual(["files-toggle", "palette-btn", "settings-btn"]);
+      expect(inLead).toEqual(["files-toggle", "settings-btn"]);
       expect(await shown(ui, "#tb-tools")).toBe(false);
       await ui.page.click("#settings-btn");
       await ui.page.waitForSelector(".settings-modal");
@@ -507,13 +510,13 @@ describe.skipIf(!ready)("glass sidebar", () => {
     }
   }, T);
 
-  test("off macOS (html.csd) search and settings join the toggle, with no right-hand tools capsule", async () => {
+  test("off macOS (html.csd) settings joins the toggle, with no right-hand tools capsule", async () => {
     const ui = await boot({ init: CSD });
     try {
       expect(await ui.page.evaluate(() => document.documentElement.classList.contains("csd"))).toBe(true);
       const inLead = await ui.page.evaluate(() =>
         [...document.getElementById("sb-lead").children].map((e) => e.id));
-      expect(inLead).toEqual(["files-toggle", "palette-btn", "settings-btn"]);
+      expect(inLead).toEqual(["files-toggle", "settings-btn"]);
       expect(await shown(ui, "#tb-tools")).toBe(false);
       expect((await box(ui, "#tb-tools")).width).toBe(0);
 
@@ -523,13 +526,11 @@ describe.skipIf(!ready)("glass sidebar", () => {
       expect(lead.right).toBeLessThanOrEqual(sb.right);
       expect(sb.right - lead.right).toBeLessThanOrEqual(16);
       expect(lead.bottom).toBeLessThanOrEqual(44);
-      // One row of three, in order.
+      // One row of two, in order.
       const t = await box(ui, "#files-toggle");
-      const p = await box(ui, "#palette-btn");
       const s = await box(ui, "#settings-btn");
-      expect(t.right).toBeLessThanOrEqual(p.left);
-      expect(p.right).toBeLessThanOrEqual(s.left);
-      expect(near(t.top, p.top) && near(p.top, s.top)).toBe(true);
+      expect(t.right).toBeLessThanOrEqual(s.left);
+      expect(near(t.top, s.top)).toBe(true);
 
       // Closed: the group starts the window's row, the crumbs right after it.
       await ui.page.click("#files-toggle");

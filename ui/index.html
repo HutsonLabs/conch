@@ -593,10 +593,10 @@
          if it had moved, the project crumb ellipsizes before the capsule
          could reach the LSP status or the tools, and only the transform
          animates. --cap-shift is the slide, per platform. */
-      html { --cap-shift: calc(5.25rem + var(--lead-w, 5.5rem) - 0.125rem); }
-      html.mac { --cap-shift: calc(var(--wc-pad) + 63px + var(--lead-w, 5.5rem) - 0.125rem); }
-      html.web, html.fullscreen { --cap-shift: calc(0.75rem + var(--lead-w, 5.5rem)); }
-      html.csd { --cap-shift: calc(var(--wcl-w, 0px) + var(--lead-w, 5.5rem) + 0.625rem); }
+      html { --cap-shift: calc(5.25rem + var(--lead-w, 3.625rem) - 0.125rem); }
+      html.mac { --cap-shift: calc(var(--wc-pad) + 63px + var(--lead-w, 3.625rem) - 0.125rem); }
+      html.web, html.fullscreen { --cap-shift: calc(0.75rem + var(--lead-w, 3.625rem)); }
+      html.csd { --cap-shift: calc(var(--wcl-w, 0px) + var(--lead-w, 3.625rem) + 0.625rem); }
       #session-status { flex: 0 1 auto; min-width: 0; transition: transform 0.34s var(--sb-ease); }
       body:not([data-files="on"]) #session-status { transform: translateX(var(--cap-shift));
         margin-right: var(--cap-shift); }
@@ -616,13 +616,13 @@
       /* The sidebar toggle's two homes, one element sliding between them:
          the top-right of the open sidebar, or — closed — right of the traffic
          lights (macOS), at the window's edge (a browser or a fullscreen
-         window: no lights). Search and settings join it (titlebar.js) and
+         window: no lights). Settings joins it (titlebar.js) and
          the group, --lead-w wide, ends the sidebar's top row when open and
          starts the window's when closed — off macOS (html.csd) after any
          window controls GNOME put on the left (--wcl-w). A peek shows the
          open home. */
       #sb-lead { position: fixed; z-index: 7; top: calc(var(--sb-row) - 0.875rem);
-        left: calc(var(--sbw-c) - var(--lead-w, 5.5rem) - var(--sb-inset)); display: flex; gap: 0.125rem;
+        left: calc(var(--sbw-c) - var(--lead-w, 3.625rem) - var(--sb-inset)); display: flex; gap: 0.125rem;
         -webkit-app-region: no-drag; transition: opacity 0.18s ease; }
       html.sb-anim:not(.sb-dragging) #sb-lead { transition: left 0.34s var(--sb-ease), opacity 0.18s ease; }
       #sb-lead button { -webkit-app-region: no-drag; position: relative; width: 1.75rem; height: 1.75rem;
@@ -632,12 +632,14 @@
       #sb-lead button:hover { background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text); }
       #sb-lead button:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
       #files-toggle svg { width: 1.0625rem; height: 1.0625rem; display: block; }
-      #sb-lead #palette-btn svg, #sb-lead #settings-btn svg { width: 0.9375rem; height: 0.9375rem; }
+      #sb-lead #settings-btn svg { width: 0.9375rem; height: 0.9375rem; }
       /* In the top bar (sidebar closed; titlebar.js adds .tb-cap) the group
          is a capsule like the crumbs': 2rem tall on the same centre, and
-         round 1.625rem buttons like the bell's — the same 5.5rem wide, so
-         --lead-w and the slides don't move. */
-      #sb-lead.tb-cap { margin-top: -0.125rem; }
+         round 1.625rem buttons like the bell's. A 0.125rem inset (not the
+         capsule's 0.1875rem) keeps it the open group's 3.625rem — two
+         1.75rem buttons and their gap — so --lead-w and the slides don't
+         move when it caps. */
+      #sb-lead.tb-cap { margin-top: -0.125rem; padding: 0 0.125rem; }
       #sb-lead.tb-cap button { width: 1.625rem; height: 1.625rem; border-radius: 50%; }
       /* At the window's left edge a right-aligned tooltip would leave it. */
       #sb-lead .hut-tip { right: auto; left: -0.25rem; }
@@ -645,7 +647,7 @@
       html.mac body:not([data-files="on"]):not([data-peek]) #sb-lead { left: calc(var(--wc-pad) + 63px); }
       html.web body:not([data-files="on"]):not([data-peek]) #sb-lead,
       html.fullscreen body:not([data-files="on"]):not([data-peek]) #sb-lead { left: 0.75rem; }
-      html.csd #sb-lead { left: calc(var(--sbw-c) - var(--lead-w, 5.5rem) - 0.625rem); }
+      html.csd #sb-lead { left: calc(var(--sbw-c) - var(--lead-w, 3.625rem) - 0.625rem); }
       html.csd body:not([data-files="on"]):not([data-peek]) #sb-lead { left: calc(0.5rem + var(--wcl-w, 0px)); }
       /* GNOME's left-hand window controls hold the window's top-left corner. */
       html.csd #win-controls-left { position: fixed; z-index: 7; left: 0.5rem; margin: 0;
@@ -663,8 +665,8 @@
       body[data-sb-peek="off"] #sb-edge { display: none !important; }
 
       /* The top bar, unpinned (Settings ▸ Appearance ▸ Layout; topbar.js):
-         the panels take the window's top and the bar — crumbs, bell, search
-         and settings, and the window's controls — waits off screen until
+         the panels take the window's top and the bar — crumbs, bell,
+         settings, and the window's controls — waits off screen until
          the pointer reaches the window's top 10px, then drops in over the
          content and leaves again once the pointer does. The sidebar's
          toggle group goes with it while the sidebar is shut; open (or
@@ -696,7 +698,7 @@
       body[data-tb-crumbs="off"] #session-status,
       body[data-tb-bell="off"] #tb-notify,
       body[data-tb-tools="off"] #tb-tools,
-      body[data-tb-tools="off"] #sb-lead :is(#palette-btn, #settings-btn) { display: none !important; }
+      body[data-tb-tools="off"] #sb-lead #settings-btn { display: none !important; }
       /* One tab in the window (panels.js marks body.solo-tab): its header row
          says nothing the content doesn't, so the panel gives the row up and
          starts at its inset. A second tab — ⌘T, or a file opened — brings
@@ -890,14 +892,14 @@
       #update-btn:hover { background: color-mix(in srgb, var(--accent) 30%, transparent); }
       #update-btn:disabled { cursor: default; opacity: 0.7; }
       #update-btn[hidden] { display: none; }
-      /* Search and settings: round buttons in the right-hand capsule only
-         until titlebar.js moves them in beside the toggle (#sb-lead) — every
+      /* Settings: a round button in the right-hand capsule only until
+         titlebar.js moves it in beside the toggle (#sb-lead) — every
          desktop shell does; the capsule stays hidden so it never flashes. */
       #tb-tools button { -webkit-app-region: no-drag; position: relative; width: 1.625rem;
         height: 1.625rem; padding: 0; border: 0; border-radius: 50%; background: transparent;
         display: grid; place-items: center; color: var(--ctp-overlay2); cursor: pointer; }
       #tb-tools button:hover { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
-      #palette-btn svg, #settings-btn svg { width: 0.9375rem; height: 0.9375rem; display: block; }
+      #settings-btn svg { width: 0.9375rem; height: 0.9375rem; display: block; }
       #tb-tools { display: none; }
       /* Styled tooltip. Right-aligned to its button so it stays on-screen for
          controls near the window edge; pointer-events off so it never eats
@@ -920,8 +922,8 @@
       /* Narrow window. What goes is the crumb row's readout, cheapest
          first. The diff counts leave before the branch name, because "which
          branch" is the question the row answers and "how many lines changed"
-         is already in the git view. Search and settings live with the
-         sidebar toggle (#sb-lead), so they never yield. Sized against
+         is already in the git view. Settings lives with the sidebar
+         toggle (#sb-lead), so it never yields. Sized against
          #titlebar (container-type: inline-size), so the thresholds are the
          main column's width, which the sidebar takes its share of. */
       @container (max-width: 29.375rem) {
@@ -3581,7 +3583,7 @@
     <!-- The sidebar toggle: one element with two homes (docs/mockups/sidebar).
          Open, it ends the sidebar's top row; closed, it sits right of the
          traffic lights (macOS) or at the window's edge. titlebar.js moves
-         search and settings in beside it, and the group is what slides. -->
+         settings in beside it, and the group is what slides. -->
     <div id="sb-lead">
       <button id="files-toggle" title="Hide sidebar (⌘B)" aria-label="Toggle sidebar">
         <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24"
@@ -3660,15 +3662,9 @@
           <span class="hut-tip"><span class="hut-tip-text">Notifications</span> <kbd>⌘⇧B</kbd></span>
         </button>
       </nav>
-      <!-- Search and settings, a capsule of their own (macOS and the
-           browser). Off macOS titlebar.js moves both into #sb-lead. -->
+      <!-- Settings, in a capsule of its own in the markup; on every
+           desktop shell titlebar.js moves it into #sb-lead. -->
       <nav id="tb-tools" class="tb-cap" aria-label="Tools">
-        <button id="palette-btn" aria-label="Search files (Command O)">
-          <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24">
-            <path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0-14 0m18 11l-6-6" />
-          </svg>
-          <span class="hut-tip">Search files <kbd>⌘O</kbd></span>
-        </button>
         <button id="settings-btn" title="Settings (⌘,)" aria-label="Settings">
           <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24">
             <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2">

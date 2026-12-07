@@ -3,7 +3,7 @@
 // Pinned, the bar holds its row above the panels as it always has. Unpinned
 // (a new install's default) the panels take the window's top and the bar
 // waits off screen: the pointer in the window's top EDGE px drops it in over
-// the content — crumbs, bell, search and settings, and the window's controls
+// the content — crumbs, bell, settings, and the window's controls
 // (the macOS traffic lights through `window_buttons`, our own buttons off
 // macOS in CSS) — and it leaves again a moment after the pointer moves off
 // it. An open titlebar menu or keyboard focus inside the bar holds it out.

@@ -777,7 +777,7 @@ html.ipad #sidebar { padding-left: var(--m-sal); padding-bottom: var(--m-sab); b
 /* No traffic lights to clear: closed, the toggle group starts at the window's
    edge, as in a browser. */
 html.ipad body:not([data-files="on"]):not([data-peek]) #sb-lead { left: calc(0.75rem + var(--m-sal)); }
-html.ipad { --cap-shift: calc(0.75rem + var(--m-sal) + var(--lead-w, 5.5rem)); }
+html.ipad { --cap-shift: calc(0.75rem + var(--m-sal) + var(--lead-w, 3.625rem)); }
 
 /* Windowed, around the system's window controls (ipadShell.js measures them
    into --wc-cy, their centre's y, and --wc-right, their right edge; mockup
@@ -792,7 +792,7 @@ html.ipad[data-wc] {
   --sb-row: var(--wc-cy);
   --titlebar-h: max(calc(2 * var(--wc-cy)), 2.25rem);
   --wc-pad: max(var(--sb-gap), calc(var(--wc-cy) - 7px));
-  --cap-shift: calc(var(--wc-right) + 0.5rem + var(--lead-w, 5.5rem));
+  --cap-shift: calc(var(--wc-right) + 0.5rem + var(--lead-w, 3.625rem));
 }
 html.ipad[data-wc] #sidebar #sb-top { height: calc(var(--titlebar-h) - 0.5rem); }
 html.ipad[data-wc] body:not([data-files="on"]):not([data-peek]) #sb-lead { left: calc(var(--wc-right) + 0.5rem); }

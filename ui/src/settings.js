@@ -70,7 +70,7 @@ export const DEFAULTS = {
   // Hide the panel's tab row while the window holds a single tab.
   tabsHideSingle: true,
   // What the top bar carries: the location crumbs (server › project ›
-  // branch), the notifications bell, and the search and settings buttons.
+  // branch), the notifications bell, and the settings button.
   topbarCrumbs: true,
   topbarBell: true,
   topbarTools: true,

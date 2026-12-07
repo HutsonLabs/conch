@@ -19,7 +19,6 @@ import { aheadBehind } from "./gitSnapshot.js";
 import { div, el, mkBtn, tildify } from "./dom.js";
 import { toast, confirmDialog, choiceDialog } from "./toast.js";
 import { showMenu } from "./menu.js";
-import { openQuickOpen } from "./quickopen.js";
 import { activeTermId, activeOsc7 } from "./terminals.js";
 import { initDesktopChrome } from "./desktopChrome.js";
 import { projectIcon, iconsReady } from "./icons.js";
@@ -35,7 +34,6 @@ const statsBtn = () => document.getElementById("status-stats");
 const branchEl = () => document.getElementById("status-branch");
 const abEl = () => document.getElementById("status-ab");
 const diffEl = () => document.getElementById("status-diff");
-const paletteBtn = () => document.getElementById("palette-btn");
 const pathMenu = () => document.getElementById("path-menu");
 const serverMenu = () => document.getElementById("server-menu");
 const branchMenu = () => document.getElementById("branch-menu");
@@ -703,16 +701,16 @@ function initWindowControls() {
 /// The toggle group's two homes are computed in CSS from the group's width
 /// (--lead-w) and, off macOS, from the width of any window controls GNOME put
 /// on the left (--wcl-w): measured here, and again whenever either changes
-/// (a button layout change, fullscreen hiding the controls, UI scale). Search
-/// and settings leave the right-hand capsule and join the toggle on every
-/// desktop shell (macOS, iPad, Linux, the browser) — the real buttons, so
-/// their handlers and tooltips come along. The phone has its own chrome.
+/// (a button layout change, fullscreen hiding the controls, UI scale).
+/// Settings leaves the right-hand capsule and joins the toggle on every
+/// desktop shell (macOS, iPad, Linux, the browser) — the real button, so
+/// its handler and tooltip come along. The phone has its own chrome.
 function initSidebarLead() {
   const root = document.documentElement;
   const lead = document.getElementById("sb-lead");
   const wcl = document.getElementById("win-controls-left");
   if (!lead || root.classList.contains("mobile")) return;
-  lead.append(paletteBtn(), document.getElementById("settings-btn"));
+  lead.append(document.getElementById("settings-btn"));
   const measure = () => {
     root.style.setProperty("--lead-w", `${lead.offsetWidth}px`);
     const w = wcl?.offsetWidth ?? 0;
@@ -777,12 +775,6 @@ export function initTitlebar() {
   gitBtn().addEventListener("click", (e) => {
     e.stopPropagation();
     openBranchMenu();
-  });
-  // Same entry point ⌘O uses (main.js hands initKeys this very function), so
-  // the button and the shortcut can't drift apart.
-  paletteBtn().addEventListener("click", (e) => {
-    e.stopPropagation();
-    openQuickOpen();
   });
   // "+ Add folder" opens the OS picker; get the menu out of its way. Chip
   // clicks close via the anchor-change listener below (delete buttons
