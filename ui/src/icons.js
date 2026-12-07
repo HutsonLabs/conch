@@ -43,6 +43,9 @@ const EXTRA_EXT = {
 /// reason as EXTRA_EXT for living here. (package/packages are upstream's.)
 const EXTRA_FOLDER = {
   packaging: ["folder_packages", "folder_packages_open"],
+  flatpak: ["folder_linux", "folder_linux_open"],
+  flatpack: ["folder_linux", "folder_linux_open"],
+  flathub: ["folder_linux", "folder_linux_open"],
 };
 
 function svg(name, fallback) {

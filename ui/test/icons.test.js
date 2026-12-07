@@ -14,6 +14,13 @@ test("package, packaging and packages folders get catppuccin's folder-packages",
   }
 });
 
+test("flatpak, flatpack and flathub folders get catppuccin's folder-linux", () => {
+  for (const name of ["flatpak", "flatpack", "flathub", "Flatpak"]) {
+    expect(folderIcon(name, false)).toBe(data.iconSvgs.folder_linux);
+    expect(folderIcon(name, true)).toBe(data.iconSvgs.folder_linux_open);
+  }
+});
+
 test("an unrelated folder keeps the default folder icon", () => {
   expect(folderIcon("zzz-unmapped", false)).toBe(data.iconSvgs[data.defaults.folder]);
   expect(folderIcon("zzz-unmapped", true)).toBe(data.iconSvgs[data.defaults.folderExpanded]);
