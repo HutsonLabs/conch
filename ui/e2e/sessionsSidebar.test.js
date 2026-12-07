@@ -188,6 +188,40 @@ describe.skipIf(!ready)("sessions in the sidebar", () => {
     }
   }, T);
 
+  test("the selected segment is a solid raised thumb, not glass, apart from the well in dark and light", async () => {
+    const ui = await boot();
+    try {
+      const look = () => ui.page.evaluate(() => {
+        const tabs = document.getElementById("tree-tabs");
+        const t = getComputedStyle(tabs, "::before");
+        const color = (id) => getComputedStyle(document.getElementById(id)).color;
+        return { thumb: t.backgroundColor, filter: t.backdropFilter, shadow: t.boxShadow,
+          well: getComputedStyle(tabs).backgroundColor, active: color("files-view"), idle: color("git-toggle") };
+      });
+      for (const light of [false, true]) {
+        if (light) {
+          await ui.page.evaluate(async () => {
+            const m = await import("/src/themes.js");
+            m.applyTheme(m.fromSource(m.fromGogh(["Catppuccin Latte", "l", "", "eff1f5", "4c4f69", "dc8a78",
+              "5c5f77", "d20f39", "40a02b", "df8e1d", "1e66f5", "ea76cb", "179299", "acb0be",
+              "6c6f85", "d20f39", "40a02b", "df8e1d", "1e66f5", "ea76cb", "179299", "bcc0cc"])));
+          });
+        }
+        const s = await look();
+        expect(s.filter).toBe("none");
+        // Solid: no alpha channel on the fill (the old thumb was --bg at 70%).
+        expect(s.thumb).not.toMatch(/rgba|\/\s*0?\.\d|transparent/);
+        expect(s.thumb).not.toBe(s.well);
+        expect(s.shadow).not.toBe("none");
+        // The selected segment's icon at full text, the others muted.
+        expect(s.active).not.toBe(s.idle);
+      }
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("cards: the waiting one first with its ask; selecting switches the panel and the capsule", async () => {
     const ui = await boot();
     try {
