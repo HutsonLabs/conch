@@ -286,13 +286,15 @@ describe.skipIf(!ready)("layout", () => {
       await ui.page.waitForSelector("body[data-topbar='auto']");
       expect(await ui.page.evaluate(async () => (await import("/src/settings.js")).getSetting("topbarPinned"))).toBe(false);
       await ui.page.waitForFunction(() => /Top bar hidden/.test(document.getElementById("toasts")?.textContent ?? ""));
-      // Under the pointer it stays out, flipped to pin; off it, it goes.
-      await sleep(700);
-      expect(await ui.attr("data-tb-show")).toBe("");
+      // It goes at once, even from under the pointer, flipped to pin; and
+      // the top edge can't bring it back until the pointer leaves the bar.
+      expect(await ui.attr("data-tb-show")).toBe(null);
       expect((await pin()).dir).toBe("down");
-      await ui.page.mouse.move(p.x, 400, { steps: 4 });
-      await ui.page.waitForFunction(() => !document.body.hasAttribute("data-tb-show"));
+      await ui.page.mouse.move(p.x, 2, { steps: 4 });
+      await sleep(300);
+      expect(await ui.attr("data-tb-show")).toBe(null);
       await ui.page.waitForFunction(() => getComputedStyle(document.getElementById("titlebar")).opacity === "0");
+      await ui.page.mouse.move(p.x, 400, { steps: 4 });
 
       // Revealed: a down chevron that pins it.
       await ui.page.mouse.move(700, 4);

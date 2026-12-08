@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { revealAction, layoutAttrs, pinButton, lightsFor, LIGHTS_ROW, EDGE } from "../src/topbar.js";
+import { revealAction, unpinHolds, layoutAttrs, pinButton, lightsFor, LIGHTS_ROW, EDGE } from "../src/topbar.js";
 
 test("the window's top edge brings the bar in; it stays while the pointer is on it", () => {
   const base = { overKeep: false, barBottom: 56 };
@@ -10,6 +10,21 @@ test("the window's top edge brings the bar in; it stays while the pointer is on 
   expect(revealAction({ ...base, y: 200, shown: true })).toBe("hide");
   // A menu hanging below the bar holds it.
   expect(revealAction({ ...base, y: 300, shown: true, overKeep: true })).toBe("keep");
+});
+
+test("unpinned under the pointer, the bar goes at once and the top edge can't bring it back until the pointer leaves", () => {
+  const base = { overKeep: false, barBottom: 56, shown: false, suppressed: true };
+  // Still on the bar's row — the chevron, or up at the window's very top: it stays gone.
+  expect(revealAction({ ...base, y: 26 })).toBe("keep");
+  expect(revealAction({ ...base, y: 0 })).toBe("keep");
+  expect(revealAction({ ...base, y: EDGE })).toBe("keep");
+  // The hold lasts while the pointer is in the bar's zone, and ends once it's out of it (or out of the window).
+  expect(unpinHolds({ y: 26 }, 56)).toBe(true);
+  expect(unpinHolds({ y: 0 }, 56)).toBe(true);
+  expect(unpinHolds({ y: 57 }, 56)).toBe(false);
+  expect(unpinHolds(null, 56)).toBe(false);
+  // Released: the top edge works as ever.
+  expect(revealAction({ ...base, suppressed: false, y: 0 })).toBe("show");
 });
 
 test("the layout settings paint as body attributes", () => {

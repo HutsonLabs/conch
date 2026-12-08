@@ -7,6 +7,9 @@
 // (the macOS traffic lights through `window_buttons`, our own buttons off
 // macOS in CSS) — and it leaves again a moment after the pointer moves off
 // it. An open titlebar menu or keyboard focus inside the bar holds it out.
+// Unpinning (the chevron, ⌥⌘B) takes the bar away at once, even from under
+// the pointer, and the top edge can't bring it back until the pointer has
+// left the bar's zone.
 // A chevron at the bar's right pins it (down) or unpins it (up), by ⌥⌘B's
 // path; a double-click on the bar is the window's — zoom, maximize — in
 // every state.
@@ -25,12 +28,20 @@ const KEEP = "#titlebar, #sb-lead, #win-controls-left, .title-menu, #toasts";
 
 /// Whether a pointer at `y` (with `target` under it) should bring the bar in
 /// (`"show"`), keep it as it is (`"keep"`) or let it go (`"hide"`), given
-/// whether it's showing and how tall the bar is. Pure, for tests.
-export function revealAction({ y, overKeep, shown, barBottom }) {
-  if (y <= EDGE) return "show";
+/// whether it's showing and how tall the bar is. `suppressed`: just unpinned
+/// under the pointer, so the top edge doesn't bring it in. Pure, for tests.
+export function revealAction({ y, overKeep, shown, barBottom, suppressed = false }) {
+  if (y <= EDGE && !suppressed) return "show";
   if (!shown) return "keep";
   if (overKeep || y <= barBottom) return "keep";
   return "hide";
+}
+
+/// Whether an unpin's hold on the reveal still stands: the pointer (`p`,
+/// null once out of the window) still in the zone the bar held, down to
+/// `zoneBottom`. Pure, for tests.
+export function unpinHolds(p, zoneBottom) {
+  return !!p && p.y <= zoneBottom;
 }
 
 /// The pin button's face for the bar pinned or not, with the chord that does
@@ -115,10 +126,13 @@ export function initTopbar() {
   // rests on the bar must not take the bar from under it. null once it has
   // left the window.
   let last = null;
+  // Just unpinned under the pointer: the bottom of the zone the bar held,
+  // which the pointer must leave before the top edge brings the bar back.
+  // null with no hold.
+  let hold = null;
+  const zoneBottom = () => (bar?.getBoundingClientRect().bottom ?? 0) + 4;
   const actionAt = (p) =>
-    p
-      ? revealAction({ ...p, shown: shown(), barBottom: (bar?.getBoundingClientRect().bottom ?? 0) + 4 })
-      : "hide";
+    p ? revealAction({ ...p, shown: shown(), barBottom: zoneBottom(), suppressed: hold !== null }) : "hide";
   const hideSoon = () => {
     if (timer || !shown()) return;
     timer = setTimeout(() => {
@@ -152,14 +166,17 @@ export function initTopbar() {
       return;
     }
     keysMod.toggleTopbar();
-    // Unpinned under the pointer: the bar stays out while the pointer's on
-    // it and goes as it leaves, as a revealed bar does. The button lets go
-    // of focus, which would otherwise hold the bar out.
+    // Unpinned under the pointer, the bar is already gone (apply's hold);
+    // the button lets go of focus, which would otherwise hold it out.
     pin.blur();
-    if (auto()) reveal(true);
   });
 
   const apply = () => {
+    // Unpinning goes at once, whoever did it (the chevron, ⌥⌘B, Settings):
+    // measured while still pinned, a pointer on the bar's row holds the
+    // reveal off until it leaves.
+    const wasPinned = body.dataset.topbar === "pinned";
+    const zone = wasPinned ? zoneBottom() : 0;
     const a = layoutAttrs({
       topbarPinned: getSetting("topbarPinned"),
       topbarCrumbs: getSetting("topbarCrumbs"),
@@ -176,7 +193,13 @@ export function initTopbar() {
     body.dataset.tbLsp = a.tbLsp;
     body.dataset.tabsSingle = a.tabsSingle;
     body.dataset.sbPeek = a.sbPeek;
-    if (!auto()) reveal(false);
+    if (!auto()) {
+      hold = null;
+      reveal(false);
+    } else if (wasPinned) {
+      reveal(false);
+      hold = unpinHolds(last, zone) ? zone : null;
+    }
     paintPin();
     syncLights();
     // The panels gained or gave up the bar's row.
@@ -193,6 +216,7 @@ export function initTopbar() {
     "pointermove",
     (e) => {
       last = { y: e.clientY, overKeep: !!e.target?.closest?.(KEEP) };
+      if (hold !== null && !unpinHolds(last, hold)) hold = null;
       if (!auto()) return;
       const act = actionAt(last);
       if (act === "show") reveal(true);
@@ -208,6 +232,7 @@ export function initTopbar() {
   // Out of the window: let it go (a menu or focus in the bar still holds it).
   document.documentElement.addEventListener("mouseleave", () => {
     last = null;
+    hold = null;
     if (auto()) hideSoon();
   });
   // A menu closing, or focus leaving the bar, ends a hold.
