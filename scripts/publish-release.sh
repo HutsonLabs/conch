@@ -4,6 +4,9 @@
 # on Spaces (spaces.hutson.cloud/HutsonLabs/term.hut), the release of record.
 # Run after the release commit is tagged and pushed (see .claude/skills/release):
 # the release attaches to tag v<version>, which must already exist on origin.
+# On the mirror the script makes the tag itself (at the mirror's default-branch
+# head; it shares no history with the source) before the release, and
+# publishes the release only once every asset is up — never leaving a draft.
 #
 # Everything users fetch — the updater tarball, the dmg, the deb, and the
 # hut-server binaries remote hosts download — lives on the releases repo, not
@@ -163,13 +166,42 @@ jq -n \
 # HUT_SKIP_LINUX publish, any already on the release).
 "$ROOT/scripts/latest-json-linux.sh" "$VERSION" "$LATEST" "$ROOT/releases"
 
+# The tag first, made explicitly. Left to the release create, a tag GitHub
+# can't cut (a token without Contents: write) silently becomes an untagged
+# draft, which the Worker never serves: 26.12.7 and 26.12.8 shipped that way.
+# The mirror has no matching commit history, so the tag goes on its
+# default-branch head — only the assets matter.
+if curl -sf "${GH_AUTH[@]}" "$GH_API/git/ref/tags/$TAG" >/dev/null; then
+  echo "==> tag $TAG exists on $GH_REPO"
+else
+  GH_BRANCH="$(curl -sf "${GH_AUTH[@]}" "$GH_API" | jq -r '.default_branch // empty')"
+  [[ -n "$GH_BRANCH" ]] || { echo "can't read $GH_REPO (bad GITHUB_TOKEN?)" >&2; exit 1; }
+  GH_HEAD="$(curl -sf "${GH_AUTH[@]}" "$GH_API/git/ref/heads/$GH_BRANCH" | jq -r '.object.sha // empty')"
+  [[ -n "$GH_HEAD" ]] || { echo "can't read $GH_REPO's $GH_BRANCH head" >&2; exit 1; }
+  # No -f: on failure the response body says why.
+  GH_RESP="$(curl -s -w '\n%{http_code}' "${GH_AUTH[@]}" -H 'Content-Type: application/json' \
+    -d "$(jq -n --arg ref "refs/tags/$TAG" --arg sha "$GH_HEAD" '{ref: $ref, sha: $sha}')" \
+    "$GH_API/git/refs")"
+  GH_CODE="$(tail -n 1 <<<"$GH_RESP")"
+  if [[ "$GH_CODE" != 201 ]]; then
+    echo "creating tag $TAG on $GH_REPO failed (HTTP $GH_CODE):" >&2
+    sed '$d' <<<"$GH_RESP" >&2
+    echo "hint: GITHUB_TOKEN (CI: secrets.RELEASES_TOKEN) needs Contents: read & write on $GH_REPO" >&2
+    exit 1
+  fi
+  echo "==> created tag $TAG on $GH_REPO at $GH_BRANCH ($GH_HEAD)"
+fi
+
 # Get-or-create, so a re-run (or the release workflow's publish job) reuses it.
-GH_REL_ID="$(curl -s "${GH_AUTH[@]}" "$GH_API/releases/tags/$TAG" | jq -r '.id // empty')"
+# Looked up in the release list, not /releases/tags/$TAG: that skips drafts,
+# so a release left as a draft would get a duplicate on every re-run.
+GH_REL_ID="$(curl -sf "${GH_AUTH[@]}" "$GH_API/releases?per_page=100" \
+  | jq -r --arg t "$TAG" '[.[] | select(.tag_name == $t)] | sort_by(.created_at) | last | .id // empty')"
 if [[ -z "$GH_REL_ID" ]]; then
-  # The stub repo has no matching commit history; GitHub cuts the tag at the
-  # default-branch head, which is fine — only the assets matter.
   GH_REL_ID="$(curl -sf "${GH_AUTH[@]}" -H 'Content-Type: application/json' \
-    -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\"}" "$GH_API/releases" | jq -r .id)"
+    -d "$(jq -n --arg t "$TAG" '{tag_name: $t, name: $t, draft: false}')" \
+    "$GH_API/releases" | jq -r '.id // empty')"
+  [[ -n "$GH_REL_ID" ]] || { echo "creating release $TAG on $GH_REPO failed" >&2; exit 1; }
   echo "==> created release $TAG (id $GH_REL_ID)"
 else
   echo "==> release $TAG exists (id $GH_REL_ID)"
@@ -220,7 +252,20 @@ for f in "${ASSETS[@]}" "$LATEST"; do
     "https://uploads.github.com/repos/$GH_REPO/releases/$GH_REL_ID/assets?name=$NAME" \
     | jq -r '"==> github: uploaded \(.name) (\(.size) bytes)"'
 done
-echo "==> https://github.com/$GH_REPO/releases/tag/$TAG"
+
+# Publish last, once latest.json is up: the Worker serves the latest published
+# release, so a draft (or a release on the wrong tag) is invisible to the
+# updater. Re-asserting the tag repairs a draft an earlier run left untagged.
+GH_REL="$(curl -s "${GH_AUTH[@]}" -X PATCH -H 'Content-Type: application/json' \
+  -d "$(jq -n --arg t "$TAG" '{tag_name: $t, draft: false, make_latest: "true"}')" \
+  "$GH_API/releases/$GH_REL_ID")"
+GH_URL="$(jq -r 'if .draft == false then .html_url // empty else empty end' <<<"$GH_REL" 2>/dev/null || true)"
+if [[ "$GH_URL" != */tag/"$TAG" ]]; then
+  echo "publishing release $TAG (id $GH_REL_ID) on $GH_REPO failed — it is not live:" >&2
+  printf '%s\n' "$GH_REL" >&2
+  exit 1
+fi
+echo "==> published $GH_URL"
 
 # --- Spaces: the release of record ------------------------------------------
 # Next to the source, with the same assets and notes. Nothing serves from it;
