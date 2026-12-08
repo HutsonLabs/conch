@@ -93,6 +93,26 @@ const state = (ui) =>
 
 const near = (a, b, tol = 1) => Math.abs(a - b) <= tol;
 
+/// The open sidebar's visible gap to the panels: its glass edge doesn't read,
+/// so the gap is from where its rounded boxes stop (the switcher, the toggle
+/// group, the filter bar, all on one right inset) to the panels' left edge —
+/// the same 8px as the crumbs' bottom to the panels' top. The resize gutter
+/// covers exactly that gap.
+async function expectEvenGap(ui) {
+  const panes = await box(ui, "#panes");
+  const tabs = await box(ui, "#tree-tabs");
+  const crumb = await box(ui, "#session-status");
+  const sb = await box(ui, "#sidebar");
+  expect(near((await box(ui, "#sb-lead")).right, tabs.right)).toBe(true);
+  expect(near((await box(ui, "#sb-foot-tools")).right, tabs.right)).toBe(true);
+  expect(tabs.right).toBeLessThan(sb.right);
+  expect(near(panes.left - tabs.right, 8)).toBe(true);
+  expect(near(panes.top - crumb.bottom, panes.left - tabs.right)).toBe(true);
+  const g = await box(ui, "#sidebar-gutter");
+  expect(near(g.left, tabs.right)).toBe(true);
+  expect(near(g.right, panes.left)).toBe(true);
+}
+
 /// The toggle group (toggle, bell, settings) in its open home: on the
 /// sidebar's top row, at its right end.
 async function expectOpenHome(ui) {
@@ -198,10 +218,10 @@ describe.skipIf(!ready)("glass sidebar", () => {
     const ui = await boot();
     try {
       const open = { cap: await box(ui, "#session-status"), panes: await box(ui, "#panes"), bar: await box(ui, "#titlebar") };
-      // One panel keeps the 8px gap past the sidebar, and the crumb row
-      // starts on its edge.
+      // One panel keeps the 8px gap past the sidebar's boxes, and the crumb
+      // row starts on its edge.
       expect(near(open.cap.left, open.bar.left)).toBe(true);
-      expect(near(open.panes.left, (await box(ui, "#sidebar")).right + 8)).toBe(true);
+      await expectEvenGap(ui);
       expect(near(open.bar.left, open.panes.left)).toBe(true);
 
       await ui.page.click("#files-toggle");
@@ -325,7 +345,7 @@ describe.skipIf(!ready)("glass sidebar", () => {
       await settle(ui);
       expect(await state(ui)).toMatchObject({ files: "on", peek: false });
       expect(await shown(ui, "#sidebar")).toBe(true);
-      expect(near((await box(ui, "#panes")).left, (await box(ui, "#sidebar")).right + 8)).toBe(true);
+      await expectEvenGap(ui);
 
       // Pinned, leaving no longer hides it.
       await ui.page.mouse.move(800, 400, { steps: 4 });
@@ -369,7 +389,8 @@ describe.skipIf(!ready)("glass sidebar", () => {
       };
       await drag(g.left + g.width / 2, 330);
       expect(near(await width(), 330)).toBe(true);
-      expect(near((await box(ui, "#panes")).left, (await width()) + 8)).toBe(true); // the main column follows
+      expect(near((await box(ui, "#panes")).left, (await width()) + 4)).toBe(true); // the main column follows
+      await expectEvenGap(ui);
       expect(near((await box(ui, "#session-status")).left, (await box(ui, "#panes")).left)).toBe(true);
       await expectOpenHome(ui);
 

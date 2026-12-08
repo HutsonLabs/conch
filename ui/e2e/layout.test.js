@@ -370,7 +370,9 @@ describe.skipIf(!ready)("layout", () => {
       const GAP = 8; // the split's wells, --sb-gap; a shell's text sits 10px in
       const settle = () => sleep(450);
       const cellH = () => p.evaluate(() => +document.getElementById("terminal-stack").dataset.cellH);
-      const sidebarRight = () => p.$eval("#sidebar", (e) => e.getBoundingClientRect().right);
+      // Where the sidebar's boxes stop (--sb-inset-r, 4px inside its edge): the
+      // panels keep --sb-gap past them.
+      const sidebarRight = () => p.$eval("#sidebar", (e) => e.getBoundingClientRect().right - 4);
       await p.waitForFunction(() => +document.getElementById("terminal-stack").dataset.cellH > 0);
       await settle();
 
@@ -710,10 +712,11 @@ describe.skipIf(!ready)("layout", () => {
           await settle();
         };
         // The sidebar open: pinned, dropped in and hidden, the panel's left
-        // edge is the capsule's well's, --sb-gap past the sidebar.
+        // edge is the capsule's well's, --sb-gap past the sidebar's boxes
+        // (--sb-inset-r, 4px inside its edge).
         await ui.setting({ sidebarPinned: true, topbarPinned: true });
         await settle();
-        const sb = await p.$eval("#sidebar", (e) => e.getBoundingClientRect().right);
+        const sb = await p.$eval("#sidebar", (e) => e.getBoundingClientRect().right - 4);
         expectNear(await panel(), await left("#session-status"), 0.5);
         expectNear(await panel(), sb + 8, 0.5);
         await ui.setting({ topbarPinned: false });
