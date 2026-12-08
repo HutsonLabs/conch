@@ -58,7 +58,7 @@ async function boot({ conn = BOX } = {}) {
     });
   });
   ui.page.setDefaultTimeout(5000);
-  await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+  await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
   const termId = () => ui.backend.callsOf("pty_spawn")[0].termId;
   ui.setScan = (text) => { scan = text; };
   ui.out = (s) => ui.backend.emit(`pty://output/${termId()}`, { gen: 1, bytes: enc(s) });
@@ -102,7 +102,7 @@ describe.skipIf(!ready)("remote ports", () => {
       expect(ui.backend.callsOf("plugin:opener|open_url")[0].url).toBe("http://localhost:5174/src/App.tsx");
 
       // The panel, from the command palette.
-      await ui.page.click(".term-split");
+      await ui.page.click(".term-shell");
       await ui.page.keyboard.press("Meta+Shift+P");
       await ui.page.keyboard.type("ports");
       await ui.page.keyboard.press("Enter");
@@ -224,7 +224,7 @@ describe.skipIf(!ready)("remote ports", () => {
     const ui = await boot({ conn: null });
     try {
       ui.out("ready on http://localhost:3000\r\n");
-      await ui.page.click(".term-split");
+      await ui.page.click(".term-shell");
       await ui.page.keyboard.press("Enter");
       await new Promise((r) => setTimeout(r, 3500)); // past one SCAN_MS tick
       expect(ui.backend.callsOf("ports_scan")).toEqual([]);

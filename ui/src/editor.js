@@ -2060,10 +2060,10 @@ async function loadPreview(tab) {
         transcript: (live) => inGroup(g, () => {
           if (tok === previewToken && core.activeTab === tab) transcriptLive = { tab, ...live };
         }),
-        // "Branch in split": a new claude in a new split (claudeBranchUi.js,
-        // loaded on first click — this module stays clear of the terminals').
-        // The split opens on the machine the terminals are on, which has to
-        // be the one the log (and so the session) is on.
+        // "Branch in new tab": a new claude in a new terminal tab
+        // (claudeBranchUi.js, loaded on first click — this module stays clear
+        // of the terminals'). The tab opens on the machine the terminals are
+        // on, which has to be the one the log (and so the session) is on.
         branch: (b) => {
           const host = (c) => (c ? connKey(c) : "");
           if (host(conn) !== host(activeConn())) {

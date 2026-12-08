@@ -40,7 +40,7 @@ async function boot() {
     });
   });
   ui.page.setDefaultTimeout(5000);
-  await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+  await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
   ui.backend.emit("git://status", { root: ROOT, snapshot: { branch: "main", entries: [] } });
   await ui.page.evaluate(async (p) => {
     await (await import("/src/editor.js")).openInEditor(p);

@@ -1,8 +1,8 @@
 // Branch a Claude Code session: explore an alternative without losing the
 // original thread. Pure (ui/test/claudeBranch.test.js); the wiring is the
-// transcript header's "Branch in split" (editor.js) and the ⌘⇧P row for a
+// transcript header's "Branch in new tab" (editor.js) and the ⌘⇧P row for a
 // terminal running claude (keys.js), both through terminals.js
-// runInNewSplit / runInNewTab.
+// runInNewTab.
 //
 // A branch is a NEW process — `claude --resume <id> --fork-session`, which
 // copies the session's history under a new session id (the flags as
@@ -13,7 +13,7 @@
 import { shq } from "./shq.js";
 import { sessionIdOf } from "./claudeLog.js";
 
-export const BRANCH_LABEL = "Branch in split";
+export const BRANCH_LABEL = "Branch in new tab";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -34,20 +34,11 @@ export function branchCommand({ sessionId, cwd } = {}) {
   return { ok: true, argv, text: `cd ${shq(dir)} && ${argv.join(" ")}` };
 }
 
-/// Where a branch goes: `want` ("split", the default, or "tab") — a split
-/// needs a terminal tab to split, so without one it is a new tab; null when
-/// the shell budget is spent (`full`).
-export function branchTarget(want = "split", { hasTab = false, full = false } = {}) {
-  if (full) return null;
-  if (want === "tab") return "tab";
-  return hasTab ? "split" : "tab";
-}
-
 /// A transcript's branch: the session named by the log's file (a subagent's
 /// log names none) and the directory its records say it ran in.
 export const branchSpecOfLog = (path, log) => ({ sessionId: sessionIdOf(path), cwd: log?.cwd ?? null });
 
-/// The transcript header's "Branch in split" (a viewActions.js text
+/// The transcript header's "Branch in new tab" (a viewActions.js text
 /// button): `run(command)` with branchCommand's result when there is one,
 /// else dimmed, its tooltip the reason.
 export function branchAction(spec, run) {
@@ -55,7 +46,7 @@ export function branchAction(spec, run) {
   return {
     id: "claude-branch",
     label: BRANCH_LABEL,
-    title: b.ok ? `Start a new Claude session from this one, in a split: ${b.text}` : b.why,
+    title: b.ok ? `Start a new Claude session from this one, in a new tab: ${b.text}` : b.why,
     disabled: !b.ok,
     run: () => {
       if (b.ok) run(b);

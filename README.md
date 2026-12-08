@@ -7,7 +7,9 @@ app, on this machine or any host you use.
 ## Agents
 
 Shells, files and agents share a panel's tab row; ⌘1…9 jump to the focused
-panel's tabs. The terminal session stays alive in every view.
+panel's tabs. A terminal tab is one shell: ⌘D opens a new panel to the right
+and ⌘⇧D one below, each with a fresh shell, and the dividers between panels
+drag. The terminal session stays alive in every view.
 
 An agent here is a long-running process in a directory doing work on a repo. It
 is `claude` by default, and nothing past the default assumes so: the runtime is

@@ -1,7 +1,7 @@
-// One remote project's copy of the host's layout (#58; the document and its
-// ops are hostLayout.js's, the host's side hut_core::layout). terminals.js
-// builds the workspace's tabs from `view()` and hears every change through
-// `onView`; this keeps the copy right.
+// One remote project's copy of the host's panel layout (#58; the document
+// and its ops are hostLayout.js's, the host's side hut_core::layout).
+// terminals.js builds the workspace's shells and panels from `view()` and
+// hears every change through `onView`; this keeps the copy right.
 //
 // The rules:
 // - The host is the truth while connected. `sync()` asks `layout.get` with
@@ -26,28 +26,36 @@
 // - Offline: queued ops wait, applied to the cached document, and the copy
 //   is saved with them, so a restart while offline opens what the user
 //   left. On reconnect the copy syncs, then replays them against the
-//   host's document: a split whose target another client closed opens its
-//   pane in a tab of its own instead (the shell is alive, so it stays on
-//   screen); an op that no longer means anything (a close of what is gone,
-//   a resize or rename of a tab that is gone) is dropped; whatever the host
+//   host's document: an open beside (or into) a panel another client
+//   closed opens its shell in the first panel instead (the shell is alive,
+//   so it stays on screen); an op that no longer means anything (a close
+//   of what is gone, a move into a panel that is gone, a rename of a tab
+//   or a resize beside a panel that is gone) is dropped; whatever the host
 //   still refuses is dropped too.
 // - A daemon without the `layout` cap (an older hut-server) answers
 //   "unknown command": the copy goes `unsupported` and the workspace keeps
-//   its own local layout, as before #58.
+//   its own local layout, as before #58. So does one that answers a schema
+//   1 document (tabs of split trees): it is a daemon from before panels
+//   were the layout, which doesn't know this build's ops. A daemon newer
+//   than this build refuses with "newer than this build", the same way.
+// - A copy cached at schema 1 (by a build from before panels) opens
+//   converted, as the host converts it (hostLayout.js fromV1); its queued
+//   offline ops were split ops, and are dropped.
 //
 // `request(cmd, args)` runs a `layout.*` request on the workspace's
 // session (rejecting with the session's error string); `store` loads and
 // saves `{doc, offline}`.
-import { applyOp, applyChanges, leafIdsOf, SCHEMA } from "./hostLayout.js";
+import { applyOp, applyChanges, fromV1, leafIdsOf, panelIdsOf, SCHEMA } from "./hostLayout.js";
 
 const notRun = (e) => /^(hut-server unavailable|not done:)/.test(String(e));
-const unsupported = (e) => /unknown command|newer than this build/.test(String(e));
+const unsupported = (e) => /unknown command|newer than this build|older than this build/.test(String(e));
 
 export function createLayoutSync({ project, request, store, onView = () => {} }) {
   const saved = store?.load?.() ?? null;
-  let doc = saved?.doc && saved.doc.v <= SCHEMA ? saved.doc : null;
+  const cachedV1 = saved?.doc?.v === 1;
+  let doc = cachedV1 ? fromV1(saved.doc) : saved?.doc && saved.doc.v === SCHEMA ? saved.doc : null;
   // Local ops not yet answered, oldest first: `{op, sent}`.
-  let local = doc ? (saved.offline ?? []).map((op) => ({ op, sent: false })) : [];
+  let local = doc && !cachedV1 ? (saved.offline ?? []).map((op) => ({ op, sent: false })) : [];
   // "local": no copy yet; "cached": the saved copy, not yet synced;
   // "synced"; "offline": the host could not be reached; "unsupported".
   let state = doc ? "cached" : "local";
@@ -108,6 +116,7 @@ export function createLayoutSync({ project, request, store, onView = () => {} })
     }
     if (!got?.doc) throw new Error("layout.get answered no document");
     if (got.doc.v > SCHEMA) throw new Error(`the layout is schema v${got.doc.v}, newer than this build`);
+    if (got.doc.v < SCHEMA) throw new Error(`the layout is schema v${got.doc.v}, older than this build`);
     return got.doc;
   }
 
@@ -141,22 +150,45 @@ export function createLayoutSync({ project, request, store, onView = () => {} })
   /// it no longer means anything there.
   function rebase(op) {
     const leaves = new Set(leafIdsOf(doc));
-    const tabs = new Set((doc.tabs ?? []).map((t) => t.id));
+    const panels = new Set(panelIdsOf(doc));
+    const leafOf = (o) => (typeof o.leaf === "string" ? o.leaf : o.leaf?.pane ?? o.leaf?.agent);
     switch (op.op) {
-      case "split":
-        if (op.target != null && !leaves.has(op.target)) {
-          const { target: _t, dir: _d, ratio: _r, tab: _tab, ...rest } = op;
+      case "open": {
+        if (leaves.has(leafOf(op))) return null;
+        const out = { ...op };
+        const into = out.beside ?? out.panel;
+        if (into != null && !panels.has(into) && panels.size) {
+          // Its panel is gone: the first panel takes the shell.
+          for (const k of ["beside", "panel", "dir", "ratio", "index"]) delete out[k];
+        } else if (out.beside != null && out.panel != null && panels.has(out.panel)) {
+          delete out.panel; // the new panel's asked id is taken: the host mints one
+        }
+        return out;
+      }
+      case "close": {
+        if (op.leaf != null) {
+          if (!leaves.has(op.leaf)) return null;
+          const { panel: _p, ...rest } = op; // it may have moved since
           return rest;
         }
-        return op;
-      case "close":
-        if (op.leaf != null) return leaves.has(op.leaf) ? op : null;
-        return tabs.has(op.tab) ? op : null;
+        return panels.has(op.panel) ? op : null;
+      }
+      case "move": {
+        if (!leaves.has(op.leaf)) return null;
+        if (op.beside != null) {
+          if (!panels.has(op.beside)) return null;
+          if (op.panel != null && panels.has(op.panel)) {
+            const { panel: _p, ...rest } = op;
+            return rest;
+          }
+          return op;
+        }
+        return panels.has(op.panel) ? op : null;
+      }
       case "rename":
+        return leaves.has(op.leaf) ? op : null;
       case "resize":
-        return tabs.has(op.tab) ? op : null;
-      case "move":
-        return (op.leaf == null || leaves.has(op.leaf)) && (op.tab == null || op.leaf != null || tabs.has(op.tab)) ? op : null;
+        return panels.has(op.panel) ? op : null;
       default:
         return null;
     }

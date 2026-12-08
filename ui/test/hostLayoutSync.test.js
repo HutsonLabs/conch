@@ -1,5 +1,5 @@
 // Pins ui/src/hostLayoutSync.js: one remote project's copy of the host's
-// layout (#58). Clients here are in-process, against a fake host that
+// panel layout (#58). Clients here are in-process, against a fake host that
 // applies ops with the same applyOp the app does (hut-core's own `Store` is
 // what it ports; src-tauri/src/remote/session.rs pins the real daemon's
 // round trip). The rules: the host is the truth when connected; a local
@@ -61,20 +61,25 @@ function memStore(initial = null) {
   return { load: () => saved && structuredClone(saved), save: (s) => (saved = structuredClone(s)), get: () => saved };
 }
 
-const panesOf = (doc) => docView(doc).map((t) => Object.values(t.holders));
+/// The holders of each panel, in layout order.
+const panesOf = (doc) => {
+  const by = new Map();
+  for (const t of docView(doc).tabs) by.set(t.panel, [...(by.get(t.panel) ?? []), t.holder]);
+  return [...by.values()];
+};
 
-test("a split on client A appears on client B", async () => {
+test("a new panel on client A appears on client B", async () => {
   const host = fakeHost();
   const a = client(host, "A");
   const b = client(host, "B");
   await a.sync.sync();
   await b.sync.sync();
-  await a.sync.send({ op: "split", leaf: { pane: H("aaaaaa") }, tab: "tab_1" });
-  await a.sync.send({ op: "split", leaf: { pane: H("bbbbbb") }, target: H("aaaaaa"), dir: "row", ratio: 0.5 });
+  await a.sync.send({ op: "open", leaf: { pane: H("aaaaaa") }, panel: "pnl_1" });
+  await a.sync.send({ op: "open", leaf: { pane: H("bbbbbb") }, beside: "pnl_1", dir: "row", ratio: 0.5 });
   await settle();
   expect(host.doc.rev).toBe(2);
   expect(b.sync.view()).toEqual(host.doc);
-  expect(panesOf(b.views.at(-1))).toEqual([[H("aaaaaa"), H("bbbbbb")]]);
+  expect(panesOf(b.views.at(-1))).toEqual([[H("aaaaaa")], [H("bbbbbb")]]);
   // Each op went out once, from A only.
   expect(host.calls.filter((c) => c.cmd !== "layout.get").map((c) => c.client)).toEqual(["A", "A"]);
 });
@@ -83,7 +88,7 @@ test("a local edit shows at once, before the host answers", async () => {
   const host = fakeHost();
   const a = client(host, "A");
   await a.sync.sync();
-  const sent = a.sync.send({ op: "split", leaf: { pane: H("aaaaaa") }, tab: "tab_1" });
+  const sent = a.sync.send({ op: "open", leaf: { pane: H("aaaaaa") }, panel: "pnl_1" });
   expect(panesOf(a.sync.view())).toEqual([[H("aaaaaa")]]);
   await sent;
   await settle();
@@ -97,10 +102,10 @@ test("a change pushed past a gap is fetched with since_rev, not guessed", async 
   await a.sync.sync();
   await b.sync.sync();
   host.clients.delete(b.sync); // B misses the next two pushes (another daemon's clients, say)
-  await a.sync.send({ op: "split", leaf: { pane: H("aaaaaa") } });
-  await a.sync.send({ op: "split", leaf: { pane: H("bbbbbb") } });
+  await a.sync.send({ op: "open", leaf: { pane: H("aaaaaa") } });
+  await a.sync.send({ op: "open", leaf: { pane: H("bbbbbb") } });
   host.clients.add(b.sync);
-  await a.sync.send({ op: "split", leaf: { pane: H("cccccc") } });
+  await a.sync.send({ op: "open", leaf: { pane: H("cccccc") } });
   await settle();
   expect(b.sync.view()).toEqual(host.doc);
   const gets = host.calls.filter((c) => c.client === "B" && c.cmd === "layout.get");
@@ -111,7 +116,7 @@ test("offline: the cached layout opens, edits apply to it, and replay on reconne
   const host = fakeHost();
   const a = client(host, "A");
   await a.sync.sync();
-  await a.sync.send({ op: "split", leaf: { pane: H("aaaaaa") }, tab: "tab_1" });
+  await a.sync.send({ op: "open", leaf: { pane: H("aaaaaa") }, panel: "pnl_1" });
   await settle();
 
   // The app restarts with the host unreachable: the cache is what opens.
@@ -122,51 +127,56 @@ test("offline: the cached layout opens, edits apply to it, and replay on reconne
   expect(panesOf(again.sync.view())).toEqual([[H("aaaaaa")]]);
   await again.sync.sync();
   expect(again.sync.state).toBe("offline");
-  again.sync.send({ op: "split", leaf: { pane: H("bbbbbb") }, target: H("aaaaaa"), dir: "col", ratio: 0.5 });
+  again.sync.send({ op: "open", leaf: { pane: H("bbbbbb") }, beside: "pnl_1", dir: "col", ratio: 0.5 });
   await settle();
-  expect(panesOf(again.sync.view())).toEqual([[H("aaaaaa"), H("bbbbbb")]]);
+  expect(panesOf(again.sync.view())).toEqual([[H("aaaaaa")], [H("bbbbbb")]]);
   // Kept across another restart while still offline.
   expect(again.store.get().offline.length).toBe(1);
   const third = client(host, "A3", memStore(again.store.get()));
-  expect(panesOf(third.sync.view())).toEqual([[H("aaaaaa"), H("bbbbbb")]]);
+  expect(panesOf(third.sync.view())).toEqual([[H("aaaaaa")], [H("bbbbbb")]]);
 
   host.down = false;
   await third.sync.sync();
   await settle();
   expect(third.sync.state).toBe("synced");
-  expect(panesOf(host.doc)).toEqual([[H("aaaaaa"), H("bbbbbb")]]);
+  expect(panesOf(host.doc)).toEqual([[H("aaaaaa")], [H("bbbbbb")]]);
   expect(third.sync.view()).toEqual(host.doc);
   expect(third.store.get().offline).toEqual([]);
 });
 
-test("offline edits that no longer fit the host's layout: a split keeps its pane in a tab of its own, the rest go", async () => {
+test("offline edits that no longer fit the host's layout: an open beside a closed panel lands in the first, the rest go", async () => {
   const host = fakeHost();
   const a = client(host, "A");
   const b = client(host, "B");
   await a.sync.sync();
-  await a.sync.send({ op: "split", leaf: { pane: H("aaaaaa") }, tab: "tab_1" });
-  await a.sync.send({ op: "split", leaf: { pane: H("cccccc") }, target: H("aaaaaa"), dir: "row", ratio: 0.5 });
+  await a.sync.send({ op: "open", leaf: { pane: H("aaaaaa") }, panel: "pnl_1" });
+  await a.sync.send({ op: "open", leaf: { pane: H("cccccc") }, beside: "pnl_1", panel: "pnl_2" });
+  await a.sync.send({ op: "open", leaf: { pane: H("dddddd") }, panel: "pnl_2" });
   await b.sync.sync();
   await settle();
 
   host.down = true;
-  a.sync.send({ op: "split", leaf: { pane: H("bbbbbb") }, target: H("aaaaaa"), dir: "col", ratio: 0.5 });
-  a.sync.send({ op: "resize", tab: "tab_1", path: "", ratio: 0.3 });
-  a.sync.send({ op: "close", leaf: H("cccccc") });
+  a.sync.send({ op: "open", leaf: { pane: H("bbbbbb") }, beside: "pnl_1", dir: "col", panel: "pnl_3" });
+  a.sync.send({ op: "resize", panel: "pnl_3", ratio: 0.3 });
+  a.sync.send({ op: "move", leaf: H("dddddd"), panel: "pnl_1" });
+  a.sync.send({ op: "close", leaf: H("aaaaaa") });
+  a.sync.send({ op: "rename", leaf: H("aaaaaa"), label: { mode: "name", text: "x" } });
   await settle();
   expect(a.sync.state).toBe("offline");
 
-  // Meanwhile B closes the pane A split.
+  // Meanwhile B closes the panel A opened beside (and the shell in it).
   host.down = false;
   host.clients.delete(a.sync);
-  await b.sync.send({ op: "close", leaf: H("aaaaaa") });
+  await b.sync.send({ op: "close", panel: "pnl_1" });
   host.clients.add(a.sync);
   await a.sync.sync();
   await settle();
-  // A's new pane lives on in a tab of its own; the close of a pane that is
-  // already gone, and anything else the host refuses, is dropped.
-  expect(panesOf(host.doc).flat().sort()).toEqual([H("bbbbbb")]);
+  // A's new shell lives on in the first panel there is; the resize beside
+  // a panel that never came to be, the move into a panel that is gone, and
+  // the close and rename of a shell already gone are dropped.
+  expect(panesOf(host.doc)).toEqual([[H("cccccc"), H("dddddd"), H("bbbbbb")]]);
   expect(a.sync.view()).toEqual(host.doc);
+  expect(a.store.get().offline).toEqual([]);
 });
 
 test("a mutation whose fate is unknown is never resent: the host's layout decides", async () => {
@@ -176,16 +186,16 @@ test("a mutation whose fate is unknown is never resent: the host's layout decide
   const real = host.request("A");
   let once = true;
   a.sync._setRequest(async (cmd, args) => {
-    if (cmd === "layout.split" && once) {
+    if (cmd === "layout.open" && once) {
       once = false;
       await real(cmd, args); // it ran ...
-      throw "unverified: the server restarted while layout.split was running; check the result before retrying";
+      throw "unverified: the server restarted while layout.open was running; check the result before retrying";
     }
     return real(cmd, args);
   });
-  await a.sync.send({ op: "split", leaf: { pane: H("aaaaaa") }, tab: "tab_1" });
+  await a.sync.send({ op: "open", leaf: { pane: H("aaaaaa") }, panel: "pnl_1" });
   await settle();
-  expect(host.calls.filter((c) => c.cmd === "layout.split").length).toBe(1);
+  expect(host.calls.filter((c) => c.cmd === "layout.open").length).toBe(1);
   expect(a.sync.view()).toEqual(host.doc);
   expect(panesOf(a.sync.view())).toEqual([[H("aaaaaa")]]);
 });
@@ -199,11 +209,39 @@ test("a daemon without the layout cap leaves the workspace as it was", async () 
   expect(a.sync.managed()).toBe(false);
 });
 
+test("a daemon that still answers schema 1 (tabs of splits) is left alone too", async () => {
+  const host = fakeHost();
+  host.doc = { v: 1, project: P, rev: 3, next_tab: 2, tabs: [{ id: "t1", root: { pane: H("aaaaaa") } }] };
+  const a = client(host, "A");
+  await a.sync.sync();
+  expect(a.sync.state).toBe("unsupported");
+  expect(a.sync.managed()).toBe(false);
+});
+
+test("a copy cached at schema 1 opens converted, its split ops dropped, and the host's word replaces it", async () => {
+  const host = fakeHost();
+  const v1 = { v: 1, project: P, rev: 2, next_tab: 2, tabs: [{ id: "t1", label: { mode: "name", text: "dev" },
+    root: { split: { dir: "row", ratio: 0.5, a: { pane: H("aaaaaa") }, b: { pane: H("bbbbbb") } } } }] };
+  host.down = true;
+  const a = client(host, "A", memStore({ doc: v1, offline: [{ op: "split", leaf: { pane: H("cccccc") }, target: H("aaaaaa") }] }));
+  expect(a.sync.state).toBe("cached");
+  expect(a.sync.view().v).toBe(2);
+  expect(panesOf(a.sync.view())).toEqual([[H("aaaaaa"), H("bbbbbb")]]);
+  expect(docView(a.sync.view()).tabs[0].label).toEqual({ mode: "name", text: "dev" });
+  host.down = false;
+  await host.request("B")("layout.open", { project: P, leaf: { pane: H("dddddd") } });
+  await a.sync.sync();
+  await settle();
+  expect(a.sync.state).toBe("synced");
+  expect(a.sync.view()).toEqual(host.doc);
+  expect(host.calls.filter((c) => c.client === "A" && c.cmd !== "layout.get")).toEqual([]);
+});
+
 test("dependent ops are never pipelined: the next goes out only once the last is answered", async () => {
   // hut-server runs each request on a thread of its own, so two in flight
-  // may apply in either order: a split targeting a pane whose own split is
-  // still unanswered would be refused. A burst of sends (adopting a tab of
-  // three panes, say) must go one at a time.
+  // may apply in either order: an open beside a panel whose own open is
+  // still unanswered would be refused. A burst of sends (adopting a
+  // workspace's panels, say) must go one at a time.
   const host = fakeHost();
   const a = client(host, "A");
   await a.sync.sync();
@@ -222,15 +260,15 @@ test("dependent ops are never pipelined: the next goes out only once the last is
     }
   });
   const sent = [
-    a.sync.send({ op: "split", leaf: { pane: H("aaaaaa") }, tab: "tab_1" }),
-    a.sync.send({ op: "split", leaf: { pane: H("bbbbbb") }, target: H("aaaaaa"), dir: "row", ratio: 0.5 }),
-    a.sync.send({ op: "split", leaf: { pane: H("cccccc") }, target: H("bbbbbb"), dir: "col", ratio: 0.5 }),
-    a.sync.send({ op: "resize", tab: "tab_1", path: "b", ratio: 0.3 }),
+    a.sync.send({ op: "open", leaf: { pane: H("aaaaaa") }, panel: "pnl_1" }),
+    a.sync.send({ op: "open", leaf: { pane: H("bbbbbb") }, beside: "pnl_1", panel: "pnl_2" }),
+    a.sync.send({ op: "open", leaf: { pane: H("cccccc") }, beside: "pnl_2", dir: "col", panel: "pnl_3" }),
+    a.sync.send({ op: "resize", panel: "pnl_3", ratio: 0.3 }),
   ];
   await Promise.all(sent);
   await settle();
   expect(most).toBe(1);
   expect(host.calls.filter((c) => c.cmd !== "layout.get").length).toBe(4);
-  expect(panesOf(host.doc)).toEqual([[H("aaaaaa"), H("bbbbbb"), H("cccccc")]]);
+  expect(panesOf(host.doc)).toEqual([[H("aaaaaa")], [H("bbbbbb")], [H("cccccc")]]);
   expect(a.sync.view()).toEqual(host.doc);
 });

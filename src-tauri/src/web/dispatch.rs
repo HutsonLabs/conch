@@ -337,7 +337,7 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
                 // Two reasons. Ownership: a browser's shells are reaped when
                 // ITS client is gone, on a grace timer the webview knows
                 // nothing about, while the boot orphan sweep reconciles
-                // against the split trees the webview persisted — which never
+                // against the tabs the webview persisted — which never
                 // contain a browser's pane keys. A held browser shell
                 // would therefore be swept as an orphan by the next GUI
                 // launch, killing a live remote user's session. Sizing: the

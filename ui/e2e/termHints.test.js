@@ -33,12 +33,12 @@ async function boot() {
     b.on("host_facts", () => ({ os: "Darwin", distro: "", shell: "/bin/zsh" }));
   }, [fakeClipboard]);
   ui.page.setDefaultTimeout(5000);
-  await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+  await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
   const [a] = ui.backend.callsOf("pty_spawn").map((x) => x.termId);
   ui.out = (s) => ui.backend.emit(`pty://output/${a}`, { gen: 1, bytes: enc(s) });
   ui.labels = () => ui.page.$$eval(".term-hint-label:not([hidden])", (els) => els.map((e) => e.textContent));
   ui.clipboard = () => ui.page.evaluate(() => navigator.clipboard.readText());
-  await ui.page.click(".term-split");
+  await ui.page.click(".term-shell");
   return ui;
 }
 

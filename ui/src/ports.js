@@ -13,8 +13,7 @@
 //   dueHosts        only time its listeners are polled
 //   rewriteLink     a remote-localhost link → the forwarded local port
 //   portRows        the Ports panel's table
-import { AGENT_NAMES } from "./broadcast.js";
-import { cleanTitle } from "./termTitle.js";
+import { AGENT_NAMES, cleanTitle } from "./termTitle.js";
 
 /// How often a busy host's listeners are read, and how long after the last
 /// sign of life (Return in one of its shells, a localhost URL in their

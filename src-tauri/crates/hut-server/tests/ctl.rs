@@ -4,8 +4,8 @@
 //! `cargo test -p hut-server --test ctl` runs them all.
 //!
 //! - With no daemon, `th` talks to the holders (and the layout files)
-//!   directly; with one, through its `ctl.sock`, so a split reaches every
-//!   attached client as `layout.changed`.
+//!   directly; with one, through its `ctl.sock`, so a split (a new panel
+//!   beside the caller's) reaches every attached client as `layout.changed`.
 //! - The calling pane is `HUT_PANE` unless `--pane` names one.
 //! - A peer of another uid is refused. No test can connect as another user
 //!   without root, so that one runs the daemon's server in-process with the
@@ -24,7 +24,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
-use hut_core::layout::{Changed, Node, Op};
+use hut_core::layout::{Changed, Dir, Leaf, Node, Op};
 use hut_server::ctl;
 use hut_server::holders::{self, HoldersDir, SpawnOpts};
 use serde_json::json;
@@ -176,17 +176,19 @@ fn layouts(home: &Home) -> hut_core::layout::Store {
     hut_core::layout::Store::new(home.data_dir().join("layouts"))
 }
 
-/// Put CALLER in a tab of PROJECT's layout, and its project file beside it
-/// as a remote host keeps it.
+/// Put CALLER in a tab of PROJECT's layout (panel p1, after a pane of its
+/// own), and its project file beside it as a remote host keeps it.
 fn lay_out_caller(home: &Home, c: Option<&mut Client>) {
-    let op = json!({ "project": PROJECT, "leaf": { "pane": CALLER } });
     match c {
         Some(c) => {
-            c.ok("layout.split", op);
+            c.ok("layout.open", json!({ "project": PROJECT, "leaf": { "pane": "hut_abcd_sh_other1" } }));
+            c.ok("layout.open", json!({ "project": PROJECT, "leaf": { "pane": CALLER } }));
         }
         None => {
-            let op: Op = serde_json::from_value(json!({ "op": "split", "leaf": { "pane": CALLER } })).unwrap();
-            layouts(home).apply(PROJECT, op).unwrap();
+            for leaf in ["hut_abcd_sh_other1", CALLER] {
+                let op: Op = serde_json::from_value(json!({ "op": "open", "leaf": { "pane": leaf } })).unwrap();
+                layouts(home).apply(PROJECT, op).unwrap();
+            }
         }
     }
     let panes = home.path().join(".term-hut/panes");
@@ -236,16 +238,19 @@ fn ctl_split_through_the_daemon_reaches_every_client() {
             .into_iter()
             .map(|e| serde_json::from_value(e.payload).unwrap())
             .collect();
-        let split = pushed.iter().flat_map(|c| &c.ops).find_map(|ch| match &ch.op {
-            Op::Split(s) if s.leaf == Node::Pane(pane.clone()) => Some(s.clone()),
+        let open = pushed.iter().flat_map(|c| &c.ops).find_map(|ch| match &ch.op {
+            Op::Open(o) if o.leaf == Leaf::Pane(pane.clone()) => Some(o.clone()),
             _ => None,
         });
-        let split = split.unwrap_or_else(|| panic!("no layout.changed for {pane}: {pushed:?}"));
-        assert_eq!(split.target.as_deref(), Some(CALLER), "the caller is split");
+        let open = open.unwrap_or_else(|| panic!("no layout.changed for {pane}: {pushed:?}"));
+        assert_eq!(open.beside.as_deref(), Some("p1"), "beside the caller's panel");
+        assert_eq!((open.dir, open.panel.as_deref()), (Dir::Row, Some("p2")));
     }
     let doc = layouts(&home).load(PROJECT).unwrap();
-    assert_eq!(doc.tabs.len(), 1);
-    assert_eq!(doc.leaves(), vec![CALLER, pane.as_str()]);
+    assert_eq!(doc.panels().len(), 2);
+    assert_eq!(doc.panel_of(CALLER), Some("p1"));
+    assert_eq!(doc.panel_of(&pane), Some("p2"), "the new pane has a panel of its own");
+    assert_eq!(doc.leaves(), vec!["hut_abcd_sh_other1", CALLER, pane.as_str()]);
 }
 
 #[test]
@@ -259,7 +264,11 @@ fn ctl_split_without_a_daemon_writes_the_layout() {
     let pane = new_pane_of(&o);
     assert!(h.live().contains(&pane));
     let doc = layouts(&home).load(PROJECT).unwrap();
-    assert_eq!(doc.leaves(), vec![CALLER, pane.as_str()]);
+    assert_eq!(doc.leaves(), vec!["hut_abcd_sh_other1", CALLER, pane.as_str()]);
+    // Below the caller's panel.
+    let Some(Node::Split(root)) = &doc.root else { panic!("{doc:?}") };
+    assert_eq!(root.dir, Dir::Col);
+    assert_eq!(doc.panel_of(&pane), Some("p2"));
 }
 
 #[test]
@@ -272,12 +281,14 @@ fn ctl_split_refuses_a_pane_in_no_layout() {
     assert!(stderr(&o).contains("no project's layout"), "{}", stderr(&o));
     assert_eq!(h.live(), vec![CALLER.to_string()], "nothing was started");
 
-    // Named, the project gets the pane in a new tab.
+    // Named, the project gets the pane in its first panel (a new one, in
+    // an empty layout).
     let o = run(th(&home, Some(CALLER), &["split", "--project", PROJECT]));
     assert!(o.status.success(), "{}", stderr(&o));
     let pane = new_pane_of(&o);
     let doc = layouts(&home).load(PROJECT).unwrap();
     assert_eq!(doc.leaves(), vec![pane.as_str()]);
+    assert_eq!(doc.panel_of(&pane), Some("p1"));
 }
 
 #[test]

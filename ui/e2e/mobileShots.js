@@ -115,7 +115,7 @@ await sleep(400);
 // 08: typing in a terminal — one key row docked on the keyboard.
 await p.click(".m-pt >> nth=1");
 await sleep(500);
-await p.click(".term-split .xterm-screen >> visible=true");
+await p.click(".term-shell .xterm-screen >> visible=true");
 await fakeKeyboard(p, true);
 await sleep(600);
 await p.click(".m-key[data-key=ctrl]");

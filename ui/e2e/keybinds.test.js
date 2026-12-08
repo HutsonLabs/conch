@@ -135,18 +135,18 @@ describe.skipIf(!ready)("config file and key bindings", () => {
       expect(ui.backend.callsOf("config_write").at(-1)).toEqual({ keybinds: ["cmd+k=unbind", "cmd+j=clear-the-screen"] });
 
       // Onto a chord another action has: asked first.
-      const split = '.kb-row[data-action="split-the-terminal-right"]';
-      await ui.page.click(`${split} .kb-record`);
+      const panelRight = '.kb-row[data-action="new-panel-right"]';
+      await ui.page.click(`${panelRight} .kb-record`);
       await ui.page.keyboard.press("Meta+KeyJ");
-      await ui.page.waitForFunction((sel) => document.querySelector(`${sel} .settings-warn`)?.textContent.includes("Clear the screen"), split);
-      await ui.page.click(`${split} .kb-link`); // Use it here
-      await ui.page.waitForFunction((sel) => document.querySelector(`${sel} .kb-keys`)?.textContent === "⌘J", split);
+      await ui.page.waitForFunction((sel) => document.querySelector(`${sel} .settings-warn`)?.textContent.includes("Clear the screen"), panelRight);
+      await ui.page.click(`${panelRight} .kb-link`); // Use it here
+      await ui.page.waitForFunction((sel) => document.querySelector(`${sel} .kb-keys`)?.textContent === "⌘J", panelRight);
       expect(await ui.page.textContent(`${row} .kb-keys`)).toBe("—");
 
       // Search by chord.
       await ui.page.fill(".kb-search", "⌘J");
       const shown = await ui.page.$$eval(".kb-row", (rows) => rows.map((r) => r.dataset.action));
-      expect(shown).toEqual(["split-the-terminal-right"]);
+      expect(shown).toEqual(["new-panel-right"]);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

@@ -1,34 +1,45 @@
-// A project's layout as the host keeps it (hut_core::layout, #57;
+// A project's panel layout as the host keeps it (hut_core::layout, #57;
 // docs/hut-server-next.html §6, phase 5 "host layout"), read by the app
-// (#58). Pure: no DOM, no invoke. ui/test/hostLayout.test.js pins it.
+// (#58). Pure: no DOM, no invoke. ui/test/hostLayout.test.js pins it, and
+// runs the cases hut-core's own tests run
+// (src-tauri/crates/hut-core/tests/layout_cases.json) through it, so the
+// port can't drift from the host.
 //
-// The document: `{v, project, rev, tabs: [{id, label?, root}], next_tab}`, a
-// node being `{pane: holderId}`, `{agent: id}` or `{split: {dir, ratio, a,
-// b}}`. A remote workspace's terminal tabs are built from it, and every
-// change any client makes is an op the host applies in order, bumps `rev`
-// by, and pushes as `layout.changed`. `applyOp` here is a port of
-// `Layout::apply`, so the app applies a change exactly as the host did: the
-// host's logged op already says what it decided (a new tab's id, its index),
-// so replaying the log on the previous document gives the same document.
+// The document: `{v: 2, project, rev, root?, next_panel}`, `root` a tree of
+// `{split: {dir, ratio, a, b}}` containers whose leaves are panels
+// `{panel: {id, tabs}}`, and a tab `{pane: holderId}` or `{agent: id}`, with
+// `label` beside it when renamed. It is the panels' arrangement (panels.js):
+// where each panel sits and which shells it holds, in order. A terminal tab
+// is one shell; files are each device's own and aren't here, nor is which
+// tab a panel shows. Every change any client makes is an op the host
+// applies in order, bumps `rev` by, and pushes as `layout.changed`.
+// `applyOp` here is a port of `Layout::apply`, so the app applies a change
+// exactly as the host did: the host's logged op already says what it
+// decided (a new panel's id, a tab's index), so replaying the log on the
+// previous document gives the same document.
+//
+// Ops: `open` (a new tab, in a panel or in a new panel beside one), `close`
+// (a tab, or a panel and its tabs), `move` (a tab to a panel, or out into a
+// new panel beside one; within its panel, a reorder), `rename`, and
+// `resize` (the divider just before a panel). A panel left empty goes, its
+// sibling taking the room.
 //
 // Leaves are holder ids (`hut_<install>_<paneKey>`, shellKeys.js
 // sessionName), not the app's pane keys: a pane another device opened lives
-// in that device's holder, and only its full name finds it. The app's split
-// tree (splitTree.js) stays keyed by pane key, as everywhere else, with the
-// holder of each key beside it (`holders`). Pane keys are minted at random
-// per device, so two installs' keys never collide.
+// in that device's holder, and only its full name finds it. The app's tabs
+// stay keyed by pane key, as everywhere else, with the holder beside it.
+// Pane keys are minted at random per device, so two installs' keys never
+// collide.
 //
-// What the doc models round-trips losslessly: tabs and their order, each
-// split's direction and share, the tab's rename. What it lacks stays the
-// app's own: which tab and split has focus, the panels' placement, a
-// watched read-only tab (paneLinkUi.js), a broadcast. An agent leaf, or a
-// name the app can't read, is not shown (its sibling takes the room) and
-// marks its tab not `exact`, so the app never sends a resize by a path that
-// would mean another split on the host.
+// Schema 1 (tabs, each a split tree of leaves, from when a terminal tab
+// could be split) converts as the host converts it (`fromV1`): every leaf a
+// tab of one panel. A copy the app cached at schema 1 opens converted; a
+// host that still answers schema 1 is an older daemon, whose ops this build
+// doesn't speak (hostLayoutSync.js leaves the workspace's layout its own).
 
 const MIN_RATIO = 0.05;
 const MAX_ID_LEN = 256;
-export const SCHEMA = 1;
+export const SCHEMA = 2;
 
 const clone = (v) => (v === undefined ? v : JSON.parse(JSON.stringify(v)));
 
@@ -48,74 +59,90 @@ function checkRatio(r) {
   return Math.min(1 - MIN_RATIO, Math.max(MIN_RATIO, r));
 }
 
+const checkIndex = (i) =>
+  i == null ? null : Number.isInteger(i) && i >= 0 ? i : refuse(`bad index: ${JSON.stringify(i)}`);
+
 /// A project nobody has laid out yet.
 export function emptyLayout(project) {
-  return { v: SCHEMA, project, rev: 0, tabs: [], next_tab: 1 };
+  return { v: SCHEMA, project, rev: 0, next_panel: 1 };
 }
 
 const isSplit = (n) => !!n && typeof n === "object" && "split" in n;
 
-/// The pane or agent id of a leaf, null for a split.
-export function leafId(n) {
-  if (!n || typeof n !== "object") return null;
-  if (typeof n.pane === "string") return n.pane;
-  if (typeof n.agent === "string") return n.agent;
+/// The pane or agent id of a tab (or of an op's `leaf`), null for anything
+/// else.
+export function leafId(t) {
+  if (!t || typeof t !== "object") return null;
+  if (typeof t.pane === "string") return t.pane;
+  if (typeof t.agent === "string") return t.agent;
   return null;
 }
 
-function leaves(n, out = []) {
+/// The panels of a tree, in layout order (left to right, top to bottom).
+export function panelsOf(n, out = []) {
   if (isSplit(n)) {
-    leaves(n.split.a, out);
-    leaves(n.split.b, out);
-  } else {
-    const id = leafId(n);
-    if (id != null) out.push(id);
+    panelsOf(n.split.a, out);
+    panelsOf(n.split.b, out);
+  } else if (n?.panel) {
+    out.push(n.panel);
   }
   return out;
 }
 
-/// Every leaf id of a document, tab by tab.
+/// Every leaf id of a document, panel by panel, tab by tab.
 export function leafIdsOf(doc) {
-  return (doc?.tabs ?? []).flatMap((t) => leaves(t.root));
+  return panelsOf(doc?.root).flatMap((p) => p.tabs.map(leafId));
 }
 
-const contains = (n, id) => (isSplit(n) ? contains(n.split.a, id) || contains(n.split.b, id) : leafId(n) === id);
+/// Every panel id of a document.
+export function panelIdsOf(doc) {
+  return panelsOf(doc?.root).map((p) => p.id);
+}
 
-function splitAt(n, target, dir, ratio, add) {
+/// The id of the panel holding the tab `leaf`, or null.
+export function panelOfLeaf(doc, leaf) {
+  return panelsOf(doc?.root).find((p) => p.tabs.some((t) => leafId(t) === leaf))?.id ?? null;
+}
+
+const hasPanel = (n, id) => (isSplit(n) ? hasPanel(n.split.a, id) || hasPanel(n.split.b, id) : n?.panel?.id === id);
+
+/// `n` with `add` beside the panel `id` (which is in it), on the far side.
+function splitPanel(n, id, dir, ratio, add) {
   if (isSplit(n)) {
     const s = n.split;
-    return contains(s.a, target)
-      ? { split: { ...s, a: splitAt(s.a, target, dir, ratio, add) } }
-      : { split: { ...s, b: splitAt(s.b, target, dir, ratio, add) } };
+    return hasPanel(s.a, id)
+      ? { split: { ...s, a: splitPanel(s.a, id, dir, ratio, add) } }
+      : { split: { ...s, b: splitPanel(s.b, id, dir, ratio, add) } };
   }
   return { split: { dir, ratio, a: n, b: add } };
 }
 
-/// `n` without leaf `id` (which is in it); null when `n` was that leaf.
-function without(n, id) {
+/// `n` without the panel `id` (which is in it); null when `n` was that panel.
+function withoutPanel(n, id) {
   if (!isSplit(n)) return null;
   const s = n.split;
-  if (contains(s.a, id)) {
-    const a = without(s.a, id);
+  if (hasPanel(s.a, id)) {
+    const a = withoutPanel(s.a, id);
     return a ? { split: { ...s, a } } : s.b;
   }
-  const b = without(s.b, id);
+  const b = withoutPanel(s.b, id);
   return b ? { split: { ...s, b } } : s.a;
 }
 
-function findLeaf(n, id) {
-  if (isSplit(n)) return findLeaf(n.split.a, id) ?? findLeaf(n.split.b, id);
-  return leafId(n) === id ? n : null;
+/// The `a`/`b` steps from `n` to the panel `id`, or null.
+function pathTo(n, id) {
+  if (!isSplit(n)) return n?.panel?.id === id ? "" : null;
+  const a = pathTo(n.split.a, id);
+  if (a != null) return "a" + a;
+  const b = pathTo(n.split.b, id);
+  return b != null ? "b" + b : null;
 }
 
-/// The node at `path` (`a`/`b` steps) when it is a split, rebuilt by `fn`.
+/// `n` with the split at `path` rebuilt by `fn`.
 function atPath(n, path, fn) {
-  if (!isSplit(n)) return null;
   if (!path) return fn(n);
   const step = path[0];
-  if (step !== "a" && step !== "b") return null;
-  const inner = atPath(n.split[step], path.slice(1), fn);
-  return inner && { split: { ...n.split, [step]: inner } };
+  return { split: { ...n.split, [step]: atPath(n.split[step], path.slice(1), fn) } };
 }
 
 /// Apply `op` to `doc`: `{doc, change}`, the new document (rev bumped) and
@@ -123,140 +150,154 @@ function atPath(n, path, fn) {
 /// `doc` as it was, for an op the host would refuse. `doc` is never changed.
 export function applyOp(doc, op) {
   const d = clone(doc);
-  d.tabs ??= [];
-  d.next_tab ??= 0;
+  d.next_panel ??= 0;
   const o = clone(op);
-  const tabIndex = (id) => {
-    const i = d.tabs.findIndex((t) => t.id === id);
-    if (i < 0) refuse(`no tab ${id} in the layout`);
-    return i;
-  };
-  const tabOf = (id) => {
-    const i = d.tabs.findIndex((t) => contains(t.root, id));
-    if (i < 0) refuse(`no ${id} in the layout`);
-    return i;
-  };
+  const panels = () => panelsOf(d.root);
+  const panel = (id) => panels().find((p) => p.id === id) ?? null;
+  const mustPanel = (id) => panel(id) ?? refuse(`no panel ${id} in the layout`);
+  const holderOf = (leaf) => panelOfLeaf(d, leaf) ?? refuse(`no ${leaf} in the layout`);
   const mint = (asked) => {
+    let id;
     if (asked != null) {
-      checkId("tab", asked);
-      if (d.tabs.some((t) => t.id === asked)) refuse(`tab ${asked} is already in the layout`);
-      return asked;
+      checkId("panel", asked);
+      if (panel(asked)) refuse(`panel ${asked} is already in the layout`);
+      id = asked;
+    } else {
+      for (;;) {
+        const n = Math.max(d.next_panel, 1);
+        d.next_panel = n + 1;
+        id = `p${n}`;
+        if (!panel(id)) break;
+      }
     }
-    for (;;) {
-      const n = Math.max(d.next_tab, 1);
-      d.next_tab = n + 1;
-      const id = `t${n}`;
-      if (!d.tabs.some((t) => t.id === id)) return id;
-    }
-  };
-  const openTab = (asked, index, root) => {
-    const id = mint(asked);
-    // A replayed op names the tab the host minted; counting it keeps the
+    // A replayed op names the panel the host minted; counting it keeps the
     // next minted id the same on every copy.
-    const m = /^t\+?(\d+)$/.exec(id);
-    if (m) d.next_tab = Math.max(d.next_tab, Number(m[1]) + 1);
-    const at = Math.min(index ?? d.tabs.length, d.tabs.length);
-    d.tabs.splice(at, 0, { id, root });
+    const m = /^p\+?(\d+)$/.exec(id);
+    if (m) d.next_panel = Math.max(d.next_panel, Number(m[1]) + 1);
+    return id;
+  };
+  const takeTab = (leaf) => {
+    const from = holderOf(leaf);
+    const p = panel(from);
+    const at = p.tabs.findIndex((t) => leafId(t) === leaf);
+    const [tab] = p.tabs.splice(at, 1);
+    if (!p.tabs.length) d.root = withoutPanel(d.root, from) ?? undefined;
+    if (d.root === undefined) delete d.root;
+    return tab;
+  };
+  const putTab = (tab, asked, beside, dir, ratio, index) => {
+    if (beside != null) {
+      mustPanel(beside);
+      const id = mint(asked);
+      d.root = splitPanel(d.root, beside, dir, ratio, { panel: { id, tabs: [tab] } });
+      return [id, 0];
+    }
+    if (!d.root) {
+      const id = mint(asked);
+      d.root = { panel: { id, tabs: [tab] } };
+      return [id, 0];
+    }
+    const id = asked ?? panels()[0].id;
+    const p = mustPanel(id);
+    const at = Math.min(index ?? p.tabs.length, p.tabs.length);
+    p.tabs.splice(at, 0, tab);
     return [id, at];
   };
-  const takeLeaf = (t, id) => {
-    const tab = d.tabs[t];
-    const node = findLeaf(tab.root, id);
-    const rest = without(tab.root, id);
-    if (rest) tab.root = rest;
-    else d.tabs.splice(t, 1);
-    return node;
-  };
   const dirOf = (v) => (v === undefined ? "row" : v === "row" || v === "col" ? v : refuse(`bad dir: ${v}`));
+  const optStr = (v, what) => (v == null ? null : typeof v === "string" ? v : refuse(`bad ${what}: ${JSON.stringify(v)}`));
   switch (o?.op) {
-    case "split": {
+    case "open": {
       const id = leafId(o.leaf);
-      if (id == null || isSplit(o.leaf)) refuse("a split adds a pane or an agent, not a split");
+      if (id == null) refuse("an open adds a pane or an agent");
       checkId("leaf", id);
-      if (d.tabs.some((t) => contains(t.root, id))) refuse(`${id} is already in the layout`);
+      if (panelOfLeaf(d, id)) refuse(`${id} is already in the layout`);
+      o.leaf = typeof o.leaf.pane === "string" ? { pane: id } : { agent: id };
       o.dir = dirOf(o.dir);
       o.ratio = checkRatio(o.ratio ?? 0.5);
-      if (o.target == null) {
-        const [tab, index] = openTab(o.tab, o.index, o.leaf);
-        o.tab = tab;
-        o.index = index;
-      } else {
-        const t = tabOf(o.target);
-        if (o.tab != null && o.tab !== d.tabs[t].id) refuse(`${o.target} is not in tab ${o.tab}`);
-        d.tabs[t].root = splitAt(d.tabs[t].root, o.target, o.dir, o.ratio, o.leaf);
-        o.tab = d.tabs[t].id;
-        delete o.index;
-      }
+      const index = checkIndex(o.index);
+      const [p, at] = putTab({ ...o.leaf }, optStr(o.panel, "panel"), optStr(o.beside, "panel"), o.dir, o.ratio, index);
+      o.panel = p;
+      o.index = at;
+      if (o.beside == null) delete o.beside;
       break;
     }
     case "close": {
-      if (o.leaf != null) {
-        const t = tabOf(o.leaf);
-        if (o.tab != null && o.tab !== d.tabs[t].id) refuse(`${o.leaf} is not in tab ${o.tab}`);
-        o.tab = d.tabs[t].id;
-        takeLeaf(t, o.leaf);
-      } else if (o.tab != null) {
-        d.tabs.splice(tabIndex(o.tab), 1);
+      const leaf = optStr(o.leaf, "leaf");
+      const asked = optStr(o.panel, "panel");
+      if (leaf != null) {
+        const from = holderOf(leaf);
+        if (asked != null && asked !== from) refuse(`${leaf} is not in panel ${asked}`);
+        takeTab(leaf);
+        o.panel = from;
+      } else if (asked != null) {
+        mustPanel(asked);
+        d.root = withoutPanel(d.root, asked) ?? undefined;
+        if (d.root === undefined) delete d.root;
       } else {
-        refuse("a close names a leaf or a tab");
+        refuse("a close names a leaf or a panel");
       }
       break;
     }
     case "move": {
-      o.ratio = checkRatio(o.ratio ?? 0.5);
+      if (typeof o.leaf !== "string") refuse("a move names a leaf");
       o.dir = dirOf(o.dir);
-      if (o.leaf == null) {
-        if (o.tab == null || o.index == null) refuse("a move names a leaf, or a tab and an index");
-        const from = tabIndex(o.tab);
-        const to = Math.min(o.index, d.tabs.length - 1);
-        const [moved] = d.tabs.splice(from, 1);
-        d.tabs.splice(to, 0, moved);
-        o.index = to;
-      } else if (o.target != null) {
-        if (o.leaf === o.target) refuse(`${o.leaf} can't be split with itself`);
-        const from = tabOf(o.leaf);
-        tabOf(o.target);
-        const node = takeLeaf(from, o.leaf);
-        const to = tabOf(o.target);
-        d.tabs[to].root = splitAt(d.tabs[to].root, o.target, o.dir, o.ratio, node);
-        o.tab = d.tabs[to].id;
-        delete o.index;
-        delete o.to_tab;
-      } else {
-        const from = tabOf(o.leaf);
-        const node = takeLeaf(from, o.leaf);
-        const [tab, index] = openTab(o.to_tab, o.index, node);
-        o.to_tab = tab;
-        o.index = index;
-        delete o.tab;
+      o.ratio = checkRatio(o.ratio ?? 0.5);
+      const index = checkIndex(o.index);
+      const beside = optStr(o.beside, "panel");
+      const dest = optStr(o.panel, "panel");
+      if (beside == null && dest == null) refuse("a move names a panel, or a panel to open one beside");
+      if (beside == null) {
+        // The destination is checked before the tab leaves, so a move into
+        // a panel that isn't there is refused, not lost.
+        mustPanel(dest);
+        if (holderOf(o.leaf) === dest) {
+          // Within its own panel: a reorder.
+          const p = panel(dest);
+          const at = p.tabs.findIndex((t) => leafId(t) === o.leaf);
+          const [tab] = p.tabs.splice(at, 1);
+          const to = Math.min(index ?? p.tabs.length, p.tabs.length);
+          p.tabs.splice(to, 0, tab);
+          o.index = to;
+          break;
+        }
       }
+      const tab = takeTab(o.leaf);
+      const [p, at] = putTab(tab, dest, beside, o.dir, o.ratio, index);
+      o.panel = p;
+      o.index = at;
+      if (o.beside == null) delete o.beside;
       break;
     }
     case "rename": {
-      const t = tabIndex(o.tab);
+      if (typeof o.leaf !== "string") refuse("a rename names a leaf");
+      const p = panel(holderOf(o.leaf));
       const label = o.label && o.label.text ? o.label : null;
+      const tab = p.tabs.find((t) => leafId(t) === o.leaf);
       if (label) {
         checkId("label mode", label.mode);
         if (typeof label.text !== "string" || label.text.length > MAX_ID_LEN) refuse("label too long");
-        d.tabs[t].label = { mode: label.mode, text: label.text };
+        tab.label = { mode: label.mode, text: label.text };
       } else {
-        delete d.tabs[t].label;
+        delete tab.label;
       }
       o.label = label;
       break;
     }
     case "resize": {
-      const t = tabIndex(o.tab);
+      if (typeof o.panel !== "string") refuse("a resize names a panel");
       o.ratio = checkRatio(o.ratio);
-      o.path ??= "";
-      const root = atPath(d.tabs[t].root, o.path, (n) => ({ split: { ...n.split, ratio: o.ratio } }));
-      if (!root) refuse(`no split at ${JSON.stringify(o.path)} in tab ${o.tab}`);
-      d.tabs[t].root = root;
+      const path = pathTo(d.root, o.panel);
+      if (path == null) refuse(`no panel ${o.panel} in the layout`);
+      const lastB = path.lastIndexOf("b");
+      if (lastB < 0) refuse(`no divider before panel ${o.panel}`);
+      d.root = atPath(d.root, path.slice(0, lastB), (n) => ({ split: { ...n.split, ratio: o.ratio } }));
       break;
     }
     default:
       refuse(`unknown op: ${o?.op}`);
   }
+  // What the host leaves out of a logged op when it is none.
+  for (const k of ["leaf", "panel", "beside", "index"]) if (o[k] == null) delete o[k];
   d.rev = (d.rev ?? 0) + 1;
   return { doc: d, change: { rev: d.rev, ...o } };
 }
@@ -280,6 +321,40 @@ export function applyChanges(doc, changes) {
   return d;
 }
 
+/// A schema 1 document as schema 2, exactly as the host converts one
+/// (`Layout::from_v1`): every leaf a tab of one panel `p1`, tab by tab in
+/// layout order, the old tab's rename on its first leaf, one revision on.
+export function fromV1(v1) {
+  const walk = (n, out) => {
+    if (n?.split) {
+      walk(n.split.a, out);
+      walk(n.split.b, out);
+    } else if (typeof n?.pane === "string") out.push({ pane: n.pane });
+    else if (typeof n?.agent === "string") out.push({ agent: n.agent });
+    return out;
+  };
+  const tabs = [];
+  for (const t of Array.isArray(v1?.tabs) ? v1.tabs : []) {
+    const label = t?.label && typeof t.label.mode === "string" && typeof t.label.text === "string" && t.label.text
+      ? { mode: t.label.mode, text: t.label.text } : null;
+    let first = true;
+    for (const leaf of walk(t?.root, [])) {
+      const id = leafId(leaf);
+      try {
+        checkId("leaf", id);
+      } catch {
+        continue;
+      }
+      if (tabs.some((x) => leafId(x) === id)) continue;
+      tabs.push(first && label ? { ...leaf, label } : leaf);
+      first = false;
+    }
+  }
+  const out = { v: SCHEMA, project: typeof v1?.project === "string" ? v1.project : "", rev: (Number(v1?.rev) || 0) + 1, next_panel: tabs.length ? 2 : 1 };
+  if (tabs.length) out.root = { panel: { id: "p1", tabs } };
+  return out;
+}
+
 const HOLDER_RE = /^hut_(?:([a-z0-9]{4,24})_)?(sh_[a-z0-9]{6,32})$/;
 
 /// `{key, install}` of a holder id (`hut_<install>_<paneKey>`, or a local
@@ -289,108 +364,71 @@ export function parseHolder(id) {
   return m ? { key: m[2], install: m[1] ?? null } : null;
 }
 
-/// A doc node as the app's split tree, its holders by pane key, and whether
-/// every leaf could be shown. `seen` keeps a key to one leaf across a doc.
-function toTree(n, holders, seen, state) {
-  if (isSplit(n)) {
-    const { dir, ratio, a, b } = n.split;
-    const ta = toTree(a, holders, seen, state);
-    const tb = toTree(b, holders, seen, state);
-    if (!ta || !tb) return ta ?? tb;
-    return { dir: dir === "col" ? "col" : "row", ratio: checkRatioSafe(ratio), a: ta, b: tb };
-  }
-  const p = typeof n?.pane === "string" ? parseHolder(n.pane) : null;
-  if (!p || seen.has(p.key)) {
-    state.exact = false;
-    return null;
-  }
-  seen.add(p.key);
-  holders[p.key] = n.pane;
-  return { id: p.key };
-}
+const ratioSafe = (r) => (typeof r === "number" && Number.isFinite(r) ? Math.min(1 - MIN_RATIO, Math.max(MIN_RATIO, r)) : 0.5);
 
-const checkRatioSafe = (r) => (typeof r === "number" && Number.isFinite(r) ? Math.min(1 - MIN_RATIO, Math.max(MIN_RATIO, r)) : 0.5);
-
-/// The doc's tabs as the app shows them: `[{id, label, tree, holders,
-/// exact}]`, `tree` a splitTree.js tree keyed by pane key and `holders`
-/// each key's holder id. A tab with nothing the app can show is left out.
+/// The doc as the app shows it: `{tabs, tree, exact}`. `tabs` are the
+/// shells, in layout order: `{key, holder, label, panel}` (`key` the pane
+/// key, `panel` the host panel's id). `tree` is the panel tree as panels.js
+/// takes it, `{panel: {id, keys}}` or `{split: {dir, ratio, a, b}}`, null
+/// when nothing shows. An agent tab, or a name the app can't read, is not
+/// shown; a panel left with nothing to show is left out (its sibling takes
+/// the room) and the view is not `exact`, so the app never names a divider
+/// that means another on the host.
 export function docView(doc) {
   const seen = new Set();
-  const out = [];
-  for (const t of doc?.tabs ?? []) {
-    const holders = {};
-    const state = { exact: true };
-    const tree = toTree(t.root, holders, seen, state);
-    if (!tree) continue;
-    out.push({ id: t.id, label: t.label ?? null, tree, holders, exact: state.exact });
-  }
-  return out;
-}
-
-/// The app's split tree as a doc node, each key named by `holderOf(key)`.
-export function treeNode(tree, holderOf) {
-  if (tree.a === undefined) return { pane: holderOf(tree.id) };
-  return { split: { dir: tree.dir, ratio: tree.ratio, a: treeNode(tree.a, holderOf), b: treeNode(tree.b, holderOf) } };
-}
-
-const firstLeaf = (tree) => (tree.a === undefined ? tree.id : firstLeaf(tree.a));
-
-/// The ops that open the app's `tree` as a new tab `tab` at `index` (the end
-/// when none): its first pane in a tab of its own, then each split as the
-/// split of its first pane with the first pane of its far side, outside in.
-export function buildTabOps(tree, holderOf, { tab, index } = {}) {
-  const ops = [{ op: "split", leaf: { pane: holderOf(firstLeaf(tree)) }, tab, ...(index != null ? { index } : {}) }];
+  const tabs = [];
+  const state = { exact: true };
   const walk = (n) => {
-    if (n.a === undefined) return;
-    ops.push({ op: "split", leaf: { pane: holderOf(firstLeaf(n.b)) }, target: holderOf(firstLeaf(n.a)), dir: n.dir, ratio: n.ratio });
-    walk(n.a);
-    walk(n.b);
+    if (isSplit(n)) {
+      const { dir, a, b, ratio } = n.split;
+      const ta = walk(a);
+      const tb = walk(b);
+      if (!ta || !tb) return ta ?? tb;
+      return { split: { dir: dir === "col" ? "col" : "row", ratio: ratioSafe(ratio), a: ta, b: tb } };
+    }
+    const p = n?.panel;
+    if (!p) return null;
+    const keys = [];
+    for (const t of p.tabs ?? []) {
+      const h = typeof t?.pane === "string" ? parseHolder(t.pane) : null;
+      if (!h || seen.has(h.key)) continue;
+      seen.add(h.key);
+      keys.push(h.key);
+      tabs.push({ key: h.key, holder: t.pane, label: t.label ?? null, panel: p.id });
+    }
+    if (!keys.length) {
+      state.exact = false;
+      return null;
+    }
+    return { panel: { id: p.id, keys } };
   };
-  walk(tree);
-  return ops;
+  const tree = walk(doc?.root);
+  return { tabs, tree, exact: state.exact };
 }
 
-/// Where a `termhut://pane/<key>` link's shell is in the layout: its tab
+/// Where a `termhut://pane/<key>` link's shell is in the layout: its panel
 /// and holder, or null. With `install` (the link's), only that install's
 /// holder of the key matches.
 export function findPane(doc, key, install = null) {
-  for (const t of doc?.tabs ?? []) {
-    for (const id of leaves(t.root)) {
-      const p = parseHolder(id);
-      if (p && p.key === key && (!install || p.install === install)) return { tab: t.id, holder: id };
+  for (const p of panelsOf(doc?.root)) {
+    for (const t of p.tabs) {
+      const h = parseHolder(t.pane);
+      if (h && h.key === key && (!install || h.install === install)) return { panel: p.id, holder: t.pane };
     }
   }
   return null;
 }
 
-/// What makes the app's tabs (`[{tid, hostTab, keys}]`) show `view`
-/// (docView's): for each view tab, in order, the app tab that shows it
-/// (`tid`, null for a new one) and the panes it gains and loses; and the
-/// app tabs nothing in the view wants (`close`). An app tab shows the view
-/// tab with its host id, or else (one not yet on the host, or opened before
-/// the workspace was) the first view tab it shares a pane with. A pane that
-/// moved tabs leaves the old one and joins the new.
+/// What makes the app's shells (`[{key, hosted}]`, `hosted` once it is in
+/// the layout) show `view` (docView's): the view's tabs this device doesn't
+/// have yet (`add`), and the hosted shells the view no longer has (`close`:
+/// another device closed them). A shell not yet hosted (just opened, its
+/// open still on its way) stays.
 export function planReconcile(app, view) {
-  const used = new Set();
-  const ids = new Set(view.map((v) => v.id));
-  const tabs = view.map((v) => {
-    const keys = new Set(leafIdsOfTree(v.tree));
-    let t = app.find((a) => !used.has(a.tid) && a.hostTab === v.id);
-    t ??= app.find((a) => !used.has(a.tid) && !ids.has(a.hostTab) && a.keys.some((k) => keys.has(k)));
-    if (t) used.add(t.tid);
-    const had = new Set(t?.keys ?? []);
-    return {
-      tid: t?.tid ?? null,
-      view: v,
-      add: [...keys].filter((k) => !had.has(k)),
-      remove: (t?.keys ?? []).filter((k) => !keys.has(k)),
-    };
-  });
-  return { tabs, close: app.filter((a) => !used.has(a.tid)).map((a) => a.tid) };
-}
-
-function leafIdsOfTree(tree) {
-  if (!tree) return [];
-  if (tree.a === undefined) return [tree.id];
-  return [...leafIdsOfTree(tree.a), ...leafIdsOfTree(tree.b)];
+  const keys = new Set(view.tabs.map((t) => t.key));
+  const have = new Set(app.map((a) => a.key));
+  return {
+    add: view.tabs.filter((t) => !have.has(t.key)),
+    close: app.filter((a) => a.hosted && !keys.has(a.key)).map((a) => a.key),
+  };
 }

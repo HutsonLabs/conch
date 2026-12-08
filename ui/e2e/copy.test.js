@@ -46,7 +46,7 @@ async function boot({ refuse = false } = {}) {
     b.on("host_facts", () => ({ os: "Darwin", distro: "", shell: "/bin/zsh" }));
   }, [fakeClipboard, refuse]);
   ui.page.setDefaultTimeout(5000);
-  await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+  await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
   const [a] = ui.backend.callsOf("pty_spawn").map((x) => x.termId);
   ui.out = (s) => ui.backend.emit(`pty://output/${a}`, { gen: 1, bytes: enc(s) });
   ui.clipboard = () => ui.page.evaluate(() => navigator.clipboard.readText());
@@ -54,13 +54,13 @@ async function boot({ refuse = false } = {}) {
   // Cell geometry from the last resize the UI sent the shell.
   ui.cell = async (col, row) => {
     const { cols, rows } = ui.backend.callsOf("pty_resize").at(-1);
-    const r = await ui.page.$eval(".term-split .xterm-screen", (e) => {
+    const r = await ui.page.$eval(".term-shell .xterm-screen", (e) => {
       const b = e.getBoundingClientRect();
       return { x: b.x, y: b.y, w: b.width, h: b.height };
     });
     return { x: r.x + (col + 0.5) * (r.w / cols), y: r.y + (row + 0.5) * (r.h / rows) };
   };
-  await ui.page.click(".term-split");
+  await ui.page.click(".term-shell");
   return ui;
 }
 

@@ -13,15 +13,18 @@
 //   so the app that owns the caller adopts it) from the same binary as the
 //   caller's holder, in the caller's cwd, running `$SHELL -l` or, with a
 //   command, `$SHELL -l -c '<cmd>; exec "$SHELL" -l'` (the pane keeps a
-//   shell once the command ends). Then `layout.split` puts it beside the
-//   caller in the project whose layout (#57) holds the caller, so every app
-//   attached to the host shows it (#58). With `project` it opens in a new
-//   tab of that project instead when the caller is in no layout; without
-//   one, a caller in no layout is refused before anything starts (a local
-//   Mac pane has no host layout to follow, so a split there would show
-//   nowhere). The caller's `~/.term-hut/panes/<id>.project` (a remote
-//   host's) or `.json` (the Mac's) is copied for the new pane, so listings
-//   group it with the caller. A layout change that fails ends the new pane.
+//   shell once the command ends). Then `layout.open` puts it in a new panel
+//   beside the caller's panel (right of it for `dir` "row", below for
+//   "col") in the project whose layout (#57) holds the caller, so every app
+//   attached to the host shows it (#58). With `project` it opens as a tab of
+//   that project's first panel instead when the caller is in no layout;
+//   without one, a caller in no layout is refused before anything starts (a
+//   local Mac pane has no host layout to follow, so a new pane there would
+//   show nowhere). The verb keeps the name `split` from when panes split a
+//   tab; agents call it by that name. The caller's
+//   `~/.term-hut/panes/<id>.project` (a remote host's) or `.json` (the
+//   Mac's) is copied for the new pane, so listings group it with the
+//   caller. A layout change that fails ends the new pane.
 // - `pane.send{pane, text}`: `Write` the bytes to the pane's holder, then
 //   `Info`, so the reply comes once the holder has taken them.
 // - `term.read{pane, scrollback}`: the holder's screen as plain text
@@ -46,8 +49,8 @@
 // way out and, starting, those of daemons whose pid is gone.
 //
 // With no daemon listening, `th` runs the same verbs itself, against the
-// holders and the layout files directly; a split then reaches clients when
-// they next fetch the layout rather than as a push.
+// holders and the layout files directly; a new pane then reaches clients
+// when they next fetch the layout rather than as a push.
 //
 // Wire: one JSON line each way, `{"cmd", "args"}` and then `{"ok": value}`
 // or `{"error", "exit"}`, `exit` being the status `th` exits with.
@@ -74,7 +77,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand, ValueEnum};
-use hut_core::layout::{Dir, Layout};
+use hut_core::layout::{Dir, Store};
 use hut_proto::hold::{agree, read_frame, write_frame, HoldError, Reply, Request, HOLD_PROTO};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -135,7 +138,7 @@ fn ended(e: Ended) -> CtlError {
     }
 }
 
-/// How a split's layout op is applied: `layout.split`'s args to its reply.
+/// How a new pane's layout op is applied: `layout.open`'s args to its reply.
 /// The daemon's goes through its services, so the change is pushed to every
 /// client; `th` alone writes the files.
 type LayoutFn = dyn Fn(&Value) -> Result<Value, String> + Send + Sync;
@@ -188,7 +191,7 @@ impl Ctl {
     pub fn direct(holders: HoldersDir, home: PathBuf) -> Ctl {
         let layouts = crate::layout::Layouts::new(holders.clone(), Arc::new(|_: &str, _: Value| {}));
         Ctl::with_layout(holders, home, move |args| {
-            layouts.run(hut_proto::layout::SPLIT, args).map_err(|e| e.detail)
+            layouts.run(hut_proto::layout::OPEN, args).map_err(|e| e.detail)
         })
     }
 
@@ -229,13 +232,13 @@ impl Ctl {
     fn split(&self, a: SplitArgs) -> Result<Value, CtlError> {
         let caller = self.holders.lookup(&a.pane).map_err(|e| failed(format!("pane {}'s holder: {e}", a.pane)))?;
         let caller = caller.ok_or_else(|| CtlError::new(EXIT_NOT_FOUND, format!("no holder for pane {}", a.pane)))?;
-        let (project, target) = match (self.project_of(&a.pane), a.project) {
-            (Some(p), _) => (p, Some(a.pane.clone())),
+        let (project, beside) = match (self.project_of(&a.pane), a.project) {
+            (Some((p, panel)), _) => (p, Some(panel)),
             (None, Some(p)) => (p, None),
             (None, None) => {
                 return Err(failed(format!(
                     "pane {} is in no project's layout on this host (a workspace that follows the host's \
-                     layout has one); pass --project <root> to open the new pane in a new tab of that project",
+                     layout has one); pass --project <root> to open the new pane in that project",
                     a.pane
                 )))
             }
@@ -254,8 +257,8 @@ impl Ctl {
         self.copy_pane_project(&a.pane, &pane);
 
         let mut op = json!({ "project": project, "leaf": { "pane": pane }, "dir": a.dir });
-        if let Some(t) = target {
-            op["target"] = json!(t);
+        if let Some(panel) = beside {
+            op["beside"] = json!(panel);
         }
         if let Err(e) = (self.layout)(&op) {
             // Shown nowhere, the pane would only be a stray shell.
@@ -268,13 +271,20 @@ impl Ctl {
         Ok(json!({ "pane": pane, "project": project }))
     }
 
-    /// The project whose layout holds `pane`, reading every layout file in
-    /// the dir (the first by file name, should two).
-    fn project_of(&self, pane: &str) -> Option<String> {
+    /// The project whose layout holds `pane`, and the panel holding it,
+    /// reading every layout file in the dir (the first by file name, should
+    /// two). Each is loaded through the store, so a schema 1 file is read as
+    /// schema 2 and a newer one is skipped.
+    fn project_of(&self, pane: &str) -> Option<(String, String)> {
         #[derive(Deserialize)]
         struct Saved {
-            doc: Layout,
+            doc: Head,
         }
+        #[derive(Deserialize)]
+        struct Head {
+            project: String,
+        }
+        let store = Store::new(self.holders.layouts_dir());
         let mut files: Vec<PathBuf> = std::fs::read_dir(self.holders.layouts_dir())
             .ok()?
             .flatten()
@@ -284,7 +294,9 @@ impl Ctl {
         files.sort();
         files.into_iter().find_map(|f| {
             let saved: Saved = serde_json::from_slice(&std::fs::read(f).ok()?).ok()?;
-            saved.doc.leaves().contains(&pane).then_some(saved.doc.project)
+            let doc = store.load(&saved.doc.project).ok()?;
+            let panel = doc.panel_of(pane)?.to_string();
+            Some((doc.project, panel))
         })
     }
 
@@ -618,28 +630,28 @@ struct ThCli {
 
 #[derive(Clone, Copy, ValueEnum)]
 enum SplitDir {
-    /// Side by side.
+    /// The new panel to the right of this pane's panel.
     Row,
-    /// Stacked.
+    /// The new panel below this pane's panel.
     Col,
 }
 
 #[derive(Subcommand)]
 enum Verb {
-    /// Open a new pane beside this one (in the host's layout, so every
-    /// attached term.hut shows it), running a shell, or CMD and then a
-    /// shell. Prints the new pane's id.
+    /// Open a new pane in a new panel beside this pane's panel (in the
+    /// host's layout, so every attached term.hut shows it), running a
+    /// shell, or CMD and then a shell. Prints the new pane's id.
     Split {
-        /// The pane to split; `$HUT_PANE` (this pane) if none.
+        /// The pane to open beside; `$HUT_PANE` (this pane) if none.
         #[arg(long)]
         pane: Option<String>,
         #[arg(long, value_enum, default_value = "row")]
         dir: SplitDir,
         /// The project (its root path on this host) to open the pane in, as
-        /// a new tab, when the pane to split is in no project's layout.
+        /// a tab of its first panel, when the pane is in no project's layout.
         #[arg(long)]
         project: Option<String>,
-        /// The new shell's working directory; the split pane's if none.
+        /// The new shell's working directory; the pane's if none.
         #[arg(long)]
         cwd: Option<String>,
         /// A command to run in the new pane, joined with spaces.

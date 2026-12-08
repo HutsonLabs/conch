@@ -107,7 +107,7 @@ function choose() {
     return;
   }
   // Give the keyboard back first: the command may care where the caret is
-  // (split the focused terminal, copy the selection).
+  // (a new panel beside the focused one, copy the selection).
   prev?.focus?.();
   runEntry(c, { key: c.key });
 }

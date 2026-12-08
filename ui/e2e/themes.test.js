@@ -31,7 +31,7 @@ async function boot(settings = null) {
     if (r.url().endsWith("/themes/gogh.json")) ui.catalogFetches++;
   });
   ui.page.setDefaultTimeout(8000);
-  await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+  await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
   ui.token = (name) => ui.page.evaluate((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim(), name);
   ui.setting = (key) => ui.page.evaluate(async (k) => (await import("/src/settings.js")).getSetting(k), key);
   return ui;

@@ -220,7 +220,7 @@ pub fn run(args: RunArgs) -> ExitCode {
     // services, so every client is told.
     let services = shared.services.clone();
     let ctl = crate::ctl::serve_daemon(move |args| {
-        let cmd = hut_proto::layout::SPLIT;
+        let cmd = hut_proto::layout::OPEN;
         let bytes = serde_json::to_vec(args).map_err(|e| e.to_string())?;
         let out = handlers::check(cmd).and_then(|()| handlers::run(&services, cmd, &bytes)).map_err(|e| e.detail)?;
         serde_json::from_slice(&out).map_err(|e| e.to_string())

@@ -116,7 +116,7 @@ async function boot({ report = null, extra = [], open = F, marks = 4 } = {}) {
     });
   });
   ui.page.setDefaultTimeout(5000);
-  await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+  await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
   ui.ids = () => ui.backend.callsOf("pty_spawn").map((a) => a.termId);
   ui.out = (id, s) => ui.backend.emit(`pty://output/${id}`, { gen: 1, bytes: enc(s) });
   ui.writes = () => ui.backend.callsOf("pty_write");
@@ -223,9 +223,9 @@ describe.skipIf(!ready)("run / test gutter", () => {
     try {
       // A second split, running Claude Code (its title, and it brackets pastes).
       await ui.page.evaluate(() => window.dispatchEvent(new CustomEvent("show-panel", { detail: "terminal" })));
-      await ui.page.click(".term-split");
+      await ui.page.click(".term-shell");
       await ui.page.keyboard.press("Meta+d");
-      await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 2);
+      await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 2);
       const [shell, agent] = ui.ids();
       ui.out(agent, "\x1b]0;✳ Claude Code\x07\x1b[?2004h");
       await ui.page.evaluate(() => window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" })));

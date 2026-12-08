@@ -275,15 +275,15 @@ pub fn example(name: &str) -> Option<&'static str> {
         }
         // ---- layout (ops in hut_core::layout)
         "layout.get" => r#"{"project": "~/src/app", "since_rev": 12}"#,
-        "layout.split" => {
-            r#"{"project": "~/src/app", "leaf": {"pane": "hut_sh_k3v9"}, "target": "hut_sh_a1b2", "dir": "row", "ratio": 0.5}"#
+        "layout.open" => {
+            r#"{"project": "~/src/app", "leaf": {"pane": "hut_sh_k3v9"}, "beside": "p1", "dir": "row", "ratio": 0.5}"#
         }
         "layout.close" => r#"{"project": "~/src/app", "leaf": "hut_sh_k3v9"}"#,
-        "layout.move" => r#"{"project": "~/src/app", "tab": "t2", "index": 0}"#,
-        "layout.rename" => r#"{"project": "~/src/app", "tab": "t1", "label": {"mode": "name", "text": "server"}}"#,
-        "layout.resize" => r#"{"project": "~/src/app", "tab": "t1", "path": "", "ratio": 0.6}"#,
+        "layout.move" => r#"{"project": "~/src/app", "leaf": "hut_sh_k3v9", "panel": "p1", "index": 0}"#,
+        "layout.rename" => r#"{"project": "~/src/app", "leaf": "hut_sh_k3v9", "label": {"mode": "name", "text": "server"}}"#,
+        "layout.resize" => r#"{"project": "~/src/app", "panel": "p2", "ratio": 0.6}"#,
         "layout.changed" => {
-            r#"{"project": "~/src/app", "rev": 13, "ops": [{"rev": 13, "op": "split", "leaf": {"pane": "hut_sh_k3v9"}, "target": "hut_sh_a1b2", "dir": "row", "ratio": 0.5, "tab": "t1"}]}"#
+            r#"{"project": "~/src/app", "rev": 13, "ops": [{"rev": 13, "op": "open", "leaf": {"pane": "hut_sh_k3v9"}, "beside": "p1", "dir": "row", "ratio": 0.5, "panel": "p2", "index": 0}]}"#
         }
         _ => return None,
     })

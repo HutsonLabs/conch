@@ -1,7 +1,7 @@
 // The `layout` capability (docs/hut-server-next.html §6, phase 5 "host
 // layout"; names in `hut_proto::layout`, the document and its ops in
-// `hut_core::layout`): each project's terminal layout, kept on this host so
-// every client of the daemon shows the same tabs and splits.
+// `hut_core::layout`): each project's panel layout, kept on this host so
+// every client of the daemon shows the same panels and tabs.
 //
 // The files live beside the holders dir (`HoldersDir::layouts_dir`), which
 // belongs to no daemon version, so two app versions' daemons share them as
@@ -58,7 +58,7 @@ impl Layouts {
             return to_value(self.store()?.get(&project, since_rev).map_err(failed)?);
         }
         let op = match cmd {
-            names::SPLIT | names::CLOSE | names::MOVE | names::RENAME | names::RESIZE => &cmd["layout.".len()..],
+            names::OPEN | names::CLOSE | names::MOVE | names::RENAME | names::RESIZE => &cmd["layout.".len()..],
             _ => return Err(bug(format!("unknown command: {cmd}"))),
         };
         let project: String = parse(cmd, args.get("project").cloned().unwrap_or(Value::Null))?;

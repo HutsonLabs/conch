@@ -4231,7 +4231,7 @@ mod tests {
         let sink = events.clone();
         let emit: Emit = Arc::new(move |name: &str, payload: Value| sink.lock().unwrap().push((name.to_string(), payload)));
         let ssh = relay(&conn("box"), emit);
-        let changed = json!({ "project": "/srv/p", "rev": 3, "ops": [{ "rev": 3, "op": "close", "leaf": "hut_ab12_sh_x1y2z3", "tab": "t1" }] });
+        let changed = json!({ "project": "/srv/p", "rev": 3, "ops": [{ "rev": 3, "op": "close", "leaf": "hut_ab12_sh_x1y2z3", "panel": "p1" }] });
         ssh("layout.changed", changed.clone());
         let mut want = changed;
         want["conn"] = json!({ "host": "box" });
@@ -4257,14 +4257,17 @@ mod tests {
         assert_eq!(h.sessions.route("gui", "layout.get", &args), Some(c.clone()));
         let got = h.sessions.call_as("gui", &c, "layout.get", args.clone()).await.expect("layout.get");
         assert_eq!(got["rev"], 0);
-        assert_eq!(got["doc"]["tabs"], json!([]));
+        assert_eq!(got["doc"]["v"], 2);
+        assert_eq!(got["doc"]["root"], Value::Null, "nothing open");
 
-        let mut split = args.clone();
-        split["leaf"] = json!({ "pane": "hut_ab12_sh_x1y2z3" });
-        split["tab"] = json!("tab_a1");
-        let reply = h.sessions.call_as("gui", &c, "layout.split", split).await.expect("layout.split");
+        let mut open = args.clone();
+        open["leaf"] = json!({ "pane": "hut_ab12_sh_x1y2z3" });
+        open["panel"] = json!("panel_a1");
+        let reply = h.sessions.call_as("gui", &c, "layout.open", open).await.expect("layout.open");
         assert_eq!(reply["rev"], 1);
-        assert_eq!(reply["ops"][0]["tab"], "tab_a1");
+        assert_eq!(reply["ops"][0]["op"], "open");
+        assert_eq!(reply["ops"][0]["panel"], "panel_a1");
+        assert_eq!(reply["ops"][0]["index"], 0);
         assert!(eventually(|| !h.events("layout://changed").is_empty()).await, "no layout://changed");
         let pushed = h.events("layout://changed").remove(0);
         assert_eq!(pushed["conn"], json!({ "host": "box" }));

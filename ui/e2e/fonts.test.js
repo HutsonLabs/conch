@@ -23,7 +23,7 @@ async function boot(settings = null) {
     b.on("host_facts", () => ({ os: "Darwin", distro: "", shell: "/bin/zsh" }));
   }, settings ? [(s) => localStorage.setItem("termhut.ui.v1", JSON.stringify({ settings: s })), settings] : undefined);
   ui.page.setDefaultTimeout(8000);
-  await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+  await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
   return ui;
 }
 

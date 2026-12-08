@@ -176,7 +176,7 @@ const stateOf = (conn) => chipModel(remoteStatus.get(conn), hostName(conn));
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 /// A tab's look: panels.js's, as on the desktop. Without a listing to name the
 /// foreground program, a shell titled by Claude Code is Claude Code too (the
-/// same reading broadcast.js isAgentPane makes).
+/// same reading termTitle.js isAgentPane makes).
 const look = (owner, it) =>
   tabLook(owner, owner === "term" && !it.agent && /^claude( code)?\b/i.test(it.title ?? "") ? { ...it, agent: "claude" } : it);
 

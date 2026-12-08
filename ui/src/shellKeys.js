@@ -2,20 +2,20 @@
 //
 // Historically a shell's `termId` was a per-run counter (`t1`, `t2`, …): ids
 // "never reused within a run", restarting at t1 with every page load, and
-// splitTree.serialize deliberately threw them away ("a leaf serializes to 0")
+// the saved layout deliberately threw them away ("a leaf serializes to 0")
 // because a PTY had nothing to restore into anyway. Once a shell outlives the
 // app — a shell holder on the host, a scrollback snapshot on disk — that
 // counter becomes actively harmful: nothing on the second launch can say
 // which surviving shell belongs to which pane, so every launch would strand a
 // fresh daemon per pane and never collect the last one's.
 //
-// So a pane gets a durable key, minted once, persisted in the split tree next
-// to the ratios, and reused for the pane's whole life across launches. The
+// So a pane gets a durable key, minted once, persisted with the workspace's
+// tabs (terminals.js saveTabs), and reused for the pane's whole life across launches. The
 // shape copies mintAgentId (agents.js) for the same reason it does: a handle
 // we need before anything downstream has reported an identity.
 //
 // Randomness, not position, is what makes the key safe. A key derived from a
-// pane's place in the tree would collide the moment two clients restored the
+// pane's place in the layout would collide the moment two clients restored the
 // same layout — and a served browser page keeps its own uistate, so it does
 // restore the same layout as the webview. Minting per pane means two clients
 // can never mint the same key, which is exactly the property `bootId` used to
@@ -39,7 +39,7 @@ export const isPaneKey = (k) => typeof k === "string" && PANE_KEY_RE.test(k);
 /// A local host has exactly one term.hut on it, so `hut_<paneKey>` is already
 /// unambiguous there. A *remote* host does not: two machines can be anchored
 /// to the same box over SSH, and both reconcile against their own
-/// localStorage. Machine A's split trees contain none of machine B's pane
+/// localStorage. Machine A's saved tabs contain none of machine B's pane
 /// keys, so an unscoped orphan sweep from A reads every one of B's live
 /// windows as "ours, wanted by nobody" and kills them — the user watches a
 /// working shell die on a host they were not even looking at.
@@ -159,7 +159,7 @@ export function quickSession(project, installId = null) {
 }
 
 /// A quick-terminal window, scoped or not. The boot sweep must leave these
-/// alone: no split tree persists them, so to the pane-key reconcile they look
+/// alone: no saved tab persists them, so to the pane-key reconcile they look
 /// like orphans, and collecting one is exactly the loss the quick terminal
 /// exists to avoid. They end when their shell does.
 const QUICK_RE = /^hut_(?:[a-z0-9]{4,24}_)?quick_[A-Za-z0-9_]+$/;

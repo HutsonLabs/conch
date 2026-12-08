@@ -81,7 +81,7 @@ const termHints = (mode) => import("./termHintsUi.js").then((m) => m.toggleTermH
 
 /// Whether the caret is on a file-tree row. The tree owns ⌘C/⌘X/⌘V/⌘D (and
 /// more) through its own delegated keydown handler, so the global entries
-/// that would collide (⌘D split) decline while it has focus and let the
+/// that would collide (⌘D new panel) decline while it has focus and let the
 /// event fall through to the tree.
 const treeFocused = () =>
   document.getElementById("tree-root")?.contains(document.activeElement) ?? false;
@@ -145,7 +145,22 @@ export const KEYMAP = [
   {
     title: "Panels",
     items: [
-      { keys: "⌘⌥← ⌘⌥→", label: "Previous / next open pane" },
+      // Handled ahead of the table (onKey): the panel that way on screen;
+      // ←/→ step along in layout order where there is none. ↑/↓ from the
+      // editor are its own (a caret above / below).
+      { keys: "⌘⌥←→↑↓", label: "Focus the panel beside this one" },
+      // A new shell in a new panel beside the focused one (panels.js); the
+      // terminal's right-click menu offers the same. ⌘D is also the
+      // editor's "select the next occurrence"; editorOwns is what says so
+      // (typing() would decline too, since CodeMirror's content is
+      // contenteditable, but the collision deserves to be named). ⌘⇧D is
+      // bound on the capital, like ⌘⇧F.
+      { keys: "⌘D", label: "New panel right — a new shell in it", on: ["d"],
+        guard: () => !typing() && !treeFocused() && !editorOwns("⌘D"),
+        run: () => api.newPanelBeside("row") },
+      { keys: "⌘⇧D", label: "New panel below — a new shell in it", on: ["D"],
+        guard: () => !typing() && !treeFocused(),
+        run: () => api.newPanelBeside("col") },
       { keys: "⌘B", label: "Toggle the file sidebar", on: ["b"],
         run: () => document.getElementById("files-toggle").click() },
       // The top bar's pin (topbar.js, Settings ▸ Appearance ▸ Layout): ⌘B's
@@ -167,8 +182,8 @@ export const KEYMAP = [
       // The agent change review (agentReviewUi.js, #3): the workspace's
       // agent's changes, per turn and per hunk, to keep, stage or undo; the
       // same chord closes it. The mockup's ⌘⇧R is Reconnect's (Recovery,
-      // below), and ⌘⇧D stays retired with the surface it used to open
-      // (noFleetNotify.test.js). Y, beside ⌘⌥Y's one-file history: this is
+      // below), and ⌘⇧D is the panels' "new panel below" now, never the
+      // surface it used to open (noFleetNotify.test.js). Y, beside ⌘⌥Y's one-file history: this is
       // every file's, as one agent changed them. Nothing else binds it —
       // not this table, editorKeymap.js, CodeMirror's defaults (redo is
       // ⌘⇧Z on a Mac) or the menu bar. Loaded on first use: the review's
@@ -351,37 +366,12 @@ export const KEYMAP = [
       { keys: "", label: "Copy link to the cursor line",
         guard: () => !!api.activeTerm?.(), run: () => api.copyCursorLineLink() },
       // Branch the claude in the focused terminal (claudeBranchUi.js): a NEW
-      // `claude --resume <id> --fork-session` in a fresh split or tab; the
-      // running one is left alone. No chord; the transcript's header has
-      // the same as a button. Loaded on first use.
-      { keys: "", label: "Branch this Claude session in a split — claude --resume --fork-session",
-        guard: () => api.focusedShell()?.agent === "claude",
-        run: () => import("./claudeBranchUi.js").then((m) => m.branchFocusedShell("split")) },
+      // `claude --resume <id> --fork-session` in a fresh tab; the running one
+      // is left alone. No chord; the transcript's header has the same as a
+      // button. Loaded on first use.
       { keys: "", label: "Branch this Claude session in a new tab — claude --resume --fork-session",
         guard: () => api.focusedShell()?.agent === "claude",
-        run: () => import("./claudeBranchUi.js").then((m) => m.branchFocusedShell("tab")) },
-      // ⌘D is also the editor's "select the next occurrence"; editorOwns is
-      // what says so (typing() would decline too, since CodeMirror's content
-      // is contenteditable, but the collision deserves to be named).
-      { keys: "⌘D", label: "Split the terminal right", on: ["d"],
-        guard: () => !typing() && !treeFocused() && !editorOwns("⌘D"),
-        run: () => api.splitTerminal("row") },
-      // Was ⌘⇧D until a since-removed panel claimed that chord; the split
-      // stayed here rather than moving a second time.
-      { keys: "⌘⇧S", label: "Split the terminal down", on: ["S"],
-        guard: () => !typing() && !treeFocused(),
-        run: () => api.splitTerminal("col") },
-      // Handled ahead of the table (⌘⌥ arrow chords, shared with the pane
-      // cycler below: splits win while the terminal has focus, and ←/→ fall
-      // through to the panes at the tree's edge).
-      { keys: "⌘⌥←→↑↓", label: "Focus the neighbouring split" },
-      // iTerm2's chord for the same feature, bound on the capital like ⌘⇧S.
-      // Unguarded: from the editor it brings the terminal forward and starts
-      // there (main.js), and the banner that follows is the confirmation.
-      // ⌘-click toggling a pane is the module's own (terminals.js).
-      { keys: "⌘⇧I", label: "Broadcast input to every pane in the tab — on / off", on: ["I"],
-        run: () => api.toggleBroadcast() },
-      { keys: "⌘-click", label: "Add a pane to the broadcast, or leave it out" },
+        run: () => import("./claudeBranchUi.js").then((m) => m.branchFocusedShell()) },
       // Also needs OSC 133 — without marks nothing was ever recorded, and the
       // palette says so rather than opening empty. ⌃R is deliberately left
       // alone: that reflex belongs to the shell's own reverse-search, and the
@@ -398,9 +388,9 @@ export const KEYMAP = [
       // ⌘W belongs to the native Window menu (close the window), so the tab
       // close is the shifted one.
       { keys: "⌘T", label: "New shell / file / agent", on: ["t"], menu: "new-tab", run: () => api.newTab() },
-      // ⌘T's shifted twin: the same new shell, in a panel of its own (the
-      // focused one when all four slots are full). Bound on the capital like
-      // ⌘⇧F; nothing in the editor or the menu bar has it.
+      // ⌘T's shifted twin: the same new shell, in a panel of its own to the
+      // right of the focused one (⌘D's). Bound on the capital like ⌘⇧F;
+      // nothing in the editor or the menu bar has it.
       { keys: "⌘⇧T", label: "New shell in a new panel", on: ["T"], menu: "new-panel", run: () => api.newPanel() },
       { keys: "⌘⇧W", label: "Close the tab", on: ["W"], menu: "close-tab", run: () => api.closeTab() },
       { keys: "⌃⇥ ⌃⇧⇥", label: "Next / previous tab" },
@@ -408,7 +398,7 @@ export const KEYMAP = [
       // the terminal / editor back (main.js tabAction).
       { keys: "⌘1…9", label: "Jump to the nth tab", on: ["1", "2", "3", "4", "5", "6", "7", "8", "9"],
         run: (e) => api.selectTab(+e.key - 1) },
-      { keys: "⌘\\", label: "Move the tab to a new panel", on: ["\\"],
+      { keys: "⌘\\", label: "Move the tab to a new panel on the right", on: ["\\"],
         run: () => api.moveTabToPanel?.() },
       // The front terminal tab's rename (terminals.js, #23) — palette rows;
       // double-click, F2 and the tab's right-click reach the same thing.
@@ -745,23 +735,21 @@ function onKey(e) {
     e.stopPropagation();
   };
 
-  // ⌘⌥ arrows — with the terminal focused and a neighbouring split that way,
-  // move split focus; otherwise ←/→ move focus to the previous/next open
-  // pane, in the order they are laid out on screen. One chord, two rings:
-  // splits inside the terminal first, panes outside it second, so ⌘⌥→ from
-  // the terminal's rightmost split walks on into the next pane.
+  // ⌘⌥ arrows — focus the panel that way on screen (panels.js). ←/→ where
+  // no panel lies that way step to the previous/next one in layout order,
+  // so the chord always goes somewhere. ↑/↓ in the editor are its own (a
+  // caret above / below) and fall through.
   if (mod && e.altKey && /^Arrow(Left|Right|Up|Down)$/.test(e.key)) {
     const dir = e.key.slice(5).toLowerCase();
-    const inTerminal = document
-      .getElementById("terminal-pane")
-      .contains(document.activeElement);
-    if (inTerminal && api.splitFocusMove(dir)) {
+    const sideways = dir === "left" || dir === "right";
+    if (!sideways && editorFocused()) return;
+    if (api.panelToward(dir)) {
       take();
       return;
     }
-    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+    if (sideways) {
       take();
-      api.cyclePanel(e.key === "ArrowRight" ? 1 : -1);
+      api.cyclePanel(dir === "right" ? 1 : -1);
     }
     return;
   }

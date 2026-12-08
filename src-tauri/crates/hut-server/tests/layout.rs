@@ -81,13 +81,13 @@ fn hello_advertises_layout() {
     }
 }
 
-/// The revision each of `sent`'s splits (0 the Mac's, 1 the iPad's) made.
+/// The revision each of `sent`'s opens (0 the Mac's, 1 the iPad's) made.
 fn answers(mac: &mut Client, ipad: &mut Client, sent: Vec<(u8, u32)>) -> Vec<u64> {
     let mut revs = Vec::new();
     for (who, id) in sent {
         let c = if who == 0 { &mut *mac } else { &mut *ipad };
         let reply = c.wait_reply(id, WAIT);
-        let done = changed(reply_result("layout.split", reply).expect("the split applied"));
+        let done = changed(reply_result("layout.open", reply).expect("the open applied"));
         assert_eq!(done.ops.len(), 1);
         assert_eq!(done.ops[0].rev, done.rev);
         revs.push(done.rev);
@@ -95,9 +95,10 @@ fn answers(mac: &mut Client, ipad: &mut Client, sent: Vec<(u8, u32)>) -> Vec<u64
     revs
 }
 
-/// The Mac and the iPad each open twenty tabs, then split each: each
-/// round is all sent before either reads a reply, so the daemon runs it at
-/// once.
+/// The Mac and the iPad each open twenty tabs, then the Mac opens twenty
+/// panels beside the first while the iPad opens twenty agents at the front
+/// of it: each round is all sent before either reads a reply, so the daemon
+/// runs it at once.
 #[test]
 fn two_clients_editing_at_once_serialize_and_both_see_every_change() {
     let home = Home::new();
@@ -106,20 +107,20 @@ fn two_clients_editing_at_once_serialize_and_both_see_every_change() {
     assert_eq!(get(&mut mac, None), Got { rev: 0, doc: Some(Layout::empty(PROJECT)), ops: None });
 
     // The daemon runs each request on its own thread, so one client's
-    // requests apply in any order (daemon.rs): a split of `mac{i}` is sent
-    // only once the split that made `mac{i}` has been answered.
+    // requests apply in any order (daemon.rs): an open beside `p1` is sent
+    // only once the open that made `p1` has been answered.
     let mut revs = Vec::new();
     let mut sent = Vec::new();
     for i in 0..20 {
-        sent.push((0, send(&mut mac, "split", json!({ "leaf": { "pane": format!("mac{i}") } }))));
-        sent.push((1, send(&mut ipad, "split", json!({ "leaf": { "pane": format!("ipad{i}") } }))));
+        sent.push((0, send(&mut mac, "open", json!({ "leaf": { "pane": format!("mac{i}") } }))));
+        sent.push((1, send(&mut ipad, "open", json!({ "leaf": { "pane": format!("ipad{i}") } }))));
     }
     revs.extend(answers(&mut mac, &mut ipad, sent));
     let mut sent = Vec::new();
     for i in 0..20 {
         let dir = if i % 2 == 0 { "row" } else { "col" };
-        sent.push((0, send(&mut mac, "split", json!({ "leaf": { "pane": format!("mac{i}b") }, "target": format!("mac{i}"), "dir": dir }))));
-        sent.push((1, send(&mut ipad, "split", json!({ "leaf": { "agent": format!("ag_{i}") }, "target": format!("ipad{i}") }))));
+        sent.push((0, send(&mut mac, "open", json!({ "leaf": { "pane": format!("mac{i}b") }, "beside": "p1", "dir": dir }))));
+        sent.push((1, send(&mut ipad, "open", json!({ "leaf": { "agent": format!("ag_{i}") }, "panel": "p1", "index": 0 }))));
     }
     revs.extend(answers(&mut mac, &mut ipad, sent));
     revs.sort();
@@ -127,7 +128,9 @@ fn two_clients_editing_at_once_serialize_and_both_see_every_change() {
 
     let on_mac = doc(&mut mac);
     assert_eq!(on_mac.rev, 80);
-    assert_eq!(on_mac.tabs.len(), 40);
+    assert_eq!(on_mac.leaves().len(), 80);
+    assert_eq!(on_mac.panels().len(), 21, "p1 and the Mac's twenty beside it");
+    assert_eq!(on_mac.panel("p1").map(|p| p.tabs.len()), Some(60));
     assert_eq!(doc(&mut ipad), on_mac, "both see the same document");
 
     // Every change reached both, in revision order, and applying them is
@@ -144,10 +147,11 @@ fn a_refused_change_is_an_error_that_changes_nothing() {
     let home = Home::new();
     let mut mac = Client::connect_as(&home, "ws", MAC, 1);
     let mut ipad = Client::connect_as(&home, "ws", IPAD, 1);
-    mac.ok("layout.split", json!({ "project": PROJECT, "leaf": { "pane": "p1" } }));
-    let e = mac.err("layout.close", json!({ "project": PROJECT, "leaf": "p9" }));
-    assert!(format!("{e:?}").contains("p9"), "{e:?}");
-    mac.err("layout.split", json!({ "project": PROJECT }));
+    mac.ok("layout.open", json!({ "project": PROJECT, "leaf": { "pane": "s1" } }));
+    let e = mac.err("layout.close", json!({ "project": PROJECT, "leaf": "s9" }));
+    assert!(format!("{e:?}").contains("s9"), "{e:?}");
+    mac.err("layout.open", json!({ "project": PROJECT }));
+    mac.err("layout.open", json!({ "project": PROJECT, "leaf": { "pane": "s2" }, "beside": "p9" }));
     assert_eq!(doc(&mut mac).rev, 1);
     assert_eq!(pushed(&mut ipad).len(), 1, "only the applied change was pushed");
 }
@@ -159,10 +163,10 @@ fn the_layout_survives_a_daemon_restart() {
     let home = Home::new();
     let mut mac = Client::connect_as(&home, "ws", MAC, 1);
     let daemon = home.daemon_pid("ws");
-    mac.ok("layout.split", json!({ "project": PROJECT, "leaf": { "pane": "p1" } }));
-    mac.ok("layout.split", json!({ "project": PROJECT, "leaf": { "pane": "p2" }, "target": "p1", "ratio": 0.3 }));
-    mac.ok("layout.split", json!({ "project": PROJECT, "leaf": { "agent": "ag_m1kv" }, "tab": "agents" }));
-    mac.ok("layout.rename", json!({ "project": PROJECT, "tab": "t1", "label": { "mode": "prefix", "text": "prod" } }));
+    mac.ok("layout.open", json!({ "project": PROJECT, "leaf": { "pane": "s1" } }));
+    mac.ok("layout.open", json!({ "project": PROJECT, "leaf": { "pane": "s2" }, "beside": "p1", "ratio": 0.3 }));
+    mac.ok("layout.open", json!({ "project": PROJECT, "leaf": { "agent": "ag_m1kv" }, "panel": "p2" }));
+    mac.ok("layout.rename", json!({ "project": PROJECT, "leaf": "s1", "label": { "mode": "prefix", "text": "prod" } }));
     let before = doc(&mut mac);
     let ops = get(&mut mac, Some(0)).ops.expect("the ops");
     assert_eq!(before.rev, 4);
@@ -175,7 +179,7 @@ fn the_layout_survives_a_daemon_restart() {
     assert_eq!(doc(&mut mac), before);
     assert_eq!(get(&mut mac, Some(2)), Got { rev: 4, doc: None, ops: Some(ops[2..].to_vec()) });
     // And it goes on from there.
-    let next = changed(mac.ok("layout.close", json!({ "project": PROJECT, "leaf": "p1" })));
+    let next = changed(mac.ok("layout.close", json!({ "project": PROJECT, "leaf": "s1" })));
     assert_eq!(next.rev, 5);
     assert!(layouts_dir(&home).is_dir(), "kept beside the holders dir");
 }
@@ -199,18 +203,18 @@ fn two_versions_share_the_layout_and_their_changes_serialize() {
 
     let mut sent = Vec::new();
     for i in 0..25 {
-        sent.push((0, send(&mut mac, "split", json!({ "leaf": { "pane": format!("mac{i}") } }))));
-        sent.push((1, send(&mut ipad, "split", json!({ "leaf": { "pane": format!("ipad{i}") } }))));
+        sent.push((0, send(&mut mac, "open", json!({ "leaf": { "pane": format!("mac{i}") } }))));
+        sent.push((1, send(&mut ipad, "open", json!({ "leaf": { "pane": format!("ipad{i}") } }))));
     }
     let mut revs = Vec::new();
     for (who, id) in sent {
         let c = if who == 0 { &mut mac } else { &mut ipad };
-        revs.push(changed(reply_result("layout.split", c.wait_reply(id, WAIT)).expect("applied")).rev);
+        revs.push(changed(reply_result("layout.open", c.wait_reply(id, WAIT)).expect("applied")).rev);
     }
     revs.sort();
     assert_eq!(revs, (1..=50).collect::<Vec<_>>(), "neither daemon lost the other's change");
     let on_mac = doc(&mut mac);
-    assert_eq!(on_mac.tabs.len(), 50);
+    assert_eq!(on_mac.leaves().len(), 50);
     assert_eq!(doc(&mut ipad), on_mac);
     // Each daemon pushed only its own clients' changes; the rest are a
     // `layout.get{since_rev}` away.

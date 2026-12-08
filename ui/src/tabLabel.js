@@ -1,15 +1,15 @@
 // A desktop terminal tab's rename (#23), two ways, the way otty does it:
 //
 //   name    a fixed title. The shell's OSC 0/2 titles keep arriving (and the
-//           pane keeps them — the notch and broadcast read them) but the tab
-//           shows the name until it is reset.
+//           pane keeps them — the notch and the agent check read them) but
+//           the tab shows the name until it is reset.
 //   prefix  text worn ahead of the live title — `prod: ssh db-01` — so a tab
 //           says where it is and what it is running at once.
 //
 // An empty name or prefix is the reset: the tab goes back to its automatic
 // title. The phone has its own renames (mobileStore.js tabNames), kept by tab
-// key; this is the desktop's, and it is per tab, not per pane, so it lives
-// beside the tab's split tree in uistate rather than on any one shell.
+// key; this is the desktop's, and it is per tab, not per shell, so it lives
+// beside the workspace's saved tabs in uistate rather than on any one shell.
 //
 // Pure so ui/test/tabLabel.test.js can pin it; terminals.js applies it where
 // the tab strip is rendered and where the trees are saved and restored.

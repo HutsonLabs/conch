@@ -386,10 +386,10 @@ static TERM_REQUESTS: &[CommandCap] = &[
 
 /// The `layout` capability's requests (`layout.rs`). A get only looks, so a
 /// lost one is resent; every change is a mutation, since one applied twice
-/// splits twice or closes a pane opened since.
+/// opens a panel twice or closes a tab opened since.
 static LAYOUT_REQUESTS: &[CommandCap] = &[
     read("layout.get", On(Layout)),
-    mutation("layout.split", On(Layout)),
+    mutation("layout.open", On(Layout)),
     mutation("layout.close", On(Layout)),
     mutation("layout.move", On(Layout)),
     mutation("layout.rename", On(Layout)),

@@ -23,7 +23,7 @@ async function boot() {
     b.on("git_pull", () => "Fast-forward");
   });
   ui.page.setDefaultTimeout(5000);
-  await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+  await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
   ui.snap = async (snap) => {
     ui.backend.emit("git://status", { root: ROOT, snapshot: { branch: "main", upstream: "origin/main", ...snap } });
     await ui.page.waitForFunction(() => !document.getElementById("status-stats").hidden);

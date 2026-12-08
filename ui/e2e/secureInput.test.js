@@ -29,12 +29,12 @@ async function boot() {
     b.on("secure_input", ({ on }) => on);
   });
   ui.page.setDefaultTimeout(5000);
-  await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+  await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
   await ui.page.evaluate(() => { window.__TAURI__ = {}; });
   const [a] = ui.backend.callsOf("pty_spawn").map((x) => x.termId);
   ui.out = (s) => ui.backend.emit(`pty://output/${a}`, { gen: 1, bytes: enc(s) });
   ui.secureCalls = () => ui.backend.callsOf("secure_input").map((x) => x.on);
-  await ui.page.click(".term-split");
+  await ui.page.click(".term-shell");
   return ui;
 }
 
@@ -43,11 +43,11 @@ describe.skipIf(!ready)("secure keyboard entry", () => {
     const ui = await boot();
     try {
       ui.out("$ sudo systemctl restart caddy\r\n[sudo] password for me: ");
-      await ui.page.waitForSelector(".term-split.secure .secure-badge:not([hidden])");
+      await ui.page.waitForSelector(".term-shell.secure .secure-badge:not([hidden])");
       expect(ui.secureCalls()).toEqual([true]);
       await ui.page.keyboard.type("hunter2");
       await ui.page.keyboard.press("Enter");
-      await ui.page.waitForFunction(() => !document.querySelector(".term-split.secure"));
+      await ui.page.waitForFunction(() => !document.querySelector(".term-shell.secure"));
       expect(ui.secureCalls()).toEqual([true, false]);
       expect(ui.backend.callsOf("pty_write").map((w) => w.data).join("")).toBe("hunter2\r");
       // The shell's answer and a fresh prompt: still off.
@@ -64,18 +64,18 @@ describe.skipIf(!ready)("secure keyboard entry", () => {
     const ui = await boot();
     try {
       ui.out("$ ");
-      await ui.page.click(".term-split", { button: "right" });
+      await ui.page.click(".term-shell", { button: "right" });
       await ui.page.waitForSelector(".tree-menu");
       await ui.page.evaluate(() => [...document.querySelectorAll(".tree-menu button")]
         .find((b) => b.textContent === "Secure keyboard entry").click());
-      await ui.page.waitForSelector(".term-split.secure");
+      await ui.page.waitForSelector(".term-shell.secure");
       await ui.page.keyboard.type("ls\r");
       await sleep(150);
-      expect(await ui.page.evaluate(() => !!document.querySelector(".term-split.secure"))).toBe(true);
-      await ui.page.click(".term-split", { button: "right" });
+      expect(await ui.page.evaluate(() => !!document.querySelector(".term-shell.secure"))).toBe(true);
+      await ui.page.click(".term-shell", { button: "right" });
       await ui.page.evaluate(() => [...document.querySelectorAll(".tree-menu button")]
         .find((b) => b.textContent === "Secure keyboard entry ✓").click());
-      await ui.page.waitForFunction(() => !document.querySelector(".term-split.secure"));
+      await ui.page.waitForFunction(() => !document.querySelector(".term-shell.secure"));
       expect(ui.secureCalls()).toEqual([true, false]);
       expect(ui.errors).toEqual([]);
     } finally {

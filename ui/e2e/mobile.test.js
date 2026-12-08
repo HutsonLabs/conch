@@ -31,7 +31,7 @@ const probe = (diagnosis) => ({ ...probeOk, diagnosis });
 async function openProject(ui) {
   ui.connect(STUDIO);
   await ui.page.click('.m-cell[data-project="p1"]');
-  await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+  await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
 }
 
 /// Chromium has no soft keyboard: put one up the way mobileTyping.js reads
@@ -103,7 +103,7 @@ describe.skipIf(!ready)("phone layout", () => {
       expect(await ui.page.isVisible('.m-nav [aria-label="Add a project"]')).toBe(true);
       expect(await texts(ui, ".m-cell[data-project] .m-tx-title")).toEqual(["term.hut", "excali-rust"]);
       await ui.page.click('.m-cell[data-project="p1"]');
-      await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+      await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
       expect(await ui.page.getAttribute(".m-nav .m-back", "aria-label")).toBe("Back to studio");
       // The top bar: ‹, the name capsule (#status-path), ⋯.
       expect((await ui.page.textContent("#status-path")).trim()).toBe("term.hut");
@@ -302,7 +302,7 @@ describe.skipIf(!ready)("phone layout", () => {
       expect(term.y + term.height).toBeLessThanOrEqual(strip.y);
 
       // A tap in the terminal raises the keyboard: the row replaces the strip.
-      await ui.page.click(".term-split .xterm-screen >> visible=true");
+      await ui.page.click(".term-shell .xterm-screen >> visible=true");
       await ui.page.waitForSelector(".m-kacc .m-keyrow", { state: "visible" });
       expect(await ui.page.isVisible(".m-ptabs")).toBe(false);
       const labels = await ui.page.$$eval(".m-ks .m-key", (els) => els.map((e) => e.dataset.key));
@@ -564,7 +564,7 @@ describe.skipIf(!ready)("phone layout", () => {
     const ui = await bootPhone(pw);
     try {
       await openProject(ui);
-      await ui.page.click(".term-split .xterm-screen >> visible=true");
+      await ui.page.click(".term-shell .xterm-screen >> visible=true");
       await ui.page.waitForSelector(".m-kacc .m-keyrow", { state: "visible" });
       await ui.page.$eval(".m-ks", (ks) => (ks.scrollLeft = ks.scrollWidth));
       await ui.page.click('.m-key[data-key="customize"]');
@@ -604,7 +604,7 @@ describe.skipIf(!ready)("phone layout", () => {
       const stored = await ui.page.evaluate(() => JSON.parse(localStorage.getItem("termhut.ui.v1")).settings["mobile.keyRow.terminal"]);
       expect(stored).toEqual(after);
       // The live row follows.
-      await ui.page.click(".term-split .xterm-screen >> visible=true");
+      await ui.page.click(".term-shell .xterm-screen >> visible=true");
       await ui.page.waitForSelector(".m-kacc .m-keyrow", { state: "visible" });
       const keys = await ui.page.$$eval(".m-ks .m-key", (els) => els.map((e) => e.dataset.key));
       expect(keys).not.toContain("alt");
@@ -805,7 +805,7 @@ describe.skipIf(!ready)("phone layout", () => {
       const [spawn] = ui.backend.callsOf("pty_spawn");
       ui.out(spawn.termId, Array.from({ length: 300 }, (_, i) => `line ${i}`).join("\r\n"));
       await sleep(300);
-      const r = await ui.page.locator(".term-split .xterm-screen").boundingBox();
+      const r = await ui.page.locator(".term-shell .xterm-screen").boundingBox();
       const viewportY = () => ui.page.evaluate(async () =>
         (await import("/src/terminals.js")).activeTerm().buffer.active.viewportY);
       const bottom = await viewportY();
@@ -838,7 +838,7 @@ describe.skipIf(!ready)("phone layout", () => {
       await ui.page.evaluate(() => {
         Object.defineProperty(navigator, "clipboard", { configurable: true, value: { readText: async () => "echo pasted" } });
       });
-      const r = await ui.page.locator(".term-split .xterm-screen").boundingBox();
+      const r = await ui.page.locator(".term-shell .xterm-screen").boundingBox();
       const cdp = await ui.page.context().newCDPSession(ui.page);
       const at = [{ x: r.x + r.width / 2, y: r.y + r.height / 2 }];
       await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: at });
@@ -881,11 +881,11 @@ describe.skipIf(!ready)("phone layout", () => {
 });
 
 describe.skipIf(!ready)("iPad", () => {
-  test("the iPad keeps the Mac's chrome minus this machine: crumbs and their menus, tab menus, two panels in a wide window", async () => {
+  test("the iPad keeps the Mac's chrome minus this machine: crumbs and their menus, tab menus, panels in a wide window", async () => {
     const ui = await bootIpad(pw);
     try {
       ui.connect(STUDIO);
-      await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+      await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
       const cls = await ui.page.evaluate(() => [...document.documentElement.classList]);
       expect(cls).toContain("ipad");
       expect(cls).not.toContain("mobile");
@@ -917,17 +917,17 @@ describe.skipIf(!ready)("iPad", () => {
         (await import("/src/anchors.js")).projectPickerRows("").rows.map((r) => r.title));
       expect(picker).not.toContain("No project");
       expect(picker.at(-1)).toBe("Add a server…");
-      // A tab's menu is the Mac's: rename, and a second panel (1180pt is wide).
+      // A tab's menu is the Mac's: rename, and the moves to a new panel.
       await ui.page.click(".panel .pane-tab", { button: "right" });
       const menu = await texts(ui, ".tree-menu button");
       expect(menu.some((r) => /^Rename/.test(r))).toBe(true);
-      expect(menu.some((r) => /new panel on the right/.test(r))).toBe(true);
+      expect(menu.some((r) => /^Move to new panel right/.test(r))).toBe(true);
       await ui.page.keyboard.press("Escape");
-      // The shell's own menu has the splits back.
-      await ui.page.click(".term-split .xterm-screen >> visible=true", { button: "right" });
-      expect((await texts(ui, ".tree-menu button")).some((r) => /^Split right/.test(r))).toBe(true);
+      // The shell's own menu opens a new panel beside it (1180pt is wide).
+      await ui.page.click(".term-shell .xterm-screen >> visible=true", { button: "right" });
+      expect((await texts(ui, ".tree-menu button")).some((r) => /^New panel right/.test(r))).toBe(true);
       await ui.page.keyboard.press("Escape");
-      // A narrower window (Split View, portrait) has room for one panel.
+      // A narrower window (Split View, portrait) shows one panel at a time.
       expect(await ui.page.evaluate(async () => (await import("/src/panels.js")).panelLimit(900))).toBe(1);
       // The bell sits in the toggle group, between the toggle and settings.
       expect(await ui.page.evaluate(() => [...document.getElementById("sb-lead").children].map((e) => e.id)))
@@ -945,7 +945,7 @@ describe.skipIf(!ready)("iPad", () => {
     const ui = await bootIpad(pw);
     try {
       ui.connect(STUDIO);
-      await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+      await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
       const box = await ui.page.locator(".panel .pane-tab").first().boundingBox();
       const at = [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }];
       const cdp = await ui.page.context().newCDPSession(ui.page);
@@ -967,7 +967,7 @@ describe.skipIf(!ready)("iPad", () => {
     const ui = await bootIpad(pw);
     try {
       ui.connect(STUDIO);
-      await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+      await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
       const hash = await ui.page.evaluate(async () => (await import("/src/lineLinks.js")).lineHash("cargo test: 12 passed"));
       // As spacesLinkUi.js hands it over (the queue itself is the app's, not a page's).
       const item = { pane: key, line: 40, url: url.replace("LINEHASH", hash) };
@@ -1010,7 +1010,7 @@ describe.skipIf(!ready)("iPad", () => {
     let mac;
     try {
       desk.connect(STUDIO);
-      await desk.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+      await desk.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
       mac = await chrome(desk);
     } finally {
       await desk.close();
@@ -1018,7 +1018,7 @@ describe.skipIf(!ready)("iPad", () => {
     const ui = await bootIpad(pw);
     try {
       ui.connect(STUDIO);
-      await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+      await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
       const ipad = new Set(await chrome(ui));
       expect(mac.length).toBeGreaterThan(10);
       expect(mac.filter((id) => !ipad.has(id) && !IPAD_REMOVED.has(id))).toEqual([]);
@@ -1034,12 +1034,12 @@ describe.skipIf(!ready)("iPad", () => {
     });
     try {
       ui.connect(STUDIO);
-      await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+      await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
       expect(await ui.page.$("#m-kacc")).not.toBeNull();
       expect(await ui.page.isVisible(".m-kacc")).toBe(false);
       // A tap in the terminal keeps the focus (the desktop shell's, no guard),
       // but with no software keyboard (a hardware one) there is no row.
-      await ui.page.click(".term-split .xterm-screen >> visible=true");
+      await ui.page.click(".term-shell .xterm-screen >> visible=true");
       await ui.page.waitForFunction(() => document.activeElement?.matches(".xterm-helper-textarea"));
       await sleep(100);
       expect(await ui.page.isVisible(".m-kacc")).toBe(false);
@@ -1083,7 +1083,7 @@ describe.skipIf(!ready)("iPad", () => {
       await ui.page.waitForSelector(".m-kacc", { state: "hidden" });
       await ui.page.click(".panel .pane-tab >> nth=0");
       // The slider, last in the row, opens the key-row editor on that row.
-      await ui.page.click(".term-split .xterm-screen >> visible=true");
+      await ui.page.click(".term-shell .xterm-screen >> visible=true");
       await ui.page.waitForSelector(".m-kacc .m-keyrow", { state: "visible" });
       await ui.page.$eval(".m-ks", (ks) => (ks.scrollLeft = ks.scrollWidth));
       await ui.page.click('.m-key[data-key="customize"]');
@@ -1105,12 +1105,12 @@ describe.skipIf(!ready)("iPad", () => {
     const ui = await bootIpad(pw, { extra: (b) => b.on("ios_window_controls", () => wc) });
     try {
       ui.connect(STUDIO);
-      await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+      await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
       const [spawn] = ui.backend.callsOf("pty_spawn");
       const bytes = [...new TextEncoder().encode(Array.from({ length: 300 }, (_, i) => `line ${i}`).join("\r\n"))];
       ui.backend.emit(`pty://output/${spawn.termId}`, { gen: 1, bytes });
       await sleep(300);
-      const r = await ui.page.locator(".term-split .xterm-screen >> visible=true").boundingBox();
+      const r = await ui.page.locator(".term-shell .xterm-screen >> visible=true").boundingBox();
       const viewportY = () => ui.page.evaluate(async () =>
         (await import("/src/terminals.js")).activeTerm().buffer.active.viewportY);
       const bottom = await viewportY();

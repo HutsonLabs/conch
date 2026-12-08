@@ -1,4 +1,4 @@
-// A remote project's terminal layout kept on the host (#58; terminals.js
+// A remote project's panel layout kept on the host (#58; terminals.js
 // "Host layout", hostLayoutSync.js), on harness.js's fake backend: two pages
 // stand for two devices (a Mac and an iPad) attached to one host, whose
 // layout is a shared in-process copy of hut-core's (ui/src/hostLayout.js
@@ -9,7 +9,7 @@
 // tests.
 import { test, expect, describe } from "bun:test";
 import { browserPath, openUi, playwright } from "./harness.js";
-import { applyOp, emptyLayout, leafIdsOf } from "../src/hostLayout.js";
+import { applyOp, emptyLayout, leafIdsOf, panelIdsOf } from "../src/hostLayout.js";
 
 const pw = await playwright();
 const ready = !!pw && !!browserPath();
@@ -41,7 +41,7 @@ function makeHost() {
       if (since_rev != null && since_rev <= host.doc.rev) return { rev: host.doc.rev, ops: host.log.filter((c) => c.rev > since_rev) };
       return { rev: host.doc.rev, doc: host.doc };
     });
-    for (const op of ["split", "close", "move", "rename", "resize"]) {
+    for (const op of ["open", "close", "move", "rename", "resize"]) {
       b.on(`layout.${op}`, ({ conn: _c, project: _p, ...fields }) => {
         if (host.down) throw "hut-server unavailable: the connect step failed: no route to host";
         let r;
@@ -83,10 +83,13 @@ async function device(host, install, { init, active = "a1", probe = true } = {})
     host.serve(b);
   }, init);
   ui.page.setDefaultTimeout(8000);
-  ui.xterms = () => ui.page.evaluate(() => document.querySelectorAll(".term-split .xterm").length);
+  ui.xterms = () => ui.page.evaluate(() => document.querySelectorAll(".term-shell .xterm").length);
   ui.sessions = () => ui.backend.callsOf("pty_spawn").map((s) => s.session);
   return ui;
 }
+
+/// How many panels a page shows.
+const panels = (ui) => ui.page.evaluate(() => document.querySelectorAll(".panel:not([hidden])").length);
 
 /// What a page left in localStorage, to boot another page as its restart.
 const storage = (ui) => ui.page.evaluate(() => Object.fromEntries(Object.entries(localStorage)));
@@ -95,43 +98,53 @@ const seed = (saved) => [(s) => {
 }, saved];
 
 describe.skipIf(!ready)("host layout", () => {
-  test("a split on device A appears on device B, attached to A's holder; offline, B opens the cached layout", async () => {
+  test("a new panel on device A appears on device B, on A's holder; offline, B opens the cached layout", async () => {
     const host = makeHost();
     const a = await device(host, "aaaa1");
     let b = null;
     try {
       // A opens the project first: its tab becomes the host's layout.
-      await until(() => host.doc.tabs.length === 1);
+      await until(() => leafIdsOf(host.doc).length === 1);
       const [first] = leafIdsOf(host.doc);
       expect(first).toMatch(/^hut_aaaa1_sh_/);
+      expect(panelIdsOf(host.doc).length).toBe(1);
 
       // B opens it: the host's tab, on A's holder, and no blank tab of its own.
       b = await device(host, "bbbb2");
       await until(async () => (await b.xterms()) === 1 && b.sessions().includes(first));
-      await until(() => host.doc.tabs.length === 1);
+      await until(() => leafIdsOf(host.doc).length === 1);
 
-      // ⌘D on A: B shows the split too, its new half on A's new holder.
-      await a.page.evaluate(async () => (await import("/src/terminals.js")).splitActive("row"));
+      // ⌘D on A: a new panel to the right with a new shell; B shows it too,
+      // in a panel of its own, on A's new holder.
+      await a.page.evaluate(async () => (await import("/src/panels.js")).newShellBeside("row"));
       await until(() => leafIdsOf(host.doc).length === 2);
       const second = leafIdsOf(host.doc)[1];
       expect(second).toMatch(/^hut_aaaa1_sh_/);
+      expect(panelIdsOf(host.doc).length).toBe(2);
+      expect(host.doc.root.split.dir).toBe("row");
       await until(async () => (await b.xterms()) === 2);
       await until(() => b.sessions().includes(second));
-      expect(host.doc.tabs.length).toBe(1);
+      await until(async () => (await panels(b)) === 2);
 
-      // A split on B goes the other way, on B's own holder.
-      await b.page.evaluate(async () => (await import("/src/terminals.js")).splitActive("col"));
+      // ⌘⇧D on B goes the other way, below B's focused panel, on B's own holder.
+      await b.page.evaluate(async () => (await import("/src/panels.js")).newShellBeside("col"));
       await until(() => leafIdsOf(host.doc).length === 3);
       expect(leafIdsOf(host.doc).filter((id) => id.startsWith("hut_bbbb2_sh_")).length).toBe(1);
+      expect(panelIdsOf(host.doc).length).toBe(3);
       await until(async () => (await a.xterms()) === 3);
+      await until(async () => (await panels(a)) === 3);
 
-      // A's first shell exits: its split collapses on A, and on B, which
-      // lets go of it without ending anything.
-      const spawns = a.backend.callsOf("pty_spawn");
-      const at = spawns.findIndex((s) => s.session === first);
-      a.backend.emit(`pty://exit/${spawns[at].termId}`, { gen: at + 1 });
+      // A closes its first shell: its panel goes on A, and on B, which lets
+      // go of it without ending anything.
+      const key = first.slice("hut_aaaa1_".length);
+      await a.page.evaluate(async (k) => {
+        const t = await import("/src/terminals.js");
+        t.focusShell(k);
+        t.closeActiveTab();
+      }, key);
       await until(() => leafIdsOf(host.doc).length === 2);
       await until(async () => (await b.xterms()) === 2);
+      await until(async () => (await panels(b)) === 2);
       // (B's only kill is its own blank opening tab, dropped at adoption.)
       const killed = b.backend.callsOf("pane_kill_remote").flatMap((c) => c.sessions);
       expect(killed.filter((n) => !n.startsWith("hut_bbbb2_"))).toEqual([]);
@@ -140,7 +153,7 @@ describe.skipIf(!ready)("host layout", () => {
       expect(b.errors).toEqual([]);
 
       // B restarts with the host unreachable: the cached layout opens, on the
-      // holders it names.
+      // holders it names, in its panels.
       const saved = await storage(b);
       await b.close();
       host.down = true;
@@ -148,6 +161,7 @@ describe.skipIf(!ready)("host layout", () => {
       await until(async () => (await b.xterms()) === 2);
       await until(() => b.sessions().length === 2);
       expect(b.sessions().sort()).toEqual(leafIdsOf(host.doc).sort());
+      await until(async () => (await panels(b)) === 2);
       expect(b.errors).toEqual([]);
     } finally {
       await a.close();
@@ -160,9 +174,9 @@ describe.skipIf(!ready)("host layout", () => {
     const a = await device(host, "aaaa1");
     let b = null;
     try {
-      await until(() => host.doc.tabs.length === 1);
+      await until(() => leafIdsOf(host.doc).length === 1);
       await a.page.evaluate(async () => (await import("/src/terminals.js")).newTab());
-      await until(() => host.doc.tabs.length === 2);
+      await until(() => leafIdsOf(host.doc).length === 2);
       const holder = leafIdsOf(host.doc)[1];
       const key = holder.slice("hut_aaaa1_".length);
 

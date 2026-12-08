@@ -196,11 +196,12 @@ function keymapSource() {
   throw new Error("KEYMAP never closes");
 }
 
-test("the cheat sheet and palette have no fleet ⌘3 and no ⌘⇧D", () => {
+test("the cheat sheet and palette have no fleet ⌘3, and ⌘⇧D is the panels' new panel below", () => {
   const km = keymapSource();
   expect(km).not.toContain("⌘3");
-  expect(km).not.toContain("⌘⇧D");
-  expect(km).not.toMatch(/on:\s*\[[^\]]*["']D["']/); // ⌘⇧D is bound on the capital
+  // ⌘⇧D went back to the terminal's side of things: a new panel below, and
+  // nothing else.
+  expect(km.match(/keys:\s*"⌘⇧D"[^\n]*/g)).toEqual(['keys: "⌘⇧D", label: "New panel below — a new shell in it", on: ["D"],']);
   expect(km).not.toMatch(/fleet panel/i);
   // The digits are the focused panel's tabs, not panels (⌘3 was the fleet's).
   expect(km).toMatch(/keys:\s*"⌘1…9", label: "Jump to the nth tab"/);
@@ -275,8 +276,8 @@ const GONE_PHRASES = [
   "fleet palette", "fleetpalette", "fleet_list", "the fleet", "fleet entry", "⌘⇧a",
 ];
 // Not "⌘⇧D": before the fleet took it, it was the terminal's split-down, and
-// comments that tell that history (splitTree.js, terminals.js) are not about
-// the fleet. The keymap test below pins the binding itself.
+// it is the panels' "new panel below" now; neither is about the fleet. The
+// keymap test above pins the binding itself.
 
 test("no comment describes a removed surface as something the app has", () => {
   const found = [];
@@ -295,7 +296,7 @@ test("the README no longer offers the fleet panel", () => {
   const readme = readFileSync(join(REPO, "README.md"), "utf8");
   const found = [];
   readme.split("\n").forEach((line, n) => {
-    const hit = ["⌘3", "⌘⇧D", "Terminal / Editor / Fleet", "fleet view", "the fleet panel",
+    const hit = ["⌘3", "Terminal / Editor / Fleet", "fleet view", "the fleet panel",
       "⌘⇧A", "fleet"].find((p) => line.includes(p));
     if (hit) found.push(`README.md:${n + 1}: [${hit}] ${line.trim()}`);
   });

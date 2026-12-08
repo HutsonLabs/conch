@@ -25,15 +25,11 @@ import {
   toggleSecureInput,
   secureInputAvailable,
   copyCursorLineLink,
-  splitActive,
   focusedShell,
-  moveSplitFocus,
-  toggleBroadcast,
   ensureTab,
 } from "./terminals.js";
 import { initTitlebar } from "./titlebar.js";
 import { initTopbar } from "./topbar.js";
-import { toast } from "./toast.js";
 import { initNotifications } from "./notifyUi.js";
 import { initUpdate } from "./update.js";
 import { initIde } from "./ide.js";
@@ -42,7 +38,8 @@ import { initSpacesLink } from "./spacesLinkUi.js";
 import { initLayout, applyLayout, paneOrder } from "./layout.js";
 import {
   initPanels, panelsEnabled, enginesChanged, showKind, focusedKind, newShellInFocused, newShellInNewPanel,
-  closeFocusedTab, cycleFocusedTab, selectFocusedTab, cyclePanelFocus, moveFocusedTab,
+  closeFocusedTab, cycleFocusedTab, selectFocusedTab, cyclePanelFocus, moveFocusedTab, newShellBeside,
+  focusPanelToward,
 } from "./panels.js";
 import { initStartScreen, focusStartScreen } from "./startScreen.js";
 import { initKeys } from "./keys.js";
@@ -485,9 +482,10 @@ async function bootstrap() {
   initNativeMenuGuard(); // keep the webview's Reload out of every right-click
   initLinks(); // delegated <a> handler — every panel's links open externally
   initHangWatch({ invoke, inApp }); // the page's heartbeat for the freeze watchdog (hang.rs)
-  // Desktop: up to four panels of mixed tabs (panels.js), built before the
-  // engines so their strips have somewhere to go. The phone keeps one pane;
-  // the iPad has the one panel (panels.js MAX_PANELS).
+  // Desktop and iPad: panels of mixed tabs, laid out as the user shapes
+  // them (panels.js), built before the engines so their strips have
+  // somewhere to go. The phone keeps one pane; a narrow iPad window shows
+  // one panel at a time (panels.js panelLimit).
   if (!isPhone) initPanels();
   restoreLayout(); // apply the saved panel on/off flags before anything paints
   initLayout(); // then arrange them: order, sizes, stacking preset (layout.js)
@@ -535,27 +533,22 @@ async function bootstrap() {
       setPanel("terminal", true);
       openTermAsk();
     },
-    // ⌘D / ⌘⇧D — split the focused terminal. Bring the pane on screen first;
-    // splitting a hidden terminal would look like nothing happened.
-    splitTerminal: (dir) => {
-      setPanel("terminal", true);
-      splitActive(dir);
+    // ⌘D / ⌘⇧D — a new shell in a new panel to the right of / below the
+    // focused one (panels.js). Without panels (the phone) it is ⌘T.
+    newPanelBeside: (dir) => {
+      if (!panelsEnabled()) return tabAction("open");
+      newShellBeside(dir);
     },
-    splitFocusMove: moveSplitFocus,
-    // The ⌘⇧P Claude-branch rows' guard: claude in the focused shell.
+    // ⌘⌥ arrows: the panel that way on screen.
+    panelToward: (dir) => panelsEnabled() && focusPanelToward(dir),
+    // The ⌘⇧P Claude-branch row's guard: claude in the focused shell.
     focusedShell,
-    // ⌘⇧I — broadcast input across the tab's panes, on screen for the same
-    // reason: the banner is the warning, and a hidden one warns nobody.
-    toggleBroadcast: () => {
-      setPanel("terminal", true);
-      toggleBroadcast();
-    },
     newTab: () => tabAction("open"),
     // ⌘⇧T — a new shell in a panel of its own (panels.js). Without panels
-    // (or with nothing open) it is ⌘T. Says so when every slot is taken.
+    // (or with nothing open) it is ⌘T.
     newPanel: () => {
       if (!panelsEnabled() || !openPanels().length) return tabAction("open");
-      if (!newShellInNewPanel()) toast("Every panel slot is taken — the shell opened in this panel");
+      newShellInNewPanel();
     },
     // ⌘\ — the focused tab into a new panel (panels.js).
     moveTabToPanel: () => moveFocusedTab(),

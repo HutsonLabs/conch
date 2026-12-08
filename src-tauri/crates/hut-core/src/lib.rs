@@ -22,9 +22,9 @@
 // probe and launch share, here and on every SSH host. `history` is the
 // local history (improvement #6): every save and watched change of a text
 // file, kept in `~/.term-hut/history/` on the host that owns the file.
-// `layout` is a project's terminal layout kept on the host (tabs, split
-// trees of holder panes and agents, a revision), which every client of the
-// daemon edits and follows.
+// `layout` is a project's panel layout kept on the host (a tree of panels,
+// each with its ordered tabs of holder panes and agents, and a revision),
+// which every client of the daemon edits and follows.
 
 pub mod agent_context;
 pub mod agents;

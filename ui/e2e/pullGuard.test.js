@@ -30,7 +30,7 @@ async function boot({ ahead = 0, behind = 2, pull = () => "Fast-forward" } = {})
     b.on("git_commit", () => "[main 1234567] the change");
   });
   ui.page.setDefaultTimeout(5000);
-  await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+  await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
   // One staged file, so the commit box will commit.
   ui.backend.emit("git://status", { root: ROOT, snapshot: { branch: "main", upstream: "origin/main", ahead, behind,
     entries: [{ path: "a.txt", status: "M", index: "M", work: "", conflicted: false, orig: null }] } });

@@ -13,7 +13,7 @@
 // getting keys into the focused xterm or editor.
 //
 // Terminal keys go in through xterm's own `input()`, as if typed: the bytes
-// take exactly the path a keystroke does (broadcast, the
+// take exactly the path a keystroke does (the size claim, the
 // paste gate). Editor keys run through CodeMirror: text as an input
 // transaction, arrows and recorded combos through the view's own keymap
 // (vim and emacs included), indent and undo as its commands.

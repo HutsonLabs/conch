@@ -3,7 +3,7 @@
 // sticky header, selection, folds and the block keys are checked on the page.
 // The arithmetic is pinned by ui/test/blocks.test.js; this is the wiring —
 // and the one rule worth a browser: "Send to agent" pastes into the agent's
-// pane alone, even with the tab broadcasting and the agent a target.
+// shell alone, whichever panel it is in.
 import { test, expect, describe } from "bun:test";
 import { browserPath, openUi, playwright } from "./harness.js";
 
@@ -32,11 +32,11 @@ async function boot() {
     b.on("host_facts", () => ({ os: "Darwin", distro: "", shell: "/bin/zsh" }));
   });
   ui.page.setDefaultTimeout(5000);
-  await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+  await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
   const ids = () => ui.backend.callsOf("pty_spawn").map((a) => a.termId);
   const out = (id, s) => ui.backend.emit(`pty://output/${id}`, { gen: 1, bytes: enc(s) });
   const writes = () => ui.backend.callsOf("pty_write");
-  await ui.page.click(".term-split");
+  await ui.page.click(".term-shell");
   return { ...ui, ids, out, writes };
 }
 
@@ -121,7 +121,7 @@ describe.skipIf(!ready)("command blocks", () => {
       await ui.page.keyboard.press("Meta+ArrowUp");
       await ui.page.waitForFunction(() => document.querySelector(".blk-sticky")?.hidden === true);
       // A wheel down into the output pins it again.
-      const box = await ui.page.locator(".term-split").boundingBox();
+      const box = await ui.page.locator(".term-shell").boundingBox();
       await ui.page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
       await ui.page.mouse.wheel(0, 300);
       await ui.page.waitForFunction(() => document.querySelector(".blk-sticky")?.hidden === false);
@@ -136,26 +136,21 @@ describe.skipIf(!ready)("command blocks", () => {
     }
   }, T);
 
-  test("Send to agent pastes the fenced block into the agent's pane only, even mid-broadcast", async () => {
+  test("Send to agent pastes the fenced block into the agent's pane only", async () => {
     const ui = await boot();
     try {
+      // ⌘D: a new panel to the right, with a second shell.
       await ui.page.keyboard.press("Meta+d");
-      await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 2);
+      await ui.page.waitForFunction(() => document.querySelectorAll(".term-tab.shown .term-shell .xterm").length === 2);
       const [shell, agent] = ui.ids();
-      // The second split is Claude Code: its title says so, and it brackets
+      // The second shell is Claude Code: its title says so, and it brackets
       // pastes (DECSET 2004), as the real TUI does.
       ui.out(agent, "\x1b]0;✳ Claude Code\x07\x1b[?2004h");
       ui.out(shell, block("bun test x.test.js", ["✗ resizes", "1 fail"], 1));
       ui.out(shell, prompt);
-      await ui.page.waitForSelector(".term-tab.active .term-split >> nth=0 >> .blk-chip.err");
-
-      // Broadcast, with the agent ⌘-clicked in: if the paste into it were
-      // read as typing, it would fan back out to the shell.
-      await ui.page.click(".term-tab.active .term-split >> nth=0");
-      await ui.page.keyboard.press("Meta+Shift+I");
-      await ui.page.click(".term-tab.active .term-split >> nth=1", { modifiers: ["Meta"] });
-      await ui.page.waitForFunction(() =>
-        document.querySelector(".cast-banner-text")?.textContent === "Broadcasting to 2 of 2 panes");
+      await ui.page.waitForSelector(".term-tab.shown .term-shell >> nth=0 >> .blk-chip.err");
+      // Back in the first shell, whose block goes.
+      await ui.page.click(".term-tab.shown .term-shell >> nth=0");
 
       const w = ui.writes().length;
       await ui.page.keyboard.press("Meta+Shift+Enter");
@@ -166,9 +161,9 @@ describe.skipIf(!ready)("command blocks", () => {
         "\x1b[200~I ran this in the terminal (exit 1):\r\r```console\r$ bun test x.test.js\r✗ resizes\r1 fail\r```\x1b[201~");
       // No paste dialog: the agent brackets, so the gate let it through.
       expect(await count(ui, ".paste-modal")).toBe(0);
-      // The agent's split has the caret now — the question is the user's.
+      // The agent's shell has the caret now — the question is the user's.
       expect(await ui.page.evaluate(() =>
-        document.querySelectorAll(".term-tab.active .term-split")[1].classList.contains("focused"))).toBe(true);
+        document.querySelectorAll(".term-tab.shown")[1].contains(document.activeElement))).toBe(true);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

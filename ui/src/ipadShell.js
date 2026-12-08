@@ -1,8 +1,9 @@
 // The iPad (docs/mockups/ipad-parity): the Mac's shell with no local
 // machine. The titlebar keeps the Mac's server › project › branch crumbs and
 // their menus (anchors.js drops "this machine" and "No project" from them via
-// platform.js hasLocalMachine), the main area takes two panels in a wide
-// window (panels.js panelLimit), and tabs get the Mac's menu on a long-press
+// platform.js hasLocalMachine), the main area takes the Mac's panels in a
+// wide window and shows one at a time in a narrow one (panels.js
+// panelLimit), and tabs get the Mac's menu on a long-press
 // (tabstrip.js onLongPress). What is the iPad's own lives here: coming back
 // from the background, the phone's key row over the software keyboard,
 // scrolling a terminal by finger or trackpad (termScroll.js), and the top

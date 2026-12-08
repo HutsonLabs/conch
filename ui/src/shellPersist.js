@@ -26,12 +26,11 @@ import { invoke, listen, inApp, ownLabel } from "./tauri.js";
 import { connKey } from "./anchors.js";
 import { getUiState, windowStates, dropWindowState, dropStaleWindowStates } from "./uistate.js";
 import { retirer } from "./winState.js";
-import { serializedLeafKeys } from "./splitTree.js";
 import { isPaneKey, isProjectName, projectSession, sessionName } from "./shellKeys.js";
 import { parseWindowNames, parseWindows, reconcileShells } from "./shellReconcile.js";
 import { countShells } from "./startScreenModel.js";
 import { makeSnapshot, parseSnapshot } from "./shellRestore.js";
-import { leafIdsOf, parseHolder } from "./hostLayout.js";
+import { fromV1, leafIdsOf, parseHolder } from "./hostLayout.js";
 import { isMobile } from "./platform.js";
 
 let bootLive = new Set(); // pane keys that had a window when we booted
@@ -65,6 +64,21 @@ const hostConns = new Map(); // connKey → conn, for restyling every known host
 /// pane_sessions) list and stop holders and legacy panes alike.
 const localPersists = () => !isMobile;
 
+/// The pane keys of one saved tab (terminals.js saveTabs): a pane key, or —
+/// saved while a tab could split — a tree of them (`{d, r, a, b}`), read
+/// without building one. Malformed nodes contribute nothing rather than
+/// throwing: this feeds an orphan sweep, and the safe failure is to under-
+/// report (leak a session) rather than over-report.
+export function treeKeys(data, out = []) {
+  if (typeof data === "string") {
+    if (data) out.push(data);
+  } else if (data && typeof data === "object") {
+    treeKeys(data.a, out);
+    treeKeys(data.b, out);
+  }
+  return out;
+}
+
 /// Pane keys persisted by EVERY workspace, not just the active one. The
 /// orphan sweep reconciles against this union — scoping it to the booting
 /// workspace would collect the live windows of every parked one. (See the
@@ -75,14 +89,16 @@ export function persistedPaneKeys(state = getUiState()) {
   for (const trees of Object.values(byAnchor)) {
     if (!Array.isArray(trees)) continue;
     for (const tree of trees) {
-      for (const k of serializedLeafKeys(tree)) if (isPaneKey(k)) keys.add(k);
+      for (const k of treeKeys(tree)) if (isPaneKey(k)) keys.add(k);
     }
   }
   // A remote project's host layout (#58, terminals.js) is the truth there:
   // a pane in the last copy of it is wanted even if this window's trees
   // never got to save it.
   for (const saved of Object.values(state?.termHostLayouts || {})) {
-    for (const id of leafIdsOf(saved?.doc)) {
+    // A copy cached by a build from before panels is schema 1.
+    const doc = saved?.doc?.v === 1 ? fromV1(saved.doc) : saved?.doc;
+    for (const id of leafIdsOf(doc)) {
       const k = parseHolder(id)?.key;
       if (k) keys.add(k);
     }
@@ -93,7 +109,7 @@ export function persistedPaneKeys(state = getUiState()) {
 /// Every pane some open window still wants, and the labels of those windows.
 ///
 /// The same union again, one level up: with File ▸ New Window, this window's
-/// split trees are not the only ones, and a sweep against them alone read
+/// saved tabs are not the only ones, and a sweep against them alone read
 /// every other window's shells as orphans. So: this window's panes, every
 /// open window's (their uistate blobs), and every terminal with a session in
 /// the backend right now — a pane another window has just minted is spawning
@@ -432,7 +448,7 @@ export async function listSessions() {
 
 /// Stop shells by their host-side names (the panel's `session` field) on one
 /// host. An attached tab sees its shell exit, so it shows "[process exited]"
-/// (or its split closes) rather than a lost link to reconnect. The pane's
+/// rather than a lost link to reconnect. The pane's
 /// snapshot is kept: a workspace that still lists the pane replays it above
 /// a fresh shell, as for any shell that died while the app was away.
 export async function stopSessions(sessions, conn = null) {

@@ -53,8 +53,8 @@ describe.skipIf(!ready)("shell sessions", () => {
     });
     try {
       ui.page.setDefaultTimeout(5000);
-      await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
-      await ui.page.click(".term-split");
+      await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
+      await ui.page.click(".term-shell");
       await ui.page.keyboard.press("Meta+Shift+P");
       await ui.page.keyboard.type("shell sessions");
       await ui.page.keyboard.press("Enter");
@@ -96,7 +96,7 @@ describe.skipIf(!ready)("shell sessions", () => {
       await ui.page.keyboard.press("Escape");
       expect(await ui.page.$(".sessions-panel")).toBe(null);
       // ⌘⇧U opens it as well.
-      await ui.page.click(".term-split");
+      await ui.page.click(".term-shell");
       await ui.page.keyboard.press("Meta+Shift+U");
       await ui.page.waitForSelector(".sessions-panel");
       expect(ui.errors).toEqual([]);
@@ -116,13 +116,13 @@ describe.skipIf(!ready)("shell sessions", () => {
     });
     try {
       ui.page.setDefaultTimeout(5000);
-      const xterms = () => ui.page.evaluate(() => document.querySelectorAll(".term-split .xterm").length);
+      const xterms = () => ui.page.evaluate(() => document.querySelectorAll(".term-shell .xterm").length);
       const terminalOn = () => ui.page.evaluate(() => document.body.dataset.terminal === "on");
       const show = () => ui.page.evaluate(() => window.dispatchEvent(new CustomEvent("show-panel", { detail: "terminal" })));
       await until(async () => (await xterms()) === 1);
 
       // The default ("idle"): a shell at its prompt goes with its tab.
-      await ui.page.click(".term-split");
+      await ui.page.click(".term-shell");
       await ui.page.keyboard.press("Meta+Shift+W");
       await until(async () => !(await terminalOn()));
       await until(() => ui.backend.callsOf("pty_kill").length === 1);
@@ -134,7 +134,7 @@ describe.skipIf(!ready)("shell sessions", () => {
 
       // "keep": hidden, the same shell is there when it comes back.
       await ui.page.evaluate(async () => (await import("/src/settings.js")).setSettings({ termCloseLastTab: "keep" }));
-      await ui.page.click(".term-split");
+      await ui.page.click(".term-shell");
       await ui.page.keyboard.press("Meta+Shift+W");
       await until(async () => !(await terminalOn()));
       await show();

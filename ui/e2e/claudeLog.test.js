@@ -1,8 +1,8 @@
 // Claude Code session logs (#28, #29): a .jsonl under ~/.claude/projects opens
 // as a read-only transcript, the toggle shows the raw JSON (read-only too),
 // "Search Claude Sessions" finds a turn and opens the transcript there, and
-// the header's "Branch in split" starts `claude --resume <id> --fork-session`
-// in a NEW split. The parsing, search and command line are pinned by
+// the header's "Branch in new tab" starts `claude --resume <id> --fork-session`
+// in a NEW terminal tab. The parsing, search and command line are pinned by
 // ui/test/claudeLog.test.js and claudeBranch.test.js; this suite pins the
 // wiring. The logs are ui/test/support/claude-log's hand-written fixtures.
 //
@@ -119,15 +119,15 @@ describe.skipIf(!ready)("Claude session logs", () => {
     }
   }, T);
 
-  test("Branch in split starts claude --resume --fork-session in a new split, in the session's directory", async () => {
+  test("Branch in new tab starts claude --resume --fork-session in a new tab, in the session's directory", async () => {
     const ui = await boot();
     try {
-      // A terminal tab to split.
+      // The terminal is up.
       await until(() => ui.backend.callsOf("pty_spawn").length >= 1);
       const before = ui.backend.callsOf("pty_spawn").length;
       await ui.open(`${DIR}/${A}.jsonl`);
       const btn = await until(() => ui.page.$('#editor-pane button[aria-label^="Start a new Claude session"]'));
-      expect(await btn.textContent()).toBe("Branch in split");
+      expect(await btn.textContent()).toBe("Branch in new tab");
       expect(await btn.isDisabled()).toBe(false);
       await btn.click();
       const cmd = `cd /Users/ada/src/orbit && claude --resume ${A} --fork-session\r`;
@@ -136,7 +136,7 @@ describe.skipIf(!ready)("Claude session logs", () => {
         return w ?? null;
       });
       expect(written).not.toBe(null);
-      // Into the shell the split just started — the only new one.
+      // Into the shell the new tab just started — the only new one.
       const spawned = ui.backend.callsOf("pty_spawn").slice(before).map((a) => a.termId);
       expect(spawned).toEqual([written.termId]);
       expect(ui.errors).toEqual([]);

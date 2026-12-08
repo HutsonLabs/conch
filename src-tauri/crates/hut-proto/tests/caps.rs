@@ -238,9 +238,9 @@ fn a_session_over_the_tailnet_carries_what_the_ssh_session_would() {
 
 // ---- `layout`: the host's layout document (#57) ----------------------------------
 //
-// `layout` is a project's terminal layout kept on the host (hut-core
-// `layout.rs`): tabs → split trees of holder panes and agents, with a
-// revision. Its requests are protocol messages with no dispatch arm, like
+// `layout` is a project's panel layout kept on the host (hut-core
+// `layout.rs`): a tree of panels, each a row of tabs of holder panes and
+// agents, with a revision. Its requests are protocol messages with no dispatch arm, like
 // `term.*`; a change is pushed to every client as `layout.changed`.
 
 #[test]
@@ -253,18 +253,18 @@ fn the_layout_requests_are_routed_to_layout_and_classed() {
     use hut_proto::caps::layout_requests;
     use hut_proto::layout;
     let names: Vec<&str> = layout_requests().iter().map(|c| c.name).collect();
-    assert_eq!(names, ["layout.get", "layout.split", "layout.close", "layout.move", "layout.rename", "layout.resize"]);
-    assert_eq!(names, [layout::GET, layout::SPLIT, layout::CLOSE, layout::MOVE, layout::RENAME, layout::RESIZE]);
+    assert_eq!(names, ["layout.get", "layout.open", "layout.close", "layout.move", "layout.rename", "layout.resize"]);
+    assert_eq!(names, [layout::GET, layout::OPEN, layout::CLOSE, layout::MOVE, layout::RENAME, layout::RESIZE]);
     for row in layout_requests() {
         assert_eq!(row.route, Route::Cap(Cap::Layout), "{}", row.name);
         assert_eq!(command_cap(row.name), Some(row), "{} is found by command_cap", row.name);
         assert!(command_caps().iter().all(|c| c.name != row.name), "{} is no dispatch command", row.name);
     }
     // A get only looks, so a lost one is resent. A change applied twice
-    // would split twice or close a pane opened since, so it is verified.
+    // would open a panel twice or close a tab opened since, so it is verified.
     assert_eq!(classify("layout.get"), RequestClass::Read);
     assert_eq!(after_daemon_restart("layout.get"), Unacked::Resend);
-    for cmd in ["layout.split", "layout.close", "layout.move", "layout.rename", "layout.resize"] {
+    for cmd in ["layout.open", "layout.close", "layout.move", "layout.rename", "layout.resize"] {
         assert_eq!(classify(cmd), RequestClass::Mutation, "{cmd}");
         assert_eq!(after_daemon_restart(cmd), Unacked::VerifyFirst, "{cmd}");
     }

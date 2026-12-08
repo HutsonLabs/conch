@@ -120,7 +120,7 @@ async function boot({ screens = false } = {}) {
     }
   });
   ui.page.setDefaultTimeout(5000);
-  await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+  await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
   await until(() => spawned);
   // Claude Code titles its task (OSC 0).
   ui.backend.emit(`pty://output/${spawned.termId}`, { gen: 1, bytes: enc("\x1b]0;✳ Publish provenance 0.4.2\x07") });
@@ -267,11 +267,11 @@ describe.skipIf(!ready)("sessions in the sidebar", () => {
       // The waiting card's ask opens its terminal: back to its project, its shell focused.
       await ui.page.click("#sessions-root .scard.waiting .ask");
       await ui.page.waitForFunction(() => document.getElementById("status-path-text").textContent === "provenance");
-      await until(() => ui.page.evaluate(() => !!document.activeElement?.closest(".term-split")));
+      await until(() => ui.page.evaluate(() => !!document.activeElement?.closest(".term-shell")));
       // ↵ on a selected card does the same.
       await ui.page.click("#sessions-root .scard.waiting .nm");
       await ui.page.keyboard.press("Enter");
-      await until(() => ui.page.evaluate(() => !!document.activeElement?.closest(".term-split")));
+      await until(() => ui.page.evaluate(() => !!document.activeElement?.closest(".term-shell")));
 
       // Its menu: End session (since 2026-11-01), no Remove, nothing that answers.
       await ui.page.click("#sessions-root .scard.waiting", { button: "right" });

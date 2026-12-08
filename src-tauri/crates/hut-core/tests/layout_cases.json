@@ -1,0 +1,1154 @@
+[
+  {
+    "name": "opens: first panel, index, beside, asked ids",
+    "ops": [
+      {
+        "leaf": {
+          "pane": "hut_sh_a"
+        },
+        "op": "open"
+      },
+      {
+        "leaf": {
+          "pane": "hut_sh_b"
+        },
+        "op": "open"
+      },
+      {
+        "index": 0,
+        "leaf": {
+          "agent": "ag_1"
+        },
+        "op": "open"
+      },
+      {
+        "beside": "p1",
+        "leaf": {
+          "pane": "hut_sh_c"
+        },
+        "op": "open"
+      },
+      {
+        "beside": "p2",
+        "dir": "col",
+        "leaf": {
+          "pane": "hut_sh_d"
+        },
+        "op": "open",
+        "ratio": 0.7
+      },
+      {
+        "beside": "p1",
+        "dir": "col",
+        "leaf": {
+          "pane": "hut_sh_e"
+        },
+        "op": "open",
+        "panel": "p9"
+      },
+      {
+        "beside": "p1",
+        "leaf": {
+          "pane": "hut_sh_f"
+        },
+        "op": "open"
+      },
+      {
+        "index": 99,
+        "leaf": {
+          "pane": "hut_sh_g"
+        },
+        "op": "open",
+        "panel": "p3"
+      }
+    ],
+    "want": {
+      "changes": [
+        {
+          "dir": "row",
+          "index": 0,
+          "leaf": {
+            "pane": "hut_sh_a"
+          },
+          "op": "open",
+          "panel": "p1",
+          "ratio": 0.5,
+          "rev": 1
+        },
+        {
+          "dir": "row",
+          "index": 1,
+          "leaf": {
+            "pane": "hut_sh_b"
+          },
+          "op": "open",
+          "panel": "p1",
+          "ratio": 0.5,
+          "rev": 2
+        },
+        {
+          "dir": "row",
+          "index": 0,
+          "leaf": {
+            "agent": "ag_1"
+          },
+          "op": "open",
+          "panel": "p1",
+          "ratio": 0.5,
+          "rev": 3
+        },
+        {
+          "beside": "p1",
+          "dir": "row",
+          "index": 0,
+          "leaf": {
+            "pane": "hut_sh_c"
+          },
+          "op": "open",
+          "panel": "p2",
+          "ratio": 0.5,
+          "rev": 4
+        },
+        {
+          "beside": "p2",
+          "dir": "col",
+          "index": 0,
+          "leaf": {
+            "pane": "hut_sh_d"
+          },
+          "op": "open",
+          "panel": "p3",
+          "ratio": 0.7,
+          "rev": 5
+        },
+        {
+          "beside": "p1",
+          "dir": "col",
+          "index": 0,
+          "leaf": {
+            "pane": "hut_sh_e"
+          },
+          "op": "open",
+          "panel": "p9",
+          "ratio": 0.5,
+          "rev": 6
+        },
+        {
+          "beside": "p1",
+          "dir": "row",
+          "index": 0,
+          "leaf": {
+            "pane": "hut_sh_f"
+          },
+          "op": "open",
+          "panel": "p10",
+          "ratio": 0.5,
+          "rev": 7
+        },
+        {
+          "dir": "row",
+          "index": 1,
+          "leaf": {
+            "pane": "hut_sh_g"
+          },
+          "op": "open",
+          "panel": "p3",
+          "ratio": 0.5,
+          "rev": 8
+        }
+      ],
+      "doc": {
+        "next_panel": 11,
+        "project": "/w",
+        "rev": 8,
+        "root": {
+          "split": {
+            "a": {
+              "split": {
+                "a": {
+                  "split": {
+                    "a": {
+                      "panel": {
+                        "id": "p1",
+                        "tabs": [
+                          {
+                            "agent": "ag_1"
+                          },
+                          {
+                            "pane": "hut_sh_a"
+                          },
+                          {
+                            "pane": "hut_sh_b"
+                          }
+                        ]
+                      }
+                    },
+                    "b": {
+                      "panel": {
+                        "id": "p10",
+                        "tabs": [
+                          {
+                            "pane": "hut_sh_f"
+                          }
+                        ]
+                      }
+                    },
+                    "dir": "row",
+                    "ratio": 0.5
+                  }
+                },
+                "b": {
+                  "panel": {
+                    "id": "p9",
+                    "tabs": [
+                      {
+                        "pane": "hut_sh_e"
+                      }
+                    ]
+                  }
+                },
+                "dir": "col",
+                "ratio": 0.5
+              }
+            },
+            "b": {
+              "split": {
+                "a": {
+                  "panel": {
+                    "id": "p2",
+                    "tabs": [
+                      {
+                        "pane": "hut_sh_c"
+                      }
+                    ]
+                  }
+                },
+                "b": {
+                  "panel": {
+                    "id": "p3",
+                    "tabs": [
+                      {
+                        "pane": "hut_sh_d"
+                      },
+                      {
+                        "pane": "hut_sh_g"
+                      }
+                    ]
+                  }
+                },
+                "dir": "col",
+                "ratio": 0.7
+              }
+            },
+            "dir": "row",
+            "ratio": 0.5
+          }
+        },
+        "v": 2
+      }
+    }
+  },
+  {
+    "name": "refusals leave the document and the revision alone",
+    "ops": [
+      {
+        "leaf": {
+          "pane": "hut_sh_a"
+        },
+        "op": "open"
+      },
+      {
+        "leaf": {
+          "pane": "hut_sh_a"
+        },
+        "op": "open"
+      },
+      {
+        "beside": "nope",
+        "leaf": {
+          "pane": "hut_sh_x"
+        },
+        "op": "open"
+      },
+      {
+        "leaf": {
+          "pane": "hut_sh_x"
+        },
+        "op": "open",
+        "panel": "nope"
+      },
+      {
+        "beside": "p1",
+        "leaf": {
+          "pane": "hut_sh_x"
+        },
+        "op": "open",
+        "panel": "p1"
+      },
+      {
+        "leaf": {
+          "pane": ""
+        },
+        "op": "open"
+      },
+      {
+        "leaf": {
+          "pane": "hut_sh_x"
+        },
+        "op": "open",
+        "ratio": "wide"
+      },
+      {
+        "op": "close"
+      },
+      {
+        "leaf": "nope",
+        "op": "close"
+      },
+      {
+        "op": "close",
+        "panel": "nope"
+      },
+      {
+        "leaf": "hut_sh_a",
+        "op": "move"
+      },
+      {
+        "beside": "p1",
+        "leaf": "hut_sh_a",
+        "op": "move"
+      },
+      {
+        "leaf": "hut_sh_a",
+        "op": "move",
+        "panel": "nope"
+      },
+      {
+        "label": {
+          "mode": "name",
+          "text": "x"
+        },
+        "leaf": "nope",
+        "op": "rename"
+      },
+      {
+        "op": "resize",
+        "panel": "p1",
+        "ratio": 0.4
+      },
+      {
+        "op": "resize",
+        "panel": "p1",
+        "ratio": null
+      },
+      {
+        "op": "shrug"
+      }
+    ],
+    "want": {
+      "changes": [
+        {
+          "dir": "row",
+          "index": 0,
+          "leaf": {
+            "pane": "hut_sh_a"
+          },
+          "op": "open",
+          "panel": "p1",
+          "ratio": 0.5,
+          "rev": 1
+        },
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "doc": {
+        "next_panel": 2,
+        "project": "/w",
+        "rev": 1,
+        "root": {
+          "panel": {
+            "id": "p1",
+            "tabs": [
+              {
+                "pane": "hut_sh_a"
+              }
+            ]
+          }
+        },
+        "v": 2
+      }
+    }
+  },
+  {
+    "name": "closes take emptied panels and lift their siblings",
+    "ops": [
+      {
+        "leaf": {
+          "pane": "hut_sh_a"
+        },
+        "op": "open"
+      },
+      {
+        "beside": "p1",
+        "leaf": {
+          "pane": "hut_sh_b"
+        },
+        "op": "open"
+      },
+      {
+        "beside": "p2",
+        "dir": "col",
+        "leaf": {
+          "pane": "hut_sh_c"
+        },
+        "op": "open"
+      },
+      {
+        "leaf": {
+          "pane": "hut_sh_d"
+        },
+        "op": "open",
+        "panel": "p3"
+      },
+      {
+        "leaf": "hut_sh_b",
+        "op": "close"
+      },
+      {
+        "leaf": "hut_sh_c",
+        "op": "close",
+        "panel": "p3"
+      },
+      {
+        "leaf": "hut_sh_d",
+        "op": "close",
+        "panel": "p1"
+      },
+      {
+        "op": "close",
+        "panel": "p1"
+      },
+      {
+        "leaf": "hut_sh_d",
+        "op": "close"
+      },
+      {
+        "leaf": {
+          "pane": "hut_sh_e"
+        },
+        "op": "open"
+      }
+    ],
+    "want": {
+      "changes": [
+        {
+          "dir": "row",
+          "index": 0,
+          "leaf": {
+            "pane": "hut_sh_a"
+          },
+          "op": "open",
+          "panel": "p1",
+          "ratio": 0.5,
+          "rev": 1
+        },
+        {
+          "beside": "p1",
+          "dir": "row",
+          "index": 0,
+          "leaf": {
+            "pane": "hut_sh_b"
+          },
+          "op": "open",
+          "panel": "p2",
+          "ratio": 0.5,
+          "rev": 2
+        },
+        {
+          "beside": "p2",
+          "dir": "col",
+          "index": 0,
+          "leaf": {
+            "pane": "hut_sh_c"
+          },
+          "op": "open",
+          "panel": "p3",
+          "ratio": 0.5,
+          "rev": 3
+        },
+        {
+          "dir": "row",
+          "index": 1,
+          "leaf": {
+            "pane": "hut_sh_d"
+          },
+          "op": "open",
+          "panel": "p3",
+          "ratio": 0.5,
+          "rev": 4
+        },
+        {
+          "leaf": "hut_sh_b",
+          "op": "close",
+          "panel": "p2",
+          "rev": 5
+        },
+        {
+          "leaf": "hut_sh_c",
+          "op": "close",
+          "panel": "p3",
+          "rev": 6
+        },
+        null,
+        {
+          "op": "close",
+          "panel": "p1",
+          "rev": 7
+        },
+        {
+          "leaf": "hut_sh_d",
+          "op": "close",
+          "panel": "p3",
+          "rev": 8
+        },
+        {
+          "dir": "row",
+          "index": 0,
+          "leaf": {
+            "pane": "hut_sh_e"
+          },
+          "op": "open",
+          "panel": "p4",
+          "ratio": 0.5,
+          "rev": 9
+        }
+      ],
+      "doc": {
+        "next_panel": 5,
+        "project": "/w",
+        "rev": 9,
+        "root": {
+          "panel": {
+            "id": "p4",
+            "tabs": [
+              {
+                "pane": "hut_sh_e"
+              }
+            ]
+          }
+        },
+        "v": 2
+      }
+    }
+  },
+  {
+    "name": "moves: reorder, into a panel, beside, emptying the source",
+    "ops": [
+      {
+        "leaf": {
+          "pane": "hut_sh_a"
+        },
+        "op": "open"
+      },
+      {
+        "leaf": {
+          "pane": "hut_sh_b"
+        },
+        "op": "open"
+      },
+      {
+        "leaf": {
+          "pane": "hut_sh_c"
+        },
+        "op": "open"
+      },
+      {
+        "index": 0,
+        "leaf": "hut_sh_c",
+        "op": "move",
+        "panel": "p1"
+      },
+      {
+        "leaf": "hut_sh_a",
+        "op": "move",
+        "panel": "p1"
+      },
+      {
+        "beside": "p1",
+        "dir": "col",
+        "leaf": "hut_sh_b",
+        "op": "move",
+        "ratio": 0.6
+      },
+      {
+        "beside": "p2",
+        "leaf": "hut_sh_a",
+        "op": "move"
+      },
+      {
+        "index": 0,
+        "leaf": "hut_sh_b",
+        "op": "move",
+        "panel": "p3"
+      },
+      {
+        "beside": "p3",
+        "leaf": "hut_sh_a",
+        "op": "move"
+      },
+      {
+        "index": 5,
+        "leaf": "hut_sh_c",
+        "op": "move",
+        "panel": "p3"
+      },
+      {
+        "index": 0,
+        "leaf": "hut_sh_c",
+        "op": "move",
+        "panel": "p3"
+      }
+    ],
+    "want": {
+      "changes": [
+        {
+          "dir": "row",
+          "index": 0,
+          "leaf": {
+            "pane": "hut_sh_a"
+          },
+          "op": "open",
+          "panel": "p1",
+          "ratio": 0.5,
+          "rev": 1
+        },
+        {
+          "dir": "row",
+          "index": 1,
+          "leaf": {
+            "pane": "hut_sh_b"
+          },
+          "op": "open",
+          "panel": "p1",
+          "ratio": 0.5,
+          "rev": 2
+        },
+        {
+          "dir": "row",
+          "index": 2,
+          "leaf": {
+            "pane": "hut_sh_c"
+          },
+          "op": "open",
+          "panel": "p1",
+          "ratio": 0.5,
+          "rev": 3
+        },
+        {
+          "dir": "row",
+          "index": 0,
+          "leaf": "hut_sh_c",
+          "op": "move",
+          "panel": "p1",
+          "ratio": 0.5,
+          "rev": 4
+        },
+        {
+          "dir": "row",
+          "index": 2,
+          "leaf": "hut_sh_a",
+          "op": "move",
+          "panel": "p1",
+          "ratio": 0.5,
+          "rev": 5
+        },
+        {
+          "beside": "p1",
+          "dir": "col",
+          "index": 0,
+          "leaf": "hut_sh_b",
+          "op": "move",
+          "panel": "p2",
+          "ratio": 0.6,
+          "rev": 6
+        },
+        {
+          "beside": "p2",
+          "dir": "row",
+          "index": 0,
+          "leaf": "hut_sh_a",
+          "op": "move",
+          "panel": "p3",
+          "ratio": 0.5,
+          "rev": 7
+        },
+        {
+          "dir": "row",
+          "index": 0,
+          "leaf": "hut_sh_b",
+          "op": "move",
+          "panel": "p3",
+          "ratio": 0.5,
+          "rev": 8
+        },
+        {
+          "beside": "p3",
+          "dir": "row",
+          "index": 0,
+          "leaf": "hut_sh_a",
+          "op": "move",
+          "panel": "p4",
+          "ratio": 0.5,
+          "rev": 9
+        },
+        {
+          "dir": "row",
+          "index": 1,
+          "leaf": "hut_sh_c",
+          "op": "move",
+          "panel": "p3",
+          "ratio": 0.5,
+          "rev": 10
+        },
+        {
+          "dir": "row",
+          "index": 0,
+          "leaf": "hut_sh_c",
+          "op": "move",
+          "panel": "p3",
+          "ratio": 0.5,
+          "rev": 11
+        }
+      ],
+      "doc": {
+        "next_panel": 5,
+        "project": "/w",
+        "rev": 11,
+        "root": {
+          "split": {
+            "a": {
+              "panel": {
+                "id": "p3",
+                "tabs": [
+                  {
+                    "pane": "hut_sh_c"
+                  },
+                  {
+                    "pane": "hut_sh_b"
+                  }
+                ]
+              }
+            },
+            "b": {
+              "panel": {
+                "id": "p4",
+                "tabs": [
+                  {
+                    "pane": "hut_sh_a"
+                  }
+                ]
+              }
+            },
+            "dir": "row",
+            "ratio": 0.5
+          }
+        },
+        "v": 2
+      }
+    }
+  },
+  {
+    "name": "renames and resizes by the panel after the divider",
+    "ops": [
+      {
+        "leaf": {
+          "pane": "hut_sh_a"
+        },
+        "op": "open"
+      },
+      {
+        "beside": "p1",
+        "leaf": {
+          "pane": "hut_sh_b"
+        },
+        "op": "open"
+      },
+      {
+        "beside": "p2",
+        "dir": "col",
+        "leaf": {
+          "pane": "hut_sh_c"
+        },
+        "op": "open"
+      },
+      {
+        "beside": "p1",
+        "dir": "col",
+        "leaf": {
+          "pane": "hut_sh_d"
+        },
+        "op": "open"
+      },
+      {
+        "op": "resize",
+        "panel": "p2",
+        "ratio": 0.3
+      },
+      {
+        "op": "resize",
+        "panel": "p3",
+        "ratio": 0.01
+      },
+      {
+        "op": "resize",
+        "panel": "p4",
+        "ratio": 0.99
+      },
+      {
+        "label": {
+          "mode": "prefix",
+          "text": "prod"
+        },
+        "leaf": "hut_sh_c",
+        "op": "rename"
+      },
+      {
+        "label": {
+          "mode": "name",
+          "text": "server"
+        },
+        "leaf": "hut_sh_a",
+        "op": "rename"
+      },
+      {
+        "label": {
+          "mode": "name",
+          "text": ""
+        },
+        "leaf": "hut_sh_c",
+        "op": "rename"
+      },
+      {
+        "leaf": "hut_sh_a",
+        "op": "rename"
+      }
+    ],
+    "want": {
+      "changes": [
+        {
+          "dir": "row",
+          "index": 0,
+          "leaf": {
+            "pane": "hut_sh_a"
+          },
+          "op": "open",
+          "panel": "p1",
+          "ratio": 0.5,
+          "rev": 1
+        },
+        {
+          "beside": "p1",
+          "dir": "row",
+          "index": 0,
+          "leaf": {
+            "pane": "hut_sh_b"
+          },
+          "op": "open",
+          "panel": "p2",
+          "ratio": 0.5,
+          "rev": 2
+        },
+        {
+          "beside": "p2",
+          "dir": "col",
+          "index": 0,
+          "leaf": {
+            "pane": "hut_sh_c"
+          },
+          "op": "open",
+          "panel": "p3",
+          "ratio": 0.5,
+          "rev": 3
+        },
+        {
+          "beside": "p1",
+          "dir": "col",
+          "index": 0,
+          "leaf": {
+            "pane": "hut_sh_d"
+          },
+          "op": "open",
+          "panel": "p4",
+          "ratio": 0.5,
+          "rev": 4
+        },
+        {
+          "op": "resize",
+          "panel": "p2",
+          "ratio": 0.3,
+          "rev": 5
+        },
+        {
+          "op": "resize",
+          "panel": "p3",
+          "ratio": 0.05,
+          "rev": 6
+        },
+        {
+          "op": "resize",
+          "panel": "p4",
+          "ratio": 0.95,
+          "rev": 7
+        },
+        {
+          "label": {
+            "mode": "prefix",
+            "text": "prod"
+          },
+          "leaf": "hut_sh_c",
+          "op": "rename",
+          "rev": 8
+        },
+        {
+          "label": {
+            "mode": "name",
+            "text": "server"
+          },
+          "leaf": "hut_sh_a",
+          "op": "rename",
+          "rev": 9
+        },
+        {
+          "label": null,
+          "leaf": "hut_sh_c",
+          "op": "rename",
+          "rev": 10
+        },
+        {
+          "label": null,
+          "leaf": "hut_sh_a",
+          "op": "rename",
+          "rev": 11
+        }
+      ],
+      "doc": {
+        "next_panel": 5,
+        "project": "/w",
+        "rev": 11,
+        "root": {
+          "split": {
+            "a": {
+              "split": {
+                "a": {
+                  "panel": {
+                    "id": "p1",
+                    "tabs": [
+                      {
+                        "pane": "hut_sh_a"
+                      }
+                    ]
+                  }
+                },
+                "b": {
+                  "panel": {
+                    "id": "p4",
+                    "tabs": [
+                      {
+                        "pane": "hut_sh_d"
+                      }
+                    ]
+                  }
+                },
+                "dir": "col",
+                "ratio": 0.95
+              }
+            },
+            "b": {
+              "split": {
+                "a": {
+                  "panel": {
+                    "id": "p2",
+                    "tabs": [
+                      {
+                        "pane": "hut_sh_b"
+                      }
+                    ]
+                  }
+                },
+                "b": {
+                  "panel": {
+                    "id": "p3",
+                    "tabs": [
+                      {
+                        "pane": "hut_sh_c"
+                      }
+                    ]
+                  }
+                },
+                "dir": "col",
+                "ratio": 0.05
+              }
+            },
+            "dir": "row",
+            "ratio": 0.3
+          }
+        },
+        "v": 2
+      }
+    }
+  },
+  {
+    "from_v1": {
+      "next_tab": 4,
+      "project": "/w",
+      "rev": 11,
+      "tabs": [
+        {
+          "id": "t1",
+          "label": {
+            "mode": "name",
+            "text": "dev"
+          },
+          "root": {
+            "split": {
+              "a": {
+                "pane": "hut_sh_a"
+              },
+              "b": {
+                "split": {
+                  "a": {
+                    "agent": "ag_1"
+                  },
+                  "b": {
+                    "pane": "hut_sh_b"
+                  },
+                  "dir": "col",
+                  "ratio": 0.5
+                }
+              },
+              "dir": "row",
+              "ratio": 0.3
+            }
+          }
+        },
+        {
+          "id": "t2",
+          "label": {
+            "mode": "prefix",
+            "text": ""
+          },
+          "root": {
+            "pane": "hut_sh_c"
+          }
+        },
+        {
+          "id": "t3",
+          "root": {
+            "pane": "hut_sh_a"
+          }
+        }
+      ],
+      "v": 1
+    },
+    "name": "a schema 1 document converts, then takes panel ops",
+    "ops": [
+      {
+        "beside": "p1",
+        "leaf": "hut_sh_c",
+        "op": "move"
+      },
+      {
+        "index": 0,
+        "leaf": {
+          "pane": "hut_sh_d"
+        },
+        "op": "open",
+        "panel": "p2"
+      }
+    ],
+    "want": {
+      "changes": [
+        {
+          "beside": "p1",
+          "dir": "row",
+          "index": 0,
+          "leaf": "hut_sh_c",
+          "op": "move",
+          "panel": "p2",
+          "ratio": 0.5,
+          "rev": 13
+        },
+        {
+          "dir": "row",
+          "index": 0,
+          "leaf": {
+            "pane": "hut_sh_d"
+          },
+          "op": "open",
+          "panel": "p2",
+          "ratio": 0.5,
+          "rev": 14
+        }
+      ],
+      "doc": {
+        "next_panel": 3,
+        "project": "/w",
+        "rev": 14,
+        "root": {
+          "split": {
+            "a": {
+              "panel": {
+                "id": "p1",
+                "tabs": [
+                  {
+                    "label": {
+                      "mode": "name",
+                      "text": "dev"
+                    },
+                    "pane": "hut_sh_a"
+                  },
+                  {
+                    "agent": "ag_1"
+                  },
+                  {
+                    "pane": "hut_sh_b"
+                  }
+                ]
+              }
+            },
+            "b": {
+              "panel": {
+                "id": "p2",
+                "tabs": [
+                  {
+                    "pane": "hut_sh_d"
+                  },
+                  {
+                    "pane": "hut_sh_c"
+                  }
+                ]
+              }
+            },
+            "dir": "row",
+            "ratio": 0.5
+          }
+        },
+        "v": 2
+      }
+    }
+  }
+]

@@ -33,7 +33,7 @@ async function boot() {
     b.on("host_facts", () => ({ os: "Darwin", distro: "", shell: "/bin/zsh" }));
   }, [fakeClipboard]);
   ui.page.setDefaultTimeout(5000);
-  await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+  await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
   ui.ids = () => ui.backend.callsOf("pty_spawn").map((a) => a.termId);
   ui.out = (id, s) => ui.backend.emit(`pty://output/${id}`, { gen: 1, bytes: enc(s) });
   return ui;
@@ -45,13 +45,13 @@ describe.skipIf(!ready)("search all terminals", () => {
     try {
       const [a] = ui.ids();
       ui.out(a, "$ make\r\nerror: missing needle.h\r\n$ ");
-      await ui.page.click(".term-split");
+      await ui.page.click(".term-shell");
       await ui.page.keyboard.press("Meta+t");
-      await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 2);
+      await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 2);
       const [, b] = ui.ids();
       ui.out(b, "$ ls\r\nhaystack\r\n$ ");
       await sleep(150);
-      await ui.page.click(".term-tab.active .term-split");
+      await ui.page.click(".term-tab.active .term-shell");
 
       await ui.page.keyboard.press("Meta+Shift+P");
       await ui.page.keyboard.type("search all terminals");

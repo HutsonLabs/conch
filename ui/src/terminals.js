@@ -1,30 +1,29 @@
-// Terminal tabs and splits. The terminal pane holds a strip of tabs; each tab
-// owns a binary split tree (splitTree.js) whose leaves are shells — one xterm
-// and one PTY apiece — so ⌘D/⌘⇧D carve the focused shell's space in two and
-// the new half gets its own shell. A lone-leaf tab is exactly the old single
-// terminal. Shells are named by a `termId` the backend keys its session map
-// on, and each shell's bytes arrive on its own event (`pty://output/<id>`),
-// so a background shell's output can never land in the visible xterm.
+// Terminal tabs. The terminal pane holds a strip of tabs, and a tab is one
+// shell — one xterm and one PTY. Two shells side by side are two tabs in two
+// panels (panels.js): ⌘D / ⌘⇧D open a new shell in a new panel to the right
+// of / below the focused one. Shells are named by a `termId` the backend keys
+// its session map on, and each shell's bytes arrive on its own event
+// (`pty://output/<id>`), so a background shell's output can never land in the
+// visible xterm.
 //
-// Budget: tabs and splits draw on one pool of MAX_SHELLS shells, so the cap
-// stays meaningful however the shells are arranged; the + button and the
-// split affordances dim together at it.
+// Budget: tabs draw on one pool of MAX_SHELLS shells, however the panels
+// arrange them; the + buttons dim at it.
 //
 // Lifetime: tabs belong to a workspace, and a workspace switch PARKS them
-// rather than killing them — the outgoing anchor's whole tab set (split trees,
-// xterms and their live shells) is hidden and retained, keyed by anchor, so
+// rather than killing them — the outgoing anchor's whole tab set (xterms and
+// their live shells) is hidden and retained, keyed by anchor, so
 // returning restores the same tabs with scrollback and running jobs intact. A
 // small LRU (settings.termRetainAnchors, beyond the active anchor) bounds how
 // many parked workspaces stay alive; evicting one hangs its shells up exactly
 // like the old kill-on-switch did (pty_kill → HangupControl, SIGHUP the pgid —
 // no orphans). The LRU rules live in anchorRetain.js where they're unit-tested.
-// A workspace with nothing parked rebuilds from its persisted split geometry
-// (structure + ratios only) with fresh shells in its cwd.
+// A workspace with nothing parked rebuilds from its persisted tabs (their
+// pane keys, which re-attach each one's shell where it survived).
 //
 // WebGL: xterm's WebGL renderer is fast but every instance holds a live GL
 // context, and browsers cap those (~16) — exceeding it silently kills the
-// oldest. Only the focused split of the active tab gets the addon; a tab
-// switch or a split-focus change moves it. Everything else — parked
+// oldest. Only the active tab's shell gets the addon; a tab switch moves
+// it. Everything else — parked
 // workspaces included — keeps rendering into the DOM renderer, which is what
 // a hidden xterm would use anyway. Linux's webview never gets it
 // (termRenderer.js): there it froze the window.
@@ -57,7 +56,7 @@ import { imageAddonOptions, ptyPixels } from "./termImages.js";
 import { setLigatures } from "./termLigatures.js";
 import { createSecureInput } from "./secureInput.js";
 import { BLOCK_LINES, BLOCK_CHARS, tailLines } from "./termAsk.js";
-import { cleanTitle } from "./termTitle.js";
+import { cleanTitle, isAgentPane } from "./termTitle.js";
 import { makeLabel, labelledTitle, editValue, packLabels, unpackLabel } from "./tabLabel.js";
 import { makeResizeGate } from "./ptyResize.js";
 import { createResizePolicy } from "./resizePolicy.js";
@@ -69,26 +68,21 @@ import { dropProgramStatus, seenProgramStatus, setProgramStatus } from "./progra
 import { el, mkBtn } from "./dom.js";
 import { toast } from "./toast.js";
 import { TabStrip } from "./tabstrip.js";
-import { ownerStrip, panelsEnabled, relayoutPanels } from "./panels.js";
+import {
+  ownerStrip, panelsEnabled, relayoutPanels, takePlacement, panelHidOf, applyHostTree, setPanelHost,
+  newShellBeside,
+} from "./panels.js";
 import { showMenu } from "./menu.js";
 import { settings, termFontPx, monoStack, onSettingsChange } from "./settings.js";
 import { planSwitch, planCapChange, planRemove } from "./anchorRetain.js";
 import { terminalTheme } from "./theme.js";
 import { needsConfirm } from "./pasteGate.js";
 import { confirmPaste } from "./pasteConfirm.js";
-import {
-  isAgentPane, startCast, toggleTarget, syncPanes, excludeAgent, fanTargets, touch,
-  idleLeft, castLabel,
-} from "./broadcast.js";
 import { canReadClipboard, copyOutsideGesture, copyText, readClipboard } from "./clipboard.js";
 import { copySummary, parseOsc52 } from "./copyText.js";
 import { getUiState, saveUiState } from "./uistate.js";
-import {
-  leaf, splitLeaf, removeLeaf, leafIds, count, setRatio, layout, navigate,
-  serialize, deserialize,
-} from "./splitTree.js";
 import { mintPaneKey, sessionName } from "./shellKeys.js";
-import { isMobile, isPhone, hasDesktopChrome } from "./platform.js";
+import { isMobile, hasDesktopChrome } from "./platform.js";
 import { buildPreamble, stripMarkers } from "./shellRestore.js";
 import { crumb } from "./hangWatch.js";
 import { buildLineLink, lineAt, resolveLine, trimTracker, lineHash, linkHostOf, findLinkedLine } from "./lineLinks.js";
@@ -99,27 +93,24 @@ import {
 } from "./oscSignals.js";
 import {
   initShellPersistence, shellsReady, hostReady, sessionFor, projectFor, wasLiveAtBoot,
-  loadSnapshot, saveSnapshot, dropShell, resetSession, myInstallId, hostHolds,
+  loadSnapshot, saveSnapshot, dropShell, resetSession, myInstallId, hostHolds, treeKeys,
 } from "./shellPersist.js";
-import { docView, buildTabOps, planReconcile, findPane, parseHolder } from "./hostLayout.js";
+import { docView, planReconcile, findPane, parseHolder, panelIdsOf } from "./hostLayout.js";
 import { createLayoutSync } from "./hostLayoutSync.js";
 
-const MAX_SHELLS = 12; // a soft ceiling on shells (tabs + splits together)
-const GAP = 6; // px between splits — the visual gap doubles as the drag target
-const MIN_PANE = 80; // px — a divider drag can't shrink a split below this
+const MAX_SHELLS = 12; // a soft ceiling on shells (one per tab)
 // What we answer XTVERSION with. The emulator is the honest answer (it's what
 // a TUI adapts its rendering to), and the version has to be tracked by hand —
 // xterm.js exposes no version constant on the UMD build. Bump alongside
 // ui/vendor/xterm/README.md when the bundle is re-vendored.
 const XTVERSION_NAME = "xterm.js(6.0.0)";
 
-// tabs: [{ tid, n, host, tree, panes: Map<termId, pane>, focus, divs, cast,
-//          hostTab, holders, exact }]
+// tabs: [{ tid, n, host, key, panes: Map<termId, pane>, label, watch, hosted }]
 // pane: { id, n, tab, term, fit, search, webgl, host, gate, cursor, title, unlisten, holder }
-// `hostTab`, `holders` and `exact` tie a remote workspace's tab to its
-// project's layout on the host (see "Host layout" below): the tab's id
-// there, each pane key's holder, and whether the tree shows every leaf.
-// `cast` is the tab's broadcast (broadcast.js), null while it is off.
+// A tab is one shell: `panes` holds exactly one, keyed by its pane key
+// (`key`), and paneOf(tab) is it. `hosted` ties a remote workspace's tab to
+// its project's layout on the host (see "Host layout" below): the shell is
+// in that layout, so a close or a rename goes there.
 let tabs = []; // the ACTIVE workspace's tabs
 let strip = null;
 let active = null; // the active tab object, or null before the first anchor
@@ -152,14 +143,15 @@ function* allTabs() {
 const stackEl = () => document.getElementById("terminal-stack");
 const paneHeader = () => document.querySelector("#terminal-pane .pane-header");
 
-const focusedPaneOf = (tab) => tab?.panes.get(tab.focus) ?? null;
-const totalShells = () => tabs.reduce((s, t) => s + t.panes.size, 0);
+/// A tab's shell.
+const paneOf = (tab) => tab?.panes.get(tab.key) ?? null;
+const totalShells = () => tabs.length;
 
-/// The xterm of the active tab's focused split. Null before the first anchor
-/// emit. find.js and ide.js read the terminal through this, so they follow tab
-/// switches and split-focus moves for free.
-export const activeTerm = () => focusedPaneOf(active)?.term ?? null;
-export const activeSearch = () => focusedPaneOf(active)?.search ?? null;
+/// The xterm of the active tab's shell. Null before the first anchor emit.
+/// find.js and ide.js read the terminal through this, so they follow tab
+/// switches for free.
+export const activeTerm = () => paneOf(active)?.term ?? null;
+export const activeSearch = () => paneOf(active)?.search ?? null;
 /// The xterm whose host holds `el` — the shell under a finger or the pointer,
 /// which with two panels need not be the focused one (termScroll.js).
 export function termAt(el) {
@@ -170,14 +162,14 @@ export function termAt(el) {
   return null;
 }
 /// The focused shell's backend session key — what session_info is asked about.
-export const activeTermId = () => focusedPaneOf(active)?.id ?? null;
+export const activeTermId = () => paneOf(active)?.id ?? null;
 
 /// Where the focused shell stands, for the phone's key row and compose line
 /// (mobileUi.js): at a prompt it announced (OSC 133), running something, in
 /// a full-screen program, and whether arrows should be application keys.
 /// Null with no shell.
 export function promptState() {
-  const pane = focusedPaneOf(active);
+  const pane = paneOf(active);
   if (!pane) return null;
   return {
     termId: pane.id,
@@ -195,7 +187,7 @@ export function promptState() {
 export function tabStates() {
   const out = new Map();
   for (const t of tabs) {
-    const p = focusedPaneOf(t);
+    const p = paneOf(t);
     out.set(t.tid, { title: p?.rawTitle ?? "", running: !!p?.spans?.running(), agent: p?.agent ?? null });
   }
   return out;
@@ -203,11 +195,11 @@ export function tabStates() {
 
 export function focusTerminal() {
   scheduleFit();
-  focusedPaneOf(active)?.term.focus();
+  paneOf(active)?.term.focus();
 }
 
 export function clearActiveTerm() {
-  focusedPaneOf(active)?.term.clear();
+  paneOf(active)?.term.clear();
 }
 
 // How far the pointer must travel for a click to count as an attempted
@@ -234,48 +226,33 @@ function hintMouseSelection() {
 /// fallback for programs that never opted in) before the bytes reach onData →
 /// pty_write, so the confirmation wraps *before* the write.
 ///
-/// `fan` is set by the user's own paste gestures (⌘V, the context menu): with
-/// the tab broadcasting, the text goes to every target too. Each target gets
-/// its own term.paste(), so each is wrapped for *its* program's bracketed
-/// mode — forwarding the source's wrapped bytes would hand \e[200~ to a
-/// receiver that never asked for it. The dialog runs once for the group: if
-/// any receiver's gate would stop, the whole paste stops, and says how many
-/// shells it is for. (Each paste's own onData is the app writing, not the
-/// user typing, so it is never fanned out a second time — see ownWrite.)
-///
-/// Without `fan` — the palette's history re-run, ⌘I's Insert — only `pane`
-/// gets the text, broadcast or not.
-async function pasteToPane(pane, text, { fan = false } = {}) {
+/// The paste's own onData is the app writing, not the user typing, so it
+/// takes no size back from another client (see ownWrite).
+async function pasteToPane(pane, text) {
   if (!text) return;
-  const receivers = () => [pane, ...(fan ? castOthers(pane) : [])];
   // The receiver's own bracketed-paste mode is the gate's main input: when it
   // is on, term.paste() wraps the text in \e[200~ … \e[201~ and the program
   // inserts it instead of running it, so there is nothing to warn about.
-  const asked = receivers();
-  const gates = asked.map((p) => needsConfirm(text, {
-    sessionOverride: p.pasteUnguarded,
-    bracketed: !!p.term.modes?.bracketedPasteMode,
-  }));
-  if (gates.some((g) => g.confirm)) {
-    const { ok, dontAsk } = await confirmPaste(text, gates[0].lineCount, { targets: gates.length });
+  const gate = needsConfirm(text, {
+    sessionOverride: pane.pasteUnguarded,
+    bracketed: !!pane.term.modes?.bracketedPasteMode,
+  });
+  if (gate.confirm) {
+    const { ok, dontAsk } = await confirmPaste(text, gate.lineCount);
     if (!ok) return;
-    if (dontAsk) for (const p of asked) p.pasteUnguarded = true;
+    if (dontAsk) pane.pasteUnguarded = true;
   }
-  // Asked again after the dialog: a pane may have closed, or the broadcast
-  // stopped, while it was up — and one that joined meanwhile wasn't asked for.
-  const now = receivers();
-  const all = asked.filter((p) => now.includes(p));
-  if (all.length > 1) pane.tab.cast = touch(pane.tab.cast, Date.now());
-  for (const p of all) ownWrite(() => p.term.paste(text));
+  // The pane may have closed while the dialog was up.
+  if (!pane.term || !pane.tab.panes.has(pane.id)) return;
+  ownWrite(() => pane.term.paste(text));
 }
 
 /// The focused shell for hint mode (⌘⇧J, termHintsUi.js): its xterm, its
 /// session key and host (to resolve a path, to open a localhost link through
 /// its forward), and a paste that goes through the gate like any other —
-/// unfanned, it's the app inserting a target, not the user typing. Null with
-/// no shell.
+/// it's the app inserting a target, not the user typing. Null with no shell.
 export function hintPane() {
-  const pane = focusedPaneOf(active);
+  const pane = paneOf(active);
   if (!pane) return null;
   return { term: pane.term, termId: pane.id, conn: pane.conn, paste: (text) => pasteToPane(pane, text) };
 }
@@ -283,13 +260,13 @@ export function hintPane() {
 /// Whether ⌘C has something to copy — keys.js's guard, so a selection-less ⌘C
 /// falls through untouched and behaves exactly as before.
 export function hasTerminalSelection() {
-  return !!focusedPaneOf(active)?.term.hasSelection();
+  return !!paneOf(active)?.term.hasSelection();
 }
 
 /// ⌘C with a selection: copy it. xterm draws its selection itself (no DOM
 /// selection), so the native Edit-menu Copy can't see it — this can.
 export function copyTerminalSelection() {
-  const sel = focusedPaneOf(active)?.term.getSelection();
+  const sel = paneOf(active)?.term.getSelection();
   if (sel) copyShown(sel);
 }
 
@@ -326,9 +303,9 @@ export function onTerminalSearchResults(cb) {
 }
 
 // --- Fitting ---
-// Refitting re-measures every split's rect and cell grid and resizes its PTY,
-// and callers fire in bursts (layout.js runs applyLayout on every pointermove
-// of a gutter drag, and a divider drag does the same in here). One fit per
+// Refitting re-measures each shell's cell grid and resizes its PTY, and
+// callers fire in bursts (a panel divider's drag re-lays the panels on every
+// pointermove). One fit per
 // frame is all a drag can show. Only the active tab is fittable — a hidden
 // host measures zero.
 
@@ -348,7 +325,6 @@ export function scheduleFit() {
 export function fitNow() {
   if (!isVisible()) return;
   for (const tab of fittable()) {
-    applySplits(tab);
     for (const p of tab.panes.values()) {
       fitPane(p);
       pushPixels(p);
@@ -465,7 +441,7 @@ const secure = createSecureInput({
   // The pane whose xterm has the caret: a prompt in a terminal you aren't
   // typing into needs nothing.
   focused: () => {
-    const pane = active && isVisible() ? focusedPaneOf(active) : null;
+    const pane = active && isVisible() ? paneOf(active) : null;
     return pane && pane.host.contains(document.activeElement) ? pane : null;
   },
   windowFocused: () => secureAvailable() && document.hasFocus(),
@@ -493,120 +469,28 @@ export function toggleSecureInput() {
 }
 export const secureInputAvailable = secureAvailable;
 
-// --- Split geometry ---
-// Split hosts are absolutely positioned children of the tab's host, placed in
-// pixels from the tree's layout() — structure changes never reparent an xterm.
-
-function applySplits(tab) {
-  tab.host.dataset.splits = tab.panes.size > 1 ? "on" : "off";
-  const w = tab.host.clientWidth;
-  const h = tab.host.clientHeight;
-  if (!w || !h) return; // hidden or not laid out yet — nothing to measure
-  const { panes, dividers } = layout(tab.tree, { x: 0, y: 0, w, h }, GAP);
-  for (const r of panes) {
-    const pane = tab.panes.get(r.id);
-    if (!pane) continue;
-    pane.host.style.left = r.x + "px";
-    pane.host.style.top = r.y + "px";
-    pane.host.style.width = r.w + "px";
-    pane.host.style.height = r.h + "px";
-  }
-  // A fixed pool of divider elements per tab, reconfigured in place — the one
-  // being dragged must survive the re-layout its own drag triggers, or it
-  // would lose its pointer capture mid-drag.
-  while (tab.divs.length < dividers.length) tab.divs.push(makeDivider(tab));
-  tab.divs.forEach((d, i) => {
-    const s = dividers[i];
-    if (!s) {
-      d.style.display = "none";
-      d.path = null;
-      return;
-    }
-    d.style.display = "block";
-    d.style.left = s.x + "px";
-    d.style.top = s.y + "px";
-    d.style.width = s.w + "px";
-    d.style.height = s.h + "px";
-    d.dataset.dir = s.dir;
-    d.path = s.path;
-    d.region = s.region;
-  });
-}
-
-function makeDivider(tab) {
-  const d = el("div", "split-divider");
-  d.title = "Drag to resize · double-click to reset";
-  d.addEventListener("pointerdown", (e) => startDividerDrag(e, tab, d));
-  d.addEventListener("dblclick", () => {
-    if (d.path == null) return;
-    tab.tree = setRatio(tab.tree, d.path, 0.5);
-    fitNow();
-    saveTrees();
-    layoutResize(tab, d.path);
-  });
-  tab.host.appendChild(d);
-  return d;
-}
-
-/// Drag a divider: the pointer position inside the split's region *is* the
-/// ratio, clamped so neither side drops below MIN_PANE. (The clamp guards the
-/// split's two direct children; layout.js's gutters make the same trade.)
-function startDividerDrag(e, tab, d) {
-  if (e.button !== 0 || d.path == null) return;
-  e.preventDefault();
-  const path = d.path;
-  const region = d.region; // frozen at pointerdown; ancestors don't move mid-drag
-  const horizontal = d.dataset.dir === "row";
-  const size = (horizontal ? region.w : region.h) - GAP;
-  if (size < 2 * MIN_PANE) return; // too cramped to resize meaningfully
-  const origin = tab.host.getBoundingClientRect();
-  const lo = MIN_PANE / size;
-
-  d.setPointerCapture(e.pointerId);
-  d.classList.add("dragging");
-  document.body.classList.add(horizontal ? "pane-resize-x" : "pane-resize-y");
-
-  const onMove = (ev) => {
-    const pos = horizontal
-      ? ev.clientX - origin.left - region.x
-      : ev.clientY - origin.top - region.y;
-    const ratio = Math.min(1 - lo, Math.max(lo, (pos - GAP / 2) / size));
-    tab.tree = setRatio(tab.tree, path, ratio);
-    applySplits(tab);
-    scheduleFit(); // one PTY resize per frame, not per pointermove
-  };
-  const onUp = (ev) => {
-    d.classList.remove("dragging");
-    document.body.classList.remove("pane-resize-x", "pane-resize-y");
-    d.removeEventListener("pointermove", onMove);
-    d.removeEventListener("pointerup", onUp);
-    d.releasePointerCapture(ev.pointerId);
-    fitNow();
-    saveTrees();
-    layoutResize(tab, path);
-  };
-  d.addEventListener("pointermove", onMove);
-  d.addEventListener("pointerup", onUp);
-}
-
 // --- Persistence (uistate "termSplits" key) ---
-// Structure + ratios per workspace, keyed like main.js's panelsByRoot. Shell
-// state is deliberately not persisted — a PTY has nothing to restore into —
-// so a restored tree is fresh shells in the remembered geometry.
+// Each workspace's tabs, keyed like main.js's panelsByRoot: a list of pane
+// keys, one per tab, in strip order. A pane key names a shell that can
+// outlive the app (shellKeys.js), so restoring a tab re-attaches it to its
+// own shell where that survived. The key's name is from when a tab held a
+// split tree; an entry saved then is a tree (`{d, r, a, b}` over pane-key
+// leaves), and restoring it opens each of its shells as a tab of its own
+// (shellPersist.js treeKeys reads both shapes for the orphan sweep).
 
 const treeKey = () => anchor?.path ?? "";
 
-function saveTrees() {
+function saveTabs() {
   if (anchorKey === undefined) return;
   const all = { ...(getUiState().termSplits || {}) };
   // A watched shell (another device's) is never ours to restore or sweep,
-  // and neither is a pane of a host's layout that another install's holder
-  // runs: the trees name panes by key, and only this install's holders
-  // answer to a bare key here. The host layout's copy keeps those.
-  const own = tabs.filter((t) => !t.watch).map((t) => ({ tree: ownTree(t), label: t.label })).filter((t) => t.tree);
-  all[treeKey()] = own.map((t) => serialize(t.tree));
-  // Renames (tabLabel.js) ride beside the trees, index for index — in their
-  // own key, so the trees' format (which the orphan sweep reads) is unchanged.
+  // and neither is a shell of a host's layout that another install's holder
+  // runs: only this install's holders answer to a bare key here. The host
+  // layout's copy keeps those.
+  const own = tabs.filter((t) => !t.watch && ownShell(t));
+  all[treeKey()] = own.map((t) => t.key);
+  // Renames (tabLabel.js) ride beside the keys, index for index — in their
+  // own key, so the list's format (which the orphan sweep reads) stays put.
   const names = { ...(getUiState().termTabLabels || {}) };
   const packed = packLabels(own.map((t) => t.label));
   if (packed) names[treeKey()] = packed;
@@ -614,41 +498,40 @@ function saveTrees() {
   saveUiState({ termSplits: all, termTabLabels: names });
 }
 
-/// `tab`'s tree without the panes another install's holders run.
-function ownTree(tab) {
-  let tree = tab.tree;
-  for (const key of leafIds(tab.tree)) {
-    const install = parseHolder(tab.holders?.[key])?.install;
-    if (install && install !== myInstallId()) tree = removeLeaf(tree, key);
-  }
-  return tree;
+/// Whether this install's holder runs `tab`'s shell.
+function ownShell(tab) {
+  const install = parseHolder(paneOf(tab)?.holder)?.install;
+  return !install || install === myInstallId();
 }
 
 // --- Host layout (#58: hostLayout.js, hostLayoutSync.js) ---
-// A remote workspace whose host holds its panes takes its tabs from the
-// project's layout on the host (hut_core::layout), so every device attached
-// to that host shows the same tabs and splits. A pane there is its holder's
-// id, so a split made on the Mac opens on the iPad attached to the same
-// shell. The rules (host is the truth while connected; local edits show at
-// once and go out as ops; offline edits queue on the cached copy and replay
-// on reconnect; a mutation of unknown fate is never resent) are
-// hostLayoutSync.js's. Here:
+// A remote workspace whose host holds its panes takes its shells and its
+// panels from the project's layout on the host (hut_core::layout), so every
+// device attached to that host shows the same panels with the same shells in
+// each. A shell there is its holder's id, so a panel opened on the Mac opens
+// on the iPad attached to the same shell. The rules (host is the truth while
+// connected; local edits show at once and go out as ops; offline edits queue
+// on the cached copy and replay on reconnect; a mutation of unknown fate is
+// never resent) are hostLayoutSync.js's. Here:
 //
-// - Opening: with a saved copy, the tabs are built from it straight away
-//   (offline, too: what the user left is what opens), then the host is
-//   asked. Without one (the first time, or a host that just got hut-server),
-//   the workspace opens from its own saved trees as before, then adopts the
-//   host's layout: tabs of panes the host doesn't have are added to it as
-//   new tabs, so no device's shells are dropped by adopting.
-// - Every structural edit here (split, close, new tab, close tab, divider,
-//   rename) is sent as its op once the workspace has adopted the layout.
+// - Opening: with a saved copy, the tabs and panels are built from it
+//   straight away (offline, too: what the user left is what opens), then the
+//   host is asked. Without one (the first time, or a host that just got
+//   hut-server), the workspace opens from its own saved tabs as before, then
+//   adopts the host's layout: shells the host doesn't have are added to it,
+//   panel by panel, so no device's shells are dropped by adopting.
+// - Every structural edit here (a new shell and the panel it went to, a
+//   close, a rename, a tab moved between panels or out into a new one, a
+//   divider dragged) is sent as its op once the workspace has adopted the
+//   layout. panels.js says where things went (takePlacement, setPanelHost).
 // - Every change of the copy reconciles the tabs to it (planReconcile): a
-//   pane another device added is attached to its holder, one closed there
-//   is let go of here (its holder is the closer's to end).
+//   shell another device added is attached to its holder, one closed there
+//   is let go of here (its holder is the closer's to end), and the panels
+//   take the host's tree (applyHostTree).
 // - A local workspace, a host without holders and no copy, or a daemon
 //   without the `layout` cap keep the local layout, exactly as before.
-// What the doc doesn't model stays local: focus, the panels' placement,
-// watched tabs, broadcast.
+// What the doc doesn't model stays local: which tab each panel shows, which
+// panel has the keyboard, files, watched tabs.
 
 /// The front workspace's restore (setAnchor's restoreTabs), for a link that
 /// has to wait for it.
@@ -695,52 +578,79 @@ function activeLayout() {
   return entry?.adopted && entry.sync.managed() ? entry : null;
 }
 
-/// The holder a pane key of `tab` runs in on its host.
-const holderOf = (tab, key) => tab?.holders?.[key] ?? tab?.panes.get(key)?.holder ?? sessionName(key, myInstallId());
-
-/// A host tab id this device mints for a tab it opens.
-const mintHostTab = () => "tab_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+/// The holder `tab`'s shell runs in on its host.
+const holderOf = (tab) => paneOf(tab)?.holder ?? sessionName(tab.key, myInstallId());
 
 /// Send a local edit of `tab` to the host's layout.
 function layoutSend(tab, op) {
   const entry = activeLayout();
-  if (!entry || !tab || tab.watch || !tab.hostTab) return;
+  if (!entry || !tab || tab.watch || !tab.hosted) return;
   entry.sync.send(op).catch(() => {});
 }
 
-function layoutResize(tab, path) {
-  // A tree with leaves the app doesn't show has other paths on the host.
-  if (tab.exact === false || path == null) return;
-  const node = path.split("").reduce((n, step) => n?.[step], tab.tree);
-  if (node?.ratio != null) layoutSend(tab, { op: "resize", tab: tab.hostTab, path, ratio: node.ratio });
+/// A shell this device just opened, to the host: in the panel panels.js put
+/// it in, or the new one beside a panel it opened for it.
+function layoutOpen(tab) {
+  if (tab.watch || !activeLayout()) return;
+  const at = takePlacement(`term:${tab.tid}`);
+  tab.hosted = true;
+  const leaf = { pane: holderOf(tab) };
+  const op = at?.beside
+    ? { op: "open", leaf, beside: at.beside, dir: at.dir, panel: at.panel }
+    : { op: "open", leaf, ...(at ? { panel: at.panel, index: at.index } : {}) };
+  layoutSend(tab, op);
 }
 
+// What the user does to shells in the panels, to the host.
+setPanelHost({
+  moved(ref, to) {
+    const tab = tabs.find((t) => `term:${t.tid}` === ref);
+    if (!tab) return;
+    const leaf = holderOf(tab);
+    layoutSend(tab, to.beside
+      ? { op: "move", leaf, beside: to.beside, dir: to.dir, panel: to.panel }
+      : { op: "move", leaf, panel: to.panel, index: to.index });
+  },
+  resized(panel, ratio) {
+    const entry = activeLayout();
+    if (entry) entry.sync.send({ op: "resize", panel, ratio }).catch(() => {});
+  },
+});
+
 /// Take up the host's layout for the front workspace, opened from its own
-/// saved trees: once the host has answered, the tabs it lacks go to it as
-/// new tabs, and the tabs follow it from then on.
+/// saved tabs: once the host has answered, the shells it lacks go to it,
+/// each into its panel here (or a new one beside the panels already
+/// there), and the tabs follow it from then on.
 /// `atOpen`: right as the workspace opens, when a blank tab it opened with
 /// can still go unnoticed.
 async function adoptLayout(entry, epoch, { atOpen = false } = {}) {
   await entry.sync.sync();
   if (epoch !== anchorEpoch || entry.adopted || !entry.sync.managed()) return;
   const shown = docView(entry.sync.view());
-  const there = new Set(shown.flatMap((v) => Object.keys(v.holders)));
+  const there = new Set(shown.tabs.map((t) => t.key));
   entry.adopted = true;
   for (const tab of [...tabs]) {
-    if (tab.watch || leafIds(tab.tree).some((k) => there.has(k))) continue;
+    if (tab.watch || there.has(tab.key)) {
+      if (there.has(tab.key)) tab.hosted = true;
+      continue;
+    }
     // The blank tab a workspace opens with when it had nothing saved is no
     // shell anyone wants kept over the host's own tabs.
-    if (atOpen && tab.blank && shown.length) {
+    if (atOpen && tab.blank && shown.tabs.length) {
       destroyTab(tab);
       tabs = tabs.filter((t) => t !== tab);
       if (active === tab) active = null;
       continue;
     }
-    tab.hostTab = mintHostTab();
-    tab.holders = Object.fromEntries(leafIds(tab.tree).map((k) => [k, holderOf(tab, k)]));
-    for (const op of buildTabOps(tab.tree, (k) => tab.holders[k], { tab: tab.hostTab })) {
-      entry.sync.send(op).catch(() => {});
-    }
+    // Into its own panel on the host when the host has it (a panel adopted
+    // a shell ago); else a new panel of that name beside the last one.
+    const hid = panelHidOf(`term:${tab.tid}`) ?? undefined;
+    const panels = panelIdsOf(entry.sync.view());
+    const leaf = { pane: holderOf(tab) };
+    tab.hosted = true;
+    if (hid && panels.includes(hid)) entry.sync.send({ op: "open", leaf, panel: hid }).catch(() => {});
+    else if (panels.length) entry.sync.send({ op: "open", leaf, beside: panels.at(-1), panel: hid }).catch(() => {});
+    else entry.sync.send({ op: "open", leaf, panel: hid }).catch(() => {});
   }
   scheduleReconcile(entry, entry.sync.view());
 }
@@ -767,71 +677,49 @@ function scheduleReconcile(entry, doc) {
   return reconciling;
 }
 
-/// Make the front workspace's tabs show the host layout `doc`.
+/// Make the front workspace's tabs and panels show the host layout `doc`.
 async function reconcileTabs(doc) {
   const epoch = anchorEpoch;
   const view = docView(doc);
   const own = tabs.filter((t) => !t.watch);
-  const plan = planReconcile(own.map((t) => ({ tid: t.tid, hostTab: t.hostTab ?? null, keys: leafIds(t.tree) })), view);
+  const plan = planReconcile(own.map((t) => ({ key: t.key, hosted: !!t.hosted })), view);
   const was = active;
   // Gone from the host: let go here. Whoever closed them ended the shells.
-  for (const tid of plan.close) {
-    const tab = tabs.find((t) => t.tid === tid);
+  for (const key of plan.close) {
+    const tab = tabs.find((t) => t.key === key && !t.watch);
     if (!tab) continue;
     destroyTab(tab, { keepSession: true });
     tabs = tabs.filter((t) => t !== tab);
     if (active === tab) active = null;
   }
-  const fresh = [];
-  for (const step of plan.tabs) {
-    const tab = step.tid && tabs.find((t) => t.tid === step.tid);
-    if (!tab) continue;
-    for (const key of step.remove) {
-      const p = tab.panes.get(key);
-      if (!p) continue;
-      destroyPane(p, { keepSession: true });
-      tab.panes.delete(key);
-    }
-    Object.assign(tab, {
-      hostTab: step.view.id, tree: step.view.tree, holders: step.view.holders,
-      exact: step.view.exact, label: step.view.label,
-    });
-    for (const key of step.add) fresh.push({ tab, pane: makePane(tab, { id: key, n: ++seq }) });
-    if (!tab.panes.has(tab.focus)) {
-      tab.focus = null;
-      setFocus(tab, tab.panes.get(leafIds(tab.tree)[0]));
-    }
-    applySplits(tab);
-    castSync(tab);
+  // What the host says of the shells already here: hosted, and its rename.
+  const byKey = new Map(view.tabs.map((t) => [t.key, t]));
+  for (const tab of tabs) {
+    const v = !tab.watch && byKey.get(tab.key);
+    if (!v) continue;
+    tab.hosted = true;
+    tab.label = v.label;
   }
-  // Tabs the host has that this device doesn't show yet.
-  const order = [];
-  for (const step of plan.tabs) {
-    if (step.tid) {
-      const tab = tabs.find((t) => t.tid === step.tid);
-      if (tab) order.push(tab);
-      continue;
-    }
-    const tab = await newTab(serialize(step.view.tree), { view: step.view });
+  // Shells the host has that this device doesn't show yet.
+  for (const v of plan.add) {
+    if (totalShells() >= MAX_SHELLS) break;
+    await newTab(null, { view: v });
     if (epoch !== anchorEpoch) return;
-    if (tab) order.push(tab);
   }
+  // The strip in the host's order; shells it doesn't have yet keep theirs after.
+  const order = view.tabs.map((v) => tabs.find((t) => t.key === v.key && !t.watch)).filter(Boolean);
   tabs = [...order, ...tabs.filter((t) => !order.includes(t))];
   const front = was && tabs.includes(was) ? was : tabs[0] ?? null;
   if (front && active !== front) activate(front);
   if (!front) active = null;
   renderStrip();
+  applyHostTree(view.tree, { exact: view.exact });
   fitNow();
-  saveTrees();
-  await Promise.all(fresh.map(async ({ tab, pane }) => {
-    await wire(tab, pane);
-    if (epoch !== anchorEpoch || !tab.panes.has(pane.id)) return pane.unlisten?.();
-    await spawn(pane);
-  }));
+  saveTabs();
 }
 
 /// Where a `termhut://pane` link's shell is in the front workspace's host
-/// layout, once that is up to date: `{tab, holder}`, or null (no layout
+/// layout, once that is up to date: `{panel, holder}`, or null (no layout
 /// here, or not in it). Its tab is on screen by the time this answers.
 export async function linkedPane(link) {
   // The workspace may still be restoring (its host probed, its tabs built).
@@ -876,12 +764,13 @@ function renderStrip() {
       // The panels dress the auto title themselves (an agent's name first).
       auto: autoTitle(t),
       label: t.label,
-      subtitle: t.panes.size > 1 ? `${t.panes.size} splits` : undefined,
       closable: tabs.length > 1 || panelsEnabled(),
-      // Stable across restarts — the tab's first shell key — so the panels
-      // can put it back where it was.
-      key: t.tree ? leafIds(t.tree)[0] : undefined,
-      agent: focusedPaneOf(t)?.agent ?? null,
+      // Stable across restarts — the shell's pane key — so the panels can
+      // put it back where it was.
+      key: t.key,
+      // Placed by the host's layout, not by the user (panels.js).
+      fromHost: !!t.fromHost,
+      agent: paneOf(t)?.agent ?? null,
       rang: [...t.panes.values()].some((p) => p.rang),
       progress: tabProgress([...t.panes.values()].map((p) => p.progress)),
       note: tabNote(t.panes.values()),
@@ -897,7 +786,7 @@ function setTitle(pane, tab, title) {
   // still re-renders twice a second for a label that never changed.
   if (pane.title === title) return;
   pane.title = title;
-  if (tab.focus === pane.id) renderStrip();
+  renderStrip();
 }
 
 /// A shell's OSC 9;4 progress (null for none), repainting the strip only on a
@@ -914,14 +803,14 @@ function setProgress(pane, progress) {
 // of them. The panes keep their own titles either way; only the tab's label
 // is dressed.
 
-const autoTitle = (t) => focusedPaneOf(t)?.title ?? `Shell ${t.n}`;
+const autoTitle = (t) => paneOf(t)?.title ?? `Shell ${t.n}`;
 const tabTitle = (t) => labelledTitle(autoTitle(t), t.label);
 
 function setTabLabel(tab, label) {
   tab.label = label;
   renderStrip();
-  saveTrees();
-  layoutSend(tab, { op: "rename", tab: tab.hostTab, label });
+  saveTabs();
+  layoutSend(tab, { op: "rename", leaf: holderOf(tab), label });
 }
 
 /// Edit `tid`'s name ("name") or prefix ("prefix") in place on its tab, or
@@ -933,7 +822,7 @@ function renameTab(tid, mode) {
   const value = editValue(mode, tab.label, tabTitle(tab));
   const commit = (text) => {
     setTabLabel(tab, makeLabel(mode, text));
-    if (tab === active) focusedPaneOf(tab)?.term.focus();
+    if (tab === active) paneOf(tab)?.term.focus();
   };
   // A first name starts from the label as the strip shows it (the panels may
   // show an agent's name there), so leave `value` to the strip.
@@ -974,7 +863,7 @@ function giveWebgl(pane) {
 }
 
 // --- Inline images ---
-// Per pane, not per focus like WebGL: an image arriving in a background split
+// Per pane, not per focus like WebGL: an image arriving in a background tab
 // has to be decoded when it arrives, or it is lost. The caps in termImages.js
 // bound what each one can hold. Switching the setting off disposes the addon,
 // which takes the images it holds and its sequence handlers with it — the
@@ -1006,7 +895,7 @@ function cellPx(term) {
   }
 }
 
-// --- Shells (split panes) ---
+// --- Shells ---
 
 /// A new pane's identity. `n` is only the "Shell n" placeholder title, so it
 /// stays a per-run counter; `id` is the durable pane key.
@@ -1021,11 +910,11 @@ function allocId() {
   return { n: ++seq, id: mintPaneKey() };
 }
 
-/// Build one shell (xterm + addons + listeners) into `tab` for the tree leaf
-/// `id`. The leaf must already be in tab.tree: the host is positioned off the
-/// tree *before* term.open, so xterm measures its real box, never a zero one.
+/// Build `tab`'s shell (xterm + addons + listeners) under its pane key `id`.
+/// The tab's host is laid out (panels.js places it) *before* term.open, so
+/// xterm measures its real box, never a zero one.
 function makePane(tab, { id, n }) {
-  const host = el("div", "term-split");
+  const host = el("div", "term-shell");
   tab.host.appendChild(host);
   // `conn` is the host the shell is on (tabs belong to the anchor they were
   // made for, parked or not): what the Ports watch reads and forwards for.
@@ -1033,9 +922,8 @@ function makePane(tab, { id, n }) {
     gate: createSpawnGate(), title: `Shell ${n}`, conn: anchor?.connection ?? null, watch: tab.watch ?? null,
     // The holder a host's layout names for this pane (another device's,
     // perhaps); null for this install's own name, worked out at spawn.
-    holder: tab.holders?.[id] ?? null };
+    holder: tab.holder ?? null };
   tab.panes.set(id, pane);
-  applySplits(tab); // position the host before xterm measures it
 
   const term = new Terminal({
     fontFamily: monoStack(),
@@ -1132,16 +1020,14 @@ function makePane(tab, { id, n }) {
 
   // The shell's own OSC 0/2 title (zsh and friends set it per command) beats a
   // numbered placeholder.
-  // The raw title is kept too: its animation frame is how broadcast.js tells
-  // an agent TUI from a shell.
+  // The raw title is kept too: its animation frame is how isAgentPane
+  // (termTitle.js) tells an agent TUI from a shell.
   term.onTitleChange((raw) => {
-    const t = raw;
-    pane.rawTitle = t;
-    setTitle(pane, tab, cleanTitle(t) || `Shell ${n}`);
-    castCheckAgent(tab, pane);
+    pane.rawTitle = raw;
+    setTitle(pane, tab, cleanTitle(raw) || `Shell ${n}`);
   });
   search.onDidChangeResults((r) => {
-    if (tab === active && tab.focus === id) searchResultsCb?.(r);
+    if (tab === active) searchResultsCb?.(r);
   });
 
   // Copy-on-select (default off). The preference is read per event rather
@@ -1194,24 +1080,13 @@ function makePane(tab, { id, n }) {
     (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
-      pasteToPane(pane, ev.clipboardData?.getData("text/plain") ?? "", { fan: true });
+      pasteToPane(pane, ev.clipboardData?.getData("text/plain") ?? "");
     },
     true,
   );
 
-  // Broadcast (⌘⇧I): ⌘-click puts a pane in or takes it out. Taken in the
-  // capture phase at the host, all three events of the click, so xterm never
-  // sees it — no focus move, no ⌘-click link opening under the pointer.
-  // Outside a broadcast ⌘-click is xterm's and the links' as before.
-  const castClick = (ev) => {
-    if (!tab.cast || !ev.metaKey || ev.button !== 0) return;
-    ev.preventDefault();
-    ev.stopPropagation();
-    if (ev.type === "mousedown") castToggle(tab, id);
-  };
-  for (const t of ["mousedown", "mouseup", "click"]) host.addEventListener(t, castClick, true);
   // IME text reaches onData from a timer after compositionend, outside the
-  // event — castTyped accepts it by time instead.
+  // event — typedNow accepts it by time instead.
   host.addEventListener("compositionend", () => { pane.composedAt = performance.now(); }, true);
 
   // --- OSC 133 shell-integration markers ---
@@ -1222,9 +1097,6 @@ function makePane(tab, { id, n }) {
     const [kind, ...rest] = data.split(";");
     pane.integrated = true; // the Ports watch trusts running() over the title now
     handleOsc133(pane, kind, rest);
-    // C names the command the moment it starts: `claude⏎` broadcast into
-    // every shell drops those panes out before their agent can be answered.
-    if (kind === "C") castCheckAgent(tab, pane);
     window.dispatchEvent(
       new CustomEvent("shell-integration", { detail: { kind, rest, termId: id } }),
     );
@@ -1267,15 +1139,11 @@ function makePane(tab, { id, n }) {
     window.addEventListener("mouseup", onUp, { once: true });
   });
 
-  // Clicking anywhere in a split makes it the focused one — the split ⌘F/⌘K/
-  // restart and the context menu act on. focusin covers keyboard paths too
-  // (xterm focuses its helper textarea on any interaction).
   // Focusing the pane, or a tap on it (a phone's keyboard may stay down), is
   // using it: it takes the holder's size back from another client.
   host.addEventListener("pointerdown", () => claimSize(pane));
   host.addEventListener("focusin", () => {
     claimSize(pane);
-    if (tab.focus !== id) setFocus(tab, pane);
     if (clearAttention(pane)) renderStrip();
   });
 
@@ -1321,7 +1189,6 @@ function makePane(tab, { id, n }) {
   // the restart that used to require reloading the whole app.
   host.addEventListener("contextmenu", (ev) => {
     ev.preventDefault();
-    if (tab.focus !== id) setFocus(tab, pane); // act on the split under the pointer
     const sel = term.getSelection();
     const full = totalShells() >= MAX_SHELLS;
     // The block under the pointer, when blocks are on: its actions lead.
@@ -1342,7 +1209,7 @@ function makePane(tab, { id, n }) {
       // browser's own paste can (clipboard.js) — so say that instead of
       // offering a row that would quietly do nothing.
       canReadClipboard()
-        ? { label: "Paste", run: async () => pasteToPane(pane, await readClipboard(), { fan: true }) }
+        ? { label: "Paste", run: async () => pasteToPane(pane, await readClipboard()) }
         : { label: "Paste — use ⌘V / ⌃V (needs https)", disabled: true, run: () => {} },
       // Only offered when OSC 133 has delimited a finished command whose
       // output rows are still in the buffer (cmdSpans.lastOutput) — and not
@@ -1370,22 +1237,13 @@ function makePane(tab, { id, n }) {
           }]
         : []),
       "-",
-      // No splits on a phone: one shell per tab (docs/mobile.md).
-      ...(isPhone ? [] : [
-        { label: "Split right (⌘D)", disabled: full, run: () => splitActive("row") },
-        { label: "Split down (⌘⇧D)", disabled: full, run: () => splitActive("col") },
-      ]),
-      ...(tab.panes.size > 1
-        ? [{ label: "Close split", run: () => closeSplit(tab, id) }]
-        : []),
-      "-",
-      ...(tab.cast
-        ? [{ label: tab.cast.targets.has(id) ? "Leave out of the broadcast (⌘-click)"
-              : "Add to the broadcast (⌘-click)", run: () => castToggle(tab, id) },
-           { label: "Stop broadcasting (⌘⇧I)", run: () => stopCast(tab) }]
-        : tab.panes.size > 1
-          ? [{ label: "Broadcast input to this tab (⌘⇧I)", run: () => toggleBroadcast() }]
-          : []),
+      // A new shell in a new panel beside this one's (panels.js). Not on a
+      // phone, which shows one pane at a time (docs/mobile.md).
+      ...(panelsEnabled() ? [
+        { label: "New panel right (⌘D)", disabled: full, run: () => newPanelBeside(tab, "row") },
+        { label: "New panel below (⌘⇧D)", disabled: full, run: () => newPanelBeside(tab, "col") },
+        "-",
+      ] : []),
       { label: "Clear", run: () => term.clear() },
       ...(secureAvailable()
         ? [{ label: secure.manual ? "Secure keyboard entry ✓" : "Secure keyboard entry", run: () => toggleSecureInput() }]
@@ -1407,7 +1265,7 @@ function makePane(tab, { id, n }) {
     // Typing is using the pane; xterm's own replies (a query's answer, a
     // focus report) are not, or two clients would answer each other's
     // redraws with resizes.
-    if (castTyped(pane)) {
+    if (typedNow(pane)) {
       claimSize(pane);
       // Back in the pane: its programs' done and error are seen.
       seenProgramStatus(id);
@@ -1416,11 +1274,6 @@ function makePane(tab, { id, n }) {
     // Return in a remote shell may be a dev server starting: the Ports watch
     // reads the host's listeners for a while (portsUi.js).
     if (pane.conn && data.includes("\r")) noteEnter(pane.conn);
-    // Broadcasting: the same bytes to every other target, each its own
-    // pty_write — local and SSH panes alike. Only what was typed: onData also
-    // carries xterm's own replies (device attributes, mouse and focus reports),
-    // and those answer this pane's program, nobody else's.
-    if (tab.cast && castTyped(pane)) castFan(tab, pane, data);
   });
   // The xterm reflows on every frame; the PTY only hears the size the drag
   // settled on. See ptyResize.js for why that difference matters. The pixel
@@ -1611,8 +1464,8 @@ function paneByTermId(termId) {
   return null;
 }
 
-/// How many shells the terminal panel holds for the live workspace — every
-/// split of every tab. What the start screen reports when the pane listing can't.
+/// How many shells the terminal panel holds for the live workspace — one
+/// per tab. What the start screen reports when the pane listing can't.
 export function workspaceShellCount() {
   let n = 0;
   for (const tab of tabs) n += tab.panes.size;
@@ -1632,7 +1485,7 @@ export function activeShells() {
       out.push({
         termId: pane.id, conn,
         cwd: pane.osc7?.path ?? null,
-        focused: tab === active && tab.focus === pane.id,
+        focused: tab === active,
         bracketed: !!pane.term?.modes?.bracketedPasteMode,
       });
     }
@@ -1674,13 +1527,12 @@ export function persistentPanes() {
   return out;
 }
 
-/// Bring a shell forward — its tab in front, its split focused, the caret in
-/// it — for a caller about to write to it. False when `termId` is gone.
+/// Bring a shell forward — its tab in front, the caret in it — for a caller
+/// about to write to it. False when `termId` is gone.
 export function focusShell(termId) {
   const found = paneByTermId(termId);
   if (!found) return false;
   if (found.tab !== active) selectTab(found.tab.tid);
-  setFocus(found.tab, found.pane);
   found.pane.term.focus();
   return true;
 }
@@ -1712,14 +1564,13 @@ export function searchSources() {
 }
 
 /// Show a Search All Terminals result (termSearch.js navTarget): its tab in
-/// front, its split focused, scrolled to the line with the hit selected.
+/// front, scrolled to the line with the hit selected.
 /// Live workspace only — the caller switches to a parked one first. False
 /// when the shell is gone.
 export function revealInShell({ termId, scrollTo, select }) {
   const found = paneByTermId(termId);
   if (!found) return false;
   if (found.tab !== active) selectTab(found.tab.tid);
-  setFocus(found.tab, found.pane);
   const { term } = found.pane;
   term.scrollToLine(scrollTo);
   if (select) term.select(select.col, select.row, select.length);
@@ -1727,15 +1578,13 @@ export function revealInShell({ termId, scrollTo, select }) {
   return true;
 }
 
-/// Bring a shell's tab to the front and make it the tab's focused split,
-/// leaving the keyboard where it is — the Sessions view selecting a session
+/// Bring a shell's tab to the front, leaving the keyboard where it is — the Sessions view selecting a session
 /// (agentSessionsUi.js), where a stray ↵ must not reach an agent's prompt.
 export function showShell(termId) {
   const found = paneByTermId(termId);
   if (!found) return false;
   const keep = document.activeElement;
   if (found.tab !== active) selectTab(found.tab.tid);
-  setFocus(found.tab, found.pane);
   if (keep && keep !== document.activeElement) keep.focus?.({ preventScroll: true });
   return true;
 }
@@ -1810,7 +1659,7 @@ function lineLinkOf(pane, row) {
 
 /// Copy a link to the focused shell's cursor line (the palette's row).
 export function copyCursorLineLink() {
-  const pane = active && focusedPaneOf(active);
+  const pane = active && paneOf(active);
   if (!pane?.term) return false;
   const buf = pane.term.buffer.active;
   const url = lineLinkOf(pane, buf.baseY + buf.cursorY);
@@ -1872,7 +1721,7 @@ export function revealLinked(link, { near = true } = {}) {
 /// server.
 export async function watchShell({ pane: key, install }) {
   if (!anchor?.connection) return null;
-  const existing = tabs.find((t) => t.watch && t.tree && leafIds(t.tree)[0] === key);
+  const existing = tabs.find((t) => t.watch && t.key === key);
   if (existing) {
     activate(existing);
     return existing;
@@ -1920,11 +1769,10 @@ export async function runCommandInShell(termId, command, { focus = true } = {}) 
   if (!command) return;
   const found = paneByTermId(termId);
   const tab = found?.tab ?? active;
-  const pane = found?.pane ?? focusedPaneOf(active);
+  const pane = found?.pane ?? paneOf(active);
   if (!pane) return;
   if (focus) {
     if (tab && tab !== active) selectTab(tab.tid);
-    setFocus(tab, pane);
     pane.term.focus();
   }
   await pasteToPane(pane, command);
@@ -1936,13 +1784,13 @@ export async function runCommandInShell(termId, command, { focus = true } = {}) 
 // --- ⌘I: describe it, get the command (termAskUi.js) ---
 
 /// What the ⌘I popover needs from the focused shell, or null with no shell:
-/// where to float (the split's host element and its xterm), where the shell
+/// where to float (the shell's host element and its xterm), where the shell
 /// is (its own OSC 7 cwd, else the anchor's), which host it runs on (the
 /// anchor's conn, null for this machine), whether it's at a prompt at all,
 /// and its last `blocks` commands — oldest first, each with its exit and its
 /// output's text — for the prompt's context.
 export function askTarget({ blocks = 3 } = {}) {
-  const pane = focusedPaneOf(active);
+  const pane = paneOf(active);
   if (!pane) return null;
   const at = pane.anchor ?? anchor;
   const recent = pane.spans.history().slice(0, blocks).reverse().map((h) => {
@@ -1986,7 +1834,7 @@ export function commandOutputText(termId, spanId) {
 /// The focused shell's last finished command, as { command, text } — what the
 /// context menu's "open output in the editor" acts on.
 export function lastCommandOutput() {
-  const pane = focusedPaneOf(active);
+  const pane = paneOf(active);
   if (!pane) return null;
   const text = lastOutputText(pane);
   if (text == null) return null;
@@ -1997,7 +1845,7 @@ export function lastCommandOutput() {
 /// ⌘↑ / ⌘↓ — scroll the active terminal to the previous / next prompt marker.
 /// The viewport top is the reference, so repeated presses walk the prompts.
 export function jumpToPrompt(dir) {
-  const pane = focusedPaneOf(active);
+  const pane = paneOf(active);
   if (!pane) return;
   // With a block selected, the same keys walk the selection — it scrolls
   // to each block's prompt anyway, and ⌘↓ off the newest is back to live.
@@ -2016,11 +1864,11 @@ export function jumpToPrompt(dir) {
 // blocks.js is the arithmetic and blockView.js the drawing; these are the
 // actions, which need what only this module has — the rows, the paste path,
 // the other panes. Every write goes through pasteToPane, so the paste gate
-// still stands and nothing an action types is ever broadcast (ownWrite).
+// still stands (ownWrite marks the write as the app's, not typed).
 
 /// ⇧⌘↑ / ⇧⌘↓ — select the previous / next block in the focused shell.
 export function selectBlock(dir) {
-  const pane = focusedPaneOf(active);
+  const pane = paneOf(active);
   if (pane && settings().termBlocks) pane.blocks.step(dir);
 }
 
@@ -2030,7 +1878,7 @@ export function selectBlock(dir) {
 /// at), or before any command has finished — keys.js's guard, so the chord
 /// falls through untouched then.
 export function blockTarget() {
-  const pane = focusedPaneOf(active);
+  const pane = paneOf(active);
   if (!pane || !settings().termBlocks || pane.term.buffer.active.type === "alternate") return null;
   const sel = pane.blocks.selected();
   if (sel != null) return { pane, id: sel };
@@ -2176,21 +2024,23 @@ function blockRows(pane, start, end) {
 }
 
 /// The agent TUI a block goes to: the source shell itself when an agent is
-/// running in it now (ran the tests, then `claude`), else one in the same
-/// tab, else any in the workspace — every pane here belongs to the anchor.
-/// broadcast.js's isAgentPane is the one test of "an agent is running".
+/// running in it now (ran the tests, then `claude`), else any in the workspace — every pane here belongs to the anchor.
+/// termTitle.js's isAgentPane is the one test of "an agent is running".
 function agentPaneFor(src) {
   const agents = [];
   for (const tab of tabs)
-    for (const p of tab.panes.values()) if (!p.link?.active && castInfo(p).agent) agents.push(p);
-  return agents.find((p) => p === src) ?? agents.find((p) => p.tab === src.tab) ?? agents[0] ?? null;
+    for (const p of tab.panes.values()) if (!p.link?.active && agentIn(p)) agents.push(p);
+  return agents.find((p) => p === src) ?? agents[0] ?? null;
 }
+
+/// Whether an agent's TUI runs in `pane`: its raw title, or the command OSC
+/// 133 saw start.
+const agentIn = (pane) => isAgentPane({ title: pane.rawTitle ?? "", command: pane.spans?.running()?.command ?? "" });
 
 /// "Send to agent": the command, its exit and the tail of its output as one
 /// fenced block, typed into the agent's input — never submitted, so the
-/// user adds the question and presses ↩. Through pasteToPane without `fan`:
-/// the agent TUI brackets pastes, so the gate passes it, and it lands in that
-/// one pane even mid-broadcast (ownWrite keeps it from being re-cast).
+/// user adds the question and presses ↩. Through pasteToPane: the agent TUI
+/// brackets pastes, so the gate passes it.
 async function sendBlockToAgent(pane, g) {
   const tail = g.out
     ? outputTail(pane, g.id, g.out[0], g.out[1], { maxLines: AGENT_LINES, maxChars: AGENT_CHARS })
@@ -2227,11 +2077,11 @@ export function runShells() {
       out.push({
         termId: pane.id, title: pane.title,
         cwd: pane.osc7?.path ?? null,
-        focused: tab === active && tab.focus === pane.id,
+        focused: tab === active,
         activeTab: tab === active,
         running: !!pane.spans?.running(),
         fullScreen: pane.term.buffer.active.type === "alternate",
-        agent: castInfo(pane).agent,
+        agent: agentIn(pane),
         integrated: !!pane.integrated,
         linked: !!pane.link?.active,
       });
@@ -2247,7 +2097,7 @@ export function runShells() {
 export async function openRunShell() {
   const prev = active;
   const tab = await newTab();
-  const pane = tab ? focusedPaneOf(tab) : null;
+  const pane = tab ? paneOf(tab) : null;
   if (!pane) return null;
   await waitForPrompt(pane);
   // newTab activates the tab it made; the one in front before stays there.
@@ -2257,12 +2107,11 @@ export async function openRunShell() {
 
 /// Type `text` into the agent TUI running in this project's terminals —
 /// never submitted: the user reads it, adds to it and presses ↩. The same
-/// path as a block's "Send to agent": pasteToPane without `fan`, so the
-/// paste gate stands and nothing is re-cast to a broadcast. `fromTermId`
-/// is the shell the run was in (an agent running there, or in its tab, is
-/// preferred). False when there is no agent: the text is on the clipboard.
+/// path as a block's "Send to agent": pasteToPane, so the paste gate
+/// stands. `fromTermId` is the shell the run was in (an agent running
+/// there is preferred). False when there is no agent: the text is on the clipboard.
 export async function sendToAgent(text, fromTermId = null) {
-  const src = (fromTermId && paneByTermId(fromTermId)?.pane) || focusedPaneOf(active);
+  const src = (fromTermId && paneByTermId(fromTermId)?.pane) || paneOf(active);
   const agent = src ? agentPaneFor(src) : null;
   if (!agent) {
     await copyText(text);
@@ -2294,7 +2143,7 @@ function parseOsc7(data) {
 /// The active tab's shell-reported cwd, or null before any OSC 7 arrived.
 /// titlebar.js prefers this over the lsof poll — it is the shell's own word,
 /// and it works for remote shells where lsof can see nothing.
-export const activeOsc7 = () => focusedPaneOf(active)?.osc7 ?? null;
+export const activeOsc7 = () => paneOf(active)?.osc7 ?? null;
 
 // --- Shell-integration hint ---
 // If no OSC 133 has arrived a while after boot, offer the zsh snippet once —
@@ -2353,83 +2202,11 @@ function maybeShowIntegrationHint() {
   document.getElementById("terminal-pane").appendChild(hintEl);
 }
 
-/// Make `pane` the focused split of `tab`: accent border, WebGL hand-off (when
-/// the tab is in front), strip title, caret.
-function setFocus(tab, pane) {
-  if (!pane || tab.focus === pane.id) return;
-  const prev = focusedPaneOf(tab);
-  tab.focus = pane.id;
-  prev?.host.classList.remove("focused");
-  pane.host.classList.add("focused");
-  if (tab === active) {
-    dropWebgl(prev);
-    giveWebgl(pane);
-    renderStrip(); // the strip shows the focused split's title
-    if (isVisible()) pane.term.focus();
-  }
-}
-
-/// ⌘⌥←→↑↓ — move split focus geometrically. Returns false at the tree's edge
-/// (or with no splits), so keys.js can hand ←/→ on to the pane cycler.
-export function moveSplitFocus(direction) {
-  if (!active) return false;
-  const next = navigate(active.tree, active.focus, direction);
-  if (!next) return false;
-  setFocus(active, active.panes.get(next));
-  return true;
-}
-
-/// ⌘D / ⌘⇧D — split the focused shell of the active tab in `dir` ("row" =
-/// side by side, "col" = stacked) and open a fresh shell in the new half.
-export async function splitActive(dir) {
-  if (!active || totalShells() >= MAX_SHELLS) return null;
-  const tab = active;
-  const alloc = allocId();
-  const target = tab.focus;
-  const tree = splitLeaf(tab.tree, target, dir, alloc.id);
-  if (!tree) return null;
-  tab.tree = tree;
-  const pane = makePane(tab, alloc);
-  renderStrip();
-  castSync(tab); // a split of a broadcasting tab joins it
-  saveTrees();
-  layoutSend(tab, {
-    op: "split", leaf: { pane: holderOf(tab, alloc.id) }, target: holderOf(tab, target), tab: tab.hostTab, dir, ratio: 0.5,
-  });
-  await wire(tab, pane);
-  setFocus(tab, pane);
-  fitNow(); // the shell is spawned from term.cols/rows, so size the grid first
-  await spawn(pane);
-  if (isVisible()) pane.term.focus();
-  return pane;
-}
-
-/// Close one split: kill its shell and collapse the tree around it. The last
-/// split of a tab falls back to closing the tab itself (which, for the lone
-/// tab, hides the panel instead).
-export function closeSplit(tab, paneId) {
-  const pane = tab.panes.get(paneId);
-  if (!pane) return;
-  if (tab.panes.size === 1) {
-    closeTab(tab.tid);
-    return;
-  }
-  const wasFocused = tab.focus === paneId;
-  const holder = holderOf(tab, paneId);
-  destroyPane(pane);
-  tab.panes.delete(paneId);
-  tab.tree = removeLeaf(tab.tree, paneId);
-  if (tab.holders) delete tab.holders[paneId];
-  layoutSend(tab, { op: "close", leaf: holder, tab: tab.hostTab });
-  if (wasFocused) {
-    tab.focus = null;
-    setFocus(tab, tab.panes.get(leafIds(tab.tree)[0]));
-  }
-  renderStrip();
-  castSync(tab);
-  fitNow();
-  saveTrees();
-  if (tab === active && isVisible()) focusedPaneOf(tab)?.term.focus();
+/// The terminal's right-click "New panel right / below": a new shell in a
+/// new panel beside the one showing `tab` (panels.js, ⌘D / ⌘⇧D's own path).
+function newPanelBeside(tab, dir) {
+  if (tab !== active) activate(tab);
+  newShellBeside(dir);
 }
 
 /// Start (or restart) `pane`'s shell in the current anchor's cwd. The returned
@@ -2593,7 +2370,7 @@ async function wire(tab, pane) {
       // Ignore the exit from a shell we deliberately replaced — including one
       // whose exit lands during the respawn's invoke window.
       if (!pane.gate.passesExit(e.payload?.gen)) return;
-      // The connection died, not the shell: keep the split, keep the screen,
+      // The connection died, not the shell: keep the tab, keep the screen,
       // and go get it back (linkWatch.js). Only the first report of a dead
       // link captures the screen — a failed attempt's own exit must not
       // capture the half-drawn one it left behind.
@@ -2604,11 +2381,8 @@ async function wire(tab, pane) {
         pane.link.lost();
         return;
       }
-      // A split whose shell ends collapses back into its sibling; the last
-      // shell of a tab keeps the banner instead (today's single-terminal
-      // behavior — the pane must show something).
-      if (tab.panes.size > 1) closeSplit(tab, pane.id);
-      else pane.term.write("\r\n[process exited]\r\n");
+      // The tab keeps the banner, and the screen above it.
+      pane.term.write("\r\n[process exited]\r\n");
     }),
     // The holder's size, when another client may have set it.
     listen(`pty://size/${pane.id}`, (e) => {
@@ -2637,21 +2411,7 @@ async function wire(tab, pane) {
   };
 }
 
-// --- Broadcast input (⌘⇧I) ---
-// The rules — who is a target, the agent default, the idle limit — are
-// broadcast.js's; this half fans the bytes out and paints the state. One
-// banner above the stack speaks for the tab in front (a hidden tab's
-// broadcast keeps its state and its idle clock, and nothing can type into it).
-
-let castBanner = null;
-let castBannerText = null;
-
-/// What broadcast.js needs to know about a pane: its id, and whether an agent
-/// is running in it — read off the raw title and the command OSC 133 saw start.
-const castInfo = (pane) => ({
-  id: pane.id,
-  agent: isAgentPane({ title: pane.rawTitle ?? "", command: pane.spans?.running()?.command ?? "" }),
-});
+// --- Typed, or the app's ---
 
 // The events a keystroke reaches onData inside. window.event is the event
 // being dispatched right now (undefined between events), so this is exact for
@@ -2660,18 +2420,16 @@ const castInfo = (pane) => ({
 //
 // window.event says which event is running, not who wrote: a paste the app
 // makes from inside a keydown — ↩ on the paste dialog, the palette's history
-// re-run, ⌘I's Insert — would read as typed, so each receiver of a broadcast
-// paste fanned its copy out again (three shells, each running it three
-// times). The app's own writes go through ownWrite, and castTyped refuses
-// anything that arrives under it.
+// re-run, ⌘I's Insert — would read as typed. The app's own writes go through
+// ownWrite, and typedNow refuses anything that arrives under it.
 const TYPED_EVENTS = new Set(["keydown", "keypress", "input"]);
 let owning = 0;
-const castTyped = (pane) => !owning &&
+const typedNow = (pane) => !owning &&
   (TYPED_EVENTS.has(window.event?.type) || performance.now() - (pane.composedAt ?? -Infinity) < 50);
 
 /// Run `write` — a term.paste() or anything else that ends in onData — as
-/// the app's, not the user's: never broadcast. xterm's paste reaches onData
-/// synchronously, so the count is back to zero before anything typed can land.
+/// the app's, not the user's. xterm's paste reaches onData synchronously, so
+/// the count is back to zero before anything typed can land.
 function ownWrite(write) {
   owning++;
   try {
@@ -2681,142 +2439,9 @@ function ownWrite(write) {
   }
 }
 
-/// The panes a paste or a keystroke in `pane` also goes to — not ones whose
-/// link is down (that card answers ⏎ and ⎋ itself; a broadcast ⏎ must not
-/// redial four hosts).
-function castOthers(pane) {
-  const tab = pane.tab;
-  if (!tab?.cast) return [];
-  return fanTargets(tab.cast, pane.id)
-    .map((pid) => tab.panes.get(pid))
-    .filter((p) => p && !p.link?.active);
-}
-
-function castFan(tab, pane, data) {
-  const others = castOthers(pane);
-  if (!others.length) return;
-  tab.cast = touch(tab.cast, Date.now());
-  for (const p of others) invoke("pty_write", { termId: p.id, data });
-}
-
-/// ⌘⇧I — start or stop broadcasting in the tab in front.
-export function toggleBroadcast() {
-  const tab = active;
-  if (!tab) return;
-  if (tab.cast) {
-    stopCast(tab);
-    return;
-  }
-  if (tab.panes.size < 2) {
-    toast("Broadcast sends to the other panes of this tab — split it first (⌘D)", "info");
-    return;
-  }
-  tab.cast = startCast([...tab.panes.values()].map(castInfo), Date.now());
-  armCastIdle(tab);
-  paintCast(tab);
-  const left = tab.panes.size - tab.cast.targets.size;
-  if (left) toast(`${left} agent pane${left > 1 ? "s" : ""} left out — ⌘-click to add`, "info");
-}
-
-function stopCast(tab, why = null) {
-  if (!tab.cast) return;
-  clearTimeout(tab.castTimer);
-  tab.cast = null;
-  paintCast(tab);
-  if (why) toast(why, "info");
-}
-
-/// The idle limit, as one timer that re-arms for whatever is left rather than
-/// a reset on every keystroke.
-function armCastIdle(tab) {
-  clearTimeout(tab.castTimer);
-  if (!tab.cast) return;
-  tab.castTimer = setTimeout(() => {
-    if (!tab.cast) return;
-    if (idleLeft(tab.cast, Date.now()) > 0) armCastIdle(tab);
-    else stopCast(tab, "Broadcast stopped after 10 minutes without input");
-  }, Math.max(1000, idleLeft(tab.cast, Date.now())));
-}
-
-function castToggle(tab, id) {
-  if (!tab.cast) return;
-  tab.cast = toggleTarget(tab.cast, id);
-  paintCast(tab);
-}
-
-/// Follow a split or a close. One pane left is nothing to broadcast to.
-function castSync(tab) {
-  if (!tab.cast) return;
-  if (tab.panes.size < 2) {
-    stopCast(tab, "Broadcast stopped — one pane left");
-    return;
-  }
-  tab.cast = syncPanes(tab.cast, [...tab.panes.values()].map(castInfo));
-  paintCast(tab);
-}
-
-/// A target pane started an agent (its title or its OSC 133 command says so):
-/// out it goes, and the toast names it.
-function castCheckAgent(tab, pane) {
-  if (!tab.cast?.targets.has(pane.id) || !castInfo(pane).agent) return;
-  const next = excludeAgent(tab.cast, pane.id);
-  if (next === tab.cast) return;
-  tab.cast = next;
-  paintCast(tab);
-  toast(`${pane.title} left out of the broadcast — an agent is running in it`, "info");
-}
-
-/// Outline the targets, dim the rest, and (for the tab in front) put the
-/// banner up or take it down.
-function paintCast(tab) {
-  const cast = tab.cast;
-  if (cast) tab.host.dataset.cast = "on";
-  else delete tab.host.dataset.cast;
-  for (const p of tab.panes.values()) {
-    const on = !!cast?.targets.has(p.id);
-    p.host.classList.toggle("cast-on", !!cast && on);
-    p.host.classList.toggle("cast-off", !!cast && !on);
-    if (cast && !on) {
-      p.castTag ??= p.host.appendChild(el("div", "cast-tag"));
-      p.castTag.textContent = castInfo(p).agent ? "agent · excluded" : "excluded";
-    } else {
-      p.castTag?.remove();
-      p.castTag = null;
-    }
-  }
-  if (tab === active) paintCastBanner();
-}
-
-function paintCastBanner() {
-  if (!castBanner) return;
-  const cast = active?.cast;
-  castBanner.hidden = !cast;
-  if (cast) castBannerText.textContent = castLabel(cast, active.panes.size);
-  relayoutPanels(); // the banner takes its height from the shell under it
-}
-
-function makeCastBanner() {
-  castBanner = el("div", "cast-banner");
-  castBanner.hidden = true;
-  castBanner.setAttribute("role", "status");
-  castBannerText = el("span", "cast-banner-text");
-  const stop = mkBtn("Stop", "cast-banner-stop", () => {
-    if (active) stopCast(active);
-    focusedPaneOf(active)?.term.focus();
-  });
-  stop.title = "Stop broadcasting (⌘⇧I)";
-  castBanner.append(
-    castBannerText,
-    el("span", "cast-banner-hint", "⌘-click a pane to add or remove"),
-    stop,
-    el("kbd", "cast-banner-key", "⌘⇧I"),
-  );
-  stackEl().before(castBanner);
-}
-
 // --- Tabs ---
 
-/// Bring `tab` to the front: show its host, hand its focused split the WebGL
+/// Bring `tab` to the front: show its host, hand its shell the WebGL
 /// renderer, refit (its shells have been sized for whatever geometry they last
 /// saw) and focus it.
 function activate(tab) {
@@ -2824,41 +2449,41 @@ function activate(tab) {
   if (active) {
     active.host.classList.remove("active");
     // Free the GL context for the incoming tab.
-    dropWebgl(focusedPaneOf(active));
+    dropWebgl(paneOf(active));
   }
   active = tab;
   tab.host.classList.add("active");
-  giveWebgl(focusedPaneOf(tab));
+  giveWebgl(paneOf(tab));
   renderStrip();
-  paintCastBanner(); // before the fit: the banner takes height from the stack
   fitNow();
-  focusedPaneOf(tab)?.term.focus();
+  paneOf(tab)?.term.focus();
   // With no project open the titlebar reads its path and branch off the front
   // tab's shell, so a tab switch moves it the same way a `cd` does. Announced
   // rather than called: titlebar.js imports this module, not the other way.
   window.dispatchEvent(new Event("active-terminal-changed"));
 }
 
-/// Open a new tab in the current workspace and focus it. `treeData` (a
-/// serialized split tree, from persistence) restores a whole geometry —
-/// with the SAME pane keys it was saved under, so each pane can find the
-/// shell it left behind. The default is the usual lone shell. Splits that
-/// would bust the shell budget degrade to a single shell rather than a
-/// partial tree.
+/// Open a new tab in the current workspace and focus it. `key` (a pane key,
+/// from persistence) restores a tab under the SAME key it was saved under,
+/// so it can find the shell it left behind; without one the tab mints a
+/// fresh key. `seen` is the workspace's duplicate-key guard (two tabs on one
+/// key would share one backend session); restoreTabs passes one Set for a
+/// whole workspace, and each tab's persisted rename as `label`.
 ///
-/// `seen` is the cross-tab duplicate-key guard (see splitTree.deserialize);
-/// restoreTabs passes one Set for a whole workspace, and each tab's persisted
-/// rename as `label`.
-///
-/// `view` is a tab of the host's layout (docView's) being shown here: its
-/// tree, its holders and its host id, and nothing goes back to the host.
-/// A fresh tab of a workspace that follows its host layout goes there as a
-/// new tab.
-export async function newTab(treeData = null, { seen, label = null, watch = null, view = null } = {}) {
+/// `view` is a shell of the host's layout (docView's `{key, holder, label}`)
+/// being shown here: nothing goes back to the host for it. A fresh tab of a
+/// workspace that follows its host layout goes there, in the panel the
+/// panels put it in.
+export async function newTab(key = null, { seen, label = null, watch = null, view = null } = {}) {
   if (totalShells() >= MAX_SHELLS) return null;
-  // A host tab is shown whole or not at all, never as a fresh shell.
-  if (view && (!treeData || count(view.tree) > MAX_SHELLS - totalShells())) return null;
   const epoch = anchorEpoch;
+  // A watched shell keeps its owner's key: it names the window to attach.
+  const want = view?.key ?? watch?.key ?? key;
+  if (want && (seen?.has(want) || tabs.some((t) => t.key === want))) return null;
+  seen?.add(want);
+  // Restored shells may have a holder (and a snapshot) waiting for them; a
+  // freshly minted one certainly does not, so it skips the disk read.
+  const restoring = !!(key || view);
   const tn = ++tabSeq;
   // Shown before term.open: xterm measures the cell grid off a laid-out
   // element, and a display:none host measures zero. This tab activates
@@ -2867,57 +2492,32 @@ export async function newTab(treeData = null, { seen, label = null, watch = null
   const host = el("div", "term-tab active");
   stackEl().appendChild(host);
   if (panelsEnabled()) (hostResize ??= new ResizeObserver(scheduleFit)).observe(host);
-  const tab = { tid: `tab${tn}`, n: tn, host, tree: null, panes: new Map(),
-    focus: null, divs: [], cast: null, label: view ? view.label : label, watch,
-    hostTab: view?.id ?? null, holders: view ? { ...view.holders } : null, exact: view?.exact ?? true };
-
-  // A restored tree carries its own keys; only a fresh tab mints one.
-  let tree = treeData ? deserialize(treeData, seen ?? new Set()) : null;
-  if (tree && count(tree) > MAX_SHELLS - totalShells()) tree = null;
-  // Restored panes may have a shell (and a snapshot) waiting for them; a
-  // freshly minted one certainly does not, so it skips the disk read.
-  const restoring = !!tree;
-  if (view && !tree) {
-    host.remove();
-    active?.host.classList.add("active");
-    return null;
-  }
-  // A watched shell keeps its owner's key: it names the window to attach.
-  if (!tree) tree = leaf(watch ? watch.key : mintPaneKey());
-  // `n` is just the "Shell n" placeholder, allocated in layout order.
-  const allocs = leafIds(tree).map((id) => ({ id, n: ++seq }));
-  tab.tree = tree;
-  tab.focus = allocs[0].id;
+  const alloc = { id: want || mintPaneKey(), n: ++seq };
+  const tab = { tid: `tab${tn}`, n: tn, host, key: alloc.id, panes: new Map(),
+    label: view ? view.label : label, watch, hosted: !!view, holder: view?.holder ?? null, fromHost: !!view };
   tabs.push(tab);
   // Opened blank (not restored, not a host tab): adoptLayout's to drop.
   tab.blank = !restoring && !watch;
-  if (!restoring && !watch && activeLayout()) {
-    tab.hostTab = mintHostTab();
-    layoutSend(tab, { op: "split", leaf: { pane: holderOf(tab, allocs[0].id) }, tab: tab.hostTab });
-  }
   // In the panels a host is only laid out once a panel shows it, and xterm
   // measures on open — so the panels learn about the tab first.
   if (panelsEnabled()) renderStrip();
-  const panes = allocs.map((a) => makePane(tab, a));
-  panes[0].host.classList.add("focused");
+  if (!restoring && !watch) layoutOpen(tab);
+  const pane = makePane(tab, alloc);
   renderStrip();
-  await Promise.all(panes.map((p) => wire(tab, p)));
+  await wire(tab, pane);
   // A workspace switch during the await above already destroyed this tab
   // (it was in `tabs` from the start) — but before wire() resolved, so its
   // listeners were registered after the teardown looked for them. Drop them
-  // and don't spawn shells into a dead tab.
+  // and don't spawn a shell into a dead tab.
   if (epoch !== anchorEpoch) {
-    for (const p of panes) p.unlisten?.();
+    pane.unlisten?.();
     return null;
   }
   activate(tab);
-  fitNow(); // shells are spawned from term.cols/rows, so size the grids first
-  // Arrow, not a bare `spawn` reference: map would hand it the array index as
-  // the `preamble` argument, so every split past the first wrote its own
-  // index into the terminal before its shell started.
-  await Promise.all(panes.map((p) => (restoring ? spawnRestoring(p) : spawn(p))));
-  focusedPaneOf(tab)?.term.focus();
-  saveTrees();
+  fitNow(); // the shell is spawned from term.cols/rows, so size the grid first
+  await (restoring ? spawnRestoring(pane) : spawn(pane));
+  paneOf(tab)?.term.focus();
+  saveTabs();
   return tab;
 }
 
@@ -2944,26 +2544,17 @@ export async function runInNewTab(command) {
   // newTab directly.
   window.dispatchEvent(new CustomEvent("show-panel", { detail: "terminal" }));
   const tab = await newTab();
-  return runInFreshPane(focusedPaneOf(tab), command);
+  return runInFreshPane(paneOf(tab), command);
 }
 
-/// runInNewTab's twin for a split of the tab in front (`dir` as splitActive
-/// takes it): the same fresh shell, the same wait for its prompt — a
-/// Claude branch (claudeBranch.js) opens beside the terminal it came from.
-export async function runInNewSplit(command, dir = "row") {
-  window.dispatchEvent(new CustomEvent("show-panel", { detail: "terminal" }));
-  return runInFreshPane(await splitActive(dir), command);
-}
+/// Whether there is a shell left to spend on a new tab.
+export const shellRoom = () => ({ full: totalShells() >= MAX_SHELLS });
 
-/// Whether a new split has a tab to go in and a shell to spend: what
-/// claudeBranch.branchTarget weighs.
-export const shellRoom = () => ({ hasTab: !!active, full: totalShells() >= MAX_SHELLS });
-
-/// The focused shell of the tab in front: its id, its directory (OSC 7, else
+/// The shell of the tab in front: its id, its directory (OSC 7, else
 /// the workspace's) and the agent in it — the listing's foreground program, else
 /// the command OSC 133 saw start (agentIcons.agentOf) — or null.
 export function focusedShell() {
-  const pane = focusedPaneOf(active);
+  const pane = paneOf(active);
   if (!pane) return null;
   const started = (pane.spans?.running()?.command ?? "").trim().split(/\s+/)[0];
   return {
@@ -3018,12 +2609,12 @@ function waitForPrompt(pane, ms = 1500) {
 /// same thing and no longer are:
 ///
 ///   false (default) — the USER closed this pane. Its persistent session and
-///     its snapshot are removed too; without that, closing a split would
+///     its snapshot are removed too; without that, closing a tab would
 ///     leave a daemon running forever with nothing that could ever claim it
-///     again (its key leaves the persisted tree, so even the boot orphan
+///     again (its key leaves the persisted tabs, so even the boot orphan
 ///     sweep only catches it one launch later).
 ///
-///   true — the retain LRU evicted a PARKED workspace. Its tree is still
+///   true — the retain LRU evicted a PARKED workspace. Its tabs are still
 ///     persisted and the user can switch back to it, so the session must
 ///     survive: only the local pty client goes away. Eviction used to mean
 ///     losing that workspace's shells and jobs outright; now it costs
@@ -3048,13 +2639,12 @@ function destroyPane(pane, { keepSession = false } = {}) {
 }
 
 function destroyTab(tab, opts) {
-  clearTimeout(tab.castTimer);
   for (const p of tab.panes.values()) destroyPane(p, opts);
   tab.panes.clear();
   tab.host.remove();
 }
 
-/// Close a tab: kill its shells, drop their listeners and xterms. Closing the
+/// Close a tab: kill its shell, drop its listeners and xterm. Closing the
 /// last tab closes the terminal PANEL as well — the pane would have nothing
 /// to show. Whether its shells go with it is the termCloseLastTab setting
 /// (lastTabEnds): kept, they run on (in their holders, beyond the app too), the start
@@ -3072,8 +2662,8 @@ export function closeTab(tid) {
       tabs = [];
       active = null;
       renderStrip();
-      saveTrees();
-      layoutSend(tab, { op: "close", tab: tab.hostTab });
+      saveTabs();
+      layoutSend(tab, { op: "close", leaf: holderOf(tab) });
     }
     window.dispatchEvent(new CustomEvent("hide-panel", { detail: "terminal" }));
     return;
@@ -3081,23 +2671,23 @@ export function closeTab(tid) {
   const tab = tabs[i];
   destroyTab(tab);
   tabs.splice(i, 1);
-  layoutSend(tab, { op: "close", tab: tab.hostTab });
+  layoutSend(tab, { op: "close", leaf: holderOf(tab) });
   if (active === tab) {
     active = null;
     activate(tabs[Math.min(i, tabs.length - 1)]);
   } else {
     renderStrip();
   }
-  saveTrees();
+  saveTabs();
 }
 
 export function closeActiveTab() {
   if (active) closeTab(active.tid);
 }
 
-/// Does closing the last tab end its shells? "keep" never, "always" always,
-/// "idle" (the default) when every split sits at its prompt: no command
-/// running, no agent.
+/// Does closing the last tab end its shell? "keep" never, "always" always,
+/// "idle" (the default) when it sits at its prompt: no command running, no
+/// agent.
 function lastTabEnds(mode, tab) {
   if (mode === "always") return true;
   if (mode === "keep") return false;
@@ -3135,7 +2725,7 @@ function captureBuffer(term) {
   return lines;
 }
 
-/// Restart a shell in place: same split, same id, fresh shell in the current
+/// Restart a shell in place: same tab, same id, fresh shell in the current
 /// workspace. `pty_spawn` on an existing id replaces the backend session, so
 /// this also frees whatever the old one was holding — the point when the
 /// workspace's SSH connection has been dropped and the remote channel
@@ -3282,8 +2872,7 @@ function paintLink(tab, pane, state) {
   if (copy.detail) panel.append(el("div", "link-detail", copy.detail));
   const actions = el("div", "modal-actions");
   actions.append(
-    mkBtn(tab.panes.size > 1 ? "Close split" : "Close tab", "modal-btn",
-      () => closeSplit(tab, pane.id)),
+    mkBtn("Close tab", "modal-btn", () => closeTab(tab.tid)),
     mkBtn("Reconnect", "modal-btn primary", act(() => pane.link.retry())),
   );
   panel.append(actions);
@@ -3420,10 +3009,10 @@ function* lostPanes() {
   }
 }
 
-/// Restart just the focused split of the tab in front — the narrow "this one
-/// shell is wedged" fix (⌘R).
+/// Restart the shell of the tab in front — the narrow "this one shell is
+/// wedged" fix (⌘R).
 export async function restartActiveTab() {
-  const pane = focusedPaneOf(active);
+  const pane = paneOf(active);
   if (!pane) return;
   await restart(active, pane);
   if (isVisible()) pane.term.focus();
@@ -3435,7 +3024,7 @@ export async function restartActiveTab() {
 /// are left alone; their shells are (as far as we know) still fine.
 export async function restartAllTabs() {
   await Promise.all(tabs.flatMap((t) => [...t.panes.values()].map((p) => restart(t, p))));
-  if (isVisible()) focusedPaneOf(active)?.term.focus();
+  if (isVisible()) paneOf(active)?.term.focus();
 }
 
 export function selectTab(tid) {
@@ -3458,14 +3047,15 @@ export function selectTabIndex(n) {
 
 // --- Workspace following ---
 
-/// Open this workspace's tabs from its persisted split geometry — or the
-/// plain single tab when nothing (valid) is stored. Fresh shells throughout.
+/// Open this workspace's tabs from its persisted pane keys — or the plain
+/// single tab when nothing (valid) is stored. Each re-attaches its shell
+/// where that survived.
 async function restoreTabs(epoch) {
   // Awaited before the first spawn: until the probe and the boot reconcile
   // have run we do not know whether panes persist, so sessionFor() would answer
   // "no" and this workspace would spawn fresh shells alongside its own
   // still-running windows — which the sweep would then not collect, because
-  // its keys ARE in the persisted tree. One await turns that into a re-attach.
+  // its keys ARE in the persisted tabs. One await turns that into a re-attach.
   await shellsReady();
   if (epoch !== anchorEpoch) return;
   // The same await for the workspace's own host, and for the same reason. It
@@ -3481,45 +3071,63 @@ async function restoreTabs(epoch) {
   const hosted = layoutFor();
   if (hosted?.sync.managed()) {
     hosted.adopted = true;
-    const seen = new Set();
-    for (const v of docView(hosted.sync.view())) {
+    const view = docView(hosted.sync.view());
+    for (const v of view.tabs) {
       if (epoch !== anchorEpoch) return;
       if (totalShells() >= MAX_SHELLS) break;
-      await newTab(serialize(v.tree), { seen, view: v });
+      await newTab(null, { view: v });
     }
     if (epoch !== anchorEpoch) return;
     if (!tabs.length) await newTab();
-    else activate(tabs[0]);
+    else {
+      activate(tabs[0]);
+      applyHostTree(view.tree, { exact: view.exact });
+    }
     hosted.sync.sync();
     return;
   }
-  const stored = getUiState().termSplits?.[treeKey()];
-  const list = Array.isArray(stored) && stored.length ? stored : [null];
-  // One `seen` set for the whole workspace: duplicate pane keys must be
-  // rejected across tabs, because the backend's session map is not per-tab.
-  const seen = new Set();
-  // Renames are stored index for index with the trees (saveTrees).
-  const labels = list === stored ? getUiState().termTabLabels?.[treeKey()] : null;
-  for (const [i, data] of list.entries()) {
+  for (const { key, label } of storedTabs()) {
     if (epoch !== anchorEpoch) return; // a newer switch owns the pane now
     if (totalShells() >= MAX_SHELLS) break;
-    await newTab(data, { seen, label: Array.isArray(labels) ? unpackLabel(labels[i]) : null });
+    await newTab(key, { seen: restoreSeen, label });
   }
+  restoreSeen.clear();
   if (epoch !== anchorEpoch) return;
   if (!tabs.length) await newTab();
   else activate(tabs[0]);
   if (hosted) adoptLayout(hosted, epoch, { atOpen: true });
 }
 
+// Pane keys a restore has used: one Set for the whole workspace, since the
+// backend's session map is not per tab.
+const restoreSeen = new Set();
+
+/// This workspace's saved tabs: `{key, label}`, in strip order. An entry
+/// saved while a tab could split is a tree of pane keys; each of its shells
+/// comes back as a tab of its own (the old tab's rename on the first), so no
+/// shell is stranded by the change.
+function storedTabs() {
+  const stored = getUiState().termSplits?.[treeKey()];
+  if (!Array.isArray(stored)) return [];
+  // Renames are stored index for index with the entries (saveTabs).
+  const labels = getUiState().termTabLabels?.[treeKey()];
+  const out = [];
+  stored.forEach((entry, i) => {
+    const label = Array.isArray(labels) ? unpackLabel(labels[i]) : null;
+    treeKeys(entry).forEach((key, j) => out.push({ key, label: j ? null : label }));
+  });
+  return out;
+}
+
 /// Park the current workspace's tabs under `key`: hide the hosts, drop the
-/// focused split's WebGL renderer (a GL context is too scarce to spend on a
+/// active shell's WebGL renderer (a GL context is too scarce to spend on a
 /// hidden terminal — parked tabs use the DOM renderer, see the note at the
 /// top), and stash the set. Listeners and shells stay live: background output
 /// keeps landing in each pane's own xterm, exactly like an inactive tab today.
 function parkCurrent(key, parkedAnchor) {
   if (active) {
     try {
-      dropWebgl(focusedPaneOf(active));
+      dropWebgl(paneOf(active));
     } catch {
       // A dying GL context must not wedge the switch.
     }
@@ -3528,7 +3136,6 @@ function parkCurrent(key, parkedAnchor) {
   retained.set(key, { tabs, activeTid: active?.tid ?? null, anchor: parkedAnchor });
   tabs = [];
   active = null;
-  paintCastBanner(); // a parked tab's broadcast is not this workspace's
 }
 
 /// Drop a parked workspace's local terminals — the same destroyTab() every
@@ -3536,7 +3143,7 @@ function parkCurrent(key, parkedAnchor) {
 /// pgid, escalate as needed — no orphans).
 ///
 /// `keepSession`, though: eviction is the LRU reclaiming memory from a
-/// workspace the user can still switch back to, and its split tree is still
+/// workspace the user can still switch back to, and its tabs are still
 /// persisted. With a persistent session behind each pane, coming back
 /// re-attaches to the very same shells — so eviction now costs the xterms and
 /// nothing else, where it used to cost the shells and their running jobs.
@@ -3550,10 +3157,9 @@ function evictRetained(key, { forget = false } = {}) {
 }
 
 /// Point the terminal at `anchor`'s workspace. A re-emit for the same anchor
-/// is a no-op. A real switch parks the outgoing workspace's tabs (shells,
-/// splits and scrollback stay live), then either restores the incoming
-/// anchor's parked set or rebuilds its remembered split geometry with fresh
-/// shells in the new cwd. The LRU cap decides which parked workspace, if any,
+/// is a no-op. A real switch parks the outgoing workspace's tabs (shells and
+/// scrollback stay live), then either restores the incoming anchor's parked
+/// set or rebuilds its remembered tabs, re-attaching their shells. The LRU cap decides which parked workspace, if any,
 /// gets hung up for good.
 export async function setAnchor(next) {
   const key = `${next?.id ?? ""}|${next?.path ?? ""}`;
@@ -3602,7 +3208,7 @@ export async function setAnchor(next) {
   }
   if (!restoredTab) {
     // Nothing parked for this anchor (or the restore failed): rebuild from
-    // the persisted split geometry with fresh shells in the new cwd.
+    // the persisted tabs.
     restoreRun = restoreTabs(epoch);
     await restoreRun;
     if (epoch !== anchorEpoch) return; // superseded mid-restore
@@ -3610,7 +3216,7 @@ export async function setAnchor(next) {
   // The single terminal always took focus on a workspace switch. Only when
   // it's on screen, though — focusing a hidden xterm would swallow the
   // keystrokes meant for the pane the user is actually looking at.
-  if (isVisible()) focusedPaneOf(active)?.term.focus();
+  if (isVisible()) paneOf(active)?.term.focus();
   crumb(`switch ${epoch} done`);
 }
 
@@ -3720,7 +3326,7 @@ export function initTerminals() {
     ? ownerStrip("term", {
         onSelect: selectTab,
         onClose: closeTab,
-        focus: () => focusedPaneOf(active)?.term.focus(),
+        focus: () => paneOf(active)?.term.focus(),
         hostOf: (tid) => tabs.find((t) => t.tid === tid)?.host ?? null,
         newTab: () => newTab(),
         ...rename,
@@ -3741,7 +3347,6 @@ export function initTerminals() {
   for (const ev of ["focus", "blur"]) window.addEventListener(ev, () => secure.check());
   document.addEventListener("focusin", () => secure.check());
   document.addEventListener("focusout", () => setTimeout(() => secure.check(), 0));
-  makeCastBanner();
   new ResizeObserver(scheduleFit).observe(stackEl());
   // Shrinking the retain cap hangs up the least-recently-used parked
   // workspaces immediately — a preference, like the rest, applies live.

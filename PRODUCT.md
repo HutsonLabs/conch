@@ -66,7 +66,12 @@ and `~/.claude` credentials, so term.hut contains zero Anthropic auth code.
 - The user's real day is inside a repo: run a command, read a diff, jump to a
   definition, hand a task to the agent, switch to another repo, come back.
 - Panels: shells, files and agents share a panel's tab row; ⌘1…9 jump to the
-  focused panel's tabs. The terminal session stays alive in every view.
+  focused panel's tabs. A terminal tab is one shell; to see two things side
+  by side, open a new panel to the right (⌘D) or below (⌘⇧D) and drag the
+  divider. Panels nest as deep as the window has room for, and a remote
+  workspace's panels follow its host, so a Mac and an iPad on the same
+  hut-server show the same ones. The terminal session stays alive in every
+  view.
 - Interactive agent work happens in the `claude` TUI running in an ordinary
   terminal tab, in the anchor's cwd or worktree. Persistence is the tier every
   other shell in the app gets: a shell holder per shell (`hut-server hold`)

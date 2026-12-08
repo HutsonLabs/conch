@@ -510,7 +510,7 @@ export function renderPreview(host, tab, payload, actions = [], hooks = {}) {
   } else if (tab.view === "transcript") {
     // Read-only like the markdown view: no save hook. payload.turn opens it
     // at a search hit; the view's reveal goes to hooks.transcript for the
-    // next one. The header's one action of its own is "Branch in split"
+    // next one. The header's one action of its own is "Branch in new tab"
     // (claudeBranch.js): a new claude process, `--resume <id>
     // --fork-session`, started by hooks.branch — this log is only read.
     disposeView = renderClaudeLog(body, payload.text ?? "", {

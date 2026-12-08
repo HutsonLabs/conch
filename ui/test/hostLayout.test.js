@@ -1,14 +1,17 @@
-// Pins ui/src/hostLayout.js: the host's layout document (hut_core::layout,
-// #57) as the app reads it (#58). Op application must match the host's
-// exactly (the same cases hut-core's own tests pin), and the mapping between
-// a doc tab and the app's split tree must round-trip losslessly for what the
-// doc models.
+// Pins ui/src/hostLayout.js: the host's panel layout document
+// (hut_core::layout, #57) as the app reads it (#58). Op application must
+// match the host's exactly: the cases hut-core's own tests run
+// (src-tauri/crates/hut-core/tests/layout_cases.json, expected results
+// written by the Rust build) run here through the port, and must come out
+// the same, refusals included. The view the app builds from a document is
+// pinned below them.
 import { test, expect } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
-  emptyLayout, applyOp, applyChanges, parseHolder, docView, treeNode, buildTabOps,
-  findPane, planReconcile, leafIdsOf,
+  emptyLayout, applyOp, applyChanges, parseHolder, docView, findPane, planReconcile, leafIdsOf, panelIdsOf,
+  panelOfLeaf, fromV1,
 } from "../src/hostLayout.js";
-import { leaf, splitLeaf, setRatio, serialize } from "../src/splitTree.js";
 
 const H = (k, i = "ab12") => `hut_${i}_sh_${k}`;
 const pane = (id) => ({ pane: id });
@@ -18,95 +21,65 @@ function apply(doc, ...ops) {
   return doc;
 }
 
-function twoPanes() {
+/// s1 and s2 in p1, s3 in p2 to its right.
+function twoPanels() {
   return apply(emptyLayout("/p"),
-    { op: "split", leaf: pane("p1") },
-    { op: "split", leaf: pane("p2"), target: "p1" });
+    { op: "open", leaf: pane("s1") },
+    { op: "open", leaf: pane("s2") },
+    { op: "open", leaf: pane("s3"), beside: "p1" });
 }
 
-// --- Op application, as hut-core applies it ---
+// --- The host's own cases ---
 
-test("a split into nothing opens a tab the host names; a split of a leaf puts the new one far side", () => {
-  const doc = twoPanes();
-  expect(doc.rev).toBe(2);
-  expect(doc.tabs).toEqual([{ id: "t1", root: { split: { dir: "row", ratio: 0.5, a: pane("p1"), b: pane("p2") } } }]);
-  const first = applyOp(emptyLayout("/p"), { op: "split", leaf: pane("p1") });
-  expect(first.change).toEqual({ rev: 1, op: "split", leaf: pane("p1"), dir: "row", ratio: 0.5, tab: "t1", index: 0 });
+const CASES = JSON.parse(readFileSync(join(import.meta.dir, "../../src-tauri/crates/hut-core/tests/layout_cases.json"), "utf8"));
+
+test("the shared cases are there to run", () => {
+  expect(CASES.length).toBeGreaterThan(4);
+  for (const c of CASES) expect(c.want).toBeDefined();
 });
 
-test("ratios clamp, nested splits go where the target is, and the doc is never mutated", () => {
-  const doc = twoPanes();
+for (const c of CASES) {
+  test(`as the host: ${c.name}`, () => {
+    let doc = c.from_v1 ? fromV1(c.from_v1) : emptyLayout("/w");
+    const changes = [];
+    for (const op of c.ops) {
+      try {
+        const r = applyOp(doc, op);
+        doc = r.doc;
+        changes.push(r.change);
+      } catch {
+        changes.push(null);
+      }
+    }
+    expect(changes).toEqual(c.want.changes);
+    expect(doc).toEqual(c.want.doc);
+  });
+}
+
+// --- Op application, beyond the cases ---
+
+test("the doc is never mutated, and a refusal throws", () => {
+  const doc = twoPanels();
   const before = JSON.stringify(doc);
-  const next = applyOp(doc, { op: "split", leaf: pane("p3"), target: "p2", dir: "col", ratio: 2 }).doc;
+  applyOp(doc, { op: "move", leaf: "s1", beside: "p2", dir: "col" });
+  applyOp(doc, { op: "close", panel: "p1" });
+  expect(() => applyOp(doc, { op: "move", leaf: "s3", beside: "p2" })).toThrow();
   expect(JSON.stringify(doc)).toBe(before);
-  const right = next.tabs[0].root.split.b.split;
-  expect(right).toEqual({ dir: "col", ratio: 0.95, a: pane("p2"), b: pane("p3") });
 });
 
-test("refused ops throw and change nothing", () => {
-  const doc = twoPanes();
-  for (const op of [
-    { op: "split", leaf: pane("p1") },
-    { op: "split", leaf: pane("p9"), target: "nope" },
-    { op: "split", leaf: pane("") },
-    { op: "split", leaf: { split: { dir: "row", ratio: 0.5, a: pane("x"), b: pane("y") } } },
-    { op: "split", leaf: pane("p9"), tab: "t1" },
-    { op: "close" },
-    { op: "close", leaf: "p9" },
-    { op: "close", leaf: "p1", tab: "t9" },
-    { op: "move", leaf: "p1", target: "p1" },
-    { op: "move" },
-    { op: "rename", tab: "t9", label: null },
-    { op: "resize", tab: "t1", path: "a", ratio: 0.3 },
-    { op: "resize", tab: "t1", path: "", ratio: NaN },
-  ]) {
-    expect(() => applyOp(doc, op)).toThrow();
-  }
-});
-
-test("close collapses into the sibling; the last leaf takes its tab with it", () => {
-  let doc = apply(twoPanes(), { op: "split", leaf: pane("p3"), target: "p1", dir: "col" });
-  const c = applyOp(doc, { op: "close", leaf: "p3" });
-  expect(c.change.tab).toBe("t1");
-  expect(c.doc.tabs[0].root).toEqual(twoPanes().tabs[0].root);
-  doc = apply(c.doc, { op: "close", leaf: "p1" }, { op: "close", leaf: "p2" });
-  expect(doc.tabs).toEqual([]);
-  expect(apply(twoPanes(), { op: "close", tab: "t1" }).tabs).toEqual([]);
-});
-
-test("move: a tab to an index, a leaf onto another, a leaf into a new tab", () => {
-  let doc = apply(twoPanes(), { op: "split", leaf: pane("p3") }, { op: "split", leaf: pane("p4"), tab: "mine", index: 0 });
-  expect(doc.tabs.map((t) => t.id)).toEqual(["mine", "t1", "t2"]);
-  let m = applyOp(doc, { op: "move", tab: "mine", index: 99 });
-  expect(m.change.index).toBe(2);
-  expect(m.doc.tabs.map((t) => t.id)).toEqual(["t1", "t2", "mine"]);
-  m = applyOp(doc, { op: "move", leaf: "p3", target: "p1", dir: "col", ratio: 0.3 });
-  expect(m.change).toMatchObject({ tab: "t1", dir: "col", ratio: 0.3 });
-  expect(m.doc.tabs.map((t) => t.id)).toEqual(["mine", "t1"]);
-  expect(m.doc.tabs[1].root.split.a).toEqual({ split: { dir: "col", ratio: 0.3, a: pane("p1"), b: pane("p3") } });
-  m = applyOp(doc, { op: "move", leaf: "p2" });
-  expect(m.change).toMatchObject({ to_tab: "t3", index: 3 });
-  expect(m.doc.tabs.at(-1)).toEqual({ id: "t3", root: pane("p2") });
-});
-
-test("rename and resize; an empty label is the automatic title", () => {
-  let doc = apply(twoPanes(), { op: "rename", tab: "t1", label: { mode: "name", text: "api" } });
-  expect(doc.tabs[0].label).toEqual({ mode: "name", text: "api" });
-  doc = apply(doc, { op: "rename", tab: "t1", label: { mode: "name", text: "" } });
-  expect(doc.tabs[0].label).toBeUndefined();
-  doc = apply(doc, { op: "resize", tab: "t1", path: "", ratio: 0.01 });
-  expect(doc.tabs[0].root.split.ratio).toBe(0.05);
-});
-
-test("a replayed op naming the tab the host minted keeps the next minted id the same", () => {
-  const host = apply(emptyLayout("/p"), { op: "split", leaf: pane("a"), tab: "t7" }, { op: "split", leaf: pane("b") });
-  expect(host.tabs.map((t) => t.id)).toEqual(["t7", "t8"]);
+test("lookups: leaves, panels, and the panel a leaf is in", () => {
+  const doc = twoPanels();
+  expect(leafIdsOf(doc)).toEqual(["s1", "s2", "s3"]);
+  expect(panelIdsOf(doc)).toEqual(["p1", "p2"]);
+  expect(panelOfLeaf(doc, "s3")).toBe("p2");
+  expect(panelOfLeaf(doc, "nope")).toBe(null);
+  expect(leafIdsOf(emptyLayout("/p"))).toEqual([]);
 });
 
 test("applyChanges replays the host's logged changes, skips what it has, and refuses a gap", () => {
   const host = [];
   let doc = emptyLayout("/p");
-  for (const op of [{ op: "split", leaf: pane("p1") }, { op: "split", leaf: pane("p2"), target: "p1" }, { op: "split", leaf: pane("p3") }]) {
+  for (const op of [{ op: "open", leaf: pane("s1") }, { op: "open", leaf: pane("s2"), beside: "p1" }, { op: "open", leaf: pane("s3") }]) {
     const r = applyOp(doc, op);
     doc = r.doc;
     host.push(r.change);
@@ -116,6 +89,19 @@ test("applyChanges replays the host's logged changes, skips what it has, and ref
   expect(applyChanges(mine, host)).toEqual(doc);
   expect(applyChanges(mine, host.slice(2))).toEqual(doc);
   expect(applyChanges(emptyLayout("/p"), host.slice(1))).toBe(null);
+  // An op this build doesn't know (an older daemon's split) is a refusal.
+  expect(applyChanges(emptyLayout("/p"), [{ rev: 1, op: "split", leaf: pane("s1") }])).toBe(null);
+});
+
+test("a schema 1 document converts as the host converts it", () => {
+  const v1 = { v: 1, project: "/p", rev: 3, next_tab: 3, tabs: [
+    { id: "t1", label: { mode: "name", text: "dev" }, root: { split: { dir: "row", ratio: 0.3, a: pane("s1"), b: pane("s2") } } },
+    { id: "t2", root: { agent: "ag_1" } },
+  ] };
+  expect(fromV1(v1)).toEqual({ v: 2, project: "/p", rev: 4, next_panel: 2, root: { panel: { id: "p1", tabs: [
+    { pane: "s1", label: { mode: "name", text: "dev" } }, pane("s2"), { agent: "ag_1" },
+  ] } } });
+  expect(fromV1({ v: 1, project: "/p", rev: 0, tabs: [] })).toEqual({ v: 2, project: "/p", rev: 1, next_panel: 1 });
 });
 
 // --- The doc as the app shows it ---
@@ -127,85 +113,62 @@ test("holder ids parse to the pane key and the install that minted it", () => {
   expect(parseHolder("hut_ab12_quick_x")).toBe(null);
 });
 
-test("a doc tab becomes the app's split tree keyed by pane keys, and back, losslessly", () => {
-  let tree = leaf("sh_aaaaaa");
-  tree = splitLeaf(tree, "sh_aaaaaa", "row", "sh_bbbbbb");
-  tree = splitLeaf(tree, "sh_bbbbbb", "col", "sh_cccccc", 0.3);
-  tree = setRatio(tree, "", 0.7);
-  const holders = { sh_aaaaaa: H("aaaaaa"), sh_bbbbbb: H("bbbbbb", "zz99"), sh_cccccc: H("cccccc") };
-  const node = treeNode(tree, (k) => holders[k]);
-  const doc = { ...emptyLayout("/p"), rev: 4, tabs: [{ id: "t1", label: { mode: "prefix", text: "db" }, root: node }] };
-  const [view] = docView(doc);
-  expect(view.id).toBe("t1");
-  expect(view.label).toEqual({ mode: "prefix", text: "db" });
-  expect(view.exact).toBe(true);
-  expect(serialize(view.tree)).toEqual(serialize(tree));
-  expect(view.holders).toEqual(holders);
-  expect(treeNode(view.tree, (k) => view.holders[k])).toEqual(node);
-});
-
-test("building a tree with ops on the host gives the same tree back", () => {
-  let tree = leaf("sh_aaaaaa");
-  tree = splitLeaf(tree, "sh_aaaaaa", "row", "sh_bbbbbb", 0.6);
-  tree = splitLeaf(tree, "sh_aaaaaa", "col", "sh_cccccc", 0.25);
-  tree = splitLeaf(tree, "sh_bbbbbb", "col", "sh_dddddd");
-  const holderOf = (k) => `hut_ab12_${k}`;
-  const ops = buildTabOps(tree, holderOf, { tab: "tab_x", index: 0 });
-  expect(ops[0]).toEqual({ op: "split", leaf: { pane: "hut_ab12_sh_aaaaaa" }, tab: "tab_x", index: 0 });
-  const doc = apply(twoPanes(), ...ops);
-  expect(doc.tabs[0].id).toBe("tab_x");
-  expect(serialize(docView(doc)[0].tree)).toEqual(serialize(tree));
-});
-
-test("an agent leaf or a name the app can't read is hidden, and its tab is not exact", () => {
-  const doc = { ...emptyLayout("/p"), rev: 1, tabs: [
-    { id: "t1", root: { split: { dir: "row", ratio: 0.5, a: pane(H("aaaaaa")), b: { agent: "ag_1" } } } },
-    { id: "t2", root: { agent: "ag_2" } },
-  ] };
-  const view = docView(doc);
-  expect(view.length).toBe(1);
-  expect(view[0].exact).toBe(false);
-  expect(view[0].tree).toEqual(leaf("sh_aaaaaa"));
-  expect(leafIdsOf(doc)).toEqual([H("aaaaaa"), "ag_1", "ag_2"]);
-});
-
-test("a pane link's key resolves through the layout to its holder and tab", () => {
+test("the view: shells by pane key with their holder, label and panel; the panel tree keyed the same", () => {
   const doc = apply(emptyLayout("/p"),
-    { op: "split", leaf: pane(H("aaaaaa")) },
-    { op: "split", leaf: pane(H("bbbbbb", "zz99")) });
-  expect(findPane(doc, "sh_bbbbbb")).toEqual({ tab: "t2", holder: H("bbbbbb", "zz99") });
-  expect(findPane(doc, "sh_bbbbbb", "zz99")).toEqual({ tab: "t2", holder: H("bbbbbb", "zz99") });
+    { op: "open", leaf: pane(H("aaaaaa")) },
+    { op: "open", leaf: pane(H("bbbbbb", "zz99")), beside: "p1", ratio: 0.7 },
+    { op: "open", leaf: pane(H("cccccc")), beside: "p2", dir: "col" },
+    { op: "open", leaf: pane(H("dddddd")), panel: "p1" },
+    { op: "rename", leaf: H("dddddd"), label: { mode: "prefix", text: "db" } });
+  const view = docView(doc);
+  expect(view.exact).toBe(true);
+  expect(view.tabs).toEqual([
+    { key: "sh_aaaaaa", holder: H("aaaaaa"), label: null, panel: "p1" },
+    { key: "sh_dddddd", holder: H("dddddd"), label: { mode: "prefix", text: "db" }, panel: "p1" },
+    { key: "sh_bbbbbb", holder: H("bbbbbb", "zz99"), label: null, panel: "p2" },
+    { key: "sh_cccccc", holder: H("cccccc"), label: null, panel: "p3" },
+  ]);
+  expect(view.tree).toEqual({ split: { dir: "row", ratio: 0.7,
+    a: { panel: { id: "p1", keys: ["sh_aaaaaa", "sh_dddddd"] } },
+    b: { split: { dir: "col", ratio: 0.5, a: { panel: { id: "p2", keys: ["sh_bbbbbb"] } }, b: { panel: { id: "p3", keys: ["sh_cccccc"] } } } } } });
+  expect(docView(emptyLayout("/p"))).toEqual({ tabs: [], tree: null, exact: true });
+});
+
+test("an agent tab or a name the app can't read is hidden; a panel of nothing else goes, and the view is not exact", () => {
+  const doc = apply(emptyLayout("/p"),
+    { op: "open", leaf: pane(H("aaaaaa")) },
+    { op: "open", leaf: { agent: "ag_1" } },
+    { op: "open", leaf: { agent: "ag_2" }, beside: "p1" },
+    { op: "open", leaf: pane("not-a-holder"), panel: "p2" });
+  const view = docView(doc);
+  expect(view.exact).toBe(false);
+  expect(view.tree).toEqual({ panel: { id: "p1", keys: ["sh_aaaaaa"] } });
+  expect(view.tabs.map((t) => t.key)).toEqual(["sh_aaaaaa"]);
+  expect(leafIdsOf(doc)).toEqual([H("aaaaaa"), "ag_1", "ag_2", "not-a-holder"]);
+});
+
+test("a pane link's key resolves through the layout to its holder and panel", () => {
+  const doc = apply(emptyLayout("/p"),
+    { op: "open", leaf: pane(H("aaaaaa")) },
+    { op: "open", leaf: pane(H("bbbbbb", "zz99")), beside: "p1" });
+  expect(findPane(doc, "sh_bbbbbb")).toEqual({ panel: "p2", holder: H("bbbbbb", "zz99") });
+  expect(findPane(doc, "sh_bbbbbb", "zz99")).toEqual({ panel: "p2", holder: H("bbbbbb", "zz99") });
   expect(findPane(doc, "sh_bbbbbb", "ab12")).toBe(null);
   expect(findPane(doc, "sh_cccccc")).toBe(null);
   expect(findPane(null, "sh_aaaaaa")).toBe(null);
 });
 
-// --- Making the app's tabs match a view ---
+// --- Making the app's shells match a view ---
 
-test("reconcile: tabs matched by host id, else by a shared pane; leaves added and removed; strays closed", () => {
-  const app = [
-    { tid: "tab1", hostTab: "t1", keys: ["sh_a", "sh_b"] },
-    { tid: "tab2", hostTab: null, keys: ["sh_c"] },
-    { tid: "tab3", hostTab: "gone", keys: ["sh_d"] },
-  ];
-  const view = [
-    { id: "t2", tree: leaf("sh_c") },
-    { id: "t1", tree: splitLeaf(leaf("sh_a"), "sh_a", "row", "sh_e") },
-    { id: "t3", tree: leaf("sh_f") },
-  ];
-  const plan = planReconcile(app, view);
-  expect(plan.tabs).toEqual([
-    { tid: "tab2", view: view[0], add: [], remove: [] },
-    { tid: "tab1", view: view[1], add: ["sh_e"], remove: ["sh_b"] },
-    { tid: null, view: view[2], add: ["sh_f"], remove: [] },
-  ]);
-  expect(plan.close).toEqual(["tab3"]);
-});
-
-test("reconcile: a pane that moved tabs leaves the old one and joins the new", () => {
-  const app = [{ tid: "tab1", hostTab: "t1", keys: ["sh_a", "sh_b"] }];
-  const view = [{ id: "t1", tree: leaf("sh_a") }, { id: "t2", tree: leaf("sh_b") }];
-  const plan = planReconcile(app, view);
-  expect(plan.tabs[0]).toMatchObject({ tid: "tab1", add: [], remove: ["sh_b"] });
-  expect(plan.tabs[1]).toMatchObject({ tid: null, add: ["sh_b"] });
+test("reconcile: the view's new shells are added; hosted shells it lost close; one on its way stays", () => {
+  const view = docView(apply(emptyLayout("/p"),
+    { op: "open", leaf: pane(H("aaaaaa")) },
+    { op: "open", leaf: pane(H("cccccc")), beside: "p1" }));
+  const plan = planReconcile([
+    { key: "sh_aaaaaa", hosted: true },
+    { key: "sh_bbbbbb", hosted: true },
+    { key: "sh_dddddd", hosted: false },
+  ], view);
+  expect(plan.add.map((t) => t.key)).toEqual(["sh_cccccc"]);
+  expect(plan.close).toEqual(["sh_bbbbbb"]);
 });

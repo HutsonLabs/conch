@@ -24,8 +24,8 @@ async function boot() {
     b.on("host_facts", () => ({ os: "Darwin", distro: "", shell: "/bin/zsh" }));
   });
   ui.page.setDefaultTimeout(5000);
-  await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
-  await ui.page.click(".term-split");
+  await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
+  await ui.page.click(".term-shell");
   await ui.page.keyboard.press("Meta+t");
   await ui.page.waitForFunction(() => document.querySelectorAll(".term-tab").length === 2);
   const ids = () => ui.backend.callsOf("pty_spawn").map((a) => a.termId);

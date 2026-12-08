@@ -1,11 +1,11 @@
 // claudeBranch.js: branching a Claude Code session — a NEW process,
 // `claude --resume <id> --fork-session` (the flags as `claude --help` spells
-// them), started in a new split or tab in the session's project directory.
+// them), started in a new tab in the session's project directory.
 // The original session is never typed into or touched.
 import { test, expect } from "bun:test";
 import { readFileSync } from "fs";
 import {
-  BRANCH_LABEL, branchCommand, branchTarget, branchSpecOfLog, branchAction,
+  BRANCH_LABEL, branchCommand, branchSpecOfLog, branchAction,
 } from "../src/claudeBranch.js";
 import { parseClaudeLog } from "../src/claudeLog.js";
 
@@ -55,20 +55,11 @@ test("a transcript's session is its file name; its directory is the one it ran i
   expect(branchCommand(sub).ok).toBe(false);
 });
 
-test("split when there is a terminal tab to split, a new tab otherwise, nothing at the shell budget", () => {
-  expect(branchTarget("split", { hasTab: true, full: false })).toBe("split");
-  expect(branchTarget("split", { hasTab: false, full: false })).toBe("tab");
-  expect(branchTarget("tab", { hasTab: true, full: false })).toBe("tab");
-  expect(branchTarget("split", { hasTab: true, full: true })).toBe(null);
-  expect(branchTarget("tab", { hasTab: false, full: true })).toBe(null);
-  expect(branchTarget(undefined, { hasTab: true })).toBe("split");
-});
-
 test("the transcript header's button: enabled with the command in its tooltip, else dimmed with the reason", () => {
   let ran = null;
   const ok = branchAction({ sessionId: ID, cwd: "/Users/ada/src/orbit" }, (b) => (ran = b));
   expect(ok).toMatchObject({ id: "claude-branch", label: BRANCH_LABEL, disabled: false });
-  expect(BRANCH_LABEL).toBe("Branch in split");
+  expect(BRANCH_LABEL).toBe("Branch in new tab");
   expect(ok.title).toContain(`claude --resume ${ID} --fork-session`);
   ok.run();
   expect(ran.text).toBe(`cd /Users/ada/src/orbit && claude --resume ${ID} --fork-session`);

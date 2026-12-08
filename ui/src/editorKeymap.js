@@ -16,7 +16,7 @@
 //
 // Collisions with keys.js's global table, each resolved on purpose:
 //
-//   ⌘D   Global "split the terminal right", guarded there by !typing(), and
+//   ⌘D   Global "new panel right", guarded there by !typing(), and
 //        CodeMirror's content is contenteditable so a focused editor already
 //        reads as typing. The guard now also consults yieldsToEditor() so the
 //        yield is spelled out rather than an accident of the DOM.
@@ -29,9 +29,8 @@
 //        keys.js returns early on every ⌥ chord that isn't a ⌘⌥ arrow or a
 //        ⌘⌥ digit ("⌥ is Meta in the terminal"). None of these are. No overlap.
 //   ⌘⌥↑ ⌘⌥↓ (add a caret above / below)
-//        keys.js takes ⌘⌥ arrows for split focus only while the terminal has
-//        focus, and only ←/→ cycle panes otherwise; ↑/↓ from the editor fall
-//        through untouched.
+//        keys.js takes ⌘⌥ arrows to move between panels, but leaves ↑/↓ alone
+//        while the editor has focus; they fall through untouched.
 //   ⌃G   keys.js takes just two ⌃ chords (⌃⇥, ⌃−); ⌃G reaches the editor.
 //        VS Code on the Mac puts go-to-line here, and ⌘G stays "find next" as
 //        every Mac app has it (CodeMirror's searchKeymap).

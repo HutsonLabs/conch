@@ -1597,7 +1597,7 @@
       .psearch-hit { color: var(--text); background: color-mix(in srgb, var(--accent) 22%, transparent);
         border-radius: 0.125rem; }
       /* Search All Terminals (ui/src/termSearchUi.js) — the same list, grouped
-         by tab, with the split's title where a file's line number would be. */
+         by tab, with the shell's title where a file's line number would be. */
       .tsearch .psearch-line { max-width: 8rem; overflow: hidden; text-overflow: ellipsis;
         white-space: nowrap; text-align: left; }
       .tsearch .psearch-input.nomatch { color: var(--red); }
@@ -2270,13 +2270,12 @@
          is whatever is left below it. The side inset stays on the terminal
          itself — the header lines up with the other panes' headers instead.
          Every tab is stacked here; hidden ones are display:none, which is why
-         only the active tab is ever fitted (terminals.js). Inside a tab, each
-         split's xterm host is absolutely positioned in pixels straight off
-         the split tree's layout — structure changes never reparent an xterm. */
+         only the active tab is ever fitted (terminals.js). A tab is one
+         shell, its xterm host filling the tab. */
       #terminal-stack { flex: 1; min-height: 0; margin: 0 0.625rem; position: relative; }
       .term-tab { position: absolute; inset: 0; display: none; }
       .term-tab.active { display: block; }
-      .term-split { position: absolute; overflow: hidden; }
+      .term-shell { position: absolute; inset: 0; overflow: hidden; }
       /* A remote shell whose connection died (terminals.js paintLink,
          linkWatch.js): Zed's "Disconnected" modal, scoped to the one pane it
          is about. The screen behind stays readable under the scrim; the card
@@ -2307,8 +2306,8 @@
          sits in the middle of the pane on the panel itself, in the
          terminal's own font. Fades both ways, so a reset is one smooth swap
          rather than a run of repaints. */
-      .term-split .xterm { transition: opacity 0.16s ease; }
-      .term-split.veiled .xterm { opacity: 0; }
+      .term-shell .xterm { transition: opacity 0.16s ease; }
+      .term-shell.veiled .xterm { opacity: 0; }
       .term-veil { position: absolute; inset: 0; z-index: 5; display: flex;
         flex-direction: column; align-items: center; justify-content: center;
         gap: 0.375rem; padding: 0.75rem; box-sizing: border-box;
@@ -2330,19 +2329,11 @@
       .term-veil-act:hover:not(:disabled) { color: var(--text); background: var(--surface); }
       .term-veil-act:disabled { opacity: 0.4; cursor: default; }
       @media (prefers-reduced-motion: reduce) {
-        .term-split .xterm, .term-veil { transition: none; }
+        .term-shell .xterm, .term-veil { transition: none; }
       }
-      /* The focused split — the one ⌘F / ⌘K / restart act on — wears a subtle
-         accent edge, and only once the tab actually holds splits: a lone
-         terminal with a permanent border would just be noise. */
-      .term-tab[data-splits="on"] .term-split { outline: 1px solid transparent;
-        outline-offset: -1px; border-radius: 0.375rem;
-        transition: outline-color 0.12s ease; }
-      .term-tab[data-splits="on"] .term-split.focused {
-        outline-color: color-mix(in srgb, var(--accent) 40%, transparent); }
-      /* Secure keyboard entry (secureInput.js): the secured split wears a
-         yellow edge — splits or not — and a lock badge in its top corner. */
-      .term-split.secure, .term-tab[data-splits="on"] .term-split.secure {
+      /* Secure keyboard entry (secureInput.js): the secured shell wears a
+         yellow edge and a lock badge in its top corner. */
+      .term-shell.secure {
         outline: 1.5px solid color-mix(in srgb, var(--yellow) 60%, transparent);
         outline-offset: -1.5px; border-radius: 0.375rem; }
       .secure-badge { position: absolute; top: 0.375rem; right: 0.625rem; z-index: 9;
@@ -2353,17 +2344,6 @@
       .secure-badge::before { content: ""; width: 0.6875rem; height: 0.6875rem; background: currentColor;
         -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 13a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2zm3-2V7a4 4 0 1 1 8 0v4'/%3E%3C/svg%3E") center / contain no-repeat; }
       .secure-badge[hidden] { display: none; }
-      /* Split dividers (terminals.js): the gap between splits is the drag
-         target, same recipe as the pane gutters below. */
-      .split-divider { position: absolute; display: none; touch-action: none; }
-      .split-divider[data-dir="row"] { cursor: col-resize; }
-      .split-divider[data-dir="col"] { cursor: row-resize; }
-      .split-divider::after { content: ""; position: absolute;
-        border-radius: 0.1875rem; }
-      .split-divider[data-dir="row"]::after { inset: 30% 0.125rem; }
-      .split-divider[data-dir="col"]::after { inset: 0.125rem 30%; }
-      .split-divider:hover::after { background: var(--border-strong); }
-      .split-divider.dragging::after { background: var(--accent); }
       .xterm { height: 100%; }
       /* Hint mode (⌘⇧J — termHintsUi.js): a tint over each target and a
          label on its first cell, laid on the cell grid above the renderer
@@ -2376,43 +2356,6 @@
         color: var(--bg); background: var(--yellow); box-shadow: 0 0 0 1px var(--bg); }
       .term-hint-label[hidden] { display: none; }
       .term-hint-label .typed { opacity: 0.45; }
-
-      /* Broadcast input (⌘⇧I — terminals.js, broadcast.js). Typing into the
-         wrong place is the whole risk, so it is loud: a peach banner over the
-         tab that can't be missed, a peach edge on every pane that receives,
-         and the panes left out dimmed and labelled. Peach rather than the
-         accent so it never reads as plain focus. The banner sits in the
-         pane's flex column above the stack, so the xterms refit around it. */
-      .cast-banner { flex: none; display: flex; align-items: center; gap: 0.625rem;
-        margin: 0 0.625rem 0.375rem; padding: 0.25rem 0.375rem 0.25rem 0.625rem;
-        border-radius: 0.5rem; font-size: 0.75rem; color: var(--ctp-peach);
-        background: color-mix(in srgb, var(--ctp-peach) 14%, transparent);
-        border: 1px solid color-mix(in srgb, var(--ctp-peach) 50%, transparent); }
-      .cast-banner[hidden] { display: none; }
-      .cast-banner-text { flex: none; font-weight: 600; display: flex; align-items: center; }
-      .cast-banner-text::before { content: ""; width: 0.5rem; height: 0.5rem;
-        margin-right: 0.5rem; border-radius: 50%; background: var(--ctp-peach);
-        animation: conn-busy 1.1s ease-in-out infinite alternate; }
-      .cast-banner-hint { flex: 1; min-width: 0; color: var(--subtext); overflow: hidden;
-        text-overflow: ellipsis; white-space: nowrap; }
-      .cast-banner-stop { flex: none; border: 1px solid var(--ctp-peach);
-        background: var(--ctp-peach); color: var(--bg); border-radius: 0.375rem;
-        padding: 0.0625rem 0.625rem; font: inherit; font-weight: 600; cursor: pointer; }
-      .cast-banner-stop:hover { filter: brightness(1.08); }
-      .cast-banner-key { flex: none; font: 0.625rem var(--font-mono); color: var(--subtext); }
-      /* An overlay rather than an outline: xterm's screen paints over an inset
-         outline, which left only the bottom edge showing. */
-      .term-tab[data-cast] .term-split.cast-on::after { content: ""; position: absolute;
-        inset: 0; z-index: 4; pointer-events: none; border-radius: 0.375rem;
-        border: 2px solid var(--ctp-peach); }
-      .term-tab[data-cast] .term-split.cast-off .xterm { opacity: 0.4; }
-      .cast-tag { position: absolute; top: 0.375rem; right: 0.5rem; z-index: 4;
-        pointer-events: none; padding: 0.0625rem 0.375rem; border-radius: 0.25rem;
-        font-size: 0.625rem; color: var(--subtext); background: var(--bg);
-        border: 1px solid var(--border); }
-      @media (prefers-reduced-motion: reduce) {
-        .cast-banner-text::before { animation: none; }
-      }
 
       /* OSC 133 exit badge (terminals.js badgeExit): an xterm decoration on a
          failed command's line, anchored to the right edge so it never sits on
@@ -2475,7 +2418,7 @@
       .blk-sticky.selected { box-shadow: inset 2px 0 0 var(--accent); }
       .blk-sticky-cmd { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
       .blk-sticky-note { color: var(--subtext); font-size: 0.6875rem; }
-      /* Block output filter (blockFilterUi.js): a panel over the split, the
+      /* Block output filter (blockFilterUi.js): a panel over the shell, the
          find bar's surface, listing the matching lines of one block. */
       .blk-filter { position: absolute; top: 0.5rem; right: 0.875rem; z-index: 20;
         width: min(40rem, calc(100% - 1.75rem)); max-height: min(28rem, calc(100% - 1rem));
@@ -2913,12 +2856,13 @@
         border: 1.5px solid var(--accent); border-radius: var(--r-panel);
         background: color-mix(in srgb, var(--accent) 14%, transparent); box-sizing: border-box;
         transition: top 0.1s ease, left 0.1s ease, width 0.1s ease, height 0.1s ease; }
-      /* Panels (ui/src/panels.js), the desktop's pane area: up to four
-         rounded wells in fixed slots — 1 | 2 on top, 3 (| 4) along the
-         bottom — each with one tab row that mixes shells, files and agents.
-         The frames are positioned by percentage; the engines' content (each
-         shown shell's .term-tab, the whole #editor-pane) is laid over a
-         frame's body in pixels and never reparented. */
+      /* Panels (ui/src/panels.js), the desktop's pane area: rounded wells
+         laid out as a tree the user shapes — a new one to the right of or
+         below another, dividers between them — each with one tab row that
+         mixes shells, files and agents. The frames are positioned in pixels
+         off the tree; the engines' content (each shown shell's .term-tab,
+         the whole #editor-pane) is laid over a frame's body in pixels and
+         never reparented. */
       body.panels #panes { position: relative; display: block; }
       body.panels #start-screen { position: absolute; inset: 0; }
       .panel-grid { position: absolute; inset: 0; }
@@ -2926,13 +2870,13 @@
         background: var(--bg-alt); border-radius: var(--r-panel); overflow: hidden;
         outline: 1px solid transparent; outline-offset: -1px; transition: outline-color 0.15s ease; }
       .panel[hidden] { display: none; }
-      /* One panel: its left edge keeps the split's gap, on --main-x (#panes
+      /* One panel: its left edge keeps the panels' gap, on --main-x (#panes
          above) — level with the crumb capsule's well above it with the
          sidebar open, and the same edge with the bar hidden or the sidebar
          closed — and it runs flush to the window on the other sides (to the
          window's top too while the bar is hidden), where the window's own
          corners round it. Where it meets glass it draws its own edge, like a
-         split card: a hairline down its left and along its top under the bar
+         panel card: a hairline down its left and along its top under the bar
          (the --panel-glass-ring's colours), its top-left corner rounding at
          --r-panel while the bar is shown; its corners at the window's edges
          stay square. Flush to the window's top (bar hidden) it keeps the
@@ -2941,7 +2885,7 @@
          but the window: it runs flush to the window's left edge too, the
          gap moving inside it (panels.js keeps the text at --chrome-x), so
          it drops the left hairline and the rounded corner and keeps only the
-         top edge under the bar. A split keeps its gaps on every side. */
+         top edge under the bar. Several panels keep their gaps on every side. */
       html:not(.mobile) body.panels #panes[data-count="1"] { right: 0; bottom: 0; }
       html:not(.mobile) body.panels[data-topbar="auto"]:not([data-tb-show]) #panes[data-count="1"] { top: 0; }
       html:not(.mobile) body.panels #panes[data-count="1"] .panel { border-radius: var(--r-panel) 0 0 0;
@@ -2956,7 +2900,7 @@
       html:not(.mobile) body.panels[data-topbar="auto"]:not([data-tb-show]):not([data-files="on"]) #panes[data-count="1"] .panel {
         box-shadow: inset 0 1px 0 var(--glass-rim); }
       /* The panels sit on the sidebar's and the bar's surface: in the gaps
-         round a split's cards (or the start screen's card) and beside a lone
+         round several panels' cards (or the start screen's card) and beside a lone
          panel, the glass is the sheet's (body::before), not the bare wall.
          The sheet drops its arm to the window's bottom, so its L fills out
          to the whole window — the same polygon, so one glass and one blur of
@@ -3086,8 +3030,8 @@
       html:not(.mobile) .panel-header .pane-btn { color: var(--ctp-overlay2); }
       .panel-body { flex: 1; min-height: 0; }
       /* A tab being dragged (panels.js): where it will land. A panel, or the
-         slot a new panel would take, gets a tinted outline and its name; a
-         tab row gets a caret between tabs. */
+         half of one a new panel would take, gets a tinted outline and its
+         name; a tab row gets a caret between tabs. */
       .panel-drop { position: fixed; z-index: 40; pointer-events: none; box-sizing: border-box;
         display: flex; align-items: center; justify-content: center;
         border: 1.5px dashed color-mix(in srgb, var(--accent) 70%, transparent); border-radius: var(--r-panel);
@@ -3118,9 +3062,6 @@
       body.panels #terminal-pane > .pane-header,
       body.panels #terminal-pane > .pane-grip { display: none; }
       body.panels #terminal-stack { position: absolute; inset: 0; margin: 0; }
-      body.panels #terminal-pane > .cast-banner { position: absolute; margin: 0;
-        left: calc(var(--term-l) + 0.625rem); top: var(--term-t); width: calc(var(--term-w) - 1.25rem);
-        box-sizing: border-box; pointer-events: auto; }
       body.panels #terminal-pane > .find-bar { top: calc(var(--term-t) + 0.375rem); right: auto;
         left: calc(var(--term-l) + var(--term-w) - 0.875rem); transform: translateX(-100%);
         pointer-events: auto; }
@@ -3128,7 +3069,6 @@
         left: calc(var(--term-l) + 0.625rem); width: calc(var(--term-w) - 1.25rem);
         top: calc(var(--term-t) + var(--term-h) - 0.625rem); transform: translateY(-100%);
         box-sizing: border-box; pointer-events: auto; }
-      body.panels #terminal-pane[data-front="off"] > .cast-banner,
       body.panels #terminal-pane[data-front="off"] > .find-bar,
       body.panels #terminal-pane[data-front="off"] > .term-hint { display: none; }
       body.panels .term-tab, body.panels .term-tab.active { display: none; inset: auto; }
@@ -3204,7 +3144,7 @@
       .find-toggle[aria-pressed="true"]:hover { color: var(--accent); }
 
       /* ⌘I "describe it, get the command" (termAskUi.js): a popover floated
-         in the shell's split, just under its cursor row. Same card as the
+         in the shell, just under its cursor row. Same card as the
          find bar; the command in mono like the terminal it's headed for. */
       .term-ask { position: absolute; z-index: 20; width: 40rem;
         display: flex; flex-direction: column; gap: 0.375rem;
@@ -4091,7 +4031,7 @@
             </svg>
           </button>
         </div>
-        <!-- Every tab (and its splits' xterms) lives here at once; only the
+        <!-- Every tab (its shell's xterm) lives here at once; only the
              .active tab is displayed. -->
         <div id="terminal-stack"></div>
       </section>

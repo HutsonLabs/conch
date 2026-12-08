@@ -30,8 +30,7 @@
 //   the agent    "Ask agent to fix" types the test, its file:line and its
 //                failure into the anchor's agent TUI through terminals.js's
 //                sendToAgent — #2's "Send to agent" path: the paste gate
-//                stands, nothing is re-cast to a broadcast, and ↩ is the
-//                user's to press.
+//                stands, and ↩ is the user's to press.
 import { invoke } from "./tauri.js";
 import { toast } from "./toast.js";
 import { showMenu } from "./menu.js";

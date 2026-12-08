@@ -34,7 +34,7 @@ async function boot() {
   });
   ui.page.setDefaultTimeout(5000);
   await ui.page.setViewportSize({ width: 1100, height: 700 });
-  await ui.page.waitForFunction(() => document.querySelectorAll(".term-split .xterm").length === 1);
+  await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
   ui.open = (p) => ui.page.evaluate(async (path) => {
     await (await import("/src/editor.js")).openInEditor(path);
     window.dispatchEvent(new CustomEvent("show-panel", { detail: "editor" }));
