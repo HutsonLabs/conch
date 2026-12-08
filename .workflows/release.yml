@@ -319,7 +319,11 @@ jobs:
 
   # The iPhone app ships with every release (.claude/skills/release step 7),
   # after the publish: the phone fetches hut-server per the embedded manifest.
-  # A failed phase prints the tail of its logs (scripts/testflight.sh).
+  # A failed phase prints the tail of its logs (scripts/testflight.sh). The
+  # build carries the release's version; a version already on App Store
+  # Connect skips archive and export. A build still processing when the
+  # external step's poll ends is a warning, not a failure: distribute it later
+  # with testflight-distribute.yml.
   testflight:
     needs: [release, publish]
     runs-on: macos

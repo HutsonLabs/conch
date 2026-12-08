@@ -12,39 +12,47 @@
 # USAGE
 #   scripts/testflight.sh [--dry-run] [--build N] [--step S]
 #                         [--external [G]] [--notes "…"] [--no-submit]
+#                         [--wait S] [--interval S]
 #   scripts/testflight.sh -h | --help
 #
 #   --dry-run   Do everything EXCEPT upload: export a signed .ipa to
 #               build/tf/ios/export (ExportOptions destination=export).
-#   --build N   CFBundleVersion to use instead of the computed one.
+#   --build N   CFBundleVersion to use instead of the version (see
+#               VERSIONS), e.g. to upload a second build of one version.
 #   --external [G]  After the upload, put the build in front of EXTERNAL
-#               TestFlight testers (scripts/asc_beta.py): wait for App Store
-#               Connect processing, add the build to group G (default
-#               "public beta", or $TERMHUT_TF_EXTERNAL_GROUP) and submit it
-#               for Beta App Review. The upload alone reaches only internal
-#               testers. Idempotent; re-runnable on its own if processing
-#               outlasts the wait.
+#               TestFlight testers (scripts/asc_beta.py): poll App Store
+#               Connect until the build is processed (VALID), then add it
+#               to group G (default "public beta", or
+#               $TERMHUT_TF_EXTERNAL_GROUP) and submit it for Beta App
+#               Review. The upload alone reaches only internal testers.
+#               Still processing at the ceiling: a ::warning:: naming the
+#               re-run, exit 0 (the upload succeeded). Idempotent.
 #   --notes "…" "What to Test" shown to testers (with --external).
 #   --no-submit Add to the external group but don't submit for Beta App
 #               Review (with --external).
+#   --wait S    Ceiling for that poll in seconds (default 1500, or
+#               $TERMHUT_TF_WAIT).
+#   --interval S  Seconds between polls (default 30, or $TERMHUT_TF_POLL).
 #   --step S    Run one phase only, so CI can report each as its own step:
 #               archive (build/tf/ios/term.hut.xcarchive), export (sign and
 #               upload it, or export the .ipa with --dry-run) or external
-#               (the --external hand-off). Later phases take the build
-#               number from the archive unless --build says otherwise, and
-#               must run in the same checkout. Default: all three in order.
+#               (the --external hand-off; needs no archive, so
+#               .workflows/testflight-distribute.yml runs it on its own).
+#               archive and export must run in the same checkout. Default:
+#               all three in order.
 #
 # VERSIONS
-#   Marketing version (CFBundleShortVersionString) = tauri.conf.json's
-#   "version" (26.10.N, bumped by scripts/release.sh).
-#   Build number (CFBundleVersion) = the UTC time of the build as
-#   `YYMMDD.HHMM` with the leading zero dropped from the second part
-#   (2026-10-10 04:30 UTC → 261010.430, 13:05 → 261010.1305). App Store
-#   Connect rejects a build number it has seen before for the same version;
-#   this one is unique per minute, compares numerically in time order
-#   (430 < 1305), stays within the two-integer form Apple accepts, and needs
-#   no tracked file edited. Builds are therefore reproducible only with
-#   --build.
+#   The iOS build carries the Mac release's version, in both strings:
+#   CFBundleShortVersionString = CFBundleVersion = tauri.conf.json's
+#   "version" (26.12.N, bumped by scripts/release.sh), unless --build gives
+#   another CFBundleVersion. Every step derives it the same way, so archive,
+#   export and external agree without reading each other's output.
+#   App Store Connect rejects a build number it has already seen for a
+#   version, so before archiving the script asks it (asc_beta.py --check,
+#   read-only) whether it already has this version — or, with --build,
+#   exactly that build. If it does, archive and export are skipped with a
+#   note saying so, and the external step distributes the build that is
+#   there.
 #
 # HOW THE BUILD RUNS
 #   `cargo tauri ios build --archive-only` drives xcodebuild archive: the
@@ -77,8 +85,10 @@
 #     export is done here, not by `cargo tauri ios build`.
 #   * tauri merges the macOS Info.plist into the iOS one on every build;
 #     src-tauri/Info.ios.plist overrides what must not carry over. The
-#     version strings tauri writes into gen/apple/term-hut_iOS/Info.plist are
-#     put back after the archive (the archive itself is checked for them).
+#     version strings tauri writes into gen/apple/term-hut_iOS/Info.plist
+#     (both the release's version) are put back after the archive, so a run
+#     leaves no diff; the archive itself is checked for them, again before
+#     the export.
 # ============================================================================
 set -euo pipefail
 
@@ -93,8 +103,10 @@ EXTERNAL=0
 EXTERNAL_GROUP="${TERMHUT_TF_EXTERNAL_GROUP:-public beta}"
 NOTES=""
 NO_SUBMIT=0
+WAIT="${TERMHUT_TF_WAIT:-1500}"
+INTERVAL="${TERMHUT_TF_POLL:-30}"
 STEP=all
-usage() { sed -n '/^# USAGE/,/^#               must run in the same checkout/p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '/^# USAGE/,/^#               all three in order/p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY_RUN=1 ;;
@@ -106,6 +118,10 @@ while [ $# -gt 0 ]; do
     --notes) NOTES="${2?--notes needs a value}"; shift ;;
     --notes=*) NOTES="${1#*=}" ;;
     --no-submit) NO_SUBMIT=1 ;;
+    --wait) WAIT="${2:?--wait needs a value}"; shift ;;
+    --wait=*) WAIT="${1#*=}" ;;
+    --interval) INTERVAL="${2:?--interval needs a value}"; shift ;;
+    --interval=*) INTERVAL="${1#*=}" ;;
     --step) STEP="${2:?--step needs a value}"; shift ;;
     --step=*) STEP="${1#*=}" ;;
     -h|--help) usage; exit 0 ;;
@@ -116,6 +132,8 @@ done
 
 case "$STEP" in all|archive|export|external) ;; *) echo "testflight: unknown step '$STEP' (archive, export, external)" >&2; exit 2 ;; esac
 runs() { [ "$STEP" = all ] || [ "$STEP" = "$1" ]; }
+[[ "$WAIT" =~ ^[0-9]+$ ]] || { echo "testflight: --wait must be whole seconds" >&2; exit 2; }
+[[ "$INTERVAL" =~ ^[1-9][0-9]*$ ]] || { echo "testflight: --interval must be whole seconds, at least 1" >&2; exit 2; }
 
 fail() { echo "testflight: $*" >&2; exit 1; }
 # A failure's cause is rarely on its first error: line (an export's codesign
@@ -148,16 +166,12 @@ PLIST="$BUILDDIR/ExportOptions.plist"
 APPLE_DIR="$ROOT/src-tauri/gen/apple"
 mkdir -p "$LOGDIR"
 
-if [ -z "$BUILD" ] && ! runs archive; then
-  # A later phase on its own ships the archive an earlier step built.
-  [ -d "$APP" ] || fail "no archive at $ARCHIVE — run --step archive first"
-  BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")"
-elif [ -z "$BUILD" ]; then
-  # One clock read, so an hour or day rollover can't mix two timestamps.
-  read -r D H M < <(date -u '+%y%m%d %H %M')
-  BUILD="$D.$(( 10#$H * 100 + 10#$M ))"
-fi
+# The build number is the version (VERSIONS), the same in every step.
+BUILD_GIVEN="$BUILD"
+BUILD="${BUILD:-$MARKETING}"
 [[ "$BUILD" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || fail "build number '$BUILD' must be 1-3 period-separated integers"
+ASC=(python3 -I -u scripts/asc_beta.py --version "$MARKETING" ${BUILD_GIVEN:+--build "$BUILD_GIVEN"}
+     --issuer "$ISSUER_ID" --key-id "$KEY_ID" --key-path "$KEY_PATH")
 
 AUTH=(-allowProvisioningUpdates
       -authenticationKeyPath "$KEY_PATH"
@@ -165,19 +179,38 @@ AUTH=(-allowProvisioningUpdates
       -authenticationKeyIssuerID "$ISSUER_ID")
 
 export PATH="$HOME/.cargo/bin:$PATH:/opt/homebrew/bin"
-# Headless codesign (SSH, runner): the shared apple-signing keychain holds
-# Apple Distribution, as release.sh (scripts/lib/signing.sh).
-signing_unlock || fail "the apple-signing keychain is locked, so the export can't sign"
 
 echo "> term.hut $MARKETING (build $BUILD) for iOS$([ "$STEP" = all ] || echo ", step $STEP")"
 
+# --- already on App Store Connect? ---------------------------------------------
+# A re-run after a successful upload (or a version uploaded by hand) must not
+# build and upload again: App Store Connect would reject the duplicate build.
+ON_ASC=0
+if { runs archive || runs export; } && [ "$DRY_RUN" -eq 0 ]; then
+  set +e; "${ASC[@]}" --check; rc=$?; set -e
+  case "$rc" in
+    0) ON_ASC=1
+       echo "> App Store Connect already has term.hut $MARKETING for iOS: skipping archive and export"
+       [ "$EXTERNAL" -eq 1 ] && echo "  (the external step distributes the build that is there)" ;;
+    3) ;;
+    *) fail "couldn't ask App Store Connect whether it has $MARKETING (asc_beta.py --check exit $rc)" ;;
+  esac
+fi
+
+if [ "$ON_ASC" -eq 0 ] && { runs archive || runs export; }; then
+  # Headless codesign (SSH, runner): the shared apple-signing keychain holds
+  # Apple Distribution, as release.sh (scripts/lib/signing.sh).
+  signing_unlock || fail "the apple-signing keychain didn't unlock, so the export can't sign"
+fi
+
 # --- archive ----------------------------------------------------------------
-if runs archive; then
+if runs archive && [ "$ON_ASC" -eq 0 ]; then
 # tauri reads the API key as APPLE_API_KEY / APPLE_API_ISSUER /
 # APPLE_API_KEY_PATH and the team as APPLE_DEVELOPMENT_TEAM.
 echo "> archive (cargo tauri ios build --archive-only)"
-# tauri writes the per-build CFBundleVersion into the tracked Info.plist;
-# put the committed file back afterwards so a run leaves no diff.
+# tauri writes the version into the tracked Info.plist (CFBundleShortVersionString
+# and CFBundleVersion); put the committed file back afterwards so a run leaves
+# no diff.
 INFO="$APPLE_DIR/term-hut_iOS/Info.plist"
 cp "$INFO" "$BUILDDIR/Info.plist.orig"
 trap 'cp "$BUILDDIR/Info.plist.orig" "$INFO"' EXIT
@@ -218,9 +251,14 @@ echo "> archived $ARCHIVE"
 fi
 
 # --- ExportOptions.plist ------------------------------------------------------
-if runs export; then
+if runs export && [ "$ON_ASC" -eq 0 ]; then
 [ -d "$APP" ] || fail "no archive at $ARCHIVE — run --step archive first"
-if [ "$DRY_RUN" -eq 1 ]; then DESTINATION=export; else DESTINATION=upload; fi
+# A stale archive (another version, or another --build) must not be uploaded.
+GOT_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")"
+GOT_MKT="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")"
+[ "$GOT_BUILD" = "$BUILD" ] && [ "$GOT_MKT" = "$MARKETING" ] \
+  || fail "the archive is $GOT_MKT ($GOT_BUILD), expected $MARKETING ($BUILD) — run --step archive again"
+if [ "$DRY_RUN" -eq 1 ]; then DESTINATION="export"; else DESTINATION="upload"; fi
 cat >"$PLIST" <<PLIST_EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -269,15 +307,26 @@ fi
 fi
 
 # --- external testers ---------------------------------------------------------
-# The upload reaches internal testers only. --external waits for processing and
-# puts the build in the named external group + Beta App Review (asc_beta.py is
-# idempotent, so a re-run after a long processing wait picks up where it left).
+# The upload reaches internal testers only. --external polls App Store Connect
+# until the build is processed, then puts it in the named external group + Beta
+# App Review (asc_beta.py is idempotent, so a re-run picks up where it left).
+# Apple's processing time is not this job's to pass or fail on: a build still
+# processing at the ceiling is a warning with the re-run, and exit 0.
 if runs external && [ "$EXTERNAL" -eq 1 ] && [ "$DRY_RUN" -eq 0 ]; then
-  echo "> external TestFlight group \"$EXTERNAL_GROUP\""
-  if ! python3 -I scripts/asc_beta.py --version "$MARKETING" --build "$BUILD" \
-        --group "$EXTERNAL_GROUP" ${NOTES:+--notes "$NOTES"} \
-        $([ "$NO_SUBMIT" -eq 1 ] && echo --no-submit) \
-        --issuer "$ISSUER_ID" --key-id "$KEY_ID" --key-path "$KEY_PATH"; then
-    fail "external distribution failed — the upload itself succeeded; re-run: python3 scripts/asc_beta.py --version $MARKETING --build $BUILD --group \"$EXTERNAL_GROUP\""
-  fi
+  echo "> external TestFlight group \"$EXTERNAL_GROUP\" (polling every ${INTERVAL}s, up to ${WAIT}s)"
+  SUBMIT_FLAG=""; [ "$NO_SUBMIT" -eq 1 ] && SUBMIT_FLAG=--no-submit
+  RERUN="scripts/spaces-dispatch.sh testflight-distribute.yml version=$MARKETING"
+  RERUN_LOCAL="scripts/testflight.sh --step external --external \"$EXTERNAL_GROUP\"${BUILD_GIVEN:+ --build $BUILD_GIVEN}"
+  set +e
+  "${ASC[@]}" --group "$EXTERNAL_GROUP" ${NOTES:+--notes "$NOTES"} \
+    ${SUBMIT_FLAG:+"$SUBMIT_FLAG"} --wait "$WAIT" --interval "$INTERVAL"
+  rc=$?
+  set -e
+  case "$rc" in
+    0) ;;
+    4) msg="term.hut $MARKETING is uploaded but App Store Connect was still processing it after ${WAIT}s, so it is not yet in \"$EXTERNAL_GROUP\" or Beta App Review. Re-run: $RERUN (or on the mini: $RERUN_LOCAL)"
+       if [ -n "${GITHUB_ACTIONS:-}${CI:-}" ]; then echo "::warning::$msg"; fi
+       echo "warning: $msg" >&2 ;;
+    *) fail "external distribution failed — the upload itself succeeded; once fixed, re-run: $RERUN (or on the mini: $RERUN_LOCAL)" ;;
+  esac
 fi

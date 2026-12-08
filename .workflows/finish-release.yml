@@ -4,9 +4,12 @@
 # step; the shared plumbing is in scripts/ci/). A release.yml rerun checks
 # out the tag, so it can't pick up a fix to the build scripts; the arch job
 # here takes them from main, while publish and testflight build the tag with
-# main's scripts/ci/, testflight.sh and scripts/lib/ (signing.sh, which
-# testflight.sh sources, and runner-only.sh, which it and the tag's
-# publish-release.sh source) laid over it.
+# main's scripts/ci/, testflight.sh, asc_beta.py (which testflight.sh runs)
+# and scripts/lib/ (signing.sh, which testflight.sh sources, and
+# runner-only.sh, which it and the tag's publish-release.sh source) laid
+# over it. If the testflight job ends with App Store Connect still
+# processing, distribute later with testflight-distribute.yml, which runs
+# only the external step.
 #
 #   scripts/spaces-dispatch.sh finish-release.yml version=26.11.11 --wait
 #
@@ -88,7 +91,7 @@ jobs:
         run: |
           MAIN="$(git rev-parse HEAD)"
           git checkout -q "v$VERSION"
-          git checkout -q "$MAIN" -- scripts/ci scripts/lib scripts/testflight.sh
+          git checkout -q "$MAIN" -- scripts/ci scripts/lib scripts/testflight.sh scripts/asc_beta.py
           git log -1 --format='at %h %s'
       - name: git auth
         env:
@@ -125,7 +128,7 @@ jobs:
         run: |
           MAIN="$(git rev-parse HEAD)"
           git checkout -q "v$VERSION"
-          git checkout -q "$MAIN" -- scripts/ci scripts/lib scripts/testflight.sh
+          git checkout -q "$MAIN" -- scripts/ci scripts/lib scripts/testflight.sh scripts/asc_beta.py
           git log -1 --format='at %h %s'
       - name: release .env
         env:

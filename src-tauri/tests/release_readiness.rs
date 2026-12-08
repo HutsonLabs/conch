@@ -675,13 +675,15 @@ impl ReleaseFixture {
             &format!(
                 "#!/bin/sh\necho \"kit $*\" >> '{log}'\n\
                  [ \"$1\" = sign ] || exit 2\n\
+                 [ -e '{nosign}' ] && exit 2\n\
                  case \"$2\" in\n\
                  \x20 path) echo '{home}/Library/Keychains/apple-signing.keychain-db' ;;\n\
                  \x20 unlock) [ -e '{locked}' ] && {{ echo 'kit sign: wrong password' >&2; exit 1; }} ;;\n\
                  esac\nexit 0\n",
                 log = log.display(),
                 home = s.path("home").display(),
-                locked = s.path("locked").display()
+                locked = s.path("locked").display(),
+                nosign = s.path("nosign").display()
             ),
         );
         // `codesign -d -r-` reports the hold helper's designated requirement
@@ -877,6 +879,22 @@ fn release_stops_before_building_when_the_keychain_wont_unlock() {
     assert!(text(&out.stderr).contains("kit sign"), "the error says what failed:\n{}", describe(&out));
 }
 
+/// A kit without `kit sign` (an old devkit) stops the release before
+/// anything is built: there is no other keychain to fall back to, and the
+/// error points at `kit sign status`.
+#[test]
+fn release_stops_before_building_without_kit_sign() {
+    let f = ReleaseFixture::new("release-no-kit-sign", true);
+    fs::write(f.s.path("nosign"), "").unwrap();
+    let out = f.release(&next_version());
+    let calls = f.calls();
+    assert!(!out.status.success(), "no kit sign fails the release:\n{}", describe(&out));
+    assert!(call_index(&calls, "kit sign unlock").is_none(), "nothing to unlock with: {calls:?}");
+    assert!(call_index(&calls, "security unlock-keychain").is_none(), "no legacy keychain unlock: {calls:?}");
+    assert!(call_index(&calls, "cargo tauri").is_none(), "nothing is built unsigned: {calls:?}");
+    assert!(text(&out.stderr).contains("kit sign status"), "the error says what to check:\n{}", describe(&out));
+}
+
 #[test]
 fn readme_says_how_to_sign_a_build() {
     let readme = read_doc("README.md");
@@ -988,6 +1006,22 @@ fn troubleshooting_doc_covers_the_doctor_and_the_settings() {
         let prefix = &url[..url.find("/v<version>").unwrap()];
         assert!(doc.contains(prefix), "docs/remote-server.md says where the server is downloaded from ({prefix})");
     }
+}
+
+/// The TestFlight build carries the Mac release's version in both strings:
+/// testflight.sh defaults CFBundleVersion to tauri.conf.json's version (no
+/// timestamp), hands that to tauri, and checks the archive for it.
+#[test]
+fn testflight_build_number_is_the_release_version() {
+    let body = fs::read_to_string(script("testflight.sh")).unwrap();
+    assert!(body.contains("BUILD=\"${BUILD:-$MARKETING}\""), "the build number defaults to the version");
+    assert!(!body.contains("date -u"), "no timestamp build number");
+    assert!(body.contains("\\\"bundleVersion\\\":\\\"$BUILD\\\""), "tauri is given the build number");
+    assert!(
+        body.contains("[ \"$GOT_BUILD\" = \"$BUILD\" ] && [ \"$GOT_MKT\" = \"$MARKETING\" ]"),
+        "the archive is checked for both strings"
+    );
+    assert!(body.contains("--check"), "App Store Connect is asked before archiving");
 }
 
 /// Every release entry point sources the runner guard, and the guard refuses
