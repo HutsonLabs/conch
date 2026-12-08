@@ -212,7 +212,7 @@ export const SECTIONS = [
         { key: "sidebarSessions", type: "toggle", label: "Sidebar tab: Sessions", desktop: true, lock: sidebarTabLock },
         { key: "tabsHideSingle", type: "toggle", label: "Hide tabs with one tab open", desktop: true,
           hint: "The tab row comes back with a second tab (⌘T, or a file opened)." },
-        { key: "topbarCrumbs", type: "toggle", label: "Location in the top bar", desktop: true,
+        { key: "topbarCrumbs", type: "toggle", label: "Breadcrumb", desktop: true,
           hint: "Server › project › branch, and the branch's changes." },
         { key: "topbarBell", type: "toggle", label: "Notifications bell", desktop: true,
           hint: "Off, notifications still pop up; ⌘⇧B opens the list." },
@@ -529,6 +529,7 @@ const SYNONYMS = {
   editorFontSize: "font size",
   editorKeymap: "vim emacs keys",
   editorTabSize: "tab spaces",
+  topbarCrumbs: "location path breadcrumbs",
 };
 // Every theme the picker can show: Default, then Gogh's once the catalog
 // has landed (it starts loading when the modal opens; a search typed before
