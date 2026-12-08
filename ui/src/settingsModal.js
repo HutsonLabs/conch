@@ -207,10 +207,15 @@ export const SECTIONS = [
           hint: "With the sidebar unpinned, pointing at the window's left edge slides it out." },
         // The sidebar's tabs: one of the three always stays (the last switch
         // locks); with one left, the switcher goes and its view moves up.
-        { key: "sidebarFiles", type: "toggle", label: "Sidebar tab: Files", desktop: true, lock: sidebarTabLock,
-          hint: "Hide the tabs you don't use. With one left, the switcher goes and its view moves up." },
-        { key: "sidebarGit", type: "toggle", label: "Sidebar tab: Git", desktop: true, lock: sidebarTabLock },
-        { key: "sidebarSessions", type: "toggle", label: "Sidebar tab: Sessions", desktop: true, lock: sidebarTabLock },
+        // One row, a switch per tab (`items`); its key names the row, not a
+        // stored value.
+        { key: "sidebarTabs", type: "toggles", label: "Sidebar tabs", desktop: true,
+          hint: "Hide the tabs you don't use. With one left, the switcher goes and its view moves up.",
+          items: [
+            { key: "sidebarFiles", label: "Repo Files", lock: sidebarTabLock },
+            { key: "sidebarGit", label: "Git Management", lock: sidebarTabLock },
+            { key: "sidebarSessions", label: "Sessions", lock: sidebarTabLock },
+          ] },
         { key: "tabsHideSingle", type: "toggle", label: "Hide tabs with one tab open", desktop: true,
           hint: "The tab row comes back with a second tab (⌘T, or a file opened)." },
         { key: "topbarCrumbs", type: "toggle", label: "Breadcrumb", desktop: true,
@@ -517,7 +522,11 @@ const LANDING = "appearance";
 /// nothing else. The theme's colors (themeSource) go with its id.
 const storedKeys = (section) =>
   section.fields.filter((f) => !UNSTORED.includes(f.type))
-    .flatMap((f) => (f.key === "theme" ? ["theme", "themeSource"] : [f.key]));
+    .flatMap((f) => (f.key === "theme" ? ["theme", "themeSource"] : fieldKeys(f)));
+
+/// The stored keys one row writes: its own, or each of a grouped row's
+/// switches (`items`, the Sidebar tabs row).
+const fieldKeys = (f) => (f.items ? f.items.map((i) => i.key) : [f.key]);
 
 // Search reaches the label, the hint and the group title — half of what a
 // person searches for is only in the explanation — plus a few words people
@@ -531,6 +540,7 @@ const SYNONYMS = {
   editorKeymap: "vim emacs keys",
   editorTabSize: "tab spaces",
   topbarCrumbs: "location path breadcrumbs",
+  sidebarTabs: "files git sessions switcher tree changes agents",
 };
 // Every theme the picker can show: Default, then Gogh's once the catalog
 // has landed (it starts loading when the modal opens; a search typed before
@@ -540,10 +550,12 @@ const themeSources = () => [DEFAULT_SOURCE, ...(catalogNow() ?? [])];
 /// theme row by beyond its own words ("gruv" finds the Gruvbox cards).
 const themesNamed = (term) => themeSources().filter((s) => s.name.toLowerCase().includes(term));
 const wordsMatch = (f, term) =>
-  `${f.label} ${f.hint ?? ""} ${f.group ?? ""} ${SYNONYMS[f.key] ?? ""}`.toLowerCase().includes(term);
+  [f.label, f.hint, f.group, SYNONYMS[f.key], ...(f.items ?? []).map((i) => i.label)]
+    .filter(Boolean).join(" ").toLowerCase().includes(term);
 const fieldMatches = (f, term) => wordsMatch(f, term) || (f.type === "themes" && themesNamed(term).length > 0);
 
 const isChanged = (key) => JSON.stringify(settings()[key]) !== JSON.stringify(DEFAULTS[key]);
+const fieldChanged = (f) => fieldKeys(f).some(isChanged);
 
 let openModal = null;
 
@@ -852,6 +864,7 @@ class SettingsModal {
     return f.type === "cli" ? this.cliRow(f)
       : f.type === "updates" ? this.updatesRow(f)
       : f.type === "themes" ? this.themesRow(f, query)
+      : f.type === "toggles" ? this.togglesRow(f)
       : this.row(f);
   }
 
@@ -961,7 +974,7 @@ class SettingsModal {
     for (const pane of [...this.panes.values(), this.results].filter(Boolean)) {
       for (const { f, node } of pane.rows) {
         if (UNSTORED.includes(f.type) || f.type === "themes") continue;
-        node.classList.toggle("settings-changed", isChanged(f.key));
+        node.classList.toggle("settings-changed", fieldChanged(f));
       }
     }
   }
@@ -996,13 +1009,13 @@ class SettingsModal {
     if (!UNSTORED.includes(f.type)) {
       line.append(el("span", "settings-dot"));
       const reset = mkBtn("Reset", "settings-row-reset", () => {
-        setSettings({ [f.key]: DEFAULTS[f.key] });
+        setSettings(Object.fromEntries(fieldKeys(f).map((k) => [k, DEFAULTS[k]])));
         this.remount(this.query ? undefined : this.active);
       });
       reset.type = "button";
       reset.title = "Back to the default";
       line.append(reset);
-      row.classList.toggle("settings-changed", isChanged(f.key));
+      row.classList.toggle("settings-changed", fieldChanged(f));
     }
     text.append(line, hint);
     row.append(text);
@@ -1032,6 +1045,31 @@ class SettingsModal {
       this.painting.painters.push(paint);
       text.append(warn);
     }
+    return row;
+  }
+
+  /// A row of switches under one title (Sidebar tabs): the label and hint on
+  /// the left; on the right a stack of lines, each a label right-aligned
+  /// against its own switch. The row is the group, and each switch is named
+  /// by its own label.
+  togglesRow(f) {
+    const { row, label } = this.frame(f);
+    label.id = `set-${f.key}-label`;
+    row.classList.add("settings-row-stack");
+    row.setAttribute("role", "group");
+    row.setAttribute("aria-labelledby", label.id);
+    const stack = div("settings-subtoggles");
+    for (const item of f.items) {
+      const line = div("settings-subtoggle");
+      const control = this.toggle(item);
+      const input = control.querySelector("input");
+      input.id = `set-${item.key}`;
+      const lab = el("label", "settings-sublabel", item.label);
+      lab.htmlFor = input.id;
+      line.append(lab, control);
+      stack.append(line);
+    }
+    row.append(stack);
     return row;
   }
 
@@ -1683,8 +1721,7 @@ class SettingsModal {
 // are exempt — none is a stored value itself.
 for (const s of SECTIONS) {
   for (const f of s.fields) {
-    if (!UNSTORED.includes(f.type) && !(f.key in DEFAULTS)) {
-      console.warn(`settings: no default for "${f.key}"`);
-    }
+    if (UNSTORED.includes(f.type)) continue;
+    for (const k of fieldKeys(f)) if (!(k in DEFAULTS)) console.warn(`settings: no default for "${k}"`);
   }
 }

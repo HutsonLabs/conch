@@ -1812,6 +1812,13 @@
       /* Locked (the last sidebar tab on): faded, the reason as the tooltip. */
       .settings-switch:disabled { opacity: 0.45; cursor: not-allowed; }
       .settings-check.locked { cursor: not-allowed; }
+      /* A row of switches under one title (Sidebar tabs): the title tops the
+         row, level with the first line; each line's label sits right-aligned
+         against its switch, the switches in one column. */
+      .settings-row-stack { align-items: flex-start; }
+      .settings-subtoggles { flex: none; display: flex; flex-direction: column; gap: 0.375rem; }
+      .settings-subtoggle { display: flex; align-items: center; justify-content: flex-end; gap: 0.5rem; }
+      .settings-sublabel { font-size: 0.6875rem; color: var(--text); text-align: right; cursor: pointer; }
       @media (prefers-reduced-motion: reduce) {
         .settings-switch, .settings-switch::after { transition: none; }
       }

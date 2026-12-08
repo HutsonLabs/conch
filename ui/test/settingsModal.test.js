@@ -1121,6 +1121,57 @@ test("the Layout group is desktop-only", () => {
     expect(keys).not.toContain(k);
 });
 
+test("the sidebar's tabs are one Sidebar tabs row: a labelled switch per tab, one Reset for the three", () => {
+  settingsMod.setSettings({ sidebarFiles: true, sidebarGit: true, sidebarSessions: true });
+  withModal("appearance", () => {
+    const rows = () => openPane().querySelectorAll(".settings-row");
+    const row = () => rows().find((r) => r.dataset.key === "sidebarTabs");
+    expect(rows().filter((r) => /^sidebar(Files|Git|Sessions)$/.test(r.dataset.key))).toEqual([]);
+    expect(row().querySelector(".settings-label").textContent).toBe("Sidebar tabs");
+    expect(row().querySelector(".settings-hint").textContent).toMatch(/^Hide the tabs you don't use/);
+    expect(row().getAttribute("role")).toBe("group");
+    const lines = () => row().querySelectorAll(".settings-subtoggle");
+    expect(lines().map((l) => l.querySelector("label").textContent)).toEqual(["Repo Files", "Git Management", "Sessions"]);
+    // Each switch is named by its own label.
+    ["sidebarFiles", "sidebarGit", "sidebarSessions"].forEach((k, i) => {
+      const input = lines()[i].querySelector("input");
+      expect(input.id).toBe(`set-${k}`);
+      expect(lines()[i].querySelector("label").htmlFor).toBe(input.id);
+    });
+    const box = (i) => lines()[i].querySelector("input");
+    // The last one on locks.
+    box(0).checked = false;
+    fire(box(0), "change");
+    box(1).checked = false;
+    fire(box(1), "change");
+    expect(settingsMod.getSetting("sidebarFiles")).toBe(false);
+    expect(box(2).disabled).toBe(true);
+    expect(row().classList.contains("settings-changed")).toBe(true);
+    // One Reset puts all three back.
+    row().querySelector(".settings-row-reset").click();
+    for (const k of ["sidebarFiles", "sidebarGit", "sidebarSessions"]) expect(settingsMod.getSetting(k)).toBe(true);
+    expect(row().classList.contains("settings-changed")).toBe(false);
+    expect(box(2).disabled).toBe(false);
+  });
+});
+
+test("search finds the Sidebar tabs row by sidebar, files, git and sessions", () => {
+  withModal("terminal", () => {
+    for (const q of ["sidebar tab", "files", "git", "sessions"]) {
+      type(q);
+      expect([q, resultRows().some((r) => r.dataset.key === "sidebarTabs")]).toEqual([q, true]);
+    }
+  });
+});
+
+test("the Appearance pane's reset puts the sidebar's tabs back too", () => {
+  settingsMod.setSettings({ sidebarGit: false });
+  withModal("appearance", () => {
+    menuItem(/^Reset Appearance/).click();
+    expect(settingsMod.getSetting("sidebarGit")).toBe(true);
+  });
+});
+
 test("Appearance ends with the theme card: Transparency over the grid, under every other row", () => {
   const appearance = mod.SECTIONS.find((s) => s.id === "appearance");
   const last = appearance.groups[appearance.groups.length - 1];
