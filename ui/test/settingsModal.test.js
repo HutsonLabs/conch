@@ -727,22 +727,50 @@ test("the theme grid has its own search, light/dark and family chips, a count an
     expect(shown()).toContain("gogh:gruvbox-light");
     expect(shown()).not.toContain("gogh:gruvbox-dark");
 
-    // Families: Gruvbox's beige; a second click turns the chip off.
+    // Families: plain dots, named for screen readers and the tooltip.
+    expect(chip("brown").textContent).toBe("");
+    expect(chip("brown").getAttribute("aria-label")).toBe("Brown & beige");
+    expect(chip("brown").title).toBe("Brown & beige");
+    expect(chip("all").textContent).toBe("");
+    expect(chip("all").getAttribute("aria-label")).toBe("All colors");
+    // Gruvbox's beige.
     chip("brown").click();
     expect(chip("brown").getAttribute("aria-pressed")).toBe("true");
+    expect(chip("all").getAttribute("aria-pressed")).toBe("false");
     expect(shown()).toContain("gogh:gruvbox-light");
+    const brownOnly = shown().length;
+    // Multi-select: blue joins brown (any of them), it doesn't replace it.
     chip("blue").click();
+    expect(chip("brown").getAttribute("aria-pressed")).toBe("true");
+    expect(chip("blue").getAttribute("aria-pressed")).toBe("true");
+    expect(shown()).toContain("gogh:gruvbox-light");
+    expect(shown().length).toBeGreaterThanOrEqual(brownOnly);
+    // Brown off leaves blue alone: no Gruvbox.
+    chip("brown").click();
+    expect(chip("brown").getAttribute("aria-pressed")).toBe("false");
     expect(shown()).toEqual([]);
     expect(wrap.querySelector(".settings-themes-empty").hidden).toBe(false);
     expect(wrap.querySelector(".settings-themes-empty").textContent).toContain("No themes match “gruvbox”.");
+    // The last dot off is all colors again.
     chip("blue").click();
+    expect(chip("blue").getAttribute("aria-pressed")).toBe("false");
     expect(chip("all").getAttribute("aria-pressed")).toBe("true");
     expect(wrap.querySelector(".settings-themes-empty").hidden).toBe(true);
+    // All clears a selection of several.
+    chip("blue").click();
+    chip("red").click();
+    chip("all").click();
+    expect(chip("all").getAttribute("aria-pressed")).toBe("true");
+    expect(chip("blue").getAttribute("aria-pressed")).toBe("false");
+    expect(chip("red").getAttribute("aria-pressed")).toBe("false");
 
     // Clear filters puts everything back.
     chip("blue").click();
+    chip("green").click();
     wrap.querySelector(".settings-themes-clear").click();
     expect(box.value).toBe("");
+    expect(chip("all").getAttribute("aria-pressed")).toBe("true");
+    expect(chip("green").getAttribute("aria-pressed")).toBe("false");
     expect(count()).toBe("1,251 themes");
     expect(variant("all").getAttribute("aria-checked")).toBe("true");
   });

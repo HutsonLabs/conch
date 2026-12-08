@@ -4,7 +4,8 @@
 // Settings › Appearance ends with the Transparency slider over a scrolling
 // grid of every theme — a rested hover previews the whole app (a scroll
 // never does), a click keeps it, leaving the grid reverts, the grid's own
-// search and chips filter it, and the settings search finds themes by name.
+// search, light/dark and color dots filter it, and the settings search finds
+// themes by name.
 import { test, expect, describe } from "bun:test";
 import { browserPath, openUi, playwright } from "./harness.js";
 
@@ -198,8 +199,13 @@ describe.skipIf(!ready)("themes", () => {
       await p.click('.settings-themes-variant .settings-seg-btn[data-value="dark"]');
       await p.click('.settings-themes-chip[data-family="blue"]');
       expect(await shown()).toContain("gogh:nord");
+      // Multi-select: red joins blue, Nord stays; blue off leaves red alone.
       await p.click('.settings-themes-chip[data-family="red"]');
+      expect(await shown()).toContain("gogh:nord");
+      await p.click('.settings-themes-chip[data-family="blue"]');
       expect(await shown()).toEqual([]);
+      expect(await p.getAttribute('.settings-themes-chip[data-family="red"]', "aria-label")).toBe("Red & pink");
+      expect(await p.textContent('.settings-themes-chip[data-family="red"]')).toBe("");
       expect(await p.isVisible(".settings-themes-empty")).toBe(true);
       await p.click(".settings-themes-clear");
       expect(await p.textContent(".settings-themes-count")).toBe("1,251 themes");

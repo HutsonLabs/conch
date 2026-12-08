@@ -5,7 +5,7 @@ import { test, expect, describe } from "bun:test";
 import { readFileSync } from "node:fs";
 import { DEFAULT_SOURCE, fromGogh } from "../src/themes.js";
 import {
-  FAMILIES, countLabel, familyOf, filterThemes, hueFamily, previewGate, themeFamily, themeMatches,
+  FAMILIES, countLabel, familyOf, filterThemes, hueFamily, previewGate, themeFamily, themeMatches, toggleFamily,
 } from "../src/themePicker.js";
 
 const catalog = JSON.parse(readFileSync(new URL("../themes/gogh.json", import.meta.url), "utf8")).map(fromGogh);
@@ -86,7 +86,7 @@ describe("filterThemes", () => {
 
   test("no filter shows everything", () => {
     expect(ids({})).toEqual(["a", "b", "c", "d"]);
-    expect(ids({ query: "  ", variant: "all", family: "all" })).toEqual(["a", "b", "c", "d"]);
+    expect(ids({ query: "  ", variant: "all", families: [] })).toEqual(["a", "b", "c", "d"]);
   });
 
   test("the search is a case-insensitive name substring, separators optional", () => {
@@ -99,9 +99,27 @@ describe("filterThemes", () => {
   test("light/dark and family chips AND with the search", () => {
     expect(ids({ variant: "light" })).toEqual(["b", "d"]);
     expect(ids({ variant: "dark", query: "gruv" })).toEqual(["a"]);
-    expect(ids({ family: "blue" })).toEqual(["a", "c"]);
-    expect(ids({ family: "blue", variant: "light" })).toEqual([]);
-    expect(themeMatches(list[1], { family: "brown", variant: "light", query: "light" })).toBe(true);
+    expect(ids({ families: ["blue"] })).toEqual(["a", "c"]);
+    expect(ids({ families: ["blue"], variant: "light" })).toEqual([]);
+    expect(themeMatches(list[1], { families: ["brown"], variant: "light", query: "light" })).toBe(true);
+  });
+
+  test("several families show themes in any of them; none selected is all", () => {
+    expect(ids({ families: ["blue", "brown"] })).toEqual(["a", "b", "c"]);
+    expect(ids({ families: new Set(["neutral", "brown"]) })).toEqual(["b", "d"]);
+    expect(ids({ families: new Set() })).toEqual(["a", "b", "c", "d"]);
+    expect(ids({ families: ["blue", "brown"], query: "gruv", variant: "light" })).toEqual(["b"]);
+  });
+
+  test("toggleFamily adds and removes; the last one off is all colors; all clears", () => {
+    expect(toggleFamily([], "blue")).toEqual(["blue"]);
+    expect(toggleFamily(["blue"], "red")).toEqual(["blue", "red"]);
+    expect(toggleFamily(["blue", "red"], "blue")).toEqual(["red"]);
+    expect(toggleFamily(["red"], "red")).toEqual([]);
+    expect(toggleFamily(["blue", "red"], "all")).toEqual([]);
+    expect(toggleFamily([], "all")).toEqual([]);
+    // Kept in chip order, whatever the click order.
+    expect(toggleFamily(["green"], "blue")).toEqual(["blue", "green"]);
   });
 
   test("the count reads as a count", () => {

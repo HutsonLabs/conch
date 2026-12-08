@@ -5,8 +5,9 @@
 //     rather than hand-labelled over 1,250 Gogh themes: the background's hue
 //     in OKLCH when the background is tinted, else the foreground's (Gruvbox's
 //     grey base under cream text reads brown), else neutral;
-//   * filterThemes — the quick search (name, as you type) and the Light/Dark
-//     and family chips, ANDed;
+//   * filterThemes — the quick search (name, as you type), Light/Dark and the
+//     color-family dots, ANDed; the dots are a multi-select (any of them),
+//     and none selected means all colors (toggleFamily);
 //   * previewGate — when a hover may preview a theme. A preview only after
 //     the pointer has rested on one card (DWELL ms) and never while the grid
 //     scrolls or just after (SCROLL_QUIET ms), so scrolling a long list with
@@ -60,16 +61,28 @@ export const familyOf = (src) => {
 /// Whether `src` passes the search and chips: `query` is a case-insensitive
 /// substring of the name (or of its words with the separators dropped, so
 /// "gruvboxdark" and "gruvbox dark" both find "Gruvbox Dark"), `variant` is
-/// "all" | "light" | "dark", `family` a family id or "all".
-export function themeMatches(src, { query = "", variant = "all", family = "all" } = {}) {
+/// "all" | "light" | "dark", `families` the selected family ids (an array or
+/// Set; the theme is in any of them) — empty is all colors.
+export function themeMatches(src, { query = "", variant = "all", families = [] } = {}) {
   if (variant !== "all" && src.variant !== variant) return false;
-  if (family !== "all" && familyOf(src) !== family) return false;
+  const fams = [...families];
+  if (fams.length && !fams.includes(familyOf(src))) return false;
   const q = query.trim().toLowerCase();
   if (!q) return true;
   const name = src.name.toLowerCase();
   if (name.includes(q)) return true;
   const squash = (s) => s.replace(/[^a-z0-9]+/g, "");
   return squash(q).length > 0 && squash(name).includes(squash(q));
+}
+
+/// A click on a family dot: toggles `id` in the selection (kept in FAMILIES
+/// order); "all" clears it. Turning off the last one leaves none — all colors.
+export function toggleFamily(selected, id) {
+  if (id === "all") return [];
+  const on = new Set(selected);
+  if (on.has(id)) on.delete(id);
+  else on.add(id);
+  return FAMILIES.map((f) => f.id).filter((f) => on.has(f));
 }
 
 export const filterThemes = (sources, filter) => sources.filter((s) => themeMatches(s, filter));

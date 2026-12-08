@@ -1828,20 +1828,23 @@
       .settings-themes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; padding: 0.75rem;
         max-height: 15.5rem; overflow: auto; overscroll-behavior: contain; }
       .settings-themes[hidden], .settings-theme[hidden] { display: none; }
-      /* Over the grid: search · All/Light/Dark · count, then the family chips. */
+      /* Over the grid: search · All/Light/Dark · count, then the family dots. */
       .settings-themes-bar { display: flex; align-items: center; gap: 0.5rem; padding: 0.625rem 0.75rem 0; }
       .settings-theme-search.settings-input { flex: 1; min-width: 0; width: auto; }
       .settings-themes-count { flex: none; font: 0.625rem var(--font-ui); color: var(--subtext);
         font-variant-numeric: tabular-nums; min-width: 5.5rem; text-align: right; }
-      .settings-themes-families { display: flex; flex-wrap: wrap; gap: 0.25rem; padding: 0.5rem 0.75rem 0; }
-      .settings-themes-chip { display: inline-flex; align-items: center; gap: 0.3125rem; cursor: pointer;
-        border: 1px solid var(--border); background: transparent; color: var(--subtext);
-        font: 0.625rem var(--font-ui); padding: 0.1875rem 0.5rem; border-radius: 1rem; }
-      .settings-themes-chip i { width: 0.5rem; height: 0.5rem; border-radius: 50%; flex: none; }
-      .settings-themes-chip:hover { color: var(--text); border-color: var(--border-strong); }
-      .settings-themes-chip[aria-pressed="true"] { background: var(--ctp-surface2); color: var(--text);
-        border-color: var(--border-strong); }
-      .settings-themes-chip:focus-visible, .settings-themes-variant .settings-seg-btn:focus-visible {
+      /* The color families: bare dots, a multi-select. The first is a rainbow
+         "All colors"; a pressed dot wears a ring. */
+      .settings-themes-families { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem;
+        padding: 0.5rem 0.75rem 0; }
+      .settings-themes-chip { flex: none; width: 1rem; height: 1rem; padding: 0; cursor: pointer;
+        border-radius: 50%; border: 1px solid color-mix(in srgb, var(--text) 18%, transparent);
+        background: var(--dot, conic-gradient(#d95f7a, #e0a040, #4fa86a, #4f86d9, #9a6fd6, #d95f7a));
+        box-shadow: 0 0 0 2px transparent; transition: box-shadow 0.1s, transform 0.1s; }
+      .settings-themes-chip:hover { transform: scale(1.12); }
+      .settings-themes-chip[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px var(--text); }
+      .settings-themes-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+      .settings-themes-variant .settings-seg-btn:focus-visible {
         outline: 2px solid var(--accent); outline-offset: 1px; }
       .settings-themes-empty { display: flex; flex-direction: column; align-items: center; gap: 0.5rem;
         padding: 2rem 0.75rem; font-size: 0.75rem; color: var(--subtext); }

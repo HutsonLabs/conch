@@ -42,7 +42,7 @@ import { invoke } from "./tauri.js";
 import { omarchySource } from "./omarchyTheme.js";
 import { DEFAULT_SOURCE, DEFAULT_THEME_ID, applyTheme, cardColors, catalogNow, fromSource, loadCatalog, resolveTheme } from "./themes.js";
 import { confirmDialog } from "./toast.js";
-import { FAMILIES, countLabel, previewGate, themeMatches } from "./themePicker.js";
+import { FAMILIES, countLabel, previewGate, themeMatches, toggleFamily } from "./themePicker.js";
 import { serverDirSetting } from "./remoteIncident.js";
 import { accelFromEvent, accelLabel } from "./quickTerm.js";
 import { quickHotkeyProblem } from "./quickSync.js";
@@ -1159,8 +1159,9 @@ class SettingsModal {
   /// bars and its six ANSI hues as dots; the tooltip names the author.
   ///
   /// Over the grid: a quick search (by name, as you type; Esc clears it),
-  /// All / Light / Dark, and a chip per color family (themePicker.js files
-  /// each theme by its colors), with the count of what is shown and an empty
+  /// All / Light / Dark, and a color dot per family (themePicker.js files
+  /// each theme by its colors; pick several to see any of them, none or the
+  /// rainbow "All colors" dot for every color), with the count of what is shown and an empty
   /// state when nothing is.
   ///
   /// Resting the pointer on a card (~300 ms) previews the whole app in it; a
@@ -1178,7 +1179,7 @@ class SettingsModal {
     grid.setAttribute("aria-label", f.label);
 
     // The filter: the search box, the light/dark switch, the family chips.
-    const filter = { query: "", variant: "all", family: "all" };
+    const filter = { query: "", variant: "all", families: [] };
     const bar = div("settings-themes-bar");
     const search = el("input", "settings-input settings-theme-search");
     search.type = "search";
@@ -1200,7 +1201,7 @@ class SettingsModal {
     const emptyText = el("span", null, "No themes match.");
     const clear = mkBtn("Clear filters", "settings-themes-clear", () => {
       search.value = "";
-      Object.assign(filter, { query: "", variant: "all", family: "all" });
+      Object.assign(filter, { query: "", variant: "all", families: [] });
       refilter();
       search.focus();
     });
@@ -1221,20 +1222,18 @@ class SettingsModal {
       variants.appendChild(b);
     }
     const chips = [];
+    // Just dots, named by aria-label and tooltip. A multi-select: a click
+    // toggles one; the last one off, or the rainbow All dot, is all colors.
     for (const fam of [{ id: "all", label: "All colors" }, ...FAMILIES]) {
       const b = mkBtn("", "settings-themes-chip", () => {
-        // A second click on the lit family turns it off again.
-        filter.family = filter.family === fam.id ? "all" : fam.id;
+        filter.families = toggleFamily(filter.families, fam.id);
         refilter();
       });
       b.type = "button";
       b.dataset.family = fam.id;
-      if (fam.swatch) {
-        const dot = el("i");
-        dot.style.setProperty("background", fam.swatch);
-        b.appendChild(dot);
-      }
-      b.append(fam.label);
+      b.setAttribute("aria-label", fam.label);
+      b.title = fam.label;
+      if (fam.swatch) b.style.setProperty("--dot", fam.swatch);
       chips.push(b);
       chipRow.appendChild(b);
     }
@@ -1275,7 +1274,11 @@ class SettingsModal {
         if (!c.hidden) n++;
       }
       for (const b of segBtns) b.setAttribute("aria-checked", String(b.dataset.value === filter.variant));
-      for (const b of chips) b.setAttribute("aria-pressed", String(b.dataset.family === filter.family));
+      for (const b of chips) {
+        const id = b.dataset.family;
+        const on = id === "all" ? filter.families.length === 0 : filter.families.includes(id);
+        b.setAttribute("aria-pressed", String(on));
+      }
       count.textContent = countLabel(n, cards.length);
       empty.hidden = n > 0 || cards.length === 0;
       grid.hidden = !empty.hidden;
