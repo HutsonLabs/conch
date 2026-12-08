@@ -527,15 +527,11 @@ const FILE_CHORDS = {
   "⌃⌘KeyO": "connect-server",
 };
 
-/// ⌥⌘B: pin the top bar, or unpin it (topbar.js hides it at once). Unpinned,
-/// the toast says how to get it back — the bar it would have said it in is gone.
+/// ⌥⌘B: pin the top bar, or unpin it (topbar.js hides it at once). No toast
+/// either way — the bar moving is the feedback (owner request 2026-12-08).
 /// The bar's up chevron (topbar.js) unpins by this path too.
 export function toggleTopbar() {
-  const pinned = !settings().topbarPinned;
-  setSettings({ topbarPinned: pinned });
-  if (pinned) return;
-  const keys = topbarKeys();
-  toast(`Top bar hidden — point at the window's top edge${keys ? `, or ${keys} to pin it` : ""}`);
+  setSettings({ topbarPinned: !settings().topbarPinned });
 }
 
 /// ⌥⌘B as it's bound now (it can be rebound), or "" unbound.
@@ -543,13 +539,11 @@ export function topbarKeys() {
   return keysOf(KEYMAP.flatMap((s) => s.items).find((it) => it.action === "toggle-top-bar")) || "";
 }
 
-/// Pin the top bar — the revealed bar's down chevron (topbar.js) — and say
-/// how to undo it, by ⌥⌘B's path so Settings stays in step.
+/// Pin the top bar — the revealed bar's down chevron (topbar.js) — by ⌥⌘B's
+/// path so Settings stays in step. Quietly, like toggleTopbar.
 export function pinTopbar() {
   if (settings().topbarPinned) return;
   setSettings({ topbarPinned: true });
-  const keys = topbarKeys();
-  toast(`Top bar pinned — ${keys ? `${keys} to unpin it` : "unpin it in Settings ▸ Appearance"}`);
 }
 
 /// Another window onto this backend. In the app, a native window (main.rs

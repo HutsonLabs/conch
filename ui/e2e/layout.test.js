@@ -280,12 +280,12 @@ describe.skipIf(!ready)("layout", () => {
       expect(p.icon).toBe("tb-pin-up");
       expect(p.label).toBe("Unpin the top bar (⌥⌘B)");
       expect(p.title).toBe("Unpin the top bar (⌥⌘B)");
-      // A click unpins it by ⌥⌘B's path: the setting, and its toast.
+      // A click unpins it by ⌥⌘B's path: the setting, and no toast.
       await ui.page.mouse.move(p.x, p.y);
       await ui.page.mouse.click(p.x, p.y);
       await ui.page.waitForSelector("body[data-topbar='auto']");
       expect(await ui.page.evaluate(async () => (await import("/src/settings.js")).getSetting("topbarPinned"))).toBe(false);
-      await ui.page.waitForFunction(() => /Top bar hidden/.test(document.getElementById("toasts")?.textContent ?? ""));
+      expect(await ui.page.evaluate(() => /Top bar/.test(document.getElementById("toasts")?.textContent ?? ""))).toBe(false);
       // It goes at once, even from under the pointer, flipped to pin; and
       // the top edge can't bring it back until the pointer leaves the bar.
       expect(await ui.attr("data-tb-show")).toBe(null);
@@ -304,12 +304,10 @@ describe.skipIf(!ready)("layout", () => {
       expect(p.icon).toBe("tb-pin-down");
       expect(p.label).toBe("Pin the top bar (⌥⌘B)");
       expect(p.rightmost).toBe(p.right);
-      // (One popup per category per 3s, toast.js RATE_MS: past the last.)
-      await sleep(3000);
       await ui.page.mouse.move(p.x, p.y, { steps: 4 });
       await ui.page.mouse.click(p.x, p.y);
       await ui.page.waitForSelector("body[data-topbar='pinned']");
-      await ui.page.waitForFunction(() => /Top bar pinned/.test(document.getElementById("toasts")?.textContent ?? ""));
+      expect(await ui.page.evaluate(() => /Top bar/.test(document.getElementById("toasts")?.textContent ?? ""))).toBe(false);
       expect((await pin()).dir).toBe("up");
       // Settings and ⌥⌘B keep it in step.
       await ui.page.keyboard.press("Alt+Meta+KeyB");
