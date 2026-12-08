@@ -2,8 +2,9 @@
 // what a fresh install paints, a stored Gogh theme paints from its stored
 // colors with no catalog fetch at boot, a retired id is migrated, and
 // Settings › Appearance ends with the Transparency slider over a scrolling
-// grid of every theme — hover previews the whole app, a click keeps it,
-// leaving the grid reverts, and the settings search finds themes by name.
+// grid of every theme — a rested hover previews the whole app (a scroll
+// never does), a click keeps it, leaving the grid reverts, the grid's own
+// search and chips filter it, and the settings search finds themes by name.
 import { test, expect, describe } from "bun:test";
 import { browserPath, openUi, playwright } from "./harness.js";
 
@@ -137,6 +138,86 @@ describe.skipIf(!ready)("themes", () => {
       await ui.page.keyboard.press("Escape");
       await ui.page.waitForFunction(() => !document.querySelector(".settings-modal"));
       expect(await ui.token("--accent")).toBe("#b297d8");
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("scrolling the grid under a still pointer previews nothing; resting does", async () => {
+    const ui = await boot();
+    try {
+      await openAppearance(ui);
+      const p = ui.page;
+      const box = await p.$eval(".settings-themes", (g) => {
+        g.scrollIntoView({ block: "center" });
+        const r = g.getBoundingClientRect();
+        return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+      });
+      // Record every accent the page shows while the wheel turns.
+      await p.evaluate(() => {
+        window.__accents = new Set();
+        window.__sample = setInterval(() => window.__accents.add(
+          getComputedStyle(document.documentElement).getPropertyValue("--accent").trim()), 20);
+      });
+      await p.mouse.move(box.x, box.y);
+      for (let i = 0; i < 20; i++) {
+        await p.mouse.wheel(0, 120);
+        await new Promise((r) => setTimeout(r, 60));
+      }
+      const during = await p.evaluate(() => [...window.__accents]);
+      expect(during).toEqual(["#b297d8"]); // Default's, the whole way down
+      expect(await p.$eval(".settings-themes", (g) => g.scrollTop)).toBeGreaterThan(500);
+      // The pointer rests: the card under it previews, and nothing was kept.
+      await p.mouse.move(box.x + 2, box.y + 2);
+      await p.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() !== "#b297d8");
+      expect(await ui.setting("theme")).toBe("default");
+      await p.evaluate(() => clearInterval(window.__sample));
+      await p.mouse.move(5, 5);
+      await p.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() === "#b297d8");
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("the grid's search, light/dark and family chips filter it; Esc clears the search", async () => {
+    const ui = await boot();
+    try {
+      await openAppearance(ui);
+      const p = ui.page;
+      const shown = () => p.$$eval(".settings-theme", (cs) => cs.filter((c) => !c.hidden).map((c) => c.dataset.theme));
+      expect(await p.textContent(".settings-themes-count")).toBe("1,251 themes");
+      await p.fill(".settings-theme-search", "nord");
+      const nords = await shown();
+      expect(nords).toContain("gogh:nord");
+      expect(nords.every((id) => id.includes("nord"))).toBe(true);
+      expect(await p.textContent(".settings-themes-count")).toBe(`${nords.length} of 1,251 themes`);
+      await p.click('.settings-themes-variant .settings-seg-btn[data-value="light"]');
+      expect((await shown()).every((id) => id !== "gogh:nord")).toBe(true);
+      await p.click('.settings-themes-variant .settings-seg-btn[data-value="dark"]');
+      await p.click('.settings-themes-chip[data-family="blue"]');
+      expect(await shown()).toContain("gogh:nord");
+      await p.click('.settings-themes-chip[data-family="red"]');
+      expect(await shown()).toEqual([]);
+      expect(await p.isVisible(".settings-themes-empty")).toBe(true);
+      await p.click(".settings-themes-clear");
+      expect(await p.textContent(".settings-themes-count")).toBe("1,251 themes");
+      // ↓ from the box lands on the kept card; arrows walk; Enter keeps.
+      await p.fill(".settings-theme-search", "gruvbox dark");
+      await p.press(".settings-theme-search", "ArrowDown");
+      const first = await p.evaluate(() => document.activeElement.dataset.theme);
+      expect(first.startsWith("gogh:gruvbox")).toBe(true);
+      await p.keyboard.press("ArrowRight");
+      const second = await p.evaluate(() => document.activeElement.dataset.theme);
+      expect(second).not.toBe(first);
+      await p.keyboard.press("Enter");
+      expect(await ui.setting("theme")).toBe(second);
+      // Esc in the box clears it and Settings stays open; Esc again closes it.
+      await p.fill(".settings-theme-search", "zzzz");
+      await p.press(".settings-theme-search", "Escape");
+      expect(await p.inputValue(".settings-theme-search")).toBe("");
+      expect(await p.$(".settings-modal")).not.toBe(null);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

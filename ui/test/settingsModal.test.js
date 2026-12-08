@@ -702,6 +702,70 @@ test("the theme is a grid of cards — Default, then every Gogh theme — that s
   });
 });
 
+test("the theme grid has its own search, light/dark and family chips, a count and an empty state", async () => {
+  const { loadCatalog } = await import("../src/themes.js");
+  await loadCatalog();
+  await withModalAsync("appearance", async () => {
+    const wrap = openPane().querySelector(".settings-themes-wrap");
+    const box = wrap.querySelector(".settings-theme-search");
+    const count = () => wrap.querySelector(".settings-themes-count").textContent;
+    const shown = () => wrap.querySelectorAll(".settings-theme").filter((c) => !c.hidden).map((c) => c.dataset.theme);
+    const chip = (id) => wrap.querySelectorAll(".settings-themes-chip").find((b) => b.dataset.family === id);
+    const variant = (v) => wrap.querySelectorAll(".settings-seg-btn").find((b) => b.dataset.value === v);
+    expect(count()).toBe("1,251 themes");
+    // One tab stop for 1,251 cards: the kept one.
+    expect(wrap.querySelectorAll(".settings-theme").filter((c) => c.tabIndex === 0).map((c) => c.dataset.theme)).toEqual(["default"]);
+
+    box.value = "gruvbox";
+    fire(box, "input");
+    expect(shown().length).toBeGreaterThan(10);
+    expect(shown().every((id) => id.startsWith("gogh:gruvbox"))).toBe(true);
+    expect(count()).toMatch(/^\d+ of 1,251 themes$/);
+
+    variant("light").click();
+    expect(variant("light").getAttribute("aria-checked")).toBe("true");
+    expect(shown()).toContain("gogh:gruvbox-light");
+    expect(shown()).not.toContain("gogh:gruvbox-dark");
+
+    // Families: Gruvbox's beige; a second click turns the chip off.
+    chip("brown").click();
+    expect(chip("brown").getAttribute("aria-pressed")).toBe("true");
+    expect(shown()).toContain("gogh:gruvbox-light");
+    chip("blue").click();
+    expect(shown()).toEqual([]);
+    expect(wrap.querySelector(".settings-themes-empty").hidden).toBe(false);
+    expect(wrap.querySelector(".settings-themes-empty").textContent).toContain("No themes match “gruvbox”.");
+    chip("blue").click();
+    expect(chip("all").getAttribute("aria-pressed")).toBe("true");
+    expect(wrap.querySelector(".settings-themes-empty").hidden).toBe(true);
+
+    // Clear filters puts everything back.
+    chip("blue").click();
+    wrap.querySelector(".settings-themes-clear").click();
+    expect(box.value).toBe("");
+    expect(count()).toBe("1,251 themes");
+    expect(variant("all").getAttribute("aria-checked")).toBe("true");
+  });
+});
+
+test("Esc in the theme search clears it; with nothing in it, Esc closes Settings", async () => {
+  mod.openSettings("appearance");
+  const box = openPane().querySelector(".settings-theme-search");
+  const wrap = openPane().querySelector(".settings-themes-wrap");
+  box.value = "nord";
+  fire(box, "input");
+  expect(wrap.querySelector(".settings-themes-count").textContent).not.toMatch(/^1,251/);
+  box.dispatchEvent = (ev) => fire(box, ev.type);
+  const esc = () => (docListeners.keydown ?? []).forEach((fn) =>
+    fn({ key: "Escape", target: box, stopPropagation() {}, preventDefault() {} }));
+  esc();
+  expect(box.value).toBe("");
+  expect(wrap.querySelector(".settings-themes-count").textContent).toMatch(/^1,251 themes$/);
+  expect(panel()).not.toBe(null);
+  esc();
+  expect(panel()).toBe(null);
+});
+
 test("the settings search matches theme names, and shows just those cards", async () => {
   const { loadCatalog } = await import("../src/themes.js");
   await loadCatalog();

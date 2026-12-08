@@ -42,6 +42,7 @@ import { invoke } from "./tauri.js";
 import { omarchySource } from "./omarchyTheme.js";
 import { DEFAULT_SOURCE, DEFAULT_THEME_ID, applyTheme, cardColors, catalogNow, fromSource, loadCatalog, resolveTheme } from "./themes.js";
 import { confirmDialog } from "./toast.js";
+import { FAMILIES, countLabel, previewGate, themeMatches } from "./themePicker.js";
 import { serverDirSetting } from "./remoteIncident.js";
 import { accelFromEvent, accelLabel } from "./quickTerm.js";
 import { quickHotkeyProblem } from "./quickSync.js";
@@ -244,7 +245,7 @@ export const SECTIONS = [
         { key: "transparency", type: "transparency", label: "Transparency", desktop: true,
           hint: "Glass for the sidebar and panels. 0 is solid. The system's Reduce transparency makes it solid too." },
         { key: "theme", type: "themes", label: "Theme",
-          hint: "Default and every Gogh theme. Hover to preview, click to keep; the terminal and the editor follow." },
+          hint: "Default and every Gogh theme. Rest the pointer on one to preview, click to keep; the terminal and the editor follow." },
       ] },
     ],
   }),
@@ -634,6 +635,14 @@ class SettingsModal {
       // leaves comment mode, not Settings (see traceView).
       if (isTraceUi(e.target) && e.target.closest(".dkt-compose")) return;
       if (e.key === "Escape" && this.traceWasOn) return;
+      // Esc in a theme search with text in it clears the search, not Settings.
+      if (e.key === "Escape" && e.target?.matches?.(".settings-theme-search") && e.target.value) {
+        e.stopPropagation();
+        e.preventDefault();
+        e.target.value = "";
+        e.target.dispatchEvent(new Event("input", { bubbles: true }));
+        return;
+      }
       if (e.key === "Escape") {
         e.stopPropagation();
         if (!this.menu.hidden) this.setMenu(false);
@@ -1110,49 +1119,135 @@ class SettingsModal {
   /// Default, then every Gogh theme A–Z, in a grid that scrolls in place.
   /// Each card is the theme's base with its accent, green, text and blue
   /// bars and its six ANSI hues as dots; the tooltip names the author.
-  /// Hovering a card previews the whole app in it, a click keeps it, and
-  /// leaving the grid puts the kept one back. In search results (`query`)
-  /// found by theme names rather than the row's own words, the grid holds
-  /// only the themes so named.
+  ///
+  /// Over the grid: a quick search (by name, as you type; Esc clears it),
+  /// All / Light / Dark, and a chip per color family (themePicker.js files
+  /// each theme by its colors), with the count of what is shown and an empty
+  /// state when nothing is.
+  ///
+  /// Resting the pointer on a card (~300 ms) previews the whole app in it; a
+  /// pointer swept across the grid, or a scroll sliding cards under a still
+  /// one, previews nothing (themePicker.js previewGate). A click keeps it,
+  /// and leaving the grid puts the kept one back. Arrow keys walk the shown
+  /// cards (one tab stop for the grid), and ↓ or Enter in the search box
+  /// lands in it. In search results (`query`) found by theme names rather
+  /// than the row's own words, the grid holds only the themes so named.
   themesRow(f, query = "") {
     const wrap = div("settings-themes-wrap");
     wrap.dataset.key = f.key;
     const grid = div("settings-themes");
     grid.setAttribute("role", "radiogroup");
     grid.setAttribute("aria-label", f.label);
-    wrap.append(grid);
+
+    // The filter: the search box, the light/dark switch, the family chips.
+    const filter = { query: "", variant: "all", family: "all" };
+    const bar = div("settings-themes-bar");
+    const search = el("input", "settings-input settings-theme-search");
+    search.type = "search";
+    search.spellcheck = false;
+    search.autocapitalize = "off";
+    search.placeholder = "Search themes";
+    search.setAttribute("aria-label", "Search themes");
+    const variants = div("settings-seg settings-themes-variant");
+    variants.setAttribute("role", "radiogroup");
+    variants.setAttribute("aria-label", "Light or dark");
+    const count = el("span", "settings-themes-count");
+    count.setAttribute("aria-live", "polite");
+    bar.append(search, variants, count);
+    const chipRow = div("settings-themes-families");
+    chipRow.setAttribute("role", "group");
+    chipRow.setAttribute("aria-label", "Color family");
+    const empty = div("settings-themes-empty");
+    empty.hidden = true;
+    const emptyText = el("span", null, "No themes match.");
+    const clear = mkBtn("Clear filters", "settings-themes-clear", () => {
+      search.value = "";
+      Object.assign(filter, { query: "", variant: "all", family: "all" });
+      refilter();
+      search.focus();
+    });
+    clear.type = "button";
+    empty.append(emptyText, clear);
+    wrap.append(bar, chipRow, grid, empty);
+
+    const segBtns = [];
+    for (const [value, label] of [["all", "All"], ["light", "Light"], ["dark", "Dark"]]) {
+      const b = mkBtn(label, "settings-seg-btn", () => {
+        filter.variant = value;
+        refilter();
+      });
+      b.type = "button";
+      b.dataset.value = value;
+      b.setAttribute("role", "radio");
+      segBtns.push(b);
+      variants.appendChild(b);
+    }
+    const chips = [];
+    for (const fam of [{ id: "all", label: "All colors" }, ...FAMILIES]) {
+      const b = mkBtn("", "settings-themes-chip", () => {
+        // A second click on the lit family turns it off again.
+        filter.family = filter.family === fam.id ? "all" : fam.id;
+        refilter();
+      });
+      b.type = "button";
+      b.dataset.family = fam.id;
+      if (fam.swatch) {
+        const dot = el("i");
+        dot.style.setProperty("background", fam.swatch);
+        b.appendChild(dot);
+      }
+      b.append(fam.label);
+      chips.push(b);
+      chipRow.appendChild(b);
+    }
+    search.addEventListener("input", () => {
+      filter.query = search.value;
+      refilter();
+    });
+    // Esc in the box clears it (the modal's own Esc, which closes Settings,
+    // stands down for a theme search with text in it — see onKey).
+    search.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowDown" && e.key !== "Enter") return;
+      e.preventDefault();
+      focusCard(tabStop());
+    });
+
     // Found by a theme's name, not by the row's own words: just those cards.
     const only = query && !wordsMatch(f, query) ? query : "";
     const sources = new Map(); // id -> source, for the cards shown
     const cards = [];
+    const visible = () => cards.filter((c) => !c.hidden);
+    const tabStop = () => {
+      const on = visible();
+      return on.find((c) => c.dataset.theme === settings().theme) ?? on[0] ?? null;
+    };
+    // One tab stop for the grid: the kept card when shown, else the first.
+    const roving = () => {
+      const stop = tabStop();
+      for (const c of cards) c.tabIndex = c === stop ? 0 : -1;
+    };
     const paint = () => {
       for (const c of cards) c.setAttribute("aria-checked", String(c.dataset.theme === settings().theme));
+      roving();
     };
-    const add = (list) => {
-      for (const src of list) {
-        if (only && !src.name.toLowerCase().includes(only)) continue;
-        if (sources.has(src.id)) continue;
-        sources.set(src.id, src);
-        const card = this.themeCard(src);
-        card.addEventListener("click", () => {
-          shown = src.id;
-          setSettings({ [f.key]: src.id, themeSource: src.id === DEFAULT_THEME_ID ? null : src });
-          paint();
-        });
-        cards.push(card);
-        grid.appendChild(card);
+    const refilter = () => {
+      let n = 0;
+      for (const c of cards) {
+        c.hidden = !themeMatches(sources.get(c.dataset.theme), filter);
+        if (!c.hidden) n++;
       }
-      paint();
+      for (const b of segBtns) b.setAttribute("aria-checked", String(b.dataset.value === filter.variant));
+      for (const b of chips) b.setAttribute("aria-pressed", String(b.dataset.family === filter.family));
+      count.textContent = countLabel(n, cards.length);
+      empty.hidden = n > 0 || cards.length === 0;
+      grid.hidden = !empty.hidden;
+      const q = filter.query.trim();
+      emptyText.textContent = q ? `No themes match “${q}”.` : "No themes match these filters.";
+      roving();
     };
-    // Omarchy's own palette, when the desktop is Omarchy (omarchyTheme.js).
-    add([DEFAULT_SOURCE, ...(omarchySource() ? [omarchySource()] : [])]);
-    // Gogh's arrive with the catalog (loaded as the modal opened).
-    const cat = catalogNow();
-    if (cat) add(cat);
-    else loadCatalog().then(add, () => {});
 
-    // The preview. Coalesced to a frame: a pointer swept across the grid
-    // passes a dozen cards, and each paint re-themes every terminal.
+    // The preview. Coalesced to a frame (each paint re-themes every
+    // terminal), and only once the gate says the pointer has settled.
     const frame = globalThis.requestAnimationFrame ?? ((fn) => setTimeout(fn, 16));
     const kept = () => resolveTheme(settings().theme, settings().themeSource);
     let shown = settings().theme; // the theme on screen
@@ -1168,14 +1263,84 @@ class SettingsModal {
         applyTheme(shown === settings().theme || !src ? kept() : fromSource(src));
       });
     };
-    grid.addEventListener("mouseover", (e) => {
-      const id = e.target?.closest?.(".settings-theme")?.dataset.theme;
-      if (id) show(id);
+    const gate = previewGate({ preview: show, restore: () => show(settings().theme) });
+    const cardAt = (e) => e.target?.closest?.(".settings-theme")?.dataset.theme ?? null;
+    grid.addEventListener("mouseover", (e) => gate.hover(cardAt(e)));
+    grid.addEventListener("mousemove", (e) => gate.hover(cardAt(e)));
+    grid.addEventListener("mouseleave", () => gate.leave());
+    for (const t of ["wheel", "scroll", "touchmove"]) grid.addEventListener(t, () => gate.scroll(), { passive: true });
+    // Typing a search or flipping a chip: what was previewed may be gone.
+    for (const t of ["input", "click"]) bar.addEventListener(t, () => gate.leave());
+    chipRow.addEventListener("click", () => gate.leave());
+
+    // Arrows walk the cards shown, Home/End jump, ↑ off the top row goes back
+    // to the search box. Focus, not selection — Enter or Space keeps (they
+    // click the button); a card sat on previews, as a rested pointer does.
+    const focusCard = (c) => {
+      if (!c) return;
+      for (const x of cards) x.tabIndex = x === c ? 0 : -1;
+      c.focus();
+      c.scrollIntoView?.({ block: "nearest" });
+      gate.hover(c.dataset.theme);
+    };
+    const columns = () => {
+      const tpl = (globalThis.getComputedStyle?.(grid)?.gridTemplateColumns ?? "").trim();
+      return tpl && tpl !== "none" ? tpl.split(/\s+/).length : 3;
+    };
+    grid.addEventListener("keydown", (e) => {
+      const on = visible();
+      const i = on.indexOf(e.target?.closest?.(".settings-theme"));
+      if (i < 0) return;
+      const cols = columns();
+      const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: cols, ArrowUp: -cols }[e.key];
+      let next = null;
+      if (e.key === "ArrowUp" && i < cols) {
+        e.preventDefault();
+        gate.leave();
+        search.focus();
+        return;
+      }
+      if (step) next = on[Math.max(0, Math.min(on.length - 1, i + step))];
+      else if (e.key === "Home") next = on[0];
+      else if (e.key === "End") next = on[on.length - 1];
+      if (!next) return;
+      e.preventDefault();
+      focusCard(next);
     });
-    grid.addEventListener("mouseleave", () => show(settings().theme));
+    // Tabbing out of the grid puts the kept theme back, as leaving it does.
+    grid.addEventListener("focusout", (e) => {
+      if (!grid.contains(e.relatedTarget) && !grid.matches?.(":hover")) gate.leave();
+    });
+
+    const add = (list) => {
+      for (const src of list) {
+        if (only && !src.name.toLowerCase().includes(only)) continue;
+        if (sources.has(src.id)) continue;
+        sources.set(src.id, src);
+        const card = this.themeCard(src);
+        card.addEventListener("click", () => {
+          gate.cancel();
+          shown = src.id;
+          setSettings({ [f.key]: src.id, themeSource: src.id === DEFAULT_THEME_ID ? null : src });
+          paint();
+        });
+        cards.push(card);
+        grid.appendChild(card);
+      }
+      paint();
+      refilter();
+    };
+    // Omarchy's own palette, when the desktop is Omarchy (omarchyTheme.js).
+    add([DEFAULT_SOURCE, ...(omarchySource() ? [omarchySource()] : [])]);
+    // Gogh's arrive with the catalog (loaded as the modal opened).
+    const cat = catalogNow();
+    if (cat) add(cat);
+    else loadCatalog().then(add, () => {});
+
     // Closing the modal mid-hover (Escape, Done) must not leave a preview
     // painted that nobody kept.
     this.endPreviews.push(() => {
+      gate.cancel();
       if (shown !== settings().theme) applyTheme(kept());
       shown = settings().theme;
     });

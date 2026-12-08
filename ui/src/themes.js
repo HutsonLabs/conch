@@ -166,6 +166,11 @@ export const mixOklab = (a, b, t) => {
 };
 const shade = (a, dL) => { const x = toLab(rgbOf(a)); x[0] = Math.max(0, Math.min(1, x[0] + dL)); return toHex(fromLab(x)); };
 const chroma = (a) => { const [, A, B] = toLab(rgbOf(a)); return Math.hypot(A, B); };
+/// A hex color as OKLCH: [lightness 0–1, chroma, hue in degrees 0–360).
+export const oklch = (a) => {
+  const [L, A, B] = toLab(rgbOf(a));
+  return [L, Math.hypot(A, B), ((Math.atan2(B, A) * 180) / Math.PI + 360) % 360];
+};
 const relL = (c) => { const [r, g, b] = rgbOf(c).map(lin); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
 /// WCAG contrast ratio of two hex colors (1–21).
 export const contrast = (a, b) => { const [x, y] = [relL(a), relL(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
