@@ -1145,8 +1145,19 @@ test("a new install starts minimal; one that predates the layout keys keeps its 
 
 test("the Layout group is desktop-only", () => {
   const keys = mod.forPhone(mod.SECTIONS).flatMap((s) => s.fields.map((f) => f.key));
-  for (const k of ["topbarPinned", "sidebarPinned", "sidebarPeek", "tabsHideSingle", "topbarCrumbs", "topbarBell", "topbarTools", "topbarLsp"])
+  for (const k of ["topbarPinned", "sidebarPinned", "sidebarPeek", "tabsHideSingle", "topbarCrumbs", "topbarBell", "topbarTools", "topbarLsp", "windowControlsKeep"])
     expect(keys).not.toContain(k);
+});
+
+test("the window's controls stay out with both bars hidden unless switched off (Layout, after the top bar's pin)", () => {
+  expect(settingsMod.DEFAULTS.windowControlsKeep).toBe(true);
+  const layout = mod.SECTIONS.find((s) => s.id === "appearance").groups.find((g) => g.title === "Layout");
+  const keys = layout.fields.map((f) => f.key);
+  expect(keys.indexOf("windowControlsKeep")).toBe(keys.indexOf("topbarPinned") + 1);
+  const f = layout.fields.find((x) => x.key === "windowControlsKeep");
+  expect(f.type).toBe("toggle");
+  expect(f.desktop).toBe(true);
+  expect(f.label).toBe("Show window controls when top bar and sidebar are hidden");
 });
 
 test("the sidebar's tabs are one Sidebar tabs row: a labelled switch per tab, one Reset for the three", () => {

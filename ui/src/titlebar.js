@@ -706,22 +706,35 @@ function initWindowControls() {
 /// (which the markup already puts there) on every desktop shell (macOS,
 /// iPad, Linux, the browser) — the real button, so its handler and tooltip
 /// come along. The phone has its own chrome.
+///
+/// The right-hand controls (#win-controls) leave the bar for the body, after
+/// it (so ⇥ still reaches them last): they stay where the pinned bar ends
+/// them while it fades and slides (index.html; windowControlsKeep), and the
+/// bar keeps their width clear (--wcr-w).
 function initSidebarLead() {
   const root = document.documentElement;
   const lead = document.getElementById("sb-lead");
   const wcl = document.getElementById("win-controls-left");
+  const wcr = document.getElementById("win-controls");
   if (!lead || root.classList.contains("mobile")) return;
   lead.append(document.getElementById("settings-btn"));
+  const bar = document.getElementById("titlebar");
+  if (wcr && bar) bar.after(wcr);
+  const width = (box) => {
+    const w = box?.offsetWidth ?? 0;
+    return w ? `${w + 4}px` : "0px";
+  };
   const measure = () => {
     root.style.setProperty("--lead-w", `${lead.offsetWidth}px`);
-    const w = wcl?.offsetWidth ?? 0;
-    root.style.setProperty("--wcl-w", w ? `${w + 4}px` : "0px");
+    root.style.setProperty("--wcl-w", width(wcl));
+    root.style.setProperty("--wcr-w", width(wcr));
   };
   measure();
   if (typeof ResizeObserver === "function") {
     const ro = new ResizeObserver(measure);
     ro.observe(lead);
     if (wcl) ro.observe(wcl);
+    if (wcr) ro.observe(wcr);
   }
 }
 

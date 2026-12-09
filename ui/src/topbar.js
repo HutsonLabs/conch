@@ -3,10 +3,11 @@
 // Pinned, the bar holds its row above the panels as it always has. Unpinned
 // (a new install's default) the panels take the window's top and the bar
 // waits off screen: the pointer in the window's top EDGE px drops it in over
-// the content — crumbs, bell, settings, and the window's controls
-// (the macOS traffic lights through `window_buttons`, our own buttons off
-// macOS in CSS) — and it leaves again a moment after the pointer moves off
-// it. An open titlebar menu or keyboard focus inside the bar holds it out.
+// the content — crumbs, bell and settings — and it leaves again a moment
+// after the pointer moves off it. The window's controls (the macOS traffic lights through
+// `window_buttons`, our own buttons off macOS in CSS) stay where the pinned
+// bar has them whatever it does (windowControlsKeep), or, switched off, go
+// with it. An open titlebar menu or keyboard focus inside the bar holds it out.
 // Unpinning (the chevron, ⌥⌘B) takes the bar away at once, even from under
 // the pointer, and the top edge can't bring it back until the pointer has
 // left the bar's zone.
@@ -24,7 +25,7 @@ export const EDGE = 10;
 /// How long the bar stays after the pointer leaves it, ms.
 const LINGER = 450;
 
-const KEEP = "#titlebar, #sb-lead, #win-controls-left, .title-menu, #toasts";
+const KEEP = "#titlebar, #sb-lead, #win-controls-left, #win-controls, .title-menu, #toasts";
 
 /// Whether a pointer at `y` (with `target` under it) should bring the bar in
 /// (`"show"`), keep it as it is (`"keep"`) or let it go (`"hide"`), given
@@ -59,11 +60,40 @@ export const LIGHTS_ROW = 26;
 /// The macOS traffic lights for the chrome showing at the window's top-left:
 /// on the top bar's row while it shows (pinned, or brought in), on the
 /// sidebar's header row (the same row) with the bar away and the sidebar
-/// open or peeking, and gone with nothing there. `yCenter` is the row's
-/// centre, which grows with the UI scale (percent) as --sb-row does. Pure,
-/// for tests.
-export function lightsFor({ scale = 100, barShown, sidebarOpen }) {
-  return { visible: !!(barShown || sidebarOpen), yCenter: (LIGHTS_ROW * scale) / 100 };
+/// open or peeking, and — `keep` (Settings ▸ Layout, windowControlsKeep) —
+/// on that same row with both away; switched off, gone with nothing there.
+/// `yCenter` is the row's centre, which grows with the UI scale (percent) as
+/// --sb-row does. In native fullscreen (`fullscreen`) macOS owns them: null,
+/// nothing to ask. Pure, for tests.
+export function lightsFor({ scale = 100, barShown, sidebarOpen, keep = false, fullscreen = false }) {
+  if (fullscreen) return null;
+  return { visible: !!(keep || barShown || sidebarOpen), yCenter: (LIGHTS_ROW * scale) / 100 };
+}
+
+/// Where a top-edge panel's tab row starts and ends so it clears window
+/// controls kept out with both bars hidden (windowControlsKeep): beside them,
+/// never under them. `top`: the panel's top at the window with the bar away;
+/// `left`: its left at the window with the sidebar shut; `right`: its right
+/// at the pane area's. `clearL` / `clearR`: where the kept controls end, in
+/// from the window's left / right (index.html --wc-clear-l / -r: the closed
+/// toggle's spot on macOS, past GNOME's controls off it; 0 with none kept);
+/// `x` where they start (--chrome-x), so a side whose clear point doesn't
+/// pass it has nothing there. `off`: how far the frame sits in from the
+/// window; `atL` / `atR`: the row's insets otherwise. `force`: the row has
+/// to show even where it would hide (one tab open), so the content under it
+/// starts below the controls rather than beside them. Pure, for tests.
+export function cornerClear({ top, left, right, clearL = 0, clearR = 0, x, off = 0, atL = null, atR = null }) {
+  const out = { l: atL, r: atR, force: false };
+  if (!top) return out;
+  if (left && clearL > x) {
+    out.l = Math.max(atL ?? 0, clearL - off);
+    out.force = true;
+  }
+  if (right && clearR > x) {
+    out.r = Math.max(atR ?? 0, clearR - off);
+    out.force = true;
+  }
+  return out;
 }
 
 /// The body attributes that paint the layout settings. Pure, for tests.
@@ -76,10 +106,12 @@ export function layoutAttrs(s) {
     tbLsp: s.topbarLsp === true ? "on" : "off",
     tabsSingle: s.tabsHideSingle ? "hide" : "show",
     sbPeek: s.sidebarPeek === false ? "off" : "on",
+    wcKeep: s.windowControlsKeep === false ? "off" : "on",
   };
 }
 
-const KEYS = ["topbarPinned", "topbarCrumbs", "topbarBell", "topbarTools", "topbarLsp", "tabsHideSingle", "sidebarPeek"];
+const KEYS = ["topbarPinned", "topbarCrumbs", "topbarBell", "topbarTools", "topbarLsp", "tabsHideSingle", "sidebarPeek",
+  "windowControlsKeep"];
 
 export function initTopbar() {
   const root = document.documentElement;
@@ -95,14 +127,27 @@ export function initTopbar() {
   const shown = () => body.hasAttribute("data-tb-show");
   const sidebarShown = () => body.dataset.files === "on" || body.dataset.peek !== undefined;
 
-  // The traffic lights: out with the bar, except over an open (or peeking)
-  // sidebar, whose top row is theirs; centred on the row at the UI scale.
-  // Asked only on a change (`force`: again anyway — AppKit can put them back
-  // on its own).
+  // The traffic lights: kept on their row (windowControlsKeep, the
+  // default), or out with the bar except over an open (or peeking) sidebar,
+  // whose top row is theirs; centred on the row at the UI scale. Untouched
+  // in native fullscreen (html.fullscreen, titlebar.js), where macOS shows
+  // them with the menu bar. Asked only on a change (`force`: again anyway —
+  // AppKit can put them back on its own).
   let lights = "";
   const syncLights = (force) => {
     if (!mac) return;
-    const want = lightsFor({ scale: getSetting("uiScale") ?? 100, barShown: !auto() || shown(), sidebarOpen: sidebarShown() });
+    const want = lightsFor({
+      scale: getSetting("uiScale") ?? 100,
+      barShown: !auto() || shown(),
+      sidebarOpen: sidebarShown(),
+      keep: body.dataset.wcKeep !== "off",
+      fullscreen: root.classList.contains("fullscreen"),
+    });
+    // Left alone; the key is forgotten so leaving fullscreen asks again.
+    if (!want) {
+      lights = "";
+      return;
+    }
     const key = `${want.visible} ${want.yCenter}`;
     if (key === lights && force !== true) return;
     lights = key;
@@ -185,6 +230,7 @@ export function initTopbar() {
       topbarLsp: getSetting("topbarLsp"),
       tabsHideSingle: getSetting("tabsHideSingle"),
       sidebarPeek: getSetting("sidebarPeek"),
+      windowControlsKeep: getSetting("windowControlsKeep"),
     });
     body.dataset.topbar = a.topbar;
     body.dataset.tbCrumbs = a.tbCrumbs;
@@ -193,6 +239,7 @@ export function initTopbar() {
     body.dataset.tbLsp = a.tbLsp;
     body.dataset.tabsSingle = a.tabsSingle;
     body.dataset.sbPeek = a.sbPeek;
+    body.dataset.wcKeep = a.wcKeep;
     if (!auto()) {
       hold = null;
       reveal(false);
@@ -257,4 +304,12 @@ export function initTopbar() {
   // Fullscreen and back can bring AppKit's buttons back, or back to its own
   // spot, on their own: ask again.
   window.addEventListener("resize", () => native && syncLights(true));
+  // html.fullscreen lands after the resize that ends it (titlebar.js asks
+  // the window, async): put the lights back as the class goes.
+  let full = root.classList.contains("fullscreen");
+  new MutationObserver(() => {
+    if (full === root.classList.contains("fullscreen")) return;
+    full = !full;
+    syncLights(true);
+  }).observe(root, { attributes: true, attributeFilter: ["class"] });
 }

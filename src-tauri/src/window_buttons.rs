@@ -2,11 +2,17 @@
 //! kept centred on the app's top row as the UI scale grows or shrinks it.
 //!
 //! An unpinned top bar (Settings ▸ Appearance ▸ Layout, ui/src/topbar.js)
-//! hides until the pointer reaches the window's top edge, and the window's
-//! controls go with it unless the sidebar's header row is there to hold
+//! hides until the pointer reaches the window's top edge. The window's
+//! controls stay on its row anyway (windowControlsKeep, the default) or,
+//! switched off, go with it unless the sidebar's header row is there to hold
 //! them: AppKit draws them over the page, so the page asks here. Off macOS
-//! the controls are the page's own (#win-controls) and hide with the bar in
-//! CSS.
+//! the controls are the page's own (#win-controls) and CSS does the same.
+//!
+//! Native fullscreen is macOS's: the buttons come down with the menu bar in
+//! its own place, so nothing here touches them while the window is
+//! fullscreen (the page doesn't ask then either). Leaving it, tao re-insets
+//! them and the frame changes that posts, plus the page's re-ask as
+//! html.fullscreen goes, put them back on the page's row.
 //!
 //! The row: the page's --sb-row (26px at 100%, rem) is the lights' centre.
 //! The window opens with tao's inset for 100% (lib.rs macos_glass, which tao
@@ -21,7 +27,7 @@ use std::sync::Mutex;
 
 use block2::RcBlock;
 use objc2::rc::Weak;
-use objc2_app_kit::{NSView, NSViewFrameDidChangeNotification, NSWindow, NSWindowButton};
+use objc2_app_kit::{NSView, NSViewFrameDidChangeNotification, NSWindow, NSWindowButton, NSWindowStyleMask};
 use objc2_foundation::{MainThreadMarker, NSNotification, NSNotificationCenter};
 
 /// Each window's row centre (points from its top), by NSWindow address.
@@ -42,6 +48,9 @@ fn set(window: &tauri::WebviewWindow, visible: bool, center: Option<f64>) {
     let Ok(ptr) = window.ns_window() else { return };
     // SAFETY: tao's NSWindow, alive as long as `window`; on the main thread.
     let Some(ns) = (unsafe { (ptr as *const NSWindow).as_ref() }) else { return };
+    if fullscreen(ns) {
+        return;
+    }
     for kind in [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton] {
         if let Some(button) = ns.standardWindowButton(kind) {
             button.setHidden(!visible);
@@ -51,6 +60,11 @@ fn set(window: &tauri::WebviewWindow, visible: bool, center: Option<f64>) {
     CENTRES.lock().unwrap().get_or_insert_with(HashMap::new).insert(key(ns), center);
     observe(ns);
     place(ns);
+}
+
+/// In native fullscreen, where AppKit shows and places the buttons itself.
+fn fullscreen(ns: &NSWindow) -> bool {
+    ns.styleMask().contains(NSWindowStyleMask::FullScreen)
 }
 
 fn key(ns: &NSWindow) -> usize {
@@ -101,7 +115,11 @@ fn observe(ns: &NSWindow) {
 /// container's bottom (the view isn't flipped), so the container's height
 /// sets how far down they sit — centre = height − origin.y − button/2. Only
 /// what differs is set, so the frame change this posts settles at once.
+/// Never in fullscreen: the frame changes AppKit posts there are its own.
 fn place(ns: &NSWindow) {
+    if fullscreen(ns) {
+        return;
+    }
     let Some(center) = CENTRES.lock().unwrap().as_ref().and_then(|m| m.get(&key(ns)).copied()) else { return };
     let Some((buttons, container)) = parts(ns) else { return };
     let close = buttons[0].frame();

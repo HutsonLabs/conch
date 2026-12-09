@@ -53,6 +53,7 @@ import { terminalLook } from "./agentIcons.js";
 import { labelledTitle } from "./tabLabel.js";
 import { isIpad } from "./platform.js";
 import { onAnchorChange } from "./anchors.js";
+import { cornerClear } from "./topbar.js";
 
 // An iPad window at least this many points wide shows every panel; a
 // narrower one (portrait, Split View, Slide Over, a narrow Stage Manager
@@ -1021,9 +1022,13 @@ export const relayoutPanels = () => enabled && placeEngines();
 // The text never comes nearer a panel's edge than --panel-inset — on a lone
 // panel's left (flush to the window), never nearer the window than --sb-gap
 // plus half --panel-inset either (GNOME's 8px --chrome-x becomes 12px), where
-// it sat while that panel kept the gap outside it. With both
-// bars hidden there's nothing in the corner to collide with: the traffic
-// lights go out with the bar (topbar.js) and the toggle group fades.
+// it sat while that panel kept the gap outside it. With both bars hidden the
+// toggle group fades; the window's controls stay (windowControlsKeep, the
+// default), so the corner panels' tab rows clear them — the top-left's starts
+// where the closed toggle would, the top-right's ends before GNOME's right
+// controls — forced in where one tab would hide the row (topbar.js
+// cornerClear). Switched off, the controls go with the bar and nothing in
+// the corner needs clearing.
 
 /// The chrome's metrics, in px, as index.html resolves them (a hidden probe
 /// carries the variables, so UI scale and the platform classes apply).
@@ -1037,7 +1042,7 @@ function chromeMetrics() {
   }
   const s = getComputedStyle(probe);
   return { x: parseFloat(s.paddingLeft), row: parseFloat(s.paddingTop), gap: parseFloat(s.paddingRight),
-    inset: parseFloat(s.paddingBottom) };
+    inset: parseFloat(s.paddingBottom), clearL: parseFloat(s.marginLeft) || 0, clearR: parseFloat(s.marginRight) || 0 };
 }
 
 /// The first line of the editor's header row: half its content box.
@@ -1076,7 +1081,6 @@ const stackData = (k) => parseFloat(document.getElementById("terminal-stack")?.d
 /// `edPad`), and the frame's own tab row (`head`, CSS variables).
 function edgeLayout(fr, base, m, state) {
   const f = fr.el.getBoundingClientRect();
-  const b = fr.body.getBoundingClientRect();
   const near = (a, c) => Math.abs(a - c) < 1;
   const outer = { l: near(f.left, base.left), r: near(f.right, base.right), t: near(f.top, base.top), b: near(f.bottom, base.bottom) };
   // How far the pane area's outer edges sit in from the window (or the
@@ -1085,13 +1089,19 @@ function edgeLayout(fr, base, m, state) {
   const off = state.lone ? 0 : m.gap;
   // A flush side keeps the panels' well spacing.
   const ref = state.lone ? m.gap : 0;
-  const body = { l: b.left - f.left, t: b.top - f.top, r: f.right - b.right, b: f.bottom - b.bottom };
   const toWindowL = outer.l && !state.sidebar;
   const toWindowT = outer.t && !state.bar;
   // Where the text starts, from the frame's edge, on a side at the window.
   const atX = Math.max(m.inset, m.x - off);
   const atL = state.lone ? Math.max(m.gap + m.inset / 2, m.inset, m.x) : atX;
   const row = m.row - off; // the chrome row's centre, from the frame's top
+  // Window controls kept in the corner: the tab row goes beside them, shown
+  // even with one tab — before the body is measured, which it moves.
+  const corner = cornerClear({ top: toWindowT, left: toWindowL, right: outer.r, clearL: m.clearL, clearR: m.clearR,
+    x: m.x, off, atL: toWindowL ? atL : null, atR: outer.r ? atX : null });
+  fr.el.toggleAttribute("data-head-force", corner.force);
+  const b = fr.body.getBoundingClientRect();
+  const body = { l: b.left - f.left, t: b.top - f.top, r: f.right - b.right, b: f.bottom - b.bottom };
   const headHidden = fr.head.offsetHeight === 0;
 
   const term = { l: 10, t: 0, r: 10, b: 8 };
@@ -1102,7 +1112,7 @@ function edgeLayout(fr, base, m, state) {
     if (toWindowL) {
       term.l = atL - body.l;
       edPad.l = atL - body.l;
-      head.l = atL;
+      head.l = corner.l;
     }
   }
   if (outer.r) {
@@ -1110,7 +1120,7 @@ function edgeLayout(fr, base, m, state) {
     term.r = Math.max(0, atX - stackData("scrollW") - body.r);
     ed.r = ref;
     edPad.r = atX - body.r - ref;
-    head.r = atX;
+    head.r = corner.r;
   }
   if (outer.b) {
     term.b += ref;
@@ -1161,7 +1171,11 @@ function placeEngines() {
     fr.el.style.setProperty("--ph-row", v(L.head.row));
     fr.el.toggleAttribute("data-edge-t", L.head.row != null);
   }
-  for (const p of allPanels()) if (p.frame && !visible.includes(p)) p.frame.el.removeAttribute("data-edge-t");
+  for (const p of allPanels())
+    if (p.frame && !visible.includes(p)) {
+      p.frame.el.removeAttribute("data-edge-t");
+      p.frame.el.removeAttribute("data-head-force");
+    }
   // Shells sit inset from the well's edges, as they did in their own pane;
   // the editor runs edge to edge (its gutters are its margin). Both keep
   // the outer panels' alignment (edgeLayout).

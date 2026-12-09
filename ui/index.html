@@ -718,8 +718,21 @@
       html { --chrome-x: var(--wc-pad); }
       html.web, html.fullscreen { --chrome-x: 0.75rem; }
       html.csd { --chrome-x: 0.5rem; }
+      /* --wc-clear-l / -r: where window controls kept out with both bars
+         hidden (body[data-wc-keep="on"], Settings ▸ Layout; topbar.js) end,
+         in from the window's left / right — the closed toggle's spot right of
+         the traffic lights on macOS, past GNOME's left or right controls off
+         it — so the corner panels' tab rows start (end) there (panels.js
+         edgeLayout, which reads them as the probe's margins). 0 with nothing
+         kept: switched off, a browser, a fullscreen window. */
+      html { --wc-clear-l: 0px; --wc-clear-r: 0px; }
+      html.mac body[data-wc-keep="on"] { --wc-clear-l: calc(var(--wc-pad) + 63px); }
+      html.csd body[data-wc-keep="on"] { --wc-clear-l: calc(0.5rem + var(--wcl-w, 0px));
+        --wc-clear-r: calc(var(--wc-pad) + var(--wcr-w, 0px)); }
+      :is(html.web, html.fullscreen) body { --wc-clear-l: 0px !important; --wc-clear-r: 0px !important; }
       #chrome-probe { position: fixed; top: 0; left: 0; width: 0; height: 0; visibility: hidden;
-        pointer-events: none; padding: var(--sb-row) var(--sb-gap) var(--panel-inset) var(--chrome-x); }
+        pointer-events: none; padding: var(--sb-row) var(--sb-gap) var(--panel-inset) var(--chrome-x);
+        margin: 0 var(--wc-clear-r) 0 var(--wc-clear-l); }
       /* The slide is for an open, close or peek someone asked for (tree.js
          adds html.sb-anim around one) — never the first layout at launch, nor
          a gutter drag, where the edge follows the pointer. */
@@ -734,11 +747,12 @@
 
       /* The top bar, unpinned (Settings ▸ Appearance ▸ Layout; topbar.js):
          the panels take the window's top and the bar — crumbs, bell,
-         settings, and the window's controls — waits off screen until
+         settings — waits off screen until
          the pointer reaches the window's top 10px, then drops in over the
          content and leaves again once the pointer does. The sidebar's
          toggle group goes with it while the sidebar is shut; open (or
-         peeking), the sidebar's top row keeps its own. */
+         peeking), the sidebar's top row keeps its own. The window's controls
+         stay (windowControlsKeep) or, switched off, go with the bar too. */
       html:not(.mobile) body[data-topbar="auto"] #panes { top: var(--sb-gap); }
       html:not(.mobile) body[data-topbar="auto"] #titlebar { z-index: 3; opacity: 0;
         translate: 0 -0.75rem; pointer-events: none; }
@@ -760,9 +774,21 @@
         left: calc(-1 * var(--sb-gap)); right: calc(-1 * var(--sb-gap));
         pointer-events: none;
         box-shadow: inset 0 1px 0 var(--glass-rim), inset 0 -1px 0 var(--glass-edge); }
-      html:not(.mobile) body[data-topbar="auto"]:not([data-tb-show]):not([data-files="on"]):not([data-peek])
-        :is(#sb-lead, #win-controls-left) { opacity: 0; pointer-events: none; }
+      html:not(.mobile) body[data-topbar="auto"]:not([data-tb-show]):not([data-files="on"]):not([data-peek]) #sb-lead,
+      html:not(.mobile) body[data-topbar="auto"][data-wc-keep="off"]:not([data-tb-show]):not([data-files="on"]):not([data-peek])
+        #win-controls-left { opacity: 0; pointer-events: none; }
       html:not(.mobile) #win-controls-left { transition: opacity 0.18s ease; }
+      /* The window's own controls stay out (windowControlsKeep, the default):
+         GNOME's right-hand ones are lifted out of the bar (titlebar.js) and
+         fixed where the pinned bar ends them — --wc-pad in, centred on
+         --sb-row — the bar keeping their width clear (--wcr-w); the left
+         ones above hold their corner. Switched off, both go with the bar. */
+      html.csd:not(.mobile) #win-controls { position: fixed; z-index: 7; right: var(--wc-pad);
+        top: calc(var(--sb-row) - 0.75rem); height: 1.5rem; margin: 0;
+        transition: opacity 0.18s ease, translate 0.18s ease; }
+      html.csd:not(.mobile) #titlebar { padding-right: calc(var(--wc-pad) - var(--sb-gap) + var(--wcr-w, 0px)); }
+      html:not(.mobile) body[data-topbar="auto"][data-wc-keep="off"]:not([data-tb-show]) #win-controls {
+        opacity: 0; translate: 0 -0.75rem; pointer-events: none; }
       /* What the bar carries, each switchable on its own. */
       body[data-tb-crumbs="off"] #session-status,
       body[data-tb-bell="off"] #notify-btn,
@@ -792,6 +818,10 @@
          the row back. */
       html:not(.mobile) body[data-tabs-single="hide"].solo-tab .pane-header.panel-header { display: none; }
       html:not(.mobile) body[data-tabs-single="hide"].solo-tab .panel > .panel-body { margin-top: var(--panel-inset); }
+      /* …unless it's what keeps the content clear of window controls kept in
+         the corner (panels.js edgeLayout, data-head-force). */
+      html:not(.mobile) body[data-tabs-single="hide"].solo-tab .panel[data-head-force] > .pane-header.panel-header { display: flex; }
+      html:not(.mobile) body[data-tabs-single="hide"].solo-tab .panel[data-head-force] > .panel-body { margin-top: 0.5rem; }
 
       /* Our own minimize / maximize / close, for the window we build
          undecorated off macOS (create_main_window). Hidden everywhere else:

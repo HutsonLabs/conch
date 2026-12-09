@@ -200,7 +200,9 @@ export const SECTIONS = [
       // edge to peek from.
       { title: "Layout", fields: [
         { key: "topbarPinned", type: "toggle", label: "Pin the top bar", desktop: true,
-          hint: "Off, the bar and the window's controls stay hidden until you point at the window's top edge." },
+          hint: "Off, the bar stays hidden until you point at the window's top edge." },
+        { key: "windowControlsKeep", type: "toggle", label: "Show window controls when top bar and sidebar are hidden", desktop: true,
+          hint: "On, they stay where the pinned top bar has them. Off, they hide with the bar." },
         { key: "sidebarPinned", type: "toggle", label: "Pin the sidebar", desktop: true,
           hint: "Open at launch. ⌘B pins and unpins it too." },
         { key: "sidebarPeek", type: "toggle", label: "Peek the sidebar from the left edge", desktop: true,

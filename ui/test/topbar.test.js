@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { revealAction, unpinHolds, layoutAttrs, pinButton, lightsFor, LIGHTS_ROW, EDGE } from "../src/topbar.js";
+import { revealAction, unpinHolds, layoutAttrs, pinButton, lightsFor, cornerClear, LIGHTS_ROW, EDGE } from "../src/topbar.js";
 
 test("the window's top edge brings the bar in; it stays while the pointer is on it", () => {
   const base = { overKeep: false, barBottom: 56 };
@@ -29,12 +29,15 @@ test("unpinned under the pointer, the bar goes at once and the top edge can't br
 
 test("the layout settings paint as body attributes", () => {
   expect(layoutAttrs({ topbarPinned: false, tabsHideSingle: true })).toEqual({
-    topbar: "auto", tbCrumbs: "on", tbBell: "on", tbTools: "on", tbLsp: "off", tabsSingle: "hide", sbPeek: "on",
+    topbar: "auto", tbCrumbs: "on", tbBell: "on", tbTools: "on", tbLsp: "off", tabsSingle: "hide", sbPeek: "on", wcKeep: "on",
   });
   expect(
     layoutAttrs({ topbarPinned: true, topbarCrumbs: false, topbarBell: false, topbarTools: false, tabsHideSingle: false, sidebarPeek: false }),
-  ).toEqual({ topbar: "pinned", tbCrumbs: "off", tbBell: "off", tbTools: "off", tbLsp: "off", tabsSingle: "show", sbPeek: "off" });
+  ).toEqual({ topbar: "pinned", tbCrumbs: "off", tbBell: "off", tbTools: "off", tbLsp: "off", tabsSingle: "show", sbPeek: "off", wcKeep: "on" });
   expect(layoutAttrs({ topbarLsp: true }).tbLsp).toBe("on");
+  // The window's controls stay out unless switched off; a missing key keeps them.
+  expect(layoutAttrs({ windowControlsKeep: false }).wcKeep).toBe("off");
+  expect(layoutAttrs({ windowControlsKeep: true }).wcKeep).toBe("on");
 });
 
 test("the language server status is off unless asked for: a missing key hides it", async () => {
@@ -69,4 +72,44 @@ test("the traffic lights' row grows with the UI scale, as --sb-row does", () => 
   expect(lightsFor({ scale: 150, barShown: false, sidebarOpen: true }).yCenter).toBe(39);
   expect(lightsFor({ scale: 80, barShown: true, sidebarOpen: true }).yCenter).toBeCloseTo(20.8);
   expect(lightsFor({ barShown: true, sidebarOpen: false }).yCenter).toBe(26);
+});
+
+test("kept (the default setting), the traffic lights stay on their row with both bars hidden", () => {
+  expect(lightsFor({ scale: 100, barShown: false, sidebarOpen: false, keep: true })).toEqual({ visible: true, yCenter: 26 });
+  expect(lightsFor({ scale: 125, barShown: false, sidebarOpen: false, keep: true })).toEqual({ visible: true, yCenter: 32.5 });
+  // Switched off: today's — out with the bars.
+  expect(lightsFor({ scale: 100, barShown: false, sidebarOpen: false, keep: false }).visible).toBe(false);
+  expect(lightsFor({ scale: 100, barShown: true, sidebarOpen: false, keep: false }).visible).toBe(true);
+  expect(lightsFor({ scale: 100, barShown: false, sidebarOpen: true, keep: false }).visible).toBe(true);
+});
+
+test("in native fullscreen the page leaves the traffic lights alone, whatever the setting", () => {
+  for (const keep of [true, false])
+    for (const barShown of [true, false])
+      for (const sidebarOpen of [true, false])
+        expect(lightsFor({ scale: 100, barShown, sidebarOpen, keep, fullscreen: true })).toBe(null);
+  expect(lightsFor({ scale: 100, barShown: true, sidebarOpen: false, fullscreen: false })).toEqual({ visible: true, yCenter: 26 });
+});
+
+test("kept controls with both bars hidden: the corner panels' tab rows clear them, forced in if hidden", () => {
+  // macOS: the lights from x = 20, the closed toggle's spot at 20 + 63 = 83; a
+  // lone panel (flush, off 0) whose row would start at 12.
+  const mac = { x: 20, clearL: 83, clearR: 0, off: 0, atL: 12, atR: 20 };
+  expect(cornerClear({ ...mac, top: true, left: true, right: true })).toEqual({ l: 83, r: 20, force: true });
+  // Several panels, the pane area 8px in: measured from the frame.
+  expect(cornerClear({ ...mac, off: 8, atL: 12, top: true, left: true, right: false })).toEqual({ l: 75, r: 20, force: true });
+  // The top bar showing (pinned or brought in), or the sidebar open: nothing to clear.
+  expect(cornerClear({ ...mac, top: false, left: true, right: true })).toEqual({ l: 12, r: 20, force: false });
+  expect(cornerClear({ ...mac, top: true, left: false, right: true })).toEqual({ l: 12, r: 20, force: false });
+  // Switched off (or fullscreen, a browser): no kept controls, today's layout.
+  expect(cornerClear({ ...mac, clearL: 0, top: true, left: true, right: true })).toEqual({ l: 12, r: 20, force: false });
+  // Linux: left controls 60px wide (+4) after the 8px edge; the right ones
+  // 84px (+4) in from 8px — both corners clear them.
+  const gnome = { x: 8, clearL: 8 + 64, clearR: 8 + 88, off: 8, atL: 8, atR: 8 };
+  expect(cornerClear({ ...gnome, top: true, left: true, right: false })).toEqual({ l: 64, r: 8, force: true });
+  expect(cornerClear({ ...gnome, top: true, left: false, right: true })).toEqual({ l: 8, r: 88, force: true });
+  // No controls on a side (the edge alone): nothing to clear there.
+  expect(cornerClear({ ...gnome, clearL: 8, clearR: 8, top: true, left: true, right: true })).toEqual({ l: 8, r: 8, force: false });
+  // A side not at the window's edge keeps its own inset (null: the CSS default).
+  expect(cornerClear({ ...gnome, atL: null, top: true, left: false, right: true })).toEqual({ l: null, r: 88, force: true });
 });

@@ -61,8 +61,12 @@ export const DEFAULTS = {
   // own shell.
   //
   // Pinned, the top bar holds its row above the panels; unpinned it drops in
-  // over them, and the window's controls with it.
+  // over them.
   topbarPinned: false,
+  // The window's controls (the macOS traffic lights, our own off macOS) stay
+  // where the pinned bar has them with the bar and the sidebar both hidden;
+  // off, they go with the bar.
+  windowControlsKeep: true,
   // Pinned, the sidebar is open at launch and ⌘B's last state is kept here;
   // unpinned it starts shut and peeks out from the left edge.
   sidebarPinned: false,
