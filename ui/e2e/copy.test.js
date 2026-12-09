@@ -47,6 +47,10 @@ async function boot({ refuse = false } = {}) {
   }, [fakeClipboard, refuse]);
   ui.page.setDefaultTimeout(5000);
   await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
+  // The xterm can be on the page before its first fit has told the shell a
+  // size (a slow CI runner shows it); ui.cell measures from that resize.
+  for (const end = Date.now() + 5000; !ui.backend.callsOf("pty_resize").length; await sleep(25))
+    if (Date.now() > end) throw new Error("the UI never sent a pty_resize");
   const [a] = ui.backend.callsOf("pty_spawn").map((x) => x.termId);
   ui.out = (s) => ui.backend.emit(`pty://output/${a}`, { gen: 1, bytes: enc(s) });
   ui.clipboard = () => ui.page.evaluate(() => navigator.clipboard.readText());
