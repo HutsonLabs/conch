@@ -90,7 +90,7 @@ const lines = (ui) => ui.page.evaluate(async () => {
       const cell = t._core._renderService.dimensions.css.cell;
       const sw = t.options.scrollback === 0 ? 0 : t.options.overviewRuler?.width || 14;
       const v = host.querySelector(".xterm-viewport");
-      o.term = { mid: box(s).top + cell.height / 2, left: box(s).left, right: box(host).right - sw,
+      o.term = { mid: box(s).top + cell.height / 2, cell: cell.height, left: box(s).left, right: box(host).right - sw,
         fits: box(s).left + t.cols * cell.width <= box(host).right - sw + 0.5 && v.scrollWidth <= v.clientWidth };
     }
     const ed = [...document.querySelectorAll("#panes .shown#editor-pane, #panes .ed-clone.shown")].find(inside);
@@ -358,13 +358,22 @@ describe.skipIf(!ready)("layout", () => {
     }
   }, T);
 
-  test("the outer panels' first line lines up with the window's controls, in every layout", async () => {
+  // Settings ▸ Layout's windowControlsKeep: on (the default) the lights stay
+  // on their row with both bars hidden and the corner panel's tab row clears
+  // them; off they go out with the bar and the content takes the corner.
+  // Wherever the bar or the sidebar shows, the two are the same.
+  for (const keep of [true, false])
+  test(`the outer panels' first line lines up with the window's controls, in every layout (controls ${keep ? "kept" : "off"})`, async () => {
     const ui = await boot({ fresh: true, init: MAC });
     try {
       const p = ui.page;
+      if (!keep) await ui.setting({ windowControlsKeep: false });
+      expect(await ui.attr("data-wc-keep")).toBe(keep ? "on" : "off");
       const W = await p.evaluate(() => innerWidth);
       const ROW = 26; // the traffic lights' centre (lib.rs), --sb-row
       const PAD = 20; // their left edge, --wc-pad
+      const CLEAR = PAD + 63; // past them, where the closed toggle sits: --wc-clear-l
+      const LIGHTS_BOTTOM = ROW + 6; // 12px circles
       const GAP = 8; // the split's wells, --sb-gap; a shell's text sits 10px in
       const settle = () => sleep(450);
       const cellH = () => p.evaluate(() => +document.getElementById("terminal-stack").dataset.cellH);
@@ -374,22 +383,36 @@ describe.skipIf(!ready)("layout", () => {
       await p.waitForFunction(() => +document.getElementById("terminal-stack").dataset.cellH > 0);
       await settle();
 
-      // Both hidden (a new install): the first row on the lights' row, the
-      // text from their left edge, the right margin its mirror. The lights
-      // go out with the bar here, so nothing sits over the text.
+      // Both hidden (a new install), one tab. Kept, the lights stay on
+      // their row, so the tab row is forced in beside them — centred on that
+      // row, from the closed toggle's spot — and the text starts below them,
+      // from their left edge. Off, they go out with the bar, nothing sits
+      // over the text: the first row on the lights' row. Either way the
+      // right margin mirrors the left.
+      const corner = (one) => {
+        if (keep) {
+          expect(one.head).toBeDefined();
+          expectNear(one.head.mid, ROW);
+          expectNear(one.head.left, CLEAR);
+          expect(one.term.mid - one.term.cell / 2).toBeGreaterThanOrEqual(LIGHTS_BOTTOM);
+        } else {
+          expect(one.head).toBeUndefined();
+          expectNear(one.term.mid, ROW);
+        }
+      };
       let [one] = await lines(ui);
-      expectNear(one.term.mid, ROW);
+      corner(one);
       expectNear(one.term.left, PAD);
       expectNear(W - one.term.right, PAD);
       expect(one.term.fits).toBe(true);
 
-      // A bigger font: still centred, and re-fitted.
+      // A bigger font: still placed, and re-fitted.
       const was = await cellH();
       await ui.setting({ termFontSize: 18 });
       await p.waitForFunction((h) => +document.getElementById("terminal-stack").dataset.cellH > h, was);
       await settle();
       [one] = await lines(ui);
-      expectNear(one.term.mid, ROW);
+      corner(one);
       expect(one.term.fits).toBe(true);
       await ui.setting({ termFontSize: 13 });
       await p.waitForFunction((h) => +document.getElementById("terminal-stack").dataset.cellH === h, was);
@@ -444,12 +467,21 @@ describe.skipIf(!ready)("layout", () => {
       await p.waitForFunction(() => !document.body.hasAttribute("data-tb-show"));
       await settle();
       [one] = await lines(ui);
-      expectNear(one.ed.mid, ROW);
+      if (keep) {
+        // The editor's tab row forced in beside the lights, its header below.
+        expectNear(one.head.mid, ROW);
+        expectNear(one.head.left, CLEAR);
+        expect(one.ed.mid).toBeGreaterThan(LIGHTS_BOTTOM);
+      } else {
+        expect(one.head).toBeUndefined();
+        expectNear(one.ed.mid, ROW);
+      }
       expectNear(one.ed.left, PAD);
 
       // Two panels, both bars hidden: their tab rows on the lights' row,
-      // the first panel's row from the lights' left edge, the second's
-      // ending at the mirror; between them, the split's own spacing.
+      // the first panel's row from the lights' left edge (past them, kept),
+      // the second's ending at the mirror; between them, the split's own
+      // spacing.
       await p.keyboard.press("Meta+Shift+KeyT");
       await p.waitForFunction(() => document.querySelectorAll(".panel:not([hidden])").length === 2);
       await p.click(".panel[data-i='0'] .pane-tab[data-tab^='editor:']");
@@ -457,7 +489,7 @@ describe.skipIf(!ready)("layout", () => {
       let [a, b] = await lines(ui);
       expectNear(a.head.mid, ROW);
       expectNear(b.head.mid, ROW);
-      expectNear(a.head.left, PAD);
+      expectNear(a.head.left, keep ? CLEAR : PAD);
       expectNear(W - b.head.right, PAD);
       expectNear(a.ed.left, PAD);
       expectNear(b.term.left, b.frame.left + 10);
@@ -491,7 +523,8 @@ describe.skipIf(!ready)("layout", () => {
     }
   }, T);
 
-  test("on macOS the top bar grows with the UI scale: its row, the wells' gap above, and the lights follow", async () => {
+  for (const keep of [true, false])
+  test(`on macOS the top bar grows with the UI scale: its row, the wells' gap above, and the lights follow (controls ${keep ? "kept" : "off"})`, async () => {
     // The design site's stand-in lights (design/routes.ts DEVICE_POST), put
     // on the page as the design does, so the mockup's are checked with the
     // app's.
@@ -525,6 +558,7 @@ describe.skipIf(!ready)("layout", () => {
         out.bar = document.getElementById("titlebar").getBoundingClientRect().height;
         return out;
       });
+      if (!keep) await ui.setting({ windowControlsKeep: false });
       await ui.setting({ topbarPinned: true, sidebarPinned: true });
       await settle();
       const at100 = await wells();
@@ -565,21 +599,35 @@ describe.skipIf(!ready)("layout", () => {
         const [one] = await lines(ui);
         expectNear(one.term.mid, ROW);
 
-        // Nothing at the top-left: they go…
+        // Nothing else at the top-left. Kept, they stay on the row, the
+        // panel's tab row beside them (on it, past the closed toggle's spot)
+        // and its text below; off, they go and the text takes the row…
         await ui.setting({ sidebarPinned: false });
         await settle();
-        expect(await ui.attr("data-lights")).toBe("off");
-        expect((await standIn()).shown).toBe(false);
+        const alone = keep ? "on" : "off";
+        expect(await ui.attr("data-lights")).toBe(alone);
+        li = await standIn();
+        expect(li.shown).toBe(keep);
         const [solo] = await lines(ui);
-        expectNear(solo.term.mid, ROW);
-        // …and come back with the bar brought in by the pointer.
+        if (keep) {
+          expectNear(li.mid, ROW, 0.5);
+          expectNear(li.left, 20, 0.5);
+          expectNear(solo.head.mid, ROW);
+          expectNear(solo.head.left, 20 + 63);
+          expect(solo.term.mid - solo.term.cell / 2).toBeGreaterThanOrEqual(ROW + 6);
+        } else {
+          expect(solo.head).toBeUndefined();
+          expectNear(solo.term.mid, ROW);
+        }
+        // …on with the bar brought in by the pointer, and as they were once
+        // it leaves.
         await p.mouse.move(700, 4);
         await p.waitForSelector("body[data-tb-show]");
         expect(await ui.attr("data-lights")).toBe("on");
         expect((await standIn()).shown).toBe(true);
         await p.mouse.move(700, 500);
         await p.waitForFunction(() => !document.body.hasAttribute("data-tb-show"));
-        expect(await ui.attr("data-lights")).toBe("off");
+        expect(await ui.attr("data-lights")).toBe(alone);
       }
       if (process.env.SHOTS) {
         await ui.setting({ topbarPinned: true, sidebarPinned: true });

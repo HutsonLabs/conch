@@ -1430,6 +1430,10 @@ export function initPanels() {
   };
   resizeObserver = new ResizeObserver(() => placeEngines());
   new ResizeObserver(relayout).observe(gridEl);
+  // Window controls kept in the corner or not (windowControlsKeep, topbar.js
+  // paints body[data-wc-keep]) moves no box, so no observer above sees it:
+  // the corner panels' tab rows clear the controls, or stop, at once.
+  new MutationObserver(() => enabled && placeEngines()).observe(document.body, { attributes: true, attributeFilter: ["data-wc-keep"] });
   // A narrow iPad window shows one panel, a wide one all of them.
   if (isIpad) window.addEventListener("resize", relayout);
   onAnchorChange(followWorkspace);
