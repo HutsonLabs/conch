@@ -2344,13 +2344,17 @@
       .secure-badge::before { content: ""; width: 0.6875rem; height: 0.6875rem; background: currentColor;
         -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 13a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2zm3-2V7a4 4 0 1 1 8 0v4'/%3E%3C/svg%3E") center / contain no-repeat; }
       .secure-badge[hidden] { display: none; }
-      .xterm { height: 100%; }
-      /* Horizontal breathing room around a panel's shell. On .xterm itself,
-         not its host: FitAddon subtracts the .xterm element's padding when it
-         counts columns, so the last column is never clipped. Desktop only —
-         a phone can't spare the columns. */
+      /* border-box: the padding below sits inside the 100%, so a padded
+         .xterm never overflows its host. */
+      .xterm { height: 100%; box-sizing: border-box; }
+      /* Breathing room around a panel's shell — the sides and the top. On
+         .xterm itself, not its host: FitAddon subtracts the .xterm element's
+         padding when it counts columns and rows, so the last column and the
+         bottom row are never clipped. Desktop only — a phone can't spare the
+         cells. */
       html:not(.mobile) { --term-pad-x: 1.5rem; }
-      html:not(.mobile) .term-shell .xterm { padding-inline: var(--term-pad-x); }
+      html:not(.mobile) .term-shell .xterm {
+        padding-inline: var(--term-pad-x); padding-top: var(--term-pad-x); }
       /* Hint mode (⌘⇧J — termHintsUi.js): a tint over each target and a
          label on its first cell, laid on the cell grid above the renderer
          (WebGL or DOM alike). The typed part of a label dims as it's typed. */
