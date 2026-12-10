@@ -96,8 +96,9 @@ async function reconnectAll(conn) {
     // The chip and its menu carry the why; this only says the reconnect
     // didn't land (yet). A "remote:" key: the answer to ⌘⇧R, not one of the
     // outage's symptoms the bell keeps quietly (remoteUi.js covers).
+    // onScreen: the chip shows it already, so Minimal notifications drops it.
     if (session.state === "disconnected") {
-      notify({ cat: "error", key: `remote:reconnect:${connLabel(conn)}`, text: `Couldn't reconnect — ${connLabel(conn)}` });
+      notify({ cat: "error", key: `remote:reconnect:${connLabel(conn)}`, onScreen: true, text: `Couldn't reconnect — ${connLabel(conn)}` });
     }
     else toast(`${session.restarted ? "Restarting server" : "Reconnecting"} — ${connLabel(conn)}…`);
   } else if (failed.length) toast(`Reconnect incomplete — ${failed.join(", ")}`, "err");

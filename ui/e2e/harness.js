@@ -134,7 +134,9 @@ function fakeBackend() {
 /// answered by the routes below. `fresh` leaves a new install's minimal
 /// layout (an unpinned top bar and sidebar, no tab row for one tab); without
 /// it the page starts as an install from before those settings did — bar
-/// and sidebar pinned — which is the chrome every other suite drives.
+/// and sidebar pinned — which is the chrome every other suite drives — and
+/// with Minimal notifications off, so every toast a suite waits on (the
+/// confirmations and progress lines included) still pops up.
 export async function openUi(pw, setup, init, { device = null, query = "", origin = ORIGIN, fresh = false } = {}) {
   const browser = await pw.chromium.launch({ executablePath: browserPath(), headless: true });
   const page = await browser.newPage(device ?? { viewport: { width: 1400, height: 900 } });
@@ -147,7 +149,8 @@ export async function openUi(pw, setup, init, { device = null, query = "", origi
       try {
         const blob = JSON.parse(localStorage.getItem(key) || "{}");
         if (blob.settings?.topbarPinned !== undefined) return;
-        blob.settings = { ...(blob.settings || {}), topbarPinned: true, sidebarPinned: true, tabsHideSingle: false };
+        blob.settings = { ...(blob.settings || {}), topbarPinned: true, sidebarPinned: true, tabsHideSingle: false,
+          "notify.minimal": false };
         localStorage.setItem(key, JSON.stringify(blob));
       } catch {
         // no storage: the page starts as a new install

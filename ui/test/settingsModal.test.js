@@ -499,11 +499,13 @@ test("an install whose stored settings still switch the old experiments on opens
       type(q);
       expect([q, shownTabs().map((t) => t.id)]).toEqual([q, []]);
     }
-    // The top bar's own bell switch (Appearance ▸ Layout) is the one match.
-    for (const q of ["notification", "bell"]) {
-      type(q);
-      expect([q, shownTabs().map((t) => t.id)]).toEqual([q, ["set-tab-appearance"]]);
-    }
+    // The top bar's own bell switch (Appearance ▸ Layout) is the one match
+    // for "bell"; "notification" also finds Settings ▸ Notifications'
+    // Minimal notifications switch — the app's own, not the old experiment.
+    type("bell");
+    expect(shownTabs().map((t) => t.id)).toEqual(["set-tab-appearance"]);
+    type("notification");
+    expect(shownTabs().map((t) => t.id)).toEqual(["set-tab-appearance", "set-tab-notifications"]);
   });
 });
 

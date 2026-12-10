@@ -280,7 +280,8 @@ function onTimeout(key, p) {
   }
   wedged.set(key, notice.text);
   incidentsChanged();
-  notify({ cat: "error", key: `remote:wedged:${key}`, ms: 4000, action: showDetails,
+  // onScreen: "Not answering" is on the chip (Minimal notifications drops it).
+  notify({ cat: "error", key: `remote:wedged:${key}`, ms: 4000, action: showDetails, onScreen: true,
     text: `term.hut's server on ${hostName(conn)} isn't answering — click for details` });
 }
 
@@ -301,7 +302,8 @@ function onChange(key, entry) {
   if (card === "new") {
     const host = hostName(connFromKey(key));
     announce(incidentFor(key)?.headline ?? `Lost connection to ${host}`, true);
-    notify({ cat: "error", key: `remote:lost:${key}`, ms: 4000, action: showDetails,
+    // onScreen: the chip shows the outage (Minimal notifications drops it).
+    notify({ cat: "error", key: `remote:lost:${key}`, ms: 4000, action: showDetails, onScreen: true,
       text: `Lost connection to ${host} — click for details` });
   }
   if (changed) incidentsChanged();

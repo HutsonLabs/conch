@@ -268,6 +268,11 @@ export const DEFAULTS = {
   // whatever these say. Info always may. Connection notes — a request that
   // timed out, a server that restarted — are bell-only by default: the
   // titlebar chip already shows the link, and losing it is an error.
+  // Minimal notifications, over all of them: only what needs fixing (an
+  // error, or a message with a button to act on) is said at all — no
+  // confirmations, no progress, nothing the app already shows on screen
+  // (notifyLog.js worthNotifying). Off, everything goes to the bell.
+  "notify.minimal": true,
   "notify.error": true,
   "notify.done": true,
   "notify.connection": false,

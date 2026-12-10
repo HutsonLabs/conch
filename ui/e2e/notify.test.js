@@ -34,6 +34,25 @@ async function boot() {
 }
 
 describe.skipIf(!ready)("notifications", () => {
+  test("Minimal notifications: a confirmation says nothing, an error still pops up and stays", async () => {
+    const ui = await boot();
+    try {
+      // harness.js starts suites with it off; a new install has it on.
+      await ui.page.evaluate(async () => (await import("/src/settings.js")).setSettings({ "notify.minimal": true }));
+      await ui.toast("Pushed main", "ok");
+      await ui.toast("Reconnecting…", "info");
+      expect(await ui.page.$$eval("#toasts .toast", (els) => els.length)).toBe(0);
+      expect(await ui.badge()).toBe("");
+      await ui.toast("Push failed", "err");
+      expect(await ui.page.$$eval("#toasts .toast", (els) => els.map((e) => e.textContent))).toEqual(["Push failed"]);
+      expect(await ui.badge()).toBe("1");
+      await ui.page.click("#notify-btn");
+      expect(await ui.items()).toEqual(["Push failed"]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("a toast drops in under the titlebar, leaves, and stays in the bell", async () => {
     const ui = await boot();
     try {

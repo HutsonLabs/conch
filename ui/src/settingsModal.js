@@ -432,9 +432,13 @@ export const SECTIONS = [
     title: "Notifications",
     icon: ICONS.notifications,
     blurb:
-      "Which messages pop up under the bell. Every one is kept in the bell either way, " +
-      "and the bell's Do not disturb holds all popups whatever these say.",
+      "Which messages you hear about, and which pop up under the bell. The bell keeps " +
+      "every one it gets, and its Do not disturb holds all popups whatever these say.",
     groups: [
+      { title: "Messages", fields: [
+        { key: "notify.minimal", type: "toggle", label: "Minimal notifications",
+          hint: "Only things that need fixing. No confirmations, and no status the app already shows." },
+      ] },
       { title: "Pop up", fields: [
         { key: "notify.error", type: "toggle", label: "Errors",
           hint: "Something failed: a save, a push, a lost connection." },

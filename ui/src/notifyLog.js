@@ -4,6 +4,11 @@
 // another pane is still there to read. No DOM, no storage: toast.js feeds
 // it (notify), notifyUi.js paints it, ui/test/notifyLog.test.js pins it.
 //
+// Not every message gets here. With Settings ▸ Notifications ▸ Minimal
+// notifications on (the default), only what needs fixing is kept — see
+// worthNotifying below; confirmations and progress are said to a screen
+// reader and nothing more.
+//
 // Session-only on purpose. A toast reports something about the app as it is
 // now ("Pushed main", "Connection lost"); after a relaunch it would describe
 // a state that no longer exists.
@@ -15,6 +20,23 @@ export const LOG_MAX = 50;
 /// A fresh log: entries newest first, and the ones not yet seen.
 export function emptyLog() {
   return { entries: [], nextId: 1 };
+}
+
+/// Minimal notifications (Settings ▸ Notifications, `notify.minimal`): is
+/// this something the user has to act on? Errors are, and so is anything
+/// carrying a labelled action (`{ label, run }` — Discard, Retry: a call to
+/// action). A confirmation ("Pushed main") or a progress line
+/// ("Reconnecting…") isn't. Nor is an error the app already shows on
+/// screen: a connection note (`cat` "connection"), a notify marked
+/// `onScreen` (a remote workspace lost or not answering — the titlebar chip
+/// says so), or one `covered` by an open incident (remoteUi.js). Ports
+/// stay: they only ever speak when Settings ▸ Notifications ▸ Ports was
+/// switched on to hear them.
+export function worthNotifying({ cat, kind, action = null, onScreen = false, covered = false } = {}) {
+  if (cat === "connection" || onScreen || covered) return false;
+  if (cat === "ports") return true;
+  if (kind === "err") return true;
+  return !!(action && typeof action === "object" && action.label && typeof action.run === "function");
 }
 
 /// Record a message. One about the same thing as an entry already in the

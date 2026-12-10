@@ -5,16 +5,18 @@
 // the menu reads them. Each entry can be copied or dismissed, an entry whose
 // toast was a button (a copy the browser refused) still runs it on a click,
 // and Do not disturb sends messages here without the popup. Settings ▸
-// Notifications says which categories pop up at all (popupAllowed).
+// Notifications says which categories pop up at all (popupAllowed), and
+// its Minimal notifications switch (on by default) keeps out of the bell
+// whatever doesn't need fixing (notifyAllowed).
 //
 // ⌘⇧B opens and closes the menu, ⌘⇧X dismisses everything (keys.js); in the
 // menu ↑/↓ move between entries and ⌫ dismisses the one in focus.
 import {
   notifyLog, setNotifyLog, onNotifyLog, notifyQuiet, setNotifyQuiet, setNotifyShownElsewhere, dropToasts,
-  setNotifyPopups,
+  setNotifyPopups, setNotifyFilter,
 } from "./toast.js";
 import { getSetting } from "./settings.js";
-import { ageLabel, badgeOf, clearAll, dismiss, markAllRead } from "./notifyLog.js";
+import { ageLabel, badgeOf, clearAll, dismiss, markAllRead, worthNotifying } from "./notifyLog.js";
 import { div, el } from "./dom.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import { copyText } from "./clipboard.js";
@@ -231,8 +233,16 @@ export function popupAllowed(cat) {
   return on === undefined ? true : !!on;
 }
 
+/// Whether a notification is said at all (Settings ▸ Notifications ▸
+/// Minimal notifications): with it on, only what needs fixing
+/// (notifyLog.js worthNotifying); with it off, everything.
+export function notifyAllowed(n) {
+  return getSetting("notify.minimal") === false || worthNotifying(n);
+}
+
 export function initNotifications() {
   setNotifyPopups(popupAllowed);
+  setNotifyFilter(notifyAllowed);
   const btn = bellBtn();
   const menu = menuEl();
   if (!btn || !menu) return;

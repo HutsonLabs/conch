@@ -7,11 +7,15 @@
 // errors report themselves without stopping the world, and the questions that
 // genuinely deserve a stop get a real dialog reusing the .modal CSS.
 //
-// Every notification goes through notify(): one line under the titlebar's
-// bell that leaves on its own, and an entry in the bell's log (notifyUi.js)
-// that stays until it's dismissed. The popup is the part that gets rationed —
-// Do not disturb, a category switched off in Settings ▸ Notifications, a
-// burst in one category — and whatever is rationed out is still in the bell.
+// Every notification goes through notify(). First the filter
+// (setNotifyFilter — Settings ▸ Notifications ▸ Minimal notifications, on by
+// default) decides whether it's worth saying at all: what doesn't pass is
+// only said to a screen reader — no popup, no entry in the bell. What passes
+// is one line under the titlebar's bell that leaves on its own, and an entry
+// in the bell's log (notifyUi.js) that stays until it's dismissed. The popup
+// is the part that gets rationed — Do not disturb, a category switched off
+// in Settings ▸ Notifications, a burst in one category — and whatever is
+// rationed out is still in the bell.
 //
 // The git commit box keeps its own inline toast (tree.js commitToast) — that
 // one is deliberately anchored under the message field, next to the button
@@ -55,6 +59,9 @@ let popupOk = () => true;
 // Whether a notification is already explained elsewhere (a remote
 // workspace's open incident, remoteUi.js): the bell only.
 let covered = () => false;
+// Whether a notification is worth recording at all (Minimal notifications,
+// notifyUi.js): `({ cat, key, kind, text, ws, action, onScreen, covered })`.
+let keep = () => true;
 // The visible popups, by key, and when each category last put one up.
 const shown = new Map();
 const lastPopup = new Map();
@@ -95,6 +102,14 @@ export function setNotifyCovered(fn) {
   covered = typeof fn === "function" ? fn : () => false;
 }
 
+/// Install the check that decides whether a notification is said at all —
+/// popup and bell entry both: `({ cat, key, kind, text, ws, action,
+/// onScreen, covered }) => bool`. What it turns away is announced to a
+/// screen reader only.
+export function setNotifyFilter(fn) {
+  keep = typeof fn === "function" ? fn : () => true;
+}
+
 function toastHost() {
   if (host) return host;
   host = document.createElement("div");
@@ -116,16 +131,25 @@ const runOf = (action) => (typeof action === "function" ? action : action?.run ?
 /// button; either way the bell's entry runs it too. `ms` shortens the timer
 /// (or sets it outright for a popup with an action — something to click
 /// needs its own time). `ws` names the remote workspace it's about, when it
-/// isn't the one on screen (setNotifyCovered). Returns a function that takes
-/// the popup down.
-export function notify({ cat, key, kind, text, action = null, ms, ws } = {}) {
+/// isn't the one on screen (setNotifyCovered). `onScreen` says the app
+/// already shows this state where it lives (the titlebar chip's lost or
+/// not-answering server), so Minimal notifications drops it. Returns a
+/// function that takes the popup down.
+export function notify({ cat, key, kind, text, action = null, ms, ws, onScreen = false } = {}) {
   kind ??= KIND_OF[cat] ?? "info";
   cat ??= CAT_OF[kind] ?? "info";
   const message = String(text ?? "");
   key ??= `${cat}:${message}`;
   const run = runOf(action);
+  const isCovered = !!covered({ cat, key, kind, text: message, ws });
+  if (!keep({ cat, key, kind, text: message, ws, action, onScreen, covered: isCovered })) {
+    // Not worth a popup or a bell entry, but a screen reader still hears
+    // what its click did.
+    announce(message, kind === "err");
+    return () => {};
+  }
   setNotifyLog(addEntry(log, { message, kind, key, onClick: run }));
-  if (quiet || shownElsewhere || !popupOk(cat) || covered({ cat, key, kind, text: message, ws })) {
+  if (quiet || shownElsewhere || !popupOk(cat) || isCovered) {
     // Do not disturb mutes the popup, not the bad news for a screen reader.
     if (kind === "err" || shownElsewhere) announce(message, kind === "err");
     return () => {};
