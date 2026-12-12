@@ -17,7 +17,8 @@
 # termhut.hutsonlabs.com/download to serve the version, checks the dmg is
 # notarized and signed by team M9Z3N2R97A, and pushes the tap. A no-op (a
 # warning) until the tap is published and checked out on the mini, and while
-# the mini's kit has no `kit brew`. By hand: `kit brew sync hl-termhut`.
+# the mini's kit has no `kit brew`. A hand-cut publish-release.sh runs
+# brew-cask.sh itself.
 #
 #   scripts/spaces-dispatch.sh finish-release.yml version=26.11.11 --wait
 #

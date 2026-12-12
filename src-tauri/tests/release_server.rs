@@ -7,7 +7,8 @@
 //!
 //! - `release_scripts_static_checks` always runs (`--no-build`, seconds):
 //!   build order in release.sh, the server assets in publish-release.sh's
-//!   upload list, the CI job, and build-hut-server.sh's argument errors.
+//!   upload list, the release workflows, and build-hut-server.sh's argument
+//!   errors.
 //! - `release_build_produces_verified_assets` cross-builds all three targets
 //!   and checks the `.gz` files, the binaries and the manifest hashes. It
 //!   needs cargo-zigbuild and the two musl rustup targets, and takes minutes,

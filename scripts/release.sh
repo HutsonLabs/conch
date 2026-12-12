@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Cut a term.hut release: bump version, build the signed/notarized dmg,
 # and stage it in releases/. Does NOT commit, tag, or push — do that after
-# verifying the build (see .claude/skills/release).
+# verifying the build; then scripts/publish-release.sh (see the end of this
+# script).
 #
 # Versioning is <YY>.<M>.<build>: two-digit year, month (no leading zero),
 # and a build count that increments per release and resets each new month.
@@ -299,5 +300,4 @@ step_stage
 echo "==> Done. Next: commit 'release $VERSION' (including"
 echo "    src-tauri/hut-server-manifest.json), tag v$VERSION, push, then"
 echo "    scripts/publish-release.sh $VERSION to upload the dmg, the linux"
-echo "    packages and hut-server, then \`kit brew sync hl-termhut\` for the"
-echo "    Homebrew cask."
+echo "    packages and hut-server (it ends by updating the Homebrew cask)."

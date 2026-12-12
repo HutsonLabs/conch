@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# CI (release.yml's and finish-release.yml's brew job, after publish): bring
+# CI (release.yml's and finish-release.yml's brew job, after publish) and a
+# hand-cut scripts/publish-release.sh (at its end, outside CI): bring
 # the Homebrew cask hl-termhut in the HutsonLabs tap (hutsonlabs/tap) up to
 # the release. devkit's `kit brew sync` waits until
 # termhut.hutsonlabs.com/download serves VERSION, checks the dmg is notarized
@@ -9,7 +10,7 @@
 #
 #   scripts/ci/brew-cask.sh 26.12.11
 #
-# By hand, after a hand-cut publish: `kit brew sync hl-termhut`.
+# By hand: `kit brew sync hl-termhut`, or rerun this script.
 #
 # The release is already live when this runs, so a kit too old to have
 # `kit brew` (devkit on the runner not updated yet) is a warning, not a

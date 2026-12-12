@@ -2,7 +2,7 @@
 # release.yml dry_run=false --wait; scripts/land-milestone.sh does it after a
 # landing). It looks at main and, if main has moved since the last release
 # tag, cuts a full release — the same artifacts as a hand-cut one
-# (.claude/skills/release), on three runners:
+# (scripts/release.sh, then scripts/publish-release.sh), on three runners:
 #
 #   macos        the M4 mini (10.1.2.2), host mode: holds the shared
 #                apple-signing keychain (devkit's `kit sign`: Developer ID,
@@ -37,7 +37,8 @@
 # termhut.hutsonlabs.com/download to serve the version, checks the dmg is
 # notarized and signed by team M9Z3N2R97A, and pushes the tap. It is a no-op
 # (a warning) until the tap is published and checked out on the mini, and
-# while the mini's kit has no `kit brew`. By hand: `kit brew sync hl-termhut`.
+# while the mini's kit has no `kit brew`. A hand-cut publish-release.sh runs
+# brew-cask.sh itself.
 #
 # Versioning is the normal YY.M.build train: release.sh computes the next
 # build number, so a CI release is indistinguishable from a hand-cut one.
@@ -344,8 +345,9 @@ jobs:
           VERSION: ${{ needs.release.outputs.version }}
         run: scripts/ci/brew-cask.sh "$VERSION"
 
-  # The iPhone app ships with every release (.claude/skills/release step 7),
-  # after the publish: the phone fetches hut-server per the embedded manifest.
+  # The iPhone app ships with every release (a hand-cut one runs
+  # scripts/testflight.sh), after the publish: the phone fetches hut-server
+  # per the embedded manifest.
   # A failed phase prints the tail of its logs (scripts/testflight.sh). The
   # build carries the release's version; a version already on App Store
   # Connect skips archive and export. A build still processing when the

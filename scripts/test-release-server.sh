@@ -34,9 +34,10 @@
 #
 # The static checks cover the rest of F2.1/F2.2 at grep level: release.sh
 # builds the server before the app and forwards the channel, the release workflow
-# commits the manifest, publish-release.sh uploads the .gz files and the
-# manifest, and a CI job runs the HUT_SSH_IT=1 suites (GitHub-hosted since
-# 2026-10-08; the web-container runner never existed). publish-release.sh's asset verification is run for real against a
+# commits the manifest, and publish-release.sh uploads the .gz files and the
+# manifest. (No CI job runs the HUT_SSH_IT=1 suites since remote-it was
+# discontinued in af806348; run them by hand.) publish-release.sh's asset
+# verification is run for real against a
 # scratch repo: it must refuse a manifest for another version, a missing or
 # tampered .gz, and a tag whose committed manifest isn't the one it checked,
 # all before any network call.
@@ -87,22 +88,6 @@ check "publish-release.sh uploads hut-server-manifest.json" \
 # The server assets must go into the same upload list as the dmg.
 check "publish-release.sh adds the server assets to ASSETS" \
   bash -c 'grep -v "^[[:space:]]*#" "$1" | grep -E "ASSETS\+?=" | grep -q "hut-server\|HUT_SERVER\|SERVER"' _ "$PUBLISH"
-
-# F2.2: a CI job runs the docker-backed suites.
-ci_runs_ssh_it() {
-  local wf
-  for wf in "$ROOT"/.workflows/*.yml; do
-    awk '
-      /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { job = 0; it = 0 }
-      /runs-on:/                        { job = 1 }
-      /HUT_SSH_IT[:=][[:space:]]*[\047"]?1/ { it = 1 }
-      job && it                         { found = 1 }
-      END                               { exit !found }
-    ' "$wf" && return 0
-  done
-  return 1
-}
-check "a CI job runs with HUT_SSH_IT=1" ci_runs_ssh_it
 
 # Argument validation: fails fast, writes nothing, and says why. Only
 # meaningful once the script exists, so these fail with it rather than pass
@@ -312,6 +297,83 @@ publish_case "publish-release.sh refuses a .gz whose sha256 is not the manifest'
 publish_case "publish-release.sh refuses when the tag's manifest is not the one checked" \
   "v$PV" \
   "jq '.assets[0].binary_sha256 = (\"1\" * 64)' $M > m && mv m $M" stale-tag
+
+# --- a hand-cut publish updates the Homebrew cask itself -----------------------
+# The fixture above, with the tag pushed to its origin, scripts/ci/brew-cask.sh
+# beside the copy, and stubs on PATH: a curl that answers the GitHub API calls
+# a publish makes (the tag exists, release 7, no assets yet, published at
+# .../tag/v$PV; anything else fails, as a missing .sig does) and the kit
+# brew_stub records. No SPACES_TOKEN and a scratch HOME, so the Spaces half is
+# skipped. Outside CI a publish ends with `kit brew sync`; in CI ($CI or
+# $GITHUB_ACTIONS) the workflows' brew job does it, and --dry-run never does.
+handcut_curl() {
+  local bin="$1"
+  cat > "$bin/curl" <<EOF
+#!/bin/sh
+for a; do url="\$a"; done
+case "\$url" in
+  */git/ref/tags/v$PV)       echo '{}' ;;
+  */releases\?per_page=100)  echo '[{"tag_name": "v$PV", "id": 7, "created_at": "t"}]' ;;
+  */releases/7/assets)       echo '[]' ;;
+  */releases/7)              echo '{"draft": false, "html_url": "https://github.com/x/releases/tag/v$PV"}' ;;
+  https://uploads.github.com/*) echo '{"name": "f", "size": 1}' ;;
+  *)                         exit 22 ;;
+esac
+EOF
+  chmod +x "$bin/curl"
+}
+# handcut_publish KIT [ENV...] [-- ARGS...]: run the fixture's publish with the
+# KIT stub (ok|fail) and the given environment. Sets HANDCUT_STATUS (its exit),
+# HANDCUT_OUT (its output file) and HANDCUT_ARGS (what kit was run with).
+handcut_publish() {
+  local kind="$1" root bin; shift
+  root="$SCRATCH/handcut-$kind-$RANDOM"
+  publish_fixture "$root" >/dev/null 2>&1 || return 1
+  mkdir -p "$root/scripts/ci" && cp "$BREW_CASK" "$root/scripts/ci/brew-cask.sh"
+  git -C "$root" push -q origin "v$PV" >/dev/null 2>&1 || return 1
+  bin="$(brew_stub "$kind")"; rm -f "$bin/args"
+  HANDCUT_ARGS=""
+  handcut_curl "$bin"
+  local envs=() args=()
+  while [[ $# -gt 0 && "$1" != -- ]]; do envs+=("$1"); shift; done
+  [[ "${1:-}" == -- ]] && shift
+  args=("$@")
+  env -u CI -u GITHUB_ACTIONS -u SPACES_TOKEN PATH="$bin:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin" \
+    HOME="$root.home" GITHUB_TOKEN=unused ${envs[@]+"${envs[@]}"} \
+    "$root/scripts/publish-release.sh" ${args[@]+"${args[@]}"} "$PV" >"$root.out" 2>&1 </dev/null
+  HANDCUT_STATUS=$?
+  HANDCUT_OUT="$root.out"
+  [[ -e "$bin/args" ]] && HANDCUT_ARGS="$(cat "$bin/args")"
+  return 0
+}
+handcut_runs_brew() {
+  handcut_publish ok || return 1
+  [[ $HANDCUT_STATUS -eq 0 && "$HANDCUT_ARGS" == "brew sync hl-termhut --expect $PV --wait 900 --push --if-tapped" ]] \
+    || { cat "$HANDCUT_OUT" >&2; return 1; }
+}
+handcut_skips_brew_in_ci() {
+  local v
+  for v in CI=true GITHUB_ACTIONS=true; do
+    handcut_publish ok "$v" || return 1
+    [[ $HANDCUT_STATUS -eq 0 && -z "$HANDCUT_ARGS" ]] || { cat "$HANDCUT_OUT" >&2; return 1; }
+  done
+}
+handcut_dry_run_skips_brew() {
+  handcut_publish ok -- --dry-run || return 1
+  if [[ $HANDCUT_STATUS -ne 0 || -n "$HANDCUT_ARGS" ]] || ! grep -q "dry run" "$HANDCUT_OUT"; then
+    cat "$HANDCUT_OUT" >&2; return 1
+  fi
+}
+handcut_fails_with_brew() {
+  handcut_publish fail || return 1
+  if [[ $HANDCUT_STATUS -eq 0 ]] || ! grep -q "was not updated" "$HANDCUT_OUT"; then
+    cat "$HANDCUT_OUT" >&2; return 1
+  fi
+}
+check "a hand-cut publish-release.sh ends with kit brew sync hl-termhut" handcut_runs_brew
+check "publish-release.sh leaves the cask to the brew job in CI (\$CI, \$GITHUB_ACTIONS)" handcut_skips_brew_in_ci
+check "publish-release.sh --dry-run doesn't touch the cask" handcut_dry_run_skips_brew
+check "a hand-cut publish fails, saying so, when the cask update fails" handcut_fails_with_brew
 
 if [[ $BUILD_IT -eq 0 ]]; then
   echo "# --no-build: skipped the cross build"

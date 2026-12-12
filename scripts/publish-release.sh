@@ -2,7 +2,7 @@
 # Publish the staged artifacts (macOS dmg, hut-server assets, linux deb) as
 # release assets on the release mirror, HutsonLabs/termhut.hutsonlabs.com, and
 # on Spaces (spaces.hutson.cloud/HutsonLabs/term.hut), the release of record.
-# Run after the release commit is tagged and pushed (see .claude/skills/release):
+# Run after the release commit is tagged and pushed (see scripts/release.sh):
 # the release attaches to tag v<version>, which must already exist on origin.
 # On the mirror the script makes the tag itself (at the mirror's default-branch
 # head; it shares no history with the source) before the release, and
@@ -41,6 +41,9 @@
 # URL each hut-server installer downloads from, and stops: it reads no
 # credential, writes no latest.json, makes no API call and uploads
 # nothing. It may appear before or after the version.
+#
+# Outside CI ($GITHUB_ACTIONS / $CI unset) a publish ends by updating the
+# Homebrew cask (scripts/ci/brew-cask.sh); in CI the workflows' brew job does.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -368,5 +371,18 @@ else
   echo "warning: SPACES_TOKEN not set and no ~/code/.spaces-tok — skipping the Spaces release" >&2
 fi
 echo "==> $SITE/download (the Worker caches the latest release for up to 5 minutes)"
-# The CI workflows run this as their brew job (scripts/ci/brew-cask.sh).
-echo "==> next: kit brew sync hl-termhut (the Homebrew cask; it waits for the download above)"
+
+# --- the Homebrew cask hl-termhut --------------------------------------------
+# In CI the workflows' brew job runs scripts/ci/brew-cask.sh after this one;
+# a hand-cut publish runs it here. It waits for the download above to serve
+# $VERSION, so it can take several minutes. The release is live either way:
+# a failure here leaves only the cask behind, and rerunning the script
+# catches it up.
+if [[ -z "${GITHUB_ACTIONS:-}${CI:-}" ]]; then
+  echo "==> updating the Homebrew cask hl-termhut (scripts/ci/brew-cask.sh $VERSION)"
+  "$ROOT/scripts/ci/brew-cask.sh" "$VERSION" || {
+    status=$?
+    echo "$TAG is published, but the Homebrew cask hl-termhut was not updated — rerun scripts/ci/brew-cask.sh $VERSION" >&2
+    exit "$status"
+  }
+fi
