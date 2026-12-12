@@ -15,9 +15,10 @@
 # HutsonLabs tap (hutsonlabs/tap) as release.yml's does: devkit's
 # `kit brew sync` (scripts/ci/brew-cask.sh, from main) waits for
 # termhut.hutsonlabs.com/download to serve the version, checks the dmg is
-# notarized and signed by team M9Z3N2R97A, and pushes the tap. A no-op (a
-# warning) until the tap is published and checked out on the mini, and while
-# the mini's kit has no `kit brew`. A hand-cut publish-release.sh runs
+# notarized and signed by team M9Z3N2R97A, and pushes the tap (cloned from
+# Spaces into .scratch/, pushed back to Spaces; no checkout on the mini). It
+# skips (a warning) only if the GitHub mirror of the tap isn't public or the
+# probe fails, or while the mini's kit has no `kit brew`. A hand-cut publish-release.sh runs
 # brew-cask.sh itself.
 #
 #   scripts/spaces-dispatch.sh finish-release.yml version=26.11.11 --wait

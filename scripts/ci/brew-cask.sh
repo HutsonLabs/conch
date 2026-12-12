@@ -4,9 +4,10 @@
 # the Homebrew cask hl-termhut in the HutsonLabs tap (hutsonlabs/tap) up to
 # the release. devkit's `kit brew sync` waits until
 # termhut.hutsonlabs.com/download serves VERSION, checks the dmg is notarized
-# and signed by team M9Z3N2R97A, rewrites the cask and pushes the tap. With
-# --if-tapped it warns and exits 0 when this machine has no tap checkout, so
-# the step is a no-op until the tap is published.
+# and signed by team M9Z3N2R97A, rewrites the cask and pushes the tap: it
+# clones the tap from Spaces into .scratch/ and pushes back to Spaces, so no
+# checkout is needed. With --if-tapped it warns and exits 0 only if the
+# tap's GitHub mirror isn't public or the probe fails.
 #
 #   scripts/ci/brew-cask.sh 26.12.11
 #
