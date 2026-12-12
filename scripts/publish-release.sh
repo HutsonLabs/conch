@@ -368,3 +368,5 @@ else
   echo "warning: SPACES_TOKEN not set and no ~/code/.spaces-tok — skipping the Spaces release" >&2
 fi
 echo "==> $SITE/download (the Worker caches the latest release for up to 5 minutes)"
+# The CI workflows run this as their brew job (scripts/ci/brew-cask.sh).
+echo "==> next: kit brew sync hl-termhut (the Homebrew cask; it waits for the download above)"

@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# CI (release.yml's and finish-release.yml's brew job, after publish): bring
+# the Homebrew cask hl-termhut in the HutsonLabs tap (hutsonlabs/tap) up to
+# the release. devkit's `kit brew sync` waits until
+# termhut.hutsonlabs.com/download serves VERSION, checks the dmg is notarized
+# and signed by team M9Z3N2R97A, rewrites the cask and pushes the tap. With
+# --if-tapped it warns and exits 0 when this machine has no tap checkout, so
+# the step is a no-op until the tap is published.
+#
+#   scripts/ci/brew-cask.sh 26.12.11
+#
+# By hand, after a hand-cut publish: `kit brew sync hl-termhut`.
+#
+# The release is already live when this runs, so a kit too old to have
+# `kit brew` (devkit on the runner not updated yet) is a warning, not a
+# failure. Anything else that fails (no kit at all, the wait, the signature
+# check, the push) fails the step.
+set -euo pipefail
+
+VERSION="${1:-}"
+VERSION="${VERSION#v}"   # the cask's version is the release's, without the v
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::usage: scripts/ci/brew-cask.sh YY.M.build (got '${1:-}')"; exit 1; }
+
+# The tap is on GitHub; git-auth.sh's job-token header is for Spaces and must
+# not ride along if a step before this one set it.
+unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+
+# The runner's PATH may lack ~/.local/bin (as in scripts/ci/preflight.sh).
+KIT="$(type -P kit || echo "$HOME/.local/bin/kit")"
+[[ -x "$KIT" ]] || { echo "::error::kit not found (PATH or ~/.local/bin); install devkit on $(hostname -s)"; exit 1; }
+
+# An old kit answers an unknown subcommand with its usage and exit 2, and its
+# usage doesn't list `kit brew`: both must say so before the step is skipped.
+if ! "$KIT" brew --help >/dev/null 2>&1 && ! grep -Eq '^[[:space:]]*kit brew([[:space:]]|$)' <<<"$("$KIT" --help 2>/dev/null || true)"; then
+  echo "::warning::$KIT has no \`kit brew\` (update devkit on $(hostname -s)); the hl-termhut cask stays behind $VERSION until \`kit brew sync hl-termhut\` runs"
+  exit 0
+fi
+
+exec "$KIT" brew sync hl-termhut --expect "$VERSION" --wait 900 --push --if-tapped

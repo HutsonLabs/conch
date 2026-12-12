@@ -299,4 +299,5 @@ step_stage
 echo "==> Done. Next: commit 'release $VERSION' (including"
 echo "    src-tauri/hut-server-manifest.json), tag v$VERSION, push, then"
 echo "    scripts/publish-release.sh $VERSION to upload the dmg, the linux"
-echo "    packages and hut-server."
+echo "    packages and hut-server, then \`kit brew sync hl-termhut\` for the"
+echo "    Homebrew cask."

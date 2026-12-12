@@ -11,6 +11,14 @@
 # processing, distribute later with testflight-distribute.yml, which runs
 # only the external step.
 #
+# After the publish, the brew job updates the Homebrew cask hl-termhut in the
+# HutsonLabs tap (hutsonlabs/tap) as release.yml's does: devkit's
+# `kit brew sync` (scripts/ci/brew-cask.sh, from main) waits for
+# termhut.hutsonlabs.com/download to serve the version, checks the dmg is
+# notarized and signed by team M9Z3N2R97A, and pushes the tap. A no-op (a
+# warning) until the tap is published and checked out on the mini, and while
+# the mini's kit has no `kit brew`. By hand: `kit brew sync hl-termhut`.
+#
 #   scripts/spaces-dispatch.sh finish-release.yml version=26.11.11 --wait
 #
 # The tag's dmg, debs and rpms must already be on its Spaces release.
@@ -108,6 +116,20 @@ jobs:
           SPACES_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
         run: scripts/publish-release.sh "$VERSION"
+
+  # main's scripts/ci/brew-cask.sh: it reads nothing from the tag's tree.
+  brew:
+    needs: publish
+    runs-on: macos
+    steps:
+      - name: checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: update the Homebrew cask
+        env:
+          VERSION: ${{ inputs.version }}
+        run: scripts/ci/brew-cask.sh "$VERSION"
 
   testflight:
     needs: publish

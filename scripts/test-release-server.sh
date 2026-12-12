@@ -172,6 +172,60 @@ check "release.yml commits src-tauri/hut-server-manifest.json" \
            grep -v "^[[:space:]]*#" "$2" | grep -q "src-tauri/hut-server-manifest\.json"' \
   _ "$ROOT/.workflows/release.yml" "$ROOT/scripts/ci/commit-release.sh"
 
+# --- the Homebrew cask step (scripts/ci/brew-cask.sh) -------------------------
+# Both release workflows run it in a macos job after publish. A stub kit on
+# PATH records its arguments: an old kit (no `kit brew`: usage and exit 2, as
+# devkit's bin/kit answers an unknown subcommand) is a warning and exit 0;
+# a kit with `kit brew` gets the sync, and its failure fails the step.
+BREW_CASK="$ROOT/scripts/ci/brew-cask.sh"
+for wf in release finish-release; do
+  check "$wf.yml runs scripts/ci/brew-cask.sh in a macos job after publish" \
+    awk '
+      /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { job = 0; mac = 0; after = 0 }
+      /^  brew:[[:space:]]*$/           { job = 1 }
+      job && /runs-on: macos/           { mac = 1 }
+      job && /needs:.*publish/          { after = 1 }
+      job && mac && after && /run: scripts\/ci\/brew-cask\.sh "\$VERSION"/ { found = 1 }
+      END                               { exit !found }
+    ' "$ROOT/.workflows/$wf.yml"
+done
+brew_stub() {  # $1: old|ok|fail
+  local bin="$SCRATCH/brew-$1"
+  mkdir -p "$bin"
+  case "$1" in
+    old)  printf '#!/bin/sh\necho "kit: usage" >&2\nexit 2\n' > "$bin/kit" ;;
+    ok)   printf '#!/bin/sh\n[ "$2" = --help ] && exit 0\necho "$@" > "%s/args"\n' "$bin" > "$bin/kit" ;;
+    fail) printf '#!/bin/sh\n[ "$2" = --help ] && exit 0\nexit 3\n' > "$bin/kit" ;;
+  esac
+  chmod +x "$bin/kit"
+  echo "$bin"
+}
+brew_skips_an_old_kit() {
+  local bin out; bin="$(brew_stub old)"
+  out="$(PATH="$bin:/usr/bin:/bin" HOME="$SCRATCH" "$BREW_CASK" 26.12.11 2>&1)" && [[ "$out" == *"::warning::"*"kit brew"* ]]
+}
+brew_runs_the_sync() {
+  local bin; bin="$(brew_stub ok)"
+  PATH="$bin:/usr/bin:/bin" HOME="$SCRATCH" "$BREW_CASK" v26.12.11 >/dev/null 2>&1 &&
+    [[ "$(cat "$bin/args")" == "brew sync hl-termhut --expect 26.12.11 --wait 900 --push --if-tapped" ]]
+}
+brew_fails_with_the_sync() {
+  local bin; bin="$(brew_stub fail)"
+  ! PATH="$bin:/usr/bin:/bin" HOME="$SCRATCH" "$BREW_CASK" 26.12.11 >/dev/null 2>&1
+}
+brew_fails_without_kit() {
+  ! PATH="/usr/bin:/bin" HOME="$SCRATCH" "$BREW_CASK" 26.12.11 >/dev/null 2>&1
+}
+brew_rejects_a_bad_version() {
+  local bin; bin="$(brew_stub ok)"; rm -f "$bin/args"
+  ! PATH="$bin:/usr/bin:/bin" HOME="$SCRATCH" "$BREW_CASK" latest >/dev/null 2>&1 && [[ ! -e "$bin/args" ]]
+}
+check "brew-cask.sh warns and exits 0 when kit has no brew subcommand" brew_skips_an_old_kit
+check "brew-cask.sh runs kit brew sync hl-termhut for the version, without its v" brew_runs_the_sync
+check "brew-cask.sh fails when kit brew sync fails" brew_fails_with_the_sync
+check "brew-cask.sh fails when kit is missing" brew_fails_without_kit
+check "brew-cask.sh rejects a malformed version before running kit" brew_rejects_a_bad_version
+
 # --- publish-release.sh refuses assets it can't vouch for ----------------------
 # Each case copies publish-release.sh into a scratch repo (it resolves ROOT
 # from its own location) with a staged dmg, updater tarball and the three .gz

@@ -8,7 +8,8 @@
 #                apple-signing keychain (devkit's `kit sign`: Developer ID,
 #                Apple Distribution, the updater key) and Xcode. Version
 #                bump, hut-server, the signed/notarized dmg + updater tarball,
-#                the release commit and tag, the publish, and TestFlight.
+#                the release commit and tag, the publish, the Homebrew cask
+#                and TestFlight.
 #   linux-arm64  the M4 mini's spacer container (Apple `container`), and
 #   linux-amd64  10.1.2.5: the debs and rpms, each built natively by
 #                scripts/build-linux.sh in the runner's Docker engine; then
@@ -29,6 +30,14 @@
 # git auth, the cargo cache) is in scripts/ci/, which finish-release.yml uses
 # too. Diagnostics are printed by the failing step itself: nothing here relies
 # on if: failure() or continue-on-error.
+#
+# After the publish, the `brew` job (macos) updates the Homebrew cask
+# hl-termhut in the HutsonLabs tap (hutsonlabs/tap) to the release with
+# devkit's `kit brew sync` (scripts/ci/brew-cask.sh): it waits for
+# termhut.hutsonlabs.com/download to serve the version, checks the dmg is
+# notarized and signed by team M9Z3N2R97A, and pushes the tap. It is a no-op
+# (a warning) until the tap is published and checked out on the mini, and
+# while the mini's kit has no `kit brew`. By hand: `kit brew sync hl-termhut`.
 #
 # Versioning is the normal YY.M.build train: release.sh computes the next
 # build number, so a CI release is indistinguishable from a hand-cut one.
@@ -316,6 +325,24 @@ jobs:
           SPACES_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.release.outputs.version }}
         run: scripts/publish-release.sh "$VERSION"
+
+  # The Homebrew cask hl-termhut (hutsonlabs/tap), once the publish is live:
+  # scripts/ci/brew-cask.sh runs devkit's `kit brew sync`, which waits for
+  # termhut.hutsonlabs.com/download to serve the version, checks the dmg's
+  # notarization and team, and pushes the tap. Its own job, so the publish
+  # job's git auth (the Spaces job token) never reaches the GitHub tap.
+  brew:
+    needs: [release, publish]
+    runs-on: macos
+    steps:
+      - name: checkout the tag
+        uses: actions/checkout@v4
+        with:
+          ref: v${{ needs.release.outputs.version }}
+      - name: update the Homebrew cask
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+        run: scripts/ci/brew-cask.sh "$VERSION"
 
   # The iPhone app ships with every release (.claude/skills/release step 7),
   # after the publish: the phone fetches hut-server per the embedded manifest.
