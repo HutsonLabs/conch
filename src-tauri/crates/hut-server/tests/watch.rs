@@ -8,7 +8,7 @@
 //! - `fs_watch { path }` → `fs://changed { root, dirs }` (hut-core's tree
 //!   watcher, coalesced); `fs_unwatch {}` stops it;
 //! - `fs_watch_files { paths }` → `fs://file-changed { paths }`;
-//! - `git_status_watch { root }` → `git://status { root, snapshot }` at once,
+//! - `git_status_watch { root, vcs? }` → `git://status { root, snapshot }` at once,
 //!   then on change; `git_status_poke { root }` asks for a fresh tick;
 //!   `git_status_unwatch { root }` stops it;
 //! - `watch_worktrees { anchorId, repoPath }` → `worktree://changed
@@ -313,9 +313,22 @@ fn git_status_watch_pushes_a_snapshot_at_once() {
         .unwrap_or_else(|| panic!("no git://status after git_status_watch: {:?}", fx.client.events));
     let snap = &e.payload["snapshot"];
     assert_eq!(snap["branch"], "main", "{snap}");
-    for key in ["branch", "detached", "upstream", "ahead", "behind", "dirty", "op", "error", "entries", "stats"] {
+    for key in ["branch", "detached", "upstream", "ahead", "behind", "dirty", "op", "error", "entries", "stats", "vcs"] {
         assert!(snap.get(key).is_some(), "snapshot without `{key}`: {snap}");
     }
+    assert_eq!(snap["vcs"], "git", "{snap}");
+}
+
+/// `vcs: "git"` (the `vcsBackend` setting) keeps a repo with a `.jj`
+/// directory on git, whether or not the host has jj.
+#[test]
+fn the_git_setting_keeps_a_jj_repo_on_git() {
+    let mut fx = Fx::new();
+    let repo = fx.repo("gjj");
+    std::fs::create_dir_all(repo.join(".jj")).unwrap();
+    fx.client.ok("git_status_watch", json!({ "root": s(&repo), "vcs": "git" }));
+    let e = fx.client.wait_event(WAIT, git_status_for(&repo)).expect("the first snapshot");
+    assert_eq!(e.payload["snapshot"]["vcs"], "git", "{}", e.payload);
 }
 
 /// A change followed by `git_status_poke` (the terminal's command-finished

@@ -30,7 +30,7 @@ import { el } from "./dom.js";
 import { toast, confirmDialog, choiceDialog } from "./toast.js";
 import { setPressed, asDialog } from "./a11y.js";
 import { refPills, commitTitle, relDate } from "./gitFormat.js";
-import { snapshotMaps, bannerFor, isNotRepo } from "./gitSnapshot.js";
+import { snapshotMaps, bannerFor, isNotRepo, snapVcs, indexActions, vcsMode } from "./gitSnapshot.js";
 import { guardCommit } from "./pullGuard.js";
 import { fetchRepo, lastFetchedAt } from "./autoFetchUi.js";
 import { getUiState, saveUiState } from "./uistate.js";
@@ -210,6 +210,14 @@ function setGitBanner(kind, text) {
 
 let watchedRoot = null;
 let watchedConn = null;
+// What the watched repo is under, from its latest snapshot: "jj" hides the
+// actions that need git's index (staging, stashes; gitSnapshot.indexActions).
+let gitVcs = "git";
+const canIndex = () => indexActions(gitVcs);
+
+/// The watch's arguments: the root, its connection, and the `vcsBackend`
+/// setting, which the host serving the root takes as its mode.
+const watchArgs = () => ({ root: watchedRoot, conn: watchedConn, vcs: vcsMode(settings().vcsBackend) });
 
 const watchKey = (path, conn) => (path ? `${conn ? connKey(conn) : "local"}|${path}` : null);
 
@@ -226,7 +234,7 @@ function ensureGitWatch(path, conn) {
   clearGitState(); // the old repo's badges must not decorate the new tree
   if (watchedRoot) {
     // The watch replies with an immediate snapshot event, which repaints.
-    invoke("git_status_watch", { root: watchedRoot, conn: watchedConn }).catch(() => {});
+    invoke("git_status_watch", watchArgs()).catch(() => {});
     refreshSubmodules(); // once per root; snapshots refine it (#72)
   }
 }
@@ -257,6 +265,8 @@ function clearGitState() {
   histDone = false;
   histLoading = false;
   stashes = [];
+  gitVcs = "git";
+  paintIndexButtons();
   gitRootEl.textContent = "";
   setGitBanner(null, "");
   setGitAvailable(true); // until the new root's first snapshot says otherwise
@@ -321,6 +331,8 @@ async function applySnapshot(snap) {
   // On failure keep the last-good entries/badges on screen rather than
   // blanking the view into a fake "no changes".
   if (snap?.error) return;
+  gitVcs = snapVcs(snap);
+  paintIndexButtons();
   const m = snapshotMaps(snap);
   gitEntries = m.entries;
   gitFiles = m.files;
@@ -348,7 +360,7 @@ async function applySnapshot(snap) {
     // Snapshots arrive only on change, so the repo moved: refresh whichever
     // extra sections are open (page 1 only for history — cheap).
     if (histOpen) refreshHistory();
-    if (stashOpen) refreshStashes();
+    if (stashOpen && canIndex().stash) refreshStashes();
   }
 }
 
@@ -458,14 +470,17 @@ function gitRow(rel, badge, staged, conflicted) {
     });
     item.appendChild(b);
   };
+  // jj has no index: no stage or unstage, and a conflict is resolved by
+  // editing the file, not by staging it.
+  const { stage } = canIndex();
   if (staged) {
-    act("−", "Unstage", "", () => gitAction("git_unstage", rel));
+    if (stage) act("−", "Unstage", "", () => gitAction("git_unstage", rel));
   } else if (conflicted) {
     const hint = el("span", "git-conflict-hint", "resolve first");
-    hint.title = "Merge conflict — resolve before staging";
+    hint.title = stage ? "Merge conflict — resolve before staging" : "Merge conflict — resolve it in the file";
     item.appendChild(hint);
   } else {
-    act("+", "Stage", "", () => gitAction("git_stage", rel));
+    if (stage) act("+", "Stage", "", () => gitAction("git_stage", rel));
     act("↺", "Discard changes", " danger", () => discardEntry(rel, badge));
   }
   item.appendChild(gstatBadge(badge));
@@ -489,8 +504,14 @@ function renderGitView() {
   const shown = (e) => !q || !!filterMatch(q, e.path);
   // A conflicted entry lives under Changes only — nothing about it is staged
   // in any sense the commit button honors, whatever the index column says.
-  const staged = gitEntries.filter((e) => e.index && !e.conflicted && shown(e)).sort(bySort);
-  const changes = gitEntries.filter((e) => e.work && shown(e)).sort(bySort);
+  // In jj nothing is staged: every changed path is one row under Changes,
+  // whichever of git's columns it shows up in.
+  const { stage, stash } = canIndex();
+  const staged = stage ? gitEntries.filter((e) => e.index && !e.conflicted && shown(e)).sort(bySort) : [];
+  const changes = (stage
+    ? gitEntries.filter((e) => e.work && shown(e))
+    : gitEntries.filter((e) => (e.work || e.index) && shown(e)).map((e) => (e.work ? e : { ...e, work: e.index }))
+  ).sort(bySort);
   if (!staged.length && !changes.length) {
     gitRootEl.appendChild(el("div", "git-empty", q && gitEntries.length ? "no matching changes" : "no changes"));
   }
@@ -507,7 +528,7 @@ function renderGitView() {
   }
   if (changes.length) {
     const h = section(mobile ? "changes" : "Changes", changes.length);
-    if (!mobile && stageAllBtn) h.appendChild(stageAllBtn);
+    if (!mobile && stageAllBtn && stage) h.appendChild(stageAllBtn);
     gitRootEl.appendChild(h);
     for (const e of changes) gitRootEl.appendChild(gitRow(e.path, e.work, false, e.conflicted));
   }
@@ -523,8 +544,15 @@ function renderGitView() {
     note.title = "Too many untracked files: +/− totals only cover the first batch";
     gitRootEl.appendChild(note);
   }
-  renderStashSection();
+  if (stash) renderStashSection();
   renderHistorySection();
+}
+
+/// Show the toolbar's index-bound buttons (stash) only where the repo has
+/// git's index: a jj workspace has no stash.
+function paintIndexButtons() {
+  const stashBtn = document.getElementById("git-stash");
+  if (stashBtn) stashBtn.hidden = !canIndex().stash;
 }
 
 // --- Stashes section (#63) --------------------------------------------------
@@ -556,7 +584,7 @@ function renderStashSection() {
   gitRootEl.appendChild(sectionToggle(label, stashOpen, () => {
     stashOpen = !stashOpen;
     renderGitView();
-    if (stashOpen) refreshStashes();
+    if (stashOpen && canIndex().stash) refreshStashes();
   }));
   if (!stashOpen) return void (stashBody = null);
   stashBody = el("div", "git-subsec");
@@ -2451,7 +2479,7 @@ export function initTree() {
       renderGitView(); // show current data now; the poke's event repaints if stale
       pokeGit();
       if (histOpen) refreshHistory();
-      if (stashOpen) refreshStashes();
+      if (stashOpen && canIndex().stash) refreshStashes();
     }
   };
   filesView.addEventListener("click", () => setView("files"));
@@ -2471,15 +2499,18 @@ export function initTree() {
   paintTabs();
   onSettingsChange((changed) => {
     if (Object.values(TAB_KEYS).some((k) => k in changed)) paintTabs();
+    // A new `vcsBackend`: watching again hands it to the root's host, which
+    // re-snapshots every repo it watches under the new mode.
+    if ("vcsBackend" in changed && watchedRoot) invoke("git_status_watch", watchArgs()).catch(() => {});
   });
   // Stage everything at once — `git add -- .` via the per-path stage command.
   stageAllBtn?.addEventListener("click", (ev) => {
     ev.stopPropagation();
-    if (rootPath) gitAction("git_stage", ".");
+    if (rootPath && canIndex().stage) gitAction("git_stage", ".");
   });
   // Stash the working tree (#63): optional message + include-untracked.
   document.getElementById("git-stash")?.addEventListener("click", async () => {
-    if (!rootPath) return;
+    if (!rootPath || !canIndex().stash) return;
     const opts = await stashPushDialog();
     if (!opts) return;
     try {
@@ -2612,10 +2643,13 @@ export function initTree() {
     if (sidebar.dataset.view === "sessions") return sessionsMoreMenu(ev, moreBtn);
     // In Changes the options are the git view's: stage everything, stash.
     if (sidebar.dataset.view === "git") {
-      return showBarMenu(ev, moreBtn, [
-        { label: "Stage all changes", run: () => rootPath && gitAction("git_stage", "."), disabled: !rootPath },
-        { label: "Stash changes…", run: () => document.getElementById("git-stash")?.click(), disabled: !rootPath },
-      ]);
+      const { stage, stash } = canIndex();
+      const items = [
+        stage && { label: "Stage all changes", run: () => rootPath && gitAction("git_stage", "."), disabled: !rootPath },
+        stash && { label: "Stash changes…", run: () => document.getElementById("git-stash")?.click(), disabled: !rootPath },
+      ].filter(Boolean);
+      if (items.length) return showBarMenu(ev, moreBtn, items);
+      return;
     }
     showMenuBelow(ev, moreBtn, [
       { label: "Filter files…  /", run: () => openTreeFilter() },

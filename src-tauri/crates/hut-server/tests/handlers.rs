@@ -408,6 +408,9 @@ fn hello_advertises_every_cap() {
     let _ = daemon.wait();
     let mut caps = hello.caps.clone();
     caps.sort();
+    // `jj` rides along only where the daemon's host has jj 0.48+ on PATH:
+    // this machine's business, not the build's.
+    caps.retain(|c| c != "jj");
     assert_eq!(caps, ["agents", "fs", "git", "layout", "lsp", "search", "term", "watch"], "{:?}", hello.caps);
 }
 
@@ -630,6 +633,17 @@ fn term_is_served() {
     for row in term_requests() {
         hut_server::handlers::check(row.name).unwrap_or_else(|e| panic!("{}: {e:?}", row.name));
     }
+}
+
+/// `jj` is advertised exactly when this host's jj probe has passed (jj
+/// 0.48+ on PATH), and routes no command.
+#[test]
+fn jj_is_advertised_only_with_a_usable_jj() {
+    // The probe's answer first: `served_caps` only reads it.
+    let usable = hut_core::vcs::jj_available();
+    let has = hut_server::handlers::served_caps().contains(&"jj".to_string());
+    assert_eq!(has, usable);
+    assert!(command_caps().iter().all(|c| c.route != Route::Cap(Cap::Jj)));
 }
 
 /// Agent control left the UI (owner decision 2026-09-26): nothing answers,

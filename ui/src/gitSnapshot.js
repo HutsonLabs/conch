@@ -70,3 +70,25 @@ export function aheadBehind(snap) {
   if (!a && !b) return "";
   return [a ? `↑${a}` : "", b ? `↓${b}` : ""].filter(Boolean).join(" ");
 }
+
+/// Which version control a snapshot (or a git_review_base listing) says its
+/// repo is under: "jj" for a jj workspace, else "git" — a snapshot from a
+/// build that predates the field is git.
+export function snapVcs(snap) {
+  return snap?.vcs === "jj" ? "jj" : "git";
+}
+
+/// The git actions that work on git's index, by what the repo is under. jj
+/// has no index to stage into and no stash: there every edit is already in
+/// the working-copy change. Everything else (discard, commit, branches,
+/// push) still works in a colocated jj repo, whose jj imports what git did.
+export function indexActions(vcs) {
+  const git = vcs !== "jj";
+  return { stage: git, stash: git };
+}
+
+/// The `vcsBackend` setting as the backend takes it: "git" or "auto"
+/// (anything else, a missing key included, is auto).
+export function vcsMode(setting) {
+  return setting === "git" ? "git" : "auto";
+}

@@ -29,6 +29,11 @@ pub enum Cap {
     /// The host's per-project layout document (`layout.*`, event
     /// [`LAYOUT_EVENTS`]).
     Layout,
+    /// jj (Jujutsu) 0.48 or newer is installed on the host, so its
+    /// snapshots follow jj workspaces (`vcs: "jj"`, a detached HEAD named
+    /// by `@-`'s bookmarks). Advertised only when the host's probe passes;
+    /// no command routes to it yet.
+    Jj,
 }
 
 impl Cap {
@@ -43,6 +48,7 @@ impl Cap {
             Cap::Agents => "agents",
             Cap::Term => "term",
             Cap::Layout => "layout",
+            Cap::Jj => "jj",
         }
     }
 }

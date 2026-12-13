@@ -466,6 +466,7 @@ html.mobile #sidebar #git-commit-btn:disabled { opacity: 0.45; }
 html.mobile #sidebar :is(#git-pull-btn, #git-push-btn, #git-stash) { position: relative; width: 42px; height: 42px; border-radius: 50%;
   display: grid !important; place-items: center; padding: 0; border: 0; color: var(--subtext); background: var(--m-soft); flex: none; }
 html.mobile #sidebar :is(#git-pull-btn, #git-push-btn, #git-stash) svg { width: 16px; height: 16px; }
+html.mobile #sidebar #git-stash[hidden] { display: none !important; } /* a jj workspace has no stash */
 html.mobile #sidebar .m-ahead { position: absolute; top: -2px; right: -2px; min-width: 17px; height: 17px; padding: 0 4px;
   box-sizing: border-box; border-radius: 9px; font: 700 10px/17px var(--font-mono); text-align: center;
   background: var(--accent); color: var(--m-on-accent); box-shadow: 0 0 0 2px var(--bg); }

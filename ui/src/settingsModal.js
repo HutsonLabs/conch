@@ -425,6 +425,13 @@ export const SECTIONS = [
             "to merge first, or to commit anyway. Commits made in a terminal or by an agent " +
             "aren't checked." },
       ] },
+      { title: "Version control", fields: [
+        { key: "vcsBackend", type: "select", label: "Use jj (Jujutsu)",
+          hint: "Automatic uses jj in projects that have a .jj directory, where jj 0.48 or newer " +
+            "is installed: the branch shows the bookmarks of the change you're on, and staging " +
+            "and stashes, which jj doesn't have, are hidden. Never treats every project as plain git.",
+          options: [["auto", "Automatic"], ["git", "Never"]] },
+      ] },
     ],
   }),
   section({

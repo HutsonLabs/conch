@@ -608,6 +608,7 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             client,
             arg(&a, "root")?,
             arg(&a, "conn")?,
+            arg(&a, "vcs")?,
         )?),
         "git_status_unwatch" => {
             crate::worktrees::git_status_unwatch_for_client(

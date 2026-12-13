@@ -536,15 +536,21 @@ fn parse_status_v2_z(stdout: &str) -> StatusV2 {
 /// (branch/upstream/ahead-behind/entries) + op markers + numstat stats, all
 /// in a single tick. A status failure carries `error` with empty
 /// entries/stats — a broken repo must not read as clean. (An SSH
-/// workspace's status is its hut-server's.)
+/// workspace's status is its hut-server's.) `vcs` is "jj" in a jj workspace
+/// (`hut_core::vcs::detect`), where a detached HEAD's `branch` is `@-`'s
+/// bookmarks or short change id, read without a snapshot.
 fn compute_snapshot(root: &str) -> serde_json::Value {
     let status = git_raw(root, &["status", "--porcelain=v2", "--branch", "-z"]);
-    let (v2, error) =
+    let (mut v2, error) =
         match status {
             Ok((o, _, true)) => (parse_status_v2_z(&o), None),
             Ok((_, e, false)) => (StatusV2::default(), Some(e.trim().to_string())),
             Err(e) => (StatusV2::default(), Some(e)),
         };
+    let backend = hut_core::vcs::detect(std::path::Path::new(root));
+    if backend == hut_core::vcs::Backend::Jj && v2.detached && v2.branch.is_none() {
+        v2.branch = hut_core::vcs::detached_label(std::path::Path::new(root));
+    }
     let op = if error.is_none() { hut_core::git::operation(std::path::Path::new(root)) } else { None };
     let stats = if error.is_none() {
         // The v2 pass already listed every untracked path — no ls-files run.
@@ -572,6 +578,7 @@ fn compute_snapshot(root: &str) -> serde_json::Value {
         "error": error,
         "entries": v2.entries,
         "stats": stats,
+        "vcs": backend.name(),
     })
 }
 
@@ -620,7 +627,9 @@ fn service_snapshot(root: &str) -> Option<serde_json::Value> {
 /// events are dropped — polling with optional locks off doesn't write, but
 /// other tools' lock churn must not feed a tick loop. The git dir comes from
 /// `rev-parse --absolute-git-dir` because a worktree's `.git` is a pointer
-/// file, not the directory holding HEAD/index.
+/// file, not the directory holding HEAD/index. A jj workspace's
+/// `.jj/repo/op_heads/heads` is watched too: every jj operation, from a
+/// terminal or an agent, replaces a file there.
 fn arm_git_dir_watch(
     root: &str,
     tx: std::sync::mpsc::Sender<Tick>,
@@ -644,6 +653,10 @@ fn arm_git_dir_watch(
     // refs/ may be fully packed away; the non-recursive watch above still
     // sees packed-refs rewrites, so a missing refs dir is not fatal.
     let _ = watcher.watch(&git_dir.join("refs"), RecursiveMode::Recursive);
+    let root = std::path::Path::new(root);
+    if let Some(heads) = hut_core::vcs::workspace_root(root).and_then(|r| hut_core::vcs::op_heads_dir(&r)) {
+        let _ = watcher.watch(&heads, RecursiveMode::NonRecursive);
+    }
     Some(watcher)
 }
 
@@ -651,13 +664,25 @@ fn arm_git_dir_watch(
 /// starts watching `root`. First watcher spawns the poller (its first tick
 /// emits immediately); joiners get the latest snapshot re-broadcast so their
 /// "watch = immediate first event" contract holds even when nothing changed.
+/// `vcs` is the window's `vcsBackend` setting ("auto" | "git"): this
+/// process's mode for every local workspace from then on (an SSH
+/// workspace's watch carries it to its hut-server). A mode that changed
+/// re-snapshots every watched repo.
 pub(crate) fn git_status_watch_for_client(
     app: tauri::AppHandle,
     client: &str,
     root: String,
     conn: Option<SshConn>,
+    vcs: Option<String>,
 ) -> Result<(), String> {
     crate::remote::local_only(conn.as_ref())?;
+    if vcs.as_deref().map(hut_core::vcs::Mode::parse).is_some_and(hut_core::vcs::set_mode) {
+        with_git_watches(|m| {
+            for w in m.values() {
+                let _ = w.tx.send(Tick::Poke);
+            }
+        });
+    }
     let key = root.clone();
     let joined = with_git_watches(|m| {
         m.get_mut(&key).map(|w| {
@@ -806,9 +831,10 @@ pub fn git_status_watch(
     webview: tauri::Webview,
     root: String,
     conn: Option<SshConn>,
+    vcs: Option<String>,
 ) -> Result<(), String> {
     let client = crate::gui_client_id(webview.label());
-    git_status_watch_for_client(app, &client, root, conn)
+    git_status_watch_for_client(app, &client, root, conn, vcs)
 }
 
 /// Stop watching a repo root (GUI webview entry point; see git_status_watch).

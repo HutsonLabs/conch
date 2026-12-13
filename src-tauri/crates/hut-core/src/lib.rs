@@ -24,7 +24,9 @@
 // file, kept in `~/.term-hut/history/` on the host that owns the file.
 // `layout` is a project's panel layout kept on the host (a tree of panels,
 // each with its ordered tabs of holder panes and agents, and a revision),
-// which every client of the daemon edits and follows.
+// which every client of the daemon edits and follows. `vcs` says whether a
+// workspace is under git or jj (a colocated `.jj/` and a usable jj on the
+// host), and names a jj workspace's detached HEAD.
 
 pub mod agent_context;
 pub mod agents;
@@ -48,6 +50,7 @@ pub mod search;
 pub mod shell_integration;
 mod sync;
 pub mod toolpath;
+pub mod vcs;
 pub mod watch;
 
 pub use error::CoreError;

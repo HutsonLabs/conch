@@ -497,7 +497,8 @@ struct Place {
 
 /// A cwd's repo, worktree and branch, from one `git rev-parse`. Cached for
 /// a while: the sidebar asks every few seconds and a session's directory
-/// rarely changes between asks.
+/// rarely changes between asks. A jj workspace's detached HEAD is named by
+/// `@-`'s bookmarks or change id (`vcs::detached_label`, no snapshot).
 fn resolve_dir(cwd: &str) -> Place {
     static CACHE: Mutex<Option<HashMap<String, (Instant, Place)>>> = Mutex::new(None);
     const TTL: Duration = Duration::from_secs(30);
@@ -506,13 +507,16 @@ fn resolve_dir(cwd: &str) -> Place {
             return p;
         }
     }
-    let place = Command::new("git")
+    let mut place = Command::new("git")
         .args(["-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel", "--abbrev-ref", "HEAD"])
         .output()
         .ok()
         .filter(|o| o.status.success())
         .map(|o| parse_rev_parse(&String::from_utf8_lossy(&o.stdout)))
         .unwrap_or_default();
+    if place.branch.is_none() && place.repo.is_some() {
+        place.branch = crate::vcs::detached_label(Path::new(cwd));
+    }
     if let Ok(mut c) = CACHE.lock() {
         c.get_or_insert_with(HashMap::new).insert(cwd.to_string(), (Instant::now(), place.clone()));
     }
@@ -540,6 +544,16 @@ fn parse_rev_parse(out: &str) -> Place {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_jj_workspaces_agent_is_on_its_bookmark_not_detached() {
+        let Some(d) = crate::vcs::fixture::colocated("claude-state") else { return };
+        crate::vcs::fixture::jj_in(&d, &["bookmark", "create", "feat", "-r", "@-"]);
+        let place = resolve_dir(&d.to_string_lossy());
+        assert!(place.repo.is_some(), "{place:?}");
+        assert_eq!(place.branch.as_deref(), Some("feat"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn ps_lines_parse_and_claude_is_the_program_not_an_argument() {

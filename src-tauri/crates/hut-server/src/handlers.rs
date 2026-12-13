@@ -110,9 +110,18 @@ const ABANDONED_UPLOAD: std::time::Duration = std::time::Duration::from_secs(24 
 /// the envelope around it (ids, ack, field tags and lengths).
 const MAX_RESULT_LEN: usize = MAX_FRAME_LEN - 1024;
 
-/// [`SERVED`] by name, for the `Hello`.
+/// [`SERVED`] by name, for the `Hello`, plus `jj` when this host has a jj
+/// new enough to use. `jj` routes no command: it says the host's snapshots
+/// and branch names follow jj workspaces. The probe's cached answer
+/// (`vcs::jj_probed`, started with the services): the `Hello` is answered on
+/// the daemon's main loop, which must not wait on a login shell, so a client
+/// that connects within the probe's first moments isn't told.
 pub fn served_caps() -> Vec<String> {
-    SERVED.iter().map(|c| c.name().to_string()).collect()
+    let mut caps: Vec<String> = SERVED.iter().map(|c| c.name().to_string()).collect();
+    if hut_core::vcs::jj_probed() {
+        caps.push(Cap::Jj.name().to_string());
+    }
+    caps
 }
 
 /// Why `cmd` can't be run here, or `Ok` when it is served: an unknown
@@ -166,6 +175,9 @@ impl Services {
         // The host's tool environment (its login shell's PATH) is read now,
         // in the background, so the first probe doesn't wait on it.
         hut_core::toolpath::warm();
+        // jj's probe, likewise, so the first `Hello` can say whether this
+        // host has a usable jj (served_caps).
+        hut_core::vcs::warm();
         Services {
             // The tree watches record the local history of the files they
             // see change, in this host's ~/.term-hut/history.
@@ -536,7 +548,10 @@ fn dispatch(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
         }
         // ---- git: the pushers
         "git_status_watch" => {
-            s.statuses.watch(&a.client()?, &a.path_str("root")?);
+            // `vcs`: the window's `vcsBackend` setting ("auto" | "git"),
+            // this host's mode from then on; an older app sends none.
+            let mode: Option<String> = a.get("vcs")?;
+            s.statuses.watch_in(&a.client()?, &a.path_str("root")?, mode.as_deref().map(hut_core::vcs::Mode::parse));
             Ok(Value::Null)
         }
         "git_status_unwatch" => {

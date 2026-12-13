@@ -35,7 +35,7 @@ use serde_json::{json, Value};
 use crate::git::{operation, run, status_letter};
 use crate::repo::{diff_stat_with, scan_worktrees, worktree_event_matters, worktree_watch_paths};
 use crate::sync::LockExt;
-use crate::EventSink;
+use crate::{vcs, EventSink};
 
 /// Fallback poll interval: the git-dir watcher usually ticks sooner.
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
@@ -80,6 +80,19 @@ impl Statuses {
     /// or another) re-sends its latest snapshot, so "watch means an
     /// immediate first event" holds for every caller.
     pub fn watch(&self, client: &str, root: &str) {
+        self.watch_in(client, root, None)
+    }
+
+    /// [`Statuses::watch`], first setting this host's `vcsBackend` mode
+    /// when the client sent one. A mode that changed re-snapshots every
+    /// watched repo, so a jj workspace turns back into a git one (or the
+    /// reverse) without waiting for the poll.
+    pub fn watch_in(&self, client: &str, root: &str, mode: Option<vcs::Mode>) {
+        if mode.is_some_and(vcs::set_mode) {
+            for w in self.repos.lock_unpoisoned().values() {
+                let _ = w.tx.send(Tick::Poke);
+            }
+        }
         let mut repos = self.repos.lock_unpoisoned();
         if let Some(w) = repos.get_mut(root) {
             w.clients.insert(client.to_string());
@@ -177,7 +190,9 @@ fn poll(root: &str, rx: &mpsc::Receiver<Tick>, last: &Mutex<Option<Value>>, sink
 /// recursively. `*.lock` churn is dropped: it must not feed a tick loop.
 /// The git dir comes from `rev-parse --absolute-git-dir` because a
 /// worktree's `.git` is a pointer file. None outside a repo: the poll alone
-/// then reports the error.
+/// then reports the error. A jj workspace's `.jj/repo/op_heads/heads` is
+/// watched too, whatever the `vcsBackend` mode: every jj operation, from a
+/// terminal or an agent, replaces a file there.
 fn arm_git_dir_watch(root: &Path, tx: Sender<Tick>) -> Option<notify::RecommendedWatcher> {
     let out = run(root, &["rev-parse", "--absolute-git-dir"]).ok().filter(|o| o.success)?;
     let git_dir = PathBuf::from(out.stdout.trim());
@@ -193,6 +208,9 @@ fn arm_git_dir_watch(root: &Path, tx: Sender<Tick>) -> Option<notify::Recommende
     watcher.watch(&git_dir, notify::RecursiveMode::NonRecursive).ok()?;
     // refs/ may be fully packed away; packed-refs rewrites are still seen.
     let _ = watcher.watch(&git_dir.join("refs"), notify::RecursiveMode::Recursive);
+    if let Some(heads) = vcs::workspace_root(root).and_then(|r| vcs::op_heads_dir(&r)) {
+        let _ = watcher.watch(&heads, notify::RecursiveMode::NonRecursive);
+    }
     Some(watcher)
 }
 
@@ -301,13 +319,19 @@ fn parse_status_v2_z(stdout: &str) -> StatusV2 {
 
 /// One full snapshot: status v2, the in-progress operation, and the line
 /// stats. A status failure carries `error` with empty entries and stats: a
-/// broken repo must not read as clean.
+/// broken repo must not read as clean. `vcs` is "jj" in a jj workspace
+/// (`vcs::detect`), where a detached HEAD's `branch` is `@-`'s bookmarks or
+/// short change id (`vcs::head_label`, which reads without a snapshot).
 pub fn snapshot(root: &Path) -> Value {
-    let (v2, error) = match run(root, &["status", "--porcelain=v2", "--branch", "-z"]) {
+    let (mut v2, error) = match run(root, &["status", "--porcelain=v2", "--branch", "-z"]) {
         Ok(o) if o.success => (parse_status_v2_z(&o.stdout), None),
         Ok(o) => (StatusV2::default(), Some(o.stderr.trim().to_string())),
         Err(e) => (StatusV2::default(), Some(e.to_string())),
     };
+    let backend = vcs::detect(root);
+    if backend == vcs::Backend::Jj && v2.detached && v2.branch.is_none() {
+        v2.branch = vcs::workspace_root(root).and_then(|r| vcs::head_label(&r));
+    }
     let (op, stats) = if error.is_none() {
         // The status pass already listed every untracked path.
         let untracked: Vec<String> = v2
@@ -335,6 +359,7 @@ pub fn snapshot(root: &Path) -> Value {
         "error": error,
         "entries": v2.entries,
         "stats": stats,
+        "vcs": backend.name(),
     })
 }
 
@@ -454,4 +479,52 @@ fn arm(watchers: WatcherMap, anchor: String, repo: String, sink: ScanSink, rearm
     drop(replaced);
     sink(scan(&repo));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vcs::fixture::{colocated, jj_in, scratch};
+
+    #[test]
+    fn a_plain_repo_snapshots_as_git() {
+        let d = scratch("watch-git");
+        assert!(run(&d, &["init", "-q", "-b", "main"]).unwrap().success);
+        let snap = snapshot(&d);
+        assert_eq!(snap["vcs"], "git", "{snap}");
+        assert_eq!(snap["branch"], "main", "{snap}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_jj_workspace_names_its_detached_head_by_bookmark_or_change() {
+        let Some(d) = colocated("watch-jj") else { return };
+        let snap = snapshot(&d);
+        assert_eq!(snap["vcs"], "jj", "{snap}");
+        assert_eq!(snap["detached"], true, "{snap}");
+        let id = snap["branch"].as_str().unwrap_or_else(|| panic!("no change id: {snap}"));
+        assert_eq!(id.len(), 8, "{snap}");
+        jj_in(&d, &["bookmark", "create", "feat", "-r", "@-"]);
+        assert_eq!(snapshot(&d)["branch"], "feat");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_jj_operation_wakes_the_git_dir_watch() {
+        let Some(d) = colocated("watch-ops") else { return };
+        let (tx, rx) = mpsc::channel();
+        let _w = arm_git_dir_watch(&d, tx).expect("a watch");
+        std::thread::sleep(Duration::from_millis(300));
+        while rx.try_recv().is_ok() {}
+        // What every jj operation does last: a new op head replaces the
+        // old one. Written by hand, since a real operation in a colocated
+        // repo also moves git refs, which the git-dir watch would see anyway.
+        let heads = vcs::op_heads_dir(&d).expect("op heads");
+        std::fs::write(heads.join("0123456789abcdef"), "").unwrap();
+        assert!(
+            matches!(rx.recv_timeout(Duration::from_secs(3)), Ok(Tick::Poke)),
+            "no poke after a jj operation"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

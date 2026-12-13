@@ -2,7 +2,9 @@
 // git://status payload is the backend's one source of truth now, so getting
 // these folds wrong would corrupt every git readout at once.
 import { describe, expect, test } from "bun:test";
-import { snapshotMaps, rollUpDirStats, bannerFor, isNotRepo, aheadBehind } from "../src/gitSnapshot.js";
+import {
+  snapshotMaps, rollUpDirStats, bannerFor, isNotRepo, aheadBehind, snapVcs, indexActions, vcsMode,
+} from "../src/gitSnapshot.js";
 
 const entry = (path, status, extra = {}) => ({
   path,
@@ -94,5 +96,29 @@ describe("aheadBehind", () => {
   });
   test("null ahead/behind with an upstream reads as nothing to say", () => {
     expect(aheadBehind({ upstream: "origin/main", ahead: null, behind: null })).toBe("");
+  });
+});
+
+// jj (Jujutsu) workspaces: the snapshot says "jj", and the git view hides
+// what needs git's index (staging, hunks, stashes).
+describe("vcs", () => {
+  test("a snapshot is jj only when it says so", () => {
+    expect(snapVcs({ vcs: "jj" })).toBe("jj");
+    expect(snapVcs({ vcs: "git" })).toBe("git");
+    expect(snapVcs({})).toBe("git"); // an older backend
+    expect(snapVcs(null)).toBe("git");
+  });
+
+  test("jj hides staging and stashes; git keeps them", () => {
+    expect(indexActions("jj")).toEqual({ stage: false, stash: false });
+    expect(indexActions("git")).toEqual({ stage: true, stash: true });
+    expect(indexActions(snapVcs(undefined))).toEqual({ stage: true, stash: true });
+  });
+
+  test("the setting goes to the backend as auto or git", () => {
+    expect(vcsMode("git")).toBe("git");
+    expect(vcsMode("auto")).toBe("auto");
+    expect(vcsMode(undefined)).toBe("auto");
+    expect(vcsMode("jj")).toBe("auto");
   });
 });

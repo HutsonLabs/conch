@@ -1010,7 +1010,9 @@ pub(crate) fn hangup_session(app: &tauri::AppHandle, term_id: &str) {
 
 /// Current shell cwd (see [`shell_cwd`]) and git branch of the active
 /// terminal tab, for the titlebar status. Returns (cwd, branch); branch is None
-/// outside a repo.
+/// outside a repo. In a jj workspace git's HEAD is detached ("HEAD"), so the
+/// branch is `@-`'s bookmarks or short change id instead
+/// (`hut_core::vcs::detached_label`).
 #[tauri::command(async)]
 fn session_info(
     state: State<'_, AppState>,
@@ -1039,6 +1041,11 @@ fn session_info(
             .ok()?;
         if out.status.success() {
             let b = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if b == "HEAD" {
+                if let Some(label) = hut_core::vcs::detached_label(std::path::Path::new(dir)) {
+                    return Some(label);
+                }
+            }
             (!b.is_empty()).then_some(b)
         } else {
             None

@@ -226,12 +226,15 @@ pub struct ReviewFile {
 /// review (#3) diffs against when the file's local history has no version
 /// from before the agent touched it. `head_oid` names the commit any HEAD
 /// texts come from, so the review can cache them across its live re-reads.
+/// `vcs` is "jj" in a jj workspace (`vcs::detect`), which has no index to
+/// stage into; its detached HEAD's `branch` is `@-`'s bookmarks or change id.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReviewBase {
     pub files: Vec<ReviewFile>,
     pub capped: bool,
     pub branch: Option<String>,
     pub head_oid: Option<String>,
+    pub vcs: &'static str,
 }
 
 /// [`ReviewBase`] for `path`: staged and unstaged changes against HEAD
@@ -315,9 +318,14 @@ pub fn review_base(path: &Path, heads: Option<&[String]>) -> Result<ReviewBase, 
             }
         })
         .collect();
+    let backend = crate::vcs::detect(path);
     let branch = git_out(path, &["rev-parse", "--abbrev-ref", "HEAD"])
         .ok()
-        .map(|b| b.trim().to_string());
+        .map(|b| b.trim().to_string())
+        .and_then(|b| match backend {
+            crate::vcs::Backend::Jj if b == "HEAD" => crate::vcs::detached_label(path).or(Some(b)),
+            _ => Some(b),
+        });
     let head_oid = if head {
         git_out(path, &["rev-parse", "HEAD"])
             .ok()
@@ -330,6 +338,7 @@ pub fn review_base(path: &Path, heads: Option<&[String]>) -> Result<ReviewBase, 
         capped,
         branch,
         head_oid,
+        vcs: backend.name(),
     })
 }
 

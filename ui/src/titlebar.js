@@ -15,7 +15,7 @@ import {
 } from "./anchors.js";
 import { remoteStatus, onIncidentsChange } from "./remoteUi.js";
 import { serverMark, localMark, paintMark } from "./serverUi.js";
-import { aheadBehind } from "./gitSnapshot.js";
+import { aheadBehind, snapVcs, indexActions } from "./gitSnapshot.js";
 import { div, el, mkBtn, tildify } from "./dom.js";
 import { toast, confirmDialog, choiceDialog } from "./toast.js";
 import { showMenu } from "./menu.js";
@@ -409,9 +409,11 @@ function buildBranchMenu(menu, path, conn, br) {
   };
 
   // A checkout refused for local changes offers stash-and-switch; `retry`
-  // reruns the original operation after the stash lands.
+  // reruns the original operation after the stash lands. Not in a jj
+  // workspace, which has no stash: there the refusal is just shown.
+  const canStash = indexActions(snapVcs(activeSnap)).stash;
   const dirtyCheckout = (msg) =>
-    /overwritten by checkout|commit your changes or stash/i.test(msg);
+    canStash && /overwritten by checkout|commit your changes or stash/i.test(msg);
   async function stashAndRetry(label, msg, retry) {
     const pick = await choiceDialog({
       title: `Can't switch to ${label}`,

@@ -32,6 +32,7 @@
 //                   created is moved to the Trash.
 //   Stage           git's own hunks for the same lines, applied to the
 //                   index with git_stage_hunk — the git view's mechanism
+//                   (not in a jj workspace, which has no index)
 //   Keep            a verdict only, kept per agent in localStorage
 //
 // The pure half (hunks, per-line turn attribution, grouping, the reviewed
@@ -45,6 +46,7 @@ import {
 import { createExcerptView, stateLocate } from "./excerptView.js";
 import { revertHunk } from "./localHistory.js";
 import { parseUnifiedDiff, buildHunkPatch } from "./gitHunks.js";
+import { snapVcs, indexActions } from "./gitSnapshot.js";
 import { hostName } from "./remoteUi.js";
 import {
   diffHunks, lineProvenance, hunkTurn, planChain, turnsOf, groupByTurn, hunkExcerpt, hunkKey,
@@ -277,6 +279,7 @@ async function readChanges(agent, blobs, heads = new Map()) {
     skipped,
     capped: !!base?.capped,
     branch: base?.branch ?? null,
+    vcs: snapVcs(base),
   };
 }
 
@@ -322,7 +325,7 @@ function createReview(agent, key) {
   const blobs = new Map(); // history blob hash -> text, for this tab's life
   const heads = new Map(); // "commit\0path" -> HEAD's side, kept while HEAD stays put
   let tab = null;
-  let data = { files: [], turns: new Map(), skipped: [], capped: false, branch: null };
+  let data = { files: [], turns: new Map(), skipped: [], capped: false, branch: null, vcs: "git" };
   let groups = [];
   let specs = []; // FileSpecs as shown, in order
   let busy = false; // an action or a read is in flight
@@ -421,10 +424,9 @@ function createReview(agent, key) {
     b.appendChild(el("span", "rv-hunk-h", ex.data.hunk.header));
     if (v) b.appendChild(el("span", "rv-verdict", v));
     if (ex.data.hunk.attributed) b.append(btn("Undo", "⌥⌫ — put this hunk back as it was", () => undoHunk(file, ex.data.hunk)));
-    b.append(
-      btn("Stage", "⌥S — stage these lines in git", () => stageHunk(file, ex.data.hunk)),
-      btn("Keep", "⌥↩ — mark this hunk reviewed", () => keepHunks(file, [ex.data.hunk]), "keep"),
-    );
+    // A jj workspace has no index to stage into.
+    if (indexActions(data.vcs).stage) b.append(btn("Stage", "⌥S — stage these lines in git", () => stageHunk(file, ex.data.hunk)));
+    b.append(btn("Keep", "⌥↩ — mark this hunk reviewed", () => keepHunks(file, [ex.data.hunk]), "keep"));
     return b;
   }
 
@@ -466,7 +468,7 @@ function createReview(agent, key) {
         { key: "[ f", run: step(fileStarts, -1) },
         { key: "Alt-Backspace", run: onCaret((c) => undoHunk(c.spec, c.hunk)) },
         { key: "Shift-Alt-Backspace", run: onCaret((c) => undoFile(c.spec)) },
-        { key: "Alt-s", run: onCaret((c) => stageHunk(c.spec, c.hunk)) },
+        { key: "Alt-s", run: onCaret((c) => indexActions(data.vcs).stage && stageHunk(c.spec, c.hunk)) },
         { key: "Alt-Enter", run: onCaret((c) => keepHunks(c.spec, [c.hunk])) },
         { key: "Shift-Alt-Enter", run: onCaret((c) => keepFile(c.spec)) },
         { key: "Enter", run: onCaret((c) => openAt(c.spec.data.abs, rowLine(c.row, c.hunk))) },

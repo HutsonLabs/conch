@@ -164,7 +164,7 @@ fn spawn_git(
 }
 
 /// Read a child's pipe to the end on its own thread.
-fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> JoinHandle<Vec<u8>> {
+pub(crate) fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> JoinHandle<Vec<u8>> {
     std::thread::spawn(move || {
         let mut b = Vec::new();
         if let Some(mut p) = pipe {

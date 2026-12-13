@@ -102,8 +102,9 @@ use crate::transport::{Attempt, BoxFuture, ByteStream, Connection, StatusSink, T
 /// holder panes only (src-tauri/src/remote/term.rs): a legacy (pre-holder) pane keeps its
 /// own SSH channel whatever is negotiated. `layout` is the host's
 /// per-project layout document (#58, src-tauri/src/remote/session.rs relays
-/// its `layout.changed`; ui/src/hostLayoutSync.js applies it).
-const APP_CAPS: [&str; 8] = ["fs", "search", "git", "watch", "lsp", "agents", "term", "layout"];
+/// its `layout.changed`; ui/src/hostLayoutSync.js applies it). `jj` is
+/// offered only by a host with a usable jj (hut_core::vcs).
+const APP_CAPS: [&str; 9] = ["fs", "search", "git", "watch", "lsp", "agents", "term", "layout", "jj"];
 
 /// Default `ClientConfig::request_timeout`: how long a request may go
 /// unanswered on a live link before its caller gets a `TimedOut` (#4). The
