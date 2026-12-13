@@ -48,7 +48,7 @@ use crate::CoreError;
 
 /// Names the file layer never shows and never traverses: listings drop them
 /// before the cap, and the tree watcher drops events under them.
-pub const EXCLUDED: [&str; 3] = [".git", "node_modules", ".DS_Store"];
+pub const EXCLUDED: [&str; 4] = [".git", ".jj", "node_modules", ".DS_Store"];
 
 /// Extra names only the walking surfaces (search, file-name search,
 /// go-to-definition) skip: big generated trees worth showing in the sidebar

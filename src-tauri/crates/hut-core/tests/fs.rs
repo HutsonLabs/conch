@@ -131,11 +131,22 @@ fn walk_exclusions_are_a_superset_of_tree_exclusions() {
     assert!(!fs::excluded("src") && !fs::walk_excluded("src"));
 }
 
+/// jj's store is hidden exactly like git's: the tree never shows it and the
+/// walks never enter it.
+#[test]
+fn jj_store_is_excluded_like_git() {
+    for name in [".git", ".jj"] {
+        assert!(fs::excluded(name), "{name} must be hidden from the tree");
+        assert!(fs::walk_excluded(name), "{name} must be skipped by walks");
+    }
+}
+
 // --- list: the conformance cases --------------------------------------------------
 
 /// The repo root: directories first, each group ordered case-insensitively.
-/// Hidden entries are included, `.git` and `node_modules` are dropped by
-/// name, and gitignored entries are flagged, not dropped.
+/// Hidden entries are included, `.git`, `.jj`, `node_modules` and `.DS_Store`
+/// (`fs::EXCLUDED`) are dropped by name, and gitignored entries are flagged,
+/// not dropped.
 #[test]
 fn list_root_matches_conformance() {
     let s = seeded();
@@ -177,6 +188,21 @@ fn list_root_matches_conformance() {
     for e in &l.entries {
         assert_eq!(e.mtime.is_some(), e.name != "broken-link", "mtime of {}", e.name);
     }
+}
+
+/// A jj-adopted checkout lists like a git one: `.jj` is dropped by name next
+/// to `.git`, and the ordinary entries beside them are untouched.
+#[test]
+fn list_drops_jj_store_like_git() {
+    let t = TempDir::new("list-jj");
+    std::fs::create_dir_all(t.join(".git")).unwrap();
+    std::fs::create_dir_all(t.join(".jj/repo/op_heads/heads")).unwrap();
+    std::fs::write(t.join(".jj/repo/op_heads/heads/x"), "").unwrap();
+    std::fs::create_dir_all(t.join("src")).unwrap();
+    std::fs::write(t.join("README.md"), "x").unwrap();
+    let l = fs::list(t.path(), true, Sort::Name).unwrap();
+    assert_eq!(names(&l), ["src", "README.md"]);
+    assert_eq!(l.total, 2);
 }
 
 /// The wire shape is the app's: `{ entries: [{name, isDir, ignored, size,

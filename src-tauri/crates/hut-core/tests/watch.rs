@@ -6,7 +6,7 @@
 //!
 //! - a change is reported within 1 s (T6.1);
 //! - a burst is coalesced into a handful of payloads, not one per file;
-//! - excluded names (.git, node_modules, .DS_Store) never reach a payload,
+//! - excluded names (.git, .jj, node_modules, .DS_Store) never reach a payload,
 //!   while gitignored paths still do: the tree lists them, dimmed, so the
 //!   app's watcher reports them too;
 //! - registrations are per client and independent.
@@ -133,12 +133,12 @@ fn a_burst_is_coalesced() {
     );
 }
 
-/// Changes under .git, node_modules or to a .DS_Store never reach a
+/// Changes under .git, .jj, node_modules or to a .DS_Store never reach a
 /// payload: the same exclusion the listings apply.
 #[test]
 fn excluded_names_never_reach_a_payload() {
     let t = TempDir::new("watch-excluded");
-    for d in [".git", "node_modules/pkg", "src", "other"] {
+    for d in [".git", ".jj/repo/op_heads/heads", "node_modules/pkg", "src", "other"] {
         std::fs::create_dir_all(t.join(d)).unwrap();
     }
     let (w, rec) = watches();
@@ -147,6 +147,7 @@ fn excluded_names_never_reach_a_payload() {
     std::thread::sleep(SETTLE);
 
     std::fs::write(t.join(".git/index"), "x").unwrap();
+    std::fs::write(t.join(".jj/repo/op_heads/heads/x"), "x").unwrap();
     std::fs::write(t.join("node_modules/pkg/index.js"), "x").unwrap();
     std::fs::write(t.join("node_modules/top.js"), "x").unwrap();
     std::fs::write(t.join("src/.DS_Store"), "x").unwrap();
@@ -161,7 +162,7 @@ fn excluded_names_never_reach_a_payload() {
         for d in dirs(&p) {
             let rel = d.strip_prefix(&root).unwrap_or(&d);
             assert!(
-                !rel.split('/').any(|c| c == ".git" || c == "node_modules"),
+                !rel.split('/').any(|c| c == ".git" || c == ".jj" || c == "node_modules"),
                 "an excluded dir reached a payload: {p}"
             );
         }

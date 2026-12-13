@@ -7,7 +7,7 @@
 // - `fs://changed` { root, dirs }: a client's tree root, watched
 //   recursively. `dirs` are the parent directories of the changed paths,
 //   sorted and deduplicated, so the sidebar re-lists only those. Anything
-//   under an `fs::EXCLUDED` name (.git, node_modules, .DS_Store) is dropped
+//   under an `fs::EXCLUDED` name (.git, .jj, node_modules, .DS_Store) is dropped
 //   before it reaches a payload, exactly as the listings drop it. Gitignored
 //   paths are still reported: the tree shows them, dimmed.
 // - `fs://file-changed` { paths }: a client's open editor files, reported
