@@ -1,5 +1,5 @@
 """bin/rust-tools.sh: the Rust dev-tool set is listed, checked against a fake toolchain, and wired
-into install.sh as a check only. Nothing here runs the real rustup or cargo."""
+into kit install (ops) as a check only. Nothing here runs the real rustup or cargo."""
 import os
 import shutil
 import subprocess
@@ -141,11 +141,13 @@ class CargoConfigTest(RustToolsCase):
         self.assertIn("note: add git-fetch-with-cli", r.stdout)
         self.assertEqual((self.cargo / "config.toml").read_text(), "[net]\nretry = 3\n")
 
-    def test_install_sh_has_no_copy_of_the_cargo_config(self):
-        src = (REPO / "install.sh").read_text()
-        self.assertNotIn("git-fetch-with-cli = true", src)
-        self.assertIn("rust-tools.sh\" --cargo-config", src)
-        self.assertIn("rust-tools.sh\" --check", src)
+    def test_install_has_no_copy_of_the_cargo_config(self):
+        """kit install (ops; install.sh runs it) calls rust-tools.sh for both, never copies them."""
+        for f in (REPO / "install.sh", REPO / "bin" / "kit"):
+            self.assertNotIn("git-fetch-with-cli = true", f.read_text())
+        src = (REPO / "bin" / "kit").read_text()
+        self.assertIn('"rust-tools.sh"), "--cargo-config"]', src)
+        self.assertIn('str(tool), "--check"]', src)
 
 
 @unittest.skipUnless(shutil.which("shellcheck"), "shellcheck not installed")

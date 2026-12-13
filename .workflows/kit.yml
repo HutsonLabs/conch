@@ -1,10 +1,20 @@
 # kit's test suite (kit/, the opt-in kit feature that devkit retired into) on
-# the spacer host runner (label macos, the M4 mini), on pushes to main and pull
-# requests that touch kit/ or this file: stdlib unittest, nothing to install
-# beyond python and git.
+# pushes to main and pull requests that touch kit/ or this file: stdlib
+# unittest, nothing to install beyond python and git. Three platforms (this
+# was kit/.workflows/ci.yml, which spacer never read: it reads only the
+# top-level .workflows/):
 #
-# Homebrew's python3, because the host's /usr/bin/python3 is 3.9, too old for
-# kit (the same one kit/install.sh picks there).
+#   kit            the spacer host runner (label macos, the M4 mini). Its
+#                  /usr/bin/python3 is 3.9, too old for kit, so Homebrew's
+#                  python3 (the same one kit/install.sh picks there).
+#   linux-debian   python:3.11-bookworm (the oldest Python kit supports; git
+#                  2.39, GNU coreutils), started with the runner's Docker engine.
+#   linux-alpine   the runner image itself (Alpine: BusyBox cp and ps, musl), so
+#                  the fallbacks run too.
+#
+# Both Linux jobs use linux-arm64 (the mini's spacer container), which is always
+# up. spacer runs only `run:` steps plus checkout. Linux tests run as an
+# unprivileged user (root sees every process and file) on a copy of kit/ alone.
 name: kit
 on:
   pull_request:
@@ -30,6 +40,34 @@ jobs:
       - name: checkout
         uses: actions/checkout@v4
       - name: versions
-        run: /opt/homebrew/bin/python3 --version && git --version
+        run: /opt/homebrew/bin/python3 --version && git --version && uname -a
       - name: tests
         run: /opt/homebrew/bin/python3 -m unittest discover -s kit/tests
+
+  linux-debian:
+    runs-on: linux-arm64
+    timeout-minutes: 15
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+      - name: tests
+        run: |
+          docker run --rm -v "$PWD/kit:/src:ro" python:3.11-bookworm sh -euc '
+            useradd -m dev
+            cp -a /src /home/dev/kit && chown -R dev /home/dev/kit
+            python3 --version; git --version; uname -a
+            su dev -c "cd /home/dev/kit && python3 -m unittest discover -s tests -v"'
+
+  linux-alpine:
+    runs-on: linux-arm64
+    timeout-minutes: 15
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+      - name: tests
+        run: |
+          command -v python3 >/dev/null || apk add --no-cache python3
+          python3 --version; git --version; uname -a
+          id dev >/dev/null 2>&1 || adduser -D dev
+          rm -rf /tmp/kit-ci && cp -a "$PWD/kit" /tmp/kit-ci && chown -R dev /tmp/kit-ci
+          su dev -s /bin/sh -c "cd /tmp/kit-ci && python3 -m unittest discover -s tests -v"

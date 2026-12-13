@@ -43,6 +43,7 @@ class KitCase(unittest.TestCase):
             "KIT_NO_NOTIFY": "1",
             "KIT_NO_SCHEDULE": "1",
             "XDG_CONFIG_HOME": str(home / ".config"),
+            "CARGO_HOME": str(home / ".cargo"),  # kit install (ops) writes cargo's config
             "LANG": "C.UTF-8",
             "TMPDIR": str(self.tmp),
         }

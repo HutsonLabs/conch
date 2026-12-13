@@ -6,7 +6,7 @@
 #   rust-tools.sh --with-rustup   same, installing rustup first if absent (--profile minimal)
 #   rust-tools.sh --check         list what's missing; exit 1 if anything is (installs nothing)
 #   rust-tools.sh --list          print the set
-#   rust-tools.sh --cargo-config  only write cargo's [net] git-fetch-with-cli (install.sh runs this)
+#   rust-tools.sh --cargo-config  only write cargo's [net] git-fetch-with-cli (kit install --profile ops runs this)
 #
 # Honours CARGO_HOME and RUSTUP_HOME. Works on the default toolchain (stable if none is set).
 set -euo pipefail

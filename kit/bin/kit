@@ -18,7 +18,8 @@ in the next prompt) so it is fixed forward, never gated up front.
 
   kit sync [--check] [--derive-only] [DIR]   bring DIR's checkout in line (or report drift)
   kit verify [DIR]                           run checks on main now, in the foreground
-  kit status [DIR]                           main's last verify result
+  kit status [--json] [--all] [PATH...]      per repo: main's verify (red/green/running), integration branch,
+                                             jj, worktrees with land target and pending count, trace URL
   kit list [--json]                          every worktree: changes, ahead/behind main, merged, agent
   kit merge [-m MSG] [--[no-]squash] [--keep] [--onto BOOKMARK] [BRANCH]   land a worktree's branch in local
                                              main (a jj workspace: on --onto / its land-target bookmark)
@@ -49,7 +50,9 @@ in the next prompt) so it is fixed forward, never gated up front.
   kit jj adopt [PATH...|--all] [--dry-run] [--json] | status   colocate jj (Jujutsu) in a repo: new agent
                                              worktrees become jj workspaces, landed through jj (bin/jjvcs.py)
   kit run [--timeout 20m] [--idle 5m] [--done RE] [--fail RE] [--ready RE] -- CMD   run a script so it ends when its work does (bin/run.py)
-  kit install                                wire kit into ~/.claude/settings.json (install.sh)
+  kit install [--profile generic|ops]        wire kit in (hooks, wrapper, skills...; ops, the default, adds
+                                             HutsonLabs setup); recorded in ~/.config/devkit/installed.json
+  kit uninstall [--profile generic|ops|all]  undo what installed.json records, where still kit's
   kit hook <name>                            Claude Code hooks; JSON on stdin:
       worktree-create, worktree-remove, stop, subagent-stop, post-tool, context, prompt, session-end, guard
 
@@ -1493,6 +1496,92 @@ def print_listing(data, cwd):
         print("  ".join(c.ljust(w) for c, w in zip(l, widths)).rstrip())
 
 
+# ---------- kit status ----------
+
+def trace_url(cfg):
+    """The URL `kit trace url` prints for a repo with [trace] in .devkit.toml (its first one), else None.
+    Bound wide (0.0.0.0): the Tailscale address when there is one; never the network."""
+    tr = cfg.get("trace")
+    if not isinstance(tr, dict):
+        return None
+    port, host = tr.get("port", 12049), str(tr.get("host", "127.0.0.1"))
+    if host in ("0.0.0.0", "::"):
+        ts = quietly(tailscale_ip)
+        if ts:
+            return f"http://{ts}:{port}/"
+    elif host not in ("127.0.0.1", "localhost"):
+        return f"http://{host}:{port}/"
+    return f"http://127.0.0.1:{port}/"
+
+
+def repo_status(top):
+    """`kit status --json`'s object for one repo (keys in README, "kit status"): main's verify state,
+    the integration branch, jj adoption, each agent worktree/workspace with its land target and pending
+    count (kit list's rows), and the trace URL."""
+    data = listing(top)
+    root = Path(data["root"])
+    m = data["main"]
+    rows = []
+    for r in data["worktrees"]:
+        if Path(r["path"]) == root:
+            continue
+        d = r["dirty"] or {}
+        rows.append({"name": r["workspace"] or Path(r["path"]).name, "path": r["path"],
+                     "kind": "jj" if r["workspace"] else "git", "branch": r["branch"], "target": r["target"],
+                     "pending": r["ahead"], "behind": r["behind"], "state": r["state"],
+                     "dirty": any(d.values()), "conflicted": bool(d.get("conflicted")),
+                     "activity": r["activity"], "session": r["session"], "prunable": bool(r["prunable"])})
+    return {"name": root.name, "root": str(root), "integration": m["branch"],
+            "main": {"branch": m["branch"], "sha": m["sha"], "verify": m["verify"], "verify_sha": m["verify_sha"],
+                     "current": bool(m["sha"]) and m["verify_sha"] == m["sha"], "failed": m["failed"]},
+            "jj": (root / ".jj").is_dir(), "worktrees": rows, "trace": trace_url(quietly(load, root) or {})}
+
+
+def print_status(st):
+    m = st["main"]
+    verify = m["verify"] + (f" ({', '.join(m['failed'])})" if m["failed"] else "")
+    print(f"{st['name']}  {m['branch']}{' @ ' + m['sha'][:8] if m['sha'] else ''}  main: {verify}"
+          f"{'  jj' if st['jj'] else ''}  ({st['root']})")
+    if st["trace"]:
+        print(f"  trace {st['trace']}")
+    for w in st["worktrees"]:
+        bits = [f"→ {w['target']}", f"{w['pending']} pending", w["state"] or "", "dirty" if w["dirty"] else "",
+                w["activity"] or "", "prunable" if w["prunable"] else ""]
+        print(f"  {w['name']}  " + "  ".join(b for b in bits if b))
+    if not st["worktrees"]:
+        print("  no agent worktrees")
+
+
+def status_main(rest):
+    """kit status [--json] [--all] [PATH...]: one repo per PATH (default: here); --all adds every repo kit
+    knows (kit reap's: under hygiene.toml's roots and those a session opened)."""
+    as_json = "--json" in rest
+    bad = [a for a in rest if a.startswith("-") and a not in ("--json", "--all")]
+    if bad:
+        print(f"kit status: unknown option {bad[0]} (kit status [--json] [--all] [PATH...])", file=sys.stderr)
+        return 2
+    paths = [Path(a) for a in rest if not a.startswith("-")]
+    if "--all" in rest:
+        paths += hygiene().Reaper(sys.modules[__name__], dry_run=True).repos()
+    rc, seen = 0, set()
+    for p in paths or [Path(os.getcwd())]:
+        top = toplevel(p.resolve()) if p.exists() else None
+        if not top:
+            rc = 2
+            if as_json:
+                print(json.dumps({"root": str(p), "error": "not a git checkout"}))
+            else:
+                print(f"kit status: {p}: not a git checkout", file=sys.stderr)
+            continue
+        root = root_of(top)
+        if root in seen:
+            continue
+        seen.add(root)
+        st = repo_status(top)
+        print(json.dumps(st, sort_keys=True)) if as_json else print_status(st)
+    return rc
+
+
 # ---------- kit port, kit statusline ----------
 
 def port(branch):
@@ -2261,66 +2350,435 @@ HOOKS = [  # event, kit hook name, extra hook fields, matcher
 ]
 
 
-def install(home=None):
-    """Wires kit into ~/.claude/settings.json and writes ~/.local/bin/kit, both for this interpreter.
+# kit's own hook and statusline commands, wherever kit lived when it wrote them (~/code/devkit,
+# ~/code/term.hut/kit, ...): `'<python>' '<path>/bin/kit' hook <name>`, quoted or not, python optional.
+_KIT_WORD = r"""(?:'[^']*/bin/kit'|"[^"]*/bin/kit"|[^\s'"]*/bin/kit)"""
+_PY_WORD = r"""(?:'[^']*'|"[^"]*"|[^\s'"]+)"""
+KIT_COMMAND = re.compile(rf"""^\s*(?:{_PY_WORD}\s+)?{_KIT_WORD}\s+(?:hook\s+([\w-]+)|(statusline))\s*$""")
+PROFILES = ("generic", "ops")  # ops implies generic
+INSTALLED_VERSION = 1
+WRAPPER_MARK = "# written by devkit install.sh; rerun it to change"
+SPACES_INSTEADOF = ("url.ssh://git@spaces.hutson.cloud:2222/.insteadOf", "https://spaces.hutson.cloud/")
 
-    Idempotent: entries naming this devkit checkout are replaced, everything else is kept.
-    statusLine is only claimed when none is set (or it is already kit's)."""
+
+def kit_hook_command(cmd, legacy=None):
+    """True for a kit hook command from any kit checkout. legacy: a path whose every hook command is kit's
+    (the current checkout, so its pre-`kit hook` scripts such as hooks/worktree-create.sh go too)."""
+    cmd = cmd or ""
+    m = KIT_COMMAND.match(cmd)
+    if m:
+        return bool(m.group(1))
+    return bool(legacy and legacy in cmd and not cmd.rstrip().endswith("statusline"))
+
+
+def kit_statusline_command(cmd, legacy=None):
+    cmd = cmd or ""
+    m = KIT_COMMAND.match(cmd)
+    if m:
+        return bool(m.group(2))
+    return bool(legacy and legacy in cmd and cmd.rstrip().endswith("statusline"))
+
+
+def strip_kit_hooks(entries, legacy=None):
+    """One event's entries without kit's hook commands; an entry left with none is dropped."""
+    out = []
+    for e in entries:
+        hs = e.get("hooks", [])
+        keep = [h for h in hs if not kit_hook_command(h.get("command", ""), legacy)]
+        if len(keep) == len(hs):
+            out.append(e)
+        elif keep:
+            out.append({**e, "hooks": keep})
+    return out
+
+
+def installed_file(home):
+    return Path(home) / ".config" / "devkit" / "installed.json"
+
+
+def read_installed(home):
+    try:
+        data = json.loads(installed_file(home).read_text())
+        if isinstance(data, dict) and isinstance(data.get("items", {}), dict):
+            data.setdefault("profiles", [])
+            data.setdefault("items", {})
+            return data
+    except (OSError, ValueError):
+        pass
+    return {"version": INSTALLED_VERSION, "profiles": [], "items": {}}
+
+
+def write_installed(home, data):
+    """Writes installed.json, or deletes it when no profile is left."""
+    f = installed_file(home)
+    if not data["items"]:
+        f.unlink(missing_ok=True)
+        return
+    f.parent.mkdir(parents=True, exist_ok=True)
+    data["version"] = INSTALLED_VERSION
+    data["profiles"] = [p for p in PROFILES if p in data["items"]]
+    data["updated"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    f.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n")
+
+
+def blank_record():
+    """What one profile installed; installed.json keeps one under items.<profile> (see README)."""
+    return {"settings_file": None, "hooks": [], "statusline": None, "settings": [], "deny": [], "blocks": [],
+            "files": [], "links": [], "git_config": [], "jj_config": [], "lines": [], "appends": [],
+            "schedule": None}
+
+
+# list key -> an item's identity. On reinstall the first install's previous/had/created/aside win: they
+# are what was there before kit, which a second install can no longer see.
+RECORD_IDS = {"settings": lambda x: x["key"], "blocks": lambda x: x["path"], "files": lambda x: x["path"],
+              "links": lambda x: x["path"], "git_config": lambda x: x["key"], "jj_config": lambda x: x["key"],
+              "lines": lambda x: f"{x['path']}\0{x['line']}", "appends": lambda x: x["path"]}
+ORIGINAL = ("previous", "had", "created", "aside")
+
+
+def merge_record(old, new):
+    if not old:
+        return new
+    out = blank_record()
+    for k in out:
+        if k in RECORD_IDS:
+            ident = RECORD_IDS[k]
+            items = {ident(x): x for x in old.get(k, [])}
+            for x in new.get(k, []):
+                prev = items.get(ident(x))
+                items[ident(x)] = {**x, **({o: prev[o] for o in ORIGINAL if o in prev} if prev else {})}
+            out[k] = list(items.values())
+        elif k == "deny":
+            out[k] = list(dict.fromkeys(old.get(k, []) + new.get(k, [])))
+        else:  # hooks, statusline, settings_file, schedule: this install's, else the earlier one's
+            out[k] = new.get(k) or old.get(k)
+    return out
+
+
+def sha256_file(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def git_global(home, *args):
+    return git(home, "config", "--global", *args, check=False)
+
+
+def set_git_global(home, rec, key, value):
+    """git config --global key value, recorded with the value it replaced (None: was unset)."""
+    prev = git_global(home, "--get", key)
+    git(home, "config", "--global", key, value)
+    rec["git_config"].append({"key": key, "value": value, "previous": prev})
+
+
+def link(rec, dest, src, aside_real=False):
+    """dest -> src. An earlier link is replaced; a real file is the user's and wins, or with aside_real
+    is moved to <name>.pre-devkit (put back by uninstall)."""
+    aside = None
+    if dest.is_symlink():
+        dest.unlink()
+    elif dest.exists():
+        if not aside_real:
+            return
+        aside = dest.with_name(dest.name + ".pre-devkit")
+        dest.rename(aside)
+    dest.symlink_to(src)
+    rec["links"].append({"path": str(dest), "target": str(src), "aside": str(aside) if aside else None})
+
+
+def global_gitignore(home):
+    ex = git_global(home, "core.excludesFile")
+    if ex:
+        return Path(os.path.expanduser(ex))
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path(home) / ".config") / "git" / "ignore"
+
+
+def install(home=None, profile="ops", schedule=False, system=None):
+    """`kit install [--profile generic|ops]`: wires kit in for this interpreter and records every change
+    in ~/.config/devkit/installed.json (merged with earlier installs) so `kit uninstall` can undo it.
+
+    generic (safe for anyone): Claude Code hooks and, if none is set, the status line in
+    ~/.claude/settings.json; ~/.local/bin/kit; the skills (jj, trace-comments); jj's conf.d file; kit's
+    merge drivers; .worktrees/ in the global git ignore; with schedule, `kit reap` every 10 minutes.
+    ops (HutsonLabs; implies generic): the CLAUDE.md rules block, the settings baseline (no attribution,
+    deny list), the land-issues workflow, repo-standard/spaces-migrate/spacer-runner on PATH,
+    spaces.hutson.cloud over SSH (git insteadOf, cargo git-fetch-with-cli) and fetch.prune.
+
+    Idempotent: kit's own entries (from any kit checkout) are replaced, everything else is kept.
+    Returns (settings path, wrapper path, notes)."""
+    if profile not in PROFILES:
+        raise ValueError(f"unknown profile {profile!r} (generic or ops)")
     home = Path(home or Path.home())
+    system = system or platform.system()
+    recs = {p: blank_record() for p in (["generic", "ops"] if profile == "ops" else ["generic"])}
+    g, o = recs["generic"], recs.get("ops")
+    notes = []
     devkit = str(SELF.parent.parent)
     run = f"'{sys.executable}' '{SELF}'"
+
     settings = home / ".claude" / "settings.json"
     settings.parent.mkdir(parents=True, exist_ok=True)
     s = json.loads(settings.read_text()) if settings.is_file() and settings.read_text().strip() else {}
     if settings.is_file():
         shutil.copy2(settings, settings.with_name("settings.json.bak-devkit"))
-
-    def mine(entry):
-        return any(devkit in h.get("command", "") for h in entry.get("hooks", []))
-
+    g["settings_file"] = str(settings)
     hooks = s.setdefault("hooks", {})
+    for event in list(hooks):  # kit's hooks from any checkout: a moved kit left duplicates before
+        hooks[event] = strip_kit_hooks(hooks[event], devkit)
+        if not hooks[event]:
+            del hooks[event]
     for event, name, extra, matcher in HOOKS:
-        entry = {"hooks": [{"type": "command", "command": f"{run} hook {name}", **extra}]}
+        cmd = f"{run} hook {name}"
+        entry = {"hooks": [{"type": "command", "command": cmd, **extra}]}
         if matcher:
             entry = {"matcher": matcher, **entry}
-        hooks[event] = [e for e in hooks.get(event, []) if not mine(e)] + [entry]
+        hooks[event] = hooks.get(event, []) + [entry]
+        g["hooks"].append({"event": event, "command": cmd})
     sl = s.get("statusLine")
-    if not sl or devkit in (sl or {}).get("command", ""):
+    if not sl or kit_statusline_command((sl or {}).get("command", ""), devkit):
         s["statusLine"] = {"type": "command", "command": f"{run} statusline"}
-    # Baseline: no tool attribution; gates can't be skipped. Deny lists are unioned, never replaced.
-    s["attribution"] = {"commit": "", "pr": ""}
-    s["includeCoAuthoredBy"] = False
-    deny = s.setdefault("permissions", {}).setdefault("deny", [])
-    deny += [d for d in DENY if d not in deny]
+        g["statusline"] = s["statusLine"]["command"]
+    if o is not None:
+        # Baseline: no tool attribution; gates can't be skipped. Deny lists are unioned, never replaced.
+        o["settings_file"] = str(settings)
+        for key, value in (("attribution", {"commit": "", "pr": ""}), ("includeCoAuthoredBy", False)):
+            o["settings"].append({"key": key, "value": value, "had": key in s, "previous": s.get(key)})
+            s[key] = value
+        deny = s.setdefault("permissions", {}).setdefault("deny", [])
+        o["deny"] = [d for d in DENY if d not in deny]
+        deny += o["deny"]
     settings.write_text(json.dumps(s, indent=2) + "\n")
-    managed_block(home / ".claude" / "CLAUDE.md", (SELF.parent.parent / "claude" / "CLAUDE.md").read_text())
+    if o is not None:
+        md = home / ".claude" / "CLAUDE.md"
+        managed_block(md, (SELF.parent.parent / "claude" / "CLAUDE.md").read_text())
+        o["blocks"].append({"path": str(md), "begin": BEGIN, "end": END})
 
     bindir = home / ".local" / "bin"
     bindir.mkdir(parents=True, exist_ok=True)
     wrapper = bindir / "kit"
     if wrapper.is_symlink() or wrapper.exists():
         wrapper.unlink()
-    wrapper.write_text(f"#!/bin/sh\n# written by devkit install.sh; rerun it to change\nexec {run} \"$@\"\n")
+    wrapper.write_text(f"#!/bin/sh\n{WRAPPER_MARK}\nexec {run} \"$@\"\n")
     wrapper.chmod(0o755)
-    link_skills(home)
-    link_workflows(home)
-    land().register_drivers(run)  # global git merge drivers kit-union-sorted and kit-regen
-    jj_config(home)
-    for tool in TOOLS:  # earlier links (e.g. to claude-tools) are replaced; a real file is kept aside
-        dest = bindir / tool
-        if dest.exists() and not dest.is_symlink():
-            dest.rename(dest.with_name(tool + ".pre-devkit"))
-        dest.unlink(missing_ok=True)
-        dest.symlink_to(SELF.parent / tool)
-    return settings, wrapper
+    g["files"].append({"path": str(wrapper), "sha256": sha256_file(wrapper)})
+    link_skills(home, g)
+    if o is not None:
+        link_workflows(home, o)
+    L = land()  # global git merge drivers kit-union-sorted and kit-regen
+    keys = [f"merge.{n}.{k}" for n in L.DRIVERS for k in ("name", "driver")]
+    before = {k: git_global(home, "--get", k) for k in keys}
+    L.register_drivers(run)
+    g["git_config"] += [{"key": k, "value": git_global(home, "--get", k), "previous": before[k]} for k in keys]
+    jj_conf = jj_config(home, g)
+    if jj_conf:
+        g["files"].append({"path": str(jj_conf), "sha256": sha256_file(jj_conf)})
+    ignore = global_gitignore(home)  # worktrees live in <repo>/.worktrees: never shown as untracked
+    text = ignore.read_text() if ignore.is_file() else None
+    if ".worktrees/" not in (text or "").splitlines():
+        ignore.parent.mkdir(parents=True, exist_ok=True)
+        ignore.write_text((text or "") + ("\n" if text and not text.endswith("\n") else "") + ".worktrees/\n")
+        g["lines"].append({"path": str(ignore), "line": ".worktrees/", "created": text is None})
+
+    if o is not None:
+        for tool in TOOLS:  # earlier links (e.g. to claude-tools) are replaced; a real file is kept aside
+            link(o, bindir / tool, SELF.parent / tool, aside_real=True)
+        # spaces.hutson.cloud over SSH, never HTTPS, for every repo and tool; cargo uses the system git
+        # (git-fetch-with-cli) so the rewrite covers git dependencies too. Manifests keep https URLs, so
+        # container builds without SSH keys still fetch them.
+        set_git_global(home, o, *SPACES_INSTEADOF)
+        set_git_global(home, o, "fetch.prune", "true")  # deleted remote branches drop out of every fetch
+        cargo_config(home, o, notes)
+
+    if schedule:
+        H = hygiene()
+        notes.append("reap scheduled: " + H.schedule([sys.executable, str(SELF)], system, home))
+        if system == "Darwin":
+            g["schedule"] = {"kind": "launchd", "label": H.LABEL,
+                             "plist": str(home / "Library" / "LaunchAgents" / f"{H.LABEL}.plist")}
+        elif shutil.which("crontab"):
+            g["schedule"] = {"kind": "cron", "tag": H.CRON_TAG}
+
+    data = read_installed(home)
+    data["kit"], data["python"] = devkit, sys.executable
+    for p, rec in recs.items():
+        data["items"][p] = merge_record(data["items"].get(p), rec)
+    write_installed(home, data)
+    return settings, wrapper, notes
 
 
-def jj_config(home):
+def cargo_config(home, rec, notes):
+    """bin/rust-tools.sh --cargo-config ([net] git-fetch-with-cli on), recording what it appended."""
+    cargo = Path(os.environ.get("CARGO_HOME") or Path(home) / ".cargo")
+    cfg = cargo / "config.toml"
+    before = cfg.read_text() if cfg.is_file() else None
+    try:
+        r = subprocess.run(["bash", str(SELF.parent / "rust-tools.sh"), "--cargo-config"], capture_output=True,
+                           text=True, env={**os.environ, "CARGO_HOME": str(cargo)}, timeout=60)
+        notes += [l for l in r.stdout.splitlines() if l.strip()]
+    except (OSError, subprocess.SubprocessError) as e:
+        notes.append(f"cargo config not written: {e}")
+        return
+    after = cfg.read_text() if cfg.is_file() else None
+    if after and after != before and after.startswith(before or ""):
+        rec["appends"].append({"path": str(cfg), "text": after[len(before or ""):], "created": before is None})
+
+
+def rust_tools_note():
+    """The Rust dev-tool set (bin/rust-tools.sh) is only checked at install, never installed."""
+    cargo = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
+    if not (shutil.which("rustup") or os.access(cargo / "bin" / "rustup", os.X_OK)):
+        return None
+    tool = SELF.parent / "rust-tools.sh"
+    r = subprocess.run(["bash", str(tool), "--check"], capture_output=True, timeout=120)
+    return None if r.returncode == 0 else f"Rust dev tools are missing; run {tool} (--check lists them)"
+
+
+def uninstall(home=None, profile="all", schedule=False):
+    """`kit uninstall [--profile generic|ops|all]`: undoes what installed.json records, and only what is
+    still kit's: a value, file or link the user changed since is left, and listed. ops implies generic,
+    so uninstalling generic removes ops too. Idempotent. Returns (done, left): lines saying what."""
+    if profile not in (*PROFILES, "all"):
+        raise ValueError(f"unknown profile {profile!r} (generic, ops or all)")
+    home = Path(home or Path.home())
+    data = read_installed(home)
+    done, left = [], []
+    for p in (["ops"] if profile == "ops" else ["ops", "generic"]):
+        rec = data["items"].pop(p, None)
+        if rec is not None:
+            undo_record(home, rec, done, left, schedule)
+            done.append(f"profile {p} uninstalled")
+    write_installed(home, data)
+    return done, left
+
+
+def undo_record(home, rec, done, left, schedule):
+    """Reverses one profile's record (blank_record's keys)."""
+    kit_root = SELF.parent.parent
+    sf = Path(rec["settings_file"]) if rec.get("settings_file") else None
+    if sf and sf.is_file() and sf.read_text().strip():
+        s = json.loads(sf.read_text())
+        before = json.dumps(s, sort_keys=True)
+        hooks = s.get("hooks")
+        if rec.get("hooks") and isinstance(hooks, dict):
+            for event in dict.fromkeys(h["event"] for h in rec["hooks"]):
+                if event in hooks:
+                    hooks[event] = strip_kit_hooks(hooks[event], str(kit_root))
+                    if not hooks[event]:
+                        del hooks[event]
+            if not hooks:
+                del s["hooks"]
+        if rec.get("statusline") and s.get("statusLine"):
+            if kit_statusline_command(s["statusLine"].get("command", ""), str(kit_root)):
+                del s["statusLine"]
+            else:
+                left.append(f"{sf}: statusLine is no longer kit's, kept")
+        for item in rec.get("settings", []):
+            k = item["key"]
+            if k in s and s[k] == item["value"]:
+                if item["had"]:
+                    s[k] = item["previous"]
+                else:
+                    del s[k]
+            elif k in s:
+                left.append(f"{sf}: {k} changed since install, kept")
+        perms = s.get("permissions")
+        if rec.get("deny") and isinstance(perms, dict) and isinstance(perms.get("deny"), list):
+            perms["deny"] = [d for d in perms["deny"] if d not in rec["deny"]]
+            if not perms["deny"]:
+                del perms["deny"]
+            if not perms:
+                del s["permissions"]
+        if json.dumps(s, sort_keys=True) != before:
+            sf.write_text(json.dumps(s, indent=2) + "\n")
+            done.append(f"{sf}: kit's entries removed")
+    for b in rec.get("blocks", []):
+        path = Path(b["path"])
+        text = path.read_text() if path.is_file() else ""
+        i, j = text.find(b["begin"]), text.find(b["end"])
+        if i >= 0 and j > i:
+            rest = (text[:i].rstrip("\n") + "\n\n" + text[j + len(b["end"]):].lstrip("\n")).strip()
+            if rest:
+                path.write_text(rest + "\n")
+            else:
+                path.unlink()
+            done.append(f"{path}: kit's block removed")
+    for f in rec.get("files", []):
+        path = Path(f["path"])
+        if not path.is_file() or path.is_symlink():
+            continue
+        if sha256_file(path) == f["sha256"]:
+            path.unlink()
+            done.append(f"removed {path}")
+        else:
+            left.append(f"{path}: changed since install, kept")
+    for l in rec.get("links", []):
+        path = Path(l["path"])
+        if path.is_symlink():
+            target = os.readlink(path)
+            if target == l["target"] or Path(target).resolve().is_relative_to(kit_root.resolve()):
+                path.unlink()
+                done.append(f"unlinked {path}")
+            else:
+                left.append(f"{path}: points elsewhere now, kept")
+        if l.get("aside") and Path(l["aside"]).exists() and not path.exists() and not path.is_symlink():
+            Path(l["aside"]).rename(path)
+            done.append(f"restored {path}")
+    for c in rec.get("git_config", []):
+        cur = git_global(home, "--get", c["key"])
+        if cur != c["value"]:
+            if cur is not None:
+                left.append(f"git config {c['key']}: changed since install, kept")
+            continue
+        if c["previous"] is None:
+            git_global(home, "--unset", c["key"])
+        else:
+            git_global(home, c["key"], c["previous"])
+        done.append(f"git config {c['key']} " + ("unset" if c["previous"] is None else "restored"))
+    if rec.get("jj_config"):
+        J = jj()
+        for c in rec["jj_config"]:
+            if (J.out(home, "config", "get", c["key"]) or "").strip() == c["value"]:
+                J.run(home, "config", "unset", "--user", c["key"], snapshot=False)
+                done.append(f"jj config {c['key']} unset")
+    for l in rec.get("lines", []):
+        path = Path(l["path"])
+        if not path.is_file():
+            continue
+        lines = path.read_text().splitlines(keepends=True)
+        keep = [x for x in lines if x.rstrip("\n") != l["line"]]
+        if len(keep) != len(lines):
+            if not "".join(keep).strip() and l.get("created"):
+                path.unlink()
+            else:
+                path.write_text("".join(keep))
+            done.append(f"{path}: {l['line']} removed")
+    for a in rec.get("appends", []):
+        path = Path(a["path"])
+        text = path.read_text() if path.is_file() else ""
+        i = text.rfind(a["text"])
+        if i < 0:
+            if path.is_file():
+                left.append(f"{path}: kit's lines changed since install, kept")
+            continue
+        text = text[:i] + text[i + len(a["text"]):]
+        if not text.strip() and a.get("created"):
+            path.unlink()
+        else:
+            path.write_text(text)
+        done.append(f"{path}: kit's lines removed")
+    sch = rec.get("schedule")
+    if sch and schedule:
+        hygiene().unschedule(sch)
+        done.append(f"reap schedule removed ({sch['kind']})")
+    elif sch:
+        left.append(f"reap schedule ({sch['kind']}) left alone: KIT_NO_SCHEDULE is set")
+
+
+def jj_config(home, rec=None):
     """~/.config/jj/conf.d/devkit.toml, kit's (rewritten on every install): kit's merge drivers as jj
     merge tools, stale workspaces updated by themselves (another workspace's landing rewrites what
     they sit on), and for agents (Claude Code's Bash sets CLAUDECODE) no pager, colour or editor (an
     editor call fails instead of hanging) and git-style conflict markers. user.name/email come from
-    git when jj has none. Returns the path, or None when jj isn't installed."""
+    git when jj has none (recorded in rec["jj_config"]). Returns the path, or None when jj isn't installed."""
     J = jj()
     if not J.binary():
         return None
@@ -2342,34 +2800,31 @@ def jj_config(home):
         have = (J.out(home, "config", "get", key) or "").strip()
         value = git(home, "config", "--global", key, check=False)
         if not have and value:
-            J.run(home, "config", "set", "--user", key, value, snapshot=False)
+            if J.run(home, "config", "set", "--user", key, value, snapshot=False).returncode == 0 and rec is not None:
+                rec["jj_config"].append({"key": key, "value": value})
     return path
 
 
-def link_skills(home):
-    """Links each of devkit's Claude skills (claude/skills/<name>) into ~/.claude/skills, user-wide."""
+def link_skills(home, rec=None):
+    """Links each of devkit's Claude skills (claude/skills/<name>) into ~/.claude/skills, user-wide; a
+    skill of the user's own by that name wins."""
+    rec = rec if rec is not None else blank_record()
     skills = home / ".claude" / "skills"
     skills.mkdir(parents=True, exist_ok=True)
     for src in sorted((SELF.parent.parent / "claude" / "skills").glob("*/SKILL.md")):
-        dest = skills / src.parent.name
-        if dest.is_symlink():
-            dest.unlink()
-        elif dest.exists():
-            continue  # a skill of the user's own by that name wins
-        dest.symlink_to(src.parent)
+        link(rec, skills / src.parent.name, src.parent)
+    return rec
 
 
-def link_workflows(home):
-    """Links devkit's Claude Code workflows (claude/workflows/<name>.js) into ~/.claude/workflows, user-wide."""
+def link_workflows(home, rec=None):
+    """Links devkit's Claude Code workflows (claude/workflows/<name>.js) into ~/.claude/workflows, user-wide;
+    a workflow of the user's own by that name wins."""
+    rec = rec if rec is not None else blank_record()
     dest_dir = home / ".claude" / "workflows"
     dest_dir.mkdir(parents=True, exist_ok=True)
     for src in sorted((SELF.parent.parent / "claude" / "workflows").glob("*.js")):
-        dest = dest_dir / src.name
-        if dest.is_symlink():
-            dest.unlink()
-        elif dest.exists():
-            continue  # a workflow of the user's own by that name wins
-        dest.symlink_to(src)
+        link(rec, dest_dir / src.name, src)
+    return rec
 
 
 MODULES = {"secret": "secret.py", "sign": "sign.py", "spaces": "spaces.py", "hosts": "hosts.py", "host": "hosts.py",
@@ -2410,12 +2865,39 @@ def main(argv):
         os.execv(sys.executable, [sys.executable, str(SELF.parent / "ci.py"), *rest])
     if cmd in MODULES:  # each self-contained in bin/<module>.py, run with kit's interpreter
         os.execv(sys.executable, [sys.executable, str(SELF.parent / MODULES[cmd]), cmd, *rest])
-    if cmd == "install":
-        settings, wrapper = install()
-        print(f"kit: hooks in {settings} (backup: settings.json.bak-devkit), {wrapper} -> {sys.executable}")
-        if not os.environ.get("KIT_NO_SCHEDULE"):
-            print("kit: reap scheduled:", hygiene().schedule([sys.executable, str(SELF)], platform.system(),
-                                                             Path.home()))
+    if cmd in ("install", "uninstall"):
+        profile = "ops" if cmd == "install" else "all"
+        for i, a in enumerate(rest):
+            if a == "--profile" and i + 1 < len(rest):
+                profile = rest[i + 1]
+            elif a.startswith("--profile="):
+                profile = a.partition("=")[2]
+            elif a.startswith("-"):
+                print(f"kit {cmd}: unknown or incomplete option {a!r}", file=sys.stderr)
+                return 2
+        allowed = PROFILES if cmd == "install" else (*PROFILES, "all")
+        if profile not in allowed:
+            print(f"kit {cmd}: --profile is one of {', '.join(allowed)}", file=sys.stderr)
+            return 2
+        schedule = not os.environ.get("KIT_NO_SCHEDULE")
+        if cmd == "uninstall":
+            done, left = uninstall(profile=profile, schedule=schedule)
+            for line in done:
+                print(f"kit: {line}")
+            for line in left:
+                print(f"kit: kept {line}")
+            if not done and not left:
+                print("kit: nothing to uninstall" + (f" for profile {profile}" if profile != "all" else ""))
+            return 0
+        settings, wrapper, notes = install(profile=profile, schedule=schedule)
+        print(f"kit: profile {profile}: hooks in {settings} (backup: settings.json.bak-devkit), "
+              f"{wrapper} -> {sys.executable}; recorded in {installed_file(Path.home())}")
+        if profile == "ops":
+            notes.append(quietly(rust_tools_note))
+        if (Path.home() / ".local" / "bin") not in [Path(p) for p in os.environ.get("PATH", "").split(os.pathsep) if p]:
+            notes.append("add ~/.local/bin to PATH to run kit by name")
+        for n in filter(None, notes):
+            print(f"kit: {n}" if n.startswith("reap") else f"note: {n.removeprefix('note: ')}")
         return 0
     if cmd == "reap":
         return hygiene().reap_main(sys.modules[__name__], rest)
@@ -2534,6 +3016,8 @@ def main(argv):
         for rel in copy_ignored(src, dst):
             print(f"cloned {rel}")
         return 0
+    if cmd == "status":
+        return status_main(rest)
     flags = {a for a in rest if a.startswith("--")}
     args = [a for a in rest if not a.startswith("--")]
     top = toplevel(args[0] if args else os.getcwd())
@@ -2556,10 +3040,6 @@ def main(argv):
         print(f"{r['status']}{': ' + ', '.join(r['failed']) if r['failed'] else ''}  "
               f"(log: {state_dir(top, common=True) / 'verify.log'})")
         return 1 if r["failed"] else 0
-    if cmd == "status":
-        f = state_dir(top, common=True) / "verify.json"
-        print(f.read_text() if f.exists() else "never verified")
-        return 0
     print(__doc__, file=sys.stderr)
     return 2
 

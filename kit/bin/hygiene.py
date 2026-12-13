@@ -1195,6 +1195,20 @@ def schedule(run, system, home_dir, dry=False):
     return "cron (every 10 min)"
 
 
+def unschedule(artifact):
+    """Undoes schedule() as `kit uninstall` finds it in installed.json: {"kind": "launchd", "label",
+    "plist"} is booted out of both domains and its plist removed; {"kind": "cron", "tag"} drops the
+    crontab lines carrying the tag."""
+    if artifact.get("kind") == "launchd":
+        launchd_unload(artifact["label"])
+        Path(artifact["plist"]).unlink(missing_ok=True)
+    elif artifact.get("kind") == "cron" and shutil.which("crontab"):
+        cur = subprocess.run(["crontab", "-l"], capture_output=True, text=True).stdout
+        keep = [l for l in cur.splitlines() if artifact["tag"] not in l]
+        if len(keep) != len(cur.splitlines()):
+            subprocess.run(["crontab", "-"], input="".join(l + "\n" for l in keep), text=True, check=True)
+
+
 def reap_main(kit, rest):
     dry = "--dry-run" in rest
     r = Reaper(kit, dry_run=dry)

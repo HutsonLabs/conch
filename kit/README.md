@@ -17,14 +17,63 @@ Oct 2026), scaled down to one person and many agents:
     ~/code/term.hut/kit/install.sh
 
 macOS and Linux alike. It picks a python3 that is 3.11 or newer (macOS's `/usr/bin/python3`
-isn't), then `kit install` wires every hook into `~/.claude/settings.json` (user level, so every
-repo gets them and none carries a copy), sets kit's status line if you have none, and writes a
-`~/.local/bin/kit` wrapper pinned to that python. It also sends `spaces.hutson.cloud` over SSH
-everywhere: a global git `insteadOf` rewrite, and cargo set to fetch with the system git so git
-dependencies follow it (manifests keep https URLs, so container builds without SSH keys still
-work). It also links `repo-standard`, `spaces-migrate` and `spacer-runner` into `~/.local/bin`,
-keeps the agent rules in `~/.claude/CLAUDE.md`, ignores `.worktrees/` globally, and schedules
-`kit reap`. Rerun it after changing devkit. Needs git 2.38+ (jq only for `spacer-runner`).
+isn't), then runs `kit install --profile ops` (everything below). Rerun it after changing kit. Needs
+git 2.38+ (jq only for `spacer-runner`).
+
+`kit install [--profile generic|ops]` (default ops) comes in two profiles; ops implies generic:
+
+- **generic**, safe for anyone (term.hut's "Repo standards (kit)" setting runs this one): every hook in
+  `~/.claude/settings.json` (user level, so every repo gets them and none carries a copy; the guard is
+  one of them), kit's status line if you have none, a `~/.local/bin/kit` wrapper pinned to that
+  python, the `jj` and `trace-comments` skills linked into `~/.claude/skills`, the jj config in
+  `~/.config/jj/conf.d/devkit.toml` (and jj's user.name/email from git when jj has none), kit's
+  global git merge drivers, `.worktrees/` in the global git ignore, and `kit reap` scheduled
+  (launchd or cron; not with `KIT_NO_SCHEDULE` set).
+- **ops**, HutsonLabs: `spaces.hutson.cloud` over SSH everywhere (a global git `insteadOf` rewrite,
+  and cargo set to fetch with the system git so git dependencies follow it; manifests keep https
+  URLs, so container builds without SSH keys still work), `fetch.prune`, `repo-standard`,
+  `spaces-migrate` and `spacer-runner` linked into `~/.local/bin`, the agent rules as a managed block
+  in `~/.claude/CLAUDE.md`, the settings baseline (no tool attribution, the deny list), the
+  `land-issues` workflow, and a note when the Rust dev tools are missing.
+
+Kit's hook entries are recognised by shape (`'<python>' '<any path>/bin/kit' hook <name>`, quoted or
+not, and `… /bin/kit statusline`), so installing from a moved kit (`~/code/devkit` before) replaces
+the old entries instead of adding a second set; other hooks are left alone.
+
+Every install records what it changed in `~/.config/devkit/installed.json`, merged across runs (the
+value from before kit's first install is kept):
+
+```json
+{"version": 1, "kit": "/Users/me/code/term.hut/kit", "python": "/opt/homebrew/bin/python3",
+ "profiles": ["generic", "ops"], "updated": "2026-12-13T10:00:00-0600",
+ "items": {
+  "generic": {"settings_file": "~/.claude/settings.json",
+              "hooks": [{"event": "Stop", "command": "'/opt/homebrew/bin/python3' '…/bin/kit' hook stop"}, …],
+              "statusline": "'/opt/homebrew/bin/python3' '…/bin/kit' statusline",
+              "files": [{"path": "~/.local/bin/kit", "sha256": "…"}, {"path": "~/.config/jj/conf.d/devkit.toml", "sha256": "…"}],
+              "links": [{"path": "~/.claude/skills/jj", "target": "…/kit/claude/skills/jj", "aside": null}, …],
+              "git_config": [{"key": "merge.kit-regen.driver", "value": "…", "previous": null}, …],
+              "jj_config": [{"key": "user.name", "value": "…"}],
+              "lines": [{"path": "~/.config/git/ignore", "line": ".worktrees/", "created": false}],
+              "schedule": {"kind": "launchd", "label": "com.hutsonlabs.devkit.reap", "plist": "~/Library/LaunchAgents/…plist"},
+              "settings": [], "deny": [], "blocks": [], "appends": []},
+  "ops": {"settings": [{"key": "attribution", "value": {"commit": "", "pr": ""}, "had": false, "previous": null}, …],
+          "deny": ["Bash(git push --force *)", …],
+          "blocks": [{"path": "~/.claude/CLAUDE.md", "begin": "<!-- devkit:begin -->", "end": "<!-- devkit:end -->"}],
+          "links": [{"path": "~/.local/bin/spacer-runner", "target": "…", "aside": null}, …],
+          "git_config": [{"key": "url.ssh://git@spaces.hutson.cloud:2222/.insteadOf", "value": "https://spaces.hutson.cloud/", "previous": null},
+                         {"key": "fetch.prune", "value": "true", "previous": "false"}],
+          "appends": [{"path": "~/.cargo/config.toml", "text": "[net]\ngit-fetch-with-cli = true\n", "created": true}], …}}}
+```
+
+(Paths are absolute in the file.) `kit uninstall [--profile generic|ops|all]` (default all) reverses
+exactly that, and only what is still kit's: hook entries and the status line only while they are
+kit's commands, a file only while its sha256 matches, a link only while it points into kit (a real
+file moved aside to `<name>.pre-devkit` comes back), a git or jj config key only while it holds kit's
+value (then restored to `previous`, or unset), a setting only while it holds kit's value. Whatever
+you changed since is kept and listed. `--profile ops` leaves generic installed; `generic` or `all`
+removes everything. A second run is a no-op. The reap schedule is left alone when `KIT_NO_SCHEDULE`
+is set.
 
 On another machine, clone from origin and install:
 
@@ -143,7 +192,9 @@ skip_labels = ["deferred:human"]         # kit issues land leaves these out (nee
     kit sync            bring this checkout in line (what the hook does)
     kit sync --check    report drift, exit 1 if any (part of every verify)
     kit verify          run main's checks now, in the foreground
-    kit status          main's last verify result (state lives in <git-common-dir>/devkit/)
+    kit status [--json] [--all] [PATH...]   per repo: main's verify (red/green/running), the
+                        integration branch, jj, each agent worktree/workspace with its land target
+                        and pending count, the trace URL (state lives in <git-common-dir>/devkit/)
 
     kit list [--json]   every worktree: changes (+ staged, ! modified, ? untracked), ↑↓ vs main,
                         state (_ same as main, ⊂ merged, ✗ would conflict), agent working/idle,
@@ -170,6 +221,40 @@ skip_labels = ["deferred:human"]         # kit issues land leaves these out (nee
                         and queueing per run, median time and runner wait per job, slowest steps, and
                         findings with the usual fix: duplicate push+PR runs, jobs chained by needs:,
                         queues, slow free-disk steps, uneven shards, the critical path
+
+### `kit status --json`: the app's view of a repo
+
+`kit status [--json] [--all] [PATH...]` reports each repo once (PATH may be any checkout or
+worktree of it; default the current directory; `--all` adds every repo kit reap knows). With
+`--json` it prints JSON Lines: one compact object per repo, one line even for a single PATH. A PATH
+that isn't a git checkout prints `{"root": PATH, "error": "not a git checkout"}` and the exit code is
+2; otherwise 0. Without `--json`, a few readable lines per repo. Keys (stable; new ones may be added):
+
+```json
+{"name": "term.hut", "root": "/Users/me/code/term.hut", "integration": "main", "jj": true,
+ "main": {"branch": "main", "sha": "d39370d3…", "verify": "green", "verify_sha": "d39370d3…",
+          "current": true, "failed": []},
+ "trace": "http://127.0.0.1:12049/",
+ "worktrees": [{"name": "agent-a29…", "path": "/Users/me/code/term.hut/.worktrees/agent-a29…",
+                "kind": "jj", "branch": null, "target": "main", "pending": 1, "behind": 0,
+                "state": "ahead", "dirty": false, "conflicted": false, "activity": "working",
+                "session": "…", "prunable": false}]}
+```
+
+- `name`, `root`: the main checkout. `integration`: the integration branch (`kit main`).
+  `jj`: the repo is jj-adopted (`.jj/` in the main checkout).
+- `main.verify`: `green`, `red`, `running` or `never` (main's last `kit verify`); `verify_sha` the
+  commit it ran on, `current` whether that is main's tip `sha`; `failed` the red checks.
+- `trace`: the `kit trace` URL from `.devkit.toml`'s `[trace]` (the Tailscale address when bound to
+  0.0.0.0 and there is one), or null.
+- `worktrees`: agent worktrees and jj workspaces (not the main checkout), from `kit list`'s rows.
+  `kind` `jj` or `git`; `name` the workspace name or the worktree's directory name; `target` where it
+  lands (a workspace's land-target bookmark, else the integration branch; a bookmark that doesn't
+  exist still shows by name, its work counted against the integration branch); `pending` its unlanded changes (jj: non-empty changes; git: commits
+  ahead), `behind` commits on the target since; `state` as in `kit list` (`ahead`, `diverged`,
+  `behind`, `empty`, `integrated`, `would_conflict`, `same_commit`, or null when unknown); `dirty`
+  uncommitted edits, `conflicted` a conflict in it; `activity` `working`, `idle` or null; `session`
+  the owning Claude session or null; `prunable` its directory is gone.
 
 ### Landing a milestone: the `land-issues` workflow
 
@@ -240,7 +325,7 @@ One line each; see `kit --help`:
     kit spaces issue verify N [--tick]         run the `commands` in the issue's ### Acceptance boxes
 
 devkit tests itself with `python3 -m unittest discover -s tests` (stdlib only), on main after it
-lands like any repo (`.devkit.toml`), and on every push on Spaces (`.workflows/ci.yml`): macOS,
+lands like any repo (`.devkit.toml`), and on Spaces (term.hut's `.workflows/kit.yml`): macOS,
 Debian with Python 3.11, and Alpine.
 
 ### Homebrew casks: `kit brew`
