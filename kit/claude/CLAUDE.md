@@ -1,6 +1,6 @@
 # Every repo
 
-Repos keep themselves in line with devkit (`kit`, at ~/code/devkit; read its README before changing
+Repos keep themselves in line with devkit (`kit`, at ~/code/term.hut/kit; read its README before changing
 how a repo syncs, builds or verifies). A repo's `.devkit.toml` names each value's one source and
 every file derived from it.
 

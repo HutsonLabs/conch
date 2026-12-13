@@ -1,4 +1,4 @@
-# devkit (see ~/code/devkit/README.md). The full gate runs on main after work lands, in the
+# devkit (see ~/code/term.hut/kit/README.md). The full gate runs on main after work lands, in the
 # background (`kit verify`); add [[value]] / [[copy]] / [[derive]] entries as the repo grows them.
 
 [[check]]

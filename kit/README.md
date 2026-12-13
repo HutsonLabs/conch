@@ -14,7 +14,7 @@ Oct 2026), scaled down to one person and many agents:
 
 ## Install
 
-    ~/code/devkit/install.sh
+    ~/code/term.hut/kit/install.sh
 
 macOS and Linux alike. It picks a python3 that is 3.11 or newer (macOS's `/usr/bin/python3`
 isn't), then `kit install` wires every hook into `~/.claude/settings.json` (user level, so every
@@ -28,7 +28,7 @@ keeps the agent rules in `~/.claude/CLAUDE.md`, ignores `.worktrees/` globally, 
 
 On another machine, clone from origin and install:
 
-    git clone ssh://git@spaces.hutson.cloud:2222/HutsonLabs/devkit.git ~/code/devkit && ~/code/devkit/install.sh
+    git clone ssh://git@spaces.hutson.cloud:2222/HutsonLabs/term.hut.git ~/code/term.hut && ~/code/term.hut/kit/install.sh
 
 Every hook is a `kit hook <name>` subcommand. Hooks live in devkit's `bin/kit` only.
 
@@ -79,10 +79,10 @@ and nowhere else, so a lost `~/.cargo` is one command to rebuild:
 crate in the project's `Cargo.lock` (qaction-editor's), or it rejects the `.wasm`; bump both
 together. A wrong version counts as missing and is replaced.
 
-    ~/code/devkit/bin/rust-tools.sh                # install what's missing; skips what's there
-    ~/code/devkit/bin/rust-tools.sh --check        # list what's missing, exit 1 if anything is
-    ~/code/devkit/bin/rust-tools.sh --list         # print the set
-    ~/code/devkit/bin/rust-tools.sh --with-rustup  # no rustup yet: install it (minimal profile) first
+    ~/code/term.hut/kit/bin/rust-tools.sh                # install what's missing; skips what's there
+    ~/code/term.hut/kit/bin/rust-tools.sh --check        # list what's missing, exit 1 if anything is
+    ~/code/term.hut/kit/bin/rust-tools.sh --list         # print the set
+    ~/code/term.hut/kit/bin/rust-tools.sh --with-rustup  # no rustup yet: install it (minimal profile) first
 
 It honours `CARGO_HOME`/`RUSTUP_HOME` and never edits shell profiles (rustup is installed with
 `--no-modify-path`; it prints a note if `$CARGO_HOME/bin` isn't on `PATH`). install.sh only runs

@@ -62,7 +62,7 @@ import sys
 
 if sys.version_info < (3, 11):
     sys.exit(f"kit needs Python 3.11 or newer (for tomllib); this is {sys.version.split()[0]}. "
-             "Rerun ~/code/devkit/install.sh, which picks one.")
+             "Rerun ~/code/term.hut/kit/install.sh, which picks one.")
 
 import fcntl
 import fnmatch

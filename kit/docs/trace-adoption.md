@@ -14,7 +14,7 @@ has no trace/comment tool or page server of its own (claude/CLAUDE.md, "Pages pe
 ```text
 Switch this repo to devkit's kit trace for every page people review, and remove any repo-local
 trace/comment tool or page server. Read the `trace-comments` skill and the header of
-~/code/devkit/trace/server.ts first ([trace] keys: root, mounts, routes, proxy, port, host;
+~/code/term.hut/kit/trace/server.ts first ([trace] keys: root, mounts, routes, proxy, port, host;
 window.devkitTrace = { view, root }; data-devkit-trace-pill).
 
 1. Survey (read only), then tell me the plan in a few lines before changing anything:
