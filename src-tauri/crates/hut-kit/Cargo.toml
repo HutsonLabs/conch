@@ -27,8 +27,11 @@ path = "src/main.rs"
 # worktrees, jj workspaces and landing. Without `pty` (portable-pty): kit
 # never opens a terminal.
 hut-core = { path = "../hut-core", default-features = false }
-
-[dev-dependencies]
-# The registry test reads kit/bin/kit's dispatch to check every command and
-# hook it has is registered here. Already in the graph through hut-core.
+# The guard (hooks/guard.rs) reads hygiene.toml, .devkit.toml and epics.toml as
+# Python's tomllib does; parse only, no serde derive.
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
+# The guard's command patterns (HEAVY, SITE, NOT_A_BUILD), as hygiene.py has them;
+# also the registry test, which reads kit/bin/kit's dispatch.
 regex = "1"
+# statvfs (free disk for the build gate) and setsid for the reaper it starts.
+libc = "0.2"

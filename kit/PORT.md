@@ -69,8 +69,8 @@ hook must exit 0 whatever happens (Python prints the exception to stderr and ret
 
 | hook (event) | Python source | Rust module | status | tests |
 |---|---|---|---|---|
-| `guard` (PreToolUse) | kit:hook_guard → hygiene.py:guard_hook, guard | hooks/guard.rs | unported | test_hygiene, test_rewrite, test_epic, test_jj |
-| (helper of guard) Bash rewrites | rewrite.py:rewrite | hooks/rewrite.rs | unported | test_rewrite |
+| `guard` (PreToolUse) | kit:hook_guard → hygiene.py:guard_hook, guard | hooks/guard.rs (+ guard/{py,json,kit}.rs) | ported | through the binary: test_hygiene (ParentStaysPutTest.test_hook_prints_the_decision), test_rewrite (GuardHookRewriteTest), test_epic (GuardTest); test_hygiene's in-process cases (BuildGate, GitGuard, JjGuard, ParentStaysPut, WritesStayInTheRepo, CommandParsing) ported to hooks/guard/tests.rs |
+| (helper of guard) Bash rewrites | rewrite.py:rewrite | hooks/rewrite.rs | ported | test_rewrite (GuardHookRewriteTest through the binary; StripNoopCdTest, BackgroundWrapTest ported to rewrite.rs's tests) |
 | `stop` (Stop) | kit:hook_stop | hooks/stop.rs | unported | test_hooks, test_merge, test_integrated, test_integration_branch, test_jj |
 | `subagent-stop` (SubagentStop) | kit:hook_subagent_stop | hooks/subagent_stop.rs | unported | test_hooks, test_jj |
 | `context` (SessionStart) | kit:hook_context | hooks/session_start.rs | unported | test_context, test_hygiene, test_jj |
@@ -94,3 +94,22 @@ on what the suite can see; the 235 cover logic that needs Rust tests of its own.
 
 `kit --version` starts in about 2 ms (release build, M5 Max: 2.1 ms median against 1.6 ms for
 `/usr/bin/true`); the shim adds about 1.3 ms in front of the Python kit's 40 ms.
+
+### guard and rewrite (2026-12-13)
+
+Ported in Rust: no fallback to Python for `kit hook guard`. Still 504 of 504 under `KIT_BIN`. 50 Rust
+tests in hooks/guard/{tests,py,json}.rs and hooks/rewrite.rs cover test_hygiene's and test_rewrite's
+in-process cases. A differential run fed 5004 hook inputs to both kits (Bash commands in a git repo,
+a worktree, a jj repo and workspace, an epic-flow repo, outside git, through a symlink; the edit
+tools; run_in_background; malformed JSON; three hygiene.toml variants). Stdout and exit code matched
+for every input. Release build, M5 Max, measured by spawning the hook (`/usr/bin/true` is 1.9 ms):
+allow path p50 3.8 ms / p95 4.3 ms (Python 64 / 81 ms). Build and test commands still run `ps` as
+Python does, about 65 ms on macOS, so the p95 over the whole mix is 67 ms (Python 140 ms).
+
+`toplevel`/`root_of` read `.git`, `gitdir:` and `commondir` directly rather than spawning git. When
+GIT_DIR, GIT_WORK_TREE, GIT_COMMON_DIR, GIT_CEILING_DIRECTORIES or GIT_DISCOVERY_ACROSS_FILESYSTEM is
+set, they fall back to git. Known differences:
+- Error text on stderr is not Python's exception repr. The exit codes match.
+- In bookmark arguments, `regex:` patterns use Rust's regex syntax instead of Python's `re`.
+- A lone `\uD800` surrogate in the input JSON becomes U+FFFD.
+- A non-string `cwd` prints an error to stderr where Python silently allows. Both exit 0 with no output.
