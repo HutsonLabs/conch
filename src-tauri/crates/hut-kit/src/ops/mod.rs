@@ -16,9 +16,10 @@ crate::group! {
     agents => ["agents"],
     release => ["release"],
     deploy => ["deploy"],
-    repo_standard => [],
-    spaces_migrate => [],
+    repo_standard => ["repo-standard"],
+    spaces_migrate => ["spaces-migrate"],
     trace => ["trace"],
+    util2 => [],
 }
 
 // Helpers the ops commands share (not commands, so not in the registry).

@@ -17,6 +17,15 @@
 # ~/.config/devkit/config (sourced; the old ~/.config/claude-tools paths still work). `gh` must be logged in for GitHub lookups.
 set -euo pipefail
 
+# The Rust kit (src-tauri/crates/hut-kit) runs this as `kit spaces-migrate` when one is here: $KIT_BIN, else
+# a compiled kit on PATH. Not when the kit sent us here (KIT_TOOL_DIRECT), so the two can't loop.
+if [ -z "${KIT_TOOL_DIRECT:-}" ]; then
+  _kit=${KIT_BIN:-$(command -v kit 2>/dev/null || true)}
+  if [ -n "$_kit" ] && [ -x "$_kit" ] && [ "$(head -c 2 "$_kit" 2>/dev/null)" != "#!" ]; then
+    exec "$_kit" spaces-migrate "$@"
+  fi
+fi
+
 # shellcheck source=/dev/null
 for f in "$HOME/.config/claude-tools/config" "$HOME/.config/devkit/config"; do
   # shellcheck source=/dev/null

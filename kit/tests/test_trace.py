@@ -11,10 +11,12 @@ import unittest
 import urllib.request
 from pathlib import Path
 
-from kittest import KitCase
+from kittest import KIT_ARGV, KitCase
 
 BUN = shutil.which("bun") or str(Path.home() / ".bun" / "bin" / "bun")
 HAVE_BUN = os.access(BUN, os.X_OK)
+# The Rust kit (KIT_BIN) serves without Bun; the Python kit execs kit/trace/server.ts under it.
+CAN_TRACE = HAVE_BUN or bool(os.environ.get("KIT_BIN"))
 
 
 def stop(p):
@@ -28,11 +30,12 @@ def free_port():
         return s.getsockname()[1]
 
 
-@unittest.skipUnless(HAVE_BUN, "kit trace needs Bun")
+@unittest.skipUnless(CAN_TRACE, "kit trace needs Bun (or KIT_BIN)")
 class TraceTest(KitCase):
     def setUp(self):
         super().setUp()
         os.environ["PATH"] = f"{Path(BUN).parent}:{os.environ['PATH']}"
+        self.trace = [*KIT_ARGV, "trace"]  # through kit, so KIT_BIN tests the Rust server
         self.port = free_port()
         self.root = self.repo(files={
             ".devkit.toml": f'[trace]\nroot = ["site", "static"]\nmounts = {{ "/assets" = "shared" }}\nport = {self.port}\n',
@@ -43,7 +46,7 @@ class TraceTest(KitCase):
         })
 
     def serve(self):
-        p = subprocess.Popen([BUN, str(Path(__file__).parent.parent / "trace" / "server.ts"), "serve", str(self.root)],
+        p = subprocess.Popen([*self.trace, "serve", str(self.root)],
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.addCleanup(stop, p)
         for _ in range(100):
@@ -124,7 +127,7 @@ class TraceTest(KitCase):
     def test_wait_prints_the_next_comment_from_any_worktree(self):
         self.serve()
         wt = self.worktree(self.root, "a")
-        w = subprocess.Popen([BUN, str(Path(__file__).parent.parent / "trace" / "server.ts"), "wait", str(wt)],
+        w = subprocess.Popen([*self.trace, "wait", str(wt)],
                              stdout=subprocess.PIPE, text=True)
         self.addCleanup(stop, w)
         time.sleep(1)
@@ -148,7 +151,9 @@ class TraceTest(KitCase):
         out = self.kit("trace", "service", "install", str(wt), "--dry-run", check=True).stdout
         self.assertIn(str(self.root), out)
         self.assertNotIn(str(wt), out)
-        self.assertIn("server.ts", out)
+        # Bun's server.ts (the Python kit), or the kit binary's own server (the Rust kit).
+        self.assertTrue("server.ts" in out or "<string>trace</string><string>serve</string>" in out
+                        or '"trace" "serve"' in out, out)
         self.assertTrue("KeepAlive" in out or "Restart=always" in out)
 
     @unittest.skipUnless(sys.platform == "darwin", "launchd")
@@ -222,7 +227,7 @@ class TraceTest(KitCase):
 
     def test_watch_beats_so_status_sees_it_alive(self):
         beat = Path(self.git(self.root, "rev-parse", "--absolute-git-dir")) / "devkit" / "trace" / "watch.json"
-        w = subprocess.Popen([BUN, str(Path(__file__).parent.parent / "trace" / "server.ts"), "watch", str(self.root)],
+        w = subprocess.Popen([*self.trace, "watch", str(self.root)],
                              stdout=subprocess.PIPE, text=True)
         self.addCleanup(stop, w)
         for _ in range(50):

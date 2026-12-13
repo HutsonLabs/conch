@@ -56,8 +56,8 @@ in the next prompt) so it is fixed forward, never gated up front.
   kit hook <name>                            Claude Code hooks; JSON on stdin:
       worktree-create, worktree-remove, stop, subagent-stop, post-tool, context, prompt, session-end, guard
 
-Also on PATH after install.sh: repo-standard (audit/adopt the repo standard), spaces-migrate,
-spacer-runner (CI on Spaces). Machine hygiene (guard, reap) lives in bin/hygiene.py.
+Also on PATH after install.sh: repo-standard (audit/adopt the repo standard; also kit repo-standard),
+spaces-migrate (also kit spaces-migrate), spacer-runner (CI on Spaces). Machine hygiene (guard, reap) lives in bin/hygiene.py.
 
 Runs on macOS and Linux with Python 3.11+ and git 2.38+; kit trace needs Bun.
 """
@@ -2861,6 +2861,8 @@ def main(argv):
             print("kit trace needs Bun: https://bun.sh (curl -fsSL https://bun.sh/install | bash)", file=sys.stderr)
             return 1
         os.execv(bun, [bun, str(SELF.parent.parent / "trace" / "server.ts"), *rest])
+    if cmd in ("repo-standard", "spaces-migrate"):  # the standalone tools, run directly (not back through a binary)
+        os.execve(str(SELF.parent / cmd), [str(SELF.parent / cmd), *rest], {**os.environ, "KIT_TOOL_DIRECT": "1"})
     if cmd == "ci":  # self-contained in bin/ci.py
         os.execv(sys.executable, [sys.executable, str(SELF.parent / "ci.py"), *rest])
     if cmd in MODULES:  # each self-contained in bin/<module>.py, run with kit's interpreter

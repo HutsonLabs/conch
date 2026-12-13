@@ -49,18 +49,39 @@ A new command adds its module file and one line in its group's `mod.rs` (`name =
 | `kit spaces` | spaces.py:main | ops/spaces.rs | ported (`issue verify` and argparse errors/help fall through) | test_spaces, test_land; hut-kit's own |
 | `kit issues` | issues.py:main | ops/issues.rs | ported | test_issues (bin/issues.py directly); hut-kit's own |
 | `kit epic` | epic.py:main | ops/epic.rs | ported (the commit rule kit merge/push use is ported too, unused until they are) | test_epic; hut-kit's own |
-| `kit secret` | secret.py:main | ops/secret.rs | unported | test_secret, test_sign, test_spaces |
-| `kit sign` | sign.py:main | ops/sign.rs | unported | test_sign |
-| `kit brew` | brew.py:main | ops/brew.rs | unported | test_brew |
-| `kit hosts`, `kit host`, `kit ssh` | hosts.py:main | ops/hosts.rs | unported | test_hosts |
+| `kit secret` | secret.py:main | ops/secret.rs | ported | test_secret, test_sign, test_spaces; Rust tests (fake `security`) |
+| `kit sign` | sign.py:main | ops/sign.rs | ported | test_sign; Rust tests (FakeSecurity) |
+| `kit brew` | brew.py:main | ops/brew.rs | ported | test_brew; Rust tests (its direct-import cases) |
+| `kit hosts`, `kit host`, `kit ssh` | hosts.py:main | ops/hosts.rs | ported | test_hosts; Rust tests |
 | `kit ci` | ci.py:main | ops/ci.rs | ported (argparse errors/help fall through) | test_ci; hut-kit's own |
 | `kit agents` | agents.py:main | ops/agents.rs | ported | test_agents (bin/agents.py directly); hut-kit's own |
 | `kit release` | ship.py:cmd_release | ops/release.rs | ported (argparse errors/help fall through) | test_ship; hut-kit's own |
 | `kit deploy` | ship.py:cmd_deploy | ops/deploy.rs | ported (argparse errors/help fall through) | test_ship; hut-kit's own |
 | (helper) release/deploy shared | ship.py | ops/ship.rs | ported | test_ship; hut-kit's own |
-| `kit trace` | kit:main (execs `bun kit/trace/server.ts`) | ops/trace.rs | unported | test_trace, test_status |
-| (separate executable) `repo-standard` | bin/repo-standard | ops/repo_standard.rs | unported | test_standard, test_land |
-| (separate executable) `spaces-migrate` | bin/spaces-migrate | ops/spaces_migrate.rs | unported | test_portability |
+| `kit trace` | trace/server.ts (Bun) | ops/trace.rs | ported (a repo with `[trace] routes` still serves under Bun) | test_trace, test_status; Rust tests |
+| `kit repo-standard` (and bin/repo-standard) | bin/repo-standard | ops/repo_standard.rs | ported | test_standard, test_land; Rust tests |
+| `kit spaces-migrate` (and bin/spaces-migrate) | bin/spaces-migrate (bash) | ops/spaces_migrate.rs | ported | test_portability (install links only); Rust tests |
+
+### Notes on the ported ops commands
+
+- **Shared helpers**: `ops/util2.rs` (an ordered JSON value with Python `json.dumps` and JS
+  `JSON.stringify` output, a TOML reader that keeps file order as tomllib does, docstrings read
+  from the Python sources, subprocess/path helpers, ISO and local time). Candidates for `core/`;
+  its TOML reader should give way to core's `.devkit.toml` parser.
+- **argparse**: secret, sign and brew parse the plain forms themselves; anything argparse would
+  reject or abbreviate (`--no` for `--note`, a bad choice, a missing value) returns `Unported`
+  before any output, so the Python prints argparse's own message and exit 2.
+- **HTTPS** (brew's livecheck/download/GitHub probe, spaces-migrate's Spaces API) goes through
+  `curl`, as the bash already did: no TLS stack in kit. A refused connection or a timeout is
+  worded as urllib words it; other network errors carry curl's text.
+- **repo-standard / spaces-migrate** are `kit` commands now. The scripts in `kit/bin/` still
+  work: with `$KIT_BIN` set (or a compiled kit on PATH) they exec `kit <tool>`; the Python kit
+  runs them directly with `KIT_TOOL_DIRECT=1`, so the two can't loop.
+- **kit trace** serves from Rust (thread per connection, notify for live reload); `kit trace
+  service install` points launchd/systemd at the kit binary. A repo with `[trace] routes = "x.ts"`
+  (a Bun module) prints one line and runs `serve`, and its service, under Bun with server.ts.
+  The Rust proxy speaks plain `http://` upstreams only (https: 502). test_trace's servers and
+  watchers now start through `KIT_ARGV`, so they test whichever kit `KIT_BIN` names.
 
 ## The shared core (`src/core/`)
 
@@ -150,6 +171,14 @@ ops, first half (spaces, issues, epic, ci, agents, release, deploy), 2026-12-13:
 under `KIT_BIN`, and the commands run in Rust (checked against the Python on fake Spaces, Jira, gh and
 fixtures with `KIT_PY=/nonexistent`, so nothing could fall through); hut-kit has 38 Rust tests
 for them, covering what test_spaces, test_issues, test_ci, test_ship and test_agents check in-module.
+
+Ops, second half (secret, sign, brew, hosts/host/ssh, trace, repo-standard, spaces-migrate),
+2026-12-13: all 504 still pass under `KIT_BIN`, and under `--python`. test_trace now runs its
+servers through `KIT_ARGV` (12 tests, Rust server under `KIT_BIN`), and bin/repo-standard execs
+`$KIT_BIN repo-standard`, so test_standard and test_land's audit test the port too. hut-kit has 54
+Rust tests for these modules (util2, secret, sign, brew, hosts, repo_standard, spaces_migrate,
+trace), covering the cases test_secret, test_sign, test_brew and test_hosts check by importing the
+Python directly.
 
 `kit --version` starts in about 2 ms (release build, M5 Max: 2.1 ms median against 1.6 ms for
 `/usr/bin/true`); the shim adds about 1.3 ms in front of the Python kit's 40 ms.
