@@ -1,0 +1,34 @@
+[package]
+name = "hut-kit"
+# Lockstep with the app version; scripts/release.sh bumps it. `kit --version`
+# reports it.
+version = "26.12.11"
+edition = "2021"
+license = "PolyForm-Noncommercial-1.0.0"
+
+# The Rust port of kit (kit/bin/kit, the devkit CLI), command by command. Until
+# a command's module is ported it returns Outcome::Unported and the binary
+# execs the Python kit with the same argv, stdin and env (src/shim.rs), so
+# `kit` is a drop-in replacement from day one. kit/PORT.md tracks the port.
+#
+# kit runs on every Claude Code hook, so startup stays cheap: no async
+# runtime, no argument-parsing framework, few dependencies.
+
+[lib]
+name = "hut_kit"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kit"
+path = "src/main.rs"
+
+[dependencies]
+# vcs, jj, land and git: the same code the app and hut-server use for
+# worktrees, jj workspaces and landing. Without `pty` (portable-pty): kit
+# never opens a terminal.
+hut-core = { path = "../hut-core", default-features = false }
+
+[dev-dependencies]
+# The registry test reads kit/bin/kit's dispatch to check every command and
+# hook it has is registered here. Already in the graph through hut-core.
+regex = "1"

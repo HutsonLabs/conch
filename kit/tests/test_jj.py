@@ -8,7 +8,7 @@ import sys
 import unittest
 from pathlib import Path
 
-from kittest import KIT, KitCase
+from kittest import KIT_ARGV, KitCase
 
 JJ = shutil.which("jj") or next((p for p in ("/opt/homebrew/bin/jj", "/usr/local/bin/jj") if os.access(p, os.X_OK)),
                                 None)
@@ -510,7 +510,7 @@ class LandTargetTest(JjCase):
     def concurrent(self, *extra):
         self.change(self.a, "x", "1\n", "add x")
         self.change(self.a, "y", "2\n", "add y")
-        procs = [subprocess.Popen([sys.executable, str(KIT), "merge", *extra, "a"], cwd=self.root,
+        procs = [subprocess.Popen([*KIT_ARGV, "merge", *extra, "a"], cwd=self.root,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(2)]
         outs = [(lambda o: (p.returncode, *o))(p.communicate(timeout=120)) for p in procs]
         for code, out, err in outs:

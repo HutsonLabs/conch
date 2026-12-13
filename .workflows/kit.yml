@@ -11,6 +11,11 @@
 #                  2.39, GNU coreutils), started with the runner's Docker engine.
 #   linux-alpine   the runner image itself (Alpine: BusyBox cp and ps, musl), so
 #                  the fallbacks run too.
+#   kit-rust       the Rust port (src-tauri/crates/hut-kit): its cargo tests and
+#                  clippy, then the same suite with KIT_BIN set to the `kit` binary
+#                  (scripts/kit-parity.sh); unported commands fall through to the
+#                  Python kit, so it must pass at every step of the port. Also runs
+#                  for changes to the crate alone.
 #
 # Both Linux jobs use linux-arm64 (the mini's spacer container), which is always
 # up. spacer runs only `run:` steps plus checkout. Linux tests run as an
@@ -20,11 +25,15 @@ on:
   pull_request:
     paths:
       - 'kit/**'
+      - 'src-tauri/crates/hut-kit/**'
+      - 'scripts/kit-parity.sh'
       - '.workflows/kit.yml'
   push:
     branches: [main]
     paths:
       - 'kit/**'
+      - 'src-tauri/crates/hut-kit/**'
+      - 'scripts/kit-parity.sh'
       - '.workflows/kit.yml'
   workflow_dispatch:
 
@@ -71,3 +80,22 @@ jobs:
           id dev >/dev/null 2>&1 || adduser -D dev
           rm -rf /tmp/kit-ci && cp -a "$PWD/kit" /tmp/kit-ci && chown -R dev /tmp/kit-ci
           su dev -s /bin/sh -c "cd /tmp/kit-ci && python3 -m unittest discover -s tests -v"
+
+  kit-rust:
+    runs-on: macos
+    timeout-minutes: 20
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+      - name: versions
+        run: cargo --version && /opt/homebrew/bin/python3 --version && git --version
+      # Its own target dir on the runner (spacer wipes the workspace): the release
+      # jobs' cache (scripts/ci/cargo-cache.sh) has one user at a time.
+      - name: cargo test + clippy
+        run: |
+          export CARGO_TARGET_DIR="$HOME/runners/cache/hut-kit-target"
+          rustup component add clippy  # rust-toolchain.toml's profile is minimal
+          cargo test --manifest-path src-tauri/Cargo.toml -p hut-kit
+          cargo clippy --manifest-path src-tauri/Cargo.toml -p hut-kit --all-targets -- -D warnings
+      - name: parity (KIT_BIN)
+        run: CARGO_TARGET_DIR="$HOME/runners/cache/hut-kit-target" PYTHON=/opt/homebrew/bin/python3 scripts/kit-parity.sh

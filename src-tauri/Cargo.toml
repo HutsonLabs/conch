@@ -5,7 +5,7 @@
 # (RemoteClient and its transports). All share this Cargo.lock and target/, and
 # scripts/release.sh keeps every member's version in lockstep with the app.
 [workspace]
-members = [".", "crates/hut-proto", "crates/hut-core", "crates/hut-server", "crates/hut-client"]
+members = [".", "crates/hut-proto", "crates/hut-core", "crates/hut-server", "crates/hut-client", "crates/hut-kit"]
 resolver = "2"
 
 [package]

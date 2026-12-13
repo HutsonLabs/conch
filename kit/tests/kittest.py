@@ -16,6 +16,9 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 KIT = REPO / "bin" / "kit"
+# KIT_BIN: a kit binary to run instead of the Python kit (the Rust port, src-tauri/crates/hut-kit;
+# scripts/kit-parity.sh). Tests that load_kit() or run bin/*.py directly still test the Python.
+KIT_ARGV = [os.environ["KIT_BIN"]] if os.environ.get("KIT_BIN") else [sys.executable, str(KIT)]
 
 
 def load_kit():
@@ -135,7 +138,7 @@ esac
         e = dict(os.environ)
         e.update(env or {})
         data = json.dumps(input) if isinstance(input, (dict, list)) else input
-        r = subprocess.run([sys.executable, str(KIT), *map(str, args)], cwd=str(cwd or self.tmp),
+        r = subprocess.run([*KIT_ARGV, *map(str, args)], cwd=str(cwd or self.tmp),
                            capture_output=True, text=True, input=data, env=e, timeout=120)
         if check and r.returncode:
             raise AssertionError(f"kit {' '.join(map(str, args))} exited {r.returncode}\n"

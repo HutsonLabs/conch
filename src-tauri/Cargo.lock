@@ -2454,6 +2454,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hut-kit"
+version = "26.12.11"
+dependencies = [
+ "hut-core",
+ "regex",
+]
+
+[[package]]
 name = "hut-proto"
 version = "26.12.11"
 dependencies = [
