@@ -118,6 +118,33 @@ impl Py {
         }
     }
 
+    /// The value at `key` of an object, mutably.
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut Py> {
+        match self {
+            Py::Obj(items) => items.iter_mut().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    /// `d.pop(key, None)`: removes `key` from an object, returning its value.
+    pub fn remove(&mut self, key: &str) -> Option<Py> {
+        match self {
+            Py::Obj(items) => {
+                let i = items.iter().position(|(k, _)| k == key)?;
+                Some(items.remove(i).1)
+            }
+            _ => None,
+        }
+    }
+
+    /// The string, if this is one.
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Py::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+
     /// Python truthiness.
     pub fn truthy(&self) -> bool {
         match self {

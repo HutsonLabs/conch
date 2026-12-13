@@ -2,8 +2,9 @@
 //! runs in the Python kit instead, exec'd with the same argv, stdin and env,
 //! so its exit code is the Python kit's own.
 //!
-//! The Python kit is `$KIT_PY`, else `kit/bin/kit` in the nearest ancestor of
-//! this binary that has one (a build in `<repo>/src-tauri/target/...`), else
+//! The Python kit is `$KIT_PY`, else the `python-kit` link beside this binary
+//! (what `kit install` leaves next to ~/.local/libexec/kit/kit), else
+//! `kit/bin/kit` in the nearest ancestor of this binary that has one (a build in `<repo>/src-tauri/target/...`), else
 //! the checkout this binary was built from. The interpreter is picked the way
 //! kit/install.sh picks it: `$KIT_PYTHON`, then Homebrew's python3, then
 //! python3.15 ... python3.11 on PATH, then other python3s, the first that is
@@ -53,17 +54,29 @@ fn run(mut cmd: Command, python: &Path) -> i32 {
     }
 }
 
+/// The link `kit install` puts beside the installed binary, naming the Python kit.
+pub const PYTHON_KIT_LINK: &str = "python-kit";
+
 /// Where the Python kit is (see the module docs).
 pub fn kit_py() -> Result<PathBuf, String> {
     let exe = env::current_exe().and_then(fs::canonicalize).ok();
     let found = if let Some(p) = env::var_os("KIT_PY").filter(|p| !p.is_empty()) {
         PathBuf::from(p)
     } else {
-        let beside = exe.as_deref().and_then(|exe| {
-            exe.ancestors()
-                .skip(1)
-                .map(|d| d.join("kit/bin/kit"))
-                .find(|p| p.is_file())
+        // An installed copy (~/.local/libexec/kit/kit) has a `python-kit` link beside it, made
+        // by `kit install`; a build in a checkout finds the checkout's kit/bin/kit above it.
+        let installed = exe
+            .as_deref()
+            .and_then(Path::parent)
+            .map(|d| d.join(PYTHON_KIT_LINK))
+            .filter(|p| p.is_file());
+        let beside = installed.or_else(|| {
+            exe.as_deref().and_then(|exe| {
+                exe.ancestors()
+                    .skip(1)
+                    .map(|d| d.join("kit/bin/kit"))
+                    .find(|p| p.is_file())
+            })
         });
         beside.unwrap_or_else(|| {
             PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../kit/bin/kit"))

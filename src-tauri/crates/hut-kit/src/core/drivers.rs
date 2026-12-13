@@ -21,6 +21,13 @@ use super::run::{git, run_git, run_git_env, shell};
 /// kit's drivers, by the name `.gitattributes` gives them.
 pub const DRIVERS: [&str; 2] = ["kit-union-sorted", "kit-regen"];
 
+/// Each driver's `kit merge-driver` kind and git's description of it (land.py's DRIVERS), as
+/// `kit install` registers them in the global git config.
+pub const DRIVER_INFO: [(&str, &str, &str); 2] = [
+    ("kit-union-sorted", "union-sorted", "kit: union of both sides' entries, re-sorted"),
+    ("kit-regen", "regen", "kit: regenerate with the owning [[merge]]/[[derive]] command"),
+];
+
 /// The usual three-way choice for one unit: Some(value) when it settles.
 pub fn pick3<T: PartialEq + Clone>(o: &T, a: &T, b: &T) -> Option<T> {
     if a == b || o == b {

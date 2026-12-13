@@ -25,6 +25,21 @@ pub fn now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
+/// Now in local time through C's strftime (`time.strftime(fmt)`), e.g. `%F %T` or
+/// `%Y-%m-%dT%H:%M:%S%z`.
+pub fn local_time(fmt: &str) -> String {
+    let Ok(f) = std::ffi::CString::new(fmt) else { return String::new() };
+    let mut buf = [0u8; 128];
+    // SAFETY: localtime_r and strftime write into values we own; buf's length is passed.
+    let n = unsafe {
+        let t = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        libc::strftime(buf.as_mut_ptr().cast(), buf.len(), f.as_ptr(), &tm)
+    };
+    String::from_utf8_lossy(&buf[..n]).into_owned()
+}
+
 /// The first 16 hex digits of sha1(text).
 pub fn short_hash(text: &str) -> String {
     let d = Sha1::digest(text.as_bytes());

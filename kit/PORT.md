@@ -3,8 +3,9 @@
 kit is moving from Python (`kit/bin/kit`, `kit/bin/*.py`) to Rust (`src-tauri/crates/hut-kit`, a
 `kit` binary), one module at a time. The binary is a drop-in replacement throughout: a command whose
 module isn't ported returns `Outcome::Unported`, and the binary execs the Python kit with the same
-argv, stdin and env (`src/shim.rs`; the Python kit is `$KIT_PY`, else `kit/bin/kit` beside the
-binary's checkout, run by the first python3 ≥ 3.11, `$KIT_PYTHON` and Homebrew's first).
+argv, stdin and env (`src/shim.rs`; the Python kit is `$KIT_PY`, else the `python-kit` link `kit
+install` puts beside the installed binary, else `kit/bin/kit` beside the binary's checkout, run by
+the first python3 ≥ 3.11, `$KIT_PYTHON` and Homebrew's first).
 
 ## Porting a command
 
@@ -37,15 +38,15 @@ A new command adds its module file and one line in its group's `mod.rs` (`name =
 | `kit tidy`, `kit push` | tidy.py:main (Tidy.run, push) | ws/tidy.rs | ported (epic flow, argparse errors/help: Python) | test_tidy, test_epic, test_jj, test_ship |
 | `kit list` | kit:listing, print_listing | ws/list.rs | ported | test_list, test_jj |
 | `kit prune` | kit:main (arg parsing), prune | ws/prune.rs | ported | test_prune, test_jj |
-| `kit status` | kit:status_main | ws/status.rs | ported (`--all`: Python, needs hygiene.py's repo list) | test_status |
+| `kit status` | kit:status_main | ws/status.rs | ported (`--all`: Python; install/reap.rs's `Reaper::repos` is that repo list now) | test_status |
 | `kit jj` | jjvcs.py:main | ws/jj.rs | ported | test_jj |
 | `kit main` | kit:pin_main | ws/main.rs | ported | test_integration_branch, test_epic |
 | `kit setup-worktree` | kit:setup_worktree | ws/setup_worktree.rs | ported | (via hook worktree-create: test_hooks, test_copy_ignored) |
-| `kit install` | kit:main (profile parsing), install | install/install.rs | unported | test_install, test_portability |
-| `kit uninstall` | kit:main (profile parsing), uninstall | install/uninstall.rs | unported | test_install |
-| `kit reap` | hygiene.py:reap_main | install/reap.rs | unported | test_hygiene, test_reap |
-| `kit statusline` | kit:statusline | install/statusline.rs | unported | test_port_statusline, test_jj, test_install |
-| (helper) what install writes for Claude | kit:managed_block, link_skills, link_workflows | install/context.rs | unported | test_install |
+| `kit install` | kit:main (profile parsing), install, cargo_config, rust_tools_note, installed.json | install/install.rs | ported (everything it writes runs the binary, see below) | test_install, test_portability (install.sh); hut-kit's own |
+| `kit uninstall` | kit:main (profile parsing), uninstall, undo_record | install/uninstall.rs | ported | test_install; hut-kit's own |
+| `kit reap` | hygiene.py:reap_main, Reaper, schedule, unschedule, launchd_* | install/reap.rs | ported | test_hygiene (ReapTest through the binary); hut-kit's own for its load_kit cases |
+| `kit statusline` | kit:statusline | install/statusline.rs | ported | test_port_statusline, test_jj, test_install |
+| (helper) what install writes for Claude | kit:HOOKS, KIT_COMMAND, strip_kit_hooks, link, managed_block, link_skills, link_workflows, jj_config | install/context.rs | ported | test_install; hut-kit's own |
 | `kit spaces` | spaces.py:main | ops/spaces.rs | ported (`issue verify` and argparse errors/help fall through) | test_spaces, test_land; hut-kit's own |
 | `kit issues` | issues.py:main | ops/issues.rs | ported | test_issues (bin/issues.py directly); hut-kit's own |
 | `kit epic` | epic.py:main | ops/epic.rs | ported (the commit rule kit merge/push use is ported too, unused until they are) | test_epic; hut-kit's own |
@@ -94,14 +95,14 @@ re-running git or re-reading files your own way, and add to it what more than on
 | `repo` | `toplevel`, `root_of`, `git_dir`, `common_dir`, `state_dir(top, common)`, `common_state`, `rev`, `is_dirty`, `current_branch`, `is_agent_worktree`, `WORKTREE_DIRS`, `resolve` (Path.resolve), `py_str` (str(Path)) | same names |
 | `integration` | `integration`, `integration_source` (hut_core::vcs::integration_source's order, cached; kit's epic flow first), `flow`, `is_epic_flow`, `home_branch`, `active_epic`, `origin_owner`, `is_epic_key` | same names |
 | `worktree` | `Worktree`, `worktrees`, `git_worktrees`, `integrated` (the six checks), `ahead_count`, `owner`, `owner_of`, `land_target`, `land_target_file`, `ws_target`, `jj_pending`, `jj_unlanded`, `remove_worktree`, `remove_workspace`, `drop_empty_parents`, `worktree_age`, `parse_age` | same names |
-| `state` | activity markers (`activity`, `marker`, `set_activity`, `clear_activity`, `Activity::is_working`, `STALE_WORKING`), `session_file`, `user_config`, `user_state`, `config_home`, `home`, `now` | same names |
+| `state` | activity markers (`activity`, `marker`, `set_activity`, `clear_activity`, `Activity::is_working`, `STALE_WORKING`), `session_file`, `user_config`, `user_state`, `config_home`, `home`, `now`, `local_time` (strftime) | same names; `time.strftime` |
 | `run` | `git`, `git_ok`, `git_check` (check=True), `run_git`, `run_git_env`, `git_cmd`, `shell`, `Cmd` (env, stdin, timeout, detached), `Out`, `last_line` | `git`, `run_git` |
 | `jj` | `binary` (`$KIT_JJ`), `run`, `out`, `sym`, `workspaces`, `workspace_name`, `changes`, `pending`, `conflicts`, `commit_of`, `bookmark_exists`, `tool_config`, `advance`, `Tools` (kit's runners for hut_core::land) | bin/jjvcs.py |
-| `drivers` | kit-union-sorted (`union_sorted`), kit-regen (`regen_command`, `record_regen`, `finish_regen`, `finish_regen_jj`), `attr_driver`, `unmerged`, `resolve_open`, `rebasing` | land.py's driver half |
+| `drivers` | kit-union-sorted (`union_sorted`), kit-regen (`regen_command`, `record_regen`, `finish_regen`, `finish_regen_jj`), `attr_driver`, `unmerged`, `resolve_open`, `rebasing`, `DRIVER_INFO` (kind and description, what install registers) | land.py's driver half, `DRIVERS` |
 | `notify` | `notify_cmd`, `notify` (nothing under `KIT_NO_NOTIFY`) | same names |
 | `procs` | `process_table`, `own_line`, `processes_in`, `reap` | same names |
 | `kit` | kit running itself: `exe`, `spawn` (detached), `run_quiet`, `spawn_verify`, `main_moved`, `after_main_moved` (sync's `locked_sync`, derive only, then `kit verify` when `wants_verify`) | `spawn`, `spawn_verify`, `after_main_moved` |
-| `pyjson` | JSON byte for byte as `json.dumps` writes it (`dumps`, `dumps_with(indent, sort_keys)`, `string` ensure_ascii, `string_unicode`), ordered `loads`, `repr`, `Py` + `pyobj!` | `json`, `repr` |
+| `pyjson` | JSON byte for byte as `json.dumps` writes it (`dumps`, `dumps_with(indent, sort_keys)`, `string` ensure_ascii, `string_unicode`), ordered `loads`, `repr`, `Py` (`get`, `get_mut`, `set`, `remove`, `as_str`, `truthy`) + `pyobj!` | `json`, `repr` |
 
 `core::pyrepr` is Python's `repr()` of a str. Native jj landing is one implementation:
 `hut_core::land::land_stack` (with `Tools` for the runners and `StackHooks` for kit's merge
@@ -233,3 +234,51 @@ usage errors) matched the Python's stdout, stderr, exit code, files and verify s
   (traceback, exit 1). SIGTERM/SIGINT are noticed at the next poll (0.3 s) rather than at once.
   Empty matches adjacent to a previous match in `re.sub` (Python 3.7+) aren't produced by Rust's
   regex; no real pin pattern matches empty.
+
+### install, uninstall, reap, statusline (2026-12-13)
+
+Ported in Rust, no fallback to Python: `kit install`, `kit uninstall`, `kit reap`, `kit statusline`
+(install/). Still 504 of 504 under `KIT_BIN` (and test_portability, test_install, test_rust_tools,
+test_hygiene under `--python`). hut-kit has 27 unit tests in install/ (the hook matcher, records and
+their merge, installed.json, the CLAUDE.md block, links, jj's conf.d text, undo of each record kind,
+reap's config, walk, `%g`, plist, cron, statusline) and 11 end-to-end tests in `tests/install.rs`
+(the binary in a throwaway HOME): test_install's load_kit cases (profiles, reinstall keeping the
+pre-kit value, uninstall restoring and idempotent, user changes kept, ops/generic, a tool moved
+aside, a moved kit's hooks replaced, launchd load/unload with a fake launchctl, jj identity,
+isolation) and test_hygiene's (a failed prune's short log line, roots, schedule).
+
+Everything install writes runs the binary, not `python3 kit/bin/kit`:
+- `kit install` copies itself to `~/.local/libexec/kit/kit` (to a temp file, then renamed over, so a
+  running hook never sees half a binary; skipped when it already is that file) and links
+  `~/.local/libexec/kit/python-kit` → `<checkout>/kit/bin/kit`, which the shim prefers after
+  `$KIT_PY` (src/shim.rs). Both are recorded (generic `files` with sha256, `links`), so uninstall
+  removes them, and the empty dir.
+- Hooks: `'<home>/.local/libexec/kit/kit' hook <name>`; status line `'<…>/kit' statusline`;
+  `~/.local/bin/kit`: `exec '<…>/kit' "$@"`; git drivers `'<…>/kit' merge-driver <kind> %O %A %B %P`;
+  jj's merge tools `program = "<…>/kit"`; launchd `ProgramArguments` `[<…>/kit, reap]`, cron
+  `nice -n 15 <…>/kit reap`.
+- Dedupe by shape: a kit command is `[python] <path>/bin/kit hook X` (the Python kit, any checkout) or
+  `<path>/libexec/kit/kit hook X` (the binary), quoted or not, in both kits' matchers (context.rs's
+  `KIT_COMMAND`, kit/bin/kit's), so either kit's install replaces the other's hooks and either
+  uninstall removes them.
+- kit/install.sh picks the binary: `$KIT_BIN`, else `cargo build --release -p hut-kit` and
+  `$CARGO_TARGET_DIR|src-tauri/target/release/kit`, else a prebuilt `kit/bin/kit-rs`, else (no cargo,
+  a failed build, or `KIT_INSTALL_PYTHON=1`) the Python kit installs itself and says so. It exports
+  `KIT_PY=<checkout>/kit/bin/kit` so a binary from elsewhere installs this checkout.
+
+Differences from the Python: install's summary line names the binary (`~/.local/bin/kit ->
+~/.local/libexec/kit/kit`) where Python named its interpreter; installed.json's `python` is the
+interpreter the shim would use (first python3 ≥ 3.11, Homebrew's first) rather than the one that ran
+install; generic's record also lists the binary and the python-kit link. A settings.json that isn't a
+JSON object, or install failing midway, prints `kit install: <error>` and exits 1 (Python: a
+traceback, exit 1). The plist XML-escapes `&<>` in paths. `kit reap`'s log lines match byte for byte
+(checked side by side on a sandbox HOME); a prune that panics is logged as `Error('…')` (Python: the
+exception's repr). `kit statusline` matched the Python on a git repo, a jj workspace, a plain dir, `/`
+and bad JSON.
+
+Still Python after this and sync/ (through the shim, so Python ≥ 3.11 stays needed): `kit trace`,
+`kit secret`, `kit sign`, `kit brew`, `kit hosts`/`host`/`ssh`, `kit status --all`, every hook but
+`guard` (stop, subagent-stop, context, prompt, post-tool, worktree-create, worktree-remove,
+session-end), the epic flow of merge/land/tidy, argparse errors/help of the ops commands,
+land/tidy and run, `spaces issue verify`, sync/'s own fall-throughs (above), and the separate
+executables repo-standard and spaces-migrate.

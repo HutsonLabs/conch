@@ -36,8 +36,6 @@ toml = { version = "1", default-features = false, features = ["std", "parse", "s
 serde_json = "1"
 # Activity and session file names: sha1 of the path, as the Python names them.
 sha1 = "0.11"
-# kit port: sha256 of the branch name, as the Python computes it.
-sha2 = "0.11"
 # ops/: the Spaces and Jira APIs (kit spaces, kit epic) over a small blocking
 # client: no async runtime. rustls, so no system OpenSSL.
 ureq = { version = "2", default-features = false, features = ["tls"] }
@@ -50,7 +48,8 @@ libc = "0.2"
 # ops/: kit deploy's `app = "build/*/X.app"` (Python's glob, newest match).
 glob = "0.3"
 # ops/ (secret, sign, brew, hosts, trace, repo-standard, spaces-migrate):
-# sha2: brew's DMG hash; notify: kit trace's live reload; httparse: kit
+# sha2: brew's DMG hash, kit port's branch hash, kit install's file hashes;
+# notify: kit trace's live reload; httparse: kit
 # trace's HTTP server (thread per connection, no async runtime). All already
 # in the graph through hut-core.
 sha2 = "0.11.0"

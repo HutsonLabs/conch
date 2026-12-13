@@ -41,6 +41,14 @@ class PythonVersionTest(unittest.TestCase):
 
 
 class InstallTest(KitCase):
+    def setUp(self):
+        super().setUp()
+        # install.sh runs the kit binary under test (KIT_BIN), else the Python kit: never a cargo build
+        # here (with the test's empty HOME, rustup would download a toolchain first).
+        if not os.environ.get("KIT_BIN"):
+            self._saved.setdefault("KIT_INSTALL_PYTHON", os.environ.get("KIT_INSTALL_PYTHON"))
+            os.environ["KIT_INSTALL_PYTHON"] = "1"
+
     def install(self):
         claude = self.home / ".claude"
         claude.mkdir()
@@ -64,7 +72,9 @@ class InstallTest(KitCase):
                         ("PostToolUse", "hook post-tool"),
                         ("SessionStart", "hook context"), ("UserPromptSubmit", "hook prompt"),
                         ("SessionEnd", "hook session-end"), ("PreToolUse", "hook guard")]:
-            mine = [c for c in cmds[ev] if str(REPO) in c]
+            # kit's: the Python kit's `'<python>' '<REPO>/bin/kit' hook X`, or the Rust kit's
+            # `'<HOME>/.local/libexec/kit/kit' hook X` (install.sh with a kit binary)
+            mine = [c for c in cmds[ev] if str(REPO) in c or str(self.home / ".local/libexec/kit/kit") in c]
             self.assertEqual(len(mine), 1, f"{ev}: {cmds[ev]}")
             self.assertIn(sub, mine[0])
         self.assertFalse(any("worktree-create.sh" in c for c in cmds["WorktreeCreate"]))

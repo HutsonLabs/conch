@@ -2357,8 +2357,10 @@ HOOKS = [  # event, kit hook name, extra hook fields, matcher
 
 
 # kit's own hook and statusline commands, wherever kit lived when it wrote them (~/code/devkit,
-# ~/code/term.hut/kit, ...): `'<python>' '<path>/bin/kit' hook <name>`, quoted or not, python optional.
-_KIT_WORD = r"""(?:'[^']*/bin/kit'|"[^"]*/bin/kit"|[^\s'"]*/bin/kit)"""
+# ~/code/term.hut/kit, ...): `'<python>' '<path>/bin/kit' hook <name>`, quoted or not, python optional;
+# and the Rust kit's (hut-kit, installed at ~/.local/libexec/kit/kit): `'<home>/.local/libexec/kit/kit' hook <name>`.
+_KIT_PATH = r"/(?:bin/kit|libexec/kit/kit)"
+_KIT_WORD = rf"""(?:'[^']*{_KIT_PATH}'|"[^"]*{_KIT_PATH}"|[^\s'"]*{_KIT_PATH})"""
 _PY_WORD = r"""(?:'[^']*'|"[^"]*"|[^\s'"]+)"""
 KIT_COMMAND = re.compile(rf"""^\s*(?:{_PY_WORD}\s+)?{_KIT_WORD}\s+(?:hook\s+([\w-]+)|(statusline))\s*$""")
 PROFILES = ("generic", "ops")  # ops implies generic
