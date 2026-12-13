@@ -25,13 +25,13 @@ A new command adds its module file and one line in its group's `mod.rs` (`name =
 |---|---|---|---|---|
 | `kit`, `-h`, `--help`, `help` | kit:main (`__doc__`) | main.rs, help.rs | ported | test_brew |
 | `kit --version` | (none: Python has no `--version`) | main.rs, help.rs | ported | hut-kit's own |
-| `kit sync` | kit:sync | sync/sync.rs | unported | test_sync |
-| `kit verify` | kit:verify | sync/verify.rs | unported | test_status, test_land, test_list, test_ci |
-| (helper) [[check]] runner | kit:verify | sync/check.rs | unported | test_sync, test_status |
-| `kit merge-driver` | land.py:merge_driver | sync/merge_driver.rs | unported | test_land, test_jj |
-| `kit copy-ignored` | kit:main, copy_ignored | sync/copy_ignored.rs | unported | test_copy_ignored |
-| `kit port` | kit:port | sync/port.rs | unported | test_port_statusline |
-| `kit run` | run.py:main | sync/run.rs | unported | test_run (bin/run.py directly), test_secret, test_ship |
+| `kit sync` | kit:sync, locked_sync | sync/sync.rs | ported (`[[value]]` patterns Rust's regex can't read as `re` does, and Python's exceptions, fall through) | test_sync, test_verify; hut-kit's own |
+| `kit verify` | kit:verify, supersede | sync/verify.rs | ported | test_verify, test_status, test_land, test_list; hut-kit's own |
+| (helper) [[check]] runner | kit:verify | sync/check.rs | ported | test_verify; hut-kit's own |
+| `kit merge-driver` | land.py:merge_driver, driver, jj_driver, register_drivers | sync/merge_driver.rs | ported (no arguments: Python's docstring) | test_land, test_jj |
+| `kit copy-ignored` | kit:main, copy_ignored | sync/copy_ignored.rs (the copy: ws/setup_worktree.rs) | ported | test_copy_ignored |
+| `kit port` | kit:port | sync/port.rs | ported | test_port_statusline; hut-kit's own |
+| `kit run` | run.py:main, run | sync/run.rs | ported (argparse errors/help fall through) | test_run (bin/run.py directly, but for test_kit_dispatches_run), test_secret, test_ship; hut-kit's own (test_run's cases) |
 | `kit merge` | kit:main (arg parsing), merge, merge_jj, resolve_jj | ws/merge.rs | ported (epic flow: Python) | test_merge, test_jj, test_land, test_epic |
 | `kit land` | land.py:land, land_steps | ws/land.rs | ported (epic flow, argparse errors/help: Python) | test_land, test_issues |
 | `kit tidy`, `kit push` | tidy.py:main (Tidy.run, push) | ws/tidy.rs | ported (epic flow, argparse errors/help: Python) | test_tidy, test_epic, test_jj, test_ship |
@@ -100,7 +100,7 @@ re-running git or re-reading files your own way, and add to it what more than on
 | `drivers` | kit-union-sorted (`union_sorted`), kit-regen (`regen_command`, `record_regen`, `finish_regen`, `finish_regen_jj`), `attr_driver`, `unmerged`, `resolve_open`, `rebasing` | land.py's driver half |
 | `notify` | `notify_cmd`, `notify` (nothing under `KIT_NO_NOTIFY`) | same names |
 | `procs` | `process_table`, `own_line`, `processes_in`, `reap` | same names |
-| `kit` | kit running itself: `exe`, `spawn` (detached), `run_quiet`, `spawn_verify`, `main_moved`, `after_main_moved` (`kit sync --derive-only`, then `kit verify`) | `spawn`, `spawn_verify`, `after_main_moved` |
+| `kit` | kit running itself: `exe`, `spawn` (detached), `run_quiet`, `spawn_verify`, `main_moved`, `after_main_moved` (sync's `locked_sync`, derive only, then `kit verify` when `wants_verify`) | `spawn`, `spawn_verify`, `after_main_moved` |
 | `pyjson` | JSON byte for byte as `json.dumps` writes it (`dumps`, `dumps_with(indent, sort_keys)`, `string` ensure_ascii, `string_unicode`), ordered `loads`, `repr`, `Py` + `pyobj!` | `json`, `repr` |
 
 `core::pyrepr` is Python's `repr()` of a str. Native jj landing is one implementation:
@@ -110,10 +110,8 @@ drivers, kit-regen and notes) runs both `kit merge` on a jj workspace and term.h
 `hut_core::land::lock_landing` is the land lock. Only the conflict report differs: kit lists every
 conflicted change, as its Python did; term.hut leaves out empty ones.
 
-What still runs in Python from a ported command: `kit sync`/`kit verify` (after main moves, run as
-`kit sync --derive-only` and `kit verify` through this binary, so they switch over when sync/ is
-ported), `kit merge-driver` (jj's merge tools and git's drivers name this binary), and Spaces calls
-from `kit land` (`kit spaces api`, ops/spaces.rs's).
+What still runs in Python from a ported command: Spaces calls from `kit land` (`kit spaces api`,
+ops/spaces.rs's).
 
 ### ops/ helpers and what still falls through
 
@@ -201,3 +199,37 @@ set, they fall back to git. Known differences:
 - In bookmark arguments, `regex:` patterns use Rust's regex syntax instead of Python's `re`.
 - A lone `\uD800` surrogate in the input JSON becomes U+FFFD.
 - A non-string `cwd` prints an error to stderr where Python silently allows. Both exit 0 with no output.
+
+### sync/ (2026-12-13)
+
+`kit sync`, `kit verify` (and its `[[check]]` runner), `kit merge-driver`, `kit copy-ignored`, `kit
+port` and `kit run` run in Rust. 512 of 512 under `KIT_BIN` (504 plus test_verify's 8); with
+`KIT_PY=/nonexistent`, test_verify, test_sync, test_run, test_merge and test_land's merge-driver
+cases pass, so nothing they cover falls through (the rest of those modules need the unported
+worktree-create hook or statusline). 20 Rust tests in sync/ and core/kit.rs cover what test_run
+(which runs bin/run.py), test_sync and test_copy_ignored check in-module. A differential run of
+edge cases (Python-only patterns, missing files, bad TOML, failing derives, merge-driver and run
+usage errors) matched the Python's stdout, stderr, exit code, files and verify state.
+
+- `verify.json` keeps the Python's keys and order (`sha`, `started`, `status`, `failed`, `green`,
+  then `unavailable` when there is one, `finished`; `indent=1`), so ws/status.rs, ws/list.rs and
+  the Python statusline/context hooks read it unchanged. `verify.log`, `verify.pid`, `verify.lock`,
+  `main.seen`, `sync.lock`/`sync.again` and `derive-<name>` stamps are the same files.
+- The fix ported in both kits: `after_main_moved` runs verify when the repo has `[[check]]`s **or a
+  `verify.json` exists**, even without a `.devkit.toml`, so a landing that removes the last check
+  records green for the new sha instead of leaving the old red (test_verify's
+  `test_landing_that_removes_*`; core::kit::wants_verify).
+- `kit sync` and `kit verify` fall through to the Python before doing anything when a `[[value]]`
+  pattern may read differently in Rust's regex (one it rejects, e.g. look-around or backreferences,
+  or a `$` outside `(?m)`, which Python also matches before a final newline). Where the Python
+  raised (missing file, splice markers not found, a manifest that doesn't parse), `kit sync` falls
+  through too and the Python's traceback is the output; `kit verify` prints `kit verify: <error>`
+  and exits 1 where the Python printed a traceback (exit 1 too).
+- setup-worktree and after_main_moved call `locked_sync` in-process instead of running `kit sync`.
+- `kit merge-driver install` registers this binary (`'<kit>' merge-driver <kind> %O %A %B %P`)
+  where the Python registered `<python> kit/bin/kit`; the output is the same.
+- `kit run`: when the command can't be started (argv form, a missing program) the Rust prints
+  `kit run: <program>: <error>` and exits 1 after the `kit run: log` line, where the Python raised
+  (traceback, exit 1). SIGTERM/SIGINT are noticed at the next poll (0.3 s) rather than at once.
+  Empty matches adjacent to a previous match in `re.sub` (Python 3.7+) aren't produced by Rust's
+  regex; no real pin pattern matches empty.

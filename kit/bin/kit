@@ -984,11 +984,17 @@ def setup_worktree(path):
 # ---------- kit merge ----------
 
 def after_main_moved(root):
-    """What the PostToolUse hook does when it sees main move: rebuild main's derived files, verify."""
-    if main_moved(root) and (root / MANIFEST).is_file():
+    """What the PostToolUse hook does when it sees main move: rebuild main's derived files, verify.
+
+    Verify runs when the repo has checks, or when a verify state exists that must follow main: a
+    landing that removes the last [[check]] (or .devkit.toml) records green for the new sha rather
+    than leaving an old red behind."""
+    if not main_moved(root):
+        return
+    if (root / MANIFEST).is_file():
         locked_sync(root, derive_only=True)
-        if (load(root) or {}).get("check"):
-            spawn_verify(root)
+    if (load(root) or {}).get("check") or (state_dir(root, common=True) / "verify.json").exists():
+        spawn_verify(root)
 
 
 def merge(top, branch=None, message=None, squash=True, keep=False, cwd=None, onto=None):

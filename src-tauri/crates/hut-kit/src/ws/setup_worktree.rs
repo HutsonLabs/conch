@@ -8,7 +8,6 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use crate::core::kit::run_quiet;
 use crate::core::repo::{name_of, py_str, root_of, toplevel, MANIFEST};
 use crate::core::run::{git, Cmd};
 use crate::Outcome;
@@ -108,7 +107,7 @@ pub fn setup_worktree(path: &Path) {
         println!("kit: {}: cloned {} from {}", name_of(&top), copied.join(", "), py_str(&root));
     }
     if top.join(MANIFEST).is_file() {
-        run_quiet(&["sync", &top.to_string_lossy()], &top);
+        crate::sync::sync::background_sync(&top);
     }
 }
 

@@ -75,13 +75,47 @@ pub fn main_moved(root: &Path) -> Option<String> {
     Some(sha)
 }
 
-/// What follows main moving: rebuild main's derived files (`kit sync --derive-only`), then
-/// verify in the background when the repo has checks.
+/// What follows main moving: rebuild main's derived files (sync's `locked_sync`, derive only),
+/// then verify in the background when [`wants_verify`].
 pub fn after_main_moved(root: &Path) {
-    if main_moved(root).is_some() && root.join(MANIFEST).is_file() {
-        run_quiet(&["sync", "--derive-only", &root.to_string_lossy()], root);
-        if load(root).ok().flatten().is_some_and(|m| !m.check.is_empty()) {
-            spawn_verify(root);
-        }
+    if main_moved(root).is_none() {
+        return;
+    }
+    if root.join(MANIFEST).is_file() {
+        let _ = crate::sync::sync::locked_sync(root, false, true);
+    }
+    if wants_verify(root) {
+        spawn_verify(root);
+    }
+}
+
+/// Whether main moving should run `kit verify`: the repo has `[[check]]`s, or a verify state
+/// exists that must follow main (checks removed: a verify with none records green for the new
+/// sha rather than leaving an old red).
+pub fn wants_verify(root: &Path) -> bool {
+    load(root).ok().flatten().is_some_and(|m| !m.check.is_empty()) || common_state(root).join("verify.json").is_file()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_follows_main_with_checks_or_a_past_verify() {
+        let d = std::env::temp_dir().join(format!("kit-wants-verify-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let d = std::fs::canonicalize(&d).unwrap();
+        std::process::Command::new("git").args(["init", "-q"]).current_dir(&d).output().unwrap();
+        assert!(!wants_verify(&d), "no checks, never verified");
+        std::fs::write(d.join(MANIFEST), "[[check]]\nname = \"t\"\nrun = \"true\"\n").unwrap();
+        assert!(wants_verify(&d));
+        std::fs::write(d.join(MANIFEST), "").unwrap();
+        assert!(!wants_verify(&d));
+        std::fs::write(common_state(&d).join("verify.json"), "{\"status\": \"red\"}").unwrap();
+        assert!(wants_verify(&d), "a red state left by removed checks is re-verified");
+        std::fs::remove_file(d.join(MANIFEST)).unwrap();
+        assert!(wants_verify(&d), "even with the manifest gone");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
