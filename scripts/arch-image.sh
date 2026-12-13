@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Make sure this machine's container engine has an Arch Linux image of its own
 # arch, and print its name. scripts/build-arch.sh builds and smoke-tests the
-# Arch packages in it: x86_64 on the linux-amd64 runner (10.1.2.5), aarch64 on
+# Arch packages in it: x86_64 on the linux-amd64 runner (10.0.0.2), aarch64 on
 # the linux-arm64 runner (the M4 mini, Apple `container`).
 #
 #   scripts/arch-image.sh            # prints the image name

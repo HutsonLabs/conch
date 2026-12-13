@@ -122,7 +122,7 @@ if [[ -z "${HUT_SKIP_LINUX:-}" ]]; then
   done
   # The Arch packages (scripts/build-arch.sh, amd64 hosts only): a CI release
   # always has them; a hand-cut release from the mini has none unless they
-  # were built on 10.1.2.5 and copied into releases/.
+  # were built on 10.0.0.2 and copied into releases/.
   for a in x86_64 aarch64; do
     g="$ROOT/releases/term-hut-bin-$VERSION-1-$a.pkg.tar.zst"
     if [[ -s "$g" ]]; then

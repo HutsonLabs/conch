@@ -1,14 +1,14 @@
 # Sourced by every release entry point (release.sh, build-linux.sh,
 # publish-release.sh, testflight.sh). Releases are built on the runner
-# machines only: on macOS that is the M4 mini (10.1.2.2, `m4mini64`), which
+# machines only: on macOS that is the M4 mini (10.0.0.3, `m4mini64-2`), which
 # holds the signing keychain, the updater key, Xcode, cargo-zigbuild and
-# Apple's `container`; on Linux it is 10.1.2.5 (`dev`) and the runner
+# Apple's `container`; on Linux it is 10.0.0.2 (`dev`) and the runner
 # containers, which are the only Linux hosts that run these scripts. Any other
 # Mac — the dev laptops — is refused before anything is touched, so a release
 # can't half-run where it can't finish (2026-10-21: a release started on the
 # M5 Max bumped versions, then died on the missing toolchain).
 #
-# From another machine: ssh 10.1.2.2 and run the script in ~/runners/term.hut
+# From another machine: ssh 10.0.0.3 and run the script in ~/runners/term.hut
 # (the runner clone, with the release .env beside it).
 #
 # macOS renames a host to `<name>-2`, `-3`, … when another device on the
@@ -19,6 +19,6 @@ RELEASE_MAC_HOST="m4mini64"
 
 if [[ "$(uname -s)" == "Darwin" && ! "$(hostname -s)" =~ ^${RELEASE_MAC_HOST}(-[0-9]+)?$ ]]; then
   echo "$(basename "$0"): refusing to run on $(hostname -s) — releases run on the runners only." >&2
-  echo "  ssh 10.1.2.2 and run it in ~/runners/term.hut (macOS), or 10.1.2.5 (linux, ssh hutsonphd@)." >&2
+  echo "  ssh 10.0.0.3 and run it in ~/runners/term.hut (macOS), or 10.0.0.2 (linux, ssh hutsonphd@)." >&2
   exit 1
 fi

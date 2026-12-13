@@ -2,7 +2,7 @@
 # Build the linux debs and rpms, signed for the in-place updater, in docker,
 # and stage them with their .sigs in releases/. release.sh runs this after the
 # dmg for both arches; .workflows/release.yml runs it once per arch on the
-# linux-amd64 (10.1.2.5) and linux-arm64 (the M4 mini) runners, natively.
+# linux-amd64 (10.0.0.2) and linux-arm64 (the M4 mini) runners, natively.
 # publish-release.sh uploads what it staged and names the packages in
 # latest.json.
 #   scripts/build-linux.sh 26.10.17            # both arches
