@@ -133,7 +133,8 @@ COMMON='
   fi
   # The packages must carry it. Its mode is not checked: src/kit.rs runs a
   # copy of one that lost its exec bit, but a package without it has no kit.
-  dpkg-deb -c $B/deb/*.deb | grep -q " ./usr/lib/term-hut/kit$" \
+  # tauri writes deb entries without a leading ./ (usr/lib/...); accept both.
+  dpkg-deb -c $B/deb/*.deb | grep -qE " (\./)?usr/lib/term-hut/kit$" \
     || { echo "the deb has no /usr/lib/term-hut/kit"; exit 1; }
   rpm -qlp $B/rpm/*.rpm 2>/dev/null | grep -qx /usr/lib/term-hut/kit \
     || { echo "the rpm has no /usr/lib/term-hut/kit"; exit 1; }
