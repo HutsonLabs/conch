@@ -8,7 +8,7 @@
 //! TLS stack. Everything that touches the network or the Mac's verifiers is a
 //! [`Deps`] member, so the tests inject fakes as test_brew.py does.
 //!
-//! Arguments argparse would reject go to the Python (`Outcome::Unported`).
+//! Arguments argparse would reject get its message and exit 2.
 
 use std::collections::HashMap;
 use std::fs;
@@ -18,6 +18,7 @@ use regex::{Regex, RegexBuilder};
 use sha2::{Digest, Sha256};
 
 use super::util2::{self, Json};
+use crate::help::ArgError;
 use crate::Outcome;
 
 const HELP: &str = include_str!("help/brew.txt");
@@ -844,12 +845,20 @@ pub struct Args {
 }
 
 /// argv in the forms argparse accepts plainly; None for anything argparse should judge.
-pub fn parse_args(argv: &[String]) -> Option<Args> {
-    let sync = match argv.first()?.as_str() {
-        "status" => false,
-        "sync" => true,
-        _ => return None,
+const USAGE: &str = "kit brew [-h] {status,sync} ...";
+const SYNC_USAGE: &str = "kit brew sync [-h] [--if-tapped] [--expect VERSION] [--wait SECONDS]\n                     [--push] [--dry-run]\n                     [CASK ...]";
+
+/// `kit brew status|sync ...` as argparse parsed it (unique abbreviations of long options too);
+/// Err is argparse's message.
+pub fn parse_args(argv: &[String]) -> Result<Args, ArgError> {
+    let sync = match argv.first().map(String::as_str) {
+        Some("status") => false,
+        Some("sync") => true,
+        Some(other) => return Err(ArgError::choice("kit brew", USAGE, "cmd", other, &["status", "sync"])),
+        None => return Err(ArgError::new("kit brew", USAGE, "the following arguments are required: cmd")),
     };
+    let (prog, usage) = if sync { ("kit brew sync", SYNC_USAGE) } else { ("kit brew status", "kit brew status [-h] [--if-tapped] [CASK ...]") };
+    let known: &[&str] = if sync { &["--if-tapped", "--expect", "--wait", "--push", "--dry-run"] } else { &["--if-tapped"] };
     let mut a = Args {
         sync,
         casks: Vec::new(),
@@ -858,48 +867,66 @@ pub fn parse_args(argv: &[String]) -> Option<Args> {
         wait: Wait { secs: 600.0, float: false },
         dry_run: false,
     };
+    let mut extra: Vec<String> = Vec::new();
     let mut i = 1;
     let mut rest_positional = false;
     while i < argv.len() {
         let s = &argv[i];
         i += 1;
         if rest_positional || !s.starts_with('-') || s == "-" {
-            if s.starts_with('-') && s != "-" {
-                return None;
-            }
             a.casks.push(s.clone());
+            continue;
+        }
+        if s == "--" {
+            rest_positional = true;
             continue;
         }
         let (k, inline) = match s.split_once('=') {
             Some((k, v)) => (k, Some(v.to_string())),
             None => (s.as_str(), None),
         };
-        let mut value = || -> Option<String> {
+        let k = match known.iter().filter(|o| o.starts_with(k) && k.starts_with("--")).collect::<Vec<_>>().as_slice() {
+            _ if known.contains(&k) => k,
+            [one] => **one,
+            _ => {
+                extra.push(s.clone());
+                continue;
+            }
+        };
+        let mut value = || -> Result<String, ArgError> {
             if let Some(v) = inline.clone() {
-                return Some(v);
+                return Ok(v);
             }
-            let v = argv.get(i)?;
-            if v.starts_with('-') && v.parse::<f64>().is_err() {
-                return None;
+            match argv.get(i) {
+                Some(v) if !v.starts_with('-') || v.parse::<f64>().is_ok() => {
+                    i += 1;
+                    Ok(v.clone())
+                }
+                _ => Err(ArgError::new(prog, usage, format!("argument {k}: expected one argument"))),
             }
-            i += 1;
-            Some(v.clone())
         };
         match k {
-            "--if-tapped" if inline.is_none() => a.if_tapped = true,
-            "--expect" if sync => a.expect = Some(value()?),
-            "--wait" if sync => {
+            "--expect" => a.expect = Some(value()?),
+            "--wait" => {
                 let v = value()?;
-                let f: f64 = v.trim().parse().ok().filter(|f: &f64| !v.trim().is_empty() && f.is_finite())?;
+                let f = v.trim().parse::<f64>().ok().filter(|f| !v.trim().is_empty() && f.is_finite());
+                let Some(f) = f else {
+                    return Err(ArgError::new(prog, usage, format!("argument --wait: invalid float value: '{v}'")));
+                };
                 a.wait = Wait { secs: f, float: true };
             }
-            "--push" if sync && inline.is_none() => {}
-            "--dry-run" if sync && inline.is_none() => a.dry_run = true,
-            "--" => rest_positional = true,
-            _ => return None,
+            _ if inline.is_some() => {
+                return Err(ArgError::new(prog, usage, format!("argument {k}: ignored explicit argument '{}'", inline.unwrap_or_default())));
+            }
+            "--if-tapped" => a.if_tapped = true,
+            "--dry-run" => a.dry_run = true,
+            _ => {} // --push: the default
         }
     }
-    Some(a)
+    if !extra.is_empty() {
+        return Err(ArgError::unrecognized("kit brew", USAGE, &extra));
+    }
+    Ok(a)
 }
 
 pub fn main(args: &Args, env: &Env, cwd: &Path, deps: &Deps) -> i32 {
@@ -942,8 +969,9 @@ pub fn run(_cmd: &str, argv: &[String]) -> Outcome {
         util2::println(HELP);
         return Outcome::Exit(0);
     }
-    let Some(args) = parse_args(argv) else {
-        return Outcome::Unported; // argparse's own message
+    let args = match parse_args(argv) {
+        Ok(a) => a,
+        Err(e) => return e.report(),
     };
     let env: Env = std::env::vars().collect();
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -1054,10 +1082,12 @@ mod tests {
         let p = |s: &[&str]| parse_args(&s.iter().map(|x| x.to_string()).collect::<Vec<_>>());
         let a = p(&["sync", "hl-bear", "--expect", NEW, "--push", "--if-tapped", "--wait=60"]).unwrap();
         assert_eq!((a.expect.as_deref(), a.if_tapped, a.wait.show()), (Some(NEW), true, "60.0".to_string()));
-        assert_eq!(p(&["status", "--expect", "x"]), None);
-        assert_eq!(p(&["sync", "--wait", "x"]), None);
-        assert_eq!(p(&["sync", "--dry"]), None);
-        assert_eq!(p(&["nope"]), None);
+        assert_eq!(p(&["status", "--expect", "x"]).unwrap_err().msg, "unrecognized arguments: --expect");
+        assert_eq!(p(&["sync", "--wait", "x"]).unwrap_err().msg, "argument --wait: invalid float value: 'x'");
+        assert_eq!(p(&["sync", "--expect"]).unwrap_err().msg, "argument --expect: expected one argument");
+        assert!(p(&["sync", "--dry"]).unwrap().dry_run);
+        assert_eq!(p(&["sync", "--", "--x"]).unwrap().casks, ["--x"]);
+        assert!(p(&["nope"]).unwrap_err().msg.starts_with("argument cmd: invalid choice: 'nope'"));
         assert_eq!(p(&["status"]).unwrap().wait.show(), "600");
     }
 

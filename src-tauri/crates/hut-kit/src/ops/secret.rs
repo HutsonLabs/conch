@@ -8,8 +8,8 @@
 //! KIT_SECRET_BACKEND=file. Nothing here prints a value except `get`, and no
 //! error message carries one.
 //!
-//! Arguments argparse would reject (or abbreviate) aren't parsed here: they
-//! fall through to the Python (`Outcome::Unported`) for argparse's own error.
+//! Arguments are parsed as argparse did (unique `--opt` abbreviations included); what it
+//! refused is refused with its message and exit 2.
 
 use std::fs;
 use std::io::Write;
@@ -17,6 +17,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use super::util2::{self, Json};
+use crate::help::ArgError;
 use crate::Outcome;
 
 const HELP: &str = include_str!("help/secret.txt");
@@ -869,16 +870,27 @@ type Split = (Vec<String>, Vec<(String, String)>);
 
 /// Positionals and the values of `opts` (each taking one value) or `flags`;
 /// None for anything else that starts with `-` (argparse decides those).
-fn split_args(
-    args: &[String],
-    opts: &[&str],
-    flags: &[&str],
-) -> Option<Split> {
+const USAGE: &str = "kit secret [-h] {get,set,list,rm,import,run} ...";
+const SUBS: &[&str] = &["get", "set", "list", "rm", "import", "run"];
+
+fn sub_usage(sub: &str) -> String {
+    match sub {
+        "set" => "kit secret set [-h] [--from FILE] [--note NOTE] name".into(),
+        "list" => "kit secret list [-h] [--json]".into(),
+        "import" => "kit secret import [-h] [file] [service]".into(),
+        _ => format!("kit secret {sub} [-h] name"),
+    }
+}
+
+/// Positionals and `--opt value`/`--flag` pairs, as argparse splits them; Err is argparse's
+/// message for an option it doesn't know or one missing its value.
+fn split_args(sub: &str, args: &[String], opts: &[&str], flags: &[&str]) -> Result<Split, ArgError> {
     let mut pos = Vec::new();
     let mut vals = Vec::new();
+    let mut extra = Vec::new();
     let mut i = 0;
     while i < args.len() {
-        let a = &args[i];
+        let a = &abbrev(&args[i], opts, flags);
         if !a.starts_with('-') || a == "-" {
             pos.push(a.clone());
         } else if flags.contains(&a.as_str()) {
@@ -886,66 +898,103 @@ fn split_args(
         } else if let Some((k, v)) = a.split_once('=').filter(|(k, _)| opts.contains(k)) {
             vals.push((k.to_string(), v.to_string()));
         } else if opts.contains(&a.as_str()) {
-            let v = args.get(i + 1)?;
-            if v.starts_with('-') {
-                return None;
+            match args.get(i + 1).filter(|v| !v.starts_with('-')) {
+                Some(v) => vals.push((a.clone(), v.clone())),
+                None => {
+                    let msg = format!("argument {a}: expected one argument");
+                    return Err(ArgError::new(format!("kit secret {sub}"), sub_usage(sub), msg));
+                }
             }
-            vals.push((a.clone(), v.clone()));
             i += 1;
         } else {
-            return None;
+            extra.push(a.clone());
         }
         i += 1;
     }
-    Some((pos, vals))
+    if !extra.is_empty() {
+        return Err(ArgError::unrecognized("kit secret", USAGE, &extra));
+    }
+    Ok((pos, vals))
 }
 
-fn parse(argv: &[String]) -> Option<Cli> {
-    let first = argv.first()?;
+/// argparse's abbreviations: `--no` (or `--no=x`) is `--note` when no other option starts so.
+fn abbrev(a: &str, opts: &[&str], flags: &[&str]) -> String {
+    if !a.starts_with("--") {
+        return a.to_string();
+    }
+    let (k, v) = a.split_once('=').map_or((a, None), |(k, v)| (k, Some(v)));
+    let all: Vec<&str> = opts.iter().chain(flags).copied().collect();
+    if all.contains(&k) {
+        return a.to_string();
+    }
+    match all.iter().filter(|o| o.starts_with(k)).collect::<Vec<_>>().as_slice() {
+        [one] => v.map_or(one.to_string(), |v| format!("{one}={v}")),
+        _ => a.to_string(),
+    }
+}
+
+/// Exactly one positional, `name`.
+fn one_name(sub: &str, pos: &[String]) -> Result<String, ArgError> {
+    match pos {
+        [name] => Ok(name.clone()),
+        [] => Err(ArgError::new(format!("kit secret {sub}"), sub_usage(sub), "the following arguments are required: name")),
+        [_, extra @ ..] => Err(ArgError::unrecognized("kit secret", USAGE, extra)),
+    }
+}
+
+fn parse(argv: &[String]) -> Result<Cli, ArgError> {
+    let Some(first) = argv.first() else {
+        return Err(ArgError::new("kit secret", USAGE, "the following arguments are required: cmd"));
+    };
     if matches!(first.as_str(), "-h" | "--help" | "help") {
-        return Some(Cli::Help);
+        return Ok(Cli::Help);
     }
     if first == "run" {
-        return Some(Cli::Run(argv[1..].to_vec()));
+        return Ok(Cli::Run(argv[1..].to_vec()));
     }
     let rest = &argv[1..];
+    if SUBS.contains(&first.as_str()) && rest.iter().any(|a| a == "-h" || a == "--help") {
+        return Ok(Cli::Help);
+    }
     let last = |vals: &[(String, String)], k: &str| {
         vals.iter().rev().find(|(kk, _)| kk == k).map(|(_, v)| v.clone())
     };
     match first.as_str() {
         "get" | "rm" => {
-            let (pos, _) = split_args(rest, &[], &[])?;
-            let [name] = pos.as_slice() else { return None };
-            Some(if first == "get" {
-                Cli::Get(name.clone())
-            } else {
-                Cli::Rm(name.clone())
-            })
+            let (pos, _) = split_args(first, rest, &[], &[])?;
+            let name = one_name(first, &pos)?;
+            Ok(if first == "get" { Cli::Get(name) } else { Cli::Rm(name) })
         }
         "set" => {
-            let (pos, vals) = split_args(rest, &["--from", "--note"], &[])?;
-            let [name] = pos.as_slice() else { return None };
-            Some(Cli::Set {
-                name: name.clone(),
+            let (pos, vals) = split_args(first, rest, &["--from", "--note"], &[])?;
+            Ok(Cli::Set {
+                name: one_name(first, &pos)?,
                 source: last(&vals, "--from"),
                 note: last(&vals, "--note"),
             })
         }
         "list" => {
-            let (pos, vals) = split_args(rest, &[], &["--json"])?;
-            pos.is_empty().then_some(Cli::List(!vals.is_empty()))
+            let (pos, vals) = split_args(first, rest, &[], &["--json"])?;
+            if !pos.is_empty() {
+                return Err(ArgError::unrecognized("kit secret", USAGE, &pos));
+            }
+            Ok(Cli::List(!vals.is_empty()))
         }
         "import" => {
-            let (pos, _) = split_args(rest, &[], &[])?;
-            (pos.len() <= 2).then(|| Cli::Import(pos.first().cloned(), pos.get(1).cloned()))
+            let (pos, _) = split_args(first, rest, &[], &[])?;
+            if pos.len() > 2 {
+                return Err(ArgError::unrecognized("kit secret", USAGE, &pos[2..]));
+            }
+            Ok(Cli::Import(pos.first().cloned(), pos.get(1).cloned()))
         }
-        _ => None,
+        other => Err(ArgError::choice("kit secret", USAGE, "cmd", other, SUBS)),
     }
 }
 
 pub fn run(_cmd: &str, args: &[String]) -> Outcome {
-    let Some(cli) = parse(args) else {
-        return Outcome::Unported;
+    let cli = match parse(args) {
+        Ok(cli) => cli,
+        Err(e) => return e.report(),
     };
     if cli == Cli::Help {
         util2::println(HELP);
@@ -1115,17 +1164,23 @@ pub(crate) mod tests {
     #[test]
     fn cli_parsing() {
         let a = |s: &[&str]| parse(&s.iter().map(|x| x.to_string()).collect::<Vec<_>>());
-        assert_eq!(a(&["get", "x"]), Some(Cli::Get("x".into())));
-        assert_eq!(a(&["set", "tok", "the-value"]), None); // argparse's error
+        assert_eq!(a(&["get", "x"]), Ok(Cli::Get("x".into())));
+        assert_eq!(a(&["set", "tok", "the-value"]).unwrap_err().msg, "unrecognized arguments: the-value");
         assert_eq!(
             a(&["set", "--note=n", "tok", "--from", "f"]),
-            Some(Cli::Set { name: "tok".into(), source: Some("f".into()), note: Some("n".into()) })
+            Ok(Cli::Set { name: "tok".into(), source: Some("f".into()), note: Some("n".into()) })
         );
-        assert_eq!(a(&["set", "tok", "--no", "x"]), None); // an abbreviation: argparse's call
-        assert_eq!(a(&["list", "--json"]), Some(Cli::List(true)));
-        assert_eq!(a(&["import"]), Some(Cli::Import(None, None)));
-        assert_eq!(a(&[]), None);
-        assert_eq!(a(&["help"]), Some(Cli::Help));
+        assert_eq!(
+            a(&["set", "tok", "--no", "x"]),
+            Ok(Cli::Set { name: "tok".into(), source: None, note: Some("x".into()) })
+        );
+        assert_eq!(a(&["set", "tok", "--from"]).unwrap_err().msg, "argument --from: expected one argument");
+        assert_eq!(a(&["set"]).unwrap_err().msg, "the following arguments are required: name");
+        assert_eq!(a(&["list", "--json"]), Ok(Cli::List(true)));
+        assert_eq!(a(&["import"]), Ok(Cli::Import(None, None)));
+        assert_eq!(a(&[]).unwrap_err().msg, "the following arguments are required: cmd");
+        assert!(a(&["nope"]).unwrap_err().msg.starts_with("argument cmd: invalid choice: 'nope'"));
+        assert_eq!(a(&["help"]), Ok(Cli::Help));
         assert!(HELP.starts_with("kit secret: secrets in the OS keychain"));
     }
 }

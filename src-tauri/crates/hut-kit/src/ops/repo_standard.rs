@@ -791,7 +791,7 @@ fn cmd_adopt(ctx: &Ctx, args: &[String], out: &mut Vec<String>, err: &mut Vec<St
 
 pub fn run(_cmd: &str, args: &[String]) -> Outcome {
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
-        util2::println(&HELP.to_string());
+        util2::println(HELP);
         return Outcome::Exit(0);
     }
     let ctx = Ctx::from_env();
@@ -800,7 +800,7 @@ pub fn run(_cmd: &str, args: &[String]) -> Outcome {
         "audit" => cmd_audit(&ctx, &args[1..], &mut out),
         "adopt" => cmd_adopt(&ctx, &args[1..], &mut out, &mut err),
         _ => {
-            util2::eprintln(&HELP.to_string());
+            util2::eprintln(HELP);
             return Outcome::Exit(2);
         }
     };

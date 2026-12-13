@@ -34,14 +34,6 @@ pub fn err(text: &str) {
     let _ = o.flush();
 }
 
-/// A Python module's docstring (the text between its first pair of `"""`), as
-/// `print(__doc__)` prints it. The docstrings ported here hold no escapes.
-pub fn doc(src: &'static str) -> &'static str {
-    let start = src.find("\"\"\"").map_or(0, |i| i + 3);
-    let len = src[start..].find("\"\"\"").unwrap_or(0);
-    &src[start..start + len]
-}
-
 /// `s[:n]` (code points, as Python slices).
 pub fn take(s: &str, n: usize) -> String {
     s.chars().take(n).collect()

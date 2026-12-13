@@ -1,0 +1,12 @@
+usage: kit ci [-h] [--runs RUNS] [--branch BRANCH] [--workflow WORKFLOW]
+              [--repo REPO] [--json]
+
+kit ci: where a repo's GitHub Actions time goes, and what usually fixes it.
+
+options:
+  -h, --help           show this help message and exit
+  --runs RUNS
+  --branch BRANCH
+  --workflow WORKFLOW
+  --repo REPO          OWNER/NAME (default: this checkout's GitHub repo)
+  --json

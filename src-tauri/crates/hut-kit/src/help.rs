@@ -19,6 +19,38 @@ pub fn usage_error(prog: &str, usage: &str, msg: &str) -> Outcome {
     Outcome::Exit(2)
 }
 
+/// A command line argparse would have refused: the usage to print, the program name for the error
+/// line (`kit sign identity`) and the message. [`ArgError::report`] prints it and exits 2.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArgError {
+    pub prog: String,
+    pub usage: String,
+    pub msg: String,
+}
+
+impl ArgError {
+    pub fn new(prog: impl Into<String>, usage: impl Into<String>, msg: impl Into<String>) -> ArgError {
+        ArgError { prog: prog.into(), usage: usage.into(), msg: msg.into() }
+    }
+
+    /// argparse's `invalid choice` for a positional named `arg`.
+    pub fn choice(prog: &str, usage: &str, arg: &str, got: &str, choices: &[&str]) -> ArgError {
+        let list = choices.iter().map(|c| format!("'{c}'")).collect::<Vec<_>>().join(", ");
+        ArgError::new(prog, usage, format!("argument {arg}: invalid choice: '{got}' (choose from {list})"))
+    }
+
+    /// argparse's `unrecognized arguments: ...`.
+    pub fn unrecognized<S: AsRef<str>>(prog: &str, usage: &str, args: &[S]) -> ArgError {
+        let list = args.iter().map(|a| a.as_ref()).collect::<Vec<_>>().join(" ");
+        ArgError::new(prog, usage, format!("unrecognized arguments: {list}"))
+    }
+
+    /// Prints `usage: ...` and `<prog>: error: <msg>` on stderr; exit 2.
+    pub fn report(&self) -> Outcome {
+        usage_error(&self.prog, &self.usage, &self.msg)
+    }
+}
+
 /// `kit --version`: the crate version, in lockstep with the app's.
 pub fn version() -> String {
     format!("kit {}", env!("CARGO_PKG_VERSION"))

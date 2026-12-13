@@ -817,10 +817,8 @@ pub fn spaces_verify(args: &[String]) -> Option<i32> {
     let (mut number, mut timeout, mut words_seen) = (None::<i64>, 600u64, 0);
     let mut i = 0;
     let fail = |e: String| -> Option<i32> {
-        match crate::help::usage_error("kit spaces issue verify", VERIFY_USAGE, &e) {
-            Outcome::Exit(code) => Some(code),
-            _ => Some(2),
-        }
+        let Outcome::Exit(code) = crate::help::usage_error("kit spaces issue verify", VERIFY_USAGE, &e);
+        Some(code)
     };
     while i < args.len() {
         let arg = args[i].as_str();

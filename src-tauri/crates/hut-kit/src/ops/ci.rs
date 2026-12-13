@@ -8,6 +8,7 @@ use std::process::Command;
 
 use super::pyjson::{dumps, loads_bytes, Json};
 use super::util::{err, iso, out, py_int, run_capture, take, text};
+use crate::help::ArgError;
 use crate::Outcome;
 
 /// GitHub's timestamps; None for steps and jobs that never ran (null or year 1).
@@ -481,8 +482,14 @@ struct Args {
     json: bool,
 }
 
-/// argparse for ci.py; None where argparse would print an error or help.
-fn parse(argv: &[String]) -> Option<Args> {
+/// `kit ci -h`.
+const HELP: &str = include_str!("help/ci.txt");
+const USAGE: &str = "kit ci [-h] [--runs RUNS] [--branch BRANCH] [--workflow WORKFLOW]\n              [--repo REPO] [--json]";
+const OPTS: &[&str] = &["--runs", "--branch", "--workflow", "--repo", "--json"];
+
+/// The command line as argparse read it (unique abbreviations too); Ok(None) is `-h`; Err is
+/// argparse's message.
+fn parse(argv: &[String]) -> Result<Option<Args>, ArgError> {
     let mut a = Args {
         runs: 10,
         branch: None,
@@ -490,50 +497,71 @@ fn parse(argv: &[String]) -> Option<Args> {
         repo: None,
         json: false,
     };
+    let err = |msg: String| ArgError::new("kit ci", USAGE, msg);
     let negative = regex::Regex::new(r"^-\d+$|^-\d*\.\d+$").unwrap();
+    let mut extra = Vec::new();
     let mut i = 0;
     while i < argv.len() {
         let t = &argv[i];
+        if t == "-h" || t == "--help" {
+            return Ok(None);
+        }
         let (name, inline) = match t.split_once('=') {
             Some((n, v)) if n.starts_with("--") => (n, Some(v.to_string())),
             _ => (t.as_str(), None),
         };
+        let name = match OPTS.iter().filter(|o| name.starts_with("--") && o.starts_with(name)).collect::<Vec<_>>().as_slice() {
+            _ if OPTS.contains(&name) => name,
+            [one] => **one,
+            _ => {
+                extra.push(t.clone());
+                i += 1;
+                continue;
+            }
+        };
         if name == "--json" {
-            if inline.is_some() {
-                return None;
+            if let Some(v) = inline {
+                return Err(err(format!("argument --json: ignored explicit argument '{v}'")));
             }
             a.json = true;
             i += 1;
             continue;
         }
-        if !["--runs", "--branch", "--workflow", "--repo"].contains(&name) {
-            return None;
-        }
         let v = match inline {
             Some(v) => v,
-            None => {
-                let v = argv.get(i + 1)?;
-                if v.starts_with('-') && v != "-" && !negative.is_match(v) {
-                    return None;
+            None => match argv.get(i + 1) {
+                Some(v) if !v.starts_with('-') || v == "-" || negative.is_match(v) => {
+                    i += 1;
+                    v.clone()
                 }
-                i += 1;
-                v.clone()
-            }
+                _ => return Err(err(format!("argument {name}: expected one argument"))),
+            },
         };
         match name {
-            "--runs" => a.runs = py_int(&v)?,
+            "--runs" => match py_int(&v) {
+                Some(n) => a.runs = n,
+                None => return Err(err(format!("argument --runs: invalid int value: '{v}'"))),
+            },
             "--branch" => a.branch = Some(v),
             "--workflow" => a.workflow = Some(v),
             _ => a.repo = Some(v),
         }
         i += 1;
     }
-    Some(a)
+    if !extra.is_empty() {
+        return Err(ArgError::unrecognized("kit ci", USAGE, &extra));
+    }
+    Ok(Some(a))
 }
 
 pub fn run(_cmd: &str, args: &[String]) -> Outcome {
-    let Some(a) = parse(args) else {
-        return Outcome::Unported;
+    let a = match parse(args) {
+        Ok(Some(a)) => a,
+        Ok(None) => {
+            out(HELP.trim_end());
+            return Outcome::Exit(0);
+        }
+        Err(e) => return e.report(),
     };
     let repo = match a.repo.clone().filter(|r| !r.is_empty()) {
         Some(r) => r,

@@ -44,12 +44,6 @@ fn dispatch(argv: &[OsString]) -> i32 {
             None => return unknown(&format!("unknown command {cmd:?}")),
         },
     };
-    match outcome {
-        Outcome::Exit(code) => code,
-        #[allow(unreachable_patterns)]
-        _ => {
-            eprintln!("kit: {}: not implemented", args.join(" "));
-            1
-        }
-    }
+    let Outcome::Exit(code) = outcome;
+    code
 }

@@ -280,14 +280,22 @@ pub fn listing(hosts: &[Host]) -> String {
         .join("\n")
 }
 
+/// hosts.toml that doesn't parse, or has the wrong shape (the Python raised): one line naming the
+/// file, exit 1.
+fn broken(cmd: &str, e: &str) -> Outcome {
+    util2::eprintln(&format!("kit {cmd}: {}: {e}", config_path().display()));
+    Outcome::Exit(1)
+}
+
 pub fn run(cmd: &str, args: &[String]) -> Outcome {
     if cmd == "hosts" {
         if args.first().is_some_and(|a| a == "-h" || a == "--help") {
             util2::println(HELP);
             return Outcome::Exit(0);
         }
-        let Ok(hosts) = load_hosts(None) else {
-            return Outcome::Unported;
+        let hosts = match load_hosts(None) {
+            Ok(h) => h,
+            Err(e) => return broken(cmd, &e),
         };
         if args.iter().any(|a| a == "--json") {
             let rows = Json::Arr(hosts.iter().map(Host::to_json).collect());
@@ -304,8 +312,9 @@ pub fn run(cmd: &str, args: &[String]) -> Outcome {
         ));
         return Outcome::Exit(2);
     }
-    let Ok(hosts) = load_hosts(None) else {
-        return Outcome::Unported;
+    let hosts = match load_hosts(None) {
+        Ok(h) => h,
+        Err(e) => return broken(cmd, &e),
     };
     let (tgt, entry, msg) = resolve(&args[0], &hosts);
     let Some(tgt) = tgt else {

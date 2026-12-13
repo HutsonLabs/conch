@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use super::http::{self, Resp};
 use super::pyjson::{dumps, loads_bytes, Json};
 use super::util::{base64, err, now, out, quote, take, urlencode};
+use crate::help::ArgError;
 use crate::Outcome;
 
 const HELP: &str = include_str!("help/spaces.txt");
@@ -1540,6 +1541,45 @@ fn cmd_api(s: &Spaces, a: &Args) -> R<i32> {
     Ok(0)
 }
 
+const USAGE: &str = "kit spaces [-h] [--repo REPO] [--host HOST] [--json]\n                  {issues,issue,milestone,runs,release-check,latest,api} ...";
+const SUBS: &[&str] = &["issues", "issue", "milestone", "runs", "release-check", "latest", "api"];
+
+/// What argparse would have said about a command line [`parse_args`] refused: a missing or
+/// unknown subcommand or action, a value that isn't an integer, else the arguments it couldn't use.
+fn arg_error(args: &[String]) -> ArgError {
+    let words: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
+    let Some(cmd) = words.first() else {
+        return ArgError::new("kit spaces", USAGE, "the following arguments are required: cmd");
+    };
+    if !SUBS.contains(&cmd.as_str()) {
+        return ArgError::choice("kit spaces", USAGE, "cmd", cmd, SUBS);
+    }
+    let actions: &[&str] = match cmd.as_str() {
+        "issue" => &["show", "create", "close", "verify", "comment"],
+        "milestone" => &["list", "create"],
+        _ => &[],
+    };
+    let prog = format!("kit spaces {cmd}");
+    let usage = format!("kit spaces {cmd} [-h] ... (kit spaces -h)");
+    if !actions.is_empty() {
+        match words.get(1) {
+            None => return ArgError::new(prog, usage, "the following arguments are required: action"),
+            Some(a) if !actions.contains(&a.as_str()) => return ArgError::choice(&prog, &usage, "action", a, actions),
+            _ => {}
+        }
+    }
+    for (i, a) in args.iter().enumerate() {
+        if ["--limit", "--wait"].contains(&a.as_str()) {
+            if let Some(v) = args.get(i + 1).filter(|v| super::util::py_int(v).is_none()) {
+                return ArgError::new(prog, usage, format!("argument {a}: invalid int value: '{v}'"));
+            }
+        }
+    }
+    let skip = if actions.is_empty() { 1 } else { 2 };
+    let rest: Vec<String> = args.iter().skip_while(|a| *a != *cmd).skip(skip).cloned().collect();
+    ArgError::new(prog, usage, format!("invalid arguments: {} (kit spaces -h lists each command's)", rest.join(" ")))
+}
+
 pub fn run(_cmd: &str, args: &[String]) -> Outcome {
     if args.is_empty() || ["-h", "--help", "help"].contains(&args[0].as_str()) {
         out(HELP);
@@ -1548,8 +1588,12 @@ pub fn run(_cmd: &str, args: &[String]) -> Outcome {
     if let Some(code) = crate::ws::land::spaces_verify(args) {
         return Outcome::Exit(code); // kit land's acceptance check (ws/land.rs)
     }
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        out(HELP);
+        return Outcome::Exit(0);
+    }
     let Some(a) = parse_args(args) else {
-        return Outcome::Unported;
+        return arg_error(args).report();
     };
     let s = match client(a.repo.as_deref(), a.host.as_deref()) {
         Ok(s) => s,

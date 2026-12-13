@@ -15,6 +15,7 @@ use super::util::{
     code_of, err, git, git_out, integration, kit_command, load_manifest, load_toml, notify,
     root_of, run_capture, sh, text, toplevel, TempDir,
 };
+use crate::help::ArgError;
 use crate::Outcome;
 
 /// `kit release -h` / `kit deploy -h`.
@@ -25,10 +26,6 @@ const BAD: &str = "✗";
 /// The swap script deploy runs on the device (replace the app, relaunch it).
 fn swap_script() -> &'static str {
     include_str!("ship_swap.sh")
-}
-
-pub fn run(_cmd: &str, _args: &[String]) -> Outcome {
-    Outcome::Unported
 }
 
 pub fn say(msg: &str) {
@@ -650,15 +647,28 @@ pub fn summary(results: &[Step]) -> String {
 
 // ---------- commands ----------
 
-/// argparse for `kit deploy` / `kit release`: (flags set, --version, positionals);
-/// None where argparse would print an error or help.
+/// (flags set, --version, positionals).
+type Parsed = (Vec<String>, Option<String>, Vec<String>);
+
+const RELEASE_USAGE: &str = "kit release [-h] [--dry-run] [--no-devices] [--version VERSION]";
+const DEPLOY_USAGE: &str = "kit deploy [-h] [--dry-run] [targets ...]";
+
+/// argparse for `kit deploy` / `kit release` (unique abbreviations too): (flags set, --version,
+/// positionals); Err is argparse's message.
 fn parse(
+    prog: &str,
     argv: &[String],
     flags: &[&str],
     with_version: bool,
     positionals: bool,
-) -> Option<(Vec<String>, Option<String>, Vec<String>)> {
+) -> Result<Parsed, ArgError> {
+    let usage = if with_version { RELEASE_USAGE } else { DEPLOY_USAGE };
+    let mut known: Vec<&str> = flags.to_vec();
+    if with_version {
+        known.push("--version");
+    }
     let (mut set, mut version, mut pos) = (Vec::new(), None, Vec::new());
+    let mut extra: Vec<String> = Vec::new();
     let mut chunks = 0;
     let mut last_pos = false;
     let mut i = 0;
@@ -670,27 +680,34 @@ fn parse(
                 Some((n, v)) if n.starts_with("--") => (n, Some(v.to_string())),
                 _ => (t.as_str(), None),
             };
-            if flags.contains(&name) && inline.is_none() {
+            let name = match known.iter().filter(|o| name.starts_with("--") && o.starts_with(name)).collect::<Vec<_>>().as_slice() {
+                _ if known.contains(&name) => name,
+                [one] => **one,
+                _ => "",
+            };
+            if flags.contains(&name) {
+                if let Some(v) = inline {
+                    return Err(ArgError::new(prog, usage, format!("argument {name}: ignored explicit argument '{v}'")));
+                }
                 set.push(name.to_string());
             } else if with_version && name == "--version" {
                 version = Some(match inline {
                     Some(v) => v,
-                    None => {
-                        let v = argv.get(i + 1)?;
-                        if v.starts_with('-') && v != "-" {
-                            return None;
+                    None => match argv.get(i + 1) {
+                        Some(v) if !v.starts_with('-') || v == "-" => {
+                            i += 1;
+                            v.clone()
                         }
-                        i += 1;
-                        v.clone()
-                    }
+                        _ => return Err(ArgError::new(prog, usage, "argument --version: expected one argument")),
+                    },
                 });
             } else {
-                return None;
+                extra.push(t.clone());
             }
+        } else if !positionals || (chunks == 1 && !last_pos) {
+            // nargs="*" takes one run of positionals; anything else is unrecognized
+            extra.push(t.clone());
         } else {
-            if !positionals {
-                return None;
-            }
             if !last_pos {
                 chunks += 1;
             }
@@ -699,13 +716,16 @@ fn parse(
         }
         i += 1;
     }
-    // nargs="*" takes one run of positionals; a second run is "unrecognized arguments"
-    (chunks <= 1).then_some((set, version, pos))
+    if !extra.is_empty() {
+        return Err(ArgError::unrecognized(prog, usage, &extra));
+    }
+    Ok((set, version, pos))
 }
 
 pub fn cmd_deploy(argv: &[String]) -> Outcome {
-    let Some((flags, _, targets)) = parse(argv, &["--dry-run"], false, true) else {
-        return Outcome::Unported;
+    let (flags, _, targets) = match parse("kit deploy", argv, &["--dry-run"], false, true) {
+        Ok(p) => p,
+        Err(e) => return e.report(),
     };
     let cwd = std::env::current_dir().unwrap_or_default();
     let Some(top) = toplevel(&cwd) else {
@@ -732,7 +752,7 @@ pub fn cmd_deploy(argv: &[String]) -> Outcome {
         }
     };
     if names.is_empty() {
-        err("kit deploy: no [[device]] in .devkit.toml (see `kit deploy --help` or bin/ship.py)");
+        err("kit deploy: no [[device]] in .devkit.toml (see `kit deploy --help`)");
         return Outcome::Exit(2);
     }
     if flags.iter().any(|f| f == "--dry-run") {
@@ -779,8 +799,9 @@ fn kit_status(args: &[&str], cwd: &Path, quiet: bool) -> i32 {
 }
 
 pub fn cmd_release(argv: &[String]) -> Outcome {
-    let Some((flags, version, _)) = parse(argv, &["--dry-run", "--no-devices"], true, false) else {
-        return Outcome::Unported;
+    let (flags, version, _) = match parse("kit release", argv, &["--dry-run", "--no-devices"], true, false) {
+        Ok(p) => p,
+        Err(e) => return e.report(),
     };
     let cwd = std::env::current_dir().unwrap_or_default();
     let Some(top) = toplevel(&cwd) else {
@@ -1209,26 +1230,14 @@ mod tests {
     #[test]
     fn argparse_shapes() {
         let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert!(parse(&v(&["a", "--dry-run", "b"]), &["--dry-run"], false, true).is_none());
-        assert_eq!(
-            parse(&v(&["--dry-run", "a", "b"]), &["--dry-run"], false, true)
-                .unwrap()
-                .2,
-            v(&["a", "b"])
-        );
-        assert_eq!(
-            parse(
-                &v(&["--version=2", "--no-devices"]),
-                &["--dry-run", "--no-devices"],
-                true,
-                false
-            )
-            .unwrap()
-            .1
-            .as_deref(),
-            Some("2")
-        );
-        assert!(parse(&v(&["--dry"]), &["--dry-run"], true, false).is_none());
-        assert!(parse(&v(&["x"]), &["--dry-run"], true, false).is_none());
+        let deploy = |a: &[&str]| parse("kit deploy", &v(a), &["--dry-run"], false, true);
+        let release = |a: &[&str]| parse("kit release", &v(a), &["--dry-run", "--no-devices"], true, false);
+        assert_eq!(deploy(&["a", "--dry-run", "b"]).unwrap_err().msg, "unrecognized arguments: b");
+        assert_eq!(deploy(&["--dry-run", "a", "b"]).unwrap().2, v(&["a", "b"]));
+        assert_eq!(release(&["--version=2", "--no-devices"]).unwrap().1.as_deref(), Some("2"));
+        assert_eq!(release(&["--dry"]).unwrap().0, v(&["--dry-run"]));
+        assert_eq!(release(&["x", "y"]).unwrap_err().msg, "unrecognized arguments: x y");
+        assert_eq!(release(&["--bogus"]).unwrap_err().msg, "unrecognized arguments: --bogus");
+        assert_eq!(release(&["--version"]).unwrap_err().msg, "argument --version: expected one argument");
     }
 }

@@ -14,9 +14,6 @@
 pub enum Outcome {
     /// Handled: exit with this code.
     Exit(i32),
-    /// Not ported yet: the Python kit runs it instead. A module returning this
-    /// must not have read stdin or written any output.
-    Unported,
 }
 
 /// A command's entry point: the name it was invoked as (a module may answer to

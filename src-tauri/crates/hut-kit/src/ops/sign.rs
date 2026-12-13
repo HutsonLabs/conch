@@ -12,6 +12,7 @@ use regex::Regex;
 
 use super::secret;
 use super::util2::{self, Ran};
+use crate::help::ArgError;
 use crate::Outcome;
 
 const HELP: &str = include_str!("help/sign.txt");
@@ -447,48 +448,81 @@ enum Cli {
     Path,
 }
 
-fn parse(argv: &[String]) -> Option<Cli> {
+const USAGE: &str = "kit sign [-h] {unlock,identity,status,path} ...";
+const SUBS: &[&str] = &["unlock", "identity", "status", "path"];
+
+fn parse(argv: &[String]) -> Result<Cli, ArgError> {
     let Some(first) = argv.first() else {
-        return Some(Cli::Help);
+        return Ok(Cli::Help);
     };
     let rest = &argv[1..];
+    let sub_usage = |s: &str| match s {
+        "unlock" => "kit sign unlock [-h] [--quiet]",
+        "identity" => "kit sign identity [-h] [--team TEAMID] {developer-id,development,distribution}",
+        "status" => "kit sign status [-h]",
+        _ => "kit sign path [-h]",
+    };
+    let unrecognized = |s: &str, extra: &[String]| ArgError::unrecognized("kit sign", sub_usage(s), extra);
     match first.as_str() {
-        "-h" | "--help" | "help" => Some(Cli::Help),
-        "unlock" => rest
-            .iter()
-            .all(|a| a == "--quiet" || a == "-q")
-            .then_some(Cli::Unlock(!rest.is_empty())),
+        "-h" | "--help" | "help" => Ok(Cli::Help),
+        s if SUBS.contains(&s) && rest.iter().any(|a| a == "-h" || a == "--help") => Ok(Cli::Help),
+        "unlock" => {
+            let extra: Vec<String> = rest.iter().filter(|a| *a != "--quiet" && *a != "-q").cloned().collect();
+            if extra.is_empty() {
+                Ok(Cli::Unlock(!rest.is_empty()))
+            } else {
+                Err(unrecognized("unlock", &extra))
+            }
+        }
         "identity" => {
+            let prog = "kit sign identity";
+            let usage = sub_usage("identity");
             let mut kind = None;
             let mut team = None;
+            let mut extra = Vec::new();
             let mut i = 0;
             while i < rest.len() {
                 let a = &rest[i];
                 if a == "--team" {
-                    let v = rest.get(i + 1).filter(|v| !v.starts_with('-'))?;
+                    let Some(v) = rest.get(i + 1).filter(|v| !v.starts_with('-')) else {
+                        return Err(ArgError::new(prog, usage, "argument --team: expected one argument"));
+                    };
                     team = Some(v.clone());
                     i += 1;
                 } else if let Some(v) = a.strip_prefix("--team=") {
                     team = Some(v.to_string());
                 } else if a.starts_with('-') || kind.is_some() {
-                    return None;
+                    extra.push(a.clone());
                 } else {
                     kind = Some(a.clone());
                 }
                 i += 1;
             }
-            let kind = kind.filter(|k| KINDS.iter().any(|(n, _)| n == k))?;
-            Some(Cli::Identity(kind, team))
+            let Some(kind) = kind else {
+                return Err(ArgError::new(prog, usage, "the following arguments are required: kind"));
+            };
+            let names: Vec<&str> = KINDS.iter().map(|(n, _)| *n).collect();
+            let mut sorted = names.clone();
+            sorted.sort_unstable();
+            if !names.contains(&kind.as_str()) {
+                return Err(ArgError::choice(prog, usage, "kind", &kind, &sorted));
+            }
+            if !extra.is_empty() {
+                return Err(ArgError::unrecognized("kit sign", usage, &extra));
+            }
+            Ok(Cli::Identity(kind, team))
         }
-        "status" if rest.is_empty() => Some(Cli::Status),
-        "path" if rest.is_empty() => Some(Cli::Path),
-        _ => None,
+        "status" if rest.is_empty() => Ok(Cli::Status),
+        "path" if rest.is_empty() => Ok(Cli::Path),
+        s @ ("status" | "path") => Err(unrecognized(s, rest)),
+        other => Err(ArgError::choice("kit sign", USAGE, "cmd", other, SUBS)),
     }
 }
 
 pub fn run(_cmd: &str, args: &[String]) -> Outcome {
-    let Some(cli) = parse(args) else {
-        return Outcome::Unported; // argparse's own error
+    let cli = match parse(args) {
+        Ok(cli) => cli,
+        Err(e) => return e.report(),
     };
     if cli == Cli::Help {
         util2::println(HELP);
@@ -753,14 +787,21 @@ mod tests {
     #[test]
     fn cli_parsing() {
         let a = |s: &[&str]| parse(&s.iter().map(|x| x.to_string()).collect::<Vec<_>>());
-        assert_eq!(a(&[]), Some(Cli::Help));
-        assert_eq!(a(&["unlock", "-q"]), Some(Cli::Unlock(true)));
-        assert_eq!(a(&["identity", "bogus"]), None); // argparse: invalid choice, exit 2
+        assert_eq!(a(&[]), Ok(Cli::Help));
+        assert_eq!(a(&["unlock", "-q"]), Ok(Cli::Unlock(true)));
+        assert_eq!(
+            a(&["identity", "bogus"]).unwrap_err().msg,
+            "argument kind: invalid choice: 'bogus' (choose from 'developer-id', 'development', 'distribution')"
+        );
         assert_eq!(
             a(&["identity", "--team", "X", "distribution"]),
-            Some(Cli::Identity("distribution".into(), Some("X".into())))
+            Ok(Cli::Identity("distribution".into(), Some("X".into())))
         );
-        assert_eq!(a(&["status", "x"]), None);
+        assert_eq!(a(&["status", "x"]).unwrap_err().msg, "unrecognized arguments: x");
+        assert_eq!(
+            a(&["nope"]).unwrap_err().msg,
+            "argument cmd: invalid choice: 'nope' (choose from 'unlock', 'identity', 'status', 'path')"
+        );
         assert_eq!(py_path("/a//b/./c").to_string_lossy(), "/a/b/c");
     }
 }
