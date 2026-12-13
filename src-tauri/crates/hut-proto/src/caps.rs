@@ -273,6 +273,8 @@ static COMMAND_CAPS: &[CommandCap] = &[
     mutation("git_commit", On(Git)),
     mutation("git_revert", On(Git)),
     mutation("git_reset", On(Git)),
+    // jj's answer to reset (`jj undo`), in a jj workspace only.
+    mutation("git_undo", On(Git)),
     read("git_branches", On(Git)),
     mutation("git_checkout", On(Git)),
     mutation("git_branch_create", On(Git)),

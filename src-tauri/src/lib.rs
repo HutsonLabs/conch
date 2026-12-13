@@ -3281,6 +3281,7 @@ pub fn run() {
             worktrees::git_fetch,
             worktrees::git_revert,
             worktrees::git_reset,
+            worktrees::git_undo,
             worktrees::git_submodule_status,
             worktrees::git_check_lfs,
             worktrees::watch_worktrees,

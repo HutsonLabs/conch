@@ -517,9 +517,12 @@ fn dispatch(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
         "git_discard" => done(repo::discard(&a.path("path")?, &a.get::<String>("file")?)),
         "git_commit" => {
             let amend: Option<bool> = a.get("amend")?;
-            reply(repo::commit(&a.path("path")?, &a.get::<String>("message")?, amend.unwrap_or(false)))
+            // `paths`: a jj workspace commits just these (git commits its index).
+            let paths: Option<Vec<String>> = a.get("paths")?;
+            reply(repo::commit(&a.path("path")?, &a.get::<String>("message")?, amend.unwrap_or(false), &paths.unwrap_or_default()))
         }
         "git_revert" => done(repo::revert(&a.path("path")?, &a.get::<String>("hash")?)),
+        "git_undo" => reply(repo::undo(&a.path("path")?)),
         "git_reset" => done(repo::reset(&a.path("path")?, &a.get::<String>("hash")?, &a.get::<String>("mode")?)),
         "git_checkout" => done(repo::checkout(&a.path("path")?, &a.get::<String>("branch")?)),
         "git_branch_create" => {
@@ -540,7 +543,11 @@ fn dispatch(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
             let merge: Option<bool> = a.get("merge")?;
             reply(if merge.unwrap_or(false) { repo::merge_upstream(&a.path("path")?) } else { repo::pull(&a.path("path")?) })
         }
-        "git_push" => reply(repo::push(&a.path("path")?)),
+        "git_push" => {
+            // `bookmark`: in jj, a name to create on @- before pushing.
+            let bookmark: Option<String> = a.get("bookmark")?;
+            reply(repo::push(&a.path("path")?, bookmark.as_deref()))
+        }
         "create_worktree" => reply(repo::create_worktree(&a.path("repoPath")?, &a.get::<String>("name")?)),
         "remove_worktree" => {
             let force: Option<bool> = a.get("force")?;

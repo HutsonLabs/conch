@@ -38,6 +38,7 @@ pub mod fs;
 pub mod git;
 pub mod git_watch;
 pub mod history;
+pub mod jj;
 pub mod layout;
 pub mod lsp;
 pub mod lsp_install;

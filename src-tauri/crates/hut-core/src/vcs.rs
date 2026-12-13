@@ -219,11 +219,37 @@ pub fn run(path: &Path, args: &[&str]) -> Result<Output, CoreError> {
     spawn(Some(path), args, JJ_TIMEOUT)
 }
 
+/// [`run`] under `limit` instead of [`JJ_TIMEOUT`]: for the commands that
+/// reach a remote (`jj git fetch`, `jj git push`).
+pub fn run_for(path: &Path, args: &[&str], limit: Duration) -> Result<Output, CoreError> {
+    spawn(Some(path), args, limit)
+}
+
+/// `program <args>` in `dir` under `limit`, stdin closed, on the login
+/// shell's PATH: a helper jj work calls out to (`kit push`). Same contract
+/// as [`run`].
+pub fn run_program(program: &Path, dir: &Path, args: &[&str], limit: Duration) -> Result<Output, CoreError> {
+    spawn_program(program, &[], Some(dir), args, limit)
+}
+
 /// The body of [`run`] and the probe: `jj` in `dir` (or here), killed once
-/// `limit` has passed. Pipes drain off-thread so a chatty command can't
-/// deadlock against a full pipe buffer.
+/// `limit` has passed.
 fn spawn(dir: Option<&Path>, args: &[&str], limit: Duration) -> Result<Output, CoreError> {
-    let mut cmd = Command::new("jj");
+    spawn_program(Path::new("jj"), &["--no-pager", "--color=never"], dir, args, limit)
+}
+
+/// `program <fixed> <args>` in `dir` (or here), killed once `limit` has
+/// passed. Pipes drain off-thread so a chatty command can't deadlock
+/// against a full pipe buffer.
+fn spawn_program(
+    program: &Path,
+    fixed: &[&str],
+    dir: Option<&Path>,
+    args: &[&str],
+    limit: Duration,
+) -> Result<Output, CoreError> {
+    let name = program.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut cmd = Command::new(program);
     if let Some(p) = crate::toolpath::own_path() {
         cmd.env("PATH", p);
     }
@@ -231,14 +257,14 @@ fn spawn(dir: Option<&Path>, args: &[&str], limit: Duration) -> Result<Output, C
         cmd.current_dir(d);
     }
     let mut child = cmd
-        .args(["--no-pager", "--color=never"])
+        .args(fixed)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| CoreError::Process(format!("jj: {e}")))?;
+        .map_err(|e| CoreError::Process(format!("{name}: {e}")))?;
     let out_h = drain(child.stdout.take());
     let err_h = drain(child.stderr.take());
     let deadline = Instant::now() + limit;
@@ -249,7 +275,7 @@ fn spawn(dir: Option<&Path>, args: &[&str], limit: Duration) -> Result<Output, C
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(CoreError::Process(format!(
-                    "jj {} timed out after {}s",
+                    "{name} {} timed out after {}s",
                     args.iter().find(|a| !a.starts_with('-')).unwrap_or(&""),
                     limit.as_secs()
                 )));
@@ -363,6 +389,86 @@ pub fn detached_label(path: &Path) -> Option<String> {
         return None;
     }
     head_label(&workspace_root(path)?)
+}
+
+// --- the integration branch --------------------------------------------------------
+
+/// The main checkout of the repo `path` is in: the directory holding git's
+/// common dir (a linked worktree's or a jj workspace's lives in the main
+/// checkout's `.git`). None outside a repo.
+pub fn main_checkout(path: &Path) -> Option<PathBuf> {
+    let o = crate::git::run(path, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok()?;
+    if !o.success {
+        return None;
+    }
+    Path::new(o.stdout.trim()).parent().map(Path::to_path_buf)
+}
+
+/// `main = "…"` at the top level of a `.devkit.toml` (before any table),
+/// quoted either way. None when absent or empty.
+pub fn manifest_main(toml: &str) -> Option<String> {
+    for line in toml.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            return None;
+        }
+        let Some((key, value)) = line.split_once('=') else { continue };
+        if key.trim() != "main" {
+            continue;
+        }
+        let value = value.split(" #").next().unwrap_or("").trim();
+        let value = value
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .or_else(|| value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+            .unwrap_or(value)
+            .trim();
+        return (!value.is_empty()).then(|| value.to_string());
+    }
+    None
+}
+
+/// The branch work lands on, found the way kit finds it (`kit main`): a pin
+/// for this clone (git config `devkit.mainPinned`), else `main =` in the
+/// main checkout's `.devkit.toml`, else git config `devkit.main` when that
+/// branch exists, else `origin/HEAD`, else a local `main`, then `master`,
+/// else "main". Read-only: unlike kit, nothing is cached. (kit's epic flow,
+/// where the active epic is the target, isn't followed.)
+pub fn integration_branch(repo: &Path) -> String {
+    let config = |key: &str| {
+        crate::git::run(repo, &["config", "--get", key])
+            .ok()
+            .filter(|o| o.success)
+            .map(|o| o.stdout.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    let branch_exists = |name: &str| {
+        crate::git::run(repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{name}")])
+            .is_ok_and(|o| o.success)
+    };
+    if let Some(pinned) = config("devkit.mainPinned") {
+        return pinned;
+    }
+    let root = main_checkout(repo).unwrap_or_else(|| repo.to_path_buf());
+    if let Some(m) = std::fs::read_to_string(root.join(".devkit.toml")).ok().as_deref().and_then(manifest_main) {
+        return m;
+    }
+    if let Some(cached) = config("devkit.main").filter(|b| branch_exists(b)) {
+        return cached;
+    }
+    let head = crate::git::run(repo, &["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"])
+        .ok()
+        .filter(|o| o.success)
+        .and_then(|o| o.stdout.trim().strip_prefix("origin/").map(str::to_string))
+        .filter(|b| !b.is_empty());
+    if let Some(b) = head {
+        return b;
+    }
+    ["main", "master"]
+        .into_iter()
+        .find(|b| branch_exists(b))
+        .unwrap_or("main")
+        .to_string()
 }
 
 /// Scratch dirs and real jj repos for this crate's tests.
@@ -541,6 +647,63 @@ mod tests {
         jj_in(&d, &["bookmark", "create", "feat", "-r", "@-"]);
         assert_eq!(head_label(&d).as_deref(), Some("feat"));
         assert_eq!(detect_with(&d, Mode::Auto, true), Backend::Jj);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn manifests_name_main_at_the_top_level_only() {
+        assert_eq!(manifest_main("main = \"trunk\"\n").as_deref(), Some("trunk"));
+        assert_eq!(manifest_main("flow = \"main\"\nmain='dev' # pinned\n").as_deref(), Some("dev"));
+        assert_eq!(manifest_main("main = \"\"\n"), None);
+        assert_eq!(manifest_main("[jira]\nmain = \"x\"\n"), None);
+        assert_eq!(manifest_main("mainline = \"x\"\n"), None);
+        assert_eq!(manifest_main(""), None);
+    }
+
+    fn git_in(dir: &Path, args: &[&str]) {
+        let o = Command::new("git")
+            .current_dir(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    }
+
+    #[test]
+    fn the_integration_branch_is_found_the_way_kit_finds_it() {
+        let d = scratch("integration");
+        let repo = d.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git_in(&repo, &["init", "-q", "-b", "work"]);
+        git_in(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        // Nothing known: "main".
+        assert_eq!(integration_branch(&repo), "main");
+        // A local master, then a local main, which wins over master.
+        git_in(&repo, &["branch", "master"]);
+        assert_eq!(integration_branch(&repo), "master");
+        git_in(&repo, &["branch", "main"]);
+        assert_eq!(integration_branch(&repo), "main");
+        // origin/HEAD beats the local guesses.
+        git_in(&repo, &["update-ref", "refs/remotes/origin/develop", "HEAD"]);
+        git_in(&repo, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop"]);
+        assert_eq!(integration_branch(&repo), "develop");
+        // devkit.main, when that branch exists, beats origin/HEAD.
+        git_in(&repo, &["config", "devkit.main", "nope"]);
+        assert_eq!(integration_branch(&repo), "develop");
+        git_in(&repo, &["config", "devkit.main", "master"]);
+        assert_eq!(integration_branch(&repo), "master");
+        // The main checkout's manifest beats the cache, from a worktree too.
+        std::fs::write(repo.join(".devkit.toml"), "main = \"trunk\"\n").unwrap();
+        assert_eq!(integration_branch(&repo), "trunk");
+        let wt = d.join("wt");
+        git_in(&repo, &["worktree", "add", "-q", "--detach", &wt.to_string_lossy()]);
+        assert_eq!(integration_branch(&wt), "trunk");
+        // A pin for this clone beats everything.
+        git_in(&repo, &["config", "devkit.mainPinned", "dev"]);
+        assert_eq!(integration_branch(&repo), "dev");
+        assert_eq!(integration_branch(&wt), "dev");
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -164,8 +164,9 @@ pub fn example(name: &str) -> Option<&'static str> {
         }
         "fs_search" => r#"{"root": "~/src/app", "query": "main.rs"}"#,
         // ---- git
-        "git_status" | "git_diff_stat" | "git_branches" | "git_stash_list" | "git_fetch" | "git_push"
+        "git_status" | "git_diff_stat" | "git_branches" | "git_stash_list" | "git_fetch" | "git_undo"
         | "git_submodule_status" => r#"{"path": "~/src/app"}"#,
+        "git_push" => r#"{"path": "~/src/app", "bookmark": null}"#,
         "git_file_diff" => r#"{"path": "~/src/app", "file": "src/main.rs", "staged": false}"#,
         "git_review_base" => r#"{"path": "~/src/app", "heads": ["main"]}"#,
         "git_gutter_diff" | "git_stage" | "git_unstage" | "git_discard" | "git_check_lfs" => {
@@ -178,7 +179,7 @@ pub fn example(name: &str) -> Option<&'static str> {
         "git_stage_hunk" | "git_unstage_hunk" => {
             r#"{"path": "~/src/app", "patch": "--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1 +1 @@\n-fn main() {}\n+fn main() { run() }\n"}"#
         }
-        "git_commit" => r#"{"path": "~/src/app", "message": "fix: the parser", "amend": false}"#,
+        "git_commit" => r#"{"path": "~/src/app", "message": "fix: the parser", "amend": false, "paths": null}"#,
         "git_revert" => r#"{"path": "~/src/app", "hash": "4f1c2ab"}"#,
         "git_reset" => r#"{"path": "~/src/app", "hash": "4f1c2ab", "mode": "mixed"}"#,
         "git_checkout" => r#"{"path": "~/src/app", "branch": "main"}"#,

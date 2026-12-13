@@ -108,6 +108,11 @@ pub fn remove_worktree(
     conn: Option<SshConn>,
 ) -> Result<serde_json::Value, String> {
     crate::remote::local_only(conn.as_ref())?;
+    // A jj workspace is forgotten (jj workspace forget), not git-removed.
+    if std::path::Path::new(&worktree_path).join(".jj").is_dir() && jj_here(&worktree_path) {
+        let r = hut_core::jj::remove_workspace(std::path::Path::new(&repo_path), &worktree_path, force.unwrap_or(false));
+        return core(r).map(|r| serde_json::json!({ "branch": r.branch, "branchDeleted": r.branch_deleted }));
+    }
     // Capture the branch before removal; afterwards git no longer knows it.
     let branch = git_raw(&repo_path, &["worktree", "list", "--porcelain"])
         .ok()
@@ -171,6 +176,11 @@ pub fn create_worktree(
     conn: Option<SshConn>,
 ) -> Result<serde_json::Value, String> {
     crate::remote::local_only(conn.as_ref())?;
+    // A jj repo gets a jj workspace (no hut/ branch).
+    if jj_here(&repo_path) {
+        let made = core(hut_core::jj::create_workspace(std::path::Path::new(&repo_path), &name))?;
+        return Ok(serde_json::json!({ "path": made.path, "name": made.name, "branch": made.branch }));
+    }
     let base = {
         let s = slugify(&name);
         if s.is_empty() { "task".to_string() } else { s }
@@ -215,6 +225,18 @@ pub fn create_worktree(
         "name": slug,
         "branch": branch,
     }))
+}
+
+/// Whether `path` is a jj workspace (in the window's `vcsBackend` mode):
+/// then the git view's writes run jj, through the same `hut_core::jj` a
+/// remote anchor's hut-server calls.
+fn jj_here(path: &str) -> bool {
+    hut_core::vcs::detect(std::path::Path::new(path)) == hut_core::vcs::Backend::Jj
+}
+
+/// A hut-core result as a command's.
+fn core<T>(r: Result<T, hut_core::CoreError>) -> Result<T, String> {
+    r.map_err(|e| e.to_string())
 }
 
 /// Run `git -C <path> <args>` (hut_core::git::run) and return (stdout,
@@ -996,6 +1018,9 @@ pub fn git_discard(
     conn: Option<SshConn>,
 ) -> Result<(), String> {
     crate::remote::local_only(conn.as_ref())?;
+    if jj_here(&path) {
+        return core(hut_core::jj::discard(std::path::Path::new(&path), &file));
+    }
     git_out(&path, &["restore", "--", &file]).map(|_| ())
 }
 
@@ -1007,15 +1032,24 @@ pub fn git_discard(
 /// — but only when HEAD isn't already on any remote-tracking branch
 /// (`branch --remotes --contains HEAD`): amending a pushed commit rewrites
 /// published history, so that's rejected with a clear error instead.
+///
+/// In a jj workspace there's no index: `jj commit` (only `paths`, when
+/// given), or for an amend `jj squash` — `hut_core::jj::commit`, where jj's
+/// own refusal of an immutable commit is the error.
 #[tauri::command(async)]
 pub fn git_commit(
     path: String,
     message: String,
     amend: Option<bool>,
+    paths: Option<Vec<String>>,
     conn: Option<SshConn>,
 ) -> Result<String, String> {
     crate::remote::local_only(conn.as_ref())?;
     let amend = amend.unwrap_or(false);
+    if jj_here(&path) {
+        let paths = paths.unwrap_or_default();
+        return core(hut_core::jj::commit(std::path::Path::new(&path), &message, amend, &paths));
+    }
     if amend {
         let published =
             git_raw(&path, &["branch", "--remotes", "--contains", "HEAD"])
@@ -1066,12 +1100,21 @@ fn looks_protected(err: &str) -> bool {
 /// and the name is derived from HEAD so retrying the same commit is
 /// idempotent. Returns { fallback, branch, prUrl }, where prUrl is the
 /// PR-create link the remote advertises in its push response, if any.
+///
+/// In a jj workspace `@-`'s bookmarks go (`hut_core::jj::push`: `kit push`
+/// for the integration branch, else `jj git push -b`); `bookmark` names one
+/// to create on `@-` first, the answer to `hut_core::jj::NEEDS_BOOKMARK`.
 #[tauri::command(async)]
 pub fn git_push(
     path: String,
+    bookmark: Option<String>,
     conn: Option<SshConn>,
 ) -> Result<serde_json::Value, String> {
     crate::remote::local_only(conn.as_ref())?;
+    if jj_here(&path) {
+        let pushed = core(hut_core::jj::push(std::path::Path::new(&path), bookmark.as_deref()))?;
+        return serde_json::to_value(pushed).map_err(|e| e.to_string());
+    }
     let direct = git_out(&path, &["push"]).map(|_| ()).or_else(|first_err| {
         if !first_err.contains("no upstream") {
             return Err(first_err);
@@ -1119,6 +1162,9 @@ pub fn git_pull(
     crate::remote::local_only(conn.as_ref())?;
     if merge.unwrap_or(false) {
         return hut_core::repo::merge_upstream(std::path::Path::new(&path)).map_err(|e| e.to_string());
+    }
+    if jj_here(&path) {
+        return core(hut_core::jj::pull(std::path::Path::new(&path)));
     }
     git_out(&path, &["pull", "--ff-only"]).map(|s| s.trim().to_string())
 }
@@ -1207,6 +1253,9 @@ pub fn git_checkout(
     conn: Option<SshConn>,
 ) -> Result<(), String> {
     crate::remote::local_only(conn.as_ref())?;
+    if jj_here(&path) {
+        return core(hut_core::jj::checkout(std::path::Path::new(&path), &branch));
+    }
     let ref_exists = |r: &str| {
         git_raw(&path, &["rev-parse", "--verify", "--quiet", r])
             .map(|(_, _, ok)| ok)
@@ -1233,6 +1282,10 @@ pub fn git_branch_create(
     conn: Option<SshConn>,
 ) -> Result<(), String> {
     crate::remote::local_only(conn.as_ref())?;
+    if jj_here(&path) {
+        // A bookmark on @ (@- while @ is empty); nothing to switch to.
+        return core(hut_core::jj::branch_create(std::path::Path::new(&path), &name));
+    }
     let args: &[&str] =
         if checkout { &["checkout", "-b", &name] } else { &["branch", "--", &name] };
     git_out(&path, args).map(|_| ())
@@ -1247,6 +1300,9 @@ pub fn git_branch_delete(
     conn: Option<SshConn>,
 ) -> Result<(), String> {
     crate::remote::local_only(conn.as_ref())?;
+    if jj_here(&path) {
+        return core(hut_core::jj::branch_delete(std::path::Path::new(&path), &name));
+    }
     let flag = if force { "-D" } else { "-d" };
     git_out(&path, &["branch", flag, "--", &name]).map(|_| ())
 }
@@ -1260,6 +1316,9 @@ pub fn git_branch_rename(
     conn: Option<SshConn>,
 ) -> Result<(), String> {
     crate::remote::local_only(conn.as_ref())?;
+    if jj_here(&path) {
+        return core(hut_core::jj::branch_rename(std::path::Path::new(&path), &from, &to));
+    }
     git_out(&path, &["branch", "-m", "--", &from, &to]).map(|_| ())
 }
 
@@ -1271,6 +1330,9 @@ pub fn git_fetch(
     conn: Option<SshConn>,
 ) -> Result<(), String> {
     crate::remote::local_only(conn.as_ref())?;
+    if jj_here(&path) {
+        return core(hut_core::jj::fetch(std::path::Path::new(&path)));
+    }
     git_out(&path, &["fetch"]).map(|_| ())
 }
 
@@ -1626,6 +1688,10 @@ pub fn git_revert(
 ) -> Result<(), String> {
     crate::remote::local_only(conn.as_ref())?;
     check_rev(&hash)?;
+    if jj_here(&path) {
+        // `jj revert -r <hash> -B @`: the revert lands just below @.
+        return core(hut_core::jj::revert(std::path::Path::new(&path), &hash));
+    }
     git_out(&path, &["revert", "--no-edit", &hash]).map(|_| ())
 }
 
@@ -1641,12 +1707,23 @@ pub fn git_reset(
 ) -> Result<(), String> {
     crate::remote::local_only(conn.as_ref())?;
     check_rev(&hash)?;
+    if jj_here(&path) {
+        return Err("a jj workspace has no reset; use Undo".into());
+    }
     let flag = match mode.as_str() {
         "soft" => "--soft",
         "mixed" => "--mixed",
         _ => return Err(format!("reset mode must be \"soft\" or \"mixed\", got {mode:?}")),
     };
     git_out(&path, &["reset", flag, &hash]).map(|_| ())
+}
+
+/// Undo the jj workspace's last operation (`jj undo`), jj's answer to reset;
+/// returns jj's line about what it undid. A git repo refuses.
+#[tauri::command(async)]
+pub fn git_undo(path: String, conn: Option<SshConn>) -> Result<String, String> {
+    crate::remote::local_only(conn.as_ref())?;
+    core(hut_core::repo::undo(std::path::Path::new(&path)))
 }
 
 // ---------------------------------------------------------------------------

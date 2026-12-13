@@ -27,10 +27,13 @@ import { createDrawing } from "./newDrawing.js";
 import { fileIcon, folderIcon, iconsReady } from "./icons.js";
 import { closeMenu, showMenu, showMenuBelow } from "./menu.js";
 import { el } from "./dom.js";
-import { toast, confirmDialog, choiceDialog } from "./toast.js";
+import { toast, confirmDialog, choiceDialog, promptDialog } from "./toast.js";
 import { setPressed, asDialog } from "./a11y.js";
 import { refPills, commitTitle, relDate } from "./gitFormat.js";
-import { snapshotMaps, bannerFor, isNotRepo, snapVcs, indexActions, vcsMode } from "./gitSnapshot.js";
+import {
+  snapshotMaps, bannerFor, isNotRepo, snapVcs, indexActions, vcsMode,
+  commitEnabled, historyActions, needsBookmark, pushNameProblem,
+} from "./gitSnapshot.js";
 import { guardCommit } from "./pullGuard.js";
 import { fetchRepo, lastFetchedAt } from "./autoFetchUi.js";
 import { getUiState, saveUiState } from "./uistate.js";
@@ -418,7 +421,9 @@ async function discardEntry(rel, status) {
   } else {
     const ok = await confirmDialog({
       title: `Discard changes to “${name}”?`,
-      body: "The file goes back to its staged state. This can't be undone.",
+      body: gitVcs === "jj"
+        ? "The file goes back to its state in the parent change (@-). Undo can bring the edits back."
+        : "The file goes back to its staged state. This can't be undone.",
       confirmLabel: "Discard",
       danger: true,
     });
@@ -770,9 +775,14 @@ function commitRow(c) {
   item.addEventListener("contextmenu", (ev) => {
     ev.preventDefault();
     ev.stopPropagation();
+    // jj has no soft/mixed reset: Undo (its last operation) stands in.
+    const items = {
+      revert: { label: "Revert this commit…", run: () => revertCommit(c) },
+      reset: { label: "Reset to here…", run: () => resetToCommit(c) },
+      undo: { label: "Undo last operation…", run: () => undoLastOp() },
+    };
     showMenu(ev.clientX, ev.clientY, [
-      { label: "Revert this commit…", run: () => revertCommit(c) },
-      { label: "Reset to here…", run: () => resetToCommit(c) },
+      ...historyActions(gitVcs).map((id) => items[id]),
       "-",
       { label: "Copy hash", run: () => copyToClipboard(c.hash) },
     ]);
@@ -863,7 +873,9 @@ async function showFileHistoryMenu(x, y, path) {
 async function revertCommit(c) {
   const ok = await confirmDialog({
     title: `Revert “${c.shortHash} ${c.subject}”?`,
-    body: "Creates a new commit that undoes this one. Conflicts surface as C entries.",
+    body: gitVcs === "jj"
+      ? "Adds a change just below your working copy that undoes this one. Conflicts are kept in it, not blocking."
+      : "Creates a new commit that undoes this one. Conflicts surface as C entries.",
     confirmLabel: "Revert",
   });
   if (!ok) return;
@@ -897,6 +909,25 @@ async function resetToCommit(c) {
   refreshHistory();
 }
 
+/// jj's answer to reset: `jj undo`, the workspace's last operation (a
+/// commit, a rebase, a restore, …).
+async function undoLastOp() {
+  const ok = await confirmDialog({
+    title: "Undo the last jj operation?",
+    body: "Reverts this workspace's last operation (jj undo). Undo again to go further back.",
+    confirmLabel: "Undo",
+  });
+  if (!ok) return;
+  try {
+    const out = await invoke("git_undo", { path: rootPath, conn: activeConn() });
+    toast(String(out ?? "").split("\n")[0] || "Undone", "ok");
+  } catch (e) {
+    toast(e, "err"); // verbatim
+  }
+  pokeGit();
+  refreshHistory();
+}
+
 // --- Commit box -----------------------------------------------------------
 // Message, commit, pull and push at the top of the git view.
 
@@ -909,12 +940,16 @@ const commitAmendEl = document.getElementById("git-amend");
 
 function updateCommitBox() {
   // Amending needs no staged entries — a message-only amend is legitimate.
+  // In jj any change counts (there is no index), and an amend with a blank
+  // message keeps the parent's (gitSnapshot.commitEnabled).
   const amend = !!commitAmendEl?.checked;
   // Icon-only: the verb lives in the accessible name and the tooltip.
   const verb = amend ? "Amend" : "Commit";
   commitBtn.setAttribute("aria-label", verb);
   commitBtn.title = `${verb} (⌘↵)`;
-  commitBtn.disabled = !commitMsgEl.value.trim() || (!amend && !gitEntries.some((e) => e.index));
+  commitBtn.disabled = !commitEnabled({
+    vcs: gitVcs, message: commitMsgEl.value, amend, entries: gitEntries,
+  });
   paintGitCount();
 }
 
@@ -1010,7 +1045,9 @@ function initCommitBox() {
       // The commit guard (pullGuard.js): behind the upstream, a modal offers
       // the merge first. Not for an amend — it rewrites a commit already on
       // this base rather than adding one.
-      if (!amend && settings().gitPullGuard) {
+      // jj rebases rather than merges, and its HEAD has no upstream to be
+      // behind: no guard there.
+      if (!amend && settings().gitPullGuard && gitVcs !== "jj") {
         const verdict = await guardCommit({ path, conn, invoke, fetchedAt: lastFetchedAt, fetchRepo });
         pokeGit(); // the fetch or merge moved refs; repaint ↓ either way
         if (verdict !== "commit") return;
@@ -1020,6 +1057,8 @@ function initCommitBox() {
           path,
           message: commitMsgEl.value.trim(),
           amend,
+          // jj: every changed path (there's no selection to narrow it).
+          paths: null,
           conn,
         });
         commitMsgEl.value = "";
@@ -1039,7 +1078,16 @@ function initCommitBox() {
     withSpinner(commitPushBtn, async () => {
       commitToastEl.hidden = true;
       try {
-        const res = await invoke("git_push", { path: rootPath, conn: activeConn() });
+        let res;
+        try {
+          res = await invoke("git_push", { path: rootPath, conn: activeConn() });
+        } catch (e) {
+          // jj, with no bookmark on @-: name one, made on @- and pushed.
+          if (!needsBookmark(e)) throw e;
+          const bookmark = await askPushBookmark();
+          if (!bookmark) return;
+          res = await invoke("git_push", { path: rootPath, bookmark, conn: activeConn() });
+        }
         if (res?.fallback) {
           commitToast(
             `branch protected — pushed to ${res.branch}`,
@@ -1054,6 +1102,19 @@ function initCommitBox() {
       }
       pokeGit(); // ahead/behind moved; let the snapshot event repaint it
     }));
+}
+
+/// The name for a bookmark a jj push makes on @-, or null if cancelled.
+/// The field checks what it can (pushNameProblem); the backend also refuses
+/// the integration branch, and says so.
+function askPushBookmark() {
+  return promptDialog({
+    title: "Push to a new bookmark",
+    body: "The parent change (@-) has no bookmark. Name one to create there and push.",
+    placeholder: "feature/name",
+    confirmLabel: "Create & push",
+    validate: (v) => pushNameProblem(v),
+  }).then((v) => (v == null ? null : v.trim() || null));
 }
 
 /// Copy for a delete confirmation. On a remote anchor fs_trash degrades to an

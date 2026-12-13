@@ -670,6 +670,7 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "path")?,
             arg(&a, "message")?,
             arg(&a, "amend")?,
+            arg(&a, "paths")?,
             arg(&a, "conn")?,
         )?),
         "git_log" => j(crate::worktrees::git_log(
@@ -749,6 +750,7 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "hash")?,
             arg(&a, "conn")?,
         )?),
+        "git_undo" => j(crate::worktrees::git_undo(arg(&a, "path")?, arg(&a, "conn")?)?),
         "git_reset" => j(crate::worktrees::git_reset(
             arg(&a, "path")?,
             arg(&a, "hash")?,
@@ -765,7 +767,7 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "conn")?,
         )?),
         "git_push" => {
-            j(crate::worktrees::git_push(arg(&a, "path")?, arg(&a, "conn")?)?)
+            j(crate::worktrees::git_push(arg(&a, "path")?, arg(&a, "bookmark")?, arg(&a, "conn")?)?)
         }
         "git_pull" => {
             j(crate::worktrees::git_pull(arg(&a, "path")?, arg(&a, "merge")?, arg(&a, "conn")?)?)

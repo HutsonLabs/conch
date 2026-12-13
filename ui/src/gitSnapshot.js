@@ -92,3 +92,51 @@ export function indexActions(vcs) {
 export function vcsMode(setting) {
   return setting === "git" ? "git" : "auto";
 }
+
+/// Whether the commit button can go, by what the repo is under. git commits
+/// its index: a message and something staged (an amend needs no staged
+/// entry). jj has no index: a message and any change at all (every changed
+/// path is listed under Changes, staged or not); an amend folds `@` into
+/// `@-` and needs neither, since a blank message keeps `@-`'s
+/// (`jj squash -u`).
+export function commitEnabled({ vcs, message, amend, entries }) {
+  const msg = !!String(message ?? "").trim();
+  const list = entries ?? [];
+  if (vcs === "jj") return amend || (msg && list.length > 0);
+  return msg && (amend || list.some((e) => e.index));
+}
+
+/// A history row's context-menu actions, by what the repo is under. jj has
+/// no soft/mixed reset: its answer is Undo (`jj undo`), the workspace's last
+/// operation, whichever commit was right-clicked.
+export function historyActions(vcs) {
+  return vcs === "jj" ? ["revert", "undo"] : ["revert", "reset"];
+}
+
+/// The backend's refusal of a jj push when `@-` has no bookmark
+/// (hut_core::jj::NEEDS_BOOKMARK): the UI asks for a name instead.
+export function needsBookmark(err) {
+  return /no bookmark on @- to push/i.test(String(err ?? ""));
+}
+
+/// What's wrong with a bookmark name typed for a jj push, else null: the
+/// checks the field can make as it's typed (the backend also refuses the
+/// integration branch, which only it knows; `integration` makes the same
+/// check here when the caller has it).
+export function pushNameProblem(name, integration) {
+  const n = String(name ?? "").trim();
+  if (!n) return "Name the bookmark to push";
+  if (integration && n === integration) {
+    return `${n} is the integration branch: kit lands and pushes it`;
+  }
+  if (n.startsWith("worktree-")) return "worktree-* names belong to kit's agent worktrees";
+  if (
+    /[\s~^:?*[\\\x00-\x1f\x7f]/.test(n) ||
+    n.startsWith("-") || n.startsWith("/") || n.endsWith("/") || n.endsWith(".") ||
+    n.endsWith(".lock") || n.includes("..") || n.includes("@{") || n.includes("//") ||
+    n === "@" || n.split("/").some((p) => p.startsWith("."))
+  ) {
+    return "Not a valid branch name";
+  }
+  return null;
+}

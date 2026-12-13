@@ -190,13 +190,25 @@ struct Case {
     setup: &'static str,
     args: Args,
     check: Check,
+    /// Runs only where jj is installed (its setup makes a jj repo).
+    jj: bool,
 }
 
 fn case(cmd: &'static str, args: impl Fn(&Path) -> Value + 'static) -> Case {
-    Case { cmd, setup: "", args: Box::new(args), check: Box::new(|_, _| {}) }
+    Case { cmd, setup: "", args: Box::new(args), check: Box::new(|_, _| {}), jj: false }
+}
+
+/// Whether this host has a jj the server will use.
+fn jj_installed() -> bool {
+    hut_core::vcs::jj_available()
 }
 
 impl Case {
+    fn needs_jj(mut self) -> Self {
+        self.jj = true;
+        self
+    }
+
     fn setup(mut self, script: &'static str) -> Self {
         self.setup = script;
         self
@@ -311,6 +323,10 @@ fn cases() -> Vec<Case> {
         case("git_revert", |r| json!({ "path": p(r), "hash": git_out(r, "rev-parse HEAD").trim() }))
             .setup("git stash -q && printf 'r\\n' > r.txt && git add r.txt && git commit -qm r")
             .check(|r, _| assert!(!r.join("r.txt").exists())),
+        case("git_undo", |r| json!({ "path": p(r) }))
+            .setup("jj git init --colocate >/dev/null 2>&1 && jj describe -m undo-me >/dev/null 2>&1")
+            .needs_jj()
+            .check(|r, _| assert!(!sh(r, "jj --ignore-working-copy log -r @ --no-graph -T description").contains("undo-me"))),
         case("git_reset", |r| json!({ "path": p(r), "hash": git_out(r, "rev-parse HEAD~1").trim(), "mode": "soft" }))
             .setup("git commit -qm second")
             .check(|r, _| assert_eq!(git_out(r, "rev-list --count HEAD").trim(), "1")),
@@ -376,6 +392,10 @@ fn every_fs_search_and_git_command_is_served() {
     let mut server = Server::start();
     let mut failed = Vec::new();
     for (n, c) in cases().into_iter().enumerate() {
+        if c.jj && !jj_installed() {
+            eprintln!("{}: jj not installed; skipped", c.cmd);
+            continue;
+        }
         let repo = server.repo(&format!("c{n}"));
         if !c.setup.is_empty() {
             sh(&repo, c.setup);

@@ -411,6 +411,7 @@ function buildBranchMenu(menu, path, conn, br) {
   // A checkout refused for local changes offers stash-and-switch; `retry`
   // reruns the original operation after the stash lands. Not in a jj
   // workspace, which has no stash: there the refusal is just shown.
+  const jj = snapVcs(activeSnap) === "jj";
   const canStash = indexActions(snapVcs(activeSnap)).stash;
   const dirtyCheckout = (msg) =>
     canStash && /overwritten by checkout|commit your changes or stash/i.test(msg);
@@ -437,7 +438,8 @@ function buildBranchMenu(menu, path, conn, br) {
     if (isCurrent) return;
     try {
       await invoke("git_checkout", { path, branch: name, conn });
-      toast(`Switched to ${name}`, "ok");
+      // jj starts a new change on the bookmark (jj new).
+      toast(jj ? `New change on ${name}` : `Switched to ${name}`, "ok");
     } catch (err) {
       const msg = String(err);
       if (dirtyCheckout(msg)) {
@@ -475,11 +477,12 @@ function buildBranchMenu(menu, path, conn, br) {
   }
 
   function newBranchForm() {
-    nameForm("New branch off HEAD", "", async (name) => {
+    // jj: a bookmark on @, or on @- while @ is empty; nothing to switch to.
+    nameForm(jj ? "New bookmark" : "New branch off HEAD", "", async (name) => {
       closeMenus();
       try {
         await invoke("git_branch_create", { path, name, checkout: true, conn });
-        toast(`Created and switched to ${name}`, "ok");
+        toast(jj ? `Created bookmark ${name}` : `Created and switched to ${name}`, "ok");
       } catch (err) {
         const msg = String(err);
         if (dirtyCheckout(msg)) {
@@ -565,7 +568,7 @@ function buildBranchMenu(menu, path, conn, br) {
   menu.appendChild(filter);
 
   const actionsRow = div("bm-actions");
-  actionsRow.appendChild(mkBtn("New branch…", "bm-item", () => newBranchForm()));
+  actionsRow.appendChild(mkBtn(jj ? "New bookmark…" : "New branch…", "bm-item", () => newBranchForm()));
   const fetchBtn = mkBtn("Fetch", "bm-item", async () => {
     if (fetchBtn.classList.contains("busy")) return;
     fetchBtn.classList.add("busy");

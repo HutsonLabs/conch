@@ -18,7 +18,14 @@ use serde::Serialize;
 
 use crate::fs::looks_binary;
 use crate::git::{run, run_input, Output};
+use crate::vcs::{self, Backend};
 use crate::CoreError;
+
+/// Whether `path` is a jj workspace on this host, in this process's mode:
+/// then the writes below run jj (`crate::jj`) instead of git.
+fn is_jj(path: &Path) -> bool {
+    vcs::detect(path) == Backend::Jj
+}
 
 /// `git -C <path> <args>`, its stdout on success, `Git(stderr)` otherwise.
 fn git_out(path: &Path, args: &[&str]) -> Result<String, CoreError> {
@@ -574,8 +581,11 @@ pub fn unstage(path: &Path, file: &str) -> Result<(), CoreError> {
 }
 
 /// Throw away a tracked path's unstaged changes. (Untracked files are
-/// discarded through the fs cap instead.)
+/// discarded through the fs cap instead.) In jj, `jj restore`.
 pub fn discard(path: &Path, file: &str) -> Result<(), CoreError> {
+    if is_jj(path) {
+        return crate::jj::discard(path, file);
+    }
     git_out(path, &["restore", "--", file]).map(drop)
 }
 
@@ -616,7 +626,14 @@ pub fn unstage_hunk(path: &Path, patch: &str) -> Result<(), CoreError> {
 /// Commit the index; returns git's summary. `amend` rewrites HEAD, but
 /// never a HEAD some remote-tracking branch already contains. A failure
 /// carries stdout and stderr both: hooks report on either.
-pub fn commit(path: &Path, message: &str, amend: bool) -> Result<String, CoreError> {
+///
+/// In jj there's no index: `jj commit` (only `paths`, when given) or, to
+/// amend, `jj squash` (`crate::jj::commit`); jj itself refuses to rewrite
+/// an immutable commit. git ignores `paths`.
+pub fn commit(path: &Path, message: &str, amend: bool, paths: &[String]) -> Result<String, CoreError> {
+    if is_jj(path) {
+        return crate::jj::commit(path, message, amend, paths);
+    }
     if amend {
         let published = run(path, &["branch", "--remotes", "--contains", "HEAD"])
             .is_ok_and(|o| o.success && !o.stdout.trim().is_empty());
@@ -650,6 +667,9 @@ pub fn commit(path: &Path, message: &str, amend: bool) -> Result<String, CoreErr
 /// `revert --no-edit <hash>`.
 pub fn revert(path: &Path, hash: &str) -> Result<(), CoreError> {
     check_arg("revision", hash)?;
+    if is_jj(path) {
+        return crate::jj::revert(path, hash);
+    }
     git_out(path, &["revert", "--no-edit", hash]).map(drop)
 }
 
@@ -657,6 +677,9 @@ pub fn revert(path: &Path, hash: &str) -> Result<(), CoreError> {
 /// app destroys work-tree edits without a way back.
 pub fn reset(path: &Path, hash: &str, mode: &str) -> Result<(), CoreError> {
     check_arg("revision", hash)?;
+    if is_jj(path) {
+        return Err(CoreError::Refused("a jj workspace has no reset; use Undo".into()));
+    }
     let flag = match mode {
         "soft" => "--soft",
         "mixed" => "--mixed",
@@ -667,6 +690,15 @@ pub fn reset(path: &Path, hash: &str, mode: &str) -> Result<(), CoreError> {
         }
     };
     git_out(path, &["reset", flag, hash]).map(drop)
+}
+
+/// Undo the workspace's last jj operation (`jj undo`): jj's answer to
+/// reset. Only in a jj workspace; returns jj's line about what it undid.
+pub fn undo(path: &Path) -> Result<String, CoreError> {
+    if !is_jj(path) {
+        return Err(CoreError::Refused("undo is for jj workspaces; this repo is git".into()));
+    }
+    crate::jj::undo(path)
 }
 
 // ---------------------------------------------------------------------------
@@ -757,6 +789,9 @@ fn parse_track(track: &str) -> (Option<i64>, Option<i64>) {
 /// checkout (so an existing local `feat` is never hijacked).
 pub fn checkout(path: &Path, branch: &str) -> Result<(), CoreError> {
     check_arg("branch", branch)?;
+    if is_jj(path) {
+        return crate::jj::checkout(path, branch);
+    }
     if !rev_exists(path, &format!("refs/heads/{branch}"))
         && rev_exists(path, &format!("refs/remotes/{branch}"))
     {
@@ -773,6 +808,10 @@ pub fn checkout(path: &Path, branch: &str) -> Result<(), CoreError> {
 pub fn branch_create(path: &Path, name: &str, checkout: bool) -> Result<(), CoreError> {
     // `checkout -b <name>` has no `--` to put before the name.
     check_arg("branch name", name)?;
+    if is_jj(path) {
+        // A bookmark, on @ (or @- while @ is empty); nothing to switch to.
+        return crate::jj::branch_create(path, name);
+    }
     let args: &[&str] = if checkout {
         &["checkout", "-b", name]
     } else {
@@ -783,6 +822,9 @@ pub fn branch_create(path: &Path, name: &str, checkout: bool) -> Result<(), Core
 
 /// Delete a local branch: `-d` refuses an unmerged one, `force` is `-D`.
 pub fn branch_delete(path: &Path, name: &str, force: bool) -> Result<(), CoreError> {
+    if is_jj(path) {
+        return crate::jj::branch_delete(path, name);
+    }
     git_out(
         path,
         &["branch", if force { "-D" } else { "-d" }, "--", name],
@@ -792,6 +834,9 @@ pub fn branch_delete(path: &Path, name: &str, force: bool) -> Result<(), CoreErr
 
 /// Rename a local branch.
 pub fn branch_rename(path: &Path, from: &str, to: &str) -> Result<(), CoreError> {
+    if is_jj(path) {
+        return crate::jj::branch_rename(path, from, to);
+    }
     git_out(path, &["branch", "-m", "--", from, to]).map(drop)
 }
 
@@ -869,12 +914,18 @@ pub fn stash_drop(path: &Path, index: u32) -> Result<(), CoreError> {
 
 /// Fetch from the default remote.
 pub fn fetch(path: &Path) -> Result<(), CoreError> {
+    if is_jj(path) {
+        return crate::jj::fetch(path);
+    }
     git_out(path, &["fetch"]).map(drop)
 }
 
 /// Pull, fast-forward only (a diverged branch is an error, never a surprise
 /// merge); returns git's summary line.
 pub fn pull(path: &Path) -> Result<String, CoreError> {
+    if is_jj(path) {
+        return crate::jj::pull(path);
+    }
     git_out(path, &["pull", "--ff-only"]).map(|s| s.trim().to_string())
 }
 
@@ -896,6 +947,9 @@ pub fn pull(path: &Path) -> Result<String, CoreError> {
 /// conflicts is aborted: a failed guard merge leaves the repo as it found
 /// it, with git's words to show.
 pub fn merge_upstream(path: &Path) -> Result<String, CoreError> {
+    if is_jj(path) {
+        return Err(CoreError::Refused("a jj workspace doesn't merge its upstream; Pull rebases onto it".into()));
+    }
     // No upstream (or an unborn branch): say so before anything moves.
     let up = run(path, &["rev-parse", "--verify", "--quiet", "@{u}"])?;
     if !up.success {
@@ -961,7 +1015,14 @@ pub enum Pushed {
 /// When the remote refuses because the branch is protected, push HEAD to
 /// `push/<branch>-<short sha>` instead (named from HEAD, so a retry of the
 /// same commit is idempotent), leaving local refs alone.
-pub fn push(path: &Path) -> Result<Pushed, CoreError> {
+///
+/// In jj, `@-`'s bookmarks go (`crate::jj::push`); `bookmark` names one to
+/// create on `@-` first, the answer to `crate::jj::NEEDS_BOOKMARK`. git
+/// ignores it.
+pub fn push(path: &Path, bookmark: Option<&str>) -> Result<Pushed, CoreError> {
+    if is_jj(path) {
+        return crate::jj::push(path, bookmark);
+    }
     let direct = git_out(path, &["push"]).map(drop).or_else(|first| {
         if !first.to_string().contains("no upstream") {
             return Err(first);
@@ -1206,7 +1267,13 @@ pub struct CreatedWorktree {
 /// `<new_worktree_root>/<slug>` on a new `hut/<slug>` branch off HEAD,
 /// the slug taken from `name` and numbered until both the directory and
 /// the branch are free.
+///
+/// In a jj repo it's a jj workspace instead (`crate::jj::create_workspace`),
+/// with no branch.
 pub fn create_worktree(repo: &Path, name: &str) -> Result<CreatedWorktree, CoreError> {
+    if is_jj(repo) {
+        return crate::jj::create_workspace(repo, name);
+    }
     let base = match slugify(name) {
         s if s.is_empty() => "task".to_string(),
         s => s,
@@ -1238,7 +1305,7 @@ pub fn create_worktree(repo: &Path, name: &str) -> Result<CreatedWorktree, CoreE
 
 /// Lowercase alphanumeric slug, runs of anything else collapsed to one
 /// dash, capped near 40 bytes so a long task prompt still makes a tidy name.
-fn slugify(s: &str) -> String {
+pub(crate) fn slugify(s: &str) -> String {
     let mut out = String::new();
     let mut prev_dash = false;
     for c in s.chars() {
@@ -1272,6 +1339,11 @@ pub fn remove_worktree(
     worktree: &str,
     force: bool,
 ) -> Result<RemovedWorktree, CoreError> {
+    // A jj workspace is forgotten, not `worktree remove`d; a plain git
+    // worktree inside a jj repo still goes git's way.
+    if Path::new(worktree).join(".jj").is_dir() && is_jj(Path::new(worktree)) {
+        return crate::jj::remove_workspace(repo, worktree, force);
+    }
     // The branch is looked up first: once removed, git no longer knows it.
     let branch = run(repo, &["worktree", "list", "--porcelain"])
         .ok()

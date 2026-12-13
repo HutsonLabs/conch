@@ -4,6 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   snapshotMaps, rollUpDirStats, bannerFor, isNotRepo, aheadBehind, snapVcs, indexActions, vcsMode,
+  commitEnabled, historyActions, needsBookmark, pushNameProblem,
 } from "../src/gitSnapshot.js";
 
 const entry = (path, status, extra = {}) => ({
@@ -120,5 +121,51 @@ describe("vcs", () => {
     expect(vcsMode("auto")).toBe("auto");
     expect(vcsMode(undefined)).toBe("auto");
     expect(vcsMode("jj")).toBe("auto");
+  });
+});
+
+describe("commitEnabled", () => {
+  const staged = [entry("a.txt", "M", { index: "M", work: "" })];
+  const unstaged = [entry("b.txt", "M")];
+  test("git needs a message and something staged, unless amending", () => {
+    expect(commitEnabled({ vcs: "git", message: "x", amend: false, entries: staged })).toBe(true);
+    expect(commitEnabled({ vcs: "git", message: "x", amend: false, entries: unstaged })).toBe(false);
+    expect(commitEnabled({ vcs: "git", message: " ", amend: false, entries: staged })).toBe(false);
+    expect(commitEnabled({ vcs: "git", message: "x", amend: true, entries: [] })).toBe(true);
+    expect(commitEnabled({ vcs: "git", message: "", amend: true, entries: [] })).toBe(false);
+  });
+  test("jj needs a message and any change; an amend needs neither", () => {
+    expect(commitEnabled({ vcs: "jj", message: "x", amend: false, entries: unstaged })).toBe(true);
+    expect(commitEnabled({ vcs: "jj", message: "x", amend: false, entries: staged })).toBe(true);
+    expect(commitEnabled({ vcs: "jj", message: "x", amend: false, entries: [] })).toBe(false);
+    expect(commitEnabled({ vcs: "jj", message: "", amend: false, entries: unstaged })).toBe(false);
+    expect(commitEnabled({ vcs: "jj", message: "", amend: true, entries: [] })).toBe(true);
+  });
+});
+
+describe("historyActions", () => {
+  test("git offers reset, jj offers undo in its place", () => {
+    expect(historyActions("git")).toEqual(["revert", "reset"]);
+    expect(historyActions("jj")).toEqual(["revert", "undo"]);
+    expect(historyActions(undefined)).toEqual(["revert", "reset"]);
+  });
+});
+
+describe("jj push bookmarks", () => {
+  test("the backend's no-bookmark refusal is recognized", () => {
+    expect(needsBookmark("No bookmark on @- to push: name one to create it there")).toBe(true);
+    expect(needsBookmark(new Error("No bookmark on @- to push: name one"))).toBe(true);
+    expect(needsBookmark("rejected: non-fast-forward")).toBe(false);
+    expect(needsBookmark(null)).toBe(false);
+  });
+  test("names are checked as they're typed", () => {
+    expect(pushNameProblem("feat/parser")).toBeNull();
+    expect(pushNameProblem("fix-1", "main")).toBeNull();
+    expect(pushNameProblem("")).toMatch(/Name/);
+    expect(pushNameProblem("main", "main")).toMatch(/integration branch/);
+    expect(pushNameProblem("worktree-abc")).toMatch(/worktree-/);
+    for (const bad of ["a b", "-x", "a..b", "a~1", "a^", "a:b", "x?", "x*", "[x", "a.lock", "a/", "/a", "a.", ".a", "a/.b", "@", "a@{1}", "a//b"]) {
+      expect(pushNameProblem(bad)).toBe("Not a valid branch name");
+    }
   });
 });
