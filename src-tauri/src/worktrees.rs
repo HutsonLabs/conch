@@ -1726,6 +1726,46 @@ pub fn git_undo(path: String, conn: Option<SshConn>) -> Result<String, String> {
     core(hut_core::repo::undo(std::path::Path::new(&path)))
 }
 
+/// A jj workspace's land settings (hut_core::land::info): where it lands,
+/// the bookmarks to choose from, and whether kit (or kit's hooks) lands it.
+#[tauri::command(async)]
+pub fn jj_land_info(path: String, conn: Option<SshConn>) -> Result<hut_core::land::LandInfo, String> {
+    crate::remote::local_only(conn.as_ref())?;
+    core(hut_core::land::info(std::path::Path::new(&path)))
+}
+
+/// Choose the bookmark a jj workspace lands on (its land-target file).
+#[tauri::command(async)]
+pub fn jj_land_target_set(
+    path: String,
+    target: String,
+    conn: Option<SshConn>,
+) -> Result<hut_core::land::LandInfo, String> {
+    crate::remote::local_only(conn.as_ref())?;
+    core(hut_core::land::set_target(std::path::Path::new(&path), &target))
+}
+
+/// Land a jj workspace on its target: `auto` is an agent going idle there
+/// (kit's hooks, when installed, land it themselves and this reports what
+/// they did, for a Claude agent: `claude`, default true); otherwise a land by
+/// hand, onto `onto` or the workspace's target.
+#[tauri::command(async)]
+pub fn jj_land(
+    path: String,
+    auto: Option<bool>,
+    onto: Option<String>,
+    claude: Option<bool>,
+    conn: Option<SshConn>,
+) -> Result<hut_core::land::LandReport, String> {
+    crate::remote::local_only(conn.as_ref())?;
+    let p = std::path::Path::new(&path);
+    core(if auto.unwrap_or(false) {
+        hut_core::land::auto_land(p, claude.unwrap_or(true))
+    } else {
+        hut_core::land::land(p, onto.as_deref())
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Repo awareness (#72): submodules + LFS pointers.
 

@@ -34,6 +34,9 @@ pub const NEEDS_BOOKMARK: &str = "No bookmark on @- to push: name one to create 
 /// The workspace dirs git must ignore: kit's and Claude Code's.
 pub const EXCLUDES: [&str; 2] = ["/.worktrees/", "/.claude/worktrees/"];
 
+/// Landing a workspace on its target bookmark (`crate::land`): `jj::land`.
+pub use crate::land::{land, land_native};
+
 // --- running jj --------------------------------------------------------------------
 
 /// A failed run's error: jj's trimmed stderr (else stdout, else a generic
@@ -441,7 +444,7 @@ pub fn ensure_excludes(repo: &Path) -> Result<(), CoreError> {
 }
 
 /// The workspaces jj knows: (name, root).
-fn workspaces(repo: &Path) -> Vec<(String, String)> {
+pub(crate) fn workspaces(repo: &Path) -> Vec<(String, String)> {
     read(repo, &["workspace", "list", "-T", r#"name ++ "\t" ++ if(root, root) ++ "\n""#])
         .lines()
         .filter_map(|l| l.split_once('\t'))

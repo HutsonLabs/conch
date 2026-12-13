@@ -26,7 +26,9 @@
 // each with its ordered tabs of holder panes and agents, and a revision),
 // which every client of the daemon edits and follows. `vcs` says whether a
 // workspace is under git or jj (a colocated `.jj/` and a usable jj on the
-// host), and names a jj workspace's detached HEAD.
+// host), and names a jj workspace's detached HEAD. `land` lands a jj
+// workspace on the bookmark its breadcrumb picks (kit's land-target
+// contract), through `kit merge` or natively.
 
 pub mod agent_context;
 pub mod agents;
@@ -39,6 +41,7 @@ pub mod git;
 pub mod git_watch;
 pub mod history;
 pub mod jj;
+pub mod land;
 pub mod layout;
 pub mod lsp;
 pub mod lsp_install;

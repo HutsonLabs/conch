@@ -909,6 +909,25 @@
       #session-status #status-stats[hidden] { display: none; }
       #session-status #status-stats.busy { opacity: 0.5; pointer-events: none; }
       #session-status #status-git:has(+ #status-stats:not([hidden])) { padding-right: 0.25rem; }
+      /* The land target, after the branch and its stats: "→ main". */
+      #session-status #status-land { font: 0.75rem var(--font-mono); color: var(--subtext); }
+      #session-status #status-land[hidden] { display: none; }
+      #session-status #status-land.missing { color: var(--red); }
+      #session-status #status-land.busy { opacity: 0.5; pointer-events: none; }
+      #land-menu .lm-head { padding: 0.25rem 0.625rem 0.375rem; font: 600 0.6875rem var(--font-ui);
+        color: var(--subtext); }
+      #land-menu button { display: flex; align-items: center; gap: 0.375rem; width: 100%; text-align: left;
+        border: 0; background: transparent; color: var(--subtext); border-radius: 0.5rem;
+        padding: 0.375rem 0.625rem; font-size: 0.78125rem; font-family: inherit; cursor: pointer;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      #land-menu button:hover { background: var(--accent-sel); color: var(--text); }
+      #land-menu button.current { color: var(--accent); }
+      #land-menu .lm-check { flex: none; width: 0.75rem; }
+      #land-menu .lm-tag { color: var(--ctp-overlay1); font-size: 0.6875rem; }
+      #land-menu .lm-missing { color: var(--red); }
+      #land-menu .lm-sep { height: 1px; margin: 0.25rem 0.25rem; background: var(--glass-edge); }
+      #land-menu .lm-note { padding: 0.25rem 0.625rem; font-size: 0.6875rem; color: var(--subtext);
+        white-space: normal; }
       /* The branch label yields first when the bar tightens: it truncates
          while the icon and diff counts keep their width. */
       #status-branch { min-width: 0; overflow: hidden; text-overflow: ellipsis;
@@ -3872,6 +3891,13 @@
           <span id="status-ab" hidden></span>
           <span id="status-diff" hidden></span>
         </button>
+        <!-- A jj workspace (.worktrees/<name>): the bookmark its work lands
+             on (autoLand.js), "→ main"; opens #land-menu to pick another or
+             land now. titlebar.js shows it only there. -->
+        <button id="status-land" class="crumb" hidden aria-haspopup="menu" aria-expanded="false"
+          aria-controls="land-menu" title="Where this workspace's work lands">
+          <span id="status-land-text"></span>
+        </button>
       </nav>
       <span class="tb-sp" data-tauri-drag-region></span>
       <!-- The language server for the file in front, as text with a dot. -->
@@ -3952,6 +3978,7 @@
     <div id="server-menu" class="title-menu" role="menu" aria-label="Locations"></div>
     <div id="path-menu" class="title-menu"></div>
     <div id="branch-menu" class="title-menu"></div>
+    <div id="land-menu" class="title-menu" role="menu" aria-label="Land onto"></div>
     <div id="notify-menu" class="title-menu" role="dialog" aria-label="Notifications">
       <div class="notif-head">
         <span class="notif-title">Notifications</span>

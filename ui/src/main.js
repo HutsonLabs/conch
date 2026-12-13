@@ -93,6 +93,7 @@ import { initTerminalSearch } from "./termSearchUi.js";
 import { isMobile, isPhone, isIpad, hasLocalMachine, hasDesktopShell } from "./platform.js";
 import { initHangWatch } from "./hangWatch.js";
 import { initAutoFetch } from "./autoFetchUi.js";
+import { initAutoLand } from "./autoLandUi.js";
 
 // The phone layout (html.mobile, mobileUi.js), once it is up: it owns which
 // pane is on screen, so the panel calls below hand it their wishes.
@@ -619,6 +620,7 @@ async function bootstrap() {
   }
   await initAnchors();
   initAutoFetch(); // background git fetches for every project; its first pass waits for the restore to settle
+  initAutoLand(); // agents that go idle in a jj workspace land it (autoLandUi.js)
   // The phone's server sheet (iPhone, iPad, a page with no local machine)
   // once kept its server names in localStorage; they move to the anchors doc.
   if (isPhone || isIpad || !hasLocalMachine) import("./mobileStore.js").then((m) => m.migrateServerNames()).catch(() => {});

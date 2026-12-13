@@ -423,15 +423,23 @@ fn script_failure(stderr: &str, fallback: &str) -> CoreError {
 // --- list, stop, forget --------------------------------------------------------------
 
 /// Every agent on `host`, live or dead, newest stream first: one
-/// `{ id, live, pid, bytes, mtime, meta }` row each, `meta` merged
-/// last-wins. Dead agents untouched for 14 days are pruned on the way.
+/// `{ id, live, pid, bytes, mtime, meta, turns, midTurn }` row each, `meta`
+/// merged last-wins, `turns`/`midTurn` from its stream
+/// (`history::turn_state`: an agent between turns is idle). Dead agents
+/// untouched for 14 days are pruned on the way.
 pub fn list(host: &Host) -> Result<Vec<Value>, CoreError> {
     let (out, _) = host.run(&list_script())?;
+    let dir = host.home.join(AGENTS_DIR);
     let mut agents: Vec<Value> = out
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .map(|mut v| {
             v["meta"] = merge_meta(v.get("meta"));
+            if let Some(id) = v.get("id").and_then(Value::as_str).filter(|id| valid_id(id)) {
+                let (turns, mid) = crate::history::turn_state(&dir.join(id).join("out.ndjson"));
+                v["turns"] = json!(turns);
+                v["midTurn"] = json!(mid);
+            }
             v
         })
         .collect();

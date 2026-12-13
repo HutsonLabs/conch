@@ -167,6 +167,9 @@ pub fn example(name: &str) -> Option<&'static str> {
         "git_status" | "git_diff_stat" | "git_branches" | "git_stash_list" | "git_fetch" | "git_undo"
         | "git_submodule_status" => r#"{"path": "~/src/app"}"#,
         "git_push" => r#"{"path": "~/src/app", "bookmark": null}"#,
+        "jj_land_info" => r#"{"path": "~/src/app/.worktrees/fix-parser"}"#,
+        "jj_land_target_set" => r#"{"path": "~/src/app/.worktrees/fix-parser", "target": "feat/parser"}"#,
+        "jj_land" => r#"{"path": "~/src/app/.worktrees/fix-parser", "auto": false, "onto": null, "claude": true}"#,
         "git_file_diff" => r#"{"path": "~/src/app", "file": "src/main.rs", "staged": false}"#,
         "git_review_base" => r#"{"path": "~/src/app", "heads": ["main"]}"#,
         "git_gutter_diff" | "git_stage" | "git_unstage" | "git_discard" | "git_check_lfs" => {

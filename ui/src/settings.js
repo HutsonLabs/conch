@@ -267,6 +267,13 @@ export const DEFAULTS = {
   // jj 0.48 or newer, "git" never does. Sent with every status watch
   // (tree.js), so it reaches the host that runs the project's commands.
   vcsBackend: "auto",
+  // Auto-land (autoLand.js, hut_core::land): when an agent working in a jj
+  // workspace (.worktrees/<name>) finishes a turn and goes idle, land the
+  // workspace on the bookmark its breadcrumb picks (the integration branch
+  // unless one is chosen). Off: the breadcrumb's Land now does it on demand.
+  // Where kit's Claude hooks are installed they land it, and this only
+  // reports what they did.
+  autoLand: true,
   // Notifications (toast.js notify, Settings ▸ Notifications): whether each
   // category may pop up under the bell. Whatever doesn't still lands in the
   // bell's log, and Do not disturb (the bell's own switch) holds every popup

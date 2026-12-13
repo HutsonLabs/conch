@@ -31,6 +31,7 @@ import { sessionRows, staleTargets } from "./shellSessions.js";
 import { focusShell, newTab, showShell, persistentPanes } from "./terminals.js";
 import { agentOf } from "./agentIcons.js";
 import { notchCards, notchOn } from "./notchSync.js";
+import { noteSessionCards } from "./autoLandUi.js";
 import {
   STATUS_LABEL, backgroundCards, endPrompt, endable, filterCards, groupCards, orderCards, panePid, restingCards,
   sessionCards, waitingCount,
@@ -201,6 +202,8 @@ async function load() {
     loaded = true;
     render();
     notchCards(orderCards(withNames(cards)), hosts.map((h) => h.conn));
+    // An agent that just went idle in a jj workspace lands it (autoLand.js).
+    noteSessionCards(cards);
   } catch {
     // Nothing here may throw into the sidebar: the next poll tries again.
   } finally {

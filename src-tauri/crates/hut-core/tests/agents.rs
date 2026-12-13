@@ -301,7 +301,9 @@ fn spawn_then_list() {
     assert!(!host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c)), "{r}");
     let mut keys: Vec<&String> = r.as_object().unwrap().keys().collect();
     keys.sort();
-    assert_eq!(keys, ["bytes", "id", "live", "meta", "mtime", "pid"]);
+    assert_eq!(keys, ["bytes", "id", "live", "meta", "midTurn", "mtime", "pid", "turns"]);
+    // An empty stream: no turn finished, none in flight.
+    assert_eq!((r["turns"].as_u64(), r["midTurn"].as_bool()), (Some(0), Some(false)), "{r}");
 
     kill(pid);
 }

@@ -838,17 +838,30 @@ fn first_line(s: &str) -> Option<String> {
 /// The turn an agent's `out.ndjson` is on, scanning only what was appended
 /// since the last look (a long transcript is read whole once).
 fn turn_of(out: &Path) -> (u32, Option<String>) {
+    with_scan(out, |scan| scan.now())
+}
+
+/// (turns finished, mid-turn) for an agent's `out.ndjson`: a turn opens on
+/// a prompt or the assistant's first record and closes on its `result`.
+/// An agent is idle between turns: finished at least one and not mid-turn.
+/// The same incremental scan as [`turn_of`].
+pub fn turn_state(out: &Path) -> (u32, bool) {
+    with_scan(out, |scan| (scan.done, scan.mid))
+}
+
+/// `f` over `out`'s scan, brought up to date first.
+fn with_scan<T>(out: &Path, f: impl FnOnce(&TurnScan) -> T) -> T {
     static SCANS: LazyLock<Mutex<HashMap<PathBuf, TurnScan>>> = LazyLock::new(Default::default);
     let mut g = SCANS.lock().unwrap_or_else(|e| e.into_inner());
     let scan = g.entry(out.to_path_buf()).or_default();
-    let Ok(mut f) = std::fs::File::open(out) else { return scan.now() };
-    let len = f.metadata().map_or(0, |m| m.len());
+    let Ok(mut file) = std::fs::File::open(out) else { return f(scan) };
+    let len = file.metadata().map_or(0, |m| m.len());
     if len < scan.offset {
         *scan = TurnScan::default(); // truncated or replaced: start over
     }
-    if f.seek(SeekFrom::Start(scan.offset)).is_ok() {
+    if file.seek(SeekFrom::Start(scan.offset)).is_ok() {
         let mut buf = Vec::new();
-        let _ = f.read_to_end(&mut buf);
+        let _ = file.read_to_end(&mut buf);
         // Only whole lines: the record being written stays for next time.
         if let Some(end) = buf.iter().rposition(|&b| b == b'\n') {
             for line in String::from_utf8_lossy(&buf[..end]).lines() {
@@ -857,7 +870,7 @@ fn turn_of(out: &Path) -> (u32, Option<String>) {
             scan.offset += end as u64 + 1;
         }
     }
-    scan.now()
+    f(scan)
 }
 
 // --- the commands' halves --------------------------------------------------------
@@ -1236,5 +1249,24 @@ mod tests {
         let long = "x".repeat(200);
         assert_eq!(first_line(&long).unwrap().chars().count(), SUMMARY_MAX);
         assert_eq!(first_line("  \n "), None);
+    }
+
+    #[test]
+    fn turn_state_is_idle_between_turns() {
+        use std::io::Write;
+        let d = temp("turn-state");
+        let out = d.join("out.ndjson");
+        std::fs::write(&out, "").unwrap();
+        assert_eq!(turn_state(&out), (0, false));
+        let mut f = std::fs::OpenOptions::new().append(true).open(&out).unwrap();
+        writeln!(f, r#"{{"type":"user","message":{{"content":"fix it"}}}}"#).unwrap();
+        writeln!(f, r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"on it"}}]}}}}"#).unwrap();
+        assert_eq!(turn_state(&out), (0, true), "mid-turn");
+        writeln!(f, r#"{{"type":"result","result":"done"}}"#).unwrap();
+        assert_eq!(turn_state(&out), (1, false), "idle after its result");
+        // A tool result is not a new turn.
+        writeln!(f, r#"{{"type":"user","message":{{"content":[{{"type":"tool_result"}}]}}}}"#).unwrap();
+        assert_eq!(turn_state(&out), (1, false));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -22,6 +22,9 @@ import { showMenu } from "./menu.js";
 import { activeTermId, activeOsc7 } from "./terminals.js";
 import { initDesktopChrome } from "./desktopChrome.js";
 import { projectIcon, iconsReady } from "./icons.js";
+import { getSetting } from "./settings.js";
+import { landLabel, landerNote, targetRows, workspaceOf } from "./autoLand.js";
+import { landWorkspace } from "./autoLandUi.js";
 
 const pathBtn = () => document.getElementById("status-path");
 const pathText = () => document.getElementById("status-path-text");
@@ -37,6 +40,9 @@ const diffEl = () => document.getElementById("status-diff");
 const pathMenu = () => document.getElementById("path-menu");
 const serverMenu = () => document.getElementById("server-menu");
 const branchMenu = () => document.getElementById("branch-menu");
+const landBtn = () => document.getElementById("status-land");
+const landText = () => document.getElementById("status-land-text");
+const landMenu = () => document.getElementById("land-menu");
 
 // Last readout, so the branch selector knows what repo/branch it's acting on.
 let lastCwd = null;
@@ -46,8 +52,8 @@ let lastBranch = null;
 let showsProject = false;
 
 function closeMenus() {
-  for (const m of [serverMenu(), pathMenu(), branchMenu()]) m?.classList.remove("open");
-  for (const b of [serverBtn(), pathBtn(), gitBtn()]) b?.setAttribute("aria-expanded", "false");
+  for (const m of [serverMenu(), pathMenu(), branchMenu(), landMenu()]) m?.classList.remove("open");
+  for (const b of [serverBtn(), pathBtn(), gitBtn(), landBtn()]) b?.setAttribute("aria-expanded", "false");
 }
 
 /// Keep html.fullscreen in step with the real window state: macOS hides the
@@ -273,6 +279,117 @@ function paintGitReadout(snap) {
   gitBtn().style.display = snap?.branch || opLabel ? "flex" : "none";
   const sep = document.getElementById("status-git-sep");
   if (sep) sep.hidden = !(snap?.branch || opLabel);
+  paintLand(snap);
+}
+
+// --- Land onto (autoLand.js): a jj workspace's target bookmark ----------------
+//
+// A project that is a jj workspace under .worktrees/ gets one more crumb after
+// its branch: "→ main", the bookmark its work lands on (hut_core::land, the
+// land-target file kit shares). Its menu picks another local bookmark (never
+// makes one) and lands now; an agent going idle there lands it on its own
+// while the autoLand setting is on (autoLandUi.js).
+
+/// The last jj_land_info answer and the path it was read for.
+let landInfo = null;
+let landInfoPath = null;
+
+/// Show the land crumb for a jj workspace's snapshot, else hide it. Reads the
+/// workspace's info once per path (and after a pick or a land).
+function paintLand(snap) {
+  const btn = landBtn();
+  if (!btn) return;
+  const path = activePath();
+  const show = !!path && snapVcs(snap) === "jj" && !!workspaceOf(path);
+  if (!show) {
+    btn.hidden = true;
+    return;
+  }
+  if (landInfoPath !== path) {
+    landInfoPath = path;
+    landInfo = null;
+    readLandInfo(path);
+  }
+  paintLandCrumb();
+}
+
+function paintLandCrumb() {
+  const btn = landBtn();
+  if (!btn) return;
+  const text = landLabel(landInfo);
+  btn.hidden = !text;
+  landText().textContent = text;
+  btn.classList.toggle("missing", !!landInfo?.missing);
+  btn.title = landInfo
+    ? `${landInfo.workspace} lands on ${landInfo.target}${landInfo.missing ? " — not a local bookmark: pick another" : ""}\n` +
+      landerNote(landInfo, getSetting("autoLand") !== false)
+    : "";
+}
+
+async function readLandInfo(path) {
+  const info = await invoke("jj_land_info", { path, conn: activeConn() }).catch(() => null);
+  if (landInfoPath !== path) return; // moved on meanwhile
+  landInfo = info;
+  paintLandCrumb();
+  return info;
+}
+
+/// The land menu: the bookmarks to land onto (the target checked), Land now,
+/// and who lands it automatically.
+async function openLandMenu() {
+  const menu = landMenu();
+  if (menu.classList.contains("open")) {
+    closeMenus();
+    return;
+  }
+  const path = activePath();
+  if (!path) return;
+  const conn = activeConn();
+  const info = (await readLandInfo(path)) ?? landInfo;
+  menu.textContent = "";
+  menu.appendChild(div("lm-head", info ? `Land ${info.workspace} onto` : "Land onto"));
+  for (const row of targetRows(info)) {
+    const b = el("button", row.checked ? "current" : "");
+    b.setAttribute("role", "menuitemradio");
+    b.setAttribute("aria-checked", String(row.checked));
+    b.append(el("span", "lm-check", row.checked ? "✓" : ""), el("span", "", row.name));
+    if (row.integration) b.append(el("span", "lm-tag", "integration"));
+    if (row.missing) b.append(el("span", "lm-missing", "not a bookmark"));
+    b.disabled = row.missing;
+    b.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      closeMenus();
+      if (row.checked && info?.pinned) return;
+      try {
+        landInfo = await invoke("jj_land_target_set", { path, target: row.name, conn });
+        landInfoPath = path;
+        paintLandCrumb();
+        toast(`${landInfo.workspace} lands on ${row.name}`, "ok");
+      } catch (err) {
+        toast(String(err), "err");
+      }
+    });
+    menu.appendChild(b);
+  }
+  if (!info) menu.appendChild(div("lm-note", "Not a jj workspace this host can land."));
+  menu.appendChild(div("lm-sep"));
+  const now = el("button", "", "Land now");
+  now.setAttribute("role", "menuitem");
+  now.disabled = !info || info.missing;
+  now.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    closeMenus();
+    landBtn().classList.add("busy");
+    try {
+      await landWorkspace(path, conn);
+    } finally {
+      landBtn().classList.remove("busy");
+      readLandInfo(path);
+    }
+  });
+  menu.appendChild(now);
+  if (info) menu.appendChild(div("lm-note", landerNote(info, getSetting("autoLand") !== false)));
+  toggleMenu(landBtn(), menu);
 }
 
 /// Whether a readout snapshot describes a git repo. The status service sends
@@ -791,6 +908,16 @@ export function initTitlebar() {
     e.stopPropagation();
     openBranchMenu();
   });
+  landBtn()?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    openLandMenu();
+  });
+  // A land (automatic or by hand) may have written the target file.
+  window.addEventListener("jj-landed", (e) => {
+    if (landInfoPath && e.detail?.path && workspaceOf(e.detail.path)?.root === workspaceOf(landInfoPath)?.root) {
+      readLandInfo(landInfoPath);
+    }
+  });
   // "+ Add folder" opens the OS picker; get the menu out of its way. Chip
   // clicks close via the anchor-change listener below (delete buttons
   // stopPropagation, so pruning several anchors keeps the menu open).
@@ -806,6 +933,7 @@ export function initTitlebar() {
   // snapshot event.
   onAnchorChange(() => {
     closeMenus();
+    landInfoPath = null;
     activeSnap = null;
     activeSnapRoot = null;
     refresh();

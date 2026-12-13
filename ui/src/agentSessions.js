@@ -334,6 +334,9 @@ export function backgroundCards(state, taken, places, label, nowMs) {
       session: null,
       window: null,
       cwd: sess.cwd,
+      // Where the agent itself works (claude_state follows it into a
+      // worktree): what auto-land (autoLand.js) lands.
+      agentCwd: sess.cwd ?? null,
       agent: "claude",
       background: true,
       activity: sess.updatedAt ? sess.updatedAt / 1000 : null,
@@ -396,6 +399,7 @@ export function sessionCards(hosts, open, screens, keyOf, labelOf, nowMs, claude
         session: s.session,
         window: s.window,
         cwd: s.cwd,
+        agentCwd: sess?.cwd ?? s.cwd ?? null,
         agent,
         activity: s.activity,
         shells: list.filter((x) => x.project === s.project).length,

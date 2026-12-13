@@ -751,6 +751,19 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "conn")?,
         )?),
         "git_undo" => j(crate::worktrees::git_undo(arg(&a, "path")?, arg(&a, "conn")?)?),
+        "jj_land_info" => j(crate::worktrees::jj_land_info(arg(&a, "path")?, arg(&a, "conn")?)?),
+        "jj_land_target_set" => j(crate::worktrees::jj_land_target_set(
+            arg(&a, "path")?,
+            arg(&a, "target")?,
+            arg(&a, "conn")?,
+        )?),
+        "jj_land" => j(crate::worktrees::jj_land(
+            arg(&a, "path")?,
+            arg(&a, "auto")?,
+            arg(&a, "onto")?,
+            arg(&a, "claude")?,
+            arg(&a, "conn")?,
+        )?),
         "git_reset" => j(crate::worktrees::git_reset(
             arg(&a, "path")?,
             arg(&a, "hash")?,

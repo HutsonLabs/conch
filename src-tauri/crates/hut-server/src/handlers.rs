@@ -523,6 +523,19 @@ fn dispatch(s: &Services, cmd: &str, a: &Args) -> Result<Value, RemoteError> {
         }
         "git_revert" => done(repo::revert(&a.path("path")?, &a.get::<String>("hash")?)),
         "git_undo" => reply(repo::undo(&a.path("path")?)),
+        "jj_land_info" => reply(hut_core::land::info(&a.path("path")?)),
+        "jj_land_target_set" => reply(hut_core::land::set_target(&a.path("path")?, &a.get::<String>("target")?)),
+        "jj_land" => {
+            let auto: Option<bool> = a.get("auto")?;
+            let onto: Option<String> = a.get("onto")?;
+            let claude: Option<bool> = a.get("claude")?;
+            let path = a.path("path")?;
+            reply(if auto.unwrap_or(false) {
+                hut_core::land::auto_land(&path, claude.unwrap_or(true))
+            } else {
+                hut_core::land::land(&path, onto.as_deref())
+            })
+        }
         "git_reset" => done(repo::reset(&a.path("path")?, &a.get::<String>("hash")?, &a.get::<String>("mode")?)),
         "git_checkout" => done(repo::checkout(&a.path("path")?, &a.get::<String>("branch")?)),
         "git_branch_create" => {

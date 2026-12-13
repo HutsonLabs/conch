@@ -224,6 +224,17 @@ fn git_out(repo: &Path, args: &str) -> String {
     sh(repo, &format!("git {args}"))
 }
 
+/// A jj workspace `.worktrees/w` on main, made as kit and term.hut make one.
+const JJ_WORKSPACE: &str = "printf '/.worktrees/\\n' >> .git/info/exclude \
+    && jj git init --colocate >/dev/null 2>&1 && mkdir -p .worktrees \
+    && jj workspace add --colocate -r main --name w .worktrees/w >/dev/null 2>&1";
+
+/// [`JJ_WORKSPACE`] with one described change in it.
+const JJ_WORKSPACE_WITH_WORK: &str = "printf '/.worktrees/\\n' >> .git/info/exclude \
+    && jj git init --colocate >/dev/null 2>&1 && mkdir -p .worktrees \
+    && jj workspace add --colocate -r main --name w .worktrees/w >/dev/null 2>&1 \
+    && cd .worktrees/w && echo w > w.txt && jj commit -m 'w: a file' >/dev/null 2>&1";
+
 /// A case for every command the cap table routes to fs, search or git.
 /// Each succeeds on the seeded repo; mutations are checked on the host.
 fn cases() -> Vec<Case> {
@@ -327,6 +338,25 @@ fn cases() -> Vec<Case> {
             .setup("jj git init --colocate >/dev/null 2>&1 && jj describe -m undo-me >/dev/null 2>&1")
             .needs_jj()
             .check(|r, _| assert!(!sh(r, "jj --ignore-working-copy log -r @ --no-graph -T description").contains("undo-me"))),
+        case("jj_land_info", |r| json!({ "path": p(&r.join(".worktrees/w")) }))
+            .setup(JJ_WORKSPACE)
+            .needs_jj()
+            .check(|_, v| assert_eq!((v["workspace"].as_str(), v["target"].as_str()), (Some("w"), Some("main")), "{v}")),
+        case("jj_land_target_set", |r| json!({ "path": p(&r.join(".worktrees/w")), "target": "feature" }))
+            .setup(JJ_WORKSPACE)
+            .needs_jj()
+            .check(|r, v| {
+                assert_eq!(v["target"], "feature", "{v}");
+                let f = std::fs::read_to_string(r.join(".git/worktrees/w/devkit/land-target")).unwrap();
+                assert_eq!(f, "feature\n");
+            }),
+        case("jj_land", |r| json!({ "path": p(&r.join(".worktrees/w")), "auto": false, "onto": null }))
+            .setup(JJ_WORKSPACE_WITH_WORK)
+            .needs_jj()
+            .check(|r, v| {
+                assert_eq!(v["outcome"], "landed", "{v}");
+                assert_eq!(git_out(r, "show main:w.txt").trim(), "w");
+            }),
         case("git_reset", |r| json!({ "path": p(r), "hash": git_out(r, "rev-parse HEAD~1").trim(), "mode": "soft" }))
             .setup("git commit -qm second")
             .check(|r, _| assert_eq!(git_out(r, "rev-list --count HEAD").trim(), "1")),

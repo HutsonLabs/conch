@@ -431,6 +431,12 @@ export const SECTIONS = [
             "is installed: the branch shows the bookmarks of the change you're on, and staging " +
             "and stashes, which jj doesn't have, are hidden. Never treats every project as plain git.",
           options: [["auto", "Automatic"], ["git", "Never"]] },
+        { key: "autoLand", type: "toggle", label: "Land agent work automatically",
+          hint: "When an agent working in a jj workspace (.worktrees/<name>) finishes and goes idle, " +
+            "its work lands on the branch picked beside the workspace's branch in the title bar " +
+            "(the integration branch unless you pick another). A conflict stops it and says where " +
+            "to resolve it. Off: use Land now in that menu. Where kit's Claude hooks are " +
+            "installed, they land it and term.hut shows what they did." },
       ] },
     ],
   }),

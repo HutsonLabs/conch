@@ -1,0 +1,1270 @@
+// land: a jj workspace's work lands on the bookmark its breadcrumb names.
+//
+// kit (kit/docs/jj.md, "Land target") and term.hut share one contract, so
+// either can land a workspace the other made:
+//
+// - The target is one line in `<the workspace's own git dir>/devkit/land-target`
+//   (`.git/worktrees/<name>/devkit/`, so it goes when the worktree goes): a
+//   local bookmark name, whitespace stripped, first line only. Missing or
+//   empty is the integration branch (`vcs::integration_branch`).
+// - With kit on PATH a land is `kit merge --keep --onto TARGET <workspace>`,
+//   run from the main checkout; its exit code and its lines say what happened
+//   ([`kit_outcome`]).
+// - Without kit, [`land_native`] runs kit's steps itself: an exclusive flock
+//   on `<git dir>/devkit/land.lock` (a second lander waits, then finds the
+//   work landed), the target file written first, the workspace's stack
+//   rebased onto the target, a conflict reported with the bookmark left
+//   where it was, the stack squashed when `.devkit.toml` says
+//   `squash = true` (the default), `jj bookmark set` (forward only), and the
+//   main checkout carried along when it sat on the target. A missing
+//   bookmark is refused before anything is written: neither side ever
+//   creates one. The workspace stays (the user keeps it).
+//
+// When kit's Claude hooks are installed (kit's install record,
+// `~/.config/devkit/installed.json`, lists the "generic" or "ops" profile;
+// without a record, `~/.claude/settings.json` runs `kit hook …`), kit's Stop/SubagentStop already land the session's
+// workspace: an automatic land here would race it, so [`auto_land`] only
+// reports what kit did ([`hooks_report`]).
+
+use std::fs::{File, OpenOptions};
+use std::os::unix::io::AsRawFd;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::jj::quote;
+use crate::vcs;
+use crate::CoreError;
+
+/// The target file's name, in `<git dir>/devkit/`.
+pub const LAND_TARGET: &str = "land-target";
+
+/// The lock one lander of a workspace holds, in `<git dir>/devkit/`.
+pub const LAND_LOCK: &str = "land.lock";
+
+/// How long a second lander waits for the first (kit's LAND_LOCK_WAIT).
+pub const LOCK_WAIT: Duration = Duration::from_secs(60);
+
+/// How often a waiting lander retries the lock.
+pub const LOCK_POLL: Duration = Duration::from_millis(200);
+
+/// How long `kit merge` may run: the lock wait, then the land itself.
+pub const KIT_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// How recent a landed tip must be for a hooks report to call it "landed
+/// now" rather than "nothing new": kit's hook runs as the turn ends, and
+/// the idle transition that asks is seen seconds later.
+pub const RECENT_LAND: Duration = Duration::from_secs(10 * 60);
+
+// --- the workspace -------------------------------------------------------------------
+
+/// A jj workspace under `.worktrees/`: what can land.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Workspace {
+    /// The workspace's root (`<repo>/.worktrees/<slug>`).
+    pub root: PathBuf,
+    /// The main checkout.
+    pub repo: PathBuf,
+    /// Its jj workspace name (the slug, for the ones kit and term.hut make).
+    pub name: String,
+}
+
+/// Whether `root` sits directly in a `.worktrees` directory.
+pub fn in_worktrees_dir(root: &Path) -> bool {
+    root.parent().and_then(Path::file_name).is_some_and(|n| n == ".worktrees")
+}
+
+/// The jj workspace `path` is in, when it's a secondary one (a `.jj`
+/// directory beside a `.git` pointer file) directly under `.worktrees/`.
+/// None for the main checkout, a git worktree, or anything else.
+pub fn workspace_of(path: &Path) -> Option<Workspace> {
+    let root = vcs::workspace_root(path)?;
+    if !vcs::has_jj_dir(&root) || !root.join(".git").is_file() || !in_worktrees_dir(&root) {
+        return None;
+    }
+    let repo = vcs::main_checkout(&root)?;
+    let want = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+    let name = crate::jj::workspaces(&repo)
+        .into_iter()
+        .find(|(_, r)| std::fs::canonicalize(r).unwrap_or_else(|_| PathBuf::from(r)) == want)
+        .map(|(n, _)| n)
+        .or_else(|| root.file_name().map(|n| n.to_string_lossy().into_owned()))?;
+    Some(Workspace { root, repo, name })
+}
+
+// --- the target file -----------------------------------------------------------------
+
+/// The workspace's own git dir (`git rev-parse --path-format=absolute
+/// --git-dir`): `.git/worktrees/<name>` of the main checkout.
+pub fn git_dir(ws: &Path) -> Option<PathBuf> {
+    let o = crate::git::run(ws, &["rev-parse", "--path-format=absolute", "--git-dir"]).ok()?;
+    let d = o.stdout.trim();
+    (o.success && !d.is_empty()).then(|| PathBuf::from(d))
+}
+
+/// `<git dir>/devkit/land-target`. None outside git.
+pub fn target_file(ws: &Path) -> Option<PathBuf> {
+    git_dir(ws).map(|d| d.join("devkit").join(LAND_TARGET))
+}
+
+/// A target file's bookmark: its first line, whitespace stripped. None
+/// when that is empty.
+pub fn parse_target(text: &str) -> Option<String> {
+    let first = text.lines().next().unwrap_or("").trim();
+    (!first.is_empty()).then(|| first.to_string())
+}
+
+/// The bookmark the workspace's file names, if any.
+pub fn read_target(ws: &Path) -> Option<String> {
+    parse_target(&std::fs::read_to_string(target_file(ws)?).ok()?)
+}
+
+/// Write `name` (and a newline) as the workspace's target.
+pub fn write_target(ws: &Path, name: &str) -> Result<(), CoreError> {
+    let f = target_file(ws).ok_or_else(|| CoreError::Git(format!("{} is not a git checkout", ws.display())))?;
+    if let Some(d) = f.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    std::fs::write(&f, format!("{}\n", name.trim()))?;
+    Ok(())
+}
+
+/// (target, pinned): the file's bookmark, else the integration branch.
+pub fn target_of(ws: &Path) -> (String, bool) {
+    match read_target(ws) {
+        Some(t) => (t, true),
+        None => (vcs::integration_branch(ws), false),
+    }
+}
+
+/// The repo's local bookmarks: `git for-each-ref refs/heads` (colocated jj
+/// exports every local bookmark there), sorted.
+pub fn local_bookmarks(repo: &Path) -> Vec<String> {
+    let Ok(o) = crate::git::run(repo, &["for-each-ref", "--format=%(refname:short)", "refs/heads"]) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> =
+        o.stdout.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
+    names.sort();
+    names
+}
+
+/// Whether `name` is a local bookmark, as jj sees it.
+pub fn bookmark_exists(path: &Path, name: &str) -> bool {
+    commit_of(path, &format!("bookmarks(exact:{})", quote(name))).is_some()
+}
+
+// --- what the breadcrumb shows ---------------------------------------------------------
+
+/// A workspace's land settings, for the breadcrumb's "land onto" selector.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LandInfo {
+    pub workspace: String,
+    pub root: String,
+    pub repo: String,
+    /// Where it lands: the file's bookmark, else the integration branch.
+    pub target: String,
+    /// The file names the target (kit merge --onto or term.hut wrote it).
+    pub pinned: bool,
+    pub integration: String,
+    /// The local bookmarks to choose from.
+    pub bookmarks: Vec<String>,
+    /// The target is not a local bookmark: landing is refused until another
+    /// is chosen (or it is made).
+    pub missing: bool,
+    /// kit is on PATH: lands go through `kit merge`.
+    pub kit: bool,
+    /// kit's Claude hooks land Claude sessions on their own.
+    pub kit_hooks: bool,
+}
+
+/// [`LandInfo`] for the workspace `path` is in. Refused outside a jj
+/// workspace under `.worktrees/`.
+pub fn info(path: &Path) -> Result<LandInfo, CoreError> {
+    let ws = require(path)?;
+    let (target, pinned) = target_of(&ws.root);
+    let bookmarks = local_bookmarks(&ws.repo);
+    let missing = !bookmarks.contains(&target);
+    Ok(LandInfo {
+        workspace: ws.name,
+        root: ws.root.to_string_lossy().into_owned(),
+        repo: ws.repo.to_string_lossy().into_owned(),
+        target,
+        pinned,
+        integration: vcs::integration_branch(&ws.repo),
+        bookmarks,
+        missing,
+        kit: crate::toolpath::resolve("kit").is_some(),
+        kit_hooks: home().is_some_and(|h| kit_hooks_installed(&h)),
+    })
+}
+
+/// Choose where the workspace lands: `name` must be a local bookmark (none
+/// is ever made here). Writes the target file; returns the new info.
+pub fn set_target(path: &Path, name: &str) -> Result<LandInfo, CoreError> {
+    let ws = require(path)?;
+    let name = name.trim();
+    if name.is_empty() || name.starts_with('-') || name.chars().any(char::is_whitespace) {
+        return Err(CoreError::Refused(format!("{name:?} is not a bookmark name")));
+    }
+    if !local_bookmarks(&ws.repo).iter().any(|b| b == name) {
+        return Err(CoreError::Refused(missing_message(&ws, name)));
+    }
+    write_target(&ws.root, name)?;
+    info(path)
+}
+
+fn require(path: &Path) -> Result<Workspace, CoreError> {
+    workspace_of(path).ok_or_else(|| {
+        CoreError::Refused(format!("{} is not a jj workspace under .worktrees/", path.display()))
+    })
+}
+
+fn missing_message(ws: &Workspace, target: &str) -> String {
+    let repo = ws.repo.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    format!("{}'s land target {target} is not a local bookmark in {repo} (term.hut never creates one)", ws.name)
+}
+
+// --- the outcome -----------------------------------------------------------------------
+
+/// What a land did.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Outcome {
+    /// The target moved to the workspace's work.
+    Landed,
+    /// Nothing to land: no pending changes, or they were already in the
+    /// target (another lander got there first).
+    Nothing,
+    /// The rebase left conflicts, listed in `changes`; the target didn't move.
+    Conflict,
+    /// The target isn't a local bookmark; nothing was written or moved.
+    MissingBookmark,
+    /// Another lander held the lock past [`LOCK_WAIT`] with work pending.
+    Busy,
+    /// kit's hooks own landing and the work isn't in the target yet.
+    Pending,
+}
+
+/// Who landed.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Via {
+    Kit,
+    Native,
+    /// kit's Claude hooks landed it; term.hut only read the result.
+    KitHooks,
+}
+
+/// One conflicted change.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConflictChange {
+    pub change: String,
+    pub subject: String,
+    pub paths: Vec<String>,
+}
+
+/// A land's report, as the UI toasts it.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LandReport {
+    pub outcome: Outcome,
+    pub via: Via,
+    pub workspace: String,
+    pub root: String,
+    pub target: String,
+    /// The target's new commit, when it moved.
+    pub commit: Option<String>,
+    pub changes: Vec<ConflictChange>,
+    /// kit's (or jj's) own words, when there are any worth showing.
+    pub detail: Option<String>,
+}
+
+impl LandReport {
+    fn new(ws: &Workspace, target: &str, via: Via, outcome: Outcome) -> LandReport {
+        LandReport {
+            outcome,
+            via,
+            workspace: ws.name.clone(),
+            root: ws.root.to_string_lossy().into_owned(),
+            target: target.to_string(),
+            commit: None,
+            changes: Vec::new(),
+            detail: None,
+        }
+    }
+}
+
+// --- landing ---------------------------------------------------------------------------
+
+/// Land the workspace `path` is in onto `onto`, else its target file's
+/// bookmark, else the integration branch: through kit when it's on PATH,
+/// natively otherwise.
+pub fn land(path: &Path, onto: Option<&str>) -> Result<LandReport, CoreError> {
+    let ws = require(path)?;
+    let target = onto.map(str::trim).map(str::to_string).unwrap_or_else(|| target_of(&ws.root).0);
+    match crate::toolpath::resolve("kit") {
+        Some(kit) => land_with_kit(&ws, &target, &kit, &[]),
+        None => land_native(&ws, &target, None),
+    }
+}
+
+/// What an agent going idle in `path` does: nothing when kit's hooks own
+/// landing (a report of what they did instead), else [`land`]. kit's hooks
+/// are Claude Code's: `claude` says the agent is a Claude session (another
+/// agent, Codex or Gemini, is landed here whatever hooks are installed).
+pub fn auto_land(path: &Path, claude: bool) -> Result<LandReport, CoreError> {
+    if claude && home().is_some_and(|h| kit_hooks_installed(&h)) {
+        let ws = require(path)?;
+        return hooks_report(&ws);
+    }
+    land(path, None)
+}
+
+/// `kit merge`'s arguments for landing `workspace` onto `target`. `--keep`:
+/// the user keeps the workspace (kit would otherwise remove an agent
+/// worktree it isn't run from).
+pub fn kit_merge_args(workspace: &str, target: &str) -> Vec<String> {
+    vec!["merge".into(), "--keep".into(), "--onto".into(), target.into(), workspace.into()]
+}
+
+/// A `kit merge` run → what it did. Exit 0: landed (`merged X into T @
+/// SHA`) or nothing to merge; 1: a conflict (its changes listed) or the
+/// lock timed out with work pending; 2: the target isn't a local bookmark
+/// (`MissingBookmark`), `<name> has no worktree` (gone: already landed), or
+/// another usage error (`Err`). Anything else is an error with kit's words.
+pub fn kit_outcome(code: Option<i32>, stdout: &str, stderr: &str) -> Result<(Outcome, Option<String>, Vec<ConflictChange>), String> {
+    let words = || {
+        [stderr.trim(), stdout.trim()]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .unwrap_or("kit merge failed")
+            .to_string()
+    };
+    match code {
+        Some(0) => {
+            let sha = stdout
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("merged ").and_then(|r| r.rsplit_once(" @ ")).map(|(_, s)| s.trim().to_string()));
+            Ok(match sha {
+                Some(s) => (Outcome::Landed, Some(s), Vec::new()),
+                None => (Outcome::Nothing, None, Vec::new()),
+            })
+        }
+        Some(1) => {
+            let changes = parse_kit_conflicts(stderr);
+            if !changes.is_empty() || stderr.contains("left conflicts") {
+                Ok((Outcome::Conflict, None, changes))
+            } else if stderr.contains("rerun when it is done") || stderr.contains("another kit merge") {
+                Ok((Outcome::Busy, None, Vec::new()))
+            } else {
+                Err(words())
+            }
+        }
+        Some(2) => {
+            if stderr.contains("has no worktree") {
+                Ok((Outcome::Nothing, None, Vec::new()))
+            } else if stderr.contains("is not a local bookmark") {
+                Ok((Outcome::MissingBookmark, None, Vec::new()))
+            } else {
+                Err(words())
+            }
+        }
+        _ => Err(words()),
+    }
+}
+
+/// The changes kit lists after "left conflicts": `  <change> <subject>:
+/// <path>, <path>` lines.
+pub fn parse_kit_conflicts(stderr: &str) -> Vec<ConflictChange> {
+    let mut out = Vec::new();
+    let mut on = false;
+    for line in stderr.lines() {
+        if line.contains("left conflicts") {
+            on = true;
+            continue;
+        }
+        if !on {
+            continue;
+        }
+        let Some(rest) = line.strip_prefix("  ") else { break };
+        let Some((head, paths)) = rest.rsplit_once(": ") else { break };
+        let (change, subject) = head.split_once(' ').unwrap_or((head, ""));
+        out.push(ConflictChange {
+            change: change.trim().to_string(),
+            subject: subject.trim().to_string(),
+            paths: paths.split(", ").map(str::trim).filter(|p| !p.is_empty()).map(str::to_string).collect(),
+        });
+    }
+    out
+}
+
+/// Land through `kit merge` (`program` + `prefix`: kit itself, or an
+/// interpreter and kit's script). Run from the main checkout.
+pub fn land_with_kit(ws: &Workspace, target: &str, program: &Path, prefix: &[&str]) -> Result<LandReport, CoreError> {
+    let mut args: Vec<String> = prefix.iter().map(|s| s.to_string()).collect();
+    args.extend(kit_merge_args(&ws.name, target));
+    let (code, stdout, stderr) = run_code(program, &ws.repo, &args, KIT_TIMEOUT)?;
+    let (outcome, commit, changes) = kit_outcome(code, &stdout, &stderr).map_err(CoreError::Git)?;
+    let mut r = LandReport::new(ws, target, Via::Kit, outcome);
+    r.commit = commit;
+    r.changes = changes;
+    if matches!(outcome, Outcome::Conflict | Outcome::MissingBookmark | Outcome::Busy) {
+        r.detail = Some(stderr.trim().to_string()).filter(|s| !s.is_empty());
+    }
+    Ok(r)
+}
+
+/// `program args` in `dir` under `limit`: (exit code, stdout, stderr). On
+/// the login shell's PATH, stdin closed, killed past the deadline.
+fn run_code(program: &Path, dir: &Path, args: &[String], limit: Duration) -> Result<(Option<i32>, String, String), CoreError> {
+    let mut cmd = Command::new(program);
+    if let Some(p) = crate::toolpath::own_path() {
+        cmd.env("PATH", p);
+    }
+    let mut child = cmd
+        .current_dir(dir)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("JJ_EDITOR", "false")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| CoreError::Process(format!("{}: {e}", program.display())))?;
+    let out_h = crate::git::drain(child.stdout.take());
+    let err_h = crate::git::drain(child.stderr.take());
+    let deadline = Instant::now() + limit;
+    let status = loop {
+        match child.try_wait().map_err(|e| CoreError::Process(e.to_string()))? {
+            Some(s) => break s,
+            None if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(CoreError::Process(format!("kit merge timed out after {}s", limit.as_secs())));
+            }
+            None => std::thread::sleep(Duration::from_millis(25)),
+        }
+    };
+    let stdout = String::from_utf8_lossy(&out_h.join().unwrap_or_default()).into_owned();
+    let stderr = String::from_utf8_lossy(&err_h.join().unwrap_or_default()).into_owned();
+    Ok((status.code(), stdout, stderr))
+}
+
+/// An exclusive flock, released when dropped.
+struct Lock(#[allow(dead_code)] File);
+
+/// Try `LOCK_EX|LOCK_NB` on `f`.
+fn try_flock(f: &File) -> bool {
+    // SAFETY: flock on a descriptor this File owns.
+    unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
+}
+
+/// Open (creating) `<git dir>/devkit/land.lock`.
+fn open_lock(ws: &Path) -> Result<File, CoreError> {
+    let dir = git_dir(ws)
+        .ok_or_else(|| CoreError::Git(format!("{} is not a git checkout", ws.display())))?
+        .join("devkit");
+    std::fs::create_dir_all(&dir)?;
+    Ok(OpenOptions::new().create(true).append(true).open(dir.join(LAND_LOCK))?)
+}
+
+/// The lock, waiting up to `wait` (retrying every [`LOCK_POLL`]). None when
+/// it stayed held.
+fn acquire(ws: &Path, wait: Duration) -> Result<Option<Lock>, CoreError> {
+    let f = open_lock(ws)?;
+    let deadline = Instant::now() + wait;
+    loop {
+        if try_flock(&f) {
+            return Ok(Some(Lock(f)));
+        }
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+        std::thread::sleep(LOCK_POLL);
+    }
+}
+
+/// The repo's squash setting: `squash = false` at the top of the main
+/// checkout's `.devkit.toml` keeps every change; anything else squashes.
+pub fn manifest_squash(toml: &str) -> bool {
+    for line in toml.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            break;
+        }
+        let Some((key, value)) = line.split_once('=') else { continue };
+        if key.trim() == "squash" {
+            return value.split('#').next().unwrap_or("").trim() != "false";
+        }
+    }
+    true
+}
+
+fn squash_setting(repo: &Path) -> bool {
+    std::fs::read_to_string(repo.join(".devkit.toml")).map_or(true, |t| manifest_squash(&t))
+}
+
+/// Land natively, kit's steps (module comment). `squash`: None reads the
+/// repo's setting.
+pub fn land_native(ws: &Workspace, target: &str, squash: Option<bool>) -> Result<LandReport, CoreError> {
+    let report = |o| LandReport::new(ws, target, Via::Native, o);
+    let target = target.trim();
+    if target.is_empty() || target.chars().any(char::is_whitespace) || target.starts_with('-') {
+        return Err(CoreError::Refused(format!("{target:?} is not a bookmark name")));
+    }
+    if !bookmark_exists(&ws.repo, target) {
+        let mut r = report(Outcome::MissingBookmark);
+        r.detail = Some(missing_message(ws, target));
+        return Ok(r);
+    }
+    let Some(_lock) = acquire(&ws.root, LOCK_WAIT)? else {
+        // Held past the wait: landed meanwhile, or still going.
+        if ws.root.is_dir() && !pending(&ws.root, target, "@").is_empty() {
+            let mut r = report(Outcome::Busy);
+            r.detail = Some(format!("another lander has been landing {} for over {}s", ws.name, LOCK_WAIT.as_secs()));
+            return Ok(r);
+        }
+        return Ok(report(Outcome::Nothing));
+    };
+    if !ws.root.is_dir() {
+        return Ok(report(Outcome::Nothing));
+    }
+    write_target(&ws.root, target)?;
+    land_locked(ws, target, squash.unwrap_or_else(|| squash_setting(&ws.repo)))
+}
+
+fn land_locked(ws: &Workspace, target: &str, squash: bool) -> Result<LandReport, CoreError> {
+    let report = |o| LandReport::new(ws, target, Via::Native, o);
+    let t = quote(target);
+    let w = &ws.root;
+    jj(w, &["status"])?; // snapshot the working copy
+    if pending(w, target, "@").is_empty() {
+        return Ok(report(Outcome::Nothing));
+    }
+    let at = changes(w, "@").into_iter().next();
+    if let Some(at) = at.filter(|c| !c.empty) {
+        // Land the working copy too, then sit on an empty @ (as after `jj commit`).
+        if at.subject.is_empty() {
+            jj(w, &["describe", "-r", "@", "-m", &format!("{}: uncommitted work", ws.name)])?;
+        }
+        jj(w, &["new"])?;
+    }
+    for c in pending(w, target, "@-") {
+        if c.subject.is_empty() {
+            jj(w, &["describe", "-r", &c.change, "-m", &format!("{}: work", ws.name)])?;
+        }
+    }
+    if commit_of(w, &format!("{t} & ::@-")).is_none() {
+        jj(w, &["rebase", "-s", &format!("roots({t}..@)"), "-o", &t, "--skip-emptied"])?;
+    }
+    let left: Vec<ConflictChange> = changes(w, &format!("(conflicts() & ({t}..@)) ~ empty()"))
+        .into_iter()
+        .map(|c| ConflictChange { change: c.change, subject: c.subject, paths: c.paths })
+        .collect();
+    if !left.is_empty() {
+        let mut r = report(Outcome::Conflict);
+        r.changes = left;
+        return Ok(r);
+    }
+    let work = pending(w, target, "@-");
+    if work.is_empty() {
+        return Ok(report(Outcome::Nothing));
+    }
+    if squash && work.len() > 1 {
+        let subjects: Vec<&str> = work.iter().map(|c| c.subject.as_str()).filter(|s| !s.is_empty()).collect();
+        let first = subjects.first().copied().unwrap_or("");
+        let msg = format!("{first}\n\n{}", subjects.iter().map(|s| format!("- {s}")).collect::<Vec<_>>().join("\n"));
+        jj(w, &["squash", "--from", &format!("{t}..@- ~ @-"), "--into", "@-", "-m", &msg])?;
+    }
+    let new = commit_of(w, "@-").ok_or_else(|| CoreError::Git("jj: no @- to land".into()))?;
+    advance(&ws.repo, target, &new)?;
+    let mut r = report(Outcome::Landed);
+    r.commit = Some(new);
+    Ok(r)
+}
+
+/// Move `target` to `new` (forward only: `jj bookmark set` refuses to go
+/// backwards or sideways) and carry the main checkout along when it sat on
+/// the old tip: `default@` rebased onto `new`, and a git HEAD that named the
+/// target (or nothing) reattached to it. A target the main checkout isn't
+/// on moves alone. kit's `jjvcs.advance`.
+pub fn advance(repo: &Path, target: &str, new: &str) -> Result<(), CoreError> {
+    let old = commit_of(repo, &format!("bookmarks(exact:{})", quote(target)));
+    let head = crate::git::run(repo, &["symbolic-ref", "-q", "HEAD"])
+        .ok()
+        .filter(|o| o.success)
+        .map(|o| o.stdout.trim().to_string())
+        .filter(|h| !h.is_empty());
+    let branch_ref = format!("refs/heads/{target}");
+    let on_target = old.is_some()
+        && commit_of(repo, "default@-") == old
+        && head.as_deref().is_none_or(|h| h == branch_ref);
+    jj(repo, &["bookmark", "set", target, "-r", new])?;
+    if on_target {
+        // A failure here leaves the main checkout where it was; the land stands.
+        let _ = jj(repo, &["rebase", "-r", "default@", "-o", new]);
+        let head_now = crate::git::run(repo, &["rev-parse", "HEAD"]).ok().map(|o| o.stdout.trim().to_string());
+        if head_now.as_deref() == Some(new) {
+            let _ = crate::git::run(repo, &["symbolic-ref", "HEAD", &branch_ref]);
+        }
+    }
+    Ok(())
+}
+
+// --- jj reads and writes ---------------------------------------------------------------
+
+/// The template behind [`changes`]: change, commit, conflict, empty,
+/// subject, then the conflicted paths, tab-separated (kit's).
+const TEMPLATE: &str = r#"change_id ++ "\t" ++ commit_id ++ "\t" ++ if(conflict, "1", "0") ++ "\t" ++ if(empty, "1", "0") ++ "\t" ++ description.first_line() ++ "\t" ++ self.conflicted_files().map(|f| f.path()).join("\t") ++ "\n""#;
+
+#[derive(Debug, Clone)]
+struct Change {
+    change: String,
+    commit: String,
+    empty: bool,
+    subject: String,
+    paths: Vec<String>,
+}
+
+fn jj(path: &Path, args: &[&str]) -> Result<String, CoreError> {
+    let o = vcs::run(path, args)?;
+    if o.success {
+        return Ok(o.stdout);
+    }
+    let msg = [o.stderr.trim(), o.stdout.trim()]
+        .into_iter()
+        .find(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("jj {} failed", args.first().copied().unwrap_or("")));
+    Err(CoreError::Git(msg))
+}
+
+/// A read with no snapshot; empty on failure.
+fn read(path: &Path, args: &[&str]) -> String {
+    let mut all = vec!["--ignore-working-copy"];
+    all.extend_from_slice(args);
+    vcs::run(path, &all).ok().filter(|o| o.success).map(|o| o.stdout).unwrap_or_default()
+}
+
+/// `revset`'s changes, oldest first.
+fn changes(path: &Path, revset: &str) -> Vec<Change> {
+    read(path, &["log", "--no-graph", "--reversed", "-r", revset, "-T", TEMPLATE])
+        .lines()
+        .filter_map(|l| {
+            let p: Vec<&str> = l.split('\t').collect();
+            (p.len() >= 5).then(|| Change {
+                change: p[0].to_string(),
+                commit: p[1].to_string(),
+                empty: p[3] == "1",
+                subject: p[4].to_string(),
+                paths: p[5..].iter().filter(|x| !x.is_empty()).map(|x| x.to_string()).collect(),
+            })
+        })
+        .collect()
+}
+
+/// The workspace's changes not in `target`: `target..at ~ empty()`.
+fn pending(path: &Path, target: &str, at: &str) -> Vec<Change> {
+    changes(path, &format!("{}..{at} ~ empty()", quote(target)))
+}
+
+/// The one commit `revset` names, else None.
+fn commit_of(path: &Path, revset: &str) -> Option<String> {
+    let out = read(path, &["log", "--no-graph", "-r", revset, "-T", "commit_id ++ \"\\n\""]);
+    let ids: Vec<&str> = out.split_whitespace().collect();
+    (ids.len() == 1).then(|| ids[0].to_string())
+}
+
+// --- kit's hooks -----------------------------------------------------------------------
+
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
+}
+
+/// Whether a hook command runs `kit hook …`. kit's installer quotes kit's
+/// path (`'/…/kit' hook stop`), so quotes are dropped before looking.
+pub fn is_kit_hook(command: &str) -> bool {
+    let bare: String = command.chars().filter(|c| *c != '\'' && *c != '"').collect();
+    let words: Vec<&str> = bare.split_whitespace().collect();
+    words.windows(2).any(|w| (w[0] == "kit" || w[0].ends_with("/kit")) && w[1] == "hook")
+}
+
+/// Whether `settings` (a `~/.claude/settings.json`) has a hook command that
+/// runs `kit hook`.
+pub fn settings_have_kit_hooks(settings: &Value) -> bool {
+    let Some(events) = settings.get("hooks").and_then(Value::as_object) else { return false };
+    events.values().filter_map(Value::as_array).flatten().any(|m| {
+        m.get("hooks")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|h| h.get("command").and_then(Value::as_str))
+            .any(is_kit_hook)
+    })
+}
+
+/// What kit's install record (`~/.config/devkit/installed.json`) says: its
+/// `profiles` include "generic" or "ops" (ops installs generic too), the
+/// profiles that wire kit's Claude hooks.
+pub fn profiles_have_kit_hooks(installed: &Value) -> bool {
+    installed
+        .get("profiles")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .any(|p| p == "generic" || p == "ops")
+}
+
+/// Whether kit's Claude hooks (kit/install.sh) are installed for `home`:
+/// kit's install record decides when it exists ([`profiles_have_kit_hooks`]);
+/// only without one (or one that isn't JSON) are `~/.claude/settings.json`'s
+/// hook commands searched for `kit hook`.
+pub fn kit_hooks_installed(home: &Path) -> bool {
+    let record = std::fs::read_to_string(home.join(".config/devkit/installed.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    if let Some(r) = record {
+        return profiles_have_kit_hooks(&r);
+    }
+    std::fs::read_to_string(home.join(".claude/settings.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .is_some_and(|v| settings_have_kit_hooks(&v))
+}
+
+/// kit list's row for a workspace: (target, ahead, conflicted).
+pub fn kit_list_row(listing: &Value, root: &Path) -> Option<(String, u64, bool)> {
+    let want = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    listing.get("worktrees")?.as_array()?.iter().find_map(|row| {
+        let p = PathBuf::from(row.get("path")?.as_str()?);
+        if std::fs::canonicalize(&p).unwrap_or(p) != want {
+            return None;
+        }
+        let target = row.get("target")?.as_str()?.to_string();
+        let ahead = row.get("ahead").and_then(Value::as_u64).unwrap_or(0);
+        let conflicted = row.get("state").and_then(Value::as_str) == Some("would_conflict")
+            || row.pointer("/dirty/conflicted").and_then(Value::as_bool).unwrap_or(false);
+        Some((target, ahead, conflicted))
+    })
+}
+
+/// What kit's hooks made of the workspace: waits out a land in progress
+/// (kit's lock), then reads `kit list --json` (else the same facts from jj).
+/// Landed when nothing is pending and the target's tip is the workspace's
+/// `@-`, committed within [`RECENT_LAND`]; Nothing when it's older (the
+/// turn changed nothing); Pending or Conflict while work isn't in it.
+pub fn hooks_report(ws: &Workspace) -> Result<LandReport, CoreError> {
+    drop(acquire(&ws.root, LOCK_WAIT)?);
+    let (file_target, pinned) = target_of(&ws.root);
+    let mut from_kit = None;
+    if let Some(kit) = crate::toolpath::resolve("kit") {
+        if let Ok((Some(0), out, _)) = run_code(&kit, &ws.root, &["list".into(), "--json".into()], KIT_TIMEOUT) {
+            from_kit = serde_json::from_str::<Value>(&out).ok().and_then(|v| kit_list_row(&v, &ws.root));
+        }
+    }
+    let target = from_kit.as_ref().map(|r| r.0.clone()).unwrap_or(file_target);
+    let report = |o| LandReport::new(ws, &target, Via::KitHooks, o);
+    if pinned && !bookmark_exists(&ws.repo, &target) {
+        let mut r = report(Outcome::MissingBookmark);
+        r.detail = Some(missing_message(ws, &target));
+        return Ok(r);
+    }
+    let t = quote(&target);
+    let conflicts: Vec<ConflictChange> = changes(&ws.root, &format!("(conflicts() & ({t}..@)) ~ empty()"))
+        .into_iter()
+        .map(|c| ConflictChange { change: c.change, subject: c.subject, paths: c.paths })
+        .collect();
+    let (ahead, conflicted) = match &from_kit {
+        Some((_, a, c)) => (*a as usize, *c || !conflicts.is_empty()),
+        None => (pending(&ws.root, &target, "@").len(), !conflicts.is_empty()),
+    };
+    if conflicted {
+        let mut r = report(Outcome::Conflict);
+        r.changes = conflicts;
+        return Ok(r);
+    }
+    if ahead > 0 {
+        return Ok(report(Outcome::Pending));
+    }
+    let tip = commit_of(&ws.root, &format!("bookmarks(exact:{t})"));
+    let parent = changes(&ws.root, "@-").into_iter().next().map(|c| c.commit);
+    let recent = tip.as_deref().and_then(|c| committed_at(&ws.root, c)).is_some_and(|at| {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        now.saturating_sub(at) <= RECENT_LAND.as_secs()
+    });
+    if tip.is_some() && tip == parent && recent {
+        let mut r = report(Outcome::Landed);
+        r.commit = tip;
+        return Ok(r);
+    }
+    Ok(report(Outcome::Nothing))
+}
+
+/// A commit's committer time (unix seconds).
+fn committed_at(path: &Path, commit: &str) -> Option<u64> {
+    let o = crate::git::run(path, &["log", "-1", "--format=%ct", commit]).ok()?;
+    o.stdout.trim().parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    // land's tests: the pure parts everywhere, the landing itself against real
+    // temporary jj repos (skipped where jj isn't installed, as vcs's are).
+
+    use super::*;
+    use crate::vcs::fixture::{colocated, jj_in};
+    use std::process::{Command, Stdio};
+
+    fn git_in(dir: &Path, args: &[&str]) -> String {
+        let o = Command::new("git")
+            .current_dir(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    }
+
+    fn jj_read(dir: &Path, args: &[&str]) -> String {
+        let o = Command::new("jj")
+            .current_dir(dir)
+            .args(["--ignore-working-copy", "--no-pager", "--color=never"])
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "jj {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    }
+
+    /// The commit a revset names.
+    fn id(dir: &Path, rev: &str) -> String {
+        jj_read(dir, &["log", "--no-graph", "-r", rev, "-T", "commit_id"])
+    }
+
+    fn desc(dir: &Path, rev: &str) -> String {
+        jj_read(dir, &["log", "--no-graph", "-r", rev, "-T", "description"])
+    }
+
+    /// How many non-empty changes `from..to` holds.
+    fn count(dir: &Path, from: &str, to: &str) -> usize {
+        jj_read(dir, &["log", "--no-graph", "-r", &format!("{from}..{to} ~ empty()"), "-T", r#"change_id ++ "\n""#])
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .count()
+    }
+
+    /// A colocated repo with `main` on its first change and the workspace dirs
+    /// excluded, as kit adopts one. None (skip) without jj.
+    fn repo(name: &str) -> Option<PathBuf> {
+        let d = colocated(name)?;
+        jj_in(&d, &["bookmark", "create", "main", "-r", "@-"]);
+        crate::jj::ensure_excludes(&d).unwrap();
+        Some(d)
+    }
+
+    /// A jj workspace `.worktrees/<name>` on `main`.
+    fn workspace(repo: &Path, name: &str) -> Workspace {
+        let dir = repo.join(".worktrees").join(name);
+        std::fs::create_dir_all(repo.join(".worktrees")).unwrap();
+        jj_in(repo, &["workspace", "add", "--colocate", "-r", "main", "--name", name, &dir.to_string_lossy()]);
+        workspace_of(&dir).expect("a workspace")
+    }
+
+    /// A described change in `dir` writing `file`.
+    fn change(dir: &Path, file: &str, text: &str, msg: &str) {
+        std::fs::write(dir.join(file), text).unwrap();
+        jj_in(dir, &["commit", "-m", msg]);
+    }
+
+    fn file_text(ws: &Workspace) -> Option<String> {
+        std::fs::read_to_string(target_file(&ws.root)?).ok()
+    }
+
+    // --- pure ------------------------------------------------------------------------------
+
+    #[test]
+    fn target_files_count_their_first_line_stripped() {
+        assert_eq!(parse_target("feat\n").as_deref(), Some("feat"));
+        assert_eq!(parse_target("  feat/x  \nignored\n").as_deref(), Some("feat/x"));
+        assert_eq!(parse_target("feat"), Some("feat".into()));
+        assert_eq!(parse_target(""), None);
+        assert_eq!(parse_target("   \nmain\n"), None);
+    }
+
+    #[test]
+    fn the_squash_setting_defaults_on() {
+        assert!(manifest_squash(""));
+        assert!(manifest_squash("main = \"dev\"\n"));
+        assert!(manifest_squash("squash = true\n"));
+        assert!(!manifest_squash("squash = false\n"));
+        assert!(!manifest_squash("squash=false # keep every commit\n"));
+        // Only the top level counts.
+        assert!(manifest_squash("[jira]\nsquash = false\n"));
+    }
+
+    #[test]
+    fn kit_merge_args_keep_the_workspace_and_name_the_target() {
+        assert_eq!(kit_merge_args("fix-parser", "feat/x"), vec!["merge", "--keep", "--onto", "feat/x", "fix-parser"]);
+    }
+
+    #[test]
+    fn kit_exit_codes_map_to_outcomes() {
+        let ok = kit_outcome(Some(0), "merged w into main @ 1a2b3c4d\nkept /r/.worktrees/w (--keep)\n", "").unwrap();
+        assert_eq!((ok.0, ok.1.as_deref()), (Outcome::Landed, Some("1a2b3c4d")));
+        assert_eq!(kit_outcome(Some(0), "kit merge: nothing to merge from w\n", "").unwrap().0, Outcome::Nothing);
+        assert_eq!(kit_outcome(Some(0), "kit merge: w's changes are already in main\n", "").unwrap().0, Outcome::Nothing);
+        let conflict = "kit merge: rebasing w onto feat left conflicts, recorded in these changes in /r/.worktrees/w:\n  \
+                        kxryzmorabcd fix: the parser: a.txt, src/b c.rs\n  \
+                        lmnopqrstuvw (no description): x.txt\nFix each, oldest first: …\n";
+        let (o, _, changes) = kit_outcome(Some(1), "", conflict).unwrap();
+        assert_eq!(o, Outcome::Conflict);
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[0].change, "kxryzmorabcd");
+        assert_eq!(changes[0].subject, "fix: the parser");
+        assert_eq!(changes[0].paths, vec!["a.txt", "src/b c.rs"]);
+        assert_eq!(changes[1].paths, vec!["x.txt"]);
+        let busy = "kit merge: another kit merge has been landing w for over 60s; rerun when it is done\n";
+        assert_eq!(kit_outcome(Some(1), "", busy).unwrap().0, Outcome::Busy);
+        assert!(kit_outcome(Some(1), "", "kit merge: jj squash: boom\n").unwrap_err().contains("boom"));
+        let missing = "kit merge: w's land target nope is not a local bookmark in r (kit never creates one)\n";
+        assert_eq!(kit_outcome(Some(2), "", missing).unwrap().0, Outcome::MissingBookmark);
+        assert_eq!(kit_outcome(Some(2), "", "kit merge: w has no worktree\n").unwrap().0, Outcome::Nothing);
+        assert!(kit_outcome(Some(2), "", "kit merge: --onto 'a b' is not a bookmark name\n").is_err());
+        assert!(kit_outcome(None, "", "").is_err());
+        assert!(kit_outcome(Some(3), "", "x").is_err());
+    }
+
+    #[test]
+    fn kit_hooks_are_found_quoted_or_not() {
+        assert!(is_kit_hook("'/opt/homebrew/bin/python3' '/Users/h/code/term.hut/kit/bin/kit' hook stop"));
+        assert!(is_kit_hook("kit hook stop"));
+        assert!(is_kit_hook("\"/x/kit\" hook guard"));
+        assert!(!is_kit_hook("curl … /claude-code/stop"));
+        assert!(!is_kit_hook("toolkit hooks"));
+        let with = serde_json::json!({ "hooks": { "Stop": [
+            { "hooks": [{ "type": "command", "command": "curl x" }] },
+            { "hooks": [{ "type": "command", "command": "'/p/python3' '/k/bin/kit' hook stop" }] },
+        ] } });
+        assert!(settings_have_kit_hooks(&with));
+        let without = serde_json::json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "curl x" }] }] } });
+        assert!(!settings_have_kit_hooks(&without));
+        assert!(!settings_have_kit_hooks(&serde_json::json!({})));
+    }
+
+    #[test]
+    fn kit_hooks_are_known_from_the_install_record_else_from_settings() {
+        let home = crate::vcs::fixture::scratch("kit-hooks-home");
+        let write = |rel: &str, text: &str| {
+            let f = home.join(rel);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, text).unwrap();
+        };
+        let hooked = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"'/p/python3' '/k/bin/kit' hook stop"}]}]}}"#;
+        let plain = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"curl x"}]}]}}"#;
+        // Nothing installed at all.
+        assert!(!kit_hooks_installed(&home));
+        // No install record: settings.json decides.
+        write(".claude/settings.json", plain);
+        assert!(!kit_hooks_installed(&home));
+        write(".claude/settings.json", hooked);
+        assert!(kit_hooks_installed(&home));
+        // An install record decides whatever settings.json says.
+        write(".config/devkit/installed.json", r#"{"profiles":["python"]}"#);
+        assert!(!kit_hooks_installed(&home), "a record without generic/ops: no hooks");
+        write(".claude/settings.json", plain);
+        write(".config/devkit/installed.json", r#"{"profiles":["generic"]}"#);
+        assert!(kit_hooks_installed(&home));
+        write(".config/devkit/installed.json", r#"{"profiles":["ops"],"items":{}}"#);
+        assert!(kit_hooks_installed(&home), "ops implies generic");
+        write(".config/devkit/installed.json", r#"{"items":{}}"#);
+        assert!(!kit_hooks_installed(&home));
+        // A record that isn't JSON counts as missing: back to settings.json.
+        write(".config/devkit/installed.json", "not json");
+        write(".claude/settings.json", hooked);
+        assert!(kit_hooks_installed(&home));
+        assert!(profiles_have_kit_hooks(&serde_json::json!({ "profiles": ["python", "ops"] })));
+        assert!(!profiles_have_kit_hooks(&serde_json::json!({ "profiles": "generic" })));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn kit_list_rows_are_found_by_path() {
+        let d = crate::vcs::fixture::scratch("kit-list");
+        let listing = serde_json::json!({ "worktrees": [
+            { "path": "/elsewhere", "target": "main", "ahead": 3, "state": "ahead", "dirty": { "conflicted": false } },
+            { "path": d.to_string_lossy(), "target": "feat", "ahead": 0, "state": "empty", "dirty": { "conflicted": false } },
+        ] });
+        assert_eq!(kit_list_row(&listing, &d), Some(("feat".into(), 0, false)));
+        let conflicted = serde_json::json!({ "worktrees": [
+            { "path": d.to_string_lossy(), "target": "main", "ahead": 1, "state": "would_conflict", "dirty": {} },
+        ] });
+        assert_eq!(kit_list_row(&conflicted, &d), Some(("main".into(), 1, true)));
+        assert_eq!(kit_list_row(&serde_json::json!({}), &d), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn only_a_dir_in_worktrees_counts() {
+        assert!(in_worktrees_dir(Path::new("/r/.worktrees/w")));
+        assert!(!in_worktrees_dir(Path::new("/r/.claude/worktrees/w")));
+        assert!(!in_worktrees_dir(Path::new("/r")));
+    }
+
+    // --- real repos ------------------------------------------------------------------------
+
+    #[test]
+    fn the_target_file_is_written_and_read_and_defaults_to_the_integration_branch() {
+        let Some(r) = repo("land-file") else { return };
+        let ws = workspace(&r, "w");
+        assert_eq!(ws.name, "w");
+        assert!(workspace_of(&r).is_none(), "the main checkout isn't a landing workspace");
+        // The file lives in the workspace's own git dir.
+        let f = target_file(&ws.root).unwrap();
+        assert!(f.ends_with("worktrees/w/devkit/land-target"), "{}", f.display());
+        assert_eq!(target_of(&ws.root), ("main".to_string(), false));
+        jj_in(&r, &["bookmark", "create", "feat", "-r", "main"]);
+        let got = set_target(&ws.root, "feat").unwrap();
+        assert_eq!((got.target.as_str(), got.pinned, got.missing), ("feat", true, false));
+        assert_eq!(got.bookmarks, vec!["feat", "main"]);
+        assert_eq!(got.integration, "main");
+        assert_eq!(file_text(&ws).as_deref(), Some("feat\n"));
+        // kit's own file, hand-written: whitespace and later lines don't count.
+        std::fs::write(&f, "  main \nfeat\n").unwrap();
+        assert_eq!(target_of(&ws.root), ("main".to_string(), true));
+        // A bookmark that doesn't exist is refused and nothing is written.
+        assert!(set_target(&ws.root, "nope").is_err());
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "  main \nfeat\n");
+        // A missing target reads as missing.
+        std::fs::write(&f, "gone\n").unwrap();
+        assert!(info(&ws.root).unwrap().missing);
+        let _ = std::fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn landing_onto_main_squashes_moves_main_and_carries_the_main_checkout() {
+        let Some(r) = repo("land-main") else { return };
+        // The main checkout is on main, as kit keeps it.
+        git_in(&r, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        let ws = workspace(&r, "w");
+        let old = id(&r, "main");
+        change(&ws.root, "b.txt", "b\n", "feat: b");
+        change(&ws.root, "c.txt", "c\n", "feat: c");
+        std::fs::write(ws.root.join("d.txt"), "d\n").unwrap(); // uncommitted, lands too
+        let rep = land_native(&ws, "main", Some(true)).unwrap();
+        assert_eq!(rep.outcome, Outcome::Landed, "{rep:?}");
+        assert_eq!(rep.via, Via::Native);
+        let new = id(&r, "main");
+        assert_eq!(rep.commit.as_deref(), Some(new.as_str()));
+        assert_ne!(new, old);
+        // One squashed change, its first subject first.
+        assert_eq!(id(&r, "main-"), old);
+        let d = desc(&r, "main");
+        assert!(d.starts_with("feat: b\n\n- feat: b\n- feat: c\n- w: uncommitted work"), "{d}");
+        // The workspace sits on an empty change on top; the file names main.
+        assert_eq!(id(&ws.root, "@-"), new);
+        assert_eq!(file_text(&ws).as_deref(), Some("main\n"));
+        // The main checkout followed, and HEAD is main again.
+        assert_eq!(id(&r, "default@-"), new);
+        assert!(r.join("b.txt").is_file());
+        assert_eq!(git_in(&r, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+        // Again: nothing to merge.
+        assert_eq!(land_native(&ws, "main", Some(true)).unwrap().outcome, Outcome::Nothing);
+        assert!(ws.root.is_dir(), "the workspace stays");
+        let _ = std::fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn landing_onto_a_feature_bookmark_leaves_main_and_the_main_checkout_alone() {
+        let Some(r) = repo("land-feat") else { return };
+        git_in(&r, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        // feat starts where main is: the main checkout's HEAD names main, not feat.
+        jj_in(&r, &["bookmark", "create", "feat", "-r", "main"]);
+        let ws = workspace(&r, "w");
+        let main = id(&r, "main");
+        let default = id(&r, "default@");
+        change(&ws.root, "b.txt", "b\n", "feat: b");
+        let rep = land_native(&ws, "feat", None).unwrap();
+        assert_eq!(rep.outcome, Outcome::Landed, "{rep:?}");
+        assert_eq!(id(&r, "feat"), id(&ws.root, "@-"));
+        assert_eq!(desc(&r, "feat"), "feat: b");
+        assert_eq!(id(&r, "main"), main);
+        assert_eq!(id(&r, "default@"), default, "the main checkout didn't move");
+        assert!(!r.join("b.txt").exists());
+        assert_eq!(git_in(&r, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+        assert_eq!(file_text(&ws).as_deref(), Some("feat\n"));
+        // land() with no target reads the file.
+        change(&ws.root, "c.txt", "c\n", "feat: c");
+        let rep = land(&ws.root, None);
+        // Through kit when it's installed here, else natively: feat either way.
+        let rep = rep.unwrap();
+        assert_eq!((rep.outcome, rep.target.as_str()), (Outcome::Landed, "feat"), "{rep:?}");
+        assert_eq!(id(&r, "main"), main);
+        let _ = std::fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn the_main_checkout_moves_only_when_it_sat_on_the_target_and_head_allows() {
+        let Some(r) = repo("land-head") else { return };
+        // HEAD names another branch at the same commit: main moves alone.
+        jj_in(&r, &["bookmark", "create", "other", "-r", "main"]);
+        git_in(&r, &["symbolic-ref", "HEAD", "refs/heads/other"]);
+        let ws = workspace(&r, "w");
+        let default = id(&r, "default@");
+        change(&ws.root, "b.txt", "b\n", "feat: b");
+        assert_eq!(land_native(&ws, "main", Some(true)).unwrap().outcome, Outcome::Landed);
+        assert_eq!(id(&r, "default@"), default);
+        assert_eq!(git_in(&r, &["symbolic-ref", "HEAD"]), "refs/heads/other");
+        // A detached HEAD (no branch; jj's own) with default@- on main: carried
+        // along and reattached to main.
+        let r2 = repo("land-head-2").unwrap();
+        let ws2 = workspace(&r2, "w");
+        assert!(Command::new("git").current_dir(&r2).args(["symbolic-ref", "-q", "HEAD"]).status().unwrap().code() != Some(0));
+        change(&ws2.root, "b.txt", "b\n", "feat: b");
+        assert_eq!(land_native(&ws2, "main", Some(true)).unwrap().outcome, Outcome::Landed);
+        assert_eq!(id(&r2, "default@-"), id(&r2, "main"));
+        assert_eq!(git_in(&r2, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+        let _ = std::fs::remove_dir_all(&r);
+        let _ = std::fs::remove_dir_all(&r2);
+    }
+
+    #[test]
+    fn squash_off_keeps_every_change() {
+        let Some(r) = repo("land-nosquash") else { return };
+        std::fs::write(r.join(".devkit.toml"), "squash = false\n").unwrap();
+        let ws = workspace(&r, "w");
+        let old = id(&r, "main");
+        change(&ws.root, "b.txt", "b\n", "feat: b");
+        change(&ws.root, "c.txt", "c\n", "feat: c");
+        // None: the repo's setting.
+        assert_eq!(land_native(&ws, "main", None).unwrap().outcome, Outcome::Landed);
+        assert_eq!(count(&r, &old, "main"), 2);
+        assert_eq!(desc(&r, "main"), "feat: c");
+        assert_eq!(desc(&r, "main-"), "feat: b");
+        // The same stack with squash on is one change.
+        let Some(r2) = repo("land-squash") else { return };
+        let ws2 = workspace(&r2, "w");
+        let old2 = id(&r2, "main");
+        change(&ws2.root, "b.txt", "b\n", "feat: b");
+        change(&ws2.root, "c.txt", "c\n", "feat: c");
+        assert_eq!(land_native(&ws2, "main", None).unwrap().outcome, Outcome::Landed);
+        assert_eq!(count(&r2, &old2, "main"), 1);
+        let _ = std::fs::remove_dir_all(&r);
+        let _ = std::fs::remove_dir_all(&r2);
+    }
+
+    #[test]
+    fn a_conflict_is_reported_and_the_bookmark_stays() {
+        let Some(r) = repo("land-conflict") else { return };
+        let ws = workspace(&r, "w");
+        // main moves on, editing a.txt…
+        jj_in(&r, &["new", "main", "-m", "main: a"]);
+        std::fs::write(r.join("a.txt"), "main's a\n").unwrap();
+        jj_in(&r, &["bookmark", "set", "main", "-r", "@"]);
+        jj_in(&r, &["new"]);
+        let main = id(&r, "main");
+        // …and the workspace edits it too.
+        change(&ws.root, "a.txt", "workspace's a\n", "ws: a");
+        let rep = land_native(&ws, "main", Some(true)).unwrap();
+        assert_eq!(rep.outcome, Outcome::Conflict, "{rep:?}");
+        assert_eq!(rep.changes.len(), 1);
+        assert_eq!(rep.changes[0].subject, "ws: a");
+        assert_eq!(rep.changes[0].paths, vec!["a.txt"]);
+        assert_eq!(id(&r, "main"), main, "main didn't move");
+        let _ = std::fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn a_missing_bookmark_is_refused_and_nothing_changes() {
+        let Some(r) = repo("land-missing") else { return };
+        let ws = workspace(&r, "w");
+        change(&ws.root, "b.txt", "b\n", "feat: b");
+        let before = (id(&ws.root, "@"), id(&r, "main"), jj_read(&r, &["bookmark", "list"]));
+        let rep = land_native(&ws, "nope", Some(true)).unwrap();
+        assert_eq!(rep.outcome, Outcome::MissingBookmark);
+        assert!(rep.detail.unwrap().contains("nope is not a local bookmark"));
+        assert_eq!((id(&ws.root, "@"), id(&r, "main"), jj_read(&r, &["bookmark", "list"])), before);
+        assert_eq!(file_text(&ws), None, "no target file written");
+        let _ = std::fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn two_concurrent_lands_land_once() {
+        let Some(r) = repo("land-race") else { return };
+        let ws = workspace(&r, "w");
+        let old = id(&r, "main");
+        change(&ws.root, "b.txt", "b\n", "feat: b");
+        change(&ws.root, "c.txt", "c\n", "feat: c");
+        let (a, b) = (ws.clone(), ws.clone());
+        let ta = std::thread::spawn(move || land_native(&a, "main", Some(true)).unwrap().outcome);
+        let tb = std::thread::spawn(move || land_native(&b, "main", Some(true)).unwrap().outcome);
+        let mut got = vec![ta.join().unwrap(), tb.join().unwrap()];
+        got.sort_by_key(|o| format!("{o:?}"));
+        assert_eq!(got, vec![Outcome::Landed, Outcome::Nothing]);
+        assert_eq!(count(&r, &old, "main"), 1, "squashed once, not twice");
+        let _ = std::fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn the_lock_is_exclusive_between_descriptors() {
+        let Some(r) = repo("land-lock") else { return };
+        let ws = workspace(&r, "w");
+        let held = acquire(&ws.root, Duration::ZERO).unwrap().expect("free");
+        assert!(acquire(&ws.root, Duration::from_millis(300)).unwrap().is_none(), "held elsewhere");
+        drop(held);
+        assert!(acquire(&ws.root, Duration::ZERO).unwrap().is_some());
+        assert!(git_dir(&ws.root).unwrap().join("devkit/land.lock").is_file());
+        let _ = std::fs::remove_dir_all(&r);
+    }
+
+    /// kit's own `kit merge --onto` (the vendored kit/bin/kit, run by Homebrew's
+    /// python) and the native land, on two identical repos: the same tree on
+    /// the same bookmark, the same description and the same target file.
+    #[test]
+    fn kit_and_the_native_land_agree() {
+        let python = Path::new("/opt/homebrew/bin/python3");
+        let kit = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../kit/bin/kit");
+        if !python.is_file() || !kit.is_file() {
+            eprintln!("no python3 or kit; skipped");
+            return;
+        }
+        let kit = std::fs::canonicalize(kit).unwrap();
+        let build = |name: &str| -> Option<(PathBuf, Workspace)> {
+            let r = repo(name)?;
+            jj_in(&r, &["bookmark", "create", "feat", "-r", "main"]);
+            let ws = workspace(&r, "w");
+            change(&ws.root, "b.txt", "b\n", "feat: b");
+            change(&ws.root, "c.txt", "c\n", "feat: c");
+            Some((r, ws))
+        };
+        let Some((rk, wk)) = build("land-kit") else { return };
+        let (rn, wn) = build("land-native").unwrap();
+        let k = land_with_kit(&wk, "feat", python, &[&kit.to_string_lossy()]).unwrap();
+        let n = land_native(&wn, "feat", None).unwrap();
+        assert_eq!((k.outcome, n.outcome), (Outcome::Landed, Outcome::Landed), "{k:?}\n{n:?}");
+        assert_eq!(k.via, Via::Kit);
+        let tree = |r: &Path| git_in(r, &["rev-parse", "refs/heads/feat^{tree}"]);
+        assert_eq!(tree(&rk), tree(&rn));
+        assert_eq!(desc(&rk, "feat"), desc(&rn, "feat"));
+        assert_eq!(id(&rk, "feat"), id(&wk.root, "@-"));
+        assert_eq!(id(&rn, "feat"), id(&wn.root, "@-"));
+        assert_eq!(count(&rk, "main", "feat"), count(&rn, "main", "feat"));
+        assert_eq!(file_text(&wk), file_text(&wn));
+        assert_eq!(file_text(&wn).as_deref(), Some("feat\n"));
+        assert!(wk.root.is_dir(), "--keep kept kit's workspace");
+        // A missing bookmark: kit's exit 2, the same outcome.
+        let km = land_with_kit(&wk, "nope", python, &[&kit.to_string_lossy()]).unwrap();
+        assert_eq!(km.outcome, Outcome::MissingBookmark);
+        let _ = std::fs::remove_dir_all(&rk);
+        let _ = std::fs::remove_dir_all(&rn);
+    }
+}

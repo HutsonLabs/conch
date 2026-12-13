@@ -275,6 +275,12 @@ static COMMAND_CAPS: &[CommandCap] = &[
     mutation("git_reset", On(Git)),
     // jj's answer to reset (`jj undo`), in a jj workspace only.
     mutation("git_undo", On(Git)),
+    // Landing a jj workspace (`.worktrees/<name>`) on the bookmark its
+    // breadcrumb picks (hut_core::land): what it lands on, choosing that,
+    // and the land itself (by hand, or as its agent goes idle).
+    read("jj_land_info", On(Git)),
+    mutation("jj_land_target_set", On(Git)),
+    mutation("jj_land", On(Git)),
     read("git_branches", On(Git)),
     mutation("git_checkout", On(Git)),
     mutation("git_branch_create", On(Git)),
