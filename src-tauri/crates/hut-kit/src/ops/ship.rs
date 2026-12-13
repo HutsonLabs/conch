@@ -1,9 +1,1237 @@
-//! (not dispatched): what release and deploy share; a helper, not a command.
+//! What `kit release` and `kit deploy` share: the version, the release step,
+//! the [[device]] deploys. A helper, not a command (release.rs and deploy.rs
+//! are the commands).
 //!
-//! Python: kit/bin/ship.py (shared by release, deploy).
+//! Python: kit/bin/ship.py. kit itself (`kit push`, `kit spaces ...`) runs as
+//! a subprocess, `$KIT_BIN` when set (the tests' fake), else this binary.
 
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use super::hosts_lookup as hosts;
+use super::pyjson::{loads, Json};
+use super::spaces::py_repr;
+use super::util::{
+    code_of, err, git, git_out, integration, kit_command, load_manifest, load_toml, notify,
+    root_of, run_capture, sh, text, toplevel, TempDir,
+};
 use crate::Outcome;
+
+pub const SRC: &str = include_str!("../../../../../kit/bin/ship.py");
+const OK: &str = "✓";
+const BAD: &str = "✗";
+
+/// The swap script, from ship.py (`SWAP = r'''...'''`): one copy while both exist.
+fn swap_script() -> &'static str {
+    let start = SRC
+        .find("SWAP = r'''")
+        .map_or(0, |i| i + "SWAP = r'''".len());
+    let len = SRC[start..].find("'''").unwrap_or(0);
+    &SRC[start..start + len]
+}
 
 pub fn run(_cmd: &str, _args: &[String]) -> Outcome {
     Outcome::Unported
+}
+
+pub fn say(msg: &str) {
+    super::util::out(&format!("kit: {msg}"));
+}
+
+pub fn last_line(t: &str) -> String {
+    t.lines()
+        .map(str::trim)
+        .rfind(|l| !l.is_empty())
+        .map(|l| l.chars().take(160).collect())
+        .unwrap_or_default()
+}
+
+/// shlex.quote.
+pub fn shquote(s: &str) -> String {
+    if s.is_empty() {
+        return "''".into();
+    }
+    if s.chars()
+        .all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c))
+    {
+        return s.to_string();
+    }
+    format!("'{}'", s.replace('\'', "'\"'\"'"))
+}
+
+fn json_repr(v: &Json) -> String {
+    match v {
+        Json::Str(s) => py_repr(s),
+        other => other.py_str(),
+    }
+}
+
+// ---------- the version ----------
+
+fn dig(data: &Json, path: &str) -> Option<Json> {
+    let mut d = data;
+    for k in path.split('.') {
+        d = d.get(k)?;
+    }
+    matches!(
+        d,
+        Json::Str(_) | Json::Int(_) | Json::Float(_) | Json::Bool(_)
+    )
+    .then(|| d.clone())
+}
+
+fn read_file_key(top: &Path, spec: &str) -> Result<Option<String>, String> {
+    let (rel, path) = spec.split_once(':').unwrap_or((spec, ""));
+    let p = top.join(rel);
+    if !p.is_file() {
+        return Ok(None);
+    }
+    let data = if rel.ends_with(".toml") {
+        load_toml(&p)?.unwrap_or(Json::Null)
+    } else if rel.ends_with(".json") {
+        loads(&std::fs::read_to_string(&p).map_err(|e| e.to_string())?)?
+    } else {
+        return Err(format!(
+            "version = {}: FILE:key needs a .toml or .json file",
+            py_repr(spec)
+        ));
+    };
+    Ok(dig(&data, path).map(|v| v.py_str()))
+}
+
+fn read_value(top: &Path, cfg: &Json, name: &str) -> Result<Option<String>, String> {
+    for v in cfg.at("value").arr() {
+        if v.at("name").str() == Some(name) {
+            let src = v.at("source");
+            let re = regex::Regex::new(&src.at("pattern").py_str()).map_err(|e| e.to_string())?;
+            let file = top.join(src.at("file").py_str());
+            let t = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
+            return Ok(re
+                .captures(&t)
+                .and_then(|c| c.get(1))
+                .map(|m| m.as_str().to_string()));
+        }
+    }
+    Ok(None)
+}
+
+fn nonempty(s: String) -> Option<String> {
+    (!s.is_empty()).then_some(s)
+}
+
+/// The version being released, from spec or the usual places; Err is ValueError's text.
+pub fn read_version(top: &Path, cfg: &Json, spec: Option<&str>) -> Result<Option<String>, String> {
+    if let Some(spec) = spec.filter(|s| !s.is_empty()) {
+        if let Some(cmd) = spec.strip_prefix("sh:") {
+            let mut c = Command::new("/bin/sh");
+            c.arg("-c").arg(cmd).current_dir(top);
+            return Ok(match run_capture(c, None, None) {
+                Ok(Some(o)) if o.status.success() => nonempty(text(&o.stdout).trim().to_string()),
+                _ => None,
+            });
+        }
+        if spec.contains(':') {
+            return read_file_key(top, spec);
+        }
+        if cfg
+            .at("value")
+            .arr()
+            .iter()
+            .any(|v| v.at("name").str() == Some(spec))
+        {
+            return read_value(top, cfg, spec);
+        }
+        let p = top.join(spec);
+        if p.is_file() {
+            return Ok(nonempty(read_text(&p).trim().to_string()));
+        }
+        return Err(format!(
+            "version = {}: not FILE:key, a [[value]], a file or sh:COMMAND",
+            py_repr(spec)
+        ));
+    }
+    for s in [
+        "Cargo.toml:workspace.package.version",
+        "Cargo.toml:package.version",
+        "package.json:version",
+    ] {
+        if let Some(v) = read_file_key(top, s)?.filter(|v| !v.is_empty()) {
+            return Ok(Some(v));
+        }
+    }
+    if let Some(v) = read_value(top, cfg, "version")?.filter(|v| !v.is_empty()) {
+        return Ok(Some(v));
+    }
+    let p = top.join("VERSION");
+    Ok(if p.is_file() {
+        nonempty(read_text(&p).trim().to_string())
+    } else {
+        None
+    })
+}
+
+fn read_text(p: &Path) -> String {
+    let b = std::fs::read(p).unwrap_or_default();
+    String::from_utf8_lossy(&b)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+}
+
+// ---------- what to run ----------
+
+/// [release] filled in with defaults, autodetected without one.
+#[derive(Debug, Clone)]
+pub enum Release {
+    Skill(PathBuf),
+    Step {
+        run: String,
+        version: Option<String>,
+        spaces: bool,
+        devices: Vec<Json>,
+        tag: String,
+        wait: Json,
+        source: String,
+    },
+}
+
+pub fn release_config(top: &Path, cfg: &Json) -> Result<Option<Release>, String> {
+    let spaces_default = top.join(".workflows").join("release.yml").is_file();
+    let (rel, source) = match cfg.get("release") {
+        Some(r) => (r.clone(), ".devkit.toml [release]".to_string()),
+        None => {
+            let skill = top
+                .join(".claude")
+                .join("skills")
+                .join("release")
+                .join("SKILL.md");
+            if skill.is_file() {
+                return Ok(Some(Release::Skill(skill)));
+            }
+            let spaces_sh = top.join("scripts").join("spaces.sh");
+            if top.join("scripts").join("release.sh").is_file() {
+                (
+                    Json::obj().with("run", "scripts/release.sh {version}"),
+                    "found scripts/release.sh".to_string(),
+                )
+            } else if spaces_sh.is_file()
+                && regex::Regex::new(r"(?m)^\s*release\)")
+                    .unwrap()
+                    .is_match(&read_text(&spaces_sh))
+            {
+                (
+                    Json::obj().with("run", "scripts/spaces.sh release"),
+                    "found scripts/spaces.sh release".to_string(),
+                )
+            } else {
+                return Ok(None);
+            }
+        }
+    };
+    if !rel.at("run").truthy() {
+        return Err("[release] needs run = \"<the repo's release command>\"".into());
+    }
+    Ok(Some(Release::Step {
+        run: rel.at("run").py_str(),
+        version: rel
+            .get("version")
+            .filter(|v| !v.is_null())
+            .map(Json::py_str),
+        spaces: rel.get("spaces").map_or(spaces_default, Json::truthy),
+        devices: rel.at("devices").arr().to_vec(),
+        tag: rel.get("tag").map_or("v{version}".into(), Json::py_str),
+        wait: rel.at("wait").clone(),
+        source,
+    }))
+}
+
+/// Release-looking scripts, as hints when nothing is configured.
+pub fn candidates(top: &Path) -> Vec<String> {
+    let mut found = std::collections::BTreeSet::new();
+    fn visible(p: &Path) -> bool {
+        !p.file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+    }
+    fn walk(top: &Path, dir: &Path, depth: usize, found: &mut std::collections::BTreeSet<String>) {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            if !visible(&p) {
+                continue;
+            }
+            let n = p.file_name().unwrap().to_string_lossy().into_owned();
+            if n.contains("release") && n.ends_with(".sh") {
+                found.insert(p.strip_prefix(top).unwrap().to_string_lossy().into_owned());
+            }
+            if depth < 2 && p.is_dir() {
+                walk(top, &p, depth + 1, found);
+            }
+        }
+    }
+    walk(top, top, 0, &mut found);
+    found
+        .into_iter()
+        .filter(|f| !f.starts_with(".worktrees") && !f.starts_with("node_modules"))
+        .collect()
+}
+
+pub fn fill(cmd: &str, version: Option<&str>) -> String {
+    cmd.replace(
+        "{version}",
+        &version
+            .filter(|v| !v.is_empty())
+            .map(shquote)
+            .unwrap_or_default(),
+    )
+    .trim_end()
+    .to_string()
+}
+
+// ---------- devices ----------
+
+/// [[device]] by name (later ones replace earlier, keeping the first's place).
+pub fn devices(cfg: &Json) -> Json {
+    let mut out = Json::obj();
+    for d in cfg.at("device").arr() {
+        if d.at("name").truthy() {
+            out.set(&d.at("name").py_str(), d.clone());
+        }
+    }
+    out
+}
+
+fn kind_of(d: &Json) -> Json {
+    if d.at("kind").truthy() {
+        d.at("kind").clone()
+    } else if d.at("run").truthy() {
+        Json::from("run")
+    } else {
+        Json::Null
+    }
+}
+
+fn find_app(top: &Path, d: &Json) -> Option<PathBuf> {
+    let app = d.at("app").py_str();
+    let pattern = if Path::new(&app).is_absolute() {
+        app.clone()
+    } else {
+        top.join(&app).to_string_lossy().into_owned()
+    };
+    if pattern.contains(['*', '?', '[']) {
+        let opts = glob::MatchOptions {
+            require_literal_leading_dot: true,
+            ..Default::default()
+        };
+        let mut hits: Vec<(std::time::SystemTime, PathBuf)> = glob::glob_with(&pattern, opts)
+            .ok()?
+            .flatten()
+            .filter_map(|p| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p)))
+            .collect();
+        hits.sort_by_key(|h| h.0);
+        return hits.pop().map(|h| h.1);
+    }
+    Path::new(&pattern)
+        .exists()
+        .then(|| PathBuf::from(&pattern))
+}
+
+fn mac_dest(d: &Json) -> String {
+    if d.at("dest").truthy() {
+        return d.at("dest").py_str();
+    }
+    let app = d.get("app").map_or("App.app".to_string(), Json::py_str);
+    let name = Path::new(&app)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    format!("/Applications/{name}")
+}
+
+fn relaunch(d: &Json) -> bool {
+    d.get("relaunch").is_none_or(Json::truthy)
+}
+
+pub fn describe(d: &Json) -> String {
+    let k = kind_of(d);
+    let pre = if d.at("build").truthy() {
+        format!("{}; then ", d.at("build").py_str())
+    } else {
+        String::new()
+    };
+    match k.str() {
+        Some("run") => pre + &d.at("run").py_str(),
+        Some("mac-app") => format!(
+            "{pre}copy {} to {}:{}{}",
+            d.at("app").py_str(),
+            d.get("host").map_or("local".to_string(), Json::py_str),
+            mac_dest(d),
+            if relaunch(d) { " and reopen it" } else { "" }
+        ),
+        Some("ios" | "tvos") => format!(
+            "{pre}devicectl install {} on {}{}",
+            d.at("app").py_str(),
+            json_repr(d.at("device")),
+            if d.at("bundle_id").truthy() {
+                format!(", launch {}", d.at("bundle_id").py_str())
+            } else {
+                String::new()
+            }
+        ),
+        _ => format!("unknown kind {}", json_repr(&k)),
+    }
+}
+
+fn capture(argv: &[String]) -> (i32, String, String) {
+    let mut c = Command::new(&argv[0]);
+    c.args(&argv[1..]);
+    match run_capture(c, None, None) {
+        Ok(Some(o)) => (code_of(o.status), text(&o.stdout), text(&o.stderr)),
+        Ok(None) => (1, String::new(), String::new()),
+        Err(e) => (127, String::new(), e.to_string()),
+    }
+}
+
+fn deploy_mac_app(top: &Path, d: &Json) -> (bool, String) {
+    let Some(app) = find_app(top, d) else {
+        return (
+            false,
+            format!(
+                "no app at {} (build it, or set build =)",
+                d.at("app").py_str()
+            ),
+        );
+    };
+    let dest = mac_dest(d);
+    let rl = if relaunch(d) { "1" } else { "0" };
+    let host = d.get("host").map_or("local".to_string(), Json::py_str);
+    let swap = swap_script().to_string();
+    let all = hosts::load_hosts();
+    let (rc, stdout, stderr, where_) = if hosts::is_local(&host, &all) {
+        let (rc, o, e) = capture(&[
+            "/bin/sh".into(),
+            "-c".into(),
+            swap,
+            "kit-deploy".into(),
+            app.to_string_lossy().into_owned(),
+            dest.clone(),
+            rl.into(),
+        ]);
+        (rc, o, e, "local".to_string())
+    } else {
+        let (tgt, entry) = match hosts::resolve(&host, &all) {
+            Ok(x) => x,
+            Err(msg) => return (false, msg),
+        };
+        let where_ = format!("{} {tgt}", entry.name);
+        let Ok(tmp) = TempDir::new("kit-deploy-") else {
+            return (false, "no temporary directory".into());
+        };
+        let z = tmp.0.join("app.zip");
+        let (rc, _, e) = capture(&[
+            "ditto".into(),
+            "-c".into(),
+            "-k".into(),
+            "--keepParent".into(),
+            app.to_string_lossy().into_owned(),
+            z.to_string_lossy().into_owned(),
+        ]);
+        if rc != 0 {
+            let w = last_line(&e);
+            return (
+                false,
+                format!(
+                    "ditto -c: {}",
+                    if w.is_empty() { rc.to_string() } else { w }
+                ),
+            );
+        }
+        let remote = format!("/tmp/kit-deploy-{}.zip", uuid12());
+        let mut argv: Vec<String> = vec!["scp".into(), "-q".into()];
+        argv.extend(hosts::SSH_OPTS.iter().map(|s| s.to_string()));
+        if entry.port != 22 {
+            argv.extend(["-P".to_string(), entry.port.to_string()]);
+        }
+        argv.extend([z.to_string_lossy().into_owned(), format!("{tgt}:{remote}")]);
+        let (rc, _, e) = capture(&argv);
+        if rc != 0 {
+            let w = last_line(&e);
+            return (
+                false,
+                format!(
+                    "scp to {tgt}: {}",
+                    if w.is_empty() { rc.to_string() } else { w }
+                ),
+            );
+        }
+        drop(tmp);
+        let remote_cmd = ["/bin/sh", "-c", &swap, "kit-deploy", &remote, &dest, rl]
+            .iter()
+            .map(|a| shquote(a))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let (rc, o, e) = capture(&hosts::ssh_argv(&entry, &tgt, &[remote_cmd]));
+        (rc, o, e, where_)
+    };
+    for line in stdout.lines() {
+        if !line.trim().is_empty() {
+            super::util::out(&format!("    {}", line.trim()));
+        }
+    }
+    if rc != 0 {
+        let w = last_line(&stderr);
+        return (
+            false,
+            format!(
+                "swap on {where_}: {}",
+                if w.is_empty() {
+                    format!("exit {rc}")
+                } else {
+                    w
+                }
+            ),
+        );
+    }
+    (true, format!("{where_}:{dest}"))
+}
+
+/// uuid4().hex[:12]: 12 random hex digits.
+fn uuid12() -> String {
+    let mut b = [0u8; 6];
+    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+        let _ = std::io::Read::read_exact(&mut f, &mut b);
+    }
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn deploy_device_app(top: &Path, d: &Json) -> (bool, String) {
+    let Some(app) = find_app(top, d) else {
+        return (
+            false,
+            format!(
+                "no app at {} (build it, or set build =)",
+                d.at("app").py_str()
+            ),
+        );
+    };
+    if !d.at("device").truthy() {
+        return (false, "no device = (a devicectl name or identifier)".into());
+    }
+    let dev = d.at("device").py_str();
+    let (rc, o, e) = capture(&[
+        "xcrun".into(),
+        "devicectl".into(),
+        "device".into(),
+        "install".into(),
+        "app".into(),
+        "--device".into(),
+        dev.clone(),
+        app.to_string_lossy().into_owned(),
+    ]);
+    if rc != 0 {
+        let mut why = last_line(&e);
+        if why.is_empty() {
+            why = last_line(&o);
+        }
+        if why.is_empty() {
+            why = format!("exit {rc}");
+        }
+        return (
+            false,
+            format!(
+                "install on {}: {why} (paired devices: xcrun devicectl list devices)",
+                py_repr(&dev)
+            ),
+        );
+    }
+    if d.at("bundle_id").truthy() && d.get("launch").is_none_or(Json::truthy) {
+        let (rc, _, e) = capture(&[
+            "xcrun".into(),
+            "devicectl".into(),
+            "device".into(),
+            "process".into(),
+            "launch".into(),
+            "--device".into(),
+            dev.clone(),
+            "--terminate-existing".into(),
+            d.at("bundle_id").py_str(),
+        ]);
+        if rc != 0 {
+            let w = last_line(&e);
+            return (
+                false,
+                format!(
+                    "installed, but launch failed: {}",
+                    if w.is_empty() { rc.to_string() } else { w }
+                ),
+            );
+        }
+    }
+    (true, dev)
+}
+
+/// (ok, detail) for one [[device]].
+pub fn deploy_one(top: &Path, d: &Json) -> (bool, String) {
+    let k = kind_of(d);
+    let ks = k.str().unwrap_or("");
+    if !["run", "mac-app", "ios", "tvos"].contains(&ks) || !matches!(k, Json::Str(_)) {
+        return (
+            false,
+            format!("unknown kind {} (run, mac-app, ios, tvos)", json_repr(&k)),
+        );
+    }
+    if d.at("build").truthy() {
+        let rc = sh(&d.at("build").py_str(), top, &[]);
+        if rc != 0 {
+            return (false, format!("build exit {rc}"));
+        }
+    }
+    match ks {
+        "run" => {
+            let rc = sh(&d.at("run").py_str(), top, &[]);
+            (
+                rc == 0,
+                if rc != 0 {
+                    format!("exit {rc}")
+                } else {
+                    String::new()
+                },
+            )
+        }
+        "mac-app" => deploy_mac_app(top, d),
+        _ => deploy_device_app(top, d),
+    }
+}
+
+pub type Step = (String, bool, String);
+
+pub fn deploy_all(top: &Path, cfg: &Json, names: &[Json], results: &mut Vec<Step>) {
+    let known = devices(cfg);
+    for n in names {
+        let name = n.py_str();
+        let Some(d) = known.get(&name).filter(|_| matches!(n, Json::Str(_))) else {
+            results.push((
+                name.clone(),
+                false,
+                format!("no [[device]] named {} in .devkit.toml", json_repr(n)),
+            ));
+            say(&format!("deploy {name} {BAD} (no such [[device]])"));
+            continue;
+        };
+        say(&format!("deploy {name}: {}", describe(d)));
+        let (ok, detail) = deploy_one(top, d);
+        say(&format!(
+            "deploy {name} {}{}",
+            if ok { OK } else { BAD },
+            if detail.is_empty() {
+                String::new()
+            } else {
+                format!(" ({detail})")
+            }
+        ));
+        results.push((name, ok, detail));
+    }
+}
+
+pub fn summary(results: &[Step]) -> String {
+    results
+        .iter()
+        .map(|(n, ok, why)| {
+            format!(
+                "{n} {}{}",
+                if *ok { OK } else { BAD },
+                if *ok || why.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({why})")
+                }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+// ---------- commands ----------
+
+/// argparse for `kit deploy` / `kit release`: (flags set, --version, positionals);
+/// None where argparse would print an error or help.
+fn parse(
+    argv: &[String],
+    flags: &[&str],
+    with_version: bool,
+    positionals: bool,
+) -> Option<(Vec<String>, Option<String>, Vec<String>)> {
+    let (mut set, mut version, mut pos) = (Vec::new(), None, Vec::new());
+    let mut chunks = 0;
+    let mut last_pos = false;
+    let mut i = 0;
+    while i < argv.len() {
+        let t = &argv[i];
+        if t.starts_with('-') && t != "-" {
+            last_pos = false;
+            let (name, inline) = match t.split_once('=') {
+                Some((n, v)) if n.starts_with("--") => (n, Some(v.to_string())),
+                _ => (t.as_str(), None),
+            };
+            if flags.contains(&name) && inline.is_none() {
+                set.push(name.to_string());
+            } else if with_version && name == "--version" {
+                version = Some(match inline {
+                    Some(v) => v,
+                    None => {
+                        let v = argv.get(i + 1)?;
+                        if v.starts_with('-') && v != "-" {
+                            return None;
+                        }
+                        i += 1;
+                        v.clone()
+                    }
+                });
+            } else {
+                return None;
+            }
+        } else {
+            if !positionals {
+                return None;
+            }
+            if !last_pos {
+                chunks += 1;
+            }
+            last_pos = true;
+            pos.push(t.clone());
+        }
+        i += 1;
+    }
+    // nargs="*" takes one run of positionals; a second run is "unrecognized arguments"
+    (chunks <= 1).then_some((set, version, pos))
+}
+
+pub fn cmd_deploy(argv: &[String]) -> Outcome {
+    let Some((flags, _, targets)) = parse(argv, &["--dry-run"], false, true) else {
+        return Outcome::Unported;
+    };
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let Some(top) = toplevel(&cwd) else {
+        err("kit deploy: not in a git checkout");
+        return Outcome::Exit(2);
+    };
+    let cfg = match load_manifest(&top) {
+        Ok(c) => c.unwrap_or_else(Json::obj),
+        Err(e) => {
+            err(&format!("kit deploy: {e}"));
+            return Outcome::Exit(1);
+        }
+    };
+    let known = devices(&cfg);
+    let rel_devices = cfg.at("release").at("devices");
+    let names: Vec<Json> = if !targets.is_empty() {
+        targets.iter().map(Json::from).collect()
+    } else if rel_devices.truthy() {
+        rel_devices.arr().to_vec()
+    } else {
+        match &known {
+            Json::Obj(kv) => kv.iter().map(|(k, _)| Json::from(k.as_str())).collect(),
+            _ => Vec::new(),
+        }
+    };
+    if names.is_empty() {
+        err("kit deploy: no [[device]] in .devkit.toml (see `kit deploy --help` or bin/ship.py)");
+        return Outcome::Exit(2);
+    }
+    if flags.iter().any(|f| f == "--dry-run") {
+        for n in &names {
+            let d = known.get(&n.py_str()).filter(|_| matches!(n, Json::Str(_)));
+            super::util::out(&format!(
+                "deploy {}: {}",
+                n.py_str(),
+                d.map_or("no such [[device]]".to_string(), describe)
+            ));
+        }
+        return Outcome::Exit(0);
+    }
+    let mut results = Vec::new();
+    deploy_all(&top, &cfg, &names, &mut results);
+    let line = format!("deployed: {}", summary(&results));
+    super::util::out(&line);
+    let bad = results.iter().any(|r| !r.1);
+    notify(
+        &format!("kit deploy{}", if bad { " failed" } else { "" }),
+        &line,
+    );
+    Outcome::Exit(if bad { 1 } else { 0 })
+}
+
+fn refuse(msg: &str) -> Outcome {
+    err(&format!("kit release: {msg}"));
+    Outcome::Exit(1)
+}
+
+fn kit_status(args: &[&str], cwd: &Path, quiet: bool) -> i32 {
+    let mut c = kit_command(args);
+    c.current_dir(cwd);
+    if quiet {
+        return match run_capture(c, None, None) {
+            Ok(Some(o)) => code_of(o.status),
+            _ => 127,
+        };
+    }
+    match c.status() {
+        Ok(s) => code_of(s),
+        Err(_) => 127,
+    }
+}
+
+pub fn cmd_release(argv: &[String]) -> Outcome {
+    let Some((flags, version, _)) = parse(argv, &["--dry-run", "--no-devices"], true, false) else {
+        return Outcome::Unported;
+    };
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let Some(top) = toplevel(&cwd) else {
+        return refuse("not in a git checkout");
+    };
+    let root = match root_of(&top) {
+        Ok(r) => r,
+        Err(e) => return refuse(&e),
+    };
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    if canon(&top) != canon(&root) {
+        return refuse(&format!(
+            "run it from the main checkout ({}), not a worktree: land this work with `kit merge` first, then `cd {} && kit release`",
+            root.display(),
+            root.display()
+        ));
+    }
+    let want = match integration(&root) {
+        Ok(w) => w,
+        Err(e) => return refuse(&e),
+    };
+    let branch = git(&root, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    if branch.as_deref() != Some(want.as_str()) {
+        return refuse(&format!(
+            "{} is on {}, not the integration branch {want}; releases are cut from {want} (`kit merge` your work into it first)",
+            root.display(),
+            branch.unwrap_or_else(|| "None".into())
+        ));
+    }
+    let cfg = match load_manifest(&root) {
+        Ok(c) => c.unwrap_or_else(Json::obj),
+        Err(e) => return refuse(&e),
+    };
+    let rel = match release_config(&root, &cfg) {
+        Ok(r) => r,
+        Err(e) => return refuse(&e),
+    };
+    let Some(rel) = rel else {
+        let c = candidates(&root);
+        let hint = if c.is_empty() {
+            "none".to_string()
+        } else {
+            c.join("; ")
+        };
+        return refuse(&format!(
+            "no release step: add [release] run = \"<command>\" to .devkit.toml (release-looking scripts here: {hint})"
+        ));
+    };
+    let (run_cmd, version_spec, spaces, rel_devices, tag_t, wait, source) = match rel {
+        Release::Skill(p) => {
+            super::util::out(&format!(
+                "kit release: this repo releases with a skill; follow {}",
+                p.display()
+            ));
+            return Outcome::Exit(2);
+        }
+        Release::Step {
+            run,
+            version,
+            spaces,
+            devices,
+            tag,
+            wait,
+            source,
+        } => (run, version, spaces, devices, tag, wait, source),
+    };
+    if let Some(dirty) = git(&root, &["status", "--porcelain"]).filter(|d| !d.is_empty()) {
+        return refuse(&format!(
+            "the tree isn't clean; commit (or `kit merge`) first:\n{dirty}"
+        ));
+    }
+    let mut version = version.filter(|v| !v.is_empty());
+    let run = fill(&run_cmd, version.as_deref());
+    let devs: Vec<Json> = if flags.iter().any(|f| f == "--no-devices") {
+        Vec::new()
+    } else {
+        rel_devices
+    };
+    if flags.iter().any(|f| f == "--dry-run") {
+        let known = devices(&cfg);
+        let o = super::util::out;
+        o(&format!(
+            "kit release plan ({source}, {} on {want}):",
+            root.display()
+        ));
+        o(&format!("  1. kit push ({want} to origin)"));
+        o(&format!(
+            "  2. {run}{}",
+            version
+                .as_ref()
+                .map_or(String::new(), |v| format!("   [KIT_RELEASE_VERSION={v}]"))
+        ));
+        let now = match &version {
+            Some(v) => v.clone(),
+            None => match read_version(&root, &cfg, version_spec.as_deref()) {
+                Ok(v) => v.unwrap_or_default(),
+                Err(e) => format!("? ({e})"),
+            },
+        };
+        let shown = if now.is_empty() { "?".to_string() } else { now };
+        o(&format!(
+            "  3. version: {shown}{}; push {want} and tag {} if only local",
+            if version.is_some() {
+                ""
+            } else {
+                " (read again after step 2)"
+            },
+            tag_t.replace("{version}", &shown)
+        ));
+        let mut n = 4;
+        if spaces {
+            let tag_arg = if tag_t == "v{version}" {
+                String::new()
+            } else {
+                format!(" --tag {}", tag_t.replace("{version}", "V"))
+            };
+            o(&format!(
+                "  {n}. kit spaces release-check V{tag_arg}, then kit spaces latest V{tag_arg}"
+            ));
+            n += 1;
+        }
+        for d in &devs {
+            let dd = known.get(&d.py_str()).filter(|_| matches!(d, Json::Str(_)));
+            o(&format!(
+                "  {n}. deploy {}: {}",
+                d.py_str(),
+                dd.map_or("no such [[device]]".to_string(), describe)
+            ));
+            n += 1;
+        }
+        return Outcome::Exit(0);
+    }
+
+    let mut steps: Vec<Step> = Vec::new();
+    let finish = |steps: &[Step], released: bool, version: &str| -> Outcome {
+        let line = if released {
+            let s = summary(steps);
+            format!(
+                "released {version}: {}",
+                if s.is_empty() { "done".into() } else { s }
+            )
+        } else {
+            format!("release failed: {}", summary(steps))
+        };
+        super::util::out(&line);
+        let bad = steps.iter().any(|s| !s.1);
+        notify(
+            &format!("kit release{}", if bad { " failed" } else { "" }),
+            &line,
+        );
+        Outcome::Exit(if bad { 1 } else { 0 })
+    };
+    let vshow = |v: &Option<String>| v.clone().unwrap_or_else(|| "None".into());
+
+    say(&format!(
+        "release from {} on {want} ({source})",
+        root.display()
+    ));
+    let rc = kit_status(&["push"], &root, false);
+    say(&format!("push {}", if rc == 0 { OK } else { BAD }));
+    if rc != 0 {
+        steps.push(("push".into(), false, format!("kit push exit {rc}")));
+        return finish(&steps, false, &vshow(&version));
+    }
+
+    say(&format!("run: {run}"));
+    let env: Vec<(&str, &str)> = version
+        .as_deref()
+        .map(|v| vec![("KIT_RELEASE_VERSION", v)])
+        .unwrap_or_default();
+    let rc = sh(&run, &root, &env);
+    say(&format!(
+        "run {}{}",
+        if rc == 0 { OK } else { BAD },
+        if rc != 0 {
+            format!(" (exit {rc})")
+        } else {
+            String::new()
+        }
+    ));
+    if rc != 0 {
+        steps.push(("run".into(), false, format!("exit {rc}")));
+        return finish(&steps, false, &vshow(&version));
+    }
+
+    if version.is_none() {
+        match read_version(&root, &cfg, version_spec.as_deref()) {
+            Ok(v) => version = v,
+            Err(e) => {
+                steps.push(("version".into(), false, e));
+                return finish(&steps, false, &vshow(&version));
+            }
+        }
+    }
+    let version = match version {
+        Some(v) => v,
+        None => {
+            if spaces {
+                steps.push((
+                    "version".into(),
+                    false,
+                    "unknown: set [release] version or pass --version".into(),
+                ));
+                return finish(&steps, false, "None");
+            }
+            "?".to_string()
+        }
+    };
+    say(&format!("version {version}"));
+
+    // What the release step made but left local (a release commit, a tag) reaches origin.
+    let rc = kit_status(&["push"], &root, true);
+    if rc != 0 {
+        steps.push((
+            "push".into(),
+            false,
+            format!("kit push exit {rc} after the release step"),
+        ));
+        return finish(&steps, false, &version);
+    }
+    if version != "?" {
+        let tag = tag_t.replace("{version}", &version);
+        if git(
+            &root,
+            &["rev-parse", "-q", "--verify", &format!("refs/tags/{tag}")],
+        )
+        .is_some_and(|s| !s.is_empty())
+        {
+            let remote = git(
+                &root,
+                &["ls-remote", "--tags", "origin", &format!("refs/tags/{tag}")],
+            );
+            if remote.as_deref() == Some("") {
+                let r = git_out(
+                    &root,
+                    &["push", "origin", &format!("refs/tags/{tag}")],
+                    &[],
+                    None,
+                );
+                let ok = r.as_ref().is_some_and(|r| r.status.success());
+                say(&format!("tag {tag} pushed {}", if ok { OK } else { BAD }));
+                if !ok {
+                    steps.push((
+                        "tag".into(),
+                        false,
+                        last_line(&r.map(|r| text(&r.stderr)).unwrap_or_default()),
+                    ));
+                    return finish(&steps, false, &version);
+                }
+            }
+        }
+    }
+
+    let mut green = true;
+    if spaces {
+        let wait_args: Vec<String> = if wait.truthy() {
+            vec!["--wait".into(), wait.py_str()]
+        } else {
+            Vec::new()
+        };
+        let tag_args: Vec<String> = if tag_t == "v{version}" {
+            Vec::new()
+        } else {
+            vec!["--tag".into(), tag_t.replace("{version}", &version)]
+        };
+        say(&format!(
+            "waiting for the Spaces release {version} (kit spaces release-check)"
+        ));
+        let mut a: Vec<&str> = vec!["spaces", "release-check", &version];
+        a.extend(wait_args.iter().map(String::as_str));
+        a.extend(tag_args.iter().map(String::as_str));
+        let rc = kit_status(&a, &root, false);
+        steps.push(("spaces".into(), rc == 0, format!("release-check exit {rc}")));
+        say(&format!("spaces {}", if rc == 0 { OK } else { BAD }));
+        green = rc == 0;
+        if green {
+            let mut a: Vec<&str> = vec!["spaces", "latest", &version];
+            a.extend(tag_args.iter().map(String::as_str));
+            let rc = kit_status(&a, &root, false);
+            steps.push(("latest".into(), rc == 0, format!("exit {rc}")));
+            say(&format!("latest {}", if rc == 0 { OK } else { BAD }));
+        }
+    }
+    if !devs.is_empty() {
+        if green {
+            deploy_all(&root, &cfg, &devs, &mut steps);
+        } else {
+            steps.extend(
+                devs.iter()
+                    .map(|d| (d.py_str(), false, "skipped: release not green".to_string())),
+            );
+        }
+    }
+    finish(&steps, true, &version)
+}
+
+/// ship.py:main for `kit release` and `kit deploy`.
+pub fn main(cmd: &str, rest: &[String]) -> Outcome {
+    if rest
+        .first()
+        .is_some_and(|x| ["-h", "--help", "help"].contains(&x.as_str()))
+    {
+        super::util::out(super::util::doc(SRC));
+        return Outcome::Exit(0);
+    }
+    match cmd {
+        "release" => cmd_release(rest),
+        _ => cmd_deploy(rest),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp() -> TempDir {
+        TempDir::new("kit-ship-test-").unwrap()
+    }
+
+    fn write(p: &Path, s: &str) {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, s).unwrap();
+    }
+
+    #[test]
+    fn release_script_then_spaces_script() {
+        let t = tmp();
+        let top = &t.0;
+        assert!(release_config(top, &Json::obj()).unwrap().is_none());
+        write(
+            &top.join("scripts/spaces.sh"),
+            "case \"$1\" in\n  release) x ;;\nesac\n",
+        );
+        let Some(Release::Step { run, spaces, .. }) = release_config(top, &Json::obj()).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!((run.as_str(), spaces), ("scripts/spaces.sh release", false));
+        write(&top.join(".workflows/release.yml"), "on: push\n");
+        let Some(Release::Step { spaces, .. }) = release_config(top, &Json::obj()).unwrap() else {
+            panic!()
+        };
+        assert!(spaces);
+        write(&top.join("scripts/release.sh"), "");
+        let Some(Release::Step { run, .. }) = release_config(top, &Json::obj()).unwrap() else {
+            panic!()
+        };
+        assert_eq!(run, "scripts/release.sh {version}");
+        write(&top.join(".claude/skills/release/SKILL.md"), "# release\n");
+        assert!(matches!(
+            release_config(top, &Json::obj()).unwrap(),
+            Some(Release::Skill(_))
+        ));
+        let bad = Json::obj().with("release", Json::obj());
+        assert!(release_config(top, &bad)
+            .unwrap_err()
+            .contains("needs run ="));
+    }
+
+    #[test]
+    fn version_forms() {
+        let t = tmp();
+        let top = &t.0;
+        write(
+            &top.join("Cargo.toml"),
+            "[workspace.package]\nversion = \"1.0.0\"\n",
+        );
+        write(&top.join("package.json"), "{\"version\": \"2.0.0\"}");
+        write(&top.join("src/VERSION"), "3.0.0\n");
+        write(&top.join("conf.txt"), "APP_VERSION=\"4.0.0\"\n");
+        let cfg = super::super::pyjson::loads(
+            r#"{"value": [{"name": "app", "source": {"file": "conf.txt", "pattern": "APP_VERSION=\"([^\"]+)\""}}]}"#,
+        )
+        .unwrap();
+        let rv = |spec: Option<&str>| read_version(top, &cfg, spec);
+        assert_eq!(rv(None).unwrap().as_deref(), Some("1.0.0"));
+        assert_eq!(
+            rv(Some("package.json:version")).unwrap().as_deref(),
+            Some("2.0.0")
+        );
+        assert_eq!(rv(Some("src/VERSION")).unwrap().as_deref(), Some("3.0.0"));
+        assert_eq!(rv(Some("app")).unwrap().as_deref(), Some("4.0.0"));
+        assert_eq!(rv(Some("sh:echo 5.0.0")).unwrap().as_deref(), Some("5.0.0"));
+        std::fs::remove_file(top.join("Cargo.toml")).unwrap();
+        assert_eq!(rv(None).unwrap().as_deref(), Some("2.0.0"));
+        assert!(rv(Some("nonsense")).is_err());
+        assert!(rv(Some("x.txt:a")).is_ok()); // no such file: None, not an error
+        write(&top.join("x.txt"), "");
+        assert!(rv(Some("x.txt:a"))
+            .unwrap_err()
+            .contains("needs a .toml or .json file"));
+    }
+
+    #[test]
+    fn helpers() {
+        assert_eq!(shquote("1.2.3"), "1.2.3");
+        assert_eq!(shquote("a b'c"), "'a b'\"'\"'c'");
+        assert_eq!(shquote(""), "''");
+        assert_eq!(fill("x {version} ", Some("1 2")), "x '1 2'");
+        assert_eq!(fill("x {version}", None), "x");
+        assert_eq!(last_line("a\n\n  b  \n\n"), "b");
+        let d = super::super::pyjson::loads(r#"{"name": "i", "kind": "ios", "app": "A.app", "device": "iPhone", "bundle_id": "x.y", "build": "make"}"#).unwrap();
+        assert_eq!(
+            describe(&d),
+            "make; then devicectl install A.app on 'iPhone', launch x.y"
+        );
+        let m = super::super::pyjson::loads(
+            r#"{"name": "b", "kind": "mac-app", "app": "build/Bear Beta.app", "relaunch": false}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            describe(&m),
+            "copy build/Bear Beta.app to local:/Applications/Bear Beta.app"
+        );
+        assert_eq!(describe(&Json::obj()), "unknown kind None");
+        assert!(swap_script().starts_with("set -e\n") && swap_script().ends_with("fi\n"));
+        assert_eq!(
+            summary(&[
+                ("a".into(), true, "x".into()),
+                ("b".into(), false, "why".into())
+            ]),
+            "a ✓ b ✗ (why)"
+        );
+    }
+
+    #[test]
+    fn argparse_shapes() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(parse(&v(&["a", "--dry-run", "b"]), &["--dry-run"], false, true).is_none());
+        assert_eq!(
+            parse(&v(&["--dry-run", "a", "b"]), &["--dry-run"], false, true)
+                .unwrap()
+                .2,
+            v(&["a", "b"])
+        );
+        assert_eq!(
+            parse(
+                &v(&["--version=2", "--no-devices"]),
+                &["--dry-run", "--no-devices"],
+                true,
+                false
+            )
+            .unwrap()
+            .1
+            .as_deref(),
+            Some("2")
+        );
+        assert!(parse(&v(&["--dry"]), &["--dry-run"], true, false).is_none());
+        assert!(parse(&v(&["x"]), &["--dry-run"], true, false).is_none());
+    }
 }

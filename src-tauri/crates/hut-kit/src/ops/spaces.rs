@@ -1,9 +1,1969 @@
-//! `kit spaces`: Spaces API.
+//! `kit spaces`: the Spaces (Forgejo) API for this checkout's repo.
 //!
-//! Python: kit/bin/spaces.py:main.
+//! Python: kit/bin/spaces.py:main. Output, JSON and exit codes are the
+//! Python's. `issue verify` (kit land's check, land.py) and arguments argparse
+//! would reject or explain (`-h` in a subcommand, abbreviated options, bad
+//! values) fall through to the Python, which prints argparse's own messages.
 
+use std::cell::RefCell;
+use std::time::{Duration, Instant};
+
+use super::http::{self, Resp};
+use super::pyjson::{dumps, loads_bytes, Json};
+use super::util::{base64, doc, err, now, out, quote, take, urlencode};
 use crate::Outcome;
 
-pub fn run(_cmd: &str, _args: &[String]) -> Outcome {
-    Outcome::Unported
+const SRC: &str = include_str!("../../../../../kit/bin/spaces.py");
+
+const MANIFEST_TYPES: &str = "application/vnd.oci.image.index.v1+json, \
+application/vnd.docker.distribution.manifest.list.v2+json, \
+application/vnd.oci.image.manifest.v1+json, \
+application/vnd.docker.distribution.manifest.v2+json";
+
+/// Why a command failed. Every kind ends the command with `kit spaces: MSG`
+/// and exit 1; release-check retries `Api` and `Conn` until its deadline.
+#[derive(Debug, Clone)]
+pub enum E {
+    /// An HTTP status the call didn't accept (ApiError).
+    Api { status: u16, msg: String },
+    /// No response at all (ConnectionError).
+    Conn(String),
+    /// Anything else (RuntimeError, die()).
+    Other(String),
+}
+
+impl std::fmt::Display for E {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            E::Api { msg, .. } | E::Conn(msg) | E::Other(msg) => f.write_str(msg),
+        }
+    }
+}
+
+pub type R<T> = Result<T, E>;
+
+/// (digest, content-type, body) of a registry manifest.
+type Manifest = (Option<String>, Option<String>, Vec<u8>);
+
+fn api_error(method: &str, url: &str, status: u16, body: &[u8]) -> E {
+    let mut t = String::from_utf8_lossy(body).trim().to_string();
+    if let Ok(j) = super::pyjson::loads(&t) {
+        let m = j.at("message");
+        if m.truthy() {
+            t = m.py_str();
+        }
+    }
+    E::Api {
+        status,
+        msg: format!("{method} {url}: HTTP {status} {}", take(&t, 300)),
+    }
+}
+
+fn parse(body: &[u8]) -> R<Option<Json>> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
+    loads_bytes(body).map(Some).map_err(E::Other)
+}
+
+/// Python's `repr(str)`.
+pub fn py_repr(s: &str) -> String {
+    let q = if s.contains('\'') && !s.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut o = String::new();
+    o.push(q);
+    for c in s.chars() {
+        match c {
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            c if c == q => {
+                o.push('\\');
+                o.push(c)
+            }
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                o.push_str(&format!("\\x{:02x}", c as u32))
+            }
+            c => o.push(c),
+        }
+    }
+    o.push(q);
+    o
+}
+
+// ---------- the client ----------
+
+pub struct Spaces {
+    pub base: String,
+    pub repo: String,
+    tok: String,
+    user: RefCell<Option<String>>,
+    packages: RefCell<Option<Vec<String>>>,
+}
+
+impl Spaces {
+    pub fn new(base: &str, repo: &str, tok: String) -> Spaces {
+        Spaces {
+            base: base.trim_end_matches('/').to_string(),
+            repo: repo.to_string(),
+            tok,
+            user: RefCell::new(None),
+            packages: RefCell::new(None),
+        }
+    }
+
+    /// urlparse(base).netloc.
+    pub fn host(&self) -> String {
+        let rest = self
+            .base
+            .split_once("://")
+            .map_or(self.base.as_str(), |(_, r)| r);
+        rest.split(['/', '?', '#']).next().unwrap_or("").to_string()
+    }
+
+    pub fn url(&self, path: &str) -> String {
+        if path.starts_with("http://") || path.starts_with("https://") {
+            return path.to_string();
+        }
+        let p = path.strip_prefix("/api/v1").unwrap_or(path);
+        format!("{}/api/v1/{}", self.base, p.trim_start_matches('/'))
+    }
+
+    /// (status, headers, body); Err(Api) unless the status is in `ok` (None: any).
+    pub fn raw(
+        &self,
+        method: &str,
+        path: &str,
+        data: Option<Vec<u8>>,
+        ok: Option<&[u16]>,
+    ) -> R<Resp> {
+        let mut headers = vec![
+            ("Authorization", format!("token {}", self.tok)),
+            ("Accept", "application/json".to_string()),
+        ];
+        if data.is_some() {
+            headers.push(("Content-Type", "application/json".to_string()));
+        }
+        let url = self.url(path);
+        let r = http::http(method, &url, &headers, data.as_deref(), 60).map_err(E::Conn)?;
+        if let Some(ok) = ok {
+            if !ok.contains(&r.status) {
+                return Err(api_error(
+                    method,
+                    &url.replace(&self.base, ""),
+                    r.status,
+                    &r.body,
+                ));
+            }
+        }
+        Ok(r)
+    }
+
+    pub fn call(&self, method: &str, path: &str, data: Option<&Json>) -> R<Json> {
+        let body = data.map(|d| dumps(d, None, true).into_bytes());
+        let r = self.raw(method, path, body, Some(&[200, 201, 202, 204]))?;
+        Ok(parse(&r.body)?.unwrap_or(Json::Null))
+    }
+
+    pub fn get(&self, path: &str, missing_ok: bool) -> R<Option<Json>> {
+        let r = self.raw("GET", path, None, None)?;
+        if r.status == 404 && missing_ok {
+            return Ok(None);
+        }
+        if r.status != 200 {
+            return Err(api_error("GET", path, r.status, &r.body));
+        }
+        parse(&r.body)
+    }
+
+    /// Every item of a list endpoint, page by page.
+    pub fn paged(&self, path: &str, cap: usize) -> R<Vec<Json>> {
+        let limit = 50;
+        let sep = if path.contains('?') { "&" } else { "?" };
+        let mut items = Vec::new();
+        let mut page = 1;
+        while items.len() < cap {
+            let got = self.get(&format!("{path}{sep}limit={limit}&page={page}"), false)?;
+            let batch: Vec<Json> = match got {
+                Some(Json::Arr(v)) => v,
+                Some(Json::Obj(kv)) => kv
+                    .into_iter()
+                    .find_map(|(_, v)| if let Json::Arr(a) = v { Some(a) } else { None })
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            let n = batch.len();
+            items.extend(batch);
+            if n < limit {
+                break;
+            }
+            page += 1;
+        }
+        Ok(items)
+    }
+
+    pub fn r(&self, path: &str) -> String {
+        format!("/repos/{}{}", self.repo, path)
+    }
+
+    fn user(&self) -> R<String> {
+        if let Some(u) = self.user.borrow().as_ref() {
+            return Ok(u.clone());
+        }
+        let u = self
+            .get("/user", false)?
+            .unwrap_or(Json::Null)
+            .at("login")
+            .py_str();
+        *self.user.borrow_mut() = Some(u.clone());
+        Ok(u)
+    }
+
+    pub fn milestone_id(&self, m: &str) -> R<i64> {
+        if !m.is_empty() && m.bytes().all(|c| c.is_ascii_digit()) {
+            if let Ok(n) = m.parse() {
+                return Ok(n);
+            }
+        }
+        let found = self.paged(&self.r("/milestones?state=all"), 2000)?;
+        for ms in &found {
+            if ms.at("title").str() == Some(m) {
+                return Ok(ms.at("id").int().unwrap_or(0));
+            }
+        }
+        let short: Vec<i64> = found
+            .iter()
+            .filter(|ms| ms.at("title").py_str().split_whitespace().next() == Some(m))
+            .map(|ms| ms.at("id").int().unwrap_or(0))
+            .collect();
+        if short.len() == 1 {
+            return Ok(short[0]);
+        }
+        Err(E::Other(format!(
+            "no milestone {} in {}{}",
+            py_repr(m),
+            self.repo,
+            if short.is_empty() { "" } else { " (ambiguous)" }
+        )))
+    }
+
+    pub fn label_ids(&self, names: &[String]) -> R<Vec<Json>> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut have: Vec<(String, Json)> = Vec::new();
+        for l in self.paged(&self.r("/labels"), 2000)? {
+            let n = l.at("name").py_str();
+            have.retain(|(k, _)| *k != n);
+            have.push((n, l.at("id").clone()));
+        }
+        let owner = self.repo.split('/').next().unwrap_or("");
+        match self.paged(&format!("/orgs/{owner}/labels"), 2000) {
+            Ok(org) => {
+                for l in org {
+                    let n = l.at("name").py_str();
+                    if !have.iter().any(|(k, _)| *k == n) {
+                        have.push((n, l.at("id").clone()));
+                    }
+                }
+            }
+            Err(E::Api { .. }) => {} // a user, not an org
+            Err(e) => return Err(e),
+        }
+        let missing: Vec<&String> = names
+            .iter()
+            .filter(|n| !have.iter().any(|(k, _)| k == *n))
+            .collect();
+        if !missing.is_empty() {
+            let mut known: Vec<&String> = have.iter().map(|(k, _)| k).collect();
+            known.sort();
+            let known = known
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(E::Other(format!(
+                "no label {} in {} (have: {})",
+                missing
+                    .iter()
+                    .map(|m| py_repr(m))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                self.repo,
+                if known.is_empty() {
+                    "none".into()
+                } else {
+                    known
+                }
+            )));
+        }
+        Ok(names
+            .iter()
+            .map(|n| have.iter().find(|(k, _)| k == n).unwrap().1.clone())
+            .collect())
+    }
+
+    /// Recent Actions runs, newest first, in one shape.
+    pub fn runs(&self, limit: usize) -> R<Vec<Json>> {
+        let or = |a: &Json, b: &Json| if a.truthy() { a.clone() } else { b.clone() };
+        match self.get(&self.r(&format!("/actions/runs?limit={limit}")), false) {
+            Ok(data) => {
+                let data = data.unwrap_or(Json::Null);
+                let mut out = Vec::new();
+                for r in data.at("workflow_runs").arr() {
+                    let g = |k: &str| r.at(k).clone();
+                    let s = |a: &str, b: &str| or(r.at(a), &or(r.at(b), &Json::from("")));
+                    out.push(
+                        Json::obj()
+                            .with("id", g("id"))
+                            .with("number", or(r.at("index_in_repo"), r.at("run_number")))
+                            .with(
+                                "workflow",
+                                or(r.at("workflow_id"), &or(r.at("path"), r.at("name"))),
+                            )
+                            .with("ref", s("prettyref", "head_branch"))
+                            .with("event", s("trigger_event", "event"))
+                            .with("status", s("conclusion", "status"))
+                            .with("title", s("title", "display_title"))
+                            .with("created", or(r.at("created"), r.at("created_at")))
+                            .with("started", or(r.at("started"), r.at("run_started_at")))
+                            .with("stopped", or(r.at("stopped"), r.at("completed_at")))
+                            .with("url", or(r.at("html_url"), r.at("url"))),
+                    );
+                }
+                out.truncate(limit);
+                return Ok(out);
+            }
+            Err(E::Api { status: 404, .. }) => {}
+            Err(e) => return Err(e),
+        }
+        // Older Forgejo/Gitea: only per-job "tasks"; fold the jobs of one run together.
+        let data = self
+            .get(
+                &self.r(&format!("/actions/tasks?limit={}", (limit * 4).min(50))),
+                false,
+            )?
+            .unwrap_or(Json::Null);
+        let mut by_run: Vec<(Json, Json, Vec<String>)> = Vec::new();
+        for t in data.at("workflow_runs").arr() {
+            let key = or(t.at("url"), t.at("run_number"));
+            let i = match by_run.iter().position(|(k, _, _)| *k == key) {
+                Some(i) => i,
+                None => {
+                    let s = |k: &str| or(t.at(k), &Json::from(""));
+                    let r = Json::obj()
+                        .with("id", t.at("run_number").clone())
+                        .with("number", t.at("run_number").clone())
+                        .with("workflow", t.at("workflow_id").clone())
+                        .with("ref", s("head_branch"))
+                        .with("event", s("event"))
+                        .with("title", s("display_title"))
+                        .with("created", t.at("created_at").clone())
+                        .with("started", t.at("run_started_at").clone())
+                        .with("stopped", t.at("updated_at").clone())
+                        .with("url", t.at("url").clone());
+                    by_run.push((key, r, Vec::new()));
+                    by_run.len() - 1
+                }
+            };
+            by_run[i]
+                .2
+                .push(or(t.at("status"), &Json::from("")).py_str());
+        }
+        let mut out = Vec::new();
+        for (_, mut r, st) in by_run {
+            let status = ["failure", "cancelled"]
+                .iter()
+                .find(|s| st.iter().any(|x| x == *s))
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| {
+                    if st.iter().all(|s| s == "success") {
+                        "success".into()
+                    } else {
+                        st.iter()
+                            .find(|s| *s != "success")
+                            .cloned()
+                            .unwrap_or_default()
+                    }
+                });
+            r.set("status", status);
+            out.push(r);
+        }
+        out.truncate(limit);
+        Ok(out)
+    }
+
+    pub fn release(&self, version: &str, tag: Option<&str>) -> R<Option<Json>> {
+        for t in tags_for(version, tag) {
+            if let Some(rel) =
+                self.get(&self.r(&format!("/releases/tags/{}", quote(&t, "/"))), true)?
+            {
+                if rel.truthy() {
+                    return Ok(Some(rel));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Names of the container packages linked to this repo.
+    pub fn packages(&self) -> R<Vec<String>> {
+        if let Some(p) = self.packages.borrow().as_ref() {
+            return Ok(p.clone());
+        }
+        let p = self.find_packages()?;
+        *self.packages.borrow_mut() = Some(p.clone());
+        Ok(p)
+    }
+
+    fn find_packages(&self) -> R<Vec<String>> {
+        let (owner, name) = self.repo.split_once('/').unwrap_or((&self.repo, ""));
+        let items = match self.paged(
+            &format!(
+                "/packages/{owner}?type=container&q={}",
+                quote(&name.to_lowercase(), "/")
+            ),
+            200,
+        ) {
+            Ok(i) => i,
+            Err(E::Api { .. }) => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let mut found: Vec<String> = Vec::new();
+        for p in items {
+            let linked = p
+                .at("repository")
+                .at("full_name")
+                .str()
+                .unwrap_or("")
+                .to_lowercase();
+            let n = p.at("name").py_str();
+            if linked == self.repo.to_lowercase() && !found.contains(&n) {
+                found.push(n);
+            }
+        }
+        Ok(found)
+    }
+
+    pub fn image(&self, package: &str) -> String {
+        format!(
+            "{}/{}",
+            self.repo.split('/').next().unwrap_or("").to_lowercase(),
+            package.to_lowercase()
+        )
+    }
+
+    fn registry_token(&self, image: &str, scope: &str) -> R<String> {
+        let r = http::http("GET", &format!("{}/v2/", self.base), &[], None, 60).map_err(E::Conn)?;
+        let auth = r.header("www-authenticate").unwrap_or("");
+        let grab = |k: &str| {
+            regex::Regex::new(&format!(r#"{k}="([^"]+)""#))
+                .unwrap()
+                .captures(auth)
+                .map(|c| c[1].to_string())
+        };
+        let realm = grab("realm").unwrap_or_else(|| format!("{}/v2/token", self.base));
+        let service = grab("service").unwrap_or_else(|| "container_registry".into());
+        let basic = base64(format!("{}:{}", self.user()?, self.tok).as_bytes());
+        let q = urlencode(&[
+            ("service", &service),
+            ("scope", &format!("repository:{image}:{scope}")),
+        ]);
+        let r = http::http(
+            "GET",
+            &format!("{realm}?{q}"),
+            &[("Authorization", format!("Basic {basic}"))],
+            None,
+            60,
+        )
+        .map_err(E::Conn)?;
+        if r.status != 200 {
+            return Err(api_error("GET", "/v2/token", r.status, &r.body));
+        }
+        let data = parse(&r.body)?.unwrap_or(Json::Null);
+        let t = data.at("token");
+        Ok(if t.truthy() {
+            t.py_str()
+        } else {
+            data.at("access_token").py_str()
+        })
+    }
+
+    /// (digest, content-type, body) of image:tag; None if there's no such tag.
+    fn manifest(&self, image: &str, tag: &str, rt: &str, method: &str) -> R<Option<Manifest>> {
+        let r = http::http(
+            method,
+            &format!("{}/v2/{image}/manifests/{tag}", self.base),
+            &[
+                ("Authorization", format!("Bearer {rt}")),
+                ("Accept", MANIFEST_TYPES.to_string()),
+            ],
+            None,
+            60,
+        )
+        .map_err(E::Conn)?;
+        if r.status == 404 {
+            return Ok(None);
+        }
+        if r.status != 200 {
+            return Err(api_error(
+                method,
+                &format!("/v2/{image}/manifests/{tag}"),
+                r.status,
+                &r.body,
+            ));
+        }
+        Ok(Some((
+            r.header("docker-content-digest").map(str::to_string),
+            r.header("content-type").map(str::to_string),
+            r.body,
+        )))
+    }
+
+    /// (VERSION's digest, latest's digest).
+    fn digests(&self, package: &str, version: &str) -> R<(Option<String>, Option<String>)> {
+        let image = self.image(package);
+        let rt = self.registry_token(&image, "pull")?;
+        let mut want = None;
+        for tag in image_tags(version) {
+            want = self.manifest(&image, &tag, &rt, "HEAD")?.and_then(|m| m.0);
+            if want.is_some() {
+                break;
+            }
+        }
+        let got = self
+            .manifest(&image, "latest", &rt, "HEAD")?
+            .and_then(|m| m.0);
+        Ok((want, got))
+    }
+
+    fn retag_latest(&self, package: &str, version: &str) -> R<String> {
+        let image = self.image(package);
+        let rt = self.registry_token(&image, "pull,push")?;
+        let mut found = None;
+        for tag in image_tags(version) {
+            if let Some((Some(d), ctype, body)) = self.manifest(&image, &tag, &rt, "GET")? {
+                found = Some((d, ctype, body));
+                break;
+            }
+        }
+        let Some((digest, ctype, body)) = found else {
+            return Err(E::Other(format!(
+                "the registry has no {}/{image}:{version}",
+                self.host()
+            )));
+        };
+        let mut hs = vec![("Authorization", format!("Bearer {rt}"))];
+        // Python sends Content-Type: None as the string "None"; a manifest always has one.
+        hs.push(("Content-Type", ctype.unwrap_or_else(|| "None".into())));
+        let r = http::http(
+            "PUT",
+            &format!("{}/v2/{image}/manifests/latest", self.base),
+            &hs,
+            Some(&body),
+            60,
+        )
+        .map_err(E::Conn)?;
+        if ![200, 201, 202].contains(&r.status) {
+            return Err(api_error(
+                "PUT",
+                &format!("/v2/{image}/manifests/latest"),
+                r.status,
+                &r.body,
+            ));
+        }
+        Ok(digest)
+    }
+}
+
+pub fn bare(version: &str) -> &str {
+    match version.strip_prefix('v') {
+        Some(rest) if rest.starts_with(|c: char| c.is_ascii_digit()) => rest,
+        _ => version,
+    }
+}
+
+/// The git tags VERSION may be on: [TAG] if given, else vV, V.
+pub fn tags_for(version: &str, tag: Option<&str>) -> Vec<String> {
+    if let Some(t) = tag.filter(|t| !t.is_empty()) {
+        return vec![t.to_string()];
+    }
+    let v = bare(version);
+    vec![format!("v{v}"), v.to_string()]
+}
+
+/// The registry tags VERSION's image may have: V, then vV.
+pub fn image_tags(version: &str) -> Vec<String> {
+    let v = bare(version);
+    vec![v.to_string(), format!("v{v}")]
+}
+
+/// (host, "Owner/repo") from a git remote URL; host keeps an http(s) port, drops an ssh one.
+pub fn parse_remote(url: &str) -> (Option<String>, Option<String>) {
+    let url = url.trim();
+    let mut m: Option<(String, String)> = None;
+    if url.starts_with("ssh://") {
+        let re = regex::Regex::new(r"^(?:ssh://)?(?:[^@/]+@)?([^/:]+)(?::\d+)?/(.+?)(?:\.git)?/?$")
+            .unwrap();
+        m = re
+            .captures(url)
+            .map(|c| (c[1].to_string(), c[2].to_string()));
+    }
+    if m.is_none() {
+        let re = regex::Regex::new(r"^https?://(?:[^@/]+@)?([^/]+)/(.+?)(?:\.git)?/?$").unwrap();
+        m = re
+            .captures(url)
+            .map(|c| (c[1].to_string(), c[2].to_string()));
+    }
+    if m.is_none() {
+        // scp-like; Python's (?!\d+/) after the colon is checked by hand
+        let re = regex::Regex::new(r"^(?:[^@/]+@)?([^/:]+):(.+?)(?:\.git)?/?$").unwrap();
+        let digits = regex::Regex::new(r"^\d+/").unwrap();
+        m = re.captures(url).and_then(|c| {
+            let after = &url[c.get(2).unwrap().start()..];
+            (!digits.is_match(after)).then(|| (c[1].to_string(), c[2].to_string()))
+        });
+    }
+    let Some((host, path)) = m else {
+        return (None, None);
+    };
+    let path = path.trim_matches('/');
+    let parts: Vec<&str> = path.split('/').collect();
+    let repo = (parts.len() >= 2).then(|| parts[parts.len() - 2..].join("/"));
+    (Some(host), repo)
+}
+
+fn origin() -> Option<String> {
+    let o = std::process::Command::new("git")
+        .args(["remote", "get-url", "origin"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    o.status
+        .success()
+        .then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
+fn env_nonempty(k: &str) -> Option<String> {
+    std::env::var(k).ok().filter(|v| !v.is_empty())
+}
+
+fn token() -> R<String> {
+    let t = std::env::var("SPACES_TOKEN").unwrap_or_default();
+    let t = t.trim();
+    if !t.is_empty() {
+        return Ok(t.to_string());
+    }
+    super::util::secret_get("spaces").map_err(|e| {
+        E::Other(format!(
+            "{e}: store the token with `kit secret set spaces < FILE` (or kit secret import)"
+        ))
+    })
+}
+
+/// The client for the cwd's checkout (`client(a)`): --repo/--host, else
+/// $SPACES_REPO/$SPACES_HOST, else origin; the host defaults to spaces.hutson.cloud.
+pub fn client(repo: Option<&str>, host: Option<&str>) -> R<Spaces> {
+    let (rhost, rrepo) = origin().map(|o| parse_remote(&o)).unwrap_or((None, None));
+    let repo = repo
+        .filter(|r| !r.is_empty())
+        .map(str::to_string)
+        .or_else(|| env_nonempty("SPACES_REPO"))
+        .or(rrepo);
+    let host = host
+        .filter(|h| !h.is_empty())
+        .map(str::to_string)
+        .or_else(|| env_nonempty("SPACES_HOST"))
+        .or(rhost);
+    let Some(repo) = repo else {
+        return Err(E::Other(
+            "no repo: run inside a checkout whose origin is on Spaces, or pass --repo OWNER/NAME"
+                .into(),
+        ));
+    };
+    let host = host.unwrap_or_else(|| "spaces.hutson.cloud".into());
+    let base = if host.contains("://") {
+        host
+    } else {
+        format!("https://{host}")
+    };
+    Ok(Spaces::new(&base, &repo, token()?))
+}
+
+// ---------- formatting ----------
+
+pub fn ago(ts: &Json) -> String {
+    let Some(s) = ts.str().filter(|s| !s.is_empty() && !s.starts_with("0001")) else {
+        return "-".into();
+    };
+    let Some((t, _)) = super::util::iso(s) else {
+        return "-".into();
+    };
+    let s = (now() - t).trunc() as i64;
+    for (unit, n) in [("d", 86400), ("h", 3600), ("m", 60)] {
+        if s >= n {
+            return format!("{}{unit} ago", s / n);
+        }
+    }
+    format!("{}s ago", s.max(0))
+}
+
+pub fn took(a: &Json, b: &Json) -> String {
+    let (Some(a), Some(b)) = (a.str(), b.str()) else {
+        return "-".into();
+    };
+    let (Some((x, _)), Some((y, _))) = (super::util::iso(a), super::util::iso(b)) else {
+        return "-".into();
+    };
+    let s = (y - x).trunc() as i64;
+    if s < 0 || a.starts_with("0001") || b.starts_with("0001") {
+        return "-".into();
+    }
+    if s >= 60 {
+        format!("{}m{:02}s", s / 60, s % 60)
+    } else {
+        format!("{s}s")
+    }
+}
+
+fn dump(obj: &Json) {
+    out(&dumps(obj, Some(2), false));
+}
+
+fn issue_line(i: &Json) -> String {
+    let labels: Vec<String> = i
+        .at("labels")
+        .arr()
+        .iter()
+        .map(|l| l.at("name").py_str())
+        .collect();
+    let labels = labels.join(",");
+    let ms = i.at("milestone").at("title");
+    let mut extra = String::new();
+    if ms.truthy() {
+        extra.push_str(&format!("  [{}]", ms.py_str()));
+    }
+    if !labels.is_empty() {
+        extra.push_str(&format!("  ({labels})"));
+    }
+    format!(
+        "#{:<5} {:<6} {}{extra}",
+        i.at("number").py_str(),
+        i.at("state").py_str(),
+        i.at("title").py_str()
+    )
+}
+
+/// `read_text(src)`: stdin for "-", else the file (universal newlines, as
+/// Path.read_text); Err is die()'s message.
+pub fn read_text(src: &str) -> Result<String, String> {
+    if src == "-" {
+        let mut s = String::new();
+        let mut b = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::stdin(), &mut b).map_err(|e| e.to_string())?;
+        s.push_str(&String::from_utf8_lossy(&b));
+        return Ok(s);
+    }
+    match std::fs::read(src) {
+        Ok(b) => Ok(String::from_utf8_lossy(&b)
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")),
+        Err(e) => {
+            let n = e.raw_os_error().unwrap_or(0);
+            let msg = e.to_string();
+            let msg = msg.split(" (os error").next().unwrap_or(&msg).to_string();
+            Err(format!("[Errno {n}] {msg}: {}", py_repr(src)))
+        }
+    }
+}
+
+// ---------- arguments ----------
+
+/// The parsed command line (argparse's Namespace).
+#[derive(Debug, Default, Clone)]
+pub struct Args {
+    pub cmd: String,
+    pub action: String,
+    pub repo: Option<String>,
+    pub host: Option<String>,
+    pub json: bool,
+    pub milestone: Option<String>,
+    pub state: String,
+    pub label: Vec<String>,
+    pub number: i64,
+    pub title: String,
+    pub body: Option<String>,
+    pub comment: Option<String>,
+    pub text: String,
+    pub description: Option<String>,
+    pub limit: i64,
+    pub version: String,
+    pub wait: i64,
+    pub package: Option<String>,
+    pub tag: Option<String>,
+    pub demote_newer: bool,
+    pub method: String,
+    pub path: String,
+}
+
+/// An option value argparse would take: not another option (a negative number is fine).
+fn value_ok(v: &str) -> bool {
+    !v.starts_with('-')
+        || v == "-"
+        || regex::Regex::new(r"^-\d+$|^-\d*\.\d+$")
+            .unwrap()
+            .is_match(v)
+}
+
+/// argparse, for the shapes spaces.py accepts; None for anything it would
+/// reject or answer with help (the Python then prints its message).
+pub fn parse_args(argv: &[String]) -> Option<Args> {
+    let mut a = Args {
+        state: "open".into(),
+        limit: 15,
+        wait: 2400,
+        ..Default::default()
+    };
+    // (option, takes a value) for each subcommand, besides the common ones
+    let mut i = 0;
+    // the leading common options, then the subcommand (and, for issue/milestone, the action)
+    let mut level_words: Vec<String> = Vec::new();
+    let need_words = |w: &[String]| -> usize {
+        match w.first().map(String::as_str) {
+            Some("issue") | Some("milestone") => 2,
+            _ => 1,
+        }
+    };
+    let mut pos: Vec<String> = Vec::new();
+    while i < argv.len() {
+        let t = &argv[i];
+        let in_sub = level_words.len() >= need_words(&level_words) && !level_words.is_empty();
+        if t.starts_with('-') && t != "-" && !(in_sub && !t.starts_with("--") && value_ok(t)) {
+            let (name, inline) = match t.split_once('=') {
+                Some((n, v)) if n.starts_with("--") => (n.to_string(), Some(v.to_string())),
+                _ => (t.clone(), None),
+            };
+            let takes = match name.as_str() {
+                "--json" => false,
+                "--repo" | "--host" => true,
+                _ if !in_sub => return None,
+                n => match (
+                    level_words[0].as_str(),
+                    level_words.get(1).map(String::as_str),
+                    n,
+                ) {
+                    ("issues", _, "--milestone" | "--state" | "--label") => true,
+                    ("issue", Some("create"), "--milestone" | "--label") => true,
+                    ("issue", Some("close"), "--comment") => true,
+                    ("milestone", Some("create"), "--description") => true,
+                    ("runs", _, "--limit") => true,
+                    ("release-check", _, "--wait" | "--package" | "--tag") => true,
+                    ("latest", _, "--package" | "--tag") => true,
+                    ("latest", _, "--demote-newer") => false,
+                    _ => return None,
+                },
+            };
+            let val = if takes {
+                match inline {
+                    Some(v) => Some(v),
+                    None => {
+                        let v = argv.get(i + 1)?;
+                        if !value_ok(v) {
+                            return None;
+                        }
+                        i += 1;
+                        Some(v.clone())
+                    }
+                }
+            } else {
+                if inline.is_some() {
+                    return None;
+                }
+                None
+            };
+            match (name.as_str(), val) {
+                ("--json", _) => a.json = true,
+                ("--demote-newer", _) => a.demote_newer = true,
+                ("--repo", v) => a.repo = v,
+                ("--host", v) => a.host = v,
+                ("--milestone", v) => a.milestone = v,
+                ("--state", Some(v)) => {
+                    if !["open", "closed", "all"].contains(&v.as_str()) {
+                        return None;
+                    }
+                    a.state = v
+                }
+                ("--label", Some(v)) => a.label.push(v),
+                ("--comment", v) => a.comment = v,
+                ("--description", v) => a.description = v,
+                ("--limit", Some(v)) => a.limit = super::util::py_int(&v)?,
+                ("--wait", Some(v)) => a.wait = super::util::py_int(&v)?,
+                ("--package", v) => a.package = v,
+                ("--tag", v) => a.tag = v,
+                _ => return None,
+            }
+        } else if !in_sub {
+            level_words.push(t.clone());
+            let ok = match level_words.len() {
+                1 => [
+                    "issues",
+                    "issue",
+                    "milestone",
+                    "runs",
+                    "release-check",
+                    "latest",
+                    "api",
+                ]
+                .contains(&t.as_str()),
+                _ => match level_words[0].as_str() {
+                    "issue" => {
+                        ["show", "create", "close", "verify", "comment"].contains(&t.as_str())
+                    }
+                    _ => ["list", "create"].contains(&t.as_str()),
+                },
+            };
+            if !ok {
+                return None;
+            }
+        } else {
+            pos.push(t.clone());
+        }
+        i += 1;
+    }
+    if level_words.is_empty() || level_words.len() < need_words(&level_words) {
+        return None;
+    }
+    a.cmd = level_words[0].clone();
+    a.action = level_words.get(1).cloned().unwrap_or_default();
+    // positionals: (required, optional) names per subcommand
+    let p = |n: usize| pos.get(n).cloned();
+    let count = |req: usize, opt: usize| pos.len() >= req && pos.len() <= req + opt;
+    match (a.cmd.as_str(), a.action.as_str()) {
+        ("issues", _) | ("runs", _) | ("milestone", "list") => {
+            if !count(0, 0) {
+                return None;
+            }
+        }
+        ("issue", "show" | "close" | "verify") => {
+            if !count(1, 0) {
+                return None;
+            }
+            a.number = super::util::py_int(&pos[0])?;
+        }
+        ("issue", "create") => {
+            if !count(1, 1) {
+                return None;
+            }
+            a.title = pos[0].clone();
+            a.body = p(1);
+        }
+        ("issue", "comment") => {
+            if !count(2, 0) {
+                return None;
+            }
+            a.number = super::util::py_int(&pos[0])?;
+            a.text = pos[1].clone();
+        }
+        ("milestone", "create") => {
+            if !count(1, 0) {
+                return None;
+            }
+            a.title = pos[0].clone();
+        }
+        ("release-check" | "latest", _) => {
+            if !count(1, 0) {
+                return None;
+            }
+            a.version = pos[0].clone();
+        }
+        ("api", _) => {
+            if !count(2, 1) {
+                return None;
+            }
+            a.method = pos[0].clone();
+            a.path = pos[1].clone();
+            a.body = p(2);
+        }
+        _ => return None,
+    }
+    Some(a)
+}
+
+// ---------- commands ----------
+
+fn cmd_issues(s: &Spaces, a: &Args) -> R<i32> {
+    let mut q = format!("?state={}&type=issues", a.state);
+    if let Some(m) = a.milestone.as_deref().filter(|m| !m.is_empty()) {
+        q += &format!("&milestones={}", s.milestone_id(m)?);
+    }
+    if let Some(l) = a.label.last().filter(|l| !l.is_empty()) {
+        q += &format!("&labels={}", quote(l, "/"));
+    }
+    let mut items = s.paged(&s.r(&format!("/issues{q}")), 2000)?;
+    if a.json {
+        dump(&Json::Arr(items));
+        return Ok(0);
+    }
+    items.sort_by_key(|i| i.at("number").int().unwrap_or(0));
+    for i in &items {
+        out(&issue_line(i));
+    }
+    if items.is_empty() {
+        out(&format!("no {} issues in {}", a.state, s.repo));
+    }
+    Ok(0)
+}
+
+fn cmd_issue(s: &Spaces, a: &Args) -> R<i32> {
+    let n = a.number;
+    match a.action.as_str() {
+        "show" => {
+            let i = s
+                .get(&s.r(&format!("/issues/{n}")), false)?
+                .unwrap_or(Json::Null);
+            let comments = if i.at("comments").truthy() {
+                s.paged(&s.r(&format!("/issues/{n}/comments")), 2000)?
+            } else {
+                Vec::new()
+            };
+            if a.json {
+                dump(&i.clone().with("comments_list", Json::Arr(comments)));
+                return Ok(0);
+            }
+            out(&issue_line(&i));
+            out(&i.get("html_url").map_or(String::new(), Json::py_str));
+            let body = i.at("body");
+            let body = if body.truthy() {
+                body.py_str()
+            } else {
+                String::new()
+            };
+            if !body.trim().is_empty() {
+                out(&format!("\n{}", body.trim_end()));
+            }
+            for c in &comments {
+                let b = c.at("body");
+                let b = if b.truthy() {
+                    b.py_str()
+                } else {
+                    String::new()
+                };
+                out(&format!(
+                    "\n--- {}, {}\n{}",
+                    c.at("user").at("login").py_str(),
+                    ago(c.at("created_at")),
+                    b.trim_end()
+                ));
+            }
+        }
+        "create" => {
+            let body = match a.body.as_deref().filter(|b| !b.is_empty()) {
+                Some(b) => read_text(b).map_err(E::Other)?,
+                None => String::new(),
+            };
+            for i in s.paged(&s.r("/issues?state=open&type=issues"), 2000)? {
+                if i.at("title").str() == Some(a.title.as_str()) {
+                    if a.json {
+                        dump(&i);
+                    } else {
+                        out(&format!(
+                            "exists: #{} {}",
+                            i.at("number").py_str(),
+                            i.at("html_url").py_str()
+                        ));
+                    }
+                    return Ok(0);
+                }
+            }
+            let mut data = Json::obj()
+                .with("title", a.title.as_str())
+                .with("body", body);
+            if let Some(m) = a.milestone.as_deref().filter(|m| !m.is_empty()) {
+                data.set("milestone", s.milestone_id(m)?);
+            }
+            if !a.label.is_empty() {
+                data.set("labels", Json::Arr(s.label_ids(&a.label)?));
+            }
+            let i = s.call("POST", &s.r("/issues"), Some(&data))?;
+            if a.json {
+                dump(&i);
+            } else {
+                out(&format!(
+                    "#{} {}",
+                    i.at("number").py_str(),
+                    i.at("html_url").py_str()
+                ));
+            }
+        }
+        "close" => {
+            if let Some(c) = a.comment.as_deref().filter(|c| !c.is_empty()) {
+                s.call(
+                    "POST",
+                    &s.r(&format!("/issues/{n}/comments")),
+                    Some(&Json::obj().with("body", c)),
+                )?;
+            }
+            let i = s.call(
+                "PATCH",
+                &s.r(&format!("/issues/{n}")),
+                Some(&Json::obj().with("state", "closed")),
+            )?;
+            if a.json {
+                dump(&i);
+            } else {
+                out(&format!("closed #{n}"));
+            }
+        }
+        "comment" => {
+            let text = if a.text == "-" {
+                read_text("-").map_err(E::Other)?
+            } else {
+                a.text.clone()
+            };
+            let c = s.call(
+                "POST",
+                &s.r(&format!("/issues/{n}/comments")),
+                Some(&Json::obj().with("body", text)),
+            )?;
+            if a.json {
+                dump(&c);
+            } else {
+                out(&format!(
+                    "commented on #{n} {}",
+                    c.get("html_url").map_or(String::new(), Json::py_str)
+                ));
+            }
+        }
+        _ => {}
+    }
+    Ok(0)
+}
+
+fn cmd_milestone(s: &Spaces, a: &Args) -> R<i32> {
+    if a.action == "list" {
+        let items = s.paged(&s.r("/milestones?state=all"), 2000)?;
+        if a.json {
+            dump(&Json::Arr(items));
+            return Ok(0);
+        }
+        for m in &items {
+            let due = m.at("due_on");
+            let due = if due.truthy() {
+                take(&due.py_str(), 10)
+            } else {
+                String::new()
+            };
+            out(&format!(
+                "{:<5} {:<6} {:>3} open {:>3} closed  {}{}",
+                m.at("id").py_str(),
+                m.at("state").py_str(),
+                m.at("open_issues").py_str(),
+                m.at("closed_issues").py_str(),
+                m.at("title").py_str(),
+                if due.is_empty() {
+                    String::new()
+                } else {
+                    format!("  due {due}")
+                }
+            ));
+        }
+        if items.is_empty() {
+            out(&format!("no milestones in {}", s.repo));
+        }
+        return Ok(0);
+    }
+    for m in s.paged(&s.r("/milestones?state=all"), 2000)? {
+        if m.at("title").str() == Some(a.title.as_str()) {
+            if a.json {
+                dump(&m);
+            } else {
+                out(&format!("exists: {} {}", m.at("id").py_str(), a.title));
+            }
+            return Ok(0);
+        }
+    }
+    let desc = match a.description.as_deref().filter(|d| !d.is_empty()) {
+        Some(d) => read_text(d).map_err(E::Other)?,
+        None => String::new(),
+    };
+    let m = s.call(
+        "POST",
+        &s.r("/milestones"),
+        Some(
+            &Json::obj()
+                .with("title", a.title.as_str())
+                .with("description", desc),
+        ),
+    )?;
+    if a.json {
+        dump(&m);
+    } else {
+        out(&format!("{} {}", m.at("id").py_str(), a.title));
+    }
+    Ok(0)
+}
+
+fn cmd_runs(s: &Spaces, a: &Args) -> R<i32> {
+    let runs = s.runs(a.limit.max(0) as usize)?;
+    if a.json {
+        dump(&Json::Arr(runs));
+        return Ok(0);
+    }
+    for r in &runs {
+        out(&format!(
+            "#{:<5} {:<9} {:<14} {:<20} {:>8}  {:>7}  {}",
+            r.at("number").py_str(),
+            r.at("status").py_str(),
+            r.at("workflow").py_str(),
+            take(&r.at("ref").py_str(), 20),
+            ago(r.at("created")),
+            took(r.at("started"), r.at("stopped")),
+            take(&r.at("title").py_str(), 70)
+        ));
+    }
+    if runs.is_empty() {
+        out(&format!("no Actions runs in {}", s.repo));
+    }
+    Ok(0)
+}
+
+fn json_cmp(a: &Json, b: &Json) -> std::cmp::Ordering {
+    match (a, b) {
+        (Json::Int(x), Json::Int(y)) => x.cmp(y),
+        _ => match (a.float(), b.float()) {
+            (Some(x), Some(y)) if !matches!(a, Json::Str(_)) && !matches!(b, Json::Str(_)) => {
+                x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal)
+            }
+            _ => a.py_str().cmp(&b.py_str()),
+        },
+    }
+}
+
+/// ([(ok, line)], fatal): each condition release-check waits for.
+pub fn release_state(
+    s: &Spaces,
+    version: &str,
+    package: Option<&str>,
+    tag: Option<&str>,
+) -> R<(Vec<(bool, String)>, bool)> {
+    let tags = tags_for(version, tag);
+    let img_tag = image_tags(version).remove(0);
+    let mut lines = Vec::new();
+    let mut fatal = false;
+    let mut newest: Vec<(Json, Json)> = Vec::new();
+    for r in s.runs(50)? {
+        let wf = r.at("workflow").clone();
+        if r.at("ref")
+            .str()
+            .is_some_and(|x| tags.iter().any(|t| t == x))
+            && !newest.iter().any(|(k, _)| *k == wf)
+        {
+            newest.push((wf, r));
+        }
+    }
+    if newest.is_empty() {
+        lines.push((false, format!("no Actions run for {} yet", tags[0])));
+    }
+    newest.sort_by(|a, b| json_cmp(&a.0, &b.0));
+    for (wf, r) in &newest {
+        let st = r.at("status").py_str();
+        let (wf, rf, url) = (wf.py_str(), r.at("ref").py_str(), r.at("url").py_str());
+        if st == "success" {
+            lines.push((true, format!("run {wf} on {rf}: success ({url})")));
+        } else if ["failure", "cancelled", "skipped"].contains(&st.as_str()) {
+            fatal = true;
+            lines.push((false, format!("run {wf} on {rf}: {st} ({url})")));
+        } else {
+            let st = if st.is_empty() {
+                "pending".to_string()
+            } else {
+                st
+            };
+            lines.push((false, format!("run {wf} on {rf}: {st} ({url})")));
+        }
+    }
+    match s.release(version, tag)? {
+        None => lines.push((
+            false,
+            format!("no Spaces release for {}", tags.join(" or ")),
+        )),
+        Some(rel) if rel.at("draft").truthy() => lines.push((
+            false,
+            format!(
+                "Spaces release {} is a draft ({})",
+                rel.at("tag_name").py_str(),
+                rel.at("html_url").py_str()
+            ),
+        )),
+        Some(rel) => {
+            let pre = if rel.at("prerelease").truthy() {
+                " (prerelease)"
+            } else {
+                ""
+            };
+            lines.push((
+                true,
+                format!(
+                    "Spaces release {}{pre}: {}",
+                    rel.at("tag_name").py_str(),
+                    rel.at("html_url").py_str()
+                ),
+            ));
+        }
+    }
+    let pkgs = match package.filter(|p| !p.is_empty()) {
+        Some(p) => vec![p.to_string()],
+        None => s.packages()?,
+    };
+    for p in pkgs {
+        let img = format!("{}/{}", s.host(), s.image(&p));
+        let (want, got) = s.digests(&p, version)?;
+        match want {
+            None => lines.push((false, format!("registry has no {img}:{img_tag}"))),
+            Some(w) if Some(&w) != got.as_ref() => lines.push((
+                false,
+                format!(
+                    "{img}:latest is {}, not {img_tag} ({w})",
+                    got.unwrap_or_else(|| "missing".into())
+                ),
+            )),
+            Some(w) => lines.push((true, format!("{img}:latest = {img_tag} ({w})"))),
+        }
+    }
+    Ok((lines, fatal))
+}
+
+fn cmd_release_check(s: &Spaces, a: &Args) -> R<i32> {
+    let start = Instant::now();
+    let deadline = a.wait as f64;
+    let left = |start: Instant| deadline - start.elapsed().as_secs_f64();
+    let interval: f64 = std::env::var("KIT_SPACES_POLL")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(15.0);
+    let pkg = a.package.as_deref().filter(|p| !p.is_empty());
+    let has_pkg = pkg.is_some() || !s.packages()?.is_empty();
+    err(&format!(
+        "Waiting for {} {}: the release run, the Spaces release{} (up to {}m)…",
+        s.repo,
+        tags_for(&a.version, a.tag.as_deref())[0],
+        if has_pkg { ", registry :latest" } else { "" },
+        a.wait.div_euclid(60)
+    ));
+    let mut last: Option<Vec<String>> = None;
+    let (lines, fatal, ok) = loop {
+        let (lines, fatal) = match release_state(s, &a.version, pkg, a.tag.as_deref()) {
+            Ok(x) => x,
+            Err(e @ (E::Api { .. } | E::Conn(_))) => (vec![(false, e.to_string())], false),
+            Err(e) => return Err(e),
+        };
+        let ok = lines.iter().all(|(o, _)| *o);
+        let waiting: Vec<String> = lines
+            .iter()
+            .filter(|(o, _)| !o)
+            .map(|(_, l)| l.clone())
+            .collect();
+        if ok || fatal || left(start) <= 0.0 {
+            break (lines, fatal, ok);
+        }
+        if last.as_ref() != Some(&waiting) {
+            err(&format!("  waiting: {}", waiting.join("; ")));
+            last = Some(waiting);
+        }
+        let nap = interval.min(left(start)).max(0.0);
+        std::thread::sleep(Duration::from_secs_f64(nap));
+    };
+    if a.json {
+        let checks = lines
+            .iter()
+            .map(|(o, l)| Json::obj().with("ok", *o).with("text", l.as_str()))
+            .collect::<Vec<_>>();
+        dump(&Json::obj().with("ok", ok).with("checks", Json::Arr(checks)));
+    } else {
+        for (o, l) in &lines {
+            out(&format!("{:<8} {l}", if *o { "ok" } else { "MISSING" }));
+        }
+    }
+    let name = format!("{} {}", s.repo.split('/').nth(1).unwrap_or(""), a.version);
+    if ok {
+        super::util::notify(
+            "kit spaces",
+            &format!("{name}: released (run green, release up, :latest)"),
+        );
+        return Ok(0);
+    }
+    let mut why = lines
+        .iter()
+        .filter(|(o, _)| !o)
+        .map(|(_, l)| l.as_str())
+        .collect::<Vec<_>>()
+        .join("; ");
+    if !fatal && left(start) <= 0.0 {
+        why = format!("gave up after {}s: {why}", a.wait);
+    }
+    err(&format!(
+        "kit spaces: release-check {} failed: {why}",
+        a.version
+    ));
+    super::util::notify("kit spaces", &format!("{name}: NOT released: {why}"));
+    Ok(1)
+}
+
+fn cmd_latest(s: &Spaces, a: &Args) -> R<i32> {
+    let tag = a.tag.as_deref();
+    let Some(mut rel) = s.release(&a.version, tag)? else {
+        return Err(E::Other(format!(
+            "no Spaces release for {}",
+            tags_for(&a.version, tag).join(" or ")
+        )));
+    };
+    let mut lines: Vec<String> = Vec::new();
+    let rel_path = |r: &Json| s.r(&format!("/releases/{}", r.at("id").py_str()));
+    if rel.at("draft").truthy() || rel.at("prerelease").truthy() {
+        rel = s.call(
+            "PATCH",
+            &rel_path(&rel),
+            Some(&Json::obj().with("draft", false).with("prerelease", false)),
+        )?;
+        lines.push(format!(
+            "release {}: published (was draft/prerelease)",
+            rel.at("tag_name").py_str()
+        ));
+    }
+    let mut cur = s.get(&s.r("/releases/latest"), true)?;
+    let is_other = |c: &Option<Json>| {
+        c.as_ref()
+            .is_some_and(|c| c.truthy() && c.at("id") != rel.at("id"))
+    };
+    if is_other(&cur) {
+        let newer: Vec<Json> = s
+            .paged(&s.r("/releases"), 200)?
+            .into_iter()
+            .filter(|r| {
+                !r.at("draft").truthy()
+                    && !r.at("prerelease").truthy()
+                    && r.at("id") != rel.at("id")
+                    && r.at("created_at").py_str() >= rel.at("created_at").py_str()
+            })
+            .collect();
+        if a.demote_newer {
+            for r in &newer {
+                s.call(
+                    "PATCH",
+                    &rel_path(r),
+                    Some(&Json::obj().with("prerelease", true)),
+                )?;
+                lines.push(format!(
+                    "release {}: marked prerelease (it outranked {})",
+                    r.at("tag_name").py_str(),
+                    rel.at("tag_name").py_str()
+                ));
+            }
+            cur = s.get(&s.r("/releases/latest"), true)?;
+        }
+        if is_other(&cur) {
+            for l in &lines {
+                out(l);
+            }
+            return Err(E::Other(format!(
+                "Spaces' latest release is {}, newer than {} ({}); rerun with --demote-newer to mark them prereleases",
+                cur.unwrap().at("tag_name").py_str(),
+                rel.at("tag_name").py_str(),
+                newer.iter().map(|r| r.at("tag_name").py_str()).collect::<Vec<_>>().join(", ")
+            )));
+        }
+    }
+    lines.push(format!(
+        "release {}: latest ({})",
+        rel.at("tag_name").py_str(),
+        rel.at("html_url").py_str()
+    ));
+    let pkgs = match a.package.as_deref().filter(|p| !p.is_empty()) {
+        Some(p) => vec![p.to_string()],
+        None => s.packages()?,
+    };
+    let it = image_tags(&a.version).remove(0);
+    for p in pkgs {
+        let img = format!("{}/{}", s.host(), s.image(&p));
+        let (want, got) = s.digests(&p, &a.version)?;
+        let Some(w) = want else {
+            return Err(E::Other(format!("the registry has no {img}:{it}")));
+        };
+        if Some(&w) != got.as_ref() {
+            s.retag_latest(&p, &a.version)?;
+            let (w2, g2) = s.digests(&p, &a.version)?;
+            if w2 != g2 {
+                return Err(E::Other(format!(
+                    "pushed {img}:latest but it reads back as {}, not {}",
+                    g2.unwrap_or_else(|| "None".into()),
+                    w2.unwrap_or_else(|| "None".into())
+                )));
+            }
+            // Python reports the digests it read back, so "was" names the new one too.
+            lines.push(format!(
+                "{img}:latest -> {it} ({}), was {}",
+                w2.unwrap_or_default(),
+                g2.unwrap_or_else(|| "missing".into())
+            ));
+        } else {
+            lines.push(format!("{img}:latest = {it} already ({w})"));
+        }
+    }
+    for l in &lines {
+        out(l);
+    }
+    Ok(0)
+}
+
+fn cmd_api(s: &Spaces, a: &Args) -> R<i32> {
+    let data = match a.body.as_deref().filter(|b| !b.is_empty()) {
+        Some(b) => Some(read_text(b).map_err(E::Other)?.into_bytes()),
+        None => None,
+    };
+    let m = a.method.to_uppercase();
+    let r = s.raw(&m, &a.path, data, None)?;
+    let mut text = String::from_utf8_lossy(&r.body).into_owned();
+    if let Ok(j) = super::pyjson::loads(&text) {
+        text = dumps(&j, Some(2), false);
+    }
+    if !text.is_empty() {
+        out(&text);
+    }
+    if !(200..300).contains(&r.status) {
+        err(&format!("kit spaces: {m} {}: HTTP {}", a.path, r.status));
+        return Ok(1);
+    }
+    Ok(0)
+}
+
+pub fn run(_cmd: &str, args: &[String]) -> Outcome {
+    if args.is_empty() || ["-h", "--help", "help"].contains(&args[0].as_str()) {
+        out(doc(SRC));
+        return Outcome::Exit(0);
+    }
+    let Some(a) = parse_args(args) else {
+        return Outcome::Unported;
+    };
+    if a.cmd == "issue" && a.action == "verify" {
+        return Outcome::Unported; // land.py's check: kit land's port
+    }
+    let s = match client(a.repo.as_deref(), a.host.as_deref()) {
+        Ok(s) => s,
+        Err(e) => return die(&e),
+    };
+    let r = match a.cmd.as_str() {
+        "issues" => cmd_issues(&s, &a),
+        "issue" => cmd_issue(&s, &a),
+        "milestone" => cmd_milestone(&s, &a),
+        "runs" => cmd_runs(&s, &a),
+        "release-check" => cmd_release_check(&s, &a),
+        "latest" => cmd_latest(&s, &a),
+        _ => cmd_api(&s, &a),
+    };
+    match r {
+        Ok(code) => Outcome::Exit(code),
+        Err(e) => die(&e),
+    }
+}
+
+fn die(e: &E) -> Outcome {
+    err(&format!("kit spaces: {e}"));
+    Outcome::Exit(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::http::testserver::{json, serve, Reply, Req};
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    fn v(args: &[&str]) -> Vec<String> {
+        args.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn parse_remote_forms() {
+        let p = |u| parse_remote(u);
+        let want = |h: &str, r: &str| (Some(h.to_string()), Some(r.to_string()));
+        assert_eq!(
+            p("ssh://git@spaces.hutson.cloud:2222/HutsonLabs/devkit.git"),
+            want("spaces.hutson.cloud", "HutsonLabs/devkit")
+        );
+        assert_eq!(
+            p("ssh://spaces.hutson.cloud:2222/HutsonLabs/mediamoose.git"),
+            want("spaces.hutson.cloud", "HutsonLabs/mediamoose")
+        );
+        assert_eq!(
+            p("https://spaces.hutson.cloud/HutsonLabs/mediamoose.git"),
+            want("spaces.hutson.cloud", "HutsonLabs/mediamoose")
+        );
+        assert_eq!(
+            p("https://spaces.hutson.cloud/HutsonLabs/term.hut"),
+            want("spaces.hutson.cloud", "HutsonLabs/term.hut")
+        );
+        assert_eq!(
+            p("git@spaces.hutson.cloud:HutsonLabs/Hearth.git"),
+            want("spaces.hutson.cloud", "HutsonLabs/Hearth")
+        );
+        assert_eq!(p("git@host:2222/x"), (None, None));
+        assert_eq!(
+            p("http://127.0.0.1:8080/O/R"),
+            want("127.0.0.1:8080", "O/R")
+        );
+    }
+
+    #[test]
+    fn tags() {
+        assert_eq!(tags_for("1.2.3", None), ["v1.2.3", "1.2.3"]);
+        assert_eq!(tags_for("v1.2.3", None), ["v1.2.3", "1.2.3"]);
+        assert_eq!(tags_for("1.2.3", Some("app-1.2.3")), ["app-1.2.3"]);
+        assert_eq!(image_tags("v1.2.3"), ["1.2.3", "v1.2.3"]);
+        assert_eq!(bare("vx"), "vx");
+    }
+
+    #[test]
+    fn argparse_shapes() {
+        let a = parse_args(&v(&[
+            "--json",
+            "issue",
+            "create",
+            "T",
+            "-",
+            "--label",
+            "a",
+            "--label=b",
+            "--repo",
+            "O/R",
+        ]))
+        .unwrap();
+        assert_eq!(
+            (a.cmd.as_str(), a.action.as_str(), a.title.as_str()),
+            ("issue", "create", "T")
+        );
+        assert_eq!(
+            (
+                a.body.as_deref(),
+                a.label.clone(),
+                a.json,
+                a.repo.as_deref()
+            ),
+            (Some("-"), v(&["a", "b"]), true, Some("O/R"))
+        );
+        let a = parse_args(&v(&["runs", "--limit", "-1"])).unwrap();
+        assert_eq!(a.limit, -1);
+        // argparse's own errors and help fall through to the Python
+        for bad in [
+            &["issues", "--state", "nope"][..],
+            &["issues", "--mile", "M"],
+            &["--milestone", "M", "issues"],
+            &["issue"],
+            &["issue", "show"],
+            &["issue", "show", "x"],
+            &["issue", "show", "1", "-h"],
+            &["runs", "extra"],
+            &["issue", "close", "1", "--comment", "-x"],
+            &["latest", "1", "--json=1"],
+            &["nope"],
+        ] {
+            assert!(parse_args(&v(bad)).is_none(), "{bad:?}");
+        }
+    }
+
+    /// A fake Forgejo with the routes the tests use.
+    struct Forge {
+        issues: Vec<Json>,
+        runs: Vec<Json>,
+        releases: Vec<Json>,
+        manifests: Vec<(String, Vec<u8>)>,
+    }
+
+    fn sha(b: &[u8]) -> String {
+        // a stand-in digest: unique per body, stable
+        let mut h: u64 = 1469598103934665603;
+        for x in b {
+            h = (h ^ *x as u64).wrapping_mul(1099511628211);
+        }
+        format!("sha256:{h:016x}")
+    }
+
+    fn handle(f: &Arc<Mutex<Forge>>, r: &Req, base: &str) -> Reply {
+        let mut f = f.lock().unwrap();
+        let (p, q) = r.path.split_once('?').unwrap_or((&r.path, ""));
+        let qp = |k: &str| {
+            q.split('&')
+                .find_map(|kv| kv.strip_prefix(&format!("{k}=")))
+                .map(str::to_string)
+        };
+        if p == "/v2/" {
+            return (
+                401,
+                vec![(
+                    "WWW-Authenticate".into(),
+                    format!("Bearer realm=\"{base}/v2/token\",service=\"container_registry\""),
+                )],
+                vec![],
+            );
+        }
+        if p == "/v2/token" {
+            if r.header("Authorization") != Some(&format!("Basic {}", base64(b"me:tok"))) {
+                return json(401, "{}");
+            }
+            return json(200, r#"{"token": "reg"}"#);
+        }
+        if p.starts_with("/v2/") {
+            assert_eq!(r.header("Authorization"), Some("Bearer reg"));
+            let tag = p.rsplit('/').next().unwrap().to_string();
+            if r.method == "PUT" {
+                f.manifests.retain(|(t, _)| *t != tag);
+                f.manifests.push((tag, r.body.clone()));
+                return (201, vec![], vec![]);
+            }
+            return match f.manifests.iter().find(|(t, _)| *t == tag) {
+                None => json(404, "{}"),
+                Some((_, m)) => (
+                    200,
+                    vec![
+                        (
+                            "Content-Type".into(),
+                            "application/vnd.oci.image.index.v1+json".into(),
+                        ),
+                        ("Docker-Content-Digest".into(), sha(m)),
+                    ],
+                    m.clone(),
+                ),
+            };
+        }
+        if r.header("Authorization") != Some("token tok") {
+            return json(401, r#"{"message": "bad token"}"#);
+        }
+        let api = "/api/v1/repos/O/R";
+        let body = super::super::pyjson::loads_bytes(&r.body).unwrap_or(Json::obj());
+        let page = |items: &[Json]| {
+            let limit: usize = qp("limit").and_then(|l| l.parse().ok()).unwrap_or(50);
+            let page: usize = qp("page").and_then(|l| l.parse().ok()).unwrap_or(1);
+            Json::Arr(
+                items
+                    .iter()
+                    .skip((page - 1) * limit)
+                    .take(limit)
+                    .cloned()
+                    .collect(),
+            )
+        };
+        let ok = |j: &Json| json(200, &dumps(j, None, false));
+        match (r.method.as_str(), p) {
+            ("GET", "/api/v1/user") => json(200, r#"{"login": "me"}"#),
+            ("GET", x) if x == format!("{api}/issues") => {
+                let st = qp("state").unwrap_or("open".into());
+                let items: Vec<Json> = f.issues.iter().filter(|i| st == "all" || i.at("state").str() == Some(&st)).cloned().collect();
+                ok(&page(&items))
+            }
+            ("POST", x) if x == format!("{api}/issues") => {
+                let n = f.issues.len() as i64 + 1;
+                let i = Json::obj().with("number", n).with("title", body.at("title").clone()).with("state", "open")
+                    .with("html_url", format!("http://x/O/R/issues/{n}")).with("posted", body.clone());
+                f.issues.push(i.clone());
+                json(201, &dumps(&i, None, false))
+            }
+            (m, x) if x.starts_with(&format!("{api}/issues/")) => {
+                let rest = &x[api.len() + 8..];
+                let n: usize = rest.split('/').next().unwrap().parse().unwrap();
+                let i = &mut f.issues[n - 1];
+                if rest.contains('/') {
+                    return json(201, r#"{"html_url": "c"}"#);
+                }
+                if m == "PATCH" {
+                    i.set("state", body.at("state").clone());
+                }
+                ok(i)
+            }
+            ("GET", x) if x == format!("{api}/milestones") => ok(&page(&[super::super::pyjson::loads(r#"{"id": 7, "title": "M05 · Networking", "state": "open", "open_issues": 1, "closed_issues": 0, "due_on": null}"#).unwrap()])),
+            ("GET", x) if x == format!("{api}/labels") => ok(&page(&[super::super::pyjson::loads(r#"{"id": 3, "name": "bug"}"#).unwrap()])),
+            ("GET", "/api/v1/orgs/O/labels") => json(404, "{}"),
+            ("GET", x) if x == format!("{api}/actions/runs") => ok(&Json::obj().with("workflow_runs", Json::Arr(f.runs.clone()))),
+            ("GET", x) if x.starts_with(&format!("{api}/releases/tags/")) => {
+                let tag = x.rsplit('/').next().unwrap();
+                match f.releases.iter().find(|r| r.at("tag_name").str() == Some(tag)) {
+                    Some(r) => ok(r),
+                    None => json(404, r#"{"message": "not found"}"#),
+                }
+            }
+            ("GET", x) if x == format!("{api}/releases/latest") => {
+                let mut pubs: Vec<&Json> = f.releases.iter().filter(|r| !r.at("draft").truthy() && !r.at("prerelease").truthy()).collect();
+                pubs.sort_by_key(|r| std::cmp::Reverse(r.at("created_at").py_str()));
+                pubs.first().map_or(json(404, "{}"), |r| ok(r))
+            }
+            ("GET", x) if x == format!("{api}/releases") => ok(&page(&f.releases)),
+            ("PATCH", x) if x.starts_with(&format!("{api}/releases/")) => {
+                let id: i64 = x.rsplit('/').next().unwrap().parse().unwrap();
+                let rel = f.releases.iter_mut().find(|r| r.at("id").int() == Some(id)).unwrap();
+                if let Json::Obj(kv) = &body {
+                    for (k, v) in kv {
+                        rel.set(k, v.clone());
+                    }
+                }
+                ok(rel)
+            }
+            ("GET", "/api/v1/packages/O") => ok(&page(&[super::super::pyjson::loads(r#"{"name": "r", "repository": {"full_name": "O/R"}}"#).unwrap()])),
+            _ => json(404, &format!("{{\"message\": \"no route {} {p}\"}}", r.method)),
+        }
+    }
+
+    type Fixture = (Arc<Mutex<Forge>>, Spaces, Arc<Mutex<Vec<Req>>>);
+
+    fn forge() -> Fixture {
+        let issues = (1..=60)
+            .map(|n| {
+                Json::obj()
+                    .with("number", n as i64)
+                    .with("title", format!("issue {n}"))
+                    .with("state", "open")
+                    .with("html_url", format!("http://x/O/R/issues/{n}"))
+            })
+            .collect();
+        let f = Arc::new(Mutex::new(Forge {
+            issues,
+            runs: vec![],
+            releases: vec![],
+            manifests: vec![],
+        }));
+        let base = Arc::new(Mutex::new(String::new()));
+        let (f2, b2) = (f.clone(), base.clone());
+        let srv = serve(move |r| handle(&f2, r, &b2.lock().unwrap()));
+        *base.lock().unwrap() = srv.base.clone();
+        (f, Spaces::new(&srv.base, "O/R", "tok".into()), srv.requests)
+    }
+
+    fn release(id: i64, tag: &str, created: &str, pre: bool) -> Json {
+        Json::obj()
+            .with("id", id)
+            .with("tag_name", tag)
+            .with("draft", false)
+            .with("prerelease", pre)
+            .with("created_at", created)
+            .with("html_url", format!("http://x/O/R/releases/tag/{tag}"))
+    }
+
+    #[test]
+    fn pages_lookups_and_errors() {
+        let (_, s, reqs) = forge();
+        assert_eq!(
+            s.paged(&s.r("/issues?state=open&type=issues"), 2000)
+                .unwrap()
+                .len(),
+            60
+        );
+        assert_eq!(
+            reqs.lock()
+                .unwrap()
+                .iter()
+                .filter(|r| r.path.contains("/issues?"))
+                .count(),
+            2
+        );
+        assert_eq!(s.milestone_id("M05").unwrap(), 7);
+        assert_eq!(s.milestone_id("12").unwrap(), 12);
+        assert_eq!(
+            s.milestone_id("M9").unwrap_err().to_string(),
+            "no milestone 'M9' in O/R"
+        );
+        assert_eq!(s.label_ids(&v(&["bug"])).unwrap(), vec![Json::Int(3)]);
+        assert_eq!(
+            s.label_ids(&v(&["nope"])).unwrap_err().to_string(),
+            "no label 'nope' in O/R (have: bug)"
+        );
+        let bad = Spaces::new(&s.base, "O/R", "wrong".into());
+        let e = bad.paged(&bad.r("/issues"), 10).unwrap_err();
+        assert!(matches!(e, E::Api { status: 401, .. }));
+        assert_eq!(
+            e.to_string(),
+            "GET /repos/O/R/issues?limit=50&page=1: HTTP 401 bad token"
+        );
+    }
+
+    #[test]
+    fn release_state_and_latest() {
+        let (f, s, reqs) = forge();
+        {
+            let mut f = f.lock().unwrap();
+            f.runs = vec![super::super::pyjson::loads(r#"{"id": 103, "index_in_repo": 3, "workflow_id": "release.yml", "prettyref": "v1.2.3", "status": "success", "title": "run 3", "created": "2026-11-24T00:00:00Z", "started": "2026-11-24T00:00:00Z", "stopped": "2026-11-24T00:01:30Z", "html_url": "u3"}"#).unwrap()];
+            f.releases = vec![
+                release(1, "v1.2.3", "2026-11-24T00:00:00Z", true),
+                release(2, "v1.2.4", "2026-11-25T00:00:00Z", false),
+            ];
+            f.manifests = vec![
+                ("1.2.3".into(), b"{\"v\": \"1.2.3\"}".to_vec()),
+                ("latest".into(), b"{\"v\": \"1.2.4\"}".to_vec()),
+            ];
+        }
+        let runs = s.runs(15).unwrap();
+        assert_eq!(took(runs[0].at("started"), runs[0].at("stopped")), "1m30s");
+        let (lines, fatal) = release_state(&s, "1.2.3", None, None).unwrap();
+        assert!(!fatal);
+        assert_eq!(
+            lines[0],
+            (true, "run release.yml on v1.2.3: success (u3)".to_string())
+        );
+        assert_eq!(
+            lines[1].1,
+            "Spaces release v1.2.3 (prerelease): http://x/O/R/releases/tag/v1.2.3"
+        );
+        assert!(
+            lines[2].1.contains(":latest is sha256:") && !lines[2].0,
+            "{:?}",
+            lines[2]
+        );
+        let a = Args {
+            version: "1.2.3".into(),
+            ..Default::default()
+        };
+        let e = cmd_latest(&s, &a).unwrap_err();
+        assert!(e.to_string().contains("--demote-newer"), "{e}");
+        let a = Args {
+            version: "1.2.3".into(),
+            demote_newer: true,
+            ..Default::default()
+        };
+        assert_eq!(cmd_latest(&s, &a).unwrap(), 0);
+        let f = f.lock().unwrap();
+        assert!(
+            !f.releases[0].at("prerelease").truthy() && f.releases[1].at("prerelease").truthy()
+        );
+        assert_eq!(
+            f.manifests.iter().find(|(t, _)| t == "latest").unwrap().1,
+            b"{\"v\": \"1.2.3\"}"
+        );
+        let put = reqs
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|r| r.method == "PUT")
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            put.header("Content-Type"),
+            Some("application/vnd.oci.image.index.v1+json")
+        );
+    }
+
+    #[test]
+    fn formatting() {
+        let i = super::super::pyjson::loads(r#"{"number": 7, "state": "open", "title": "T", "labels": [{"name": "a"}, {"name": "b"}], "milestone": {"title": "M1"}}"#).unwrap();
+        assert_eq!(issue_line(&i), "#7     open   T  [M1]  (a,b)");
+        assert_eq!(ago(&Json::Null), "-");
+        assert_eq!(ago(&Json::from("0001-01-01T00:00:00Z")), "-");
+        assert_eq!(
+            took(
+                &Json::from("2026-11-24T00:00:00Z"),
+                &Json::from("2026-11-24T00:00:09Z")
+            ),
+            "9s"
+        );
+        assert_eq!(py_repr("it's"), "\"it's\"");
+        assert_eq!(py_repr("a'b\"c"), "'a\\'b\"c'");
+    }
 }

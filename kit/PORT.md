@@ -46,18 +46,18 @@ A new command adds its module file and one line in its group's `mod.rs` (`name =
 | `kit reap` | hygiene.py:reap_main | install/reap.rs | unported | test_hygiene, test_reap |
 | `kit statusline` | kit:statusline | install/statusline.rs | unported | test_port_statusline, test_jj, test_install |
 | (helper) what install writes for Claude | kit:managed_block, link_skills, link_workflows | install/context.rs | unported | test_install |
-| `kit spaces` | spaces.py:main | ops/spaces.rs | unported | test_spaces, test_land |
-| `kit issues` | issues.py:main | ops/issues.rs | unported | test_issues (bin/issues.py directly) |
-| `kit epic` | epic.py:main | ops/epic.rs | unported | test_epic |
+| `kit spaces` | spaces.py:main | ops/spaces.rs | ported (`issue verify` and argparse errors/help fall through) | test_spaces, test_land; hut-kit's own |
+| `kit issues` | issues.py:main | ops/issues.rs | ported | test_issues (bin/issues.py directly); hut-kit's own |
+| `kit epic` | epic.py:main | ops/epic.rs | ported (the commit rule kit merge/push use is ported too, unused until they are) | test_epic; hut-kit's own |
 | `kit secret` | secret.py:main | ops/secret.rs | unported | test_secret, test_sign, test_spaces |
 | `kit sign` | sign.py:main | ops/sign.rs | unported | test_sign |
 | `kit brew` | brew.py:main | ops/brew.rs | unported | test_brew |
 | `kit hosts`, `kit host`, `kit ssh` | hosts.py:main | ops/hosts.rs | unported | test_hosts |
-| `kit ci` | ci.py:main | ops/ci.rs | unported | test_ci |
-| `kit agents` | agents.py:main | ops/agents.rs | unported | test_agents (bin/agents.py directly) |
-| `kit release` | ship.py:cmd_release | ops/release.rs | unported | test_ship |
-| `kit deploy` | ship.py:cmd_deploy | ops/deploy.rs | unported | test_ship |
-| (helper) release/deploy shared | ship.py | ops/ship.rs | unported | test_ship |
+| `kit ci` | ci.py:main | ops/ci.rs | ported (argparse errors/help fall through) | test_ci; hut-kit's own |
+| `kit agents` | agents.py:main | ops/agents.rs | ported | test_agents (bin/agents.py directly); hut-kit's own |
+| `kit release` | ship.py:cmd_release | ops/release.rs | ported (argparse errors/help fall through) | test_ship; hut-kit's own |
+| `kit deploy` | ship.py:cmd_deploy | ops/deploy.rs | ported (argparse errors/help fall through) | test_ship; hut-kit's own |
+| (helper) release/deploy shared | ship.py | ops/ship.rs | ported | test_ship; hut-kit's own |
 | `kit trace` | kit:main (execs `bun kit/trace/server.ts`) | ops/trace.rs | unported | test_trace, test_status |
 | (separate executable) `repo-standard` | bin/repo-standard | ops/repo_standard.rs | unported | test_standard, test_land |
 | (separate executable) `spaces-migrate` | bin/spaces-migrate | ops/spaces_migrate.rs | unported | test_portability |
@@ -94,6 +94,28 @@ What still runs in Python from a ported command: `kit sync`/`kit verify` (after 
 ported), `kit merge-driver` (jj's merge tools and git's drivers name this binary), and Spaces calls
 from `kit land` (`kit spaces api`, ops/spaces.rs's).
 
+### ops/ helpers and what still falls through
+
+The ops commands above share private helpers in `ops/` (not commands, not in the registry):
+`util.rs` (git, the repo's flow and integration branch, .devkit.toml and ~/.config/devkit files,
+kit as a subprocess, `kit secret get` as a subprocess, notifications, Python's timestamps),
+`pyjson.rs` (JSON as Python's `json` reads and writes it: key order, `repr(float)`, `indent`,
+`ensure_ascii`), `http.rs` (spaces.py's transport: ureq with rustls, curl with the token on stdin
+when the socket can't connect) and `hosts_lookup.rs` (hosts.py's resolve, for `kit deploy`'s
+mac-app hosts). util.rs's repo, config, git and notify helpers and pyjson.rs were written before
+core/ landed and duplicate `core::{repo, integration, config, run, notify, pyjson}`: they move onto
+core next; hosts_lookup.rs folds into ops/hosts.rs when `kit hosts` is ported.
+
+Where these commands still run the Python: argparse's own errors and help (an abbreviated or
+unknown option, a bad `type=int` value, `-h` after a subcommand: the Rust returns `Unported`
+before reading or printing anything) and `kit spaces issue verify` (land.py's check, with `kit
+land`). Known differences: `kit agents audit` lists conflicted files with equal counts in the order
+they first appear, where Python's order is a set's (it varies run to run); a naive timestamp
+(no offset) is read as UTC where Python reads local time; an error Python would end with a
+traceback (a broken TOML file, malformed JSON from the server) ends with a one-line `kit X: ...`
+message and exit 1 instead. TOML tables (hosts.toml's hosts) are read in key order rather than file
+order, which matters only when two hosts share an alias.
+
 ## Hooks (`kit hook <name>`, JSON on stdin)
 
 `worktree-create` and `worktree-remove` exit non-zero on failure (Claude Code acts on it); every other
@@ -123,6 +145,11 @@ only under `KIT_BIN`. 269 of the 504 go through `KIT_BIN` (they fail when it poi
 exits 99); the other 235 `load_kit()` or run `bin/*.py`, `repo-standard` or `rust-tools.sh`
 directly and test the Python whatever `KIT_BIN` is. A port that keeps the 269 green is at parity
 on what the suite can see; the 235 cover logic that needs Rust tests of its own.
+
+ops, first half (spaces, issues, epic, ci, agents, release, deploy), 2026-12-13: still all 504 pass
+under `KIT_BIN`, and the commands run in Rust (checked against the Python on fake Spaces, Jira, gh and
+fixtures with `KIT_PY=/nonexistent`, so nothing could fall through); hut-kit has 38 Rust tests
+for them, covering what test_spaces, test_issues, test_ci, test_ship and test_agents check in-module.
 
 `kit --version` starts in about 2 ms (release build, M5 Max: 2.1 ms median against 1.6 ms for
 `/usr/bin/true`); the shim adds about 1.3 ms in front of the Python kit's 40 ms.

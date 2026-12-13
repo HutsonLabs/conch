@@ -1,9 +1,9 @@
-//! `kit release`: cut a release.
+//! `kit release`: cut a release, wait for it, deploy.
 //!
-//! Python: kit/bin/ship.py:cmd_release.
+//! Python: kit/bin/ship.py:cmd_release (the shared parts are in ship.rs).
 
 use crate::Outcome;
 
-pub fn run(_cmd: &str, _args: &[String]) -> Outcome {
-    Outcome::Unported
+pub fn run(cmd: &str, args: &[String]) -> Outcome {
+    super::ship::main(cmd, args)
 }
