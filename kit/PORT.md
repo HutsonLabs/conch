@@ -92,7 +92,7 @@ re-running git or re-reading files your own way, and add to it what more than on
 | module | what | Python |
 |---|---|---|
 | `config` | `.devkit.toml` as typed structs (`Manifest`: main, squash, flow, `[[value]]`, `[[copy]]`, `[[splice]]`, `[[derive]]`, `[[check]]`, `[[merge]]`, `[land]`, `[release]`, `[trace]`, `[[device]]`; unknown keys ignored, `raw` keeps the table), `load`, `load_or_default`, `match_globs`, `fnmatch` | `load`, `match` |
-| `repo` | `toplevel`, `root_of`, `git_dir`, `common_dir`, `state_dir(top, common)`, `common_state`, `rev`, `is_dirty`, `current_branch`, `is_agent_worktree`, `WORKTREE_DIRS`, `resolve` (Path.resolve), `py_str` (str(Path)) | same names |
+| `repo` | `toplevel`, `root_of`, `git_dir`, `common_dir` (all four from the filesystem, as git discovers a repo; git itself when GIT_DIR and the like are set), `state_dir(top, common)`, `common_state`, `rev`, `is_dirty`, `current_branch`, `is_agent_worktree`, `WORKTREE_DIRS`, `resolve` (Path.resolve), `py_str` (str(Path)) | same names |
 | `integration` | `integration`, `integration_source` (hut_core::vcs::integration_source's order, cached; kit's epic flow first), `flow`, `is_epic_flow`, `home_branch`, `active_epic`, `origin_owner`, `is_epic_key` | same names |
 | `worktree` | `Worktree`, `worktrees`, `git_worktrees`, `integrated` (the six checks), `ahead_count`, `owner`, `owner_of`, `land_target`, `land_target_file`, `ws_target`, `jj_pending`, `jj_unlanded`, `remove_worktree`, `remove_workspace`, `drop_empty_parents`, `worktree_age`, `parse_age` | same names |
 | `state` | activity markers (`activity`, `marker`, `set_activity`, `clear_activity`, `Activity::is_working`, `STALE_WORKING`), `session_file`, `user_config`, `user_state`, `config_home`, `home`, `now`, `local_time` (strftime) | same names; `time.strftime` |
@@ -133,8 +133,8 @@ land`). Known differences: `kit agents audit` lists conflicted files with equal 
 they first appear, where Python's order is a set's (it varies run to run); a naive timestamp
 (no offset) is read as UTC where Python reads local time; an error Python would end with a
 traceback (a broken TOML file, malformed JSON from the server) ends with a one-line `kit X: ...`
-message and exit 1 instead. TOML tables (hosts.toml's hosts) are read in key order rather than file
-order, which matters only when two hosts share an alias.
+message and exit 1 instead. TOML tables are read in file order, as tomllib reads them (hut-kit
+builds `toml` with `preserve_order`).
 
 ## Hooks (`kit hook <name>`, JSON on stdin)
 
@@ -145,14 +145,16 @@ hook must exit 0 whatever happens (Python prints the exception to stderr and ret
 |---|---|---|---|---|
 | `guard` (PreToolUse) | kit:hook_guard → hygiene.py:guard_hook, guard | hooks/guard.rs (+ guard/{py,json,kit}.rs) | ported | through the binary: test_hygiene (ParentStaysPutTest.test_hook_prints_the_decision), test_rewrite (GuardHookRewriteTest), test_epic (GuardTest); test_hygiene's in-process cases (BuildGate, GitGuard, JjGuard, ParentStaysPut, WritesStayInTheRepo, CommandParsing) ported to hooks/guard/tests.rs |
 | (helper of guard) Bash rewrites | rewrite.py:rewrite | hooks/rewrite.rs | ported | test_rewrite (GuardHookRewriteTest through the binary; StripNoopCdTest, BackgroundWrapTest ported to rewrite.rs's tests) |
-| `stop` (Stop) | kit:hook_stop | hooks/stop.rs | unported | test_hooks, test_merge, test_integrated, test_integration_branch, test_jj |
-| `subagent-stop` (SubagentStop) | kit:hook_subagent_stop | hooks/subagent_stop.rs | unported | test_hooks, test_jj |
-| `context` (SessionStart) | kit:hook_context | hooks/session_start.rs | unported | test_context, test_hygiene, test_jj |
-| `prompt` (UserPromptSubmit) | kit:hook_prompt | hooks/prompt.rs | unported | test_activity, test_context, test_list, test_prune |
-| `post-tool` (PostToolUse, async) | kit:hook_post_tool | hooks/post_tool.rs | unported | test_install (load_kit only) |
-| `worktree-create` (WorktreeCreate) | kit:hook_worktree_create | hooks/worktree_create.rs | unported | test_hooks, test_copy_ignored, test_jj |
-| `worktree-remove` (WorktreeRemove) | kit:hook_worktree_remove | hooks/worktree_remove.rs | unported | test_hooks, test_integrated, test_jj, test_reap |
-| `session-end` (SessionEnd) | kit:hook_session_end | hooks/session_end.rs | unported | test_activity, test_context |
+| `stop` (Stop) | kit:hook_stop, response_limits, cap_reply | hooks/stop.rs (+ hooks/land.rs) | ported | test_hooks, test_merge, test_integrated, test_integration_branch, test_jj |
+| `subagent-stop` (SubagentStop) | kit:hook_subagent_stop | hooks/subagent_stop.rs (+ hooks/land.rs) | ported | test_hooks, test_jj |
+| `context` (SessionStart) | kit:hook_context, context_lines and its lines; hygiene.py:register | hooks/session_start.rs | ported | test_context, test_hygiene, test_jj |
+| `prompt` (UserPromptSubmit) | kit:hook_prompt, duplicate_prompt, intent_hint | hooks/prompt.rs | ported | test_activity, test_context, test_list, test_prune; test_context's in-process IntentTest and test_log_is_trimmed in prompt.rs's tests |
+| `post-tool` (PostToolUse, async) | kit:hook_post_tool, locked_sync | hooks/post_tool.rs | ported (`kit sync` itself: sync/) | test_install (load_kit only) |
+| `worktree-create` (WorktreeCreate) | kit:hook_worktree_create, create_workspace | hooks/worktree_create.rs | ported | test_hooks, test_copy_ignored, test_jj |
+| `worktree-remove` (WorktreeRemove) | kit:hook_worktree_remove | hooks/worktree_remove.rs | ported | test_hooks, test_integrated, test_jj, test_reap |
+| `session-end` (SessionEnd) | kit:hook_session_end | hooks/session_end.rs | ported | test_activity, test_context |
+| (helper) hook input, dispatch and error semantics | kit:main's `hook` branch, quietly, short | hooks/common.rs | ported | every hook test |
+| (helper) the merge gate | kit:land_here, land_workspace, land_blocks, rebase_branch, last_reply | hooks/land.rs | ported | test_hooks, test_jj (HookTest, LandTargetTest); last_reply, land_blocks in land.rs's tests |
 
 `kit:` is `kit/bin/kit`; other files are in `kit/bin/`. Not yet assigned a module: `spacer-runner`
 (bash) and `rust-tools.sh` (test_rust_tools), which install links but kit doesn't dispatch.
@@ -277,8 +279,64 @@ exception's repr). `kit statusline` matched the Python on a git repo, a jj works
 and bad JSON.
 
 Still Python after this and sync/ (through the shim, so Python ≥ 3.11 stays needed): `kit trace`,
-`kit secret`, `kit sign`, `kit brew`, `kit hosts`/`host`/`ssh`, `kit status --all`, every hook but
-`guard` (stop, subagent-stop, context, prompt, post-tool, worktree-create, worktree-remove,
-session-end), the epic flow of merge/land/tidy, argparse errors/help of the ops commands,
+`kit secret`, `kit sign`, `kit brew`, `kit hosts`/`host`/`ssh`, `kit status --all` (the hooks
+are all Rust now: see "the other hooks" below), the epic flow of merge/land/tidy, argparse errors/help of the ops commands,
 land/tidy and run, `spaces issue verify`, sync/'s own fall-throughs (above), and the separate
 executables repo-standard and spaces-migrate.
+
+### the other hooks (2026-12-13)
+
+stop, subagent-stop, context, prompt, post-tool, worktree-create, worktree-remove and session-end
+run in Rust: no `kit hook` falls through to Python any more. 512 of 512 under `KIT_BIN` (after
+sync/ and install/); with `KIT_PY=/nonexistent`, test_hooks, test_context, test_activity, test_jj,
+test_integrated, test_integration_branch, test_copy_ignored, test_reap, test_list and test_prune all
+pass (144 tests), so nothing they cover falls through. 18 new Rust tests in
+hooks/{common,land,stop,session_start,prompt}.rs cover what test_context checks in-process
+(IntentTest, test_log_is_trimmed) and the pieces (last_reply, land_blocks, the release and trace
+lines, owners, response limits). A differential run (a throwaway harness: each case's fixture
+built twice, the Python kit on one and the binary on the other) compared 99 hook calls: context with
+peers, hosts, secrets, release, trace and a red main; the epic flow with and without an active epic;
+duplicate prompts and intent hints; stop in the main checkout with owned and unowned worktrees, in a
+worktree that lands, stays dirty or conflicts four times; the reply cap from a message and a
+transcript, with responses.toml limits; subagent-stop; worktree create and remove; jj workspaces
+(undescribed changes, landing, a workspace owned by the session, removal kept for unlanded work);
+malformed input to every hook. Stdout and exit codes matched for all of them.
+
+How they call kit: `kit merge` (the merge gate) runs in-process through ws/merge.rs from the main
+checkout, as the Python's subprocess did (the epic flow, which ws/merge.rs leaves to Python, runs
+`kit merge` as a process); worktree-remove uses core::worktree::remove_worktree; worktree-create
+starts `kit setup-worktree` (ws/, this binary) detached. `kit sync` (post-tool, under the
+checkout's `sync.lock` as locked_sync held it, so the `kit sync` command must not take that lock
+itself) and `kit sync --derive-only`/`kit verify` (after main moves) run as this binary, so they
+switch over when sync/ is ported.
+
+Speed: these run on every prompt and stop, so git is asked only what the answer needs.
+core::repo finds the checkout, git dir and common dir from the filesystem; stop reads
+`git worktree list` only when the repo has linked worktrees, the integration branch only when a
+worktree is in play, and the sessions that own worktrees in one `git config --get-regexp`.
+hut_core's git runner waited for each command in 25 ms naps; it now waits on a thread (exact), and
+`integration_source` reads `devkit.mainPinned` and `devkit.main` in one call. Release build, M5 Max,
+p50 (p95) by spawning the hook from Python, Python kit against Rust:
+
+| hook | Python | Rust |
+|---|---|---|
+| context, no other sessions | 92.6 (101.1) ms | 4.3 (4.7) ms |
+| prompt, no other sessions | 112.6 (114.0) ms | 5.8 (6.4) ms |
+| stop, no worktrees | 113.7 (123.6) ms | 4.4 (4.7) ms |
+| context, one other live session | 150.4 (159.0) ms | 33.9 (36.7) ms |
+| prompt, one other live session | 163.1 (175.1) ms | 35.6 (39.9) ms |
+| stop, main checkout with 3 worktrees | 135.5 (145.7) ms | 16.9 (17.2) ms |
+| stop, agent worktree with nothing to land | 202.0 (217.5) ms | 58.3 (60.3) ms |
+
+What's left is git (about 6 ms a call here): the integration branch (3 calls) and two per live
+peer at SessionStart and on a prompt.
+
+Known differences:
+- Unreadable JSON on stdin exits 1 with a one-line `kit hook NAME: ...` rather than a traceback.
+- A field of the wrong type (a non-string `cwd`, `prompt` or `transcript_path`) is read as missing,
+  where the Python raised (stderr, exit 0, or exit 1 for the worktree hooks) or used it.
+- A transcript line whose `message` or content blocks aren't objects is skipped; the Python raised
+  (no cap, or a failed hook).
+- `kit merge` from the merge gate has no 100 s limit in-process (the epic flow's subprocess does).
+- post-tool runs `kit sync` at most 50 times in a row while other hooks keep flagging it again
+  (Python: no limit).

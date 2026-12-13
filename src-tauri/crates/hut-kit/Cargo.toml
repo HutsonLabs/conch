@@ -31,7 +31,9 @@ hut-core = { path = "../hut-core", default-features = false }
 # reads hygiene.toml, .devkit.toml and epics.toml as Python's tomllib does.
 # ops/ reads .devkit.toml, epics.toml and hosts.toml through it too.
 serde = { version = "1", features = ["derive"] }
-toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
+# preserve_order: tables iterate in file order, as tomllib's dicts do (hosts.toml's hosts in the
+# SessionStart context, ops' hosts lookup).
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde", "preserve_order"] }
 # Activity markers, session files and hut_core's land rows are JSON.
 serde_json = "1"
 # Activity and session file names: sha1 of the path, as the Python names them.
@@ -48,7 +50,8 @@ libc = "0.2"
 # ops/: kit deploy's `app = "build/*/X.app"` (Python's glob, newest match).
 glob = "0.3"
 # ops/ (secret, sign, brew, hosts, trace, repo-standard, spaces-migrate):
-# sha2: brew's DMG hash, kit port's branch hash, kit install's file hashes;
+# sha2: brew's DMG hash, kit port's branch hash, kit install's file hashes, the prompt
+# hook's duplicate-prompt log;
 # notify: kit trace's live reload; httparse: kit
 # trace's HTTP server (thread per connection, no async runtime). All already
 # in the graph through hut-core.

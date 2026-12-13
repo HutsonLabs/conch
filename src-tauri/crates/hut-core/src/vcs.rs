@@ -267,20 +267,14 @@ fn spawn_program(
         .map_err(|e| CoreError::Process(format!("{name}: {e}")))?;
     let out_h = drain(child.stdout.take());
     let err_h = drain(child.stderr.take());
-    let deadline = Instant::now() + limit;
-    let status = loop {
-        match child.try_wait().map_err(|e| CoreError::Process(e.to_string()))? {
-            Some(s) => break s,
-            None if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(CoreError::Process(format!(
-                    "{name} {} timed out after {}s",
-                    args.iter().find(|a| !a.starts_with('-')).unwrap_or(&""),
-                    limit.as_secs()
-                )));
-            }
-            None => std::thread::sleep(Duration::from_millis(25)),
+    let status = match crate::git::wait_until(child, limit).map_err(|e| CoreError::Process(e.to_string()))? {
+        Some(s) => s,
+        None => {
+            return Err(CoreError::Process(format!(
+                "{name} {} timed out after {}s",
+                args.iter().find(|a| !a.starts_with('-')).unwrap_or(&""),
+                limit.as_secs()
+            )))
         }
     };
     let stdout = out_h.join().unwrap_or_default();
@@ -470,13 +464,16 @@ pub fn integration_branch(repo: &Path) -> String {
 /// [`integration_branch`] and where it came from. `cache`: write a detected
 /// branch to git config `devkit.main`, as kit does.
 pub fn integration_source(repo: &Path, cache: bool) -> (String, IntegrationSource) {
-    let config = |key: &str| {
-        crate::git::run(repo, &["config", "--get", key])
-            .ok()
-            .filter(|o| o.success)
-            .map(|o| o.stdout.trim().to_string())
-            .filter(|v| !v.is_empty())
-    };
+    // Both keys in one git call (kit's hooks ask this on every prompt): `devkit.mainPinned` and
+    // `devkit.main`, the last value of each winning as `git config --get` reads it.
+    let mut values: HashMap<String, String> = HashMap::new();
+    if let Ok(o) = crate::git::run(repo, &["config", "-z", "--get-regexp", r"^devkit\.main(pinned)?$"]) {
+        for rec in o.stdout.split('\0').filter(|r| !r.is_empty()) {
+            let (key, val) = rec.split_once('\n').unwrap_or((rec, ""));
+            values.insert(key.to_ascii_lowercase(), val.to_string());
+        }
+    }
+    let config = |key: &str| values.get(&key.to_ascii_lowercase()).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
     let branch_exists = |name: &str| {
         crate::git::run(repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{name}^{{commit}}")])
             .is_ok_and(|o| o.success)

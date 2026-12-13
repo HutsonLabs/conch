@@ -8,9 +8,9 @@
 
 use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::Serialize;
 
@@ -135,23 +135,14 @@ fn spawn_git(
     }
     let out_h = drain(child.stdout.take());
     let err_h = drain(child.stderr.take());
-    let deadline = Instant::now() + limit;
-    let status = loop {
-        match child
-            .try_wait()
-            .map_err(|e| CoreError::Git(e.to_string()))?
-        {
-            Some(s) => break s,
-            None if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(CoreError::Git(format!(
-                    "git {} timed out after {}s",
-                    args.first().unwrap_or(&""),
-                    limit.as_secs()
-                )));
-            }
-            None => std::thread::sleep(Duration::from_millis(25)),
+    let status = match wait_until(child, limit).map_err(|e| CoreError::Git(e.to_string()))? {
+        Some(s) => s,
+        None => {
+            return Err(CoreError::Git(format!(
+                "git {} timed out after {}s",
+                args.first().unwrap_or(&""),
+                limit.as_secs()
+            )))
         }
     };
     let stdout = out_h.join().unwrap_or_default();
@@ -161,6 +152,27 @@ fn spawn_git(
         stderr: String::from_utf8_lossy(&stderr).into_owned(),
         success: status.success(),
     })
+}
+
+/// Wait for `child` to exit, at most `limit`: its status, or None when it ran past the deadline
+/// (then it is killed and reaped). The wait itself runs on its own thread, so a command that
+/// finishes in 3 ms is seen at 3 ms (a polling loop's nap added up to 25 ms to every git call).
+pub(crate) fn wait_until(mut child: Child, limit: Duration) -> std::io::Result<Option<ExitStatus>> {
+    let pid = child.id() as libc::pid_t;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait());
+    });
+    match rx.recv_timeout(limit) {
+        Ok(r) => r.map(Some),
+        Err(_) => {
+            // SAFETY: kill(2) on our own child, which the waiter thread has not reaped yet (it
+            // reports through the channel right after reaping, and that hasn't happened).
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            let _ = rx.recv();
+            Ok(None)
+        }
+    }
 }
 
 /// Read a child's pipe to the end on its own thread.

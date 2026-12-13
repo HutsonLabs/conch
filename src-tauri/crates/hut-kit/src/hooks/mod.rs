@@ -6,6 +6,8 @@
 crate::group! {
     guard => ["guard"],
     rewrite => [],
+    common => [],
+    land => [],
     stop => ["stop"],
     subagent_stop => ["subagent-stop"],
     session_start => ["context"],
