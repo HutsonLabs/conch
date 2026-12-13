@@ -25,7 +25,9 @@
 // card (portsUi.js) owns "portsIgnored": per connection, the processes (or
 // :ports) its "Ignore" silenced. The config file (configSync.js) leaves
 // "configFile" behind: its last-read settings and keybind lines, which boot
-// paints with until the backend reads the file again.
+// paints with until the backend reads the file again. kit (kitUi.js) owns
+// "kitJjAsked": per repo root, that "Use jj for this repo" was offered (or
+// what came of it), so it is offered once.
 //
 // Deliberately NOT persisted here: the file-explorer sidebar's open state (it
 // always starts open — a product decision) and the window's size/position

@@ -36,6 +36,7 @@ mod fonts;
 mod holders;
 mod hostspawn;
 mod ide;
+pub mod kit;
 mod legacy_tmux;
 #[cfg(target_os = "ios")]
 mod ios_a11y;
@@ -3138,6 +3139,14 @@ pub fn run() {
             cli::cli_status,
             #[cfg(desktop)]
             cli::cli_install,
+            #[cfg(desktop)]
+            kit::kit_info,
+            #[cfg(desktop)]
+            kit::kit_set_enabled,
+            #[cfg(desktop)]
+            kit::kit_status,
+            #[cfg(desktop)]
+            kit::kit_jj_adopt,
             pty_spawn,
             pty_write,
             pty_resize,

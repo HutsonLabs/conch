@@ -426,6 +426,13 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         // host's screen, as it does for the webview.
         "cli_status" => j(crate::cli::cli_status()),
         "cli_install" => j(crate::cli::cli_install()?),
+        // kit (Settings › Repo standards, kit.rs) on the machine running the
+        // daemon, for the same reason: the daemon is the installed app, and
+        // its projects are that machine's.
+        "kit_info" => j(crate::kit::info_now()),
+        "kit_set_enabled" => j(crate::kit::set_enabled_now(arg(&a, "on")?)?),
+        "kit_status" => j(crate::kit::status_now(&arg::<String>(&a, "path")?)?),
+        "kit_jj_adopt" => j(crate::kit::adopt_now(&arg::<String>(&a, "path")?)?),
         "session_info" => j(crate::session_info(app.state(), arg(&a, "termId")?)?),
         // Listings are keyed by client for the stale-token check, like
         // watches: this browser's listing generations never collide with the

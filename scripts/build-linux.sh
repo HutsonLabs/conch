@@ -109,18 +109,34 @@ COMMON='
       --exclude=.git --exclude=node_modules --exclude=.claude -cf - . | tar -xf - -C /build
   cd /build/src-tauri
   export CARGO_TARGET_DIR=/target
+  # kit (src-tauri/crates/hut-kit) ships in both packages at
+  # /usr/lib/term-hut/kit, where the app looks for it (src/kit.rs); the
+  # Arch package and the Flatpak repackage the deb, so they carry it too.
+  # Built with the size-tuned `kit` profile (Cargo.toml).
+  kit_conf() { # <built kit>
+    F="{\"/usr/lib/term-hut/kit\":\"$1\"}"
+    echo "{\"bundle\":{\"linux\":{\"deb\":{\"files\":$F},\"rpm\":{\"files\":$F}}}}"
+  }
   if [ -n "$TARGET" ]; then
     rustup target add "$TARGET" >/dev/null
     export PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_SYSROOT_DIR=/ \
       PKG_CONFIG_LIBDIR=/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/share/pkgconfig \
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=x86_64-linux-gnu-gcc \
       CC_x86_64_unknown_linux_gnu=x86_64-linux-gnu-gcc CXX_x86_64_unknown_linux_gnu=x86_64-linux-gnu-g++
-    bun x @tauri-apps/cli build --bundles deb,rpm --target "$TARGET"
+    cargo build --profile kit -p hut-kit --target "$TARGET"
+    bun x @tauri-apps/cli build --bundles deb,rpm --target "$TARGET" --config "$(kit_conf "/target/$TARGET/kit/kit")"
     B=/target/$TARGET/release/bundle
   else
-    bun x @tauri-apps/cli build --bundles deb,rpm
+    cargo build --profile kit -p hut-kit
+    bun x @tauri-apps/cli build --bundles deb,rpm --config "$(kit_conf /target/kit/kit)"
     B=/target/release/bundle
   fi
+  # The packages must carry it. Its mode is not checked: src/kit.rs runs a
+  # copy of one that lost its exec bit, but a package without it has no kit.
+  dpkg-deb -c $B/deb/*.deb | grep -q " ./usr/lib/term-hut/kit$" \
+    || { echo "the deb has no /usr/lib/term-hut/kit"; exit 1; }
+  rpm -qlp $B/rpm/*.rpm 2>/dev/null | grep -qx /usr/lib/term-hut/kit \
+    || { echo "the rpm has no /usr/lib/term-hut/kit"; exit 1; }
   cp $B/deb/*.deb $B/deb/*.deb.sig $B/rpm/*.rpm $B/rpm/*.rpm.sig /out/
 '
 

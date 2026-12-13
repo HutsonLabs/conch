@@ -621,6 +621,9 @@ async function bootstrap() {
   await initAnchors();
   initAutoFetch(); // background git fetches for every project; its first pass waits for the restore to settle
   initAutoLand(); // agents that go idle in a jj workspace land it (autoLandUi.js)
+  // kit's verify dot, worktree rows and jj offer, for local projects while
+  // Settings › Repo standards (kit) is on or kit is installed (kitUi.js).
+  if (!isMobile && hasLocalMachine) import("./kitUi.js").then((m) => m.initKit()).catch(() => {});
   // The phone's server sheet (iPhone, iPad, a page with no local machine)
   // once kept its server names in localStorage; they move to the anchors doc.
   if (isPhone || isIpad || !hasLocalMachine) import("./mobileStore.js").then((m) => m.migrateServerNames()).catch(() => {});

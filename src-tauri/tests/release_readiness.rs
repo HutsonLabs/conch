@@ -598,8 +598,8 @@ const PINNED_IDENTITY: &str = "DABE738AA854E6CE4FA33E69C1F0AFC5830C8646";
 /// logs `name args` to `calls.log`. The stub `kit` knows `kit sign`, and its
 /// `sign unlock` fails while the file `locked` exists. The stub `cargo` fails every call when
 /// `server_ok` is false; otherwise it writes a placeholder hut-server for
-/// each `--target` it is given, and fails `cargo tauri`, which ends the run
-/// right where the app build starts.
+/// each `--target` it is given, a placeholder kit for `--profile kit`, and
+/// fails `cargo tauri`, which ends the run right where the app build starts.
 struct ReleaseFixture {
     s: Scratch,
 }
@@ -638,6 +638,9 @@ impl ReleaseFixture {
                 "#!/bin/sh\necho \"cargo $*\" >> '{log}'\n\
                  [ \"$1\" = tauri ] && exit 1\n\
                  while [ $# -gt 0 ]; do\n\
+                 \x20 if [ \"$1 $2\" = '--profile kit' ]; then\n\
+                 \x20   mkdir -p \"$CARGO_TARGET_DIR/kit\" && printf 'placeholder kit\\n' > \"$CARGO_TARGET_DIR/kit/kit\"\n\
+                 \x20 fi\n\
                  \x20 if [ \"$1\" = --target ]; then\n\
                  \x20   mkdir -p \"$CARGO_TARGET_DIR/$2/release\"\n\
                  \x20   printf 'placeholder %s\\n' \"$2\" > \"$CARGO_TARGET_DIR/$2/release/hut-server\"\n\
@@ -785,8 +788,19 @@ fn release_builds_the_server_after_the_bump_and_before_the_app() {
 
     let server = call_index(&calls, "cargo zigbuild").expect("the server build ran");
     let key = call_index(&calls, "security").expect("the updater key was read");
+    let kit = call_index(&calls, "cargo build --profile kit -p hut-kit").expect("kit was built");
+    let kit_signed = call_index(&calls, "codesign --force --sign")
+        .and_then(|_| calls.iter().position(|c| c.contains("--identifier com.hutsonlabs.termhut.kit")))
+        .expect("kit was signed with its own identifier");
     let app = call_index(&calls, "cargo tauri").expect("the app build ran");
     assert!(server < key && key < app, "server build, then signing key, then app build: {calls:?}");
+    assert!(kit < kit_signed && kit_signed < app, "kit built and signed before the app: {calls:?}");
+    let bundled = calls.iter().find_map(|c| c.strip_prefix("cargo tauri build --config ")).expect("the app build's config");
+    let conf: serde_json::Value = serde_json::from_str(bundled).unwrap();
+    assert!(
+        conf["bundle"]["macOS"]["files"]["MacOS/kit"].as_str().is_some_and(|p| p.ends_with("kit-helper/kit")),
+        "the signed kit ships at Contents/MacOS/kit: {conf}"
+    );
 }
 
 // --- (4) the signing identity ---------------------------------------------------

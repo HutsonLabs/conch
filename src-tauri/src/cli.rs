@@ -21,7 +21,7 @@ struct Cli {
 enum Cmd {
     /// Serve the term.hut UI over HTTP + WebSocket to browsers.
     Web(WebCmd),
-    /// Symlink this app's binary onto PATH as `th`.
+    /// Symlink this app's binary onto PATH as `th`, and its kit beside it.
     InstallCli {
         /// Where to put the symlink.
         #[arg(long, default_value = "/usr/local/bin/th")]
@@ -1922,7 +1922,52 @@ fn install_cli(path: &str) -> Result<(), String> {
     std::os::unix::fs::symlink(&exe, path)
         .map_err(|e| format!("cannot symlink {path}: {e} (try sudo)"))?;
     println!("installed: {path} -> {}", exe.display());
+    install_kit_link(path);
     Ok(())
+}
+
+/// `kit` beside `th`, pointing at the kit this app bundles (kit.rs). Best
+/// effort, and never over a file that isn't a link to some app's kit: a
+/// user's own `kit` (devkit's ~/.local/bin wrapper, a dev build) wins.
+fn install_kit_link(th: &str) {
+    let Some(kit) = crate::kit::locate() else { return };
+    let dest = Path::new(th).with_file_name(crate::kit::KIT);
+    match kit_link_plan(&dest, &kit) {
+        KitLink::Done => println!("already installed: {}", dest.display()),
+        KitLink::Foreign => println!("left alone: {} isn't term.hut's", dest.display()),
+        KitLink::Write => {
+            let _ = std::fs::remove_file(&dest);
+            match std::os::unix::fs::symlink(&kit, &dest) {
+                Ok(()) => println!("installed: {} -> {}", dest.display(), kit.display()),
+                Err(e) => println!("cannot symlink {}: {e}", dest.display()),
+            }
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum KitLink {
+    Done,
+    Write,
+    Foreign,
+}
+
+/// What to do at `dest` to link it to `kit`: nothing there, or a link into
+/// an app's bundle or package (an older install's), is ours to (re)write.
+fn kit_link_plan(dest: &Path, kit: &Path) -> KitLink {
+    match std::fs::read_link(dest) {
+        Ok(t) if t == kit => KitLink::Done,
+        Ok(t) => {
+            let t = t.to_string_lossy();
+            if t.contains(".app/Contents/MacOS/") || t.contains("/lib/term-hut/") {
+                KitLink::Write
+            } else {
+                KitLink::Foreign
+            }
+        }
+        Err(_) if std::fs::symlink_metadata(dest).is_ok() => KitLink::Foreign,
+        Err(_) => KitLink::Write,
+    }
 }
 
 #[cfg(test)]
@@ -1944,6 +1989,25 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn kit_link_is_written_only_over_nothing_or_an_apps_own() {
+        let t = tempfile::tempdir().unwrap();
+        let kit = t.path().join("term.hut.app/Contents/MacOS/kit");
+        let dest = t.path().join("kit");
+        assert_eq!(kit_link_plan(&dest, &kit), KitLink::Write);
+        std::os::unix::fs::symlink(&kit, &dest).unwrap();
+        assert_eq!(kit_link_plan(&dest, &kit), KitLink::Done);
+        std::fs::remove_file(&dest).unwrap();
+        std::os::unix::fs::symlink("/Old/term.hut.app/Contents/MacOS/kit", &dest).unwrap();
+        assert_eq!(kit_link_plan(&dest, &kit), KitLink::Write);
+        std::fs::remove_file(&dest).unwrap();
+        std::os::unix::fs::symlink("/Users/me/.local/libexec/kit/kit", &dest).unwrap();
+        assert_eq!(kit_link_plan(&dest, &kit), KitLink::Foreign);
+        std::fs::remove_file(&dest).unwrap();
+        std::fs::write(&dest, "#!/bin/sh\n").unwrap();
+        assert_eq!(kit_link_plan(&dest, &kit), KitLink::Foreign);
+    }
 
     #[test]
     fn legacy_term_hut_dirs_move_under_the_root_once() {

@@ -2,7 +2,8 @@
 #
 # The AUR package (term-hut-bin), repackaging the release deb: the binary is
 # byte-identical to the one Debian and Ubuntu get, built against bookworm's
-# glibc, which every Arch is newer than. This is the template:
+# glibc, which every Arch is newer than (kit, Settings › Repo standards,
+# comes with it at /usr/lib/term-hut/kit). This is the template:
 # scripts/aur-publish.sh sets pkgver and the checksums for each release and
 # pushes the result to the AUR, so the values here are placeholders.
 pkgname=term-hut-bin

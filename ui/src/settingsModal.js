@@ -49,11 +49,14 @@ import { quickHotkeyProblem } from "./quickSync.js";
 import { notchProblem } from "./notchSync.js";
 import { lockedKey } from "./sidebarTabs.js";
 import { FETCH_MINUTES } from "./autoFetch.js";
+import { enabledAfter, installConfirm, kitToggleIntent, kitToggleView, versionLine } from "./kit.js";
 
 // The row types that are not a stored preference: each reports on something
 // outside the app (a symlink, a binary, the running version) and acts on it,
 // so neither the DEFAULTS check nor Reset applies to them.
-const UNSTORED = ["cli", "updates"];
+// kit's switch is one too: what it shows is installed.json, and turning it
+// runs an install, so a Reset can't simply put the setting back.
+const UNSTORED = ["cli", "updates", "kit", "kitVersion"];
 
 // The font menus: the families the app ships first, then every installed one
 // (src-tauri/src/fonts.rs font_families). Only the bundled two are certain, so
@@ -135,6 +138,12 @@ const ICONS = {
   notifications: stroked([
     "M10 5a2 2 0 1 1 4 0a7 7 0 0 1 4 6v3a4 4 0 0 0 2 3H4a4 4 0 0 0 2-3v-3a7 7 0 0 1 4-6",
     "M9 17v1a3 3 0 0 0 6 0v-1",
+  ]),
+  // Tabler "checklist": the standards kit holds every repo to.
+  kit: stroked([
+    "M9.615 20h-2.615a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2h8a2 2 0 0 1 2 2v8",
+    "M14 19l2 2l4 -4",
+    "M9 8h4m-4 4h2",
   ]),
   // Tabler "microscope".
   experiments: stroked([
@@ -437,6 +446,29 @@ export const SECTIONS = [
             "(the integration branch unless you pick another). A conflict stops it and says where " +
             "to resolve it. Off: use Land now in that menu. Where kit's Claude hooks are " +
             "installed, they land it and term.hut shows what they did." },
+      ] },
+    ],
+  }),
+  section({
+    // devkit's kit, bundled with the app (src-tauri/src/kit.rs): the switch
+    // installs or removes its generic profile; kitUi.js shows what it reads
+    // per project. Desktop only: it acts on this machine's ~/.claude.
+    id: "kit",
+    title: "Repo standards (kit)",
+    icon: ICONS.kit,
+    desktop: true,
+    blurb:
+      "kit holds every repo to the same standards for agent work: Claude Code hooks that guard " +
+      "and land agent worktrees, jj workspaces, merge drivers, and a verify state for main. " +
+      "While it's on, the title bar shows main's verify state and the project menu each " +
+      "worktree's state. Local projects only.",
+    groups: [
+      { title: "kit", fields: [
+        { key: "kitEnabled", type: "kit", label: "Repo standards", desktop: true,
+          hint: "Installs kit's generic profile for every repo on this machine: Claude Code hooks " +
+            "in ~/.claude/settings.json, jj config, skills, git merge drivers and a scheduled " +
+            "reap. Off removes exactly what it added." },
+        { key: "kitVersion", type: "kitVersion", label: "Version", desktop: true },
       ] },
     ],
   }),
@@ -882,6 +914,8 @@ class SettingsModal {
   fieldNode(f, query = "") {
     return f.type === "cli" ? this.cliRow(f)
       : f.type === "updates" ? this.updatesRow(f)
+      : f.type === "kit" ? this.kitRow(f)
+      : f.type === "kitVersion" ? this.kitVersionRow(f)
       : f.type === "themes" ? this.themesRow(f, query)
       : f.type === "toggles" ? this.togglesRow(f)
       : this.row(f);
@@ -1155,6 +1189,83 @@ class SettingsModal {
     };
     paint(null);
     refresh();
+    return row;
+  }
+
+  /// kit's switch (kit.js kitToggleView, the state; src-tauri/src/kit.rs
+  /// runs it). It shows installed.json, not the setting: on asks first and
+  /// installs the generic profile, off uninstalls it, and while
+  /// installed.json lists the ops profile it is locked on — the owner's
+  /// own install, which the app never touches.
+  kitRow(f) {
+    const { row, label, hint } = this.frame(f);
+    hint.hidden = false;
+    const wrap = div("settings-check");
+    const input = el("input", "settings-switch");
+    input.type = "checkbox";
+    input.setAttribute("role", "switch");
+    input.id = `set-${f.key}`;
+    label.htmlFor = input.id;
+    wrap.appendChild(input);
+    row.append(wrap);
+    const st = { info: null, busy: null, error: null };
+    let view = null;
+    const paint = () => {
+      view = kitToggleView({ ...st, enabled: settings().kitEnabled });
+      input.checked = view.checked;
+      input.disabled = view.disabled;
+      wrap.classList.toggle("locked", view.disabled);
+      wrap.title = view.managed ? view.status : "";
+      hint.textContent = view.status;
+      hint.className = "settings-hint" + (view.tone ? " settings-warn" : "");
+    };
+    const run = async (intent) => {
+      st.busy = intent;
+      st.error = null;
+      paint();
+      try {
+        st.info = await invoke("kit_set_enabled", { on: intent === "install" });
+        setSettings({ kitEnabled: enabledAfter(intent, true, settings().kitEnabled) });
+        window.dispatchEvent(new CustomEvent("kit-info", { detail: st.info }));
+      } catch (e) {
+        st.error = String(e);
+        st.info = await invoke("kit_info").catch(() => st.info);
+      }
+      st.busy = null;
+      paint();
+      this.kitVersionPaint?.(st.info);
+    };
+    input.addEventListener("change", async () => {
+      const intent = kitToggleIntent(view, input.checked);
+      if (intent === "confirm") {
+        input.checked = false; // until it is installed
+        if (await confirmDialog(installConfirm())) await run("install");
+      } else if (intent === "uninstall") {
+        await run("uninstall");
+      } else {
+        paint();
+      }
+    });
+    paint();
+    invoke("kit_info")
+      .then((info) => { st.info = info; })
+      .catch((e) => { st.info = { path: null, installed: { profiles: [] }, error: String(e) }; })
+      .finally(() => {
+        paint();
+        this.kitVersionPaint?.(st.info);
+      });
+    return row;
+  }
+
+  /// kit's version, under its switch: which kit this build runs.
+  kitVersionRow(f) {
+    const { row, hint } = this.frame(f);
+    hint.hidden = false;
+    hint.textContent = "Checking kit…";
+    this.kitVersionPaint = (info) => {
+      hint.textContent = versionLine(info);
+      hint.title = info?.path ?? "";
+    };
     return row;
   }
 

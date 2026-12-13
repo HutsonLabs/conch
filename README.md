@@ -307,6 +307,11 @@ cargo binstall tauri-cli          # once; prebuilt (brew install cargo-binstall)
 cd src-tauri && cargo tauri dev
 ```
 
+Settings › Repo standards (kit) runs the `kit` the app ships (Contents/MacOS/kit
+in the .app, /usr/lib/term-hut/kit in the Linux packages; `th install-cli` links
+it beside `th`). A dev build uses `target/<profile>/kit`: `cargo build -p
+hut-kit` once, or point `TERM_HUT_KIT` at another.
+
 ### Linux
 
 ```sh

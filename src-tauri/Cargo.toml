@@ -146,6 +146,18 @@ gtk = "0.18"
 [profile.release]
 lto = true
 
+# The `kit` the app bundles (Settings › Repo standards; src/kit.rs), built by
+# scripts/build-kit.sh: release, sized for the dmg. Stripped and in one
+# codegen unit, at opt-level "z": kit is process spawns and file reads, so
+# the size is worth more than the last few percent of speed (aarch64-darwin,
+# 26.12: 7.1 MB as plain release, 4.1 MB here, 2.2 MB gzipped). panic stays
+# unwind (kit reap catches a prune's panic).
+[profile.kit]
+inherits = "release"
+opt-level = "z"
+codegen-units = 1
+strip = true
+
 [dev-dependencies]
 bytes = "1" # ChannelMsg payloads in the exec-fold tests; already in the graph via russh
 # The scripted holder (hut_proto::hold::fake) the holder backend's client is

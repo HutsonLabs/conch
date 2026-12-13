@@ -909,6 +909,21 @@
       #session-status #status-stats[hidden] { display: none; }
       #session-status #status-stats.busy { opacity: 0.5; pointer-events: none; }
       #session-status #status-git:has(+ #status-stats:not([hidden])) { padding-right: 0.25rem; }
+      /* kit's verify dot (kitUi.js), after the branch and its stats: main's
+         last kit verify. Hollow when never verified, pulsing while it runs. */
+      #session-status #status-kit { padding: 0 0.375rem; }
+      #session-status #status-kit[hidden] { display: none; }
+      #status-kit .kit-dot { width: 0.4375rem; height: 0.4375rem; border-radius: 50%;
+        box-sizing: border-box; border: 1px solid var(--subtext); }
+      #status-kit[data-tone="green"] .kit-dot { background: var(--green); border-color: var(--green); }
+      #status-kit[data-tone="red"] .kit-dot { background: var(--red); border-color: var(--red); }
+      #status-kit[data-tone="stale"] .kit-dot { border-color: var(--green); }
+      #status-kit[data-tone="running"] .kit-dot { border-color: var(--ctp-peach);
+        animation: kit-pulse 1.2s ease-in-out infinite; }
+      @keyframes kit-pulse { 50% { background: var(--ctp-peach); } }
+      @media (prefers-reduced-motion: reduce) {
+        #status-kit[data-tone="running"] .kit-dot { animation: none; background: var(--ctp-peach); }
+      }
       /* The land target, after the branch and its stats: "→ main". */
       #session-status #status-land { font: 0.75rem var(--font-mono); color: var(--subtext); }
       #session-status #status-land[hidden] { display: none; }
@@ -1224,6 +1239,11 @@
       .anchor-chip.active .aname { color: var(--accent); }
       .anchor-chip .abranch { flex: none; font-size: 0.625rem; color: var(--subtext);
         max-width: 5.625rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      /* A worktree's kit row (anchors.js paintKit): "→ main ↓2 edited". */
+      .anchor-chip .akit { flex: none; font: 0.625rem var(--font-mono); color: var(--subtext);
+        max-width: 8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .anchor-chip .akit[hidden] { display: none; }
+      .anchor-chip .akit.warn { color: var(--red); }
       .anchor-chip .anchor-del { border: 0; background: transparent; color: var(--subtext);
         font-size: 0.875rem; line-height: 1; padding: 0 0.125rem; cursor: pointer; opacity: 0;
         flex: none; }
@@ -3890,6 +3910,12 @@
         <button id="status-stats" class="crumb" hidden>
           <span id="status-ab" hidden></span>
           <span id="status-diff" hidden></span>
+        </button>
+        <!-- kit (kitUi.js): main's last kit verify as a dot, green or red;
+             its menu has the repo's trace URL and the jj offer. Only while
+             Settings › Repo standards (kit) is on, for local projects. -->
+        <button id="status-kit" class="crumb" hidden aria-haspopup="menu" data-tone="none">
+          <span class="kit-dot" aria-hidden="true"></span>
         </button>
         <!-- A jj workspace (.worktrees/<name>): the bookmark its work lands
              on (autoLand.js), "→ main"; opens #land-menu to pick another or

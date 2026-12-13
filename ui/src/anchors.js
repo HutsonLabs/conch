@@ -33,6 +33,7 @@ import { asButton } from "./a11y.js";
 import { toast, confirmDialog, promptDialog } from "./toast.js";
 import { showMenu } from "./menu.js";
 import { offerTrust, grantTrust } from "./claudeTrust.js";
+import { kitWorktreeBadge } from "./kit.js";
 import { adoptDoc, shouldAdopt, mergeAliases, resolveAlias, healActive, serverNamesOf } from "./anchorsSync.js";
 
 // Anchor { id, path, lastSessionId, agentId, permMode, parentId?,
@@ -251,6 +252,18 @@ function paintGit(chip, id) {
   if (!el) return;
   const g = gitInfo.get(id);
   el.textContent = g?.branch ? g.branch + (g.dirty ? " ●" : "") : "";
+}
+
+/// A worktree chip's kit row (kit.js kitWorktreeBadge: where it lands, how
+/// far behind, edited or conflicted), while kit has read its repo.
+function paintKit(chip, a) {
+  const span = chip.querySelector(".akit");
+  if (!span) return;
+  const b = a.parentId && !a.connection ? kitWorktreeBadge(a.path) : null;
+  span.hidden = !b?.text;
+  span.textContent = b?.text ?? "";
+  span.title = b?.title ?? "";
+  span.classList.toggle("warn", !!b?.warn);
 }
 
 // Surface each worktree Claude created under a repo as a nested child anchor,
@@ -787,9 +800,11 @@ function renderChip(a, depth) {
   chip.appendChild(name);
 
   chip.appendChild(el("span", "abranch"));
+  if (a.parentId) chip.appendChild(el("span", "akit"));
 
   // Re-apply the git readout (it survives a re-render mid-task).
   paintGit(chip, a.id);
+  paintKit(chip, a);
 
   const del = mkBtn("×", "anchor-del", (e) => {
     e.stopPropagation();
@@ -1098,6 +1113,13 @@ export async function initAnchors() {
   // every call is a round trip. The *active* anchor goes first so the titlebar
   // fills in before workspaces you can't currently see.
   listen("worktree://changed", (e) => reconcileWorktrees(e.payload.anchorId, e.payload.worktrees));
+  // kit read a repo (kitUi.js): repaint its worktrees' kit rows.
+  window.addEventListener("kit-status", () => {
+    for (const a of state.anchors.filter((x) => x.parentId)) {
+      const chip = chipFor(a.id);
+      if (chip) paintKit(chip, a);
+    }
+  });
   // Another client (GUI vs. a serve-web browser on the same backend) changed
   // the shared anchor state; adopt its doc so a workspace added over there
   // exists over here too — instead of being clobbered by our next mutation.

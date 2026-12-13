@@ -274,6 +274,12 @@ export const DEFAULTS = {
   // Where kit's Claude hooks are installed they land it, and this only
   // reports what they did.
   autoLand: true,
+  // Repo standards (Settings › Repo standards (kit); settingsModal.js
+  // kitRow, kitUi.js): on runs the bundled `kit install --profile generic`
+  // (Claude hooks, jj config, skills, git merge drivers, a scheduled reap),
+  // off `kit uninstall --profile generic`. What this says is what was asked;
+  // ~/.config/devkit/installed.json says what is installed, and wins.
+  kitEnabled: false,
   // Notifications (toast.js notify, Settings ▸ Notifications): whether each
   // category may pop up under the bell. Whatever doesn't still lands in the
   // bell's log, and Do not disturb (the bell's own switch) holds every popup

@@ -18,7 +18,7 @@
 #          hut-server  cross-build hut-server and rewrite the manifest the app
 #                      embeds
 #          sign        unlock the signing keychain, check the identity, sign
-#                      the hold helper
+#                      the hold helper; build and sign kit
 #          app         cargo tauri build (signed .app, dmg, updater tarball)
 #          verify      check the bundle's signatures
 #          notarize    notarize, staple and Gatekeeper-check the dmg
@@ -186,12 +186,35 @@ step_sign() {
   codesign -d -r- "$HOLD" 2>&1 | grep -qF "identifier \"$HOLD_ID\" and anchor apple generic" \
     || { echo "hold helper's designated requirement is not by identifier + Developer ID:" >&2; codesign -d -r- "$HOLD" >&2; exit 1; }
   echo "==> signed the hold helper as $HOLD_ID"
+  sign_kit
+}
+
+# --- kit ---------------------------------------------------------------------
+# The app ships devkit's `kit` (src-tauri/crates/hut-kit) for Settings › Repo
+# standards (src-tauri/src/kit.rs) at Contents/MacOS/kit, beside term-hut,
+# where the app looks for it first. Built with the `kit` profile (Cargo.toml:
+# stripped, opt-level z; about 4 MB, 2 MB compressed in the dmg) and signed
+# here like the hold helper, before the bundle, with its own identifier and
+# the hardened runtime: `kit install` copies it as it is to
+# ~/.local/libexec/kit/kit, where that signature is what lets it run.
+KIT_ID="com.hutsonlabs.termhut.kit"
+KIT_SRC="$TARGET/kit/kit"
+KIT="$TARGET/kit-helper/kit"
+sign_kit() {
+  (cd "$ROOT/src-tauri" && CARGO_TARGET_DIR="$TARGET" cargo build --profile kit -p hut-kit)
+  [[ -f "$KIT_SRC" ]] || { echo "expected kit not found: $KIT_SRC" >&2; exit 1; }
+  mkdir -p "$(dirname "$KIT")"
+  cp "$KIT_SRC" "$KIT"
+  codesign --force --sign "$SIGNING_IDENTITY" --identifier "$KIT_ID" --options runtime --timestamp "$KIT"
+  codesign --verify --strict "$KIT"
+  echo "==> built and signed kit as $KIT_ID ($(du -h "$KIT" | cut -f1 | tr -d ' '))"
 }
 
 # --- build -------------------------------------------------------------------
 step_app() {
   load_signing
   [[ -f "$HOLD" ]] || { echo "signed hold helper not found: $HOLD (run --step sign first)" >&2; exit 1; }
+  [[ -f "$KIT" ]] || { echo "signed kit not found: $KIT (run --step sign first)" >&2; exit 1; }
   # bundle_dmg.sh drives Finder over AppleEvents to lay out the dmg window. An
   # SSH session can't reach Finder — the send times out (-1712) and the bundle
   # step dies — and TCC can't grant it, so `launchctl asuser` doesn't help
@@ -221,7 +244,7 @@ step_app() {
   # A cached target dir keeps an earlier release's bundles: none may be staged
   # as this one's.
   rm -rf "$TARGET/release/bundle"
-  (cd "$ROOT/src-tauri" && CARGO_TARGET_DIR="$TARGET" cargo tauri build --config "{\"bundle\":{\"macOS\":{\"signingIdentity\":\"$SIGNING_IDENTITY\",\"files\":{\"Helpers/hold\":\"$HOLD\"}}}}")
+  (cd "$ROOT/src-tauri" && CARGO_TARGET_DIR="$TARGET" cargo tauri build --config "{\"bundle\":{\"macOS\":{\"signingIdentity\":\"$SIGNING_IDENTITY\",\"files\":{\"Helpers/hold\":\"$HOLD\",\"MacOS/kit\":\"$KIT\"}}}}")
 }
 
 DMG="$TARGET/release/bundle/dmg/term.hut_${VERSION}_aarch64.dmg"
@@ -238,6 +261,10 @@ step_verify() {
   HOLD_SIG="$(codesign -dv "$APP/Contents/Helpers/hold" 2>&1)"
   grep -qx "Identifier=$HOLD_ID" <<<"$HOLD_SIG" \
     || { echo "the bundled hold helper lost its identifier $HOLD_ID:" >&2; echo "$HOLD_SIG" >&2; exit 1; }
+  local KIT_SIG
+  KIT_SIG="$(codesign -dv "$APP/Contents/MacOS/kit" 2>&1)"
+  grep -qx "Identifier=$KIT_ID" <<<"$KIT_SIG" \
+    || { echo "the bundled kit lost its identifier $KIT_ID:" >&2; echo "$KIT_SIG" >&2; exit 1; }
   echo "==> codesign OK"
 }
 
