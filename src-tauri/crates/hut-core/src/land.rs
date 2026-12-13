@@ -1438,17 +1438,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&r);
     }
 
-    /// kit's own `kit merge --onto` (the vendored kit/bin/kit, run by Homebrew's
-    /// python) and the native land, on two identical repos: the same tree on
-    /// the same bookmark, the same description and the same target file.
+    /// kit's own `kit merge --onto` (the kit binary, hut-kit, from this workspace's target dir)
+    /// and the native land, on two identical repos: the same tree on the same bookmark, the same
+    /// description and the same target file.
     #[test]
     fn kit_and_the_native_land_agree() {
-        let python = Path::new("/opt/homebrew/bin/python3");
-        let kit = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../kit/bin/kit");
-        if !python.is_file() || !kit.is_file() {
-            eprintln!("no python3 or kit; skipped");
+        let target = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+        let Some(kit) = ["debug", "release", "kit"].iter().map(|p| target.join(p).join("kit")).find(|k| k.is_file()) else {
+            eprintln!("no kit binary (cargo build -p hut-kit); skipped");
             return;
-        }
+        };
         let kit = std::fs::canonicalize(kit).unwrap();
         let build = |name: &str| -> Option<(PathBuf, Workspace)> {
             let r = repo(name)?;
@@ -1460,7 +1461,7 @@ mod tests {
         };
         let Some((rk, wk)) = build("land-kit") else { return };
         let (rn, wn) = build("land-native").unwrap();
-        let k = land_with_kit(&wk, "feat", python, &[&kit.to_string_lossy()]).unwrap();
+        let k = land_with_kit(&wk, "feat", &kit, &[]).unwrap();
         let n = land_native(&wn, "feat", None).unwrap();
         assert_eq!((k.outcome, n.outcome), (Outcome::Landed, Outcome::Landed), "{k:?}\n{n:?}");
         assert_eq!(k.via, Via::Kit);
@@ -1474,7 +1475,7 @@ mod tests {
         assert_eq!(file_text(&wn).as_deref(), Some("feat\n"));
         assert!(wk.root.is_dir(), "--keep kept kit's workspace");
         // A missing bookmark: kit's exit 2, the same outcome.
-        let km = land_with_kit(&wk, "nope", python, &[&kit.to_string_lossy()]).unwrap();
+        let km = land_with_kit(&wk, "nope", &kit, &[]).unwrap();
         assert_eq!(km.outcome, Outcome::MissingBookmark);
         let _ = std::fs::remove_dir_all(&rk);
         let _ = std::fs::remove_dir_all(&rn);

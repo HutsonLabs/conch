@@ -1,4 +1,5 @@
-"""kit tidy and kit push: land and clear finished work, keep main and origin in step (bin/tidy.py)."""
+"""kit tidy and kit push: land and clear finished work, keep main and origin in step (the binary). A land
+whose rebase stops though merge-tree was clean is hut-kit's own test (ws/tidy.rs)."""
 import unittest
 
 from kittest import KitCase
@@ -111,29 +112,6 @@ class TidyWorktreeTest(TidyCase):
         self.assertEqual(self.git(bad, "rev-parse", "HEAD"), bad_tip, "the conflicting branch is as it was")
         self.assertNotIn("rebase", self.git(bad, "status"))
 
-    def test_land_with_a_hidden_rebase_conflict_puts_the_branch_back(self):
-        """merge-tree is clean but kit merge's rebase still stops: tidy aborts and restores the branch."""
-        bad = self.wt("bad")
-        tip = self.commit(bad, "f", "theirs\n")
-        tidy = self.load_tidy()
-        calls = []
-
-        def failing_merge(root, branch, **kw):
-            calls.append(branch)
-            self.git(bad, "reset", "-q", "--soft", "HEAD~2")
-            self.git(bad, "commit", "-q", "-m", "squashed")
-            self.commit(self.root, "f", "ours\n")
-            self.git(bad, "rebase", "-q", "main", check=False)
-            return 1
-
-        tidy.kit.merge = failing_merge
-        t = tidy.Tidy(self.root, land=True, local=True, cwd=self.root)
-        with self.quiet():
-            self.assertEqual(t.run(), 1)
-        self.assertEqual(calls, ["worktree-bad"])
-        self.assertEqual(self.git(bad, "rev-parse", "HEAD"), tip)
-        self.assertNotIn("rebase", self.git(bad, "status"))
-
     def test_callers_worktree_is_kept(self):
         done = self.wt("done")
         self.git(self.root, "merge", "-q", "--ff-only", "worktree-done")
@@ -152,19 +130,6 @@ class TidyWorktreeTest(TidyCase):
         self.git(self.root, "merge", "-q", "--ff-only", "worktree-done")
         self.tidy("--min-age", "1d", code=0)
         self.assertTrue(done.exists())
-
-    def load_tidy(self):
-        import importlib.util
-        from kittest import REPO
-        spec = importlib.util.spec_from_file_location("tidy_under_test", REPO / "bin" / "tidy.py")
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return mod
-
-    def quiet(self):
-        import contextlib
-        import io
-        return contextlib.redirect_stdout(io.StringIO())
 
 
 class TidyBranchTest(TidyCase):

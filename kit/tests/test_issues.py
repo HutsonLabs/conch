@@ -1,5 +1,5 @@
-"""kit issues land (packing a milestone) and the land-issues workflow's scheduling, run under node with a fake agent()."""
-import importlib.util
+"""The land-issues workflow's scheduling, run under node with a fake agent(). `kit issues land` (packing a
+milestone: dependencies, waves, skip labels, the dry-run text) is hut-kit's own tests (ops/issues.rs)."""
 import json
 import shutil
 import subprocess
@@ -7,69 +7,7 @@ import unittest
 
 from kittest import REPO
 
-spec = importlib.util.spec_from_file_location("issues", REPO / "bin" / "issues.py")
-issues = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(issues)
-
 WORKFLOW = REPO / "claude" / "workflows" / "land-issues.js"
-
-
-def issue(n, title, body=""):
-    return {"number": n, "title": title, "body": body, "state": "open"}
-
-
-class PackTest(unittest.TestCase):
-    def test_deps_from_heading_or_line(self):
-        body = "Why.\n\n### Depends on\n- #12 (M01-002)\n- #13\n\n### Notes\nsee #99\n"
-        self.assertEqual(issues.deps_of(body), [12, 13])
-        self.assertEqual(issues.deps_of("**Depends on:** #4, #5\n\nlater #6"), [4, 5])
-        self.assertEqual(issues.deps_of("no deps, mentions #7"), [])
-
-    def test_keys_order_and_blocking(self):
-        batch = [
-            issue(10, "[M01-001] base"),
-            issue(11, "[M01-002] on base", "### Depends on\n- #10\n- #3\n"),  # #3 closed: fine
-            issue(12, "plain title", "Depends on: #11"),
-            issue(13, "[M01-004] blocked", "### Depends on\n- #4\n"),  # #4 open outside the batch
-            issue(14, "[M01-005] on blocked", "### Depends on\n- #13\n"),
-            issue(15, "[M01-006] cycle a", "Depends on: #16"),
-            issue(16, "[M01-007] cycle b", "Depends on: #15"),
-        ]
-        ready, blocked = issues.plan(batch, {3: "closed", 4: "open"}.get)
-        self.assertEqual(issues.pack(ready), "M01-001|10|\nM01-002|11|M01-001\n#12|12|M01-002")
-        self.assertEqual([r["wave"] for r in ready], [0, 1, 2])
-        why = {i["number"]: w for i, w in blocked}
-        self.assertEqual(sorted(why), [13, 14, 15, 16])
-        self.assertIn("#4 (outside the batch", why[13])
-        self.assertIn("(blocked)", why[14])
-        self.assertIn("(a cycle)", why[15])
-
-    def test_skip_labels_leave_issues_out_and_dry_run_says_why(self):
-        import contextlib, io
-        from unittest import mock
-        human = {"name": "deferred:human", "id": 1}
-        batch = [issue(20, "[M04-001] agent work"),
-                 dict(issue(21, "[M04-002] needs a person"), labels=[human]),
-                 dict(issue(22, "[M04-003] waits on the person", "Depends on: #21"), labels=[]),
-                 dict(issue(23, "[M04-004] custom skip"), labels=[{"name": "blocked:legal"}])]
-        self.assertEqual(issues.skip_label(batch[1], ["deferred:human"]), "deferred:human")
-        self.assertIsNone(issues.skip_label(batch[0], ["deferred:human"]))
-
-        def run(land):
-            out = io.StringIO()
-            with mock.patch.object(issues, "spaces", lambda *a: batch if a[0] == "issues" else {"state": "open"}), \
-                    mock.patch.object(issues, "land_config", lambda top: land), contextlib.redirect_stdout(out):
-                self.assertEqual(issues.main(["land", "--milestone", "M04", "--dry-run"]), 0)
-            return out.getvalue()
-
-        text = run({})  # default: deferred:human only
-        self.assertIn("skipped #21 M04-002: labelled deferred:human", text)
-        self.assertIn("blocked #22 M04-003: waits on #21", text)
-        packed = json.loads(text.split("not written):\n")[1])["packed"]
-        self.assertEqual(packed, "M04-001|20|\nM04-004|23|")
-        text = run({"skip_labels": ["blocked:legal"]})
-        self.assertIn("skipped #23 M04-004: labelled blocked:legal", text)
-        self.assertNotIn("skipped #21", text)
 
 
 HARNESS = r"""

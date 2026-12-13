@@ -56,7 +56,7 @@ same `@`. `jj undo` refuses operations from another workspace, so an agent's und
    stays (or `-m` replaces it); with several, the first subject plus a `- subject` line for each.
    On an epic, the Jira child key is checked or prefixed as for git. Then the commands
    `kit-regen` recorded run, and the files they change are squashed in (`jj squash -u`).
-6. **Advance** (`advance()` in bin/jjvcs.py): `jj bookmark set <target> -r @-` (forward only),
+6. **Advance** (`advance()` in hut-kit's core/jj.rs): `jj bookmark set <target> -r @-` (forward only),
    exported to git as the branch. If the main checkout's `default@` sat on the target's old tip
    (and its git HEAD names the target, or no branch), it (with any edits there) is rebased onto the
    new one; a conflict there is kept and reported. jj detaches the main checkout's git HEAD when it
@@ -127,7 +127,7 @@ editor fails at once instead of hanging), `ui.paginate = "never"` and
 
 ## The guard
 
-`kit hook guard` (bin/hygiene.py) decides from the command's directory (after `cd`, `git -C`,
+`kit hook guard` (hut-kit's hooks/guard.rs) decides from the command's directory (after `cd`, `git -C`,
 `jj -R`) whether it is in a jj workspace: the nearest checkout upward has a `.jj` directory. In
 a jj workspace or the main checkout of a jj repo it denies, each with the jj form:
 

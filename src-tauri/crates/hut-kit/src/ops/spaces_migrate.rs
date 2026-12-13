@@ -1,12 +1,11 @@
 //! `kit spaces-migrate`: move a repo's home (and CI) from GitHub to Spaces. Dry run unless --apply.
 //!
-//! Bash: kit/bin/spaces-migrate (still on PATH; with $KIT_BIN set, or a
-//! compiled kit on PATH, it execs `kit spaces-migrate`). This is the script
+//! Bash: what kit/bin/spaces-migrate was (now a wrapper that execs `kit spaces-migrate`). This is the script
 //! step for step, with its output, exit codes and `set -euo pipefail`
 //! behaviour: a command that fails inside `do_` or `api` ends the run with its
 //! status (bash never reaches the ERR trap from inside a function, so the
 //! script's restore_remotes doesn't run either). The Spaces API goes through
-//! curl with the same flags; jq's JSON is built here.
+//! core::http (curl, the token kept off its argv); jq's JSON is built here.
 //!
 //! The config files (~/.config/claude-tools/config, ~/.config/devkit/config)
 //! are shell: when either exists, bash sources them and reports the variables
@@ -16,8 +15,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use super::util2::{self, Json, Ran};
 use crate::Outcome;
+use crate::core::{http, pyjson, state, sys};
+use crate::core::pyjson::Py;
+use crate::core::sys::Ran;
 
 
 const VARS: [&str; 6] = ["SPACES_HOST", "SPACES_ORG", "DEVKIT_ROOTS", "SPACES_TOKEN", "SPACES_TOKEN_FILE", "APPLY"];
@@ -43,7 +44,7 @@ impl Sh {
     fn load() -> Sh {
         let mut env: Vec<(String, String)> = std::env::vars().collect();
         let mut vars: HashMap<String, String> = env.iter().cloned().collect();
-        let home = util2::home();
+        let home = state::home();
         let configs = [home.join(".config/claude-tools/config"), home.join(".config/devkit/config")];
         if configs.iter().any(|f| f.is_file()) {
             let script = format!(
@@ -121,7 +122,7 @@ printf 'ENV\0'; env -0"#,
             },
             Err(e) => {
                 if !quiet {
-                    util2::eprintln(&format!("spaces-migrate: {}: {}", argv[0], util2::strerror(&e)));
+                    sys::eprintln(&format!("spaces-migrate: {}: {}", argv[0], sys::strerror(&e)));
                 }
                 Ran { code: 127, ..Default::default() }
             }
@@ -133,7 +134,7 @@ printf 'ENV\0'; env -0"#,
         match self.command(argv).status() {
             Ok(s) => s.code().unwrap_or(1),
             Err(e) => {
-                util2::eprintln(&format!("spaces-migrate: line 0: {}: {}", argv[0], util2::strerror(&e)));
+                sys::eprintln(&format!("spaces-migrate: line 0: {}: {}", argv[0], sys::strerror(&e)));
                 127
             }
         }
@@ -142,13 +143,13 @@ printf 'ENV\0'; env -0"#,
     /// `do_`: run it (and say so) with --apply, else say what would run. A failure ends the run.
     fn do_(&self, argv: &[&str]) -> R<()> {
         if self.apply {
-            util2::println(&format!("  run:  {}", argv.join(" ")));
+            sys::println(&format!("  run:  {}", argv.join(" ")));
             match self.status(argv) {
                 0 => Ok(()),
                 c => Err(c),
             }
         } else {
-            util2::println(&format!("  would: {}", argv.join(" ")));
+            sys::println(&format!("  would: {}", argv.join(" ")));
             Ok(())
         }
     }
@@ -158,7 +159,7 @@ printf 'ENV\0'; env -0"#,
         if let Some(t) = self.vars.get("SPACES_TOKEN").filter(|t| !t.is_empty()) {
             return Some(t.clone());
         }
-        let home = util2::home();
+        let home = state::home();
         let file_var = self.vars.get("SPACES_TOKEN_FILE").filter(|v| !v.is_empty());
         let mut f = file_var.map_or_else(|| home.join(".config/devkit/spaces-token"), PathBuf::from);
         let old = home.join(".config/claude-tools/spaces-token");
@@ -172,7 +173,7 @@ printf 'ENV\0'; env -0"#,
         if !self.apply {
             return Some(String::new()); // dry run: anonymous API (private repos look missing)
         }
-        util2::eprintln(&format!(
+        sys::eprintln(&format!(
             "spaces-migrate: no Spaces token: create one at https://{}/user/settings/applications and save it to {} (chmod 600)",
             self.host(),
             f.display()
@@ -182,7 +183,7 @@ printf 'ENV\0'; env -0"#,
 
     /// `api METHOD PATH [JSON]`: (body, http code). `top`: called as a command
     /// (errexit on, so a missing token ends the run) rather than inside `$(...)`.
-    /// A curl failure ends the run with curl's status.
+    /// A request that gets no response ends the run (exit 1, the reason on stderr).
     fn api(&self, method: &str, path: &str, data: Option<&str>, top: bool) -> R<(String, String)> {
         let token = match self.token() {
             Some(t) => t,
@@ -190,22 +191,18 @@ printf 'ENV\0'; env -0"#,
             None => String::new(),
         };
         let url = format!("https://{}/api/v1{path}", self.host());
-        let auth = format!("Authorization: token {token}");
-        let mut argv = vec!["curl", "-sS", "-m", "60", "-X", method];
+        let mut headers = vec![("Content-Type", "application/json".to_string())];
         if !token.is_empty() {
-            argv.extend(["-H", &auth]);
+            headers.insert(0, ("Authorization", format!("token {token}")));
         }
-        argv.extend(["-H", "Content-Type: application/json"]);
-        if let Some(d) = data.filter(|d| !d.is_empty()) {
-            argv.extend(["--data", d]);
+        let body = data.filter(|d| !d.is_empty()).map(str::as_bytes);
+        match http::request(method, &url, &headers, body, 60) {
+            Ok(r) => Ok((sys::text(&r.body).trim_end_matches('\n').to_string(), r.status.to_string())),
+            Err(e) => {
+                sys::eprintln(&format!("spaces-migrate: {e}"));
+                Err(1)
+            }
         }
-        argv.extend(["-w", "\n%{http_code}", &url]);
-        let r = self.capture(&argv, false);
-        if r.code != 0 {
-            return Err(r.code);
-        }
-        let (body, code) = r.stdout.rsplit_once('\n').unwrap_or(("", r.stdout.as_str()));
-        Ok((body.to_string(), code.to_string()))
     }
 }
 
@@ -217,7 +214,7 @@ fn readable(p: &Path) -> bool {
 }
 
 fn die(msg: &str) -> i32 {
-    util2::eprintln(&format!("spaces-migrate: {msg}"));
+    sys::eprintln(&format!("spaces-migrate: {msg}"));
     1
 }
 
@@ -239,8 +236,8 @@ fn status_all(sh: &Sh) {
         libc::setlocale(libc::LC_COLLATE, c"".as_ptr());
     }
     let host = sh.host();
-    util2::println(&format!("{} {} {} CI", pad("REPO", 26), pad("FORGE", 7), pad("REMOTES", 34)));
-    let roots = sh.var("DEVKIT_ROOTS", &format!("{}/code", util2::home().display()));
+    sys::println(&format!("{} {} {} CI", pad("REPO", 26), pad("FORGE", 7), pad("REMOTES", 34)));
+    let roots = sh.var("DEVKIT_ROOTS", &format!("{}/code", state::home().display()));
     for root in roots.split_whitespace() {
         // $ROOTS/*/: the directories (or links to them) not starting with a dot.
         let mut dirs: Vec<String> = std::fs::read_dir(root)
@@ -277,7 +274,7 @@ fn status_all(sh: &Sh) {
             let remotes = sh.capture(&["git", "-C", &d, "remote"], false).stdout;
             let remotes: String = remotes.split('\n').filter(|r| !r.is_empty()).map(|r| format!("{r} ")).collect();
             let base = Path::new(&d).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            util2::println(&format!("{} {} {} {ci}", pad(&base, 26), pad(forge, 7), pad(&remotes, 34)));
+            sys::println(&format!("{} {} {} {ci}", pad(&base, 26), pad(forge, 7), pad(&remotes, 34)));
         }
     }
 }
@@ -290,16 +287,16 @@ fn cd_line() -> usize {
 
 fn migrate(sh: &mut Sh, args: &[String]) -> R<()> {
     let target = &args[0];
-    let repo_path = util2::abspath(Path::new(target));
+    let repo_path = sys::abspath(Path::new(target));
     let enterable = std::fs::metadata(&repo_path);
     let why = match &enterable {
         Ok(m) if !m.is_dir() => Some("Not a directory".to_string()),
-        Ok(_) if !util2::access_x(&repo_path) => Some("Permission denied".to_string()),
+        Ok(_) if !sys::access_x(&repo_path) => Some("Permission denied".to_string()),
         Ok(_) => None,
-        Err(e) => Some(util2::strerror(e)),
+        Err(e) => Some(sys::strerror(e)),
     };
     if let Some(why) = why {
-        util2::eprintln(&format!("spaces-migrate: line {}: cd: {target}: {why}", cd_line()));
+        sys::eprintln(&format!("spaces-migrate: line {}: cd: {target}: {why}", cd_line()));
         return Err(1);
     }
     let repo = repo_path.to_string_lossy().into_owned();
@@ -352,7 +349,7 @@ fn migrate(sh: &mut Sh, args: &[String]) -> R<()> {
             format!("{}\ntrue", r.stdout)
         };
     }
-    util2::println(&format!(
+    sys::println(&format!(
         "{name}: github={} -> {host}/{org}/{name} (private={private}){}",
         if gh_slug.is_empty() { "none" } else { &gh_slug },
         if sh.apply { "" } else { "  [dry run]" }
@@ -361,14 +358,14 @@ fn migrate(sh: &mut Sh, args: &[String]) -> R<()> {
     // 1. Spaces repo
     let (_, code) = sh.api("GET", &format!("/repos/{org}/{name}"), None, false)?;
     if code == "200" {
-        util2::println("  ok:   Spaces repo exists");
+        sys::println("  ok:   Spaces repo exists");
     } else if code == "404" {
-        let Ok(p) = util2::parse_json(&private) else {
-            util2::eprintln("jq: invalid JSON text passed to --argjson");
+        let Ok(p) = pyjson::loads(&private) else {
+            sys::eprintln("jq: invalid JSON text passed to --argjson");
             return Err(2);
         };
-        let body = util2::js_stringify(
-            &Json::Obj(vec![("name".into(), Json::str(&name)), ("private".into(), p), ("auto_init".into(), Json::Bool(false))]),
+        let body = pyjson::js_stringify(
+            &Py::Obj(vec![("name".into(), Py::from(&name)), ("private".into(), p), ("auto_init".into(), Py::Bool(false))]),
             None,
         );
         if sh.apply {
@@ -376,9 +373,9 @@ fn migrate(sh: &mut Sh, args: &[String]) -> R<()> {
             if code != "201" {
                 return Err(die(&format!("create failed: {}", out.split('\n').next().unwrap_or(""))));
             }
-            util2::println(&format!("  run:  created {org}/{name}"));
+            sys::println(&format!("  run:  created {org}/{name}"));
         } else {
-            util2::println(&format!("  would: create {org}/{name} on Spaces (private={private})"));
+            sys::println(&format!("  would: create {org}/{name} on Spaces (private={private})"));
         }
     } else {
         return Err(die(&format!("Spaces API returned {code} for /repos/{org}/{name} (token valid?)")));
@@ -397,7 +394,7 @@ fn migrate(sh: &mut Sh, args: &[String]) -> R<()> {
         }
         sh.do_(&["git", "-C", &repo, "remote", "add", "origin", &sp_url])?;
     } else {
-        util2::println("  ok:   origin is Spaces");
+        sys::println("  ok:   origin is Spaces");
     }
     if !gh_slug.is_empty() {
         sh.do_(&["git", "-C", &repo, "fetch", "-q", "github"])?;
@@ -417,18 +414,18 @@ fn migrate(sh: &mut Sh, args: &[String]) -> R<()> {
     let def = if def.is_empty() { git(&["branch", "--show-current"], false).stdout } else { def };
     if sh.apply {
         git(&["remote", "set-head", "origin", "--auto"], true);
-        let body = util2::js_stringify(&Json::Obj(vec![("default_branch".into(), Json::str(&def))]), None);
+        let body = pyjson::js_stringify(&Py::Obj(vec![("default_branch".into(), Py::from(&def))]), None);
         sh.api("PATCH", &format!("/repos/{org}/{name}"), Some(&body), true)?;
         git(&["branch", &format!("--set-upstream-to=origin/{def}"), &def], true);
     }
-    util2::println(&format!("  ok:   default branch {def}"));
+    sys::println(&format!("  ok:   default branch {def}"));
 
     // 4. Spaces CI (only with --scaffold-ci: it writes into this checkout's working tree)
-    let has_check = util2::access_x(&Path::new(&repo).join("scripts/check.sh"));
+    let has_check = sys::access_x(&Path::new(&repo).join("scripts/check.sh"));
     if Path::new(&repo).join(".workflows").is_dir() {
-        util2::println("  ok:   .workflows exists");
+        sys::println("  ok:   .workflows exists");
     } else if !scaffold {
-        util2::println("  todo: no .workflows/ yet; add one on a branch (repo-standard adopt <worktree> --only ci), or rerun with --scaffold-ci");
+        sys::println("  todo: no .workflows/ yet; add one on a branch (repo-standard adopt <worktree> --only ci), or rerun with --scaffold-ci");
     } else if sh.apply {
         // .workflows/check.yml runs scripts/check.sh, so scaffold the gate too if the repo has none.
         let only = if has_check { "ci" } else { "ci,check.sh,attribution,secrets" };
@@ -442,14 +439,14 @@ fn migrate(sh: &mut Sh, args: &[String]) -> R<()> {
         let text = String::from_utf8_lossy(&out.stdout);
         let text = text.strip_suffix('\n').unwrap_or(&text);
         if !out.stdout.is_empty() {
-            util2::println(&text.split('\n').map(|l| format!("  {l}")).collect::<Vec<_>>().join("\n"));
+            sys::println(&text.split('\n').map(|l| format!("  {l}")).collect::<Vec<_>>().join("\n"));
         }
         let code = out.status.code().unwrap_or(1);
         if code != 0 {
             return Err(code);
         }
     } else {
-        util2::println(&format!(
+        sys::println(&format!(
             "  would: repo-standard adopt --forge spaces (scaffold .workflows/check.yml{})",
             if has_check { "" } else { " + scripts/check.sh" }
         ));
@@ -497,32 +494,32 @@ fn migrate(sh: &mut Sh, args: &[String]) -> R<()> {
     }
     if mirror && !gh_slug.is_empty() {
         let (body, _) = sh.api("GET", &format!("/repos/{org}/{name}/push_mirrors"), None, false).unwrap_or_default();
-        let have = util2::parse_json(&body)
+        let have = pyjson::loads(&body)
             .ok()
             .map(|j| {
-                let items: Vec<Json> = match j {
-                    Json::Arr(a) => a,
-                    Json::Obj(o) => o.into_iter().map(|(_, v)| v).collect(),
+                let items: Vec<Py> = match j {
+                    Py::List(a) => a,
+                    Py::Obj(o) => o.into_iter().map(|(_, v)| v).collect(),
                     _ => Vec::new(),
                 };
                 items
                     .iter()
-                    .filter(|m| m.get("remote_address").and_then(Json::as_str).is_some_and(|a| a.contains("github.com")))
+                    .filter(|m| m.get("remote_address").and_then(Py::as_str).is_some_and(|a| a.contains("github.com")))
                     .count()
             })
             .unwrap_or(0);
         if have > 0 {
-            util2::println("  ok:   push mirror to GitHub exists");
+            sys::println("  ok:   push mirror to GitHub exists");
         } else if sh.apply {
             let login = sh.capture(&["gh", "api", "user", "-q", ".login"], false).stdout;
             let token = sh.capture(&["gh", "auth", "token"], false).stdout;
-            let body = util2::js_stringify(
-                &Json::Obj(vec![
-                    ("remote_address".into(), Json::str(format!("https://github.com/{gh_slug}.git"))),
-                    ("remote_username".into(), Json::str(login)),
-                    ("remote_password".into(), Json::str(token)),
-                    ("interval".into(), Json::str("8h0m0s")),
-                    ("sync_on_commit".into(), Json::Bool(true)),
+            let body = pyjson::js_stringify(
+                &Py::Obj(vec![
+                    ("remote_address".into(), Py::from(format!("https://github.com/{gh_slug}.git"))),
+                    ("remote_username".into(), Py::from(login)),
+                    ("remote_password".into(), Py::from(token)),
+                    ("interval".into(), Py::from("8h0m0s")),
+                    ("sync_on_commit".into(), Py::Bool(true)),
                 ]),
                 None,
             );
@@ -530,16 +527,16 @@ fn migrate(sh: &mut Sh, args: &[String]) -> R<()> {
             if code != "200" && code != "201" {
                 return Err(die(&format!("push mirror failed: {}", out.split('\n').next().unwrap_or(""))));
             }
-            util2::println(&format!("  run:  push mirror -> github.com/{gh_slug}"));
+            sys::println(&format!("  run:  push mirror -> github.com/{gh_slug}"));
         } else {
-            util2::println(&format!("  would: add Spaces push mirror -> github.com/{gh_slug} (uses your gh token)"));
+            sys::println(&format!("  would: add Spaces push mirror -> github.com/{gh_slug} (uses your gh token)"));
         }
     }
     if disable_gh && !gh_slug.is_empty() {
         sh.do_(&["gh", "api", "-X", "PUT", &format!("repos/{gh_slug}/actions/permissions"), "-F", "enabled=false", "--silent"])?;
     }
     if sh.apply {
-        util2::println(&format!(
+        sys::println(&format!(
             "  next: review and commit .workflows/check.yml (and scripts/check.sh if new), push, watch https://{host}/{org}/{name}/actions"
         ));
     }
@@ -553,7 +550,7 @@ pub fn run(_cmd: &str, args: &[String]) -> Outcome {
         return Outcome::Exit(0);
     }
     if args.is_empty() {
-        util2::out(&usage());
+        sys::print(&usage());
         return Outcome::Exit(2);
     }
     Outcome::Exit(match migrate(&mut sh, args) {

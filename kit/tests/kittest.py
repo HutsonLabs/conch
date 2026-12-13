@@ -3,6 +3,7 @@
 Nothing here touches the real ~/.claude, ~/.gitconfig or notifications, so the suite runs the same
 on a laptop, the macOS runner and the Linux container.
 """
+import atexit
 import json
 import os
 import shutil
@@ -40,6 +41,12 @@ def kit_binary():
 KIT_BIN = kit_binary()
 KIT_ARGV = [KIT_BIN]
 
+# `kit` on the tests' PATH is the binary under test, for what runs it by name: kit/bin/repo-standard and
+# kit/bin/spaces-migrate (`exec kit ...`), and the hooks and scripts kit itself writes.
+KIT_PATH_DIR = tempfile.mkdtemp(prefix="kit-test-bin-")
+os.symlink(KIT_BIN, os.path.join(KIT_PATH_DIR, "kit"))
+atexit.register(shutil.rmtree, KIT_PATH_DIR, ignore_errors=True)
+
 
 def common_dir(top):
     """The checkout's common git dir (where kit keeps its state, in devkit/)."""
@@ -72,7 +79,7 @@ class KitCase(unittest.TestCase):
         gitcfg.write_text("[user]\n\tname = kit test\n\temail = kit@test.invalid\n"
                           "[init]\n\tdefaultBranch = main\n[advice]\n\tdetachedHead = false\n")
         self.env = {
-            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "PATH": KIT_PATH_DIR + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
             "HOME": str(home),
             "GIT_CONFIG_GLOBAL": str(gitcfg),
             "GIT_CONFIG_NOSYSTEM": "1",

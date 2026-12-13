@@ -138,4 +138,111 @@ mod tests {
         assert!(t.contains_key(&(std::process::id() as i32)));
         assert!(own_line(&t).contains(&(std::process::id() as i32)));
     }
+
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    use std::process::{Child, Command, Stdio};
+
+    use crate::core::sys::TempDir;
+
+    /// A child killed (and reaped) when the test ends, however it ends.
+    struct Kid(Child);
+
+    impl Drop for Kid {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// `argv` in `cwd`, in a session of its own (detached: no terminal), as a dev server is.
+    fn detached(cwd: &Path, argv: &[&str]) -> Kid {
+        let mut c = Command::new(argv[0]);
+        c.args(&argv[1..]).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        // SAFETY: setsid is async-signal-safe.
+        unsafe {
+            c.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        Kid(c.spawn().unwrap())
+    }
+
+    fn wait_listed(pid: u32, path: &Path) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if processes_in(path).contains(&(pid as i32)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("{pid} never showed up in {}", path.display());
+    }
+
+    fn dirs() -> (TempDir, std::path::PathBuf, std::path::PathBuf) {
+        let t = TempDir::new("kit-procs-").unwrap();
+        let wt = t.0.join("wt");
+        std::fs::create_dir_all(wt.join("sub")).unwrap();
+        std::fs::create_dir_all(t.0.join("other")).unwrap();
+        (t, wt.clone(), wt.join("sub"))
+    }
+
+    #[test]
+    fn processes_are_found_by_cwd_subdirectories_included() {
+        let (t, wt, sub) = dirs();
+        let a = detached(&wt, &["sleep", "300"]);
+        let b = detached(&sub, &["sleep", "300"]);
+        let c = detached(&t.0.join("other"), &["sleep", "300"]);
+        wait_listed(a.0.id(), &wt);
+        wait_listed(b.0.id(), &wt);
+        assert!(!processes_in(&wt).contains(&(c.0.id() as i32)));
+    }
+
+    #[test]
+    fn a_process_holding_a_terminal_is_spared() {
+        let (_t, wt, _) = dirs();
+        let (mut master, mut slave) = (0, 0);
+        // SAFETY: openpty fills two descriptors; the null pointers are its optional arguments.
+        let rc = unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) };
+        assert_eq!(rc, 0, "openpty");
+        let mut c = Command::new("sleep");
+        c.arg("300").current_dir(&wt).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        // SAFETY: setsid and ioctl are async-signal-safe: the child leads a session whose
+        // controlling terminal is the pty, as a shell in a terminal does.
+        unsafe {
+            c.pre_exec(move || {
+                libc::setsid();
+                libc::ioctl(slave, libc::TIOCSCTTY as _, 0);
+                Ok(())
+            });
+        }
+        let k = Kid(c.spawn().unwrap());
+        let detached = detached(&wt, &["sleep", "300"]);
+        wait_listed(detached.0.id(), &wt); // the table is read after both started
+        assert!(!processes_in(&wt).contains(&(k.0.id() as i32)));
+        // SAFETY: closing the descriptors openpty gave us.
+        unsafe {
+            libc::close(slave);
+            libc::close(master);
+        }
+    }
+
+    #[test]
+    fn what_ignores_sigterm_is_killed_after_the_grace_period() {
+        let (_t, wt, _) = dirs();
+        let mut k = detached(&wt, &["sh", "-c", "trap '' TERM; sleep 300"]);
+        wait_listed(k.0.id(), &wt);
+        let pids = reap(&wt, 0.5);
+        assert!(pids.contains(&(k.0.id() as i32)), "{pids:?}");
+        assert_eq!(k.0.wait().unwrap().signal(), Some(libc::SIGKILL));
+    }
+
+    #[test]
+    fn what_heeds_sigterm_stops_with_it() {
+        let (_t, wt, _) = dirs();
+        let mut k = detached(&wt, &["sleep", "300"]);
+        wait_listed(k.0.id(), &wt);
+        reap(&wt, 5.0);
+        assert_eq!(k.0.wait().unwrap().signal(), Some(libc::SIGTERM));
+    }
 }

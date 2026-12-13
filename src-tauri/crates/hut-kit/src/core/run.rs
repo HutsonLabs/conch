@@ -252,6 +252,17 @@ pub fn git_check<S: AsRef<OsStr>>(cwd: &Path, args: &[S]) -> Result<String, Stri
     }
 }
 
+/// `git -C <cwd> <args>` with extra env, killed after `timeout`: the whole std Output (None: git
+/// couldn't start, or timed out). For callers that read raw bytes or the status themselves.
+pub fn git_out<S: AsRef<OsStr>>(cwd: &Path, args: &[S], env: &[(&str, String)], timeout: Option<Duration>) -> Option<std::process::Output> {
+    let mut c = Command::new("git");
+    c.arg("-C").arg(cwd).args(args);
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    super::sys::run_capture(c, None, timeout).ok().flatten()
+}
+
 /// `sh -c <command>` in `cwd` (Python's `subprocess.run(cmd, shell=True)`).
 pub fn shell(command: &str, cwd: &Path) -> Cmd {
     Cmd::new("/bin/sh").arg("-c").arg(command).cwd(cwd)

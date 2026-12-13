@@ -1,31 +1,25 @@
-# kit's test suite (kit/, the opt-in kit feature that devkit retired into) on
-# pushes to main and pull requests that touch kit/ or this file: stdlib
-# unittest, nothing to install beyond python and git. Three platforms (this
-# was kit/.workflows/ci.yml, which spacer never read: it reads only the
-# top-level .workflows/):
+# kit (the devkit CLI, src-tauri/crates/hut-kit) on pushes to main and pull requests that touch it,
+# kit/ or this file: the crate's cargo tests and clippy, then the binary under kit's CLI suite
+# (kit/tests: stdlib unittest driving the `kit` binary as a process; Python only runs the tests). Three
+# platforms:
 #
-#   kit            the spacer host runner (label macos, the M4 mini). Its
-#                  /usr/bin/python3 is 3.9, too old for kit, so Homebrew's
-#                  python3 (the same one kit/install.sh picks there).
-#   linux-debian   python:3.11-bookworm (the oldest Python kit supports; git
-#                  2.39, GNU coreutils), started with the runner's Docker engine.
-#   linux-alpine   the runner image itself (Alpine: BusyBox cp and ps, musl), so
-#                  the fallbacks run too.
-#   kit-rust       the Rust port (src-tauri/crates/hut-kit): its cargo tests and
-#                  clippy, then the same suite with KIT_BIN set to the `kit` binary
-#                  (scripts/kit-parity.sh); unported commands fall through to the
-#                  Python kit, so it must pass at every step of the port. Also runs
-#                  for changes to the crate alone.
+#   kit            the spacer host runner (label macos, the M4 mini): cargo test + clippy, then
+#                  scripts/kit-parity.sh (builds the binary, runs every module with KIT_BIN set) under
+#                  Homebrew's python3 (its /usr/bin/python3 is 3.9; the suite wants 3.11 for tomllib).
+#   linux-debian   rust:<toolchain>-bookworm (glibc, GNU coreutils), started with the runner's Docker
+#                  engine: the binary built there and the suite run against it.
+#   linux-alpine   rust:<toolchain>-alpine (musl, BusyBox cp and ps), so the fallbacks run too.
 #
-# Both Linux jobs use linux-arm64 (the mini's spacer container), which is always
-# up. spacer runs only `run:` steps plus checkout. Linux tests run as an
-# unprivileged user (root sees every process and file) on a copy of kit/ alone.
+# Both Linux jobs use linux-arm64 (the mini's spacer container), which is always up. spacer runs only
+# `run:` steps plus checkout. Linux tests run as an unprivileged user (root sees every process and file)
+# on a copy of the checkout.
 name: kit
 on:
   pull_request:
     paths:
       - 'kit/**'
       - 'src-tauri/crates/hut-kit/**'
+      - 'src-tauri/crates/hut-core/**'
       - 'scripts/kit-parity.sh'
       - '.workflows/kit.yml'
   push:
@@ -33,6 +27,7 @@ on:
     paths:
       - 'kit/**'
       - 'src-tauri/crates/hut-kit/**'
+      - 'src-tauri/crates/hut-core/**'
       - 'scripts/kit-parity.sh'
       - '.workflows/kit.yml'
   workflow_dispatch:
@@ -44,51 +39,12 @@ concurrency:
 jobs:
   kit:
     runs-on: macos
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - name: checkout
         uses: actions/checkout@v4
       - name: versions
-        run: /opt/homebrew/bin/python3 --version && git --version && uname -a
-      - name: tests
-        run: /opt/homebrew/bin/python3 -m unittest discover -s kit/tests
-
-  linux-debian:
-    runs-on: linux-arm64
-    timeout-minutes: 15
-    steps:
-      - name: checkout
-        uses: actions/checkout@v4
-      - name: tests
-        run: |
-          docker run --rm -v "$PWD/kit:/src:ro" python:3.11-bookworm sh -euc '
-            useradd -m dev
-            cp -a /src /home/dev/kit && chown -R dev /home/dev/kit
-            python3 --version; git --version; uname -a
-            su dev -c "cd /home/dev/kit && python3 -m unittest discover -s tests -v"'
-
-  linux-alpine:
-    runs-on: linux-arm64
-    timeout-minutes: 15
-    steps:
-      - name: checkout
-        uses: actions/checkout@v4
-      - name: tests
-        run: |
-          command -v python3 >/dev/null || apk add --no-cache python3
-          python3 --version; git --version; uname -a
-          id dev >/dev/null 2>&1 || adduser -D dev
-          rm -rf /tmp/kit-ci && cp -a "$PWD/kit" /tmp/kit-ci && chown -R dev /tmp/kit-ci
-          su dev -s /bin/sh -c "cd /tmp/kit-ci && python3 -m unittest discover -s tests -v"
-
-  kit-rust:
-    runs-on: macos
-    timeout-minutes: 20
-    steps:
-      - name: checkout
-        uses: actions/checkout@v4
-      - name: versions
-        run: cargo --version && /opt/homebrew/bin/python3 --version && git --version
+        run: cargo --version && /opt/homebrew/bin/python3 --version && git --version && uname -a
       # Its own target dir on the runner (spacer wipes the workspace): the release
       # jobs' cache (scripts/ci/cargo-cache.sh) has one user at a time.
       - name: cargo test + clippy
@@ -97,5 +53,41 @@ jobs:
           rustup component add clippy  # rust-toolchain.toml's profile is minimal
           cargo test --manifest-path src-tauri/Cargo.toml -p hut-kit
           cargo clippy --manifest-path src-tauri/Cargo.toml -p hut-kit --all-targets -- -D warnings
-      - name: parity (KIT_BIN)
+      - name: CLI suite (KIT_BIN)
         run: CARGO_TARGET_DIR="$HOME/runners/cache/hut-kit-target" PYTHON=/opt/homebrew/bin/python3 scripts/kit-parity.sh
+
+  linux-debian:
+    runs-on: linux-arm64
+    timeout-minutes: 40
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+      - name: CLI suite
+        run: |
+          rust=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          docker run --rm -v "$PWD:/src:ro" "rust:$rust-bookworm" sh -euc '
+            apt-get update -qq && apt-get install -y -qq python3 >/dev/null
+            useradd -m dev
+            cp -a /src /home/dev/src && chown -R dev /home/dev/src
+            python3 --version; git --version; uname -a
+            su dev -c "cd /home/dev/src && export PATH=/usr/local/cargo/bin:\$PATH CARGO_HOME=/home/dev/.cargo RUSTUP_HOME=/usr/local/rustup \
+              && cargo build --manifest-path src-tauri/Cargo.toml -p hut-kit --bin kit \
+              && KIT_BIN=\$PWD/src-tauri/target/debug/kit python3 -m unittest discover -s kit/tests -v"'
+
+  linux-alpine:
+    runs-on: linux-arm64
+    timeout-minutes: 40
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+      - name: CLI suite
+        run: |
+          rust=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          docker run --rm -v "$PWD:/src:ro" "rust:$rust-alpine" sh -euc '
+            apk add --no-cache musl-dev git python3 bash >/dev/null
+            adduser -D dev
+            cp -a /src /home/dev/src && chown -R dev /home/dev/src
+            python3 --version; git --version; uname -a
+            su dev -s /bin/sh -c "cd /home/dev/src && export PATH=/usr/local/cargo/bin:\$PATH CARGO_HOME=/home/dev/.cargo RUSTUP_HOME=/usr/local/rustup \
+              && cargo build --manifest-path src-tauri/Cargo.toml -p hut-kit --bin kit \
+              && KIT_BIN=\$PWD/src-tauri/target/debug/kit python3 -m unittest discover -s kit/tests -v"'

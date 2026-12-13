@@ -10,7 +10,7 @@
 
 mod support;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -51,7 +51,7 @@ struct Run {
 
 impl Run {
     /// Spawn `shell` with `home`'s dotfiles (written by `dotfiles` first).
-    fn start(shell: &PathBuf, dotfiles: &[(&str, &str)]) -> Run {
+    fn start(shell: &Path, dotfiles: &[(&str, &str)]) -> Run {
         let home = TempDir::new("si-home");
         for (rel, body) in dotfiles {
             let p = home.join(rel);

@@ -16,9 +16,10 @@ use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use super::util2::{self, Json};
-use crate::help::ArgError;
 use crate::Outcome;
+use crate::core::{config, pyjson, state, sys};
+use crate::core::pyjson::Py;
+use crate::help::ArgError;
 
 const HELP: &str = include_str!("help/secret.txt");
 pub const SERVICE: &str = "devkit";
@@ -128,9 +129,9 @@ impl Ctx {
             "keychain" => Kind::Keychain(SECURITY.into()),
             "secret-tool" => Kind::SecretTool,
             "" => {
-                if cfg!(target_os = "macos") && util2::access_x(Path::new(SECURITY)) {
+                if cfg!(target_os = "macos") && sys::access_x(Path::new(SECURITY)) {
                     Kind::Keychain(SECURITY.into())
-                } else if util2::which("secret-tool").is_some() {
+                } else if sys::which("secret-tool").is_some() {
                     Kind::SecretTool
                 } else {
                     Kind::File
@@ -143,8 +144,8 @@ impl Ctx {
             }
         };
         Ok(Ctx {
-            config: util2::xdg_config().join("devkit"),
-            home: util2::home(),
+            config: state::config_home().join("devkit"),
+            home: state::home(),
             kind,
         })
     }
@@ -170,19 +171,19 @@ impl Ctx {
 // ---------------------------------------------------------------- index
 
 /// name → its table (note, legacy, ...), in file order.
-pub fn read_index(ctx: &Ctx) -> Res<Vec<(String, Json)>> {
+pub fn read_index(ctx: &Ctx) -> Res<Vec<(String, Py)>> {
     let p = ctx.index_path();
     let text = match fs::read(&p) {
         Ok(b) => String::from_utf8_lossy(&b).into_owned(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(Error::Runtime(e.to_string())),
     };
-    let data = util2::parse_toml(&text)
+    let data = config::parse_toml(&text)
         .map_err(|e| Error::Exit(format!("kit secret: {}: {e}", p.display())))?;
     let mut out = Vec::new();
-    if let Some(Json::Obj(kv)) = data.get("secret") {
+    if let Some(Py::Obj(kv)) = data.get("secret") {
         for (k, v) in kv {
-            if matches!(v, Json::Obj(_)) {
+            if matches!(v, Py::Obj(_)) {
                 out.push((k.clone(), v.clone()));
             }
         }
@@ -210,21 +211,21 @@ pub fn toml_str(s: &str) -> String {
 }
 
 /// Python's str() of a TOML value, for the index's note/legacy.
-fn py_str(v: &Json) -> String {
+fn py_str(v: &Py) -> String {
     match v {
-        Json::Str(s) => s.clone(),
-        Json::Bool(b) => if *b { "True" } else { "False" }.into(),
-        Json::Int(i) => i.to_string(),
-        other => util2::py_dumps(other, None),
+        Py::Str(s) => s.clone(),
+        Py::Bool(b) => if *b { "True" } else { "False" }.into(),
+        Py::Int(i) => i.to_string(),
+        other => pyjson::dumps_with(other, None, false),
     }
 }
 
-pub fn write_index(ctx: &Ctx, entries: &[(String, Json)]) -> Res<()> {
+pub fn write_index(ctx: &Ctx, entries: &[(String, Py)]) -> Res<()> {
     let mut lines = vec![
         "# kit secret: names and notes only; values are in the keychain or file store (kit secret get NAME).".to_string(),
         String::new(),
     ];
-    let mut sorted: Vec<&(String, Json)> = entries.iter().collect();
+    let mut sorted: Vec<&(String, Py)> = entries.iter().collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
     for (name, e) in sorted {
         lines.push(format!("[secret.{name}]"));
@@ -233,11 +234,11 @@ pub fn write_index(ctx: &Ctx, entries: &[(String, Json)]) -> Res<()> {
                 lines.push(format!("{key} = {}", toml_str(&py_str(v))));
             }
         }
-        let mut rest: Vec<&(String, Json)> = e.as_obj().map(|o| o.iter().collect()).unwrap_or_default();
+        let mut rest: Vec<&(String, Py)> = e.as_obj().map(|o| o.iter().collect()).unwrap_or_default();
         rest.sort_by(|a, b| a.0.cmp(&b.0));
         for (k, v) in rest {
             if k != "note" && k != "legacy" {
-                if let Json::Str(s) = v {
+                if let Py::Str(s) = v {
                     lines.push(format!("{k} = {}", toml_str(s)));
                 }
             }
@@ -269,23 +270,23 @@ pub fn update_index(
         let i = match entries.iter().position(|(k, _)| k == name) {
             Some(i) => i,
             None => {
-                entries.push((name.to_string(), Json::obj()));
+                entries.push((name.to_string(), Py::obj()));
                 entries.len() - 1
             }
         };
         let e = &mut entries[i].1;
         match note.filter(|n| !n.is_empty()) {
-            Some(n) => e.set("note", Json::str(n)),
+            Some(n) => e.set("note", Py::from(n)),
             None => {
-                if !e.get("note").is_some_and(Json::truthy) {
+                if !e.get("note").is_some_and(Py::truthy) {
                     if let Some((_, k)) = known(name) {
-                        e.set("note", Json::str(k));
+                        e.set("note", Py::from(k));
                     }
                 }
             }
         }
         if let Some(l) = legacy.filter(|l| !l.is_empty()) {
-            e.set("legacy", Json::str(l));
+            e.set("legacy", Py::from(l));
         }
     }
     write_index(ctx, &entries)
@@ -295,7 +296,7 @@ pub fn legacy_path(ctx: &Ctx, name: &str) -> Res<Option<PathBuf>> {
     let idx = read_index(ctx)?;
     if let Some((_, e)) = idx.iter().find(|(k, _)| k == name) {
         if let Some(l) = e.get("legacy").filter(|v| v.truthy()) {
-            return Ok(Some(util2::expanduser(&py_str(l))));
+            return Ok(Some(sys::expanduser(&py_str(l))));
         }
     }
     Ok(known(name).map(|(rel, _)| ctx.home.join(rel)))
@@ -311,9 +312,9 @@ enum Store {
 
 const NOT_FOUND: i32 = 44; // errSecItemNotFound as security's exit status
 
-fn ran(argv: &[&str], input: Option<&str>) -> Res<util2::Ran> {
-    util2::run(argv, input, &[])
-        .map_err(|e| Error::Runtime(format!("{}: {}", argv[0], util2::strerror(&e))))
+fn ran(argv: &[&str], input: Option<&str>) -> Res<sys::Ran> {
+    sys::run(argv, input, &[])
+        .map_err(|e| Error::Runtime(format!("{}: {}", argv[0], sys::strerror(&e))))
 }
 
 /// The value from `find-generic-password -g`'s stderr: `password: "text"` or `password: 0xHEX  "..."`.
@@ -341,7 +342,7 @@ pub fn parse_security(stderr: &str) -> Option<String> {
     None
 }
 
-fn keychain_fail(r: &util2::Ran, what: &str) -> Error {
+fn keychain_fail(r: &sys::Ran, what: &str) -> Error {
     let msg = if r.stderr.is_empty() { &r.stdout } else { &r.stderr }.trim().to_string();
     if msg.contains("User interaction is not allowed") || msg.contains("-25308") || msg.contains("-25293") {
         return Error::Unavailable(
@@ -352,7 +353,7 @@ fn keychain_fail(r: &util2::Ran, what: &str) -> Error {
     Error::Runtime(format!("security {what}: {msg}"))
 }
 
-fn secret_tool_fail(r: &util2::Ran, what: &str) -> Error {
+fn secret_tool_fail(r: &sys::Ran, what: &str) -> Error {
     let msg = if r.stderr.is_empty() { &r.stdout } else { &r.stderr }.trim().to_string();
     let msg = if msg.is_empty() { format!("exit {}", r.code) } else { msg };
     Error::Unavailable(format!("secret-tool {what}: {msg}"))
@@ -563,7 +564,7 @@ pub fn put(
                 stored = Some(s.name());
                 break;
             }
-            Err(Error::Unavailable(m)) => util2::eprintln(&format!(
+            Err(Error::Unavailable(m)) => sys::eprintln(&format!(
                 "kit secret: {m}; storing {name} in the file store instead"
             )),
             Err(e) => return Err(e),
@@ -585,7 +586,7 @@ pub fn remove(ctx: &Ctx, name: &str) -> Res<bool> {
     for s in ctx.stores() {
         match s.rm(name) {
             Ok(g) => gone = g || gone,
-            Err(Error::Unavailable(m)) => util2::eprintln(&format!("kit secret: {m}")),
+            Err(Error::Unavailable(m)) => sys::eprintln(&format!("kit secret: {m}")),
             Err(e) => return Err(e),
         }
     }
@@ -610,7 +611,7 @@ pub fn where_(ctx: &Ctx, name: &str) -> Res<Option<String>> {
 }
 
 /// [{name, note, legacy, stored}] for every indexed, stored or known-legacy secret.
-pub fn entries(ctx: &Ctx) -> Res<Vec<Json>> {
+pub fn entries(ctx: &Ctx) -> Res<Vec<Py>> {
     let idx = read_index(ctx)?;
     let mut names: std::collections::BTreeSet<String> = idx.iter().map(|(k, _)| k.clone()).collect();
     if let Ok(rd) = fs::read_dir(ctx.file_dir()) {
@@ -628,16 +629,16 @@ pub fn entries(ctx: &Ctx) -> Res<Vec<Json>> {
     }
     let mut out = Vec::new();
     for n in names {
-        let e = idx.iter().find(|(k, _)| *k == n).map(|(_, v)| v.clone()).unwrap_or(Json::obj());
+        let e = idx.iter().find(|(k, _)| *k == n).map(|(_, v)| v.clone()).unwrap_or(Py::obj());
         let note = e
             .get("note")
             .filter(|v| v.truthy())
             .cloned()
-            .unwrap_or_else(|| Json::str(known(&n).map_or("", |(_, k)| k)));
-        let legacy = e.get("legacy").filter(|v| v.truthy()).cloned().unwrap_or(Json::str(""));
-        let stored = where_(ctx, &n)?.map_or(Json::Null, Json::Str);
-        out.push(Json::Obj(vec![
-            ("name".into(), Json::Str(n)),
+            .unwrap_or_else(|| Py::from(known(&n).map_or("", |(_, k)| k)));
+        let legacy = e.get("legacy").filter(|v| v.truthy()).cloned().unwrap_or(Py::from(""));
+        let stored = where_(ctx, &n)?.map_or(Py::Null, Py::Str);
+        out.push(Py::Obj(vec![
+            ("name".into(), Py::Str(n)),
             ("note".into(), note),
             ("legacy".into(), legacy),
             ("stored".into(), stored),
@@ -651,11 +652,11 @@ pub fn entries(ctx: &Ctx) -> Res<Vec<Json>> {
 fn cmd_get(ctx: &Ctx, name: &str) -> Res<i32> {
     match get(ctx, name) {
         Ok(v) => {
-            util2::out(&v);
+            sys::print(&v);
             Ok(0)
         }
         Err(Error::Missing(m)) => {
-            util2::eprintln(&format!(
+            sys::eprintln(&format!(
                 "kit secret: {m}. Store it with: kit secret set {name} < FILE"
             ));
             Ok(1)
@@ -667,7 +668,7 @@ fn cmd_get(ctx: &Ctx, name: &str) -> Res<i32> {
 /// Python's str(OSError) for a failed read of path.
 fn os_error(e: &std::io::Error, path: &str) -> String {
     match e.raw_os_error() {
-        Some(n) => format!("[Errno {n}] {}: {}", util2::strerror(e), py_repr(path)),
+        Some(n) => format!("[Errno {n}] {}: {}", sys::strerror(e), py_repr(path)),
         None => e.to_string(),
     }
 }
@@ -675,7 +676,7 @@ fn os_error(e: &std::io::Error, path: &str) -> String {
 fn cmd_set(ctx: &Ctx, name: &str, source: Option<&str>, note: Option<&str>) -> Res<i32> {
     let value = match source {
         Some(src) => {
-            let p = util2::expanduser(src);
+            let p = sys::expanduser(src);
             match fs::read(&p) {
                 Ok(b) => String::from_utf8_lossy(&b).into_owned(),
                 Err(e) => {
@@ -687,35 +688,35 @@ fn cmd_set(ctx: &Ctx, name: &str, source: Option<&str>, note: Option<&str>) -> R
             }
         }
         None => {
-            if util2::stdin_isatty() {
-                util2::eprintln(&format!("Value for {name} (end with Ctrl-D):"));
+            if sys::stdin_isatty() {
+                sys::eprintln(&format!("Value for {name} (end with Ctrl-D):"));
             }
-            util2::read_stdin()
+            sys::read_stdin()
         }
     };
     let w = put(ctx, name, &value, note, None)?;
-    util2::eprintln(&format!("kit secret: stored {name} ({})", w.unwrap_or("None")));
+    sys::eprintln(&format!("kit secret: stored {name} ({})", w.unwrap_or("None")));
     Ok(0)
 }
 
 fn cmd_list(ctx: &Ctx, json: bool) -> Res<i32> {
     let rows = entries(ctx)?;
     if json {
-        util2::println(&util2::py_dumps(&Json::Arr(rows), Some(2)));
+        sys::println(&pyjson::dumps_with(&Py::List(rows), Some(2), false));
         return Ok(0);
     }
     if rows.is_empty() {
-        util2::println("no secrets (kit secret import, or kit secret set NAME < FILE)");
+        sys::println("no secrets (kit secret import, or kit secret set NAME < FILE)");
         return Ok(0);
     }
-    let field = |r: &Json, k: &str| r.get(k).map(py_str).unwrap_or_default();
+    let field = |r: &Py, k: &str| r.get(k).map(py_str).unwrap_or_default();
     let w = rows.iter().map(|r| field(r, "name").chars().count()).max().unwrap_or(0);
     for r in &rows {
         let stored = match r.get("stored") {
-            Some(Json::Str(s)) if !s.is_empty() => s.clone(),
+            Some(Py::Str(s)) if !s.is_empty() => s.clone(),
             _ => "missing".into(),
         };
-        util2::println(&format!(
+        sys::println(&format!(
             "{}  {}  {}",
             pad(&field(r, "name"), w),
             pad(&stored, 11),
@@ -737,15 +738,15 @@ fn pad(s: &str, w: usize) -> String {
 
 fn cmd_rm(ctx: &Ctx, name: &str) -> Res<i32> {
     if remove(ctx, name)? {
-        util2::eprintln(&format!("kit secret: removed {name}"));
+        sys::eprintln(&format!("kit secret: removed {name}"));
         return Ok(0);
     }
-    util2::eprintln(&format!("kit secret: no secret {}", py_repr(name)));
+    sys::eprintln(&format!("kit secret: no secret {}", py_repr(name)));
     Ok(1)
 }
 
 fn import_one(ctx: &Ctx, name: &str, path: &Path) -> Res<String> {
-    let path = util2::expanduser(&path.to_string_lossy());
+    let path = sys::expanduser(&path.to_string_lossy());
     let path = if path.is_absolute() {
         path
     } else {
@@ -802,16 +803,16 @@ fn cmd_import(ctx: &Ctx, name: Option<&str>, file: Option<&str>) -> Res<i32> {
         };
         check_name(name)?;
         let status = import_one(ctx, name, Path::new(file))?;
-        util2::println(&format!("{name}: {status} from {file}"));
+        sys::println(&format!("{name}: {status} from {file}"));
         let bad = status == "absent" || status == "empty" || status.starts_with("unreadable");
         return Ok(i32::from(bad));
     }
     for (name, rel, _) in KNOWN {
         let path = ctx.home.join(rel);
         let status = import_one(ctx, name, &path)?;
-        util2::println(&format!("{name}: {status}  {}", path.display()));
+        sys::println(&format!("{name}: {status}  {}", path.display()));
     }
-    util2::println("The files stay where they are; delete them once nothing reads them.");
+    sys::println("The files stay where they are; delete them once nothing reads them.");
     Ok(0)
 }
 
@@ -838,14 +839,14 @@ fn cmd_run(ctx: &Ctx, rest: &[String]) -> Res<i32> {
         match get(ctx, name) {
             Ok(v) => env.push((var, v)),
             Err(Error::Missing(m)) => {
-                util2::eprintln(&format!("kit secret: {m}"));
+                sys::eprintln(&format!("kit secret: {m}"));
                 return Ok(1);
             }
             Err(e) => return Err(e),
         }
     }
-    let e = util2::exec(cmd, Some(&env));
-    util2::eprintln(&format!("kit secret: {}: {}", cmd[0], util2::strerror(&e)));
+    let e = sys::exec(cmd, Some(&env));
+    sys::eprintln(&format!("kit secret: {}: {}", cmd[0], sys::strerror(&e)));
     Ok(127)
 }
 
@@ -997,7 +998,7 @@ pub fn run(_cmd: &str, args: &[String]) -> Outcome {
         Err(e) => return e.report(),
     };
     if cli == Cli::Help {
-        util2::println(HELP);
+        sys::println(HELP);
         return Outcome::Exit(0);
     }
     let result = Ctx::from_env().and_then(|ctx| match cli {
@@ -1013,11 +1014,11 @@ pub fn run(_cmd: &str, args: &[String]) -> Outcome {
         Ok(code) => code,
         // SystemExit(msg) and the RuntimeError main() catches both print and exit 1.
         Err(Error::Runtime(m)) => {
-            util2::eprintln(&format!("kit secret: {m}"));
+            sys::eprintln(&format!("kit secret: {m}"));
             1
         }
         Err(e) => {
-            util2::eprintln(e.message());
+            sys::eprintln(e.message());
             1
         }
     })
@@ -1071,9 +1072,9 @@ pub(crate) mod tests {
     fn index_format_escapes() {
         let c = ctx("secret-idx");
         put(&c, "spaces", "v", Some("quote \" and \\ here"), None).unwrap();
-        let t = util2::parse_toml(&fs::read_to_string(c.index_path()).unwrap()).unwrap();
+        let t = config::parse_toml(&fs::read_to_string(c.index_path()).unwrap()).unwrap();
         let e = t.get("secret").unwrap().get("spaces").unwrap();
-        assert_eq!(e.get("note"), Some(&Json::str("quote \" and \\ here")));
+        assert_eq!(e.get("note"), Some(&Py::from("quote \" and \\ here")));
         assert_eq!(e.as_obj().unwrap().len(), 1);
         assert_eq!(toml_str("a\u{1}\tb"), "\"a\\u0001\\tb\"");
     }
@@ -1104,9 +1105,9 @@ pub(crate) mod tests {
         assert_eq!(get(&c, "spaces").unwrap(), "tok2");
         assert_eq!(import_one(&c, "x", &c.home.join("absent")).unwrap(), "absent");
         let rows = entries(&c).unwrap();
-        assert_eq!(rows[0].get("name"), Some(&Json::str("spaces")));
-        assert_eq!(rows[0].get("stored"), Some(&Json::str("file")));
-        assert_eq!(rows[0].get("legacy"), Some(&Json::str(tok.to_string_lossy())));
+        assert_eq!(rows[0].get("name"), Some(&Py::from("spaces")));
+        assert_eq!(rows[0].get("stored"), Some(&Py::from("file")));
+        assert_eq!(rows[0].get("legacy"), Some(&Py::from(tok.to_string_lossy().into_owned())));
         assert!(rows[0].get("note").unwrap().truthy());
         // An index's legacy path answers once the store copy is gone.
         let custom = c.home.join("custom.key");

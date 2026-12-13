@@ -5,15 +5,16 @@
 //! copies are read at run time from the kit checkout's standard/templates/,
 //! as the script reads them from beside itself.
 
-use std::collections::BTreeSet;
 use std::fs;
+use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use regex::Regex;
 
-use super::util2::{self, Json};
 use crate::Outcome;
+use crate::core::{config, pyjson, state, sys};
+use crate::core::pyjson::Py;
 
 const HELP: &str = include_str!("help/repo-standard.txt");
 const STD_IGNORES: [&str; 6] = [
@@ -54,12 +55,12 @@ impl Ctx {
     fn from_env() -> Ctx {
         let var = |k: &str| std::env::var(k).ok();
         Ctx {
-            templates: util2::kit_dir()
+            templates: crate::core::kit::kit_dir().ok()
                 .unwrap_or_else(|| PathBuf::from("kit"))
                 .join("standard/templates"),
             spaces_runner: var("STANDARD_RUNNER").unwrap_or_else(|| "macos".into()),
             roots: var("DEVKIT_ROOTS")
-                .unwrap_or_else(|| util2::home().join("code").to_string_lossy().into_owned())
+                .unwrap_or_else(|| state::home().join("code").to_string_lossy().into_owned())
                 .split_whitespace()
                 .map(String::from)
                 .collect(),
@@ -67,12 +68,12 @@ impl Ctx {
         }
     }
 
-    fn git_ran(&self, repo: &Path, args: &[&str]) -> util2::Ran {
+    fn git_ran(&self, repo: &Path, args: &[&str]) -> sys::Ran {
         let r = repo.to_string_lossy();
         let mut argv = vec!["git", "-C", &r];
         argv.extend_from_slice(args);
         let envs: Vec<(&str, &str)> = self.git_env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        util2::run(&argv, None, &envs).unwrap_or(util2::Ran { code: 127, ..Default::default() })
+        sys::run(&argv, None, &envs).unwrap_or(sys::Ran { code: 127, ..Default::default() })
     }
 
     /// `git -C repo ARGS`: stdout stripped, "" on failure.
@@ -117,7 +118,7 @@ impl Ctx {
     fn find_repos(&self) -> Vec<PathBuf> {
         let mut out = Vec::new();
         for root in &self.roots {
-            let base = util2::expanduser(root);
+            let base = sys::expanduser(root);
             let mut found: Vec<PathBuf> = fs::read_dir(&base)
                 .map(|rd| rd.flatten().map(|e| e.path().join(".git")).filter(|g| g.exists()).collect())
                 .unwrap_or_default();
@@ -192,8 +193,8 @@ fn detect(ctx: &Ctx, repo: &Path) -> Info {
             "npm"
         };
         let scripts = read_lossy(&repo.join(&base).join("package.json"))
-            .and_then(|t| util2::parse_json(&t).ok())
-            .and_then(|j| j.get("scripts").and_then(Json::as_obj).map(|o| o.iter().map(|(k, _)| k.clone()).collect()))
+            .and_then(|t| pyjson::loads(&t).ok())
+            .and_then(|j| j.get("scripts").and_then(Py::as_obj).map(|o| o.iter().map(|(k, _)| k.clone()).collect()))
             .unwrap_or_default();
         js.push(Js { dir: d, pm, scripts });
     }
@@ -262,10 +263,10 @@ pub fn fnmatchcase(name: &str, pat: &str) -> bool {
     Regex::new(&re).is_ok_and(|r| r.is_match(name))
 }
 
-fn str_or_list(v: Option<&Json>) -> Vec<String> {
+fn str_or_list(v: Option<&Py>) -> Vec<String> {
     match v {
-        Some(Json::Str(s)) => vec![s.clone()],
-        Some(Json::Arr(a)) => a.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+        Some(Py::Str(s)) => vec![s.clone()],
+        Some(Py::List(a)) => a.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
         _ => Vec::new(),
     }
 }
@@ -274,13 +275,13 @@ fn str_or_list(v: Option<&Json>) -> Vec<String> {
 fn generated_files(repo: &Path, files: &[String]) -> Vec<String> {
     let cfg = repo.join(".devkit.toml");
     let cfg = if cfg.is_file() {
-        fs::read_to_string(&cfg).ok().and_then(|t| util2::parse_toml(&t).ok()).unwrap_or(Json::obj())
+        fs::read_to_string(&cfg).ok().and_then(|t| config::parse_toml(&t).ok()).unwrap_or(Py::obj())
     } else {
-        Json::obj()
+        Py::obj()
     };
     let mut globs = Vec::new();
     for (table, key) in [("derive", "outputs"), ("merge", "path")] {
-        for d in cfg.get(table).and_then(Json::as_arr).into_iter().flatten() {
+        for d in cfg.get(table).and_then(Py::as_arr).into_iter().flatten() {
             globs.extend(str_or_list(d.get(key)));
         }
     }
@@ -333,7 +334,7 @@ fn gate_state(repo: &Path, names: &BTreeSet<&str>) -> &'static str {
     if !names.contains("scripts/gate") {
         return "-";
     }
-    if util2::access_x(&repo.join("scripts/gate")) { "Y" } else { "~" }
+    if sys::access_x(&repo.join("scripts/gate")) { "Y" } else { "~" }
 }
 
 fn run_index_state(repo: &Path, names: &BTreeSet<&str>) -> &'static str {
@@ -456,7 +457,7 @@ fn pad(s: &str, w: usize) -> String {
 }
 
 fn resolve(p: &str) -> PathBuf {
-    util2::realpath(&util2::expanduser(p))
+    sys::realpath(&sys::expanduser(p))
 }
 
 fn name_of(p: &Path) -> String {
@@ -620,7 +621,7 @@ fn dependabot(info: &Info) -> String {
 
 /// Python's repr of a list of str.
 fn py_list(items: &[&str]) -> String {
-    let inner: Vec<String> = items.iter().map(|s| super::secret::py_repr(s)).collect();
+    let inner: Vec<String> = items.iter().map(|s| crate::core::pyrepr(s)).collect();
     format!("[{}]", inner.join(", "))
 }
 
@@ -761,7 +762,7 @@ fn cmd_adopt(ctx: &Ctx, args: &[String], out: &mut Vec<String>, err: &mut Vec<St
         } else if hp != ".githooks" {
             actions.push(format!(
                 "  WARN    core.hooksPath is {}; left alone (standard is relative .githooks)",
-                super::secret::py_repr(&hp)
+                crate::core::pyrepr(&hp)
             ));
         }
     }
@@ -791,7 +792,7 @@ fn cmd_adopt(ctx: &Ctx, args: &[String], out: &mut Vec<String>, err: &mut Vec<St
 
 pub fn run(_cmd: &str, args: &[String]) -> Outcome {
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
-        util2::println(HELP);
+        sys::println(HELP);
         return Outcome::Exit(0);
     }
     let ctx = Ctx::from_env();
@@ -800,15 +801,15 @@ pub fn run(_cmd: &str, args: &[String]) -> Outcome {
         "audit" => cmd_audit(&ctx, &args[1..], &mut out),
         "adopt" => cmd_adopt(&ctx, &args[1..], &mut out, &mut err),
         _ => {
-            util2::eprintln(HELP);
+            sys::eprintln(HELP);
             return Outcome::Exit(2);
         }
     };
     for l in out {
-        util2::println(&l);
+        sys::println(&l);
     }
     for l in err {
-        util2::eprintln(&l);
+        sys::eprintln(&l);
     }
     Outcome::Exit(code)
 }
@@ -872,7 +873,7 @@ mod tests {
         let (mut out, mut err) = (vec![], vec![]);
         assert_eq!(cmd_adopt(&ctx, std::slice::from_ref(&rs), &mut out, &mut err), 0, "{err:?}");
         let check = fs::read_to_string(r.join("scripts/check.sh")).unwrap();
-        assert!(util2::is_executable(&r.join("scripts/check.sh")));
+        assert!(sys::is_executable(&r.join("scripts/check.sh")));
         assert!(check.contains("bun run --cwd ui typecheck") && check.contains("shellcheck"), "{check}");
         assert_eq!(fs::read_to_string(r.join("AGENTS.md")).unwrap(), "# mine\n");
         assert_eq!(ctx.git(&r, &["config", "core.hooksPath"]), ".githooks");

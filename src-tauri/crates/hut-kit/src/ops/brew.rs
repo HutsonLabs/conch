@@ -4,22 +4,22 @@
 //! of record is the Spaces repo; kit brew clones it into a temp dir under the
 //! current repo's .scratch/ (or $TMPDIR outside a repo), works there and
 //! pushes to Spaces' main. HTTPS (the livecheck redirect, the DMG, GitHub's
-//! API) goes through `curl`, which Homebrew itself requires, so kit needs no
-//! TLS stack. Everything that touches the network or the Mac's verifiers is a
+//! API) goes through core::http (curl, which Homebrew itself requires). Everything that touches the network or the Mac's verifiers is a
 //! [`Deps`] member, so the tests inject fakes as test_brew.py does.
 //!
 //! Arguments argparse would reject get its message and exit 2.
 
-use std::collections::HashMap;
 use std::fs;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use regex::{Regex, RegexBuilder};
 use sha2::{Digest, Sha256};
 
-use super::util2::{self, Json};
-use crate::help::ArgError;
 use crate::Outcome;
+use crate::core::{config, http, pyjson, sys};
+use crate::core::pyjson::Py;
+use crate::help::ArgError;
 
 const HELP: &str = include_str!("help/brew.txt");
 const SPACES_REMOTE: &str = "ssh://git@spaces.hutson.cloud:2222/HutsonLabs/homebrew-tap.git";
@@ -80,7 +80,7 @@ fn url_re() -> Regex {
 
 /// Python's repr of a str (brew's messages quote patterns and values with it).
 fn repr(s: &str) -> String {
-    super::secret::py_repr(s)
+    crate::core::pyrepr(s)
 }
 
 /// The regex(...) in a livecheck block: %r{…}flags or /…/flags.
@@ -231,19 +231,19 @@ pub fn spaces_remote(env: &Env) -> String {
     env_get(env, "KIT_BREW_REMOTE").unwrap_or(SPACES_REMOTE).to_string()
 }
 
-fn git_cmd(args: &[&str], deps: &Deps) -> util2::Ran {
+fn git_cmd(args: &[&str], deps: &Deps) -> sys::Ran {
     let mut argv = vec!["git"];
     argv.extend_from_slice(args);
     let mut envs: Vec<(&str, &str)> = vec![("GIT_TERMINAL_PROMPT", "0")];
     envs.extend(deps.git_env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-    util2::run(&argv, None, &envs).unwrap_or_else(|e| util2::Ran {
+    sys::run(&argv, None, &envs).unwrap_or_else(|e| sys::Ran {
         code: 127,
         stdout: String::new(),
-        stderr: util2::strerror(&e),
+        stderr: sys::strerror(&e),
     })
 }
 
-fn either(r: &util2::Ran) -> String {
+fn either(r: &sys::Ran) -> String {
     if r.stderr.is_empty() { &r.stdout } else { &r.stderr }.trim().to_string()
 }
 
@@ -309,7 +309,7 @@ fn mkdtemp(prefix: &str, dir: &Path) -> Res<PathBuf> {
 /// Runs f on the tap: $KIT_BREW_TAP as is, else a fresh clone of the Spaces repo, deleted after.
 fn with_tap<T>(env: &Env, cwd: &Path, deps: &Deps, f: impl FnOnce(&Path, bool) -> Res<T>) -> Res<T> {
     if let Some(t) = env_get(env, "KIT_BREW_TAP") {
-        let p = util2::expanduser(t);
+        let p = sys::expanduser(t);
         if !p.is_dir() {
             return fail(format!("KIT_BREW_TAP={} is not a directory", p.display()));
         }
@@ -349,7 +349,7 @@ fn push(tap: &Path, remote: &str, deps: &Deps) -> Res<()> {
 
 /// The sha of url's main.
 pub fn ls_remote(url: &str) -> Res<String> {
-    let r = util2::run(
+    let r = sys::run(
         &["git", "ls-remote", url, "refs/heads/main"],
         None,
         &[("GIT_TERMINAL_PROMPT", "0")],
@@ -405,12 +405,12 @@ pub fn team(tap: &Path) -> Res<String> {
     let cfg = tap.join(".devkit.toml");
     let t = if cfg.is_file() {
         let text = fs::read_to_string(&cfg).unwrap_or_default();
-        util2::parse_toml(&text)
+        config::parse_toml(&text)
             .map_err(|e| Fail { msg: format!("{}: {e}", cfg.display()), rejected: false })?
             .get("brew")
             .and_then(|b| b.get("team"))
             .filter(|t| t.truthy())
-            .map(|t| t.as_str().map(String::from).unwrap_or_else(|| util2::py_dumps(t, None)))
+            .map(|t| t.as_str().map(String::from).unwrap_or_else(|| pyjson::dumps_with(t, None, false)))
     } else {
         None
     };
@@ -422,46 +422,16 @@ pub fn team(tap: &Path) -> Res<String> {
 
 // ---------------------------------------------------------------- network (curl) and verification
 
-/// curl's own error line, without its `curl: (N) ` prefix.
-/// Python's wording (urllib's reason) for the failures it shares with curl:
-/// a refused connection (exit 7) and a timeout (exit 28).
-fn curl_error(r: &util2::Ran) -> String {
-    let msg = r.stderr.trim();
-    if r.code == 7 && msg.contains("Couldn't connect") {
-        let e = std::io::Error::from_raw_os_error(libc::ECONNREFUSED);
-        return format!("[Errno {}] {}", libc::ECONNREFUSED, util2::strerror(&e));
-    }
-    if r.code == 28 {
-        return "timed out".into();
-    }
-    let msg = re(r"^curl: \(\d+\) ").replace(msg, "");
-    if msg.is_empty() {
-        format!("curl exit {}", r.code)
-    } else {
-        msg.into_owned()
-    }
-}
-
-fn curl(args: &[&str]) -> util2::Ran {
-    let mut argv = vec!["curl", "-sS", "--proto", "=http,https"];
-    argv.extend_from_slice(args);
-    util2::run(&argv, None, &[]).unwrap_or_else(|e| util2::Ran {
-        code: 127,
-        stdout: String::new(),
-        stderr: format!("curl: {}", util2::strerror(&e)),
-    })
-}
-
 /// True if the GitHub mirror is public (unauthenticated API GET: 200, "private": false);
 /// false if not (404 or private); Fail when it can't tell.
 pub fn github_public(env: &Env, timeout: u32) -> Res<bool> {
     let url = env_get(env, "KIT_BREW_GITHUB_API").unwrap_or(GITHUB_API).to_string();
     let t = timeout.to_string();
-    let r = curl(&[
+    let r = http::curl(&[
         "-L", "-m", &t, "-A", UA, "-H", "Accept: application/vnd.github+json", "-w", "\n%{http_code}", &url,
     ]);
     if r.code != 0 {
-        return fail(format!("{url}: {}", curl_error(&r)));
+        return fail(format!("{url}: {}", http::error(r.code, &r.stderr)));
     }
     let (body, code) = r.stdout.rsplit_once('\n').unwrap_or(("", r.stdout.as_str()));
     let code: u32 = code.trim().parse().unwrap_or(0);
@@ -471,8 +441,8 @@ pub fn github_public(env: &Env, timeout: u32) -> Res<bool> {
     if !(200..400).contains(&code) {
         return fail(format!("{url}: HTTP {code}"));
     }
-    match util2::parse_json(body) {
-        Ok(data) => Ok(code == 200 && data.get("private") == Some(&Json::Bool(false))),
+    match pyjson::loads(body) {
+        Ok(data) => Ok(code == 200 && data.get("private") == Some(&Py::Bool(false))),
         Err(e) => fail(format!("{url}: {e}")),
     }
 }
@@ -508,9 +478,9 @@ pub fn fetch_location(url: &str) -> Res<String> {
             args.retain(|a| *a != "-o" && *a != "/dev/null");
         }
         args.push(url);
-        let r = curl(&args);
+        let r = http::curl(&args);
         if r.code != 0 {
-            return fail(format!("{url}: {}", curl_error(&r)));
+            return fail(format!("{url}: {}", http::error(r.code, &r.stderr)));
         }
         // The headers of the (only) response: status line, then fields.
         let mut code = 0;
@@ -541,11 +511,11 @@ pub fn fetch_location(url: &str) -> Res<String> {
 /// Saves url to dest; its sha256.
 pub fn download(url: &str, dest: &Path) -> Res<String> {
     let d = dest.to_string_lossy();
-    let r = curl(&[
+    let r = http::curl(&[
         "-f", "-L", "--connect-timeout", "120", "-Y", "1", "-y", "120", "-A", UA, "-o", &d, url,
     ]);
     if r.code != 0 {
-        return fail(format!("download {url}: {}", curl_error(&r)));
+        return fail(format!("download {url}: {}", http::error(r.code, &r.stderr)));
     }
     let bytes = fs::read(dest).or_else(|e| fail(format!("download {url}: {e}")))?;
     Ok(Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect())
@@ -570,17 +540,17 @@ pub fn check_spctl(output: &str, team_id: &str) -> Res<()> {
 /// Stapled notarization ticket and a Gatekeeper-accepted Developer ID signature from team_id.
 pub fn verify(dmg: &Path, team_id: &str) -> Res<()> {
     let d = dmg.to_string_lossy();
-    let r = util2::run(&["xcrun", "stapler", "validate", &d], None, &[])
-        .or_else(|e| fail(format!("stapler validate failed: {}", util2::strerror(&e))))?;
+    let r = sys::run(&["xcrun", "stapler", "validate", &d], None, &[])
+        .or_else(|e| fail(format!("stapler validate failed: {}", sys::strerror(&e))))?;
     if r.code != 0 {
         return fail(format!("stapler validate failed: {}", format!("{}{}", r.stdout, r.stderr).trim()));
     }
-    let r = util2::run(
+    let r = sys::run(
         &["spctl", "-a", "-t", "open", "--context", "context:primary-signature", "-v", &d],
         None,
         &[],
     )
-    .or_else(|e| fail(format!("spctl rejected it: {}", util2::strerror(&e))))?;
+    .or_else(|e| fail(format!("spctl rejected it: {}", sys::strerror(&e))))?;
     if r.code != 0 {
         return fail(format!("spctl rejected it: {}", format!("{}{}", r.stderr, r.stdout).trim()));
     }
@@ -588,11 +558,11 @@ pub fn verify(dmg: &Path, team_id: &str) -> Res<()> {
 }
 
 pub fn brew_style(path: &Path) -> Res<()> {
-    if util2::which("brew").is_none() {
+    if sys::which("brew").is_none() {
         return Ok(());
     }
     let p = path.to_string_lossy();
-    let r = util2::run(&["brew", "style", &p], None, &[]).unwrap_or_default();
+    let r = sys::run(&["brew", "style", &p], None, &[]).unwrap_or_default();
     if r.code != 0 {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         return fail(format!("brew style {name}: {}", format!("{}{}", r.stdout, r.stderr).trim()));
@@ -966,7 +936,7 @@ pub fn main(args: &Args, env: &Env, cwd: &Path, deps: &Deps) -> i32 {
 
 pub fn run(_cmd: &str, argv: &[String]) -> Outcome {
     if argv.is_empty() || matches!(argv[0].as_str(), "-h" | "--help" | "help") {
-        util2::println(HELP);
+        sys::println(HELP);
         return Outcome::Exit(0);
     }
     let args = match parse_args(argv) {
@@ -985,8 +955,8 @@ pub fn run(_cmd: &str, argv: &[String]) -> Outcome {
         mac: cfg!(target_os = "macos"),
         sleep: &|s| std::thread::sleep(std::time::Duration::from_secs_f64(s.max(0.0))),
         clock: &move || start.elapsed().as_secs_f64(),
-        out: &util2::println,
-        err: &util2::eprintln,
+        out: &sys::println,
+        err: &sys::eprintln,
         probe: &move || github_public(&probe_env, 15),
         ls: &ls_remote,
         git_env: Vec::new(),
@@ -1100,6 +1070,8 @@ mod tests {
             ("GIT_CONFIG_GLOBAL".into(), cfg.to_string_lossy().into_owned()),
             ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
             ("HOME".into(), home.to_string_lossy().into_owned()),
+            // a dir of the test's own that isn't a repo stays outside any repo, wherever TMPDIR is
+            ("GIT_CEILING_DIRECTORIES".into(), home.parent().unwrap().to_string_lossy().into_owned()),
         ]
     }
 
@@ -1339,6 +1311,26 @@ mod tests {
 
     fn sync_args(casks: &[&str]) -> Args {
         Args { sync: true, casks: names(casks), if_tapped: false, expect: None, wait: default_wait(), dry_run: false }
+    }
+
+    #[test]
+    fn sync_outside_a_repo_clones_into_the_system_temp_dir() {
+        let w = world();
+        let remote = spaces(&w);
+        let outside = w.root.join("plain");
+        fs::create_dir_all(&outside).unwrap();
+        let env = env_of(&[("KIT_BREW_REMOTE", &remote)]);
+        let rc = with_deps(&w, None, None, None, None, None, None, |d| main(&sync_args(&["hl-bear"]), &env, &outside, d));
+        assert_eq!(rc, 0, "{:?}", w.lines.borrow());
+        assert_eq!(sh_git(&remote, &["log", "-1", "--format=%s", "main"], &w.genv), format!("hl-bear {NEW}"));
+        assert!(!outside.join(".scratch").exists());
+        // <temp>/brew-tap-*/.scratch/brew-*/<dmg>: the clone was in the temp dir, and is gone
+        let downloads = w.downloads.borrow();
+        assert_eq!(downloads.len(), 1);
+        let clone = downloads[0].1.ancestors().nth(3).unwrap().to_path_buf();
+        assert_eq!(clone.parent(), Some(std::env::temp_dir().as_path()), "{}", clone.display());
+        assert!(clone.file_name().unwrap().to_string_lossy().starts_with("brew-tap-"));
+        assert!(!clone.exists());
     }
 
     #[test]

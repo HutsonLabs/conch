@@ -16,10 +16,12 @@ Oct 2026), scaled down to one person and many agents:
 
     ~/code/term.hut/kit/install.sh
 
-macOS and Linux alike. kit is one Rust binary (`src-tauri/crates/hut-kit`): install.sh builds it with
-cargo (`cargo build --release -p hut-kit`; without cargo it says how to install Rust and stops), then
-runs `kit install --profile ops` (everything below). Rerun it after changing kit. Needs git 2.38+ (jq
-only for `spacer-runner`).
+macOS and Linux alike. kit is one Rust binary (`src-tauri/crates/hut-kit`), with no Python or other
+runtime behind it: install.sh builds it with cargo (`cargo build --profile kit -p hut-kit`, the
+size-tuned profile; without cargo it says how to get Rust and exits 1), installs it as
+`~/.local/libexec/kit/kit` with `~/.local/bin/kit` linked to it, then runs `kit install --profile ops`
+(everything below; it turns that link into its recorded wrapper). Rerun it after changing kit. Needs git 2.38+ and curl (jq only for
+`spacer-runner`; Bun only for `kit trace` in a repo with `[trace] routes`).
 
 `kit install [--profile generic|ops]` (default ops) comes in two profiles; ops implies generic:
 
@@ -33,7 +35,8 @@ only for `spacer-runner`).
 - **ops**, HutsonLabs: `spaces.hutson.cloud` over SSH everywhere (a global git `insteadOf` rewrite,
   and cargo set to fetch with the system git so git dependencies follow it; manifests keep https
   URLs, so container builds without SSH keys still work), `fetch.prune`, `repo-standard`,
-  `spaces-migrate` and `spacer-runner` linked into `~/.local/bin`, the agent rules as a managed block
+  `spaces-migrate` (two-line wrappers for `kit repo-standard` / `kit spaces-migrate`) and `spacer-runner`
+  linked into `~/.local/bin`, the agent rules as a managed block
   in `~/.claude/CLAUDE.md`, the settings baseline (no tool attribution, the deny list), the
   `land-issues` workflow, and a note when the Rust dev tools are missing.
 
@@ -347,8 +350,8 @@ system temp dir outside a repo), works there, pushes to Spaces' `main` and delet
 dirty, and its pushes also go to the Spaces remote.
 
 The cask file is the source of truth: its `version`, `sha256`, `url "…#{version}…"`, and a
-livecheck block whose `url` is the site's /download and whose `regex(%r{…}i)` (syntax common to Ruby
-and Python) picks the version out of that URL's `Location` header; the redirect is not followed.
+livecheck block whose `url` is the site's /download and whose `regex(%r{…}i)` (Ruby's syntax, read as a
+regular expression) picks the version out of that URL's `Location` header; the redirect is not followed.
 `status` prints each cask's version on Spaces, its live version and current/behind/unreachable, then
 whether the GitHub mirror is public and, when it is, whether its main matches Spaces' main (`git
 ls-remote` of both). It exits 1 if any cask is behind or unreachable or the public mirror lags.

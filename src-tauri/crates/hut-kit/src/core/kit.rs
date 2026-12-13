@@ -129,6 +129,22 @@ pub fn wants_verify(root: &Path) -> bool {
     load(root).ok().flatten().is_some_and(|m| !m.check.is_empty()) || common_state(root).join("verify.json").is_file()
 }
 
+/// `secret.get(name)` through `kit secret get NAME` (this binary): the value, or Err with
+/// secret.Missing's message ("no secret 'spaces'"). The value is never printed or logged.
+pub fn secret_get(name: &str) -> Result<String, String> {
+    let o = Cmd::new(exe()).args(["secret", "get", name]).output();
+    if o.code == 127 {
+        return Err(format!("no secret '{name}' (kit secret didn't run)"));
+    }
+    if o.ok() {
+        return Ok(o.stdout.trim_end().to_string());
+    }
+    let e = o.stderr.trim();
+    let e = e.strip_prefix("kit secret: ").unwrap_or(e);
+    let e = e.split(". Store it with: ").next().unwrap_or(e);
+    Err(if e.is_empty() { format!("no secret '{name}'") } else { e.to_string() })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -14,7 +14,7 @@ every file derived from it.
   new work on it. "Unavailable" means a tool is missing on this machine, not that main is broken.
 - No append-only shared files (task lists, build notes): one file per task or note, so parallel
   work never edits the same lines.
-- Hooks live once, in devkit's `bin/kit` (`kit hook <name>`), installed user-wide by its
+- Hooks live once, in the kit binary (`kit hook <name>`), installed user-wide by kit's
   install.sh; never copy one into a repo.
 - Pages people review (design sites, mockups, prototypes) are served by `kit trace` from a
   `[trace]` block, with its pin comments; never a repo-local server or comment tool. New servers

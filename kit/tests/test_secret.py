@@ -1,19 +1,14 @@
-"""kit secret: the file backend end to end, the index format, legacy fallback, and the keychain's argv."""
-import importlib.util
+"""kit secret: the file backend end to end, the index format and the legacy fallback. The keychain backend
+(the value on security's stdin, never its argv; parsing find-generic-password) is hut-kit's own tests
+(ops/secret.rs)."""
 import json
 import os
 import stat
-import subprocess
 import sys
 import tomllib
 import unittest
-from unittest import mock
 
-from kittest import KitCase, REPO
-
-spec = importlib.util.spec_from_file_location("secret", REPO / "bin" / "secret.py")
-secret = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(secret)
+from kittest import KitCase
 
 
 class SecretCase(KitCase):
@@ -69,7 +64,8 @@ class FileBackendTest(SecretCase):
         self.secret("set", "tok", "--note", "n", input="v", check=True)
         self.secret("rm", "tok", check=True)
         self.assertEqual(self.secret("get", "tok").returncode, 1)
-        self.assertNotIn("tok", secret.read_index())
+        index = self.cfg / "secrets.toml"
+        self.assertNotIn("tok", tomllib.loads(index.read_text()).get("secret", {}) if index.exists() else {})
         self.assertEqual(self.secret("rm", "tok").returncode, 1)
 
     def test_index_format(self):
@@ -123,37 +119,6 @@ class LegacyTest(SecretCase):
         (self.cfg / "secrets" / "custom").unlink()  # gone from the store: the legacy path still answers
         self.assertEqual(self.secret("get", "custom", check=True).stdout, "k-value")
         self.assertEqual(self.secret("import", "nothing", self.tmp / "absent").returncode, 1)
-
-
-class KeychainTest(unittest.TestCase):
-    """The macOS backend with subprocess mocked: the value must never reach security's argv."""
-
-    def test_set_feeds_value_on_stdin(self):
-        calls = []
-
-        def fake(cmd, input=None, **kw):
-            calls.append((cmd, input))
-            return subprocess.CompletedProcess(cmd, 0, "", "")
-
-        with mock.patch.object(secret.subprocess, "run", fake):
-            secret.Keychain().set("tok", "top secret\nline2")
-        cmd, stdin = calls[0]
-        self.assertEqual(cmd, [secret.SECURITY, "-i"])
-        self.assertNotIn("top secret", " ".join(cmd))
-        self.assertIn("top secret\nline2".encode().hex(), stdin)
-        self.assertIn("-s devkit -a tok", stdin)
-
-    def test_parse_find_output(self):
-        p = secret.Keychain.parse
-        self.assertEqual(p('keychain: "x"\npassword: "simple-tok"\n'), "simple-tok")
-        self.assertEqual(p('password: 0x6C696E650A74776F  "line\\012two"\n'), "line\ntwo")
-        self.assertEqual(p("password: \n"), "")
-        self.assertIsNone(p("nothing here"))
-
-    def test_locked_keychain_is_unavailable(self):
-        r = subprocess.CompletedProcess([], 36, "", "security: ...: User interaction is not allowed.")
-        with self.assertRaises(secret.Unavailable):
-            secret.Keychain().fail(r, "x")
 
 
 if __name__ == "__main__":

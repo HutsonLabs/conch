@@ -15,12 +15,13 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
-use super::util2::{self, Json};
 use crate::Outcome;
+use crate::core::{config, pyjson, state, sys, time};
+use crate::core::pyjson::Py;
 
 const SERVER_TS: &str = include_str!("../../../../../kit/trace/server.ts");
 const CLIENT_JS: &str = include_str!("../../../../../kit/trace/client.js");
@@ -40,59 +41,59 @@ type Res<T> = Result<T, String>;
 
 // ---------------------------------------------------------------- JavaScript value semantics
 
-fn js_truthy(v: Option<&Json>) -> bool {
+fn js_truthy(v: Option<&Py>) -> bool {
     match v {
-        None | Some(Json::Null) => false,
-        Some(Json::Bool(b)) => *b,
-        Some(Json::Int(i)) => *i != 0,
-        Some(Json::Float(f)) => *f != 0.0 && !f.is_nan(),
-        Some(Json::Str(s)) => !s.is_empty(),
+        None | Some(Py::Null) => false,
+        Some(Py::Bool(b)) => *b,
+        Some(Py::Int(i)) => *i != 0,
+        Some(Py::Float(f)) => *f != 0.0 && !f.is_nan(),
+        Some(Py::Str(s)) => !s.is_empty(),
         Some(_) => true,
     }
 }
 
 /// `String(v)`.
-fn js_string(v: &Json) -> String {
+fn js_string(v: &Py) -> String {
     match v {
-        Json::Null => "null".into(),
-        Json::Bool(b) => b.to_string(),
-        Json::Int(i) => i.to_string(),
-        Json::Float(f) if f.is_nan() => "NaN".into(),
-        Json::Float(f) if f.is_infinite() => if *f > 0.0 { "Infinity" } else { "-Infinity" }.into(),
-        Json::Float(f) => util2::js_number(*f),
-        Json::Str(s) => s.clone(),
-        Json::Arr(a) => a
+        Py::Null => "null".into(),
+        Py::Bool(b) => b.to_string(),
+        Py::Int(i) => i.to_string(),
+        Py::Float(f) if f.is_nan() => "NaN".into(),
+        Py::Float(f) if f.is_infinite() => if *f > 0.0 { "Infinity" } else { "-Infinity" }.into(),
+        Py::Float(f) => pyjson::js_number(*f),
+        Py::Str(s) => s.clone(),
+        Py::List(a) => a
             .iter()
-            .map(|x| if matches!(x, Json::Null) { String::new() } else { js_string(x) })
+            .map(|x| if matches!(x, Py::Null) { String::new() } else { js_string(x) })
             .collect::<Vec<_>>()
             .join(","),
-        Json::Obj(_) => "[object Object]".into(),
+        Py::Obj(_) => "[object Object]".into(),
     }
 }
 
 /// `String(v ?? dflt)`.
-fn js_string_or(v: Option<&Json>, dflt: &str) -> String {
+fn js_string_or(v: Option<&Py>, dflt: &str) -> String {
     match v {
-        None | Some(Json::Null) => dflt.into(),
+        None | Some(Py::Null) => dflt.into(),
         Some(v) => js_string(v),
     }
 }
 
 /// `Number(v)` (undefined is NaN).
-fn js_to_number(v: Option<&Json>) -> f64 {
+fn js_to_number(v: Option<&Py>) -> f64 {
     match v {
         None => f64::NAN,
-        Some(Json::Null) => 0.0,
-        Some(Json::Bool(b)) => f64::from(u8::from(*b)),
-        Some(Json::Int(i)) => *i as f64,
-        Some(Json::Float(f)) => *f,
-        Some(Json::Str(s)) => str_to_number(s),
-        Some(Json::Arr(a)) => match a.as_slice() {
+        Some(Py::Null) => 0.0,
+        Some(Py::Bool(b)) => f64::from(u8::from(*b)),
+        Some(Py::Int(i)) => *i as f64,
+        Some(Py::Float(f)) => *f,
+        Some(Py::Str(s)) => str_to_number(s),
+        Some(Py::List(a)) => match a.as_slice() {
             [] => 0.0,
-            [x] => str_to_number(&if matches!(x, Json::Null) { String::new() } else { js_string(x) }),
+            [x] => str_to_number(&if matches!(x, Py::Null) { String::new() } else { js_string(x) }),
             _ => f64::NAN,
         },
-        Some(Json::Obj(_)) => f64::NAN,
+        Some(Py::Obj(_)) => f64::NAN,
     }
 }
 
@@ -121,8 +122,8 @@ fn str_to_number(s: &str) -> f64 {
 }
 
 /// A number as JSON keeps it: integral values print without a fraction either way.
-fn num(f: f64) -> Json {
-    Json::Float(f)
+fn num(f: f64) -> Py {
+    Py::Float(f)
 }
 
 /// `Math.round`.
@@ -136,16 +137,16 @@ fn slice(s: &str, n: usize) -> String {
 }
 
 /// `Date.parse(s)` (NaN when it isn't a date).
-fn date_parse(v: Option<&Json>) -> f64 {
-    v.and_then(Json::as_str).and_then(util2::parse_iso_ms).map_or(f64::NAN, |ms| ms as f64)
+fn date_parse(v: Option<&Py>) -> f64 {
+    v.and_then(Py::as_str).and_then(time::parse_iso_ms).map_or(f64::NAN, |ms| ms as f64)
 }
 
 fn now() -> f64 {
-    util2::now_ms() as f64
+    time::now_ms() as f64
 }
 
 fn iso_now() -> String {
-    util2::iso_ms(util2::now_ms())
+    time::iso_ms(time::now_ms())
 }
 
 // ---------------------------------------------------------------- paths like node's
@@ -223,7 +224,7 @@ pub struct Repo {
 fn git(dir: &str, args: &[&str]) -> Res<String> {
     let mut argv = vec!["git", "-C", dir];
     argv.extend_from_slice(args);
-    match util2::run(&argv, None, &[]) {
+    match sys::run(&argv, None, &[]) {
         Ok(r) if r.code == 0 => Ok(r.stdout.trim().to_string()),
         _ => Err(format!("not a git repo: {dir}")),
     }
@@ -240,61 +241,61 @@ pub fn repo_of(arg: Option<&str>) -> Res<Repo> {
 }
 
 /// The repo's [trace] table ({} without a .devkit.toml).
-pub fn config(top: &str) -> Res<Json> {
+pub fn config(top: &str) -> Res<Py> {
     let f = Path::new(top).join(".devkit.toml");
     if !f.exists() {
-        return Ok(Json::obj());
+        return Ok(Py::obj());
     }
     let text = fs::read_to_string(&f).map_err(|e| e.to_string())?;
-    let t = util2::parse_toml(&text)?;
-    Ok(t.get("trace").cloned().unwrap_or(Json::obj()))
+    let t = config::parse_toml(&text)?;
+    Ok(t.get("trace").cloned().unwrap_or(Py::obj()))
 }
 
-fn cfg_port(cfg: &Json) -> f64 {
+fn cfg_port(cfg: &Py) -> f64 {
     match cfg.get("port") {
-        None | Some(Json::Null) => DEFAULT_PORT,
+        None | Some(Py::Null) => DEFAULT_PORT,
         v => js_to_number(v),
     }
 }
 
-fn claimed(c: &Json) -> bool {
-    c.get("state").and_then(Json::as_str) != Some("done")
+fn claimed(c: &Py) -> bool {
+    c.get("state").and_then(Py::as_str) != Some("done")
         && js_truthy(c.get("claimed_at"))
         && now() - date_parse(c.get("claimed_at")) < CLAIM_TTL
 }
 
 /// What the client says the comment is on, typed and capped; None if not an object.
-pub fn element(d: Option<&Json>) -> Option<Json> {
-    let d = d.filter(|d| matches!(d, Json::Obj(_)))?;
-    let s = |v: Option<&Json>, n: usize| slice(&js_string_or(v, ""), n);
-    let n = |v: Option<&Json>| {
+pub fn element(d: Option<&Py>) -> Option<Py> {
+    let d = d.filter(|d| matches!(d, Py::Obj(_)))?;
+    let s = |v: Option<&Py>, n: usize| slice(&js_string_or(v, ""), n);
+    let n = |v: Option<&Py>| {
         let x = js_to_number(v);
         num(if x.is_finite() { js_round(x) } else { 0.0 })
     };
-    let frac = |v: Option<&Json>| {
+    let frac = |v: Option<&Py>| {
         let x = js_to_number(v);
         num(if x.is_finite() { x.clamp(0.0, 1.0) } else { 0.0 })
     };
-    let list = |v: Option<&Json>, count: usize, len: usize| match v {
-        Some(Json::Arr(a)) => Json::Arr(a.iter().take(count).map(|x| Json::Str(s(Some(x), len))).collect()),
-        _ => Json::Arr(Vec::new()),
+    let list = |v: Option<&Py>, count: usize, len: usize| match v {
+        Some(Py::List(a)) => Py::List(a.iter().take(count).map(|x| Py::Str(s(Some(x), len))).collect()),
+        _ => Py::List(Vec::new()),
     };
-    let r = d.get("rect").filter(|r| matches!(r, Json::Obj(_) | Json::Arr(_)));
+    let r = d.get("rect").filter(|r| matches!(r, Py::Obj(_) | Py::List(_)));
     let rget = |k: &str| r.and_then(|r| r.get(k));
-    let mut e = Json::Obj(vec![
-        ("selector".into(), Json::Str(s(d.get("selector"), 1000))),
-        ("tag".into(), Json::Str(s(d.get("tag"), 40).to_lowercase())),
-        ("id".into(), if js_truthy(d.get("id")) { Json::Str(s(d.get("id"), 200)) } else { Json::Null }),
+    let mut e = Py::Obj(vec![
+        ("selector".into(), Py::Str(s(d.get("selector"), 1000))),
+        ("tag".into(), Py::Str(s(d.get("tag"), 40).to_lowercase())),
+        ("id".into(), if js_truthy(d.get("id")) { Py::Str(s(d.get("id"), 200)) } else { Py::Null }),
         ("classes".into(), list(d.get("classes"), 20, 100)),
-        ("text".into(), Json::Str(s(d.get("text"), 80))),
+        ("text".into(), Py::Str(s(d.get("text"), 80))),
         ("path".into(), list(d.get("path"), 8, 120)),
         (
             "rect".into(),
-            Json::Obj(vec![("x".into(), n(rget("x"))), ("y".into(), n(rget("y"))), ("w".into(), n(rget("w"))), ("h".into(), n(rget("h")))]),
+            Py::Obj(vec![("x".into(), n(rget("x"))), ("y".into(), n(rget("y"))), ("w".into(), n(rget("w"))), ("h".into(), n(rget("h")))]),
         ),
     ]);
-    if let Some(o) = d.get("offset").filter(|o| matches!(o, Json::Obj(_) | Json::Arr(_))) {
-        e.set("offset", Json::Obj(vec![("x".into(), frac(o.get("x"))), ("y".into(), frac(o.get("y")))]));
+    if let Some(o) = d.get("offset").filter(|o| matches!(o, Py::Obj(_) | Py::List(_))) {
+        e.set("offset", Py::Obj(vec![("x".into(), frac(o.get("x"))), ("y".into(), frac(o.get("y")))]));
     }
     Some(e)
 }
@@ -305,7 +306,7 @@ pub struct Store {
     log: PathBuf,
 }
 
-fn id_of(c: &Json) -> Option<&Json> {
+fn id_of(c: &Py) -> Option<&Py> {
     c.get("id")
 }
 
@@ -315,56 +316,56 @@ impl Store {
         Ok(Store { file: Path::new(dir).join("comments.json"), log: Path::new(dir).join("events.jsonl") })
     }
 
-    pub fn read(&self) -> Vec<Json> {
+    pub fn read(&self) -> Vec<Py> {
         fs::read_to_string(&self.file)
             .ok()
-            .and_then(|t| util2::parse_json(&t).ok())
+            .and_then(|t| pyjson::loads(&t).ok())
             .and_then(|j| match j {
-                Json::Arr(a) => Some(a),
+                Py::List(a) => Some(a),
                 _ => None,
             })
             .unwrap_or_default()
     }
 
-    fn write(&self, cs: &[Json]) -> Res<()> {
+    fn write(&self, cs: &[Py]) -> Res<()> {
         let tmp = self.file.with_file_name("comments.json.tmp");
-        fs::write(&tmp, util2::js_stringify(&Json::Arr(cs.to_vec()), Some(1)) + "\n").map_err(|e| e.to_string())?;
+        fs::write(&tmp, pyjson::js_stringify(&Py::List(cs.to_vec()), Some(1)) + "\n").map_err(|e| e.to_string())?;
         fs::rename(&tmp, &self.file).map_err(|e| e.to_string())
     }
 
-    fn event(&self, kind: &str, c: &Json) {
-        let mut e = Json::Obj(vec![("t".into(), Json::str(iso_now())), ("kind".into(), Json::str(kind))]);
-        if let Json::Obj(kv) = c {
+    fn event(&self, kind: &str, c: &Py) {
+        let mut e = Py::Obj(vec![("t".into(), Py::from(iso_now())), ("kind".into(), Py::from(kind))]);
+        if let Py::Obj(kv) = c {
             for (k, v) in kv {
                 e.set(k, v.clone());
             }
         }
         if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&self.log) {
-            let _ = f.write_all((util2::js_stringify(&e, None) + "\n").as_bytes());
+            let _ = f.write_all((pyjson::js_stringify(&e, None) + "\n").as_bytes());
         }
     }
 
-    pub fn add(&self, d: &Json) -> Res<Json> {
+    pub fn add(&self, d: &Py) -> Res<Py> {
         let x = js_to_number(d.get("x"));
         let y = js_to_number(d.get("y"));
-        let mut c = Json::Obj(vec![
-            ("id".into(), Json::Str(random_id())),
-            ("at".into(), Json::str(iso_now())),
-            ("page".into(), Json::Str(js_string_or(d.get("page"), "/"))),
-            ("view".into(), Json::Str(js_string_or(d.get("view"), ""))),
+        let mut c = Py::Obj(vec![
+            ("id".into(), Py::Str(random_id())),
+            ("at".into(), Py::from(iso_now())),
+            ("page".into(), Py::Str(js_string_or(d.get("page"), "/"))),
+            ("view".into(), Py::Str(js_string_or(d.get("view"), ""))),
             ("x".into(), num(if x.is_nan() || x == 0.0 { 0.0 } else { x })),
             ("y".into(), num(if y.is_nan() || y == 0.0 { 0.0 } else { y })),
-            ("target".into(), Json::Str(slice(&js_string_or(d.get("target"), ""), 160))),
-            ("text".into(), Json::Str(js_string_or(d.get("text"), "").trim().to_string())),
-            ("state".into(), Json::str("open")),
+            ("target".into(), Py::Str(slice(&js_string_or(d.get("target"), ""), 160))),
+            ("text".into(), Py::Str(js_string_or(d.get("text"), "").trim().to_string())),
+            ("state".into(), Py::from("open")),
         ]);
         if let Some(el) = element(d.get("element")) {
             c.set("element", el);
         }
         let cs = self.read();
         // The same pin posted again within 5 s (a double submit) is the same comment.
-        let same_num = |a: Option<&Json>, b: Option<&Json>| match (a, b) {
-            (Some(Json::Int(_) | Json::Float(_)), Some(Json::Int(_) | Json::Float(_))) => js_to_number(a) == js_to_number(b),
+        let same_num = |a: Option<&Py>, b: Option<&Py>| match (a, b) {
+            (Some(Py::Int(_) | Py::Float(_)), Some(Py::Int(_) | Py::Float(_))) => js_to_number(a) == js_to_number(b),
             _ => false,
         };
         if let Some(dup) = cs.iter().find(|o| {
@@ -384,12 +385,12 @@ impl Store {
         Ok(c)
     }
 
-    fn find(cs: &mut [Json], id: &str) -> Option<usize> {
-        cs.iter().position(|c| id_of(c) == Some(&Json::str(id)))
+    fn find(cs: &mut [Py], id: &str) -> Option<usize> {
+        cs.iter().position(|c| id_of(c) == Some(&Py::from(id)))
     }
 
     /// Applies text/note/state from patch (a JSON object; null fields set null).
-    pub fn update(&self, id: &str, patch: &Json) -> Res<Option<Json>> {
+    pub fn update(&self, id: &str, patch: &Py) -> Res<Option<Py>> {
         let mut cs = self.read();
         let Some(i) = Self::find(&mut cs, id) else { return Ok(None) };
         let c = &mut cs[i];
@@ -399,8 +400,8 @@ impl Store {
             }
         }
         match patch.get("state") {
-            Some(Json::Str(s)) if s == "done" => c.set("done_at", Json::str(iso_now())),
-            Some(Json::Str(s)) if s == "open" => {
+            Some(Py::Str(s)) if s == "done" => c.set("done_at", Py::from(iso_now())),
+            Some(Py::Str(s)) if s == "open" => {
                 c.remove("done_at");
             }
             _ => {}
@@ -411,8 +412,8 @@ impl Store {
         }
         let c = c.clone();
         self.write(&cs)?;
-        let mut e = Json::Obj(vec![("id".into(), Json::str(id))]);
-        if let Json::Obj(kv) = patch {
+        let mut e = Py::Obj(vec![("id".into(), Py::from(id))]);
+        if let Py::Obj(kv) = patch {
             for (k, v) in kv {
                 e.set(k, v.clone());
             }
@@ -422,47 +423,47 @@ impl Store {
     }
 
     /// Takes a comment for one agent: refused while it is done or someone else's claim is fresh.
-    pub fn claim(&self, id: &str, by: &str) -> Res<Result<Json, String>> {
+    pub fn claim(&self, id: &str, by: &str) -> Res<Result<Py, String>> {
         let mut cs = self.read();
         let Some(i) = Self::find(&mut cs, id) else { return Ok(Err(format!("no comment {id}"))) };
         let c = &mut cs[i];
-        if c.get("state").and_then(Json::as_str) == Some("done") {
+        if c.get("state").and_then(Py::as_str) == Some("done") {
             return Ok(Err(format!("{id} is done")));
         }
-        if claimed(c) && c.get("claimed_by") != Some(&Json::str(by)) {
+        if claimed(c) && c.get("claimed_by") != Some(&Py::from(by)) {
             return Ok(Err(format!(
                 "{id} is claimed by {} since {}",
                 js_string_or(c.get("claimed_by"), "undefined"),
                 js_string_or(c.get("claimed_at"), "undefined")
             )));
         }
-        c.set("claimed_by", Json::str(by));
-        c.set("claimed_at", Json::str(iso_now()));
+        c.set("claimed_by", Py::from(by));
+        c.set("claimed_at", Py::from(iso_now()));
         let c = c.clone();
         self.write(&cs)?;
-        self.event("claim", &Json::Obj(vec![("id".into(), Json::str(id)), ("claimed_by".into(), Json::str(by))]));
+        self.event("claim", &Py::Obj(vec![("id".into(), Py::from(id)), ("claimed_by".into(), Py::from(by))]));
         Ok(Ok(c))
     }
 
-    pub fn unclaim(&self, id: &str) -> Res<Option<Json>> {
+    pub fn unclaim(&self, id: &str) -> Res<Option<Py>> {
         let mut cs = self.read();
         let Some(i) = Self::find(&mut cs, id) else { return Ok(None) };
         cs[i].remove("claimed_by");
         cs[i].remove("claimed_at");
         let c = cs[i].clone();
         self.write(&cs)?;
-        self.event("unclaim", &Json::Obj(vec![("id".into(), Json::str(id))]));
+        self.event("unclaim", &Py::Obj(vec![("id".into(), Py::from(id))]));
         Ok(Some(c))
     }
 
     pub fn remove(&self, id: &str) -> Res<bool> {
         let cs = self.read();
-        let n: Vec<Json> = cs.iter().filter(|c| id_of(c) != Some(&Json::str(id))).cloned().collect();
+        let n: Vec<Py> = cs.iter().filter(|c| id_of(c) != Some(&Py::from(id))).cloned().collect();
         if n.len() == cs.len() {
             return Ok(false);
         }
         self.write(&n)?;
-        self.event("remove", &Json::Obj(vec![("id".into(), Json::str(id))]));
+        self.event("remove", &Py::Obj(vec![("id".into(), Py::from(id))]));
         Ok(true)
     }
 }
@@ -473,7 +474,7 @@ fn random_id() -> String {
     if let Ok(mut f) = fs::File::open("/dev/urandom") {
         let _ = f.read_exact(&mut b);
     } else {
-        let n = util2::now_ms() as u64 ^ (std::process::id() as u64) << 20;
+        let n = time::now_ms() as u64 ^ (std::process::id() as u64) << 20;
         b = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
     }
     b.iter().map(|x| format!("{x:02x}")).collect()
@@ -482,7 +483,7 @@ fn random_id() -> String {
 // ---------------------------------------------------------------- serving
 
 fn say(s: &str) {
-    util2::println(&format!("{} {s}", util2::local_hms(util2::now_ms())));
+    sys::println(&format!("{} {s}", time::local_hms(time::now_ms())));
 }
 
 pub fn inject(html: &str) -> String {
@@ -571,8 +572,8 @@ impl Resp {
     }
 }
 
-fn json_resp(o: &Json, status: u16) -> Resp {
-    let mut r = Resp::new(status, "application/json", util2::js_stringify(o, None).into_bytes());
+fn json_resp(o: &Py, status: u16) -> Resp {
+    let mut r = Resp::new(status, "application/json", pyjson::js_stringify(o, None).into_bytes());
     r.set("cache-control", "no-store");
     r
 }
@@ -683,7 +684,7 @@ pub fn handle(site: &Site, req: &Req) -> Resp {
     let raw_path = if raw_path.starts_with('/') { raw_path.to_string() } else { format!("/{raw_path}") };
     let pathname = url_path(&raw_path);
     let Some(path) = decode_uri(&pathname) else { return server_error() };
-    let body_json = || std::str::from_utf8(&req.body).ok().and_then(|t| util2::parse_json(t).ok());
+    let body_json = || std::str::from_utf8(&req.body).ok().and_then(|t| pyjson::loads(t).ok());
     if path == "/__trace/client.js" || path == "/__trace/client.css" {
         let (ct, body) = if path.ends_with(".js") {
             ("text/javascript;charset=utf-8", CLIENT_JS)
@@ -695,13 +696,13 @@ pub fn handle(site: &Site, req: &Req) -> Resp {
         return r;
     }
     if path == "/__trace/version" {
-        let v = if site.proxy.is_some() { Json::Null } else { num(site.version.load(Ordering::SeqCst) as f64) };
-        return json_resp(&Json::Obj(vec![("v".into(), v)]), 200);
+        let v = if site.proxy.is_some() { Py::Null } else { num(site.version.load(Ordering::SeqCst) as f64) };
+        return json_resp(&Py::Obj(vec![("v".into(), v)]), 200);
     }
     if path == "/__trace/comments" {
         if req.method == "POST" {
             let Some(d) = body_json() else { return server_error() };
-            let d = if matches!(d, Json::Null) { return server_error() } else { d };
+            let d = if matches!(d, Py::Null) { return server_error() } else { d };
             return match site.store.add(&d) {
                 Ok(c) => {
                     if !site.quiet {
@@ -721,26 +722,26 @@ pub fn handle(site: &Site, req: &Req) -> Resp {
             };
         }
         let p = query_get(query, "page").filter(|p| !p.is_empty());
-        let cs: Vec<Json> = site
+        let cs: Vec<Py> = site
             .store
             .read()
             .into_iter()
-            .filter(|c| p.as_ref().is_none_or(|p| c.get("page") == Some(&Json::str(p))))
+            .filter(|c| p.as_ref().is_none_or(|p| c.get("page") == Some(&Py::from(p))))
             .collect();
-        return json_resp(&Json::Arr(cs), 200);
+        return json_resp(&Py::List(cs), 200);
     }
     if let Some(id) = path.strip_prefix("/__trace/comments/") {
         if !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
-            let missing = || json_resp(&Json::Obj(vec![("error".into(), Json::str("no such comment"))]), 404);
+            let missing = || json_resp(&Py::Obj(vec![("error".into(), Py::from("no such comment"))]), 404);
             if req.method == "DELETE" {
                 return match site.store.remove(id) {
-                    Ok(true) => json_resp(&Json::Obj(vec![("ok".into(), Json::Bool(true))]), 200),
+                    Ok(true) => json_resp(&Py::Obj(vec![("ok".into(), Py::Bool(true))]), 200),
                     Ok(false) => missing(),
                     Err(_) => server_error(),
                 };
             }
             let Some(patch) = body_json() else { return server_error() };
-            if matches!(patch, Json::Null) {
+            if matches!(patch, Py::Null) {
                 return server_error();
             }
             return match site.store.update(id, &patch) {
@@ -868,10 +869,10 @@ fn read_chunked<R: BufRead>(r: &mut R) -> Option<Vec<u8>> {
 }
 
 fn http_date() -> String {
-    let ms = util2::now_ms();
+    let ms = time::now_ms();
     let secs = ms.div_euclid(1000);
     let days = secs.div_euclid(86400);
-    let iso = util2::iso_ms(ms);
+    let iso = time::iso_ms(ms);
     const WD: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
     const MO: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     let m: usize = iso[5..7].parse().unwrap_or(1);
@@ -1002,10 +1003,10 @@ fn proxy_to(proxy: &str, method: &str, path_and_query: &str, headers: &[(String,
 }
 
 /// Mount prefixes ("/x/") and their dirs, longest prefix first.
-fn mounts_of(cfg: &Json, abs: &dyn Fn(&str) -> String) -> Vec<(String, String)> {
+fn mounts_of(cfg: &Py, abs: &dyn Fn(&str) -> String) -> Vec<(String, String)> {
     let mut m: Vec<(String, String)> = cfg
         .get("mounts")
-        .and_then(Json::as_obj)
+        .and_then(Py::as_obj)
         .map(|o| {
             o.iter()
                 .map(|(k, v)| (if k.ends_with('/') { k.clone() } else { format!("{k}/") }, abs(&js_string(v))))
@@ -1016,10 +1017,10 @@ fn mounts_of(cfg: &Json, abs: &dyn Fn(&str) -> String) -> Vec<(String, String)> 
     m
 }
 
-fn roots_of(cfg: &Json, abs: &dyn Fn(&str) -> String) -> Vec<String> {
+fn roots_of(cfg: &Py, abs: &dyn Fn(&str) -> String) -> Vec<String> {
     match cfg.get("root") {
-        None | Some(Json::Null) => vec![abs(".")],
-        Some(Json::Arr(a)) => a.iter().map(|r| abs(&js_string(r))).collect(),
+        None | Some(Py::Null) => vec![abs(".")],
+        Some(Py::List(a)) => a.iter().map(|r| abs(&js_string(r))).collect(),
         Some(v) => vec![abs(&js_string(v))],
     }
 }
@@ -1028,7 +1029,7 @@ fn roots_of(cfg: &Json, abs: &dyn Fn(&str) -> String) -> Vec<String> {
 fn watch_dirs(dirs: &[String], version: Arc<AtomicI64>) -> Option<notify::RecommendedWatcher> {
     use notify::{RecursiveMode, Watcher};
     let mut w = notify::recommended_watcher(move |_res: notify::Result<notify::Event>| {
-        version.store(util2::now_ms(), Ordering::SeqCst);
+        version.store(time::now_ms(), Ordering::SeqCst);
     })
     .ok()?;
     let mut seen = std::collections::BTreeSet::new();
@@ -1061,12 +1062,12 @@ fn flag(opts: &Opts, k: &str) -> bool {
 }
 
 /// {...config(top), ...opts}: the options override the config's keys.
-fn merged(cfg: &Json, opts: &Opts) -> Json {
+fn merged(cfg: &Py, opts: &Opts) -> Py {
     let mut c = cfg.clone();
     for (k, v) in opts {
         match v {
-            Opt::Flag => c.set(k, Json::Bool(true)),
-            Opt::Val(Some(s)) => c.set(k, Json::str(s)),
+            Opt::Flag => c.set(k, Py::Bool(true)),
+            Opt::Val(Some(s)) => c.set(k, Py::from(s)),
             Opt::Val(None) => {
                 c.remove(k);
             }
@@ -1076,25 +1077,25 @@ fn merged(cfg: &Json, opts: &Opts) -> Json {
 }
 
 fn bun() -> Option<PathBuf> {
-    util2::which("bun")
-        .or_else(|| Some(util2::home().join(".bun/bin/bun")))
-        .filter(|b| util2::access_x(b))
+    sys::which("bun")
+        .or_else(|| Some(state::home().join(".bun/bin/bun")))
+        .filter(|b| sys::access_x(b))
 }
 
 fn server_ts() -> PathBuf {
-    util2::kit_dir().unwrap_or_else(|| PathBuf::from("kit")).join("trace/server.ts")
+    crate::core::kit::kit_dir().ok().unwrap_or_else(|| PathBuf::from("kit")).join("trace/server.ts")
 }
 
 /// Hands the command to server.ts under Bun (a repo with [trace] routes).
 fn exec_bun(argv: &[String]) -> i32 {
     let Some(bun) = bun() else {
-        util2::eprintln("kit trace needs Bun: https://bun.sh (curl -fsSL https://bun.sh/install | bash)");
+        sys::eprintln("kit trace needs Bun: https://bun.sh (curl -fsSL https://bun.sh/install | bash)");
         return 1;
     };
     let mut full = vec![bun.to_string_lossy().into_owned(), server_ts().to_string_lossy().into_owned()];
     full.extend(argv.iter().cloned());
-    let e = util2::exec(&full, None);
-    util2::eprintln(&format!("kit trace: {}: {e}", full[0]));
+    let e = sys::exec(&full, None);
+    sys::eprintln(&format!("kit trace: {}: {e}", full[0]));
     1
 }
 
@@ -1103,10 +1104,10 @@ fn serve(repo: Repo, opts: &Opts) -> Res<i32> {
     let store = Store::new(&repo.state)?;
     let top = repo.top.clone();
     let abs = move |p: &str| if p.starts_with('/') { normalize(p) } else { resolve_from(&top, p) };
-    let proxy = cfg.get("proxy").filter(|p| !matches!(p, Json::Null)).map(js_string);
+    let proxy = cfg.get("proxy").filter(|p| !matches!(p, Py::Null)).map(js_string);
     let roots = if proxy.is_some() { Vec::new() } else { roots_of(&cfg, &abs) };
     let mounts = mounts_of(&cfg, &abs);
-    let version = Arc::new(AtomicI64::new(util2::now_ms()));
+    let version = Arc::new(AtomicI64::new(time::now_ms()));
     let watched: Vec<String> = roots
         .iter()
         .chain(mounts.iter().map(|m| &m.1))
@@ -1116,7 +1117,7 @@ fn serve(repo: Repo, opts: &Opts) -> Res<i32> {
     let _watcher = watch_dirs(&watched, version.clone());
     let port = cfg_port(&cfg);
     let host = js_string_or(cfg.get("host"), "127.0.0.1");
-    let fail = || format!("Failed to start server. Is port {} in use?", util2::js_number(port));
+    let fail = || format!("Failed to start server. Is port {} in use?", pyjson::js_number(port));
     if !(0.0..=65535.0).contains(&port) || port.fract() != 0.0 {
         return Err(fail());
     }
@@ -1141,8 +1142,8 @@ fn serve(repo: Repo, opts: &Opts) -> Res<i32> {
 
 // ---------------------------------------------------------------- agent side
 
-fn show(c: &Json) -> String {
-    util2::js_stringify(c, None)
+fn show(c: &Py) -> String {
+    pyjson::js_stringify(c, None)
 }
 
 fn beat_file(repo: &Repo) -> PathBuf {
@@ -1152,37 +1153,37 @@ fn beat_file(repo: &Repo) -> PathBuf {
 fn beat(repo: &Repo, page: Option<&str>) -> std::io::Result<()> {
     let pid = std::process::id();
     let tmp = Path::new(&repo.state).join(format!("watch.json.{pid}.tmp"));
-    let b = Json::Obj(vec![
-        ("pid".into(), Json::Int(pid as i64)),
-        ("t".into(), Json::str(iso_now())),
-        ("page".into(), page.map_or(Json::Null, Json::str)),
+    let b = Py::Obj(vec![
+        ("pid".into(), Py::Int(pid as i64)),
+        ("t".into(), Py::from(iso_now())),
+        ("page".into(), page.map_or(Py::Null, Py::from)),
     ]);
-    fs::write(&tmp, util2::js_stringify(&b, None) + "\n")?;
+    fs::write(&tmp, pyjson::js_stringify(&b, None) + "\n")?;
     fs::rename(&tmp, beat_file(repo))
 }
 
 /// (alive, pid, age ms) from watch.json.
 struct Watcher {
     alive: bool,
-    pid: Option<Json>,
+    pid: Option<Py>,
     age: f64,
 }
 
 fn watcher(repo: &Repo) -> Watcher {
     let none = Watcher { alive: false, pid: None, age: f64::NAN };
-    let Some(b) = fs::read_to_string(beat_file(repo)).ok().and_then(|t| util2::parse_json(&t).ok()) else {
+    let Some(b) = fs::read_to_string(beat_file(repo)).ok().and_then(|t| pyjson::loads(&t).ok()) else {
         return none;
     };
     let age = now() - date_parse(b.get("t"));
     let pid = b.get("pid").cloned();
     let running = match &pid {
-        Some(Json::Int(p)) if *p > 0 && *p <= i32::MAX as i64 => {
+        Some(Py::Int(p)) if *p > 0 && *p <= i32::MAX as i64 => {
             let r = unsafe { libc::kill(*p as libc::pid_t, 0) };
             r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
         }
         _ => false,
     };
-    Watcher { alive: running && age < BEAT_ALIVE, pid: pid.or(Some(Json::Null)), age }
+    Watcher { alive: running && age < BEAT_ALIVE, pid: pid.or(Some(Py::Null)), age }
 }
 
 fn watch_comments(repo: &Repo, page: Option<&str>, once: bool) -> Res<i32> {
@@ -1190,19 +1191,19 @@ fn watch_comments(repo: &Repo, page: Option<&str>, once: bool) -> Res<i32> {
     let mut seen: std::collections::HashSet<String> = store.read().iter().filter_map(|c| id_of(c).map(js_string)).collect();
     let mut beaten = 0i64;
     loop {
-        if util2::now_ms() - beaten >= BEAT {
+        if time::now_ms() - beaten >= BEAT {
             let _ = beat(repo, page);
-            beaten = util2::now_ms();
+            beaten = time::now_ms();
         }
         for c in store.read() {
             let id = id_of(&c).map(js_string).unwrap_or_default();
             if !seen.insert(id) {
                 continue;
             }
-            if page.is_some_and(|p| c.get("page") != Some(&Json::str(p))) {
+            if page.is_some_and(|p| c.get("page") != Some(&Py::from(p))) {
                 continue;
             }
-            util2::println(&show(&c));
+            sys::println(&show(&c));
             if once {
                 return Ok(0);
             }
@@ -1215,7 +1216,7 @@ fn watch_comments(repo: &Repo, page: Option<&str>, once: bool) -> Res<i32> {
 
 /// (code, stdout+stderr trimmed); 127 when it can't start.
 fn run_cmd(argv: &[&str]) -> (i32, String) {
-    match util2::run(argv, None, &[]) {
+    match sys::run(argv, None, &[]) {
         Ok(r) => (r.code, format!("{}{}", r.stdout, r.stderr).trim().to_string()),
         Err(e) => (127, e.to_string()),
     }
@@ -1226,7 +1227,7 @@ fn tailscale_ip() -> Option<String> {
         return (!v.is_empty()).then_some(v);
     }
     let candidates = [
-        util2::which("tailscale").map(|p| p.to_string_lossy().into_owned()),
+        sys::which("tailscale").map(|p| p.to_string_lossy().into_owned()),
         Some("/Applications/Tailscale.app/Contents/MacOS/Tailscale".to_string()),
     ];
     let ok = regex::Regex::new(r"^\d+\.\d+\.\d+\.\d+$").unwrap();
@@ -1291,8 +1292,8 @@ fn lan_ip() -> Option<String> {
 }
 
 /// Every URL the server answers on, best first.
-pub fn urls_for(cfg: &Json, ts: &dyn Fn() -> Option<String>, lan: &dyn Fn() -> Option<String>) -> Vec<(String, &'static str)> {
-    let port = util2::js_number(cfg_port(cfg));
+pub fn urls_for(cfg: &Py, ts: &dyn Fn() -> Option<String>, lan: &dyn Fn() -> Option<String>) -> Vec<(String, &'static str)> {
+    let port = pyjson::js_number(cfg_port(cfg));
     let host = js_string_or(cfg.get("host"), "127.0.0.1");
     let wide = host == "0.0.0.0" || host == "::";
     let (ts, lan) = if wide { (ts(), lan()) } else { (None, None) };
@@ -1333,7 +1334,7 @@ fn service_names(repo: &Repo) -> Names {
             }
         })
         .collect();
-    let home = util2::home().to_string_lossy().into_owned();
+    let home = state::home().to_string_lossy().into_owned();
     Names {
         label: format!("com.hutsonlabs.devkit.trace.{name}"),
         unit: format!("devkit-trace-{name}.service"),
@@ -1421,14 +1422,14 @@ fn service_args(repo: &Repo) -> Res<Vec<String>> {
 fn service(action: &str, repo: &Repo, opts: &Opts) -> Res<i32> {
     let n = service_names(repo);
     let args = service_args(repo)?;
-    let port = util2::js_number(cfg_port(&config(&repo.main)?));
+    let port = pyjson::js_number(cfg_port(&config(&repo.main)?));
     let reach = || -> Res<String> {
         let u = urls(&repo.main)?;
         Ok(if u.len() > 1 { format!(" · open {}", u[0].0) } else { format!(" ({LOCAL_ONLY})") })
     };
     let all_urls = || -> Res<String> { Ok(urls(&repo.main)?.iter().map(|u| u.0.clone()).collect::<Vec<_>>().join(" · ")) };
     fs::create_dir_all(dirname(&n.log)).map_err(|e| e.to_string())?;
-    let home = util2::home().to_string_lossy().into_owned();
+    let home = state::home().to_string_lossy().into_owned();
     if cfg!(target_os = "macos") {
         let plist = join(&home, &format!("Library/LaunchAgents/{}.plist", n.label));
         if action == "install" {
@@ -1455,17 +1456,17 @@ fn service(action: &str, repo: &Repo, opts: &Opts) -> Res<i32> {
                 log = x(&n.log),
             );
             if flag(opts, "dry-run") {
-                util2::println(&body);
+                sys::println(&body);
                 return Ok(0);
             }
             fs::create_dir_all(dirname(&plist)).map_err(|e| e.to_string())?;
             fs::write(&plist, &body).map_err(|e| e.to_string())?;
             let (domain, err) = launchd_load(&n.label, &plist);
             if let Some(e) = err {
-                util2::eprintln(&format!("launchd: {e}"));
+                sys::eprintln(&format!("launchd: {e}"));
                 return Ok(1);
             }
-            util2::println(&format!(
+            sys::println(&format!(
                 "kit trace: {domain}/{} serves {} on http://127.0.0.1:{port}/ (at login, kept alive; log: {}){}",
                 n.label,
                 repo.main,
@@ -1477,10 +1478,10 @@ fn service(action: &str, repo: &Repo, opts: &Opts) -> Res<i32> {
         if action == "uninstall" {
             launchd_unload(&n.label);
             let _ = fs::remove_file(&plist);
-            util2::println(&format!("kit trace: {} removed", n.label));
+            sys::println(&format!("kit trace: {} removed", n.label));
             return Ok(0);
         }
-        util2::println(&format!("{}: {} · {} · log: {}", n.label, service_state(repo), all_urls()?, n.log));
+        sys::println(&format!("{}: {} · {} · log: {}", n.label, service_state(repo), all_urls()?, n.log));
         return Ok(0);
     }
     let unit = join(&home, &format!(".config/systemd/user/{}", n.unit));
@@ -1494,7 +1495,7 @@ fn service(action: &str, repo: &Repo, opts: &Opts) -> Res<i32> {
             log = n.log
         );
         if flag(opts, "dry-run") {
-            util2::println(&body);
+            sys::println(&body);
             return Ok(0);
         }
         fs::create_dir_all(dirname(&unit)).map_err(|e| e.to_string())?;
@@ -1502,10 +1503,10 @@ fn service(action: &str, repo: &Repo, opts: &Opts) -> Res<i32> {
         run_cmd(&["systemctl", "--user", "daemon-reload"]);
         let r = run_cmd(&["systemctl", "--user", "enable", "--now", &n.unit]);
         if r.0 != 0 {
-            util2::eprintln(&format!("systemd: {}", r.1));
+            sys::eprintln(&format!("systemd: {}", r.1));
             return Ok(1);
         }
-        util2::println(&format!(
+        sys::println(&format!(
             "kit trace: {} serves {} on http://127.0.0.1:{port}/ (log: {}){}. To start at boot without a login: loginctl enable-linger $USER",
             n.unit,
             repo.main,
@@ -1517,10 +1518,10 @@ fn service(action: &str, repo: &Repo, opts: &Opts) -> Res<i32> {
     if action == "uninstall" {
         run_cmd(&["systemctl", "--user", "disable", "--now", &n.unit]);
         let _ = fs::remove_file(&unit);
-        util2::println(&format!("kit trace: {} removed", n.unit));
+        sys::println(&format!("kit trace: {} removed", n.unit));
         return Ok(0);
     }
-    util2::println(&format!("{}: {} · {} · log: {}", n.unit, service_state(repo), all_urls()?, n.log));
+    sys::println(&format!("{}: {} · {} · log: {}", n.unit, service_state(repo), all_urls()?, n.log));
     Ok(0)
 }
 
@@ -1530,7 +1531,7 @@ fn service(action: &str, repo: &Repo, opts: &Opts) -> Res<i32> {
 pub fn ago(ms: f64) -> String {
     let s = js_round(0f64.max(ms / 1000.0));
     let s = if ms.is_nan() { f64::NAN } else { s };
-    let f = |x: f64| if x.is_nan() { "NaN".to_string() } else { util2::js_number(x) };
+    let f = |x: f64| if x.is_nan() { "NaN".to_string() } else { pyjson::js_number(x) };
     if s < 90.0 {
         format!("{}s", f(s))
     } else if s < 5400.0 {
@@ -1542,14 +1543,14 @@ pub fn ago(ms: f64) -> String {
 
 fn status(repo: &Repo) -> Res<i32> {
     let port = cfg_port(&config(&repo.main)?);
-    let p = util2::js_number(port);
+    let p = pyjson::js_number(port);
     let answering = http_request(&format!("http://127.0.0.1:{p}/__trace/version"), "GET", &[], &[], Duration::from_millis(800))
         .is_ok_and(|r| (200..300).contains(&r.status));
     let u = urls(&repo.main)?;
     let cs = Store::new(&repo.state)?.read();
-    let held: Vec<&Json> = cs.iter().filter(|c| claimed(c)).collect();
-    let open = cs.iter().filter(|c| c.get("state").and_then(Json::as_str) != Some("done") && !claimed(c)).count();
-    let done = cs.iter().filter(|c| c.get("state").and_then(Json::as_str) == Some("done")).count();
+    let held: Vec<&Py> = cs.iter().filter(|c| claimed(c)).collect();
+    let open = cs.iter().filter(|c| c.get("state").and_then(Py::as_str) != Some("done") && !claimed(c)).count();
+    let done = cs.iter().filter(|c| c.get("state").and_then(Py::as_str) == Some("done")).count();
     let w = watcher(repo);
     let held_list = if held.is_empty() {
         String::new()
@@ -1575,7 +1576,7 @@ fn status(repo: &Repo) -> Res<i32> {
     } else {
         "none".into()
     };
-    util2::println(
+    sys::println(
         &[
             format!(
                 "kit trace {}: service {} · {}",
@@ -1628,7 +1629,7 @@ pub fn help() -> String {
 
 fn main(argv: &[String]) -> Res<i32> {
     if argv.first().is_some_and(|a| a == "-h" || a == "--help") {
-        util2::println(&help());
+        sys::println(&help());
         return Ok(0);
     }
     let first = argv.first().map(String::as_str).unwrap_or("");
@@ -1639,7 +1640,7 @@ fn main(argv: &[String]) -> Res<i32> {
         let words = &pos[1..];
         let store = Store::new(&repo_of(opt(&opts, "repo"))?.state)?;
         let missing = || {
-            util2::eprintln(&format!("kit trace: no comment {id}"));
+            sys::eprintln(&format!("kit trace: no comment {id}"));
             Ok(1)
         };
         if cmd == "claim" {
@@ -1649,11 +1650,11 @@ fn main(argv: &[String]) -> Res<i32> {
                 .unwrap_or_else(|| format!("agent-{}", unsafe { libc::getppid() }));
             return match store.claim(id, &by)? {
                 Err(e) => {
-                    util2::eprintln(&format!("kit trace: {e}"));
+                    sys::eprintln(&format!("kit trace: {e}"));
                     Ok(1)
                 }
                 Ok(c) => {
-                    util2::println(&show(&c));
+                    sys::println(&show(&c));
                     Ok(0)
                 }
             };
@@ -1662,14 +1663,14 @@ fn main(argv: &[String]) -> Res<i32> {
             return match store.unclaim(id)? {
                 None => missing(),
                 Some(c) => {
-                    util2::println(&show(&c));
+                    sys::println(&show(&c));
                     Ok(0)
                 }
             };
         }
         if cmd == "rm" {
             return if store.remove(id)? {
-                util2::println(&format!("removed {id}"));
+                sys::println(&format!("removed {id}"));
                 Ok(0)
             } else {
                 missing()
@@ -1677,21 +1678,21 @@ fn main(argv: &[String]) -> Res<i32> {
         }
         let joined = words.join(" ");
         let note = if !joined.is_empty() { Some(joined) } else { opt(&opts, "note").filter(|n| !n.is_empty()).map(String::from) };
-        let mut patch = Json::obj();
+        let mut patch = Py::obj();
         match cmd {
-            "done" => patch.set("state", Json::str("done")),
-            "reopen" => patch.set("state", Json::str("open")),
+            "done" => patch.set("state", Py::from("done")),
+            "reopen" => patch.set("state", Py::from("open")),
             _ => {}
         }
         if cmd != "reopen" {
             if let Some(n) = note {
-                patch.set("note", Json::Str(n));
+                patch.set("note", Py::Str(n));
             }
         }
         return match store.update(id, &patch)? {
             None => missing(),
             Some(c) => {
-                util2::println(&show(&c));
+                sys::println(&show(&c));
                 Ok(0)
             }
         };
@@ -1711,22 +1712,22 @@ fn main(argv: &[String]) -> Res<i32> {
         "url" => {
             let u = urls(&repo.main)?;
             if u.len() == 1 {
-                util2::eprintln(&format!("kit trace: {LOCAL_ONLY}"));
+                sys::eprintln(&format!("kit trace: {LOCAL_ONLY}"));
             }
-            util2::println(&u[0].0);
+            sys::println(&u[0].0);
             Ok(0)
         }
         "watch" | "wait" => watch_comments(&repo, opt(&opts, "page"), cmd == "wait"),
         _ => {
             let page = opt(&opts, "page").filter(|p| !p.is_empty());
             let open = flag(&opts, "open");
-            let cs: Vec<Json> = Store::new(&repo.state)?
+            let cs: Vec<Py> = Store::new(&repo.state)?
                 .read()
                 .into_iter()
-                .filter(|c| page.is_none_or(|p| c.get("page") == Some(&Json::str(p))))
-                .filter(|c| !open || c.get("state").and_then(Json::as_str) != Some("done"))
+                .filter(|c| page.is_none_or(|p| c.get("page") == Some(&Py::from(p))))
+                .filter(|c| !open || c.get("state").and_then(Py::as_str) != Some("done"))
                 .collect();
-            util2::println(&util2::js_stringify(&Json::Arr(cs), Some(2)));
+            sys::println(&pyjson::js_stringify(&Py::List(cs), Some(2)));
             Ok(0)
         }
     }
@@ -1747,7 +1748,7 @@ fn wants_bun(argv: &[String]) -> bool {
     let Ok(cfg) = config(&repo.top) else { return false };
     let cfg = merged(&cfg, &opts);
     if js_truthy(cfg.get("routes")) {
-        util2::eprintln(&format!(
+        sys::eprintln(&format!(
             "kit trace: [trace] routes = \"{}\" is a Bun module; serving with Bun (kit/trace/server.ts)",
             js_string_or(cfg.get("routes"), "")
         ));
@@ -1763,7 +1764,7 @@ pub fn run(_cmd: &str, args: &[String]) -> Outcome {
     Outcome::Exit(match main(args) {
         Ok(c) => c,
         Err(e) => {
-            util2::eprintln(&format!("kit trace: {e}"));
+            sys::eprintln(&format!("kit trace: {e}"));
             1
         }
     })
@@ -1780,15 +1781,15 @@ mod tests {
         (d, s)
     }
 
-    fn j(s: &str) -> Json {
-        util2::parse_json(s).unwrap()
+    fn j(s: &str) -> Py {
+        pyjson::loads(s).unwrap()
     }
 
     #[test]
     fn add_dedupes_a_double_submit_and_keeps_js_shapes() {
         let (_d, s) = store();
         let c = s.add(&j(r#"{"page":"/#/item/1","view":"tv","x":0.5,"y":0.25,"target":"play","text":" bigger "}"#)).unwrap();
-        assert_eq!(c.get("text"), Some(&Json::str("bigger")));
+        assert_eq!(c.get("text"), Some(&Py::from("bigger")));
         let again = s.add(&j(r#"{"page":"/#/item/1","view":"tv","x":0.5,"y":0.25,"target":"play","text":"bigger"}"#)).unwrap();
         assert_eq!(again.get("id"), c.get("id"));
         let file = fs::read_to_string(&s.file).unwrap();
@@ -1796,11 +1797,11 @@ mod tests {
         assert!(file.contains("\n  \"x\": 0.5,\n  \"y\": 0.25,\n") && file.ends_with("}\n]\n"), "{file}");
         let keys: Vec<&str> = c.as_obj().unwrap().iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(keys, ["id", "at", "page", "view", "x", "y", "target", "text", "state"]);
-        assert_eq!(c.get("id").and_then(Json::as_str).unwrap().len(), 6);
+        assert_eq!(c.get("id").and_then(Py::as_str).unwrap().len(), 6);
         let plain = s.add(&j(r#"{"text":"no element","element":"nope","x":"abc"}"#)).unwrap();
         assert!(plain.get("element").is_none());
-        assert_eq!(util2::js_stringify(plain.get("x").unwrap(), None), "0");
-        assert_eq!(plain.get("page"), Some(&Json::str("/")));
+        assert_eq!(pyjson::js_stringify(plain.get("x").unwrap(), None), "0");
+        assert_eq!(plain.get("page"), Some(&Py::from("/")));
         let events = fs::read_to_string(s.log.clone()).unwrap();
         assert_eq!(events.lines().count(), 2);
         assert!(events.starts_with("{\"t\":\"") && events.contains("\",\"kind\":\"add\",\"id\":\""));
@@ -1813,15 +1814,15 @@ mod tests {
             "rect":{"x":10.4,"y":"20","w":80,"h":32},"offset":{"x":0.5,"y":7},"extra":"dropped"}"##);
         let e = element(Some(&el)).unwrap();
         assert_eq!(
-            util2::js_stringify(&e, None),
+            pyjson::js_stringify(&e, None),
             r##"{"selector":"#app > button:nth-of-type(2)","tag":"button","id":null,"classes":["primary","big"],"text":"Save Save Save Save Save Save Save Save Save Save Save Save Save Save Save Save ","path":["main",".card"],"rect":{"x":10,"y":20,"w":80,"h":32},"offset":{"x":0.5,"y":1}}"##
         );
-        assert_eq!(e.get("text").and_then(Json::as_str).unwrap().chars().count(), 80);
-        assert!(element(Some(&Json::str("nope"))).is_none());
+        assert_eq!(e.get("text").and_then(Py::as_str).unwrap().chars().count(), 80);
+        assert!(element(Some(&Py::from("nope"))).is_none());
         assert!(element(Some(&j("[1]"))).is_none());
         let e = element(Some(&j(r#"{"rect":[1],"id":"x","tag":5}"#))).unwrap();
-        assert_eq!(util2::js_stringify(e.get("rect").unwrap(), None), r#"{"x":0,"y":0,"w":0,"h":0}"#);
-        assert_eq!(e.get("tag"), Some(&Json::str("5")));
+        assert_eq!(pyjson::js_stringify(e.get("rect").unwrap(), None), r#"{"x":0,"y":0,"w":0,"h":0}"#);
+        assert_eq!(e.get("tag"), Some(&Py::from("5")));
         assert_eq!(js_round(-2.5), -2.0);
     }
 
@@ -1829,28 +1830,28 @@ mod tests {
     fn update_claim_unclaim_remove() {
         let (_d, s) = store();
         let c = s.add(&j(r#"{"text":"x"}"#)).unwrap();
-        let id = c.get("id").and_then(Json::as_str).unwrap().to_string();
+        let id = c.get("id").and_then(Py::as_str).unwrap().to_string();
         let claim = s.claim(&id, "sub-1").unwrap().unwrap();
-        assert_eq!(claim.get("claimed_by"), Some(&Json::str("sub-1")));
+        assert_eq!(claim.get("claimed_by"), Some(&Py::from("sub-1")));
         let e = s.claim(&id, "sub-2").unwrap().unwrap_err();
         assert!(e.starts_with(&format!("{id} is claimed by sub-1 since ")), "{e}");
         s.claim(&id, "sub-1").unwrap().unwrap();
         // A stale claim is free.
         let mut cs = s.read();
-        cs[0].set("claimed_at", Json::str("2020-01-01T00:00:00.000Z"));
+        cs[0].set("claimed_at", Py::from("2020-01-01T00:00:00.000Z"));
         s.write(&cs).unwrap();
         s.claim(&id, "sub-2").unwrap().unwrap();
         let u = s.unclaim(&id).unwrap().unwrap();
         assert!(u.get("claimed_by").is_none());
         s.claim(&id, "sub-3").unwrap().unwrap();
         let done = s.update(&id, &j(r#"{"state":"done","note":"fixed it"}"#)).unwrap().unwrap();
-        assert_eq!(done.get("note"), Some(&Json::str("fixed it")));
+        assert_eq!(done.get("note"), Some(&Py::from("fixed it")));
         assert!(done.get("claimed_by").is_none() && done.get("done_at").is_some());
         assert_eq!(s.claim(&id, "x").unwrap().unwrap_err(), format!("{id} is done"));
         let open = s.update(&id, &j(r#"{"state":"open"}"#)).unwrap().unwrap();
         assert!(open.get("done_at").is_none());
         assert_eq!(s.claim("nope", "x").unwrap().unwrap_err(), "no comment nope");
-        assert!(s.update("nope", &Json::obj()).unwrap().is_none());
+        assert!(s.update("nope", &Py::obj()).unwrap().is_none());
         assert!(s.remove(&id).unwrap());
         assert!(!s.remove(&id).unwrap());
         assert!(s.read().is_empty());
@@ -1894,7 +1895,7 @@ mod tests {
                 ("http://127.0.0.1:4000/".to_string(), "local")
             ]
         );
-        let u = urls_for(&Json::obj(), &|| Some("100.9.9.9".into()), &|| None);
+        let u = urls_for(&Py::obj(), &|| Some("100.9.9.9".into()), &|| None);
         assert_eq!(u, vec![("http://127.0.0.1:12049/".to_string(), "local")]);
         let u = urls_for(&j(r#"{"host":"box.lan","port":"5"}"#), &|| None, &|| None);
         assert_eq!(u[0], ("http://box.lan:5/".to_string(), "host"));
@@ -1971,12 +1972,12 @@ mod tests {
         assert!(String::from_utf8_lossy(&get(port, "/__trace/client.js").body).contains("devkitTrace"));
         assert_eq!(get(port, "/__trace/version").body, b"{\"v\":1}");
         let c = j(&String::from_utf8_lossy(&call(port, "POST", "/__trace/comments", r#"{"page":"/","text":"hello"}"#).body));
-        let id = c.get("id").and_then(Json::as_str).unwrap().to_string();
+        let id = c.get("id").and_then(Py::as_str).unwrap().to_string();
         let listed = j(&String::from_utf8_lossy(&get(port, "/__trace/comments?page=%2F").body));
         assert_eq!(listed.as_arr().unwrap().len(), 1);
-        assert_eq!(j(&String::from_utf8_lossy(&get(port, "/__trace/comments?page=/x").body)), Json::Arr(vec![]));
+        assert_eq!(j(&String::from_utf8_lossy(&get(port, "/__trace/comments?page=/x").body)), Py::List(vec![]));
         let p = j(&String::from_utf8_lossy(&call(port, "PATCH", &format!("/__trace/comments/{id}"), r#"{"state":"done"}"#).body));
-        assert_eq!(p.get("state"), Some(&Json::str("done")));
+        assert_eq!(p.get("state"), Some(&Py::from("done")));
         assert_eq!(call(port, "PATCH", "/__trace/comments/nope", "{}").status, 404);
         assert_eq!(call(port, "DELETE", &format!("/__trace/comments/{id}"), "").body, b"{\"ok\":true}");
         assert_eq!(call(port, "DELETE", &format!("/__trace/comments/{id}"), "").status, 404);

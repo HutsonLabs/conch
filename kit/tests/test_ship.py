@@ -1,18 +1,12 @@
-"""kit release / kit deploy, with kit push, kit spaces, ssh, scp, ditto and xcrun faked on PATH."""
-import contextlib
-import importlib.util
-import io
+"""kit release / kit deploy, with kit push, kit spaces, ssh, scp, ditto and xcrun faked on PATH. Release
+autodetection and version forms are hut-kit's own tests too (ops/ship.rs)."""
 import os
 import socket
 import stat
 import threading
 from pathlib import Path
 
-from kittest import KitCase, REPO
-
-spec = importlib.util.spec_from_file_location("ship", REPO / "bin" / "ship.py")
-ship = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(ship)
+from kittest import KitCase
 
 # kit as the release sees it: push really pushes main to origin; spaces exits $FAKE_SPACES_RC.
 FAKE_KIT = """#!/bin/sh
@@ -180,40 +174,11 @@ class AutodetectTest(ShipCase):
         self.assertEqual(r.returncode, 2)
         self.assertIn(".claude/skills/release/SKILL.md", r.stdout)
 
-    def test_release_script_then_spaces_script(self):
-        top = self.tmp / "t"
-        self.write(top / "scripts" / "spaces.sh", 'case "$1" in\n  release) x ;;\nesac\n')
-        rel = ship.release_config(top, {})
-        self.assertEqual((rel["run"], rel["spaces"]), ("scripts/spaces.sh release", False))
-        self.write(top / ".workflows" / "release.yml", "on: push\n")
-        self.assertTrue(ship.release_config(top, {})["spaces"])
-        self.write(top / "scripts" / "release.sh", "")
-        self.assertEqual(ship.release_config(top, {})["run"], "scripts/release.sh {version}")
-
     def test_nothing_found_lists_candidates(self):
         root = self.project("", {"macos/release-beta.sh": "exit 0\n"})
         r = self.kit("release", cwd=root)
         self.assertEqual(r.returncode, 1)
         self.assertIn("macos/release-beta.sh", r.stderr)
-
-
-class VersionTest(ShipCase):
-    def test_forms(self):
-        top = self.tmp / "v"
-        self.write(top / "Cargo.toml", '[workspace.package]\nversion = "1.0.0"\n')
-        self.write(top / "package.json", '{"version": "2.0.0"}')
-        self.write(top / "src" / "VERSION", "3.0.0\n")
-        self.write(top / "conf.txt", 'APP_VERSION="4.0.0"\n')
-        cfg = {"value": [{"name": "app", "source": {"file": "conf.txt", "pattern": 'APP_VERSION="([^"]+)"'}}]}
-        self.assertEqual(ship.read_version(top, cfg), "1.0.0")
-        self.assertEqual(ship.read_version(top, cfg, "package.json:version"), "2.0.0")
-        self.assertEqual(ship.read_version(top, cfg, "src/VERSION"), "3.0.0")
-        self.assertEqual(ship.read_version(top, cfg, "app"), "4.0.0")
-        self.assertEqual(ship.read_version(top, cfg, "sh:echo 5.0.0"), "5.0.0")
-        (top / "Cargo.toml").unlink()
-        self.assertEqual(ship.read_version(top, cfg), "2.0.0")
-        with self.assertRaises(ValueError):
-            ship.read_version(top, cfg, "nonsense")
 
 
 def listener():
@@ -264,20 +229,19 @@ class DeployTest(ShipCase):
     def test_mac_app_remote_host(self):
         srv = listener()
         self.addCleanup(srv.close)
+        # 127.1 is this machine (getaddrinfo reads it as 127.0.0.1) under a name kit doesn't know as its
+        # own, so the device looks remote: ditto, scp and ssh (faked to run here) do the deploy.
         self.write(self.home / ".config" / "devkit" / "hosts.toml",
-                   f'[host.lab]\nuser = "tester"\naddrs = ["nohost.invalid", "127.0.0.1"]\naliases = ["laptop"]\n'
+                   f'[host.lab]\nuser = "tester"\naddrs = ["nohost.invalid", "127.1"]\naliases = ["laptop"]\n'
                    f'port = {srv.getsockname()[1]}\n')
         root, dest = self.app_project("laptop")
-        H = ship.hosts()
-        saved = H.local_names
-        H.local_names = lambda: {"local"}  # 127.0.0.1 is this machine; make it look remote
-        self.addCleanup(setattr, H, "local_names", saved)
-        with contextlib.redirect_stdout(io.StringIO()):
-            ok, detail = ship.deploy_one(root, ship.devices(ship.kit().load(root))["beta"])
-        self.assertTrue(ok, detail)
+        r = self.kit("deploy", "beta", cwd=root)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("scp", self.tools())
-        self.assertIn("tester@127.0.0.1", self.tools())
+        self.assertIn("tester@127.1", self.tools())
+        self.assertIn(f"-p {srv.getsockname()[1]}", self.tools())
         self.assertEqual((dest / "Contents" / "MacOS" / "bear").read_text(), "new\n")
+        self.assertIn("deployed: beta ✓", r.stdout)
 
     def test_unreachable_host_fails_clearly(self):
         self.write(self.home / ".config" / "devkit" / "hosts.toml",

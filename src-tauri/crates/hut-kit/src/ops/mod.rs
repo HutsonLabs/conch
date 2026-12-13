@@ -19,11 +19,4 @@ crate::group! {
     repo_standard => ["repo-standard"],
     spaces_migrate => ["spaces-migrate"],
     trace => ["trace"],
-    util2 => [],
 }
-
-// Helpers the ops commands share (not commands, so not in the registry).
-pub(crate) mod hosts_lookup;
-pub(crate) mod http;
-pub(crate) mod pyjson;
-pub(crate) mod util;

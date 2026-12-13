@@ -1,29 +1,40 @@
 """kit install --profile generic|ops, recorded in ~/.config/devkit/installed.json; kit uninstall reverses
-exactly that (and only what is still kit's); kit's hooks are recognised from any kit checkout."""
+exactly that (and only what is still kit's); kit's hooks from an earlier kit (the Python one included) are
+replaced. Through the binary; the matcher and the schedules (launchd, cron) are hut-kit's own tests
+(install/context.rs, install/reap.rs, tests/install.rs)."""
 import json
 import os
+import re
 import shutil
+import subprocess
+import unittest
 from pathlib import Path
 
-from kittest import KIT, REPO, KitCase, load_kit
+from kittest import REPO, KitCase
 
 INSTEADOF = "url.ssh://git@spaces.hutson.cloud:2222/.insteadOf"
+HOOKS = {"PreToolUse", "WorktreeCreate", "WorktreeRemove", "Stop", "SubagentStop", "PostToolUse", "SessionStart",
+         "UserPromptSubmit", "SessionEnd"}
+TOOLS = ("repo-standard", "spaces-migrate", "spacer-runner")
 
 
 class InstallCase(KitCase):
     def setUp(self):
         super().setUp()
-        self.k = load_kit()
         self.settings = self.home / ".claude" / "settings.json"
+        self.bin = self.home / ".local/libexec/kit/kit"
         jjcfg = self.home / ".config" / "jj" / "config.toml"  # jj's user config inside the fake home
         self._saved.setdefault("JJ_CONFIG", os.environ.get("JJ_CONFIG"))
         os.environ["JJ_CONFIG"] = str(jjcfg)
 
-    def install(self, profile="ops", **kw):
-        return self.k.install(self.home, profile=profile, **kw)
+    def install(self, profile="ops"):
+        return self.kit("install", "--profile", profile, check=True)
 
-    def uninstall(self, profile="all", **kw):
-        return self.k.uninstall(self.home, profile=profile, **kw)
+    def uninstall(self, profile=None):
+        """kit uninstall's (done, kept) lines."""
+        r = self.kit("uninstall", *(["--profile", profile] if profile else []), check=True)
+        lines = [l.removeprefix("kit: ") for l in r.stdout.splitlines()]
+        return [l for l in lines if not l.startswith("kept ")], [l for l in lines if l.startswith("kept ")]
 
     def s(self):
         return json.loads(self.settings.read_text())
@@ -38,7 +49,7 @@ class InstallCase(KitCase):
     def kit_hooks(self, s=None):
         s = s or self.s()
         return [h["command"] for es in s.get("hooks", {}).values() for e in es for h in e["hooks"]
-                if self.k.kit_hook_command(h["command"])]
+                if re.search(r"/(bin/kit|libexec/kit/kit)'? hook ", h["command"])]
 
     def seed(self, settings=None, claude_md=None):
         self.settings.parent.mkdir(parents=True, exist_ok=True)
@@ -51,7 +62,7 @@ class ProfileTest(InstallCase):
     def test_generic_installs_only_the_generic_set(self):
         self.install("generic")
         s = self.s()
-        self.assertEqual(len(self.kit_hooks(s)), len(self.k.HOOKS))
+        self.assertEqual(len(self.kit_hooks(s)), len(HOOKS))
         self.assertIn("statusline", s["statusLine"]["command"])
         self.assertNotIn("attribution", s)
         self.assertNotIn("permissions", s)
@@ -60,7 +71,7 @@ class ProfileTest(InstallCase):
         for skill in ("jj", "trace-comments"):
             self.assertTrue((self.home / ".claude/skills" / skill).is_symlink())
         self.assertFalse((self.home / ".claude/workflows/land-issues.js").exists())
-        for tool in self.k.TOOLS:
+        for tool in TOOLS:
             self.assertFalse((self.home / ".local/bin" / tool).exists())
         self.assertIsNone(self.gcfg(INSTEADOF))
         self.assertIsNone(self.gcfg("fetch.prune"))
@@ -70,7 +81,7 @@ class ProfileTest(InstallCase):
         rec = self.record()
         self.assertEqual(rec["profiles"], ["generic"])
         g = rec["items"]["generic"]
-        self.assertEqual({h["event"] for h in g["hooks"]}, {e for e, *_ in self.k.HOOKS})
+        self.assertEqual({h["event"] for h in g["hooks"]}, HOOKS)
         self.assertEqual(g["statusline"], s["statusLine"]["command"])
         self.assertIn(str(self.home / ".local/bin/kit"), [f["path"] for f in g["files"]])
         self.assertEqual({c["key"]: c["previous"] for c in g["git_config"]},
@@ -86,7 +97,7 @@ class ProfileTest(InstallCase):
         self.assertEqual(s["attribution"], {"commit": "", "pr": ""})
         self.assertIn("Bash(git push --force *)", s["permissions"]["deny"])
         self.assertIn("<!-- devkit:begin -->", (self.home / ".claude/CLAUDE.md").read_text())
-        for tool in self.k.TOOLS:
+        for tool in TOOLS:
             self.assertEqual((self.home / ".local/bin" / tool).resolve(), REPO / "bin" / tool)
         self.assertEqual(self.gcfg(INSTEADOF), "https://spaces.hutson.cloud/")
         self.assertEqual(self.gcfg("fetch.prune"), "true")
@@ -95,7 +106,7 @@ class ProfileTest(InstallCase):
         self.assertEqual(rec["profiles"], ["generic", "ops"])
         ops = rec["items"]["ops"]
         self.assertEqual({c["key"]: c["previous"] for c in ops["git_config"]}, {INSTEADOF: None, "fetch.prune": "false"})
-        self.assertEqual(len(self.kit_hooks()), len(self.k.HOOKS))  # still one of each
+        self.assertEqual(len(self.kit_hooks()), len(HOOKS))  # still one of each
 
     def test_reinstall_keeps_the_value_from_before_kit(self):
         self.git(self.tmp, "config", "--global", "fetch.prune", "false")
@@ -128,7 +139,7 @@ class UninstallTest(InstallCase):
         self.assertFalse((self.home / ".local/bin/kit").exists())
         for p in ("skills/jj", "skills/trace-comments", "workflows/land-issues.js"):
             self.assertFalse((self.home / ".claude" / p).exists(), p)
-        for tool in self.k.TOOLS:
+        for tool in TOOLS:
             self.assertFalse((self.home / ".local/bin" / tool).exists())
         for key in (INSTEADOF, "fetch.prune", "merge.kit-regen.driver"):
             self.assertIsNone(self.gcfg(key), key)
@@ -170,7 +181,7 @@ class UninstallTest(InstallCase):
         self.install("ops")
         self.uninstall("ops")
         self.assertEqual(self.record()["profiles"], ["generic"])
-        self.assertEqual(len(self.kit_hooks()), len(self.k.HOOKS))
+        self.assertEqual(len(self.kit_hooks()), len(HOOKS))
         self.assertTrue((self.home / ".local/bin/kit").exists())
         self.assertNotIn("attribution", self.s())
         self.assertFalse((self.home / ".claude/CLAUDE.md").exists())
@@ -193,57 +204,8 @@ class UninstallTest(InstallCase):
         self.assertEqual(mine.read_text(), "#!/bin/sh\necho mine\n")
         self.assertFalse((self.home / ".local/bin/spacer-runner.pre-devkit").exists())
 
-    def test_launchd_schedule_is_unloaded(self):
-        self.fake_launchctl()
-        self.install("generic", schedule=True, system="Darwin")
-        sch = self.record()["items"]["generic"]["schedule"]
-        self.assertEqual(sch["kind"], "launchd")
-        self.assertTrue(Path(sch["plist"]).is_file())
-        self.assertEqual(len(self.launchd_loaded()), 1)
-        done, _ = self.uninstall("generic", schedule=True)
-        self.assertEqual(self.launchd_loaded(), [])
-        self.assertFalse(Path(sch["plist"]).exists())
-        self.assertTrue(any("reap schedule removed" in l for l in done), done)
-
-    def test_cron_schedule_is_removed(self):
-        fake = self.write(self.tmp / "cronbin/crontab", "#!/bin/sh\nf=\"$HOME/crontab.txt\"\n"
-                          "if [ \"$1\" = -l ]; then cat \"$f\" 2>/dev/null; else cat > \"$f\"; fi\n")
-        fake.chmod(0o755)
-        os.environ["PATH"] = f"{fake.parent}:{os.environ['PATH']}"
-        (self.home / "crontab.txt").write_text("0 1 * * * other\n")
-        self.install("generic", schedule=True, system="Linux")
-        self.assertEqual(self.record()["items"]["generic"]["schedule"]["kind"], "cron")
-        self.assertIn("kit", (self.home / "crontab.txt").read_text().splitlines()[-1])
-        self.uninstall(schedule=True)
-        self.assertEqual((self.home / "crontab.txt").read_text(), "0 1 * * * other\n")
-
-    def test_without_schedule_permission_the_schedule_is_left(self):
-        self.fake_launchctl()
-        self.install("generic", schedule=True, system="Darwin")
-        done, left = self.uninstall()  # schedule=False, as with KIT_NO_SCHEDULE
-        self.assertEqual(len(self.launchd_loaded()), 1)
-        self.assertTrue(any("KIT_NO_SCHEDULE" in l for l in left), left)
-
-
 class HookMatcherTest(InstallCase):
-    OLD = [("'/usr/bin/python3' '/Users/x/code/devkit/bin/kit' hook stop", True),
-           ("/opt/homebrew/bin/python3 /Users/x/code/devkit/bin/kit hook guard", True),
-           ('"/py 3/python" "/a b/kit/bin/kit" hook post-tool', True),
-           ("/home/x/devkit/bin/kit hook context", True),
-           ("echo mine", False),
-           ("'/py' '/x/bin/kitty' hook stop", False),
-           ("'/py' '/x/bin/kit' statusline", False),
-           ("'/py' '/x/bin/kit' hook stop; rm -rf /", False)]
-
-    def test_recognises_kit_hooks_from_any_checkout(self):
-        for cmd, want in self.OLD:
-            self.assertEqual(self.k.kit_hook_command(cmd), want, cmd)
-        self.assertTrue(self.k.kit_statusline_command("'/py' '/old/devkit/bin/kit' statusline"))
-        self.assertTrue(self.k.kit_statusline_command("/py /old/devkit/bin/kit statusline"))
-        self.assertFalse(self.k.kit_statusline_command("my-line"))
-        self.assertFalse(self.k.kit_statusline_command("'/py' '/old/bin/kit' hook stop"))
-
-    def test_hooks_from_a_moved_kit_are_replaced(self):
+    def test_hooks_from_the_python_kit_or_a_moved_kit_are_replaced(self):
         old = "/Users/x/code/devkit/bin/kit"
         self.seed({"hooks": {
             "Stop": [{"hooks": [{"type": "command", "command": f"'/usr/bin/python3' '{old}' hook stop"}]},
@@ -258,8 +220,8 @@ class HookMatcherTest(InstallCase):
         self.assertFalse(any(old in c for c in cmds), cmds)
         self.assertIn("echo mine", cmds)
         self.assertIn("my-guard", cmds)
-        self.assertEqual(len(self.kit_hooks(s)), len(self.k.HOOKS))
-        self.assertIn(str(KIT), s["statusLine"]["command"])
+        self.assertEqual(len(self.kit_hooks(s)), len(HOOKS))
+        self.assertIn(str(self.bin), s["statusLine"]["command"])
         self.uninstall()
         s = self.s()
         self.assertEqual(sorted(h["command"] for es in s["hooks"].values() for e in es for h in e["hooks"]),
@@ -267,7 +229,7 @@ class HookMatcherTest(InstallCase):
         self.assertNotIn("statusLine", s)
 
 
-@__import__("unittest").skipUnless(shutil.which("jj") or os.access("/opt/homebrew/bin/jj", os.X_OK), "no jj")
+@unittest.skipUnless(shutil.which("jj") or os.access("/opt/homebrew/bin/jj", os.X_OK), "no jj")
 class JjConfigTest(InstallCase):
     def test_jj_identity_set_by_kit_is_unset_by_uninstall(self):
         jj = shutil.which("jj") or "/opt/homebrew/bin/jj"
@@ -278,7 +240,7 @@ class JjConfigTest(InstallCase):
         self.assertTrue(any(f["path"].endswith("conf.d/devkit.toml") for f in g["files"]))
         self.assertEqual({c["key"] for c in g["jj_config"]}, {"user.name", "user.email"})
         self.uninstall()
-        r = __import__("subprocess").run([jj, "config", "get", "user.name"], capture_output=True, text=True)
+        r = subprocess.run([jj, "config", "get", "user.name"], capture_output=True, text=True)
         self.assertNotEqual(r.stdout.strip(), "kit test")
         self.assertFalse((self.home / ".config/jj/conf.d/devkit.toml").exists())
 

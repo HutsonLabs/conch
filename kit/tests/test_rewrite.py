@@ -1,26 +1,30 @@
-"""The guard drops a no-op `cd <cwd>` prefix from Bash commands (bin/rewrite.py)."""
+"""The guard (`kit hook guard`) drops a no-op `cd <cwd>` prefix from Bash commands and runs background
+commands under kit run."""
 import json
 import os
-import sys
 import tempfile
 import unittest
-from unittest import mock
 
-from kittest import REPO, KitCase
-
-sys.path.insert(0, str(REPO / "bin"))
-import rewrite  # noqa: E402
+from kittest import KitCase
 
 
-class StripNoopCdTest(unittest.TestCase):
+class RewriteCase(KitCase):
+    def rewrite(self, data, env=None):
+        """`kit hook guard` on this input: its output (None when it printed nothing)."""
+        r = self.kit("hook", "guard", cwd=data.get("cwd"), input=data, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout) if r.stdout.strip() else None
+
+
+class StripNoopCdTest(RewriteCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.cwd = os.path.realpath(self.tmp.name)
-        os.mkdir(os.path.join(self.cwd, "sub"))
+        super().setUp()
+        self.cwd = os.path.realpath(self.tmp / "work")
+        os.makedirs(os.path.join(self.cwd, "sub"))
 
-    def strip(self, cmd, cwd=None):
-        return rewrite.strip_noop_cd(cmd, cwd or self.cwd)
+    def strip(self, cmd, cwd=None, env=None):
+        d = self.rewrite({"tool_name": "Bash", "cwd": cwd or self.cwd, "tool_input": {"command": cmd}}, env=env)
+        return d and d["hookSpecificOutput"].get("updatedInput", {}).get("command")
 
     def test_drops_cd_to_own_cwd_before_semicolon_or_and(self):
         self.assertEqual(self.strip(f"cd {self.cwd}; export X=1; cargo test -p x"), "export X=1; cargo test -p x")
@@ -32,8 +36,8 @@ class StripNoopCdTest(unittest.TestCase):
     def test_spellings_isolation_cannot_resolve(self):
         self.assertEqual(self.strip('cd "$PWD" && git log -1'), "git log -1")
         self.assertEqual(self.strip("cd ${PWD}; git log -1"), "git log -1")
-        with mock.patch.dict(os.environ, {"HOME": os.path.dirname(self.cwd)}):
-            self.assertEqual(self.strip(f"cd ~/{os.path.basename(self.cwd)} && git log -1"), "git log -1")
+        self.assertEqual(self.strip(f"cd ~/{os.path.basename(self.cwd)} && git log -1",
+                                    env={"HOME": os.path.dirname(self.cwd)}), "git log -1")
         self.assertEqual(self.strip("cd sub/.. && git log -1"), "git log -1")
 
     def test_repeated_prefixes(self):
@@ -52,20 +56,20 @@ class StripNoopCdTest(unittest.TestCase):
             self.assertIsNone(self.strip(cmd), cmd)
 
     def test_hook_output_keeps_other_fields(self):
-        d = rewrite.rewrite({"tool_name": "Bash", "cwd": self.cwd,
-                             "tool_input": {"command": f"cd {self.cwd} && ls", "description": "List", "timeout": 5}})
+        d = self.rewrite({"tool_name": "Bash", "cwd": self.cwd,
+                          "tool_input": {"command": f"cd {self.cwd} && ls", "description": "List", "timeout": 5}})
         out = d["hookSpecificOutput"]
         self.assertEqual(out["hookEventName"], "PreToolUse")
         self.assertEqual(out["updatedInput"], {"command": "ls", "description": "List", "timeout": 5})
         self.assertNotIn("permissionDecision", out)  # who approves is unchanged
-        self.assertIsNone(rewrite.rewrite({"tool_name": "Monitor", "cwd": self.cwd,
-                                           "tool_input": {"command": f"cd {self.cwd} && ls"}}))
+        self.assertIsNone(self.rewrite({"tool_name": "Monitor", "cwd": self.cwd,
+                                        "tool_input": {"command": f"cd {self.cwd} && ls"}}))
 
 
-class BackgroundWrapTest(unittest.TestCase):
+class BackgroundWrapTest(RewriteCase):
     def out(self, cmd, background=True, cwd="/"):
-        d = rewrite.rewrite({"tool_name": "Bash", "cwd": cwd,
-                             "tool_input": {"command": cmd, "run_in_background": background}})
+        d = self.rewrite({"tool_name": "Bash", "cwd": cwd,
+                          "tool_input": {"command": cmd, "run_in_background": background}})
         return d and d["hookSpecificOutput"]
 
     def test_background_commands_run_under_kit_run(self):

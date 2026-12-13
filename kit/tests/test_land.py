@@ -1,5 +1,6 @@
-"""kit land, the kit-union-sorted / kit-regen merge drivers, and kit spaces issue verify (fake Spaces)."""
-import importlib.util
+"""kit land, the kit-union-sorted / kit-regen merge drivers, and kit spaces issue verify (fake Spaces).
+The drivers' merge rules, the agent-number ledger and acceptance parsing are tested in Rust (hut-kit's
+core/drivers.rs and ws/land.rs)."""
 import json
 import os
 import subprocess
@@ -8,17 +9,8 @@ import unittest
 import urllib.parse
 from pathlib import Path
 
-from kittest import KitCase, REPO
+from kittest import REPO, KitCase
 from test_spaces import TOKEN, Forge, serve
-
-def load(name, file):
-    spec = importlib.util.spec_from_file_location(name, REPO / "bin" / file)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-land = load("land", "land.py")
 
 
 class LandForge(Forge):
@@ -36,89 +28,6 @@ class LandForge(Forge):
     def comments(self, n):
         return [json.loads(b)["body"] for m, p, _, b in self.requests
                 if m == "POST" and urllib.parse.urlparse(p).path == f"/api/v1/repos/O/R/issues/{n}/comments"]
-
-
-class AgentNumbersTest(unittest.TestCase):
-    def test_plan_keys_follow_the_ledger_so_reruns_keep_them(self):
-        import tempfile
-        with tempfile.TemporaryDirectory() as d:
-            items = [{"kind": "agent", "what": "a"}, {"kind": "human", "what": "h"}, {"kind": "agent", "what": "b"}]
-            self.assertEqual(land.ledger_add(d, "l.toml", "K-1", 1, items), items)
-            self.assertEqual(land.agent_numbers(d, "l.toml", "K-1", [{"kind": "agent", "what": "b"}]), {"a": 1, "b": 2})
-            self.assertEqual(land.agent_numbers(d, "l.toml", "K-1", [{"kind": "agent", "what": "c"}])["c"], 3)
-            self.assertEqual(land.agent_numbers(d, "missing.toml", "K-1", [{"kind": "agent", "what": "c"}]), {"c": 1})
-
-
-class UnionSortedTest(unittest.TestCase):
-    def test_lines_union_resorted_and_deletions_kept(self):
-        o = "# owners\n\n/a @x\n/b @y\n"
-        a = "# owners\n\n/a @x\n/b @y\n/d @w\n"
-        b = "# owners\n\n/a @x\n/c @z\n"  # deletes /b, adds /c
-        self.assertEqual(land.union_sorted(o, a, b, "CODEOWNERS"), "# owners\n\n/a @x\n/c @z\n/d @w\n")
-
-    def test_lines_with_a_comment_among_entries_is_a_conflict(self):
-        self.assertIsNone(land.union_sorted("/a x\n", "/a x\n# s\n/b y\n", "/a x\n/c z\n", "CODEOWNERS"))
-
-    def test_toml_array_of_tables(self):
-        o = '# allowlist\n\n[[entry]]\npath = "a"\nwhy = "1"\n'
-        a = o + '\n[[entry]]\npath = "c"\nwhy = "3"\n'
-        b = o + '\n[[entry]]\npath = "b"\nwhy = "2"\n'
-        r = land.union_sorted(o, a, b, "x.toml")
-        self.assertEqual(r, '# allowlist\n\n[[entry]]\npath = "a"\nwhy = "1"\n\n[[entry]]\npath = "b"\nwhy = "2"\n\n'
-                            '[[entry]]\npath = "c"\nwhy = "3"\n')
-
-    def test_toml_tables_and_keys_in_one_table(self):
-        o = '[crate.a]\nok = true\n\n[allow]\nx = "1"\n'
-        a = '[crate.a]\nok = true\n\n[crate.c]\nok = true\n\n[allow]\nx = "1"\nz = "3"\n'
-        b = '[allow]\nx = "1"\ny = "2"\n\n[crate.a]\nok = true\n\n[crate.b]\nok = false\n'
-        self.assertEqual(land.union_sorted(o, a, b, "x.toml"),
-                         '[allow]\nx = "1"\ny = "2"\nz = "3"\n\n[crate.a]\nok = true\n\n[crate.b]\nok = false\n\n'
-                         '[crate.c]\nok = true\n')
-
-    def test_toml_same_entry_changed_both_ways_is_a_conflict(self):
-        o = '[[entry]]\npath = "a"\nwhy = "1"\n'
-        self.assertIsNone(land.union_sorted(o, o.replace('"1"', '"2"'), o.replace('"1"', '"3"'), "x.toml"))
-        t = '[t]\nk = "1"\n'
-        self.assertIsNone(land.union_sorted(t, t.replace('"1"', '"2"'), t.replace('"1"', '"3"'), "x.toml"))
-
-    def test_unparseable_toml_and_subtables_of_entries(self):
-        self.assertIsNone(land.union_sorted("x = \n", "x = 1\n", "x = 2\n", "x.toml"))
-        o = '[[e]]\nn = 1\n[e.sub]\nk = 1\n'
-        self.assertIsNone(land.union_sorted(o, o + '[[e]]\nn = 2\n', o + '[[e]]\nn = 3\n', "x.toml"))
-
-    def test_regen_command_from_merge_then_derive(self):
-        cfg = {"merge": [{"path": "*.lock", "run": "cargo update -w --offline"}],
-               "derive": [{"name": "site", "inputs": ["s/*"], "outputs": ["site/index.html"], "run": "build"}]}
-        self.assertEqual(land.regen_command(cfg, "Cargo.lock"), "cargo update -w --offline")
-        self.assertEqual(land.regen_command(cfg, "sub/Cargo.lock"), "cargo update -w --offline")
-        self.assertEqual(land.regen_command(cfg, "site/index.html"), "build")
-        self.assertIsNone(land.regen_command(cfg, "README"))
-
-
-class AcceptanceTest(unittest.TestCase):
-    BODY = ("## Why\n- [ ] not this `false`\n\n### Acceptance\n"
-            "- [ ] 25 cases pass `cargo nextest run -p x`\n- [x] reviewed by hand\n"
-            "* [ ] files `a.rs` and `b.rs` build with `true`\n\n### Verification\n- [ ] `nope`\n")
-
-    def test_parse(self):
-        items = land.acceptance(self.BODY)
-        self.assertEqual([i["command"] for i in items], ["cargo nextest run -p x", None, "true"])
-        self.assertEqual([i["checked"] for i in items], [False, True, False])
-
-    def test_tick_passing_only(self):
-        items = land.acceptance(self.BODY)
-        items[0]["ok"], items[2]["ok"] = False, True
-        t = land.tick(self.BODY, items)
-        self.assertIn("- [ ] 25 cases pass", t)
-        self.assertIn("* [x] files `a.rs`", t)
-        self.assertIn("- [ ] not this", t)
-        self.assertEqual(len(t), len(self.BODY))
-
-    def test_deferred_and_issue_key(self):
-        self.assertEqual(land.load_deferred(os.devnull), [])
-        self.assertEqual(land.load_deferred(None), [])
-        self.assertEqual(land.issue_key({"number": 3, "title": "M05-027: route it"}), "M05-027")
-        self.assertEqual(land.issue_key({"number": 3, "title": "fix it"}), "#3")
 
 
 class DriverCase(KitCase):
@@ -238,9 +147,6 @@ class LandTest(LandCase):
         self.assertEqual(human["title"], "M05-027 deferred: human follow-up")
         self.assertEqual(human["posted"]["labels"], [self.forge.labels[-1]["id"]])
         self.assertNotIn("milestone", human["posted"])
-        # the follow-up is what kit issues land reads: keyed by its title, depending on the landed issue
-        issues = load("issues", "issues.py")
-        self.assertEqual((issues.key_of(agent), issues.deps_of(agent["body"])), ("M05-027-f1", [5]))
         self.assertEqual(self.forge.comments(5), [
             f"Landed in {sha[:10]}: routed through the hub\n\nDeferred:\n"
             "- [machine] fuzz ipc for 1h (`cargo fuzz run ipc`): queued\n"
@@ -361,7 +267,7 @@ class AuditTest(KitCase):
     def test_flags_generated_files_without_driver(self):
         root = self.repo(files={"Cargo.lock": "x\n", "site/index.html": "y\n",
                                 ".devkit.toml": '[[derive]]\nname = "s"\ninputs = []\noutputs = ["site/*"]\nrun = "b"\n'})
-        rs = [sys.executable, str(REPO / "bin" / "repo-standard"), "audit", str(root)]
+        rs = [str(REPO / "bin" / "repo-standard"), "audit", str(root)]  # the wrapper: kit on PATH
         out = subprocess.run(rs, capture_output=True, text=True).stdout
         self.assertIn("-(2)", out.splitlines()[1])
         self.write(root / ".gitattributes", "Cargo.lock merge=kit-regen\nsite/* merge=kit-regen\n")

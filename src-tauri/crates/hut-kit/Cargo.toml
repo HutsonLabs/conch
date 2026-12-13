@@ -6,10 +6,8 @@ version = "26.12.11"
 edition = "2021"
 license = "PolyForm-Noncommercial-1.0.0"
 
-# The Rust port of kit (kit/bin/kit, the devkit CLI), command by command. Until
-# a command's module is ported it returns Outcome::Unported and the binary
-# execs the Python kit with the same argv, stdin and env (src/shim.rs), so
-# `kit` is a drop-in replacement from day one. kit/PORT.md tracks the port.
+# kit, the devkit CLI (it was Python, kit/bin/kit; kit/PORT.md has the port's
+# history). Every command is native; kit/tests is its black-box CLI suite.
 #
 # kit runs on every Claude Code hook, so startup stays cheap: no async
 # runtime, no argument-parsing framework, few dependencies.
@@ -38,11 +36,8 @@ toml = { version = "1", default-features = false, features = ["std", "parse", "s
 serde_json = "1"
 # Activity and session file names: sha1 of the path, as the Python names them.
 sha1 = "0.11"
-# ops/: the Spaces and Jira APIs (kit spaces, kit epic) over a small blocking
-# client: no async runtime. rustls, so no system OpenSSL.
-ureq = { version = "2", default-features = false, features = ["tls"] }
 # The guard's command patterns (HEAVY, SITE, NOT_A_BUILD), as hygiene.py has
-# them; origin's owner; the registry test, which reads kit/bin/kit's dispatch;
+# them; origin's owner;
 # ops/: kit agents' categories, kit issues' dependency parsing, kit ci's shards.
 regex = "1"
 # sync/: `[[value]]` patterns are Python `re` patterns; real ones use look-ahead (core::pyre

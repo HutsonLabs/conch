@@ -6,25 +6,26 @@
 
 use std::process::Command;
 
-use super::pyjson::{dumps, loads_bytes, Json};
-use super::util::{err, iso, out, py_int, run_capture, take, text};
-use crate::help::ArgError;
 use crate::Outcome;
+use crate::core::pyjson::{dumps_indent, loads_bytes, Py};
+use crate::core::sys::{eprintln as err, println as out, py_int, run_capture, take, text};
+use crate::core::time::iso;
+use crate::help::ArgError;
 
 /// GitHub's timestamps; None for steps and jobs that never ran (null or year 1).
-fn ts(s: &Json) -> Option<f64> {
+fn ts(s: &Py) -> Option<f64> {
     let s = s
-        .str()
+        .as_str()
         .filter(|s| !s.is_empty() && !s.starts_with("0001"))?;
     iso(s).map(|t| t.0)
 }
 
 /// `ts(x)` as a truth value (0.0 is falsy in Python).
-fn ts_set(s: &Json) -> bool {
+fn ts_set(s: &Py) -> bool {
     ts(s).is_some_and(|t| t != 0.0)
 }
 
-fn span(a: &Json, b: &Json) -> Option<f64> {
+fn span(a: &Py, b: &Py) -> Option<f64> {
     match (ts(a), ts(b)) {
         (Some(a), Some(b)) if b >= a => Some(b - a),
         _ => None,
@@ -82,42 +83,42 @@ impl<K: PartialEq + Clone, V: Default> Ordered<K, V> {
     }
 }
 
-fn f(x: Option<f64>) -> Json {
-    x.map_or(Json::Null, Json::Float)
+fn f(x: Option<f64>) -> Py {
+    x.map_or(Py::Null, Py::Float)
 }
 
 /// Per-workflow summary and findings from [(run, [job])]: ci.py's analyze().
-pub fn analyze(data: &[(Json, Vec<Json>)]) -> Json {
+pub fn analyze(data: &[(Py, Vec<Py>)]) -> Py {
     let (chain_gap, queue_warn, disk_warn) = (30.0, 300.0, 60.0);
-    let mut by_wf: Ordered<String, Vec<&(Json, Vec<Json>)>> = Ordered::new();
+    let mut by_wf: Ordered<String, Vec<&(Py, Vec<Py>)>> = Ordered::new();
     for d in data {
         by_wf.entry(&d.0.at("name").py_str()).push(d);
     }
     let shard_re = regex::Regex::new(r"\((\d+)/(\d+)\)").unwrap();
     let shard_strip = regex::Regex::new(r"\s*\(\d+/\d+\)").unwrap();
-    let mut out = Json::obj();
+    let mut out = Py::obj();
     for (wf, runs) in &by_wf.0 {
         let (mut walls, mut queues): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
-        let mut findings: Vec<Json> = Vec::new();
+        let mut findings: Vec<Py> = Vec::new();
         let mut job_time: Ordered<String, Vec<Option<f64>>> = Ordered::new();
         let mut job_wait: Ordered<String, Vec<Option<f64>>> = Ordered::new();
         let mut step_time: Ordered<(String, String), Vec<Option<f64>>> = Ordered::new();
         let mut chains: Ordered<(String, String), i64> = Ordered::new();
         let mut critical: Ordered<String, i64> = Ordered::new();
         for (run, jobs) in runs.iter().map(|d| (&d.0, &d.1)) {
-            let ran: Vec<&Json> = jobs
+            let ran: Vec<&Py> = jobs
                 .iter()
                 .filter(|j| {
                     ts_set(j.at("started_at"))
                         && ts_set(j.at("completed_at"))
-                        && j.at("conclusion").str() != Some("skipped")
+                        && j.at("conclusion").as_str() != Some("skipped")
                 })
                 .collect();
             if ran.is_empty() {
                 continue;
             }
-            let start_of = |j: &Json| ts(j.at("started_at")).unwrap();
-            let end_of = |j: &Json| ts(j.at("completed_at")).unwrap();
+            let start_of = |j: &Py| ts(j.at("started_at")).unwrap();
+            let end_of = |j: &Py| ts(j.at("completed_at")).unwrap();
             let first = ran
                 .iter()
                 .map(|j| start_of(j))
@@ -190,7 +191,7 @@ pub fn analyze(data: &[(Json, Vec<Json>)]) -> Json {
             .collect();
         steps.sort_by(|a, b| (-a.2).partial_cmp(&-b.2).unwrap());
         let some = |x: &[f64]| median(&x.iter().map(|v| Some(*v)).collect::<Vec<_>>());
-        let finding = |kind: &str, t: String| Json::obj().with("kind", kind).with("text", t);
+        let finding = |kind: &str, t: String| Py::obj().with("kind", kind).with("text", t);
 
         // Findings, most expensive first.
         let mut shas: Ordered<String, Vec<String>> = Ordered::new();
@@ -330,7 +331,7 @@ pub fn analyze(data: &[(Json, Vec<Json>)]) -> Json {
         let jobs_json = jobs
             .iter()
             .map(|(n, t, w, c)| {
-                Json::obj()
+                Py::obj()
                     .with("name", n.as_str())
                     .with("median", f(*t))
                     .with("wait", f(*w))
@@ -341,7 +342,7 @@ pub fn analyze(data: &[(Json, Vec<Json>)]) -> Json {
             .iter()
             .take(10)
             .map(|(j, s, t)| {
-                Json::obj()
+                Py::obj()
                     .with("job", j.as_str())
                     .with("step", s.as_str())
                     .with("median", *t)
@@ -349,25 +350,25 @@ pub fn analyze(data: &[(Json, Vec<Json>)]) -> Json {
             .collect();
         out.set(
             wf,
-            Json::obj()
+            Py::obj()
                 .with("runs", walls.len())
                 .with("wall", f(some(&walls)))
                 .with("queue", f(some(&queues)))
-                .with("jobs", Json::Arr(jobs_json))
-                .with("steps", Json::Arr(steps_json))
-                .with("findings", Json::Arr(findings)),
+                .with("jobs", Py::List(jobs_json))
+                .with("steps", Py::List(steps_json))
+                .with("findings", Py::List(findings)),
         );
     }
     out
 }
 
-fn fl(x: &Json) -> Option<f64> {
+fn fl(x: &Py) -> Option<f64> {
     x.float()
 }
 
-pub fn render(report: &Json) -> String {
+pub fn render(report: &Py) -> String {
     let mut lines: Vec<String> = Vec::new();
-    let Json::Obj(items) = report else {
+    let Py::Obj(items) = report else {
         return "no completed runs".into();
     };
     for (wf, r) in items {
@@ -414,7 +415,7 @@ pub fn render(report: &Json) -> String {
 }
 
 /// `gh api PATH`, parsed; Err is the message sys.exit prints.
-fn gh(path: &str) -> Result<Json, String> {
+fn gh(path: &str) -> Result<Py, String> {
     let mut c = Command::new("gh");
     c.args(["api", path]);
     let o = run_capture(c, None, None)
@@ -447,7 +448,7 @@ fn fetch(
     runs: i64,
     branch: Option<&str>,
     workflow: Option<&str>,
-) -> Result<Vec<(Json, Vec<Json>)>, String> {
+) -> Result<Vec<(Py, Vec<Py>)>, String> {
     let mut q = format!(
         "repos/{repo}/actions/runs?status=completed&per_page={}",
         (runs * 3).min(100)
@@ -456,11 +457,11 @@ fn fetch(
         q += &format!("&branch={b}");
     }
     let all = gh(&q)?;
-    let found: Vec<Json> = all
+    let found: Vec<Py> = all
         .at("workflow_runs")
         .arr()
         .iter()
-        .filter(|r| workflow.is_none_or(|w| w.is_empty() || r.at("name").str() == Some(w)))
+        .filter(|r| workflow.is_none_or(|w| w.is_empty() || r.at("name").as_str() == Some(w)))
         .cloned()
         .collect();
     let mut out = Vec::new();
@@ -593,7 +594,7 @@ pub fn run(_cmd: &str, args: &[String]) -> Outcome {
     };
     let report = analyze(&data);
     out(&if a.json {
-        dumps(&report, Some(1), true)
+        dumps_indent(&report, Some(1), true)
     } else {
         render(&report)
     });
@@ -615,8 +616,8 @@ mod tests {
         )
     }
 
-    fn job(name: &str, created: f64, start: f64, end: f64, steps: &[(&str, f64, f64)]) -> Json {
-        Json::obj()
+    fn job(name: &str, created: f64, start: f64, end: f64, steps: &[(&str, f64, f64)]) -> Py {
+        Py::obj()
             .with("name", name)
             .with("created_at", t(created))
             .with("started_at", t(start))
@@ -624,11 +625,11 @@ mod tests {
             .with("conclusion", "success")
             .with(
                 "steps",
-                Json::Arr(
+                Py::List(
                     steps
                         .iter()
                         .map(|(n, a, b)| {
-                            Json::obj()
+                            Py::obj()
                                 .with("name", *n)
                                 .with("started_at", t(*a))
                                 .with("completed_at", t(*b))
@@ -638,8 +639,8 @@ mod tests {
             )
     }
 
-    fn run(i: i64, event: &str, sha: Option<&str>, created: f64) -> Json {
-        Json::obj()
+    fn run(i: i64, event: &str, sha: Option<&str>, created: f64) -> Py {
+        Py::obj()
             .with("id", i)
             .with("name", "ci")
             .with("event", event)
@@ -647,7 +648,7 @@ mod tests {
             .with("created_at", t(created))
     }
 
-    fn chained(i: i64) -> (Json, Vec<Json>) {
+    fn chained(i: i64) -> (Py, Vec<Py>) {
         (
             run(i, "pull_request", None, -20.0),
             vec![
@@ -670,7 +671,7 @@ mod tests {
         )
     }
 
-    fn kinds(r: &Json) -> Vec<(String, String)> {
+    fn kinds(r: &Py) -> Vec<(String, String)> {
         r.at("findings")
             .arr()
             .iter()
@@ -686,9 +687,9 @@ mod tests {
     fn chain_queue_disk_critical() {
         let report = analyze(&[chained(1), chained(2)]);
         let r = report.at("ci");
-        assert_eq!(r.at("runs"), &Json::Int(2));
-        assert_eq!(r.at("wall"), &Json::Float(85.0 * 60.0));
-        assert_eq!(r.at("queue"), &Json::Float(20.0 * 60.0));
+        assert_eq!(r.at("runs"), &Py::Int(2));
+        assert_eq!(r.at("wall"), &Py::Float(85.0 * 60.0));
+        assert_eq!(r.at("queue"), &Py::Float(20.0 * 60.0));
         let k = kinds(r);
         assert!(kind(&k, "chain")
             .unwrap()
@@ -699,7 +700,7 @@ mod tests {
             .contains("rust → e2e sets the wall time"));
         assert!(kind(&k, "critical").unwrap().contains("cargo test"));
         assert!(kind(&k, "duplicate").is_none());
-        assert_eq!(r.at("jobs").arr()[0].at("name").str(), Some("e2e"));
+        assert_eq!(r.at("jobs").arr()[0].at("name").as_str(), Some("e2e"));
     }
 
     #[test]
@@ -769,17 +770,17 @@ mod tests {
 
     #[test]
     fn skipped_and_unstarted_jobs_are_ignored() {
-        let skipped = Json::obj()
+        let skipped = Py::obj()
             .with("name", "deploy")
             .with("created_at", t(0.0))
-            .with("started_at", Json::Null)
-            .with("completed_at", Json::Null)
+            .with("started_at", Py::Null)
+            .with("completed_at", Py::Null)
             .with("conclusion", "skipped")
-            .with("steps", Json::Arr(vec![]));
+            .with("steps", Py::List(vec![]));
         let never = skipped
             .clone()
             .with("started_at", "0001-01-01T00:00:00Z")
-            .with("conclusion", Json::Null);
+            .with("conclusion", Py::Null);
         let r = analyze(&[(
             run(1, "pull_request", None, 0.0),
             vec![job("a", 0.0, 0.0, 3.0, &[]), skipped, never],
@@ -804,8 +805,8 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("[chain]"));
-        assert_eq!(render(&Json::obj()), "no completed runs");
-        let j = dumps(&report, Some(1), true);
+        assert_eq!(render(&Py::obj()), "no completed runs");
+        let j = dumps_indent(&report, Some(1), true);
         assert!(
             j.contains("\"wall\": 5100.0") && j.contains("\\u2192"),
             "{j}"

@@ -1,22 +1,21 @@
 # kit's Rust port
 
-kit is moving from Python (`kit/bin/kit`, `kit/bin/*.py`) to Rust (`src-tauri/crates/hut-kit`, a
-`kit` binary), one module at a time. The binary is a drop-in replacement throughout: a command whose
-module isn't ported returns `Outcome::Unported`, and the binary execs the Python kit with the same
-argv, stdin and env (`src/shim.rs`; the Python kit is `$KIT_PY`, else the `python-kit` link `kit
-install` puts beside the installed binary, else `kit/bin/kit` beside the binary's checkout, run by
-the first python3 ≥ 3.11, `$KIT_PYTHON` and Homebrew's first).
+kit moved from Python (`kit/bin/kit`, `kit/bin/*.py`) to Rust (`src-tauri/crates/hut-kit`, a `kit`
+binary), one module at a time, the binary a drop-in replacement throughout: until a code path was
+ported it returned `Outcome::Unported` and a shim exec'd the Python kit with the same argv, stdin and
+env. The port is complete (see "Port complete" at the end): every command and hook is native, the
+shim and the Python kit are gone, and kit/tests is the binary's black-box CLI suite. The tables and
+dated sections below are the port's record; where they say a path "falls through" to Python, that
+was so until the end.
 
-## Porting a command
+## Adding a command
 
 1. Write the command in its module (paths below are under `src-tauri/crates/hut-kit/src/`). Reuse
-   `hut_core::{vcs, jj, land, git}` rather than copying them. No async runtime: hooks run on every
-   tool call. Return `Outcome::Exit(code)`; until a code path is ported it may still return
-   `Outcome::Unported`, provided it has read no stdin and printed nothing.
-2. Run `scripts/kit-parity.sh` (the suite with `KIT_BIN` set; `-j 1 test_x` for some modules). The
-   tests listed for the command must pass under `KIT_BIN`. Tests that `load_kit()` or run
-   `bin/*.py` directly keep testing the Python: give the port Rust tests of its own for that logic.
-3. Set the status here to `ported`. Remove the Python only when every caller is the binary.
+   `core/` and `hut_core::{vcs, jj, land, git}` rather than copying them. No async runtime: hooks run
+   on every tool call. Return `Outcome::Exit(code)`; argument errors go through `help::ArgError`
+   (argparse's shape: usage, `kit X: error: ...`, exit 2).
+2. Give it Rust tests for its logic, and CLI tests in kit/tests if its output is what callers read;
+   `scripts/kit-parity.sh` builds the binary and runs the suite (`-j 1 test_x` for some modules).
 
 A new command adds its module file and one line in its group's `mod.rs` (`name => ["cmd"]`).
 
@@ -65,19 +64,19 @@ A new command adds its module file and one line in its group's `mod.rs` (`name =
 
 ### Notes on the ported ops commands
 
-- **Shared helpers**: `ops/util2.rs` (an ordered JSON value with Python `json.dumps` and JS
-  `JSON.stringify` output, a TOML reader that keeps file order as tomllib does, docstrings read
-  from the Python sources, subprocess/path helpers, ISO and local time). Candidates for `core/`;
-  its TOML reader should give way to core's `.devkit.toml` parser.
-- **argparse**: secret, sign and brew parse the plain forms themselves; anything argparse would
-  reject or abbreviate (`--no` for `--note`, a bad choice, a missing value) returns `Unported`
-  before any output, so the Python prints argparse's own message and exit 2.
-- **HTTPS** (brew's livecheck/download/GitHub probe, spaces-migrate's Spaces API) goes through
-  `curl`, as the bash already did: no TLS stack in kit. A refused connection or a timeout is
-  worded as urllib words it; other network errors carry curl's text.
-- **repo-standard / spaces-migrate** are `kit` commands now. The scripts in `kit/bin/` still
-  work: with `$KIT_BIN` set (or a compiled kit on PATH) they exec `kit <tool>`; the Python kit
-  runs them directly with `KIT_TOOL_DIRECT=1`, so the two can't loop.
+- **Shared helpers** are core/'s (below): one JSON value and writer (`core::pyjson::Py`), one TOML
+  reader (`core::config::{parse_toml, load_toml, load_manifest, user_toml}`, the `toml` crate with
+  `preserve_order`), one HTTP transport (`core::http`, curl), one hosts resolver (`core::hosts`).
+- **argparse**: every command parses its own arguments; what argparse would reject (an unknown or
+  ambiguous option, a bad choice, a missing value) gets argparse's usage line, `kit X: error: ...`
+  and exit 2 (`help::ArgError`), and options may be abbreviated as argparse allows.
+- **HTTPS** (Spaces and Jira for kit spaces/epic/land, brew's livecheck/download/GitHub probe,
+  spaces-migrate's Spaces API) goes through curl (`core::http`): no TLS stack in kit. The URL and
+  headers (a token) go in a config on curl's stdin, never its argv. A refused connection or a
+  timeout is worded as urllib words it; other network errors carry curl's text.
+- **repo-standard / spaces-migrate** are `kit` commands. `kit/bin/repo-standard` and
+  `kit/bin/spaces-migrate` are two-line wrappers (`exec kit repo-standard "$@"`) that install links
+  into ~/.local/bin and test-standard.sh runs.
 - **kit trace** serves from Rust (thread per connection, notify for live reload); `kit trace
   service install` points launchd/systemd at the kit binary. A repo with `[trace] routes = "x.ts"`
   (a Bun module) prints one line and runs `serve`, and its service, under Bun with server.ts.
@@ -91,7 +90,8 @@ re-running git or re-reading files your own way, and add to it what more than on
 
 | module | what | Python |
 |---|---|---|
-| `config` | `.devkit.toml` as typed structs (`Manifest`: main, squash, flow, `[[value]]`, `[[copy]]`, `[[splice]]`, `[[derive]]`, `[[check]]`, `[[merge]]`, `[land]`, `[release]`, `[trace]`, `[[device]]`; unknown keys ignored, `raw` keeps the table), `load`, `load_or_default`, `match_globs`, `fnmatch` | `load`, `match` |
+| `config` | `.devkit.toml` as typed structs (`Manifest`: main, squash, flow, `[[value]]`, `[[copy]]`, `[[splice]]`, `[[derive]]`, `[[check]]`, `[[merge]]`, `[land]`, `[release]`, `[trace]`, `[[device]]`; unknown keys ignored, `raw` keeps the table), `load`, `load_or_default`, `match_globs`, `fnmatch`; any TOML file as a `Py` (`parse_toml`, `load_toml`, `load_manifest`, `user_toml`) | `load`, `match`, `tomllib` |
+| `run` (git) | also `git_out` (the whole std Output, extra env, a timeout) | `run_git(..., env=, timeout=)` |
 | `repo` | `toplevel`, `root_of`, `git_dir`, `common_dir` (all four from the filesystem, as git discovers a repo; git itself when GIT_DIR and the like are set), `state_dir(top, common)`, `common_state`, `rev`, `is_dirty`, `current_branch`, `is_agent_worktree`, `WORKTREE_DIRS`, `resolve` (Path.resolve), `py_str` (str(Path)) | same names |
 | `integration` | `integration`, `integration_source` (hut_core::vcs::integration_source's order, cached; kit's epic flow first), `flow`, `is_epic_flow`, `home_branch`, `active_epic`, `origin_owner`, `is_epic_key` | same names |
 | `worktree` | `Worktree`, `worktrees`, `git_worktrees`, `integrated` (the six checks), `ahead_count`, `owner`, `owner_of`, `land_target`, `land_target_file`, `ws_target`, `jj_pending`, `jj_unlanded`, `remove_worktree`, `remove_workspace`, `drop_empty_parents`, `worktree_age`, `parse_age` | same names |
@@ -101,8 +101,12 @@ re-running git or re-reading files your own way, and add to it what more than on
 | `drivers` | kit-union-sorted (`union_sorted`), kit-regen (`regen_command`, `record_regen`, `finish_regen`, `finish_regen_jj`), `attr_driver`, `unmerged`, `resolve_open`, `rebasing`, `DRIVER_INFO` (kind and description, what install registers) | land.py's driver half, `DRIVERS` |
 | `notify` | `notify_cmd`, `notify` (nothing under `KIT_NO_NOTIFY`) | same names |
 | `procs` | `process_table`, `own_line`, `processes_in`, `reap` | same names |
-| `kit` | kit running itself: `exe`, `spawn` (detached), `run_quiet`, `spawn_verify`, `main_moved`, `after_main_moved` (sync's `locked_sync`, derive only, then `kit verify` when `wants_verify`) | `spawn`, `spawn_verify`, `after_main_moved` |
-| `pyjson` | JSON byte for byte as `json.dumps` writes it (`dumps`, `dumps_with(indent, sort_keys)`, `string` ensure_ascii, `string_unicode`), ordered `loads`, `repr`, `Py` (`get`, `get_mut`, `set`, `remove`, `as_str`, `truthy`) + `pyobj!` | `json`, `repr` |
+| `kit` | kit running itself: `exe`, `spawn` (detached), `run_quiet`, `spawn_verify`, `main_moved`, `after_main_moved` (sync's `locked_sync`, derive only, then `kit verify` when `wants_verify`), `secret_get` (`kit secret get` as a subprocess) | `spawn`, `spawn_verify`, `after_main_moved`, `secret.get` |
+| `pyjson` | JSON byte for byte as `json.dumps` writes it (`dumps`, `dumps_with(indent, sort_keys)`, `dumps_indent(indent, ensure_ascii)`, `string` ensure_ascii, `string_unicode`), `js_stringify` (JavaScript's), ordered `loads`/`loads_bytes`, `repr`, `Py` (`get`, `get_mut`, `set`, `remove`, `at`, `with`, `as_str`, `int`, `arr`, `truthy`) + `pyobj!` | `json`, `repr` |
+| `http` | HTTP through curl: `request` (the token in a config on curl's stdin), `curl`, `error` (urllib's words), `base64`, `quote`, `urlencode` | spaces.py's `http`, `urllib.parse` |
+| `hosts` | hosts.toml (`load_hosts`, `find`), `reachable`, `is_local`, `local_names`, `resolve`, `ssh_argv` | bin/hosts.py |
+| `sys` | `print`/`println`/`eprintln` (a closed pipe ignored), `run`, `run_capture`, `Ran`, `which`, `expanduser`, `realpath`, `exec`, `strerror`, `splitlines`, `py_int`, `TempDir` | the standard library |
+| `time` | `now`, `now_ms`, `iso` (`datetime.fromisoformat`), `iso_ms`/`parse_iso_ms` (JavaScript's), `civil`, local time | `datetime`, `Date` |
 
 `core::pyrepr` is Python's `repr()` of a str. Native jj landing is one implementation:
 `hut_core::land::land_stack` (with `Tools` for the runners and `StackHooks` for kit's merge
@@ -111,30 +115,16 @@ drivers, kit-regen and notes) runs both `kit merge` on a jj workspace and term.h
 `hut_core::land::lock_landing` is the land lock. Only the conflict report differs: kit lists every
 conflicted change, as its Python did; term.hut leaves out empty ones.
 
-What still runs in Python from a ported command: Spaces calls from `kit land` (`kit spaces api`,
-ops/spaces.rs's).
+### ops/ helpers
 
-### ops/ helpers and what still falls through
+The ops commands' private helpers (`ops/util.rs`, `ops/util2.rs`, `ops/pyjson.rs`, `ops/http.rs`,
+`ops/hosts_lookup.rs`) were folded into core/ when the port finished: see "Port complete".
 
-The ops commands above share private helpers in `ops/` (not commands, not in the registry):
-`util.rs` (git, the repo's flow and integration branch, .devkit.toml and ~/.config/devkit files,
-kit as a subprocess, `kit secret get` as a subprocess, notifications, Python's timestamps),
-`pyjson.rs` (JSON as Python's `json` reads and writes it: key order, `repr(float)`, `indent`,
-`ensure_ascii`), `http.rs` (spaces.py's transport: ureq with rustls, curl with the token on stdin
-when the socket can't connect) and `hosts_lookup.rs` (hosts.py's resolve, for `kit deploy`'s
-mac-app hosts). util.rs's repo, config, git and notify helpers and pyjson.rs were written before
-core/ landed and duplicate `core::{repo, integration, config, run, notify, pyjson}`: they move onto
-core next; hosts_lookup.rs folds into ops/hosts.rs when `kit hosts` is ported.
-
-Where these commands still run the Python: argparse's own errors and help (an abbreviated or
-unknown option, a bad `type=int` value, `-h` after a subcommand: the Rust returns `Unported`
-before reading or printing anything) and `kit spaces issue verify` (land.py's check, with `kit
-land`). Known differences: `kit agents audit` lists conflicted files with equal counts in the order
-they first appear, where Python's order is a set's (it varies run to run); a naive timestamp
+Known differences from the Python: `kit agents audit` lists conflicted files with equal counts in the
+order they first appear, where Python's order is a set's (it varies run to run); a naive timestamp
 (no offset) is read as UTC where Python reads local time; an error Python would end with a
 traceback (a broken TOML file, malformed JSON from the server) ends with a one-line `kit X: ...`
-message and exit 1 instead. TOML tables are read in file order, as tomllib reads them (hut-kit
-builds `toml` with `preserve_order`).
+message and exit 1 instead. TOML tables are read in file order, as tomllib reads them.
 
 ## Hooks (`kit hook <name>`, JSON on stdin)
 
@@ -156,8 +146,8 @@ hook must exit 0 whatever happens (Python prints the exception to stderr and ret
 | (helper) hook input, dispatch and error semantics | kit:main's `hook` branch, quietly, short | hooks/common.rs | ported | every hook test |
 | (helper) the merge gate | kit:land_here, land_workspace, land_blocks, rebase_branch, last_reply | hooks/land.rs | ported | test_hooks, test_jj (HookTest, LandTargetTest); last_reply, land_blocks in land.rs's tests |
 
-`kit:` is `kit/bin/kit`; other files are in `kit/bin/`. Not yet assigned a module: `spacer-runner`
-(bash) and `rust-tools.sh` (test_rust_tools), which install links but kit doesn't dispatch.
+`kit:` was `kit/bin/kit`; other files were in `kit/bin/`. Not commands: `spacer-runner` (bash) and
+`rust-tools.sh` (test_rust_tools), which install links or runs but kit doesn't dispatch.
 
 ## Parity baseline
 
@@ -340,3 +330,71 @@ Known differences:
 - `kit merge` from the merge gate has no 100 s limit in-process (the epic flow's subprocess does).
 - post-tool runs `kit sync` at most 50 times in a row while other hooks keep flagging it again
   (Python: no limit).
+
+## Port complete (2026-12-13)
+
+Every command and hook is native. `Outcome::Unported` and the shim are gone; an argument the Python
+left to argparse gets argparse's usage line, `kit X: error: ...` and exit 2 (`help::ArgError`),
+abbreviations included. Nothing in the binary is Python: no `include_str!`/`include_bytes!` reads
+`kit/bin` (kit trace embeds kit/trace's `client.js`, `client.css` and `server.ts`, the Bun server it
+hands a repo with `[trace] routes` to).
+
+**One set of helpers.** ops/'s private helpers were folded into core/: `ops/pyjson.rs` and
+util2's JSON value into `core::pyjson::Py` (one JSON value, one writer for Python's `json.dumps` and
+JavaScript's `JSON.stringify`); util2's hand-written TOML parser and util's `load_toml`/
+`load_manifest`/`user_config` into `core::config` (the `toml` crate, file order kept); `ops/http.rs`
+(ureq with rustls, falling back to curl) and brew's and spaces-migrate's own curl calls into
+`core::http`, curl only, the token always in a config on curl's stdin; `ops/hosts_lookup.rs` and
+ops/hosts.rs's resolver into `core::hosts` (ops/hosts.rs keeps the CLI); util/util2's process,
+path, time and repo helpers onto `core::{sys, time, repo, run, integration, worktree, notify, kit}`.
+The guard keeps its own JSON value (`hooks/guard/json.rs`: integers as written, Python's error
+words for malformed input) and TOML reads (`hooks/guard/kit.rs`), which its byte-for-byte parity and
+its 5 ms budget depend on.
+
+**Deleted**: `kit/bin/kit` and `kit/bin/{agents,brew,ci,epic,hosts,hygiene,issues,jjvcs,land,rewrite,
+run,secret,ship,sign,spaces,tidy}.py`. `kit/bin/repo-standard` and `kit/bin/spaces-migrate` are
+two-line wrappers (`exec kit repo-standard "$@"`); `rust-tools.sh` and `spacer-runner` stay.
+`kit/install.sh` needs cargo (without it, it prints how to get Rust and exits 1), builds `--profile
+kit`, installs `~/.local/libexec/kit/kit` with `~/.local/bin/kit` linked to it and runs `kit install
+--profile ops`.
+
+**Tests.** `cargo test -p hut-kit`: 293 (278 unit, 15 end to end in tests/install.rs); kit/tests,
+the CLI suite (Python only runs it; `kittest.py` puts the binary under test on PATH as `kit`): 393
+tests in 36 modules, all through the binary. Cases that imported the Python were dropped from
+kit/tests where Rust tests already had them, and ported first where they didn't:
+
+| Python case | now |
+|---|---|
+| test_brew: sync outside a repo | ops/brew.rs `sync_outside_a_repo_clones_into_the_system_temp_dir` |
+| test_hygiene: home as a root | install/reap.rs `home_as_a_root_finds_repos_straight_in_it_and_skips_library_and_hidden_dirs` |
+| test_hygiene: launchd into gui, user-domain fallback without a GUI session, fallback on 125, reinstall moving domains | tests/install.rs `launchd_*` (the binary, a fake launchctl) |
+| test_issues: the dry-run text, the skip_labels override | ops/issues.rs `skip_labels` (`main_to` writes to a buffer) |
+| test_reap: found by cwd, a terminal's process spared, SIGKILL after the grace period | core/procs.rs (real processes, a pty) |
+| test_run: the line-buffered pipeline, SIGTERM (and every other case) | test_run, now against the binary |
+| test_sign: KIT_SIGN_SECRET | ops/sign.rs `kit_sign_secret_names_the_secret`, and test_sign's CliTest |
+| test_ship: mac-app deploy to a remote host | test_ship, through the binary (host `127.1`: this machine under a name kit doesn't call its own) |
+| test_tidy: the hidden rebase conflict | ws/tidy.rs `a_hidden_rebase_conflict_puts_the_branch_back` (`land_with` takes the merge) |
+| test_rewrite: `cd ~/<name>` | hooks/rewrite.rs `spellings_isolation_cannot_resolve` (HOME set under the env lock), and test_rewrite through the binary |
+
+test_hygiene's guard cases, test_rewrite and test_agents now run the binary (`kit hook guard`,
+`kit agents audit --json`) instead of importing the Python; test_install drives `kit install` and
+`kit uninstall`; test_portability runs install.sh with `KIT_BIN`.
+
+**Size** (`cargo build -p hut-kit --profile kit`, aarch64-apple-darwin, Rust 1.99.1): 4,166,592
+bytes before, 3,136,560 after; dropping ureq took rustls, ring and webpki out.
+
+**Speed** (the same build, p50 of 40 runs spawned from Python in a throwaway HOME and repo, M5 Max;
+unchanged by this step):
+
+| command | p50 |
+|---|---|
+| `kit hook guard`, `ls -la` | 5.3 ms |
+| `kit hook guard`, `cargo test -p x` (the build gate reads `ps`) | 51.5 ms |
+| `kit hook context` | 4.2 ms |
+| `kit hook prompt` | 5.5 ms |
+| `kit hook stop` (main checkout, one worktree) | 16.7 ms |
+| `kit list` | 145.9 ms |
+| `kit status` | 145.9 ms |
+
+Not native: `kit trace` in a repo with `[trace] routes` (a Bun module) still serves under Bun with
+kit/trace/server.ts; spacer-runner and rust-tools.sh are shell, as they always were.

@@ -776,6 +776,22 @@ mod tests {
     }
 
     #[test]
+    fn home_as_a_root_finds_repos_straight_in_it_and_skips_library_and_hidden_dirs() {
+        // roots = ["~"], as on dev: repos sit directly in $HOME
+        assert_eq!(expand("~"), home());
+        let base = std::env::temp_dir().join(format!("kit-home-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for d in ["direct/.git", "code/app/.git", "Library/Caches/x/.git", ".cache/y/.git", "target/z/.git"] {
+            std::fs::create_dir_all(base.join(d)).unwrap();
+        }
+        let mut found = BTreeSet::new();
+        walk(&base, 0, &mut found);
+        let names: Vec<String> = found.iter().map(|p| p.strip_prefix(&base).unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, vec!["code/app", "direct"]);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
     fn artifacts_and_temp_trees() {
         for (rel, want) in [("target", true), ("web/dist", true), ("node_modules/x/build", true), ("src", false), ("targets", false)] {
             assert_eq!(ARTIFACTS.is_match(rel), want, "{rel}");

@@ -231,8 +231,7 @@ fn sources() -> Vec<Source> {
     let mut files = Vec::new();
     rust_files(&root().join("src"), &mut files);
     for krate in std::fs::read_dir(root().join("crates")).unwrap().flatten() {
-        // hut-kit is kit, the devkit CLI the app bundles, not app code: its "peers" are other Claude
-        // sessions, its listener is kit trace's dev server, and the rule here is about the app.
+        // hut-kit is kit, the dev CLI the app bundles, not app code: the app's rules don't apply.
         if krate.file_name() == "hut-kit" {
             continue;
         }

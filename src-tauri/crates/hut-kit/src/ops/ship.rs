@@ -8,15 +8,16 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::hosts_lookup as hosts;
-use super::pyjson::{loads, Json};
-use super::spaces::py_repr;
-use super::util::{
-    code_of, err, git, git_out, integration, kit_command, load_manifest, load_toml, notify,
-    root_of, run_capture, sh, text, toplevel, TempDir,
-};
-use crate::help::ArgError;
 use crate::Outcome;
+use crate::core::{hosts, pyrepr as py_repr};
+use crate::core::config::{load_manifest, load_toml};
+use crate::core::integration::integration;
+use crate::core::notify::notify;
+use crate::core::pyjson::{loads, Py};
+use crate::core::repo::{root_of, toplevel};
+use crate::core::run::{git, git_out};
+use crate::core::sys::{code_of, eprintln as err, kit_command, run_capture, sh, TempDir, text};
+use crate::help::ArgError;
 
 /// `kit release -h` / `kit deploy -h`.
 pub const HELP: &str = include_str!("help/ship.txt");
@@ -29,7 +30,7 @@ fn swap_script() -> &'static str {
 }
 
 pub fn say(msg: &str) {
-    super::util::out(&format!("kit: {msg}"));
+    crate::core::sys::println(&format!("kit: {msg}"));
 }
 
 pub fn last_line(t: &str) -> String {
@@ -53,23 +54,23 @@ pub fn shquote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\"'\"'"))
 }
 
-fn json_repr(v: &Json) -> String {
+fn json_repr(v: &Py) -> String {
     match v {
-        Json::Str(s) => py_repr(s),
+        Py::Str(s) => py_repr(s),
         other => other.py_str(),
     }
 }
 
 // ---------- the version ----------
 
-fn dig(data: &Json, path: &str) -> Option<Json> {
+fn dig(data: &Py, path: &str) -> Option<Py> {
     let mut d = data;
     for k in path.split('.') {
         d = d.get(k)?;
     }
     matches!(
         d,
-        Json::Str(_) | Json::Int(_) | Json::Float(_) | Json::Bool(_)
+        Py::Str(_) | Py::Int(_) | Py::Float(_) | Py::Bool(_)
     )
     .then(|| d.clone())
 }
@@ -81,7 +82,7 @@ fn read_file_key(top: &Path, spec: &str) -> Result<Option<String>, String> {
         return Ok(None);
     }
     let data = if rel.ends_with(".toml") {
-        load_toml(&p)?.unwrap_or(Json::Null)
+        load_toml(&p)?.unwrap_or(Py::Null)
     } else if rel.ends_with(".json") {
         loads(&std::fs::read_to_string(&p).map_err(|e| e.to_string())?)?
     } else {
@@ -93,9 +94,9 @@ fn read_file_key(top: &Path, spec: &str) -> Result<Option<String>, String> {
     Ok(dig(&data, path).map(|v| v.py_str()))
 }
 
-fn read_value(top: &Path, cfg: &Json, name: &str) -> Result<Option<String>, String> {
+fn read_value(top: &Path, cfg: &Py, name: &str) -> Result<Option<String>, String> {
     for v in cfg.at("value").arr() {
-        if v.at("name").str() == Some(name) {
+        if v.at("name").as_str() == Some(name) {
             let src = v.at("source");
             let re = regex::Regex::new(&src.at("pattern").py_str()).map_err(|e| e.to_string())?;
             let file = top.join(src.at("file").py_str());
@@ -114,7 +115,7 @@ fn nonempty(s: String) -> Option<String> {
 }
 
 /// The version being released, from spec or the usual places; Err is ValueError's text.
-pub fn read_version(top: &Path, cfg: &Json, spec: Option<&str>) -> Result<Option<String>, String> {
+pub fn read_version(top: &Path, cfg: &Py, spec: Option<&str>) -> Result<Option<String>, String> {
     if let Some(spec) = spec.filter(|s| !s.is_empty()) {
         if let Some(cmd) = spec.strip_prefix("sh:") {
             let mut c = Command::new("/bin/sh");
@@ -131,7 +132,7 @@ pub fn read_version(top: &Path, cfg: &Json, spec: Option<&str>) -> Result<Option
             .at("value")
             .arr()
             .iter()
-            .any(|v| v.at("name").str() == Some(spec))
+            .any(|v| v.at("name").as_str() == Some(spec))
         {
             return read_value(top, cfg, spec);
         }
@@ -181,14 +182,14 @@ pub enum Release {
         run: String,
         version: Option<String>,
         spaces: bool,
-        devices: Vec<Json>,
+        devices: Vec<Py>,
         tag: String,
-        wait: Json,
+        wait: Py,
         source: String,
     },
 }
 
-pub fn release_config(top: &Path, cfg: &Json) -> Result<Option<Release>, String> {
+pub fn release_config(top: &Path, cfg: &Py) -> Result<Option<Release>, String> {
     let spaces_default = top.join(".workflows").join("release.yml").is_file();
     let (rel, source) = match cfg.get("release") {
         Some(r) => (r.clone(), ".devkit.toml [release]".to_string()),
@@ -204,7 +205,7 @@ pub fn release_config(top: &Path, cfg: &Json) -> Result<Option<Release>, String>
             let spaces_sh = top.join("scripts").join("spaces.sh");
             if top.join("scripts").join("release.sh").is_file() {
                 (
-                    Json::obj().with("run", "scripts/release.sh {version}"),
+                    Py::obj().with("run", "scripts/release.sh {version}"),
                     "found scripts/release.sh".to_string(),
                 )
             } else if spaces_sh.is_file()
@@ -213,7 +214,7 @@ pub fn release_config(top: &Path, cfg: &Json) -> Result<Option<Release>, String>
                     .is_match(&read_text(&spaces_sh))
             {
                 (
-                    Json::obj().with("run", "scripts/spaces.sh release"),
+                    Py::obj().with("run", "scripts/spaces.sh release"),
                     "found scripts/spaces.sh release".to_string(),
                 )
             } else {
@@ -229,10 +230,10 @@ pub fn release_config(top: &Path, cfg: &Json) -> Result<Option<Release>, String>
         version: rel
             .get("version")
             .filter(|v| !v.is_null())
-            .map(Json::py_str),
-        spaces: rel.get("spaces").map_or(spaces_default, Json::truthy),
+            .map(Py::py_str),
+        spaces: rel.get("spaces").map_or(spaces_default, Py::truthy),
         devices: rel.at("devices").arr().to_vec(),
-        tag: rel.get("tag").map_or("v{version}".into(), Json::py_str),
+        tag: rel.get("tag").map_or("v{version}".into(), Py::py_str),
         wait: rel.at("wait").clone(),
         source,
     }))
@@ -285,8 +286,8 @@ pub fn fill(cmd: &str, version: Option<&str>) -> String {
 // ---------- devices ----------
 
 /// [[device]] by name (later ones replace earlier, keeping the first's place).
-pub fn devices(cfg: &Json) -> Json {
-    let mut out = Json::obj();
+pub fn devices(cfg: &Py) -> Py {
+    let mut out = Py::obj();
     for d in cfg.at("device").arr() {
         if d.at("name").truthy() {
             out.set(&d.at("name").py_str(), d.clone());
@@ -295,17 +296,17 @@ pub fn devices(cfg: &Json) -> Json {
     out
 }
 
-fn kind_of(d: &Json) -> Json {
+fn kind_of(d: &Py) -> Py {
     if d.at("kind").truthy() {
         d.at("kind").clone()
     } else if d.at("run").truthy() {
-        Json::from("run")
+        Py::from("run")
     } else {
-        Json::Null
+        Py::Null
     }
 }
 
-fn find_app(top: &Path, d: &Json) -> Option<PathBuf> {
+fn find_app(top: &Path, d: &Py) -> Option<PathBuf> {
     let app = d.at("app").py_str();
     let pattern = if Path::new(&app).is_absolute() {
         app.clone()
@@ -330,11 +331,11 @@ fn find_app(top: &Path, d: &Json) -> Option<PathBuf> {
         .then(|| PathBuf::from(&pattern))
 }
 
-fn mac_dest(d: &Json) -> String {
+fn mac_dest(d: &Py) -> String {
     if d.at("dest").truthy() {
         return d.at("dest").py_str();
     }
-    let app = d.get("app").map_or("App.app".to_string(), Json::py_str);
+    let app = d.get("app").map_or("App.app".to_string(), Py::py_str);
     let name = Path::new(&app)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -342,23 +343,23 @@ fn mac_dest(d: &Json) -> String {
     format!("/Applications/{name}")
 }
 
-fn relaunch(d: &Json) -> bool {
-    d.get("relaunch").is_none_or(Json::truthy)
+fn relaunch(d: &Py) -> bool {
+    d.get("relaunch").is_none_or(Py::truthy)
 }
 
-pub fn describe(d: &Json) -> String {
+pub fn describe(d: &Py) -> String {
     let k = kind_of(d);
     let pre = if d.at("build").truthy() {
         format!("{}; then ", d.at("build").py_str())
     } else {
         String::new()
     };
-    match k.str() {
+    match k.as_str() {
         Some("run") => pre + &d.at("run").py_str(),
         Some("mac-app") => format!(
             "{pre}copy {} to {}:{}{}",
             d.at("app").py_str(),
-            d.get("host").map_or("local".to_string(), Json::py_str),
+            d.get("host").map_or("local".to_string(), Py::py_str),
             mac_dest(d),
             if relaunch(d) { " and reopen it" } else { "" }
         ),
@@ -386,7 +387,7 @@ fn capture(argv: &[String]) -> (i32, String, String) {
     }
 }
 
-fn deploy_mac_app(top: &Path, d: &Json) -> (bool, String) {
+fn deploy_mac_app(top: &Path, d: &Py) -> (bool, String) {
     let Some(app) = find_app(top, d) else {
         return (
             false,
@@ -398,9 +399,9 @@ fn deploy_mac_app(top: &Path, d: &Json) -> (bool, String) {
     };
     let dest = mac_dest(d);
     let rl = if relaunch(d) { "1" } else { "0" };
-    let host = d.get("host").map_or("local".to_string(), Json::py_str);
+    let host = d.get("host").map_or("local".to_string(), Py::py_str);
     let swap = swap_script().to_string();
-    let all = hosts::load_hosts();
+    let all = hosts::load_hosts(None).unwrap_or_default();
     let (rc, stdout, stderr, where_) = if hosts::is_local(&host, &all) {
         let (rc, o, e) = capture(&[
             "/bin/sh".into(),
@@ -414,8 +415,8 @@ fn deploy_mac_app(top: &Path, d: &Json) -> (bool, String) {
         (rc, o, e, "local".to_string())
     } else {
         let (tgt, entry) = match hosts::resolve(&host, &all) {
-            Ok(x) => x,
-            Err(msg) => return (false, msg),
+            (Some(t), Some(h), _) => (t, h),
+            (_, _, msg) => return (false, msg),
         };
         let where_ = format!("{} {tgt}", entry.name);
         let Ok(tmp) = TempDir::new("kit-deploy-") else {
@@ -464,12 +465,12 @@ fn deploy_mac_app(top: &Path, d: &Json) -> (bool, String) {
             .map(|a| shquote(a))
             .collect::<Vec<_>>()
             .join(" ");
-        let (rc, o, e) = capture(&hosts::ssh_argv(&entry, &tgt, &[remote_cmd]));
+        let (rc, o, e) = capture(&hosts::ssh_argv(Some(entry), &tgt, &[remote_cmd]));
         (rc, o, e, where_)
     };
     for line in stdout.lines() {
         if !line.trim().is_empty() {
-            super::util::out(&format!("    {}", line.trim()));
+            crate::core::sys::println(&format!("    {}", line.trim()));
         }
     }
     if rc != 0 {
@@ -498,7 +499,7 @@ fn uuid12() -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-fn deploy_device_app(top: &Path, d: &Json) -> (bool, String) {
+fn deploy_device_app(top: &Path, d: &Py) -> (bool, String) {
     let Some(app) = find_app(top, d) else {
         return (
             false,
@@ -538,7 +539,7 @@ fn deploy_device_app(top: &Path, d: &Json) -> (bool, String) {
             ),
         );
     }
-    if d.at("bundle_id").truthy() && d.get("launch").is_none_or(Json::truthy) {
+    if d.at("bundle_id").truthy() && d.get("launch").is_none_or(Py::truthy) {
         let (rc, _, e) = capture(&[
             "xcrun".into(),
             "devicectl".into(),
@@ -565,10 +566,10 @@ fn deploy_device_app(top: &Path, d: &Json) -> (bool, String) {
 }
 
 /// (ok, detail) for one [[device]].
-pub fn deploy_one(top: &Path, d: &Json) -> (bool, String) {
+pub fn deploy_one(top: &Path, d: &Py) -> (bool, String) {
     let k = kind_of(d);
-    let ks = k.str().unwrap_or("");
-    if !["run", "mac-app", "ios", "tvos"].contains(&ks) || !matches!(k, Json::Str(_)) {
+    let ks = k.as_str().unwrap_or("");
+    if !["run", "mac-app", "ios", "tvos"].contains(&ks) || !matches!(k, Py::Str(_)) {
         return (
             false,
             format!("unknown kind {} (run, mac-app, ios, tvos)", json_repr(&k)),
@@ -599,11 +600,11 @@ pub fn deploy_one(top: &Path, d: &Json) -> (bool, String) {
 
 pub type Step = (String, bool, String);
 
-pub fn deploy_all(top: &Path, cfg: &Json, names: &[Json], results: &mut Vec<Step>) {
+pub fn deploy_all(top: &Path, cfg: &Py, names: &[Py], results: &mut Vec<Step>) {
     let known = devices(cfg);
     for n in names {
         let name = n.py_str();
-        let Some(d) = known.get(&name).filter(|_| matches!(n, Json::Str(_))) else {
+        let Some(d) = known.get(&name).filter(|_| matches!(n, Py::Str(_))) else {
             results.push((
                 name.clone(),
                 false,
@@ -733,7 +734,7 @@ pub fn cmd_deploy(argv: &[String]) -> Outcome {
         return Outcome::Exit(2);
     };
     let cfg = match load_manifest(&top) {
-        Ok(c) => c.unwrap_or_else(Json::obj),
+        Ok(c) => c.unwrap_or_else(Py::obj),
         Err(e) => {
             err(&format!("kit deploy: {e}"));
             return Outcome::Exit(1);
@@ -741,13 +742,13 @@ pub fn cmd_deploy(argv: &[String]) -> Outcome {
     };
     let known = devices(&cfg);
     let rel_devices = cfg.at("release").at("devices");
-    let names: Vec<Json> = if !targets.is_empty() {
-        targets.iter().map(Json::from).collect()
+    let names: Vec<Py> = if !targets.is_empty() {
+        targets.iter().map(Py::from).collect()
     } else if rel_devices.truthy() {
         rel_devices.arr().to_vec()
     } else {
         match &known {
-            Json::Obj(kv) => kv.iter().map(|(k, _)| Json::from(k.as_str())).collect(),
+            Py::Obj(kv) => kv.iter().map(|(k, _)| Py::from(k.as_str())).collect(),
             _ => Vec::new(),
         }
     };
@@ -757,8 +758,8 @@ pub fn cmd_deploy(argv: &[String]) -> Outcome {
     }
     if flags.iter().any(|f| f == "--dry-run") {
         for n in &names {
-            let d = known.get(&n.py_str()).filter(|_| matches!(n, Json::Str(_)));
-            super::util::out(&format!(
+            let d = known.get(&n.py_str()).filter(|_| matches!(n, Py::Str(_)));
+            crate::core::sys::println(&format!(
                 "deploy {}: {}",
                 n.py_str(),
                 d.map_or("no such [[device]]".to_string(), describe)
@@ -769,7 +770,7 @@ pub fn cmd_deploy(argv: &[String]) -> Outcome {
     let mut results = Vec::new();
     deploy_all(&top, &cfg, &names, &mut results);
     let line = format!("deployed: {}", summary(&results));
-    super::util::out(&line);
+    crate::core::sys::println(&line);
     let bad = results.iter().any(|r| !r.1);
     notify(
         &format!("kit deploy{}", if bad { " failed" } else { "" }),
@@ -808,8 +809,8 @@ pub fn cmd_release(argv: &[String]) -> Outcome {
         return refuse("not in a git checkout");
     };
     let root = match root_of(&top) {
-        Ok(r) => r,
-        Err(e) => return refuse(&e),
+        Some(r) => r,
+        None => return refuse("not in a git checkout"),
     };
     let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     if canon(&top) != canon(&root) {
@@ -819,10 +820,7 @@ pub fn cmd_release(argv: &[String]) -> Outcome {
             root.display()
         ));
     }
-    let want = match integration(&root) {
-        Ok(w) => w,
-        Err(e) => return refuse(&e),
-    };
+    let want = integration(&root);
     let branch = git(&root, &["rev-parse", "--abbrev-ref", "HEAD"]);
     if branch.as_deref() != Some(want.as_str()) {
         return refuse(&format!(
@@ -832,7 +830,7 @@ pub fn cmd_release(argv: &[String]) -> Outcome {
         ));
     }
     let cfg = match load_manifest(&root) {
-        Ok(c) => c.unwrap_or_else(Json::obj),
+        Ok(c) => c.unwrap_or_else(Py::obj),
         Err(e) => return refuse(&e),
     };
     let rel = match release_config(&root, &cfg) {
@@ -852,7 +850,7 @@ pub fn cmd_release(argv: &[String]) -> Outcome {
     };
     let (run_cmd, version_spec, spaces, rel_devices, tag_t, wait, source) = match rel {
         Release::Skill(p) => {
-            super::util::out(&format!(
+            crate::core::sys::println(&format!(
                 "kit release: this repo releases with a skill; follow {}",
                 p.display()
             ));
@@ -875,14 +873,14 @@ pub fn cmd_release(argv: &[String]) -> Outcome {
     }
     let mut version = version.filter(|v| !v.is_empty());
     let run = fill(&run_cmd, version.as_deref());
-    let devs: Vec<Json> = if flags.iter().any(|f| f == "--no-devices") {
+    let devs: Vec<Py> = if flags.iter().any(|f| f == "--no-devices") {
         Vec::new()
     } else {
         rel_devices
     };
     if flags.iter().any(|f| f == "--dry-run") {
         let known = devices(&cfg);
-        let o = super::util::out;
+        let o = crate::core::sys::println;
         o(&format!(
             "kit release plan ({source}, {} on {want}):",
             root.display()
@@ -924,7 +922,7 @@ pub fn cmd_release(argv: &[String]) -> Outcome {
             n += 1;
         }
         for d in &devs {
-            let dd = known.get(&d.py_str()).filter(|_| matches!(d, Json::Str(_)));
+            let dd = known.get(&d.py_str()).filter(|_| matches!(d, Py::Str(_)));
             o(&format!(
                 "  {n}. deploy {}: {}",
                 d.py_str(),
@@ -946,7 +944,7 @@ pub fn cmd_release(argv: &[String]) -> Outcome {
         } else {
             format!("release failed: {}", summary(steps))
         };
-        super::util::out(&line);
+        crate::core::sys::println(&line);
         let bad = steps.iter().any(|s| !s.1);
         notify(
             &format!("kit release{}", if bad { " failed" } else { "" }),
@@ -1104,7 +1102,7 @@ pub fn main(cmd: &str, rest: &[String]) -> Outcome {
         .first()
         .is_some_and(|x| ["-h", "--help", "help"].contains(&x.as_str()))
     {
-        super::util::out(HELP);
+        crate::core::sys::println(HELP);
         return Outcome::Exit(0);
     }
     match cmd {
@@ -1130,32 +1128,32 @@ mod tests {
     fn release_script_then_spaces_script() {
         let t = tmp();
         let top = &t.0;
-        assert!(release_config(top, &Json::obj()).unwrap().is_none());
+        assert!(release_config(top, &Py::obj()).unwrap().is_none());
         write(
             &top.join("scripts/spaces.sh"),
             "case \"$1\" in\n  release) x ;;\nesac\n",
         );
-        let Some(Release::Step { run, spaces, .. }) = release_config(top, &Json::obj()).unwrap()
+        let Some(Release::Step { run, spaces, .. }) = release_config(top, &Py::obj()).unwrap()
         else {
             panic!()
         };
         assert_eq!((run.as_str(), spaces), ("scripts/spaces.sh release", false));
         write(&top.join(".workflows/release.yml"), "on: push\n");
-        let Some(Release::Step { spaces, .. }) = release_config(top, &Json::obj()).unwrap() else {
+        let Some(Release::Step { spaces, .. }) = release_config(top, &Py::obj()).unwrap() else {
             panic!()
         };
         assert!(spaces);
         write(&top.join("scripts/release.sh"), "");
-        let Some(Release::Step { run, .. }) = release_config(top, &Json::obj()).unwrap() else {
+        let Some(Release::Step { run, .. }) = release_config(top, &Py::obj()).unwrap() else {
             panic!()
         };
         assert_eq!(run, "scripts/release.sh {version}");
         write(&top.join(".claude/skills/release/SKILL.md"), "# release\n");
         assert!(matches!(
-            release_config(top, &Json::obj()).unwrap(),
+            release_config(top, &Py::obj()).unwrap(),
             Some(Release::Skill(_))
         ));
-        let bad = Json::obj().with("release", Json::obj());
+        let bad = Py::obj().with("release", Py::obj());
         assert!(release_config(top, &bad)
             .unwrap_err()
             .contains("needs run ="));
@@ -1172,7 +1170,7 @@ mod tests {
         write(&top.join("package.json"), "{\"version\": \"2.0.0\"}");
         write(&top.join("src/VERSION"), "3.0.0\n");
         write(&top.join("conf.txt"), "APP_VERSION=\"4.0.0\"\n");
-        let cfg = super::super::pyjson::loads(
+        let cfg = crate::core::pyjson::loads(
             r#"{"value": [{"name": "app", "source": {"file": "conf.txt", "pattern": "APP_VERSION=\"([^\"]+)\""}}]}"#,
         )
         .unwrap();
@@ -1203,12 +1201,12 @@ mod tests {
         assert_eq!(fill("x {version} ", Some("1 2")), "x '1 2'");
         assert_eq!(fill("x {version}", None), "x");
         assert_eq!(last_line("a\n\n  b  \n\n"), "b");
-        let d = super::super::pyjson::loads(r#"{"name": "i", "kind": "ios", "app": "A.app", "device": "iPhone", "bundle_id": "x.y", "build": "make"}"#).unwrap();
+        let d = crate::core::pyjson::loads(r#"{"name": "i", "kind": "ios", "app": "A.app", "device": "iPhone", "bundle_id": "x.y", "build": "make"}"#).unwrap();
         assert_eq!(
             describe(&d),
             "make; then devicectl install A.app on 'iPhone', launch x.y"
         );
-        let m = super::super::pyjson::loads(
+        let m = crate::core::pyjson::loads(
             r#"{"name": "b", "kind": "mac-app", "app": "build/Bear Beta.app", "relaunch": false}"#,
         )
         .unwrap();
@@ -1216,7 +1214,7 @@ mod tests {
             describe(&m),
             "copy build/Bear Beta.app to local:/Applications/Bear Beta.app"
         );
-        assert_eq!(describe(&Json::obj()), "unknown kind None");
+        assert_eq!(describe(&Py::obj()), "unknown kind None");
         assert!(swap_script().starts_with("set -e\n") && swap_script().ends_with("fi\n"));
         assert_eq!(
             summary(&[

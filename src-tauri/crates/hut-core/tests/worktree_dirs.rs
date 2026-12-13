@@ -61,7 +61,7 @@ fn watch_paths_sit_on_the_deepest_existing_dir_of_each() {
     let t = TempDir::new("wtwatch");
     let root = t.path().to_path_buf();
     // Neither exists: one watch on the root covers both.
-    assert_eq!(worktree_watch_paths(&root), [root.clone()]);
+    assert_eq!(worktree_watch_paths(&root), std::slice::from_ref(&root));
 
     std::fs::create_dir_all(t.join(".claude")).unwrap();
     assert_eq!(worktree_watch_paths(&root), [root.clone(), t.join(".claude")]);

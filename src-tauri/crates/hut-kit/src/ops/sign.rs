@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 
 use regex::Regex;
 
-use super::secret;
-use super::util2::{self, Ran};
-use crate::help::ArgError;
 use crate::Outcome;
+use crate::core::sys::{self, Ran};
+use crate::help::ArgError;
+use super::secret;
 
 const HELP: &str = include_str!("help/sign.txt");
 
@@ -58,10 +58,10 @@ impl Security for Binary {
     fn call(&self, args: &[&str], input: Option<&str>) -> Ran {
         let mut argv = vec![self.0.as_str()];
         argv.extend_from_slice(args);
-        util2::run(&argv, input, &[]).unwrap_or_else(|e| Ran {
+        sys::run(&argv, input, &[]).unwrap_or_else(|e| Ran {
             code: 127,
             stdout: String::new(),
-            stderr: format!("{}: {}", self.0, util2::strerror(&e)),
+            stderr: format!("{}: {}", self.0, sys::strerror(&e)),
         })
     }
     fn bin(&self) -> String {
@@ -96,14 +96,16 @@ pub fn keychain_path() -> PathBuf {
         .ok()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "~/Library/Keychains/apple-signing.keychain-db".into());
-    py_path(&util2::expanduser(&raw).to_string_lossy())
+    py_path(&sys::expanduser(&raw).to_string_lossy())
 }
 
+/// The secret holding the keychain's password: `$KIT_SIGN_SECRET`, else apple-signing.
 pub fn secret_name() -> String {
-    std::env::var("KIT_SIGN_SECRET")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "apple-signing".into())
+    secret_name_in(std::env::var("KIT_SIGN_SECRET").ok())
+}
+
+fn secret_name_in(env: Option<String>) -> String {
+    env.filter(|s| !s.is_empty()).unwrap_or_else(|| "apple-signing".into())
 }
 
 fn out_or_err(r: &Ran) -> String {
@@ -120,7 +122,7 @@ fn exists(p: &str) -> bool {
 }
 
 fn same(a: &str, b: &str) -> bool {
-    util2::realpath(&util2::expanduser(a)) == util2::realpath(&util2::expanduser(b))
+    sys::realpath(&sys::expanduser(a)) == sys::realpath(&sys::expanduser(b))
 }
 
 // ---------------------------------------------------------------- the user search list
@@ -163,7 +165,7 @@ pub fn repaired(entries: &[String], kc: &str) -> Vec<String> {
     };
     for e in entries {
         for p in split_entry(e) {
-            let real = util2::realpath(Path::new(&p));
+            let real = sys::realpath(Path::new(&p));
             let real = real.to_string_lossy();
             if !exists(&p) && (real.starts_with("/var/folders/") || real.starts_with("/private/var/folders/")) {
                 continue;
@@ -229,11 +231,14 @@ pub fn unlock(sec: &dyn Security, kc: &str, password: &str) -> Result<(), Fail> 
 }
 
 fn password(ctx: &secret::Ctx) -> Result<String, Fail> {
-    match secret::get(ctx, &secret_name()) {
+    password_from(ctx, &secret_name())
+}
+
+fn password_from(ctx: &secret::Ctx, name: &str) -> Result<String, Fail> {
+    match secret::get(ctx, name) {
         Ok(v) => Ok(v),
         Err(secret::Error::Missing(m)) => fail(format!(
-            "{m}. Store the keychain's password with: kit secret set {} (KIT_SECRET_BACKEND=file on a CI host); see kit sign --help",
-            secret_name()
+            "{m}. Store the keychain's password with: kit secret set {name} (KIT_SECRET_BACKEND=file on a CI host); see kit sign --help"
         )),
         Err(e) => Err(e.into()),
     }
@@ -360,7 +365,7 @@ fn cmd_unlock(sec: &dyn Security, ctx: &secret::Ctx, quiet: bool) -> Result<i32,
     unlock(sec, &kcs, &password(ctx)?)?;
     let changed = ensure_search_list(sec, &kcs)?;
     if !quiet {
-        util2::eprintln(&format!(
+        sys::eprintln(&format!(
             "kit sign: unlocked {kcs}{}",
             if changed { "; updated the user search list" } else { "" }
         ));
@@ -371,7 +376,7 @@ fn cmd_unlock(sec: &dyn Security, ctx: &secret::Ctx, quiet: bool) -> Result<i32,
 fn cmd_identity(sec: &dyn Security, kind: &str, team: Option<&str>) -> Result<i32, Fail> {
     let kc = keychain_path();
     require_keychain(&kc)?;
-    util2::println(&pick(sec, &kc.to_string_lossy(), kind, team)?);
+    sys::println(&pick(sec, &kc.to_string_lossy(), kind, team)?);
     Ok(0)
 }
 
@@ -525,18 +530,18 @@ pub fn run(_cmd: &str, args: &[String]) -> Outcome {
         Err(e) => return e.report(),
     };
     if cli == Cli::Help {
-        util2::println(HELP);
+        sys::println(HELP);
         return Outcome::Exit(0);
     }
     let sec = Binary(security_bin());
-    if cli != Cli::Path && !util2::access_x(Path::new(&sec.bin())) {
-        util2::eprintln(&format!("kit sign: needs macOS's {}", sec.bin()));
+    if cli != Cli::Path && !sys::access_x(Path::new(&sec.bin())) {
+        sys::eprintln(&format!("kit sign: needs macOS's {}", sec.bin()));
         return Outcome::Exit(1);
     }
     let result = (|| -> Result<i32, Fail> {
         match cli {
             Cli::Path => {
-                util2::println(&keychain_path().to_string_lossy());
+                sys::println(&keychain_path().to_string_lossy());
                 Ok(0)
             }
             Cli::Unlock(quiet) => cmd_unlock(&sec, &secret::Ctx::from_env()?, quiet),
@@ -547,7 +552,7 @@ pub fn run(_cmd: &str, args: &[String]) -> Outcome {
                 let ctx = ctx?;
                 let (lines, code) = status(&sec, &ctx, &keychain_path())?;
                 for l in lines {
-                    util2::println(&l);
+                    sys::println(&l);
                 }
                 Ok(code)
             }
@@ -557,11 +562,11 @@ pub fn run(_cmd: &str, args: &[String]) -> Outcome {
     Outcome::Exit(match result {
         Ok(c) => c,
         Err(Fail::Msg(m)) => {
-            util2::eprintln(&format!("kit sign: {m}"));
+            sys::eprintln(&format!("kit sign: {m}"));
             1
         }
         Err(Fail::Exit(m)) => {
-            util2::eprintln(&m);
+            sys::eprintln(&m);
             1
         }
     })
@@ -679,6 +684,18 @@ mod tests {
     fn unlock_with(s: &Setup, pw: &str) -> Result<bool, Fail> {
         unlock(&s.fake, &s.kc, pw)?;
         ensure_search_list(&s.fake, &s.kc)
+    }
+
+    #[test]
+    fn kit_sign_secret_names_the_secret() {
+        assert_eq!(secret_name_in(None), "apple-signing");
+        assert_eq!(secret_name_in(Some(String::new())), "apple-signing");
+        assert_eq!(secret_name_in(Some("ci-signing".into())), "ci-signing");
+        let s = setup();
+        secret::put(&s.ctx, "ci-signing", "pw", None, None).unwrap();
+        assert_eq!(password_from(&s.ctx, "ci-signing"), Ok("pw".into()));
+        let Err(Fail::Msg(m)) = password_from(&s.ctx, "apple-signing") else { panic!() };
+        assert!(m.starts_with("no secret 'apple-signing'"), "{m}");
     }
 
     #[test]

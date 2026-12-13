@@ -7,10 +7,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use super::pyjson::{dumps, Json};
-use super::spaces;
-use super::util::{err, git, load_toml, out, py_int, splitlines};
 use crate::Outcome;
+use crate::core::config::load_toml;
+use crate::core::pyjson::{dumps_indent, Py};
+use crate::core::run::git;
+use crate::core::sys::{eprintln as err, py_int, splitlines};
+use super::spaces;
 
 const HELP: &str = include_str!("help/issues.txt");
 
@@ -35,8 +37,8 @@ fn refs(text: &str) -> Vec<i64> {
         .collect()
 }
 
-pub fn key_of(issue: &Json) -> String {
-    let title = issue.at("title").str().unwrap_or("");
+pub fn key_of(issue: &Py) -> String {
+    let title = issue.at("title").as_str().unwrap_or("");
     match key_re().captures(title) {
         Some(c) => c[1].to_string(),
         None => format!("#{}", issue.at("number").py_str()),
@@ -72,13 +74,13 @@ pub fn deps_of(body: &str) -> Vec<i64> {
 }
 
 /// The first of the issue's labels that keeps it out of the batch.
-pub fn skip_label(issue: &Json, skip: &[Json]) -> Option<Json> {
+pub fn skip_label(issue: &Py, skip: &[Py]) -> Option<Py> {
     issue
         .at("labels")
         .arr()
         .iter()
         .map(|l| {
-            if matches!(l, Json::Obj(_)) {
+            if matches!(l, Py::Obj(_)) {
                 l.at("name").clone()
             } else {
                 l.clone()
@@ -88,7 +90,7 @@ pub fn skip_label(issue: &Json, skip: &[Json]) -> Option<Json> {
 }
 
 /// (ready in launch order, blocked [(issue, why)]).
-pub type Plan = (Vec<Ready>, Vec<(Json, String)>);
+pub type Plan = (Vec<Ready>, Vec<(Py, String)>);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ready {
@@ -100,12 +102,12 @@ pub struct Ready {
 
 /// (ready in launch order, blocked [(issue, why)]); state_of(n) gives an
 /// outside issue's state.
-pub fn plan<F, Err>(issues: &[Json], mut state_of: F) -> Result<Plan, Err>
+pub fn plan<F, Err>(issues: &[Py], mut state_of: F) -> Result<Plan, Err>
 where
     F: FnMut(i64) -> Result<Option<String>, Err>,
 {
-    let num = |i: &Json| i.at("number").int().unwrap_or(0);
-    let mut by_num: BTreeMap<i64, &Json> = BTreeMap::new();
+    let num = |i: &Py| i.at("number").int().unwrap_or(0);
+    let mut by_num: BTreeMap<i64, &Py> = BTreeMap::new();
     let mut order: Vec<i64> = Vec::new(); // dict insertion order
     for i in issues {
         if by_num.insert(num(i), i).is_none() {
@@ -240,7 +242,7 @@ fn common_dir(top: &Path) -> PathBuf {
 }
 
 /// The [land] table of the repo's .devkit.toml (worktree first, then the main checkout).
-fn land_config(top: &Path) -> Json {
+fn land_config(top: &Path) -> Py {
     let common = common_dir(top);
     let main = common
         .parent()
@@ -251,16 +253,16 @@ fn land_config(top: &Path) -> Json {
         if f.is_file() {
             return match load_toml(&f) {
                 Ok(Some(t)) if t.at("land").truthy() => t.at("land").clone(),
-                _ => Json::obj(),
+                _ => Py::obj(),
             };
         }
     }
-    Json::obj()
+    Py::obj()
 }
 
 /// The milestone's issues and outside issues' states, through the Spaces API.
 pub trait Source {
-    fn issues(&mut self, milestone: &str) -> Result<Vec<Json>, String>;
+    fn issues(&mut self, milestone: &str) -> Result<Vec<Py>, String>;
     fn state(&mut self, n: i64) -> Result<Option<String>, String>;
 }
 
@@ -276,7 +278,7 @@ impl Live {
 }
 
 impl Source for Live {
-    fn issues(&mut self, milestone: &str) -> Result<Vec<Json>, String> {
+    fn issues(&mut self, milestone: &str) -> Result<Vec<Py>, String> {
         let s = self.client()?;
         let id = s
             .milestone_id(milestone)
@@ -293,8 +295,8 @@ impl Source for Live {
         let i = s
             .get(&s.r(&format!("/issues/{n}")), false)
             .map_err(|e| format!("kit spaces: {e}"))?
-            .unwrap_or(Json::Null);
-        Ok(i.at("state").str().map(str::to_string))
+            .unwrap_or(Py::Null);
+        Ok(i.at("state").as_str().map(str::to_string))
     }
 }
 
@@ -303,7 +305,16 @@ pub fn run(_cmd: &str, args: &[String]) -> Outcome {
 }
 
 /// issues.py:main; `land` overrides the [land] table (tests).
-pub fn main(argv: &[String], src: &mut dyn Source, land: Option<Json>) -> i32 {
+pub fn main(argv: &[String], src: &mut dyn Source, land: Option<Py>) -> i32 {
+    main_to(argv, src, land, &mut std::io::stdout().lock())
+}
+
+/// [`main`], its stdout written to `w`.
+pub fn main_to(argv: &[String], src: &mut dyn Source, land: Option<Py>, w: &mut dyn std::io::Write) -> i32 {
+    let mut out = |text: &str| {
+        let _ = writeln!(w, "{text}");
+        let _ = w.flush();
+    };
     let help = argv.is_empty() || argv[0] == "-h" || argv[0] == "--help";
     if help || argv[0] != "land" {
         out(HELP);
@@ -340,10 +351,10 @@ pub fn main(argv: &[String], src: &mut dyn Source, land: Option<Json>) -> i32 {
         .map(PathBuf::from)
         .unwrap_or_else(|| cwd.clone());
     let land = land.unwrap_or_else(|| land_config(&top));
-    let skip: Vec<Json> = match land.get("skip_labels") {
-        Some(Json::Arr(v)) => v.clone(),
+    let skip: Vec<Py> = match land.get("skip_labels") {
+        Some(Py::List(v)) => v.clone(),
         Some(other) => vec![other.clone()],
-        None => vec![Json::from("deferred:human")],
+        None => vec![Py::from("deferred:human")],
     };
     let all = match src.issues(&milestone) {
         Ok(v) => v,
@@ -353,7 +364,7 @@ pub fn main(argv: &[String], src: &mut dyn Source, land: Option<Json>) -> i32 {
         }
     };
     let mut issues = Vec::new();
-    let mut skipped: Vec<(Json, Json)> = Vec::new();
+    let mut skipped: Vec<(Py, Py)> = Vec::new();
     for i in all {
         if i.at("pull_request").truthy() {
             continue;
@@ -380,7 +391,7 @@ pub fn main(argv: &[String], src: &mut dyn Source, land: Option<Json>) -> i32 {
             return 1;
         }
     };
-    let mut args = Json::obj().with("packed", pack(&ready));
+    let mut args = Py::obj().with("packed", pack(&ready));
     if let Some(m) = max_land.filter(|m| *m != 0) {
         args.set("maxLand", m);
     }
@@ -389,7 +400,7 @@ pub fn main(argv: &[String], src: &mut dyn Source, land: Option<Json>) -> i32 {
         args.set("extraRules", rules.py_str().trim());
     }
     if has("--json") {
-        out(&dumps(&args, None, true));
+        out(&dumps_indent(&args, None, true));
         return 0;
     }
     out(&format!(
@@ -427,7 +438,7 @@ pub fn main(argv: &[String], src: &mut dyn Source, land: Option<Json>) -> i32 {
         }
         out(&format!(
             "\nargs (dry run, not written):\n{}",
-            dumps(&args, None, true)
+            dumps_indent(&args, None, true)
         ));
         return 0;
     }
@@ -451,14 +462,14 @@ pub fn main(argv: &[String], src: &mut dyn Source, land: Option<Json>) -> i32 {
     if let Some(d) = file.parent() {
         let _ = std::fs::create_dir_all(d);
     }
-    if let Err(e) = std::fs::write(&file, dumps(&args, Some(1), true) + "\n") {
+    if let Err(e) = std::fs::write(&file, dumps_indent(&args, Some(1), true) + "\n") {
         err(&format!("kit issues land: {}: {e}", file.display()));
         return 1;
     }
     out(&format!(
         "\nargs: {}\n{}\n",
         file.display(),
-        dumps(&args, None, true)
+        dumps_indent(&args, None, true)
     ));
     out(&format!(
         "Start it in Claude Code, in {}:\n  /land-issues with the args in {}\n\
@@ -474,8 +485,8 @@ pub fn main(argv: &[String], src: &mut dyn Source, land: Option<Json>) -> i32 {
 mod tests {
     use super::*;
 
-    fn issue(n: i64, title: &str, body: &str) -> Json {
-        Json::obj()
+    fn issue(n: i64, title: &str, body: &str) -> Py {
+        Py::obj()
             .with("number", n)
             .with("title", title)
             .with("body", body)
@@ -528,9 +539,9 @@ mod tests {
         assert!(why[&16].contains("(blocked)")); // as the Python: #15 is blocked by then
     }
 
-    struct Fake(Vec<Json>);
+    struct Fake(Vec<Py>);
     impl Source for Fake {
-        fn issues(&mut self, _: &str) -> Result<Vec<Json>, String> {
+        fn issues(&mut self, _: &str) -> Result<Vec<Py>, String> {
             Ok(self.0.clone())
         }
         fn state(&mut self, _: i64) -> Result<Option<String>, String> {
@@ -540,29 +551,45 @@ mod tests {
 
     #[test]
     fn skip_labels() {
-        let human = Json::obj().with("name", "deferred:human").with("id", 1);
+        let human = Py::obj().with("name", "deferred:human").with("id", 1);
         let batch = vec![
             issue(20, "[M04-001] agent work", ""),
-            issue(21, "[M04-002] needs a person", "").with("labels", Json::Arr(vec![human])),
+            issue(21, "[M04-002] needs a person", "").with("labels", Py::List(vec![human])),
             issue(22, "[M04-003] waits on the person", "Depends on: #21")
-                .with("labels", Json::Arr(vec![])),
+                .with("labels", Py::List(vec![])),
             issue(23, "[M04-004] custom skip", "").with(
                 "labels",
-                Json::Arr(vec![Json::obj().with("name", "blocked:legal")]),
+                Py::List(vec![Py::obj().with("name", "blocked:legal")]),
             ),
         ];
-        let dh = [Json::from("deferred:human")];
+        let dh = [Py::from("deferred:human")];
         assert_eq!(
             skip_label(&batch[1], &dh),
-            Some(Json::from("deferred:human"))
+            Some(Py::from("deferred:human"))
         );
         assert_eq!(skip_label(&batch[0], &dh), None);
-        // main() prints; its exit code and the plan are what's checked here (the CLI is in test_issues' Python cases)
-        let args: Vec<String> = ["land", "--milestone", "M04", "--dry-run"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        assert_eq!(main(&args, &mut Fake(batch.clone()), Some(Json::obj())), 0);
+        let land = |cfg: Py| {
+            let args: Vec<String> = ["land", "--milestone", "M04", "--dry-run"].iter().map(|s| s.to_string()).collect();
+            let mut w = Vec::new();
+            assert_eq!(main_to(&args, &mut Fake(batch.clone()), Some(cfg), &mut w), 0);
+            String::from_utf8(w).unwrap()
+        };
+        // default: deferred:human only
+        let text = land(Py::obj());
+        assert!(text.contains("skipped #21 M04-002: labelled deferred:human"), "{text}");
+        assert!(text.contains("blocked #22 M04-003: waits on #21"), "{text}");
+        let args = text.split("not written):\n").nth(1).unwrap();
+        assert_eq!(crate::core::pyjson::loads(args.trim()).unwrap().at("packed").as_str(), Some("M04-001|20|\nM04-004|23|"));
+        assert_eq!(
+            text.lines().next(),
+            Some("milestone M04: 4 open, 2 to land, 1 blocked, 1 skipped"),
+            "{text}"
+        );
+        assert!(text.contains("  wave 1: M04-001 M04-004\n"), "{text}");
+        // skip_labels in [land] replaces the default
+        let text = land(Py::obj().with("skip_labels", Py::List(vec![Py::from("blocked:legal")])));
+        assert!(text.contains("skipped #23 M04-004: labelled blocked:legal"), "{text}");
+        assert!(!text.contains("skipped #21"), "{text}");
         let (ready, blocked) = plan::<_, ()>(
             &[batch[0].clone(), batch[2].clone(), batch[3].clone()],
             |_| Ok(Some("open".into())),

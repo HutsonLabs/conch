@@ -1,20 +1,15 @@
-"""kit spaces against a fake Forgejo on localhost: issues, milestones, runs, release-check, latest, api."""
+"""kit spaces against a fake Forgejo on localhost: issues, milestones, runs, release-check, latest, api.
+Remote parsing, tag forms and the HTTP transport (curl, the token off its argv) are hut-kit's own tests
+(ops/spaces.rs, core/http.rs)."""
 import hashlib
-import importlib.util
 import json
 import os
-import shutil
 import threading
 import unittest
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from unittest import mock
 
-from kittest import KitCase, REPO
-
-spec = importlib.util.spec_from_file_location("spaces", REPO / "bin" / "spaces.py")
-spaces = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(spaces)
+from kittest import KitCase
 
 TOKEN = "fake-token-123"
 INDEX = "application/vnd.oci.image.index.v1+json"
@@ -330,63 +325,6 @@ class RunsAndReleaseTest(SpacesCase):
         self.assertIn(":latest -> 1.2.3", r.stdout)
         put = [x for x in self.forge.requests if x[0] == "PUT"][0]
         self.assertEqual(put[2]["Content-Type"], INDEX)
-
-
-class UnitTest(unittest.TestCase):
-    def test_parse_remote(self):
-        p = spaces.parse_remote
-        self.assertEqual(p("ssh://git@spaces.hutson.cloud:2222/HutsonLabs/devkit.git"),
-                         ("spaces.hutson.cloud", "HutsonLabs/devkit"))
-        self.assertEqual(p("ssh://spaces.hutson.cloud:2222/HutsonLabs/mediamoose.git"),
-                         ("spaces.hutson.cloud", "HutsonLabs/mediamoose"))
-        self.assertEqual(p("https://spaces.hutson.cloud/HutsonLabs/mediamoose.git"),
-                         ("spaces.hutson.cloud", "HutsonLabs/mediamoose"))
-        self.assertEqual(p("https://spaces.hutson.cloud/HutsonLabs/term.hut"),
-                         ("spaces.hutson.cloud", "HutsonLabs/term.hut"))
-        self.assertEqual(p("git@spaces.hutson.cloud:HutsonLabs/Hearth.git"),
-                         ("spaces.hutson.cloud", "HutsonLabs/Hearth"))
-
-    def test_tags_for(self):
-        self.assertEqual(spaces.tags_for("1.2.3"), ["v1.2.3", "1.2.3"])
-        self.assertEqual(spaces.tags_for("v1.2.3"), ["v1.2.3", "1.2.3"])
-        self.assertEqual(spaces.tags_for("1.2.3", "app-1.2.3"), ["app-1.2.3"])
-        self.assertEqual(spaces.image_tags("v1.2.3"), ["1.2.3", "v1.2.3"])
-
-    @unittest.skipUnless(shutil.which("curl"), "needs curl")
-    def test_curl_transport_keeps_token_off_argv(self):
-        forge = Forge()
-        srv = serve(forge)
-        self.addCleanup(srv.server_close)
-        self.addCleanup(srv.shutdown)
-        seen = []
-        real = spaces.subprocess.run
-
-        def spy(cmd, *a, **kw):
-            seen.append(cmd)
-            return real(cmd, *a, **kw)
-
-        url = f"http://127.0.0.1:{srv.server_address[1]}/api/v1/repos/O/R/issues/1"
-        with mock.patch.object(spaces.subprocess, "run", spy):
-            status, hs, body = spaces.curl_request("PATCH", url, {"Authorization": f"token {TOKEN}",
-                                                                  "Content-Type": "application/json"},
-                                                   b'{"state": "closed"}', 10)
-        self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body)["state"], "closed")
-        self.assertEqual(hs["content-type"], "application/json")
-        self.assertEqual(seen, [["curl", "-K", "-"]])
-        self.assertEqual(forge.requests[0][2]["Authorization"], f"token {TOKEN}")
-
-    def test_unreachable_switches_to_curl(self):
-        import urllib.error
-        calls = []
-        with mock.patch.object(spaces, "_transport", None), \
-                mock.patch.object(spaces, "urllib_request",
-                                  side_effect=urllib.error.URLError(OSError(65, "No route to host"))), \
-                mock.patch.object(spaces, "curl_request", lambda *a: calls.append(a) or (200, {}, b"{}")), \
-                mock.patch.object(spaces.shutil, "which", lambda _: "/usr/bin/curl"):
-            self.assertEqual(spaces.http("GET", "https://h/api/v1/x")[0], 200)
-            self.assertEqual(spaces._transport, "curl")
-        self.assertEqual(len(calls), 1)
 
 
 if __name__ == "__main__":

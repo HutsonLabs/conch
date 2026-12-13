@@ -1,6 +1,7 @@
 //! `kit install` / `kit uninstall` end to end, through the binary, in a throwaway HOME (git's
 //! global config, XDG, cargo and jj config all inside it; no scheduler unless a fake launchctl is
-//! on PATH). The Rust counterparts of kit/tests/test_install.py's load_kit() cases.
+//! on PATH). kit/tests/test_install.py runs the same commands from Python; the launchd domain
+//! fallbacks (a fake launchctl) are only here.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -351,6 +352,134 @@ fn launchd_schedule_names_the_binary_and_is_unloaded() {
     assert!(out.contains("kit: reap schedule removed (launchd)"), "{out}");
     assert_eq!(loaded(), 0);
     assert!(!Path::new(sch["plist"].as_str().unwrap()).exists());
+}
+
+/// A launchctl on PATH as the real one behaves: `gui`: an Aqua session exists (gui/<uid> prints);
+/// `gui_bootstrap`: bootstrap into gui/<uid> works (else 125, as over SSH or in a Background
+/// session). user/<uid> takes only Background-session agents and gui/<uid> only Aqua ones (5
+/// otherwise). Loaded jobs are files in $HOME/launchd/.
+#[cfg(target_os = "macos")]
+fn fake_launchctl(h: &Home, gui: bool, gui_bootstrap: bool) -> String {
+    let fake = h.dir.join("fakebin/launchctl");
+    std::fs::create_dir_all(fake.parent().unwrap()).unwrap();
+    std::fs::write(
+        &fake,
+        format!(
+            r#"#!/bin/sh
+echo "$*" >> "$HOME/launchctl.log"
+st="$HOME/launchd"; mkdir -p "$st"
+gui={}; guiboot={}
+nogui() {{ echo "Bootstrap failed: 125: Domain does not support specified action" >&2; exit 125; }}
+case "$1" in
+  print)
+    case "$2" in
+      gui/*/*|user/*/*) f="$st/$(echo "$2" | tr / _)"; [ -f "$f" ] && {{ echo "state = running"; exit 0; }}; exit 113 ;;
+      gui/*) [ $gui = 1 ] && exit 0; echo "Could not find domain" >&2; exit 113 ;;
+      *) exit 0 ;;
+    esac ;;
+  bootout) f="$st/$(echo "$2" | tr / _)"; [ -f "$f" ] && {{ rm "$f"; exit 0; }}; exit 3 ;;
+  bootstrap)
+    case "$2" in
+      gui/*) [ $gui = 1 ] && [ $guiboot = 1 ] || nogui
+             grep -q "<string>Background</string>" "$3" && {{ echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; }} ;;
+      user/*) grep -q "LimitLoadToSessionType</key><string>Background" "$3" || {{ echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; }} ;;
+    esac
+    label=$(basename "$3" .plist); touch "$st/$(echo "$2/$label" | tr / _)"; exit 0 ;;
+esac
+"#,
+            gui as u8, gui_bootstrap as u8
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    format!("{}:{}", fake.parent().unwrap().display(), h.path)
+}
+
+/// `kit install --profile generic` with scheduling on and this PATH: its stdout.
+#[cfg(target_os = "macos")]
+fn install_scheduled(h: &Home, path: &str) -> String {
+    let o = h.cmd(env!("CARGO_BIN_EXE_kit")).env_remove("KIT_NO_SCHEDULE").env("PATH", path).args(["install", "--profile", "generic"]).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+/// The jobs the fake launchd has loaded, as `domain/uid/label`.
+#[cfg(target_os = "macos")]
+fn launchd_loaded(h: &Home) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(h.home.join("launchd"))
+        .map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().replace('_', "/")).collect())
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+#[cfg(target_os = "macos")]
+fn plist(h: &Home) -> String {
+    std::fs::read_to_string(h.home.join("Library/LaunchAgents/com.hutsonlabs.devkit.reap.plist")).unwrap()
+}
+
+#[cfg(target_os = "macos")]
+const BACKGROUND: &str = "<key>LimitLoadToSessionType</key><string>Background</string>";
+
+#[cfg(target_os = "macos")]
+fn uid() -> u32 {
+    // SAFETY: getuid has no preconditions.
+    unsafe { libc::getuid() }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn launchd_loads_into_gui_when_there_is_a_session() {
+    let h = Home::new("launchd-gui");
+    let path = fake_launchctl(&h, true, true);
+    let out = install_scheduled(&h, &path);
+    let job = format!("gui/{}/com.hutsonlabs.devkit.reap", uid());
+    assert!(out.contains(&format!("launchd {job} (every 10 min)")), "{out}");
+    assert_eq!(launchd_loaded(&h), [job]);
+    let calls = std::fs::read_to_string(h.home.join("launchctl.log")).unwrap();
+    assert!(calls.lines().any(|l| l == format!("bootout user/{}/com.hutsonlabs.devkit.reap", uid())), "{calls}");
+    assert!(!plist(&h).contains("LimitLoadToSessionType"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn launchd_falls_back_to_the_user_domain_without_a_gui_session() {
+    let h = Home::new("launchd-nogui");
+    let path = fake_launchctl(&h, false, true);
+    let out = install_scheduled(&h, &path);
+    let job = format!("user/{}/com.hutsonlabs.devkit.reap", uid());
+    assert!(out.contains(&format!("launchd {job} (every 10 min)")), "{out}");
+    assert!(!out.contains("failed"), "{out}");
+    assert_eq!(launchd_loaded(&h), [job]);
+    let calls = std::fs::read_to_string(h.home.join("launchctl.log")).unwrap();
+    assert!(!calls.lines().any(|l| l.starts_with("bootstrap gui/")), "{calls}");
+    let p = plist(&h);
+    assert_eq!(p.matches(BACKGROUND).count(), 1);
+    assert!(p.contains("<string>reap</string>"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn launchd_falls_back_when_gui_bootstrap_fails_with_125() {
+    let h = Home::new("launchd-125");
+    let path = fake_launchctl(&h, true, false);
+    let out = install_scheduled(&h, &path);
+    let job = format!("user/{}/com.hutsonlabs.devkit.reap", uid());
+    assert!(out.contains(&format!("launchd {job} (every 10 min)")), "{out}");
+    assert_eq!(launchd_loaded(&h), [job]);
+    assert_eq!(plist(&h).matches(BACKGROUND).count(), 1);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn launchd_reinstall_moves_the_job_out_of_the_other_domain() {
+    let h = Home::new("launchd-move");
+    install_scheduled(&h, &fake_launchctl(&h, false, true));
+    assert_eq!(launchd_loaded(&h), [format!("user/{}/com.hutsonlabs.devkit.reap", uid())]);
+    install_scheduled(&h, &fake_launchctl(&h, true, true));
+    assert_eq!(launchd_loaded(&h), [format!("gui/{}/com.hutsonlabs.devkit.reap", uid())]);
+    assert!(!plist(&h).contains("LimitLoadToSessionType"));
 }
 
 #[test]

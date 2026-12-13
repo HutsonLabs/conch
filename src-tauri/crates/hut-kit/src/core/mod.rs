@@ -12,6 +12,8 @@
 //! | [`state`] | activity markers, session files, ~/.config/devkit, ~/.local/state/devkit | `activity`, `set_activity`, `session_file`, `user_config` |
 //! | [`run`] | git and shell runners with kit's semantics | `git`, `run_git` |
 //! | [`jj`] | jj: the binary (`KIT_JJ`), workspaces, changes, `advance`, kit's land tools | bin/jjvcs.py |
+//! | [`hosts`] | hosts.toml's named machines and resolving NAME to a reachable user@addr | bin/hosts.py |
+//! | [`http`] | HTTP through curl (the token in a config on its stdin), urllib's error words, URL encodings | `urllib.request`, `urllib.parse` |
 //! | [`notify`] | desktop notifications, off under `KIT_NO_NOTIFY` | `notify_cmd`, `notify` |
 //! | [`procs`] | processes left in a worktree, reaping them | `process_table`, `processes_in`, `reap` |
 //! | [`kit`] | kit running itself (setup-worktree, verify, sync) and what follows main moving | `spawn`, `spawn_verify`, `after_main_moved` |
@@ -27,6 +29,8 @@
 
 pub mod config;
 pub mod drivers;
+pub mod hosts;
+pub mod http;
 pub mod integration;
 pub mod jj;
 pub mod kit;

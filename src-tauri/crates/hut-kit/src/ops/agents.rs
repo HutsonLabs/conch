@@ -7,10 +7,13 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use super::pyjson::{dumps, loads, Json};
-use super::spaces::py_repr;
-use super::util::{err, git, home, iso, out, take};
 use crate::Outcome;
+use crate::core::pyrepr as py_repr;
+use crate::core::pyjson::{dumps_indent, loads, Py};
+use crate::core::run::git;
+use crate::core::state::home;
+use crate::core::sys::{eprintln as err, println as out, take};
+use crate::core::time::iso;
 
 const HELP: &str = include_str!("help/agents.txt");
 
@@ -154,8 +157,8 @@ pub fn project_dir_name(path: &str) -> String {
         .collect()
 }
 
-fn ts(s: &Json) -> Option<f64> {
-    iso(s.str()?).map(|t| t.0)
+fn ts(s: &Py) -> Option<f64> {
+    iso(s.as_str()?).map(|t| t.0)
 }
 
 /// parse_date: YYYY-MM-DD or an ISO timestamp (UTC when naive); Err is ValueError's text.
@@ -168,12 +171,12 @@ pub fn parse_date(s: &str) -> Result<f64, String> {
     })
 }
 
-fn result_text(c: &Json) -> String {
+fn result_text(c: &Py) -> String {
     match c {
-        Json::Arr(items) => items
+        Py::List(items) => items
             .iter()
-            .filter(|x| matches!(x, Json::Obj(_)))
-            .map(|x| x.get("text").map_or(String::new(), Json::py_str))
+            .filter(|x| matches!(x, Py::Obj(_)))
+            .map(|x| x.get("text").map_or(String::new(), Py::py_str))
             .collect::<Vec<_>>()
             .join(" "),
         c if !c.truthy() => String::new(),
@@ -183,8 +186,8 @@ fn result_text(c: &Json) -> String {
 
 #[derive(Debug, Clone)]
 struct Call {
-    tool: Json,
-    input: Json,
+    tool: Py,
+    input: Py,
     t: Option<f64>,
     dt: f64,
     err: bool,
@@ -231,11 +234,11 @@ fn mine(path: &Path) -> Option<Unit> {
     let mut calls: Vec<Call> = Vec::new();
     let mut uses: Vec<(String, usize)> = Vec::new();
     let mut has_final = false;
-    let mut last_asst: Option<Json> = None;
-    let mut died: Option<Json> = None;
+    let mut last_asst: Option<Py> = None;
+    let mut died: Option<Py> = None;
     for line in lines(&text) {
         let Ok(r) = loads(line) else { continue };
-        if !matches!(r, Json::Obj(_)) {
+        if !matches!(r, Py::Obj(_)) {
             continue;
         }
         let t = ts(r.at("timestamp"));
@@ -243,38 +246,38 @@ fn mine(path: &Path) -> Option<Unit> {
             t0 = Some(t0.map_or(t, |x| x.min(t)));
             t1 = Some(t1.map_or(t, |x| x.max(t)));
         }
-        let m = if matches!(r.at("message"), Json::Obj(_)) {
+        let m = if matches!(r.at("message"), Py::Obj(_)) {
             r.at("message").clone()
         } else {
-            Json::obj()
+            Py::obj()
         };
-        if r.at("type").str() == Some("assistant") {
+        if r.at("type").as_str() == Some("assistant") {
             died = if r.at("isApiErrorMessage").truthy() || r.at("apiError").truthy() {
                 Some(if r.at("apiError").truthy() {
                     r.at("apiError").clone()
                 } else {
-                    Json::from("api_error")
+                    Py::from("api_error")
                 })
             } else {
                 None
             };
             last_asst = Some(r.clone());
         }
-        let Json::Arr(content) = m.at("content") else {
+        let Py::List(content) = m.at("content") else {
             continue;
         };
         for b in content {
-            if !matches!(b, Json::Obj(_)) {
+            if !matches!(b, Py::Obj(_)) {
                 continue;
             }
-            match b.at("type").str() {
+            match b.at("type").as_str() {
                 Some("tool_use") => {
                     let input = if b.at("input").truthy() {
                         b.at("input").clone()
                     } else {
-                        Json::obj()
+                        Py::obj()
                     };
-                    let key = dumps(b.at("id"), None, true);
+                    let key = dumps_indent(b.at("id"), None, true);
                     calls.push(Call {
                         tool: b.at("name").clone(),
                         input: input.clone(),
@@ -285,12 +288,12 @@ fn mine(path: &Path) -> Option<Unit> {
                     });
                     uses.retain(|(k, _)| *k != key);
                     uses.push((key, calls.len() - 1));
-                    if b.at("name").str() == Some("StructuredOutput") {
+                    if b.at("name").as_str() == Some("StructuredOutput") {
                         has_final = true;
                     }
                 }
                 Some("tool_result") => {
-                    let key = dumps(b.at("tool_use_id"), None, true);
+                    let key = dumps_indent(b.at("tool_use_id"), None, true);
                     if let Some((_, i)) = uses.iter().find(|(k, _)| *k == key) {
                         let d = &mut calls[*i];
                         d.dt = match (t, d.t) {
@@ -308,12 +311,12 @@ fn mine(path: &Path) -> Option<Unit> {
     if !has_final && died.is_none() {
         if let Some(a) = &last_asst {
             let msg = a.at("message");
-            if msg.at("stop_reason").str() == Some("end_turn")
+            if msg.at("stop_reason").as_str() == Some("end_turn")
                 && msg
                     .at("content")
                     .arr()
                     .iter()
-                    .any(|b| matches!(b, Json::Obj(_)) && b.at("type").str() == Some("text"))
+                    .any(|b| matches!(b, Py::Obj(_)) && b.at("type").as_str() == Some("text"))
             {
                 has_final = true;
             }
@@ -436,20 +439,20 @@ impl<V: Default + Copy + std::ops::AddAssign> Counter<V> {
 
 impl Counter<i64> {
     /// dict(most_common()): count descending, ties in insertion order.
-    fn most_common(&self) -> Json {
+    fn most_common(&self) -> Py {
         let mut v = self.0.clone();
         v.sort_by_key(|e| -e.1);
-        Json::Obj(v.into_iter().map(|(k, n)| (k, Json::Int(n))).collect())
+        Py::Obj(v.into_iter().map(|(k, n)| (k, Py::Int(n))).collect())
     }
 }
 
-fn iso_z(t: Option<f64>) -> Json {
+fn iso_z(t: Option<f64>) -> Py {
     match t.filter(|t| *t != 0.0) {
-        None => Json::Null,
+        None => Py::Null,
         Some(t) => {
             let us = (t * 1e6).round_ties_even() as i64;
-            let (y, m, d, hh, mm, ss) = super::util::civil(us.div_euclid(1_000_000));
-            Json::Str(format!("{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}Z"))
+            let (y, m, d, hh, mm, ss) = crate::core::time::civil(us.div_euclid(1_000_000));
+            Py::Str(format!("{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}Z"))
         }
     }
 }
@@ -460,7 +463,7 @@ pub fn audit(
     session: Option<&str>,
     since: Option<f64>,
     until: Option<f64>,
-) -> Json {
+) -> Py {
     let mut units: Vec<Unit> = Vec::new();
     for (kind, _, f) in transcripts(projects, repo, session) {
         let Some(mut u) = mine(&f) else { continue };
@@ -485,7 +488,7 @@ pub fn audit(
     for u in &units {
         let mut per_check = Counter::<i64>::default();
         for c in &u.calls {
-            let tool = c.tool.str();
+            let tool = c.tool.as_str();
             if tool.is_some_and(|t| POLL_TOOLS.contains(&t)) {
                 poll_s += c.dt;
             }
@@ -498,7 +501,7 @@ pub fn audit(
                 continue;
             }
             let cmd = match &c.input {
-                Json::Obj(_) => c.input.get("command").map_or(String::new(), Json::py_str),
+                Py::Obj(_) => c.input.get("command").map_or(String::new(), Py::py_str),
                 _ => String::new(),
             };
             let k = category(&cmd);
@@ -560,12 +563,12 @@ pub fn audit(
             .then((-bash_n.get(a)).cmp(&-bash_n.get(b)))
             .then(a.cmp(b))
     });
-    let bash = Json::Obj(
+    let bash = Py::Obj(
         keys.iter()
             .map(|k| {
                 (
                     k.clone(),
-                    Json::obj()
+                    Py::obj()
                         .with("count", bash_n.get(k))
                         .with("hours", py_round(bash_s.get(k) / 3600.0, 2))
                         .with("errors", bash_err.get(k)),
@@ -574,14 +577,14 @@ pub fn audit(
             .collect(),
     );
     reruns.sort_by_key(|(_, v)| -v.iter().sum::<i64>());
-    let check_reruns = Json::Obj(
+    let check_reruns = Py::Obj(
         reruns
             .iter()
             .map(|(k, v)| {
                 let s: i64 = v.iter().sum();
                 (
                     k.clone(),
-                    Json::obj()
+                    Py::obj()
                         .with("agents", v.len())
                         .with("reruns", s)
                         .with("per_agent", py_round(s as f64 / v.len() as f64, 2)),
@@ -590,24 +593,24 @@ pub fn audit(
             .collect(),
     );
     let median_calls = if ncalls.is_empty() {
-        Json::Int(0)
+        Py::Int(0)
     } else {
         let mut v = ncalls.clone();
         v.sort();
         let n = v.len();
         if n % 2 == 1 {
-            Json::Int(v[n / 2])
+            Py::Int(v[n / 2])
         } else {
-            Json::Float((v[n / 2 - 1] + v[n / 2]) as f64 / 2.0)
+            Py::Float((v[n / 2 - 1] + v[n / 2]) as f64 / 2.0)
         }
     };
-    Json::obj()
+    Py::obj()
         .with("categories_version", CATEGORIES_VERSION)
         .with("repo", repo)
         .with("session", session)
         .with(
             "range",
-            Json::obj()
+            Py::obj()
                 .with("first", iso_z(first))
                 .with("last", iso_z(last)),
         )
@@ -623,9 +626,9 @@ pub fn audit(
         .with(
             "median_agent_minutes",
             if durs.is_empty() {
-                Json::Int(0)
+                Py::Int(0)
             } else {
-                Json::Float(py_round(median(&durs) / 60.0, 1))
+                Py::Float(py_round(median(&durs) / 60.0, 1))
             },
         )
         .with("median_calls_per_agent", median_calls)
@@ -637,13 +640,13 @@ pub fn audit(
         .with("check_reruns", check_reruns)
         .with(
             "guard_refusals",
-            Json::obj()
+            Py::obj()
                 .with("count", refusals)
                 .with("by_category", refusal_cats.most_common()),
         )
         .with(
             "merge_conflicts",
-            Json::obj()
+            Py::obj()
                 .with("count", conflict_events)
                 .with("files", conflict_files.most_common()),
         )
@@ -651,22 +654,22 @@ pub fn audit(
         .with("died", agents.iter().filter(|u| u.died).count())
         .with(
             "no_final_result",
-            Json::obj().with("count", no_final).with(
+            Py::obj().with("count", no_final).with(
                 "share",
                 if agents.is_empty() {
-                    Json::Int(0)
+                    Py::Int(0)
                 } else {
-                    Json::Float(py_round(no_final as f64 / agents.len() as f64, 3))
+                    Py::Float(py_round(no_final as f64 / agents.len() as f64, 3))
                 },
             ),
         )
 }
 
-fn num(j: &Json) -> f64 {
+fn num(j: &Py) -> f64 {
     j.float().unwrap_or(0.0)
 }
 
-pub fn render(r: &Json) -> String {
+pub fn render(r: &Py) -> String {
     let top = 20;
     let session = r.at("session");
     let nf = r.at("no_final_result");
@@ -698,8 +701,8 @@ pub fn render(r: &Json) -> String {
         String::new(),
         format!("{:24}{:>7}{:>8}{:>8}", "bash category", "count", "hours", "errors"),
     ];
-    let bash: &[(String, Json)] = match r.at("bash") {
-        Json::Obj(v) => v,
+    let bash: &[(String, Py)] = match r.at("bash") {
+        Py::Obj(v) => v,
         _ => &[],
     };
     for (k, v) in bash.iter().take(top) {
@@ -727,7 +730,7 @@ pub fn render(r: &Json) -> String {
                 .sum::<i64>()
         ));
     }
-    if let Json::Obj(cr) = r.at("check_reruns") {
+    if let Py::Obj(cr) = r.at("check_reruns") {
         if !cr.is_empty() {
             lines.push(String::new());
             lines.push(format!(
@@ -745,7 +748,7 @@ pub fn render(r: &Json) -> String {
             }
         }
     }
-    if let Json::Obj(g) = r.at("guard_refusals").at("by_category") {
+    if let Py::Obj(g) = r.at("guard_refusals").at("by_category") {
         if !g.is_empty() {
             lines.push(String::new());
             lines.push(format!(
@@ -757,7 +760,7 @@ pub fn render(r: &Json) -> String {
             ));
         }
     }
-    if let Json::Obj(files) = r.at("merge_conflicts").at("files") {
+    if let Py::Obj(files) = r.at("merge_conflicts").at("files") {
         if !files.is_empty() {
             lines.push(String::new());
             lines.push(format!(
@@ -938,7 +941,7 @@ pub fn run(_cmd: &str, args: &[String]) -> Outcome {
         ));
     }
     out(&if json {
-        dumps(&r, Some(1), true)
+        dumps_indent(&r, Some(1), true)
     } else {
         render(&r)
     });
@@ -986,40 +989,40 @@ mod tests {
     #[test]
     fn counts_subagents_and_worktree_sessions() {
         let r = audit(&fix(), "/fixture/repo", None, None, None);
-        assert_eq!(r.at("categories_version"), &Json::Int(CATEGORIES_VERSION));
-        assert_eq!(r.at("sessions"), &Json::Int(2));
-        assert_eq!(r.at("agents"), &Json::Int(2));
+        assert_eq!(r.at("categories_version"), &Py::Int(CATEGORIES_VERSION));
+        assert_eq!(r.at("sessions"), &Py::Int(2));
+        assert_eq!(r.at("agents"), &Py::Int(2));
         assert_eq!(r.at("median_calls_per_agent").float(), Some(6.0));
         assert!(r.at("bash").get("cargo build").is_none());
         let gate = r.at("bash").at("scripts/gate");
         assert_eq!(
-            dumps(gate, None, false),
+            dumps_indent(gate, None, false),
             r#"{"count": 2, "hours": 0.14, "errors": 1}"#
         );
         assert_eq!(
-            dumps(r.at("check_reruns").at("clippy"), None, false),
+            dumps_indent(r.at("check_reruns").at("clippy"), None, false),
             r#"{"agents": 1, "reruns": 2, "per_agent": 2.0}"#
         );
         assert_eq!(
             r.at("check_reruns").at("scripts/gate").at("reruns"),
-            &Json::Int(1)
+            &Py::Int(1)
         );
         assert_eq!(
             r.at("check_reruns").at("cargo test").at("reruns"),
-            &Json::Int(0)
+            &Py::Int(0)
         );
-        assert_eq!(r.at("guard_refusals").at("count"), &Json::Int(1));
+        assert_eq!(r.at("guard_refusals").at("count"), &Py::Int(1));
         assert_eq!(
-            dumps(r.at("merge_conflicts"), None, false),
+            dumps_indent(r.at("merge_conflicts"), None, false),
             r#"{"count": 1, "files": {"src/lib.rs": 1, "Cargo.lock": 1}}"#
         );
         assert_eq!(
             r.at("polling_hours"),
-            &Json::Float(py_round((600.0 + 600.0 + 120.0) / 3600.0, 2))
+            &Py::Float(py_round((600.0 + 600.0 + 120.0) / 3600.0, 2))
         );
-        assert_eq!(r.at("died"), &Json::Int(1));
+        assert_eq!(r.at("died"), &Py::Int(1));
         assert_eq!(
-            dumps(r.at("no_final_result"), None, false),
+            dumps_indent(r.at("no_final_result"), None, false),
             r#"{"count": 1, "share": 0.5}"#
         );
         let text = render(&r);
@@ -1034,7 +1037,7 @@ mod tests {
         let r = audit(&fix(), "/fixture/repo", Some("s2"), None, None);
         assert_eq!(
             (r.at("sessions"), r.at("agents")),
-            (&Json::Int(1), &Json::Int(1))
+            (&Py::Int(1), &Py::Int(1))
         );
         let r = audit(
             &fix(),
@@ -1043,9 +1046,9 @@ mod tests {
             Some(parse_date("2026-11-20T10:30:00Z").unwrap()),
             None,
         );
-        assert_eq!(r.at("sessions"), &Json::Int(1));
+        assert_eq!(r.at("sessions"), &Py::Int(1));
         assert_eq!(
-            dumps(r.at("bash"), None, false),
+            dumps_indent(r.at("bash"), None, false),
             r#"{"sleep/wait": {"count": 1, "hours": 0.03, "errors": 0}}"#
         );
         assert_eq!(

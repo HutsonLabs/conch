@@ -143,11 +143,13 @@ class CargoConfigTest(RustToolsCase):
 
     def test_install_has_no_copy_of_the_cargo_config(self):
         """kit install (ops; install.sh runs it) calls rust-tools.sh for both, never copies them."""
-        for f in (REPO / "install.sh", REPO / "bin" / "kit"):
+        rust = REPO.parent / "src-tauri" / "crates" / "hut-kit" / "src" / "install" / "install.rs"
+        for f in (REPO / "install.sh", rust):
             self.assertNotIn("git-fetch-with-cli = true", f.read_text())
-        src = (REPO / "bin" / "kit").read_text()
-        self.assertIn('"rust-tools.sh"), "--cargo-config"]', src)
-        self.assertIn('str(tool), "--check"]', src)
+        src = rust.read_text()
+        self.assertIn('.arg(kit.join("bin").join("rust-tools.sh"))\n        .arg("--cargo-config")', src)
+        self.assertIn('let tool = kit.join("bin").join("rust-tools.sh");', src)
+        self.assertIn('.arg(&tool).arg("--check")', src)
 
 
 @unittest.skipUnless(shutil.which("shellcheck"), "shellcheck not installed")

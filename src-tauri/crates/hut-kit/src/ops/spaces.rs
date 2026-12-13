@@ -8,11 +8,12 @@
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
-use super::http::{self, Resp};
-use super::pyjson::{dumps, loads_bytes, Json};
-use super::util::{base64, err, now, out, quote, take, urlencode};
-use crate::help::ArgError;
 use crate::Outcome;
+use crate::core::http::{self, base64, quote, Resp, urlencode};
+use crate::core::pyjson::{dumps_indent, loads_bytes, Py};
+use crate::core::sys::{eprintln as err, println as out, take};
+use crate::core::time::now;
+use crate::help::ArgError;
 
 const HELP: &str = include_str!("help/spaces.txt");
 
@@ -48,7 +49,7 @@ type Manifest = (Option<String>, Option<String>, Vec<u8>);
 
 fn api_error(method: &str, url: &str, status: u16, body: &[u8]) -> E {
     let mut t = String::from_utf8_lossy(body).trim().to_string();
-    if let Ok(j) = super::pyjson::loads(&t) {
+    if let Ok(j) = crate::core::pyjson::loads(&t) {
         let m = j.at("message");
         if m.truthy() {
             t = m.py_str();
@@ -60,7 +61,7 @@ fn api_error(method: &str, url: &str, status: u16, body: &[u8]) -> E {
     }
 }
 
-fn parse(body: &[u8]) -> R<Option<Json>> {
+fn parse(body: &[u8]) -> R<Option<Py>> {
     if body.iter().all(u8::is_ascii_whitespace) {
         return Ok(None);
     }
@@ -150,7 +151,7 @@ impl Spaces {
             headers.push(("Content-Type", "application/json".to_string()));
         }
         let url = self.url(path);
-        let r = http::http(method, &url, &headers, data.as_deref(), 60).map_err(E::Conn)?;
+        let r = http::request(method, &url, &headers, data.as_deref(), 60).map_err(E::Conn)?;
         if let Some(ok) = ok {
             if !ok.contains(&r.status) {
                 return Err(api_error(
@@ -164,13 +165,13 @@ impl Spaces {
         Ok(r)
     }
 
-    pub fn call(&self, method: &str, path: &str, data: Option<&Json>) -> R<Json> {
-        let body = data.map(|d| dumps(d, None, true).into_bytes());
+    pub fn call(&self, method: &str, path: &str, data: Option<&Py>) -> R<Py> {
+        let body = data.map(|d| dumps_indent(d, None, true).into_bytes());
         let r = self.raw(method, path, body, Some(&[200, 201, 202, 204]))?;
-        Ok(parse(&r.body)?.unwrap_or(Json::Null))
+        Ok(parse(&r.body)?.unwrap_or(Py::Null))
     }
 
-    pub fn get(&self, path: &str, missing_ok: bool) -> R<Option<Json>> {
+    pub fn get(&self, path: &str, missing_ok: bool) -> R<Option<Py>> {
         let r = self.raw("GET", path, None, None)?;
         if r.status == 404 && missing_ok {
             return Ok(None);
@@ -182,18 +183,18 @@ impl Spaces {
     }
 
     /// Every item of a list endpoint, page by page.
-    pub fn paged(&self, path: &str, cap: usize) -> R<Vec<Json>> {
+    pub fn paged(&self, path: &str, cap: usize) -> R<Vec<Py>> {
         let limit = 50;
         let sep = if path.contains('?') { "&" } else { "?" };
         let mut items = Vec::new();
         let mut page = 1;
         while items.len() < cap {
             let got = self.get(&format!("{path}{sep}limit={limit}&page={page}"), false)?;
-            let batch: Vec<Json> = match got {
-                Some(Json::Arr(v)) => v,
-                Some(Json::Obj(kv)) => kv
+            let batch: Vec<Py> = match got {
+                Some(Py::List(v)) => v,
+                Some(Py::Obj(kv)) => kv
                     .into_iter()
-                    .find_map(|(_, v)| if let Json::Arr(a) = v { Some(a) } else { None })
+                    .find_map(|(_, v)| if let Py::List(a) = v { Some(a) } else { None })
                     .unwrap_or_default(),
                 _ => Vec::new(),
             };
@@ -217,7 +218,7 @@ impl Spaces {
         }
         let u = self
             .get("/user", false)?
-            .unwrap_or(Json::Null)
+            .unwrap_or(Py::Null)
             .at("login")
             .py_str();
         *self.user.borrow_mut() = Some(u.clone());
@@ -232,7 +233,7 @@ impl Spaces {
         }
         let found = self.paged(&self.r("/milestones?state=all"), 2000)?;
         for ms in &found {
-            if ms.at("title").str() == Some(m) {
+            if ms.at("title").as_str() == Some(m) {
                 return Ok(ms.at("id").int().unwrap_or(0));
             }
         }
@@ -252,11 +253,11 @@ impl Spaces {
         )))
     }
 
-    pub fn label_ids(&self, names: &[String]) -> R<Vec<Json>> {
+    pub fn label_ids(&self, names: &[String]) -> R<Vec<Py>> {
         if names.is_empty() {
             return Ok(Vec::new());
         }
-        let mut have: Vec<(String, Json)> = Vec::new();
+        let mut have: Vec<(String, Py)> = Vec::new();
         for l in self.paged(&self.r("/labels"), 2000)? {
             let n = l.at("name").py_str();
             have.retain(|(k, _)| *k != n);
@@ -309,17 +310,17 @@ impl Spaces {
     }
 
     /// Recent Actions runs, newest first, in one shape.
-    pub fn runs(&self, limit: usize) -> R<Vec<Json>> {
-        let or = |a: &Json, b: &Json| if a.truthy() { a.clone() } else { b.clone() };
+    pub fn runs(&self, limit: usize) -> R<Vec<Py>> {
+        let or = |a: &Py, b: &Py| if a.truthy() { a.clone() } else { b.clone() };
         match self.get(&self.r(&format!("/actions/runs?limit={limit}")), false) {
             Ok(data) => {
-                let data = data.unwrap_or(Json::Null);
+                let data = data.unwrap_or(Py::Null);
                 let mut out = Vec::new();
                 for r in data.at("workflow_runs").arr() {
                     let g = |k: &str| r.at(k).clone();
-                    let s = |a: &str, b: &str| or(r.at(a), &or(r.at(b), &Json::from("")));
+                    let s = |a: &str, b: &str| or(r.at(a), &or(r.at(b), &Py::from("")));
                     out.push(
-                        Json::obj()
+                        Py::obj()
                             .with("id", g("id"))
                             .with("number", or(r.at("index_in_repo"), r.at("run_number")))
                             .with(
@@ -348,15 +349,15 @@ impl Spaces {
                 &self.r(&format!("/actions/tasks?limit={}", (limit * 4).min(50))),
                 false,
             )?
-            .unwrap_or(Json::Null);
-        let mut by_run: Vec<(Json, Json, Vec<String>)> = Vec::new();
+            .unwrap_or(Py::Null);
+        let mut by_run: Vec<(Py, Py, Vec<String>)> = Vec::new();
         for t in data.at("workflow_runs").arr() {
             let key = or(t.at("url"), t.at("run_number"));
             let i = match by_run.iter().position(|(k, _, _)| *k == key) {
                 Some(i) => i,
                 None => {
-                    let s = |k: &str| or(t.at(k), &Json::from(""));
-                    let r = Json::obj()
+                    let s = |k: &str| or(t.at(k), &Py::from(""));
+                    let r = Py::obj()
                         .with("id", t.at("run_number").clone())
                         .with("number", t.at("run_number").clone())
                         .with("workflow", t.at("workflow_id").clone())
@@ -373,7 +374,7 @@ impl Spaces {
             };
             by_run[i]
                 .2
-                .push(or(t.at("status"), &Json::from("")).py_str());
+                .push(or(t.at("status"), &Py::from("")).py_str());
         }
         let mut out = Vec::new();
         for (_, mut r, st) in by_run {
@@ -398,7 +399,7 @@ impl Spaces {
         Ok(out)
     }
 
-    pub fn release(&self, version: &str, tag: Option<&str>) -> R<Option<Json>> {
+    pub fn release(&self, version: &str, tag: Option<&str>) -> R<Option<Py>> {
         for t in tags_for(version, tag) {
             if let Some(rel) =
                 self.get(&self.r(&format!("/releases/tags/{}", quote(&t, "/"))), true)?
@@ -439,7 +440,7 @@ impl Spaces {
             let linked = p
                 .at("repository")
                 .at("full_name")
-                .str()
+                .as_str()
                 .unwrap_or("")
                 .to_lowercase();
             let n = p.at("name").py_str();
@@ -459,7 +460,7 @@ impl Spaces {
     }
 
     fn registry_token(&self, image: &str, scope: &str) -> R<String> {
-        let r = http::http("GET", &format!("{}/v2/", self.base), &[], None, 60).map_err(E::Conn)?;
+        let r = http::request("GET", &format!("{}/v2/", self.base), &[], None, 60).map_err(E::Conn)?;
         let auth = r.header("www-authenticate").unwrap_or("");
         let grab = |k: &str| {
             regex::Regex::new(&format!(r#"{k}="([^"]+)""#))
@@ -474,7 +475,7 @@ impl Spaces {
             ("service", &service),
             ("scope", &format!("repository:{image}:{scope}")),
         ]);
-        let r = http::http(
+        let r = http::request(
             "GET",
             &format!("{realm}?{q}"),
             &[("Authorization", format!("Basic {basic}"))],
@@ -485,7 +486,7 @@ impl Spaces {
         if r.status != 200 {
             return Err(api_error("GET", "/v2/token", r.status, &r.body));
         }
-        let data = parse(&r.body)?.unwrap_or(Json::Null);
+        let data = parse(&r.body)?.unwrap_or(Py::Null);
         let t = data.at("token");
         Ok(if t.truthy() {
             t.py_str()
@@ -496,7 +497,7 @@ impl Spaces {
 
     /// (digest, content-type, body) of image:tag; None if there's no such tag.
     fn manifest(&self, image: &str, tag: &str, rt: &str, method: &str) -> R<Option<Manifest>> {
-        let r = http::http(
+        let r = http::request(
             method,
             &format!("{}/v2/{image}/manifests/{tag}", self.base),
             &[
@@ -561,7 +562,7 @@ impl Spaces {
         let mut hs = vec![("Authorization", format!("Bearer {rt}"))];
         // Python sends Content-Type: None as the string "None"; a manifest always has one.
         hs.push(("Content-Type", ctype.unwrap_or_else(|| "None".into())));
-        let r = http::http(
+        let r = http::request(
             "PUT",
             &format!("{}/v2/{image}/manifests/latest", self.base),
             &hs,
@@ -659,7 +660,7 @@ fn token() -> R<String> {
     if !t.is_empty() {
         return Ok(t.to_string());
     }
-    super::util::secret_get("spaces").map_err(|e| {
+    crate::core::kit::secret_get("spaces").map_err(|e| {
         E::Other(format!(
             "{e}: store the token with `kit secret set spaces < FILE` (or kit secret import)"
         ))
@@ -697,11 +698,11 @@ pub fn client(repo: Option<&str>, host: Option<&str>) -> R<Spaces> {
 
 // ---------- formatting ----------
 
-pub fn ago(ts: &Json) -> String {
-    let Some(s) = ts.str().filter(|s| !s.is_empty() && !s.starts_with("0001")) else {
+pub fn ago(ts: &Py) -> String {
+    let Some(s) = ts.as_str().filter(|s| !s.is_empty() && !s.starts_with("0001")) else {
         return "-".into();
     };
-    let Some((t, _)) = super::util::iso(s) else {
+    let Some((t, _)) = crate::core::time::iso(s) else {
         return "-".into();
     };
     let s = (now() - t).trunc() as i64;
@@ -713,11 +714,11 @@ pub fn ago(ts: &Json) -> String {
     format!("{}s ago", s.max(0))
 }
 
-pub fn took(a: &Json, b: &Json) -> String {
-    let (Some(a), Some(b)) = (a.str(), b.str()) else {
+pub fn took(a: &Py, b: &Py) -> String {
+    let (Some(a), Some(b)) = (a.as_str(), b.as_str()) else {
         return "-".into();
     };
-    let (Some((x, _)), Some((y, _))) = (super::util::iso(a), super::util::iso(b)) else {
+    let (Some((x, _)), Some((y, _))) = (crate::core::time::iso(a), crate::core::time::iso(b)) else {
         return "-".into();
     };
     let s = (y - x).trunc() as i64;
@@ -731,11 +732,11 @@ pub fn took(a: &Json, b: &Json) -> String {
     }
 }
 
-fn dump(obj: &Json) {
-    out(&dumps(obj, Some(2), false));
+fn dump(obj: &Py) {
+    out(&dumps_indent(obj, Some(2), false));
 }
 
-fn issue_line(i: &Json) -> String {
+fn issue_line(i: &Py) -> String {
     let labels: Vec<String> = i
         .at("labels")
         .arr()
@@ -901,8 +902,8 @@ pub fn parse_args(argv: &[String]) -> Option<Args> {
                 ("--label", Some(v)) => a.label.push(v),
                 ("--comment", v) => a.comment = v,
                 ("--description", v) => a.description = v,
-                ("--limit", Some(v)) => a.limit = super::util::py_int(&v)?,
-                ("--wait", Some(v)) => a.wait = super::util::py_int(&v)?,
+                ("--limit", Some(v)) => a.limit = crate::core::sys::py_int(&v)?,
+                ("--wait", Some(v)) => a.wait = crate::core::sys::py_int(&v)?,
                 ("--package", v) => a.package = v,
                 ("--tag", v) => a.tag = v,
                 _ => return None,
@@ -953,7 +954,7 @@ pub fn parse_args(argv: &[String]) -> Option<Args> {
             if !count(1, 0) {
                 return None;
             }
-            a.number = super::util::py_int(&pos[0])?;
+            a.number = crate::core::sys::py_int(&pos[0])?;
         }
         ("issue", "create") => {
             if !count(1, 1) {
@@ -966,7 +967,7 @@ pub fn parse_args(argv: &[String]) -> Option<Args> {
             if !count(2, 0) {
                 return None;
             }
-            a.number = super::util::py_int(&pos[0])?;
+            a.number = crate::core::sys::py_int(&pos[0])?;
             a.text = pos[1].clone();
         }
         ("milestone", "create") => {
@@ -1006,7 +1007,7 @@ fn cmd_issues(s: &Spaces, a: &Args) -> R<i32> {
     }
     let mut items = s.paged(&s.r(&format!("/issues{q}")), 2000)?;
     if a.json {
-        dump(&Json::Arr(items));
+        dump(&Py::List(items));
         return Ok(0);
     }
     items.sort_by_key(|i| i.at("number").int().unwrap_or(0));
@@ -1025,18 +1026,18 @@ fn cmd_issue(s: &Spaces, a: &Args) -> R<i32> {
         "show" => {
             let i = s
                 .get(&s.r(&format!("/issues/{n}")), false)?
-                .unwrap_or(Json::Null);
+                .unwrap_or(Py::Null);
             let comments = if i.at("comments").truthy() {
                 s.paged(&s.r(&format!("/issues/{n}/comments")), 2000)?
             } else {
                 Vec::new()
             };
             if a.json {
-                dump(&i.clone().with("comments_list", Json::Arr(comments)));
+                dump(&i.clone().with("comments_list", Py::List(comments)));
                 return Ok(0);
             }
             out(&issue_line(&i));
-            out(&i.get("html_url").map_or(String::new(), Json::py_str));
+            out(&i.get("html_url").map_or(String::new(), Py::py_str));
             let body = i.at("body");
             let body = if body.truthy() {
                 body.py_str()
@@ -1067,7 +1068,7 @@ fn cmd_issue(s: &Spaces, a: &Args) -> R<i32> {
                 None => String::new(),
             };
             for i in s.paged(&s.r("/issues?state=open&type=issues"), 2000)? {
-                if i.at("title").str() == Some(a.title.as_str()) {
+                if i.at("title").as_str() == Some(a.title.as_str()) {
                     if a.json {
                         dump(&i);
                     } else {
@@ -1080,14 +1081,14 @@ fn cmd_issue(s: &Spaces, a: &Args) -> R<i32> {
                     return Ok(0);
                 }
             }
-            let mut data = Json::obj()
+            let mut data = Py::obj()
                 .with("title", a.title.as_str())
                 .with("body", body);
             if let Some(m) = a.milestone.as_deref().filter(|m| !m.is_empty()) {
                 data.set("milestone", s.milestone_id(m)?);
             }
             if !a.label.is_empty() {
-                data.set("labels", Json::Arr(s.label_ids(&a.label)?));
+                data.set("labels", Py::List(s.label_ids(&a.label)?));
             }
             let i = s.call("POST", &s.r("/issues"), Some(&data))?;
             if a.json {
@@ -1105,13 +1106,13 @@ fn cmd_issue(s: &Spaces, a: &Args) -> R<i32> {
                 s.call(
                     "POST",
                     &s.r(&format!("/issues/{n}/comments")),
-                    Some(&Json::obj().with("body", c)),
+                    Some(&Py::obj().with("body", c)),
                 )?;
             }
             let i = s.call(
                 "PATCH",
                 &s.r(&format!("/issues/{n}")),
-                Some(&Json::obj().with("state", "closed")),
+                Some(&Py::obj().with("state", "closed")),
             )?;
             if a.json {
                 dump(&i);
@@ -1128,14 +1129,14 @@ fn cmd_issue(s: &Spaces, a: &Args) -> R<i32> {
             let c = s.call(
                 "POST",
                 &s.r(&format!("/issues/{n}/comments")),
-                Some(&Json::obj().with("body", text)),
+                Some(&Py::obj().with("body", text)),
             )?;
             if a.json {
                 dump(&c);
             } else {
                 out(&format!(
                     "commented on #{n} {}",
-                    c.get("html_url").map_or(String::new(), Json::py_str)
+                    c.get("html_url").map_or(String::new(), Py::py_str)
                 ));
             }
         }
@@ -1148,7 +1149,7 @@ fn cmd_milestone(s: &Spaces, a: &Args) -> R<i32> {
     if a.action == "list" {
         let items = s.paged(&s.r("/milestones?state=all"), 2000)?;
         if a.json {
-            dump(&Json::Arr(items));
+            dump(&Py::List(items));
             return Ok(0);
         }
         for m in &items {
@@ -1178,7 +1179,7 @@ fn cmd_milestone(s: &Spaces, a: &Args) -> R<i32> {
         return Ok(0);
     }
     for m in s.paged(&s.r("/milestones?state=all"), 2000)? {
-        if m.at("title").str() == Some(a.title.as_str()) {
+        if m.at("title").as_str() == Some(a.title.as_str()) {
             if a.json {
                 dump(&m);
             } else {
@@ -1195,7 +1196,7 @@ fn cmd_milestone(s: &Spaces, a: &Args) -> R<i32> {
         "POST",
         &s.r("/milestones"),
         Some(
-            &Json::obj()
+            &Py::obj()
                 .with("title", a.title.as_str())
                 .with("description", desc),
         ),
@@ -1211,7 +1212,7 @@ fn cmd_milestone(s: &Spaces, a: &Args) -> R<i32> {
 fn cmd_runs(s: &Spaces, a: &Args) -> R<i32> {
     let runs = s.runs(a.limit.max(0) as usize)?;
     if a.json {
-        dump(&Json::Arr(runs));
+        dump(&Py::List(runs));
         return Ok(0);
     }
     for r in &runs {
@@ -1232,11 +1233,11 @@ fn cmd_runs(s: &Spaces, a: &Args) -> R<i32> {
     Ok(0)
 }
 
-fn json_cmp(a: &Json, b: &Json) -> std::cmp::Ordering {
+fn json_cmp(a: &Py, b: &Py) -> std::cmp::Ordering {
     match (a, b) {
-        (Json::Int(x), Json::Int(y)) => x.cmp(y),
+        (Py::Int(x), Py::Int(y)) => x.cmp(y),
         _ => match (a.float(), b.float()) {
-            (Some(x), Some(y)) if !matches!(a, Json::Str(_)) && !matches!(b, Json::Str(_)) => {
+            (Some(x), Some(y)) if !matches!(a, Py::Str(_)) && !matches!(b, Py::Str(_)) => {
                 x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal)
             }
             _ => a.py_str().cmp(&b.py_str()),
@@ -1255,11 +1256,11 @@ pub fn release_state(
     let img_tag = image_tags(version).remove(0);
     let mut lines = Vec::new();
     let mut fatal = false;
-    let mut newest: Vec<(Json, Json)> = Vec::new();
+    let mut newest: Vec<(Py, Py)> = Vec::new();
     for r in s.runs(50)? {
         let wf = r.at("workflow").clone();
         if r.at("ref")
-            .str()
+            .as_str()
             .is_some_and(|x| tags.iter().any(|t| t == x))
             && !newest.iter().any(|(k, _)| *k == wf)
         {
@@ -1381,9 +1382,9 @@ fn cmd_release_check(s: &Spaces, a: &Args) -> R<i32> {
     if a.json {
         let checks = lines
             .iter()
-            .map(|(o, l)| Json::obj().with("ok", *o).with("text", l.as_str()))
+            .map(|(o, l)| Py::obj().with("ok", *o).with("text", l.as_str()))
             .collect::<Vec<_>>();
-        dump(&Json::obj().with("ok", ok).with("checks", Json::Arr(checks)));
+        dump(&Py::obj().with("ok", ok).with("checks", Py::List(checks)));
     } else {
         for (o, l) in &lines {
             out(&format!("{:<8} {l}", if *o { "ok" } else { "MISSING" }));
@@ -1391,7 +1392,7 @@ fn cmd_release_check(s: &Spaces, a: &Args) -> R<i32> {
     }
     let name = format!("{} {}", s.repo.split('/').nth(1).unwrap_or(""), a.version);
     if ok {
-        super::util::notify(
+        crate::core::notify::notify(
             "kit spaces",
             &format!("{name}: released (run green, release up, :latest)"),
         );
@@ -1410,7 +1411,7 @@ fn cmd_release_check(s: &Spaces, a: &Args) -> R<i32> {
         "kit spaces: release-check {} failed: {why}",
         a.version
     ));
-    super::util::notify("kit spaces", &format!("{name}: NOT released: {why}"));
+    crate::core::notify::notify("kit spaces", &format!("{name}: NOT released: {why}"));
     Ok(1)
 }
 
@@ -1423,12 +1424,12 @@ fn cmd_latest(s: &Spaces, a: &Args) -> R<i32> {
         )));
     };
     let mut lines: Vec<String> = Vec::new();
-    let rel_path = |r: &Json| s.r(&format!("/releases/{}", r.at("id").py_str()));
+    let rel_path = |r: &Py| s.r(&format!("/releases/{}", r.at("id").py_str()));
     if rel.at("draft").truthy() || rel.at("prerelease").truthy() {
         rel = s.call(
             "PATCH",
             &rel_path(&rel),
-            Some(&Json::obj().with("draft", false).with("prerelease", false)),
+            Some(&Py::obj().with("draft", false).with("prerelease", false)),
         )?;
         lines.push(format!(
             "release {}: published (was draft/prerelease)",
@@ -1436,12 +1437,12 @@ fn cmd_latest(s: &Spaces, a: &Args) -> R<i32> {
         ));
     }
     let mut cur = s.get(&s.r("/releases/latest"), true)?;
-    let is_other = |c: &Option<Json>| {
+    let is_other = |c: &Option<Py>| {
         c.as_ref()
             .is_some_and(|c| c.truthy() && c.at("id") != rel.at("id"))
     };
     if is_other(&cur) {
-        let newer: Vec<Json> = s
+        let newer: Vec<Py> = s
             .paged(&s.r("/releases"), 200)?
             .into_iter()
             .filter(|r| {
@@ -1456,7 +1457,7 @@ fn cmd_latest(s: &Spaces, a: &Args) -> R<i32> {
                 s.call(
                     "PATCH",
                     &rel_path(r),
-                    Some(&Json::obj().with("prerelease", true)),
+                    Some(&Py::obj().with("prerelease", true)),
                 )?;
                 lines.push(format!(
                     "release {}: marked prerelease (it outranked {})",
@@ -1528,8 +1529,8 @@ fn cmd_api(s: &Spaces, a: &Args) -> R<i32> {
     let m = a.method.to_uppercase();
     let r = s.raw(&m, &a.path, data, None)?;
     let mut text = String::from_utf8_lossy(&r.body).into_owned();
-    if let Ok(j) = super::pyjson::loads(&text) {
-        text = dumps(&j, Some(2), false);
+    if let Ok(j) = crate::core::pyjson::loads(&text) {
+        text = dumps_indent(&j, Some(2), false);
     }
     if !text.is_empty() {
         out(&text);
@@ -1570,7 +1571,7 @@ fn arg_error(args: &[String]) -> ArgError {
     }
     for (i, a) in args.iter().enumerate() {
         if ["--limit", "--wait"].contains(&a.as_str()) {
-            if let Some(v) = args.get(i + 1).filter(|v| super::util::py_int(v).is_none()) {
+            if let Some(v) = args.get(i + 1).filter(|v| crate::core::sys::py_int(v).is_none()) {
                 return ArgError::new(prog, usage, format!("argument {a}: invalid int value: '{v}'"));
             }
         }
@@ -1621,7 +1622,7 @@ fn die(e: &E) -> Outcome {
 
 #[cfg(test)]
 mod tests {
-    use super::super::http::testserver::{json, serve, Reply, Req};
+    use crate::core::http::testserver::{json, serve, Reply, Req};
     use super::*;
     use std::sync::{Arc, Mutex};
 
@@ -1719,9 +1720,9 @@ mod tests {
 
     /// A fake Forgejo with the routes the tests use.
     struct Forge {
-        issues: Vec<Json>,
-        runs: Vec<Json>,
-        releases: Vec<Json>,
+        issues: Vec<Py>,
+        runs: Vec<Py>,
+        releases: Vec<Py>,
         manifests: Vec<(String, Vec<u8>)>,
     }
 
@@ -1785,11 +1786,11 @@ mod tests {
             return json(401, r#"{"message": "bad token"}"#);
         }
         let api = "/api/v1/repos/O/R";
-        let body = super::super::pyjson::loads_bytes(&r.body).unwrap_or(Json::obj());
-        let page = |items: &[Json]| {
+        let body = crate::core::pyjson::loads_bytes(&r.body).unwrap_or(Py::obj());
+        let page = |items: &[Py]| {
             let limit: usize = qp("limit").and_then(|l| l.parse().ok()).unwrap_or(50);
             let page: usize = qp("page").and_then(|l| l.parse().ok()).unwrap_or(1);
-            Json::Arr(
+            Py::List(
                 items
                     .iter()
                     .skip((page - 1) * limit)
@@ -1798,20 +1799,20 @@ mod tests {
                     .collect(),
             )
         };
-        let ok = |j: &Json| json(200, &dumps(j, None, false));
+        let ok = |j: &Py| json(200, &dumps_indent(j, None, false));
         match (r.method.as_str(), p) {
             ("GET", "/api/v1/user") => json(200, r#"{"login": "me"}"#),
             ("GET", x) if x == format!("{api}/issues") => {
                 let st = qp("state").unwrap_or("open".into());
-                let items: Vec<Json> = f.issues.iter().filter(|i| st == "all" || i.at("state").str() == Some(&st)).cloned().collect();
+                let items: Vec<Py> = f.issues.iter().filter(|i| st == "all" || i.at("state").as_str() == Some(&st)).cloned().collect();
                 ok(&page(&items))
             }
             ("POST", x) if x == format!("{api}/issues") => {
                 let n = f.issues.len() as i64 + 1;
-                let i = Json::obj().with("number", n).with("title", body.at("title").clone()).with("state", "open")
+                let i = Py::obj().with("number", n).with("title", body.at("title").clone()).with("state", "open")
                     .with("html_url", format!("http://x/O/R/issues/{n}")).with("posted", body.clone());
                 f.issues.push(i.clone());
-                json(201, &dumps(&i, None, false))
+                json(201, &dumps_indent(&i, None, false))
             }
             (m, x) if x.starts_with(&format!("{api}/issues/")) => {
                 let rest = &x[api.len() + 8..];
@@ -1825,19 +1826,19 @@ mod tests {
                 }
                 ok(i)
             }
-            ("GET", x) if x == format!("{api}/milestones") => ok(&page(&[super::super::pyjson::loads(r#"{"id": 7, "title": "M05 · Networking", "state": "open", "open_issues": 1, "closed_issues": 0, "due_on": null}"#).unwrap()])),
-            ("GET", x) if x == format!("{api}/labels") => ok(&page(&[super::super::pyjson::loads(r#"{"id": 3, "name": "bug"}"#).unwrap()])),
+            ("GET", x) if x == format!("{api}/milestones") => ok(&page(&[crate::core::pyjson::loads(r#"{"id": 7, "title": "M05 · Networking", "state": "open", "open_issues": 1, "closed_issues": 0, "due_on": null}"#).unwrap()])),
+            ("GET", x) if x == format!("{api}/labels") => ok(&page(&[crate::core::pyjson::loads(r#"{"id": 3, "name": "bug"}"#).unwrap()])),
             ("GET", "/api/v1/orgs/O/labels") => json(404, "{}"),
-            ("GET", x) if x == format!("{api}/actions/runs") => ok(&Json::obj().with("workflow_runs", Json::Arr(f.runs.clone()))),
+            ("GET", x) if x == format!("{api}/actions/runs") => ok(&Py::obj().with("workflow_runs", Py::List(f.runs.clone()))),
             ("GET", x) if x.starts_with(&format!("{api}/releases/tags/")) => {
                 let tag = x.rsplit('/').next().unwrap();
-                match f.releases.iter().find(|r| r.at("tag_name").str() == Some(tag)) {
+                match f.releases.iter().find(|r| r.at("tag_name").as_str() == Some(tag)) {
                     Some(r) => ok(r),
                     None => json(404, r#"{"message": "not found"}"#),
                 }
             }
             ("GET", x) if x == format!("{api}/releases/latest") => {
-                let mut pubs: Vec<&Json> = f.releases.iter().filter(|r| !r.at("draft").truthy() && !r.at("prerelease").truthy()).collect();
+                let mut pubs: Vec<&Py> = f.releases.iter().filter(|r| !r.at("draft").truthy() && !r.at("prerelease").truthy()).collect();
                 pubs.sort_by_key(|r| std::cmp::Reverse(r.at("created_at").py_str()));
                 pubs.first().map_or(json(404, "{}"), |r| ok(r))
             }
@@ -1845,14 +1846,14 @@ mod tests {
             ("PATCH", x) if x.starts_with(&format!("{api}/releases/")) => {
                 let id: i64 = x.rsplit('/').next().unwrap().parse().unwrap();
                 let rel = f.releases.iter_mut().find(|r| r.at("id").int() == Some(id)).unwrap();
-                if let Json::Obj(kv) = &body {
+                if let Py::Obj(kv) = &body {
                     for (k, v) in kv {
                         rel.set(k, v.clone());
                     }
                 }
                 ok(rel)
             }
-            ("GET", "/api/v1/packages/O") => ok(&page(&[super::super::pyjson::loads(r#"{"name": "r", "repository": {"full_name": "O/R"}}"#).unwrap()])),
+            ("GET", "/api/v1/packages/O") => ok(&page(&[crate::core::pyjson::loads(r#"{"name": "r", "repository": {"full_name": "O/R"}}"#).unwrap()])),
             _ => json(404, &format!("{{\"message\": \"no route {} {p}\"}}", r.method)),
         }
     }
@@ -1862,7 +1863,7 @@ mod tests {
     fn forge() -> Fixture {
         let issues = (1..=60)
             .map(|n| {
-                Json::obj()
+                Py::obj()
                     .with("number", n as i64)
                     .with("title", format!("issue {n}"))
                     .with("state", "open")
@@ -1882,8 +1883,8 @@ mod tests {
         (f, Spaces::new(&srv.base, "O/R", "tok".into()), srv.requests)
     }
 
-    fn release(id: i64, tag: &str, created: &str, pre: bool) -> Json {
-        Json::obj()
+    fn release(id: i64, tag: &str, created: &str, pre: bool) -> Py {
+        Py::obj()
             .with("id", id)
             .with("tag_name", tag)
             .with("draft", false)
@@ -1915,7 +1916,7 @@ mod tests {
             s.milestone_id("M9").unwrap_err().to_string(),
             "no milestone 'M9' in O/R"
         );
-        assert_eq!(s.label_ids(&v(&["bug"])).unwrap(), vec![Json::Int(3)]);
+        assert_eq!(s.label_ids(&v(&["bug"])).unwrap(), vec![Py::Int(3)]);
         assert_eq!(
             s.label_ids(&v(&["nope"])).unwrap_err().to_string(),
             "no label 'nope' in O/R (have: bug)"
@@ -1934,7 +1935,7 @@ mod tests {
         let (f, s, reqs) = forge();
         {
             let mut f = f.lock().unwrap();
-            f.runs = vec![super::super::pyjson::loads(r#"{"id": 103, "index_in_repo": 3, "workflow_id": "release.yml", "prettyref": "v1.2.3", "status": "success", "title": "run 3", "created": "2026-11-24T00:00:00Z", "started": "2026-11-24T00:00:00Z", "stopped": "2026-11-24T00:01:30Z", "html_url": "u3"}"#).unwrap()];
+            f.runs = vec![crate::core::pyjson::loads(r#"{"id": 103, "index_in_repo": 3, "workflow_id": "release.yml", "prettyref": "v1.2.3", "status": "success", "title": "run 3", "created": "2026-11-24T00:00:00Z", "started": "2026-11-24T00:00:00Z", "stopped": "2026-11-24T00:01:30Z", "html_url": "u3"}"#).unwrap()];
             f.releases = vec![
                 release(1, "v1.2.3", "2026-11-24T00:00:00Z", true),
                 release(2, "v1.2.4", "2026-11-25T00:00:00Z", false),
@@ -1996,14 +1997,14 @@ mod tests {
 
     #[test]
     fn formatting() {
-        let i = super::super::pyjson::loads(r#"{"number": 7, "state": "open", "title": "T", "labels": [{"name": "a"}, {"name": "b"}], "milestone": {"title": "M1"}}"#).unwrap();
+        let i = crate::core::pyjson::loads(r#"{"number": 7, "state": "open", "title": "T", "labels": [{"name": "a"}, {"name": "b"}], "milestone": {"title": "M1"}}"#).unwrap();
         assert_eq!(issue_line(&i), "#7     open   T  [M1]  (a,b)");
-        assert_eq!(ago(&Json::Null), "-");
-        assert_eq!(ago(&Json::from("0001-01-01T00:00:00Z")), "-");
+        assert_eq!(ago(&Py::Null), "-");
+        assert_eq!(ago(&Py::from("0001-01-01T00:00:00Z")), "-");
         assert_eq!(
             took(
-                &Json::from("2026-11-24T00:00:00Z"),
-                &Json::from("2026-11-24T00:00:09Z")
+                &Py::from("2026-11-24T00:00:00Z"),
+                &Py::from("2026-11-24T00:00:09Z")
             ),
             "9s"
         );

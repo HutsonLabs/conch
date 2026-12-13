@@ -5,7 +5,7 @@
 //! Python: kit/bin/epic.py:main. The commit rule (`prefixed`, `check_subjects`,
 //! `check_branch`) is here too, for `kit merge` and `kit push` (ws/) to call
 //! once they're ported; until then the Python's copy serves them. Jira goes
-//! through ops/http.rs (spaces.py's transport in the Python), PRs through `gh`.
+//! through core::http (curl), PRs through `gh`.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -14,15 +14,17 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use super::http;
-use super::pyjson::{dumps, loads_bytes, Json};
-use super::spaces::py_repr;
-use super::util::{
-    active_epic, ahead_count, base64, epic_key, err, flow, git, git_check, git_out,
-    git_worktrees, home_branch, integration, out, quote, rev, root_of, run_capture, secret_get,
-    spawn_self, splitlines, state_dir, take, text, toplevel, urlencode, user_config,
-};
 use crate::Outcome;
+use crate::core::{http, pyrepr as py_repr};
+use crate::core::config::user_toml as user_config;
+use crate::core::http::{base64, quote, urlencode};
+use crate::core::integration::{active_epic, flow, home_branch, integration, is_epic_key as epic_key};
+use crate::core::kit::{secret_get, spawn as spawn_self};
+use crate::core::pyjson::{dumps_indent, loads_bytes, Py};
+use crate::core::repo::{rev, root_of, state_dir, toplevel};
+use crate::core::run::{git, git_check, git_out};
+use crate::core::sys::{eprintln as err, println as out, run_capture, splitlines, take, text};
+use crate::core::worktree::{ahead_count, git_worktrees};
 
 /// `kit epic`'s usage (epic.py's docstring).
 const USAGE: &str = include_str!("epic.txt");
@@ -66,7 +68,7 @@ pub struct Issue {
     pub status: String,
 }
 
-fn s(j: &Json) -> String {
+fn s(j: &Py) -> String {
     if j.truthy() {
         j.py_str()
     } else {
@@ -126,9 +128,9 @@ impl Jira {
         &self,
         method: &str,
         path: &str,
-        data: Option<&Json>,
+        data: Option<&Py>,
         missing_ok: bool,
-    ) -> R<Option<Json>> {
+    ) -> R<Option<Py>> {
         let auth = base64(format!("{}:{}", self.email, self.token()?).as_bytes());
         let mut headers = vec![
             ("Authorization", format!("Basic {auth}")),
@@ -136,9 +138,9 @@ impl Jira {
         ];
         let body = data.map(|d| {
             headers.push(("Content-Type", "application/json".into()));
-            dumps(d, None, true).into_bytes()
+            dumps_indent(d, None, true).into_bytes()
         });
-        let r = http::http(
+        let r = http::request(
             method,
             &format!("{}{path}", self.site),
             &headers,
@@ -156,14 +158,14 @@ impl Jira {
                         .at("errorMessages")
                         .arr()
                         .iter()
-                        .map(Json::py_str)
+                        .map(Py::py_str)
                         .collect();
                     if !msgs.is_empty() && !msgs.join("; ").is_empty() {
                         msgs.join("; ")
                     } else if e.at("errors").truthy() {
-                        dumps(e.at("errors"), None, true)
+                        dumps_indent(e.at("errors"), None, true)
                     } else {
-                        dumps(&e, None, true)
+                        dumps_indent(&e, None, true)
                     }
                 }
                 Err(_) => String::from_utf8_lossy(&r.body[..r.body.len().min(200)]).into_owned(),
@@ -175,7 +177,7 @@ impl Jira {
             ));
         }
         if r.body.iter().all(u8::is_ascii_whitespace) {
-            return Ok(Some(Json::obj()));
+            return Ok(Some(Py::obj()));
         }
         loads_bytes(&r.body)
             .map(Some)
@@ -194,13 +196,13 @@ impl Jira {
             None,
             true,
         )?;
-        let Some(r) = r.filter(Json::truthy) else {
+        let Some(r) = r.filter(Py::truthy) else {
             return Ok(None);
         };
         let f = r.at("fields");
         let parent = f.at("parent").at("key");
         Ok(Some(Issue {
-            key: r.get("key").map_or(key.to_string(), Json::py_str),
+            key: r.get("key").map_or(key.to_string(), Py::py_str),
             summary: s(f.at("summary")),
             kind: s(f.at("issuetype").at("name")),
             parent: parent.truthy().then(|| parent.py_str()),
@@ -220,12 +222,12 @@ impl Jira {
                 "no Jira project: set project under [jira] in ~/.config/devkit/epics.toml".into(),
             );
         }
-        let mut fields = Json::obj()
-            .with("project", Json::obj().with("key", self.project.as_str()))
+        let mut fields = Py::obj()
+            .with("project", Py::obj().with("key", self.project.as_str()))
             .with("summary", take(&one_line(summary), 250))
-            .with("issuetype", Json::obj().with("name", kind));
+            .with("issuetype", Py::obj().with("name", kind));
         if let Some(p) = parent {
-            fields.set("parent", Json::obj().with("key", p));
+            fields.set("parent", Py::obj().with("key", p));
         }
         if let Some(b) = body.filter(|b| !b.trim().is_empty()) {
             fields.set("description", adf(b));
@@ -233,10 +235,10 @@ impl Jira {
         let r = self.call(
             "POST",
             "/rest/api/3/issue",
-            Some(&Json::obj().with("fields", fields)),
+            Some(&Py::obj().with("fields", fields)),
             false,
         )?;
-        Ok(r.unwrap_or(Json::Null).at("key").py_str())
+        Ok(r.unwrap_or(Py::Null).at("key").py_str())
     }
 
     /// [(key, (summary, status))] of the epic's child issues, cached for this process.
@@ -247,16 +249,16 @@ impl Jira {
         let mut out: Children = Vec::new();
         let mut token: Option<String> = None;
         loop {
-            let mut q = Json::obj()
+            let mut q = Py::obj()
                 .with("jql", format!("parent = {epic} ORDER BY key ASC"))
-                .with("fields", Json::Arr(vec!["summary".into(), "status".into()]))
+                .with("fields", Py::List(vec!["summary".into(), "status".into()]))
                 .with("maxResults", 100);
             if let Some(t) = &token {
                 q.set("nextPageToken", t.as_str());
             }
             let r = self
                 .call("POST", "/rest/api/3/search/jql", Some(&q), false)?
-                .unwrap_or(Json::Null);
+                .unwrap_or(Py::Null);
             for i in r.at("issues").arr() {
                 let f = i.at("fields");
                 let k = i.at("key").py_str();
@@ -265,7 +267,7 @@ impl Jira {
             }
             let next = r.at("nextPageToken");
             token = next.truthy().then(|| next.py_str());
-            let last = r.get("isLast").is_none_or(Json::truthy);
+            let last = r.get("isLast").is_none_or(Py::truthy);
             if last || token.is_none() {
                 break;
             }
@@ -293,29 +295,29 @@ pub fn one_line(t: &str) -> String {
 }
 
 /// Plain text as an Atlassian document: one paragraph per blank-line-separated block.
-pub fn adf(t: &str) -> Json {
+pub fn adf(t: &str) -> Py {
     let re = regex::Regex::new(r"\n\s*\n").unwrap();
     let mut content = Vec::new();
     for p in re.split(t.trim()).map(str::trim).filter(|p| !p.is_empty()) {
         let mut parts = Vec::new();
         for (i, line) in splitlines(p).into_iter().enumerate() {
             if i > 0 {
-                parts.push(Json::obj().with("type", "hardBreak"));
+                parts.push(Py::obj().with("type", "hardBreak"));
             }
             if !line.is_empty() {
-                parts.push(Json::obj().with("type", "text").with("text", line));
+                parts.push(Py::obj().with("type", "text").with("text", line));
             }
         }
         content.push(
-            Json::obj()
+            Py::obj()
                 .with("type", "paragraph")
-                .with("content", Json::Arr(parts)),
+                .with("content", Py::List(parts)),
         );
     }
-    Json::obj()
+    Py::obj()
         .with("type", "doc")
         .with("version", 1)
-        .with("content", Json::Arr(content))
+        .with("content", Py::List(content))
 }
 
 // ---------- the commit rule ----------
@@ -485,7 +487,7 @@ fn gh(root: &Path, args: &[&str]) -> R<Gh> {
     c.args(args).current_dir(root);
     match run_capture(c, None, Some(Duration::from_secs(60))) {
         Ok(Some(o)) => Ok(Gh {
-            code: super::util::code_of(o.status),
+            code: crate::core::sys::code_of(o.status),
             stdout: text(&o.stdout),
             stderr: text(&o.stderr),
         }),
@@ -527,7 +529,7 @@ fn find_pr(root: &Path, epic: &str) -> R<Option<String>> {
     if r.code != 0 {
         return Err(format!("gh pr list: {}", either(&r)));
     }
-    let prs = super::pyjson::loads(if r.stdout.is_empty() { "[]" } else { &r.stdout })
+    let prs = crate::core::pyjson::loads(if r.stdout.is_empty() { "[]" } else { &r.stdout })
         .map_err(|e| format!("gh pr list: {e}"))?;
     Ok(prs.arr().first().map(|p| p.at("url").py_str()))
 }
@@ -536,7 +538,7 @@ pub fn ensure_pr(j: &Jira, root: &Path, epic: &str, summary: Option<&str>) -> R<
     let url = match find_pr(root, epic)? {
         Some(u) => u,
         None => {
-            let home = home_branch(root)?;
+            let home = home_branch(root);
             let summary = summary
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
@@ -604,8 +606,8 @@ fn push_branch(root: &Path, epic: &str) -> R<()> {
 fn holder(root: &Path, branch: &str) -> Option<PathBuf> {
     git_worktrees(root)
         .into_iter()
-        .find(|(p, b)| b.as_deref() == Some(branch) && p.is_dir())
-        .map(|(p, _)| p)
+        .find(|w| w.branch.as_deref() == Some(branch) && w.path.is_dir())
+        .map(|w| w.path)
 }
 
 // ---------- commands ----------
@@ -617,12 +619,12 @@ fn name_of(root: &Path) -> String {
 }
 
 fn need_epic_flow(root: &Path) -> R<()> {
-    if flow(root)? != "epic" {
+    if flow(root) != "epic" {
         return Err(format!(
             "{} lands on {} directly (its flow is \"main\"); kit epic is for repos whose main moves only by PR \
              (`owners` in ~/.config/devkit/epics.toml, or `flow = \"epic\"` in .devkit.toml)",
             name_of(root),
-            integration(root)?
+            integration(root)
         ));
     }
     Ok(())
@@ -637,7 +639,7 @@ fn start(
 ) -> R<i32> {
     need_epic_flow(root)?;
     let j = Jira::new()?;
-    let home = home_branch(root)?;
+    let home = home_branch(root);
     let (key, summary) = match new {
         Some(new) => {
             let key = j.create(new, "Epic", None, body)?;
@@ -728,9 +730,9 @@ fn start(
                 let e = if e.is_empty() { text(&o.stdout) } else { e };
                 return Err(format!("git worktree add {}: {}", path.display(), e.trim()));
             }
-            let log = state_dir(root, true)?.join("setup.log");
+            let log = state_dir(root, true).ok_or("no git directory")?.join("setup.log");
             spawn_self(
-                &[OsStr::new("setup-worktree"), path.as_os_str()],
+                &["setup-worktree", &path.to_string_lossy()],
                 Some(&log),
             );
             path
@@ -773,7 +775,7 @@ fn start(
 
 fn task(root: &Path, summary: &str, body: Option<&str>, kind: Option<&str>) -> R<i32> {
     need_epic_flow(root)?;
-    let Some(epic) = active_epic(root)? else {
+    let Some(epic) = active_epic(root) else {
         return Err("no active epic: `kit epic start KEY` first".into());
     };
     let j = Jira::new()?;
@@ -793,7 +795,7 @@ fn task(root: &Path, summary: &str, body: Option<&str>, kind: Option<&str>) -> R
 
 fn status(root: &Path) -> R<i32> {
     need_epic_flow(root)?;
-    let (epic, home) = (active_epic(root)?, home_branch(root)?);
+    let (epic, home) = (active_epic(root), home_branch(root));
     let Some(epic) = epic else {
         out(&format!(
             "no active epic; {}'s {home} moves only by PR. `kit epic start KEY` (or --new SUMMARY)",
@@ -830,10 +832,10 @@ fn status(root: &Path) -> R<i32> {
         ],
     )?;
     let prs = if r.code == 0 {
-        super::pyjson::loads(if r.stdout.is_empty() { "[]" } else { &r.stdout })
+        crate::core::pyjson::loads(if r.stdout.is_empty() { "[]" } else { &r.stdout })
             .map_err(|e| format!("gh pr list: {e}"))?
     } else {
-        Json::Arr(vec![])
+        Py::List(vec![])
     };
     match prs.arr().first() {
         Some(p) => out(&format!(
@@ -863,7 +865,7 @@ fn status(root: &Path) -> R<i32> {
 
 fn ready(root: &Path) -> R<i32> {
     need_epic_flow(root)?;
-    let Some(epic) = active_epic(root)? else {
+    let Some(epic) = active_epic(root) else {
         return Err("no active epic".into());
     };
     let Some(url) = find_pr(root, &epic)? else {
@@ -878,7 +880,7 @@ fn ready(root: &Path) -> R<i32> {
 }
 
 fn stop(root: &Path) -> R<i32> {
-    let epic = active_epic(root)?;
+    let epic = active_epic(root);
     let _ = git_out(root, &["config", "--unset", "devkit.mainPinned"], &[], None);
     out(&format!(
         "no active epic{}",
@@ -901,7 +903,7 @@ pub fn run(_cmd: &str, argv: &[String]) -> Outcome {
         err("kit epic: not in a git checkout");
         return Outcome::Exit(2);
     };
-    let root = match root_of(&top) {
+    let root = match root_of(&top).ok_or("not in a git checkout") {
         Ok(r) => r,
         Err(e) => {
             err(&format!("kit epic: {e}"));
@@ -965,7 +967,7 @@ pub fn run(_cmd: &str, argv: &[String]) -> Outcome {
 
 #[cfg(test)]
 mod tests {
-    use super::super::http::testserver::{json, serve};
+    use crate::core::http::testserver::{json, serve};
     use super::*;
     use std::sync::{Arc, Mutex};
 
@@ -979,43 +981,43 @@ mod tests {
         assert_eq!(one_line("  a \n b\t c "), "a b c");
         let d = adf("one\ntwo\n\n  three  \n\n\n");
         assert_eq!(
-            dumps(&d, None, false),
+            dumps_indent(&d, None, false),
             r#"{"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "one"}, {"type": "hardBreak"}, {"type": "text", "text": "two"}]}, {"type": "paragraph", "content": [{"type": "text", "text": "three"}]}]}"#
         );
     }
 
     /// A Jira with QF-1 (epic), QF-9 (child of QF-50) and whatever gets created.
-    type Issues = Arc<Mutex<Vec<(String, Json)>>>;
+    type Issues = Arc<Mutex<Vec<(String, Py)>>>;
 
     fn fake() -> (Jira, Issues) {
         let issues: Issues = Arc::new(Mutex::new(vec![
             (
                 "QF-1".into(),
-                Json::obj()
+                Py::obj()
                     .with("summary", "Big")
                     .with("type", "Epic")
-                    .with("parent", Json::Null),
+                    .with("parent", Py::Null),
             ),
             (
                 "QF-9".into(),
-                Json::obj()
+                Py::obj()
                     .with("summary", "Other")
                     .with("type", "Task")
                     .with("parent", "QF-50"),
             ),
         ]));
         let st = issues.clone();
-        let fields = |i: &Json| {
-            Json::obj()
+        let fields = |i: &Py| {
+            Py::obj()
                 .with("summary", i.at("summary").clone())
-                .with("issuetype", Json::obj().with("name", i.at("type").clone()))
-                .with("status", Json::obj().with("name", "To Do"))
+                .with("issuetype", Py::obj().with("name", i.at("type").clone()))
+                .with("status", Py::obj().with("name", "To Do"))
                 .with(
                     "parent",
                     if i.at("parent").truthy() {
-                        Json::obj().with("key", i.at("parent").clone())
+                        Py::obj().with("key", i.at("parent").clone())
                     } else {
-                        Json::Null
+                        Py::Null
                     },
                 )
         };
@@ -1025,7 +1027,7 @@ mod tests {
                 Some(format!("Basic {}", base64(b"me@x:tok")).as_str())
             );
             let mut st = st.lock().unwrap();
-            let body = loads_bytes(&r.body).unwrap_or(Json::Null);
+            let body = loads_bytes(&r.body).unwrap_or(Py::Null);
             if r.method == "GET" {
                 let key = r
                     .path
@@ -1037,8 +1039,8 @@ mod tests {
                 return match st.iter().find(|(k, _)| *k == key) {
                     Some((k, i)) => json(
                         200,
-                        &dumps(
-                            &Json::obj()
+                        &dumps_indent(
+                            &Py::obj()
                                 .with("key", k.as_str())
                                 .with("fields", fields(i)),
                             None,
@@ -1057,7 +1059,7 @@ mod tests {
                 );
                 st.push((
                     key.clone(),
-                    Json::obj()
+                    Py::obj()
                         .with("summary", f.at("summary").clone())
                         .with("type", f.at("issuetype").at("name").clone())
                         .with("parent", f.at("parent").at("key").clone()),
@@ -1071,21 +1073,21 @@ mod tests {
                 .nth(2)
                 .unwrap()
                 .to_string();
-            let issues: Vec<Json> = st
+            let issues: Vec<Py> = st
                 .iter()
-                .filter(|(_, i)| i.at("parent").str() == Some(&parent))
+                .filter(|(_, i)| i.at("parent").as_str() == Some(&parent))
                 .map(|(k, i)| {
-                    Json::obj()
+                    Py::obj()
                         .with("key", k.as_str())
                         .with("fields", fields(i))
                 })
                 .collect();
             json(
                 200,
-                &dumps(
-                    &Json::obj()
+                &dumps_indent(
+                    &Py::obj()
                         .with("isLast", true)
-                        .with("issues", Json::Arr(issues)),
+                        .with("issues", Py::List(issues)),
                     None,
                     false,
                 ),
@@ -1115,7 +1117,7 @@ mod tests {
             .create("Do a thing", "Task", Some("QF-1"), Some("why\n\nmore"))
             .unwrap();
         assert_eq!(k, "QF-100");
-        assert_eq!(issues.lock().unwrap()[2].1.at("parent").str(), Some("QF-1"));
+        assert_eq!(issues.lock().unwrap()[2].1.at("parent").as_str(), Some("QF-1"));
         assert_eq!(
             j.children("QF-1")
                 .unwrap()

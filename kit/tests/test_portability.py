@@ -1,54 +1,13 @@
-"""Behaviour that differs between macOS and Linux is chosen by platform, never assumed."""
+"""install.sh on macOS and Linux: the binary under test (KIT_BIN) installed, hooks wired, tools linked."""
 import json
 import os
 import subprocess
-import sys
 import unittest
-from pathlib import Path
 
-from kittest import KIT, REPO, KitCase, load_kit
-
-
-class NotifyTest(KitCase):
-    def test_macos_uses_osascript(self):
-        kit = load_kit()
-        os.environ.pop("KIT_NO_NOTIFY")
-        cmd = kit.notify_cmd("t", 'say "hi"', system="Darwin", which=lambda _: None)
-        self.assertEqual(cmd[0], "osascript")
-        self.assertNotIn('"hi"', cmd[2])  # quotes can't break out of the AppleScript string
-
-    def test_linux_uses_notify_send_when_present(self):
-        kit = load_kit()
-        os.environ.pop("KIT_NO_NOTIFY")
-        cmd = kit.notify_cmd("t", "m", system="Linux", which=lambda n: "/usr/bin/" + n)
-        self.assertEqual(cmd, ["notify-send", "t", "m"])
-
-    def test_linux_without_notify_send_is_silent(self):
-        kit = load_kit()
-        os.environ.pop("KIT_NO_NOTIFY")
-        self.assertIsNone(kit.notify_cmd("t", "m", system="Linux", which=lambda _: None))
-
-    def test_disabled_by_env(self):
-        kit = load_kit()
-        self.assertIsNone(kit.notify_cmd("t", "m", system="Darwin", which=lambda _: None))
-
-
-class PythonVersionTest(unittest.TestCase):
-    def test_guard_runs_before_tomllib_import(self):
-        src = KIT.read_text()
-        guard = src.index("sys.version_info < (3, 11)")
-        self.assertLess(guard, src.index("import tomllib"))
+from kittest import REPO, KitCase
 
 
 class InstallTest(KitCase):
-    def setUp(self):
-        super().setUp()
-        # install.sh runs the kit binary under test (KIT_BIN), else the Python kit: never a cargo build
-        # here (with the test's empty HOME, rustup would download a toolchain first).
-        if not os.environ.get("KIT_BIN"):
-            self._saved.setdefault("KIT_INSTALL_PYTHON", os.environ.get("KIT_INSTALL_PYTHON"))
-            os.environ["KIT_INSTALL_PYTHON"] = "1"
-
     def install(self):
         claude = self.home / ".claude"
         claude.mkdir()
@@ -72,9 +31,8 @@ class InstallTest(KitCase):
                         ("PostToolUse", "hook post-tool"),
                         ("SessionStart", "hook context"), ("UserPromptSubmit", "hook prompt"),
                         ("SessionEnd", "hook session-end"), ("PreToolUse", "hook guard")]:
-            # kit's: the Python kit's `'<python>' '<REPO>/bin/kit' hook X`, or the Rust kit's
-            # `'<HOME>/.local/libexec/kit/kit' hook X` (install.sh with a kit binary)
-            mine = [c for c in cmds[ev] if str(REPO) in c or str(self.home / ".local/libexec/kit/kit") in c]
+            # kit's: `'<HOME>/.local/libexec/kit/kit' hook X` (install.sh installs the binary there)
+            mine = [c for c in cmds[ev] if str(self.home / ".local/libexec/kit/kit") in c]
             self.assertEqual(len(mine), 1, f"{ev}: {cmds[ev]}")
             self.assertIn(sub, mine[0])
         self.assertFalse(any("worktree-create.sh" in c for c in cmds["WorktreeCreate"]))
@@ -110,7 +68,7 @@ class InstallTest(KitCase):
         self.assertEqual(s2["statusLine"]["command"], "my-line")
         self.assertEqual(json.dumps(s2["hooks"], sort_keys=True), json.dumps(s["hooks"], sort_keys=True))
 
-    def test_wrapper_runs_kit_with_a_new_enough_python(self):
+    def test_wrapper_runs_the_installed_binary(self):
         self.install()
         wrapper = self.home / ".local/bin/kit"
         self.assertFalse(wrapper.is_symlink())

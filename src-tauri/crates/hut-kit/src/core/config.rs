@@ -367,6 +367,15 @@ pub fn load_toml(path: &Path) -> Result<Option<Py>, String> {
     parse_toml(&text).map(Some).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// The checkout's .devkit.toml as a [`Py`] object (`kit.load` as a dict), None without one.
+pub fn load_manifest(top: &Path) -> Result<Option<Py>, String> {
+    let m = top.join(MANIFEST);
+    if !m.is_file() {
+        return Ok(None);
+    }
+    load_toml(&m)
+}
+
 /// ~/.config/devkit/<name> as a [`Py`] object; `{}` when missing or broken (`user_config`;
 /// [`super::state::user_config`] is the same file as a `toml::Table`).
 pub fn user_toml(name: &str) -> Py {

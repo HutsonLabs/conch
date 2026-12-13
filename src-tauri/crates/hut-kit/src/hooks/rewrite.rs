@@ -175,11 +175,18 @@ mod tests {
         assert_eq!(strip("cd \"$PWD\" && git log -1").as_deref(), Some("git log -1"));
         assert_eq!(strip("cd ${PWD}; git log -1").as_deref(), Some("git log -1"));
         assert_eq!(strip("cd sub/.. && git log -1").as_deref(), Some("git log -1"));
-        // `cd ~/<name>` with HOME the parent: py::expanduser reads $HOME, covered by the paths tests.
-        let home = py::home().unwrap();
-        if let Some(rel) = cwd.strip_prefix(&format!("{}/", home.trim_end_matches('/'))) {
-            assert_eq!(strip(&format!("cd ~/{rel} && git log -1")).as_deref(), Some("git log -1"));
+        // `cd ~/<name>`, HOME the cwd's parent (the env lock is held: no other test reads HOME now)
+        let (parent, name) = cwd.rsplit_once('/').unwrap();
+        let saved = std::env::var_os("HOME");
+        std::env::set_var("HOME", parent);
+        let got = strip(&format!("cd ~/{name} && git log -1"));
+        let other = strip(&format!("cd ~/{name}x && git log -1"));
+        match saved {
+            Some(h) => std::env::set_var("HOME", h),
+            None => std::env::remove_var("HOME"),
         }
+        assert_eq!(got.as_deref(), Some("git log -1"));
+        assert_eq!(other, None);
     }
 
     #[test]

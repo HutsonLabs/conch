@@ -1,19 +1,18 @@
-"""kit run (bin/run.py): a command ends when its work does: exit, --done/--fail/--ready, idle, timeout."""
+"""kit run (the binary): a command ends when its work does: exit, --done/--fail/--ready, idle, timeout."""
 import os
 import shutil
 import signal
 import subprocess
-import sys
 import time
 import unittest
 
-from kittest import REPO, KitCase
+from kittest import KIT_ARGV, KitCase
 
 
 class RunTest(KitCase):
     def run_kit(self, *args, timeout=30):
         start = time.time()
-        r = subprocess.run([sys.executable, str(REPO / "bin" / "run.py"), "run", *args], cwd=self.root,
+        r = subprocess.run([*KIT_ARGV, "run", *args], cwd=self.root,
                            capture_output=True, text=True, timeout=timeout)
         return r, time.time() - start
 
@@ -98,13 +97,6 @@ class RunTest(KitCase):
         self.assertIn("no output for 1s", self.status(r))
         self.assertLess(took, 5)
 
-    def test_cputime_formats(self):
-        sys.path.insert(0, str(REPO / "bin"))
-        from run import parse_cputime
-        self.assertEqual(parse_cputime("00:01:02"), 62)
-        self.assertEqual(parse_cputime("1-00:00:01"), 86401)
-        self.assertAlmostEqual(parse_cputime("2:03.50"), 123.5)
-
     def test_ready_leaves_the_server_running(self):
         r, took = self.run_kit("--ready", "listening", "--", "echo listening; sleep 300")
         self.assertEqual(r.returncode, 0)
@@ -115,7 +107,7 @@ class RunTest(KitCase):
 
     def test_sigterm_stops_the_group(self):
         pidfile = self.root / "p.pid"
-        p = subprocess.Popen([sys.executable, str(REPO / "bin" / "run.py"), "run", "--",
+        p = subprocess.Popen([*KIT_ARGV, "run", "--",
                               f"echo $$ > {pidfile}; sleep 300"], cwd=self.root, stdout=subprocess.PIPE, text=True)
         deadline = time.time() + 10
         while not (pidfile.is_file() and pidfile.read_text().strip()) and time.time() < deadline:
