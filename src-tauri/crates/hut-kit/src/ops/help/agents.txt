@@ -1,0 +1,16 @@
+kit agents audit: where a repo's Claude Code agents spend their time, from the transcripts.
+
+  kit agents audit [REPO] [--session ID] [--since DATE] [--until DATE] [--json]
+
+Reads ~/.claude/projects/<REPO path, every non-alphanumeric char as '-'>/**/*.jsonl (plus the
+dirs of sessions started in REPO/.worktrees/* or .claude/worktrees/*), main sessions and their
+subagent transcripts (<session>/subagents/**/agent-*.jsonl). Reports agents, wall hours, median
+tool calls per agent, Bash count and time by category, reruns of each check per agent, guard
+refusals ("Refusing to run"), merge conflicts and their files, polling hours, agents that died on
+an API error, and the share of agents with no final result.
+
+It exists to measure a process change before and after, so the categories below are stable: a
+change to CATEGORIES (or to what counts as a check, a poll or a final result) bumps
+CATEGORIES_VERSION, which every --json report carries.
+
+DATE is YYYY-MM-DD or an ISO timestamp (UTC); a transcript counts when it starts in the range.

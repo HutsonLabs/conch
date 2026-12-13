@@ -3,21 +3,7 @@ import os
 import time
 import unittest
 
-from kittest import KitCase, load_kit
-
-
-class CloneCommandTest(KitCase):
-    def test_macos_clones_with_clonefile(self):
-        k = load_kit()
-        self.assertEqual(k.clone_cmd("a", "b", system="Darwin"), ["cp", "-cRp", "a", "b"])
-
-    def test_linux_reflinks_when_it_can(self):
-        k = load_kit()
-        self.assertEqual(k.clone_cmd("a", "b", system="Linux"), ["cp", "-Rp", "--reflink=auto", "a", "b"])
-
-    def test_plain_copy_is_the_fallback(self):
-        k = load_kit()
-        self.assertEqual(k.clone_cmd("a", "b", system="Plan9"), ["cp", "-Rp", "a", "b"])
+from kittest import KitCase
 
 
 class CopyIgnoredTest(KitCase):

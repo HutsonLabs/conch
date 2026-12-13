@@ -1,0 +1,62 @@
+kit: one source for every value, everything else derived, main verified after it lands.
+
+Every repo in ~/code describes itself in <repo>/.devkit.toml (see ../README.md):
+  [[value]]   a value with one source; each pin elsewhere is rewritten from it
+  [[copy]]    a file copied verbatim from another
+  [[splice]]  a region of one file copied between two markers in another
+  [[derive]]  a command that regenerates files (gitignored) from inputs
+  [[check]]   a slow check (tests, lint) run in the background after main moves
+  [[merge]]   how the kit-regen merge driver regenerates a committed generated file
+  [land]      kit land's gate, enqueue command and deferral ledger
+
+Nothing slow runs while you work. Pins, copies and splices are rewritten as soon as a
+file is edited (PostToolUse hook, async), and derive steps rerun when their inputs change.
+Checks run only on main, after work lands, in the background, and only those whose
+inputs changed since they last passed. A red main is announced (notification + context
+in the next prompt) so it is fixed forward, never gated up front.
+
+  kit sync [--check] [--derive-only] [DIR]   bring DIR's checkout in line (or report drift)
+  kit verify [DIR]                           run checks on main now, in the foreground
+  kit status [--json] [--all] [PATH...]      per repo: main's verify (red/green/running), integration branch,
+                                             jj, worktrees with land target and pending count, trace URL
+  kit list [--json]                          every worktree: changes, ahead/behind main, merged, agent
+  kit merge [-m MSG] [--[no-]squash] [--keep] [--onto BOOKMARK] [BRANCH]   land a worktree's branch in local
+                                             main (a jj workspace: on --onto / its land-target bookmark)
+  kit main [BRANCH | --unset]                show the integration branch; pin it for this clone
+  kit prune [--min-age 1d] [--dry-run]       remove merged, clean, idle agent worktrees
+  kit copy-ignored [--from DIR] [DIR]        clone gitignored caches (.worktreeinclude) into a worktree
+  kit reap [--disk] [--now] [--dry-run]      free disk: idle build dirs, merged worktrees, runner/temp/Docker
+  kit port [BRANCH]                          a stable port (10000-19999) for a branch
+  kit statusline                             Claude Code status line (JSON on stdin)
+  kit trace [serve|service|status|url|watch|wait|comments|claim|done|note] ...  pin comments on a repo's pages
+  kit ci [--runs N] [--branch B] [--repo R]  where GitHub Actions time goes, with fixes
+  kit secret get|set|list|rm|import|run ...  secrets in the OS keychain, never in files or output
+  kit spaces issues|issue|milestone|release-check|latest|runs|api ...  Spaces API, token from kit secret
+  kit sign unlock|identity KIND|status|path   the shared Apple signing keychain, unlocked from kit secret
+  kit hosts | kit host NAME | kit ssh NAME [CMD]   named machines (~/.config/devkit/hosts.toml)
+  kit release [--dry-run]                    cut a release: run it, wait for Spaces + :latest, deploy devices
+  kit deploy [TARGET...]                     install a build on a device or remote Mac ([[device]])
+  kit brew status|sync [CASK...] [--expect V] [--wait S] [--if-tapped] [--dry-run]
+                                             keep the hutsonlabs/tap casks (Spaces, mirrored to GitHub) at each app's live release
+  kit issues land --milestone M [--max-land N] [--json] [--dry-run]   pack a milestone for /land-issues
+  kit agents audit [REPO] [--session ID] [--since DATE] [--json]   agents' time, reruns, refusals
+  kit tidy [--land] [--dry-run] [--local]    land/prune worktrees, sync main with origin, drop merged remote branches
+  kit push                                   push the integration branch to origin, from any worktree
+  kit epic start KEY|--new SUMMARY | task SUMMARY | status | ready | stop   a Jira epic's branch and draft PR,
+                                             for repos whose main moves only by PR
+  kit land N --summary TEXT [--deferred F]   gate, merge, gate, verify, defer, close the Spaces issue
+  kit merge-driver install|union-sorted|regen|finish   git merge drivers kit-union-sorted, kit-regen
+  kit jj adopt [PATH...|--all] [--dry-run] [--json] | status   colocate jj (Jujutsu) in a repo: new agent
+                                             worktrees become jj workspaces, landed through jj
+  kit run [--timeout 20m] [--idle 5m] [--done RE] [--fail RE] [--ready RE] -- CMD   run a script so it ends when its work does
+  kit install [--profile generic|ops]        wire kit in (hooks, wrapper, skills...; ops, the default, adds
+                                             HutsonLabs setup); recorded in ~/.config/devkit/installed.json
+  kit uninstall [--profile generic|ops|all]  undo what installed.json records, where still kit's
+  kit hook <name>                            Claude Code hooks; JSON on stdin:
+      worktree-create, worktree-remove, stop, subagent-stop, post-tool, context, prompt, session-end, guard
+
+Also on PATH after install.sh: repo-standard (audit/adopt the repo standard; also kit repo-standard),
+spaces-migrate (also kit spaces-migrate), spacer-runner (CI on Spaces).
+
+One binary (src-tauri/crates/hut-kit); runs on macOS and Linux with git 2.38+ (jj optional);
+only a kit trace `[trace] routes` module needs Bun.

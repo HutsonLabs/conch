@@ -1,15 +1,17 @@
 //! `kit tidy`, `kit push`: land and clear finished work, keep main and origin in step.
 //!
 //! Python: kit/bin/tidy.py (`push`, `Tidy`, `sync_main`, `fast_forward`, `relation`,
-//! `push_tags`, `fetch_target`, `net`). The epic flow (bin/epic.py's PR gate) still runs in the
-//! Python kit, as do argparse's own messages (help, usage errors).
+//! `push_tags`, `fetch_target`, `net`, `epic_gate`, `open_pr`). In the epic flow (main moves
+//! only by pull request) the integration branch is the active epic's: it is pushed once each of
+//! its commits names a Jira child issue of the epic, and its draft PR opened; main (the home
+//! branch) only fast-forwards from origin, and merged means in origin's main.
 
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::core::integration::{integration, is_epic_flow, is_epic_key};
+use crate::core::integration::{active_epic, home_branch, integration, is_epic_flow, is_epic_key};
 use crate::core::jj;
 use crate::core::kit::after_main_moved;
 use crate::core::procs::{own_line, process_table};
@@ -122,9 +124,50 @@ fn fast_forward(root: &Path, target: &str, to: &str, dry_run: bool) -> Result<()
     Ok(())
 }
 
+/// The epic flow's push gate: the active epic, whose branch is pushed only once every commit on it
+/// that origin's main (`home`) lacks names a Jira child issue of the epic.
+#[derive(Debug, Clone)]
+struct EpicGate {
+    epic: String,
+    home: String,
+}
+
+impl EpicGate {
+    /// Why not to push (None: push).
+    fn check(&self, root: &Path, remote: &str) -> Option<String> {
+        let base = format!("refs/remotes/{remote}/{}", self.home);
+        let j = match crate::ops::epic::Jira::new() {
+            Ok(j) => j,
+            Err(e) => return Some(e),
+        };
+        crate::ops::epic::check_branch(&j, root, &self.epic, &base).err()
+    }
+}
+
+/// Epic flow: (no_push, before_push) for sync_main on the integration branch. With no active epic,
+/// the integration branch is main itself, which moves only by PR: never pushed.
+fn epic_gate(root: &Path) -> (bool, Option<EpicGate>) {
+    if !is_epic_flow(root) {
+        return (false, None);
+    }
+    match active_epic(root) {
+        None => (true, None),
+        Some(epic) => (false, Some(EpicGate { epic, home: home_branch(root) })),
+    }
+}
+
+/// Epic flow, after the epic branch is pushed: its PR (opened as a draft if missing), or an error line.
+fn open_pr(root: &Path) -> String {
+    let Some(epic) = active_epic(root) else { return "no PR: no active epic".into() };
+    let r = crate::ops::epic::Jira::new().and_then(|j| crate::ops::epic::ensure_pr(&j, root, &epic, None));
+    r.unwrap_or_else(|e| format!("no PR: {e}"))
+}
+
 /// Bring local `target` and `remote/target` together from the last fetch: fast-forward local, or
 /// push, never force. (state, line): same, behind, pushed, stuck, diverged or error.
-fn sync_main(root: &Path, target: &str, remote: &str, dry_run: bool, no_push: bool) -> (&'static str, String) {
+/// `no_push`: target reaches remote only by pull request (the epic flow's main), so being ahead is
+/// stuck. `gate`: the epic's commit rule, checked before any push.
+fn sync_main(root: &Path, target: &str, remote: &str, dry_run: bool, no_push: bool, gate: Option<&EpicGate>) -> (&'static str, String) {
     let local = format!("refs/heads/{target}");
     let theirs = format!("refs/remotes/{remote}/{target}");
     let Some(sha) = rev(root, &local) else { return ("error", format!("no local branch {target}")) };
@@ -145,6 +188,9 @@ fn sync_main(root: &Path, target: &str, remote: &str, dry_run: bool, no_push: bo
                 return ("stuck", format!(
                     "{target} has {n} commit(s) {remote} lacks, and here it moves only by pull request, so kit doesn't push it. Put that work on an epic (`kit epic start KEY`, then cherry-pick it there) and reset {target} to {remote}/{target}"
                 ));
+            }
+            if let Some(why) = gate.and_then(|g| g.check(root, remote)) {
+                return ("stuck", format!("{target} not pushed: {why}"));
             }
             if dry_run {
                 return ("pushed", format!("would push {target} {} → {remote}", short(Some(&sha))));
@@ -217,11 +263,26 @@ fn push(top: &Path, remote: &str, tags: bool, dry_run: bool) -> i32 {
         eprintln!("kit push: no remote {}", crate::core::pyrepr(remote));
         return 2;
     }
+    let (no_push, gate) = epic_gate(&root);
+    if no_push {
+        eprintln!(
+            "kit push: {}'s {target} moves only by pull request, and no epic is active: `kit epic start KEY` (or --new SUMMARY), land the work there, then kit push",
+            repo::name_of(&root)
+        );
+        return 2;
+    }
+    if let Some(g) = &gate {
+        // The epic's commits are judged against origin's main, so fetch that too.
+        if let Err(e) = fetch_target(&root, &g.home, remote) {
+            eprintln!("kit push: {e}");
+            return 1;
+        }
+    }
     if let Err(e) = fetch_target(&root, &target, remote) {
         eprintln!("kit push: {e}");
         return 1;
     }
-    let (state, mut line) = sync_main(&root, &target, remote, dry_run, false);
+    let (state, mut line) = sync_main(&root, &target, remote, dry_run, false, gate.as_ref());
     if matches!(state, "error" | "stuck" | "diverged") {
         eprintln!("kit push: {line}");
         return 1;
@@ -232,6 +293,9 @@ fn push(top: &Path, remote: &str, tags: bool, dry_run: bool) -> i32 {
         after_main_moved(&root);
     }
     println!("{line}");
+    if gate.is_some() && !dry_run && matches!(state, "pushed" | "same") {
+        println!("PR: {}", open_pr(&root));
+    }
     if tags {
         let (ok, msg) = push_tags(&root, &target, remote, dry_run);
         if ok {
@@ -256,6 +320,12 @@ struct Tidy {
     min_age: f64,
     here: PathBuf,
     theirs: String,
+    /// The epic flow: work lands on the epic (target); main (home) only fast-forwards from origin.
+    epic_flow: bool,
+    home: String,
+    home_theirs: String,
+    no_push: bool,
+    gate: Option<EpicGate>,
     removed_wt: Vec<String>,
     removed_br: Vec<String>,
     removed_remote: Vec<String>,
@@ -278,8 +348,15 @@ impl Tidy {
     fn new(top: &Path, remote: &str, dry: bool, land: bool, local: bool, min_age: f64) -> Tidy {
         let root = root_of(top).unwrap_or_else(|| top.to_path_buf());
         let target = integration(&root);
+        let home = home_branch(&root);
+        let (no_push, gate) = epic_gate(&root);
         Tidy {
             theirs: format!("refs/remotes/{remote}/{target}"),
+            epic_flow: is_epic_flow(&root),
+            home_theirs: format!("refs/remotes/{remote}/{home}"),
+            home,
+            no_push,
+            gate,
             root,
             target,
             remote: remote.to_string(),
@@ -381,11 +458,21 @@ impl Tidy {
     }
 
     fn sync(&mut self) -> &'static str {
-        let (state, line) = sync_main(&self.root, &self.target, &self.remote, self.dry, false);
+        let (state, line) = sync_main(&self.root, &self.target, &self.remote, self.dry, self.no_push, self.gate.as_ref());
         self.would_push = state == "pushed";
         say(&self.target, &line);
         if matches!(state, "error" | "stuck" | "diverged") {
             self.attention = true;
+        }
+        if state == "pushed" && self.gate.is_some() && !self.dry {
+            say("PR", &open_pr(&self.root));
+        }
+        if self.home != self.target && rev(&self.root, &format!("refs/heads/{}", self.home)).is_some() {
+            let (h, line) = sync_main(&self.root, &self.home, &self.remote, self.dry, true, None);
+            say(&self.home, &line);
+            if matches!(h, "error" | "stuck" | "diverged") {
+                self.attention = true;
+            }
         }
         state
     }
@@ -427,7 +514,22 @@ impl Tidy {
                 left.push(format!("{name} (dirty, untouched)"));
                 continue;
             }
-            let reason = self.merged(&format!("refs/heads/{branch}"), &target);
+            let reason = if self.epic_flow && is_epic_key(&branch) {
+                // Another epic's worktree: gone only once origin's main has it, never landed here.
+                let reason = if rev(&root, &self.home_theirs).is_some() {
+                    self.merged(&format!("refs/heads/{branch}"), &self.home_theirs)
+                } else {
+                    None
+                };
+                if reason.is_none() {
+                    self.unmerged.push(name.clone());
+                    left.push(format!("{name} (epic, not in {}/{})", self.remote, self.home));
+                    continue;
+                }
+                reason
+            } else {
+                self.merged(&format!("refs/heads/{branch}"), &target)
+            };
             let busy = self.why_busy(&path, Some(&branch), &marks, true);
             if let Some(reason) = reason {
                 if let Some(b) = busy {
@@ -615,7 +717,15 @@ impl Tidy {
     fn remote_branches(&mut self) {
         let root = self.root.clone();
         let remote = self.remote.clone();
-        let theirs = if self.dry && self.would_push { format!("refs/heads/{}", self.target) } else { self.theirs.clone() };
+        let theirs = if self.home != self.target {
+            // Epic flow: merged means in origin's main, which only PRs move.
+            self.home_theirs.clone()
+        } else if self.dry && self.would_push {
+            // Judge against what origin would hold after the push.
+            format!("refs/heads/{}", self.target)
+        } else {
+            self.theirs.clone()
+        };
         let head = git(&root, &["symbolic-ref", "-q", &format!("refs/remotes/{remote}/HEAD")]).unwrap_or_default();
         let head = head.strip_prefix(&format!("refs/remotes/{remote}/")).unwrap_or(&head).to_string();
         let mut doomed: Vec<(String, String, &'static str)> = Vec::new();
@@ -627,7 +737,7 @@ impl Tidy {
             f.resize(4, "");
             let (r, sha, date, symref) = (f[0], f[1], f[2], f[3]);
             let name = r.strip_prefix(&format!("refs/remotes/{remote}/")).unwrap_or(r);
-            if !symref.is_empty() || name == "HEAD" || name == self.target || name == head || protected(name) {
+            if !symref.is_empty() || name == "HEAD" || name == self.target || name == self.home || name == head || protected(name) {
                 continue;
             }
             match self.merged(r, &theirs) {
@@ -709,13 +819,16 @@ impl Tidy {
         self.branches();
         let moved = rev(&self.root, &format!("refs/heads/{}", self.target)) != start;
         if !self.landed.is_empty() && can_push && !self.dry {
-            let (state, line) = sync_main(&self.root, &self.target, &self.remote, false, false);
+            let (state, line) = sync_main(&self.root, &self.target, &self.remote, false, self.no_push, self.gate.as_ref());
             say(&self.target, &line);
             if state != "same" && state != "pushed" {
                 self.attention = true;
+            } else if state == "pushed" && self.gate.is_some() {
+                say("PR", &open_pr(&self.root));
             }
         }
-        if remote_ok && rev(&self.root, &self.theirs).is_some() {
+        let judge = if self.home != self.target { &self.home_theirs } else { &self.theirs };
+        if remote_ok && rev(&self.root, judge).is_some() {
             self.remote_branches();
         } else if fetched {
             say(&self.remote, &format!("skipped ({} is not in step with {})", self.target, self.remote));
@@ -780,7 +893,7 @@ fn run_merge_captured(root: &Path, opts: &MergeOpts) -> (i32, String) {
             Ok(())
         }
     }
-    let code = merge(root, opts, &mut Shared(&buf), &mut Shared(&buf)).unwrap_or(1);
+    let code = merge(root, opts, &mut Shared(&buf), &mut Shared(&buf));
     let text = String::from_utf8_lossy(&buf.borrow()).into_owned();
     (code, text)
 }
@@ -789,7 +902,7 @@ fn first_line(text: &str) -> Option<String> {
     text.trim().lines().find(|l| !l.trim().is_empty()).map(str::to_string)
 }
 
-/// The flags each command takes; None for anything argparse would answer itself.
+/// The flags each command takes.
 #[derive(Debug, Default, PartialEq)]
 struct Flags {
     remote: String,
@@ -798,49 +911,81 @@ struct Flags {
     land: bool,
     local: bool,
     min_age: String,
+    help: bool,
 }
 
-fn parse(cmd: &str, args: &[String]) -> Option<Flags> {
+/// `kit push`'s and `kit tidy`'s usage lines.
+fn usage(cmd: &str) -> String {
+    if cmd == "push" {
+        "usage: kit push [-h] [--remote REMOTE] [--tags] [--dry-run]".into()
+    } else {
+        "usage: kit tidy [-h] [--remote REMOTE] [--dry-run] [--land] [--local] [--min-age MIN_AGE]".into()
+    }
+}
+
+/// `kit push -h` / `kit tidy -h`.
+fn help(cmd: &str) -> String {
+    let opts = if cmd == "push" {
+        "  --tags           also push tags on main that the remote lacks\n  --dry-run"
+    } else {
+        "  --dry-run          show what it would do; change nothing\n  --land             land clean unmerged worktrees (kit merge) first\n  --local            don't fetch, push or touch the remote\n  --min-age MIN_AGE  keep merged worktrees younger than this (30m, 2h, 1d)"
+    };
+    format!(
+        "{}\n\nkit tidy, kit push: land and clear finished work, keep main and origin in step, from any checkout.\n\noptions:\n  -h, --help         show this help message and exit\n  --remote REMOTE\n{opts}",
+        usage(cmd)
+    )
+}
+
+/// The flags, or argparse's complaint (`kit X: error: ...`, exit 2).
+fn parse(cmd: &str, args: &[String]) -> Result<Flags, String> {
     let mut f = Flags { remote: "origin".into(), min_age: "0".into(), ..Default::default() };
     let mut i = 0;
+    let mut unknown: Vec<&str> = Vec::new();
     while i < args.len() {
         let a = args[i].as_str();
         let (flag, inline) = match a.split_once('=') {
             Some((k, v)) if k.starts_with("--") => (k, Some(v.to_string())),
             _ => (a, None),
         };
-        let value = |i: &mut usize| -> Option<String> {
+        let value = |i: &mut usize| -> Result<String, String> {
             if let Some(v) = &inline {
-                return Some(v.clone());
+                return Ok(v.clone());
             }
-            let v = args.get(*i + 1).filter(|v| !v.starts_with('-'))?.clone();
+            let v = args.get(*i + 1).filter(|v| !v.starts_with('-')).ok_or_else(|| format!("argument {flag}: expected one argument"))?.clone();
             *i += 1;
-            Some(v)
+            Ok(v)
         };
         match (cmd, flag) {
+            (_, "-h" | "--help") => f.help = true,
             (_, "--remote") => f.remote = value(&mut i)?,
             (_, "--dry-run") if inline.is_none() => f.dry_run = true,
             ("push", "--tags") if inline.is_none() => f.tags = true,
             ("tidy", "--land") if inline.is_none() => f.land = true,
             ("tidy", "--local") if inline.is_none() => f.local = true,
             ("tidy", "--min-age") => f.min_age = value(&mut i)?,
-            _ => return None,
+            _ => unknown.push(a),
         }
         i += 1;
     }
-    Some(f)
+    if !unknown.is_empty() && !f.help {
+        return Err(format!("unrecognized arguments: {}", unknown.join(" ")));
+    }
+    Ok(f)
 }
 
 pub fn run(cmd: &str, args: &[String]) -> Outcome {
-    let Some(flags) = parse(cmd, args) else { return Outcome::Unported };
+    let flags = match parse(cmd, args) {
+        Ok(f) if f.help => {
+            println!("{}", help(cmd));
+            return Outcome::Exit(0);
+        }
+        Ok(f) => f,
+        Err(e) => return crate::help::usage_error(&format!("kit {cmd}"), &usage(cmd), &e),
+    };
     let Some(top) = toplevel_here() else {
         eprintln!("kit: not in a git checkout");
         return Outcome::Exit(2);
     };
-    let root = root_of(&top).unwrap_or_else(|| top.clone());
-    if is_epic_flow(&root) {
-        return Outcome::Unported; // the epic gate and PR are bin/epic.py's
-    }
     if cmd == "push" {
         return Outcome::Exit(push(&top, &flags.remote, flags.tags, flags.dry_run));
     }
@@ -873,9 +1018,10 @@ mod tests {
         let v = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         assert_eq!(parse("tidy", &v(&["--land", "--min-age", "1d"])).unwrap().min_age, "1d");
         assert_eq!(parse("push", &v(&["--remote=up", "--tags"])).unwrap().remote, "up");
-        assert!(parse("push", &v(&["--land"])).is_none());
-        assert!(parse("tidy", &v(&["--tags"])).is_none());
-        assert!(parse("tidy", &v(&["-h"])).is_none());
-        assert!(parse("tidy", &v(&["--min-age"])).is_none());
+        assert_eq!(parse("push", &v(&["--land"])).unwrap_err(), "unrecognized arguments: --land");
+        assert!(parse("tidy", &v(&["--tags"])).is_err());
+        assert!(parse("tidy", &v(&["-h"])).unwrap().help);
+        assert_eq!(parse("tidy", &v(&["--min-age"])).unwrap_err(), "argument --min-age: expected one argument");
+        assert!(help("tidy").starts_with("usage: kit tidy"));
     }
 }

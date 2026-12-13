@@ -2,8 +2,7 @@
 //! each agent worktree with its land target and pending count, and the trace URL.
 //!
 //! Python: kit/bin/kit `status_main`, `repo_status`, `print_status`, `trace_url`,
-//! `tailscale_ip`. `--all` needs kit reap's list of repos (bin/hygiene.py), so it still runs in
-//! the Python kit.
+//! `tailscale_ip`. `--all` adds kit reap's list of repos (install/reap.rs's `Reaper::repos`).
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -168,10 +167,12 @@ pub fn run(_cmd: &str, rest: &[String]) -> Outcome {
         eprintln!("kit status: unknown option {bad} (kit status [--json] [--all] [PATH...])");
         return Outcome::Exit(2);
     }
-    if rest.iter().any(|a| a == "--all") {
-        return Outcome::Unported; // kit reap's repo list is bin/hygiene.py's
-    }
     let mut paths: Vec<String> = rest.iter().filter(|a| !a.starts_with('-')).cloned().collect();
+    if rest.iter().any(|a| a == "--all") {
+        // Every repo kit knows: kit reap's (hygiene.toml's roots and those a session opened).
+        let all = crate::install::reap::Reaper::new(true).repos();
+        paths.extend(all.iter().map(|p| p.to_string_lossy().into_owned()));
+    }
     if paths.is_empty() {
         paths.push(cwd().to_string_lossy().into_owned());
     }

@@ -4,18 +4,16 @@
 //! `land_workspace`, `last_reply`.
 //!
 //! `kit merge` runs in-process (ws/merge.rs), from the main checkout as the Python's subprocess
-//! did; only the epic flow, which ws/merge.rs leaves to the Python kit, runs `kit merge` as a
-//! process.
+//! did, the epic flow included (its Jira calls have their own timeouts; there is no 100 s limit
+//! on the whole merge, as the Python's subprocess had).
 
 use std::path::Path;
-use std::time::Duration;
 
-use super::common::{flag, head, s, s_or_empty, splitlines, strip, is_space, R};
+use super::common::{flag, head, s, s_or_empty, splitlines, strip, R};
 use crate::core::jj;
-use crate::core::kit::exe;
 use crate::core::pyjson::{self, Py};
 use crate::core::repo::{common_state, git_dir, is_dirty, name_of, py_str, root_of};
-use crate::core::run::{git, Cmd};
+use crate::core::run::git;
 use crate::core::state::short_hash;
 use crate::core::worktree::{ahead_count, integrated, remove_worktree, ws_target, Worktree};
 use crate::pyobj;
@@ -117,27 +115,15 @@ fn first_line(data: &Py) -> Option<String> {
 fn kit_merge(root: &Path, name: &str, message: Option<String>, keep: bool) -> (i32, String) {
     let opts = MergeOpts {
         branch: Some(name.to_string()),
-        message: message.clone(),
+        message,
         keep,
         cwd: Some(root.to_path_buf()),
         ..Default::default()
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    if let Some(code) = merge(root, &opts, &mut out, &mut err) {
-        let pick = if err.is_empty() { out } else { err };
-        return (code, strip(&String::from_utf8_lossy(&pick)).to_string());
-    }
-    // The epic flow: the Python kit's (through this binary).
-    let mut args: Vec<String> = vec!["merge".into()];
-    if let Some(m) = message {
-        args.extend(["-m".into(), m]);
-    }
-    if keep {
-        args.push("--keep".into());
-    }
-    args.push(name.into());
-    let o = Cmd::new(exe()).args(&args).cwd(root).timeout(Duration::from_secs(100)).output();
-    (o.code, o.words().trim_matches(is_space).to_string())
+    let code = merge(root, &opts, &mut out, &mut err);
+    let pick = if err.is_empty() { out } else { err };
+    (code, strip(&String::from_utf8_lossy(&pick)).to_string())
 }
 
 fn block(reason: String) -> Py {

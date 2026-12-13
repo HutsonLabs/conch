@@ -122,8 +122,8 @@ class AdoptTest(JjCase):
         self.assertFalse((self.root / ".jj").exists())
 
     def test_install_writes_the_jj_config(self):
-        kit = __import__("kittest").load_kit()
-        path = kit.jj_config(self.home)
+        self.kit("install", "--profile", "generic", check=True)
+        path = self.home / ".config" / "jj" / "conf.d" / "devkit.toml"
         text = path.read_text()
         self.assertEqual(path, self.home / ".config" / "jj" / "conf.d" / "devkit.toml")
         for want in ("[merge-tools.kit-union-sorted]", "jj-regen", "$output", 'CLAUDECODE', 'editor = "false"',
@@ -131,7 +131,7 @@ class AdoptTest(JjCase):
             self.assertIn(want, text)
         r = subprocess.run([JJ, "config", "get", "merge-tools.kit-regen.program"], capture_output=True, text=True,
                            env={**os.environ, "JJ_CONFIG": str(path.parent)})
-        self.assertEqual(r.stdout.strip(), sys.executable, r.stderr)  # jj parses it
+        self.assertEqual(r.stdout.strip(), str(self.home / ".local/libexec/kit/kit"), r.stderr)  # jj parses it
 
 
 class WorkspaceTest(JjCase):

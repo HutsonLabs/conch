@@ -10,10 +10,10 @@ use std::time::{Duration, Instant};
 
 use super::http::{self, Resp};
 use super::pyjson::{dumps, loads_bytes, Json};
-use super::util::{base64, doc, err, now, out, quote, take, urlencode};
+use super::util::{base64, err, now, out, quote, take, urlencode};
 use crate::Outcome;
 
-const SRC: &str = include_str!("../../../../../kit/bin/spaces.py");
+const HELP: &str = include_str!("help/spaces.txt");
 
 const MANIFEST_TYPES: &str = "application/vnd.oci.image.index.v1+json, \
 application/vnd.docker.distribution.manifest.list.v2+json, \
@@ -1542,15 +1542,15 @@ fn cmd_api(s: &Spaces, a: &Args) -> R<i32> {
 
 pub fn run(_cmd: &str, args: &[String]) -> Outcome {
     if args.is_empty() || ["-h", "--help", "help"].contains(&args[0].as_str()) {
-        out(doc(SRC));
+        out(HELP);
         return Outcome::Exit(0);
+    }
+    if let Some(code) = crate::ws::land::spaces_verify(args) {
+        return Outcome::Exit(code); // kit land's acceptance check (ws/land.rs)
     }
     let Some(a) = parse_args(args) else {
         return Outcome::Unported;
     };
-    if a.cmd == "issue" && a.action == "verify" {
-        return Outcome::Unported; // land.py's check: kit land's port
-    }
     let s = match client(a.repo.as_deref(), a.host.as_deref()) {
         Ok(s) => s,
         Err(e) => return die(&e),

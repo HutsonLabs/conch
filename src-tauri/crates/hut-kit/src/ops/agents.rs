@@ -9,10 +9,10 @@ use std::path::{Component, Path, PathBuf};
 
 use super::pyjson::{dumps, loads, Json};
 use super::spaces::py_repr;
-use super::util::{doc, err, git, home, iso, out, take};
+use super::util::{err, git, home, iso, out, take};
 use crate::Outcome;
 
-const SRC: &str = include_str!("../../../../../kit/bin/agents.py");
+const HELP: &str = include_str!("help/agents.txt");
 
 pub const CATEGORIES_VERSION: i64 = 1;
 
@@ -857,7 +857,7 @@ fn repo_root(arg: Option<&str>) -> PathBuf {
 pub fn run(_cmd: &str, args: &[String]) -> Outcome {
     let help = args.is_empty() || args[0] == "-h" || args[0] == "--help";
     if help || args[0] != "audit" {
-        out(doc(SRC));
+        out(HELP);
         return Outcome::Exit(if help { 0 } else { 2 });
     }
     let rest = &args[1..];

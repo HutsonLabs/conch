@@ -1,19 +1,21 @@
-"""integrated(): worktrunk's checks, cheapest first, including the patch-id fallback (#3)."""
+"""integrated(): worktrunk's checks, cheapest first, including the patch-id fallback (#3), as `kit list --json`
+reports them (a worktree's `integration`)."""
 import json
 import unittest
 
-from kittest import KitCase, load_kit
+from kittest import KitCase
 
 
 class IntegratedTest(KitCase):
     def setUp(self):
         super().setUp()
-        self.k = load_kit()
         self.root = self.repo(files={"f": "a\n", "g": "1\n"})
         self.wt = self.worktree(self.root, "feat")
 
     def reason(self):
-        return self.k.integrated(self.root, "worktree-feat", "main")
+        r = self.kit("list", "--json", cwd=self.root, check=True)
+        row = next(w for w in json.loads(r.stdout)["worktrees"] if w["branch"] == "worktree-feat")
+        return row["integration"]
 
     def squash_into_main(self):
         self.git(self.root, "merge", "-q", "--squash", "worktree-feat")

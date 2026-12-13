@@ -112,7 +112,9 @@ pub fn setup_worktree(path: &Path) {
 }
 
 pub fn run(_cmd: &str, args: &[String]) -> Outcome {
-    let Some(path) = args.first() else { return Outcome::Unported }; // Python: IndexError
+    let Some(path) = args.first() else {
+        return crate::help::usage_error("kit setup-worktree", "kit setup-worktree PATH", "name the worktree");
+    };
     setup_worktree(&PathBuf::from(path));
     Outcome::Exit(0)
 }

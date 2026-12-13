@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 
 use super::pyjson::{dumps, Json};
 use super::spaces;
-use super::util::{doc, err, git, load_toml, out, py_int, splitlines};
+use super::util::{err, git, load_toml, out, py_int, splitlines};
 use crate::Outcome;
 
-const SRC: &str = include_str!("../../../../../kit/bin/issues.py");
+const HELP: &str = include_str!("help/issues.txt");
 
 fn key_re() -> regex::Regex {
     regex::Regex::new(r"^\s*\[([^\]\s]+)\]").unwrap()
@@ -306,7 +306,7 @@ pub fn run(_cmd: &str, args: &[String]) -> Outcome {
 pub fn main(argv: &[String], src: &mut dyn Source, land: Option<Json>) -> i32 {
     let help = argv.is_empty() || argv[0] == "-h" || argv[0] == "--help";
     if help || argv[0] != "land" {
-        out(doc(SRC));
+        out(HELP);
         return if help { 0 } else { 2 };
     }
     let rest = &argv[1..];

@@ -1,0 +1,39 @@
+kit land and kit merge-driver: close an issue the same way every time; merge what merges itself.
+
+    kit land N --summary TEXT [--deferred FILE.json|-] [--no-gate] [-m MSG] [--repo O/R] [--host H]
+    kit merge-driver install                       register kit-union-sorted and kit-regen in global git config
+    kit merge-driver union-sorted|regen O A B P    what git runs (%O %A %B %P) for a path whose
+                                                   .gitattributes says merge=kit-union-sorted|kit-regen
+    kit merge-driver jj-union-sorted|jj-regen BASE LEFT RIGHT OUTPUT PATH
+                                                   the same, as jj merge tools (kit install defines them)
+    kit merge-driver finish [DIR]                  run the regen commands recorded during a rebase, amend
+
+kit land, from an agent's worktree: run [land].gate (unless --no-gate; a failure stops it), `kit merge`
+(retrying through rebase conflicts: paths with a kit driver are resolved here, a real conflict stops
+with the paths listed), the gate again on the merged result, the issue's runnable acceptance items
+(`kit spaces issue verify`; a failing one becomes a machine deferral), the deferrals, then
+`kit spaces issue close N` with `Landed in <sha>: <summary>` and a `Deferred:` list. The last line
+on stdout is JSON: {sha, closed, deferred_counts, landed_partial}; landed_partial is true if
+anything was deferred.
+
+Deferrals never block landing or closing and never wait on a person. Each item of the JSON list is
+{"kind": "machine"|"after-engine"|"agent"|"human", "what": "...", "command": "optional"}:
+  machine       piped as one JSON line to [land].enqueue (e.g. queue it on the always-on mini);
+                without one, or if it fails, filed as an issue labelled deferred:machine
+  after-engine  appended to [land].ledger (TOML, committed with the land) under the issue key
+  agent         repo work an agent can do (tests, refactors, features, docs, fixes): appended to the
+                ledger, plus an open issue "[KEY-fN] what" in the landed issue's milestone, labelled
+                deferred:agent, shaped Why / What / Acceptance / Depends on #N, so the next
+                /land-issues run picks it up. Code follow-ups are always agent, never human.
+  human         only what needs a person's authority or credentials (signing keys, sign-offs):
+                appended to the ledger (blocking = false), plus one issue labelled deferred:human
+
+.devkit.toml:
+  [land]
+  gate = "scripts/gate --affected --fix"     # before and after the merge
+  enqueue = "cargo xtask campaign enqueue"   # reads one JSON item on stdin
+  ledger = "plan/deferred.toml"              # default deferred.toml
+
+  [[merge]]                                  # kit-regen: how to regenerate a generated file
+  path = "Cargo.lock"                        # glob; '*' crosses '/'
+  run = "cargo update -w --offline"

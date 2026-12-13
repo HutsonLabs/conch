@@ -15,11 +15,6 @@ use regex::Regex;
 use super::guard::json::Value;
 use super::guard::kit::R;
 use super::guard::{is_site, py, simple_commands};
-use crate::Outcome;
-
-pub fn run(_cmd: &str, _args: &[String]) -> Outcome {
-    Outcome::Unported
-}
 
 /// `cd TARGET` then `;`, `&&` or a newline. TARGET is $PWD, or one shell word: bare, '...' or "..."
 /// with no $, `, \ or globs inside, so the word means the same to us as to the shell.

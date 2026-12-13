@@ -16,7 +16,9 @@ pub fn run(_cmd: &str, rest: &[String]) -> Outcome {
     let mut rest = rest.to_vec();
     let mut src = None;
     if let Some(i) = rest.iter().position(|a| a == "--from") {
-        let Some(s) = rest.get(i + 1).cloned() else { return Outcome::Unported }; // Python: IndexError
+        let Some(s) = rest.get(i + 1).cloned() else {
+            return crate::help::usage_error("kit copy-ignored", "kit copy-ignored [--from DIR] [DIR]", "--from needs a directory");
+        };
         src = Some(s);
         rest.drain(i..i + 2);
     }
@@ -29,7 +31,10 @@ pub fn run(_cmd: &str, rest: &[String]) -> Outcome {
         Some(s) => toplevel(Path::new(&s)),
         None => root_of(&dst),
     };
-    let Some(src) = src else { return Outcome::Unported }; // Python: a traceback on None
+    let Some(src) = src else {
+        eprintln!("kit copy-ignored: no source checkout (--from DIR names one)");
+        return Outcome::Exit(1);
+    };
     if src == dst {
         eprintln!("kit copy-ignored: source and destination are the same checkout");
         return Outcome::Exit(2);

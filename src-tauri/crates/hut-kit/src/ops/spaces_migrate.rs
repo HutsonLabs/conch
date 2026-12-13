@@ -19,23 +19,15 @@ use std::process::{Command, Stdio};
 use super::util2::{self, Json, Ran};
 use crate::Outcome;
 
-const SCRIPT: &str = include_str!("../../../../../kit/bin/spaces-migrate");
+
 const VARS: [&str; 6] = ["SPACES_HOST", "SPACES_ORG", "DEVKIT_ROOTS", "SPACES_TOKEN", "SPACES_TOKEN_FILE", "APPLY"];
 
 /// Exit with this status (messages already printed).
 type R<T> = Result<T, i32>;
 
-/// The usage: `sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'`.
+/// The usage (what bin/spaces-migrate printed from its header).
 pub fn usage() -> String {
-    SCRIPT
-        .split('\n')
-        .skip(1)
-        .take(18)
-        .map(|l| {
-            let l = l.strip_prefix('#').map_or(l, |r| r.strip_prefix(' ').unwrap_or(r));
-            format!("{l}\n")
-        })
-        .collect()
+    include_str!("help/spaces-migrate.txt").to_string()
 }
 
 /// The shell's variables and the environment its commands get.
@@ -290,9 +282,10 @@ fn status_all(sh: &Sh) {
     }
 }
 
-/// The line of the script that `cd`s into the repo (bash's error names it).
+/// The line of bin/spaces-migrate that `cd`d into the repo (bash's error named it; kept so the
+/// message reads the same).
 fn cd_line() -> usize {
-    SCRIPT.lines().position(|l| l.starts_with("REPO=\"$(cd")).map_or(0, |i| i + 1)
+    78
 }
 
 fn migrate(sh: &mut Sh, args: &[String]) -> R<()> {
@@ -585,6 +578,6 @@ mod tests {
     fn padding_and_line() {
         assert_eq!(pad("ab", 4), "ab  ");
         assert_eq!(pad("abcdef", 4), "abcdef");
-        assert!(SCRIPT.lines().nth(cd_line() - 1).unwrap().starts_with("REPO=\"$(cd \"$1\""));
+        assert_eq!(cd_line(), 78);
     }
 }

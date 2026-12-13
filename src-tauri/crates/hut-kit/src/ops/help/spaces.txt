@@ -1,0 +1,38 @@
+kit spaces: the Spaces (Forgejo) API for this checkout's repo, token from `kit secret get spaces`.
+
+    kit spaces issues [--milestone M] [--state open|closed|all] [--label L]
+    kit spaces issue show N | create TITLE [BODY_FILE|-] [--milestone M] [--label L]...
+    kit spaces issue close N [--comment TEXT] | comment N TEXT|-
+    kit spaces issue verify N [--tick] [--timeout S]   run the `commands` in its ### Acceptance checkboxes
+    kit spaces milestone list | create TITLE [--description FILE]
+    kit spaces runs [--limit N]                     recent Actions runs and their status
+    kit spaces release-check VERSION [--wait SECONDS] [--package NAME] [--tag TAG]
+    kit spaces latest VERSION [--package NAME] [--tag TAG] [--demote-newer]
+    kit spaces api METHOD PATH [JSON_FILE|-]        raw: PATH under /api/v1 (or a full URL)
+
+Every command takes --repo OWNER/NAME, --host HOST (or a base URL) and --json (raw output).
+A milestone M is its id, its title, or its title's first word (M05 for "M05 · Networking").
+The repo and host come from `git remote get-url origin` (ssh://host:2222/Owner/repo.git,
+https://host/Owner/repo, git@host:Owner/repo); the API is https://HOST/api/v1.
+
+issue verify runs, in the current directory, each checkbox under the issue's `### Acceptance` heading
+that carries a backticked command (the last `code span` on the line), prints pass/FAIL per item and
+exits 1 if any failed; --tick ticks the passing boxes in the issue body. Unrunnable boxes are skipped.
+
+issue create and milestone create are get-or-create by title (an open issue of the same title is
+reported, not duplicated), so a rerun prints the same number.
+
+release-check waits (quietly, up to --wait, default 40 min) until the newest run of each workflow
+on the tag vVERSION (or VERSION; --tag TAG for a repo that tags otherwise, e.g. app-1.2.3) is green,
+the Spaces release for the tag exists, and, if the repo publishes a container package, the
+registry's `latest` has VERSION's digest (the image is tagged VERSION or vVERSION, whatever --tag). Exit 0 only if all
+hold; otherwise it prints what's missing. A desktop notification fires at the end (KIT_NO_NOTIFY).
+
+latest marks VERSION's release (the one on --tag TAG if given) published (not draft or prerelease) and points the container's
+`latest` tag at VERSION's manifest. Spaces calls the newest published release latest, so a newer
+one outranks it: --demote-newer marks those prereleases.
+
+Token: $SPACES_TOKEN, else `kit secret get spaces` (which falls back to ~/code/.spaces-tok).
+Python's sockets can't reach a LAN address from a sandboxed or Background macOS session while
+curl can (macOS Local Network privacy), so when urllib can't connect, requests go through curl
+with the token in a config on curl's stdin, never on its argv.

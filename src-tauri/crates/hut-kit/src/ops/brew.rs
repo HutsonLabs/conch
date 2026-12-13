@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 use super::util2::{self, Json};
 use crate::Outcome;
 
-const SRC: &str = include_str!("../../../../../kit/bin/brew.py");
+const HELP: &str = include_str!("help/brew.txt");
 const SPACES_REMOTE: &str = "ssh://git@spaces.hutson.cloud:2222/HutsonLabs/homebrew-tap.git";
 const GITHUB_REPO: &str = "github.com/HutsonLabs/homebrew-tap";
 const GITHUB_URL: &str = "https://github.com/HutsonLabs/homebrew-tap.git";
@@ -939,7 +939,7 @@ pub fn main(args: &Args, env: &Env, cwd: &Path, deps: &Deps) -> i32 {
 
 pub fn run(_cmd: &str, argv: &[String]) -> Outcome {
     if argv.is_empty() || matches!(argv[0].as_str(), "-h" | "--help" | "help") {
-        util2::println(&util2::docstring(SRC));
+        util2::println(HELP);
         return Outcome::Exit(0);
     }
     let Some(args) = parse_args(argv) else {

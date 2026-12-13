@@ -9,8 +9,9 @@
 //! acceptance items, the deferrals, then the issue closed with `Landed in <sha>: <summary>`. The
 //! last stdout line is JSON: {sha, closed, deferred_counts, landed_partial[, error, conflicts]}.
 //!
-//! Spaces is reached through `kit spaces api` (ops/spaces.rs's, the Python kit's until ported),
-//! so the token, host and transport stay in one place. The epic flow runs in the Python kit.
+//! Spaces is reached in-process through ops/spaces.rs's client, so the token, host and transport
+//! stay in one place. In the epic flow the work lands on the active epic (ws/merge.rs's rules).
+//! `kit spaces issue verify` (the acceptance check) is [`spaces_verify`].
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -18,17 +19,16 @@ use std::time::Duration;
 
 use crate::core::config::load_or_default;
 use crate::core::drivers::{rebasing, resolve_open, unmerged};
-use crate::core::integration::{integration, is_epic_flow};
+use crate::core::integration::integration;
 use crate::core::jj;
-use crate::core::kit::exe;
 use crate::core::pyjson::{self, dumps, loads, repr, Py};
 use crate::core::repo::{self, resolve, rev, root_of};
-use crate::core::run::{git, run_git, run_git_env, shell, Cmd};
+use crate::core::run::{run_git, run_git_env, shell};
+use crate::ops::spaces::{client as spaces_client, Spaces as SpacesClient, E as SpacesError};
 use crate::pyobj;
 use crate::ws::merge::{merge, MergeOpts};
 use crate::Outcome;
 
-const LAND_PY: &str = include_str!("../../../../../kit/bin/land.py");
 
 /// The deferral kinds, in the order deferred_counts lists them.
 pub const KINDS: [&str; 4] = ["machine", "after-engine", "agent", "human"];
@@ -37,12 +37,14 @@ pub const LATER: [&str; 3] = ["after-engine", "agent", "human"];
 /// How long one acceptance item may run.
 pub const VERIFY_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// land.py's docstring.
+/// kit land's (and kit merge-driver's) help: land.py's docstring.
 pub fn usage() -> &'static str {
-    let start = LAND_PY.find("\"\"\"").map_or(0, |i| i + 3);
-    let len = LAND_PY[start..].find("\"\"\"").unwrap_or(0);
-    &LAND_PY[start..start + len]
+    include_str!("land.txt")
 }
+
+/// argparse's usage line for kit land.
+pub const USAGE: &str =
+    "usage: kit land [-h] --summary SUMMARY [--deferred FILE.json] [--no-gate] [-m MESSAGE] [--repo REPO] [--host HOST] issue";
 
 /// kit land's arguments.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -56,11 +58,11 @@ pub struct Args {
     pub host: Option<String>,
 }
 
-/// The arguments argparse would accept, or None for anything it would treat specially (errors,
-/// abbreviations, `--`, `-h`): the Python kit runs those, to print argparse's own words.
-pub fn parse(argv: &[String]) -> Option<Args> {
+/// The arguments, or argparse's complaint (`kit land: error: ...`, exit 2).
+pub fn parse(argv: &[String]) -> Result<Args, String> {
     let mut a = Args::default();
     let (mut issue, mut summary) = (None, None);
+    let mut extra: Vec<&str> = Vec::new();
     let mut i = 0;
     let value = |i: usize| -> Option<String> { argv.get(i + 1).filter(|v| *v == "-" || !v.starts_with('-')).cloned() };
     while i < argv.len() {
@@ -69,13 +71,13 @@ pub fn parse(argv: &[String]) -> Option<Args> {
             Some((f, v)) if f.starts_with("--") => (f, Some(v.to_string())),
             _ => (arg, None),
         };
-        let take = |i: &mut usize| -> Option<String> {
+        let take = |i: &mut usize| -> Result<String, String> {
             match &inline {
-                Some(v) => Some(v.clone()),
+                Some(v) => Ok(v.clone()),
                 None => {
-                    let v = value(*i)?;
+                    let v = value(*i).ok_or_else(|| format!("argument {flag}: expected one argument"))?;
                     *i += 1;
-                    Some(v)
+                    Ok(v)
                 }
             }
         };
@@ -86,28 +88,41 @@ pub fn parse(argv: &[String]) -> Option<Args> {
             "--repo" => a.repo = Some(take(&mut i)?),
             "--host" => a.host = Some(take(&mut i)?),
             "--no-gate" if inline.is_none() => a.no_gate = true,
-            _ if !arg.starts_with('-') && issue.is_none() && !arg.is_empty() && arg.bytes().all(|b| b.is_ascii_digit()) => {
-                issue = Some(arg.parse().ok()?);
+            _ if !arg.starts_with('-') && issue.is_none() => {
+                issue = Some(arg.parse::<i64>().map_err(|_| format!("argument issue: invalid int value: {}", crate::core::pyrepr(arg)))?);
             }
-            _ => return None,
+            _ => extra.push(arg),
         }
         i += 1;
     }
-    a.issue = issue?;
-    a.summary = summary?;
-    Some(a)
+    let mut missing = Vec::new();
+    if issue.is_none() {
+        missing.push("issue");
+    }
+    if summary.is_none() {
+        missing.push("--summary");
+    }
+    if !missing.is_empty() {
+        return Err(format!("the following arguments are required: {}", missing.join(", ")));
+    }
+    if !extra.is_empty() {
+        return Err(format!("unrecognized arguments: {}", extra.join(" ")));
+    }
+    a.issue = issue.unwrap_or_default();
+    a.summary = summary.unwrap_or_default();
+    Ok(a)
 }
 
 pub fn run(_cmd: &str, rest: &[String]) -> Outcome {
-    if rest.is_empty() || rest[0] == "-h" || rest[0] == "--help" {
+    if rest.is_empty() || rest.iter().any(|a| a == "-h" || a == "--help") {
         println!("{}", usage());
         return Outcome::Exit(0);
     }
-    let Some(a) = parse(rest) else { return Outcome::Unported };
-    let top = git(&repo::cwd(), &["rev-parse", "--show-toplevel"]).map(PathBuf::from);
-    if top.as_deref().and_then(root_of).is_some_and(|r| is_epic_flow(&r)) {
-        return Outcome::Unported; // kit merge's epic rules are bin/epic.py's
-    }
+    let a = match parse(rest) {
+        Ok(a) => a,
+        Err(e) => return crate::help::usage_error("kit land", USAGE, &e),
+    };
+    let top = crate::core::run::git(&repo::cwd(), &["rev-parse", "--show-toplevel"]).map(PathBuf::from);
     Outcome::Exit(land(&a, top))
 }
 
@@ -173,7 +188,7 @@ fn steps(a: &Args, top: Option<PathBuf>, r: &mut Report) -> Result<i32, Failure>
     let land_cfg = cfg.land.clone().unwrap_or_default();
     let gate = if a.no_gate { None } else { land_cfg.gate.clone().filter(|g| !g.is_empty()) };
     let ledger = cfg.ledger();
-    let s = Spaces::new(a.repo.clone(), a.host.clone());
+    let s = Spaces::new(a.repo.as_deref(), a.host.as_deref())?;
     let issue = s.get(&s.r(&format!("/issues/{}", a.issue)))?;
     let key = issue_key(&issue, a.issue);
 
@@ -217,7 +232,7 @@ fn steps(a: &Args, top: Option<PathBuf>, r: &mut Report) -> Result<i32, Failure>
             continue;
         }
         let opts = MergeOpts { message: a.message.clone(), keep: true, cwd: Some(top.clone()), ..Default::default() };
-        let rc = merge(&top, &opts, &mut std::io::stderr(), &mut std::io::stderr()).unwrap_or(1);
+        let rc = merge(&top, &opts, &mut std::io::stderr(), &mut std::io::stderr());
         if rc == 0 {
             landed = true;
             break;
@@ -698,80 +713,69 @@ pub fn comment(sha: &str, summary: &str, lines: &[String]) -> String {
     format!("Landed in {sha}: {}\n\nDeferred:{deferred}\n", summary.trim())
 }
 
-// --- Spaces, through `kit spaces api` -----------------------------------------------------
+// --- Spaces, in-process through ops/spaces.rs -----------------------------------------------
 
-/// The Spaces client: each request is `kit spaces api METHOD PATH [-]` (body on stdin), so the
-/// token, host and transport are spaces.py's (ops/spaces.rs's once ported).
+/// The Spaces client (ops/spaces.rs's: its token, host and transport), speaking core's JSON.
 struct Spaces {
+    s: SpacesClient,
     repo: Option<String>,
-    host: Option<String>,
-}
-
-/// What a request gave back.
-enum Reply {
-    Ok(Option<Py>),
-    Status(u16, String),
 }
 
 impl Spaces {
-    fn new(repo: Option<String>, host: Option<String>) -> Spaces {
-        let repo = repo
-            .or_else(|| std::env::var("SPACES_REPO").ok().filter(|r| !r.is_empty()))
-            .or_else(|| git(&repo::cwd(), &["remote", "get-url", "origin"]).and_then(|u| parse_remote(&u).1));
-        Spaces { repo, host }
+    /// spaces.py's `client`; no repo or no token is its `die` (`kit spaces: ...` on stderr, exit 1).
+    fn new(repo: Option<&str>, host: Option<&str>) -> Result<Spaces, Failure> {
+        match spaces_client(repo, host) {
+            Ok(s) => Ok(Spaces { repo: Some(s.repo.clone()), s }),
+            Err(e) => {
+                eprintln!("kit spaces: {e}");
+                Err(Failure::Exit(1))
+            }
+        }
     }
 
     /// `/repos/<owner/repo><path>`.
     fn r(&self, path: &str) -> String {
-        format!("/repos/{}{path}", self.repo.as_deref().unwrap_or(""))
+        self.s.r(path)
     }
 
-    fn raw(&self, method: &str, path: &str, data: Option<&Py>) -> Result<Reply, Failure> {
-        let mut cmd = Cmd::new(exe()).args(["spaces", "api", method, path]);
-        if let Some(r) = &self.repo {
-            cmd = cmd.args(["--repo", r]);
-        }
-        if let Some(h) = &self.host {
-            cmd = cmd.args(["--host", h]);
-        }
-        if let Some(d) = data {
-            cmd = cmd.arg("-").input(dumps(d));
-        }
-        let o = cmd.output();
-        if o.ok() {
-            let text = o.stdout.trim();
-            return Ok(Reply::Ok(if text.is_empty() { None } else { loads(text).ok() }));
-        }
-        let status = regex::Regex::new(r"kit spaces: \S+ \S+: HTTP (\d+)\s*$").expect("status regex");
-        if let Some(c) = status.captures(&o.stderr) {
-            let body = loads(o.stdout.trim()).map(|v| dumps(&v)).unwrap_or_else(|_| o.stdout.trim().to_string());
-            return Ok(Reply::Status(c[1].parse().unwrap_or(0), body));
-        }
-        eprint!("{}", o.stderr);
-        let words = o.stderr.trim().strip_prefix("kit spaces: ").unwrap_or(o.stderr.trim()).to_string();
-        if words.starts_with("no repo") || words.contains("kit secret") {
-            return Err(Failure::Exit(o.code));
-        }
-        Err(Failure::Error { repr: format!("ConnectionError({})", crate::core::pyrepr(&words)), message: words })
+    fn failure(e: SpacesError) -> Failure {
+        let (kind, message) = match e {
+            SpacesError::Api { msg, .. } => ("ApiError", msg),
+            SpacesError::Conn(m) => ("ConnectionError", m),
+            SpacesError::Other(m) => ("RuntimeError", m),
+        };
+        Failure::Error { repr: format!("{kind}({})", crate::core::pyrepr(&message)), message }
     }
 
-    fn api_error(method: &str, path: &str, status: u16, body: &str) -> Failure {
-        let message = format!("{method} /api/v1{path}: HTTP {status} {}", trunc(body, 300));
-        Failure::Error { repr: format!("ApiError({})", crate::core::pyrepr(&message)), message }
+    fn body(bytes: &[u8]) -> Result<Py, Failure> {
+        let text = String::from_utf8_lossy(bytes);
+        if text.trim().is_empty() {
+            return Ok(Py::Null);
+        }
+        loads(&text).map_err(|e| Failure::Error { repr: format!("JSONDecodeError({})", crate::core::pyrepr(&e)), message: e })
     }
 
+    /// spaces.py's `get`: anything but 200 is an ApiError naming the path.
     fn get(&self, path: &str) -> Result<Py, Failure> {
-        match self.raw("GET", path, None)? {
-            Reply::Ok(v) => Ok(v.unwrap_or(Py::Null)),
-            Reply::Status(st, body) => Err(Self::api_error("GET", path, st, &body)),
+        let r = self.s.raw("GET", path, None, None).map_err(Self::failure)?;
+        if r.status != 200 {
+            let mut t = String::from_utf8_lossy(&r.body).trim().to_string();
+            if let Ok(j) = loads(&t) {
+                if let Some(m) = j.get("message").filter(|m| m.truthy()) {
+                    t = py_str(m);
+                }
+            }
+            let msg = format!("GET {path}: HTTP {} {}", r.status, trunc(&t, 300));
+            return Err(Self::failure(SpacesError::Api { status: r.status, msg }));
         }
+        Self::body(&r.body)
     }
 
+    /// spaces.py's `call`: 200, 201, 202 or 204, else an ApiError.
     fn call(&self, method: &str, path: &str, data: Option<&Py>) -> Result<Py, Failure> {
-        match self.raw(method, path, data)? {
-            Reply::Ok(v) => Ok(v.unwrap_or(Py::Null)),
-            Reply::Status(st, body) => Err(Self::api_error(method, path, st, &body)),
-        }
+        let body = data.map(|d| dumps(d).into_bytes());
+        let r = self.s.raw(method, path, body, Some(&[200, 201, 202, 204])).map_err(Self::failure)?;
+        Self::body(&r.body)
     }
 
     /// Every item of a list endpoint, page by page (50 a page, at most 2000).
@@ -793,6 +797,115 @@ impl Spaces {
         }
         Ok(items)
     }
+}
+
+// --- kit spaces issue verify -------------------------------------------------------------------
+
+/// `kit spaces issue verify`'s usage line.
+pub const VERIFY_USAGE: &str = "usage: kit spaces issue verify [-h] [--repo REPO] [--host HOST] [--json] [--tick] [--timeout SECONDS] number";
+
+/// `kit spaces issue verify N [--tick] [--timeout S] [--json]`: runs, in the current directory,
+/// each runnable checkbox under issue N's `### Acceptance` heading; `--tick` ticks the passing
+/// ones. Exit 1 when an item fails. `args` are those after `kit spaces`; None when they aren't
+/// `issue verify ...` (kit spaces' other commands).
+pub fn spaces_verify(args: &[String]) -> Option<i32> {
+    let words: Vec<&str> = args.iter().map(String::as_str).filter(|a| !a.starts_with('-')).take(2).collect();
+    if words != ["issue", "verify"] {
+        return None;
+    }
+    let (mut repo, mut host, mut json, mut do_tick) = (None, None, false, false);
+    let (mut number, mut timeout, mut words_seen) = (None::<i64>, 600u64, 0);
+    let mut i = 0;
+    let fail = |e: String| -> Option<i32> {
+        match crate::help::usage_error("kit spaces issue verify", VERIFY_USAGE, &e) {
+            Outcome::Exit(code) => Some(code),
+            _ => Some(2),
+        }
+    };
+    while i < args.len() {
+        let arg = args[i].as_str();
+        let (flag, inline) = match arg.split_once('=') {
+            Some((f, v)) if f.starts_with("--") => (f, Some(v.to_string())),
+            _ => (arg, None),
+        };
+        let take = |i: &mut usize| -> Result<String, String> {
+            if let Some(v) = &inline {
+                return Ok(v.clone());
+            }
+            let v = args.get(*i + 1).filter(|v| !v.starts_with('-')).cloned().ok_or_else(|| format!("argument {flag}: expected one argument"))?;
+            *i += 1;
+            Ok(v)
+        };
+        let r: Result<(), String> = (|| {
+            match flag {
+                "-h" | "--help" => return Err(String::new()),
+                "--repo" => repo = Some(take(&mut i)?),
+                "--host" => host = Some(take(&mut i)?),
+                "--json" if inline.is_none() => json = true,
+                "--tick" if inline.is_none() => do_tick = true,
+                "--timeout" => {
+                    let v = take(&mut i)?;
+                    timeout = v.parse().map_err(|_| format!("argument --timeout: invalid int value: {}", crate::core::pyrepr(&v)))?;
+                }
+                _ if !arg.starts_with('-') && words_seen < 2 => words_seen += 1,
+                _ if !arg.starts_with('-') && number.is_none() => {
+                    number = Some(arg.parse().map_err(|_| format!("argument number: invalid int value: {}", crate::core::pyrepr(arg)))?);
+                }
+                _ => return Err(format!("unrecognized arguments: {arg}")),
+            }
+            Ok(())
+        })();
+        match r {
+            Err(e) if e.is_empty() => {
+                println!("{VERIFY_USAGE}\n\npositional arguments:\n  number\n\noptions:\n  -h, --help           show this help message and exit\n  --repo REPO          OWNER/NAME (default: from origin)\n  --host HOST          host or base URL (default: from origin)\n  --json               raw JSON output\n  --tick               tick the boxes whose command passed\n  --timeout SECONDS    per command (default 600)");
+                return Some(0);
+            }
+            Err(e) => return fail(e),
+            Ok(()) => {}
+        }
+        i += 1;
+    }
+    let Some(number) = number else { return fail("the following arguments are required: number".into()) };
+    let s = match Spaces::new(repo.as_deref(), host.as_deref()) {
+        Ok(s) => s,
+        Err(_) => return Some(1),
+    };
+    let result = (|| -> Result<i32, Failure> {
+        let issue = s.get(&s.r(&format!("/issues/{number}")))?;
+        let body = issue.get("body").and_then(as_str).unwrap_or_default();
+        let cwd = repo::cwd();
+        let mut log = |l: &str| {
+            if !json {
+                println!("{l}");
+            }
+        };
+        let runnable = run_items(&acceptance(&body), &cwd, Duration::from_secs(timeout), &mut log);
+        let ticked = tick(&body, &runnable);
+        if do_tick && ticked != body {
+            s.call("PATCH", &s.r(&format!("/issues/{number}")), Some(&pyobj! { "body" => ticked }))?;
+        }
+        if json {
+            let rows: Vec<Py> = runnable
+                .iter()
+                .map(|i| pyobj! { "text" => i.text.clone(), "command" => i.command.clone(), "ok" => i.ok, "exit" => i.exit.map(i64::from) })
+                .collect();
+            println!("{}", crate::core::pyjson::dumps_with(&Py::List(rows), Some(2), false));
+        } else if runnable.is_empty() {
+            println!("#{number}: no runnable acceptance items (a checkbox under ### Acceptance with a `command`)");
+        } else {
+            let n = runnable.iter().filter(|i| i.ok).count();
+            println!("{n}/{} passed{}", runnable.len(), if do_tick && n > 0 { "; passing boxes ticked" } else { "" });
+        }
+        Ok(i32::from(!runnable.iter().all(|i| i.ok)))
+    })();
+    Some(match result {
+        Ok(code) => code,
+        Err(Failure::Error { message, .. }) => {
+            eprintln!("kit spaces: {message}");
+            1
+        }
+        Err(Failure::Exit(code)) => code,
+    })
 }
 
 /// Label ids, creating repo labels that don't exist yet.
@@ -849,34 +962,6 @@ fn file_issue(s: &Spaces, title: &str, body: &str, label: &str, milestone: Optio
     Ok(made.get("number").map(py_str).unwrap_or_default())
 }
 
-/// (host, "Owner/repo") from a git remote URL (spaces.py's `parse_remote`).
-pub fn parse_remote(url: &str) -> (Option<String>, Option<String>) {
-    let url = url.trim();
-    let tries: [(&str, bool); 3] = [
-        (r"^(?:ssh://)?(?:[^@/]+@)?([^/:]+)(?::\d+)?/(.+?)(?:\.git)?/?$", url.starts_with("ssh://")),
-        (r"^https?://(?:[^@/]+@)?([^/]+)/(.+?)(?:\.git)?/?$", true),
-        // scp-like; the Python's (?!\d+/) lookahead is checked by hand.
-        (r"^(?:[^@/]+@)?([^/:]+):(.+?)(?:\.git)?/?$", true),
-    ];
-    for (k, (pat, on)) in tries.iter().enumerate() {
-        if !on {
-            continue;
-        }
-        let Some(c) = regex::Regex::new(pat).ok().and_then(|re| re.captures(url)) else { continue };
-        if k == 2 {
-            let rest = &c[2];
-            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-            if digits > 0 && rest.as_bytes().get(digits) == Some(&b'/') {
-                continue;
-            }
-        }
-        let path = c[2].trim_matches('/').to_string();
-        let parts: Vec<&str> = path.split('/').collect();
-        let repo = (parts.len() >= 2).then(|| parts[parts.len() - 2..].join("/"));
-        return (Some(c[1].to_string()), repo);
-    }
-    (None, None)
-}
 
 #[cfg(test)]
 mod tests {
@@ -972,17 +1057,11 @@ mod tests {
         let a = parse(&v(&["5", "--summary", "done", "--deferred", "-", "--no-gate", "-m", "msg", "--repo=O/R"])).unwrap();
         assert_eq!((a.issue, a.summary.as_str(), a.deferred.as_deref(), a.no_gate), (5, "done", Some("-"), true));
         assert_eq!((a.message.as_deref(), a.repo.as_deref()), (Some("msg"), Some("O/R")));
-        assert!(parse(&v(&["5"])).is_none(), "--summary is required");
-        assert!(parse(&v(&["x", "--summary", "s"])).is_none(), "issue is an int");
-        assert!(parse(&v(&["5", "--summary", "s", "--sum", "t"])).is_none(), "abbreviations: argparse's");
-        assert!(parse(&v(&["5", "--summary"])).is_none());
+        assert_eq!(parse(&v(&["5"])).unwrap_err(), "the following arguments are required: --summary");
+        assert_eq!(parse(&v(&[])).unwrap_err(), "the following arguments are required: issue, --summary");
+        assert_eq!(parse(&v(&["x", "--summary", "s"])).unwrap_err(), "argument issue: invalid int value: 'x'");
+        assert_eq!(parse(&v(&["5", "--summary", "s", "--sum", "t"])).unwrap_err(), "unrecognized arguments: --sum t");
+        assert_eq!(parse(&v(&["5", "--summary"])).unwrap_err(), "argument --summary: expected one argument");
     }
 
-    #[test]
-    fn remotes() {
-        assert_eq!(parse_remote("git@spaces.example:Owner/repo.git"), (Some("spaces.example".into()), Some("Owner/repo".into())));
-        assert_eq!(parse_remote("https://h.example/O/R"), (Some("h.example".into()), Some("O/R".into())));
-        assert_eq!(parse_remote("ssh://git@h:2222/O/R.git"), (Some("h".into()), Some("O/R".into())));
-        assert_eq!(parse_remote("/local/path"), (None, None));
-    }
 }

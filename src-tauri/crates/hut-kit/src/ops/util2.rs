@@ -1089,9 +1089,7 @@ pub fn stdin_isatty() -> bool {
 /// The kit checkout's `kit/` directory (the Python kit's parent's parent):
 /// where the standard templates and trace's files live.
 pub fn kit_dir() -> Option<PathBuf> {
-    let py = crate::shim::kit_py().ok()?;
-    let py = std::fs::canonicalize(&py).unwrap_or(py);
-    Some(py.parent()?.parent()?.to_path_buf())
+    crate::core::kit::kit_dir().ok()
 }
 
 /// Replaces this process with argv (`os.execvp`); returns the error if it can't.

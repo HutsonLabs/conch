@@ -17,7 +17,7 @@ use std::time::Duration;
 use super::util2::{self, Json};
 use crate::Outcome;
 
-const SRC: &str = include_str!("../../../../../kit/bin/hosts.py");
+const HELP: &str = include_str!("help/hosts.txt");
 const TIMEOUT: Duration = Duration::from_millis(1500);
 pub const SSH_OPTS: [&str; 4] = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5"];
 
@@ -283,7 +283,7 @@ pub fn listing(hosts: &[Host]) -> String {
 pub fn run(cmd: &str, args: &[String]) -> Outcome {
     if cmd == "hosts" {
         if args.first().is_some_and(|a| a == "-h" || a == "--help") {
-            util2::println(&util2::docstring(SRC));
+            util2::println(HELP);
             return Outcome::Exit(0);
         }
         let Ok(hosts) = load_hosts(None) else {

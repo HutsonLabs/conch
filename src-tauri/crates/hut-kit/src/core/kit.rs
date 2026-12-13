@@ -3,8 +3,8 @@
 //!
 //! Python: kit/bin/kit `spawn`, `spawn_verify`, `main_moved`, `after_main_moved`.
 //!
-//! kit runs itself as this binary ([`exe`]): a ported command runs here, an unported one falls
-//! through to the Python kit (crate::shim), so these keep working as the port proceeds.
+//! kit runs itself as this binary ([`exe`]). [`kit_dir`] finds the checkout's `kit/` directory
+//! (skills, workflows, templates, trace's client files) that install links from.
 
 use std::path::{Path, PathBuf};
 
@@ -17,6 +17,39 @@ use super::state::home;
 /// This kit binary.
 pub fn exe() -> PathBuf {
     std::env::current_exe().unwrap_or_else(|_| PathBuf::from("kit"))
+}
+
+/// The link `kit install` puts beside the installed binary, naming the checkout's `kit/` dir.
+pub const KIT_DIR_LINK: &str = "kit-dir";
+/// The link installs before the port finished left there: the Python kit, `<kit>/bin/kit`.
+pub const LEGACY_PYTHON_KIT_LINK: &str = "python-kit";
+
+/// The kit checkout's `kit/` directory: `$KIT_DIR`, else the `kit-dir` link beside this binary
+/// (an installed copy; an older install's `python-kit` link works too), else the nearest
+/// ancestor of this binary with `kit/install.sh` (a build in `<repo>/src-tauri/target/...`),
+/// else the checkout this binary was built from.
+pub fn kit_dir() -> Result<PathBuf, String> {
+    let is_kit = |d: &Path| d.join("install.sh").is_file() && d.join("standard").is_dir();
+    if let Some(d) = std::env::var_os("KIT_DIR").filter(|d| !d.is_empty()) {
+        let d = PathBuf::from(d);
+        return if is_kit(&d) { Ok(d) } else { Err(format!("KIT_DIR={} is not a kit checkout's kit/ directory", d.display())) };
+    }
+    let exe = std::env::current_exe().and_then(std::fs::canonicalize).ok();
+    let beside = exe.as_deref().and_then(Path::parent).and_then(|bin| {
+        let link = std::fs::canonicalize(bin.join(KIT_DIR_LINK)).ok();
+        let legacy = || {
+            let py = std::fs::canonicalize(bin.join(LEGACY_PYTHON_KIT_LINK)).ok()?;
+            Some(py.parent()?.parent()?.to_path_buf())
+        };
+        link.or_else(legacy).filter(|d| is_kit(d))
+    });
+    let found = beside
+        .or_else(|| exe.as_deref().and_then(|e| e.ancestors().skip(1).map(|d| d.join("kit")).find(|d| is_kit(d))))
+        .or_else(|| {
+            let built = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../kit"));
+            std::fs::canonicalize(built).ok().filter(|d| is_kit(d))
+        });
+    found.ok_or_else(|| "can't find the kit checkout (set KIT_DIR to <checkout>/kit)".to_string())
 }
 
 /// How to run kit as a command line: `[exe]` (what kit's merge tools are given).
@@ -116,6 +149,26 @@ mod tests {
         assert!(wants_verify(&d), "a red state left by removed checks is re-verified");
         std::fs::remove_file(d.join(MANIFEST)).unwrap();
         assert!(wants_verify(&d), "even with the manifest gone");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// test_integration_branch's test_main_moved_follows_it (it called the Python in-process).
+    #[test]
+    fn main_moved_follows_the_integration_branch() {
+        let d = std::env::temp_dir().join(format!("kit-main-moved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let d = std::fs::canonicalize(&d).unwrap();
+        let git = |args: &[&str]| {
+            let o = std::process::Command::new("git").args(args).current_dir(&d).env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
+            assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        };
+        git(&["init", "-q", "-b", "master"]);
+        std::fs::write(d.join(MANIFEST), "\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "i"]);
+        assert!(main_moved(&d).is_some(), "master is the integration branch here, and it is new to kit");
+        assert!(main_moved(&d).is_none(), "seen now");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

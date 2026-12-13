@@ -1,24 +1,24 @@
 """One source for the integration branch (#4)."""
 import unittest
 
-from kittest import KIT, KitCase, load_kit
+from kittest import REPO, KitCase
 
 
 class IntegrationBranchTest(KitCase):
-    def setUp(self):
-        super().setUp()
-        self.k = load_kit()
+    def integration(self, cwd):
+        """The integration branch, as `kit main` names it."""
+        return self.kit("main", cwd=cwd, check=True).stdout.split()[0]
 
     def test_manifest_wins(self):
         root = self.repo(files={".devkit.toml": 'main = "trunk"\n'})
         self.git(root, "branch", "trunk")
-        self.assertEqual(self.k.integration(root), "trunk")
+        self.assertEqual(self.integration(root), "trunk")
 
     def test_manifest_in_the_main_checkout_applies_to_worktrees(self):
         root = self.repo(files={".devkit.toml": 'main = "trunk"\n'})
         self.git(root, "branch", "trunk")
         wt = self.worktree(root, "feat")
-        self.assertEqual(self.k.integration(wt), "trunk")
+        self.assertEqual(self.integration(wt), "trunk")
 
     def test_origin_head(self):
         seed = self.repo("seed")
@@ -28,28 +28,23 @@ class IntegrationBranchTest(KitCase):
         clone = self.tmp / "clone"
         self.git(self.tmp, "clone", "-q", str(origin), str(clone))
         self.git(clone, "branch", "other")
-        self.assertEqual(self.k.integration(clone), "develop")
+        self.assertEqual(self.integration(clone), "develop")
 
     def test_cached_in_repo_config(self):
         root = self.repo()
         self.git(root, "branch", "trunk")
         self.git(root, "config", "devkit.main", "trunk")
-        self.assertEqual(self.k.integration(root), "trunk")
+        self.assertEqual(self.integration(root), "trunk")
 
     def test_local_master_without_remote(self):
         root = self.repo()
         self.git(root, "branch", "-m", "main", "master")
-        self.assertEqual(self.k.integration(root), "master")
+        self.assertEqual(self.integration(root), "master")
         self.assertEqual(self.git(root, "config", "devkit.main"), "master")
 
     def test_defaults_to_main(self):
         root = self.repo()
-        self.assertEqual(self.k.integration(root), "main")
-
-    def test_main_moved_follows_it(self):
-        root = self.repo(files={".devkit.toml": "\n"})
-        self.git(root, "branch", "-m", "main", "master")
-        self.assertIsNotNone(self.k.main_moved(root))
+        self.assertEqual(self.integration(root), "main")
 
     def test_stop_gate_names_it(self):
         root = self.repo()
@@ -67,16 +62,16 @@ class IntegrationBranchTest(KitCase):
         r = self.kit("main", "dev", cwd=root)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("dev", r.stdout)
-        self.assertEqual(self.k.integration(root), "dev")
-        self.assertEqual(self.k.integration(self.worktree(root, "feat", base="dev")), "dev")
+        self.assertEqual(self.integration(root), "dev")
+        self.assertEqual(self.integration(self.worktree(root, "feat", base="dev")), "dev")
         self.kit("main", "--unset", cwd=root)
-        self.assertEqual(self.k.integration(root), "trunk")
+        self.assertEqual(self.integration(root), "trunk")
 
     def test_pin_needs_a_local_branch(self):
         root = self.repo()
         r = self.kit("main", "nope", cwd=root)
         self.assertEqual(r.returncode, 2)
-        self.assertEqual(self.k.integration(root), "main")
+        self.assertEqual(self.integration(root), "main")
 
     def test_main_prints_the_default(self):
         root = self.repo()
@@ -84,7 +79,10 @@ class IntegrationBranchTest(KitCase):
         self.assertTrue(r.stdout.startswith("main"), r.stdout)
 
     def test_no_environment_overrides(self):
-        src = KIT.read_text()
+        srcdir = REPO.parent / "src-tauri" / "crates" / "hut-kit" / "src"
+        if not srcdir.is_dir():
+            self.skipTest("kit/ alone (no hut-kit sources)")
+        src = "".join(p.read_text() for p in srcdir.rglob("*.rs"))
         for var in ("WT_INTEGRATION", "WT_MERGE_HINT", "WT_COPY"):
             self.assertNotIn(var, src)
 

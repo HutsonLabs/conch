@@ -1,0 +1,18 @@
+Move a repo's home (and CI) from GitHub to Spaces. Dry run unless --apply.
+
+  spaces-migrate <repo> [--apply] [--mirror-github] [--disable-github-actions] [--scaffold-ci]
+  spaces-migrate --status            every repo under the roots: forge, remotes, CI
+
+Steps, each skipped when already done:
+  1. create HutsonLabs/<name> on Spaces (same visibility as on GitHub)
+  2. push every branch and tag to Spaces
+  3. remotes: origin -> Spaces, the GitHub remote kept as `github`
+  4. --scaffold-ci: scaffold .workflows/check.yml here (repo-standard adopt); not committed
+  --mirror-github           Spaces push-mirrors to GitHub on every push (GitHub stays a backup)
+  --disable-github-actions  turn Actions off on the GitHub repo
+
+Needs a Spaces access token (repo + org write): $SPACES_TOKEN, else the file named by
+$SPACES_TOKEN_FILE, else ~/.config/devkit/spaces-token. Persistent settings go in
+~/.config/devkit/config (sourced; the old ~/.config/claude-tools paths still work). `gh` must be logged in for GitHub lookups.
+set -euo pipefail
+

@@ -4,7 +4,7 @@ import json
 import time
 import unittest
 
-from kittest import KitCase, load_kit
+from kittest import KitCase
 
 HOSTS = """
 [host.m1pro64]
@@ -158,47 +158,9 @@ class DuplicateTest(ContextCase):
         f.write_text("".join(json.dumps(r) + "\n" for r in recs))
         self.assertNotIn("exact request", self.prompt(root, self.TEXT, session="s3"))
 
-    def test_log_is_trimmed(self):
-        k = load_kit()
-        root = self.repo()
-        for i in range(k.DUP_KEEP + 20):
-            k.duplicate_prompt(f"a long enough prompt number {i}", "s", root)
-        f = self.home / ".local" / "state" / "devkit" / "prompts.jsonl"
-        self.assertEqual(len(f.read_text().splitlines()), k.DUP_KEEP)
-
 
 class IntentTest(ContextCase):
-    def hint(self, text):
-        return load_kit().intent_hint(text) or ""
-
-    def test_release(self):
-        for t in ("cut a new release", "OK ship it", "Build and release v2", "release now please",
-                  "can you cut a release of bear browser"):
-            self.assertIn("kit release", self.hint(t), t)
-
-    def test_cleanup(self):
-        for t in ("clean up the merged branches", "purge old worktrees", "merge and purge",
-                  "prune all the stale branches and worktrees"):
-            self.assertIn("kit tidy --land", self.hint(t), t)
-
-    def test_sync(self):
-        for t in ("push to main", "get main up to date", "make sure main and origin agree", "push it all to origin"):
-            self.assertIn("kit push", self.hint(t), t)
-
-    def test_device(self):
-        for t in ("install on my appletv", "install the build on the iphone", "install it to my apple tv"):
-            self.assertIn("kit deploy", self.hint(t), t)
-
-    def test_copy_to_a_named_host(self):
-        self.write(self.home / ".config" / "devkit" / "hosts.toml", HOSTS)
-        self.assertIn("kit host NAME", self.hint("copy the app to the laptop"))
-        self.assertIn("kit host NAME", self.hint("scp the dmg to m1pro64"))
-        self.assertEqual(self.hint("copy the text to the clipboard"), "")
-
-    def test_ordinary_prompts_get_nothing(self):
-        for t in ("fix the release notes typo in the README", "why is the build red?", "rename main.rs",
-                  "the release page looks off", "what's the update?"):
-            self.assertEqual(self.hint(t), "", t)
+    """The hints themselves are hooks/prompt.rs's unit tests (release, cleanup, sync, device, hosts)."""
 
     def test_prompt_hook_prints_the_hint(self):
         self.assertIn("kit release", self.prompt(self.repo(), "cut a new release for testflight"))

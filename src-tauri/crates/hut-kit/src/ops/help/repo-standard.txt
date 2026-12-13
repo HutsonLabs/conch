@@ -1,0 +1,17 @@
+Audit repos against the devkit repo standard, and scaffold what's missing.
+
+  repo-standard audit [repo ...]          conformance matrix (default: every repo under the roots)
+  repo-standard adopt <repo> [--dry-run]  add missing standard files; never overwrites anything
+  repo-standard adopt <repo> --only check.sh,dependabot
+  repo-standard adopt <repo> --forge github   CI for GitHub instead of Spaces
+
+The forge is taken from the origin URL (spaces.hutson.cloud -> Spaces, github.com ->
+GitHub); repos with neither get Spaces, the default forge. Spaces CI goes in
+.workflows/check.yml and runs on a spacer host runner (label STANDARD_RUNNER, default
+"macos"), using only `run:` steps; GitHub CI goes in .github/workflows/check.yml.
+
+The standard itself is described in standard/STANDARD.md; the files adopt copies
+live in standard/templates/. adopt does not commit: review `git status` in the repo,
+run scripts/bootstrap.sh and scripts/check.sh, then commit on a branch.
+
+Roots come from DEVKIT_ROOTS (space-separated, default ~/code).

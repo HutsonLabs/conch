@@ -18,6 +18,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
+use super::pyjson::Py;
 use super::repo::MANIFEST;
 
 /// A string or a list of strings (`outputs = "a"` or `outputs = ["a", "b"]`).
@@ -321,6 +322,55 @@ pub fn fnmatch(name: &str, pat: &str) -> bool {
         (i < p.len()).then_some((hit != neg, i + 1))
     }
     go(&n, &p)
+}
+
+// --- TOML as values (the files kit reads that aren't a manifest) -------------------------------
+
+/// A TOML value as a [`Py`]: tables in file order (hut-kit builds `toml` with `preserve_order`,
+/// as tomllib's dicts keep it), datetimes as their text.
+pub fn toml_value(v: toml::Value) -> Py {
+    match v {
+        toml::Value::String(s) => Py::Str(s),
+        toml::Value::Integer(i) => Py::Int(i),
+        toml::Value::Float(f) => Py::Float(f),
+        toml::Value::Boolean(b) => Py::Bool(b),
+        toml::Value::Datetime(d) => Py::Str(d.to_string()),
+        toml::Value::Array(a) => Py::List(a.into_iter().map(toml_value).collect()),
+        toml::Value::Table(t) => Py::Obj(t.into_iter().map(|(k, v)| (k, toml_value(v))).collect()),
+    }
+}
+
+/// TOML text as a [`Py`] object (`tomllib.loads`). The error is one line, with tomllib's
+/// `(at line L, column C)`.
+pub fn parse_toml(text: &str) -> Result<Py, String> {
+    match toml::from_str::<toml::Table>(text) {
+        Ok(t) => Ok(toml_value(toml::Value::Table(t))),
+        Err(e) => {
+            let msg = e.message().trim_end().to_string();
+            Err(match e.span() {
+                Some(span) => {
+                    let before = &text[..span.start.min(text.len())];
+                    let line = before.matches('\n').count() + 1;
+                    let col = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
+                    format!("{msg} (at line {line}, column {col})")
+                }
+                None => msg,
+            })
+        }
+    }
+}
+
+/// A TOML file as a [`Py`] object; Ok(None) when it can't be read (missing), Err naming the file
+/// when it doesn't parse.
+pub fn load_toml(path: &Path) -> Result<Option<Py>, String> {
+    let Ok(text) = std::fs::read_to_string(path) else { return Ok(None) };
+    parse_toml(&text).map(Some).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// ~/.config/devkit/<name> as a [`Py`] object; `{}` when missing or broken (`user_config`;
+/// [`super::state::user_config`] is the same file as a `toml::Table`).
+pub fn user_toml(name: &str) -> Py {
+    load_toml(&super::state::config_home().join("devkit").join(name)).ok().flatten().unwrap_or_else(Py::obj)
 }
 
 #[cfg(test)]

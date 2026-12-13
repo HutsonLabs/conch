@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use super::util2::{self, Json};
 use crate::Outcome;
 
-const SRC: &str = include_str!("../../../../../kit/bin/secret.py");
+const HELP: &str = include_str!("help/secret.txt");
 pub const SERVICE: &str = "devkit";
 pub const SECURITY: &str = "/usr/bin/security";
 /// name: (path under HOME, note), in secret.py's order.
@@ -948,7 +948,7 @@ pub fn run(_cmd: &str, args: &[String]) -> Outcome {
         return Outcome::Unported;
     };
     if cli == Cli::Help {
-        util2::println(&util2::docstring(SRC));
+        util2::println(HELP);
         return Outcome::Exit(0);
     }
     let result = Ctx::from_env().and_then(|ctx| match cli {
@@ -1126,6 +1126,6 @@ pub(crate) mod tests {
         assert_eq!(a(&["import"]), Some(Cli::Import(None, None)));
         assert_eq!(a(&[]), None);
         assert_eq!(a(&["help"]), Some(Cli::Help));
-        assert!(util2::docstring(SRC).starts_with("kit secret: secrets in the OS keychain"));
+        assert!(HELP.starts_with("kit secret: secrets in the OS keychain"));
     }
 }

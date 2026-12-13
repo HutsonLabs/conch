@@ -1,0 +1,18 @@
+kit hosts / host / ssh: named machines, so nobody retypes (or guesses) a user@address.
+
+    kit hosts [--json]          every host: name, user@first-addr, aliases, note
+    kit host NAME               user@addr for the first reachable address (exit 1 if none)
+    kit ssh NAME [CMD...]       ssh to it (BatchMode=yes, ConnectTimeout=5)
+
+The machines live in $XDG_CONFIG_HOME/devkit/hosts.toml (default ~/.config/devkit/hosts.toml):
+
+    [host.m1pro64]
+    user = "hutson"
+    addrs = ["100.120.62.38", "laptop.local"]   # tried in order
+    note = "Bear Beta test Mac; apps go to /Applications"
+    aliases = ["laptop"]
+    # port = 22                                  # optional, for ssh and the reachability probe
+
+An address is reachable when a TCP connect to its ssh port succeeds within 1.5 s; every address
+is probed at once and the first reachable one in the listed order wins. NAME may be an alias.
+bin/ship.py imports this module for [[device]] host = "NAME". Stdlib only, like kit.

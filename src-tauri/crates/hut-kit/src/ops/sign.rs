@@ -14,7 +14,7 @@ use super::secret;
 use super::util2::{self, Ran};
 use crate::Outcome;
 
-const SRC: &str = include_str!("../../../../../kit/bin/sign.py");
+const HELP: &str = include_str!("help/sign.txt");
 
 /// KIND → the identity name's prefix, sorted by kind (argparse's choices).
 const KINDS: &[(&str, &str)] = &[
@@ -491,7 +491,7 @@ pub fn run(_cmd: &str, args: &[String]) -> Outcome {
         return Outcome::Unported; // argparse's own error
     };
     if cli == Cli::Help {
-        util2::println(&util2::docstring(SRC));
+        util2::println(HELP);
         return Outcome::Exit(0);
     }
     let sec = Binary(security_bin());

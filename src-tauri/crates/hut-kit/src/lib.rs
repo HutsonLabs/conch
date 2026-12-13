@@ -1,14 +1,13 @@
-//! The Rust port of kit, the devkit CLI (kit/bin/kit and kit/bin/*.py).
+//! kit, the devkit CLI, in Rust (it was kit/bin/kit and kit/bin/*.py; kit/PORT.md has the port's
+//! history).
 //!
 //! Every command kit has, and every `kit hook <name>`, maps to one module under
 //! a group directory (hooks/, ws/, sync/, install/, ops/). A group's mod.rs
 //! lists its modules and the names each answers to, through [`group!`]; that
-//! line is the registry entry. A module's `run` either handles the command
-//! ([`Outcome::Exit`]) or returns [`Outcome::Unported`], and then the binary
-//! execs the Python kit with the same argv, stdin and env ([`shim`]).
+//! line is the registry entry. A module's `run` handles the command and
+//! returns [`Outcome::Exit`].
 //!
-//! Porting a command touches only its module's file; adding one adds the file
-//! and one line in its group's mod.rs. kit/PORT.md tracks what is ported.
+//! Adding a command adds its module file and one line in its group's mod.rs.
 
 /// What a command's module did with the command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,7 +54,6 @@ pub mod help;
 pub mod hooks;
 pub mod install;
 pub mod ops;
-pub mod shim;
 pub mod sync;
 pub mod ws;
 
@@ -89,8 +87,6 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
 
-    const KIT_PY: &str = include_str!("../../../../kit/bin/kit");
-
     fn names(table: &[Entry]) -> Vec<&'static str> {
         table.iter().map(|e| e.name).collect()
     }
@@ -107,42 +103,17 @@ mod tests {
         }
     }
 
-    /// Every command kit/bin/kit's main() dispatches has a module here, and
-    /// nothing is registered that kit doesn't have.
+    /// The commands and hooks kit has: what the Python kit dispatched (kit/bin/kit's main(),
+    /// MODULES, WORKTREE_HOOKS and HOOK_FUNCS) when the port finished, so none is dropped.
     #[test]
-    fn registry_matches_python_dispatch() {
-        let main = &KIT_PY[KIT_PY.find("\ndef main(argv):").expect("main()")..];
-        let mut python: BTreeSet<String> = BTreeSet::new();
-        let cmd = regex::Regex::new(r#"cmd == "([a-z-]+)""#).unwrap();
-        python.extend(cmd.captures_iter(main).map(|c| c[1].to_string()));
-        let tuple = regex::Regex::new(r#"cmd in \(([^)]*)\)"#).unwrap();
-        let word = regex::Regex::new(r#""([a-z-]+)""#).unwrap();
-        for t in tuple.captures_iter(main) {
-            python.extend(word.captures_iter(&t[1]).map(|c| c[1].to_string()));
-        }
-        let modules = &KIT_PY[KIT_PY.find("\nMODULES = {").expect("MODULES")..];
-        let modules = &modules[..modules.find('}').unwrap()];
-        let key = regex::Regex::new(r#""([a-z-]+)": ""#).unwrap();
-        python.extend(key.captures_iter(modules).map(|c| c[1].to_string()));
-        python.remove("hook");
-        let rust: BTreeSet<String> = all_commands().into_iter().map(String::from).collect();
-        assert_eq!(rust, python);
-    }
-
-    #[test]
-    fn hooks_match_python() {
-        let mut python: BTreeSet<String> = BTreeSet::new();
-        let key = regex::Regex::new(r#""([a-z-]+)": hook_"#).unwrap();
-        for table in ["\nWORKTREE_HOOKS = {", "\nHOOK_FUNCS = {"] {
-            let t = &KIT_PY[KIT_PY.find(table).expect(table)..];
-            let t = &t[..t.find('}').unwrap()];
-            python.extend(key.captures_iter(t).map(|c| c[1].to_string()));
-        }
-        let rust: BTreeSet<String> = names(hooks::COMMANDS)
-            .into_iter()
-            .map(String::from)
-            .collect();
-        assert_eq!(rust, python);
+    fn registry_is_complete() {
+        let commands = "agents brew ci copy-ignored deploy epic host hosts install issues jj land list main merge \
+            merge-driver port prune push reap release repo-standard run secret setup-worktree sign spaces \
+            spaces-migrate ssh status statusline sync tidy trace uninstall verify";
+        let want: BTreeSet<&str> = commands.split_whitespace().collect();
+        assert_eq!(all_commands().into_iter().collect::<BTreeSet<_>>(), want);
+        let hooks = "context guard post-tool prompt session-end stop subagent-stop worktree-create worktree-remove";
+        assert_eq!(names(hooks::COMMANDS).into_iter().collect::<BTreeSet<_>>(), hooks.split_whitespace().collect());
     }
 
     #[test]

@@ -14,9 +14,6 @@ from pathlib import Path
 from kittest import KIT_ARGV, KitCase
 
 BUN = shutil.which("bun") or str(Path.home() / ".bun" / "bin" / "bun")
-HAVE_BUN = os.access(BUN, os.X_OK)
-# The Rust kit (KIT_BIN) serves without Bun; the Python kit execs kit/trace/server.ts under it.
-CAN_TRACE = HAVE_BUN or bool(os.environ.get("KIT_BIN"))
 
 
 def stop(p):
@@ -30,12 +27,11 @@ def free_port():
         return s.getsockname()[1]
 
 
-@unittest.skipUnless(CAN_TRACE, "kit trace needs Bun (or KIT_BIN)")
 class TraceTest(KitCase):
     def setUp(self):
         super().setUp()
         os.environ["PATH"] = f"{Path(BUN).parent}:{os.environ['PATH']}"
-        self.trace = [*KIT_ARGV, "trace"]  # through kit, so KIT_BIN tests the Rust server
+        self.trace = [*KIT_ARGV, "trace"]
         self.port = free_port()
         self.root = self.repo(files={
             ".devkit.toml": f'[trace]\nroot = ["site", "static"]\nmounts = {{ "/assets" = "shared" }}\nport = {self.port}\n',
@@ -241,12 +237,11 @@ class TraceTest(KitCase):
         self.assertIn("watcher: none (last beat", self.kit("trace", "status", cwd=self.root, check=True).stdout)
 
     def test_install_links_devkit_skills(self):
-        kit = __import__("kittest").load_kit()
-        kit.install(self.home)
+        self.kit("install", check=True)
         link = self.home / ".claude" / "skills" / "trace-comments"
         self.assertTrue(link.is_symlink())
         self.assertTrue((link / "SKILL.md").is_file())
-        kit.install(self.home)  # idempotent
+        self.kit("install", check=True)  # idempotent
         self.assertTrue(link.is_symlink())
         wf = self.home / ".claude" / "workflows" / "land-issues.js"
         self.assertTrue(wf.is_symlink())

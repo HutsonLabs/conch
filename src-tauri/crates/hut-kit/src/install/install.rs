@@ -11,9 +11,9 @@
 //! list), the workflows, repo-standard/spaces-migrate/spacer-runner on PATH, spaces.hutson.cloud
 //! over SSH (git insteadOf, cargo git-fetch-with-cli) and fetch.prune.
 //!
-//! Unlike the Python, everything runs this binary: it is copied to ~/.local/libexec/kit/kit
-//! (atomically, so a running hook never sees half a file) with a `python-kit` link beside it for
-//! the commands still unported, and the hooks, status line, wrapper, merge drivers, jj merge tools
+//! Everything runs this binary: it is copied to ~/.local/libexec/kit/kit (atomically, so a
+//! running hook never sees half a file) with a `kit-dir` link beside it naming the checkout's
+//! `kit/` (an older install's `python-kit` link is removed), and the hooks, status line, wrapper, merge drivers, jj merge tools
 //! and the reap schedule name that copy (context.rs). Kit's earlier entries, the Python kit's
 //! `'<python>' '<kit>/bin/kit' hook X` included, are recognised by shape and replaced.
 
@@ -228,8 +228,8 @@ fn io<T>(r: std::io::Result<T>, what: &Path) -> Result<T, String> {
     r.map_err(|e| format!("{}: {e}", what.display()))
 }
 
-/// Copies this binary to `~/.local/libexec/kit/kit` (unless it is that file) and links the Python
-/// kit beside it, recording both. The installed path.
+/// Copies this binary to `~/.local/libexec/kit/kit` (unless it is that file) and links the
+/// checkout's `kit/` beside it (`kit-dir`), recording both. The installed path.
 fn place_binary(home: &Path, kit: &Path, rec: &mut Record) -> Result<PathBuf, String> {
     let dest = installed_bin(home);
     let dir = dest.parent().unwrap_or(Path::new(".")).to_path_buf();
@@ -243,8 +243,12 @@ fn place_binary(home: &Path, kit: &Path, rec: &mut Record) -> Result<PathBuf, St
         io(std::fs::rename(&tmp, &dest), &dest)?;
     }
     rec.push("files", pyobj! { "path" => s(&dest), "sha256" => io(sha256_file(&dest), &dest)? });
-    let py = kit.join("bin").join("kit");
-    io(link(rec, &dir.join(crate::shim::PYTHON_KIT_LINK), &py, false), &dir)?;
+    io(link(rec, &dir.join(crate::core::kit::KIT_DIR_LINK), kit, false), &dir)?;
+    // An install from before the port finished linked the Python kit here; nothing reads it now.
+    let legacy = dir.join(crate::core::kit::LEGACY_PYTHON_KIT_LINK);
+    if legacy.is_symlink() {
+        let _ = std::fs::remove_file(&legacy);
+    }
     Ok(dest)
 }
 
@@ -422,7 +426,7 @@ pub fn install(home: &Path, profile: &str, schedule: bool, system: &str) -> Resu
 
     let mut data = read_installed(home);
     data.set("kit", devkit.as_str());
-    data.set("python", crate::shim::python().map(|p| s(&p)));
+    data.remove("python"); // the Python kit's interpreter: kit is one binary now
     let mut items = data.get("items").cloned().unwrap_or(Py::Obj(Vec::new()));
     let mut recs = vec![("generic", g)];
     if ops {

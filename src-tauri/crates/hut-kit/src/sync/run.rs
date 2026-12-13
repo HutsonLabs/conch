@@ -7,9 +7,8 @@
 //! `--fail`, `--ready`, `--idle` (no output and no CPU use) or `--timeout`, then prints the log's
 //! last `--tail` lines and `kit run: <reason> · exit N · <duration> · log PATH`.
 //!
-//! What argparse would handle itself (`-h`, an abbreviated or unknown option, a bad value, no
-//! command) falls through to the Python, as does a `--done/--fail/--ready` pattern Rust's regex
-//! doesn't take.
+//! Arguments are read as argparse read them (prefixes, `-h`, its error words, exit 2); the
+//! `--done/--fail/--ready` patterns are Python `re` patterns (core::pyre).
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -20,12 +19,39 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
-use regex::Regex;
+use fancy_regex::Regex;
 
 use crate::core::jj::which;
 use crate::core::repo::{cwd, py_str};
 use crate::core::run::Cmd;
 use crate::Outcome;
+
+/// `kit run -h`'s description (run.py's docstring).
+const DOC: &str = r#"
+    kit run [--timeout 20m] [--idle 5m] [--done RE] [--fail RE] [--ready RE] [--tail 40] [--log PATH] [--raw]
+            -- CMD...
+
+One word after `--` runs as `bash -c WORD`; more run as an argv. The command gets its own process
+group, no stdin, and its output goes to a log (default <checkout>/.scratch/runs/<time>-<name>.log),
+never to kit run's own stdout, so a leftover child can't keep a background task open. Output is
+unbuffered: PYTHONUNBUFFERED=1 (unless set) and, where stdbuf exists, `stdbuf -oL -eL`, whose
+LD_PRELOAD reaches every descendant, so `python x.py | grep -v y` logs lines as they come rather
+than in 4K blocks (--raw turns both off). kit run prints the log path, waits, then prints the log's last --tail lines and one status line:
+
+    kit run: <reason> · exit N · <duration> · log PATH
+
+It ends at the first of:
+  the command exits        leftover group members are stopped at once; exit = the command's
+  --done RE in the output  2s to exit on its own, then the group is stopped; exit 0
+  --fail RE in the output  the group is stopped; exit 1
+  --ready RE in the output the group is left running (a server) and its pid printed; exit 0
+  --idle (no new output and no CPU use) or --timeout   the group is stopped; exit 124
+When --idle passes without output, kit run checks the group's CPU time since output last came: if
+it used more than 2% of that window (at least 1s) the command is working, not hung, so kit run
+says so on its own stdout (not the log, so --done/--fail/--ready never see it) and waits another
+--idle. --timeout is the hard cap.
+Durations: 30s, 5m, 2h, 1d or plain seconds; 0 turns that limit off. SIGTERM/SIGINT to kit run
+stop the group too. Stopping is SIGTERM to the group, then SIGKILL after 3s."#;
 
 const POLL: Duration = Duration::from_millis(300);
 const GRACE: f64 = 3.0;
@@ -233,7 +259,22 @@ pub struct Opts {
 }
 
 /// argparse's reading of the arguments; None where argparse would print its own usage or error.
-pub fn parse(args: &[String]) -> Option<Opts> {
+/// What argparse made of kit run's arguments: the options, a help request, or its error.
+#[derive(Debug, PartialEq)]
+pub enum Parsed {
+    Run(Opts),
+    Help,
+    Error(String),
+}
+
+pub const USAGE: &str = "kit run [-h] [--timeout TIMEOUT] [--idle IDLE] [--done DONE] [--fail FAIL] [--ready READY] \
+[--tail TAIL] [--log LOG] [--raw] -- CMD...";
+
+const OPTIONS: [&str; 7] = ["--timeout", "--idle", "--done", "--fail", "--ready", "--tail", "--log"];
+
+/// kit run's arguments as argparse read them (prefixes of an option name included).
+pub fn parse_args(args: &[String]) -> Parsed {
+    use Parsed::Error;
     let mut o = Opts { timeout: 1200, idle: 300, done: None, fail: None, ready: None, tail: 40, log: None, raw: false, cmd: Vec::new() };
     let mut i = 0;
     while i < args.len() {
@@ -246,36 +287,60 @@ pub fn parse(args: &[String]) -> Option<Opts> {
             o.cmd = args[i..].to_vec();
             break;
         }
-        if a == "--raw" {
+        if a == "-h" || a == "--help" {
+            return Parsed::Help;
+        }
+        let (given, inline) = match a.split_once('=') {
+            Some((n, v)) => (n, Some(v.to_string())),
+            None => (a.as_str(), None),
+        };
+        // argparse takes an unambiguous prefix of a long option.
+        let all: Vec<&str> = OPTIONS.iter().copied().chain(["--raw", "--help"]).collect();
+        let hits: Vec<&str> = all.iter().copied().filter(|o| *o == given || (given.len() > 2 && o.starts_with(given))).collect();
+        let name = match hits.as_slice() {
+            [one] => *one,
+            [] => return Error(format!("unrecognized arguments: {}", args[i..].join(" "))),
+            many if many.contains(&given) => given,
+            many => return Error(format!("ambiguous option: {given} could match {}", many.join(", "))),
+        };
+        if name == "--help" {
+            return Parsed::Help;
+        }
+        if name == "--raw" {
+            if inline.is_some() {
+                return Error("argument --raw: ignored explicit argument".into());
+            }
             o.raw = true;
             i += 1;
             continue;
         }
-        let (name, inline) = match a.split_once('=') {
-            Some((n, v)) => (n, Some(v.to_string())),
-            None => (a.as_str(), None),
-        };
-        if !["--timeout", "--idle", "--done", "--fail", "--ready", "--tail", "--log"].contains(&name) {
-            return None; // -h, an abbreviation, an unknown option
-        }
         let value = match inline {
             Some(v) => v,
-            None => {
-                let v = args.get(i + 1)?;
-                if v.starts_with('-') {
-                    return None; // argparse: "expected one argument" (or a negative number)
+            None => match args.get(i + 1).filter(|v| !v.starts_with('-') || v.as_str() == "-") {
+                Some(v) => {
+                    i += 1;
+                    v.clone()
                 }
-                i += 1;
-                v.clone()
-            }
+                None => return Error(format!("argument {name}: expected one argument")),
+            },
         };
+        let age = |v: &str| parse_age(v).ok_or_else(|| format!("argument {name}: bad duration {}: use e.g. 30s, 5m, 2h", crate::core::pyrepr(v)));
         match name {
-            "--timeout" => o.timeout = parse_age(&value)?,
-            "--idle" => o.idle = parse_age(&value)?,
+            "--timeout" => match age(&value) {
+                Ok(n) => o.timeout = n,
+                Err(e) => return Error(e),
+            },
+            "--idle" => match age(&value) {
+                Ok(n) => o.idle = n,
+                Err(e) => return Error(e),
+            },
             "--done" => o.done = Some(value),
             "--fail" => o.fail = Some(value),
             "--ready" => o.ready = Some(value),
-            "--tail" => o.tail = value.trim().parse().ok()?,
+            "--tail" => match value.trim().parse() {
+                Ok(n) => o.tail = n,
+                Err(_) => return Error(format!("argument --tail: invalid int value: {}", crate::core::pyrepr(&value))),
+            },
             _ => o.log = Some(value),
         }
         i += 1;
@@ -283,7 +348,18 @@ pub fn parse(args: &[String]) -> Option<Opts> {
     if o.cmd.first().is_some_and(|c| c == "--") {
         o.cmd.remove(0);
     }
-    (!o.cmd.is_empty()).then_some(o)
+    if o.cmd.is_empty() {
+        return Error("name a command after --".into());
+    }
+    Parsed::Run(o)
+}
+
+/// [`parse_args`]'s options, or None for help and errors.
+pub fn parse(args: &[String]) -> Option<Opts> {
+    match parse_args(args) {
+        Parsed::Run(o) => Some(o),
+        _ => None,
+    }
 }
 
 fn now_s(start: Instant) -> f64 {
@@ -375,7 +451,7 @@ fn run_cmd(o: &Opts, pats: &[(&str, Regex)], out: &mut dyn Write) -> Result<(i32
             }
             buf.push_str(&String::from_utf8_lossy(&chunk));
             let lines: Vec<&str> = buf.split('\n').collect();
-            let hit = |k: &str| pats.iter().any(|(name, re)| *name == k && lines.iter().any(|l| re.is_match(l)));
+            let hit = |k: &str| pats.iter().any(|(name, re)| *name == k && lines.iter().any(|l| re.is_match(l).unwrap_or(false)));
             let (fail, done, ready) = (hit("fail"), hit("done"), hit("ready"));
             let tail_part = lines.last().copied().unwrap_or("");
             let keep: String = {
@@ -444,13 +520,23 @@ fn run_cmd(o: &Opts, pats: &[(&str, Regex)], out: &mut dyn Write) -> Result<(i32
 }
 
 pub fn run(_cmd: &str, args: &[String]) -> Outcome {
-    let Some(o) = parse(args) else { return Outcome::Unported };
+    let o = match parse_args(args) {
+        Parsed::Run(o) => o,
+        Parsed::Help => {
+            println!("usage: {USAGE}\n\nRun a command so it ends when its work does.\n\n{}", DOC.trim());
+            return Outcome::Exit(0);
+        }
+        Parsed::Error(e) => return crate::help::usage_error("kit run", USAGE, &e),
+    };
     let mut pats: Vec<(&str, Regex)> = Vec::new();
     for (name, p) in [("done", &o.done), ("fail", &o.fail), ("ready", &o.ready)] {
         if let Some(p) = p.as_deref().filter(|p| !p.is_empty()) {
-            match Regex::new(p) {
+            match crate::core::pyre::compile(p) {
                 Ok(re) => pats.push((name, re)),
-                Err(_) => return Outcome::Unported,
+                Err(e) => {
+                    eprintln!("kit run: --{name}: {e}");
+                    return Outcome::Exit(2);
+                }
             }
         }
     }
@@ -511,11 +597,18 @@ mod tests {
         assert_eq!((o.tail, o.cmd.clone()), (2, s(&["echo hi"])));
         let o = parse(&s(&["--idle=1", "--raw", "sh", "-c", "x"])).unwrap();
         assert_eq!((o.idle, o.raw, o.cmd.clone()), (1, true, s(&["sh", "-c", "x"])));
-        assert_eq!(parse(&s(&["--"])), None, "no command: argparse's error");
-        assert_eq!(parse(&s(&["--time", "1", "--", "x"])), None, "abbreviations: argparse's");
-        assert_eq!(parse(&s(&["-h"])), None);
-        assert_eq!(parse(&s(&["--idle", "soon", "--", "x"])), None);
-        assert_eq!(parse(&s(&["--done"])), None);
+        let err = |a: &[&str]| match parse_args(&s(a)) {
+            Parsed::Error(e) => e,
+            p => panic!("{a:?}: {p:?}"),
+        };
+        assert_eq!(err(&["--"]), "name a command after --");
+        assert_eq!(parse(&s(&["--time", "1", "--", "x"])).unwrap().timeout, 1, "an unambiguous prefix, as argparse");
+        assert_eq!(parse_args(&s(&["-h"])), Parsed::Help);
+        assert_eq!(parse_args(&s(&["--he"])), Parsed::Help);
+        assert!(err(&["--idle", "soon", "--", "x"]).starts_with("argument --idle: bad duration 'soon'"));
+        assert_eq!(err(&["--done"]), "argument --done: expected one argument");
+        assert_eq!(err(&["--tail", "x", "--", "y"]), "argument --tail: invalid int value: 'x'");
+        assert!(err(&["--bogus", "--", "y"]).starts_with("unrecognized arguments: --bogus"));
     }
 
     #[test]

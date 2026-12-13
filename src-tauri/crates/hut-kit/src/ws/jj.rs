@@ -15,13 +15,9 @@ use crate::core::worktree::worktrees;
 use crate::pyobj;
 use crate::Outcome;
 
-const JJVCS_PY: &str = include_str!("../../../../../kit/bin/jjvcs.py");
-
-/// jjvcs.py's docstring (its usage).
+/// `kit jj`'s usage (jjvcs.py's docstring).
 pub fn usage() -> &'static str {
-    let start = JJVCS_PY.find("\"\"\"").map_or(0, |i| i + 3);
-    let len = JJVCS_PY[start..].find("\"\"\"").unwrap_or(0);
-    &JJVCS_PY[start..start + len]
+    include_str!("jj.txt")
 }
 
 /// One repo's result: {"repo", "status", "reason", "detail"}.

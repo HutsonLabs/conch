@@ -1,0 +1,57 @@
+kit release / deploy: cut a release and put builds on devices, in one command each, no sleep loops.
+
+    kit release [--dry-run] [--no-devices] [--version V]
+    kit deploy [--dry-run] [TARGET...]
+
+kit release, from the main checkout on the integration branch with a clean tree:
+  1. `kit push`, so origin's integration branch is local's
+  2. the repo's release step ([release] run), with KIT_RELEASE_VERSION set and {version} filled in
+     when --version is given
+  3. reads the version (--version, else [release] version), then pushes what the step made that
+     origin lacks: the integration branch (`kit push`) and the tag (v{version})
+  4. with spaces: `kit spaces release-check V` (blocks until the Release run is green, the Spaces
+     release exists and registry :latest is V), then `kit spaces latest V`; both get `--tag T`
+     (the filled [release] tag) when tag isn't the default v{version}
+  5. deploys each of [release] devices, once the release is green
+One line per step, then `released V: spaces ✓ latest ✓ tv ✓ iphone ✗ (reason)`, a desktop
+notification (unless KIT_NO_NOTIFY), and a nonzero exit if anything failed.
+
+kit deploy TARGET... runs [[device]] entries (no TARGET: [release] devices, else every device).
+
+.devkit.toml:
+
+    [release]
+    run = "scripts/spaces.sh release"   # the repo's own release step (tag, push, CI builds)
+    version = "Cargo.toml:workspace.package.version"   # FILE:key.path (.toml/.json), a file
+                                        # holding it, a [[value]] name, or "sh:COMMAND"
+    spaces = true                       # wait for release-check, then mark it latest
+    devices = ["tv", "iphone"]          # [[device]] names deployed after a green release
+    tag = "v{version}"                  # pushed after run if only local, and the tag release-check
+                                        # and latest look for (default v{version})
+    wait = 3600                         # optional: release-check --wait seconds
+
+    [[device]]                          # a command
+    name = "tv"
+    run = "scripts/install-device.sh tv"
+
+    [[device]]                          # a Mac app, copied to a named host (hosts.toml) or "local"
+    name = "beta"
+    kind = "mac-app"
+    build = "macos/build.sh"            # optional, any kind: run first
+    app = "macos/build/Bear Beta.app"
+    host = "m1pro64"
+    dest = "/Applications/Bear Beta.app"   # default /Applications/<app name>
+    relaunch = true                     # default true: open it again after the swap
+
+    [[device]]                          # an iPhone/iPad or Apple TV app, via devicectl
+    name = "iphone"
+    kind = "ios"                        # or "tvos"
+    app = "apple/build/Build/Products/Debug-iphoneos/Hearth.app"   # a glob picks the newest
+    device = "iPhone 17 Pro"            # devicectl name or identifier
+    bundle_id = "com.hutsonlabs.hearth" # optional: launch it after installing
+
+Without [release] the step is found, in this order: a `release` skill in .claude/skills (its
+path is printed and kit exits 2: follow it), scripts/release.sh ({version} passed as its
+argument), scripts/spaces.sh release. spaces defaults to true when .workflows/release.yml exists.
+The version defaults to Cargo.toml's workspace.package.version or package.version, package.json's
+version, a [[value]] named "version", or a VERSION file.

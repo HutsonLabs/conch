@@ -1,17 +1,22 @@
-//! `kit`, `kit -h`/`--help`/`help` and `kit --version`.
-//!
-//! The usage text is kit/bin/kit's module docstring, read from the Python
-//! source at build time, so there is one copy of it while both exist.
+//! `kit`, `kit -h`/`--help`/`help` and `kit --version`, and the argparse-style usage errors
+//! every command prints (`usage: ...`, `kit X: error: ...`, exit 2).
 
 use std::io::Write;
 
-const KIT_PY: &str = include_str!("../../../../kit/bin/kit");
+use crate::Outcome;
 
-/// kit/bin/kit's docstring: the text between the first pair of `"""`.
+/// kit's usage (src/usage.txt; it was kit/bin/kit's docstring).
 pub fn usage() -> &'static str {
-    let start = KIT_PY.find("\"\"\"").map_or(0, |i| i + 3);
-    let len = KIT_PY[start..].find("\"\"\"").unwrap_or(0);
-    &KIT_PY[start..start + len]
+    include_str!("usage.txt")
+}
+
+/// A usage error as argparse reports it: `usage: <usage>` and `<prog>: error: <msg>` on
+/// stderr, exit 2.
+pub fn usage_error(prog: &str, usage: &str, msg: &str) -> Outcome {
+    let usage = usage.trim_end();
+    let usage = usage.strip_prefix("usage: ").unwrap_or(usage);
+    eprintln!("usage: {usage}\n{prog}: error: {msg}");
+    Outcome::Exit(2)
 }
 
 /// `kit --version`: the crate version, in lockstep with the app's.
@@ -34,11 +39,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn usage_is_the_docstring() {
+    fn usage_names_every_command() {
         let u = usage();
         assert!(u.starts_with("kit: one source for every value"), "{u:.60}");
-        assert!(u.trim_end().ends_with("kit trace needs Bun."), "{u}");
         assert!(u.contains("kit brew status|sync"));
+        for e in crate::GROUPS.iter().flat_map(|g| g.iter()) {
+            // setup-worktree is the worktree-create hook's own helper.
+            assert!(u.contains(&format!("kit {}", e.name)) || e.name == "setup-worktree", "usage lacks {}", e.name);
+        }
     }
 
     #[test]

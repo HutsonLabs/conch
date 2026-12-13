@@ -1,0 +1,37 @@
+kit brew: keep the hutsonlabs/tap Homebrew casks current with each app's release.
+
+    kit brew status [CASK...] [--if-tapped]
+    kit brew sync [CASK...] [--expect VERSION] [--wait SECONDS] [--if-tapped] [--dry-run] [--push]
+
+The tap's source of record is the Spaces repo HutsonLabs/homebrew-tap; Spaces push-mirrors every
+commit to github.com/HutsonLabs/homebrew-tap, which stays private until it is published (made public).
+kit brew clones the Spaces repo ($KIT_BREW_REMOTE overrides its ssh URL) into a fresh temp dir under
+the current git repo's .scratch/ (a system temp dir outside a repo), works there, pushes to Spaces'
+main and deletes the clone. $KIT_BREW_TAP names an existing checkout to use instead (tests, hand
+work); pushes from it also go to the Spaces remote, never its own origin or GitHub.
+
+The cask file is the source of truth: its `version`, `sha256`, `url "…#{version}…"` and a livecheck
+block (`url` of the site's /download, `strategy :header_match`, `regex(%r{…}i)`). The live version is
+the livecheck url's Location header (the redirect is not followed), matched with that regex (group 1,
+else the whole match).
+
+status prints each cask's version on Spaces, the live one and current/behind/unreachable, then
+whether the GitHub mirror is public and, if so, whether its main matches Spaces' main (git
+ls-remote of both); exit 1 if any cask is behind or unreachable or the public mirror lags.
+
+sync, for each cask (default: every Casks/*.rb) whose live version differs: downloads the DMG (the
+cask url with #{version} filled) into a temp dir under the tap's .scratch/, verifies it (macOS only:
+`xcrun stapler validate`, and `spctl -a -t open --context context:primary-signature -v` accepting it
+with source=Notarized Developer ID and, when it shows an origin, the team in the tap's .devkit.toml
+`[brew] team = "…"`), rewrites only the version and sha256 lines, runs `brew style` on the file when
+brew is on PATH, commits ("hl-bear 26.12.431.abcdef0") and pushes to Spaces' main. A push rejected
+as non-fast-forward (another release landed first) re-clones and redoes the sync once. --push is
+accepted and does nothing (sync always pushes). --expect V (one cask only) polls the livecheck url
+until the live version is V, up to --wait seconds (default 600; the sites cache up to ~5 min), else
+fails. --dry-run reports what would change, with the downloaded sha256, and writes and pushes
+nothing. A dirty $KIT_BREW_TAP is refused.
+
+--if-tapped: unless the tap is published (an unauthenticated GET of the GitHub repo's API answers
+200 with "private": false), print one warning and exit 0, also when that probe fails, so an app's
+release steps can call kit brew before the tap goes public. ($KIT_BREW_GITHUB_API overrides that
+API URL, for tests.)

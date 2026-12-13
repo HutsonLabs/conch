@@ -18,13 +18,14 @@ use super::http;
 use super::pyjson::{dumps, loads_bytes, Json};
 use super::spaces::py_repr;
 use super::util::{
-    active_epic, ahead_count, base64, doc, epic_key, err, flow, git, git_check, git_out,
+    active_epic, ahead_count, base64, epic_key, err, flow, git, git_check, git_out,
     git_worktrees, home_branch, integration, out, quote, rev, root_of, run_capture, secret_get,
     spawn_self, splitlines, state_dir, take, text, toplevel, urlencode, user_config,
 };
 use crate::Outcome;
 
-const SRC: &str = include_str!("../../../../../kit/bin/epic.py");
+/// `kit epic`'s usage (epic.py's docstring).
+const USAGE: &str = include_str!("epic.txt");
 /// The subject of the commit `kit epic start` opens a branch with: "<EPIC>: start epic: ...".
 pub const START: &str = "start epic";
 
@@ -418,6 +419,41 @@ pub fn check_subjects(j: &Jira, epic: &str, subjects: &[String]) -> R<()> {
     ))
 }
 
+/// kit merge's commit rule on an epic: every commit landing on it names a Jira child issue of
+/// the epic first. Squashing, the landed message (`message`, else `proposed()`) gets a child
+/// filed and its key put in front when it names none; the result is the message to land with
+/// (None: keep the default). Not squashing, every subject must already name a child.
+pub fn merge_rule(
+    epic: &str,
+    squash: bool,
+    message: Option<&str>,
+    subjects: &[String],
+    proposed: impl FnOnce() -> R<String>,
+) -> R<Option<String>> {
+    merge_rule_with(&Jira::new()?, epic, squash, message, subjects, proposed)
+}
+
+/// [`merge_rule`] against a given Jira.
+pub fn merge_rule_with(
+    j: &Jira,
+    epic: &str,
+    squash: bool,
+    message: Option<&str>,
+    subjects: &[String],
+    proposed: impl FnOnce() -> R<String>,
+) -> R<Option<String>> {
+    if !squash {
+        check_subjects(j, epic, subjects)?;
+        return Ok(message.map(str::to_string));
+    }
+    let proposed = match message {
+        Some(m) => m.to_string(),
+        None => proposed()?,
+    };
+    let fixed = prefixed(j, epic, &proposed)?;
+    Ok((fixed != proposed || message.is_some()).then_some(fixed).or_else(|| message.map(str::to_string)))
+}
+
 /// check_subjects for every non-merge commit on epic's branch that base lacks; their count.
 pub fn check_branch(j: &Jira, root: &Path, epic: &str, base: &str) -> R<usize> {
     let log = git(
@@ -496,7 +532,7 @@ fn find_pr(root: &Path, epic: &str) -> R<Option<String>> {
     Ok(prs.arr().first().map(|p| p.at("url").py_str()))
 }
 
-fn ensure_pr(j: &Jira, root: &Path, epic: &str, summary: Option<&str>) -> R<String> {
+pub fn ensure_pr(j: &Jira, root: &Path, epic: &str, summary: Option<&str>) -> R<String> {
     let url = match find_pr(root, epic)? {
         Some(u) => u,
         None => {
@@ -855,7 +891,7 @@ fn stop(root: &Path) -> R<i32> {
 
 pub fn run(_cmd: &str, argv: &[String]) -> Outcome {
     if argv.is_empty() || argv[0] == "-h" || argv[0] == "--help" {
-        out(doc(SRC));
+        out(USAGE);
         return Outcome::Exit(0);
     }
     let cmd = argv[0].as_str();
@@ -917,7 +953,7 @@ pub fn run(_cmd: &str, argv: &[String]) -> Outcome {
     match result {
         Ok(Some(code)) => Outcome::Exit(code),
         Ok(None) => {
-            err(doc(SRC));
+            err(USAGE);
             Outcome::Exit(2)
         }
         Err(e) => {
@@ -1124,5 +1160,26 @@ mod tests {
             "{e}"
         );
         assert!(!e.contains("QF-100: ok"));
+    }
+
+    #[test]
+    fn merge_rule_files_or_keeps() {
+        let (j, _) = fake();
+        let subj = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // squash, no -m: a proposed message naming no child gets one; it becomes the message
+        let m = merge_rule_with(&j, "QF-1", true, None, &subj(&["Add x"]), || Ok("Add x".into())).unwrap();
+        assert_eq!(m.as_deref(), Some("QF-100: Add x"));
+        // a proposed message already naming a child is kept as the default (None)
+        let m = merge_rule_with(&j, "QF-1", true, None, &subj(&["QF-100: y"]), || Ok("QF-100: y".into())).unwrap();
+        assert_eq!(m, None);
+        // -m is always what lands, prefixed when needed; proposed() isn't asked
+        let m = merge_rule_with(&j, "QF-1", true, Some("QF-100: z"), &[], || panic!("not asked")).unwrap();
+        assert_eq!(m.as_deref(), Some("QF-100: z"));
+        // another epic's child is refused
+        assert!(merge_rule_with(&j, "QF-1", true, Some("QF-9: no"), &[], || Ok(String::new())).is_err());
+        // --no-squash: every subject must already name a child
+        assert!(merge_rule_with(&j, "QF-1", false, None, &subj(&["QF-100: ok"]), || panic!("not asked")).unwrap().is_none());
+        let e = merge_rule_with(&j, "QF-1", false, None, &subj(&["QF-100: ok", "plain"]), || Ok(String::new())).unwrap_err();
+        assert!(e.contains("  plain  (no child issue key)"), "{e}");
     }
 }

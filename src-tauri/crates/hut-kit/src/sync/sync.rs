@@ -5,18 +5,16 @@
 //! Python: kit/bin/kit `files`, `write_if_changed`, `do_values`, `do_copies`, `region`,
 //! `do_splices`, `fingerprint`, `do_derives`, `sync`, `locked_sync`, and main's `sync` branch.
 //!
-//! Patterns are Python `re` patterns run with Rust's `regex`. A pattern the two may read
-//! differently (one `regex` rejects, or a `$` outside multiline mode, which Python also matches
-//! before a final newline) makes the command fall through to the Python kit before it does
-//! anything ([`needs_python`]). Where the Python raised (a missing file, markers not found, a
-//! manifest that doesn't parse), the CLI falls through too, so the traceback and exit code are
-//! Python's own; nothing has been printed by then.
+//! Patterns are Python `re` patterns, run natively through [`crate::core::pyre`] (fancy_regex:
+//! look-around and backreferences; `$` and `\Z` as Python reads them). Where the Python raised (a
+//! missing file, markers not found, a bad pattern, a manifest that doesn't parse), the CLI prints
+//! `kit sync: <error>` and exits 1.
 
 use std::fs::File;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use regex::Regex;
+use fancy_regex::Regex;
 use sha1::{Digest, Sha1};
 
 use crate::core::config::{load, match_globs, Manifest};
@@ -34,19 +32,21 @@ pub fn read_text(p: &Path) -> Result<String, Fail> {
     Ok(if s.contains('\r') { s.replace("\r\n", "\n").replace('\r', "\n") } else { s })
 }
 
-/// A Python pattern as a Rust regex, or Err when the two might not agree on it.
+/// A Python pattern, compiled natively (core::pyre).
 fn pattern(p: &str) -> Result<Regex, Fail> {
-    if p.contains('$') && !p.starts_with("(?m)") {
-        return Err(format!("pattern {p:?}: `$` differs between Python's re and Rust's regex"));
-    }
-    Regex::new(p).map_err(|e| format!("pattern {p:?}: {e}"))
+    crate::core::pyre::compile(p)
 }
 
-/// Whether the manifest's `[[value]]` patterns need Python's `re` (see the module docs).
-pub fn needs_python(cfg: &Manifest) -> bool {
-    cfg.value.iter().any(|v| {
-        pattern(&v.source.pattern).is_err() || v.pins.iter().any(|p| pattern(&p.pattern).is_err())
-    })
+/// The first `[[value]]` pattern that doesn't compile, as an error line.
+pub fn bad_pattern(cfg: &Manifest) -> Option<Fail> {
+    cfg.value
+        .iter()
+        .flat_map(|v| std::iter::once(&v.source.pattern).chain(v.pins.iter().map(|p| &p.pattern)))
+        .find_map(|p| pattern(p).err())
+}
+
+fn re_err(e: fancy_regex::Error) -> Fail {
+    format!("pattern: {e}")
 }
 
 /// Tracked and untracked-but-not-ignored files (`git ls-files -co --exclude-standard`).
@@ -87,7 +87,7 @@ fn do_values(top: &Path, cfg: &Manifest, tracked: &[String], check: bool, drift:
         let src = &v.source;
         let re = pattern(&src.pattern)?;
         let text = read_text(&top.join(&src.file))?;
-        let Some(m) = re.captures(&text) else {
+        let Some(m) = re.captures(&text).map_err(re_err)? else {
             drift.push(format!("value {}: source pattern not found in {}", v.name, src.file));
             continue;
         };
@@ -114,15 +114,15 @@ fn do_values(top: &Path, cfg: &Manifest, tracked: &[String], check: bool, drift:
                     continue;
                 }
                 let text = read_text(&p)?;
-                let new = pre.replace_all(&text, |c: &regex::Captures| {
+                let new = pre.try_replacen(&text, 0, |c: &fancy_regex::Captures<'_, str>| {
                     let g0 = c.get(0).expect("group 0");
                     let s0 = g0.start() as isize;
                     // Python: start(1)/end(1) are -1 when group 1 didn't take part.
                     let (s1, e1) = c.get(1).map_or((-1, -1), |g| (g.start() as isize, g.end() as isize));
                     let g = g0.as_str();
                     format!("{}{val}{}", py_slice(g, None, Some(s1 - s0)), py_slice(g, Some(e1 - s0), None))
-                });
-                if !pre.is_match(&text) && pin.required.unwrap_or(true) {
+                }).map_err(re_err)?;
+                if !pre.is_match(&text).map_err(re_err)? && pin.required.unwrap_or(true) {
                     drift.push(format!("value {}: pin pattern not found in {f}", v.name));
                 }
                 write_if_changed(&p, &new, check, drift, format!("{f} ({} = {val})", v.name))?;
@@ -188,7 +188,7 @@ pub fn fingerprint(top: &Path, paths: &[String]) -> Result<String, Fail> {
 
 /// The derive stamp's file name: `derive-` + the name with each run of non-word characters `_`.
 pub fn stamp_name(name: &str) -> String {
-    let re = Regex::new(r"\W+").expect("\\W+");
+    let re = regex::Regex::new(r"\W+").expect("\\W+");
     format!("derive-{}", re.replace_all(name, "_"))
 }
 
@@ -273,14 +273,10 @@ pub fn locked_sync(top: &Path, check: bool, derive_only: bool) -> Result<Vec<Str
     }
 }
 
-/// [`locked_sync`] as a background helper does it (setup-worktree): a manifest whose patterns
-/// need Python's `re` is synced by `kit sync TOP` instead, which falls through to the Python kit.
+/// [`locked_sync`] as a background helper does it (setup-worktree): errors are the caller's
+/// to ignore, as the Python's were.
 pub fn background_sync(top: &Path) {
-    if load(top).ok().flatten().is_some_and(|m| needs_python(&m)) {
-        crate::core::kit::run_quiet(&["sync", &top.to_string_lossy()], top);
-    } else {
-        let _ = locked_sync(top, false, false);
-    }
+    let _ = locked_sync(top, false, false);
 }
 
 pub fn run(_cmd: &str, rest: &[String]) -> Outcome {
@@ -298,15 +294,17 @@ pub fn run(_cmd: &str, rest: &[String]) -> Outcome {
             eprintln!("kit: no {MANIFEST} in {}", py_str(&top));
             return Outcome::Exit(2);
         }
-        Err(_) => return Outcome::Unported, // tomllib's error, as Python prints it
+        Err(e) => {
+            eprintln!("kit sync: {e}");
+            return Outcome::Exit(1);
+        }
     };
-    if !derive_only && needs_python(&cfg) {
-        return Outcome::Unported;
-    }
     let drift = match sync_with(&top, &cfg, check, derive_only) {
         Ok(d) => d,
-        // Python raised here (after the same writes, which are idempotent): let it say so.
-        Err(_) => return Outcome::Unported,
+        Err(e) => {
+            eprintln!("kit sync: {e}");
+            return Outcome::Exit(1);
+        }
     };
     let verb = if check { "out of line" } else { "updated" };
     for d in &drift {
@@ -413,13 +411,13 @@ mod tests {
     }
 
     #[test]
-    fn python_only_patterns_are_detected() {
+    fn python_patterns_compile_natively() {
         let m = Manifest::parse("[[value]]\nname = \"v\"\nsource = { file = \"f\", pattern = 'v=(\\d+)$' }\n").unwrap();
-        assert!(needs_python(&m));
-        let m = Manifest::parse("[[value]]\nname = \"v\"\nsource = { file = \"f\", pattern = '(?m)^v=(\\d+)$' }\n").unwrap();
-        assert!(!needs_python(&m));
+        assert!(bad_pattern(&m).is_none());
         let m = Manifest::parse("[[value]]\nname = \"v\"\nsource = { file = \"f\", pattern = '(?<=a)(b)' }\n").unwrap();
-        assert!(needs_python(&m));
+        assert!(bad_pattern(&m).is_none());
+        let m = Manifest::parse("[[value]]\nname = \"v\"\nsource = { file = \"f\", pattern = '(b' }\n").unwrap();
+        assert!(bad_pattern(&m).is_some());
     }
 
     #[test]

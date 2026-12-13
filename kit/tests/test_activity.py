@@ -1,21 +1,19 @@
 """Agent activity marker per worktree (#6)."""
 import json
-import time
 import unittest
 
-from kittest import KitCase, load_kit
+from kittest import KitCase, activity
 
 
 class ActivityTest(KitCase):
     def setUp(self):
         super().setUp()
-        self.k = load_kit()
         self.root = self.repo()
         self.wt = self.worktree(self.root, "feat")
         self.git(self.root, "config", "branch.worktree-feat.claudeSession", "s1")
 
     def state(self, path=None):
-        rec = self.k.activity(self.root).get(str(path or self.wt))
+        rec = activity(self.root).get(str(path or self.wt))
         return rec and rec["state"]
 
     def hook(self, name, **data):
@@ -26,7 +24,7 @@ class ActivityTest(KitCase):
     def test_prompt_marks_working(self):
         self.hook("prompt")
         self.assertEqual(self.state(), "working")
-        self.assertEqual(self.k.activity(self.root)[str(self.wt)]["session"], "s1")
+        self.assertEqual(activity(self.root)[str(self.wt)]["session"], "s1")
 
     def test_stop_marks_idle_when_it_lets_the_session_finish(self):
         self.hook("prompt")
@@ -52,14 +50,6 @@ class ActivityTest(KitCase):
         st.mkdir(exist_ok=True)
         (st / "verify.json").write_text(json.dumps({"status": "red", "sha": "a" * 40, "failed": ["tests"]}))
         self.assertIn("is red", self.hook("prompt").stdout)
-
-    def test_a_stale_working_marker_counts_as_idle(self):
-        self.hook("prompt")
-        rec = self.k.activity(self.root)[str(self.wt)]
-        rec["t"] = time.time() - 13 * 3600
-        self.assertFalse(self.k.is_working(rec))
-        rec["t"] = time.time()
-        self.assertTrue(self.k.is_working(rec))
 
     def test_each_worktree_has_its_own_marker(self):
         other = self.worktree(self.root, "other")

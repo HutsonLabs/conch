@@ -45,6 +45,9 @@ ureq = { version = "2", default-features = false, features = ["tls"] }
 # them; origin's owner; the registry test, which reads kit/bin/kit's dispatch;
 # ops/: kit agents' categories, kit issues' dependency parsing, kit ci's shards.
 regex = "1"
+# sync/: `[[value]]` patterns are Python `re` patterns; real ones use look-ahead (core::pyre
+# translates the rest of `re`'s syntax).
+fancy-regex = "0.19"
 # flock, kill, setsid, getuid; statvfs (free disk for the build gate).
 libc = "0.2"
 # ops/: kit deploy's `app = "build/*/X.app"` (Python's glob, newest match).

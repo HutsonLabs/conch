@@ -7,8 +7,9 @@
 //! the integration branch, and fast-forwarded in (a published or merge-holding branch with
 //! `--no-squash` lands as a merge commit instead). A jj workspace lands on its land-target
 //! bookmark (or `--onto`) through `hut_core::land::land_stack`, the steps term.hut's native land
-//! runs too, under the workspace's land lock. The epic flow (bin/epic.py's Jira rules) still runs
-//! in the Python kit.
+//! runs too, under the workspace's land lock. In the epic flow (main moves only by pull request)
+//! work lands on the active epic's branch, and every commit landing there names a Jira child
+//! issue of the epic first (ops/epic.rs's `merge_rule`: kit files one when it doesn't).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -17,7 +18,7 @@ use hut_core::land::{land_stack, lock_landing, ConflictChange, StackHooks, Stack
 
 use crate::core::config::load_or_default;
 use crate::core::drivers::{attr_driver, finish_regen, finish_regen_jj};
-use crate::core::integration::{integration, is_epic_flow};
+use crate::core::integration::{active_epic, integration, is_epic_flow};
 use crate::core::jj::{self, Tools};
 use crate::core::kit::{after_main_moved, argv};
 use crate::core::pyrepr;
@@ -57,8 +58,14 @@ pub fn run(_cmd: &str, rest: &[String]) -> Outcome {
     let mut i = 0;
     while i < rest.len() {
         let a = rest[i].as_str();
+        if a == "-h" || a == "--help" {
+            println!("{USAGE}");
+            return Outcome::Exit(0);
+        }
         if a == "-m" || a == "--message" {
-            let Some(m) = rest.get(i + 1) else { return Outcome::Unported }; // Python: IndexError
+            let Some(m) = rest.get(i + 1) else {
+                return crate::help::usage_error("kit merge", USAGE, &format!("argument {a}: expected one argument"));
+            };
             opts.message = Some(m.clone());
             i += 1;
         } else if a == "--onto" || a.starts_with("--onto=") {
@@ -90,28 +97,53 @@ pub fn run(_cmd: &str, rest: &[String]) -> Outcome {
     };
     opts.branch = args.into_iter().next();
     let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
-    match merge(&top, &opts, &mut out, &mut err) {
-        Some(code) => Outcome::Exit(code),
-        None => Outcome::Unported,
-    }
+    Outcome::Exit(merge(&top, &opts, &mut out, &mut err))
 }
 
+/// `kit merge`'s usage.
+pub const USAGE: &str = "usage: kit merge [BRANCH|WORKSPACE] [-m MESSAGE] [--squash|--no-squash] [--keep] [--onto BOOKMARK]";
+
 /// Land per `opts` from the checkout `top`; what Python printed to stdout goes to `out`, stderr
-/// to `err`. The exit code, or None when the Python kit must run it (the epic flow, which needs
-/// bin/epic.py), in which case nothing was written or changed.
-pub fn merge(top: &Path, opts: &MergeOpts, out: &mut dyn Write, err: &mut dyn Write) -> Option<i32> {
-    let root = root_of(top)?;
-    if is_epic_flow(&root) {
-        return None;
-    }
-    Some(match merge_main_flow(top, &root, opts, out, err) {
+/// to `err`. The exit code.
+pub fn merge(top: &Path, opts: &MergeOpts, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    let Some(root) = root_of(top) else {
+        let _ = writeln!(err, "kit: not in a git checkout");
+        return 2;
+    };
+    match merge_main_flow(top, &root, opts, out, err) {
         Ok(code) => code,
         Err(e) => {
-            // Python raised here (a git command kit runs with check=True failed): a traceback.
+            // A git command kit runs with check=True failed (Python: a traceback).
             let _ = writeln!(err, "kit merge: {e}");
             1
         }
-    })
+    }
+}
+
+/// The epic flow's refusal when no epic is active, or the active epic when work lands on it.
+/// Ok(None): not the epic flow, or landing on a feature bookmark (the Jira rule is the epic
+/// branch's). Err: the exit code, the refusal written.
+fn epic_for(root: &Path, land_on: &str, target: &str, err: &mut dyn Write) -> Result<Option<String>, i32> {
+    if land_on != target || !is_epic_flow(root) {
+        return Ok(None);
+    }
+    match active_epic(root) {
+        Some(k) => Ok(Some(k)),
+        None => {
+            let _ = writeln!(
+                err,
+                "kit merge: {} reaches {target} only by pull request, and no epic is active. `kit epic start KEY` (or `kit epic start --new \"Summary\"`), then rerun",
+                repo::name_of(root)
+            );
+            Err(2)
+        }
+    }
+}
+
+/// "first\n\n- first\n- second": the squashed message kit proposes for several commits.
+fn bulleted(subjects: &[String]) -> String {
+    let bullets: Vec<String> = subjects.iter().map(|s| format!("- {s}")).collect();
+    format!("{}\n\n{}", subjects.first().map_or("", String::as_str), bullets.join("\n"))
 }
 
 fn here(opts: &MergeOpts) -> PathBuf {
@@ -178,19 +210,29 @@ fn merge_main_flow(top: &Path, root: &Path, opts: &MergeOpts, out: &mut dyn Writ
                 std::fs::write(&f, format!("{land_on}\n")).map_err(|e| e.to_string())?;
             }
         }
+        let epic = match epic_for(root, &land_on, &target, err) {
+            Ok(e) => e,
+            Err(code) => return Ok(code),
+        };
         let main = land_on == target;
-        return Ok(merge_jj(root, &land_on, wpath, wname, opts, squash, main, out, err));
+        return Ok(merge_jj(root, &land_on, wpath, wname, opts, squash, main, epic.as_deref(), out, err));
     }
+    let epic = match epic_for(root, &target, &target, err) {
+        Ok(e) => e,
+        Err(code) => return Ok(code),
+    };
     let branch = branch.unwrap_or_default();
-    merge_git(root, &target, &branch, opts, squash, out, err)
+    merge_git(root, &target, &branch, opts, squash, epic.as_deref(), out, err)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn merge_git(
     root: &Path,
     target: &str,
     branch: &str,
     opts: &MergeOpts,
     squash: bool,
+    epic: Option<&str>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<i32, String> {
@@ -200,7 +242,7 @@ fn merge_git(
         return Ok(2);
     };
     let wt = w.path.clone();
-    let message = opts.message.clone().filter(|m| !m.is_empty());
+    let mut message = opts.message.clone().filter(|m| !m.is_empty());
     if is_dirty(&wt) {
         git_check(&wt, &["add", "-A"])?;
         if !squash {
@@ -222,16 +264,34 @@ fn merge_git(
         }
         return Ok(0);
     }
+    if let Some(epic) = epic {
+        // Every commit on an epic names its Jira child issue first; kit files one if it doesn't.
+        let subjects: Vec<String> = git_check(&wt, &["log", "--reverse", "--format=%s", &range])?.lines().map(str::to_string).collect();
+        let proposed = || -> Result<String, String> {
+            Ok(if n == 1 && !staged {
+                git_check(&wt, &["log", "-1", "--format=%B", "HEAD"])?
+            } else if n == 0 {
+                format!("{branch}: uncommitted work")
+            } else {
+                bulleted(&subjects)
+            })
+        };
+        match crate::ops::epic::merge_rule(epic, squash, message.as_deref(), &subjects, proposed) {
+            Ok(m) => message = m,
+            Err(e) => {
+                let _ = writeln!(err, "kit merge: {e}");
+                return Ok(1);
+            }
+        }
+    }
     if squash && (n > 1 || staged || message.is_some()) {
         let msg = match &message {
             Some(m) => m.clone(),
             None if n == 1 => git_check(&wt, &["log", "-1", "--format=%B", "HEAD"])?,
             None if n == 0 => format!("{branch}: uncommitted work"),
             None => {
-                let subjects = git_check(&wt, &["log", "--reverse", "--format=%s", &range])?;
-                let subjects: Vec<&str> = subjects.lines().collect();
-                let bullets: Vec<String> = subjects.iter().map(|s| format!("- {s}")).collect();
-                format!("{}\n\n{}", subjects.first().copied().unwrap_or(""), bullets.join("\n"))
+                let subjects: Vec<String> = git_check(&wt, &["log", "--reverse", "--format=%s", &range])?.lines().map(str::to_string).collect();
+                bulleted(&subjects)
             }
         };
         git_check(&wt, &["update-ref", &format!("refs/devkit-backup/{branch}"), "HEAD"])?;
@@ -311,6 +371,44 @@ fn merge_git(
     Ok(0)
 }
 
+/// The epic rule for a jj workspace's stack, worked out before `land_stack` from what it will
+/// land: the pending changes (a non-empty `@` too), named as land_stack names undescribed ones.
+/// The message to land with (None: land_stack's default).
+fn epic_message_jj(wt: &Path, name: &str, target: &str, epic: &str, squash: bool, message: Option<&str>) -> Result<Option<String>, String> {
+    let _ = jj::run(wt, &["status"], true, &[]); // snapshot the working copy
+    let work = jj::pending(wt, target, "@");
+    if work.is_empty() {
+        return Ok(message.map(str::to_string));
+    }
+    let last = work.len() - 1;
+    let at = jj::changes(wt, "@", false).into_iter().next().map(|c| c.change);
+    let named = |i: usize, c: &hut_core::land::Change| -> String {
+        if !c.subject.is_empty() {
+            c.subject.clone()
+        } else if i == last && at.as_deref() == Some(c.change.as_str()) {
+            message.map(str::to_string).unwrap_or_else(|| format!("{name}: uncommitted work"))
+        } else {
+            format!("{name}: work")
+        }
+    };
+    let subjects: Vec<String> = work.iter().enumerate().map(|(i, c)| named(i, c)).collect();
+    let tip = &work[last];
+    let proposed = || -> Result<String, String> {
+        Ok(if work.len() == 1 {
+            let full = jj::out(wt, &["log", "--no-graph", "-r", &tip.change, "-T", "description"], false).unwrap_or_default();
+            let full = full.trim().to_string();
+            if full.is_empty() {
+                subjects[0].clone()
+            } else {
+                full
+            }
+        } else {
+            bulleted(&subjects)
+        })
+    };
+    crate::ops::epic::merge_rule(epic, squash, message, &subjects, proposed)
+}
+
 /// kit's additions to the shared land: its merge drivers settle what they own, kit-regen's
 /// commands run after the squash, and notes go to `err`.
 struct KitHooks<'a> {
@@ -367,6 +465,7 @@ fn merge_jj(
     opts: &MergeOpts,
     squash: bool,
     main: bool,
+    epic: Option<&str>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
@@ -400,8 +499,17 @@ fn merge_jj(
         return 0;
     }
     let inside = here(opts).starts_with(resolve(wt));
-    let message = opts.message.as_deref().filter(|m| !m.is_empty());
-    let stack = StackOptions { message, squash };
+    let mut message = opts.message.clone().filter(|m| !m.is_empty());
+    if let Some(epic) = epic {
+        match epic_message_jj(wt, name, target, epic, squash, message.as_deref()) {
+            Ok(m) => message = m,
+            Err(e) => {
+                let _ = writeln!(err, "kit merge: {e}");
+                return 1;
+            }
+        }
+    }
+    let stack = StackOptions { message: message.as_deref(), squash };
     let landed = land_stack(&Tools, wt, name, target, &stack, &mut KitHooks { err: &mut *err });
     let cleanup = |out: &mut dyn Write, err: &mut dyn Write| {
         if opts.keep {
@@ -453,5 +561,26 @@ fn merge_jj(
             let _ = writeln!(err, "kit merge: {e}\n{JJ_UNDO}");
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn squashed_message() {
+        let v = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(bulleted(&v(&["one", "two"])), "one\n\n- one\n- two");
+        assert_eq!(bulleted(&v(&["only"])), "only\n\n- only");
+    }
+
+    #[test]
+    fn no_epic_outside_the_epic_flow() {
+        let mut err = Vec::new();
+        let dir = std::env::temp_dir();
+        // A feature bookmark never takes the epic rule, whatever the flow.
+        assert_eq!(epic_for(&dir, "feature", "main", &mut err), Ok(None));
+        assert!(err.is_empty());
     }
 }

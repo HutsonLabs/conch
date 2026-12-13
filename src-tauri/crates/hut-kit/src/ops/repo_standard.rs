@@ -15,7 +15,7 @@ use regex::Regex;
 use super::util2::{self, Json};
 use crate::Outcome;
 
-const SRC: &str = include_str!("../../../../../kit/bin/repo-standard");
+const HELP: &str = include_str!("help/repo-standard.txt");
 const STD_IGNORES: [&str; 6] = [
     ".env",
     ".env.local",
@@ -641,7 +641,7 @@ fn cmd_adopt(ctx: &Ctx, args: &[String], out: &mut Vec<String>, err: &mut Vec<St
         }
     }
     if pos.is_empty() {
-        out.push(util2::docstring(SRC));
+        out.push(HELP.to_string());
         return 2;
     }
     let repo = resolve(&pos[0]);
@@ -791,7 +791,7 @@ fn cmd_adopt(ctx: &Ctx, args: &[String], out: &mut Vec<String>, err: &mut Vec<St
 
 pub fn run(_cmd: &str, args: &[String]) -> Outcome {
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
-        util2::println(&util2::docstring(SRC));
+        util2::println(&HELP.to_string());
         return Outcome::Exit(0);
     }
     let ctx = Ctx::from_env();
@@ -800,7 +800,7 @@ pub fn run(_cmd: &str, args: &[String]) -> Outcome {
         "audit" => cmd_audit(&ctx, &args[1..], &mut out),
         "adopt" => cmd_adopt(&ctx, &args[1..], &mut out, &mut err),
         _ => {
-            util2::eprintln(&util2::docstring(SRC));
+            util2::eprintln(&HELP.to_string());
             return Outcome::Exit(2);
         }
     };

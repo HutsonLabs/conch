@@ -17,17 +17,14 @@ use super::util::{
 };
 use crate::Outcome;
 
-pub const SRC: &str = include_str!("../../../../../kit/bin/ship.py");
+/// `kit release -h` / `kit deploy -h`.
+pub const HELP: &str = include_str!("help/ship.txt");
 const OK: &str = "✓";
 const BAD: &str = "✗";
 
-/// The swap script, from ship.py (`SWAP = r'''...'''`): one copy while both exist.
+/// The swap script deploy runs on the device (replace the app, relaunch it).
 fn swap_script() -> &'static str {
-    let start = SRC
-        .find("SWAP = r'''")
-        .map_or(0, |i| i + "SWAP = r'''".len());
-    let len = SRC[start..].find("'''").unwrap_or(0);
-    &SRC[start..start + len]
+    include_str!("ship_swap.sh")
 }
 
 pub fn run(_cmd: &str, _args: &[String]) -> Outcome {
@@ -1086,7 +1083,7 @@ pub fn main(cmd: &str, rest: &[String]) -> Outcome {
         .first()
         .is_some_and(|x| ["-h", "--help", "help"].contains(&x.as_str()))
     {
-        super::util::out(super::util::doc(SRC));
+        super::util::out(HELP);
         return Outcome::Exit(0);
     }
     match cmd {

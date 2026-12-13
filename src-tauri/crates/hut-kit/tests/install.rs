@@ -129,7 +129,8 @@ fn generic_installs_only_the_generic_set_and_points_at_the_binary() {
     for tool in ["repo-standard", "spaces-migrate", "spacer-runner"] {
         assert!(!exists(&h.home.join(".local/bin").join(tool)));
     }
-    assert!(h.home.join(".local/libexec/kit/python-kit").is_symlink());
+    assert!(h.home.join(".local/libexec/kit/kit-dir").is_symlink());
+    assert!(!h.home.join(".local/libexec/kit/python-kit").exists());
     assert_eq!(h.gcfg(INSTEADOF), None);
     assert_eq!(h.gcfg("fetch.prune"), None);
     assert!(!h.home.join(".cargo/config.toml").exists());

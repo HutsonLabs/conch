@@ -1,10 +1,8 @@
-"""Shared fixtures: throwaway repos, an isolated HOME and git config, and kit as a module or a process.
+"""Shared fixtures: throwaway repos, an isolated HOME and git config, and the kit binary as a process.
 
 Nothing here touches the real ~/.claude, ~/.gitconfig or notifications, so the suite runs the same
 on a laptop, the macOS runner and the Linux container.
 """
-import importlib.machinery
-import importlib.util
 import json
 import os
 import shutil
@@ -15,18 +13,53 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-KIT = REPO / "bin" / "kit"
-# KIT_BIN: a kit binary to run instead of the Python kit (the Rust port, src-tauri/crates/hut-kit;
-# scripts/kit-parity.sh). Tests that load_kit() or run bin/*.py directly still test the Python.
-KIT_ARGV = [os.environ["KIT_BIN"]] if os.environ.get("KIT_BIN") else [sys.executable, str(KIT)]
+CHECKOUT = REPO.parent
 
 
-def load_kit():
-    loader = importlib.machinery.SourceFileLoader("kit", str(KIT))
-    spec = importlib.util.spec_from_loader("kit", loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    return mod
+def kit_binary():
+    """The kit binary under test: $KIT_BIN, else built here once (`cargo build -p hut-kit --bin kit`, a
+    debug build in $CARGO_TARGET_DIR or src-tauri/target) and exported as KIT_BIN for the processes
+    the tests start. kit is the Rust binary (src-tauri/crates/hut-kit); Python only runs these tests."""
+    if os.environ.get("KIT_BIN"):
+        return os.environ["KIT_BIN"]
+    cargo = shutil.which("cargo")
+    manifest = CHECKOUT / "src-tauri" / "Cargo.toml"
+    if not cargo or not manifest.is_file():
+        sys.exit("kit tests: set KIT_BIN to a kit binary, or run them in a term.hut checkout with cargo on PATH")
+    r = subprocess.run([cargo, "build", "--manifest-path", str(manifest), "-p", "hut-kit", "--bin", "kit"],
+                       stdout=sys.stderr, stdin=subprocess.DEVNULL)
+    if r.returncode:
+        sys.exit(f"kit tests: cargo build -p hut-kit failed (exit {r.returncode})")
+    target = Path(os.environ.get("CARGO_TARGET_DIR") or CHECKOUT / "src-tauri" / "target")
+    if not target.is_absolute():
+        target = Path.cwd() / target
+    os.environ["KIT_BIN"] = str(target / "debug" / "kit")
+    return os.environ["KIT_BIN"]
+
+
+KIT_BIN = kit_binary()
+KIT_ARGV = [KIT_BIN]
+
+
+def common_dir(top):
+    """The checkout's common git dir (where kit keeps its state, in devkit/)."""
+    out = subprocess.run(["git", "-C", str(top), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                         capture_output=True, text=True, check=True).stdout.strip()
+    return Path(out)
+
+
+def activity(root):
+    """kit's activity markers (one JSON file per worktree in <common git dir>/devkit/activity/), by path."""
+    d = common_dir(root) / "devkit" / "activity"
+    out = {}
+    for f in sorted(d.glob("*.json")) if d.is_dir() else []:
+        try:
+            rec = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(rec, dict) and rec.get("path"):
+            out[rec["path"]] = rec
+    return out
 
 
 class KitCase(unittest.TestCase):

@@ -90,10 +90,6 @@ pub fn run_check(root: &Path, check: &CheckRule, last: Option<&str>, sha: &str, 
     }
 }
 
-pub fn run(_cmd: &str, _args: &[String]) -> crate::Outcome {
-    crate::Outcome::Unported // a helper, not a command
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -7,8 +7,8 @@
 //!
 //! The hooks, the status line, `~/.local/bin/kit`, the merge drivers, jj's merge tools and the
 //! reap schedule all run the Rust binary, copied to `~/.local/libexec/kit/kit` ([`installed_bin`]):
-//! `'<home>/.local/libexec/kit/kit' hook guard`. A `python-kit` link beside it names the Python
-//! kit the binary falls back to for what isn't ported (crate::shim).
+//! `'<home>/.local/libexec/kit/kit' hook guard`. A `kit-dir` link beside it names the checkout's
+//! `kit/` directory (core::kit::kit_dir), where the skills, workflows and templates are.
 
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -123,11 +123,9 @@ pub fn sh_word(p: &Path) -> String {
     format!("'{}'", p.to_string_lossy().replace('\'', "'\"'\"'"))
 }
 
-/// The Python kit's checkout (`kit/`): where the skills, workflows, CLAUDE.md and tools are.
+/// The kit checkout (`kit/`): where the skills, workflows, CLAUDE.md and tools are.
 pub fn kit_root() -> Result<PathBuf, String> {
-    let py = crate::shim::kit_py()?;
-    let py = std::fs::canonicalize(&py).unwrap_or(py);
-    py.parent().and_then(Path::parent).map(Path::to_path_buf).ok_or_else(|| format!("{}: no kit checkout", py.display()))
+    crate::core::kit::kit_dir()
 }
 
 /// Where install puts the binary: `~/.local/libexec/kit/kit`. Everything install writes runs it.

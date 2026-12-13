@@ -16,16 +16,17 @@ Oct 2026), scaled down to one person and many agents:
 
     ~/code/term.hut/kit/install.sh
 
-macOS and Linux alike. It picks a python3 that is 3.11 or newer (macOS's `/usr/bin/python3`
-isn't), then runs `kit install --profile ops` (everything below). Rerun it after changing kit. Needs
-git 2.38+ (jq only for `spacer-runner`).
+macOS and Linux alike. kit is one Rust binary (`src-tauri/crates/hut-kit`): install.sh builds it with
+cargo (`cargo build --release -p hut-kit`; without cargo it says how to install Rust and stops), then
+runs `kit install --profile ops` (everything below). Rerun it after changing kit. Needs git 2.38+ (jq
+only for `spacer-runner`).
 
 `kit install [--profile generic|ops]` (default ops) comes in two profiles; ops implies generic:
 
 - **generic**, safe for anyone (term.hut's "Repo standards (kit)" setting runs this one): every hook in
   `~/.claude/settings.json` (user level, so every repo gets them and none carries a copy; the guard is
-  one of them), kit's status line if you have none, a `~/.local/bin/kit` wrapper pinned to that
-  python, the `jj` and `trace-comments` skills linked into `~/.claude/skills`, the jj config in
+  one of them), kit's status line if you have none, a `~/.local/bin/kit` wrapper running the
+  installed binary (`~/.local/libexec/kit/kit`, with a `kit-dir` link to this checkout's `kit/`), the `jj` and `trace-comments` skills linked into `~/.claude/skills`, the jj config in
   `~/.config/jj/conf.d/devkit.toml` (and jj's user.name/email from git when jj has none), kit's
   global git merge drivers, `.worktrees/` in the global git ignore, and `kit reap` scheduled
   (launchd or cron; not with `KIT_NO_SCHEDULE` set).
@@ -36,21 +37,22 @@ git 2.38+ (jq only for `spacer-runner`).
   in `~/.claude/CLAUDE.md`, the settings baseline (no tool attribution, the deny list), the
   `land-issues` workflow, and a note when the Rust dev tools are missing.
 
-Kit's hook entries are recognised by shape (`'<python>' '<any path>/bin/kit' hook <name>`, quoted or
-not, and `… /bin/kit statusline`), so installing from a moved kit (`~/code/devkit` before) replaces
-the old entries instead of adding a second set; other hooks are left alone.
+Kit's hook entries are recognised by shape (`'<any path>/libexec/kit/kit' hook <name>`, and the
+retired Python kit's `'<python>' '<any path>/bin/kit' hook <name>`, quoted or not, and `… statusline`),
+so installing from a moved kit (`~/code/devkit` before) replaces the old entries instead of adding a
+second set; other hooks are left alone.
 
 Every install records what it changed in `~/.config/devkit/installed.json`, merged across runs (the
 value from before kit's first install is kept):
 
 ```json
-{"version": 1, "kit": "/Users/me/code/term.hut/kit", "python": "/opt/homebrew/bin/python3",
+{"version": 1, "kit": "/Users/me/code/term.hut/kit",
  "profiles": ["generic", "ops"], "updated": "2026-12-13T10:00:00-0600",
  "items": {
   "generic": {"settings_file": "~/.claude/settings.json",
-              "hooks": [{"event": "Stop", "command": "'/opt/homebrew/bin/python3' '…/bin/kit' hook stop"}, …],
-              "statusline": "'/opt/homebrew/bin/python3' '…/bin/kit' statusline",
-              "files": [{"path": "~/.local/bin/kit", "sha256": "…"}, {"path": "~/.config/jj/conf.d/devkit.toml", "sha256": "…"}],
+              "hooks": [{"event": "Stop", "command": "'~/.local/libexec/kit/kit' hook stop"}, …],
+              "statusline": "'~/.local/libexec/kit/kit' statusline",
+              "files": [{"path": "~/.local/bin/kit", "sha256": "…"}, {"path": "~/.local/libexec/kit/kit", "sha256": "…"}, {"path": "~/.config/jj/conf.d/devkit.toml", "sha256": "…"}],
               "links": [{"path": "~/.claude/skills/jj", "target": "…/kit/claude/skills/jj", "aside": null}, …],
               "git_config": [{"key": "merge.kit-regen.driver", "value": "…", "previous": null}, …],
               "jj_config": [{"key": "user.name", "value": "…"}],
@@ -79,7 +81,7 @@ On another machine, clone from origin and install:
 
     git clone ssh://git@spaces.hutson.cloud:2222/HutsonLabs/term.hut.git ~/code/term.hut && ~/code/term.hut/kit/install.sh
 
-Every hook is a `kit hook <name>` subcommand. Hooks live in devkit's `bin/kit` only.
+Every hook is a `kit hook <name>` subcommand of the binary (`src-tauri/crates/hut-kit/src/hooks/`).
 
 | hook | what it does | cost while you work |
 |---|---|---|
@@ -298,7 +300,7 @@ count, hours and errors by category, reruns of each check per agent, guard refus
 saying "Refusing to run"), merge conflicts and the files involved, polling hours (sleeps, sleep
 loops, Monitor), agents that died on an API error, and the share with no final result. The default
 output is a compact table; `--json` is for comparing runs. Use it to measure a process change before
-and after (`--since`/`--until`). The categories are fixed in `bin/agents.py`; changing them bumps
+and after (`--since`/`--until`). The categories are fixed in `kit agents`' source (`ops/agents.rs`); changing them bumps
 `categories_version`, which every report carries.
 
 ### Chores
@@ -324,9 +326,10 @@ One line each; see `kit --help`:
     kit land N --summary TEXT [--deferred F]   close an issue: gate, merge, gate, verify, defer, close (below)
     kit spaces issue verify N [--tick]         run the `commands` in the issue's ### Acceptance boxes
 
-devkit tests itself with `python3 -m unittest discover -s tests` (stdlib only), on main after it
-lands like any repo (`.devkit.toml`), and on Spaces (term.hut's `.workflows/kit.yml`): macOS,
-Debian with Python 3.11, and Alpine.
+kit is tested by `cargo test -p hut-kit` (unit tests) and by a black-box CLI suite in `tests/`
+(Python's stdlib unittest, a test-time-only dependency) run against the binary:
+`scripts/kit-parity.sh` builds it and runs the suite with `KIT_BIN` set; on main after it lands like
+any repo (`.devkit.toml`), and on Spaces (term.hut's `.workflows/kit.yml`): macOS, Debian and Alpine.
 
 ### Homebrew casks: `kit brew`
 
@@ -508,8 +511,8 @@ outputs) that have no merge driver.
 
 ## Machine hygiene: guard and reap
 
-Agents share each machine's disk. Two pieces keep it usable (`bin/hygiene.py`, from what was
-claude-tools' `agent-hygiene`):
+Agents share each machine's disk. Two pieces keep it usable (`hooks/guard.rs` and
+`install/reap.rs`, from what was claude-tools' `agent-hygiene`):
 
 - **`kit hook guard`** (PreToolUse, Bash) denies, with a message saying what to do instead: a
   build/test command (cargo, xcodebuild, swift, bun/npm/pnpm test/build, vitest, playwright, docker
@@ -524,7 +527,7 @@ claude-tools' `agent-hygiene`):
   checkout and `.worktrees/`) are denied too, with a pointer to `.scratch/`: see
   [below](#replies-scratch-files-and-background-commands). When it denies nothing, it drops a
   no-op `cd` to the session's own directory from the front of a command (`cd . &&`, `cd ~/…` or
-  `cd "$PWD"` spelling the cwd, then `;`/`&&`), returning `updatedInput` (`bin/rewrite.py`): Claude
+  `cd "$PWD"` spelling the cwd, then `;`/`&&`), returning `updatedInput` (`hooks/rewrite.rs`): Claude
   Code's worktree isolation runs after PreToolUse hooks and refuses those prefixes as "a location
   computed at runtime". It also wraps a `run_in_background` command in `kit run`. No permission
   decision comes with either rewrite, so your rules still apply.
@@ -641,7 +644,7 @@ steps and `actions/checkout`:
 
 ## Trace: pin comments on any page
 
-`kit trace` (Bun, `trace/`) is the standard way to leave notes on a page for an agent to act on.
+`kit trace` (`trace/` holds its page client) is the standard way to leave notes on a page for an agent to act on.
 It serves a repo's pages with the comment client injected, so no repo carries a copy:
 
     kit trace                                    # serve what [trace] in .devkit.toml names

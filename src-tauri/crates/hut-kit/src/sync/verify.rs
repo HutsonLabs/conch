@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use super::check::{run_check, Ran, RUNNING};
-use super::sync::{locked_sync, needs_python, sync, Fail};
+use super::sync::{bad_pattern, locked_sync, sync, Fail};
 use crate::core::config::load;
 use crate::core::notify::notify;
 use crate::core::pyjson::{dumps_with, loads, Py};
@@ -168,8 +168,16 @@ pub fn run(_cmd: &str, rest: &[String]) -> Outcome {
     };
     let root = root_of(&top).unwrap_or_else(|| top.clone());
     match load(&root) {
-        Ok(cfg) if !cfg.as_ref().is_some_and(needs_python) => {}
-        _ => return Outcome::Unported, // tomllib's error, or patterns only Python's re reads right
+        Ok(cfg) => {
+            if let Some(e) = cfg.as_ref().and_then(bad_pattern) {
+                eprintln!("kit verify: {e}");
+                return Outcome::Exit(1);
+            }
+        }
+        Err(e) => {
+            eprintln!("kit verify: {e}");
+            return Outcome::Exit(1);
+        }
     }
     match verify(&root) {
         Ok(v) => {

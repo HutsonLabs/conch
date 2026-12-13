@@ -5,7 +5,7 @@
 //!
 //! | module | what | Python |
 //! |---|---|---|
-//! | [`config`] | `.devkit.toml` as typed structs ([`config::Manifest`]), `fnmatch` globs | `load`, `match` |
+//! | [`config`] | `.devkit.toml` as typed structs ([`config::Manifest`]), `fnmatch` globs; any TOML file as a [`pyjson::Py`] (`load_toml`, `user_toml`) | `load`, `match`, `tomllib` |
 //! | [`repo`] | the checkout, the main checkout, git dirs, kit's state dirs, path spelling | `toplevel`, `root_of`, `state_dir`, `rev`, `is_dirty` |
 //! | [`integration`] | the integration branch and its source, the epic flow (hut_core's order) | `integration`, `integration_source`, `flow`, `home_branch`, `active_epic` |
 //! | [`worktree`] | worktrees and jj workspaces, `integrated`, land targets, removal | `worktrees`, `integrated`, `ws_target`, `jj_unlanded`, `remove_worktree` |
@@ -15,7 +15,10 @@
 //! | [`notify`] | desktop notifications, off under `KIT_NO_NOTIFY` | `notify_cmd`, `notify` |
 //! | [`procs`] | processes left in a worktree, reaping them | `process_table`, `processes_in`, `reap` |
 //! | [`kit`] | kit running itself (setup-worktree, verify, sync) and what follows main moving | `spawn`, `spawn_verify`, `after_main_moved` |
-//! | [`pyjson`] | JSON byte-for-byte as Python's `json.dumps` writes it | `json.dumps` |
+//! | [`pyjson`] | JSON byte-for-byte as Python's `json.dumps` (or JavaScript's `JSON.stringify`) writes it; parsing as `json.loads` | `json.dumps`, `json.loads` |
+//! | [`sys`] | `print`, `subprocess.run`, `shutil.which`, `os.path`, `execvp`, `strerror`, a temp dir | the standard library |
+//! | [`time`] | UNIX time, `datetime.fromisoformat`, JavaScript's `Date.parse`/`toISOString`, local time | `datetime`, `Date` |
+//! | [`pyre`] | Python `re` patterns (`[[value]]` pins) as fancy_regex reads them | `re` |
 //!
 //! Conventions: functions take the checkout (`top`) or main checkout (`root`) explicitly, return
 //! `Option`/`Result` where Python returned None or raised, and never print except where the
@@ -30,9 +33,12 @@ pub mod kit;
 pub mod notify;
 pub mod procs;
 pub mod pyjson;
+pub mod pyre;
 pub mod repo;
 pub mod run;
 pub mod state;
+pub mod sys;
+pub mod time;
 pub mod worktree;
 
 /// Python's `repr()` of a str: single quotes unless the text holds one and no double quote;
