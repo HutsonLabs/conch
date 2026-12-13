@@ -1,0 +1,2568 @@
+#!/usr/bin/env python3
+"""kit: one source for every value, everything else derived, main verified after it lands.
+
+Every repo in ~/code describes itself in <repo>/.devkit.toml (see ../README.md):
+  [[value]]   a value with one source; each pin elsewhere is rewritten from it
+  [[copy]]    a file copied verbatim from another
+  [[splice]]  a region of one file copied between two markers in another
+  [[derive]]  a command that regenerates files (gitignored) from inputs
+  [[check]]   a slow check (tests, lint) run in the background after main moves
+  [[merge]]   how the kit-regen merge driver regenerates a committed generated file (bin/land.py)
+  [land]      kit land's gate, enqueue command and deferral ledger (bin/land.py)
+
+Nothing slow runs while you work. Pins, copies and splices are rewritten as soon as a
+file is edited (PostToolUse hook, async), and derive steps rerun when their inputs change.
+Checks run only on main, after work lands, in the background, and only those whose
+inputs changed since they last passed. A red main is announced (notification + context
+in the next prompt) so it is fixed forward, never gated up front.
+
+  kit sync [--check] [--derive-only] [DIR]   bring DIR's checkout in line (or report drift)
+  kit verify [DIR]                           run checks on main now, in the foreground
+  kit status [DIR]                           main's last verify result
+  kit list [--json]                          every worktree: changes, ahead/behind main, merged, agent
+  kit merge [-m MSG] [--[no-]squash] [--keep] [--onto BOOKMARK] [BRANCH]   land a worktree's branch in local
+                                             main (a jj workspace: on --onto / its land-target bookmark)
+  kit main [BRANCH | --unset]                show the integration branch; pin it for this clone
+  kit prune [--min-age 1d] [--dry-run]       remove merged, clean, idle agent worktrees
+  kit copy-ignored [--from DIR] [DIR]        clone gitignored caches (.worktreeinclude) into a worktree
+  kit reap [--disk] [--now] [--dry-run]      free disk: idle build dirs, merged worktrees, runner/temp/Docker
+  kit port [BRANCH]                          a stable port (10000-19999) for a branch
+  kit statusline                             Claude Code status line (JSON on stdin)
+  kit trace [serve|service|status|url|watch|wait|comments|claim|done|note] ...  pin comments (trace/, Bun)
+  kit ci [--runs N] [--branch B] [--repo R]  where GitHub Actions time goes, with fixes (bin/ci.py)
+  kit secret get|set|list|rm|import|run ...  secrets in the OS keychain, never in files or output (bin/secret.py)
+  kit spaces issues|issue|milestone|release-check|latest|runs|api ...  Spaces API, token from kit secret (bin/spaces.py)
+  kit sign unlock|identity KIND|status|path   the shared Apple signing keychain, unlocked from kit secret (bin/sign.py)
+  kit hosts | kit host NAME | kit ssh NAME [CMD]   named machines (~/.config/devkit/hosts.toml) (bin/hosts.py)
+  kit release [--dry-run]                    cut a release: run it, wait for Spaces + :latest, deploy devices (bin/ship.py)
+  kit deploy [TARGET...]                     install a build on a device or remote Mac ([[device]]) (bin/ship.py)
+  kit brew status|sync [CASK...] [--expect V] [--wait S] [--if-tapped] [--dry-run]
+                                             keep the hutsonlabs/tap casks (Spaces, mirrored to GitHub) at each app's live release (bin/brew.py)
+  kit issues land --milestone M [--max-land N] [--json] [--dry-run]   pack a milestone for /land-issues (bin/issues.py)
+  kit agents audit [REPO] [--session ID] [--since DATE] [--json]   agents' time, reruns, refusals (bin/agents.py)
+  kit tidy [--land] [--dry-run] [--local]    land/prune worktrees, sync main with origin, drop merged remote branches (bin/tidy.py)
+  kit push                                   push the integration branch to origin, from any worktree (bin/tidy.py)
+  kit epic start KEY|--new SUMMARY | task SUMMARY | status | ready | stop   a Jira epic's branch and draft PR,
+                                             for repos whose main moves only by PR (bin/epic.py)
+  kit land N --summary TEXT [--deferred F]   gate, merge, gate, verify, defer, close the Spaces issue (bin/land.py)
+  kit merge-driver install|union-sorted|regen|finish   git merge drivers kit-union-sorted, kit-regen (bin/land.py)
+  kit jj adopt [PATH...|--all] [--dry-run] [--json] | status   colocate jj (Jujutsu) in a repo: new agent
+                                             worktrees become jj workspaces, landed through jj (bin/jjvcs.py)
+  kit run [--timeout 20m] [--idle 5m] [--done RE] [--fail RE] [--ready RE] -- CMD   run a script so it ends when its work does (bin/run.py)
+  kit install                                wire kit into ~/.claude/settings.json (install.sh)
+  kit hook <name>                            Claude Code hooks; JSON on stdin:
+      worktree-create, worktree-remove, stop, subagent-stop, post-tool, context, prompt, session-end, guard
+
+Also on PATH after install.sh: repo-standard (audit/adopt the repo standard), spaces-migrate,
+spacer-runner (CI on Spaces). Machine hygiene (guard, reap) lives in bin/hygiene.py.
+
+Runs on macOS and Linux with Python 3.11+ and git 2.38+; kit trace needs Bun.
+"""
+import sys
+
+if sys.version_info < (3, 11):
+    sys.exit(f"kit needs Python 3.11 or newer (for tomllib); this is {sys.version.split()[0]}. "
+             "Rerun ~/code/devkit/install.sh, which picks one.")
+
+import fcntl
+import fnmatch
+import hashlib
+import io
+import json
+import os
+import platform
+import re
+import shutil
+import signal
+import subprocess
+import time
+import tomllib
+from pathlib import Path
+
+MANIFEST = ".devkit.toml"
+SELF = Path(__file__).resolve()
+
+
+def git(cwd, *args, check=True):
+    r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
+    if check and r.returncode:
+        raise RuntimeError(f"git {' '.join(args)}: {r.stderr.strip()}")
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def toplevel(path):
+    p = Path(path)
+    if not p.is_dir():
+        p = p.parent
+    while not p.exists():
+        p = p.parent
+    top = git(p, "rev-parse", "--show-toplevel", check=False)
+    return Path(top) if top else None
+
+
+def root_of(top):
+    """The main checkout, the one that holds the common git dir."""
+    return Path(git(top, "rev-parse", "--path-format=absolute", "--git-common-dir")).parent
+
+
+def state_dir(top, common=False):
+    d = git(top, "rev-parse", "--path-format=absolute", "--git-common-dir" if common else "--git-dir")
+    p = Path(d) / "devkit"
+    p.mkdir(exist_ok=True)
+    return p
+
+
+def load(top):
+    m = top / MANIFEST
+    return tomllib.loads(m.read_text()) if m.is_file() else None
+
+
+def files(top):
+    out = git(top, "ls-files", "-co", "--exclude-standard", "-z")
+    return [f for f in out.split("\0") if f]
+
+
+def match(paths, globs):
+    """Paths matching any glob; '*' crosses '/', so 'src/*' is everything under src."""
+    return sorted(p for p in paths if any(fnmatch.fnmatchcase(p, g) for g in globs))
+
+
+def write_if_changed(path, text, check, drift, label):
+    old = path.read_text() if path.exists() else None
+    if old == text:
+        return
+    drift.append(label)
+    if not check:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+
+# ---------- the four kinds of rule ----------
+
+def do_values(top, cfg, tracked, check, drift):
+    for v in cfg.get("value", []):
+        src = v["source"]
+        m = re.search(src["pattern"], (top / src["file"]).read_text())
+        if not m:
+            drift.append(f"value {v['name']}: source pattern not found in {src['file']}")
+            continue
+        val = m.group(1)
+        for pin in v.get("pins", []):
+            targets = match(tracked, pin["files"]) if "files" in pin else [pin["file"]]
+            for f in targets:
+                p = top / f
+                if not p.is_file():
+                    drift.append(f"value {v['name']}: pin {f} missing")
+                    continue
+                text = p.read_text()
+                new = re.sub(pin["pattern"], lambda mm: mm.group(0)[: mm.start(1) - mm.start(0)]
+                             + val + mm.group(0)[mm.end(1) - mm.start(0):], text)
+                if not re.search(pin["pattern"], text) and pin.get("required", True):
+                    drift.append(f"value {v['name']}: pin pattern not found in {f}")
+                write_if_changed(p, new, check, drift, f"{f} ({v['name']} = {val})")
+
+
+def do_copies(top, cfg, check, drift):
+    for c in cfg.get("copy", []):
+        write_if_changed(top / c["to"], (top / c["from"]).read_text(), check, drift,
+                         f"{c['to']} (copy of {c['from']})")
+
+
+def region(text, start, end, where):
+    i = text.find(start)
+    j = text.find(end, i + len(start)) if i >= 0 else -1
+    if i < 0 or j < 0:
+        raise ValueError(f"{where}: markers {start!r} … {end!r} not found")
+    return i, j
+
+
+def do_splices(top, cfg, check, drift):
+    for s in cfg.get("splice", []):
+        src = (top / s["from"]).read_text()
+        i, j = region(src, s["from_start"], s["from_end"], s["from"])
+        body = src[i: j + len(s["from_end"])]
+        dst_path = top / s["to"]
+        dst = dst_path.read_text()
+        a, b = region(dst, s["to_start"], s["to_end"], s["to"])
+        a += len(s["to_start"])
+        new = dst[:a] + body + dst[b:]
+        write_if_changed(dst_path, new, check, drift, f"{s['to']} (region from {s['from']})")
+
+
+def fingerprint(top, paths):
+    h = hashlib.sha1()
+    for p in paths:
+        try:
+            st = (top / p).stat()
+        except FileNotFoundError:
+            continue
+        h.update(f"{p}\0{st.st_size}\0{st.st_mtime_ns}\0".encode())
+    return h.hexdigest()
+
+
+def do_derives(top, cfg, tracked_and_new, check, drift, log=sys.stderr):
+    st = state_dir(top)
+    failed = []
+    for d in cfg.get("derive", []):
+        name = d["name"]
+        stamp = st / ("derive-" + re.sub(r"\W+", "_", name))
+        fp = fingerprint(top, match(tracked_and_new, d.get("inputs", ["*"])))
+        if check:
+            cmd = d.get("check")
+            if not cmd:
+                continue
+        else:
+            if stamp.exists() and stamp.read_text() == fp and all((top / o).exists() for o in d.get("outputs", [])):
+                continue
+            cmd = d["run"]
+        r = subprocess.run(cmd, shell=True, cwd=top, capture_output=True, text=True)
+        if r.returncode:
+            failed.append(name)
+            drift.append(f"derive {name}: `{cmd}` failed\n{(r.stdout + r.stderr)[-2000:]}")
+        elif not check:
+            stamp.write_text(fp)
+    return failed
+
+
+def sync(top, check=False, derive_only=False):
+    """Returns the list of things that were (or, with check, would be) out of line."""
+    cfg = load(top)
+    if cfg is None:
+        return []
+    paths = files(top)
+    drift = []
+    if not derive_only:
+        do_values(top, cfg, paths, check, drift)
+        do_copies(top, cfg, check, drift)
+        do_splices(top, cfg, check, drift)
+    do_derives(top, cfg, paths, check, drift)
+    return drift
+
+
+def locked_sync(top, **kw):
+    """Coalesces: if a sync is running in this checkout, flag it to run again and leave."""
+    st = state_dir(top)
+    again = st / "sync.again"
+    with open(st / "sync.lock", "w") as lk:
+        try:
+            fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            again.touch()
+            return []
+        drift = []
+        while True:
+            again.unlink(missing_ok=True)
+            drift += sync(top, **kw)
+            if not again.exists():
+                return drift
+
+
+# ---------- verify: main, after it lands, in the background ----------
+
+def notify_cmd(title, msg, system=None, which=shutil.which):
+    """This platform's desktop notification command, or None (KIT_NO_NOTIFY set, or nothing to call)."""
+    if os.environ.get("KIT_NO_NOTIFY"):
+        return None
+    system = system or platform.system()
+    msg = msg[:200]
+    if system == "Darwin":
+        def q(t):  # an AppleScript string literal can't hold a raw quote or backslash
+            return t.replace("\\", "/").replace('"', "'")
+        return ["osascript", "-e", f'display notification "{q(msg)}" with title "{q(title)}"']
+    if which("notify-send"):
+        return ["notify-send", title, msg]
+    return None
+
+
+def notify(title, msg):
+    cmd = notify_cmd(title, msg)
+    if cmd:
+        subprocess.run(cmd, capture_output=True)
+
+
+def supersede(st):
+    """One verify per repo: stop the running one (it stops its check) and wait for it to exit."""
+    pidf = st / "verify.pid"
+    try:
+        pid = int(pidf.read_text())
+        if pid != os.getpid():
+            os.kill(pid, signal.SIGTERM)
+    except (FileNotFoundError, ProcessLookupError, ValueError, PermissionError):
+        pass
+    lock = open(st / "verify.lock", "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)  # held until this process exits
+    pidf.write_text(str(os.getpid()))
+    return lock
+
+
+def verify(root):
+    """Runs on the main checkout at its current HEAD; records the result in the common git dir."""
+    cfg = load(root) or {}
+    st = state_dir(root, common=True)
+    running = {}  # the check in progress, stopped with us when a newer verify supersedes this one
+
+    def stop(*_):
+        if running.get("p"):
+            try:
+                os.killpg(running["p"].pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        sys.exit(143)
+
+    signal.signal(signal.SIGTERM, stop)
+    _lock = supersede(st)
+    sha = git(root, "rev-parse", "HEAD")
+    name = root.name
+    log = st / "verify.log"
+    prev = json.loads((st / "verify.json").read_text()) if (st / "verify.json").exists() else {}
+    green = prev.get("green", {})  # check name -> last sha it passed at
+    result = {"sha": sha, "started": time.time(), "status": "running", "failed": [], "green": green}
+    (st / "verify.json").write_text(json.dumps(result, indent=1))
+    out = open(log, "w")
+    out.write(f"verify {name} @ {sha[:10]}\n")
+
+    locked_sync(root, derive_only=True)
+    drift = sync(root, check=True)
+    if drift:
+        result["failed"].append("sync")
+        out.write("== sync --check: out of line (edit the source, then `kit sync`)\n" + "\n".join(drift) + "\n")
+
+    for c in cfg.get("check", []):
+        cname = c["name"]
+        last = green.get(cname)
+        if last and c.get("inputs"):
+            changed = git(root, "diff", "--name-only", f"{last}..{sha}", check=False)
+            if changed is not None and not match(changed.splitlines(), c["inputs"]):
+                out.write(f"== {cname}: inputs unchanged since {last[:10]}, skipped\n")
+                continue
+        out.write(f"== {cname}: {c['run']}\n")
+        out.flush()
+        t = time.time()
+        running["p"] = subprocess.Popen(c["run"], shell=True, cwd=root, stdout=out, stderr=subprocess.STDOUT,
+                                        start_new_session=True)
+        r = running["p"]
+        r.wait()
+        running["p"] = None
+        if r.returncode == 127:  # a tool it needs isn't installed: not main's fault
+            out.write(f"== {cname}: UNAVAILABLE (command not found)\n")
+            result.setdefault("unavailable", []).append(cname)
+            continue
+        out.write(f"== {cname}: {'ok' if r.returncode == 0 else 'FAILED'} in {time.time() - t:.0f}s\n")
+        if r.returncode:
+            result["failed"].append(cname)
+        else:
+            green[cname] = sha
+    out.close()
+    result["status"] = "red" if result["failed"] else "green"
+    result["finished"] = time.time()
+    (st / "verify.json").write_text(json.dumps(result, indent=1))
+    if result["failed"]:
+        notify(f"{name}: main is red", f"{', '.join(result['failed'])} failed at {sha[:8]}. Log: {log}")
+    elif prev.get("status") == "red":
+        notify(f"{name}: main is green again", sha[:8])
+    return result
+
+
+def spawn_verify(root):
+    """Starts verify detached and niced."""
+    # The new verify supersedes any running one itself (supersede()).
+    # Hooks inherit a thin PATH; checks need the same tools a login shell has.
+    env = dict(os.environ)
+    extra = ["/opt/homebrew/bin", "/opt/homebrew/opt/rustup/bin", "/home/linuxbrew/.linuxbrew/bin",
+             str(Path.home() / ".cargo/bin"), "/usr/local/bin", str(Path.home() / ".local/bin"),
+             str(Path.home() / ".bun/bin")]
+    env["PATH"] = os.pathsep.join(extra + [env.get("PATH", "/usr/bin:/bin")])
+    subprocess.Popen(["nice", "-n", "15", sys.executable, str(SELF), "verify", str(root)],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, env=env)
+
+
+def main_moved(root):
+    """Main's sha if it moved since kit last saw it (and records it), else None."""
+    branch = integration(root)
+    sha = git(root, "rev-parse", "-q", "--verify", f"refs/heads/{branch}", check=False)
+    if not sha or git(root, "branch", "--show-current", check=False) != branch:
+        return None
+    seen = state_dir(root, common=True) / "main.seen"
+    if seen.exists() and seen.read_text() == sha:
+        return None
+    seen.write_text(sha)
+    return sha
+
+
+# ---------- worktrees ----------
+# Agent work happens in <main checkout>/.worktrees/<name> on branch worktree-<name>, and is done
+# when its content is in the integration branch (local, never fetched for this). In a repo with jj
+# (kit jj adopt) new ones are jj workspaces instead: no branch, done when no non-empty change in them
+# is missing from the integration branch; git worktrees from before keep the git path until they go.
+
+WORKTREE_DIRS = (".worktrees", ".claude/worktrees")  # .claude/worktrees: the old location, kept while it drains
+
+
+def run_git(cwd, *args, input=None, env=None, timeout=None):
+    """git with the full CompletedProcess, for callers that need the exit code or stderr."""
+    e = None if env is None else {**os.environ, **env}
+    # surrogateescape: diffs can hold any bytes, and patch-id must get them back unchanged.
+    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, encoding="utf-8",
+                          errors="surrogateescape", input=input, env=e, timeout=timeout)
+
+
+EPIC_KEY = re.compile(r"[A-Z][A-Z0-9_]+-\d+")
+
+
+def epics_config():
+    """~/.config/devkit/epics.toml: `owners` (origin owners whose repos take the epic flow) and [jira]."""
+    return user_config("epics.toml")
+
+
+def origin_owner(root):
+    """The owner (org or user) in origin's URL, lowercased, or ''."""
+    url = git(root, "remote", "get-url", "origin", check=False) or ""
+    m = re.search(r"[:/]([^/:]+)/[^/]+?(?:\.git)?/?$", url.strip())
+    return m.group(1).lower() if m else ""
+
+
+def flow(top):
+    """How work reaches this repo's main: "main" (kit lands and pushes main itself) or "epic" (main moves
+    only by pull request: work goes on a branch named for its Jira epic, with a draft PR; bin/epic.py).
+
+    `flow =` in the main checkout's .devkit.toml; else "epic" when origin's owner is listed in `owners`
+    in ~/.config/devkit/epics.toml; else "main"."""
+    root = root_of(top)
+    cfg = load(root) or {}
+    if cfg.get("flow") in ("main", "epic"):
+        return cfg["flow"]
+    owners = {str(o).lower() for o in epics_config().get("owners", [])}
+    return "epic" if owners and origin_owner(root) in owners else "main"
+
+
+def home_branch(top):
+    """The branch the main checkout stays on: the integration branch, except in the epic flow, where
+    it is main (origin's default; kit never lands on it or pushes it) while work lands on the epic."""
+    root = root_of(top)
+    if flow(root) != "epic":
+        return integration(root)
+    cfg = load(root) or {}
+    if cfg.get("main"):
+        return cfg["main"]
+    head = git(root, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD", check=False)
+    if head and head.startswith("origin/"):
+        return head.removeprefix("origin/")
+    return "master" if rev(root, "refs/heads/master") and not rev(root, "refs/heads/main") else "main"
+
+
+def active_epic(top):
+    """The epic this clone works on (epic flow, pinned by `kit epic start`), or None."""
+    root = root_of(top)
+    if flow(root) != "epic":
+        return None
+    pinned = git(root, "config", "devkit.mainPinned", check=False)
+    return pinned if pinned and EPIC_KEY.fullmatch(pinned) and rev(root, f"refs/heads/{pinned}") else None
+
+
+def integration(top):
+    """The branch agent work merges into, from one place, for every hook and command:
+
+    a pin for this clone (`kit main BRANCH`: devkit.mainPinned); else `main =` in the main
+    checkout's .devkit.toml; else devkit.main in the repo config (a cache); else origin/HEAD;
+    else a local main, then master; else main. A detected value is cached.
+
+    Epic flow (flow()): the active epic's branch (`kit epic start`), else main, which kit then
+    refuses to land on or push."""
+    return integration_source(top)[0]
+
+
+def integration_source(top):
+    """(branch, where it came from) for integration()."""
+    root = root_of(top)
+    if flow(root) == "epic":
+        epic = active_epic(root)
+        if epic:
+            return epic, "the active epic (kit epic start)"
+        return home_branch(root), "epic flow, no active epic: `kit epic start KEY` (or --new)"
+    pinned = git(root, "config", "devkit.mainPinned", check=False)
+    if pinned:
+        return pinned, "pinned for this clone (kit main)"
+    cfg = load(root) or {}
+    if cfg.get("main"):
+        return cfg["main"], ".devkit.toml"
+    return detected_integration(root)
+
+
+def detected_integration(root):
+    cached = git(root, "config", "devkit.main", check=False)
+    if cached and rev(root, f"refs/heads/{cached}"):
+        return cached, "devkit.main (cached)"
+    found = None
+    head = git(root, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD", check=False)
+    if head and head.startswith("origin/"):
+        found = head.removeprefix("origin/")
+    for name in ("main", "master"):
+        if not found and rev(root, f"refs/heads/{name}"):
+            found = name
+    if found:
+        run_git(root, "config", "devkit.main", found)
+    return found or "main", "detected" if found else "default"
+
+
+def pin_main(top, branch=None, unset=False):
+    """`kit main`: print the integration branch and its source; BRANCH pins it for this clone
+    (a workstation whose main is protected lands work on dev instead); --unset drops the pin."""
+    root = root_of(top)
+    if unset:
+        git(root, "config", "--unset", "devkit.mainPinned", check=False)
+    elif branch:
+        if not rev(root, f"refs/heads/{branch}"):
+            print(f"kit main: no local branch {branch!r}", file=sys.stderr)
+            return 2
+        git(root, "config", "devkit.mainPinned", branch)
+    name, source = integration_source(root)
+    print(f"{name}  ({source})")
+    return 0
+
+
+def worktrees(root):
+    """Every worktree of the repo: [{path, head, branch, locked, prunable, detached, jj, jj_commit}].
+
+    A jj workspace (kit jj adopt) is a git worktree too, detached at its @-; jj is its workspace name
+    and jj_commit its working-copy commit (None for a git worktree and the main checkout)."""
+    out = git_worktrees(root)
+    if any(w["path"] != root and (w["path"] / ".jj").is_dir() for w in out):
+        names = {str(v["path"].resolve()): (n, v["commit"]) for n, v in jj().workspaces(root).items()}
+        for w in out:
+            if w["path"] != root and jj().is_workspace(w["path"]):
+                w["jj"], w["jj_commit"] = names.get(str(w["path"].resolve()), (None, None))
+                w["jj"] = w["jj"] or w["path"].name  # forgotten by jj but still on disk: kept, by its dir
+    return out
+
+
+def git_worktrees(root):
+    out, cur = [], None
+    for line in (git(root, "worktree", "list", "--porcelain") or "").splitlines():
+        key, _, val = line.partition(" ")
+        if key == "worktree":
+            cur = {"path": Path(val), "head": None, "branch": None, "locked": False, "prunable": False,
+                   "detached": False, "jj": None, "jj_commit": None}
+            out.append(cur)
+        elif cur is None:
+            continue
+        elif key == "HEAD":
+            cur["head"] = val
+        elif key == "branch":
+            cur["branch"] = val.removeprefix("refs/heads/")
+        elif key in ("locked", "prunable", "detached"):
+            cur[key] = True
+    return out
+
+
+def is_agent_worktree(root, path):
+    return any(Path(path).is_relative_to(root / d) for d in WORKTREE_DIRS)
+
+
+def is_dirty(path):
+    return bool(git(path, "status", "--porcelain", check=False))
+
+
+def rev(root, ref):
+    return git(root, "rev-parse", "-q", "--verify", f"{ref}^{{commit}}", check=False)
+
+
+PATCH_ID_WALK = 500  # main commits searched for a squash of the branch
+
+
+def patch_ids(root, diff_text):
+    out = run_git(root, "patch-id", "--stable", input=diff_text).stdout
+    return {line.split()[0] for line in out.splitlines() if line.strip()}
+
+
+def integrated(root, branch, target):
+    """Why branch's content is already in target, or None. Cheapest check first (worktrunk's order):
+
+    same_commit, ancestor, no_added_changes (three-dot diff empty), trees_match,
+    merge_adds_nothing (a simulated merge leaves target's tree as is: plain or squash merges),
+    patch_id_match (the branch's whole diff is one commit on target: a squash merge that target
+    has since edited over, where the simulated merge conflicts)."""
+    b, t = rev(root, branch), rev(root, target)
+    if not b or not t:
+        return None
+    if b == t:
+        return "same_commit"
+    if run_git(root, "merge-base", "--is-ancestor", b, t).returncode == 0:
+        return "ancestor"
+    base = git(root, "merge-base", t, b, check=False)
+    if not base:
+        return None
+    if run_git(root, "diff", "--quiet", "--no-ext-diff", base, b).returncode == 0:
+        return "no_added_changes"
+    t_tree = git(root, "rev-parse", f"{t}^{{tree}}")
+    if git(root, "rev-parse", f"{b}^{{tree}}") == t_tree:
+        return "trees_match"
+    mt = run_git(root, "merge-tree", "--write-tree", t, b)
+    if mt.returncode == 0 and mt.stdout.split("\n", 1)[0] == t_tree:
+        return "merge_adds_nothing"
+    mine = patch_ids(root, run_git(root, "diff", "--no-color", "--no-ext-diff", "--full-index", base, b).stdout)
+    if mine:
+        log = run_git(root, "log", "-p", "--no-color", "--no-ext-diff", "--full-index", "--no-merges",
+                      f"--max-count={PATCH_ID_WALK}", f"{base}..{t}").stdout
+        if mine & patch_ids(root, log):
+            return "patch_id_match"
+    return None
+
+
+def ahead_count(root, branch, target):
+    return int(git(root, "rev-list", "--count", f"{target}..{branch}", check=False) or 0)
+
+
+def owner(root, branch):
+    return git(root, "config", f"branch.{branch}.claudeSession", check=False) if branch else None
+
+
+def owner_of(root, w):
+    """The session that created a worktree: its branch's, or for a jj workspace (no branch) its name's."""
+    if w.get("jj"):
+        return git(root, "config", f"devkitWorkspace.{w['jj']}.claudeSession", check=False)
+    return owner(root, w["branch"])
+
+
+LAND_TARGET = "land-target"  # in a worktree's own git dir (state_dir(path)): one line, a local bookmark name
+
+
+def land_target_file(path):
+    """<path's per-worktree git dir>/devkit/land-target: it goes when the worktree goes. None outside git."""
+    d = git(path, "rev-parse", "--path-format=absolute", "--git-dir", check=False)
+    return Path(d) / "devkit" / LAND_TARGET if d else None
+
+
+def land_target(root, path):
+    """(bookmark, pinned): what a jj workspace at path lands on. pinned: its land-target file names it
+    (kit merge --onto, or term.hut, wrote it); else the integration branch. Git worktrees ignore it."""
+    f = land_target_file(path)
+    try:
+        name = (f.read_text().strip().splitlines() or [""])[0].strip() if f else ""
+    except OSError:
+        name = ""
+    return (name, True) if name else (integration(root), False)
+
+
+def bookmark_exists(root, name):
+    return bool(jj().commit_of(root, f"bookmarks(exact:{jj().sym(name)})"))
+
+
+def ws_target(root, w, default):
+    """(target, missing) for a worktree: what its work is measured against and lands on. A jj workspace
+    with a land-target file: that bookmark; default (the integration branch) for everything else. A file
+    naming a bookmark that doesn't exist gives (default, name): work never looks landed for want of a
+    bookmark (it is measured against default), and kit merge refuses it."""
+    if not w.get("jj") or not Path(w["path"]).is_dir():
+        return default, None
+    name, pinned = land_target(root, w["path"])
+    if not pinned or name == default:
+        return default, None
+    return (name, None) if bookmark_exists(root, name) else (default, name)
+
+
+def jj_pending(root, w, target):
+    """A jj workspace's changes not in target (from its last snapshot: is_dirty covers newer edits).
+    target is used as given: callers resolve the workspace's own with ws_target."""
+    at = w.get("jj_commit") or (f"{jj().sym(w['jj'])}@" if w.get("jj") else "@")
+    return jj().pending(root, target, at=at)
+
+
+def jj_unlanded(root, w, target, resolved=None):
+    """Why a jj workspace still holds work: [] when everything in it is in its target (ws_target: its
+    land-target bookmark, else target; resolved: ws_target's answer, when the caller has it)."""
+    why = []
+    target, missing = resolved or ws_target(root, w, target)
+    if missing:
+        why.append(f"land target {missing} is not a bookmark")
+    if is_dirty(w["path"]):
+        why.append("uncommitted changes")
+    n = len(jj_pending(root, w, target))
+    if n:
+        why.append(f"{n} change(s) not in {target}")
+    return why
+
+
+# ---------- leftover processes: dev servers, watchers, language servers started in a worktree ----------
+
+def process_table():
+    """{pid: (ppid, has_tty, zombie, cwd or None)} for this user's processes, per platform."""
+    table = {}
+    if platform.system() == "Linux":
+        for d in os.listdir("/proc"):
+            if not d.isdigit():
+                continue
+            try:
+                stat = Path(f"/proc/{d}/stat").read_text()
+                f = stat[stat.rindex(")") + 2:].split()
+                state, ppid, tty = f[0], int(f[1]), int(f[4])
+            except (OSError, ValueError, IndexError):
+                continue
+            try:
+                cwd = os.readlink(f"/proc/{d}/cwd")
+            except OSError:
+                cwd = None
+            table[int(d)] = (ppid, tty != 0, state == "Z", cwd)
+        return table
+    try:  # macOS (and other BSDs): ps for the tree and terminals, lsof for working directories
+        ps = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,tty=,stat="], capture_output=True, text=True).stdout
+        lsof = subprocess.run(["lsof", "-n", "-P", "-w", "-a", "-u", str(os.getuid()), "-d", "cwd", "-F", "pn"],
+                              capture_output=True, text=True).stdout
+    except FileNotFoundError:
+        return table
+    cwds, pid = {}, None
+    for line in lsof.splitlines():
+        if line.startswith("p"):
+            pid = int(line[1:])
+        elif line.startswith("n") and pid is not None:
+            cwds[pid] = line[1:]
+    for line in ps.splitlines():
+        parts = line.split(None, 3)
+        if len(parts) < 4:
+            continue
+        p, pp, tty, st = int(parts[0]), int(parts[1]), parts[2], parts[3]
+        table[p] = (pp, tty not in ("??", "-", "?"), "Z" in st, cwds.get(p))
+    return table
+
+
+def processes_in(path):
+    """Pids whose working directory is at or under path: detached ones only (a process holding a
+    terminal, like a shell or an editor with unsaved buffers, is the user's), never kit's own line."""
+    target = os.path.realpath(path)
+    table = process_table()
+    me, spared = os.getpid(), set()
+    p = me
+    while p and p not in spared:
+        spared.add(p)
+        p = table.get(p, (0,))[0]
+    found = []
+    for pid, (ppid, tty, zombie, cwd) in table.items():
+        if pid in spared or tty or zombie or not cwd:
+            continue
+        if cwd == target or cwd.startswith(target + os.sep):
+            found.append(pid)
+    return sorted(found)
+
+
+def reap(path, grace=3.0):
+    """SIGTERM what runs in path, SIGKILL whatever is still there after grace seconds. Returns the pids."""
+    def send(pids, sig):
+        for pid in pids:
+            try:
+                os.kill(pid, sig)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+    pids = processes_in(path)
+    if not pids:
+        return []
+    send(pids, signal.SIGTERM)
+    left, deadline = set(pids), time.time() + grace
+    while left and time.time() < deadline:
+        time.sleep(0.1)
+        left &= set(processes_in(path))
+    send(left, signal.SIGKILL)
+    return pids
+
+
+def remove_worktree(root, path, log=sys.stderr):
+    """Removes a clean worktree, and its branch once integrated. Returns False (and keeps it) when dirty."""
+    path = Path(path)
+    if path != root and jj().is_workspace(path):
+        return remove_workspace(root, path, log)
+    if is_dirty(path):
+        print(f"kit: {path} has uncommitted changes, kept", file=log)
+        return False
+    branch = git(path, "branch", "--show-current", check=False)
+    stopped = reap(path)
+    if stopped:
+        print(f"kit: stopped {len(stopped)} process(es) left running in {path}: {stopped}", file=log)
+    r = run_git(root, "worktree", "remove", str(path))
+    if r.returncode:
+        print(f"kit: git worktree remove {path}: {r.stderr.strip()}", file=log)
+        return False
+    drop_empty_parents(root, path)
+    if branch:
+        target = integration(root)
+        if integrated(root, branch, target):
+            run_git(root, "branch", "-D", branch)
+        else:
+            print(f"kit: branch {branch} is not merged into {target}, kept", file=log)
+    return True
+
+
+def drop_empty_parents(root, path):
+    for d in WORKTREE_DIRS:  # names may contain "/": drop the parents they leave empty
+        base = root / d
+        p = path.parent
+        while p != base and p.is_relative_to(base):
+            try:
+                p.rmdir()
+            except OSError:
+                break
+            p = p.parent
+
+
+def remove_workspace(root, path, log=sys.stderr):
+    """remove_worktree for a jj workspace: kept while it holds work not in its target (ws_target: its
+    land-target bookmark, else the integration branch: edits, or non-empty changes); else jj forgets it (which drops its git worktree too) and the
+    directory goes."""
+    J = jj()
+    target = integration(root)
+    names = {str(v["path"].resolve()): n for n, v in J.workspaces(root).items()}
+    name = names.get(str(path.resolve()))
+    if not name:
+        print(f"kit: {path} is not a workspace jj knows, kept", file=log)
+        return False
+    why = jj_unlanded(root, {"path": path, "jj": name}, target)
+    if why:
+        print(f"kit: {path} has {' and '.join(why)}, kept", file=log)
+        return False
+    stopped = reap(path)
+    if stopped:
+        print(f"kit: stopped {len(stopped)} process(es) left running in {path}: {stopped}", file=log)
+    r = J.run(root, "workspace", "forget", name, snapshot=False)
+    if r.returncode:
+        print(f"kit: jj workspace forget {name}: {r.stderr.strip()}", file=log)
+        return False
+    shutil.rmtree(path, ignore_errors=True)
+    run_git(root, "worktree", "prune")
+    run_git(root, "config", "--remove-section", f"devkitWorkspace.{name}")
+    drop_empty_parents(root, path)
+    return True
+
+
+def spawn(*args, log=None):
+    """Runs `kit <args>` detached, so a hook returns at once."""
+    out = open(log, "a") if log else subprocess.DEVNULL
+    subprocess.Popen([sys.executable, str(SELF), *map(str, args)], stdin=subprocess.DEVNULL, stdout=out,
+                     stderr=out if log else subprocess.DEVNULL, start_new_session=True)
+
+
+def hook_worktree_create(data):
+    """Creates <main checkout>/.worktrees/<name> on worktree-<name>; prints its path as the last stdout line.
+
+    The base is the integration branch: local or origin's, whichever contains the other, so the new
+    worktree sees work landed locally but not pushed and work pushed from elsewhere. Diverged: local."""
+    name = data.get("name")
+    if not name:
+        print("kit hook worktree-create: no name in hook input", file=sys.stderr)
+        return 1
+    top = toplevel(os.environ.get("CLAUDE_PROJECT_DIR") or data.get("cwd") or os.getcwd())
+    if not top:
+        print("kit hook worktree-create: not in a git checkout", file=sys.stderr)
+        return 1
+    root = root_of(top)
+    target = integration(root)
+    path, branch = root / ".worktrees" / name, f"worktree-{name}"
+    if path.is_dir():
+        print(path)
+        return 0
+    try:
+        f = run_git(root, "fetch", "--quiet", "origin", target, timeout=30,
+                    env={"GIT_SSH_COMMAND": "ssh -o BatchMode=yes -o ConnectTimeout=5", "GIT_TERMINAL_PROMPT": "0"})
+        if f.returncode and git(root, "remote", check=False):
+            print(f"kit: fetch of origin/{target} failed, using the last fetched state", file=sys.stderr)
+    except subprocess.TimeoutExpired:
+        print(f"kit: fetch of origin/{target} timed out, using the last fetched state", file=sys.stderr)
+    base = target
+    if rev(root, f"refs/remotes/origin/{target}"):
+        if run_git(root, "merge-base", "--is-ancestor", target, f"origin/{target}").returncode == 0:
+            base = f"origin/{target}"
+        elif run_git(root, "merge-base", "--is-ancestor", f"origin/{target}", target).returncode:
+            print(f"kit: {target} and origin/{target} have diverged, branching from local {target}", file=sys.stderr)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if jj().is_adopted(root) and jj().binary():
+        return create_workspace(root, name, path, rev(root, base) or base, data)
+    if rev(root, f"refs/heads/{branch}"):
+        r = run_git(root, "worktree", "add", str(path), branch)
+    else:
+        r = run_git(root, "worktree", "add", "--no-track", "-b", branch, str(path), base)
+    sys.stderr.write(r.stdout + r.stderr)
+    if r.returncode:
+        return 1
+    if data.get("session_id"):
+        git(root, "config", f"branch.{branch}.claudeSession", data["session_id"])
+    spawn("setup-worktree", path, log=state_dir(root, common=True) / "setup.log")
+    print(path)
+    return 0
+
+
+def create_workspace(root, name, path, base, data):
+    """worktree-create in a jj repo: a colocated jj workspace (also a git worktree) on base, no branch.
+    Always -r: without it jj starts the workspace at the last immutable commit, which can be root()."""
+    J = jj()
+    stale = J.workspaces(root).get(name)
+    if stale and not stale["path"].is_dir():  # its directory went without jj forgetting it
+        J.run(root, "workspace", "forget", name, snapshot=False)
+    r = J.run(root, "workspace", "add", "--colocate", "-r", base, "--name", name, str(path))
+    sys.stderr.write(r.stdout + r.stderr)
+    if r.returncode:
+        return 1
+    if data.get("session_id"):
+        git(root, "config", f"devkitWorkspace.{name}.claudeSession", data["session_id"])
+    spawn("setup-worktree", path, log=state_dir(root, common=True) / "setup.log")
+    print(path)
+    return 0
+
+
+INCLUDE =".worktreeinclude"  # gitignore syntax; the file Claude Code desktop reads too
+NEVER_COPY = (".git", ".worktrees", ".claude/worktrees")
+
+
+def clone_cmd(src, dst, system=None):
+    """Copy-on-write where the filesystem has it (APFS clonefile, btrfs/XFS reflink), else a copy.
+    -p keeps mtimes, so a cloned target/ or node_modules/ stays fresh for the build tool."""
+    system = system or platform.system()
+    if system == "Darwin":
+        return ["cp", "-cRp", str(src), str(dst)]
+    if system == "Linux":
+        return ["cp", "-Rp", "--reflink=auto", str(src), str(dst)]
+    return ["cp", "-Rp", str(src), str(dst)]
+
+
+def ls_ignored(top, *exclude_args):
+    out = git(top, "ls-files", "-z", "--others", "--ignored", "--directory", *exclude_args, check=False) or ""
+    return [p.rstrip("/") for p in out.split("\0") if p]
+
+
+def ignored_to_copy(src):
+    """Entries of src that are gitignored and selected by .worktreeinclude (only .env without one)."""
+    ignored = set(ls_ignored(src, "--exclude-standard"))
+    inc = src / INCLUDE
+    if inc.is_file():
+        wanted = ls_ignored(src, f"--exclude-from={inc}")
+    else:
+        wanted = [".env"] if ".env" in ignored else []
+
+    def under_ignored(p):
+        parts = p.split("/")
+        return any("/".join(parts[:i]) in ignored for i in range(1, len(parts) + 1))
+
+    return sorted(p for p in wanted if under_ignored(p)
+                  and not any(p == n or p.startswith(n + "/") for n in NEVER_COPY))
+
+
+def copy_ignored(src, dst, log=sys.stderr):
+    """Clones src's selected gitignored entries into dst, skipping any that dst already has."""
+    copied = []
+    for rel in ignored_to_copy(src):
+        s, d = src / rel, dst / rel
+        if d.exists() or d.is_symlink() or not (s.exists() or s.is_symlink()):
+            continue
+        d.parent.mkdir(parents=True, exist_ok=True)
+        r = subprocess.run(clone_cmd(s, d), capture_output=True, text=True)
+        if r.returncode:  # no clone support here (or an older cp): plain copy
+            if d.is_dir() and not d.is_symlink():
+                shutil.rmtree(d, ignore_errors=True)
+            elif d.exists() or d.is_symlink():
+                d.unlink()
+            r = subprocess.run(clone_cmd(s, d, system="other"), capture_output=True, text=True)
+        if r.returncode:
+            print(f"kit: copying {rel}: {r.stderr.strip()}", file=log)
+        else:
+            copied.append(rel)
+    return copied
+
+
+def setup_worktree(path):
+    """Background half of worktree-create: clone caches from the main checkout, then sync."""
+    top = toplevel(path)
+    if not top:
+        return
+    root = root_of(top)
+    copied = copy_ignored(root, top)
+    if copied:
+        print(f"kit: {top.name}: cloned {', '.join(copied)} from {root}")
+    if (top / MANIFEST).is_file():
+        locked_sync(top)
+
+
+# ---------- kit merge ----------
+
+def after_main_moved(root):
+    """What the PostToolUse hook does when it sees main move: rebuild main's derived files, verify."""
+    if main_moved(root) and (root / MANIFEST).is_file():
+        locked_sync(root, derive_only=True)
+        if (load(root) or {}).get("check"):
+            spawn_verify(root)
+
+
+def merge(top, branch=None, message=None, squash=True, keep=False, cwd=None, onto=None):
+    """Lands a worktree's branch in local main: commit, squash, rebase, fast-forward, clean up.
+
+    A jj workspace lands on its land-target bookmark instead when it has one (land_target); onto
+    (`--onto BOOKMARK`) lands it there and records that in the file. No checks run first: main is
+    verified after work lands. Returns an exit code."""
+    root = root_of(top)
+    target = integration(root)
+    if squash is None:  # the repo's default: `squash = false` in .devkit.toml keeps every commit
+        squash = bool((load(root) or {}).get("squash", True))
+    ws = None  # (path, name) of a jj workspace: it lands through jj, not git (merge_jj)
+    if not branch and top != root and jj().is_workspace(top):
+        ws = (top, jj().workspace_name(top, root) or top.name)
+    elif branch and jj().is_adopted(root) and not rev(root, f"refs/heads/{branch}"):
+        found = jj().workspaces(root).get(branch)
+        if found and found["path"] != root and jj().is_workspace(found["path"]):
+            ws = (found["path"], branch)
+    branch = branch or git(top, "branch", "--show-current", check=False)
+    if not branch and not ws:
+        print("kit merge: detached HEAD; name the branch to merge", file=sys.stderr)
+        return 2
+    if branch == target:
+        print(f"kit merge: {branch} is the integration branch; run it in (or name) the branch to land",
+              file=sys.stderr)
+        return 2
+    if onto is not None and not ws:
+        print(f"kit merge: --onto is for jj workspaces (kit jj adopt); {branch} is a git branch and lands on {target}",
+              file=sys.stderr)
+        return 2
+    land_on = target
+    if ws:
+        if onto is not None:
+            land_on, pinned = onto.strip(), True
+            if not land_on or any(c.isspace() for c in land_on):
+                print(f"kit merge: --onto {onto!r} is not a bookmark name", file=sys.stderr)
+                return 2
+        else:
+            land_on, pinned = land_target(root, ws[0])
+        if pinned and not bookmark_exists(root, land_on):
+            print(f"kit merge: {ws[1]}'s land target {land_on} is not a local bookmark in {root.name} "
+                  f"(kit never creates one)", file=sys.stderr)
+            return 2
+        if onto is not None:
+            (state_dir(ws[0]) / LAND_TARGET).write_text(land_on + "\n")
+    epic_key = None
+    if flow(root) == "epic" and land_on == target:  # the Jira rule is the epic branch's, not a feature bookmark's
+        epic_key = active_epic(root)
+        if not epic_key:
+            print(f"kit merge: {root.name} reaches {target} only by pull request, and no epic is active. "
+                  f"`kit epic start KEY` (or `kit epic start --new \"Summary\"`), then rerun", file=sys.stderr)
+            return 2
+    if ws:
+        return merge_jj(root, land_on, ws[0], ws[1], message, squash, keep, cwd, epic_key,
+                        main=land_on == target)
+    wts = worktrees(root)
+    w = next((w for w in wts if w["branch"] == branch), None)
+    if not w or not w["path"].is_dir():
+        print(f"kit merge: {branch} has no worktree", file=sys.stderr)
+        return 2
+    wt = w["path"]
+    quiet = {"GIT_EDITOR": "true", "GIT_MERGE_AUTOEDIT": "no"}
+    if is_dirty(wt):
+        git(wt, "add", "-A")
+        if not squash:
+            git(wt, "commit", "-q", "-m", message or "WIP")
+    base = git(root, "merge-base", target, branch, check=False) or rev(root, target)
+    n = int(git(wt, "rev-list", "--count", f"{base}..HEAD"))
+    staged = run_git(wt, "diff", "--cached", "--quiet").returncode == 1
+    if n == 0 and not staged:
+        print(f"kit merge: nothing to merge from {branch}")
+        if not keep and not Path(cwd or os.getcwd()).resolve().is_relative_to(wt) and is_agent_worktree(root, wt):
+            remove_worktree(root, wt)
+        return 0
+    if epic_key:  # every commit on an epic names its Jira child issue first; kit files one if it doesn't
+        subjects = git(wt, "log", "--reverse", "--format=%s", f"{base}..HEAD").splitlines()
+        try:
+            if squash:
+                proposed = (message or (git(wt, "log", "-1", "--format=%B", "HEAD") if n == 1 and not staged
+                            else f"{branch}: uncommitted work" if n == 0
+                            else subjects[0] + "\n\n" + "\n".join(f"- {s}" for s in subjects)))
+                fixed = epic().prefixed(root, epic_key, proposed)
+                if fixed != proposed or message:
+                    message = fixed
+            else:
+                epic().check_subjects(root, epic_key, subjects)
+        except epic().EpicError as e:
+            print(f"kit merge: {e}", file=sys.stderr)
+            return 1
+    if squash and (n > 1 or staged or message):
+        subjects = git(wt, "log", "--reverse", "--format=%s", f"{base}..HEAD").splitlines()
+        if message:
+            msg = message
+        elif n == 1:
+            msg = git(wt, "log", "-1", "--format=%B", "HEAD")
+        elif n == 0:
+            msg = f"{branch}: uncommitted work"
+        else:
+            msg = subjects[0] + "\n\n" + "\n".join(f"- {s}" for s in subjects)
+        git(wt, "update-ref", f"refs/devkit-backup/{branch}", "HEAD")
+        git(wt, "reset", "-q", "--soft", base)
+        git(wt, "commit", "-q", "-m", msg)
+    merged = None
+    if run_git(wt, "merge-base", "--is-ancestor", target, "HEAD").returncode and not squash and (
+            int(git(wt, "rev-list", "--count", f"{base}..HEAD", "--not", "--remotes")) < n
+            or git(wt, "rev-list", "--merges", "-n", "1", f"{base}..HEAD")):
+        # Published commits or merges: a rebase would rewrite pushed SHAs and drop the merges, so
+        # land a merge commit instead (built without touching any working tree).
+        r = run_git(root, "merge-tree", "--write-tree", "--messages", target, branch)
+        if r.returncode:
+            print(f"kit merge: merging {branch} into {target} conflicts; merge it by hand in the {target} "
+                  f"checkout (`git merge --no-ff {branch}`).\n{r.stdout}", file=sys.stderr)
+            return 1
+        tree = r.stdout.split()[0]
+        msg = message or f"Merge {branch} into {target}"
+        merged = git(root, "commit-tree", tree, "-p", rev(root, target), "-p", rev(wt, "HEAD"), "-m", msg)
+    elif run_git(wt, "merge-base", "--is-ancestor", target, "HEAD").returncode:
+        r = run_git(wt, "rebase", "-q", target, env=quiet)
+        if r.returncode:
+            print(f"kit merge: rebasing {branch} onto {target} hit a conflict, left open in {wt}.\n"
+                  f"Resolve it and `git rebase --continue` (or `git rebase --abort`), then rerun kit merge.\n"
+                  f"{r.stdout}{r.stderr}", file=sys.stderr)
+            return 1
+    if not merged:  # files kit-regen kept as on main during the rebase are regenerated and amended in
+        land().finish_regen(wt)
+    new = merged or rev(wt, "HEAD")
+    old = rev(root, target)
+    holder = next((x for x in wts if x["branch"] == target and x["path"].is_dir()), None)
+    if jj().is_adopted(root) and jj().binary() and (not holder or holder["path"] == root):
+        # jj owns the main checkout: move the bookmark and carry its working-copy commit along, as a
+        # landing from a jj workspace does (a git fast-forward there leaves jj a stray copy of its edits)
+        ok, why = jj().advance(root, target, new)
+        if not ok:
+            print(f"kit merge: moving {target} to {new[:8]} failed: {why}", file=sys.stderr)
+            return 1
+    elif holder:
+        r = run_git(holder["path"], "merge", "--ff-only", "-q", new, env=quiet)
+        if r.returncode:
+            print(f"kit merge: fast-forwarding {target} in {holder['path']} failed:\n{r.stderr}", file=sys.stderr)
+            return 1
+    else:
+        git(root, "update-ref", f"refs/heads/{target}", new, old)
+    print(f"merged {branch} into {target} @ {new[:8]}")
+    if keep:
+        print(f"kept {wt} (--keep)")
+    elif Path(cwd or os.getcwd()).resolve().is_relative_to(wt):
+        print(f"kept {wt}: you're in it. It goes when the session ends (or `kit prune`).")
+    else:
+        remove_worktree(root, wt)
+    after_main_moved(root)
+    return 0
+
+
+JJ_UNDO = "Every step is in jj's op log: `jj op log` shows them, `jj undo` reverts the last."
+
+
+LAND_LOCK_WAIT = 60  # seconds a second lander of the same workspace waits for the first
+
+
+def merge_jj(root, target, wt, name, message=None, squash=True, keep=False, cwd=None, epic_key=None, main=True):
+    """merge() for a jj workspace: describe what's unnamed, rebase onto target, resolve what kit's
+    drivers own, squash, move target's bookmark, carry the main checkout along, clean up.
+
+    target is the integration branch (main=True) or the workspace's land-target bookmark; only the
+    integration branch moving runs after_main_moved. One lander per workspace: an exclusive flock on
+    <its git dir>/devkit/land.lock; a second caller (term.hut and SubagentStop at once) waits up to
+    LAND_LOCK_WAIT seconds, then re-checks, so it finds the work landed ("nothing to merge", 0) rather
+    than squashing the same changes into a divergent copy.
+
+    A real conflict stops it with the conflicted changes listed (jj records conflicts in the commits,
+    so nothing is left half done) and returns 1; fix them in the workspace and rerun."""
+    try:
+        lock = open(state_dir(wt) / "land.lock", "a")
+    except (OSError, RuntimeError):
+        print(f"kit merge: nothing to merge from {name} (its workspace is gone)")
+        return 0
+    with lock:
+        deadline, said = time.monotonic() + LAND_LOCK_WAIT, False
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    if wt.is_dir() and jj().pending(wt, target):
+                        print(f"kit merge: another kit merge has been landing {name} for over {LAND_LOCK_WAIT}s; "
+                              f"rerun when it is done", file=sys.stderr)
+                        return 1
+                    print(f"kit merge: nothing to merge from {name}")
+                    return 0
+                if not said:
+                    print(f"kit merge: another kit merge is landing {name}; waiting", file=sys.stderr)
+                    said = True
+                time.sleep(0.2)
+        if not wt.is_dir():  # the other lander landed it and removed the workspace
+            print(f"kit merge: nothing to merge from {name}")
+            return 0
+        return merge_jj_locked(root, target, wt, name, message, squash, keep, cwd, epic_key, main)
+
+
+def merge_jj_locked(root, target, wt, name, message, squash, keep, cwd, epic_key, main):
+    J = jj()
+    inside = Path(cwd or os.getcwd()).resolve().is_relative_to(wt.resolve())
+
+    def step(*args, what):
+        r = J.run(wt, *args)
+        if r.returncode:
+            raise RuntimeError(f"{what}: {(r.stderr or r.stdout).strip()}")
+        return r
+
+    def cleanup():
+        if keep:
+            print(f"kept {wt} (--keep)")
+        elif inside:
+            print(f"kept {wt}: you're in it. It goes when the session ends (or `kit prune`).")
+        elif is_agent_worktree(root, wt):
+            remove_worktree(root, wt)
+
+    J.snapshot(wt)
+    if not J.pending(wt, target):
+        print(f"kit merge: nothing to merge from {name}")
+        if not keep and not inside and is_agent_worktree(root, wt):
+            remove_worktree(root, wt)
+        return 0
+    try:
+        at = J.changes(wt, "@")[0]
+        if not at["empty"]:  # land the working copy too, then sit on an empty @ like after `jj commit`
+            if not at["subject"]:
+                step("describe", "-r", "@", "-m", message or f"{name}: uncommitted work", what="jj describe")
+            step("new", what="jj new")
+        for c in J.pending(wt, target, at="@-"):
+            if not c["subject"]:
+                step("describe", "-r", c["change"], "-m", f"{name}: work", what="jj describe")
+        if not J.commit_of(wt, f"{J.sym(target)} & ::@-"):
+            step("rebase", "-s", f"roots({J.sym(target)}..@)", "-o", J.sym(target), "--skip-emptied",
+                 what=f"jj rebase onto {target}")
+        left = resolve_jj(wt, target)
+        if left:
+            lines = [f"  {c['change'][:12]} {c['subject'] or '(no description)'}: {', '.join(c['paths'])}"
+                     for c in left]
+            print(f"kit merge: rebasing {name} onto {target} left conflicts, recorded in these changes in {wt}:\n"
+                  + "\n".join(lines) + "\n"
+                  f"Fix each, oldest first: `jj new <change>`, edit the files (resolve the markers), `jj squash -u` "
+                  f"(moves the fix into the change, keeping its description), then rerun kit merge. {JJ_UNDO}",
+                  file=sys.stderr)
+            return 1
+        work = J.pending(wt, target, at="@-")
+        if not work:
+            print(f"kit merge: {name}'s changes are already in {target}")
+            cleanup()
+            return 0
+        n = len(work)
+        subjects = [c["subject"] for c in work if c["subject"]]
+        full = (J.out(wt, "log", "--no-graph", "-r", "@-", "-T", "description") or "").strip()
+        if epic_key:  # every commit on an epic names its Jira child issue first; kit files one if it doesn't
+            try:
+                if squash:
+                    proposed = message or (full if n == 1 else
+                                           subjects[0] + "\n\n" + "\n".join(f"- {s}" for s in subjects))
+                    fixed = epic().prefixed(root, epic_key, proposed)
+                    if fixed != proposed or message:
+                        message = fixed
+                else:
+                    epic().check_subjects(root, epic_key, subjects)
+            except epic().EpicError as e:
+                print(f"kit merge: {e}", file=sys.stderr)
+                return 1
+        if squash and n > 1:
+            msg = message or subjects[0] + "\n\n" + "\n".join(f"- {s}" for s in subjects)
+            step("squash", "--from", f"{J.sym(target)}..@- ~ @-", "--into", "@-", "-m", msg, what="jj squash")
+        elif squash and message and message.strip() != full:
+            step("describe", "-r", "@-", "-m", message, what="jj describe")
+        if land().finish_regen_jj(wt) and J.commit_of(wt, "@ ~ empty()", snapshot=True):
+            step("squash", "--from", "@", "--into", "@-", "-u", what="jj squash (regenerated files)")
+        new = J.commit_of(wt, "@-")
+        ok, why = J.advance(root, target, new)
+        if not ok:
+            raise RuntimeError(f"moving {target} to {new[:8]}: {why}; if {target} moved meanwhile, rerun kit merge")
+    except RuntimeError as e:
+        print(f"kit merge: {e}\n{JJ_UNDO}", file=sys.stderr)
+        return 1
+    print(f"merged {name} into {target} @ {new[:8]}")
+    cleanup()
+    if main:  # a feature bookmark moved, not main: nothing to rebuild or verify
+        after_main_moved(root)
+    return 0
+
+
+def resolve_jj(wt, target):
+    """Resolves the conflicts in wt's pending changes that a kit merge driver owns (.gitattributes),
+    oldest change first (resolving one can settle its descendants); returns the changes still conflicted."""
+    J, L = jj(), land()
+    tools = J.tool_config([sys.executable, str(SELF)])
+    tried = set()
+    while True:
+        left = J.conflicts(wt, target)
+        todo = [(c, p) for c in left for p in c["paths"]
+                if (c["change"], p) not in tried and L.attr_driver(wt, p)]
+        if not todo:
+            return left
+        c, p = todo[0]
+        tried.add((c["change"], p))
+        r = J.run(wt, *[a for k, v in tools for a in ("--config", f"{k}={v}")], "resolve", "--tool",
+                  L.attr_driver(wt, p), "-r", c["change"], f"root:{json.dumps(p)}")
+        if r.returncode:
+            print(f"kit merge: {p} in {c['change'][:12]}: {(r.stderr or r.stdout).strip()}", file=sys.stderr)
+
+
+# ---------- kit prune ----------
+
+def parse_age(text):
+    m = re.fullmatch(r"(\d+)([smhd]?)", text.strip())
+    if not m:
+        raise ValueError(f"bad age {text!r}: use e.g. 30m, 12h, 1d")
+    return int(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[m.group(2)]
+
+
+def worktree_age(path):
+    """Seconds since the worktree was created (its admin dir's gitdir file is written then)."""
+    admin = git(path, "rev-parse", "--path-format=absolute", "--git-dir", check=False)
+    f = Path(admin) / "gitdir" if admin else None
+    try:
+        return time.time() - f.stat().st_mtime
+    except (OSError, AttributeError):
+        return 0
+
+
+def prune(top, min_age=86400, dry_run=False, cwd=None):
+    """Removes agent worktrees (and branches) that are integrated, clean, idle, old enough, not the caller's."""
+    root = root_of(top)
+    target = integration(root)
+    here = Path(cwd or os.getcwd()).resolve()
+    marks = activity(root)
+    run_git(root, "worktree", "prune")
+    pruned = []
+    for w in worktrees(root):
+        path, branch = w["path"], w["branch"]
+        if w["jj"]:  # a jj workspace: done when it holds nothing target lacks
+            if (w["locked"] or not path.is_dir() or not is_agent_worktree(root, path) or here.is_relative_to(path)
+                    or is_working(marks.get(str(path))) or worktree_age(path) < min_age
+                    or jj_unlanded(root, w, target)):
+                continue
+            if dry_run or remove_worktree(root, path):
+                pruned.append((f"{w['jj']}@", path, "no_pending_changes"))
+            continue
+        if (not branch or branch == target or w["locked"] or not path.is_dir()
+                or not is_agent_worktree(root, path) or here.is_relative_to(path)):
+            continue
+        if is_working(marks.get(str(path))) or is_dirty(path) or worktree_age(path) < min_age:
+            continue
+        reason = integrated(root, branch, target)
+        if not reason:
+            continue
+        if dry_run or remove_worktree(root, path):
+            pruned.append((branch, path, reason))
+    return pruned
+
+
+# ---------- kit list ----------
+
+STATE_SYMBOL = {"is_main": "^", "empty": "_", "same_commit": "–", "integrated": "⊂", "would_conflict": "✗",
+                "diverged": "↕", "ahead": "↑", "behind": "↓", None: ""}
+CONFLICT_CODES = {"DD", "AU", "UD", "UA", "DU", "AA", "UU"}
+
+
+def dirty_flags(path):
+    flags = {"staged": False, "modified": False, "untracked": False, "conflicted": False}
+    out = run_git(path, "status", "--porcelain=v1", "-z", "--untracked-files=normal").stdout  # unstripped: " M f"
+    entries = out.split("\0")
+    i = 0
+    while i < len(entries):
+        e = entries[i]
+        i += 1
+        if len(e) < 3:
+            continue
+        xy = e[:2]
+        if xy[0] in "RC":  # a rename carries its source path as the next entry
+            i += 1
+        if xy == "??":
+            flags["untracked"] = True
+        elif xy in CONFLICT_CODES:
+            flags["conflicted"] = True
+        else:
+            flags["staged"] |= xy[0] not in " ?!"
+            flags["modified"] |= xy[1] not in " ?!"
+    return flags
+
+
+def describe(root, w, target, marks):
+    """One kit list row."""
+    path, branch = w["path"], w["branch"]
+    row = {"branch": branch, "workspace": w["jj"], "path": str(path), "head": w["head"], "detached": w["detached"],
+           "locked": w["locked"], "prunable": w["prunable"] or not path.is_dir(), "ahead": 0, "behind": 0,
+           "state": None, "integration": None, "dirty": None, "activity": None, "session": owner_of(root, w),
+           "age_s": None, "target": target}
+    if row["prunable"]:
+        return row
+    row["dirty"] = dirty_flags(path)
+    t = git(root, "log", "-1", "--format=%ct", w["head"], check=False) if w["head"] else None
+    row["age_s"] = int(time.time() - int(t)) if t else None
+    rec = marks.get(str(path))
+    row["activity"] = ("working" if is_working(rec) else "idle") if rec else None
+    if w["jj"] and rev(root, target):
+        return describe_workspace(root, w, target, row)
+    ref = branch or w["head"]
+    if not ref or not rev(root, target):
+        return row
+    counts = git(root, "rev-list", "--left-right", "--count", f"{target}...{ref}", check=False)
+    if counts:
+        row["behind"], row["ahead"] = map(int, counts.split())
+    clean = not any(row["dirty"].values())
+    if branch == target:
+        row["state"] = "is_main"
+        return row
+    row["integration"] = integrated(root, ref, target)
+    if row["integration"] == "same_commit":
+        row["state"] = "empty" if clean else "same_commit"
+    elif row["ahead"] == 0:
+        row["state"] = "behind"
+    elif row["integration"]:
+        row["state"] = "integrated"
+    elif run_git(root, "merge-tree", "--write-tree", target, ref).returncode == 1:
+        row["state"] = "would_conflict"
+    else:
+        row["state"] = "diverged" if row["behind"] else "ahead"
+    return row
+
+
+def describe_workspace(root, w, target, row):
+    """describe() for a jj workspace: ahead counts its pending (non-empty) changes, merged means none,
+    and a conflict recorded in one of them shows as conflicted. All against its own target (ws_target:
+    its land-target bookmark, else the integration branch), shown as row["target"]."""
+    target, missing = ws_target(root, w, target)
+    row["target"] = missing or target
+    work = jj_pending(root, w, target)
+    row["ahead"] = len(work)
+    if w["head"]:
+        row["behind"] = int(git(root, "rev-list", "--count", f"{w['head']}..{target}", check=False) or 0)
+    if any(c["conflict"] for c in work):
+        row["dirty"]["conflicted"] = True
+    clean = not any(row["dirty"].values())
+    if not work:
+        row["integration"] = "no_pending_changes"
+        row["state"] = "empty" if clean else "ahead"
+    elif row["dirty"]["conflicted"]:
+        row["state"] = "would_conflict"
+    elif w["jj_commit"] and run_git(root, "merge-tree", "--write-tree", target, w["jj_commit"]).returncode == 1:
+        row["state"] = "would_conflict"
+    else:
+        row["state"] = "diverged" if row["behind"] else "ahead"
+    return row
+
+
+def listing(top):
+    from concurrent.futures import ThreadPoolExecutor
+    root = root_of(top)
+    target = integration(root)
+    marks = activity(root)
+    wts = worktrees(root)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        rows = list(pool.map(lambda w: describe(root, w, target, marks), wts))
+    v = state_dir(root, common=True) / "verify.json"
+    verify_rec = json.loads(v.read_text()) if v.exists() else {}
+    main = {"branch": target, "sha": rev(root, target), "verify": verify_rec.get("status", "never"),
+            "verify_sha": verify_rec.get("sha"), "failed": verify_rec.get("failed", [])}
+    return {"root": str(root), "main": main, "worktrees": rows}
+
+
+def age(seconds):
+    if seconds is None:
+        return ""
+    for unit, n in (("d", 86400), ("h", 3600), ("m", 60)):
+        if seconds >= n:
+            return f"{seconds // n}{unit}"
+    return f"{seconds}s"
+
+
+def print_listing(data, cwd):
+    m = data["main"]
+    verify = m["verify"] + (f" ({', '.join(m['failed'])})" if m["verify"] == "red" and m["failed"] else "")
+    at = f" @ {m['sha'][:8]}" if m["sha"] else ""
+    print(f"{m['branch']}{at}  verify: {verify}" +
+          (f" at {m['verify_sha'][:8]}" if m.get("verify_sha") and m["verify_sha"] != m["sha"] else ""))
+    here = Path(cwd).resolve()
+    inside = [r for r in data["worktrees"] if here.is_relative_to(r["path"])]
+    current = max(inside, key=lambda r: len(r["path"]))["path"] if inside else None
+    root = Path(data["root"])
+    lines = []
+    for r in data["worktrees"]:
+        d = r["dirty"] or {}
+        status = ("✘" if d.get("conflicted") else "") + ("+" if d.get("staged") else "") + \
+                 ("!" if d.get("modified") else "") + ("?" if d.get("untracked") else "")
+        status += STATE_SYMBOL.get(r["state"], "")
+        if r["prunable"]:
+            status = "⊟"
+        counts = " ".join(s for s in (f"↑{r['ahead']}" if r["ahead"] else "", f"↓{r['behind']}" if r["behind"] else "") if s)
+        path = Path(r["path"])
+        shown = str(path.relative_to(root)) if path != root and path.is_relative_to(root) else str(path)
+        name = r["branch"] or (f"{r['workspace']}@" if r.get("workspace") else f"({(r['head'] or '')[:8]})")
+        lines.append(["@" if r["path"] == current else " ", name, status,
+                      counts, r["activity"] or "", (r["session"] or "")[:8], age(r["age_s"]), shown])
+    widths = [max(len(l[i]) for l in lines) for i in range(len(lines[0]))] if lines else []
+    for l in lines:
+        print("  ".join(c.ljust(w) for c, w in zip(l, widths)).rstrip())
+
+
+# ---------- kit port, kit statusline ----------
+
+def port(branch):
+    """A stable port in 10000-19999 for a branch, the same on every machine."""
+    return 10000 + int(hashlib.sha256(branch.encode()).hexdigest(), 16) % 10000
+
+
+def statusline(data):
+    """One line for Claude Code's status bar: branch, dirty flags, ahead/behind main, main's verify. Local only."""
+    cwd = ((data.get("workspace") or {}).get("current_dir") or data.get("cwd") or os.getcwd())
+    top = toplevel(cwd) if Path(cwd).exists() else None
+    if not top:
+        return Path(cwd).name
+    root = root_of(top)
+    target = integration(root)
+    branch = git(top, "branch", "--show-current", check=False) or (git(top, "rev-parse", "--short", "HEAD",
+                                                                       check=False) or "?")
+    d = dirty_flags(top)
+    flags = ("✘" if d["conflicted"] else "") + ("+" if d["staged"] else "") + ("!" if d["modified"] else "") + \
+            ("?" if d["untracked"] else "")
+    work = None
+    land_on = target
+    if top != root and jj().is_workspace(top):  # a jj workspace: its name, ↑ its pending changes on its target
+        branch = f"{top.name}@"
+        land_on = ws_target(root, {"jj": top.name, "path": top}, target)[0]
+        work = jj().pending(top, land_on)
+        if any(c["conflict"] for c in work) and "✘" not in flags:
+            flags = "✘" + flags
+    parts = [branch + (f" {flags}" if flags else "")]
+    if work is not None:
+        behind = int(git(top, "rev-list", "--count", f"HEAD..{land_on}", check=False) or 0)
+        ab = " ".join(s for s in (f"↑{len(work)}" if work else "", f"↓{behind}" if behind else "") if s)
+        if ab:
+            parts.append(ab)
+        if land_on != target:
+            parts.append(f"→ {land_on}")
+    elif branch != target and rev(root, target):
+        counts = git(top, "rev-list", "--left-right", "--count", f"{target}...HEAD", check=False)
+        if counts:
+            behind, ahead = map(int, counts.split())
+            ab = " ".join(s for s in (f"↑{ahead}" if ahead else "", f"↓{behind}" if behind else "") if s)
+            if ab:
+                parts.append(ab)
+    v = state_dir(root, common=True) / "verify.json"
+    status = json.loads(v.read_text()).get("status") if v.exists() else None
+    mark = {"green": "✓", "red": "✗ red", "running": "…"}.get(status, "")
+    parts.append(f"{target} {mark}".rstrip())
+    return " · ".join(parts)
+
+
+# ---------- agent activity: one file per worktree, so parallel sessions never write the same file ----------
+
+STALE_WORKING = 12 * 3600  # a session killed before SessionEnd leaves "working" behind
+
+
+def activity_file(root, path):
+    d = state_dir(root, common=True) / "activity"
+    d.mkdir(exist_ok=True)
+    return d / (hashlib.sha1(str(Path(path)).encode()).hexdigest()[:16] + ".json")
+
+
+def set_activity(top, state, session):
+    root = root_of(top)
+    f = activity_file(root, top)
+    tmp = f.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps({"path": str(top), "state": state, "session": session, "t": time.time()}))
+    os.replace(tmp, f)
+
+
+def clear_activity(top, session):
+    f = activity_file(root_of(top), top)
+    try:
+        rec = json.loads(f.read_text())
+    except (FileNotFoundError, ValueError):
+        return
+    if not session or rec.get("session") == session:
+        f.unlink(missing_ok=True)
+
+
+def activity(root):
+    """{worktree path: {state, session, t}} for every worktree with a marker."""
+    out = {}
+    for f in (state_dir(root, common=True) / "activity").glob("*.json"):
+        try:
+            rec = json.loads(f.read_text())
+            out[rec["path"]] = rec
+        except (ValueError, KeyError, OSError):
+            continue
+    return out
+
+
+def is_working(rec):
+    return bool(rec) and rec.get("state") == "working" and time.time() - rec.get("t", 0) < STALE_WORKING
+
+
+def hook_prompt(data):
+    """UserPromptSubmit: what changed among the repo's other sessions, a duplicate of this prompt sent
+    to another session, a hint at the kit command for a chore; then marks this worktree working.
+    Plain stdout is added to the prompt's context."""
+    data = {**data, "hook_event_name": "UserPromptSubmit"}
+    top = toplevel(data.get("cwd") or os.getcwd())
+    lines = context_lines(data, top) if top else []
+    prompt = data.get("prompt") or ""
+    lines += [l for l in (quietly(duplicate_prompt, prompt, data.get("session_id") or "", top),
+                          quietly(intent_hint, prompt)) if l]
+    if lines:
+        print("\n".join(lines))
+    if top:
+        set_activity(top, "working", data.get("session_id") or "")
+
+
+def hook_session_end(data):
+    top = toplevel(data.get("cwd") or os.getcwd())
+    if top:
+        clear_activity(top, data.get("session_id") or "")
+
+
+def hook_worktree_remove(data):
+    path = data.get("worktree_path")
+    if not path:
+        print("kit hook worktree-remove: no worktree_path in hook input", file=sys.stderr)
+        return 1
+    path = Path(path)
+    if not path.is_dir():
+        return 0
+    top = toplevel(path)
+    if not top:
+        return 1
+    return 0 if remove_worktree(root_of(top), path) else 1
+
+
+LAND_BLOCKS = 3  # blocks per session and branch before a stuck landing lets the agent finish anyway
+
+
+def land_blocks(root, key, branch, bump=False, reset=False):
+    """How many times the stop hooks have blocked key's landing of branch (bumped first if asked)."""
+    f = state_dir(root, common=True) / "land-blocks" / hashlib.sha1(f"{key}\0{branch}".encode()).hexdigest()[:16]
+    if reset:
+        f.unlink(missing_ok=True)
+        return 0
+    try:
+        n = int(f.read_text())
+    except (OSError, ValueError):
+        n = 0
+    if bump:
+        n += 1
+        f.parent.mkdir(exist_ok=True)
+        f.write_text(str(n))
+    return n
+
+
+def rebase_branch(top):
+    """The branch an open rebase in top is rebasing, or None."""
+    for d in ("rebase-merge", "rebase-apply"):
+        f = git(top, "rev-parse", "--path-format=absolute", "--git-path", f"{d}/head-name", check=False)
+        if f and Path(f).is_file():
+            return Path(f).read_text().strip().removeprefix("refs/heads/")
+    return None
+
+
+def land_here(data, top, remove):
+    """Stop/SubagentStop for an agent worktree: its work always lands in the integration branch.
+
+    Uncommitted changes block once for a commit with a real message; then (or when clean) it runs
+    `kit merge` itself, which removes the worktree when remove is set (a subagent that is done), else
+    keeps it (a session still running in it). A failed merge blocks, at most LAND_BLOCKS times.
+    Returns the hook output, or None."""
+    root = root_of(top)
+    target = integration(root)
+    if top != root and jj().is_workspace(top):
+        return land_workspace(data, root, target, top, remove)
+    branch = git(top, "branch", "--show-current", check=False)
+    rebasing = rebase_branch(top) if not branch else None
+    branch = branch or rebasing
+    if not branch or branch == target:
+        return None
+    key = data.get("agent_id") or data.get("session_id") or ""
+    if rebasing:  # a landing that conflicted earlier, still open
+        if land_blocks(root, key, branch, bump=True) > LAND_BLOCKS:
+            return {"systemMessage": f"kit: {branch} still isn't in {target}: a rebase is still open in {top}"}
+        return {"decision": "block", "reason":
+                f"kit: a rebase of {branch} onto {target} is still open in {top}. Resolve the conflicts, "
+                f"`git rebase --continue` (or `git rebase --abort`), then finish again; kit lands it."}
+    dirty = is_dirty(top)
+    if dirty and not data.get("stop_hook_active") and land_blocks(root, key, branch) == 0:
+        land_blocks(root, key, branch, bump=True)
+        return {"decision": "block", "reason":
+                f"kit: {top} has uncommitted changes. Commit them with a meaningful message (what changed "
+                f"and why); kit then lands {branch} in {target} with `kit merge` when you finish."}
+    if not dirty and integrated(root, branch, target):
+        if remove:
+            remove_worktree(root, top, log=io.StringIO())
+        return None
+    msg = []
+    if not ahead_count(root, branch, target):  # only uncommitted work: name it from the reply
+        first = next((l.strip("# ").strip() for l in last_reply(data).splitlines() if l.strip()), "")
+        msg = ["-m", first[:72]] if first else []
+    r = subprocess.run([sys.executable, str(SELF), "merge", *msg, *([] if remove else ["--keep"]), branch],
+                       cwd=root, capture_output=True, text=True, timeout=100)
+    if r.returncode == 0:
+        land_blocks(root, key, branch, reset=True)
+        return {"systemMessage": f"kit: landed {branch} in {target}" + ("" if remove else f" (kept {top})")}
+    why = (r.stderr or r.stdout).strip()
+    if land_blocks(root, key, branch, bump=True) > LAND_BLOCKS:
+        return {"systemMessage": f"kit: {branch} still isn't in {target} (kit merge failed {LAND_BLOCKS} times):\n{why}"}
+    return {"decision": "block", "reason":
+            f"kit: landing {branch} in {target} failed. Fix it in {top} (resolve the conflict, commit), and "
+            f"finish again; kit retries `kit merge`.\n{why}"}
+
+
+def land_workspace(data, root, target, top, remove):
+    """land_here for a jj workspace, on its own target (ws_target). Nothing is ever uncommitted in jj, so the one block is for
+    changes with no description; then `kit merge` lands it (conflicts there block, as for git)."""
+    J = jj()
+    name = J.workspace_name(top, root) or top.name
+    key = data.get("agent_id") or data.get("session_id") or ""
+    land_on, missing = ws_target(root, {"jj": name, "path": top}, target)
+    J.snapshot(top)
+    work = J.pending(top, land_on)
+    target = missing or land_on  # what the messages name; a missing bookmark fails kit merge, which says so
+    if not work:
+        if remove:
+            remove_worktree(root, top, log=io.StringIO())
+        return None
+    unnamed = [c for c in work if not c["subject"]]
+    if unnamed and not data.get("stop_hook_active") and land_blocks(root, key, name) == 0:
+        land_blocks(root, key, name, bump=True)
+        which = "" if [c["change"] for c in unnamed] == [work[-1]["change"]] and not work[-1]["empty"] else \
+            " (" + ", ".join(f"`jj describe -r {c['change'][:12]} -m \"…\"`" for c in unnamed) + ")"
+        return {"decision": "block", "reason":
+                f"kit: {name}@ has changes with no description. Describe them: `jj describe -m \"what changed "
+                f"and why\"`{which}; kit then lands them in {target} with `kit merge` when you finish."}
+    msg = []
+    if len(unnamed) == len(work):  # nothing named: name it from the reply
+        first = next((l.strip("# ").strip() for l in last_reply(data).splitlines() if l.strip()), "")
+        msg = ["-m", first[:72]] if first else []
+    r = subprocess.run([sys.executable, str(SELF), "merge", *msg, *([] if remove else ["--keep"]), name],
+                       cwd=root, capture_output=True, text=True, timeout=100)
+    if r.returncode == 0:
+        land_blocks(root, key, name, reset=True)
+        return {"systemMessage": f"kit: landed {name}@ in {target}" + ("" if remove else f" (kept {top})")}
+    why = (r.stderr or r.stdout).strip()
+    if land_blocks(root, key, name, bump=True) > LAND_BLOCKS:
+        return {"systemMessage": f"kit: {name}@ still isn't in {target} (kit merge failed {LAND_BLOCKS} times):\n{why}"}
+    return {"decision": "block", "reason":
+            f"kit: landing {name}@ in {target} failed. Fix it in {top} as below, then finish again; kit retries "
+            f"`kit merge`.\n{why}"}
+
+
+def hook_subagent_stop(data):
+    """SubagentStop: a subagent in an agent worktree lands its work and the worktree is removed."""
+    cwd = data.get("cwd") or os.getcwd()
+    top = toplevel(cwd) if Path(cwd).exists() else None
+    if not top or top == root_of(top) or not is_agent_worktree(root_of(top), top):
+        return 0
+    if data.get("agent_transcript_path"):
+        data = {**data, "transcript_path": data["agent_transcript_path"]}
+    out = land_here(data, top, remove=True)
+    if out:
+        print(json.dumps(out))
+    return 0
+
+
+def hook_stop(data):
+    """Merge gate, then the reply length cap.
+
+    A session running in an agent worktree lands it (land_here, worktree kept). Worktrees the session
+    created and isn't in (its subagents') block once while their work is missing from local main:
+    SubagentStop lands them when each agent finishes; stop_hook_active lets the retry through as a
+    notice, so it can't loop. Then cap_reply saves an over-long final reply to .responses/."""
+    cwd = data.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    session = data.get("session_id") or ""
+    top = toplevel(cwd)
+    if not top:
+        return 0
+    root = root_of(top)
+    target = integration(root)
+    here = Path(cwd).resolve()
+    notes = []
+    if top != root and is_agent_worktree(root, top):
+        out = land_here(data, top, remove=False)
+        if out and out.get("decision") == "block":
+            print(json.dumps(out))
+            return 0
+        if out:
+            notes.append(out["systemMessage"])
+    pending, onto = [], set()  # onto: the targets of the worktrees listed (a workspace's may be a feature bookmark)
+    for w in worktrees(root):
+        path, branch = w["path"], w["branch"]
+        if not (branch or w["jj"]) or not is_agent_worktree(root, path) or not path.is_dir() or path == top:
+            continue
+        if not (here.is_relative_to(path) or (session and owner_of(root, w) == session)):
+            continue
+        if w["jj"]:
+            resolved = ws_target(root, w, target)
+            why, its = jj_unlanded(root, w, target, resolved), resolved[1] or resolved[0]
+        else:
+            why, its = [], target
+            if is_dirty(path):
+                why.append("uncommitted changes")
+            if not integrated(root, branch, target):
+                why.append(f"{ahead_count(root, branch, target)} commit(s) not in {target}")
+        if why:
+            pending.append(f"  {branch or w['jj'] + '@'} ({', '.join(why)}) at {path}")
+            onto.add(its)
+    where = ", ".join(sorted(onto)) if onto else target
+    if pending and not data.get("stop_hook_active"):
+        print(json.dumps({"decision": "block", "reason":
+            f"kit: your worktree work isn't in {where} yet. Each worktree subagent's work lands in "
+            f"{where if len(onto) < 2 else 'its target'} "
+            f"(and its worktree goes) when the agent finishes; otherwise commit, then run `kit merge` in the "
+            f"worktree — or, if the work isn't finished (waiting on the user, or its agents are still "
+            f"running), say so in one line and stop:\n" + "\n".join(pending)}))
+        return 0
+    set_activity(top, "idle", session)  # the session gets to finish
+    if pending:
+        notes.append(f"Worktree work not yet in {where}:\n" + "\n".join(pending))
+    out = quietly(cap_reply, data, root) or {}
+    if out.get("decision") == "block":
+        print(json.dumps(out))
+        return 0
+    if out:
+        notes.append(out["systemMessage"])
+    if notes:
+        print(json.dumps({"systemMessage": "\n".join(notes)}))
+    return 0
+
+
+# ---------- reply length cap (Stop) ----------
+
+RESPONSE_DEFAULTS = {"enabled": True, "max_lines": 40, "max_chars": 4000}
+
+
+def response_limits():
+    """RESPONSE_DEFAULTS, then ~/.config/devkit/responses.toml, then $KIT_RESPONSE_MAX_LINES / _CHARS."""
+    cfg = {**RESPONSE_DEFAULTS, **user_config("responses.toml")}
+    for key, env in (("max_lines", "KIT_RESPONSE_MAX_LINES"), ("max_chars", "KIT_RESPONSE_MAX_CHARS")):
+        if (os.environ.get(env) or "").strip().isdigit():
+            cfg[key] = int(os.environ[env])
+    return cfg
+
+
+def last_reply(data):
+    """The final reply's text: last_assistant_message, else the transcript's assistant text after
+    its last tool call or user entry."""
+    text = data.get("last_assistant_message")
+    if isinstance(text, str):
+        return text
+    try:
+        entries = Path(data.get("transcript_path") or "").read_text().splitlines()
+    except (OSError, ValueError):
+        return ""
+    parts = []
+    for line in entries:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(e, dict) or e.get("type") not in ("user", "assistant"):
+            continue
+        if e["type"] == "user":
+            parts = []
+            continue
+        content = (e.get("message") or {}).get("content")
+        for b in ([{"type": "text", "text": content}] if isinstance(content, str) else content or []):
+            if b.get("type") == "tool_use":
+                parts = []
+            elif b.get("type") == "text" and (b.get("text") or "").strip():
+                parts.append(b["text"])
+    return "\n\n".join(parts)
+
+
+def cap_reply(data, root):
+    """A final reply over the limits is saved whole to <root>/.responses/<time>-<session>.md; the
+    first time, the hook blocks so the agent replies again in short with the path. Returns the hook
+    output, or None when the reply fits."""
+    cfg = response_limits()
+    if not cfg.get("enabled", True):
+        return None
+    text = last_reply(data).strip()
+    lines, chars = len(text.splitlines()), len(text)
+    max_lines, max_chars = int(cfg["max_lines"]), int(cfg["max_chars"])
+    if lines <= max_lines and chars <= max_chars:
+        return None
+    d = Path(root) / ".responses"
+    d.mkdir(exist_ok=True)
+    if not (d / ".gitignore").exists():
+        (d / ".gitignore").write_text("*\n")
+    stem = f"{time.strftime('%Y%m%d-%H%M%S')}-{(data.get('session_id') or 'session')[:8]}"
+    path, n = d / f"{stem}.md", 1
+    while path.exists():
+        n += 1
+        path = d / f"{stem}-{n}.md"
+    path.write_text(text + "\n")
+    over = f"{lines} lines (limit {max_lines})" if lines > max_lines else f"{chars} characters (limit {max_chars})"
+    if data.get("stop_hook_active"):
+        return {"systemMessage": f"kit: that reply was {over}; it's saved in full at {path}"}
+    return {"decision": "block", "reason":
+            f"kit: your reply was {over}; it's saved in full at {path}. Reply again in at most {max_lines} "
+            f"lines: the outcome, anything the user must act on, and the path {path}. Don't repeat the content."}
+
+
+# ---------- hooks ----------
+
+def hook_post_tool(data):
+    tin = data.get("tool_input") or {}
+    where = tin.get("file_path") or tin.get("notebook_path") or data.get("cwd") or os.getcwd()
+    top = toplevel(where)
+    if not top or not (top / MANIFEST).is_file():
+        return
+    locked_sync(top)
+    after_main_moved(root_of(top))  # main's gitignored outputs (e.g. pages :8070 serves), then verify
+
+
+def hygiene():
+    sys.path.insert(0, str(SELF.parent))
+    import hygiene as h
+    return h
+
+
+def land():
+    sys.path.insert(0, str(SELF.parent))
+    import land as m
+    return m
+
+
+def jj():
+    """bin/jjvcs.py: jj (Jujutsu) workspaces and landing, for repos with <root>/.jj (kit jj adopt)."""
+    if __name__ in sys.modules:  # loaded by path (tests, land.py) it may be registered under no name
+        sys.modules.setdefault("kit", sys.modules[__name__])
+    sys.path.insert(0, str(SELF.parent))
+    import jjvcs as m
+    return m
+
+
+def epic():
+    sys.modules.setdefault("kit", sys.modules[__name__])  # bin/epic.py uses this module, not a second copy
+    sys.path.insert(0, str(SELF.parent))
+    import epic as m
+    return m
+
+
+def hook_context(data):
+    """SessionStart: a few lines, only those that apply: main is red; other live sessions here and the
+    files they changed; named machines; secret names; how this repo releases; its trace URL. Local
+    files and git only (never the network), and never raises."""
+    top = toplevel(data.get("cwd") or os.getcwd())
+    if not top:
+        return
+    lines = context_lines(data, top)
+    if lines:
+        print("\n".join(lines))
+
+
+# ---------- session context (SessionStart, UserPromptSubmit) ----------
+
+def quietly(f, *args):
+    """f(*args), or None if it fails: context is a courtesy and must never break a session."""
+    try:
+        return f(*args)
+    except Exception:
+        return None
+
+
+def context_lines(data, top):
+    root = root_of(top)
+    start = data.get("hook_event_name", "SessionStart") == "SessionStart"
+    if start:
+        quietly(hygiene().register, root)  # so `kit reap` finds repos outside its roots
+    lines = [quietly(red_main, root), quietly(epic_line, root),
+             quietly(peers_line, root, top, data.get("session_id") or "", start)]
+    if start:
+        cfg = quietly(load, root) or {}
+        lines += [quietly(hosts_line), quietly(secrets_line), quietly(release_line, cfg),
+                  quietly(trace_line, root, cfg), quietly(jj_line, root)]
+    return [l for l in lines if l]
+
+
+def epic_line(root):
+    """Epic flow: the active epic, its PR, and the commit rule (git config only, never the network)."""
+    if flow(root) != "epic":
+        return None
+    home, key = home_branch(root), active_epic(root)
+    if not key:
+        return (f"devkit: {root.name} reaches {home} only by pull request, and no epic is active. Before work "
+                f"that commits: `kit epic start KEY` (an existing Jira epic) or `kit epic start --new \"Summary\"`.")
+    summary = git(root, "config", f"branch.{key}.devkitEpicSummary", check=False)
+    pr = git(root, "config", f"branch.{key}.devkitPr", check=False)
+    return (f"devkit: epic {key}{' (' + short(summary, 60) + ')' if summary else ''} on branch {key}"
+            f"{', draft PR ' + pr if pr else ''}; work lands on {key}, never on {home}. Every commit starts "
+            f"with its Jira child issue key (`kit epic task \"Summary\"` files one and prints the key); "
+            f"kit merge files one for a commit that has none.")
+
+
+def jj_line(root):
+    """An adopted repo (kit jj adopt) is worked with jj; a file check, no jj call."""
+    if not (Path(root) / ".jj").is_dir():
+        return None
+    return ("jj repo (colocated with git): make changes with jj, not git commit/rebase/merge — see the jj skill")
+
+
+def red_main(root):
+    f = state_dir(root, common=True) / "verify.json"
+    if not f.exists():
+        return None
+    v = json.loads(f.read_text())
+    if v.get("status") != "red":
+        return None
+    return (f"devkit: main of {root.name} is red at {v['sha'][:10]}: {', '.join(v['failed'])} failed. "
+            f"Log: {f.parent / 'verify.log'}. Fix forward on main (or revert the change that broke it) "
+            f"before stacking new work on it.")
+
+
+def user_state():
+    d = Path.home() / ".local" / "state" / "devkit"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def user_config(name):
+    """~/.config/devkit/<name> ($XDG_CONFIG_HOME), parsed; {} if missing or broken."""
+    base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    try:
+        return tomllib.loads((base / "devkit" / name).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+PEER_FILES = 8
+
+
+def peers(root, top, session):
+    """Other live sessions in this repo (activity markers): [{session, path, branch, files}], files being
+    what each worktree changed against the integration branch, committed or not."""
+    from concurrent.futures import ThreadPoolExecutor
+    now = time.time()
+    recs = [r for r in activity(root).values()
+            if r.get("session") and r.get("session") != session and now - r.get("t", 0) < STALE_WORKING
+            and Path(r["path"]).is_dir()]
+    if not recs:
+        return []
+    target = integration(root)
+
+    def one(r):
+        path = Path(r["path"])
+        branch = git(path, "branch", "--show-current", check=False) or "(detached)"
+        diff = git(path, "diff", "--name-only", "--merge-base", target, check=False) or ""
+        return {"session": r["session"], "path": str(path), "branch": branch, "state": r.get("state"),
+                "files": sorted(f for f in diff.splitlines() if f)}
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return sorted(pool.map(one, recs), key=lambda p: p["path"])
+
+
+def session_file(root, session):
+    d = state_dir(root, common=True) / "sessions"
+    d.mkdir(exist_ok=True)
+    return d / (hashlib.sha1(session.encode()).hexdigest()[:16] + ".json")
+
+
+def peers_line(root, top, session, always):
+    """The other sessions and their files: at SessionStart, and on a prompt only when they changed."""
+    found = peers(root, top, session)
+    sig = [[p["session"], p["path"], p["files"]] for p in found]
+    if session:
+        f = session_file(root, session)
+        try:
+            before = json.loads(f.read_text()).get("peers")
+        except (OSError, ValueError):
+            before = None
+        if before != sig:
+            f.write_text(json.dumps({"peers": sig, "t": time.time()}))
+        elif not always:
+            return None
+    if not found:
+        return None
+    parts = []
+    for p in found:
+        path = Path(p["path"])
+        where = "this checkout" if path == top else "the main checkout" if path == root else \
+            str(path.relative_to(root)) if path.is_relative_to(root) else str(path)
+        files = ", ".join(p["files"][:PEER_FILES]) + (f" +{len(p['files']) - PEER_FILES} more"
+                                                      if len(p["files"]) > PEER_FILES else "")
+        parts.append(f"{p['session'][:8]} in {where} ({p['branch']}): {files or 'no changes yet'}")
+    n = len(found)
+    advice = "Coordinate: don't edit these files; if you must, say so." if any(p["files"] for p in found) \
+        else "Check `kit list` before starting overlapping work."
+    return f"devkit: {n} other live session{'s' if n > 1 else ''} in {root.name}: {'; '.join(parts)}. {advice}"
+
+
+def short(text, n=40):
+    text = " ".join(str(text).split())
+    return text if len(text) <= n else text[:n - 1].rstrip() + "…"
+
+
+def hosts_line():
+    hosts = user_config("hosts.toml").get("host") or {}
+    if not isinstance(hosts, dict) or not hosts:
+        return None
+    parts = []
+    for name, h in list(hosts.items())[:12]:
+        h = h if isinstance(h, dict) else {}
+        addr = (h.get("addrs") or [""])[0]
+        where = f"{h['user']}@{addr}" if h.get("user") and addr else addr or h.get("user") or "?"
+        parts.append(f"{name}={where}" + (f" ({short(str(h['note']).split(';')[0], 32)})" if h.get("note") else ""))
+    return f"machines: {', '.join(parts)} — use `kit host NAME` / `kit ssh NAME`; never guess user@ip"
+
+
+def secrets_line():
+    names = list((user_config("secrets.toml").get("secret") or {}).keys())
+    if not names:
+        return None
+    return (f"secrets: {', '.join(names[:20])} — read with `kit secret get NAME` inline "
+            f"(e.g. TOKEN=$(kit secret get {names[0]})); never print them")
+
+
+def release_line(cfg):
+    rel = cfg.get("release")
+    if not isinstance(rel, dict):
+        return None
+    run = rel.get("run") or rel.get("command")
+    targets = rel.get("devices") or []  # as bin/ship.py reads it
+    targets = [targets] if isinstance(targets, str) else targets
+    what = [f"runs {run}" if run else "runs the release", "waits for Spaces + :latest"]
+    if targets:
+        what.append(f"deploys {', '.join(map(str, targets))}")
+    return f"release: `kit release` ({', '.join(what)}); don't hand-roll it or poll with sleep"
+
+
+TS_CACHE = 600  # seconds a Tailscale address is reused, so a hook doesn't run the CLI each time
+
+
+def tailscale_ip():
+    """This machine's Tailscale IPv4 (local CLI, cached), or None. KIT_TAILSCALE_IP overrides ("" = none)."""
+    if "KIT_TAILSCALE_IP" in os.environ:
+        return os.environ["KIT_TAILSCALE_IP"] or None
+    cache = user_state() / "tailscale.json"
+    try:
+        c = json.loads(cache.read_text())
+        if time.time() - c["t"] < TS_CACHE:
+            return c["ip"]
+    except (OSError, ValueError, KeyError):
+        pass
+    ip = None
+    for cli in (shutil.which("tailscale"), "/Applications/Tailscale.app/Contents/MacOS/Tailscale"):
+        if cli and os.access(cli, os.X_OK):
+            try:
+                out = subprocess.run([cli, "ip", "-4"], capture_output=True, text=True, timeout=1).stdout.split()
+                ip = out[0] if out else None
+            except (OSError, subprocess.SubprocessError):
+                pass
+            break
+    cache.write_text(json.dumps({"ip": ip, "t": time.time()}))
+    return ip
+
+
+def trace_line(root, cfg):
+    tr = cfg.get("trace")
+    if not isinstance(tr, dict):
+        return None
+    port = tr.get("port", 12049)
+    host = str(tr.get("host", "127.0.0.1"))
+    ts = tailscale_ip() if host in ("0.0.0.0", "::") else None
+    urls = ([f"http://{ts}:{port}/ (tailscale)"] if ts else []) + [f"http://127.0.0.1:{port}/"]
+    try:
+        cs = json.loads((state_dir(root, common=True) / "trace" / "comments.json").read_text())
+        n = sum(1 for c in cs if c.get("state") != "done")
+    except (OSError, ValueError):
+        n = 0
+    return (f"trace: {', '.join(urls)}" + (f"; {n} open comment{'s' if n != 1 else ''}" if n else "") +
+            " — `kit trace status`, skill trace-comments")
+
+
+# ---------- prompt checks (UserPromptSubmit) ----------
+
+DUP_WINDOW = 180  # seconds: the same request sent to two sessions within this is probably a mistake
+DUP_KEEP = 200
+DUP_MIN = 20
+
+
+def duplicate_prompt(prompt, session, top):
+    """The same prompt (normalized) sent from another session in the last DUP_WINDOW seconds: a line
+    saying where, else None. Every prompt is logged (hash only) to a user-level, file-locked jsonl."""
+    norm = " ".join(prompt.lower().split())
+    if len(norm) < DUP_MIN:
+        return None
+    h = hashlib.sha256(norm.encode()).hexdigest()
+    now = time.time()
+    d = user_state()
+    f = d / "prompts.jsonl"
+    with open(d / "prompts.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        recs = []
+        try:
+            for line in f.read_text().splitlines():
+                try:
+                    recs.append(json.loads(line))
+                except ValueError:
+                    continue
+        except OSError:
+            pass
+        hit = next((r for r in reversed(recs) if r.get("h") == h and r.get("session") != session
+                    and now - r.get("t", 0) < DUP_WINDOW), None)
+        recs = (recs + [{"h": h, "session": session, "repo": str(root_of(top) if top else ""), "t": now}])[-DUP_KEEP:]
+        tmp = f.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text("".join(json.dumps(r) + "\n" for r in recs))
+        os.replace(tmp, f)
+    if not hit:
+        return None
+    repo = Path(hit["repo"]).name if hit.get("repo") else "another directory"
+    return (f"This exact request was also sent to session {hit['session'][:8] or '?'} in {repo} "
+            f"{int(now - hit['t'])}s ago; check `kit list` / coordinate before duplicating work.")
+
+
+INTENTS = [  # (pattern, hint); the first that matches wins
+    (r"\b(cut|make|do|build|create|publish|tag)\s+(a\s+|the\s+)?(new\s+)?release\b|\bship\s+it\b"
+     r"|\brelease\s+(it\s+|this\s+)?now\b|\bbuild\s+and\s+release\b|\bnew\s+release\b",
+     "Use `kit release` — it runs the repo's release, waits for Spaces, sets :latest and deploys devices; "
+     "don't hand-roll it or poll with sleep."),
+    (r"\b(clean\s*up|cleanup|purge|prune|delete|remove)\b[^.?!\n]{0,40}\b(branch(es)?|worktrees?)\b"
+     r"|\bmerge\s+and\s+(purge|prune|clean)",
+     "Use `kit tidy --land` (`--dry-run` first if unsure)."),
+    (r"\bpush\b[^.?!\n]{0,20}\bto\s+(main|origin)\b|\b(get|bring)\s+main\s+up\s+to\s+date\b"
+     r"|\bmain\s+and\s+origin\b|\bsync\s+(main|with\s+origin)\b",
+     "`kit push` pushes the integration branch from any worktree; `kit tidy` syncs main with origin."),
+    (r"\binstall\b[^.?!\n]{0,40}\b(on|to|onto)\s+(my\s+|the\s+)?(apple\s*tv|tv|iphone|ipad|phone|watch|mac|laptop)\b",
+     "`kit deploy TARGET` installs a build on a device or Mac ([[device]]); `kit host NAME` for a machine's address."),
+]
+
+
+def intent_hint(prompt):
+    text = prompt.lower()
+    for pattern, hint in INTENTS:
+        if re.search(pattern, text):
+            return hint
+    names = set()
+    for name, h in (user_config("hosts.toml").get("host") or {}).items():
+        names |= {name.lower(), *(str(a).lower() for a in (h or {}).get("aliases", []))}
+    if names and re.search(r"\b(copy|scp|rsync|send|install|deploy)\b[^.?!\n]{0,60}\b(to|on|onto)\s+(my\s+|the\s+)?("
+                           + "|".join(map(re.escape, sorted(names))) + r")\b", text):
+        return "`kit deploy TARGET` / `kit host NAME` (user@address from hosts.toml) — never guess user@ip."
+    return None
+
+
+def hook_guard(data):
+    hygiene().guard_hook(sys.modules[__name__], data, [sys.executable, str(SELF)])
+
+
+WORKTREE_HOOKS = {"worktree-create": hook_worktree_create, "worktree-remove": hook_worktree_remove}
+HOOK_FUNCS = {"post-tool": hook_post_tool, "context": hook_context, "stop": hook_stop, "prompt": hook_prompt,
+              "session-end": hook_session_end, "guard": hook_guard, "subagent-stop": hook_subagent_stop}
+
+
+# ---------- install ----------
+
+HOOKS = [  # event, kit hook name, extra hook fields, matcher
+    ("PreToolUse", "guard", {"timeout": 30}, "Bash|EnterWorktree|Write|Edit|MultiEdit|NotebookEdit"),
+    ("WorktreeCreate", "worktree-create", {}, None),
+    ("WorktreeRemove", "worktree-remove", {}, None),
+    ("Stop", "stop", {"timeout": 120}, None),
+    ("SubagentStop", "subagent-stop", {"timeout": 120}, None),
+    ("PostToolUse", "post-tool", {"async": True, "timeout": 300}, "Edit|Write|MultiEdit|NotebookEdit|Bash"),
+    ("SessionStart", "context", {"timeout": 5}, None),
+    ("UserPromptSubmit", "prompt", {"timeout": 5}, None),
+    ("SessionEnd", "session-end", {"timeout": 5}, None),
+]
+
+
+def install(home=None):
+    """Wires kit into ~/.claude/settings.json and writes ~/.local/bin/kit, both for this interpreter.
+
+    Idempotent: entries naming this devkit checkout are replaced, everything else is kept.
+    statusLine is only claimed when none is set (or it is already kit's)."""
+    home = Path(home or Path.home())
+    devkit = str(SELF.parent.parent)
+    run = f"'{sys.executable}' '{SELF}'"
+    settings = home / ".claude" / "settings.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    s = json.loads(settings.read_text()) if settings.is_file() and settings.read_text().strip() else {}
+    if settings.is_file():
+        shutil.copy2(settings, settings.with_name("settings.json.bak-devkit"))
+
+    def mine(entry):
+        return any(devkit in h.get("command", "") for h in entry.get("hooks", []))
+
+    hooks = s.setdefault("hooks", {})
+    for event, name, extra, matcher in HOOKS:
+        entry = {"hooks": [{"type": "command", "command": f"{run} hook {name}", **extra}]}
+        if matcher:
+            entry = {"matcher": matcher, **entry}
+        hooks[event] = [e for e in hooks.get(event, []) if not mine(e)] + [entry]
+    sl = s.get("statusLine")
+    if not sl or devkit in (sl or {}).get("command", ""):
+        s["statusLine"] = {"type": "command", "command": f"{run} statusline"}
+    # Baseline: no tool attribution; gates can't be skipped. Deny lists are unioned, never replaced.
+    s["attribution"] = {"commit": "", "pr": ""}
+    s["includeCoAuthoredBy"] = False
+    deny = s.setdefault("permissions", {}).setdefault("deny", [])
+    deny += [d for d in DENY if d not in deny]
+    settings.write_text(json.dumps(s, indent=2) + "\n")
+    managed_block(home / ".claude" / "CLAUDE.md", (SELF.parent.parent / "claude" / "CLAUDE.md").read_text())
+
+    bindir = home / ".local" / "bin"
+    bindir.mkdir(parents=True, exist_ok=True)
+    wrapper = bindir / "kit"
+    if wrapper.is_symlink() or wrapper.exists():
+        wrapper.unlink()
+    wrapper.write_text(f"#!/bin/sh\n# written by devkit install.sh; rerun it to change\nexec {run} \"$@\"\n")
+    wrapper.chmod(0o755)
+    link_skills(home)
+    link_workflows(home)
+    land().register_drivers(run)  # global git merge drivers kit-union-sorted and kit-regen
+    jj_config(home)
+    for tool in TOOLS:  # earlier links (e.g. to claude-tools) are replaced; a real file is kept aside
+        dest = bindir / tool
+        if dest.exists() and not dest.is_symlink():
+            dest.rename(dest.with_name(tool + ".pre-devkit"))
+        dest.unlink(missing_ok=True)
+        dest.symlink_to(SELF.parent / tool)
+    return settings, wrapper
+
+
+def jj_config(home):
+    """~/.config/jj/conf.d/devkit.toml, kit's (rewritten on every install): kit's merge drivers as jj
+    merge tools, stale workspaces updated by themselves (another workspace's landing rewrites what
+    they sit on), and for agents (Claude Code's Bash sets CLAUDECODE) no pager, colour or editor (an
+    editor call fails instead of hanging) and git-style conflict markers. user.name/email come from
+    git when jj has none. Returns the path, or None when jj isn't installed."""
+    J = jj()
+    if not J.binary():
+        return None
+    base = Path(os.environ.get("XDG_CONFIG_HOME") or Path(home) / ".config")
+    path = base / "jj" / "conf.d" / "devkit.toml"
+    q = json.dumps
+    lines = ["# Written by devkit's `kit install` on every run: change bin/kit (jj_config), not this file.", ""]
+    for name, value in J.tool_config([sys.executable, str(SELF)]):
+        section, key = name.rsplit(".", 1)
+        lines += [f"[{section}]", f"{key} = {value}"] if key == "program" else [f"{key} = {value}", ""]
+    stale = J.out(home, "config", "list", "--include-defaults", "snapshot.auto-update-stale")
+    if stale is not None and stale.strip():  # only where this jj has the option
+        lines += ["[snapshot]", "auto-update-stale = true", ""]
+    lines += ["[[--scope]]", f"--when.environments = {q(['CLAUDECODE'])}", "[--scope.ui]",
+              'paginate = "never"', 'color = "never"', 'editor = "false"', 'conflict-marker-style = "git"', ""]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines))
+    for key in ("user.name", "user.email"):
+        have = (J.out(home, "config", "get", key) or "").strip()
+        value = git(home, "config", "--global", key, check=False)
+        if not have and value:
+            J.run(home, "config", "set", "--user", key, value, snapshot=False)
+    return path
+
+
+def link_skills(home):
+    """Links each of devkit's Claude skills (claude/skills/<name>) into ~/.claude/skills, user-wide."""
+    skills = home / ".claude" / "skills"
+    skills.mkdir(parents=True, exist_ok=True)
+    for src in sorted((SELF.parent.parent / "claude" / "skills").glob("*/SKILL.md")):
+        dest = skills / src.parent.name
+        if dest.is_symlink():
+            dest.unlink()
+        elif dest.exists():
+            continue  # a skill of the user's own by that name wins
+        dest.symlink_to(src.parent)
+
+
+def link_workflows(home):
+    """Links devkit's Claude Code workflows (claude/workflows/<name>.js) into ~/.claude/workflows, user-wide."""
+    dest_dir = home / ".claude" / "workflows"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    for src in sorted((SELF.parent.parent / "claude" / "workflows").glob("*.js")):
+        dest = dest_dir / src.name
+        if dest.is_symlink():
+            dest.unlink()
+        elif dest.exists():
+            continue  # a workflow of the user's own by that name wins
+        dest.symlink_to(src)
+
+
+MODULES = {"secret": "secret.py", "sign": "sign.py", "spaces": "spaces.py", "hosts": "hosts.py", "host": "hosts.py",
+           "ssh": "hosts.py", "release": "ship.py", "deploy": "ship.py", "tidy": "tidy.py", "push": "tidy.py",
+           "agents": "agents.py", "issues": "issues.py", "epic": "epic.py",
+           "land": "land.py", "merge-driver": "land.py", "run": "run.py", "brew": "brew.py", "jj": "jjvcs.py"}
+DENY = ["Bash(git push --force *)", "Bash(git push -f *)", "Bash(git push --no-verify *)",
+        "Bash(git commit --no-verify *)"]
+TOOLS = ("repo-standard", "spaces-migrate", "spacer-runner")
+BEGIN, END = "<!-- devkit:begin -->", "<!-- devkit:end -->"
+
+
+def managed_block(path, body):
+    """Keeps body between devkit markers in path (the global CLAUDE.md); text outside them is the user's."""
+    text = path.read_text() if path.is_file() else ""
+    block = f"{BEGIN}\n{body.strip()}\n{END}"
+    i, j = text.find(BEGIN), text.find(END)
+    if i >= 0 and j > i:
+        text = text[:i] + block + text[j + len(END):]
+    else:
+        text = (text.rstrip() + "\n\n" + block + "\n").lstrip()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
+    cmd, rest = argv[0], argv[1:]
+    if cmd == "trace":  # self-contained in trace/ (Bun), so kit stays small
+        bun = shutil.which("bun") or str(Path.home() / ".bun" / "bin" / "bun")
+        if not os.access(bun, os.X_OK):
+            print("kit trace needs Bun: https://bun.sh (curl -fsSL https://bun.sh/install | bash)", file=sys.stderr)
+            return 1
+        os.execv(bun, [bun, str(SELF.parent.parent / "trace" / "server.ts"), *rest])
+    if cmd == "ci":  # self-contained in bin/ci.py
+        os.execv(sys.executable, [sys.executable, str(SELF.parent / "ci.py"), *rest])
+    if cmd in MODULES:  # each self-contained in bin/<module>.py, run with kit's interpreter
+        os.execv(sys.executable, [sys.executable, str(SELF.parent / MODULES[cmd]), cmd, *rest])
+    if cmd == "install":
+        settings, wrapper = install()
+        print(f"kit: hooks in {settings} (backup: settings.json.bak-devkit), {wrapper} -> {sys.executable}")
+        if not os.environ.get("KIT_NO_SCHEDULE"):
+            print("kit: reap scheduled:", hygiene().schedule([sys.executable, str(SELF)], platform.system(),
+                                                             Path.home()))
+        return 0
+    if cmd == "reap":
+        return hygiene().reap_main(sys.modules[__name__], rest)
+    if cmd == "hook":
+        name = rest[0] if rest else ""
+        data = json.loads(sys.stdin.read() or "{}")
+        if name in WORKTREE_HOOKS:  # Claude Code acts on these exit codes: a failure must say so
+            try:
+                return WORKTREE_HOOKS[name](data) or 0
+            except Exception as e:
+                print(f"kit hook {name}: {e}", file=sys.stderr)
+                return 1
+        try:
+            HOOK_FUNCS[name](data)
+        except Exception as e:  # any other hook must never break the session
+            print(f"kit hook {name}: {e!r}", file=sys.stderr)
+        return 0
+    if cmd == "setup-worktree":
+        setup_worktree(rest[0])
+        return 0
+    if cmd == "merge":
+        message, squash, keep, onto, args = None, None, False, None, []
+        i = 0
+        while i < len(rest):
+            a = rest[i]
+            if a in ("-m", "--message"):
+                message = rest[i + 1]
+                i += 1
+            elif a == "--onto" or a.startswith("--onto="):
+                if a == "--onto" and i + 1 >= len(rest):
+                    print("kit merge: --onto needs a bookmark name", file=sys.stderr)
+                    return 2
+                onto = a.partition("=")[2] if "=" in a else rest[i + 1]
+                i += 0 if "=" in a else 1
+            elif a == "--no-squash":
+                squash = False
+            elif a == "--squash":
+                squash = True
+            elif a == "--keep":
+                keep = True
+            else:
+                args.append(a)
+            i += 1
+        top = toplevel(os.getcwd())
+        if not top:
+            print("kit: not in a git checkout", file=sys.stderr)
+            return 2
+        return merge(top, args[0] if args else None, message, squash, keep, onto=onto)
+    if cmd == "main":
+        top = toplevel(os.getcwd())
+        if not top:
+            print("kit: not in a git checkout", file=sys.stderr)
+            return 2
+        names = [a for a in rest if not a.startswith("-")]
+        return pin_main(top, names[0] if names else None, "--unset" in rest)
+    if cmd == "port":
+        branch = rest[0] if rest else None
+        if not branch:
+            top = toplevel(os.getcwd())
+            branch = top and git(top, "branch", "--show-current", check=False)
+        if not branch:
+            print("kit port: name a branch (not on one here)", file=sys.stderr)
+            return 2
+        print(port(branch))
+        return 0
+    if cmd == "statusline":
+        try:
+            data = json.loads(sys.stdin.read() or "{}")
+            print(statusline(data if isinstance(data, dict) else {}))
+        except Exception:  # a status bar must never show a traceback
+            print(Path(os.getcwd()).name)
+        return 0
+    if cmd == "prune":
+        min_age, dry = 86400, "--dry-run" in rest
+        if "--min-age" in rest:
+            try:
+                min_age = parse_age(rest[rest.index("--min-age") + 1])
+            except (IndexError, ValueError) as e:
+                print(f"kit prune: {e}", file=sys.stderr)
+                return 2
+        top = toplevel(os.getcwd())
+        if not top:
+            print("kit: not in a git checkout", file=sys.stderr)
+            return 2
+        done = prune(top, min_age, dry)
+        for branch, path, reason in done:
+            print(f"{'would remove' if dry else 'removed'} {branch} ({reason}) at {path}")
+        if not done:
+            print("nothing to prune")
+        return 0
+    if cmd == "list":
+        top = toplevel(os.getcwd())
+        if not top:
+            print("kit: not in a git checkout", file=sys.stderr)
+            return 2
+        data = listing(top)
+        if "--json" in rest:
+            print(json.dumps(data, indent=1))
+        else:
+            print_listing(data, os.getcwd())
+        return 0
+    if cmd == "copy-ignored":
+        src = None
+        if "--from" in rest:
+            i = rest.index("--from")
+            src = rest[i + 1]
+            rest = rest[:i] + rest[i + 2:]
+        dst = toplevel(rest[0] if rest else os.getcwd())
+        if not dst:
+            print("kit: not in a git checkout", file=sys.stderr)
+            return 2
+        src = toplevel(src) if src else root_of(dst)
+        if src == dst:
+            print("kit copy-ignored: source and destination are the same checkout", file=sys.stderr)
+            return 2
+        for rel in copy_ignored(src, dst):
+            print(f"cloned {rel}")
+        return 0
+    flags = {a for a in rest if a.startswith("--")}
+    args = [a for a in rest if not a.startswith("--")]
+    top = toplevel(args[0] if args else os.getcwd())
+    if not top:
+        print("kit: not in a git checkout", file=sys.stderr)
+        return 2
+    if cmd == "sync":
+        if load(top) is None:
+            print(f"kit: no {MANIFEST} in {top}", file=sys.stderr)
+            return 2
+        drift = sync(top, check="--check" in flags, derive_only="--derive-only" in flags)
+        verb = "out of line" if "--check" in flags else "updated"
+        for d in drift:
+            print(f"{verb}: {d}")
+        if not drift:
+            print("in line")
+        return 1 if drift and "--check" in flags else 0
+    if cmd == "verify":
+        r = verify(root_of(top))
+        print(f"{r['status']}{': ' + ', '.join(r['failed']) if r['failed'] else ''}  "
+              f"(log: {state_dir(top, common=True) / 'verify.log'})")
+        return 1 if r["failed"] else 0
+    if cmd == "status":
+        f = state_dir(top, common=True) / "verify.json"
+        print(f.read_text() if f.exists() else "never verified")
+        return 0
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

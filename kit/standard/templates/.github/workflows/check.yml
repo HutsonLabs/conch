@@ -1,0 +1,24 @@
+name: check
+on:
+  push:
+    branches: [@DEFAULT_BRANCH@]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: @RUNNER@
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+@SETUP@      # Same gate as pre-push. Pass any ${{ }} values via env:, never inline in run:.
+      - run: scripts/check.sh
+      - name: attribution (history)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/gates/attribution.py history "$BASE..HEAD"

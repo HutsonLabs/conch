@@ -1,0 +1,132 @@
+#!/bin/bash
+# Install and run a Spaces Actions runner (spacer) on this machine as a launchd
+# service, so `runs-on: macos` jobs execute here with the host's toolchains.
+#
+#   spacer-runner install --token <registration token> [--labels macos:host] [--name NAME]
+#   spacer-runner status
+#   spacer-runner logs
+#   spacer-runner uninstall
+#
+# Get a registration token from Spaces: HutsonLabs org > Settings > Actions >
+# Runners > "Register a runner" (an org-level runner serves every HutsonLabs repo).
+# The runner registers once; its credentials live in ~/.config/spaces/runner.json.
+set -euo pipefail
+
+INSTANCE="${SPACES_INSTANCE:-https://spaces.hutson.cloud}"
+SRC="${SPACER_SRC:-$INSTANCE/HutsonLabs/spacer.git}"
+LABEL="com.hutsonlabs.spacer"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+BIN="$HOME/.local/bin/spacer"
+WORK="$HOME/.local/state/spacer/work"
+LOG="$HOME/Library/Logs/spacer.log"
+
+die() { echo "spacer-runner: $*" >&2; exit 1; }
+
+# gui/<uid> when there's an Aqua session, else user/<uid>: over SSH with nobody logged in at the
+# console gui/<uid> doesn't exist and bootstrap fails with 125.
+GUI="gui/$(id -u)"
+USR="user/$(id -u)"
+unload() { launchctl bootout "$GUI/$LABEL" 2>/dev/null || true; launchctl bootout "$USR/$LABEL" 2>/dev/null || true; }
+loaded_domain() {
+  if launchctl print "$GUI/$LABEL" >/dev/null 2>&1; then echo "$GUI"
+  elif launchctl print "$USR/$LABEL" >/dev/null 2>&1; then echo "$USR"; fi
+}
+# user/<uid> only takes agents limited to the Background session (the default, Aqua, fails with 5).
+BACKGROUND='<key>LimitLoadToSessionType</key><string>Background</string>'
+load() {
+  unload
+  DOMAIN="$USR"
+  if launchctl print "$GUI" >/dev/null 2>&1 && launchctl bootstrap "$GUI" "$PLIST" 2>/dev/null; then DOMAIN="$GUI"
+  else
+    grep -q LimitLoadToSessionType "$PLIST" || sed -i '' "s#^<dict>\$#<dict>\\
+  $BACKGROUND#" "$PLIST"
+    launchctl bootstrap "$USR" "$PLIST"
+  fi
+}
+
+install_binary() {
+  local cargo
+  cargo="$(command -v cargo || echo "$HOME/.cargo/bin/cargo")"
+  [ -x "$cargo" ] || die "cargo not found (install rustup first)"
+  if [ -d "${SPACER_SRC:-}" ]; then
+    "$cargo" install --quiet --locked --path "$SPACER_SRC" --root "$HOME/.local" --force
+  else
+    "$cargo" install --quiet --locked --git "$SRC" --root "$HOME/.local" --force spacer
+  fi
+  echo "installed $("$BIN" version 2>/dev/null || echo spacer)"
+}
+
+cmd_install() {
+  local token="${SPACES_RUNNER_TOKEN:-}" labels="${SPACES_RUNNER_LABELS:-macos:host}" name
+  name="${SPACES_RUNNER_NAME:-$(hostname -s)}"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --token) token="$2"; shift ;;
+      --labels) labels="$2"; shift ;;
+      --name) name="$2"; shift ;;
+      *) die "unknown option $1" ;;
+    esac
+    shift
+  done
+  [ "$(uname)" = Darwin ] || die "launchd install is macOS-only; on Linux run the spacer container (see spacer README)"
+  local other
+  other=$(grep -l -E '<string>[^<]*/spacer</string>' "$HOME"/Library/LaunchAgents/*.plist 2>/dev/null | grep -v "$LABEL.plist" | head -1 || true)
+  [ -z "$other" ] || [ -n "${SPACER_FORCE:-}" ] ||
+    die "a spacer runner is already configured here ($other); set SPACER_FORCE=1 to add a second one"
+  install_binary
+  mkdir -p "$WORK" "$(dirname "$LOG")" "$(dirname "$PLIST")"
+  if [ ! -f "$HOME/.config/spaces/runner.json" ]; then
+    [ -n "$token" ] || die "--token is required for the first install"
+    "$BIN" register --instance "$INSTANCE" --token "$token" --name "$name" --labels "$labels"
+  fi
+  # Jobs see the toolchains a login shell would: Homebrew, rustup, bun, ~/.local/bin.
+  cat >"$PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key>
+  <array><string>$BIN</string><string>start</string><string>--workdir</string><string>$WORK</string></array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>$HOME/.local/bin:$HOME/.cargo/bin:$HOME/.bun/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>HOME</key><string>$HOME</string>
+    <key>CI</key><string>true</string>
+  </dict>
+  <key>WorkingDirectory</key><string>$WORK</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>$LOG</string>
+  <key>StandardErrorPath</key><string>$LOG</string>
+</dict>
+</plist>
+EOF
+  load
+  echo "runner $name ($labels) running as $DOMAIN/$LABEL; logs: $LOG"
+  echo "If the log shows 'No route to host': spaces resolves to a LAN address and macOS needs"
+  echo "System Settings > Privacy & Security > Local Network > spacer turned on (prompted once)."
+}
+
+cmd_status() {
+  local d; d="$(loaded_domain)"
+  if [ -n "$d" ]; then echo "loaded in $d"; launchctl print "$d/$LABEL" | grep -E '^\s+(state|pid|last exit code) =' || true
+  else echo "not loaded"; fi
+  [ -f "$HOME/.config/spaces/runner.json" ] && jq -r '"registered as \(.name) on \(.instance) labels=\(.labels|join(","))"' "$HOME/.config/spaces/runner.json"
+  [ -f "$LOG" ] && tail -3 "$LOG"
+}
+
+cmd_uninstall() {
+  unload
+  rm -f "$PLIST"
+  echo "stopped and removed $LABEL (registration kept in ~/.config/spaces/runner.json; delete the runner in Spaces settings to retire it)"
+}
+
+case "${1:-}" in
+  install) shift; cmd_install "$@" ;;
+  status) cmd_status ;;
+  logs) tail -f "$LOG" ;;
+  uninstall) cmd_uninstall ;;
+  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

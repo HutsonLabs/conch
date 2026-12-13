@@ -1,0 +1,9 @@
+# Paths (repo-relative) exempt from rule R4 (bare vendor/tool mention) only.
+# R1, R2, R3 and R5 apply everywhere without exception. Keep this list short
+# and justify each entry in a comment above it. An entry ending in / covers a directory.
+#
+# Agent configuration has to name the tool it configures.
+.claude/
+CLAUDE.md
+AGENTS.md
+.mcp.json

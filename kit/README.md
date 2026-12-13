@@ -1,0 +1,612 @@
+# devkit
+
+Keeps every repo in `~/code` in line with itself without slowing anyone down. The ideas
+come from Anthropic's Scion/Antique write-up ("Redesigning source control at Anthropic",
+Oct 2026), scaled down to one person and many agents:
+
+| Scion | here |
+|---|---|
+| store the change; derive everything else | each value has one source; pins, copies and built files are derived, built files are gitignored |
+| no global merge lock; test after merge, before deploy | nothing slow gates local work; checks run on main after it lands, in the background |
+| automated bisect and revert | a red main is announced (notification + context on the next prompt) and fixed forward first |
+| cost scales with the change | only checks whose inputs changed since they last passed run |
+| short-lived changes, few refs | worktree per task, owned by a subagent and merged into main by the Stop gate; the main session stays on main |
+
+## Install
+
+    ~/code/devkit/install.sh
+
+macOS and Linux alike. It picks a python3 that is 3.11 or newer (macOS's `/usr/bin/python3`
+isn't), then `kit install` wires every hook into `~/.claude/settings.json` (user level, so every
+repo gets them and none carries a copy), sets kit's status line if you have none, and writes a
+`~/.local/bin/kit` wrapper pinned to that python. It also sends `spaces.hutson.cloud` over SSH
+everywhere: a global git `insteadOf` rewrite, and cargo set to fetch with the system git so git
+dependencies follow it (manifests keep https URLs, so container builds without SSH keys still
+work). It also links `repo-standard`, `spaces-migrate` and `spacer-runner` into `~/.local/bin`,
+keeps the agent rules in `~/.claude/CLAUDE.md`, ignores `.worktrees/` globally, and schedules
+`kit reap`. Rerun it after changing devkit. Needs git 2.38+ (jq only for `spacer-runner`).
+
+On another machine, clone from origin and install:
+
+    git clone ssh://git@spaces.hutson.cloud:2222/HutsonLabs/devkit.git ~/code/devkit && ~/code/devkit/install.sh
+
+Every hook is a `kit hook <name>` subcommand. Hooks live in devkit's `bin/kit` only.
+
+| hook | what it does | cost while you work |
+|---|---|---|
+| WorktreeCreate | `.worktrees/<name>` on `worktree-<name>`, off local or origin main (whichever contains the other); then, in the background, clone gitignored caches from the main checkout and `kit sync` | none |
+| WorktreeRemove | stop processes left running in it, remove it, and its branch once merged; a dirty worktree is kept | < 1 s |
+| Stop | merge gate: a session running in an agent worktree has it landed (`kit merge`, worktree kept); worktrees its subagents still hold block once; then the [reply cap](#replies-scratch-files-and-background-commands); marks the worktree idle | git only, < 1 s; a merge when there's work to land |
+| SubagentStop | a subagent in an agent worktree: uncommitted work blocks once for a commit, then kit lands it in main (`kit merge`) and removes the worktree; a failed merge blocks up to 3 times | a merge when there's work |
+| PostToolUse (edits, Bash) | `kit sync` the edited checkout; if main moved, rebuild main's derived files and start `kit verify` | async, never blocks |
+| SessionStart | a few lines, only those that apply: main is red; other live sessions in the repo, their worktree, branch and changed files ("don't edit these"); machines from `hosts.toml`; secret names from `secrets.toml`; the repo's `[release]`; its trace URL | local files and git, ~100 ms |
+| UserPromptSubmit | red main; other sessions again only if they changed; the same prompt sent to another session in the last 3 min; a one-line hint at the kit command for a release, cleanup, push or device install; marks the worktree's agent working | local files and git |
+| SessionEnd | clears the session's activity marker | one file |
+| PreToolUse (Bash, EnterWorktree, Write, Edit, MultiEdit, NotebookEdit) | the guard: see [Machine hygiene](#machine-hygiene-guard-and-reap) | ~40 ms; `ps` only for a build |
+
+"Merged" means main already has the branch's content, by any of six checks, cheapest first:
+same commit, ancestor, empty three-dot diff, identical trees, a simulated merge that changes
+nothing (plain and squash merges), or the branch's whole diff matching one commit on main by
+patch-id (a squash merge that main has since edited over).
+
+The integration branch comes from one place: a pin for this clone (`kit main BRANCH`), else
+`main =` in the main checkout's `.devkit.toml`, else the `devkit.main` repo config (a cache), else
+`origin/HEAD`, else a local `main` or `master`. The default stays `main`; the pin is for a
+workstation that must land elsewhere, e.g. `kit main dev` where `main` is protected.
+
+### Caches for new worktrees: `.worktreeinclude`
+
+A new worktree gets the main checkout's gitignored entries that `.worktreeinclude` names
+(gitignore syntax, the same file Claude Code desktop reads), e.g. `target/`, `node_modules/`,
+`.env`. Without the file, only `.env`. They are cloned copy-on-write (`cp -c` on APFS,
+`cp --reflink=auto` on btrfs/XFS), so a 10 GB `target/` costs seconds and no disk; elsewhere it
+is a plain copy. mtimes are kept, so builds stay incremental. Existing files are never overwritten.
+
+### Rust dev tools: `bin/rust-tools.sh`
+
+The Rust tool set every machine should have lives in [`bin/rust-tools.sh`](bin/rust-tools.sh)
+and nowhere else, so a lost `~/.cargo` is one command to rebuild:
+
+- rustup components `clippy`, `rustfmt`, `rust-src`, `llvm-tools-preview`
+- targets `wasm32-unknown-unknown`, `wasm32-wasip1`
+- `cargo-binstall` first, then via `cargo binstall -y --locked` (falling back to
+  `cargo install --locked` per tool): `cargo-nextest`, `cargo-deny`, `cargo-hakari`,
+  `cargo-llvm-cov`, and `wasm-bindgen-cli` pinned to 0.2.129
+- `[net] git-fetch-with-cli = true` in `~/.cargo/config.toml` (install.sh calls
+  `rust-tools.sh --cargo-config` for this, so the logic has one copy)
+
+`wasm-bindgen-cli` is pinned because the CLI must be exactly the version of the `wasm-bindgen`
+crate in the project's `Cargo.lock` (qaction-editor's), or it rejects the `.wasm`; bump both
+together. A wrong version counts as missing and is replaced.
+
+    ~/code/devkit/bin/rust-tools.sh                # install what's missing; skips what's there
+    ~/code/devkit/bin/rust-tools.sh --check        # list what's missing, exit 1 if anything is
+    ~/code/devkit/bin/rust-tools.sh --list         # print the set
+    ~/code/devkit/bin/rust-tools.sh --with-rustup  # no rustup yet: install it (minimal profile) first
+
+It honours `CARGO_HOME`/`RUSTUP_HOME` and never edits shell profiles (rustup is installed with
+`--no-modify-path`; it prints a note if `$CARGO_HOME/bin` isn't on `PATH`). install.sh only runs
+`--check` when rustup is present and prints a one-line note if anything is missing; it never
+installs the set, so it stays quick.
+
+## A repo opts in with `.devkit.toml`
+
+```toml
+main = "main"                      # integration branch (default main)
+squash = true                      # kit merge squashes a branch to one commit (false: keep them)
+
+[[value]]                          # one source, many pins (regex group 1 is rewritten)
+name = "version"
+source = { file = "Cargo.toml", pattern = '(?ms)^\[workspace\.package\][^\[]*?^version = "([^"]+)"' }
+pins = [
+  { file = "app/tauri.conf.json", pattern = '"version": "([^"]+)"' },
+  { files = ["scripts/*.sh"], pattern = 'rust:([0-9.]+)-', required = false },
+]
+
+[[copy]]                           # whole file
+from = "design/src/tokens.css"
+to = "web/tokens.css"
+
+[[splice]]                         # region of a file, between markers in another
+from = "design/src/icons.js"
+from_start = "const ICONS = {"
+from_end = "\n};\n"
+to = "web/icons.js"
+to_start = "// ---- begin copy ----\n"
+to_end = "// ---- end copy ----"
+
+[[derive]]                         # regenerate (gitignored) files when inputs change
+name = "site"
+inputs = ["design/src/*"]          # globs; '*' crosses '/'
+outputs = ["design/index.html"]    # rebuilt if missing
+run = "python3 design/build.py"
+check = ""                         # optional: command for `kit sync --check`
+
+[[check]]                          # slow; on main after it lands, in the background
+name = "tests"
+inputs = ["src/*", "Cargo.*"]      # skipped when unchanged since it last passed
+run = "cargo test --workspace"
+
+[[merge]]                          # kit-regen: how a committed generated file is regenerated
+path = "Cargo.lock"                # glob ('*' crosses '/'); a [[derive]]'s outputs count too
+run = "cargo update -w --offline"
+
+[land]                             # kit land (all optional)
+gate = "scripts/gate --affected --fix"   # run before and after the merge; a failure stops it
+enqueue = "cargo xtask campaign enqueue" # gets each machine deferral as one JSON line on stdin
+ledger = "plan/deferred.toml"            # after-engine, agent and human deferrals (default deferred.toml)
+skip_labels = ["deferred:human"]         # kit issues land leaves these out (needs a person)
+```
+
+## Commands
+
+    kit sync            bring this checkout in line (what the hook does)
+    kit sync --check    report drift, exit 1 if any (part of every verify)
+    kit verify          run main's checks now, in the foreground
+    kit status          main's last verify result (state lives in <git-common-dir>/devkit/)
+
+    kit list [--json]   every worktree: changes (+ staged, ! modified, ? untracked), ↑↓ vs main,
+                        state (_ same as main, ⊂ merged, ✗ would conflict), agent working/idle,
+                        owning session, age; the header shows main's last verify
+    kit merge [-m MSG]  land this worktree's branch: commit, squash (backup in
+                        refs/devkit-backup/<branch>), rebase onto local main, fast-forward main,
+                        remove the worktree unless you're in it (--keep, --no-squash, or name a
+                        BRANCH from elsewhere). No checks first: main is verified after it lands.
+                        Unsquashed (--no-squash, or `squash = false` in .devkit.toml), a branch whose
+                        commits are already on a remote, or that has merges, lands as a merge commit:
+                        rebasing would rewrite pushed SHAs and drop the merges. A jj workspace lands
+                        on its land-target bookmark instead (--onto BOOKMARK sets it; see jj below)
+    kit main [BRANCH]   show the integration branch and where it comes from; BRANCH pins it for
+                        this clone (over .devkit.toml), --unset drops the pin
+    kit prune           remove agent worktrees that are merged, clean, idle and a day old
+                        (--min-age 2h, --dry-run)
+    kit copy-ignored    clone .worktreeinclude caches into this worktree (--from DIR)
+    kit reap            free disk now (--disk: space only, --dry-run: show it)
+    kit port [BRANCH]   a stable port for the branch's dev server (10000-19999, same everywhere)
+    kit run -- CMD      run a script or long command so it ends when its work does: own process
+                        group, log in .scratch/runs/, --done/--fail/--ready RE, --idle, --timeout
+    kit statusline      Claude Code's status line: branch, changes, ↑↓ vs main, main's verify
+    kit ci              where a GitHub repo's Actions time goes (gh api, last --runs N): wall time
+                        and queueing per run, median time and runner wait per job, slowest steps, and
+                        findings with the usual fix: duplicate push+PR runs, jobs chained by needs:,
+                        queues, slow free-disk steps, uneven shards, the critical path
+
+### Landing a milestone: the `land-issues` workflow
+
+`claude/workflows/land-issues.js` is a Claude Code saved workflow; `kit install` links it into
+`~/.claude/workflows/` (Claude Code's user-level workflow dir; a repo's `.claude/workflows/` of the
+same name wins), so every repo has `/land-issues`. Pack its args first:
+
+    kit issues land --milestone M05 [--max-land N] [--dry-run] [--json]
+
+It reads `kit spaces issues --milestone M05 --json` (a milestone is its id, title, or title's first
+word), keys each issue by a leading `[KEY]` in its title (else `#N`), and takes dependencies from
+the `#N` references under a body's "Depends on" heading or line. Issues waiting on an open issue
+outside the batch, or on a cycle, are listed as blocked and left out. Issues labelled with any of
+`skip_labels` under `[land]` (default `["deferred:human"]`) need a person, so they are listed as
+skipped, with the label, and left out too. It writes the args
+(`packed` lines `key|number|dep,dep`, `maxLand`, and `extraRules` from `rules` under `[land]` in
+`.devkit.toml`) to `<git-common-dir>/devkit/land-issues/M05.json` and says how to start the run:
+in Claude Code, in the repo, "/land-issues with the args in <that file>". `--dry-run` writes
+nothing and shows the launch waves.
+
+The workflow runs one worktree agent per issue, 4 at a time (slots 0-3, passed as `KIT_SLOT`),
+in dependency order, until `maxLand` have landed. Each agent's prompt is five steps:
+`scripts/context N` (else `kit spaces issue show N`), implement, `scripts/gate --affected --fix`
+until it exits 0, commit, `kit land N --summary … [--deferred F.json]`, plus `extraRules`.
+Everything procedural lives in those scripts. The status comes from `kit land`'s JSON line
+(`landed`, or `landed_partial` exactly when a deferral was filed), not from the agent's judgement.
+An agent that has to stop early commits its WIP and returns `partial` with its branch. The one
+retry resumes from that branch (`git reset --hard BRANCH`); a failure retries once from main
+with the reason. An agent that dies (usage limit, API error) halts the run: no retry and no new
+launches, so it doesn't keep hitting the weekly limit. The result's `resume` map
+(`{key: branch}`) goes back in as `args.resume` on the next run.
+
+### Measuring agents: `kit agents audit`
+
+    kit agents audit [REPO] [--session ID] [--since DATE] [--until DATE] [--json]
+
+Mines `~/.claude/projects/<REPO path, / as ->/**/*.jsonl` (main sessions, sessions started in
+the repo's worktrees, and every subagent transcript under `<session>/subagents/`, workflow agents
+included). It reports agents, agent wall hours, median minutes and tool calls per agent, Bash
+count, hours and errors by category, reruns of each check per agent, guard refusals (error results
+saying "Refusing to run"), merge conflicts and the files involved, polling hours (sleeps, sleep
+loops, Monitor), agents that died on an API error, and the share with no final result. The default
+output is a compact table; `--json` is for comparing runs. Use it to measure a process change before
+and after (`--since`/`--until`). The categories are fixed in `bin/agents.py`; changing them bumps
+`categories_version`, which every report carries.
+
+### Chores
+
+One line each; see `kit --help`:
+
+    kit secret get|set|list|rm|import|run ...  secrets in the OS keychain, never in files or output
+    kit spaces issues|issue|milestone|release-check|latest|runs|api ...  Spaces API, token from kit secret
+                                               (issue verify N [--tick]: run an issue's acceptance commands)
+    kit sign unlock|identity KIND|status|path   Apple code signing for every repo: unlock the shared
+                                               apple-signing keychain (password from kit secret), print an
+                                               identity's SHA-1 (developer-id|distribution|development);
+                                               setup recipe in `kit sign --help`
+    kit issues land --milestone M [--dry-run]  pack a milestone's open issues for /land-issues
+    kit agents audit [REPO] [--json]           where a repo's agents spend their time (transcripts)
+    kit hosts | kit host NAME | kit ssh NAME [CMD]   named machines (~/.config/devkit/hosts.toml)
+    kit release [--dry-run]                    cut a release: run it, wait for Spaces + :latest, deploy devices
+    kit deploy [TARGET...]                     install a build on a device or remote Mac ([[device]])
+    kit brew status|sync [CASK...]             Homebrew casks in hutsonlabs/tap (on Spaces) at each app's live release (below)
+    kit tidy [--land] [--dry-run] [--local]    land/prune worktrees, sync main with origin, drop merged remote branches
+    kit push                                   push the integration branch to origin, from any worktree
+    kit epic start KEY|--new SUMMARY | task SUMMARY | status | ready | stop   the epic flow (below)
+    kit land N --summary TEXT [--deferred F]   close an issue: gate, merge, gate, verify, defer, close (below)
+    kit spaces issue verify N [--tick]         run the `commands` in the issue's ### Acceptance boxes
+
+devkit tests itself with `python3 -m unittest discover -s tests` (stdlib only), on main after it
+lands like any repo (`.devkit.toml`), and on every push on Spaces (`.workflows/ci.yml`): macOS,
+Debian with Python 3.11, and Alpine.
+
+### Homebrew casks: `kit brew`
+
+    kit brew status [CASK...] [--if-tapped]
+    kit brew sync [CASK...] [--expect VERSION] [--wait SECONDS] [--if-tapped] [--dry-run] [--push]
+
+Keeps the casks of the `hutsonlabs/tap` tap (hl-bear, hl-termhut, hl-editor) at each app's live
+release. Its source of record is the Spaces repo HutsonLabs/homebrew-tap
+(`ssh://git@spaces.hutson.cloud:2222/HutsonLabs/homebrew-tap.git`, or `$KIT_BREW_REMOTE`); Spaces
+push-mirrors every commit to github.com/HutsonLabs/homebrew-tap, which is private until it is
+published by making it public. Nothing bypasses Spaces, and there is no standing local checkout:
+each run clones the Spaces repo into a fresh temp dir under the current git repo's `.scratch/` (a
+system temp dir outside a repo), works there, pushes to Spaces' `main` and deletes the clone.
+`$KIT_BREW_TAP` names an existing checkout to use instead (tests, hand work); it is refused when
+dirty, and its pushes also go to the Spaces remote.
+
+The cask file is the source of truth: its `version`, `sha256`, `url "…#{version}…"`, and a
+livecheck block whose `url` is the site's /download and whose `regex(%r{…}i)` (syntax common to Ruby
+and Python) picks the version out of that URL's `Location` header; the redirect is not followed.
+`status` prints each cask's version on Spaces, its live version and current/behind/unreachable, then
+whether the GitHub mirror is public and, when it is, whether its main matches Spaces' main (`git
+ls-remote` of both). It exits 1 if any cask is behind or unreachable or the public mirror lags.
+
+`sync` (every cask in `Casks/` by default) downloads the DMG of each cask whose live version
+differs into a temp dir under the tap's `.scratch/`, verifies it (`xcrun stapler validate`; `spctl
+-a -t open --context context:primary-signature -v` accepts it as source Notarized Developer ID and,
+when it shows an origin, from the team in the tap's `.devkit.toml` `[brew] team = "…"`), rewrites
+only the `version` and `sha256` lines, runs `brew style` on it when brew is installed, commits
+("hl-bear 26.12.431.abcdef0") and pushes to Spaces' `main`. If that push is rejected as
+non-fast-forward (two releases at once) it re-clones and redoes the sync once. `--push` is accepted
+and does nothing (sync always pushes). It refuses off macOS. `--expect V` (one cask) polls until the
+live version is V, for up to `--wait` seconds (default 600: the sites' Workers cache ~5 min), else
+fails. `--dry-run` reports the change and the downloaded sha256 and writes and pushes nothing.
+
+`--if-tapped` means "the tap is published": unless an unauthenticated GET of
+`https://api.github.com/repos/HutsonLabs/homebrew-tap` answers 200 with `"private": false`, kit brew
+warns once ("kit brew: github.com/HutsonLabs/homebrew-tap is not public yet; skipping") and exits 0,
+as it does when that probe fails (the release itself has already succeeded). So an app's release
+step runs `kit brew sync hl-bear --expect "$VERSION" --push --if-tapped`, a no-op until the GitHub
+repo goes public.
+
+## The epic flow: main only by pull request, work on a Jira epic
+
+Repos kit owns (HutsonLabs) take the main flow: work lands on main and `kit push` pushes it. A repo
+whose origin owner is listed in `owners` in `~/.config/devkit/epics.toml` (or whose `.devkit.toml`
+says `flow = "epic"`) takes the epic flow instead:
+
+- The main checkout stays on main. kit never lands on it or pushes it; the guard denies commits on
+  it and pushes to it. `kit tidy` only fast-forwards it from origin.
+- `kit epic start QF-123` (an existing epic; `--new "Summary"` files one) fetches main, makes branch
+  `QF-123` (from origin's if it exists, else from origin/main, opened with an empty
+  `QF-123: start epic: …` commit), its worktree `.worktrees/QF-123`, pushes it, opens a draft PR
+  into main (`gh`), and makes it the clone's integration branch: agent worktrees branch from it,
+  `kit merge` lands on it, `kit push` pushes it and reopens the PR if it is missing.
+- Every commit on the epic starts with the key of a Jira child issue of the epic. `kit epic task
+  "Summary"` files one and prints its key; `kit merge` files one (summary: the commit subject,
+  description: its body) for a commit that names none, and refuses a key that is not the epic's
+  child; `kit push` (and tidy's push) refuse such commits too.
+- `kit epic status` shows the epic, branch, PR and children; `kit epic ready` marks the PR ready
+  for review; `kit epic stop` drops the pin (branch, worktree and PR stay). An epic's branch is
+  deleted by `kit tidy` only once origin's main holds it.
+
+```toml
+# ~/.config/devkit/epics.toml
+owners = ["qflowsystems"]
+[jira]
+site = "https://qflow.atlassian.net"
+email = "you@example.com"     # the account the API token belongs to; the token: `kit secret set jira`
+project = "QF"
+child_type = "Task"           # default
+```
+
+## jj: Jujutsu over git
+
+Repos are moving to jj layered over git: git stays the storage and what remotes see; jj is how
+history changes. It takes the Scion table further: a change keeps its id across rewrites (store
+the change), a rebase always completes and stores conflicts to fix forward (no merge lock, nothing
+half-done), there is no branch per task and no staging (few refs, small steps), and `jj undo`
+reverts any step. Design and landing details: [`docs/jj.md`](docs/jj.md).
+
+    kit jj adopt [PATH...|--all] [--dry-run]   colocate jj (`.jj/` next to `.git/`) in each repo;
+                                               trunk() = the integration branch; idempotent
+    kit jj status                              which repos are adopted, their jj workspaces
+
+- **Workspaces.** In an adopted repo, agent worktrees are jj workspaces (`jj workspace add
+  --colocate`, still at `.worktrees/<name>` and still git worktrees). `kit merge` lands one:
+  rebase onto the integration bookmark, resolve with kit's merge drivers, squash, move the
+  bookmark, bring the main checkout's working copy along and reattach its git HEAD to the branch.
+  Conflicts it can't resolve come back to the agent to fix forward.
+- **Land target.** A workspace lands on another local bookmark when
+  `$(git -C <ws> rev-parse --path-format=absolute --git-dir)/devkit/land-target` names one (one
+  line; missing or empty: the integration branch). `kit merge --onto BOOKMARK [NAME]` lands there
+  and writes the file; a bookmark that doesn't exist is exit 2, never created. main doesn't move
+  (no derive/verify); Stop, tidy, prune, list and the status line measure the workspace against
+  its target. One `kit merge` per workspace at a time (a lock; the second waits up to 60 s, then
+  exits 0 with "nothing to merge" if the first landed it). Details: [`docs/jj.md`](docs/jj.md#land-target-a-workspace-that-lands-on-another-bookmark).
+- **Mixed mode.** Worktrees made before adoption stay git branches (no `.jj` inside) and keep the
+  git rules until they land; landing one still moves main through jj.
+- **Submodules.** Repos with submodules are adopted; gitlinks survive, but a workspace starts with
+  empty submodule directories and a gitlink bump needs git.
+- **Guard.** In a jj checkout `kit hook guard` lets git only read (status, diff, log, show, blame,
+  fetch; commit, add, reset, rebase, stash, switch, branch writes, pull, push, clean are denied
+  with their jj form); denies jj commands that would open an editor or TUI (describe/commit
+  without `-m`, squash without `-m`/`-u`, split without `-m` and paths, `-i`, diffedit, resolve
+  with a merge tool); and leaves to kit moving the integration bookmark, `jj git push`, adding or
+  forgetting workspaces, and `jj op restore`. The main checkout's working copy stays on main.
+- **Agents.** The `jj` skill (`claude/skills/jj`, linked user-wide) has the workflow, conflict
+  steps and a git→jj table; `claude/CLAUDE.md` the rules. `kit install` gives Claude Code sessions
+  a jj config scope (`CLAUDECODE`): no editor, no pager, git-style conflict markers.
+
+## Closing an issue: `kit land`
+
+An agent finishes an issue from its worktree with one command, so every close has the same shape:
+
+    kit land 42 --summary "route BroadcastChannel through the hub" --deferred /tmp/deferred.json
+
+1. `[land].gate` (unless `--no-gate`); a failure stops here, nothing merged.
+2. `kit merge`, retried through rebase conflicts: a conflict in a file with a kit merge driver
+   resolves itself (even if the drivers aren't registered on this machine); a real code conflict
+   stops with exit 1 and the paths listed, the rebase left open. Resolve, `git add`, rerun the
+   same `kit land`: it continues the rebase.
+3. The gate again, on the merged result. Red: the issue stays open; fix forward and rerun.
+4. The issue's runnable acceptance items (`kit spaces issue verify`); passing boxes are ticked, a
+   failing one becomes a `machine` deferral instead of blocking.
+5. The deferrals, then `kit spaces issue close` with `Landed in <sha>: <summary>` and a `Deferred:`
+   list (`Deferred: none` when empty).
+
+stdout's last line is JSON, on failure too (with `error`, and `conflicts` for a conflict):
+
+    {"sha": "…", "closed": true, "deferred_counts": {"machine": 1, "after-engine": 0, "agent": 1, "human": 1}, "landed_partial": true}
+
+`landed_partial` is true if anything was deferred, of any kind. A human must never slow development,
+so no deferral blocks landing or closing and none waits on a person. `--deferred` is a JSON list
+(`-` reads stdin; an untracked file inside the checkout is deleted once read, so it isn't committed):
+
+```json
+[{"kind": "machine", "what": "fuzz ipc for 1h", "command": "cargo fuzz run ipc -- -max_total_time=3600"},
+ {"kind": "after-engine", "what": "benchmark postMessage fan-out"},
+ {"kind": "agent", "what": "test the hub's reconnect path", "command": "cargo test -p hub"},
+ {"kind": "human", "what": "rotate the release signing key"}]
+```
+
+| kind | for | goes to |
+|---|---|---|
+| `machine` | long fuzz/Miri/kani, another OS or kernel, anything a box can run | one JSON line (`kind`, `what`, `command`, `issue`, `key`, `sha`) on `[land].enqueue`'s stdin, e.g. a queue the always-on mini (`kit host mini`) drains; without one, or if it fails, an issue labelled `deferred:machine` |
+| `after-engine` | performance and benchmark work, parked until the engine is complete | `[land].ledger`, committed with the land; no issue |
+| `agent` | repo work an agent can do: tests, refactors, missing features, docs, code fixes | the ledger, plus one open issue per item in the landed issue's milestone, labelled `deferred:agent`, titled `[KEY-fN] what` and shaped Why / What / Acceptance (the `command`, if any, as a runnable box) / `Depends on #N` / plan key `KEY-fN`, so the next `/land-issues` run lands it |
+| `human` | only what needs a person's authority or credentials: signing keys, branch protection, sign-offs | the ledger (`blocking = false`), plus one issue per land labelled `deferred:human` |
+
+Most follow-ups are code, so they are `agent`, never `human`: a person never stands between a
+deferral and the work getting done. N in `KEY-fN` counts the issue's `agent` entries in the ledger,
+so reruns keep the same keys.
+
+The ledger has one `[[KEY]]` entry per item (`what`, `kind`, `blocking`, `issue`, `deferred`,
+`command`), KEY being the issue title's plan key (`M05-027`) or `#N`. Reruns don't duplicate
+entries, and missing labels are created.
+
+## Merge drivers
+
+`kit install` registers two global git merge drivers (`kit merge-driver install` does just that);
+a repo opts a path in with `.gitattributes`:
+
+    CODEOWNERS            merge=kit-union-sorted
+    plan/deferred.toml    merge=kit-union-sorted
+    Cargo.lock            merge=kit-regen
+
+- **`kit-union-sorted`**: both sides' entries, minus those either side deleted, re-sorted. Line
+  files (a leading comment block, then one entry per line) and TOML made of one table or
+  `[[array]]` entry per item, sorted by header then first key; keys added to the same `[table]` on
+  both sides are unioned too. The same entry changed both ways, comments among entries, a
+  sub-table of an array entry, or a file that doesn't parse: a normal conflict.
+- **`kit-regen`**: during a rebase (what `kit merge` does) the branch's side is set aside and the
+  owning command, a `[[merge]]` whose `path` matches or a `[[derive]]` whose `outputs` do, runs
+  once the rebase is done; its output is amended into the commit. Outside a rebase (a plain
+  `git merge`, or `kit merge`'s merge-commit path) it's a normal conflict, with the command named.
+
+`repo-standard audit` flags committed generated files (lockfiles, `[[derive]]` and `[[merge]]`
+outputs) that have no merge driver.
+
+## Machine hygiene: guard and reap
+
+Agents share each machine's disk. Two pieces keep it usable (`bin/hygiene.py`, from what was
+claude-tools' `agent-hygiene`):
+
+- **`kit hook guard`** (PreToolUse, Bash) denies, with a message saying what to do instead: a
+  build/test command (cargo, xcodebuild, swift, bun/npm/pnpm test/build, vitest, playwright, docker
+  build, go, gradle, `check.sh`) below `build_min_free_gb` free (and starts `kit reap --disk`), or
+  while `max_heavy_builds` already run; `git worktree add` outside `<repo>/.worktrees`; a local
+  `git clone` as a second checkout; `git branch -D` of work that is in neither main nor a remote;
+  `git switch`/`checkout` of another branch (or `gh pr checkout`) in the main checkout; in jj
+  repos, git writes and interactive jj ([jj](#jj-jujutsu-over-git)). The main
+  session (hook input without `agent_id`) also may not EnterWorktree or `cd` into a worktree: work
+  that needs one goes to a subagent with `isolation: "worktree"`, which lands it with `kit merge`.
+  With `site_from_main`, also dev servers run from a worktree. Writes outside the repo (its main
+  checkout and `.worktrees/`) are denied too, with a pointer to `.scratch/`: see
+  [below](#replies-scratch-files-and-background-commands). When it denies nothing, it drops a
+  no-op `cd` to the session's own directory from the front of a command (`cd . &&`, `cd ~/…` or
+  `cd "$PWD"` spelling the cwd, then `;`/`&&`), returning `updatedInput` (`bin/rewrite.py`): Claude
+  Code's worktree isolation runs after PreToolUse hooks and refuses those prefixes as "a location
+  computed at runtime". It also wraps a `run_in_background` command in `kit run`. No permission
+  decision comes with either rewrite, so your rules still apply.
+- **`kit reap`**, every 10 minutes (launchd on macOS, cron on Linux, set up by install.sh): runner
+  job dirs idle 30 min, temp trees test runners leak, caches over their cap, Docker's build cache
+  (hourly); and at most hourly, per repo, `kit prune` plus gitignored build dirs (`target`, `build`,
+  `dist`, `.next`, `coverage`, …, never `node_modules`) untouched for `keep_days`, unless a process
+  is using them. Below `low_disk_gb` that drops to 6 hours; below `crit_disk_gb` coverage and
+  cross-target builds and idle worktrees' build dirs go too. `kit reap --dry-run` shows what it
+  would do; the log is `~/.local/state/devkit/reap.log`.
+
+Repos are found under `roots` (depth 3) plus every repo a session has started in. Settings, all
+optional, in `~/.config/devkit/hygiene.toml`:
+
+```toml
+roots = ["~/code"]
+keep_days = 3
+low_disk_gb = 60
+crit_disk_gb = 20
+build_min_free_gb = 40
+max_heavy_builds = 6               # default: a third of the cores, at least 2
+site_from_main = false
+docker = true
+docker_build_cache_gb = 20
+outside_ok = []              # more places outside the repo agents may write
+[cache_caps]                 # dir = GB, emptied once over
+"~/Library/Caches/foo" = 15
+```
+
+Full test suites aren't run nightly or per session: a repo lists them as `[[check]]`, and
+`kit verify` runs them on main after work lands.
+
+## Replies, scratch files and background commands
+
+These three are enforced by hooks, not left to the prompt.
+
+**Long replies go to a file.** When a session's final reply is over 40 lines or 4000 characters,
+the Stop hook saves the whole reply to `<main checkout>/.responses/<time>-<session>.md`. That
+folder ignores itself, and it sits in the main checkout so it outlives worktrees. The first time,
+the hook blocks, and the agent replies again in at most 40 lines: the outcome, what the user must
+act on, and the path. Subagents' reports to their parent are not capped. To change the limits, set
+`max_lines`, `max_chars` or `enabled = false` in `~/.config/devkit/responses.toml`, or use
+`$KIT_RESPONSE_MAX_LINES` / `$KIT_RESPONSE_MAX_CHARS`.
+
+**Files stay in the repo.** The guard denies any write outside the repo: an Edit/Write/NotebookEdit
+path, or in Bash a `>`/`>>`/`&>` redirect, `tee`, `mkdir`/`touch`, the destination of
+`cp`/`mv`/`ln`/`install`/`rsync`, `curl -o`, `wget -O`, or `mktemp` without `-p`. Paths under
+`$TMPDIR` or `$CLAUDE_JOB_DIR` count as outside. A few places are allowed: `/dev`, `~/.claude`,
+`~/.config/devkit`, and whatever `outside_ok` lists. The deny message points to
+`<checkout>/.scratch/`, which the guard creates with a `.gitignore` of `*`. Outside a git repo,
+nothing is restricted.
+
+**Worktrees always land.** When a worktree subagent finishes, SubagentStop lands its branch in the
+integration branch with `kit merge` and removes the worktree. If there are uncommitted changes, it
+first blocks once and asks for a commit with a real message. If the merge conflicts, it blocks (at
+most 3 times) and asks the agent to resolve it. A session that runs in a worktree has it landed at
+each Stop and keeps it, since the session still needs it. `kit prune`/`kit reap` remove it once
+it's idle.
+
+**`kit run`: commands that end when their work does.**
+
+    kit run [--timeout 20m] [--idle 5m] [--done RE] [--fail RE] [--ready RE] [--tail 40] [--log PATH] [--raw] -- CMD
+
+`kit run` gives the command its own process group and sends its output to
+`.scratch/runs/<time>-<name>.log`, never to kit run's own stdout. That way a child left behind
+(a server, a watcher, a test runner's helper) can't hold a background task open after the work is
+done. Output is unbuffered: the command gets `PYTHONUNBUFFERED=1` and, where `stdbuf` exists,
+`stdbuf -oL -eL`, which reaches every process it starts, so `python bench.py | grep -v Warning` logs
+each line as it's printed instead of in 4 KB blocks (`--raw` turns both off). The run ends at the
+first of these:
+
+- the command exits: any leftovers are stopped;
+- `--done RE` matches: the group gets 2 s to exit, then it's stopped, and the exit code is 0;
+- `--fail RE` matches: exit code 1;
+- `--ready RE` matches: the server is left running and its process group is printed;
+- no output for `--idle` and no CPU use, or `--timeout` passes: exit code 124.
+
+When `--idle` passes in silence, kit run checks how much CPU the process group has used since the
+output stopped. If that's more than 2% of the window (at least 1 s), the command is working, not
+hung: kit run prints `no output for 15m but the command used 412s CPU; still waiting` on its own
+stdout (not in the log, so `--done`/`--fail`/`--ready` never match it) and waits another `--idle`.
+`--timeout` is still the hard cap.
+
+At the end it prints the log's tail and `kit run: <reason> · exit N · <duration> · log PATH`. The
+guard rewrites every `run_in_background` Bash call into `kit run -- '<cmd>'`, except kit commands
+and dev servers, so the defaults apply even when an agent forgets.
+
+## Repo standard and CI on Spaces
+
+[`standard/STANDARD.md`](standard/STANDARD.md) is the baseline for every repo; `repo-standard`
+(on PATH after install.sh) checks and scaffolds it:
+
+    repo-standard audit                       # matrix for every repo under ~/code (DEVKIT_ROOTS);
+                                              # gate = scripts/gate, run-index = AGENTS.md command
+                                              # block (Y kept fresh by .devkit.toml, ~ markers only)
+    repo-standard adopt ~/code/myrepo --dry-run
+    repo-standard adopt ~/code/myrepo         # add missing files, never overwrites; doesn't commit
+
+`adopt` detects Rust / bun-npm-pnpm / Swift / Python / shell and writes matching
+`scripts/check.sh` steps, the agent gate `scripts/gate [--affected] [--base REV] [--fix] [--json]`
+(foreground, under 10 minutes, ~20 lines, `target/gate.json` or `.gate.json`, exit code = verdict;
+Rust narrows to changed crates and their reverse deps), an AGENTS.md with the
+`<!-- gen:run:begin -->`/`<!-- gen:run:end -->` command block, a `.devkit.toml` whose `[[check]]` runs it on main, git hooks (fast
+gates only), CI and agent docs from [`standard/templates/`](standard/templates/).
+
+CI runs on [Spaces](https://spaces.hutson.cloud) (`.workflows/`), whose runner runs only `run:`
+steps and `actions/checkout`:
+
+    spacer-runner install --token <org registration token>   # this Mac becomes a `runs-on: macos` runner
+    spaces-migrate --status                                   # forge, remotes and CI dir per repo
+    spaces-migrate ~/code/myrepo --apply --mirror-github --disable-github-actions
+
+`spaces-migrate` needs a Spaces token in `~/.config/devkit/spaces-token` (chmod 600).
+
+## Trace: pin comments on any page
+
+`kit trace` (Bun, `trace/`) is the standard way to leave notes on a page for an agent to act on.
+It serves a repo's pages with the comment client injected, so no repo carries a copy:
+
+    kit trace                                    # serve what [trace] in .devkit.toml names
+    kit trace --root site | --proxy http://127.0.0.1:5173
+    kit trace service install                    # serve the main checkout at login, kept alive
+                                                 # (launchd on macOS, systemd --user on Linux)
+    kit trace status                             # service, URLs, open/claimed/done, watcher alive?
+    kit trace url                                # the URL to share: Tailscale, else LAN, else local
+    kit trace watch                              # an agent: one JSON line per new comment (+ heartbeat)
+    kit trace wait                               # …or block until the next one
+    kit trace comments [--open] [--page P]       # every comment, as JSON
+    kit trace claim ID [--by NAME] | unclaim ID  # one agent per comment; a claim is fresh for 2 h
+    kit trace done ID "what changed"             # pin turns green, the note shows on hover
+    kit trace note ID "question" | reopen ID | rm ID
+
+```toml
+[trace]
+root = ["site", "static"]              # static dirs, searched in order (or proxy = "http://…")
+mounts = { "/assets" = "assets" }      # URL prefix → dir, repo-relative or absolute
+routes = "site/routes.ts"              # optional Bun module: export default (req, ctx) => Response | undefined
+port = 12049
+```
+
+In the browser: C (or the **Comment** pill, a round speech-bubble button at the top centre, faded
+until hovered and amber while on; hover it for the label and the here/open counts), click the
+outlined element (⌥↑ while writing widens to its parent), write, ⌘↵. A comment carries the element (`element`: selector, tag, id, classes,
+text, path, rect) for the agent. Each pin is kept per page
+(path + hash) and per view, at a fraction of the page's root element, so it stays put at any
+size. Pages with frames (devices, zoomed stages) set `window.devkitTrace = { view, root }`; an
+element marked `data-devkit-trace-pill` hosts the pill (just the circle) in the page's own toolbar. Hover a pin to
+read it, mark it done or delete it. Static pages reload themselves when a served file changes.
+Comments live in `comments.json` and every change in `events.jsonl`, under
+`<git-common-dir>/devkit/trace/`, shared by every worktree and never committed.
+
+Tailscale and LAN URLs are listed when `[trace]` binds `host = "0.0.0.0"` (the Tailscale address
+comes from the local `tailscale ip -4`). `kit trace watch` beats `watch.json` next to
+`comments.json` every 30 s; `status` calls a watcher alive while its pid runs and the beat is under
+90 s old. A claimed pin gets a blue ring.
+
+Agents watch with the `trace-comments` skill (`claude/skills/`), which `kit install` links into
+`~/.claude/skills` with the rest of devkit's skills. It carries the defaults: Monitor on
+`kit trace watch`, re-armed; one worktree subagent per comment, up to 4, each `claim`s its pin;
+design first, then the app; TDD, `kit merge`; after landing, `kit trace done` then `kit trace rm`
+(landed comments leave the page; `events.jsonl` keeps the record); questions go back to the user.
+
+Switching a repo over: [`docs/trace-adoption.md`](docs/trace-adoption.md) (a prompt to paste in that repo).
+
+## Rules for agents
+
+[`claude/CLAUDE.md`](claude/CLAUDE.md), which install.sh keeps as a managed block
+(`<!-- devkit:begin -->` … `<!-- devkit:end -->`) in `~/.claude/CLAUDE.md`; text outside the
+markers is yours. install.sh also sets the settings baseline: no tool attribution, and
+`git push --force`/`-f` and `--no-verify` denied.

@@ -1,0 +1,6 @@
+# devkit verifies its own main like any other repo (see README.md).
+
+[[check]]
+name = "tests"
+inputs = ["bin/*", "tests/*", "trace/*", "standard/*", "claude/*", "install.sh"]
+run = "python3 -m unittest discover -s tests"

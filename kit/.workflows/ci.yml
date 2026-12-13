@@ -1,0 +1,56 @@
+# kit's test suite on both platforms devkit runs on. Spaces runs this on every push.
+#
+#   macos          the spacer host runner (the M4 mini). Its /usr/bin/python3 is 3.9, too old for kit,
+#                  so the job uses Homebrew's python3 (the same one install.sh picks there).
+#   linux-debian   python:3.11-bookworm (the oldest Python kit supports; git 2.39, GNU coreutils),
+#                  started with the runner's Docker engine.
+#   linux-alpine   the runner image itself (Alpine: BusyBox cp and ps, musl), so the fallbacks run too.
+#
+# Both Linux jobs use linux-arm64 (the mini's spacer container), which is always up; the amd64 runner
+# isn't. spacer runs only `run:` steps plus checkout. The suite is stdlib unittest, nothing to install
+# beyond python and git. Tests run as an unprivileged user: root sees every process and file.
+name: ci
+on:
+  push:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    runs-on: macos
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: versions
+        run: /opt/homebrew/bin/python3 --version && git --version && uname -a
+      - name: tests
+        run: /opt/homebrew/bin/python3 -m unittest discover -s tests -v
+
+  linux-debian:
+    runs-on: linux-arm64
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: tests
+        run: |
+          docker run --rm -v "$PWD:/src:ro" python:3.11-bookworm sh -euc '
+            useradd -m dev
+            cp -a /src /home/dev/devkit && chown -R dev /home/dev/devkit
+            python3 --version; git --version; uname -a
+            su dev -c "cd /home/dev/devkit && python3 -m unittest discover -s tests -v"'
+
+  linux-alpine:
+    runs-on: linux-arm64
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: tests
+        run: |
+          command -v python3 >/dev/null || apk add --no-cache python3
+          python3 --version; git --version; uname -a
+          id dev >/dev/null 2>&1 || adduser -D dev
+          rm -rf /tmp/devkit-ci && cp -a "$PWD" /tmp/devkit-ci && chown -R dev /tmp/devkit-ci
+          su dev -s /bin/sh -c "cd /tmp/devkit-ci && python3 -m unittest discover -s tests -v"

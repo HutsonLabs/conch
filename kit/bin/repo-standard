@@ -1,0 +1,472 @@
+#!/usr/bin/env python3
+"""Audit repos against the devkit repo standard, and scaffold what's missing.
+
+  repo-standard audit [repo ...]          conformance matrix (default: every repo under the roots)
+  repo-standard adopt <repo> [--dry-run]  add missing standard files; never overwrites anything
+  repo-standard adopt <repo> --only check.sh,dependabot
+  repo-standard adopt <repo> --forge github   CI for GitHub instead of Spaces
+
+The forge is taken from the origin URL (spaces.hutson.cloud -> Spaces, github.com ->
+GitHub); repos with neither get Spaces, the default forge. Spaces CI goes in
+.workflows/check.yml and runs on a spacer host runner (label STANDARD_RUNNER, default
+"macos"), using only `run:` steps; GitHub CI goes in .github/workflows/check.yml.
+
+The standard itself is described in standard/STANDARD.md; the files adopt copies
+live in standard/templates/. adopt does not commit: review `git status` in the repo,
+run scripts/bootstrap.sh and scripts/check.sh, then commit on a branch.
+
+Roots come from DEVKIT_ROOTS (space-separated, default ~/code).
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(os.path.realpath(__file__)).parent.parent
+TEMPLATES = HERE / "standard" / "templates"
+SPACES_HOST = os.environ.get("SPACES_HOST", "spaces.hutson.cloud")
+SPACES_RUNNER = os.environ.get("STANDARD_RUNNER", "macos")
+ROOTS = os.environ.get("DEVKIT_ROOTS", str(Path.home() / "code")).split()
+
+STD_IGNORES = [".env", ".env.local", ".worktrees/x", ".claude/worktrees/x", ".claude/settings.local.json", ".DS_Store"]
+
+
+def git(repo: Path, *args: str, check: bool = False) -> str:
+    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    if check and r.returncode:
+        raise RuntimeError(r.stderr.strip())
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def tracked(repo: Path) -> list[str]:
+    return [p for p in git(repo, "ls-files", "-z").split("\0") if p]
+
+
+def default_branch(repo: Path) -> str:
+    ref = git(repo, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD")
+    if ref:
+        return ref.split("/", 1)[1]
+    for b in ("main", "master", "dev"):
+        if git(repo, "show-ref", "--verify", f"refs/heads/{b}"):
+            return b
+    return git(repo, "branch", "--show-current") or "main"
+
+
+def forge_of(repo: Path) -> str:
+    url = git(repo, "remote", "get-url", "origin")
+    if "github.com" in url:
+        return "github"
+    return "spaces"
+
+
+def find_repos() -> list[Path]:
+    out = []
+    for root in ROOTS:
+        for d in sorted(Path(os.path.expanduser(root)).glob("*/.git")):
+            if d.is_dir():
+                out.append(d.parent)
+    return out
+
+
+# ---------------------------------------------------------------- detection
+
+def package_dirs(repo: Path, files: list[str]) -> list[str]:
+    dirs = [os.path.dirname(f) for f in files
+            if os.path.basename(f) == "package.json" and "node_modules" not in f and f.count("/") <= 2]
+    return sorted(set(dirs), key=lambda d: (d.count("/"), d))
+
+
+def detect(repo: Path) -> dict:
+    files = tracked(repo)
+    names = set(files)
+    js = []
+    for d in package_dirs(repo, files):
+        base = f"{d}/" if d else ""
+        pm = ("bun" if {f"{base}bun.lock", f"{base}bun.lockb"} & names else
+              "pnpm" if f"{base}pnpm-lock.yaml" in names else "npm")
+        try:
+            scripts = json.loads((repo / base / "package.json").read_text()).get("scripts", {})
+        except (OSError, ValueError):
+            scripts = {}
+        js.append({"dir": d, "pm": pm, "scripts": scripts})
+    return {
+        "files": files,
+        "rust": "Cargo.toml" in names,
+        "rust_deny": "deny.toml" in names,
+        "rust_lock": "Cargo.lock" in names,
+        "js": js,
+        "swift": any(f.endswith((".swift", "project.yml", "Package.swift")) for f in files),
+        "swift_pkg": "Package.swift" in names,
+        "swift_format": ".swift-format" in names,
+        "python": "pyproject.toml" in names,
+        "shell": any(f.endswith(".sh") for f in files),
+    }
+
+
+# ---------------------------------------------------------------- audit
+
+LOCKFILES = ("Cargo.lock", "bun.lock", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "uv.lock",
+             "poetry.lock", "Package.resolved", "go.sum", "Gemfile.lock")
+
+
+def generated_files(repo: Path, files: list[str]) -> list[str]:
+    """Tracked files something regenerates: lockfiles, [[derive]] outputs, [[merge]] paths."""
+    import fnmatch
+    try:
+        import tomllib
+        cfg = tomllib.loads((repo / ".devkit.toml").read_text()) if (repo / ".devkit.toml").is_file() else {}
+    except Exception:
+        cfg = {}
+    globs = [g for d in cfg.get("derive", []) for g in ([d["outputs"]] if isinstance(d.get("outputs"), str) else d.get("outputs") or [])]
+    globs += [g for m in cfg.get("merge", []) for g in ([m["path"]] if isinstance(m.get("path"), str) else m.get("path") or [])]
+    return [f for f in files if os.path.basename(f) in LOCKFILES or any(fnmatch.fnmatchcase(f, g) for g in globs)]
+
+
+def without_driver(repo: Path, files: list[str]) -> list[str]:
+    """Generated files with no merge driver in .gitattributes (a conflict there is resolved by hand)."""
+    gen = generated_files(repo, files)
+    if not gen:
+        return []
+    r = subprocess.run(["git", "-C", str(repo), "check-attr", "-z", "merge", "--", *gen], capture_output=True, text=True)
+    f = r.stdout.split("\0")
+    have = {f[i] for i in range(0, len(f) - 2, 3) if f[i + 2] not in ("unspecified", "unset", "set", "")}
+    return [g for g in gen if g not in have]
+
+def audit_repo(repo: Path) -> dict[str, str]:
+    files = tracked(repo)
+    names = set(files)
+    hp = git(repo, "config", "core.hooksPath")
+    forge = forge_of(repo)
+    gh_wf = [f for f in files if f.startswith(".github/workflows/") and f.endswith((".yml", ".yaml"))]
+    sp_wf = [f for f in files if f.startswith(".workflows/") and f.endswith((".yml", ".yaml"))]
+    if forge == "spaces":
+        if sp_wf:
+            ci = "Y"
+        elif gh_wf:
+            bad = sum(len(re.findall(r"uses:\s*(?!actions/checkout|\./)", (repo / f).read_text(errors="ignore"))) for f in gh_wf)
+            ci = f"gh({bad})" if bad else "gh"
+        else:
+            ci = "-"
+    else:
+        ci = "Y" if gh_wf else "-"
+    ignored = subprocess.run(
+        ["git", "-C", str(repo), "-c", "core.excludesFile=/dev/null", "check-ignore", "--no-index", *STD_IGNORES],
+        capture_output=True, text=True).stdout.split()
+    config_like = [f for f in files if re.search(r"(^|/)(\.claude/|\.mcp\.json$|\.githooks/|scripts/hooks/|\.github/)", f)]
+    abs_hits = []
+    for f in config_like:
+        try:
+            if "/Users/" in (repo / f).read_text(errors="ignore"):
+                abs_hits.append(f)
+        except OSError:
+            pass
+    ok = lambda b: "Y" if b else "-"
+    return {
+        "forge": forge,
+        "agents.md": ok("AGENTS.md" in names or "CLAUDE.md" in names),
+        "claude-cfg": ok(".claude/settings.json" in names),
+        "no-local-cfg": ok(".claude/settings.local.json" not in names),
+        "hooks": ("Y" if hp == ".githooks" and any(f.startswith(".githooks/") for f in files)
+                  else "abs" if hp.startswith("/") else "~" if hp or any(f.startswith((".githooks/", "scripts/git-hooks/")) for f in files) else "-"),
+        "check.sh": ok("scripts/check.sh" in names or any(f.startswith("xtask/") for f in files) or any(re.search(r"(^|/)(check|gates)\.sh$", f) for f in files)),
+        "bootstrap": ok(any(re.search(r"(^|/)(bootstrap|setup)\.sh$", f) for f in files)),
+        "attribution": ok(any("attribution" in f for f in files)),
+        "ci": ci,
+        "dependabot": ("n/a" if forge == "spaces" else ok(".github/dependabot.yml" in names or "renovate.json" in names)),
+        "gitignore": f"{len(ignored)}/{len(STD_IGNORES)}",
+        "editorconfig": ok(".editorconfig" in names),
+        "license": ok(any(re.match(r"LICEN[CS]E", os.path.basename(f), re.I) for f in files if "/" not in f)),
+        "pr-tmpl": ok(any("pull_request_template" in f.lower() for f in files)),
+        "no-abs-paths": "Y" if not abs_hits else f"-({len(abs_hits)})",
+        "gate": gate_state(repo, names),
+        "run-index": run_index_state(repo, names),
+        "merge-drivers": ("n/a" if not generated_files(repo, files) else
+                          "Y" if not (nd := without_driver(repo, files)) else f"-({len(nd)})"),
+    }
+
+
+def gate_state(repo: Path, names: set[str]) -> str:
+    """scripts/gate (the agent gate contract in STANDARD.md): Y tracked and executable, ~ not executable."""
+    if "scripts/gate" not in names:
+        return "-"
+    return "Y" if os.access(repo / "scripts" / "gate", os.X_OK) else "~"
+
+
+RUN_BEGIN, RUN_END = "<!-- gen:run:begin -->", "<!-- gen:run:end -->"
+
+
+def run_index_state(repo: Path, names: set[str]) -> str:
+    """AGENTS.md's generated commands block: Y markers present and a [[derive]], [[splice]] or [[check]]
+    in .devkit.toml names AGENTS.md (keeps it fresh), ~ markers only, - no markers."""
+    doc = next((f for f in ("AGENTS.md", "CLAUDE.md") if f in names), None)
+    try:
+        text = (repo / doc).read_text(errors="ignore") if doc else ""
+    except OSError:
+        text = ""
+    if RUN_BEGIN not in text or RUN_END not in text:
+        return "-"
+    try:
+        toml = (repo / ".devkit.toml").read_text(errors="ignore")
+    except OSError:
+        return "~"
+    for table in re.split(r"(?m)^(?=\s*\[)", toml):
+        if re.match(r"\s*\[\[(derive|splice|check)\]\]", table) and doc in table:
+            return "Y"
+    return "~"
+
+
+def cmd_audit(args: list[str]) -> int:
+    repos = [Path(a).expanduser().resolve() for a in args] or find_repos()
+    rows = [(r.name, audit_repo(r)) for r in repos]
+    if not rows:
+        print("no repos found"); return 1
+    cols = list(rows[0][1])
+    w = max(len(n) for n, _ in rows)
+    print(f"{'repo':<{w}}  " + "  ".join(cols))
+    for name, res in rows:
+        print(f"{name:<{w}}  " + "  ".join(f"{res[c]:<{len(c)}}" for c in cols))
+    good = {"Y", "n/a", "spaces", "github", f"{len(STD_IGNORES)}/{len(STD_IGNORES)}"}
+    full = sum(1 for _, r in rows if all(v in good for v in r.values()))
+    print(f"\n{full}/{len(rows)} repos fully conform. Y=present  -=missing  ~=present but inactive  abs=absolute hooksPath")
+    print("gate: scripts/gate (--affected --fix --json contract)  run-index: AGENTS.md gen:run block; ~ = nothing keeps it fresh")
+    print("ci on Spaces: gh(N) = only .github/workflows, with N `uses:` actions the spacer runner can't run")
+    print("merge-drivers: -(N) = N committed generated files (lockfiles, [[derive]]/[[merge]] outputs) with no "
+          "merge=kit-regen (or other driver) in .gitattributes")
+    return 0
+
+
+# ---------------------------------------------------------------- adopt
+
+def check_steps(info: dict) -> list[str]:
+    s = []
+    if info["rust"]:
+        locked = " --locked" if info["rust_lock"] else ""
+        s += ["step fmt       -              cargo fmt --all -- --check",
+              f"step clippy    slow           cargo clippy --workspace --all-targets{locked} -- -D warnings",
+              f"step test      slow           cargo test --workspace{locked}"]
+        if info["rust_deny"]:
+            s.append("step deny      slow           cargo deny check")
+    for p in info["js"]:
+        d, pm, sc = p["dir"], p["pm"], p["scripts"]
+        tag = f"-{d.replace('/', '-')}" if d else ""
+        run = {"bun": ["bun", "run", "--cwd", d or "."], "pnpm": ["pnpm", "-C", d or "."],
+               "npm": ["npm", "--prefix", d or ".", "run"]}[pm]
+        for script, flags in (("typecheck", "-"), ("lint", "-"), ("test", "slow"), ("build", "slow")):
+            if script in sc:
+                s.append(f"step {script + tag:<10} {flags:<14} {' '.join(run)} {script}")
+    if info["swift"] and info["swift_format"]:
+        s.append("step swiftfmt   -              swift format lint --strict --recursive .")
+    if info["swift_pkg"]:
+        s.append("step swifttest  slow           swift test")
+    if info["python"]:
+        s += ["step ruff       -              ruff check .",
+              "step ruff-fmt   -              ruff format --check ."]
+    if info["shell"]:
+        s.append("step shellcheck -              sh -c 'git ls-files -z \"*.sh\" | xargs -0 shellcheck -S warning'")
+    s.append("step attribution slow          python3 scripts/gates/attribution.py files --all")
+    s.append("step secrets    slow           scripts/gates/secrets.sh")
+    return ["  " + x for x in s]
+
+
+def gate_langs(info: dict) -> list[str]:
+    """Languages scripts/gate runs steps for, in its LANGS line."""
+    return [l for l, on in (("rust", info["rust"]), ("js", bool(info["js"])), ("swift", info["swift"]),
+                            ("python", info["python"]), ("shell", info["shell"])) if on]
+
+
+def ci_setup(info: dict) -> tuple[str, str]:
+    runner = "macos-latest" if info["swift"] else "ubuntu-latest"
+    steps = []
+    if info["rust"]:
+        steps.append("      - uses: dtolnay/rust-toolchain@stable\n        with:\n          components: rustfmt, clippy\n")
+        if info["rust_deny"]:
+            steps.append("      - uses: taiki-e/install-action@v2\n        with:\n          tool: cargo-deny\n")
+    pms = {p["pm"] for p in info["js"]}
+    if "bun" in pms:
+        steps.append("      - uses: oven-sh/setup-bun@v2\n")
+    if pms & {"npm", "pnpm"}:
+        steps.append("      - uses: actions/setup-node@v4\n        with:\n          node-version: lts/*\n")
+    if "pnpm" in pms:
+        steps.append("      - uses: pnpm/action-setup@v4\n")
+    for p in info["js"]:
+        d = p["dir"] or "."
+        cmd = {"bun": "bun install --frozen-lockfile", "pnpm": "pnpm install --frozen-lockfile", "npm": "npm ci"}[p["pm"]]
+        steps.append(f"      - run: {cmd}\n        working-directory: {d}\n")
+    if info["python"]:
+        steps.append("      - uses: astral-sh/setup-uv@v6\n      - run: uv tool install ruff\n")
+    steps.append("      - uses: taiki-e/install-action@v2\n        with:\n          tool: gitleaks\n")
+    return runner, "".join(steps)
+
+
+def spaces_setup(info: dict) -> str:
+    steps = []
+    for p in info["js"]:
+        d = p["dir"] or "."
+        cmd = {"bun": "bun install --frozen-lockfile", "pnpm": "pnpm install --frozen-lockfile", "npm": "npm ci"}[p["pm"]]
+        steps.append(f"      - run: {cmd}\n        working-directory: {d}\n")
+    return "".join(steps)
+
+
+def dependabot(info: dict) -> str:
+    eco = [("github-actions", "/")]
+    if info["rust"]:
+        eco.append(("cargo", "/"))
+    for p in info["js"]:
+        eco.append(("bun" if p["pm"] == "bun" else "npm", "/" + p["dir"]))
+    if info["python"]:
+        eco.append(("pip", "/"))
+    out = ["version: 2", "updates:"]
+    for e, d in eco:
+        out += [f"  - package-ecosystem: {e}", f"    directory: \"{d}\"",
+                "    schedule:", "      interval: weekly", "    open-pull-requests-limit: 5"]
+    return "\n".join(out) + "\n"
+
+
+SECRETS_SH = """#!/bin/sh
+# Secret scan over the full history. Required in CI; locally it warns if gitleaks
+# isn't installed (brew install gitleaks) rather than blocking the push.
+if ! command -v gitleaks >/dev/null 2>&1; then
+  if [ -n "${CI:-}" ]; then echo "gitleaks not installed" >&2; exit 1; fi
+  echo "secrets: gitleaks not installed locally; skipped (CI still runs it)" >&2
+  exit 0
+fi
+exec gitleaks git --no-banner --redact .
+"""
+
+
+FORGE_OVERRIDE = ""
+
+
+def cmd_adopt(args: list[str]) -> int:
+    dry, only, pos = False, None, []
+    it = iter(args)
+    for a in it:
+        if a == "--dry-run":
+            dry = True
+        elif a == "--only":
+            only = set(next(it, "").split(","))
+        elif a == "--forge":
+            global FORGE_OVERRIDE
+            FORGE_OVERRIDE = next(it, "")
+        else:
+            pos.append(a)
+    if not pos:
+        print(__doc__); return 2
+    repo = Path(pos[0]).expanduser().resolve()
+    if not (repo / ".git").exists():
+        print(f"{repo} is not a git repo", file=sys.stderr); return 2
+    info = detect(repo)
+    branch = default_branch(repo)
+    forge = FORGE_OVERRIDE or forge_of(repo)
+    if forge == "spaces":
+        runner, setup = SPACES_RUNNER, spaces_setup(info)
+    else:
+        runner, setup = ci_setup(info)
+    subst = {"@REPO@": repo.name, "@DEFAULT_BRANCH@": branch, "@RUNNER@": runner, "@SETUP@": setup,
+             "LANGS = None  # @LANGS@": f"LANGS = {gate_langs(info)!r}  #",
+             "  true # @STEPS@ (repo-standard adopt replaces this line with detected steps)\n":
+                 "\n".join(check_steps(info)) + "\n"}
+    actions: list[str] = []
+
+    def want(key: str) -> bool:
+        return only is None or key in only
+
+    def put(rel: str, content: str, mode: int = 0o644, key: str | None = None) -> None:
+        if not want(key or rel):
+            return
+        dest = repo / rel
+        if dest.exists() or dest.is_symlink():
+            actions.append(f"  keep    {rel} (exists)")
+            return
+        for k, v in subst.items():
+            content = content.replace(k, v)
+        actions.append(f"  add     {rel}")
+        if not dry:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(content)
+            dest.chmod(mode)
+
+    tpl = lambda rel: (TEMPLATES / rel).read_text()
+    has_agents = (repo / "AGENTS.md").exists() or (repo / "CLAUDE.md").exists()
+    if not has_agents:
+        put("AGENTS.md", tpl("AGENTS.md"), key="agents")
+        put("CLAUDE.md", tpl("CLAUDE.md"), key="agents")
+    else:
+        actions.append("  keep    AGENTS.md/CLAUDE.md (exists; compare with standard/templates/AGENTS.md)")
+    put(".claude/settings.json", tpl(".claude/settings.json"), key="claude")
+    put(".editorconfig", tpl(".editorconfig"), key="editorconfig")
+    for h in ("pre-commit", "commit-msg", "pre-push"):
+        put(f".githooks/{h}", tpl(f".githooks/{h}"), 0o755, key="hooks")
+    put("scripts/check.sh", tpl("scripts/check.sh"), 0o755, key="check.sh")
+    put("scripts/gate", tpl("scripts/gate"), 0o755, key="gate")
+    put(".devkit.toml", tpl(".devkit.toml"), key="devkit")
+    put("scripts/bootstrap.sh", tpl("scripts/bootstrap.sh"), 0o755, key="bootstrap")
+    put("scripts/gates/attribution.py", tpl("scripts/gates/attribution.py"), 0o755, key="attribution")
+    put("scripts/gates/attribution-allow.txt", tpl("scripts/gates/attribution-allow.txt"), key="attribution")
+    put("scripts/gates/secrets.sh", SECRETS_SH, 0o755, key="secrets")
+    if forge == "spaces":
+        if any(f.startswith(".workflows/") for f in info["files"]) and want("ci"):
+            actions.append("  keep    .workflows (Spaces CI exists; make sure it runs scripts/check.sh)")
+        else:
+            put(".workflows/check.yml", tpl(".workflows/check.yml"), key="ci")
+            if any(f.startswith(".github/workflows/") for f in info["files"]) and want("ci"):
+                actions.append("  NOTE    .github/workflows is now ignored by Spaces; port anything still needed to run: steps in .workflows/")
+    else:
+        if any(f.startswith(".github/workflows/") for f in info["files"]) and want("ci"):
+            actions.append("  keep    .github/workflows (CI exists; make sure it runs scripts/check.sh)")
+        else:
+            put(".github/workflows/check.yml", tpl(".github/workflows/check.yml"), key="ci")
+        put(".github/dependabot.yml", dependabot(info), key="dependabot")
+    put(".github/pull_request_template.md", tpl(".github/pull_request_template.md"), key="pr-tmpl")
+
+    if want("gitignore"):
+        gi = repo / ".gitignore"
+        cur = gi.read_text() if gi.exists() else ""
+        lines = set(cur.splitlines())
+        block = [l for l in tpl(".gitignore.standard").splitlines() if l and (l.startswith("#") or l not in lines)]
+        if [l for l in block if not l.startswith("#")]:
+            actions.append(f"  append  .gitignore: {', '.join(l for l in block if not l.startswith('#'))}")
+            if not dry:
+                gi.write_text(cur.rstrip("\n") + ("\n\n" if cur.strip() else "") + "\n".join(block) + "\n")
+
+    if want("hooks"):
+        hp = git(repo, "config", "core.hooksPath")
+        if hp in ("", ".githooks"):
+            if hp == "":
+                actions.append("  config  core.hooksPath=.githooks")
+                if not dry:
+                    git(repo, "config", "core.hooksPath", ".githooks")
+        else:
+            actions.append(f"  WARN    core.hooksPath is {hp!r}; left alone (standard is relative .githooks)")
+
+    tracked_local = ".claude/settings.local.json" in info["files"]
+    if tracked_local:
+        actions.append("  WARN    .claude/settings.local.json is tracked; run: git rm --cached .claude/settings.local.json")
+    if not (repo / "LICENSE").exists() and not any(re.match(r"LICEN[CS]E", f, re.I) for f in os.listdir(repo)):
+        actions.append("  TODO    no LICENSE (pick one deliberately; not scaffolded)")
+
+    print(f"{repo} ({'dry run' if dry else 'applied'}; forge {forge}, default branch {branch}, CI runner {runner})")
+    print("\n".join(actions))
+    if not dry:
+        print("\nnext: review `git status`, edit AGENTS.md, run scripts/bootstrap.sh && scripts/check.sh, commit on a branch")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__); return 0
+    if argv[0] == "audit":
+        return cmd_audit(argv[1:])
+    if argv[0] == "adopt":
+        return cmd_adopt(argv[1:])
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

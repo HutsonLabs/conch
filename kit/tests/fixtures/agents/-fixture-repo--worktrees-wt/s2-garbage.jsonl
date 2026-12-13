@@ -1,0 +1,5 @@
+{"type": "user", "timestamp": "2026-11-20T10:50:00Z", "message": {"role": "user", "content": "hi"}}
+{"type": "assistant", "timestamp": "2026-11-20T10:50:10Z", "message": {"role": "assistant", "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "toolu_s2.jsonl_1", "name": "Bash", "input": {"command": "sleep 120"}}]}}
+{"type": "user", "timestamp": "2026-11-20T10:52:10Z", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_s2.jsonl_1", "content": "", "is_error": false}]}}
+{"type": "assistant", "timestamp": "2026-11-20T10:53:20Z", "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "done"}]}}
+not json

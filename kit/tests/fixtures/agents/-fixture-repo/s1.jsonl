@@ -1,0 +1,8 @@
+{"type": "user", "timestamp": "2026-11-20T10:00:00Z", "message": {"role": "user", "content": "land M01"}}
+{"type": "assistant", "timestamp": "2026-11-20T10:01:00Z", "message": {"role": "assistant", "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "toolu_s1.jsonl_1", "name": "Bash", "input": {"command": "while ! test -f done; do sleep 30; done"}}]}}
+{"type": "user", "timestamp": "2026-11-20T10:11:00Z", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_s1.jsonl_1", "content": "", "is_error": false}]}}
+{"type": "assistant", "timestamp": "2026-11-20T10:11:40Z", "message": {"role": "assistant", "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "toolu_s1.jsonl_2", "name": "Bash", "input": {"command": "cat README.md"}}]}}
+{"type": "user", "timestamp": "2026-11-20T10:11:41Z", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_s1.jsonl_2", "content": "hi", "is_error": false}]}}
+{"type": "assistant", "timestamp": "2026-11-20T10:13:20Z", "message": {"role": "assistant", "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "toolu_s1.jsonl_3", "name": "Monitor", "input": {"command": "kit trace watch"}}]}}
+{"type": "user", "timestamp": "2026-11-20T10:23:20Z", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_s1.jsonl_3", "content": "event", "is_error": false}]}}
+{"type": "assistant", "timestamp": "2026-11-20T10:25:00Z", "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "ok"}]}}

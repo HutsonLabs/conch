@@ -1,0 +1,7 @@
+#!/bin/sh
+# Fast gates on every commit: staged files are scanned for attribution and
+# invisible watermarks, then the quick checks run. The full check runs on main after it lands.
+set -e
+root="$(git rev-parse --show-toplevel)"
+python3 "$root/scripts/gates/attribution.py" files --staged
+exec "$root/scripts/check.sh" --fast

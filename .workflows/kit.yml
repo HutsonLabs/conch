@@ -1,0 +1,35 @@
+# kit's test suite (kit/, the opt-in kit feature that devkit retired into) on
+# the spacer host runner (label macos, the M4 mini), on pushes to main and pull
+# requests that touch kit/ or this file: stdlib unittest, nothing to install
+# beyond python and git.
+#
+# Homebrew's python3, because the host's /usr/bin/python3 is 3.9, too old for
+# kit (the same one kit/install.sh picks there).
+name: kit
+on:
+  pull_request:
+    paths:
+      - 'kit/**'
+      - '.workflows/kit.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'kit/**'
+      - '.workflows/kit.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: kit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kit:
+    runs-on: macos
+    timeout-minutes: 10
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+      - name: versions
+        run: /opt/homebrew/bin/python3 --version && git --version
+      - name: tests
+        run: /opt/homebrew/bin/python3 -m unittest discover -s kit/tests

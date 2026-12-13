@@ -1,0 +1,23 @@
+# Named machines for `kit hosts`, `kit host NAME`, `kit ssh NAME [CMD]` and [[device]] host = "NAME".
+# Lives at ~/.config/devkit/hosts.toml ($XDG_CONFIG_HOME/devkit/hosts.toml), never in a repo.
+# addrs are tried in order: the first that accepts a TCP connection on port 22 (1.5 s) wins.
+# NAME may also be any alias. A host whose name, alias or address is this machine's ("local"
+# included) is local: kit deploy copies there without ssh.
+
+[host.workstation]
+user = "me"
+addrs = ["100.64.0.10", "workstation.local"]
+note = "this machine"
+aliases = ["local"]
+
+[host.m1pro64]
+user = "me"
+addrs = ["100.64.0.11", "laptop.local"]   # tailnet first, then the LAN name
+note = "Bear Beta test Mac; apps go to /Applications"
+aliases = ["laptop"]
+
+[host.nas]
+user = "homelab"
+addrs = ["100.64.0.12", "10.1.2.21"]
+note = "docker host"
+# port = 2222                             # optional: an ssh port other than 22

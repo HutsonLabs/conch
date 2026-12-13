@@ -1,0 +1,13 @@
+# --- standard (devkit) ---
+.DS_Store
+.env
+.env.*
+!.env.example
+.worktrees/
+.claude/worktrees/
+.claude/settings.local.json
+*.log
+.gate.json
+.gate/
+.scratch/
+.responses/
