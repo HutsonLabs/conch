@@ -428,6 +428,35 @@ pub fn manifest_main(toml: &str) -> Option<String> {
     None
 }
 
+/// Where [`integration_source`] found the integration branch (kit main's
+/// words for each, `kit main` prints them).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntegrationSource {
+    /// git config `devkit.mainPinned` (`kit main BRANCH`).
+    Pinned,
+    /// `main =` in the main checkout's `.devkit.toml`.
+    Manifest,
+    /// git config `devkit.main`, naming a branch that exists.
+    Cached,
+    /// `origin/HEAD`, else a local `main`, then `master`.
+    Detected,
+    /// Nothing found: "main".
+    Default,
+}
+
+impl IntegrationSource {
+    /// kit main's words for the source.
+    pub fn describe(self) -> &'static str {
+        match self {
+            IntegrationSource::Pinned => "pinned for this clone (kit main)",
+            IntegrationSource::Manifest => ".devkit.toml",
+            IntegrationSource::Cached => "devkit.main (cached)",
+            IntegrationSource::Detected => "detected",
+            IntegrationSource::Default => "default",
+        }
+    }
+}
+
 /// The branch work lands on, found the way kit finds it (`kit main`): a pin
 /// for this clone (git config `devkit.mainPinned`), else `main =` in the
 /// main checkout's `.devkit.toml`, else git config `devkit.main` when that
@@ -435,6 +464,12 @@ pub fn manifest_main(toml: &str) -> Option<String> {
 /// else "main". Read-only: unlike kit, nothing is cached. (kit's epic flow,
 /// where the active epic is the target, isn't followed.)
 pub fn integration_branch(repo: &Path) -> String {
+    integration_source(repo, false).0
+}
+
+/// [`integration_branch`] and where it came from. `cache`: write a detected
+/// branch to git config `devkit.main`, as kit does.
+pub fn integration_source(repo: &Path, cache: bool) -> (String, IntegrationSource) {
     let config = |key: &str| {
         crate::git::run(repo, &["config", "--get", key])
             .ok()
@@ -443,32 +478,34 @@ pub fn integration_branch(repo: &Path) -> String {
             .filter(|v| !v.is_empty())
     };
     let branch_exists = |name: &str| {
-        crate::git::run(repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{name}")])
+        crate::git::run(repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{name}^{{commit}}")])
             .is_ok_and(|o| o.success)
     };
     if let Some(pinned) = config("devkit.mainPinned") {
-        return pinned;
+        return (pinned, IntegrationSource::Pinned);
     }
     let root = main_checkout(repo).unwrap_or_else(|| repo.to_path_buf());
     if let Some(m) = std::fs::read_to_string(root.join(".devkit.toml")).ok().as_deref().and_then(manifest_main) {
-        return m;
+        return (m, IntegrationSource::Manifest);
     }
     if let Some(cached) = config("devkit.main").filter(|b| branch_exists(b)) {
-        return cached;
+        return (cached, IntegrationSource::Cached);
     }
     let head = crate::git::run(repo, &["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"])
         .ok()
         .filter(|o| o.success)
         .and_then(|o| o.stdout.trim().strip_prefix("origin/").map(str::to_string))
         .filter(|b| !b.is_empty());
-    if let Some(b) = head {
-        return b;
+    let found = head.or_else(|| ["main", "master"].into_iter().find(|b| branch_exists(b)).map(str::to_string));
+    match found {
+        Some(b) => {
+            if cache {
+                let _ = crate::git::run(repo, &["config", "devkit.main", &b]);
+            }
+            (b, IntegrationSource::Detected)
+        }
+        None => ("main".to_string(), IntegrationSource::Default),
     }
-    ["main", "master"]
-        .into_iter()
-        .find(|b| branch_exists(b))
-        .unwrap_or("main")
-        .to_string()
 }
 
 /// Scratch dirs and real jj repos for this crate's tests.

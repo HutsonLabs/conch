@@ -50,6 +50,7 @@ macro_rules! group {
 }
 pub(crate) use group;
 
+pub mod core;
 pub mod help;
 pub mod hooks;
 pub mod install;

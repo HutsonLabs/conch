@@ -32,15 +32,15 @@ A new command adds its module file and one line in its group's `mod.rs` (`name =
 | `kit copy-ignored` | kit:main, copy_ignored | sync/copy_ignored.rs | unported | test_copy_ignored |
 | `kit port` | kit:port | sync/port.rs | unported | test_port_statusline |
 | `kit run` | run.py:main | sync/run.rs | unported | test_run (bin/run.py directly), test_secret, test_ship |
-| `kit merge` | kit:main (arg parsing), merge | ws/merge.rs | unported | test_merge, test_jj, test_land, test_epic |
-| `kit land` | land.py:land | ws/land.rs | unported | test_land, test_issues |
-| `kit tidy`, `kit push` | tidy.py:main (Tidy.run, push) | ws/tidy.rs | unported | test_tidy, test_epic, test_jj, test_ship |
-| `kit list` | kit:listing, print_listing | ws/list.rs | unported | test_list, test_jj |
-| `kit prune` | kit:main (arg parsing), prune | ws/prune.rs | unported | test_prune, test_jj |
-| `kit status` | kit:status_main | ws/status.rs | unported | test_status |
-| `kit jj` | jjvcs.py:main | ws/jj.rs | unported | test_jj |
-| `kit main` | kit:pin_main | ws/main.rs | unported | test_integration_branch, test_epic |
-| `kit setup-worktree` | kit:setup_worktree | ws/setup_worktree.rs | unported | (via hook worktree-create: test_hooks, test_copy_ignored) |
+| `kit merge` | kit:main (arg parsing), merge, merge_jj, resolve_jj | ws/merge.rs | ported (epic flow: Python) | test_merge, test_jj, test_land, test_epic |
+| `kit land` | land.py:land, land_steps | ws/land.rs | ported (epic flow, argparse errors/help: Python) | test_land, test_issues |
+| `kit tidy`, `kit push` | tidy.py:main (Tidy.run, push) | ws/tidy.rs | ported (epic flow, argparse errors/help: Python) | test_tidy, test_epic, test_jj, test_ship |
+| `kit list` | kit:listing, print_listing | ws/list.rs | ported | test_list, test_jj |
+| `kit prune` | kit:main (arg parsing), prune | ws/prune.rs | ported | test_prune, test_jj |
+| `kit status` | kit:status_main | ws/status.rs | ported (`--all`: Python, needs hygiene.py's repo list) | test_status |
+| `kit jj` | jjvcs.py:main | ws/jj.rs | ported | test_jj |
+| `kit main` | kit:pin_main | ws/main.rs | ported | test_integration_branch, test_epic |
+| `kit setup-worktree` | kit:setup_worktree | ws/setup_worktree.rs | ported | (via hook worktree-create: test_hooks, test_copy_ignored) |
 | `kit install` | kit:main (profile parsing), install | install/install.rs | unported | test_install, test_portability |
 | `kit uninstall` | kit:main (profile parsing), uninstall | install/uninstall.rs | unported | test_install |
 | `kit reap` | hygiene.py:reap_main | install/reap.rs | unported | test_hygiene, test_reap |
@@ -61,6 +61,38 @@ A new command adds its module file and one line in its group's `mod.rs` (`name =
 | `kit trace` | kit:main (execs `bun kit/trace/server.ts`) | ops/trace.rs | unported | test_trace, test_status |
 | (separate executable) `repo-standard` | bin/repo-standard | ops/repo_standard.rs | unported | test_standard, test_land |
 | (separate executable) `spaces-migrate` | bin/spaces-migrate | ops/spaces_migrate.rs | unported | test_portability |
+
+## The shared core (`src/core/`)
+
+What every command module builds on; each file names the Python it ports. Use it rather than
+re-running git or re-reading files your own way, and add to it what more than one module needs.
+
+| module | what | Python |
+|---|---|---|
+| `config` | `.devkit.toml` as typed structs (`Manifest`: main, squash, flow, `[[value]]`, `[[copy]]`, `[[splice]]`, `[[derive]]`, `[[check]]`, `[[merge]]`, `[land]`, `[release]`, `[trace]`, `[[device]]`; unknown keys ignored, `raw` keeps the table), `load`, `load_or_default`, `match_globs`, `fnmatch` | `load`, `match` |
+| `repo` | `toplevel`, `root_of`, `git_dir`, `common_dir`, `state_dir(top, common)`, `common_state`, `rev`, `is_dirty`, `current_branch`, `is_agent_worktree`, `WORKTREE_DIRS`, `resolve` (Path.resolve), `py_str` (str(Path)) | same names |
+| `integration` | `integration`, `integration_source` (hut_core::vcs::integration_source's order, cached; kit's epic flow first), `flow`, `is_epic_flow`, `home_branch`, `active_epic`, `origin_owner`, `is_epic_key` | same names |
+| `worktree` | `Worktree`, `worktrees`, `git_worktrees`, `integrated` (the six checks), `ahead_count`, `owner`, `owner_of`, `land_target`, `land_target_file`, `ws_target`, `jj_pending`, `jj_unlanded`, `remove_worktree`, `remove_workspace`, `drop_empty_parents`, `worktree_age`, `parse_age` | same names |
+| `state` | activity markers (`activity`, `marker`, `set_activity`, `clear_activity`, `Activity::is_working`, `STALE_WORKING`), `session_file`, `user_config`, `user_state`, `config_home`, `home`, `now` | same names |
+| `run` | `git`, `git_ok`, `git_check` (check=True), `run_git`, `run_git_env`, `git_cmd`, `shell`, `Cmd` (env, stdin, timeout, detached), `Out`, `last_line` | `git`, `run_git` |
+| `jj` | `binary` (`$KIT_JJ`), `run`, `out`, `sym`, `workspaces`, `workspace_name`, `changes`, `pending`, `conflicts`, `commit_of`, `bookmark_exists`, `tool_config`, `advance`, `Tools` (kit's runners for hut_core::land) | bin/jjvcs.py |
+| `drivers` | kit-union-sorted (`union_sorted`), kit-regen (`regen_command`, `record_regen`, `finish_regen`, `finish_regen_jj`), `attr_driver`, `unmerged`, `resolve_open`, `rebasing` | land.py's driver half |
+| `notify` | `notify_cmd`, `notify` (nothing under `KIT_NO_NOTIFY`) | same names |
+| `procs` | `process_table`, `own_line`, `processes_in`, `reap` | same names |
+| `kit` | kit running itself: `exe`, `spawn` (detached), `run_quiet`, `spawn_verify`, `main_moved`, `after_main_moved` (`kit sync --derive-only`, then `kit verify`) | `spawn`, `spawn_verify`, `after_main_moved` |
+| `pyjson` | JSON byte for byte as `json.dumps` writes it (`dumps`, `dumps_with(indent, sort_keys)`, `string` ensure_ascii, `string_unicode`), ordered `loads`, `repr`, `Py` + `pyobj!` | `json`, `repr` |
+
+`core::pyrepr` is Python's `repr()` of a str. Native jj landing is one implementation:
+`hut_core::land::land_stack` (with `Tools` for the runners and `StackHooks` for kit's merge
+drivers, kit-regen and notes) runs both `kit merge` on a jj workspace and term.hut's
+`land_native`; `hut_core::land::advance_with` moves the bookmark for both, and
+`hut_core::land::lock_landing` is the land lock. Only the conflict report differs: kit lists every
+conflicted change, as its Python did; term.hut leaves out empty ones.
+
+What still runs in Python from a ported command: `kit sync`/`kit verify` (after main moves, run as
+`kit sync --derive-only` and `kit verify` through this binary, so they switch over when sync/ is
+ported), `kit merge-driver` (jj's merge tools and git's drivers name this binary), and Spaces calls
+from `kit land` (`kit spaces api`, ops/spaces.rs's).
 
 ## Hooks (`kit hook <name>`, JSON on stdin)
 

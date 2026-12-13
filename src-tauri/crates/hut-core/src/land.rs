@@ -35,6 +35,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::git::Output;
 use crate::jj::quote;
 use crate::vcs;
 use crate::CoreError;
@@ -456,8 +457,8 @@ fn run_code(program: &Path, dir: &Path, args: &[String], limit: Duration) -> Res
     Ok((status.code(), stdout, stderr))
 }
 
-/// An exclusive flock, released when dropped.
-struct Lock(#[allow(dead_code)] File);
+/// An exclusive flock on a workspace's `land.lock`, released when dropped.
+pub struct Lock(#[allow(dead_code)] File);
 
 /// Try `LOCK_EX|LOCK_NB` on `f`.
 fn try_flock(f: &File) -> bool {
@@ -477,14 +478,27 @@ fn open_lock(ws: &Path) -> Result<File, CoreError> {
 /// The lock, waiting up to `wait` (retrying every [`LOCK_POLL`]). None when
 /// it stayed held.
 fn acquire(ws: &Path, wait: Duration) -> Result<Option<Lock>, CoreError> {
+    lock_landing(ws, wait, &mut || {})
+}
+
+/// One lander per workspace: the exclusive lock on `<ws's git dir>/devkit/
+/// land.lock`, waiting up to `wait` and calling `waiting` once when it has
+/// to wait. None when it stayed held; an error when the workspace has no git
+/// dir (it's gone).
+pub fn lock_landing(ws: &Path, wait: Duration, waiting: &mut dyn FnMut()) -> Result<Option<Lock>, CoreError> {
     let f = open_lock(ws)?;
     let deadline = Instant::now() + wait;
+    let mut said = false;
     loop {
         if try_flock(&f) {
             return Ok(Some(Lock(f)));
         }
         if Instant::now() >= deadline {
             return Ok(None);
+        }
+        if !said {
+            waiting();
+            said = true;
         }
         std::thread::sleep(LOCK_POLL);
     }
@@ -541,52 +555,196 @@ pub fn land_native(ws: &Workspace, target: &str, squash: Option<bool>) -> Result
 
 fn land_locked(ws: &Workspace, target: &str, squash: bool) -> Result<LandReport, CoreError> {
     let report = |o| LandReport::new(ws, target, Via::Native, o);
-    let t = quote(target);
-    let w = &ws.root;
-    jj(w, &["status"])?; // snapshot the working copy
-    if pending(w, target, "@").is_empty() {
-        return Ok(report(Outcome::Nothing));
-    }
-    let at = changes(w, "@").into_iter().next();
-    if let Some(at) = at.filter(|c| !c.empty) {
-        // Land the working copy too, then sit on an empty @ (as after `jj commit`).
-        if at.subject.is_empty() {
-            jj(w, &["describe", "-r", "@", "-m", &format!("{}: uncommitted work", ws.name)])?;
+    let opts = StackOptions { message: None, squash };
+    match land_stack(&Native, &ws.root, &ws.name, target, &opts, &mut NoHooks).map_err(CoreError::Git)? {
+        Stacked::Nothing | Stacked::AlreadyIn => Ok(report(Outcome::Nothing)),
+        Stacked::Conflict(left) => {
+            let mut r = report(Outcome::Conflict);
+            r.changes = left;
+            Ok(r)
         }
-        jj(w, &["new"])?;
-    }
-    for c in pending(w, target, "@-") {
-        if c.subject.is_empty() {
-            jj(w, &["describe", "-r", &c.change, "-m", &format!("{}: work", ws.name)])?;
+        Stacked::Landed(new) => {
+            let mut r = report(Outcome::Landed);
+            r.commit = Some(new);
+            Ok(r)
         }
     }
-    if commit_of(w, &format!("{t} & ::@-")).is_none() {
-        jj(w, &["rebase", "-s", &format!("roots({t}..@)"), "-o", &t, "--skip-emptied"])?;
+}
+
+// --- the land itself: kit merge's jj path and land_native ----------------------------
+//
+// One implementation of the steps, so kit (`kit merge` on a jj workspace, the
+// Rust kit in crates/hut-kit) and term.hut's native land can't drift apart.
+// What differs is only how jj and git are run ([`Tools`]: hut-core's runners
+// with the login shell's PATH and timeouts, or kit's) and what kit adds
+// around the steps ([`StackHooks`]: its merge drivers, its regenerated
+// files, its notes on stderr).
+
+/// How the land runs jj and git.
+pub trait Tools {
+    /// `jj --no-pager --color=never <args>` in `dir` (a snapshot unless
+    /// `args` holds `--ignore-working-copy`).
+    fn jj(&self, dir: &Path, args: &[&str]) -> Result<Output, CoreError>;
+    /// `git -C <dir> <args>`.
+    fn git(&self, dir: &Path, args: &[&str]) -> Result<Output, CoreError>;
+}
+
+/// hut-core's own runners ([`vcs::run`], [`crate::git::run`]).
+pub struct Native;
+
+impl Tools for Native {
+    fn jj(&self, dir: &Path, args: &[&str]) -> Result<Output, CoreError> {
+        vcs::run(dir, args)
     }
-    let left: Vec<ConflictChange> = changes(w, &format!("(conflicts() & ({t}..@)) ~ empty()"))
+    fn git(&self, dir: &Path, args: &[&str]) -> Result<Output, CoreError> {
+        crate::git::run(dir, args)
+    }
+}
+
+/// How the stack lands.
+#[derive(Debug, Clone, Default)]
+pub struct StackOptions<'a> {
+    /// The landed change's message (kit merge `-m`): describes an undescribed
+    /// working copy, and replaces the squashed (or single) change's.
+    pub message: Option<&'a str>,
+    /// Squash the stack into one change (`squash = true`, the default).
+    pub squash: bool,
+}
+
+/// What kit adds around the steps. The defaults are term.hut's native land.
+pub trait StackHooks {
+    /// After the rebase: settle what can be settled (kit's merge drivers) and
+    /// return the changes still conflicted, oldest first.
+    fn resolve(&mut self, tools: &dyn Tools, ws_root: &Path, target: &str) -> Vec<ConflictChange> {
+        conflicted(tools, ws_root, target)
+    }
+    /// After the squash: regenerate files a merge driver deferred (kit-regen);
+    /// true when it ran something (what changed is in `@`, folded into `@-`).
+    fn regenerate(&mut self, _ws_root: &Path) -> bool {
+        false
+    }
+    /// A note for the user (the main checkout's update failed or conflicts).
+    fn note(&mut self, _line: &str) {}
+}
+
+/// No hooks: term.hut's native land. Its conflict report leaves out empty changes (the empty `@`
+/// on top carries its parent's conflict); kit lists them, as its Python did.
+pub struct NoHooks;
+impl StackHooks for NoHooks {
+    fn resolve(&mut self, tools: &dyn Tools, ws_root: &Path, target: &str) -> Vec<ConflictChange> {
+        changes_with(tools, ws_root, &format!("(conflicts() & ({}..@)) ~ empty()", quote(target)))
+            .into_iter()
+            .map(|c| ConflictChange { change: c.change, subject: c.subject, paths: c.paths })
+            .collect()
+    }
+}
+
+/// What [`land_stack`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stacked {
+    /// No pending changes ("nothing to merge").
+    Nothing,
+    /// Pending before the rebase, none after: already in the target.
+    AlreadyIn,
+    /// The rebase left these conflicted; the target didn't move.
+    Conflict(Vec<ConflictChange>),
+    /// The target moved to this commit.
+    Landed(String),
+}
+
+/// The changes `ws_root`'s stack holds conflicted against `target`:
+/// `conflicts() & (target..@)`, oldest first (kit's `jjvcs.conflicts`).
+pub fn conflicted(tools: &dyn Tools, ws_root: &Path, target: &str) -> Vec<ConflictChange> {
+    changes_with(tools, ws_root, &format!("conflicts() & ({}..@)", quote(target)))
         .into_iter()
         .map(|c| ConflictChange { change: c.change, subject: c.subject, paths: c.paths })
-        .collect();
+        .collect()
+}
+
+/// Land the jj workspace at `ws_root` (named `name`) on `target`, with the
+/// lock held: snapshot; nothing pending → Nothing. Else the working copy
+/// joins the stack (described `<name>: uncommitted work`, or the message,
+/// when undescribed; then `jj new`), undescribed changes become
+/// `<name>: work`, the stack is rebased onto the target unless it's already
+/// on it, conflicts stop it ([`StackHooks::resolve`]), the stack is squashed
+/// into one change (`squash`, more than one change: the first subject, then
+/// each as a bullet, unless a message is given), regenerated files are folded
+/// in, and the target advances ([`advance_with`]). An error is the failed
+/// step and jj's words (`jj squash: …`).
+pub fn land_stack(
+    tools: &dyn Tools,
+    ws_root: &Path,
+    name: &str,
+    target: &str,
+    opts: &StackOptions,
+    hooks: &mut dyn StackHooks,
+) -> Result<Stacked, String> {
+    let w = ws_root;
+    let t = quote(target);
+    let step = |args: &[&str], what: &str| -> Result<(), String> {
+        let o = tools.jj(w, args).map_err(|e| format!("{what}: {e}"))?;
+        if o.success {
+            return Ok(());
+        }
+        let words = if o.stderr.is_empty() { &o.stdout } else { &o.stderr };
+        Err(format!("{what}: {}", words.trim()))
+    };
+    let _ = tools.jj(w, &["status"]); // snapshot the working copy
+    if pending_with(tools, w, target, "@").is_empty() {
+        return Ok(Stacked::Nothing);
+    }
+    if let Some(at) = changes_with(tools, w, "@").into_iter().next().filter(|c| !c.empty) {
+        // Land the working copy too, then sit on an empty @ (as after `jj commit`).
+        if at.subject.is_empty() {
+            let msg = opts.message.map(str::to_string).unwrap_or_else(|| format!("{name}: uncommitted work"));
+            step(&["describe", "-r", "@", "-m", &msg], "jj describe")?;
+        }
+        step(&["new"], "jj new")?;
+    }
+    for c in pending_with(tools, w, target, "@-") {
+        if c.subject.is_empty() {
+            step(&["describe", "-r", &c.change, "-m", &format!("{name}: work")], "jj describe")?;
+        }
+    }
+    if commit_with(tools, w, &format!("{t} & ::@-")).is_none() {
+        step(
+            &["rebase", "-s", &format!("roots({t}..@)"), "-o", &t, "--skip-emptied"],
+            &format!("jj rebase onto {target}"),
+        )?;
+    }
+    let left = hooks.resolve(tools, w, target);
     if !left.is_empty() {
-        let mut r = report(Outcome::Conflict);
-        r.changes = left;
-        return Ok(r);
+        return Ok(Stacked::Conflict(left));
     }
-    let work = pending(w, target, "@-");
+    let work = pending_with(tools, w, target, "@-");
     if work.is_empty() {
-        return Ok(report(Outcome::Nothing));
+        return Ok(Stacked::AlreadyIn);
     }
-    if squash && work.len() > 1 {
-        let subjects: Vec<&str> = work.iter().map(|c| c.subject.as_str()).filter(|s| !s.is_empty()).collect();
-        let first = subjects.first().copied().unwrap_or("");
-        let msg = format!("{first}\n\n{}", subjects.iter().map(|s| format!("- {s}")).collect::<Vec<_>>().join("\n"));
-        jj(w, &["squash", "--from", &format!("{t}..@- ~ @-"), "--into", "@-", "-m", &msg])?;
+    let subjects: Vec<&str> = work.iter().map(|c| c.subject.as_str()).filter(|s| !s.is_empty()).collect();
+    let full = read_with(tools, w, &["log", "--no-graph", "-r", "@-", "-T", "description"]);
+    if opts.squash && work.len() > 1 {
+        let msg = match opts.message {
+            Some(m) => m.to_string(),
+            None => {
+                let first = subjects.first().copied().unwrap_or("");
+                let bullets: Vec<String> = subjects.iter().map(|s| format!("- {s}")).collect();
+                format!("{first}\n\n{}", bullets.join("\n"))
+            }
+        };
+        step(&["squash", "--from", &format!("{t}..@- ~ @-"), "--into", "@-", "-m", &msg], "jj squash")?;
+    } else if let Some(m) = opts.message.filter(|m| opts.squash && !m.is_empty() && m.trim() != full.trim()) {
+        step(&["describe", "-r", "@-", "-m", m], "jj describe")?;
     }
-    let new = commit_of(w, "@-").ok_or_else(|| CoreError::Git("jj: no @- to land".into()))?;
-    advance(&ws.repo, target, &new)?;
-    let mut r = report(Outcome::Landed);
-    r.commit = Some(new);
-    Ok(r)
+    if hooks.regenerate(w) && commit_with_snapshot(tools, w, "@ ~ empty()").is_some() {
+        step(&["squash", "--from", "@", "--into", "@-", "-u"], "jj squash (regenerated files)")?;
+    }
+    let new = commit_with(tools, w, "@-").ok_or_else(|| "jj: no @- to land".to_string())?;
+    let repo = vcs::main_checkout(w).unwrap_or_else(|| w.to_path_buf());
+    advance_with(tools, &repo, target, &new, &mut |l| hooks.note(l)).map_err(|why| {
+        let short = &new[..new.len().min(8)];
+        format!("moving {target} to {short}: {why}; if {target} moved meanwhile, rerun kit merge")
+    })?;
+    Ok(Stacked::Landed(new))
 }
 
 /// Move `target` to `new` (forward only: `jj bookmark set` refuses to go
@@ -595,23 +753,62 @@ fn land_locked(ws: &Workspace, target: &str, squash: bool) -> Result<LandReport,
 /// target (or nothing) reattached to it. A target the main checkout isn't
 /// on moves alone. kit's `jjvcs.advance`.
 pub fn advance(repo: &Path, target: &str, new: &str) -> Result<(), CoreError> {
-    let old = commit_of(repo, &format!("bookmarks(exact:{})", quote(target)));
-    let head = crate::git::run(repo, &["symbolic-ref", "-q", "HEAD"])
-        .ok()
-        .filter(|o| o.success)
-        .map(|o| o.stdout.trim().to_string())
-        .filter(|h| !h.is_empty());
+    advance_with(&Native, repo, target, new, &mut |_| {}).map_err(CoreError::Git)
+}
+
+/// [`advance`] with the runners given, its notes (the main checkout's update
+/// failed, or left a conflict) to `note`. A commit no ref names (git's
+/// merge-commit path) is given a temporary branch so jj can see it. The error
+/// is jj's words.
+pub fn advance_with(
+    tools: &dyn Tools,
+    repo: &Path,
+    target: &str,
+    new: &str,
+    note: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    let git_out = |args: &[&str]| {
+        tools.git(repo, args).ok().filter(|o| o.success).map(|o| o.stdout.trim().to_string())
+    };
+    let old = commit_with(tools, repo, &format!("bookmarks(exact:{})", quote(target)));
+    let head = git_out(&["symbolic-ref", "-q", "HEAD"]).filter(|h| !h.is_empty());
     let branch_ref = format!("refs/heads/{target}");
     let on_target = old.is_some()
-        && commit_of(repo, "default@-") == old
+        && commit_with(tools, repo, "default@-") == old
         && head.as_deref().is_none_or(|h| h == branch_ref);
-    jj(repo, &["bookmark", "set", target, "-r", new])?;
+    let temp = commit_with(tools, repo, new).is_none().then(|| format!("refs/heads/devkit-landing-{}", std::process::id()));
+    if let Some(t) = &temp {
+        git_out(&["update-ref", t, new]);
+    }
+    let set = tools.jj(repo, &["bookmark", "set", target, "-r", new]);
+    if let Some(t) = &temp {
+        git_out(&["update-ref", "-d", t]);
+    }
+    match set {
+        Ok(o) if o.success => {}
+        Ok(o) => return Err(if o.stderr.is_empty() { o.stdout } else { o.stderr }.trim().to_string()),
+        Err(e) => return Err(e.to_string()),
+    }
     if on_target {
         // A failure here leaves the main checkout where it was; the land stands.
-        let _ = jj(repo, &["rebase", "-r", "default@", "-o", new]);
-        let head_now = crate::git::run(repo, &["rev-parse", "HEAD"]).ok().map(|o| o.stdout.trim().to_string());
-        if head_now.as_deref() == Some(new) {
-            let _ = crate::git::run(repo, &["symbolic-ref", "HEAD", &branch_ref]);
+        match tools.jj(repo, &["rebase", "-r", "default@", "-o", new]) {
+            Ok(o) if !o.success => {
+                let words = if o.stderr.is_empty() { o.stdout } else { o.stderr };
+                note(&format!("kit: updating the main checkout {}: {}", repo.display(), words.trim()));
+            }
+            Err(e) => note(&format!("kit: updating the main checkout {}: {e}", repo.display())),
+            Ok(_) => {
+                if commit_with(tools, repo, "conflicts() & default@").is_some() {
+                    note(&format!(
+                        "kit: the main checkout's uncommitted edits conflict with {target} now; they are kept as a \
+                         conflict in {} (`jj resolve --list` there, or `jj undo`)",
+                        repo.display()
+                    ));
+                }
+            }
+        }
+        if git_out(&["rev-parse", "HEAD"]).as_deref() == Some(new) {
+            git_out(&["symbolic-ref", "HEAD", &branch_ref]);
         }
     }
     Ok(())
@@ -621,46 +818,28 @@ pub fn advance(repo: &Path, target: &str, new: &str) -> Result<(), CoreError> {
 
 /// The template behind [`changes`]: change, commit, conflict, empty,
 /// subject, then the conflicted paths, tab-separated (kit's).
-const TEMPLATE: &str = r#"change_id ++ "\t" ++ commit_id ++ "\t" ++ if(conflict, "1", "0") ++ "\t" ++ if(empty, "1", "0") ++ "\t" ++ description.first_line() ++ "\t" ++ self.conflicted_files().map(|f| f.path()).join("\t") ++ "\n""#;
+pub const TEMPLATE: &str = r#"change_id ++ "\t" ++ commit_id ++ "\t" ++ if(conflict, "1", "0") ++ "\t" ++ if(empty, "1", "0") ++ "\t" ++ description.first_line() ++ "\t" ++ self.conflicted_files().map(|f| f.path()).join("\t") ++ "\n""#;
 
-#[derive(Debug, Clone)]
-struct Change {
-    change: String,
-    commit: String,
-    empty: bool,
-    subject: String,
-    paths: Vec<String>,
+/// One change, as [`TEMPLATE`] prints it (kit's `jjvcs.changes` rows).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    pub change: String,
+    pub commit: String,
+    pub conflict: bool,
+    pub empty: bool,
+    pub subject: String,
+    pub paths: Vec<String>,
 }
 
-fn jj(path: &Path, args: &[&str]) -> Result<String, CoreError> {
-    let o = vcs::run(path, args)?;
-    if o.success {
-        return Ok(o.stdout);
-    }
-    let msg = [o.stderr.trim(), o.stdout.trim()]
-        .into_iter()
-        .find(|s| !s.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("jj {} failed", args.first().copied().unwrap_or("")));
-    Err(CoreError::Git(msg))
-}
-
-/// A read with no snapshot; empty on failure.
-fn read(path: &Path, args: &[&str]) -> String {
-    let mut all = vec!["--ignore-working-copy"];
-    all.extend_from_slice(args);
-    vcs::run(path, &all).ok().filter(|o| o.success).map(|o| o.stdout).unwrap_or_default()
-}
-
-/// `revset`'s changes, oldest first.
-fn changes(path: &Path, revset: &str) -> Vec<Change> {
-    read(path, &["log", "--no-graph", "--reversed", "-r", revset, "-T", TEMPLATE])
-        .lines()
+/// [`TEMPLATE`]'s output → its changes (lines with fewer than five fields skipped).
+pub fn parse_changes(out: &str) -> Vec<Change> {
+    out.lines()
         .filter_map(|l| {
             let p: Vec<&str> = l.split('\t').collect();
             (p.len() >= 5).then(|| Change {
                 change: p[0].to_string(),
                 commit: p[1].to_string(),
+                conflict: p[2] == "1",
                 empty: p[3] == "1",
                 subject: p[4].to_string(),
                 paths: p[5..].iter().filter(|x| !x.is_empty()).map(|x| x.to_string()).collect(),
@@ -669,16 +848,49 @@ fn changes(path: &Path, revset: &str) -> Vec<Change> {
         .collect()
 }
 
+/// A read with no snapshot; empty on failure.
+fn read_with(tools: &dyn Tools, path: &Path, args: &[&str]) -> String {
+    let mut all = vec!["--ignore-working-copy"];
+    all.extend_from_slice(args);
+    tools.jj(path, &all).ok().filter(|o| o.success).map(|o| o.stdout).unwrap_or_default()
+}
+
+/// `revset`'s changes, oldest first.
+pub fn changes_with(tools: &dyn Tools, path: &Path, revset: &str) -> Vec<Change> {
+    parse_changes(&read_with(tools, path, &["log", "--no-graph", "--reversed", "-r", revset, "-T", TEMPLATE]))
+}
+
 /// The workspace's changes not in `target`: `target..at ~ empty()`.
-fn pending(path: &Path, target: &str, at: &str) -> Vec<Change> {
-    changes(path, &format!("{}..{at} ~ empty()", quote(target)))
+pub fn pending_with(tools: &dyn Tools, path: &Path, target: &str, at: &str) -> Vec<Change> {
+    changes_with(tools, path, &format!("{}..{at} ~ empty()", quote(target)))
+}
+
+fn one_commit(out: &str) -> Option<String> {
+    let ids: Vec<&str> = out.split_whitespace().collect();
+    (ids.len() == 1).then(|| ids[0].to_string())
 }
 
 /// The one commit `revset` names, else None.
+pub fn commit_with(tools: &dyn Tools, path: &Path, revset: &str) -> Option<String> {
+    one_commit(&read_with(tools, path, &["log", "--no-graph", "-r", revset, "-T", "commit_id ++ \"\\n\""]))
+}
+
+/// [`commit_with`] after a snapshot (files written since the last jj command count).
+pub fn commit_with_snapshot(tools: &dyn Tools, path: &Path, revset: &str) -> Option<String> {
+    let o = tools.jj(path, &["log", "--no-graph", "-r", revset, "-T", "commit_id ++ \"\\n\""]).ok()?;
+    o.success.then(|| one_commit(&o.stdout)).flatten()
+}
+
+fn changes(path: &Path, revset: &str) -> Vec<Change> {
+    changes_with(&Native, path, revset)
+}
+
+fn pending(path: &Path, target: &str, at: &str) -> Vec<Change> {
+    pending_with(&Native, path, target, at)
+}
+
 fn commit_of(path: &Path, revset: &str) -> Option<String> {
-    let out = read(path, &["log", "--no-graph", "-r", revset, "-T", "commit_id ++ \"\\n\""]);
-    let ids: Vec<&str> = out.split_whitespace().collect();
-    (ids.len() == 1).then(|| ids[0].to_string())
+    commit_with(&Native, path, revset)
 }
 
 // --- kit's hooks -----------------------------------------------------------------------
