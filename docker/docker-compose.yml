@@ -4,7 +4,7 @@
 #   docker compose logs termhut   # startup log prints the token URL
 #
 # The image is public, so the pull needs no ghcr login. It's built per release
-# from the same deb attached to HutsonLabs/termhut.hutsonlabs.com, and tagged both
+# from the same deb attached to HutsonLabs/term.hut's GitHub releases, and tagged both
 # :latest and :<version>.
 #
 # The browser terminal is a shell *inside this container* — mount whatever

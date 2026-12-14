@@ -1,5 +1,5 @@
 # Web-mode term.hut (`th web`) in a container. The image installs the
-# released Linux deb from the release site (termhut.hutsonlabs.com) rather
+# released Linux deb from the release site (hutsonlabs.com/termhut) rather
 # than building from source — the deb is the shipped artifact, and a source
 # build here would duplicate the release's linux job (.workflows/release.yml,
 # scripts/build-linux.sh) for 25 minutes of cargo.
@@ -18,7 +18,7 @@ FROM debian:bookworm-slim
 LABEL org.opencontainers.image.title="term.hut" \
       org.opencontainers.image.description="term.hut in web mode (th web): a local, agent-aware terminal served to the browser" \
       org.opencontainers.image.source="https://github.com/HutsonLabs/term.hut" \
-      org.opencontainers.image.url="https://termhut.hutsonlabs.com" \
+      org.opencontainers.image.url="https://hutsonlabs.com/termhut" \
       org.opencontainers.image.vendor="Hutson Labs" \
       org.opencontainers.image.licenses="PolyForm-Noncommercial-1.0.0"
 
@@ -34,7 +34,7 @@ ARG DELTA_VERSION=0.19.2
 # glibc, so this costs nothing and needs no `locales` package.
 ENV LANG=C.UTF-8 LC_ALL=C.UTF-8
 
-ADD https://termhut.hutsonlabs.com/releases/download/v${VERSION}/term.hut_${VERSION}_amd64.deb /tmp/term.hut.deb
+ADD https://hutsonlabs.com/termhut/releases/download/v${VERSION}/term.hut_${VERSION}_amd64.deb /tmp/term.hut.deb
 RUN apt-get update -qq \
     && apt-get install -y -qq --no-install-recommends \
         /tmp/term.hut.deb xvfb ca-certificates zsh curl unzip git \

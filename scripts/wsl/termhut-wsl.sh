@@ -32,7 +32,7 @@
 set -euo pipefail
 
 APP_ID=com.hutsonlabs.termhut
-SITE=https://termhut.hutsonlabs.com
+SITE=https://hutsonlabs.com/termhut
 WEB_DIR="$HOME/.hutsonlabs/term.hut/web"
 STATE_FILE="$WEB_DIR/state.json"
 TOKEN_FILE="$WEB_DIR/token"
@@ -204,7 +204,7 @@ latest_version() {
   # The redirect target of releases/latest names the tag; no API rate limit.
   local url
   url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$SITE/releases/latest") ||
-    die "can't reach termhut.hutsonlabs.com"
+    die "can't reach hutsonlabs.com"
   url=${url##*/}
   printf '%s\n' "${url#v}"
 }

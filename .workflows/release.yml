@@ -20,7 +20,7 @@
 # hand their output on through the Spaces release for the tag: the mac job
 # uploads the dmg half, each linux job its arch's packages, and `publish`
 # downloads the lot and runs publish-release.sh on it, which fills in the
-# GitHub mirror (what clients download from) and writes the latest.json that
+# GitHub release repo (what clients download from) and writes the latest.json that
 # names every platform. GitHub hosts nothing else: the source and its tags
 # live here only.
 #
@@ -34,7 +34,7 @@
 # After the publish, the `brew` job (macos) updates the Homebrew cask
 # hl-termhut in the HutsonLabs tap (hutsonlabs/tap) to the release with
 # devkit's `kit brew sync` (scripts/ci/brew-cask.sh): it waits for
-# termhut.hutsonlabs.com/download to serve the version, checks the dmg is
+# https://hutsonlabs.com/termhut/download to serve the version, checks the dmg is
 # notarized and signed by team M9Z3N2R97A, and pushes the tap (cloned from
 # Spaces into .scratch/, pushed back to Spaces; no checkout on the mini). It
 # skips (a warning) only if the GitHub mirror of the tap isn't public or the
@@ -58,7 +58,7 @@
 #                        on the mini (with a warning), and fail if it isn't
 #                        there.
 #   RELEASES_TOKEN       GitHub PAT that can upload release assets to the
-#                        mirror HutsonLabs/termhut.hutsonlabs.com. Unset:
+#                        release repo HutsonLabs/term.hut. Unset:
 #                        publish-release.sh uses the mini's git credential
 #                        store (with a warning).
 # Spaces itself needs none: the job token writes this repo's commits, tags
@@ -66,7 +66,7 @@
 #
 # workflow_dispatch with dry_run=true (the default) runs only `preflight`:
 # one step per prerequisite (delta, .env, signing identity, updater key, the
-# linux signing secret, push access, the mirror token), without building or
+# linux signing secret, push access, the release repo token), without building or
 # releasing anything. The first missing prerequisite fails its step and ends
 # the job.
 name: release
@@ -135,13 +135,13 @@ jobs:
         run: scripts/ci/git-auth.sh
       - name: push access
         run: scripts/ci/preflight.sh push
-      - name: release mirror token
+      - name: release repo token
         env:
           RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
         run: scripts/ci/preflight.sh mirror
 
   # Version bump, hut-server, signed/notarized dmg + updater tarball, release
-  # commit, tag, push, and the mac half of the publish (GitHub mirror and the
+  # commit, tag, push, and the mac half of the publish (GitHub release repo and the
   # Spaces release the linux jobs add to). Each phase of scripts/release.sh is
   # its own step; they share the checkout and the cargo cache.
   release:
@@ -196,7 +196,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: scripts/ci/commit-release.sh
       # The dmg, updater tarball, hut-server and installers, to the GitHub
-      # mirror and the Spaces release. latest.json names darwin only for now;
+      # release repo and the Spaces release. latest.json names darwin only for now;
       # `publish` rewrites it once the linux packages exist. HUT_SKIP_LINUX:
       # the linux jobs below build the packages from the tag.
       - name: publish dmg
@@ -302,7 +302,7 @@ jobs:
         run: scripts/spaces-release.sh upload "v$VERSION" $(scripts/ci/artifacts.sh arch "$VERSION" "$ARCH")
 
   # Everything from the Spaces release, published again in full: the linux
-  # packages reach the GitHub mirror, and latest.json names every platform.
+  # packages reach the GitHub release repo, and latest.json names every platform.
   publish:
     needs: [release, linux, arch]
     runs-on: macos
@@ -330,7 +330,7 @@ jobs:
 
   # The Homebrew cask hl-termhut (hutsonlabs/tap), once the publish is live:
   # scripts/ci/brew-cask.sh runs devkit's `kit brew sync`, which waits for
-  # termhut.hutsonlabs.com/download to serve the version, checks the dmg's
+  # https://hutsonlabs.com/termhut/download to serve the version, checks the dmg's
   # notarization and team, and pushes the tap. Its own job, so the publish
   # job's git auth (the Spaces job token) never reaches the GitHub tap.
   brew:

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install or update term.hut on Linux with the system's own package manager:
 #
-#   curl -fsSL https://termhut.hutsonlabs.com/releases/latest/download/termhut-install.sh | sh
+#   curl -fsSL https://hutsonlabs.com/termhut/releases/latest/download/termhut-install.sh | sh
 #
 #   Debian, Ubuntu, Mint, Pop!_OS   the deb, through apt
 #   Fedora, RHEL-likes              the rpm, through dnf
@@ -22,7 +22,7 @@
 # POSIX sh, not bash: it is piped into whatever `sh` the distro has.
 set -eu
 
-SITE=https://termhut.hutsonlabs.com
+SITE=https://hutsonlabs.com/termhut
 
 say() { printf '==> %s\n' "$*"; }
 die() { printf 'termhut-install: %s\n' "$*" >&2; exit 1; }
@@ -45,7 +45,7 @@ if [ -n "${TERMHUT_VERSION:-}" ]; then
   VERSION=$TERMHUT_VERSION
 else
   url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$SITE/releases/latest") ||
-    die "can't reach termhut.hutsonlabs.com"
+    die "can't reach hutsonlabs.com"
   VERSION=${url##*/v}
 fi
 DOWNLOADS="$SITE/releases/download/v$VERSION"

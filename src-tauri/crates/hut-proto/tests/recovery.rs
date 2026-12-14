@@ -43,7 +43,7 @@ fn s(secs: u64) -> Duration {
 
 // ---- install fallback chain ------------------------------------------------
 
-const URL: &str = "https://termhut.hutsonlabs.com/releases/download/v26.9.10/hut-server-stable-26.9.10-x86_64-unknown-linux-musl.gz";
+const URL: &str = "https://hutsonlabs.com/termhut/releases/download/v26.9.10/hut-server-stable-26.9.10-x86_64-unknown-linux-musl.gz";
 
 fn remote_plan(tools: &[Downloader]) -> InstallPlan {
     InstallPlan::RemoteDownload { url: URL.into(), tools: tools.to_vec() }

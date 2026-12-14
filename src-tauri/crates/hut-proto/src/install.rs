@@ -32,7 +32,7 @@ pub const SERVER_DIR: &str = ".hutsonlabs/term.hut/server";
 pub const LEGACY_SERVER_DIR: &str = ".hut_server";
 
 /// Where release assets are published.
-const RELEASES: &str = "https://termhut.hutsonlabs.com/releases/download";
+const RELEASES: &str = "https://hutsonlabs.com/termhut/releases/download";
 
 /// Release channel; part of the binary name and the asset name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -18,13 +18,13 @@
 # the release mirror hosts. It installs with `flatpak install ./file.flatpak`
 # and updates by installing the next one. A real repo (and with it background
 # `flatpak update`) means either Flathub or hosting an ostree repo behind
-# termhut.hutsonlabs.com — see docs/plans/flatpak.md.
+# hutsonlabs.com/termhut — see docs/plans/flatpak.md.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="${1:?usage: scripts/build-flatpak.sh <version> [amd64|arm64]}"
 APP_ID=com.hutsonlabs.termhut
-SITE=https://termhut.hutsonlabs.com
+SITE=https://hutsonlabs.com/termhut
 
 [[ "$(uname -s)" == Linux ]] || {
   echo "flatpak-builder is linux-only — run this on a linux host or in CI" >&2

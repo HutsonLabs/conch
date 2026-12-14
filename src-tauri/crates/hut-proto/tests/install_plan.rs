@@ -21,7 +21,7 @@ const NO_DIR: &str = "ls: cannot access '/home/hutson/.hutsonlabs/term.hut/serve
 
 fn url(channel: &str, target: &str) -> String {
     format!(
-        "https://termhut.hutsonlabs.com/releases/download/v{V}/hut-server-{channel}-{V}-{target}.gz"
+        "https://hutsonlabs.com/termhut/releases/download/v{V}/hut-server-{channel}-{V}-{target}.gz"
     )
 }
 

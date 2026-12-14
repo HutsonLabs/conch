@@ -9,12 +9,12 @@
 #   scripts/ci/preflight.sh updater-key   term.hut-updater-key in the keychain
 #   scripts/ci/preflight.sh secrets       UPDATER_KEY: the linux jobs' signing secret
 #   scripts/ci/preflight.sh push          the job token can push (git auth from scripts/ci/git-auth.sh)
-#   scripts/ci/preflight.sh mirror        RELEASES_TOKEN reaches the GitHub release mirror
+#   scripts/ci/preflight.sh mirror        RELEASES_TOKEN reaches the GitHub release repo
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 IDENTITY="DABE738AA854E6CE4FA33E69C1F0AFC5830C8646"   # release.sh's default
-MIRROR="HutsonLabs/termhut.hutsonlabs.com"
+MIRROR="HutsonLabs/term.hut"   # the releases-only GitHub repo
 err() { echo "::error::$*"; exit 1; }
 # devkit's `kit sign` owns the shared apple-signing keychain
 # (scripts/lib/signing.sh); the runner's PATH may lack ~/.local/bin.
@@ -63,7 +63,7 @@ case "${1:-}" in
     fi
     curl -sf -o /dev/null -H "Authorization: token $RELEASES_TOKEN" "https://api.github.com/repos/$MIRROR" \
       || err "RELEASES_TOKEN can't read $MIRROR"
-    echo "ok: RELEASES_TOKEN reaches the release mirror" ;;
+    echo "ok: RELEASES_TOKEN reaches the release repo $MIRROR" ;;
   *)
     sed -n 's/^#   scripts/scripts/p' "$0" >&2
     exit 2 ;;

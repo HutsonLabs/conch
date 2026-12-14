@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Publish the staged artifacts (macOS dmg, hut-server assets, linux deb) as
-# release assets on the release mirror, HutsonLabs/termhut.hutsonlabs.com, and
-# on Spaces (spaces.hutson.cloud/HutsonLabs/term.hut), the release of record.
+# release assets on the GitHub release repo, HutsonLabs/term.hut, and on Spaces
+# (spaces.hutson.cloud/HutsonLabs/term.hut), the release of record.
 # Run after the release commit is tagged and pushed (see scripts/release.sh):
 # the release attaches to tag v<version>, which must already exist on origin.
-# On the mirror the script makes the tag itself (at the mirror's default-branch
-# head; it shares no history with the source) before the release, and
-# publishes the release only once every asset is up — never leaving a draft.
+# On GitHub the script makes the tag itself (at the release repo's
+# default-branch head; it shares no history with the source) before the
+# release, and publishes the release only once every asset is up — never
+# leaving a draft.
 #
 # Everything users fetch — the updater tarball, the dmg, the deb, and the
 # hut-server binaries remote hosts download — lives on the releases repo, not
@@ -15,23 +16,22 @@
 # inside latest.json is what clients trust (and the embedded manifest's hashes,
 # for hut-server); GitHub is just dumb hosting.
 #
-# The mirror is private, so GitHub 404s its assets for the public. Every URL
-# clients use is on https://termhut.hutsonlabs.com instead, whose Worker
-# (the termhut.hutsonlabs.com repo) redirects each download to GitHub's
-# signed asset URL; its paths mirror github.com/<repo>/releases/... .
+# The release repo is private and releases-only (a single README commit on
+# main; nothing mirrors into it), so GitHub 404s its assets for the public.
+# Every URL clients use is on https://hutsonlabs.com/termhut instead, whose
+# Worker (in the com.hutsonlabs repo) reads this repo's releases and redirects
+# each download to GitHub's signed asset URL; its paths mirror
+# github.com/<repo>/releases/... . termhut.hutsonlabs.com 301s there, for
+# copies installed before the move.
 #
 # Auth:
-#   GITHUB_TOKEN  write access to the mirror's contents; falls back to the
-#                 github.com entry in the macOS git credential store
+#   GITHUB_TOKEN  Contents: read & write on HutsonLabs/term.hut; falls back to
+#                 the github.com entry in the macOS git credential store
 #                 (populated by `gh auth setup-git`)
 #   SPACES_TOKEN  write access to HutsonLabs/term.hut releases on Spaces
 #                 (the release workflow passes its job token); falls back to
 #                 ~/code/.spaces-tok (on both the M5 Max and the M4 mini);
 #                 without either the Spaces half is skipped, with a warning.
-#                 Also tags the site repo HutsonLabs/com.hutsonlabs.termhut,
-#                 which push-mirrors to GitHub (see "The tag first" below);
-#                 a token that can't write it falls back, loudly, to
-#                 tagging GitHub directly
 #
 # Usage: scripts/publish-release.sh [--dry-run] <version>   e.g. scripts/publish-release.sh 26.7.4
 #
@@ -136,10 +136,10 @@ fi
 git -C "$ROOT" ls-remote --exit-code --tags origin "$TAG" >/dev/null \
   || { echo "tag $TAG not on origin — push before publishing" >&2; exit 1; }
 
-# The app's updater endpoint (https://termhut.hutsonlabs.com/latest.json,
+# The app's updater endpoint (https://hutsonlabs.com/termhut/latest.json,
 # served by the site's Worker from this repo's latest release) points here.
-GH_REPO="HutsonLabs/termhut.hutsonlabs.com"
-SITE="https://termhut.hutsonlabs.com"
+GH_REPO="HutsonLabs/term.hut"
+SITE="https://hutsonlabs.com/termhut"
 DOWNLOADS="$SITE/releases/download/$TAG"
 SPACES="${SPACES_URL:-https://spaces.hutson.cloud}"
 SPACES_REPO="HutsonLabs/term.hut"
@@ -156,7 +156,7 @@ if [[ -n "$DRY_RUN" ]]; then
   exit 0
 fi
 
-# --- publish to the public mirror ------------------------------------------
+# --- publish to the GitHub release repo ----------------------------------------
 GH_TOKEN="${GITHUB_TOKEN:-$(printf 'protocol=https\nhost=github.com\n' | git credential fill | sed -n 's/^password=//p')}"
 GH_AUTH=(-H "Authorization: token $GH_TOKEN")
 GH_API="https://api.github.com/repos/$GH_REPO"
@@ -176,96 +176,12 @@ jq -n \
 # The tag first, made explicitly. Left to the release create, a tag GitHub
 # can't cut (a token without Contents: write) silently becomes an untagged
 # draft, which the Worker never serves: 26.12.7 and 26.12.8 shipped that way.
-# The mirror has no matching commit history with the source, so the tag goes
-# on the mirror's default-branch head — only the assets matter.
-#
-# The GitHub repo is itself a Forgejo push mirror of the site repo on Spaces
-# (HutsonLabs/com.hutsonlabs.termhut), synced on every commit there and every
-# 8h. A push mirror runs `git push --mirror`, which deletes every GitHub ref
-# Spaces doesn't have: a tag made only on GitHub lasts until the next sync,
-# then its release falls back to an untagged draft, releases/latest 404s and
-# the Worker serves "No release yet" for /latest.json — the updater breaks
-# (v26.12.7–v26.12.11 were pruned that way). So the tag is made on the Spaces
-# site repo, at its main head (the same commit as GitHub's, GitHub being the
-# mirror), and the mirror is synced to carry it over. Making it on GitHub
-# directly is only the fallback, for a token that can't write the site repo
-# (in CI, SPACES_TOKEN is the job token, scoped to term.hut).
-SITE_SPACES_REPO="HutsonLabs/com.hutsonlabs.termhut"
-SITE_SPACES_API="$SPACES/api/v1/repos/$SITE_SPACES_REPO"
-SP_TOKEN="${SPACES_TOKEN:-}"
-if [[ -z "$SP_TOKEN" && -r "$HOME/code/.spaces-tok" ]]; then
-  SP_TOKEN="$(tr -d '[:space:]' < "$HOME/code/.spaces-tok")"
-fi
-GH_HAS_TAG=""
-curl -sf "${GH_AUTH[@]}" "$GH_API/git/ref/tags/$TAG" >/dev/null && GH_HAS_TAG=1
-SP_HAS_TAG=""
-if [[ -z "$SP_TOKEN" ]]; then
-  echo "warning: no SPACES_TOKEN and no ~/code/.spaces-tok — can't tag $SITE_SPACES_REPO on Spaces" >&2
-else
-  SP_AUTH=(-H "Authorization: token $SP_TOKEN")
-  if curl -sf "${SP_AUTH[@]}" "$SITE_SPACES_API/tags/$TAG" >/dev/null; then
-    SP_HAS_TAG=1
-    echo "==> tag $TAG exists on $SPACES/$SITE_SPACES_REPO"
-  else
-    SP_HEAD="$(curl -sf "${SP_AUTH[@]}" "$SITE_SPACES_API/branches/main" | jq -r '.commit.id // empty' || true)"
-    if [[ -z "$SP_HEAD" ]]; then
-      echo "warning: can't read $SITE_SPACES_REPO's main head on Spaces (SPACES_TOKEN without access?)" >&2
-    else
-      # No -f: on failure the response body says why.
-      SP_RESP="$(curl -s -w '\n%{http_code}' "${SP_AUTH[@]}" -H 'Content-Type: application/json' \
-        -d "$(jq -n --arg t "$TAG" --arg sha "$SP_HEAD" '{tag_name: $t, target: $sha}')" \
-        "$SITE_SPACES_API/tags" || true)"
-      SP_CODE="$(tail -n 1 <<<"$SP_RESP")"
-      if [[ "$SP_CODE" == 201 ]]; then
-        SP_HAS_TAG=1
-        echo "==> created tag $TAG on $SPACES/$SITE_SPACES_REPO at main ($SP_HEAD)"
-      elif curl -sf "${SP_AUTH[@]}" "$SITE_SPACES_API/tags/$TAG" >/dev/null; then
-        # Already there (409), e.g. made by a concurrent run: as good as made.
-        SP_HAS_TAG=1
-        echo "==> tag $TAG exists on $SPACES/$SITE_SPACES_REPO"
-      else
-        echo "warning: creating tag $TAG on $SITE_SPACES_REPO failed (HTTP $SP_CODE):" >&2
-        sed '$d' <<<"$SP_RESP" >&2
-      fi
-    fi
-  fi
-  # Carry the tag over now rather than at the next 8-hourly sync, and wait
-  # for it to land on GitHub.
-  if [[ -n "$SP_HAS_TAG" && -z "$GH_HAS_TAG" ]]; then
-    SP_RESP="$(curl -s -w '\n%{http_code}' "${SP_AUTH[@]}" -X POST "$SITE_SPACES_API/push_mirrors-sync" || true)"
-    SP_CODE="$(tail -n 1 <<<"$SP_RESP")"
-    if [[ "$SP_CODE" != 200 && "$SP_CODE" != 204 ]]; then
-      echo "warning: syncing $SITE_SPACES_REPO's push mirror failed (HTTP $SP_CODE):" >&2
-      sed '$d' <<<"$SP_RESP" >&2
-    fi
-    echo "==> waiting up to 60s for the mirror to carry $TAG to $GH_REPO"
-    for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
-      sleep 5
-      if curl -sf "${GH_AUTH[@]}" "$GH_API/git/ref/tags/$TAG" >/dev/null; then
-        GH_HAS_TAG=1
-        echo "==> tag $TAG arrived on $GH_REPO via the mirror"
-        break
-      fi
-    done
-  fi
-fi
-
-if [[ -n "$GH_HAS_TAG" ]]; then
+# The release repo shares no history with the source, so the tag goes on its
+# default-branch head — only the assets matter. Nothing mirrors into it, so
+# a tag made here stays.
+if curl -sf "${GH_AUTH[@]}" "$GH_API/git/ref/tags/$TAG" >/dev/null; then
   echo "==> tag $TAG exists on $GH_REPO"
 else
-  if [[ -n "$SP_HAS_TAG" ]]; then
-    echo "warning: the mirror hasn't carried $TAG to $GH_REPO yet — tagging GitHub directly" >&2
-    echo "         (it's on $SITE_SPACES_REPO, so the next mirror sync keeps it)" >&2
-  else
-    echo "" >&2
-    echo "!!! WARNING: $TAG is NOT on the Spaces site repo $SITE_SPACES_REPO." >&2
-    echo "!!! Tagging $GH_REPO directly, but it is a push mirror of that repo: the next" >&2
-    echo "!!! mirror sync (on any commit there, or within 8h) DELETES this tag, the release" >&2
-    echo "!!! drops to an untagged draft and /latest.json breaks the updater. Fix it now:" >&2
-    echo "!!!   POST $SITE_SPACES_API/tags {\"tag_name\":\"$TAG\",\"target\":<main sha>}" >&2
-    echo "!!!   with a token that can write $SITE_SPACES_REPO, then re-run this publish." >&2
-    echo "" >&2
-  fi
   GH_BRANCH="$(curl -sf "${GH_AUTH[@]}" "$GH_API" | jq -r '.default_branch // empty')"
   [[ -n "$GH_BRANCH" ]] || { echo "can't read $GH_REPO (bad GITHUB_TOKEN?)" >&2; exit 1; }
   GH_HEAD="$(curl -sf "${GH_AUTH[@]}" "$GH_API/git/ref/heads/$GH_BRANCH" | jq -r '.object.sha // empty')"
@@ -275,13 +191,17 @@ else
     -d "$(jq -n --arg ref "refs/tags/$TAG" --arg sha "$GH_HEAD" '{ref: $ref, sha: $sha}')" \
     "$GH_API/git/refs")"
   GH_CODE="$(tail -n 1 <<<"$GH_RESP")"
-  if [[ "$GH_CODE" != 201 ]]; then
+  if [[ "$GH_CODE" == 201 ]]; then
+    echo "==> created tag $TAG on $GH_REPO at $GH_BRANCH ($GH_HEAD)"
+  elif curl -sf "${GH_AUTH[@]}" "$GH_API/git/ref/tags/$TAG" >/dev/null; then
+    # Already there (422), e.g. made by a concurrent run: as good as made.
+    echo "==> tag $TAG exists on $GH_REPO"
+  else
     echo "creating tag $TAG on $GH_REPO failed (HTTP $GH_CODE):" >&2
     sed '$d' <<<"$GH_RESP" >&2
     echo "hint: GITHUB_TOKEN (CI: secrets.RELEASES_TOKEN) needs Contents: read & write on $GH_REPO" >&2
     exit 1
   fi
-  echo "==> created tag $TAG on $GH_REPO at $GH_BRANCH ($GH_HEAD)"
 fi
 
 # Get-or-create, so a re-run (or the release workflow's publish job) reuses it.
@@ -361,7 +281,7 @@ echo "==> published $GH_URL"
 
 # --- Spaces: the release of record ------------------------------------------
 # Next to the source, with the same assets and notes. Nothing serves from it;
-# a lost GitHub mirror is rebuilt from here.
+# a lost GitHub release repo is rebuilt from here.
 if [[ -n "${SPACES_TOKEN:-}" || -r "$HOME/code/.spaces-tok" ]]; then
   BODY_FILE="$(mktemp)"
   printf '%s\n' "$GH_BODY" > "$BODY_FILE"

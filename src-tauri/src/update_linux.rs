@@ -20,7 +20,7 @@
 
 use tauri::AppHandle;
 
-const RELEASES: &str = "https://termhut.hutsonlabs.com/releases";
+const RELEASES: &str = "https://hutsonlabs.com/termhut/releases";
 const AUR_PACKAGE: &str = "term-hut-bin";
 
 #[derive(Clone, Copy, Debug, PartialEq)]

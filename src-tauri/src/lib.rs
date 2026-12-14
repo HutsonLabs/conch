@@ -2594,10 +2594,10 @@ fn create_main_window(app: &tauri::AppHandle) {
     }
 }
 
-// In-place updates: poll the endpoint in tauri.conf.json (a Cloudflare
-// redirect onto the public GitHub mirror) at launch and then twice a day, so
-// sessions that stay open for weeks still hear about new builds. Background
-// finds are passive — recorded in UpdateAvailable and emitted as
+// In-place updates: poll the endpoint in tauri.conf.json (the hutsonlabs.com
+// Worker serving the GitHub release repo HutsonLabs/term.hut) at launch and
+// then twice a day, so sessions that stay open for weeks still hear about
+// new builds. Background finds are passive — recorded in UpdateAvailable and emitted as
 // update://available for the titlebar pill (ui/src/update.js) — and their
 // failure paths are silent eprintlns, because an off-network machine must not
 // see error dialogs. Only the explicit "Check for Updates…" menu item
