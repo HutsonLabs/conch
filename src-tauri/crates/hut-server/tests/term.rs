@@ -431,3 +431,36 @@ fn term_a_panes_program_status_reaches_every_client() {
     let done = c.wait_event(WAIT, |e| status(e) && states(e) != [State::Blocked]).expect("term.status for done");
     assert_eq!(states(&done), [State::Done], "done survives the prompt");
 }
+
+/// `term.spawn{shell_integration}` (#13): the login shell (`$SHELL`, no
+/// argv) starts with the OSC 133 marks a local one gets, its scripts under
+/// the host's HOME; a spawn that doesn't ask gets the plain shell.
+#[test]
+fn term_spawn_with_shell_integration_marks_the_login_shells_prompts() {
+    let Some(bash) = ["/bin/bash", "/usr/bin/bash"].into_iter().find(|p| Path::new(p).is_file()) else { return };
+    let mut home = Home::new();
+    home.set_env("SHELL", bash);
+    home.set_env("BASH_SILENCE_DEPRECATION_WARNING", "1");
+    std::fs::write(home.path().join(".bash_profile"), "PS1='bash$ '\necho rc-ran-$((40+2))\n").unwrap();
+    let _holders = Holders::of(&home);
+    let work = home.scratch("work");
+    let mut c = Client::connect(&home, "ws");
+
+    let args = |pane: &str, on: bool| json!({ "pane": pane, "cwd": work, "shell_integration": on });
+    c.ok("term.spawn", args("p1", true));
+    c.ok("term.attach", json!({ "pane": "p1", "from_seq": 0 }));
+    let mut on = Stream::new("p1", 0);
+    on.until(&mut c, "\x1b]133;B\x07");
+    assert!(on.text().contains("rc-ran-42"), "{:?}", on.text());
+    c.ok("term.write", json!({ "pane": "p1", "bytes": b64(b"false\n") }));
+    on.until(&mut c, "\x1b]133;D;1\x07");
+    assert!(hut_core::shell_integration::dir(home.path()).join("bash/term-hut.bash").is_file());
+
+    c.ok("term.spawn", args("p2", false));
+    c.ok("term.attach", json!({ "pane": "p2", "from_seq": 0 }));
+    let mut off = Stream::new("p2", 0);
+    off.until(&mut c, "rc-ran-42");
+    c.ok("term.write", json!({ "pane": "p2", "bytes": b64(b"echo done-$((1+1))\n") }));
+    off.until(&mut c, "done-2");
+    assert!(!off.text().contains("\x1b]133;"), "{:?}", off.text());
+}

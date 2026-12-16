@@ -105,6 +105,8 @@ pub struct HoldArgs {
     pub linger: Duration,
     /// The holders dir; `None` is `holders::holders_dir()`.
     pub dir: Option<PathBuf>,
+    /// Start a login shell `argv` with shell integration ([`integrate`]).
+    pub shell_integration: bool,
 }
 
 /// The numbered output buffer: the newest `cap` bytes, `buf[0]` at `start`.
@@ -491,6 +493,7 @@ fn spawn_shell(args: &HoldArgs) -> std::io::Result<(File, std::process::Child, V
     } else {
         args.argv.clone()
     };
+    let (argv, integration_env) = if args.shell_integration { integrate(argv, &args.env) } else { (argv, Vec::new()) };
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..])
         .current_dir(&args.cwd)
@@ -498,6 +501,7 @@ fn spawn_shell(args: &HoldArgs) -> std::io::Result<(File, std::process::Child, V
         .env("TERM_PROGRAM", "term.hut")
         .env("HUT_PANE", &args.pane)
         .envs(args.env.iter().map(|(k, v)| (k, v)))
+        .envs(integration_env)
         .env("PATH", shell_path(&args.env))
         .stdin(Stdio::from(slave.try_clone()?))
         .stdout(Stdio::from(slave.try_clone()?))
@@ -527,6 +531,47 @@ fn spawn_shell(args: &HoldArgs) -> std::io::Result<(File, std::process::Child, V
     drop(cmd);
     let argv = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     Ok((File::from(master), child, argv))
+}
+
+/// `argv` with term.hut's shell integration (hut_core::shell_integration,
+/// what a local shell gets): when it is a login shell (`<shell>` or
+/// `<shell> -l`) that is zsh, bash or fish, and the scripts can be written
+/// under its `$HOME/.term-hut`, its args and the variables to add for it.
+/// Anything else (a command, another shell, no writable HOME) comes back as
+/// it was. The holder does this rather than its spawner because a remote
+/// host's shell, HOME and environment are only known here. The scripts
+/// leave a prompt that already sends OSC 133 alone, so dotfiles that do it
+/// themselves aren't doubled.
+pub fn integrate(argv: Vec<OsString>, env: &[(OsString, OsString)]) -> (Vec<OsString>, Vec<(OsString, OsString)>) {
+    use hut_core::shell_integration as si;
+    let login = match &argv[..] {
+        [_] => true,
+        [_, l] => l == "-l",
+        _ => false,
+    };
+    let Some(shell) = argv.first().and_then(|s| s.to_str()).filter(|_| login).map(str::to_owned) else {
+        return (argv, Vec::new());
+    };
+    if si::detect(&shell).is_none() {
+        return (argv, Vec::new());
+    }
+    let getenv = |k: &str| {
+        env.iter()
+            .rev()
+            .find(|(ek, _)| ek == k)
+            .map(|(_, v)| v.clone())
+            .or_else(|| std::env::var_os(k))
+            .and_then(|v| v.into_string().ok())
+    };
+    let dir = getenv("HOME")
+        .filter(|h| !h.is_empty())
+        .map(|h| si::dir(std::path::Path::new(&h)))
+        .filter(|d| si::install(d).is_ok());
+    let Some(dir) = dir else { return (argv, Vec::new()) };
+    let launch = si::launch(&shell, Some(&dir), getenv);
+    let argv = std::iter::once(shell.into()).chain(launch.args.into_iter().map(OsString::from)).collect();
+    let env = launch.env.into_iter().map(|(k, v)| (k.into(), v.into())).collect();
+    (argv, env)
 }
 
 /// The shell's PATH: `$HOME/.term-hut/bin` (where the daemon links `th`,

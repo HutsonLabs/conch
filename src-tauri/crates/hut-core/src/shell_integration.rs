@@ -30,7 +30,11 @@
 // PROMPT_COMMAND carrying `133;`, or the zsh snippet's own `_th_precmd`.
 //
 // A local holder's shell gets the same: the holder is handed the integrated
-// shell's argv and environment. Remote shells are not covered.
+// shell's argv and environment. A remote one (an SSH host's, or one the
+// daemon's `term.spawn` starts) gets it from its holder: `hut-server hold
+// --shell-integration` installs these scripts under the host's own HOME and
+// calls [`launch`] there (hut_server::hold::integrate), since only the host
+// knows its shell and environment.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

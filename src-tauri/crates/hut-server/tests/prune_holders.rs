@@ -62,6 +62,7 @@ fn a_holder_outlives_the_prune_of_the_binary_it_runs_from() {
         rows: 24,
         buffer: None,
         linger: Some(Duration::from_millis(100)),
+        shell_integration: false,
     };
     let held = Held(spawn_with(&old, &dir, &opts).expect("holder starts"));
     assert_eq!(held.0.version, version);

@@ -317,6 +317,7 @@ fn hold(dir: &HoldersDir, cwd: &std::path::Path, pane: &str, script: &str) -> He
         rows: 24,
         buffer: None,
         linger: Some(Duration::from_secs(1)),
+        shell_integration: false,
     };
     Held { rec: spawn_with(BIN.as_ref(), dir, &o).expect("holder starts"), dir: dir.clone() }
 }

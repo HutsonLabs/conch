@@ -1830,7 +1830,7 @@ mod tests {
         let (home, bin) = host();
         let reap = Reap(home);
         let home = reap.0.path();
-        let script = super::super::holders::spawn_script(&bin, pane_id, "proj", None, 80, 24)
+        let script = super::super::holders::spawn_script(&bin, pane_id, "proj", None, 80, 24, false)
             .replacen(" hold --pane", &format!(" hold {extra} --pane"), 1);
         let (_, err, code) = run(home, &script);
         assert_eq!(code, 0, "spawn: {err}");

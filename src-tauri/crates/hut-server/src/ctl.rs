@@ -251,7 +251,7 @@ impl Ctl {
         if let Some(cmd) = a.cmd.filter(|c| !c.trim().is_empty()) {
             argv.extend(["-c".into(), format!("{cmd}; exec \"${{SHELL:-/bin/sh}}\" -l")]);
         }
-        let opts = SpawnOpts { pane: pane.clone(), cwd, env: Vec::new(), argv, cols: 80, rows: 24, buffer: None, linger: None };
+        let opts = SpawnOpts { pane: pane.clone(), cwd, env: Vec::new(), argv, cols: 80, rows: 24, buffer: None, linger: None, shell_integration: false };
         let rec = holders::spawn(&self.holders, &opts, exe_of(caller.pid))
             .map_err(|e| failed(format!("starting pane {pane}'s holder: {e}")))?;
         self.copy_pane_project(&a.pane, &pane);

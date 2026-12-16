@@ -143,6 +143,14 @@ pub struct Spawn {
     pub cols: u16,
     #[serde(default = "default_rows")]
     pub rows: u16,
+    /// Start the login shell (an empty `argv`) with term.hut's shell
+    /// integration (`hut-server hold --shell-integration`), as the app's
+    /// `shellIntegration` setting asks. Absent is off, so a client that
+    /// predates it gets the plain shell it always did, and it is left out
+    /// when off, so a server that predates it sees the args it knew (and
+    /// ignores it when on: a plain shell, as before).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shell_integration: bool,
 }
 
 fn default_cols() -> u16 {

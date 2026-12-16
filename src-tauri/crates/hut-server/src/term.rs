@@ -7,7 +7,8 @@
 //
 // - `term.spawn` starts a holder as the SSH path does
 //   (src-tauri/src/remote/holders.rs `spawn_script`): this very binary's
-//   `hold`, the login shell (`$SHELL -l`) when no argv is given, the home
+//   `hold`, the login shell (`$SHELL -l`, integrated when the client asks
+//   with `shell_integration`) when no argv is given, the home
 //   dir when the cwd is missing or gone, and a pane that already has a live
 //   holder is as good as started.
 // - `term.attach{pane, from_seq}` connects to the pane's holder and sends
@@ -165,6 +166,9 @@ impl Terms {
         check_pane(&s.pane)?;
         let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from).unwrap_or_else(|| "/".into());
         let cwd = Some(PathBuf::from(&s.cwd)).filter(|c| !s.cwd.is_empty() && c.is_dir()).unwrap_or(home);
+        // Integration is for the login shell only: an argv the client
+        // chose starts as it said.
+        let shell_integration = s.shell_integration && s.argv.is_empty();
         let argv = if s.argv.is_empty() {
             let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
             vec![shell, "-l".into()]
@@ -180,6 +184,7 @@ impl Terms {
             rows: s.rows.max(1),
             buffer: None,
             linger: None,
+            shell_integration,
         };
         match holders::spawn(&self.dir, &opts, None) {
             Ok(_) => Ok(json!({})),

@@ -15,7 +15,10 @@
 // - Spawn: `hut-server hold --pane <id> …` started over an exec channel
 //   (backgrounded with its stdio closed, so the channel ends; the holder is
 //   in a session of its own), which waits until the holder is listed. A
-//   holder that lost the race to another (EXIT_PANE_HELD) is as good.
+//   holder that lost the race to another (EXIT_PANE_HELD) is as good. With
+//   the `shellIntegration` setting on (shells::integration_on) it is told
+//   `--shell-integration`, so the host's login shell gets the OSC 133 / 7
+//   marks a local one does (hut_server::hold::integrate).
 // - Attach: the pane's PTY channel execs `hut-server attach <id> --escape
 //   none --seq-marks`. Every spawn is a fresh attach: the tab's xterm is
 //   reset on every spawn (terminals.js), so the screen comes back from the
@@ -171,16 +174,28 @@ fn list_script(bin: &str) -> String {
 }
 
 /// Starts `pane`'s holder: its login shell in `cwd` (HOME when that's
-/// missing or gone) at `cols`×`rows`, its project recorded beside it. Exits
+/// missing or gone) at `cols`×`rows`, its project recorded beside it, with
+/// `integration` the OSC 133 / OSC 7 shell integration a local shell gets
+/// (`hold --shell-integration`: the holder installs the scripts under the
+/// host's HOME and integrates a zsh, bash or fish). Exits
 /// 0 once the holder is listed (or another holder already had the pane),
 /// with hold's status if it exits first, and 124 if it is not up in time.
-pub(super) fn spawn_script(bin: &str, pane: &str, project: &str, cwd: Option<&str>, cols: u16, rows: u16) -> String {
+pub(super) fn spawn_script(
+    bin: &str,
+    pane: &str,
+    project: &str,
+    cwd: Option<&str>,
+    cols: u16,
+    rows: u16,
+    integration: bool,
+) -> String {
     let dir = cwd.filter(|c| !c.is_empty()).unwrap_or("");
+    let integrate = if integration { " --shell-integration" } else { "" };
     format!(
         "H={bin}; \
          mkdir -p \"$HOME/{PANES_DIR}\" && printf '%s' {project} > \"$HOME/{PANES_DIR}/\"{pane}.project; \
          D={dir}; if [ -z \"$D\" ] || ! cd \"$D\" 2>/dev/null; then D=\"$HOME\"; cd; fi; \
-         nohup \"$H\" hold --pane {pane} --cwd \"$D\" --cols {cols} --rows {rows} -- \"${{SHELL:-/bin/sh}}\" -l \
+         nohup \"$H\" hold --pane {pane} --cwd \"$D\" --cols {cols} --rows {rows}{integrate} -- \"${{SHELL:-/bin/sh}}\" -l \
            </dev/null >/dev/null 2>&1 & \
          K=$!; i=0; \
          while [ $i -lt {SPAWN_POLLS} ]; do \
@@ -347,7 +362,15 @@ pub(crate) fn remote_attach(ssh: &SshManager, conn: &SshConn, pane: &RemotePane<
         Plan::Legacy => return crate::legacy_tmux::remote_attach(pane),
         Plan::Spawn => {
             let script =
-                spawn_script(&bin, pane.session, pane.project, pane.cwd, pane.size.cols, pane.size.rows);
+                spawn_script(
+                &bin,
+                pane.session,
+                pane.project,
+                pane.cwd,
+                pane.size.cols,
+                pane.size.rows,
+                crate::shells::integration_on(),
+            );
             let (_, err, code) = exec(ssh, conn, &bin, &script)?;
             if code != 0 {
                 return Err(failed(&format!("starting the holder of {}", pane.session), &err, code));
@@ -514,10 +537,12 @@ pub(super) mod tests {
 
     #[test]
     fn scripts_quote_what_they_are_given() {
-        let s = spawn_script("/h/.hutsonlabs/term.hut/server/hut-server-stable-1", "hut_a", "proj", Some("/srv/it's"), 100, 30);
+        let s = spawn_script("/h/.hutsonlabs/term.hut/server/hut-server-stable-1", "hut_a", "proj", Some("/srv/it's"), 100, 30, false);
         assert!(s.contains("D='/srv/it'\\''s'"), "{s}");
         assert!(s.contains("--pane 'hut_a' --cwd \"$D\" --cols 100 --rows 30 -- \"${SHELL:-/bin/sh}\" -l"), "{s}");
         assert!(s.contains("grep -F -q '\"pane\":\"hut_a\"'"), "{s}");
+        let on = spawn_script("/h/b", "hut_a", "proj", None, 100, 30, true);
+        assert!(on.contains("--rows 30 --shell-integration -- \"${SHELL:-/bin/sh}\" -l"), "{on}");
         assert_eq!(
             attach_cmd("/h/b", "hut_a"),
             "exec '/h/b' attach 'hut_a' --escape none --seq-marks"
@@ -748,7 +773,7 @@ pub(super) mod tests {
 
         // Nothing there yet: spawn.
         assert_eq!(plan(&listed(home, &bin), pane), Plan::Spawn);
-        let (_, err, code) = run(home, &spawn_script(&bin, pane, "proj", Some("/nonexistent/dir"), 80, 24));
+        let (_, err, code) = run(home, &spawn_script(&bin, pane, "proj", Some("/nonexistent/dir"), 80, 24, false));
         assert_eq!(code, 0, "spawn: {err}");
         let host = listed(home, &bin);
         let rec = host.holder(pane).expect("the holder is listed").clone();
@@ -759,7 +784,7 @@ pub(super) mod tests {
         assert!(host.raw().starts_with(&format!("@h{}\t{pane}\tproj\t0\t{fg}\t", rec.pid)), "{}", host.raw());
         assert_eq!(std::fs::canonicalize(&rec.cwd).unwrap(), std::fs::canonicalize(home).unwrap());
         // A second spawn (another window, a race) is as good as the first.
-        let (_, err, code) = run(home, &spawn_script(&bin, pane, "proj", None, 80, 24));
+        let (_, err, code) = run(home, &spawn_script(&bin, pane, "proj", None, 80, 24, false));
         assert_eq!(code, 0, "a second spawn: {err}");
         assert_eq!(listed(home, &bin).holder(pane).map(|r| r.pid), Some(rec.pid));
 
@@ -814,7 +839,7 @@ pub(super) mod tests {
         let reap = Reap(home);
         let home = reap.0.path();
         let pane = "hut_rmt_sh_stubborn";
-        let (_, err, code) = run(home, &spawn_script(&bin, pane, "proj", None, 80, 24));
+        let (_, err, code) = run(home, &spawn_script(&bin, pane, "proj", None, 80, 24, false));
         assert_eq!(code, 0, "spawn: {err}");
         let rec = listed(home, &bin).holder(pane).unwrap().clone();
         let mut a = attach(home, &bin, pane);

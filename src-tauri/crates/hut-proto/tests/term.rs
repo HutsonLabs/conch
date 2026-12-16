@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use hut_proto::caps::{command_cap, Cap, Route, TERM_EVENTS};
 use hut_proto::program_status::{State, StatusRecord};
 use hut_proto::term::{self, Attach, Exited, Gap, Output, Pane, Resize, Resized, SizeWatch, Ask, Snapshot, SnapshotArgs, Spawn, Status, Write, PROBE_GAP};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -87,7 +87,7 @@ fn snapshot_replies_with_the_holders_snapshot() {
 fn spawn_mirrors_hut_server_hold() {
     let env = BTreeMap::from([("HUT_THEME".to_string(), "dark".to_string())]);
     pinned(
-        Spawn { pane: "p1".into(), cwd: "/srv/app".into(), env, argv: vec!["zsh".into(), "-l".into()], cols: 100, rows: 30 },
+        Spawn { pane: "p1".into(), cwd: "/srv/app".into(), env, argv: vec!["zsh".into(), "-l".into()], cols: 100, rows: 30, shell_integration: false },
         json!({
             "pane": "p1", "cwd": "/srv/app", "env": { "HUT_THEME": "dark" },
             "argv": ["zsh", "-l"], "cols": 100, "rows": 30,
@@ -97,8 +97,59 @@ fn spawn_mirrors_hut_server_hold() {
     let bare: Spawn = serde_json::from_value(json!({ "pane": "p2", "cwd": "/" })).unwrap();
     assert_eq!(
         bare,
-        Spawn { pane: "p2".into(), cwd: "/".into(), env: BTreeMap::new(), argv: vec![], cols: 80, rows: 24 }
+        Spawn {
+            pane: "p2".into(),
+            cwd: "/".into(),
+            env: BTreeMap::new(),
+            argv: vec![],
+            cols: 80,
+            rows: 24,
+            shell_integration: false
+        }
     );
+}
+
+#[test]
+fn spawn_shell_integration_is_optional_both_ways() {
+    // On: on the wire as `shell_integration: true`.
+    pinned(
+        Spawn {
+            pane: "p3".into(),
+            cwd: "/".into(),
+            env: BTreeMap::new(),
+            argv: vec![],
+            cols: 80,
+            rows: 24,
+            shell_integration: true,
+        },
+        json!({ "pane": "p3", "cwd": "/", "env": {}, "argv": [], "cols": 80, "rows": 24, "shell_integration": true }),
+    );
+    // Off: left out, so a server that predates it sees exactly what it knew
+    // (the `pinned` above for p1 is that shape).
+    let off = serde_json::to_value(Spawn {
+        pane: "p4".into(),
+        cwd: "/".into(),
+        env: BTreeMap::new(),
+        argv: vec![],
+        cols: 80,
+        rows: 24,
+        shell_integration: false,
+    })
+    .unwrap();
+    assert!(off.get("shell_integration").is_none(), "{off}");
+    // A server that predates it reads a new client's args all the same: the
+    // old shape, which has no such field and ignores what it doesn't know.
+    #[derive(serde::Deserialize, Debug)]
+    #[allow(dead_code)]
+    struct OldSpawn {
+        pane: String,
+        cwd: String,
+        #[serde(default)]
+        argv: Vec<String>,
+    }
+    let new_args = json!({ "pane": "p5", "cwd": "/", "shell_integration": true });
+    let old: OldSpawn = serde_json::from_value(new_args).expect("an old server still parses it");
+    assert_eq!(old.pane, "p5");
 }
 
 #[test]

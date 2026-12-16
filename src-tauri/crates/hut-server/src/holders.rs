@@ -287,6 +287,10 @@ pub struct SpawnOpts {
     /// How long the holder stays after its shell exits; `None` is the
     /// default.
     pub linger: Option<Duration>,
+    /// Integrate the login shell `argv` names (`hold --shell-integration`,
+    /// `hold::integrate`): what a remote pane gets with the app's
+    /// `shellIntegration` setting on.
+    pub shell_integration: bool,
 }
 
 impl SpawnOpts {
@@ -314,6 +318,9 @@ impl SpawnOpts {
         }
         if let Some(l) = self.linger {
             a.extend(["--linger-ms".into(), l.as_millis().to_string()]);
+        }
+        if self.shell_integration {
+            a.push("--shell-integration".into());
         }
         a.push("--".into());
         a.extend(self.argv.iter().cloned());

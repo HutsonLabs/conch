@@ -120,8 +120,9 @@ export const DEFAULTS = {
   // Shell integration (shellIntegration.js): a local zsh, bash or fish
   // starts with the OSC 133 / OSC 7 hooks command blocks, exit chips and the
   // cwd stand on, without a line in any dotfile. Off, it starts as the user's
-  // own config has it. A shell holder's shell gets it when it starts; remote
-  // shells are not covered either way.
+  // own config has it. A shell holder's shell gets it when it starts, local
+  // or remote: an SSH host's holder installs the scripts under the host's
+  // HOME (`hut-server hold --shell-integration`).
   shellIntegration: true,
   // How many workspaces beyond the active one keep their terminal tabs parked
   // (live shells + scrollback) when switched away from. Beyond the cap the

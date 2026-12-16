@@ -64,6 +64,7 @@ fn opts(s: &Scratch, pane: &str, script: &str) -> SpawnOpts {
         rows: 24,
         buffer: None,
         linger: Some(Duration::from_secs(1)),
+        shell_integration: false,
     }
 }
 

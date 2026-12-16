@@ -101,6 +101,12 @@ enum Cmd {
         /// already resolved it).
         #[arg(long, hide = true)]
         dir: Option<PathBuf>,
+        /// The shell is a login shell (`<shell>` or `<shell> -l`): start it
+        /// with term.hut's OSC 133 / OSC 7 shell integration (zsh, bash,
+        /// fish), its scripts written under `$HOME/.term-hut`. Any other
+        /// argv starts as given.
+        #[arg(long)]
+        shell_integration: bool,
         /// The shell and its arguments; `$SHELL` if none.
         #[arg(last = true)]
         argv: Vec<OsString>,
@@ -189,9 +195,20 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Cmd::Hold { pane, cwd, env, cols, rows, buffer, linger_ms, dir, argv } => {
+        Cmd::Hold { pane, cwd, env, cols, rows, buffer, linger_ms, dir, shell_integration, argv } => {
             let linger = std::time::Duration::from_millis(linger_ms);
-            hut_server::hold::run(hut_server::hold::HoldArgs { pane, cwd, env, argv, cols, rows, buffer, linger, dir })
+            hut_server::hold::run(hut_server::hold::HoldArgs {
+                pane,
+                cwd,
+                env,
+                argv,
+                cols,
+                rows,
+                buffer,
+                linger,
+                dir,
+                shell_integration,
+            })
         }
         Cmd::Attach { pane, from_seq, escape, seq_marks, dir } => {
             hut_server::attach::run(hut_server::attach::AttachArgs { pane, from_seq, escape: escape.0, seq_marks, dir })

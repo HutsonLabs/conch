@@ -53,6 +53,7 @@ impl Holders {
             rows: 24,
             buffer: None,
             linger: None,
+            shell_integration: false,
         };
         holders::spawn_with(std::path::Path::new(BIN), &self.0, &opts).expect("a holder");
     }

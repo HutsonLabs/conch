@@ -94,6 +94,7 @@ fn a_pane_holder_starts_disclaimed_and_its_shell_inherits_that() {
         rows: 24,
         buffer: None,
         linger: Some(Duration::from_millis(100)),
+        shell_integration: false,
     };
     let mut child = Command::new(bin())
         .arg("__disclaim")

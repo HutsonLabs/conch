@@ -137,6 +137,8 @@ struct HoldCli {
     linger_ms: u64,
     #[arg(long)]
     dir: Option<PathBuf>,
+    #[arg(long)]
+    shell_integration: bool,
     #[arg(last = true)]
     argv: Vec<OsString>,
 }
@@ -170,6 +172,7 @@ pub fn hold_main(args: Vec<OsString>) -> i32 {
         buffer: cli.buffer,
         linger: Duration::from_millis(cli.linger_ms),
         dir: cli.dir,
+        shell_integration: cli.shell_integration,
     });
     if code == ExitCode::SUCCESS {
         0
@@ -483,6 +486,7 @@ fn spawn_opts(pane: &LocalPane<'_>, launch: hut_core::shell_integration::Launch)
         rows: pane.size.rows.max(1),
         buffer: None,
         linger: None,
+        shell_integration: false,
     }
 }
 
@@ -1261,6 +1265,7 @@ mod tests {
             rows: 20,
             buffer: Some(1000),
             linger: Some(Duration::from_millis(50)),
+            shell_integration: false,
         };
         let args = opts.args(&HoldersDir::at("/d"));
         assert_eq!(args[0], SUBCOMMAND);
@@ -1533,6 +1538,7 @@ mod tests {
             rows: 24,
             buffer: None,
             linger: Some(Duration::from_millis(100)),
+            shell_integration: false,
         };
         let rec = spawn_holder(test_hold_command(&opts.args(&dir)), &dir, "hut_status").unwrap();
         let _reap = Reap(vec![rec.clone()]);
@@ -1575,6 +1581,7 @@ mod tests {
             rows: 24,
             buffer: None,
             linger: Some(Duration::from_millis(100)),
+            shell_integration: false,
         };
         let rec = spawn_holder(test_hold_command(&opts.args(&dir)), &dir, "hut_survive").unwrap();
         let mut reap = Reap(vec![rec.clone()]);
@@ -1641,6 +1648,7 @@ mod tests {
             rows: 24,
             buffer: None,
             linger: Some(Duration::from_millis(100)),
+            shell_integration: false,
         };
         let rec = spawn_holder(test_hold_command(&opts.args(&dir)), &dir, "hut_deaf").unwrap();
         let _reap = Reap(vec![rec.clone()]);
@@ -1679,6 +1687,7 @@ mod tests {
             rows: 24,
             buffer: None,
             linger: Some(Duration::from_millis(100)),
+            shell_integration: false,
         };
         let rec = spawn_holder(test_hold_command(&opts.args(&dir)), &dir, "hut_idle").unwrap();
         let mut reap = Reap(vec![rec.clone()]);
@@ -1741,6 +1750,7 @@ mod tests {
             rows: 10,
             buffer: None,
             linger: Some(Duration::from_millis(100)),
+            shell_integration: false,
         };
         let rec = spawn_holder(test_hold_command(&opts.args(&dir)), &dir, "hut_screen").unwrap();
         let mut reap = Reap(vec![rec.clone()]);
@@ -1818,6 +1828,7 @@ mod tests {
             rows: 24,
             buffer: None,
             linger: Some(Duration::from_millis(100)),
+            shell_integration: false,
         };
         let rec = spawn_holder(test_hold_command(&opts.args(&dir)), &dir, "hut_latest").unwrap();
         let mut reap = Reap(vec![rec.clone()]);

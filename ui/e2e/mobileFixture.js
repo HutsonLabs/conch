@@ -1,7 +1,9 @@
 // The phone layout's fake world, shared by ui/e2e/mobile.test.js and the
 // screenshot run (bun ui/e2e/mobileShots.js): an iPhone-sized page on
 // `?mobile=1`, two connected servers and one that isn't, three projects, a
-// device key, and a shell whose prompt announces itself (OSC 133).
+// device key, and a shell whose prompt announces itself (OSC 133), as a
+// held shell on a host does with shell integration on (hut-server hold
+// --shell-integration).
 import { openUi } from "./harness.js";
 
 export const IPHONE = {

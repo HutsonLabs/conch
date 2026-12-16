@@ -212,6 +212,7 @@ async fn over_a_real_daemon_the_tailnet_drops_and_ssh_carries_on_and_back() {
         argv: vec!["/bin/sh".into(), "-c".into(), SHELL.into()],
         cols: 80,
         rows: 24,
+        shell_integration: false,
     };
     ok(&client, "term.spawn", serde_json::to_value(spawn).unwrap()).await;
     ok(&client, "term.attach", json!({ "pane": "p1", "from_seq": 0 })).await;

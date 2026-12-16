@@ -85,6 +85,13 @@ pub fn shell_integration(enabled: bool) {
     SHELL_INTEGRATION.store(enabled, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Whether the `shellIntegration` setting is on: a remote pane's holder is
+/// told to integrate its login shell (remote::holders::spawn_script) when
+/// it is, the host's scripts being the host's own business.
+pub fn integration_on() -> bool {
+    SHELL_INTEGRATION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// How a local login shell starts (plain, or a holder's): integrated when
 /// the setting is on
 /// and the scripts could be written under `$HOME/.term-hut`, `-l` and
@@ -92,7 +99,7 @@ pub fn shell_integration(enabled: bool) {
 /// host and the sandbox's `$HOME` and environment aren't its.
 pub fn plain_launch(shell: &str) -> hut_core::shell_integration::Launch {
     use hut_core::shell_integration as si;
-    let dir = if SHELL_INTEGRATION.load(std::sync::atomic::Ordering::Relaxed) && !crate::hostspawn::under_flatpak() {
+    let dir = if integration_on() && !crate::hostspawn::under_flatpak() {
         home().ok().map(|h| si::dir(&h)).filter(|d| si::install(d).is_ok())
     } else {
         None

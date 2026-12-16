@@ -1,6 +1,7 @@
-// Shell integration (hut-core shell_integration.rs): a local zsh, bash
-// or fish is spawned with scripts that emit the OSC 133 marks and OSC 7 cwd
-// reports terminals.js parses. The `shellIntegration` setting turns that
+// Shell integration (hut-core shell_integration.rs): a zsh, bash or fish,
+// local or on an SSH host (hut-server hold --shell-integration), is spawned
+// with scripts that emit the OSC 133 marks and OSC 7 cwd reports
+// terminals.js parses. The `shellIntegration` setting turns that
 // off; the backend holds its own copy, since the spawn reads it there.
 
 /// Keep the backend's copy of the setting current: `shell_integration
