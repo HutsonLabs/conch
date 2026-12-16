@@ -5,6 +5,7 @@ import { test, expect } from "bun:test";
 import {
   autoStopTargets, groupOf, idleFor, idleTargets, isIdle, quietSpan, sessionRows, sessionsSummary, shellName,
   stalePrompt, staleTargets, stopPrompt, tildePath, watchedElsewhere,
+  tabClosePrompt, paneBusy, projectRemovePrompt, serverForgetPrompt,
 } from "../src/shellSessions.js";
 
 const s = (session, project, command, extra = {}) => ({
@@ -242,4 +243,47 @@ test("holder panes sit beside legacy tmux ones and go idle, auto-stop and Stop t
   // The background cleanup: local, quiet, at a prompt, nobody watching.
   expect(autoStopTargets(rows, NOW, 1).map((r) => r.session).sort()).toEqual(["hut_sh_held", "hut_sh_tmux"]);
   expect(sessionsSummary(rows, 4)).toBe("10 shells · 4 idle");
+});
+
+// --- Closing a tab, removing a project -----------------------------------------
+
+test("closing a tab whose shell is at its prompt doesn't ask", () => {
+  expect(tabClosePrompt([{ watch: false, running: false, command: null, agent: null }], "“zsh”")).toBeNull();
+  expect(tabClosePrompt([], "“zsh”")).toBeNull();
+});
+
+test("closing a tab running an agent or a command asks, naming it", () => {
+  const ask = tabClosePrompt([{ running: false, agent: "claude" }], "“api”");
+  expect(ask.title).toBe("Close “api”?");
+  expect(ask.body).toContain("“claude” is still running");
+  expect(ask.body).toContain("ends its shell");
+  expect(ask).toMatchObject({ confirmLabel: "Close tab", danger: true });
+  const cmd = tabClosePrompt([{ running: true, command: null }], "“build”");
+  expect(cmd.body).toStartWith("A command is still running");
+  const two = tabClosePrompt([{ running: true, command: "make" }, { agent: "claude" }], "“x”");
+  expect(two.body).toContain("“make”, “claude” are still running");
+  expect(two.body).toContain("ends its shells");
+});
+
+test("a watched shell only detaches, so closing it never asks", () => {
+  expect(tabClosePrompt([{ watch: true, agent: "claude" }], "“theirs”")).toBeNull();
+});
+
+test("busy is the last tab's test too: a running command or an agent", () => {
+  expect(paneBusy({ running: true })).toBe(true);
+  expect(paneBusy({ agent: "vim" })).toBe(true);
+  expect(paneBusy({ running: false, agent: null })).toBe(false);
+});
+
+test("removing a project or forgetting a server says the shells stop, not that nothing is deleted", () => {
+  const rm = projectRemovePrompt("api");
+  expect(rm.title).toBe("Remove api?");
+  expect(rm.body).toContain("shells are stopped");
+  expect(rm.body).not.toContain("Nothing on the server is deleted");
+  expect(rm).toMatchObject({ confirmLabel: "Remove", danger: true });
+  const fg = serverForgetPrompt("build-box", 2);
+  expect(fg.body).toContain("Its 2 projects leave the list too, and their shells are stopped");
+  expect(fg.body).not.toContain("Nothing on the server is deleted");
+  expect(serverForgetPrompt("box", 1).body).toStartWith("Its 1 project leaves the list too, and its shells are stopped");
+  expect(serverForgetPrompt("box", 0).body).toBe("No files on the server are touched; connect to it again any time.");
 });

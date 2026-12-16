@@ -66,7 +66,9 @@ import { connLabel } from "./hostPaths.js";
 import { connKey, placeTag } from "./anchors.js";
 import { dropProgramStatus, seenProgramStatus, setProgramStatus } from "./programStatus.js";
 import { el, mkBtn } from "./dom.js";
-import { toast } from "./toast.js";
+import { toast, confirmDialog } from "./toast.js";
+import { tabClosePrompt, paneBusy } from "./shellSessions.js";
+import { trackOption, optionIsMeta, isShiftEnter, ALT_ENTER } from "./termKeys.js";
 import { TabStrip } from "./tabstrip.js";
 import {
   ownerStrip, panelsEnabled, relayoutPanels, takePlacement, panelHidOf, applyHostTree, setPanelHost,
@@ -83,7 +85,7 @@ import { copySummary, parseOsc52 } from "./copyText.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import { mintPaneKey, sessionName } from "./shellKeys.js";
 import { isMobile, hasDesktopChrome } from "./platform.js";
-import { buildPreamble, stripMarkers } from "./shellRestore.js";
+import { buildPreamble, stripMarkers, readTail } from "./shellRestore.js";
 import { crumb } from "./hangWatch.js";
 import { buildLineLink, lineAt, resolveLine, trimTracker, lineHash, linkHostOf, findLinkedLine } from "./lineLinks.js";
 import { agentOf } from "./agentIcons.js";
@@ -99,6 +101,15 @@ import { docView, planReconcile, findPane, parseHolder, panelIdsOf } from "./hos
 import { createLayoutSync } from "./hostLayoutSync.js";
 
 const MAX_SHELLS = 12; // a soft ceiling on shells (one per tab)
+
+/// The ceiling used to be silent: ⌘T did nothing, and a restore or a host
+/// layout with more tabs than this just left the rest out. Now each says so.
+/// `dropped` counts the tabs a restore or reconcile left out.
+function capNotice(dropped = 0) {
+  toast(dropped
+    ? `${dropped} more tab${dropped === 1 ? "" : "s"} not opened: term.hut runs at most ${MAX_SHELLS} shells at once. Close some tabs to make room.`
+    : `No new shell: term.hut runs at most ${MAX_SHELLS} at once. Close a tab to make room.`, "info");
+}
 // What we answer XTVERSION with. The emulator is the honest answer (it's what
 // a TUI adapts its rendering to), and the version has to be tracked by hand —
 // xterm.js exposes no version constant on the UMD build. Bump alongside
@@ -701,8 +712,11 @@ async function reconcileTabs(doc) {
     tab.label = v.label;
   }
   // Shells the host has that this device doesn't show yet.
-  for (const v of plan.add) {
-    if (totalShells() >= MAX_SHELLS) break;
+  for (const [n, v] of plan.add.entries()) {
+    if (totalShells() >= MAX_SHELLS) {
+      capNotice(plan.add.length - n);
+      break;
+    }
     await newTab(null, { view: v });
     if (epoch !== anchorEpoch) return;
   }
@@ -855,11 +869,34 @@ function dropWebgl(pane) {
 function giveWebgl(pane) {
   if (!pane || pane.webgl || !webglTerminals()) return;
   try {
-    pane.webgl = new WebglAddon();
-    pane.term.loadAddon(pane.webgl);
+    const webgl = new WebglAddon();
+    // A lost context (a GPU switch, sleep, the OS reclaiming memory on the
+    // phone) leaves the addon drawing nothing: the pane goes blank. Dispose it
+    // — xterm falls back to the DOM renderer at once — and try a fresh one
+    // shortly, as the quick terminal does (quick.js).
+    webgl.onContextLoss(() => webglLost(pane, webgl));
+    pane.webgl = webgl;
+    pane.term.loadAddon(webgl);
   } catch {
     pane.webgl = null; // WebGL unavailable; xterm falls back to the DOM renderer.
   }
+}
+
+/// Context losses a pane may take before it stays on the DOM renderer: a GPU
+/// that keeps dropping contexts would otherwise flicker the pane forever.
+const WEBGL_RETRIES = 3;
+const WEBGL_RETRY_MS = 1000;
+
+function webglLost(pane, webgl) {
+  if (pane.webgl !== webgl) return; // already handed off or replaced
+  dropWebgl(pane);
+  pane.webglLosses = (pane.webglLosses ?? 0) + 1;
+  if (pane.webglLosses > WEBGL_RETRIES) return;
+  // Only while it is still the front pane: a tab switch moved WebGL on, and
+  // activate() gives it back when this one returns to the front.
+  setTimeout(() => {
+    if (paneOf(active) === pane && !pane.webgl) giveWebgl(pane);
+  }, WEBGL_RETRY_MS);
 }
 
 // --- Inline images ---
@@ -882,6 +919,24 @@ function giveImages(pane) {
 function dropImages(pane) {
   pane?.images?.dispose();
   if (pane) pane.images = null;
+}
+
+/// Every key a pane's xterm sees, first (attachCustomKeyEventHandler): which
+/// Option is Meta right now, and Shift+Enter in an agent (termKeys.js).
+/// Returning false keeps xterm from handling the event itself.
+function onTermKey(pane, held, ev) {
+  trackOption(held, ev);
+  const meta = optionIsMeta(settings().termOptionMeta, held);
+  if (pane.term.options.macOptionIsMeta !== meta) pane.term.options.macOptionIsMeta = meta;
+  if (isShiftEnter(ev) && (agentIn(pane) || isAgentPane({ command: pane.agent ?? "" }))) {
+    // The keypress that would follow is xterm's CR: stop it as well.
+    if (ev.type === "keydown") {
+      ev.preventDefault();
+      pane.term.input(ALT_ENTER, true);
+    }
+    return false;
+  }
+  return true;
 }
 
 /// The renderer's cell size in CSS px. xterm keeps it private
@@ -930,7 +985,9 @@ function makePane(tab, { id, n }) {
     fontSize: termFontPx(),
     cursorStyle: settings().termCursorStyle,
     cursorBlink: settings().termCursorBlink,
-    macOptionIsMeta: true,
+    // Settings ▸ Terminal ▸ Option as Meta (termKeys.js); onTermKey keeps it
+    // current per keystroke, for "left" and for a change of setting.
+    macOptionIsMeta: optionIsMeta(settings().termOptionMeta),
     // Full-screen TUIs (Claude's included) turn mouse reporting on, which hands
     // every drag to the program and leaves no way to highlight text. xterm's
     // escape hatch on macOS is Option+drag, and *only* when this is set — its
@@ -959,6 +1016,8 @@ function makePane(tab, { id, n }) {
   // Ports watch, which sends a remote shell's localhost link to its forward).
   term.loadAddon(new WebLinksAddon((_e, uri) => openTermLink(uri, pane.conn)));
   term.open(host);
+  const held = { left: false, right: false };
+  term.attachCustomKeyEventHandler((ev) => onTermKey(pane, held, ev));
   // File paths in output (compiler/test locations) become ⌘-clickable links
   // into the editor pane. Registered after open; term.dispose() tears it down.
   attachPathLinks(term, id);
@@ -994,9 +1053,13 @@ function makePane(tab, { id, n }) {
   pane.trimMark = null;
   term.onWriteParsed(() => observeTrim(pane));
   // Counted: the Sessions poll reads an agent's screen again only once its
-  // tab has painted something since (agentModel.captureSig).
+  // tab has painted something since (agentModel.captureSig). And dirty: the
+  // crash snapshot (snapshotPane) skips a pane nothing has written to since
+  // its last one — dirty from birth, since a restored preamble is worth a save.
+  pane.snapDirty = true;
   term.onWriteParsed(() => {
     pane.outSeq = (pane.outSeq ?? 0) + 1;
+    pane.snapDirty = true;
   });
   // Command blocks (blockView.js): the chips, the sticky header, selection
   // and folds over this pane's spans. The actions live below, by the spans.
@@ -2103,7 +2166,7 @@ export function runShells() {
 /// in the editor — the result comes back to the gutter.
 export async function openRunShell() {
   const prev = active;
-  const tab = await newTab();
+  const tab = await newTab(null, { quiet: true }); // runGutterUi.js says it
   const pane = tab ? paneOf(tab) : null;
   if (!pane) return null;
   await waitForPrompt(pane);
@@ -2481,8 +2544,14 @@ function activate(tab) {
 /// being shown here: nothing goes back to the host for it. A fresh tab of a
 /// workspace that follows its host layout goes there, in the panel the
 /// panels put it in.
-export async function newTab(key = null, { seen, label = null, watch = null, view = null } = {}) {
-  if (totalShells() >= MAX_SHELLS) return null;
+///
+/// At the shell cap it opens nothing and says so (capNotice), unless `quiet`:
+/// a caller with its own word for it.
+export async function newTab(key = null, { seen, label = null, watch = null, view = null, quiet = false } = {}) {
+  if (totalShells() >= MAX_SHELLS) {
+    if (!quiet) capNotice();
+    return null;
+  }
   const epoch = anchorEpoch;
   // A watched shell keeps its owner's key: it names the window to attach.
   const want = view?.key ?? watch?.key ?? key;
@@ -2544,13 +2613,16 @@ export async function newTab(key = null, { seen, label = null, watch = null, vie
 /// listening" — with a timeout for shells that have no integration installed,
 /// where the worst case is the command landing a beat early and being echoed
 /// oddly rather than half-typed.
-export async function runInNewTab(command) {
+///
+/// `quiet`: a caller with a fallback for the shell cap (lspStatusUi.js runs in
+/// an existing shell instead) says so, and the cap's notice stays unsaid.
+export async function runInNewTab(command, { quiet = false } = {}) {
   // Spawning a tab into a closed panel runs the command where nobody can see
   // it answer, prompt, or fail — so the panel comes forward first. Every
   // caller of this wants the output; the ones that only want a PTY use
   // newTab directly.
   window.dispatchEvent(new CustomEvent("show-panel", { detail: "terminal" }));
-  const tab = await newTab();
+  const tab = await newTab(null, { quiet });
   return runInFreshPane(paneOf(tab), command);
 }
 
@@ -2631,8 +2703,11 @@ function destroyPane(pane, { keepSession = false } = {}) {
   pane.veils?.clear();
   renderVeil(pane);
   invoke("pty_kill", { termId: pane.id });
-  // A watched shell is its owner's: closing the tab only detaches.
-  if (!keepSession && !pane.watch) dropShell(pane.id, anchor?.connection ?? null, pane.holder);
+  // A watched shell is its owner's: closing the tab only detaches. The kill
+  // goes to the host the PANE is on (makePane's `conn`), not the active
+  // project's: removing a parked project on another host used to send it to
+  // the wrong one, leaking the real shell and perhaps killing a namesake.
+  if (!keepSession && !pane.watch) dropShell(pane.id, pane.conn ?? null, pane.holder);
   pane.unlisten?.();
   forgetShell(pane.id);
   // A deferred resize for a pane that no longer exists would reach a dead
@@ -2658,7 +2733,29 @@ function destroyTab(tab, opts) {
 /// screen counts them and ⌘1 brings the tab back as it was; ended, the
 /// workspace is left with no tabs and the panel opens a fresh one the next
 /// time it shows (ensureTab).
-export function closeTab(tid) {
+///
+/// Any other tab ends its shells outright, so one with a command or an agent
+/// running asks first (shellSessions.js tabClosePrompt) — the same "running
+/// or agent" test the last tab's "idle" mode spares a shell by.
+export async function closeTab(tid) {
+  const tab = tabs.find((t) => t.tid === tid);
+  if (!tab) return;
+  if (tabs.length >= 2) {
+    const ask = tabClosePrompt(closeFacts(tab), `“${tabTitle(tab)}”`);
+    if (ask && !(await confirmDialog(ask))) return;
+  }
+  closeTabNow(tid);
+}
+
+/// The facts tabClosePrompt and lastTabEnds read off a tab's panes.
+const closeFacts = (tab) =>
+  [...tab.panes.values()].map((p) => {
+    const run = p.spans?.running() ?? null;
+    return { watch: !!p.watch, running: !!run, command: run?.command ?? null, agent: p.agent ?? null };
+  });
+
+function closeTabNow(tid) {
+  // Looked up again: a confirm may have stood between the ask and now.
   const i = tabs.findIndex((t) => t.tid === tid);
   if (i < 0) return;
   if (tabs.length < 2) {
@@ -2698,7 +2795,7 @@ export function closeActiveTab() {
 function lastTabEnds(mode, tab) {
   if (mode === "always") return true;
   if (mode === "keep") return false;
-  return [...tab.panes.values()].every((p) => !p.spans?.running() && !p.agent);
+  return !closeFacts(tab).some(paneBusy);
 }
 
 /// The terminal panel came up: a workspace whose last tab closed with its
@@ -3079,9 +3176,12 @@ async function restoreTabs(epoch) {
   if (hosted?.sync.managed()) {
     hosted.adopted = true;
     const view = docView(hosted.sync.view());
-    for (const v of view.tabs) {
+    for (const [n, v] of view.tabs.entries()) {
       if (epoch !== anchorEpoch) return;
-      if (totalShells() >= MAX_SHELLS) break;
+      if (totalShells() >= MAX_SHELLS) {
+        capNotice(view.tabs.length - n);
+        break;
+      }
       await newTab(null, { view: v });
     }
     if (epoch !== anchorEpoch) return;
@@ -3093,9 +3193,13 @@ async function restoreTabs(epoch) {
     hosted.sync.sync();
     return;
   }
-  for (const { key, label } of storedTabs()) {
+  const stored = storedTabs();
+  for (const [n, { key, label }] of stored.entries()) {
     if (epoch !== anchorEpoch) return; // a newer switch owns the pane now
-    if (totalShells() >= MAX_SHELLS) break;
+    if (totalShells() >= MAX_SHELLS) {
+      capNotice(stored.length - n);
+      break;
+    }
     await newTab(key, { seen: restoreSeen, label });
   }
   restoreSeen.clear();
@@ -3237,10 +3341,17 @@ const SNAPSHOT_MS = 45_000;
 
 /// Write one pane's tail. Parked workspaces included — those are exactly the
 /// panes whose history the user cannot currently see and would most miss.
+///
+/// Only a pane written to since its last snapshot (snapDirty, set by every
+/// parsed write), and only its tail: readTail walks up from the bottom and
+/// stops at shellRestore.js's caps instead of reading 10 000 rows of
+/// scrollback to keep 2 000 lines. Twelve idle panes cost nothing now.
 function snapshotPane(pane) {
   if (pane.watch) return; // its owner keeps its scrollback
+  if (!pane.snapDirty) return;
+  pane.snapDirty = false;
   try {
-    saveSnapshot(pane.id, captureBuffer(pane.term), {
+    saveSnapshot(pane.id, readTail(pane.term.buffer.normal), {
       cwd: pane.osc7?.path ?? null,
       title: pane.title ?? null,
     });

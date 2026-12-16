@@ -5,7 +5,7 @@
 import { test, expect } from "bun:test";
 import {
   trimTail, buildPreamble, agoLabel, makeSnapshot, parseSnapshot, stripMarkers,
-  MAX_LINES,
+  MAX_LINES, readTail,
 } from "../src/shellRestore.js";
 
 const NOW = 1_700_000_000_000;
@@ -169,4 +169,58 @@ test("the trimmed rule is dropped too; lookalike output is not", () => {
 test("a snapshot saved before stripping existed is cleaned on load", () => {
   const raw = { v: 1, savedAt: NOW, tail: ["a", "── restored from 2h ago · new shell below ──", "b"] };
   expect(parseSnapshot(raw).tail).toEqual(["a", "b"]);
+});
+
+// --- readTail: the snapshot reads its tail from the bottom -----------------------
+
+/// A fake xterm buffer from rows of [text, isWrapped].
+const fakeBuf = (rows) => ({
+  length: rows.length,
+  getLine: (y) => rows[y] && { isWrapped: rows[y][1], translateToString: () => rows[y][0] },
+});
+
+/// captureBuffer (terminals.js) as it was: the whole buffer, top to bottom.
+function forward(buf) {
+  const lines = [];
+  let cur = null;
+  for (let y = 0; y < buf.length; y++) {
+    const line = buf.getLine(y);
+    if (line.isWrapped && cur !== null) cur += line.translateToString(true);
+    else {
+      if (cur !== null) lines.push(cur);
+      cur = line.translateToString(true);
+    }
+  }
+  if (cur !== null) lines.push(cur);
+  while (lines.length && lines[lines.length - 1] === "") lines.pop();
+  return lines;
+}
+
+test("readTail rejoins wrapped rows and drops trailing blanks, as captureBuffer does", () => {
+  const buf = fakeBuf([["$ ls", false], ["abc", false], ["def", true], ["ghi", true], ["$ ", false], ["", false], ["", false]]);
+  expect(readTail(buf)).toEqual(["$ ls", "abcdefghi", "$ "]);
+  expect(readTail(buf)).toEqual(forward(buf));
+  // A top row that is itself a continuation (its head scrolled off) starts a line.
+  expect(readTail(fakeBuf([["tail", true], ["next", false]]))).toEqual(["tail", "next"]);
+  expect(readTail(fakeBuf([]))).toEqual([]);
+});
+
+test("readTail stops at the caps, and trimTail of it equals trimTail of the whole buffer", () => {
+  let seed = 7;
+  const rnd = (n) => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) % n);
+  for (let round = 0; round < 40; round++) {
+    const rows = Array.from({ length: 1 + rnd(400) }, (_, y) => ["x".repeat(rnd(60)), y > 0 && rnd(4) === 0]);
+    const buf = fakeBuf(rows);
+    const caps = { maxLines: 1 + rnd(120), maxBytes: 1 + rnd(3000) };
+    const tail = readTail(buf, caps);
+    expect(tail.length).toBeLessThanOrEqual(caps.maxLines + 1);
+    expect(trimTail(tail, caps)).toEqual(trimTail(forward(buf), caps));
+  }
+});
+
+test("readTail reads only the bottom of a long buffer", () => {
+  let reads = 0;
+  const buf = { length: 100_000, getLine: () => (reads++, { isWrapped: false, translateToString: () => "line" }) };
+  expect(readTail(buf).length).toBe(MAX_LINES + 1);
+  expect(reads).toBe(MAX_LINES + 1);
 });

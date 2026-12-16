@@ -281,6 +281,10 @@ export const SECTIONS = [
             "A typeface without them draws the characters as before." },
       ] },
       { title: "Behavior", fields: [
+        { key: "termOptionMeta", type: "segmented", label: "Option as Meta",
+          options: [["both", "both"], ["left", "left only"], ["off", "off"]],
+          hint: "Meta sends ⌥b, ⌥f and ⌥↩ to the shell and agents as Esc-prefixed keys. " +
+            "Left only keeps the right Option for typing # @ [ { on UK, German and similar layouts." },
         { key: "termCopyOnSelect", type: "toggle", label: "Copy on select",
           hint: "Selecting text in the terminal copies it to the clipboard." },
         { key: "termBlocks", type: "toggle", label: "Command blocks",
@@ -301,7 +305,7 @@ export const SECTIONS = [
             ["keep", "keeps its shell running"],
             ["always", "ends its shell"],
           ],
-          hint: "Other tabs always end their shells. A kept shell lives on — the start screen " +
+          hint: "Other tabs end their shells (asking first when one is running something). A kept shell lives on — the start screen " +
             "counts it and ⌘⇧U lists it." },
       ] },
       { title: "Idle sessions", fields: [

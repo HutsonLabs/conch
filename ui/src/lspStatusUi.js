@@ -216,7 +216,7 @@ async function install(server, path) {
   // A tab of its own (on the active workspace, which is the file's host), so
   // the output has a place and the user's own shell stays theirs; the
   // focused shell on that host when a new tab can't be had (the shell cap).
-  let ran = await runInNewTab(cmd);
+  let ran = await runInNewTab(cmd, { quiet: true });
   if (!ran) {
     const shell = terminalForFile(conn, activeShells());
     if (shell) {

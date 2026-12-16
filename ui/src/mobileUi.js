@@ -18,12 +18,12 @@
 // Every project is remote: there is no "this machine" on a phone.
 import { invoke, listen } from "./tauri.js";
 import { div, el, mkBtn } from "./dom.js";
-import { toast, confirmDialog, promptDialog } from "./toast.js";
+import { toast, promptDialog } from "./toast.js";
 import { showMenu } from "./menu.js";
 import { copyText } from "./clipboard.js";
 import {
   anchorsSnapshot, gitReadout, onAnchorChange, onLocationChange, setActiveAnchor, activeAnchor,
-  connKey, openFolderOnServer, forgetServer, removeAnchor,
+  connKey, openFolderOnServer, forgetServer, confirmRemoveAnchor,
 } from "./anchors.js";
 import { remoteStatus, mountConnectStages, hostName } from "./remoteUi.js";
 import { reconnectServer } from "./serverUi.js";
@@ -1113,15 +1113,7 @@ function tabOptions(btn) {
     { label: "Review agent changes", run: () => import("./agentReviewUi.js").then((m) => m.toggleAgentReview()) },
     { label: `Server: ${serverLabel(a.connection)}`, run: () => setNav(push(nav, { view: "server", key: connKey(a.connection) })) },
     "-",
-    { label: "Remove project…", danger: true, run: async () => {
-      const ok = await confirmDialog({
-        title: `Remove ${baseName(a.path)}?`,
-        body: "It leaves term.hut's list. Nothing on the server is deleted.",
-        confirmLabel: "Remove",
-        danger: true,
-      });
-      if (ok) removeAnchor(a.id);
-    } },
+    { label: "Remove project…", danger: true, run: () => confirmRemoveAnchor(a.id) },
   ]);
 }
 

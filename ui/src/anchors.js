@@ -31,6 +31,7 @@ import {
 } from "./locations.js";
 import { asButton } from "./a11y.js";
 import { toast, confirmDialog, promptDialog } from "./toast.js";
+import { projectRemovePrompt, serverForgetPrompt } from "./shellSessions.js";
 import { showMenu } from "./menu.js";
 import { offerTrust, grantTrust } from "./claudeTrust.js";
 import { kitWorktreeBadge } from "./kit.js";
@@ -622,20 +623,14 @@ export async function replaceServer(from, to) {
 }
 
 /// Take a server out of term.hut: the saved server and every project on it
-/// leave the switcher. Nothing on the server itself is touched.
+/// leave the switcher, and those projects' shells are stopped (removeAnchors →
+/// anchor-removed). Its files are not touched.
 export async function forgetServer(conn) {
   const ids = state.anchors
     .filter((a) => a.connection && connKey(a.connection) === connKey(conn))
     .map((a) => a.id);
   const n = ids.filter((id) => !state.anchors.find((a) => a.id === id)?.parentId).length;
-  const ok = await confirmDialog({
-    title: `Forget ${placeLabel(conn)}?`,
-    body:
-      (n ? `Its ${n} project${n === 1 ? "" : "s"} leave${n === 1 ? "s" : ""} the list too. ` : "") +
-      "Nothing on the server is deleted; connect to it again any time.",
-    confirmLabel: "Forget server",
-    danger: true,
-  });
+  const ok = await confirmDialog(serverForgetPrompt(placeLabel(conn), n));
   if (!ok) return;
   state.servers = state.servers.filter((s) => connKey(s) !== connKey(conn));
   state.serverNames = Object.fromEntries(Object.entries(state.serverNames).filter(([k]) => k !== connKey(conn)));
@@ -689,6 +684,17 @@ function dropAnchorState(id) {
   gitInfo.delete(id);
   invoke("unwatch_worktrees", { anchorId: id }).catch(() => {});
   window.dispatchEvent(new CustomEvent("anchor-removed", { detail: id }));
+}
+
+/// The chip's × and the phone's "Remove project…": ask first, because removing
+/// a project ends its shells and whatever runs in them (shellSessions.js
+/// projectRemovePrompt), then remove.
+export async function confirmRemoveAnchor(id) {
+  const a = state.anchors.find((x) => x.id === id);
+  if (!a) return false;
+  if (!(await confirmDialog(projectRemovePrompt(baseName(a.path))))) return false;
+  await removeAnchor(id);
+  return true;
 }
 
 export async function removeAnchor(id) {
@@ -808,9 +814,9 @@ function renderChip(a, depth) {
 
   const del = mkBtn("×", "anchor-del", (e) => {
     e.stopPropagation();
-    removeAnchor(a.id);
+    confirmRemoveAnchor(a.id);
   });
-  del.title = "Remove anchor";
+  del.title = "Remove project…";
   chip.appendChild(del);
 
   chip.addEventListener("click", () => setActiveAnchor(a.id));

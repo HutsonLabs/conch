@@ -217,7 +217,7 @@ describe.skipIf(!ready)("remote servers", () => {
       await ui.page.getByRole("menuitem", { name: "Forget server…" }).click();
       const confirm = ui.page.locator(".confirm-overlay");
       await confirm.waitFor();
-      expect(await confirm.locator(".confirm-body").textContent()).toContain("Nothing on the server is deleted");
+      expect(await confirm.locator(".confirm-body").textContent()).toContain("No files on the server are touched");
       await confirm.getByRole("button", { name: "Forget server" }).click();
       await confirm.waitFor({ state: "detached" });
       expect(ui.ops()).toContainEqual({ op: "remove", ids: ["a1"] });

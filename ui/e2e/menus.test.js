@@ -78,6 +78,14 @@ async function projectMenu(ui) {
   });
 }
 
+/// Answer the confirm a chip's × raises.
+async function confirmRemove(ui, button) {
+  const confirm = ui.page.locator(".confirm-overlay");
+  await confirm.waitFor();
+  await confirm.getByRole("button", { name: button, exact: true }).click();
+  await confirm.waitFor({ state: "detached" });
+}
+
 describe.skipIf(!ready)("titlebar menus: server menu lists every location, project menu only the selected one's", () => {
   test("the server button is always shown and names this machine for a local project", async () => {
     const ui = await boot();
@@ -328,11 +336,31 @@ describe.skipIf(!ready)("titlebar menus: server menu lists every location, proje
     }
   }, T);
 
+  test("the chip's × asks first, says the shells stop, and Cancel keeps the project", async () => {
+    const ui = await boot({ activeAnchorId: "b2" });
+    try {
+      await projectMenu(ui);
+      await ui.page.click('#path-menu .anchor-chip[data-id="b2"] .anchor-del');
+      const confirm = ui.page.locator(".confirm-overlay");
+      await confirm.waitFor();
+      const body = await confirm.locator(".confirm-body").textContent();
+      expect(body).toContain("shells are stopped");
+      expect(body).not.toContain("Nothing on the server is deleted");
+      await confirmRemove(ui, "Cancel");
+      expect(ui.ops().some((o) => o.op === "remove")).toBe(false);
+      expect(await ui.page.locator('#path-menu .anchor-chip[data-id="b2"]').count()).toBe(1);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("removing the project you stand on keeps you on its server, in its next most recent project", async () => {
     const ui = await boot({ activeAnchorId: "b2" });
     try {
       await projectMenu(ui);
       await ui.page.click('#path-menu .anchor-chip[data-id="b2"] .anchor-del');
+      await confirmRemove(ui, "Remove");
       await ui.page.waitForFunction(() => document.getElementById("status-path-text").textContent === "app");
       expect(await ui.page.getAttribute("#status-server", "data-location")).toBe(BOX_KEY);
       expect(await ui.page.textContent("#status-server-host")).toBe("build-box");
@@ -353,6 +381,7 @@ describe.skipIf(!ready)("titlebar menus: server menu lists every location, proje
     try {
       await projectMenu(ui);
       await ui.page.click('#path-menu .anchor-chip[data-id="b2"] .anchor-del');
+      await confirmRemove(ui, "Remove");
       await ui.page.waitForFunction(() => !document.querySelector('#path-menu .anchor-chip[data-id="b2"]'));
       expect(await ui.page.getAttribute("#status-server", "data-location")).toBe(BOX_KEY);
       expect(ui.ops()).toContainEqual({ op: "setActive", id: null });

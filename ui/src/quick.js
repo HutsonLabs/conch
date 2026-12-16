@@ -28,6 +28,7 @@ import { ensureFontLoaded } from "./fontloader.js";
 import { openExternal } from "./links.js";
 import { createSpawnGate } from "./spawnGate.js";
 import { webglTerminals } from "./termRenderer.js";
+import { trackOption, optionIsMeta } from "./termKeys.js";
 import { connLabel } from "./hostPaths.js";
 import { projectSession, quickSession } from "./shellKeys.js";
 import { accelLabel, activeAnchorOf, targetKey, whereLabel } from "./quickTerm.js";
@@ -47,7 +48,7 @@ const term = new Terminal({
   fontSize: termFontPx(),
   cursorStyle: settings().termCursorStyle,
   cursorBlink: settings().termCursorBlink,
-  macOptionIsMeta: true,
+  macOptionIsMeta: optionIsMeta(settings().termOptionMeta), // kept current below
   macOptionClickForcesSelection: true, // see terminals.js makePane
   scrollback: settings().termScrollback,
   theme: terminalTheme("--ctp-mantle"), // quick.html paints the page mantle
@@ -57,6 +58,14 @@ const fit = new FitAddon();
 term.loadAddon(fit);
 term.loadAddon(new WebLinksAddon((_e, uri) => openExternal(uri)));
 term.open(host);
+// Which Option is Meta, per keystroke: Settings ▸ Terminal ▸ Option as Meta,
+// "left" included (termKeys.js; terminals.js onTermKey does the same).
+const optionHeld = { left: false, right: false };
+term.attachCustomKeyEventHandler((ev) => {
+  const meta = optionIsMeta(settings().termOptionMeta, trackOption(optionHeld, ev));
+  if (term.options.macOptionIsMeta !== meta) term.options.macOptionIsMeta = meta;
+  return true;
+});
 if (webglTerminals()) {
   try {
     const webgl = new WebglAddon();

@@ -188,6 +188,64 @@ export function projectStopPrompt(targets, label) {
   };
 }
 
+/// Removing a project ends its shells: the anchor-removed eviction hangs up
+/// the parked ones with their sessions and snapshots (terminals.js), and the
+/// boot orphan sweep reaps any it never opened this run. So the confirm says
+/// that, rather than the "nothing on the server is deleted" it used to — true
+/// of the files, false of whatever was running. Desktop × and the phone's
+/// "Remove project…" both ask with this.
+export function projectRemovePrompt(label) {
+  return {
+    title: `Remove ${label}?`,
+    body: "It leaves term.hut's list, and its shells are stopped, along with anything still " +
+      "running in them (an agent included). Files are not touched.",
+    confirmLabel: "Remove",
+    danger: true,
+  };
+}
+
+/// Forgetting a server removes every project on it, and so (above) ends their
+/// shells. `n` counts the projects that leave the list.
+export function serverForgetPrompt(label, n) {
+  return {
+    title: `Forget ${label}?`,
+    body:
+      (n ? `Its ${n} project${n === 1 ? "" : "s"} leave${n === 1 ? "s" : ""} the list too, and ` +
+        `${n === 1 ? "its" : "their"} shells are stopped, along with anything still running in them. ` : "") +
+      "No files on the server are touched; connect to it again any time.",
+    confirmLabel: "Forget server",
+    danger: true,
+  };
+}
+
+/// Closing a tab ends its shell — every tab but the last, which
+/// termCloseLastTab decides (terminals.js lastTabEnds). A shell with a command
+/// or an agent running asks first, by the same "running or agent" test the
+/// last tab uses; one at its prompt closes at once, as it always has. A
+/// watched shell (another device's) only detaches, so it never asks.
+///
+/// `panes` are plain facts, one per shell in the tab:
+///   { watch, running, command, agent } — running: a command is running
+///   (OSC 133), command: its name if known, agent: the pane listing's
+///   foreground program (terminals.js pollCommands).
+/// Returns the confirm to show, or null for "close without asking".
+export const paneBusy = (p) => !!(p?.running || p?.agent);
+
+export function tabClosePrompt(panes, label) {
+  const busy = (panes ?? []).filter((p) => !p.watch && paneBusy(p));
+  if (!busy.length) return null;
+  const names = [...new Set(busy.map((p) => p.agent || p.command).filter(Boolean))];
+  const what = !names.length ? "A command is still running"
+    : `${names.map((x) => `“${x}”`).join(", ")} ${names.length === 1 ? "is" : "are"} still running`;
+  return {
+    title: `Close ${label}?`,
+    body: `${what} in it. Closing the tab ends ${busy.length === 1 ? "its shell" : "its shells"} ` +
+      "and everything running there.",
+    confirmLabel: "Close tab",
+    danger: true,
+  };
+}
+
 /// "idle 5m" / "idle 3h" / "idle 2d" from the last-activity seconds, or ""
 /// when unknown (a remote host) or under a minute.
 export function idleFor(activitySecs, nowMs) {

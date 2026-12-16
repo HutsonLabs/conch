@@ -327,14 +327,37 @@ fn snapshot_path(pane_key: &str) -> Result<PathBuf, String> {
 /// be correct is a save racing an app quit: a half-written file is exactly
 /// what you would find, and parseSnapshot would then throw away history that
 /// was fine a moment earlier.
+///
+/// Each save gets a temp name of its own (`snapshot_tmp_name`). With one fixed
+/// `.tmp` name, two saves of the same pane at once (the 45 s timer and
+/// `pagehide`) both opened it with O_TRUNC and both wrote: the shorter write
+/// left the longer one's tail behind it, and the rename published garbage
+/// JSON. Now the two never share a file, and whichever renames last wins
+/// with a whole document.
 #[tauri::command(async)]
 pub fn shell_snapshot_save(pane_key: String, json: String) -> Result<(), String> {
     let path = snapshot_path(&pane_key)?;
     let dir = path.parent().ok_or("no parent")?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let tmp = dir.join(format!("{pane_key}.json.tmp"));
-    std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    let tmp = dir.join(snapshot_tmp_name(&pane_key));
+    if let Err(e) = std::fs::write(&tmp, json) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
+/// `{pane_key}.json.{pid}.{n}.tmp`: unique across this process's concurrent
+/// saves (the counter) and across processes sharing the directory (the pid —
+/// `th web` and the app can both be up). Never ends in `.json`, so the prune
+/// below can't take one for a snapshot.
+fn snapshot_tmp_name(pane_key: &str) -> String {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{pane_key}.json.{}.{n}.tmp", std::process::id())
 }
 
 /// Read a pane's snapshot, or None when there isn't one (or it is
@@ -437,6 +460,43 @@ mod tests {
     fn locale_pick_is_utf8() {
         let l = pick_utf8_locale();
         assert!(l.to_ascii_lowercase().contains("utf-8"), "{l}");
+    }
+
+    #[test]
+    fn snapshot_saves_never_share_a_temp_file() {
+        let a = snapshot_tmp_name("sh_abc");
+        let b = snapshot_tmp_name("sh_abc");
+        assert_ne!(a, b, "two saves of one pane must not write the same temp file");
+        for t in [&a, &b] {
+            assert!(t.starts_with("sh_abc.json."), "{t}");
+            assert!(t.ends_with(".tmp"), "{t}");
+            // The prune only ever looks at `*.json`.
+            assert!(t.strip_suffix(".json").is_none(), "{t}");
+        }
+    }
+
+    #[test]
+    fn concurrent_snapshot_saves_publish_a_whole_document() {
+        // Many writers of different lengths on one pane: with a shared temp
+        // name the short ones left the long ones' tails behind. Whatever wins
+        // must be exactly one of the documents written.
+        let dir = std::env::temp_dir().join(format!("th-snap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sh_race.json");
+        let docs: Vec<String> = (0..16).map(|i| format!("{{\"n\":\"{}\"}}", "x".repeat(i * 997))).collect();
+        std::thread::scope(|s| {
+            for d in &docs {
+                let (dir, path) = (&dir, &path);
+                s.spawn(move || {
+                    let tmp = dir.join(snapshot_tmp_name("sh_race"));
+                    std::fs::write(&tmp, d).unwrap();
+                    std::fs::rename(&tmp, path).unwrap();
+                });
+            }
+        });
+        let got = std::fs::read_to_string(&path).unwrap();
+        assert!(docs.contains(&got), "a torn snapshot: {} bytes", got.len());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Pins the shape shellKeys.js's INSTALL_ID_RE expects. A mismatch would

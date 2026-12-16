@@ -91,6 +91,10 @@ export const DEFAULTS = {
   termCursorStyle: "block", // block | bar | underline
   termCursorBlink: true,
   termScrollback: 10000,
+  // Which Option key is Meta (termKeys.js): "both" (the long-standing
+  // default), "left" (the right one types characters, as on UK and German
+  // layouts' # @ [ {), or "off".
+  termOptionMeta: "both",
   // Selecting text in the terminal copies it to the clipboard as you release.
   termCopyOnSelect: false,
   // Pictures printed by imgcat, chafa, matplotlib backends and the like

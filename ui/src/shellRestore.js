@@ -48,6 +48,44 @@ export function trimTail(lines, { maxLines = MAX_LINES, maxBytes = MAX_BYTES } =
   return { lines: out, truncated };
 }
 
+/// The logical lines a snapshot keeps, read from the BOTTOM of an xterm
+/// buffer (`buf`: xterm's `term.buffer.normal`, or anything with `length` and
+/// `getLine(y)` → `{ isWrapped, translateToString(trimRight) }`).
+///
+/// captureBuffer (terminals.js) walks the whole buffer top to bottom —
+/// 10 000 rows of scrollback per pane by default — and trimTail then throws
+/// all but the last 2 000 lines away. This walks up from the end and stops
+/// once the caps are reached, so a snapshot costs the tail, not the buffer.
+/// Soft-wrapped rows (isWrapped) are rejoined into the logical line they
+/// continue, and trailing blank lines are dropped, exactly as captureBuffer
+/// does.
+///
+/// It keeps ONE line beyond whichever cap is hit, so trimTail at restore
+/// still sees that something was cut and draws its "earlier output trimmed"
+/// rule: trimTail(readTail(buf)) equals trimTail(captureBuffer(term)).
+export function readTail(buf, { maxLines = MAX_LINES, maxBytes = MAX_BYTES } = {}) {
+  const out = []; // newest first
+  let bytes = 0;
+  let tail = ""; // wrapped continuation rows seen so far, below the current row
+  for (let y = (buf?.length ?? 0) - 1; y >= 0; y--) {
+    const row = buf.getLine(y);
+    if (!row) continue;
+    const text = row.translateToString(true) + tail;
+    // A wrapped row continues the one above it; the top row of the buffer
+    // starts a line whatever it says (its head scrolled off).
+    if (row.isWrapped && y > 0) {
+      tail = text;
+      continue;
+    }
+    tail = "";
+    if (!out.length && text === "") continue; // trailing blank lines
+    out.push(text);
+    bytes += text.length + 1;
+    if (out.length > maxLines || bytes > maxBytes) break;
+  }
+  return out.reverse();
+}
+
 const dim = (s) => `\x1b[2m${s}\x1b[0m`;
 
 /// A dim full-width-ish rule with a centred label, matching the "── restarted
