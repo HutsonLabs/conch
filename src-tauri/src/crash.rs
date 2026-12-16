@@ -4,7 +4,8 @@
 // reads: the crash report showed only `panic_cannot_unwind` under tao's
 // `send_event`, with the cause gone. The hook below appends every panic, on
 // any thread, to `<logs>/panic.log` (the same `<logs>` as hut-server's
-// `server-<id>.log`) before the default hook prints it as before.
+// `server-<id>.log`; on a phone `<HOME>/logs`, see `panic_dir`) before the
+// default hook prints it as before.
 //
 // `guard` is for the callbacks AppKit calls into (the run loop's event
 // handler, menu picks, the global shortcut, window events, deep links). A
@@ -22,7 +23,7 @@ const PANIC_LOG: &str = "panic.log";
 
 /// Install the panic hook. Once, first thing in `run`.
 pub fn install_hook() {
-    let Some(dir) = logs_dir() else { return };
+    let Some(dir) = panic_dir() else { return };
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let thread = std::thread::current();
@@ -68,6 +69,22 @@ pub(crate) fn logs_dir() -> Option<PathBuf> {
     Some(data.join("term-hut/logs"))
 }
 
+/// Where `panic.log` goes: `<logs>` on a desktop; on a phone, which has no
+/// `<logs>`, `<HOME>/logs` — HOME being the app's private home in its
+/// container's Application Support (lib.rs adopt_ios_home), so a crash on
+/// the phone still leaves its cause behind for the next launch, a sysdiagnose
+/// or the Files-app container view to show.
+fn panic_dir() -> Option<PathBuf> {
+    if cfg!(mobile) {
+        return mobile_panic_dir(std::env::var_os("HOME").map(PathBuf::from));
+    }
+    logs_dir()
+}
+
+fn mobile_panic_dir(home: Option<PathBuf>) -> Option<PathBuf> {
+    home.filter(|h| !h.as_os_str().is_empty()).map(|h| h.join("logs"))
+}
+
 fn append(dir: &Path, entry: &str) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(PANIC_LOG))?;
@@ -106,6 +123,14 @@ pub(crate) fn utc(at: SystemTime) -> String {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn a_phone_logs_panics_under_its_private_home() {
+        let home = PathBuf::from("/var/mobile/Containers/Data/Application/X/Library/Application Support/home");
+        assert_eq!(mobile_panic_dir(Some(home.clone())), Some(home.join("logs")));
+        assert_eq!(mobile_panic_dir(Some(PathBuf::new())), None);
+        assert_eq!(mobile_panic_dir(None), None);
+    }
 
     #[test]
     fn guard_passes_a_result_through() {

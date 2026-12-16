@@ -113,9 +113,12 @@ axum = { version = "0.8", features = ["ws"] }
 axum-server = { version = "0.7", features = ["tls-rustls"] }
 include_dir = "0.7"
 
-# iOS only: the WKWebView's form accessory bar off (src/ios_keyboard.rs).
-# Already in the graph through wry.
+# iOS only: the WKWebView's form accessory bar off (src/ios_keyboard.rs);
+# blocks for the network path monitor (src/remote/wake.rs) and the
+# background task on resign-active (src/ios_lifecycle.rs). Both already in
+# the graph through wry.
 [target.'cfg(target_os = "ios")'.dependencies]
+block2 = "0.6"
 objc2 = "0.6"
 
 # The sleep/wake notification src/remote/wake.rs retries SSH workspaces on

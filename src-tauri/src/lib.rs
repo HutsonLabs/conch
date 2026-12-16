@@ -43,6 +43,8 @@ mod ios_a11y;
 #[cfg(target_os = "ios")]
 mod ios_keyboard;
 #[cfg(target_os = "ios")]
+mod ios_lifecycle;
+#[cfg(target_os = "ios")]
 mod ios_window;
 mod lsp;
 mod lsp_install;
@@ -3279,7 +3281,15 @@ fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
     // / onResume); `RunEvent::Resumed` is only the event loop's poll.
     #[cfg(mobile)]
     if let tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::Resumed, .. } = &event {
+        #[cfg(target_os = "ios")]
+        ios_lifecycle::on_resumed();
         remote::wake::on_foreground(app);
+    }
+    // Leaving the foreground (resign-active): a few seconds for the page's
+    // flush to finish its writes before iOS suspends us (ios_lifecycle.rs).
+    #[cfg(target_os = "ios")]
+    if let tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::Suspended, .. } = &event {
+        ios_lifecycle::on_suspended();
     }
     // A window gained or lost focus: remote sessions notice a dead link
     // sooner while the app is in front (#14).

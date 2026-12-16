@@ -1272,6 +1272,9 @@ function makePane(tab, { id, n }) {
     const rowLink = row != null && row >= 0 && row < term.buffer.active.length ? lineLinkOf(pane, row) : null;
     showMenu(ev.clientX, ev.clientY, [
       ...(sel ? [{ label: "Copy", run: () => copyShown(sel) }] : []),
+      // A touch screen can't drag out a selection (a drag scrolls): the
+      // screen's text in a sheet iOS can select in (selectText.js).
+      ...(isMobile ? [{ label: "Select text", run: () => import("./selectText.js").then((m) => m.openSelectText(term)) }] : []),
       ...(rowLink ? [{ label: "Copy link to line", run: () => copyShown(rowLink) }] : []),
       ...(under != null ? [...blockMenu(pane, under), "-"] : []),
       // A menu click can't reach the clipboard over plain http — only the

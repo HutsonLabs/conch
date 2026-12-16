@@ -884,6 +884,113 @@ describe.skipIf(!ready)("phone layout", () => {
     }
   }, T);
 
+  /// A long press at the middle of the terminal: its menu's labels.
+  async function longPressTerminal(ui) {
+    const r = await ui.page.locator(".term-shell .xterm-screen").boundingBox();
+    const cdp = await ui.page.context().newCDPSession(ui.page);
+    const at = [{ x: r.x + r.width / 2, y: r.y + r.height / 2 }];
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: at });
+    await sleep(700);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await cdp.detach();
+    return texts(ui, ".tree-menu button");
+  }
+
+  test("Select text: the long-press menu opens the screen's text in a sheet the system can select in, and Done closes it", async () => {
+    const ui = await bootPhone(pw);
+    try {
+      await openProject(ui);
+      const [id] = ui.ids();
+      ui.out(id, "$ echo a-long-line-to-copy\r\na-long-line-to-copy\r\n$ ");
+      await sleep(200);
+      // No selection exists (a drag scrolls), so no Copy: Select text instead.
+      const items = await longPressTerminal(ui);
+      expect(items).not.toContain("Copy");
+      expect(items).toContain("Select text");
+      await ui.page.click(".tree-menu button:text-is('Select text')");
+      await ui.page.waitForSelector(".m-select .m-select-text");
+      expect(await ui.page.textContent(".m-select-text")).toBe("$ echo a-long-line-to-copy\na-long-line-to-copy\n$ ");
+      const style = await ui.page.$eval(".m-select-text", (e) => getComputedStyle(e).webkitUserSelect || getComputedStyle(e).userSelect);
+      expect(style).toBe("text");
+      // A native selection works in it (what iOS's handles make).
+      const picked = await ui.page.evaluate(() => {
+        const t = document.querySelector(".m-select-text").firstChild;
+        const r = document.createRange();
+        r.setStart(t, 7);
+        r.setEnd(t, 26);
+        getSelection().removeAllRanges();
+        getSelection().addRange(r);
+        return getSelection().toString();
+      });
+      expect(picked).toBe("a-long-line-to-copy");
+      // The terminal didn't take a byte from any of it.
+      expect(writes(ui)).toBe("");
+      await ui.page.click(".m-select-done");
+      expect(await ui.page.$(".m-select")).toBeNull();
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("back from the background (app://resumed): a server that dropped is retried, a connected one is left alone, agents refresh", async () => {
+    const ui = await bootPhone(pw);
+    try {
+      await openProject(ui);
+      ui.connect(BOX);
+      await sleep(100);
+      // While suspended, studio's session gave up.
+      ui.connect(STUDIO, "disconnected");
+      await sleep(100);
+      const remedies = () => ui.backend.callsOf("remote_remedy");
+      const agentsBefore = ui.backend.callsOf("agents_list").length;
+      expect(remedies()).toEqual([]);
+      ui.backend.emit("app://resumed", null);
+      await sleep(300);
+      const got = remedies();
+      expect(got.length).toBe(1);
+      expect(got[0].remedy).toBe("retry");
+      expect(got[0].conn.host).toBe("studio");
+      expect(ui.backend.callsOf("agents_list").length).toBeGreaterThan(agentsBefore);
+      // A resume with everything connected asks nothing of the servers.
+      ui.connect(STUDIO);
+      await sleep(100);
+      ui.backend.emit("app://resumed", null);
+      await sleep(300);
+      expect(remedies().length).toBe(1);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("on its side with the keyboard up, the top bar steps aside and the terminal gets the height", async () => {
+    const ui = await bootPhone(pw);
+    try {
+      await ui.page.setViewportSize({ width: 844, height: 390 });
+      await openProject(ui);
+      await ui.page.click(".term-shell .xterm-screen >> visible=true");
+      await ui.page.waitForFunction(() => document.body.dataset.mtyping === "terminal");
+      await keyboard(ui, 170);
+      await ui.page.waitForSelector(".m-kacc .m-keyrow", { state: "visible" });
+      const tall = await ui.page.locator("#main").boundingBox();
+      expect(await ui.page.isVisible(".m-nav")).toBe(true);
+      // What mobileTyping.js sets when the visible height is under SHORT_PX.
+      await ui.page.evaluate(() => document.body.setAttribute("data-mshort", ""));
+      await sleep(100);
+      expect(await ui.page.isVisible(".m-nav")).toBe(false);
+      const short = await ui.page.locator("#main").boundingBox();
+      expect(Math.round(short.y)).toBeLessThanOrEqual(8);
+      expect(short.height).toBeGreaterThan(tall.height + 50);
+      // The panel still ends above the key row.
+      const row = await ui.page.locator(".m-kacc").boundingBox();
+      expect(short.y + short.height).toBeLessThanOrEqual(row.y);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("a phone's remote shells persist in shell holders on the host", async () => {
     const ui = await bootPhone(pw, {
       extra: (b) => {

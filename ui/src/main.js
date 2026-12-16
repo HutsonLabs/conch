@@ -489,7 +489,7 @@ async function bootstrap() {
   );
   initNativeMenuGuard(); // keep the webview's Reload out of every right-click
   initLinks(); // delegated <a> handler — every panel's links open externally
-  initHangWatch({ invoke, inApp }); // the page's heartbeat for the freeze watchdog (hang.rs)
+  initHangWatch({ invoke, inApp, mobile: isMobile }); // the page's heartbeat for the freeze watchdog (hang.rs)
   // Desktop and iPad: panels of mixed tabs, laid out as the user shapes
   // them (panels.js), built before the engines so their strips have
   // somewhere to go. The phone keeps one pane; a narrow iPad window shows

@@ -7,7 +7,7 @@
 // link had died. Breadcrumbs are cheap on purpose: a string pushed onto a
 // short ring, nothing sent until the next beat.
 //
-// The webview only: a browser client has no watchdog behind it. Pure but for
+// The desktop webview only (see `beats`). Pure but for
 // initHangWatch, which main.js hands the transport (tauri.js reads `window` as
 // it loads).
 
@@ -34,9 +34,15 @@ export function breadcrumbs() {
   return crumbs.slice();
 }
 
-export function initHangWatch({ invoke, inApp }) {
-  if (!inApp) return;
-  setInterval(() => {
+/// Whether this page beats at all: the desktop app only. A browser client
+/// has no watchdog behind it, and neither does the touch app (hang.rs's
+/// watchdog is desktop-only), where a beat a second would only wake the
+/// phone's CPU for nothing.
+export const beats = ({ inApp, mobile }) => !!inApp && !mobile;
+
+export function initHangWatch({ invoke, inApp, mobile = false, every = setInterval }) {
+  if (!beats({ inApp, mobile })) return;
+  every(() => {
     const focused = document.hasFocus() && document.visibilityState === "visible";
     invoke("ui_heartbeat", { focused, crumbs }).catch(() => {});
   }, BEAT_MS);

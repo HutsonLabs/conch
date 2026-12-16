@@ -25,6 +25,7 @@ import { activeEditorView } from "./editor.js";
 import { getSetting, onSettingsChange } from "./settings.js";
 import { undo, redo, indentMore, indentLess, runScopeHandlers } from "../vendor/codemirror/codemirror.js";
 import { ICONS } from "./mobileIcons.js";
+import { keyboardHeight, keyboardUp, shortScreen } from "./mobileViewport.js";
 
 const XTERM_INPUT = ".xterm-helper-textarea";
 const EDITOR_INPUT = "#editor-pane .cm-content";
@@ -273,9 +274,12 @@ export function initTyping(host, { customize = () => {}, guardFocus = true } = {
   const vv = window.visualViewport;
   let lastKb = 0;
   const onViewport = () => {
-    const kb = vv ? Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)) : 0;
+    const kb = keyboardHeight(window.innerHeight, vv);
     root.style.setProperty("--m-kb", `${kb}px`);
-    document.body.toggleAttribute("data-mkb", kb > 60);
+    document.body.toggleAttribute("data-mkb", keyboardUp(kb));
+    // A phone on its side with the keyboard up: the top bar steps aside so
+    // the terminal keeps more than a few rows (mobileViewport.js).
+    document.body.toggleAttribute("data-mshort", shortScreen(kb, vv ? vv.height : window.innerHeight));
     // The row may only now be showing (the iPad shows it on the keyboard
     // alone): the panel ends where it starts.
     if (typing) root.style.setProperty("--m-kacc-h", `${host.offsetHeight}px`);
@@ -285,7 +289,7 @@ export function initTyping(host, { customize = () => {}, guardFocus = true } = {
     // ...and does it ourselves instead: the screens and drawers now end on
     // the keyboard (mobile.css), so the field being typed in scrolls into
     // view inside its own list or form.
-    if (kb > 60 && kb !== lastKb) requestAnimationFrame(revealField);
+    if (keyboardUp(kb) && kb !== lastKb) requestAnimationFrame(revealField);
     lastKb = kb;
   };
   document.addEventListener("focusin", () => {

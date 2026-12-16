@@ -504,6 +504,15 @@ html.ipad .m-kacc { position: fixed; left: calc(var(--m-inset) + var(--m-sal)); 
   bottom: calc(var(--m-kb) + 10px); z-index: 22; display: none; flex-direction: column; gap: 8px; }
 html.ipad body[data-mtyping][data-mkb] .m-kacc { display: flex; }
 html.ipad body[data-mtyping][data-mkb] #main { bottom: calc(var(--m-kb) + var(--m-kacc-h) + 18px); }
+/* Short (a phone on its side with the keyboard up, body[data-mshort] from
+   mobileViewport.js): the 64px the top bar keeps is most of what's left, so
+   while typing the bar steps aside, the panel starts at the top inset and
+   hugs the key row, and the terminal's margins tighten — a few more rows. */
+html.mobile body[data-mtyping][data-mshort] .m-nav { display: none !important; }
+html.mobile body[data-mtyping][data-mshort] { --m-panel-top: calc(var(--m-sat) + 4px); }
+html.mobile body[data-mtyping][data-mshort] #main { bottom: calc(var(--m-kb) + var(--m-kacc-h) + 8px); border-radius: 14px; }
+html.mobile body[data-mtyping][data-mshort] #terminal-stack { margin: 4px 6px 4px 8px; }
+html.mobile body[data-mtyping][data-mshort] .m-kacc { bottom: calc(var(--m-kb) + 4px); gap: 4px; }
 :is(html.mobile, html.ipad) .m-compose { height: 46px; border-radius: 23px; display: flex; align-items: center; gap: 8px;
   padding: 0 5px 0 16px; box-sizing: border-box; }
 :is(html.mobile, html.ipad) .m-compose[hidden] { display: none; }
@@ -562,6 +571,22 @@ html.ipad .m-scrim { align-items: center; justify-content: center; }
 html.ipad .m-drawer { width: 540px !important; height: min(760px, calc(100% - 80px)); border-radius: 28px !important; }
 html.mobile .modal { max-height: calc(100% - var(--m-sheet-top)); overflow-y: auto;
   padding: 10px calc(16px + var(--m-sar)) calc(24px + var(--m-sab)) calc(16px + var(--m-sal)); }
+/* "Select text" (selectText.js): the terminal's screen and scrollback as
+   plain text, full height, where iOS's own selection handles and Copy work.
+   Solid like every sheet; the text is the one place here that selects. */
+:is(html.mobile, html.ipad) .m-select { position: fixed; z-index: 140; left: var(--m-sal); right: var(--m-sar);
+  top: var(--m-sheet-top); bottom: 0; display: flex; flex-direction: column; background: var(--bg-alt);
+  color: var(--text); border-radius: 38px 38px 0 0;
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--glass-rim) 60%, transparent), 0 -10px 40px var(--m-drop);
+  animation: m-sheet-in 0.32s cubic-bezier(0.32, 0.72, 0, 1); }
+:is(html.mobile, html.ipad) .m-select-head { flex: none; display: flex; align-items: center; justify-content: space-between;
+  height: 56px; padding: 0 20px 0 24px; font: 600 16px var(--font-ui); -webkit-user-select: none; user-select: none; }
+:is(html.mobile, html.ipad) .m-select-done { font: 600 16px var(--font-ui); color: var(--accent); background: none;
+  border: 0; padding: 10px 4px; cursor: pointer; }
+:is(html.mobile, html.ipad) .m-select-text { flex: 1; min-height: 0; margin: 0; overflow: auto;
+  -webkit-overflow-scrolling: touch; padding: 4px 16px calc(24px + var(--m-sab)); white-space: pre-wrap;
+  overflow-wrap: anywhere; font-size: 13px; line-height: 1.35; color: var(--text);
+  -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; touch-action: auto; }
 @keyframes m-sheet-in { from { transform: translateY(40%); opacity: 0.4; } to { transform: none; opacity: 1; } }
 :is(html.mobile, html.ipad) .m-drawer .m-grab { flex: none; }
 :is(html.mobile, html.ipad) .m-dbody { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch;
