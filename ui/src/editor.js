@@ -3803,6 +3803,51 @@ export async function readFileText(path, conn) {
   return invoke("fs_read_text", { path, conn });
 }
 
+// --- Quit and background flush (quitFlush.js) ------------------------------
+
+/// Write every pending autosave and drawing save now, wait out the writes in
+/// flight, and hand remote buffers' pending backups to the saver. What the
+/// app quitting (or a phone backgrounding the app) needs first.
+export async function flushEditors() {
+  for (const tab of [...backupTimers.keys()]) flushBackup(tab);
+  await Promise.all(groups.map((g) => g.core.flushSave()));
+  await Promise.all(groups.map((g) => inGroup(g, () => flushDrawing())));
+}
+
+/// Local file tabs holding edits that are on no disk: a save that failed, or
+/// a conflict (the file changed under unsaved edits, autosave paused). A
+/// remote tab's unsaved text is kept by the saver's backup, so it isn't one.
+export function unsavedLocalTabs() {
+  return tabs.filter((t) => t.kind === "file" && !t.conn && (t.dirty || t.conflict));
+}
+
+/// The quit prompt's Save: write each tab's buffer over its file (a
+/// conflicted one too — the user chose theirs over the disk's). Returns the
+/// tabs still unsaved afterwards (a write that failed again).
+export async function saveTabsForQuit(list) {
+  for (const tab of list) {
+    const g = groups.find((x) => x.core.viewTab === tab);
+    if (g) {
+      useGroup(g);
+      g.core.clearConflict(tab);
+      await g.core.saveNow({ force: true });
+      continue;
+    }
+    const text = tab.state?.doc.toString();
+    if (text == null) continue;
+    try {
+      await invoke("fs_write_text", { path: tab.path, contents: text, conn: null });
+      tab.lastSaved = text;
+      tab.dirty = false;
+      tab.conflict = false;
+    } catch (e) {
+      console.error("save before quit:", tab.path, e);
+    }
+  }
+  renderTabs();
+  return unsavedLocalTabs();
+}
+
 export function initEditor() {
   // The first group is the page's own #editor-pane; its untouched markup is
   // the template every other group is cloned from (see Editor groups).

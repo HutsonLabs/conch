@@ -659,6 +659,35 @@ describe.skipIf(!ready)("phone layout", () => {
     }
   }, T);
 
+  test("going to the background saves an edit still in its autosave debounce", async () => {
+    const ui = await bootPhone(pw);
+    try {
+      await openProject(ui);
+      await ui.page.click("#status-path");
+      await ui.page.click("#tree-root :text('README.md')");
+      await ui.page.waitForSelector("#editor-pane .cm-content", { state: "visible" });
+      await ui.page.click("#editor-pane .cm-content");
+      await ui.page.waitForSelector('.m-ks[data-kind="editor"]', { state: "visible" });
+      await ui.page.click('.m-key[data-key="ch:("]');
+      const doc = await ui.page.evaluate(async () => (await import("/src/editor.js")).activeEditorView().state.doc.toString());
+      expect(ui.backend.callsOf("fs_write_text")).toEqual([]);
+      // iOS backgrounding the app: hidden, well inside the 800 ms debounce.
+      await ui.page.evaluate(() => {
+        Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      const until = async (f, ms = 600) => {
+        for (const end = Date.now() + ms; Date.now() < end; await sleep(20)) if (f()) return true;
+        return f();
+      };
+      expect(await until(() => ui.backend.callsOf("fs_write_text").length > 0)).toBe(true);
+      expect(ui.backend.callsOf("fs_write_text")[0]).toMatchObject({ contents: doc });
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("glass controls over solid work; Reduce transparency swaps the glass for solid", async () => {
     const ui = await bootPhone(pw);
     try {

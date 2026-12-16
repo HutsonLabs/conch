@@ -1089,8 +1089,11 @@ export async function initAnchors() {
     if (loaded?.loadError) {
       console.error("anchors.json was corrupt", loaded.loadError);
       toast(
-        `Project list could not be read (${loaded.loadError.message}). ` +
-          `The damaged file was preserved at ${loaded.loadError.backup}.`,
+        loaded.loadError.restored
+          ? `Project list was damaged; the previous save was restored. ` +
+              `The damaged file was preserved at ${loaded.loadError.backup}.`
+          : `Project list could not be read (${loaded.loadError.message}). ` +
+              `The damaged file was preserved at ${loaded.loadError.backup}.`,
         "err",
         15000
       );

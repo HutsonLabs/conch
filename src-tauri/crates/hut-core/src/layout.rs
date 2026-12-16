@@ -56,7 +56,6 @@
 
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
-use std::io::Write as _;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -796,15 +795,10 @@ fn lock(path: &Path) -> std::io::Result<File> {
     }
 }
 
-/// Replace `path` with `bytes` through a temp name beside it.
+/// Replace `path` with `bytes` durably (`crate::atomic::write`: a temp
+/// name unique to this writer, fsync, rename, directory fsync).
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
-    let mut f = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
+    crate::atomic::write(path, bytes, Some(0o600))
 }
 
 #[cfg(test)]

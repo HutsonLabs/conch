@@ -27,6 +27,7 @@ import {
   copyCursorLineLink,
   focusedShell,
   ensureTab,
+  snapshotAll,
 } from "./terminals.js";
 import { initTitlebar } from "./titlebar.js";
 import { initTopbar } from "./topbar.js";
@@ -62,7 +63,13 @@ import {
   cycleEditorTab,
   selectEditorTabIndex,
   openTextInEditor,
+  flushEditors,
+  unsavedLocalTabs,
+  saveTabsForQuit,
 } from "./editor.js";
+import { initQuitFlush } from "./quitFlush.js";
+import { choiceDialog } from "./toast.js";
+import { snapshotsSettled } from "./shellPersist.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import {
   settings,
@@ -596,6 +603,22 @@ async function bootstrap() {
   initTree(); // registers its onAnchorChange listener synchronously
   initDnd(); // tree-row drags + Finder drops; needs the tree's DOM in place
   initEditor(); // registers its onAnchorChange listener; the first emit re-opens the workspace's last file
+  // Quitting, the updater's relaunch and (phone/iPad) backgrounding flush the
+  // editors and snapshot the terminals first; local edits on no disk prompt.
+  initQuitFlush({
+    inApp,
+    isMobile,
+    listen,
+    invoke,
+    choiceDialog,
+    flushEditors,
+    snapshot: () => {
+      snapshotAll();
+      return snapshotsSettled();
+    },
+    unsaved: unsavedLocalTabs,
+    save: saveTabsForQuit,
+  });
   initLspStatus(); // the status bar's language-server chip; follows the editor's lsp-file events
   // Installs a workspace's missing servers on open; its onAnchorChange listener
   // must precede initAnchors' first emit. Not from a phone: an install is a

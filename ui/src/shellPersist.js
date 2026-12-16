@@ -473,13 +473,24 @@ export async function loadSnapshot(paneKey) {
   }
 }
 
+/// Snapshot writes still in flight, so a quit can wait them out
+/// (snapshotsSettled) instead of exiting under them.
+const pendingSnapshots = new Set();
+
+/// Resolves once every snapshot write started so far has landed (or failed).
+export function snapshotsSettled() {
+  return Promise.all([...pendingSnapshots]);
+}
+
 /// Write a pane's scrollback tail. Fire-and-forget: a snapshot is a
 /// convenience and must never make the caller wait or fail.
 export function saveSnapshot(paneKey, tail, meta) {
   if (!isPaneKey(paneKey) || !tail?.length) return;
   try {
     const json = JSON.stringify(makeSnapshot(tail, meta));
-    invoke("shell_snapshot_save", { paneKey, json }).catch(() => {});
+    const p = invoke("shell_snapshot_save", { paneKey, json }).catch(() => {});
+    pendingSnapshots.add(p);
+    p.finally(() => pendingSnapshots.delete(p));
   } catch {
     // A buffer that will not serialize is a buffer we go without.
   }

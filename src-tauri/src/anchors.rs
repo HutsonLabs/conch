@@ -17,8 +17,10 @@
 //    blobs, so two
 //    clients' changes interleave instead of last-writer-wins clobbering each
 //    other;
-//  - every change is persisted tmp+rename (mirroring workspace.rs::persist)
-//    so a crash mid-save can't leave a half-written file;
+//  - every change is persisted durably (hut_core::atomic: unique temp,
+//    fsync, rename, directory fsync) so a crash mid-save can't leave a
+//    half-written file, and the replaced file is kept as anchors.json.bak,
+//    which a load falls back to when the main file is empty or corrupt;
 //  - a corrupt file is never silently replaced: the bytes are preserved as
 //    anchors.json.corrupt-<ts> and the load result carries a `loadError` the
 //    frontend surfaces, distinguishable from a clean missing-file default;
@@ -55,7 +57,9 @@ fn default_doc() -> Value {
 ///    aside to anchors.json.corrupt-<ts> (never left where a later save could
 ///    overwrite the only copy) and the default doc is returned carrying a
 ///    `loadError` marker so the caller can tell this apart from the
-///    missing-file case;
+///    missing-file case — unless anchors.json.bak (the previous save) is a
+///    good document, which is then returned instead, still carrying the
+///    `loadError` (with `restored: true`) so the frontend says so;
 ///  - unreadable file → Err (the store stays unloaded and mutations fail,
 ///    rather than risking a write over state we couldn't read).
 fn load_doc(path: &Path) -> Result<Value, String> {
@@ -85,6 +89,18 @@ fn load_doc(path: &Path) -> Result<Value, String> {
             // here would put the corrupt file back in the line of fire.
             std::fs::rename(path, &backup)
                 .map_err(|re| format!("anchors.json is corrupt ({e}) and could not be preserved: {re}"))?;
+            // The last good save (persist_doc keeps it) beats starting over:
+            // a power loss can leave the renamed file empty, and the previous
+            // version is one save behind at worst.
+            if let Some(mut doc) = read_backup(path) {
+                eprintln!("[anchors] anchors.json was corrupt ({e}); restored the previous save from anchors.json.bak");
+                doc["loadError"] = json!({
+                    "message": format!("anchors.json was corrupt ({e}); the previous save was restored"),
+                    "backup": backup.to_string_lossy(),
+                    "restored": true,
+                });
+                return Ok(doc);
+            }
             let mut doc = default_doc();
             doc["loadError"] = json!({
                 "message": format!("anchors.json was corrupt: {e}"),
@@ -93,6 +109,12 @@ fn load_doc(path: &Path) -> Result<Value, String> {
             Ok(doc)
         }
     }
+}
+
+/// anchors.json.bak when it holds a JSON object; anything else is no backup.
+fn read_backup(path: &Path) -> Option<Value> {
+    let text = std::fs::read_to_string(hut_core::atomic::backup_path(path)).ok()?;
+    serde_json::from_str::<Value>(&text).ok().filter(Value::is_object)
 }
 
 /// Drop the workspaces device pairing left behind (owner decision
@@ -163,14 +185,15 @@ pub(crate) fn drop_removed_space_servers(doc: &mut Value) -> Option<String> {
     Some(format!("[anchors] dropped {} Spaces space server(s): spaces were removed", dropped.len()))
 }
 
-/// Write the doc pretty-printed via tmp+rename (same shape as
-/// workspace.rs::persist), so a crash mid-save — or any concurrent reader —
-/// can never see a half-written anchors.json.
+/// Write the doc pretty-printed, durably (`hut_core::atomic`: a temp name
+/// unique to this write, fsync, rename, directory fsync), so a crash
+/// mid-save, a power loss or any concurrent reader can never see a
+/// half-written anchors.json. The file being replaced is kept as
+/// anchors.json.bak first: the copy `load_doc` falls back to when the main
+/// file turns out empty or corrupt.
 fn persist_doc(path: &Path, doc: &Value) -> Result<(), String> {
     let s = serde_json::to_string_pretty(doc).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, s).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    hut_core::atomic::write_keeping_backup(path, s.as_bytes(), None).map_err(|e| e.to_string())
 }
 
 /// A saved server's identity: the connection-pool key (`SshConn::key()`,
@@ -762,6 +785,54 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// The power-loss shape: a save's rename landed but its bytes didn't, so
+    /// anchors.json is empty. The previous save (anchors.json.bak, kept by
+    /// persist_doc) must come back instead of an empty project list, still
+    /// flagged so the frontend can say what happened, and the next save
+    /// must write a good file again.
+    #[test]
+    fn an_empty_anchors_json_falls_back_to_the_previous_save() {
+        let dir = tmp_dir("emptybak");
+        let path = dir.join("anchors.json");
+        let store = AnchorStore::new(path.clone());
+        store.apply(&[json!({ "op": "upsert", "anchor": anchor("one") })]).unwrap();
+        store.apply(&[json!({ "op": "upsert", "anchor": anchor("two") })]).unwrap();
+        let bak: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("anchors.json.bak")).unwrap()).unwrap();
+        assert_eq!(bak["anchors"].as_array().unwrap().len(), 1, "the .bak is the save before the last");
+        drop(store);
+
+        std::fs::write(&path, b"").unwrap();
+        let reopened = AnchorStore::new(path.clone());
+        let doc = reopened.load().unwrap();
+        let ids: Vec<&str> = doc["anchors"].as_array().unwrap().iter().filter_map(|a| a["id"].as_str()).collect();
+        assert_eq!(ids, ["one"], "restored from the .bak, not the empty default: {doc}");
+        assert_eq!(doc["loadError"]["restored"], json!(true));
+        assert!(std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with("anchors.json.corrupt-")));
+
+        reopened.apply(&[json!({ "op": "upsert", "anchor": anchor("three") })]).unwrap();
+        let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(on_disk["anchors"].as_array().unwrap().len(), 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A corrupt main file with a corrupt .bak still lands on the flagged
+    /// default; a bad backup is never adopted.
+    #[test]
+    fn a_corrupt_backup_is_not_adopted() {
+        let dir = tmp_dir("badbak");
+        let path = dir.join("anchors.json");
+        std::fs::write(&path, b"{").unwrap();
+        std::fs::write(dir.join("anchors.json.bak"), b"[1]").unwrap();
+        let doc = load_doc(&path).unwrap();
+        assert_eq!(doc["anchors"], json!([]));
+        assert!(doc["loadError"].get("restored").is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// Two clients (GUI + serve-web browser) mutate concurrently. Both go
     /// through the one AnchorStore — exactly how the commands route in the
     /// app, since both surfaces share the process — and neither mutation may
@@ -865,10 +936,15 @@ mod tests {
         store.apply(&[json!({ "op": "upsert", "anchor": anchor("keep") })]).unwrap();
         let before = store.load().unwrap();
 
-        // A directory squatting on the tmp name makes persist_doc fail.
-        std::fs::create_dir(path.with_extension("json.tmp")).unwrap();
+        // A non-empty directory squatting on anchors.json makes the rename
+        // in persist_doc fail (the store already holds the doc in memory).
+        let good = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("squat"), b"x").unwrap();
         assert!(store.apply(&[json!({ "op": "upsert", "anchor": anchor("lost") })]).is_err());
-        std::fs::remove_dir(path.with_extension("json.tmp")).unwrap();
+        std::fs::remove_dir_all(&path).unwrap();
+        std::fs::write(&path, good).unwrap();
 
         assert_eq!(store.load().unwrap(), before, "memory/rev must not run ahead of disk");
         std::fs::remove_dir_all(&dir).ok();

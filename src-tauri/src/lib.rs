@@ -52,6 +52,7 @@ mod notch;
 mod ports;
 #[cfg(desktop)]
 mod quick;
+mod quit;
 #[cfg(target_os = "macos")]
 mod reduce_transparency;
 #[cfg(target_os = "macos")]
@@ -2037,6 +2038,12 @@ fn install_menu(app: &tauri::App) -> tauri::Result<()> {
     let check_updates = MenuItemBuilder::new("Check for Updates…")
         .id("check-updates")
         .build(app)?;
+    // Not the predefined Quit: that one is `-[NSApp terminate:]` straight
+    // away, and quitting has to let the windows flush first (quit.rs).
+    let quit_item = MenuItemBuilder::new("Quit term.hut")
+        .id("quit")
+        .accelerator("CmdOrCtrl+Q")
+        .build(app)?;
     let app_menu = SubmenuBuilder::new(app, "term.hut")
         .about(Some(AboutMetadata::default()))
         .item(&check_updates)
@@ -2049,7 +2056,7 @@ fn install_menu(app: &tauri::App) -> tauri::Result<()> {
         .hide_others()
         .show_all()
         .separator()
-        .quit()
+        .item(&quit_item)
         .build()?;
     let edit_menu = SubmenuBuilder::new(app, "Edit")
         .undo()
@@ -2101,6 +2108,7 @@ fn install_menu(app: &tauri::App) -> tauri::Result<()> {
         crash::guard("menu event", || match event.id().as_ref() {
             "settings" => emit_to_focused(app, "menu://settings", "settings"),
             "check-updates" => spawn_manual_update_check(app),
+            "quit" => quit::menu_quit(app),
             // Handled here rather than by the window in front: there may be no
             // window at all (a `th web` daemon showing only its menu bar).
             "new-window" => open_window(app),
@@ -2646,9 +2654,10 @@ async fn install_update(update: &tauri_plugin_updater::Update) -> Result<(), Str
     update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())
 }
 
-/// Restart on the new build once it's installed.
+/// Restart on the new build once it's installed. Called by quit.rs once
+/// the windows flushed (`quit::relaunch`), never directly.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn relaunch_updated(app: &tauri::AppHandle) {
+pub(crate) fn relaunch_updated(app: &tauri::AppHandle) {
     #[cfg(target_os = "linux")]
     update_linux::relaunch(app);
     #[cfg(not(target_os = "linux"))]
@@ -2689,17 +2698,56 @@ fn record_available(app: &tauri::AppHandle, version: &str) {
     web::emit_all(app, "update://available", serde_json::json!({ "version": version }));
 }
 
+/// How often the background watcher checks, by the wall clock.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const UPDATE_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(12 * 60 * 60);
+
+/// Whether a check is due: `last` was at least `every` ago by the wall
+/// clock. A clock that went backwards counts as due, so a bad clock can't
+/// silence the watcher.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn update_check_due(last: std::time::SystemTime, now: std::time::SystemTime, every: std::time::Duration) -> bool {
+    now.duration_since(last).map(|d| d >= every).unwrap_or(true)
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod update_check_due_tests {
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn due_by_the_wall_clock_including_time_asleep() {
+        let every = Duration::from_secs(12 * 3600);
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        assert!(!super::update_check_due(t0, t0 + Duration::from_secs(3600), every));
+        // Asleep overnight: monotonic time barely moved, the wall clock did.
+        assert!(super::update_check_due(t0, t0 + Duration::from_secs(13 * 3600), every));
+        assert!(super::update_check_due(t0, t0 - Duration::from_secs(60), every), "a clock set back counts as due");
+    }
+}
+
+/// Check now, then every UPDATE_CHECK_EVERY of wall-clock time. Tokio's
+/// timers run on the monotonic clock, which stands still while the machine
+/// sleeps, so one 12 h sleep stretches by every night the lid was shut;
+/// instead the loop wakes every few minutes and compares the wall clock, so
+/// a laptop that slept past the deadline checks within minutes of waking.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn spawn_update_watch(app: &tauri::AppHandle) {
+    const TICK: std::time::Duration = std::time::Duration::from_secs(5 * 60);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         loop {
+            let last = std::time::SystemTime::now();
             match fetch_update(&app).await {
                 Ok(Some(update)) => record_available(&app, &update.version),
                 Ok(None) => {}
                 Err(e) => eprintln!("update check: {e}"),
             }
-            tokio::time::sleep(std::time::Duration::from_secs(12 * 60 * 60)).await;
+            loop {
+                tokio::time::sleep(TICK).await;
+                if update_check_due(last, std::time::SystemTime::now(), UPDATE_CHECK_EVERY) {
+                    break;
+                }
+            }
         }
     });
 }
@@ -2766,7 +2814,7 @@ fn spawn_manual_update_check(app: &tauri::AppHandle) {
                 .show(|_| {});
             return;
         }
-        relaunch_updated(&app);
+        quit::relaunch(&app);
     });
 }
 
@@ -2816,7 +2864,8 @@ async fn update_install(app: tauri::AppHandle) -> Result<(), String> {
             return Err("this install updates by hand".into());
         }
         install_update(&update).await?;
-        relaunch_updated(&app);
+        // The windows flush (editors, terminal snapshots) before the restart.
+        quit::relaunch(&app);
         Ok(())
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -3040,6 +3089,7 @@ pub fn run() {
             ssh::HostStore::use_app_dir(&app.path().app_data_dir()?);
             app.manage(AppState::default());
             app.manage(UpdateAvailable::default());
+            app.manage(quit::QuitState::default());
             app.manage(workspace::WorkspaceState::default());
             // The config file, watched from launch (the phone has none).
             app.manage(config::ConfigState::default());
@@ -3105,6 +3155,9 @@ pub fn run() {
             if let Err(e) = install_menu(app) {
                 eprintln!("menu install failed: {e}");
             }
+            // The Dock's Quit and logout flush the windows too.
+            #[cfg(desktop)]
+            quit::install_terminate_hook(app.handle());
             #[cfg(mobile)]
             create_main_window(app.handle());
             #[cfg(desktop)]
@@ -3341,6 +3394,10 @@ pub fn run() {
             update_check,
             update_status,
             update_install,
+            quit::quit_join,
+            quit::quit_ready,
+            quit::quit_hold,
+            quit::quit_cancel,
             workspace::workspace_load,
             workspace::workspace_update,
             config::config_read,
@@ -3417,6 +3474,14 @@ fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
             #[cfg(target_os = "macos")]
             let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
         }
+        // An explicit `app.exit(n)`: the windows flush first (quit.rs). The
+        // exit a finished round makes comes back through here with the
+        // round's approval and passes.
+        if let Some(code) = code {
+            if quit::on_exit_requested(app, *code) {
+                api.prevent_exit();
+            }
+        }
     }
     // Keep state.json's gui flag honest: when a window goes away the
     // flag must clear (a windowless serving process is safe to signal
@@ -3429,6 +3494,7 @@ fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
         // A closed extra window ends its shells and lets go of its
         // watchers; the windows still left retire its panes,
         // snapshots and layout blob (ui/src/shellPersist.js).
+        quit::window_gone(app, label);
         if label != MAIN_WINDOW {
             release_gui_window(app, label);
             if label != quick::QUICK_WINDOW {

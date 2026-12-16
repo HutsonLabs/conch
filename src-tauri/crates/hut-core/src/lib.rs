@@ -28,9 +28,11 @@
 // workspace is under git or jj (a colocated `.jj/` and a usable jj on the
 // host), and names a jj workspace's detached HEAD. `land` lands a jj
 // workspace on the bookmark its breadcrumb picks (kit's land-target
-// contract), through `kit merge` or natively.
+// contract), through `kit merge` or natively. `atomic` is the durable
+// temp + fsync + rename + dir-fsync write the small state files share.
 
 pub mod agent_context;
+pub mod atomic;
 pub mod agents;
 pub mod claude_cli;
 pub mod claude_state;

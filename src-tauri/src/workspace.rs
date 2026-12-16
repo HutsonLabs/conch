@@ -78,102 +78,96 @@ fn minimal_doc(name: &str) -> Value {
     json!({ "version": 1, "name": name, "rev": 0, "origin": name })
 }
 
-/// Write the doc pretty-printed via tmp+rename, so another instance watching
-/// the same file (shared storage) can never read a half-written doc.
+/// Write the doc pretty-printed, durably (`hut_core::atomic::write`: a temp
+/// name unique to this write, fsync, rename, directory fsync), so another
+/// instance watching the same file (shared storage) can never read a
+/// half-written doc, and no two writers share a temp file.
 fn persist(path: &Path, doc: &Value) -> Result<(), String> {
     let text = serde_json::to_string_pretty(doc).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    hut_core::atomic::write(path, text.as_bytes(), None).map_err(|e| e.to_string())
 }
 
-/// Everything a doc change entails, from one place so no path forgets a step:
-/// persist, then tell the frontend.
-/// `write_file` is false when the change *came from* the file — rewriting the
-/// same bytes would only churn other watchers.
-fn after_change(app: &AppHandle, doc: Value, write_file: bool) {
-    let state = app.state::<WorkspaceState>();
-    if write_file {
-        let path = state.cfg.lock().unwrap().as_ref().map(|c| c.path.clone());
-        if let Some(path) = path {
-            if let Err(e) = persist(&path, &doc) {
-                eprintln!("workspace: persist failed: {e}");
-            }
-        }
-    }
+/// Tell every frontend about a new doc. Persisting already happened, under
+/// the state lock, in the `WorkspaceState` method that made the change.
+fn announce(app: &AppHandle, doc: &Value) {
     crate::web::emit_all(
         app,
         "workspace://changed",
-        json!({ "rev": doc_rev(&doc), "doc": doc, "origin": doc_origin(&doc) }),
+        json!({ "rev": doc_rev(doc), "doc": doc, "origin": doc_origin(doc) }),
     );
 }
 
-/// Apply an incoming doc under the LWW rule. Returns true when the local doc
-/// actually changed (and after_change has persisted and announced it).
-fn apply_incoming(app: &AppHandle, incoming: &Value, write_file: bool) -> bool {
-    let state = app.state::<WorkspaceState>();
-    let Some(inc) = incoming.as_object() else { return false };
-    let inc_rev = doc_rev(incoming);
-    let inc_origin = doc_origin(incoming).to_string();
-    state.seen_rev.fetch_max(inc_rev, Ordering::SeqCst);
+/// LWW: does `incoming` beat `local`? Higher rev wins; an equal rev from a
+/// different origin is broken by string order; our own rev echoed back
+/// loses, and that silence is the ping-pong breaker.
+fn incoming_wins(incoming: &Value, local: &Value) -> bool {
+    let (irev, lrev) = (doc_rev(incoming), doc_rev(local));
+    irev > lrev || (irev == lrev && doc_origin(incoming) > doc_origin(local))
+}
 
-    let changed: Option<Value> = {
-        let mut guard = state.inner.lock().unwrap();
-        match guard.take() {
+// Every change to the doc happens in one of the methods below, with
+// `inner` held from the read of the current doc through the write of the
+// file. That ordering is what keeps the file's rev in step with memory: a
+// later mutation can't persist before an earlier one, and the watcher's
+// rev check (`file_changed`) compares against the doc that the file will
+// end up holding, so an echo of an older write is recognised as one
+// instead of being re-adopted as a hand edit.
+impl WorkspaceState {
+    fn configured(&self) -> Option<(PathBuf, String)> {
+        self.cfg.lock().unwrap().as_ref().map(|c| (c.path.clone(), c.instance.clone()))
+    }
+
+    /// Apply an incoming doc under the LWW rule (the caller holds `inner`).
+    /// Returns the new doc when it actually changed. Nothing is written: the
+    /// one incoming source is the file itself, and rewriting the same bytes
+    /// would only churn other watchers.
+    fn incoming_locked(&self, guard: &mut Option<Value>, incoming: &Value) -> Option<Value> {
+        let inc = incoming.as_object()?;
+        self.seen_rev.fetch_max(doc_rev(incoming), Ordering::SeqCst);
+        match guard.as_ref() {
             None => {
                 *guard = Some(incoming.clone());
                 guard.clone()
             }
+            Some(local) if !incoming_wins(incoming, local) => None,
             Some(local) => {
-                let (lrev, lorigin) = (doc_rev(&local), doc_origin(&local).to_string());
-                // LWW: higher rev wins; equal rev from a different origin is
-                // broken by string order; our own rev echoed back is ignored —
-                // that silence is the ping-pong breaker.
-                let wins = inc_rev > lrev || (inc_rev == lrev && inc_origin > lorigin);
-                if !wins {
-                    *guard = Some(local);
-                    None
-                } else {
-                    // The winner overlays the top-level keys it carries;
-                    // sections it doesn't mention survive locally.
-                    let mut merged = local.clone();
-                    if let Some(obj) = merged.as_object_mut() {
-                        for (k, v) in inc {
-                            obj.insert(k.clone(), v.clone());
-                        }
+                // The winner overlays the top-level keys it carries;
+                // sections it doesn't mention survive locally.
+                let mut merged = local.clone();
+                if let Some(obj) = merged.as_object_mut() {
+                    for (k, v) in inc {
+                        obj.insert(k.clone(), v.clone());
                     }
-                    let out = (merged != local).then(|| merged.clone());
-                    *guard = Some(if out.is_some() { merged } else { local });
-                    out
                 }
+                if &merged == local {
+                    return None;
+                }
+                *guard = Some(merged.clone());
+                Some(merged)
             }
         }
-    };
-    match changed {
-        Some(doc) => {
-            after_change(app, doc, write_file);
-            true
-        }
-        None => false,
     }
-}
 
-/// Merge `patch`'s top-level keys into the doc as a local mutation: bump rev
-/// past everything seen, stamp our origin, persist and announce it.
-/// `replace` swaps the whole doc for the patch instead of overlaying it —
-/// that's the file-edit path, where a key the user deleted should stay gone.
-fn local_mutate(app: &AppHandle, patch: Map<String, Value>, replace: bool) -> Result<Value, String> {
-    let state = app.state::<WorkspaceState>();
-    let instance = state
-        .cfg
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(|c| c.instance.clone())
-        .ok_or("no workspace configured")?;
-    let doc = {
-        let mut guard = state.inner.lock().unwrap();
-        let mut doc = guard.take().unwrap_or_else(|| minimal_doc(&instance));
+    /// Merge `patch`'s top-level keys into the doc as a local mutation: bump
+    /// rev past everything seen, stamp our origin, persist (under the lock),
+    /// and return the new doc for the caller to announce.
+    /// `replace` swaps the whole doc for the patch instead of overlaying it —
+    /// that's the file-edit path, where a key the user deleted should stay gone.
+    fn mutate(&self, patch: Map<String, Value>, replace: bool) -> Result<Value, String> {
+        let (path, instance) = self.configured().ok_or("no workspace configured")?;
+        let mut guard = self.inner.lock().unwrap();
+        Ok(self.mutate_locked(&mut guard, &path, &instance, patch, replace))
+    }
+
+    fn mutate_locked(
+        &self,
+        guard: &mut Option<Value>,
+        path: &Path,
+        instance: &str,
+        patch: Map<String, Value>,
+        replace: bool,
+    ) -> Value {
+        let mut doc = guard.take().unwrap_or_else(|| minimal_doc(instance));
         let cur_rev = doc_rev(&doc);
         if replace {
             let name = doc.get("name").cloned();
@@ -192,18 +186,48 @@ fn local_mutate(app: &AppHandle, patch: Map<String, Value>, replace: bool) -> Re
                 }
             }
         }
-        let next = state.seen_rev.load(Ordering::SeqCst).max(cur_rev).max(doc_rev(&doc)) + 1;
-        state.seen_rev.fetch_max(next, Ordering::SeqCst);
+        let next = self.seen_rev.load(Ordering::SeqCst).max(cur_rev).max(doc_rev(&doc)) + 1;
+        self.seen_rev.fetch_max(next, Ordering::SeqCst);
         doc["rev"] = json!(next);
         doc["origin"] = json!(instance);
         if doc.get("version").is_none() {
             doc["version"] = json!(1);
         }
+        if let Err(e) = persist(path, &doc) {
+            eprintln!("workspace: persist failed: {e}");
+        }
         *guard = Some(doc.clone());
         doc
-    };
-    after_change(app, doc.clone(), true);
-    Ok(doc)
+    }
+
+    /// The watcher read `parsed` from the file. Returns the new doc when it
+    /// changed anything (the caller announces it).
+    ///  - Our own write echoing back (equal to memory) is nothing.
+    ///  - A doc whose rev is below the current one is a stale read: an
+    ///    earlier write of ours whose event arrived after a later mutation,
+    ///    or an old copy synced over the file. Re-adopting it would bring an
+    ///    old doc back as a new revision, so it is ignored.
+    ///  - A synced copy carries a rev that speaks for itself: normal LWW.
+    ///  - Anything LWW rejects but that still differs (at the current rev)
+    ///    is a hand edit that didn't bother bumping rev — adopt it as a
+    ///    local mutation so it wins and propagates instead of being
+    ///    silently overwritten. Every rev this process writes is written
+    ///    once, with the doc memory holds for it, so an equal rev that
+    ///    differs can only be an edit.
+    fn file_changed(&self, parsed: Value) -> Option<Value> {
+        let (path, instance) = self.configured()?;
+        let mut guard = self.inner.lock().unwrap();
+        if let Some(cur) = guard.as_ref() {
+            if cur == &parsed || doc_rev(&parsed) < doc_rev(cur) {
+                return None;
+            }
+        }
+        if let Some(doc) = self.incoming_locked(&mut guard, &parsed) {
+            return Some(doc);
+        }
+        let Value::Object(map) = parsed else { return None };
+        Some(self.mutate_locked(&mut guard, &path, &instance, map, true))
+    }
 }
 
 // --- commands ---------------------------------------------------------------
@@ -211,7 +235,7 @@ fn local_mutate(app: &AppHandle, patch: Map<String, Value>, replace: bool) -> Re
 /// Load (or report) the active workspace document.
 #[tauri::command(async)]
 pub fn workspace_load(_app: AppHandle, state: State<'_, WorkspaceState>) -> Result<Value, String> {
-    Ok(state.inner.lock().unwrap().clone().unwrap_or_else(|| json!(null)))
+    Ok(state.inner.lock().unwrap().clone().unwrap_or(Value::Null))
 }
 
 /// Merge a patch into the workspace (bumps rev, persists, announces it).
@@ -222,7 +246,9 @@ pub fn workspace_update(
     patch: Value,
 ) -> Result<Value, String> {
     let Value::Object(patch) = patch else { return Err("patch must be a JSON object".into()) };
-    local_mutate(&app, patch, false)
+    let doc = app.state::<WorkspaceState>().mutate(patch, false)?;
+    announce(&app, &doc);
+    Ok(doc)
 }
 
 // --- init -------------------------------------------------------------------
@@ -302,20 +328,8 @@ fn start_watcher(app: &AppHandle, state: &WorkspaceState, path: PathBuf) {
         if !parsed.is_object() {
             return;
         }
-        let state = app.state::<WorkspaceState>();
-        if state.inner.lock().unwrap().as_ref() == Some(&parsed) {
-            return; // our own write echoing back
-        }
-        // A synced copy carries a rev that speaks for itself: normal LWW.
-        // Anything LWW rejects but that still differs is a hand edit that
-        // didn't bother bumping rev — adopt it as a local mutation so it wins
-        // and propagates instead of being silently overwritten.
-        if !apply_incoming(&app, &parsed, false) {
-            if let Value::Object(map) = parsed {
-                if let Err(e) = local_mutate(&app, map, true) {
-                    eprintln!("workspace: file edit not applied: {e}");
-                }
-            }
+        if let Some(doc) = app.state::<WorkspaceState>().file_changed(parsed) {
+            announce(&app, &doc);
         }
     });
     match watcher {
@@ -387,5 +401,101 @@ mod tests {
             assert_eq!(loaded, None, "{text:?} is not a workspace document");
             assert_eq!(std::fs::read_to_string(&file).unwrap(), text, "the file must not be overwritten");
         }
+    }
+
+    /// A configured state over `file`, loaded the way `init` loads it (no
+    /// watcher: the tests play the watcher by calling `file_changed`).
+    fn configured(file: &Path, instance: &str) -> WorkspaceState {
+        let state = WorkspaceState::default();
+        let (path, doc) = open_doc(file, instance);
+        if let Some(doc) = &doc {
+            state.seen_rev.fetch_max(doc_rev(doc), Ordering::SeqCst);
+        }
+        *state.inner.lock().unwrap() = doc;
+        *state.cfg.lock().unwrap() = Some(Cfg { path, instance: instance.into() });
+        state
+    }
+
+    fn on_disk(file: &Path) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
+    }
+
+    fn patch(v: Value) -> Map<String, Value> {
+        v.as_object().unwrap().clone()
+    }
+
+    /// Two quick sequential mutations, with the watcher's event for the
+    /// first write arriving after the second: the stale rev-N doc it read
+    /// must not be re-adopted as a new revision (it used to come back as
+    /// rev N+2, undoing the second edit).
+    #[test]
+    fn a_stale_echo_of_an_earlier_write_is_not_re_adopted() {
+        let dir = scratch("sequential");
+        let file = dir.join("seq.term.hut.workspace");
+        let state = configured(&file, "here");
+
+        let first = state.mutate(patch(json!({ "prefs": { "theme": "dark" } })), false).unwrap();
+        let stale = on_disk(&file); // what the watcher read for the first write
+        assert_eq!(stale, first);
+        let second = state.mutate(patch(json!({ "prefs": { "theme": "light" } })), false).unwrap();
+        assert_eq!(doc_rev(&second), doc_rev(&first) + 1);
+
+        assert_eq!(state.file_changed(stale), None, "an older rev is an echo, not an edit");
+        assert_eq!(state.file_changed(on_disk(&file)), None, "the latest write echoing back");
+        let live = state.inner.lock().unwrap().clone().unwrap();
+        assert_eq!(live, second);
+        assert_eq!(on_disk(&file), second, "the file holds the latest revision");
+    }
+
+    /// Every mutation persists before the next one starts, so whatever
+    /// order threads interleave in, the file ends on the in-memory doc.
+    #[test]
+    fn concurrent_mutations_leave_the_file_at_the_in_memory_rev() {
+        let dir = scratch("concurrent");
+        let file = dir.join("conc.term.hut.workspace");
+        let state = configured(&file, "here");
+        std::thread::scope(|s| {
+            for t in 0..4 {
+                let state = &state;
+                s.spawn(move || {
+                    for i in 0..10 {
+                        state.mutate(patch(json!({ format!("t{t}"): i })), false).unwrap();
+                    }
+                });
+            }
+        });
+        let live = state.inner.lock().unwrap().clone().unwrap();
+        assert_eq!(doc_rev(&live), 40);
+        assert_eq!(on_disk(&file), live);
+        let strays: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with('.'))
+            .collect();
+        assert!(strays.is_empty(), "no temp files left: {strays:?}");
+    }
+
+    /// A hand edit that keeps the current rev is still adopted (re-stamped
+    /// above it), and a synced copy with a higher rev wins by LWW.
+    #[test]
+    fn hand_edits_and_newer_copies_are_still_adopted() {
+        let dir = scratch("hand-edit");
+        let file = dir.join("edit.term.hut.workspace");
+        let state = configured(&file, "here");
+        let cur = state.mutate(patch(json!({ "folders": ["a"] })), false).unwrap();
+
+        let mut edited = cur.clone();
+        edited["folders"] = json!(["a", "b"]);
+        let adopted = state.file_changed(edited).expect("a same-rev edit is adopted");
+        assert_eq!(adopted["folders"], json!(["a", "b"]));
+        assert_eq!(doc_rev(&adopted), doc_rev(&cur) + 1);
+        assert_eq!(on_disk(&file), adopted, "the adopted edit is written back re-stamped");
+
+        let newer = json!({ "version": 1, "name": "x", "rev": 99, "origin": "elsewhere", "ssh": [1] });
+        let merged = state.file_changed(newer).expect("a newer synced copy wins");
+        assert_eq!(doc_rev(&merged), 99);
+        assert_eq!(merged["folders"], json!(["a", "b"]), "sections it doesn't carry survive");
+        assert_eq!(merged["ssh"], json!([1]));
     }
 }

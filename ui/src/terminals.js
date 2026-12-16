@@ -3242,7 +3242,8 @@ function snapshotPane(pane) {
   }
 }
 
-function snapshotAll() {
+/// Exported for quitFlush.js: quitting and backgrounding snapshot first.
+export function snapshotAll() {
   for (const tab of allTabs()) for (const pane of tab.panes.values()) snapshotPane(pane);
 }
 

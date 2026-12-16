@@ -1034,6 +1034,10 @@ mod tests {
         ),
         ("update_status", "seed for the GUI-only update pill (update.js gates on __TAURI__)"),
         ("update_install", "swaps the .app and relaunches; GUI-only by construction"),
+        ("quit_join", "THIS app's native windows join its quit flush (quit.rs); quitFlush.js only runs inApp"),
+        ("quit_ready", "a native window's answer to app://before-quit; a browser page never quits the app"),
+        ("quit_hold", "a native window asking its user about unsaved edits before the app quits"),
+        ("quit_cancel", "a native window's user cancelling the app's quit"),
         ("open_new_window", "opens a native window on THIS machine; a browser opens a tab (keys.js)"),
         (
             "pick_path",

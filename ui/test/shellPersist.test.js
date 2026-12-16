@@ -178,3 +178,19 @@ test("a host's orphans are stopped with pane_kill_remote, its live panes kept", 
     backend.pane_kill_remote = () => null;
   }
 });
+
+test("snapshotsSettled waits for the snapshot writes in flight (a quit waits them out)", async () => {
+  let land;
+  backend.shell_snapshot_save = () => new Promise((r) => (land = r));
+  let settled = false;
+  sp.saveSnapshot(PANE, ["line one", "line two"], { cwd: "/w", title: "zsh" });
+  const done = sp.snapshotsSettled().then(() => (settled = true));
+  await new Promise((r) => setTimeout(r, 0));
+  expect(settled).toBe(false);
+  land();
+  await done;
+  expect(settled).toBe(true);
+  // Nothing in flight: settles at once.
+  await sp.snapshotsSettled();
+  delete backend.shell_snapshot_save;
+});
