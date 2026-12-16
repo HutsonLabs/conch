@@ -13,7 +13,10 @@
 // subscribers.
 //
 // The pace is the fastest any subscriber asks for (`demand`): the Sessions
-// view up or the notch on is a few seconds, otherwise slower.
+// view up or the notch on is a few seconds, otherwise slower. With the page
+// hidden (window minimized or closed to the tray, app in the background) and
+// the notch off, nothing shows the cards, so the poll parks — no listing, no
+// `claude_state` `ps -A`, no legacy tmux spawn — until the page shows again.
 import { invoke } from "./tauri.js";
 import { allAnchors, connKey, localLabel, placeTag } from "./anchors.js";
 import { listSessions, projectFor, shellsReady } from "./shellPersist.js";
@@ -22,7 +25,11 @@ import { agentOf } from "./agentIcons.js";
 import { hasLocalMachine } from "./platform.js";
 import { remoteStatus } from "./remoteUi.js";
 import { backgroundCards, panePid, sessionCards } from "./agentSessions.js";
-import { captureSig, detachedCards } from "./agentModel.js";
+import { captureSig, detachedCards, passWanted } from "./agentModel.js";
+import { notchOn } from "./notchSync.js";
+
+const pageHidden = () => typeof document !== "undefined" && !!document.hidden;
+const wanted = () => passWanted({ hidden: pageHidden(), notch: notchOn() });
 
 const FAST_MS = 4000;
 const SLOW_MS = 10000;
@@ -49,6 +56,9 @@ const capturing = new Map();
 /// The last screen read per card id: { sig, text, pass }.
 const screensKept = new Map();
 let pass = 0;
+/// A scheduled pass found nothing to show its cards: the poll waits for the
+/// page to show (or the notch to come on) rather than ticking.
+let parked = false;
 
 /// The cards as the last pass left them.
 export const agentCards = () => cards;
@@ -70,7 +80,7 @@ export function agentDemand(who, fast) {
   const was = paceMs();
   demands.set(who, !!fast);
   start();
-  if (paceMs() < was) refreshAgentCards();
+  if (paceMs() < was || (parked && wanted())) refreshAgentCards();
 }
 
 const paceMs = () => ([...demands.values()].some(Boolean) ? FAST_MS : SLOW_MS);
@@ -78,17 +88,26 @@ const paceMs = () => ([...demands.values()].some(Boolean) ? FAST_MS : SLOW_MS);
 function start() {
   if (started) return;
   started = true;
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", () => {
+      if (parked && wanted()) refreshAgentCards();
+    });
+  }
   schedule(0);
 }
 
 function schedule(ms) {
   clearTimeout(timer);
-  timer = setTimeout(load, ms);
+  timer = setTimeout(() => {
+    if (wanted()) load();
+    else parked = true;
+  }, ms);
 }
 
 /// Read now (a launch, a view coming up); resolves after the pass.
 export function refreshAgentCards() {
   started = true;
+  parked = false;
   if (inflight) return inflight;
   clearTimeout(timer);
   return load();

@@ -24,7 +24,7 @@ import {
 } from "./settings.js";
 import { applyTheme, resolveTheme } from "./themes.js";
 import { terminalTheme } from "./theme.js";
-import { ensureFontLoaded } from "./fontloader.js";
+import { ensureFontLoaded, onFontFacesLoaded } from "./fontloader.js";
 import { openExternal } from "./links.js";
 import { createSpawnGate } from "./spawnGate.js";
 import { makeInputQueue, outputBytes } from "./ptyIo.js";
@@ -40,7 +40,9 @@ const TERM_ID = "quick";
 
 applyTheme(resolveTheme(settings().theme, settings().themeSource));
 applyCssSettings();
-// Before xterm measures its cell grid (see main.js).
+// Before xterm measures its cell grid (see main.js). Regular only; bold and
+// italic land after, and the glyphs drawn in a fallback are dropped then
+// (onFontFacesLoaded below).
 await ensureFontLoaded(monoStack());
 
 const host = document.getElementById("quick-term");
@@ -55,6 +57,7 @@ const term = new Terminal({
   theme: terminalTheme("--ctp-mantle"), // quick.html paints the page mantle
   allowTransparency: true, // the page behind is the background (theme.js)
 });
+onFontFacesLoaded(() => term.clearTextureAtlas());
 const fit = new FitAddon();
 term.loadAddon(fit);
 term.loadAddon(new WebLinksAddon((_e, uri) => openExternal(uri)));

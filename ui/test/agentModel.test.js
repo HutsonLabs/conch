@@ -152,3 +152,16 @@ test("every agent surface reads the one model", () => {
   expect(src("main.js")).toMatch(/newAgentTab: /);
   expect(src("agentTab.js")).toContain('"claude_path"');
 });
+
+test("the agent poll parks while hidden, unless the notch shows the cards", async () => {
+  const { passWanted } = await import("../src/agentModel.js");
+  expect(passWanted({ hidden: false, notch: false })).toBe(true);
+  expect(passWanted({ hidden: false, notch: true })).toBe(true);
+  expect(passWanted({ hidden: true, notch: true })).toBe(true);
+  expect(passWanted({ hidden: true, notch: false })).toBe(false);
+  // The store gates its scheduled passes on it and wakes on visibility.
+  const store = src("agentStore.js");
+  expect(store).toMatch(/if \(wanted\(\)\) load\(\);\s*else parked = true;/);
+  expect(store).toMatch(/addEventListener\("visibilitychange"/);
+  expect(store).toMatch(/notch: notchOn\(\)/);
+});

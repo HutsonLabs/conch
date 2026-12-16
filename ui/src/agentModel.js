@@ -167,6 +167,11 @@ export function reviewPick(cards, anchor, keyOf) {
 /// the detached agents itself; the notch shows terminals to answer in).
 export const sessionOnly = (cards) => (cards ?? []).filter((c) => !c.detached);
 
+/// Is a scheduled pass of the agent poll (agentStore.js) worth running?
+/// Only while something can show its cards: the page, or the notch, which
+/// shows them over any app. Hidden with the notch off, the poll parks.
+export const passWanted = ({ hidden, notch }) => !hidden || !!notch;
+
 /// Should a pane's screen be read again? Only when something could have
 /// changed it since the last read: its open tab here (in the workspace in
 /// front) has painted output since (`outSeq`), or — no tab — the listing's last-output second is not

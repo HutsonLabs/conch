@@ -13,6 +13,7 @@ import {
   focusTerminal,
   clearActiveTerm,
   applyTermOptions,
+  clearTermAtlases,
   scheduleFit,
   fitNow,
   activeTerm,
@@ -88,7 +89,7 @@ import {
   monoStack,
   uiStack,
 } from "./settings.js";
-import { ensureFontLoaded, loadBundledFonts } from "./fontloader.js";
+import { ensureFontLoaded, loadBundledFonts, onFontFacesLoaded } from "./fontloader.js";
 import { openSettings } from "./settingsModal.js";
 import { initRemoteUi } from "./remoteUi.js";
 import { syncShellIntegration } from "./shellIntegration.js";
@@ -159,6 +160,10 @@ if (document.documentElement.classList.contains("round")) initOmarchyTheme({ inv
 // where both stacks resolve (the container has no user font directory), and
 // declaring them up front lets ensureFontLoaded short-circuit instead of asking
 // the backend for a family it will never find.
+// Only each family's Regular face blocks here; bold and italic load just
+// after, and the terminals drop the glyphs they drew in a fallback when they
+// land (onFontFacesLoaded).
+onFontFacesLoaded(() => clearTermAtlases());
 await loadBundledFonts();
 await Promise.all([ensureFontLoaded(monoStack()), ensureFontLoaded(uiStack())]);
 

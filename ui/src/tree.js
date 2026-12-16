@@ -44,6 +44,7 @@ import {
 import { filterMatch, typeAheadIndex, ancestorDirs } from "./treeFilter.js";
 import { makeTokenGate } from "./fsTokens.js";
 import { fileTooltip } from "./treeMeta.js";
+import { gitPokeDebounce } from "./gitPokeDebounce.js";
 import {
   initSessionsView, newSession, openFirstSession, sessionsFilter, sessionsMoreMenu, setSessionsFilter, showSessionsView,
 } from "./agentSessionsUi.js";
@@ -234,6 +235,7 @@ function ensureGitWatch(path, conn) {
   }
   watchedRoot = path ?? null;
   watchedConn = conn ?? null;
+  fsPoke.cancel(); // the old root's changes are no news for the new one
   clearGitState(); // the old repo's badges must not decorate the new tree
   if (watchedRoot) {
     // The watch replies with an immediate snapshot event, which repaints.
@@ -255,6 +257,16 @@ function pokeGit() {
   if (!watchedRoot) return;
   invoke("git_status_poke", { root: watchedRoot, conn: watchedConn }).catch(() => {});
 }
+
+/// The fs watcher's pokes, debounced per burst (gitPokeDebounce.js). A local
+/// repo's poke carries the changed directories so the backend can drop one
+/// that only touched gitignored build output.
+const fsPoke = gitPokeDebounce((dirs) => {
+  if (!watchedRoot) return;
+  const args = { root: watchedRoot, conn: watchedConn };
+  if (dirs && !watchedConn) args.dirs = dirs;
+  invoke("git_status_poke", args).catch(() => {});
+});
 
 function clearGitState() {
   gitFiles = new Map();
@@ -2628,7 +2640,7 @@ export function initTree() {
       flushTimer = null;
       const dirs = pendingDirs;
       pendingDirs = new Set();
-      pokeGit();
+      fsPoke.add([...dirs]);
       if (!rootPath) return;
       // Hidden, the tree doesn't relist; it re-lists these when it shows.
       if (!sidebarShown()) {

@@ -309,6 +309,15 @@ export function applyTermOptions(patch) {
     for (const p of tab.panes.values()) Object.assign(p.term.options, patch);
 }
 
+/// Drop every shell's cached glyphs and repaint: a font face (bold, italic)
+/// finished loading after the terminals drew it in a fallback
+/// (fontloader.js onFontFacesLoaded). The WebGL atlas never re-rasterizes on
+/// its own; the DOM renderer just repaints.
+export function clearTermAtlases() {
+  for (const tab of allTabs())
+    for (const p of tab.panes.values()) p.term.clearTextureAtlas?.();
+}
+
 /// find.js registers here rather than on one addon: the count it shows has to
 /// follow whichever shell is in front.
 export function onTerminalSearchResults(cb) {

@@ -628,6 +628,7 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
         "git_status_poke" => j(crate::worktrees::git_status_poke(
             arg(&a, "root")?,
             arg(&a, "conn")?,
+            arg(&a, "dirs")?,
         )),
         "git_branches" => {
             j(crate::worktrees::git_branches(arg(&a, "path")?, arg(&a, "conn")?)?)

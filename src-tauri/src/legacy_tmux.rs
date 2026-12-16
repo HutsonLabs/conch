@@ -160,9 +160,18 @@ mod local {
     use crate::panes::LocalPane;
 
     /// The binary, or None when it isn't installed (then nothing is
-    /// legacy). Under Flatpak, the host's, asked of the host: the sandbox
-    /// has none, and the server ran there.
+    /// legacy). Looked up once per process: every pane listing asks (the
+    /// agent sessions poll every few seconds), and under Flatpak each
+    /// lookup is a host `sh`. A tmux installed after launch can't have
+    /// legacy panes of ours anyway: they are from before the migration.
     fn tmux_path() -> Option<PathBuf> {
+        static PATH: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+        PATH.get_or_init(find_tmux).clone()
+    }
+
+    /// The lookup behind tmux_path. Under Flatpak, the host's, asked of the
+    /// host: the sandbox has none, and the server ran there.
+    fn find_tmux() -> Option<PathBuf> {
         if crate::hostspawn::under_flatpak() {
             let script = format!(
                 "for d in {BIN_DIRS}; do if [ -x \"$d/tmux\" ]; then printf %s \"$d/tmux\"; exit 0; fi; done; exit 1"

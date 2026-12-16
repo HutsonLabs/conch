@@ -15,6 +15,7 @@
 import { invoke } from "./tauri.js";
 import { fontAvailable } from "./settings.js";
 import { hasLocalMachine } from "./platform.js";
+import { cssEscape, loadFacesRegularFirst } from "./fontFaces.js";
 
 // One stylesheet for every family we inject, appended once.
 let styleEl = null;
@@ -22,9 +23,9 @@ let styleEl = null;
 // "already done" flag so two callers asking for the same family at once (the
 // mono and chrome stacks at boot) share one load and both wait for it.
 const loads = new Map();
-// Weight/style combinations the app actually renders. A family may ship 16
-// faces; only these need to be *loaded* before the terminal measures its grid.
-const USED_FACES = ["", "bold ", "italic ", "bold italic "];
+// Which faces load, and when: Regular blocks, bold and italic follow
+// (fontFaces.js). onFontFacesLoaded is re-exported for the terminals.
+export { onFontFacesLoaded } from "./fontFaces.js";
 
 let familiesPromise = null;
 
@@ -97,12 +98,9 @@ async function fetchBundled() {
   }
   styleEl.append(rules.join("\n"));
   // Same reason as loadFamily: declaring a face doesn't fetch it, and xterm's
-  // glyph atlas silently falls back rather than triggering the load.
-  await Promise.allSettled(
-    [...added].flatMap((fam) =>
-      USED_FACES.map((face) => document.fonts.load(`${face}16px "${cssEscape(fam)}"`)),
-    ),
-  );
+  // glyph atlas silently falls back rather than triggering the load. Regular
+  // blocks; bold and italic follow (loadFacesRegularFirst).
+  await loadFacesRegularFirst([...added]).regular;
   return added;
 }
 
@@ -177,11 +175,10 @@ async function loadFamily(family) {
 
 // Declaring the faces isn't loading them: canvas text (xterm's WebGL glyph
 // atlas) silently falls back rather than triggering a fetch, so the faces the
-// app renders have to be resolved before it measures anything.
+// app renders have to be resolved before it measures anything — Regular
+// before, the rest just after (loadFacesRegularFirst).
 function loadFaces(family) {
-  return Promise.allSettled(
-    USED_FACES.map((face) => document.fonts.load(`${face}16px "${cssEscape(family)}"`)),
-  );
+  return loadFacesRegularFirst([family]).regular;
 }
 
 function faceRule(family, face) {
@@ -212,11 +209,4 @@ function formatOf(path) {
   if (ext === "otf" || ext === "otc") return "opentype";
   if (ext === "woff2") return "woff2";
   return "truetype"; // ttf / ttc
-}
-
-// Family names are user input landing in a stylesheet; a stray quote would end
-// the declaration. CSS.escape is too aggressive for a quoted string, so escape
-// exactly what a quoted string can't hold.
-function cssEscape(name) {
-  return name.replace(/[\\"]/g, "\\$&");
 }

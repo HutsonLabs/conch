@@ -12,7 +12,6 @@ import {
   replaceInText, replacePlan, replaceSummary,
 } from "./projectSearch.js";
 import { confirmDialog, toast } from "./toast.js";
-import { openSearchBuffer } from "./searchMulti.js";
 
 const DEBOUNCE_MS = 200;
 
@@ -258,6 +257,9 @@ async function openAsBuffer() {
   };
   closeProjectSearch();
   try {
+    // Loaded on first use: the multibuffer (and its excerpt view) is only
+    // ever reached from here, so boot doesn't parse it.
+    const { openSearchBuffer } = await import("./searchMulti.js");
     await openSearchBuffer(args);
   } catch (e) {
     toast(`Couldn't open the results as a buffer — ${e}`, "err");

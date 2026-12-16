@@ -12,7 +12,7 @@
 // (`remote::local_only`).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use notify::{RecursiveMode, Watcher};
@@ -434,9 +434,58 @@ pub fn git_diff_stat(
 // ~200ms instead of a poll interval; remote repos poll only, with
 // git_status_poke for the frontend's OSC-133 command-finished hook.
 
-/// Fallback poll interval — local repos usually tick sooner via the git-dir
-/// watcher; for SSH repos this is the only mechanism.
+/// Fallback poll interval while the app is in front — local repos usually
+/// tick sooner via the git-dir watcher and the tree's worktree pokes. (An SSH
+/// repo is polled by its hut-server, `hut_core::git_watch`, at its own
+/// cadence; nothing here slows it.)
 const GIT_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+/// The same fallback while no window of ours has focus (hidden, minimized,
+/// another app in front) and no browser client watches the repo: the git-dir
+/// watcher still ticks on commits/checkouts, and coming back to the front
+/// pokes every repo at once, so the slow poll only bounds how stale a
+/// worktree-only edit can get behind the user's back.
+const GIT_POLL_INTERVAL_BEHIND: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Whether a window of ours has focus (`set_app_front`). Starts true: a
+/// headless `th web` process never hears a focus event, and its browser
+/// clients want the normal cadence.
+static APP_FRONT: AtomicBool = AtomicBool::new(true);
+
+/// The app's focus changed (lib.rs on_run_event). Coming back to the front
+/// pokes every local watch, so whatever changed while the slow poll ran
+/// shows at once.
+pub(crate) fn set_app_front(front: bool) {
+    let was = APP_FRONT.swap(front, Ordering::Relaxed);
+    if front && !was {
+        with_git_watches(|m| {
+            for w in m.values() {
+                let _ = w.tx.send(Tick::Poke);
+            }
+        });
+    }
+}
+
+/// The fallback poll for a local repo: the normal cadence while the app is
+/// in front or a browser client (which has no focus we can see) watches it,
+/// else the slow one.
+fn git_poll_interval(front: bool, browser_watching: bool) -> std::time::Duration {
+    if front || browser_watching { GIT_POLL_INTERVAL } else { GIT_POLL_INTERVAL_BEHIND }
+}
+
+/// Whether every one of `dirs` (directories the tree watcher saw change)
+/// is gitignored in its repo — a build writing `target/` or `dist/` — so a
+/// poke for them can't change `git status`. Empty is false: a poke without
+/// dirs is an explicit ask.
+fn all_gitignored(dirs: &[String]) -> bool {
+    !dirs.is_empty()
+        && dirs.iter().all(|d| {
+            let p = std::path::Path::new(d);
+            let (Some(parent), Some(name)) = (p.parent(), p.file_name().and_then(|n| n.to_str())) else {
+                return false;
+            };
+            hut_core::fs::git_ignored(parent, [(true, name)]).contains(name)
+        })
+}
 /// Settle time between a git-dir event (or a poke) and the tick it triggers,
 /// so a burst (checkout touching hundreds of refs) costs one snapshot.
 const GIT_WATCH_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(200);
@@ -763,7 +812,11 @@ pub(crate) fn git_status_watch_for_client(
                     serde_json::json!({ "root": root, "snapshot": snap }),
                 );
             }
-            match rx.recv_timeout(GIT_POLL_INTERVAL) {
+            let browser_watching = with_git_watches(|m| {
+                m.get(&key).is_some_and(|w| w.clients.iter().any(|c| !crate::is_gui_client(c)))
+            });
+            let interval = git_poll_interval(APP_FRONT.load(Ordering::Relaxed), browser_watching);
+            match rx.recv_timeout(interval) {
                 Ok(Tick::Stop) | Err(RecvTimeoutError::Disconnected) => break,
                 Err(RecvTimeoutError::Timeout) => {}
                 Ok(Tick::Poke) => {
@@ -867,10 +920,15 @@ pub fn git_status_unwatch(webview: tauri::Webview, root: String, conn: Option<Ss
 
 /// Trigger an immediate (debounced) tick for a watched repo — the frontend
 /// wires its OSC-133 command-finished debounce to this. Unwatched roots, and
-/// an SSH workspace's (its hut-server's to poke), are a no-op.
+/// an SSH workspace's (its hut-server's to poke), are a no-op. `dirs`, when
+/// the poke comes from the tree's fs watcher, are the directories that
+/// changed: all of them gitignored (build output) is a no-op too.
 #[tauri::command(async)]
-pub fn git_status_poke(root: String, conn: Option<SshConn>) {
+pub fn git_status_poke(root: String, conn: Option<SshConn>, dirs: Option<Vec<String>>) {
     if conn.is_some() {
+        return;
+    }
+    if dirs.as_deref().is_some_and(all_gitignored) {
         return;
     }
     with_git_watches(|m| {
@@ -2778,5 +2836,42 @@ mod watch_rearm_tests {
         assert_eq!(*count.lock().unwrap(), 2, "a changed scan passes through");
         sink(vec![serde_json::json!({ "name": "demo" })]);
         assert_eq!(*count.lock().unwrap(), 2, "…and is then deduped in turn");
+    }
+}
+
+#[cfg(test)]
+mod idle_cost_tests {
+    use super::*;
+
+    #[test]
+    fn the_fallback_poll_slows_only_with_no_window_in_front_and_no_browser_watching() {
+        assert_eq!(git_poll_interval(true, false), GIT_POLL_INTERVAL);
+        assert_eq!(git_poll_interval(true, true), GIT_POLL_INTERVAL);
+        // A browser client has no focus the app can see: it keeps the cadence.
+        assert_eq!(git_poll_interval(false, true), GIT_POLL_INTERVAL);
+        assert_eq!(git_poll_interval(false, false), GIT_POLL_INTERVAL_BEHIND);
+        assert!(GIT_POLL_INTERVAL_BEHIND > GIT_POLL_INTERVAL);
+    }
+
+    #[test]
+    fn fs_pokes_for_gitignored_dirs_only_are_dropped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        std::fs::write(root.join(".gitignore"), "target/\ndist\n").unwrap();
+        for d in ["target/debug/deps", "dist", "src"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let p = |rel: &str| root.join(rel).to_string_lossy().into_owned();
+        // Build output, however deep: nothing git status could report.
+        assert!(all_gitignored(&[p("target"), p("target/debug/deps"), p("dist")]));
+        // One real directory in the batch, or the root itself: poke.
+        assert!(!all_gitignored(&[p("target/debug"), p("src")]));
+        assert!(!all_gitignored(&[root.to_string_lossy().into_owned()]));
+        // No dirs is an explicit poke, never filtered.
+        assert!(!all_gitignored(&[]));
+        // Outside any repo nothing is ignored.
+        let bare = tempfile::tempdir().unwrap();
+        assert!(!all_gitignored(&[bare.path().join("target").to_string_lossy().into_owned()]));
     }
 }

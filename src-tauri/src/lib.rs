@@ -3297,6 +3297,9 @@ fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
     // sooner while the app is in front (#14).
     if let tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::Focused(focused), .. } = &event {
         remote::wake::on_focus_changed(app, *focused);
+        // Local git status polls slower while no window of ours is in front.
+        let front = *focused || app.webview_windows().values().any(|w| w.is_focused().unwrap_or(false));
+        worktrees::set_app_front(front);
     }
     // Finder (double-click, Open With, drop-on-icon) and `open -a`
     // deliver files as an Apple event, which reaches us here — never

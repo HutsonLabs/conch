@@ -88,12 +88,27 @@ impl Transport {
     }
 }
 
+/// What sync_doc remembers of the text it last sent a document: its length
+/// and a 64-bit hash, rather than a copy of every open file.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct TextSig(usize, u64);
+
+impl TextSig {
+    fn of(text: &str) -> TextSig {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        text.hash(&mut h);
+        TextSig(text.len(), h.finish())
+    }
+}
+
 pub struct Server {
     transport: Transport,
     pending: Mutex<HashMap<i64, tokio::sync::oneshot::Sender<Value>>>,
     next_id: AtomicI64,
-    // uri -> version of docs we've sent didOpen for (full-sync didChange after).
-    opened: Mutex<HashMap<String, i64>>,
+    // uri -> (version, signature of the text last sent) for docs we've sent
+    // didOpen for (full-sync didChange after; none while the text is unchanged).
+    opened: Mutex<HashMap<String, (i64, TextSig)>>,
     // Serializes the initialize handshake; true once the server is ready.
     init: tokio::sync::Mutex<bool>,
     alive: AtomicBool,
@@ -373,28 +388,39 @@ impl Server {
 
     /// Push the buffer's current text (didOpen first time, full didChange
     /// after) so definitions reflect unsaved edits, not the last autosave.
+    /// Every request syncs first, so a buffer unchanged since the last sync
+    /// (hover after hover, completion on a file nobody typed in) sends
+    /// nothing: no version bump for the server to reparse on, no whole-file
+    /// frame. hut-core's client (an SSH workspace's) does the same.
     fn sync_doc(&self, path: &str, lang_id: &str, text: &str) -> Result<(), String> {
         let uri = to_uri(path);
+        let sig = TextSig::of(text);
         let mut opened = self.opened.lock().unwrap();
-        match opened.get_mut(&uri) {
-            Some(v) => {
+        let msg = match opened.get_mut(&uri) {
+            Some((_, last)) if *last == sig => return Ok(()),
+            Some((v, last)) => {
                 *v += 1;
-                let msg = json!({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+                *last = sig;
+                json!({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
                     "textDocument": {"uri": uri, "version": *v},
                     "contentChanges": [{"text": text}],
-                }});
-                drop(opened);
-                self.send(&msg)
+                }})
             }
             None => {
-                opened.insert(uri.clone(), 1);
-                let msg = json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
+                opened.insert(uri.clone(), (1, sig));
+                json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
                     "textDocument": {"uri": uri, "languageId": lang_id, "version": 1, "text": text},
-                }});
-                drop(opened);
-                self.send(&msg)
+                }})
             }
+        };
+        // Sent under the lock, so two syncs of one document reach the
+        // server in the order their versions were assigned.
+        let sent = self.send(&msg);
+        if sent.is_err() {
+            // Not delivered: the next sync must not take it as already sent.
+            opened.remove(&uri);
         }
+        sent
     }
 
     /// `didClose` a document we opened; the next sync opens it again. One
@@ -1356,6 +1382,66 @@ mod tests {
         fake.join().unwrap();
         wait_dead(&server);
         assert_eq!(book.get(key).unwrap()["state"], "ready", "our own close is not an exit");
+    }
+
+    /// sync_doc sends a document's text only when it changed: the first sync
+    /// is a didOpen, an identical buffer after it sends nothing (no version
+    /// bump), a changed one is the next version's full didChange, and a
+    /// didClose makes the next sync a didOpen again.
+    #[test]
+    fn unchanged_text_sends_no_did_change() {
+        let (our_rx, our_tx, their_rx, their_tx) = pipe_pair();
+        let fake = std::thread::spawn(move || {
+            let mut r = BufReader::new(their_rx);
+            let mut got = Vec::new();
+            while let Some(m) = next_msg(&mut r) {
+                if m["method"] == "test/end" {
+                    break;
+                }
+                got.push(m);
+            }
+            drop(their_tx);
+            got
+        });
+        let book = StatusBook::default();
+        let server = Server::over(
+            Transport::Pipe { write: Mutex::new(Some(our_tx)) },
+            Box::new(our_rx),
+            "fake@/srv/app",
+            &book,
+            None,
+        );
+        let path = "/srv/app/main.rs";
+        server.sync_doc(path, "rust", "fn main() {}\n").unwrap();
+        server.sync_doc(path, "rust", "fn main() {}\n").unwrap();
+        server.sync_doc(path, "rust", "fn main() {}\n").unwrap();
+        server.sync_doc(path, "rust", "fn main() { 1; }\n").unwrap();
+        server.sync_doc(path, "rust", "fn main() { 1; }\n").unwrap();
+        // Same length, different bytes: still a change.
+        server.sync_doc(path, "rust", "fn main() { 2; }\n").unwrap();
+        server.close_doc(path).unwrap();
+        server.sync_doc(path, "rust", "fn main() { 2; }\n").unwrap();
+        server.send(&json!({"jsonrpc": "2.0", "method": "test/end"})).unwrap();
+        let got = fake.join().unwrap();
+        let shape: Vec<(String, i64)> = got
+            .iter()
+            .map(|m| {
+                (m["method"].as_str().unwrap().to_string(), m["params"]["textDocument"]["version"].as_i64().unwrap_or(0))
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                ("textDocument/didOpen".to_string(), 1),
+                ("textDocument/didChange".to_string(), 2),
+                ("textDocument/didChange".to_string(), 3),
+                ("textDocument/didClose".to_string(), 0),
+                ("textDocument/didOpen".to_string(), 1),
+            ]
+        );
+        assert_eq!(got[1]["params"]["contentChanges"][0]["text"], "fn main() { 1; }\n");
+        assert_eq!(got[2]["params"]["contentChanges"][0]["text"], "fn main() { 2; }\n");
+        server.kill();
     }
 
     /// A server that dies under us: the waiter fails at once rather than
