@@ -91,7 +91,7 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 tracing-log = { version = "0.2", default-features = false, features = ["log-tracer", "std"] }
 
 # Desktop only: local shells (portable-pty, and hut-core's local pty), `th web`
-# (axum, and the ui/ it embeds with include_dir), the updater, the quick
+# (axum, serving the app's embedded ui/), the updater, the quick
 # terminal's global shortcut, window-state and single-instance. None of it
 # means anything on a phone, and none of it may end up in the iOS link
 # (docs/mobile.md, "Mobile build"; `desktop`/`mobile` are tauri-build's cfgs).
@@ -108,10 +108,10 @@ tauri-plugin-window-state = "2"
 # `deep-link`: a second launch carrying a termhut:// link forwards it to the
 # running app (Open in term.hut from Spaces, src/spaces_link.rs).
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
-# serve-web: `th web` serves the same ui/ to a browser over HTTP + WebSocket.
+# serve-web: `th web` serves the same ui/ to a browser over HTTP + WebSocket
+# (the app's own embedded frontendDist, read through tauri's asset resolver).
 axum = { version = "0.8", features = ["ws"] }
 axum-server = { version = "0.7", features = ["tls-rustls"] }
-include_dir = "0.7"
 
 # iOS only: the WKWebView's form accessory bar off (src/ios_keyboard.rs);
 # blocks for the network path monitor (src/remote/wake.rs) and the

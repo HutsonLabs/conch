@@ -1,6 +1,6 @@
 /* The two default faces, shipped inside ui/ so every surface renders them
    whatever the machine has installed: the desktop app (ui/ is Tauri's
-   frontendDist), `th web` (ui/ is include_dir!-embedded) and the phone app.
+   frontendDist), `th web` (which serves the same embedded frontendDist) and the phone app.
    As @font-face srcs they also sidestep WebKit's blindness to ~/Library/Fonts
    (src-tauri/src/fonts.rs).
 

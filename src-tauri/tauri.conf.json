@@ -4,7 +4,7 @@
   "version": "26.12.14",
   "identifier": "com.hutsonlabs.termhut",
   "build": {
-    "frontendDist": "../ui"
+    "frontendDist": "frontend"
   },
   "app": {
     "withGlobalTauri": true,

@@ -81,6 +81,34 @@ const until = async (fn, ms = 5000) => {
   }
 };
 
+/// Until `fn` holds over a read that started after boot's setup was in
+/// place. The cards' first read can run before the first pane's shell is
+/// spawned or titled, and the next one comes only on the poll (10 s while
+/// nothing shows the cards, 4 s while the view does), so waiting on the
+/// poll races a loaded machine. Each try asks for a read instead
+/// (sessions-refresh; agentStore joins one already in flight), so the
+/// wait ends on the condition, not on a timer.
+const untilRead = (ui, fn, ms = 12_000) =>
+  until(async () => {
+    if (await fn()) return true;
+    await ui.page.evaluate(() => window.dispatchEvent(new CustomEvent("sessions-refresh")));
+    return false;
+  }, ms);
+
+/// The sidebar shows `view` and the thumb has stopped moving: no finite
+/// animation or transition is left on the segments or the sidebar (the
+/// thumb's 0.3 s slide, the sidebar's own). getAnimations() flushes style,
+/// so a slide the click just started is counted.
+const settledOn = (ui, view) =>
+  ui.page.waitForFunction((view) => {
+    if (document.getElementById("sidebar")?.dataset.view !== view) return false;
+    return !document.getAnimations().some((a) => {
+      const t = a.effect?.target;
+      return t && t.closest?.("#sidebar, #tree-tabs") && a.playState !== "finished" &&
+        a.effect.getComputedTiming().endTime !== Infinity;
+    });
+  }, view);
+
 /// `screens`: Claude Code's state can't be read (an older hut-server, a
 /// browser preview), so the cards go by the agents' screens.
 async function boot({ screens = false } = {}) {
@@ -161,11 +189,11 @@ describe.skipIf(!ready)("sessions in the sidebar", () => {
       expect(await ui.page.$eval("#sessions-view svg", (e) => e.getAttribute("viewBox"))).toBe("0 0 24 24");
 
       // The waiting count on the Sessions segment, before it is ever opened.
-      await until(async () => (await ui.page.textContent("#sessions-count")) === "1", 12_000);
+      await untilRead(ui, async () => (await ui.page.textContent("#sessions-count")) === "1");
       expect(await ui.page.$eval("#sessions-count", (e) => e.hidden)).toBe(false);
 
       const at = async (view) => {
-        await ui.page.waitForTimeout(400); // the thumb's slide
+        await settledOn(ui, view);
         const t = await thumb(ui);
         expect(Math.abs(t.width - (t.tabs - 6) / 3)).toBeLessThan(1);
         const i = ["files", "git", "sessions"].indexOf(view);
@@ -228,7 +256,7 @@ describe.skipIf(!ready)("sessions in the sidebar", () => {
       await ui.page.click("#sessions-view");
       // Once a read has the first pane's shell in it (its claude is then
       // that pane's card, not a background one).
-      await until(async () => (await cards(ui)).some((c) => c.name === "Publish provenance 0.4.2"), 12_000);
+      await untilRead(ui, async () => (await cards(ui)).some((c) => c.name === "Publish provenance 0.4.2"));
       expect((await cards(ui)).length).toBe(3);
       const [wait, work, old] = await cards(ui);
       expect(wait.name).toBe("Publish provenance 0.4.2");
@@ -323,7 +351,7 @@ describe.skipIf(!ready)("sessions in the sidebar", () => {
     const ui = await boot({ screens: true });
     try {
       await ui.page.click("#sessions-view");
-      await until(async () => (await cards(ui)).some((c) => c.cls.includes("waiting")), 12_000);
+      await untilRead(ui, async () => (await cards(ui)).some((c) => c.cls.includes("waiting")));
       expect((await cards(ui)).length).toBe(3);
       const [wait, work, old] = await cards(ui);
       expect(wait.name).toBe("Publish provenance 0.4.2");

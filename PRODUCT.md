@@ -6,14 +6,31 @@
 
 web
 
-Delivered as a Tauri v2 macOS desktop app whose entire UI is a WKWebview. The
-design language is a native-feeling Mac app, but the implementation surface is
-HTML/CSS/JS — not UIKit or SwiftUI, so native-platform component guidance does
-not apply.
+One HTML/CSS/JS UI (`ui/`) and one Rust crate (`src-tauri/`), shipped as:
+
+- **macOS desktop app** (the primary target): Tauri v2 in a WKWebView, a
+  signed and notarized Apple Silicon dmg, minimum macOS 11.
+- **Linux desktop app**: the same app in WebKitGTK, as a deb, an rpm, a
+  Flatpak bundle and the AUR's `term-hut-bin`.
+- **iPhone and iPad app** (iOS/iPadOS 17+, TestFlight): the same crate's
+  mobile build and the same `ui/` in a WKWebView, reaching servers over SSH
+  only (iOS can't spawn a local shell). iPhone gets its own navigation
+  (`html.mobile`); iPad keeps the Mac layout (`html.ipad`).
+- **hut-server**: the headless daemon term.hut installs on each remote host
+  (Linux musl, Apple Silicon macOS); it holds files, git, LSP and shell
+  holders for every device. No UI of its own.
+- **Browser** (`th web`, and the container image): the same `ui/` served
+  over HTTP from a desktop or a Linux box.
+
+The implementation surface is HTML/CSS/JS everywhere — not AppKit, UIKit,
+SwiftUI or GTK — so native-platform component guidance does not apply. Which
+platform's conventions a surface follows is set per platform (see "Native
+feel" under Constraints).
 
 ## Users
 
-macOS developers who live in a terminal and run coding agents — Claude Code by
+Developers — on macOS first, Linux too, with an iPhone or iPad for checking
+in on remote work — who live in a terminal and run coding agents — Claude Code by
 default, though nothing in the app assumes it. They are working inside a
 repository — often several at once, some of them on remote hosts over SSH —
 moving between shell commands, reading and editing files, and delegating work to
@@ -27,7 +44,8 @@ problem, not one that can be assumed away.
 
 ## Product Purpose
 
-A local, agent-aware terminal for macOS: PTY shell, file tree, code editor with
+A local, agent-aware terminal for macOS and Linux, with an iOS/iPadOS
+companion for remote hosts: PTY shell, file tree, code editor with
 LSP, and the agents working on it in one window, working identically against a
 local directory or a remote host over SSH. The agent itself runs in its own real
 TUI, in an ordinary terminal tab.
@@ -82,8 +100,10 @@ and `~/.claude` credentials, so term.hut contains zero Anthropic auth code.
 - Multiple concurrent workspaces, some local and some remote over SSH; every
   file/process backend command takes an optional connection, and local behavior
   is unchanged when it is absent.
-- Terminal and editor tabs deliberately are not renameable — the shell owns one
-  title via OSC 0/2, the filesystem owns the other. An agent is named by the
+- A terminal tab's title is the shell's (OSC 0/2) until the user renames
+  it: double-click, F2, the tab's right-click or the palette sets a name or
+  a prefix, and "automatic title" gives the shell's back. Editor tabs are not
+  renameable — the filesystem owns their title. An agent is named by the
   label it was launched with, which ⌘⇧Y review shows.
 - Shell integration: OSC 133 markers are parsed and re-emitted as
   `shell-integration` DOM events — the hook agent-awareness builds on.
@@ -109,8 +129,9 @@ Durable constraints — future design work must not violate these:
 
 - **No build step, no framework.** Vanilla JS, no bundler, no package manager,
   no `node_modules`. Tauri's API arrives via `withGlobalTauri`. Third-party code
-  is vendored under `ui/vendor/` as UMD/static files. The shipped dmg is ~5.4 MB
-  and should stay in that class.
+  is vendored under `ui/vendor/` as UMD/static files. The release bundles
+  stay small (the dmg was ~5.4 MB when this was written) and should stay in
+  that class. (Bun runs the tests; it is never part of what ships.)
 - **One token set is the binding palette.** The `--ctp-*` token set authored
   in `index.html`'s `:root` (Catppuccin's slot names, kept as generic slots)
   is the single color identity across terminal, editor, and chrome. Default —
@@ -122,18 +143,25 @@ Durable constraints — future design work must not violate these:
   `hsl()`/`hsla()`, the ANSI 16 the theme's own hex; JS
   consumers read them through `ui/src/theme.js`, which normalizes to
   comma-form `rgba()` because xterm cannot parse anything else with alpha.
-- **Native macOS feel.** Overlay titlebar, real traffic lights, system window
-  behavior, Mac-standard shortcuts. It must read as a Mac app, never as a web
-  page in a frame.
+- **Native feel, per platform.** On macOS: overlay titlebar, real traffic
+  lights, system window behavior, Mac-standard shortcuts; it must read as a
+  Mac app, never as a web page in a frame. On Linux: an undecorated window
+  with the page's own controls, following GTK's titlebar settings
+  (`desktopChrome.js`: button layout, titlebar clicks), with the same
+  shortcut map as the Mac. On iPhone: iOS navigation (tab bar,
+  back stack, sheets, 44pt targets), term.hut's own styling rather than
+  imitation system glass. On iPad: the Mac layout, adapted to iPadOS
+  windows. The browser build follows whichever of these the device is.
 - **Keyboard-first.** It is a terminal before it is anything else; every action
-  should be reachable without the mouse.
+  should be reachable without the mouse (on a phone, a key row and a compose
+  line stand in for the missing keys).
 
 Technical: xterm.js over libghostty is a settled decision (Tauri's UI is a
 webview; libghostty's C API is alpha and renderer-less as of mid-2026). A WASM
 frontend is likewise rejected — it would still wrap xterm.js through JS interop.
 
-Undecided: the public download/marketing surface (see Evidence on Hand). No
-pricing, licensing, or distribution terms have been established.
+Undecided: pricing and commercial licensing terms (the source license is
+PolyForm Noncommercial; commercial use needs a separate license).
 
 ## Brand Commitments
 
@@ -150,15 +178,22 @@ pricing, licensing, or distribution terms have been established.
   Release assets: the releases of the private `github.com/HutsonLabs/term.hut`
   (releases only, no source), served to the public through
   `hutsonlabs.com/termhut`.
-- Shipped artifact: one signed and notarized aarch64 dmg
-  (`releases/term.hut_<version>.dmg`), minimum macOS 12.0.
-- Design specs written before the code, now implemented:
-  `docs/anchored-workspaces.md`, `docs/ssh-design.md`,
-  `docs/detached-agents.md`.
+- Shipped artifacts per release: a signed and notarized aarch64 dmg
+  (`releases/term.hut_<version>.dmg`, minimum macOS 11.0) and its updater
+  bundle; Linux deb, rpm and Flatpak bundle, plus the AUR package
+  `term-hut-bin` built from the debs (`packaging/aur/`); hut-server binaries
+  for each supported host; the container image; the iOS/iPadOS build on
+  TestFlight (`scripts/testflight.sh`).
+- Distribution that exists: the download page at `hutsonlabs.com/termhut`,
+  the releases-only GitHub repo, and a Homebrew cask, `hl-termhut` in the
+  `hutsonlabs/tap` tap (`scripts/ci/brew-cask.sh`, run after each release).
+- Design specs written before the code, now implemented, are in history
+  (`docs/README.md` lists where): `docs/anchored-workspaces.md`,
+  `docs/ssh-design.md`, `docs/detached-agents.md`.
 - Deliberately absent — must not be fabricated: no users, no download counts,
-  no testimonials, no case studies, no press, no benchmarks, no Homebrew tap,
-  no GitHub mirror, no public website. A public marketing/download surface is
-  **planned but does not exist**; building it is legitimate future work.
+  no testimonials, no case studies, no press, no benchmarks. The download
+  page is the only public surface; a fuller marketing site is legitimate
+  future work.
 
 ## Product Principles
 

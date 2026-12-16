@@ -1,6 +1,7 @@
 # term.hut
 
-A local, agent-aware terminal for macOS. Tauri v2 shell, Rust PTY backend
+A local, agent-aware terminal for macOS and Linux, with an iPhone and iPad
+app for your remote hosts. Tauri v2 shell, Rust PTY backend
 (`portable-pty`), xterm.js frontend — plus detached agents that outlive the
 app, on this machine or any host you use.
 
@@ -10,6 +11,34 @@ Shells, files and agents share a panel's tab row; ⌘1…9 jump to the focused
 panel's tabs. A terminal tab is one shell: ⌘D opens a new panel to the right
 and ⌘⇧D one below, each with a fresh shell, and the dividers between panels
 drag. The terminal session stays alive in every view.
+
+- **Quitting flushes first.** ⌘Q, the Dock's Quit, logout and the updater's
+  relaunch wait for every window to write pending editor autosaves and
+  terminal snapshots, and ask about unsaved local edits (Save / Discard /
+  Cancel) before the app goes (`src-tauri/src/quit.rs`).
+- **Input reaches a pane in order.** Each pane, local or held, has one
+  writer with a bounded queue, so a paste or a burst of keys never
+  reorders, and a program that stops reading stdin parks only its own
+  writer, never its output or other panes. Input it refuses (past 1 MiB
+  queued, or behind a write stuck 5 s) is reported, not dropped silently.
+- **Option as Meta** (Settings ▸ Terminal: both, left only, off). Left only
+  keeps the right Option for typing `#`, `@`, `[`, `{` on UK, German and
+  similar layouts.
+- **Shell integration without dotfiles.** A zsh, bash or fish shell gets
+  OSC 133 command marks and OSC 7 cwd reports on spawn (command blocks,
+  exit chips, prompt jump); your rc files still run as usual. Held shells
+  on a remote host get the same, installed by the host's hut-server
+  (`hut-server hold --shell-integration`).
+- **First run** opens on a welcome rather than a bare terminal: what a
+  project is, then Open a folder as a project…, Connect to a server…, Start
+  an agent (⌥⌘T) and Open terminal.
+- **Accessibility** (Settings › Terminal › Accessibility): screen reader
+  support (follows VoiceOver), a minimum text contrast for the terminal,
+  stronger borders under Increase contrast, keyboard-resizable panel
+  dividers, and agent state changes announced.
+- **On the phone,** a terminal's long-press menu has **Select text**, and
+  remote connections reconnect as soon as the network path changes (Wi-Fi
+  to cellular), not only on return to the foreground.
 
 An agent here is a long-running process in a directory doing work on a repo. It
 is `claude` by default, and nothing past the default assumes so: the runtime is
@@ -202,6 +231,12 @@ Revisit libghostty if this ever moves to a fully native (non-webview) shell.
   in `ui/vendor/xterm/` with the `lib/*.js` + `css/xterm.css` from the new
   packages. OSC 133 shell-integration markers are parsed and re-emitted as
   `shell-integration` DOM events (the agent hook).
+- `src-tauri/frontend/` — what ships of `ui/`: tauri.conf.json's
+  `frontendDist`, a directory of symlinks to each top-level entry of `ui/`
+  except `test/` and `e2e/`, so the bun suites stay out of the binary. The
+  page is embedded once; `th web` serves those same embedded assets. A new
+  top-level file or directory in `ui/` that should ship needs a link here
+  (`tests/frontend_dist.rs` fails until it has one or is listed as left out).
 
 ## Why not a Rust (WASM) frontend
 
@@ -300,8 +335,8 @@ from your machine), asks where the repository should go (starting in the
 folder you chose last time), clones it there with Spaces as `origin` (or
 opens the checkout already there), switches a clean tree to the branch, pull
 request or issue branch you came from, and opens it as File › Open does. The
-contract with Spaces is
-[docs/plans/spaces-open.md](docs/plans/spaces-open.md).
+contract with Spaces was `docs/plans/spaces-open.md` (removed once it
+shipped; [docs/README.md](docs/README.md) says how to read it from history).
 
 ## Run
 
@@ -309,6 +344,9 @@ contract with Spaces is
 cargo binstall tauri-cli          # once; prebuilt (brew install cargo-binstall)
 cd src-tauri && cargo tauri dev
 ```
+
+The dev window loads `src-tauri/frontend/`, which links into `ui/`, so an
+edit under `ui/` is live: reload the page to pick it up.
 
 Settings › Repo standards (kit) runs the `kit` the app ships (Contents/MacOS/kit
 in the .app, /usr/lib/term-hut/kit in the Linux packages; `th install-cli` links
@@ -399,10 +437,9 @@ refuses to build if the identity isn't there, then notarizes.
 
 ## Agent-awareness roadmap
 
-- Enable shell integration (zsh emits OSC 133 with Ghostty/iTerm-style
-  integration scripts) so prompts and command boundaries are machine-readable.
-- Capture per-command output spans in Rust (mirror the byte stream) and expose
-  them to an agent via a command like `get_last_command_output`.
+- Expose the per-command output spans (the UI already delimits them by
+  OSC 133 for command blocks) to an agent, via a command like
+  `get_last_command_output`, which means mirroring them in Rust.
 - OSC 633 (VS Code-style, carries the command line itself) is worth adopting.
 
 ## License

@@ -1062,6 +1062,10 @@ mod tests {
             "the native windows' labels, for shellPersist.js's boot sweep, which a browser never runs",
         ),
         ("pty_live_ids", "input to the same webview-only sweep; a browser's shells are never held"),
+        (
+            "window_buttons",
+            "THIS Mac's traffic lights on a native window (window_buttons.rs); topbar.js only asks when native, and a browser tab has none",
+        ),
         ("quick_terminal_configure", "a global hotkey on THIS machine, for the native quick terminal window"),
         ("quick_terminal_hide", "hides the native quick terminal window (quick.rs)"),
         ("notch_window_configure", "builds or destroys THIS machine's native notch overlay window (notch.rs)"),

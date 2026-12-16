@@ -27,16 +27,36 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 #[cfg(desktop)]
 use axum::Router;
-#[cfg(desktop)]
-use include_dir::{include_dir, Dir};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::broadcast;
 
 use crate::cli::WebOpts;
 
+/// The page `th web` serves is the one the app's windows load: tauri's
+/// embedded frontendDist (`src-tauri/frontend`, ui/ without its tests), read
+/// through the asset resolver, rather than a second, uncompressed copy of
+/// ui/ in the binary. A path is served only if it is one of those assets:
+/// the resolver's own lookup falls back to `index.html` for anything
+/// missing, which would answer a typo'd script with a page.
 #[cfg(desktop)]
-static UI: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../ui");
+fn ui_asset(app: &AppHandle, path: &str) -> Option<Vec<u8>> {
+    use std::collections::HashSet;
+    use std::sync::OnceLock;
+    static KEYS: OnceLock<HashSet<String>> = OnceLock::new();
+    // The dev read below joins the path onto a directory: nothing climbs out.
+    if path.split('/').any(|c| c == ".." || c == ".") {
+        return None;
+    }
+    let keys = KEYS.get_or_init(|| app.asset_resolver().iter().map(|(k, _)| k.into_owned()).collect());
+    // Under `cargo tauri dev` nothing is embedded (the CLI's dev server
+    // serves frontendDist), and the resolver reads the file from disk with
+    // no fallback, so its answer stands as it is.
+    if !keys.is_empty() && !keys.contains(&format!("/{path}")) {
+        return None;
+    }
+    app.asset_resolver().get(path.to_string()).map(|a| a.bytes)
+}
 
 #[cfg(desktop)]
 const COOKIE: &str = "hut_tkn";
@@ -788,14 +808,14 @@ async fn static_handler(
 
     let path = uri.path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
-    match UI.get_file(path) {
-        Some(f) => {
+    match ui_asset(&ctx.app, path) {
+        Some(bytes) => {
             let mime = mime_for(path);
             let cache = if path == "index.html" { "no-cache" } else { "public, max-age=3600" };
             Response::builder()
                 .header(header::CONTENT_TYPE, mime)
                 .header(header::CACHE_CONTROL, cache)
-                .body(Body::from(f.contents()))
+                .body(Body::from(bytes))
                 .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
         }
         None => (StatusCode::NOT_FOUND, "not found").into_response(),
@@ -826,8 +846,8 @@ fn mime_for(path: &str) -> &'static str {
 
 // --- image-bundled web fonts ------------------------------------------------
 //
-// The UI is `include_dir!`-embedded, so anything under ui/ is compiled into
-// every binary on every platform. The container's UI face and emoji font have
+// The UI is embedded (tauri's frontendDist, which `th web` serves too), so
+// anything under ui/ is compiled into every binary on every platform. The container's UI face and emoji font have
 // no business in a macOS dmg, so they ship in the *image* instead
 // (docker/fonts, installed to the directory below) and are served from disk.
 //
