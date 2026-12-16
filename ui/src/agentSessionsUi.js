@@ -5,9 +5,12 @@
 // what a screen says, the order — are agentSessions.js's (pure, bun-tested);
 // this is the DOM and the IO.
 //
-// The listing is shellPersist.listSessions (pane_sessions, the Shell
-// sessions panel's), with Claude Code's own state, and each agent's screen
-// is pane_capture's (its holder's snapshot as text, read only). Nothing here
+// The cards are the shared read's (agentStore.js, agentModel.js): the
+// listing (shellPersist.listSessions, pane_sessions, the Shell sessions
+// panel's), with Claude Code's own state, each agent's screen
+// (pane_capture's: its holder's snapshot as text, read only), and the
+// detached agents ⌘⇧N and + start (agents_list) — a detached card opens its
+// ⌘⇧Y review, there being no terminal to open. Nothing here
 // answers a prompt (owner decision 2026-09-26, noAgentControl.test.js): a
 // waiting card shows the ask and says where to answer it — the session's own
 // terminal, which ↵ (or a click on the ask) opens. Ending a session is back
@@ -19,35 +22,22 @@
 //
 // tree.js owns the segment and the filter bar and calls in here: showing the
 // view, the filter's text, the ⋯ menu and + (the ⌘⇧N new-agent dialog).
-import { invoke } from "./tauri.js";
-import { activeAnchor, allAnchors, connKey, localLabel, placeTag, setActiveAnchor } from "./anchors.js";
+import { activeAnchor, allAnchors, connKey, placeTag, setActiveAnchor } from "./anchors.js";
 import { confirmDialog, toast } from "./toast.js";
 import { div, el } from "./dom.js";
 import { showMenu, showMenuBelow } from "./menu.js";
 import { getSetting, setSettings } from "./settings.js";
 import { getUiState, saveUiState } from "./uistate.js";
-import { listSessions, projectFor, shellsReady, stopSessions } from "./shellPersist.js";
+import { projectFor, stopSessions } from "./shellPersist.js";
 import { sessionRows, staleTargets } from "./shellSessions.js";
 import { focusShell, newTab, showShell, persistentPanes } from "./terminals.js";
-import { agentOf } from "./agentIcons.js";
 import { notchCards, notchOn } from "./notchSync.js";
 import { noteSessionCards } from "./autoLandUi.js";
 import {
-  STATUS_LABEL, backgroundCards, endPrompt, endable, filterCards, groupCards, orderCards, panePid, restingCards,
-  sessionCards, waitingCount,
+  STATUS_LABEL, endPrompt, endable, filterCards, groupCards, orderCards, restingCards, waitingCount,
 } from "./agentSessions.js";
-
-/// Re-read while the view is up; slower behind Files or Git, where only the
-/// segment's waiting count shows.
-const SHOWN_MS = 4000;
-const HIDDEN_MS = 10000;
-/// A screen or Claude state read that hangs (a host gone to sleep) is a card
-/// that goes by what the other reads said.
-const CAPTURE_MS = 3000;
-/// Each pane's screen read still running, by card id: a poll that comes
-/// round before the last one's read finished (a slow link) waits on that
-/// read rather than starting another, so reads never pile up on the link.
-const capturing = new Map();
+import { reviewTarget, sessionOnly } from "./agentModel.js";
+import { agentDemand, onAgentCards, refreshAgentCards } from "./agentStore.js";
 
 // Tabler robot (outline): running subagents; Tabler app-window: open shells —
 // never the term.hut mark's >_ (owner comment on the mockup).
@@ -68,8 +58,6 @@ let loaded = false;
 let query = "";
 let sel = null; // a card id
 let renaming = null; // a card id
-let timer = null;
-let loadSeq = 0;
 const folded = new Set(); // hosts whose group is shut
 
 const names = () => getUiState().sessionNames ?? {};
@@ -109,18 +97,19 @@ export function initSessionsView() {
   rootEl.addEventListener("keydown", onKey);
   // The notch's click on a card, and its switch coming on (notchSync.js).
   window.addEventListener("notch-open-session", (e) => openSessionById(e.detail));
-  window.addEventListener("sessions-refresh", () => schedule(0));
+  window.addEventListener("sessions-refresh", () => refreshAgentCards());
   render();
-  schedule(0);
+  // One read for every surface (agentStore.js): the sessions in shells and
+  // the detached agents alike; fast while the view or the notch shows them.
+  onAgentCards(painted);
+  agentDemand("sessions", notchOn());
 }
 
 /// tree.js setView: the Sessions view came up or went.
 export function showSessionsView(on) {
   shown = on;
-  if (on) {
-    render();
-    schedule(0);
-  }
+  agentDemand("sessions", on || notchOn());
+  if (on) render();
 }
 
 /// The filter bar's text, while Sessions shows.
@@ -163,75 +152,23 @@ export function sessionsMoreMenu(ev, btn) {
   ]);
 }
 
-function schedule(ms) {
-  clearTimeout(timer);
-  timer = setTimeout(load, ms);
-}
-
-async function load() {
-  const seq = ++loadSeq;
-  try {
-    await shellsReady();
-    const hosts = await listSessions();
-    const open = persistentPanes();
-    const screens = new Map();
-    await Promise.all(hosts.flatMap(({ conn, sessions }) => sessions.map(async (s) => {
-      const id = `${conn ? connKey(conn) : ""}|${s.session}`;
-      if (s.dead || !agentOf(s.command, open.get(id)?.title || s.title || "")) return;
-      const text = await capture(conn, s.session, id);
-      if (text != null) screens.set(id, text);
-    })));
-    // Each host's Claude state, by its panes' pids (agentSessions.panePid):
-    // this machine's here, an SSH host's from its hut-server, against that
-    // host's own process tree.
-    const claude = new Map();
-    await Promise.all(hosts.map(async ({ conn, sessions }) => {
-      const pids = sessions.map(panePid).filter((p) => p != null);
-      claude.set(conn ? connKey(conn) : "", await claudeState(pids, conn));
-    }));
-    if (seq !== loadSeq) return;
-    const now = Date.now();
-    const rows = sessionRows(hosts, open, connKey, placeTag);
-    const shells = sessionCards(hosts, open, screens, connKey, placeTag, now, claude);
-    const taken = new Set(shells.map((c) => c.claudeId).filter(Boolean));
-    const places = allAnchors().filter((a) => !a.connection && a.path).map((a) => ({ path: a.path, project: projectFor(a) ?? a.name }));
-    cards = [...shells, ...backgroundCards(claude.get("") ?? null, taken, places, localLabel(), now)];
-    idleCount = staleTargets(rows, {
-      nowMs: now, minutes: Math.max(1, Number(getSetting("sessionsIdleMinutes")) || 60), agents: agentStatuses(),
-    }).length;
-    loaded = true;
-    render();
-    notchCards(orderCards(withNames(cards)), hosts.map((h) => h.conn));
-    // An agent that just went idle in a jj workspace lands it (autoLand.js).
-    noteSessionCards(cards);
-  } catch {
-    // Nothing here may throw into the sidebar: the next poll tries again.
-  } finally {
-    // The notch shows them from any app: it wants them as fresh as the view.
-    if (seq === loadSeq) schedule(shown || notchOn() ? SHOWN_MS : HIDDEN_MS);
-  }
-}
-
-/// Claude Code's own state on a host (hut_core::claude_state), or null when
-/// the app can't read it (an older backend or hut-server, the browser
-/// preview): the cards then go by their screens and the listing.
-function claudeState(panePids, conn) {
-  const ask = invoke("claude_state", conn ? { panePids, conn } : { panePids });
-  return Promise.race([ask.catch(() => null), new Promise((r) => setTimeout(() => r(null), CAPTURE_MS))]);
-}
-
-/// The screen only (history 0): the prompt, the spinner and the last lines.
-/// One read per pane at a time (`capturing`), keyed by its card id.
-function capture(conn, session, id) {
-  let ask = capturing.get(id);
-  if (!ask) {
-    ask = (conn
-      ? invoke("pane_capture_remote", { conn, session, history: 0 })
-      : invoke("pane_capture", { session, history: 0 })
-    ).catch(() => null).finally(() => capturing.delete(id));
-    capturing.set(id, ask);
-  }
-  return Promise.race([ask, new Promise((r) => setTimeout(() => r(null), CAPTURE_MS))]);
+/// A pass of the shared read (agentStore.js) came in.
+function painted(next, hosts) {
+  cards = next;
+  const now = Date.now();
+  const rows = sessionRows(hosts, persistentPanes(), connKey, placeTag);
+  idleCount = staleTargets(rows, {
+    nowMs: now, minutes: Math.max(1, Number(getSetting("sessionsIdleMinutes")) || 60), agents: agentStatuses(),
+  }).length;
+  loaded = true;
+  render();
+  const shells = sessionOnly(cards);
+  notchCards(orderCards(withNames(shells)), hosts.map((h) => h.conn));
+  // The notch shows them from any app: it wants them as fresh as the view.
+  agentDemand("sessions", shown || notchOn());
+  // An agent that just went idle in a jj workspace lands it (autoLand.js),
+  // which watches the detached agents itself.
+  noteSessionCards(shells);
 }
 
 const withNames = (list) => {
@@ -281,7 +218,7 @@ async function endSessions(list) {
   cards = cards.filter((c) => !targets.some((t) => t.id === c.id));
   render();
   rootEl?.focus({ preventScroll: true });
-  schedule(0);
+  refreshAgentCards();
 }
 
 function render() {
@@ -294,7 +231,7 @@ function render() {
   if (!list.length) {
     const msg = !loaded ? "Reading sessions…"
       : cards.length ? "No session matches"
-      : "No sessions. A shell running Claude Code, Codex, Gemini or aider shows here — ⌘⇧N starts one.";
+      : "No sessions. A shell running Claude Code, Codex, Gemini or aider shows here, and so does an agent ⌘⇧N starts.";
     rootEl.appendChild(div("sessions-empty", msg));
     return;
   }
@@ -393,7 +330,9 @@ function card(c) {
   const chip = el("span", `chip ${c.status}`, c.doing ?? STATUS_LABEL[c.status]);
   chip.title = STATUS_LABEL[c.status];
   l2.appendChild(chip);
-  if (!getSetting("sessionsGroup")) l2.appendChild(el("span", "host", c.background ? `${c.host} · background` : c.host));
+  if (!getSetting("sessionsGroup")) {
+    l2.appendChild(el("span", "host", c.detached ? `${c.host} · detached` : c.background ? `${c.host} · background` : c.host));
+  }
   l2.appendChild(el("span", "sp"));
   if (getSetting("sessionsShowCounts")) {
     const cnts = el("span", "cnts");
@@ -502,6 +441,9 @@ function menu(c, x, y) {
     { label: "Rename…", run: () => { renaming = c.id; render(); } },
     { label: "New shell in this session", run: () => select(c).then(() => newTab()) },
   ];
+  // What it changed, turn by turn: a detached agent's or a Claude session's
+  // (local history credits a session's edits from its transcript).
+  if (reviewTarget(c)) items.splice(2, 0, { label: "Review changes  ⌘⇧Y", run: () => reviewCard(c) });
   if (endable(c)) items.push("-", { label: "End session…  ⌫", run: () => endSessions([c]) });
   showMenu(x, y, items);
 }
@@ -564,7 +506,26 @@ function openTerminal(c) {
   return bringUp(c, true);
 }
 
+/// ⌘⇧Y's review of the card's agent, in its project.
+async function reviewCard(c) {
+  const target = reviewTarget(c);
+  if (!target) return;
+  const anchor = anchorFor(c);
+  if (anchor && anchor.id !== activeAnchor()?.id) setActiveAnchor(anchor.id);
+  const { reviewAgent } = await import("./agentReviewUi.js");
+  await reviewAgent(target);
+}
+
 async function bringUp(c, focus) {
+  // No terminal here shows a detached agent: its project, and (to open it)
+  // its review — what it has changed so far.
+  if (c.detached) {
+    const anchor = anchorFor(c);
+    if (anchor && anchor.id !== activeAnchor()?.id) setActiveAnchor(anchor.id);
+    if (focus) await reviewCard(c);
+    else if (shown) rootEl.focus({ preventScroll: true });
+    return;
+  }
   // No pane here shows a background session: its project, and how to reach it.
   if (c.background) {
     const anchor = anchorFor(c);

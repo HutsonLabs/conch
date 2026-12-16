@@ -993,6 +993,11 @@ function makePane(tab, { id, n }) {
   pane.trim = trimTracker();
   pane.trimMark = null;
   term.onWriteParsed(() => observeTrim(pane));
+  // Counted: the Sessions poll reads an agent's screen again only once its
+  // tab has painted something since (agentModel.captureSig).
+  term.onWriteParsed(() => {
+    pane.outSeq = (pane.outSeq ?? 0) + 1;
+  });
   // Command blocks (blockView.js): the chips, the sticky header, selection
   // and folds over this pane's spans. The actions live below, by the spans.
   pane.blocks = createBlockView({
@@ -1521,7 +1526,9 @@ export function persistentPanes() {
     for (const pane of tab.panes.values()) {
       if (!pane.persist?.session) continue;
       const key = `${pane.persist.conn ? connKey(pane.persist.conn) : ""}|${pane.persist.session}`;
-      out.set(key, { termId: pane.id, title: pane.title ?? "", live: tabs.includes(tab), rang: !!pane.rang });
+      out.set(key, {
+        termId: pane.id, title: pane.title ?? "", live: tabs.includes(tab), rang: !!pane.rang, outSeq: pane.outSeq ?? 0,
+      });
     }
   }
   return out;

@@ -10,32 +10,37 @@ use serde_json::{json, Map, Value};
 
 use crate::ssh::SshConn;
 
-pub(crate) fn find_claude() -> Option<std::path::PathBuf> {
-    // GUI apps on macOS don't inherit the shell PATH; ask a login shell,
-    // then fall back to common install locations.
-    if let Ok(out) = Command::new("/bin/zsh")
-        .args(["-lc", "command -v claude"])
-        .output()
-    {
-        if out.status.success() {
-            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !p.is_empty() {
-                return Some(p.into());
-            }
-        }
+/// Where `claude` lives on this host. GUI apps don't inherit the shell's
+/// PATH, so ask the one login-PATH resolver LSPs and kit already use
+/// (`hut_core::toolpath`: the user's own login shell, `-ilc`, so bash, fish
+/// and a PATH set in .zshrc all count), then fall back to the installers'
+/// usual locations.
+pub(crate) fn find_claude() -> Option<PathBuf> {
+    let resolved = if hut_core::toolpath::probe("claude") { hut_core::toolpath::resolve("claude") } else { None };
+    let home = std::env::var("HOME").ok();
+    pick_claude(resolved, home.as_deref(), |p| p.is_file())
+}
+
+/// The resolver's answer, else the first fallback that exists.
+fn pick_claude(resolved: Option<PathBuf>, home: Option<&str>, exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    if resolved.is_some() {
+        return resolved;
     }
-    let home = std::env::var("HOME").ok()?;
-    for cand in [
-        format!("{home}/.local/bin/claude"),
-        "/usr/local/bin/claude".into(),
-        "/opt/homebrew/bin/claude".into(),
-    ] {
-        let p = std::path::PathBuf::from(&cand);
-        if p.exists() {
-            return Some(p);
-        }
+    let mut cands: Vec<PathBuf> = Vec::new();
+    if let Some(home) = home {
+        cands.push(format!("{home}/.local/bin/claude").into());
+        cands.push(format!("{home}/.claude/local/claude").into());
     }
-    None
+    cands.push("/usr/local/bin/claude".into());
+    cands.push("/opt/homebrew/bin/claude".into());
+    cands.into_iter().find(|p| exists(p))
+}
+
+/// Where `claude` is on this machine, for ⌥⌘T's agent tab (the shell it
+/// types into may not have the login PATH the resolver reads), or None.
+#[tauri::command(async)]
+pub fn claude_path() -> Option<String> {
+    find_claude().map(|p| p.to_string_lossy().into_owned())
 }
 
 /// Version of the installed Claude Code CLI, e.g. "2.1.223". Shown in the
@@ -201,6 +206,21 @@ pub fn claude_trust_grant(path: String, conn: Option<SshConn>) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn find_claude_prefers_the_login_path_resolver() {
+        let got = pick_claude(Some("/x/bin/claude".into()), Some("/h"), |_| true);
+        assert_eq!(got, Some(PathBuf::from("/x/bin/claude")));
+    }
+
+    #[test]
+    fn find_claude_falls_back_to_install_locations_in_order() {
+        let got = pick_claude(None, Some("/h"), |p| p == Path::new("/opt/homebrew/bin/claude"));
+        assert_eq!(got, Some(PathBuf::from("/opt/homebrew/bin/claude")));
+        let got = pick_claude(None, Some("/h"), |p| p.starts_with("/h") || p.starts_with("/usr"));
+        assert_eq!(got, Some(PathBuf::from("/h/.local/bin/claude")));
+        assert_eq!(pick_claude(None, None, |_| false), None);
+    }
 
     /// A unique temp file path; the returned guard deletes it (and the tmp
     /// sibling pattern) on drop so failed tests don't litter /tmp.

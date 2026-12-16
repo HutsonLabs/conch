@@ -54,12 +54,14 @@ import {
   stepTo, hunkStat, NO_TURN, UNATTRIBUTED, attribution,
 } from "./agentReview.js";
 import { parseConflict } from "./remoteSave.js";
+import { reviewPick, reviewTarget } from "./agentModel.js";
 import { keymap, Prec, EditorView, gutter, GutterMarker } from "../vendor/codemirror/codemirror.js";
 
 const READ_BATCH = 8; // files read at once — an SSH host is the slow case
 const LIVE_MS = 3000; // re-check while the agent works
 const IDLE_MS = 15000; // …and, slower, once it has stopped
 const AGENT_EVERY = 5; // ticks between re-reads of the agent's own row
+const NARROW_REM = 40; // below this the list stacks above the diff (CSS below)
 
 /// hut-core's content hash (hex SHA-256) of an empty file.
 const EMPTY_HASH = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
@@ -81,8 +83,10 @@ async function agentsOn(conn) {
 }
 
 /// ⌘⇧Y: close the review in front, else review the active workspace's
-/// agent — the one bound to the anchor, else the latest working in its
-/// directory (or under it) on the same host.
+/// agent — from the shared model (agentModel.reviewPick: the bound agent,
+/// else a session or detached agent in the project, the one that most needs
+/// you first), else agents_list's latest in its directory (or under it) on
+/// the same host, however long ago it ran.
 export async function toggleAgentReview() {
   const front = [...open.values()].find((r) => r.visible());
   if (front) {
@@ -93,6 +97,16 @@ export async function toggleAgentReview() {
   const anchor = A.activeAnchor();
   if (!anchor) {
     toast("Open a project first — the review shows what its agent changed", "info");
+    return;
+  }
+  // The shared model first (agentModel.js): a Claude session in one of the
+  // project's terminals is reviewed like a detached agent — local history
+  // credits its edits from its transcript — and is usually the one at work.
+  const S = await import("./agentStore.js");
+  if (!S.agentCardsLoaded()) await Promise.race([S.refreshAgentCards(), new Promise((r) => setTimeout(r, 4000))]);
+  const card = reviewPick(S.agentCards(), anchor, A.connKey);
+  if (card) {
+    await reviewAgent(reviewTarget(card));
     return;
   }
   let agents;
@@ -135,7 +149,7 @@ export async function reviewAgent(agent) {
   const tab = await openViewTab({
     key,
     title: `Review: ${agentLabel(agent)}`,
-    tooltip: `What ${agent.id} changed in ${agent.meta.cwd}${conn ? ` on ${hostName(conn)}` : ""}`,
+    tooltip: `What ${agent.kind === "session" ? agentLabel(agent) : agent.id} changed in ${agent.meta.cwd}${conn ? ` on ${hostName(conn)}` : ""}`,
     el: r.el,
     onShow: () => r.shown(),
     onClose: () => {
@@ -525,12 +539,18 @@ function createReview(agent, key) {
   function paint() {
     const rows = listRows(groups, state, data.turns);
     const prog = progress(rows);
-    title.textContent = `Review · ${a.id}`;
+    title.textContent = `Review · ${a.kind === "session" ? "Claude session" : a.id}`;
     where.textContent = [agentLabel(a), tildify(cwd) + (data.branch ? ` · ${data.branch}` : ""),
       conn ? hostName(conn) : null].filter(Boolean).join("  ");
     side.textContent = "";
     const total = rows.reduce((n, g) => n + g.files.length, 0);
-    side.appendChild(div("rv-list-head", `${agentLabel(a)} · ${total} ${total === 1 ? "file" : "files"}`));
+    const head = div("rv-list-head", `${agentLabel(a)} · ${total} ${total === 1 ? "file" : "files"}`);
+    // Narrow (a phone, a thin panel), the list sits above the diff and folds
+    // away to give it the room; its head unfolds it again.
+    head.addEventListener("click", () => {
+      if (narrow()) side.classList.toggle("folded");
+    });
+    side.appendChild(head);
     for (const g of rows) {
       side.appendChild(div("rv-list-turn", g.label));
       for (const f of g.files) {
@@ -549,6 +569,8 @@ function createReview(agent, key) {
           e.preventDefault();
           const range = handle.rangeOf(`${g.turn}:${f.path}`, 0);
           if (range) {
+            // Narrow, picking a file drills into its diff.
+            if (narrow()) side.classList.add("folded");
             jump(range.from);
             handle.focus();
           }
@@ -600,9 +622,16 @@ function createReview(agent, key) {
     if (destroyed) return;
     if (visible() && !busy) {
       if (++ticks % AGENT_EVERY === 0) {
-        const rows = await agentsOn(conn).catch(() => null);
-        const me = rows?.find((x) => x.id === a.id);
-        if (me) a = me;
+        if (a.kind === "session") {
+          // A session's state is the shared model's card for it.
+          const S = await import("./agentStore.js");
+          const me = S.agentCards().map(reviewTarget).find((x) => x?.id === a.id);
+          a = me ? { ...a, live: me.live, state: me.state, mtime: me.mtime } : { ...a, live: false, state: "ended" };
+        } else {
+          const rows = await agentsOn(conn).catch(() => null);
+          const me = rows?.find((x) => x.id === a.id);
+          if (me) a = me;
+        }
       }
       const stat = await invoke("git_diff_stat", { path: cwd, conn }).catch(() => null);
       // A rewrite that keeps a file's line counts doesn't move the stat;
@@ -619,6 +648,8 @@ function createReview(agent, key) {
   }
 
   const visible = () => root.isConnected && root.offsetParent !== null;
+  /// The stacked layout (the CSS's container query, NARROW_REM).
+  const narrow = () => root.clientWidth > 0 && root.clientWidth < NARROW_REM * 16;
 
   // --- acting ---
 
@@ -782,6 +813,7 @@ const CSS = `
 .rv-title{flex:none;color:var(--text);font-weight:600}
 .rv-where{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
   font-family:var(--font-mono);color:var(--subtext)}
+.mb.rv{container:rv-review / inline-size}
 .rv-body{flex:1;min-height:0;display:flex}
 .rv-list{flex:none;width:15rem;overflow-y:auto;border-right:1px solid var(--border);
   padding:0.25rem 0 0.5rem;font-size:0.6875rem;color:var(--text-alt);background:var(--bg-alt)}
@@ -841,6 +873,21 @@ html:not(.mobile):not([data-glass="solid"]) .rv-list{background:color-mix(in srg
 .cm-rv-nums .cm-gutterElement{padding:0 0.5rem 0 0.75rem;color:var(--ctp-overlay0);
   font-variant-numeric:tabular-nums;text-align:right}
 .cm-rv-nums .cm-gutterElement .del{color:color-mix(in srgb,var(--red) 70%,transparent)}
+/* A phone, or a thin panel: the list stacks above the diff, capped so the
+   diff keeps most of the height, and folds to its head (tap it) — picking a
+   file folds it too, drilling into that file's hunks. */
+@container rv-review (max-width: 40rem){
+  .rv-body{flex-direction:column}
+  .rv-list{width:auto;max-height:40%;border-right:0;border-bottom:1px solid var(--border)}
+  .rv-list.folded{max-height:none;overflow:hidden;padding-bottom:0}
+  .rv-list.folded>:not(.rv-list-head){display:none}
+  .rv-list-head{display:flex;gap:0.5rem;cursor:pointer}
+  .rv-list-head::after{content:"▾";margin-left:auto;color:var(--subtext)}
+  .rv-list.folded .rv-list-head::after{content:"▸"}
+  .rv-row{padding-top:0.375rem;padding-bottom:0.375rem}
+  .rv-bar .rv-where{display:none}
+}
+html.mobile .mb.rv .mb-hints{display:none}
 `;
 
 function ensureStyles() {

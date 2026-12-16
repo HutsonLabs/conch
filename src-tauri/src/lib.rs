@@ -3352,6 +3352,7 @@ pub fn run() {
             worktrees::watch_worktrees,
             worktrees::unwatch_worktrees,
             claude::claude_version,
+            claude::claude_path,
             claude::claude_trust_status,
             claude::claude_trust_grant,
             complete::claude_complete,

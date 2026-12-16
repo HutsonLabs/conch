@@ -552,6 +552,8 @@ async function bootstrap() {
     // The ⌘⇧P Claude-branch row's guard: claude in the focused shell.
     focusedShell,
     newTab: () => tabAction("open"),
+    // ⌥⌘T — ⌘T's agent option: the agent's TUI in a new terminal tab.
+    newAgentTab: () => import("./agentTab.js").then((m) => m.newAgentTab()),
     // ⌘⇧T — a new shell in a panel of its own (panels.js). Without panels
     // (or with nothing open) it is ⌘T.
     newPanel: () => {

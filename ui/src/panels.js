@@ -852,6 +852,19 @@ function frameOf(p) {
     return b;
   };
   const add = btn("panel-new", ICON.plus, "New terminal (⌘T)", () => newShellWhere({ into: p }));
+  // Its menu (right-click): ⌘T's three — a shell, an agent, a file.
+  add.addEventListener("contextmenu", (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    showMenu(ev.clientX, ev.clientY, [
+      { label: "New terminal  ⌘T", run: () => newShellWhere({ into: p }) },
+      { label: "New agent — claude  ⌥⌘T", run: () => {
+        focused = p;
+        import("./agentTab.js").then((m) => m.newAgentTab());
+      } },
+      { label: "Open a file…  ⌘O", run: () => window.dispatchEvent(new CustomEvent("quick-open")) },
+    ]);
+  });
   const shut = btn("panel-close", ICON.close, "Close the panel and its tabs", () => closePanel(p));
   head.append(num, add, shut);
   const body = el("div", "panel-body");

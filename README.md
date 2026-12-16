@@ -46,7 +46,10 @@ has to guess from its bytes.
   agent from its menu (or ⌫); the ⋯ menu ends every finished or idle one —
   `th sessions` and `th sessions kill <name>|--project <p>` from a shell.
 - **⌘⇧Y shows what the agent changed.** Review lists the active workspace's
-  agent's edits, turn by turn, on whichever host the workspace lives. Nothing
+  agent's edits, turn by turn, on whichever host the workspace lives — a
+  detached agent's, or a Claude Code session's in a terminal tab, whose edits
+  local history credits from its transcript. ⌥⌘T opens Claude Code in a new
+  tab; the agents ⌘⇧N starts show in Sessions beside the ones in tabs. Nothing
   in the app stops or deletes an agent, and dead agents' directories are
   pruned after 14 days.
 - **The notch shows every agent, from any app.** Settings ▸ Terminal ▸ Notch

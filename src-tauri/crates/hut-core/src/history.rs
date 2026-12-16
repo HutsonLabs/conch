@@ -36,7 +36,12 @@
 // agents in `~/.term-hut/agents/` is working in a directory that holds the
 // file and wrote to its `out.ndjson` moments ago. Its turn number and the
 // agent's own words for the turn come from that stream's turn boundaries,
-// read incrementally and never written.
+// read incrementally and never written. A Claude Code session running in a
+// terminal tab (a live `~/.claude/sessions` entry whose transcript was
+// written moments ago) is credited the same way, as `claude:<sessionId>`,
+// its turns and the files each turn's edit calls named read off its
+// transcript (crate::transcript) — the session that named the file first,
+// else the deepest working directory.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -157,26 +162,60 @@ pub struct History {
     root: PathBuf,
     /// The agent dirs credited for external changes; None credits nobody.
     agents: Option<PathBuf>,
+    /// Claude Code's own dir (`~/.claude`): its live TUI sessions are
+    /// credited too. None credits none.
+    claude: Option<PathBuf>,
     /// Trees never recorded (the store, the agents' dirs, `~/.term-hut`).
     skip: Vec<PathBuf>,
 }
 
 /// The agents that were working at one moment, read once for a whole
-/// window of captures: (cwd, id, out.ndjson).
+/// window of captures: detached agents (their out.ndjson) and interactive
+/// Claude Code sessions (their transcript, crate::transcript).
 #[derive(Debug, Clone, Default)]
-pub struct AgentTable(Vec<(PathBuf, String, PathBuf)>);
+pub struct AgentTable(Vec<Working>);
+
+/// One agent in an [`AgentTable`].
+#[derive(Debug, Clone)]
+struct Working {
+    cwd: PathBuf,
+    id: String,
+    how: Turns,
+}
+
+#[derive(Debug, Clone)]
+enum Turns {
+    /// A detached agent: its stream, read for the turn at credit time.
+    Stream(PathBuf),
+    /// A TUI session, as its transcript said when the table was read: the
+    /// turn, its summary, and the files that turn's edit calls named.
+    Transcript { turn: u32, summary: Option<String>, edits: HashSet<PathBuf> },
+}
+
+impl Working {
+    fn named(&self, path: &Path) -> bool {
+        matches!(&self.how, Turns::Transcript { edits, .. } if edits.contains(path))
+    }
+}
 
 impl AgentTable {
-    /// The agent working on `path`: the deepest `cwd` that holds it (a
-    /// worktree agent over one on the whole repo).
+    /// The agent working on `path`: a TUI session whose current turn named
+    /// it in an edit call, else the deepest `cwd` that holds it (a worktree
+    /// agent over one on the whole repo; a detached agent over a session at
+    /// the same depth).
     pub fn credit(&self, path: &Path) -> Option<Attribution> {
-        let (_, id, out) = self
-            .0
-            .iter()
-            .filter(|(cwd, _, _)| path.starts_with(cwd))
-            .max_by_key(|(cwd, _, _)| cwd.components().count())?;
-        let (turn, summary) = turn_of(out);
-        Some(Attribution { agent: id.clone(), turn, summary })
+        let named = self.0.iter().find(|w| w.named(path));
+        let w = named.or_else(|| {
+            self.0.iter().filter(|w| path.starts_with(&w.cwd)).fold(None, |best: Option<&Working>, w| match best {
+                Some(b) if b.cwd.components().count() >= w.cwd.components().count() => Some(b),
+                _ => Some(w),
+            })
+        })?;
+        let (turn, summary) = match &w.how {
+            Turns::Stream(out) => turn_of(out),
+            Turns::Transcript { turn, summary, .. } => (*turn, summary.clone()),
+        };
+        Some(Attribution { agent: w.id.clone(), turn, summary })
     }
 
     pub fn len(&self) -> usize {
@@ -186,6 +225,12 @@ impl AgentTable {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+}
+
+/// The id local history credits a Claude Code TUI session's changes to:
+/// its session id, prefixed so it can't collide with a detached agent's.
+pub fn session_agent_id(session_id: &str) -> String {
+    format!("claude:{session_id}")
 }
 
 /// Milliseconds since the epoch, now.
@@ -241,13 +286,22 @@ impl History {
     pub fn at(root: impl Into<PathBuf>, agents: Option<PathBuf>) -> History {
         let root = root.into();
         let skip = std::iter::once(root.clone()).chain(agents.clone()).collect();
-        History { root, agents, skip }
+        History { root, agents, claude: None, skip }
     }
 
     /// The store of the user whose home is `home`; nothing under
     /// `~/.term-hut` is recorded.
     pub fn for_home(home: &Path) -> History {
-        History::at(home.join(HISTORY_DIR), Some(home.join(crate::agents::AGENTS_DIR))).skipping(home.join(APP_DIR))
+        History::at(home.join(HISTORY_DIR), Some(home.join(crate::agents::AGENTS_DIR)))
+            .skipping(home.join(APP_DIR))
+            .crediting_sessions(home.join(".claude"))
+    }
+
+    /// Credit the live Claude Code sessions under `claude_root` (a
+    /// `~/.claude`) as well as the detached agents.
+    pub fn crediting_sessions(mut self, claude_root: impl Into<PathBuf>) -> History {
+        self.claude = Some(claude_root.into());
+        self
     }
 
     /// Never record anything under `dir` either.
@@ -703,24 +757,54 @@ impl History {
 
     // --- agent attribution ------------------------------------------------------
 
-    /// The agents working at `now`: those whose `out.ndjson` changed
-    /// within [`AGENT_ACTIVE`] of it, with the `cwd` their meta settles on.
-    /// One directory walk, read once per window of captures.
+    /// The agents working at `now`: detached agents whose `out.ndjson`
+    /// changed within [`AGENT_ACTIVE`] of it, with the `cwd` their meta
+    /// settles on; then the live Claude Code sessions whose transcript did
+    /// (one not a detached agent's own), with their current cwd and turn.
+    /// One directory walk each, read once per window of captures.
     pub fn agents_now(&self, now: u64) -> AgentTable {
         let mut t = AgentTable::default();
-        let Some(rd) = self.agents.as_ref().and_then(|d| std::fs::read_dir(d).ok()) else { return t };
-        for d in rd.flatten() {
-            let out = d.path().join("out.ndjson");
-            let Some(mtime) = std::fs::metadata(&out).ok().and_then(|m| m.modified().ok()) else { continue };
-            let mtime = mtime.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-            if now.saturating_sub(mtime) > ms(AGENT_ACTIVE) {
+        let fresh = |p: &Path| {
+            std::fs::metadata(p)
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .map(|m| m.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64))
+                .is_some_and(|mtime| now.saturating_sub(mtime) <= ms(AGENT_ACTIVE))
+        };
+        let mut detached = HashSet::new();
+        if let Some(rd) = self.agents.as_ref().and_then(|d| std::fs::read_dir(d).ok()) {
+            for d in rd.flatten() {
+                let out = d.path().join("out.ndjson");
+                if !fresh(&out) {
+                    continue;
+                }
+                let Some(cwd) = meta_cwd(&d.path().join("meta.jsonl")) else { continue };
+                if cwd.is_empty() {
+                    continue;
+                }
+                if let Some(sid) = with_scan(&out, |scan| scan.session.clone()) {
+                    detached.insert(sid);
+                }
+                t.0.push(Working { cwd: PathBuf::from(cwd), id: d.file_name().to_string_lossy().into_owned(), how: Turns::Stream(out) });
+            }
+        }
+        let Some(root) = self.claude.as_ref() else { return t };
+        for (sid, live_cwd) in crate::transcript::live_sessions(root) {
+            if detached.contains(&sid) {
                 continue;
             }
-            let Some(cwd) = meta_cwd(&d.path().join("meta.jsonl")) else { continue };
-            if cwd.is_empty() {
+            let Some(path) = crate::transcript::transcript_path(root, &sid) else { continue };
+            if !fresh(&path) {
                 continue;
             }
-            t.0.push((PathBuf::from(cwd), d.file_name().to_string_lossy().into_owned(), out));
+            let (turn, summary, cwd, edits) = crate::transcript::with_transcript(&path, |s| {
+                (s.turn(), s.summary.clone(), s.cwd.clone(), s.edits.iter().map(PathBuf::from).collect())
+            });
+            // The sessions file follows the session into a worktree; the
+            // transcript's newest record says the same, a moment later.
+            let cwd = Some(live_cwd).filter(|c| !c.is_empty()).or(cwd);
+            let Some(cwd) = cwd else { continue };
+            t.0.push(Working { cwd: PathBuf::from(cwd), id: session_agent_id(&sid), how: Turns::Transcript { turn, summary, edits } });
         }
         t
     }
@@ -774,11 +858,17 @@ struct TurnScan {
     current: Option<String>,
     /// The finished turn's closing words.
     last: Option<String>,
+    /// The CLI's session id (every stream-json record carries it): the
+    /// transcript of this same run is not a second agent.
+    session: Option<String>,
 }
 
 impl TurnScan {
     fn feed(&mut self, line: &str) {
         let Ok(v) = serde_json::from_str::<Value>(line) else { return };
+        if self.session.is_none() {
+            self.session = v.get("session_id").and_then(Value::as_str).map(str::to_string);
+        }
         match v.get("type").and_then(Value::as_str) {
             Some("user") => {
                 // A tool result rides a "user" record too; only a prompt
@@ -1180,6 +1270,63 @@ mod tests {
         // …and an external change right after an agent's starts a new run.
         h.record(p, "x\n", Origin::External, None, None, 20 * MIN + 2 * sec).unwrap();
         assert_eq!(h.entries(p).len(), 6);
+    }
+
+    #[test]
+    fn a_tui_sessions_changes_are_credited_from_its_transcript() {
+        let base = temp("tui");
+        let claude = base.join("claude");
+        let h = store(&base).crediting_sessions(&claude);
+        let w = base.join("repo");
+        let other = base.join("other");
+        std::fs::create_dir_all(&w).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::create_dir_all(claude.join("sessions")).unwrap();
+        std::fs::create_dir_all(claude.join("projects/-repo")).unwrap();
+        std::fs::write(claude.join("sessions/7.json"), json!({ "pid": 7, "sessionId": "sess-a", "cwd": w }).to_string())
+            .unwrap();
+        let named = other.join("named.txt");
+        let lines = [
+            json!({ "type": "user", "cwd": w, "message": { "content": "first" } }),
+            json!({ "type": "user", "cwd": w, "message": { "content": "rename the flag" } }),
+            json!({ "type": "assistant", "cwd": w, "message": { "content": [
+                { "type": "text", "text": "Renaming it everywhere." },
+                { "type": "tool_use", "name": "Edit", "input": { "file_path": named } },
+            ] } }),
+        ];
+        let t = claude.join("projects/-repo/sess-a.jsonl");
+        std::fs::write(&t, lines.iter().map(|l| l.to_string() + "\n").collect::<String>()).unwrap();
+        // Under its cwd…
+        let f = w.join("flag.rs");
+        std::fs::write(&f, "a\n").unwrap();
+        let e = h.capture(&f, now_ms()).unwrap().unwrap();
+        assert_eq!((e.origin, e.agent.as_deref(), e.turn), (Origin::Agent, Some("claude:sess-a"), Some(2)));
+        assert_eq!(e.summary.as_deref(), Some("Renaming it everywhere."));
+        // …and outside it, where its edit call named the file.
+        std::fs::write(&named, "b\n").unwrap();
+        assert_eq!(h.capture(&named, now_ms()).unwrap().unwrap().agent.as_deref(), Some("claude:sess-a"));
+        // A file nobody named, outside every cwd, is nobody's.
+        let loose = other.join("loose.txt");
+        std::fs::write(&loose, "c\n").unwrap();
+        assert_eq!(h.capture(&loose, now_ms()).unwrap().unwrap().origin, Origin::External);
+        // A quiet transcript credits nobody.
+        std::fs::write(&f, "a2\n").unwrap();
+        assert_eq!(h.capture(&f, now_ms() + ms(AGENT_ACTIVE) + 5_000).unwrap().unwrap().origin, Origin::External);
+
+        // A detached agent's own run is not a second agent: its stream's
+        // session id hides the transcript of the same session.
+        let ag = base.join("agents/ag_d");
+        std::fs::create_dir_all(&ag).unwrap();
+        std::fs::write(ag.join("meta.jsonl"), format!("{}\n", json!({ "cwd": w }))).unwrap();
+        std::fs::write(
+            ag.join("out.ndjson"),
+            format!("{}\n", json!({ "type": "system", "session_id": "sess-a" })),
+        )
+        .unwrap();
+        let table = h.agents_now(now_ms());
+        assert_eq!(table.len(), 1);
+        std::fs::write(&f, "a3\n").unwrap();
+        assert_eq!(h.capture_with(&f, now_ms(), &table).unwrap().unwrap().agent.as_deref(), Some("ag_d"));
     }
 
     #[test]

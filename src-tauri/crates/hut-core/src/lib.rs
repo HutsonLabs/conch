@@ -56,6 +56,7 @@ pub mod search;
 pub mod shell_integration;
 mod sync;
 pub mod toolpath;
+pub mod transcript;
 pub mod vcs;
 pub mod watch;
 

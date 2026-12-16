@@ -348,6 +348,9 @@ export function backgroundCards(state, taken, places, label, nowMs) {
       doing: claudeDoing(sess, status, ask),
       running: status === "working" ? sess.shells ?? [] : [],
       claudeId: sess.sessionId,
+      // What ⌘⇧Y review roots and counts from (agentModel.reviewTarget).
+      repo: sess.repo ?? null,
+      startedAt: sess.startedAt ?? null,
       ask,
       tab: null,
     });
@@ -411,6 +414,8 @@ export function sessionCards(hosts, open, screens, keyOf, labelOf, nowMs, claude
         doing: claudeDoing(sess, status, ask),
         running: status === "working" ? sess?.shells ?? [] : [],
         claudeId: sess?.sessionId ?? null,
+        repo: sess?.repo ?? null,
+        startedAt: sess?.startedAt ?? null,
         ask,
         tab,
       });

@@ -647,7 +647,10 @@ class NewAgentDialog {
         toast(`prompt written to ${promptPath} — cron line copied for ${this.host.tag}`, "ok");
       } else {
         const id = r?.agentId ?? "agent";
-        toast(`${id} · spawned on ${this.host.tag}`, "ok");
+        toast(`${id} · spawned on ${this.host.tag} — it shows in Sessions`, "ok");
+        // The Sessions view (and the phone's pills) read the detached agents
+        // with the shells (agentStore.js): read now, not at the next pass.
+        window.dispatchEvent(new CustomEvent("sessions-refresh"));
       }
       this.close();
     } catch (e) {

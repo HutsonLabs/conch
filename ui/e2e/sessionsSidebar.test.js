@@ -276,7 +276,8 @@ describe.skipIf(!ready)("sessions in the sidebar", () => {
       // Its menu: End session (since 2026-11-01), no Remove, nothing that answers.
       await ui.page.click("#sessions-root .scard.waiting", { button: "right" });
       const items = await ui.page.$$eval(".tree-menu button", (els) => els.map((e) => e.textContent.trim()));
-      expect(items).toEqual(["Open terminal", "Show changes", "Rename…", "New shell in this session", "End session…  ⌫"]);
+      // Review changes: a Claude session's edits, credited from its transcript (agentModel.js).
+      expect(items).toEqual(["Open terminal", "Show changes", "Review changes  ⌘⇧Y", "Rename…", "New shell in this session", "End session…  ⌫"]);
       await ui.page.keyboard.press("Escape");
 
       // Rename… names the card here, and keeps it.

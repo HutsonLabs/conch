@@ -49,11 +49,9 @@ import { loadNav, storeNav, deviceName, tabNames, setTabName } from "./mobileSto
 import { initTyping } from "./mobileTyping.js";
 import { openKeyEditor } from "./mobileKeyEditor.js";
 import { ICONS } from "./mobileIcons.js";
+import { onAgentCards, refreshAgentCards } from "./agentStore.js";
+import { projectCounts } from "./agentModel.js";
 
-// How often the working-agent counts on server and project rows are re-read,
-// while a list that shows them is on screen. Each read is one round trip per
-// connected server.
-const AGENTS_MS = 15_000;
 // How often the tab strip's dots (waiting, working) are re-read while a
 // project is on screen: a tab's title animates, its command starts and ends.
 const DOTS_MS = 1_200;
@@ -63,7 +61,11 @@ let ui; // the DOM handles
 let opts; // main.js's hooks: { soloPanel(name), quickOpen(), openSettings() }
 let typing;
 let deviceKey = null; // { pubkey, fp } once read
-const working = new Map(); // anchor id -> live agents in it
+// Anchor id -> { waiting, working }: every agent at work in it — a session
+// in one of its terminals or a detached agent — from the shared read
+// (agentStore.js), on every server and project, not just the open one.
+let counts = new Map();
+const countOf = (id) => counts.get(id) ?? { waiting: 0, working: 0 };
 let searchSeq = 0;
 // The engines' strips as last rendered (tabstrip.js watchStrips), the strip
 // order per project, and what the strip shows now.
@@ -111,11 +113,9 @@ export function initMobile(hooks) {
     repaintLists();
     if (entry?.state !== "connected") return;
     clearTimeout(agentsSoon);
-    agentsSoon = setTimeout(refreshAgents, 300);
+    agentsSoon = setTimeout(refreshAgentCards, 300);
   });
-  setInterval(() => {
-    if (["servers", "server"].includes(current(nav).view)) refreshAgents();
-  }, AGENTS_MS);
+  onAgentCards(agentsChanged);
   setInterval(() => {
     if (document.hidden) return;
     if (current(nav).view === "project") paintTabs();
@@ -137,11 +137,9 @@ export function initMobile(hooks) {
   listen("app://resumed", () => {
     window.dispatchEvent(new Event("online"));
     for (const g of groupsNow()) retryIfDown(g.conn, { invoke, store: remoteStatus }).catch(() => {});
-    refreshAgents();
+    refreshAgentCards();
   });
   render();
-  // The connect is only worth starting for the place the notification offers.
-  refreshAgents();
   return {
     show: (name) => (name === "files" ? openDrawer("files") : showPane(name === "editor" ? "editor" : "terminal")),
   };
@@ -498,7 +496,9 @@ function paintAccessory() {
   const pick = dots.find((d) => d.dot === "wait") ?? dots.find((d) => d.dot === "run" && d.t.agent) ??
     dots.find((d) => d.t.ref === frontRef(last.pane === "editor" ? "editor" : "term", { term: strips.term.active, editor: strips.editor.active }));
   const st = stateOf(a.connection);
-  const dot = pick?.dot === "wait" || pick?.dot === "run" ? pick.dot : "";
+  // Away from the project its strip isn't drawn: the shared read says.
+  const n = countOf(a.id);
+  const dot = pick?.dot === "wait" || pick?.dot === "run" ? pick.dot : n.waiting ? "wait" : n.working ? "run" : "";
   ui.acc.dataset.dot = dot;
   ui.acc.dataset.tone = st?.tone ?? "idle";
   const ic = div("m-acc-ic");
@@ -512,9 +512,10 @@ function paintAccessory() {
   const what = pick?.t.title ?? (last.pane === "editor" ? "Editor" : "Terminal");
   tx.appendChild(el("b", null, `${baseName(a.path)} · ${what}`));
   const server = serverLabel(a.connection);
-  const n = working.get(a.id) ?? 0;
   const why = dot === "wait" ? "waiting on you" : dot === "run" ? "working" : st?.tone === "ok" ? "" : st?.label?.toLowerCase();
-  tx.appendChild(el("small", null, [why, server, !dot && n ? `${n} working` : ""].filter(Boolean).join(" · ")));
+  // Waiting on you somewhere else counts too: it's what the notification is for.
+  const elsewhere = [...counts].reduce((t, [id, c]) => t + (id === a.id ? 0 : c.waiting), 0);
+  tx.appendChild(el("small", null, [why, server, elsewhere ? `${elsewhere} waiting in other projects` : ""].filter(Boolean).join(" · ")));
   const go = div("m-acc-go");
   go.innerHTML = ICONS.chev;
   ui.acc.replaceChildren(ic, tx, go);
@@ -582,18 +583,19 @@ function pill(n, tone, what) {
   return p;
 }
 
-/// The agents waiting on you in a project, as far as the phone can see: the
-/// open project's own tabs.
+/// The agents waiting on you in a project: the shared read's, every
+/// project; the open project's own tabs may know sooner (a BEL, a title).
 function waitingIn(a) {
-  if (activeAnchor()?.id !== a.id) return 0;
+  const read = countOf(a.id).waiting;
+  if (activeAnchor()?.id !== a.id) return read;
   const states = tabStates();
   const m = mergeTabs({ term: strips.term, editor: strips.editor, look });
-  return m.tabs.filter((t) => t.owner === "term" && tabDot(t, states.get(t.id)) === "wait").length;
+  return Math.max(read, m.tabs.filter((t) => t.owner === "term" && tabDot(t, states.get(t.id)) === "wait").length);
 }
 
 function agentPills(projects) {
   const wait = projects.reduce((s, a) => s + waitingIn(a), 0);
-  const run = projects.reduce((s, a) => s + (working.get(a.id) ?? 0), 0);
+  const run = projects.reduce((s, a) => s + countOf(a.id).working, 0);
   return [wait ? pill(wait, "w", "waiting on you") : null, run ? pill(run, "g", "working") : null].filter(Boolean);
 }
 
@@ -613,7 +615,7 @@ function projectCell(a, { recent = false } = {}) {
     run: () => openProject(a, { jump: recent }),
   });
   c.dataset.project = a.id;
-  const n = working.get(a.id) ?? 0;
+  const n = countOf(a.id).working;
   if (n) c.setAttribute("aria-description", `${n} agent${n === 1 ? "" : "s"} working`);
   return c;
 }
@@ -1460,29 +1462,14 @@ function highlight(text, q) {
 
 // --- agents ---------------------------------------------------------------------------------------
 
-/// How many agents are working in each project: one agents_list per
-/// connected server, matched to projects by working directory.
-async function refreshAgents() {
-  const groups = groupsNow().filter((g) => remoteStatus.get(g.conn)?.state === "connected" && g.projects.length);
-  let changed = false;
-  await Promise.all(groups.map(async (g) => {
-    let rows;
-    try {
-      rows = await invoke("agents_list", { conn: g.conn });
-    } catch {
-      return;
-    }
-    for (const a of g.projects) {
-      const root = a.path.replace(/\/+$/, "");
-      const n = (Array.isArray(rows) ? rows : []).filter((r) => {
-        const cwd = r?.meta?.cwd;
-        return r?.live === true && !!cwd && (cwd === root || cwd.startsWith(root + "/"));
-      }).length;
-      if ((working.get(a.id) ?? 0) !== n) changed = true;
-      working.set(a.id, n);
-    }
-  }));
-  if (changed) repaintLists();
+/// A pass of the shared read (agentStore.js): the counts per project, and
+/// a repaint where they show.
+function agentsChanged(cards) {
+  const next = projectCounts(cards, anchorsSnapshot().anchors, connKey);
+  const same = next.size === counts.size &&
+    [...next].every(([id, c]) => counts.get(id)?.waiting === c.waiting && counts.get(id)?.working === c.working);
+  counts = next;
+  if (!same) repaintLists();
 }
 
 function cap(s) {

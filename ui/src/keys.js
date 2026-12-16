@@ -388,6 +388,10 @@ export const KEYMAP = [
       // ⌘W belongs to the native Window menu (close the window), so the tab
       // close is the shifted one.
       { keys: "⌘T", label: "New shell / file / agent", on: ["t"], menu: "new-tab", run: () => api.newTab() },
+      // ⌘T's agent option: a new tab running the agent's own TUI (claude, as
+      // the login PATH finds it; agentTab.js). Matched on e.code below: with
+      // ⌥ held, e.key is "†".
+      { keys: "⌥⌘T", label: "New agent — claude in a new terminal tab", run: () => api.newAgentTab() },
       // ⌘T's shifted twin: the same new shell, in a panel of its own to the
       // right of the focused one (⌘D's). Bound on the capital like ⌘⇧F;
       // nothing in the editor or the menu bar has it.
@@ -761,6 +765,12 @@ function onKey(e) {
   if (chord) {
     take();
     runEntry(BY_MENU.get(chord));
+    return;
+  }
+  // ⌥⌘T — ⌘T's agent option: claude in a new terminal tab.
+  if (mod && e.altKey && !e.shiftKey && e.code === "KeyT") {
+    take();
+    api.newAgentTab();
     return;
   }
   // ⌘⌥Y — the editor file's timeline, from any panel. Matched on e.code:

@@ -60,11 +60,12 @@ export async function bootPhone(pw, { doc = {}, extra = null, init = null, scale
       });
       b.on("git_status", ({ path }) => ({ branch: path.endsWith("api") ? "feat/v2" : "main", dirty: false, op: null }));
       b.on("remote_state", ({ conn }) => (conn.host === "m1mini" ? null : { state: "connected" }));
+      // Mid-turn agents work; one that exited long ago is history (agentModel.js).
       b.on("agents_list", ({ conn }) =>
         conn.host === "studio"
-          ? [{ id: "ag1", live: true, meta: { cwd: "/Users/hutson/code/term.hut" } },
-             { id: "ag2", live: false, meta: { cwd: "/Users/hutson/code/excali-rust" } }]
-          : [{ id: "ag3", live: true, meta: { cwd: "/home/dev/code/api/server" } }]);
+          ? [{ id: "ag1", live: true, midTurn: true, turns: 1, mtime: Math.floor(Date.now() / 1000), meta: { cwd: "/Users/hutson/code/term.hut" } },
+             { id: "ag2", live: false, mtime: 1, meta: { cwd: "/Users/hutson/code/excali-rust" } }]
+          : [{ id: "ag3", live: true, midTurn: true, turns: 2, mtime: Math.floor(Date.now() / 1000), meta: { cwd: "/home/dev/code/api/server" } }]);
       b.on("ssh_pubkey", () => KEY);
       b.on("fs_list", ({ path }) => {
         const entries = TREE[path] ?? [];

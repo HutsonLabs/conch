@@ -68,6 +68,9 @@ pub struct ClaudeSession {
     pub cwd: String,
     /// Milliseconds since the epoch.
     pub updated_at: Option<u64>,
+    /// When the process started (ms): what ⌘⇧Y review of the session
+    /// counts its changes from.
+    pub started_at: Option<u64>,
     pub job_id: Option<String>,
     /// A background job's state ("working", …) and its one-line detail.
     pub job_state: Option<String>,
@@ -284,6 +287,7 @@ fn read_sessions(root: &Path, procs: &HashMap<u32, Proc>) -> Vec<ClaudeSession> 
             shells: job.as_ref().map(running_shells).unwrap_or_default(),
             pending,
             updated_at: v.get("updatedAt").and_then(Value::as_u64),
+            started_at: v.get("startedAt").and_then(Value::as_u64),
             job_state: job.as_ref().and_then(|j| str_of(j, "state")),
             job_detail: job.as_ref().and_then(|j| str_of(j, "detail")),
             job_id,
@@ -579,6 +583,7 @@ mod tests {
             status: None,
             cwd: "/".into(),
             updated_at: None,
+            started_at: None,
             job_id: None,
             job_state: None,
             job_detail: None,

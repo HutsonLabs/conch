@@ -803,6 +803,7 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             j(crate::worktrees::unwatch_worktrees(app.state(), arg(&a, "anchorId")?)?)
         }
         "claude_version" => j(crate::claude::claude_version()?),
+        "claude_path" => j(crate::claude::claude_path()),
         "claude_trust_status" => j(crate::claude::claude_trust_status(
             arg(&a, "path")?,
             arg(&a, "conn")?,
