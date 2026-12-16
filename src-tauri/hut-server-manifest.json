@@ -1,24 +1,24 @@
 {
-  "version": "26.12.14",
+  "version": "26.12.15",
   "channel": "stable",
   "assets": [
     {
       "target": "x86_64-unknown-linux-musl",
-      "name": "hut-server-stable-26.12.14-x86_64-unknown-linux-musl.gz",
-      "sha256": "b282dd24f7e22422539a609fb4fb22224eba221757c85cc8639eb2862585fdcf",
-      "binary_sha256": "0cdb8d3ab94850f452204c131f4153015c491fec3e89097476db5fc224da331c"
+      "name": "hut-server-stable-26.12.15-x86_64-unknown-linux-musl.gz",
+      "sha256": "b2ac444202ff4b10dff8bdb6768e86b35fb12ad65f0a9e8b526ba899af3c38fb",
+      "binary_sha256": "aa4f5777eac61a2265459f2107ac7cce39b06577d0224b81361411222f4585bc"
     },
     {
       "target": "aarch64-unknown-linux-musl",
-      "name": "hut-server-stable-26.12.14-aarch64-unknown-linux-musl.gz",
-      "sha256": "898d34ee38164709797a028796ac0e757e8f7fecfeb0f9f6a5d65062b8ec82c4",
-      "binary_sha256": "768a5cc3156a541ac50082157454c1eefe594d27b7630f61311656535ab48593"
+      "name": "hut-server-stable-26.12.15-aarch64-unknown-linux-musl.gz",
+      "sha256": "fc51b23b6c8d2819c2cb3103b110b404e3a7ba2f0088d5f3461e345712ec040e",
+      "binary_sha256": "148a61021452547f4852b4c346876d0717061be0b5375e2843a4a3ce69a5edc7"
     },
     {
       "target": "aarch64-apple-darwin",
-      "name": "hut-server-stable-26.12.14-aarch64-apple-darwin.gz",
-      "sha256": "669e0c5d6d28e9b53ae0c8036ce29937f0fae3e723c93ab4974d3148137a3d07",
-      "binary_sha256": "c9a0b0bf5decfb5e70e60f22f0dfe8526d16dd77e44c5277dff250cc1aecd487"
+      "name": "hut-server-stable-26.12.15-aarch64-apple-darwin.gz",
+      "sha256": "b15d4b752549dd33798eb7f07dd9030f1b4ee531e6ad2c7ad735fba377f94afb",
+      "binary_sha256": "390daa3b6375b58d84d8521ba92d60e28014b53903aa4c3920c22444bd5eebe6"
     }
   ]
 }
