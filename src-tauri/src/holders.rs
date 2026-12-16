@@ -83,6 +83,7 @@ use hut_proto::install::prune_unused;
 use hut_proto::program_status::StatusRecord;
 use hut_proto::term::{Ask, SizeWatch};
 use hut_server::holders::{HolderRecord, HoldersDir, SpawnOpts, EXIT_PANE_HELD};
+use hut_core::pane_io::{OrderedWriter, INPUT_LIMITS};
 
 use crate::panes::{session_row, LocalAttach, LocalPane, PaneBackend, PaneSession, RemoteAttach, RemotePane};
 use crate::ssh::{SshConn, SshManager};
@@ -747,9 +748,15 @@ pub(crate) struct Attachment {
     holder_pid: u32,
     /// The shell's pid, when it is ours to ask about (not under Flatpak).
     pub shell_pid: Option<u32>,
-    /// The current connection, for writes and resizes; the reader reads its
-    /// own clone.
-    conn: Mutex<UnixStream>,
+    /// The current connection, which the reader reads its own clone of. Its
+    /// lock is only ever held to swap or shut it, or to clone it for one
+    /// frame, never across a write: every frame goes out through `out`.
+    conn: Arc<Mutex<UnixStream>>,
+    /// Every frame sent on the connection (input, resizes, the reader's
+    /// asks), in order, from a thread of its own: a holder that stops
+    /// reading its socket parks that thread, never a tokio worker in
+    /// pty_write / pty_resize, nor the reader, nor a detach.
+    out: OrderedWriter<Request>,
     size: Mutex<(u16, u16)>,
     /// What is known of the holder's size, and who hears of it.
     sizes: Mutex<SizeWatch>,
@@ -759,7 +766,7 @@ pub(crate) struct Attachment {
     on_status: Mutex<Option<StatusFn>>,
     /// A resize the lost connection may not have delivered: the re-attach
     /// sends it.
-    resize_owed: AtomicBool,
+    resize_owed: Arc<AtomicBool>,
     seq: AtomicU64,
     detached: AtomicBool,
     /// The first connection's read half and state, until `start`.
@@ -797,18 +804,32 @@ impl Attachment {
         let (conn, reader, painter) = open(&rec.socket, Some(size), None)?;
         let mut sizes = SizeWatch::default();
         sizes.resized(size.0, size.1);
+        let conn = Arc::new(Mutex::new(conn));
+        let resize_owed = Arc::new(AtomicBool::new(false));
+        let out = {
+            let (conn, owed) = (conn.clone(), resize_owed.clone());
+            OrderedWriter::spawn(INPUT_LIMITS, move |req: Request| {
+                let mut s = lock(&conn).try_clone()?;
+                let sent = write_frame(&mut s, &req);
+                if matches!(req, Request::Resize { .. }) {
+                    owed.store(sent.is_err(), Ordering::SeqCst);
+                }
+                sent
+            })
+        };
         Ok(Arc::new(Attachment {
             pane: rec.pane.clone(),
             dir,
             holder_pid: rec.pid,
             shell_pid: own_pids.then_some(rec.shell_pid),
-            conn: Mutex::new(conn),
+            conn,
+            out,
             size: Mutex::new(size),
             sizes: Mutex::new(sizes),
             on_size: Mutex::new(None),
             status: Mutex::new(Vec::new()),
             on_status: Mutex::new(None),
-            resize_owed: AtomicBool::new(false),
+            resize_owed,
             seq: AtomicU64::new(0),
             detached: AtomicBool::new(false),
             first: Mutex::new(Some((reader, painter))),
@@ -904,7 +925,9 @@ impl Attachment {
                 output(&turn.paint);
             }
             if let Some(req) = turn.send {
-                if write_frame(&mut *lock(&self.conn), &req).is_err() {
+                // Queued behind any input: a connection that dies first is
+                // seen here as the read ending, and reattached.
+                if !self.out.push_control(req, |_| false) {
                     return false;
                 }
             }
@@ -949,24 +972,28 @@ impl Attachment {
         self.seq.load(Ordering::SeqCst)
     }
 
+    /// Queue input, in `Write` frames of at most WRITE_CHUNK. Never waits:
+    /// refused (all of it) once the holder has stopped taking input.
     pub(crate) fn write(&self, data: &[u8]) -> Result<(), String> {
-        let mut conn = lock(&self.conn);
-        for chunk in data.chunks(WRITE_CHUNK) {
-            write_frame(&mut *conn, &Request::Write { bytes: chunk.to_vec() }).map_err(|e| e.to_string())?;
-        }
-        Ok(())
+        let frames = data
+            .chunks(WRITE_CHUNK)
+            .map(|c| (Request::Write { bytes: c.to_vec() }, c.len()))
+            .collect();
+        self.out.try_push(frames).map_err(|e| e.to_string())
     }
 
-    /// v1 has no pixel size: cells only.
+    /// v1 has no pixel size: cells only. Queued behind the input before it
+    /// (a resize not yet sent is replaced), and owed to the next connection
+    /// until it is sent.
     pub(crate) fn resize(&self, size: PtyGrid) -> Result<(), String> {
         let (cols, rows) = (size.cols.max(1), size.rows.max(1));
         *lock(&self.size) = (cols, rows);
-        let sent = write_frame(&mut *lock(&self.conn), &Request::Resize { cols, rows });
-        self.resize_owed.store(sent.is_err(), Ordering::SeqCst);
+        self.resize_owed.store(true, Ordering::SeqCst);
+        let queued = self.out.push_control(Request::Resize { cols, rows }, |r| matches!(r, Request::Resize { .. }));
         if lock(&self.sizes).resized(cols, rows) {
             self.tell_size(cols, rows);
         }
-        sent.map_err(|e| e.to_string())
+        if queued { Ok(()) } else { Err("the terminal is closed".into()) }
     }
 
     /// Ask the holder its `Info`, now or after the wait. The answer comes
@@ -974,7 +1001,7 @@ impl Attachment {
     fn ask_size(self: &Arc<Self>, ask: Ask) {
         match ask {
             Ask::Now => {
-                let _ = write_frame(&mut *lock(&self.conn), &Request::Info);
+                self.out.push_control(Request::Info, |r| matches!(r, Request::Info));
             }
             Ask::After(wait) => {
                 let me = self.clone();
@@ -982,7 +1009,7 @@ impl Attachment {
                     std::thread::sleep(wait);
                     if !me.detached.load(Ordering::SeqCst) {
                         lock(&me.sizes).ask(Instant::now());
-                        let _ = write_frame(&mut *lock(&me.conn), &Request::Info);
+                        me.out.push_control(Request::Info, |r| matches!(r, Request::Info));
                     }
                 });
             }
@@ -1001,6 +1028,7 @@ impl Attachment {
     /// replaced, or its window reloaded. The reader ends and reports exit.
     pub(crate) fn detach(&self) {
         self.detached.store(true, Ordering::SeqCst);
+        self.out.close();
         let _ = lock(&self.conn).shutdown(std::net::Shutdown::Both);
     }
 }
@@ -1592,6 +1620,49 @@ mod tests {
         assert!(our_holders(&dir).unwrap().is_empty());
         until("the holder to exit", || unsafe { libc::kill(rec.pid as libc::pid_t, 0) } != 0);
         reap.0.clear();
+    }
+
+    /// A pane whose program never reads its stdin: input, resizes and the
+    /// reader's own asks only queue, so pty_write and pty_resize answer at
+    /// once however much is pasted (no tokio worker parks on the socket),
+    /// what can't be queued is refused rather than waited on, and output
+    /// keeps flowing.
+    #[test]
+    fn input_a_pane_isnt_reading_never_blocks_its_callers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = HoldersDir::at(tmp.path().join("holders"));
+        dir.prepare().unwrap();
+        let opts = SpawnOpts {
+            pane: "hut_deaf".into(),
+            cwd: tmp.path().into(),
+            env: vec![],
+            argv: vec!["/bin/sh".into(), "-c".into(), "stty raw -echo; printf ready; sleep 1; printf later-mark; exec sleep 60".into()],
+            cols: 80,
+            rows: 24,
+            buffer: None,
+            linger: Some(Duration::from_millis(100)),
+        };
+        let rec = spawn_holder(test_hold_command(&opts.args(&dir)), &dir, "hut_deaf").unwrap();
+        let _reap = Reap(vec![rec.clone()]);
+        let (att, painted, _ended) = attach(&dir, &rec);
+        until("ready", || String::from_utf8_lossy(&painted.lock().unwrap()).contains("ready"));
+
+        let quick = |what: &str, f: &dyn Fn() -> Result<(), String>| {
+            let t = Instant::now();
+            let r = f();
+            assert!(t.elapsed() < Duration::from_millis(500), "{what} waited {:?}", t.elapsed());
+            r
+        };
+        // More than the holder's input queue and every socket buffer hold.
+        let paste = vec![b'x'; 6 * 1024 * 1024];
+        assert_eq!(quick("a big paste", &|| att.write(&paste)), Ok(()), "an idle pane takes any one paste");
+        // Behind it: refused at once, or taken, but never waited on.
+        for _ in 0..3 {
+            let _ = quick("more input", &|| att.write(&paste));
+            assert_eq!(quick("a resize", &|| att.resize(PtyGrid::new(100, 30, None, None))), Ok(()));
+        }
+        until("output after the paste", || String::from_utf8_lossy(&painted.lock().unwrap()).contains("later-mark"));
+        att.detach();
     }
 
     #[test]

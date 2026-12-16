@@ -19,7 +19,7 @@
 import { invoke, listen } from "./tauri.js";
 import { activeConn } from "./anchors.js";
 import { treeRootPath, reloadDir } from "./tree.js";
-import { activeTermId } from "./terminals.js";
+import { activeTermId, writeToShell } from "./terminals.js";
 import { toast, choiceDialog } from "./toast.js";
 
 const parentOf = (p) => p.slice(0, p.lastIndexOf("/")) || "/";
@@ -35,7 +35,7 @@ const shQuote = (p) =>
 function pasteIntoTerminal(paths) {
   const id = activeTermId();
   if (!id) return;
-  invoke("pty_write", { termId: id, data: paths.map(shQuote).join(" ") + " " }).catch(() => {});
+  writeToShell(id, paths.map(shQuote).join(" ") + " ").catch(() => {});
 }
 
 // --- Drop-target resolution (shared by both mechanisms) -------------------

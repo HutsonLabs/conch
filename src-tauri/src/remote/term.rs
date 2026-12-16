@@ -1008,7 +1008,7 @@ struct TabScreen {
 
 impl Screen for TabScreen {
     fn output(&self, bytes: &[u8]) {
-        crate::web::emit_all(&self.app, &self.out, json!({ "gen": self.gen, "bytes": bytes }));
+        crate::web::emit_all(&self.app, &self.out, hut_core::pane_io::output_payload(self.gen, bytes));
     }
 
     fn size(&self, cols: u16, rows: u16) {

@@ -88,7 +88,7 @@ impl Run {
             .named("pty://output/t1")
             .iter()
             .filter(|p| p["gen"] == self.gen)
-            .flat_map(|p| p["bytes"].as_array().unwrap().iter().map(|b| b.as_u64().unwrap() as u8).collect::<Vec<_>>())
+            .flat_map(|p| hut_core::pane_io::output_bytes(p).unwrap())
             .collect();
         String::from_utf8_lossy(&bytes).into_owned()
     }

@@ -96,11 +96,11 @@ impl RemoteAttach {
 }
 
 /// The attached PTY of a live terminal: what write and resize reach. A local
-/// write goes through the writer (its own lock, taken with the sessions map
-/// released), a local resize through the master (one ioctl, under it).
+/// write is queued to the pane's writer thread (it never waits), a local
+/// resize goes through the master (one ioctl, which never waits either).
 pub(crate) enum PaneIo<'a> {
     #[cfg(desktop)]
-    LocalWriter(&'a std::sync::Mutex<Box<dyn std::io::Write + Send>>),
+    LocalInput(&'a hut_core::pane_io::OrderedWriter<Vec<u8>>),
     #[cfg(desktop)]
     LocalMaster(&'a (dyn portable_pty::MasterPty + Send)),
     /// A local pane attached over its holder's socket.
@@ -137,14 +137,16 @@ pub(crate) trait PaneBackend: Send + Sync {
     /// Stop these panes on a host.
     fn kill_remote(&self, ssh: &SshManager, conn: &SshConn, sessions: &[String]) -> Result<(), String>;
 
-    /// Keystrokes to an attached pane: the PTY's write, or a holder's
-    /// `Write`.
+    /// Keystrokes to an attached pane: queued for the PTY's writer thread,
+    /// or a holder's `Write` frames queued for its connection's (neither
+    /// waits; both refuse input once the pane stops taking it), or a
+    /// remote's channel send.
     fn write(&self, io: PaneIo<'_>, data: &[u8]) -> Result<(), String> {
         match io {
             #[cfg(desktop)]
-            PaneIo::LocalWriter(w) => {
-                use std::io::Write;
-                w.lock().unwrap().write_all(data).map_err(|e| e.to_string())
+            PaneIo::LocalInput(w) => {
+                use hut_core::pane_io::{byte_items, INPUT_CHUNK};
+                w.try_push(byte_items(data, INPUT_CHUNK)).map_err(|e| e.to_string())
             }
             #[cfg(desktop)]
             PaneIo::LocalMaster(_) => Err("a pane is written through its writer".into()),
@@ -160,7 +162,7 @@ pub(crate) trait PaneBackend: Send + Sync {
             #[cfg(desktop)]
             PaneIo::LocalMaster(m) => m.resize(size.pty_size()).map_err(|e| e.to_string()),
             #[cfg(desktop)]
-            PaneIo::LocalWriter(_) => Err("a pane is resized through its master".into()),
+            PaneIo::LocalInput(_) => Err("a pane is resized through its master".into()),
             #[cfg(desktop)]
             PaneIo::Holder(h) => h.resize(size),
             PaneIo::Remote(remote) => remote.resize(size),

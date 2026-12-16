@@ -25,7 +25,7 @@ import { invoke } from "./tauri.js";
 import { copyText } from "./clipboard.js";
 import { getUiState, saveUiState } from "./uistate.js";
 import { getSetting } from "./settings.js";
-import { activeTermId } from "./terminals.js";
+import { activeTermId, writeToShell } from "./terminals.js";
 import { activeConn } from "./anchors.js";
 import {
   SERVERS, LANG_ID, extOf, serverForExt, launchFor, launchKey, createProbeCache,
@@ -356,7 +356,7 @@ export function showLspHint(path) {
 async function pasteToTerminal(btn, cmd) {
   try {
     // Into the tab that's in front — the one the user is about to look at.
-    await invoke("pty_write", { termId: activeTermId(), data: cmd });
+    await writeToShell(activeTermId(), cmd);
     window.dispatchEvent(new CustomEvent("show-panel", { detail: "terminal" }));
     const old = btn.textContent;
     btn.textContent = "pasted — press Enter";

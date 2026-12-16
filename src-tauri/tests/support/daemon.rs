@@ -323,7 +323,7 @@ impl WsClient {
         while !String::from_utf8_lossy(&seen).contains(want) {
             let left = deadline.saturating_duration_since(Instant::now());
             let Some((_, p)) = self.wait_event(left, |n, _| n == event) else { break };
-            seen.extend(p["bytes"].as_array().into_iter().flatten().filter_map(|b| b.as_u64().map(|b| b as u8)));
+            seen.extend(hut_core::pane_io::output_bytes(&p).unwrap_or_default());
         }
         String::from_utf8_lossy(&seen).into_owned()
     }

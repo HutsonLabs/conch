@@ -183,9 +183,10 @@ fn events() -> &'static broadcast::Sender<Arc<(String, Value)>> {
 }
 
 /// The one emit the whole backend uses (every former `app.emit` call site).
-/// Keeps webview delivery byte-identical and adds WS fanout.
+/// Keeps webview delivery byte-identical and adds WS fanout. The webview
+/// emit serializes from a reference: no copy of the payload is made for it.
 pub fn emit_all<S: serde::Serialize + Clone>(app: &AppHandle, event: &str, payload: S) {
-    let _ = app.emit(event, payload.clone());
+    let _ = app.emit(event, &payload);
     let tx = events();
     // Web-owned pty output must be serialized even with zero WS receivers:
     // that is exactly the disconnected-client case the replay ring exists for.
@@ -206,11 +207,8 @@ fn fanout_ws(event: &str, mut payload: Value) {
     if let Some(term) = event.strip_prefix("pty://output/") {
         if is_web_owned(term) {
             let gen = payload.get("gen").and_then(|g| g.as_u64());
-            let bytes: Option<Vec<u8>> = payload.get("bytes").and_then(|b| {
-                b.as_array().map(|a| {
-                    a.iter().filter_map(|n| n.as_u64().map(|n| n as u8)).collect()
-                })
-            });
+            // `{ gen, b64 }` (hut_core::pane_io::output_payload).
+            let bytes = hut_core::pane_io::output_bytes(&payload);
             if let (Some(gen), Some(bytes)) = (gen, bytes) {
                 // A stale-generation chunk (replaced shell still draining) is
                 // refused by the ring and rides unstamped; the client's gen
@@ -1109,7 +1107,7 @@ mod tests {
 
         // Connected: the live frame carries a byte-offset seq.
         let mut rx = events().subscribe();
-        fanout_ws(&ev, json!({ "gen": 1, "bytes": b"before".to_vec() }));
+        fanout_ws(&ev, hut_core::pane_io::output_payload(1, b"before"));
         let got = loop {
             match rx.try_recv() {
                 Ok(v) if v.0 == ev => break v,
@@ -1121,7 +1119,7 @@ mod tests {
 
         // WS gone; the shell keeps talking.
         drop(rx);
-        fanout_ws(&ev, json!({ "gen": 1, "bytes": b"MARKER".to_vec() }));
+        fanout_ws(&ev, hut_core::pane_io::output_payload(1, b"MARKER"));
 
         // Reconnect: the client had 6 bytes ("before") and asks for the rest.
         let _rx2 = events().subscribe();

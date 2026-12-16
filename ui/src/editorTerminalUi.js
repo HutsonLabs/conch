@@ -41,7 +41,7 @@ import { activeConn, connLabel } from "./anchors.js";
 import { sameHost } from "./hostPaths.js";
 import { editorContext, addPathMenuRows } from "./editor.js";
 import {
-  activeShells, focusShell, runCommandInShell, runInNewTab, activeOsc7, activeTermId,
+  activeShells, focusShell, runCommandInShell, runInNewTab, activeOsc7, activeTermId, writeToShell,
 } from "./terminals.js";
 import { revealFile, setFilesSidebar, treeRootPath } from "./tree.js";
 import {
@@ -94,7 +94,7 @@ async function runSelection() {
   showTerminal();
   focusShell(shell.termId);
   const data = wrapForShell(text, { bracketed: shell.bracketed });
-  await invoke("pty_write", { termId: shell.termId, data }).catch(() => {});
+  await writeToShell(shell.termId, data).catch(() => {});
 }
 
 /// ⌘⇧C — `cd` a shell on the file's host to the file's directory. With no
@@ -123,7 +123,7 @@ async function pastePath() {
   const data = shellQuote(pathForTerminal(ctx.path, await cwdOf(shell)));
   showTerminal();
   focusShell(shell.termId);
-  await invoke("pty_write", { termId: shell.termId, data }).catch(() => {});
+  await writeToShell(shell.termId, data).catch(() => {});
 }
 
 /// ⌘⇧E — with the terminal focused, show the shell's cwd in the file tree.

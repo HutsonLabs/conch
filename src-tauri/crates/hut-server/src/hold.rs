@@ -27,7 +27,8 @@
 // them into its record whenever they change, before the output that changed
 // them goes to any client, so whoever reads the record after that output
 // sees them. Holder v1 itself never carries them. A `?` query is answered on
-// the shell's input. Nothing is taken out of the output: clients get every
+// the shell's input, queued behind what was typed and never written from
+// the reader (see `read_pty`). Nothing is taken out of the output: clients get every
 // byte as printed.
 //
 // Threads: one reads the PTY (buffer, screen, pushes to attached clients),
@@ -56,6 +57,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use hut_proto::hold::{agree, read_frame, write_frame, HoldError, Info, Reply, Request, HOLD_PROTO};
 use hut_proto::program_status::{self, Records, Scan, Seen};
 
+use hut_core::pane_io::{Limits, OrderedWriter};
+
 use crate::holders::{self, HolderRecord, HoldersDir, EXIT_PANE_HELD};
 use crate::pid_file::PidLock;
 
@@ -73,6 +76,11 @@ const REPLAY_CHUNK: usize = 1024 * 1024;
 // Most raw output a `Snapshot`'s `tail` carries (and a `term.snapshot` with
 // no `max_tail` sends).
 use hut_proto::term::MAX_TAIL;
+
+/// The shell's input the holder queues before a connection's `Write`
+/// waits (backpressure to that client); the stall time is unused, since
+/// nothing here refuses input.
+const INPUT_LIMITS: Limits = Limits { cap: 4 * 1024 * 1024, stall: Duration::from_secs(3600) };
 
 /// Frames a connection may have queued before it is hung up.
 const SEND_QUEUE: usize = 256;
@@ -275,8 +283,13 @@ fn now_ms() -> u64 {
 
 struct Holder {
     state: Mutex<State>,
-    /// The PTY master, for input and resizes.
-    master: Mutex<File>,
+    /// The PTY master, for resizes (an ioctl, which never waits).
+    master: File,
+    /// The shell's input, written in order by a thread of its own: a
+    /// program that stops reading its stdin parks that thread only, never
+    /// the PTY reader (whose query replies queue here too) nor a
+    /// connection's other requests (`Resize`, `Signal`).
+    input: OrderedWriter<Vec<u8>>,
     shell_pid: u32,
     pid: u32,
     started: u64,
@@ -354,7 +367,11 @@ fn start(args: HoldArgs) -> std::io::Result<ExitCode> {
             scan: Scan::default(),
             status: Records::default(),
         }),
-        master: Mutex::new(master.try_clone()?),
+        master: master.try_clone()?,
+        input: {
+            let mut w = master.try_clone()?;
+            OrderedWriter::spawn(INPUT_LIMITS, move |bytes: Vec<u8>| w.write_all(&bytes))
+        },
         shell_pid: child.id(),
         pid: std::process::id(),
         started,
@@ -550,8 +567,11 @@ fn read_pty(mut master: File, holder: &Holder) {
         st.push_attached(&Reply::Output { seq, bytes: bytes.to_vec() });
         st.note_output(now_ms());
         drop(st);
+        // Queued, never written here: a write blocked on a program that
+        // isn't reading its stdin must not stop this thread draining the
+        // output that program may be blocked on in turn.
         if query {
-            let _ = lock(&holder.master).write_all(program_status::QUERY_REPLY);
+            holder.input.push_control(program_status::QUERY_REPLY.to_vec(), |_| false);
         }
     }
 }
@@ -632,9 +652,13 @@ fn serve(mut stream: UnixStream, id: u64, holder: &Holder) {
                 }
             }
             Request::Write { bytes } => {
-                // A failed write means the shell is gone; its exit is on the way.
+                // A failed write means the shell is gone; its exit is on the
+                // way. Past the input cap this waits (the client then waits
+                // on its socket); the program not reading never reaches the
+                // reader thread.
                 if lock(&holder.state).exited.is_none() {
-                    let _ = lock(&holder.master).write_all(&bytes);
+                    let n = bytes.len();
+                    holder.input.push_wait(vec![(bytes, n)]);
                 }
             }
             Request::Resize { cols, rows } => {
@@ -644,7 +668,7 @@ fn serve(mut stream: UnixStream, id: u64, holder: &Holder) {
                 st.rows = rows;
                 st.screen.screen_mut().set_size(nz(rows), nz(cols));
                 let ws = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
-                unsafe { libc::ioctl(lock(&holder.master).as_raw_fd(), libc::TIOCSWINSZ as _, &ws) };
+                unsafe { libc::ioctl(holder.master.as_raw_fd(), libc::TIOCSWINSZ as _, &ws) };
             }
             Request::Snapshot => {
                 let mut st = lock(&holder.state);

@@ -91,10 +91,6 @@ use std::sync::{Arc, Mutex};
 
 #[cfg(desktop)]
 use portable_pty::{native_pty_system, MasterPty, PtySize};
-#[cfg(desktop)]
-use std::io::{Read, Write};
-#[cfg(desktop)]
-use std::sync::Condvar;
 use tauri::{Emitter, Manager, State};
 
 /// What a mobile build answers a request for a terminal on "this machine":
@@ -112,17 +108,18 @@ enum PtyKind {
     // be a multi-second SSH connect, performed with the sessions lock
     // released (see spawn_session).
     Pending,
-    // Local login shell (unchanged behavior). The writer has its own lock so
-    // a write blocked on tty backpressure only stalls its own tab, never the
-    // app-global sessions mutex.
+    // Local login shell. Input is queued to a writer thread of its own
+    // (hut_core::pane_io::OrderedWriter), so a write blocked on tty
+    // backpressure stalls neither its caller (a tokio worker) nor the
+    // app-global sessions mutex, and is refused with an error once stuck.
     #[cfg(desktop)]
     Local {
         master: Box<dyn MasterPty + Send>,
-        writer: Arc<Mutex<Box<dyn Write + Send>>>,
+        input: hut_core::pane_io::OrderedWriter<Vec<u8>>,
         shell_pid: Option<u32>,
         // Seam to the child's supervisor thread, which owns the Child handle:
-        // hangup() posts the escalation request here (see supervise_child).
-        hangup: Arc<HangupControl>,
+        // hangup() posts the escalation request here (hut_core::pty::supervise).
+        hangup: Arc<hut_core::pty::Supervision>,
     },
     // A local pane in a shell holder (holders.rs), attached over its socket
     // rather than a PTY of ours.
@@ -146,142 +143,9 @@ struct PtySession {
     spawn_gen: u64,
 }
 
-/// Grace the foreground group gets to honor SIGHUP before SIGTERM, and then
-/// to honor SIGTERM before SIGKILL (see PtySession::hangup). The supervisor
-/// takes these as parameters so tests can run the whole ladder in under a
-/// second; production always uses these defaults.
-#[cfg(desktop)]
-const HANGUP_HUP_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
-#[cfg(desktop)]
-const HANGUP_TERM_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
-
-/// The seam between a local session and its child's supervisor thread.
-/// `hangup()` records the request (with the foreground pgid captured while
-/// the master fd was still live) and returns immediately; the supervisor —
-/// the sole owner of the Child handle — sees the escalation through off the
-/// caller's thread, so no wait ever runs under the sessions lock.
-#[derive(Default)]
-#[cfg(desktop)]
-struct HangupControl {
-    state: Mutex<HangupState>,
-    cv: Condvar,
-    // Observability for tests: which rungs of the ladder were actually sent.
-    sent_term: std::sync::atomic::AtomicBool,
-    sent_kill: std::sync::atomic::AtomicBool,
-}
-
-#[derive(Default)]
-#[cfg(desktop)]
-struct HangupState {
-    // Set once by hangup(): Some(foreground pgid at hangup time, if any).
-    requested: Option<Option<libc::pid_t>>,
-    // Set by the supervisor once the child is reaped. From that moment its
-    // pid may be reused, so hangup() must never signal the shell group again.
-    reaped: bool,
-}
-
-/// Own `child` for its whole life: reap it (no zombies), and when a hangup is
-/// requested, verify the group actually dies and escalate SIGTERM → SIGKILL
-/// if it doesn't. The thread is bound to THIS child handle only — a respawn
-/// on the same term_id gets its own supervisor, so an escalation can never
-/// outlive its child and signal a slot's replacement.
-///
-/// Signal-safety: the shell's own group is only ever signalled while the
-/// child is unreaped (`try_wait` returned None), so its pid — reserved until
-/// we reap — can't have been reused. The foreground group (a TUI in its own
-/// group) is signalled only while `killpg(pg, 0)` says the group still has
-/// live members, within the few-second ladder window.
-#[cfg(desktop)]
-fn supervise_child(
-    mut child: Box<dyn portable_pty::Child + Send + Sync>,
-    shell_pid: Option<u32>,
-    control: Arc<HangupControl>,
-    hup_grace: std::time::Duration,
-    term_grace: std::time::Duration,
-) {
-    use std::time::{Duration, Instant};
-    std::thread::spawn(move || {
-        let shell_pg = shell_pid.map(|p| p as libc::pid_t);
-        let mut hangup_at: Option<(Instant, Option<libc::pid_t>)> = None;
-        loop {
-            // try_wait is the identity-safe liveness check: it can only ever
-            // answer for OUR child (std caches the status after the reap).
-            let exited = !matches!(child.try_wait(), Ok(None));
-            {
-                let mut st = control.state.lock().unwrap();
-                if exited {
-                    st.reaped = true;
-                }
-                if hangup_at.is_none() {
-                    if let Some(fg) = st.requested {
-                        hangup_at = Some((Instant::now(), fg));
-                    }
-                }
-            }
-            let Some((t0, fg)) = hangup_at else {
-                if exited {
-                    return; // natural exit, nothing to escalate
-                }
-                let st = control.state.lock().unwrap();
-                let _ = control.cv.wait_timeout(st, Duration::from_millis(100));
-                continue;
-            };
-            // "Gone" means the shell is reaped AND the foreground group has no
-            // live members left. When the fg group IS the shell's group, tie
-            // its liveness to the child handle instead of killpg(pg, 0) — the
-            // instant after the reap that pgid is reusable, and a raw probe
-            // there could resurrect the escalation against a stranger.
-            let fg_alive = match fg {
-                Some(pg) if Some(pg) == shell_pg => !exited,
-                Some(pg) => unsafe { libc::killpg(pg, 0) == 0 },
-                None => false,
-            };
-            if exited && !fg_alive {
-                return;
-            }
-            let elapsed = t0.elapsed();
-            if elapsed >= hup_grace
-                && !control.sent_term.swap(true, Ordering::SeqCst)
-            {
-                if !exited {
-                    if let Some(pg) = shell_pg {
-                        unsafe { libc::killpg(pg, libc::SIGTERM) };
-                    }
-                }
-                if fg_alive {
-                    if let Some(pg) = fg.filter(|pg| Some(*pg) != shell_pg) {
-                        unsafe { libc::killpg(pg, libc::SIGTERM) };
-                    }
-                }
-            }
-            if elapsed >= hup_grace + term_grace
-                && !control.sent_kill.swap(true, Ordering::SeqCst)
-            {
-                // Not ChildKiller::kill(): portable-pty's unix impl sends
-                // SIGHUP, the very signal being ignored.
-                if !exited {
-                    if let Some(pg) = shell_pg {
-                        unsafe { libc::killpg(pg, libc::SIGKILL) };
-                    }
-                }
-                if fg_alive {
-                    if let Some(pg) = fg.filter(|pg| Some(*pg) != shell_pg) {
-                        unsafe { libc::killpg(pg, libc::SIGKILL) };
-                    }
-                }
-            }
-            // SIGKILL can't be refused; if the group still reads alive well
-            // past it (unkillable D-state process), stop rather than spin.
-            if control.sent_kill.load(Ordering::SeqCst)
-                && elapsed >= hup_grace + term_grace + Duration::from_secs(2)
-            {
-                return;
-            }
-            let st = control.state.lock().unwrap();
-            let _ = control.cv.wait_timeout(st, Duration::from_millis(50));
-        }
-    });
-}
+// The supervisor that reaps a local shell and escalates its hangup
+// (SIGHUP, then SIGTERM, then SIGKILL) is hut_core::pty::supervise, shared
+// with hut-core's own terminals so the two can't drift.
 
 impl PtySession {
     /// Deliver the hangup that dropping the session's fds alone can't. The
@@ -298,7 +162,7 @@ impl PtySession {
     /// leaked for the app's lifetime. So this also hands the captured
     /// foreground pgid to the child's supervisor thread, which verifies the
     /// group actually dies and escalates SIGTERM after ~3s, SIGKILL after ~2s
-    /// more (see supervise_child). This function itself never waits — it runs
+    /// more (see hut_core::pty::supervise). This function itself never waits — it runs
     /// under the sessions lock. Remote sessions need none of this: dropping
     /// the channel makes the remote sshd hang up the far shell itself.
     #[cfg(mobile)]
@@ -325,22 +189,7 @@ impl PtySession {
         } else {
             master.process_group_leader()
         };
-        if let Some(pg) = fg {
-            unsafe { libc::killpg(pg, libc::SIGHUP) };
-        }
-        let mut st = hangup.state.lock().unwrap();
-        if let Some(pid) = *shell_pid {
-            let pid = pid as libc::pid_t;
-            // Never signal the group of a child that's already been reaped:
-            // its pid may belong to someone else by now.
-            if !st.reaped && fg != Some(pid) {
-                unsafe { libc::killpg(pid, libc::SIGHUP) };
-            }
-        }
-        if st.requested.is_none() {
-            st.requested = Some(fg);
-            hangup.cv.notify_all();
-        }
+        hangup.hangup(fg, *shell_pid);
     }
 }
 
@@ -610,7 +459,7 @@ pub(crate) fn pty_spawn_impl(
                                     web::emit_all(
                                         &out_app,
                                         &out_event,
-                                        serde_json::json!({ "gen": my_gen, "bytes": bytes.to_vec() }),
+                                        hut_core::pane_io::output_payload(my_gen, bytes),
                                     )
                                 },
                                 // The holder's size, for a page another client
@@ -675,49 +524,48 @@ pub(crate) fn pty_spawn_impl(
             let shell_pid = child.process_id();
             drop(pair.slave);
 
-            let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
+            let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
             let writer = Arc::new(Mutex::new(pair.master.take_writer().map_err(|e| e.to_string())?));
+            let input = hut_core::pty::local_input(writer.clone());
 
-            // Reader loop: forward raw PTY bytes to the webview. Sending bytes (not a
-            // lossy String) keeps multi-byte UTF-8 sequences intact across chunk splits.
+            // Forward raw PTY bytes to the webview, batched and base64
+            // (hut_core::pane_io::pump_output). Sending bytes (not a lossy
+            // String) keeps multi-byte UTF-8 sequences intact across chunk
+            // splits; the exit goes after the last of them.
             //
-            // It also holds the writer until the read side ends, i.e. until no
-            // process has the slave open. The writer's last drop types `\n` and
-            // VEOF into the pty (portable-pty's Drop), and a client (a legacy
-            // pane's) that has not yet acted on its SIGHUP would hand those to
-            // the shell it shows as C-j C-d. Held here, the last drop comes
-            // after the client is gone (hut_core::pty does the same).
-            let keep_writer = writer.clone();
+            // The pump also holds the writer until the read side ends, i.e.
+            // until no process has the slave open. The writer's last drop
+            // types `\n` and VEOF into the pty (portable-pty's Drop), and a
+            // client (a legacy pane's) that has not yet acted on its SIGHUP
+            // would hand those to the shell it shows as C-j C-d. Held there,
+            // the last drop comes after the client is gone (hut_core::pty
+            // does the same).
             let app_reader = app.clone();
+            let app_exit = app.clone();
             let out_event = format!("pty://output/{term_id}");
             let exit_event = format!("pty://exit/{term_id}");
-            std::thread::spawn(move || {
-                let mut buf = [0u8; 8192];
-                loop {
-                    match reader.read(&mut buf) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => {
-                            web::emit_all(
-                                &app_reader,
-                                &out_event,
-                                serde_json::json!({ "gen": my_gen, "bytes": buf[..n].to_vec() }),
-                            );
-                        }
-                    }
-                }
-                drop(keep_writer);
-                web::emit_all(&app_reader, &exit_event, serde_json::json!({ "gen": my_gen }));
-            });
+            hut_core::pane_io::pump_output(
+                reader,
+                writer,
+                move |bytes| web::emit_all(&app_reader, &out_event, hut_core::pane_io::output_payload(my_gen, bytes)),
+                move || web::emit_all(&app_exit, &exit_event, serde_json::json!({ "gen": my_gen })),
+            );
 
             // The supervisor owns the child: reaps it (no zombies) and, on
             // hangup, escalates SIGHUP → SIGTERM → SIGKILL until the group is
-            // actually gone (see supervise_child).
-            let hangup = Arc::new(HangupControl::default());
-            supervise_child(child, shell_pid, hangup.clone(), HANGUP_HUP_GRACE, HANGUP_TERM_GRACE);
+            // actually gone (see hut_core::pty::supervise).
+            let hangup = Arc::new(hut_core::pty::Supervision::default());
+            hut_core::pty::supervise(
+                child,
+                shell_pid,
+                hangup.clone(),
+                hut_core::pty::HUP_GRACE,
+                hut_core::pty::TERM_GRACE,
+            );
 
             Ok(PtyKind::Local {
                 master: pair.master,
-                writer,
+                input,
                 shell_pid,
                 hangup,
             })
@@ -1083,7 +931,11 @@ fn shell_cwd(pid: u32) -> Result<Option<String>, String> {
 }
 
 // Each session knows whether it's local or remote, so the caller only names the
-// tab. `(async)` because a write can block on tty/SSH backpressure — a plain
+// tab. A local or holder pane's write only queues (its pane's writer thread
+// does the blocking write, hut_core::pane_io::OrderedWriter) and is refused
+// with an error the page shows once that pane stops taking input. `(async)`
+// because a remote write can still wait on SSH flow control (bounded by
+// ssh.rs REMOTE_WRITE_TIMEOUT, on a block_in_place worker) — a plain
 // `#[tauri::command]` runs on the main thread, and blocking it freezes the
 // window (see ssh.rs).
 #[tauri::command(async)]
@@ -1092,13 +944,11 @@ fn pty_write(state: State<'_, AppState>, term_id: String, data: String) -> Resul
 }
 
 fn write_session(state: &AppState, term_id: &str, data: &[u8]) -> Result<(), String> {
-    // Snapshot the write handle under the map lock, then write with the lock
-    // released: a write parked on tty/channel backpressure (foreground process
-    // not reading stdin, SSH window exhausted) must only stall its own tab,
-    // never the app-global sessions mutex.
+    // A local pane's input is queued under the map lock (a push never
+    // waits); a holder's and a remote's handle is snapshotted and written
+    // with the lock released: a remote write parked on channel backpressure
+    // must only stall its own tab, never the app-global sessions mutex.
     enum Target {
-        #[cfg(desktop)]
-        Local(Arc<Mutex<Box<dyn Write + Send>>>),
         #[cfg(desktop)]
         Holder(Arc<holders::Attachment>),
         Remote(Arc<ssh::RemotePty>),
@@ -1111,7 +961,9 @@ fn write_session(state: &AppState, term_id: &str, data: &[u8]) -> Result<(), Str
                 s.kind.backend(),
                 match &s.kind {
                     #[cfg(desktop)]
-                    PtyKind::Local { writer, .. } => Target::Local(writer.clone()),
+                    PtyKind::Local { input, .. } => {
+                        return s.kind.backend().write(panes::PaneIo::LocalInput(input), data);
+                    }
                     #[cfg(desktop)]
                     PtyKind::Holder(att) => Target::Holder(att.clone()),
                     PtyKind::Remote(remote) => Target::Remote(remote.clone()),
@@ -1122,8 +974,6 @@ fn write_session(state: &AppState, term_id: &str, data: &[u8]) -> Result<(), Str
         }
     };
     match target {
-        #[cfg(desktop)]
-        Target::Local(writer) => backend.write(panes::PaneIo::LocalWriter(&writer), data),
         #[cfg(desktop)]
         Target::Holder(att) => backend.write(panes::PaneIo::Holder(&att), data),
         Target::Remote(remote) => backend.write(panes::PaneIo::Remote(&remote), data),
@@ -3858,7 +3708,7 @@ mod pty_lock_tests {
     // reader drains. Deterministic where a real tty is not — macOS discards
     // canonical-mode input past the queue limit instead of blocking.
     struct StuckWriter;
-    impl Write for StuckWriter {
+    impl std::io::Write for StuckWriter {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
             std::thread::sleep(Duration::from_secs(3));
             Ok(buf.len())
@@ -3868,20 +3718,31 @@ mod pty_lock_tests {
         }
     }
 
+    /// Answers within `d`, run off this thread so a wedge fails the test
+    /// instead of hanging it.
+    fn answers_within<T: Send + 'static>(d: Duration, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        rx.recv_timeout(d).ok()
+    }
+
     #[test]
-    fn a_backpressured_write_does_not_wedge_other_terminals() {
+    fn a_backpressured_write_does_not_wedge_its_caller_or_other_terminals() {
         let state = Arc::new(AppState::default());
         // A real master (resize etc. need one) whose write half is stuck.
         let pty_system = native_pty_system();
         let pair = pty_system
             .openpty(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 })
             .unwrap();
+        let writer: Box<dyn std::io::Write + Send> = Box::new(StuckWriter);
         state.sessions.lock().unwrap().insert(
             "t1".into(),
             PtySession {
                 kind: PtyKind::Local {
                     master: pair.master,
-                    writer: Arc::new(Mutex::new(Box::new(StuckWriter))),
+                    input: hut_core::pty::local_input(Arc::new(Mutex::new(writer))),
                     shell_pid: None,
                     hangup: Arc::default(),
                 },
@@ -3889,21 +3750,29 @@ mod pty_lock_tests {
             },
         );
 
-        // Park a write on the stuck tty…
+        // A write to the stuck tty only queues: its caller (a tokio worker
+        // in pty_write) answers at once…
         let s = state.clone();
-        std::thread::spawn(move || {
-            let _ = write_session(&s, "t1", b"paste");
-        });
-        std::thread::sleep(Duration::from_millis(150));
+        let first = answers_within(Duration::from_millis(500), move || write_session(&s, "t1", b"paste"));
+        assert_eq!(first, Some(Ok(())), "a write parked its caller on the stuck tty");
+        std::thread::sleep(Duration::from_millis(50));
 
-        // …and every other tab's write must still get an answer.
-        let (tx, rx) = mpsc::channel();
+        // …so does input past the queue's cap, refused with a reason the
+        // page shows rather than waited on…
         let s = state.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(write_session(&s, "t2", b"y"));
-        });
+        let big = vec![b'x'; 2 * 1024 * 1024];
+        let refused = answers_within(Duration::from_millis(500), move || write_session(&s, "t1", &big));
+        let err = refused.expect("input past the cap waited on the stuck tty").unwrap_err();
+        assert!(err.contains("still waiting for the program"), "{err}");
+
+        // …a resize of the same pane, and every other tab's write.
+        let s = state.clone();
+        let resized =
+            answers_within(Duration::from_millis(500), move || resize_session(&s, "t1", PtyGrid::new(100, 30, None, None)));
+        assert_eq!(resized, Some(Ok(())));
+        let s = state.clone();
         assert!(
-            rx.recv_timeout(Duration::from_secs(1)).is_ok(),
+            answers_within(Duration::from_secs(1), move || write_session(&s, "t2", b"y")).is_some(),
             "a write blocked on tty backpressure wedged the sessions mutex for every terminal"
         );
     }
@@ -4144,17 +4013,17 @@ mod hangup_escalation_tests {
         let mut reader = pair.master.try_clone_reader().unwrap();
         std::thread::spawn(move || {
             let mut buf = [0u8; 4096];
-            while matches!(reader.read(&mut buf), Ok(n) if n > 0) {}
+            while matches!(std::io::Read::read(&mut reader, &mut buf), Ok(n) if n > 0) {}
         });
-        let hangup = Arc::new(HangupControl::default());
-        supervise_child(child, shell_pid, hangup.clone(), T_HUP, T_TERM);
+        let hangup = Arc::new(hut_core::pty::Supervision::default());
+        hut_core::pty::supervise(child, shell_pid, hangup.clone(), T_HUP, T_TERM);
         let writer = pair.master.take_writer().unwrap();
         let pid = shell_pid.expect("child pid");
         (
             PtySession {
                 kind: PtyKind::Local {
                     master: pair.master,
-                    writer: Arc::new(Mutex::new(writer)),
+                    input: hut_core::pty::local_input(Arc::new(Mutex::new(writer))),
                     shell_pid,
                     hangup,
                 },
@@ -4164,7 +4033,7 @@ mod hangup_escalation_tests {
         )
     }
 
-    fn control_of(sess: &PtySession) -> Arc<HangupControl> {
+    fn control_of(sess: &PtySession) -> Arc<hut_core::pty::Supervision> {
         match &sess.kind {
             PtyKind::Local { hangup, .. } => hangup.clone(),
             _ => unreachable!("escalation tests only build local sessions"),
@@ -4229,7 +4098,7 @@ mod hangup_escalation_tests {
         assert!(gone, "a HUP-ignoring, TERM-responsive child survived tab close");
         assert!(termed, "the child must have been offered SIGTERM before any SIGKILL");
         assert!(
-            !ctl.sent_kill.load(Ordering::SeqCst),
+            !ctl.sent_kill(),
             "a child that honored SIGTERM must never be sent SIGKILL"
         );
     }
@@ -4257,7 +4126,7 @@ mod hangup_escalation_tests {
         let _ = std::fs::remove_file(&m);
         assert!(!termed, "a child that died from SIGHUP must never be sent SIGTERM");
         assert!(
-            !ctl.sent_term.load(Ordering::SeqCst) && !ctl.sent_kill.load(Ordering::SeqCst),
+            !ctl.sent_term() && !ctl.sent_kill(),
             "the ladder must stop once the group is verified gone at step one"
         );
     }

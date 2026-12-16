@@ -2453,6 +2453,7 @@ dependencies = [
 name = "hut-core"
 version = "26.12.14"
 dependencies = [
+ "base64 0.22.1",
  "ignore",
  "libc",
  "notify",

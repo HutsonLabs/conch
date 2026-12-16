@@ -2,10 +2,12 @@
 // and rows every persistent shell shares.
 //
 // `Ptys` is a port of the app's pty_spawn local arm: a plain login shell on
-// a pty, with the app's hangup behavior (see `supervise`), so a terminal
-// ends the same way on either side. The app's own terminals do not run
-// through it, since theirs also carry the Flatpak host-spawn and
-// responsibility-disclaim wrapping this crate has no part in.
+// a pty. The app's own terminals do not run through it, since theirs also
+// carry the Flatpak host-spawn and responsibility-disclaim wrapping this
+// crate has no part in, but both share one supervisor (`supervise`, the
+// hangup ladder), one reader (`pane_io::pump_output`) and one input writer
+// (`local_input`), so a terminal reads, writes and ends the same way on
+// either side.
 //
 // A persistent shell is a shell holder's (`hut-server hold`, hut_server::
 // hold): this module only owns the names a pane goes by (`check_session`,
@@ -13,7 +15,7 @@
 // show for one ([`PaneSession`]).
 //
 // Output and exit are events per terminal, as in the app:
-// `pty://output/<term_id>` { gen, bytes } and `pty://exit/<term_id>` { gen },
+// `pty://output/<term_id>` { gen, b64 } (pane_io::output_payload) and `pty://exit/<term_id>` { gen },
 // where `gen` is the spawn generation `spawn` returned, so a replaced
 // shell's late bytes can be told from its replacement's.
 
@@ -29,7 +31,7 @@ use std::collections::HashMap;
 #[cfg(feature = "pty")]
 use std::io::{Read, Write};
 #[cfg(feature = "pty")]
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 #[cfg(feature = "pty")]
 use std::sync::{Arc, Condvar, Mutex};
 #[cfg(feature = "pty")]
@@ -43,6 +45,9 @@ use crate::EventSink;
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 #[cfg(feature = "pty")]
 use serde_json::json;
+
+#[cfg(feature = "pty")]
+use crate::pane_io::{byte_items, output_payload, pump_output, OrderedWriter, INPUT_CHUNK, INPUT_LIMITS};
 
 /// One persistent shell, as the Shell sessions panel (and `th sessions`)
 /// shows it: a holder's (the app's holders.rs session_row) or, until none
@@ -140,19 +145,24 @@ pub struct SpawnPty {
 /// SIGTERM before SIGKILL: a shell (or a TUI in front of it) that ignores
 /// HUP must not outlive its terminal forever.
 #[cfg(feature = "pty")]
-const HUP_GRACE: Duration = Duration::from_secs(3);
+pub const HUP_GRACE: Duration = Duration::from_secs(3);
 #[cfg(feature = "pty")]
-const TERM_GRACE: Duration = Duration::from_secs(2);
+pub const TERM_GRACE: Duration = Duration::from_secs(2);
 
-/// The seam between a terminal and its child's supervisor thread. `hangup`
-/// records the request (with the foreground group captured while the
-/// master was still live) and returns at once; the supervisor, the sole
-/// owner of the child, sees the escalation through off the caller's thread.
+/// The seam between a terminal and its child's supervisor thread
+/// ([`supervise`]). [`Supervision::hangup`] records the request (with the
+/// foreground group captured while the master was still live) and returns
+/// at once; the supervisor, the sole owner of the child, sees the
+/// escalation through off the caller's thread. The one implementation for
+/// both this crate's [`Ptys`] and the app's local terminals.
 #[cfg(feature = "pty")]
 #[derive(Default)]
-struct Supervision {
+pub struct Supervision {
     state: Mutex<SupervisionState>,
     cv: Condvar,
+    /// Which rungs of the ladder were actually sent (for tests).
+    sent_term: AtomicBool,
+    sent_kill: AtomicBool,
 }
 
 #[cfg(feature = "pty")]
@@ -165,24 +175,70 @@ struct SupervisionState {
     reaped: bool,
 }
 
+#[cfg(feature = "pty")]
+impl Supervision {
+    /// Hang up: SIGHUP the foreground group `fg` (a TUI, if one is running;
+    /// None when it can't be signalled honestly, as under Flatpak) and the
+    /// shell's own group, unless the shell is already reaped, and hand the
+    /// rest of the ladder to the supervisor. Never waits.
+    pub fn hangup(&self, fg: Option<libc::pid_t>, shell_pid: Option<u32>) {
+        if let Some(pg) = fg {
+            unsafe { libc::killpg(pg, libc::SIGHUP) };
+        }
+        let mut st = self.state.lock_unpoisoned();
+        if let Some(pid) = shell_pid.map(|p| p as libc::pid_t) {
+            // Never the group of a reaped child: its pid may be someone
+            // else's by now.
+            if !st.reaped && fg != Some(pid) {
+                unsafe { libc::killpg(pid, libc::SIGHUP) };
+            }
+        }
+        if st.hangup.is_none() {
+            st.hangup = Some(fg);
+            self.cv.notify_all();
+        }
+    }
+
+    /// Whether the ladder reached SIGTERM.
+    pub fn sent_term(&self) -> bool {
+        self.sent_term.load(Ordering::SeqCst)
+    }
+
+    /// Whether the ladder reached SIGKILL.
+    pub fn sent_kill(&self) -> bool {
+        self.sent_kill.load(Ordering::SeqCst)
+    }
+}
+
 /// Own `child` for its whole life: reap it (no zombies), and once a hangup
 /// is requested, see that the shell's group AND the foreground group both
-/// die, escalating SIGTERM then SIGKILL for whatever ignores HUP. The
-/// foreground group matters on its own: a TUI in its own group that ignores
-/// HUP keeps the slave open after its shell has gone, and with it the
-/// reader thread and the master forever.
+/// die, escalating SIGTERM after `hup_grace` then SIGKILL after
+/// `term_grace` more for whatever ignores HUP ([`HUP_GRACE`],
+/// [`TERM_GRACE`] in production; tests run a short ladder). The foreground
+/// group matters on its own: a TUI in its own group that ignores HUP keeps
+/// the slave open after its shell has gone, and with it the reader thread
+/// and the master forever. The thread is bound to THIS child only: a
+/// respawn on the same terminal gets its own, so an escalation can never
+/// outlive its child and signal a slot's replacement.
 ///
 /// Signal safety: the shell's group is only signalled while the child is
 /// unreaped (`try_wait` said so), so its pid can't have been reused. A
 /// foreground group of its own is signalled only while `killpg(pg, 0)` says
 /// it still has members, within the few seconds the ladder lasts.
 #[cfg(feature = "pty")]
-fn supervise(mut child: Box<dyn portable_pty::Child + Send + Sync>, shell_pid: Option<u32>, sup: Arc<Supervision>) {
+pub fn supervise(
+    mut child: Box<dyn portable_pty::Child + Send + Sync>,
+    shell_pid: Option<u32>,
+    sup: Arc<Supervision>,
+    hup_grace: Duration,
+    term_grace: Duration,
+) {
     std::thread::spawn(move || {
         let shell_pg = shell_pid.map(|p| p as libc::pid_t);
         let mut hangup_at: Option<(Instant, Option<libc::pid_t>)> = None;
-        let (mut sent_term, mut sent_kill) = (false, false);
         loop {
+            // try_wait is the identity-safe liveness check: it can only
+            // answer for OUR child (std caches the status after the reap).
             let exited = !matches!(child.try_wait(), Ok(None));
             {
                 let mut st = sup.state.lock_unpoisoned();
@@ -226,17 +282,17 @@ fn supervise(mut child: Box<dyn portable_pty::Child + Send + Sync>, shell_pid: O
                     }
                 }
             };
-            if elapsed >= HUP_GRACE && !sent_term {
-                sent_term = true;
+            if elapsed >= hup_grace && !sup.sent_term.swap(true, Ordering::SeqCst) {
                 signal(libc::SIGTERM);
             }
-            if elapsed >= HUP_GRACE + TERM_GRACE && !sent_kill {
-                sent_kill = true;
+            // Not ChildKiller::kill(): portable-pty's unix impl sends
+            // SIGHUP, the very signal being ignored.
+            if elapsed >= hup_grace + term_grace && !sup.sent_kill.swap(true, Ordering::SeqCst) {
                 signal(libc::SIGKILL);
             }
             // SIGKILL can't be refused; a group that still reads alive well
             // past it (an unkillable D-state process) is left, not spun on.
-            if sent_kill && elapsed >= HUP_GRACE + TERM_GRACE + Duration::from_secs(2) {
+            if sup.sent_kill() && elapsed >= hup_grace + term_grace + Duration::from_secs(2) {
                 return;
             }
             let st = sup.state.lock_unpoisoned();
@@ -250,7 +306,8 @@ fn supervise(mut child: Box<dyn portable_pty::Child + Send + Sync>, shell_pid: O
 struct Term {
     gen: u64,
     master: Box<dyn MasterPty + Send>,
-    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    /// The terminal's input, written in order off the caller's thread.
+    input: OrderedWriter<Vec<u8>>,
     shell_pid: Option<u32>,
     sup: Arc<Supervision>,
 }
@@ -265,22 +322,7 @@ impl Term {
     /// Dropping this Term never writes into the pty: the reader thread
     /// holds the writer until the slave is closed (see `pump`).
     fn hangup(self) {
-        let fg = self.master.process_group_leader();
-        if let Some(pg) = fg {
-            unsafe { libc::killpg(pg, libc::SIGHUP) };
-        }
-        let mut st = self.sup.state.lock_unpoisoned();
-        if let Some(pid) = self.shell_pid.map(|p| p as libc::pid_t) {
-            // Never the group of a reaped child: its pid may be someone
-            // else's by now.
-            if !st.reaped && fg != Some(pid) {
-                unsafe { libc::killpg(pid, libc::SIGHUP) };
-            }
-        }
-        if st.hangup.is_none() {
-            st.hangup = Some(fg);
-            self.sup.cv.notify_all();
-        }
+        self.sup.hangup(self.master.process_group_leader(), self.shell_pid);
     }
 }
 
@@ -351,18 +393,17 @@ impl Ptys {
         // The supervisor owns the child: it reaps it and, on hangup, sees
         // the escalation through (see `supervise`).
         let sup = Arc::new(Supervision::default());
-        supervise(child, shell_pid, sup.clone());
+        supervise(child, shell_pid, sup.clone(), HUP_GRACE, TERM_GRACE);
 
-        self.terms.lock_unpoisoned().insert(
-            req.term_id.clone(),
-            Term { gen, master: pair.master, writer: writer.clone(), shell_pid, sup },
-        );
+        let input = local_input(writer.clone());
+        self.terms.lock_unpoisoned().insert(req.term_id.clone(), Term { gen, master: pair.master, input, shell_pid, sup });
         self.pump(&req.term_id, gen, reader, writer);
         Ok(gen)
     }
 
     /// Forward the pty's raw bytes (never a lossy string: a UTF-8 sequence
-    /// split across reads must arrive whole once joined), then the exit.
+    /// split across reads must arrive whole once joined), batched, then the
+    /// exit (`pane_io::pump_output`).
     ///
     /// The pump also keeps the terminal's writer alive until the read side
     /// ends, which is when no process has the slave open any more. The
@@ -371,41 +412,36 @@ impl Ptys {
     /// yet acted on its SIGHUP would read those as C-j C-d and hand them to
     /// whatever it shows. Held here, the last drop comes after the client
     /// has gone.
-    fn pump(&self, term_id: &str, gen: u64, mut reader: Box<dyn Read + Send>, writer: Arc<Mutex<Box<dyn Write + Send>>>) {
-        let sink = self.sink.clone();
+    fn pump(&self, term_id: &str, gen: u64, reader: Box<dyn Read + Send>, writer: Arc<Mutex<Box<dyn Write + Send>>>) {
+        let (sink, exit_sink) = (self.sink.clone(), self.sink.clone());
         let terms = self.terms.clone();
         let term_id = term_id.to_string();
-        std::thread::spawn(move || {
-            let out_event = format!("pty://output/{term_id}");
-            let mut buf = [0u8; 8192];
-            loop {
-                match reader.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => sink.emit(&out_event, json!({ "gen": gen, "bytes": buf[..n].to_vec() })),
+        let out_event = format!("pty://output/{term_id}");
+        pump_output(
+            reader,
+            writer,
+            move |bytes| sink.emit(&out_event, output_payload(gen, bytes)),
+            move || {
+                // The terminal is over: forget it, unless a respawn already
+                // took its id.
+                {
+                    let mut g = terms.lock_unpoisoned();
+                    if g.get(&term_id).is_some_and(|t| t.gen == gen) {
+                        g.remove(&term_id);
+                    }
                 }
-            }
-            drop(writer);
-            // The terminal is over: forget it, unless a respawn already
-            // took its id.
-            {
-                let mut g = terms.lock_unpoisoned();
-                if g.get(&term_id).is_some_and(|t| t.gen == gen) {
-                    g.remove(&term_id);
-                }
-            }
-            sink.emit(&format!("pty://exit/{term_id}"), json!({ "gen": gen }));
-        });
+                exit_sink.emit(&format!("pty://exit/{term_id}"), json!({ "gen": gen }));
+            },
+        );
     }
 
-    /// Write keystrokes to a terminal. An unknown id is "no pty session".
+    /// Queue keystrokes for a terminal, in order; a write the shell isn't
+    /// reading never blocks the caller (`pane_io::OrderedWriter`). An
+    /// unknown id is "no pty session".
     pub fn write(&self, term_id: &str, data: &[u8]) -> Result<(), CoreError> {
-        // Written with the map unlocked: a write parked on tty backpressure
-        // must stall only its own terminal.
-        let writer = self.terms.lock_unpoisoned().get(term_id).map(|t| t.writer.clone());
-        let writer = writer.ok_or(CoreError::NoSession)?;
-        let mut w = writer.lock_unpoisoned();
-        w.write_all(data).and_then(|_| w.flush())?;
-        Ok(())
+        let g = self.terms.lock_unpoisoned();
+        let t = g.get(term_id).ok_or(CoreError::NoSession)?;
+        t.input.try_push(byte_items(data, INPUT_CHUNK)).map_err(|e| CoreError::Io(e.to_string()))
     }
 
     /// Resize a terminal. An unknown id is "no pty session".
@@ -433,6 +469,18 @@ impl Drop for Ptys {
             t.hangup();
         }
     }
+}
+
+/// A local pty's input: `writer` written in order, chunk by chunk, on a
+/// thread of its own (`pane_io::OrderedWriter`). The app's local terminals
+/// use the same.
+#[cfg(feature = "pty")]
+pub fn local_input(writer: Arc<Mutex<Box<dyn Write + Send>>>) -> OrderedWriter<Vec<u8>> {
+    OrderedWriter::spawn(INPUT_LIMITS, move |chunk: Vec<u8>| {
+        let mut w = writer.lock_unpoisoned();
+        w.write_all(&chunk)?;
+        w.flush()
+    })
 }
 
 #[cfg(feature = "pty")]

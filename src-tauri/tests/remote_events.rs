@@ -469,8 +469,7 @@ fn ssh_a_terminal_opens_while_the_server_is_down() {
     while !seen.contains("hut-42") && Instant::now() < deadline {
         let left = deadline.saturating_duration_since(Instant::now());
         let Some((_, p)) = c.wait_event(left, |n, _| n == event) else { break };
-        let bytes: Vec<u8> =
-            p["bytes"].as_array().map(|a| a.iter().filter_map(|b| b.as_u64().map(|b| b as u8)).collect()).unwrap_or_default();
+        let bytes: Vec<u8> = hut_core::pane_io::output_bytes(&p).unwrap_or_default();
         seen.push_str(&String::from_utf8_lossy(&bytes));
     }
     assert!(seen.contains("hut-42"), "the shell ran the command: {seen:?}");

@@ -247,7 +247,13 @@ impl ChannelIo {
         // threads of its own (remote::term), outside it.
         match block_on(async move { tokio::time::timeout(REMOTE_WRITE_TIMEOUT, fut).await }) {
             Ok(r) => r.map_err(|e| e.to_string()),
-            Err(_) => Err("remote shell is not accepting input (flow control)".into()),
+            // data_bytes sends as the window opens, so part of this input
+            // may have gone: say so (the page shows it) rather than let a
+            // paste arrive cut short in silence.
+            Err(_) => Err(format!(
+                "the remote shell stopped accepting input (flow control); some of the last {} bytes typed or pasted may not have been sent",
+                data.len()
+            )),
         }
     }
 
@@ -983,7 +989,7 @@ impl SshManager {
             conn,
             attach.cmd,
             size,
-            move |bytes| crate::web::emit_all(&out_app, &out_event, serde_json::json!({ "gen": my_gen, "bytes": bytes })),
+            move |bytes| crate::web::emit_all(&out_app, &out_event, hut_core::pane_io::output_payload(my_gen, bytes)),
             move |lost| {
                 if lost {
                     // Announce the dead link now rather than on the next command

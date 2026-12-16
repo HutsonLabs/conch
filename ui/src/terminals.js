@@ -41,6 +41,7 @@ const { ImageAddon } = window.ImageAddon;
 import { invoke, listen, bootId } from "./tauri.js";
 import { parseWindows } from "./shellReconcile.js";
 import { createOutputCursor } from "./replayCursor.js";
+import { fromBase64, makeInputQueue, outputBytes } from "./ptyIo.js";
 import { createSpawnGate } from "./spawnGate.js";
 import { webglTerminals } from "./termRenderer.js";
 import { createCmdSpans } from "./cmdSpans.js";
@@ -1187,7 +1188,7 @@ function makePane(tab, { id, n }) {
   term.parser.registerCsiHandler({ prefix: ">", final: "q" }, (params) => {
     const reply = xtversionReply(params, XTVERSION_NAME);
     if (reply == null) return false;
-    invoke("pty_write", { termId: id, data: reply });
+    inputOf(pane).send(reply);
     return true;
   });
 
@@ -1338,7 +1339,7 @@ function makePane(tab, { id, n }) {
       // Back in the pane: its programs' done and error are seen.
       seenProgramStatus(id);
     }
-    invoke("pty_write", { termId: id, data });
+    inputOf(pane).send(data);
     // Return in a remote shell may be a dev server starting: the Ports watch
     // reads the host's listeners for a while (portsUi.js).
     if (pane.conn && data.includes("\r")) noteEnter(pane.conn);
@@ -1848,7 +1849,7 @@ export async function runCommandInShell(termId, command, { focus = true } = {}) 
   await pasteToPane(pane, command);
   // The newline is separate from the paste: bracketed-paste mode would
   // otherwise swallow it into the pasted text and leave the line unsubmitted.
-  invoke("pty_write", { termId: pane.id, data: "\r" });
+  inputOf(pane).send("\r");
 }
 
 // --- ⌘I: describe it, get the command (termAskUi.js) ---
@@ -2414,10 +2415,33 @@ async function fetchReplay(pane, fromSeq) {
   const r = await invoke("pty_replay", { termId: pane.id, fromSeq });
   if (!r) return null; // no ring: never web-owned, or already reaped
   if (pane.gate.staleReplay(r.gen)) return null; // pre-respawn reply
-  const raw = atob(r.b64);
-  const bytes = new Uint8Array(raw.length);
-  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  const bytes = fromBase64(r.b64);
   return { seq: r.seq, nextSeq: r.nextSeq, truncated: r.truncated, bytes };
+}
+
+/// The pane's input, in order (ptyIo.js): every write to its shell goes
+/// through it, so none can overtake another, and a write the backend
+/// refuses (the program stopped reading its input, a remote paste cut short
+/// by flow control) is shown once rather than dropped in silence.
+function inputOf(pane) {
+  pane.input ??= makeInputQueue((data) => invoke("pty_write", { termId: pane.id, data }), {
+    onError: (err, { first }) => {
+      crumb(`input refused ${pane.id}: ${err}`);
+      if (first) toast(`${pane.title}: input not sent — ${err}`, "err", 8000);
+    },
+  });
+  return pane.input;
+}
+
+/// Type `data` into shell `termId` behind whatever it was already sent (its
+/// input queue); resolves once sent. A shell this page doesn't show gets a
+/// plain write.
+export async function writeToShell(termId, data) {
+  const pane = paneByTermId(termId)?.pane;
+  if (!pane) return invoke("pty_write", { termId, data });
+  const input = inputOf(pane);
+  input.send(data);
+  await input.flushed();
 }
 
 /// Wire a shell's output/exit listeners. Separate from makePane because
@@ -2432,9 +2456,10 @@ async function wire(tab, pane) {
       if (!pane.gate.passesOutput(e.payload.gen)) return;
       // The cursor dedups, trims overlaps, and pulls gaps from the server
       // ring (see replayCursor.js); webview frames (no seq) pass through.
-      pane.cursor.onFrame(e.payload.seq ?? null, new Uint8Array(e.payload.bytes));
+      const bytes = outputBytes(e.payload);
+      pane.cursor.onFrame(e.payload.seq ?? null, bytes);
       // A remote shell's localhost URLs are the Ports watch's first signal.
-      if (pane.conn) noteOutput(pane.id, pane.conn, e.payload.bytes);
+      if (pane.conn) noteOutput(pane.id, pane.conn, bytes);
     }),
     listen(`pty://exit/${pane.id}`, (e) => {
       // Ignore the exit from a shell we deliberately replaced — including one
@@ -2653,7 +2678,8 @@ async function runInFreshPane(pane, command) {
     return false;
   }
   await waitForPrompt(pane);
-  await invoke("pty_write", { termId: pane.id, data: `${command}\r` }).catch(() => {});
+  inputOf(pane).send(`${command}\r`);
+  await inputOf(pane).flushed();
   if (isVisible()) pane.term.focus();
   return true;
 }

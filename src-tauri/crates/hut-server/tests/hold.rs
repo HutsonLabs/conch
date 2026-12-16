@@ -494,3 +494,31 @@ fn hold_gives_the_shell_default_signals_whatever_its_starter_ignored() {
         }
     }
 }
+
+/// A program that stops reading its stdin while input is pending, then
+/// asks the program status query and prints on: the holder still drains
+/// its output (the query's reply queues behind the input, never written
+/// from the reader) and still answers the connection's other requests.
+/// Before, the reply waited on the input lock a blocked write held and the
+/// pane wedged for good.
+#[test]
+fn hold_input_a_program_isnt_reading_never_wedges_its_output() {
+    let s = scratch();
+    let script = "stty raw -echo; sleep 1; printf '\\033]7501;?\\033\\\\'; sleep 0.5; echo after-query; exec sleep 30";
+    let h = hold(&s, opts(&s, "p1", script));
+    let mut c = Client::connect(&h.rec);
+    c.send(Request::Attach { from_seq: 0 });
+    // Far more than a PTY's input queue holds, sent off this thread so a
+    // holder that stopped reading its socket can't hang the test itself.
+    let mut w = c.stream.try_clone().unwrap();
+    std::thread::spawn(move || {
+        for _ in 0..8 {
+            if write_frame(&mut w, &Request::Write { bytes: vec![b'x'; 64 * 1024] }).is_err() {
+                break;
+            }
+        }
+    });
+    c.output_until("after-query");
+    // The connection still answers.
+    assert_eq!(c.info().cols, 80);
+}

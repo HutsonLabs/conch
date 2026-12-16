@@ -48,6 +48,7 @@ pub mod layout;
 pub mod lsp;
 pub mod lsp_install;
 pub mod notch;
+pub mod pane_io;
 pub mod pty;
 pub mod repo;
 pub mod rlimit;

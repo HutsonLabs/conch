@@ -27,6 +27,7 @@ import { terminalTheme } from "./theme.js";
 import { ensureFontLoaded } from "./fontloader.js";
 import { openExternal } from "./links.js";
 import { createSpawnGate } from "./spawnGate.js";
+import { makeInputQueue, outputBytes } from "./ptyIo.js";
 import { webglTerminals } from "./termRenderer.js";
 import { trackOption, optionIsMeta } from "./termKeys.js";
 import { connLabel } from "./hostPaths.js";
@@ -79,7 +80,14 @@ if (webglTerminals()) {
 const gate = createSpawnGate();
 let attached = null; // targetKey of the shell on screen; null: none yet, or it ended
 
-term.onData((data) => invoke("pty_write", { termId: TERM_ID, data }).catch(() => {}));
+// In order, one write in flight (ptyIo.js); a refusal is printed in place,
+// once per run, since this window has no toasts.
+const input = makeInputQueue((data) => invoke("pty_write", { termId: TERM_ID, data }), {
+  onError: (err, { first }) => {
+    if (first) term.write(`\r\n\x1b[2m[input not sent: ${err}]\x1b[0m\r\n`);
+  },
+});
+term.onData((data) => input.send(data));
 term.onResize(({ cols, rows }) =>
   invoke("pty_resize", { termId: TERM_ID, cols, rows }).catch(() => {}),
 );
@@ -87,7 +95,7 @@ new ResizeObserver(() => fit.fit()).observe(host);
 
 listen(`pty://output/${TERM_ID}`, (e) => {
   if (!gate.passesOutput(e.payload.gen)) return;
-  term.write(new Uint8Array(e.payload.bytes));
+  term.write(outputBytes(e.payload));
 });
 // OSC 52: a program's copy (vim, Claude Code) — see
 // terminals.js. This window is always native, so the app path is there.

@@ -29,6 +29,9 @@ sha2 = "0.11.0"
 # Event payloads (fs://, lsp://, pty://) and the LSP wire: the same JSON the
 # app's frontend already reads, so hut-server can relay them verbatim.
 serde_json = "1"
+# A pane's output events carry their bytes base64 (pane_io), not as a JSON
+# number array.
+base64 = "0.22"
 # Tree and open-file watching: FSEvents on macOS, inotify on Linux (the same
 # backend the app used before the move).
 notify = "8"

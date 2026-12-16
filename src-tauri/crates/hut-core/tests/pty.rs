@@ -41,7 +41,7 @@ fn output(rec: &Recorder, term_id: &str, gen: u64) -> String {
         .iter()
         .filter(|p| p["gen"] == gen)
         .flat_map(|p| {
-            p["bytes"].as_array().unwrap().iter().map(|b| b.as_u64().unwrap() as u8).collect::<Vec<_>>()
+            hut_core::pane_io::output_bytes(p).unwrap()
         })
         .collect();
     String::from_utf8_lossy(&bytes).into_owned()
@@ -66,7 +66,7 @@ fn run(p: &Ptys, term_id: &str, cmd: &str) {
 // --- plain shells -------------------------------------------------------------
 
 /// A login shell on the pty. Input goes in, output comes out
-/// as `pty://output/<id>` { gen, bytes }, and a kill ends in
+/// as `pty://output/<id>` { gen, b64 }, and a kill ends in
 /// `pty://exit/<id>` { gen }.
 #[test]
 fn a_plain_shell_runs_and_exits() {
@@ -76,7 +76,7 @@ fn a_plain_shell_runs_and_exits() {
     run(&p, "t1", "echo out-$((6*7))");
     assert!(saw(&rec, "t1", gen, "out-42"), "no output: {:?}", output(&rec, "t1", gen));
     let first = &rec.named("pty://output/t1")[0];
-    assert_eq!(first.as_object().unwrap().len(), 2, "payload is {{ gen, bytes }}: {first}");
+    assert_eq!(first.as_object().unwrap().len(), 2, "payload is {{ gen, b64 }}: {first}");
 
     p.kill("t1");
     assert!(exited(&rec, "t1", gen), "no exit event");
@@ -152,7 +152,7 @@ fn output_is_raw_bytes() {
     run(&p, "t1", "printf '\\342\\234\\223 ok-%s\\n' $((8*8))");
     assert!(saw(&rec, "t1", gen, "✓ ok-64"), "{:?}", output(&rec, "t1", gen));
     let any: Vec<Value> = rec.named("pty://output/t1");
-    assert!(any.iter().all(|p| p["bytes"].is_array()));
+    assert!(any.iter().all(|p| p["b64"].is_string()));
     p.kill("t1");
 }
 
