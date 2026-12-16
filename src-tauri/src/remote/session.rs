@@ -141,7 +141,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use hut_core::sync::LockExt;
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -221,7 +222,7 @@ const GATE_WAIT: Duration = Duration::from_secs(120);
 /// pumper task die with no word, so the chip froze until an app restart.
 /// hut-client takes its own locks the same way.
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
+    m.lock_unpoisoned()
 }
 
 /// Makes the transport a conn's session runs over.
@@ -357,6 +358,7 @@ pub struct Sessions {
 /// it follows: a client's with the client ([`Sessions::release_client`]),
 /// an anchor's with its unwatch, an install's when it is cancelled or ends,
 /// and a release once it has run.
+#[derive(Default)]
 struct Companions {
     /// Each web client's tree watch (`fs_watch`), for its `fs_unwatch` and
     /// a conn-less `fs_watch_files`. Kept past an unwatch: the open files of
@@ -375,18 +377,6 @@ struct Companions {
     /// late unwatch can't undo the new watch. Finished ones are pruned as
     /// new ones start.
     releasing: HashMap<(String, SshConn), JoinHandle<()>>,
-}
-
-impl Default for Companions {
-    fn default() -> Self {
-        Self {
-            trees: HashMap::new(),
-            files: HashMap::new(),
-            anchors: HashMap::new(),
-            installs: HashMap::new(),
-            releasing: HashMap::new(),
-        }
-    }
 }
 
 /// Record `key`'s target: `conn` for a host, nothing for the app.
@@ -2302,12 +2292,17 @@ mod tests {
         }
     }
 
+    /// Emitted events, by name, in order.
+    type Recorded = Arc<Mutex<Vec<(String, Value)>>>;
+    /// The transports a harness made, by conn host.
+    type Made = Arc<Mutex<Vec<(String, Arc<Counting>)>>>;
+
     /// Sessions whose every conn runs `bin` in `home`, the transports they
     /// made (by conn host), and the events they emitted.
     struct Harness {
         sessions: Arc<Sessions>,
-        transports: Arc<Mutex<Vec<(String, Arc<Counting>)>>>,
-        events: Arc<Mutex<Vec<(String, Value)>>>,
+        transports: Made,
+        events: Recorded,
     }
 
     impl Harness {
@@ -2316,8 +2311,8 @@ mod tests {
         }
 
         fn with_bin(home: &Home, bin: PathBuf) -> Self {
-            let transports: Arc<Mutex<Vec<(String, Arc<Counting>)>>> = Arc::default();
-            let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+            let transports: Made = Arc::default();
+            let events: Recorded = Arc::default();
             let isolated = home.isolate(MemTransport::new(bin.clone(), home.path().to_path_buf(), String::new()));
             let made = transports.clone();
             let transport_for: TransportFor = Arc::new(move |conn: &SshConn| {
@@ -2327,12 +2322,12 @@ mod tests {
                     fresh: AtomicUsize::new(0),
                     reconnects: AtomicUsize::new(0),
                 });
-                made.lock().unwrap().push((conn.host.clone(), t.clone()));
+                made.lock_unpoisoned().push((conn.host.clone(), t.clone()));
                 t as Arc<dyn Transport>
             });
             let sink = events.clone();
             let emit: Emit = Arc::new(move |name: &str, payload: Value| {
-                sink.lock().unwrap().push((name.to_string(), payload));
+                sink.lock_unpoisoned().push((name.to_string(), payload));
             });
             Self { sessions: Arc::new(Sessions::new(transport_for, emit)), transports, events }
         }
@@ -2340,12 +2335,12 @@ mod tests {
         /// Proxies started for `host`, fresh ones, over every transport made
         /// for it.
         fn fresh_connects(&self, host: &str) -> usize {
-            let t = self.transports.lock().unwrap();
+            let t = self.transports.lock_unpoisoned();
             t.iter().filter(|(h, _)| h == host).map(|(_, c)| c.fresh.load(Ordering::SeqCst)).sum()
         }
 
         fn events(&self, name: &str) -> Vec<Value> {
-            self.events.lock().unwrap().iter().filter(|(n, _)| n == name).map(|(_, p)| p.clone()).collect()
+            self.events.lock_unpoisoned().iter().filter(|(n, _)| n == name).map(|(_, p)| p.clone()).collect()
         }
     }
 
@@ -2555,7 +2550,7 @@ mod tests {
         let path = home.path().to_string_lossy().into_owned();
         h.sessions.call(&conn("box"), "fs_list", json!({ "path": path })).await.expect("connected");
         let reconnects = || -> usize {
-            let t = h.transports.lock().unwrap();
+            let t = h.transports.lock_unpoisoned();
             t.iter().map(|(_, c)| c.reconnects.load(Ordering::SeqCst)).sum()
         };
         assert_eq!(reconnects(), 0);
@@ -2618,7 +2613,7 @@ mod tests {
         }
         session.pump();
         let timeouts: Vec<Value> =
-            events.lock().unwrap().iter().filter(|(n, _)| n == "remote://timeout").map(|(_, p)| p.clone()).collect();
+            events.lock_unpoisoned().iter().filter(|(n, _)| n == "remote://timeout").map(|(_, p)| p.clone()).collect();
         assert_eq!(timeouts.len(), 3, "{timeouts:?}");
         assert_eq!(
             timeouts[0],
@@ -3794,7 +3789,7 @@ mod tests {
         assert_prefix(&got, "not done:");
         assert!(!home.path().join(".term-hut/prompts/crashed.md").exists(), "the launch ran again");
         assert!(!home.path().join(".term-hut/agents").exists(), "an agent was started");
-        assert!(!named(&events, "remote://restarted").is_empty(), "a fresh daemon: {:?}", events.lock().unwrap());
+        assert!(!named(&events, "remote://restarted").is_empty(), "a fresh daemon: {:?}", events.lock_unpoisoned());
     }
 
     // ---- routing the conn-less companions (Phase 6) -------------------------------
@@ -3878,14 +3873,14 @@ mod tests {
 
     /// Sessions that never connect (no server binary), emitting into the
     /// returned log: for driving a session's event pump by hand.
-    fn recording_sessions() -> (Sessions, Arc<Mutex<Vec<(String, Value)>>>) {
+    fn recording_sessions() -> (Sessions, Recorded) {
         let transport_for: TransportFor = Arc::new(|conn: &SshConn| {
             Arc::new(MemTransport::new(PathBuf::from("/nonexistent/hut-server"), PathBuf::from("/nonexistent"), identifier(conn)))
                 as Arc<dyn Transport>
         });
-        let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+        let events: Recorded = Arc::default();
         let sink = events.clone();
-        let emit: Emit = Arc::new(move |name: &str, payload: Value| sink.lock().unwrap().push((name.to_string(), payload)));
+        let emit: Emit = Arc::new(move |name: &str, payload: Value| sink.lock_unpoisoned().push((name.to_string(), payload)));
         (Sessions::new(transport_for, emit), events)
     }
 
@@ -3894,7 +3889,7 @@ mod tests {
     fn fed_session(sessions: &Sessions, c: &SshConn, capacity: usize) -> (Arc<Session>, broadcast::Sender<ClientEvent>) {
         let session = sessions.session(c);
         let (tx, rx) = broadcast::channel(capacity);
-        *session.events.lock().unwrap() = rx;
+        *session.events.lock_unpoisoned() = rx;
         (session, tx)
     }
 
@@ -3929,7 +3924,7 @@ mod tests {
             tx.send(ClientEvent::ServerEvent { name: name.to_string(), payload: json!({ "conn": { "host": "elsewhere" } }) }).unwrap();
         }
         session.pump();
-        let emitted: Vec<String> = events.lock().unwrap().iter().map(|(n, _)| n.clone()).collect();
+        let emitted: Vec<String> = events.lock_unpoisoned().iter().map(|(n, _)| n.clone()).collect();
         assert_eq!(emitted, allowed, "only the host's own namespaces");
     }
 
@@ -3947,7 +3942,7 @@ mod tests {
         // (The chip is set from the client's state too: the gap may have
         // held a `State`. That one is the next test's.)
         let emitted: Vec<(String, Value)> =
-            events.lock().unwrap().iter().filter(|(n, _)| n != "remote://state").cloned().collect();
+            events.lock_unpoisoned().iter().filter(|(n, _)| n != "remote://state").cloned().collect();
         let names: Vec<&str> = emitted.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, ["remote://refresh", "fs://changed", "fs://changed"], "{emitted:?}");
         assert_eq!(emitted[0].1, json!({ "conn": { "host": "box" } }));
@@ -3964,14 +3959,14 @@ mod tests {
             Arc::new(MemTransport::new(PathBuf::from("/nonexistent/hut-server"), PathBuf::from("/nonexistent"), identifier(conn)))
                 as Arc<dyn Transport>
         });
-        let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+        let events: Recorded = Arc::default();
         let (sink, panicked) = (events.clone(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
         let once = panicked.clone();
         let emit: Emit = Arc::new(move |name: &str, payload: Value| {
             if name == "remote://refresh" && !once.swap(true, Ordering::SeqCst) {
                 panic!("a window callback that panics");
             }
-            sink.lock().unwrap().push((name.to_string(), payload));
+            sink.lock_unpoisoned().push((name.to_string(), payload));
         });
         let sessions = Sessions::new(transport_for, emit);
         let (session, tx) = fed_session(&sessions, &conn("box"), 8);
@@ -3981,7 +3976,7 @@ mod tests {
         assert!(pumped.is_err() && panicked.load(Ordering::SeqCst), "the emit panicked inside the pump");
         let held = session.clone();
         let _ = std::thread::spawn(move || {
-            let _view = held.view.lock().unwrap();
+            let _view = held.view.lock_unpoisoned();
             panic!("a panic holding the view");
         })
         .join();
@@ -3991,7 +3986,7 @@ mod tests {
         tx.send(ClientEvent::EventsLost { count: 1 }).unwrap();
         tx.send(ClientEvent::State(LinkState::Connecting)).unwrap();
         session.pump();
-        let names: Vec<String> = events.lock().unwrap().iter().map(|(n, _)| n.clone()).collect();
+        let names: Vec<String> = events.lock_unpoisoned().iter().map(|(n, _)| n.clone()).collect();
         assert_eq!(names, ["remote://refresh", "remote://state"], "the pump goes on");
         assert_eq!(sessions.state(&conn("box"))["state"], "connecting");
     }
@@ -4033,7 +4028,7 @@ mod tests {
         let (session, tx) = fed_session(&sessions, &conn("box"), 8);
         tx.send(ClientEvent::ServerRestarted { rehydrated: 2 }).unwrap();
         session.pump();
-        let emitted = events.lock().unwrap().clone();
+        let emitted = events.lock_unpoisoned().clone();
         assert!(
             emitted.contains(&("remote://restarted".to_string(), json!({ "conn": { "host": "box" }, "rehydrated": 2 }))),
             "{emitted:?}"
@@ -4097,7 +4092,7 @@ mod tests {
             sessions.route(&tab, "fs_watch", &json!({ "path": "/l", "conn": null }));
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        let kept = sessions.routes.lock().unwrap().releasing.len();
+        let kept = sessions.routes.lock_unpoisoned().releasing.len();
         assert!(kept <= 1, "{kept} releases kept: only the latest may still be listed");
     }
 
@@ -4202,11 +4197,11 @@ mod tests {
     /// client's event sink as through the pump.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_ssh_session_relays_only_its_own_events() {
-        let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+        let events: Recorded = Arc::default();
         let sink = events.clone();
-        let emit: Emit = Arc::new(move |name: &str, payload: Value| sink.lock().unwrap().push((name.to_string(), payload)));
-        let names = |events: &Arc<Mutex<Vec<(String, Value)>>>| -> Vec<String> {
-            events.lock().unwrap().drain(..).map(|(n, _)| n).collect()
+        let emit: Emit = Arc::new(move |name: &str, payload: Value| sink.lock_unpoisoned().push((name.to_string(), payload)));
+        let names = |events: &Recorded| -> Vec<String> {
+            events.lock_unpoisoned().drain(..).map(|(n, _)| n).collect()
         };
         let sent = ["pty://output/t1", "fs://changed", "worktree://changed", "anchors://changed", "remote://state", "lsp://diagnostics"];
 
@@ -4217,7 +4212,7 @@ mod tests {
         assert_eq!(names(&events), ["fs://changed", "worktree://changed", "lsp://diagnostics"]);
 
         ssh("lsp://apply-edit", json!({ "changes": {} }));
-        let edits = events.lock().unwrap().clone();
+        let edits = events.lock_unpoisoned().clone();
         assert_eq!(edits[0].1["conn"], json!({ "host": "box" }));
     }
 
@@ -4227,15 +4222,15 @@ mod tests {
     /// workspace is in front.
     #[test]
     fn a_hosts_layout_change_reaches_the_window_naming_its_host() {
-        let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+        let events: Recorded = Arc::default();
         let sink = events.clone();
-        let emit: Emit = Arc::new(move |name: &str, payload: Value| sink.lock().unwrap().push((name.to_string(), payload)));
+        let emit: Emit = Arc::new(move |name: &str, payload: Value| sink.lock_unpoisoned().push((name.to_string(), payload)));
         let ssh = relay(&conn("box"), emit);
         let changed = json!({ "project": "/srv/p", "rev": 3, "ops": [{ "rev": 3, "op": "close", "leaf": "hut_ab12_sh_x1y2z3", "panel": "p1" }] });
         ssh("layout.changed", changed.clone());
         let mut want = changed;
         want["conn"] = json!({ "host": "box" });
-        assert_eq!(*events.lock().unwrap(), [("layout://changed".to_string(), want)]);
+        assert_eq!(*events.lock_unpoisoned(), [("layout://changed".to_string(), want)]);
     }
 
     /// The window's `layout.*` requests ride the session to a real
@@ -4302,13 +4297,13 @@ mod tests {
     /// status chip sees it come up.
     #[test]
     fn a_relayed_lsp_status_names_its_host_in_the_key() {
-        let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+        let events: Recorded = Arc::default();
         let sink = events.clone();
-        let emit: Emit = Arc::new(move |name: &str, payload: Value| sink.lock().unwrap().push((name.to_string(), payload)));
+        let emit: Emit = Arc::new(move |name: &str, payload: Value| sink.lock_unpoisoned().push((name.to_string(), payload)));
         let c = SshConn { host: "box".into(), user: Some("me".into()), port: Some(2299) };
         let ssh = relay(&c, emit);
         ssh("lsp://status", json!({ "key": "bun x yaml-language-server --stdio@/home/me/proj", "state": "ready" }));
-        let got = events.lock().unwrap()[0].1.clone();
+        let got = events.lock_unpoisoned()[0].1.clone();
         assert_eq!(got, json!({ "key": "bun x yaml-language-server --stdio@me@box:2299:/home/me/proj", "state": "ready" }));
         let c = conn("box");
         let cmd = vec!["rust-analyzer".to_string()];
@@ -4333,10 +4328,10 @@ mod tests {
         assert!(
             eventually(|| saw_change(&h.events("fs://changed"), &root, &root.join("sub"))).await,
             "no fs://changed: {:?}",
-            h.events.lock().unwrap()
+            h.events.lock_unpoisoned()
         );
         assert!(touched.elapsed() < Duration::from_secs(1), "{:?} after the touch", touched.elapsed());
-        let event = h.events("fs://changed").into_iter().find(|p| saw_change(&[p.clone()], &root, &root.join("sub"))).unwrap();
+        let event = h.events("fs://changed").into_iter().find(|p| saw_change(std::slice::from_ref(p), &root, &root.join("sub"))).unwrap();
         let keys: Vec<&String> = event.as_object().unwrap().keys().collect();
         assert_eq!(keys, ["dirs", "root"], "hut-core's payload, nothing added: {event}");
     }
@@ -4372,7 +4367,7 @@ mod tests {
         assert_eq!(h.sessions.route("gui", "fs_watch", &json!({ "path": "/l", "conn": null })), None);
         assert!(eventually(|| client.intents().is_empty()).await, "intents left on the old host: {:?}", client.intents());
         tokio::time::sleep(Duration::from_millis(500)).await;
-        h.events.lock().unwrap().clear();
+        h.events.lock_unpoisoned().clear();
         std::fs::write(root.join("sub/after.txt"), "x").unwrap();
         std::fs::write(&file, "changed").unwrap();
         tokio::time::sleep(Duration::from_millis(1500)).await;
@@ -4420,7 +4415,7 @@ mod tests {
         assert_eq!(h.sessions.route("gui", "fs_unwatch", &json!({})), Some(c.clone()), "the GUI's watch stays");
 
         tokio::time::sleep(Duration::from_millis(500)).await;
-        h.events.lock().unwrap().clear();
+        h.events.lock_unpoisoned().clear();
         std::fs::write(root.join("sub/after.txt"), "x").unwrap();
         std::fs::write(&file, "changed").unwrap();
         std::fs::write(repo.join("README"), "changed\n").unwrap();
@@ -4455,7 +4450,7 @@ mod tests {
         assert!(
             eventually(|| h.events("lsp://diagnostics").contains(&want)).await,
             "no lsp://diagnostics {want}: {:?}",
-            h.events.lock().unwrap()
+            h.events.lock_unpoisoned()
         );
 
         h.sessions.call_as("gui", &c, "git_status_watch", json!({ "root": repo.to_string_lossy() })).await.expect("git_status_watch");
@@ -4464,7 +4459,7 @@ mod tests {
         assert!(
             eventually(|| h.events("git://status").iter().any(|p| p["root"] == repo.to_string_lossy().as_ref() && p.get("snapshot").is_some())).await,
             "no git://status for the repo: {:?}",
-            h.events.lock().unwrap()
+            h.events.lock_unpoisoned()
         );
     }
 
@@ -4559,7 +4554,7 @@ mod tests {
         h.sessions.call_as("gui", &c, "lsp_hover", hover(&repo, &path, latest, &cmd)).await.expect("hover v2");
         assert!(eventually(|| stub_count(&log, "initialize") == 1).await);
         let before = daemon_pid(&home);
-        h.events.lock().unwrap().clear();
+        h.events.lock_unpoisoned().clear();
 
         kill_daemon(&home);
         let want = json!({ "conn": { "host": "box" }, "rehydrated": 3 });
@@ -4615,7 +4610,7 @@ mod tests {
         let docs: Vec<Value> =
             client.intents().into_iter().filter(|i| i.kind == LSP_DOCUMENT).map(|i| i.payload["path"].clone()).collect();
         assert_eq!(docs, [json!(open.to_string_lossy())], "only the open document is held");
-        h.events.lock().unwrap().clear();
+        h.events.lock_unpoisoned().clear();
 
         kill_daemon(&home);
         let want = json!({ "conn": { "host": "box" }, "rehydrated": 1 });
@@ -4672,7 +4667,7 @@ mod tests {
         home: &Home,
         c: &SshConn,
         env: &[(&str, &str)],
-    ) -> (Arc<Sessions>, Arc<Switch>, Arc<Mutex<Vec<(String, Value)>>>) {
+    ) -> (Arc<Sessions>, Arc<Switch>, Recorded) {
         let mut switch = Switch::new(home, c);
         {
             let s = Arc::get_mut(&mut switch).unwrap();
@@ -4682,9 +4677,9 @@ mod tests {
         }
         let t = switch.clone();
         let transport_for: TransportFor = Arc::new(move |_: &SshConn| t.clone() as Arc<dyn Transport>);
-        let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+        let events: Recorded = Arc::default();
         let sink = events.clone();
-        let emit: Emit = Arc::new(move |name: &str, payload: Value| sink.lock().unwrap().push((name.to_string(), payload)));
+        let emit: Emit = Arc::new(move |name: &str, payload: Value| sink.lock_unpoisoned().push((name.to_string(), payload)));
         let timing = Timing {
             heartbeat_interval: Duration::from_millis(500),
             heartbeat_timeout: Duration::from_millis(500),
@@ -4696,7 +4691,7 @@ mod tests {
     }
 
     fn named(events: &Mutex<Vec<(String, Value)>>, name: &str) -> Vec<Value> {
-        events.lock().unwrap().iter().filter(|(n, _)| n == name).map(|(_, p)| p.clone()).collect()
+        events.lock_unpoisoned().iter().filter(|(n, _)| n == name).map(|(_, p)| p.clone()).collect()
     }
 
     /// T6.2 through the session: a dropped link resumes the same daemon, and
@@ -4735,7 +4730,7 @@ mod tests {
         assert_eq!(h["contents"]["value"], "`needle`", "{h}");
         assert_eq!(stub_count(&log, "initialize"), 1, "the language server stayed warm");
         assert_eq!(stub_count(&log, "textDocument/didOpen"), opened, "nothing was opened again");
-        assert!(named(&events, "remote://restarted").is_empty(), "{:?}", events.lock().unwrap());
+        assert!(named(&events, "remote://restarted").is_empty(), "{:?}", events.lock_unpoisoned());
 
         tokio::time::sleep(Duration::from_millis(300)).await;
         std::fs::create_dir_all(root.join("later")).unwrap();
@@ -4779,7 +4774,7 @@ mod tests {
         assert!(watched.is_ok(), "fs_watch: {watched:?}");
         let unwatched = tokio::time::timeout(Duration::from_secs(20), unwatch).await.expect("git_status_unwatch answered").unwrap();
         assert!(unwatched.is_ok(), "git_status_unwatch: {unwatched:?}");
-        assert!(eventually(|| !named(&events, "remote://restarted").is_empty()).await, "{:?}", events.lock().unwrap());
+        assert!(eventually(|| !named(&events, "remote://restarted").is_empty()).await, "{:?}", events.lock_unpoisoned());
         assert_ne!(daemon_pid(&home), before, "a fresh daemon");
         let keys: Vec<String> = client.intents().into_iter().map(|i| i.key).collect();
         assert_eq!(keys, ["fs_watch:gui"], "the registry is what was last asked");
@@ -4791,7 +4786,7 @@ mod tests {
             eventually(|| saw_new_dir(&named(&events, "fs://changed"), &repo, &repo.join("after"))).await,
             "the watch asked for during the crash is live on the fresh daemon"
         );
-        events.lock().unwrap().clear();
+        events.lock_unpoisoned().clear();
         std::fs::write(repo.join("README"), "changed\n").unwrap();
         sessions.call_as("gui", &c, "git_status_poke", json!({ "root": repo_s })).await.expect("git_status_poke");
         tokio::time::sleep(Duration::from_millis(1500)).await;
@@ -4831,7 +4826,7 @@ mod tests {
         assert!(
             eventually(|| named(&events, "remote://refresh").contains(&want)).await,
             "no remote://refresh: {:?}",
-            events.lock().unwrap()
+            events.lock_unpoisoned()
         );
         assert!(eventually(|| sessions.state(&c)["state"] == "connected").await);
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -4851,6 +4846,6 @@ mod tests {
         assert!(eventually(|| named(&events, "remote://state").iter().any(|s| s["state"] == "reconnecting")).await);
         assert!(eventually(|| sessions.state(&c)["state"] == "connected").await);
         tokio::time::sleep(Duration::from_millis(500)).await;
-        assert!(named(&events, "remote://refresh").is_empty(), "{:?}", events.lock().unwrap());
+        assert!(named(&events, "remote://refresh").is_empty(), "{:?}", events.lock_unpoisoned());
     }
 }

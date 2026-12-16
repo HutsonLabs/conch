@@ -293,8 +293,11 @@ fn diagnostics_published_while_detached_are_replayed() {
 // Every lsp command is served
 // ---------------------------------------------------------------------------
 
+/// A check of one command's result.
+type Check = Box<dyn Fn(&Value)>;
+
 /// A case per `lsp` command: its args, and a check of its result.
-fn lsp_case(fx: &Fx, cmd: &str) -> Option<(Value, Box<dyn Fn(&Value)>)> {
+fn lsp_case(fx: &Fx, cmd: &str) -> Option<(Value, Check)> {
     let path = fx.path("src/main.rs");
     let doc = fx.doc(&path, TEXT, 1, 9);
     let with = |extra: Value| {
@@ -302,7 +305,7 @@ fn lsp_case(fx: &Fx, cmd: &str) -> Option<(Value, Box<dyn Fn(&Value)>)> {
         v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         v
     };
-    let any: Box<dyn Fn(&Value)> = Box::new(|_| {});
+    let any: Check = Box::new(|_| {});
     let (root, lsp_cmd) = (fx.root.clone(), fx.cmd.clone());
     Some(match cmd {
         "lsp_start" | "lsp_restart" => {

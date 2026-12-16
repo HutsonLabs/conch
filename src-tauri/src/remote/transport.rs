@@ -31,6 +31,7 @@
 //   install waits for that one to finish rather than unpack into the same
 //   host directory alongside it (#12).
 
+use hut_core::sync::LockExt;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -103,9 +104,9 @@ impl SshTransport {
     /// blocking worker.
     async fn binary(&self, status: &StatusSink) -> Result<String, RemoteError> {
         if self.settings.take_reinstall(&self.conn) {
-            self.binary.lock().unwrap().take();
+            self.binary.lock_unpoisoned().take();
         }
-        if let Some(binary) = self.binary.lock().unwrap().clone() {
+        if let Some(binary) = self.binary.lock_unpoisoned().clone() {
             return Ok(binary);
         }
         let opts = self.settings.options(&self.conn);
@@ -119,7 +120,7 @@ impl SshTransport {
             RemoteError::new(Stage::Install, Kind::Bug, Remedy::CopyDiagnostics)
                 .with_detail(format!("the install task failed: {e}"))
         })??;
-        *self.binary.lock().unwrap() = Some(installed.binary.clone());
+        *self.binary.lock_unpoisoned() = Some(installed.binary.clone());
         Ok(installed.binary)
     }
 }
@@ -216,7 +217,7 @@ struct Forget {
 impl Forget {
     fn on_exit(self, exit: Option<i32>) {
         if exit.is_some_and(|code| EXEC_FAILED.contains(&code)) {
-            let mut cache = self.cache.lock().unwrap();
+            let mut cache = self.cache.lock_unpoisoned();
             if cache.as_deref() == Some(self.binary.as_str()) {
                 *cache = None;
             }

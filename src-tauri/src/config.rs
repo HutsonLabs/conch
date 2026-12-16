@@ -22,6 +22,7 @@
 // `th web` the file is the server user's; the phone and the iPad have none
 // (the UI never asks there).
 
+use hut_core::sync::LockExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -241,11 +242,6 @@ fn format_line(key: &str, value: &Value) -> String {
     format!("{} = {}", format_key(key), format_value(key, value))
 }
 
-/// A whole file from scratch: one line per entry, in order.
-pub fn serialize(entries: &[(String, Value)]) -> String {
-    entries.iter().map(|(k, v)| format_line(k, v) + "\n").collect()
-}
-
 /// Rewrite `text` with `sets` and, when given, a new set of `keybind` lines.
 ///
 /// A key in `sets` keeps its place: its first line takes the new value and
@@ -399,7 +395,7 @@ pub fn watch(app: &AppHandle) {
         return;
     }
     let state = app.state::<ConfigState>();
-    *state.last.lock().unwrap() = std::fs::read_to_string(&path).ok();
+    *state.last.lock_unpoisoned() = std::fs::read_to_string(&path).ok();
     let handle = app.clone();
     let file = path.clone();
     let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
@@ -410,7 +406,7 @@ pub fn watch(app: &AppHandle) {
         let text = std::fs::read_to_string(&file).ok();
         let state = handle.state::<ConfigState>();
         {
-            let mut last = state.last.lock().unwrap();
+            let mut last = state.last.lock_unpoisoned();
             if *last == text {
                 return;
             }
@@ -421,7 +417,7 @@ pub fn watch(app: &AppHandle) {
     match watcher {
         Ok(mut w) => {
             if w.watch(&dir, notify::RecursiveMode::NonRecursive).is_ok() {
-                *state.watcher.lock().unwrap() = Some(w);
+                *state.watcher.lock_unpoisoned() = Some(w);
             }
         }
         Err(e) => eprintln!("config: watcher failed: {e}"),
@@ -431,6 +427,11 @@ pub fn watch(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A whole file from scratch: one line per entry, in order.
+    fn serialize(entries: &[(String, Value)]) -> String {
+        entries.iter().map(|(k, v)| format_line(k, v) + "\n").collect()
+    }
 
     fn entries(p: &Parsed) -> Vec<(&str, Value)> {
         p.entries.iter().map(|e| (e.key.as_str(), e.value.clone())).collect()

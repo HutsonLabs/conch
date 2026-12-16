@@ -15,6 +15,7 @@
 //! - "Link drop / sleep / Wi-Fi change"      → `background_retry_*` (heartbeat.rs has Zed's half)
 //! - "Host outside the supported targets"    → `install_chain` row `unsupported_host`
 //!   (install_plan.rs has the probe half)
+//!
 //! Not pure logic, so covered elsewhere: "Socket path too long / NFS" and
 //! "Stale pid file / orphan sockets" (hut-server lifecycle, T2.x/T2.10).
 //!
@@ -503,14 +504,14 @@ fn install_chain_always_terminates() {
             while !matches!(a, InstallAction::GiveUp(_) | InstallAction::Done) {
                 steps += 1;
                 assert!(steps < 50, "plan {plan:?} never gave up; stuck at {a:?}");
-                let failing = match (&a, bad(0)) {
-                    (InstallAction::Verify, StepOutcome::VerifyMismatch { .. } | StepOutcome::ExecDenied(_)) => true,
-                    (
-                        InstallAction::RemoteDownload { .. } | InstallAction::LocalDownload | InstallAction::Upload { .. },
-                        StepOutcome::Failed(_) | StepOutcome::DiskFull { .. },
-                    ) => true,
-                    _ => false,
-                };
+                let failing = matches!(
+                    (&a, bad(0)),
+                    (InstallAction::Verify, StepOutcome::VerifyMismatch { .. } | StepOutcome::ExecDenied(_))
+                        | (
+                            InstallAction::RemoteDownload { .. } | InstallAction::LocalDownload | InstallAction::Upload { .. },
+                            StepOutcome::Failed(_) | StepOutcome::DiskFull { .. },
+                        )
+                );
                 a = r.on(if failing { bad(steps) } else { StepOutcome::Ok });
             }
         }

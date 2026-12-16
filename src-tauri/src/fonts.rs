@@ -330,9 +330,9 @@ fn read_name_table(bytes: &[u8], base: usize) -> Option<Names> {
 }
 
 fn decode_utf16be(raw: &[u8]) -> Option<String> {
-    if raw.len() % 2 != 0 {
+    if !raw.len().is_multiple_of(2) {
         return None;
     }
-    let units: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+    let units: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|&c| u16::from_be_bytes(c)).collect();
     String::from_utf16(&units).ok()
 }

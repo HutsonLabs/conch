@@ -5,6 +5,7 @@
 // tools. Tool calls are forwarded to the webview, which answers with
 // `ide_tool_result` (it owns the xterm buffer/selection).
 
+use hut_core::sync::LockExt;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -93,7 +94,7 @@ async fn call_frontend(app: &AppHandle, name: &str, args: Value) -> Value {
     match tokio::time::timeout(Duration::from_secs(10), rx).await {
         Ok(Ok(v)) => v,
         _ => {
-            app.state::<IdePending>().0.lock().unwrap().remove(&req_id);
+            app.state::<IdePending>().0.lock_unpoisoned().remove(&req_id);
             json!({"error": "term.hut UI did not respond"})
         }
     }
@@ -185,6 +186,8 @@ pub fn start(app: AppHandle) -> std::io::Result<IdeServer> {
                 let app = app.clone();
                 let expected = expected_token.clone();
                 tokio::spawn(async move {
+                    // tungstenite's accept callback fixes the Err type (ErrorResponse).
+                    #[allow(clippy::result_large_err)]
                     let check_auth = |req: &Request, resp: Response| {
                         let ok = req
                             .headers()
@@ -225,7 +228,7 @@ pub fn start(app: AppHandle) -> std::io::Result<IdeServer> {
 /// The webview answers a forwarded tool call.
 #[tauri::command]
 pub fn ide_tool_result(pending: State<'_, IdePending>, id: String, result: Value) -> Result<(), String> {
-    if let Some(tx) = pending.0.lock().unwrap().remove(&id) {
+    if let Some(tx) = pending.0.lock_unpoisoned().remove(&id) {
         let _ = tx.send(result);
     }
     Ok(())

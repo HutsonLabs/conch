@@ -414,14 +414,14 @@ mod tests {
         pump_output(
             reader,
             Hold(held.clone()),
-            move |b| g.lock().unwrap().extend_from_slice(b),
+            move |b| g.lock_unpoisoned().extend_from_slice(b),
             move || {
                 // Done comes after the last output, and after the hold went.
                 tx.send((h.load(Ordering::SeqCst), g_len(&got))).unwrap();
             },
         );
         fn g_len(g: &Arc<Mutex<Vec<u8>>>) -> Vec<u8> {
-            g.lock().unwrap().clone()
+            g.lock_unpoisoned().clone()
         }
         let (still_held, out) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(out, b"one two");
@@ -471,18 +471,18 @@ mod tests {
         let (g, w) = (gate.clone(), wrote.clone());
         let sink = move |b: Vec<u8>| {
             let (m, cv) = &*g;
-            let mut open = m.lock().unwrap();
+            let mut open = m.lock_unpoisoned();
             while !*open {
                 open = cv.wait(open).unwrap();
             }
-            w.lock().unwrap().extend_from_slice(&b);
+            w.lock_unpoisoned().extend_from_slice(&b);
             Ok(())
         };
         (gate, wrote, sink)
     }
 
     fn open(gate: &Gate) {
-        *gate.0.lock().unwrap() = true;
+        *gate.0.lock_unpoisoned() = true;
         gate.1.notify_all();
     }
 
@@ -503,10 +503,10 @@ mod tests {
         // Let go: everything taken is written, in order.
         open(&gate);
         assert!(w.wait_idle(Duration::from_secs(5)));
-        assert_eq!(&*wrote.lock().unwrap(), b"paste-that-sticks");
+        assert_eq!(&*wrote.lock_unpoisoned(), b"paste-that-sticks");
         assert_eq!(w.try_push(byte_items(b"!", 4)), Ok(()));
         assert!(w.wait_idle(Duration::from_secs(5)));
-        assert_eq!(&*wrote.lock().unwrap(), b"paste-that-sticks!");
+        assert_eq!(&*wrote.lock_unpoisoned(), b"paste-that-sticks!");
     }
 
     #[test]
@@ -521,11 +521,11 @@ mod tests {
         let (g, l) = (gate.clone(), log.clone());
         let w = OrderedWriter::spawn(INPUT_LIMITS, move |op: Op| {
             let (m, cv) = &*g;
-            let mut open = m.lock().unwrap();
+            let mut open = m.lock_unpoisoned();
             while !*open {
                 open = cv.wait(open).unwrap();
             }
-            l.lock().unwrap().push(op);
+            l.lock_unpoisoned().push(op);
             Ok(())
         });
         let is_size = |o: &Op| matches!(o, Op::Size(_));
@@ -538,7 +538,7 @@ mod tests {
         assert!(w.push_control(Op::Size(30), is_size));
         open(&gate);
         assert!(w.wait_idle(Duration::from_secs(5)));
-        assert_eq!(*log.lock().unwrap(), vec![Op::Bytes("a"), Op::Size(20), Op::Bytes("b"), Op::Size(30)]);
+        assert_eq!(*log.lock_unpoisoned(), vec![Op::Bytes("a"), Op::Size(20), Op::Bytes("b"), Op::Size(30)]);
     }
 
     #[test]
@@ -564,6 +564,6 @@ mod tests {
         open(&gate);
         assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(true));
         assert!(w.wait_idle(Duration::from_secs(5)));
-        assert_eq!(&*wrote.lock().unwrap(), b"abcdef");
+        assert_eq!(&*wrote.lock_unpoisoned(), b"abcdef");
     }
 }

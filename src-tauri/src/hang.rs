@@ -27,6 +27,7 @@
 // the timers of a window you aren't looking at, and a slow heartbeat there is
 // not a freeze.
 
+use hut_core::sync::LockExt;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
@@ -55,7 +56,7 @@ struct Beat {
 #[tauri::command(async)]
 pub fn ui_heartbeat(pulse: tauri::State<'_, Pulse>, webview: tauri::Webview, focused: bool, crumbs: Vec<String>) {
     let beat = Beat { at: Instant::now(), focused, crumbs };
-    pulse.0.lock().unwrap().insert(webview.label().to_string(), beat);
+    pulse.0.lock_unpoisoned().insert(webview.label().to_string(), beat);
 }
 
 /// What one look found.
@@ -124,12 +125,12 @@ pub fn start(app: tauri::AppHandle) {
         loop {
             std::thread::sleep(TICK);
             let mark = ran.clone();
-            let _ = app.run_on_main_thread(move || *mark.lock().unwrap() = Instant::now());
-            let main_idle = ran.lock().unwrap().elapsed();
+            let _ = app.run_on_main_thread(move || *mark.lock_unpoisoned() = Instant::now());
+            let main_idle = ran.lock_unpoisoned().elapsed();
             let (pages, crumbs) = {
                 use tauri::Manager;
                 let beats = app.state::<Pulse>();
-                let beats = beats.0.lock().unwrap();
+                let beats = beats.0.lock_unpoisoned();
                 let pages: Vec<_> = beats.iter().map(|(l, b)| (l.clone(), b.at.elapsed(), b.focused)).collect();
                 let crumbs: Vec<_> = beats.iter().map(|(l, b)| (l.clone(), b.crumbs.clone())).collect();
                 (pages, crumbs)

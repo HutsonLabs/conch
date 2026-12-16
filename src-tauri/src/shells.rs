@@ -193,6 +193,8 @@ pub fn utf8_locale() -> Option<String> {
     Some(CHOSEN.get_or_init(pick_utf8_locale).clone())
 }
 
+// Off macOS the AppleLocale push is cfg'd out, leaving new-then-push.
+#[cfg_attr(not(target_os = "macos"), allow(clippy::vec_init_then_push))]
 fn pick_utf8_locale() -> String {
     let installed: Vec<String> = Command::new("locale")
         .arg("-a")

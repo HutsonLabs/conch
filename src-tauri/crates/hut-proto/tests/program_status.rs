@@ -70,9 +70,9 @@ fn limits_discard_the_whole_report() {
     assert_eq!(parse_report(&format!("state=done:title={}", b64(&"t".repeat(193)))), None);
     assert_eq!(parse_report(&format!("state=done:{}=1", "k".repeat(17))), None);
     assert_eq!(parse_report(&format!("state=done:id={}", "a".repeat(33))), None);
-    let deep = vec!["a"; 9].join("/");
+    let deep = ["a"; 9].join("/");
     assert_eq!(parse_report(&format!("state=done:id={deep}")), None);
-    assert!(parse_report(&format!("state=done:id={}", vec!["a"; 8].join("/"))).is_some());
+    assert!(parse_report(&format!("state=done:id={}", ["a"; 8].join("/"))).is_some());
 }
 
 #[test]

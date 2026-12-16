@@ -17,6 +17,8 @@ struct Cli {
     cmd: Cmd,
 }
 
+// Parsed once per process: a boxed variant would buy nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 enum Cmd {
     /// Serve the term.hut UI over HTTP + WebSocket to browsers.
@@ -176,6 +178,8 @@ struct WebCmd {
     opts: WebOpts,
 }
 
+// Parsed once per process: a boxed variant would buy nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 enum WebAction {
     /// Where the server is reachable: interface IPs, port, token, clients.
@@ -255,6 +259,8 @@ pub struct WebOpts {
 
 /// What main() should do after CLI handling. Side-effect subcommands
 /// (status/stop/…) never return — they exit from inside parse().
+// Made once per process: a boxed variant would buy nothing.
+#[allow(clippy::large_enum_variant)]
 pub enum Launch {
     Gui,
     Serve(WebOpts),
@@ -897,7 +903,7 @@ pub(crate) fn random_hex() -> Result<String, String> {
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
-fn mint_token(path: &PathBuf) -> Result<String, String> {
+fn mint_token(path: &Path) -> Result<String, String> {
     let tok = random_hex()?;
     write_private(path, tok.as_bytes()).map_err(|e| e.to_string())?;
     Ok(tok)
@@ -1706,6 +1712,8 @@ fn redirect_logs(path: &str) {
 ///   ~/.local/bin — the host's /usr isn't visible from in here, and home is.
 enum CliPlan {
     Link { path: PathBuf, exe: PathBuf },
+    // Only the Linux Flatpak builds one (cli_plan's cfg(target_os = "linux") arm).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Script { path: PathBuf, body: String },
 }
 

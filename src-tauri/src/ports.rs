@@ -29,6 +29,7 @@
 // Only loopback is ever bound here. A forward is the remote's localhost made
 // reachable from *this* machine's localhost, never from the network.
 
+use hut_core::sync::LockExt;
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener as StdListener};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -87,7 +88,7 @@ pub struct PortForwards {
 
 impl PortForwards {
     fn list(&self) -> Vec<Forward> {
-        let mut out: Vec<Forward> = self.live.lock().unwrap().values().map(|l| l.info.clone()).collect();
+        let mut out: Vec<Forward> = self.live.lock_unpoisoned().values().map(|l| l.info.clone()).collect();
         out.sort_by_key(|f| f.id);
         out
     }
@@ -108,7 +109,7 @@ impl PortForwards {
         local_port: Option<u16>,
         start: impl FnOnce(StdListener, &Forward) -> tauri::async_runtime::JoinHandle<()>,
     ) -> Result<(Forward, bool), String> {
-        let mut live = self.live.lock().unwrap();
+        let mut live = self.live.lock_unpoisoned();
         let key = conn.key();
         if let Some(l) = live.values().find(|l| l.info.conn.key() == key && l.info.remote_port == remote_port) {
             return Ok((l.info.clone(), false));
@@ -190,7 +191,7 @@ fn now_ms() -> u64 {
 
 fn announce(app: &tauri::AppHandle) {
     let list = app.state::<PortForwards>().list();
-    let _ = crate::web::emit_all(app, "ports://changed", serde_json::json!({ "forwards": list }));
+    crate::web::emit_all(app, "ports://changed", serde_json::json!({ "forwards": list }));
 }
 
 /// The host's listeners and process table, raw (see SCAN_SCRIPT). A failed
@@ -238,7 +239,7 @@ pub fn ports_forward(
 /// through it run to their natural end.
 #[tauri::command]
 pub fn ports_unforward(app: tauri::AppHandle, id: u64) {
-    let gone = app.state::<PortForwards>().live.lock().unwrap().remove(&id);
+    let gone = app.state::<PortForwards>().live.lock_unpoisoned().remove(&id);
     if let Some(l) = gone {
         l.accept.abort();
         announce(&app);

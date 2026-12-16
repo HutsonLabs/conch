@@ -21,6 +21,7 @@
 //! buttons or their titlebar container, so the two settle on the page's row
 //! within the same pass, before anything is shown.
 
+use hut_core::sync::LockExt;
 use std::collections::HashMap;
 use std::ptr::NonNull;
 use std::sync::Mutex;
@@ -57,7 +58,7 @@ fn set(window: &tauri::WebviewWindow, visible: bool, center: Option<f64>) {
         }
     }
     let Some(center) = center.filter(|c| c.is_finite() && *c > 0.0) else { return };
-    CENTRES.lock().unwrap().get_or_insert_with(HashMap::new).insert(key(ns), center);
+    CENTRES.lock_unpoisoned().get_or_insert_with(HashMap::new).insert(key(ns), center);
     observe(ns);
     place(ns);
 }
@@ -120,7 +121,7 @@ fn place(ns: &NSWindow) {
     if fullscreen(ns) {
         return;
     }
-    let Some(center) = CENTRES.lock().unwrap().as_ref().and_then(|m| m.get(&key(ns)).copied()) else { return };
+    let Some(center) = CENTRES.lock_unpoisoned().as_ref().and_then(|m| m.get(&key(ns)).copied()) else { return };
     let Some((buttons, container)) = parts(ns) else { return };
     let close = buttons[0].frame();
     let height = center + close.origin.y + close.size.height / 2.0;

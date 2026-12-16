@@ -358,7 +358,7 @@ impl Tab {
             let left = deadline.saturating_duration_since(Instant::now());
             self.seen.push_str(&c.painted_until(self.term, want, left.min(Duration::from_secs(5))));
         }
-        assert!(self.seen.contains(&want), "{}: never painted {want}: {:?}", self.who, self.seen);
+        assert!(self.seen.contains(want), "{}: never painted {want}: {:?}", self.who, self.seen);
     }
 
     /// Every marker in `ks` painted exactly once: nothing lost, nothing
@@ -391,7 +391,7 @@ fn two_apps_one_drops_and_rejoins_while_the_other_types() {
     let (mac_app, ipad_app) = mac_and_ipad(fx, "rejoin");
     let (mut mac, mut ipad) = (mac_app.client(), ipad_app.client());
     let mac_id = connect_client(fx, &mut mac, &[]);
-    let ipad_id = connect_client(fx, &mut ipad, &[mac_id.clone()]);
+    let ipad_id = connect_client(fx, &mut ipad, std::slice::from_ref(&mac_id));
     let daemon = daemons(fx);
     assert_eq!(daemon.len(), 1, "the iPad joined the Mac's daemon: {daemon:?}");
     let mut ipad_obs = ipad_app.client();
@@ -512,7 +512,7 @@ fn restart_server_on_one_app_replaces_the_shared_daemon_and_the_other_recovers()
     let (mac_app, ipad_app) = mac_and_ipad(fx, "restart");
     let (mut mac, mut ipad) = (mac_app.client(), ipad_app.client());
     let mac_id = connect_client(fx, &mut mac, &[]);
-    let ipad_id = connect_client(fx, &mut ipad, &[mac_id.clone()]);
+    let ipad_id = connect_client(fx, &mut ipad, std::slice::from_ref(&mac_id));
     let before = daemons(fx);
     assert_eq!(before.len(), 1, "{before:?}");
     let mut ipad_obs = ipad_app.client();

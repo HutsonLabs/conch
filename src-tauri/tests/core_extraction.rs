@@ -44,7 +44,7 @@ fn defined_fns(src: &str) -> Vec<String> {
             let l = l.trim_start();
             let l = l.strip_prefix("pub(crate) ").or_else(|| l.strip_prefix("pub ")).unwrap_or(l);
             let rest = l.strip_prefix("fn ")?;
-            Some(rest.split(|c: char| c == '(' || c == '<').next()?.trim().to_string())
+            Some(rest.split(['(', '<']).next()?.trim().to_string())
         })
         .collect()
 }

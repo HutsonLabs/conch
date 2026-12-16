@@ -301,6 +301,7 @@ pub fn agent_context(cwd: String, conn: Option<SshConn>) -> Result<Value, String
 // home/repo trees through the same trait the command uses.
 #[cfg(test)]
 mod tests {
+    use hut_core::sync::LockExt;
     use super::*;
 
     /// LocalFs with the home dir pinned to a fixture tree instead of $HOME.
@@ -577,11 +578,11 @@ mod tests {
             Ok(self.home.clone())
         }
         fn read(&self, path: &str) -> Result<Option<String>, String> {
-            self.reads.lock().unwrap().push(path.to_string());
+            self.reads.lock_unpoisoned().push(path.to_string());
             Ok(None)
         }
         fn subdirs(&self, path: &str) -> Vec<String> {
-            self.lists.lock().unwrap().push(path.to_string());
+            self.lists.lock_unpoisoned().push(path.to_string());
             vec![]
         }
     }
@@ -595,8 +596,8 @@ mod tests {
         };
         let v = enumerate(&fs, "/srv/repos/term.hut").unwrap();
 
-        let reads = fs.reads.lock().unwrap();
-        let lists = fs.lists.lock().unwrap();
+        let reads = fs.reads.lock_unpoisoned();
+        let lists = fs.lists.lock_unpoisoned();
         assert!(!reads.is_empty() && !lists.is_empty());
         for p in reads.iter().chain(lists.iter()) {
             assert!(
@@ -626,7 +627,7 @@ mod tests {
         let v = enumerate(&fs, "/srv/repo/").unwrap();
         assert_eq!(v["cwd"], json!("/srv/repo"));
         assert_eq!(v["claudeMd"]["repoPath"], json!("/srv/repo/CLAUDE.md"));
-        for p in fs.reads.lock().unwrap().iter() {
+        for p in fs.reads.lock_unpoisoned().iter() {
             assert!(!p.contains("//"), "doubled separator in {p}");
         }
     }

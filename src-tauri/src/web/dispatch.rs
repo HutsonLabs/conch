@@ -625,11 +625,14 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             );
             Ok(Value::Null)
         }
-        "git_status_poke" => j(crate::worktrees::git_status_poke(
-            arg(&a, "root")?,
-            arg(&a, "conn")?,
-            arg(&a, "dirs")?,
-        )),
+        "git_status_poke" => {
+            crate::worktrees::git_status_poke(
+                arg(&a, "root")?,
+                arg(&a, "conn")?,
+                arg(&a, "dirs")?,
+            );
+            Ok(Value::Null)
+        }
         "git_branches" => {
             j(crate::worktrees::git_branches(arg(&a, "path")?, arg(&a, "conn")?)?)
         }
@@ -844,7 +847,10 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "conn")?,
             arg(&a, "trustHostKey")?,
         )),
-        "ssh_disconnect" => j(crate::ssh::ssh_disconnect(app.state(), arg(&a, "conn")?)),
+        "ssh_disconnect" => {
+            crate::ssh::ssh_disconnect(app.state(), arg(&a, "conn")?);
+            Ok(Value::Null)
+        }
         "ssh_realpath" => {
             j(crate::ssh::ssh_realpath(arg(&a, "conn")?, arg(&a, "path")?)?)
         }
@@ -873,7 +879,10 @@ fn sync_dispatch(app: &AppHandle, client: &str, cmd: &str, a: Value) -> Result<V
             arg(&a, "remotePort")?,
             arg(&a, "localPort")?,
         )?),
-        "ports_unforward" => j(crate::ports::ports_unforward(app.clone(), arg(&a, "id")?)),
+        "ports_unforward" => {
+            crate::ports::ports_unforward(app.clone(), arg(&a, "id")?);
+            Ok(Value::Null)
+        }
         "ports_list" => j(crate::ports::ports_list(app.state())),
         "ports_address" => j(crate::ports::ports_address(arg(&a, "conn")?)),
         "ide_tool_result" => {
@@ -926,6 +935,7 @@ fn unwind_failed_spawn(state: &crate::AppState, term_id: &str, fresh_claim: bool
 
 #[cfg(test)]
 mod tests {
+    use hut_core::sync::LockExt;
     use super::*;
     use crate::web::{claim_term, is_web_owned, release_term, replay};
 
@@ -960,7 +970,7 @@ mod tests {
         let fresh = claim_term("c-unwind-1", term);
         assert!(fresh, "brand-new tab: the claim is fresh");
         // The racing respawn won the slot; its session occupies the tab.
-        state.sessions.lock().unwrap().insert(
+        state.sessions.lock_unpoisoned().insert(
             term.to_string(),
             crate::PtySession { kind: crate::PtyKind::Pending, spawn_gen: 2 },
         );

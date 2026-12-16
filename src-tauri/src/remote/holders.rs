@@ -471,6 +471,7 @@ pub fn holders_probe_remote(ssh_mgr: tauri::State<'_, SshManager>, conn: SshConn
 
 #[cfg(test)]
 pub(super) mod tests {
+    use hut_core::sync::LockExt;
     use super::*;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
@@ -700,10 +701,10 @@ pub(super) mod tests {
                     break;
                 }
                 let bytes = strip.feed(&buf[..n]);
-                let mut seen = m.lock().unwrap();
+                let mut seen = m.lock_unpoisoned();
                 seen.raw_had_marks |= buf[..n].windows(5).any(|w| w == b"\x1b]770");
                 seen.seq = strip.seq();
-                p.lock().unwrap().extend(bytes);
+                p.lock_unpoisoned().extend(bytes);
             }
         });
         Attached { child, painted, marks }
@@ -712,7 +713,7 @@ pub(super) mod tests {
     impl Attached {
         fn screen(&self) -> String {
             let mut vt = vt100::Parser::new(24.try_into().unwrap(), 80.try_into().unwrap(), 0);
-            vt.process(&self.painted.lock().unwrap());
+            vt.process(&self.painted.lock_unpoisoned());
             vt.screen().contents()
         }
 
@@ -793,11 +794,11 @@ pub(super) mod tests {
         a.write("echo remote-$((40+2))\n");
         until("the echo", || a.screen().contains("remote-42"));
         {
-            let seen = a.marks.lock().unwrap();
+            let seen = a.marks.lock_unpoisoned();
             assert!(seen.raw_had_marks, "attach marks its stream");
             assert!(seen.seq.is_some_and(|s| s > 0), "and the marks say where it is");
         }
-        assert!(!a.painted.lock().unwrap().windows(5).any(|w| w == b"\x1b]770"), "no mark reaches the tab");
+        assert!(!a.painted.lock_unpoisoned().windows(5).any(|w| w == b"\x1b]770"), "no mark reaches the tab");
 
         // The link drops: attach ends as detached, the shell stays.
         assert_eq!(a.drop_link(), hut_proto::attach::AttachExit::Detached.code());

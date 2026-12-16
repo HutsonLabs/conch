@@ -29,10 +29,9 @@ fn root() -> &'static Path {
 fn frontend_dist_is_the_linked_dir() {
     let conf = fs::read_to_string(root().join("src-tauri/tauri.conf.json")).unwrap();
     assert!(conf.contains(r#""frontendDist": "frontend""#), "tauri.conf.json embeds src-tauri/frontend");
-    for f in ["tauri.ios.conf.json"] {
-        let other = fs::read_to_string(root().join("src-tauri").join(f)).unwrap();
-        assert!(!other.contains("frontendDist"), "{f} doesn't point frontendDist back at ui/");
-    }
+    let f = "tauri.ios.conf.json";
+    let other = fs::read_to_string(root().join("src-tauri").join(f)).unwrap();
+    assert!(!other.contains("frontendDist"), "{f} doesn't point frontendDist back at ui/");
 }
 
 #[test]

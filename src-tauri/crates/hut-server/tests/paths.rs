@@ -114,7 +114,7 @@ fn a_long_xdg_runtime_dir_is_skipped_too() {
 
 #[test]
 fn the_threshold_is_about_100_bytes() {
-    assert!(MAX_SOCKET_PATH_LEN <= 100, "macOS sun_path is 104 bytes including the NUL");
+    const { assert!(MAX_SOCKET_PATH_LEN <= 100, "macOS sun_path is 104 bytes including the NUL") };
     // A home that puts the default stdout.sock at exactly the limit keeps it.
     let base = "/Users/".len() + "/Library/Application Support/term-hut/server_state/ws/stdout.sock".len();
     let linux = "/Users/".len() + "/.local/share/term-hut/server_state/ws/stdout.sock".len();

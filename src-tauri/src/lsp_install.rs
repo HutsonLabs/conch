@@ -43,6 +43,7 @@
 // group (brew's children go with it); the watcher thread then reports
 // `failed` with detail "cancelled".
 
+use hut_core::sync::LockExt;
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader};
 use std::os::unix::process::CommandExt;
@@ -219,7 +220,7 @@ impl Installs {
     /// Reserve `id` on `host`: refused when the id is already running or
     /// another install is running on that host.
     pub fn claim(&self, id: &str, host: &str) -> Result<(), String> {
-        let mut g = self.0.lock().unwrap();
+        let mut g = self.0.lock_unpoisoned();
         if g.contains_key(id) {
             return Err(format!("install {id} is already running"));
         }
@@ -231,22 +232,22 @@ impl Installs {
     }
 
     pub fn release(&self, id: &str) {
-        self.0.lock().unwrap().remove(id);
+        self.0.lock_unpoisoned().remove(id);
     }
 
     #[cfg(test)]
     pub fn is_running(&self, id: &str) -> bool {
-        self.0.lock().unwrap().contains_key(id)
+        self.0.lock_unpoisoned().contains_key(id)
     }
 
     fn was_cancelled(&self, id: &str) -> bool {
-        self.0.lock().unwrap().get(id).is_some_and(|r| r.cancelled)
+        self.0.lock_unpoisoned().get(id).is_some_and(|r| r.cancelled)
     }
 
     /// Record the install's process group; a cancel that came while the
     /// spawn was under way found no group to kill, so it is killed now.
     fn set_pgid(&self, id: &str, pgid: i32) {
-        if let Some(r) = self.0.lock().unwrap().get_mut(id) {
+        if let Some(r) = self.0.lock_unpoisoned().get_mut(id) {
             r.pgid = Some(pgid);
             if r.cancelled {
                 unsafe {
@@ -258,7 +259,7 @@ impl Installs {
 
     /// Kill the install; false when there is none by that id.
     pub fn cancel(&self, id: &str) -> bool {
-        let mut g = self.0.lock().unwrap();
+        let mut g = self.0.lock_unpoisoned();
         let Some(r) = g.get_mut(id) else { return false };
         r.cancelled = true;
         if let Some(pgid) = r.pgid {
@@ -534,13 +535,13 @@ mod tests {
         let inst = Installs::default();
         let got: Arc<Mutex<Vec<Value>>> = Arc::default();
         let sink_got = got.clone();
-        let sink: Sink = Arc::new(move |v| sink_got.lock().unwrap().push(v));
+        let sink: Sink = Arc::new(move |v| sink_got.lock_unpoisoned().push(v));
         let mut cmd = std::process::Command::new(argv[0]);
         cmd.args(&argv[1..]);
         let h = run_local(&inst, id, "sh", cmd, sink).expect("spawn");
         h.join().unwrap();
         assert!(!inst.is_running(id), "released after exit");
-        let v = got.lock().unwrap().clone();
+        let v = got.lock_unpoisoned().clone();
         v
     }
 

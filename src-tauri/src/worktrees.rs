@@ -11,6 +11,7 @@
 // reaches these bodies, which refuse a conn they were handed anyway
 // (`remote::local_only`).
 
+use hut_core::sync::LockExt;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -679,7 +680,7 @@ static GIT_WATCHES: Mutex<Option<HashMap<String, RepoWatch>>> = Mutex::new(None)
 static GIT_WATCH_GEN: AtomicU64 = AtomicU64::new(0);
 
 fn with_git_watches<R>(f: impl FnOnce(&mut HashMap<String, RepoWatch>) -> R) -> R {
-    let mut g = GIT_WATCHES.lock().unwrap();
+    let mut g = GIT_WATCHES.lock_unpoisoned();
     f(g.get_or_insert_with(HashMap::new))
 }
 
@@ -688,7 +689,7 @@ fn with_git_watches<R>(f: impl FnOnce(&mut HashMap<String, RepoWatch>) -> R) -> 
 /// spawning their own git processes.
 fn service_snapshot(root: &str) -> Option<serde_json::Value> {
     let last = with_git_watches(|m| m.get(root).map(|w| w.last.clone()))?;
-    let s = last.lock().unwrap().clone();
+    let s = last.lock_unpoisoned().clone();
     s
 }
 
@@ -762,7 +763,7 @@ pub(crate) fn git_status_watch_for_client(
         })
     });
     if let Some((last, tx)) = joined {
-        let snap = last.lock().unwrap().clone();
+        let snap = last.lock_unpoisoned().clone();
         match snap {
             Some(snap) => crate::web::emit_all(
                 &app,
@@ -795,14 +796,14 @@ pub(crate) fn git_status_watch_for_client(
             let live = |m: &mut HashMap<String, RepoWatch>| {
                 m.get(&key).is_some_and(|w| w.gen == gen)
             };
-            if !with_git_watches(&live) {
+            if !with_git_watches(live) {
                 break;
             }
             let snap = compute_snapshot(&root);
-            if !with_git_watches(&live) {
+            if !with_git_watches(live) {
                 break;
             }
-            *last.lock().unwrap() = Some(snap.clone());
+            *last.lock_unpoisoned() = Some(snap.clone());
             let fp = snap.to_string();
             if fp != fingerprint {
                 fingerprint = fp;
@@ -1925,7 +1926,7 @@ pub fn watch_worktrees(
     let id = anchor_id.clone();
     let repo = repo_path.clone();
     let sink: WorktreeSink = Arc::new(move |worktrees: Vec<serde_json::Value>| {
-        let _ = crate::web::emit_all(
+        crate::web::emit_all(
             &app_ev,
             "worktree://changed",
             serde_json::json!({
@@ -1946,7 +1947,7 @@ pub(crate) fn deduped_sink(inner: WorktreeSink) -> WorktreeSink {
     let last: Mutex<Option<Vec<serde_json::Value>>> = Mutex::new(None);
     Arc::new(move |wts: Vec<serde_json::Value>| {
         {
-            let mut g = last.lock().unwrap();
+            let mut g = last.lock_unpoisoned();
             if g.as_ref() == Some(&wts) {
                 return;
             }
@@ -2039,7 +2040,7 @@ pub(crate) fn arm_worktree_watch(
     // thread was in flight, and inserting then would resurrect a watcher (and
     // its AppHandle) under a dead id forever.
     let replaced = {
-        let mut g = watchers.lock().unwrap();
+        let mut g = watchers.lock_unpoisoned();
         if rearm && !g.contains_key(&anchor_id) {
             drop(g);
             // The fresh watcher drops on return (outside the lock) and stops;
@@ -2060,7 +2061,7 @@ pub(crate) fn arm_worktree_watch(
 /// registered a watcher, so removing a missing key is a harmless no-op.
 #[tauri::command(async)]
 pub fn unwatch_worktrees(state: State<'_, WatchState>, anchor_id: String) -> Result<(), String> {
-    state.watchers.lock().unwrap().remove(&anchor_id);
+    state.watchers.lock_unpoisoned().remove(&anchor_id);
     Ok(())
 }
 
@@ -2190,7 +2191,7 @@ mod git_parse_tests {
 
     #[test]
     fn v2_untracked_and_malformed_records() {
-        let out = "? my file.txt\0\0?\01\0garbage record\0";
+        let out = "? my file.txt\0\0?\x001\0garbage record\0";
         let e = parse_status_v2_z(out).entries;
         assert_eq!(e.len(), 1, "empty/truncated records are skipped");
         assert_eq!(e[0]["path"], "my file.txt");
@@ -2278,7 +2279,7 @@ mod git_parse_tests {
 
     #[test]
     fn show_meta_splits_body_after_the_seventh_nul() {
-        let out = "cccc3333\0ccc3\0Ann\0a@x.io\0123\0subj\0tag: v2\0\
+        let out = "cccc3333\0ccc3\0Ann\0a@x.io\x00123\0subj\0tag: v2\0\
                    body line one\n\nbody \0 with a stray NUL\n";
         let (meta, body) = parse_show_meta(out).expect("parses");
         assert_eq!(meta["hash"], "cccc3333");
@@ -2375,8 +2376,8 @@ mod git_parse_tests {
 
     #[test]
     fn stash_list_records_parse_index_date_message() {
-        let out = "stash@{0}\01712345678\0WIP on main: 1a2b3c wip stuff\u{1}\n\
-                   stash@{1}\01700000000\0On feat: custom, message: with colons\u{1}\n";
+        let out = "stash@{0}\x001712345678\0WIP on main: 1a2b3c wip stuff\u{1}\n\
+                   stash@{1}\x001700000000\0On feat: custom, message: with colons\u{1}\n";
         let s = parse_stash_list(out);
         assert_eq!(s.len(), 2);
         assert_eq!(s[0]["index"], 0);
@@ -2389,7 +2390,7 @@ mod git_parse_tests {
     #[test]
     fn stash_list_tolerates_empty_and_garbled_output() {
         assert!(parse_stash_list("").is_empty());
-        assert!(parse_stash_list("not-a-selector\0123\0msg\u{1}").is_empty());
+        assert!(parse_stash_list("not-a-selector\x00123\0msg\u{1}").is_empty());
         assert!(parse_stash_list("stash@{0}\0only-two-fields\u{1}").is_empty());
     }
 
@@ -2695,7 +2696,7 @@ mod watch_rearm_tests {
         )
         .unwrap();
         assert!(
-            map.lock().unwrap().is_empty(),
+            map.lock_unpoisoned().is_empty(),
             "a re-arm for an unwatched anchor must not re-insert a watcher"
         );
 
@@ -2717,7 +2718,7 @@ mod watch_rearm_tests {
         )
         .unwrap();
         assert!(
-            map.lock().unwrap().contains_key("anchor-live"),
+            map.lock_unpoisoned().contains_key("anchor-live"),
             "a re-arm for a still-watched anchor replaces its watcher"
         );
         let _ = std::fs::remove_dir_all(&repo);
@@ -2811,7 +2812,7 @@ mod watch_rearm_tests {
         while rx.try_recv().is_ok() {}
         std::thread::sleep(Duration::from_millis(500));
         let scans = rx.try_iter().count();
-        map.lock().unwrap().clear();
+        map.lock_unpoisoned().clear();
         let _ = std::fs::remove_dir_all(&repo);
         assert_eq!(scans, 0, "nothing changed, yet the watch kept scanning");
     }
@@ -2823,19 +2824,19 @@ mod watch_rearm_tests {
         let count = Arc::new(Mutex::new(0usize));
         let c = count.clone();
         let sink = deduped_sink(Arc::new(move |_| {
-            *c.lock().unwrap() += 1;
+            *c.lock_unpoisoned() += 1;
         }));
         sink(vec![]);
         sink(vec![]);
         assert_eq!(
-            *count.lock().unwrap(),
+            *count.lock_unpoisoned(),
             1,
             "an unchanged scan must not be re-broadcast to every client"
         );
         sink(vec![serde_json::json!({ "name": "demo" })]);
-        assert_eq!(*count.lock().unwrap(), 2, "a changed scan passes through");
+        assert_eq!(*count.lock_unpoisoned(), 2, "a changed scan passes through");
         sink(vec![serde_json::json!({ "name": "demo" })]);
-        assert_eq!(*count.lock().unwrap(), 2, "…and is then deduped in turn");
+        assert_eq!(*count.lock_unpoisoned(), 2, "…and is then deduped in turn");
     }
 }
 

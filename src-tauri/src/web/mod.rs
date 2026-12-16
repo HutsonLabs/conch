@@ -12,6 +12,7 @@
 pub(crate) mod dispatch;
 pub mod replay;
 
+use hut_core::sync::LockExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -85,7 +86,7 @@ struct Clients {
 static CLIENTS: Mutex<Option<Clients>> = Mutex::new(None);
 
 fn with_clients<R>(f: impl FnOnce(&mut Clients) -> R) -> R {
-    let mut g = CLIENTS.lock().unwrap();
+    let mut g = CLIENTS.lock_unpoisoned();
     f(g.get_or_insert_with(Clients::default))
 }
 
@@ -347,7 +348,7 @@ enum Shutdown {
 #[cfg(desktop)]
 fn set_serving(app: &AppHandle, s: Serving) {
     if let Some(st) = app.try_state::<WebState>() {
-        *st.inner.lock().unwrap() = Some(s);
+        *st.inner.lock_unpoisoned() = Some(s);
         st.clients.store(0, Ordering::Relaxed);
     } else {
         app.manage(WebState { inner: Mutex::new(Some(s)), clients: AtomicUsize::new(0) });
@@ -357,7 +358,7 @@ fn set_serving(app: &AppHandle, s: Serving) {
 /// Whether this process currently has a live web listener.
 #[cfg(desktop)]
 pub fn is_serving(app: &AppHandle) -> bool {
-    app.try_state::<WebState>().is_some_and(|s| s.inner.lock().unwrap().is_some())
+    app.try_state::<WebState>().is_some_and(|s| s.inner.lock_unpoisoned().is_some())
 }
 
 /// Tear down only the web surface: end the serve generation (severing every
@@ -369,7 +370,7 @@ pub fn is_serving(app: &AppHandle) -> bool {
 #[cfg(desktop)]
 pub fn stop_serving(app: &AppHandle) -> bool {
     let Some(st) = app.try_state::<WebState>() else { return false };
-    let Some(s) = st.inner.lock().unwrap().take() else { return false };
+    let Some(s) = st.inner.lock_unpoisoned().take() else { return false };
     end_serve_gen();
     match s.shutdown {
         Shutdown::Tcp(h) => h.graceful_shutdown(Some(std::time::Duration::from_secs(1))),
@@ -414,7 +415,7 @@ pub fn stop_serving(app: &AppHandle) -> bool {
 #[cfg(desktop)]
 pub fn refresh_state_file(app: &AppHandle) {
     let Some(st) = app.try_state::<WebState>() else { return };
-    let guard = st.inner.lock().unwrap();
+    let guard = st.inner.lock_unpoisoned();
     let Some(s) = guard.as_ref() else { return };
     let json = json!({
         "pid": std::process::id(),
@@ -464,7 +465,7 @@ pub fn serve_status(app: AppHandle) -> Value {
     let Some(st) = app.try_state::<WebState>() else {
         return json!({ "serving": false });
     };
-    let guard = st.inner.lock().unwrap();
+    let guard = st.inner.lock_unpoisoned();
     let Some(s) = guard.as_ref() else {
         return json!({ "serving": false });
     };
@@ -723,7 +724,7 @@ fn normalize_base(base: &str) -> String {
 /// outlived a stop_serving reset would otherwise drive it to usize::MAX).
 #[cfg(desktop)]
 fn dec_clamped(c: &AtomicUsize) -> usize {
-    c.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| Some(v.saturating_sub(1)))
+    c.try_update(Ordering::Relaxed, Ordering::Relaxed, |v| Some(v.saturating_sub(1)))
         .map(|prev| prev.saturating_sub(1))
         .unwrap_or(0)
 }

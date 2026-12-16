@@ -328,9 +328,9 @@ impl WsClient {
         String::from_utf8_lossy(&seen).into_owned()
     }
 
-    fn read_frame(&mut self) -> Result<Value, tungstenite::Error> {
+    fn read_frame(&mut self) -> Result<Value, Box<tungstenite::Error>> {
         loop {
-            if let Message::Text(text) = self.ws.read()? {
+            if let Message::Text(text) = self.ws.read().map_err(Box::new)? {
                 return Ok(serde_json::from_str(&text).expect("frame is JSON"));
             }
         }

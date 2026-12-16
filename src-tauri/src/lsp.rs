@@ -32,6 +32,7 @@
 // Without this, a completion that never comes looks identical whether the
 // server is missing, still indexing, or dead.
 
+use hut_core::sync::LockExt;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Stdio};
@@ -63,12 +64,12 @@ impl Transport {
     fn write_all(&self, buf: &[u8]) -> Result<(), String> {
         match self {
             Transport::Local { stdin, .. } => {
-                let mut w = stdin.lock().unwrap();
+                let mut w = stdin.lock_unpoisoned();
                 w.write_all(buf).and_then(|_| w.flush()).map_err(|e| e.to_string())
             }
             #[cfg(test)]
             Transport::Pipe { write } => {
-                let mut w = write.lock().unwrap();
+                let mut w = write.lock_unpoisoned();
                 let Some(w) = w.as_mut() else { return Err("closed".into()) };
                 w.write_all(buf).and_then(|_| w.flush()).map_err(|e| e.to_string())
             }
@@ -78,11 +79,11 @@ impl Transport {
     fn kill(&self) {
         match self {
             Transport::Local { child, .. } => {
-                let _ = child.lock().unwrap().kill();
+                let _ = child.lock_unpoisoned().kill();
             }
             #[cfg(test)]
             Transport::Pipe { write } => {
-                write.lock().unwrap().take();
+                write.lock_unpoisoned().take();
             }
         }
     }
@@ -167,14 +168,14 @@ impl StatusBook {
     /// emit so a `lsp_status` racing the event reads the newer state.
     fn set(&self, app: Option<&AppHandle>, key: &str, state: ServerStatus, detail: Option<&str>) {
         let payload = status_payload(key, state, detail);
-        self.0.lock().unwrap().insert(key.to_string(), payload.clone());
+        self.0.lock_unpoisoned().insert(key.to_string(), payload.clone());
         if let Some(app) = app {
             crate::web::emit_all(app, "lsp://status", payload);
         }
     }
 
     fn get(&self, key: &str) -> Option<Value> {
-        self.0.lock().unwrap().get(key).cloned()
+        self.0.lock_unpoisoned().get(key).cloned()
     }
 }
 
@@ -263,27 +264,26 @@ impl Server {
             crate::web::emit_all(app, event, payload.clone());
         }
         #[cfg(test)]
-        self.emitted.lock().unwrap().push((event.to_string(), payload));
+        self.emitted.lock_unpoisoned().push((event.to_string(), payload));
     }
 
     #[cfg(test)]
     fn emitted(&self) -> Vec<(String, Value)> {
-        self.emitted.lock().unwrap().clone()
+        self.emitted.lock_unpoisoned().clone()
     }
 
     fn send(&self, v: &Value) -> Result<(), String> {
         let body = v.to_string();
         let frame = format!("Content-Length: {}\r\n\r\n{}", body.len(), body);
-        self.transport.write_all(frame.as_bytes()).map_err(|e| {
+        self.transport.write_all(frame.as_bytes()).inspect_err(|_| {
             self.alive.store(false, Ordering::SeqCst);
-            e
         })
     }
 
     async fn request(&self, method: &str, params: Value) -> Result<Value, String> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = tokio::sync::oneshot::channel();
-        self.pending.lock().unwrap().insert(id, tx);
+        self.pending.lock_unpoisoned().insert(id, tx);
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))?;
         match tokio::time::timeout(Duration::from_secs(12), rx).await {
             Ok(Ok(msg)) => {
@@ -302,7 +302,7 @@ impl Server {
             // user looking for a slow one.
             Ok(Err(_)) => Err(format!("server exited before answering {method}")),
             Err(_) => {
-                self.pending.lock().unwrap().remove(&id);
+                self.pending.lock_unpoisoned().remove(&id);
                 Err(format!("{method} timed out"))
             }
         }
@@ -395,7 +395,7 @@ impl Server {
     fn sync_doc(&self, path: &str, lang_id: &str, text: &str) -> Result<(), String> {
         let uri = to_uri(path);
         let sig = TextSig::of(text);
-        let mut opened = self.opened.lock().unwrap();
+        let mut opened = self.opened.lock_unpoisoned();
         let msg = match opened.get_mut(&uri) {
             Some((_, last)) if *last == sig => return Ok(()),
             Some((v, last)) => {
@@ -427,7 +427,7 @@ impl Server {
     /// never opened (or already closed) is a no-op.
     fn close_doc(&self, path: &str) -> Result<(), String> {
         let uri = to_uri(path);
-        if self.opened.lock().unwrap().remove(&uri).is_none() {
+        if self.opened.lock_unpoisoned().remove(&uri).is_none() {
             return Ok(());
         }
         self.send(&json!({"jsonrpc": "2.0", "method": "textDocument/didClose", "params": {
@@ -453,7 +453,7 @@ impl Server {
             self.book.set(self.app.as_ref(), &self.key, ServerStatus::Exited, None);
         }
         self.alive.store(false, Ordering::SeqCst);
-        self.pending.lock().unwrap().clear(); // wakes waiters with an error
+        self.pending.lock_unpoisoned().clear(); // wakes waiters with an error
     }
 }
 
@@ -535,7 +535,7 @@ fn reader_loop(server: Arc<Server>, reader: Box<dyn Read + Send>) {
             }
             (Some(id), false) => {
                 if let Some(id) = id.as_i64() {
-                    if let Some(tx) = server.pending.lock().unwrap().remove(&id) {
+                    if let Some(tx) = server.pending.lock_unpoisoned().remove(&id) {
                         let _ = tx.send(msg);
                     }
                 }
@@ -657,7 +657,7 @@ fn spawn_local(
 }
 
 fn live(state: &LspState, key: &str) -> Option<Arc<Server>> {
-    state.servers.lock().unwrap().get(key).filter(|s| s.alive.load(Ordering::SeqCst)).cloned()
+    state.servers.lock_unpoisoned().get(key).filter(|s| s.alive.load(Ordering::SeqCst)).cloned()
 }
 
 /// The live server under the target's key, else one spawned from `launch`
@@ -670,7 +670,7 @@ fn get_or_spawn(
     app: Option<AppHandle>,
 ) -> Result<Arc<Server>, String> {
     let key = target.key();
-    let mut map = state.servers.lock().unwrap();
+    let mut map = state.servers.lock_unpoisoned();
     if let Some(s) = map.get(&key) {
         if s.alive.load(Ordering::SeqCst) {
             return Ok(s.clone());
@@ -777,7 +777,7 @@ pub async fn lsp_restart(
 ) -> Result<Value, String> {
     let target = Target { root: &root, cmd: &cmd, conn: conn.as_ref() };
     let key = target.key();
-    let old = state.servers.lock().unwrap().remove(&key);
+    let old = state.servers.lock_unpoisoned().remove(&key);
     if let Some(old) = old {
         old.kill();
     }
@@ -796,7 +796,7 @@ pub async fn lsp_close(
     conn: Option<SshConn>,
 ) -> Result<(), String> {
     let key = server_key(&cmd, &root, conn.as_ref());
-    let server = state.servers.lock().unwrap().get(&key).cloned();
+    let server = state.servers.lock_unpoisoned().get(&key).cloned();
     match server {
         Some(server) if server.alive.load(Ordering::SeqCst) => server.close_doc(&path),
         _ => Ok(()),
@@ -1209,7 +1209,7 @@ pub async fn lsp_document_symbols(
 
 /// Kill all live servers (app exit).
 pub fn shutdown(state: &LspState) {
-    for (_, s) in state.servers.lock().unwrap().drain() {
+    for (_, s) in state.servers.lock_unpoisoned().drain() {
         s.kill();
     }
 }

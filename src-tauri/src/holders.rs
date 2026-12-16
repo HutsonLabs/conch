@@ -1119,6 +1119,7 @@ impl PaneBackend for HolderPanes {
 
 #[cfg(test)]
 mod tests {
+    use hut_core::sync::LockExt;
     use super::*;
     use crate::panes::list_line;
     use hut_proto::hold::fake::FakeHolder;
@@ -1507,7 +1508,7 @@ mod tests {
         let painted = Arc::new(Mutex::new(Vec::new()));
         let (tx, rx) = mpsc::channel();
         let sink = painted.clone();
-        att.start(move |b| sink.lock().unwrap().extend_from_slice(b), on_size, move || {
+        att.start(move |b| sink.lock_unpoisoned().extend_from_slice(b), on_size, move || {
             let _ = tx.send(());
         });
         (att, painted, rx)
@@ -1543,13 +1544,13 @@ mod tests {
         let rec = spawn_holder(test_hold_command(&opts.args(&dir)), &dir, "hut_status").unwrap();
         let _reap = Reap(vec![rec.clone()]);
         let heard: Arc<Mutex<Vec<Vec<State>>>> = Arc::default();
-        let last = |h: &Mutex<Vec<Vec<State>>>| h.lock().unwrap().last().cloned();
+        let last = |h: &Mutex<Vec<Vec<State>>>| h.lock_unpoisoned().last().cloned();
 
         let att = Attachment::open(dir.clone(), &rec, (80, 24), true).unwrap();
         let sink = heard.clone();
-        att.on_status(move |r| sink.lock().unwrap().push(r.iter().map(|r| r.state).collect()));
+        att.on_status(move |r| sink.lock_unpoisoned().push(r.iter().map(|r| r.state).collect()));
         att.start(|_| {}, |_, _| {}, || {});
-        assert!(heard.lock().unwrap().is_empty(), "nothing to tell yet");
+        assert!(heard.lock_unpoisoned().is_empty(), "nothing to tell yet");
         att.write(b"printf '\\033]7501;state=blocked:kind=permission\\007'\n").unwrap();
         until("blocked", || last(&heard) == Some(vec![State::Blocked]));
         att.write(b"printf '\\033]7501;state=done\\007\\033]133;A\\007'\n").unwrap();
@@ -1561,7 +1562,7 @@ mod tests {
         let again = Attachment::open(dir.clone(), &rec, (80, 24), true).unwrap();
         let told: Arc<Mutex<Vec<Vec<State>>>> = Arc::default();
         let sink = told.clone();
-        again.on_status(move |r| sink.lock().unwrap().push(r.iter().map(|r| r.state).collect()));
+        again.on_status(move |r| sink.lock_unpoisoned().push(r.iter().map(|r| r.state).collect()));
         assert_eq!(last(&told), Some(vec![State::Done]));
         att.detach();
         again.detach();
@@ -1589,7 +1590,7 @@ mod tests {
         // First launch: attach, type, see it.
         let (att, painted, ended) = attach(&dir, &rec);
         att.write(b"echo survived-$((40+2))\n").unwrap();
-        until("the echo", || screen_of(&painted.lock().unwrap()).contains("survived-42"));
+        until("the echo", || screen_of(&painted.lock_unpoisoned()).contains("survived-42"));
         let seq = att.seq();
         assert!(seq > 0);
 
@@ -1604,20 +1605,20 @@ mod tests {
         assert_eq!(listed.iter().map(|r| (r.pane.as_str(), r.pid)).collect::<Vec<_>>(), [("hut_survive", rec.pid)]);
         assert!(list_line(&listed[0], None).starts_with(&format!("@h{}\thut_survive\t", rec.pid)));
         let (att, painted, ended) = attach(&dir, &listed[0]);
-        until("the old screen", || screen_of(&painted.lock().unwrap()).contains("survived-42"));
+        until("the old screen", || screen_of(&painted.lock_unpoisoned()).contains("survived-42"));
         assert!(att.seq() >= seq);
         // And it is live.
         att.write(b"echo again-$((1+1))\n").unwrap();
-        until("live output", || screen_of(&painted.lock().unwrap()).contains("again-2"));
+        until("live output", || screen_of(&painted.lock_unpoisoned()).contains("again-2"));
 
         // A connection the holder drops (as it does a reader too far
         // behind) is re-attached from the last seq, without a repaint.
-        let before = painted.lock().unwrap().len();
+        let before = painted.lock_unpoisoned().len();
         let _ = lock(&att.conn).shutdown(std::net::Shutdown::Both);
         std::thread::sleep(Duration::from_millis(300));
         att.write(b"echo third-$((1+2))\n").unwrap();
-        until("output after a re-attach", || screen_of(&painted.lock().unwrap()).contains("third-3"));
-        let after = painted.lock().unwrap()[before..].to_vec();
+        until("output after a re-attach", || screen_of(&painted.lock_unpoisoned()).contains("third-3"));
+        let after = painted.lock_unpoisoned()[before..].to_vec();
         assert!(!after.windows(REPAINT.len()).any(|w| w == REPAINT), "re-attached from its seq, not repainted");
 
         // Stopping the pane ends the shell, the holder and the attachment.
@@ -1653,7 +1654,7 @@ mod tests {
         let rec = spawn_holder(test_hold_command(&opts.args(&dir)), &dir, "hut_deaf").unwrap();
         let _reap = Reap(vec![rec.clone()]);
         let (att, painted, _ended) = attach(&dir, &rec);
-        until("ready", || String::from_utf8_lossy(&painted.lock().unwrap()).contains("ready"));
+        until("ready", || String::from_utf8_lossy(&painted.lock_unpoisoned()).contains("ready"));
 
         let quick = |what: &str, f: &dyn Fn() -> Result<(), String>| {
             let t = Instant::now();
@@ -1669,7 +1670,7 @@ mod tests {
             let _ = quick("more input", &|| att.write(&paste));
             assert_eq!(quick("a resize", &|| att.resize(PtyGrid::new(100, 30, None, None))), Ok(()));
         }
-        until("output after the paste", || String::from_utf8_lossy(&painted.lock().unwrap()).contains("later-mark"));
+        until("output after the paste", || String::from_utf8_lossy(&painted.lock_unpoisoned()).contains("later-mark"));
         att.detach();
     }
 
@@ -1711,7 +1712,7 @@ mod tests {
         // prompt is on screen: before that the name may still be a
         // launcher's (macOS's /bin/sh is `sh` until it execs bash).
         let (att, painted, ended) = attach(&dir, &rec);
-        until("the prompt", || screen_of(&painted.lock().unwrap()).contains("$ "));
+        until("the prompt", || screen_of(&painted.lock_unpoisoned()).contains("$ "));
         let at_prompt = row(&|r| r.command.is_some());
         assert_eq!((at_prompt.session.as_str(), at_prompt.project.as_str()), ("hut_idle", "proj"));
         let shell = at_prompt.command.clone().unwrap();
@@ -1768,7 +1769,7 @@ mod tests {
     /// The newest SIGWINCH count and `stty size` the test shell printed
     /// (`W<n> <rows> <cols>` per SIGWINCH).
     fn winches(painted: &Mutex<Vec<u8>>) -> (u32, String) {
-        let text = String::from_utf8_lossy(&painted.lock().unwrap()).into_owned();
+        let text = String::from_utf8_lossy(&painted.lock_unpoisoned()).into_owned();
         text.split(['\r', '\n'])
             .filter_map(|l| l.rfind('W').map(|i| &l[i + 1..]))
             .filter_map(|l| l.split_once(' ').and_then(|(n, size)| Some((n.parse().ok()?, size.trim().to_string()))))
@@ -1836,7 +1837,7 @@ mod tests {
         // Attaching is using: each client sizes the pane as it arrives (the
         // first at the size the pane has, once its SIGWINCH trap is set).
         let a = Client::attach(&dir, &rec, (80, 24));
-        until("the trap", || String::from_utf8_lossy(&a.painted.lock().unwrap()).contains("ready"));
+        until("the trap", || String::from_utf8_lossy(&a.painted.lock_unpoisoned()).contains("ready"));
         let b = Client::attach(&dir, &rec, (90, 20));
         until("b's size", || winches(&b.painted) == (1, "20 90".into()));
         until("a to hear of b's size", || a.passive());

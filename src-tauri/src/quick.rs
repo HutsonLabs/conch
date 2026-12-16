@@ -18,6 +18,7 @@
 // (localStorage), so every GUI window pushes them down at boot and on change
 // (ui/src/quickSync.js → quick_terminal_configure); the same values arriving
 // twice are a no-op.
+use hut_core::sync::LockExt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -155,14 +156,14 @@ pub fn quick_terminal_configure(
     // built takes it now, so a press after a theme switch never flashes the
     // old one before the page repaints.
     if let Some(rgb) = background.as_deref().and_then(parse_hex_rgb) {
-        let changed = state.background.lock().unwrap().replace(rgb) != Some(rgb);
+        let changed = state.background.lock_unpoisoned().replace(rgb) != Some(rgb);
         if changed {
             if let Some(w) = app.get_webview_window(QUICK_WINDOW) {
                 let _ = w.set_background_color(Some(color_of(rgb)));
             }
         }
     }
-    let mut config = state.config.lock().unwrap();
+    let mut config = state.config.lock_unpoisoned();
     let parsed = enabled.then(|| hotkey.parse::<Shortcut>());
     let want = parsed.as_ref().and_then(|p| p.as_ref().ok()).copied();
     let unparsable = matches!(parsed, Some(Err(_)));
@@ -184,7 +185,7 @@ pub fn quick_terminal_configure(
         config.hotkey = Some(key);
     }
     drop(config);
-    let building = state.building.lock().unwrap();
+    let building = state.building.lock_unpoisoned();
     match app.get_webview_window(QUICK_WINDOW) {
         // Built now rather than on the first press, so the press doesn't wait
         // on a page load (or flash an unpainted window). Its shell waits for
@@ -230,7 +231,7 @@ pub(crate) fn dismiss(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window(QUICK_WINDOW) {
         let _ = w.hide();
     }
-    let mut placed = state.placed.lock().unwrap();
+    let mut placed = state.placed.lock_unpoisoned();
     if let Some(p) = placed.as_mut() {
         p.y = p.frame.y - p.frame.height;
     }
@@ -319,7 +320,7 @@ fn build(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
     crate::reopen_gui_label(app, QUICK_WINDOW);
     // Read before the build, which may wait on the main thread: the lock is
     // not held across it.
-    let background = app.state::<QuickState>().background.lock().unwrap().unwrap_or(DEFAULT_MANTLE);
+    let background = app.state::<QuickState>().background.lock_unpoisoned().unwrap_or(DEFAULT_MANTLE);
     let built = WebviewWindowBuilder::new(app, QUICK_WINDOW, WebviewUrl::App("quick.html".into()))
         .title("term.hut")
         .decorations(false)
@@ -433,7 +434,7 @@ fn show(app: &tauri::AppHandle, window: &tauri::WebviewWindow) {
     // A press during the hide slide: back down from where it is, on the
     // screen it is on, and whoever summoned it still gets focus back.
     if state.hiding.swap(false, Ordering::SeqCst) {
-        let placed = *state.placed.lock().unwrap();
+        let placed = *state.placed.lock_unpoisoned();
         if let Some(p) = placed {
             let _ = window.set_focus();
             slide(app, window, p.y, p.frame.y, None);
@@ -445,7 +446,7 @@ fn show(app: &tauri::AppHandle, window: &tauri::WebviewWindow) {
     let ours = app.webview_windows().values().any(|w| w.is_focused().unwrap_or(false));
     state.summoned_from_elsewhere.store(!ours, Ordering::SeqCst);
     let Some(monitor) = target_monitor(app) else {
-        *state.placed.lock().unwrap() = None;
+        *state.placed.lock_unpoisoned() = None;
         let _ = window.show();
         let _ = window.set_focus();
         return;
@@ -454,7 +455,7 @@ fn show(app: &tauri::AppHandle, window: &tauri::WebviewWindow) {
     let scale = monitor.scale_factor();
     let frame = drop_frame((area.position.x, area.position.y, area.size.width, area.size.height), scale);
     let up = frame.y - frame.height;
-    *state.placed.lock().unwrap() = Some(Placed { frame, scale, y: up });
+    *state.placed.lock_unpoisoned() = Some(Placed { frame, scale, y: up });
     // Placed before the size: moving onto the target screen first means a
     // window system that rescales a window crossing screens (Windows) does
     // it before the size is set, not after.
@@ -469,7 +470,7 @@ fn show(app: &tauri::AppHandle, window: &tauri::WebviewWindow) {
 
 fn hide(app: &tauri::AppHandle, window: &tauri::WebviewWindow) {
     let state = app.state::<QuickState>();
-    let placed = *state.placed.lock().unwrap();
+    let placed = *state.placed.lock_unpoisoned();
     let Some(p) = placed else {
         state.hiding.store(false, Ordering::SeqCst);
         let _ = window.hide();
@@ -517,7 +518,7 @@ fn slide(app: &tauri::AppHandle, window: &tauri::WebviewWindow, from: f64, to: f
             let t = ease_out(step as f64 / SLIDE_STEPS as f64);
             let y = from + (to - from) * t;
             let (x, scale) = {
-                let mut placed = state.placed.lock().unwrap();
+                let mut placed = state.placed.lock_unpoisoned();
                 if state.slide.load(Ordering::SeqCst) != mine {
                     return;
                 }

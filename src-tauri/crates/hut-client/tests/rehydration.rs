@@ -10,6 +10,7 @@
 //! - the fresh daemon answers its request with an error;
 //! - the request cannot be sent at all (the replay buffer is full), which
 //!   also keeps it out of `ServerRestarted`'s count.
+//!
 //! An intent the daemon accepts reports nothing.
 
 mod support;

@@ -24,6 +24,7 @@
 // under that server: the URL's host says which machine the path is on —
 // `localhost` for this one, `r<n>` for the n-th server a grant named — so a
 // grant on one machine never reads the same path on another.
+use hut_core::sync::LockExt;
 use crate::ssh::SshConn;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
@@ -60,20 +61,22 @@ fn norm(dir: &str) -> Option<String> {
 pub fn grant(conn: Option<&SshConn>, dir: &str) -> Option<String> {
     let d = norm(dir)?;
     let origin = conn.map(|c| {
-        let mut rs = remotes().lock().expect("assets remotes lock");
+        let mut rs = remotes().lock_unpoisoned();
         rs.iter().position(|r| r == c).unwrap_or_else(|| {
             rs.push(c.clone());
             rs.len() - 1
         })
     });
-    granted().lock().expect("assets grant lock").insert((origin, d));
+    granted().lock_unpoisoned().insert((origin, d));
     Some(host(origin))
 }
 
+type Keys = (HashMap<String, (Origin, String)>, HashMap<(Origin, String), String>);
+
 /// Grant keys for browsers: key -> (origin, dir), and the reverse so the
 /// same directory keeps one key however often its pages are opened.
-fn keys() -> &'static Mutex<(HashMap<String, (Origin, String)>, HashMap<(Origin, String), String>)> {
-    static K: OnceLock<Mutex<(HashMap<String, (Origin, String)>, HashMap<(Origin, String), String>)>> = OnceLock::new();
+fn keys() -> &'static Mutex<Keys> {
+    static K: OnceLock<Mutex<Keys>> = OnceLock::new();
     K.get_or_init(|| Mutex::new((HashMap::new(), HashMap::new())))
 }
 
@@ -84,7 +87,7 @@ pub fn grant_key(conn: Option<&SshConn>, dir: &str, mint: impl FnOnce() -> Optio
     let host = grant(conn, dir)?;
     let origin = origin_of(&host)?;
     let d = norm(dir)?;
-    let mut k = keys().lock().expect("assets keys lock");
+    let mut k = keys().lock_unpoisoned();
     if let Some(key) = k.1.get(&(origin, d.clone())) {
         return Some(key.clone());
     }
@@ -102,7 +105,7 @@ pub fn resolve_key(key: &str, rel: &str) -> Option<(Origin, String)> {
     if rel.is_empty() {
         return None;
     }
-    let (origin, dir) = keys().lock().expect("assets keys lock").0.get(key).cloned()?;
+    let (origin, dir) = keys().lock_unpoisoned().0.get(key).cloned()?;
     let path = format!("{dir}/{rel}");
     is_granted(origin, &path).then_some((origin, path))
 }
@@ -119,12 +122,12 @@ pub fn origin_of(host: &str) -> Option<Origin> {
         return Some(None);
     }
     let n: usize = host.strip_prefix('r')?.parse().ok()?;
-    (n < remotes().lock().expect("assets remotes lock").len()).then_some(Some(n))
+    (n < remotes().lock_unpoisoned().len()).then_some(Some(n))
 }
 
 /// The server `origin` reads from, `None` for this machine.
 pub fn remote(origin: Origin) -> Option<SshConn> {
-    origin.and_then(|n| remotes().lock().expect("assets remotes lock").get(n).cloned())
+    origin.and_then(|n| remotes().lock_unpoisoned().get(n).cloned())
 }
 
 /// True when `path` on `origin` is inside a directory granted there.
@@ -135,7 +138,7 @@ pub fn is_granted(origin: Origin, path: &str) -> bool {
     if !path.starts_with('/') || path.contains("..") {
         return false;
     }
-    let dirs = granted().lock().expect("assets grant lock");
+    let dirs = granted().lock_unpoisoned();
     dirs.iter().any(|(o, d)| *o == origin && path.starts_with(&format!("{d}/")))
 }
 

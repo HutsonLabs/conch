@@ -22,7 +22,7 @@
 
 mod support;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use hut_core::agents::{self, Host, SpawnParams};
 use serde_json::{json, Value};
@@ -54,10 +54,6 @@ impl Fx {
 
     fn home(&self) -> &Path {
         self.home.path()
-    }
-
-    fn agent_dir(&self, id: &str) -> PathBuf {
-        self.home().join(".term-hut/agents").join(id)
     }
 
     fn th_log(&self) -> String {

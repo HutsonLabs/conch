@@ -10,6 +10,7 @@
 //! - unacknowledged mutations are never resent: they resolve as
 //!   `Outcome::Unverified { cmd, args }` so the caller can check (stat, hash,
 //!   agent dir) before offering a retry.
+//!
 //! Before anything else reaches the fresh daemon, the rehydration registry
 //! (open LSP docs, watches, ptys, recorded as opaque intents) is replayed
 //! through the rehydrator, in recording order, and the user gets one

@@ -13,6 +13,7 @@
 // (plus per-chunk overhead), dropped when the terminal is released and
 // cleared (sequence preserved) when its shell is respawned.
 
+use hut_core::sync::LockExt;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 
@@ -53,7 +54,7 @@ impl Ring {
 static RINGS: Mutex<Option<HashMap<String, Ring>>> = Mutex::new(None);
 
 fn with_rings<R>(f: impl FnOnce(&mut HashMap<String, Ring>) -> R) -> R {
-    let mut g = RINGS.lock().unwrap();
+    let mut g = RINGS.lock_unpoisoned();
     f(g.get_or_insert_with(HashMap::new))
 }
 

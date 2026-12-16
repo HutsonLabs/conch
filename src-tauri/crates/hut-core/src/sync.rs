@@ -20,7 +20,7 @@
 use std::sync::{LockResult, Mutex, MutexGuard, PoisonError};
 
 /// `lock()`, poisoned or not.
-pub(crate) trait LockExt<T: ?Sized> {
+pub trait LockExt<T: ?Sized> {
     fn lock_unpoisoned(&self) -> MutexGuard<'_, T>;
 }
 
@@ -31,6 +31,6 @@ impl<T: ?Sized> LockExt<T> for Mutex<T> {
 }
 
 /// A condvar wait's guard (or guard and timeout), poisoned or not.
-pub(crate) fn unpoisoned<G>(result: LockResult<G>) -> G {
+pub fn unpoisoned<G>(result: LockResult<G>) -> G {
     result.unwrap_or_else(PoisonError::into_inner)
 }

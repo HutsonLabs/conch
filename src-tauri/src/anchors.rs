@@ -34,6 +34,7 @@
 // lastSessionId, agentId, permMode, parentId?, connection? }); the ops here
 // only address anchors by `id` and never interpret the rest.
 
+use hut_core::sync::LockExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
@@ -499,7 +500,7 @@ impl AnchorStore {
     /// pending). Loads from disk on first use; later callers (e.g. a browser
     /// client booting after the GUI) get the live in-memory state.
     pub fn load(&self) -> Result<Value, String> {
-        let mut guard = self.inner.lock().unwrap();
+        let mut guard = self.inner.lock_unpoisoned();
         let st = self.ensure_loaded(&mut guard)?;
         Ok(Self::response(st))
     }
@@ -526,7 +527,7 @@ impl AnchorStore {
     }
 
     fn commit(&self, ops: &[Value], check: bool, home: Option<&Path>) -> Result<Value, String> {
-        let mut guard = self.inner.lock().unwrap();
+        let mut guard = self.inner.lock_unpoisoned();
         let st = self.ensure_loaded(&mut guard)?;
         let mut checked;
         let ops: &[Value] = if check {

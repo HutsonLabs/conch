@@ -22,6 +22,7 @@
 // (`th web`'s sync listener) was removed on 2026-09-26 along with the device
 // pairing that was its only dialer.
 
+use hut_core::sync::LockExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -114,7 +115,7 @@ fn incoming_wins(incoming: &Value, local: &Value) -> bool {
 // instead of being re-adopted as a hand edit.
 impl WorkspaceState {
     fn configured(&self) -> Option<(PathBuf, String)> {
-        self.cfg.lock().unwrap().as_ref().map(|c| (c.path.clone(), c.instance.clone()))
+        self.cfg.lock_unpoisoned().as_ref().map(|c| (c.path.clone(), c.instance.clone()))
     }
 
     /// Apply an incoming doc under the LWW rule (the caller holds `inner`).
@@ -155,7 +156,7 @@ impl WorkspaceState {
     /// that's the file-edit path, where a key the user deleted should stay gone.
     fn mutate(&self, patch: Map<String, Value>, replace: bool) -> Result<Value, String> {
         let (path, instance) = self.configured().ok_or("no workspace configured")?;
-        let mut guard = self.inner.lock().unwrap();
+        let mut guard = self.inner.lock_unpoisoned();
         Ok(self.mutate_locked(&mut guard, &path, &instance, patch, replace))
     }
 
@@ -216,7 +217,7 @@ impl WorkspaceState {
     ///    differs can only be an edit.
     fn file_changed(&self, parsed: Value) -> Option<Value> {
         let (path, instance) = self.configured()?;
-        let mut guard = self.inner.lock().unwrap();
+        let mut guard = self.inner.lock_unpoisoned();
         if let Some(cur) = guard.as_ref() {
             if cur == &parsed || doc_rev(&parsed) < doc_rev(cur) {
                 return None;
@@ -235,7 +236,7 @@ impl WorkspaceState {
 /// Load (or report) the active workspace document.
 #[tauri::command(async)]
 pub fn workspace_load(_app: AppHandle, state: State<'_, WorkspaceState>) -> Result<Value, String> {
-    Ok(state.inner.lock().unwrap().clone().unwrap_or(Value::Null))
+    Ok(state.inner.lock_unpoisoned().clone().unwrap_or(Value::Null))
 }
 
 /// Merge a patch into the workspace (bumps rev, persists, announces it).
@@ -288,7 +289,7 @@ fn open_doc(named: &Path, instance: &str) -> (PathBuf, Option<Value>) {
 /// Without `--workspace` there is no document and this does nothing.
 pub fn init(app: AppHandle, opts: &crate::cli::WebOpts) {
     let state = app.state::<WorkspaceState>();
-    if state.cfg.lock().unwrap().is_some() {
+    if state.cfg.lock_unpoisoned().is_some() {
         return; // a second `th web` forwarded through single-instance
     }
     let Some(named) = &opts.workspace else { return };
@@ -298,8 +299,8 @@ pub fn init(app: AppHandle, opts: &crate::cli::WebOpts) {
     if let Some(doc) = &doc {
         state.seen_rev.fetch_max(doc_rev(doc), Ordering::SeqCst);
     }
-    *state.inner.lock().unwrap() = doc;
-    *state.cfg.lock().unwrap() = Some(Cfg { path: path.clone(), instance });
+    *state.inner.lock_unpoisoned() = doc;
+    *state.cfg.lock_unpoisoned() = Some(Cfg { path: path.clone(), instance });
     start_watcher(&app, &state, path);
 }
 
@@ -335,7 +336,7 @@ fn start_watcher(app: &AppHandle, state: &WorkspaceState, path: PathBuf) {
     match watcher {
         Ok(mut w) => {
             if w.watch(&dir, notify::RecursiveMode::NonRecursive).is_ok() {
-                *state.watcher.lock().unwrap() = Some(w);
+                *state.watcher.lock_unpoisoned() = Some(w);
             }
         }
         Err(e) => eprintln!("workspace: watcher failed: {e}"),
@@ -411,8 +412,8 @@ mod tests {
         if let Some(doc) = &doc {
             state.seen_rev.fetch_max(doc_rev(doc), Ordering::SeqCst);
         }
-        *state.inner.lock().unwrap() = doc;
-        *state.cfg.lock().unwrap() = Some(Cfg { path, instance: instance.into() });
+        *state.inner.lock_unpoisoned() = doc;
+        *state.cfg.lock_unpoisoned() = Some(Cfg { path, instance: instance.into() });
         state
     }
 
@@ -442,7 +443,7 @@ mod tests {
 
         assert_eq!(state.file_changed(stale), None, "an older rev is an echo, not an edit");
         assert_eq!(state.file_changed(on_disk(&file)), None, "the latest write echoing back");
-        let live = state.inner.lock().unwrap().clone().unwrap();
+        let live = state.inner.lock_unpoisoned().clone().unwrap();
         assert_eq!(live, second);
         assert_eq!(on_disk(&file), second, "the file holds the latest revision");
     }
@@ -464,7 +465,7 @@ mod tests {
                 });
             }
         });
-        let live = state.inner.lock().unwrap().clone().unwrap();
+        let live = state.inner.lock_unpoisoned().clone().unwrap();
         assert_eq!(doc_rev(&live), 40);
         assert_eq!(on_disk(&file), live);
         let strays: Vec<_> = std::fs::read_dir(&dir)

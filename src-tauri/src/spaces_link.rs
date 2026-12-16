@@ -28,6 +28,7 @@
 // goes, the forge's trust folded in — and opens the folder as a project
 // there.
 
+use hut_core::sync::LockExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
@@ -173,7 +174,7 @@ impl PendingLinks {
             // else goes to parse_link (which names what it doesn't know).
             let is_pane = tauri::Url::parse(raw.trim()).is_ok_and(|u| u.host_str() == Some("pane"));
             if is_pane {
-                let mut recent = self.recent.lock().unwrap();
+                let mut recent = self.recent.lock_unpoisoned();
                 let repeat = recent
                     .as_ref()
                     .is_some_and(|(r, at)| r == raw && now.saturating_duration_since(*at) < PANE_REPEAT);
@@ -181,7 +182,7 @@ impl PendingLinks {
                 if repeat {
                     continue;
                 }
-            } else if !self.seen.lock().unwrap().insert(raw.clone()) {
+            } else if !self.seen.lock_unpoisoned().insert(raw.clone()) {
                 continue;
             }
             let item = if is_pane {
@@ -198,14 +199,14 @@ impl PendingLinks {
                     Err(e) => json!({ "error": e }),
                 }
             };
-            self.queue.lock().unwrap().push(item);
+            self.queue.lock_unpoisoned().push(item);
             added = true;
         }
         added
     }
 
     pub(crate) fn take(&self) -> Vec<Value> {
-        std::mem::take(&mut *self.queue.lock().unwrap())
+        std::mem::take(&mut *self.queue.lock_unpoisoned())
     }
 }
 
@@ -684,14 +685,18 @@ pub(crate) fn remote_git(dir: &Path, args: &[&str]) -> String {
     )
 }
 
+/// One command's run on a server: (stdout, stderr, exit code), or why it
+/// could not run.
+pub(crate) type Ran = Result<(String, String, i32), String>;
+
 /// A server, reached by `run` (a command → stdout, stderr, exit code):
 /// `SshManager::exec_within` in the app, `sh -c` in the tests, so the very
 /// strings a server runs are run against a real repository there.
-pub(crate) struct Remote<F: Fn(&str) -> Result<(String, String, i32), String>> {
+pub(crate) struct Remote<F: Fn(&str) -> Ran> {
     pub run: F,
 }
 
-impl<F: Fn(&str) -> Result<(String, String, i32), String>> Remote<F> {
+impl<F: Fn(&str) -> Ran> Remote<F> {
     /// stdout of `cmd`, trimmed, or its stderr (else `what` failed) as the error.
     fn ok(&self, cmd: &str, what: &str) -> Result<String, String> {
         let (out, err, code) = (self.run)(cmd)?;
@@ -713,7 +718,7 @@ impl<F: Fn(&str) -> Result<(String, String, i32), String>> Remote<F> {
     }
 }
 
-impl<F: Fn(&str) -> Result<(String, String, i32), String>> Host for Remote<F> {
+impl<F: Fn(&str) -> Ran> Host for Remote<F> {
     fn git(&self, dir: &Path, args: &[&str]) -> Result<String, String> {
         self.ok(&remote_git(dir, args), &format!("git {}", args.first().unwrap_or(&"")))
     }
@@ -1213,7 +1218,7 @@ mod tests {
 
     /// A "server" that is `sh -c` on this machine with `home` as its $HOME:
     /// the commands the app sends over SSH, run for real.
-    fn sh_server(home: &Path) -> Remote<impl Fn(&str) -> Result<(String, String, i32), String>> {
+    fn sh_server(home: &Path) -> Remote<impl Fn(&str) -> Ran> {
         let home = home.to_path_buf();
         Remote {
             run: move |cmd: &str| {

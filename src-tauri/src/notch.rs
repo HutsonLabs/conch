@@ -22,6 +22,7 @@
 //   bar, on every Space, shown without taking focus. The main window
 //   feeds it (ui/src/notchSync.js): the page only draws.
 
+use hut_core::sync::LockExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -67,7 +68,7 @@ pub fn notch_listen(app: tauri::AppHandle, install: Option<bool>, conn: Option<S
     crate::remote::local_only(conn.as_ref())?;
     let home = home()?;
     let state = app.state::<NotchState>();
-    let mut broker = state.broker.lock().unwrap();
+    let mut broker = state.broker.lock_unpoisoned();
     let broker = broker.get_or_insert_with(|| {
         let app = app.clone();
         let sink = move |name: &str, payload: Value| {
@@ -89,7 +90,7 @@ pub fn notch_listen(app: tauri::AppHandle, install: Option<bool>, conn: Option<S
 pub fn notch_decide(app: tauri::AppHandle, id: String, allow: bool, conn: Option<SshConn>) -> Result<bool, String> {
     crate::remote::local_only(conn.as_ref())?;
     let state = app.state::<NotchState>();
-    let broker = state.broker.lock().unwrap();
+    let broker = state.broker.lock_unpoisoned();
     Ok(broker.as_ref().is_some_and(|b| b.decide(&id, allow)))
 }
 
@@ -108,7 +109,7 @@ pub fn notch_hook_remove(conn: Option<SshConn>) -> Result<(), String> {
 #[tauri::command(async)]
 pub fn notch_window_configure(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
     let state = app.state::<NotchState>();
-    let _building = state.building.lock().unwrap();
+    let _building = state.building.lock_unpoisoned();
     match app.get_webview_window(NOTCH_WINDOW) {
         None if enabled => build(&app),
         Some(w) if !enabled => w.destroy().map_err(|e| e.to_string()),

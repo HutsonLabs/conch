@@ -54,6 +54,7 @@
 // before its hash has matched: the version check is in the same script,
 // behind the hash comparison.
 
+use hut_core::sync::LockExt;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -150,12 +151,12 @@ impl InstallSettings {
 
     /// Change some of the window's settings, keeping the rest.
     pub fn update(&self, f: impl FnOnce(&mut InstallOptions)) {
-        f(&mut self.state.lock().unwrap().opts);
+        f(&mut self.state.lock_unpoisoned().opts);
     }
 
     /// The options `conn`'s next install runs with.
     pub fn options(&self, conn: &SshConn) -> InstallOptions {
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock_unpoisoned();
         let mut opts = state.opts.clone();
         opts.upload_binary_over_ssh |= state.upload.contains(conn);
         opts
@@ -164,7 +165,7 @@ impl InstallSettings {
     /// "Upload instead": install `conn`'s server by upload from now on, and
     /// install again.
     pub fn force_upload(&self, conn: &SshConn) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock_unpoisoned();
         state.upload.insert(conn.clone());
         state.reinstall.insert(conn.clone());
     }
@@ -172,12 +173,12 @@ impl InstallSettings {
     /// "Reinstall": discard `conn`'s verified binary, so its next connect
     /// installs (and verifies) again.
     pub fn reinstall(&self, conn: &SshConn) {
-        self.state.lock().unwrap().reinstall.insert(conn.clone());
+        self.state.lock_unpoisoned().reinstall.insert(conn.clone());
     }
 
     /// Whether a reinstall of `conn` was asked for since the last call.
     pub fn take_reinstall(&self, conn: &SshConn) -> bool {
-        self.state.lock().unwrap().reinstall.remove(conn)
+        self.state.lock_unpoisoned().reinstall.remove(conn)
     }
 }
 
@@ -1092,7 +1093,7 @@ fn fetch(url: &str, part: &Path) -> Result<(), String> {
         .output()
         .map_err(|e| format!("local download: running curl: {e}"))?;
     if !out.status.success() {
-        let _ = std::fs::remove_file(&part);
+        let _ = std::fs::remove_file(part);
         let rc = out.status.code().unwrap_or(-1);
         let http: u16 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap_or(0);
         return Err(match http {
@@ -1145,7 +1146,7 @@ pub(crate) fn wget_status(stderr: &str) -> Option<u16> {
     stderr
         .lines()
         .filter_map(|l| l.trim().strip_prefix("HTTP/")?.split_whitespace().nth(1)?.parse().ok())
-        .last()
+        .next_back()
 }
 
 /// What a download tool's exit status means, for `tried`.

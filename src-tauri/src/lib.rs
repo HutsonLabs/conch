@@ -85,6 +85,7 @@ mod web;
 mod workspace;
 mod worktrees;
 
+use hut_core::sync::LockExt;
 use ssh::SshConn;
 
 use std::collections::HashMap;
@@ -323,8 +324,8 @@ impl PtyGrid {
 /// claim inside spawn_session).
 #[cfg(test)]
 fn claim_gui_term(state: &AppState, label: &str, term_id: &str) {
-    let _sessions = state.sessions.lock().unwrap();
-    state.gui_owners.lock().unwrap().insert(term_id.to_string(), label.to_string());
+    let _sessions = state.sessions.lock_unpoisoned();
+    state.gui_owners.lock_unpoisoned().insert(term_id.to_string(), label.to_string());
 }
 
 /// Every surface's spawn body (pty_spawn above, and web dispatch for browser
@@ -618,11 +619,11 @@ fn spawn_session_owned(
     build: impl FnOnce() -> Result<PtyKind, String>,
 ) -> Result<bool, String> {
     {
-        let mut guard = state.sessions.lock().unwrap();
+        let mut guard = state.sessions.lock_unpoisoned();
         // A closed window's page may still have a spawn on the wire; its
         // owned shells were already hung up (release_gui_window), and one
         // installed now would belong to nobody.
-        if owner.is_some_and(|o| state.gui_closed.lock().unwrap().contains(o)) {
+        if owner.is_some_and(|o| state.gui_closed.lock_unpoisoned().contains(o)) {
             return Err("the window closed".into());
         }
         // Generations are allocated outside this lock, so an older spawn can
@@ -641,13 +642,13 @@ fn spawn_session_owned(
             PtySession { kind: PtyKind::Pending, spawn_gen: my_gen },
         );
         if let Some(o) = owner {
-            state.gui_owners.lock().unwrap().insert(term_id.to_string(), o.to_string());
+            state.gui_owners.lock_unpoisoned().insert(term_id.to_string(), o.to_string());
         }
     }
 
     let built = build();
 
-    let mut guard = state.sessions.lock().unwrap();
+    let mut guard = state.sessions.lock_unpoisoned();
     let ours = matches!(
         guard.get(term_id),
         Some(s) if s.spawn_gen == my_gen && matches!(s.kind, PtyKind::Pending)
@@ -670,7 +671,7 @@ fn spawn_session_owned(
             // forever "starting" — but never someone else's claim.
             if ours {
                 guard.remove(term_id);
-                state.gui_owners.lock().unwrap().remove(term_id);
+                state.gui_owners.lock_unpoisoned().remove(term_id);
             }
             Err(e)
         }
@@ -689,11 +690,11 @@ fn pty_kill(state: State<'_, AppState>, term_id: String) {
 /// killed too: the Pending marker goes, and the spawn tears its shell down
 /// when it finds the slot no longer its own (see spawn_session).
 fn kill_session(state: &AppState, term_id: &str) {
-    let mut sessions = state.sessions.lock().unwrap();
+    let mut sessions = state.sessions.lock_unpoisoned();
     if let Some(old) = sessions.remove(term_id) {
         // Under the sessions lock, so a respawn's claim can't land between
         // the two and be wiped (that shell would read as nobody's).
-        state.gui_owners.lock().unwrap().remove(term_id);
+        state.gui_owners.lock_unpoisoned().remove(term_id);
         old.hangup();
     }
 }
@@ -725,8 +726,8 @@ fn reap_orphans(webview: tauri::Webview, state: State<'_, AppState>) {
 /// booting GUI window may take down (its own previous run) vs what belongs
 /// to web clients or to another GUI window and must survive.
 fn reap_orphans_impl(state: &AppState, label: &str) {
-    let mut sessions = state.sessions.lock().unwrap();
-    let mut owners = state.gui_owners.lock().unwrap();
+    let mut sessions = state.sessions.lock_unpoisoned();
+    let mut owners = state.gui_owners.lock_unpoisoned();
     sessions.retain(|id, sess| {
         // Sessions owned by a live (or in-grace) web client are not orphans —
         // the web bridge reaps those itself when their client is truly gone.
@@ -749,7 +750,7 @@ fn reap_orphans_impl(state: &AppState, label: &str) {
 /// that window has written it to its layout.
 #[tauri::command]
 fn pty_live_ids(state: State<'_, AppState>) -> Vec<String> {
-    state.sessions.lock().unwrap().keys().cloned().collect()
+    state.sessions.lock_unpoisoned().keys().cloned().collect()
 }
 
 /// A GUI window other than main is gone for good: hang up the shells it
@@ -797,8 +798,8 @@ pub(crate) fn has_gui_window(app: &tauri::AppHandle) -> bool {
 /// last had the label.
 pub(crate) fn reopen_gui_label(app: &tauri::AppHandle, label: &str) {
     if let Some(state) = app.try_state::<AppState>() {
-        let _sessions = state.sessions.lock().unwrap();
-        state.gui_closed.lock().unwrap().remove(label);
+        let _sessions = state.sessions.lock_unpoisoned();
+        state.gui_closed.lock_unpoisoned().remove(label);
     }
 }
 
@@ -807,9 +808,9 @@ pub(crate) fn reopen_gui_label(app: &tauri::AppHandle, label: &str) {
 /// hung up here) or claims after (and is refused).
 fn release_gui_terms(state: &AppState, label: &str) {
     let dropped: Vec<PtySession> = {
-        let mut sessions = state.sessions.lock().unwrap();
-        state.gui_closed.lock().unwrap().insert(label.to_string());
-        let mut owners = state.gui_owners.lock().unwrap();
+        let mut sessions = state.sessions.lock_unpoisoned();
+        state.gui_closed.lock_unpoisoned().insert(label.to_string());
+        let mut owners = state.gui_owners.lock_unpoisoned();
         let ids: Vec<String> = owners.iter().filter(|(_, o)| *o == label).map(|(id, _)| id.clone()).collect();
         ids.iter()
             .filter_map(|id| {
@@ -848,7 +849,7 @@ fn gui_windows(app: tauri::AppHandle) -> Vec<String> {
 /// a lost race leaves the winner's session here, and the winner's ownership
 /// claim and replay ring must survive the loser's error path.
 pub(crate) fn session_occupied(state: &AppState, term_id: &str) -> bool {
-    state.sessions.lock().unwrap().contains_key(term_id)
+    state.sessions.lock_unpoisoned().contains_key(term_id)
 }
 
 /// Hang up and drop one session by id — the web bridge's grace-reap for a
@@ -871,7 +872,7 @@ fn session_info(
     term_id: Option<String>,
 ) -> Result<(Option<String>, Option<String>), String> {
     let pid: Option<u32> = {
-        let guard = state.sessions.lock().unwrap();
+        let guard = state.sessions.lock_unpoisoned();
         // Only the local shell has a pid to ask; remote sessions rely on
         // the anchor path for the titlebar readout, so report nothing here.
         term_id.and_then(|id| guard.get(&id)).and_then(|s| match &s.kind {
@@ -957,7 +958,7 @@ fn write_session(state: &AppState, term_id: &str, data: &[u8]) -> Result<(), Str
     }
     // Through the pane backend (panes.rs) the terminal was attached by.
     let (backend, target) = {
-        let guard = state.sessions.lock().unwrap();
+        let guard = state.sessions.lock_unpoisoned();
         match guard.get(term_id) {
             Some(s) => (
                 s.kind.backend(),
@@ -1001,7 +1002,7 @@ fn pty_resize(
 fn resize_session(state: &AppState, term_id: &str, size: PtyGrid) -> Result<(), String> {
     // Through the pane backend (panes.rs) the terminal was attached by.
     let (backend, remote) = {
-        let guard = state.sessions.lock().unwrap();
+        let guard = state.sessions.lock_unpoisoned();
         match guard.get(term_id) {
             Some(s) => match &s.kind {
                 // A local resize is one non-blocking ioctl — fine under the lock.
@@ -1042,7 +1043,7 @@ static FS_LIST_TOKENS: std::sync::LazyLock<Mutex<HashMap<(String, String), u64>>
 /// Record `token` as the newest starter for (client, path). True = a newer
 /// listing already started, so this one is stale before it begins.
 pub(crate) fn fs_list_token_start(client: &str, path: &str, token: u64) -> bool {
-    let mut g = FS_LIST_TOKENS.lock().unwrap();
+    let mut g = FS_LIST_TOKENS.lock_unpoisoned();
     // The map holds one u64 per listed path; a burst of anchors could still
     // grow it without bound, so reset wholesale past a generous ceiling
     // (worst case: one spurious full listing per key, never a wrong one).
@@ -1069,7 +1070,7 @@ pub(crate) fn fs_list_token_stale(client: &str, path: &str, token: u64) -> bool 
 
 /// Forget a departed client's listing generations (a closed window's).
 pub(crate) fn fs_list_tokens_release(client: &str) {
-    FS_LIST_TOKENS.lock().unwrap().retain(|(c, _), _| c != client);
+    FS_LIST_TOKENS.lock_unpoisoned().retain(|(c, _), _| c != client);
 }
 
 /// List a directory for the file tree. Dirs first, then files, capped.
@@ -1225,7 +1226,7 @@ pub(crate) fn tree_watch_for(
     // stopping a notify backend can wait on its event thread, and that thread
     // must never need this lock to finish.
     let replaced = {
-        let mut g = state.watchers.lock().unwrap();
+        let mut g = state.watchers.lock_unpoisoned();
         g.insert(client.to_string(), (path.to_string(), watcher))
     };
     drop(replaced);
@@ -1245,7 +1246,7 @@ pub(crate) fn file_watch_for(
     emit: impl Fn(serde_json::Value) + Send + Sync + 'static,
 ) -> Result<(), String> {
     if paths.is_empty() {
-        let removed = { state.file_watchers.lock().unwrap().remove(client) };
+        let removed = { state.file_watchers.lock_unpoisoned().remove(client) };
         drop(removed);
         return Ok(());
     }
@@ -1254,7 +1255,7 @@ pub(crate) fn file_watch_for(
     // Same locking discipline as tree_watch_for: insert under the lock, drop
     // any replaced watcher after releasing it.
     let replaced = {
-        let mut g = state.file_watchers.lock().unwrap();
+        let mut g = state.file_watchers.lock_unpoisoned();
         g.insert(client.to_string(), watcher)
     };
     drop(replaced);
@@ -1264,7 +1265,7 @@ pub(crate) fn file_watch_for(
 /// Registry seam: `client` no longer wants its tree watched (sidebar closed
 /// or anchor cleared on that client). Other clients' watchers are untouched.
 pub(crate) fn tree_unwatch_for(state: &TreeWatch, client: &str) {
-    let removed = { state.watchers.lock().unwrap().remove(client) };
+    let removed = { state.watchers.lock_unpoisoned().remove(client) };
     drop(removed);
 }
 
@@ -1273,7 +1274,7 @@ pub(crate) fn tree_unwatch_for(state: &TreeWatch, client: &str) {
 /// expiry path.
 pub(crate) fn tree_release_client(state: &TreeWatch, client: &str) {
     tree_unwatch_for(state, client);
-    let removed = { state.file_watchers.lock().unwrap().remove(client) };
+    let removed = { state.file_watchers.lock_unpoisoned().remove(client) };
     drop(removed);
     // Its git status watches go too (repos still watched by other clients
     // keep polling; only this client's stake is released).
@@ -1286,7 +1287,7 @@ pub(crate) fn tree_release_web_clients(state: &TreeWatch) {
     // Take the browsers' out under the lock, drop them after (see
     // tree_watch_for on why a watcher never drops under this lock).
     fn take_web<V>(m: &Mutex<HashMap<String, V>>) -> Vec<V> {
-        let mut g = m.lock().unwrap();
+        let mut g = m.lock_unpoisoned();
         let web: Vec<String> = g.keys().filter(|c| !is_gui_client(c)).cloned().collect();
         web.iter().filter_map(|c| g.remove(c)).collect()
     }
@@ -1415,7 +1416,7 @@ impl WatchQueue {
     }
 
     fn run(&self, job: impl FnOnce() + Send + 'static) {
-        let _ = self.0.lock().unwrap().send(Box::new(job));
+        let _ = self.0.lock_unpoisoned().send(Box::new(job));
     }
 }
 
@@ -2138,7 +2139,7 @@ fn queue_opens(app: &tauri::AppHandle, paths: Vec<String>) {
         return;
     }
     if let Some(state) = app.try_state::<PendingOpen>() {
-        state.0.lock().unwrap().extend(items);
+        state.0.lock_unpoisoned().extend(items);
     }
     create_main_window(app);
     let _ = app.emit("file://open", ());
@@ -2156,7 +2157,7 @@ fn take_pending_opens(webview: tauri::Webview, state: State<PendingOpen>) -> Vec
     if webview.label() != MAIN_WINDOW {
         return Vec::new();
     }
-    std::mem::take(&mut *state.0.lock().unwrap())
+    std::mem::take(&mut *state.0.lock_unpoisoned())
 }
 
 /// Create (or focus) the main window. Built on demand from the `create: false`
@@ -2546,7 +2547,7 @@ fn show_manual_update(app: &tauri::AppHandle, version: &str, current: &str) {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn record_available(app: &tauri::AppHandle, version: &str) {
     let state: State<UpdateAvailable> = app.state();
-    *state.0.lock().unwrap() = Some(version.to_string());
+    *state.0.lock_unpoisoned() = Some(version.to_string());
     web::emit_all(app, "update://available", serde_json::json!({ "version": version }));
 }
 
@@ -2697,7 +2698,7 @@ fn update_check(app: tauri::AppHandle) {
 /// Seed for the titlebar pill after a webview (re)load.
 #[tauri::command]
 fn update_status(state: State<UpdateAvailable>) -> Option<String> {
-    state.0.lock().unwrap().clone()
+    state.0.lock_unpoisoned().clone()
 }
 
 /// The pill's click: re-fetch (the Update handle isn't kept across events),
@@ -3406,7 +3407,7 @@ fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
         // semantics: quitting the app must behave like a real
         // terminal's quit (nohup'd jobs survive), not SIGKILL them.
         if let Some(state) = app.try_state::<AppState>() {
-            for (_, sess) in state.sessions.lock().unwrap().drain() {
+            for (_, sess) in state.sessions.lock_unpoisoned().drain() {
                 sess.hangup();
             }
         }
@@ -3669,7 +3670,7 @@ mod pty_lock_tests {
             "a spawn that lost its tab to a kill must report the loss"
         );
         assert!(
-            state.sessions.lock().unwrap().get("t1").is_none(),
+            state.sessions.lock_unpoisoned().get("t1").is_none(),
             "a killed tab must stay dead even when its spawn finishes later"
         );
     }
@@ -3693,7 +3694,7 @@ mod pty_lock_tests {
             "the spawn that finished late must report the loss"
         );
         assert_eq!(
-            state.sessions.lock().unwrap().get("t1").map(|s| s.spawn_gen),
+            state.sessions.lock_unpoisoned().get("t1").map(|s| s.spawn_gen),
             Some(2),
             "the spawn that finished late must not clobber its replacement"
         );
@@ -3710,7 +3711,7 @@ mod pty_lock_tests {
         let newer = spawn_session(&state, "t1", 2, || Ok(PtyKind::Pending));
         let older = spawn_session(&state, "t1", 1, || Ok(PtyKind::Pending));
         assert_eq!(
-            state.sessions.lock().unwrap().get("t1").map(|s| s.spawn_gen),
+            state.sessions.lock_unpoisoned().get("t1").map(|s| s.spawn_gen),
             Some(2),
             "an older spawn must never evict a newer session"
         );
@@ -3752,7 +3753,7 @@ mod pty_lock_tests {
             .openpty(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 })
             .unwrap();
         let writer: Box<dyn std::io::Write + Send> = Box::new(StuckWriter);
-        state.sessions.lock().unwrap().insert(
+        state.sessions.lock_unpoisoned().insert(
             "t1".into(),
             PtySession {
                 kind: PtyKind::Local {
@@ -3822,7 +3823,7 @@ mod reap_ownership_tests {
         reap_orphans_impl(&state, MAIN_WINDOW);
 
         let sessions: Vec<String> = {
-            let g = state.sessions.lock().unwrap();
+            let g = state.sessions.lock_unpoisoned();
             let mut v: Vec<String> = g.keys().cloned().collect();
             v.sort();
             v
@@ -3850,7 +3851,7 @@ mod reap_ownership_tests {
         web::claim_term("client-own-web", "t-own-web");
         insert_session(&state, "t-own-web");
         let live = |state: &AppState| {
-            let mut v: Vec<String> = state.sessions.lock().unwrap().keys().cloned().collect();
+            let mut v: Vec<String> = state.sessions.lock_unpoisoned().keys().cloned().collect();
             v.sort();
             v
         };
@@ -3864,7 +3865,7 @@ mod reap_ownership_tests {
 
         reap_orphans_impl(&state, MAIN_WINDOW);
         assert_eq!(live(&state), vec!["t-own-web"]);
-        assert!(state.gui_owners.lock().unwrap().is_empty(), "reaped shells drop their owner record");
+        assert!(state.gui_owners.lock_unpoisoned().is_empty(), "reaped shells drop their owner record");
         web::release_term("t-own-web");
     }
 
@@ -3881,7 +3882,7 @@ mod reap_ownership_tests {
         assert_eq!(owned, vec!["t-o-2", "t-o-3"]);
         release_gui_terms(&state, "win-2");
         assert!(gui_owned_terms(&state, "win-2").is_empty());
-        let live: Vec<String> = state.sessions.lock().unwrap().keys().cloned().collect();
+        let live: Vec<String> = state.sessions.lock_unpoisoned().keys().cloned().collect();
         assert_eq!(live, vec!["t-o-1"], "main's shell is untouched");
         assert_eq!(gui_owned_terms(&state, MAIN_WINDOW), vec!["t-o-1"]);
     }
@@ -3897,14 +3898,14 @@ mod reap_ownership_tests {
             Ok(PtyKind::Pending)
         });
         assert_eq!(lost, Ok(false), "the in-flight spawn lost its slot");
-        assert!(state.sessions.lock().unwrap().is_empty());
-        assert!(state.gui_owners.lock().unwrap().is_empty());
+        assert!(state.sessions.lock_unpoisoned().is_empty());
+        assert!(state.gui_owners.lock_unpoisoned().is_empty());
 
         let refused = spawn_session_owned(&state, "t-c-2", 2, Some("win-3"), || Ok(PtyKind::Pending));
         assert!(refused.is_err(), "a closed window can't claim a shell");
-        assert!(state.sessions.lock().unwrap().is_empty());
+        assert!(state.sessions.lock_unpoisoned().is_empty());
 
-        state.gui_closed.lock().unwrap().remove("win-3"); // open_window reuses the label
+        state.gui_closed.lock_unpoisoned().remove("win-3"); // open_window reuses the label
         assert_eq!(spawn_session_owned(&state, "t-c-3", 3, Some("win-3"), || Ok(PtyKind::Pending)), Ok(true));
         assert_eq!(gui_owned_terms(&state, "win-3"), vec!["t-c-3"]);
     }
@@ -3927,12 +3928,12 @@ mod reap_ownership_tests {
             Ok(PtyKind::Pending)
         });
         assert_eq!(raced, Ok(false));
-        assert!(!state.sessions.lock().unwrap().contains_key("t-k"));
-        assert!(!state.gui_owners.lock().unwrap().contains_key("t-k"));
+        assert!(!state.sessions.lock_unpoisoned().contains_key("t-k"));
+        assert!(!state.gui_owners.lock_unpoisoned().contains_key("t-k"));
 
         // A failed fresh spawn unwinds its record with its Pending marker.
         assert!(spawn_session_owned(&state, "t-f", 4, Some("win-2"), || Err("no".into())).is_err());
-        assert!(!state.gui_owners.lock().unwrap().contains_key("t-f"));
+        assert!(!state.gui_owners.lock_unpoisoned().contains_key("t-f"));
     }
 
     /// Who a menu pick or an IDE tool call goes to: the focused window, else
@@ -4153,7 +4154,7 @@ mod hangup_escalation_tests {
         let state = AppState::default();
         let (old, old_pid) = spawn_sh("trap '' HUP TERM; while :; do sleep 1; done");
         std::thread::sleep(Duration::from_millis(400));
-        state.sessions.lock().unwrap().insert("t-esc".into(), old);
+        state.sessions.lock_unpoisoned().insert("t-esc".into(), old);
 
         // The respawn: a plain child that any stray signal would kill.
         let (new_sess, new_pid) = spawn_sh("while :; do sleep 1; done");
@@ -4378,7 +4379,7 @@ mod tree_watch_registry_tests {
             file_watch_for(&tw, c, vec![file.to_string_lossy().into_owned()], |_| {}).unwrap();
         }
         fn keys<V>(m: &Mutex<HashMap<String, V>>) -> Vec<String> {
-            let mut v: Vec<String> = m.lock().unwrap().keys().cloned().collect();
+            let mut v: Vec<String> = m.lock_unpoisoned().keys().cloned().collect();
             v.sort();
             v
         }

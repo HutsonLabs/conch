@@ -41,12 +41,14 @@ pub fn dead_conn() -> Value {
 /// A `th web` whose `~/.ssh` knows `fx` as [`ALIAS`] (and [`DEAD_ALIAS`]),
 /// installing hut-server from the fixture's asset server, plus `env`.
 pub fn app(name: &str, fx: &Fixture, env: &[(&str, &str)]) -> Daemon {
-    let mut opts = DaemonOpts::default();
-    opts.env = vec![
-        ("HUT_SERVER_RELEASE_BASE".into(), fx.remote_base()),
-        ("HUT_SERVER_RELEASE_BASE_LOCAL".into(), fx.local_base()),
-        ("HUT_SERVER_MANIFEST".into(), fx.release.manifest.to_string_lossy().into_owned()),
-    ];
+    let mut opts = DaemonOpts {
+        env: vec![
+            ("HUT_SERVER_RELEASE_BASE".into(), fx.remote_base()),
+            ("HUT_SERVER_RELEASE_BASE_LOCAL".into(), fx.local_base()),
+            ("HUT_SERVER_MANIFEST".into(), fx.release.manifest.to_string_lossy().into_owned()),
+        ],
+        ..Default::default()
+    };
     opts.env.extend(env.iter().map(|(k, v)| (k.to_string(), v.to_string())));
     Daemon::start(name, opts, |home| {
         let ssh = home.join(".ssh");

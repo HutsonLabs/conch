@@ -444,10 +444,9 @@ fn app_sources() -> Vec<(String, String)> {
 fn the_legacy_switches_are_gone() {
     let mut found = Vec::new();
     for (file, code) in app_sources() {
-        for switch in ["HUT_REMOTE_LEGACY"] {
-            if code.contains(switch) {
-                found.push(format!("{file}: {switch}"));
-            }
+        let switch = "HUT_REMOTE_LEGACY";
+        if code.contains(switch) {
+            found.push(format!("{file}: {switch}"));
         }
     }
     assert!(found.is_empty(), "the cut-over leaves no way back to the legacy paths: {found:?}");

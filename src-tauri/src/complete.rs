@@ -23,6 +23,7 @@
 //
 // Never logged: the prompt (it carries the user's code) and the answer.
 
+use hut_core::sync::LockExt;
 use std::collections::HashMap;
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
@@ -106,7 +107,7 @@ pub(crate) fn failure_message(code: Option<i32>, stderr: &str) -> String {
 /// Take the child out of the map and reap it. None when a cancel (or the
 /// timeout, or an earlier completion) already did.
 fn take(state: &CompleteState, id: u64) -> Option<Child> {
-    state.children.lock().unwrap().remove(&id)
+    state.children.lock_unpoisoned().remove(&id)
 }
 
 /// Kill and reap the child for `id`, if it is still ours. Killing before
@@ -147,7 +148,7 @@ pub fn claude_complete(
         .map_err(|e| e.to_string())?;
     let mut stdout = child.stdout.take().ok_or("no stdout")?;
     let mut stderr = child.stderr.take().ok_or("no stderr")?;
-    state.children.lock().unwrap().insert(id, child);
+    state.children.lock_unpoisoned().insert(id, child);
 
     // Readers on their own threads: the child's pipes must drain whatever
     // happens, and a killed child closes them, which ends the read.
@@ -355,7 +356,7 @@ mod tests {
         let state = CompleteState::default();
         let child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
         let pid = child.id();
-        state.children.lock().unwrap().insert(7, child);
+        state.children.lock_unpoisoned().insert(7, child);
         assert!(kill(&state, 7));
         assert!(!kill(&state, 7));
         // Reaped: kill -0 must fail now.

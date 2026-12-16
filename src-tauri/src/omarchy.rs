@@ -246,6 +246,7 @@ pub fn omarchy_theme() -> Option<Source> {
 /// and the old layout swaps a symlink. Started once, from setup.
 #[cfg(target_os = "linux")]
 pub fn watch(app: &tauri::AppHandle) {
+    use hut_core::sync::LockExt;
     use notify::Watcher;
     use std::sync::{Mutex, OnceLock};
     use tauri::Emitter;
@@ -270,7 +271,7 @@ pub fn watch(app: &tauri::AppHandle) {
         // Mid-switch the theme is briefly missing: keep the last palette
         // rather than announcing none.
         let Some(now) = read_in(&watched) else { return };
-        let mut last = last.lock().unwrap();
+        let mut last = last.lock_unpoisoned();
         if last.as_ref() == Some(&now) {
             return;
         }

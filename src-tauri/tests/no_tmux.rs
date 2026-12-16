@@ -307,8 +307,8 @@ fn js_code(src: &str) -> String {
             let end = rest.find('\n').map_or(src.len(), |n| i + n);
             out.push_str(&spaces(&src[i..end]));
             i = end;
-        } else if rest.starts_with("/*") {
-            let end = rest[2..].find("*/").map_or(src.len(), |n| i + 2 + n + 2);
+        } else if let Some(body) = rest.strip_prefix("/*") {
+            let end = body.find("*/").map_or(src.len(), |n| i + 2 + n + 2);
             out.push_str(&spaces(&src[i..end]));
             i = end;
         } else if b[i] == b'"' || b[i] == b'\'' || b[i] == b'`' {

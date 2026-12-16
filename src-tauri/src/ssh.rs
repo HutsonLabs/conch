@@ -20,6 +20,7 @@
 // `#[tauri::command]` runs on the main thread, and blocking it freezes the
 // window for the length of an ssh round trip.
 
+use hut_core::sync::LockExt;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -237,7 +238,7 @@ impl ChannelIo {
     // channel closed). Cloned out of the slot so the lock is never held
     // across the send.
     fn half(&self) -> Result<Arc<russh::ChannelWriteHalf<client::Msg>>, String> {
-        self.0.lock().unwrap().clone().ok_or_else(|| "the connection to the host is gone".to_string())
+        self.0.lock_unpoisoned().clone().ok_or_else(|| "the connection to the host is gone".to_string())
     }
 
     pub(crate) fn write(&self, data: &[u8]) -> Result<(), String> {
@@ -267,7 +268,7 @@ impl ChannelIo {
     /// up, and the reader ends.
     #[cfg_attr(not(desktop), allow(dead_code))]
     pub(crate) fn close(&self) {
-        if let Some(half) = self.0.lock().unwrap().take() {
+        if let Some(half) = self.0.lock_unpoisoned().take() {
             tauri::async_runtime::spawn(async move {
                 let _ = half.close().await;
             });
@@ -397,13 +398,13 @@ impl Gate {
     /// The failure a caller that queued at `queued` waited on, if that dial
     /// failed after it queued and recently.
     fn shared_failure(&self, queued: Instant) -> Option<DialFailure> {
-        let failed = self.failed.lock().unwrap();
+        let failed = self.failed.lock_unpoisoned();
         let (at, why) = failed.as_ref()?;
         (*at >= queued && at.elapsed() < SHARED_FAILURE).then(|| why.clone())
     }
 
     fn record(&self, outcome: Option<&DialFailure>) {
-        *self.failed.lock().unwrap() = outcome.map(|f| (Instant::now(), f.clone()));
+        *self.failed.lock_unpoisoned() = outcome.map(|f| (Instant::now(), f.clone()));
     }
 }
 
@@ -575,12 +576,12 @@ impl client::Handler for Client {
                     let _ = store.learn(&self.host, self.port, key);
                     return Ok(true);
                 }
-                *self.issue.lock().unwrap() = Some(HostKeyIssue::Unknown { fingerprint });
+                *self.issue.lock_unpoisoned() = Some(HostKeyIssue::Unknown { fingerprint });
                 Ok(false)
             }
             Err(_) => {
                 // Changed key, or a known_hosts line we can't parse.
-                *self.issue.lock().unwrap() = Some(HostKeyIssue::Changed { fingerprint });
+                *self.issue.lock_unpoisoned() = Some(HostKeyIssue::Changed { fingerprint });
                 Ok(false)
             }
         }
@@ -796,7 +797,7 @@ async fn pump_pty(
         }
     };
     if lost {
-        write.lock().unwrap().take();
+        write.lock_unpoisoned().take();
     }
     lost
 }
@@ -866,13 +867,13 @@ impl SshManager {
 
     // Remember the app handle so connection transitions can be announced.
     pub fn set_app(&self, app: tauri::AppHandle) {
-        *self.app.lock().unwrap() = Some(app);
+        *self.app.lock_unpoisoned() = Some(app);
     }
 
     /// The app handle, once set: for a caller that needs the app's other
     /// state on a connection's behalf (remote::holders' install settings).
     pub fn app_handle(&self) -> Option<tauri::AppHandle> {
-        self.app.lock().unwrap().clone()
+        self.app.lock_unpoisoned().clone()
     }
 
     // Announce a connection's liveness on `ssh://state` so the titlebar can say
@@ -880,9 +881,9 @@ impl SshManager {
     // that quietly stopped responding. Emitted on every established connection
     // and the moment a pooled one is found dead.
     fn emit_state(&self, key: &str, up: bool) {
-        let app = self.app.lock().unwrap().clone();
+        let app = self.app.lock_unpoisoned().clone();
         if let Some(app) = app {
-            let _ = crate::web::emit_all(&app, "ssh://state", serde_json::json!({ "key": key, "up": up }));
+            crate::web::emit_all(&app, "ssh://state", serde_json::json!({ "key": key, "up": up }));
         }
     }
 
@@ -904,7 +905,7 @@ impl SshManager {
     /// fresh gate would let the next caller dial alongside that one.
     pub fn disconnect(&self, conn: &SshConn) {
         let key = conn.key();
-        let dropped = self.pool.lock().unwrap().remove(&key);
+        let dropped = self.pool.lock_unpoisoned().remove(&key);
         if dropped.is_some() {
             tracing::info!(host = %conn.host, key = %key, "ssh: dropped the pooled connection (reconnect)");
             drop(dropped);
@@ -918,6 +919,8 @@ impl SshManager {
     // output as `pty://output/<term_id>` / `pty://exit/<term_id>` (same events,
     // gen-tagged payloads, and generation semantics as the local PTY). Returns the
     // writable half so the caller can route keystrokes/resizes.
+    // The arguments are the local spawn's, one for one (lib.rs's one caller).
+    #[allow(clippy::too_many_arguments)]
     pub fn spawn_pty(
         &self,
         app: tauri::AppHandle,
@@ -1166,7 +1169,7 @@ impl SshManager {
     fn evict(&self, conn: &SshConn, link: &Link) {
         let key = conn.key();
         let evicted = {
-            let mut pool = self.pool.lock().unwrap();
+            let mut pool = self.pool.lock_unpoisoned();
             match pool.get(&key) {
                 Some(pooled) if Arc::ptr_eq(&pooled.handle, &link.handle) => pool.remove(&key),
                 _ => None,
@@ -1351,7 +1354,7 @@ impl SshManager {
         let pooled = Pooled::new(handle);
         let link = pooled.link();
         self.watch_link(key, &pooled);
-        let replaced = self.pool.lock().unwrap().insert(key.to_string(), pooled);
+        let replaced = self.pool.lock_unpoisoned().insert(key.to_string(), pooled);
         drop(replaced);
         self.emit_state(key, true);
         link
@@ -1380,7 +1383,7 @@ impl SshManager {
         let handle = Arc::downgrade(&pooled.handle);
         let kill = pooled.kill.clone();
         let killed = Kill(kill.subscribe()).fired();
-        let app = self.app.lock().unwrap().clone();
+        let app = self.app.lock_unpoisoned().clone();
         let key = key.to_string();
         spawn_detached(async move {
             tokio::pin!(killed);
@@ -1412,7 +1415,7 @@ impl SshManager {
 
     fn ping_timing(&self) -> (Duration, Duration) {
         #[cfg(test)]
-        if let Some(timing) = *self.ping_timing.lock().unwrap() {
+        if let Some(timing) = *self.ping_timing.lock_unpoisoned() {
             return timing;
         }
         (PING_INTERVAL, PING_TIMEOUT)
@@ -1421,7 +1424,7 @@ impl SshManager {
     // The per-host connect gate: whoever holds it is the only one dialing
     // that host.
     fn gate(&self, key: &str) -> Arc<Gate> {
-        let mut gates = self.gates.lock().unwrap();
+        let mut gates = self.gates.lock_unpoisoned();
         gates.entry(key.to_string()).or_default().clone()
     }
 
@@ -1432,7 +1435,7 @@ impl SshManager {
     // the disconnect announced.
     fn pooled(&self, key: &str) -> Option<Link> {
         let (found, dead) = {
-            let mut pool = self.pool.lock().unwrap();
+            let mut pool = self.pool.lock_unpoisoned();
             match pool.get(key) {
                 None => (None, None),
                 Some(p) if p.is_dead() => (None, pool.remove(key)),
@@ -1513,7 +1516,7 @@ impl SshManager {
             Err(e) => {
                 // A refused host key surfaces here as a generic protocol error;
                 // the handler stashed the real reason on its way past.
-                let issue = issue.lock().unwrap().clone();
+                let issue = issue.lock_unpoisoned().clone();
                 return Err(match issue {
                     Some(HostKeyIssue::Unknown { fingerprint }) => {
                         Diagnosis::HostKeyUnknown { fingerprint }
@@ -1612,7 +1615,7 @@ impl SshManager {
             user: r.user.clone(),
             hostname: r.hostname.clone(),
             port: r.port,
-            identities: r.identities.iter().map(tildify).collect(),
+            identities: r.identities.iter().map(|p| tildify(p)).collect(),
             from_config: r.from_config,
             diagnosis,
         }
@@ -1646,7 +1649,7 @@ impl SshManager {
                 let connect = client::connect(config, (r.hostname.as_str(), r.port), client);
                 let mut handle = connect
                     .await
-                    .map_err(|e| match issue.lock().unwrap().clone() {
+                    .map_err(|e| match issue.lock_unpoisoned().clone() {
                         Some(_) => "host key is not trusted".to_string(),
                         None => format!("connect to {}:{} failed: {e}", r.hostname, r.port),
                     })?;
@@ -1855,7 +1858,7 @@ async fn try_key(
 
 // Display form for a key path — the modal shows "~/.ssh/id_ed25519", not the
 // absolute path, matching how the rest of the UI renders home-rooted paths.
-fn tildify(path: &PathBuf) -> String {
+fn tildify(path: &std::path::Path) -> String {
     let p = path.display().to_string();
     let home = std::env::var("HOME").unwrap_or_default();
     match (home.is_empty(), p.strip_prefix(&home)) {
@@ -2635,7 +2638,7 @@ pub(crate) mod test_server {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();
             {
-                let _one = fx.learn.lock().unwrap();
+                let _one = fx.learn.lock_unpoisoned();
                 let key = fx.host_key.public_key();
                 learn_known_hosts_path("127.0.0.1", port, key, &fx.known_hosts).unwrap();
             }
@@ -2677,7 +2680,7 @@ pub(crate) mod test_server {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();
             {
-                let _one = fx.learn.lock().unwrap();
+                let _one = fx.learn.lock_unpoisoned();
                 learn_known_hosts_path("127.0.0.1", port, fx.host_key.public_key(), &fx.known_hosts).unwrap();
             }
             let frozen = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -2865,7 +2868,7 @@ mod pool_tests {
 
         let lost = tokio::time::timeout(Duration::from_secs(1), pty).await.expect("the PTY reader outlived the disconnect");
         assert!(lost.unwrap(), "a dropped connection is a lost link, not an exited shell");
-        assert!(slot.lock().unwrap().is_none(), "the pane's write half was kept");
+        assert!(slot.lock_unpoisoned().is_none(), "the pane's write half was kept");
         let out = tokio::time::timeout(Duration::from_secs(1), exec).await.expect("the exec outlived the disconnect");
         assert!(out.unwrap().is_err());
         assert!(
@@ -3053,7 +3056,7 @@ mod pool_tests {
         let server = TestServer::start(10).await;
         let (conn, frozen) = server.via_relay().await;
         let mgr = Arc::new(SshManager::default());
-        *mgr.ping_timing.lock().unwrap() = Some((Duration::from_millis(200), Duration::from_millis(600)));
+        *mgr.ping_timing.lock_unpoisoned() = Some((Duration::from_millis(200), Duration::from_millis(600)));
 
         let t = terminal(&mgr, &conn).await;
         // Healthy: pings are answered, and the connection stays.
