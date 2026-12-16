@@ -101,6 +101,13 @@ export const DEFAULTS = {
   // (sixel and iTerm2's OSC 1337) draw in the scrollback (termImages.js).
   // Off, xterm drops those sequences the way it did before the addon.
   termImages: true,
+  // Accessibility (termA11y.js). xterm's screen-reader mode: "auto" follows
+  // VoiceOver where the app can ask (the macOS app), else off; "on" / "off".
+  termScreenReader: "auto",
+  // xterm's minimum contrast ratio for every cell's text against its
+  // background: 4.5 is WCAG AA; 1 draws the theme's colors as they are. The
+  // OS's Increase contrast raises it to 7.
+  termMinContrast: 4.5,
   // Programming ligatures (=> != ::) in the terminal (termLigatures.js), as
   // the editor has always drawn them with the same font. Off, every cell is
   // drawn on its own.
@@ -333,6 +340,9 @@ export function adoptLayout(ui) {
 }
 // Read before migrate() gives every install a settings object; stored after.
 const layoutAdopted = adoptLayout(getUiState());
+/// This launch is a new install's first: nothing was stored before it.
+/// main.js starts the start screen's welcome from it (startScreenModel.js).
+export const newInstall = layoutAdopted?.topbarPinned === false;
 
 function migrate() {
   const ui = getUiState();

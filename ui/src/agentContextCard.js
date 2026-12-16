@@ -82,7 +82,7 @@ export function buildContextModel(ctx, { cwdLabel, branch } = {}) {
   }
   if (!files.some((f) => f.scope === "project") && ctx?.claudeMd?.repoPath) {
     cmRows.push({
-      empty: "no CLAUDE.md in this repo — ↵ creates one at the anchor",
+      empty: "no CLAUDE.md in this repo — ↵ creates one at the project root",
       action: { type: "create", path: ctx.claudeMd.repoPath },
     });
   }
@@ -124,8 +124,8 @@ export function buildContextModel(ctx, { cwdLabel, branch } = {}) {
     subtitle: branch ? `${cwdLabel ?? cwd} · ${branch}` : (cwdLabel ?? cwd),
     sections,
     footer:
-      "Every row is a file on this host — local anchor, local file; remote " +
-      "anchor, remote file. Nothing here is a copy.",
+      "Every row is a file on this host — local project, local file; remote " +
+      "project, remote file. Nothing here is a copy.",
   };
 }
 

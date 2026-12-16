@@ -616,3 +616,49 @@ test("opening the dialog asks the backend nothing", async () => {
   await flush();
   expect(invokes.map(([cmd]) => cmd)).toEqual([]);
 });
+
+// D10: Claude trust is asked where it is needed — before a background agent
+// launches (it runs headless, where an untrusted folder's hooks and settings
+// silently don't apply) — and no longer when a project is opened.
+test("launch checks Claude trust for the resolved local folder first", async () => {
+  replies.resolve_local_dir = "/Users/h/w";
+  replies.claude_trust_status = { trusted: true, exists: true };
+  replies.new_agent_launch = { agentId: "ag_t", pid: 1, report: [] };
+  const { panel } = openDialog({ cwd: "~/w" });
+  const p = promptEl(panel);
+  p.value = "go";
+  fire(p, "input");
+  fire(launchBtn(panel), "click");
+  await flush();
+  await flush();
+  const order = invokes.map(([c]) => c);
+  expect(order.indexOf("resolve_local_dir")).toBeGreaterThanOrEqual(0);
+  expect(invokes.find(([c]) => c === "claude_trust_status")[1]).toEqual({ path: "/Users/h/w", conn: null });
+  expect(order.indexOf("claude_trust_status")).toBeLessThan(order.indexOf("new_agent_launch"));
+  // Trusted already: nothing granted.
+  expect(order).not.toContain("claude_trust_grant");
+});
+
+test("a server's launch asks no local trust question", async () => {
+  replies.new_agent_launch = { agentId: "ag_r", pid: 1, report: [] };
+  const conn = { host: "deck.local", user: null, port: null };
+  const { panel } = openDialog({ cwd: "~/w", host: "remote deck.local", conn });
+  const p = promptEl(panel);
+  p.value = "go";
+  fire(p, "input");
+  fire(launchBtn(panel), "click");
+  await flush();
+  const order = invokes.map(([c]) => c);
+  expect(order).not.toContain("claude_trust_status");
+  expect(order).toContain("new_agent_launch");
+});
+
+test("opening a project no longer offers Claude trust; the menu row stays", () => {
+  const { readFileSync } = require("fs");
+  const { join } = require("path");
+  const anchors = readFileSync(join(import.meta.dir, "../src/anchors.js"), "utf8");
+  expect(anchors).not.toMatch(/offerTrust/);
+  expect(anchors).toContain('label: "Trust folder for Claude"');
+  const dialog = readFileSync(join(import.meta.dir, "../src/newAgent.js"), "utf8");
+  expect(dialog).toMatch(/import \{ offerTrust \} from "\.\/claudeTrust\.js"/);
+});

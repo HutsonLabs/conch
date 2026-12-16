@@ -5,12 +5,17 @@
 // repo-scoped allow rules — nothing errors, features are just inert. The
 // backend exposes claude_trust_status / claude_trust_grant (a safe
 // read-modify-write of ~/.claude.json on the anchor's host), and this module
-// owns the UX around them: a one-time offer when a workspace is anchored, and
-// a per-(connection|path) memory of "no thanks" in uistate so an anchor never
-// nags twice.
+// owns the UX around them: a one-time offer where trust is actually needed,
+// and a per-(connection|path) memory of "no thanks" in uistate so a folder
+// never nags twice.
 //
-// Everything here is fire-and-forget from the caller's point of view: trust
-// is a nicety, and anchoring never waits on it.
+// Where it is needed: an unattended agent — the new-agent dialog (⌘⇧N) and
+// `th agent run` behind it — runs headless, where an untrusted folder's
+// hooks and settings silently don't apply. An interactive `claude` in a
+// terminal tab asks for trust itself, in its own TUI, and ghost text runs in
+// a temp dir; so opening a project asks nothing (it once did, on every
+// untrusted folder). The project menu's "Trust folder for Claude" is the
+// manual way, and the way back from a "not now".
 import { invoke } from "./tauri.js";
 import { toast, confirmDialog } from "./toast.js";
 import { getUiState, saveUiState } from "./uistate.js";
@@ -45,9 +50,10 @@ function forgetTrustDecline(conn, path) {
 /// Mark the folder trusted in ~/.claude.json on its host. Errors are strings
 /// worth reading (a locked or corrupt ~/.claude.json), so they toast verbatim.
 /// Clears any remembered decline — the user just changed their mind.
-export async function grantTrust(path, conn) {
+/// `ask` is the invoke to use (newAgent.js passes its test seam).
+export async function grantTrust(path, conn, { ask = invoke } = {}) {
   try {
-    await invoke("claude_trust_grant", { path, conn: conn ?? null });
+    await ask("claude_trust_grant", { path, conn: conn ?? null });
     forgetTrustDecline(conn, path);
     return true;
   } catch (e) {
@@ -56,26 +62,27 @@ export async function grantTrust(path, conn) {
   }
 }
 
-/// The anchor-time affordance: if the folder is untrusted (and this anchor
-/// hasn't declined before), ask once. Callers do NOT await this — the anchor
-/// is already live; trust only decides whether its Claude sessions get the
-/// repo's hooks/settings.
-export async function offerTrust(path, conn) {
+/// The background agent's affordance (newAgent.js, before it launches): if
+/// the folder is untrusted (and hasn't been declined before), ask once.
+/// Resolves when answered — the launch waits, since trust granted after the
+/// agent starts would be too late for it — and never throws: a question it
+/// can't ask (an old CLI, an unreadable ~/.claude.json) is no question.
+export async function offerTrust(path, conn, { ask = invoke, confirm = confirmDialog } = {}) {
   if (!path || isTrustDeclined(conn, path)) return;
   let status;
   try {
-    status = await invoke("claude_trust_status", { path, conn: conn ?? null });
+    status = await ask("claude_trust_status", { path, conn: conn ?? null });
   } catch {
     return; // old CLI / unreadable ~/.claude.json — nothing to offer, stay quiet
   }
   if (!status || status.trusted) return;
-  const ok = await confirmDialog({
+  const ok = await confirm({
     title: "Trust this folder for Claude?",
     body:
-      "Until trusted, Claude sessions here skip project hooks, status line, " +
-      "extra allowed directories, and repo permission rules.",
+      "An agent started from here runs unattended, and in an untrusted folder it skips " +
+      "the project's hooks, status line, extra allowed directories, and permission rules.",
     confirmLabel: "Trust folder",
   });
-  if (ok) await grantTrust(path, conn);
+  if (ok) await grantTrust(path, conn, { ask });
   else rememberTrustDecline(conn, path);
 }

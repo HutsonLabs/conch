@@ -48,6 +48,23 @@ export function relLabel(path, root) {
   return path;
 }
 
+/// Whether the welcome is owed: a new install (main.js writes welcomeDone
+/// false on its first launch; an older install has no key and never sees
+/// it) that has no project yet. A project, or asking for the terminal, ends
+/// it for good.
+export function welcomeDue(ui, projects) {
+  return ui?.welcomeDone === false && !projects;
+}
+
+/// The welcome's two lines: what a project is, and what not having one means.
+/// The anchored model is the one idea a terminal user hasn't met before
+/// (PRODUCT.md, Users); this is the only place it is said up front.
+export const WELCOME_LINES = [
+  "A project is a folder, on this Mac or on a server, that its terminals, " +
+    "files, editor, git branch and agents all follow. Switch projects and all of it switches.",
+  "Without one, term.hut is a plain terminal. Shells and agents keep running after the window closes.",
+];
+
 /// Everything the screen shows, from plain inputs.
 ///
 ///   anchor        — the active anchor, or null ("No project")
@@ -61,6 +78,8 @@ export function relLabel(path, root) {
 ///   projectOf     — anchor → its project name (shellPersist projectFor)
 ///   recent        — recentFiles(...) for this workspace
 ///   editorHasFile — whether the editor has something to show
+///   notch         — { on } where the notch can be switched (the desktop
+///                   app), else null; offered only with no project
 export function startModel({
   anchor = null,
   anchors = [],
@@ -70,10 +89,32 @@ export function startModel({
   projectOf = () => null,
   recent = [],
   editorHasFile = false,
+  notch = null,
 }) {
   const shells = anchor ? (shellsOf(anchor) ?? appShells) : appShells;
+  // No project anywhere yet: the welcome — what a project is, and the three
+  // ways to one (a folder here, a server, an agent's TUI) before the plain
+  // terminal.
+  if (!anchor && !anchors.length) {
+    return {
+      title: "Welcome to term.hut",
+      intro: WELCOME_LINES,
+      actions: [
+        { id: "add-project", label: "Open a folder as a project…", keys: "", meta: "" },
+        { id: "connect", label: "Connect to a server…", keys: "", meta: "" },
+        { id: "agent", label: "Start an agent", keys: "⌥⌘T", meta: "" },
+        { id: "terminal", label: "Open terminal", keys: "⌘1", meta: shellLabel(shells) },
+      ],
+      recent: [],
+      projects: [],
+      strays: [...(localCounts ?? [])].filter(([, n]) => n > 0)
+        .map(([p, n]) => ({ id: null, label: p, meta: shellLabel(n), shells: n })),
+      notch: notch ? { on: !!notch.on } : null,
+    };
+  }
   const actions = [
     { id: "terminal", label: "Open terminal", keys: "⌘1", meta: shellLabel(shells) },
+    { id: "agent", label: "Start an agent", keys: "⌥⌘T", meta: "" },
   ];
   if (anchor) actions.push({ id: "quick-open", label: "Open file…", keys: "⌘O", meta: "" });
   if (anchor && editorHasFile) actions.push({ id: "editor", label: "Show editor", keys: "⌘2", meta: "" });
@@ -107,9 +148,11 @@ export function startModel({
 
   return {
     title: anchor ? baseName(anchor.path) : "No project open",
+    intro: [],
     actions,
     recent: anchor ? recent : [],
     projects: projects.slice(0, 8),
     strays,
+    notch: null,
   };
 }

@@ -83,7 +83,7 @@ test("sections come in the mockup's order with its names", () => {
 
 test("footer copy is exact", () => {
   expect(buildContextModel(CTX, OPTS).footer).toBe(
-    "Every row is a file on this host — local anchor, local file; remote anchor, " +
+    "Every row is a file on this host — local project, local file; remote project, " +
       "remote file. Nothing here is a copy.",
   );
 });
@@ -123,7 +123,7 @@ test("claude.md rows show scope + line count and open the chain's files", () => 
 test("claude.md empty state: exact copy, and ↵ creates at the anchor", () => {
   const rows = section(buildContextModel(CTX, OPTS), "claude.md").rows;
   const empty = rows[1];
-  expect(empty.empty).toBe("no CLAUDE.md in this repo — ↵ creates one at the anchor");
+  expect(empty.empty).toBe("no CLAUDE.md in this repo — ↵ creates one at the project root");
   expect(empty.action).toEqual({
     type: "create",
     path: "/Users/hutson/code/term.hut/CLAUDE.md",
@@ -341,7 +341,7 @@ test("render: empty states wear .empty — dashed like the mockup's — and only
   const { root } = renderAgentContextCard(model, (row) => fired.push(row.action));
   const empties = flatten(root).filter((n) => n.className.includes("pop-row empty"));
   expect(empties.map((n) => n.textContent)).toEqual([
-    "no CLAUDE.md in this repo — ↵ creates one at the anchor",
+    "no CLAUDE.md in this repo — ↵ creates one at the project root",
     "none configured for this project",
   ]);
   // The CLAUDE.md empty state clicks through to its create action…

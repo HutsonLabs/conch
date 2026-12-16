@@ -2,7 +2,7 @@ import { invoke, listen, forThisWindow, inApp } from "./tauri.js";
 import { gitWatches, initTree, setFilesSidebar, syncOpenDirs } from "./tree.js";
 import { initDnd } from "./dnd.js";
 import { initNewAgent } from "./newAgent.js";
-import { initAnchors, onAnchorChange } from "./anchors.js";
+import { allAnchors, initAnchors, onAnchorChange } from "./anchors.js";
 import {
   initTerminals,
   setAnchor as setTerminalAnchor,
@@ -43,6 +43,11 @@ import {
   focusPanelToward,
 } from "./panels.js";
 import { initStartScreen, focusStartScreen } from "./startScreen.js";
+import { welcomeDue } from "./startScreenModel.js";
+import { initTermA11y } from "./termA11y.js";
+import { initAgentAnnounce } from "./agentAnnounce.js";
+import { onAgentCards } from "./agentStore.js";
+import { sessionsHint } from "./placeHintsUi.js";
 import { initKeys } from "./keys.js";
 import { initConfig } from "./configSync.js";
 import { initEditorTerminal } from "./editorTerminalUi.js";
@@ -78,6 +83,7 @@ import {
   onSettingsChange,
   applyCssSettings,
   applyGlass,
+  newInstall,
   termFontPx,
   monoStack,
   uiStack,
@@ -91,7 +97,7 @@ import { initNotch } from "./notchSync.js";
 import { applyTheme, resolveTheme, loadCatalog } from "./themes.js";
 import { initOmarchyTheme } from "./omarchyTheme.js";
 import { terminalTheme } from "./theme.js";
-import { setPressed } from "./a11y.js";
+import { announce, setPressed } from "./a11y.js";
 import { initNativeMenuGuard } from "./menu.js";
 import { resetTarget, reconnectWorkspace } from "./reset.js";
 import { initPorts } from "./portsUi.js";
@@ -227,6 +233,8 @@ function setPanel(name, on) {
   const hadFocus = !on && document.getElementById(`${name}-pane`)?.contains(document.activeElement);
   paintPanel(name, on);
   applyLayout();
+  // The welcome ends when the terminal is asked for: ⌘1, its row, an agent.
+  if (on && name === "terminal") endWelcome();
   if (on && name === "terminal") ensureTab();
   if (panelOn("terminal")) scheduleFit();
   window.dispatchEvent(new Event("resize"));
@@ -419,6 +427,17 @@ function followWorkspacePanels(anchor) {
   // one *is* the state, every time it is chosen.
   if (!anchor) {
     setFilesSidebar(false);
+    // A new install's first launch: the start screen's welcome (what a
+    // project is, and the ways in) in place of a bare terminal, launch after
+    // launch until there is a project or the terminal is asked for.
+    if (first && !isMobile && welcomeDue(getUiState(), allAnchors().length)) {
+      welcoming = true;
+      for (const p of PANELS) paintPanel(p, false);
+      applyLayout();
+      persistPanels();
+      requestAnimationFrame(() => focusStartScreen());
+      return;
+    }
     for (const p of PANELS) paintPanel(p, p === "terminal");
     applyLayout();
     fitNow();
@@ -435,6 +454,10 @@ function followWorkspacePanels(anchor) {
     set = Object.fromEntries(PANELS.map((p) => [p, panelOn(p)]));
     if (!first && !getUiState().editorFiles?.[key]?.file) set.editor = false;
   }
+  // A first project, made from the welcome: its terminal, not the empty
+  // arrangement the welcome left.
+  if (welcoming && !PANELS.some((p) => set[p])) set.terminal = true;
+  endWelcome();
   for (const p of PANELS) paintPanel(p, !!set[p]);
   applyLayout();
   // Synchronous, unlike everywhere else: terminals.js spawns from the active
@@ -443,6 +466,14 @@ function followWorkspacePanels(anchor) {
   if (panelOn("terminal")) fitNow();
   window.dispatchEvent(new Event("resize"));
   persistPanels(); // adopts/refreshes this workspace's entry
+}
+
+/// The start screen's welcome is up (followWorkspacePanels). Ended for good
+/// by a project or the terminal being asked for.
+let welcoming = false;
+function endWelcome() {
+  welcoming = false;
+  if (getUiState().welcomeDone === false) saveUiState({ welcomeDone: true });
 }
 
 /// Whether the file sidebar opens at launch: pinned (Settings ▸ Appearance ▸
@@ -461,6 +492,10 @@ function restoreLayout() {
   files.classList.toggle("active", open);
   setPressed(files, open);
 }
+
+// A new install starts owing its welcome (startScreenModel.js welcomeDue);
+// one from before this never sees it.
+if (newInstall && getUiState().welcomeDone === undefined) saveUiState({ welcomeDone: false });
 
 async function bootstrap() {
   // First, and awaited: a webview reload leaves the backend holding the whole
@@ -500,6 +535,15 @@ async function bootstrap() {
   initPanelChrome();
   initStartScreen({ showPanel, quickOpen: () => openQuickOpen() });
   initSettings(); // gear / cmd+, / native menu item, plus live terminal prefs
+  // Screen-reader mode and minimum contrast, for every terminal, following
+  // VoiceOver and Increase contrast (termA11y.js). Before the first terminal.
+  initTermA11y({
+    settings,
+    onSettingsChange,
+    apply: applyTermOptions,
+    invoke: inApp ? invoke : null,
+    onFocus: (fn) => window.addEventListener("focus", fn),
+  });
   initConfig(); // ~/.config/term.hut/config.toml over the stored settings, live on save
   initTerminals(); // tab strip + xterm stack; the first tab waits for the anchor
   // Remote ports forward to this machine's localhost — on a phone there is
@@ -603,6 +647,10 @@ async function bootstrap() {
     initNotch(); // the notch overlay's feed (notchSync.js); a no-op in the browser
   }
   initTree(); // registers its onAnchorChange listener synchronously
+  // Agents coming to wait on you or finishing, said to a screen reader; and
+  // the one-time line pointing at the Sessions view (placeHintsUi.js).
+  initAgentAnnounce({ onAgentCards, announce });
+  if (!isMobile) onAgentCards(sessionsHint);
   initDnd(); // tree-row drags + Finder drops; needs the tree's DOM in place
   initEditor(); // registers its onAnchorChange listener; the first emit re-opens the workspace's last file
   // Quitting, the updater's relaunch and (phone/iPad) backgrounding flush the

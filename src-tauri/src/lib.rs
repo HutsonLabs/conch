@@ -3070,6 +3070,8 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             reduce_transparency::os_reduce_transparency,
             #[cfg(target_os = "macos")]
+            reduce_transparency::os_voiceover,
+            #[cfg(target_os = "macos")]
             window_buttons::window_buttons,
             #[cfg(target_os = "ios")]
             ios_a11y::os_reduce_transparency,

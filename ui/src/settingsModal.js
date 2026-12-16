@@ -280,6 +280,25 @@ export const SECTIONS = [
           hint: "Draw => != :: -> joined, as the editor does. " +
             "A typeface without them draws the characters as before." },
       ] },
+      { title: "Accessibility", fields: [
+        { key: "termScreenReader", type: "select", label: "Screen reader support",
+          options: [
+            ["auto", "on while VoiceOver is"],
+            ["on", "on"],
+            ["off", "off"],
+          ],
+          hint: "Lets VoiceOver read the terminal's rows and hear new output. " +
+            "Costs a little memory per terminal, so it follows VoiceOver by default." },
+        { key: "termMinContrast", type: "select", numeric: true, label: "Minimum text contrast",
+          options: [
+            ["1", "as the theme draws it"],
+            ["3", "3:1"],
+            ["4.5", "4.5:1 (WCAG AA)"],
+            ["7", "7:1 (WCAG AAA)"],
+          ],
+          hint: "Lightens or darkens text a theme draws too faint against its background. " +
+            "Increase contrast in System Settings raises it to 7:1." },
+      ] },
       { title: "Behavior", fields: [
         { key: "termOptionMeta", type: "segmented", label: "Option as Meta",
           options: [["both", "both"], ["left", "left only"], ["off", "off"]],
@@ -394,8 +413,8 @@ export const SECTIONS = [
           hint: "The whole file in miniature down the right edge, with changes and problems " +
             "marked. Click or drag it to scroll. Code only — markdown has its outline." },
         { key: "editorHints", type: "toggle", label: "Contextual hints", desktop: true,
-          hint: "A one-line tip when a shortcut would have helped — each shown at most " +
-            "twice, and never again once you close it." },
+          hint: "A one-line tip when a shortcut would have helped, here and in the project menu " +
+            "and Sessions — each shown at most twice, and never again once you close it." },
       ] },
       { title: "Language servers", fields: [
         { key: "lspEnabled", type: "toggle", label: "Use language servers",

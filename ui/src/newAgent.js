@@ -27,6 +27,7 @@ import { copyText } from "./clipboard.js";
 import { allAnchors, activeAnchor } from "./anchors.js";
 import { getSetting, setSettings } from "./settings.js";
 import { shq } from "./shq.js";
+import { offerTrust } from "./claudeTrust.js";
 
 // The data leg, seamed: bun's suite shares one module
 // registry, so tests inject their own invoke instead of fighting over the
@@ -313,6 +314,8 @@ class NewAgentDialog {
     // (which needs ⌘↵/^↵ — plain Enter types a newline there) and buttons
     // (which keep their native Enter activation).
     this.onKey = (e) => {
+      // The trust question is up over the dialog (submit): its keys are its own.
+      if (this.trusting) return;
       if (e.key === "Escape") {
         e.stopPropagation();
         this.close();
@@ -633,6 +636,16 @@ class NewAgentDialog {
     }
     this.busy = true;
     this.launchBtn.disabled = true;
+    // The one place Claude trust matters (claudeTrust.js): this agent runs
+    // headless, so an untrusted folder's hooks and settings would silently
+    // not apply. Asked once per folder, before the launch it affects.
+    this.trusting = true;
+    try {
+      await this.offerTrust(this.fields().cwd, this.host.conn ?? null);
+    } finally {
+      this.trusting = false;
+    }
+    if (this.closed) return;
     try {
       const r = await call("new_agent_launch", {
         command: text,
@@ -658,6 +671,17 @@ class NewAgentDialog {
       this.busy = false;
       this.launchBtn.disabled = false;
     }
+  }
+
+  /// Offer Claude trust for the launch's folder on this machine. The dialog's
+  /// path may be `~`-relative; the backend resolves it (resolve_local_dir).
+  /// A server's folder is its own hut-server's to trust (the project menu's
+  /// row): the local check can't read that host's ~/.claude.json.
+  async offerTrust(cwd, conn) {
+    if (conn || !cwd) return;
+    const path = await Promise.resolve(call("resolve_local_dir", { path: cwd })).catch(() => null);
+    if (typeof path !== "string" || !path) return;
+    await offerTrust(path, null, { ask: call });
   }
 
   close() {

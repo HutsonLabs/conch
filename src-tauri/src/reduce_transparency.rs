@@ -24,6 +24,15 @@ pub fn os_reduce_transparency() -> bool {
     reduces()
 }
 
+/// Whether VoiceOver is running, for the terminal's screen-reader mode
+/// (ui/src/termA11y.js: Settings › Terminal › Screen reader support, "auto").
+/// Asked, not observed: VoiceOver is switched from outside the app (⌘F5),
+/// and the page asks again each time the window comes to the front.
+#[tauri::command]
+pub fn os_voiceover() -> bool {
+    NSWorkspace::sharedWorkspace().isVoiceOverEnabled()
+}
+
 /// Emit `os://reduce-transparency` to every window each time the display
 /// accessibility options change. Called once, from setup, on the main thread.
 pub fn observe(app: &tauri::AppHandle) {

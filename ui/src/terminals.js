@@ -38,6 +38,7 @@ const { WebglAddon } = window.WebglAddon;
 const { WebLinksAddon } = window.WebLinksAddon;
 const { SearchAddon } = window.SearchAddon;
 const { ImageAddon } = window.ImageAddon;
+import { currentTermA11y } from "./termA11y.js";
 import { invoke, listen, bootId } from "./tauri.js";
 import { parseWindows } from "./shellReconcile.js";
 import { createOutputCursor } from "./replayCursor.js";
@@ -1007,6 +1008,9 @@ function makePane(tab, { id, n }) {
     // without this — which the exit dot's try/catch swallowed, so it never
     // drew. The command-block chips (blockView.js) are decorations too.
     allowProposedApi: true,
+    // screenReaderMode and minimumContrastRatio (Settings › Terminal ›
+    // Accessibility, termA11y.js).
+    ...currentTermA11y(),
   });
   const fit = new FitAddon();
   const search = new SearchAddon(); // ⌘F, driven by find.js

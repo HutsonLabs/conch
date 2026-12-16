@@ -33,7 +33,7 @@ import { asButton } from "./a11y.js";
 import { toast, confirmDialog, promptDialog } from "./toast.js";
 import { projectRemovePrompt, serverForgetPrompt } from "./shellSessions.js";
 import { showMenu } from "./menu.js";
-import { offerTrust, grantTrust } from "./claudeTrust.js";
+import { grantTrust } from "./claudeTrust.js";
 import { kitWorktreeBadge } from "./kit.js";
 import { adoptDoc, shouldAdopt, mergeAliases, resolveAlias, healActive, serverNamesOf } from "./anchorsSync.js";
 
@@ -419,7 +419,7 @@ export async function addFolder() {
       picked = await pickPath({
         directory: true,
         multiple: false,
-        title: "Anchor a folder",
+        title: "Open a folder as a project",
       });
     } catch (e) {
       console.error("folder picker failed", e);
@@ -438,7 +438,7 @@ export async function addFolder() {
       picked = await invoke("resolve_local_dir", { path: picked });
     } catch (e) {
       console.error("resolve_local_dir rejected", picked, e);
-      toast(`Cannot anchor "${picked}": ${e}`, "err");
+      toast(`Cannot open "${picked}" as a project: ${e}`, "err");
       return;
     }
   }
@@ -468,8 +468,6 @@ export async function anchorFolder(path) {
   // The new anchor is active, so the status service is already watching it
   // (emitChange above) — its snapshot event paints the chip.
   registerWorktreeWatch(anchor);
-  // Fire-and-forget: anchoring never waits on the Claude-trust answer.
-  offerTrust(anchor.path, null);
   return anchor.id;
 }
 
@@ -551,9 +549,6 @@ export async function anchorRemote(connection, path) {
   // first time a project is opened on it.
   await apply([{ op: "upsert", anchor }, ...ops, { op: "upsertServer", server: connection }]);
   // Active ⇒ watched ⇒ the snapshot event paints the chip; no refetch here.
-  // Fire-and-forget, like addFolder — trust status is one more round trip to
-  // this host and must not hold the fresh workspace hostage.
-  offerTrust(anchor.path, anchor.connection);
   return anchor.id;
 }
 
@@ -829,9 +824,9 @@ function renderChip(a, depth) {
     e.stopPropagation();
     moveProject(stepOp(state.anchors, a.id, delta));
   });
-  // The chip's context menu: the way into the context card, and the recovery
-  // path for a "not now" on the anchor-time trust prompt (claudeTrust.js,
-  // which never re-fires on its own once declined).
+  // The chip's context menu: the way into the context card, and the manual
+  // Claude trust (claudeTrust.js) — the only offer outside a background
+  // agent's launch, and the way back from a "not now" there.
   chip.addEventListener("contextmenu", (e) => {
     e.preventDefault();
     e.stopPropagation();

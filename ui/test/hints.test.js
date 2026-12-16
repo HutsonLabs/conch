@@ -326,3 +326,40 @@ test("vimDetector: the ex commands, once per line, as they are typed", () => {
   v.line(":w");
   expect(v.count()).toBe(3);
 });
+
+// ---- The app's surfaces (PLACE_HINTS) ------------------------------------
+
+import { PLACE_HINTS, nextPlaceHint } from "../src/hints.js";
+
+test("place hints: the project menu's and the Sessions view's, each at its own place", () => {
+  expect(PLACE_HINTS.map((h) => [h.id, h.place])).toEqual([
+    ["project-chip", "project-menu"],
+    ["sessions-view", "agents"],
+  ]);
+  expect(hintById("project-chip").text).toMatch(/Right-click a project/);
+  // One word for the thing: project, never anchor.
+  for (const h of PLACE_HINTS) expect(h.text).not.toMatch(/anchor/i);
+});
+
+test("place hints: the project menu's needs a project to right-click", () => {
+  expect(nextPlaceHint("project-menu", { enabled: true, projects: 0 }, {}, NOW)).toBeNull();
+  expect(nextPlaceHint("project-menu", { enabled: true, projects: 2 }, {}, NOW)?.id).toBe("project-chip");
+  // Never another place's hint.
+  expect(nextPlaceHint("agents", { enabled: true, projects: 2 }, {}, NOW)).toBeNull();
+});
+
+test("place hints: Sessions only with an agent running and the view out of sight", () => {
+  expect(nextPlaceHint("agents", { enabled: true, agents: 1, sessionsVisible: false }, {}, NOW)?.id).toBe("sessions-view");
+  expect(nextPlaceHint("agents", { enabled: true, agents: 1, sessionsVisible: true }, {}, NOW)).toBeNull();
+  expect(nextPlaceHint("agents", { enabled: true, agents: 0, sessionsVisible: false }, {}, NOW)).toBeNull();
+});
+
+test("place hints: the same policy — switch, budget, count, ✕ — shared with the editor's", () => {
+  const ctx = { enabled: true, projects: 1 };
+  expect(nextPlaceHint("project-menu", { ...ctx, enabled: false }, {}, NOW)).toBeNull();
+  // An editor hint a minute ago spends the five-minute budget for every place.
+  expect(nextPlaceHint("project-menu", ctx, { "first-editor-open": { shown: 1, at: NOW - 60_000 } }, NOW)).toBeNull();
+  expect(nextPlaceHint("project-menu", ctx, { "project-chip": { shown: MAX_SHOWN, at: NOW - MIN_GAP_MS } }, NOW)).toBeNull();
+  expect(nextPlaceHint("project-menu", ctx, { "project-chip": { shown: 0, dismissed: true } }, NOW)).toBeNull();
+  expect(nextPlaceHint("project-menu", ctx, { "project-chip": { shown: 1, at: NOW - MIN_GAP_MS } }, NOW)?.id).toBe("project-chip");
+});

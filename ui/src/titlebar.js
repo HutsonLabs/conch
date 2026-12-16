@@ -11,7 +11,7 @@
 // the old status readout.
 import { invoke, listen } from "./tauri.js";
 import {
-  activePath, activeConn, connKey, connLabel, onAnchorChange, onLocationChange, selectedPlace, placeLabel,
+  activePath, activeConn, allAnchors, connKey, connLabel, onAnchorChange, onLocationChange, selectedPlace, placeLabel,
 } from "./anchors.js";
 import { remoteStatus, onIncidentsChange } from "./remoteUi.js";
 import { serverMark, localMark, paintMark } from "./serverUi.js";
@@ -25,6 +25,7 @@ import { projectIcon, iconsReady } from "./icons.js";
 import { getSetting } from "./settings.js";
 import { landLabel, landerNote, targetRows, workspaceOf } from "./autoLand.js";
 import { landWorkspace } from "./autoLandUi.js";
+import { projectMenuHint } from "./placeHintsUi.js";
 
 const pathBtn = () => document.getElementById("status-path");
 const pathText = () => document.getElementById("status-path-text");
@@ -902,7 +903,8 @@ export function initTitlebar() {
   });
   pathBtn().addEventListener("click", (e) => {
     e.stopPropagation();
-    toggleMenu(pathBtn(), pathMenu());
+    // Opened: the project menu's hint line, when one is due (hints.js).
+    if (toggleMenu(pathBtn(), pathMenu())) projectMenuHint(pathMenu(), allAnchors().length);
   });
   gitBtn().addEventListener("click", (e) => {
     e.stopPropagation();

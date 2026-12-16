@@ -1053,6 +1053,10 @@ mod tests {
             "THIS Mac's Reduce transparency switch, for a native window's glass; a browser follows prefers-reduced-transparency (settings.js applyGlass tolerates a failed invoke)",
         ),
         (
+            "os_voiceover",
+            "whether VoiceOver runs on THIS Mac, for a native window's terminals; a browser has no way to ask and its auto setting stays off (termA11y.js tolerates a failed invoke)",
+        ),
+        (
             "gui_windows",
             "the native windows' labels, for shellPersist.js's boot sweep, which a browser never runs",
         ),

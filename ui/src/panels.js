@@ -44,6 +44,7 @@
 // device's own, in the panels they were put in.
 //
 // Desktop only. The phone keeps its one-pane-at-a-time layout (mobileUi.js).
+import { separatorKey, separatorValue } from "./separatorKeys.js";
 import { el } from "./dom.js";
 import { TabStrip } from "./tabstrip.js";
 import { showMenu } from "./menu.js";
@@ -1002,6 +1003,9 @@ function render() {
     if (!s) return;
     g.className = `panel-gutter ${s.row ? "v" : "h"}${g.classList.contains("dragging") ? " dragging" : ""}`;
     Object.assign(g.style, { left: `${s.at.x}px`, top: `${s.at.y}px`, width: `${s.at.w}px`, height: `${s.at.h}px` });
+    // A row's divider stands upright between its panels.
+    g.setAttribute("aria-orientation", s.row ? "vertical" : "horizontal");
+    g.setAttribute("aria-valuenow", String(separatorValue(s.node.ratio)));
   });
   placeEngines();
 }
@@ -1354,6 +1358,14 @@ function makeGutter() {
   const g = el("div", "panel-gutter");
   g.hidden = true;
   g.title = "Drag to resize · double-click to even out";
+  // The keyboard's way to the same (separatorKeys.js): ⇥ to it, then the
+  // arrows, Home / End, or ↵ to even out.
+  g.tabIndex = 0;
+  g.setAttribute("role", "separator");
+  g.setAttribute("aria-label", "Resize panels");
+  g.setAttribute("aria-valuemin", "0");
+  g.setAttribute("aria-valuemax", "100");
+  g.addEventListener("keydown", (e) => gutterKey(e, g));
   g.addEventListener("pointerdown", (e) => startGutterDrag(e, g));
   g.addEventListener("dblclick", () => {
     if (!g.gutter) return;
@@ -1374,6 +1386,29 @@ function tellResized(node) {
   if (hostExact && node.host && after) hostHooks?.resized?.(after.hid, node.ratio);
 }
 
+/// The smallest share a divider leaves either side of `region`: MIN_PANEL
+/// of its room, never past the middle.
+function gutterFloor(region, row) {
+  const size = (row ? region.w : region.h) - GAP;
+  return size > 0 ? Math.min(0.5, Math.max(MIN_RATIO, MIN_PANEL / size)) : 0.5;
+}
+
+/// A focused divider's keys (separatorKeys.js): move it, re-lay the panels,
+/// keep the new share like a drag's end does.
+function gutterKey(e, g) {
+  if (!g.gutter || e.metaKey || e.ctrlKey || e.altKey) return;
+  const { node, region, row } = g.gutter;
+  const next = separatorKey(e.key, node.ratio, { lo: gutterFloor(region, row), shift: e.shiftKey });
+  if (next == null) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (next === node.ratio) return;
+  node.ratio = next;
+  render();
+  persist();
+  tellResized(node);
+}
+
 /// Drag a divider: the pointer's place in the container's room *is* the
 /// ratio, clamped so neither side drops below MIN_PANEL.
 function startGutterDrag(e, g) {
@@ -1382,7 +1417,7 @@ function startGutterDrag(e, g) {
   const { node, region, row } = g.gutter; // frozen at pointerdown; ancestors don't move mid-drag
   const size = (row ? region.w : region.h) - GAP;
   if (size <= 0) return;
-  const lo = Math.min(0.5, Math.max(MIN_RATIO, MIN_PANEL / size));
+  const lo = gutterFloor(region, row);
   const box = gridEl.getBoundingClientRect();
   g.setPointerCapture(e.pointerId);
   g.classList.add("dragging");
