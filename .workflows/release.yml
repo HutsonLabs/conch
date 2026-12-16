@@ -41,8 +41,12 @@
 # probe fails, or while the mini's kit has no `kit brew`. A hand-cut publish-release.sh runs
 # brew-cask.sh itself.
 #
-# Versioning is the normal YY.M.build train: release.sh computes the next
-# build number, so a CI release is indistinguishable from a hand-cut one.
+# Versioning is the release ID of main's tip, YYMMDD.HHMM.N (scripts/version.sh,
+# the same scheme as Tesser's; every job that computes it checks out with
+# fetch-depth: 0): release.sh writes it into every manifest, the tag is
+# v<ID>, so a CI release is indistinguishable from a hand-cut one. The iOS
+# build's number is the ID too; its marketing version is App Store Connect's
+# next (27.1 all December 2026; scripts/testflight.sh).
 # No delta on main -> the whole run skips.
 #
 # Secrets (Spaces, repo or org level):
@@ -350,8 +354,10 @@ jobs:
   # scripts/testflight.sh), after the publish: the phone fetches hut-server
   # per the embedded manifest.
   # A failed phase prints the tail of its logs (scripts/testflight.sh). The
-  # build carries the release's version; a version already on App Store
-  # Connect skips archive and export. A build still processing when the
+  # build number is the release's ID and the marketing version App Store
+  # Connect's next (asked by each step); that build of that marketing version
+  # already on App Store Connect skips archive and export. What to Test is
+  # "term.hut <marketing> (build <ID>)". A build still processing when the
   # external step's poll ends is a warning, not a failure: distribute it later
   # with testflight-distribute.yml.
   testflight:
@@ -373,6 +379,4 @@ jobs:
       - name: sign and upload to App Store Connect
         run: scripts/testflight.sh --step export
       - name: external TestFlight testers
-        env:
-          VERSION: ${{ needs.release.outputs.version }}
-        run: scripts/testflight.sh --step external --external --notes "$VERSION"
+        run: scripts/testflight.sh --step external --external

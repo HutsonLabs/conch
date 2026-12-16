@@ -435,6 +435,15 @@ identity (or `APPLE_SIGNING_IDENTITY` from the environment or `.env`): it
 unlocks the shared apple-signing keychain with devkit's `kit sign unlock`,
 refuses to build if the identity isn't there, then notarizes.
 
+A release's version is the release ID of the commit it builds,
+`YYMMDD.HHMM.N` (`scripts/version.sh`: the commit's UTC date and time, then
+its count among that month's commits; the same scheme as Tesser), e.g.
+`261216.54.3`. It is the version everywhere: the app, hut-server, the updater,
+the packages, and the tag, which keeps its `v` (`v261216.54.3`) so download
+URLs keep their shape. It sorts above the `26.M.N` releases before it. The
+iOS TestFlight build's number is the same ID; its marketing version is App
+Store Connect's next (`27.1` in December 2026).
+
 ## Agent-awareness roadmap
 
 - Expose the per-command output spans (the UI already delimits them by

@@ -8,6 +8,16 @@ so read "tmux window" below as "holder pane". Android was never built.
 `?mobile=1` previews the phone layout in any browser, and
 `bun ui/e2e/mobileShots.js` renders it.
 
+TestFlight builds (`scripts/testflight.sh`, the release workflow's
+`testflight` job) carry the release's ID, `YYMMDD.HHMM.N`
+(`scripts/version.sh`), as their build number (CFBundleVersion), the same
+version the app reports everywhere else. Their marketing version
+(CFBundleShortVersionString, what TestFlight shows) is the number the next App
+Store version will have, `yy.m`, asked of App Store Connect
+(`scripts/asc_beta.py --next-marketing`): the open App Store version's, else
+the month after the last approved one, else next month's. So every build in
+December 2026 is 27.1, each with its own build number.
+
 ## What it is
 
 term.hut for iPhone, iPad and Android: the desktop app minus "this machine".

@@ -4,17 +4,23 @@
 # verifying the build; then scripts/publish-release.sh (see the end of this
 # script).
 #
-# Versioning is <YY>.<M>.<build>: two-digit year, month (no leading zero),
-# and a build count that increments per release and resets each new month.
+# Versioning is the release ID of the commit being released, YYMMDD.HHMM.N
+# (scripts/version.sh: its UTC committer date and time, then its month's
+# commit count; the same scheme as Tesser). That ID is the app's version
+# everywhere: tauri.conf.json, every Cargo.toml (CARGO_PKG_VERSION,
+# hut-server's version), the updater, About, the packages and the tag,
+# v<ID> (the v kept so download URLs keep their shape). The iOS build's
+# CFBundleVersion is the ID too; only its marketing version differs
+# (scripts/testflight.sh). A commit whose ID is already tagged is refused.
 #
-# Usage: scripts/release.sh [version]   e.g. scripts/release.sh 26.7.4
-#        With no argument, computes the next version from today's date.
+# Usage: scripts/release.sh [version]   e.g. scripts/release.sh 261216.54.3
+#        With no argument, releases HEAD's ID (scripts/version.sh).
 #
 #        scripts/release.sh --step STEP [version]
 #        Runs one phase only, so CI (.workflows/release.yml) can report each
 #        as its own step. In order:
-#          version     compute the next version (or take [version]) and bump
-#                      every manifest to it
+#          version     take HEAD's ID (or [version]) and bump every
+#                      manifest to it
 #          hut-server  cross-build hut-server and rewrite the manifest the app
 #                      embeds
 #          sign        unlock the signing keychain, check the identity, sign
@@ -36,7 +42,7 @@ CONF="$ROOT/src-tauri/tauri.conf.json"
 CARGO="$ROOT/src-tauri/Cargo.toml"
 CURRENT="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$CONF")"
 
-usage() { echo "usage: scripts/release.sh [--step version|hut-server|sign|app|verify|notarize|stage|linux] [YY.M.build]" >&2; exit 1; }
+usage() { echo "usage: scripts/release.sh [--step version|hut-server|sign|app|verify|notarize|stage|linux] [YYMMDD.HHMM.N]" >&2; exit 1; }
 
 STEP=all
 VERSION=""
@@ -54,12 +60,13 @@ case "$STEP" in all|version|hut-server|sign|app|verify|notarize|stage|linux) ;; 
 
 if [[ "$STEP" == all || "$STEP" == version ]]; then
   if [[ -z "$VERSION" ]]; then
-    BASE="$(date +%y).$(date +%-m)"
-    if [[ "$CURRENT" == "$BASE".* ]]; then
-      VERSION="$BASE.$(( ${CURRENT##*.} + 1 ))"
-    else
-      VERSION="$BASE.1"
-    fi
+    # The ID of the commit being released (needs the full history: CI
+    # checks out with fetch-depth: 0).
+    VERSION="$("$ROOT/scripts/version.sh" -C "$ROOT")"
+  fi
+  if git -C "$ROOT" rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
+    echo "release.sh: tag v$VERSION already exists: $VERSION is released; release a new commit" >&2
+    exit 1
   fi
 else
   # The version step already bumped tauri.conf.json: that's the release.

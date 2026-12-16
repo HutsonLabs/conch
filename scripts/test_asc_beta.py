@@ -22,8 +22,12 @@ pinned:
   8. the wait is a bounded poll (interval, ceiling) that also waits out a beta
      detail still PROCESSING and a 404 on the group POST, and ends PENDING
      (BetaPending, not an error) with nothing added or submitted;
-  9. the build is looked up by marketing version (newest upload), or exactly
-     by build number when one is given; check() is that lookup, read-only.
+  9. the build is looked up by marketing version AND build number, always
+     (every build of a month shares its marketing version); check() is that
+     lookup, read-only;
+ 10. the marketing version: next_marketing's offline selftest, and
+     marketing() reading the platform's App Store versions (and, once one is
+     approved, its review submissions) without mutating anything.
 """
 import os
 import sys
@@ -187,7 +191,7 @@ try:
     fake = Fake({**BASE, ("GET", "/v1/builds"): [build("VALID", False)],
                  ("POST", "/v1/betaGroups/G1/relationships/builds"): [err404] * 50})
     asc_beta.distribute(fake, bundle_id="com.hutsonlabs.termhut", platform="ios", version="26.10.9",
-                        build_number=None, group_name="public beta", notes=None, wait_seconds=90,
+                        build_number="261010.1449", group_name="public beta", notes=None, wait_seconds=90,
                         interval=30, sleep=clk.sleep, clock=clk, log=lambda *_: None)
     check("a 404 past the ceiling is pending", False, "no error raised")
 except asc_beta.BetaPending:
@@ -202,24 +206,29 @@ except asc_beta.BetaPending:
 except asc_beta.BetaError as e:
     check("other HTTP errors are not retried", "409" in str(e))
 
-# 1h. the lookup: by marketing version (newest first), and the exact build only when given
-fake, _ = run({**BASE, ("GET", "/v1/builds"): [build("VALID", False)]}, build_number=None)
+# 1h. the lookup: by marketing version and build number, both, always
+fake, _ = run({**BASE, ("GET", "/v1/builds"): [build("VALID", False)]}, version="27.1",
+              build_number="261216.54.3")
 q = next(p for m, path, p, _ in fake.calls if path == "/v1/builds")
-check("looks the build up by version, newest first",
-      q.get("filter[preReleaseVersion.version]") == "26.10.9" and q.get("sort") == "-uploadedDate"
-      and "filter[version]" not in q, str(q))
-fake, _ = run({**BASE, ("GET", "/v1/builds"): [build("VALID", False)]}, build_number="26.10.9")
-q = next(p for m, path, p, _ in fake.calls if path == "/v1/builds")
-check("filters on the exact build when given", q.get("filter[version]") == "26.10.9", str(q))
+check("looks the build up by marketing version and build number",
+      q.get("filter[preReleaseVersion.version]") == "27.1" and q.get("filter[version]") == "261216.54.3"
+      and q.get("filter[preReleaseVersion.platform]") == "IOS", str(q))
+for v, b in (("27.1", None), (None, "261216.54.3")):
+    try:
+        run({**BASE, ("GET", "/v1/builds"): [build("VALID", False)]}, version=v, build_number=b)
+        check(f"refuses a lookup without both ({v}, {b})", False, "no error raised")
+    except asc_beta.BetaError as e:
+        check(f"refuses a lookup without both ({v}, {b})", "both" in str(e), str(e))
 
 # 1i. --check: read-only, present or absent
 fake = Fake({("GET", "/v1/apps"): [APP], ("GET", "/v1/builds"): [
     {"data": [{"type": "builds", "id": "B1", "attributes": {"version": "26.10.9", "processingState": "VALID"}}]}]})
-found = asc_beta.check(fake, bundle_id="x", platform="ios", version="26.10.9", build_number=None, log=lambda *_: None)
+found = asc_beta.check(fake, bundle_id="x", platform="ios", version="27.1", build_number="261216.54.3",
+                       log=lambda *_: None)
 check("--check finds a present build", found and found["id"] == "B1" and not paths(fake, "POST"))
 fake = Fake({("GET", "/v1/apps"): [APP], ("GET", "/v1/builds"): [{"data": []}]})
 check("--check reports an absent build",
-      asc_beta.check(fake, bundle_id="x", platform="ios", version="26.10.10", build_number=None,
+      asc_beta.check(fake, bundle_id="x", platform="ios", version="27.1", build_number="261216.55.4",
                      log=lambda *_: None) is None)
 
 # 2. group must be external
@@ -282,6 +291,32 @@ fake, result = run({**BASE, ("GET", "/v1/builds"): [build("VALID", None)],
                     ("GET", "/v1/builds/B1/betaBuildLocalizations"): [{"data": []}]}, dry_run=True, notes="x")
 check("--dry-run makes no POST or PATCH", not paths(fake, "POST") and not paths(fake, "PATCH"),
       str([c[:2] for c in fake.calls]))
+
+# 10. the marketing version
+check("next_marketing selftest", asc_beta.selftest(out=lambda *_: None) == 0)
+import datetime  # noqa: E402
+DEC = datetime.datetime(2026, 12, 16, tzinfo=datetime.timezone.utc)
+fake = Fake({("GET", "/v1/apps"): [APP], ("GET", "/v1/apps/APP1/appStoreVersions"): [{"data": []}]})
+v = asc_beta.marketing(fake, bundle_id="x", platform="ios", now=DEC, log=lambda *_: None)
+check("no App Store version yet: December 2026 is 27.1", v == "27.1", v)
+q = next(p for m, path, p, _ in fake.calls if path == "/v1/apps/APP1/appStoreVersions")
+check("asks for the platform's versions", q.get("filter[platform]") == "IOS", str(q))
+check("doesn't ask for review submissions with nothing approved",
+      "/v1/reviewSubmissions" not in paths(fake, "GET"))
+fake = Fake({("GET", "/v1/apps"): [APP], ("GET", "/v1/apps/APP1/appStoreVersions"): [{"data": [
+    {"id": "V1", "attributes": {"versionString": "27.1", "appVersionState": "READY_FOR_DISTRIBUTION"}}]}],
+    ("GET", "/v1/reviewSubmissions"): [{"data": [{"id": "R1", "attributes": {"submittedDate": "2027-03-03T10:00:00Z"},
+                                                   "relationships": {"appStoreVersionForReview": {"data": {"id": "V1"}}}}]}]})
+v = asc_beta.marketing(fake, bundle_id="x", platform="ios", now=datetime.datetime(2027, 3, 20, tzinfo=datetime.timezone.utc),
+                       log=lambda *_: None)
+check("approved 27.1, submitted in March: 27.4", v == "27.4" and not paths(fake, "POST"), v)
+fake = Fake({("GET", "/v1/apps"): [APP], ("GET", "/v1/apps/APP1/appStoreVersions"): [{"data": [
+    {"id": "V1", "attributes": {"versionString": "27.1", "appVersionState": "NOT_APPLICABLE"}}]}]})
+try:
+    asc_beta.marketing(fake, bundle_id="x", platform="ios", now=DEC, log=lambda *_: None)
+    check("an unknown state fails, not guessed", False, "no error raised")
+except asc_beta.BetaError as e:
+    check("an unknown state fails, not guessed", "NOT_APPLICABLE" in str(e), str(e))
 
 print(f"\n{PASS}/{PASS + FAIL} passed")
 sys.exit(1 if FAIL else 0)

@@ -3,7 +3,7 @@
 # release.sh rewrote as `release $VERSION`, with every commit since $LAST as
 # its body, tag it v$VERSION, and push both (git auth from scripts/ci/git-auth.sh).
 #
-#   VERSION=26.12.7 LAST=v26.12.6 scripts/ci/commit-release.sh
+#   VERSION=261216.54.3 LAST=v26.12.15 scripts/ci/commit-release.sh
 set -euo pipefail
 
 : "${VERSION:?VERSION is not set}"

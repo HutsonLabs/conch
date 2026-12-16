@@ -9,7 +9,7 @@
 # tag then embed the same hashes without rebuilding the server.
 #
 # Usage: scripts/build-hut-server.sh --out DIR [--manifest FILE] [--channel stable|nightly]
-#                                     [--version YY.M.build]
+#                                     [--version ID]
 #
 #   --out DIR        receives hut-server-{channel}-{version}-{target}.gz, one
 #                    per target, and nothing else
@@ -47,7 +47,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TAURI="$ROOT/src-tauri"
 LINUX_TARGETS=(x86_64-unknown-linux-musl aarch64-unknown-linux-musl)
 MAC_TARGET=aarch64-apple-darwin
-USAGE="usage: scripts/build-hut-server.sh --out DIR [--manifest FILE] [--channel stable|nightly] [--version YY.M.build]"
+USAGE="usage: scripts/build-hut-server.sh --out DIR [--manifest FILE] [--channel stable|nightly] [--version ID]"
 
 die() { echo "build-hut-server.sh: $*" >&2; exit 1; }
 
@@ -73,7 +73,7 @@ case "$CHANNEL" in
   *) die "unknown channel '$CHANNEL' (expected stable or nightly)" ;;
 esac
 if [[ -n "$VERSION" ]]; then
-  [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "--version '$VERSION' is not a release version (expected YY.M.build, e.g. 26.9.11)"
+  [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "--version '$VERSION' is not a release version (expected the release ID YYMMDD.HHMM.N, e.g. 261216.54.3)"
   [[ -n "$MANIFEST_SET" ]] || die "--version needs --manifest: src-tauri/hut-server-manifest.json is the checkout's own release"
 fi
 MANIFEST_DIR="$(dirname "$MANIFEST")"

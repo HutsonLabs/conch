@@ -1,18 +1,26 @@
 #!/usr/bin/env python3
 """Put an uploaded build in front of external TestFlight testers.
 
-    scripts/asc_beta.py --version 26.12.7 [--build 26.12.7] \
+    scripts/asc_beta.py --version 27.1 --build 261216.54.3 \
         --group "public beta" [--notes "What to test"] [--no-submit] \
         [--wait 1500] [--interval 30] [--dry-run] [--platform ios] \
         [--issuer <ASC issuer id> --key-id <ASC key id> --key-path <AuthKey.p8>]
-    scripts/asc_beta.py --check --version 26.12.7 [--build 26.12.7]
+    scripts/asc_beta.py --check --version 27.1 --build 261216.54.3
+    scripts/asc_beta.py --next-marketing [--platform ios]
+    scripts/asc_beta.py --selftest
 
-Called by scripts/testflight.sh (`--external`, and `--check` before it
-archives); ported from iceberg's scripts/asc_beta.py. The upload alone reaches
-only internal testers; this is the App Store Connect side of "public beta":
+Called by scripts/testflight.sh (`--next-marketing` for the marketing version,
+`--check` before it archives, `--external`); ported from iceberg's
+scripts/asc_beta.py. Versions (the same scheme as Tesser's): --version is the
+marketing version (CFBundleShortVersionString), yy.m, the number the next App
+Store version will have (`--next-marketing`, below; every build of a month
+shares it), and --build is the build number (CFBundleVersion), the release ID
+YYMMDD.HHMM.N (scripts/version.sh, tauri.conf.json's version). A build is
+always looked up by both. The upload alone reaches only internal testers;
+this is the App Store Connect side of "public beta":
 
-  1. find the build — the newest upload of --version for the platform, or
-     exactly --build when given — and poll it until App Store Connect has
+  1. find the build — exactly --build of marketing --version for the
+     platform — and poll it until App Store Connect has
      finished processing it: processingState VALID and its beta detail no
      longer PROCESSING. INVALID / FAILED / PROCESSING_EXCEPTION fail at once.
      The poll is bounded (--wait, default 1500s or $TERMHUT_TF_WAIT) at a
@@ -35,6 +43,15 @@ only internal testers; this is the App Store Connect side of "public beta":
 `--check` only looks the build up (read-only): it prints whether App Store
 Connect has it and exits 0 when it does, 3 when it doesn't.
 
+`--next-marketing` (read-only) prints the marketing version the next build
+should carry, from the platform's App Store versions (next_marketing, ported
+from Tesser's scripts/asc.py): the open (unapproved) App Store version's
+number if there is one; else the later of the month after the last approved
+one and the month after its review was submitted; else next month's. With no
+App Store version yet, every December 2026 build is 27.1. It fails rather
+than guess (a state it doesn't know, App Store Connect unreachable).
+`--selftest` checks next_marketing offline.
+
 Idempotent: re-running on a build already in the group / already submitted makes
 no second POST. `--dry-run` resolves everything and prints the plan without any
 mutation. Stdlib + `openssl` only (the ES256 JWT is signed by openssl); the one
@@ -47,8 +64,10 @@ APPLE_KEY_ID, and APPLE_API_KEY_PATH or else
 """
 import argparse
 import base64
+import datetime
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -140,20 +159,182 @@ def app_id_for(client, bundle_id):
     return apps[0]["id"]
 
 
-def find_build(client, app_id, platform, version, build_number=None):
-    """The newest build of marketing `version` on `platform` (exactly
-    `build_number` when given), or None."""
+def find_build(client, app_id, platform, version, build_number):
+    """Build `build_number` of marketing `version` on `platform`, or None. Both
+    are matched: every build of a month shares its marketing version."""
+    if not version or not build_number:
+        raise BetaError("a build is looked up by marketing version and build number, both")
     params = {"filter[app]": app_id, "filter[preReleaseVersion.version]": version,
               "filter[preReleaseVersion.platform]": PLATFORMS[platform],
-              "sort": "-uploadedDate", "limit": 1}
-    if build_number:
-        params["filter[version]"] = build_number
+              "filter[version]": build_number, "sort": "-uploadedDate", "limit": 1}
     builds = client.request("GET", "/v1/builds", params)["data"]
     return builds[0] if builds else None
 
 
 def label(version, build_number, platform):
-    return f"{version} ({'build ' + build_number if build_number else 'any build'}, {platform})"
+    return f"{version} (build {build_number}, {platform})"
+
+
+# --- the marketing version --------------------------------------------------------
+# Ported from Tesser's scripts/asc.py (marketing / next_marketing / selftest).
+# The marketing version (CFBundleShortVersionString), yy.m, from the App Store's
+# state for the platform. TestFlight builds carry the number the next App Store
+# submission will have: a month's builds are the next month's (27.1 all December),
+# and when that month starts one of them may be submitted for review. An approved
+# version moves the number on, to the later of the next one and the month after
+# the one its review was submitted in (27.1 submitted in January gives 27.2; in
+# March, 27.4); a rejected one doesn't (its fixes ship as more 27.1 builds).
+# Apple's states are AppVersionState's (appVersionState) and the deprecated
+# AppStoreVersionState's (appStoreState: READY_FOR_SALE there is
+# READY_FOR_DISTRIBUTION here); PENDING_CONTRACT is approved, waiting on an
+# agreement. A state in neither set stops everything rather than be guessed.
+APPROVED = {"READY_FOR_SALE", "READY_FOR_DISTRIBUTION", "PENDING_DEVELOPER_RELEASE",
+            "PENDING_APPLE_RELEASE", "PROCESSING_FOR_APP_STORE", "PROCESSING_FOR_DISTRIBUTION",
+            "ACCEPTED", "PENDING_CONTRACT", "REPLACED_WITH_NEW_VERSION", "REMOVED_FROM_SALE",
+            "DEVELOPER_REMOVED_FROM_SALE", "PREORDER_READY_FOR_SALE"}
+OPEN = {"PREPARE_FOR_SUBMISSION", "READY_FOR_REVIEW", "WAITING_FOR_REVIEW", "IN_REVIEW",
+        "REJECTED", "METADATA_REJECTED", "DEVELOPER_REJECTED", "INVALID_BINARY",
+        "WAITING_FOR_EXPORT_COMPLIANCE"}
+
+
+def ym(v):
+    m = re.fullmatch(r"([0-9]{1,2})\.([1-9][0-9]?)", v or "")
+    if not m or int(m[2]) > 12:
+        raise ValueError(f"version '{v}' isn't yy.m")
+    return int(m[1]), int(m[2])
+
+
+def yym(t):
+    return f"{t[0]}.{t[1]}"
+
+
+def after(t):
+    return (t[0] + 1, 1) if t[1] == 12 else (t[0], t[1] + 1)
+
+
+def month(d):  # of a datetime in UTC
+    return d.year % 100, d.month
+
+
+def state_of(v):
+    a = v["attributes"]
+    return a.get("appVersionState") or a.get("appStoreState")
+
+
+def next_marketing(versions, submitted, now):
+    """The next marketing version and why, from one platform's App Store versions
+    [(versionString, state, id)], the dates their review submissions were submitted
+    {id: [aware datetimes]} and now (aware, UTC). No network: --selftest runs it.
+    Raises ValueError for a state or a version it doesn't know."""
+    approved, opened = [], []
+    for v, state, vid in versions:
+        if state in APPROVED:
+            approved.append((ym(v), vid))
+        elif state in OPEN:
+            opened.append((ym(v), state))
+        else:
+            raise ValueError(f"version {v} is {state}, a state this doesn't know (approved or not?)")
+    a = why = None
+    if approved:
+        top = max(t for t, _ in approved)
+        a = after(top)
+        dates = [d for t, vid in approved if t == top for d in submitted.get(vid, [])]
+        if dates:
+            d = max(dates).astimezone(datetime.timezone.utc)
+            a = max(a, after(month(d)))
+            why = f"{yym(top)} approved (submitted {d:%Y-%m-%d}): {yym(a)}"
+        else:
+            why = f"{yym(top)} approved (no submission date found): {yym(a)}"
+    o = max(opened) if opened else None
+    if not o and not a:
+        n = after(month(now))
+        return yym(n), f"nothing approved or open: the month after {now:%Y-%m}, {yym(n)}"
+    why = ([f"open {yym(o[0])} ({o[1]})"] if o else []) + [why or "nothing approved"]
+    return yym(max(t for t in (o and o[0], a) if t)), "; ".join(why)
+
+
+def selftest(out=print):
+    utc = datetime.timezone.utc
+
+    def at(*a):
+        return datetime.datetime(*a, tzinfo=utc)
+    dec, jan, mar = at(2026, 12, 15), at(2027, 1, 5), at(2027, 3, 20)
+    cases = [  # (versions, submitted, now, expected)
+        ([], {}, dec, "27.1"),  # term.hut in December 2026: no App Store version yet
+        ([], {}, at(2026, 12, 31, 23, 59), "27.1"),
+        ([], {}, at(2027, 6, 30, 23, 59), "27.7"),
+        ([("27.1", "PREPARE_FOR_SUBMISSION", "a")], {}, dec, "27.1"),
+        ([("27.1", "IN_REVIEW", "a")], {"a": [at(2027, 1, 2)]}, jan, "27.1"),
+        ([("27.1", "REJECTED", "a")], {"a": [at(2027, 1, 2)]}, jan, "27.1"),
+        ([("27.1", "READY_FOR_DISTRIBUTION", "a")], {"a": [at(2027, 1, 2)]}, jan, "27.2"),
+        ([("27.1", "READY_FOR_SALE", "a")], {"a": [at(2027, 1, 2), at(2027, 3, 3)]}, mar, "27.4"),
+        ([("27.1", "PENDING_DEVELOPER_RELEASE", "a")], {}, mar, "27.2"),  # no date: +1
+        ([("27.1", "READY_FOR_SALE", "a"), ("27.2", "PREPARE_FOR_SUBMISSION", "b")],
+         {"a": [at(2027, 1, 2)]}, at(2027, 2, 1), "27.2"),
+        ([("27.1", "READY_FOR_SALE", "a"), ("27.2", "PREPARE_FOR_SUBMISSION", "b")],
+         {"a": [at(2027, 3, 3)]}, mar, "27.4"),  # the open 27.2 is renamed when submitted
+        ([("26.12", "REPLACED_WITH_NEW_VERSION", "a"), ("27.1", "READY_FOR_SALE", "b")],
+         {"a": [at(2026, 12, 1)], "b": [at(2027, 1, 2)]}, jan, "27.2"),
+        ([("26.11", "READY_FOR_SALE", "a")], {"a": [at(2026, 11, 30, 23)]}, dec, "26.12"),
+        ([("26.12", "READY_FOR_SALE", "a")],  # Dec 31 in California is Jan 1 in UTC
+         {"a": [datetime.datetime.fromisoformat("2026-12-31T20:00:00-08:00")]}, jan, "27.2"),
+    ]
+    bad = 0
+    for versions, submitted, now, want in cases:
+        got, why = next_marketing(versions, submitted, now)
+        if got != want:
+            bad += 1
+            out(f"FAIL {versions} at {now:%Y-%m-%d}: {got} ({why}), want {want}")
+    for versions in ([("27.1", "NOT_APPLICABLE", "a")], [("1.0.1", "READY_FOR_SALE", "a")]):
+        try:
+            next_marketing(versions, {}, dec)
+            bad += 1
+            out(f"FAIL {versions}: no error")
+        except ValueError:
+            pass
+    if (yym(after((26, 12))), yym(after((27, 1)))) != ("27.1", "27.2"):
+        bad += 1
+        out("FAIL after()")
+    out(f"selftest: {len(cases) + 3 - bad} passed, {bad} failed")
+    return bad
+
+
+def submissions(client, app_id, platform):
+    """{version id: [submitted dates]} from the app's review submissions on the
+    platform (the first 200)."""
+    got = client.request("GET", "/v1/reviewSubmissions", {
+        "filter[app]": app_id, "filter[platform]": PLATFORMS[platform],
+        "include": "appStoreVersionForReview", "limit": 200})
+    out = {}
+    for s in got.get("data", []):
+        d = s.get("attributes", {}).get("submittedDate")
+        if not d:
+            continue
+        rel = ((s.get("relationships") or {}).get("appStoreVersionForReview") or {}).get("data")
+        ids = [rel["id"]] if rel else []
+        if not ids:  # else the version is named only by the submission's items
+            items = client.request("GET", f"/v1/reviewSubmissions/{s['id']}/items",
+                                   {"include": "appStoreVersion", "limit": 50})
+            ids = [(((i.get("relationships") or {}).get("appStoreVersion") or {}).get("data") or {}).get("id")
+                   for i in items.get("data", [])]
+        for i in filter(None, ids):
+            out.setdefault(i, []).append(datetime.datetime.fromisoformat(d.replace("Z", "+00:00")))
+    return out
+
+
+def marketing(client, *, bundle_id, platform, now=None, log=print):
+    """Read-only: the marketing version the next build on `platform` carries."""
+    app_id = app_id_for(client, bundle_id)
+    vs = client.request("GET", f"/v1/apps/{app_id}/appStoreVersions",
+                        {"filter[platform]": PLATFORMS[platform], "limit": 200})["data"]
+    rows = [(x["attributes"]["versionString"], state_of(x), x["id"]) for x in vs]
+    dates = submissions(client, app_id, platform) if any(st in APPROVED for _, st, _ in rows) else {}
+    try:
+        v, why = next_marketing(rows, dates, now or datetime.datetime.now(datetime.timezone.utc))
+    except ValueError as e:
+        raise BetaError(f"{PLATFORMS[platform]}: {e}") from None
+    log(f"asc_beta: {PLATFORMS[platform]} marketing {v}: {why}")
+    return v
 
 
 # --- the step -------------------------------------------------------------------
@@ -277,13 +458,17 @@ def _env_int(name, default):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--platform", choices=sorted(PLATFORMS), default="ios")
-    p.add_argument("--version", required=True, help="tauri.conf.json version, e.g. 26.12.7")
+    p.add_argument("--version", default=None,
+                   help="marketing version (CFBundleShortVersionString), e.g. 27.1")
     p.add_argument("--build", default=None,
-                   help="CFBundleVersion; default: the newest build of --version")
+                   help="build number (CFBundleVersion), the release ID, e.g. 261216.54.3")
     p.add_argument("--group", default=None, help="external TestFlight group name (required unless --check)")
     p.add_argument("--notes", default=None, help="What to Test (en-US)")
     p.add_argument("--no-submit", action="store_true",
                    help="add to the group but don't submit for Beta App Review")
+    p.add_argument("--next-marketing", action="store_true",
+                   help="read-only: print the marketing version the next build carries")
+    p.add_argument("--selftest", action="store_true", help="check next_marketing offline")
     p.add_argument("--check", action="store_true",
                    help=f"read-only: report whether the build exists (exit 0) or not (exit {EXIT_ABSENT})")
     p.add_argument("--bundle-id", default="com.hutsonlabs.termhut")
@@ -296,18 +481,27 @@ def main(argv=None):
     p.add_argument("--key-id", default=os.environ.get("APPLE_KEY_ID"))
     p.add_argument("--key-path", default=os.environ.get("APPLE_API_KEY_PATH"))
     a = p.parse_args(argv)
+    if a.selftest:
+        return 1 if selftest() else 0
     if not a.key_path and a.key_id:
         a.key_path = os.path.expanduser(f"~/.appstoreconnect/private_keys/AuthKey_{a.key_id}.p8")
     for name, var in (("issuer", "APP_STORE_CONNECT_ISSUER_ID"), ("key_id", "APPLE_KEY_ID"),
                       ("key_path", "APPLE_API_KEY_PATH")):
         if not getattr(a, name):
             p.error(f"--{name.replace('_', '-')} is required (or {var} in the environment)")
-    if not a.check and not a.group:
-        p.error("--group is required (unless --check)")
+    if not a.next_marketing:
+        if not a.version or not a.build:
+            p.error("--version (marketing) and --build are both required")
+        if not a.check and not a.group:
+            p.error("--group is required (unless --check)")
     if a.interval < 1 or a.wait < 0:
         p.error("--interval must be at least 1 and --wait not negative")
     client = Client(a.issuer, a.key_id, a.key_path)
     try:
+        if a.next_marketing:
+            print(marketing(client, bundle_id=a.bundle_id, platform=a.platform,
+                            log=lambda m: print(m, file=sys.stderr)))
+            return 0
         if a.check:
             found = check(client, bundle_id=a.bundle_id, platform=a.platform, version=a.version,
                           build_number=a.build)

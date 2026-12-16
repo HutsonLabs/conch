@@ -10,15 +10,17 @@
 # build/tf/ios/logs/ (git-ignored).
 #
 # USAGE
-#   scripts/testflight.sh [--dry-run] [--build N] [--step S]
+#   scripts/testflight.sh [--dry-run] [--build N] [--marketing V] [--step S]
 #                         [--external [G]] [--notes "…"] [--no-submit]
 #                         [--wait S] [--interval S]
 #   scripts/testflight.sh -h | --help
 #
 #   --dry-run   Do everything EXCEPT upload: export a signed .ipa to
 #               build/tf/ios/export (ExportOptions destination=export).
-#   --build N   CFBundleVersion to use instead of the version (see
-#               VERSIONS), e.g. to upload a second build of one version.
+#   --build N   CFBundleVersion to use instead of the release ID (see
+#               VERSIONS).
+#   --marketing V  CFBundleShortVersionString to use instead of the one App
+#               Store Connect gives (see VERSIONS); also $MARKETING.
 #   --external [G]  After the upload, put the build in front of EXTERNAL
 #               TestFlight testers (scripts/asc_beta.py): poll App Store
 #               Connect until the build is processed (VALID), then add it
@@ -27,7 +29,8 @@
 #               Review. The upload alone reaches only internal testers.
 #               Still processing at the ceiling: a ::warning:: naming the
 #               re-run, exit 0 (the upload succeeded). Idempotent.
-#   --notes "…" "What to Test" shown to testers (with --external).
+#   --notes "…" "What to Test" shown to testers (with --external);
+#               default "term.hut <marketing> (build <ID>)".
 #   --no-submit Add to the external group but don't submit for Beta App
 #               Review (with --external).
 #   --wait S    Ceiling for that poll in seconds (default 1500, or
@@ -41,18 +44,30 @@
 #               archive and export must run in the same checkout. Default:
 #               all three in order.
 #
-# VERSIONS
-#   The iOS build carries the Mac release's version, in both strings:
-#   CFBundleShortVersionString = CFBundleVersion = tauri.conf.json's
-#   "version" (26.12.N, bumped by scripts/release.sh), unless --build gives
-#   another CFBundleVersion. Every step derives it the same way, so archive,
-#   export and external agree without reading each other's output.
-#   App Store Connect rejects a build number it has already seen for a
-#   version, so before archiving the script asks it (asc_beta.py --check,
-#   read-only) whether it already has this version — or, with --build,
-#   exactly that build. If it does, archive and export are skipped with a
-#   note saying so, and the external step distributes the build that is
-#   there.
+# VERSIONS (the same scheme as Tesser's)
+#   CFBundleVersion (the build number) is the release's ID, tauri.conf.json's
+#   "version": YYMMDD.HHMM.N (scripts/version.sh, set by scripts/release.sh),
+#   the version the app itself carries everywhere (the tauri version, About,
+#   the updater), unless --build gives another. It goes in through tauri's
+#   bundle.iOS.bundleVersion.
+#   CFBundleShortVersionString (the marketing version, what TestFlight and
+#   the App Store show) is the number the next App Store version on iOS will
+#   have, yy.m, asked of App Store Connect (asc_beta.py --next-marketing,
+#   read-only; even for a dry run): the open App Store version's, else the
+#   month after the last approved one, else next month's — with nothing on
+#   the App Store yet, every December 2026 build is 27.1. --marketing V (or
+#   $MARKETING) overrides it; if App Store Connect can't answer, this stops,
+#   never guessing. It is not given to tauri (the app keeps the ID as its
+#   version): after the archive it is written into the archived app's
+#   Info.plist (PlistBuddy) before the app is signed, and the export re-signs
+#   it for App Store Connect. Every step derives both the same way, so
+#   archive, export and external agree without reading each other's output.
+#   App Store Connect rejects a build number it has already seen, so before
+#   archiving the script asks it (asc_beta.py --check, read-only) whether it
+#   already has this build of this marketing version (always both: every
+#   build of a month shares 27.1). If it does, archive and export are
+#   skipped with a note saying so, and the external step distributes the
+#   build that is there.
 #
 # HOW THE BUILD RUNS
 #   `cargo tauri ios build --archive-only` drives xcodebuild archive: the
@@ -86,9 +101,9 @@
 #   * tauri merges the macOS Info.plist into the iOS one on every build;
 #     src-tauri/Info.ios.plist overrides what must not carry over. The
 #     version strings tauri writes into gen/apple/term-hut_iOS/Info.plist
-#     (both the release's version) are put back after the archive, so a run
-#     leaves no diff; the archive itself is checked for them, again before
-#     the export.
+#     (both the release's ID) are put back after the archive, so a run
+#     leaves no diff; the archived app is checked for the marketing version
+#     and the ID after they are set, again before the export.
 # ============================================================================
 set -euo pipefail
 
@@ -99,6 +114,7 @@ cd "$ROOT"
 
 DRY_RUN=0
 BUILD=""
+MARKETING="${MARKETING:-}"
 EXTERNAL=0
 EXTERNAL_GROUP="${TERMHUT_TF_EXTERNAL_GROUP:-public beta}"
 NOTES=""
@@ -112,6 +128,8 @@ while [ $# -gt 0 ]; do
     --dry-run) DRY_RUN=1 ;;
     --build) BUILD="${2:?--build needs a value}"; shift ;;
     --build=*) BUILD="${1#*=}" ;;
+    --marketing) MARKETING="${2:?--marketing needs a value}"; shift ;;
+    --marketing=*) MARKETING="${1#*=}" ;;
     # --external takes an optional group name: the next word unless it is a flag.
     --external) EXTERNAL=1; case "${2:-}" in ""|-*) ;; *) EXTERNAL_GROUP="$2"; shift ;; esac ;;
     --external=*) EXTERNAL=1; EXTERNAL_GROUP="${1#*=}" ;;
@@ -155,7 +173,8 @@ KEY_ID="${APPLE_KEY_ID:-}";                  [ -n "$KEY_ID" ]    || fail "APPLE_
 KEY_PATH="${APPLE_API_KEY_PATH:-$HOME/.appstoreconnect/private_keys/AuthKey_${KEY_ID}.p8}"
 [ -f "$KEY_PATH" ] || fail "ASC API key not found at $KEY_PATH"
 
-MARKETING="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' src-tauri/tauri.conf.json)"
+# The release's ID (scripts/version.sh, written by release.sh): the build number.
+RELEASE_ID="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' src-tauri/tauri.conf.json)"
 
 BUILDDIR="$ROOT/build/tf/ios"
 LOGDIR="$BUILDDIR/logs"
@@ -166,12 +185,18 @@ PLIST="$BUILDDIR/ExportOptions.plist"
 APPLE_DIR="$ROOT/src-tauri/gen/apple"
 mkdir -p "$LOGDIR"
 
-# The build number is the version (VERSIONS), the same in every step.
+# The build number is the release ID, the marketing version App Store
+# Connect's next (VERSIONS), the same in every step.
 BUILD_GIVEN="$BUILD"
-BUILD="${BUILD:-$MARKETING}"
+BUILD="${BUILD:-$RELEASE_ID}"
 [[ "$BUILD" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || fail "build number '$BUILD' must be 1-3 period-separated integers"
-ASC=(python3 -I -u scripts/asc_beta.py --version "$MARKETING" ${BUILD_GIVEN:+--build "$BUILD_GIVEN"}
-     --issuer "$ISSUER_ID" --key-id "$KEY_ID" --key-path "$KEY_PATH")
+ASC_AUTH=(--issuer "$ISSUER_ID" --key-id "$KEY_ID" --key-path "$KEY_PATH")
+if [ -z "$MARKETING" ]; then
+  MARKETING="$(python3 -I -u scripts/asc_beta.py --next-marketing --platform ios "${ASC_AUTH[@]}")" \
+    || fail "App Store Connect gave no marketing version (asc_beta.py --next-marketing); pass --marketing V"
+fi
+[[ "$MARKETING" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || fail "marketing version '$MARKETING' must be 1-3 period-separated integers"
+ASC=(python3 -I -u scripts/asc_beta.py --version "$MARKETING" --build "$BUILD" "${ASC_AUTH[@]}")
 
 AUTH=(-allowProvisioningUpdates
       -authenticationKeyPath "$KEY_PATH"
@@ -190,10 +215,10 @@ if { runs archive || runs export; } && [ "$DRY_RUN" -eq 0 ]; then
   set +e; "${ASC[@]}" --check; rc=$?; set -e
   case "$rc" in
     0) ON_ASC=1
-       echo "> App Store Connect already has term.hut $MARKETING for iOS: skipping archive and export"
+       echo "> App Store Connect already has term.hut $MARKETING (build $BUILD) for iOS: skipping archive and export"
        [ "$EXTERNAL" -eq 1 ] && echo "  (the external step distributes the build that is there)" ;;
     3) ;;
-    *) fail "couldn't ask App Store Connect whether it has $MARKETING (asc_beta.py --check exit $rc)" ;;
+    *) fail "couldn't ask App Store Connect whether it has $MARKETING (build $BUILD) (asc_beta.py --check exit $rc)" ;;
   esac
 fi
 
@@ -238,13 +263,25 @@ fi
 [ -d "$APPLE_DIR/build/term-hut_iOS.xcarchive" ] || fail "no archive at $APPLE_DIR/build/term-hut_iOS.xcarchive"
 mv "$APPLE_DIR/build/term-hut_iOS.xcarchive" "$ARCHIVE"
 [ -d "$APP" ] || fail "no app in the archive ($APP)"
+# tauri archived the app with its version, the ID, in both strings; the
+# marketing version (VERSIONS) goes into the app's Info.plist now, before the
+# app is signed below, and into the archive's own Info.plist, which Xcode's
+# export and Organizer read.
 GOT_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")"
+[ "$GOT_BUILD" = "$BUILD" ] || fail "archive's build number is $GOT_BUILD, expected $BUILD"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $MARKETING" "$APP/Info.plist" \
+  || fail "couldn't set CFBundleShortVersionString in $APP/Info.plist"
+if /usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleShortVersionString' "$ARCHIVE/Info.plist" >/dev/null 2>&1; then
+  /usr/libexec/PlistBuddy -c "Set :ApplicationProperties:CFBundleShortVersionString $MARKETING" "$ARCHIVE/Info.plist" \
+    || fail "couldn't set CFBundleShortVersionString in $ARCHIVE/Info.plist"
+fi
 GOT_MKT="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")"
-[ "$GOT_BUILD" = "$BUILD" ] && [ "$GOT_MKT" = "$MARKETING" ] \
-  || fail "archive says $GOT_MKT ($GOT_BUILD), expected $MARKETING ($BUILD)"
+[ "$GOT_MKT" = "$MARKETING" ] || fail "archive says $GOT_MKT ($GOT_BUILD), expected $MARKETING ($BUILD)"
 
 # The archive is unsigned (tauri leaves signing to the export when the API key
-# is set); an ad-hoc signature carries the entitlements into the export.
+# is set); an ad-hoc signature carries the entitlements into the export, and
+# seals the Info.plist edited above. The export (method app-store-connect)
+# re-signs the app with Apple Distribution either way.
 codesign --force --sign - --entitlements "$APPLE_DIR/term-hut_iOS/term-hut_iOS.entitlements" \
   "$APP" >"$LOGDIR/adhoc-sign.log" 2>&1 || { tail_log "$LOGDIR/adhoc-sign.log"; fail "ad-hoc sign failed — see $LOGDIR/adhoc-sign.log"; }
 echo "> archived $ARCHIVE"
@@ -253,7 +290,7 @@ fi
 # --- ExportOptions.plist ------------------------------------------------------
 if runs export && [ "$ON_ASC" -eq 0 ]; then
 [ -d "$APP" ] || fail "no archive at $ARCHIVE — run --step archive first"
-# A stale archive (another version, or another --build) must not be uploaded.
+# A stale archive (another ID, --build or marketing version) must not be uploaded.
 GOT_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")"
 GOT_MKT="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")"
 [ "$GOT_BUILD" = "$BUILD" ] && [ "$GOT_MKT" = "$MARKETING" ] \
@@ -300,6 +337,13 @@ fi
 if [ "$DRY_RUN" -eq 1 ]; then
   IPA="$(find "$EXPORTDIR" -name '*.ipa' -print -quit)"
   [ -n "$IPA" ] || fail "export produced no .ipa — see $LOGDIR/export.log"
+  # The exported (re-signed) app carries the marketing version and the ID.
+  unzip -p "$IPA" 'Payload/term.hut.app/Info.plist' >"$BUILDDIR/export-Info.plist" \
+    || fail "no Payload/term.hut.app/Info.plist in $IPA"
+  GOT_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$BUILDDIR/export-Info.plist")"
+  GOT_MKT="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$BUILDDIR/export-Info.plist")"
+  [ "$GOT_BUILD" = "$BUILD" ] && [ "$GOT_MKT" = "$MARKETING" ] \
+    || fail "the exported .ipa is $GOT_MKT ($GOT_BUILD), expected $MARKETING ($BUILD)"
   echo "dry-run OK — signed .ipa: $IPA (NOT uploaded)"
 else
   echo "Uploaded term.hut $MARKETING (build $BUILD) — processing; it appears in TestFlight shortly."
@@ -315,8 +359,9 @@ fi
 if runs external && [ "$EXTERNAL" -eq 1 ] && [ "$DRY_RUN" -eq 0 ]; then
   echo "> external TestFlight group \"$EXTERNAL_GROUP\" (polling every ${INTERVAL}s, up to ${WAIT}s)"
   SUBMIT_FLAG=""; [ "$NO_SUBMIT" -eq 1 ] && SUBMIT_FLAG=--no-submit
-  RERUN="scripts/spaces-dispatch.sh testflight-distribute.yml version=$MARKETING"
-  RERUN_LOCAL="scripts/testflight.sh --step external --external \"$EXTERNAL_GROUP\"${BUILD_GIVEN:+ --build $BUILD_GIVEN}"
+  NOTES="${NOTES:-term.hut $MARKETING (build $BUILD)}"
+  RERUN="scripts/spaces-dispatch.sh testflight-distribute.yml version=$RELEASE_ID marketing=$MARKETING"
+  RERUN_LOCAL="scripts/testflight.sh --step external --external \"$EXTERNAL_GROUP\" --marketing $MARKETING${BUILD_GIVEN:+ --build $BUILD_GIVEN}"
   set +e
   "${ASC[@]}" --group "$EXTERNAL_GROUP" ${NOTES:+--notes "$NOTES"} \
     ${SUBMIT_FLAG:+"$SUBMIT_FLAG"} --wait "$WAIT" --interval "$INTERVAL"
@@ -324,7 +369,7 @@ if runs external && [ "$EXTERNAL" -eq 1 ] && [ "$DRY_RUN" -eq 0 ]; then
   set -e
   case "$rc" in
     0) ;;
-    4) msg="term.hut $MARKETING is uploaded but App Store Connect was still processing it after ${WAIT}s, so it is not yet in \"$EXTERNAL_GROUP\" or Beta App Review. Re-run: $RERUN (or on the mini: $RERUN_LOCAL)"
+    4) msg="term.hut $MARKETING (build $BUILD) is uploaded but App Store Connect was still processing it after ${WAIT}s, so it is not yet in \"$EXTERNAL_GROUP\" or Beta App Review. Re-run: $RERUN (or on the mini: $RERUN_LOCAL)"
        if [ -n "${GITHUB_ACTIONS:-}${CI:-}" ]; then echo "::warning::$msg"; fi
        echo "warning: $msg" >&2 ;;
     *) fail "external distribution failed — the upload itself succeeded; once fixed, re-run: $RERUN (or on the mini: $RERUN_LOCAL)" ;;

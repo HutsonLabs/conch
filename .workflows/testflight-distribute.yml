@@ -5,18 +5,28 @@
 # so it is the re-run for a release whose testflight job ended with "still
 # processing" — no rebuild, no arch or publish.
 #
-#   scripts/spaces-dispatch.sh testflight-distribute.yml version=26.12.7 --wait
+#   scripts/spaces-dispatch.sh testflight-distribute.yml version=261216.54.3 [marketing=27.1] --wait
 #
-# The version comes from the tag's tauri.conf.json, with main's testflight.sh,
-# asc_beta.py and scripts/lib laid over it, as finish-release.yml does.
+# version is the release's ID (its tag is v<ID>); the build number comes from
+# the tag's tauri.conf.json, with main's testflight.sh, asc_beta.py and
+# scripts/lib laid over it, as finish-release.yml does. The build is found by
+# marketing version and build number: marketing defaults to App Store
+# Connect's next (what the upload got, unless an App Store version was
+# approved since; then pass the one testflight.sh printed). What to Test is
+# "term.hut <marketing> (build <ID>)".
 name: testflight-distribute
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'The released version to distribute (e.g. 26.12.7)'
+        description: 'The release ID to distribute (e.g. 261216.54.3)'
         type: string
         required: true
+      marketing:
+        description: 'Its marketing version (e.g. 27.1); empty: App Store Connect''s next'
+        type: string
+        required: false
+        default: ''
 
 # Shared with release.yml and finish-release.yml.
 concurrency:
@@ -46,5 +56,5 @@ jobs:
         run: scripts/ci/release-env.sh
       - name: external TestFlight testers
         env:
-          VERSION: ${{ inputs.version }}
-        run: scripts/testflight.sh --step external --external --notes "$VERSION"
+          MARKETING: ${{ inputs.marketing }}
+        run: scripts/testflight.sh --step external --external

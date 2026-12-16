@@ -21,7 +21,7 @@ set -euo pipefail
 
 VERSION="${1:-}"
 VERSION="${VERSION#v}"   # the cask's version is the release's, without the v
-[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::usage: scripts/ci/brew-cask.sh YY.M.build (got '${1:-}')"; exit 1; }
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::usage: scripts/ci/brew-cask.sh YYMMDD.HHMM.N (got '${1:-}')"; exit 1; }
 
 # The tap is on GitHub; git-auth.sh's job-token header is for Spaces and must
 # not ride along if a step before this one set it.
