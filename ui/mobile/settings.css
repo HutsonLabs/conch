@@ -1,1 +1,125 @@
 /* The iPhone redesign: settings. Every selector starts with html.mobile (ui/test/mobileCssScope.test.js). */
+
+/* Settings (design/iphone/settings.html A, B; mobileSettings.js): one iOS
+   grouped list — a quiet head over an inset list of 52pt rows, each with a
+   colored tile (iOS Settings' way to find a row by shape and color), the
+   value on the trailing edge. Sizes are the mockup's, text scaled by
+   --m-type so it follows Larger Text (a11y.css). */
+
+/* ---- a group ---- */
+html.mobile .m-sset { margin: 0 0 24px; }
+html.mobile .m-sset-head { margin: 0; padding: 0 16px 7px; font: 600 calc(14px * var(--m-type))/1.2 var(--font-ui);
+  letter-spacing: 0; color: var(--m-label-2); }
+html.mobile .m-sset-foot { margin: 0; padding: 7px 16px 0; font: 400 calc(13px * var(--m-type))/1.4 var(--font-ui); color: var(--m-label-2); }
+html.mobile .m-slist { background: var(--m-cell); border-radius: 26px; overflow: hidden; }
+
+/* ---- a row ---- */
+html.mobile .m-settings .m-srow { position: relative; display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px;
+  padding: 7px 16px; box-sizing: border-box; border: 0; margin: 0; background: none; text-align: left;
+  color: var(--m-label); font: inherit; cursor: default; --sep-left: 60px; }
+html.mobile .m-settings button.m-srow:active { background: var(--m-cell-press); }
+html.mobile .m-settings .m-srow.flush { --sep-left: 16px; }
+html.mobile .m-slist > * + .m-srow::before { content: ""; position: absolute; top: 0; right: 0; left: var(--sep-left);
+  height: 0.5px; background: var(--m-sep); }
+html.mobile .m-srow-lead { flex: none; width: 32px; display: grid; place-items: center; align-self: stretch; }
+html.mobile .m-srow-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+html.mobile .m-srow-title { font: 500 calc(17px * var(--m-type))/1.25 var(--font-ui); letter-spacing: -0.015em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html.mobile .m-srow-meta { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; overflow: hidden;
+  font: 500 calc(13px * var(--m-type))/1.3 var(--font-ui); color: var(--m-label-2); }
+html.mobile .m-srow-meta.mono, html.mobile .m-saddr { font: 500 calc(12.5px * var(--m-type))/1.3 var(--font-mono); letter-spacing: 0;
+  overflow: hidden; text-overflow: ellipsis; }
+html.mobile .m-srow-meta .m-state { font-size: calc(13px * var(--m-type)); font-weight: 500; gap: 6px; }
+html.mobile .m-srow-meta .m-state.done { color: var(--m-label-2); }
+html.mobile .m-srow-meta .m-glyph.ok { width: 8px; height: 8px; }
+html.mobile .m-srow-meta .m-glyph.error { width: 10px; height: 10px; }
+html.mobile .m-ssep { color: var(--m-label-3); }
+html.mobile .m-srow-trail { flex: none; display: flex; align-items: center; gap: 6px; color: var(--m-label-3); }
+html.mobile .m-srow-trail .m-chev .mi { width: 13px; height: 13px; }
+html.mobile .m-sval { color: var(--m-label-2); font: 400 calc(16px * var(--m-type))/1 var(--font-ui); letter-spacing: -0.01em; }
+html.mobile .m-sval.mono { font: 400 calc(15px * var(--m-type))/1 var(--font-mono); letter-spacing: 0; }
+html.mobile .m-srow.add .m-srow-title { color: var(--m-tint); font-weight: 600; }
+html.mobile .m-sadd-i { color: var(--m-tint); display: grid; place-items: center; }
+html.mobile .m-sadd-i .mi { width: 22px; height: 22px; }
+html.mobile .m-si { display: grid; place-items: center; }
+
+/* iOS Settings' colored tiles: the glyph on a filled square. */
+html.mobile .m-stile { width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center;
+  background: var(--c); color: var(--m-on-tint); }
+html.mobile .m-stile .mi { width: 18px; height: 18px; }
+html.mobile .m-stile.c-mauve { --c: var(--ctp-mauve); }
+html.mobile .m-stile.c-blue { --c: var(--ctp-blue); }
+html.mobile .m-stile.c-peach { --c: var(--ctp-peach); }
+html.mobile .m-stile.c-green { --c: var(--ctp-green); }
+html.mobile .m-stile.c-teal { --c: var(--ctp-teal); }
+html.mobile .m-stile.c-yellow { --c: var(--ctp-yellow); }
+html.mobile .m-stile.c-grey { --c: var(--ctp-overlay1); }
+html.mobile .m-stile.c-red { --c: var(--ctp-red); }
+html.mobile .m-stile.c-pink { --c: var(--ctp-pink); }
+
+/* ---- the stepper: − value + in one capsule, each half a 44pt target ---- */
+html.mobile .m-stepper { display: flex; align-items: center; height: 36px; border-radius: 18px; background: var(--m-fill); color: var(--m-label); }
+html.mobile .m-step { width: 44px; height: 36px; padding: 0; border: 0; background: none; color: var(--m-label);
+  display: grid; place-items: center; font: 500 calc(17px * var(--m-type))/1 var(--font-ui); border-radius: 18px; }
+html.mobile .m-step:active { background: var(--m-fill); }
+html.mobile .m-step:disabled { color: var(--m-label-3); }
+html.mobile .m-step-val { font: 600 calc(15px * var(--m-type))/1 var(--font-ui); min-width: 44px; text-align: center; color: var(--m-label); }
+html.mobile .m-step-sep { width: 0.5px; height: 18px; background: var(--m-sep); }
+/* The capsule is 36pt drawn: each half's slop takes it to 44 (Q17). */
+html.mobile .m-step { position: relative; }
+html.mobile .m-step::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 44px; transform: translateY(-50%); }
+
+/* ---- Appearance: the filter, the theme grid ---- */
+html.mobile .m-sseg { display: flex; margin: 12px 14px 0; padding: 3px; height: 40px; box-sizing: border-box; border-radius: 20px; background: var(--m-fill); }
+html.mobile .m-sseg button { position: relative; flex: 1; border: 0; border-radius: 17px; background: none; color: var(--m-label);
+  font: 600 calc(14.5px * var(--m-type))/1 var(--font-ui); letter-spacing: -0.01em; }
+html.mobile .m-sseg button::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 44px; transform: translateY(-50%); }
+html.mobile .m-sseg button[aria-pressed="true"] { background: var(--ctp-surface1); box-shadow: 0 1px 3px hsl(0 0% 0% / 0.25); }
+html.mobile[data-appearance="light"] .m-sseg button[aria-pressed="true"] { background: #fff; box-shadow: 0 1px 4px hsl(0 0% 0% / 0.12); }
+html.mobile .m-themes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px 10px; padding: 14px 14px 12px; }
+html.mobile .m-theme { display: flex; flex-direction: column; align-items: center; gap: 7px; min-width: 0; padding: 0; border: 0; background: none;
+  font: 500 calc(13px * var(--m-type))/1.2 var(--font-ui); color: var(--m-label); text-align: center; }
+html.mobile .m-theme-sw { position: relative; width: 100%; height: 66px; border-radius: 13px; padding: 9px; box-sizing: border-box;
+  display: flex; flex-direction: column; gap: 5px; background: var(--bgc); box-shadow: inset 0 0 0 0.5px hsl(0 0% 50% / 0.35); }
+html.mobile .m-theme-sw i { display: block; height: 5px; border-radius: 3px; }
+html.mobile .m-theme-name { max-width: 100%; overflow-wrap: anywhere; }
+/* Selected is a ring and a check, not the tint alone, and the name goes bold. */
+html.mobile .m-theme.on .m-theme-sw { box-shadow: 0 0 0 2.5px var(--m-tint), inset 0 0 0 0.5px hsl(0 0% 50% / 0.35); }
+html.mobile .m-theme.on .m-theme-sw::after { content: ""; position: absolute; right: -6px; bottom: -6px; width: 22px; height: 22px;
+  border-radius: 50%; background: var(--m-tint); box-shadow: 0 0 0 2.5px var(--m-cell); }
+html.mobile .m-theme.on .m-theme-sw::before { content: ""; position: absolute; z-index: 1; right: -1px; bottom: -1px; width: 12px; height: 12px;
+  background: var(--m-on-tint); -webkit-mask: var(--m-check-mask) center / contain no-repeat; mask: var(--m-check-mask) center / contain no-repeat; }
+html.mobile .m-appearance { --m-check-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='m5 12.5 4.5 4.5L19 7' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+html.mobile .m-theme.on .m-theme-name { font-weight: 650; }
+
+/* ---- Appearance: terminal text ---- */
+html.mobile .m-tprev { margin: 14px 14px 4px; padding: 12px 14px; border-radius: 14px; background: var(--bg-alt);
+  font-family: var(--font-mono); line-height: 1.45; color: var(--text); white-space: pre-wrap; overflow: hidden; }
+html.mobile .m-tprev .p { color: var(--blue); }
+html.mobile .m-tprev .d { color: var(--ctp-mauve); }
+html.mobile .m-tprev .ok { color: var(--green); }
+html.mobile .m-sslider { display: flex; align-items: center; gap: 14px; padding: 4px 16px 8px; }
+html.mobile .m-sa { font: 600 13px/1 var(--font-ui); color: var(--m-label-2); }
+html.mobile .m-sa.big { font-size: 21px; }
+html.mobile .m-srange { flex: 1; min-width: 0; height: 44px; margin: 0; background: none; -webkit-appearance: none; appearance: none; }
+html.mobile .m-srange::-webkit-slider-runnable-track { height: 5px; border-radius: 3px;
+  background: linear-gradient(to right, var(--m-tint) var(--v, 0%), var(--m-fill-2) var(--v, 0%)); }
+html.mobile .m-srange::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 38px; height: 24px; margin-top: -9.5px;
+  border-radius: 12px; background: #fff; box-shadow: 0 2px 6px hsl(0 0% 0% / 0.2), 0 0 0 0.5px hsl(0 0% 0% / 0.06); }
+
+/* ---- the accessibility sizes: rows wrap rather than truncating ---- */
+html.mobile[data-ax] .m-settings .m-srow { flex-wrap: wrap; align-items: flex-start; padding-top: 12px; padding-bottom: 14px; }
+html.mobile[data-ax] :is(.m-srow-title, .m-srow-meta) { white-space: normal; overflow-wrap: anywhere; }
+html.mobile[data-ax] .m-srow-meta { flex-wrap: wrap; }
+html.mobile[data-ax] .m-themes { grid-template-columns: repeat(2, 1fr); }
+
+/* ---- Increase Contrast: the hairlines become 1pt lines ---- */
+html.mobile[data-contrast="more"] .m-slist > * + .m-srow::before { height: 1px; }
+html.mobile[data-contrast="more"] .m-slist { box-shadow: inset 0 0 0 1px var(--m-sep); }
+
+/* Light: the state words sit on a white cell; a step toward the text keeps 4.5:1. */
+html.mobile[data-appearance="light"] .m-srow-meta .m-state.error { color: color-mix(in oklab, var(--m-error) 78%, var(--m-label)); }
+html.mobile[data-appearance="light"] .m-srow-meta .m-state.working { color: color-mix(in oklab, var(--m-working) 78%, var(--m-label)); }
+
+/* The large title sits 10pt over the first group (kit.css .large-title). */
+html.mobile body:is([data-mview="settings"], [data-mview="settingsAppearance"]) .m-ltitle { margin-bottom: 10px; }

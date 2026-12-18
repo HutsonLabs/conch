@@ -253,8 +253,10 @@ export const SECTIONS = [
           warn: missingFont },
       ] },
       { title: "Size", fields: [
+        // The iPhone's text follows Dynamic Type instead (Q21; settings.js
+        // ignores the value there); the iPad keeps it.
         { key: "uiScale", type: "number", label: "UI scale", min: 50, max: 200, step: 10,
-          unit: "%", slider: true, hint: "The whole app — ⌘+ / ⌘− / ⌘0 adjust it too." },
+          unit: "%", slider: true, notIphone: true, hint: "The whole app — ⌘+ / ⌘− / ⌘0 adjust it too." },
         { key: "termFontSize", type: "number", label: "Terminal text", min: 8, max: 32, unit: "px" },
         { key: "editorFontSize", type: "number", label: "Editor text", min: 8, max: 32, unit: "px" },
       ] },
@@ -580,15 +582,18 @@ const shown = (sections) => sections.filter((s) => s.fields.length || s.render);
 /// (every file there is remote, and remote files always preview). A group,
 /// and then a section, left with nothing goes too.
 ///
+/// A field marked `notIphone` goes on the iPhone only: UI scale, whose
+/// place Dynamic Type takes there (Q21).
+///
 /// `ipad`: the iPad's schema — the same, but a pane marked `ipad` (Key
-/// Bindings) stays.
+/// Bindings) stays, and so do the `notIphone` fields.
 export function forPhone(sections, { ipad = false } = {}) {
   return shown(
     // A whole pane marked `desktop` (Key Bindings, which writes the config
     // file the phone doesn't have) goes as well.
     sections.filter((s) => !s.desktop || (ipad && s.ipad)).map((s) => {
       const groups = s.groups
-        .map((g) => ({ ...g, fields: g.fields.filter((f) => !f.desktop) }))
+        .map((g) => ({ ...g, fields: g.fields.filter((f) => !f.desktop && !(f.notIphone && !ipad)) }))
         .filter((g) => g.fields.length);
       return { ...s, groups, fields: groups.flatMap((g) => g.fields) };
     }),

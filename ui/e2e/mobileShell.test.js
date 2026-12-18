@@ -174,10 +174,10 @@ describe.skipIf(!ready)("the shell, on today's screens (moved from mobile.test.j
       expect(ui.backend.callsOf("ssh_keygen")).toHaveLength(1);
       expect(await texts(ui, ".m-btnrow .m-btn")).toEqual(["Copy", "Share"]);
       expect(await ui.page.isVisible(".m-btn.primary.wide")).toBe(true); // Add a server
-      // Settings › This iPhone's key.
+      // Settings › This iPhone › iPhone's key (mobileSettings.test.js pins the row).
       await ui.page.click("#m-tab-settings");
       expect(await ui.page.textContent(".m-ltitle")).toBe("Settings");
-      await ui.page.click(".m-cell:has-text(\"This iPhone's key\")");
+      await ui.page.click('[data-row="deviceKey"]');
       await ui.page.waitForFunction(() => document.querySelector(".m-pubkey")?.textContent.startsWith("ssh-ed25519"));
       expect(await ui.page.getAttribute(".m-nav .m-back", "aria-label")).toBe("Back to Settings");
       expect(await ui.page.isVisible(".m-tabbar")).toBe(true); // Settings' own pages keep the bar
@@ -271,15 +271,11 @@ describe.skipIf(!ready)("the shell, on today's screens (moved from mobile.test.j
   test("Settings on the phone leave out what only works on a desktop", async () => {
     const ui = await bootPhone(pw);
     try {
+      // Settings' Terminal row opens today's Terminal pane over the list of
+      // panes, with a way back to it (iOS Settings' shape).
       await ui.page.click("#m-tab-settings");
-      await ui.page.click(".m-cell:has-text('All settings')");
-      await ui.page.waitForSelector(".settings-rail");
-      const rail = await texts(ui, ".settings-tab");
-      expect(rail.some((t) => /CLI|Updates/.test(t))).toBe(false);
-      expect(rail.some((t) => /Terminal/.test(t))).toBe(true);
-      // iOS Settings' shape: the list of panes, then a pane over it with a way back.
-      expect(await ui.page.isVisible(".settings-panes")).toBe(false);
-      await ui.page.click(".settings-tab:has-text('Terminal')");
+      await ui.page.click('[data-row="terminal"]');
+      await ui.page.waitForSelector(".settings-modal");
       expect(await ui.page.isVisible(".settings-rail")).toBe(false);
       expect(await ui.page.textContent(".settings-head .modal-title")).toBe("Terminal");
       const labels = await texts(ui, ".settings-pane .settings-label");
@@ -288,6 +284,9 @@ describe.skipIf(!ready)("the shell, on today's screens (moved from mobile.test.j
         expect(labels).not.toContain(gone);
       await ui.page.click(".settings-back");
       expect(await ui.page.isVisible(".settings-rail")).toBe(true);
+      const rail = await texts(ui, ".settings-tab");
+      expect(rail.some((t) => /CLI|Updates/.test(t))).toBe(false);
+      expect(rail.some((t) => /Terminal/.test(t))).toBe(true);
       await ui.page.click(".settings-tab:has-text('Editor')");
       const ed = await texts(ui, ".settings-pane .settings-label");
       expect(ed).toContain("Word wrap");
@@ -313,13 +312,12 @@ describe.skipIf(!ready)("the shell, on today's screens (moved from mobile.test.j
       await ui.page.click(".m-tfold");
       // A drawer stands on the keyboard and scrolls its own content.
       await ui.page.click("#m-tab-settings");
-      await ui.page.click(".m-cell:has-text('All settings')");
+      await ui.page.click('[data-row="terminal"]');
       await ui.page.waitForSelector(".settings-modal");
       await sleep(400); // the sheet's slide-in
       const sheet = await box(ui, ".settings-modal");
       expect(Math.round(sheet.y + sheet.height)).toBeLessThanOrEqual(top);
-      // It opens on the list of panes; a pane is what has content to scroll.
-      await ui.page.click(".settings-tab:has-text('Terminal')");
+      // Settings' Terminal row opens the Terminal pane: content to scroll.
       const panes = await ui.page.$eval(".settings-panes", (e) => ({ scroll: e.scrollHeight, client: e.clientHeight, ov: getComputedStyle(e).overflowY }));
       expect(panes.scroll).toBeGreaterThan(panes.client);
       expect(["auto", "scroll"]).toContain(panes.ov);
@@ -360,7 +358,7 @@ describe.skipIf(!ready)("the shell, on the mockups' world", () => {
       // Its own stack: a server's page pushed on Settings is still there
       // after a trip to Now; tapping the tab you're on pops it to its root.
       await ui.page.click("#m-tab-settings");
-      await ui.page.click(".m-cell:has-text('box')");
+      await ui.page.click('.m-srow[data-server]:has-text("box")');
       expect(await ui.page.textContent(".m-ltitle")).toBe("box");
       await ui.page.click("#m-tab-now");
       await ui.page.click("#m-tab-settings");
@@ -390,7 +388,7 @@ describe.skipIf(!ready)("the shell, on the mockups' world", () => {
       expect(nav.last.ref).toMatch(/^hutson@studio:\d+\/termhut\/term:/);
       // Settings' pages keep the bar and the accessory.
       await ui.page.click("#m-tab-settings");
-      await ui.page.click(".m-cell:has-text(\"This iPhone's key\")");
+      await ui.page.click('[data-row="deviceKey"]');
       expect(await ui.page.isVisible(".m-tabbar")).toBe(true);
       expect(await ui.page.isVisible(".m-tacc")).toBe(true);
       // Tapped: the session, pushed onto Projects under its project.

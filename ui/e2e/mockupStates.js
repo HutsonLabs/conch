@@ -275,7 +275,20 @@ export const MOCKUP_STATES = {
   },
   settings: {
     _: { nav: { tab: "settings" } },
-    B: { nav: { tab: "settings", route: { view: "settingsAppearance" } } },
+    // Appearance with Catppuccin Latte picked (the mockup's light theme):
+    // the grid on Light, the Latte card selected.
+    B: {
+      nav: { tab: "settings", route: { view: "settingsAppearance" } },
+      steps: async ({ page, sleep }) => {
+        await page.evaluate(async () => {
+          const t = await import("/src/themes.js");
+          const s = await import("/src/settings.js");
+          const src = (await t.loadCatalog()).find((x) => x.id === "gogh:catppuccin-latte");
+          s.setSettings({ theme: src.id, themeSource: src });
+        });
+        await sleep(300);
+      },
+    },
     C: { nav: { tab: "settings", route: { view: "settingsKeyboard" } } },
   },
   "add-server": {

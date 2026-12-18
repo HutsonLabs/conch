@@ -1,10 +1,10 @@
-// The settings view (design/plans/iphone-redesign.md §3 "Navigation"), registered
-// with the router at import (mobileRouter.js registerView; mobileUi.js
-// imports this module). N2's stub: today's Settings list.
-// The screen's slice replaces this file's body with its own view; nothing
-// else (mobileUi.js included) changes for it.
+// The settings view (design/iphone/settings.html A), registered with the
+// router at import (mobileRouter.js registerView; mobileUi.js imports this
+// module). The screen is mobileSettings.js over mobileSettingsModel.js.
 import { registerView } from "./mobileRouter.js";
+import { renderSettings } from "./mobileSettings.js";
 
 registerView("settings", {
-  render: (screen, route, ctx) => ctx.legacy.settings(),
+  render: (screen, route, ctx) => renderSettings(screen, route, ctx),
+  title: () => "Settings",
 });

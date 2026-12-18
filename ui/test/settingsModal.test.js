@@ -1132,6 +1132,17 @@ test("the iPad's schema is the phone's plus Key Bindings, for a hardware keyboar
   expect(keys).not.toContain("quickTerminal");
 });
 
+test("UI scale is hidden on the iPhone (Q21: its text follows Dynamic Type); the iPad and the desktop keep it", () => {
+  const keysOf = (sections) => sections.flatMap((s) => s.fields.map((f) => f.key));
+  const phone = keysOf(mod.forPhone(mod.SECTIONS));
+  expect(phone).not.toContain("uiScale");
+  // The rest of Size stays: the terminal's and the editor's text.
+  expect(phone).toContain("termFontSize");
+  expect(phone).toContain("editorFontSize");
+  expect(keysOf(mod.forPhone(mod.SECTIONS, { ipad: true }))).toContain("uiScale");
+  expect(keysOf(mod.SECTIONS)).toContain("uiScale");
+});
+
 test("a new install starts minimal; one that predates the layout keys keeps its chrome", () => {
   const { adoptLayout } = settingsMod;
   const minimal = { topbarPinned: false, sidebarPinned: false, tabsHideSingle: true };
