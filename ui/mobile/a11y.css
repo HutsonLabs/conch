@@ -60,3 +60,56 @@ html.mobile[data-contrast="more"] .m-card { box-shadow: inset 0 0 0 1px var(--m-
   html.mobile .m-seg::before { transition: none; }
   html.mobile .m-glyph.working::before { animation: none; }
 }
+
+/* ---- The large content viewer (accessibility B; mobileLcv.js) ----
+   A long press on a bar item at an accessibility size: the item's icon and
+   word in a 196pt glass square, centred 46% down, over everything. It isn't
+   an element to VoiceOver (aria-hidden): the item under the finger is. The
+   item held is lit as a pressed tab is. */
+html.mobile .m-lcv {
+  position: fixed; z-index: 90; left: 50%; top: 46%; width: 196px; height: 196px; margin: -98px 0 0 -98px;
+  box-sizing: border-box; padding: 12px; border-radius: 34px; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 14px; color: var(--m-label); pointer-events: none;
+  background: color-mix(in srgb, var(--ctp-surface0) 86%, transparent);
+  -webkit-backdrop-filter: blur(30px); backdrop-filter: blur(30px);
+  box-shadow: inset 0 0 0 0.5px var(--glass-rim), 0 20px 60px hsl(0 0% 0% / 0.5);
+  animation: m-a11y-fade 0.12s ease-out;
+}
+html.mobile .m-lcv[hidden] { display: none; }
+html.mobile .m-lcv-art { width: 84px; height: 84px; display: grid; place-items: center; flex: none; }
+html.mobile .m-lcv-art .mi, html.mobile .m-lcv-art svg { width: 84px; height: 84px; }
+html.mobile .m-lcv-art .m-glyph { transform: scale(3); }
+html.mobile .m-lcv b { max-width: 100%; font: 650 30px/1.05 var(--font-ui); letter-spacing: -0.02em; text-align: center;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html.mobile .m-tabbar .m-lcv-press { background: var(--m-glass-on); }
+html.mobile[data-glass="solid"] .m-lcv { background: var(--bg-alt); -webkit-backdrop-filter: none; backdrop-filter: none;
+  box-shadow: inset 0 0 0 1px var(--border), 0 20px 60px hsl(0 0% 0% / 0.5); }
+html.mobile[data-contrast="more"] .m-lcv { box-shadow: inset 0 0 0 1px var(--ctp-overlay1), 0 20px 60px hsl(0 0% 0% / 0.5); }
+@media (prefers-reduced-motion: reduce) { html.mobile .m-lcv { animation: none; } }
+
+/* ---- Spoken updates (accessibility H; mobileAnnounce.js): heard, not seen. */
+html.mobile .m-announce { position: fixed; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* ---- The audit's fixes (A11Y2): every screen against the plan's §5.6 ---- */
+
+/* Light: the state colours as text read at least 4.5:1 on every surface
+   they sit on, not only a white cell. themes.js's floor (5:1 on white, Q16)
+   lost up to a point on a pressed cell (--m-cell-press: 4.2:1 for Waiting),
+   a state's own tinted pill (Done 3.96:1), a grey hunk head (+/− 3.8:1)
+   and the session's title capsule (Ended 4.35:1). 15% toward black holds
+   each at 4.9:1 or more there (and white on the badge's peach at 6.5:1).
+   Increase Contrast moves waiting and error itself (mobile.css). */
+html.mobile[data-appearance="light"] {
+  --m-working: color-mix(in srgb, var(--state-working-text) 85%, #000);
+  --m-done: color-mix(in srgb, var(--state-done-text) 85%, #000);
+}
+html.mobile[data-appearance="light"]:not([data-contrast="more"]) {
+  --m-waiting: color-mix(in srgb, var(--state-waiting-text) 85%, #000);
+  --m-error: color-mix(in srgb, var(--state-error-text) 85%, #000);
+}
+/* Light: the selected tab's word on its pill inside the glass (4.15:1). */
+html.mobile[data-appearance="light"]:not([data-contrast="more"]) .m-tabbar .m-tab.on { color: color-mix(in srgb, var(--m-tint) 85%, #000); }
+/* Add server: "Optional" is words, not a placeholder (label-3 was 3.6:1). */
+html.mobile .m-as-hint { color: var(--m-label-2); }
+/* Review C (AX): a hunk head's chevron is 18pt, not grown with the type. */
+html.mobile[data-ax] .m-rv .m-df-hh .chev { font-size: 18px; }

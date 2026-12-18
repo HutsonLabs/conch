@@ -662,7 +662,7 @@ async function bootstrap() {
   initTree(); // registers its onAnchorChange listener synchronously
   // Agents coming to wait on you or finishing, said to a screen reader; and
   // the one-time line pointing at the Sessions view (placeHintsUi.js).
-  initAgentAnnounce({ onAgentCards, announce });
+  if (!isPhone) initAgentAnnounce({ onAgentCards, announce }); // the phone says it with the project's name (mobileAnnounce.js)
   if (!isMobile) onAgentCards(sessionsHint);
   initDnd(); // tree-row drags + Finder drops; needs the tree's DOM in place
   initEditor(); // registers its onAnchorChange listener; the first emit re-opens the workspace's last file

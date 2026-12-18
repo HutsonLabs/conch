@@ -93,7 +93,7 @@ export function createTabBar(on) {
   input.addEventListener("input", () => on.search(input.value));
   field.appendChild(input);
 
-  bar.append(tabs, acc, search, fold, field);
+  bar.append(acc, tabs, search, fold, field); // VoiceOver reads the accessory, then the tabs (accessibility H)
   initLongPress(bar);
 
   /// Paint the bar: `tab` the current tab, `show` whether the bar is up at
@@ -152,6 +152,7 @@ function initLongPress(bar) {
   bar.addEventListener("pointerdown", (e) => {
     const b = e.target.closest(".m-tab, .m-tsearch, .m-tacc");
     if (!b || !viewer || !viewer.when?.()) return;
+    b.setPointerCapture?.(e.pointerId); // the lift is heard off the bar too (a touch's own; a mouse's needs it)
     clearTimeout(timer);
     timer = setTimeout(() => {
       timer = null;

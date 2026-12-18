@@ -828,9 +828,32 @@ export const MOCKUP_STATES = {
     _: { nav: { tab: "now" } },
     // Now at AX3 (the .ax3 the mockup draws), scrolled as drawn.
     A: { steps: nowSteps(196) },
-    // Now with Reduce Motion (.rm), and with VoiceOver's order (H).
+    // The large content viewer (A11Y2): Now at AX3, scrolled as drawn and
+    // nudged back up so the bar stands at full size (scrolling down
+    // minimizes it), term.hut's claude as the accessory, and Projects held,
+    // not lifted (mobileLcv.js). pi up: its toast would cover the bar.
+    B: {
+      nav: { tab: "now", last: { view: "session", id: "termhut/term:tab1", ref: "hutson@studio:0/termhut/term:tab1" } },
+      worldOpts: PI_UP,
+      steps: async (env) => {
+        await nowSteps(236)(env);
+        await env.page.evaluate(() => {
+          const s = document.getElementById("m-screen");
+          s.scrollTop = 196;
+          s.dispatchEvent(new Event("scroll"));
+        });
+        await env.sleep(400);
+        const r = await env.page.locator("#m-tab-projects").boundingBox();
+        if (!r) return;
+        await env.page.mouse.move(r.x + r.width / 2, r.y + r.height / 2);
+        await env.page.mouse.down();
+        await env.sleep(700);
+      },
+    },
+    // Now with Reduce Motion (.rm), and with VoiceOver's order (H). H's
+    // spoken updates are heard, not drawn (mobileAnnounce.js).
     F: { steps: nowSteps() },
-    H: { steps: nowSteps() },
+    H: { nav: { tab: "now", last: { view: "session", id: "termhut/term:tab1", ref: "hutson@studio:0/termhut/term:tab1" } }, steps: nowSteps() },
     // Now in light (the .light the mockup draws).
     G: { steps: nowSteps() },
     C: { nav: SESSION() },

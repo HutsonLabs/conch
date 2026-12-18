@@ -3,6 +3,7 @@
 // The screen is mobileNow.js over mobileNowModel.js.
 import { registerView } from "./mobileRouter.js";
 import { renderNow, nowActions } from "./mobileNow.js";
+import "./mobileLcv.js"; // A11Y2: the large content viewer and the spoken updates (mobileAnnounce.js)
 
 registerView("now", {
   render: (screen, route, ctx) => renderNow(screen, route, ctx),
