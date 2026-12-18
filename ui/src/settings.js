@@ -316,6 +316,16 @@ export const DEFAULTS = {
   // recorded combos ("combo:ctrl+alt+x"). null = the shipped row.
   "mobile.keyRow.terminal": null,
   "mobile.keyRow.editor": null,
+  // The phone's D-pad (dpad.js, Settings › Keyboard › D-pad): off until
+  // turned on; the hand it sits on ("right" | "left"), its size ("small" |
+  // "medium" | "large": 132 / 144 / 156pt), whether it fades to 35% when idle,
+  // and whether a held arrow repeats. Where it was dragged or tucked is
+  // device-local (mobileStore.js dpadSpot, dpadTucked).
+  "mobile.dpad": false,
+  "mobile.dpad.hand": "right",
+  "mobile.dpad.size": "medium",
+  "mobile.dpad.fade": true,
+  "mobile.dpad.repeat": true,
 };
 
 // The legacy top-level keys, and where each one now lives.

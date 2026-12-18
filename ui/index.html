@@ -3882,6 +3882,26 @@
     <!-- The phone layout: every rule is under html.mobile, so on the desktop
          this matches nothing. After the inline sheet, so it wins ties. -->
     <link rel="stylesheet" href="mobile.css" />
+    <!-- The iPhone redesign, a sheet per screen (ui/mobile/, all under
+         html.mobile: ui/test/mobileCssScope.test.js). After mobile.css, so
+         they win its ties. -->
+    <link rel="stylesheet" href="mobile/tabbar.css" />
+    <link rel="stylesheet" href="mobile/now.css" />
+    <link rel="stylesheet" href="mobile/projects.css" />
+    <link rel="stylesheet" href="mobile/project.css" />
+    <link rel="stylesheet" href="mobile/project-files.css" />
+    <link rel="stylesheet" href="mobile/project-changes.css" />
+    <link rel="stylesheet" href="mobile/session.css" />
+    <link rel="stylesheet" href="mobile/session-states.css" />
+    <link rel="stylesheet" href="mobile/dpad.css" />
+    <link rel="stylesheet" href="mobile/typing.css" />
+    <link rel="stylesheet" href="mobile/review.css" />
+    <link rel="stylesheet" href="mobile/search.css" />
+    <link rel="stylesheet" href="mobile/settings.css" />
+    <link rel="stylesheet" href="mobile/add-server.css" />
+    <link rel="stylesheet" href="mobile/sheet.css" />
+    <link rel="stylesheet" href="mobile/states.css" />
+    <link rel="stylesheet" href="mobile/a11y.css" />
   </head>
   <body data-terminal="on">
     <!-- The desktop's button layout can put window controls on the left
