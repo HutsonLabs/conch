@@ -1,0 +1,494 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>term.hut — iPhone · Project</title>
+<!--
+  One project, pushed from Projects (or from Search). A header with the
+  name, the branch capsule and the server, then Sessions · Files · Changes.
+  New shell and New agent sit in the thumb zone on every segment. Four
+  screens: one per segment, and the branch menu as a medium-detent sheet.
+  Built on kit.css; the page-only pieces are below.
+-->
+<link rel="stylesheet" href="kit.css">
+<style>
+  /* The header under the large title: the branch capsule, then the server. */
+  .phead { display: flex; align-items: center; gap: 10px; padding: 0 20px 16px; }
+  .bcap {
+    position: relative; display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 10px 0 11px;
+    border-radius: 18px; background: var(--k-fill); color: var(--k-label); text-decoration: none;
+    font: 500 14px/1 var(--font-mono); letter-spacing: 0;
+  }
+  .bcap::after { content: ""; position: absolute; inset: -4px 0; } /* the 44pt hit area */
+  .bcap .i { font-size: 15px; }
+  .bcap .ab { color: var(--k-label-2); font-size: 13px; }
+  .bcap .i-chevron-down { font-size: 11px; color: var(--k-label-2); }
+  .on-srv { display: inline-flex; align-items: center; gap: 6px; font: 500 15px/1 var(--font-ui); color: var(--k-label-2); }
+  .on-srv .ok { width: 8px; height: 8px; border-radius: 50%; background: var(--k-done); }
+  .phead-seg { padding: 0 16px 20px; }
+  .seg .n { font: 600 12.5px/1 var(--font-ui); color: var(--k-label-2); }
+
+  /* The bottom actions: New shell and New agent, in the thumb zone. */
+  .actions { position: absolute; z-index: 40; left: 16px; right: 16px; bottom: 25px; display: flex; gap: 10px; }
+  .actions .btn { flex: 1; min-height: 54px; border-radius: 27px; font-size: 16.5px; }
+  .actions .btn.glass { color: var(--k-label); }
+
+  /* Sessions: the state word in the meta line, the shape in the lead. */
+  .row .meta .state { font-size: 13px; }
+  .row .lead .i { font-size: 20px; color: var(--k-label-2); }
+  .row .title .cwd { font: 500 14px/1 var(--font-mono); letter-spacing: 0; }
+  .row .meta .wt { display: inline-flex; align-items: center; gap: 4px; }
+
+  /* Files: breadcrumbs, the search field with its language server, rows. */
+  .crumbs { display: flex; align-items: center; gap: 2px; padding: 0 12px 8px; font: 500 15px/1 var(--font-ui); }
+  .crumbs a { display: inline-flex; align-items: center; height: 44px; padding: 0 8px; border-radius: 12px; color: var(--k-tint); text-decoration: none; }
+  .crumbs a.here { color: var(--k-label); font-weight: 650; }
+  .crumbs .i { font-size: 11px; color: var(--k-label-3); }
+  .fsearch { margin: 0 16px 16px; }
+  .fsearch .ph { flex: 1; }
+  .fsearch .lsp { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; border-radius: 13px;
+    font: 600 12px/1 var(--font-ui); color: var(--k-label-2); background: var(--k-fill); letter-spacing: 0; }
+  .fsearch .lsp .ok { width: 7px; height: 7px; border-radius: 50%; background: var(--k-done); }
+  .files .row { min-height: 52px; padding-top: 7px; padding-bottom: 7px; }
+  .files .row .title { font: 500 15.5px/1.25 var(--font-mono); letter-spacing: 0; }
+  .files .row .meta { font-size: 12.5px; }
+  .files .row .lead .i { font-size: 21px; }
+  .files .row .lead .i-projects { color: var(--k-tint); }
+
+  /* A git status letter: the letter is the shape, the color backs it up. */
+  .gs { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; flex: none;
+    font: 700 13px/1 var(--font-mono); color: var(--gs); background: color-mix(in srgb, var(--gs) 16%, transparent); }
+  .gs.m { --gs: var(--ctp-yellow); } .gs.a { --gs: var(--k-done); } .gs.d { --gs: var(--k-error); } .gs.u { --gs: var(--k-label-2); }
+  .trail .gs { width: 22px; height: 22px; font-size: 12px; border-radius: 7px; }
+  .delta { font: 500 12.5px/1 var(--font-mono); letter-spacing: 0; }
+  .delta .p { color: var(--k-done); } .delta .m { color: var(--k-error); }
+
+  /* Changes: the branch against its upstream, then Staged / Unstaged. */
+  .upstream .row { min-height: 64px; }
+  .upstream .title { font: 600 16px/1.2 var(--font-mono); letter-spacing: 0; }
+  .upstream .ab { display: flex; gap: 6px; }
+  .upstream .ab span { display: inline-flex; align-items: center; gap: 3px; height: 26px; padding: 0 8px; border-radius: 13px;
+    font: 600 13px/1 var(--font-mono); background: var(--k-fill); color: var(--k-label); letter-spacing: 0; }
+  .upstream .sync { display: flex; align-items: center; gap: 12px; padding: 0 16px 14px 60px; }
+  .upstream .sync small { font: 500 13px/1.3 var(--font-ui); color: var(--k-label-2); }
+  .upstream .sync .btn { min-height: 44px; }
+  .changes .row .title { font-size: 16px; }
+  .changes .row .meta .path { font: 500 12.5px/1 var(--font-mono); letter-spacing: 0; overflow: hidden; text-overflow: ellipsis; }
+  .changes .row .lead { width: 32px; }
+
+  /* The branch sheet: lists inside the glass sheet are a quiet fill, not glass. */
+  .sheet .sheet-head .btn-icon { width: 40px; height: 40px; font-size: 17px; }
+  .sheet .field { margin-bottom: 12px; }
+  .sgroup { font: 600 13px/1 var(--font-ui); color: var(--k-label-2); padding: 4px 6px 8px; letter-spacing: 0; }
+  .slist { background: var(--k-fill); border-radius: 20px; overflow: hidden; margin-bottom: 14px; }
+  .slist .row { min-height: 50px; padding: 6px 14px; gap: 10px; --sep-left: 48px; }
+  .slist .row .title { font: 550 15.5px/1.2 var(--font-mono); letter-spacing: 0; }
+  .slist .row .meta { font-size: 12.5px; }
+  .slist .row .lead { width: 24px; }
+  .slist .row .lead .i { font-size: 17px; color: var(--k-label-2); }
+  .slist .row .trail .i-check { font-size: 18px; color: var(--k-tint); }
+  .slist .row.cur .title { color: var(--k-tint); }
+</style>
+</head>
+<body class="kit">
+<main class="page">
+  <header class="page-head">
+    <span class="eyebrow"><a href="./">term.hut for iPhone</a> · Project</span>
+    <h1>A project: Sessions, Files, Changes</h1>
+    <p class="lede">Pushed from Projects, Now or Search. The header says what and where: the name, the branch (a capsule that opens the branch menu) and the server. Below it, one segmented control switches between the project's sessions, its files and its uncommitted changes. New shell and New agent stay at the bottom, in the thumb zone, whichever segment is showing. Jobs 3, 4 and 5 start here.</p>
+  </header>
+
+  <div class="stage">
+    <!-- (a) Sessions -->
+    <figure class="shot">
+      <p class="shot-title"><b>A</b> · Sessions</p>
+      <div class="phone">
+        <div class="screen">
+          <div class="scroll"><div class="inner">
+            <div class="nav-row" style="padding:0 16px">
+              <span class="btn-icon glass" aria-label="Back to Projects"><i class="i i-chevron-left"></i></span>
+              <span class="spacer"></span>
+              <span class="btn-icon glass" aria-label="More"><i class="i i-ellipsis"></i></span>
+            </div>
+            <h1 class="large-title">term.hut</h1>
+            <div class="phead">
+              <a class="bcap" aria-label="Branch ios-now, 2 ahead, 1 behind. Branches and worktrees"><i class="i i-branch"></i>ios-now<span class="ab">↑2 ↓1</span><i class="i i-chevron-down"></i></a>
+              <span class="on-srv"><i class="ok"></i>studio</span>
+            </div>
+            <div class="phead-seg">
+              <div class="seg" role="tablist">
+                <button aria-pressed="true">Sessions<b class="badge" aria-label="1 waiting">1</b></button>
+                <button>Files</button>
+                <button>Changes<span class="n">6</span></button>
+              </div>
+            </div>
+
+            <section class="section">
+              <div class="section-head"><h2>Agents</h2><span class="count">3</span></div>
+              <div class="list">
+                <a class="row tall" aria-label="claude, Waiting on you: Allow edit to ui/src/mobileNav.js? 2 minutes ago">
+                  <span class="lead"><i class="glyph lg waiting"></i></span>
+                  <span class="body">
+                    <span class="title">claude</span>
+                    <span class="meta"><span class="state waiting">Waiting on you</span><span class="sep">·</span><span class="branch">ios-now</span></span>
+                    <span class="line quote">Allow edit to mobileNav.js?</span>
+                  </span>
+                  <span class="trail"><time>2m</time></span>
+                </a>
+                <a class="row tall">
+                  <span class="lead"><i class="glyph lg working"></i></span>
+                  <span class="body">
+                    <span class="title">claude</span>
+                    <span class="meta"><span class="state working">Working</span><span class="sep">·</span><span class="wt"><i class="i i-branch"></i><span class="branch">ios-projects</span></span></span>
+                    <span class="line">Writing project.html</span>
+                  </span>
+                  <span class="trail"><time>now</time></span>
+                </a>
+                <a class="row tall">
+                  <span class="lead"><i class="glyph lg done"></i></span>
+                  <span class="body">
+                    <span class="title">codex</span>
+                    <span class="meta"><span class="state done">Done</span><span class="sep">·</span><span class="branch">keyrow-dock</span></span>
+                    <span class="line">Fixed sticky Ctrl; tests pass</span>
+                  </span>
+                  <span class="trail"><time>40m</time></span>
+                </a>
+              </div>
+            </section>
+
+            <section class="section">
+              <div class="section-head"><h2>Shells</h2><span class="count">2</span></div>
+              <div class="list">
+                <a class="row tall" aria-label="Shell 1, running cargo watch, 14 minutes">
+                  <span class="lead"><i class="i i-terminal"></i></span>
+                  <span class="body">
+                    <span class="title">zsh <span class="cwd">~/code/term.hut</span></span>
+                    <span class="meta"><span class="state working"><i class="glyph"></i>Running</span><span class="sep">·</span>14m</span>
+                    <span class="line">$ cargo watch -x test</span>
+                  </span>
+                </a>
+                <a class="row tall">
+                  <span class="lead"><i class="i i-terminal"></i></span>
+                  <span class="body">
+                    <span class="title">zsh <span class="cwd">ui/src</span></span>
+                    <span class="meta">At the prompt<span class="sep">·</span>1h</span>
+                  </span>
+                </a>
+              </div>
+            </section>
+          </div></div>
+
+          <div class="scroll-edge bottom" style="height:110px"></div>
+          <div class="actions">
+            <a class="btn glass"><i class="i i-terminal"></i>New shell</a>
+            <a class="btn primary"><i class="i i-sparkle"></i>New agent</a>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:85px;left:76px"></span>
+        <span class="mark" data-n="2" style="top:184px;left:12px"></span>
+        <span class="mark" data-n="3" style="top:238px;left:12px"></span>
+        <span class="mark" data-n="4" style="top:294px;left:118px"></span>
+        <span class="mark" data-n="5" style="top:690px;left:12px"></span>
+        <span class="mark" data-n="6" style="top:770px;left:195px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>A standard push.</b> The back button is the glass circle with a chevron, and an edge swipe works too. The tab bar steps aside on a push so the project's own actions can have the bottom. <span class="cite">HIG · Navigation · hidesBottomBar</span></li>
+          <li><b>What, on what, where.</b> The name is the large title. The branch is a capsule in the code face with ↑ / ↓ against its upstream, and opens the branch menu (D). The server sits beside it with its health dot. <span class="cite">HIG · Navigation bars</span></li>
+          <li><b>One segmented control,</b> three views of the same project. Sessions carries the waiting badge, Changes the count; Files carries nothing. It's a content control, not a second tab bar. <span class="cite">HIG · Segmented controls</span></li>
+          <li><b>Agents, state-badged.</b> Each row has the shape in the lead and the word in the meta, then the agent's own last line. A waiting one quotes its question; a tap opens the live TUI to answer it (no approve button). An agent in a worktree shows its branch. <span class="cite">docs/mobile.md · non-goals · WCAG 1.4.1</span></li>
+          <li><b>Shells,</b> the project's terminal tabs, one shell each. A running one gets the working ring and its command; an idle one just says "At the prompt", no shape to read. <span class="cite">HIG · Lists</span></li>
+          <li><b>The two primary actions,</b> 54pt and at the bottom, where the thumb already is. New agent is filled (the one primary), New shell is glass beside it. Both stay on every segment. <span class="cite">M3 · thumb zone · one primary</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (b) Files -->
+    <figure class="shot">
+      <p class="shot-title"><b>B</b> · Files</p>
+      <div class="phone">
+        <div class="screen">
+          <div class="scroll"><div class="inner">
+            <div class="nav-row" style="padding:0 16px">
+              <span class="btn-icon glass" aria-label="Back to Projects"><i class="i i-chevron-left"></i></span>
+              <span class="spacer"></span>
+              <span class="btn-icon glass" aria-label="More"><i class="i i-ellipsis"></i></span>
+            </div>
+            <h1 class="large-title">term.hut</h1>
+            <div class="phead">
+              <a class="bcap"><i class="i i-branch"></i>ios-now<span class="ab">↑2 ↓1</span><i class="i i-chevron-down"></i></a>
+              <span class="on-srv"><i class="ok"></i>studio</span>
+            </div>
+            <div class="phead-seg">
+              <div class="seg">
+                <button>Sessions<b class="badge">1</b></button>
+                <button aria-pressed="true">Files</button>
+                <button>Changes<span class="n">6</span></button>
+              </div>
+            </div>
+
+            <div class="field fsearch" role="search"><i class="i i-search"></i><span class="ph">Files and symbols</span><span class="lsp" aria-label="typescript language server ready"><i class="ok"></i>TS</span></div>
+            <nav class="crumbs" aria-label="Folder path">
+              <a>term.hut</a><i class="i i-chevron-right"></i><a>ui</a><i class="i i-chevron-right"></i><a class="here" aria-current="page">src</a>
+            </nav>
+
+            <section class="section files">
+              <div class="list">
+                <a class="row">
+                  <span class="lead"><i class="i i-projects"></i></span>
+                  <span class="body"><span class="title">themes</span><span class="meta">14 items</span></span>
+                  <span class="trail"><i class="i i-chevron-right"></i></span>
+                </a>
+                <a class="row">
+                  <span class="lead"><i class="i i-projects"></i></span>
+                  <span class="body"><span class="title">workers</span><span class="meta">3 items</span></span>
+                  <span class="trail"><i class="i i-chevron-right"></i></span>
+                </a>
+                <a class="row" aria-label="keyRow.js, modified, 11 KB, edited 40 minutes ago">
+                  <span class="lead"><i class="i i-doc"></i></span>
+                  <span class="body"><span class="title">keyRow.js</span><span class="meta">11 KB<span class="sep">·</span>40m ago</span></span>
+                  <span class="trail"><span class="gs m">M</span></span>
+                </a>
+                <a class="row">
+                  <span class="lead"><i class="i i-doc"></i></span>
+                  <span class="body"><span class="title">mobileNav.js</span><span class="meta">18 KB<span class="sep">·</span>2m ago</span></span>
+                  <span class="trail"><span class="gs m">M</span></span>
+                </a>
+                <a class="row">
+                  <span class="lead"><i class="i i-doc"></i></span>
+                  <span class="body"><span class="title">mobileStore.js</span><span class="meta">6 KB<span class="sep">·</span>yesterday</span></span>
+                </a>
+                <a class="row">
+                  <span class="lead"><i class="i i-doc"></i></span>
+                  <span class="body"><span class="title">mobileUi.js</span><span class="meta">52 KB<span class="sep">·</span>yesterday</span></span>
+                </a>
+                <a class="row">
+                  <span class="lead"><i class="i i-doc"></i></span>
+                  <span class="body"><span class="title">mobileViewport.js</span><span class="meta">4 KB<span class="sep">·</span>3 days ago</span></span>
+                </a>
+              </div>
+            </section>
+          </div></div>
+
+          <div class="scroll-edge bottom" style="height:110px"></div>
+          <div class="actions">
+            <a class="btn glass"><i class="i i-terminal"></i>New shell</a>
+            <a class="btn primary"><i class="i i-sparkle"></i>New agent</a>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:300px;left:12px"></span>
+        <span class="mark" data-n="2" style="top:287px;left:316px"></span>
+        <span class="mark" data-n="3" style="top:364px;left:190px"></span>
+        <span class="mark" data-n="4" style="top:508px;left:330px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>One field for files and symbols.</b> Names match files across the project; anything that looks like code (<code>renderServer</code>, <code>KeyRow</code>) also asks the project's language server, so results land on the definition, line and all. <span class="cite">HIG · Search fields · docs/mobile.md job 5</span></li>
+          <li><b>The language server, named.</b> A dot and "TS" say which server answers and that it's ready. While it's starting, the dot is a ring and the field still finds files by name. <span class="cite">M3 · system status · HIG · Color</span></li>
+          <li><b>Breadcrumbs instead of a deep stack.</b> Each folder in the path is a 44pt target, so you can jump up two levels in one tap. Back still leaves the project. <span class="cite">HIG · Navigation · 44pt targets</span></li>
+          <li><b>Folders first, then files,</b> with size and age as quiet meta. A changed file carries its git letter (the shape) in a tint (the backup), and VoiceOver says "modified". A tap opens the file read-only at large type; editing is one tap more. <span class="cite">HIG · Lists · WCAG 1.4.1</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (c) Changes -->
+    <figure class="shot">
+      <p class="shot-title"><b>C</b> · Changes</p>
+      <div class="phone">
+        <div class="screen">
+          <div class="scroll"><div class="inner">
+            <div class="nav-row" style="padding:0 16px">
+              <span class="btn-icon glass" aria-label="Back to Projects"><i class="i i-chevron-left"></i></span>
+              <span class="spacer"></span>
+              <span class="btn-icon glass" aria-label="More"><i class="i i-ellipsis"></i></span>
+            </div>
+            <h1 class="large-title">term.hut</h1>
+            <div class="phead">
+              <a class="bcap"><i class="i i-branch"></i>ios-now<span class="ab">↑2 ↓1</span><i class="i i-chevron-down"></i></a>
+              <span class="on-srv"><i class="ok"></i>studio</span>
+            </div>
+            <div class="phead-seg">
+              <div class="seg">
+                <button>Sessions<b class="badge">1</b></button>
+                <button>Files</button>
+                <button aria-pressed="true">Changes<span class="n">6</span></button>
+              </div>
+            </div>
+
+            <section class="section upstream">
+              <div class="list">
+                <div class="row" aria-label="ios-now, 2 commits ahead of origin/ios-now, 1 behind">
+                  <span class="lead"><span class="tile"><i class="i i-branch"></i></span></span>
+                  <span class="body"><span class="title">ios-now</span><span class="meta">against <span class="branch">origin/ios-now</span></span></span>
+                  <span class="trail ab"><span aria-label="2 ahead">↑2</span><span aria-label="1 behind">↓1</span></span>
+                </div>
+                <div class="sync"><a class="btn small tinted"><i class="i i-refresh"></i>Sync</a><small>Pull 1, then push 2</small></div>
+              </div>
+            </section>
+
+            <section class="section changes">
+              <div class="section-head"><h2>Staged</h2><span class="count">2</span><a class="more">Unstage all</a></div>
+              <div class="list">
+                <a class="row" aria-label="mobileNav.js, in ui/src, modified, 24 lines added, 8 removed">
+                  <span class="lead"><span class="gs m">M</span></span>
+                  <span class="body"><span class="title">mobileNav.js</span><span class="meta"><span class="path">ui/src</span><span class="delta"><span class="p">+24</span> <span class="m">−8</span></span></span></span>
+                  <span class="trail"><i class="i i-chevron-right"></i></span>
+                </a>
+                <a class="row">
+                  <span class="lead"><span class="gs a">A</span></span>
+                  <span class="body"><span class="title">projects.html</span><span class="meta"><span class="path">design/iphone</span><span class="delta"><span class="p">+312</span></span></span></span>
+                  <span class="trail"><i class="i i-chevron-right"></i></span>
+                </a>
+              </div>
+            </section>
+
+            <section class="section changes">
+              <div class="section-head"><h2>Unstaged</h2><span class="count">4</span><a class="more">Stage all</a></div>
+              <div class="list">
+                <a class="row">
+                  <span class="lead"><span class="gs m">M</span></span>
+                  <span class="body"><span class="title">keyRow.js</span><span class="meta"><span class="path">ui/src</span><span class="delta"><span class="p">+6</span> <span class="m">−3</span></span></span></span>
+                  <span class="trail"><i class="i i-chevron-right"></i></span>
+                </a>
+                <a class="row">
+                  <span class="lead"><span class="gs m">M</span></span>
+                  <span class="body"><span class="title">mobile.css</span><span class="meta"><span class="path">ui</span><span class="delta"><span class="p">+41</span> <span class="m">−17</span></span></span></span>
+                  <span class="trail"><i class="i i-chevron-right"></i></span>
+                </a>
+                <a class="row">
+                  <span class="lead"><span class="gs d">D</span></span>
+                  <span class="body"><span class="title">mobileTabs.js</span><span class="meta"><span class="path">ui/src</span><span class="delta"><span class="m">−208</span></span></span></span>
+                  <span class="trail"><i class="i i-chevron-right"></i></span>
+                </a>
+                <a class="row" aria-label="project.html, in design/iphone, untracked">
+                  <span class="lead"><span class="gs u">?</span></span>
+                  <span class="body"><span class="title">project.html</span><span class="meta"><span class="path">design/iphone</span>untracked</span></span>
+                  <span class="trail"><i class="i i-chevron-right"></i></span>
+                </a>
+              </div>
+            </section>
+          </div></div>
+
+          <div class="scroll-edge bottom" style="height:110px"></div>
+          <div class="actions">
+            <a class="btn glass"><i class="i i-terminal"></i>New shell</a>
+            <a class="btn primary"><i class="i i-sparkle"></i>New agent</a>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:296px;left:276px"></span>
+        <span class="mark" data-n="2" style="top:364px;left:46px"></span>
+        <span class="mark" data-n="3" style="top:430px;left:262px"></span>
+        <span class="mark" data-n="4" style="top:488px;left:12px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>The branch against its upstream,</b> first, because it decides what's safe: ↑2 to push, ↓1 to pull, each a word for VoiceOver ("2 ahead"). <span class="cite">HIG · Lists · VoiceOver</span></li>
+          <li><b>One next step for the branch.</b> Behind and ahead at once, so the button is Sync, and the line beside it says exactly what that does. Ahead only, it reads Push 2; in step, it goes away. <span class="cite">M3 · one primary action · HIG · Writing</span></li>
+          <li><b>Staged, then Unstaged,</b> as git groups them, each with a count and a bulk action in the section head. Swipe a row to stage or unstage one file; a long press offers Discard, behind a confirmation. <span class="cite">HIG · Swipe actions · Lists</span></li>
+          <li><b>A file is its status letter, name, folder and size of change.</b> M, A, D and ? are the shape; the tint backs them up; the +/− counts are in the code face. A tap opens the diff, unified and wrapped (the <a href="review.html">Review</a> screen). <span class="cite">WCAG 1.4.1 · job 3</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (d) the branch menu, medium detent -->
+    <figure class="shot">
+      <p class="shot-title"><b>D</b> · The branch menu, at the medium detent</p>
+      <div class="phone">
+        <div class="screen">
+          <div class="scroll"><div class="inner">
+            <div class="nav-row" style="padding:0 16px">
+              <span class="btn-icon glass"><i class="i i-chevron-left"></i></span>
+              <span class="spacer"></span>
+              <span class="btn-icon glass"><i class="i i-ellipsis"></i></span>
+            </div>
+            <h1 class="large-title">term.hut</h1>
+            <div class="phead">
+              <a class="bcap"><i class="i i-branch"></i>ios-now<span class="ab">↑2 ↓1</span><i class="i i-chevron-down"></i></a>
+              <span class="on-srv"><i class="ok"></i>studio</span>
+            </div>
+            <div class="phead-seg">
+              <div class="seg">
+                <button aria-pressed="true">Sessions<b class="badge">1</b></button>
+                <button>Files</button>
+                <button>Changes<span class="n">6</span></button>
+              </div>
+            </div>
+            <section class="section">
+              <div class="section-head"><h2>Agents</h2><span class="count">3</span></div>
+              <div class="list">
+                <a class="row tall">
+                  <span class="lead"><i class="glyph lg waiting"></i></span>
+                  <span class="body">
+                    <span class="title">claude</span>
+                    <span class="meta"><span class="state waiting">Waiting on you</span><span class="sep">·</span><span class="branch">ios-now</span></span>
+                    <span class="line quote">Allow edit to mobileNav.js?</span>
+                  </span>
+                  <span class="trail"><time>2m</time></span>
+                </a>
+              </div>
+            </section>
+          </div></div>
+
+          <div class="dim"></div>
+          <div class="sheet glass medium" role="dialog" aria-label="Branches and worktrees">
+            <div class="grabber"></div>
+            <div class="sheet-head">
+              <span class="btn-icon" aria-label="Close"><i class="i i-xmark"></i></span>
+              <h2>Branch</h2>
+              <span class="btn-icon" aria-label="New branch"><i class="i i-plus"></i></span>
+            </div>
+            <div class="sheet-body">
+              <div class="field"><i class="i i-search"></i>Filter branches</div>
+              <div class="sgroup">Worktrees</div>
+              <div class="slist">
+                <a class="row cur" aria-label="ios-now, current, 2 ahead, 1 behind">
+                  <span class="lead"><i class="i i-branch"></i></span>
+                  <span class="body"><span class="title">ios-now</span><span class="meta">~/code/term.hut<span class="sep">·</span>↑2 ↓1</span></span>
+                  <span class="trail"><i class="i i-check"></i></span>
+                </a>
+                <a class="row">
+                  <span class="lead"><i class="i i-branch"></i></span>
+                  <span class="body"><span class="title">ios-projects</span><span class="meta"><span class="state working"><i class="glyph"></i>claude working</span><span class="sep">·</span>.worktrees/ios-projects</span></span>
+                </a>
+              </div>
+              <div class="sgroup">Branches</div>
+              <div class="slist">
+                <a class="row">
+                  <span class="lead"><i class="i i-branch"></i></span>
+                  <span class="body"><span class="title">main</span><span class="meta">origin/main<span class="sep">·</span>3h ago</span></span>
+                </a>
+                <a class="row">
+                  <span class="lead"><i class="i i-branch"></i></span>
+                  <span class="body"><span class="title">keyrow-dock</span><span class="meta">merged<span class="sep">·</span>2 days ago</span></span>
+                </a>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:350px;left:250px"></span>
+        <span class="mark" data-n="2" style="top:360px;left:316px"></span>
+        <span class="mark" data-n="3" style="top:495px;left:120px"></span>
+        <span class="mark" data-n="4" style="top:634px;left:112px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>A sheet at the medium detent,</b> so the project stays in view above it and it's clear what you're switching. Drag up for the large detent, down or the × to close. Corners concentric with the screen. <span class="cite">HIG · Sheets · detents</span></li>
+          <li><b>New branch is the toolbar +,</b> trailing, opposite Close: a secondary task inside a secondary task, so it pushes within the sheet. <span class="cite">HIG · Sheets · toolbars</span></li>
+          <li><b>Worktrees first,</b> the current one checked and tinted, each with its path. One an agent is working in shows the ring and says so, which is why you'd think twice about switching it. <span class="cite">HIG · Lists · WCAG 1.4.1</span></li>
+          <li><b>Branches below,</b> most recent first, filtered by the field at the top. The large detent adds the rest, and "Other projects on studio" (today's title menu holds both). Inside the glass sheet the lists are a quiet fill, not more glass. <span class="cite">HIG · Materials · no glass on glass</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+  </div>
+</main>
+</body>
+</html>
