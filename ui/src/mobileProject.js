@@ -49,7 +49,7 @@ import { tabNames, storeGet, storeSet, STORE_KEYS } from "./mobileStore.js";
 import { replaceTop, goTo, current } from "./mobileNav.js";
 import { sessionRef } from "./mobileRouter.js";
 import { agentCards, onAgentCards, agentDemand } from "./agentStore.js";
-import { anchorOfCard } from "./agentModel.js";
+import { cardsOfAnchor } from "./agentModel.js";
 import { KIT_ICONS, ICONS } from "./mobileIcons.js";
 import {
   resolveSeg, rememberSeg, headerModel, segmentsModel, sessionRows, rowLabel, bottomActions,
@@ -140,7 +140,9 @@ const anchorFor = (id) => anchorsSnapshot().anchors.find((a) => a.id === id) ?? 
 function rowsFor(a, branch) {
   const conn = a.connection ?? null;
   const key = conn ? connKey(conn) : "";
-  const mine = (agentCards() ?? []).filter((c) => anchorOfCard(c, anchorsSnapshot().anchors, connKey)?.id === a.id);
+  // A card knows its project (agentStore.js `anchorId`); one that doesn't
+  // is placed here the same way.
+  const mine = cardsOfAnchor(agentCards(), a.id, anchorsSnapshot().anchors, connKey);
   // The strip lists the active project's tabs; another project's aren't here.
   const here = activeAnchor()?.id === a.id;
   const merged = here ? mergeTabs({ term, order: [], names: tabNames(), look }) : { tabs: [] };

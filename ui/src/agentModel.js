@@ -106,6 +106,13 @@ export function anchorOfCard(card, anchors, keyOf) {
   return mine.find((a) => a.project && a.project === card.project) ?? null;
 }
 
+/// The cards in one project: a card that knows its project (agentStore.js
+/// sets `anchorId`, null for none) is placed by it; one that doesn't is
+/// placed by `anchorOfCard`.
+export function cardsOfAnchor(cards, anchorId, anchors, keyOf) {
+  return (cards ?? []).filter((c) => (c.anchorId !== undefined ? c.anchorId : anchorOfCard(c, anchors, keyOf)?.id ?? null) === anchorId);
+}
+
 /// Per project: how many agents wait on you and how many work — across
 /// every project and host the cards reach, not just the open one.
 /// → Map anchor id → { waiting, working }

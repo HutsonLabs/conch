@@ -8,7 +8,7 @@ import { test, expect } from "bun:test";
 import { readFileSync } from "fs";
 import { join } from "path";
 import {
-  detachedStatus, detachedCards, anchorOfCard, projectCounts, reviewTarget, reviewPick, sessionOnly, captureSig,
+  detachedStatus, detachedCards, anchorOfCard, cardsOfAnchor, projectCounts, reviewTarget, reviewPick, sessionOnly, captureSig,
   agentCommand,
 } from "../src/agentModel.js";
 import { sessionCards, backgroundCards, orderCards, endable } from "../src/agentSessions.js";
@@ -72,6 +72,20 @@ test("cards count per project on every host — not only the open project", () =
   expect(counts.get("C")).toEqual({ waiting: 0, working: 1 }); // deepest anchor wins for /w/app
   expect(anchorOfCard({ hostKey: "", agentCwd: "/nowhere", project: "x" }, [{ id: "X", path: "/p", project: "x", connection: null }], keyOf)?.id)
     .toBe("X");
+});
+
+test("a project's cards: one that carries its anchorId is placed by it, one without is placed by its directory", () => {
+  // The phone's anchors carry no `project`, so a card filed only by its
+  // pane's listing would land nowhere; agentStore.js gave it `anchorId`.
+  const anchors = [{ id: "A", path: "/w/app", connection: null }, { id: "B", path: "/w/lib", connection: null }];
+  const known = { name: "known", hostKey: "", cwd: "/elsewhere", project: "app", anchorId: "A" };
+  const byDir = { name: "byDir", hostKey: "", cwd: "/w/app/src" };
+  const none = { name: "none", hostKey: "", cwd: "/w/app", anchorId: null }; // agentStore placed it in no project
+  const other = { name: "other", hostKey: "", cwd: "/w/app", anchorId: "B" }; // its anchorId wins over its directory
+  const cards = [known, byDir, none, other];
+  expect(cardsOfAnchor(cards, "A", anchors, keyOf).map((c) => c.name)).toEqual(["known", "byDir"]);
+  expect(cardsOfAnchor(cards, "B", anchors, keyOf).map((c) => c.name)).toEqual(["other"]);
+  expect(cardsOfAnchor(null, "A", anchors, keyOf)).toEqual([]);
 });
 
 test("a Claude session in a terminal is reviewable: history credits it as claude:<sessionId>", () => {
