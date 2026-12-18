@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Claude Code customization: what's possible, and the term.hut plan</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#161922; --card:#1c202b; --line:#2a2f3d; --text:#e6e8ee; --muted:#9aa1b2; --dim:#6b7285;
+    --accent:#d97757; --ok:#7bc47f; --warn:#e5b85c; --bad:#e57373; --blue:#6fa8dc; --violet:#b39ddb;
+    --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:15px/1.55 -apple-system,BlinkMacSystemFont,"Inter",system-ui,sans-serif}
+  header{padding:40px 48px 24px;border-bottom:1px solid var(--line)}
+  header h1{margin:0 0 6px;font-size:28px;letter-spacing:-.01em}
+  header p{margin:0;color:var(--muted);max-width:860px}
+  nav{position:sticky;top:0;z-index:5;background:rgba(15,17,21,.92);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);padding:10px 48px;display:flex;gap:18px;font-size:14px}
+  nav a{color:var(--muted);text-decoration:none} nav a:hover{color:var(--text)}
+  section{padding:40px 48px;border-bottom:1px solid var(--line)}
+  h2{margin:0 0 6px;font-size:21px} h2 + .sub{color:var(--muted);margin:0 0 22px;max-width:900px}
+  h3{margin:0 0 6px;font-size:16px}
+  .pill{display:inline-block;font-size:11px;padding:2px 8px;border-radius:99px;border:1px solid var(--line);color:var(--muted);margin-right:6px;white-space:nowrap}
+  .pill.you{border-color:var(--accent);color:var(--accent)}
+  .pill.ok{border-color:#3b5d3d;color:var(--ok)} .pill.warn{border-color:#5e4d26;color:var(--warn)} .pill.bad{border-color:#5e2f2f;color:var(--bad)}
+
+  .play{display:grid;grid-template-columns:290px 1fr;gap:24px;align-items:start}
+  .controls{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;position:sticky;top:60px}
+  .controls h4{margin:14px 0 8px;font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim)}
+  .controls h4:first-child{margin-top:0}
+  .controls label{display:flex;gap:8px;align-items:flex-start;padding:5px 0;font-size:14px;cursor:pointer}
+  .controls label small{display:block;color:var(--dim);font-size:12px}
+  .controls code{font-family:var(--mono);font-size:11px}
+  .skins{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+  .skins button{font:12px var(--mono);padding:7px 6px;border-radius:7px;border:1px solid var(--line);background:var(--card);color:var(--text);cursor:pointer}
+  .skins button.on{outline:2px solid var(--accent)}
+
+  .win{border-radius:12px;overflow:hidden;border:1px solid var(--line);box-shadow:0 20px 60px rgba(0,0,0,.45)}
+  .titlebar{height:36px;background:#1a1d26;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid #000}
+  .dot{width:12px;height:12px;border-radius:50%} .titlebar .tabs{display:flex;gap:4px;margin-left:16px;font:12px var(--mono)}
+  .titlebar .tab{padding:4px 10px;border-radius:6px;color:var(--muted)} .titlebar .tab.on{background:#262b38;color:var(--text)}
+  .body{display:flex;height:620px}
+  .side{width:190px;background:#13151c;border-right:1px solid #000;padding:12px;font-size:12px;color:var(--muted);flex:none}
+  .side .grp{font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:var(--dim);margin:10px 0 6px}
+  .agentcard{background:#1b1f29;border:1px solid #2a2f3d;border-radius:8px;padding:8px;margin-bottom:6px}
+  .agentcard b{color:var(--text);font-weight:600} .agentcard .st{font-size:11px}
+  .term{flex:1;display:flex;min-width:0;font:13px/1.5 var(--mono);transition:background .25s,color .25s}
+  .tmain{flex:1;padding:14px 16px;display:flex;flex-direction:column;min-width:0;overflow:hidden}
+  .tpane{width:300px;border-left:1px solid;padding:12px;flex:none;overflow:hidden;display:none}
+  .tpane.show{display:block}
+  .tpane h5{margin:0 0 8px;font:600 12px var(--mono);letter-spacing:.04em}
+  .tree div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .bar{height:6px;border-radius:3px;overflow:hidden;margin:3px 0 8px}
+  .bar i{display:block;height:100%}
+  .scroll{flex:1;overflow:hidden}
+  .line{white-space:pre-wrap}
+  .toolrow{margin:6px 0}
+  .anno{display:none;margin:2px 0 0 18px;font-size:12px}
+  .anno.show{display:block}
+  .statuspane{display:none;border:1px solid;border-radius:8px;padding:8px 10px;margin:8px 0;font-size:12px}
+  .statuspane.show{display:block}
+  .statuspane .row{display:flex;gap:16px;flex-wrap:wrap}
+  .band{display:none;padding:3px 8px;border-radius:4px;font-size:12px;margin-bottom:6px}
+  .band.show{display:block}
+  .prompt{border:1px solid;border-radius:6px;padding:8px 10px}
+  .sline{margin-top:6px;font-size:12px;white-space:nowrap;overflow:hidden}
+  .toast{position:absolute;right:20px;top:56px;padding:8px 12px;border-radius:8px;font:12px var(--mono);box-shadow:0 8px 24px rgba(0,0,0,.4);opacity:0;transform:translateY(-6px);transition:.25s;pointer-events:none}
+  .toast.show{opacity:1;transform:none}
+  .winwrap{position:relative}
+  .legend{margin-top:12px;color:var(--muted);font-size:13px}
+
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:14px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
+  .card p{margin:6px 0;color:var(--muted);font-size:14px}
+  .card .how{font:12px var(--mono);color:var(--text);background:#12141b;border-radius:6px;padding:6px 8px;margin-top:8px;overflow-x:auto;white-space:nowrap}
+  .card .fit{margin-top:10px;font-size:13px}
+  .layers{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:26px}
+  .layer{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;font-size:13px;color:var(--muted)}
+  .layer b{display:block;color:var(--text);margin-bottom:4px;font-size:14px}
+
+  .tiers{display:grid;gap:14px}
+  .tier{display:grid;grid-template-columns:150px 1fr;gap:18px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px}
+  .tier .lbl{font-weight:700;color:var(--accent)} .tier .lbl small{display:block;color:var(--dim);font-weight:400;margin-top:4px}
+  .tier ul{margin:0;padding-left:18px} .tier li{margin:4px 0}
+  .tier code, p code, li code, td code{font-family:var(--mono);font-size:12.5px;background:#12141b;padding:1px 5px;border-radius:4px}
+  table{border-collapse:collapse;width:100%;font-size:14px}
+  th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{color:var(--dim);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.05em}
+  .y{color:var(--ok)} .n{color:var(--bad)} .m{color:var(--warn)}
+  footer{padding:28px 48px;color:var(--dim);font-size:13px}
+  footer a{color:var(--muted)}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Customizing Claude Code: what's possible</h1>
+  <p>A working mockup of the three things you'd heard of (<b>Claude Skins</b>, <b>Statuspane</b>, an <b>agent tracer</b>), plus the other customization points Claude Code has, shown inside a term.hut window. Turn layers on and off on the left to see what each one adds. A recommended setup for term.hut is at the bottom.</p>
+</header>
+
+<nav>
+  <a href="#play">Playground</a><a href="#catalog">Everything you can customize</a><a href="#fit">What works in term.hut</a><a href="#rec">Recommendation</a>
+</nav>
+
+<section id="play">
+  <h2>Playground</h2>
+  <p class="sub">This is a term.hut window with Claude Code's own TUI in a terminal tab, which is how term.hut runs agents. Everything below is drawn by the CLI in that tab, so it works in term.hut as-is.</p>
+  <div class="play">
+    <div class="controls">
+      <h4>Skin (palette)</h4>
+      <div class="skins" id="skins"></div>
+      <label style="margin-top:8px"><input type="checkbox" id="ansi"> <span>Follow term.hut's Gogh theme<small>Claude <code>/theme</code> → "Dark (ANSI colors only)"</small></span></label>
+
+      <h4>You mentioned</h4>
+      <label><input type="checkbox" id="t-statuspane" checked> <span>Statuspane<small>live card above the prompt (mod)</small></span></label>
+      <label><input type="checkbox" id="t-tracer" checked> <span>Agent tracer pane<small>tool and subagent timeline (mod pane)</small></span></label>
+      <label><input type="checkbox" id="t-anno" checked> <span>Tracer annotations on tool rows<small><code>ToolUse</code> render hook</small></span></label>
+
+      <h4>Not mentioned</h4>
+      <label><input type="checkbox" id="t-sline" checked> <span>Status line<small><code>statusLine</code> script (you have one)</small></span></label>
+      <label><input type="checkbox" id="t-band"> <span>Band above prompt<small>one-line row, e.g. guardrails or CI</small></span></label>
+      <label><input type="checkbox" id="t-guard"> <span>Tool-call guard<small>blocks or rewrites a risky command</small></span></label>
+      <button id="toastbtn" style="margin-top:10px;width:100%;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text);cursor:pointer">Fire a toast ("tests passed")</button>
+    </div>
+
+    <div>
+      <div class="winwrap">
+        <div class="win">
+          <div class="titlebar">
+            <span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span>
+            <div class="tabs"><span class="tab">zsh</span><span class="tab on">claude · term.hut</span><span class="tab">README.md</span></div>
+          </div>
+          <div class="body">
+            <div class="side">
+              <div class="grp">Projects</div>
+              <div style="color:var(--text)">▾ term.hut</div><div style="padding-left:12px">devkit</div><div style="padding-left:12px">kodiak</div>
+              <div class="grp">Agents</div>
+              <div class="agentcard"><b>term.hut</b><div class="st" style="color:var(--warn)">● working · 4m</div><div class="st">ctx 41% · $1.84</div></div>
+              <div class="agentcard"><b>kodiak</b><div class="st" style="color:var(--ok)">● done · review ⌘⇧Y</div></div>
+              <div class="agentcard"><b>devkit</b><div class="st" style="color:var(--dim)">○ idle 2h</div></div>
+            </div>
+            <div class="term" id="term">
+              <div class="tmain">
+                <div class="scroll">
+                  <div class="line" data-c="dim">╭─ Claude Code ─ ~/code/term.hut</div>
+                  <div class="line"><span data-c="accent">&gt;</span> add a reconnect backoff to the iPad SSH client and test it</div>
+                  <div class="line" style="margin-top:6px"><span data-c="text">● I'll look at how reconnects are scheduled today.</span></div>
+                  <div class="toolrow"><span data-c="ok">⏺</span> <span data-c="bold">Grep</span><span data-c="dim">(reconnect, ui/src)</span>
+                    <div class="anno" data-c="dim">↳ 12 hits · 140 ms · 0.4k tok</div></div>
+                  <div class="toolrow"><span data-c="ok">⏺</span> <span data-c="bold">Read</span><span data-c="dim">(ui/src/remoteStatus.js)</span>
+                    <div class="anno" data-c="dim">↳ 318 lines · 60 ms · 3.1k tok</div></div>
+                  <div class="toolrow"><span data-c="violet">⏺</span> <span data-c="bold">Agent</span><span data-c="dim">(Explore: "find SSH reconnect paths in src-tauri")</span>
+                    <div class="anno" data-c="dim">↳ subagent · 9 tool calls · 38 s · 21k tok</div></div>
+                  <div class="toolrow"><span data-c="ok">⏺</span> <span data-c="bold">Update</span><span data-c="dim">(ui/src/remoteStatus.js)</span> <span data-c="ok">+24</span> <span data-c="bad">-6</span>
+                    <div class="anno" data-c="dim">↳ edit #3 this turn · shows in term.hut Review</div></div>
+                  <div class="toolrow" id="guardrow" style="display:none"><span data-c="warn">⏺</span> <span data-c="bold">Bash</span><span data-c="dim">(git push --force)</span>
+                    <div style="margin-left:18px" data-c="warn">⎿ blocked by guard mod: force-push not allowed; suggest <span data-c="text">git push --force-with-lease</span></div></div>
+                  <div class="toolrow"><span data-c="warn">⏺</span> <span data-c="bold">Bash</span><span data-c="dim">(node --test ui/test/remoteStatus.test.js)</span>
+                    <div class="anno" data-c="dim">↳ running 6 s…</div></div>
+                  <div class="line" data-c="dim" style="margin-top:4px">✻ Testing… (esc to interrupt)</div>
+                </div>
+
+                <div class="statuspane" id="statuspane">
+                  <div class="row">
+                    <span><span data-c="dim">model</span> <span data-c="accent">opus-5.5</span></span>
+                    <span><span data-c="dim">cost</span> $1.84</span>
+                    <span><span data-c="dim">branch</span> <span data-c="violet">feat/ipad-backoff</span></span>
+                    <span><span data-c="dim">CI</span> <span data-c="ok">✓ 3</span> <span data-c="warn">◌ 1</span></span>
+                  </div>
+                  <div class="row" style="margin-top:6px">
+                    <div style="flex:1;min-width:140px"><span data-c="dim">context 41%</span><div class="bar" data-bg="track"><i style="width:41%" data-bgc="blue"></i></div></div>
+                    <div style="flex:1;min-width:140px"><span data-c="dim">5h limit 63% · resets 1h12m</span><div class="bar" data-bg="track"><i style="width:63%" data-bgc="warn"></i></div></div>
+                    <div style="flex:1;min-width:140px"><span data-c="dim">7d limit 22%</span><div class="bar" data-bg="track"><i style="width:22%" data-bgc="ok"></i></div></div>
+                  </div>
+                </div>
+
+                <div class="band" id="band"><span data-c="warn">▲</span> CI failing on main (lint) · 2 open review comments on #412</div>
+                <div class="prompt" data-border="1"><span data-c="accent">&gt;</span> <span data-c="dim">│</span></div>
+                <div class="sline" id="sline"><span data-c="cyan">~/code/term.hut</span> <span data-c="violet">feat/ipad-backoff</span><span data-c="warn">!</span>  <span data-c="dim">· opus-5.5 · ctx 41% · $1.84</span></div>
+              </div>
+
+              <div class="tpane show" id="tracer" data-border="1">
+                <h5 data-c="accent">AGENT TRACE · turn 3</h5>
+                <div class="tree">
+                  <div><span data-c="dim">00:00</span> prompt <span data-c="dim">1.2k tok</span></div>
+                  <div><span data-c="dim">00:02</span> ├ <span data-c="ok">Grep</span> 140 ms</div>
+                  <div><span data-c="dim">00:03</span> ├ <span data-c="ok">Read</span> 60 ms</div>
+                  <div><span data-c="dim">00:05</span> ├ <span data-c="violet">Explore</span> 38 s</div>
+                  <div><span data-c="dim">00:06</span> │ ├ Glob · Grep ×4</div>
+                  <div><span data-c="dim">00:21</span> │ └ Read ×4</div>
+                  <div><span data-c="dim">00:43</span> ├ <span data-c="ok">Update</span> +24 −6</div>
+                  <div><span data-c="dim">00:47</span> └ <span data-c="warn">Bash</span> running…</div>
+                </div>
+                <div style="margin-top:14px" data-c="dim">tokens by tool</div>
+                <div class="tree" style="margin-top:4px">
+                  <div>Explore&nbsp; <span data-c="violet">██████████</span> 21k</div>
+                  <div>Read&nbsp;&nbsp;&nbsp;&nbsp; <span data-c="blue">██</span> 3.1k</div>
+                  <div>prompt&nbsp;&nbsp; <span data-c="blue">█</span> 1.2k</div>
+                  <div>Grep&nbsp;&nbsp;&nbsp;&nbsp; <span data-c="blue">▏</span> 0.4k</div>
+                </div>
+                <div style="margin-top:14px" data-c="dim">export</div>
+                <div>→ local <span data-c="text">trace.jsonl</span></div>
+                <div data-c="dim">→ OTel / Phoenix (optional)</div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="toast" id="toast">✓ tests passed · 6/6</div>
+      </div>
+      <div class="legend">Pane width: Claude Code opens a pane nobody asked for only when the terminal is wide (about 110–144 columns). On a narrow term.hut split, have a slash command open the tracer instead of letting it pop up.</div>
+    </div>
+  </div>
+</section>
+
+<section id="catalog">
+  <h2>Everything you can customize</h2>
+  <p class="sub">The customization points sit in four layers. The three you'd heard of are community projects built on layers 2–4. They aren't separate Claude Code features.</p>
+  <div class="layers">
+    <div class="layer"><b>1 · Settings</b><code>/theme</code>, <code>statusLine</code>, output styles, keybindings, permissions. No code, just config.</div>
+    <div class="layer"><b>2 · Hooks (shell)</b>Scripts that run on events (PreToolUse, Stop, Notification…). Good for logging, sounds and blocking commands.</div>
+    <div class="layer"><b>3 · Mods (plugins)</b>TypeScript modules that draw UI: panes, bands, tool-row annotations, toasts, status entries, slash commands, themes.</div>
+    <div class="layer"><b>4 · Outside tools</b>Tracing and observability backends: OpenTelemetry, Phoenix, MLflow, LangSmith.</div>
+  </div>
+
+  <div class="grid">
+    <div class="card"><span class="pill you">you mentioned</span><span class="pill">mod</span>
+      <h3>Claude Skins</h3>
+      <p>Community skin packs that restyle the terminal UI. There are two projects with this name: hellosverre's plugin, which has 16 skins and <code>/skin off</code>, and basicScandal's, installed with a script and switched with <code>/skin nebula</code>.</p>
+      <div class="how">/skin nebula · /skin off</div>
+      <div class="fit"><span class="pill warn">overlaps term.hut</span> term.hut already themes the terminal (Gogh), so two palettes in one window will clash.</div></div>
+
+    <div class="card"><span class="pill you">you mentioned</span><span class="pill">mod</span>
+      <h3>Statuspane</h3>
+      <p>An open-source mod (MIT) that draws a live card above the prompt: model, context %, 5-hour and 7-day rate limits with reset times, session cost, git branch and recent GitHub Actions runs. It works in the terminal only.</p>
+      <div class="how">ui.render → AbovePrompt</div>
+      <div class="fit"><span class="pill ok">great fit</span> It's terminal-only, and term.hut is a terminal.</div></div>
+
+    <div class="card"><span class="pill you">you mentioned</span><span class="pill">hooks / OTel</span>
+      <h3>Agent tracer</h3>
+      <p>There's no single product called this. It's a category: <b>agent-strace</b> and <b>agtrace</b> run locally; <b>Arize Phoenix</b>, <b>MLflow</b> and <b>LangSmith</b> are dashboards. All of them record tool calls, subagents, tokens and timing. The pane in the mockup is a mod-drawn view of the same data.</p>
+      <div class="how">hooks → jsonl · or OTel → Phoenix</div>
+      <div class="fit"><span class="pill ok">good fit</span> It complements term.hut's Review (⌘⇧Y), which shows <i>what</i> changed. A tracer shows <i>how</i> the agent got there.</div></div>
+
+    <div class="card"><span class="pill">settings</span>
+      <h3>Status line</h3>
+      <p>A shell command whose output becomes the bottom line. Yours prints the directory, branch and git dirty markers. You could add model, context % and cost from the JSON it receives on stdin, or use a ready-made one like ccstatusline.</p>
+      <div class="how">"statusLine": { "type": "command", … }</div>
+      <div class="fit"><span class="pill ok">already on</span> Cheap to extend.</div></div>
+
+    <div class="card"><span class="pill">settings</span>
+      <h3>/theme (incl. ANSI mode)</h3>
+      <p>Claude's built-in palettes. The ANSI-only variants use the terminal's own 16 colors, so Claude takes on whatever theme term.hut is showing.</p>
+      <div class="how">/theme → Dark mode (ANSI colors only)</div>
+      <div class="fit"><span class="pill ok">best skin for term.hut</span></div></div>
+
+    <div class="card"><span class="pill">mod</span>
+      <h3>Bands above the prompt</h3>
+      <p>One-line rows, for things like "CI failing on main", a budget warning or the current guard mode. They're lighter than a full pane.</p>
+      <div class="how">ui.render → AbovePrompt</div></div>
+
+    <div class="card"><span class="pill">mod</span>
+      <h3>Tool-row annotations</h3>
+      <p>Adds a line under each tool call: timing, tokens, lint results, a link to the diff.</p>
+      <div class="how">ui.render → ToolUse (wrap next(e))</div></div>
+
+    <div class="card"><span class="pill">mod / hook</span>
+      <h3>Guards and rewrites</h3>
+      <p>Blocks, rewrites or reacts to a tool call, for example turning <code>--force</code> into <code>--force-with-lease</code>, or running the formatter after edits.</p>
+      <div class="how">on('tool.call', { tool: 'Bash' }, …)</div></div>
+
+    <div class="card"><span class="pill">mod / hook</span>
+      <h3>Toasts, sounds, notifications</h3>
+      <p>Lets you know when a long run finishes. Shell hooks can call <code>afplay</code> or send a macOS notification; mods can play sounds and show toasts.</p>
+      <div class="how">$.ui.toast · $.audio.play · Stop hook</div></div>
+
+    <div class="card"><span class="pill">mod</span>
+      <h3>Slash commands and prompt shaping</h3>
+      <p>Your own <code>/commands</code>, edits to the prompt before it's sent, extra system-prompt sections. A mod can also hide Claude Code's own hint and upsell toasts.</p>
+      <div class="how">command.run · prompt.submit · prompt.compose · ui.offer</div></div>
+
+    <div class="card"><span class="pill">settings</span>
+      <h3>Output styles, keybindings, subagents</h3>
+      <p>How Claude talks (you use Concise), chorded keys in <code>keybindings.json</code>, and custom agent types in <code>~/.claude/agents</code>.</p>
+      <div class="how">/output-style · keybindings.json · agents/*.md</div></div>
+
+    <div class="card"><span class="pill">mod · desktop only</span>
+      <h3>Desktop themes and backdrops</h3>
+      <p><code>$.theme.set</code> recolors the Claude desktop and mobile apps and can add an animated backdrop. It has <b>no effect in a terminal</b>, so it won't show up in term.hut.</p>
+      <div class="how">$.theme.set({ colors, backdrop })</div>
+      <div class="fit"><span class="pill bad">not for term.hut</span></div></div>
+  </div>
+</section>
+
+<section id="fit">
+  <h2>What works in term.hut</h2>
+  <p class="sub">term.hut runs Claude Code's own TUI inside an xterm.js tab and keeps it alive with the shell holder. Anything the CLI draws in a terminal works there, on the Mac, the iPad, and over a remote host's hut-server. Anything made only for the desktop app doesn't.</p>
+  <table>
+    <tr><th>Thing</th><th>Shows in term.hut?</th><th>On remote hosts?</th><th>Notes</th></tr>
+    <tr><td>/theme ANSI</td><td class="y">yes</td><td class="y">yes</td><td>Takes on the tab's Gogh palette everywhere.</td></tr>
+    <tr><td>Status line</td><td class="y">yes</td><td class="m">needs the script on the host</td><td>Your current one-liner uses <code>jq</code> and <code>git</code>; check both are installed on each host.</td></tr>
+    <tr><td>Statuspane</td><td class="y">yes</td><td class="m">install on the host</td><td>Mods are per machine, so it has to be installed on every host you run agents from.</td></tr>
+    <tr><td>Claude Skins</td><td class="m">yes, but clashes</td><td class="m">install on the host</td><td>Fights term.hut's theme picker. Pick one source of color.</td></tr>
+    <tr><td>Tracer pane / annotations</td><td class="y">yes</td><td class="m">install on the host</td><td>The pane needs width. On narrow splits, open it with a slash command.</td></tr>
+    <tr><td>Tracer via hooks → jsonl</td><td class="y">headless</td><td class="y">yes</td><td>Files land next to the agent, where term.hut could read them the way it reads transcripts.</td></tr>
+    <tr><td>Desktop themes / backdrops</td><td class="n">no</td><td class="n">no</td><td>Desktop and mobile Claude apps only.</td></tr>
+  </table>
+</section>
+
+<section id="rec">
+  <h2>Recommendation for term.hut</h2>
+  <p class="sub">Let term.hut own color and layout, and let Claude Code mods add <i>information</i>. Build it up in layers so each step works on its own.</p>
+  <div class="tiers">
+    <div class="tier"><div class="lbl">Step 1<small>5 minutes, no code</small></div>
+      <ul>
+        <li><b>Skip Claude Skins.</b> Set Claude's <code>/theme</code> to <i>Dark mode (ANSI colors only)</i> instead. Claude then takes on whatever Gogh theme a term.hut tab uses, so one picker skins both the shell and the agent.</li>
+        <li><b>Extend the status line you already have</b> with model, context % and session cost from the stdin JSON. Keep it short, because term.hut splits get narrow.</li>
+      </ul></div>
+    <div class="tier"><div class="lbl">Step 2<small>install one mod</small></div>
+      <ul>
+        <li><b>Install Statuspane</b> for rate limits, cost and CI. It's terminal-only, which is exactly where term.hut runs Claude. Once it's in, trim your status line back to directory and branch so the two don't repeat each other.</li>
+        <li>Read its source before installing: mods run local code with Claude Code's access to your machine.</li>
+      </ul></div>
+    <div class="tier"><div class="lbl">Step 3<small>tracing, local first</small></div>
+      <ul>
+        <li>Start with a <b>local tracer</b> (agent-strace or agtrace) writing jsonl next to the session. Your transcripts stay on your machine.</li>
+        <li>Then build a small <b>mod of your own</b> for the two terminal pieces in the mockup: tool-row annotations (timing and tokens) and a tracer pane opened with <code>/trace</code> rather than automatically.</li>
+        <li>The term.hut opportunity: show the same trace in the <b>sidebar agent card</b> and next to <b>Review (⌘⇧Y)</b>. Review shows <i>what</i> changed; the trace shows <i>why</i> and <i>at what cost</i>. That's a term.hut feature, not a mod.</li>
+      </ul></div>
+    <div class="tier"><div class="lbl">Optional<small>nice to have</small></div>
+      <ul>
+        <li>A guard mod for <code>git push --force</code> and <code>rm -rf</code> outside the repo (you already run an rm-guard hook, which could move here).</li>
+        <li>A <code>Stop</code> hook or toast when a long agent run finishes, for when term.hut isn't in front.</li>
+        <li>Skip desktop <code>$.theme</code> looks: they don't draw in term.hut.</li>
+      </ul></div>
+  </div>
+</section>
+
+<footer>
+  Sources: <a href="https://dev.to/basicscandal/i-built-a-skin-system-for-claude-code-heres-how-it-works-4pdi">claude-skins (basicScandal)</a> ·
+  <a href="https://claudemarketplaces.com/plugins/hellosverre-claude-skins/skins">claude-skins (hellosverre)</a> ·
+  <a href="https://www.devops.com/open-source-mod-brings-rate-limits-costs-and-ci-status-into-view-for-claude-code-users">Statuspane (DevOps.com)</a> ·
+  <a href="https://code.claude.com/docs/en/statusline">Status line docs</a> ·
+  <a href="https://claude.com/changelog/claude-code-desktop-themes">Desktop themes</a> ·
+  <a href="https://pypi.org/project/agent-strace/0.48.0/">agent-strace</a> ·
+  <a href="https://docs.rs/crate/agtrace/0.5.5/source/README.md">agtrace</a> ·
+  <a href="https://www.arize.com/docs/phoenix/integrations/coding-agents/claude-code.md">Arize Phoenix</a> ·
+  <a href="https://mlflow.org/docs/3.5.0/genai/tracing/integrations/listing/claude_code">MLflow</a> ·
+  <a href="https://www.langchain.com/blog/your-coding-agents-are-a-black-box-heres-how-to-crack-them-open">LangSmith</a>.
+  Statuspane details come from one article; check its repository before installing. The terminal contents in the mockup are made up for illustration.
+</footer>
+
+<script>
+const SKINS = {
+  "term.hut default": {bg:"#14161d",text:"#e6e8ee",dim:"#7b8296",accent:"#d97757",ok:"#7bc47f",warn:"#e5b85c",bad:"#e57373",blue:"#6fa8dc",violet:"#b39ddb",cyan:"#5fc8d6",line:"#2c3140",track:"#262a36",band:"#2a2416"},
+  "nebula":          {bg:"#120f22",text:"#ece6ff",dim:"#8a80b8",accent:"#ff6ad5",ok:"#6dffc0",warn:"#ffd36a",bad:"#ff6b8b",blue:"#7aa8ff",violet:"#c792ff",cyan:"#62e6ff",line:"#2d2550",track:"#231c40",band:"#2b2040"},
+  "paper":           {bg:"#f4ecdc",text:"#2a241d",dim:"#7a6e5d",accent:"#b0502e",ok:"#4e7d3a",warn:"#a86f14",bad:"#b3392f",blue:"#2f5d8c",violet:"#6d4f94",cyan:"#2b7a83",line:"#d8ccb4",track:"#e3d8c2",band:"#efdcb5"},
+  "phosphor":        {bg:"#050a05",text:"#9dff9d",dim:"#3f8f3f",accent:"#c8ff6a",ok:"#5aff5a",warn:"#e6ff5a",bad:"#ff7a5a",blue:"#5affc8",violet:"#a0ffa0",cyan:"#5affc8",line:"#143014",track:"#0d200d",band:"#122612"},
+  "nord":            {bg:"#2e3440",text:"#eceff4",dim:"#7b88a1",accent:"#88c0d0",ok:"#a3be8c",warn:"#ebcb8b",bad:"#bf616a",blue:"#81a1c1",violet:"#b48ead",cyan:"#8fbcbb",line:"#3b4252",track:"#3b4252",band:"#3d3a33"},
+  "solar flare":     {bg:"#1d1410",text:"#ffe9d6",dim:"#a08068",accent:"#ff8c3a",ok:"#b8d46a",warn:"#ffc24a",bad:"#ff5a4a",blue:"#6ab0d4",violet:"#e08ab8",cyan:"#5ad0c0",line:"#3a2a20",track:"#2e2018",band:"#3a2614"}
+};
+// "Follow term.hut theme": a Gogh theme (1984 Dark, from ui/themes/gogh.json) reaching Claude through ANSI colors
+const GOGH = {bg:"#0d0f31",text:"#ffffff",dim:"#8a8fd0",accent:"#ff16b0",ok:"#b3f361",warn:"#ffea16",bad:"#ff16b0",blue:"#46bdff",violet:"#f806fa",cyan:"#59e1e3",line:"#262a6a",track:"#1b1e55",band:"#2a2340"};
+let current = "term.hut default";
+const $id = id => document.getElementById(id);
+
+function paint(){
+  const ansi = $id("ansi").checked, s = ansi ? GOGH : SKINS[current], term = $id("term");
+  term.style.background = s.bg; term.style.color = s.text;
+  term.querySelectorAll("[data-c]").forEach(el=>{
+    const k = el.dataset.c;
+    el.style.color = k==="bold" ? s.text : s[k];
+    if(k==="bold") el.style.fontWeight = 700;
+  });
+  term.querySelectorAll("[data-border]").forEach(el=>el.style.borderColor = s.line);
+  term.querySelectorAll("[data-bg]").forEach(el=>el.style.background = s.track);
+  term.querySelectorAll("[data-bgc]").forEach(el=>el.style.background = s[el.dataset.bgc]);
+  const sp = $id("statuspane"); sp.style.borderColor = s.line; sp.style.background = s.track;
+  $id("band").style.background = s.band;
+  const t = $id("toast"); t.style.background = s.track; t.style.color = s.ok; t.style.border = "1px solid "+s.line;
+  $id("tracer").style.background = s.bg;
+  document.querySelectorAll("#skins button").forEach(b=>b.classList.toggle("on", !ansi && b.textContent===current));
+}
+Object.keys(SKINS).forEach(n=>{
+  const b = document.createElement("button"); b.textContent = n;
+  b.style.borderLeft = "4px solid "+SKINS[n].accent;
+  b.onclick = ()=>{ current = n; $id("ansi").checked = false; paint(); };
+  $id("skins").appendChild(b);
+});
+$id("ansi").onchange = paint;
+
+const bind = (id, fn)=>{ const el = $id(id); el.onchange = ()=>fn(el.checked); fn(el.checked); };
+bind("t-statuspane", on=>$id("statuspane").classList.toggle("show",on));
+bind("t-tracer", on=>$id("tracer").classList.toggle("show",on));
+bind("t-anno", on=>document.querySelectorAll(".anno").forEach(a=>a.classList.toggle("show",on)));
+bind("t-sline", on=>$id("sline").style.display = on?"block":"none");
+bind("t-band", on=>$id("band").classList.toggle("show",on));
+bind("t-guard", on=>$id("guardrow").style.display = on?"block":"none");
+$id("toastbtn").onclick = ()=>{
+  const t = $id("toast"); t.classList.add("show");
+  clearTimeout(window._tt); window._tt = setTimeout(()=>t.classList.remove("show"), 2200);
+};
+paint();
+</script>
+</body>
+</html>
