@@ -141,10 +141,144 @@ html.mobile .m-menu-palette .val {
 }
 html.mobile .m-menu-palette .val b { display: block; font: 650 15px/1.2 var(--font-ui); color: var(--m-label); }
 
+/* --- Customize keys (mobileKeyEditor.js; session E, settings C; Q22) ------
+ * The large sheet's body: Terminal / Editor (a solid segmented control), the
+ * live preview on the terminal's own background, then grouped lists of 50pt
+ * rows — ⊖ or ⊕, the key's cap, its words, ≡. A chord's cap is a filled chip
+ * (Q7: peach means waiting). Every control is a 44pt target. */
+html.mobile .m-keysheet .m-sheet-body.m-ke-body { padding: 6px 16px calc(24px + var(--m-sab)); }
+html.mobile .m-keysheet button { font: inherit; color: inherit; margin: 0; -webkit-appearance: none; appearance: none; }
+html.mobile .m-ke-seg {
+  display: flex; padding: 3px; height: 40px; box-sizing: border-box; border-radius: 20px; background: var(--m-fill);
+}
+html.mobile .m-ke-segb {
+  position: relative; flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  border: 0; border-radius: 17px; background: none; color: var(--m-label);
+  font: 600 calc(14.5px * var(--m-type))/1 var(--font-ui) !important; letter-spacing: -.01em;
+}
+html.mobile .m-ke-segb::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 44px; transform: translateY(-50%); }
+html.mobile .m-ke-segb .mi { width: 17px; height: 17px; }
+html.mobile .m-ke-segb[aria-pressed="true"] { background: var(--ctp-surface1); box-shadow: 0 1px 3px hsl(0 0% 0% / .25); }
+html.mobile[data-appearance="light"] .m-ke-segb[aria-pressed="true"] { background: #fff; box-shadow: 0 1px 4px hsl(0 0% 0% / .12); }
+
+/* The preview: the row as it sits on the keyboard, on the terminal's background. */
+html.mobile .m-ke-prev {
+  position: relative; height: 66px; margin: 14px 0 6px; border-radius: 22px; overflow: hidden;
+  background: var(--bg); box-shadow: inset 0 0 0 .5px var(--m-sep);
+}
+html.mobile .m-ke-keys {
+  position: absolute; left: 8px; right: 8px; top: 9px; height: 48px; display: flex; align-items: center;
+  padding: 0 5px; border-radius: 24px; box-sizing: border-box;
+  background: var(--m-glass-shine), var(--m-glass-bg);
+  -webkit-backdrop-filter: var(--m-glass-filter); backdrop-filter: var(--m-glass-filter); box-shadow: var(--m-glass-shadow);
+}
+html.mobile .m-ke-ks {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 1px; overflow: hidden;
+  -webkit-mask: linear-gradient(90deg, #000 calc(100% - 28px), transparent); mask: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
+}
+html.mobile .m-ke-k {
+  flex: none; height: 38px; min-width: 28px; padding: 0 5px; box-sizing: border-box; border-radius: 19px;
+  display: grid; place-items: center; font: 500 14px/1 var(--font-mono); color: var(--m-label);
+}
+html.mobile .m-ke-k .mi { width: 17px; height: 17px; }
+html.mobile .m-ke-k.chip { font-size: 13.5px; background: var(--m-fill); margin: 0 1px; }
+html.mobile .m-ke-k.new { box-shadow: inset 0 0 0 1.5px var(--m-tint); }
+html.mobile .m-ke-bar { flex: none; width: 1px; height: 20px; margin: 0 4px; background: var(--m-sep); }
+
+html.mobile .m-ke-cap { font: 500 calc(13px * var(--m-type))/1.3 var(--font-ui); color: var(--m-label-2); padding: 0 4px; margin-bottom: 18px; }
+html.mobile .m-ke-sec {
+  margin: 0; padding: 0 4px 8px; font: 600 calc(13px * var(--m-type))/1 var(--font-ui); color: var(--m-label-2);
+  text-transform: uppercase; letter-spacing: .04em;
+}
+html.mobile .m-ke-list { position: relative; background: var(--m-cell); border-radius: 22px; overflow: hidden; margin-bottom: 22px; }
+html.mobile .m-ke-in.dragging { overflow: visible; }
+
+/* A row: 50pt, the hairline from the cap on. */
+html.mobile .m-ke-row {
+  position: relative; display: flex; align-items: center; gap: 12px; width: 100%; min-height: 50px; box-sizing: border-box;
+  padding: 0 4px 0 3px; border: 0; background: none; text-align: left; color: var(--m-label);
+  transition: transform .2s cubic-bezier(.32, .72, 0, 1);
+}
+html.mobile button.m-ke-row { padding-left: 14px; }
+html.mobile .m-ke-row + .m-ke-row::before, html.mobile .m-ke-row + .m-ke-recbox::before,
+html.mobile .m-ke-recbox + .m-ke-row::before {
+  content: ""; position: absolute; top: 0; right: 0; left: 50px; height: .5px; background: var(--m-sep);
+}
+html.mobile button.m-ke-row:active { background: var(--m-cell-press); }
+html.mobile .m-ke-in.dragging .m-ke-row:not(.lift) { transition: transform .2s cubic-bezier(.32, .72, 0, 1); }
+html.mobile .m-ke-row.lift {
+  z-index: 2; transition: none; background: var(--m-cell-press); border-radius: 14px;
+  box-shadow: 0 8px 24px hsl(0 0% 0% / .18); scale: 1.02;
+}
+html.mobile .m-ke-row.lift::before, html.mobile .m-ke-row.lift + .m-ke-row::before { display: none; }
+
+/* ⊖ / ⊕: drawn 22pt, a 44pt button. */
+html.mobile .m-ke-op {
+  flex: none; width: 44px; height: 44px; margin: 0 -8px 0 0; padding: 0; border: 0; background: none;
+  display: grid; place-items: center;
+}
+html.mobile .m-ke-op .mi { width: 22px; height: 22px; }
+html.mobile .m-ke-op.rm { color: var(--m-error); }
+html.mobile .m-ke-op.ad { width: 22px; height: 22px; margin: 0; color: var(--m-done); }
+html.mobile .m-ke-ic { flex: none; width: 22px; display: grid; place-items: center; color: var(--m-tint); }
+html.mobile .m-ke-ic .mi { width: 22px; height: 22px; }
+
+/* The key's cap; a chord's is filled (Q7). */
+html.mobile .m-ke-kc {
+  flex: none; min-width: 30px; height: 30px; padding: 0 8px; box-sizing: border-box; border-radius: 9px;
+  display: grid; place-items: center; font: 500 calc(14px * var(--m-type))/1 var(--font-mono); color: var(--m-label);
+  background: var(--m-fill);
+}
+/* A chord: a fuller fill (Q7), and in the list a 1pt edge so it doesn't rest on the shade alone. */
+html.mobile .m-ke-kc.chip { background: var(--m-fill-2); box-shadow: inset 0 0 0 1px var(--m-fill-2); }
+html.mobile .m-ke-kd {
+  flex: 1; min-width: 0; font: 400 calc(16px * var(--m-type))/1.2 var(--font-ui); color: var(--m-label);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+html.mobile .m-ke-kd small { color: var(--m-label-2); font-size: calc(13.5px * var(--m-type)); }
+html.mobile .m-ke-grip {
+  flex: none; width: 44px; height: 44px; padding: 0; border: 0; background: none; display: grid; place-items: center;
+  color: var(--m-label-3); touch-action: none; cursor: grab;
+}
+html.mobile .m-ke-grip .mi { width: 20px; height: 20px; }
+html.mobile .m-ke-row.lift .m-ke-grip { color: var(--m-label); }
+html.mobile .m-ke-rec .m-ke-kd { color: var(--m-tint); font-weight: 600; }
+html.mobile .m-ke-reset { justify-content: center; }
+html.mobile .m-ke-reset .m-ke-kd { flex: none; color: var(--m-error); font-weight: 500; }
+html.mobile .m-ke-reset:disabled .m-ke-kd { color: var(--m-label-2); }
+html.mobile .m-ke-empty { padding: 14px; font: 400 calc(15px * var(--m-type))/1.3 var(--font-ui); color: var(--m-label-2); }
+
+/* Record a combo: ctrl / alt / shift, then the key. */
+html.mobile .m-ke-recbox { position: relative; display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; }
+html.mobile .m-ke-mods { display: flex; gap: 8px; }
+html.mobile .m-ke-mod {
+  min-width: 64px; height: 44px; padding: 0 14px; border: 0; border-radius: 22px; background: var(--m-fill);
+  color: var(--m-label); font: 500 calc(15px * var(--m-type))/1 var(--font-mono) !important;
+}
+html.mobile .m-ke-mod[aria-pressed="true"] { background: var(--m-tint); color: var(--m-on-tint); }
+html.mobile .m-ke-recline { display: flex; align-items: center; gap: 10px; }
+html.mobile .m-ke-inp {
+  flex: 1; min-width: 0; height: 44px; box-sizing: border-box; padding: 0 14px; border: 0; border-radius: 12px;
+  background: var(--m-fill); color: var(--m-label); font: 400 16px/1 var(--font-mono); outline: none;
+}
+html.mobile .m-ke-inp:focus-visible { box-shadow: inset 0 0 0 2px var(--m-tint); }
+html.mobile .m-ke-addbtn {
+  flex: none; height: 44px; padding: 0 18px; border: 0; border-radius: 22px; background: var(--m-tint);
+  color: var(--m-on-tint); font: 600 calc(15px * var(--m-type))/1 var(--font-ui) !important;
+}
+html.mobile .m-ke-addbtn:disabled { background: var(--m-fill); color: var(--m-label-3); }
+html.mobile .m-ke-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+html.mobile :is(.m-ke-op, .m-ke-grip, .m-ke-segb, .m-ke-mod):focus-visible { outline: 2px solid var(--m-tint); outline-offset: -2px; border-radius: 12px; }
+
+/* Increase Contrast: 1pt lines, an edge on the chips. */
+html.mobile[data-contrast="more"] .m-ke-row + .m-ke-row::before { height: 1px; }
+html.mobile[data-contrast="more"] .m-ke-kc.chip, html.mobile[data-contrast="more"] .m-ke-k.chip { box-shadow: inset 0 0 0 1px var(--m-sep); }
+
 /* --- Reduce Transparency: solid, with a 1px border ------------------------ */
 html.mobile[data-glass="solid"] .m-sheet,
 html.mobile[data-glass="solid"] .m-sheet-btn.glass,
-html.mobile[data-glass="solid"] .m-menu {
+html.mobile[data-glass="solid"] .m-menu,
+html.mobile[data-glass="solid"] .m-ke-keys {
   -webkit-backdrop-filter: none; backdrop-filter: none; border: 1px solid var(--border);
 }
 html.mobile[data-glass="solid"] .m-menu { --m-menu-bg: var(--bg-alt); --m-menu-filter: none; }
@@ -154,6 +288,8 @@ html.mobile[data-glass="solid"] .m-menu { --m-menu-bg: var(--bg-alt); --m-menu-f
   html.mobile .m-sheet { animation-name: m-sheet-fade-in; animation-duration: .25s; transition: background-color .2s ease; }
   html.mobile .m-sheet.out { animation-name: m-sheet-fade-out; animation-duration: .2s; }
   html.mobile .m-menu { animation-name: m-sheet-fade-in; animation-duration: .2s; }
+  html.mobile .m-ke-row, html.mobile .m-ke-in.dragging .m-ke-row:not(.lift), html.mobile .m-keysheet button { transition: none; }
+  html.mobile .m-ke-row.lift { scale: none; }
 }
 
 @keyframes m-sheet-in { from { transform: translateY(calc(100% + 16px)); } }

@@ -1,7 +1,7 @@
 // The touch app (docs/mockups/ios), driven on harness.js's fake backend with
 // `?mobile=1`: the iPhone at 390×844 — Servers › Projects › a project's panel,
 // search stacking, the device key, the panel's mixed tab strip, the Files /
-// Changes drawer, the two key rows and their editor — and the iPad's shell. Plus the rule that the touch app never asks
+// Changes drawer, the two key rows (their editor: mobileKeyEditor.test.js) — and the iPad's shell. Plus the rule that the touch app never asks
 // for anything on "this machine".
 //
 // The shell — the tabs, the Search circle, the accessory, Back — and the
@@ -306,71 +306,8 @@ describe.skipIf(!ready)("phone layout", () => {
     }
   }, T);
 
-  test("customize the key rows: remove, add, record a combo, drag, save — the row follows; × keeps it as it was", async () => {
-    const ui = await bootPhone(pw);
-    try {
-      await openProject(ui);
-      await ui.page.click(".term-shell .xterm-screen >> visible=true");
-      await ui.page.waitForSelector(".m-kacc .m-keyrow", { state: "visible" });
-      await ui.page.$eval(".m-ks", (ks) => (ks.scrollLeft = ks.scrollWidth));
-      await ui.page.click('.m-key[data-key="customize"]');
-      await ui.page.waitForSelector(".m-keyed");
-      expect(await ui.page.textContent(".m-keyed .m-sht")).toBe("Key rowsSettings › Keyboard");
-      expect(await ui.page.getAttribute('.m-seg [data-kind="terminal"]', "aria-selected")).toBe("true");
-      const inRow = () => ui.page.$$eval(".m-inrow .m-ecell", (els) => els.map((e) => e.dataset.id));
-      expect((await inRow()).slice(0, 4)).toEqual(["esc", "ctrl", "alt", "tab"]);
-      // ⊖ alt: it moves to More keys.
-      await ui.page.click('.m-inrow .m-ecell[data-id="alt"] .m-op.rm');
-      expect(await inRow()).not.toContain("alt");
-      expect(await ui.page.$('.m-more .m-ecell[data-id="alt"]')).not.toBeNull();
-      // ⊕ ^L from More keys.
-      await ui.page.click('.m-more .m-ecell[data-id="ctrl-l"] .m-op.ad');
-      expect((await inRow()).at(-1)).toBe("ctrl-l");
-      // Record a combo: ctrl is on; type x.
-      await ui.page.click('.m-more .m-ecell[data-id="record"]');
-      await ui.page.fill(".m-record .m-inp", "x");
-      expect(await ui.page.textContent(".m-record .m-kl")).toBe("^X");
-      await ui.page.click('.m-record [data-act="add-combo"]');
-      expect((await inRow()).at(-1)).toBe("combo:ctrl+x");
-      // Drag dash ahead of bang (the ≡ handle).
-      await ui.page.$eval('.m-inrow .m-ecell[data-id="dash"]', (e) => e.scrollIntoView({ block: "center" }));
-      const ids = await inRow();
-      const from = await center(ui, '.m-inrow .m-ecell[data-id="dash"] .m-grip');
-      const to = await center(ui, '.m-inrow .m-ecell[data-id="bang"]');
-      await ui.page.mouse.move(from.x, from.y);
-      await ui.page.mouse.down();
-      for (let i = 1; i <= 8; i++) await ui.page.mouse.move(from.x, from.y + ((to.y - 6 - from.y) * i) / 8);
-      await ui.page.mouse.up();
-      const after = await inRow();
-      expect(after.indexOf("dash")).toBe(ids.indexOf("bang"));
-      // The preview updates live.
-      expect(await ui.page.$$eval(".m-kprev .m-key", (els) => els.map((e) => e.textContent))).toContain("^X");
-      await ui.page.click('.m-keyed [aria-label="Done"]');
-      await ui.page.waitForSelector(".m-keyed", { state: "detached" });
-      const stored = await ui.page.evaluate(() => JSON.parse(localStorage.getItem("termhut.ui.v1")).settings["mobile.keyRow.terminal"]);
-      expect(stored).toEqual(after);
-      // The live row follows.
-      await ui.page.click(".term-shell .xterm-screen >> visible=true");
-      await ui.page.waitForSelector(".m-kacc .m-keyrow", { state: "visible" });
-      const keys = await ui.page.$$eval(".m-ks .m-key", (els) => els.map((e) => e.dataset.key));
-      expect(keys).not.toContain("alt");
-      expect(keys).toContain("ctrl-l");
-      await ui.page.$eval(".m-ks", (ks) => (ks.scrollLeft = ks.scrollWidth));
-      await ui.page.click('.m-key[data-key="combo:ctrl+x"]');
-      await sleep(100);
-      expect(writes(ui).endsWith("\x18")).toBe(true);
-      // × leaves the rows as they were; Reset to defaults is there to use.
-      await ui.page.click('.m-key[data-key="customize"]');
-      await ui.page.waitForSelector(".m-keyed");
-      await ui.page.click(".m-keyed .m-ecell.danger");
-      expect((await inRow()).slice(0, 4)).toEqual(["esc", "ctrl", "alt", "tab"]);
-      await ui.page.click('.m-keyed [aria-label="Cancel"]');
-      expect(await ui.page.evaluate(() => JSON.parse(localStorage.getItem("termhut.ui.v1")).settings["mobile.keyRow.terminal"])).toEqual(after);
-      expect(ui.errors).toEqual([]);
-    } finally {
-      await ui.close();
-    }
-  }, T);
+  // Customize keys (remove, add, record a combo, drag, Move up / down, save,
+  // ×, Reset) is pinned in mobileKeyEditor.test.js, on the sheet (SET2).
 
   test("typing in a file gets the editor's row: indent, arrows, undo, brackets — and it types into the editor", async () => {
     const ui = await bootPhone(pw, { init: PANEL });
@@ -397,8 +334,8 @@ describe.skipIf(!ready)("phone layout", () => {
       // The slider opens the editor on this row.
       await ui.page.$eval(".m-ks", (ks) => (ks.scrollLeft = ks.scrollWidth));
       await ui.page.click('.m-key[data-key="customize"]');
-      await ui.page.waitForSelector(".m-keyed");
-      expect(await ui.page.getAttribute('.m-seg [data-kind="editor"]', "aria-selected")).toBe("true");
+      await ui.page.waitForSelector(".m-sheet.m-keysheet");
+      expect(await ui.page.getAttribute('.m-ke-segb[data-kind="editor"]', "aria-pressed")).toBe("true");
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

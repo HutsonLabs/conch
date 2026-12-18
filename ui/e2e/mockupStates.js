@@ -287,6 +287,37 @@ async function sessionD({ ui, page, sleep }) {
   await page.click('.m-key[data-key="ctrl"]');
 }
 
+// --- session E / settings C: Customize keys (SET2) --------------------------------
+
+/// Customize keys open on the terminal row stored as `row`, then `id` moved
+/// up `ups` places by its ≡ (as VoiceOver's Move up would): the key just
+/// moved is outlined in the preview.
+const customizeKeys = (row, id, ups) => async ({ page, sleep }) => {
+  await page.evaluate(async (row) => {
+    (await import("/src/settings.js")).setSettings({ "mobile.keyRow.terminal": row });
+    (await import("/src/mobileKeyEditor.js")).openKeyEditor("terminal");
+  }, row);
+  await page.waitForSelector(".m-sheet.m-keysheet");
+  await page.focus(`.m-ke-row[data-id="${id}"] .m-ke-grip`);
+  for (let i = 0; i < ups; i++) await page.keyboard.press("ArrowUp");
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.$eval(".m-keysheet .m-sheet-body", (b) => (b.scrollTop = 0));
+  await sleep(300);
+};
+
+/// Session E: claude at its input box behind; ⇧⇥ moved up next to the arrows.
+async function sessionE(ctx) {
+  await ctx.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length >= 1);
+  const [id] = ctx.ui.backend.callsOf("pty_spawn").map((a) => a.termId);
+  ctx.ui.out(id, `\x1b]0;✳ Claude Code\x07${CLAUDE_REPLY}`);
+  await ctx.sleep(300);
+  await customizeKeys(["esc", "ctrl", "alt", "tab", "arrows", "slash", "pipe", "tilde", "shift-tab"], "shift-tab", 3)(ctx);
+}
+
+/// Settings C: over Settings, ⇧⇥ moved up to third.
+const settingsC = customizeKeys(["esc", "ctrl", "tab", "arrows", "slash", "bang", "pipe", "tilde", "dash", "colon",
+  "ctrl-c", "ctrl-d", "ctrl-z", "ctrl-r", "shift-tab"], "shift-tab", 12);
+
 // --- session F–J: the D-pad (DP2) ---------------------------------------------
 
 const BLUE = (t) => `\x1b[1;34m${t}\x1b[0m`;
@@ -657,6 +688,8 @@ export const MOCKUP_STATES = {
     C: { worldOpts: PI_UP, steps: sessionC },
     // On its side with the keyboard up: the short layout, no compose line (Q6).
     D: { steps: sessionD },
+    // Customize keys (SET2, Q22): the large sheet over claude at its input box.
+    E: { worldOpts: PI_UP, steps: sessionE },
     // The D-pad (DP2): F one ↓ in (❯ on 2), G ↓ held (❯ on 3), H dragged
     // toward the left, I at low left and idle (faded after 4s), J tucked.
     // (pi up, so its lost-connection toast doesn't cover the pad.)
@@ -707,7 +740,8 @@ export const MOCKUP_STATES = {
         await sleep(300);
       },
     },
-    C: { nav: { tab: "settings", route: { view: "settingsKeyboard" } } },
+    // Customize keys (SET2, Q22): the same sheet, opened over Settings.
+    C: { nav: { tab: "settings" }, worldOpts: PI_UP, steps: settingsC },
   },
   "add-server": {
     _: { nav: { tab: "projects" } },

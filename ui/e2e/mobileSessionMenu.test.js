@@ -189,10 +189,10 @@ describe.skipIf(!ready)("the session's ⋯ menu (session C)", () => {
       // Customize keys: the key row editor, on the terminal row.
       await openMenu(ui);
       await row(p, "Customize keys").click();
-      await p.waitForSelector(".m-keyed");
-      await p.evaluate(() => document.querySelector('.m-keyed [aria-label="Cancel"], .m-keyed .m-shx')?.click());
-      await p.waitForFunction(() => !document.querySelector(".m-keyed"), null, { timeout: 4000 }).catch(() => {});
-      await p.evaluate(() => document.querySelectorAll(".m-keyed, .m-scrim").forEach((n) => n.remove()));
+      await p.waitForSelector(".m-sheet.m-keysheet");
+      expect(await p.getAttribute('.m-ke-segb[data-kind="terminal"]', "aria-pressed")).toBe("true");
+      await p.click('.m-keysheet [aria-label="Cancel"]');
+      await p.waitForSelector(".m-sheet.m-keysheet", { state: "detached" });
       // The D-pad: checked on, and the pad shows.
       await openMenu(ui);
       await row(p, "D-pad").click();
