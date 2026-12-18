@@ -1,0 +1,615 @@
+/* term.hut for iPhone — the redesign's mockup kit.
+ *
+ * Every page in design/iphone/ links this one sheet, so the screens can't
+ * drift apart. It is a mockup kit, not the app: static screens, drawn at
+ * 1pt = 1px in a 390 × 844 iPhone frame, with notes beside them.
+ *
+ * Tokens are term.hut's Default theme, copied from ui/index.html :root (dark),
+ * plus a .light scope: Default's palette run through src/themes.js fromSource
+ * as a light source (neutral greys, the same hues darkened to read on white).
+ * The fonts are the app's own (ui/typefaces, mounted at /app/ by kit trace).
+ *
+ * Layers, as the brief says: content is solid (--k-screen, --k-cell); only
+ * the controls that float over it are glass (.glass: the tab bar, the bottom
+ * accessory, toolbar buttons, sheets, the key row). Never glass on glass.
+ *
+ * The component API (class names) is listed at each section's head. The short
+ * version:
+ *   page:      body.kit > main.page > header.page-head (h1, .lede) + .stage
+ *   a screen:  .stage > figure.shot > (.phone + figcaption.notes)
+ *   phone:     .phone[.light][.rt][.safe] > .screen > (.scroll, .nav, .tabbar …)
+ *              + .status + .home drawn on top. Put .status and .home LAST.
+ *   glass:     .glass (floating controls), .solid (content surface)
+ *   nav:       .nav > (.nav-row > .btn-icon.glass …) + h1.large-title;
+ *              .nav.inline for the collapsed title; .scroll-edge for the fade
+ *   tab bar:   .tabbar > (.tabs > .tab[.on]) + .tab-search; .tabbar.min
+ *   accessory: .accessory (above the tab bar) / inside .tabbar.min (inline)
+ *   lists:     .section > .section-head + .list > .row > (.lead, .body, .trail)
+ *   state:     .state.waiting|working|done|error > .glyph + word
+ *   controls:  .seg, .btn[.primary|.tinted|.glass|.plain], .btn-icon, .sheet
+ *   notes:     figcaption.notes > ol > li (b + text + .cite); .mark[data-n]
+ *   icons:     .i.i-<name> (currentColor, 1em; set font-size to size them)
+ */
+@import url("/app/typefaces/typefaces.css");
+
+/* ---- tokens: Default (dark), copied from ui/index.html :root ---- */
+:root {
+  --ctp-rosewater: hsl(15, 40%, 85%);
+  --ctp-flamingo: hsl(2, 54%, 75%);
+  --ctp-pink: hsl(315, 45%, 75%);
+  --ctp-mauve: hsl(265, 45%, 72%);
+  --ctp-red: hsl(0, 60%, 68%);
+  --ctp-maroon: hsl(0, 70%, 75%);
+  --ctp-peach: hsl(21, 63%, 68%);
+  --ctp-yellow: hsl(45, 65%, 68%);
+  --ctp-green: hsl(120, 35%, 65%);
+  --ctp-teal: hsl(175, 40%, 60%);
+  --ctp-sky: hsl(175, 50%, 70%);
+  --ctp-sapphire: hsl(197, 48%, 65%);
+  --ctp-blue: hsl(215, 65%, 70%);
+  --ctp-lavender: hsl(215, 75%, 78%);
+  --ctp-text: hsl(0, 0%, 88%);
+  --ctp-subtext1: hsl(0, 0%, 74%);
+  --ctp-subtext0: hsl(0, 0%, 65%);
+  --ctp-overlay2: hsl(0, 0%, 56%);
+  --ctp-overlay1: hsl(0, 0%, 48%);
+  --ctp-overlay0: hsl(0, 0%, 40%);
+  --ctp-surface2: hsl(0, 0%, 31%);
+  --ctp-surface1: hsl(0, 0%, 24%);
+  --ctp-surface0: hsl(0, 0%, 18%);
+  --ctp-base: hsl(0, 0%, 12%);
+  --ctp-mantle: hsl(0, 0%, 10%);
+  --ctp-crust: hsl(0, 0%, 8%);
+  --ansi-1: #de7c7c; --ansi-2: #87c587; --ansi-3: #e2c878; --ansi-4: #81aae4;
+  --ansi-5: #dca3ce; --ansi-6: #70c2bb; --ansi-7: #bdbdbd; --ansi-8: #666666;
+  --magenta: #dca3ce;
+
+  --bg: var(--ctp-base);
+  --bg-alt: var(--ctp-mantle);
+  --bg-alt-2: var(--ctp-crust);
+  --surface: var(--ctp-surface0);
+  --border: var(--ctp-surface1);
+  --border-strong: var(--ctp-overlay0);
+  --text: var(--ctp-text);
+  --text-alt: var(--ctp-subtext1);
+  --subtext: var(--ctp-subtext1);
+  --accent: #b297d8;
+  --accent-sel: hsla(265, 45%, 72%, 0.25);
+  --code-chip-bg: hsl(21, 45%, 14%);
+  --scrim: hsla(0, 0%, 6%, 0.6);
+  --green: var(--ctp-green);
+  --red: var(--ctp-red);
+  --yellow: var(--ctp-yellow);
+  --blue: var(--ctp-blue);
+
+  --glass-tint: hsla(0, 0%, 11%, 0.48);
+  --glass-rim: hsla(0, 0%, 100%, 0.13);
+  --glass-edge: hsla(0, 0%, 100%, 0.07);
+  --glass-shade: hsl(0, 0%, 2%);
+  --glass-shadow: 0 14px 40px color-mix(in srgb, var(--glass-shade) 45%, transparent),
+    0 1px 2px color-mix(in srgb, var(--glass-shade) 40%, transparent);
+
+  --font-mono: "Maple Mono NF", "SF Mono", Menlo, monospace;
+  --font-ui: "Oak Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+/* The kit's own roles, built from the tokens (so .light only has to move the
+   tokens, plus the few roles whose lightness flips). */
+:root, .light {
+  --k-screen: var(--ctp-crust);                                       /* the screen's floor */
+  --k-cell: color-mix(in oklab, var(--ctp-base), var(--ctp-surface0) 45%); /* grouped rows, cards */
+  --k-cell-press: color-mix(in srgb, var(--text) 10%, var(--k-cell));
+  --k-sep: color-mix(in srgb, var(--text) 11%, transparent);          /* row hairlines */
+  --k-label: var(--text);
+  --k-label-2: var(--ctp-subtext0);   /* secondary: metadata, captions */
+  --k-label-3: var(--ctp-overlay1);   /* tertiary: chevrons, placeholders */
+  --k-tint: var(--accent);            /* the app's tint: the selected tab, links */
+  --k-on-tint: var(--ctp-crust);
+  --k-fill: color-mix(in srgb, var(--text) 9%, transparent);   /* a quiet control fill */
+  --k-fill-2: color-mix(in srgb, var(--text) 15%, transparent);
+  --k-waiting: var(--ctp-peach);
+  --k-working: var(--ctp-blue);
+  --k-done: var(--ctp-green);
+  --k-error: var(--ctp-red);
+  /* Glass, as ui/mobile.css builds it: a smoke tint, a strong blur, a rim of
+     light on top, a hairline edge, a soft drop and a shine. */
+  --k-glass-bg: var(--glass-tint);
+  --k-glass-filter: blur(18px) saturate(185%);
+  --k-glass-shadow: inset 0 1px 0 var(--glass-rim), inset 0 0 0 0.5px var(--glass-edge), var(--glass-shadow);
+  --k-glass-shine: linear-gradient(180deg, color-mix(in srgb, var(--glass-rim) 50%, transparent), transparent 46%);
+  --k-glass-on: color-mix(in srgb, var(--text) 14%, transparent); /* a selected item inside glass */
+}
+
+/* ---- tokens: light (Default's palette as a light source, src/themes.js) ---- */
+.light {
+  --ctp-rosewater: hsl(0, 0%, 33%);
+  --ctp-flamingo: hsl(4, 43%, 37%);
+  --ctp-pink: hsl(312, 37%, 48%);
+  --ctp-mauve: hsl(265, 40%, 52%);
+  --ctp-red: hsl(1, 53%, 51%);
+  --ctp-maroon: hsl(1, 59%, 59%);
+  --ctp-peach: hsl(20, 62%, 46%);
+  --ctp-yellow: hsl(43, 78%, 34%);
+  --ctp-green: hsl(120, 39%, 36%);
+  --ctp-teal: hsl(175, 58%, 32%);
+  --ctp-sky: hsl(175, 54%, 38%);
+  --ctp-sapphire: hsl(200, 60%, 38%);
+  --ctp-blue: hsl(217, 59%, 45%);
+  --ctp-lavender: hsl(218, 56%, 52%);
+  --ctp-text: hsl(0, 0%, 12%);
+  --ctp-subtext1: hsl(0, 0%, 25%);
+  --ctp-subtext0: hsl(0, 0%, 36%);
+  --ctp-overlay2: hsl(0, 0%, 42%);
+  --ctp-overlay1: hsl(0, 0%, 51%);
+  --ctp-overlay0: hsl(0, 0%, 60%);
+  --ctp-surface2: hsl(0, 0%, 71%);
+  --ctp-surface1: hsl(0, 0%, 80%);
+  --ctp-surface0: hsl(0, 0%, 88%);
+  --ctp-base: hsl(0, 0%, 96%);
+  --ctp-mantle: hsl(0, 0%, 93%);
+  --ctp-crust: hsl(0, 0%, 89%);
+  --ansi-1: #c4423f; --ansi-2: #3d8a3d; --ansi-3: #9a7313; --ansi-4: #2f63b8;
+  --ansi-5: #a64d94; --ansi-6: #23827a; --ansi-7: #6b6b6b; --ansi-8: #555555;
+  --magenta: #a64d94;
+  --accent: hsl(265, 40%, 52%);
+  --accent-sel: hsla(265, 45%, 60%, 0.22);
+  --code-chip-bg: hsl(20, 55%, 92%);
+  --scrim: hsla(0, 15%, 25%, 0.4);
+  --glass-tint: hsla(0, 0%, 100%, 0.58);
+  --glass-rim: hsla(0, 0%, 100%, 0.75);
+  --glass-edge: hsla(0, 0%, 40%, 0.14);
+  --glass-shade: hsl(0, 0%, 30%);
+  --glass-shadow: 0 10px 30px color-mix(in srgb, var(--glass-shade) 18%, transparent),
+    0 1px 2px color-mix(in srgb, var(--glass-shade) 14%, transparent);
+  --k-screen: var(--ctp-mantle);
+  --k-cell: hsl(0, 0%, 100%);
+  --k-on-tint: hsl(0, 0%, 100%);
+  --k-glass-on: color-mix(in srgb, var(--text) 9%, transparent);
+  color-scheme: light;
+}
+
+/* ---- the page around the phones ----
+   body.kit > main.page > header.page-head > (.eyebrow, h1, p.lede)
+   .stage: the phones side by side, wrapping; figure.shot: one phone + notes.
+   .shot.wide puts the notes beside the phone instead of under it. */
+html { color-scheme: dark; }
+body.kit {
+  margin: 0; background: hsl(0, 0%, 5%); color: var(--ctp-text);
+  font: 15px/1.55 var(--font-ui); -webkit-font-smoothing: antialiased;
+  font-feature-settings: "ss01";
+}
+.page { max-width: 1480px; margin: 0 auto; padding: 44px 36px 96px; }
+.page-head { max-width: 76ch; margin-bottom: 36px; }
+.page-head .eyebrow, .eyebrow {
+  font: 600 12px/1 var(--font-ui); letter-spacing: .08em; text-transform: uppercase; color: var(--accent);
+  margin: 0 0 10px; display: block;
+}
+.page-head .eyebrow a { color: inherit; text-decoration: none; }
+.page-head .eyebrow a:hover { text-decoration: underline; }
+.page-head h1 { font-size: 34px; line-height: 1.12; letter-spacing: -.02em; margin: 0 0 12px; font-weight: 700; }
+.lede { color: var(--ctp-subtext1); margin: 0 0 12px; font-size: 16px; }
+.page h2 { font-size: 21px; letter-spacing: -.01em; margin: 48px 0 8px; }
+:where(.page) a { color: var(--accent); }
+.page code { font: 13px var(--font-mono); background: hsl(0 0% 100% / .06); padding: 1px 5px; border-radius: 5px; }
+
+.stage { display: flex; flex-wrap: wrap; gap: 48px 44px; align-items: flex-start; }
+.shot { margin: 0; display: flex; flex-direction: column; gap: 20px; width: 390px; }
+.shot.wide { flex-direction: row; width: auto; align-items: flex-start; }
+.shot.wide .notes { width: 300px; padding-top: 8px; }
+.shot-title { font: 600 13px/1.3 var(--font-ui); color: var(--ctp-subtext0); letter-spacing: .02em; margin: 0 0 -6px 4px; }
+.shot-title b { color: var(--ctp-text); font-weight: 650; }
+
+/* ---- annotations ----
+   figcaption.notes > ol > li > (b, text, .cite). The numbers match .mark
+   pins on the screen: <span class="mark" data-n="1" style="top:…;left:…">.
+   .cite names the guideline the choice follows ("HIG · Tab bars"). */
+.notes { font-size: 13.5px; line-height: 1.5; color: var(--ctp-subtext1); }
+.notes ol { list-style: none; counter-reset: n; margin: 0; padding: 0; display: grid; gap: 12px; }
+.notes li { counter-increment: n; position: relative; padding-left: 32px; }
+.notes li::before {
+  content: counter(n); position: absolute; left: 0; top: 0; width: 22px; height: 22px; border-radius: 50%;
+  display: grid; place-items: center; font: 700 11.5px/1 var(--font-ui); color: var(--ctp-crust); background: var(--accent);
+}
+.notes li b { color: var(--ctp-text); font-weight: 650; }
+.notes .cite {
+  display: inline-block; margin-left: 4px; padding: 0 7px; border-radius: 6px; white-space: nowrap;
+  font: 500 11px/19px var(--font-mono); color: var(--ctp-subtext0); background: hsl(0 0% 100% / .06);
+  vertical-align: 1px;
+}
+.mark {
+  position: absolute; z-index: 60; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%;
+  display: grid; place-items: center; font: 700 11.5px/1 var(--font-ui); color: hsl(0 0% 8%);
+  background: #b297d8; box-shadow: 0 0 0 2.5px hsl(0 0% 5%), 0 2px 8px hsl(0 0% 0% / .5);
+  pointer-events: none;
+}
+.mark::before { content: attr(data-n); }
+.hide-marks .mark { display: none; }
+
+/* ---- the phone ----
+   .phone (390 × 844, the iPhone 16's points) > .screen (clips at the corner
+   radius) > layers. .status (59pt) and .home (34pt) are drawn last, on top.
+   Modifiers on .phone: .light (light appearance), .rt (Reduce
+   Transparency: glass goes solid), .safe (tint the safe areas, to show them),
+   .keyboard (reserve the keyboard: see .kbd). */
+.phone {
+  position: relative; flex: none; width: 390px; height: 844px; border-radius: 55px;
+  box-shadow: 0 0 0 11px hsl(0 0% 9%), 0 0 0 12.5px hsl(0 0% 22%), 0 40px 90px hsl(0 0% 0% / .55);
+  color: var(--k-label); font: 17px/1.3 var(--font-ui); letter-spacing: -.01em;
+  -webkit-font-smoothing: antialiased; background: var(--k-screen);
+}
+.screen { position: absolute; inset: 0; overflow: hidden; border-radius: inherit; background: var(--k-screen); isolation: isolate; }
+
+/* The status bar: time on the left ear, the island, signal / Wi-Fi / battery. */
+.status {
+  position: absolute; z-index: 50; top: 0; left: 0; right: 0; height: 59px; pointer-events: none;
+  display: grid; grid-template-columns: 1fr 126px 1fr; align-items: center; padding-top: 2px; color: var(--k-label);
+}
+.status .time { justify-self: center; font: 600 17px/1 var(--font-ui); letter-spacing: -.01em; padding-left: 6px; }
+.status .island { width: 126px; height: 37px; border-radius: 20px; background: #000; margin-top: -1px; }
+.status .sys { justify-self: center; display: flex; gap: 6px; align-items: center; padding-right: 6px; }
+.status .sys i { display: block; background: currentColor; -webkit-mask: var(--i) center / contain no-repeat; mask: var(--i) center / contain no-repeat; }
+.status .sb-signal { width: 18px; height: 12px; }
+.status .sb-wifi { width: 16px; height: 12px; }
+.status .sb-battery { width: 27px; height: 13px; }
+/* The home indicator, 34pt from the bottom edge, drawn in the label color. */
+.home { position: absolute; z-index: 50; left: 0; right: 0; bottom: 0; height: 34px; pointer-events: none; }
+.home::after {
+  content: ""; position: absolute; left: 50%; bottom: 8px; width: 139px; height: 5px; margin-left: -69.5px;
+  border-radius: 3px; background: var(--k-label);
+}
+/* .phone.safe: hatch the two safe areas, for the pages that explain them. */
+.phone.safe .status, .phone.safe .home {
+  background: repeating-linear-gradient(135deg, hsla(21, 63%, 68%, .16) 0 6px, transparent 6px 12px);
+  box-shadow: inset 0 -1px 0 hsla(21, 63%, 68%, .5);
+}
+.phone.safe .home { box-shadow: inset 0 1px 0 hsla(21, 63%, 68%, .5); }
+
+/* ---- surfaces ----
+   .glass: the floating controls layer (tab bar, accessory, toolbar buttons,
+   sheets, the key row). .solid: a content surface (a card, a terminal). */
+.glass {
+  background: var(--k-glass-shine), var(--k-glass-bg);
+  -webkit-backdrop-filter: var(--k-glass-filter); backdrop-filter: var(--k-glass-filter);
+  box-shadow: var(--k-glass-shadow);
+}
+.solid { background: var(--k-cell); }
+/* Reduce Transparency: the phone's (.rt) or the visitor's. */
+.phone.rt, .rt {
+  --k-glass-bg: var(--bg-alt);
+  --k-glass-filter: none;
+  --k-glass-shine: linear-gradient(transparent, transparent);
+  --k-glass-shadow: inset 0 0 0 1px var(--border), 0 4px 14px color-mix(in srgb, var(--glass-shade) 25%, transparent);
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root, .light {
+    --k-glass-bg: var(--bg-alt); --k-glass-filter: none;
+    --k-glass-shine: linear-gradient(transparent, transparent);
+    --k-glass-shadow: inset 0 0 0 1px var(--border), 0 4px 14px color-mix(in srgb, var(--glass-shade) 25%, transparent);
+  }
+}
+
+/* ---- the scrolling content ----
+   .scroll fills the screen under every bar (content runs under the glass,
+   which is what the glass is for). Its top padding clears the status bar and
+   the nav; the bottom clears the tab bar and accessory. Offset it with
+   style="--scrolled: 120px" to draw it mid-scroll (the content moves up). */
+.scroll {
+  position: absolute; inset: 0; overflow: hidden;
+  padding: 59px 0 170px;
+}
+.scroll > .inner { transform: translateY(calc(-1 * var(--scrolled, 0px))); }
+
+/* ---- navigation bar ----
+   .nav sits under the status bar: .nav-row is the 44pt toolbar row
+   (leading .btn-icon back, a centred .nav-title when inline, trailing
+   grouped buttons in .nav-group), then h1.large-title (34pt bold) in the
+   content flow — put the large title inside .scroll's .inner so it scrolls.
+   .nav.inline: the title collapsed into the row (after scrolling).
+   .scroll-edge: the soft fade under the bars, iOS 26's scroll edge effect. */
+.nav { position: absolute; z-index: 30; top: 59px; left: 0; right: 0; padding: 0 16px; }
+.nav-row { height: 52px; display: flex; align-items: center; gap: 10px; }
+.nav-row .spacer { flex: 1; }
+.nav-title {
+  position: absolute; left: 80px; right: 80px; top: 0; height: 52px;
+  display: grid; place-items: center; text-align: center;
+  font: 650 17px/1.15 var(--font-ui); letter-spacing: -.015em;
+}
+.nav-title small { display: block; font: 500 12px/1.2 var(--font-ui); color: var(--k-label-2); letter-spacing: 0; }
+.large-title {
+  margin: 0; padding: 4px 20px 10px; font: 750 34px/41px var(--font-ui); letter-spacing: -.025em;
+}
+.large-title + .subtitle { margin: -8px 20px 12px; color: var(--k-label-2); font-size: 15px; }
+.scroll-edge {
+  position: absolute; z-index: 25; left: 0; right: 0; top: 0; height: 128px; pointer-events: none;
+  background: linear-gradient(180deg, var(--k-screen) 0, color-mix(in srgb, var(--k-screen) 82%, transparent) 55%, transparent);
+  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+  -webkit-mask: linear-gradient(180deg, #000 55%, transparent); mask: linear-gradient(180deg, #000 55%, transparent);
+}
+.scroll-edge.bottom { top: auto; bottom: 0; height: 150px; transform: scaleY(-1); }
+/* Toolbar items that belong together share one glass capsule. */
+.nav-group { display: flex; border-radius: 22px; }
+.nav-group .btn-icon { box-shadow: none; background: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+
+/* ---- buttons ----
+   Every target is ≥ 44pt; the primary is 50pt (Material's 48dp, rounded up).
+   .btn (a capsule with a label) + .primary (the one main action, tint
+   filled) | .tinted (tint wash) | .glass (on the controls layer) | .plain.
+   .btn.block fills the width. .btn-icon is a 44pt circle (.glass for the
+   toolbar ones). An .i inside sizes itself. */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  min-height: 50px; padding: 0 22px; border: 0; border-radius: 25px; cursor: default;
+  font: 650 17px/1 var(--font-ui); letter-spacing: -.01em; color: var(--k-label);
+  background: var(--k-fill); text-decoration: none;
+}
+.btn.primary { background: var(--k-tint); color: var(--k-on-tint); }
+.btn.tinted { background: color-mix(in srgb, var(--k-tint) 18%, transparent); color: var(--k-tint); }
+.btn.plain { background: none; color: var(--k-tint); padding: 0 12px; }
+.btn.small { min-height: 44px; padding: 0 16px; font-size: 15px; border-radius: 22px; }
+.btn.block { display: flex; width: 100%; box-sizing: border-box; }
+.btn .i { font-size: 20px; }
+.btn-icon {
+  flex: none; width: 44px; height: 44px; border: 0; border-radius: 50%; padding: 0;
+  display: grid; place-items: center; color: var(--k-label); background: var(--k-fill); font-size: 20px;
+}
+.btn-icon.lg { width: 50px; height: 50px; font-size: 22px; }
+.btn-icon.tint { color: var(--k-tint); }
+
+/* ---- icons ----
+   <i class="i i-search"></i>: a mask over currentColor, 1em square. */
+.i {
+  display: inline-block; flex: none; width: 1em; height: 1em; vertical-align: -.15em;
+  background: currentColor; -webkit-mask: var(--i) center / contain no-repeat; mask: var(--i) center / contain no-repeat;
+}
+
+/* ---- tab bar ----
+   .tabbar > nav.tabs > a.tab[.on] (i.i + span) … and a.tab-search, the
+   separate Search circle at the trailing end. 62pt tall, 21pt in from the
+   sides, floating over the content. .tabbar.min is the minimized bar (after
+   scrolling down): the selected tab alone in a circle, the accessory inline
+   between it and Search (put .accessory inside .tabbar.min for that). */
+.tabbar {
+  position: absolute; z-index: 40; left: 21px; right: 21px; bottom: 25px; height: 62px;
+  display: flex; gap: 10px; align-items: stretch;
+}
+.tabs { flex: 1; display: flex; padding: 4px; border-radius: 31px; }
+.tab {
+  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  border-radius: 27px; color: var(--k-label); text-decoration: none; min-width: 0;
+  font: 600 10.5px/1.1 var(--font-ui); letter-spacing: 0;
+}
+.tab .i { font-size: 25px; }
+.tab.on { background: var(--k-glass-on); color: var(--k-tint); }
+.tab-search {
+  flex: none; width: 62px; border-radius: 50%; display: grid; place-items: center;
+  color: var(--k-label); font-size: 24px; text-decoration: none;
+}
+.tab-search.on { color: var(--k-tint); }
+.tabbar.min { height: 48px; bottom: 25px; }
+.tabbar.min .tabs { flex: none; width: 48px; padding: 0; border-radius: 50%; }
+.tabbar.min .tab { display: none; border-radius: 50%; }
+.tabbar.min .tab.on { display: flex; background: none; }
+.tabbar.min .tab span { display: none; }
+.tabbar.min .tab .i { font-size: 22px; }
+.tabbar.min .tab-search { width: 48px; font-size: 21px; }
+.tabbar.min .accessory { position: static; flex: 1; height: 48px; }
+
+/* ---- bottom accessory ----
+   .accessory.glass > .lead (.state glyph or icon) + .body (b title, span
+   sub) + trailing .btn-icon. Sits 8pt above the tab bar; the "now" item:
+   the last live session, one tap back into it. */
+.accessory {
+  position: absolute; z-index: 40; left: 21px; right: 21px; bottom: 95px; height: 52px;
+  border-radius: 26px; display: flex; align-items: center; gap: 10px; padding: 0 6px 0 16px;
+  box-sizing: border-box; color: var(--k-label); text-decoration: none;
+}
+.accessory .body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.accessory .body b { font: 650 15px/1.2 var(--font-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.accessory .body span { font: 500 12.5px/1.2 var(--font-ui); color: var(--k-label-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.accessory .btn-icon { width: 40px; height: 40px; background: none; font-size: 18px; }
+.tabbar.min .accessory { padding-left: 14px; border-radius: 24px; }
+.tabbar.min .accessory .body span { display: none; }
+
+/* ---- lists ----
+   .section > .section-head (h2 + .count, optional trailing a) + .list
+   (an inset grouped container, 26pt corners concentric with the screen)
+   > .row. A row: .lead (44pt column: icon, state glyph, avatar), .body
+   (.title, .meta, .line), .trail (time, chevron). Rows are ≥ 60pt with a
+   hairline between them that starts at the text, as iOS draws it.
+   .row.tall for three-line rows; .list.plain for a full-bleed list. */
+.section { margin: 0 16px 26px; }
+.section-head {
+  display: flex; align-items: baseline; gap: 8px; padding: 0 4px 8px;
+  font: 700 20px/1.2 var(--font-ui); letter-spacing: -.02em;
+}
+.section-head h2 { all: unset; font: inherit; }
+.section-head .count { font: 600 15px/1 var(--font-ui); color: var(--k-label-2); letter-spacing: 0; }
+.section-head .more { margin-left: auto; font: 500 15px/1 var(--font-ui); color: var(--k-tint); text-decoration: none; letter-spacing: 0; }
+.section-foot { padding: 8px 4px 0; font-size: 13px; color: var(--k-label-2); }
+.list { background: var(--k-cell); border-radius: 26px; overflow: hidden; }
+.list.plain { border-radius: 0; background: none; }
+.row {
+  position: relative; display: flex; align-items: center; gap: 12px; min-height: 60px;
+  padding: 10px 16px; box-sizing: border-box; color: inherit; text-decoration: none;
+}
+.row + .row::before {
+  content: ""; position: absolute; top: 0; right: 0; left: var(--sep-left, 60px); height: .5px; background: var(--k-sep);
+}
+.row.flush + .row::before, .list.flush .row + .row::before { --sep-left: 16px; }
+.row.pressed { background: var(--k-cell-press); }
+.row.tall { align-items: flex-start; padding-top: 13px; padding-bottom: 13px; }
+.row .lead { flex: none; width: 32px; display: grid; place-items: center; align-self: stretch; }
+.row.tall .lead { align-self: flex-start; height: 22px; }
+.row .body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.row .title { font: 650 17px/1.25 var(--font-ui); letter-spacing: -.015em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .title .dim { color: var(--k-label-2); font-weight: 500; }
+.row .meta { font: 500 13.5px/1.3 var(--font-ui); color: var(--k-label-2); display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; overflow: hidden; }
+.row .meta .i { font-size: 13px; vertical-align: 0; }
+.row .meta .sep { color: var(--k-label-3); }
+.row .line {
+  font: 400 13.5px/1.42 var(--font-mono); color: var(--ctp-subtext1); letter-spacing: 0;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.row .line.quote { padding: 6px 10px; margin-top: 3px; border-radius: 10px; background: var(--k-fill); color: var(--k-label); }
+.row .trail { flex: none; display: flex; align-items: center; gap: 6px; color: var(--k-label-3); font: 500 14px/1 var(--font-ui); align-self: flex-start; padding-top: 3px; }
+.row:not(.tall) .trail { align-self: center; padding-top: 0; }
+.row .trail .i { font-size: 14px; }
+.row .trail time { color: var(--k-label-2); }
+.branch { font: 500 12.5px/1 var(--font-mono); color: var(--k-label-2); letter-spacing: 0; }
+.chip {
+  display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 8px;
+  font: 600 12px/1.1 var(--font-ui); background: var(--k-fill); color: var(--k-label-2); white-space: nowrap;
+}
+/* An app tile: a 32pt rounded square with a glyph, for a server or a project. */
+.tile {
+  width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; flex: none;
+  font-size: 18px; color: var(--k-label); background: var(--k-fill-2);
+}
+
+/* ---- state ----
+   Shape + word + color, never color alone:
+     .state.waiting  a filled peach dot   "Waiting on you"
+     .state.working  a turning ring       "Working"   (still under Reduce Motion)
+     .state.done     a check              "Done"
+     .state.error    a triangle           "Disconnected"
+   <span class="state waiting"><i class="glyph"></i>Waiting on you</span>.
+   .glyph alone (with .waiting etc. on it or a parent) is the shape by itself,
+   for a row's lead when its section head already says the word; .glyph.lg
+   is 22pt. .state.pill gives it a tinted capsule. */
+.state { display: inline-flex; align-items: center; gap: 6px; font: 650 13px/1 var(--font-ui); letter-spacing: 0; white-space: nowrap; }
+.state.waiting, .waiting { --k-state: var(--k-waiting); }
+.state.working, .working { --k-state: var(--k-working); }
+.state.done, .done { --k-state: var(--k-done); }
+.state.error, .error { --k-state: var(--k-error); }
+.state { color: var(--k-state); }
+.state.pill { padding: 5px 10px 5px 8px; border-radius: 12px; background: color-mix(in srgb, var(--k-state) 16%, transparent); }
+.glyph { position: relative; display: inline-block; flex: none; width: 12px; height: 12px; color: var(--k-state); }
+.glyph.lg { width: 20px; height: 20px; }
+.state.waiting > .glyph::before, .glyph.waiting::before {
+  content: ""; position: absolute; inset: 1px; border-radius: 50%; background: currentColor;
+  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 22%, transparent);
+}
+.state.working > .glyph::before, .glyph.working::before {
+  content: ""; position: absolute; inset: 0; border-radius: 50%; box-sizing: border-box;
+  border: 2.25px solid color-mix(in srgb, currentColor 28%, transparent); border-top-color: currentColor; border-right-color: currentColor;
+  animation: k-spin 1.1s linear infinite;
+}
+.glyph.lg.working::before { border-width: 3px; }
+.state.done > .glyph::before, .glyph.done::before {
+  content: ""; position: absolute; inset: -1px; background: currentColor;
+  -webkit-mask: var(--i-check) center / contain no-repeat; mask: var(--i-check) center / contain no-repeat;
+}
+.state.error > .glyph::before, .glyph.error::before {
+  content: ""; position: absolute; inset: -1px; background: currentColor;
+  -webkit-mask: var(--i-tri) center / contain no-repeat; mask: var(--i-tri) center / contain no-repeat;
+}
+:root {
+  --i-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.5 12.5 5 5L19.5 6.5'/%3E%3C/svg%3E");
+  --i-tri: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M10.3 3.6a2 2 0 0 1 3.4 0l8.4 14.6a2 2 0 0 1-1.7 3H3.6a2 2 0 0 1-1.7-3z'/%3E%3Cpath d='M12 9v4.5' stroke='white' stroke-width='2.4' stroke-linecap='round'/%3E%3Ccircle cx='12' cy='17' r='1.3' fill='white'/%3E%3C/svg%3E");
+}
+@keyframes k-spin { to { transform: rotate(360deg); } }
+/* A count badge on a tab or a section: the number of sessions waiting. */
+.badge {
+  display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; box-sizing: border-box;
+  border-radius: 9px; font: 700 11.5px/1 var(--font-ui); color: var(--ctp-crust); background: var(--k-waiting);
+}
+.tab { position: relative; }
+.tab .badge { position: absolute; top: 4px; left: calc(50% + 6px); }
+
+/* ---- segmented control ----
+   .seg > button[aria-pressed=true] …: 36pt track, the selected segment a
+   raised thumb. A .seg is a content control (solid), not glass. */
+.seg { display: flex; padding: 3px; border-radius: 20px; background: var(--k-fill); height: 40px; box-sizing: border-box; }
+.seg button {
+  flex: 1; border: 0; border-radius: 17px; background: none; color: var(--k-label);
+  font: 600 14.5px/1 var(--font-ui); letter-spacing: -.01em; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+}
+.seg button[aria-pressed="true"] {
+  background: var(--ctp-surface1); box-shadow: 0 1px 3px hsl(0 0% 0% / .25);
+}
+.light .seg button[aria-pressed="true"] { background: #fff; box-shadow: 0 1px 4px hsl(0 0% 0% / .12); }
+.seg .badge { height: 16px; min-width: 16px; font-size: 10.5px; }
+
+/* ---- sheets ----
+   .dim (the scrim over the page) + .sheet.glass[.medium|.large] > .grabber,
+   .sheet-head (.btn-icon close, h2, trailing action), content.
+   .medium is the half detent, .large stops just under the status bar.
+   Its corners are concentric with the screen's (55 − 8 inset ≈ 38pt
+   at the top; the bottom ones follow the screen). */
+.dim { position: absolute; inset: 0; z-index: 70; background: var(--scrim); }
+.sheet {
+  position: absolute; z-index: 71; left: 8px; right: 8px; bottom: 8px; border-radius: 38px 38px 47px 47px;
+  padding: 0 0 34px; display: flex; flex-direction: column; color: var(--k-label);
+}
+.sheet.medium { height: 460px; }
+.sheet.large { top: 59px; left: 0; right: 0; bottom: 0; border-radius: 38px 38px 55px 55px; }
+.sheet.solid-bg { background: var(--k-screen); box-shadow: 0 -1px 0 var(--k-sep); -webkit-backdrop-filter: none; backdrop-filter: none; }
+.grabber { width: 36px; height: 5px; border-radius: 3px; background: var(--k-label-3); opacity: .7; margin: 6px auto 0; flex: none; }
+.sheet-head { display: flex; align-items: center; gap: 10px; padding: 8px 14px 6px; min-height: 52px; }
+.sheet-head h2 { flex: 1; margin: 0; text-align: center; font: 650 17px/1.2 var(--font-ui); letter-spacing: -.015em; }
+.sheet-body { padding: 8px 20px; overflow: hidden; flex: 1; }
+
+/* ---- fields ----
+   .field: a 44pt+ text field (search, compose). .field .i is the leading glyph. */
+.field {
+  display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 14px; border-radius: 22px;
+  background: var(--k-fill); color: var(--k-label-3); font: 400 17px/1 var(--font-ui); box-sizing: border-box;
+}
+.field .val { color: var(--k-label); }
+.field .i { font-size: 18px; }
+
+/* ---- terminal ----
+   .term: a solid terminal surface in the mono face. .term .p prompt, .d dim,
+   .ok/.warn/.err/.acc colors, .cursor the block cursor. */
+.term { font: 13px/1.45 var(--font-mono); color: var(--ctp-text); background: var(--bg); letter-spacing: 0; white-space: pre-wrap; }
+.term .p { color: var(--ansi-2); } .term .d { color: var(--ctp-overlay2); } .term .ok { color: var(--ansi-2); }
+.term .warn { color: var(--ctp-peach); } .term .err { color: var(--ansi-1); } .term .acc { color: var(--accent); } .term .b { color: var(--ansi-4); }
+.term .cursor { display: inline-block; width: .6em; height: 1.2em; vertical-align: -.25em; background: var(--ctp-text); }
+
+/* ---- small type helpers ---- */
+.mono { font-family: var(--font-mono); letter-spacing: 0; }
+.muted { color: var(--k-label-2); }
+.tint { color: var(--k-tint); }
+.center { text-align: center; }
+
+/* ---- Reduce Motion ----
+   Nothing turns, fades or slides: the working ring stands still (its shape
+   still differs from the waiting dot) and transitions are cut. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}
+.phone.rm *, .phone.rm *::before, .phone.rm *::after { animation: none !important; transition: none !important; }
+
+/* ---- icons ----
+   24 × 24 strokes as data-URI masks (encode < > # as %3C %3E %23). To add
+   one: .i-name { --i: url("data:image/svg+xml,…"); } in the same style
+   (stroke 2, round caps). .sb-* are the status bar's. */
+.i-now { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 13.5 6.6 5.6A2 2 0 0 1 8.5 4.2h7a2 2 0 0 1 1.9 1.4L20 13.5V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z'/%3E%3Cpath d='M4 13.5h4.5l1.2 2.5h4.6l1.2-2.5H20'/%3E%3C/svg%3E"); }
+.i-projects { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2.2h7.5A2.5 2.5 0 0 1 21 9.7v7.8a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z'/%3E%3C/svg%3E"); }
+.i-settings { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M19.52 9.92L21.92 10.71L21.92 13.29L19.52 14.08L18.79 15.84L19.93 18.10L18.10 19.93L15.84 18.79L14.08 19.52L13.29 21.92L10.71 21.92L9.92 19.52L8.16 18.79L5.90 19.93L4.07 18.10L5.21 15.84L4.48 14.08L2.08 13.29L2.08 10.71L4.48 9.92L5.21 8.16L4.07 5.90L5.90 4.07L8.16 5.21L9.92 4.48L10.71 2.08L13.29 2.08L14.08 4.48L15.84 5.21L18.10 4.07L19.93 5.90L18.79 8.16Z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E"); }
+.i-search { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cg stroke-width='2.4'%3E%3Ccircle cx='10.5' cy='10.5' r='6.5'/%3E%3Cpath d='m20 20-4.8-4.8'/%3E%3C/g%3E%3C/svg%3E"); }
+.i-chevron-right { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cg stroke-width='2.6'%3E%3Cpath d='m9 5 7 7-7 7'/%3E%3C/g%3E%3C/svg%3E"); }
+.i-chevron-left { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cg stroke-width='2.6'%3E%3Cpath d='m15 5-7 7 7 7'/%3E%3C/g%3E%3C/svg%3E"); }
+.i-chevron-down { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cg stroke-width='2.6'%3E%3Cpath d='m5 9 7 7 7-7'/%3E%3C/g%3E%3C/svg%3E"); }
+.i-ellipsis { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='5' cy='12' r='1.9' fill='black' stroke='none'/%3E%3Ccircle cx='12' cy='12' r='1.9' fill='black' stroke='none'/%3E%3Ccircle cx='19' cy='12' r='1.9' fill='black' stroke='none'/%3E%3C/svg%3E"); }
+.i-plus { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cg stroke-width='2.4'%3E%3Cpath d='M12 5v14M5 12h14'/%3E%3C/g%3E%3C/svg%3E"); }
+.i-xmark { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cg stroke-width='2.4'%3E%3Cpath d='M6 6l12 12M18 6 6 18'/%3E%3C/g%3E%3C/svg%3E"); }
+.i-check { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cg stroke-width='2.6'%3E%3Cpath d='m5 12.5 4.5 4.5L19 7'/%3E%3C/g%3E%3C/svg%3E"); }
+.i-terminal { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2.5' y='4' width='19' height='16' rx='3.5'/%3E%3Cpath d='m7 9.5 3 2.5-3 2.5M12.5 15H17'/%3E%3C/svg%3E"); }
+.i-server { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='3.5' width='18' height='7.5' rx='2.5'/%3E%3Crect x='3' y='13' width='18' height='7.5' rx='2.5'/%3E%3Cpath d='M7 7.25h.01M7 16.75h.01'/%3E%3C/svg%3E"); }
+.i-branch { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='6' cy='18' r='2.5'/%3E%3Ccircle cx='6' cy='6' r='2.5'/%3E%3Ccircle cx='18' cy='7' r='2.5'/%3E%3Cpath d='M6 8.5v7M18 9.5a7 7 0 0 1-7 7H8.5'/%3E%3C/svg%3E"); }
+.i-sparkle { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3.5 13.9 9 19.5 11 13.9 13 12 18.5 10.1 13 4.5 11 10.1 9z' fill='black'/%3E%3Cpath d='M19 3v3.5M17.25 4.75h3.5' /%3E%3C/svg%3E"); }
+.i-filter { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 7h16M7 12h10M10 17h4'/%3E%3C/svg%3E"); }
+.i-arrow-up { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cg stroke-width='2.4'%3E%3Cpath d='M12 19V5M6 11l6-6 6 6'/%3E%3C/g%3E%3C/svg%3E"); }
+.i-doc { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z'/%3E%3Cpath d='M14 3v5h5'/%3E%3C/svg%3E"); }
+.i-diff { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 4v8M8 8h8M8 18h8'/%3E%3C/svg%3E"); }
+.i-play { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 5.5v13l10.5-6.5z' fill='black'/%3E%3C/svg%3E"); }
+.i-keyboard { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2.5' y='6' width='19' height='12' rx='2.5'/%3E%3Cpath d='M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M8 14h8'/%3E%3C/svg%3E"); }
+.i-mic { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='9' y='3' width='6' height='11' rx='3'/%3E%3Cpath d='M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21'/%3E%3C/svg%3E"); }
+.i-refresh { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 11a8 8 0 0 0-14.3-4.3L4 9M4 4.5V9h4.5M4 13a8 8 0 0 0 14.3 4.3L20 15M20 19.5V15h-4.5'/%3E%3C/svg%3E"); }
+.i-globe { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18'/%3E%3C/svg%3E"); }
+.i-lock { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='5' y='10.5' width='14' height='10' rx='2.5'/%3E%3Cpath d='M8 10.5V7.5a4 4 0 0 1 8 0v3'/%3E%3C/svg%3E"); }
+.i-bolt { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M13 2.5 4.5 13.5H11L10 21.5 19.5 10H13z' fill='black'/%3E%3C/svg%3E"); }
+.sb-signal { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 12'%3E%3Crect x='0' y='7.5' width='3' height='4.5' rx='1'/%3E%3Crect x='5' y='5' width='3' height='7' rx='1'/%3E%3Crect x='10' y='2.5' width='3' height='9.5' rx='1'/%3E%3Crect x='15' y='0' width='3' height='12' rx='1'/%3E%3C/svg%3E"); }
+.sb-wifi { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 12' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M1 4.3a10 10 0 0 1 14 0'/%3E%3Cpath d='M3.6 7a6.3 6.3 0 0 1 8.8 0'/%3E%3Ccircle cx='8' cy='10' r='1.4' fill='black' stroke='none'/%3E%3C/svg%3E"); }
+.sb-battery { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 27 13'%3E%3Crect x='.5' y='.5' width='23' height='12' rx='3.8' fill='none' stroke='black' stroke-opacity='.4'/%3E%3Crect x='2' y='2' width='17' height='9' rx='2.5'/%3E%3Cpath d='M25 4.5v4a2 2 0 0 0 0-4z' fill-opacity='.45'/%3E%3C/svg%3E"); }
