@@ -772,3 +772,85 @@ body.kit {
 .i-text-cursor { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 4h1.5A1.5 1.5 0 0 1 12 5.5v13a1.5 1.5 0 0 1-1.5 1.5H9M15 4h-1.5A1.5 1.5 0 0 0 12 5.5v13a1.5 1.5 0 0 0 1.5 1.5H15M9.5 12h5'/%3E%3C/svg%3E"); }
 .i-xmark-circle { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='m9 9 6 6M15 9l-6 6'/%3E%3C/svg%3E"); }
 .i-record { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Ccircle cx='12' cy='12' r='4.5' fill='black' stroke='none'/%3E%3C/svg%3E"); }
+
+/* ---- the D-pad (session.html) ----
+   A gamepad pad for reading mode: four arrow wedges and a center Enter, on
+   one circle of glass that floats over the terminal with the keyboard down.
+   .dpad.glass[.idle|.lift] > .dp-w.up|.right|.down|.left (> .i.i-chevron-right,
+   turned to point out of its wedge) + .dp-ok (> .i.i-return). .on on a wedge
+   or .dp-ok draws it pressed. Size it with --dp (132 / 144 / 156pt); the
+   center is --dp-ok (≥ 56pt). Position it with left/right/bottom.
+   Its glass is thinner than the bars' so the terminal shows through; under
+   Reduce Transparency (.rt or the media query) it goes solid like the rest.
+   .dpad-slot: a dashed snap target while dragging. .dpad-handle.glass: the
+   grabber over the pad (44 × 16 drawn, 44pt hit; set left to the pad's
+   center) that drags it, and stashes it on the edge. .dpad-puck.glass[.left]: the tucked-away pad, a half
+   capsule on the screen's edge. .touch: a finger on the glass, for mockups. */
+.dpad {
+  --dp: 144px; --dp-ok: 58px;
+  --k-glass-bg: color-mix(in srgb, var(--glass-tint) 62%, transparent);
+  --k-glass-filter: blur(1.5px) saturate(140%);
+  position: absolute; z-index: 40; width: var(--dp); height: var(--dp); border-radius: 50%; overflow: hidden;
+  color: var(--k-label); transition: opacity .3s ease;
+}
+.phone.rt .dpad, .rt .dpad {
+  --k-glass-bg: var(--bg-alt); --k-glass-filter: none;
+  --k-glass-shine: linear-gradient(transparent, transparent);
+  --k-glass-shadow: inset 0 0 0 1px var(--border), 0 4px 14px color-mix(in srgb, var(--glass-shade) 25%, transparent);
+}
+@media (prefers-reduced-transparency: reduce) {
+  .dpad { --k-glass-bg: var(--bg-alt); --k-glass-filter: none; --k-glass-shine: linear-gradient(transparent, transparent);
+    --k-glass-shadow: inset 0 0 0 1px var(--border), 0 4px 14px color-mix(in srgb, var(--glass-shade) 25%, transparent); }
+}
+.dpad.idle { opacity: .35; }
+.dpad.lift { transform: scale(1.06); box-shadow: var(--k-glass-shadow), 0 22px 48px hsl(0 0% 0% / .45); }
+/* The wedges: a square with one corner on the pad's center, turned so its
+   diagonal points up, right, down or left; the circle clips it to a quarter
+   ring. Hairlines on the diagonals part them. */
+.dp-w { position: absolute; left: 50%; top: 50%; width: 50%; height: 50%; transform-origin: 0 0; }
+.dp-w.right { transform: rotate(-45deg); }
+.dp-w.down { transform: rotate(45deg); }
+.dp-w.left { transform: rotate(135deg); }
+.dp-w.up { transform: rotate(-135deg); }
+.dp-w .i {
+  position: absolute; font-size: 21px; transform: rotate(45deg);
+  --d: calc((var(--dp) / 4 + var(--dp-ok) / 4) * .7071 - .5em);
+  left: var(--d); top: var(--d);
+}
+.dp-w.on { background: color-mix(in srgb, var(--k-tint) 30%, transparent); color: var(--k-tint); }
+.dp-w.on .i { transform: rotate(45deg) scale(1.12); }
+.dpad::before, .dpad::after {
+  content: ""; position: absolute; z-index: 2; left: 0; right: 0; top: 50%; height: .5px; background: var(--k-sep);
+  transform: rotate(45deg);
+}
+.dpad::after { transform: rotate(-45deg); }
+.dp-ok {
+  position: absolute; z-index: 3; left: 50%; top: 50%; width: var(--dp-ok); height: var(--dp-ok);
+  margin: calc(var(--dp-ok) / -2) 0 0 calc(var(--dp-ok) / -2); border-radius: 50%;
+  display: grid; place-items: center; font-size: 24px; color: var(--k-tint);
+  background: color-mix(in srgb, var(--k-tint) 20%, color-mix(in srgb, var(--bg) 55%, transparent));
+  box-shadow: inset 0 0 0 .75px color-mix(in srgb, var(--k-tint) 50%, transparent);
+}
+.dp-ok.on { background: var(--k-tint); color: var(--k-on-tint); }
+.dpad-slot {
+  position: absolute; z-index: 39; width: var(--dp, 144px); height: var(--dp, 144px); border-radius: 50%; box-sizing: border-box;
+  border: 1.5px dashed color-mix(in srgb, var(--k-label) 38%, transparent);
+  background: color-mix(in srgb, var(--k-label) 5%, transparent);
+}
+.dpad-handle {
+  position: absolute; z-index: 41; width: 44px; height: 16px; margin-left: -22px; border-radius: 8px;
+  display: grid; place-items: center;
+}
+.dpad-handle::before { content: ""; width: 22px; height: 4px; border-radius: 2px; background: var(--k-label-2); }
+.dpad-puck {
+  position: absolute; z-index: 40; right: 0; width: 26px; height: 64px; border-radius: 32px 0 0 32px;
+  display: grid; place-items: center; padding-left: 4px; box-sizing: border-box; font-size: 17px; color: var(--k-label-2);
+}
+.dpad-puck.left { right: auto; left: 0; border-radius: 0 32px 32px 0; padding: 0 4px 0 0; }
+.touch {
+  position: absolute; z-index: 55; width: 42px; height: 42px; margin: -21px 0 0 -21px; border-radius: 50%; pointer-events: none;
+  background: radial-gradient(circle, hsl(0 0% 100% / .34), hsl(0 0% 100% / .14) 70%);
+  box-shadow: 0 0 0 1.5px hsl(0 0% 100% / .5), 0 0 0 9px hsl(0 0% 100% / .08);
+}
+.light .touch { background: radial-gradient(circle, hsl(0 0% 0% / .2), hsl(0 0% 0% / .08) 70%); box-shadow: 0 0 0 1.5px hsl(0 0% 0% / .3), 0 0 0 9px hsl(0 0% 0% / .05); }
+.i-dpad { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9.5 3h5v6.5H21v5h-6.5V21h-5v-6.5H3v-5h6.5z'/%3E%3Ccircle cx='12' cy='12' r='1.2' fill='black' stroke='none'/%3E%3C/svg%3E"); }

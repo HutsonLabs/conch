@@ -12,6 +12,8 @@
   kit.css (.kbd, .keyrow, .compose and .menu are the kit's typing and menu
   parts). The terminal's text is filled in from the <template>s at the end,
   so A and C share one transcript.
+  Then the D-pad for reading mode (keyboard down): F reading with it, G a
+  press, built on kit.css's .dpad; data-sel on a .tty moves Claude's ❯.
 -->
 <link rel="stylesheet" href="kit.css">
 <style>
@@ -107,6 +109,17 @@
   .ke-row.lift { background: var(--k-cell); box-shadow: 0 8px 24px hsl(0 0% 0% / .18); border-radius: 14px; transform: scale(1.02); z-index: 2; }
   .ke-row.tint { color: var(--k-tint); }
   .ke-row.tint .kd { color: var(--k-tint); }
+  /* ---- the D-pad (F–M) ----
+     Reading mode with the keyboard down: kit.css's .dpad over the terminal.
+     .rep draws the auto-repeat's timing in G's notes. */
+  .rep { margin: 8px 0 2px; position: relative; height: 46px; font: 500 10.5px/1 var(--font-mono); color: var(--ctp-subtext0); }
+  .rep .track { position: absolute; left: 0; right: 0; top: 14px; height: 2px; border-radius: 1px; background: hsl(0 0% 100% / .1); }
+  .rep .hold { position: absolute; left: 0; width: 34%; top: 10px; height: 10px; border-radius: 5px;
+    background: repeating-linear-gradient(135deg, hsl(0 0% 100% / .12) 0 4px, transparent 4px 8px); }
+  .rep i { position: absolute; top: 7px; width: 3px; height: 16px; margin-left: -1.5px; border-radius: 2px; background: var(--accent); }
+  .rep i.first { height: 20px; top: 5px; background: var(--ctp-text); }
+  .rep span { position: absolute; top: 31px; white-space: nowrap; }
+  .bytes { font: 500 12px/1 var(--font-mono); color: var(--ctp-text); background: hsl(0 0% 100% / .07); padding: 2px 6px; border-radius: 5px; white-space: nowrap; }
 </style>
 </head>
 <body class="kit">
@@ -386,6 +399,95 @@
       </figcaption>
     </figure>
   </div>
+
+  <h2>Reading with the D-pad</h2>
+  <p class="lede" style="max-width: 76ch">With the keyboard down, the arrows and return live on the key row, which isn't there. So reading mode gets a gamepad's D-pad: four arrows and Enter on one see-through circle under your thumb. Claude asks "1. Yes / 2. … / 3. No", you press ↓ ↓ and the middle, and the keyboard never covers the question.</p>
+  <div class="stage" style="margin-top: 18px">
+    <!-- (F) reading with the D-pad -->
+    <figure class="shot">
+      <p class="shot-title"><b>F</b> · Reading with the D-pad: one ↓, Claude's choice is on 2</p>
+      <div class="phone">
+        <div class="screen term-bg">
+          <div class="tty term" data-tty="claude-ask" data-sel="2" style="padding-bottom: 40px"></div>
+          <div class="s-edge short"></div>
+          <div class="s-mini glass" role="button" aria-label="claude in term.hut, waiting on you. Double-tap for the toolbar">
+            <i class="glyph waiting"></i>claude <span class="lo">· term.hut</span>
+          </div>
+          <div class="dpad glass" role="group" aria-label="Arrow keys" style="right: 16px; bottom: 34px">
+            <span class="dp-w up" role="button" aria-label="Up arrow"><i class="i i-chevron-right"></i></span>
+            <span class="dp-w left" role="button" aria-label="Left arrow"><i class="i i-chevron-right"></i></span>
+            <span class="dp-w right" role="button" aria-label="Right arrow"><i class="i i-chevron-right"></i></span>
+            <span class="dp-w down" role="button" aria-label="Down arrow"><i class="i i-chevron-right"></i></span>
+            <span class="dp-ok" role="button" aria-label="Enter"><i class="i i-return"></i></span>
+          </div>
+          <span class="dpad-handle glass" role="button" aria-label="Move D-pad" aria-roledescription="grabber" style="left: 302px; top: 644px"></span>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:660px;left:226px"></span>
+        <span class="mark" data-n="2" style="top:762px;left:330px"></span>
+        <span class="mark" data-n="3" style="top:690px;left:262px"></span>
+        <span class="mark" data-n="4" style="top:737px;left:4px"></span>
+        <span class="mark" data-n="5" style="top:772px;left:386px"></span>
+        <span class="mark" data-n="6" style="top:74px;left:272px"></span>
+        <span class="mark" data-n="7" style="top:420px;left:376px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>A pad, under the thumb.</b> A 144pt circle at the bottom right, where a right thumb rests when you hold the phone in one hand: four arrows round a center, the way a controller's D-pad or the Apple TV remote's clickpad works, so you can press it without looking. <span class="cite">M3 · thumb zone · HIG · Layout</span></li>
+          <li><b>Enter in the middle,</b> 58pt across with the return glyph, and tinted, because it's the one primary action here. It sends a carriage return, the same as Return on the keyboard. <span class="cite">HIG · Buttons · M3 · one primary action</span></li>
+          <li><b>Arrows you can't miss.</b> Each wedge is a quarter ring, 43pt deep and about 80pt along its arc. Its hit area runs 8pt past the rim (51pt), over HIG's 44pt and Material's 48dp. A touch on a hairline goes to the nearer wedge, so the pad has no dead spots. Chevrons point the way. <span class="cite">HIG · 44pt targets · M3 · 48dp</span></li>
+          <li><b>The TUI's own selection moves.</b> One ↓, and Claude's ❯ went from "1. Yes" to 2. The pad only sends keys: you still answer in the agent's prompt, and there's still no approve button. <span class="cite">docs/mobile.md · non-goals</span></li>
+          <li><b>See-through.</b> The pad is the thinnest glass in the app (a lighter tint and a 1.5pt blur), so the rows under it stay readable. It covers the right third of the bottom eight rows, and you can move it or tuck it away (H, J). Under Reduce Transparency it's solid, like every bar (K). <span class="cite">HIG · Materials · Reduce Transparency</span></li>
+          <li><b>Chrome minimized.</b> The bars fold into the 30pt capsule, as they do while typing (B), so the terminal shows 38 rows instead of A's 33. Tap the capsule for back, ⋯, the session bar and the D-pad toggle (L). <span class="cite">HIG · Tab bars · minimize on scroll</span></li>
+          <li><b>Why a pad and not swipes.</b> Gestures on the terminal are taken: a drag scrolls the scrollback, a long press starts a selection, and the left edge goes back. Swipe-to-arrow would steal all three and fire while you scroll to read. A pad is a place you can see, it repeats when held, and VoiceOver can find it. <span class="cite">HIG · Gestures · don't redefine standard ones</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (G) pressing -->
+    <figure class="shot">
+      <p class="shot-title"><b>G</b> · Pressing ↓: the choice moves to 3</p>
+      <div class="phone">
+        <div class="screen term-bg">
+          <div class="tty term" data-tty="claude-ask" data-sel="3" style="padding-bottom: 40px"></div>
+          <div class="s-edge short"></div>
+          <div class="s-mini glass" role="button" aria-label="claude in term.hut, waiting on you. Double-tap for the toolbar">
+            <i class="glyph waiting"></i>claude <span class="lo">· term.hut</span>
+          </div>
+          <div class="dpad glass" role="group" aria-label="Arrow keys" style="right: 16px; bottom: 34px">
+            <span class="dp-w up" role="button" aria-label="Up arrow"><i class="i i-chevron-right"></i></span>
+            <span class="dp-w left" role="button" aria-label="Left arrow"><i class="i i-chevron-right"></i></span>
+            <span class="dp-w right" role="button" aria-label="Right arrow"><i class="i i-chevron-right"></i></span>
+            <span class="dp-w down on" role="button" aria-label="Down arrow"><i class="i i-chevron-right"></i></span>
+            <span class="dp-ok" role="button" aria-label="Enter"><i class="i i-return"></i></span>
+          </div>
+          <span class="dpad-handle glass" role="button" aria-label="Move D-pad" aria-roledescription="grabber" style="left: 302px; top: 644px"></span>
+          <span class="touch" style="top: 790px; left: 302px"></span>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:800px;left:248px"></span>
+        <span class="mark" data-n="2" style="top:800px;left:356px"></span>
+        <span class="mark" data-n="3" style="top:716px;left:330px"></span>
+        <span class="mark" data-n="4" style="top:775px;left:4px"></span>
+        <span class="mark" data-n="5" style="top:700px;left:224px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>Pressed, and felt.</b> The ↓ wedge fills with the tint and its chevron grows, so the press shows in shape and brightness, not only in hue. The key goes out on touch-down, as a hardware key does, with a light impact (<code>UIImpactFeedbackGenerator</code>, <code>.light</code>) for each press. Repeats tick with the softer selection feedback, so a long hold doesn't buzz. With iOS's System Haptics off, there are none. <span class="cite">HIG · Playing haptics</span></li>
+          <li><b>Hold to repeat,</b> like a key: after 400ms it repeats at 12 a second (every 83ms) until you lift. Paging through less or a long picker is a hold, not forty taps. Slide onto another wedge and the direction changes without lifting. Slide off the pad and it stops.
+            <div class="rep" aria-hidden="true"><div class="track"></div><div class="hold"></div>
+              <i class="first" style="left:0"></i><i style="left:34%"></i><i style="left:41%"></i><i style="left:48%"></i><i style="left:55%"></i><i style="left:62%"></i><i style="left:69%"></i><i style="left:76%"></i><i style="left:83%"></i><i style="left:90%"></i><i style="left:97%"></i>
+              <span style="left:0">press: ESC [ B</span><span style="left:34%">400 ms</span><span style="left:62%">then 12/s</span><span style="right:0">lift</span></div>
+            <span class="cite">HIG · Keyboards · key repeat</span></li>
+          <li><b>The key row's bytes, by the same path.</b> The pad calls <code>keyBytes</code> in keyRow.js, so ↓ is <span class="bytes">ESC [ B</span>, or <span class="bytes">ESC O B</span> when the program has asked for application cursor keys (DECCKM: vim, less, many TUIs). ↑ → ← end in A, C and D. Enter is <span class="bytes">CR</span> (0x0D). Sticky ctrl and alt don't apply: they let go when the keyboard hides (D). <span class="cite">keyRow.js · keyBytes</span></li>
+          <li><b>↓ ↓, then the middle.</b> Two presses put ❯ on "3. No", and Enter answers it. Claude then asks what to do instead (B). The keyboard doesn't open by itself: you tap the terminal when you want to type, as before. <span class="cite">mobileTyping.js · guardFocus</span></li>
+          <li><b>VoiceOver.</b> The pad is one group, "Arrow keys", of five buttons read in reading order: "Up arrow", "Left arrow", "Enter", "Right arrow", "Down arrow", each with the hint "Sends to claude". A double-tap sends once, and a double-tap and hold repeats. Full Keyboard Access and Switch Control reach each one, and Enter is announced as the default. <span class="cite">HIG · VoiceOver · accessibilityLabel</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+  </div>
 </main>
 
 <!-- The transcripts. Claude Code at 46 columns (the phone's claim on the
@@ -423,10 +525,10 @@
 <div class="tl"><span class="d"> 93</span>    Ok(Attached { pane, size })</div>
 <div class="tl"><span class="dim2">╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌</span></div>
 <div class="tl"> Do you want to make this edit to attach.rs?</div>
-<div class="tl"> <span class="sel">❯ 1. Yes</span></div>
-<div class="tl">   2. Yes, allow all edits during this session</div>
+<div class="tl" data-opt> <span class="sel">❯ 1. Yes</span></div>
+<div class="tl" data-opt>   2. Yes, allow all edits during this session</div>
 <div class="tl">      <span class="d">(shift+tab)</span></div>
-<div class="tl">   3. No, and tell Claude what to do</div>
+<div class="tl" data-opt>   3. No, and tell Claude what to do</div>
 <div class="tl">      differently <span class="d">(esc)</span></div>
 </template>
 
@@ -464,6 +566,14 @@
   // Fill each terminal from its transcript.
   for (const t of document.querySelectorAll("[data-tty]")) {
     t.innerHTML = document.getElementById(t.dataset.tty).innerHTML;
+    // data-sel: the D-pad screens move the TUI's ❯ to another choice.
+    if (t.dataset.sel) {
+      const opts = t.querySelectorAll("[data-opt]");
+      opts.forEach((l, i) => {
+        const label = l.textContent.replace(/^[\s❯]+/, "");
+        l.innerHTML = i + 1 === +t.dataset.sel ? ` <span class="sel">❯ ${label}</span>` : `   ${label}`;
+      });
+    }
   }
 </script>
 </body>
