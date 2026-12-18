@@ -3,65 +3,213 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>term.hut — iPhone redesign</title>
+<title>term.hut for iPhone — redesign</title>
+<!--
+  The overview of the iPhone redesign: the problem with today's IA, the
+  attention-first IA that replaces it, the guidance it applies, and a map of
+  the mockup pages (each one HEADed: built pages link, the rest say "coming").
+  Every page here shares kit.css.
+-->
 <link rel="stylesheet" href="kit.css">
+<style>
+  .hero { display: grid; grid-template-columns: minmax(0, 1fr) 390px; gap: 64px; align-items: start; }
+  .hero .phone { margin-top: 8px; }
+  .prose { max-width: 66ch; }
+  .prose p { color: var(--ctp-subtext1); margin: 0 0 14px; }
+  .prose p b { color: var(--ctp-text); }
+  .compare { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 22px 0 8px; }
+  .ia { border-radius: 18px; padding: 18px 18px 16px; background: hsl(0 0% 9%); box-shadow: inset 0 0 0 1px hsl(0 0% 100% / .06); }
+  .ia h3 { margin: 0 0 4px; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+  .ia .tag { font: 600 11px/1 var(--font-ui); letter-spacing: .06em; text-transform: uppercase; padding: 4px 7px; border-radius: 6px; }
+  .ia.old .tag { color: var(--ctp-subtext0); background: hsl(0 0% 100% / .07); }
+  .ia.new .tag { color: var(--ctp-crust); background: var(--accent); }
+  .ia .q { color: var(--ctp-subtext0); font-size: 13px; margin: 0 0 12px; }
+  .tree { margin: 0; padding: 0; list-style: none; font: 13px/1.75 var(--font-mono); color: var(--ctp-subtext1); }
+  .tree li::before { content: "└ "; color: var(--ctp-overlay0); }
+  .tree li.l0::before { content: ""; }
+  .tree li.l1 { padding-left: 1.2em; } .tree li.l2 { padding-left: 2.4em; } .tree li.l3 { padding-left: 3.6em; }
+  .tree b { color: var(--ctp-text); font-weight: 600; }
+  .tree .w { color: var(--ctp-peach); }
+  .ia .cost { margin: 12px 0 0; font-size: 13px; color: var(--ctp-subtext1); }
+  .ia.old .cost b { color: var(--ctp-red); } .ia.new .cost b { color: var(--ctp-green); }
+
+  .rules { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; margin: 18px 0 0; padding: 0; list-style: none; }
+  .rules li { padding: 14px 16px; border-radius: 16px; background: hsl(0 0% 9%); box-shadow: inset 0 0 0 1px hsl(0 0% 100% / .06); color: var(--ctp-subtext1); font-size: 14px; }
+  .rules li b { display: block; color: var(--ctp-text); margin-bottom: 3px; font-size: 15px; }
+  .rules .src { display: inline-block; margin-top: 8px; font: 500 11px/1 var(--font-mono); color: var(--ctp-subtext0); padding: 4px 7px; border-radius: 6px; background: hsl(0 0% 100% / .06); }
+
+  .map { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; margin: 18px 0 0; }
+  .map a {
+    display: flex; flex-direction: column; gap: 6px; padding: 16px 16px 14px; border-radius: 18px; min-height: 120px; box-sizing: border-box;
+    background: hsl(0 0% 9%); box-shadow: inset 0 0 0 1px hsl(0 0% 100% / .06); color: var(--ctp-subtext1); text-decoration: none; font-size: 13.5px;
+  }
+  .map a .top { display: flex; align-items: center; gap: 10px; }
+  .map a .tile { width: 34px; height: 34px; border-radius: 10px; font-size: 18px; color: var(--ctp-text); background: hsl(0 0% 100% / .08); }
+  .map a b { color: var(--ctp-text); font-size: 16px; font-weight: 650; flex: 1; }
+  .map a .job { font: 500 11px/1 var(--font-mono); color: var(--ctp-subtext0); }
+  .map a .st { margin-top: auto; font: 600 12px/1 var(--font-ui); display: inline-flex; align-items: center; gap: 6px; color: var(--ctp-overlay2); }
+  .map a .st::before { content: ""; width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid currentColor; box-sizing: border-box; }
+  .map a.ready { cursor: pointer; }
+  .map a.ready .st { color: var(--accent); }
+  .map a.ready .st::before { background: currentColor; }
+  .map a.ready:hover { box-shadow: inset 0 0 0 1px var(--accent); }
+  .map a:not(.ready) { opacity: .72; }
+  .compare-link { display: inline-flex; align-items: center; gap: 8px; margin-top: 6px; font-weight: 600; text-decoration: none; }
+
+  @media (max-width: 1000px) { .hero { grid-template-columns: 1fr; } .compare { grid-template-columns: 1fr; } }
+</style>
 </head>
 <body class="kit">
 <main class="page">
-  <header class="page-head">
-    <span class="eyebrow">term.hut for iPhone · redesign</span>
-    <h1>The mockup kit</h1>
-    <p class="lede">The shared parts every screen in this redesign is built from (<code>design/iphone/kit.css</code>): the 390 × 844 frame, glass controls over solid content, the floating tab bar and its accessory, list rows and the four session states.</p>
-  </header>
-  <div class="stage">
-    <figure class="shot">
-      <div class="phone">
-        <div class="screen">
-          <div class="scroll"><div class="inner">
-            <div class="nav-row" style="padding:0 16px"><span class="spacer"></span><button class="btn-icon glass" aria-label="More"><i class="i i-ellipsis"></i></button></div>
-            <h1 class="large-title">Now</h1>
-            <section class="section">
-              <div class="section-head"><h2>Waiting on you</h2><span class="count">1</span></div>
-              <div class="list">
-                <a class="row tall">
-                  <span class="lead"><i class="glyph lg waiting"></i></span>
-                  <span class="body">
-                    <span class="title">term.hut <span class="branch">main</span></span>
-                    <span class="line">Allow edit to src/lib.rs?</span>
-                    <span class="meta">claude <span class="sep">·</span> studio</span>
-                  </span>
-                  <span class="trail"><time>2m</time></span>
-                </a>
-              </div>
-            </section>
-            <section class="section">
-              <div class="list flush" style="padding:6px 0">
-                <div class="row"><span class="state waiting pill"><i class="glyph"></i>Waiting on you</span></div>
-                <div class="row"><span class="state working pill"><i class="glyph"></i>Working</span></div>
-                <div class="row"><span class="state done pill"><i class="glyph"></i>Done</span></div>
-                <div class="row"><span class="state error pill"><i class="glyph"></i>Disconnected</span></div>
-              </div>
-            </section>
-          </div></div>
-          <a class="accessory glass">
-            <i class="glyph waiting"></i>
-            <span class="body"><b>claude · term.hut</b><span>Waiting on you · 2m</span></span>
-            <span class="btn-icon"><i class="i i-chevron-right"></i></span>
-          </a>
-          <div class="tabbar">
-            <nav class="tabs glass">
-              <a class="tab on"><i class="i i-now"></i><span>Now</span><b class="badge">1</b></a>
-              <a class="tab"><i class="i i-projects"></i><span>Projects</span></a>
-              <a class="tab"><i class="i i-settings"></i><span>Settings</span></a>
-            </nav>
-            <a class="tab-search glass" aria-label="Search"><i class="i i-search"></i></a>
+  <div class="hero">
+    <div>
+      <header class="page-head">
+        <span class="eyebrow"><a href="/">term.hut mockups</a> · iPhone</span>
+        <h1>term.hut for iPhone — redesign</h1>
+        <p class="lede">Today you navigate by where things live: server › project › tab. The redesign leads with what needs you, keeps every action within thumb reach, and makes the terminal the hero once you're in.</p>
+        <a class="compare-link" href="/view/phone">Compare with the current app <i class="i i-chevron-right"></i></a>
+      </header>
+
+      <div class="prose">
+        <h2>The problem</h2>
+        <p>The phone is where you go to <b>see what's waiting on you</b> and unblock it (docs/mobile.md, job 1 and 2). Today's app makes you find it first. The Servers tab lists servers; a server lists projects with small waiting counts; a project opens its terminal, and the session that's asking for you is one of the tabs in a thin strip at the bottom. If three agents on two servers are waiting, you check each server in turn.</p>
+        <p>The structure mirrors the desktop window, which works with a pointer and a large screen. On a phone it's a lot of taps, small targets near the top, and nothing that tells you the agent you left 10 minutes ago is now done.</p>
+
+        <div class="compare">
+          <div class="ia old">
+            <h3><span class="tag">Today</span> Location first</h3>
+            <p class="q">Where does it live?</p>
+            <ul class="tree">
+              <li class="l0"><b>Servers</b> · Search</li>
+              <li class="l1">studio</li>
+              <li class="l2">term.hut <span class="w">●2</span></li>
+              <li class="l3">tab strip › claude</li>
+              <li class="l1">box</li>
+              <li class="l2">hut-server <span class="w">●1</span></li>
+            </ul>
+            <p class="cost"><b>4 taps</b> to the first waiting session, then back out and repeat for each server.</p>
+          </div>
+          <div class="ia new">
+            <h3><span class="tag">Redesign</span> Attention first</h3>
+            <p class="q">What needs me?</p>
+            <ul class="tree">
+              <li class="l0"><b>Now</b> · Projects · Settings · Search</li>
+              <li class="l1"><span class="w">Waiting on you</span> (3, every server)</li>
+              <li class="l1">Working</li>
+              <li class="l1">Done recently</li>
+              <li class="l2">tap › the live TUI</li>
+            </ul>
+            <p class="cost"><b>1 tap</b> from launch to the session that's asking, and one tap back to it from anywhere (the bottom accessory).</p>
           </div>
         </div>
-        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
-        <div class="home"></div>
+
+        <h2>The new structure</h2>
+        <p><b>Now</b> is home: every agent session on every server, grouped Waiting on you → Working → Done recently, each with its project, branch, the agent's last line and the time. A tap opens the live TUI; you answer there (no approve buttons, as before). <b>Projects</b> keeps the place-based view for when you know where you're going, grouped by server with health inline. A <b>project</b> pushes a header and Sessions · Files · Changes. A <b>session</b> is full bleed, with the key row and compose line over the keyboard. <b>Search</b> is its own tab at the trailing end and finds commands, files, sessions and projects.</p>
       </div>
-    </figure>
+    </div>
+
+    <!-- the hero: the kit, as the Now tab's first look -->
+    <div class="phone" role="img" aria-label="The Now tab: one session waiting on you, one working">
+      <div class="screen">
+        <div class="scroll"><div class="inner">
+          <div class="nav-row" style="padding:0 16px"><span class="spacer"></span><span class="btn-icon glass"><i class="i i-filter"></i></span></div>
+          <h1 class="large-title">Now</h1>
+          <section class="section">
+            <div class="section-head"><h2>Waiting on you</h2><span class="count">1</span></div>
+            <div class="list">
+              <a class="row tall">
+                <span class="lead"><i class="glyph lg waiting"></i></span>
+                <span class="body">
+                  <span class="title">term.hut</span>
+                  <span class="line quote">Allow edit to src/lib.rs?</span>
+                  <span class="meta">claude <span class="sep">·</span> <span class="branch">main</span> <span class="sep">·</span> studio</span>
+                </span>
+                <span class="trail"><time>2m</time></span>
+              </a>
+            </div>
+          </section>
+          <section class="section">
+            <div class="section-head"><h2>Working</h2><span class="count">1</span></div>
+            <div class="list">
+              <a class="row tall">
+                <span class="lead"><i class="glyph lg working"></i></span>
+                <span class="body">
+                  <span class="title">hut-server</span>
+                  <span class="line">cargo test: 214 passed, running doc tests…</span>
+                  <span class="meta">claude <span class="sep">·</span> <span class="branch">fix/attach</span> <span class="sep">·</span> box</span>
+                </span>
+                <span class="trail"><time>now</time></span>
+              </a>
+            </div>
+          </section>
+          <section class="section">
+            <div class="list flush" style="padding:4px 0">
+              <div class="row" style="min-height:48px"><span class="state waiting"><i class="glyph"></i>Waiting on you</span><span class="spacer" style="flex:1"></span><span class="state working"><i class="glyph"></i>Working</span></div>
+              <div class="row" style="min-height:48px"><span class="state done"><i class="glyph"></i>Done</span><span class="spacer" style="flex:1"></span><span class="state error"><i class="glyph"></i>Disconnected</span></div>
+            </div>
+          </section>
+        </div></div>
+        <a class="accessory glass">
+          <i class="glyph waiting"></i>
+          <span class="body"><b>claude · term.hut</b><span>Waiting on you · 2m</span></span>
+          <span class="btn-icon"><i class="i i-chevron-right"></i></span>
+        </a>
+        <div class="tabbar">
+          <nav class="tabs glass">
+            <a class="tab on"><i class="i i-now"></i><span>Now</span><b class="badge">1</b></a>
+            <a class="tab"><i class="i i-projects"></i><span>Projects</span></a>
+            <a class="tab"><i class="i i-settings"></i><span>Settings</span></a>
+          </nav>
+          <a class="tab-search glass" aria-label="Search"><i class="i i-search"></i></a>
+        </div>
+      </div>
+      <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+      <div class="home"></div>
+    </div>
   </div>
+
+  <h2>Screens</h2>
+  <p class="lede">Each page shows one or more 390 × 844 screens with notes beside them. Pages not built yet say so.</p>
+  <nav class="map" id="map">
+    <a data-page="now.html"><span class="top"><span class="tile"><i class="i i-now"></i></span><b>Now</b><span class="job">job 1</span></span>What's waiting on you, working and done, across every server. Scrolled, and empty.<span class="st">Coming</span></a>
+    <a data-page="session.html"><span class="top"><span class="tile"><i class="i i-terminal"></i></span><b>Session</b><span class="job">job 2 · 4</span></span>The live TUI, full bleed: glass chrome, key row and compose over the keyboard, swipe between sessions.<span class="st">Coming</span></a>
+    <a data-page="review.html"><span class="top"><span class="tile"><i class="i i-diff"></i></span><b>Review</b><span class="job">job 3</span></span>What an agent changed: the file list, then a unified, wrapped diff readable at large type.<span class="st">Coming</span></a>
+    <a data-page="projects.html"><span class="top"><span class="tile"><i class="i i-projects"></i></span><b>Projects</b><span class="job">tab</span></span>Projects grouped by server, with each server's health inline.<span class="st">Coming</span></a>
+    <a data-page="project.html"><span class="top"><span class="tile"><i class="i i-branch"></i></span><b>Project</b><span class="job">job 4 · 5</span></span>Name, branch and server, then Sessions · Files · Changes. New shell and New agent in the thumb zone.<span class="st">Coming</span></a>
+    <a data-page="search.html"><span class="top"><span class="tile"><i class="i i-search"></i></span><b>Search</b><span class="job">tab</span></span>Commands, files, sessions and projects in one field.<span class="st">Coming</span></a>
+    <a data-page="settings.html"><span class="top"><span class="tile"><i class="i i-settings"></i></span><b>Settings</b><span class="job">tab</span></span>Servers, appearance, terminal and keys, about.<span class="st">Coming</span></a>
+    <a data-page="add-server.html"><span class="top"><span class="tile"><i class="i i-server"></i></span><b>Add server</b><span class="job">sheet</span></span>A sheet with detents: host, key, and the first connection.<span class="st">Coming</span></a>
+    <a data-page="states.html"><span class="top"><span class="tile"><i class="i i-refresh"></i></span><b>States</b><span class="job">all</span></span>Empty, loading, offline and error, each a designed screen with one next step.<span class="st">Coming</span></a>
+    <a data-page="accessibility.html"><span class="top"><span class="tile"><i class="i i-globe"></i></span><b>Accessibility</b><span class="job">all</span></span>Dynamic Type at accessibility sizes, Increase Contrast, Reduce Transparency and Motion, VoiceOver order.<span class="st">Coming</span></a>
+  </nav>
+
+  <h2>Guidance applied</h2>
+  <p class="lede">Apple's Human Interface Guidelines (iOS 26, Liquid Glass) first; Material 3 Expressive's usability research where it agrees or adds.</p>
+  <ul class="rules">
+    <li><b>Glass for controls, solid for content</b>Glass only on what floats over content: the tab bar, toolbars, sheets, the key row. Lists and the terminal stay solid. Never glass on glass.<span class="src">HIG · Materials</span></li>
+    <li><b>A floating tab bar that gets out of the way</b>It minimizes on scroll; Search is its own tab at the trailing end; the bottom accessory holds the live session.<span class="src">HIG · Tab bars</span></li>
+    <li><b>Thumb zone, big targets</b>Primary actions sit in the bottom third. Every target is at least 44pt, the primary ones 48 to 50.<span class="src">HIG · Layout · M3 · Accessibility</span></li>
+    <li><b>One primary action per screen</b>Hierarchy from size, weight and containment, not decoration.<span class="src">M3 Expressive</span></li>
+    <li><b>State is shape + word + color</b>Waiting is a filled dot, Working a turning ring, Done a check, Disconnected a triangle, each with its word. Color alone never carries it.<span class="src">HIG · Color · WCAG 1.4.1</span></li>
+    <li><b>Summary first, detail one tap away</b>Now shows the last line; the session shows everything. Secondary tasks are sheets with medium and large detents.<span class="src">HIG · Sheets · M3</span></li>
+    <li><b>A predictable back</b>A push stack with the standard back control and the edge swipe. Concentric corner radii.<span class="src">HIG · Navigation</span></li>
+    <li><b>Designed empty, loading and error states</b>Each one says what's happening and gives one next step.<span class="src">M3 · HIG · Writing</span></li>
+    <li><b>It adapts</b>Dynamic Type to accessibility sizes (layouts reflow, nothing truncates its meaning), Increase Contrast, Reduce Transparency, Reduce Motion, VoiceOver labels and order.<span class="src">HIG · Accessibility</span></li>
+  </ul>
+
+  <h2>Not in scope</h2>
+  <p class="lede">The non-goals in docs/mobile.md stay: no "this machine", no push notifications, no approve, stop or delete buttons for agents (you answer in the TUI), no split terminals.</p>
 </main>
+<script>
+  // Link the pages that exist; the rest stay "Coming" and aren't links.
+  for (const a of document.querySelectorAll("#map a[data-page]")) {
+    fetch(a.dataset.page, { method: "HEAD", cache: "no-store" }).then((r) => {
+      if (!r.ok) return;
+      a.href = a.dataset.page;
+      a.classList.add("ready");
+      a.querySelector(".st").textContent = "Open";
+    }, () => {});
+  }
+</script>
 </body>
 </html>
