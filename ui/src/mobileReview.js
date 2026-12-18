@@ -24,10 +24,15 @@
 // files in the thumb zone. `fileParts(target, path)` reads the file's diffs
 // (the commits that touched it, oldest first, then the work tree).
 //
-// REV3's seam: a line's long press (review E) hangs off `lineEl` (each line
-// carries data-ln / data-old), and the bubble beside the pager
-// (`sayInSession`) opens the agent's session; Quote in session adds
-// `ctx.compose("path:line ")` there once SES3 wires compose.
+// A line's menu (review E): press and hold a line (`pressLines`; half a
+// second, cancelled by a scroll's movement, never from Back's edge) and it
+// lifts, the rest dims, and its menu opens — Quote in session, Copy line,
+// Copy path:line, Open the file here (mobileReviewModel.js lineMenu). Quote
+// opens the agent's session with "path:line " in the compose line
+// (ctx.compose): nothing is sent until you press Return. The bubble beside
+// the pager does the same with "In <path>: ". VoiceOver has no long press:
+// while it runs each line is a button that opens the same menu (a
+// double-tap), as are a right click and the keyboard's menu key.
 import { invoke } from "./tauri.js";
 import { el } from "./dom.js";
 import { toast } from "./toast.js";
@@ -45,6 +50,7 @@ import { ICONS, kitIcon } from "./mobileIcons.js";
 import {
   reviewModel, ownerOf, startOf, parseDiffStat, splitPath, routeTitle,
   fileDiffModel, toggleFold, foldAll, withTokens,
+  lineMenu, PRESS_MS, pressCanStart, pressMoved,
 } from "./mobileReviewModel.js";
 
 const BATCH = 6; // host reads at once (an SSH host is the slow case)
@@ -584,8 +590,9 @@ function rangesOf(parser, text) {
 /// One line of the diff: the number (the file as it is now; hidden at the
 /// AX sizes), the sign, the text with the changed words boxed. VoiceOver
 /// reads "Added, line 92: " first (the gutter is decoration).
-function lineEl(r, parser) {
+function lineEl(r, parser, near = null) {
   const d = el("div", `m-df-l ${r.kind}`);
+  LINES.set(d, { row: r, near });
   if (r.ln != null) d.dataset.ln = String(r.ln);
   if (r.old != null) d.dataset.old = String(r.old);
   const ln = el("span", "ln", r.ln == null ? "" : String(r.ln));
@@ -601,6 +608,87 @@ function lineEl(r, parser) {
   }
   d.append(ln, sg, tx);
   return d;
+}
+
+/// Each drawn line's row (diffRows) and, for a removed one, the line after.
+const LINES = new WeakMap();
+
+/// While VoiceOver runs (html[data-vo]) there's no long press: each line is
+/// a button that opens its menu with a double-tap (the line read first,
+/// then "button, menu").
+function lineButtons(diff) {
+  const vo = document.documentElement.hasAttribute("data-vo") && document.documentElement.dataset.vo !== "false";
+  for (const d of diff.querySelectorAll(".m-df-l")) {
+    if (vo) {
+      d.setAttribute("role", "button");
+      d.setAttribute("aria-haspopup", "menu");
+      d.tabIndex = 0;
+    } else {
+      d.removeAttribute("role");
+      d.removeAttribute("aria-haspopup");
+      d.removeAttribute("tabindex");
+    }
+  }
+  return vo;
+}
+
+/// Press and hold a line of `diff` for `open(line)`: PRESS_MS still, the
+/// finger moving less than PRESS_SLOP (more is a scroll, and the browser's
+/// pointercancel ends it too), never from the left edge (Back's swipe). The
+/// lift that follows swallows the click it would make. VoiceOver's
+/// double-tap, a right click and the menu key open it as well.
+function pressLines(diff, open) {
+  let press = null;
+  const cancel = () => {
+    if (!press) return;
+    clearTimeout(press.timer);
+    press.line.classList.remove("m-df-pressing");
+    press = null;
+  };
+  diff.addEventListener("pointerdown", (e) => {
+    cancel();
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    const line = e.target.closest?.(".m-df-l");
+    if (!line || !pressCanStart(e.clientX)) return;
+    press = { id: e.pointerId, x: e.clientX, y: e.clientY, line };
+    line.classList.add("m-df-pressing");
+    press.timer = setTimeout(() => {
+      const { line: at } = press;
+      cancel();
+      const swallow = (ev) => {
+        ev.stopPropagation();
+        ev.preventDefault();
+      };
+      document.addEventListener("click", swallow, { capture: true, once: true });
+      setTimeout(() => document.removeEventListener("click", swallow, { capture: true }), 900);
+      open(at);
+    }, PRESS_MS);
+  });
+  diff.addEventListener("pointermove", (e) => {
+    if (press && e.pointerId === press.id && pressMoved(e.clientX - press.x, e.clientY - press.y)) cancel();
+  });
+  for (const ev of ["pointerup", "pointercancel", "pointerleave"]) diff.addEventListener(ev, cancel);
+  document.addEventListener("scroll", cancel, { capture: true, passive: true });
+  diff.addEventListener("contextmenu", (e) => {
+    const line = e.target.closest?.(".m-df-l");
+    if (!line) return;
+    e.preventDefault();
+    cancel();
+    open(line);
+  });
+  diff.addEventListener("click", (e) => {
+    const line = e.target.closest?.(".m-df-l");
+    if (line?.getAttribute("role") === "button") open(line);
+  });
+  diff.addEventListener("keydown", (e) => {
+    const line = e.target.closest?.(".m-df-l");
+    if (!line || line !== e.target) return;
+    if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10") || (line.getAttribute("role") === "button" && (e.key === "Enter" || e.key === " "))) {
+      e.preventDefault();
+      open(line);
+    }
+  });
+  return () => document.removeEventListener("scroll", cancel, { capture: true });
 }
 
 /// One hunk: its head (a 44pt button that folds it, inside a heading so
@@ -631,7 +719,8 @@ function hunkEl(h, parser, onFold) {
     sec.append(f);
   } else {
     const body = el("div", "m-df-lines");
-    for (const r of h.lines) body.append(lineEl(r, parser));
+    // A removed line has no number now: Open goes to the line after it.
+    h.lines.forEach((r, i) => body.append(lineEl(r, parser, r.ln == null ? h.lines.slice(i).find((x) => x.ln != null)?.ln ?? null : null)));
     sec.append(body);
   }
   return sec;
@@ -700,10 +789,86 @@ function pagerEl(ctx, route, m, d) {
   return bar;
 }
 
-/// The bubble: open the agent's session to say what to change (REV3 starts
-/// the compose line there, "In <path>: ", once SES3 wires ctx.compose).
+/// The bubble: open the agent's session to say what to change, the compose
+/// line started "In <path>: ".
 function sayInSession(ctx, d, route) {
-  openSession(ctx, d, route.target);
+  inSession(ctx, d, route.target, `In ${route.file}: `);
+}
+
+/// The agent's session by its card's ref, then (once it's in front) the
+/// compose line open holding `prefill`, focused, for you to finish: nothing
+/// is sent until Return. Without a ref the project's Sessions open and
+/// nothing is started (there's no telling which terminal is the agent's).
+async function inSession(ctx, d, target, prefill) {
+  const ref = agentCards().find((c) => c.id === target)?.ref ?? d?.card?.ref ?? null;
+  await openSession(ctx, d, target);
+  if (!ref) return;
+  const t0 = Date.now();
+  while (document.body.dataset.mview !== "session" && Date.now() - t0 < 8000) await new Promise((r) => setTimeout(r, 50));
+  if (document.body.dataset.mview !== "session") return;
+  await new Promise((r) => requestAnimationFrame(() => r()));
+  ctx.compose(prefill);
+}
+
+/// A line's menu (review E): the line lifted, the rest dimmed, the menu
+/// under it headed "mobile.css · line 517 · added".
+function lineMenuAt(ctx, route, d, diff, line) {
+  const at = LINES.get(line);
+  if (!at || diff.classList.contains("m-df-lifting")) return;
+  const ref = agentCards().find((c) => c.id === route.target)?.ref ?? d?.card?.ref ?? null;
+  const m = lineMenu(route.file, [at.row], { near: at.near, canQuote: !!ref, canOpen: !!d?.anchor });
+  const act = {
+    quote: () => inSession(ctx, d, route.target, m.quote),
+    copy: () => copied(m.text, m.entries.find((e) => e.id === "copy").label === "Copy lines" ? "Lines copied" : "Line copied"),
+    copyRef: () => copied(m.ref, `Copied ${m.ref}`),
+    open: () => openFileAt(ctx, d.anchor, route.file, m.at),
+  };
+  const entries = m.entries.map((e) => ({ label: e.label, icon: e.icon, onSelect: act[e.id] }));
+  line.classList.add("pressed");
+  diff.classList.add("m-df-lifting");
+  // The menu hangs from the line, at the code's start (the mockup's 64pt).
+  const r = line.getBoundingClientRect();
+  const from = { left: r.left + 64, right: r.left + 65, width: 1, top: r.top, bottom: r.bottom, height: r.height };
+  let h;
+  try {
+    h = ctx.menu(from, entries, { label: m.label });
+  } catch {
+    h = sheetMenu(from, entries, { label: m.label });
+  }
+  const cap = el("div", "m-rv-mcap", m.caption);
+  cap.setAttribute("aria-hidden", "true"); // the menu's name says it
+  h?.el?.classList.add("m-rv-lmenu");
+  h?.el?.prepend(cap);
+  if (m.entries[0]?.id === "quote") h?.el?.querySelector(".m-menu-row")?.classList.add("m-rv-first");
+  // The line lifted over the veil (the menu's catcher, dimmed: review.css),
+  // where it was; the menu stays above it.
+  const lifted = el("div", "m-df m-rv-lifted");
+  lifted.setAttribute("aria-hidden", "true");
+  const copy = line.cloneNode(true);
+  copy.classList.remove("pressed", "m-df-pressing");
+  for (const a of ["role", "tabindex", "aria-haspopup", "aria-expanded", "data-ln", "data-old"]) copy.removeAttribute(a);
+  lifted.append(copy);
+  lifted.style.top = `${r.top}px`;
+  if (h?.el) {
+    lifted.style.zIndex = h.el.style.zIndex;
+    h.el.before(lifted);
+  }
+  const done = () => {
+    lifted.remove();
+    line.classList.remove("pressed");
+    diff.classList.remove("m-df-lifting");
+  };
+  if (h?.closed) h.closed.then(done);
+  else done();
+}
+
+/// Open the file in the project's editor at `line` (Open the file here).
+async function openFileAt(ctx, a, path, line) {
+  if (!a) return;
+  if (activeAnchor()?.id !== a.id) setActiveAnchor(a.id);
+  ctx.push({ view: "project", id: a.id, seg: "sessions", pane: "editor" });
+  const { openInEditor } = await import("./editor.js");
+  openInEditor(`${a.path.replace(/\/+$/, "")}/${path}`, undefined, { line: Math.max(1, line ?? 1), col: 1 });
 }
 
 /// A file of the review (review B, C, D): its head, its hunks, the pager.
@@ -720,6 +885,9 @@ export function renderFile(screen, route, ctx) {
   screen.append(root);
   const r = entry(route.target);
   const parser = parserFor(route.file);
+  const unpress = pressLines(diff, (line) => lineMenuAt(ctx, route, r.data, diff, line));
+  const voWatch = new MutationObserver(() => lineButtons(diff));
+  voWatch.observe(document.documentElement, { attributes: true, attributeFilter: ["data-vo"] });
   let parts = null;
   let folds = storeGet(STORE_KEYS.reviewFolds) ?? {};
   let alive = true;
@@ -763,6 +931,7 @@ export function renderFile(screen, route, ctx) {
     }
     if (m.empty) return diff.replaceChildren(el("p", "m-rv-note", m.empty));
     diff.replaceChildren(...m.hunks.map((h) => hunkEl(h, parser, fold)));
+    lineButtons(diff);
   }
 
   /// Fold or unfold one hunk (`key`), or every hunk (`all`: true / false).
@@ -794,6 +963,8 @@ export function renderFile(screen, route, ctx) {
   reread();
   return () => {
     alive = false;
+    unpress();
+    voWatch.disconnect();
     if (fileView === me) fileView = null;
     chrome.remove();
   };

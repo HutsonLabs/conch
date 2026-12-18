@@ -29,6 +29,7 @@ import { planChain, attribution, hunkKey } from "./agentReview.js";
 import { parseUnifiedDiff, pairChanges, wordDiffParts } from "./gitHunks.js";
 import { clock } from "./localHistory.js";
 import { stateOf } from "./mobileStates.js";
+import { edgeStart } from "./mobileNav.js";
 
 /// The totals' bar: five blocks, like a diffstat.
 export const STAT_BLOCKS = 5;
@@ -525,4 +526,62 @@ export function fileDiffModel({ path, parts = [], file = null, agent = {}, folds
     pager: pagerModel(paths, path),
     empty: hunks.length ? null : "No changes to show",
   };
+}
+
+// --- a line's menu (review E) ----------------------------------------------------
+
+/// Press and hold a line for its menu: half a second (as iOS's context
+/// menus), cancelled by PRESS_SLOP of movement, so a scroll never opens it.
+export const PRESS_MS = 500;
+export const PRESS_SLOP = 10;
+/// Whether a press at `x` may become a long press: not from the left edge,
+/// whose swipe is Back's (mobileNav.js edgeStart).
+export const pressCanStart = (x) => !edgeStart(x);
+export const pressMoved = (dx, dy) => Math.hypot(dx, dy) > PRESS_SLOP;
+
+const span = (a, b) => (a === b ? `${a}` : `${a}-${b}`);
+
+/// What `rows` (one line of diffRows, or a run of them) are called:
+/// `{ ref, quote, caption, text, at }`. `ref` is "path:517", or "path:516-518"
+/// over a run, in the file's numbers as it is now; a removed line has none
+/// now, so it says the one it had, marked: "path:516 (removed)". `quote` is
+/// `ref` and a space, for the compose line (you finish the sentence).
+/// `caption` heads the menu ("mobile.css · line 517 · added"); `text` is the
+/// lines as they read; `at` the line Open goes to (`near`, the line after,
+/// for a removed one).
+export function lineRef(path, rows, { near = null } = {}) {
+  const { name } = splitPath(path);
+  const now = rows.map((r) => r.ln).filter((n) => n != null);
+  const removed = !now.length;
+  const nums = removed ? rows.map((r) => r.old).filter((n) => n != null) : now;
+  const a = Math.min(...nums), b = Math.max(...nums);
+  const ref = `${path}:${span(a, b)}${removed ? " (removed)" : ""}`;
+  let caption;
+  if (rows.length === 1) {
+    const r = rows[0];
+    caption = r.kind === "del" ? `${name} · was line ${r.old} · removed`
+      : `${name} · line ${r.ln} · ${r.kind === "add" ? "added" : "unchanged"}`;
+  } else caption = `${name} · ${removed ? "was " : ""}lines ${a}–${b}${removed ? " · removed" : ""}`;
+  return { ref, quote: `${ref} `, caption, text: rows.map((r) => r.text).join("\n"), at: removed ? (near ?? a) : a, a, b, removed };
+}
+
+/// A line's menu (review E): `{ caption, label, quote, ref, text, at,
+/// entries }`, `entries` `[{ id, label, icon }]` in the mockup's order —
+/// Quote in session (opens the agent's session with `quote` in the compose
+/// line; nothing is sent until Return), Copy line, Copy path:line, Open the
+/// file here (the editor). `canQuote` false when there's no session to open,
+/// `canOpen` when the project isn't one of yours here. Read-only: nothing
+/// approves, keeps or undoes. `label` names the menu for VoiceOver.
+export function lineMenu(path, rows, { near = null, canQuote = true, canOpen = true } = {}) {
+  const r = lineRef(path, rows, { near });
+  const { name } = splitPath(path);
+  const label = r.removed && rows.length === 1 ? `Removed line, was ${r.a}, of ${name}`
+    : r.a === r.b ? `Line ${r.a} of ${name}` : `Lines ${r.a} to ${r.b} of ${name}`;
+  const entries = [
+    canQuote ? { id: "quote", label: "Quote in session", icon: "bubble" } : null,
+    { id: "copy", label: rows.length > 1 ? "Copy lines" : "Copy line", icon: "doc" },
+    { id: "copyRef", label: "Copy path:line", icon: "copy" },
+    canOpen ? { id: "open", label: "Open the file here", icon: "chevron-right" } : null,
+  ].filter(Boolean);
+  return { ...r, label, entries };
 }

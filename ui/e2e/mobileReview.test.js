@@ -11,7 +11,11 @@
 // hunk heads as "−84 +91 · fn" (Q3, the raw @@ in the VoiceOver hint and ⋯ ›
 // Copy as patch), signed and numbered lines with the changed words boxed,
 // folds kept per hunk on this device that touch no review state (Q4), the
-// pager, the AX gutter rule and Increase Contrast's diff.
+// pager, the AX gutter rule and Increase Contrast's diff. Review E: a long
+// press on a line lifts it and opens its menu (Quote in session, Copy line,
+// Copy path:line, Open the file here); Quote opens the agent's session with
+// "path:line " in the compose line and writes nothing until Return; a scroll
+// or a press from Back's edge never opens it; VoiceOver's lines are buttons.
 //
 // No screen offers Review yet (the session's ⋯ and states F's ended
 // transcript are SES slices'), so the route is opened as it's saved.
@@ -560,6 +564,239 @@ describe.skipIf(!ready)("the iPhone's Review", () => {
         ".m-df-l.ctx .tx", ".m-df-l.add .tx", ".m-df-l.del .tx", ".m-df-l .ln", ".m-df-l.add .sg", ".m-df-l.del .sg",
         ".m-rv-pmid b", ".m-rv-pmid .next span", ".m-rv-ntitle small",
       ]);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  // --- review E: a long press on a line ----------------------------------------------
+
+  const CSS_PATH = "ui/mobile.css";
+  /// mobile.css's diff (the second file), as the pager reaches it.
+  const openCss = async () => {
+    const ui = await openFile();
+    await ui.page.click(".m-rv-pg.next");
+    await ui.page.waitForFunction(() => document.querySelector(".m-rv-pmid b")?.textContent === "2 of 5");
+    await ui.page.waitForSelector('.m-df-l[data-ln="517"]', { timeout: 20_000 });
+    await ui.page.evaluate(() => {
+      window.__copied = [];
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t) => void window.__copied.push(t) } });
+    });
+    return ui;
+  };
+  const line = (ln) => `.m-df-l[data-ln="${ln}"]`;
+  /// Press `sel` and hold `ms` (moving `dx`, `dy` on the way), at `x` if given.
+  const hold = async (ui, sel, { ms = 700, dx = 0, dy = 0, x = null } = {}) => {
+    const b = await ui.page.locator(sel).first().boundingBox();
+    const px = x ?? b.x + b.width / 2, py = b.y + b.height / 2;
+    await ui.page.mouse.move(px, py);
+    await ui.page.mouse.down();
+    if (dx || dy) await ui.page.mouse.move(px + dx, py + dy, { steps: 4 });
+    await ui.page.waitForTimeout(ms);
+    await ui.page.mouse.up();
+  };
+  const items = async (ui) => (await ui.page.locator(".m-menu [role=menuitem]").allTextContents()).map((t) => t.trim());
+  const writes = (ui) => ui.backend.callsOf("pty_write").map((w) => w.data).join("");
+
+  test("review E: a long press on a line lifts it over a veil and opens its menu — Quote in session first, Copy line, Copy path:line, Open the file here", async () => {
+    const ui = await openCss();
+    try {
+      await hold(ui, line(517));
+      await ui.page.waitForSelector(".m-menu.m-rv-lmenu");
+      expect(await ui.page.textContent(".m-rv-lmenu .m-rv-mcap")).toBe("mobile.css · line 517 · added");
+      expect(await ui.page.getAttribute(".m-rv-lmenu", "aria-label")).toBe("Line 517 of mobile.css");
+      expect(await items(ui)).toEqual(["Quote in session", "Copy line", "Copy path:line", "Open the file here"]);
+      expect(await ui.page.getAttribute(".m-rv-lmenu .m-menu-row >> nth=0", "class")).toContain("m-rv-first");
+      expect(await ui.page.getAttribute(line(517), "class")).toContain("pressed");
+      // Lifted: the line drawn again over the veil, where it was; the rest dimmed behind.
+      expect(await ui.page.textContent(".m-rv-lifted .m-df-l .tx")).toContain("transition: bottom .25s");
+      const lineBox = await ui.page.locator(line(517)).boundingBox();
+      const liftBox = await ui.page.locator(".m-rv-lifted").boundingBox();
+      expect(Math.abs(liftBox.y - lineBox.y)).toBeLessThan(2);
+      expect(await ui.page.$eval(".m-menu-catch", (e) => getComputedStyle(e).backgroundColor)).not.toBe("rgba(0, 0, 0, 0)");
+      expect((await ui.page.locator(".m-rv-lmenu").boundingBox()).x).toBe(64);
+      // Read-only: nothing here approves, keeps, undoes or stops.
+      expect((await items(ui)).some((t) => /approve|keep|undo|stage|stop|delete|accept|reject/i.test(t))).toBe(false);
+      await assertTargets(ui.page, ".m-rv-lmenu");
+      await assertNames(ui.page.locator(".m-rv-lmenu"));
+      await ui.page.keyboard.press("Escape");
+      await ui.page.locator(".m-rv-lmenu").waitFor({ state: "detached" });
+      expect(await ui.page.getAttribute(line(517), "class")).not.toContain("pressed");
+      expect(await ui.page.$(".m-rv-lifted")).toBeNull();
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("review E: Quote in session opens the agent's session with \"ui/mobile.css:517 \" in the compose line, focused; nothing is written until Return, then exactly that", async () => {
+    const ui = await openCss();
+    try {
+      await hold(ui, line(517));
+      await ui.page.waitForSelector(".m-rv-lmenu");
+      const before = ui.backend.calls.length;
+      await ui.page.locator(".m-rv-lmenu [role=menuitem]", { hasText: "Quote in session" }).click();
+      await ui.page.waitForFunction(() => document.body.dataset.mview === "session", null, { timeout: 8000 });
+      expect((await navNow(ui)).route).toMatchObject({ view: "session" });
+      expect(ui.backend.calls.slice(before).some((c) => JSON.stringify(c.args ?? {}).includes("hut_sh_termhutdone"))).toBe(true);
+      await ui.page.waitForSelector(".m-compose:not([hidden])", { timeout: 8000 });
+      const f = await ui.page.evaluate(() => {
+        const el = document.querySelector(".m-compose-field");
+        return { value: el.value, focused: document.activeElement === el, caret: el.selectionStart };
+      });
+      expect(f).toEqual({ value: "ui/mobile.css:517 ", focused: true, caret: "ui/mobile.css:517 ".length });
+      await ui.page.waitForTimeout(400);
+      expect(writes(ui)).toBe("");
+      await ui.page.type(".m-compose-field", "why the easing?");
+      expect(writes(ui)).toBe("");
+      await ui.page.press(".m-compose-field", "Enter");
+      await ui.page.waitForFunction(() => true);
+      await ui.page.waitForTimeout(300);
+      expect(writes(ui)).toBe("ui/mobile.css:517 why the easing?\r");
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("review E: the bubble opens the session with \"In <path>: \" started; nothing sent", async () => {
+    const ui = await openCss();
+    try {
+      await ui.page.click(".m-rv-say");
+      await ui.page.waitForFunction(() => document.body.dataset.mview === "session", null, { timeout: 8000 });
+      await ui.page.waitForSelector(".m-compose:not([hidden])", { timeout: 8000 });
+      expect(await ui.page.inputValue(".m-compose-field")).toBe(`In ${CSS_PATH}: `);
+      await ui.page.waitForTimeout(300);
+      expect(writes(ui)).toBe("");
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("review E: Copy line copies the line as it reads; Copy path:line copies \"ui/mobile.css:517\"; a removed line says the number it had", async () => {
+    const ui = await openCss();
+    try {
+      const pick = async (sel, label) => {
+        await hold(ui, sel);
+        await ui.page.waitForSelector(".m-rv-lmenu");
+        await ui.page.locator(".m-rv-lmenu [role=menuitem]", { hasText: label }).click();
+        await ui.page.locator(".m-rv-lmenu").waitFor({ state: "detached" });
+      };
+      await pick(line(517), "Copy line");
+      await ui.page.waitForFunction(() => window.__copied.length === 1);
+      expect(await ui.page.evaluate(() => window.__copied[0])).toBe("  transition: bottom .25s cubic-bezier(.2, .8, .2, 1);");
+      await pick(line(517), "Copy path:line");
+      await ui.page.waitForFunction(() => window.__copied.length === 2);
+      expect(await ui.page.evaluate(() => window.__copied[1])).toBe(`${CSS_PATH}:517`);
+      const del = ".m-df-hunk:nth-child(1) .m-df-l.del";
+      await hold(ui, del);
+      await ui.page.waitForSelector(".m-rv-lmenu");
+      expect(await ui.page.textContent(".m-rv-lmenu .m-rv-mcap")).toBe("mobile.css · was line 516 · removed");
+      await ui.page.locator(".m-rv-lmenu [role=menuitem]", { hasText: "Copy path:line" }).click();
+      await ui.page.waitForFunction(() => window.__copied.length === 3);
+      expect(await ui.page.evaluate(() => window.__copied[2])).toBe(`${CSS_PATH}:516 (removed)`);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("review E: Open the file here opens the project's editor at that line", async () => {
+    const ui = await openCss();
+    try {
+      await hold(ui, line(517));
+      await ui.page.waitForSelector(".m-rv-lmenu");
+      await ui.page.locator(".m-rv-lmenu [role=menuitem]", { hasText: "Open the file here" }).click();
+      await ui.page.waitForFunction(() => document.body.dataset.mview === "project", null, { timeout: 8000 });
+      expect((await navNow(ui)).route).toMatchObject({ view: "project", pane: "editor" });
+      await ui.page.waitForFunction(() => document.querySelector("#editor-pane .cm-content")?.textContent.length > 0, null, { timeout: 8000 }).catch(() => {});
+      expect(writes(ui)).toBe("");
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("review E: a scroll, a short tap, or a press from Back's edge never opens a line's menu", async () => {
+    const ui = await openCss();
+    try {
+      await hold(ui, line(517), { dy: 30 }); // moved: a scroll
+      await hold(ui, line(517), { ms: 150 }); // a tap
+      await hold(ui, line(517), { x: 8 }); // Back's edge (mobileNav.js EDGE)
+      await ui.page.waitForTimeout(300);
+      expect(await ui.page.$(".m-rv-lmenu")).toBeNull();
+      expect(await ui.page.$(".m-df.m-df-lifting")).toBeNull();
+      // A scroll of the page while held cancels it too.
+      const b = await ui.page.locator(line(517)).boundingBox();
+      await ui.page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+      await ui.page.mouse.down();
+      await ui.page.evaluate(() => {
+        const s = document.querySelector(".m-screen");
+        s.scrollTop += 40;
+        s.dispatchEvent(new Event("scroll"));
+      });
+      await ui.page.waitForTimeout(700);
+      await ui.page.mouse.up();
+      expect(await ui.page.$(".m-rv-lmenu")).toBeNull();
+      expect(writes(ui)).toBe("");
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("review E with VoiceOver: no long press — each line is a button (\"menu\") whose double-tap opens the same menu; a right click and the menu key do too", async () => {
+    const ui = await openCss();
+    try {
+      await ui.page.evaluate(() => (document.documentElement.dataset.vo = ""));
+      await ui.page.waitForFunction(() => document.querySelector('.m-df-l[data-ln="517"]')?.getAttribute("role") === "button");
+      expect(await ui.page.getAttribute(line(517), "aria-haspopup")).toBe("menu");
+      expect(await ui.page.textContent(`${line(517)} .m-df-vh`)).toBe("Added, line 517: ");
+      await ui.page.click(line(517)); // VoiceOver's double-tap is a click
+      await ui.page.waitForSelector(".m-rv-lmenu");
+      expect(await items(ui)).toEqual(["Quote in session", "Copy line", "Copy path:line", "Open the file here"]);
+      await ui.page.keyboard.press("Escape");
+      await ui.page.locator(".m-rv-lmenu").waitFor({ state: "detached" });
+      await ui.page.focus(line(518));
+      await ui.page.keyboard.press("Enter");
+      await ui.page.waitForSelector(".m-rv-lmenu");
+      expect(await ui.page.textContent(".m-rv-lmenu .m-rv-mcap")).toBe("mobile.css · line 518 · added");
+      await ui.page.keyboard.press("Escape");
+      await ui.page.locator(".m-rv-lmenu").waitFor({ state: "detached" });
+      await ui.page.evaluate(() => delete document.documentElement.dataset.vo);
+      await ui.page.waitForFunction(() => !document.querySelector('.m-df-l[data-ln="517"]').hasAttribute("role"));
+      // Off again: a tap is only a tap; a right click still opens it.
+      await ui.page.click(line(517));
+      await ui.page.waitForTimeout(200);
+      expect(await ui.page.$(".m-rv-lmenu")).toBeNull();
+      await ui.page.click(line(515), { button: "right" });
+      await ui.page.waitForSelector(".m-rv-lmenu");
+      expect(await ui.page.textContent(".m-rv-lmenu .m-rv-mcap")).toBe("mobile.css · line 515 · unchanged");
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("review E: the menu's 44pt rows and names; Reduce Motion (the lift doesn't move); Reduce Transparency; contrast, dark and light", async () => {
+    const ui = await openCss();
+    try {
+      await hold(ui, line(517));
+      await ui.page.waitForSelector(".m-rv-lmenu");
+      await assertTargets(ui.page, ".m-rv-lmenu");
+      await assertReducedTransparency(ui.page, [".m-rv-lmenu"]);
+      await ui.page.evaluate(() => delete document.documentElement.dataset.glass);
+      await assertContrast(ui.page, [".m-rv-lmenu .m-rv-mcap", ".m-rv-lmenu .m-menu-row .txt"]);
+      await ui.page.keyboard.press("Escape");
+      await ui.page.locator(".m-rv-lmenu").waitFor({ state: "detached" });
+      // Reduce Motion: the dim is there at once, nothing eases.
+      await ui.page.emulateMedia({ reducedMotion: "reduce" });
+      await hold(ui, line(517));
+      await ui.page.waitForSelector(".m-rv-lmenu");
+      await assertReducedMotion(ui.page, [".m-df-l", ".m-df-hh"]);
+      await assertReducedMotion(ui.page, [".m-rv-lifted"]);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

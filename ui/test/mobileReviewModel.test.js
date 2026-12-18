@@ -9,6 +9,7 @@ import {
   STAT_BLOCKS, statBlocks, letterOf, splitPath, compactAgo, agoText, saidParts, parseDiffStat,
   ownerOf, startOf, fileRow, fileLabel, commitRow, reviewModel, filterFiles, routeTitle,
   hunkHead, diffRows, hunkModel, fileDiffModel, pagerModel, toggleFold, foldAll, MAX_FOLDS, gutter, withTokens,
+  lineRef, lineMenu, PRESS_MS, PRESS_SLOP, pressCanStart, pressMoved,
 } from "../src/mobileReviewModel.js";
 
 const MIN = 60_000;
@@ -602,5 +603,91 @@ describe("syntax colour inside word parts", () => {
       [{ text: "a", cls: null }, { text: "b", cls: "hl-str" }],
       [{ text: "c", cls: "hl-str" }, { text: "d", cls: null }],
     ]);
+  });
+});
+
+// --- review E: a long press on a line --------------------------------------------
+
+describe("review E: a line's menu and its quote", () => {
+  // review E's hunk of ui/mobile.css: 515 context, a removed line, 516–521 added.
+  const hunk = {
+    header: "@@ -515,3 +515,8 @@ .m-kacc",
+    lines: [
+      " html.mobile body[data-mtyping][data-mshort] .m-kacc {",
+      "-  bottom: calc(var(--m-kb) + 4px); gap: 4px; }",
+      "+  bottom: calc(var(--m-kb, 0px) + 4px); gap: 4px;",
+      "+  transition: bottom .25s cubic-bezier(.2, .8, .2, 1);",
+      "+}",
+      " :is(html.mobile, html.ipad) .m-compose {",
+    ],
+  };
+  const rows = diffRows(hunk);
+  const PATH = "ui/mobile.css";
+
+  test("an added line quotes the file as it is now: \"path:line \", the caption the mockup prints", () => {
+    const r = lineRef(PATH, [rows[3]]);
+    expect(r.ref).toBe("ui/mobile.css:517");
+    expect(r.quote).toBe("ui/mobile.css:517 ");
+    expect(r.caption).toBe("mobile.css · line 517 · added");
+    expect(r.text).toBe("  transition: bottom .25s cubic-bezier(.2, .8, .2, 1);");
+    expect(r.at).toBe(517);
+  });
+
+  test("an unchanged line quotes its number; its caption says so", () => {
+    const r = lineRef(PATH, [rows[0]]);
+    expect(r.quote).toBe("ui/mobile.css:515 ");
+    expect(r.caption).toBe("mobile.css · line 515 · unchanged");
+  });
+
+  test("a removed line has no number now: it quotes the number it had, marked removed", () => {
+    const r = lineRef(PATH, [rows[1]], { near: 516 });
+    expect(r.ref).toBe("ui/mobile.css:516 (removed)");
+    expect(r.quote).toBe("ui/mobile.css:516 (removed) ");
+    expect(r.caption).toBe("mobile.css · was line 516 · removed");
+    // Opening the file goes where it was: the line that took its place.
+    expect(r.at).toBe(516);
+  });
+
+  test("a range quotes \"path:a-b \" in the new file's numbers; a removed line inside it adds none", () => {
+    const r = lineRef(PATH, rows.slice(1, 5));
+    expect(r.quote).toBe("ui/mobile.css:516-518 ");
+    expect(r.caption).toBe("mobile.css · lines 516–518");
+    expect(r.text.split("\n")).toHaveLength(4);
+    expect(lineRef(PATH, rows.slice(2, 3)).quote).toBe("ui/mobile.css:516 ");
+  });
+
+  test("a range of removed lines alone quotes their old numbers, marked", () => {
+    const del = diffRows({ header: "@@ -10,3 +10,1 @@", lines: ["-a", "-b", " c"] });
+    expect(lineRef("x.js", del.slice(0, 2)).quote).toBe("x.js:10-11 (removed) ");
+  });
+
+  test("the menu: Quote in session first, then Copy line, Copy path:line, Open the file here — nothing that approves, keeps or undoes", () => {
+    const m = lineMenu(PATH, [rows[3]]);
+    expect(m.caption).toBe("mobile.css · line 517 · added");
+    expect(m.label).toBe("Line 517 of mobile.css");
+    expect(m.entries.map((e) => e.id)).toEqual(["quote", "copy", "copyRef", "open"]);
+    expect(m.entries.map((e) => e.label)).toEqual(["Quote in session", "Copy line", "Copy path:line", "Open the file here"]);
+    expect(m.entries.map((e) => e.icon)).toEqual(["bubble", "doc", "copy", "chevron-right"]);
+    expect(m.entries.some((e) => /approve|keep|undo|stage|stop|delete|accept|reject/i.test(e.label))).toBe(false);
+  });
+
+  test("the menu drops what it can't do: no session, no Quote; no project here, no Open; a range copies lines", () => {
+    expect(lineMenu(PATH, [rows[3]], { canQuote: false }).entries.map((e) => e.id)).toEqual(["copy", "copyRef", "open"]);
+    expect(lineMenu(PATH, [rows[3]], { canOpen: false }).entries.map((e) => e.id)).toEqual(["quote", "copy", "copyRef"]);
+    const range = lineMenu(PATH, rows.slice(2, 5));
+    expect(range.entries.find((e) => e.id === "copy").label).toBe("Copy lines");
+    expect(range.label).toBe("Lines 516 to 518 of mobile.css");
+    expect(lineMenu(PATH, [rows[1]], { near: 516 }).label).toBe("Removed line, was 516, of mobile.css");
+  });
+
+  test("press and hold: half a second, cancelled by 10pt of movement (a scroll), never from the back-swipe edge", () => {
+    expect(PRESS_MS).toBe(500);
+    expect(PRESS_SLOP).toBe(10);
+    expect(pressMoved(3, 4)).toBe(false);
+    expect(pressMoved(0, 11)).toBe(true);
+    expect(pressMoved(8, 8)).toBe(true);
+    expect(pressCanStart(10)).toBe(false); // mobileNav.js EDGE: Back's swipe owns it
+    expect(pressCanStart(24)).toBe(false);
+    expect(pressCanStart(60)).toBe(true);
   });
 });

@@ -162,6 +162,24 @@ const reviewFileSteps = ({ imports = false, next = 0 } = {}) => async ({ ui, pag
   await sleep(200);
 };
 
+/// Review E: mobile.css (the pager's next), and a long press on line 517.
+async function reviewLineMenu(args) {
+  const { page, sleep } = args;
+  await reviewFileSteps({ next: 1 })(args);
+  const line = page.locator('.m-df-l[data-ln="517"]');
+  await line.waitFor({ timeout: 8000 }).catch(() => {});
+  await line.scrollIntoViewIfNeeded().catch(() => {});
+  const b = await line.boundingBox().catch(() => null);
+  if (b) {
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+    await page.mouse.down();
+    await sleep(700);
+    await page.mouse.up();
+  }
+  await page.waitForSelector(".m-rv-lmenu", { timeout: 4000 }).catch(() => {});
+  await sleep(400);
+}
+
 const enc = (str) => [...new TextEncoder().encode(str)];
 
 /// Session A: three sessions in term.hut — claude asking (the transcript of
@@ -623,6 +641,8 @@ export const MOCKUP_STATES = {
     C: { steps: reviewFileSteps() },
     // mobile.css, the second file, in light.
     D: { steps: reviewFileSteps({ next: 1 }) },
+    // mobile.css, line 517 held: lifted, the rest dimmed, its menu open.
+    E: { steps: reviewLineMenu },
   },
   search: {
     _: { nav: { tab: "search" } },
