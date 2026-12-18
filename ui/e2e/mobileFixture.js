@@ -21,6 +21,9 @@ export const IPHONE = {
 export const STUDIO = { host: "studio", user: "hutson" };
 export const BOX = { host: "build-box", user: "dev", port: 2222 };
 export const MINI = { host: "m1mini", user: "hutson" };
+/// The phone's install id in the iPhone world.
+export const PHONE_INSTALL = "iphone1";
+
 export const KEY =
   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBj5dDyZIuifudksdSIJINr84vd3D1fKpJbMwl8NXmWj iphone@term.hut";
 
@@ -126,6 +129,10 @@ function phoneWorld(b, doc, opts) {
   });
   b.on("ssh_pubkey", () => KEY);
   b.on("pty_spawn", () => 1);
+  // The phone's own install id, as every install has one: the world's panes
+  // were all started by other devices (iphoneWorld.js MAC_INSTALL, studio's
+  // own desktop), so none of them is this phone's.
+  b.on("install_id", () => PHONE_INSTALL);
   return w;
 }
 

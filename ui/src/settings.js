@@ -361,6 +361,10 @@ export const DEFAULTS = {
   "mobile.dpad.size": "medium",
   "mobile.dpad.fade": true,
   "mobile.dpad.repeat": true,
+  // What the phone runs to open an agent it has no pane for (a background
+  // Claude session, a `th agent run` agent): a new shell in the agent's
+  // project on its server, with this typed into it (mobileUi.js openSession).
+  "mobile.agentsCommand": "claude agents --dangerously-skip-permissions",
 };
 
 // The legacy top-level keys, and where each one now lives.

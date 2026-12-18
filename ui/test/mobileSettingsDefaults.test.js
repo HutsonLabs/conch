@@ -32,3 +32,11 @@ test("the desktop terminal still starts at 13pt; the phone's start size comes fr
   expect(termStartSize({ ax: false })).toBe(13);
   expect(termStartSize({ ax: true })).toBe(19);
 });
+
+// An agent with no pane the phone can attach to (a background Claude session,
+// a `th agent run` agent) opens as a new shell in its project on its server,
+// running the agent CLI's own agents view: this command, the user's own,
+// verbatim (slice D1).
+test("the phone opens a paneless agent with the user's own agents command", () => {
+  expect(DEFAULTS["mobile.agentsCommand"]).toBe("claude agents --dangerously-skip-permissions");
+});

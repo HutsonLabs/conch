@@ -15,6 +15,15 @@
 // bent to fit. Times are as drawn: `ago` is the row's relative time, and the
 // clock times (`lastSeen`, `endedAt`) read against the mockups' 9:41 (CLOCK).
 //
+// The agents are served the way real servers serve them (slice D1): each
+// server's pane listing (pane_list_remote, the lines panes.rs list_line
+// writes) names every holder there — studio's own desktop's panes, and the
+// panes the Mac started on box — with each pane's screen read by
+// pane_capture_remote; the server's Claude Code state (claude_state, as
+// hut_core::claude_state serializes it) says what each claude under a holder
+// is doing, and holds one background session no pane shows. The app derives
+// every state and last line from those, as it does on a real server.
+//
 // Nothing here approves, stops or deletes an agent (noAgentControl.test.js):
 // it only answers reads.
 
@@ -57,10 +66,37 @@ export const PROJECTS = [
 const MINUTES = { now: 0, "2m": 2, "6m": 6, "12m": 12, "14m": 14, "25m": 25, "40m": 40, "1h": 60, "2h": 120 };
 export const agoMinutes = (ago) => MINUTES[ago] ?? 0;
 
+/// The install that started box's panes: the Mac, which works on box over
+/// SSH (shellKeys.js sessionName: `hut_<install>_<paneKey>`). studio is the
+/// Mac itself, so its panes are its own desktop's: unscoped `hut_<paneKey>`.
+export const MAC_INSTALL = "mac0001";
+
+/// Where each agent runs, as a server reports it:
+///   pane        a holder on its server, listed by pane_list_remote; `install`
+///               the device that started it (null: the server's own desktop)
+///   legacy      a legacy tmux pane whose agent exited, kept on screen
+///               (remain-on-exit): listed dead — the only way a listing
+///               shows an ended agent
+///   background  a Claude session no pane shows (a background job): only
+///               the server's claude_state has it
+const WHERE = {
+  "termhut-wait": { kind: "pane", install: null },
+  "hutserver-wait": { kind: "background" },
+  "vtparse-work": { kind: "pane", install: MAC_INSTALL },
+  "termhut-work": { kind: "pane", install: null },
+  "hutserver-ended": { kind: "legacy", install: MAC_INSTALL },
+  "vtparse-done": { kind: "pane", install: MAC_INSTALL },
+  "termhut-done": { kind: "pane", install: null },
+  "sensors-wait": { kind: "pane", install: MAC_INSTALL },
+  "homelab-error": { kind: "pane", install: MAC_INSTALL },
+};
+
 /// The agents, in Now's order (now A, B), then pi's (states D; collapsed
 /// under Q14, so Now never shows them). `lastLine` is the row's quote,
-/// `title` the session's title capsule, `session` the pane's name on its
-/// server (SCREENS keys).
+/// `title` the session's title capsule, `session` the pane's holder name on
+/// its server (SCREENS keys; null for the background session), `where`
+/// how its server reports it (WHERE), `pid` its holder's and `claudePid`
+/// the claude under it.
 export const AGENTS = [
   { id: "termhut-wait", server: "studio", project: "term.hut", agent: "claude", state: "waiting", branch: "main", ago: "2m",
     lastLine: "Allow edit to src/lib.rs?" },
@@ -82,7 +118,12 @@ export const AGENTS = [
   // mockups' Now (pi collapsed, Q14) is unchanged.
   { id: "homelab-error", server: "pi", project: "homelab", agent: "claude", state: "error", branch: "main", ago: "40m",
     lastKnown: "9:12", lastLine: "API Error: the run stopped after 3 retries" },
-].map((a) => ({ ...a, title: `${a.agent} · ${a.project}`, session: `hut_${a.server}_${a.id.replace(/-/g, "_")}` }));
+].map((a, i) => {
+  const where = WHERE[a.id];
+  const session = where.kind === "background" ? null
+    : `hut_${where.install ? `${where.install}_` : ""}sh_${a.id.replace(/-/g, "")}`;
+  return { ...a, title: `${a.agent} · ${a.project}`, where, session, pid: 4100 + i, claudePid: 5100 + i };
+});
 
 /// Project A (Sessions) as drawn for term.hut: its own rows, which differ
 /// from Now's (another moment of the same project).
@@ -271,7 +312,7 @@ const RULE = "─".repeat(62);
 /// (the ended hut-server session), as their screens read; the other agents
 /// get a screen made from their last line (screenOf).
 export const SCREENS = {
-  hut_studio_termhut_wait: [
+  hut_sh_termhutwait: [
     "> the attach resize race: when the phone and",
     "  the mac attach at once, the holder ends up",
     "  at the wrong size. fix it in hut-server",
@@ -307,7 +348,7 @@ export const SCREENS = {
     "   2. Yes, allow all edits during this session (shift+tab)",
     "   3. No, and tell Claude what to do differently (esc)",
   ].join("\n"),
-  hut_box_hutserver_ended: [
+  hut_mac0001_sh_hutserverended: [
     "> the attach resize race: when the phone and",
     "  the mac attach at once, the holder ends up",
     "  at the wrong size. fix it in hut-server",
@@ -423,19 +464,44 @@ export function iphoneWorld({ states = {}, nowMs = null } = {}) {
     return out;
   };
 
-  /// One agent as agents_list reports it: live and mid-turn while working;
-  /// live between turns while waiting or done; exited when ended or errored.
-  const agentRow = (a) => {
+  const onServer = (s) => AGENTS.filter((a) => a.server === s.name);
+  /// The project column a pane's listing carries: its folder, as the
+  /// spawning app names it (shellKeys.js projectSession).
+  const projectCol = (p) => p.path.replace(/\/+$/, "").split("/").pop().replace(/[^A-Za-z0-9_-]+/g, "-");
+  /// A pane's listing line (panes.rs list_line; a legacy pane's from
+  /// legacy_tmux.rs LIST_FORMAT): `@id  name  project  dead  command  cwd`.
+  const listLine = (a) => {
     const p = projectByName(a.project);
+    const legacy = a.where.kind === "legacy";
+    return [legacy ? `@${a.pid - 4090}` : `@h${a.pid}`, a.session, projectCol(p), legacy ? "1" : "0", a.agent, p.path].join("\t");
+  };
+  /// A plain shell beside the agents (project A's), which is no agent's.
+  const SHELL = { name: "hut_sh_termhutzsh", line: "@h4099\thut_sh_termhutzsh\tterm-hut\t0\tzsh\t/Users/hutson/code/term.hut" };
+  /// The Claude session behind a claude agent, as hut_core::claude_state
+  /// serializes ClaudeSession. Waiting, it says what for; busy, its call in
+  /// flight; a background job, its own line for what it needs.
+  const claudeSession = (a) => {
+    const p = projectByName(a.project);
+    const bg = a.where.kind === "background";
+    const status = { waiting: "waiting", working: "busy" }[a.state] ?? "idle";
+    const at = now() - agoMinutes(a.ago) * 60_000;
     return {
-      id: a.id,
-      live: a.state === "waiting" || a.state === "working" || a.state === "done",
-      midTurn: a.state === "working",
-      turns: 3,
-      mtime: Math.floor(now() / 1000 - agoMinutes(a.ago) * 60),
-      meta: { cwd: p.path, label: a.project, runtime: a.agent, title: a.title, branch: a.branch, state: a.state, lastLine: a.lastLine, session: a.session },
+      pid: a.claudePid, sessionId: `${a.id}-session`, name: bg ? a.project : null, kind: bg ? "bg" : "interactive",
+      status, cwd: p.path, updatedAt: at, startedAt: at - 30 * 60_000,
+      jobId: bg ? `job-${a.id}` : null, jobState: bg ? (status === "busy" ? "working" : status) : null,
+      jobDetail: bg && status === "busy" ? a.lastLine : null,
+      repo: p.path, worktree: null, branch: a.branch, workflows: [],
+      waitingFor: status === "waiting" ? (bg ? "input needed" : "permission prompt") : null,
+      jobNeeds: bg && status === "waiting" ? a.lastLine : null,
+      shells: [],
+      pending: status === "busy" && a.agent === "claude" && /^Reading /.test(a.lastLine)
+        ? { tool: "Read", target: a.lastLine.replace(/^Reading /, ""), question: null, options: [], more: 0 }
+        : null,
     };
   };
+  /// The claude agents Claude Code's files know of: every live claude pane's
+  /// session and the background ones (an exited pane's claude is gone).
+  const claudeAgents = (s) => onServer(s).filter((a) => a.agent === "claude" && a.where.kind !== "legacy");
 
   const handlers = () => ({
     anchors_load: () => ({
@@ -448,17 +514,44 @@ export function iphoneWorld({ states = {}, nowMs = null } = {}) {
       return s.state === "disconnected" ? { state: "disconnected", error: s.error ?? null } : { state: s.state };
     },
     host_facts: ({ conn }) => ({ os: serverOf(conn)?.os ?? "Linux", distro: "", shell: "/bin/zsh" }),
+    // No detached (`th agent run`) agents on any server.
     agents_list: ({ conn }) => {
       const s = serverOf(conn);
       if (!s) return [];
       if (!up(s)) throw unreachable(s);
-      return AGENTS.filter((a) => a.server === s.name).map(agentRow);
+      return [];
+    },
+    // Every holder on the server, whoever started it (remote::holders
+    // list_remote: the raw lines).
+    pane_list_remote: ({ conn }) => {
+      const s = serverOf(conn);
+      if (!s) return "";
+      if (!up(s)) throw unreachable(s);
+      const lines = onServer(s).filter((a) => a.session).map(listLine);
+      if (s.name === "studio") lines.push(SHELL.line);
+      return lines.join("\n") + "\n";
     },
     pane_capture_remote: ({ conn, session }) => {
       const s = serverOf(conn);
       if (s && !up(s)) throw unreachable(s);
       const a = AGENTS.find((x) => x.session === session && x.server === s?.name);
-      return a ? screenOf(a) : "";
+      if (a) return screenOf(a);
+      if (session === SHELL.name && s?.name === "studio") return "~/code/term.hut ❯ ";
+      throw `${session} has no holder on ${conn?.host}`;
+    },
+    // The server's Claude Code, read by its hut-server (hut_core::claude_state):
+    // `panePids` are the holders' pids the app asks about.
+    claude_state: ({ conn, panePids = [] }) => {
+      const s = serverOf(conn);
+      if (!s) throw "claude_state: this machine has no Claude here";
+      if (!up(s)) throw unreachable(s);
+      const agents = claudeAgents(s);
+      return {
+        sessions: agents.map(claudeSession),
+        panes: agents
+          .filter((a) => a.where.kind === "pane" && panePids.includes(a.pid))
+          .map((a) => ({ panePid: a.pid, pid: a.claudePid, sessionPid: a.claudePid, client: false })),
+      };
     },
     git_status: ({ path, conn }) => {
       const p = projectAt(path, conn);

@@ -17,7 +17,7 @@
 // Reduce Transparency: html[data-glass="solid"] turns the glass solid with a
 // 1px border (sheet.css).
 import { detentFrames, stops, settle, dragTop, dimOpacity, menuPlacement } from "./sheetDetents.js";
-import { ICONS } from "./mobileIcons.js";
+import { ICONS, kitIcon } from "./mobileIcons.js";
 
 const FOCUSABLE =
   'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), ' +
@@ -27,6 +27,10 @@ const OUT_MS = 420; // the longest close animation, plus room
 const Z = 105; // above the old IA's scrims and modals (100)
 
 let seq = 0;
+
+/// A glyph by name: the app's own (ICONS), else the mockups' kit (KIT_ICONS:
+/// text-cursor, xmark-circle…); "" for a name neither knows.
+const glyph = (name) => (name && Object.hasOwn(ICONS, name) ? ICONS[name] : kitIcon(name));
 
 /// The safe-area insets as the layout sees them (--m-sat and friends).
 function insetsNow() {
@@ -56,7 +60,7 @@ function iconButton(cls, icon, label) {
   const b = el("button", `m-sheet-btn ${cls}`);
   b.type = "button";
   b.setAttribute("aria-label", label);
-  b.innerHTML = ICONS[icon] ?? "";
+  b.innerHTML = glyph(icon);
   return b;
 }
 
@@ -380,7 +384,7 @@ export function sheet(opts = {}) {
 // --- menus --------------------------------------------------------------------
 
 /// Open a pull-down menu from `anchor` (an element, or a DOMRect-like box).
-/// `entries`: { label, sub?, icon? (an ICONS name), role?: "destructive",
+/// `entries`: { label, sub?, icon? (an ICONS or KIT_ICONS name), role?: "destructive",
 /// disabled?, checked?, onSelect } rows; "-" or { separator: true } between
 /// sections; { palette: [{ label, text, size?, onSelect } | { value, detail }] }
 /// for a row of small controls that keep the menu open (an onSelect that
@@ -482,10 +486,10 @@ export function menu(anchor, entries, { label = null } = {}) {
     const txt = el("span", "txt", entry.label);
     if (entry.sub) txt.append(el("small", null, entry.sub));
     row.append(txt);
-    if (entry.icon && ICONS[entry.icon]) {
+    if (entry.icon && glyph(entry.icon)) {
       const i = el("span", "ic");
       i.setAttribute("aria-hidden", "true");
-      i.innerHTML = ICONS[entry.icon];
+      i.innerHTML = glyph(entry.icon);
       row.append(i);
     }
     row.addEventListener("click", () => {

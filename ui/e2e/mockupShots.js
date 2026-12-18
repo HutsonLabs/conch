@@ -26,6 +26,7 @@ import { browserPath, playwright } from "./harness.js";
 import { bootPhone } from "./mobileFixture.js";
 import { setAppearance, withIncreaseContrast } from "./a11yChecks.js";
 import { PAGES, stateFor } from "./mockupStates.js";
+import { SIZES } from "../src/mobileA11y.js";
 
 const ROOT = join(import.meta.dir, "../..");
 const BASE = (process.env.HUT_MOCKUPS ?? "http://127.0.0.1:4747/iphone/").replace(/\/?$/, "/");
@@ -100,8 +101,16 @@ async function screensOf(page, name) {
 
 /// The app in `state` (mockupStates.js), screenshotted to `path`.
 async function appShot(pw, state, path) {
-  const init = state.nav
-    ? [(nav) => localStorage.setItem("hut.mobile.nav", JSON.stringify(nav)), { v: 2, route: null, last: null, ...state.nav }]
+  // An AX size is the text size the app measures at boot (mobileA11y.js
+  // SIZES: AX3's body is 40px), so it is set before the page's scripts run,
+  // as iOS would have it, not painted on afterwards.
+  const body = state.ax ? SIZES.find((s) => s.name === state.ax)?.body ?? null : null;
+  const nav = state.nav ? { v: 2, route: null, last: null, ...state.nav } : null;
+  const init = nav || body != null
+    ? [({ nav, body }) => {
+      if (nav) localStorage.setItem("hut.mobile.nav", JSON.stringify(nav));
+      if (body != null) window.__HUT_BODY_PX__ = body;
+    }, { nav, body }]
     : null;
   const ui = await bootPhone(pw, { world: "iphone", worldOpts: state.worldOpts ?? {}, doc: state.doc ?? {}, init, scale: 1 });
   const p = ui.page;
@@ -112,7 +121,6 @@ async function appShot(pw, state, path) {
     if (state.appearance === "light") await setAppearance(p, "light");
     if (state.glass) await p.evaluate((g) => (document.documentElement.dataset.glass = g), state.glass);
     if (state.contrast === "more") await withIncreaseContrast(p);
-    if (state.ax) await p.evaluate((ax) => (document.documentElement.dataset.ax = ax), state.ax);
     await sleep(600);
     await state.steps?.({ ui, page: p, sleep });
     if (state.keyboard) await fakeKeyboard(p, state.keyboard);

@@ -7,7 +7,7 @@ import { test, expect } from "bun:test";
 import {
   readScreen, cardStatus, sessionCards, orderCards, filterCards, waitingCount, groupCards, sessionName, askText,
   matchClaude, panePid, claudeStreams, claudeWhere, placeFor, backgroundCards, elapsed,
-  claudeAsk, claudeDoing, endable, endPrompt, restingCards,
+  claudeAsk, claudeDoing, endable, endPrompt, restingCards, agentPanes, cardRef,
   STATUS_LABEL,
 } from "../src/agentSessions.js";
 
@@ -454,4 +454,102 @@ test("ending always asks, and names work that would be cut off", () => {
   expect(many.title).toBe("End 3 sessions?");
   expect(many.body).toBe("This stops 3 agents and their shells. 2 of them are working or waiting on you.");
   expect(many.confirmLabel).toBe("End 3");
+});
+
+// --- Every agent on every server (slice D1) ----------------------------------
+//
+// The phone has no machine of its own: every agent it shows is on a server,
+// in a pane some device (the server's own desktop, a laptop) started, or a
+// Claude session no pane shows at all. A server's listing names every holder
+// there; these rows keep the other devices' ones, marked, beside ours.
+
+test("a server's listing: this install's holders and every other device's, marked; anything else is left out", () => {
+  // As parseWindows(pane_list_remote, installId) reads it.
+  const windows = [
+    { id: "@h10", name: "hut_mine1_sh_aaaaaa", project: "app", paneKey: "sh_aaaaaa", dead: false, command: "claude", cwd: "/r/app" },
+    { id: "@h11", name: "hut_mac0001_sh_bbbbbb", project: "app", paneKey: null, dead: false, command: "codex", cwd: "/r/app" },
+    // The server's own desktop's pane: unscoped, a local name there.
+    { id: "@h12", name: "hut_sh_cccccc", project: "app", paneKey: null, dead: false, command: "zsh", cwd: "/r/app" },
+    // A window someone opened themselves: never ours to show or touch.
+    { id: "@3", name: "scratch", project: null, paneKey: null, dead: false, command: "vim", cwd: "/tmp" },
+  ];
+  const rows = agentPanes(windows, "mine1");
+  expect(rows.map((r) => [r.session, r.holder])).toEqual([
+    ["hut_mine1_sh_aaaaaa", { install: "mine1", mine: true }],
+    ["hut_mac0001_sh_bbbbbb", { install: "mac0001", mine: false }],
+    ["hut_sh_cccccc", { install: null, mine: false }],
+  ]);
+  // The row shape listSessions gives (shellPersist.js): a host's listing
+  // has no pid, activity or clients.
+  expect(rows[1]).toEqual({
+    window: "@h11", session: "hut_mac0001_sh_bbbbbb", project: "app", dead: false,
+    pid: null, activity: null, clients: null, command: "codex", cwd: "/r/app",
+    holder: { install: "mac0001", mine: false },
+  });
+  // Without an id of our own, nothing there is ours.
+  expect(agentPanes(windows, null).map((r) => r.holder.mine)).toEqual([false, false, false]);
+});
+
+test("cards on a server: another device's pane is a card, marked with its holder, and never endable from here", () => {
+  const conn = { host: "box", user: "dev" };
+  const hosts = [{ conn, sessions: [
+    { session: "hut_mac0001_sh_bbbbbb", project: "app", command: "claude", window: "@h900", pid: null, cwd: "/r/app", activity: null,
+      holder: { install: "mac0001", mine: false } },
+    { session: "hut_mine1_sh_aaaaaa", project: "app", command: "claude", window: "@h950", pid: null, cwd: "/r/app", activity: null,
+      holder: { install: "mine1", mine: true } },
+  ] }];
+  // The host's Claude knows when the session under holder 900 last moved:
+  // the card's time, where the listing has none.
+  const state = { sessions: [sess({ pid: 77, sessionId: "s9", status: "idle", cwd: "/r/app", updatedAt: 500_000 })],
+    panes: [{ panePid: 900, pid: 77, sessionPid: 77, client: false }] };
+  const [theirs, ours] = sessionCards(hosts, new Map(), new Map([["box|hut_mac0001_sh_bbbbbb", "⏺ Rewrote the parser\n\n❯ "]]),
+    () => "box", () => "box", 600_000, new Map([["box", state]]));
+  expect(theirs).toMatchObject({ hostKey: "box", session: "hut_mac0001_sh_bbbbbb", holder: { install: "mac0001", mine: false }, activity: 500, status: "done" });
+  expect(theirs.lastLine).toBe("Rewrote the parser");
+  expect(endable(theirs)).toBe(false);
+  expect(restingCards([theirs, ours]).map((c) => c.session)).toEqual(["hut_mine1_sh_aaaaaa"]);
+  expect(ours.holder).toEqual({ install: "mine1", mine: true });
+  expect(endable(ours)).toBe(true);
+});
+
+test("this machine's cards are as they were: no holder, the listing's own time", () => {
+  const hosts = [{ conn: null, sessions: [w("hut_s", "app", "claude", { activity: 900 })] }];
+  const [c] = sessionCards(hosts, new Map(), new Map(), keyOf, labelOf, 1_000 * 1000);
+  expect(c.holder).toBe(null);
+  expect(c.activity).toBe(900);
+  expect(c.hostKey).toBe("");
+  expect(endable(c)).toBe(true);
+});
+
+test("the last line: what the agent last said (its ⏺ or • line), not the prompt, the spinner or a dialog", () => {
+  expect(readScreen("⏺ Reading ui/src/mobileNav.js\n\n✶ Working… (esc to interrupt)").lastLine).toBe("Reading ui/src/mobileNav.js");
+  expect(readScreen("⏺ First\n  more of it\n⏺ Bash(cargo test)\n  ⎿  ok\n⏺ All 48 tests pass.\n\n> ").lastLine).toBe("All 48 tests pass.");
+  expect(readScreen("• Rewriting Parser::advance\n\n› ").lastLine).toBe("Rewriting Parser::advance");
+  expect(readScreen("❯ ").lastLine).toBe(null);
+  expect(readScreen("").lastLine).toBe(null);
+});
+
+test("background cards on a server: its key, connection and name, and the line it last gave", () => {
+  const conn = { host: "box", user: "dev" };
+  const job = sess({ sessionId: "bg1", name: "hut-server", kind: "bg", status: "waiting", cwd: "/r/app", waitingFor: "input needed",
+    jobNeeds: "Run cargo test -p hut-proto? (y/n)", updatedAt: 9_000 });
+  const busy = sess({ sessionId: "bg2", name: "docs", kind: "bg", status: "busy", cwd: "/r/app", jobDetail: "writing the guide" });
+  const places = [{ path: "/r/app", project: "app" }];
+  const [a, b] = backgroundCards({ sessions: [job, busy], panes: [] }, new Set(), places, "box", 10_000, { hostKey: "dev@box:0", conn });
+  expect(a).toMatchObject({ id: "claude|dev@box:0|bg1", host: "box", hostKey: "dev@box:0", conn, status: "waiting", background: true, session: null });
+  expect(a.lastLine).toBe("Run cargo test -p hut-proto? (y/n)");
+  expect(b.lastLine).toBe("writing the guide");
+  // This machine's (the desktop's) keep their ids and their empty key.
+  const [local] = backgroundCards({ sessions: [busy] }, new Set(), places, "Local", 10_000);
+  expect(local).toMatchObject({ id: "claude|bg2", hostKey: "", conn: null, host: "Local" });
+});
+
+test("a card's ref: a pane by its holder, a paneless agent by its id, under the project's anchor", () => {
+  const anchor = { id: "p7", path: "/r/app" };
+  expect(cardRef({ hostKey: "dev@box:0", session: "hut_mac0001_sh_bbbbbb" }, anchor)).toBe("dev@box:0/p7/holder:hut_mac0001_sh_bbbbbb");
+  expect(cardRef({ hostKey: "dev@box:0", session: null, background: true, claudeId: "bg1" }, anchor)).toBe("dev@box:0/p7/agent:bg1");
+  expect(cardRef({ hostKey: "dev@box:0", session: null, detached: true, agentId: "ag_1" }, anchor)).toBe("dev@box:0/p7/agent:ag_1");
+  // Not in a project here, or on this machine (the phone has none): no ref.
+  expect(cardRef({ hostKey: "dev@box:0", session: "hut_x" }, null)).toBe(null);
+  expect(cardRef({ hostKey: "", session: "hut_x" }, anchor)).toBe(null);
 });

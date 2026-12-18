@@ -14,6 +14,7 @@
 // pane_kill the Shell sessions panel's Stop runs — endable and endPrompt
 // below decide which cards can go and what the confirm says.
 import { agentOf, terminalLook } from "./agentIcons.js";
+import { sessionRef, holderTab, agentTab } from "./mobileRouter.js";
 
 /// The programs that make a shell a session. The other agentIcons entries
 /// (nvim, lazygit, htop) are full-screen tools, not agents.
@@ -52,7 +53,8 @@ const CHOICE = /^(?:❯\s*)?\d+\.\s/;
 /// A screen line without the dialog's box edges and dashed rules.
 const clean = (line) => line.replace(/^[\s│]+|[\s│]+$/g, "").replace(/^[╌\s]+$/, "");
 
-/// What an agent's screen says: { working, ask, error, subagents, streams }.
+/// What an agent's screen says: { working, ask, error, subagents, streams,
+/// lastLine }.
 ///   working    the spinner's "esc to interrupt" (or cancel) is up, or a
 ///              stream is still running behind an idle prompt
 ///   ask        the permission prompt on screen, if it is the last thing
@@ -62,6 +64,8 @@ const clean = (line) => line.replace(/^[\s│]+|[\s│]+$/g, "").replace(/^[╌\
 ///   subagents  running Tasks while the spinner is up
 ///   streams    the background workflows in the footer: [{ name, done,
 ///              total, elapsed }]
+///   lastLine   what the agent last said: its last message's first line
+///              (Claude Code's ⏺, Codex's •, at the left edge), or null
 export function readScreen(text) {
   const raw = String(text ?? "").split("\n");
   const lines = raw.map(clean);
@@ -75,7 +79,18 @@ export function readScreen(text) {
     error: !working && tail.some((l) => /API Error/.test(l)),
     subagents: spinning ? countSubagents(lines) : 0,
     streams,
+    lastLine: lastSaid(raw),
   };
+}
+
+/// The first line of the agent's last message: a line that starts with its
+/// bullet at the left edge (an indented bullet is a list inside a message).
+function lastSaid(raw) {
+  for (let i = raw.length - 1; i >= 0; i--) {
+    const m = /^[⏺•]\s+(.*\S)/.exec(raw[i]);
+    if (m) return m[1].trim();
+  }
+  return null;
 }
 
 /// A workflow's progress line in Claude Code's footer:
@@ -311,10 +326,15 @@ export function placeFor(sess, places) {
 }
 
 /// Claude sessions no pane here shows — background jobs, a session in some
-/// other terminal — that work in one of this machine's projects (or one of
-/// its worktrees). Read-only, like every card: opening one switches to its
+/// other terminal — that work in one of a host's projects (or one of its
+/// worktrees). Read-only, like every card: opening one switches to its
 /// project; the agent itself is attached with `claude agents`.
-export function backgroundCards(state, taken, places, label, nowMs) {
+///
+/// `label` names the host; `hostKey` (anchors.connKey) and `conn` say which:
+/// this machine's (the default, "" and null) or a server's, whose
+/// hut-server read `state` there. A server's card ids carry its key, so two
+/// servers' sessions never collide.
+export function backgroundCards(state, taken, places, label, nowMs, { hostKey = "", conn = null } = {}) {
   const cards = [];
   for (const sess of state?.sessions ?? []) {
     if (taken.has(sess.sessionId)) continue;
@@ -324,12 +344,12 @@ export function backgroundCards(state, taken, places, label, nowMs) {
     const streams = claudeStreams(sess, nowMs);
     const ask = status === "waiting" ? claudeAsk(sess) : null;
     cards.push({
-      id: `claude|${sess.sessionId}`,
+      id: hostKey ? `claude|${hostKey}|${sess.sessionId}` : `claude|${sess.sessionId}`,
       name: sess.name || base(sess.cwd),
       status,
       host: label,
-      hostKey: "",
-      conn: null,
+      hostKey,
+      conn,
       project: place.project,
       session: null,
       window: null,
@@ -345,6 +365,10 @@ export function backgroundCards(state, taken, places, label, nowMs) {
       streams,
       where: claudeWhere(sess),
       detail: status === "working" ? sess.jobDetail ?? null : null,
+      // No screen to read: the job's own line for what it needs, else what
+      // it is doing.
+      lastLine: (status === "waiting" ? sess.jobNeeds : null) ?? sess.jobDetail ?? null,
+      holder: null,
       doing: claudeDoing(sess, status, ask),
       running: status === "working" ? sess.shells ?? [] : [],
       claudeId: sess.sessionId,
@@ -385,7 +409,10 @@ export function sessionCards(hosts, open, screens, keyOf, labelOf, nowMs, claude
       // Each host's state is read against its own process tree.
       const state = claude instanceof Map ? claude.get(hostKey) : conn ? null : claude;
       const sess = matchClaude(s, title, state);
-      const status = cardStatus({ dead: s.dead, screen, rang: !!tab?.rang, activity: s.activity, now: nowMs, claude: sess });
+      // A host's listing has no last-output time; its Claude's own record
+      // of the session does.
+      const activity = s.activity ?? (sess?.updatedAt ? sess.updatedAt / 1000 : null);
+      const status = cardStatus({ dead: s.dead, screen, rang: !!tab?.rang, activity, now: nowMs, claude: sess });
       const fromFiles = sess?.workflows?.length ? claudeStreams(sess, nowMs) : null;
       // The files know a question the screen parser doesn't; the screen
       // still has the ask when the files don't reach (SSH, unmatched).
@@ -404,7 +431,13 @@ export function sessionCards(hosts, open, screens, keyOf, labelOf, nowMs, claude
         cwd: s.cwd,
         agentCwd: sess?.cwd ?? s.cwd ?? null,
         agent,
-        activity: s.activity,
+        activity,
+        // Which device's pane this is, on a server (agentPanes): `{ install,
+        // mine }`, null on this machine. Another device's pane is shown,
+        // never ended from here.
+        holder: s.holder ?? null,
+        // What the agent last said, off its screen, where read.
+        lastLine: screen?.lastLine ?? null,
         // The pane's process has exited (status stays "error", which the
         // desktop shows as it always has): the iPhone reads it as
         // "Ended · 21:27" (mobileStates.js), at its last activity, in ms.
@@ -441,8 +474,49 @@ export function filterCards(cards, query) {
 }
 
 /// Can this card be ended from the view? Only one with a shell behind it: a
-/// background job (no pane here) has nothing for pane_kill to reach.
-export const endable = (c) => !!c?.session && !c.background;
+/// background job (no pane here) has nothing for pane_kill to reach, and
+/// another device's pane on a server is that device's to end.
+export const endable = (c) => !!c?.session && !c.background && c.holder?.mine !== false;
+
+// --- Every server's panes (the phone's agents) --------------------------------
+
+/// A holder's name: `hut_<install>_<paneKey>`, or `hut_<paneKey>` for a pane
+/// the host's own desktop runs (hostLayout.js parseHolder).
+const HOLDER = /^hut_(?:([a-z0-9]{4,24})_)?(sh_[a-z0-9]{6,32})$/;
+
+/// A server's panes as the agents read wants them, from its listing
+/// (shellReconcile.parseWindows(pane_list_remote, installId)): this
+/// install's (`paneKey` set) and every other device's holder — the
+/// server's own desktop's, a laptop's — each marked `holder: { install,
+/// mine }`, in listSessions's row shape. Windows outside our namespace are
+/// left out. Separate from listSessions, whose rows the Shell sessions
+/// panel and its orphan sweep scope to this install alone.
+export function agentPanes(windows, installId) {
+  const out = [];
+  for (const w of windows ?? []) {
+    const m = HOLDER.exec(w?.name ?? "");
+    if (!w?.paneKey && !m) continue;
+    const install = m ? m[1] ?? null : installId ?? null;
+    out.push({
+      window: w.id, session: w.name, project: w.project ?? "", dead: !!w.dead,
+      pid: null, activity: null, clients: null, command: w.command ?? null, cwd: w.cwd ?? null,
+      holder: { install, mine: !!w.paneKey && !!installId },
+    });
+  }
+  return out;
+}
+
+/// The ref the phone opens a card by (mobileRouter.js sessionRef): its
+/// server, the project's anchor, and a pane by its holder's name or a
+/// paneless agent (a background Claude session, a detached agent) by its
+/// id. Null without a project here to put it under, or for this machine's
+/// card (the phone has no machine of its own).
+export function cardRef(card, anchor) {
+  if (!anchor?.id || !card?.hostKey) return null;
+  if (card.session) return sessionRef(card.hostKey, anchor.id, holderTab(card.session));
+  const id = card.claudeId ?? card.agentId ?? null;
+  return id ? sessionRef(card.hostKey, anchor.id, agentTab(id)) : null;
+}
 
 /// The cards "End finished and idle sessions" reaches: nothing in flight,
 /// nothing waiting on you.

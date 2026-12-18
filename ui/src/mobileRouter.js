@@ -81,9 +81,33 @@ export function scrollChrome(prev, y, { titleH = LARGE_TITLE_H, largeTitle = tru
 // --- sessions ---------------------------------------------------------------
 
 /// A session's ref: the server it runs on (connKey), its project (anchor id)
-/// and its tab (mobileTabs.js refOf, "term:<id>"), as one string — what
-/// `ctx.openSession(ref)` takes and the accessory keeps.
+/// and its tab, as one string — what `ctx.openSession(ref)` takes and the
+/// accessory keeps. The tab is one of:
+///
+///   term:<tab id>      a terminal tab open on this phone (mobileTabs.js refOf)
+///   holder:<name>      a pane on the server by its holder's name
+///                      (`hut_<install>_sh_…`, or `hut_sh_…` for the server's
+///                      own desktop's): this phone's or another device's —
+///                      its tab if one is open, else attached as terminals.js
+///                      watchShell attaches another device's shell
+///   agent:<id>         an agent no pane shows (a background Claude session's
+///                      id, a detached agent's): opened as a new shell in the
+///                      project on that server, running `mobile.agentsCommand`
+///
+/// Cards carry theirs (agentSessions.js cardRef). A route keeps the ref it
+/// was opened with until the tab it lands on is known.
 export const sessionRef = (conn, project, tab) => `${conn}/${project}/${tab}`;
+
+/// The tab part of a ref for a pane by its holder, and for a paneless agent.
+export const holderTab = (name) => `holder:${name}`;
+export const agentTab = (id) => `agent:${id}`;
+
+/// What a ref's tab names: `{ kind: "term" | "holder" | "agent", id }`, or
+/// null for anything else.
+export function tabTarget(tab) {
+  const m = /^(term|holder|agent):(.+)$/.exec(String(tab ?? ""));
+  return m ? { kind: m[1], id: m[2] } : null;
+}
 
 /// The parts of a session's ref, or null. Split from the right: a server key
 /// may hold a "/" of its own, a project id and a tab ref don't.

@@ -32,6 +32,7 @@ import { countShells } from "./startScreenModel.js";
 import { makeSnapshot, parseSnapshot } from "./shellRestore.js";
 import { fromV1, leafIdsOf, parseHolder } from "./hostLayout.js";
 import { isMobile } from "./platform.js";
+import { agentPanes } from "./agentSessions.js";
 
 let bootLive = new Set(); // pane keys that had a window when we booted
 let readyPromise = null;
@@ -444,6 +445,39 @@ export async function listSessions() {
     }
   }
   return out;
+}
+
+/// The panes the agents read (agentStore.js) looks at, host by host: this
+/// machine's as listSessions has them, then each server in `conns` and every
+/// host already probed, once each, with EVERY holder there — this install's
+/// and every other device's, each marked (agentSessions.js agentPanes). A
+/// phone has no shells of its own, so the agents it shows are all in panes
+/// other devices started, on servers it may not have opened a terminal on.
+/// listSessions stays scoped to this install: the Shell sessions panel ends
+/// what it lists, and the sweep reconciles against the same scope. A host
+/// that fails to answer is left out. Never throws.
+export async function listAgentPanes(conns = []) {
+  const out = [];
+  if (localPersists()) {
+    try {
+      out.push({ conn: null, sessions: await invoke("pane_sessions") });
+    } catch {
+      // Nothing listed here this pass.
+    }
+  }
+  const reach = new Map();
+  for (const [key, conn] of hostConns) if (hostAvailable.get(key)) reach.set(key, conn);
+  for (const conn of conns) if (persistable(conn) && !reach.has(connKey(conn))) reach.set(connKey(conn), conn);
+  const listed = await Promise.all([...reach.values()].map(async (conn) => {
+    try {
+      const raw = await within(invoke("pane_list_remote", { conn }), hostTimeouts.listMs);
+      return { conn, sessions: agentPanes(parseWindows(raw, installId), installId) };
+    } catch {
+      // Down, or no hut-server there: its agents are read once it answers.
+      return null;
+    }
+  }));
+  return [...out, ...listed.filter(Boolean)];
 }
 
 /// Stop shells by their host-side names (the panel's `session` field) on one

@@ -4,8 +4,14 @@
 // (mobileUi.js), and ⌘⇧Y's choice of agent (agentReviewUi.js).
 //
 // Each pass reads, per host reached: the pane listing
-// (shellPersist.listSessions), each agent pane's screen (pane_capture), Claude
-// Code's own state (claude_state) and the detached agents (agents_list).
+// (shellPersist.listAgentPanes: this machine's, and on every connected server
+// every holder there — other devices' panes too, marked), each agent pane's
+// screen (pane_capture), Claude Code's own state (claude_state) and the
+// detached agents (agents_list). One listing per host per pass. A server's
+// Claude sessions no pane shows become cards of their own (backgroundCards),
+// as this machine's do: the phone, with no machine of its own, sees every
+// agent on every server this way. Each card a project here holds carries
+// the ref the phone opens it by (agentSessions.cardRef).
 // A pane's screen is read again only when it could have changed
 // (agentModel.captureSig): its tab here painted output since, or the
 // listing's last-output time moved — the screen reads were the poll's main
@@ -19,13 +25,13 @@
 // `claude_state` `ps -A`, no legacy tmux spawn — until the page shows again.
 import { invoke } from "./tauri.js";
 import { allAnchors, connKey, localLabel, placeTag } from "./anchors.js";
-import { listSessions, projectFor, shellsReady } from "./shellPersist.js";
+import { listAgentPanes, projectFor, shellsReady } from "./shellPersist.js";
 import { persistentPanes } from "./terminals.js";
 import { agentOf } from "./agentIcons.js";
 import { hasLocalMachine } from "./platform.js";
 import { remoteStatus } from "./remoteUi.js";
-import { backgroundCards, panePid, sessionCards } from "./agentSessions.js";
-import { captureSig, detachedCards, passWanted } from "./agentModel.js";
+import { backgroundCards, cardRef, panePid, sessionCards } from "./agentSessions.js";
+import { anchorOfCard, captureSig, detachedCards, passWanted } from "./agentModel.js";
 import { notchOn } from "./notchSync.js";
 
 const pageHidden = () => typeof document !== "undefined" && !!document.hidden;
@@ -62,7 +68,8 @@ let parked = false;
 
 /// The cards as the last pass left them.
 export const agentCards = () => cards;
-/// The hosts (`{ conn, sessions }`) the last pass listed.
+/// The hosts (`{ conn, sessions }`) the last pass listed: this install's
+/// panes only (another device's are cards, never shells to end from here).
 export const agentHosts = () => hosts;
 export const agentCardsLoaded = () => loaded;
 
@@ -126,7 +133,13 @@ async function loadOnce() {
   pass += 1;
   try {
     await shellsReady();
-    const listed = await listSessions();
+    // Every server a project is on that is connected now: its agents run
+    // whether or not a shell of ours is open there.
+    const connected = [];
+    for (const a of allAnchors()) {
+      if (a.connection && remoteStatus.get(a.connection)?.state === "connected") connected.push(a.connection);
+    }
+    const listed = await listAgentPanes(connected);
     const open = persistentPanes();
     const startSec = Math.floor(Date.now() / 1000);
     const screens = new Map();
@@ -154,16 +167,13 @@ async function loadOnce() {
     // hut-server, against that host's own process tree.
     const claude = new Map();
     const detached = new Map();
-    // The hosts listed, this machine, and every other server a project is
-    // on that is connected now (its detached agents run whether or not a
-    // shell of ours is open there — the phone's server list counts them).
+    // The hosts listed, this machine, and every connected server that
+    // couldn't list (no hut-server holding panes there: its detached agents
+    // still run — the phone's server list counts them).
     const reach = [...listed];
     const has = (key) => reach.some((h) => (h.conn ? connKey(h.conn) : "") === key);
     if (hasLocalMachine && !has("")) reach.push({ conn: null, sessions: [] });
-    for (const a of allAnchors()) {
-      const key = a.connection ? connKey(a.connection) : null;
-      if (key && !has(key) && remoteStatus.get(a.connection)?.state === "connected") reach.push({ conn: a.connection, sessions: [] });
-    }
+    for (const conn of connected) if (!has(connKey(conn))) reach.push({ conn, sessions: [] });
     await Promise.all(reach.map(async ({ conn, sessions }) => {
       const key = conn ? connKey(conn) : "";
       const pids = sessions.map(panePid).filter((p) => p != null);
@@ -178,13 +188,29 @@ async function loadOnce() {
       .filter((a) => (a.connection ? connKey(a.connection) : "") === key && a.path)
       .map((a) => ({ path: a.path, project: projectFor(a) ?? a.name }));
     const shells = sessionCards(listed, open, screens, connKey, placeTag, now, claude);
+    // A session a pane shows is that pane's card: any pane's, since one
+    // machine reached two ways (this Mac, and over SSH as localhost) lists
+    // the same session on both.
     const taken = new Set(shells.map((c) => c.claudeId).filter(Boolean));
-    const next = [...shells, ...backgroundCards(claude.get("") ?? null, taken, placesOn(""), localLabel(), now)];
+    const next = [...shells];
+    for (const [key, { conn }] of detached) {
+      const label = conn ? placeTag(conn) : localLabel();
+      next.push(...backgroundCards(claude.get(key) ?? null, taken, placesOn(key), label, now, { hostKey: key, conn }));
+    }
     for (const [key, { conn, rows }] of detached) {
       next.push(...detachedCards(rows, { conn, hostKey: key, host: placeTag(conn), places: placesOn(key), nowMs: now }));
     }
+    // The project each card is in here, and the ref the phone opens it by.
+    const withProject = anchors.map((a) => ({ ...a, project: projectFor(a) ?? undefined }));
+    for (const c of next) {
+      const a = anchorOfCard(c, withProject, connKey);
+      c.anchorId = a?.id ?? null;
+      c.ref = cardRef(c, a);
+    }
     cards = next;
-    hosts = listed;
+    // Another device's panes are cards, not this install's shells to count
+    // or end (the Sessions view's idle sweep reads these).
+    hosts = listed.map((h) => ({ ...h, sessions: h.sessions.filter((x) => x.holder?.mine !== false) }));
     loaded = true;
     for (const fn of subs) {
       try {

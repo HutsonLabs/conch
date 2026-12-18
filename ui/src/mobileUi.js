@@ -39,12 +39,16 @@ import { incidentMessage } from "./remoteIncident.js";
 import { serverGroups } from "./servers.js";
 import {
   newTab, runInNewTab, scheduleFit, claimFront, tabStates, clearActiveTerm, activeOsc7, focusTerminal,
+  linkedPane, watchShell,
 } from "./terminals.js";
 import {
   current, push, pop, popTo, replaceTop, switchTab, openFromSearch, goTo, accessory,
   prune, saveNav, restoreNav, canPop, stackOf, routeKey, edgeStart, swipeDecision,
 } from "./mobileNav.js";
-import { viewFor, chromeFor, scrollChrome, sessionRef, sessionOf, sessionRoute } from "./mobileRouter.js";
+import { viewFor, chromeFor, scrollChrome, sessionRef, sessionOf, sessionRoute, tabTarget } from "./mobileRouter.js";
+import { sheet as openSheet, menu as openMenu } from "./mobileSheet.js";
+import { parseHolder } from "./hostLayout.js";
+import { getSetting } from "./settings.js";
 import { createTabBar } from "./mobileTabBar.js";
 // Every view registers itself with the router at import. A screen's slice
 // rewrites its own module; this list doesn't change.
@@ -461,12 +465,10 @@ const ctx = {
   compose: () => {
     throw new Error("ctx.compose: not wired yet");
   },
-  sheet: () => {
-    throw new Error("ctx.sheet: not wired yet (F6's mobileSheet.js)");
-  },
-  menu: () => {
-    throw new Error("ctx.menu: not wired yet (F6's mobileSheet.js)");
-  },
+  // F6's sheet and pull-down menu (mobileSheet.js); a menu's icons are
+  // ICONS or kit names (mobileIcons.js KIT_ICONS).
+  sheet: (opts) => openSheet(opts),
+  menu: (anchor, entries, o) => openMenu(anchor, entries, o),
   // Today's screens, for the stubs until each screen's slice lands. Goes
   // with the last stub (X1).
   legacy: {
@@ -1063,14 +1065,57 @@ function openProject(a, { pane = null, jump = false } = {}) {
 
 /// Open a session by its ref (mobileRouter.js sessionRef): pushed onto
 /// Projects under its project — what the accessory and ctx.openSession do.
+/// A pane on the server (`holder:<name>`) lands on its tab, attached first
+/// if no tab here shows it; a paneless agent (`agent:<id>`) on a new shell
+/// running `mobile.agentsCommand`. Either way the route ends on the tab.
 function openSession(ref) {
   const s = sessionOf(ref);
   const a = s && anchorFor(s.project);
   const route = a && sessionRoute(ref);
   if (!route) return toast("That session is gone", "info");
+  const target = tabTarget(s.tab);
+  if (target?.kind === "holder") return openHolder(s, a, target.id);
+  if (target?.kind === "agent") return openAgent(s, a);
   if (activeAnchor()?.id !== a.id) setActiveAnchor(a.id);
   if (nav.tab === "search") setNav(openFromSearch(nav, route));
   else setNav(goTo(nav, route, { view: "project", id: a.id, seg: "sessions" }));
+}
+
+/// The project's workspace up: its own tabs restored, and its host layout
+/// read, which shows every device's panes in it (terminals.js linkedPane).
+/// Bounded: a layout that never answers still leaves the rest to go on.
+function workspaceUp(a, pane = null, install = null) {
+  if (activeAnchor()?.id !== a.id) setActiveAnchor(a.id);
+  const read = linkedPane({ pane, install }).catch(() => null);
+  return Promise.race([read, new Promise((r) => setTimeout(() => r(null), 4000))]);
+}
+
+/// A pane on the server by its holder's name (agentSessions.js cardRef):
+/// its tab if one shows it (this phone's, or the host layout's), else
+/// attached the way terminals.js watchShell attaches another device's shell.
+async function openHolder(s, a, name) {
+  const h = parseHolder(name);
+  if (!h) return toast("That session is gone", "info");
+  await workspaceUp(a, h.key, h.install);
+  let tid = strips.term.list.find((t) => t.key === h.key)?.id;
+  if (tid == null) {
+    const tab = await watchShell({ pane: h.key, install: h.install });
+    if (!tab) return toast("No room for another terminal — close one and open it again.", "err", 6000);
+    tid = tab.tid;
+  }
+  openSession(sessionRef(s.conn, a.id, `term:${tid}`));
+}
+
+/// An agent no pane shows (a background Claude session, a `th agent run`
+/// agent): a new shell in its project on its server, running the agent
+/// CLI's own agents view (`mobile.agentsCommand`; blank: just the shell).
+async function openAgent(s, a) {
+  await workspaceUp(a);
+  const command = String(getSetting("mobile.agentsCommand") ?? "").trim();
+  const ok = command ? await runInNewTab(command) : !!(await newTab());
+  const tid = strips.term.active;
+  if (!ok || tid == null) return;
+  openSession(sessionRef(s.conn, a.id, `term:${tid}`));
 }
 
 /// Today's project panel, for a project's route or a session's (its tab
