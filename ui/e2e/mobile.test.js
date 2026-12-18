@@ -6,6 +6,10 @@
 // editor — and the iPad's shell. Plus the rule that the touch app never asks
 // for anything on "this machine".
 //
+// The shell — the tabs, the Search circle, the accessory, Back — and the
+// screens the views' stubs still draw from here (Now's servers, a server's
+// page, Settings, Search) are pinned in mobileShell.test.js.
+//
 // The pure parts are pinned in ui/test (mobileNav, mobileTabs, keyRow,
 // composeLine, deviceKey, hostForm, platform); this is the wiring.
 import { test, expect, describe } from "bun:test";
@@ -60,70 +64,6 @@ const center = async (ui, sel) => {
 };
 
 describe.skipIf(!ready)("phone layout", () => {
-  test("Servers: Settings and Add server as glass circles, each server's status and agents, Recent projects, none of the desktop chrome", async () => {
-    const ui = await bootPhone(pw);
-    try {
-      ui.connect(STUDIO);
-      ui.connect(BOX);
-      await ui.page.waitForSelector('.m-cell[data-project="p1"] .m-pill');
-      expect(await ui.page.evaluate(() => document.documentElement.classList.contains("mobile"))).toBe(true);
-      expect(await ui.page.isVisible("#titlebar")).toBe(false);
-      expect(await ui.page.textContent(".m-ltitle")).toBe("Servers");
-      expect(await ui.page.getAttribute(".m-nav .m-back", "aria-label")).toBe("Settings");
-      expect(await ui.page.isVisible('.m-nav [aria-label="Add a server"].tint')).toBe(true);
-      expect(await texts(ui, ".m-srv .m-tx-title")).toEqual(["studio", "build-box", "m1mini"]);
-      expect(await texts(ui, ".m-srv small")).toEqual(["2 projects", "1 project", "not connected · 0 projects"]);
-      expect(await ui.page.getAttribute('.m-srv[data-server="hutson@studio:0"] .m-st', "data-tone")).toBe("ok");
-      // Recent projects skip the Projects step, newest first.
-      expect(await texts(ui, ".m-cell[data-project] .m-tx-title")).toEqual(["term.hut", "api", "excali-rust"]);
-      expect(await ui.page.textContent('.m-cell[data-project="p1"] small')).toBe("studio · main");
-      expect(await ui.page.textContent('.m-cell[data-project="p1"] .m-pill.g')).toBe("1");
-      expect(await ui.page.$('.m-cell[data-project="p2"] .m-pill')).toBeNull(); // its agent has exited
-      // Search is collapsed to a circle; with nowhere to return to, no notification.
-      expect(await ui.page.isVisible(".m-sbtn")).toBe(true);
-      expect(await ui.page.isVisible(".m-sfield")).toBe(false);
-      expect(await ui.page.isVisible(".m-accessory")).toBe(false);
-      // Geometry: floating controls 21 in from the edges; the search circle 56.
-      const s = await ui.page.locator(".m-sbtn").boundingBox();
-      expect([Math.round(s.x), Math.round(844 - s.y - s.height), Math.round(s.width)]).toEqual([21, 21, 56]);
-      expect(ui.errors).toEqual([]);
-    } finally {
-      await ui.close();
-    }
-  }, T);
-
-  test("Servers › Projects › panel is a push stack; ‹ and an edge swipe go back up it", async () => {
-    const ui = await bootPhone(pw);
-    try {
-      ui.connect(STUDIO);
-      await ui.page.click('.m-srv[data-server="hutson@studio:0"]');
-      expect(await ui.page.textContent(".m-ltitle")).toBe("studio");
-      expect(await ui.page.textContent(".m-lsub")).toContain("connected");
-      expect(await ui.page.getAttribute(".m-nav .m-back", "aria-label")).toBe("Back to Servers");
-      expect(await ui.page.isVisible('.m-nav [aria-label="Add a project"]')).toBe(true);
-      expect(await texts(ui, ".m-cell[data-project] .m-tx-title")).toEqual(["term.hut", "excali-rust"]);
-      await ui.page.click('.m-cell[data-project="p1"]');
-      await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
-      expect(await ui.page.getAttribute(".m-nav .m-back", "aria-label")).toBe("Back to studio");
-      // The top bar: ‹, the name capsule (#status-path), ⋯.
-      expect((await ui.page.textContent("#status-path")).trim()).toBe("term.hut");
-      expect(await ui.page.isVisible('.m-nav [aria-label="Tab options"]')).toBe(true);
-      // The panel: inset 8, its bottom corners concentric with the screen.
-      const panel = await ui.page.locator("#main").boundingBox();
-      expect([Math.round(panel.x), Math.round(390 - panel.x - panel.width), Math.round(844 - panel.y - panel.height)]).toEqual([8, 8, 8]);
-      expect(await ui.page.$eval("#main", (e) => getComputedStyle(e).borderBottomLeftRadius)).toBe("42px");
-      // An edge swipe goes back to the Projects list.
-      await touchDrag(ui, { x: 6, y: 420 }, { x: 260, y: 424 });
-      await ui.page.waitForFunction(() => document.body.dataset.mview === "server");
-      expect(await ui.page.textContent(".m-ltitle")).toBe("studio");
-      await ui.page.click(".m-nav .m-back");
-      expect(await ui.page.textContent(".m-ltitle")).toBe("Servers");
-      expect(ui.errors).toEqual([]);
-    } finally {
-      await ui.close();
-    }
-  }, T);
-
   test("a new server: an unknown host key is trusted only on a tap, then the server is saved and connected", async () => {
     const ui = await bootPhone(pw, {
       extra: (b) => b.on("ssh_probe", ({ trustHostKey }) =>
@@ -241,40 +181,6 @@ describe.skipIf(!ready)("phone layout", () => {
       expect(await ui.page.evaluate(() => JSON.stringify(localStorage))).not.toContain("hunter2");
       const others = ui.backend.calls.filter((c) => c.cmd !== "ssh_install_key");
       expect(JSON.stringify(others)).not.toContain("hunter2");
-    } finally {
-      await ui.close();
-    }
-  }, T);
-
-  test("the device key is read (or made) through ssh_pubkey / ssh_keygen and offered to copy and share; it lives in Settings", async () => {
-    let made = false;
-    const ui = await bootPhone(pw, {
-      doc: { anchors: [], servers: [] },
-      extra: (b) => {
-        b.on("ssh_pubkey", () => {
-          if (!made) throw "could not read the public key";
-          return KEY;
-        });
-        b.on("ssh_keygen", () => {
-          made = true;
-          return "~/.ssh/id_ed25519";
-        });
-      },
-    });
-    try {
-      // No servers: the welcome leads with the key.
-      await ui.page.waitForSelector(".m-hero h1");
-      expect(await ui.page.textContent(".m-hero h1")).toBe("A key for this iPhone");
-      await ui.page.waitForFunction(() => document.querySelector(".m-keycard .m-tx-title")?.textContent === "ed25519");
-      expect(ui.backend.callsOf("ssh_keygen")).toHaveLength(1);
-      expect(await texts(ui, ".m-btnrow .m-btn")).toEqual(["Copy", "Share"]);
-      expect(await ui.page.isVisible(".m-btn.primary.wide")).toBe(true); // Add a server
-      // Settings › This iPhone's key.
-      await ui.page.click('.m-nav [aria-label="Settings"]');
-      expect(await ui.page.textContent(".m-ltitle")).toBe("Settings");
-      await ui.page.click(".m-cell:has-text(\"This iPhone's key\")");
-      await ui.page.waitForFunction(() => document.querySelector(".m-pubkey")?.textContent.startsWith("ssh-ed25519"));
-      expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
     }
@@ -495,71 +401,6 @@ describe.skipIf(!ready)("phone layout", () => {
     }
   }, T);
 
-  test("‹ and the notification: where you were, and back to it", async () => {
-    const ui = await bootPhone(pw);
-    try {
-      await openProject(ui);
-      await ui.page.click("#status-path");
-      await ui.page.click("#tree-root :text('README.md')");
-      await ui.page.waitForSelector("#editor-pane", { state: "visible" });
-      await ui.page.click(".m-nav .m-back");
-      expect(await ui.page.textContent(".m-ltitle")).toBe("studio"); // a recent project rebuilt the stack under it
-      await ui.page.click(".m-nav .m-back");
-      expect(await ui.page.textContent(".m-ltitle")).toBe("Servers");
-      // Where you were: the project, on its file.
-      await ui.page.waitForSelector(".m-accessory", { state: "visible" });
-      expect(await ui.page.textContent(".m-accessory b")).toBe("term.hut · README.md");
-      // Beside the search button, at the same height.
-      const a = await ui.page.locator(".m-accessory").boundingBox();
-      const s = await ui.page.locator(".m-sbtn").boundingBox();
-      expect([Math.round(a.y), Math.round(a.height)]).toEqual([Math.round(s.y), 56]);
-      await ui.page.click(".m-accessory");
-      await ui.page.waitForSelector("#editor-pane", { state: "visible" });
-      expect(await ui.page.isVisible(".m-nav .m-back")).toBe(true);
-      await ui.page.click(".m-nav .m-back");
-      expect(await ui.page.textContent(".m-ltitle")).toBe("studio");
-    } finally {
-      await ui.close();
-    }
-  }, T);
-
-  test("Search expands from its circle into the stacked layout: the notification above a full-width field, × collapses it", async () => {
-    const ui = await bootPhone(pw);
-    try {
-      await openProject(ui);
-      await ui.page.click(".m-nav .m-back");
-      await ui.page.click(".m-nav .m-back");
-      await ui.page.waitForSelector(".m-accessory", { state: "visible" });
-      await ui.page.click(".m-sbtn");
-      await ui.page.waitForSelector(".m-sfield", { state: "visible" });
-      expect(await ui.page.isVisible(".m-sbtn")).toBe(false);
-      expect(await ui.page.isVisible(".m-sx")).toBe(true);
-      expect(await ui.page.textContent(".m-ltitle")).toBe("Search");
-      // Stacked: the notification over the field, full width.
-      const acc = await ui.page.locator(".m-accessory").boundingBox();
-      const field = await ui.page.locator(".m-sfield").boundingBox();
-      expect(acc.y + acc.height).toBeLessThanOrEqual(field.y);
-      expect(Math.round(acc.width)).toBe(390 - 42);
-      await ui.page.fill(".m-sinput", "term");
-      await ui.page.waitForSelector(".m-cell.file");
-      expect(await texts(ui, ".m-cell.file .m-tx-title")).toEqual(["termLigatures.js", "terminals.js", "termAsk.js"]);
-      expect(await ui.page.textContent(".m-cell.file mark")).toBe("term");
-      expect(ui.backend.callsOf("fs_search").at(-1)).toEqual({ root: "/Users/hutson/code/term.hut", query: "term", conn: STUDIO });
-      expect(await texts(ui, ".m-cmd .m-tx-title")).toEqual(["New terminal"]);
-      await ui.page.click('.m-results .m-cell[data-project="p1"]');
-      expect((await ui.page.textContent("#status-path")).trim()).toBe("term.hut");
-      await ui.page.click(".m-nav .m-back"); // back where it came from: Search
-      expect(await ui.page.textContent(".m-ltitle")).toBe("Search");
-      await ui.page.click(".m-sx");
-      await ui.page.waitForSelector(".m-sbtn", { state: "visible" });
-      expect(await ui.page.isVisible(".m-sfield")).toBe(false);
-      expect(await ui.page.textContent(".m-ltitle")).toBe("Servers");
-      expect(ui.errors).toEqual([]);
-    } finally {
-      await ui.close();
-    }
-  }, T);
-
   test("customize the key rows: remove, add, record a combo, drag, save — the row follows; × keeps it as it was", async () => {
     const ui = await bootPhone(pw);
     try {
@@ -758,67 +599,6 @@ describe.skipIf(!ready)("phone layout", () => {
       await openProject(ui);
       await sleep(800);
       expect(await ui.page.evaluate(() => !!document.querySelector(".term-hint"))).toBe(false);
-    } finally {
-      await ui.close();
-    }
-  }, T);
-
-  test("Settings on the phone leave out what only works on a desktop", async () => {
-    const ui = await bootPhone(pw);
-    try {
-      await ui.page.click('.m-nav [aria-label="Settings"]');
-      await ui.page.click(".m-cell:has-text('All settings')");
-      await ui.page.waitForSelector(".settings-rail");
-      const rail = await texts(ui, ".settings-tab");
-      expect(rail.some((t) => /CLI|Updates/.test(t))).toBe(false);
-      expect(rail.some((t) => /Terminal/.test(t))).toBe(true);
-      // iOS Settings' shape: the list of panes, then a pane over it with a way back.
-      expect(await ui.page.isVisible(".settings-panes")).toBe(false);
-      await ui.page.click(".settings-tab:has-text('Terminal')");
-      expect(await ui.page.isVisible(".settings-rail")).toBe(false);
-      expect(await ui.page.textContent(".settings-head .modal-title")).toBe("Terminal");
-      const labels = await texts(ui, ".settings-pane .settings-label");
-      expect(labels).toContain("Scrollback");
-      for (const gone of ["Quick terminal", "Hotkey", "Offer tmux at launch", "tmux"])
-        expect(labels).not.toContain(gone);
-      await ui.page.click(".settings-back");
-      expect(await ui.page.isVisible(".settings-rail")).toBe(true);
-      await ui.page.click(".settings-tab:has-text('Editor')");
-      const ed = await texts(ui, ".settings-pane .settings-label");
-      expect(ed).toContain("Word wrap");
-      for (const gone of ["Contextual hints", "AI inline completion", "Files the editor can't show"])
-        expect(ed).not.toContain(gone);
-      expect(ui.errors).toEqual([]);
-    } finally {
-      await ui.close();
-    }
-  }, T);
-
-  test("with the keyboard up, search rides on it and the lists and drawers end on it, still scrolling", async () => {
-    const ui = await bootPhone(pw);
-    try {
-      const KB = 336;
-      const top = 844 - KB;
-      await ui.page.click(".m-sbtn");
-      await keyboard(ui, KB);
-      const box = (sel) => ui.page.locator(sel).first().boundingBox();
-      const bar = await box(".m-rootbar");
-      expect(Math.round(bar.y + bar.height)).toBe(top - 10);
-      expect(Math.round((await box(".m-screen")).y + (await box(".m-screen")).height)).toBeLessThanOrEqual(top);
-      await ui.page.click(".m-sx");
-      // A drawer stands on the keyboard and scrolls its own content.
-      await ui.page.click('.m-nav [aria-label="Settings"]');
-      await ui.page.click(".m-cell:has-text('All settings')");
-      await ui.page.waitForSelector(".settings-modal");
-      await sleep(400); // the sheet's slide-in
-      const sheet = await box(".settings-modal");
-      expect(Math.round(sheet.y + sheet.height)).toBeLessThanOrEqual(top);
-      // It opens on the list of panes; a pane is what has content to scroll.
-      await ui.page.click(".settings-tab:has-text('Terminal')");
-      const panes = await ui.page.$eval(".settings-panes", (e) => ({ scroll: e.scrollHeight, client: e.clientHeight, ov: getComputedStyle(e).overflowY }));
-      expect(panes.scroll).toBeGreaterThan(panes.client);
-      expect(["auto", "scroll"]).toContain(panes.ov);
-      expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
     }

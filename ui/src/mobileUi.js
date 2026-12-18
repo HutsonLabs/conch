@@ -1,11 +1,18 @@
-// The phone layout (docs/mockups/ios, "term.hut for iOS 27"): the same app,
-// navigated the way iOS 27 is. Servers › Projects › a project's panel is a
-// push stack — each level a list, ‹ (or an edge swipe) back up it. A project
-// is one solid panel whose tabs (terminals, Claude sessions and files alike)
-// sit in a thin glass strip at the bottom, + beside them; the top bar holds
-// only ‹, the project's name (which opens the Files / Changes drawer) and ⋯
-// for the tab in front. Search is a glass button on the root lists, with the
-// where-you-were notification beside it; searching stacks the two.
+// The phone layout (design/iphone, the iPhone redesign): the same app,
+// navigated the way iOS is. A router (mobileRouter.js): the tabs Now ·
+// Projects · Settings and the Search circle (mobileTabBar.js), a push stack
+// in each (mobileNav.js), and every place a registered view
+// (mobileView<Name>.js, imported below) that render() looks up and calls.
+// Pushed screens (a project, a session, a review) hide the tab bar and the
+// accessory (Q2, Q10); ‹ or an edge swipe goes back.
+//
+// Until each screen's slice replaces its view, the views are stubs over
+// today's screens, kept here as `legacy` (design/plans/iphone-redesign.md
+// Q32): the Servers list, a server's Projects, Settings, the device key,
+// Search, and a project's panel — one solid panel whose tabs (terminals,
+// Claude sessions and files alike) sit in a thin glass strip at the bottom,
+// + beside them; the top bar holds only ‹, the project's name (which opens
+// the Files / Changes drawer) and ⋯ for the tab in front.
 //
 // It is a layer over the desktop app, not a second app: the servers and
 // projects are anchors.js's, the connect is the desktop's probe loop, the
@@ -34,9 +41,24 @@ import {
   newTab, runInNewTab, scheduleFit, claimFront, tabStates, clearActiveTerm, activeOsc7, focusTerminal,
 } from "./terminals.js";
 import {
-  initialNav, current, push, pop, popTo, replaceTop, switchTab, openFromSearch, goTo, accessory,
+  current, push, pop, popTo, replaceTop, switchTab, openFromSearch, goTo, accessory,
   prune, saveNav, restoreNav, canPop, stackOf, routeKey, edgeStart, swipeDecision,
 } from "./mobileNav.js";
+import { viewFor, chromeFor, scrollChrome, sessionRef, sessionOf, sessionRoute } from "./mobileRouter.js";
+import { createTabBar } from "./mobileTabBar.js";
+// Every view registers itself with the router at import. A screen's slice
+// rewrites its own module; this list doesn't change.
+import "./mobileViewNow.js";
+import "./mobileViewProjects.js";
+import "./mobileViewSettings.js";
+import "./mobileViewSettingsAppearance.js";
+import "./mobileViewSettingsKeyboard.js";
+import "./mobileViewSettingsServer.js";
+import "./mobileViewDeviceKey.js";
+import "./mobileViewSearch.js";
+import "./mobileViewProject.js";
+import "./mobileViewSession.js";
+import "./mobileViewReview.js";
 import { initTermScroll } from "./termScroll.js";
 import { mergeTabs, frontRef, tabDot, moveRef, idOf, ownerOf, scrollToShow } from "./mobileTabs.js";
 import { watchStrips } from "./tabstrip.js";
@@ -76,6 +98,14 @@ let front = null; // the ref in front
 let tabsSoon = 0;
 let stripCount = 0; // how many tabs the strip last drew
 let ahead = 0; // commits waiting to go up, as the project's last status said
+// The legacy panel (a project's, also a session's until its slice lands):
+// the anchor it shows, null when it isn't up.
+let panelId = null;
+let leave = null; // the view on screen's cleanup, from its render
+let chrome = { tabBar: false, accessory: false, largeTitle: false };
+let scrolled = { y: 0, min: false, inline: false };
+let lastTab = "now"; // the tab the Search bar's folded circle returns to
+let relist = false; // the screen is one of today's lists, redrawn as live state changes
 
 /// Build the layer. `hooks.soloPanel(name)` shows exactly one of main.js's
 /// panes ("terminal" | "editor" | null); `hooks.quickOpen()` is ⌘P and
@@ -90,7 +120,7 @@ export function initMobile(hooks) {
     const had = strips[owner].list.length;
     strips[owner] = { strip, list: list ?? [], active: active ?? null };
     // The last file closed: the panel goes back to the terminal.
-    if (owner === "editor" && had && !strips.editor.list.length && current(nav).view === "project" &&
+    if (owner === "editor" && had && !strips.editor.list.length && panelId &&
       current(nav).pane === "editor") setNav(replaceTop(nav, { pane: "terminal" }));
     if (!tabsSoon) tabsSoon = requestAnimationFrame(() => {
       tabsSoon = 0;
@@ -99,9 +129,11 @@ export function initMobile(hooks) {
   });
   onLocationChange(() => {
     const groups = groupsNow();
+    const anchorAlive = (id) => anchorsSnapshot().anchors.some((a) => a.id === id);
     const alive = (r) => {
-      if (r.view === "project") return anchorsSnapshot().anchors.some((a) => a.id === r.id);
-      if (r.view === "server") return groups.some((g) => g.key === r.key);
+      if (r.view === "project") return anchorAlive(r.id);
+      if (r.view === "session") return anchorAlive(sessionOf(r.ref)?.project);
+      if (r.view === "settingsServer") return groups.some((g) => g.key === r.key);
       return true;
     };
     setNav(prune(nav, alive), { quiet: true });
@@ -118,8 +150,8 @@ export function initMobile(hooks) {
   onAgentCards(agentsChanged);
   setInterval(() => {
     if (document.hidden) return;
-    if (current(nav).view === "project") paintTabs();
-    else if (!ui.acc.hidden) paintAccessory();
+    if (panelId) paintTabs();
+    else if (!ui.bar.acc.hidden) paintBar();
   }, DOTS_MS);
   // A pane main.js was asked to bring forward (a file opened from the tree,
   // the quick-open palette) is the project's pane now.
@@ -194,9 +226,10 @@ function build() {
   const app = div("m-app");
   app.id = "m-app";
 
-  // The top bar: ‹ (Settings on the root), the project's name, + or ⋯.
+  // The top bar: ‹ wherever there's somewhere to go back to, the project's
+  // name (or the large title, collapsed inline), the view's actions.
   const bar = el("header", "m-nav");
-  const lead = mkBtn("", "m-gc m-glass m-back", () => (canPop(nav) ? setNav(pop(nav)) : setNav(push(nav, { view: "settings" }))));
+  const lead = mkBtn("", "m-gc m-glass m-back", () => canPop(nav) && setNav(pop(nav)));
   holdForStack(lead);
   const name = document.getElementById("status-path");
   if (!name.querySelector(".mi")) name.insertAdjacentHTML("beforeend", ICONS.down);
@@ -212,44 +245,34 @@ function build() {
     openDrawer();
   }, true);
   const right = div("m-nav-right");
-  bar.append(lead, name, el("span", "sp"), right);
+  const ntitle = div("m-ntitle");
+  ntitle.setAttribute("aria-hidden", "true"); // the large title is the heading
+  bar.append(lead, name, ntitle, el("span", "sp"), right);
 
   const screen = div("m-screen");
   screen.id = "m-screen";
 
-  // The root bar: search collapsed to a circle, the notification beside it;
-  // searching stacks the notification above a full-width field.
-  const rootbar = div("m-rootbar");
-  rootbar.id = "m-rootbar";
-  const sbtn = mkBtn("", "m-sbtn m-glass", () => setNav(switchTab(nav, "search")));
-  sbtn.innerHTML = ICONS.search;
-  sbtn.setAttribute("aria-label", "Search");
-  const acc = mkBtn("", "m-accessory m-glass", () => {
-    const last = accessory(nav);
-    const a = last && anchorFor(last.id);
-    if (a) openProject(a, { pane: last.pane, jump: true });
+  // The tab bar, the Search circle and the accessory (mobileTabBar.js).
+  const tabbar = createTabBar({
+    tab: (t) => {
+      if (t !== "search") lastTab = t;
+      setNav(switchTab(nav, t));
+    },
+    expand: () => {
+      scrolled = { ...scrolled, min: false };
+      paintBar();
+    },
+    accessory: () => {
+      const last = accessory(nav);
+      if (last) openSession(last.ref);
+    },
+    fold: () => {
+      tabbar.input.value = "";
+      tabbar.input.blur();
+      setNav(switchTab(nav, lastTab));
+    },
+    search: () => runSearch(),
   });
-  acc.id = "m-accessory";
-  const sfield = el("label", "m-sfield m-glass");
-  sfield.innerHTML = ICONS.search;
-  const searchIn = el("input", "m-sinput");
-  searchIn.type = "search";
-  searchIn.placeholder = "Search projects, files, commands";
-  searchIn.spellcheck = false;
-  searchIn.autocapitalize = "off";
-  searchIn.setAttribute("autocorrect", "off");
-  searchIn.setAttribute("aria-label", "Search");
-  searchIn.addEventListener("input", () => runSearch());
-  sfield.appendChild(searchIn);
-  const sx = mkBtn("", "m-sx m-glass", () => {
-    searchIn.value = "";
-    searchIn.blur();
-    setNav(switchTab(nav, "servers"));
-  });
-  sx.innerHTML = ICONS.x;
-  sx.setAttribute("aria-label", "Close search");
-  rootbar.append(sbtn, acc, sfield, sx);
-
   // A project's tabs, and + beside them.
   const ptabs = el("nav", "m-ptabs m-glass");
   ptabs.id = "m-ptabs";
@@ -277,9 +300,21 @@ function build() {
   const edHead = document.getElementById("editor-header");
   if (lsp && edHead) edHead.appendChild(lsp);
 
-  app.append(screen, div("m-edge-t"), div("m-edge-b"), bar, rootbar, ptabs, newtab, kacc, dscrim);
+  app.append(screen, div("m-edge-t"), div("m-edge-b"), bar, tabbar.el, ptabs, newtab, kacc, dscrim);
   document.body.appendChild(app);
-  ui = { app, lead, name, right, screen, acc, rootbar, searchIn, ptabs, newtab, kacc };
+  ui = { app, lead, name, ntitle, right, screen, bar: tabbar, searchIn: tabbar.input, ptabs, newtab, kacc };
+  // The chrome steps back as a list scrolls (now B): the tab bar minimizes,
+  // the large title goes inline.
+  screen.addEventListener("scroll", () => {
+    const t = screen.querySelector(".m-ltitle");
+    const next = scrollChrome(scrolled, screen.scrollTop, { titleH: t ? t.offsetHeight : undefined, largeTitle: chrome.largeTitle && !!t });
+    if (next.min === scrolled.min && next.inline === scrolled.inline) {
+      scrolled = next;
+      return;
+    }
+    scrolled = next;
+    paintScrolled();
+  }, { passive: true });
   typing = initTyping(kacc, { customize: (kind) => openKeyEditor(kind) });
   initEdgeSwipe();
   initLongPress();
@@ -386,91 +421,145 @@ function initLongPress() {
 
 // --- rendering ------------------------------------------------------------------------
 
+const TITLES = {
+  now: "Now", projects: "Projects", settings: "Settings", search: "Search", review: "Review",
+  settingsAppearance: "Appearance", settingsKeyboard: "Keyboard",
+};
+
+/// A place's name: Back's label, the inline title. The view's own, else
+/// today's.
 function routeTitle(r) {
+  const own = viewFor(r)?.title?.(r);
+  if (own) return own;
   switch (r.view) {
-    case "servers":
-      return "Servers";
-    case "search":
-      return "Search";
-    case "settings":
-      return "Settings";
     case "deviceKey":
       return `${cap(deviceName())}'s key`;
-    case "server": {
+    case "settingsServer": {
       const g = groupFor(r.key);
       return g ? serverLabel(g.conn) : "Server";
     }
-    case "project": {
-      const a = anchorFor(r.id);
+    case "project":
+    case "session": {
+      const a = anchorFor(r.view === "project" ? r.id : sessionOf(r.ref)?.project);
       return a ? baseName(a.path) : "Project";
     }
     default:
-      return "";
+      return TITLES[r.view] ?? "";
   }
 }
 
+/// What a view gets to act with (mobileRouter.js).
+const ctx = {
+  get nav() {
+    return nav;
+  },
+  setNav: (next) => setNav(next),
+  push: (route) => setNav(push(nav, route)),
+  pop: () => setNav(pop(nav)),
+  openSession: (ref) => openSession(ref),
+  openReview: (target) => setNav(nav.tab === "search" ? openFromSearch(nav, { view: "review", target }) : push(nav, { view: "review", target })),
+  compose: () => {
+    throw new Error("ctx.compose: not wired yet");
+  },
+  sheet: () => {
+    throw new Error("ctx.sheet: not wired yet (F6's mobileSheet.js)");
+  },
+  menu: () => {
+    throw new Error("ctx.menu: not wired yet (F6's mobileSheet.js)");
+  },
+  // Today's screens, for the stubs until each screen's slice lands. Goes
+  // with the last stub (X1).
+  legacy: {
+    servers: () => ((relist = true), renderServers()),
+    projects: () => ((relist = true), renderProjects()),
+    settings: () => renderSettings(),
+    settingsPage: (route) => renderSettingsPage(route),
+    server: (route) => ((relist = true), renderServer(route)),
+    deviceKey: () => renderDeviceKey(),
+    search: () => renderSearch(),
+    panel: (route) => enterPanel(route),
+    review: (route) => renderReview(route),
+  },
+};
+
 function render() {
-  const route = current(nav);
+  let route = current(nav);
+  let view = viewFor(route);
+  if (!view) {
+    // A place no view draws (shouldn't happen): Now.
+    nav = switchTab(nav, "now");
+    route = current(nav);
+    view = viewFor(route);
+  }
   const body = document.body;
   body.dataset.mtab = nav.tab;
   body.dataset.mview = route.view;
-  body.dataset.mpane = route.view === "project" ? route.pane ?? "terminal" : "";
+  body.dataset.mpane = "";
+  if (nav.tab !== "search") lastTab = nav.tab;
 
-  paintNav(route);
-
-  // The screen.
+  const was = leave;
+  leave = null;
+  panelId = null;
+  relist = false;
+  try {
+    was?.();
+  } catch (e) {
+    console.error(e);
+  }
+  chrome = chromeFor(route, view);
+  scrolled = { y: 0, min: false, inline: false };
   ui.screen.replaceChildren();
   ui.screen.scrollTop = 0;
-  switch (route.view) {
-    case "servers":
-      renderServers();
-      break;
-    case "server":
-      renderServer(route);
-      break;
-    case "settings":
-      renderSettings();
-      break;
-    case "deviceKey":
-      renderDeviceKey();
-      break;
-    case "search":
-      renderSearch();
-      break;
-    case "project":
-      enterProject(route);
-      break;
-  }
-  if (route.view !== "project") {
+  const out = view.render(ui.screen, route, ctx);
+  if (typeof out === "function") leave = out;
+  // The legacy panel is main.js's own panes: away from it, they hide.
+  if (!panelId) {
     opts.soloPanel(null);
     closeDrawer();
   }
-  paintAccessory();
+  paintNav(route);
+  paintBar();
+  paintScrolled();
   if (route.view === "search") setTimeout(() => ui.searchIn.focus(), 0);
 }
 
-/// The top bar for `route`: ‹ wherever there is somewhere to go back to
-/// (Settings on the root list), and the one action of the place.
+/// The top bar for `route`: ‹ wherever there is somewhere to go back to,
+/// and the view's actions.
 function paintNav(route) {
   const back = canPop(nav);
-  ui.lead.innerHTML = back ? ICONS.back : ICONS.gear;
-  ui.lead.setAttribute("aria-label", back ? `Back to ${routeTitle(stackOf(nav).at(-2) ?? { view: "servers" })}` : "Settings");
-  ui.lead.hidden = route.view === "search";
-  const right = [];
+  ui.lead.innerHTML = ICONS.back;
+  ui.lead.hidden = !back;
+  if (back) ui.lead.setAttribute("aria-label", `Back to ${routeTitle(top2())}`);
+  const view = viewFor(route);
+  const right = view?.actions ? view.actions(route, ctx) ?? [] : legacyActions(route);
+  ui.right.replaceChildren(...right);
+  ui.ntitle.textContent = chrome.largeTitle ? routeTitle(route) : "";
+}
+
+/// Where Back goes: the route under the top, or Search for one opened from it.
+function top2() {
+  const stack = stackOf(nav);
+  const from = current(nav)?.from;
+  if (from && from !== nav.tab) return { view: from };
+  return stack.length > 1 ? stack.at(-2) : { view: nav.tab };
+}
+
+/// Today's actions, for the stubs: + on the Servers list and a server, ⋯ on
+/// a project's panel.
+function legacyActions(route) {
   switch (route.view) {
-    case "servers":
-      right.push(tint(circle("plus", "Add a server", () => addServer())));
-      break;
-    case "server": {
+    case "now":
+      return [tint(circle("plus", "Add a server", () => addServer()))];
+    case "settingsServer": {
       const g = groupFor(route.key);
-      if (g) right.push(tint(circle("plus", "Add a project", () => addProject(g.conn))));
-      break;
+      return g ? [tint(circle("plus", "Add a project", () => addProject(g.conn)))] : [];
     }
     case "project":
-      right.push(circle("more", "Tab options", (e) => tabOptions(e.currentTarget)));
-      break;
+    case "session":
+      return [circle("more", "Tab options", (e) => tabOptions(e.currentTarget))];
+    default:
+      return [];
   }
-  ui.right.replaceChildren(...right);
 }
 
 const tint = (b) => {
@@ -478,60 +567,61 @@ const tint = (b) => {
   return b;
 };
 
-/// The notification: where you were, and whether an agent there is waiting
-/// on you. On the root lists, beside the search button.
-function paintAccessory() {
+/// The minimized bar and the inline title, as the list last scrolled.
+function paintScrolled() {
+  ui.bar.el.dataset.min = scrolled.min && nav.tab !== "search" ? "1" : "";
+  document.body.toggleAttribute("data-mtitle", chrome.largeTitle && scrolled.inline);
+}
+
+/// The tab bar: which tab, Now's badge (every agent waiting on you), and
+/// the accessory — the last live session, on tab roots (Q10).
+function paintBar() {
+  const waiting = [...counts.values()].reduce((t, c) => t + c.waiting, 0);
+  ui.bar.paint({
+    tab: nav.tab, show: chrome.tabBar, min: scrolled.min, waiting, back: lastTab,
+    accessory: chrome.accessory ? accessoryCard() : null,
+  });
+  document.body.toggleAttribute("data-macc", !ui.bar.acc.hidden);
+}
+
+/// The accessory's card for the last session: what's in it and whether it
+/// waits on you, from its tab (when its project is the open one) or the
+/// shared read.
+function accessoryCard() {
   const last = accessory(nav);
-  const a = last && anchorFor(last.id);
-  const show = !!a && current(nav).view !== "project";
-  ui.acc.hidden = !show;
-  document.body.toggleAttribute("data-macc", show);
-  if (!show) return;
+  const s = last && sessionOf(last.ref);
+  const a = s && anchorFor(s.project);
+  if (!a) return null;
   const here = activeAnchor()?.id === a.id;
-  // The phone's terminals stay with the last project: its strip says what
-  // is going on there.
   const model = here ? mergeTabs({ term: strips.term, editor: strips.editor, order: orders.get(a.id) ?? [], names: tabNames(), look }) : null;
-  const states = here ? tabStates() : new Map();
-  const dots = model ? model.tabs.map((t) => ({ t, dot: tabDot(t, t.owner === "term" ? states.get(t.id) : null) })) : [];
-  const pick = dots.find((d) => d.dot === "wait") ?? dots.find((d) => d.dot === "run" && d.t.agent) ??
-    dots.find((d) => d.t.ref === frontRef(last.pane === "editor" ? "editor" : "term", { term: strips.term.active, editor: strips.editor.active }));
+  const t = model?.tabs.find((x) => x.ref === s.tab) ?? null;
+  const dot = t ? tabDot(t, tabStates().get(t.id)) : "";
   const st = stateOf(a.connection);
-  // Away from the project its strip isn't drawn: the shared read says.
   const n = countOf(a.id);
-  const dot = pick?.dot === "wait" || pick?.dot === "run" ? pick.dot : n.waiting ? "wait" : n.working ? "run" : "";
-  ui.acc.dataset.dot = dot;
-  ui.acc.dataset.tone = st?.tone ?? "idle";
-  const ic = div("m-acc-ic");
-  if (pick?.t.agent) {
-    ic.innerHTML = pick.t.icon;
-    ic.style.color = pick.t.iconColor;
-  } else {
-    ic.innerHTML = ICONS.folder;
-  }
-  const tx = div("m-tx");
-  const what = pick?.t.title ?? (last.pane === "editor" ? "Editor" : "Terminal");
-  tx.appendChild(el("b", null, `${baseName(a.path)} · ${what}`));
+  const busy = dot === "wait" || dot === "run" ? dot : !t && n.waiting ? "wait" : !t && n.working ? "run" : "";
+  const what = t?.title ?? "Terminal";
+  const why = busy === "wait" ? "Waiting on you" : busy === "run" ? "Working" : st?.tone === "ok" ? "" : st?.label;
   const server = serverLabel(a.connection);
-  const why = dot === "wait" ? "waiting on you" : dot === "run" ? "working" : st?.tone === "ok" ? "" : st?.label?.toLowerCase();
-  // Waiting on you somewhere else counts too: it's what the notification is for.
-  const elsewhere = [...counts].reduce((t, [id, c]) => t + (id === a.id ? 0 : c.waiting), 0);
-  tx.appendChild(el("small", null, [why, server, elsewhere ? `${elsewhere} waiting in other projects` : ""].filter(Boolean).join(" · ")));
-  const go = div("m-acc-go");
-  go.innerHTML = ICONS.chev;
-  ui.acc.replaceChildren(ic, tx, go);
-  ui.acc.setAttribute("aria-label", `Back to ${baseName(a.path)}, ${what}${why ? `, ${why}` : ""}`);
+  const state = busy === "wait" ? "waiting" : busy === "run" ? "working" : st && st.tone !== "ok" && st.tone !== "idle" ? "error" : "pending";
+  const title = `${what} · ${baseName(a.path)}`;
+  return {
+    title, state, sub: [why, server].filter(Boolean).join(" · "),
+    label: `Back to ${what} in ${baseName(a.path)}${why ? `, ${why.toLowerCase()}` : ""}`,
+  };
 }
 
 /// Repaint what shows live state (badges, branches, counts) without
 /// rebuilding the screen under the user's thumb — only list screens redraw.
 function repaintLists() {
-  const v = current(nav).view;
-  if (v === "servers" || v === "server") {
+  if (relist) {
     const y = ui.screen.scrollTop;
+    const keep = scrolled;
     render();
     ui.screen.scrollTop = y;
+    scrolled = keep;
+    paintScrolled();
   } else {
-    paintAccessory();
+    paintBar();
   }
 }
 
@@ -622,10 +712,12 @@ function projectCell(a, { recent = false } = {}) {
 
 // --- Servers ------------------------------------------------------------------------------
 
+/// Now's stub: today's Servers list and recent projects.
 function renderServers() {
   const groups = groupsNow();
   if (!groups.length) return renderWelcome();
-  ui.screen.append(...largeTitle("Servers"));
+  ui.screen.append(...largeTitle("Now"));
+  ui.screen.appendChild(section("Servers"));
   ui.screen.appendChild(list(...groups.map((g) => {
     const st = stateOf(g.conn);
     const n = g.projects.length;
@@ -633,7 +725,7 @@ function renderServers() {
     const c = cell({
       icon: "server", st: st?.tone ?? "idle", title: serverLabel(g.conn), sub,
       trail: agentPills(g.projects),
-      run: () => setNav(push(nav, { view: "server", key: g.key })),
+      run: () => setNav(push(nav, { view: "settingsServer", key: g.key })),
     });
     c.dataset.server = g.key;
     c.classList.add("m-srv");
@@ -647,6 +739,24 @@ function renderServers() {
   if (recent.length) {
     ui.screen.appendChild(section("Recent projects"));
     ui.screen.appendChild(list(...recent.map((a) => projectCell(a, { recent: true }))));
+  }
+}
+
+/// Projects' stub: each server's Projects list, under its name and state.
+function renderProjects() {
+  const groups = groupsNow();
+  if (!groups.length) return renderWelcome();
+  ui.screen.append(...largeTitle("Projects"));
+  for (const g of groups) {
+    const st = stateOf(g.conn);
+    const head = section(`${serverLabel(g.conn)} · ${(st?.label ?? "not connected").toLowerCase()}`);
+    head.dataset.server = g.key;
+    ui.screen.appendChild(head);
+    ui.screen.appendChild(list(
+      ...g.projects.map((a) => projectCell(a)),
+      cell({ icon: "server", title: `${serverLabel(g.conn)} settings`, sub: "Connect, edit, install the key",
+        run: () => setNav(push(nav, { view: "settingsServer", key: g.key })) }),
+    ));
   }
 }
 
@@ -672,7 +782,7 @@ async function addServer() {
   const conn = await openServerSheet();
   if (!conn) return;
   const g = groupsNow().find((x) => connKey(x.conn) === connKey(conn));
-  if (g) setNav(push(popTo(nav, 0), { view: "server", key: g.key }));
+  if (g) setNav(push(popTo(nav, 0), { view: "settingsServer", key: g.key }));
 }
 
 /// The server's folder picker (serverPicker.js — discovered repositories,
@@ -759,7 +869,7 @@ async function editServer(conn) {
   const next = await openServerSheet({ server: conn });
   if (!next) return;
   const g = groupsNow().find((x) => connKey(x.conn) === connKey(next));
-  if (g) setNav(push(pop(nav), { view: "server", key: g.key }));
+  if (g) setNav(push(pop(nav), { view: "settingsServer", key: g.key }));
 }
 
 // --- Settings -------------------------------------------------------------------------------
@@ -775,6 +885,32 @@ function renderSettings() {
       run: () => openKeyEditor("terminal") }),
     cell({ icon: "gear", title: "All settings", sub: "Theme, terminal, editor", run: () => opts.openSettings() }),
   ));
+  const groups = groupsNow();
+  if (groups.length) {
+    ui.screen.appendChild(section("Servers"));
+    ui.screen.appendChild(list(...groups.map((g) => cell({
+      icon: "server", title: serverLabel(g.conn), sub: serverAddress(g.conn), mono: true,
+      run: () => setNav(push(nav, { view: "settingsServer", key: g.key })),
+    }))));
+  }
+}
+
+/// Settings' Appearance and Keyboard pages, until their slice: the way to
+/// today's settings sheet and key row editor.
+function renderSettingsPage(route) {
+  const keyboard = route.view === "settingsKeyboard";
+  ui.screen.append(...largeTitle(keyboard ? "Keyboard" : "Appearance"));
+  ui.screen.appendChild(list(keyboard
+    ? cell({ icon: "kbd", title: "Key rows", sub: "The keys above the keyboard, for terminals and files",
+      run: () => openKeyEditor("terminal") })
+    : cell({ icon: "gear", title: "All settings", sub: "Theme, terminal, editor", run: () => opts.openSettings() })));
+}
+
+/// Review's stub: nothing to show yet (today's review opens from a
+/// project's ⋯).
+function renderReview() {
+  ui.screen.append(...largeTitle("Review"));
+  ui.screen.appendChild(div("m-empty", "Review opens from a project's ⋯ menu for now"));
 }
 
 // --- the device key -----------------------------------------------------------------------------
@@ -911,24 +1047,50 @@ function passwordSheet(conn) {
 
 // --- a project ----------------------------------------------------------------------------------
 
+const panes = new Map(); // anchor id -> the pane its panel was last on
+
 /// Open a project: it becomes the active anchor (its terminals, tree and
-/// editor follow, main.js), and its panel is pushed — or, from the
-/// notification or a recent project, the stack is rebuilt under it so ‹
-/// leads to its server's Projects.
+/// editor follow, main.js), and its screen is pushed — from Search onto
+/// Projects with Back to Search; from a recent project on Now, onto
+/// Projects over its root (goTo).
 function openProject(a, { pane = null, jump = false } = {}) {
-  const route = { view: "project", id: a.id, pane: pane ?? (nav.last?.id === a.id ? nav.last.pane : null) ?? "terminal" };
+  const route = { view: "project", id: a.id, seg: "sessions", pane: pane ?? panes.get(a.id) ?? "terminal" };
   if (activeAnchor()?.id !== a.id) setActiveAnchor(a.id);
-  const serverKey = connKey(a.connection);
   if (nav.tab === "search") setNav(openFromSearch(nav, route));
-  else if (jump) setNav(goTo(nav, route, serverKey));
+  else if (jump) setNav(goTo(nav, route));
   else setNav(push(nav, route));
 }
 
-function enterProject(route) {
-  const a = anchorFor(route.id);
+/// Open a session by its ref (mobileRouter.js sessionRef): pushed onto
+/// Projects under its project — what the accessory and ctx.openSession do.
+function openSession(ref) {
+  const s = sessionOf(ref);
+  const a = s && anchorFor(s.project);
+  const route = a && sessionRoute(ref);
+  if (!route) return toast("That session is gone", "info");
+  if (activeAnchor()?.id !== a.id) setActiveAnchor(a.id);
+  if (nav.tab === "search") setNav(openFromSearch(nav, route));
+  else setNav(goTo(nav, route, { view: "project", id: a.id, seg: "sessions" }));
+}
+
+/// Today's project panel, for a project's route or a session's (its tab
+/// brought to the front).
+function enterPanel(route) {
+  const s = route.view === "session" ? sessionOf(route.ref) : null;
+  const a = anchorFor(s ? s.project : route.id);
   if (!a) return;
+  panelId = a.id;
+  // The panel's own CSS (mobile.css) keys on the project view.
+  document.body.dataset.mview = "project";
   if (activeAnchor()?.id !== a.id) setActiveAnchor(a.id);
   let pane = route.pane === "editor" ? "editor" : "terminal";
+  document.body.dataset.mpane = pane;
+  panes.set(a.id, pane);
+  if (s && pane === "terminal") {
+    const strip = strips.term;
+    const real = strip.list.find((t) => `term:${t.id}` === s.tab)?.id;
+    if (real != null && strip.active !== real) strip.strip?.onSelect?.(real);
+  }
   opts.soloPanel(pane);
   if (pane === "terminal") requestAnimationFrame(() => {
     scheduleFit();
@@ -939,7 +1101,7 @@ function enterProject(route) {
 }
 
 function showPane(pane) {
-  if (current(nav).view !== "project") return;
+  if (!panelId) return;
   closeDrawer();
   if ((current(nav).pane ?? "terminal") === pane) return paintTabs();
   setNav(replaceTop(nav, { pane }));
@@ -950,13 +1112,14 @@ function showPane(pane) {
 /// Paint the strip from the engines' lists: every tab of the project in the
 /// user's order, the one in front lit, a dot for what each is up to.
 function paintTabs() {
+  if (!panelId) return;
   const route = current(nav);
-  if (route.view !== "project") return;
   const shown = route.pane === "editor" ? "editor" : "term";
-  tabs = mergeTabs({ term: strips.term, editor: strips.editor, order: orders.get(route.id) ?? [], names: tabNames(), look });
-  orders.set(route.id, tabs.order);
+  tabs = mergeTabs({ term: strips.term, editor: strips.editor, order: orders.get(panelId) ?? [], names: tabNames(), look });
+  orders.set(panelId, tabs.order);
   const was = front;
   front = frontRef(shown, { term: strips.term.active, editor: strips.editor.active });
+  rememberSession();
   let grew = false;
   // Was the tab in front in view? If its neighbours grow (a title, a dot) it
   // is kept there.
@@ -1003,6 +1166,17 @@ function paintTabs() {
   stripCount = want.length;
 }
 
+/// The terminal in front is the session the accessory offers to return to
+/// (a file is not a session).
+function rememberSession() {
+  const a = anchorFor(panelId);
+  if (!a?.connection || !front || ownerOf(front) !== "term") return;
+  const ref = sessionRef(connKey(a.connection), a.id, front);
+  if (nav.last?.ref === ref) return;
+  nav = { ...nav, last: sessionRoute(ref) };
+  storeNav(saveNav(nav));
+}
+
 /// Scroll the strip so the tab in front is in view.
 function frontBtn(ref) {
   return ref ? ui.ptabs.querySelector(`.m-pt[data-ref="${CSS.escape(ref)}"]`) : null;
@@ -1043,7 +1217,7 @@ function tabMenu(ref, x, y) {
   const t = tabs.tabs.find((q) => q.ref === ref);
   if (!t) return;
   const i = tabs.order.indexOf(ref);
-  const aid = current(nav).id;
+  const aid = panelId;
   const move = (dir) => {
     orders.set(aid, moveRef(tabs.order, ref, dir));
     paintTabs();
@@ -1101,7 +1275,7 @@ function menuAbove(btn, entries) {
 /// terminal's; then the project's.
 function tabOptions(btn) {
   const route = current(nav);
-  const a = anchorFor(route.id);
+  const a = anchorFor(panelId);
   if (!a) return;
   const r = btn.getBoundingClientRect();
   const file = (route.pane ?? "terminal") === "editor" && strips.editor.list.length;
@@ -1111,7 +1285,7 @@ function tabOptions(btn) {
     "-",
     { label: "Files and changes", run: () => openDrawer() },
     { label: "Review agent changes", run: () => import("./agentReviewUi.js").then((m) => m.toggleAgentReview()) },
-    { label: `Server: ${serverLabel(a.connection)}`, run: () => setNav(push(nav, { view: "server", key: connKey(a.connection) })) },
+    { label: `Server: ${serverLabel(a.connection)}`, run: () => setNav(goTo(nav, { view: "settingsServer", key: connKey(a.connection) })) },
     "-",
     { label: "Remove project…", danger: true, run: () => confirmRemoveAnchor(a.id) },
   ]);
@@ -1213,10 +1387,10 @@ function buildDrawer() {
 }
 
 function openDrawer(view = null) {
-  if (current(nav).view !== "project") return;
+  if (!panelId) return;
   buildDrawer();
   const sb = document.getElementById("sidebar");
-  const a = anchorFor(current(nav).id);
+  const a = anchorFor(panelId);
   sb.querySelector(".m-dtitle").textContent = a ? baseName(a.path) : "";
   const isGit = sb.dataset.view === "git";
   if (view === "git" && !isGit) document.getElementById("git-toggle")?.click();

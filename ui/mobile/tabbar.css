@@ -1,1 +1,110 @@
 /* The iPhone redesign: tabbar. Every selector starts with html.mobile (ui/test/mobileCssScope.test.js). */
+/* The tab bar (design/iphone/now.html A, B; search.html A; kit.css "tab bar",
+   "bottom accessory"): a floating glass capsule with Now · Projects ·
+   Settings, 62pt tall, 21pt in from the sides; the Search circle beside it;
+   the accessory 8pt above. Minimized (data-min): the current tab's 48pt
+   circle, the accessory inline, Search. On Search: the folded tabs and the
+   field. Every target is at least 44pt. */
+html.mobile .m-tabbar {
+  --m-tb-h: 62px; --m-tb-bottom: max(var(--m-float), calc(var(--m-sab) - 9px));
+  position: fixed; z-index: 21; left: calc(var(--m-float) + var(--m-sal)); right: calc(var(--m-float) + var(--m-sar));
+  bottom: var(--m-tb-bottom); height: var(--m-tb-h); display: flex; gap: 10px; align-items: stretch;
+  pointer-events: none; font-family: var(--font-ui);
+}
+html.mobile .m-tabbar[hidden] { display: none; }
+html.mobile .m-tabbar > * { pointer-events: auto; box-sizing: border-box; }
+html.mobile .m-tabbar :is(.m-tabs, .m-tsearch, .m-tacc, .m-tfold, .m-tsfield) { color: var(--m-label); }
+/* The frame's button reset (mobile.css) would take the glass off. */
+html.mobile .m-tabbar .m-glass { background: var(--m-glass-bg); }
+
+/* The capsule and its tabs. */
+html.mobile .m-tabbar .m-tabs { flex: 1; min-width: 0; display: flex; padding: 4px; border-radius: 31px; }
+html.mobile .m-tabbar .m-tab {
+  position: relative; flex: 1; min-width: 44px; min-height: 44px; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 2px; border-radius: 27px; color: var(--m-label);
+  font: 600 10.5px/1.1 var(--font-ui);
+}
+html.mobile .m-tabbar .m-tab .mi { width: 25px; height: 25px; }
+html.mobile .m-tabbar .m-tab.on { background: var(--m-glass-on); color: var(--m-tint); }
+html.mobile .m-tabbar .m-tab-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+html.mobile .m-tabbar .m-badge {
+  position: absolute; top: 4px; left: calc(50% + 6px); display: inline-grid; place-items: center;
+  min-width: 18px; height: 18px; padding: 0 5px; box-sizing: border-box; border-radius: 9px;
+  font: 700 11.5px/1 var(--font-ui); color: var(--ctp-crust); background: var(--m-waiting);
+}
+html.mobile[data-appearance="light"] .m-tabbar .m-badge { color: #fff; }
+html.mobile .m-tabbar .m-badge[hidden] { display: none; }
+
+/* The Search circle. */
+html.mobile .m-tabbar .m-tsearch {
+  flex: none; width: var(--m-tb-h); border-radius: 50%; display: grid; place-items: center;
+}
+html.mobile .m-tabbar .m-tsearch .mi { width: 24px; height: 24px; }
+html.mobile .m-tabbar .m-tsearch.on { color: var(--m-tint); }
+
+/* The accessory: the last live session, 8pt above the bar. */
+html.mobile .m-tabbar .m-tacc {
+  position: absolute; left: 0; right: 0; bottom: calc(var(--m-tb-h) + 8px); height: 52px;
+  border-radius: 26px; display: flex; align-items: center; gap: 10px; padding: 0 6px 0 16px; text-align: left;
+}
+html.mobile .m-tabbar .m-tacc[hidden] { display: none; }
+html.mobile .m-tabbar .m-tacc-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+html.mobile .m-tabbar .m-tacc-body b { font: 650 15px/1.2 var(--font-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html.mobile .m-tabbar .m-tacc-body span { font: 500 12.5px/1.2 var(--font-ui); color: var(--m-label-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html.mobile .m-tabbar .m-tacc-body span:empty { display: none; }
+html.mobile .m-tabbar .m-tacc-go { width: 40px; height: 40px; display: grid; place-items: center; flex: none; color: var(--m-label-2); }
+html.mobile .m-tabbar .m-tacc-go .mi { width: 18px; height: 18px; }
+
+/* Minimized (now B): the current tab alone in a circle, the accessory
+   inline between it and Search. */
+html.mobile .m-tabbar[data-min="1"] { --m-tb-h: 48px; }
+html.mobile .m-tabbar[data-min="1"] .m-tabs { flex: none; width: 48px; padding: 0; border-radius: 50%; }
+html.mobile .m-tabbar[data-min="1"] .m-tab { display: none; border-radius: 50%; }
+html.mobile .m-tabbar[data-min="1"] .m-tab.on { display: flex; background: none; }
+html.mobile .m-tabbar[data-min="1"] :is(.m-tab-label, .m-badge) { display: none; }
+html.mobile .m-tabbar[data-min="1"] .m-tab .mi { width: 22px; height: 22px; }
+html.mobile .m-tabbar[data-min="1"] .m-tsearch .mi { width: 21px; height: 21px; }
+html.mobile .m-tabbar[data-min="1"] .m-tacc { position: relative; bottom: auto; flex: 1; min-width: 0; height: 48px;
+  padding-left: 14px; border-radius: 24px; order: 0; }
+html.mobile .m-tabbar[data-min="1"] :is(.m-tacc-body span, .m-tacc-go) { display: none; }
+html.mobile .m-tabbar .m-tabs { order: -1; }
+html.mobile .m-tabbar .m-tsearch { order: 1; }
+
+/* Search (search A): the other tabs folded into a circle, then the field. */
+html.mobile .m-tabbar .m-tfold, html.mobile .m-tabbar .m-tsfield { display: none; }
+html.mobile .m-tabbar[data-mode="search"] { --m-tb-h: 50px; }
+html.mobile .m-tabbar[data-mode="search"] :is(.m-tabs, .m-tsearch, .m-tacc) { display: none; }
+html.mobile .m-tabbar[data-mode="search"] .m-tfold {
+  display: grid; flex: none; width: 50px; border-radius: 50%; place-items: center; order: -1;
+}
+html.mobile .m-tabbar .m-tfold .mi { width: 22px; height: 22px; }
+html.mobile .m-tabbar[data-mode="search"] .m-tsfield {
+  display: flex; flex: 1; min-width: 0; align-items: center; gap: 9px; padding: 0 16px; border-radius: 25px;
+  color: var(--m-label-3);
+}
+html.mobile .m-tabbar .m-tsfield .mi { width: 18px; height: 18px; flex: none; }
+html.mobile .m-tabbar .m-tsfield .m-sinput { align-self: stretch; } /* the whole capsule is the target */
+/* With the keyboard up, the field stands on it. */
+html.mobile body[data-mkb]:not([data-mtyping]) .m-tabbar { bottom: calc(var(--m-kb) + 10px); }
+
+/* The large title, collapsed inline into the top bar (now B), over the
+   scroll edge's fade. */
+html.mobile .m-nav .m-ntitle {
+  position: absolute; left: 64px; right: 64px; top: 0; height: 48px; display: grid; place-items: center;
+  font: 650 17px/1.15 var(--font-ui); letter-spacing: -.015em; color: var(--m-label); white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; opacity: 0; pointer-events: none;
+}
+html.mobile body[data-mtitle] .m-nav .m-ntitle { opacity: 1; }
+html.mobile body[data-mtitle] .m-edge-t { height: calc(var(--m-sat) + 80px); }
+
+/* Motion: the bar's change of shape and the title's fade. None with Reduce
+   Motion. */
+@media (prefers-reduced-motion: no-preference) {
+  html.mobile .m-tabbar :is(.m-tabs, .m-tsearch, .m-tacc) { transition: width .25s ease, height .25s ease, bottom .25s ease; }
+  html.mobile .m-nav .m-ntitle { transition: opacity .2s ease; }
+}
+
+/* Reduce Transparency: solid, no blur, a 1px border. */
+html.mobile[data-glass="solid"] .m-tabbar .m-glass {
+  -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--bg-alt); border: 1px solid var(--border);
+}

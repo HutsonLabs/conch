@@ -273,13 +273,22 @@ export function initTyping(host, { customize = () => {}, guardFocus = true } = {
   // above it.
   const vv = window.visualViewport;
   let lastKb = 0;
+  let announced = { up: false, short: false };
   const onViewport = () => {
     const kb = keyboardHeight(window.innerHeight, vv);
+    const up = keyboardUp(kb);
+    const short = shortScreen(kb, vv ? vv.height : window.innerHeight);
     root.style.setProperty("--m-kb", `${kb}px`);
-    document.body.toggleAttribute("data-mkb", keyboardUp(kb));
+    document.body.toggleAttribute("data-mkb", up);
     // A phone on its side with the keyboard up: the top bar steps aside so
     // the terminal keeps more than a few rows (mobileViewport.js).
-    document.body.toggleAttribute("data-mshort", shortScreen(kb, vv ? vv.height : window.innerHeight));
+    document.body.toggleAttribute("data-mshort", short);
+    // Announced for the screens that follow the keyboard without living
+    // here (the D-pad): `m-keyboard` on window, `{ up, short }`, on change.
+    if (up !== announced.up || short !== announced.short) {
+      announced = { up, short };
+      window.dispatchEvent(new CustomEvent("m-keyboard", { detail: { up, short } }));
+    }
     // The row may only now be showing (the iPad shows it on the keyboard
     // alone): the panel ends where it starts.
     if (typing) root.style.setProperty("--m-kacc-h", `${host.offsetHeight}px`);

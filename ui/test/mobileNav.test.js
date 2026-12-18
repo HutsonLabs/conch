@@ -4,93 +4,37 @@ import { test, expect } from "bun:test";
 import {
   initialNav, current, push, pop, popTo, replaceTop, switchTab, openFromSearch, goTo, accessory,
   prune, saveNav, restoreNav, routeKey, canPop, edgeStart, swipeDecision, dragLines,
-  releaseVelocity, flingStep, FLING_MIN,
+  releaseVelocity, flingStep, FLING_MIN, TABS, ROOT_VIEWS, PUSHED_VIEWS, hidesTabBar, showsAccessory,
+  tabOf, tabBarMinimized, titleCollapsed, MINIMIZE_AFTER, LARGE_TITLE_H,
 } from "../src/mobileNav.js";
 
-const SERVER = { view: "server", key: "dev@box:0" };
-const PROJECT = { view: "project", id: "a1", pane: "terminal" };
+const fresh = (last = null) => initialNav(last);
+const PROJ = { view: "project", id: "a1", seg: "sessions" };
+const SESSION = { view: "session", id: "t7", ref: "dev@box:0/a1/t7" };
+const REVIEW = { view: "review", target: "a1", file: "ui/src/x.js" };
 
-test("a launch starts on the Servers root, with nothing to go back to", () => {
-  const s = initialNav();
-  expect(s.tab).toBe("servers");
-  expect(current(s)).toEqual({ view: "servers" });
-  expect(canPop(s)).toBe(false);
-  expect(pop(s)).toBe(s);
-  expect(accessory(s)).toBeNull();
-});
-
-test("push and pop walk the stack; pushing the place already on top replaces it", () => {
-  let s = push(initialNav(), SERVER);
-  s = push(s, PROJECT);
-  expect(current(s)).toEqual(PROJECT);
-  s = push(s, { ...PROJECT, pane: "files" });
-  expect(s.stacks.servers).toHaveLength(3);
-  expect(current(s).pane).toBe("files");
-  s = pop(s);
-  expect(current(s)).toEqual(SERVER);
-  s = pop(s);
-  expect(current(s)).toEqual({ view: "servers" });
-});
-
-test("a project becomes the accessory's place once you leave it, and the pane it was on", () => {
-  let s = push(push(initialNav(), SERVER), PROJECT);
-  expect(accessory(s)).toBeNull(); // on screen: no card
-  s = replaceTop(s, { pane: "editor" });
-  s = popTo(s, 0);
-  expect(current(s)).toEqual({ view: "servers" });
-  expect(accessory(s)).toEqual({ view: "project", id: "a1", pane: "editor" });
-});
-
-test("press-and-hold Back jumps anywhere down the stack, and nowhere past it", () => {
-  const s = push(push(initialNav(), SERVER), PROJECT);
-  expect(current(popTo(s, 1))).toEqual(SERVER);
+test("push and pop walk the stack; Back on a root goes nowhere; press-and-hold jumps down it", () => {
+  const root = switchTab(fresh(), "projects");
+  expect(pop(root)).toBe(root);
+  let s = push(push(root, PROJ), SESSION);
+  expect(s.stacks.projects.map(routeKey)).toEqual(["projects", "project:a1", "session:t7"]);
+  expect(canPop(s)).toBe(true);
+  expect(current(popTo(s, 1))).toEqual(PROJ);
   expect(popTo(s, 2)).toBe(s);
   expect(popTo(s, -1)).toBe(s);
-});
-
-test("tabs keep their own stacks; tapping the current tab pops it to its root", () => {
-  let s = push(push(initialNav(), SERVER), PROJECT);
-  s = switchTab(s, "search");
-  expect(current(s)).toEqual({ view: "search" });
-  s = switchTab(s, "servers");
-  expect(current(s)).toEqual(PROJECT);
-  s = switchTab(s, "servers");
-  expect(current(s)).toEqual({ view: "servers" });
-  expect(switchTab(s, "nope")).toBe(s);
-});
-
-test("a place opened from Search lands on the Servers stack, and Back returns to Search", () => {
-  let s = switchTab(initialNav(), "search");
-  s = openFromSearch(s, PROJECT);
-  expect(s.tab).toBe("servers");
-  expect(routeKey(current(s))).toBe("project:a1");
-  expect(canPop(s)).toBe(true);
   s = pop(s);
-  expect(s.tab).toBe("search");
-  expect(current(s)).toEqual({ view: "search" });
+  expect(current(s)).toEqual(PROJ);
+  // A segment switch updates the top in place.
+  s = replaceTop(s, { seg: "changes" });
+  expect(s.stacks.projects).toHaveLength(2);
+  expect(current(s).seg).toBe("changes");
 });
 
-test("goTo rebuilds the stack under a project: root, its server, then it", () => {
-  const s = goTo(switchTab(initialNav(), "search"), PROJECT, "dev@box:0");
-  expect(s.tab).toBe("servers");
-  expect(s.stacks.servers.map(routeKey)).toEqual(["servers", "server:dev@box:0", "project:a1"]);
-  expect(s.last).toEqual(PROJECT);
-});
-
-test("pruning a gone project cuts the stack there and forgets the accessory", () => {
-  let s = push(push(initialNav(), SERVER), PROJECT);
+test("pruning a gone project cuts the stack there and keeps the root", () => {
+  let s = push(push(switchTab(fresh(), "projects"), PROJ), SESSION);
   s = prune(s, (r) => r.view !== "project");
-  expect(s.stacks.servers.map(routeKey)).toEqual(["servers", "server:dev@box:0"]);
-  expect(s.last).toBeNull();
-});
-
-test("only the accessory's place persists, and a restore offers it again", () => {
-  const s = popTo(push(push(initialNav(), SERVER), PROJECT), 0);
-  const saved = JSON.parse(JSON.stringify(saveNav(s)));
-  expect(saved).toEqual({ last: PROJECT });
-  expect(accessory(restoreNav(saved))).toEqual(PROJECT);
-  expect(restoreNav({ last: { view: "server", key: "x" } }).last).toBeNull();
-  expect(restoreNav(null).last).toBeNull();
+  expect(s.stacks.projects.map(routeKey)).toEqual(["projects"]);
+  expect(s.last).toEqual(SESSION);
 });
 
 test("an edge swipe starts at the left edge and pops past a third of the screen or on a flick", () => {
@@ -139,35 +83,22 @@ test("a fling keeps the speed of the last moves, and slows to a stop", () => {
   expect(FLING_MIN).toBeGreaterThan(0);
 });
 
-// --- The redesign's model (design/plans/iphone-redesign.md §3 "Navigation") --
-// A v2 state: Now · Projects · Settings tabs and the Search tab, pushed
-// Project / Session / Review screens that hide the tab bar (Q2), and the last
-// live session as the accessory, on tab roots only (Q10).
-import {
-  TABS, LEGACY_TABS, ROOT_VIEWS, PUSHED_VIEWS, hidesTabBar, showsAccessory, tabOf, tabBarMinimized,
-  titleCollapsed, MINIMIZE_AFTER, LARGE_TITLE_H,
-} from "../src/mobileNav.js";
+// --- The model (design/plans/iphone-redesign.md §3 "Navigation") ---------
+// Now · Projects · Settings tabs and the Search tab, pushed Project / Session
+// / Review screens that hide the tab bar (Q2), and the last live session as
+// the accessory, on tab roots only (Q10).
 
-const v2 = (last = null) => initialNav(last, { v: 2 });
-const PROJ = { view: "project", id: "a1", seg: "sessions" };
-const SESSION = { view: "session", id: "t7", ref: "dev@box:0/a1/t7" };
-const REVIEW = { view: "review", target: "a1", file: "ui/src/x.js" };
-
-test("v2: the tabs are Now, Projects, Settings and Search; a launch starts on Now", () => {
+test("the tabs are Now, Projects, Settings and Search; a launch starts on Now", () => {
   expect(TABS).toEqual(["now", "projects", "settings", "search"]);
-  expect(LEGACY_TABS).toEqual(["servers", "search"]);
-  const s = v2();
-  expect(s.v).toBe(2);
+  const s = fresh();
   expect(s.tab).toBe("now");
   for (const tab of TABS) expect(s.stacks[tab]).toEqual([{ view: tab }]);
   expect(current(s)).toEqual({ view: "now" });
   expect(canPop(s)).toBe(false);
   expect(accessory(s)).toBeNull();
-  // The old model is untouched until N2 switches over.
-  expect(initialNav().tab).toBe("servers");
 });
 
-test("v2: root and pushed views; every pushed view hides the tab bar (Q2)", () => {
+test("root and pushed views; every pushed view hides the tab bar (Q2)", () => {
   expect(ROOT_VIEWS).toEqual([
     "now", "projects", "settings", "settingsAppearance", "settingsKeyboard", "settingsServer", "deviceKey",
     "search",
@@ -178,28 +109,28 @@ test("v2: root and pushed views; every pushed view hides the tab bar (Q2)", () =
   expect(hidesTabBar(null)).toBe(false);
 });
 
-test("v2: the accessory shows only where the tab bar does, and not on Search (Q10, search A)", () => {
+test("the accessory shows only where the tab bar does, and not on Search (Q10, search A)", () => {
   for (const view of PUSHED_VIEWS) expect(showsAccessory({ view })).toBe(false);
   expect(showsAccessory({ view: "search" })).toBe(false);
   for (const view of ["now", "projects", "settings", "settingsKeyboard", "deviceKey"])
     expect(showsAccessory({ view })).toBe(true);
 });
 
-test("v2: routeKey ignores a project's segment and file path", () => {
+test("routeKey ignores a project's segment and file path", () => {
   expect(routeKey({ ...PROJ, seg: "files", path: "ui/src" })).toBe(routeKey(PROJ));
   expect(routeKey(PROJ)).toBe("project:a1");
   expect(routeKey(SESSION)).toBe("session:t7");
   expect(routeKey(REVIEW)).not.toBe(routeKey({ ...REVIEW, file: "other.js" }));
   expect(routeKey({ view: "settingsServer", key: "dev@box:0" })).toBe("settingsServer:dev@box:0");
   // Switching segment replaces the top rather than stacking a second project.
-  let s = push(switchTab(v2(), "projects"), PROJ);
+  let s = push(switchTab(fresh(), "projects"), PROJ);
   s = push(s, { ...PROJ, seg: "files", path: "ui" });
   expect(s.stacks.projects).toHaveLength(2);
   expect(current(s)).toEqual({ view: "project", id: "a1", seg: "files", path: "ui" });
 });
 
-test("v2: the accessory is the last live session, offered on tab roots only", () => {
-  let s = switchTab(v2(), "projects");
+test("the accessory is the last live session, offered on tab roots only", () => {
+  let s = switchTab(fresh(), "projects");
   s = push(push(s, PROJ), SESSION);
   expect(hidesTabBar(current(s))).toBe(true);
   expect(accessory(s)).toBeNull(); // in the session: no tab bar, no accessory
@@ -210,25 +141,25 @@ test("v2: the accessory is the last live session, offered on tab roots only", ()
   expect(accessory(switchTab(s, "now"))).toEqual(SESSION);
   expect(accessory(switchTab(s, "search"))).toBeNull();
   // A project alone is not the accessory's place any more.
-  expect(accessory(popTo(push(switchTab(v2(), "projects"), PROJ), 0))).toBeNull();
+  expect(accessory(popTo(push(switchTab(fresh(), "projects"), PROJ), 0))).toBeNull();
   // An ended session is pruned from it.
   expect(accessory(prune(s, (r) => r.view !== "session"))).toBeNull();
 });
 
-test("v2: the accessory keeps only the session's id and ref", () => {
-  let s = openFromSearch(switchTab(v2(), "search"), { ...SESSION, extra: 1 });
+test("the accessory keeps only the session's id and ref", () => {
+  let s = openFromSearch(switchTab(fresh(), "search"), { ...SESSION, extra: 1 });
   s = switchTab(s, "now");
   expect(accessory(s)).toEqual(SESSION);
 });
 
-test("v2: a result opened from Search goes onto the tab it belongs to, and Back returns to Search", () => {
+test("a result opened from Search goes onto the tab it belongs to, and Back returns to Search", () => {
   expect(tabOf(PROJ)).toBe("projects");
   expect(tabOf(SESSION)).toBe("projects");
   expect(tabOf(REVIEW)).toBe("projects");
   expect(tabOf({ view: "deviceKey" })).toBe("settings");
   expect(tabOf({ view: "settingsKeyboard" })).toBe("settings");
   expect(tabOf({ view: "now" })).toBe("now");
-  let s = switchTab(v2(), "search");
+  let s = switchTab(fresh(), "search");
   s = openFromSearch(s, SESSION);
   expect(s.tab).toBe("projects");
   expect(s.stacks.projects.map(routeKey)).toEqual(["projects", "session:t7"]);
@@ -241,8 +172,8 @@ test("v2: a result opened from Search goes onto the tab it belongs to, and Back 
   expect(routeKey(current(s))).toBe("deviceKey");
 });
 
-test("v2: tabs keep their own stacks; tapping the current tab pops it to its root", () => {
-  let s = push(switchTab(v2(), "projects"), PROJ);
+test("tabs keep their own stacks; tapping the current tab pops it to its root", () => {
+  let s = push(switchTab(fresh(), "projects"), PROJ);
   s = switchTab(s, "settings");
   s = push(s, { view: "settingsKeyboard" });
   s = switchTab(s, "projects");
@@ -253,44 +184,43 @@ test("v2: tabs keep their own stacks; tapping the current tab pops it to its roo
   expect(switchTab(s, "servers")).toBe(s); // an old tab is no tab here
 });
 
-test("v2: goTo rebuilds a stack on the route's tab: its root, what it sits under, then it", () => {
-  const s = goTo(v2(), SESSION, PROJ);
+test("goTo rebuilds a stack on the route's tab: its root, what it sits under, then it", () => {
+  const s = goTo(fresh(), SESSION, PROJ);
   expect(s.tab).toBe("projects");
   expect(s.stacks.projects.map(routeKey)).toEqual(["projects", "project:a1", "session:t7"]);
   expect(s.last).toEqual(SESSION);
 });
 
-test("v2: saving keeps the tab, the place on it and the last session", () => {
-  let s = push(switchTab(v2(), "projects"), PROJ);
+test("saving keeps the tab, the place on it and the last session", () => {
+  let s = push(switchTab(fresh(), "projects"), PROJ);
   s = pop(push(s, SESSION));
   const saved = JSON.parse(JSON.stringify(saveNav(s)));
   expect(saved).toEqual({ v: 2, tab: "projects", route: PROJ, last: SESSION });
-  const back = restoreNav(saved, { v: 2 });
+  const back = restoreNav(saved);
   expect(back.tab).toBe("projects");
   expect(back.stacks.projects).toEqual([{ view: "projects" }, PROJ]);
   expect(back.last).toEqual(SESSION);
-  expect(saveNav(v2())).toEqual({ v: 2, tab: "now", route: null, last: null });
+  expect(saveNav(fresh())).toEqual({ v: 2, tab: "now", route: null, last: null });
 });
 
-test("v2: restoreNav migrates the old saved shape to the new tabs", () => {
+test("restoreNav migrates the old saved shape to the new tabs", () => {
   // Before: only the accessory's project was saved.
-  const old = restoreNav({ last: { view: "project", id: "a1", pane: "editor" } }, { v: 2 });
-  expect(old.v).toBe(2);
+  const old = restoreNav({ last: { view: "project", id: "a1", pane: "editor" } });
   expect(old.tab).toBe("projects");
   expect(old.stacks.projects).toEqual([{ view: "projects" }, { view: "project", id: "a1", seg: "sessions" }]);
   expect(old.last).toBeNull(); // a project isn't a session
   // The files pane becomes the Files segment.
-  expect(current(restoreNav({ last: { view: "project", id: "a1", pane: "files" } }, { v: 2 })).seg).toBe("files");
+  expect(current(restoreNav({ last: { view: "project", id: "a1", pane: "files" } })).seg).toBe("files");
   // The old tabs: Servers becomes Projects, Search stays Search.
-  expect(restoreNav({ tab: "servers" }, { v: 2 }).tab).toBe("projects");
-  expect(restoreNav({ tab: "search" }, { v: 2 }).tab).toBe("search");
-  expect(current(restoreNav({ tab: "search", last: { view: "project", id: "a1" } }, { v: 2 })))
+  expect(restoreNav({ tab: "servers" }).tab).toBe("projects");
+  expect(restoreNav({ tab: "search" }).tab).toBe("search");
+  expect(current(restoreNav({ tab: "search", last: { view: "project", id: "a1" } })))
     .toEqual({ view: "search" });
 });
 
-test("v2: a saved route that is no longer valid falls back to Now", () => {
+test("a saved route that is no longer valid falls back to Now", () => {
   const now = (saved) => {
-    const s = restoreNav(saved, { v: 2 });
+    const s = restoreNav(saved);
     return [s.tab, current(s)];
   };
   expect(now(null)).toEqual(["now", { view: "now" }]);
@@ -303,12 +233,10 @@ test("v2: a saved route that is no longer valid falls back to Now", () => {
     .toEqual(["now", { view: "now" }]); // on the wrong tab
   expect(now({ v: 2, tab: "projects", route: { view: "session", id: "t7" } })).toEqual(["now", { view: "now" }]);
   // A broken last session is dropped, the place kept.
-  const s = restoreNav({ v: 2, tab: "settings", route: { view: "deviceKey" }, last: { view: "session" } }, { v: 2 });
+  const s = restoreNav({ v: 2, tab: "settings", route: { view: "deviceKey" }, last: { view: "session" } });
   expect(s.tab).toBe("settings");
   expect(current(s)).toEqual({ view: "deviceKey" });
   expect(s.last).toBeNull();
-  // A v1 caller still gets the v1 model from a v2 save (until N2 lands).
-  expect(restoreNav({ v: 2, tab: "projects", route: PROJ, last: SESSION }).tab).toBe("servers");
 });
 
 test("the tab bar minimizes scrolling down past the threshold and comes back scrolling up (now B)", () => {

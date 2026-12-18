@@ -3,22 +3,13 @@
 // that pops. No DOM here — mobileUi.js renders whatever `current()` names and
 // feeds gestures through `swipeDecision`.
 //
-// Two models live here while the iPhone redesign lands
-// (design/plans/iphone-redesign.md §3 "Navigation"; no flag, Q32):
-//
-// - v1, what mobileUi.js runs today: `LEGACY_TABS` (Servers, Search) and the
-//   views "servers", "server" (`key`), "project" (`id`, `pane`), "deviceKey",
-//   "search". The accessory is the last project. `initialNav(last)` and
-//   `restoreNav(saved)` build it.
-// - v2, the redesign: `TABS` (Now, Projects, Settings and the Search tab).
-//   Root views show the tab bar; pushed views ("project" `id`, `seg`, `path`;
-//   "session" `id`, `ref`; "review" `target`, `file`) hide it (Q2). The
-//   accessory is the last live session, on tab roots only (Q10).
-//   `initialNav(last, { v: 2 })` and `restoreNav(saved, { v: 2 })` build it;
-//   the state carries `v: 2` and every transition below follows it.
-//
-// N2 switches mobileUi.js to v2 and deletes v1 (LEGACY_TABS, the `v` option,
-// the v1 branches).
+// The iPhone redesign's model (design/plans/iphone-redesign.md §3
+// "Navigation"): `TABS` (Now, Projects, Settings and the Search tab). Root
+// views show the tab bar; pushed views ("project" `id`, `seg`, `path`;
+// "session" `id`, `ref`; "review" `target`, `file`) hide it (Q2). The
+// accessory is the last live session, on tab roots only (Q10). A save from
+// before the redesign (Servers and Search tabs, the last project) migrates in
+// `restoreNav`.
 //
 // A route is a plain object: `{ view, ...params }`. Routes are compared by
 // `routeKey`, so params that only describe state inside a view (a project's
@@ -30,37 +21,29 @@
 /// The redesign's tabs, in the bar's order; Search is the separate circle.
 export const TABS = ["now", "projects", "settings", "search"];
 
-/// v1's tabs (mobileUi.js today). Goes with v1 in N2.
-export const LEGACY_TABS = ["servers", "search"];
-
-/// v2 views that keep the tab bar: the tab roots and Settings' own pages.
+/// Views that keep the tab bar: the tab roots and Settings' own pages.
 export const ROOT_VIEWS = [
   "now", "projects", "settings", "settingsAppearance", "settingsKeyboard", "settingsServer", "deviceKey",
   "search",
 ];
 
-/// v2 views pushed over a tab: they hide the tab bar and the accessory (Q2).
+/// Views pushed over a tab: they hide the tab bar and the accessory (Q2).
 export const PUSHED_VIEWS = ["project", "session", "review"];
 
 const SEGS = ["sessions", "files", "changes"];
 
-const isV2 = (s) => s?.v === 2;
-const tabsOf = (s) => (isV2(s) ? TABS : LEGACY_TABS);
-const rootsOf = (tabs) => Object.fromEntries(tabs.map((t) => [t, [{ view: t }]]));
+const roots = () => Object.fromEntries(TABS.map((t) => [t, [{ view: t }]]));
 
-/// Where a fresh launch starts. `last` is the place the accessory offers to
-/// return to (persisted by the caller, see `restoreNav`). `{ v: 2 }`: the
-/// redesign's model, starting on Now.
-export function initialNav(last = null, { v = 1 } = {}) {
-  if (v === 2) return { v: 2, tab: "now", stacks: rootsOf(TABS), last };
-  return { tab: "servers", stacks: rootsOf(LEGACY_TABS), last };
+/// Where a fresh launch starts: Now. `last` is the session the accessory
+/// offers to return to (persisted by the caller, see `restoreNav`).
+export function initialNav(last = null) {
+  return { tab: "now", stacks: roots(), last };
 }
 
 /// The identity of a route: same key, same place.
 export function routeKey(r) {
   if (!r) return "";
   switch (r.view) {
-    case "server":
     case "settingsServer":
       return `${r.view}:${r.key}`;
     case "project":
@@ -73,14 +56,14 @@ export function routeKey(r) {
   }
 }
 
-/// v2: whether `route` is pushed over its tab, and so hides the tab bar (Q2).
+/// Whether `route` is pushed over its tab, and so hides the tab bar (Q2).
 export const hidesTabBar = (route) => PUSHED_VIEWS.includes(route?.view);
 
-/// v2: whether the accessory may show over `route`: only where the tab bar
+/// Whether the accessory may show over `route`: only where the tab bar
 /// does (Q10), and not on Search, whose field is the one thing in the bar.
 export const showsAccessory = (route) => !!route && !hidesTabBar(route) && route.view !== "search";
 
-/// v2: the tab a place belongs to — what Search opens it on.
+/// The tab a place belongs to — what Search opens it on.
 export function tabOf(route) {
   const view = route?.view;
   if (TABS.includes(view)) return view;
@@ -100,11 +83,8 @@ function withStack(s, tab, stack) {
 /// The accessory's form of a session: its identity, nothing about the way there.
 const sessionPlace = (r) => ({ view: "session", id: r.id, ref: r.ref });
 
-/// Remember the place to come back to: v1 a project, v2 a session.
-function remember(s, route) {
-  if (isV2(s)) return route?.view === "session" ? { ...s, last: sessionPlace(route) } : s;
-  return route?.view === "project" ? { ...s, last: { ...route } } : s;
-}
+/// Remember the place to come back to: a session.
+const remember = (s, route) => (route?.view === "session" ? { ...s, last: sessionPlace(route) } : s);
 
 /// Push `route` on the current tab. Pushing the place already on top
 /// replaces it instead (a second tap on a row must not stack it twice).
@@ -129,7 +109,7 @@ export function pop(s) {
   const top = stack.at(-1);
   if (stack.length <= 1) return s;
   const next = withStack(s, s.tab, stack.slice(0, -1));
-  return top?.from && top.from !== s.tab && tabsOf(s).includes(top.from) ? { ...next, tab: top.from } : next;
+  return top?.from && top.from !== s.tab && TABS.includes(top.from) ? { ...next, tab: top.from } : next;
 }
 
 /// Press-and-hold Back: jump to `depth` (0 = the tab's root).
@@ -141,50 +121,39 @@ export function popTo(s, depth) {
 
 /// Switch tabs. Tapping the tab you're on pops it to its root, as iOS does.
 export function switchTab(s, tab) {
-  if (!tabsOf(s).includes(tab)) return s;
+  if (!TABS.includes(tab)) return s;
   if (tab === s.tab) return withStack(s, tab, stackOf(s).slice(0, 1));
   return { ...s, tab };
 }
 
-/// Open a place from the Search tab, marked so that Back returns to Search.
-/// v1: it lands on the Servers stack. v2: on the tab it belongs to (a
-/// project, session or review on Projects; a settings page on Settings).
+/// Open a place from the Search tab, marked so that Back returns to Search:
+/// on the tab it belongs to (a project, session or review on Projects; a
+/// settings page on Settings).
 export function openFromSearch(s, route) {
-  const tab = isV2(s) ? tabOf(route) ?? "projects" : "servers";
+  const tab = tabOf(route) ?? "projects";
   return push({ ...s, tab }, { ...route, from: "search" });
 }
 
 /// Jump straight to `route` over its tab's root — what the accessory and a
-/// cold restore do. v1: on Servers, over the project's server (`under`, a
-/// server key). v2: on the route's tab, over `under` (a route, e.g. the
+/// cold restore do: on the route's tab, over `under` (a route, e.g. the
 /// session's project) when given.
 export function goTo(s, route, under = null) {
-  if (isV2(s)) {
-    const tab = tabOf(route) ?? "projects";
-    const stack = [{ view: tab }];
-    if (under && routeKey(under) !== tab) stack.push(under);
-    if (routeKey(route) !== tab) stack.push(route);
-    return remember(withStack({ ...s, tab }, tab, stack), route);
-  }
-  const stack = [{ view: "servers" }];
-  if (under && route.view === "project") stack.push({ view: "server", key: under });
-  stack.push(route);
-  return remember(withStack({ ...s, tab: "servers" }, "servers", stack), route);
+  const tab = tabOf(route) ?? "projects";
+  const stack = [{ view: tab }];
+  if (under && routeKey(under) !== tab) stack.push(under);
+  if (routeKey(route) !== tab) stack.push(route);
+  return remember(withStack({ ...s, tab }, tab, stack), route);
 }
 
-/// The accessory card. v1: the last project, unless it is what's on screen.
-/// v2: the last live session, where the accessory shows (tab roots, Q10).
-export function accessory(s) {
-  if (!s.last) return null;
-  if (isV2(s)) return showsAccessory(current(s)) ? s.last : null;
-  return routeKey(current(s)) === routeKey(s.last) ? null : s.last;
-}
+/// The accessory card: the last live session, where the accessory shows
+/// (tab roots, Q10).
+export const accessory = (s) => (s.last && showsAccessory(current(s)) ? s.last : null);
 
 /// Forget places that no longer exist (a removed project, an ended session,
 /// a forgotten server): drop them from every stack and from `last`.
 export function prune(s, alive) {
   const stacks = {};
-  for (const tab of tabsOf(s)) {
+  for (const tab of TABS) {
     const stack = s.stacks[tab];
     const cut = stack.findIndex((r, i) => i > 0 && !alive(r));
     stacks[tab] = cut < 0 ? stack : stack.slice(0, cut);
@@ -192,11 +161,10 @@ export function prune(s, alive) {
   return { ...s, stacks, last: s.last && alive(s.last) ? s.last : null };
 }
 
-/// What to persist across launches. v1: the accessory's place only; the
-/// stacks are rebuilt from it. v2: the tab, the place on top of it (null at
-/// its root) and the last session — a phone app reopens where it was.
+/// What to persist across launches: the tab, the place on top of it (null at
+/// its root) and the last session — a phone app reopens where it was. `v: 2`
+/// tells it from a save made before the redesign.
 export function saveNav(s) {
-  if (!isV2(s)) return s.last ? { last: s.last } : {};
   const stack = stackOf(s);
   let route = null;
   if (stack.length > 1) {
@@ -206,7 +174,7 @@ export function saveNav(s) {
   return { v: 2, tab: s.tab, route, last: s.last };
 }
 
-/// Whether `route` is a place v2 can open on `tab`, with what it needs.
+/// Whether `route` is a place that can open on `tab`, with what it needs.
 function validOn(route, tab) {
   if (!route || typeof route !== "object" || tabOf(route) !== tab) return false;
   switch (route.view) {
@@ -225,21 +193,16 @@ function validOn(route, tab) {
 
 const validSession = (r) => r?.view === "session" && !!r.id && !!r.ref;
 
-/// Bring a saved place back (mobileStore NAV). `{ v: 2 }`: the redesign's
-/// model, migrating a save from before — `{ last: { view: "project", … } }`,
-/// whose project opens on Projects (its pane as a segment), and the old tabs
-/// (Servers becomes Projects). A saved place that is no longer valid starts
-/// on Now.
-export function restoreNav(saved, { v = 1 } = {}) {
-  if (v !== 2) {
-    const last = saved?.last;
-    return initialNav(last && last.view === "project" && last.id ? last : null);
-  }
-  const fresh = initialNav(null, { v: 2 });
+/// Bring a saved place back (mobileStore NAV), migrating a save from before
+/// the redesign — `{ last: { view: "project", … } }`, whose project opens on
+/// Projects (its pane as a segment), and the old tabs (Servers becomes
+/// Projects). A saved place that is no longer valid starts on Now.
+export function restoreNav(saved) {
+  const fresh = initialNav(null);
   if (!saved || typeof saved !== "object") return fresh;
   let { tab, route = null, last = null } = saved;
   if (saved.v !== 2) {
-    // v1 kept the accessory's project (and, earlier, Servers / Search tabs).
+    // Before the redesign: the accessory's project (and, earlier, Servers / Search tabs).
     const old = saved.last;
     route = old?.view === "project" && old.id
       ? { view: "project", id: old.id, seg: old.pane === "files" ? "files" : "sessions" }
