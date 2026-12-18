@@ -190,6 +190,14 @@ async function sessionA({ ui, page, sleep }) {
   await page.evaluate(() => document.activeElement?.blur());
 }
 
+/// Session C: session A, then ⋯ (the menu grown and settled).
+async function sessionC(ctx) {
+  await sessionA(ctx);
+  await ctx.page.click(".m-ses-more");
+  await ctx.page.waitForSelector('.m-menu[role="menu"]');
+  await ctx.sleep(400);
+}
+
 /// Projects: term.hut is the watched project, so the status service's
 /// snapshot (its ↑/↓) is in; the agents' first read is in.
 async function projectsSteps({ ui, page, sleep }) {
@@ -541,6 +549,9 @@ export const MOCKUP_STATES = {
     A: { steps: sessionA },
     // Typing: claude at its input box, a reply in the compose line (Q5).
     B: { steps: sessionB },
+    // The ⋯ menu (SES2): session A's three sessions, claude asking in front,
+    // and the menu open off ⋯.
+    C: { worldOpts: PI_UP, steps: sessionC },
     // On its side with the keyboard up: the short layout, no compose line (Q6).
     D: { steps: sessionD },
     // The D-pad (DP2): F one ↓ in (❯ on 2), G ↓ held (❯ on 3), H dragged

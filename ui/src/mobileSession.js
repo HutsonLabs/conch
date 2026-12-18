@@ -401,12 +401,15 @@ export function renderSession(screen, route, ctx) {
   return cleanup;
 }
 
-/// ⋯ until SES2's menu (session C) lands: the keyboard, and a new session.
+/// ⋯ with no handler set (SES2's, mobileSessionMenu.js, registers at
+/// import): the keyboard, and a new session. `onSelect` for F6's menu, `run`
+/// for the old one.
 function stopgapEntries() {
+  const row = (label, fn) => ({ label, onSelect: fn, run: fn });
   return [
-    { label: "Show keyboard", run: () => showKeyboard() },
-    { label: "New terminal", run: () => newTab() },
-    { label: "New Claude session", run: () => runInNewTab("claude") },
+    row("Show keyboard", () => showKeyboard()),
+    row("New terminal", () => newTab()),
+    row("New Claude session", () => runInNewTab("claude")),
   ];
 }
 

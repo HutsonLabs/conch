@@ -280,12 +280,13 @@ describe.skipIf(!ready)("the session screen (session A)", () => {
       await p.evaluate(async () => (await import("/src/mobileSession.js")).collapseTop("test", false));
       expect(await p.isVisible(".m-ses-top")).toBe(true);
       expect(await p.isVisible(".m-ses-mini")).toBe(false);
-      // ⋯ with no handler yet: the stopgap entries in F6's pull-down menu
-      // (ctx.menu), and nothing in it acts on an agent.
+      // ⋯: SES2's menu (mobileSessionMenu.js, session C) in F6's pull-down
+      // menu (ctx.menu); nothing in it approves, stops or deletes an agent.
       await p.click(".m-ses-more");
       await p.waitForSelector('.m-menu[role="menu"]');
-      const rows = await p.$$eval('.m-menu [role="menuitem"] .txt', (els) => els.map((e) => e.textContent.trim()));
-      expect(rows).toEqual(["Show keyboard", "New terminal", "New Claude session"]);
+      const rows = await p.$$eval('.m-menu [role^="menuitem"] .txt', (els) => els.map((e) => e.firstChild.textContent.trim()));
+      expect(rows).toEqual(["Rename", "Copy screen", "Select text", "Customize keys", "D-pad", "Close session"]);
+      expect(await p.getAttribute(".m-menu-palette", "aria-label")).toBe("Font size, 13 points");
       await p.keyboard.press("Escape");
       await p.waitForFunction(() => !document.querySelector(".m-menu"));
       // Closed by a tap off it — on the title, not the terminal: a tap in the
