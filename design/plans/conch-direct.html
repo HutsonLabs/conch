@@ -107,7 +107,7 @@
       <li>First time on this device: prove the host account (account SSH key or account password, §4). The device's own key is then remembered.</li>
       <li>After that: pinned device key + pinned server key, no prompt.</li>
       <li>Same opener + hut-proto frames → same daemon, sessions, replay, term cap, holders.</li>
-      <li>Restart and upgrade go over this link too. A failure is shown plainly; nothing falls back to SSH.</li>
+      <li>Restart and upgrade go over this link too. A failure is shown plainly; nothing falls back to SSH on its own. If the host itself answers but conch-server doesn't, the user may <b>approve SSH once to investigate</b> (§4, §7).</li>
     </ol>
   </div>
 </div>
@@ -120,7 +120,8 @@
   <tr><td class="n">D2</td><td>Channel crypto</td><td>TLS 1.3, rustls 0.23 + aws-lc-rs, <code>X25519MLKEM768</code> only. Pinned keys (raw public keys, or pinned self-signed certs if the spike says so).</td><td>Unchanged from the first draft.</td></tr>
   <tr><td class="n">D3</td><td>Where the server listens</td><td><b>All interfaces.</b> Intended for intranets and tailnets.</td><td>Every byte after TLS requires an admitted device; nothing is served before that. Port configurable (<code>direct.port</code>, default 7488).</td></tr>
   <tr><td class="n">D4</td><td>Server lifetime</td><td><b>Must survive reboots.</b> Linux: <code>systemd --user</code> + <code>loginctl enable-linger</code> via sudo during install, prompting for the admin password. No sudo → install stops. No degraded mode.</td><td>macOS (assumption, see R1): a LaunchDaemon with <code>UserName</code> set to the account, also via sudo, because a LaunchAgent doesn't start after a reboot until the user logs in.</td></tr>
-  <tr><td class="n">D5</td><td>What SSH is still for</td><td><b>The first install only</b> (and a reinstall if the server is wiped).</td><td>Upgrade, restart, holders and terminals must all work over the direct link before the default flips.</td></tr>
+  <tr><td class="n">D5</td><td>What SSH is still for</td><td><b>The first install only</b> (and a reinstall if the server is wiped), plus a <b>user-approved investigation</b> when conch-server can't be reached but the host can (D10).</td><td>Upgrade, restart, holders and terminals must all work over the direct link before the default flips.</td></tr>
+  <tr><td class="n">D10</td><td>Server unreachable</td><td>Always offer <b>Cancel</b>, <b>Edit connection</b> and <b>Retry</b>. Offer <b>Investigate over SSH</b> only when the host's IP is reachable. The user approves it every time; nothing is remembered, and it never starts by itself.</td><td>Reachability probe + investigation flow (#20a, #20b). SSH stays out of normal traffic.</td></tr>
   <tr><td class="n">D6</td><td>Discovery</td><td>mDNS/Bonjour on the LAN, tailnet peers (probe this account's peers on the conch port), typed address. Not synced between devices.</td><td>Announce only host name, port and server key fingerprint; never account names.</td></tr>
   <tr><td class="n">D7</td><td>Bastion / ProxyJump-only hosts</td><td><b>Not supported, nothing offered.</b></td><td>Install refuses SSH routes that go through ProxyJump/ProxyCommand, and rolls back if the direct dial fails.</td></tr>
   <tr><td class="n">D8</td><td>Upgrades</td><td>Over the direct link (follows from D5).</td><td>Moved from "later" into phase 3, before the flip.</td></tr>
@@ -139,6 +140,7 @@
     On success the device's own Ed25519 key goes into <code>authorized_devices</code> (label, when, how), so later connects need no credentials.</li>
   <li><b>One server per account.</b> Discovery shows hosts; the user picks the account (typed, never announced). The listener on the shared port routes to that account's daemon; an account without a running conch-server answers "not installed for this account — install over SSH".</li>
   <li><b>Revocation:</b> <code>conch-server devices list|revoke</code> and a Devices screen; revoking closes that device's connections. Removing the key from <code>authorized_keys</code> or changing the password does not by itself revoke enrolled devices (R3).</li>
+  <li><b>When conch-server can't be reached:</b> the app probes the host separately from the service. The host counts as <i>reachable</i> if a TCP connect to the conch port is actively refused (RST: host up, nothing listening), or if the host's SSH port accepts a connection. A timeout on every address means <i>unreachable</i>. Reachable → the incident adds <b>Investigate over SSH</b>; unreachable → only Cancel, Edit connection, Retry. Investigating (after explicit approval, each time) opens one SSH session that runs <code>conch-server doctor</code> (service status, last log lines, port bind, identity) and shows the result with the fixes it can make (start or restart the service, reinstall the same version). The session closes when the dialog closes. It is never used to carry workspace traffic, and the next connect goes direct again.</li>
   <li><b>Client record</b> per host+account (replaces <code>tailnet-hosts.json</code>): pinned server key, last good addresses, port.</li>
 </ul>
 
@@ -184,7 +186,9 @@
   <tr><td class="n">19a</td><td><b>Restart over the direct link</b> (service restarts the daemon).</td><td>Restart button without SSH.</td><td><span class="tag s">S</span></td><td>8, 15</td></tr>
   <tr><td class="n">19b</td><td><b>Upgrade: download + verify</b> on the host against the manifest SHA the app sends (or the app streams the asset).</td><td>Behind flag.</td><td><span class="tag m">M</span></td><td>15</td></tr>
   <tr><td class="n">19c</td><td><b>Upgrade: swap + restart</b> atomically; identity and devices carry over; old version pruned.</td><td>Behind flag.</td><td><span class="tag m">M</span></td><td>19a, 19b</td></tr>
-  <tr><td class="n">20</td><td><b>UI copy + flip <code>remote.direct</code> on.</b> Install-dialog notice, failure states (§7), docs (<code>remote-server.md</code>, <code>mobile.md</code>, <code>remote-recovery.md</code>). Existing hosts get one last SSH connect to install the service and enroll.</td><td>Default change.</td><td><span class="tag s">S</span></td><td>11–19c</td></tr>
+  <tr><td class="n">20a</td><td><b>conch-server <code>doctor</code></b>: service status, last log lines, port bind, identity, as JSON; fixes: start/restart the service, reinstall the same version.</td><td>Subcommand.</td><td><span class="tag s">S</span></td><td>8</td></tr>
+  <tr><td class="n">20b</td><td><b>Unreachable incident</b> (D10): host-reachability probe (RST on the conch port or SSH port open), Cancel / Edit connection / Retry always, <b>Investigate over SSH</b> only when reachable, approved each time; one SSH session runs <code>doctor</code> and offers its fixes, then closes.</td><td><code>remoteIncident.js</code> + app.</td><td><span class="tag m">M</span></td><td>15, 20a</td></tr>
+  <tr><td class="n">20</td><td><b>UI copy + flip <code>remote.direct</code> on.</b> Install-dialog notice, failure states (§7), docs (<code>remote-server.md</code>, <code>mobile.md</code>, <code>remote-recovery.md</code>). Existing hosts get one last SSH connect to install the service and enroll.</td><td>Default change.</td><td><span class="tag s">S</span></td><td>11–19c, 20b</td></tr>
 </table>
 
 <h3 class="phase"><span class="tag">phase 4</span> Cleanup and management</h3>
@@ -195,7 +199,7 @@
   <tr><td class="n">23</td><td><b>Remove SSH session paths</b> outside install: SSH proxy transport, per-pane SSH terminals, the <code>direct</code>-less compatibility branch.</td><td>Code removal.</td><td><span class="tag s">S</span></td><td>20 + one release</td></tr>
 </table>
 
-<div class="callout"><b>Critical path:</b> 1/2 → 4 → 5/6 → 10 → 11 → 13 → 14 → 15 → 18 → 19c → 20. 25 issues, mostly S/M. Phases 0–2 are invisible to users; phase 3 is the switch-over; phase 4 removes the old paths.</div>
+<div class="callout"><b>Critical path:</b> 1/2 → 4 → 5/6 → 10 → 11 → 13 → 14 → 15 → 18 → 19c → 20b → 20. 27 issues, mostly S/M. Phases 0–2 are invisible to users; phase 3 is the switch-over; phase 4 removes the old paths.</div>
 
 <h2>6. Rollout and flags</h2>
 <ul class="tight">
@@ -224,10 +228,16 @@
     <div class="btns"><span class="btn">Use password</span><span class="btn p">Use key</span></div>
   </div>
   <div class="mock">
-    <div class="t">Can't reach conch-server on dev</div>
-    <div class="hint">Tried 100.111.70.50:7488, 10.6.4.20:7488 — no answer in 3 s.</div>
-    <div class="bad">Conch doesn't fall back to SSH. Check that the host is up and on your network or tailnet.</div>
-    <div class="btns"><span class="btn">Copy diagnostics</span><span class="btn p">Retry</span></div>
+    <div class="t">conch-server isn't answering on dev</div>
+    <div class="hint">dev (100.111.70.50) is up, but nothing is listening on port 7488.</div>
+    <div class="warn">You can let Conch connect over SSH once to find out why (service status and log) and offer a fix. SSH is used only for this check, and only if you approve.</div>
+    <div class="btns"><span class="btn">Cancel</span><span class="btn">Edit connection</span><span class="btn">Retry</span><span class="btn p">Investigate over SSH</span></div>
+  </div>
+  <div class="mock">
+    <div class="t">Can't reach dev</div>
+    <div class="hint">Tried 100.111.70.50, 10.6.4.20 — no answer in 3 s.</div>
+    <div class="bad">The host isn't reachable from this device. Check that it's on and that this device is on the same network or tailnet.</div>
+    <div class="btns"><span class="btn">Cancel</span><span class="btn">Edit connection</span><span class="btn p">Retry</span></div>
   </div>
 </div>
 
@@ -236,7 +246,8 @@
   <li>Classical-only TLS peers are refused in both directions.</li>
   <li>Unknown device, revoked device, wrong server key, a <code>command=</code> key, a wrong password: all fail before a hut-proto byte is read.</li>
   <li>An account-key signature replayed on another TLS session is refused (exporter binding).</li>
-  <li>With a record present, no code path opens SSH (transport spy), and <code>~/.ssh/config</code> is read only during install.</li>
+  <li>With a record present, no code path opens SSH (transport spy), and <code>~/.ssh/config</code> is read only during install, except an Investigate the user approved in that same dialog.</li>
+  <li>Investigate over SSH is offered only when the host is reachable (RST or SSH port open), never on a timeout, and never without a fresh approval.</li>
   <li>Install refuses ProxyJump/ProxyCommand routes and rolls back when the direct dial fails.</li>
   <li>Install stops cleanly, leaving nothing behind, when sudo is unavailable.</li>
   <li>The server is up after a host reboot with nobody logged in (mini, dev box).</li>
