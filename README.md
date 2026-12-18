@@ -1,4 +1,4 @@
-# term.hut
+# Conch
 
 A local, agent-aware terminal for macOS and Linux, with an iPhone and iPad
 app for your remote hosts. Tauri v2 shell, Rust PTY backend
@@ -47,11 +47,11 @@ has to guess from its bytes.
 
 - **Interactive work happens in the TUI.** ⌘⇧N launches an agent; to pick
   one up, run `claude --resume <session>` in a terminal tab in that agent's
-  cwd. term.hut used to render the headless stream
-  itself, and the CLI's own TUI is simply better at it — while term.hut already
+  cwd. Conch used to render the headless stream
+  itself, and the CLI's own TUI is simply better at it — while Conch already
   has an excellent pane for running programs. Persistence is the tier every
   other shell gets: each shell runs under its own shell holder
-  (`hut-server hold`, run as term.hut's own binary), so a restart reattaches
+  (`hut-server hold`, run as Conch's own binary), so a restart reattaches
   the live TUI — nothing to install. That holds for remote anchors too, on
   the phone and iPad as well as the Mac: the host's hut-server (installed
   over SSH on first use, SHA-checked) holds its shells, so they and their
@@ -59,9 +59,9 @@ has to guess from its bytes.
   connection; `hut-server attach <pane>` over a plain `ssh -t` joins one from
   any terminal and `hut-server holders` lists them. A host the server can't
   be installed on gets plain shells, with their scrollback replayed. Pane
-  names carry the id of the term.hut that minted them, so two machines
+  names carry the id of the Conch that minted them, so two machines
   sharing a host never reap each other's shells. Shells that were running in
-  term.hut's tmux server (`tmux -L hut`, the backend before holders) when it
+  Conch's tmux server (`tmux -L hut`, the backend before holders) when it
   was upgraded run on there as legacy: Shell sessions marks them "legacy
   (tmux)", a tab still attaches to one (as plain output) and Stop ends it;
   when one ends, its pane's next shell is a holder. Closing
@@ -73,7 +73,7 @@ has to guess from its bytes.
   agent quiet past **Idle after** (Settings › Terminal › Idle sessions, which
   can also stop tab-less idle shells on its own). A Sessions card ends its
   agent from its menu (or ⌫); the ⋯ menu ends every finished or idle one —
-  `th sessions` and `th sessions kill <name>|--project <p>` from a shell.
+  `conch sessions` and `conch sessions kill <name>|--project <p>` from a shell.
 - **⌘⇧Y shows what the agent changed.** Review lists the active workspace's
   agent's edits, turn by turn, on whichever host the workspace lives — a
   detached agent's, or a Claude Code session's in a terminal tab, whose edits
@@ -87,16 +87,16 @@ has to guess from its bytes.
   pulse when one waits on you, a check when one finishes. Hover or click it
   for the list; a session opens its terminal. With *Answer permission
   prompts* on, Claude Code's prompts come up there with Allow and Deny,
-  through a `PermissionRequest` hook term.hut keeps in each host's
+  through a `PermissionRequest` hook Conch keeps in each host's
   `~/.claude/settings.json` (the hook is `~/.term-hut/bin/hut-hook`, this
   app on the Mac and hut-server on a host). The terminal's own prompt stays
   up meanwhile, and whichever you answer first wins. Inspired by
   [Vibe Notch](https://github.com/farouqaldori/vibe-notch).
 - **Auth is inherited**: the spawned CLI reads its own keychain /
-  `~/.claude` credentials, so term.hut has zero Anthropic auth code.
+  `~/.claude` credentials, so Conch has zero Anthropic auth code.
 - **Sessions outlive the app.** The CLI isn't a child process — it runs
   `nohup`'d behind a FIFO in `~/.term-hut/agents/<id>/` on whichever host it
-  belongs to, appending its stream to `out.ndjson`. Closing term.hut leaves the
+  belongs to, appending its stream to `out.ndjson`. Closing Conch leaves the
   agent running; the next time you open the app — on that machine or another one
   over ssh — its directory is still there, because the directory is the
   contract.
@@ -105,7 +105,7 @@ has to guess from its bytes.
 - Permission mode is selectable per agent at launch (accept edits / default /
   plan / bypass). An interactive session answers its own per-tool prompts in the
   TUI, or in the notch. An unattended agent's prompt reaches the notch too
-  while term.hut is running and the notch is on; otherwise nothing answers
+  while Conch is running and the notch is on; otherwise nothing answers
   it (resuming the session would start a second process and leave the
   stalled one waiting), so pick a permission mode that won't stall an agent
   nobody is watching. For finer gating, use
@@ -125,12 +125,16 @@ Detached agents make the scheduling story almost embarrassingly small: the
 whole scheduler is cron on the host calling the spawn entrypoint.
 
 ```
-30 5 * * *  th agent run --cwd ~/work/term.hut \
+30 5 * * *  conch agent run --cwd ~/work/term.hut \
               --prompt-file ~/.term-hut/prompts/nightly-triage.md \
               --permission-mode acceptEdits --label "nightly triage"
 ```
 
-The app never runs. `th agent run` spawns the agent `nohup`'d behind its
+The CLI was `th` before 27.1, and still is: the app links `th` beside `conch`
+(and a host's pane CLI answers to both), so a crontab that says `th agent run`
+keeps working unchanged.
+
+The app never runs. `conch agent run` spawns the agent `nohup`'d behind its
 FIFO, prints where it lives, and exits:
 
 ```
@@ -139,7 +143,7 @@ ag_m1kv38q2h4 · spawned · pid 4821 · ~/.term-hut/agents/ag_m1kv38q2h4/
 ```
 
 The agent dir it writes is the same one an agent started by hand writes — open
-the project in term.hut the next morning (on that machine, or another one over
+the project in Conch the next morning (on that machine, or another one over
 ssh) and ⌘⇧Y reviews what it changed like any other agent's, because it *is*
 any other agent, with its meta recording that cron started it and when.
 
@@ -234,7 +238,7 @@ Revisit libghostty if this ever moves to a fully native (non-webview) shell.
 - `src-tauri/frontend/` — what ships of `ui/`: tauri.conf.json's
   `frontendDist`, a directory of symlinks to each top-level entry of `ui/`
   except `test/` and `e2e/`, so the bun suites stay out of the binary. The
-  page is embedded once; `th web` serves those same embedded assets. A new
+  page is embedded once; `conch web` serves those same embedded assets. A new
   top-level file or directory in `ui/` that should ship needs a link here
   (`tests/frontend_dist.rs` fails until it has one or is listed as left out).
 
@@ -246,7 +250,7 @@ dependencies, zero fewer. The lean move is no toolchain at all (above).
 
 ## Opening files from outside the app
 
-term.hut registers as an editor for every text and source file — on macOS by
+Conch registers as an editor for every text and source file — on macOS by
 UTI conformance rather than an extension list, so a `.md`, a `.rs` and a
 language nobody has taught macOS about are all covered — plus, as a
 listed-but-never-default viewer, for any file at all. See the commentary in
@@ -258,7 +262,7 @@ as an explicit `MimeType=` list.
 Four ways in, one destination:
 
 ```sh
-open -a term.hut src/main.rs   # or Finder: double-click / Open With
+open -a Conch src/main.rs   # or Finder: double-click / Open With
 th open src/main.rs            # the explicit verb; takes several paths
 th src/main.rs                 # the same thing, spelled short
 th .                           # a folder anchors as the workspace
@@ -271,7 +275,7 @@ pane appears beside whatever is already open rather than replacing it: a
 running shell keeps running, and its pane keeps its place.
 
 Nothing is grabbed on install: every type is registered as `Alternate` (or
-`None`), so term.hut appears in Open With but stays out of the way until you
+`None`), so Conch appears in Open With but stays out of the way until you
 pick it in Get Info → Change All. macOS only learns about the types when it
 sees the new bundle — for a fresh build that hasn't been in `/Applications`
 yet, `lsregister -f <path>.app` (under
@@ -282,7 +286,7 @@ forces the scan.
 
 Connect a remote server once (server menu ▸ **+ Connect a server…**, which
 opens **Connect to a remote server**; it connects over SSH using your `~/.ssh`
-keys and config) and term.hut runs `hut-server` there, a small resident server
+keys and config) and Conch runs `hut-server` there, a small resident server
 modeled on Zed's remote server. It serves files, git, search, file watching
 and language servers. Because it outlives the connection, a laptop that
 sleeps or changes networks reconnects to the same server, nothing in flight
@@ -303,8 +307,8 @@ branch, then ahead/behind and line changes.
 
 - **Install.** The first connect installs the server to
   `~/.hutsonlabs/term.hut/server/hut-server-stable-<version>`, at exactly the app's version.
-  The host downloads it from the term.hut GitHub releases with `curl` or
-  `wget`, and term.hut checks its SHA-256 against a manifest built into the
+  The host downloads it from the Conch GitHub releases with `curl` or
+  `wget`, and Conch checks its SHA-256 against a manifest built into the
   app before running it.
 - **Hosts.** Linux (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`,
   static, so any distro) and Apple Silicon macOS (`aarch64-apple-darwin`).
@@ -315,9 +319,9 @@ branch, then ahead/behind and line changes.
   server's daemon, so they still work when it is down. Use one to fix the
   host. The channel runs `hut-server attach <pane>`; over a plain `ssh -t`
   it joins the same shell from any terminal.
-- **When it fails,** term.hut retries on its own first, then shows one message
+- **When it fails,** Conch retries on its own first, then shows one message
   per workspace with buttons (Retry, Reinstall server, Copy diagnostics, …).
-  `th remote doctor <host>` checks each stage of the connection from the
+  `conch remote doctor <host>` checks each stage of the connection from the
   command line.
 
 See [docs/remote-server.md](docs/remote-server.md) for what each button does
@@ -326,10 +330,10 @@ and for troubleshooting.
 ## Open from Spaces
 
 On a repository, file, issue or pull request page in
-[Spaces](https://github.com/HutsonLabs/spaces), **Open in term.hut** opens
+[Spaces](https://github.com/HutsonLabs/spaces), **Open in Conch** opens
 the repository in the desktop app on your own computer, through a
 `termhut://clone` link. The first link from a Spaces site asks whether to
-open from it. Then term.hut makes `~/.ssh/id_ed25519` if you have none and
+open from it. Then Conch makes `~/.ssh/id_ed25519` if you have none and
 gives Spaces its public key (so clone, fetch and push over Spaces SSH work
 from your machine), asks where the repository should go (starting in the
 folder you chose last time), clones it there with Spaces as `origin` (or
@@ -349,8 +353,8 @@ The dev window loads `src-tauri/frontend/`, which links into `ui/`, so an
 edit under `ui/` is live: reload the page to pick it up.
 
 Settings › Repo standards (kit) runs the `kit` the app ships (Contents/MacOS/kit
-in the .app, /usr/lib/term-hut/kit in the Linux packages; `th install-cli` links
-it beside `th`). A dev build uses `target/<profile>/kit`: `cargo build -p
+in the .app, /usr/lib/term-hut/kit in the Linux packages; `conch install-cli` links
+it beside `conch`). A dev build uses `target/<profile>/kit`: `cargo build -p
 hut-kit` once, or point `TERM_HUT_KIT` at another.
 
 ### Linux
@@ -370,7 +374,7 @@ than 26.11.10 needs the installer run once more to get there.
 
 ### Container (web mode)
 
-The `th web` image is public on ghcr — no login needed. The startup log
+The `conch web` image is public on ghcr — no login needed. The startup log
 prints the token URL to open in a browser:
 
 ```sh
@@ -381,18 +385,18 @@ docker logs -f <container>
 Or `docker compose up -d` from `docker/`, which also persists `/home/hut`.
 Tags: `:latest` and `:<version>`, one per release.
 
-### Always on (`th web install-login`)
+### Always on (`conch web install-login`)
 
-`th web install-login [flags]` runs `th web` as a daemon: it starts at login
+`conch web install-login [flags]` runs `conch web` as a daemon: it starts at login
 and restarts if it dies, with the flags you give it. On macOS that's a
 LaunchAgent; on Linux (any package, or the Flatpak) a systemd user unit, bound to the
 desktop session when there is one and running under `xvfb-run` when there
-isn't. `th web uninstall-login` removes it.
+isn't. `conch web uninstall-login` removes it.
 
 ### Windows (WSL 2)
 
 [`scripts/wsl/termhut-wsl.ps1`](scripts/wsl/termhut-wsl.ps1) installs the Linux
-Flatpak into a WSL 2 distro, starts `th web` there in a hidden `wsl.exe`, and
+Flatpak into a WSL 2 distro, starts `conch web` there in a hidden `wsl.exe`, and
 opens it: as a window through WSLg if it's available, otherwise in the Windows
 browser via WSL's localhost forwarding. Run it again to update or restart;
 `-Stop` stops the server, `-Browser` skips WSLg, and `-Daemon` makes it start
@@ -436,6 +440,13 @@ identity (or `APPLE_SIGNING_IDENTITY` from the environment or `.env`): it
 unlocks the shared apple-signing keychain with devkit's `kit sign unlock`,
 refuses to build if the identity isn't there, then notarizes.
 
+The bundle is `Conch.app` (`productName`); an install updated in place from
+before 27.1 keeps its `term.hut.app` folder, which is harmless. The release
+assets keep their `term.hut_<version>` names, which installed updaters and the
+install scripts fetch: `release.sh`'s stage step copies tauri's `Conch_*`
+bundles to them, and the Linux build keeps `productName` "term.hut"
+(`src-tauri/tauri.linux.conf.json`), so the debs and rpms are unchanged.
+
 A release's version is the release ID of the commit it builds,
 `YYMMDD.HHMM.N` (`scripts/version.sh`: the commit's UTC date and time, then
 its count among that month's commits; the same scheme as Tesser), e.g.
@@ -454,7 +465,7 @@ Store Connect's next (`27.1` in December 2026).
 
 ## License
 
-term.hut is source-available under the [PolyForm Noncommercial License
+Conch is source-available under the [PolyForm Noncommercial License
 1.0.0](LICENSE). You may use, modify, and share it for personal, research,
 educational, nonprofit, and other noncommercial purposes. **Commercial use —
 including use inside or on behalf of a for-profit business — requires a

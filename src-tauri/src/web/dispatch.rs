@@ -1102,7 +1102,7 @@ mod tests {
         ),
         (
             "spaces_key",
-            "makes and reads THIS machine's ~/.ssh/id_ed25519 for Open in term.hut, which only the native window runs",
+            "makes and reads THIS machine's ~/.ssh/id_ed25519 for Open in Conch, which only the native window runs",
         ),
         (
             "spaces_redeem",
@@ -1110,11 +1110,11 @@ mod tests {
         ),
         (
             "spaces_start_folder",
-            "where THIS machine's native folder picker starts for Open in term.hut (spacesLinkUi.js, native only)",
+            "where THIS machine's native folder picker starts for Open in Conch (spacesLinkUi.js, native only)",
         ),
         (
             "spaces_clone",
-            "clones into a folder on THIS machine for Open in term.hut, which only the native window runs (spacesLinkUi.js)",
+            "clones into a folder on THIS machine for Open in Conch, which only the native window runs (spacesLinkUi.js)",
         ),
         (
             "spaces_server_redeem",
@@ -1122,7 +1122,7 @@ mod tests {
         ),
         (
             "spaces_server_clone",
-            "clones onto a server over the app's own SSH link for Open in term.hut, which only the native window runs (spacesLinkUi.js)",
+            "clones onto a server over the app's own SSH link for Open in Conch, which only the native window runs (spacesLinkUi.js)",
         ),
     ];
 

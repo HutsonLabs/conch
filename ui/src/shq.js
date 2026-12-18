@@ -1,5 +1,5 @@
 // The one shell-quoting rule for command lines the app prints and then runs
-// (the new-agent dialog's `th agent run …`, a Claude branch's `cd … &&
+// (the new-agent dialog's `conch agent run …`, a Claude branch's `cd … &&
 // claude --resume …`). Its own module so the pure ones can share it without
 // newAgent.js's DOM and Tauri graph.
 

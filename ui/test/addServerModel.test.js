@@ -108,7 +108,7 @@ describe("the host key changed (C)", () => {
     expect(v.stopped).toBe("Stopped before signing in");
     expect(v.why).toBe(
       "That happens when a server is rebuilt or reinstalled. It's also exactly what an intercepted " +
-      "connection looks like, so term.hut won't connect until you've checked.");
+      "connection looks like, so Conch won't connect until you've checked.");
     expect(v.prints).toEqual([{ label: "Now offering", print: "SHA256:wP2v8Hn3", was: false }]);
     expect(v.check).toBe("Check it on pi itself (at its screen, not remotely):");
     expect(v.command).toBe(HOST_KEY_COMMAND);

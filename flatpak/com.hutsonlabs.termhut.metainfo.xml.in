@@ -13,7 +13,7 @@
   <id>com.hutsonlabs.termhut</id>
   <launchable type="desktop-id">com.hutsonlabs.termhut.desktop</launchable>
 
-  <name>term.hut</name>
+  <name>Conch</name>
   <summary>A local, agent-aware terminal</summary>
 
   <developer id="com.hutsonlabs">
@@ -28,7 +28,7 @@
 
   <description>
     <p>
-      term.hut is a terminal that knows what your agents are doing: a Tauri
+      Conch is a terminal that knows what your agents are doing: a Tauri
       shell over a Rust PTY backend and xterm.js, with detached agents that
       outlive the app and a review of what each one changed.
     </p>

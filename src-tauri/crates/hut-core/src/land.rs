@@ -227,7 +227,7 @@ fn require(path: &Path) -> Result<Workspace, CoreError> {
 
 fn missing_message(ws: &Workspace, target: &str) -> String {
     let repo = ws.repo.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    format!("{}'s land target {target} is not a local bookmark in {repo} (term.hut never creates one)", ws.name)
+    format!("{}'s land target {target} is not a local bookmark in {repo} (Conch never creates one)", ws.name)
 }
 
 // --- the outcome -----------------------------------------------------------------------

@@ -40,7 +40,7 @@ export function serverMark() {
 export function serverState(conn, down = false) {
   const model = chipModel(remoteStatus.get(conn), hostName(conn));
   if (model?.tone === "ok" && isWedged(conn)) {
-    return { tone: "warn", label: "Not answering", tooltip: `term.hut's server on ${hostName(conn)} isn't answering` };
+    return { tone: "warn", label: "Not answering", tooltip: `Conch's server on ${hostName(conn)} isn't answering` };
   }
   if (model) return { tone: model.tone, label: model.label, tooltip: model.tooltip };
   if (down) return { tone: "bad", label: "Disconnected", tooltip: `Disconnected from ${hostName(conn)}` };

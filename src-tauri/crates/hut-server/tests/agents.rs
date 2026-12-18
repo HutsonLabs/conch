@@ -86,10 +86,11 @@ fn row<'a>(rows: &'a [Value], id: &str) -> &'a Value {
     rows.iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("no row for {id}: {rows:?}"))
 }
 
-/// The dialog's printed line, as ui/src/newAgent.js assembles it.
+/// The dialog's printed line, as ui/src/newAgent.js assembles it. The host
+/// has only the `th` stub, so this also runs the pre-`conch` fallback.
 fn agent_command(cwd: &str, prompt_path: &str) -> String {
     format!(
-        "th agent run --cwd {cwd} --label \"conformance run\" --permission-mode default \
+        "conch agent run --cwd {cwd} --label \"conformance run\" --permission-mode default \
          --effort low --prompt-file {prompt_path}"
     )
 }
@@ -163,7 +164,7 @@ fn new_agent_launch_refusals_are_errors() {
     let pp = "~/.term-hut/prompts/refused.md";
     let good = agent_command("~", pp);
     for (command, path, why) in [
-        ("th web stop".to_string(), pp, "not a `th agent run` command"),
+        ("th web stop".to_string(), pp, "not a `conch agent run` command"),
         (format!("{good}; rm -rf ~"), pp, "refusing shell metacharacter ';' in command"),
         (good.clone(), "~/elsewhere/x.md", "prompt path must be ~/.term-hut/prompts/<slug>.md, got ~/elsewhere/x.md"),
     ] {

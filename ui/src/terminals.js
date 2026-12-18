@@ -109,8 +109,8 @@ const MAX_SHELLS = 12; // a soft ceiling on shells (one per tab)
 /// `dropped` counts the tabs a restore or reconcile left out.
 function capNotice(dropped = 0) {
   toast(dropped
-    ? `${dropped} more tab${dropped === 1 ? "" : "s"} not opened: term.hut runs at most ${MAX_SHELLS} shells at once. Close some tabs to make room.`
-    : `No new shell: term.hut runs at most ${MAX_SHELLS} at once. Close a tab to make room.`, "info");
+    ? `${dropped} more tab${dropped === 1 ? "" : "s"} not opened: Conch runs at most ${MAX_SHELLS} shells at once. Close some tabs to make room.`
+    : `No new shell: Conch runs at most ${MAX_SHELLS} at once. Close a tab to make room.`, "info");
 }
 // What we answer XTVERSION with. The emulator is the honest answer (it's what
 // a TUI adapts its rendering to), and the version has to be tracked by hand —
@@ -2242,7 +2242,7 @@ export const activeOsc7 = () => paneOf(active)?.osc7 ?? null;
 const HINT_DISMISS_KEY = "term-hut-osc133-hint-dismissed";
 let hintEl = null;
 
-const ZSH_SNIPPET = `# term.hut shell integration: OSC 133 command marks + OSC 7 cwd reports.
+const ZSH_SNIPPET = `# Conch shell integration: OSC 133 command marks + OSC 7 cwd reports.
 autoload -Uz add-zsh-hook
 _th_osc() { printf '\\e]%s\\a' "$1" }
 _th_ran=0

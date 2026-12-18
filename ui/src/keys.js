@@ -239,7 +239,7 @@ export const KEYMAP = [
         run: () => toggleCheatSheet() },
       // The titlebar's More… menu was its pointer way in; off macOS (no app
       // menu) the palette is now.
-      { keys: "", label: "About term.hut", run: () => openAbout() },
+      { keys: "", label: "About Conch", run: () => openAbout() },
       // The config file (configSync.js). Saving it applies it on its own;
       // Reload is for a file changed where the watcher can't see it (a
       // synced folder that swaps the directory). Sent as events like Ports,

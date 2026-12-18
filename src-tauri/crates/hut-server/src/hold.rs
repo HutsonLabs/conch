@@ -498,7 +498,7 @@ fn spawn_shell(args: &HoldArgs) -> std::io::Result<(File, std::process::Child, V
     cmd.args(&argv[1..])
         .current_dir(&args.cwd)
         .env("TERM", "xterm-256color")
-        .env("TERM_PROGRAM", "term.hut")
+        .env("TERM_PROGRAM", "Conch")
         .env("HUT_PANE", &args.pane)
         .envs(args.env.iter().map(|(k, v)| (k, v)))
         .envs(integration_env)
@@ -574,7 +574,7 @@ pub fn integrate(argv: Vec<OsString>, env: &[(OsString, OsString)]) -> (Vec<OsSt
     (argv, env)
 }
 
-/// The shell's PATH: `$HOME/.term-hut/bin` (where the daemon links `th`,
+/// The shell's PATH: `$HOME/.term-hut/bin` (where the daemon links `conch` and `th`,
 /// ctl.rs) in front of the one it would have had, `env`'s over ours, unless
 /// it is on it already. A login shell's profile may still rebuild PATH.
 fn shell_path(env: &[(OsString, OsString)]) -> OsString {

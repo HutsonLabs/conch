@@ -92,7 +92,7 @@ test("open opens the folder; edit_file opens the file at its line too", () => {
 });
 
 test("a dirty checkout says it was left as it is", () => {
-  expect(dirtyNote("/r")).toBe("/r has uncommitted changes, so term.hut opened it as it is.");
+  expect(dirtyNote("/r")).toBe("/r has uncommitted changes, so Conch opened it as it is.");
 });
 
 // --- Where the clone goes (one sheet, smart defaults) ---
@@ -160,7 +160,7 @@ test("the sheet is one line and one button; a forge's first link folds the trust
   expect(sheetWords({ forge: FORGE, place: studio, folder: "~/code", trusted: false })).toEqual({
     title: "Open from Spaces",
     line: "Clone from spaces.hutson.cloud onto studio in ~/code",
-    trust: "term.hut will add studio's key to your account at spaces.hutson.cloud.",
+    trust: "Conch will add studio's key to your account at spaces.hutson.cloud.",
     primary: "Trust & Clone",
   });
   const local = sheetWords({ forge: FORGE, place: mac, folder: "/Users/me/code", trusted: true });

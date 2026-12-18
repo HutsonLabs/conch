@@ -178,7 +178,7 @@ export function incidentFor(key) {
   if (error) return incidentMessage(error, { host: hostName(conn) });
   if (!wedged.has(key)) return null;
   return {
-    headline: `term.hut's server on ${hostName(conn)} isn't answering`,
+    headline: `Conch's server on ${hostName(conn)} isn't answering`,
     detail: wedged.get(key),
     tried: null,
     actions: ["restart_server", "show_server_log", "copy_diagnostics"].map((remedy) => ({ remedy, label: REMEDY_LABELS[remedy] })),
@@ -282,7 +282,7 @@ function onTimeout(key, p) {
   incidentsChanged();
   // onScreen: "Not answering" is on the chip (Minimal notifications drops it).
   notify({ cat: "error", key: `remote:wedged:${key}`, ms: 4000, action: showDetails, onScreen: true,
-    text: `term.hut's server on ${hostName(conn)} isn't answering — click for details` });
+    text: `Conch's server on ${hostName(conn)} isn't answering — click for details` });
 }
 
 /// One store change → the connect stages, the incident details and the

@@ -2279,7 +2279,7 @@ pub fn ssh_keygen() -> Result<String, String> {
 #[cfg(mobile)]
 fn device_comment() -> String {
     let os = if cfg!(target_os = "ios") { "iphone" } else { "android" };
-    format!("term.hut@{os}")
+    format!("conch@{os}")
 }
 
 /// The OpenSSH public line of `path` (an empty path means the device key),

@@ -30,12 +30,12 @@ const HEADLINES = {
   auth: (h) => `Couldn't sign in to ${h}`,
   host_key: (h) => `Couldn't verify ${h}'s identity`,
   probe: (h) => `Couldn't detect ${h}'s platform`,
-  download: (h) => `Couldn't download term.hut's server on ${h}`,
-  upload: (h) => `Couldn't upload term.hut's server to ${h}`,
-  verify: (h) => `Couldn't verify term.hut's server on ${h}`,
-  install: (h) => `Couldn't install term.hut's server on ${h}`,
-  spawn: (h) => `Couldn't start term.hut's server on ${h}`,
-  handshake: (h) => `Couldn't talk to term.hut's server on ${h}`,
+  download: (h) => `Couldn't download Conch's server on ${h}`,
+  upload: (h) => `Couldn't upload Conch's server to ${h}`,
+  verify: (h) => `Couldn't verify Conch's server on ${h}`,
+  install: (h) => `Couldn't install Conch's server on ${h}`,
+  spawn: (h) => `Couldn't start Conch's server on ${h}`,
+  handshake: (h) => `Couldn't talk to Conch's server on ${h}`,
   session: (h) => `Lost the connection to ${h}`,
   command: (h) => `A request to ${h} failed`,
 };
@@ -44,7 +44,7 @@ const HEADLINES = {
 /// platform isn't a step that failed but a fact about the host, and says so;
 /// a stage this build doesn't know (a newer backend) still gets a sentence.
 export function headline(error, host) {
-  if (error?.kind === "unsupported") return `${host} can't run term.hut's server`;
+  if (error?.kind === "unsupported") return `${host} can't run Conch's server`;
   const say = HEADLINES[error?.stage];
   return say ? say(host) : `Something went wrong talking to ${host}`;
 }
@@ -175,7 +175,7 @@ export function createIncidentBoard() {
 /// documents, watches, language servers) replayed into the fresh daemon.
 /// Anything else (an older backend's shape, nothing at all) names nothing.
 export function restartNote(host, rehydrated) {
-  const note = `term.hut's server on ${host} restarted`;
+  const note = `Conch's server on ${host} restarted`;
   if (typeof rehydrated !== "number" || rehydrated <= 0) return note;
   return `${note} — restored ${rehydrated} ${rehydrated === 1 ? "open item" : "open items"}`;
 }
@@ -237,7 +237,7 @@ export async function runRemedy(fx, conn, remedy) {
     await fx.copy(String(out ?? ""));
   }
   if (remedy === "show_server_log") {
-    const text = String(out ?? "").trim() ? String(out) : "term.hut's server has written no log lines in this session yet.\n";
+    const text = String(out ?? "").trim() ? String(out) : "Conch's server has written no log lines in this session yet.\n";
     await fx.showLog(text, conn);
   }
   return out;

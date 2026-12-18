@@ -8,24 +8,31 @@
      centered 630-tall band of a 1200x1200 canvas, and the render is cropped
      back down to it:
        qlmanage -t -s 1200 -o <dir> og.svg
-     then crop the render to the band with sips -c 630 1200.
+     then crop the render to the band with sips -c 630 1200 (rsvg-convert, if
+     installed, renders it directly; crop the same band).
      The background covers the whole square, so the crop can only ever remove
-     empty margin. Colors are the app's own tokens, inlined — see index.html. -->
+     empty margin. The tile is the Midnight app icon (scripts/conch-icons.py:
+     its ground gradient and glyph ink) around the Conch glyph
+     (src-tauri/icons/conch/conch-outline.svg); the text colors are the app's
+     own tokens, inlined — see index.html. -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1200" width="1200" height="1200">
+  <defs>
+    <linearGradient id="midnight" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1e3a8a" />
+      <stop offset="0.85" stop-color="#0b1530" />
+    </linearGradient>
+  </defs>
   <rect width="1200" height="1200" fill="hsl(240, 21%, 12%)" />
   <g transform="translate(52 285)">
-    <!-- The app tile, at the same proportions as favicon.svg. -->
-    <g transform="translate(96 195) scale(3.75)">
-      <rect width="64" height="64" rx="14" fill="hsl(45, 7%, 10%)" />
-      <g transform="translate(19.68 21.44) scale(0.88)"
-         fill="none" stroke="hsl(17, 63%, 61%)" stroke-width="6"
-         stroke-linecap="round" stroke-linejoin="round">
-        <polyline points="0,0 14,12 0,24" />
-        <line x1="18" y1="23.5" x2="28" y2="23.5" />
+    <!-- The app tile: a 240pt rounded square, the glyph at 80% of it. -->
+    <g transform="translate(96 195)">
+      <rect width="240" height="240" rx="54" fill="url(#midnight)" />
+      <g transform="translate(120 120) scale(0.3) translate(-533 -513)">
+        <path fill="#ffb4a2" d="M276.474,569.538C289.151,690.54 385.632,803.37 508.769,819.2C764.514,826.163 792.57,547.685 689.624,455.156C961.463,74.082 224.871,140.43 276.474,569.538ZM635.959,436.55C564.89,392.069 411.199,418.969 414.401,563.537C412.986,633.294 470.593,698.006 540.416,703.369C611.426,711.874 682.89,657.867 692.824,586.759C697.201,594.036 695.599,636.033 686.466,655.674C657.328,729.729 569.238,778.61 491.435,754.717C387.177,724.049 320.107,609.334 335.416,503.153C373.377,204.643 838.421,216.679 635.959,436.55ZM583.651,490.398C629.456,506.508 648.692,567.837 620.727,607.412C595.048,650.166 528.667,655.026 496.214,617.569C460.207,581.409 473.295,513.612 519.616,492.74C539.369,482.905 563.219,482.139 583.651,490.398Z" />
       </g>
     </g>
     <text x="400" y="300" font-family="Avenir Next, Helvetica Neue, Helvetica, sans-serif"
-          font-size="92" font-weight="600" fill="hsl(226, 64%, 88%)">term.hut</text>
+          font-size="92" font-weight="600" fill="hsl(226, 64%, 88%)">Conch</text>
     <text x="400" y="356" font-family="SF Mono, Menlo, monospace"
           font-size="30" fill="hsl(17, 63%, 61%)">a local, agent-aware terminal</text>
     <text x="400" y="404" font-family="Avenir Next, Helvetica Neue, Helvetica, sans-serif"

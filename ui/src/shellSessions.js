@@ -197,7 +197,7 @@ export function projectStopPrompt(targets, label) {
 export function projectRemovePrompt(label) {
   return {
     title: `Remove ${label}?`,
-    body: "It leaves term.hut's list, and its shells are stopped, along with anything still " +
+    body: "It leaves Conch's list, and its shells are stopped, along with anything still " +
       "running in them (an agent included). Files are not touched.",
     confirmLabel: "Remove",
     danger: true,

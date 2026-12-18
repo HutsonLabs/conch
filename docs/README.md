@@ -6,7 +6,7 @@ Three pages live here, because tests or the app's own help read them:
   needs from a host, and every button an incident offers.
   `src-tauri/tests/release_readiness.rs` checks it against the remedies and
   settings.
-- [remote-recovery.md](remote-recovery.md): what term.hut recovers from on
+- [remote-recovery.md](remote-recovery.md): what Conch recovers from on
   its own. `src-tauri/tests/failure_matrix.rs` reads its table and list.
 - [mobile.md](mobile.md): the iOS/iPadOS app's spec, cited by section from
   the code (`"Typing"`, `"Host config"`, `"Return paths"`, …).

@@ -15,7 +15,8 @@
 //
 // `new_agent_launch` is the new-agent dialog's seam: it writes the opening
 // prompt under `~/.term-hut/prompts/` and runs the printed
-// `th agent run …` line verbatim, after refusing anything that isn't one.
+// `conch agent run …` line verbatim (`th agent run …` too), after refusing
+// anything that isn't one.
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -487,15 +488,15 @@ pub struct LaunchReport {
 }
 
 /// Accept exactly the shapes ui/src/newAgent.js's assembler emits and
-/// nothing with more power: a `th agent run` prefix, bare tokens from the
+/// nothing with more power: a `conch agent run` (or `th agent run`) prefix, bare tokens from the
 /// assembler's bare set, and double-quoted strings whose `$ ` \` " \\` are
 /// backslash-escaped. Everything a shell would treat as structure is
 /// refused outside (and unescaped inside) those quotes, so the string handed
 /// to `sh -c` can only ever run the one command it prints as.
 fn validate_command(command: &str) -> Result<(), String> {
     let c = command.trim();
-    if !c.starts_with("th agent run ") {
-        return Err("not a `th agent run` command".into());
+    if agent_run_args(c).is_none() {
+        return Err("not a `conch agent run` command".into());
     }
     let mut chars = c.chars();
     let mut in_dq = false;
@@ -526,6 +527,22 @@ fn validate_command(command: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// The CLI's names, newest first: the dialog writes `conch agent run …`
+/// since 27.1, and `th agent run …` lines (users' crontabs, a dialog from an
+/// older app) are accepted forever.
+pub const CLI_NAMES: [&str; 2] = ["conch", "th"];
+
+/// What follows `conch agent run ` (or `th agent run `) in `command`, or None
+/// when it is neither.
+pub fn agent_run_args(command: &str) -> Option<&str> {
+    CLI_NAMES.iter().find_map(|n| command.strip_prefix(n)?.strip_prefix(" agent run "))
+}
+
+/// The shell prelude a host runs a launch line under: a host whose CLI
+/// predates `conch` has only `th` on PATH, so there `conch` is a function
+/// that runs `th`. The printed line itself still runs verbatim.
+pub const CONCH_FALLBACK: &str = "command -v conch >/dev/null 2>&1 || conch() { th \"$@\"; }";
 
 /// `~/.term-hut/prompts/<slug>.md`, slug in [a-z0-9-]: the only place a
 /// launch will ever write.
@@ -576,7 +593,8 @@ pub fn new_agent_launch(host: &Host, req: &LaunchRequest) -> Result<LaunchReport
     // mean exactly what they would in a terminal or a crontab. TERM is
     // pinned when absent: the CLI reads "no TTY and no TERM" as cron, and
     // this launch is the user's.
-    let (out, err) = host.run(&format!("export TERM=\"${{TERM:-dumb}}\"; {}", req.command.trim()))?;
+    let (out, err) =
+        host.run(&format!("export TERM=\"${{TERM:-dumb}}\"; {CONCH_FALLBACK}; {}", req.command.trim()))?;
     let (agent_id, pid) = parse_spawn(&out);
     if agent_id.is_none() {
         return Err(script_failure(&err, "agent failed to start"));

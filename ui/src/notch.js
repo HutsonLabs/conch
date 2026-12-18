@@ -122,13 +122,13 @@ function paintBody() {
   if (!live.length && !openAsks().length) bodyEl.append(el("div", "empty", "Nothing is working."));
   for (const c of live) bodyEl.append(rowEl(c));
   const foot = el("div", "foot");
-  const open = el("button", null, "Open term.hut");
+  const open = el("button", null, "Open Conch");
   open.addEventListener("click", (e) => {
     e.stopPropagation();
     T.event.emitTo("main", "notch://open", { id: null });
   });
   const tucked = asks.length - openAsks().length;
-  foot.append(el("span", null, tucked ? `${tucked} put away · answer in the terminal` : "term.hut"), open);
+  foot.append(el("span", null, tucked ? `${tucked} put away · answer in the terminal` : "Conch"), open);
   bodyEl.append(foot);
 }
 

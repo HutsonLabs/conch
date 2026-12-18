@@ -264,7 +264,7 @@ export function timeoutNotice(p, host) {
   const cmd = p.cmd ? `${p.cmd}` : "a request";
   if (n === WEDGED_TIMEOUTS) {
     return {
-      text: `term.hut's server on ${host} isn't answering — ${n} requests in a row timed out. Restart it to recover.`,
+      text: `Conch's server on ${host} isn't answering — ${n} requests in a row timed out. Restart it to recover.`,
       wedged: true,
     };
   }

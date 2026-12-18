@@ -46,8 +46,11 @@ impl Fx {
              printf '%s\\n' \"todo=$CLAUDE_CODE_ENABLE_TODO_TOOLS\" \"extra=${HUT_EXTRA:-}\" > \"$AGDIR/env\"\n\
              exec /bin/cat\n",
         );
-        std::fs::copy(repo_root().join("docker/sshd-test/stub-th.sh"), bin.join("th")).unwrap();
-        script(&bin.join("th"), &std::fs::read_to_string(bin.join("th")).unwrap());
+        // The CLI under both its names, as an up-to-date host has it.
+        for name in ["conch", "th"] {
+            let stub = std::fs::read_to_string(repo_root().join(format!("docker/sshd-test/stub-{name}.sh"))).unwrap();
+            script(&bin.join(name), &stub);
+        }
         let host = Host { home: tmp.path().to_path_buf(), path: format!("{}:/usr/bin:/bin", bin.display()) };
         Fx { tmp, host }
     }
@@ -78,7 +81,12 @@ impl Fx {
 
     /// The stub th's log: one block per call.
     fn th_log(&self) -> String {
-        std::fs::read_to_string(self.home().join(".term-hut/stub-th.log")).unwrap_or_default()
+        self.stub_log("th")
+    }
+
+    /// The log of the stub CLI named `name` (`conch` or `th`).
+    fn stub_log(&self, name: &str) -> String {
+        std::fs::read_to_string(self.home().join(format!(".term-hut/stub-{name}.log"))).unwrap_or_default()
     }
 }
 
@@ -363,7 +371,7 @@ const PROMPT: &str = "check the $HOME `tree` and don't \"stop\"\nsecond line";
 /// The dialog's printed line, as ui/src/newAgent.js assembles it.
 fn agent_command(cwd: &str, prompt_path: &str) -> String {
     format!(
-        "th agent run --cwd {cwd} --label \"conformance run\" --permission-mode default \
+        "conch agent run --cwd {cwd} --label \"conformance run\" --permission-mode default \
          --effort low --prompt-file {prompt_path}"
     )
 }
@@ -401,7 +409,7 @@ fn launch_write_only_stages_the_prompt() {
         std::fs::read_to_string(fx.home().join(".term-hut/prompts/write-only.md")).unwrap(),
         PROMPT
     );
-    assert_eq!(fx.th_log(), "", "a write-only launch ran th");
+    assert_eq!(fx.th_log() + &fx.stub_log("conch"), "", "a write-only launch ran the CLI");
 }
 
 /// Anything that isn't the dialog's own line, a prompt path outside the
@@ -413,7 +421,7 @@ fn launch_refusals() {
     let pp = "~/.term-hut/prompts/refused.md";
     let good = agent_command("~", pp);
     for (command, path, prompt, why) in [
-        ("th web stop".to_string(), pp, PROMPT, "not a `th agent run` command".to_string()),
+        ("th web stop".to_string(), pp, PROMPT, "not a `conch agent run` command".to_string()),
         (format!("{good}; rm -rf ~"), pp, PROMPT, "refusing shell metacharacter ';' in command".to_string()),
         (
             "th agent run --cwd ~ --label \"$(id)\" --prompt-file ~/.term-hut/prompts/refused.md".to_string(),
@@ -440,7 +448,7 @@ fn launch_refusals() {
         assert!(matches!(e, CoreError::Refused(_)), "{command}: {e:?}");
     }
     assert!(!fx.home().join(".term-hut/prompts").exists(), "a refused launch wrote its prompt");
-    assert_eq!(fx.th_log(), "", "a refused launch ran th");
+    assert_eq!(fx.th_log() + &fx.stub_log("conch"), "", "a refused launch ran the CLI");
 }
 
 /// When `th agent run` fails, its own error line is the reply. The prompt
@@ -482,7 +490,8 @@ fn launch_runs_the_printed_line() {
     );
     let home = fx.home().display().to_string();
     let prompt_file = format!("{home}/.term-hut/prompts/spawned.md");
-    let log = fx.th_log();
+    let log = fx.stub_log("conch");
+    assert_eq!(fx.th_log(), "", "a host with `conch` ran `th`");
     let call: Vec<&str> = log.lines().collect();
     assert_eq!(
         call[..call.len() - 1],
@@ -507,13 +516,54 @@ fn launch_runs_the_printed_line() {
 fn launch_without_a_spawn_line_fails() {
     let fx = Fx::new("launch-silent");
     let bin = fx.tmp.join("bin");
-    script(&bin.join("th"), "#!/bin/sh\necho 'nothing to see'\n");
+    script(&bin.join("conch"), "#!/bin/sh\necho 'nothing to see'\n");
     let pp = "~/.term-hut/prompts/silent.md";
     let e = agents::new_agent_launch(&fx.host, &launch(&agent_command("~", pp), PROMPT, pp, false))
         .unwrap_err();
     assert_eq!(e.to_string(), "agent failed to start");
-    script(&bin.join("th"), "#!/bin/sh\necho 'hut: it broke' >&2\nexit 1\n");
+    script(&bin.join("conch"), "#!/bin/sh\necho 'hut: it broke' >&2\nexit 1\n");
     let e = agents::new_agent_launch(&fx.host, &launch(&agent_command("~", pp), PROMPT, pp, false))
         .unwrap_err();
     assert_eq!(e.to_string(), "hut: it broke");
+}
+
+/// The argv a stub CLI logged for one launch, without its TERM line.
+fn logged_call(log: &str) -> Vec<String> {
+    log.lines().filter(|l| !l.starts_with("--- TERM=")).map(str::to_string).collect()
+}
+
+/// A host whose CLI predates `conch` has only `th`: the dialog's `conch
+/// agent run …` line still launches, through `th`.
+#[test]
+fn a_conch_line_runs_th_on_a_host_without_conch() {
+    let fx = Fx::new("launch-old-host");
+    std::fs::remove_file(fx.tmp.join("bin/conch")).unwrap();
+    let pp = "~/.term-hut/prompts/old-host.md";
+    let r = agents::new_agent_launch(&fx.host, &launch(&agent_command("~", pp), PROMPT, pp, false)).unwrap();
+    assert!(r.agent_id.is_some(), "{r:?}");
+    assert_eq!(logged_call(&fx.th_log())[..3], ["--- call", "agent", "run"], "{}", fx.th_log());
+}
+
+/// A crontab line written before 27.1 says `th agent run …`: accepted and run
+/// as `th`, verbatim, on a host that has both names.
+#[test]
+fn a_th_line_from_an_old_crontab_still_runs() {
+    let fx = Fx::new("launch-th-line");
+    let pp = "~/.term-hut/prompts/th-line.md";
+    let line = agent_command("~", pp).replacen("conch ", "th ", 1);
+    assert!(line.starts_with("th agent run "), "{line}");
+    let r = agents::new_agent_launch(&fx.host, &launch(&line, PROMPT, pp, false)).unwrap();
+    assert!(r.agent_id.is_some(), "{r:?}");
+    assert_eq!(fx.stub_log("conch"), "", "a `th` line ran `conch`");
+    assert_eq!(logged_call(&fx.th_log())[..3], ["--- call", "agent", "run"], "{}", fx.th_log());
+}
+
+/// Both prefixes, and nothing that merely starts like one.
+#[test]
+fn either_cli_name_prefixes_a_launch_line() {
+    assert_eq!(agents::agent_run_args("conch agent run --cwd ~"), Some("--cwd ~"));
+    assert_eq!(agents::agent_run_args("th agent run --cwd ~"), Some("--cwd ~"));
+    for not in ["conch web stop", "conchx agent run --cwd ~", "xth agent run --cwd ~", "agent run --cwd ~"] {
+        assert_eq!(agents::agent_run_args(not), None, "{not}");
+    }
 }

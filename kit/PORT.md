@@ -110,10 +110,10 @@ re-running git or re-reading files your own way, and add to it what more than on
 
 `core::pyrepr` is Python's `repr()` of a str. Native jj landing is one implementation:
 `hut_core::land::land_stack` (with `Tools` for the runners and `StackHooks` for kit's merge
-drivers, kit-regen and notes) runs both `kit merge` on a jj workspace and term.hut's
+drivers, kit-regen and notes) runs both `kit merge` on a jj workspace and Conch's
 `land_native`; `hut_core::land::advance_with` moves the bookmark for both, and
 `hut_core::land::lock_landing` is the land lock. Only the conflict report differs: kit lists every
-conflicted change, as its Python did; term.hut leaves out empty ones.
+conflicted change, as its Python did; Conch leaves out empty ones.
 
 ### ops/ helpers
 

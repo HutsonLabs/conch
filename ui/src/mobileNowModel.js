@@ -76,21 +76,21 @@ export const FIRST_RUN = {
   ],
   label: "For example: the server studio has the project term.hut on branch main, with a claude session and a zsh terminal",
   cta: "Add server",
-  help: "How term.hut connects",
+  help: "How Conch connects",
 };
 
 /// The first run's help: signing in is the first step; hut-server after.
 /// (The word SSH stays out: ui/test/remoteNaming.test.js keeps it to the
 /// connect stage and the key strings.)
 export const HOW_IT_CONNECTS = [
-  "term.hut signs in to each server with a key made on this iPhone, then starts hut-server there and talks to it from then on.",
+  "Conch signs in to each server with a key made on this iPhone, then starts hut-server there and talks to it from then on.",
   "Your agents and terminals run on the server, so they keep going when you put the phone down, and every device you use sees the same ones.",
   "Nothing goes through a relay and there's no account: just your servers and this phone.",
 ];
 
 const OFFLINE = {
   title: "You're offline",
-  text: "term.hut reaches your servers over the network. Now fills in again by itself when you're back.",
+  text: "Conch reaches your servers over the network. Now fills in again by itself when you're back.",
   action: "Try again",
 };
 

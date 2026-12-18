@@ -1,7 +1,7 @@
 // The new-agent dialog (E10; mockup docs/mockups/agentic-os/08-new-agent.html).
 //
 // Four questions — where, what, called what, run how — then launch. The dialog
-// is sugar over `th agent run` (the E1 CLI entrypoint) and prints the exact
+// is sugar over `conch agent run` (the E1 CLI entrypoint) and prints the exact
 // command it will run, so approving the dialog approves the CLI behavior. The
 // printed string and the launch are assembled by ONE function
 // (`assembleCommand`): the preview renders its output and the launch hands the
@@ -38,9 +38,9 @@ export function _setInvokeForTest(fn) {
 }
 
 // --- vocabularies -------------------------------------------------------------
-// The CLI's own spellings for the three knobs `th agent run` forwards. Kept
+// The CLI's own spellings for the three knobs `conch agent run` forwards. Kept
 // as plain lists here — this module is the app's only authority on them now,
-// and a `th agent run --help` drift shows up as a test change, not a silent
+// and a `conch agent run --help` drift shows up as a test change, not a silent
 // mis-spelled flag.
 
 /// "" = let the CLI decide.
@@ -76,7 +76,7 @@ export const LOCAL_HOST_TAG = "this mac";
 // term.hut will and won't do (writing the user's crontab is out of scope).
 export const CRON_LAUNCH_LABEL = "copy cron line ↵";
 export const CRON_NOTE =
-  "term.hut won't edit your crontab — copy the line and add it with crontab -e on the host";
+  "Conch won't edit your crontab — copy the line and add it with crontab -e on the host";
 export const CRON_DEFAULT = "0 3 * * *";
 export const PROMPT_PLACEHOLDER = "what should the agent do?";
 
@@ -101,7 +101,7 @@ export function labelSlug(label) {
 
 /// THE one assembly. Everything the dialog prints, copies into a cron line, or
 /// executes comes out of this function:
-///   argv — the raw tokens (`th agent run --cwd … --prompt-file …`)
+///   argv — the raw tokens (`conch agent run --cwd … --prompt-file …`)
 ///   text — the printed command line, argv shell-quoted and joined
 ///   segs — [{text, bold}] per token, bold on the field-bound values
 ///   promptPath — `~/.term-hut/prompts/<label-slug>.md`
@@ -113,7 +113,7 @@ export function assembleCommand(f = {}) {
   const promptPath = `${PROMPT_DIR}/${labelSlug(label)}.md`;
   const fixed = (v) => ({ v: String(v), bold: false });
   const bound = (v) => ({ v: String(v), bold: true });
-  const toks = [fixed("th"), fixed("agent"), fixed("run")];
+  const toks = [fixed("conch"), fixed("agent"), fixed("run")];
   toks.push(fixed("--cwd"), bound(String(f.cwd ?? "").trim() || "~"));
   if (label) toks.push(fixed("--label"), bound(label));
   toks.push(fixed("--permission-mode"), bound(f.permissionMode || "default"));

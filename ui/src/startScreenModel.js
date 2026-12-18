@@ -62,7 +62,7 @@ export function welcomeDue(ui, projects) {
 export const WELCOME_LINES = [
   "A project is a folder, on this Mac or on a server, that its terminals, " +
     "files, editor, git branch and agents all follow. Switch projects and all of it switches.",
-  "Without one, term.hut is a plain terminal. Shells and agents keep running after the window closes.",
+  "Without one, Conch is a plain terminal. Shells and agents keep running after the window closes.",
 ];
 
 /// Everything the screen shows, from plain inputs.
@@ -97,7 +97,7 @@ export function startModel({
   // terminal.
   if (!anchor && !anchors.length) {
     return {
-      title: "Welcome to term.hut",
+      title: "Welcome to Conch",
       intro: WELCOME_LINES,
       actions: [
         { id: "add-project", label: "Open a folder as a project…", keys: "", meta: "" },

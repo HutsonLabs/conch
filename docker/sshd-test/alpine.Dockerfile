@@ -15,7 +15,8 @@ COPY sshd_config /etc/ssh/sshd_config
 COPY entrypoint.sh seed-repo.sh /opt/fixture/
 COPY stub-lsp.py /usr/local/bin/hut-stub-lsp
 COPY stub-th.sh /usr/local/bin/th
-RUN chmod 0755 /opt/fixture/*.sh /usr/local/bin/hut-stub-lsp /usr/local/bin/th
+COPY stub-conch.sh /usr/local/bin/conch
+RUN chmod 0755 /opt/fixture/*.sh /usr/local/bin/hut-stub-lsp /usr/local/bin/th /usr/local/bin/conch
 
 EXPOSE 22
 ENTRYPOINT ["/opt/fixture/entrypoint.sh"]

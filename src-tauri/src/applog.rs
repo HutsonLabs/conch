@@ -52,7 +52,7 @@ pub fn init() {
     let file = match Rotating::open(path.clone(), MAX_BYTES, KEEP) {
         Ok(file) => file,
         Err(e) => {
-            eprintln!("term.hut: no app log at {}: {e}", path.display());
+            eprintln!("Conch: no app log at {}: {e}", path.display());
             return;
         }
     };
@@ -73,7 +73,7 @@ pub fn init() {
     // more: a `log::debug!` that is filtered out anyway costs nothing then.
     let level = if custom { tracing_log::log::LevelFilter::Trace } else { tracing_log::log::LevelFilter::Info };
     let _ = tracing_log::LogTracer::builder().with_max_level(level).init();
-    tracing::info!(version = env!("CARGO_PKG_VERSION"), pid = std::process::id(), "term.hut started");
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), pid = std::process::id(), "Conch started");
 }
 
 /// The last `n` lines of the app log naming any of `fields` (`host=box`,

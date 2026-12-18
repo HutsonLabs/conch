@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>term.hut — iPhone · Settings</title>
+<title>Conch — iPhone · Settings</title>
 <!--
   The Settings tab as an iOS grouped list: the root (servers, this iPhone's
   key, display, the rest, about), Appearance (pushed, light) and Customize
@@ -92,7 +92,7 @@
 <body class="kit">
 <main class="page">
   <header class="page-head">
-    <span class="eyebrow"><a href="./">term.hut for iPhone</a> · Settings</span>
+    <span class="eyebrow"><a href="./">Conch for iPhone</a> · Settings</span>
     <h1>Settings: one grouped list</h1>
     <p class="lede">Today the phone's Settings is three rows (the device key, key rows, and "All settings", which opens the desktop's settings sheet). The redesign makes it one iOS grouped list, ordered by how often you come here: your servers, this iPhone's key, how things look, then the rest. Only what works on a phone is listed: <code>forPhone</code> in settingsModal.js already drops the desktop-only fields (the th CLI, updates, the quick terminal, the notch, Key Bindings). Three screens: the root, Appearance and Customize keys.</p>
   </header>
@@ -228,7 +228,7 @@
                 </div>
                 <a class="row s flush" style="--sep-left:16px"><span class="body"><span class="title">All themes</span></span><span class="trail"><span class="val">62 light</span><i class="i i-chevron-right"></i></span></a>
               </div>
-              <div class="section-foot">One theme for the app and the terminal. Picking a light one makes term.hut light.</div>
+              <div class="section-foot">One theme for the app and the terminal. Picking a light one makes Conch light.</div>
             </section>
 
             <section class="section set">
@@ -269,7 +269,7 @@
       <figcaption class="notes">
         <ol>
           <li><b>Pushed, with the standard back.</b> A glass circle on the leading side, and an edge swipe. No tab bar while pushed into Settings, so the list gets the screen. <span class="cite">HIG · Navigation · back</span></li>
-          <li><b>One picker, filtered by appearance.</b> term.hut has one theme setting (settings.js dropped follow-system), so Dark / Light only filters the grid; the selected theme is what makes the app light. <span class="cite">settings.js · themes.js</span></li>
+          <li><b>One picker, filtered by appearance.</b> Conch has one theme setting (settings.js dropped follow-system), so Dark / Light only filters the grid; the selected theme is what makes the app light. <span class="cite">settings.js · themes.js</span></li>
           <li><b>Selected is a ring and a check,</b> not only the tint, and the name goes bold. Each swatch is drawn from the theme's own colors, so you can choose by eye. <span class="cite">WCAG 1.4.1</span></li>
           <li><b>See the size before you pick it.</b> The slider redraws a real prompt in the chosen theme and size; small and big A mark the ends, and VoiceOver reads it as an adjustable in points. <span class="cite">HIG · Sliders · Dynamic Type</span></li>
           <li><b>Interface text follows iOS.</b> No UI scale here: the interface uses Dynamic Type, set in iOS Settings, so it matches every other app. Only the mono and UI faces are choosable. <span class="cite">HIG · Typography</span></li>

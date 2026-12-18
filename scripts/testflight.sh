@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-# testflight.sh — term.hut for iPhone → App Store Connect / TestFlight.
+# testflight.sh — Conch for iPhone → App Store Connect / TestFlight.
 # ----------------------------------------------------------------------------
 # Archive the iOS app (src-tauri/gen/apple, `cargo tauri ios init`'s Xcode
 # project) for generic/platform=iOS, sign it in the cloud with the App Store
@@ -30,7 +30,7 @@
 #               Still processing at the ceiling: a ::warning:: naming the
 #               re-run, exit 0 (the upload succeeded). Idempotent.
 #   --notes "…" "What to Test" shown to testers (with --external);
-#               default "term.hut <marketing> (build <ID>)".
+#               default "Conch <marketing> (build <ID>)".
 #   --no-submit Add to the external group but don't submit for Beta App
 #               Review (with --external).
 #   --wait S    Ceiling for that poll in seconds (default 1500, or
@@ -95,9 +95,10 @@
 # failed with errSecInternalComponent.
 #
 # GOTCHAS
-#   * productName "term.hut" has a dot; tauri-cli's own export step names
-#     the .app "term.app" and fails to find it, which is another reason the
-#     export is done here, not by `cargo tauri ios build`.
+#   * The archived app is Conch.app (PRODUCT_NAME, gen/apple/project.yml,
+#     since 27.1; term.hut.app before). productName "term.hut" had a dot,
+#     which tauri-cli's own export step mangled ("term.app"), the first
+#     reason the export is done here, not by `cargo tauri ios build`.
 #   * tauri merges the macOS Info.plist into the iOS one on every build;
 #     src-tauri/Info.ios.plist overrides what must not carry over. The
 #     version strings tauri writes into gen/apple/term-hut_iOS/Info.plist
@@ -179,7 +180,8 @@ RELEASE_ID="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))
 BUILDDIR="$ROOT/build/tf/ios"
 LOGDIR="$BUILDDIR/logs"
 ARCHIVE="$BUILDDIR/term.hut.xcarchive"
-APP="$ARCHIVE/Products/Applications/term.hut.app"
+APP_NAME="Conch.app"   # PRODUCT_NAME in gen/apple/project.yml
+APP="$ARCHIVE/Products/Applications/$APP_NAME"
 EXPORTDIR="$BUILDDIR/export"
 PLIST="$BUILDDIR/ExportOptions.plist"
 APPLE_DIR="$ROOT/src-tauri/gen/apple"
@@ -205,7 +207,7 @@ AUTH=(-allowProvisioningUpdates
 
 export PATH="$HOME/.cargo/bin:$PATH:/opt/homebrew/bin"
 
-echo "> term.hut $MARKETING (build $BUILD) for iOS$([ "$STEP" = all ] || echo ", step $STEP")"
+echo "> Conch $MARKETING (build $BUILD) for iOS$([ "$STEP" = all ] || echo ", step $STEP")"
 
 # --- already on App Store Connect? ---------------------------------------------
 # A re-run after a successful upload (or a version uploaded by hand) must not
@@ -215,7 +217,7 @@ if { runs archive || runs export; } && [ "$DRY_RUN" -eq 0 ]; then
   set +e; "${ASC[@]}" --check; rc=$?; set -e
   case "$rc" in
     0) ON_ASC=1
-       echo "> App Store Connect already has term.hut $MARKETING (build $BUILD) for iOS: skipping archive and export"
+       echo "> App Store Connect already has Conch $MARKETING (build $BUILD) for iOS: skipping archive and export"
        [ "$EXTERNAL" -eq 1 ] && echo "  (the external step distributes the build that is there)" ;;
     3) ;;
     *) fail "couldn't ask App Store Connect whether it has $MARKETING (build $BUILD) (asc_beta.py --check exit $rc)" ;;
@@ -338,15 +340,15 @@ if [ "$DRY_RUN" -eq 1 ]; then
   IPA="$(find "$EXPORTDIR" -name '*.ipa' -print -quit)"
   [ -n "$IPA" ] || fail "export produced no .ipa — see $LOGDIR/export.log"
   # The exported (re-signed) app carries the marketing version and the ID.
-  unzip -p "$IPA" 'Payload/term.hut.app/Info.plist' >"$BUILDDIR/export-Info.plist" \
-    || fail "no Payload/term.hut.app/Info.plist in $IPA"
+  unzip -p "$IPA" "Payload/$APP_NAME/Info.plist" >"$BUILDDIR/export-Info.plist" \
+    || fail "no Payload/$APP_NAME/Info.plist in $IPA"
   GOT_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$BUILDDIR/export-Info.plist")"
   GOT_MKT="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$BUILDDIR/export-Info.plist")"
   [ "$GOT_BUILD" = "$BUILD" ] && [ "$GOT_MKT" = "$MARKETING" ] \
     || fail "the exported .ipa is $GOT_MKT ($GOT_BUILD), expected $MARKETING ($BUILD)"
   echo "dry-run OK — signed .ipa: $IPA (NOT uploaded)"
 else
-  echo "Uploaded term.hut $MARKETING (build $BUILD) — processing; it appears in TestFlight shortly."
+  echo "Uploaded Conch $MARKETING (build $BUILD) — processing; it appears in TestFlight shortly."
 fi
 fi
 
@@ -359,7 +361,7 @@ fi
 if runs external && [ "$EXTERNAL" -eq 1 ] && [ "$DRY_RUN" -eq 0 ]; then
   echo "> external TestFlight group \"$EXTERNAL_GROUP\" (polling every ${INTERVAL}s, up to ${WAIT}s)"
   SUBMIT_FLAG=""; [ "$NO_SUBMIT" -eq 1 ] && SUBMIT_FLAG=--no-submit
-  NOTES="${NOTES:-term.hut $MARKETING (build $BUILD)}"
+  NOTES="${NOTES:-Conch $MARKETING (build $BUILD)}"
   RERUN="scripts/spaces-dispatch.sh testflight-distribute.yml version=$RELEASE_ID marketing=$MARKETING"
   RERUN_LOCAL="scripts/testflight.sh --step external --external \"$EXTERNAL_GROUP\" --marketing $MARKETING${BUILD_GIVEN:+ --build $BUILD_GIVEN}"
   set +e
@@ -369,7 +371,7 @@ if runs external && [ "$EXTERNAL" -eq 1 ] && [ "$DRY_RUN" -eq 0 ]; then
   set -e
   case "$rc" in
     0) ;;
-    4) msg="term.hut $MARKETING (build $BUILD) is uploaded but App Store Connect was still processing it after ${WAIT}s, so it is not yet in \"$EXTERNAL_GROUP\" or Beta App Review. Re-run: $RERUN (or on the mini: $RERUN_LOCAL)"
+    4) msg="Conch $MARKETING (build $BUILD) is uploaded but App Store Connect was still processing it after ${WAIT}s, so it is not yet in \"$EXTERNAL_GROUP\" or Beta App Review. Re-run: $RERUN (or on the mini: $RERUN_LOCAL)"
        if [ -n "${GITHUB_ACTIONS:-}${CI:-}" ]; then echo "::warning::$msg"; fi
        echo "warning: $msg" >&2 ;;
     *) fail "external distribution failed — the upload itself succeeded; once fixed, re-run: $RERUN (or on the mini: $RERUN_LOCAL)" ;;

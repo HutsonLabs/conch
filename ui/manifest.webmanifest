@@ -1,6 +1,6 @@
 {
-  "name": "term.hut",
-  "short_name": "term.hut",
+  "name": "Conch",
+  "short_name": "Conch",
   "description": "A local, agent-aware terminal — Rust PTY backend, xterm.js, built-in Claude Code panel.",
   "start_url": ".",
   "scope": ".",

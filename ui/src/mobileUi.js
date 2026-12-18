@@ -777,7 +777,7 @@ function renderWelcome() {
   hero.appendChild(tile);
   hero.appendChild(el("h1", null, `A key for ${deviceName()}`));
   hero.appendChild(el("p", null,
-    "term.hut signs in to your servers with a key made on this device. " +
+    "Conch signs in to your servers with a key made on this device. " +
     "Add it to a server's ~/.ssh/authorized_keys, or install it with the server's password once."));
   ui.screen.appendChild(hero);
   ui.screen.appendChild(keyCard());
@@ -1120,7 +1120,7 @@ async function openHolder(s, a, name) {
   openSession(sessionRef(s.conn, a.id, `term:${tid}`));
 }
 
-/// An agent no pane shows (a background Claude session, a `th agent run`
+/// An agent no pane shows (a background Claude session, a `conch agent run`
 /// agent): a new shell in its project on its server, running the agent
 /// CLI's own agents view (`mobile.agentsCommand`; blank: just the shell).
 async function openAgent(s, a) {

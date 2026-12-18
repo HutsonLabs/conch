@@ -788,7 +788,7 @@ async fn static_handler(
 ) -> Response {
     let uri = req.uri().clone();
     if !authorized(&ctx, &uri, req.headers()) {
-        return (StatusCode::FORBIDDEN, "term.hut: connection token required (append ?tkn=…)")
+        return (StatusCode::FORBIDDEN, "Conch: connection token required (append ?tkn=…)")
             .into_response();
     }
 

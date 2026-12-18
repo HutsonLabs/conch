@@ -1,5 +1,5 @@
 // The settings modal — the titlebar gear, cmd+, and the
-// term.hut ▸ Settings… menu item all land here.
+// Conch ▸ Settings… menu item all land here.
 //
 // The form is generated from the SECTIONS schema below rather than hand-built
 // markup, so adding a preference is one entry here plus its default in
@@ -190,13 +190,13 @@ export const SECTIONS = [
         ? [{ key: "updates", type: "updates", label: "Version", desktop: true }]
         : [] },
       { title: "Shell command", fields: [
-        { key: "cliLink", type: "cli", label: "th on your PATH", desktop: true,
-          hint: "Puts th on your PATH so any shell can drive the app." },
+        { key: "cliLink", type: "cli", label: "conch on your PATH", desktop: true,
+          hint: "Puts conch (and th, its old name) on your PATH so any shell can drive the app." },
       ] },
       { title: "Remote", fields: [
         { key: "remoteServerDir", type: "text", label: "Server directory",
           placeholder: "~/.hutsonlabs/term.hut/server (default)",
-          hint: "Where term.hut installs its server on remote servers, for a host whose home " +
+          hint: "Where Conch installs its server on remote servers, for a host whose home " +
             "directory can't run programs (mounted noexec). An absolute path, or one under ~/. " +
             "Used for every install from the next connect on.",
           // The installer refuses anything else, and a remedy never sends it.
@@ -264,7 +264,7 @@ export const SECTIONS = [
       // phone, the iPad and Linux have none to choose.
       { title: "App icon", fields: appIconChoosable()
         ? [{ key: "appIcon", type: "appIcons", label: "App icon", desktop: true,
-          hint: "The icon term.hut shows in the Dock. Midnight is the one it ships with." }]
+          hint: "The icon Conch shows in the Dock. Midnight is the one it ships with." }]
         : [] },
       // Last on the pane: the grid scrolls in place, so it sits at the
       // bottom, below every other row.
@@ -480,7 +480,7 @@ export const SECTIONS = [
             "its work lands on the branch picked beside the workspace's branch in the title bar " +
             "(the integration branch unless you pick another). A conflict stops it and says where " +
             "to resolve it. Off: use Land now in that menu. Where kit's Claude hooks are " +
-            "installed, they land it and term.hut shows what they did." },
+            "installed, they land it and Conch shows what they did." },
       ] },
     ],
   }),
@@ -1209,7 +1209,7 @@ class SettingsModal {
       const style = appIconStyle();
       note.hidden = !restyles(style);
       note.textContent = note.hidden ? "" :
-        `Your Mac shows app icons ${style === "clear" ? "Clear" : "Tinted"}, so the Dock has term.hut's own icon in that style.`;
+        `Your Mac shows app icons ${style === "clear" ? "Clear" : "Tinted"}, so the Dock has Conch's own icon in that style.`;
       row.classList.toggle("settings-changed", fieldChanged(f));
     };
     // Arrows walk the tiles (a radio group's one tab stop).
@@ -1246,8 +1246,8 @@ class SettingsModal {
     return { row, btn, status: hint };
   }
 
-  /// The one row that is not a stored setting: `th` on PATH (cli.rs cli_plan:
-  /// /usr/local/bin/th, or ~/.local/bin/th for the Flatpak). Fresh Macs and
+  /// The one row that is not a stored setting: `conch`, and `th` beside it,
+  /// on PATH (cli.rs cli_plans: /usr/local/bin, or ~/.local/bin for the Flatpak). Fresh Macs and
   /// most Linux installs have no writable /usr/local/bin, so the boot-time
   /// auto-link (ensure_cli_symlink) silently can't act there — this button is
   /// the loud path, and may put up macOS's or polkit's admin prompt.
@@ -1269,17 +1269,17 @@ class SettingsModal {
         status.textContent = "Dev build — only an installed release links the CLI.";
       } else if (s.state === "installed") {
         btn.textContent = "Installed";
-        status.textContent = `th is linked at ${s.path}.`;
+        status.textContent = `conch is linked at ${s.path}, and th beside it.`;
       } else if (s.state === "stale") {
         btn.textContent = "Repoint";
         btn.disabled = false;
-        status.textContent = `${s.path} points at an old install — repoint it here.`;
+        status.textContent = `conch or th (in ${s.path.replace(/\/[^/]*$/, "")}) points at an old install — repoint them here.`;
       } else if (s.state === "foreign") {
         status.className = "settings-hint settings-warn";
-        status.textContent = `${s.path} exists but isn't term.hut's — move it aside first.`;
+        status.textContent = `${s.path} exists but isn't Conch's — move it aside first.`;
       } else {
         btn.disabled = false;
-        status.textContent = `Links th at ${s.path} so any shell can drive the app.`;
+        status.textContent = `Links conch at ${s.path}, and th beside it, so any shell can drive the app.`;
       }
     };
     const refresh = () =>
@@ -1384,7 +1384,7 @@ class SettingsModal {
     const { row, btn, status } = this.actionRow(f, "Check for Updates…");
     btn.addEventListener("click", () => invoke("update_check"));
     window.__TAURI__.app.getVersion().then((v) => {
-      status.textContent = `term.hut ${v}`;
+      status.textContent = `Conch ${v}`;
     });
     return row;
   }
@@ -1629,7 +1629,7 @@ class SettingsModal {
     card.type = "button";
     card.dataset.theme = src.id;
     card.setAttribute("role", "radio");
-    card.title = src.author && src.author !== "term.hut" ? `${src.name} — ${src.author}` : src.name;
+    card.title = src.author && !["Conch", "term.hut"].includes(src.author) ? `${src.name} — ${src.author}` : src.name;
     const c = cardColors(src);
     const art = div("settings-theme-art");
     art.style.setProperty("background", c.base);

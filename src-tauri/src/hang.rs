@@ -140,7 +140,7 @@ pub fn start(app: tauri::AppHandle) {
                     Finding::Stalled { who, for_ } => {
                         let path = dir.join(format!("hang-{}.txt", crate::crash::utc(SystemTime::now()).replace(':', "")));
                         let _ = write_report(&path, &who, for_, &crumbs, sample);
-                        eprintln!("term.hut: {who} stalled; see {}", path.display());
+                        eprintln!("Conch: {who} stalled; see {}", path.display());
                         open.insert(who, path);
                     }
                     Finding::Recovered { who, after } => {
@@ -166,7 +166,7 @@ fn write_report(
     sample: impl FnOnce() -> String,
 ) -> std::io::Result<()> {
     let mut text = format!(
-        "{} term.hut {} pid {}\n{who} stalled ({:.1}s without a response)\n",
+        "{} Conch {} pid {}\n{who} stalled ({:.1}s without a response)\n",
         crate::crash::utc(SystemTime::now()),
         env!("CARGO_PKG_VERSION"),
         std::process::id(),

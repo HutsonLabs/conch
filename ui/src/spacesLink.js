@@ -154,7 +154,7 @@ export function sheetWords({ forge, place, folder, trusted }) {
   return {
     title: "Open from Spaces",
     line: `Clone from ${host} onto ${place?.label ?? "…"} in ${folder || "…"}`,
-    trust: trusted ? null : `term.hut will add ${keyOwner(place)} key to your account at ${host}.`,
+    trust: trusted ? null : `Conch will add ${keyOwner(place)} key to your account at ${host}.`,
     primary: trusted ? "Clone" : "Trust & Clone",
   };
 }
@@ -190,5 +190,5 @@ export function openTarget(launch, root) {
 /// The toast for a checkout with uncommitted changes, which the launch
 /// left as it was.
 export function dirtyNote(root) {
-  return `${root} has uncommitted changes, so term.hut opened it as it is.`;
+  return `${root} has uncommitted changes, so Conch opened it as it is.`;
 }

@@ -50,10 +50,10 @@ pub(crate) struct Link {
 /// credential, so it never crosses a network in the clear. Anything else is
 /// an Err with the sentence the toast shows.
 pub(crate) fn parse_link(raw: &str) -> Result<Link, String> {
-    let url = tauri::Url::parse(raw.trim()).map_err(|_| "That term.hut link isn't valid.".to_string())?;
+    let url = tauri::Url::parse(raw.trim()).map_err(|_| "That Conch link isn't valid.".to_string())?;
     if url.scheme() != "termhut" || url.host_str() != Some("clone") {
         return Err(format!(
-            "term.hut doesn't know what to do with {}://{}",
+            "Conch doesn't know what to do with {}://{}",
             url.scheme(),
             url.host_str().unwrap_or("")
         ));
@@ -276,8 +276,8 @@ pub(crate) fn read_answer(status: u16, body: &str) -> Result<Value, String> {
     match status {
         200 => check_launch(&v)
             .map(|()| v)
-            .map_err(|e| format!("Spaces sent a launch term.hut can't use: {e}")),
-        404 => Err("This link has already been used or has expired. Click Open in term.hut again.".into()),
+            .map_err(|e| format!("Spaces sent a launch Conch can't use: {e}")),
+        404 => Err("This link has already been used or has expired. Click Open in Conch again.".into()),
         422 if v["field"].as_str() == Some("public_key") => {
             Err(format!("Spaces refused this computer's key: {}", message.unwrap_or("malformed key")))
         }

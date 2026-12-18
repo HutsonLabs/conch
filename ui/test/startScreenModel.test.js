@@ -100,7 +100,7 @@ test("the agent row is ⌥⌘T's, on every variant", () => {
 
 test("no project anywhere: the welcome says what a project is and offers the three ways to one", () => {
   const m = startModel({ anchor: null, anchors: [], appShells: 1, notch: { on: false } });
-  expect(m.title).toBe("Welcome to term.hut");
+  expect(m.title).toBe("Welcome to Conch");
   expect(m.intro).toEqual(WELCOME_LINES);
   expect(m.intro.length).toBeLessThanOrEqual(2);
   expect(m.intro[0]).toMatch(/^A project is a folder/);

@@ -499,7 +499,7 @@ pub(crate) fn pty_spawn_impl(
                 cmd.env(k, v);
             }
             cmd.env("TERM", "xterm-256color");
-            cmd.env("TERM_PROGRAM", "term.hut");
+            cmd.env("TERM_PROGRAM", "Conch");
             if let Some(l) = &lang {
                 cmd.env("LANG", l);
             }
@@ -1898,11 +1898,11 @@ fn install_menu(app: &tauri::App) -> tauri::Result<()> {
         .build(app)?;
     // Not the predefined Quit: that one is `-[NSApp terminate:]` straight
     // away, and quitting has to let the windows flush first (quit.rs).
-    let quit_item = MenuItemBuilder::new("Quit term.hut")
+    let quit_item = MenuItemBuilder::new("Quit Conch")
         .id("quit")
         .accelerator("CmdOrCtrl+Q")
         .build(app)?;
-    let app_menu = SubmenuBuilder::new(app, "term.hut")
+    let app_menu = SubmenuBuilder::new(app, "Conch")
         .about(Some(AboutMetadata::default()))
         .item(&check_updates)
         .separator()
@@ -2205,7 +2205,7 @@ fn main_window_config(app: &tauri::AppHandle) -> tauri::utils::config::WindowCon
         // and our own bar says where you are. Off macOS the title is what the
         // window shows in the taskbar, the window switcher and the desktop's
         // window list, and an entry with no name there is just a blank row.
-        config.title = "term.hut".into();
+        config.title = "Conch".into();
     }
     // Linux rounds the window's corners itself (desktop_chrome), so the
     // window must be able to show through them: an RGBA visual, chosen here
@@ -2532,7 +2532,7 @@ fn show_manual_update(app: &tauri::AppHandle, version: &str, current: &str) {
     let url = update_linux::release_url(version);
     let opener = app.clone();
     app.dialog()
-        .message(format!("term.hut {version} is available (you have {current}).\n\n{steps}"))
+        .message(format!("Conch {version} is available (you have {current}).\n\n{steps}"))
         .title("Update available")
         .buttons(MessageDialogButtons::OkCancelCustom(
             "Open Release Page".into(),
@@ -2623,7 +2623,7 @@ fn spawn_manual_update_check(app: &tauri::AppHandle) {
             Ok(None) => {
                 app.dialog()
                     .message(format!(
-                        "term.hut {} is the latest version.",
+                        "Conch {} is the latest version.",
                         app.package_info().version
                     ))
                     .title("You're up to date")
@@ -2650,7 +2650,7 @@ fn spawn_manual_update_check(app: &tauri::AppHandle) {
         let (tx, rx) = tokio::sync::oneshot::channel();
         app.dialog()
             .message(format!(
-                "term.hut {} is available (you have {}).",
+                "Conch {} is available (you have {}).",
                 update.version, update.current_version
             ))
             .title("Update available")
@@ -2667,7 +2667,7 @@ fn spawn_manual_update_check(app: &tauri::AppHandle) {
         if let Err(e) = install_update(&update).await {
             eprintln!("update install: {e}");
             app.dialog()
-                .message(format!("Couldn't install term.hut {}: {e}", update.version))
+                .message(format!("Couldn't install Conch {}: {e}", update.version))
                 .title("Update failed")
                 .show(|_| {});
             return;
@@ -2822,7 +2822,7 @@ pub fn run() {
                     // defaults; forwarded flags beyond defaults are best-effort.
                     let opts = cli::WebOpts::default_for_forwarded(&argv);
                     if let Err(e) = web::start(app.clone(), opts.clone()) {
-                        eprintln!("th web: {e}");
+                        eprintln!("conch web: {e}");
                     } else {
                         workspace::init(app.clone(), &opts);
                     }
@@ -3284,7 +3284,7 @@ pub fn run() {
             }
         })
         .build(tauri::generate_context!())
-        .expect("error while building term.hut")
+        .expect("error while building Conch")
         .run(|app, event| {
             crash::guard("run event", || on_run_event(app, event));
         });

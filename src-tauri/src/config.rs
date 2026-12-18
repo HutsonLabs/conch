@@ -53,7 +53,7 @@ pub struct Parsed {
 }
 
 const HEADER: &str = "\
-# term.hut settings. Saved changes apply at once in every window.
+# Conch settings. Saved changes apply at once in every window.
 #
 #   key = value      a setting from Settings (the modal writes back to the
 #                    keys that are in this file); \"strings\", numbers, true/false

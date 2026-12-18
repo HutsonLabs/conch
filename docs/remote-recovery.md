@@ -1,6 +1,6 @@
-# How term.hut recovers a remote workspace
+# How Conch recovers a remote workspace
 
-What term.hut does on its own when something goes wrong between the app and a
+What Conch does on its own when something goes wrong between the app and a
 remote host's `hut-server` ([remote-server.md](remote-server.md) covers
 installing it and the buttons you see when recovery runs out). This page used
 to be part of the remote-server design plan. `src-tauri/tests/failure_matrix.rs`
@@ -68,9 +68,9 @@ These recoveries came later than the table above:
 - **A request the server never answers** times out: after 30 s, or 10 min for
   search, git network operations and installs. It fails with a "didn't answer"
   error, and the rest of the workspace keeps working. After three timeouts in a
-  row, term.hut offers **Restart server**.
+  row, Conch offers **Restart server**.
 - **A server that is alive but can't be resumed.** After two failed resumes,
-  term.hut starts a fresh session, as an app restart would. Reads are resent,
+  Conch starts a fresh session, as an app restart would. Reads are resent,
   and mutations are checked rather than retried. When other devices share
   the server, the fresh session joins it rather than replacing it under
   them; only if joining fails too (no answer, another protocol) is the
@@ -84,7 +84,7 @@ These recoveries came later than the table above:
   pressed twice within 2 minutes.
 - **SSH.** Reconnecting really closes the old connection. Dials use TCP
   keepalive plus a ping watchdog. Remote commands have deadlines. When the
-  host refuses a new channel, term.hut redials once. A failed holders probe is
+  host refuses a new channel, Conch redials once. A failed holders probe is
   asked again later instead of being remembered for the rest of the run.
 - **Wake and network changes** are never dropped while a connect is running,
   and Linux watches for network changes too.

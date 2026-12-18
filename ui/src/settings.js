@@ -185,7 +185,7 @@ export const DEFAULTS = {
   // defaults, not a policy: the dialog shows all three as chips and any launch
   // can pick something else, so the setting only decides where the picker
   // starts. The vocabularies are newAgent.js's MODELS / PERM_MODES / EFFORTS —
-  // the flags `th agent run` actually takes.
+  // the flags `conch agent run` actually takes.
   //
   // No settings pane owns them: the dialog reads them on open and writes them
   // back on launch, so "the default" is simply what you picked last time. The
@@ -362,7 +362,7 @@ export const DEFAULTS = {
   "mobile.dpad.fade": true,
   "mobile.dpad.repeat": true,
   // What the phone runs to open an agent it has no pane for (a background
-  // Claude session, a `th agent run` agent): a new shell in the agent's
+  // Claude session, a `conch agent run` agent): a new shell in the agent's
   // project on its server, with this typed into it (mobileUi.js openSession).
   "mobile.agentsCommand": "claude agents --dangerously-skip-permissions",
 };

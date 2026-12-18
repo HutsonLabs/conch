@@ -81,7 +81,7 @@ export function landToast(r, { manual = false } = {}) {
     }
     case "missingBookmark":
       return {
-        text: `${ws} can't land: ${r.target} is not a local bookmark. Pick another target in the breadcrumb (term.hut never creates one).`,
+        text: `${ws} can't land: ${r.target} is not a local bookmark. Pick another target in the breadcrumb (Conch never creates one).`,
         tone: "err",
       };
     case "busy":

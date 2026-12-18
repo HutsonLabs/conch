@@ -1,14 +1,14 @@
-# term.hut's remote server (hut-server)
+# Conch's remote server (hut-server)
 
 When you open a workspace on a remote server (server menu ▸
 **+ Connect a server…**, which opens **Connect to a remote server** and
 connects over SSH using your `~/.ssh` keys and config; after that, select the
 server in the server menu and use the project menu's **+ Open folder on
-{server}…** for each project), term.hut runs a small server
+{server}…** for each project), Conch runs a small server
 there, `hut-server`, the way Zed runs its remote server. It holds the files,
 git, search, file watching and language servers for the workspace, and it keeps
 running across dropped connections. When your laptop sleeps or the Wi-Fi
-changes, term.hut reconnects to the same server and resends whatever was in
+changes, Conch reconnects to the same server and resends whatever was in
 flight, and language servers stay warm. What it recovers from on its own is
 in [remote-recovery.md](remote-recovery.md). This page covers what the
 server needs from a host, and what to do when it can't start.
@@ -17,25 +17,25 @@ server needs from a host, and what to do when it can't start.
 
 - **The binary.** `~/.hutsonlabs/term.hut/server/hut-server-{channel}-{version}`, for example
   `~/.hutsonlabs/term.hut/server/hut-server-stable-26.9.11`. Its version always matches the
-  app's exactly, so updating term.hut installs a new server the next time you
+  app's exactly, so updating Conch installs a new server the next time you
   connect. Only the latest version is kept: each install deletes older ones
   (a pane still running on one keeps running), and empties and removes
   `~/.hut_server`, where releases through 26.11.10 installed. A newer version
-  stays, so an older term.hut on another machine never deletes it.
+  stays, so an older Conch on another machine never deletes it.
 - **Supported hosts.** Linux on `x86_64-unknown-linux-musl` or
   `aarch64-unknown-linux-musl` (static binaries that run on any distro,
   Alpine included), and Apple Silicon macOS (`aarch64-apple-darwin`). Other
   hosts are refused before anything is downloaded, and SSH terminals still
   work on them.
 - **Where it comes from.** The host downloads the release asset itself, with
-  `curl` and then `wget`, from the term.hut release site (which redirects to
+  `curl` and then `wget`, from the Conch release site (which redirects to
   the GitHub release asset):
 
   ```
   https://hutsonlabs.com/termhut/releases/download/v<version>/hut-server-stable-<version>-<target>.gz
   ```
 
-  If the host can't reach it, term.hut downloads the asset on your machine
+  If the host can't reach it, Conch downloads the asset on your machine
   (caching it in `~/.term-hut/server-cache/`) and uploads it over SFTP, or SCP
   if SFTP is unavailable. Either way the binary's SHA-256 must match the
   manifest compiled into the app before it is ever run.
@@ -69,7 +69,7 @@ up the others.
 - **Terminals are shared.** A shell holder pane can be open on several
   devices at once. Each shows every byte once; the device that last focused
   or typed in a pane sets its size, and the others letterbox it.
-- **Versions don't mix.** After you update term.hut on one device, it
+- **Versions don't mix.** After you update Conch on one device, it
   installs and starts the new version's server; a device still on the old
   version keeps its own. Both reach the same shells, because shell holders
   belong to the account, not to a version.
@@ -81,7 +81,7 @@ To see who a server is serving, run on the host:
 ```
 
 It prints whether the server runs, its pid, and the devices (client ids) it
-holds a session for. `th remote doctor` prints the same as its `daemon`
+holds a session for. `conch remote doctor` prints the same as its `daemon`
 line.
 
 ## Reaching a server over Tailscale (opt-in)
@@ -112,14 +112,14 @@ but no SSH keys (an iPad, say) reaches the same sessions, replay and shells.
 
 - **`remote.server_dir`** (Settings ▸ General ▸ Remote ▸ server directory). Where the
   server is installed when `~/.hutsonlabs/term.hut/server` can't run programs, such as a
-  `noexec` home directory. term.hut tries `$XDG_DATA_HOME/term-hut/server`
+  `noexec` home directory. Conch tries `$XDG_DATA_HOME/term-hut/server`
   first, then this directory. It must be absolute or start with `~/`, and it
   must be private to you, because nobody else may be able to swap the binary
   between its check and its launch.
 - **`remote.upload_binary_over_ssh`**. Download the server on your machine and
   upload it, instead of having the host download it. Use it for hosts with no
   outbound internet access. The "Upload instead of download" button turns it
-  on for one host; `th remote install` and `th remote doctor` take it as
+  on for one host; `conch remote install` and `conch remote doctor` take it as
   `--upload-binary-over-ssh`.
 
 ## When the server can't start
@@ -135,22 +135,22 @@ binary; see `remote.server_dir` for where else it may be) joins the same
 shell (`~.` after Enter detaches, leaving it running), and `… holders`
 lists the host's panes. A host the server can't be
 installed on gets plain shells. (A tmux window left on a host by a
-term.hut from before holders runs on as a legacy pane until it ends; no new
+Conch from before holders runs on as a legacy pane until it ends; no new
 one is made.)
 
-term.hut retries on its own first. It retries downloads, falls back to
+Conch retries on its own first. It retries downloads, falls back to
 uploading, reinstalls a corrupt binary once, moves off a `noexec` home, prunes
 old versions when the disk is full, and restarts a crashed server. It keeps
 retrying in the background after a disconnect. Only when all of that fails do
 you see one message per workspace. The message says which step failed and on
 which host, lists what was already tried, and offers the buttons below.
 
-### `th remote doctor`
+### `conch remote doctor`
 
 ```sh
-th remote doctor [user@]host[:port]          # or a ~/.ssh/config alias
-th remote doctor --json build-box            # the report as JSON
-th remote doctor --server-dir /opt/hut build-box
+conch remote doctor [user@]host[:port]          # or a ~/.ssh/config alias
+conch remote doctor --json build-box            # the report as JSON
+conch remote doctor --server-dir /opt/hut build-box
 ```
 
 Doctor runs each stage of a connection in order and prints pass or fail for
@@ -184,7 +184,7 @@ the server on a new one.
 ### Restart server
 
 Kills the server on the host and starts a fresh one, which is what quitting
-and reopening term.hut does, without the restart. Requests the old server
+and reopening Conch does, without the restart. Requests the old server
 never answered are sent again if they only read, and edits it may or may not
 have made are checked on the host, as after a crash. Open files, watches and
 language servers are given back to the new server.
@@ -199,7 +199,7 @@ Use it when the workspace looks connected but nothing it asks for comes back.
 The server answers the heartbeat on its own, so a request stuck on a hung
 disk or a lock doesn't show as a lost connection, and Retry would resume the
 same stuck server. After a request goes unanswered for 30 seconds (10 minutes
-for searches, installs, copies and git's network operations) term.hut says
+for searches, installs, copies and git's network operations) Conch says
 so, and after three in a row it offers Restart server. The incident message
 offers it too when the server stopped answering. ⌘⇧R restarts the server
 instead of retrying when requests have been timing out, or when you press it
@@ -209,13 +209,13 @@ again within two minutes of the last time.
 
 Discards the installed binary on the host and installs it again, checking its
 hash, then retries. Use it when the error says the binary failed verification,
-or when `version` printed the wrong thing. term.hut already does this once on
+or when `version` printed the wrong thing. Conch already does this once on
 its own, so a second failure usually means something on the host keeps
 changing the file.
 
 ### Upload instead of download
 
-Turns on `remote.upload_binary_over_ssh` for this host. term.hut then
+Turns on `remote.upload_binary_over_ssh` for this host. Conch then
 downloads the server on your machine and uploads it over SSH, then retries.
 It is offered when the host couldn't download from GitHub, for example because
 it has no route out, a proxy blocks it, GitHub rate-limited it, or it has
@@ -245,14 +245,14 @@ full log is `server-<id>.log` on the host (see "Runtime state" above).
 
 ### Copy diagnostics
 
-Copies the same report `th remote doctor` prints for this host to the
+Copies the same report `conch remote doctor` prints for this host to the
 clipboard, followed by where the workspace's connection stands (its state,
 its last error, requests waiting for an answer, timeouts in a row) and the
-last 200 lines of term.hut's own log about this host. Every failure message
+last 200 lines of Conch's own log about this host. Every failure message
 offers it. Paste the report into a bug report, since it names the failing
 stage, what was tried, the host's platform, and what the app was waiting on.
 
-term.hut's own log is `~/Library/Logs/term-hut/app.log` on macOS and
+Conch's own log is `~/Library/Logs/term-hut/app.log` on macOS and
 `~/.local/share/term-hut/logs/app.log` on Linux, kept to three files of
 about 5 MB. It records each workspace's connection states and their errors,
 every connect attempt, remedies, wake and network-change retries, request

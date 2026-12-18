@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 #[derive(Parser)]
-#[command(name = "hut-server", bin_name = "hut-server", about = "term.hut remote server")]
+#[command(name = "hut-server", bin_name = "hut-server", about = "Conch remote server")]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -150,9 +150,15 @@ enum Cmd {
         #[arg(long, hide = true)]
         dir: Option<PathBuf>,
     },
-    /// Drive panes from a shell in one: `th split|send|read|wait` (ctl.rs),
-    /// through the daemon's ctl.sock when one runs.
+    /// Drive panes from a shell in one: `conch split|send|read|wait`
+    /// (ctl.rs), through the daemon's ctl.sock when one runs.
     #[command(disable_help_flag = true)]
+    Conch {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<OsString>,
+    },
+    /// `conch`'s name before 27.1, kept.
+    #[command(disable_help_flag = true, hide = true)]
     Th {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<OsString>,
@@ -170,7 +176,7 @@ enum Cmd {
     /// Print the server version and exit.
     Version,
     /// Claude Code's PermissionRequest hook (hut_core::notch): the request on
-    /// stdin goes to the notch of every term.hut attached to this host, and
+    /// stdin goes to the notch of every Conch attached to this host, and
     /// the first answer is printed. Run through ~/.term-hut/bin/hut-hook.
     #[command(hide = true)]
     Hook,
@@ -179,13 +185,17 @@ enum Cmd {
 fn main() -> ExitCode {
     // `hut-server __disclaim <prog> …` (disclaim.rs): exec'd, never returns.
     hut_server::disclaim::maybe_exec_trampoline();
-    // Run through a link named `th`: the verbs are its.
+    // Run through a link named `conch` (or `th`, its old name): the verbs are its.
     let mut argv = std::env::args_os();
-    if argv.next().as_deref().map(std::path::Path::new).and_then(|p| p.file_name()) == Some("th".as_ref()) {
-        return hut_server::ctl::main_from(std::iter::once("th".into()).chain(argv));
+    let name = argv.next();
+    let name = name.as_deref().map(std::path::Path::new).and_then(|p| p.file_name());
+    if let Some(n) = name.filter(|n| hut_server::ctl::CLI_NAMES.iter().any(|c| *n == std::ffi::OsStr::new(c))) {
+        return hut_server::ctl::main_from(std::iter::once(n.to_os_string()).chain(argv));
     }
     match Cli::parse().cmd {
-        Cmd::Th { args } => hut_server::ctl::main_from(std::iter::once("th".into()).chain(args)),
+        Cmd::Th { args } | Cmd::Conch { args } => {
+            hut_server::ctl::main_from(std::iter::once("conch".into()).chain(args))
+        }
         Cmd::Hook => {
             let mut input = String::new();
             let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut input);

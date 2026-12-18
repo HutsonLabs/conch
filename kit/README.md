@@ -25,7 +25,7 @@ size-tuned profile; without cargo it says how to get Rust and exits 1), installs
 
 `kit install [--profile generic|ops]` (default ops) comes in two profiles; ops implies generic:
 
-- **generic**, safe for anyone (term.hut's "Repo standards (kit)" setting runs this one): every hook in
+- **generic**, safe for anyone (Conch's "Repo standards (kit)" setting runs this one): every hook in
   `~/.claude/settings.json` (user level, so every repo gets them and none carries a copy; the guard is
   one of them), kit's status line if you have none, a `~/.local/bin/kit` wrapper running the
   installed binary (`~/.local/libexec/kit/kit`, with a `kit-dir` link to this checkout's `kit/`), the `jj` and `trace-comments` skills linked into `~/.claude/skills`, the jj config in
@@ -332,7 +332,7 @@ One line each; see `kit --help`:
 kit is tested by `cargo test -p hut-kit` (unit tests) and by a black-box CLI suite in `tests/`
 (Python's stdlib unittest, a test-time-only dependency) run against the binary:
 `scripts/kit-parity.sh` builds it and runs the suite with `KIT_BIN` set; on main after it lands like
-any repo (`.devkit.toml`), and on Spaces (term.hut's `.workflows/kit.yml`): macOS, Debian and Alpine.
+any repo (`.devkit.toml`), and on Spaces (Conch's `.workflows/kit.yml`): macOS, Debian and Alpine.
 
 ### Homebrew casks: `kit brew`
 

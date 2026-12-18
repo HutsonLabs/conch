@@ -29,7 +29,7 @@ export function tailnetNote(state) {
     return {
       tone: "warn",
       title: `On, but nothing answers at ${at} right now.`,
-      detail: `${c.text}\nThe host only listens while a term.hut that connects to it the usual way is connected.`,
+      detail: `${c.text}\nThe host only listens while a Conch that connects to it the usual way is connected.`,
     };
   }
   return { tone: "bad", title: `${at} turned this device away.`, detail: c.text };

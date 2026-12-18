@@ -1,5 +1,5 @@
-// `th` CLI surface. The same binary is both the GUI app and the CLI: with no
-// recognized subcommand it launches (or activates) the GUI; `th web …` serves
+// `conch` CLI surface. The same binary is both the GUI app and the CLI: with no
+// recognized subcommand it launches (or activates) the GUI; `conch web …` serves
 // the ui/ frontend to browsers (see web.rs). The lifecycle subcommands
 // (status/stop/token/install-login) run and exit before Tauri ever starts.
 //
@@ -11,7 +11,7 @@ use clap::{Args, Parser, Subcommand};
 use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
-#[command(name = "th", bin_name = "th", about = "term.hut — terminal workspace", version)]
+#[command(name = "conch", bin_name = "conch", about = "Conch — terminal workspace", version)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -23,18 +23,19 @@ struct Cli {
 enum Cmd {
     /// Serve the term.hut UI over HTTP + WebSocket to browsers.
     Web(WebCmd),
-    /// Symlink this app's binary onto PATH as `th`, and its kit beside it.
+    /// Symlink this app's binary onto PATH as `conch` (and `th`, its old
+    /// name), and its kit beside it.
     InstallCli {
         /// Where to put the symlink.
-        #[arg(long, default_value = "/usr/local/bin/th")]
+        #[arg(long, default_value = "/usr/local/bin/conch")]
         path: String,
     },
     /// Open files or folders: a file becomes an editor tab, a folder the workspace.
     ///
-    /// The explicit spelling of the bare `th src/main.rs` — same queue, same
+    /// The explicit spelling of the bare `conch src/main.rs` — same queue, same
     /// result. It exists because a bare path is a fallthrough, not a promise:
     /// this is the form worth putting in a script or a git alias, and the one
-    /// that survives a first argument named like a subcommand (`th open web`).
+    /// that survives a first argument named like a subcommand (`conch open web`).
     Open {
         /// Files or folders, relative to the shell's cwd.
         #[arg(required = true)]
@@ -49,7 +50,7 @@ enum Cmd {
     Sessions(SessionsCmd),
 }
 
-/// `th sessions …`: the Shell sessions panel (shellSessionsUi.js) from a
+/// `conch sessions …`: the Shell sessions panel (shellSessionsUi.js) from a
 /// shell. Bare, it lists every term.hut shell on this machine, in its shell
 /// holders and any legacy pane left from before them (legacy_tmux.rs);
 /// `kill` stops them by name, the same pane_kill the panel's Stop runs. A tab
@@ -68,7 +69,7 @@ enum SessionsAction {
     /// Stop shells: by session name (`hut_…`, the list's first column), or
     /// every shell of a project with --project.
     Kill {
-        /// Session names from `th sessions`.
+        /// Session names from `conch sessions`.
         sessions: Vec<String>,
         /// Every shell in this project (the list's second column).
         #[arg(long)]
@@ -76,7 +77,7 @@ enum SessionsAction {
     },
 }
 
-/// `th remote …`: the SSH half of the hut-server remote
+/// `conch remote …`: the SSH half of the hut-server remote
 /// (docs/plans/remote-server.md). `install` runs exactly the install path a
 /// workspace connect runs; `doctor` runs every connection stage in order and
 /// prints each with pass/fail and its `RemoteError`, the report the UI's
@@ -127,7 +128,7 @@ struct RemoteOpts {
     server_dir: Option<String>,
 }
 
-/// The unattended half of the agent story: `th agent run` spawns a detached
+/// The unattended half of the agent story: `conch agent run` spawns a detached
 /// agent and exits — the app never runs. The agent dir it writes
 /// (~/.term-hut/agents/<id>/) is the same contract an agent started by hand
 /// writes, so a cron-spawned run is listed (`agents_list`, ⌘⇧Y review) like
@@ -195,7 +196,7 @@ enum WebAction {
         #[arg(long)]
         regenerate: bool,
     },
-    /// Start `th web` at login and restart it if it dies (a LaunchAgent on
+    /// Start `conch web` at login and restart it if it dies (a LaunchAgent on
     /// macOS, a systemd user unit on Linux).
     InstallLogin {
         #[command(flatten)]
@@ -205,7 +206,7 @@ enum WebAction {
     UninstallLogin,
 }
 
-/// Flags for `th web` (and `th web install-login`). Defaults follow the
+/// Flags for `conch web` (and `conch web install-login`). Defaults follow the
 /// spec: reachable on the LAN out of the box (0.0.0.0:6767, random fallback
 /// port if taken), token auth on unless explicitly disabled.
 #[derive(Args, Clone, Debug, Default)]
@@ -213,7 +214,7 @@ pub struct WebOpts {
     /// Bind address.
     #[arg(long, default_value = "0.0.0.0")]
     pub host: String,
-    /// Port; if taken, a random open port is used (see `th web status`).
+    /// Port; if taken, a random open port is used (see `conch web status`).
     #[arg(long, default_value_t = 6767)]
     pub port: u16,
     /// Serve on a Unix socket instead of TCP (for reverse proxies).
@@ -266,16 +267,16 @@ pub enum Launch {
     Serve(WebOpts),
 }
 
-/// File/folder arguments of a bare GUI launch (`th src/main.rs`, `th .`),
+/// File/folder arguments of a bare GUI launch (`conch src/main.rs`, `conch .`),
 /// absolutised against `cwd`. Anything that isn't an existing path — a flag, a
 /// typo, the `-psn_0_…` token macOS hands GUI launches — is dropped here, so a
 /// stray argument opens a plain window rather than an error.
 ///
 /// Note the deliberate thinness of the subcommand handling: `parse()` sends
 /// every argv whose first token isn't a known subcommand straight to
-/// `Launch::Gui`, which is what lets `th <path>` work without teaching clap
+/// `Launch::Gui`, which is what lets `conch <path>` work without teaching clap
 /// about it (and without a path named `web` becoming ambiguous with the
-/// subcommand). `th open <path>` lands here too — `Cmd::Open` returns
+/// subcommand). `conch open <path>` lands here too — `Cmd::Open` returns
 /// `Launch::Gui` and [`strip_open_verb`] takes the verb back off, so both
 /// spellings reach the queue as the same list of paths.
 pub fn launch_paths_from(args: &[String], cwd: &Path) -> Vec<String> {
@@ -288,10 +289,10 @@ pub fn launch_paths_from(args: &[String], cwd: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Drop a leading `open` verb. Only the verb: `th open open` still opens the
+/// Drop a leading `open` verb. Only the verb: `conch open open` still opens the
 /// file named `open`, because a second token can only be a path. The one
-/// genuinely ambiguous case is `th open` alone against a file called `open` in
-/// the cwd — clap rejects that as a missing argument, and `th ./open` is the
+/// genuinely ambiguous case is `conch open` alone against a file called `open` in
+/// the cwd — clap rejects that as a missing argument, and `conch ./open` is the
 /// unambiguous spelling.
 pub fn strip_open_verb(args: &[String]) -> &[String] {
     match args.first() {
@@ -311,8 +312,8 @@ pub fn parse() -> Launch {
     let first = std::env::args().nth(1).unwrap_or_default();
     // Pane control from a shell in a pane (#59): hut-server's verbs, through
     // a local daemon's ctl.sock if one runs, else on this machine's holders
-    // directly (hut_server::ctl); `th api` lists that daemon's methods (#60).
-    // `th open split` opens a file named so. Desktop only: a phone has no
+    // directly (hut_server::ctl); `conch api` lists that daemon's methods (#60).
+    // `conch open split` opens a file named so. Desktop only: a phone has no
     // hut-server (Cargo.toml's non-mobile dependencies) and no shell to run th.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if matches!(first.as_str(), "split" | "send" | "read" | "wait" | "api") {
@@ -328,7 +329,7 @@ pub fn parse() -> Launch {
     match cli.cmd {
         // Nothing to do here beyond letting clap check the shape: main.rs
         // reads the paths back out of argv (launch_paths) and queues them for
-        // the window, which is the same road a bare `th <path>` travels.
+        // the window, which is the same road a bare `conch <path>` travels.
         Cmd::Open { .. } => Launch::Gui,
         Cmd::InstallCli { path } => {
             exit_report(install_cli(&path));
@@ -367,9 +368,9 @@ pub fn parse() -> Launch {
     }
 }
 
-// --- `th sessions` -----------------------------------------------------------
+// --- `conch sessions` -----------------------------------------------------------
 
-/// `th sessions`: one line per shell — name, project, foreground program,
+/// `conch sessions`: one line per shell — name, project, foreground program,
 /// pid, attached-or-not, cwd — or the JSON list.
 fn shell_sessions_list(json: bool) -> Result<(), String> {
     let list = crate::shells::cli_sessions()?;
@@ -421,7 +422,7 @@ pub(crate) fn sessions_table(list: &[hut_core::pty::PaneSession]) -> Vec<String>
         .collect()
 }
 
-/// `th sessions kill`: the named shells, plus every one in `--project`.
+/// `conch sessions kill`: the named shells, plus every one in `--project`.
 /// A name that isn't running is an error, so a typo doesn't read as done.
 fn sessions_kill(names: &[String], project: Option<&str>) -> Result<(), String> {
     let list = crate::shells::cli_sessions()?;
@@ -433,14 +434,14 @@ fn sessions_kill(names: &[String], project: Option<&str>) -> Result<(), String> 
     Ok(())
 }
 
-/// Which session names a `th sessions kill` reaches.
+/// Which session names a `conch sessions kill` reaches.
 pub(crate) fn sessions_targets(
     list: &[hut_core::pty::PaneSession],
     names: &[String],
     project: Option<&str>,
 ) -> Result<Vec<String>, String> {
     if names.is_empty() && project.is_none() {
-        return Err("name a session (th sessions lists them) or pass --project".into());
+        return Err("name a session (conch sessions lists them) or pass --project".into());
     }
     let mut out = Vec::new();
     for n in names {
@@ -463,9 +464,9 @@ pub(crate) fn sessions_targets(
     Ok(out)
 }
 
-// --- `th remote` -------------------------------------------------------------
+// --- `conch remote` -------------------------------------------------------------
 
-/// `th remote install`: run `remote::install::install` against `host`,
+/// `conch remote install`: run `remote::install::install` against `host`,
 /// printing the stages as they start and the result. Exits non-zero when the
 /// install gave up.
 fn remote_install(host: &str, opts: &RemoteOpts, json: bool) -> Result<(), String> {
@@ -506,7 +507,7 @@ fn remote_install(host: &str, opts: &RemoteOpts, json: bool) -> Result<(), Strin
     }
 }
 
-/// `th remote doctor`: run `remote::doctor::run` against `host` and print
+/// `conch remote doctor`: run `remote::doctor::run` against `host` and print
 /// each stage with pass/fail and its error. Exits non-zero when a stage
 /// failed.
 fn remote_doctor(host: &str, opts: &RemoteOpts, json: bool) -> Result<(), String> {
@@ -579,7 +580,7 @@ impl RemoteOpts {
     }
 }
 
-// --- `th agent run` --------------------------------------------------------
+// --- `conch agent run` --------------------------------------------------------
 // The whole scheduler for unattended agents is cron (or any shell) calling
 // this: spawn detached, hand over the opening prompt, print where the agent
 // lives, exit. The spawned process is nohup'd behind its FIFO by
@@ -609,7 +610,7 @@ fn agent_run(opts: &AgentRunOpts) -> Result<(), String> {
 ///
 ///  - **No controlling terminal.** A cron child's stdin/stdout/stderr are
 ///    never TTYs (they are pipes to the MTA, or /dev/null). A person running
-///    `th agent run` in a shell has at least one of the three on the tty
+///    `conch agent run` in a shell has at least one of the three on the tty
 ///    even when piping or redirecting some of them.
 ///  - **No $TERM.** Cron (vixie, cronie, launchd's cron shim) starts jobs
 ///    with a bare environment that never includes TERM; every interactive
@@ -640,7 +641,7 @@ fn started_by_now() -> &'static str {
     detect_started_by(any_tty, term_set, cron_env)
 }
 
-/// Everything of `th agent run` that isn't stdout: resolve the prompt and
+/// Everything of `conch agent run` that isn't stdout: resolve the prompt and
 /// cwd, mint an id, spawn through `run`, deliver the opening prompt into the
 /// agent's FIFO. `home` is where ~/.term-hut lives for the FIFO write — the
 /// spawn script itself resolves $HOME from the runner's environment, so tests
@@ -760,7 +761,7 @@ fn deliver_prompt(home: &Path, agent_id: &str, prompt: &str) -> Result<(), Strin
     Ok(())
 }
 
-/// The two lines `th agent run` prints — exactly the mockup's shape
+/// The two lines `conch agent run` prints — exactly the mockup's shape
 /// (docs/mockups/agentic-os/04-unattended.html): where the agent lives, then
 /// the one fact that matters, that this shell is now free to go away.
 fn spawn_report(agent_id: &str, pid: u32) -> [String; 2] {
@@ -811,7 +812,7 @@ impl WebOpts {
                 .ok()
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "term.hut".into())
+                .unwrap_or_else(|| "Conch".into())
         })
     }
 }
@@ -913,7 +914,7 @@ fn mint_token(path: &Path) -> Result<String, String> {
 
 fn read_state() -> Result<serde_json::Value, String> {
     let text = std::fs::read_to_string(state_path()?)
-        .map_err(|_| "no server state — is `th web` running?".to_string())?;
+        .map_err(|_| "no server state — is `conch web` running?".to_string())?;
     serde_json::from_str(&text).map_err(|e| e.to_string())
 }
 
@@ -979,7 +980,7 @@ fn server_tcp_addr(st: &serde_json::Value) -> Result<std::net::SocketAddr, Strin
 }
 
 /// Something accepts connections where state.json says the server is. The
-/// liveness check for a server whose pid we can't see; `th web stop`'s
+/// liveness check for a server whose pid we can't see; `conch web stop`'s
 /// control channel is what proves it's term.hut.
 pub(crate) fn server_answers(st: &serde_json::Value) -> bool {
     let timeout = std::time::Duration::from_secs(1);
@@ -1030,10 +1031,10 @@ fn status(json: bool) -> Result<(), String> {
     }
 
     if pid_visible {
-        println!("th web — running (pid {pid})");
+        println!("conch web — running (pid {pid})");
     } else {
         // Its pid is from another sandbox's namespace: meaningless here.
-        println!("th web — running (in another sandbox)");
+        println!("conch web — running (in another sandbox)");
     }
     if let Some(name) = st.get("name").and_then(|n| n.as_str()) {
         println!("  name:    {name}");
@@ -1060,7 +1061,7 @@ fn stop() -> Result<(), String> {
         Ok(text) => serde_json::from_str::<serde_json::Value>(&text)
             .map_err(|e| format!("state file unreadable: {e}"))?,
         Err(_) => {
-            println!("th web: not running");
+            println!("conch web: not running");
             return Ok(());
         }
     };
@@ -1085,12 +1086,12 @@ fn stop() -> Result<(), String> {
 
     match decide_stop(&facts) {
         StopAction::NotRunning => {
-            println!("th web: not running");
+            println!("conch web: not running");
             Ok(())
         }
         StopAction::GracefulDone => {
             // The server deletes state.json as it tears down; wait briefly so
-            // an immediate `th web status` doesn't see a ghost, then make
+            // an immediate `conch web status` doesn't see a ghost, then make
             // sure it's gone either way.
             for _ in 0..20 {
                 if !state_path()?.exists() {
@@ -1104,7 +1105,7 @@ fn stop() -> Result<(), String> {
         }
         StopAction::RemoveStale { pid } => {
             let _ = std::fs::remove_file(state_path()?);
-            println!("th web: not running (removed stale state for pid {pid})");
+            println!("conch web: not running (removed stale state for pid {pid})");
             Ok(())
         }
         StopAction::Terminate { pid } => {
@@ -1119,7 +1120,7 @@ fn stop() -> Result<(), String> {
             // The server is gone and an innocent process inherited the pid.
             let _ = std::fs::remove_file(state_path()?);
             println!(
-                "th web: not running (pid {pid} now belongs to another program; removed stale state)"
+                "conch web: not running (pid {pid} now belongs to another program; removed stale state)"
             );
             Ok(())
         }
@@ -1130,11 +1131,11 @@ fn stop() -> Result<(), String> {
             std::env::var("FLATPAK_ID").unwrap_or_else(|_| "com.hutsonlabs.termhut".into())
         )),
         StopAction::RefuseUnverified { pid } => Err(format!(
-            "cannot verify that pid {pid} is term.hut — refusing to signal it \
+            "cannot verify that pid {pid} is Conch — refusing to signal it \
              (graceful stop failed: {control_reason}); retry, or stop the process manually"
         )),
         StopAction::RefuseGuiHost { pid } => Err(format!(
-            "the term.hut app (pid {pid}) is serving the web UI but a graceful stop failed \
+            "the Conch app (pid {pid}) is serving the web UI but a graceful stop failed \
              ({control_reason}) — refusing to SIGTERM the GUI, which would hang up your local \
              terminals. Quit the app to stop serving (if it shows no windows, quit it from \
              Activity Monitor or with `kill {pid}` once you've saved your work)"
@@ -1201,12 +1202,12 @@ fn control_stop_path(base: &str, ctl: &str) -> String {
 
 // --- stop decision seam ------------------------------------------------------
 //
-// Everything `th web stop` observes about the world, gathered up front, and a
+// Everything `conch web stop` observes about the world, gathered up front, and a
 // pure mapping from those facts to the one action taken. Kept side-effect-free
 // so the sev-4 class of bug (SIGTERMing the GUI that absorbed the server) is
 // pinned by unit tests rather than by running real processes.
 
-/// What `th web stop` found out before acting.
+/// What `conch web stop` found out before acting.
 pub(crate) struct StopFacts {
     /// state.json existed and parsed.
     pub state_exists: bool,
@@ -1275,7 +1276,7 @@ pub(crate) fn decide_stop(f: &StopFacts) -> StopAction {
 /// Does `pid` still belong to the executable recorded in state.json?
 /// Guards against pid reuse before any SIGTERM. Compares `ps -o comm=` (the
 /// full executable path on macOS) with the recorded path; falls back to the
-/// final path component so a symlinked `th` and the .app binary still match.
+/// final path component so a symlinked `conch` and the .app binary still match.
 pub(crate) fn process_exe_matches(pid: i32, expected_exe: &str) -> Option<bool> {
     if pid <= 0 || expected_exe.is_empty() {
         return None;
@@ -1314,13 +1315,13 @@ fn token_cmd(regenerate: bool) -> Result<(), String> {
 
 // --- launch at login --------------------------------------------------------
 //
-// "Start `th web` at login and bring it back if it dies": a LaunchAgent with
+// "Start `conch web` at login and bring it back if it dies": a LaunchAgent with
 // KeepAlive on macOS, a systemd user unit with Restart=on-failure on Linux
 // (deb and Flatpak alike). Windows gets the same from termhut-wsl.ps1 -Daemon,
 // which runs the Linux build in WSL.
 
 /// argv after `install-login` is the flag set the user chose, passed straight
-/// through to the login item's `th web`.
+/// through to the login item's `conch web`.
 fn install_login_tail() -> Vec<String> {
     std::env::args().skip_while(|a| a != "install-login").skip(1).collect()
 }
@@ -1361,7 +1362,7 @@ fn install_login_launchd(tail: &[String]) -> Result<(), String> {
     // single-instance handoff, and AppKit names a non-bundle launch's menu
     // bar after argv[0]'s basename — a plist that put the binary path in
     // ProgramArguments[0] is why the menu bar used to read "th".
-    let mut args: Vec<String> = vec!["term.hut".into(), "web".into()];
+    let mut args: Vec<String> = vec!["Conch".into(), "web".into()];
     args.extend(tail.iter().cloned());
 
     let xml_escape = |a: &str| a.replace('&', "&amp;").replace('<', "&lt;");
@@ -1458,7 +1459,7 @@ pub(crate) fn systemd_quote(arg: &str) -> String {
     out
 }
 
-/// The user unit for `th web` at login. `exec` is the full server argv.
+/// The user unit for `conch web` at login. `exec` is the full server argv.
 ///
 /// With a desktop session it is bound to that session: the server is also
 /// where a desktop launch's window opens (single-instance handoff), so it has
@@ -1466,7 +1467,7 @@ pub(crate) fn systemd_quote(arg: &str) -> String {
 /// (a server, WSL without WSLg) it starts with the user manager and brings a
 /// private X server -- GTK won't init without a display, windowless or not.
 ///
-/// Restart=on-failure, not always: `th web stop` exits 0 and must stick.
+/// Restart=on-failure, not always: `conch web stop` exits 0 and must stick.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn systemd_unit(exec: &[String], headless: bool) -> String {
     let mut argv: Vec<String> = Vec::new();
@@ -1481,9 +1482,9 @@ pub(crate) fn systemd_unit(exec: &[String], headless: bool) -> String {
         ("After=graphical-session.target\nPartOf=graphical-session.target\n", "graphical-session.target")
     };
     format!(
-        "# Written by `th web install-login`; remove with `th web uninstall-login`.
+        "# Written by `conch web install-login`; remove with `conch web uninstall-login`.
 [Unit]
-Description=term.hut web server (th web)
+Description=Conch web server (conch web)
 {session}StartLimitIntervalSec=120
 StartLimitBurst=5
 
@@ -1534,7 +1535,7 @@ fn systemd_unit_path() -> Result<PathBuf, String> {
 fn install_login_systemd(tail: &[String]) -> Result<(), String> {
     systemctl_user(&["show-environment"]).map_err(|e| {
         format!(
-            "no systemd user manager to start `th web` at login ({e}). On WSL, run \
+            "no systemd user manager to start `conch web` at login ({e}). On WSL, run \
              termhut-wsl.ps1 -Daemon from Windows instead."
         )
     })?;
@@ -1660,7 +1661,7 @@ fn daemonize() -> Result<(), String> {
             std::thread::sleep(std::time::Duration::from_millis(500));
             if let Ok(st) = read_state() {
                 if server_answers(&st) {
-                    println!("th web: daemon started (see `th web status`)");
+                    println!("conch web: daemon started (see `conch web status`)");
                     return Ok(());
                 }
             }
@@ -1673,7 +1674,7 @@ fn daemonize() -> Result<(), String> {
     let mut cmd = std::process::Command::new(exe);
     // Same display-name trick as install_login's plist: the daemon's menu bar
     // name comes from argv[0] if it ever gains the GUI via single-instance.
-    cmd.arg0("term.hut");
+    cmd.arg0("Conch");
     cmd.args(&args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -1685,7 +1686,7 @@ fn daemonize() -> Result<(), String> {
         });
     }
     let child = cmd.spawn().map_err(|e| e.to_string())?;
-    println!("th web: daemon started (pid {})", child.id());
+    println!("conch web: daemon started (pid {})", child.id());
     Ok(())
 }
 
@@ -1701,14 +1702,16 @@ fn redirect_logs(path: &str) {
     }
 }
 
-/// What `th` on PATH should be for this copy of the app, or None for a dev
-/// build out of target/, which must never take it over.
+/// What `conch` (or `th`, its pre-27.1 name, kept as a second link forever:
+/// crontabs and muscle memory say `th`) on PATH should be for this copy of
+/// the app, or None for a dev build out of target/, which must never take it
+/// over.
 ///
-/// - macOS: the binary inside the .app, symlinked at /usr/local/bin/th.
+/// - macOS: the binary inside the .app, symlinked at /usr/local/bin/conch.
 /// - a Linux deb, rpm or Arch package (anything carrying a bundle marker):
 ///   /usr/bin/term-hut, symlinked at the same place.
 /// - the Flatpak (and so WSL): its binary is only reachable inside the
-///   sandbox, so `th` is a two-line `flatpak run` script instead, in
+///   sandbox, so `conch` is a two-line `flatpak run` script instead, in
 ///   ~/.local/bin — the host's /usr isn't visible from in here, and home is.
 enum CliPlan {
     Link { path: PathBuf, exe: PathBuf },
@@ -1717,33 +1720,64 @@ enum CliPlan {
     Script { path: PathBuf, body: String },
 }
 
-const CLI_PATH: &str = "/usr/local/bin/th";
+/// The CLI's names on PATH, the current one first: `conch`, and `th`, which
+/// every release before 27.1 installed and which stays a second link to the
+/// same program.
+pub const CLI_NAMES: [&str; 2] = ["conch", "th"];
+const CLI_DIR: &str = "/usr/local/bin";
+const CLI_PATH: &str = "/usr/local/bin/conch";
 /// Where releases before the `th` rename put the link.
 const LEGACY_CLI_PATH: &str = "/usr/local/bin/hut";
-/// First line after the shebang of the Flatpak's script: how a later version
-/// recognizes one it wrote, to repoint rather than call it foreign.
-const SCRIPT_MARK: &str = "# term.hut: th runs the Flatpak";
+/// First line after the shebang of the Flatpak's scripts: how a later version
+/// recognizes one it wrote, to repoint rather than call it foreign. The
+/// second is what releases before 27.1 wrote (`th` only).
+const SCRIPT_MARK: &str = "# Conch: conch runs the Flatpak";
+const LEGACY_SCRIPT_MARK: &str = "# term.hut: th runs the Flatpak";
 
-fn cli_plan() -> Option<CliPlan> {
+/// One [`CliPlan`] per name in [`CLI_NAMES`], in that order.
+fn cli_plans() -> Option<Vec<CliPlan>> {
     let exe = std::env::current_exe().ok()?;
     #[cfg(target_os = "linux")]
     {
         if crate::hostspawn::under_flatpak() {
             let home = std::env::var("HOME").ok()?;
             let app_id = std::env::var("FLATPAK_ID").unwrap_or_else(|_| "com.hutsonlabs.termhut".into());
-            return Some(CliPlan::Script {
-                path: PathBuf::from(home).join(".local/bin/th"),
-                body: format!("#!/bin/sh\n{SCRIPT_MARK}\nexec flatpak run {app_id} \"$@\"\n"),
-            });
+            return Some(flatpak_plans(Path::new(&home), &app_id));
         }
         tauri::utils::platform::bundle_type()?;
-        return Some(CliPlan::Link { path: CLI_PATH.into(), exe });
+        return Some(link_plans(Path::new(CLI_DIR), &exe));
     }
     #[cfg(not(target_os = "linux"))]
     {
-        exe.to_string_lossy()
-            .contains(".app/Contents/MacOS")
-            .then(|| CliPlan::Link { path: CLI_PATH.into(), exe })
+        exe.to_string_lossy().contains(".app/Contents/MacOS").then(|| link_plans(Path::new(CLI_DIR), &exe))
+    }
+}
+
+/// `conch` and `th` in `dir`, both links to `exe`.
+fn link_plans(dir: &Path, exe: &Path) -> Vec<CliPlan> {
+    CLI_NAMES.iter().map(|n| CliPlan::Link { path: dir.join(n), exe: exe.to_path_buf() }).collect()
+}
+
+/// `conch` and `th` in ~/.local/bin, both scripts that run the Flatpak.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn flatpak_plans(home: &Path, app_id: &str) -> Vec<CliPlan> {
+    let body = format!("#!/bin/sh\n{SCRIPT_MARK}\nexec flatpak run {app_id} \"$@\"\n");
+    CLI_NAMES
+        .iter()
+        .map(|n| CliPlan::Script { path: home.join(".local/bin").join(n), body: body.clone() })
+        .collect()
+}
+
+/// The plans' states rolled into the one the settings row shows: the
+/// `conch` link decides, except that a `th` still to (re)write makes an
+/// installed `conch` stale. A `th` that isn't ours (some other tool's) is
+/// left alone and doesn't count against it.
+fn overall_state(plans: &[CliPlan]) -> (&'static str, Option<String>) {
+    let (first, target) = plans[0].state();
+    let rest_pending = plans[1..].iter().find(|p| matches!(p.state().0, "stale" | "missing"));
+    match (first, rest_pending) {
+        ("installed", Some(p)) => ("stale", p.state().1),
+        _ => (first, target),
     }
 }
 
@@ -1765,7 +1799,7 @@ impl CliPlan {
             },
             CliPlan::Script { path, body } => match std::fs::read_to_string(path) {
                 Ok(s) if &s == body => ("installed", None),
-                Ok(s) if s.contains(SCRIPT_MARK) => ("stale", None),
+                Ok(s) if s.contains(SCRIPT_MARK) || s.contains(LEGACY_SCRIPT_MARK) => ("stale", None),
                 Err(_) if std::fs::symlink_metadata(path).is_err() => ("missing", None),
                 _ => ("foreign", None),
             },
@@ -1778,7 +1812,7 @@ impl CliPlan {
         let path = self.path();
         match self.state().0 {
             "installed" => return Ok(()),
-            "foreign" => return Err(format!("{} exists and isn't term.hut's — move it aside first", path.display())),
+            "foreign" => return Err(format!("{} exists and isn't Conch's — move it aside first", path.display())),
             _ => {}
         }
         match self {
@@ -1803,19 +1837,21 @@ impl CliPlan {
     }
 }
 
-/// Best-effort, every boot: keep `th` on PATH pointing at the installed app
-/// (see cli_plan), so installing (or updating) the app is what installs the
-/// CLI — nobody should have to know `th install-cli` exists. A dev build out
-/// of target/ never touches it. Never clobbers a file it didn't create, and
-/// stays silent on permission failure (/usr/local/bin is root-owned on a
-/// fresh Mac and on most Linux installs): the settings button is the loud
-/// path that asks for an admin password.
+/// Best-effort, every boot: keep `conch` and `th` on PATH pointing at the
+/// installed app (see cli_plans), so installing (or updating) the app is what
+/// installs the CLI — nobody should have to know `conch install-cli` exists.
+/// A dev build out of target/ never touches them. Never clobbers a file it
+/// didn't create, and stays silent on permission failure (/usr/local/bin is
+/// root-owned on a fresh Mac and on most Linux installs): the settings button
+/// is the loud path that asks for an admin password.
 pub fn ensure_cli_symlink() {
-    let Some(plan) = cli_plan() else { return };
-    if let CliPlan::Link { exe, .. } = &plan {
+    let Some(plans) = cli_plans() else { return };
+    if let CliPlan::Link { exe, .. } = &plans[0] {
         retire_legacy_cli_symlink(exe);
     }
-    let _ = plan.write_quietly();
+    for plan in &plans {
+        let _ = plan.write_quietly();
+    }
 }
 
 /// The CLI used to install itself as `hut`. Leaving that link behind would
@@ -1833,24 +1869,28 @@ fn retire_legacy_cli_symlink(exe: &Path) {
     }
 }
 
-/// The settings modal's view of `th`. `state` describes what sits at `path`;
-/// `can_install` is false for dev builds, which must never take it over
-/// (same rule as ensure_cli_symlink).
+/// The settings modal's view of `conch` (and `th` beside it). `state`
+/// describes both (overall_state), `path` is where `conch` goes, `also` where
+/// `th` does; `can_install` is false for dev builds, which must never take
+/// them over (same rule as ensure_cli_symlink).
 #[derive(serde::Serialize)]
 pub struct CliStatus {
     state: &'static str, // installed | stale | missing | foreign
     path: String,
+    also: Vec<String>,
     target: Option<String>, // where a stale link currently points
     can_install: bool,
 }
 
 #[tauri::command]
 pub fn cli_status() -> CliStatus {
-    let Some(plan) = cli_plan() else {
-        return CliStatus { state: "missing", path: CLI_PATH.into(), target: None, can_install: false };
+    let Some(plans) = cli_plans() else {
+        let also = vec![format!("{CLI_DIR}/th")];
+        return CliStatus { state: "missing", path: CLI_PATH.into(), also, target: None, can_install: false };
     };
-    let (state, target) = plan.state();
-    CliStatus { state, path: plan.path().display().to_string(), target, can_install: true }
+    let (state, target) = overall_state(&plans);
+    let also = plans[1..].iter().map(|p| p.path().display().to_string()).collect();
+    CliStatus { state, path: plans[0].path().display().to_string(), also, target, can_install: true }
 }
 
 /// Install from the settings modal. Tries the quiet write first and, where
@@ -1858,19 +1898,30 @@ pub fn cli_status() -> CliStatus {
 /// (macOS's, or polkit's on Linux) that creates the dir and link in one step.
 #[tauri::command]
 pub fn cli_install() -> Result<(), String> {
-    let plan = cli_plan().ok_or("dev build — only an installed release may own the link")?;
-    let CliPlan::Link { path, exe } = &plan else {
-        return plan.write_quietly(); // the Flatpak's script lives in home
+    let plans = cli_plans().ok_or("dev build — only an installed release may own the link")?;
+    let CliPlan::Link { path, exe } = &plans[0] else {
+        // The Flatpak's scripts live in home. A foreign `th` is someone
+        // else's and stays; only `conch`'s failure is the answer.
+        let first = plans[0].write_quietly();
+        for plan in &plans[1..] {
+            let _ = plan.write_quietly();
+        }
+        return first;
     };
     retire_legacy_cli_symlink(exe);
-    match plan.write_quietly() {
-        Ok(()) => return Ok(()),
-        Err(e) if plan.state().0 == "foreign" => return Err(e),
-        Err(_) => {}
+    let quiet: Vec<Result<(), String>> = plans.iter().map(CliPlan::write_quietly).collect();
+    match &quiet[0] {
+        Err(e) if plans[0].state().0 == "foreign" => return Err(e.clone()),
+        _ if overall_state(&plans).0 == "installed" => return Ok(()),
+        _ => {}
     }
-    // Shell-quote the exe path for the privileged sh.
+    // One admin prompt for every link still to write (never over a foreign
+    // `th`). Shell-quote the exe path for the privileged sh.
     let quoted = format!("'{}'", exe.display().to_string().replace('\'', r"'\''"));
-    let sh = format!("/bin/mkdir -p /usr/local/bin && /bin/ln -sfn {quoted} {CLI_PATH}");
+    let mut sh = format!("/bin/mkdir -p {CLI_DIR}");
+    for plan in plans.iter().filter(|p| p.state().0 != "foreign") {
+        sh += &format!(" && /bin/ln -sfn {quoted} {}", plan.path().display());
+    }
     escalate(&sh)?;
     match std::fs::read_link(path) {
         Ok(t) if &t == exe => Ok(()),
@@ -1915,26 +1966,43 @@ fn escalate(sh: &str) -> Result<(), String> {
     }
 }
 
+/// `conch install-cli [--path P]`: link P (default /usr/local/bin/conch) to
+/// this binary, then `th` beside it (the pre-27.1 name, never over a file
+/// that isn't a link) and `kit`.
 fn install_cli(path: &str) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    match std::fs::read_link(path) {
-        Ok(existing) if existing == exe => {
-            println!("already installed: {path}");
-            return Ok(());
+    link_cli(Path::new(path), &exe)?;
+    let th = Path::new(path).with_file_name("th");
+    if th != Path::new(path) {
+        if std::fs::symlink_metadata(&th).is_ok_and(|m| !m.file_type().is_symlink()) {
+            println!("left alone: {} isn't Conch's", th.display());
+        } else if let Err(e) = link_cli(&th, &exe) {
+            println!("{e}");
         }
-        Ok(_) => {
-            std::fs::remove_file(path).map_err(|e| format!("cannot replace {path}: {e}"))?;
-        }
-        Err(_) => {}
     }
-    std::os::unix::fs::symlink(&exe, path)
-        .map_err(|e| format!("cannot symlink {path}: {e} (try sudo)"))?;
-    println!("installed: {path} -> {}", exe.display());
     install_kit_link(path);
     Ok(())
 }
 
-/// `kit` beside `th`, pointing at the kit this app bundles (kit.rs). Best
+/// Point the link at `path` to `exe`, replacing a link that points elsewhere.
+fn link_cli(path: &Path, exe: &Path) -> Result<(), String> {
+    let shown = path.display();
+    match std::fs::read_link(path) {
+        Ok(existing) if existing == exe => {
+            println!("already installed: {shown}");
+            return Ok(());
+        }
+        Ok(_) => {
+            std::fs::remove_file(path).map_err(|e| format!("cannot replace {shown}: {e}"))?;
+        }
+        Err(_) => {}
+    }
+    std::os::unix::fs::symlink(exe, path).map_err(|e| format!("cannot symlink {shown}: {e} (try sudo)"))?;
+    println!("installed: {shown} -> {}", exe.display());
+    Ok(())
+}
+
+/// `kit` beside `conch`, pointing at the kit this app bundles (kit.rs). Best
 /// effort, and never over a file that isn't a link to some app's kit: a
 /// user's own `kit` (devkit's ~/.local/bin wrapper, a dev build) wins.
 fn install_kit_link(th: &str) {
@@ -1942,7 +2010,7 @@ fn install_kit_link(th: &str) {
     let dest = Path::new(th).with_file_name(crate::kit::KIT);
     match kit_link_plan(&dest, &kit) {
         KitLink::Done => println!("already installed: {}", dest.display()),
-        KitLink::Foreign => println!("left alone: {} isn't term.hut's", dest.display()),
+        KitLink::Foreign => println!("left alone: {} isn't Conch's", dest.display()),
         KitLink::Write => {
             let _ = std::fs::remove_file(&dest);
             match std::os::unix::fs::symlink(&kit, &dest) {
@@ -2015,6 +2083,70 @@ mod tests {
         std::fs::remove_file(&dest).unwrap();
         std::fs::write(&dest, "#!/bin/sh\n").unwrap();
         assert_eq!(kit_link_plan(&dest, &kit), KitLink::Foreign);
+    }
+
+    /// `conch` and `th` both go on PATH, links to the same binary; an old
+    /// install's `th` (pointing at a moved app) is repointed, and a `th`
+    /// that isn't a link (some other tool's) is left alone without holding
+    /// `conch` back.
+    #[test]
+    fn conch_and_th_are_both_linked_to_the_app() {
+        let t = tempfile::tempdir().unwrap();
+        let exe = t.path().join("Conch.app/Contents/MacOS/term-hut");
+        let plans = link_plans(t.path(), &exe);
+        let paths: Vec<_> = plans.iter().map(|p| p.path().to_path_buf()).collect();
+        assert_eq!(paths, [t.path().join("conch"), t.path().join("th")]);
+        assert_eq!(overall_state(&plans).0, "missing");
+
+        // An upgrade from 26.x: only `th`, pointing at the old bundle.
+        std::os::unix::fs::symlink("/Applications/term.hut.app/Contents/MacOS/term-hut", t.path().join("th")).unwrap();
+        plans[0].write_quietly().unwrap();
+        assert_eq!(overall_state(&plans).0, "stale", "`conch` alone isn't the whole install");
+        plans[1].write_quietly().unwrap();
+        assert_eq!(overall_state(&plans).0, "installed");
+        for p in &paths {
+            assert_eq!(std::fs::read_link(p).unwrap(), exe, "{}", p.display());
+        }
+
+        // Someone else's `th`: left alone, and `conch` is still installed.
+        std::fs::remove_file(t.path().join("th")).unwrap();
+        std::fs::write(t.path().join("th"), "#!/bin/sh\n").unwrap();
+        assert!(plans[1].write_quietly().is_err());
+        assert_eq!(std::fs::read_to_string(t.path().join("th")).unwrap(), "#!/bin/sh\n");
+        assert_eq!(overall_state(&plans).0, "installed");
+    }
+
+    /// The Flatpak's two scripts; one an earlier release wrote (`th`, the old
+    /// mark) is recognized as ours and rewritten.
+    #[test]
+    fn the_flatpak_writes_conch_and_th_scripts_and_repoints_an_old_one() {
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("th"), format!("#!/bin/sh\n{LEGACY_SCRIPT_MARK}\nexec flatpak run x \"$@\"\n")).unwrap();
+        let plans = flatpak_plans(home.path(), "com.hutsonlabs.termhut");
+        assert_eq!(plans[1].state().0, "stale");
+        for p in &plans {
+            p.write_quietly().unwrap();
+        }
+        assert_eq!(overall_state(&plans).0, "installed");
+        for n in CLI_NAMES {
+            let body = std::fs::read_to_string(bin.join(n)).unwrap();
+            assert!(body.contains(SCRIPT_MARK) && body.contains("flatpak run com.hutsonlabs.termhut"), "{n}: {body}");
+        }
+    }
+
+    /// Either name parses the same commands (the binary dispatches on argv[1],
+    /// so argv[0] — a `conch` or a `th` link — never decides).
+    #[test]
+    fn the_cli_parses_under_either_name() {
+        for name in CLI_NAMES {
+            let cli = Cli::try_parse_from([name, "agent", "run", "--cwd", "/w", "--prompt", "p"]).expect(name);
+            assert!(matches!(cli.cmd, Cmd::Agent(_)), "{name}");
+            assert!(Cli::try_parse_from([name, "web", "status"]).is_ok(), "{name}");
+        }
+        let help = Cli::try_parse_from(["th", "--help"]).err().unwrap().to_string();
+        assert!(help.contains("Conch") && help.contains("Usage: conch"), "{help}");
     }
 
     #[test]
@@ -2308,8 +2440,8 @@ mod tests {
         assert_eq!(mode, 0o600, "pre-existing 0644 files must be clamped to 0600");
     }
 
-    // --- no `th peer` ---
-    // Device pairing is gone (owner decision 2026-09-26). `th peer` is not a
+    // --- no `conch peer` ---
+    // Device pairing is gone (owner decision 2026-09-26). `conch peer` is not a
     // subcommand any more: a script still calling it must fail to parse
     // rather than run something that quietly does nothing.
 
@@ -2327,7 +2459,7 @@ mod tests {
     }
 
     // --- no workspace sync listener ---
-    // `th web --sync` opened a WebSocket that nothing dials since pairing's
+    // `conch web --sync` opened a WebSocket that nothing dials since pairing's
     // discovery went (coordinator decision 2026-09-26). Its flags are gone:
     // a script still passing one must fail to parse rather than believe a
     // listener is up. `--workspace` still loads and watches the document.
@@ -2343,7 +2475,7 @@ mod tests {
             assert!(Cli::try_parse_from(argv).is_err(), "{argv:?} parsed");
         }
         let cli = Cli::try_parse_from(["th", "web", "--workspace", "/tmp/w"]).expect("--workspace parses");
-        let Cmd::Web(web) = cli.cmd else { panic!("not `th web`") };
+        let Cmd::Web(web) = cli.cmd else { panic!("not `conch web`") };
         assert_eq!(web.opts.workspace.as_deref(), Some("/tmp/w"));
     }
 
@@ -2379,7 +2511,7 @@ mod tests {
         assert_eq!(control_stop_path("/hut/", "abc"), "/hut/__hut/stop?ctl=abc");
     }
 
-    // --- `th <path>` argument extraction ---
+    // --- `conch <path>` argument extraction ---
     // The filter is what keeps a GUI launch from turning stray argv into
     // errors, so each rejection below is load-bearing.
 
@@ -2399,7 +2531,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// `th open notes.md` and `th notes.md` are the same act, so they have to
+    /// `conch open notes.md` and `conch notes.md` are the same act, so they have to
     /// produce the same queue — the verb is not a path and must not survive
     /// into it.
     #[test]
@@ -2481,16 +2613,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// `th .` is a legitimate way to anchor a folder, so directories stay.
+    /// `conch .` is a legitimate way to anchor a folder, so directories stay.
     #[test]
     fn a_directory_argument_survives() {
         let dir = open_temp("dot");
         let got = launch_paths_from(&[".".to_string()], &dir);
-        assert_eq!(got.len(), 1, "`th .` anchors the folder");
+        assert_eq!(got.len(), 1, "`conch .` anchors the folder");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // --- `th agent run` ---
+    // --- `conch agent run` ---
     // The cron line in the README is an argv contract: a flag that stops
     // parsing is a nightly job that silently mails a usage error instead of
     // running.

@@ -49,9 +49,10 @@ machine").
   (`stub-lsp.py`), a deterministic language server that answers hover and
   definition, publishes a diagnostic per `TODO`, and with
   `HUT_STUB_LSP_LOG=<file>` logs every message it receives (hut-core's lsp
-  suite runs it locally to count handshakes), and `th` (`stub-th.sh`), which prints
-  exactly what the real `th agent run` prints, without spawning anything, and
-  logs each call to `~/.term-hut/stub-th.log`. `python3` is installed for the
+  suite runs it locally to count handshakes), and `conch` (`stub-conch.sh`), which
+  prints exactly what the real `conch agent run` prints, without spawning anything,
+  and logs each call to `~/.term-hut/stub-conch.log`; `th` (`stub-th.sh`) is the
+  same under the CLI's pre-27.1 name, logging to `~/.term-hut/stub-th.log`. `python3` is installed for the
   stub server.
 - `up` prints `KEY=VALUE` lines. `env` prints the same lines again later.
 

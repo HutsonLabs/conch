@@ -10,7 +10,7 @@
 // never nags twice.
 //
 // Where it is needed: an unattended agent — the new-agent dialog (⌘⇧N) and
-// `th agent run` behind it — runs headless, where an untrusted folder's
+// `conch agent run` behind it — runs headless, where an untrusted folder's
 // hooks and settings silently don't apply. An interactive `claude` in a
 // terminal tab asks for trust itself, in its own TUI, and ghost text runs in
 // a temp dir; so opening a project asks nothing (it once did, on every

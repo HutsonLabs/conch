@@ -52,7 +52,7 @@ export function openServerSheet({ server = null, check = false } = {}) {
 export async function shareKey(pubkey) {
   if (navigator.share) {
     try {
-      await navigator.share({ title: "term.hut key", text: pubkey });
+      await navigator.share({ title: "Conch key", text: pubkey });
       return;
     } catch (e) {
       if (e?.name === "AbortError") return;

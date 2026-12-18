@@ -76,7 +76,7 @@ keys) are unchanged.
 
 kit takes one lander per workspace: `kit merge` holds an exclusive `fcntl.flock` on
 `<per-worktree git dir>/devkit/land.lock` from its first jj command to the end of clean-up. A second
-`kit merge` of the same workspace (SubagentStop and term.hut at once) prints `kit merge: another kit
+`kit merge` of the same workspace (SubagentStop and Conch at once) prints `kit merge: another kit
 merge is landing <name>; waiting` on stderr and waits up to 60 s. When it gets the lock it re-checks:
 the work already landed (or the workspace was removed with it) gives `kit merge: nothing to merge
 from <name>` and exit 0. Still locked after 60 s: exit 0 with the same line if nothing is pending
@@ -85,7 +85,7 @@ any more, else exit 1. Two landers never squash the same changes into divergent 
 ## Land target (a workspace that lands on another bookmark)
 
 A jj workspace can land on a local bookmark other than the integration branch (a feature branch
-picked in term.hut, which shares this layout). The contract, which term.hut relies on:
+picked in Conch, which shares this layout). The contract, which Conch relies on:
 
 - **File.** `$(git -C <workspace> rev-parse --path-format=absolute --git-dir)/devkit/land-target`:
   the workspace's own git dir (`.git/worktrees/<name>/` of the main checkout), so it goes when the

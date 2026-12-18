@@ -58,7 +58,7 @@ export async function openAbout() {
   notchCredit.append("The notch is inspired by ", vibe, " by Farouq Aldori · Apache-2.0");
   panel.append(
     icon,
-    el("h2", "about-name", "term.hut"),
+    el("h2", "about-name", "Conch"),
     ver,
     el("p", "about-blurb", "A terminal, editor and agent workspace for local and remote projects."),
     link,
@@ -70,7 +70,7 @@ export async function openAbout() {
   let v = null;
   const copyBtn = mkBtn("Copy Version", "modal-btn", async () => {
     if (!v) return;
-    await copyText(`term.hut ${v}`);
+    await copyText(`Conch ${v}`);
     copyBtn.textContent = "Copied";
   });
   copyBtn.disabled = true;
@@ -101,7 +101,7 @@ export async function openAbout() {
   overlay.addEventListener("mousedown", (e) => { if (e.target === overlay) close(); });
   document.addEventListener("keydown", onKey, true);
   document.body.appendChild(overlay);
-  release = asDialog(overlay, panel, { label: "About term.hut" });
+  release = asDialog(overlay, panel, { label: "About Conch" });
   ok.focus();
 
   v = await version();

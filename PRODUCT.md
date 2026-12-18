@@ -16,10 +16,10 @@ One HTML/CSS/JS UI (`ui/`) and one Rust crate (`src-tauri/`), shipped as:
   mobile build and the same `ui/` in a WKWebView, reaching servers over SSH
   only (iOS can't spawn a local shell). iPhone gets its own navigation
   (`html.mobile`); iPad keeps the Mac layout (`html.ipad`).
-- **hut-server**: the headless daemon term.hut installs on each remote host
+- **hut-server**: the headless daemon Conch installs on each remote host
   (Linux musl, Apple Silicon macOS); it holds files, git, LSP and shell
   holders for every device. No UI of its own.
-- **Browser** (`th web`, and the container image): the same `ui/` served
+- **Browser** (`conch web`, and the container image): the same `ui/` served
   over HTTP from a desktop or a Linux box.
 
 The implementation surface is HTML/CSS/JS everywhere — not AppKit, UIKit,
@@ -35,7 +35,7 @@ default, though nothing in the app assumes it. They are working inside a
 repository — often several at once, some of them on remote hosts over SSH —
 moving between shell commands, reading and editing files, and delegating work to
 an agent. They are expected to be expert with terminals and with their agent's
-own CLI; they are not expected to have seen term.hut's anchored-workspace model
+own CLI; they are not expected to have seen Conch's anchored-workspace model
 before.
 
 Intended for general public distribution to that audience, not as a personal
@@ -52,7 +52,7 @@ TUI, in an ordinary terminal tab.
 
 It exists because running an agent in a plain terminal loses the context the
 agent needs and the context the human needs — which directory, which branch,
-which session, which files. term.hut makes that binding explicit and durable.
+which session, which files. Conch makes that binding explicit and durable.
 
 Success is that a developer can leave, close the app, come back (or arrive from
 another device over SSH) and find their work — agent session included — still
@@ -65,7 +65,7 @@ Warp) or the bare Claude Code CLI can truthfully make as a set:
 
 1. **Detached agents that outlive the app.** Agent sessions are not child
    processes. They run `nohup`'d behind a FIFO in `~/.term-hut/agents/<id>/` on
-   whichever host owns them, appending to `out.ndjson`. Closing term.hut leaves
+   whichever host owns them, appending to `out.ndjson`. Closing Conch leaves
    them running; reopening — or another device over SSH — finds them again. An
    agent is a long-running process in a directory doing work on a repo, whatever
    runtime it happens to be; the app is a viewer, not the owner.
@@ -77,7 +77,7 @@ Warp) or the bare Claude Code CLI can truthfully make as a set:
    running in its own real TUI rather than a reimplementation of one.
 
 Auth is inherited, never re-implemented: the spawned CLI reads its own keychain
-and `~/.claude` credentials, so term.hut contains zero Anthropic auth code.
+and `~/.claude` credentials, so Conch contains zero Anthropic auth code.
 
 ## Operating Context
 
@@ -96,7 +96,7 @@ and `~/.claude` credentials, so term.hut contains zero Anthropic auth code.
   reattaches the live TUI across a restart, and scrollback replays where a
   host can't run one — on a remote anchor as well as a local one, with the
   holder on whichever host owns the shell. Nothing to install. (Shells left
-  in term.hut's old tmux server at upgrade run on as legacy until they end.)
+  in Conch's old tmux server at upgrade run on as legacy until they end.)
 - Multiple concurrent workspaces, some local and some remote over SSH; every
   file/process backend command takes an optional connection, and local behavior
   is unchanged when it is absent.
@@ -149,7 +149,7 @@ Durable constraints — future design work must not violate these:
   with the page's own controls, following GTK's titlebar settings
   (`desktopChrome.js`: button layout, titlebar clicks), with the same
   shortcut map as the Mac. On iPhone: iOS navigation (tab bar,
-  back stack, sheets, 44pt targets), term.hut's own styling rather than
+  back stack, sheets, 44pt targets), Conch's own styling rather than
   imitation system glass. On iPad: the Mac layout, adapted to iPadOS
   windows. The browser build follows whichever of these the device is.
 - **Keyboard-first.** It is a terminal before it is anything else; every action
@@ -165,7 +165,7 @@ PolyForm Noncommercial; commercial use needs a separate license).
 
 ## Brand Commitments
 
-- Name: **term.hut**, lowercase, with the dot. Bundle identifier
+- Name: **Conch** (term.hut until 27.1; the CLI is `conch`, with `th` kept). Bundle identifier
   `com.hutsonlabs.termhut`. Owned by HutsonLabs.
 - The Default theme as the visual identity (see Constraints).
 - Existing app icon at `src-tauri/icons/`.
@@ -199,7 +199,7 @@ PolyForm Noncommercial; commercial use needs a separate license).
 
 1. **The app is a viewer, not the owner.** Sessions, shells, and agents belong
    to the host and outlive the window. Design must never imply that closing
-   term.hut ends work.
+   Conch ends work.
 2. **Context is bound, not remembered.** Directory, agent session, branch, and
    editor move as one unit. Anything that lets them drift apart is a bug.
 3. **Remote is not a lesser mode.** An SSH workspace behaves exactly like a

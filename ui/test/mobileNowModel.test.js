@@ -244,7 +244,7 @@ test("no servers: first run (states A), the app's model in one sentence and one 
   // A picture: VoiceOver reads it as one sentence (states A, note 2).
   expect(FIRST_RUN.label).toBe("For example: the server studio has the project term.hut on branch main, with a claude session and a zsh terminal");
   expect(FIRST_RUN.cta).toBe("Add server");
-  expect(FIRST_RUN.help).toBe("How term.hut connects");
+  expect(FIRST_RUN.help).toBe("How Conch connects");
   // Signing in is the first step; the rest is hut-server's. The word SSH
   // stays with the connect stage (remoteNaming.test.js).
   expect(HOW_IT_CONNECTS.join(" ")).toMatch(/signs in .* hut-server/);
@@ -352,7 +352,7 @@ test("states E: the phone offline — one message for one cause, every server un
   expect(m.kind).toBe("offline");
   expect(m.offline).toEqual({
     title: "You're offline",
-    text: "term.hut reaches your servers over the network. Now fills in again by itself when you're back.",
+    text: "Conch reaches your servers over the network. Now fills in again by itself when you're back.",
     action: "Try again",
   });
   // Empty rings: unknown, not down; no word on the chips, and no error sections.

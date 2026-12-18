@@ -238,7 +238,7 @@ pub fn example(name: &str) -> Option<&'static str> {
         }
         // ---- agents
         "new_agent_launch" => {
-            r#"{"command": "th agent run --name fix-tests \"Fix the failing tests\"", "prompt": "Fix the failing tests", "promptPath": "~/.term-hut/prompts/fix-tests.md", "writeOnly": false}"#
+            r#"{"command": "conch agent run --name fix-tests \"Fix the failing tests\"", "prompt": "Fix the failing tests", "promptPath": "~/.term-hut/prompts/fix-tests.md", "writeOnly": false}"#
         }
         "agents_list" | "notch_hook_remove" => "{}",
         "agent_context" => r#"{"cwd": "~/src/app"}"#,
@@ -268,7 +268,7 @@ pub fn example(name: &str) -> Option<&'static str> {
         "term.snapshot" => r#"{"pane": "hut_sh_k3v9", "max_tail": 0}"#,
         "term.kill" => r#"{"pane": "hut_sh_k3v9"}"#,
         "term.spawn" => {
-            r#"{"pane": "hut_sh_k3v9", "cwd": "~/src/app", "env": {"TERM_PROGRAM": "term.hut"}, "argv": ["/bin/zsh", "-l"], "cols": 80, "rows": 24}"#
+            r#"{"pane": "hut_sh_k3v9", "cwd": "~/src/app", "env": {"TERM_PROGRAM": "Conch"}, "argv": ["/bin/zsh", "-l"], "cols": 80, "rows": 24}"#
         }
         "term.write" => r#"{"pane": "hut_sh_k3v9", "bytes": "bHMK"}"#,
         "term.resize" | "term.resized" => r#"{"pane": "hut_sh_k3v9", "cols": 120, "rows": 40}"#,

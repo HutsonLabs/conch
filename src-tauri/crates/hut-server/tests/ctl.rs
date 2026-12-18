@@ -371,6 +371,41 @@ fn ctl_the_daemon_links_th_and_th_works_through_the_link() {
     assert!(ok, "th read through the link: {last}");
 }
 
+/// Since 27.1 the pane CLI is `conch` as well: the daemon links it beside
+/// `th`, and the verbs answer under either name — as a link's argv[0], and
+/// as `hut-server conch …` / `hut-server th …`.
+#[test]
+fn ctl_the_daemon_links_conch_beside_th_and_both_work() {
+    let home = Home::new();
+    let h = Holders::of(&home);
+    h.spawn(&home, CALLER, "echo hello-conch; exec sleep 30");
+    let _c = Client::connect_as(&home, "ws", "aa", 1);
+    assert!(links_to(&home, std::path::Path::new(BIN)));
+    let conch = home.path().join(ctl::CONCH_LINK);
+    assert!(
+        wait_until(WAIT, || std::fs::read_link(&conch).ok().as_deref() == Some(std::path::Path::new(BIN))),
+        "no {}",
+        conch.display()
+    );
+    let mut via_link = home.command_of(&conch);
+    via_link.arg("read").env("HUT_PANE", CALLER);
+    let mut via_server = home.command();
+    via_server.args(["conch", "read"]).env("HUT_PANE", CALLER);
+    for (what, mut cmd) in [("conch link", via_link), ("hut-server conch", via_server), ("th link", linked_th(&home, Some(CALLER), &["read"]))] {
+        let mut last = String::new();
+        let ok = wait_until(WAIT, || {
+            let o = cmd.output().expect("run the pane CLI");
+            last = format!("{}{}", stdout(&o), stderr(&o));
+            last.contains("hello-conch")
+        });
+        assert!(ok, "{what} read: {last}");
+    }
+    let mut help = home.command_of(&conch);
+    help.arg("--help");
+    let o = run(help);
+    assert!(stdout(&o).contains("Usage: conch"), "{}", stdout(&o));
+}
+
 #[test]
 fn ctl_the_th_link_follows_the_daemon_binary() {
     let home = Home::new();

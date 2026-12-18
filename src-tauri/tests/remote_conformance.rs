@@ -1390,7 +1390,7 @@ mod cases {
     /// The new-agent dialog's printed line, as ui/src/newAgent.js assembles it.
     fn agent_command(cwd: &str, prompt_path: &str) -> String {
         format!(
-            "th agent run --cwd {cwd} --label \"conformance run\" --permission-mode default \
+            "conch agent run --cwd {cwd} --label \"conformance run\" --permission-mode default \
              --effort low --prompt-file {prompt_path}"
         )
     }
@@ -1417,7 +1417,7 @@ mod cases {
         let pp = prompt_path(c, "refused");
         let good = agent_command("~", &pp);
         for (command, path, prompt, why) in [
-            ("th web stop".to_string(), pp.clone(), PROMPT, "not a `th agent run` command".to_string()),
+            ("th web stop".to_string(), pp.clone(), PROMPT, "not a `conch agent run` command".to_string()),
             (
                 format!("{good}; rm -rf ~"),
                 pp.clone(),

@@ -45,24 +45,24 @@ fn tools_json() -> Value {
     json!([
         {
             "name": "getCurrentSelection",
-            "description": "Get the text currently selected in the term.hut terminal",
+            "description": "Get the text currently selected in the Conch terminal",
             "inputSchema": {"type": "object", "properties": {}}
         },
         {
             "name": "getTerminalContents",
-            "description": "Get the visible contents (recent scrollback) of the term.hut terminal",
+            "description": "Get the visible contents (recent scrollback) of the Conch terminal",
             "inputSchema": {"type": "object", "properties": {
                 "lines": {"type": "number", "description": "How many trailing lines to return (default 200)"}
             }}
         },
         {
             "name": "getWorkspaceFolders",
-            "description": "Get the current working directory of the term.hut shell",
+            "description": "Get the current working directory of the Conch shell",
             "inputSchema": {"type": "object", "properties": {}}
         },
         {
             "name": "openFile",
-            "description": "Reveal a file in the term.hut file tree",
+            "description": "Reveal a file in the Conch file tree",
             "inputSchema": {"type": "object", "properties": {
                 "filePath": {"type": "string"}
             }, "required": ["filePath"]}
@@ -95,7 +95,7 @@ async fn call_frontend(app: &AppHandle, name: &str, args: Value) -> Value {
         Ok(Ok(v)) => v,
         _ => {
             app.state::<IdePending>().0.lock_unpoisoned().remove(&req_id);
-            json!({"error": "term.hut UI did not respond"})
+            json!({"error": "Conch UI did not respond"})
         }
     }
 }
@@ -107,7 +107,7 @@ async fn handle_rpc(app: &AppHandle, msg: Value) -> Option<Value> {
         "initialize" => json!({
             "protocolVersion": "2024-11-05",
             "capabilities": {"tools": {"listChanged": true}},
-            "serverInfo": {"name": "term.hut", "version": "0.1.0"}
+            "serverInfo": {"name": "Conch", "version": "0.1.0"}
         }),
         "tools/list" => json!({"tools": tools_json()}),
         "tools/call" => {
@@ -144,13 +144,13 @@ pub fn start(app: AppHandle) -> std::io::Result<IdeServer> {
     let dir = std::path::PathBuf::from(&home).join(".claude/ide");
     std::fs::create_dir_all(&dir)?;
 
-    // Remove stale term.hut locks from processes that died without cleanup
-    // (e.g. dev-watcher restarts).
+    // Remove stale locks of ours from processes that died without cleanup
+    // (e.g. dev-watcher restarts). Builds before 27.1 wrote ideName "term.hut".
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for e in entries.flatten() {
             let Ok(text) = std::fs::read_to_string(e.path()) else { continue };
             let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
-            if v.get("ideName").and_then(|n| n.as_str()) != Some("term.hut") {
+            if !matches!(v.get("ideName").and_then(|n| n.as_str()), Some("Conch" | "term.hut")) {
                 continue;
             }
             let alive = v
@@ -166,7 +166,7 @@ pub fn start(app: AppHandle) -> std::io::Result<IdeServer> {
     let lock = json!({
         "pid": std::process::id(),
         "workspaceFolders": [home],
-        "ideName": "term.hut",
+        "ideName": "Conch",
         "transport": "ws",
         "authToken": token,
         "runningInWindows": false

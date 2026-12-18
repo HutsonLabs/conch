@@ -97,7 +97,7 @@ fn a_deny_carries_a_message() {
     broker.decide(ask["id"].as_str().unwrap(), false);
     let out: Value = serde_json::from_str(&run.join().unwrap().unwrap()).unwrap();
     assert_eq!(out["hookSpecificOutput"]["decision"]["behavior"], "deny");
-    assert!(out["hookSpecificOutput"]["decision"]["message"].as_str().unwrap().contains("term.hut"));
+    assert!(out["hookSpecificOutput"]["decision"]["message"].as_str().unwrap().contains("Conch"));
 }
 
 #[test]

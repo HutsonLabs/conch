@@ -7,7 +7,7 @@
 //               shell, read off the pane listing, its screen and Claude
 //               Code's own files (agentSessions.js sessionCards), plus the
 //               Claude sessions no pane here shows (backgroundCards)
-//   detached    a `th agent run` agent (⌘⇧N, the Sessions view's +, cron):
+//   detached    a `conch agent run` agent (⌘⇧N, the Sessions view's +, cron):
 //               nohup'd behind a FIFO in ~/.term-hut/agents/<id>/, listed by
 //               agents_list
 //

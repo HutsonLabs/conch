@@ -55,12 +55,13 @@
 // Wire: one JSON line each way, `{"cmd", "args"}` and then `{"ok": value}`
 // or `{"error", "exit"}`, `exit` being the status `th` exits with.
 //
-// The CLI (`main_from`) is `hut-server th …`, and `th …` itself when the
-// binary is run under that name: every daemon keeps `~/.term-hut/bin/th`
-// pointing at itself (`link_th`), and holders put that dir first on their
-// shells' PATH (hold.rs), so an agent in a pane on the host just runs
-// `th`. Its help lists these verbs and `th api`, and nothing else. The
-// app's own `th` forwards them here, so on the Mac they work the same
+// The CLI (`main_from`) is `hut-server conch …` (or `hut-server th …`), and
+// `conch …` itself when the binary is run under that name, or `th …`, its
+// name before 27.1: every daemon keeps `~/.term-hut/bin/conch` and
+// `~/.term-hut/bin/th` pointing at itself (`link_th`), and holders put that
+// dir first on their shells' PATH (hold.rs), so an agent in a pane on the
+// host just runs `conch` (or `th`). Its help lists these verbs and
+// `conch api`, and nothing else. The app's own `conch` forwards them here, so on the Mac they work the same
 // against its holders. Exit statuses: 0 done (wait: matched), 1 wait timed out, 2 usage
 // (no pane, a bad regex), 3 failed (refused, the layout said no, a holder
 // that wouldn't start), 80 the pane has no holder, 81 its holder went away
@@ -91,9 +92,14 @@ pub const SEND: &str = "pane.send";
 pub const READ: &str = "term.read";
 pub const WAIT: &str = "term.wait";
 
-/// The link, under $HOME, every daemon points at its own binary, so `th` is
-/// at a fixed place on the host; hold puts its dir on each shell's PATH.
+/// The links, under $HOME, every daemon points at its own binary, so the pane
+/// CLI is at a fixed place on the host under both its names — `conch`, and
+/// `th` from before 27.1 (scripts and agents' habits say `th`, forever);
+/// hold puts their dir on each shell's PATH.
+pub const CONCH_LINK: &str = ".term-hut/bin/conch";
 pub const TH_LINK: &str = ".term-hut/bin/th";
+/// The names the pane CLI answers to as argv[0].
+pub const CLI_NAMES: [&str; 2] = ["conch", "th"];
 
 pub const EXIT_TIMED_OUT: i32 = 1;
 pub const EXIT_USAGE: i32 = 2;
@@ -590,7 +596,7 @@ pub fn serve_daemon(layout: impl Fn(&Value) -> Result<Value, String> + Send + Sy
     }
 }
 
-/// Point [`TH_LINK`] at this daemon's own binary, as the notch points
+/// Point [`CONCH_LINK`] and [`TH_LINK`] at this daemon's own binary, as the notch points
 /// `hut-hook` (hut_core::notch::swap_link: an atomic replace, nothing done
 /// when it already points here). Every daemon start does it, so the newest
 /// daemon to start owns the link, and one left at a binary a later install
@@ -598,8 +604,10 @@ pub fn serve_daemon(layout: impl Fn(&Value) -> Result<Value, String> + Send + Sy
 /// is re-pointed by the next start.
 fn link_th() {
     let (Some(home), Ok(exe)) = (std::env::home_dir(), std::env::current_exe()) else { return };
-    if let Err(e) = hut_core::notch::swap_link(&home.join(TH_LINK), &exe) {
-        log(Level::Warn, format_args!("th link: {e}"));
+    for link in [CONCH_LINK, TH_LINK] {
+        if let Err(e) = hut_core::notch::swap_link(&home.join(link), &exe) {
+            log(Level::Warn, format_args!("{link}: {e}"));
+        }
     }
 }
 
@@ -619,7 +627,7 @@ fn reap_stale(dir: &Path) {
 // --- th -------------------------------------------------------------------------------
 
 #[derive(Parser)]
-#[command(name = "th", bin_name = "th", about = "Drive term.hut panes from a shell in one")]
+#[command(name = "conch", bin_name = "conch", about = "Drive Conch panes from a shell in one")]
 struct ThCli {
     #[command(subcommand)]
     verb: Verb,
@@ -746,7 +754,7 @@ fn api(holders: &HoldersDir, verb: ApiVerb) -> Result<Option<String>, CtlError> 
         }
         ApiVerb::Describe { method, json } => {
             let m = methods.iter().find(|m| m.name == method).ok_or_else(|| {
-                CtlError::new(EXIT_USAGE, format!("no method {method:?} (`th api list` lists them)"))
+                CtlError::new(EXIT_USAGE, format!("no method {method:?} (`conch api list` lists them)"))
             })?;
             Ok(Some(if json {
                 serde_json::to_string_pretty(m).unwrap_or_default()
@@ -776,7 +784,7 @@ pub fn th_status(args: impl IntoIterator<Item = OsString>) -> i32 {
     let holders = cli.holders_dir.map(HoldersDir::at).unwrap_or_else(holders::holders_dir);
     let caller = |p: Option<String>| {
         p.or_else(|| std::env::var("HUT_PANE").ok()).filter(|p| !p.is_empty()).ok_or_else(|| {
-            CtlError::new(EXIT_USAGE, "no pane: run this in a term.hut pane (it sets HUT_PANE) or pass --pane")
+            CtlError::new(EXIT_USAGE, "no pane: run this in a Conch pane (it sets HUT_PANE) or pass --pane")
         })
     };
     let call = |cmd: &str, args: Value| -> Result<Value, CtlError> {
@@ -837,7 +845,7 @@ pub fn th_status(args: impl IntoIterator<Item = OsString>) -> i32 {
             0
         }
         Err(e) => {
-            eprintln!("th: {}", e.msg);
+            eprintln!("conch: {}", e.msg);
             e.exit.clamp(1, 255)
         }
     }

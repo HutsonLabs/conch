@@ -368,7 +368,7 @@ impl Ptys {
         let mut cmd = CommandBuilder::new(&shell);
         cmd.args(&launch.args);
         cmd.env("TERM", "xterm-256color");
-        cmd.env("TERM_PROGRAM", "term.hut");
+        cmd.env("TERM_PROGRAM", "Conch");
         for (k, v) in req.env.iter().chain(&launch.env) {
             cmd.env(k, v);
         }

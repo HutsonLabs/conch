@@ -1354,7 +1354,7 @@ impl Session {
             let next = lock(&self.logs).try_recv();
             match next {
                 Ok(line) => self.keep_log(line),
-                Err(TryRecvError::Lagged(n)) => self.keep_log(format!("[term.hut: {n} server log lines were dropped here]")),
+                Err(TryRecvError::Lagged(n)) => self.keep_log(format!("[Conch: {n} server log lines were dropped here]")),
                 Err(TryRecvError::Empty | TryRecvError::Closed) => return,
             }
         }
@@ -3716,7 +3716,7 @@ mod tests {
     fn agent_launch(slug: &str, label: &str, write_only: bool) -> Value {
         json!({
             "command": format!(
-                "th agent run --cwd ~ --label \"{label}\" --permission-mode default --prompt-file ~/.term-hut/prompts/{slug}.md"
+                "conch agent run --cwd ~ --label \"{label}\" --permission-mode default --prompt-file ~/.term-hut/prompts/{slug}.md"
             ),
             "prompt": "fix the build\n",
             "promptPath": format!("~/.term-hut/prompts/{slug}.md"),
@@ -3768,6 +3768,16 @@ mod tests {
         agent_dir(&home, "a-launched", "nightly", written);
         let done = verified(&home, "new_agent_launch", agent_launch("staged", "nightly", false)).await.expect("done");
         assert_eq!(done["agentId"], "a-launched", "{done}");
+    }
+
+    /// The label a launch is verified by reads the same off a `conch agent
+    /// run` line and a pre-27.1 `th agent run` one.
+    #[test]
+    fn a_launch_label_reads_the_same_under_either_cli_name() {
+        let line = agent_launch("s", "a \\\"b\\\" c", false)["command"].as_str().unwrap().to_string();
+        assert!(line.starts_with("conch agent run "), "{line}");
+        assert_eq!(launch_label(&line), "a \"b\" c");
+        assert_eq!(launch_label(&line.replacen("conch ", "th ", 1)), "a \"b\" c");
     }
 
     /// T5.4 through the session: a launch whose daemon dies before running

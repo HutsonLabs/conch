@@ -614,9 +614,10 @@ impl ReleaseFixture {
         }
         stub_runner_guard(&root);
         fs::create_dir_all(root.join("src-tauri")).unwrap();
+        let product = product_name("src-tauri/tauri.conf.json");
         fs::write(
             root.join("src-tauri/tauri.conf.json"),
-            format!("{{\n  \"productName\": \"term.hut\",\n  \"version\": \"{v}\",\n  \"identifier\": \"x\"\n}}\n"),
+            format!("{{\n  \"productName\": \"{product}\",\n  \"version\": \"{v}\",\n  \"identifier\": \"x\"\n}}\n"),
         )
         .unwrap();
         fs::write(root.join("src-tauri/Cargo.toml"), format!("[package]\nname = \"term-hut\"\nversion = \"{v}\"\n"))
@@ -750,6 +751,80 @@ impl ReleaseFixture {
 /// The first logged call starting with `prefix`.
 fn call_index(calls: &[String], prefix: &str) -> Option<usize> {
     calls.iter().position(|c| c.starts_with(prefix))
+}
+
+/// The `productName` of a tauri config in this checkout (`rel` from the root).
+fn product_name(rel: &str) -> String {
+    let conf: serde_json::Value = serde_json::from_str(&read_doc(rel)).unwrap();
+    conf["productName"].as_str().unwrap_or_else(|| panic!("{rel} has no productName")).to_string()
+}
+
+/// The release asset names never follow the product name: installed apps'
+/// updaters, scripts/termhut-install.sh, the cask and the AUR package fetch
+/// `term.hut_<v>.dmg`, `term.hut_<v>.app.tar.gz` (+ .sig) and the
+/// `term.hut_<v>_<arch>.deb` / `term.hut-<v>-1.<arch>.rpm` packages. Since
+/// 27.1 the Mac bundles tauri builds are named for "Conch", so the stage step
+/// takes them from there and stages them under the old names (renaming the
+/// assets is 27.2's).
+const ASSET_PREFIX: &str = "term.hut";
+
+#[test]
+fn stage_keeps_the_release_asset_names_whatever_the_bundles_are_called() {
+    let f = ReleaseFixture::new("release-stage", true);
+    let v = current_version();
+    let product = product_name("src-tauri/tauri.conf.json");
+    assert_eq!(product, "Conch", "the Mac app's visible name");
+    let bundle = f.s.path("target/release/bundle");
+    fs::create_dir_all(bundle.join("dmg")).unwrap();
+    fs::create_dir_all(bundle.join("macos")).unwrap();
+    fs::write(bundle.join(format!("dmg/{product}_{v}_aarch64.dmg")), "dmg").unwrap();
+    fs::write(bundle.join(format!("macos/{product}.app.tar.gz")), "tarball").unwrap();
+    fs::write(bundle.join(format!("macos/{product}.app.tar.gz.sig")), "sig").unwrap();
+
+    let out = Command::new("bash")
+        .arg(f.root().join("scripts/release.sh"))
+        .args(["--step", "stage"])
+        .current_dir(f.root())
+        .env("PATH", format!("{}:/usr/bin:/bin", f.s.path("stub-bin").display()))
+        .env("HOME", f.s.path("home"))
+        .env("CARGO_TARGET_DIR", f.s.path("target"))
+        .env_remove("SSH_CONNECTION")
+        .env_remove("CI")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", describe(&out));
+    let releases = f.root().join("releases");
+    let mut staged: Vec<String> =
+        fs::read_dir(&releases).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    staged.sort();
+    let want = [
+        format!("{ASSET_PREFIX}_{v}.app.tar.gz"),
+        format!("{ASSET_PREFIX}_{v}.app.tar.gz.sig"),
+        format!("{ASSET_PREFIX}_{v}.dmg"),
+    ];
+    assert_eq!(staged, want, "{}", describe(&out));
+    assert_eq!(fs::read_to_string(releases.join(&want[2])).unwrap(), "dmg");
+    assert_eq!(fs::read_to_string(releases.join(&want[0])).unwrap(), "tarball");
+}
+
+/// tauri names the deb and rpm (files, Debian `Package:`, rpm `Name:`,
+/// /usr/lib/<product>) after productName, so the Linux build keeps
+/// "term.hut" (src-tauri/tauri.linux.conf.json): the packages, and the
+/// in-place updater that installs a deb over the one it came from, stay as
+/// they were until 27.2 renames them on purpose.
+#[test]
+fn linux_packages_keep_their_names() {
+    assert_eq!(product_name("src-tauri/tauri.linux.conf.json"), ASSET_PREFIX);
+    let build = fs::read_to_string(script("build-linux.sh")).unwrap();
+    assert!(
+        build.contains(&format!("local deb=\"{ASSET_PREFIX}_${{VERSION}}_${{arch}}.deb\"")),
+        "build-linux.sh expects tauri's deb under the old name"
+    );
+    let publish = fs::read_to_string(script("publish-release.sh")).unwrap();
+    for asset in [format!("{ASSET_PREFIX}_${{VERSION}}.dmg"), format!("{ASSET_PREFIX}_${{VERSION}}.app.tar.gz")] {
+        assert!(publish.contains(&asset), "publish-release.sh publishes {asset}");
+    }
 }
 
 #[test]
@@ -1022,13 +1097,17 @@ fn troubleshooting_doc_covers_the_doctor_and_the_settings() {
     }
 }
 
-/// The TestFlight build carries the Mac release's version in both strings:
-/// testflight.sh defaults CFBundleVersion to tauri.conf.json's version (no
-/// timestamp), hands that to tauri, and checks the archive for it.
+/// The TestFlight build number is the release's ID: testflight.sh defaults
+/// CFBundleVersion to tauri.conf.json's version (no timestamp), hands that to
+/// tauri, and checks the archive for it and for the marketing version.
 #[test]
 fn testflight_build_number_is_the_release_version() {
     let body = fs::read_to_string(script("testflight.sh")).unwrap();
-    assert!(body.contains("BUILD=\"${BUILD:-$MARKETING}\""), "the build number defaults to the version");
+    assert!(
+        body.contains(r#"RELEASE_ID="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' src-tauri/tauri.conf.json)""#),
+        "the release ID is tauri.conf.json's version"
+    );
+    assert!(body.contains("BUILD=\"${BUILD:-$RELEASE_ID}\""), "the build number defaults to the release ID");
     assert!(!body.contains("date -u"), "no timestamp build number");
     assert!(body.contains("\\\"bundleVersion\\\":\\\"$BUILD\\\""), "tauri is given the build number");
     assert!(

@@ -322,7 +322,7 @@ pub fn decision_output(allow: bool) -> String {
     let decision = if allow {
         json!({ "behavior": "allow" })
     } else {
-        json!({ "behavior": "deny", "message": "Denied from the term.hut notch" })
+        json!({ "behavior": "deny", "message": "Denied from the Conch notch" })
     };
     json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": decision } }).to_string()
 }

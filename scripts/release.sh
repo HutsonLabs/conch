@@ -254,9 +254,14 @@ step_app() {
   (cd "$ROOT/src-tauri" && CARGO_TARGET_DIR="$TARGET" cargo tauri build --config "{\"bundle\":{\"macOS\":{\"signingIdentity\":\"$SIGNING_IDENTITY\",\"files\":{\"Helpers/hold\":\"$HOLD\",\"MacOS/kit\":\"$KIT\"}}}}")
 }
 
-DMG="$TARGET/release/bundle/dmg/term.hut_${VERSION}_aarch64.dmg"
-APP="$TARGET/release/bundle/macos/term.hut.app"
-UPDATER="$TARGET/release/bundle/macos/term.hut.app.tar.gz"
+# tauri names the bundles after productName (Conch since 27.1); step_stage
+# stages them under the release asset names, which stay term.hut_* for the
+# installed updaters and install scripts that fetch them.
+PRODUCT="$(sed -n 's/^  "productName": "\(.*\)",$/\1/p' "$CONF")"
+[[ -n "$PRODUCT" ]] || { echo "release.sh: no productName in $CONF" >&2; exit 1; }
+DMG="$TARGET/release/bundle/dmg/${PRODUCT}_${VERSION}_aarch64.dmg"
+APP="$TARGET/release/bundle/macos/${PRODUCT}.app"
+UPDATER="$TARGET/release/bundle/macos/${PRODUCT}.app.tar.gz"
 
 # --- verify the bundle -------------------------------------------------------
 step_verify() {

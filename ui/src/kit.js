@@ -67,7 +67,7 @@ export function kitToggleView({ info, enabled, busy = null, error = null }) {
     return {
       checked: true,
       disabled: true,
-      status: "Managed by your own kit install (the ops profile). term.hut leaves it alone.",
+      status: "Managed by your own kit install (the ops profile). Conch leaves it alone.",
       tone: "",
       managed: "ops",
     };
@@ -95,7 +95,7 @@ export function kitToggleView({ info, enabled, busy = null, error = null }) {
     return withError({
       checked: false,
       disabled: false,
-      status: "On, but kit isn't installed now (removed outside term.hut). Turn it on to reinstall.",
+      status: "On, but kit isn't installed now (removed outside Conch). Turn it on to reinstall.",
       tone: "warn",
       managed: null,
     });

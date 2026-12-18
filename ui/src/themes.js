@@ -214,7 +214,7 @@ const hslHex = (h, s, l) => {
 /// 19-color source, with real brights (Neutral Dark's repeated the normals)
 /// and its own violet accent.
 export const DEFAULT_SOURCE = {
-  id: "default", name: "Default", variant: "dark", author: "term.hut",
+  id: "default", name: "Default", variant: "dark", author: "Conch",
   background: hslHex(0, 0, 12), foreground: hslHex(0, 0, 88), cursor: hslHex(15, 40, 85),
   ansi: [[0, 0, 24], [0, 60, 68], [120, 35, 65], [45, 65, 68], [215, 65, 70], [315, 45, 75], [175, 40, 60], [0, 0, 74],
     [0, 0, 40], [0, 70, 75], [120, 45, 72], [45, 75, 76], [215, 75, 78], [315, 55, 82], [175, 50, 70], [0, 0, 92]]

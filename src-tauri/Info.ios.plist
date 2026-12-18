@@ -12,8 +12,10 @@
 -->
 <plist version="1.0">
 <dict>
+	<key>CFBundleDisplayName</key>
+	<string>Conch</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>term.hut connects over SSH to servers on your local network.</string>
+	<string>Conch connects over SSH to servers on your local network.</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>UIUserInterfaceStyle</key>

@@ -120,7 +120,7 @@ pub fn notch_window_configure(app: tauri::AppHandle, enabled: bool) -> Result<()
 #[cfg(desktop)]
 fn build(app: &tauri::AppHandle) -> Result<(), String> {
     let builder = tauri::WebviewWindowBuilder::new(app, NOTCH_WINDOW, tauri::WebviewUrl::App("notch.html".into()))
-        .title("term.hut notch")
+        .title("Conch notch")
         .decorations(false)
         .transparent(true)
         .always_on_top(true)

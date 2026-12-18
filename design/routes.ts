@@ -136,7 +136,7 @@ function indexPage() {
   const list = mockups();
   const cards = list.map((m) => card(m.href, m.href, m.title, `${m.name} · ${m.date}`)).join("\n");
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>term.hut — mockups</title>
+<title>Conch — mockups</title>
 <style>
 body{margin:0;background:hsl(240,23%,9%);color:hsl(226,64%,88%);font:14px/1.55 "Avenir Next",-apple-system,sans-serif;-webkit-font-smoothing:antialiased}
 main{max-width:1240px;margin:0 auto;padding:40px 28px 80px}
@@ -154,7 +154,7 @@ kbd{font:12px "SF Mono",Menlo,monospace;padding:1px 5px;border:1px solid hsl(237
 .body b{font-size:15px}
 .body span{font:12px "Maple Mono","SF Mono",Menlo,monospace;color:hsl(230,13%,55%)}
 </style></head><body><main>
-<h1>term.hut mockups</h1>
+<h1>Conch mockups</h1>
 <h2>The app, clickable</h2>
 <p>The real <code>ui/</code> from this working tree, on a demo backend: this repo's files (read-only; saves stay in memory), made-up servers and agents, a scripted shell. To comment on anything, press <kbd>C</kbd> or the Comment pill (top centre, or in the toolbar over the iPhone and iPad), then click it.</p>
 <div class="grid">
@@ -173,7 +173,7 @@ function viewPage(device: "phone" | "ipad") {
   const [w, h] = device === "phone" ? [390, 844] : [1180, 820];
   const radius = device === "phone" ? 54 : 26;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>term.hut — ${device === "phone" ? "iPhone" : "iPad"}</title>
+<title>Conch — ${device === "phone" ? "iPhone" : "iPad"}</title>
 <script>window.devkitTrace = { view: () => "${device}", root: () => document.querySelector(".device") };</script>
 <style>
 html,body{margin:0;height:100%;background:hsl(240,23%,7%);color:hsl(228,24%,72%);font:13px -apple-system,sans-serif}
@@ -187,7 +187,7 @@ iframe{width:100%;height:100%;border:0;display:block}
 </style></head><body>
 <nav><a href="/">← mockups</a><span>${device === "phone" ? "iPhone · 390 × 844" : "iPad · 1180 × 820"}</span><a href="/app/?mobile=1&device=${device}" target="_blank">open unframed ↗</a>
 <span data-devkit-trace-pill></span></nav>
-<div class="stage"><div class="device"><iframe src="/app/?mobile=1&device=${device}" title="term.hut ${device}"></iframe></div></div>
+<div class="stage"><div class="device"><iframe src="/app/?mobile=1&device=${device}" title="Conch ${device}"></iframe></div></div>
 <script>
 const d = document.querySelector(".device"), s = document.querySelector(".stage");
 const fit = () => { const k = Math.min(1, (s.clientWidth - 60) / ${w}, (s.clientHeight - 60) / ${h}); d.style.transform = "scale(" + k + ")"; };

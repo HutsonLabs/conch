@@ -49,7 +49,7 @@ pub fn guard<R>(what: &str, f: impl FnOnce() -> R) -> Option<R> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
         Ok(r) => Some(r),
         Err(_) => {
-            eprintln!("term.hut: {what} panicked; the event was dropped (see {PANIC_LOG})");
+            eprintln!("Conch: {what} panicked; the event was dropped (see {PANIC_LOG})");
             None
         }
     }
@@ -95,7 +95,7 @@ fn append(dir: &Path, entry: &str) -> std::io::Result<()> {
 /// message, backtrace) under a UTC timestamp and this build's version.
 fn format_entry(at: SystemTime, thread: &str, location: &str, message: &str, backtrace: &str) -> String {
     format!(
-        "{} term.hut {} pid {}\nthread '{thread}' panicked at {location}:\n{message}\n{backtrace}\n\n",
+        "{} Conch {} pid {}\nthread '{thread}' panicked at {location}:\n{message}\n{backtrace}\n\n",
         utc(at),
         env!("CARGO_PKG_VERSION"),
         std::process::id(),

@@ -1,4 +1,4 @@
-# term.hut mobile — spec
+# Conch mobile — spec
 
 The iOS/iPadOS app ships (TestFlight, from the same `src-tauri` crate); this
 was its design spec and is kept because the code cites its sections. Where it
@@ -20,10 +20,10 @@ December 2026 is 27.1, each with its own build number.
 
 ## What it is
 
-term.hut for iPhone, iPad and Android: the desktop app minus "this machine".
+Conch for iPhone, iPad and Android: the desktop app minus "this machine".
 It connects over SSH **straight to each server**, runs the same `hut-server`
 there, and attaches to the same shell holders. Nothing else needs to be up:
-no `th web` host, no relay, and no Mac left awake. The one dependency is the
+no `conch web` host, no relay, and no Mac left awake. The one dependency is the
 server you're working on, because that is where the code and the agents live.
 
 On iPhone it follows iOS 27 navigation rather than copying the desktop
@@ -43,7 +43,7 @@ titlebar. On iPad it *is* the Mac app, in an iPadOS 27 window.
 
 - **"This machine."** iOS can't spawn a shell. To reach your Mac's projects,
   turn on Remote Login and add the Mac as a server.
-- **`th web` as a dependency.** It stays the route for a browser, and only that.
+- **`conch web` as a dependency.** It stays the route for a browser, and only that.
 - **Push notifications or alerts outside the app** (removed 09-26, declined again 10-08).
 - **Approve, stop or delete agent buttons.** The app is a viewer, not the
   owner, so you answer in the TUI.
@@ -55,7 +55,7 @@ titlebar. On iPad it *is* the Mac app, in an iPadOS 27 window.
 | Layer | Choice | Status |
 |---|---|---|
 | Shell | Tauri 2 mobile from the **same `src-tauri` crate**, with a mobile entry point; iOS 17+, Android 10+ | new target |
-| Local-only code | A `cfg(mobile)` switch turns off `portable-pty`, local shells, `th` CLI and install, `th web`, local LSP, fonts and the updater | done |
+| Local-only code | A `cfg(mobile)` switch turns off `portable-pty`, local shells, `conch` CLI and install, `conch web`, local LSP, fonts and the updater | done |
 | SSH | `russh` + `russh-sftp` in `ssh.rs`. Pure Rust, never runs the system `ssh` | exists |
 | Remote server | `hut-proto`, `hut-client`, `hut-server`, `remote/transport.rs`, `remote/wake.rs` | exists |
 | Terminals | SSH exec channel running `hut-server attach <pane>` into the pane's shell holder | exists |
@@ -66,7 +66,7 @@ titlebar. On iPad it *is* the Mac app, in an iPadOS 27 window.
 
 ### Why not…
 
-- **Phone → `th web` host → servers.** That relies on a second machine being
+- **Phone → `conch web` host → servers.** That relies on a second machine being
   up and reachable, which is the problem we're solving. It stays the browser
   path, nothing more.
 - **Native Swift/Kotlin.** That means rebuilding the UI twice and losing the
@@ -140,12 +140,12 @@ the back button returns you, and the accessory takes you to where you were.
   program scrolls itself. With the keyboard up, the bars, screens, panes and
   sheets stand on it and still scroll, and a focused field scrolls into view.
 - **Settings** leave out what only works on a desktop (`desktop: true` in
-  settingsModal.js): the th CLI, updates, the quick
+  settingsModal.js): the conch CLI, updates, the quick
   terminal, editor shortcut tips, inline completion, open-elsewhere.
 - **Typing:** the keyboard replaces the toolbar. Docked on its top edge is a key
   row (Esc, sticky Ctrl, Tab, arrows, `| ~`) and, at a shell prompt
   (OSC 133), a compose line.
-- **Styling:** term.hut's own, not imitation Liquid Glass. The app is
+- **Styling:** Conch's own, not imitation Liquid Glass. The app is
   Tauri, so the screen is a WKWebView: it can blur but can't lens or
   refract, and blurring over a live xterm canvas repaints every frame.
   - Opaque chrome from the desktop tokens: base bars with a surface

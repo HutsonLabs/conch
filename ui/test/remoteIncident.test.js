@@ -61,12 +61,12 @@ test("each stage has its own plain-language headline naming the host", () => {
   expect(headline(err("auth"), "build-box")).toBe("Couldn't sign in to build-box");
   expect(headline(err("host_key"), "build-box")).toBe("Couldn't verify build-box's identity");
   expect(headline(err("probe"), "build-box")).toBe("Couldn't detect build-box's platform");
-  expect(headline(err("download"), "build-box")).toBe("Couldn't download term.hut's server on build-box");
-  expect(headline(err("upload"), "build-box")).toBe("Couldn't upload term.hut's server to build-box");
-  expect(headline(err("verify"), "build-box")).toBe("Couldn't verify term.hut's server on build-box");
-  expect(headline(err("install"), "build-box")).toBe("Couldn't install term.hut's server on build-box");
-  expect(headline(err("spawn"), "build-box")).toBe("Couldn't start term.hut's server on build-box");
-  expect(headline(err("handshake"), "build-box")).toBe("Couldn't talk to term.hut's server on build-box");
+  expect(headline(err("download"), "build-box")).toBe("Couldn't download Conch's server on build-box");
+  expect(headline(err("upload"), "build-box")).toBe("Couldn't upload Conch's server to build-box");
+  expect(headline(err("verify"), "build-box")).toBe("Couldn't verify Conch's server on build-box");
+  expect(headline(err("install"), "build-box")).toBe("Couldn't install Conch's server on build-box");
+  expect(headline(err("spawn"), "build-box")).toBe("Couldn't start Conch's server on build-box");
+  expect(headline(err("handshake"), "build-box")).toBe("Couldn't talk to Conch's server on build-box");
   expect(headline(err("session"), "build-box")).toBe("Lost the connection to build-box");
   expect(headline(err("command"), "build-box")).toBe("A request to build-box failed");
 });
@@ -84,7 +84,7 @@ test("no two stages share a headline, and none leaks a stage id", () => {
 
 test("an unsupported host is said as what it is, not as a failed step", () => {
   const e = err("probe", { kind: "unsupported", detail: "FreeBSD amd64" });
-  expect(headline(e, "bsd-box")).toBe("bsd-box can't run term.hut's server");
+  expect(headline(e, "bsd-box")).toBe("bsd-box can't run Conch's server");
 });
 
 test("an unknown stage from a newer backend still gets a sentence, not undefined", () => {
@@ -101,7 +101,7 @@ test("the message carries the headline and the detail as its reason", () => {
     err("spawn", { detail: "$HOME is mounted noexec", remedy: "set_server_directory" }),
     { host: "build-box" },
   );
-  expect(m.headline).toBe("Couldn't start term.hut's server on build-box");
+  expect(m.headline).toBe("Couldn't start Conch's server on build-box");
   expect(m.detail).toBe("$HOME is mounted noexec");
 });
 
@@ -269,9 +269,9 @@ test("a daemon restart is one short note naming the host", () => {
 
 test("the restart note reads the backend's count of what was restored", () => {
   // remote://restarted carries `rehydrated` as the number of intents sent.
-  expect(restartNote("studio", 3)).toBe("term.hut's server on studio restarted — restored 3 open items");
-  expect(restartNote("studio", 1)).toBe("term.hut's server on studio restarted — restored 1 open item");
-  expect(restartNote("studio", 0)).toBe("term.hut's server on studio restarted");
+  expect(restartNote("studio", 3)).toBe("Conch's server on studio restarted — restored 3 open items");
+  expect(restartNote("studio", 1)).toBe("Conch's server on studio restarted — restored 1 open item");
+  expect(restartNote("studio", 0)).toBe("Conch's server on studio restarted");
 });
 
 // The window re-attached a paired device's terminals itself after its daemon
@@ -281,8 +281,8 @@ test("the restart note reads the backend's count of what was restored", () => {
 // counts only what the backend restored, and takes nothing else.
 test("the restart note takes no count of re-attached terminals", () => {
   expect(restartNote.length).toBe(2);
-  expect(restartNote("studio", 3, 2)).toBe("term.hut's server on studio restarted — restored 3 open items");
-  expect(restartNote("studio", 0, 2)).toBe("term.hut's server on studio restarted");
+  expect(restartNote("studio", 3, 2)).toBe("Conch's server on studio restarted — restored 3 open items");
+  expect(restartNote("studio", 0, 2)).toBe("Conch's server on studio restarted");
   const src = readFileSync(join(import.meta.dir, "../src/remoteIncident.js"), "utf8");
   expect(src).not.toMatch(/re-?attach/i);
 });

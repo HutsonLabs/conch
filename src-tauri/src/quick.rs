@@ -322,7 +322,7 @@ fn build(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
     // not held across it.
     let background = app.state::<QuickState>().background.lock_unpoisoned().unwrap_or(DEFAULT_MANTLE);
     let built = WebviewWindowBuilder::new(app, QUICK_WINDOW, WebviewUrl::App("quick.html".into()))
-        .title("term.hut")
+        .title("Conch")
         .decorations(false)
         .always_on_top(true)
         .visible_on_all_workspaces(true)

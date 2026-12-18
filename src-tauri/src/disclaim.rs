@@ -68,11 +68,11 @@ pub fn maybe_exec_trampoline() {
     }
     let argv: Vec<_> = args.collect();
     if argv.is_empty() {
-        eprintln!("term.hut: {ARG}: missing command");
+        eprintln!("Conch: {ARG}: missing command");
         std::process::exit(127);
     }
     let err = imp::exec_disclaimed(&argv);
-    eprintln!("term.hut: exec {}: {err}", argv[0].to_string_lossy());
+    eprintln!("Conch: exec {}: {err}", argv[0].to_string_lossy());
     std::process::exit(127);
 }
 

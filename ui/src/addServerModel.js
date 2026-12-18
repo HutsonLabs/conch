@@ -85,7 +85,7 @@ export function hostKeyView(probe, { name = "" } = {}) {
     stopped: "Stopped before signing in",
     why:
       "That happens when a server is rebuilt or reinstalled. It's also exactly what an intercepted " +
-      "connection looks like, so term.hut won't connect until you've checked.",
+      "connection looks like, so Conch won't connect until you've checked.",
     prints,
     check: `Check it on ${who} itself (at its screen, not remotely):`,
     command: HOST_KEY_COMMAND,

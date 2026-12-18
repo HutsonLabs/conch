@@ -257,7 +257,7 @@ test("disconnected says which stage failed and why", () => {
   const c = chipModel({ state: "disconnected", status: null, error: spawnFailed }, "build-box");
   expect(c.label).toBe("Disconnected");
   expect(c.tone).toBe("bad");
-  expect(c.tooltip).toContain("Couldn't start term.hut's server on build-box");
+  expect(c.tooltip).toContain("Couldn't start Conch's server on build-box");
   expect(c.tooltip).toContain("$HOME is mounted noexec");
 });
 

@@ -259,7 +259,7 @@ export function renderSettings(screen, route, ctx) {
 
 // --- Appearance ---------------------------------------------------------------------
 
-const FOOT = "One theme for the app and the terminal. Picking a light one makes term.hut light.";
+const FOOT = "One theme for the app and the terminal. Picking a light one makes Conch light.";
 
 function pickTheme(src) {
   setSettings({ theme: src.id, themeSource: src.id === DEFAULT_THEME_ID ? null : src });

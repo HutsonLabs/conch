@@ -9,8 +9,8 @@ const { updateFailedText } = await import("../src/update.js");
 
 test("names the version and the reason", () => {
   expect(updateFailedText("26.12.15", "signature verification failed")).toBe(
-    "Couldn't install term.hut 26.12.15: signature verification failed"
+    "Couldn't install Conch 26.12.15: signature verification failed"
   );
-  expect(updateFailedText("26.12.15", new Error("disk full"))).toBe("Couldn't install term.hut 26.12.15: disk full");
-  expect(updateFailedText("26.12.15", "")).toBe("Couldn't install term.hut 26.12.15: unknown error");
+  expect(updateFailedText("26.12.15", new Error("disk full"))).toBe("Couldn't install Conch 26.12.15: disk full");
+  expect(updateFailedText("26.12.15", "")).toBe("Couldn't install Conch 26.12.15: unknown error");
 });

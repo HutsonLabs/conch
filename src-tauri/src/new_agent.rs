@@ -1,8 +1,8 @@
-// E10's launch seam: the new-agent dialog's printed `th agent run …` line IS
+// E10's launch seam: the new-agent dialog's printed `conch agent run …` line IS
 // what runs. One command — `new_agent_launch` — writes the opening prompt to
 // ~/.term-hut/prompts/<label-slug>.md on this machine, then executes the
 // command line the dialog printed by exec'ing this very binary (the app IS
-// the `th` CLI — see cli.rs — so the symlink on PATH and the running app are
+// the `conch` CLI, `th` too — see cli.rs — so the symlink on PATH and the running app are
 // the same entrypoint) through `sh -c`, which is also what gives `~` and the
 // quoted label their ordinary shell meaning. A launch on an SSH host is that
 // host's hut-server's (`hut_core::agents`), which validates and runs the
@@ -12,7 +12,7 @@
 // the string: the preview renders it and this module executes it verbatim —
 // it never rebuilds the command, so the printed line and the executed one
 // cannot diverge. What it does do is refuse anything that is not a
-// `th agent run` line built the way the assembler builds them: this is a
+// `conch agent run` (or `th agent run`) line built the way the assembler builds them: this is a
 // launch seam, not a shell (see `validate_command`).
 //
 // `writeOnly` is the scheduled path's half: cron needs the prompt file on the
@@ -43,7 +43,7 @@ pub struct LaunchReport {
 // --- validation --------------------------------------------------------------
 
 /// Accept exactly the shapes ui/src/newAgent.js's assembler emits and nothing
-/// with more power: a `th agent run` prefix, bare tokens from the assembler's
+/// with more power: a `conch agent run` (or `th agent run`) prefix, bare tokens from the assembler's
 /// bare set, and double-quoted strings whose `$ ` \` " \\` are backslash-escaped.
 /// Everything a shell would treat as structure — `;`, `|`, `&`, redirects,
 /// substitution, single quotes, newlines — is refused outside (and unescaped
@@ -51,8 +51,8 @@ pub struct LaunchReport {
 /// one command it prints as.
 pub(crate) fn validate_command(command: &str) -> Result<(), String> {
     let c = command.trim();
-    if !c.starts_with("th agent run ") {
-        return Err("not a `th agent run` command".into());
+    if hut_core::agents::agent_run_args(c).is_none() {
+        return Err("not a `conch agent run` command".into());
     }
     let mut chars = c.chars();
     let mut in_dq = false;
@@ -103,16 +103,13 @@ pub(crate) fn validate_prompt_path(p: &str) -> Result<(), String> {
 
 // --- script assembly ---------------------------------------------------------
 
-/// The local run: substitute the printed line's leading `th` with this
-/// binary's own absolute path (cli.rs makes the two the same program) and let
-/// `sh` do the rest — tilde expansion and the quoted label mean exactly what
-/// they would in a terminal or a crontab.
+/// The local run: substitute the printed line's leading `conch` (or `th`)
+/// with this binary's own absolute path (cli.rs makes them the same program)
+/// and let `sh` do the rest — tilde expansion and the quoted label mean
+/// exactly what they would in a terminal or a crontab.
 pub(crate) fn local_script(command: &str, exe: &str) -> Result<String, String> {
-    let rest = command
-        .trim()
-        .strip_prefix("th ")
-        .ok_or("not a th command")?;
-    Ok(format!("exec {} {}", q(exe), rest))
+    let rest = hut_core::agents::agent_run_args(command.trim()).ok_or("not a `conch agent run` command")?;
+    Ok(format!("exec {} agent run {}", q(exe), rest))
 }
 
 /// Pin TERM when absent: cli.rs's started-by heuristic reads "no TTY and no
@@ -194,7 +191,7 @@ fn launch_local(
 // --- the command -------------------------------------------------------------
 
 /// Launch (or, write-only, stage) the dialog's agent on this machine.
-/// `command` is the exact printed `th agent run …` line. `conn` is the
+/// `command` is the exact printed `conch agent run …` line. `conn` is the
 /// dispatch vocabulary; a launch on an SSH host runs on that host's
 /// hut-server session (the `agents` capability) and never reaches this
 /// function, so anything but a null `conn` is refused.
@@ -225,7 +222,7 @@ mod tests {
     use super::*;
 
     /// The exact string the mockup prints (ui assembler output shape).
-    const MOCKUP_CMD: &str = "th agent run --cwd ~/code/qflow --label \"seed audit\" \
+    const MOCKUP_CMD: &str = "conch agent run --cwd ~/code/qflow --label \"seed audit\" \
 --permission-mode acceptEdits --model fable --effort high \
 --prompt-file ~/.term-hut/prompts/seed-audit.md";
 
@@ -251,6 +248,8 @@ mod tests {
         // Not our subcommand at all.
         assert!(validate_command("rm -rf /").is_err());
         assert!(validate_command("th web stop").is_err());
+        assert!(validate_command("conch web stop").is_err());
+        assert!(validate_command("conchagent run --cwd ~").is_err());
         // Chaining, substitution, redirects — outside quotes.
         for bad in [
             "th agent run --cwd ~; rm -rf /",
@@ -300,16 +299,24 @@ mod tests {
 
     #[test]
     fn the_local_run_is_the_printed_line_with_hut_resolved() {
-        let s = local_script(MOCKUP_CMD, "/Applications/term.hut.app/Contents/MacOS/term.hut")
-            .unwrap();
+        let s = local_script(MOCKUP_CMD, "/Applications/Conch.app/Contents/MacOS/term-hut").unwrap();
         assert_eq!(
             s,
             format!(
-                "exec '/Applications/term.hut.app/Contents/MacOS/term.hut' {}",
-                MOCKUP_CMD.strip_prefix("th ").unwrap()
+                "exec '/Applications/Conch.app/Contents/MacOS/term-hut' {}",
+                MOCKUP_CMD.strip_prefix("conch ").unwrap()
             ),
             "everything after argv[0] must be the printed line, verbatim"
         );
+    }
+
+    /// A crontab written before 27.1 says `th agent run …`: it still
+    /// validates and runs the same way as the `conch` spelling.
+    #[test]
+    fn a_th_line_from_an_old_crontab_still_runs() {
+        let old = format!("th {}", MOCKUP_CMD.strip_prefix("conch ").unwrap());
+        validate_command(&old).unwrap();
+        assert_eq!(local_script(&old, "/x/term-hut").unwrap(), local_script(MOCKUP_CMD, "/x/term-hut").unwrap());
     }
 
     #[test]

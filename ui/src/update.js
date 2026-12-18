@@ -16,7 +16,7 @@ export function initUpdate() {
     if (!v || v === version) return;
     version = v;
     label.textContent = `${v} available`;
-    btn.setAttribute("aria-label", `Install term.hut ${v} and relaunch`);
+    btn.setAttribute("aria-label", `Install Conch ${v} and relaunch`);
     btn.hidden = false;
   };
   listen("update://available", (e) => show(e.payload?.version));
@@ -45,5 +45,5 @@ export function initUpdate() {
 /// The toast for an install that failed: which version, and why.
 export function updateFailedText(version, err) {
   const why = String(err?.message ?? err ?? "").trim() || "unknown error";
-  return `Couldn't install term.hut ${version}: ${why}`;
+  return `Couldn't install Conch ${version}: ${why}`;
 }

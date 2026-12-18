@@ -10,7 +10,7 @@ configs:
 settingGroups:
   app:
     base:
-      PRODUCT_NAME: term.hut
+      PRODUCT_NAME: Conch
       PRODUCT_BUNDLE_IDENTIFIER: com.hutsonlabs.termhut
       DEVELOPMENT_TEAM: M9Z3N2R97A
 targetTemplates:
@@ -61,6 +61,7 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+        CFBundleDisplayName: Conch
         CFBundleShortVersionString: 26.10.7
         CFBundleVersion: "26.10.7"
     entitlements:
