@@ -249,13 +249,18 @@ describe.skipIf(!ready)("the shell, on today's screens (moved from mobile.test.j
       const field = await box(ui, ".m-tsfield");
       expect([Math.round(fold.x), Math.round(fold.width), Math.round(field.x - fold.x - fold.width), Math.round(390 - field.x - field.width), Math.round(field.height)])
         .toEqual([21, 50, 10, 21, 50]);
+      // Opening Search leaves the keyboard down (search A).
+      await sleep(200);
+      expect(await ui.page.evaluate(() => document.activeElement?.classList.contains("m-sinput") ?? false)).toBe(false);
+      // The results are Search's own (mobileSearch.test.js pins them): the
+      // project, its files by name from fs_search on its server, a command.
       await ui.page.fill(".m-sinput", "term");
-      await ui.page.waitForSelector(".m-cell.file");
-      expect(await texts(ui, ".m-cell.file .m-tx-title")).toEqual(["termLigatures.js", "terminals.js", "termAsk.js"]);
-      expect(await ui.page.textContent(".m-cell.file mark")).toBe("term");
-      expect(ui.backend.callsOf("fs_search").at(-1)).toEqual({ root: "/Users/hutson/code/term.hut", query: "term", conn: STUDIO });
-      expect(await texts(ui, ".m-cmd .m-tx-title")).toEqual(["New terminal"]);
-      await ui.page.click('.m-results .m-cell[data-project="p1"]');
+      await ui.page.waitForSelector('.m-srow[data-kind="file"]');
+      expect(await texts(ui, '.m-srow[data-kind="project"] .m-srow-title')).toEqual(["term.hut"]);
+      expect(await ui.page.textContent('.m-srow[data-kind="file"] mark')).toBe("term");
+      expect(ui.backend.callsOf("fs_search")).toContainEqual({ root: "/Users/hutson/code/term.hut", query: "term", conn: STUDIO });
+      expect(await texts(ui, '.m-srow[data-kind="command"] .m-srow-title')).toContain("New agent in term.hut");
+      await ui.page.click('.m-srow[data-kind="project"][data-key="p1"]');
       expect((await ui.page.textContent("#status-path")).trim()).toBe("term.hut");
       expect((await view(ui)).tab).toBe("projects");
       expect(await ui.page.getAttribute(".m-nav .m-back", "aria-label")).toBe("Back to Search");

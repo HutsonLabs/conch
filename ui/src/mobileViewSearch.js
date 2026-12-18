@@ -1,10 +1,11 @@
-// The search view (design/plans/iphone-redesign.md §3 "Navigation"), registered
-// with the router at import (mobileRouter.js registerView; mobileUi.js
-// imports this module). N2's stub: today's search results (the field is the tab bar's).
-// The screen's slice replaces this file's body with its own view; nothing
-// else (mobileUi.js included) changes for it.
+// The search view (design/iphone/search.html A, B, C), registered with the
+// router at import (mobileRouter.js registerView; mobileUi.js imports this
+// module). The screen is mobileSearch.js over mobileSearchModel.js; its
+// field is the tab bar's, which opening the tab leaves unfocused (search A).
 import { registerView } from "./mobileRouter.js";
+import { renderSearch } from "./mobileSearch.js";
 
 registerView("search", {
-  render: (screen, route, ctx) => ctx.legacy.search(),
+  render: (screen, route, ctx) => renderSearch(screen, route, ctx),
+  title: () => "Search",
 });

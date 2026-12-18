@@ -253,6 +253,51 @@ const nowSteps = (y = 0) => async ({ page, sleep }) => {
   await sleep(400);
 };
 
+/// Search A: the recents seeded on this device (mobileStore searchRecents
+/// and searchOpened), then the tab drawn again with them. Shared with
+/// ui/e2e/mobileSearch.test.js.
+export async function seedSearchRecents(page) {
+  await page.evaluate(async () => {
+    const { agentCards } = await import("/src/agentStore.js");
+    const { storeSet } = await import("/src/mobileStore.js");
+    const find = () => agentCards().find((c) => c.ref && c.status === "waiting" && c.anchorId === "termhut");
+    for (let i = 0; i < 150 && !find(); i++) await new Promise((r) => setTimeout(r, 100));
+    const wait = find();
+    if (!wait) throw new Error("no waiting card yet");
+    const now = Date.now();
+    storeSet("searchRecents", ["hostkey", "mobileNav", "cargo test"]);
+    storeSet("searchOpened", [
+      { kind: "session", key: wait.ref, at: now - 2 * 60_000 },
+      { kind: "file", key: "termhut:ui/src/keyRow.js", at: now - 60 * 60_000 },
+      { kind: "project", key: "vtparse", at: now - 3 * 60 * 60_000 },
+      { kind: "command", key: "agent:hutserver", at: now - 26 * 60 * 60_000 },
+    ]);
+  });
+  await page.click(".m-tfold");
+  await page.click("#m-tab-search");
+  await page.waitForSelector(".m-sopened .m-srow");
+}
+
+async function searchA({ page }) {
+  await seedSearchRecents(page);
+}
+
+async function searchB({ page, sleep }) {
+  await page.waitForSelector(".m-srch");
+  await page.click(".m-sinput");
+  await page.keyboard.type("key");
+  await page.waitForSelector('.m-ssec .m-srow[data-kind="file"]');
+  await sleep(300);
+}
+
+async function searchC({ page }) {
+  await page.waitForSelector(".m-srch");
+  await page.click(".m-sinput");
+  await page.keyboard.type("deploy-staging");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".m-sempty");
+}
+
 export const MOCKUP_STATES = {
   now: {
     _: { nav: { tab: "now" }, steps: nowSteps() },
@@ -289,6 +334,14 @@ export const MOCKUP_STATES = {
   },
   search: {
     _: { nav: { tab: "search" } },
+    // Opened: the mockup's recent searches, and places opened from here
+    // (claude waiting in term.hut, keyRow.js, vtparse, a command).
+    A: { steps: searchA },
+    // Typing "key": the field focused, standing on the keyboard.
+    B: { steps: searchB },
+    // Nothing for "deploy-staging", Return pressed (the keyboard down), in
+    // light; pi is down, so it's the reason.
+    C: { steps: searchC },
   },
   settings: {
     _: { nav: { tab: "settings" } },
