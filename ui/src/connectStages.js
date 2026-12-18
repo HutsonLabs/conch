@@ -62,3 +62,114 @@ export function stageRows(seen, { error = null, done = false } = {}) {
     return { id, label, state };
   });
 }
+
+// ---- The iPhone's stages (F3) ----------------------------------------------
+//
+// The eight fold into the stages a person can tell apart
+// (design/iphone/add-server.html B, states.html B): SSH (connect,
+// authenticate), install (probe the platform, download or upload, extract),
+// start (proxy, handshake), then the step the connect was for — finding the
+// server's projects (Add server) or attaching to a session (a session's
+// screen). An install the connect didn't need drops out, and start says
+// "Already installed": never a stage that isn't coming.
+
+/// The connect folds, in order: `{ id, of: [status ids], label, done, needs? }`.
+/// `label` is the stage as it runs (or waits); `done` once it has. A fold
+/// with `needs` drops out once those all were skipped (probing the platform
+/// always runs; it's the download, upload or extract that makes an install).
+export const FOLDS = [
+  { id: "ssh", of: ["connecting", "authenticating"], label: "Connecting over SSH", done: "Connected over SSH" },
+  {
+    id: "install",
+    of: ["probing", "downloading_server", "uploading_server", "installing"],
+    label: "Installing hut-server",
+    done: "Installed hut-server",
+    needs: ["downloading_server", "uploading_server", "installing"],
+  },
+  { id: "start", of: ["starting_proxy", "handshaking"], label: "Starting hut-server", done: "Started hut-server" },
+];
+
+/// The step after the connect, by `then`.
+const THEN = {
+  projects: { label: "Finding your projects", done: "Found your projects" },
+  attach: { label: "Attach to the session", done: "Attached" },
+};
+
+/// The live sub-step under a running fold, in small type.
+const SUB = {
+  connecting: "connecting",
+  authenticating: "signing in",
+  probing: "detecting the platform",
+  downloading_server: "downloading",
+  uploading_server: "uploading",
+  installing: "extracting",
+  starting_proxy: "starting",
+  handshaking: "handshaking",
+};
+
+/// One fold's state from its rows' (`stageRows`): failed, active, skipped
+/// (none of it was needed), done, or pending.
+function foldState(rows) {
+  const s = rows.map((r) => r.state);
+  if (s.includes("failed")) return "failed";
+  if (s.includes("active")) return "active";
+  if (s.every((x) => x === "skipped")) return "skipped";
+  if (s.every((x) => x === "done" || x === "skipped")) return "done";
+  if (s.every((x) => x === "pending")) return "pending";
+  return "active";
+}
+
+/// The iPhone's stages for `rows` (stageRows' output):
+/// `[{ id, label, state, current, detail }]`, state `done | active | pending
+/// | failed`. `then`: the step after the connect, `projects` (Add server) or
+/// `attach` (a session). `finished`: that step is done too. `current` is the
+/// status id running inside an active fold; `detail` its sub-step in words.
+export function foldStages(rows, { then = "projects", finished = false } = {}) {
+  const byId = new Map((rows ?? []).map((r) => [r.id, r]));
+  const out = [];
+  let installSkipped = false;
+  let blocked = false;
+  for (const f of FOLDS) {
+    const mine = f.of.map((id) => byId.get(id) ?? { id, state: "pending" });
+    const unneeded = f.needs?.every((id) => byId.get(id)?.state === "skipped") ?? false;
+    const state = foldState(mine);
+    if (state === "skipped" || (unneeded && state === "done")) {
+      if (f.id === "install") installSkipped = true;
+      continue;
+    }
+    const cur = state === "active" || state === "failed" ? mine.find((r) => r.state === state) ?? null : null;
+    const current = cur?.id ?? null;
+    const parts = [];
+    if (f.id === "start" && installSkipped) parts.push("Already installed");
+    if (state === "active" && current) parts.push(SUB[current]);
+    out.push({
+      id: f.id,
+      label: state === "done" ? f.done : f.label,
+      state,
+      current,
+      detail: parts.length ? parts.join(" · ") : null,
+    });
+    if (state !== "done") blocked = true;
+  }
+  const last = THEN[then] ?? THEN.projects;
+  const lastState = blocked ? "pending" : finished ? "done" : "active";
+  out.push({
+    id: THEN[then] ? then : "projects",
+    label: lastState === "done" ? last.done : last.label,
+    state: lastState,
+    current: null,
+    detail: null,
+  });
+  return out;
+}
+
+/// "Step 2 of 4": the running (or failed) fold's place, else the last once
+/// all are done, else the first.
+export function foldStep(folds) {
+  const of = folds.length;
+  const i = folds.findIndex((f) => f.state === "active" || f.state === "failed");
+  if (i >= 0) return { step: i + 1, of };
+  if (of && folds.every((f) => f.state === "done")) return { step: of, of };
+  const p = folds.findIndex((f) => f.state === "pending");
+  return { step: p >= 0 ? p + 1 : 1, of };
+}

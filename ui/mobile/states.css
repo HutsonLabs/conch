@@ -1,1 +1,77 @@
 /* The iPhone redesign: states. Every selector starts with html.mobile (ui/test/mobileCssScope.test.js). */
+
+/* ---- state: shape + word + colour, never colour alone ----
+   The shapes of design/iphone/kit.css "state", for mobileStates.js stateOf's
+   `glyph` and `tone`:
+     <span class="m-state waiting"><i class="m-glyph waiting"></i>Waiting on you</span>
+   .m-glyph.<glyph>   waiting  a filled dot with a halo
+                      working  an open three-quarter ring, turning (still under Reduce Motion)
+                      done     a check (also Ended, Q20)
+                      error    a triangle with a bar and a dot
+                      pending  an empty ring (unknown, or a stage not yet started)
+                      ok       a small filled dot (a connected server's chip)
+   .m-glyph is 12pt; .m-glyph.lg 20pt (a row's lead). .m-state.<tone> colours
+   the word and its glyph; .m-state.pill gives it a tinted capsule. The roles
+   fall back to the Catppuccin tokens until F2's --k-* land. */
+html.mobile .m-state { display: inline-flex; align-items: center; gap: 6px; font: 650 13px/1 var(--font-ui); white-space: nowrap; color: var(--m-state); }
+html.mobile .m-state.pill { padding: 5px 10px 5px 8px; border-radius: 12px; background: color-mix(in srgb, var(--m-state) 16%, transparent); }
+html.mobile .waiting:is(.m-state, .m-glyph) { --m-state: var(--k-waiting, var(--ctp-peach)); }
+/* Q16: the word in peach has its own contrast floor (F2's token, per theme). */
+html.mobile .m-state.waiting { color: var(--state-waiting-text, var(--m-state)); }
+html.mobile .working:is(.m-state, .m-glyph) { --m-state: var(--k-working, var(--ctp-blue)); }
+html.mobile :is(.done, .ok):is(.m-state, .m-glyph) { --m-state: var(--k-done, var(--ctp-green)); }
+html.mobile .error:is(.m-state, .m-glyph) { --m-state: var(--k-error, var(--ctp-red)); }
+html.mobile .muted:is(.m-state, .m-glyph),
+html.mobile .pending:is(.m-state, .m-glyph) { --m-state: var(--k-label-3, var(--ctp-overlay1)); }
+
+html.mobile .m-glyph { position: relative; display: inline-block; flex: none; width: 12px; height: 12px; color: var(--m-state, currentColor); }
+html.mobile .m-glyph.lg { width: 20px; height: 20px; }
+html.mobile .m-glyph::before { content: ""; position: absolute; box-sizing: border-box; }
+html.mobile .m-glyph.waiting::before {
+  inset: 1px; border-radius: 50%; background: currentColor;
+  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 22%, transparent);
+}
+html.mobile .m-glyph.lg.waiting::before { inset: 3px; box-shadow: 0 0 0 3.5px color-mix(in srgb, currentColor 24%, transparent); }
+html.mobile .m-glyph.working::before {
+  inset: 0; border-radius: 50%;
+  border: 2.25px solid color-mix(in srgb, currentColor 28%, transparent); border-top-color: currentColor; border-right-color: currentColor;
+  animation: m-spin 1.1s linear infinite;
+}
+html.mobile .m-glyph.lg.working::before { border-width: 3px; }
+html.mobile .m-glyph.done::before,
+html.mobile .m-glyph.error::before { inset: -1px; background: currentColor; -webkit-mask: var(--m-mask) center / contain no-repeat; mask: var(--m-mask) center / contain no-repeat; }
+html.mobile .m-glyph.done {
+  --m-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.5 12.5 5 5L19.5 6.5'/%3E%3C/svg%3E");
+}
+html.mobile .m-glyph.error {
+  --m-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cmask id='m'%3E%3Crect width='24' height='24' fill='white'/%3E%3Cpath d='M12 9v4.5' stroke='black' stroke-width='2.4' stroke-linecap='round'/%3E%3Ccircle cx='12' cy='17' r='1.3' fill='black'/%3E%3C/mask%3E%3Cpath d='M10.3 3.6a2 2 0 0 1 3.4 0l8.4 14.6a2 2 0 0 1-1.7 3H3.6a2 2 0 0 1-1.7-3z' mask='url(%23m)'/%3E%3C/svg%3E");
+}
+html.mobile .m-glyph.pending::before { inset: 0; border-radius: 50%; border: 2px solid currentColor; }
+html.mobile .m-glyph.ok::before { inset: 2px; border-radius: 50%; background: currentColor; }
+@keyframes m-spin { to { transform: rotate(360deg); } }
+
+/* Reduce Motion: the working ring stands still. Its shape (an open
+   three-quarter ring) still tells it from the waiting dot and the check, and
+   the word says "Working", so nothing depends on the movement
+   (accessibility.html F). */
+@media (prefers-reduced-motion: reduce) {
+  html.mobile .m-glyph.working::before { animation: none; }
+}
+
+/* ---- hit slop (Q17) ----
+   .m-slop: an invisible hit area of at least 44 × 44pt, centred on the
+   element, without changing its drawn size (HIG's 44pt minimum; Now's 30pt
+   server chips, the 40pt segmented control). It's the element's ::after, so
+   a tap on the slop is a tap on the element:
+     <button class="chip m-slop">pi</button>
+   The element must be a positioned box: this sets position: relative at low
+   specificity (:where), so an element's own `position: absolute` (any
+   html.mobile rule) wins. It needs its ::after free and no overflow: hidden
+   (which would clip the slop); neighbours closer than the slop share the
+   difference, so keep 44pt between centres. */
+html.mobile :where(.m-slop) { position: relative; }
+html.mobile .m-slop::after {
+  content: ""; position: absolute; left: 50%; top: 50%;
+  width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%);
+  background: transparent;
+}
