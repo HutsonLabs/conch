@@ -138,3 +138,33 @@ html.mobile[data-appearance="light"] .m-srow-meta .m-state.working { color: colo
 
 /* The large title sits 10pt over the first group (kit.css .large-title). */
 html.mobile body:is([data-mview="settings"], [data-mview="settingsAppearance"]) .m-ltitle { margin-bottom: 10px; }
+
+/* ---- Settings › a server, Settings › This iPhone's key (mobileSettingsServer.js,
+   mobileDeviceKey.js): settings A's grouped list; neither page is drawn ---- */
+html.mobile body:is([data-mview="settingsServer"], [data-mview="deviceKey"]) .m-ltitle { margin-bottom: 10px; }
+/* A row that only shows: the state as shape + word on the trailing edge. */
+html.mobile .m-settings .m-srow.static { min-height: 48px; }
+html.mobile .m-srow-trail .m-state { font: 500 calc(16px * var(--m-type))/1 var(--font-ui); gap: 7px; }
+html.mobile .m-srow-trail .m-state.done { color: var(--m-label-2); }
+html.mobile .m-srow-trail .m-glyph.ok { width: 8px; height: 8px; }
+html.mobile .m-srow-trail .m-sval.mono { font-size: calc(14px * var(--m-type)); }
+html.mobile .m-srow-trail:has(.m-sval) { min-width: 0; flex: 0 1 auto; }
+html.mobile .m-srow-trail .m-sval { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A value under its title: a fingerprint, too long for the trailing edge. */
+html.mobile .m-srow.below .m-sval { line-height: 1.35; color: var(--m-label-2); overflow-wrap: anywhere; }
+html.mobile .m-srow-meta .m-sbranch-i .mi { width: calc(13px * var(--m-type)); height: calc(13px * var(--m-type)); }
+/* Can't reach it: the cause in the code face, the likely fix under it. */
+html.mobile .m-settings .m-srow.m-sserr { align-items: flex-start; padding-top: 12px; padding-bottom: 12px; }
+html.mobile .m-sserr .m-srow-lead { align-self: flex-start; height: 22px; color: var(--m-error); }
+html.mobile .m-sserr .m-srow-title { white-space: normal; font-weight: 600; }
+html.mobile .m-sserr-why { font: 400 calc(13px * var(--m-type))/1.4 var(--font-mono); color: var(--m-label-2); overflow-wrap: anywhere; }
+html.mobile .m-sserr-hint { font: 500 calc(13px * var(--m-type))/1.3 var(--font-ui); color: var(--m-label-2); }
+html.mobile .m-settings .m-slist:empty { display: none; }
+/* The public half: the key line itself, selectable, wrapped anywhere. */
+html.mobile .m-skey .m-pubkey { margin: 0; padding: 14px 16px; border: 0; border-radius: 0; background: none; max-height: none;
+  font: 400 calc(13px * var(--m-type))/1.5 var(--font-mono); color: var(--m-label); white-space: pre-wrap; overflow-wrap: anywhere;
+  word-break: break-all; -webkit-user-select: text; user-select: text; }
+/* Light: as the root's state words. */
+html.mobile[data-appearance="light"] .m-srow-trail .m-state.error { color: color-mix(in oklab, var(--m-error) 78%, var(--m-label)); }
+html.mobile[data-appearance="light"] .m-srow-trail .m-state.working { color: color-mix(in oklab, var(--m-working) 78%, var(--m-label)); }
+html.mobile[data-ax] .m-srow-trail .m-sval { white-space: normal; overflow-wrap: anywhere; }

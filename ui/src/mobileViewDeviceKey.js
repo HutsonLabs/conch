@@ -1,10 +1,12 @@
-// The deviceKey view (design/plans/iphone-redesign.md §3 "Navigation"), registered
+// The deviceKey view (design/iphone/settings.html A, note 3), registered
 // with the router at import (mobileRouter.js registerView; mobileUi.js
-// imports this module). N2's stub: today's device key screen.
-// The screen's slice replaces this file's body with its own view; nothing
-// else (mobileUi.js included) changes for it.
+// imports this module). Pushed into Settings: no tab bar and no accessory
+// (settings B, note 1). The screen is mobileDeviceKey.js.
 import { registerView } from "./mobileRouter.js";
+import { renderDeviceKey, deviceKeyTitle } from "./mobileDeviceKey.js";
 
 registerView("deviceKey", {
-  render: (screen, route, ctx) => ctx.legacy.deviceKey(),
+  render: (screen, route, ctx) => renderDeviceKey(screen, route, ctx),
+  chrome: { tabBar: false, accessory: false },
+  title: () => deviceKeyTitle(),
 });

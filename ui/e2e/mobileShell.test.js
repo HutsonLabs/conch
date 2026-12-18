@@ -120,19 +120,21 @@ describe.skipIf(!ready)("the shell, on today's screens (moved from mobile.test.j
     }
   }, T);
 
-  test("Settings › a server › a project is a push stack; the project hides the tab bar; ‹ and an edge swipe go back up it", async () => {
+  test("Settings › a server › a project is a push stack without the tab bar; ‹ and an edge swipe go back up it", async () => {
     const ui = await bootPhone(pw);
     try {
       ui.connect(STUDIO);
       await ui.page.click("#m-tab-settings");
       await ui.page.click('.m-srow[data-server]:has(.m-srow-title:text-is("studio"))');
+      // The server's page (mobileSettingsPages.test.js pins it): its state,
+      // its projects, its ⋯.
       expect(await ui.page.textContent(".m-ltitle")).toBe("studio");
-      expect(await ui.page.textContent(".m-lsub")).toContain("connected");
+      expect(await ui.page.textContent('.m-srow[data-row="state"] .m-state')).toBe("Connected");
       expect(await ui.page.getAttribute(".m-nav .m-back", "aria-label")).toBe("Back to Settings");
-      expect(await ui.page.isVisible('.m-nav [aria-label="Add a project"]')).toBe(true);
-      expect(await ui.page.isVisible(".m-tabbar")).toBe(true); // a server's page keeps the bar
-      expect(await texts(ui, ".m-cell[data-project] .m-tx-title")).toEqual(["term.hut", "excali-rust"]);
-      await ui.page.click('.m-cell[data-project="p1"]');
+      expect(await ui.page.isVisible('.m-nav [aria-label="studio: server actions"]')).toBe(true);
+      expect(await ui.page.isVisible(".m-tabbar")).toBe(false); // Settings' pages hide the bar (settings B, note 1)
+      expect(await texts(ui, ".m-srow[data-project] .m-srow-title")).toEqual(["term.hut", "excali-rust"]);
+      await ui.page.click('.m-srow[data-project="p1"]');
       await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
       expect(await ui.page.getAttribute(".m-nav .m-back", "aria-label")).toBe("Back to studio");
       expect(await ui.page.isVisible(".m-tabbar")).toBe(false); // pushed (Q2)
@@ -145,7 +147,7 @@ describe.skipIf(!ready)("the shell, on today's screens (moved from mobile.test.j
       await touchDrag(ui, { x: 6, y: 420 }, { x: 260, y: 424 });
       await ui.page.waitForFunction(() => document.body.dataset.mview === "settingsServer");
       expect(await ui.page.textContent(".m-ltitle")).toBe("studio");
-      expect(await ui.page.isVisible(".m-tabbar")).toBe(true);
+      expect(await ui.page.isVisible(".m-tabbar")).toBe(false);
       await ui.page.click(".m-nav .m-back");
       expect(await ui.page.textContent(".m-ltitle")).toBe("Settings");
       expect(ui.errors).toEqual([]);
@@ -154,7 +156,7 @@ describe.skipIf(!ready)("the shell, on today's screens (moved from mobile.test.j
     }
   }, T);
 
-  test("the device key is read (or made) through ssh_pubkey / ssh_keygen and offered to copy and share; it lives in the Settings tab", async () => {
+  test("the device key is read (or made) through ssh_pubkey / ssh_keygen and offered to copy and share; it lives in Settings", async () => {
     let made = false;
     const ui = await bootPhone(pw, {
       doc: { anchors: [], servers: [] },
@@ -181,13 +183,14 @@ describe.skipIf(!ready)("the shell, on today's screens (moved from mobile.test.j
       await ui.page.click("#m-tab-settings");
       expect(await ui.page.textContent(".m-ltitle")).toBe("Settings");
       await ui.page.click('[data-row="deviceKey"]');
+      // The key's page (mobileSettingsPages.test.js pins it).
       await ui.page.waitForFunction(() => document.querySelector(".m-pubkey")?.textContent.startsWith("ssh-ed25519"));
-      await ui.page.waitForFunction(() => document.querySelector(".m-keycard .m-tx-title")?.textContent === "ed25519");
+      expect(await ui.page.textContent('.m-srow[data-row="type"] .m-sval')).toBe("ED25519");
       // Made here, once: the page's reads share the one in flight.
       expect(ui.backend.callsOf("ssh_keygen").length).toBe(1);
-      expect(await texts(ui, ".m-btnrow .m-btn")).toEqual(["Copy", "Share"]);
+      expect(await texts(ui, ".m-srow.add .m-srow-title")).toEqual(["Copy", "Share"]);
       expect(await ui.page.getAttribute(".m-nav .m-back", "aria-label")).toBe("Back to Settings");
-      expect(await ui.page.isVisible(".m-tabbar")).toBe(true); // Settings' own pages keep the bar
+      expect(await ui.page.isVisible(".m-tabbar")).toBe(false); // Settings' pages hide the bar (settings B, note 1)
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
@@ -371,13 +374,17 @@ describe.skipIf(!ready)("the shell, on the mockups' world", () => {
       expect(await texts(ui, ".m-psec[data-server] .m-health")).toEqual(["Connected", "Connected", "Disconnected"]);
       // Its own stack: a server's page pushed on Settings is still there
       // after a trip to Now; tapping the tab you're on pops it to its root.
+      // Settings' pages hide the bar (settings B, note 1), so the trip away
+      // is the tab's own click, from script.
+      const tab = (t) => ui.page.evaluate((t) => document.getElementById(`m-tab-${t}`).click(), t);
       await ui.page.click("#m-tab-settings");
       await ui.page.click('.m-srow[data-server]:has-text("box")');
       expect(await ui.page.textContent(".m-ltitle")).toBe("box");
-      await ui.page.click("#m-tab-now");
-      await ui.page.click("#m-tab-settings");
+      await tab("now");
+      expect(await ui.page.textContent(".m-ltitle")).toBe("Now");
+      await tab("settings");
       expect(await ui.page.textContent(".m-ltitle")).toBe("box");
-      await ui.page.click("#m-tab-settings");
+      await tab("settings");
       expect(await ui.page.textContent(".m-ltitle")).toBe("Settings");
       expect(ui.errors).toEqual([]);
     } finally {
@@ -400,11 +407,15 @@ describe.skipIf(!ready)("the shell, on the mockups' world", () => {
       const nav = await ui.page.evaluate(() => JSON.parse(localStorage.getItem("hut.mobile.nav")));
       expect(nav.last.view).toBe("session");
       expect(nav.last.ref).toMatch(/^hutson@studio:\d+\/termhut\/term:/);
-      // Settings' pages keep the bar and the accessory.
+      // Settings' pages hide the bar and the accessory (settings B, note 1);
+      // Settings' root keeps both.
       await ui.page.click("#m-tab-settings");
       await ui.page.click('[data-row="deviceKey"]');
+      expect(await ui.page.isVisible(".m-tabbar")).toBe(false);
+      expect(await ui.page.isVisible(".m-tacc")).toBe(false);
+      await ui.page.click(".m-nav .m-back");
       expect(await ui.page.isVisible(".m-tabbar")).toBe(true);
-      expect(await ui.page.isVisible(".m-tacc")).toBe(true);
+      await ui.page.waitForSelector(".m-tacc", { state: "visible" });
       // Tapped: the session, pushed onto Projects under its project.
       await ui.page.click(".m-tacc");
       await ui.page.waitForSelector("#terminal-pane", { state: "visible" });

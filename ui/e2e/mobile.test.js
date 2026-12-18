@@ -410,8 +410,12 @@ describe.skipIf(!ready)("phone layout", () => {
       ui.connect(STUDIO);
       await ui.page.click("#m-tab-settings");
       await ui.page.click('.m-srow[data-server]:has(.m-srow-title:text-is("studio"))');
-      const addCell = ".m-cell:has-text('Add a project…')";
-      await ui.page.click(addCell);
+      // Add project: the server page's ⋯ (mobileSettingsPages.test.js).
+      const addProject = async () => {
+        await ui.page.click('.m-nav [aria-label="studio: server actions"]');
+        await ui.page.click('.m-menu [role="menuitem"]:has-text("Add project")');
+      };
+      await addProject();
       await ui.page.waitForSelector(".server-picker .sp-cancel", { state: "visible" });
       const box = await ui.page.locator(".server-picker .sp-cancel").boundingBox();
       expect(box.height).toBeGreaterThanOrEqual(44);
@@ -419,7 +423,7 @@ describe.skipIf(!ready)("phone layout", () => {
       await ui.page.click(".server-picker .sp-cancel");
       await ui.page.waitForSelector(".server-picker", { state: "detached" });
 
-      await ui.page.click(addCell);
+      await addProject();
       await ui.page.waitForSelector(".server-picker");
       await ui.page.mouse.click(195, 4); // the sliver of scrim above the sheet
       await ui.page.waitForSelector(".server-picker", { state: "detached" });

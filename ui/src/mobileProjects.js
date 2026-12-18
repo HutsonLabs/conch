@@ -334,3 +334,6 @@ export function projectsActions() {
   });
   return [b];
 }
+
+// Settings › a server (mobileSettingsServer.js) and its device key page reuse these.
+export { serverActions, openProject, installKey };
