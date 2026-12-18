@@ -368,7 +368,8 @@ async function projectA({ ui, page, sleep }) {
 /// Now (now A, B; accessibility A, F, H): the agents' first read in, the
 /// list scrolled to `y` (now B's 352: the title inline, the bar minimized).
 const nowSteps = (y = 0) => async ({ page, sleep }) => {
-  await page.waitForFunction(() => document.querySelectorAll(".m-now-row").length >= 5, null, { timeout: 15000 }).catch(() => {});
+  // (4: the world's ended agent, 25 minutes ago, has aged out of Done recently)
+  await page.waitForFunction(() => document.querySelectorAll(".m-now-row").length >= 4, null, { timeout: 15000 }).catch(() => {});
   if (y) {
     // A list long enough to scroll that far, as the mockup's is.
     await page.addStyleTag({ content: "html.mobile .m-screen::after { content: ''; display: block; height: 600px; }" });
@@ -426,10 +427,47 @@ async function searchC({ page }) {
   await page.waitForSelector(".m-sempty");
 }
 
+/// Now C: nothing waiting or working. The world's waiting and working
+/// agents are gone from their servers (their holders and Claude sessions);
+/// the ones that finished stay. Shared with ui/e2e/mobileNow.test.js.
+export function scriptQuiet(backend, opts = {}) {
+  const w = world.iphoneWorld(opts);
+  const h = w.handlers();
+  const busy = world.AGENTS.filter((a) => a.state === "waiting" || a.state === "working");
+  const sessions = new Set(busy.map((a) => a.session).filter(Boolean));
+  const pids = new Set(busy.map((a) => a.pid));
+  backend.on("pane_list_remote", (args) => String(h.pane_list_remote(args)).split("\n")
+    .filter((l) => !sessions.has(l.split("\t")[1])).join("\n"));
+  backend.on("claude_state", (args) => {
+    const r = h.claude_state(args);
+    return {
+      sessions: r.sessions.filter((x) => x.status !== "waiting" && x.status !== "busy"),
+      panes: r.panes.filter((p) => !pids.has(p.panePid)),
+    };
+  });
+}
+
+/// The phone offline (states E): navigator.onLine false and the `offline`
+/// event, as WKWebView says it when the path goes.
+export const goOffline = (page, off = true) => page.evaluate((off) => {
+  Object.defineProperty(navigator, "onLine", { configurable: true, get: () => !off });
+  window.dispatchEvent(new Event(off ? "offline" : "online"));
+}, off);
+
+/// Now C: quiet scripted, the agents read again.
+const quietSteps = async ({ ui, page, sleep }) => {
+  scriptQuiet(ui.backend, { states: { pi: "connected" } });
+  await page.evaluate(() => import("/src/agentStore.js").then((m) => m.refreshAgentCards()));
+  await page.waitForSelector(".m-now-empty", { timeout: 15000 }).catch(() => {});
+  await sleep(400);
+};
+
 export const MOCKUP_STATES = {
   now: {
     _: { nav: { tab: "now" }, steps: nowSteps() },
     B: { steps: nowSteps(352) },
+    // Nothing needs you: studio, box and pi all up, nothing waiting or working.
+    C: { worldOpts: { states: { pi: "connected" } }, steps: quietSteps },
   },
   projects: {
     _: { nav: { tab: "projects" }, steps: projectsSteps },
@@ -502,7 +540,19 @@ export const MOCKUP_STATES = {
   },
   states: {
     _: { nav: { tab: "now" } },
-    A: { doc: { anchors: [], servers: [] } },
+    // First run: no servers.
+    A: { doc: { anchors: [], servers: [] }, steps: async ({ page, sleep }) => {
+      await page.waitForSelector(".m-now-first", { timeout: 8000 }).catch(() => {});
+      await sleep(300);
+    } },
+    // pi unreachable (the world's default): its section and error row, no rows (Q14).
+    D: { steps: nowSteps() },
+    // Offline (the .light the mockup draws): one card, the strip as empty rings.
+    E: { steps: async (env) => {
+      await nowSteps()(env);
+      await goOffline(env.page);
+      await env.sleep(300);
+    } },
     C: { nav: SESSION() },
     F: { nav: SESSION("hutserver", "dev@box.tail3c1e.ts.net:0") },
   },
@@ -513,6 +563,8 @@ export const MOCKUP_STATES = {
     // Now with Reduce Motion (.rm), and with VoiceOver's order (H).
     F: { steps: nowSteps() },
     H: { steps: nowSteps() },
+    // Now in light (the .light the mockup draws).
+    G: { steps: nowSteps() },
     C: { nav: SESSION() },
     D: { nav: REVIEW },
     // Session B under Reduce Transparency (the .rt the mockup draws).

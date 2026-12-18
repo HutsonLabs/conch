@@ -15,26 +15,46 @@
 //
 // Nothing here approves, stops or deletes an agent: you answer in its TUI.
 import { el } from "./dom.js";
+import { invoke } from "./tauri.js";
 import { toast } from "./toast.js";
 import { anchorsSnapshot, gitReadout, connKey, onLocationChange, setActiveAnchor, activeAnchor } from "./anchors.js";
 import { remoteStatus, hostName } from "./remoteUi.js";
+import { retryIfDown } from "./remoteStatus.js";
+import { openServerSheet } from "./mobileServerSheet.js";
+import { watchStrips } from "./tabstrip.js";
+import { sessionRef } from "./mobileRouter.js";
+import { refOf } from "./mobileTabs.js";
 import { serverGroups } from "./servers.js";
-import { onAgentCards, agentCards, agentDemand } from "./agentStore.js";
+import { onAgentCards, agentCards, agentDemand, refreshAgentCards } from "./agentStore.js";
 import { storeGet, storeSet, STORE_KEYS } from "./mobileStore.js";
-import { menu as sheetMenu } from "./mobileSheet.js";
+import { menu as sheetMenu, sheet as sheetOpen } from "./mobileSheet.js";
 import { kitIcon } from "./mobileIcons.js";
-import { nowModel, filterMenu, stepStrip, toggleFilter } from "./mobileNowModel.js";
+import { nowModel, filterMenu, stepStrip, toggleFilter, FIRST_RUN, HOW_IT_CONNECTS } from "./mobileNowModel.js";
 
 const baseName = (p) => String(p ?? "").replace(/\/+$/, "").split("/").pop() || String(p ?? "");
 
 let repaint = null; // the view on screen's repaint, null while it's away
 let wired = false;
 let cursor = null; // the strip's adjustable value, once VoiceOver moves it
+let showFinished = false; // now C's "Show what finished", until Now is left
+
+// The terminal's tabs as last drawn (tabstrip.js), to find the tab Start an
+// agent opens.
+let termTabs = [];
+watchStrips((strip, list) => {
+  if (strip.paneId === "terminal-pane") termTabs = list ?? [];
+});
+
+/// Is the phone offline? (states E). WKWebView keeps navigator.onLine with
+/// the system's path; `online` / `offline` say when it changes.
+const isOffline = () => typeof navigator !== "undefined" && navigator.onLine === false;
 
 function wireOnce() {
   if (wired) return;
   wired = true;
   onLocationChange(() => repaint?.());
+  window.addEventListener("online", () => repaint?.());
+  window.addEventListener("offline", () => repaint?.());
 }
 
 function serversNow() {
@@ -52,6 +72,8 @@ function modelNow() {
     filter: storeGet(STORE_KEYS.nowServerFilter),
     cursor,
     nowMs: Date.now(),
+    offline: isOffline(),
+    ax: !!document.documentElement.dataset.ax,
     nameOf: (c) => {
       const a = c.anchorId ? anchors.get(c.anchorId) : null;
       return a ? baseName(a.path) : c.project || baseName(c.cwd) || c.name;
@@ -86,6 +108,85 @@ function openRow(ctx, r, card) {
   toast("That agent's project isn't one of yours on this phone", "info");
 }
 
+/// The projects an agent can start in: every project on a connected server.
+function startable() {
+  const ok = new Set(serversNow().filter((s) => s.entry?.state === "connected").map((s) => s.key));
+  return anchorsSnapshot().anchors
+    .filter((a) => a.connection && !a.parentId && ok.has(connKey(a.connection)))
+    .sort((x, y) => (y.lastUsed ?? 0) - (x.lastUsed ?? 0));
+}
+
+/// Start an agent (now C): which project, as a sheet; then the agent's own
+/// TUI in a new shell there (agentTab.js), opened as its session.
+function startAgent(ctx) {
+  const list = startable();
+  if (!list.length) return toast("Add a project first: Projects, then a server's ⋯", "info");
+  const h = openSheet(ctx, {
+    title: "Start an agent",
+    subtitle: "In which project?",
+    content: (body) => {
+      const box = el("div", "m-now-pick");
+      for (const a of list) {
+        const b = el("button", "m-now-pick-row");
+        b.type = "button";
+        const name = baseName(a.path);
+        const server = hostName(a.connection);
+        const branch = gitReadout(a.id)?.branch ?? null;
+        b.setAttribute("aria-label", `${name}, on ${server}${branch ? `, branch ${branch}` : ""}`);
+        const tile = el("span", "m-now-tile");
+        tile.innerHTML = kitIcon("projects");
+        const txt = el("span", "m-now-pick-body");
+        txt.append(el("b", null, name), el("small", null, [server, branch].filter(Boolean).join(" · ")));
+        b.append(tile, txt);
+        b.addEventListener("click", () => {
+          h?.close?.();
+          launch(ctx, a);
+        });
+        box.append(b);
+      }
+      body.append(box);
+    },
+  });
+}
+
+async function launch(ctx, a) {
+  if (activeAnchor()?.id !== a.id) setActiveAnchor(a.id);
+  const before = new Set(termTabs.map((t) => t.id));
+  const started = import("./agentTab.js").then((m) => m.newAgentTab()).catch(() => null);
+  const t0 = performance.now();
+  let tid = null;
+  while (performance.now() - t0 < 4000) {
+    tid = termTabs.find((t) => !before.has(t.id))?.id ?? null;
+    if (tid != null) break;
+    await new Promise((r) => setTimeout(r, 60));
+  }
+  if (tid != null) ctx.openSession(sessionRef(connKey(a.connection), a.id, refOf("term", tid)));
+  else ctx.push({ view: "project", id: a.id, seg: "sessions" });
+  await started;
+}
+
+function openSheet(ctx, opts) {
+  try {
+    return ctx.sheet(opts);
+  } catch {
+    return sheetOpen(opts);
+  }
+}
+
+/// Reconnect a server that can't be reached: the same check as Projects'
+/// (ADD1's sheet, probing first).
+const reconnect = (conn) => openServerSheet({ server: conn, check: true });
+
+/// Try again (states E): the terminals re-attach (they listen for `online`),
+/// every server whose session gave up is retried, the agents re-read.
+function tryAgain() {
+  window.dispatchEvent(new Event("online"));
+  for (const s of serversNow()) retryIfDown(s.conn, { invoke, store: remoteStatus }).catch(() => {});
+  refreshAgentCards();
+  repaint?.();
+  if (isOffline()) toast("Still offline", "info");
+}
+
 // --- drawing ---------------------------------------------------------------------
 
 function glyph(name, cls = "") {
@@ -97,6 +198,7 @@ function glyph(name, cls = "") {
 function stripEl(m) {
   const s = m.strip;
   const strip = el("div", "m-now-strip");
+  if (s.stale) strip.dataset.stale = "";
   strip.tabIndex = 0;
   strip.setAttribute("role", "slider");
   strip.setAttribute("aria-label", s.label);
@@ -172,6 +274,88 @@ function rowEl(ctx, r, card) {
   return b;
 }
 
+function kit(name, cls = "") {
+  const s = el("span", `m-now-ic ${cls}`.trim());
+  s.setAttribute("aria-hidden", "true");
+  s.innerHTML = kitIcon(name);
+  return s;
+}
+
+function tintBtn(text, iconName, label, onClick) {
+  const b = el("button", "m-now-tinted");
+  b.type = "button";
+  if (label) b.setAttribute("aria-label", label);
+  b.append(kit(iconName), el("span", null, text));
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+/// A server that can't be reached (states D under Q14): its section, the
+/// head and the inline error row, no rows.
+function downEl(d) {
+  const sec = el("section", "m-now-sec m-now-down");
+  sec.dataset.server = d.key;
+  const head = el("div", "m-now-head");
+  const h = el("h2", null, d.title);
+  head.append(h);
+  const row = el("div", "m-now-err");
+  row.setAttribute("role", "alert");
+  const lead = el("span", "m-now-lead");
+  lead.append(glyph("error", "lg"));
+  const body = el("span", "m-now-body");
+  body.append(el("span", "m-now-title", d.error.title), el("span", "m-now-why", d.error.why));
+  const acts = el("span", "m-now-acts");
+  acts.append(tintBtn(d.error.action, "refresh", `${d.error.action} ${d.name}`, () => reconnect(d.conn)));
+  if (d.error.hint) acts.append(el("small", null, d.error.hint));
+  body.append(acts);
+  row.append(lead, body);
+  const list = el("div", "m-now-list");
+  list.append(row);
+  sec.append(head, list);
+  return sec;
+}
+
+/// Nothing waiting or working (now C): said plainly, across which servers,
+/// with one next step and the quiet link to what finished.
+function quietEl(ctx, q) {
+  const box = el("div", "m-now-empty");
+  box.setAttribute("role", "status");
+  const mark = el("span", "m-now-mark");
+  mark.append(glyph("done"));
+  const h = el("h2", null, q.title);
+  const p = el("p", null, q.text);
+  const go = el("button", "m-now-primary");
+  go.type = "button";
+  go.append(kit("sparkle"), el("span", null, q.cta));
+  go.addEventListener("click", () => startAgent(ctx));
+  box.append(mark, h, p, go);
+  if (q.more) {
+    const more = el("button", "m-now-link");
+    more.type = "button";
+    more.textContent = showFinished ? "Hide what finished" : q.more;
+    more.setAttribute("aria-expanded", String(showFinished));
+    more.addEventListener("click", () => {
+      showFinished = !showFinished;
+      repaint?.(true);
+    });
+    box.append(more);
+  }
+  return box;
+}
+
+/// The phone offline (states E): one card for one cause, and Try again.
+function offlineEl(o) {
+  const card = el("div", "m-now-offline");
+  card.setAttribute("role", "status");
+  const ic = el("span", "m-now-offic");
+  ic.setAttribute("aria-hidden", "true");
+  ic.innerHTML = kitIcon("globe");
+  const body = el("div", "m-now-offbody");
+  body.append(el("h2", null, o.title), el("p", null, o.text), tintBtn(o.action, "refresh", null, () => tryAgain()));
+  card.append(ic, body);
+  return card;
+}
+
 function sectionEl(ctx, g, cards) {
   const sec = el("section", "m-now-sec");
   sec.dataset.group = g.id;
@@ -196,13 +380,63 @@ function paintSummary(text) {
   t.replaceChildren(el("span", null, "Now"), ...(sub ? [sub] : []));
 }
 
+/// First run (states A): no servers yet. The model in one sentence, a worked
+/// example (one picture for VoiceOver), and Add server in the thumb zone.
+/// The tab bar stays: it's the app, not a gate.
+function renderFirstRun(screen, ctx) {
+  const f = FIRST_RUN;
+  const wrap = el("div", "m-now-first");
+  const h = el("h1", null, f.title);
+  const say = el("p", "m-now-say");
+  say.append(document.createTextNode(`${f.say[0]} `), el("b", null, f.say[1]));
+  const tree = el("div", "m-now-tree");
+  tree.setAttribute("role", "img");
+  tree.setAttribute("aria-label", f.label);
+  for (const n of f.tree) {
+    const row = el("div", `m-now-n l${n.level}`);
+    const tile = el("span", "m-now-tile");
+    tile.innerHTML = kitIcon(n.icon);
+    const txt = el("span", null);
+    const sub = el("small", null);
+    if (n.branch) sub.append(el("span", "m-now-branch", `⎇ ${n.branch}`), document.createTextNode(` · ${n.sub}`));
+    else sub.textContent = n.sub;
+    txt.append(el("b", null, n.name), sub);
+    row.append(tile, txt);
+    tree.append(row);
+  }
+  const cta = el("div", "m-now-cta");
+  const add = el("button", "m-now-primary");
+  add.type = "button";
+  add.append(kit("plus"), el("span", null, f.cta));
+  add.addEventListener("click", () => openServerSheet());
+  const help = el("button", "m-now-link");
+  help.type = "button";
+  help.textContent = f.help;
+  help.addEventListener("click", () => openSheet(ctx, {
+    title: f.help,
+    content: (body) => body.append(...HOW_IT_CONNECTS.map((t) => el("p", "m-now-help", t))),
+  }));
+  cta.append(add, help);
+  wrap.append(h, say, tree, cta);
+  screen.append(wrap);
+  // A server added: Now becomes the list.
+  repaint = () => {
+    if (serversNow().length) ctx.setNav(ctx.nav);
+  };
+  const unStatus = remoteStatus.subscribe(() => repaint?.());
+  return () => {
+    repaint = null;
+    document.body.removeAttribute("data-mfirst");
+    unStatus?.();
+  };
+}
+
 /// The Now view's render (mobileRouter.js): returns its cleanup.
 export function renderNow(screen, route, ctx) {
   wireOnce();
   let m = modelNow();
-  // No servers yet: today's welcome (the device key, Add a server) until
-  // the states slice draws first run (states A).
-  if (m.noServers) return ctx.legacy.servers();
+  document.body.toggleAttribute("data-mfirst", m.kind === "firstRun");
+  if (m.kind === "firstRun") return renderFirstRun(screen, ctx);
 
   const title = el("div", "m-ltitle", "Now");
   title.setAttribute("role", "heading");
@@ -211,19 +445,33 @@ export function renderNow(screen, route, ctx) {
   const root = el("div", "m-now");
   screen.append(title, top, root);
   let sig = "";
-  const paint = () => {
-    const next = JSON.stringify(m);
-    if (next === sig) return;
+  const paint = (force = false) => {
+    const next = JSON.stringify(m) + showFinished;
+    if (next === sig && !force) return;
     sig = next;
     const focused = document.activeElement;
-    const keepStrip = top.contains(focused);
-    const keep = root.contains(focused) ? focused.dataset.id ?? null : null;
+    const keepStrip = top.contains(focused) && focused.classList.contains("m-now-strip");
+    const keep = root.contains(focused) ? focused.dataset.id ?? (focused.classList.contains("m-now-link") ? "link" : null) : null;
     const cards = new Map(agentCards().map((c) => [c.id, c]));
-    top.replaceChildren(stripEl(m));
-    const secs = m.groups.filter((g) => g.rows.length).map((g) => sectionEl(ctx, g, cards));
-    // Nothing to list (NOW2 draws the designed empty state, now C).
-    root.replaceChildren(...(secs.length ? secs : [el("p", "m-now-none", "Nothing needs you right now.")]));
+    top.replaceChildren(...(m.offline ? [offlineEl(m.offline)] : []), stripEl(m));
+    top.dataset.kind = m.kind;
+    root.dataset.kind = m.kind;
+    const groups = m.groups.filter((g) => g.rows.length);
+    const out = [];
+    // Waiting on you first; what can't be reached under it, never above a
+    // live agent that needs you (states D, note 2); then the rest.
+    for (const g of groups.filter((x) => x.id === "waiting")) out.push(sectionEl(ctx, g, cards));
+    for (const d of m.down) out.push(downEl(d));
+    if (m.kind === "quiet") {
+      if (m.quiet) out.push(quietEl(ctx, m.quiet));
+      else if (m.pending) out.push(el("p", "m-now-none", m.pending));
+      if (m.quiet && showFinished && m.finished.rows.length) out.push(sectionEl(ctx, m.finished, cards));
+    } else {
+      for (const g of groups.filter((x) => x.id !== "waiting")) out.push(sectionEl(ctx, g, cards));
+    }
+    root.replaceChildren(...out);
     if (keepStrip) top.querySelector(".m-now-strip")?.focus({ preventScroll: true });
+    else if (keep === "link") root.querySelector(".m-now-link")?.focus({ preventScroll: true });
     else if (keep) root.querySelector(`[data-id="${CSS.escape(keep)}"]`)?.focus({ preventScroll: true });
     paintSummary(m.summary);
     document.querySelector(".m-now-filter")?.toggleAttribute("data-on", !!m.filter);
@@ -231,10 +479,11 @@ export function renderNow(screen, route, ctx) {
   paint();
   // The router paints its bar after this returns: the summary goes in then.
   queueMicrotask(() => paintSummary(m.summary));
-  repaint = () => {
+  repaint = (force = false) => {
     m = modelNow();
-    if (m.noServers) return ctx.setNav(ctx.nav);
-    paint();
+    // The last server forgotten: the whole screen changes (first run).
+    if (m.kind === "firstRun") return ctx.setNav(ctx.nav);
+    paint(force);
   };
   agentDemand("mobileNow", true);
   const unStatus = remoteStatus.subscribe(() => repaint?.());
@@ -245,6 +494,8 @@ export function renderNow(screen, route, ctx) {
   const tick = setInterval(() => repaint?.(), 60_000);
   return () => {
     repaint = null;
+    showFinished = false;
+    document.body.removeAttribute("data-mfirst");
     agentDemand("mobileNow", false);
     unStatus?.();
     unCards?.();
@@ -255,6 +506,8 @@ export function renderNow(screen, route, ctx) {
 
 /// The toolbar: Filter by server, a glass circle (now A).
 export function nowActions(ctx) {
+  // First run: nothing to filter (states A draws no toolbar).
+  if (!serversNow().length) return [];
   const b = el("button", "m-gc m-glass m-now-filter");
   b.type = "button";
   b.setAttribute("aria-label", "Filter by server");

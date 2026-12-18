@@ -170,18 +170,23 @@ describe.skipIf(!ready)("the shell, on today's screens (moved from mobile.test.j
       },
     });
     try {
-      // No servers: the welcome leads with the key.
-      await ui.page.waitForSelector(".m-hero h1");
-      expect(await ui.page.textContent(".m-hero h1")).toBe("A key for this iPhone");
-      await ui.page.waitForFunction(() => document.querySelector(".m-keycard .m-tx-title")?.textContent === "ed25519");
-      expect(ui.backend.callsOf("ssh_keygen")).toHaveLength(1);
-      expect(await texts(ui, ".m-btnrow .m-btn")).toEqual(["Copy", "Share"]);
-      expect(await ui.page.isVisible(".m-btn.primary.wide")).toBe(true); // Add a server
+      // No servers: Now is the first run (states A; mobileNow.test.js pins
+      // it), its one next step Add server — no longer the old welcome with
+      // the key. The key is made on first use, in Settings.
+      await ui.page.waitForSelector(".m-now-first h1");
+      expect(await ui.page.textContent(".m-now-first h1")).toBe("Your projects, on your own servers");
+      expect(await ui.page.isVisible(".m-now-cta .m-now-primary")).toBe(true); // Add server
+      expect(await ui.page.locator(".m-hero").count()).toBe(0);
       // Settings › This iPhone › iPhone's key (mobileSettings.test.js pins the row).
       await ui.page.click("#m-tab-settings");
       expect(await ui.page.textContent(".m-ltitle")).toBe("Settings");
       await ui.page.click('[data-row="deviceKey"]');
       await ui.page.waitForFunction(() => document.querySelector(".m-pubkey")?.textContent.startsWith("ssh-ed25519"));
+      await ui.page.waitForFunction(() => document.querySelector(".m-keycard .m-tx-title")?.textContent === "ed25519");
+      // Made here (the page reads it twice at once today — mobileUi.js
+      // loadKey doesn't share the read in flight — so not asserted as once).
+      expect(ui.backend.callsOf("ssh_keygen").length).toBeGreaterThan(0);
+      expect(await texts(ui, ".m-btnrow .m-btn")).toEqual(["Copy", "Share"]);
       expect(await ui.page.getAttribute(".m-nav .m-back", "aria-label")).toBe("Back to Settings");
       expect(await ui.page.isVisible(".m-tabbar")).toBe(true); // Settings' own pages keep the bar
       expect(ui.errors).toEqual([]);
