@@ -185,3 +185,67 @@ html.mobile[data-glass="solid"] .m-pj-actions .m-pj-act.m-glass { -webkit-backdr
 
 /* ⋯ is glass (the frame's button reset would take it off a button). */
 html.mobile .m-pj-more.m-glass { background: var(--m-glass-bg); }
+
+/* The branch sheet (design/iphone/project.html D; mobileBranchSheet.js, PJ4):
+   on F6's sheet at the medium detent. The filter field, then Worktrees and
+   Branches (and Remote branches) as group heads over lists that are a quiet
+   fill inside the glass, not more glass. A row: the branch glyph, the name
+   in the code face (the current one tinted and checked), its meta line. The
+   New branch sheet: the name field, what's wrong with it, what it does. The
+   Stash & switch ask: why, then the button and Cancel, full width. */
+html.mobile :is(.m-br, .m-br-new) .m-br-field {
+  display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px; margin: 0 0 12px; border-radius: 22px;
+  box-sizing: border-box; background: var(--m-fill); color: var(--m-label-2);
+}
+html.mobile :is(.m-br, .m-br-new) .m-br-field .m-br-ic { display: grid; place-items: center; flex: none; }
+html.mobile :is(.m-br, .m-br-new) .m-br-field .m-br-ic svg { width: 18px; height: 18px; }
+html.mobile :is(.m-br, .m-br-new) .m-br-field input {
+  flex: 1; min-width: 0; height: 44px; margin: 0; padding: 0; border: 0; outline: none; background: none; color: var(--m-label);
+  font: 400 calc(17px * var(--m-type))/1 var(--font-ui); -webkit-appearance: none; appearance: none;
+}
+html.mobile :is(.m-br, .m-br-new) .m-br-field input.m-br-name { font-family: var(--font-mono); font-size: calc(16px * var(--m-type)); }
+html.mobile :is(.m-br, .m-br-new) .m-br-field input::placeholder { color: var(--m-label-2); opacity: 1; }
+html.mobile :is(.m-br, .m-br-new) .m-br-group {
+  margin: 0; padding: 4px 6px 8px; font: 600 calc(13px * var(--m-type))/1 var(--font-ui); letter-spacing: 0; color: var(--m-label-2);
+}
+html.mobile :is(.m-br, .m-br-new) .m-br-list { margin: 0 0 14px; border-radius: 20px; overflow: hidden; background: var(--m-fill); }
+html.mobile :is(.m-br, .m-br-new) .m-br-row {
+  position: relative; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 50px; box-sizing: border-box;
+  margin: 0; padding: 6px 14px; border: 0; border-radius: 0; background: none; color: var(--m-label); text-align: left;
+}
+html.mobile :is(.m-br, .m-br-new) .m-br-row + .m-br-row::before {
+  content: ""; position: absolute; top: 0; right: 0; left: 48px; height: .5px; background: var(--m-sep);
+}
+html.mobile :is(.m-br, .m-br-new) .m-br-row:active { background: var(--m-glass-on); }
+html.mobile :is(.m-br, .m-br-new) .m-br-row[aria-busy="true"] { opacity: .6; }
+html.mobile :is(.m-br, .m-br-new) .m-br-lead { flex: none; width: 24px; display: grid; place-items: center; color: var(--m-label-2); }
+html.mobile :is(.m-br, .m-br-new) .m-br-lead svg { width: 17px; height: 17px; }
+html.mobile :is(.m-br, .m-br-new) .m-br-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+html.mobile :is(.m-br, .m-br-new) .m-br-title {
+  font: 550 calc(15.5px * var(--m-type))/1.2 var(--font-mono); letter-spacing: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+html.mobile :is(.m-br, .m-br-new) .m-br-row.cur .m-br-title { color: var(--m-tint); }
+html.mobile :is(.m-br, .m-br-new) .m-br-meta {
+  display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; overflow: hidden;
+  font: 500 calc(12.5px * var(--m-type))/1.3 var(--font-ui); color: var(--m-label-2);
+}
+/* On the list's fill the state's word leans toward the label, so it reads at 4.5:1 there too. */
+html.mobile :is(.m-br, .m-br-new) .m-br-meta .m-state { font-size: calc(12.5px * var(--m-type)); color: color-mix(in oklab, var(--m-state) 80%, var(--m-label)); }
+html.mobile :is(.m-br, .m-br-new) .m-br-mt { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+html.mobile :is(.m-br, .m-br-new) .m-br-sep { color: var(--m-label-3); }
+html.mobile :is(.m-br, .m-br-new) .m-br-check { flex: none; display: grid; place-items: center; color: var(--m-tint); }
+html.mobile :is(.m-br, .m-br-new) .m-br-check svg { width: 18px; height: 18px; }
+html.mobile :is(.m-br, .m-br-new) :is(.m-br-note, .m-br-hint) {
+  margin: 4px 6px 14px; font: 500 calc(13px * var(--m-type))/1.35 var(--font-ui); color: var(--m-label-2);
+}
+html.mobile :is(.m-br, .m-br-new) .m-br-err { margin: -4px 6px 8px; min-height: 1.3em; font: 600 calc(13px * var(--m-type))/1.3 var(--font-ui); color: var(--m-error); }
+html.mobile .m-br-confirm { display: flex; flex-direction: column; gap: 10px; padding: 0 4px 12px; }
+html.mobile .m-br-confirm .m-br-why {
+  margin: 0 0 8px; font: 500 calc(14px * var(--m-type))/1.4 var(--font-mono); color: var(--m-label-2); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+html.mobile .m-br-confirm :is(.m-br-yes, .m-br-no) {
+  min-height: 50px; border: 0; border-radius: 25px; font: 650 calc(17px * var(--m-type))/1 var(--font-ui); letter-spacing: -0.01em;
+}
+html.mobile .m-br-confirm .m-br-yes { color: var(--m-on-tint); background: var(--m-tint); }
+html.mobile .m-br-confirm .m-br-no { color: var(--m-label); background: var(--m-fill); }

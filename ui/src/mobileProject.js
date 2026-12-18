@@ -123,6 +123,7 @@ let branchHandler = null;
 export function setBranchHandler(fn) {
   branchHandler = typeof fn === "function" ? fn : null;
 }
+const branchSheet = import("./mobileBranchSheet.js"); setBranchHandler((btn, env) => branchSheet.then((m) => m.openBranchSheet(btn, env))); // PJ4's branch sheet
 
 // --- the model's inputs -------------------------------------------------------------
 

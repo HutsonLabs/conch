@@ -430,6 +430,42 @@ async function projectA({ ui, page, sleep }) {
   await sleep(1200);
 }
 
+/// Project D: the branch sheet over term.hut's Sessions, at the medium
+/// detent (PJ4). The world's working claude in .worktrees/ios-projects
+/// (claude_state's worktree, as BRANCHES draws it), and main tracking
+/// origin/main as git_branches says it.
+async function projectD({ ui, page, sleep }) {
+  const p = world.PROJECTS.find((x) => x.id === "termhut");
+  const wt = `${p.path}/${world.BRANCHES.worktrees[1].path}`;
+  const claudeState = ui.world.handlers().claude_state;
+  ui.backend.on("claude_state", (args) => {
+    const out = claudeState(args);
+    for (const s of out.sessions) {
+      if (s.cwd === p.path && s.status === "busy") Object.assign(s, { worktree: wt, cwd: wt, branch: world.BRANCHES.worktrees[1].branch });
+    }
+    return out;
+  });
+  const cur = world.BRANCHES.worktrees[0];
+  ui.backend.on("git_branches", () => ({
+    local: [
+      ...world.BRANCHES.worktrees.map((w) => ({ name: w.branch, current: !!w.current, upstream: w.current ? `origin/${w.branch}` : null, ahead: w.ahead ?? null, behind: w.behind ?? null })),
+      ...world.BRANCHES.branches.map((b) => ({ name: b.name, current: false, upstream: b.upstream ?? null, ahead: b.upstream ? 0 : null, behind: b.upstream ? 0 : null })),
+    ],
+    remote: [`origin/${cur.branch}`, ...world.BRANCHES.branches.filter((b) => b.upstream).map((b) => b.upstream)],
+  }));
+  await page.waitForSelector(".m-pj-branch");
+  ui.backend.emit("git://status", { root: p.path, snapshot: world.iphoneWorld().snapshot(p) });
+  await page.waitForSelector('.m-pj-row[data-state="waiting"]', { timeout: 8000 }).catch(() => {});
+  // The agent cards read in on their own clock (agentStore.js paces 4–10s).
+  await page.evaluate(async () => {
+    const { agentCards } = await import("/src/agentStore.js");
+    for (let i = 0; i < 250 && !agentCards().some((c) => c.where?.path); i++) await new Promise((r) => setTimeout(r, 100));
+  });
+  await page.click(".m-pj-branch");
+  await page.waitForSelector(".m-br-row", { timeout: 8000 }).catch(() => {});
+  await sleep(600);
+}
+
 /// Now (now A, B; accessibility A, F, H): the agents' first read in, the
 /// list scrolled to `y` (now B's 352: the title inline, the bar minimized).
 const nowSteps = (y = 0) => async ({ page, sleep }) => {
@@ -607,7 +643,7 @@ export const MOCKUP_STATES = {
         await sleep(1200);
       },
     },
-    D: { nav: PROJECT("changes") },
+    D: { worldOpts: PI_UP, steps: projectD },
   },
   session: {
     _: { nav: SESSION() },
