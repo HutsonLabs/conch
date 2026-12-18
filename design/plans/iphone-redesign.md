@@ -100,7 +100,62 @@ Until a line is filled in, its default stands only for slices it doesn't block._
 
 | # | Answer | By, date |
 |---|---|---|
-| | | |
+| Q1 | Yes (default): diff styles move into kit.css, design-only; the app keeps its own in `ui/mobile/review.css` | Dr. Hutson, 2026-12-18 |
+| Q2 | Yes (default): every pushed screen hides the tab bar and the accessory | Dr. Hutson, 2026-12-18 |
+| Q3 | Yes (default): "−84 +91 · fn"; the raw @@ goes in the VoiceOver hint and ⋯ › Copy as patch | Dr. Hutson, 2026-12-18 |
+| Q4 | No (default): a fold is view state only, per hunk on the device (mobileStore); review state untouched | Dr. Hutson, 2026-12-18 |
+| Q5 | Yes (default): at agent input boxes agentSessions.js recognises; never at a permission or choice prompt | Dr. Hutson, 2026-12-18 |
+| Q6 | Yes (default): the landscape short layout drops the compose line | Dr. Hutson, 2026-12-18 |
+| Q7 | Yes (default): combo keys as filled chips; peach means waiting | Dr. Hutson, 2026-12-18 |
+| Q8 | Allowed (default), behind a confirmation, as the Sessions view's `shellPersist.stopSessions`; never a removed agent command | Dr. Hutson, 2026-12-18 |
+| Q9 | Yes (default): swipe the bottom bar to switch sessions | Dr. Hutson, 2026-12-18 |
+| Q10 | No (default): the accessory shows on tab roots only | Dr. Hutson, 2026-12-18 |
+| Q11 | Yes (default): New agent primary, New shell secondary | Dr. Hutson, 2026-12-18 |
+| Q12 | In scope (default): one button, Sync / Push N / none, reusing `paintAhead`'s push and the existing pull | Dr. Hutson, 2026-12-18 |
+| Q13 | Yes (default): a swipe stages or unstages (`initSwipeToStage`); Discard behind a confirmation | Dr. Hutson, 2026-12-18 |
+| Q14 | **No — collapse it.** A disconnected server's projects are not shown (no dimmed last-known rows). Its section keeps its header with the health shape + word and the inline error row (cause, host, hint), no project rows. Now shows no last-known rows for it. A deviation from projects C and states D | Dr. Hutson, 2026-12-18 |
+| Q15 | Yes (default): Add project in the server's ⋯ | Dr. Hutson, 2026-12-18 |
+| Q16 | Yes (default): a per-theme contrast floor, `--state-waiting-text` (themes.js), hsl(20,62%,42%) in Default-as-light; white badge number on peach | Dr. Hutson, 2026-12-18 |
+| Q17 | Yes (default): invisible hit slop to 44pt, drawn size unchanged | Dr. Hutson, 2026-12-18 |
+| Q18 | Default: the terminal starts at 19pt at the AX sizes and stays its own setting; the phone default becomes 13pt | Dr. Hutson, 2026-12-18 |
+| Q19 | Yes (default): `role="slider"` with `aria-valuetext` | Dr. Hutson, 2026-12-18 |
+| Q20 | Default: Done's check glyph with its own word and time ("Ended · 9:27"), under Done recently | Dr. Hutson, 2026-12-18 |
+| Q21 | Yes (default): `uiScale` hidden on the phone and ignored there | Dr. Hutson, 2026-12-18 |
+| Q22 | Default: one editor (mobileKeyEditor.js) as a large sheet from both places; session E is canonical | Dr. Hutson, 2026-12-18 |
+| Q23 | Yes (default): a full-width Connect at the bottom | Dr. Hutson, 2026-12-18 |
+| Q24 | No (default): no Top hit row; Return opens the first result | Dr. Hutson, 2026-12-18 |
+| Q25 | Default: grabber and flick, as drawn (session H, J) | Dr. Hutson, 2026-12-18 |
+| Q26 | Yes (default): a faded pad's first touch sends its key | Dr. Hutson, 2026-12-18 |
+| Q27 | No (default): mirror the right hand's low spot; revisit after device testing | Dr. Hutson, 2026-12-18 |
+| Q28 | No (default): the keyboard never opens by itself | Dr. Hutson, 2026-12-18 |
+| Q29 | Yes (default): "Keyboard" | Dr. Hutson, 2026-12-18 |
+| Q30 | No (default): no built-in Default Light; a test-only light source matching kit.css `.light`, plus a sample of Gogh light themes | Dr. Hutson, 2026-12-18 |
+| Q31 | **Exclude haptics.** No ios_haptics.rs, no haptics.js, no haptics plugin. NAT1 is only `os_voiceover` and `os_increase_contrast`; dpad.js `createRepeat` returns no haptic kinds | Dr. Hutson, 2026-12-18 |
+| Q32 | **Replace in place, no flag.** No `mobile.redesign` setting, no `mobileFlags.js`, no `?redesign=1`. Slices change the live iPhone UI as they land | Dr. Hutson, 2026-12-18 |
+| Q33 | **No R1.** .devkit.toml is unchanged; the release is `kit push` then `scripts/spaces-dispatch.sh release.yml dry_run=false --wait` (after the preflight dispatch) | Dr. Hutson, 2026-12-18 |
+| Q34 | **One release, when the full mobile experience is complete** (§7's definition of done). A device smoke test partway with a local dev build | Dr. Hutson, 2026-12-18 |
+
+### What the answers change
+
+These amend the rest of the plan; the lines that contradicted them are edited to match.
+
+1. **No flag (Q32).** F1 drops `mobileFlags.js`, its test and the `mobile.redesign` key. N2's
+   router replaces the old IA directly, but each registered view's stub renders the old screen's
+   content where one exists (now and projects → today's servers/server rendering, search →
+   today's search, settings → today's settings), so main stays usable until the screen's slice
+   replaces it. `ui/e2e/mobile.test.js` is no longer frozen: the slice that replaces a screen
+   moves that screen's old-IA tests out of mobile.test.js, rewriting them to pin the new screen
+   in its own `ui/e2e/mobile<Screen>.test.js` (never deleting one without its replacement); the
+   iPad tests stay untouched. Slices that edit mobile.test.js run one at a time. e2e uses
+   `/app/?mobile=1`. X1 becomes the cleanup only: delete the old IA's leftover code and
+   mobile.css rules, reshoot mobileShots.js, rewrite docs/mobile.md (no flag flip, no X1a/X1b
+   split). Rollback is `jj revert` of the offending slice and a new release.
+2. **No haptics (Q31).** NAT1's write set drops ios_haptics.rs and ui/src/haptics.js; DP2 has no
+   haptics; §9's haptics row notes they're out.
+3. **No R1 (Q33).** R2 uses `kit push` and the dispatch.
+4. **Offline servers collapse (Q14).** NOW2 and PRJ1 implement the collapsed form: the header
+   with health shape + word and the inline error row, no project rows, nothing last-known on
+   Now. Both note it as a deviation from projects C and states D.
 
 ---
 
@@ -131,10 +186,12 @@ unit test, a thin DOM module, its own stylesheet, and its own e2e file.
   symlink `src-tauri/frontend/mobile -> ../../ui/mobile`. Without it the iOS build ships without
   the sheets; [src-tauri/tests/frontend_dist.rs](../../src-tauri/tests/frontend_dist.rs) fails
   until it's there. [ui/mobile.css](../../ui/mobile.css) keeps the tokens, the frame and today's
-  rules. Old rules are deleted only at cutover (X1).
+  rules. Old rules are deleted in the cleanup (X1).
 - **A router with registered views (N2).** mobileUi.js becomes a router: `render()` looks the
   route's view up in a registry and calls its module. N2 registers every new view as a stub, so
-  screen slices fill in their own module and never edit mobileUi.js. The contract:
+  screen slices fill in their own module and never edit mobileUi.js. A stub renders the old
+  screen's content where one exists (now and projects → today's servers/server rendering, search
+  → today's search, settings → today's settings), so main stays usable until the screen lands (Q32). The contract:
   `registerView(name, { render(screen, route, ctx), chrome: { tabBar, accessory, largeTitle } })`,
   where `ctx` is `{ nav, setNav, push, pop, openSession(ref), openReview(target),
   compose(prefill), sheet(opts), menu(anchor, entries) }`. A slice that needs a new ctx hook asks
@@ -203,18 +260,18 @@ State keys are listed under State below.
 
 | Screens | Changes | New (pure → DOM, css) | Data |
 |---|---|---|---|
-| **Now** A, B, C; states A (first run), D (server unreachable), E (offline); accessibility A, F, G, H | mobileUi.js (router stub only, N2) | `mobileNowModel.js`: groups every agent card on every server into Waiting / Working / Done recently, plus "Can't reach" for down servers with last-known rows (Q14); sort; badge count (excludes last-known); relative time ("2m", "2 min ago" at AX); the one-sentence VoiceOver label in the fixed order (accessibility H); the server strip model → `mobileNow.js`, `now.css` | agentStore.js `agentCards()` / `onAgentCards`, agentModel.js, remoteStatus.js `chipModel`, servers.js `serverGroups` |
-| **Projects** A, B, C | the server ⋯ actions move out of `renderServer` (mobileUi.js) at X1 | `mobileProjectsModel.js`: sections per server with health (shape + word), the inline error row (cause, host, timeout, hint), dimmed last-known projects, branch with ahead/behind, waiting and working counts, VoiceOver sentence → `mobileProjects.js`, `projects.css` | anchors.js `anchorsSnapshot`, `gitReadout`, remoteStatus, remoteIncident.js `incidentMessage` |
+| **Now** A, B, C; states A (first run), D (server unreachable), E (offline); accessibility A, F, G, H | mobileUi.js (router stub only, N2) | `mobileNowModel.js`: groups every agent card on every server into Waiting / Working / Done recently, plus "Can't reach" for down servers as the header and error row only, no last-known rows (Q14); sort; badge count; relative time ("2m", "2 min ago" at AX); the one-sentence VoiceOver label in the fixed order (accessibility H); the server strip model → `mobileNow.js`, `now.css` | agentStore.js `agentCards()` / `onAgentCards`, agentModel.js, remoteStatus.js `chipModel`, servers.js `serverGroups` |
+| **Projects** A, B, C | the server ⋯ actions move out of `renderServer` (mobileUi.js); the leftovers go at X1 | `mobileProjectsModel.js`: sections per server with health (shape + word), the inline error row (cause, host, timeout, hint), no project rows for a disconnected server (Q14), branch with ahead/behind, waiting and working counts, VoiceOver sentence → `mobileProjects.js`, `projects.css` | anchors.js `anchorsSnapshot`, `gitReadout`, remoteStatus, remoteIncident.js `incidentMessage` |
 | **Project** A (Sessions) | — | `mobileProjectModel.js`: header (name, branch capsule, server health), segment badges, agent and shell rows (shape, word, last line), bottom actions (New agent primary, Q11) → `mobileProject.js`, `project.css` | mobileTabs.js `mergeTabs` (session order), terminals.js `tabStates`, agentStore |
 | **Project** B (Files) | — | breadcrumbs and list rows in `mobileFilesModel.js` → `mobileProjectFiles.js`, `project-files.css`. The LSP label is read from lspStatus | `fs_list` / `fs_search` invokes (as mobileUi.js `runSearch`), lspStatus.js |
 | **Project** C (Changes) | today's `initSwipeToStage` and `paintAhead` move here | `mobileChangesModel.js`: upstream line, the one branch action (Sync / Push N / none, Q12), staged and unstaged groups → `mobileProjectChanges.js`, `project-changes.css` | the `git://status` snapshot (gitSnapshot), the existing git invokes |
 | **Project** D (branch sheet) | — | `mobileBranchSheet.js` on the F6 sheet | the existing `#branch-menu` data source |
 | **Session** A, C, D; states B, C, F | mobileTabs.js (reused for the order), terminals.js (claim size, `focusTerminal`) | `sessionBar.js`: the project's sessions in order, the current one, the neighbour peeking in, swipe → next/prev, adjustable value text (Q9) → `mobileSession.js` (glass top: back, title capsule with state, ⋯; collapses to a 30pt capsule while typing or with the pad on), `session.css`. `mobileSessionMenu.js` (session C: A−/A+, Rename, Copy screen, Select text, Customize keys, D-pad toggle, Close session with confirm, Q8). The states: connectStages.js `foldStages` (F3) for states B; the dropped banner and dimmed terminal for states C; the ended transcript with New session and Review for states F | terminals.js, remoteStatus, shellPersist.js `stopSessions` (Q8) |
-| **Session** B (typing), D (landscape) | mobileTyping.js (compose line at the agent input, Q5; capsule chrome; dispatches `m-keyboard`), composeLine.js (`composeVisible` gains `agentInput`), mobileViewport.js (short layout drops the compose line, Q6), keyRow.js (`combo` chips, Q7) | the typing rules move out of mobile.css into `typing.css` at X1. Until then, overrides live in `typing.css` behind the flag | agentSessions.js (the agent's input state) |
+| **Session** B (typing), D (landscape) | mobileTyping.js (compose line at the agent input, Q5; capsule chrome; dispatches `m-keyboard`), composeLine.js (`composeVisible` gains `agentInput`), mobileViewport.js (short layout drops the compose line, Q6), keyRow.js (`combo` chips, Q7) | the typing rules move out of mobile.css into `typing.css` at X1. Until then, overrides live in `typing.css` | agentSessions.js (the agent's input state) |
 | **Session** E / **Settings** C (Customize keys) | mobileKeyEditor.js: becomes a large sheet on F6, ✓/× toolbar, filled combo chips, Move up / Move down actions (Q22) | — | `mobile.keyRow.*` settings (unchanged) |
-| **D-pad**: session F, G, H, I, J, K, L, M | — | **`dpad.js`** (pure, below) → `mobileDpad.js`, `dpad.css`; `haptics.js` (a thin invoke wrapper, a no-op off iOS) | keyRow.js `keyBytes`; terminals.js `appCursor` (`pane.term.modes.applicationCursorKeysMode`, terminals.js:192) |
+| **D-pad**: session F, G, H, I, J, K, L, M | — | **`dpad.js`** (pure, below) → `mobileDpad.js`, `dpad.css` (no haptics, Q31) | keyRow.js `keyBytes`; terminals.js `appCursor` (`pane.term.modes.applicationCursorKeysMode`, terminals.js:192) |
 | **Review** A, A′, B, C, D, E | agentReviewUi.js unchanged (the desktop's). The phone gets its own screen | `mobileReviewModel.js`: summary, file rows (letter, turn, +/−, VoiceOver sentence), commits filter, "not this agent's" group, hunk heads ("−84 +91 · fn", Q3), fold state (Q4), pager, AX gutter rule (accessibility C, D) → `mobileReview.js`, `review.css`. Quote in session → `ctx.compose("path:line ")` | agentReview.js (`diffHunks`, `attribution`, `turnsOf`, `listRows`, `hunkExcerpt`), gitHunks.js `wordDiffParts`, agentModel.js `reviewTarget` |
-| **Search** A, B, C | `renderSearch` / `runSearch` / `commands` in mobileUi.js are replaced at X1 | `mobileSearchModel.js`: scopes with counts (dimmed when empty, never reshuffled), groups sessions → commands → files, recents, the no-results reason (names the servers, kinds and project count; an offline server first) → `mobileSearch.js` (the field at the bottom, standing on the keyboard), `search.css` | `fs_search`, agentStore, anchors, the commands list |
+| **Search** A, B, C | `renderSearch` / `runSearch` / `commands` in mobileUi.js are replaced by SRCH1; the leftovers go at X1 | `mobileSearchModel.js`: scopes with counts (dimmed when empty, never reshuffled), groups sessions → commands → files, recents, the no-results reason (names the servers, kinds and project count; an offline server first) → `mobileSearch.js` (the field at the bottom, standing on the keyboard), `search.css` | `fs_search`, agentStore, anchors, the commands list |
 | **Settings** A, B; session M (Keyboard) | settingsModal.js: `forPhone` hides `uiScale` (Q21). The rest of the settings stay reachable as the "more" rows (Terminal, Editor, Git, Notifications, About) | `mobileSettingsModel.js`: server rows with state words, the device key group, the terminal text stepper bounds, the theme grid filtered by appearance (themePicker.js) → `mobileSettings.js`, `ui/mobile/settings.css` | settings.js `getSetting` / `setSettings`, deviceKey.js, themes.js `loadCatalog` |
 | **Add server** A, B, C, D | mobileServerSheet.js: restyled onto F6's sheet (large detent); full-width Connect at the bottom (Q23); stages folded to four (`foldStages`, F3); host-key-changed screen; Ready with the projects found | — | hostForm.js, sshModal.js's probe loop (unchanged) |
 | **States** across screens | — | `mobileStates.js` (F3): `stateOf(card | server)` → `{ kind: waiting / working / done / ended / error / unknown, word, glyph, tone, label }`, the brief's vocabulary in one place; `states.css` draws the glyphs (the ring stands still under Reduce Motion) | — |
@@ -236,7 +293,7 @@ All the numbers come from session F to M; the tests assert them.
 - `createRepeat({ delay: 400, interval: 83, enabled })`: a state machine on an injected clock.
   Down sends at once. The first repeat comes after 400ms, then one every 83ms until up. Sliding
   onto another wedge changes the direction without lifting. Sliding off the pad stops it.
-  Returns a haptic kind per event (`impact-light` on a press, `selection` on a repeat).
+  Returns no haptic kinds (Q31).
 - `fadeOpacity({ idleMs, fade, voiceOver, increaseContrast, reduceTransparency })` → 1 or 0.35
   after 4000ms. Never faded under VoiceOver, Increase Contrast or Reduce Transparency, or with
   fade off. A faded pad's first touch still sends (Q26).
@@ -262,7 +319,6 @@ tuck tab (session G, H, J).
 
 | Key | Where | Owner slice |
 |---|---|---|
-| `mobile.redesign` (false until X1) | settings.js | F1 (flag), X1 (turns it on) |
 | `mobile.dpad`, `.hand`, `.size`, `.fade`, `.repeat` | settings.js | F1 |
 | `termFontSize` (phone default 12 → 13, Q18) | settings.js | A11Y1 |
 | nav `{ tab, last }` (migrated) | mobileStore `NAV` | N1 |
@@ -293,26 +349,26 @@ stops and asks the lead.
 | ui/src/connectStages.js, mobileIcons.js | F3 |
 | src-tauri/src/lib.rs, src-tauri/src/web/dispatch.rs | NAT1 |
 | design/app/demo.ts, ui/e2e/mobileFixture.js | F4, then by lead request |
-| ui/e2e/mobile.test.js | nobody adds to it. New tests go in `ui/e2e/mobile<Screen>.test.js`; X1 prunes the obsolete ones |
+| ui/e2e/mobile.test.js | nobody adds to it. The slice that replaces a screen moves that screen's old-IA tests out, rewritten in its own `ui/e2e/mobile<Screen>.test.js` (one such slice at a time); the iPad tests stay untouched. X1 removes what's left of the old IA |
 | ui/e2e/mobileShots.js | X1 |
 
 ### Slices
 
 | ID | Slice | Files (write set) | Depends on | Screens |
 |---|---|---|---|---|
-| **F1** | Scaffold: `ui/mobile/` with empty sheets, linked in index.html; the `src-tauri/frontend/mobile` symlink; settings defaults; mobileStore generic keys; the `mobile.redesign` flag (`mobileFlags.js`, pure); a CSS scope test | ui/index.html, ui/mobile/*.css, src-tauri/frontend/mobile, ui/src/settings.js, ui/src/mobileStore.js, ui/src/mobileFlags.js, ui/test/mobileFlags.test.js, ui/test/mobileCssScope.test.js | Q32 | — |
+| **F1** | Scaffold: `ui/mobile/` with empty sheets, linked in index.html; the `src-tauri/frontend/mobile` symlink; settings defaults; mobileStore generic keys; a CSS scope test | ui/index.html, ui/mobile/*.css, src-tauri/frontend/mobile, ui/src/settings.js, ui/src/mobileStore.js, ui/test/mobileCssScope.test.js | — | — |
 | **F2** | Tokens: kit roles → `--m-*`, light, Increase Contrast, thin glass; the `--state-*-text` floor | ui/mobile.css, ui/src/themes.js, ui/test/themes.test.js | F1, Q16, Q30 | accessibility D, G |
 | **F3** | State vocabulary, glyphs, stage folding, hit-slop helper | ui/src/mobileStates.js, ui/test/mobileStates.test.js, ui/src/connectStages.js, ui/test/connectStages.test.js, ui/src/mobileIcons.js, ui/mobile/states.css | F1, Q20 | states (vocabulary), accessibility F |
 | **F4** | The mockup world: the servers studio, box, pi (pi down), the projects, agents in every state with the mockups' last lines; shared by e2e and the demo | ui/e2e/iphoneWorld.js (new), ui/e2e/mobileFixture.js, design/app/demo.ts | F1 | — |
 | **F5** | The comparison and a11y harness: `mockupShots.js` (§5) and `a11yChecks.js` (target sizes, names, contrast) | ui/e2e/mockupShots.js, ui/e2e/a11yChecks.js | F4 | — |
 | **F6** | Sheets with detents (medium/large, drag, × / swipe to dismiss, ask-if-dirty) and the glass pull-down menu | ui/src/sheetDetents.js, ui/test/sheetDetents.test.js, ui/src/mobileSheet.js, ui/mobile/sheet.css | F2 | project D, add-server A, session C, E |
 | **N1** | The nav model (§3 Navigation) | ui/src/mobileNav.js, ui/test/mobileNav.test.js, ui/src/mobileStore.js | F1, Q2, Q10 | — |
-| **N2** | Router, view registry with stubs, tab bar, Search circle, accessory, minimise on scroll, large title, the `m-keyboard` event, flag-gated | ui/src/mobileUi.js, ui/src/mobileTabBar.js, ui/mobile/tabbar.css, ui/e2e/mobileShell.test.js | N1, F2, F3 | now A/B (chrome), accessibility B (LCV hook) |
-| **NAT1** | Native iOS: haptics (`ios_haptics.rs`: impact light, selection; honours System Haptics), `os_voiceover` and `os_increase_contrast` on iOS, web-dispatch entries, demo stubs not needed (unknown commands return null) | src-tauri/src/ios_haptics.rs, src-tauri/src/ios_a11y.rs, src-tauri/src/lib.rs, src-tauri/src/web/dispatch.rs, ui/src/haptics.js | F1, Q31 | session G (haptics), accessibility |
+| **N2** | Router, view registry with stubs, tab bar, Search circle, accessory, minimise on scroll, large title, the `m-keyboard` event; stubs render the old screens (Q32) | ui/src/mobileUi.js, ui/src/mobileTabBar.js, ui/mobile/tabbar.css, ui/e2e/mobileShell.test.js | N1, F2, F3 | now A/B (chrome), accessibility B (LCV hook) |
+| **NAT1** | Native iOS: `os_voiceover` and `os_increase_contrast` on iOS (no haptics, Q31), web-dispatch entries, demo stubs not needed (unknown commands return null) | src-tauri/src/ios_a11y.rs, src-tauri/src/lib.rs, src-tauri/src/web/dispatch.rs | F1 | accessibility |
 | **DP1** | `dpad.js`, pure (§3) | ui/src/dpad.js, ui/test/dpad.test.js | F1, Q25–Q27 | session F–K numbers |
-| **NOW1** | Now list | ui/src/mobileNowModel.js (+test), ui/src/mobileNow.js, ui/mobile/now.css, ui/e2e/mobileNow.test.js | N2, F3, F4, Q17, Q19 | now A, B; accessibility A, F, H |
-| **NOW2** | Now's states | same files as NOW1 | NOW1, Q14 | now C; states A, D, E; accessibility G |
-| **PRJ1** | Projects | ui/src/mobileProjectsModel.js (+test), ui/src/mobileProjects.js, ui/mobile/projects.css, ui/e2e/mobileProjects.test.js | N2, F3, Q14, Q15 | projects A, B, C |
+| **NOW1** | Now list | ui/src/mobileNowModel.js (+test), ui/src/mobileNow.js, ui/mobile/now.css, ui/e2e/mobileNow.test.js, ui/e2e/mobile.test.js (moving old tests) | N2, F3, F4, Q17, Q19 | now A, B; accessibility A, F, H |
+| **NOW2** | Now's states; a down server collapsed (Q14, a deviation from states D) | same files as NOW1 | NOW1, Q14 | now C; states A, D, E; accessibility G |
+| **PRJ1** | Projects; a disconnected server collapsed (Q14, a deviation from projects C) | ui/src/mobileProjectsModel.js (+test), ui/src/mobileProjects.js, ui/mobile/projects.css, ui/e2e/mobileProjects.test.js, ui/e2e/mobile.test.js (moving old tests) | N2, F3, Q14, Q15 | projects A, B, C |
 | **PJ1** | Project header, segments, Sessions, bottom actions | ui/src/mobileProjectModel.js (+test), ui/src/mobileProject.js, ui/mobile/project.css, ui/e2e/mobileProject.test.js | N2, F3, Q11 | project A |
 | **PJ2** | Files segment | ui/src/mobileFilesModel.js (+test), ui/src/mobileProjectFiles.js, ui/mobile/project-files.css, ui/e2e/mobileProjectFiles.test.js | PJ1 | project B |
 | **PJ3** | Changes segment | ui/src/mobileChangesModel.js (+test), ui/src/mobileProjectChanges.js, ui/mobile/project-changes.css, ui/e2e/mobileProjectChanges.test.js | PJ1, Q12, Q13 | project C |
@@ -321,26 +377,22 @@ stops and asks the lead.
 | **SES2** | The ⋯ menu, Close session | ui/src/mobileSessionMenu.js, ui/e2e/mobileSessionMenu.test.js | SES1, F6, Q8, Q18 | session C |
 | **SES3** | Typing and landscape | ui/src/mobileTyping.js, ui/src/composeLine.js (+test), ui/src/mobileViewport.js (+test), ui/src/keyRow.js (+test), ui/mobile/typing.css, ui/e2e/mobileTyping.test.js | SES1, Q5, Q6, Q7 | session B, D; accessibility E |
 | **SES4** | Session states | ui/src/mobileSessionStates.js (+ pure test), ui/mobile/session-states.css, ui/e2e/mobileSessionStates.test.js | SES1, F3 | states B, C, F |
-| **DP2** | The D-pad on screen: draw, press, repeat, haptics, fade, drag, snap, tuck | ui/src/mobileDpad.js, ui/mobile/dpad.css, ui/e2e/mobileDpad.test.js | DP1, SES1, NAT1 (haptics may stub until it lands), Q28 | session F, G, H, I, J |
+| **DP2** | The D-pad on screen: draw, press, repeat, fade, drag, snap, tuck (no haptics, Q31) | ui/src/mobileDpad.js, ui/mobile/dpad.css, ui/e2e/mobileDpad.test.js | DP1, SES1, Q28 | session F, G, H, I, J |
 | **DP4** | Landscape column, the bar toggle and ⋯ item, Settings › Keyboard | ui/src/mobileDpad.js, ui/mobile/dpad.css, ui/src/mobileSettingsKeyboard.js, ui/e2e/mobileDpad.test.js | DP2, SES2, SET1, Q29 | session K, L, M |
 | **REV1** | Review summary and file list | ui/src/mobileReviewModel.js (+test), ui/src/mobileReview.js, ui/mobile/review.css, ui/e2e/mobileReview.test.js | N2, F3 | review A, A′ |
 | **REV2** | The diff | same as REV1 | REV1, Q3, Q4 | review B, C, D; accessibility D |
 | **REV3** | Long press and Quote in session | same as REV1 | REV2, SES3 (compose prefill) | review E |
-| **SRCH1** | Search | ui/src/mobileSearchModel.js (+test), ui/src/mobileSearch.js, ui/mobile/search.css, ui/e2e/mobileSearch.test.js | N2, F4, Q24 | search A, B, C |
-| **SET1** | Settings root, Appearance | ui/src/mobileSettingsModel.js (+test), ui/src/mobileSettings.js, ui/mobile/settings.css, ui/src/settingsModal.js, ui/test/settingsModal.test.js, ui/e2e/mobileSettings.test.js | N2, Q21, Q29 | settings A, B |
+| **SRCH1** | Search | ui/src/mobileSearchModel.js (+test), ui/src/mobileSearch.js, ui/mobile/search.css, ui/e2e/mobileSearch.test.js, ui/e2e/mobile.test.js (moving old tests) | N2, F4, Q24 | search A, B, C |
+| **SET1** | Settings root, Appearance | ui/src/mobileSettingsModel.js (+test), ui/src/mobileSettings.js, ui/mobile/settings.css, ui/src/settingsModal.js, ui/test/settingsModal.test.js, ui/e2e/mobileSettings.test.js, ui/e2e/mobile.test.js (moving old tests) | N2, Q21, Q29 | settings A, B |
 | **SET2** | Customize keys as a sheet | ui/src/mobileKeyEditor.js, ui/e2e/mobileKeyEditor.test.js | SET1, F6, SES3 (chips), Q22 | settings C, session E |
 | **ADD1** | Add server | ui/src/mobileServerSheet.js, ui/mobile/add-server.css, ui/e2e/mobileAddServer.test.js | F6, F3, Q23 | add-server A–D |
 | **A11Y1** | Dynamic Type (AX sizes, reflow), Increase Contrast, Reduce Motion, VoiceOver flag plumbing; terminal start size | ui/src/mobileA11y.js (+test), ui/src/settings.js, ui/mobile/a11y.css, ui/e2e/mobileA11y.test.js | F2, NAT1, F1, Q18, Q21 | accessibility A, C, D, E, F |
 | **A11Y2** | Large content viewer, announcements, the full a11y audit across every screen | ui/src/mobileLcv.js, ui/src/mobileAnnounce.js, ui/e2e/mobileA11y.test.js | all screen slices, A11Y1 | accessibility B, H |
-| **X1** | Cutover: the flag on by default; the old IA deleted (Servers/server views, the panel's tab strip, the Files/Changes drawer, old search); obsolete e2e pruned; mobileShots.js shoots the new screens under mockup IDs; docs/mobile.md's iPhone section rewritten | ui/src/mobileUi.js, ui/mobile.css, ui/src/settings.js, ui/e2e/mobile.test.js, ui/e2e/mobileShots.js, docs/mobile.md | everything above | all |
+| **X1** | Cleanup: the old IA's leftover code and mobile.css rules deleted (Servers/server views, the panel's tab strip, the Files/Changes drawer, old search); mobileShots.js reshot under mockup IDs; docs/mobile.md's iPhone section rewritten | ui/src/mobileUi.js, ui/mobile.css, ui/e2e/mobile.test.js, ui/e2e/mobileShots.js, docs/mobile.md | everything above | all |
 | **X2** | The full gate and the device check (§7) | none (fixes go back to the owning slice's files as their own slices) | X1 | all |
-| **R1** | `[release]` in .devkit.toml (§8) | .devkit.toml | Q33 | — |
-| **R2** | Release (lead, main checkout) | — | X2, R1 | — |
+| **R2** | Release (lead, main checkout): `kit push` + the dispatch (§8) | — | X2 | — |
 
-X1 is two slices (§8, Rollback): **X1a** turns the flag on, rewrites the old-IA e2e tests,
-reshoots mobileShots.js and rewrites docs/mobile.md; **X1b** deletes the old IA's code (and its
-rules in mobile.css) one release later, after the redesign has had a few days of use. The X1
-row's write set covers both.
+X1 is one slice: the cleanup after every screen has replaced its old one (no flag to flip, Q32).
 
 ### The graph and the waves
 
@@ -355,7 +407,7 @@ F1 ─┬─ F2 ─┬─ F6 ─────────────┬─ PJ4, 
                   ├─ REV1 ─ REV2 ─ REV3 (with SES3)
                   ├─ SRCH1
                   └─ SET1 ─ SET2
-A11Y1 after F2 + NAT1; A11Y2 after every screen; X1 → X2 → R1 → R2
+A11Y1 after F2 + NAT1; A11Y2 after every screen; X1 → X2 → R2
 ```
 
 Waves, four at a time, starting each slice as a slot frees and its inputs land:
@@ -367,7 +419,7 @@ Waves, four at a time, starting each slice as a slot frees and its inputs land:
 5. **REV1, SRCH1, SET1, ADD1**, filling in **NOW2, PJ2, PJ3, SES2, SES3, SES4, DP2** as slots free.
    SES2 and SES3 can run together (different files). DP2 needs SES1 and DP1.
 6. **PJ4, SET2, REV2, DP4, A11Y1**, then **REV3**, then **A11Y2.**
-7. **X1**, then **X2**, **R1**, **R2.**
+7. **X1**, then **X2**, **R2.**
 
 Rust builds are heavy and the guard limits concurrent builds, so NAT1 is the only Rust slice
 and nothing else running alongside it builds Rust. F1's `cargo test --test frontend_dist` is
@@ -389,9 +441,11 @@ Every slice runs these steps in its worktree, in order.
    35%), the strings VoiceOver reads (accessibility H's table), state words, the order of
    groups. Run `bun test ui/test/<module>.test.js` and see it fail for the right reason.
 3. **Green: the pure module.** Run the same command until it passes.
-4. **The DOM module and its stylesheet**, behind the `mobile.redesign` flag until X1.
+4. **The DOM module and its stylesheet**, registered in place of the stub (no flag, Q32). Move
+   the screen's old-IA tests out of ui/e2e/mobile.test.js into the new e2e file, rewritten to
+   pin the new screen.
 5. **The wiring test** in `ui/e2e/mobile<Screen>.test.js`, on the fake backend with the F4
-   world (`bootPhone(pw, …)` from mobileFixture.js; `?redesign=1` in the query until X1).
+   world (`bootPhone(pw, …)` from mobileFixture.js, at `/app/?mobile=1`).
    Assert what a person can see and do: the rows in their groups, a tap pushes the right route,
    the bytes written (`ui.backend.callsOf("pty_write")`, as mobile.test.js's `writes`), that the
    keyboard doesn't open by itself. Run it with
@@ -454,7 +508,7 @@ pin the new one, never deleted without a replacement.
   (`jj new <change>`, edit, `jj squash -u`, `jj log -r 'conflicts()'` empty, `kit merge` again).
   A conflict in a hot file means the ownership table was broken: the lead finds out why.
 - **The design site shows main.** kit trace serves the main checkout and reloads open pages, so
-  the user watches `/view/phone` (and `/app/?mobile=1&redesign=1` until X1) change as slices
+  the user watches `/view/phone` (and `/app/?mobile=1`) change as slices
   land. A worktree's preview before landing: `kit trace serve --port $(kit port)` from the
   worktree.
 - **Keeping the served checkout current.** The main checkout's working copy (`default@`) can sit
@@ -512,8 +566,7 @@ pin the new one, never deleted without a replacement.
   TestFlight build through the Now → session → D-pad → review path, with VoiceOver, Larger Text
   at AX3, Reduce Motion, Reduce Transparency and Increase Contrast each on once.
 - docs/mobile.md's iPhone section describes the new IA (X1). Its non-goals are unchanged.
-- The flag is on by default (X1a, in this release). The old IA's code is gone in X1b, in the
-  release after.
+- The old IA's code and rules are gone (X1), in this one release (Q34).
 
 ---
 
@@ -545,21 +598,9 @@ archive, sign and upload to App Store Connect, then `--external` (adds the build
 beta" group and submits it for Beta App Review). The marketing version is App Store Connect's
 next (27.1 all of December 2026); the build number is the ID.
 
-### R1: wire `kit release` (Q33)
+### R1: dropped (Q33)
 
-A `[release]` block so `kit release` drives the CI train. Proposed:
-
-```toml
-[release]
-run = "scripts/spaces-dispatch.sh release.yml dry_run=false --wait"
-version = "sh:scripts/version.sh"   # main's ID before the runner's release commit = the release's ID
-spaces = false                      # release.yml publishes no registry image, so release-check's ":latest" would never match
-```
-
-`version` is read after the run step. The runner's release commit isn't local yet, so
-scripts/version.sh on local main gives the ID that was released. R1 verifies the block with
-`kit release --dry-run` from the main checkout before R2 relies on it. Adding an `iphone`
-`[[device]]` (kind `ios`) for a direct install is optional and not needed for TestFlight.
+No `[release]` block; .devkit.toml is unchanged. R2 releases with `kit push` and the dispatch.
 
 ### R2: the release (the lead, in the main checkout)
 
@@ -573,8 +614,7 @@ Preconditions:
 - The dispatch token is readable: `SPACES_TOKEN`, or `~/code/.spaces-tok` (present).
 
 Steps:
-1. `kit release` (after R1), or without R1 `kit push` and then
-   `scripts/spaces-dispatch.sh release.yml dry_run=false --wait`.
+1. `kit push`, then `scripts/spaces-dispatch.sh release.yml dry_run=false --wait` (Q33: no R1).
 2. Fetch what the runner made: `jj git fetch`, then read the release commit and its tag (`jj log
    -r 'tags()' -n 3`, or `git log -1 v<ID>`). The release commit body lists the slices' subjects.
 
@@ -590,20 +630,15 @@ Verification:
 - On the phone: install from TestFlight and repeat the device check.
 
 Rollback:
-- The fast lever is the flag: a one-line slice sets `mobile.redesign` back to false by default.
-  `kit merge`, then cut a new release (a new commit gets a new ID; release.sh refuses a tag that
-  exists). The old IA's code is deleted in X1, so this works only before X1 ships. Ship X1's
-  deletion in the release after the one that turns the flag on, once the redesign has had a few
-  days of use. That makes X1 two slices: X1a turns the flag on and updates docs and shots; X1b
-  deletes the old code after the soak.
-- A bad commit: `jj revert -r <change> -B @` in a worktree, `kit merge`, release again.
+- There is no flag (Q32). A bad slice: `jj revert -r <change> -B @` in a worktree, `kit merge`,
+  then cut a new release (a new commit gets a new ID; release.sh refuses a tag that exists).
 - TestFlight: expire the bad build in App Store Connect (manual). A published desktop release
   can't be unpublished; the next release supersedes it through the updater.
 
 ### What the user must know
 
-- **`kit release` fails on this laptop until R1 lands** (no `[release]`; release.sh refuses off
-  the mini). Approve R1 (Q33), or release with `scripts/spaces-dispatch.sh` as above.
+- **`kit release` fails on this laptop** (no `[release]`; release.sh refuses off the mini), and
+  R1 is dropped (Q33). Release with `kit push` and `scripts/spaces-dispatch.sh` as above.
 - **Signing and secrets live on the runner** (the M4 mini): the apple-signing keychain
   (Developer ID, Apple Distribution, the updater key), the release `.env` (`TERMHUT_RELEASE_ENV`
   or ~/runners/term.hut/.env), `RELEASES_TOKEN`, `TAURI_SIGNING_PRIVATE_KEY`. Nothing to do on
@@ -623,14 +658,14 @@ Rollback:
 | **The keyboard and the visual viewport.** WKWebView doesn't resize the layout viewport. Landscape with the keyboard leaves about 390pt. | Keep mobileViewport.js's model (`keyboardHeight`, `shortScreen`); the D-pad listens to `m-keyboard` instead of measuring again; e2e fakes the keyboard as mobileShots.js does (`--m-kb`, `data-mkb`). |
 | **Safe areas.** The mockups draw a 59pt status bar; the fixture pretends 47; landscape has 59pt ears on both sides. | F5 sets the mockup's insets for comparisons; layouts use `--m-sat/sab/sal/sar` only; DP1's spots and K's column are computed inside the insets, and the tests use both. |
 | **Gestures colliding.** A drag on the terminal scrolls, a long press selects, the left edge goes back, the bar swipes sessions, the pad drags. | Each gesture has one owner (mobileNav.js `edgeStart`, termScroll.js, `sessionBar.js`, `dpad.js` hit tests); the pad stops listening while it's being dragged (session H). The e2e tests drive each gesture next to the others. |
-| **Haptics and VoiceOver need native code.** WebKit has no haptics, no VoiceOver flag, and no large content viewer. | NAT1 adds the native commands; `haptics.js` is a no-op off iOS; the large content viewer is drawn in the page (accessibility B); `role="slider"` with `aria-valuetext` stands in for "adjustable". |
+| **VoiceOver needs native code.** WebKit has no VoiceOver flag and no large content viewer. Haptics are out (Q31). | NAT1 adds the native commands; the large content viewer is drawn in the page (accessibility B); `role="slider"` with `aria-valuetext` stands in for "adjustable". |
 | **Dynamic Type in a webview.** The app sizes UI by `rem` and `uiScale`. | A11Y1 reads the content size from a probe with `font: -apple-system-body` (WebKit sizes it to the user's text size), sets `html[data-ax]` and the root size from it, and hides `uiScale` (Q21). The bars cap their size (accessibility A, note 4). |
 | **The size claim.** The ⋯ menu's A− / A+, the AX sizes and the D-pad column all change the terminal's columns. | They go through the existing claim path (terminals.js `claimFront`, `scheduleFit`); e2e asserts the pty resize. |
-| **Desktop or iPad regressions.** | The `html.mobile` scope test; the iPad e2e tests; new themes.js tokens unused outside the phone; the flag until X1. |
+| **Desktop or iPad regressions.** | The `html.mobile` scope test; the iPad e2e tests; new themes.js tokens unused outside the phone; `jj revert` and a new release (no flag, Q32). |
 | **Hot-file conflicts.** mobileUi.js (1469 lines), mobile.css, index.html, settings.js. | The ownership table (§4), the router registry, F1's up-front links, keys and glyphs. |
 | **Other live sessions in the checkout.** Another agent's worktree may change the same files; the main checkout's working copy may carry another session's unlanded commits. | `kit list` before each wave; never edit their files; the served-checkout rebase in §6, which never resolves their conflicts. |
 | **A stale served checkout.** The site shows an old main, and the user reviews the wrong thing. | The §6 check after landings. Say in chat which main commit the site is serving. |
-| **The release path.** §8: `kit release` isn't wired; the first release under the ID scheme; Beta App Review delays. | R1, the preflight dispatch, and the rollback flag. |
+| **The release path.** §8: `kit release` isn't wired; the first release under the ID scheme; Beta App Review delays. | `kit push` and the dispatch (no R1, Q33), the preflight dispatch, `jj revert` and a new release. |
 | **Disk and build limits.** The guard denies builds when space is low or too many run. | One Rust slice at a time; the narrowest test; follow the guard's message. |
 | **The demo and the fixture drifting from the mockups.** | One world module (F4) for both. |
 
@@ -655,7 +690,8 @@ Rollback:
 > registerView(name, { render(screen, route, ctx), chrome })", "F3's mobileStates.stateOf"}.
 >
 > **Do:** follow §5 in order: the failing unit test (`bun test ui/test/{module}.test.js`), the
-> pure module, the DOM module behind the `mobile.redesign` flag, the e2e file
+> pure module, the DOM module in place of the stub (no flag), the e2e file (moving the screen's
+> old-IA tests out of ui/e2e/mobile.test.js)
 > (`HUT_E2E_REQUIRED=1 bun test ui/e2e/{file}`, after `bun install --cwd ui/e2e
 > --frozen-lockfile`), the accessibility checks, and the side-by-side with
 > `bun ui/e2e/mockupShots.js {page} {letters}`. Read both images and fix what differs.
@@ -677,9 +713,8 @@ Rollback:
 > As above, plus: model the new commands on src-tauri/src/ios_a11y.rs (a `#[tauri::command]`
 > per question, `cfg(target_os = "ios")`), register them in src-tauri/src/lib.rs's iOS handler
 > list beside `ios_a11y::os_reduce_transparency`, and add each to src-tauri/src/web/dispatch.rs's
-> list of local-only commands with a reason (like `os_voiceover`'s). Haptics honour iOS's System
-> Haptics switch. Checks: `cargo clippy --manifest-path src-tauri/Cargo.toml --target
-> aarch64-apple-ios --lib -- -D warnings`, the same without `--target`, and the dispatch test.
+> list of local-only commands with a reason. No haptics (Q31). Checks: `cargo clippy
+> --manifest-path src-tauri/Cargo.toml --target aarch64-apple-ios --lib -- -D warnings`, the same without `--target`, and the dispatch test.
 > Use `feat(ios): …` for the subject.
 
 ### An independent visual review (optional, before X1)
@@ -696,9 +731,9 @@ Rollback:
 > kit.css only, land it with `kit merge -m "fix(design): …"`.} {App pin: the owning slice's
 > write set is {files}; TDD as §5.} Return the commit; the lead marks it done and removes it.
 
-### The cutover (X1a)
+### The cleanup (X1)
 
-> Turn `mobile.redesign` on by default, rewrite the old-IA tests in ui/e2e/mobile.test.js to the
-> new screens (never delete one without its replacement), shoot `bun ui/e2e/mobileShots.js`
+> Delete the old IA's leftover code in mobileUi.js and its rules in mobile.css, remove any old-IA
+> tests left in ui/e2e/mobile.test.js (the iPad tests stay), shoot `bun ui/e2e/mobileShots.js`
 > under the mockup IDs, and rewrite docs/mobile.md's "iPhone" section for the new IA, keeping
 > its non-goals. Run `scripts/check.sh` before landing.
