@@ -75,7 +75,8 @@ describe.skipIf(!ready)("Open in term.hut", () => {
       await sheetUp(ui);
       expect(await text(ui, ".spaces-link .modal-title")).toBe("Open from Spaces");
       expect(await text(ui, ".spaces-line")).toBe("Clone from spaces.hutson.cloud onto studio in ~/code");
-      expect(await text(ui, ".spaces-trust")).toBe("term.hut will add studio's key to your account at spaces.hutson.cloud.");
+      // The app's name, as the page carries it (index.html's <title>).
+      expect(await text(ui, ".spaces-trust")).toBe(`${await ui.page.title()} will add studio's key to your account at spaces.hutson.cloud.`);
       expect(await text(ui, ".spaces-go")).toBe("Trust & Clone");
       // One sheet: no trust dialog of its own, no folder picker, Change… folded.
       expect(await ui.page.$$eval(".modal-overlay", (els) => els.length)).toBe(1);

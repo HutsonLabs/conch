@@ -32,13 +32,14 @@ test("keys live under hut.mobile., like the nav and the tab names", () => {
 
 test("the named keys are exported, one per screen's need", () => {
   expect(Object.keys(store.STORE_KEYS).sort()).toEqual(
-    ["dpadSpot", "dpadTucked", "nowServerFilter", "projectSeg", "reviewFolds", "searchRecents"],
+    ["dpadSpot", "dpadTucked", "nowServerFilter", "projectSeg", "reviewFolds", "searchOpened", "searchRecents"],
   );
   for (const [name, key] of Object.entries(store.STORE_KEYS)) expect(key).toBe(name);
 });
 
 test("each named key reads its empty default when nothing is stored", () => {
   expect(store.storeGet(store.STORE_KEYS.searchRecents)).toEqual([]);
+  expect(store.storeGet(store.STORE_KEYS.searchOpened)).toEqual([]);
   expect(store.storeGet(store.STORE_KEYS.nowServerFilter)).toBeNull();
   expect(store.storeGet(store.STORE_KEYS.reviewFolds)).toEqual({});
   expect(store.storeGet(store.STORE_KEYS.dpadSpot)).toEqual({ portrait: null, landscape: null });
@@ -79,4 +80,10 @@ test("a storage that throws on write loses the value quietly", () => {
     globalThis.localStorage.setItem = saved;
   }
   expect(store.storeGet("searchRecents")).toEqual([]);
+});
+
+test("searchOpened keeps what Search stored under its key before it was named", () => {
+  const opened = [{ kind: "project", key: "p1", at: 1 }];
+  mem.set("hut.mobile.searchOpened", JSON.stringify(opened));
+  expect(store.storeGet(store.STORE_KEYS.searchOpened)).toEqual(opened);
 });

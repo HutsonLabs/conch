@@ -251,7 +251,9 @@ describe.skipIf(!ready)("remote workspaces in the browser", () => {
       await line.click();
       const box = ui.page.locator("#server-menu.open .srv-incident");
       await box.waitFor();
-      expect(await box.locator(".si-headline").textContent()).toBe("Couldn't start term.hut's server on build-box");
+      // The app's name, as the page carries it (index.html's <title>).
+      const app = await ui.page.title();
+      expect(await box.locator(".si-headline").textContent()).toBe(`Couldn't start ${app}'s server on build-box`);
       expect(await box.locator(".si-detail").textContent()).toBe(spawn.detail);
       // Folded to three lines until asked.
       const lines = () => box.locator(".si-detail").evaluate((e) =>
@@ -292,7 +294,7 @@ describe.skipIf(!ready)("remote workspaces in the browser", () => {
       expect(await ui.page.textContent("#status-server-state")).toBe("Not answering");
       // The first timeout is a connection note: the bell only, by default.
       expect(await ui.page.locator("#toasts .toast").allTextContents())
-        .toEqual(["term.hut's server on build-box isn't answering — click for details"]);
+        .toEqual([`${await ui.page.title()}'s server on build-box isn't answering — click for details`]);
       await ui.page.click("#status-server");
       const box = ui.page.locator("#server-menu.open .srv-incident");
       expect(await box.locator(".si-actions button").allTextContents())
@@ -503,7 +505,7 @@ describe.skipIf(!ready)("remote workspaces in the browser", () => {
       const failed = modal.locator(".connect-stage.failed");
       await failed.waitFor({ timeout: 5000 });
       expect(await failed.textContent()).toBe("Starting proxy");
-      expect(await modal.textContent()).toContain("Couldn't start term.hut's server on box");
+      expect(await modal.textContent()).toContain(`Couldn't start ${await ui.page.title()}'s server on box`);
       expect(await modal.textContent()).toContain("exited with status 127");
       // It stays until the user closes it.
       await ui.page.waitForTimeout(500);

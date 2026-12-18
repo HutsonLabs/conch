@@ -7,14 +7,14 @@
  * them this sheet matches nothing and the desktop is exactly as it was.
  *
  * Glass is the controls layer: the top bar's circles and name capsule, the
- * tab strip and +, the search button, the notification and the search field,
- * and the key row — small floating controls over scrolling content, built
- * from the desktop's --glass-* tokens. Everything you read is solid: the
+ * old panel's tab strip and +, and the key row — small floating controls
+ * over scrolling content, built from the desktop's --glass-* tokens. The
+ * redesign's screens have their own sheets (ui/mobile/). Everything you read is solid: the
  * panel (terminal and editor), the lists, and every drawer. Reduce
  * transparency (html[data-glass="solid"]) swaps the glass for --bg-alt.
  *
  * Geometry (the mockup's "Geometry and tokens"): floating controls 21px in
- * from the edges; top circles 44, tab strip and + 50, search 56; the panel
+ * from the edges; top circles 44, tab strip and + 50; the panel
  * inset 8px with 42px bottom corners, concentric with the screen's 50; the
  * key row a 48px capsule 10px above the keyboard; drawers full screen from
  * just under the status bar with 38px top corners. Sizes are px: this is a
@@ -205,17 +205,9 @@ html.mobile body[data-mtab="search"] .m-edge-b { height: 190px; }
 html.mobile body[data-mview="project"] :is(.m-edge-t, .m-edge-b) { display: none; }
 html.mobile[data-glass="solid"] :is(.m-edge-t, .m-edge-b) { -webkit-backdrop-filter: none; backdrop-filter: none; }
 
-/* the large title, and the line under it on a server's Projects */
+/* the large title */
 html.mobile .m-ltitle { font: 700 33px/1.1 var(--font-ui); letter-spacing: -0.02em; margin: 4px 4px 16px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-html.mobile .m-ltitle.with-sub { margin-bottom: 4px; }
-html.mobile .m-lsub { display: flex; align-items: center; gap: 6px; margin: 0 4px 16px; font-size: 13px;
-  color: var(--ctp-subtext0); min-width: 0; }
-html.mobile .m-lsub .mono { font: 12px var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-html.mobile .m-lsub .m-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ctp-overlay0); flex: none; }
-html.mobile .m-lsub .m-dot[data-tone="ok"] { background: var(--green); }
-html.mobile .m-lsub .m-dot[data-tone="busy"], html.mobile .m-lsub .m-dot[data-tone="warn"] { background: var(--yellow); }
-html.mobile .m-lsub .m-dot[data-tone="bad"] { background: var(--red); }
 
 /* section labels */
 :is(html.mobile, html.ipad) .m-sh { font: 600 12px var(--font-ui); text-transform: uppercase; letter-spacing: 0.06em;
@@ -234,7 +226,7 @@ html.mobile .m-lsub .m-dot[data-tone="bad"] { background: var(--red); }
 :is(html.mobile, html.ipad) .m-cell.flat + .m-cell::before, :is(html.mobile, html.ipad) .m-cell.flat::before { left: 16px; }
 :is(html.mobile, html.ipad) .m-cell:active:not(.static) { background: var(--m-press) !important; }
 :is(html.mobile, html.ipad) .m-cell.cur { background: var(--accent-sel) !important; }
-:is(html.mobile, html.ipad) .m-cell.danger, :is(html.mobile, html.ipad) .m-cell.danger .m-ico { color: var(--red) !important; }
+:is(html.mobile, html.ipad) .m-cell.danger { color: var(--red) !important; }
 :is(html.mobile, html.ipad) .m-cell.acc .m-tx-title { color: var(--accent); }
 :is(html.mobile, html.ipad) .m-tx { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 :is(html.mobile, html.ipad) .m-tx-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -243,28 +235,8 @@ html.mobile .m-lsub .m-dot[data-tone="bad"] { background: var(--red); }
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
 :is(html.mobile, html.ipad) .m-tx small.mono { font: 12px var(--font-mono); }
 :is(html.mobile, html.ipad) .m-cell.file .m-tx-title { font: 500 14.5px var(--font-mono); }
-:is(html.mobile, html.ipad) .m-cell.file .m-ico { background: none; }
-:is(html.mobile, html.ipad) .m-cell.file .m-ico svg { width: 16px; height: 16px; }
 :is(html.mobile, html.ipad) .m-cell .gstat { font: 700 11px var(--font-mono); flex: none; }
-:is(html.mobile, html.ipad) .m-ico { width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center;
-  flex: none; background: var(--surface); color: var(--subtext); position: relative; }
-:is(html.mobile, html.ipad) .m-ico .mi { width: 16px; height: 16px; }
-:is(html.mobile, html.ipad) .m-ico.acc { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
-:is(html.mobile, html.ipad) .m-ico .m-st { position: absolute; right: -3px; bottom: -3px; width: 10px; height: 10px;
-  border-radius: 50%; background: var(--ctp-overlay0); box-shadow: 0 0 0 2px var(--bg); }
-:is(html.mobile, html.ipad) .m-ico .m-st[data-tone="ok"] { background: var(--green); }
-:is(html.mobile, html.ipad) .m-ico .m-st[data-tone="busy"], :is(html.mobile, html.ipad) .m-ico .m-st[data-tone="warn"] { background: var(--yellow); }
-:is(html.mobile, html.ipad) .m-ico .m-st[data-tone="bad"] { background: var(--red); }
-:is(html.mobile, html.ipad) .m-pill { font: 700 11px var(--font-mono); padding: 2px 8px; border-radius: 99px; flex: none;
-  display: inline-flex; align-items: center; gap: 4px; }
-:is(html.mobile, html.ipad) .m-pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-:is(html.mobile, html.ipad) .m-pill.g { background: color-mix(in srgb, var(--green) 18%, transparent); color: var(--green); }
-:is(html.mobile, html.ipad) .m-pill.w { background: color-mix(in srgb, var(--yellow) 20%, transparent); color: var(--yellow); }
 :is(html.mobile, html.ipad) mark { background: none; color: var(--accent); font-weight: 700; }
-html.mobile .m-empty { text-align: center; color: var(--subtext); margin: 48px 0; font-size: 14px; }
-html.mobile .m-card { background: var(--bg); border-radius: 24px; padding: 14px 16px; margin: 0 0 4px;
-  box-shadow: inset 0 0 0 0.5px var(--glass-edge); }
-html.mobile .m-conn-top { display: flex; align-items: center; gap: 12px; }
 
 /* buttons: primary is the accent, the rest a soft fill */
 :is(html.mobile, html.ipad) .m-btnrow { display: flex; gap: 10px; margin: 12px 0; flex-wrap: wrap; }
@@ -279,54 +251,12 @@ html.mobile .m-conn-top { display: flex; align-items: center; gap: 12px; }
 :is(html.mobile, html.ipad) .m-btn:disabled { opacity: 0.5; }
 :is(html.mobile, html.ipad) .m-btn .mi { width: 17px; height: 17px; }
 
-/* the welcome / device key hero */
-html.mobile .m-hero { text-align: center; padding: 28px 12px 8px; }
-html.mobile .m-hero.small { padding: 4px 8px 4px; text-align: left; }
-html.mobile .m-hero-tile { width: 88px; height: 88px; margin: 0 auto 18px; border-radius: 22px;
-  background: var(--ctp-crust); box-shadow: inset 0 0 0 1px var(--surface), 0 12px 32px var(--m-drop);
-  display: flex; align-items: center; justify-content: center; gap: 2px; font: 700 30px var(--font-mono);
-  color: var(--ctp-peach); }
-html.mobile .m-hero h1 { font: 600 22px var(--font-ui); margin: 0 0 8px; letter-spacing: -0.01em; }
-html.mobile .m-hero p { color: var(--subtext); margin: 0; font-size: 14.5px; line-height: 1.5; }
-html.mobile .m-keycard { margin-top: 18px; }
+/* the device key's public half (mobileDeviceKey.js) */
 html.mobile .m-pubkey { font: 11.5px/1.5 var(--font-mono); color: var(--subtext); background: var(--bg);
   border-radius: 18px; padding: 12px 14px; margin: 0; white-space: pre-wrap; word-break: break-all;
   -webkit-user-select: all; user-select: all; }
 
-/* --- the root bar: search collapsed to a circle, the notification beside it -- */
-html.mobile .m-rootbar { position: fixed; z-index: 21; left: calc(var(--m-float) + var(--m-sal));
-  right: calc(var(--m-float) + var(--m-sar)); bottom: var(--m-float); display: grid;
-  grid-template-columns: 56px 1fr; gap: 10px; pointer-events: none; }
-html.mobile .m-rootbar > * { pointer-events: auto; }
-html.mobile body[data-mview="project"] .m-rootbar { display: none; }
-html.mobile .m-sbtn, html.mobile .m-sx { width: 56px; height: 56px; border-radius: 50%; display: grid !important;
-  place-items: center; color: var(--text) !important; }
-html.mobile .m-sbtn .mi, html.mobile .m-sx .mi { width: 22px; height: 22px; }
-html.mobile .m-accessory { height: 56px; border-radius: 28px !important; display: flex !important; align-items: center;
-  gap: 10px; padding: 0 6px 0 9px !important; min-width: 0; text-align: left; }
-html.mobile .m-accessory[hidden] { display: none !important; }
-html.mobile .m-accessory .m-acc-ic { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center;
-  flex: none; position: relative; background: color-mix(in srgb, var(--text) 9%, transparent); }
-html.mobile .m-accessory .m-acc-ic svg { width: 16px; height: 16px; }
-html.mobile .m-accessory .m-acc-ic::after { content: ""; position: absolute; right: 1px; top: 1px; width: 10px; height: 10px;
-  border-radius: 50%; box-shadow: 0 0 0 2px var(--bg); background: var(--ctp-overlay0); }
-html.mobile .m-accessory[data-dot="wait"] .m-acc-ic::after { background: var(--yellow); }
-html.mobile .m-accessory[data-dot="run"] .m-acc-ic::after { background: var(--green); }
-html.mobile .m-accessory:not([data-dot="wait"]):not([data-dot="run"]) .m-acc-ic::after { display: none; }
-html.mobile .m-accessory .m-tx b { font: 600 14px var(--font-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-html.mobile .m-accessory .m-tx small { font: 500 12px var(--font-ui); color: var(--ctp-subtext0); }
-html.mobile .m-accessory[data-dot="wait"] .m-tx small { color: var(--yellow); }
-html.mobile .m-accessory .m-acc-go { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center;
-  color: var(--ctp-overlay2); flex: none; }
-html.mobile .m-sfield, html.mobile .m-sx { display: none !important; }
-/* Searching: the notification stacks above a full-width field, × closes. */
-html.mobile body[data-mtab="search"] .m-rootbar { grid-template-columns: 1fr 56px; }
-html.mobile body[data-mtab="search"] .m-sbtn { display: none !important; }
-html.mobile body[data-mtab="search"] .m-accessory { grid-column: 1 / -1; height: 50px; }
-html.mobile body[data-mtab="search"] .m-sfield { display: flex !important; }
-html.mobile body[data-mtab="search"] .m-sx { display: grid !important; }
-html.mobile .m-sfield { height: 56px; border-radius: 28px; align-items: center; gap: 10px; padding: 0 20px;
-  color: var(--ctp-overlay1); box-sizing: border-box; min-width: 0; }
+/* the tab bar's search field (mobileTabBar.js; ui/mobile/search.css) */
 html.mobile .m-sinput { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; padding: 0;
   color: var(--text); font: 16px var(--font-ui); -webkit-appearance: none; appearance: none; caret-color: var(--accent); }
 html.mobile .m-sinput::placeholder { color: var(--ctp-overlay1); }
@@ -404,7 +334,6 @@ html.mobile .m-pt[data-dot="wait"] .m-pt-dot { display: block; background: var(-
 html.mobile .m-pt[data-dot="run"] .m-pt-dot { display: block; background: var(--green); }
 html.mobile .m-pt[data-dot="dirty"] .m-pt-dot { display: block; background: var(--ctp-overlay1); }
 html.mobile .m-pt.lifted { box-shadow: 0 0 0 2px var(--accent) inset; }
-html.mobile .m-ptabs-empty { padding: 0 12px; color: var(--ctp-overlay1); font-size: 13.5px; white-space: nowrap; }
 html.mobile .m-newtab { position: fixed; z-index: 21; right: calc(var(--m-float) + var(--m-sar)); bottom: var(--m-float);
   width: 50px; height: 50px; border-radius: 50%; display: grid !important; place-items: center;
   color: var(--text) !important; }
@@ -605,9 +534,8 @@ html.mobile body[data-mtyping][data-mshort] .m-kacc { bottom: calc(var(--m-kb) +
 /* --- the keyboard up, with nothing to type in under it ----------------------
  * WKWebView keeps the layout viewport full height under the keyboard, so
  * whatever is fixed to the bottom would sit behind it. While the keyboard is
- * up (data-mkb, --m-kb its height) the search bar rides on it, and the lists
+ * up (data-mkb, --m-kb its height) the lists
  * and every drawer end above it, still scrolling. */
-html.mobile body[data-mkb]:not([data-mtyping]) .m-rootbar { bottom: calc(var(--m-kb) + 10px); }
 html.mobile body[data-mkb]:not([data-mtyping]) .m-screen { bottom: var(--m-kb); }
 html.mobile body[data-mkb]:not([data-mtyping]) #main { bottom: calc(var(--m-kb) + var(--m-inset)); }
 html.mobile body[data-mkb]:not([data-mtyping]) :is(.m-ptabs, .m-newtab) { display: none !important; }

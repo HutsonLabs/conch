@@ -1,12 +1,11 @@
-// The touch app (docs/mockups/ios), driven on harness.js's fake backend with
-// `?mobile=1`: the iPhone at 390×844 — Servers › Projects › a project's panel,
-// search stacking, the device key, the panel's mixed tab strip, the Files /
-// Changes drawer, the two key rows (their editor: mobileKeyEditor.test.js) — and the iPad's shell. Plus the rule that the touch app never asks
-// for anything on "this machine".
+// The touch app, driven on harness.js's fake backend with `?mobile=1`: the
+// iPhone at 390×844 — the session's terminal and its key rows (their editor:
+// mobileKeyEditor.test.js), the old panel a file opens in (its mixed tab
+// strip, the Files / Changes drawer behind the name) — and the iPad's shell.
+// Plus the rule that the touch app never asks for anything on "this machine".
 //
-// The shell — the tabs, the Search circle, the accessory, Back — and the
-// screens the views' stubs still draw from here (Now's servers, a server's
-// page, Settings, Search) are pinned in mobileShell.test.js.
+// The shell — the tabs, the Search circle, the accessory, Back — is pinned in
+// mobileShell.test.js; each redesigned screen in its own mobile<Screen>.test.js.
 //
 // The pure parts are pinned in ui/test (mobileNav, mobileTabs, keyRow,
 // composeLine, deviceKey, hostForm, platform); this is the wiring.
@@ -38,8 +37,9 @@ async function openProject(ui) {
 
 /// The old project panel — one panel of mixed tabs, the Files / Changes
 /// drawer behind the name — which still draws a project's route marked
-/// `legacy` (mobileProject.js) until Files and Changes land (PJ2, PJ3):
-/// bootPhone's `init` to reopen there, and the wait for its first shell.
+/// `legacy` (mobileProject.js; a file opened from Files, mobileProjectFiles.js
+/// openFile): bootPhone's `init` to reopen there, and the wait for its first
+/// shell.
 const PANEL = [
   (nav) => localStorage.setItem("hut.mobile.nav", JSON.stringify(nav)),
   { v: 2, tab: "projects", route: { view: "project", id: "p1", seg: "sessions", legacy: true }, last: null },

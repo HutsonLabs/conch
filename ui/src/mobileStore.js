@@ -68,6 +68,8 @@ export const storeNav = (saved) => write(NAV, saved);
 // "State and settings keys"), named here once so screen slices don't share
 // edits to this file. Each is view state for this device only, never synced:
 // - searchRecents: the Search tab's recent queries, newest first.
+// - searchOpened: the places opened from Search, newest first, as
+//   `{ kind, key, at }` (its "Recently opened"; mobileSearchModel.js addOpened).
 // - nowServerFilter: the server Now is narrowed to (null: every server).
 // - reviewFolds: Review's folded hunks, hunk key → true (view state, Q4).
 // - dpadSpot: the D-pad's snap spot per orientation (null: the hand's default).
@@ -75,6 +77,7 @@ export const storeNav = (saved) => write(NAV, saved);
 // - projectSeg: the Project screen's last segment (null: its first).
 export const STORE_KEYS = Object.freeze({
   searchRecents: "searchRecents",
+  searchOpened: "searchOpened",
   nowServerFilter: "nowServerFilter",
   reviewFolds: "reviewFolds",
   dpadSpot: "dpadSpot",
@@ -84,6 +87,7 @@ export const STORE_KEYS = Object.freeze({
 
 const STORE_DEFAULTS = {
   searchRecents: [],
+  searchOpened: [],
   nowServerFilter: null,
   reviewFolds: {},
   dpadSpot: { portrait: null, landscape: null },
