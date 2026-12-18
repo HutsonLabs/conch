@@ -3,8 +3,11 @@
 // `?mobile=1`, two connected servers and one that isn't, three projects, a
 // device key, and a shell whose prompt announces itself (OSC 133), as a
 // held shell on a host does with shell integration on (hut-server hold
-// --shell-integration).
+// --shell-integration). `bootPhone(pw, { world: "iphone" })` boots on the
+// iPhone mockups' world instead (iphoneWorld.js: studio, box and pi down, their
+// projects and agents in every state), the world the redesign's suites pin.
 import { openUi } from "./harness.js";
+import { installWorld } from "./iphoneWorld.js";
 
 export const IPHONE = {
   viewport: { width: 390, height: 844 },
@@ -48,10 +51,20 @@ export const OSC = (s) => `\x1b]133;${s}\x07`;
 
 /// Boot the phone page. `doc` overrides the anchors doc; `extra(b)` scripts
 /// more of the backend; `init` seeds the page before its scripts run.
-export async function bootPhone(pw, { doc = {}, extra = null, init = null, scale = 1 } = {}) {
+/// `world: "iphone"` answers from iphoneWorld.js instead of the fixture's own
+/// servers (`worldOpts` goes to iphoneWorld(), e.g. `{ states: { pi:
+/// "connected" } }`); the result then carries the built world as `world`.
+export async function bootPhone(pw, { doc = {}, extra = null, init = null, scale = 1, world = null, worldOpts = {} } = {}) {
+  if (world && world !== "iphone") throw new Error(`bootPhone: unknown world ${world}`);
+  let built = null;
   const ui = await openUi(
     pw,
     (b) => {
+      if (world) {
+        built = phoneWorld(b, doc, worldOpts);
+        extra?.(b);
+        return;
+      }
       b.on("font_families", () => []);
       b.on("anchors_load", () => ({
         rev: 1, anchors: ANCHORS, activeAnchorId: null, servers: [STUDIO, BOX, MINI], location: null, ...doc,
@@ -95,7 +108,25 @@ export async function bootPhone(pw, { doc = {}, extra = null, init = null, scale
   const out = (id, s) => ui.backend.emit(`pty://output/${id}`, { gen: 1, bytes: enc(s) });
   const ids = () => ui.backend.callsOf("pty_spawn").map((a) => a.termId);
   await ui.page.waitForSelector(".m-app");
-  return { ...ui, connect, out, ids };
+  // The world's servers report where they stand, as each server's session
+  // does once the app has tried it: studio and box up, pi down with its cause.
+  for (const s of built?.servers ?? []) ui.backend.emit("remote://state", { conn: s.conn, state: s.state, error: s.error ?? null });
+  return { ...ui, connect, out, ids, world: built };
+}
+
+/// The iPhone world's backend, plus what every phone boot needs answered.
+function phoneWorld(b, doc, opts) {
+  const w = installWorld(b, opts);
+  const load = w.handlers().anchors_load;
+  b.on("anchors_load", () => ({ ...load({}), ...doc }));
+  b.on("font_families", () => []);
+  b.on("anchors_apply", ({ ops }) => {
+    b.applied = [...(b.applied ?? []), ...ops];
+    return null;
+  });
+  b.on("ssh_pubkey", () => KEY);
+  b.on("pty_spawn", () => 1);
+  return w;
 }
 
 /// Pretend the safe-area insets a real iPhone has (the status bar and the

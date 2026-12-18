@@ -4,45 +4,41 @@
 // transport's WebSocket (ui/src/tauri.js: invoke and listen ride <base>/ws,
 // which routes.ts sends to its side server) the way src-tauri/src/web does.
 //
-// Files are this repo's, read-only: the term.hut project lists and opens the
-// working tree as it is on disk, and a save lands in memory, never on disk.
-// The other projects, servers, agents and git changes are made up, after
-// ui/e2e/mobileFixture.js. The shell is scripted (a handful of read-only
-// commands), not a real one: the page may be open on another device on the LAN.
+// Files are this repo's, read-only: the local term.hut project lists and
+// opens the working tree as it is on disk, and a save lands in memory, never
+// on disk. The servers, their projects, agents and git changes are the iPhone
+// mockups' world (ui/e2e/iphoneWorld.js, shared with the e2e suites): studio,
+// box and pi (pi unreachable), so /view/phone shows what the mockups draw and
+// the tests pin. Every call that names a server (`conn`) is answered from it.
+// The shell is scripted (a handful of read-only commands), not a real one:
+// the page may be open on another device on the LAN.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, normalize, relative } from "node:path";
 import { createHash } from "node:crypto";
+import { iphoneWorld, SERVERS } from "../../ui/e2e/iphoneWorld.js";
 
 export const REPO = normalize(join(import.meta.dir, "../.."));
 
-const STUDIO = { host: "studio", user: "hutson" };
-const BOX = { host: "build-box", user: "dev", port: 2222 };
-const MINI = { host: "m1mini", user: "hutson" };
 const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBj5dDyZIuifudksdSIJINr84vd3D1fKpJbMwl8NXmWj demo@term.hut";
 
+const WORLD = iphoneWorld();
+const W = WORLD.handlers();
+const [STUDIO, BOX] = SERVERS.map((s) => s.conn);
+
+// This Mac's projects (the desktop's; the phone lists only the servers'),
+// then the world's.
 const ANCHORS = [
   { id: "p1", path: REPO, lastUsed: 4 },
-  { id: "p2", path: "/Users/hutson/code/excali-rust", connection: STUDIO, lastUsed: 1 },
-  { id: "p3", path: "/home/dev/code/api", connection: BOX, lastUsed: 2 },
   { id: "p4", path: "/Users/hutson/code/spaces", lastUsed: 3 },
+  ...WORLD.anchors,
 ];
 
 const hash = (t: string) => createHash("sha256").update(t, "utf8").digest("hex");
 const enc = (s: string) => [...new TextEncoder().encode(s)];
 const OSC = (s: string) => `\x1b]133;${s}\x07`;
 
-// Paths outside the repo are the made-up projects' — a few files each.
+// Local paths outside the repo are a made-up project's — a few files.
 const FAKE: Record<string, Record<string, string>> = {
-  "/Users/hutson/code/excali-rust": {
-    "Cargo.toml": '[package]\nname = "excali-rust"\nversion = "0.3.0"\nedition = "2024"\n',
-    "README.md": "# excali-rust\n\nExcalidraw scenes, rendered in Rust.\n",
-    "src/main.rs": 'fn main() {\n    println!("excali-rust");\n}\n',
-  },
-  "/home/dev/code/api": {
-    "package.json": '{\n  "name": "api",\n  "version": "2.0.0-beta"\n}\n',
-    "README.md": "# api\n\nThe v2 API server.\n",
-    "server/index.ts": 'Bun.serve({ port: 3000, fetch: () => new Response("ok") });\n',
-  },
   "/Users/hutson/code/spaces": {
     "README.md": "# spaces\n\nA forge for a small team.\n",
     "go.mod": "module spaces\n\ngo 1.24\n",
@@ -224,7 +220,7 @@ type Shell = { id: string; cwd: string; line: string; gen: number; seq: number }
    Made-up tmux windows running agents (the cast of the approved mockup,
    docs/plans/sessions-sidebar.md), each with the screen tmux_capture would
    return: one waiting on a permission prompt, two working with subagents,
-   one finished, one idle on this Mac, one errored on build-box. The remote
+   one finished, one idle on this Mac, one errored on box. The remote
    ones list once their host has been reached (open its project), as in the
    app. Nothing here answers anything: the view only reads. */
 const RULE = "─".repeat(52);
@@ -275,8 +271,8 @@ const localWindows = () => {
 };
 // LIST_FORMAT rows (shellReconcile.parseWindows), scoped to install "demo".
 const REMOTE_WINDOWS: Record<string, string> = {
-  studio: "@11\thut_demo_sh_flake01\texcali-rust\t0\tclaude\t/Users/hutson/code/excali-rust",
-  "build-box": "@21\thut_demo_sh_debsmoke\tapi\t0\tclaude\t/home/dev/code/api",
+  [STUDIO.host]: "@11\thut_demo_sh_flake01\tterm.hut\t0\tclaude\t/Users/hutson/code/term.hut",
+  [BOX.host]: "@21\thut_demo_sh_debsmoke\thut-server\t0\tclaude\t/home/dev/code/hut-server",
 };
 
 /* ---- the backend ---- */
@@ -319,37 +315,36 @@ export function backend(ctx: Ctx) {
     ui_heartbeat: () => null,
 
     anchors_load: () => {
-      // The made-up servers are up (all but m1mini), as a connect would report.
+      // The world's servers report where they stand, as a connect would:
+      // studio and box up, pi down with its cause.
       setTimeout(() => {
-        for (const conn of [STUDIO, BOX]) ctx.emit("remote://state", { conn, state: "connected" });
+        for (const s of WORLD.servers) ctx.emit("remote://state", { conn: s.conn, state: s.state, error: s.error ?? null });
       }, 300);
-      return { rev: 1, anchors: ANCHORS, activeAnchorId: "p1", servers: [STUDIO, BOX, MINI], location: null };
+      return { ...W.anchors_load({}), anchors: ANCHORS, activeAnchorId: "p1" };
     },
     anchors_apply: () => null,
-    remote_state: ({ conn }) => (conn?.host === "m1mini" ? null : { state: "connected" }),
-    host_facts: () => ({ os: "Darwin", distro: "", shell: "/bin/zsh" }),
+    remote_state: (a) => W.remote_state(a),
+    host_facts: (a) => (a.conn ? W.host_facts(a) : { os: "Darwin", distro: "", shell: "/bin/zsh" }),
     ssh_pubkey: () => KEY,
-    ssh_config_hosts: () => ["studio", "build-box", "m1mini"],
+    ssh_config_hosts: () => WORLD.servers.map((s) => s.conn.host),
     resolve_local_dir: ({ path }) => path,
     ssh_realpath: ({ path }) => path,
-    agents_list: ({ conn }) =>
-      !conn
-        ? [{ id: "ag0", live: true, meta: { cwd: REPO } }]
-        : conn.host === "studio"
-          ? [{ id: "ag1", live: true, meta: { cwd: "/Users/hutson/code/excali-rust" } }]
-          : [{ id: "ag3", live: true, meta: { cwd: "/home/dev/code/api/server" } }],
+    agents_list: (a) => (!a.conn ? [{ id: "ag0", live: true, meta: { cwd: REPO } }] : W.agents_list(a)),
+    pane_capture_remote: (a) => W.pane_capture_remote(a),
 
-    fs_list: ({ path }) => list(path),
-    fs_read_text: ({ path, withHash }) => {
-      const text = readText(path);
-      return withHash ? { text, hash: hash(text) } : text;
+    fs_list: (a) => (a.conn ? W.fs_list(a) : list(a.path)),
+    fs_read_text: (a) => {
+      if (a.conn) return W.fs_read_text(a);
+      const text = readText(a.path);
+      return a.withHash ? { text, hash: hash(text) } : text;
     },
-    fs_read_head: ({ path }) => readText(path).slice(0, 4096),
+    fs_read_head: (a) => (a.conn ? String(W.fs_read_text({ path: a.path })).slice(0, 4096) : readText(a.path).slice(0, 4096)),
     fs_write_text: ({ path, contents }) => {
       written.set(path, contents);
       return null;
     },
-    fs_search: ({ query }) => {
+    fs_search: ({ query, root, conn }) => {
+      if (conn) return W.fs_search({ query, root, conn });
       const q = String(query ?? "").toLowerCase();
       return [...TRACKED].filter((p) => p.toLowerCase().includes(q)).slice(0, 200);
     },
@@ -360,14 +355,15 @@ export function backend(ctx: Ctx) {
     unwatch_worktrees: () => null,
     list_worktrees: () => [],
 
-    git_status: () => ({ branch: "main", dirty: true, op: null }),
-    git_status_watch: ({ root }) => {
-      setTimeout(() => ctx.emit("git://status", { root: root ?? REPO, snapshot: snapshot() }), 50);
-      return snapshot();
+    git_status: (a) => (a.conn ? W.git_status(a) : { branch: "main", dirty: true, op: null }),
+    git_status_watch: ({ root, conn }) => {
+      const snap = conn ? W.git_status_watch({ root, conn }) : snapshot();
+      setTimeout(() => ctx.emit("git://status", { root: root ?? REPO, snapshot: snap }), 50);
+      return snap;
     },
     git_status_poke: () => null,
     git_status_unwatch: () => null,
-    git_branches: () => ({ local: [{ name: "main", current: true }, { name: "feat/ios" }, { name: "spaces-runners" }], remote: [] }),
+    git_branches: (a) => a.conn ? W.git_branches(a) : ({ local: [{ name: "main", current: true }, { name: "feat/ios" }, { name: "spaces-runners" }], remote: [] }),
     git_log: ({ limit = 50, skip = 0 }) => logOf(["-n", String(limit), "--skip", String(skip)]),
     git_show: ({ hash: rev, file }) => {
       if (!/^[0-9a-f]{4,40}$/i.test(String(rev))) throw "bad revision";
@@ -376,14 +372,15 @@ export function backend(ctx: Ctx) {
       const diff = git("show", "--format=", "--patch", rev, ...(file ? ["--", file] : []));
       return { meta, body, diff };
     },
-    git_file_diff: ({ file }) => {
+    git_file_diff: ({ file, conn }) => {
+      if (conn) return W.git_file_diff({ file });
       const rel = String(file ?? "");
       if (!TRACKED.has(rel)) return "";
       return git("diff", "HEAD", "--", rel) || demoDiff(rel);
     },
     git_diff_stat: () => ({ files: DEMO_CHANGES.length, insertions: 24, deletions: 7 }),
-    content_search: ({ root, query, isRegex, caseSensitive, wholeWord }) => {
-      if (!inRepo(root ?? REPO) || !query) return { matches: [], capped: false };
+    content_search: ({ root, query, isRegex, caseSensitive, wholeWord, conn }) => {
+      if (conn || !inRepo(root ?? REPO) || !query) return { matches: [], capped: false };
       const args = ["grep", "-n", "-I", "--column", "--max-count=20", isRegex ? "-E" : "-F"];
       if (!caseSensitive) args.push("-i");
       if (wholeWord) args.push("-w");
