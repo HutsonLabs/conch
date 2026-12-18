@@ -138,3 +138,199 @@ test("a fling keeps the speed of the last moves, and slows to a stop", () => {
   expect(travel).toBeGreaterThan(500);
   expect(FLING_MIN).toBeGreaterThan(0);
 });
+
+// --- The redesign's model (design/plans/iphone-redesign.md §3 "Navigation") --
+// A v2 state: Now · Projects · Settings tabs and the Search tab, pushed
+// Project / Session / Review screens that hide the tab bar (Q2), and the last
+// live session as the accessory, on tab roots only (Q10).
+import {
+  TABS, LEGACY_TABS, ROOT_VIEWS, PUSHED_VIEWS, hidesTabBar, showsAccessory, tabOf, tabBarMinimized,
+  titleCollapsed, MINIMIZE_AFTER, LARGE_TITLE_H,
+} from "../src/mobileNav.js";
+
+const v2 = (last = null) => initialNav(last, { v: 2 });
+const PROJ = { view: "project", id: "a1", seg: "sessions" };
+const SESSION = { view: "session", id: "t7", ref: "dev@box:0/a1/t7" };
+const REVIEW = { view: "review", target: "a1", file: "ui/src/x.js" };
+
+test("v2: the tabs are Now, Projects, Settings and Search; a launch starts on Now", () => {
+  expect(TABS).toEqual(["now", "projects", "settings", "search"]);
+  expect(LEGACY_TABS).toEqual(["servers", "search"]);
+  const s = v2();
+  expect(s.v).toBe(2);
+  expect(s.tab).toBe("now");
+  for (const tab of TABS) expect(s.stacks[tab]).toEqual([{ view: tab }]);
+  expect(current(s)).toEqual({ view: "now" });
+  expect(canPop(s)).toBe(false);
+  expect(accessory(s)).toBeNull();
+  // The old model is untouched until N2 switches over.
+  expect(initialNav().tab).toBe("servers");
+});
+
+test("v2: root and pushed views; every pushed view hides the tab bar (Q2)", () => {
+  expect(ROOT_VIEWS).toEqual([
+    "now", "projects", "settings", "settingsAppearance", "settingsKeyboard", "settingsServer", "deviceKey",
+    "search",
+  ]);
+  expect(PUSHED_VIEWS).toEqual(["project", "session", "review"]);
+  for (const view of PUSHED_VIEWS) expect(hidesTabBar({ view })).toBe(true);
+  for (const view of ROOT_VIEWS) expect(hidesTabBar({ view })).toBe(false);
+  expect(hidesTabBar(null)).toBe(false);
+});
+
+test("v2: the accessory shows only where the tab bar does, and not on Search (Q10, search A)", () => {
+  for (const view of PUSHED_VIEWS) expect(showsAccessory({ view })).toBe(false);
+  expect(showsAccessory({ view: "search" })).toBe(false);
+  for (const view of ["now", "projects", "settings", "settingsKeyboard", "deviceKey"])
+    expect(showsAccessory({ view })).toBe(true);
+});
+
+test("v2: routeKey ignores a project's segment and file path", () => {
+  expect(routeKey({ ...PROJ, seg: "files", path: "ui/src" })).toBe(routeKey(PROJ));
+  expect(routeKey(PROJ)).toBe("project:a1");
+  expect(routeKey(SESSION)).toBe("session:t7");
+  expect(routeKey(REVIEW)).not.toBe(routeKey({ ...REVIEW, file: "other.js" }));
+  expect(routeKey({ view: "settingsServer", key: "dev@box:0" })).toBe("settingsServer:dev@box:0");
+  // Switching segment replaces the top rather than stacking a second project.
+  let s = push(switchTab(v2(), "projects"), PROJ);
+  s = push(s, { ...PROJ, seg: "files", path: "ui" });
+  expect(s.stacks.projects).toHaveLength(2);
+  expect(current(s)).toEqual({ view: "project", id: "a1", seg: "files", path: "ui" });
+});
+
+test("v2: the accessory is the last live session, offered on tab roots only", () => {
+  let s = switchTab(v2(), "projects");
+  s = push(push(s, PROJ), SESSION);
+  expect(hidesTabBar(current(s))).toBe(true);
+  expect(accessory(s)).toBeNull(); // in the session: no tab bar, no accessory
+  s = pop(s);
+  expect(accessory(s)).toBeNull(); // inside the project: still pushed (Q10)
+  s = pop(s);
+  expect(accessory(s)).toEqual({ view: "session", id: "t7", ref: "dev@box:0/a1/t7" });
+  expect(accessory(switchTab(s, "now"))).toEqual(SESSION);
+  expect(accessory(switchTab(s, "search"))).toBeNull();
+  // A project alone is not the accessory's place any more.
+  expect(accessory(popTo(push(switchTab(v2(), "projects"), PROJ), 0))).toBeNull();
+  // An ended session is pruned from it.
+  expect(accessory(prune(s, (r) => r.view !== "session"))).toBeNull();
+});
+
+test("v2: the accessory keeps only the session's id and ref", () => {
+  let s = openFromSearch(switchTab(v2(), "search"), { ...SESSION, extra: 1 });
+  s = switchTab(s, "now");
+  expect(accessory(s)).toEqual(SESSION);
+});
+
+test("v2: a result opened from Search goes onto the tab it belongs to, and Back returns to Search", () => {
+  expect(tabOf(PROJ)).toBe("projects");
+  expect(tabOf(SESSION)).toBe("projects");
+  expect(tabOf(REVIEW)).toBe("projects");
+  expect(tabOf({ view: "deviceKey" })).toBe("settings");
+  expect(tabOf({ view: "settingsKeyboard" })).toBe("settings");
+  expect(tabOf({ view: "now" })).toBe("now");
+  let s = switchTab(v2(), "search");
+  s = openFromSearch(s, SESSION);
+  expect(s.tab).toBe("projects");
+  expect(s.stacks.projects.map(routeKey)).toEqual(["projects", "session:t7"]);
+  expect(canPop(s)).toBe(true);
+  s = pop(s);
+  expect(s.tab).toBe("search");
+  expect(current(s)).toEqual({ view: "search" });
+  s = openFromSearch(s, { view: "deviceKey" });
+  expect(s.tab).toBe("settings");
+  expect(routeKey(current(s))).toBe("deviceKey");
+});
+
+test("v2: tabs keep their own stacks; tapping the current tab pops it to its root", () => {
+  let s = push(switchTab(v2(), "projects"), PROJ);
+  s = switchTab(s, "settings");
+  s = push(s, { view: "settingsKeyboard" });
+  s = switchTab(s, "projects");
+  expect(current(s)).toEqual(PROJ);
+  s = switchTab(s, "projects");
+  expect(current(s)).toEqual({ view: "projects" });
+  expect(routeKey(current(switchTab(s, "settings")))).toBe("settingsKeyboard");
+  expect(switchTab(s, "servers")).toBe(s); // an old tab is no tab here
+});
+
+test("v2: goTo rebuilds a stack on the route's tab: its root, what it sits under, then it", () => {
+  const s = goTo(v2(), SESSION, PROJ);
+  expect(s.tab).toBe("projects");
+  expect(s.stacks.projects.map(routeKey)).toEqual(["projects", "project:a1", "session:t7"]);
+  expect(s.last).toEqual(SESSION);
+});
+
+test("v2: saving keeps the tab, the place on it and the last session", () => {
+  let s = push(switchTab(v2(), "projects"), PROJ);
+  s = pop(push(s, SESSION));
+  const saved = JSON.parse(JSON.stringify(saveNav(s)));
+  expect(saved).toEqual({ v: 2, tab: "projects", route: PROJ, last: SESSION });
+  const back = restoreNav(saved, { v: 2 });
+  expect(back.tab).toBe("projects");
+  expect(back.stacks.projects).toEqual([{ view: "projects" }, PROJ]);
+  expect(back.last).toEqual(SESSION);
+  expect(saveNav(v2())).toEqual({ v: 2, tab: "now", route: null, last: null });
+});
+
+test("v2: restoreNav migrates the old saved shape to the new tabs", () => {
+  // Before: only the accessory's project was saved.
+  const old = restoreNav({ last: { view: "project", id: "a1", pane: "editor" } }, { v: 2 });
+  expect(old.v).toBe(2);
+  expect(old.tab).toBe("projects");
+  expect(old.stacks.projects).toEqual([{ view: "projects" }, { view: "project", id: "a1", seg: "sessions" }]);
+  expect(old.last).toBeNull(); // a project isn't a session
+  // The files pane becomes the Files segment.
+  expect(current(restoreNav({ last: { view: "project", id: "a1", pane: "files" } }, { v: 2 })).seg).toBe("files");
+  // The old tabs: Servers becomes Projects, Search stays Search.
+  expect(restoreNav({ tab: "servers" }, { v: 2 }).tab).toBe("projects");
+  expect(restoreNav({ tab: "search" }, { v: 2 }).tab).toBe("search");
+  expect(current(restoreNav({ tab: "search", last: { view: "project", id: "a1" } }, { v: 2 })))
+    .toEqual({ view: "search" });
+});
+
+test("v2: a saved route that is no longer valid falls back to Now", () => {
+  const now = (saved) => {
+    const s = restoreNav(saved, { v: 2 });
+    return [s.tab, current(s)];
+  };
+  expect(now(null)).toEqual(["now", { view: "now" }]);
+  expect(now("junk")).toEqual(["now", { view: "now" }]);
+  expect(now({ last: { view: "server", key: "x" } })).toEqual(["now", { view: "now" }]);
+  expect(now({ v: 2, tab: "nope" })).toEqual(["now", { view: "now" }]);
+  expect(now({ v: 2, tab: "projects", route: { view: "project" } })).toEqual(["now", { view: "now" }]);
+  expect(now({ v: 2, tab: "projects", route: { view: "warp" } })).toEqual(["now", { view: "now" }]);
+  expect(now({ v: 2, tab: "settings", route: { view: "session", id: "t7", ref: "r" } }))
+    .toEqual(["now", { view: "now" }]); // on the wrong tab
+  expect(now({ v: 2, tab: "projects", route: { view: "session", id: "t7" } })).toEqual(["now", { view: "now" }]);
+  // A broken last session is dropped, the place kept.
+  const s = restoreNav({ v: 2, tab: "settings", route: { view: "deviceKey" }, last: { view: "session" } }, { v: 2 });
+  expect(s.tab).toBe("settings");
+  expect(current(s)).toEqual({ view: "deviceKey" });
+  expect(s.last).toBeNull();
+  // A v1 caller still gets the v1 model from a v2 save (until N2 lands).
+  expect(restoreNav({ v: 2, tab: "projects", route: PROJ, last: SESSION }).tab).toBe("servers");
+});
+
+test("the tab bar minimizes scrolling down past the threshold and comes back scrolling up (now B)", () => {
+  expect(MINIMIZE_AFTER).toBe(44);
+  expect(tabBarMinimized(0, "down")).toBe(false);
+  expect(tabBarMinimized(MINIMIZE_AFTER, "down")).toBe(false);
+  expect(tabBarMinimized(MINIMIZE_AFTER + 1, "down")).toBe(true);
+  expect(tabBarMinimized(352, "down")).toBe(true);
+  expect(tabBarMinimized(352, "up")).toBe(false);
+  expect(tabBarMinimized(-20, "down")).toBe(false); // the top bounce
+  // No movement keeps whatever it was.
+  expect(tabBarMinimized(352, null, true)).toBe(true);
+  expect(tabBarMinimized(352, null, false)).toBe(false);
+  expect(tabBarMinimized(0, null, true)).toBe(false); // back at the top: always full
+});
+
+test("the large title collapses inline once scrolled past it (now B)", () => {
+  expect(LARGE_TITLE_H).toBe(55); // kit.css .large-title: 4 + 41 + 10
+  expect(titleCollapsed(0)).toBe(false);
+  expect(titleCollapsed(54)).toBe(false);
+  expect(titleCollapsed(55)).toBe(true);
+  expect(titleCollapsed(352)).toBe(true);
+  expect(titleCollapsed(30, 30)).toBe(true);
+  expect(titleCollapsed(29, 30)).toBe(false);
+});
