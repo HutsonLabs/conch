@@ -1,0 +1,470 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>term.hut — iPhone · Session</title>
+<!--
+  The Session screen (job 2: unblock it in the live TUI). The terminal is
+  the hero, full bleed, in Maple Mono. Five screens: reading (A), typing
+  with the keyboard up (B), the ⋯ menu (C), landscape with the keyboard,
+  the "short" layout (D), and Customize keys, in light (E). Built on
+  kit.css (.kbd, .keyrow, .compose and .menu are the kit's typing and menu
+  parts). The terminal's text is filled in from the <template>s at the end,
+  so A and C share one transcript.
+-->
+<link rel="stylesheet" href="kit.css">
+<style>
+  /* ---- the terminal, full bleed ----
+     .tty fills the screen; its lines sit on the bottom edge (the live end of
+     the scrollback), and the earlier ones run up under the glass chrome. One
+     .tl per row, clipped at the edge the way a terminal clips. 13pt Maple
+     Mono at 19pt rows: 46 columns on a 390pt screen. */
+  .tty { position: absolute; inset: 0; z-index: 1; display: flex; flex-direction: column; justify-content: flex-end;
+    padding: 0 10px 0 12px; box-sizing: border-box; white-space: pre; line-height: 19px; }
+  .tty .tl { height: 19px; overflow: hidden; }
+  .tty .bold { font-weight: 700; }
+  .tty .dim2 { color: var(--ctp-overlay1); }
+  .tty .del { background: color-mix(in srgb, var(--ansi-1) 22%, transparent); color: color-mix(in srgb, var(--ansi-1) 70%, var(--ctp-text)); }
+  .tty .add { background: color-mix(in srgb, var(--ansi-2) 20%, transparent); color: color-mix(in srgb, var(--ansi-2) 70%, var(--ctp-text)); }
+  .tty .perm { color: var(--ansi-4); }
+  .tty .sel { color: var(--ansi-4); font-weight: 700; }
+  .tty .you { color: var(--ctp-subtext0); }
+  .tty .cursor { width: 8px; height: 17px; vertical-align: -4px; }
+
+  /* ---- the session chrome (reading) ----
+     A back circle, the title capsule (session · project, and its state as
+     shape + word), ⋯. Glass, floating over the terminal. */
+  .s-nav { position: absolute; z-index: 30; top: 59px; left: 16px; right: 16px; height: 52px; display: flex; align-items: center; gap: 10px; }
+  .s-title { flex: 1; min-width: 0; height: 44px; border-radius: 22px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 0 16px; }
+  .s-title b { font: 650 15.5px/1.1 var(--font-ui); letter-spacing: -.015em; white-space: nowrap; }
+  .s-title b .lo { color: var(--k-label-2); font-weight: 500; }
+  .s-title .state { font-size: 11.5px; gap: 5px; }
+  .s-title .state .glyph { width: 9px; height: 9px; }
+  .btn-icon.on { background: var(--k-glass-on); }
+
+  /* The session bar: Safari's bottom-bar swipe between tabs, for the
+     project's open sessions. The current one's dot is the long one; the
+     next one peeks in by name. */
+  .s-bar { position: absolute; z-index: 30; left: 21px; right: 21px; bottom: 25px; height: 50px; display: flex; gap: 10px; }
+  .s-pages { flex: 1; border-radius: 25px; display: flex; align-items: center; padding: 0 16px 0 18px; gap: 10px; color: var(--k-label); }
+  .s-pages .dots { display: flex; gap: 6px; align-items: center; }
+  .s-pages .dots i { width: 7px; height: 7px; border-radius: 4px; background: var(--k-label-3); }
+  .s-pages .dots i.on { width: 20px; background: var(--k-label); }
+  .s-pages .now { font: 650 14px/1.1 var(--font-ui); }
+  .s-pages .now small { display: block; font: 500 11.5px/1.2 var(--font-ui); color: var(--k-label-2); }
+  .s-pages .next { margin-left: auto; display: flex; align-items: center; gap: 4px; font: 500 13px/1 var(--font-ui); color: var(--k-label-2); }
+  .s-pages .next .i { font-size: 12px; }
+  .s-bar .btn-icon { width: 50px; height: 50px; font-size: 22px; }
+
+  /* Typing: the chrome folds into one small capsule under the island. */
+  .s-mini { position: absolute; z-index: 30; top: 59px; left: 50%; transform: translateX(-50%); height: 30px; border-radius: 15px;
+    display: flex; align-items: center; gap: 7px; padding: 0 13px 0 11px; font: 600 13px/1 var(--font-ui); white-space: nowrap; }
+  .s-mini .glyph { width: 9px; height: 9px; }
+  .s-mini .lo { color: var(--k-label-2); font-weight: 500; }
+
+  /* The scroll edges for a full-bleed terminal: shorter than a list's. */
+  .s-edge { position: absolute; z-index: 25; left: 0; right: 0; top: 0; height: 150px; pointer-events: none;
+    background: linear-gradient(180deg, var(--bg) 0, var(--bg) 62%, color-mix(in srgb, var(--bg) 70%, transparent) 80%, transparent);
+    -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+    -webkit-mask: linear-gradient(180deg, #000 66%, transparent); mask: linear-gradient(180deg, #000 66%, transparent); }
+  .s-edge.bottom { top: auto; bottom: 0; height: 104px; transform: scaleY(-1); }
+  .s-edge.short { height: 98px; }
+  .phone .screen.term-bg { background: var(--bg); }
+
+  /* ---- landscape ----
+     844 × 390, no status bar (iOS hides it on its side), the island on the
+     left ear, 59pt side safe areas and a 21pt home indicator. */
+  .phone.land { width: 844px; height: 390px; }
+  .phone.land .island-l { position: absolute; z-index: 50; left: 11px; top: 50%; width: 37px; height: 126px; margin-top: -63px; border-radius: 20px; background: #000; }
+  .phone.land .home { height: 21px; }
+  .phone.land .home::after { bottom: 6px; width: 200px; margin-left: -100px; }
+  .phone.land .tty { padding: 0 64px 0 66px; }
+  .shot.land { width: auto; }
+  .shot.land .notes { max-width: 844px; }
+  .shot.land .notes ol { grid-template-columns: 1fr 1fr; gap: 12px 32px; }
+
+  /* ---- Customize keys (E) ---- */
+  .ke-head { display: flex; align-items: center; gap: 10px; padding: 12px 14px 6px; }
+  .ke-head h2 { flex: 1; margin: 0; text-align: center; font: 650 17px/1.2 var(--font-ui); letter-spacing: -.015em; }
+  .ke-body { padding: 6px 16px 0; }
+  .ke-preview { position: relative; height: 66px; margin: 14px 0 6px; border-radius: 22px; background: var(--bg); overflow: hidden; }
+  .ke-preview { box-shadow: inset 0 0 0 .5px var(--k-sep); }
+  .ke-preview .keyrow { left: 8px; right: 8px; top: 9px; }
+  .ke-preview .kr { min-width: 28px; padding: 0 5px; font-size: 14px; }
+  .ke-cap { font: 500 13px/1.3 var(--font-ui); color: var(--k-label-2); padding: 0 4px; margin-bottom: 18px; }
+  .ke-sec { font: 600 13px/1 var(--font-ui); color: var(--k-label-2); text-transform: uppercase; letter-spacing: .04em; padding: 0 4px 8px; }
+  .ke-list { background: var(--k-cell); border-radius: 22px; overflow: hidden; margin-bottom: 22px; }
+  .ke-row { position: relative; display: flex; align-items: center; gap: 12px; height: 50px; padding: 0 14px; }
+  .ke-row + .ke-row::before { content: ""; position: absolute; top: 0; right: 0; left: 50px; height: .5px; background: var(--k-sep); }
+  .ke-row .rm { font-size: 22px; color: var(--k-error); }
+  .ke-row .ad { font-size: 22px; color: var(--k-done); }
+  .ke-row .kc { min-width: 30px; height: 30px; padding: 0 8px; box-sizing: border-box; border-radius: 9px; display: grid; place-items: center;
+    font: 500 14px/1 var(--font-mono); background: var(--k-fill); }
+  .ke-row .kd { flex: 1; min-width: 0; font: 400 16px/1.2 var(--font-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ke-row .kd small { color: var(--k-label-2); font-size: 13.5px; }
+  .ke-row .grip { font-size: 20px; color: var(--k-label-3); }
+  .ke-row.lift { background: var(--k-cell); box-shadow: 0 8px 24px hsl(0 0% 0% / .18); border-radius: 14px; transform: scale(1.02); z-index: 2; }
+  .ke-row.tint { color: var(--k-tint); }
+  .ke-row.tint .kd { color: var(--k-tint); }
+</style>
+</head>
+<body class="kit">
+<main class="page">
+  <header class="page-head">
+    <span class="eyebrow"><a href="./">term.hut for iPhone</a> · Session</span>
+    <h1>Session: the live TUI, full bleed</h1>
+    <p class="lede">Job 2: unblock it in the live TUI. Once you're in, the terminal is the hero: it runs edge to edge in Maple Mono, under the least chrome that still gets you back, tells you the state and holds the menu. You answer the agent the way you would at a desk, in its own prompt, with the keys iOS doesn't have docked on the keyboard. There's still no approve button and no stop button.</p>
+    <p class="lede">Five screens: reading a permission question, typing a reply, the ⋯ menu, the phone on its side with the keyboard up, and Customize keys. They cover what <code>keyRow.js</code> and <code>mobileTyping.js</code> do today: sticky ctrl and alt, the compose line, the customisable row, the short layout.</p>
+  </header>
+
+  <div class="stage">
+    <!-- (A) reading -->
+    <figure class="shot">
+      <p class="shot-title"><b>A</b> · Reading: Claude is asking</p>
+      <div class="phone">
+        <div class="screen term-bg">
+          <div class="tty term" data-tty="claude-ask" style="padding-bottom: 92px"></div>
+          <div class="s-edge"></div>
+          <div class="s-edge bottom"></div>
+          <div class="s-nav">
+            <span class="btn-icon glass" aria-label="Back to Now"><i class="i i-chevron-left"></i></span>
+            <span class="s-title glass" role="heading" aria-label="claude in term.hut, waiting on you">
+              <b>claude <span class="lo">· term.hut</span></b>
+              <span class="state waiting"><i class="glyph"></i>Waiting on you · 2m</span>
+            </span>
+            <span class="btn-icon glass" aria-label="Session menu"><i class="i i-ellipsis"></i></span>
+          </div>
+          <div class="s-bar">
+            <div class="s-pages glass" role="adjustable" aria-label="Session 1 of 3: claude. Swipe for zsh">
+              <span class="dots"><i class="on"></i><i></i><i></i></span>
+              <span class="now">claude<small>main · studio</small></span>
+              <span class="next">zsh<i class="i i-chevron-right"></i></span>
+            </div>
+            <span class="btn-icon glass" aria-label="Show keyboard"><i class="i i-keyboard"></i></span>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:85px;left:72px"></span>
+        <span class="mark" data-n="2" style="top:330px;left:376px"></span>
+        <span class="mark" data-n="3" style="top:666px;left:112px"></span>
+        <span class="mark" data-n="4" style="top:770px;left:200px"></span>
+        <span class="mark" data-n="5" style="top:770px;left:376px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>Just enough chrome.</b> Back, the title and ⋯ float as glass over the terminal, which runs full bleed under them and fades at the edge. The title gives the session, the project and the state as a shape and a word, so you know where you are without looking at the color. <span class="cite">HIG · Navigation bars · Scroll edge</span></li>
+          <li><b>Content is solid.</b> The terminal is the content layer: no glass on it, and no blur behind the text you're reading. Only the controls that float over it are glass. <span class="cite">HIG · Materials · Liquid Glass</span></li>
+          <li><b>The question, in the agent's words.</b> This is Claude Code's real prompt, at the phone's width (the phone claims the pane's size while it's in front). You answer here: 1, 2 or 3 on the keyboard, or the arrows and return on the key row. No approve button. <span class="cite">docs/mobile.md · non-goals · size policy</span></li>
+          <li><b>Swipe between the project's sessions</b> on the bottom bar, the way Safari swipes its address bar between tabs. The long dot is this session and the next one peeks in by name. A horizontal swipe on the terminal itself would collide with selecting text and with the back gesture, so the bar is where it lives. VoiceOver reads it as adjustable: swipe up or down to change sessions. <span class="cite">HIG · Page controls · Safari tab bar</span></li>
+          <li><b>The keyboard is one thumb away.</b> Tap the terminal or this button. The terminal never takes the focus by itself, so switching here doesn't throw a keyboard over what you came to read. <span class="cite">mobileTyping.js · guardFocus · M3 · thumb zone</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (B) typing -->
+    <figure class="shot">
+      <p class="shot-title"><b>B</b> · Typing: telling Claude what to do instead</p>
+      <div class="phone">
+        <div class="screen term-bg">
+          <div class="tty term" data-tty="claude-reply" style="padding-bottom: 418px"></div>
+          <div class="s-edge short"></div>
+          <div class="s-mini glass" aria-label="claude in term.hut, waiting on you. Double-tap for the toolbar">
+            <i class="glyph waiting"></i>claude <span class="lo">· term.hut</span>
+          </div>
+          <div class="compose glass" style="bottom: 362px" aria-label="Reply to claude">
+            <span class="line">drop stale claims in claim()<span class="caret"></span></span>
+            <span class="send" aria-label="Send"><i class="i i-return"></i></span>
+          </div>
+          <div class="keyrow" style="bottom: 306px">
+            <div class="keys glass" role="toolbar" aria-label="Terminal keys">
+              <div class="ks">
+                <span class="kr">esc</span><span class="kbar"></span>
+                <span class="kr" aria-pressed="false">ctrl</span><span class="kr" aria-pressed="false">alt</span><span class="kr">tab</span><span class="kbar"></span>
+                <span class="kr">←</span><span class="kr">↑</span><span class="kr">↓</span><span class="kr">→</span><span class="kbar"></span>
+                <span class="kr">/</span><span class="kr">!</span><span class="kr">|</span><span class="kr">~</span><span class="kr">-</span><span class="kr">:</span><span class="kbar"></span>
+                <span class="kr combo">^C</span><span class="kr combo">^D</span><span class="kr combo">^Z</span><span class="kr combo">^R</span><span class="kbar"></span>
+                <span class="kr cfg" aria-label="Customize key row"><i class="i i-sliders"></i></span>
+              </div>
+            </div>
+            <span class="btn-icon glass" aria-label="Hide keyboard"><i class="i i-kbd-down"></i></span>
+          </div>
+          <div class="kbd" aria-hidden="true">
+            <div class="kbd-row"><span class="key">q</span><span class="key">w</span><span class="key">e</span><span class="key">r</span><span class="key">t</span><span class="key">y</span><span class="key">u</span><span class="key">i</span><span class="key">o</span><span class="key">p</span></div>
+            <div class="kbd-row r2"><span class="key">a</span><span class="key">s</span><span class="key">d</span><span class="key">f</span><span class="key">g</span><span class="key">h</span><span class="key">j</span><span class="key">k</span><span class="key">l</span></div>
+            <div class="kbd-row r3"><span class="key fn"><i class="i i-shift"></i></span><span class="key">z</span><span class="key">x</span><span class="key">c</span><span class="key">v</span><span class="key">b</span><span class="key">n</span><span class="key">m</span><span class="key fn"><i class="i i-delete-left"></i></span></div>
+            <div class="kbd-row r4"><span class="key fn">123</span><span class="key space">space</span><span class="key fn ret">send</span></div>
+            <div class="kbd-foot"><i class="i i-smile"></i><i class="i i-mic"></i></div>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:43</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:74px;left:290px"></span>
+        <span class="mark" data-n="2" style="top:300px;left:376px"></span>
+        <span class="mark" data-n="3" style="top:458px;left:14px"></span>
+        <span class="mark" data-n="4" style="top:512px;left:14px"></span>
+        <span class="mark" data-n="5" style="top:512px;left:318px"></span>
+        <span class="mark" data-n="6" style="top:512px;left:376px"></span>
+        <span class="mark" data-n="7" style="top:810px;left:300px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>The chrome folds away.</b> With the keyboard up, back and ⋯ collapse into a 30pt capsule that keeps the session and its state in view. That's 17 terminal rows instead of 13. A tap on it brings the full bar back, and the edge swipe still goes back. <span class="cite">HIG · Navigation bars · hide while typing</span></li>
+          <li><b>Answered in the TUI.</b> You pressed 3 (or esc on the row), and Claude took back the edit and asked what to do instead, at its own prompt. <span class="cite">docs/mobile.md · job 2</span></li>
+          <li><b>The compose line.</b> A real iOS text field over the keyboard, with the system's caret, selection, dictation and ↑↓ history. Return sends the line, then the Enter, separately (so bracketed paste can't swallow it). Today it shows only at a shell prompt (OSC 133). <b>New:</b> it also shows at an agent's own input box, where a long reply is easier to write in a text field than in the TUI's raw input. <span class="cite">composeLine.js · HIG · Text fields</span></li>
+          <li><b>The key row</b> holds the keys iOS doesn't have: esc, sticky ctrl and alt, tab, the arrows, the symbols that are three taps deep, and ^C ^D ^Z ^R. It's one glass capsule docked on the keyboard, and it scrolls sideways: the fade says there's more. Keys are 38pt to the eye, but each hit area is the row's full 48pt height. <span class="cite">HIG · Keyboards · input accessory · M3 · 48dp</span></li>
+          <li><b>Customize, at the end of the row.</b> Scroll the row to its end and the sliders key opens Customize keys (E) on this row. ⋯ does the same. <span class="cite">mobileKeyEditor.js</span></li>
+          <li><b>Hide keyboard,</b> as its own glass circle beside the row (not glass on glass). Tapping it is also how you get the full chrome back. <span class="cite">HIG · Keyboards</span></li>
+          <li><b>iOS's keyboard, untouched.</b> Autocorrect and spellcheck are off, so there's no QuickType bar taking a row. The return key reads "send" (<code>enterkeyhint</code>) because Return sends. <span class="cite">HIG · Keyboards · return key</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (C) the ⋯ menu -->
+    <figure class="shot">
+      <p class="shot-title"><b>C</b> · The ⋯ menu</p>
+      <div class="phone">
+        <div class="screen term-bg">
+          <div class="tty term" data-tty="claude-ask" style="padding-bottom: 92px"></div>
+          <div class="s-edge"></div>
+          <div class="s-edge bottom"></div>
+          <div class="s-nav">
+            <span class="btn-icon glass" aria-label="Back to Now"><i class="i i-chevron-left"></i></span>
+            <span class="s-title glass">
+              <b>claude <span class="lo">· term.hut</span></b>
+              <span class="state waiting"><i class="glyph"></i>Waiting on you · 2m</span>
+            </span>
+            <span class="btn-icon glass on" aria-label="Session menu" aria-expanded="true"><i class="i i-ellipsis"></i></span>
+          </div>
+          <div class="menu glass" role="menu" aria-label="Session" style="top: 118px; right: 14px">
+            <div class="menu-palette" role="group" aria-label="Font size, 13 points">
+              <span aria-label="Smaller text"><span style="font-size:13px">A</span></span>
+              <span class="val">Font size<b>13 pt</b></span>
+              <span aria-label="Larger text"><span style="font-size:19px">A</span></span>
+            </div>
+            <div class="menu-sep"></div>
+            <div class="menu-row" role="menuitem"><span class="txt">Rename</span><i class="i i-pencil"></i></div>
+            <div class="menu-row" role="menuitem"><span class="txt">Copy screen</span><i class="i i-copy"></i></div>
+            <div class="menu-row" role="menuitem"><span class="txt">Select text</span><i class="i i-text-cursor"></i></div>
+            <div class="menu-sep"></div>
+            <div class="menu-row" role="menuitem"><span class="txt">Customize keys<small>Terminal key row</small></span><i class="i i-sliders"></i></div>
+            <div class="menu-sep"></div>
+            <div class="menu-row destructive" role="menuitem"><span class="txt">Close session<small>Ends the shell claude runs in</small></span><i class="i i-xmark-circle"></i></div>
+          </div>
+          <div class="s-bar">
+            <div class="s-pages glass">
+              <span class="dots"><i class="on"></i><i></i><i></i></span>
+              <span class="now">claude<small>main · studio</small></span>
+              <span class="next">zsh<i class="i i-chevron-right"></i></span>
+            </div>
+            <span class="btn-icon glass"><i class="i i-keyboard"></i></span>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:85px;left:376px"></span>
+        <span class="mark" data-n="2" style="top:144px;left:110px"></span>
+        <span class="mark" data-n="3" style="top:240px;left:110px"></span>
+        <span class="mark" data-n="4" style="top:340px;left:110px"></span>
+        <span class="mark" data-n="5" style="top:410px;left:110px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>A pull-down menu from ⋯</b> grows out of the button it belongs to, and nothing dims: the question stays readable behind it. A tap outside closes it. The menu's glass is denser than the bars', so its labels stay legible over moving text. <span class="cite">HIG · Menus · Pull-down buttons</span></li>
+          <li><b>Font size, inline.</b> A− and A+ step the terminal's size without leaving the menu. The pane reflows, and the phone's size claim follows it. This is the terminal's own size, apart from Dynamic Type, because columns are the scarce thing here. <span class="cite">HIG · Menus · palette · Typography</span></li>
+          <li><b>Session actions, grouped.</b> Rename, Copy screen (what's visible, as text) and Select text (a selection mode with iOS's handles, since a drag on the terminal scrolls it). <span class="cite">HIG · Menus · grouping</span></li>
+          <li><b>Customize keys</b> opens the key row editor (E) on the terminal row. The key row's last key does the same while typing. <span class="cite">mobileKeyEditor.js</span></li>
+          <li><b>Close session</b> is last, set apart and red, and it says what it does. It closes this terminal tab, the way the desktop does. With an agent still running in it, a confirmation follows. It's not an agent control: there's still no approve, stop or delete button anywhere here. <span class="cite">HIG · Menus · destructive · docs/mobile.md · non-goals</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+  </div>
+
+  <h2>On its side</h2>
+  <div class="stage" style="margin-top: 18px">
+    <!-- (D) landscape, short -->
+    <figure class="shot land">
+      <p class="shot-title"><b>D</b> · Landscape with the keyboard: the short layout</p>
+      <div class="phone land">
+        <div class="screen term-bg">
+          <div class="tty term" data-tty="zsh-short" style="padding-top: 6px; padding-bottom: 250px"></div>
+          <div class="keyrow" style="bottom: 196px; left: 64px; right: 64px">
+            <div class="keys glass" role="toolbar" aria-label="Terminal keys">
+              <div class="ks">
+                <span class="kr">esc</span><span class="kbar"></span>
+                <span class="kr on lock" aria-pressed="true" aria-label="Control, locked">ctrl</span><span class="kr" aria-pressed="false">alt</span><span class="kr">tab</span><span class="kbar"></span>
+                <span class="kr">←</span><span class="kr">↑</span><span class="kr">↓</span><span class="kr">→</span><span class="kbar"></span>
+                <span class="kr">/</span><span class="kr">!</span><span class="kr">|</span><span class="kr">~</span><span class="kr">-</span><span class="kr">:</span><span class="kbar"></span>
+                <span class="kr combo">^C</span><span class="kr combo">^D</span><span class="kr combo">^Z</span><span class="kr combo">^R</span><span class="kbar"></span>
+                <span class="kr cfg" aria-label="Customize key row"><i class="i i-sliders"></i></span>
+              </div>
+            </div>
+            <span class="btn-icon glass" aria-label="Hide keyboard"><i class="i i-kbd-down"></i></span>
+          </div>
+          <div class="kbd land" aria-hidden="true">
+            <div class="kbd-row"><span class="key">q</span><span class="key">w</span><span class="key">e</span><span class="key">r</span><span class="key">t</span><span class="key">y</span><span class="key">u</span><span class="key">i</span><span class="key">o</span><span class="key">p</span></div>
+            <div class="kbd-row r2"><span class="key">a</span><span class="key">s</span><span class="key">d</span><span class="key">f</span><span class="key">g</span><span class="key">h</span><span class="key">j</span><span class="key">k</span><span class="key">l</span></div>
+            <div class="kbd-row r3"><span class="key fn"><i class="i i-shift"></i></span><span class="key">z</span><span class="key">x</span><span class="key">c</span><span class="key">v</span><span class="key">b</span><span class="key">n</span><span class="key">m</span><span class="key fn"><i class="i i-delete-left"></i></span></div>
+            <div class="kbd-row r4"><span class="key fn">123</span><span class="key fn sm"><i class="i i-smile"></i></span><span class="key space">space</span><span class="key fn sm"><i class="i i-mic"></i></span><span class="key fn">return</span></div>
+          </div>
+        </div>
+        <span class="island-l"></span>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:20px;left:780px"></span>
+        <span class="mark" data-n="2" style="top:22px;left:59px"></span>
+        <span class="mark" data-n="3" style="top:146px;left:104px"></span>
+        <span class="mark" data-n="4" style="top:146px;left:724px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>No chrome at all.</b> On its side with the keyboard up, the screen is 390pt tall and the keyboard takes half of it, so the bars step aside and the terminal keeps 7 rows instead of 2. The status bar is gone too, as iOS does in landscape. Hiding the keyboard brings everything back. <span class="cite">mobileViewport.js · shortScreen · HIG · Layout</span></li>
+          <li><b>Inside the safe areas.</b> The terminal and the row keep 59pt clear on both ears (the island side and the other), and the keyboard's keys sit in the same band, so nothing hides under the island. <span class="cite">HIG · Layout · safe areas</span></li>
+          <li><b>Sticky modifiers.</b> Tap ctrl once and it lights for the next key only: type a and it sends ^A, as one chord. Tap it again and it locks, shown by the bar under it, so ^A, ^E and ^W can follow one another. A third tap lets go, and so does hiding the keyboard. The state is shape as well as color, and VoiceOver reads "Control, locked". Only a single typed character becomes a chord, never a word from autocorrect or a paste. <span class="cite">keyRow.js · createKeyRow · HIG · Accessibility</span></li>
+          <li><b>The key row only.</b> In the short layout the compose line doesn't show even at a prompt: its 46pt would be two of the seven rows. You type straight into the shell. In landscape the whole default row fits, and the fade goes away when it does. <span class="cite">mobileTyping.js · M3 · progressive disclosure</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (E) customize keys, light -->
+    <figure class="shot">
+      <p class="shot-title"><b>E</b> · Customize keys (light)</p>
+      <div class="phone light">
+        <div class="screen term-bg">
+          <div class="tty term" data-tty="claude-reply" style="padding-bottom: 120px"></div>
+          <div class="dim"></div>
+          <div class="sheet large solid-bg" role="dialog" aria-label="Key rows" style="padding-bottom: 0">
+            <div class="grabber"></div>
+            <div class="ke-head">
+              <span class="btn-icon glass" aria-label="Cancel"><i class="i i-xmark"></i></span>
+              <h2>Key row</h2>
+              <span class="btn-icon" style="background: var(--k-tint); color: var(--k-on-tint)" aria-label="Save"><i class="i i-check"></i></span>
+            </div>
+            <div class="ke-body">
+              <div class="seg"><button aria-pressed="true"><i class="i i-terminal"></i>Terminal</button><button><i class="i i-doc"></i>Editor</button></div>
+              <div class="ke-preview">
+                <div class="keyrow" aria-hidden="true">
+                  <div class="keys glass"><div class="ks">
+                    <span class="kr">esc</span><span class="kbar"></span><span class="kr">ctrl</span><span class="kr">alt</span><span class="kr">tab</span><span class="kbar"></span><span class="kr">←</span><span class="kr">↑</span><span class="kr">↓</span><span class="kr">→</span><span class="kbar"></span><span class="kr combo">⇧⇥</span><span class="kbar"></span><span class="kr">/</span><span class="kr">|</span><span class="kr">~</span>
+                  </div></div>
+                </div>
+              </div>
+              <div class="ke-cap">The preview follows your changes. Drag ≡ to reorder.</div>
+              <div class="ke-sec">In the row</div>
+              <div class="ke-list">
+                <div class="ke-row"><i class="i i-remove rm"></i><span class="kc">esc</span><span class="kd">Escape</span><i class="i i-grip grip"></i></div>
+                <div class="ke-row"><i class="i i-remove rm"></i><span class="kc">ctrl</span><span class="kd">Control <small>· sticky</small></span><i class="i i-grip grip"></i></div>
+                <div class="ke-row"><i class="i i-remove rm"></i><span class="kc">alt</span><span class="kd">Option / Meta <small>· sticky</small></span><i class="i i-grip grip"></i></div>
+                <div class="ke-row"><i class="i i-remove rm"></i><span class="kc">tab</span><span class="kd">Tab <small>· completion</small></span><i class="i i-grip grip"></i></div>
+                <div class="ke-row"><i class="i i-remove rm"></i><span class="kc">←↑↓→</span><span class="kd">Arrows</span><i class="i i-grip grip"></i></div>
+                <div class="ke-row lift"><i class="i i-remove rm"></i><span class="kc">⇧⇥</span><span class="kd">Shift-Tab <small>· Claude mode</small></span><i class="i i-grip grip"></i></div>
+                <div class="ke-row"><i class="i i-remove rm"></i><span class="kc">/</span><span class="kd">Slash <small>· search in TUIs</small></span><i class="i i-grip grip"></i></div>
+              </div>
+              <div class="ke-sec">More keys</div>
+              <div class="ke-list">
+                <div class="ke-row"><i class="i i-add ad"></i><span class="kc">^L</span><span class="kd">Clear screen</span></div>
+                <div class="ke-row"><i class="i i-add ad"></i><span class="kc">^W</span><span class="kd">Erase a word</span></div>
+                <div class="ke-row tint"><i class="i i-record" style="font-size:22px"></i><span class="kd">Record a combo…</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:44</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:150px;left:376px"></span>
+        <span class="mark" data-n="2" style="top:228px;left:14px"></span>
+        <span class="mark" data-n="3" style="top:590px;left:376px"></span>
+        <span class="mark" data-n="4" style="top:780px;left:14px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>A large sheet,</b> with Cancel and Save as the two toolbar circles. The session stays behind it, and a swipe down is Cancel, so leaving is always safe. Terminal and Editor pick the row being edited (the editor row has indent, undo and the brackets). <span class="cite">HIG · Sheets · M3 · predictable back</span></li>
+          <li><b>A live preview</b> of the row, drawn on the terminal's own background, so you can see a change before you save it. <span class="cite">M3 · show the result</span></li>
+          <li><b>iOS edit mode.</b> ⊖ removes a key, ≡ drags it to a new place (⇧⇥, Claude's mode switch, being moved up next to the arrows), and ⊕ adds one from More keys. Every key says what it's for. Reset to defaults sits at the bottom. A row you never touched keeps getting the shipped defaults. <span class="cite">HIG · Lists · edit mode · keyRow.js · storedRow</span></li>
+          <li><b>Record a combo</b> takes any chord from a hardware or on-screen keyboard (⌥^X, ⇧F5) and makes it a key. Light mode uses the same tokens, run as a light source; the terminal follows. <span class="cite">keyRow.js · comboId · HIG · Dark Mode</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+  </div>
+</main>
+
+<!-- The transcripts. Claude Code at 46 columns (the phone's claim on the
+     pane). One line per row; .tl clips like the terminal would. -->
+<template id="claude-ask">
+<div class="tl"><span class="you">&gt; the attach resize race: when the phone and</span></div>
+<div class="tl"><span class="you">  the mac attach at once, the holder ends up</span></div>
+<div class="tl"><span class="you">  at the wrong size. fix it in hut-server</span></div>
+<div class="tl"> </div>
+<div class="tl">⏺ I'll look at how attach applies the size</div>
+<div class="tl">  claim.</div>
+<div class="tl"> </div>
+<div class="tl"><span class="ok">⏺</span> <span class="bold">Read</span>(crates/hut-server/src/attach.rs)</div>
+<div class="tl"><span class="d">  ⎿  Read 214 lines</span></div>
+<div class="tl"> </div>
+<div class="tl"><span class="ok">⏺</span> <span class="bold">Search</span>(pattern: "fn resize", path: "crates")</div>
+<div class="tl"><span class="d">  ⎿  Found 3 files</span></div>
+<div class="tl"> </div>
+<div class="tl">⏺ The holder resizes before it records the</div>
+<div class="tl">  claim, so a second client's claim can land</div>
+<div class="tl">  between the two and win. I'll record the</div>
+<div class="tl">  claim first and resize only if it's still</div>
+<div class="tl">  the latest.</div>
+<div class="tl"> </div>
+<div class="tl"><span class="perm">──────────────────────────────────────────────────────────────</span></div>
+<div class="tl"> <span class="bold">Edit file</span></div>
+<div class="tl"> <span class="d">crates/hut-server/src/attach.rs</span></div>
+<div class="tl"><span class="dim2">╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌</span></div>
+<div class="tl"><span class="d"> 88</span>    let size = req.size;</div>
+<div class="tl del"> 89 -  holder.resize(size)?;                                    </div>
+<div class="tl add"> 89 +  let seq = holder.claim(client, size);                    </div>
+<div class="tl add"> 90 +  if holder.latest_claim() == seq {                        </div>
+<div class="tl add"> 91 +      holder.resize(size)?;                                </div>
+<div class="tl add"> 92 +  }                                                        </div>
+<div class="tl"><span class="d"> 93</span>    Ok(Attached { pane, size })</div>
+<div class="tl"><span class="dim2">╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌</span></div>
+<div class="tl"> Do you want to make this edit to attach.rs?</div>
+<div class="tl"> <span class="sel">❯ 1. Yes</span></div>
+<div class="tl">   2. Yes, allow all edits during this session</div>
+<div class="tl">      <span class="d">(shift+tab)</span></div>
+<div class="tl">   3. No, and tell Claude what to do</div>
+<div class="tl">      differently <span class="d">(esc)</span></div>
+</template>
+
+<template id="claude-reply">
+<div class="tl">  between the two and win. I'll record the</div>
+<div class="tl">  claim first and resize only if it's still</div>
+<div class="tl">  the latest.</div>
+<div class="tl"> </div>
+<div class="tl"><span class="ok">⏺</span> <span class="bold">Update</span>(crates/hut-server/src/attach.rs)</div>
+<div class="tl"><span class="d">  ⎿  User rejected update to attach.rs</span></div>
+<div class="tl"><span class="d">      88    let size = req.size;</span></div>
+<div class="tl"><span class="d">      89 -  holder.resize(size)?;</span></div>
+<div class="tl"><span class="d">      89 +  let seq = holder.claim(client, size);</span></div>
+<div class="tl"><span class="d">      90 +  if holder.latest_claim() == seq {</span></div>
+<div class="tl"><span class="d">     …</span></div>
+<div class="tl"> </div>
+<div class="tl"><span class="d">──────────────────────────────────────────────────────────────</span></div>
+<div class="tl">&gt; <span class="cursor"></span></div>
+<div class="tl"><span class="d">──────────────────────────────────────────────────────────────</span></div>
+<div class="tl"><span class="d">  ? for shortcuts</span></div>
+</template>
+
+<template id="zsh-short">
+<div class="tl"><span class="d">test attach::tests::resize_after_claim ... </span><span class="ok">ok</span></div>
+<div class="tl"><span class="d">test attach::tests::stale_claim_is_dropped ... </span><span class="ok">ok</span></div>
+<div class="tl"><span class="d">test attach::tests::two_clients_race ... </span><span class="ok">ok</span></div>
+<div class="tl"> </div>
+<div class="tl">test result: <span class="ok">ok</span>. 41 passed; 0 failed; 0 ignored; finished in 0.84s</div>
+<div class="tl"> </div>
+<div class="tl"><span class="p">hutson@studio</span> <span class="b">~/code/term.hut</span> <span class="acc">main</span> <span class="d">2.1s</span></div>
+<div class="tl"><span class="p">❯</span> git commit -am "hut-server: record the size claim before resizing"<span class="cursor"></span></div>
+</template>
+
+<script>
+  // Fill each terminal from its transcript.
+  for (const t of document.querySelectorAll("[data-tty]")) {
+    t.innerHTML = document.getElementById(t.dataset.tty).innerHTML;
+  }
+</script>
+</body>
+</html>
