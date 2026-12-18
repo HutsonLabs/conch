@@ -216,6 +216,128 @@ async function sessionD({ ui, page, sleep }) {
   await page.click('.m-key[data-key="ctrl"]');
 }
 
+// --- session F–J: the D-pad (DP2) ---------------------------------------------
+
+const BLUE = (t) => `\x1b[1;34m${t}\x1b[0m`;
+/// Claude's choice list with ❯ on `sel` (session.html's data-sel).
+const choices = (opts, sel) => opts.map((o, i) => (i + 1 === sel ? ` ${BLUE(`❯ ${o.label}`)}` : `   ${o.label}`) + (o.more ? `\r\n      ${o.more}` : ""));
+/// Session F, G: claude asking to edit attach.rs (session.html's claude-ask).
+const claudeAsk = (sel) => [
+  "> the attach resize race: when the phone and",
+  "  the mac attach at once, the holder ends up",
+  "  at the wrong size. fix it in hut-server",
+  "",
+  "⏺ I'll look at how attach applies the size",
+  "  claim.",
+  "",
+  "⏺ Read(crates/hut-server/src/attach.rs)",
+  "  ⎿  Read 214 lines",
+  "",
+  '⏺ Search(pattern: "fn resize", path: "crates")',
+  "  ⎿  Found 3 files",
+  "",
+  "⏺ The holder resizes before it records the",
+  "  claim, so a second client's claim can land",
+  "  between the two and win. I'll record the",
+  "  claim first and resize only if it's still",
+  "  the latest.",
+  "",
+  RULE,
+  " Edit file",
+  " crates/hut-server/src/attach.rs",
+  "╌".repeat(56),
+  " 88    let size = req.size;",
+  " 89 -  holder.resize(size)?;",
+  " 89 +  let seq = holder.claim(client, size);",
+  " 90 +  if holder.latest_claim() == seq {",
+  " 91 +      holder.resize(size)?;",
+  " 92 +  }",
+  " 93    Ok(Attached { pane, size })",
+  "╌".repeat(56),
+  " Do you want to make this edit to attach.rs?",
+  ...choices([
+    { label: "1. Yes" },
+    { label: "2. Yes, allow all edits during this session", more: "(shift+tab)" },
+    { label: "3. No, and tell Claude what to do", more: "differently (esc)" },
+  ], sel),
+].join("\r\n");
+/// Session H, I, J: claude's plan for the D-pad, asking to proceed (claude-plan).
+const BOX = (t) => `│ ${t.padEnd(43)}│`;
+const claudePlan = [
+  "> add a d-pad to the phone for when the",
+  "  keyboard is closed. same bytes as the key",
+  "  row. plan it first",
+  "",
+  "⏺ I'll read how the key row builds its bytes",
+  "  and where the phone's settings live.",
+  "",
+  "⏺ Read(ui/src/keyRow.js)",
+  "  ⎿  Read 412 lines",
+  "⏺ Read(ui/src/mobileTyping.js)",
+  "  ⎿  Read 268 lines",
+  '⏺ Search(pattern: "mobileKeys", path: "ui/src")',
+  "  ⎿  Found 4 files",
+  "",
+  "⏺ Here's the plan. Nothing is written yet.",
+  "",
+  `╭${"─".repeat(44)}╮`,
+  BOX("Plan: a D-pad for reading mode"),
+  BOX(""),
+  BOX("1. ui/src/dpad.js: a pad that calls"),
+  BOX("   keyBytes(id, { appCursor }) on"),
+  BOX("   pointerdown, repeats after 400ms at"),
+  BOX("   12/s, and stops on pointerup or cancel."),
+  BOX("2. mobileTyping.js: hide the pad while the"),
+  BOX("   keyboard is open; show it after."),
+  BOX("3. settings.js: mobileDpad (on/off), hand"),
+  BOX("   (left/right), size (132/144/156)."),
+  BOX("4. Haptics through the native bridge: a"),
+  BOX("   light impact on each press."),
+  BOX("5. e2e: ↓ ↓ ⏎ answers a three-way prompt."),
+  `╰${"─".repeat(44)}╯`,
+  "",
+  " Would you like to proceed?",
+  "",
+  ...choices([{ label: "1. Yes, and auto-accept edits" }, { label: "2. Yes, and manually approve edits" }, { label: "3. No, keep planning" }], 1),
+].join("\r\n");
+
+const PI_UP = { states: { pi: "connected" } };
+/// The D-pad on, with `store` kept on the device (mobileStore dpadSpot,
+/// dpadTucked), claude's `screen` in term.hut's first shell.
+const dpadOn = (screen, store = {}) => async ({ ui, page, sleep }) => {
+  await page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length >= 1);
+  const [id] = ui.backend.callsOf("pty_spawn").map((a) => a.termId);
+  ui.out(id, `\x1b]0;✳ Claude Code\x07${screen}`);
+  await page.evaluate(async (store) => {
+    for (const [k, v] of Object.entries(store)) localStorage.setItem(`hut.mobile.${k}`, JSON.stringify(v));
+    (await import("/src/settings.js")).setSettings({ "mobile.dpad": true });
+  }, store);
+  await sleep(600);
+};
+/// A finger put down at the first point and moved through the rest, held there for the shot.
+async function hold(page, points) {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [points[0]] });
+  for (const p of points.slice(1)) {
+    await new Promise((r) => setTimeout(r, 40));
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [p] });
+  }
+}
+/// Session G: ↓ held (the first press out, the choice on 3).
+async function sessionG(ctx) {
+  await dpadOn(claudeAsk(3))(ctx);
+  const b = await ctx.page.locator(".m-dpad-face").boundingBox();
+  await hold(ctx.page, [{ x: b.x + 72, y: b.y + 122 }]);
+}
+/// Session H: dragged by the grabber toward the left (session H's finger at 108, 615).
+async function sessionH(ctx) {
+  await dpadOn(claudePlan)(ctx);
+  const h = await ctx.page.locator(".m-dpad-handle").boundingBox();
+  const from = { x: h.x + 22, y: h.y + 8 };
+  const to = { x: 108, y: 615 };
+  await hold(ctx.page, Array.from({ length: 11 }, (_, i) => ({ x: from.x + ((to.x - from.x) * i) / 10, y: from.y + ((to.y - from.y) * i) / 10 })));
+}
+
 /// Project A: term.hut's Sessions — the world's agents there (the server's
 /// own desktop's panes: claude asking, claude working, claude done), then a
 /// shell running cargo watch and one at its prompt; the branch against its
@@ -325,6 +447,14 @@ export const MOCKUP_STATES = {
     B: { steps: sessionB },
     // On its side with the keyboard up: the short layout, no compose line (Q6).
     D: { steps: sessionD },
+    // The D-pad (DP2): F one ↓ in (❯ on 2), G ↓ held (❯ on 3), H dragged
+    // toward the left, I at low left and idle (faded after 4s), J tucked.
+    // (pi up, so its lost-connection toast doesn't cover the pad.)
+    F: { worldOpts: PI_UP, steps: dpadOn(claudeAsk(2)) },
+    G: { worldOpts: PI_UP, steps: sessionG, settle: 300 },
+    H: { worldOpts: PI_UP, steps: sessionH, settle: 300 },
+    I: { worldOpts: PI_UP, steps: dpadOn(claudePlan, { dpadSpot: { portrait: "low-left", landscape: null } }), settle: 4800 },
+    J: { worldOpts: PI_UP, steps: dpadOn(claudePlan, { dpadTucked: { side: "right", y: 640 } }) },
     M: { nav: { tab: "settings", route: { view: "settingsKeyboard" } } },
   },
   review: {

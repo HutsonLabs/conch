@@ -5,6 +5,8 @@
 // top stands in for the router's bar, so it has no actions there.
 import { registerView } from "./mobileRouter.js";
 import { renderSession } from "./mobileSession.js";
+// The D-pad draws itself into every session screen (attachSession, DP2).
+import "./mobileDpad.js";
 
 registerView("session", {
   render: (screen, route, ctx) => renderSession(screen, route, ctx),

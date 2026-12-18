@@ -1,1 +1,164 @@
 /* The iPhone redesign: dpad. Every selector starts with html.mobile (ui/test/mobileCssScope.test.js). */
+/* The D-pad (design/iphone/session.html F–J; kit.css .dpad; mobileDpad.js):
+   four arrow wedges round a center Enter on one circle of the thinnest glass
+   (--m-glass-thin: a lighter tint, a 1.5pt blur), floating over the terminal
+   in the session layer with the keyboard down. .m-dpad is its hit area, 8pt
+   past the rim (dpad.js HIT_SLOP), and the only place with touch-action:
+   none; .m-dpad-face is the drawn circle (--dp, --dp-ok from dpad.js
+   geometry). The grabber (.m-dpad-handle, 44 × 16 drawn, 44pt to hit) sits
+   6pt over it; while it's dragged the pad lifts (.lift) and its keys stop
+   listening, and the four spots (.m-dpad-slot) show dashed. Tucked, it's a
+   26pt half capsule on the edge (.m-dpad-tab, 44 × 64 to hit). Untouched for
+   4s it all eases to 35% (.idle; never under VoiceOver, Increase Contrast or
+   Reduce Transparency: mobileDpad.js). Under Reduce Transparency it's solid
+   with a 1pt edge; under Reduce Motion the spring to a spot is a cross-fade.
+
+   While it's on, the top folds into its capsule and the bar steps aside
+   (body[data-mdpad], session F note 6): the terminal runs from under the
+   capsule to just over the home indicator. A tap on the capsule brings both
+   back, and the pad stands 14pt over the bar (session L).
+
+   §9, glass over a live terminal: the pad's 1.5pt blur repaints with every
+   frame the terminal draws under it. Check the frame cost on a device; if
+   it drops frames, --m-glass-thin-filter goes to none (tint only). */
+
+/* --- the screen around it ---------------------------------------------------------- */
+html.mobile body[data-mview="session"][data-mdpad] .m-ses .m-ses-bar { display: none; }
+html.mobile body[data-mview="session"][data-mdpad] .m-ses .m-ses-edge.bottom { display: none; }
+html.mobile body[data-mview="session"][data-mdpad] .m-ses .m-ses-edge:not(.bottom) { height: calc(var(--m-sat) + 39px); }
+html.mobile body[data-mview="session"][data-mdpad]:not([data-mtyping]) #terminal-stack {
+  margin-top: calc(var(--m-sat) + 44px); margin-bottom: calc(var(--m-sab) + 6px);
+}
+
+/* What mobileDpad.js reads: the safe areas (padding) and the full bar's top
+   above the screen's bottom (height). Never seen. */
+html.mobile .m-ses .m-ses-layer > .m-dpad-probe {
+  position: absolute; left: 0; top: 0; width: 0; box-sizing: content-box; visibility: hidden; pointer-events: none;
+  padding: var(--m-sat) var(--m-sar) var(--m-sab) var(--m-sal);
+  height: calc(var(--m-ses-bar-bottom, 12px) + 50px);
+}
+
+/* --- the pad --------------------------------------------------------------------- */
+html.mobile .m-ses .m-dpad {
+  --dp: 144px; --dp-ok: 58px; --dp-slop: 8px;
+  position: absolute; z-index: 40; left: 0; top: 0;
+  width: calc(var(--dp) + 2 * var(--dp-slop)); height: calc(var(--dp) + 2 * var(--dp-slop)); border-radius: 50%;
+  touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+  transition: opacity 0.3s ease;
+}
+/* Once placed, it springs from spot to spot (not from where it was made). */
+html.mobile .m-ses :is(.m-dpad, .m-dpad-handle).ready {
+  transition: opacity 0.3s ease, left 0.38s cubic-bezier(0.32, 0.72, 0, 1), top 0.38s cubic-bezier(0.32, 0.72, 0, 1);
+}
+html.mobile .m-ses .m-dpad-tab.ready { transition: opacity 0.3s ease, top 0.25s ease; }
+html.mobile .m-ses .m-dpad[hidden] { display: none; }
+html.mobile .m-ses .m-dpad-face {
+  position: absolute; inset: var(--dp-slop); border-radius: 50%; overflow: hidden; color: var(--m-label);
+  background: var(--m-glass-shine), var(--m-glass-thin);
+  -webkit-backdrop-filter: var(--m-glass-thin-filter); backdrop-filter: var(--m-glass-thin-filter);
+  box-shadow: var(--m-glass-shadow);
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+/* Reduce Transparency: solid, with the 1pt edge every bar gets. */
+html.mobile[data-glass="solid"] .m-ses .m-dpad-face {
+  background: var(--bg-alt); -webkit-backdrop-filter: none; backdrop-filter: none;
+  box-shadow: inset 0 0 0 1px var(--border), 0 4px 14px color-mix(in srgb, var(--glass-shade) 25%, transparent);
+}
+html.mobile .m-ses .m-dpad.idle, html.mobile .m-ses .m-dpad-handle.idle, html.mobile .m-ses .m-dpad-tab.idle { opacity: 0.35; }
+/* Lifted by its grabber: it grows a little, its shadow deepens, and its
+   keys stop listening (session H note 1). */
+html.mobile .m-ses .m-dpad.lift { pointer-events: none; }
+html.mobile .m-ses .m-dpad.lift .m-dpad-face { transform: scale(1.06); box-shadow: var(--m-glass-shadow), 0 22px 48px hsl(0 0% 0% / 0.45); }
+html.mobile .m-ses :is(.m-dpad, .m-dpad-handle, .m-dpad-tab).ready.drag { transition: opacity 0.3s ease; }
+
+/* The wedges: a square with one corner on the center, turned so its
+   diagonal points up, right, down or left; the circle clips it to a quarter
+   ring. Hairlines on the diagonals part them. */
+html.mobile .m-ses .m-dp-w {
+  position: absolute; left: 50%; top: 50%; width: 50%; height: 50%; transform-origin: 0 0;
+  margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; color: inherit; outline: none;
+}
+html.mobile .m-ses .m-dp-w.right { transform: rotate(-45deg); }
+html.mobile .m-ses .m-dp-w.down { transform: rotate(45deg); }
+html.mobile .m-ses .m-dp-w.left { transform: rotate(135deg); }
+html.mobile .m-ses .m-dp-w.up { transform: rotate(-135deg); }
+html.mobile .m-ses .m-dp-w .mi {
+  position: absolute; width: 21px; height: 21px; transform: rotate(45deg); transition: transform 0.1s ease;
+  --d: calc((var(--dp) / 4 + var(--dp-ok) / 4) * 0.7071 - 10.5px);
+  left: var(--d); top: var(--d);
+}
+/* Pressed: the wedge fills with the tint and its chevron grows, so the
+   press shows in shape and brightness, not hue alone (session G note 1). */
+html.mobile .m-ses .m-dp-w.on { background: color-mix(in srgb, var(--m-tint) 30%, transparent); color: var(--m-tint); }
+html.mobile .m-ses .m-dp-w.on .mi { transform: rotate(45deg) scale(1.12); }
+html.mobile .m-ses .m-dp-w:focus-visible { background: color-mix(in srgb, var(--m-tint) 18%, transparent); }
+html.mobile .m-ses .m-dpad-face::before, html.mobile .m-ses .m-dpad-face::after {
+  content: ""; position: absolute; z-index: 2; left: 0; right: 0; top: 50%; height: 0.5px; background: var(--m-sep);
+  transform: rotate(45deg); pointer-events: none;
+}
+html.mobile .m-ses .m-dpad-face::after { transform: rotate(-45deg); }
+/* Enter, the one primary action: tinted, 58pt at Medium. */
+html.mobile .m-ses .m-dp-ok {
+  position: absolute; z-index: 3; left: 50%; top: 50%; width: var(--dp-ok); height: var(--dp-ok);
+  margin: calc(var(--dp-ok) / -2) 0 0 calc(var(--dp-ok) / -2); padding: 0; border: 0; border-radius: 50%; outline: none;
+  display: grid; place-items: center; color: var(--m-tint);
+  background: color-mix(in srgb, var(--m-tint) 20%, color-mix(in srgb, var(--bg) 55%, transparent));
+  box-shadow: inset 0 0 0 0.75px color-mix(in srgb, var(--m-tint) 50%, transparent);
+}
+html.mobile .m-ses .m-dp-ok .mi { width: 24px; height: 24px; }
+html.mobile .m-ses .m-dp-ok.on { background: var(--m-tint); color: var(--m-on-tint); }
+html.mobile .m-ses .m-dp-ok:focus-visible { box-shadow: inset 0 0 0 2px var(--m-tint); }
+
+/* --- the grabber ----------------------------------------------------------------- */
+html.mobile .m-ses .m-dpad-handle {
+  position: absolute; z-index: 41; left: 0; top: 0; width: 44px; height: 16px; margin: 0 0 0 -22px; padding: 0; border: 0;
+  border-radius: 8px; display: grid; place-items: center; touch-action: none; cursor: grab;
+  background: var(--m-glass-shine), var(--m-glass-thin); box-shadow: var(--m-glass-shadow);
+  -webkit-backdrop-filter: var(--m-glass-thin-filter); backdrop-filter: var(--m-glass-thin-filter);
+  transition: opacity 0.3s ease;
+}
+html.mobile .m-ses .m-dpad-handle[hidden] { display: none; }
+html.mobile .m-ses .m-dpad-handle::before {
+  content: ""; width: 22px; height: 4px; border-radius: 2px; background: var(--m-label-2); pointer-events: none;
+}
+html.mobile[data-glass="solid"] .m-ses .m-dpad-handle {
+  background: var(--bg-alt); -webkit-backdrop-filter: none; backdrop-filter: none;
+  box-shadow: inset 0 0 0 1px var(--border), 0 4px 14px color-mix(in srgb, var(--glass-shade) 25%, transparent);
+}
+
+/* --- the spots, while dragging ------------------------------------------------------ */
+html.mobile .m-ses .m-dpad-slot {
+  position: absolute; z-index: 39; left: 0; top: 0; display: none; pointer-events: none;
+  width: var(--dp, 144px); height: var(--dp, 144px); border-radius: 50%; box-sizing: border-box;
+  border: 2px dashed color-mix(in srgb, var(--m-label) 60%, transparent);
+  background: color-mix(in srgb, var(--bg) 55%, transparent);
+}
+html.mobile .m-ses .m-dpad-slot.on { display: block; }
+
+/* --- tucked: the tab on the edge ---------------------------------------------------- */
+html.mobile .m-ses .m-dpad-tab {
+  position: absolute; z-index: 40; left: 0; top: 0; width: 44px; height: 64px; margin: 0; padding: 0; border: 0;
+  background: transparent; touch-action: none; outline: none;
+  transition: opacity 0.3s ease;
+}
+html.mobile .m-ses .m-dpad-tab[hidden] { display: none; }
+html.mobile .m-ses .m-dpad-puck {
+  position: absolute; top: 0; right: 0; width: 26px; height: 64px; box-sizing: border-box; padding-left: 4px;
+  border-radius: 32px 0 0 32px; display: grid; place-items: center; color: var(--m-label-2);
+  background: var(--m-glass-shine), var(--m-glass-thin); box-shadow: var(--m-glass-shadow);
+  -webkit-backdrop-filter: var(--m-glass-thin-filter); backdrop-filter: var(--m-glass-thin-filter);
+}
+html.mobile .m-ses .m-dpad-tab.left .m-dpad-puck { right: auto; left: 0; border-radius: 0 32px 32px 0; padding: 0 4px 0 0; }
+html.mobile .m-ses .m-dpad-puck .mi { width: 17px; height: 17px; }
+html.mobile .m-ses .m-dpad-tab:focus-visible .m-dpad-puck { box-shadow: var(--m-glass-shadow), 0 0 0 2px var(--m-tint); }
+html.mobile[data-glass="solid"] .m-ses .m-dpad-puck {
+  background: var(--bg-alt); -webkit-backdrop-filter: none; backdrop-filter: none;
+  box-shadow: inset 0 0 0 1px var(--border), 0 4px 14px color-mix(in srgb, var(--glass-shade) 25%, transparent);
+}
+
+/* Reduce Motion: no spring to a spot (mobileDpad.js cross-fades instead),
+   no growing chevron; the fade to 35% is a cross-fade and stays. */
+@media (prefers-reduced-motion: reduce) {
+  html.mobile .m-ses :is(.m-dpad, .m-dpad-handle, .m-dpad-tab).ready { transition: opacity 0.3s ease; }
+  html.mobile .m-ses :is(.m-dpad-face, .m-dp-w .mi) { transition: none; }
+}
