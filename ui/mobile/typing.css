@@ -1,1 +1,78 @@
 /* The iPhone redesign: typing. Every selector starts with html.mobile (ui/test/mobileCssScope.test.js). */
+/* Typing on the iPhone (design/iphone/session.html B, D; accessibility E;
+   mobileTyping.js). The typing rules that live in mobile.css stay there
+   until X1; these override them on the phone only (html.ipad keeps its own).
+
+   B, upright with the keyboard up: the session's top folds into its 30pt
+   capsule (body[data-mses-mini], mobileSession.js), the compose line (46pt)
+   and the key row (48pt) dock 8pt in, 6pt above the keyboard, 8pt apart,
+   and the terminal ends 10pt above them: 17 rows instead of 13.
+   D, on its side with the keyboard up (body[data-mshort]): no chrome at
+   all, no compose line (Q6), the row inside the 59pt ears, the terminal
+   from 6pt under the top to 6pt over the row.
+   The key row's chords are filled chips (Q7: peach means waiting). Reduce
+   Transparency and Increase Contrast come through mobile.css's --m-glass-*
+   (solid with a 1pt edge, accessibility E); the chips and keys get an edge
+   of their own under Increase Contrast. */
+
+/* --- B: the dock ------------------------------------------------------------ */
+html.mobile body[data-mview="session"] .m-kacc {
+  left: calc(8px + var(--m-sal)); right: calc(8px + var(--m-sar)); bottom: calc(var(--m-kb) + 6px); gap: 8px;
+}
+html.mobile body[data-mview="session"][data-mtyping]:not([data-mkb]) .m-kacc { bottom: calc(var(--m-sab) + 6px); }
+html.mobile body[data-mview="session"][data-mtyping] #main { top: 0; bottom: calc(var(--m-kb) + var(--m-kacc-h) + 6px); }
+html.mobile body[data-mview="session"][data-mtyping]:not([data-mkb]) #main { bottom: calc(var(--m-sab) + var(--m-kacc-h) + 6px); }
+html.mobile body[data-mview="session"][data-mtyping][data-mses-mini] #terminal-stack {
+  margin-top: calc(var(--m-sat) + 44px); margin-bottom: 10px;
+}
+html.mobile body[data-mview="session"][data-mtyping][data-mses-mini] .m-ses .m-ses-edge:not(.bottom) { height: calc(var(--m-sat) + 39px); }
+
+/* The folded capsule is a button: a tap (VoiceOver's double-tap) brings the
+   full top back. Its hit area is 44pt tall (.m-slop), so it can't clip. */
+html.mobile body[data-mview="session"] .m-ses .m-ses-mini { overflow: visible; cursor: pointer; font-size: calc(13px * var(--m-chrome-type)); }
+
+/* --- the compose line ---------------------------------------------------------- */
+html.mobile .m-kacc .m-compose { height: 46px; border-radius: 23px; padding: 0 5px 0 16px; gap: 8px; }
+/* 16px, not the mockup's 15: WebKit zooms into a field under 16px. */
+html.mobile .m-kacc .m-compose-field { align-self: stretch; height: auto; font: 400 16px var(--font-mono); color: var(--m-label); caret-color: var(--m-tint); letter-spacing: 0; }
+html.mobile .m-kacc .m-compose-field::placeholder { color: var(--m-label-3); }
+html.mobile .m-kacc .m-compose-send { width: 36px !important; height: 36px !important; flex: none;
+  background: var(--m-tint) !important; color: var(--m-on-tint) !important; }
+html.mobile .m-kacc .m-compose-send .mi { width: 18px; height: 18px; }
+
+/* --- the key row ---------------------------------------------------------------- */
+html.mobile .m-kacc .m-keys { padding: 0 5px; }
+html.mobile .m-kacc .m-ks { gap: 1px; }
+html.mobile .m-kacc .m-key {
+  position: relative; height: 38px; min-width: 34px; padding: 0 8px !important;
+  font: 500 calc(15px * var(--m-chrome-type)) / 1 var(--font-mono) !important; color: var(--m-label) !important;
+}
+/* Each key's hit area is the row's full 48pt height (session B, note 4). */
+html.mobile .m-kacc .m-key::after { content: ""; position: absolute; left: -0.5px; right: -0.5px; top: 50%; height: 48px; transform: translateY(-50%); }
+/* A chord: a filled chip, never peach (Q7). */
+html.mobile .m-kacc .m-key.combo {
+  font-size: calc(13.5px * var(--m-chrome-type)) !important; color: var(--m-label) !important;
+  background: var(--m-fill) !important; margin: 0 1px;
+}
+html.mobile .m-kacc .m-key.combo:active { background: var(--m-fill-2) !important; }
+html.mobile .m-kacc .m-key.on { background: var(--m-tint) !important; color: var(--m-on-tint) !important; }
+html.mobile .m-kacc .m-key.lock { box-shadow: inset 0 -3px 0 color-mix(in srgb, var(--m-on-tint) 55%, transparent); }
+html.mobile .m-kacc .m-key.m-kcfg { color: var(--m-label-2) !important; }
+html.mobile .m-kacc .m-kbar { width: 1px; height: 20px; margin: 0 4px; background: var(--m-sep); }
+
+/* --- D: on its side with the keyboard up ------------------------------------------ */
+html.mobile body[data-mview="session"][data-mtyping][data-mshort] .m-ses :is(.m-ses-top, .m-ses-mini, .m-ses-edge) { display: none !important; }
+html.mobile body[data-mshort] .m-kacc .m-compose:not(:focus-within) { display: none; }
+html.mobile body[data-mview="session"][data-mtyping][data-mshort] .m-kacc {
+  left: calc(5px + var(--m-sal)); right: calc(5px + var(--m-sar)); bottom: calc(var(--m-kb) + 6px); gap: 8px;
+}
+html.mobile body[data-mview="session"][data-mtyping][data-mshort] #main {
+  top: 0; bottom: calc(var(--m-kb) + var(--m-kacc-h) + 6px); border-radius: 0;
+}
+html.mobile body[data-mview="session"][data-mtyping][data-mshort] #terminal-stack {
+  margin: calc(var(--m-sat) + 6px) calc(5px + var(--m-sar)) 6px calc(7px + var(--m-sal));
+}
+
+/* --- Increase Contrast ----------------------------------------------------------- */
+html.mobile[data-contrast="more"] .m-kacc .m-key.combo { box-shadow: inset 0 0 0 1px var(--m-sep); }
+html.mobile[data-contrast="more"] .m-kacc .m-compose-field::placeholder { color: var(--m-label-2); }

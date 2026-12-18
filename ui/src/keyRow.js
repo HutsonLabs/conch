@@ -22,10 +22,11 @@ const CHAR_NAMES = {
 /// Each row's catalog, in the order "More keys" lists it. `keys` expands one
 /// entry into several buttons (the arrows are one item in the list, four
 /// keys in the row). `group` puts a hairline between unlike neighbours.
-/// `combo` keys are drawn in peach, the way the mockup marks a chord.
+/// `combo` keys are drawn as filled chips (design/iphone/kit.css `.kr.combo`;
+/// Q7: peach means waiting, so a chord isn't peach).
 export const CATALOG = {
   terminal: [
-    { id: "esc", label: "esc", desc: "Escape", group: "mod" },
+    { id: "esc", label: "esc", desc: "Escape", group: "esc" },
     { id: "ctrl", label: "ctrl", desc: "Control · sticky", group: "mod", sticky: true },
     { id: "alt", label: "alt", desc: "Option / Meta · sticky", group: "mod", sticky: true },
     { id: "tab", label: "tab", desc: "Tab · completion", group: "mod" },
@@ -163,9 +164,11 @@ export function normalizeRow(kind, stored) {
   return out;
 }
 
-/// What the row draws, left to right: `{ key, label, aria, combo, icon, item }`
-/// per button, with `{ bar: true }` between groups. `key` is what press()
-/// takes: a single key ("left", "f5"), or the item's id.
+/// What the row draws, left to right: `{ key, label, aria, combo, look, icon,
+/// item }` per button, with `{ bar: true }` between groups. `key` is what
+/// press() takes: a single key ("left", "f5"), or the item's id. `look`:
+/// "chip" for a chord (a filled chip, Q7), "sticky" for ctrl and alt (they
+/// light up when armed), "plain" for the rest.
 export function rowButtons(kind, ids) {
   const out = [];
   let group = null;
@@ -175,9 +178,10 @@ export function rowButtons(kind, ids) {
     if (group !== null && item.group !== group) out.push({ bar: true });
     group = item.group;
     if (item.keys) {
-      for (const k of item.keys) out.push({ key: k, label: SINGLE[k].label, aria: SINGLE[k].aria, item: id });
+      for (const k of item.keys) out.push({ key: k, label: SINGLE[k].label, aria: SINGLE[k].aria, look: "plain", item: id });
     } else {
-      out.push({ key: id, label: item.label, aria: item.desc, combo: !!item.combo, icon: item.icon ?? null, sticky: !!item.sticky, item: id });
+      const look = item.combo ? "chip" : item.sticky ? "sticky" : "plain";
+      out.push({ key: id, label: item.label, aria: item.desc, combo: !!item.combo, look, icon: item.icon ?? null, sticky: !!item.sticky, item: id });
     }
   }
   return out;
@@ -319,6 +323,16 @@ export function editorAction(key) {
 }
 
 // --- the sticky modifiers -----------------------------------------------------------
+
+const MOD_NAME = { ctrl: "Control", alt: "Option" };
+const MOD_STATE = { off: "", once: ", next key", lock: ", locked" };
+
+/// What VoiceOver reads for a sticky modifier in `state` (off, once, lock):
+/// "Control", "Control, next key", "Control, locked" (session D note 3). The
+/// state is a shape on screen too (lit; the bar under it when locked).
+export function stickyLabel(key, state = "off") {
+  return `${MOD_NAME[key] ?? key}${MOD_STATE[state] ?? ""}`;
+}
 
 const STEP = { off: "once", once: "lock", lock: "off" };
 

@@ -5,13 +5,13 @@
 import { test, expect } from "bun:test";
 import {
   CATALOG, DEFAULT_ROWS, ROW_SETTING, rowButtons, normalizeRow, moreKeys, moveKey, storedRow,
-  keyBytes, ctrlByte, createKeyRow, comboId, parseCombo, comboLabel, comboBytes, editorAction, itemOf,
+  keyBytes, ctrlByte, createKeyRow, comboId, parseCombo, comboLabel, comboBytes, editorAction, itemOf, stickyLabel,
 } from "../src/keyRow.js";
 
 const drawn = (kind, ids) => rowButtons(kind, ids).map((b) => (b.bar ? "|" : b.label)).join(" ");
 
-test("the terminal row ships as drawn in 08: mods, arrows, the TUI symbols, the combos", () => {
-  expect(drawn("terminal", DEFAULT_ROWS.terminal)).toBe("esc ctrl alt tab | ← ↑ ↓ → | / ! | ~ - : | ^C ^D ^Z ^R");
+test("the terminal row ships as drawn in session B: esc on its own, mods, arrows, the TUI symbols, the combos", () => {
+  expect(drawn("terminal", DEFAULT_ROWS.terminal)).toBe("esc | ctrl alt tab | ← ↑ ↓ → | / ! | ~ - : | ^C ^D ^Z ^R");
   expect(rowButtons("terminal", DEFAULT_ROWS.terminal).filter((b) => b.combo).map((b) => b.label)).toEqual(["^C", "^D", "^Z", "^R"]);
 });
 
@@ -157,4 +157,21 @@ test("the editor row's keys are text, the editor's commands, or keystrokes throu
   expect(editorAction("esc")).toEqual({ key: "Escape" });
   expect(editorAction("combo:ctrl+d")).toEqual({ key: "d", ctrl: true, alt: false, shift: false });
   expect(editorAction("nope")).toBeNull();
+});
+
+test("combo keys are filled chips, not peach (Q7: peach means waiting); the sticky mods and the rest are plain", () => {
+  const bs = rowButtons("terminal", [...DEFAULT_ROWS.terminal, "combo:ctrl+x"]).filter((b) => !b.bar);
+  const looks = Object.fromEntries(bs.map((b) => [b.key, b.look]));
+  for (const k of ["ctrl-c", "ctrl-d", "ctrl-z", "ctrl-r", "combo:ctrl+x"]) expect(looks[k]).toBe("chip");
+  for (const k of ["ctrl", "alt"]) expect(looks[k]).toBe("sticky");
+  for (const k of ["esc", "tab", "left", "slash", "colon"]) expect(looks[k]).toBe("plain");
+  expect(rowButtons("editor", DEFAULT_ROWS.editor).filter((b) => !b.bar).every((b) => b.look === "plain")).toBe(true);
+});
+
+test("a sticky modifier says its state to VoiceOver as well as by shape: Control, locked", () => {
+  expect(stickyLabel("ctrl", "off")).toBe("Control");
+  expect(stickyLabel("ctrl", "once")).toBe("Control, next key");
+  expect(stickyLabel("ctrl", "lock")).toBe("Control, locked");
+  expect(stickyLabel("alt", "lock")).toBe("Option, locked");
+  expect(stickyLabel("alt", "off")).toBe("Option");
 });

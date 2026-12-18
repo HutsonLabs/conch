@@ -285,7 +285,9 @@ describe.skipIf(!ready)("the session screen (session A)", () => {
       const rows = await p.$$eval(".tree-menu button", (bs) => bs.map((b) => b.textContent.trim()));
       expect(rows).toEqual(["Show keyboard", "New terminal", "New Claude session"]);
       await p.keyboard.press("Escape");
-      await p.mouse.click(200, 400);
+      // Closed by a tap off it — on the title, not the terminal: a tap in the
+      // terminal raises the keyboard, and typing folds the top (SES3).
+      await p.click(".m-ses-title");
       // SES2's handler: it gets the button and the session.
       await p.evaluate(async () => (await import("/src/mobileSession.js")).setSessionMenu((btn, s) => {
         window.__menu = { label: btn.getAttribute("aria-label"), ref: s.ref, tab: s.tab, title: s.title };

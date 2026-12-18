@@ -83,6 +83,68 @@ async function projectsSteps({ ui, page, sleep }) {
   await sleep(600);
 }
 
+const RULE = "─".repeat(62);
+/// Session B / accessibility E: claude took back the edit you refused (3 on
+/// the prompt) and waits at its own input box (session.html's claude-reply).
+export const CLAUDE_REPLY = [
+  "  between the two and win. I'll record the",
+  "  claim first and resize only if it's still",
+  "  the latest.",
+  "",
+  "⏺ Update(crates/hut-server/src/attach.rs)",
+  "  ⎿  User rejected update to attach.rs",
+  "      88    let size = req.size;",
+  "      89 -  holder.resize(size)?;",
+  "      89 +  let seq = holder.claim(client, size);",
+  "      90 +  if holder.latest_claim() == seq {",
+  "     …",
+  "",
+  RULE,
+  "> ",
+  RULE,
+  "  ? for shortcuts",
+].join("\r\n");
+
+/// The keyboard, on purpose (the session's keyboard button does the same).
+const keyboardOn = (page) => page.evaluate(async () => (await import("/src/mobileTyping.js")).showKeyboard());
+
+/// Session B: typing a reply to claude in the compose line, the top folded.
+async function sessionB({ ui, page, sleep }) {
+  await page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length >= 1);
+  const [id] = ui.backend.callsOf("pty_spawn").map((a) => a.termId);
+  ui.out(id, `\x1b]0;✳ Claude Code\x07${CLAUDE_REPLY}`);
+  await sleep(300);
+  await keyboardOn(page);
+  await page.waitForSelector(".m-compose:not([hidden])");
+  await page.fill(".m-compose-field", "drop stale claims in claim()");
+}
+
+/// Session D: on its side at a shell prompt with the keyboard up (the
+/// visual viewport 200 of 390 tall: the short layout), ctrl locked.
+async function sessionD({ ui, page, sleep }) {
+  await page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length >= 1);
+  const [id] = ui.backend.callsOf("pty_spawn").map((a) => a.termId);
+  const osc = (s) => `\x1b]133;${s}\x07`;
+  ui.out(id, "\x1b]0;zsh\x07" + [
+    "test attach::tests::resize_after_claim ... ok",
+    "test attach::tests::stale_claim_is_dropped ... ok",
+    "test attach::tests::two_clients_race ... ok",
+    "",
+    "test result: ok. 41 passed; 0 failed; 0 ignored; finished in 0.84s",
+    "",
+    "hutson@studio ~/code/term.hut main 2.1s",
+  ].join("\r\n") + `\r\n${osc("A")}❯ ${osc("B")}git commit -am "hut-server: record the size claim before resizing"`);
+  await sleep(300);
+  await keyboardOn(page);
+  await page.evaluate(() => {
+    Object.defineProperty(window.visualViewport, "height", { configurable: true, get: () => 200 });
+    window.visualViewport.dispatchEvent(new Event("resize"));
+  });
+  await page.waitForSelector(".m-kacc .m-keyrow", { state: "visible" });
+  await page.click('.m-key[data-key="ctrl"]');
+  await page.click('.m-key[data-key="ctrl"]');
+}
+
 export const MOCKUP_STATES = {
   now: {
     _: { nav: { tab: "now" } },
@@ -104,6 +166,10 @@ export const MOCKUP_STATES = {
     // Reading: claude waiting on you in term.hut's first shell, a shell and
     // a second claude after it; the bar on the first.
     A: { steps: sessionA },
+    // Typing: claude at its input box, a reply in the compose line (Q5).
+    B: { steps: sessionB },
+    // On its side with the keyboard up: the short layout, no compose line (Q6).
+    D: { steps: sessionD },
     M: { nav: { tab: "settings", route: { view: "settingsKeyboard" } } },
   },
   review: {
@@ -130,7 +196,8 @@ export const MOCKUP_STATES = {
     _: { nav: { tab: "now" } },
     C: { nav: SESSION() },
     D: { nav: REVIEW },
-    E: { nav: SESSION() },
+    // Session B under Reduce Transparency (the .rt the mockup draws).
+    E: { nav: SESSION(), steps: sessionB },
   },
 };
 

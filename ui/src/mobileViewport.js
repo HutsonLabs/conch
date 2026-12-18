@@ -29,3 +29,16 @@ export const keyboardUp = (kb) => kb > KB_MIN;
 /// Whether the layout goes short: the keyboard up and what's left of the
 /// screen under SHORT_PX.
 export const shortScreen = (kb, visibleHeight) => keyboardUp(kb) && visibleHeight < SHORT_PX;
+
+/// What typing does with the screen (design/iphone/session.html B, D):
+/// `top` — the session's chrome: "full" when not typing, folded into the
+/// 30pt "capsule" while typing (17 terminal rows instead of 13), "none" in
+/// the short layout (on its side, the terminal keeps 7 rows instead of 2);
+/// `compose` — whether the compose line may show: not in the short layout,
+/// where its 46pt would be two of the seven rows (Q6). You type straight
+/// into the shell there.
+export function typingLayout(kb, visibleHeight, { typing = false } = {}) {
+  const up = keyboardUp(kb);
+  const short = shortScreen(kb, visibleHeight);
+  return { up, short, top: !typing ? "full" : short ? "none" : "capsule", compose: !short };
+}

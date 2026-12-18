@@ -35,7 +35,8 @@ import { el, mkBtn } from "./dom.js";
 import { showMenu } from "./menu.js";
 import { anchorsSnapshot, gitReadout, connKey } from "./anchors.js";
 import { remoteStatus, hostName } from "./remoteUi.js";
-import { tabStates, focusTerminal, scheduleFit, claimFront, newTab, runInNewTab, activeTermId } from "./terminals.js";
+import { tabStates, scheduleFit, claimFront, newTab, runInNewTab, activeTermId } from "./terminals.js";
+import { showKeyboard, keepFocus } from "./mobileTyping.js";
 import { watchStrips } from "./tabstrip.js";
 import { tabLook } from "./panels.js";
 import { mergeTabs, tabDot, refOf } from "./mobileTabs.js";
@@ -183,10 +184,17 @@ export function renderSession(screen, route, ctx) {
   more.classList.add("m-ses-more");
   top.append(back, title, more);
 
-  // Folded (typing, the D-pad): one small capsule under the island.
-  const mini = el("div", "m-ses-mini m-glass");
-  mini.setAttribute("role", "heading");
-  mini.setAttribute("aria-level", "1");
+  // Folded (typing, the D-pad): one small capsule under the island. A tap
+  // on it (VoiceOver: a double-tap, its hint says so) brings the full top
+  // back while you go on typing: it doesn't take the keyboard's focus.
+  const mini = el("div", "m-ses-mini m-glass m-slop");
+  mini.setAttribute("role", "button");
+  mini.setAttribute("aria-description", "Double-tap for the toolbar");
+  keepFocus(mini);
+  mini.addEventListener("click", (e) => {
+    e.stopPropagation();
+    collapseTop("typing", false);
+  });
 
   // The bar: the sessions, and the keyboard.
   const bar = el("div", "m-ses-bar");
@@ -391,15 +399,6 @@ export function renderSession(screen, route, ctx) {
   };
   liveCleanup = cleanup;
   return cleanup;
-}
-
-/// The keyboard, on purpose: the typing layer (mobileTyping.js) lets the
-/// terminal keep the focus only after a touch in it, so the button stands in
-/// for one before focusing it.
-function showKeyboard() {
-  const stack = document.getElementById("terminal-stack");
-  stack?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "touch" }));
-  focusTerminal();
 }
 
 /// ⋯ until SES2's menu (session C) lands: the keyboard, and a new session.

@@ -7,10 +7,20 @@
 // customise (settings mobile.keyRow.terminal / .editor, mobileKeyEditor.js);
 // the settings slider is the last item in each row.
 //
-// At a shell prompt the compose line rides above the row. The bytes, the
-// rows and the sticky modifiers are keyRow.js's; when the compose line shows
-// is composeLine.js's; this module owns the DOM, the keyboard's height, and
-// getting keys into the focused xterm or editor.
+// At a shell prompt, and at an agent's own input box (Q5; never at a
+// permission or choice prompt), the compose line rides above the row; on
+// its side with the keyboard up (the short layout) it doesn't (Q6). On the
+// session screen the top folds into its 30pt capsule while you type
+// (mobileSession.js collapseTop; session B) and steps aside altogether in
+// the short layout (session D). The bytes, the rows and the sticky
+// modifiers are keyRow.js's; when the compose line shows is composeLine.js's;
+// the layout is mobileViewport.js's; this module owns the DOM, the
+// keyboard's height, and getting keys into the focused xterm or editor.
+//
+// For the screens around it: `wants()` (the next focus in a terminal is the
+// user's), `showKeyboard()` (the terminal's keyboard, on purpose: a button)
+// and `compose(prefill)` (the compose line open with that text, e.g. a
+// quoted "path:line ").
 //
 // Terminal keys go in through xterm's own `input()`, as if typed: the bytes
 // take exactly the path a keystroke does (the size claim, the
@@ -18,17 +28,70 @@
 // transaction, arrows and recorded combos through the view's own keymap
 // (vim and emacs included), indent and undo as its commands.
 import { el, div, mkBtn } from "./dom.js";
-import { ROW_SETTING, normalizeRow, rowButtons, createKeyRow, editorAction } from "./keyRow.js";
-import { composeVisible, composeSubmit, createComposeHistory } from "./composeLine.js";
-import { activeTerm, promptState, runCommandInShell } from "./terminals.js";
+import { ROW_SETTING, normalizeRow, rowButtons, createKeyRow, editorAction, stickyLabel } from "./keyRow.js";
+import { composeVisible, composeSubmit, createComposeHistory, agentInputOpen } from "./composeLine.js";
+import { activeTerm, promptState, runCommandInShell, focusTerminal, focusedShell } from "./terminals.js";
+import { watchStrips } from "./tabstrip.js";
+import { collapseTop } from "./mobileSession.js";
 import { activeEditorView } from "./editor.js";
 import { getSetting, onSettingsChange } from "./settings.js";
 import { undo, redo, indentMore, indentLess, runScopeHandlers } from "../vendor/codemirror/codemirror.js";
 import { ICONS } from "./mobileIcons.js";
-import { keyboardHeight, keyboardUp, shortScreen } from "./mobileViewport.js";
+import { keyboardHeight, keyboardUp, typingLayout } from "./mobileViewport.js";
 
 const XTERM_INPUT = ".xterm-helper-textarea";
 const EDITOR_INPUT = "#editor-pane .cm-content";
+
+// The terminal tab in front, as its strip last drew it: its title says when
+// a shell is running an agent the host's pane list doesn't name (a remote
+// one, Claude Code titling itself).
+let frontTab = null;
+watchStrips((strip, list, active) => {
+  if (strip.paneId !== "terminal-pane") return;
+  frontTab = (list ?? []).find((t) => t.id === active) ?? null;
+});
+const AGENT_TITLE = /\b(claude|codex|gemini|aider)\b/i;
+
+/// Is the shell in front running an agent?
+function frontAgent() {
+  if (focusedShell()?.agent) return true;
+  return !!frontTab && (!!frontTab.agent || AGENT_TITLE.test(frontTab.title ?? ""));
+}
+
+/// The visible screen of an xterm, top to bottom, as text.
+function screenText(term) {
+  const b = term?.buffer?.active;
+  if (!b) return "";
+  const end = Math.min(b.length, b.baseY + term.rows);
+  const out = [];
+  for (let y = Math.max(0, end - term.rows); y < end; y++) out.push(b.getLine(y)?.translateToString(true) ?? "");
+  return out.join("\n");
+}
+
+// The phone's typing layer (initTyping), for the module's own API below.
+let live = null;
+
+/// The next focus in a terminal (or the editor) is the user's: let it keep
+/// the keyboard. Call it from a control the user pressed for that.
+export function wants() {
+  live?.wants();
+}
+
+/// The terminal's keyboard, on purpose (the session's keyboard button, a
+/// menu's Keyboard): the only way besides a tap in the terminal that it
+/// comes up (Q28).
+export function showKeyboard() {
+  wants();
+  focusTerminal();
+}
+
+/// Open the compose line with `prefill` in it and the caret at its end, over
+/// the terminal in front, whatever it's at (a quote from Review into the
+/// agent's input: "path:line "). Return sends it to that terminal, then the
+/// Enter, as the line always does. Nothing is sent until you press it.
+export function compose(prefill = "") {
+  live?.compose(prefill);
+}
 
 /// Build the row into `host` and start following the keyboard. `customize(kind)`
 /// opens the key-row editor on that row. `guardFocus` (the phone) lets a
@@ -52,18 +115,32 @@ export function initTyping(host, { customize = () => {}, guardFocus = true } = {
   field.setAttribute("autocorrect", "off");
   field.setAttribute("enterkeyhint", "send");
   field.setAttribute("aria-label", "Command line");
-  const send = mkBtn("", "m-compose-send", () => submit());
+  const send = mkBtn("", "m-compose-send m-slop", () => submit());
   send.innerHTML = ICONS.ret;
   send.setAttribute("aria-label", "Run");
   keepFocus(send);
   compose.append(field, send);
   compose.hidden = true;
 
+  // Asked for by compose(prefill): the line stays up until it's sent or
+  // the keyboard goes, wherever the terminal is.
+  let pinned = false;
+  // At an agent's input box (Q5): the field says who it replies to.
+  let atAgent = false;
+  const label = (agent) => {
+    atAgent = agent;
+    const who = frontTab?.agent ?? AGENT_TITLE.exec(frontTab?.title ?? "")?.[1]?.toLowerCase() ?? "the agent";
+    field.placeholder = agent ? `Reply to ${who}` : "command";
+    field.setAttribute("aria-label", agent ? `Reply to ${who}` : "Command line");
+    send.setAttribute("aria-label", agent ? "Send" : "Run");
+  };
+
   function submit() {
     const st = promptState();
     const { line } = composeSubmit(field.value);
     field.value = "";
     history.add(line);
+    pinned = false;
     if (!st) return;
     if (line) runCommandInShell(st.termId, line, { focus: false });
     else activeTerm()?.input("\r", true);
@@ -110,12 +187,15 @@ export function initTyping(host, { customize = () => {}, guardFocus = true } = {
         strip.appendChild(div("m-kbar"));
         continue;
       }
-      const btn = mkBtn("", "m-key" + (b.combo ? " combo" : ""), () => press(b.key));
+      // A chord is a filled chip (Q7), never peach: peach means waiting.
+      const btn = mkBtn("", "m-key" + (b.look === "chip" ? " combo" : ""), () => press(b.key));
       if (b.icon && ICONS[b.icon]) btn.innerHTML = ICONS[b.icon];
       else btn.textContent = b.label;
       btn.dataset.key = b.key;
-      if (b.aria && b.aria !== b.label) btn.setAttribute("aria-label", b.aria);
-      if (b.sticky) btn.setAttribute("aria-pressed", "false");
+      if (b.sticky) {
+        btn.setAttribute("aria-pressed", "false");
+        btn.setAttribute("aria-label", stickyLabel(b.key, "off"));
+      } else if (b.aria && b.aria !== b.label) btn.setAttribute("aria-label", b.aria);
       keepFocus(btn);
       buttons.set(b.key, btn);
       strip.appendChild(btn);
@@ -149,6 +229,7 @@ export function initTyping(host, { customize = () => {}, guardFocus = true } = {
       b.classList.toggle("on", mods[m] !== "off");
       b.classList.toggle("lock", mods[m] === "lock");
       b.setAttribute("aria-pressed", String(mods[m] !== "off"));
+      b.setAttribute("aria-label", stickyLabel(m, mods[m]));
     }
   }
 
@@ -231,6 +312,18 @@ export function initTyping(host, { customize = () => {}, guardFocus = true } = {
   }, true);
 
   // --- when the row shows --------------------------------------------------
+  // The layout as the keyboard last left it (mobileViewport.js typingLayout).
+  let layout = typingLayout(0, window.innerHeight);
+  // The session's top folds while you type in its terminal (session B), and
+  // unfolds when you stop. Only on the change: a tap on the capsule brings
+  // the full top back while you go on typing (mobileSession.js).
+  let folded = false;
+  const fold = (on) => {
+    if (on === folded) return;
+    folded = on;
+    collapseTop("typing", on);
+  };
+
   // Typing = the caret in a terminal (or the compose line), or in the editor.
   const typingNow = () => {
     const a = document.activeElement;
@@ -252,8 +345,16 @@ export function initTyping(host, { customize = () => {}, guardFocus = true } = {
       window.dispatchEvent(new Event("resize"));
     }
     if (typing && typing !== drawn) build(typing);
+    fold(typing === "terminal" && document.body.dataset.mview === "session");
+    if (!typing) pinned = false;
     const st = typing === "terminal" ? promptState() : null;
-    const show = document.activeElement === field || (typing === "terminal" && composeVisible(st ?? {}));
+    const agent = typing === "terminal" && !!st && frontAgent();
+    const agentInput = agent && agentInputOpen(screenText(activeTerm()), { agent });
+    if (document.activeElement !== field && (agentInput || !pinned) && agentInput !== atAgent) label(agentInput);
+    // In the short layout the compose line steps aside (Q6), unless you're
+    // typing in it.
+    const show = document.activeElement === field ||
+      (typing === "terminal" && layout.compose && (pinned || composeVisible({ ...(st ?? {}), agentInput })));
     if (compose.hidden === show) {
       compose.hidden = !show;
       window.dispatchEvent(new Event("resize"));
@@ -277,7 +378,8 @@ export function initTyping(host, { customize = () => {}, guardFocus = true } = {
   const onViewport = () => {
     const kb = keyboardHeight(window.innerHeight, vv);
     const up = keyboardUp(kb);
-    const short = shortScreen(kb, vv ? vv.height : window.innerHeight);
+    layout = typingLayout(kb, vv ? vv.height : window.innerHeight, { typing: !!typing });
+    const short = layout.short;
     root.style.setProperty("--m-kb", `${kb}px`);
     document.body.toggleAttribute("data-mkb", up);
     // A phone on its side with the keyboard up: the top bar steps aside so
@@ -300,17 +402,33 @@ export function initTyping(host, { customize = () => {}, guardFocus = true } = {
     // view inside its own list or form.
     if (keyboardUp(kb) && kb !== lastKb) requestAnimationFrame(revealField);
     lastKb = kb;
+    sync();
   };
   document.addEventListener("focusin", () => {
     if (document.body.hasAttribute("data-mkb")) requestAnimationFrame(revealField);
   });
   vv?.addEventListener("resize", onViewport);
   vv?.addEventListener("scroll", onViewport);
-  onViewport();
   build("terminal");
-  sync();
+  onViewport();
 
-  return { refresh: sync, row: mods, wants, kind: () => typing };
+  const openCompose = (prefill = "") => {
+    // The terminal first: the dock shows while it has the caret, and the
+    // field can only take the focus once it does.
+    wants();
+    if (typing !== "terminal") focusTerminal();
+    pinned = true;
+    label(atAgent);
+    field.value = String(prefill ?? "");
+    compose.hidden = false;
+    field.focus();
+    field.selectionStart = field.selectionEnd = field.value.length;
+    sync();
+  };
+
+  const api = { refresh: sync, row: mods, wants, compose: openCompose, kind: () => typing };
+  if (guardFocus) live = api;
+  return api;
 }
 
 /// The focused form field, scrolled into view within whatever scrolls it.
