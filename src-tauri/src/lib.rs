@@ -3077,6 +3077,10 @@ pub fn run() {
             #[cfg(target_os = "ios")]
             ios_a11y::os_reduce_transparency,
             #[cfg(target_os = "ios")]
+            ios_a11y::os_voiceover,
+            #[cfg(target_os = "ios")]
+            ios_a11y::os_increase_contrast,
+            #[cfg(target_os = "ios")]
             ios_window::ios_window_controls,
             #[cfg(desktop)]
             quick::quick_terminal_configure,

@@ -1065,7 +1065,11 @@ mod tests {
         ),
         (
             "os_voiceover",
-            "whether VoiceOver runs on THIS Mac, for a native window's terminals; a browser has no way to ask and its auto setting stays off (termA11y.js tolerates a failed invoke)",
+            "whether VoiceOver runs on THIS Mac or iPhone (reduce_transparency.rs, ios_a11y.rs), for a native window's terminals; a browser has no way to ask and its auto setting stays off (termA11y.js tolerates a failed invoke)",
+        ),
+        (
+            "os_increase_contrast",
+            "THIS iPhone's Increase Contrast switch (ios_a11y.rs), for the native app's high-contrast colour roles; a browser follows prefers-contrast",
         ),
         (
             "gui_windows",
