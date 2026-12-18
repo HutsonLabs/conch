@@ -188,6 +188,20 @@ test("cards: one per agent shell, on every host, counting the project's shells",
   expect(x).toMatchObject({ name: "Codex · api", status: "working", host: "box", subagents: 2, shells: 1, conn: box });
 });
 
+test("an agent whose process exited keeps the desktop's error status, and says it ended and when (the iPhone's \"Ended · 21:27\")", () => {
+  const hosts = [{ conn: null, sessions: [
+    w("hut_a", "p", "claude", { dead: true, activity: 5000 }),
+    w("hut_b", "p", "claude", { activity: 5000 }),
+    w("hut_c", "p", "claude", { dead: true, activity: null }),
+  ] }];
+  // A screen read that failed is an error too, but the process is still there.
+  const screens = new Map([["|hut_b", "  ⎿  Error: dpkg failed\n❯ "]]);
+  const [a, b, c] = sessionCards(hosts, new Map(), screens, keyOf, labelOf, 6000 * 1000);
+  expect(a).toMatchObject({ status: "error", ended: true, endedAt: 5000 * 1000 });
+  expect(b).toMatchObject({ ended: false, endedAt: null });
+  expect(c).toMatchObject({ status: "error", ended: true, endedAt: null });
+});
+
 test("a shell no tab shows is named by its pane's own title (tmux pane_title)", () => {
   const hosts = [{ conn: null, sessions: [
     w("hut_a", "p", "claude", { title: "✳ Draft the notes" }),

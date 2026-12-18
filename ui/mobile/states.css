@@ -8,21 +8,22 @@
                       working  an open three-quarter ring, turning (still under Reduce Motion)
                       done     a check (also Ended, Q20)
                       error    a triangle with a bar and a dot
-                      pending  an empty ring (unknown, or a stage not yet started)
+                      pending  an empty ring (unknown — no word, VoiceOver "status unknown" —
+                               Not connected, or a stage not yet started)
                       ok       a small filled dot (a connected server's chip)
    .m-glyph is 12pt; .m-glyph.lg 20pt (a row's lead). .m-state.<tone> colours
-   the word and its glyph; .m-state.pill gives it a tinted capsule. The roles
-   fall back to the Catppuccin tokens until F2's --k-* land. */
+   the word and its glyph; .m-state.pill gives it a tinted capsule. The colours
+   are mobile.css's roles (--m-waiting … --m-error, read from themes.js's
+   --state-*-text, so light themes and Increase Contrast keep them legible). */
 html.mobile .m-state { display: inline-flex; align-items: center; gap: 6px; font: 650 13px/1 var(--font-ui); white-space: nowrap; color: var(--m-state); }
 html.mobile .m-state.pill { padding: 5px 10px 5px 8px; border-radius: 12px; background: color-mix(in srgb, var(--m-state) 16%, transparent); }
-html.mobile .waiting:is(.m-state, .m-glyph) { --m-state: var(--k-waiting, var(--ctp-peach)); }
-/* Q16: the word in peach has its own contrast floor (F2's token, per theme). */
-html.mobile .m-state.waiting { color: var(--state-waiting-text, var(--m-state)); }
-html.mobile .working:is(.m-state, .m-glyph) { --m-state: var(--k-working, var(--ctp-blue)); }
-html.mobile :is(.done, .ok):is(.m-state, .m-glyph) { --m-state: var(--k-done, var(--ctp-green)); }
-html.mobile .error:is(.m-state, .m-glyph) { --m-state: var(--k-error, var(--ctp-red)); }
+/* Q16: --m-waiting is the peach with its own contrast floor, per theme. */
+html.mobile .waiting:is(.m-state, .m-glyph) { --m-state: var(--m-waiting); }
+html.mobile .working:is(.m-state, .m-glyph) { --m-state: var(--m-working); }
+html.mobile :is(.done, .ok):is(.m-state, .m-glyph) { --m-state: var(--m-done); }
+html.mobile .error:is(.m-state, .m-glyph) { --m-state: var(--m-error); }
 html.mobile .muted:is(.m-state, .m-glyph),
-html.mobile .pending:is(.m-state, .m-glyph) { --m-state: var(--k-label-3, var(--ctp-overlay1)); }
+html.mobile .pending:is(.m-state, .m-glyph) { --m-state: var(--m-label-3); }
 
 html.mobile .m-glyph { position: relative; display: inline-block; flex: none; width: 12px; height: 12px; color: var(--m-state, currentColor); }
 html.mobile .m-glyph.lg { width: 20px; height: 20px; }

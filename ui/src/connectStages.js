@@ -69,16 +69,23 @@ export function stageRows(seen, { error = null, done = false } = {}) {
 // (design/iphone/add-server.html B, states.html B): SSH (connect,
 // authenticate), install (probe the platform, download or upload, extract),
 // start (proxy, handshake), then the step the connect was for — finding the
-// server's projects (Add server) or attaching to a session (a session's
-// screen). An install the connect didn't need drops out, and start says
-// "Already installed": never a stage that isn't coming.
+// server's projects (Add server) or attaching to a session (a reconnect).
+//
+// The count is fixed before the first report, never "of 4" then "of 3":
+// Add server is always four (an install that wasn't needed stays a row,
+// done, "Already installed"); a reconnect is always three (SSH, start, attach),
+// its start carrying any install in small type, or "Already installed".
+//
+// SSH is only how the connect starts (owner, 2026-12): the first stage says
+// SSH ("Connecting over SSH", "Signed in over SSH"); every later one names
+// hut-server, whose connection it is from then on.
 
 /// The connect folds, in order: `{ id, of: [status ids], label, done, needs? }`.
-/// `label` is the stage as it runs (or waits); `done` once it has. A fold
-/// with `needs` drops out once those all were skipped (probing the platform
-/// always runs; it's the download, upload or extract that makes an install).
+/// `label` is the stage as it runs (or waits); `done` once it has. `needs`:
+/// the install's own work (probing the platform always runs) — all skipped
+/// means it was already installed.
 export const FOLDS = [
-  { id: "ssh", of: ["connecting", "authenticating"], label: "Connecting over SSH", done: "Connected over SSH" },
+  { id: "ssh", of: ["connecting", "authenticating"], label: "Connecting over SSH", done: "Signed in over SSH" },
   {
     id: "install",
     of: ["probing", "downloading_server", "uploading_server", "installing"],
@@ -88,6 +95,8 @@ export const FOLDS = [
   },
   { id: "start", of: ["starting_proxy", "handshaking"], label: "Starting hut-server", done: "Started hut-server" },
 ];
+
+const ALREADY = "Already installed";
 
 /// The step after the connect, by `then`.
 const THEN = {
@@ -107,13 +116,12 @@ const SUB = {
   handshaking: "handshaking",
 };
 
-/// One fold's state from its rows' (`stageRows`): failed, active, skipped
-/// (none of it was needed), done, or pending.
+/// One fold's state from its rows' (`stageRows`): failed, active, done
+/// (a fold none of which was needed is done too), or pending.
 function foldState(rows) {
   const s = rows.map((r) => r.state);
   if (s.includes("failed")) return "failed";
   if (s.includes("active")) return "active";
-  if (s.every((x) => x === "skipped")) return "skipped";
   if (s.every((x) => x === "done" || x === "skipped")) return "done";
   if (s.every((x) => x === "pending")) return "pending";
   return "active";
@@ -121,41 +129,38 @@ function foldState(rows) {
 
 /// The iPhone's stages for `rows` (stageRows' output):
 /// `[{ id, label, state, current, detail }]`, state `done | active | pending
-/// | failed`. `then`: the step after the connect, `projects` (Add server) or
-/// `attach` (a session). `finished`: that step is done too. `current` is the
-/// status id running inside an active fold; `detail` its sub-step in words.
+/// | failed`. `then`: the step after the connect, `projects` (Add server,
+/// four stages) or `attach` (a reconnect, three). `finished`: that step is
+/// done too. `current` is the status id running inside an active (or
+/// failed) fold; `detail` its sub-step in words.
 export function foldStages(rows, { then = "projects", finished = false } = {}) {
   const byId = new Map((rows ?? []).map((r) => [r.id, r]));
+  const row = (id) => byId.get(id) ?? { id, state: "pending" };
+  const [ssh, install, start] = FOLDS;
+  const installed = install.needs.every((id) => byId.get(id)?.state === "skipped");
+  const reconnect = then === "attach";
+  // A reconnect's start takes the install's stages too.
+  const folds = reconnect ? [ssh, { ...start, of: [...install.of, ...start.of] }] : FOLDS;
   const out = [];
-  let installSkipped = false;
   let blocked = false;
-  for (const f of FOLDS) {
-    const mine = f.of.map((id) => byId.get(id) ?? { id, state: "pending" });
-    const unneeded = f.needs?.every((id) => byId.get(id)?.state === "skipped") ?? false;
+  for (const f of folds) {
+    const mine = f.of.map(row);
     const state = foldState(mine);
-    if (state === "skipped" || (unneeded && state === "done")) {
-      if (f.id === "install") installSkipped = true;
-      continue;
-    }
     const cur = state === "active" || state === "failed" ? mine.find((r) => r.state === state) ?? null : null;
     const current = cur?.id ?? null;
     const parts = [];
-    if (f.id === "start" && installSkipped) parts.push("Already installed");
+    let label = state === "done" ? f.done : f.label;
+    if (f.id === "install" && installed && state === "done") label = ALREADY;
+    if (reconnect && f.id === "start" && installed) parts.push(ALREADY);
     if (state === "active" && current) parts.push(SUB[current]);
-    out.push({
-      id: f.id,
-      label: state === "done" ? f.done : f.label,
-      state,
-      current,
-      detail: parts.length ? parts.join(" · ") : null,
-    });
+    out.push({ id: f.id, label, state, current, detail: parts.length ? parts.join(" · ") : null });
     if (state !== "done") blocked = true;
   }
-  const last = THEN[then] ?? THEN.projects;
+  const id = THEN[then] ? then : "projects";
   const lastState = blocked ? "pending" : finished ? "done" : "active";
   out.push({
-    id: THEN[then] ? then : "projects",
-    label: lastState === "done" ? last.done : last.label,
+    id,
+    label: lastState === "done" ? THEN[id].done : THEN[id].label,
     state: lastState,
     current: null,
     detail: null,

@@ -5,9 +5,15 @@
 //   waiting   a filled peach dot       "Waiting on you"
 //   working   a turning ring           "Working" / "Connecting"  (still under Reduce Motion)
 //   done      a check                  "Done" (a server: a dot, "Connected")
-//   ended     Done's check             "Ended · 9:27"  (Q20: grouped under Done recently)
-//   error     a triangle               "Disconnected"
-//   unknown   an empty ring            "Unknown"  (offline: not down, just not known)
+//   ended     Done's check             "Ended · 21:27"  (Q20: grouped under Done recently)
+//   error     a triangle               "Disconnected"  (an error agent isn't on Now)
+//   unknown   an empty ring            no word; VoiceOver: "status unknown"
+//                                      (offline: not down, just not known)
+//
+// A server's connection is hut-server's: SSH only starts it (the first
+// connect stage, connectStages.js), so no word here says SSH, and a
+// connected server reads "Connected", its label "connected to hut-server".
+// A server that was never connected (Add server) is NOT_CONNECTED.
 //
 // `glyph` names the shape states.css draws (`.m-glyph.<glyph>`), `tone` the
 // colour role, `word` what the screen prints and `label` what VoiceOver says
@@ -20,7 +26,11 @@
 
 const S = (kind, word, glyph, tone, label = word.toLowerCase()) => ({ kind, word, glyph, tone, label });
 
-const UNKNOWN = S("unknown", "Unknown", "pending", "muted");
+const UNKNOWN = S("unknown", "", "pending", "muted", "status unknown");
+
+/// A server that has never been connected (Add server): an empty ring,
+/// "Not connected".
+export const NOT_CONNECTED = S("unknown", "Not connected", "pending", "muted");
 const CONNECTING = S("working", "Connecting", "working", "working");
 const DISCONNECTED = S("error", "Disconnected", "error", "error");
 
@@ -30,28 +40,30 @@ const AGENT = {
   done: S("done", "Done", "done", "done"),
   // Quiet past "recent": still finished; the brief has no fifth agent state.
   idle: S("done", "Done", "done", "done"),
-  // A dead pane or a screen read that failed: the brief's error state.
+  // A screen read that failed: the brief's error state. A dead pane (its
+  // process exited) is marked `ended` on the card and reads Ended instead.
   error: DISCONNECTED,
 };
 
 const SERVER = {
-  connected: S("done", "Connected", "ok", "done"),
+  connected: S("done", "Connected", "ok", "done", "connected to hut-server"),
   connecting: CONNECTING,
   // states C: the title says Disconnected; the banner says it's reconnecting.
   reconnecting: DISCONNECTED,
   disconnected: DISCONNECTED,
 };
 
-/// A time as the mockups print it: "9:27", "21:40" (local, no leading zero
-/// on the hour). Null without a time.
+/// A time as the mockups print it: always 24-hour, local, no leading zero on
+/// the hour ("9:27", "21:27"), whatever the locale. Null without a time.
 export function endedTime(ms) {
   if (typeof ms !== "number" || !Number.isFinite(ms)) return null;
   const d = new Date(ms);
   return `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-/// Has this agent card's process ended? An explicit `ended` (status or flag),
-/// or a detached agent whose row says it is no longer live.
+/// Has this agent card's process ended? An explicit `ended` (status, or the
+/// flag agentSessions.js sets on a dead pane's card), or a detached agent
+/// whose row says it is no longer live.
 const isEnded = (c) => c.status === "ended" || c.ended === true || (c.detached === true && c.row?.live === false);
 
 /// When it ended, in ms: `endedAt` if the card has one, else its last
@@ -94,7 +106,8 @@ export const GROUPS = [
 ];
 
 /// The Now group a state's kind goes under: ended joins Done recently (Q20);
-/// error and unknown are in none (a dead server's rows aren't listed, Q14).
+/// error agents are hidden from Now, and unknown is in none (a dead server's
+/// rows aren't listed, Q14).
 export function groupOf(kind) {
   switch (kind) {
     case "waiting":

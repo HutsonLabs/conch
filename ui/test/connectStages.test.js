@@ -123,22 +123,28 @@ test("every row carries its label, so the dialog never renders an id", () => {
 //
 // The eight fold into the stages a person can tell apart: SSH (connect,
 // authenticate), install (probe, download or upload, extract), start (proxy,
-// handshake), then the step the connect was for — finding projects on Add
-// server (add-server.html B, "Step 2 of 4") or attaching on a session
-// (states.html B, "Step 2 of 3", where hut-server was already installed).
+// handshake), then the step the connect was for. Add server (add-server.html
+// B) is always four steps: an install that wasn't needed still has its row,
+// done, "Already installed" — the count never drops from "of 4" to "of 3"
+// mid-connect. A reconnect (states.html B, `then: "attach"`) is always three:
+// SSH, start (which takes any install in its small type), attach.
+//
+// SSH is only how the connect starts (owner, 2026-12): the first stage's
+// words say SSH; every later one names hut-server.
 
 const folded = (rows, opts) => foldStages(rows, opts).map((g) => [g.id, g.state]);
+const ALL = ["connecting", "authenticating", "probing", "downloading_server", "uploading_server", "installing", "starting_proxy", "handshaking"];
 
 test("the folds cover every connect stage once, in order", () => {
   expect(FOLDS.map((f) => f.id)).toEqual(["ssh", "install", "start"]);
   expect(FOLDS.flatMap((f) => f.of)).toEqual(CONNECT_STAGES.map((s) => s.id));
 });
 
-test("add-server B: four stages, SSH done, installing active, the rest pending, with the mockup's words", () => {
+test("add-server B: four stages, SSH done, installing active, the rest pending", () => {
   const rows = stageRows(["connecting", "authenticating", "probing", "downloading_server"]);
   const f = foldStages(rows);
   expect(f.map((g) => [g.id, g.state, g.label])).toEqual([
-    ["ssh", "done", "Connected over SSH"],
+    ["ssh", "done", "Signed in over SSH"],
     ["install", "active", "Installing hut-server"],
     ["start", "pending", "Starting hut-server"],
     ["projects", "pending", "Finding your projects"],
@@ -148,16 +154,50 @@ test("add-server B: four stages, SSH done, installing active, the rest pending, 
   expect(foldStep(f)).toEqual({ step: 2, of: 4 });
 });
 
-test("states B: an install that wasn't needed drops out, and start says so: \"Already installed · handshaking\"", () => {
+test("add-server: an install that wasn't needed stays a row, done, \"Already installed\" — still of 4", () => {
+  const rows = stageRows(["connecting", "authenticating", "probing", "starting_proxy", "handshaking"]);
+  const f = foldStages(rows);
+  expect(f.map((g) => [g.id, g.state, g.label])).toEqual([
+    ["ssh", "done", "Signed in over SSH"],
+    ["install", "done", "Already installed"],
+    ["start", "active", "Starting hut-server"],
+    ["projects", "pending", "Finding your projects"],
+  ]);
+  expect(f[2].detail).toBe("handshaking");
+  expect(foldStep(f)).toEqual({ step: 3, of: 4 });
+});
+
+test("add-server: the step count is four at every report of a connect, needed install or not", () => {
+  for (const walk of [ALL, ["connecting", "authenticating", "probing", "starting_proxy", "handshaking"]]) {
+    for (let n = 0; n <= walk.length; n++) {
+      expect([walk.slice(0, n).join(","), foldStep(foldStages(stageRows(walk.slice(0, n)))).of])
+        .toEqual([walk.slice(0, n).join(","), 4]);
+    }
+    expect(foldStages(stageRows(walk, { done: true }), { finished: true })).toHaveLength(4);
+  }
+});
+
+test("states B: a reconnect is three stages, and start says the install wasn't needed: \"Already installed · handshaking\"", () => {
   const rows = stageRows(["connecting", "authenticating", "probing", "starting_proxy", "handshaking"]);
   const f = foldStages(rows, { then: "attach" });
   expect(f.map((g) => [g.id, g.state, g.label])).toEqual([
-    ["ssh", "done", "Connected over SSH"],
+    ["ssh", "done", "Signed in over SSH"],
     ["start", "active", "Starting hut-server"],
     ["attach", "pending", "Attach to the session"],
   ]);
   expect(f[1].detail).toBe("Already installed · handshaking");
   expect(foldStep(f)).toEqual({ step: 2, of: 3 });
+});
+
+test("a reconnect that has to install is still three: the install runs inside start's small type", () => {
+  const rows = stageRows(["connecting", "authenticating", "probing", "downloading_server"]);
+  const f = foldStages(rows, { then: "attach" });
+  expect(f.map((g) => [g.id, g.state])).toEqual([["ssh", "done"], ["start", "active"], ["attach", "pending"]]);
+  expect(f[1].current).toBe("downloading_server");
+  expect(f[1].detail).toBe("downloading");
+  for (let n = 0; n <= ALL.length; n++) {
+    expect(foldStep(foldStages(stageRows(ALL.slice(0, n)), { then: "attach" })).of).toBe(3);
+  }
 });
 
 test("before any report, SSH is pending and nothing is skipped", () => {
@@ -173,23 +213,46 @@ test("SSH in progress: active, with the live sub-step in small type", () => {
   expect(f[0]).toMatchObject({ id: "ssh", state: "active", label: "Connecting over SSH", current: "authenticating", detail: "signing in" });
 });
 
+test("only the first stage says SSH: every later word, running or done, names hut-server or the step", () => {
+  const walks = [[], ...ALL.map((_, i) => ALL.slice(0, i + 1)), ["connecting", "authenticating", "probing", "starting_proxy"]];
+  const said = [];
+  for (const then of ["projects", "attach"]) {
+    for (const w of walks) {
+      for (const opts of [{}, { done: true }]) {
+        for (const finished of [false, true]) {
+          for (const g of foldStages(stageRows(w, opts), { then, finished })) {
+            if (g.id !== "ssh") said.push(g.label, g.detail ?? "");
+          }
+        }
+      }
+    }
+  }
+  expect(said.filter((t) => /ssh/i.test(t))).toEqual([]);
+  expect(said.filter((t) => /\bConnected\b/.test(t))).toEqual([]);
+});
+
 test("a failure marks its fold failed and leaves everything after it pending", () => {
   const error = { stage: "spawn", status: "starting_proxy", detail: "noexec" };
   const rows = stageRows(["connecting", "authenticating", "probing", "starting_proxy"], { error });
-  expect(folded(rows)).toEqual([["ssh", "done"], ["start", "failed"], ["projects", "pending"]]);
-  expect(foldStep(foldStages(rows))).toEqual({ step: 2, of: 3 });
+  expect(folded(rows)).toEqual([["ssh", "done"], ["install", "done"], ["start", "failed"], ["projects", "pending"]]);
+  expect(foldStep(foldStages(rows))).toEqual({ step: 3, of: 4 });
+  expect(folded(rows, { then: "attach" })).toEqual([["ssh", "done"], ["start", "failed"], ["attach", "pending"]]);
 });
 
 test("connected: the last step runs until the caller says it's finished", () => {
   const rows = stageRows(["connecting", "authenticating", "probing", "starting_proxy", "handshaking"], { done: true });
-  expect(folded(rows)).toEqual([["ssh", "done"], ["start", "done"], ["projects", "active"]]);
-  expect(folded(rows, { finished: true })).toEqual([["ssh", "done"], ["start", "done"], ["projects", "done"]]);
-  expect(foldStages(rows, { finished: true }).at(-1).label).toBe("Found your projects");
-  expect(foldStep(foldStages(rows, { finished: true }))).toEqual({ step: 3, of: 3 });
+  expect(folded(rows)).toEqual([["ssh", "done"], ["install", "done"], ["start", "done"], ["projects", "active"]]);
+  expect(folded(rows, { finished: true })).toEqual([["ssh", "done"], ["install", "done"], ["start", "done"], ["projects", "done"]]);
+  expect(foldStages(rows, { finished: true }).map((g) => g.label)).toEqual([
+    "Signed in over SSH", "Already installed", "Started hut-server", "Found your projects",
+  ]);
+  expect(foldStep(foldStages(rows, { finished: true }))).toEqual({ step: 4, of: 4 });
 });
 
 test("a download that fell back to an upload is still one install stage", () => {
   const rows = stageRows(["connecting", "authenticating", "probing", "downloading_server", "uploading_server"]);
   expect(folded(rows)).toEqual([["ssh", "done"], ["install", "active"], ["start", "pending"], ["projects", "pending"]]);
   expect(foldStages(rows)[1].detail).toBe("uploading");
+  const on = stageRows(["connecting", "authenticating", "probing", "downloading_server", "uploading_server", "starting_proxy"]);
+  expect(foldStages(on)[1]).toMatchObject({ state: "done", label: "Installed hut-server" });
 });

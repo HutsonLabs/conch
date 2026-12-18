@@ -405,6 +405,11 @@ export function sessionCards(hosts, open, screens, keyOf, labelOf, nowMs, claude
         agentCwd: sess?.cwd ?? s.cwd ?? null,
         agent,
         activity: s.activity,
+        // The pane's process has exited (status stays "error", which the
+        // desktop shows as it always has): the iPhone reads it as
+        // "Ended · 21:27" (mobileStates.js), at its last activity, in ms.
+        ended: !!s.dead,
+        endedAt: s.dead && s.activity != null ? s.activity * 1000 : null,
         shells: list.filter((x) => x.project === s.project).length,
         // A stream's unfinished agents run as subagents do, behind an idle prompt.
         subagents: (screen?.subagents ?? 0) + streams.reduce((n, st) => n + Math.max(0, st.total - st.done), 0),

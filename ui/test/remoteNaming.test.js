@@ -35,6 +35,8 @@ const KEPT = [
     why: "the missing thing is an SSH key, which the fix creates in ~/.ssh" },
   { file: "sshModal.js", text: "No SSH key found on this machine.",
     why: "the same note off a Mac (platform.js isMacHere)" },
+  { file: "connectStages.js", text: " over SSH",
+    why: "the iPhone's first connect stage only (\"Connecting over SSH\", done \"Signed in over SSH\"): SSH is how the connect starts; every later stage and state names hut-server (owner, 2026-12; connectStages.test.js pins that)" },
 ];
 
 /// The standalone word, either case: not part of a path (~/.ssh), a
