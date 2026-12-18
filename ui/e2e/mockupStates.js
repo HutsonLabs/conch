@@ -31,6 +31,8 @@
 //                  terminal output (ui.out) after boot, before the shot
 //   settle         ms to wait before the shot (default 900)
 
+import * as world from "./iphoneWorld.js";
+
 /// The mockup pages, in the design index's order.
 export const PAGES = ["now", "projects", "project", "session", "review", "search", "settings", "add-server", "states", "accessibility"];
 
@@ -44,7 +46,76 @@ const SESSION = (project = "termhut", conn = "hutson@studio:0", tab = "term:tab1
   tab: "projects",
   route: { view: "session", id: `${project}/${tab}`, ref: `${conn}/${project}/${tab}` },
 });
-const REVIEW = { tab: "projects", route: { view: "review", target: "termhut-done" } };
+// A review's target is the agent's card id (agentStore.js); a detached
+// agent's is `agent|<server key>|<agent id>` (agentModel.js detachedCards).
+const REVIEW = { tab: "projects", route: { view: "review", target: "agent|hutson@studio:0|termhut-done" } };
+
+/// Review A, A′'s host: what the done term.hut agent on keyrow-dock changed,
+/// answered as the commands the review reads (git_review_base, git_log,
+/// git_show, git_file_diff, history_list) from iphoneWorld.js REVIEW — its
+/// three commits, their files' counts, its turns (turn 3 said REVIEW's
+/// summary), and keyRow.js, saved in the editor while it ran and left
+/// uncommitted. Shared with ui/e2e/mobileReview.test.js.
+export function scriptReview(backend) {
+  const { REVIEW: R, reviewPath, unifiedDiff } = world;
+  const now = Date.now();
+  const T0 = now - 40 * 60_000; // the agent's first version
+  const hash = (short) => short.padEnd(40, "0");
+  const mins = (ago) => Number(String(ago).replace(/\D/g, "")) || 0;
+  const other = { ...R.notMine[0], ts: T0 + 10 * 60_000 };
+  // A file's diff with exactly its counts: its drawn hunks, then a hunk of
+  // the lines the mockup leaves out.
+  const diffOf = (f) => {
+    const drawn = unifiedDiff(f);
+    const body = drawn.split("\n").filter((l) => /^[+-]/.test(l) && !/^(\+\+\+|---) /.test(l));
+    const add = Math.max(0, f.added - body.filter((l) => l[0] === "+").length);
+    const del = Math.max(0, f.deleted - body.filter((l) => l[0] === "-").length);
+    if (!add && !del) return drawn;
+    const at = 900;
+    const pad = `@@ -${at},${del} +${at},${add} @@\n` +
+      [...Array.from({ length: del }, (_, i) => `-// before ${i + 1}`), ...Array.from({ length: add }, (_, i) => `+// after ${i + 1}`)].join("\n") + "\n";
+    return f.newFile && !drawn.includes("@@") ? drawn + `@@ -0,0 +1,${add} @@\n` + Array.from({ length: add }, (_, i) => `+// line ${i + 1}`).join("\n") + "\n" : drawn + pad;
+  };
+  const otherDiff = `diff --git a/${reviewPath(other)} b/${reviewPath(other)}\n--- a/${reviewPath(other)}\n+++ b/${reviewPath(other)}\n` +
+    `@@ -40,4 +40,4 @@\n const KEYS = [\n-  "esc", "tab",\n-  "ctrl",\n+  "esc", "tab", "ctrl",\n+  "alt",\n ];\n`;
+  const summaries = { 1: "Find where the key row places itself", 2: "Wait for the visual viewport before moving the row", 3: R.summary };
+  backend.on("git_review_base", () => ({
+    files: [{ path: reviewPath(other), status: "modified", mtime: other.ts, btime: null }],
+    capped: false, branch: R.branch, head_oid: hash(R.commits.at(-1).hash), vcs: "git",
+  }));
+  backend.on("git_log", () => [...R.commits].reverse().map((c) => ({
+    hash: hash(c.hash), shortHash: c.hash, author: "claude", email: "", date: Math.floor((now - mins(c.ago) * 60_000) / 1000), subject: c.subject, refs: [],
+  })));
+  backend.on("git_show", ({ hash: h, file }) => {
+    const c = R.commits.find((x) => hash(x.hash) === h);
+    const files = R.files.filter((f) => f.commit === c?.hash && (!file || reviewPath(f) === file));
+    return { meta: { hash: h, shortHash: c?.hash, subject: c?.subject ?? "" }, body: "", diff: files.map(diffOf).join("") };
+  });
+  backend.on("git_file_diff", ({ file, staged }) => {
+    if (staged) return ""; // nothing staged
+    if (file === reviewPath(other)) return otherDiff;
+    const f = R.files.find((x) => reviewPath(x) === file);
+    return f ? unifiedDiff(f) : "";
+  });
+  backend.on("history_list", ({ path }) => {
+    const p = String(path ?? "");
+    const entries = [];
+    if (p.endsWith(`/${reviewPath(other)}`)) entries.push({ ts: other.ts, path: p, hash: "h-other", origin: "saved" });
+    const f = R.files.find((x) => p.endsWith(`/${reviewPath(x)}`));
+    if (f) entries.push({ ts: T0 + f.turn * 5 * 60_000, path: p, hash: `h-${f.name}`, origin: "agent", agent: R.agent, turn: f.turn, summary: summaries[f.turn] });
+    return { entries: entries.reverse() };
+  });
+}
+
+/// Review A, A′: the host scripted, the review read again, and for A′ the
+/// list scrolled to the commits and what wasn't the agent's.
+const reviewSteps = (scroll = 0) => async ({ ui, page, sleep }) => {
+  scriptReview(ui.backend);
+  await page.evaluate(() => import("/src/mobileReview.js").then((m) => m.refreshReview()));
+  await page.waitForSelector(".m-rv-row.file", { timeout: 8000 }).catch(() => {});
+  if (scroll) await page.evaluate((y) => (document.querySelector(".m-screen").scrollTop = y), scroll);
+  await sleep(200);
+};
 
 const enc = (str) => [...new TextEncoder().encode(str)];
 
@@ -174,6 +245,8 @@ export const MOCKUP_STATES = {
   },
   review: {
     _: { nav: REVIEW },
+    A: { steps: reviewSteps() },
+    "A′": { steps: reviewSteps(560) },
   },
   search: {
     _: { nav: { tab: "search" } },

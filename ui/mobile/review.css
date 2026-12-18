@@ -1,1 +1,121 @@
 /* The iPhone redesign: review. Every selector starts with html.mobile (ui/test/mobileCssScope.test.js). */
+
+/* Review (design/iphone/review.html A, A′; mobileReview.js): the summary
+   card, the Files list (a letter tile, the turn, +/−), the Commits (each a
+   filter), "Not this agent's", the nav row's centred title, and the glass
+   toolbar in the thumb zone. Sizes are the mockup's (kit.css .section, .row,
+   .btn, .nav-title and review.html's own); text scales with --m-type so it
+   follows Larger Text (a11y.css). +/− read the state colours, which the
+   theme floors at 4.5:1 (--state-*-text), and always carry their signs. */
+
+html.mobile body[data-mview="review"] .m-screen { padding-top: calc(var(--m-sat) + 64px); padding-bottom: calc(var(--m-sab) + 130px); }
+html.mobile .m-rv .plus { color: var(--m-done); }
+html.mobile .m-rv .minus { color: var(--m-error); }
+html.mobile .m-rv-num { font: 600 calc(13px * var(--m-type))/1 var(--font-mono); letter-spacing: 0; }
+html.mobile .m-rv-mono { font: 500 calc(12.5px * var(--m-type))/1.3 var(--font-mono); letter-spacing: 0; }
+html.mobile .m-rv-branch { font: 500 calc(12.5px * var(--m-type))/1 var(--font-mono); letter-spacing: 0; color: var(--m-label-2); }
+html.mobile .m-rv-sep { color: var(--m-label-3); }
+html.mobile :is(.m-rv, .m-rv-chrome) .m-rv-i { display: inline-grid; place-items: center; flex: none; }
+html.mobile :is(.m-rv, .m-rv-chrome) .m-rv-i .mi { width: 1em; height: 1em; }
+
+/* ---- the nav row's title: "Review", and runtime · project under it ---- */
+html.mobile .m-rv-ntitle { position: fixed; z-index: 21; top: var(--m-nav-top); left: 80px; right: 80px; height: 48px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; pointer-events: none;
+  font: 650 calc(17px * var(--m-chrome-type, 1))/1.15 var(--font-ui); letter-spacing: -0.015em; color: var(--m-label); }
+html.mobile .m-rv-ntitle > * { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html.mobile .m-rv-ntitle small { font: 500 calc(12px * var(--m-chrome-type, 1))/1.2 var(--font-ui); letter-spacing: 0; color: var(--m-label-2); }
+
+/* ---- the summary ---- */
+html.mobile .m-rv-sum { margin: 0 0 26px; padding: 16px 18px 18px; border-radius: 26px; background: var(--m-cell); }
+html.mobile .m-rv-top { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+html.mobile .m-rv-top time { margin-left: auto; font: 500 calc(14px * var(--m-type))/1 var(--font-ui); color: var(--m-label-2); }
+html.mobile .m-rv-sum h2 { margin: 0 0 8px; font: 700 calc(20px * var(--m-type))/1.25 var(--font-ui); letter-spacing: -0.02em; color: var(--m-label); }
+html.mobile .m-rv-said { margin: 0 0 12px; font: 400 calc(15px * var(--m-type))/1.45 var(--font-ui); color: var(--ctp-subtext1); }
+html.mobile .m-rv-said b { font-weight: 600; color: var(--m-label); }
+html.mobile .m-rv-smeta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px;
+  font: 500 calc(13.5px * var(--m-type))/1.3 var(--font-ui); color: var(--m-label-2); }
+html.mobile .m-rv-totals { display: flex; align-items: center; gap: 10px; margin-top: 14px; padding-top: 14px;
+  border-top: 0.5px solid var(--m-sep); font: 600 calc(15px * var(--m-type))/1 var(--font-ui); color: var(--m-label); }
+html.mobile .m-rv-tlabel { display: flex; align-items: center; gap: 10px; }
+html.mobile .m-rv-totals .m-rv-num { font-size: calc(14.5px * var(--m-type)); }
+html.mobile .m-rv-stat { margin-left: auto; display: flex; gap: 2px; }
+html.mobile .m-rv-stat i { width: 9px; height: 9px; border-radius: 2.5px; background: var(--m-fill-2); }
+html.mobile .m-rv-stat i.a { background: var(--m-done); }
+html.mobile .m-rv-stat i.d { background: var(--m-error); }
+
+/* ---- sections ---- */
+html.mobile .m-rv-sec { margin: 0 0 26px; scroll-margin-top: calc(var(--m-sat) + 64px); }
+html.mobile .m-rv-head { display: flex; align-items: baseline; gap: 8px; padding: 0 4px 8px; }
+html.mobile .m-rv-head h2 { margin: 0; font: 700 calc(20px * var(--m-type))/1.2 var(--font-ui); letter-spacing: -0.02em; color: var(--m-label); }
+html.mobile .m-rv-count { font: 600 calc(15px * var(--m-type))/1 var(--font-ui); color: var(--m-label-2); }
+html.mobile .m-rv .m-rv-filter { align-self: center; margin: -10px 0 -6px auto; min-height: 44px; display: inline-flex; align-items: center; gap: 6px;
+  padding: 0 14px; border-radius: 22px; font: 600 calc(14px * var(--m-type))/1 var(--font-ui);
+  color: var(--m-label); background: var(--m-fill); }
+html.mobile .m-rv-filter .m-rv-i { font-size: calc(13px * var(--m-type)); color: var(--m-label-2); }
+html.mobile .m-rv-foot { margin: 0; padding: 8px 4px 0; font: 400 calc(13px * var(--m-type))/1.35 var(--font-ui); color: var(--m-label-2); }
+html.mobile .m-rv-note { margin: 8px 4px; font: 400 calc(15px * var(--m-type))/1.4 var(--font-ui); color: var(--m-label-2); }
+html.mobile .m-rv-note.err { color: var(--m-label); }
+
+/* ---- the lists and their rows ---- */
+html.mobile .m-rv-list { background: var(--m-cell); border-radius: 26px; overflow: hidden; }
+html.mobile .m-rv .m-rv-row { position: relative; display: flex; align-items: center; gap: 12px; width: 100%; min-height: 60px;
+  padding: 10px 16px; box-sizing: border-box; text-align: left; color: var(--m-label); }
+html.mobile .m-rv .m-rv-row:active { background: var(--m-cell-press); }
+html.mobile .m-rv-row + .m-rv-row::before { content: ""; position: absolute; top: 0; right: 0; left: 60px; height: 0.5px; background: var(--m-sep); }
+html.mobile .m-rv-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+html.mobile .m-rv-title { font: 650 calc(17px * var(--m-type))/1.25 var(--font-ui); letter-spacing: -0.015em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html.mobile .m-rv-title.commit { font-size: calc(15.5px * var(--m-type)); line-height: 1.3; white-space: normal;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+html.mobile .m-rv-meta { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; overflow: hidden;
+  font: 500 calc(13.5px * var(--m-type))/1.3 var(--font-ui); color: var(--m-label-2); }
+html.mobile .m-rv-trail { flex: none; display: flex; align-items: center; gap: 6px; color: var(--m-label-3); }
+html.mobile .m-rv-trail .chev { font-size: calc(14px * var(--m-type)); margin-left: 2px; }
+html.mobile .m-rv-lead { flex: none; width: 32px; display: grid; place-items: center; align-self: stretch;
+  font-size: 20px; color: var(--m-label-2); }
+/* A file's change as a letter in a tile: M modified, A added, D deleted. */
+html.mobile .m-rv-ftag { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; flex: none;
+  font: 700 calc(13px * var(--m-type))/1 var(--font-mono); background: var(--m-fill-2);
+  color: color-mix(in oklab, var(--m-label-2) 55%, var(--m-label)); } /* label-2 alone is 4.3:1 on the tile */
+html.mobile .m-rv-ftag.a { color: var(--m-done); background: color-mix(in srgb, var(--m-done) 16%, transparent); }
+html.mobile .m-rv-ftag.d { color: var(--m-error); background: color-mix(in srgb, var(--m-error) 16%, transparent); }
+/* A commit that filters the files: pressed, with a check. */
+html.mobile .m-rv .m-rv-row.commit.on { background: color-mix(in srgb, var(--m-tint) 12%, var(--m-cell)); }
+html.mobile .m-rv-row.commit .on { font-size: 17px; color: var(--m-tint); }
+
+/* ---- the toolbar in the thumb zone: Read the changes, and the session ---- */
+html.mobile .m-rv-chrome { display: contents; }
+html.mobile .m-rv-tool { position: fixed; z-index: 21; left: calc(21px + var(--m-sal)); right: calc(21px + var(--m-sar));
+  bottom: calc(var(--m-sab) - 9px); height: 56px; display: flex; gap: 10px; }
+html.mobile .m-rv-chrome .m-rv-read { flex: 1; min-height: 56px; border-radius: 28px; display: flex; align-items: center; justify-content: center; gap: 8px;
+  font: 650 calc(17px * var(--m-chrome-type, 1))/1 var(--font-ui); letter-spacing: -0.01em;
+  background: var(--m-tint); color: var(--m-on-tint); box-shadow: var(--m-glass-shadow); }
+html.mobile .m-rv-read .m-rv-i { font-size: 20px; }
+html.mobile .m-rv-chrome .m-rv-read:disabled { background: var(--m-fill-2); color: var(--m-label-2); }
+html.mobile .m-rv-chrome .m-rv-open { flex: none; width: 56px; height: 56px; border-radius: 50%; display: grid; place-items: center;
+  font-size: 23px; color: var(--m-label); background: var(--m-glass-bg); }
+html.mobile .m-rv-chrome .m-rv-open:disabled { color: var(--m-label-3); }
+html.mobile .m-rv-chrome :is(.m-rv-read, .m-rv-open):active { filter: brightness(1.15); }
+html.mobile[data-glass="solid"] .m-rv-chrome .m-rv-open {
+  -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--bg-alt);
+  box-shadow: inset 0 0 0 1px var(--border), 0 4px 14px color-mix(in srgb, var(--glass-shade) 25%, transparent); }
+html.mobile[data-glass="solid"] .m-rv-chrome .m-rv-open::before { display: none; }
+
+/* ---- a file (REV2's diff replaces this) ---- */
+html.mobile .m-rv-fhead { display: flex; gap: 12px; align-items: flex-start; padding: 6px 0 14px; }
+html.mobile .m-rv-fhead .m-rv-ftag { margin-top: 1px; }
+html.mobile .m-rv-fpath { font: 500 calc(15px * var(--m-type))/1.35 var(--font-mono); color: var(--m-label-2); overflow-wrap: anywhere; }
+html.mobile .m-rv-fpath b { color: var(--m-label); font-weight: 650; }
+html.mobile .m-rv-fmeta { margin-top: 4px; display: flex; gap: 6px; }
+html.mobile .m-rv-diff { margin: 0 -16px; padding: 10px 12px; border-top: 0.5px solid var(--m-sep); background: var(--bg);
+  font: 400 calc(13px * var(--m-type))/1.45 var(--font-mono); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere;
+  font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; -webkit-user-select: text; user-select: text; }
+
+/* ---- the accessibility sizes: rows wrap instead of truncating ---- */
+html.mobile[data-ax] .m-rv .m-rv-row { align-items: flex-start; padding-top: 14px; padding-bottom: 16px; }
+html.mobile[data-ax] .m-rv-title { white-space: normal; overflow-wrap: anywhere; }
+html.mobile[data-ax] .m-rv-meta { flex-wrap: wrap; white-space: normal; }
+html.mobile[data-ax] .m-rv-tlabel { flex-wrap: wrap; }
+
+/* The scroll edge under the nav row reaches past the title's subtitle (kit.css .scroll-edge, 136pt). */
+html.mobile body[data-mview="review"] .m-edge-t { height: calc(var(--m-sat) + 77px); }
