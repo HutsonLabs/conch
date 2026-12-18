@@ -561,7 +561,20 @@ export const MOCKUP_STATES = {
   project: {
     _: { nav: PROJECT() },
     A: { steps: projectA },
-    B: { nav: PROJECT("files") },
+    // Files (PJ2): term.hut/ui/src (iphoneWorld.js FILES), the git letters
+    // from the world's status, the TypeScript server ready on studio.
+    B: {
+      nav: { tab: "projects", route: { view: "project", id: "termhut", seg: "files", path: "ui/src" } },
+      worldOpts: PI_UP, // pi's lost-connection toast would cover the list
+      steps: async ({ ui, page, sleep }) => {
+        const p = world.PROJECTS.find((x) => x.id === "termhut");
+        await page.waitForSelector(".m-fl .m-fl-row", { timeout: 8000 }).catch(() => {});
+        ui.backend.emit("git://status", { root: p.path, snapshot: world.iphoneWorld().snapshot(p) });
+        ui.backend.emit("lsp://status", { key: `typescript-language-server --stdio@hutson@studio:0:${p.path}`, state: "ready" });
+        await page.waitForFunction(() => document.querySelector('.m-fl-row[data-path="ui/src/themes"] .m-fl-meta')?.textContent, null, { timeout: 8000 }).catch(() => {});
+        await sleep(1200);
+      },
+    },
     // Changes (PJ3): term.hut's six changes on ios-now, ↑2 ↓1 — the status
     // service's event, which the header, the count and the segment read.
     C: {

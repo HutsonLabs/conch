@@ -1,1 +1,116 @@
 /* The iPhone redesign: project-files. Every selector starts with html.mobile (ui/test/mobileCssScope.test.js). */
+/* A project's Files (design/iphone/project.html B; mobileProjectFiles.js):
+   the field (find a file by name) with the language server's short label
+   and its state at the end; breadcrumbs, each a 44pt target; then the
+   folder as an inset grouped list: folders first (the folder glyph in the
+   tint, the count, a chevron), then files in the code face (size · age, and
+   a changed file's git letter: the letter is the shape, the tint backs it
+   up). Text sizes follow Larger Text (calc(N * var(--m-type)), a11y.css). */
+
+html.mobile .m-fl { color: var(--m-label); font-family: var(--font-ui); }
+
+/* The field: 44pt, a capsule of fill; the language server at its end. */
+html.mobile .m-fl .m-fl-field {
+  display: flex; align-items: center; gap: 8px; min-height: 44px; margin: 0 0 16px; padding: 0 9px 0 14px;
+  border-radius: 22px; background: var(--m-fill); box-sizing: border-box; color: var(--m-label-2);
+}
+html.mobile .m-fl .m-fl-sic { display: grid; place-items: center; flex: none; }
+html.mobile .m-fl .m-fl-sic svg { width: 18px; height: 18px; }
+html.mobile .m-fl .m-fl-q {
+  flex: 1; min-width: 0; height: 44px; padding: 0; border: 0; outline: 0; background: none; -webkit-appearance: none; appearance: none;
+  font: 400 calc(17px * var(--m-type))/1 var(--font-ui); color: var(--m-label); caret-color: var(--m-tint);
+}
+html.mobile .m-fl .m-fl-q::placeholder { color: var(--m-label-2); opacity: 1; }
+html.mobile .m-fl .m-fl-q::-webkit-search-decoration { -webkit-appearance: none; }
+html.mobile .m-fl .m-fl-field:focus-within { outline: 2px solid var(--m-tint); outline-offset: 2px; }
+html.mobile .m-fl .m-fl-lsp {
+  flex: none; display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; border-radius: 13px;
+  font: 600 calc(12px * var(--m-type))/1 var(--font-ui); color: var(--m-label-2); background: var(--m-fill); letter-spacing: 0;
+}
+html.mobile .m-fl .m-fl-lsp[hidden] { display: none; }
+/* Fill on fill is darker in light: the label then, to read 4.5:1. */
+html.mobile[data-appearance="light"] .m-fl .m-fl-lsp { color: var(--m-label); }
+/* The state's shape: a dot (ready), a ring (starting), a bar (failed), a
+   hollow dot (not running). The word is VoiceOver's. */
+html.mobile .m-fl .m-fl-dot { width: 7px; height: 7px; border-radius: 50%; box-sizing: border-box; flex: none; }
+html.mobile .m-fl .m-fl-dot.ok { background: var(--m-done); }
+html.mobile .m-fl .m-fl-dot.starting { border: 1.5px solid var(--m-label-2); }
+html.mobile .m-fl .m-fl-dot.error { width: 8px; height: 3px; border-radius: 1.5px; background: var(--m-error); }
+html.mobile .m-fl .m-fl-dot.off { border: 1.5px solid var(--m-label-3); }
+
+/* Breadcrumbs: each folder a 44pt target in the tint, where you are in the label. */
+html.mobile .m-fl .m-fl-crumbs {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 2px; margin: 0 -4px 8px;
+  font: 500 calc(15px * var(--m-type))/1 var(--font-ui);
+}
+html.mobile .m-fl .m-fl-crumbs[hidden] { display: none; }
+html.mobile .m-fl .m-fl-crumb {
+  display: inline-flex; align-items: center; min-height: 44px; padding: 0 8px; border-radius: 12px; max-width: 100%;
+  font: inherit; color: color-mix(in oklab, var(--m-tint) 85%, var(--m-label)); letter-spacing: 0;
+  white-space: nowrap; overflow-wrap: anywhere;
+}
+html.mobile .m-fl .m-fl-crumb:active { background: var(--m-fill); }
+html.mobile .m-fl .m-fl-crumb.here { color: var(--m-label); font-weight: 650; }
+html.mobile .m-fl .m-fl-csep { display: grid; place-items: center; color: var(--m-label-3); }
+html.mobile .m-fl .m-fl-csep svg { width: 11px; height: 11px; }
+
+/* The folder: an inset grouped list; a row is one button. */
+html.mobile .m-fl .m-fl-list { margin: 0 0 26px; background: var(--m-cell); border-radius: 26px; overflow: hidden; }
+html.mobile .m-fl .m-fl-list[hidden] { display: none; }
+html.mobile .m-fl .m-fl-row {
+  position: relative; display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px;
+  padding: 7px 16px; box-sizing: border-box; text-align: left; color: var(--m-label);
+}
+html.mobile .m-fl .m-fl-row:active { background: var(--m-cell-press); }
+html.mobile .m-fl .m-fl-row + .m-fl-row::before {
+  content: ""; position: absolute; top: 0; right: 0; left: 60px; height: 0.5px; background: var(--m-sep);
+}
+html.mobile .m-fl .m-fl-lead { flex: none; width: 32px; display: grid; place-items: center; align-self: stretch; }
+html.mobile .m-fl .m-fl-lead .m-fl-ic { display: grid; place-items: center; color: var(--m-label-2); }
+html.mobile .m-fl .m-fl-lead .m-fl-ic.folder { color: var(--m-tint); }
+html.mobile .m-fl .m-fl-lead .m-fl-ic svg { width: 21px; height: 21px; }
+html.mobile .m-fl .m-fl-rb { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+html.mobile .m-fl .m-fl-rt {
+  font: 500 calc(15.5px * var(--m-type))/1.25 var(--font-mono); letter-spacing: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+html.mobile .m-fl .m-fl-meta {
+  display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; overflow: hidden;
+  font: 500 calc(12.5px * var(--m-type))/1.3 var(--font-ui); color: var(--m-label-2);
+}
+html.mobile .m-fl .m-fl-meta:empty { display: none; }
+html.mobile .m-fl .m-fl-sep { color: var(--m-label-3); }
+html.mobile .m-fl .m-fl-trail { flex: none; display: flex; align-items: center; gap: 6px; color: var(--m-label-3); }
+html.mobile .m-fl .m-fl-chev { display: grid; place-items: center; }
+html.mobile .m-fl .m-fl-chev svg { width: 14px; height: 14px; }
+
+/* A git letter: 22pt, the letter nudged toward the label so it reads 4.5:1 on its tint. */
+html.mobile .m-fl .m-fl-gs {
+  display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 7px;
+  font: 700 calc(12px * var(--m-type))/1 var(--font-mono); background: color-mix(in srgb, var(--m-fl-gs) 16%, transparent);
+  color: color-mix(in oklab, var(--m-fl-gs) 72%, var(--m-label));
+}
+html.mobile .m-fl .m-fl-gs.m { --m-fl-gs: var(--ctp-yellow); }
+html.mobile .m-fl .m-fl-gs.a { --m-fl-gs: var(--m-done); }
+html.mobile .m-fl .m-fl-gs.d { --m-fl-gs: var(--m-error); }
+html.mobile .m-fl .m-fl-gs.u { --m-fl-gs: var(--m-label-2); }
+html.mobile[data-appearance="light"] .m-fl .m-fl-gs.m { color: color-mix(in oklab, var(--ctp-yellow) 40%, var(--m-label)); }
+
+/* Loading, empty, an error (with Try again), no matches: one quiet line. */
+html.mobile .m-fl .m-fl-note { margin: 8px 4px; font: 500 calc(15px * var(--m-type))/1.35 var(--font-ui); color: var(--m-label-2); }
+html.mobile .m-fl .m-fl-note[hidden] { display: none; }
+html.mobile .m-fl .m-fl-note p { margin: 0 0 10px; overflow-wrap: anywhere; }
+html.mobile .m-fl .m-fl-retry {
+  min-height: 44px; padding: 0 16px; border-radius: 22px; background: var(--m-fill);
+  color: color-mix(in oklab, var(--m-tint) 85%, var(--m-label)); font: 650 calc(15px * var(--m-type))/1 var(--font-ui);
+}
+
+/* At the accessibility sizes names and meta wrap rather than clip. */
+html.mobile[data-ax] .m-fl .m-fl-rt { white-space: normal; overflow-wrap: anywhere; }
+html.mobile[data-ax] .m-fl .m-fl-meta { flex-wrap: wrap; white-space: normal; }
+html.mobile[data-ax] .m-fl .m-fl-crumb { white-space: normal; }
+
+/* Reduce Motion: nothing here moves; a press doesn't animate. */
+@media (prefers-reduced-motion: reduce) {
+  html.mobile .m-fl :is(.m-fl-row, .m-fl-crumb) { transition: none; }
+}

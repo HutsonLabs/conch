@@ -4,9 +4,9 @@
 // capsule with ↑ / ↓ and the server with its health, Sessions · Files ·
 // Changes (remembered per project), the agents then the shells (shape, word,
 // last line, one sentence each for VoiceOver), a row opening its session,
-// New shell and New agent at the bottom (New agent the primary, Q11), the
-// placeholders that lead to today's drawer until Files and Changes land, and
-// the accessibility checks in dark and light.
+// New shell and New agent at the bottom (New agent the primary, Q11), Files
+// and Changes as their own segments (PJ2, PJ3), and the accessibility checks
+// in dark and light.
 //
 // Moved here from mobile.test.js / mobileShell.test.js: "a project opens on
 // its terminal" (a project now opens on its sessions; a shell's row opens
@@ -254,7 +254,7 @@ describe.skipIf(!ready)("the project screen (project A)", () => {
     }
   }, T);
 
-  test("a segment is remembered per project on this device; Files leads to today's drawer; Changes is its own segment", async () => {
+  test("a segment is remembered per project on this device; Files and Changes are their own segments", async () => {
     const ui = await openProject();
     try {
       const p = ui.page;
@@ -271,15 +271,16 @@ describe.skipIf(!ready)("the project screen (project A)", () => {
       // pins it): no placeholder, no drawer.
       await p.waitForSelector(".m-pj-body .m-ch");
       expect(await p.locator(".m-pj-body .m-pj-phbtn").count()).toBe(0);
-      // Files, then a plain open again (the route says Sessions): it opens
-      // where it was left.
+      // So is Files (PJ2; mobileProjectFiles.test.js pins it): the project's
+      // folder, no placeholder, no drawer.
       await p.click('.m-pj-seg [data-seg="files"]');
       await p.waitForFunction(() => document.body.dataset.mpj === "files");
-      await p.click(".m-pj-phbtn");
-      await p.waitForSelector("body[data-mdrawer] #sidebar");
-      await p.waitForFunction(() => document.getElementById("sidebar").dataset.view !== "git");
-      await p.click('.m-dhead [aria-label="Close"]');
-      await p.waitForFunction(() => document.body.dataset.mpj === "files", null, { timeout: 4000 });
+      await p.waitForSelector(".m-pj-body .m-fl .m-fl-row");
+      expect(await p.locator(".m-pj-body .m-pj-phbtn").count()).toBe(0);
+      expect(await p.evaluate(() => document.body.dataset.mdrawer)).toBeUndefined();
+      expect(await p.getAttribute(".m-pj-body", "aria-labelledby")).toBe("m-pj-tab-files");
+      // Then a plain open again (the route says Sessions): it opens where it
+      // was left.
       await p.evaluate(() => localStorage.setItem("hut.mobile.nav", JSON.stringify({
         v: 2, tab: "projects", route: { view: "project", id: "termhut", seg: "sessions" }, last: null,
       })));
@@ -293,15 +294,14 @@ describe.skipIf(!ready)("the project screen (project A)", () => {
     }
   }, T);
 
-  test("a file from the drawer opens in today's editor panel; the screen holds nothing that approves, stops or deletes an agent", async () => {
+  test("a file from Files opens in today's editor panel; the screen holds nothing that approves, stops or deletes an agent", async () => {
     const ui = await openProject({ seg: "files" });
     try {
       const p = ui.page;
+      await p.waitForSelector('.m-fl-row[data-path="README.md"]');
       const names = await p.$$eval(".m-pj button, .m-pj-actions button, .m-pj-more", (els) => els.map((e) => e.getAttribute("aria-label") ?? e.textContent));
       expect(names.filter((n) => /approve|allow|deny|stop|kill|delete|remove/i.test(n))).toEqual([]);
-      await p.click(".m-pj-phbtn");
-      await p.waitForSelector("body[data-mdrawer] #sidebar");
-      await p.click("#tree-root :text('README.md')");
+      await p.click('.m-fl-row[data-path="README.md"]');
       await p.waitForSelector("#editor-pane", { state: "visible" });
       await sleep(500);
       expect((await navNow(ui)).route).toMatchObject({ view: "project", id: "termhut", pane: "editor" });

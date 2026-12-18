@@ -203,9 +203,11 @@ describe.skipIf(!ready)("the shell, on today's screens (moved from mobile.test.j
       await visitSession(ui);
       // A file in front isn't a session: the shell before it stays the one.
       await ui.page.click('.m-pj-seg [data-seg="files"]');
-      await ui.page.click(".m-pj-phbtn");
-      await ui.page.click("#tree-root :text('README.md')");
+      await ui.page.click('.m-fl-row[data-path="README.md"]');
       await ui.page.waitForSelector("#editor-pane", { state: "visible" });
+      // Back comes back to Files (PJ2), then leaves the project.
+      await ui.page.click(".m-nav .m-back");
+      await ui.page.waitForSelector(".m-fl .m-fl-row");
       await ui.page.click(".m-nav .m-back");
       expect(await ui.page.textContent(".m-ltitle")).toBe("Projects");
       await ui.page.waitForSelector(".m-tacc", { state: "visible" });
