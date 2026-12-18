@@ -1,0 +1,580 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>term.hut — iPhone · States</title>
+<!--
+  The empty, loading and error states across the app, each a designed screen
+  with one next step: first run (no servers), connecting (SSH → hut-server →
+  attach), a session dropped mid-use, a server unreachable from Now, offline
+  (light), and an agent session that has ended. Built on kit.css; the
+  session chrome (.tty, .s-nav, .s-title, .s-edge, .s-bar) is copied from
+  session.html so the two pages draw the same screen.
+-->
+<link rel="stylesheet" href="kit.css">
+<style>
+  /* ---- from session.html: the full-bleed terminal and its chrome ---- */
+  .tty { position: absolute; inset: 0; z-index: 1; display: flex; flex-direction: column; justify-content: flex-end;
+    padding: 0 10px 0 12px; box-sizing: border-box; white-space: pre; line-height: 19px; }
+  .tty .tl { height: 19px; overflow: hidden; }
+  .tty .bold { font-weight: 700; }
+  .tty .dim2 { color: var(--ctp-overlay1); }
+  .tty .you { color: var(--ctp-subtext0); }
+  .tty .spin { color: var(--ctp-peach); }
+  .s-nav { position: absolute; z-index: 30; top: 59px; left: 16px; right: 16px; height: 52px; display: flex; align-items: center; gap: 10px; }
+  .s-title { flex: 1; min-width: 0; height: 44px; border-radius: 22px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 0 16px; }
+  .s-title b { font: 650 15.5px/1.1 var(--font-ui); letter-spacing: -.015em; white-space: nowrap; }
+  .s-title b .lo { color: var(--k-label-2); font-weight: 500; }
+  .s-title .state { font-size: 11.5px; gap: 5px; }
+  .s-title .state .glyph { width: 9px; height: 9px; }
+  .s-edge { position: absolute; z-index: 25; left: 0; right: 0; top: 0; height: 150px; pointer-events: none;
+    background: linear-gradient(180deg, var(--bg) 0, var(--bg) 62%, color-mix(in srgb, var(--bg) 70%, transparent) 80%, transparent);
+    -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+    -webkit-mask: linear-gradient(180deg, #000 66%, transparent); mask: linear-gradient(180deg, #000 66%, transparent); }
+  .s-edge.bottom { top: auto; bottom: 0; height: 104px; transform: scaleY(-1); }
+  .phone .screen.term-bg { background: var(--bg); }
+  .s-bar { position: absolute; z-index: 30; left: 21px; right: 21px; bottom: 25px; height: 50px; display: flex; gap: 10px; }
+  .s-pages { flex: 1; border-radius: 25px; display: flex; align-items: center; padding: 0 16px 0 18px; gap: 10px; color: var(--k-label); }
+  .s-pages .dots { display: flex; gap: 6px; align-items: center; }
+  .s-pages .dots i { width: 7px; height: 7px; border-radius: 4px; background: var(--k-label-3); }
+  .s-pages .dots i.on { width: 20px; background: var(--k-label); }
+  .s-pages .now { font: 650 14px/1.1 var(--font-ui); }
+  .s-pages .now small { display: block; font: 500 11.5px/1.2 var(--font-ui); color: var(--k-label-2); }
+  .s-bar .btn-icon { width: 50px; height: 50px; font-size: 22px; }
+  .btn-icon[aria-disabled="true"] { color: var(--k-label-3); }
+
+  /* ---- from now.html: the server strip ---- */
+  .servers { display: flex; gap: 8px; padding: 0 20px 18px; flex-wrap: wrap; }
+  .servers .chip { height: 30px; padding: 0 11px 0 9px; border-radius: 15px; font-size: 13px; color: var(--k-label); background: var(--k-cell); }
+  .servers .chip .glyph { width: 10px; height: 10px; }
+  .servers .chip.error { color: var(--k-error); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--k-error) 45%, transparent); }
+  .servers .chip .ok { width: 8px; height: 8px; border-radius: 50%; background: var(--k-done); }
+  .servers .chip .off { width: 8px; height: 8px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--k-label-3); }
+  .servers.stale .chip { color: var(--k-label-2); }
+
+  /* ---- from projects.html: the inline error row, and last-known rows ---- */
+  .row.err { align-items: flex-start; padding-top: 14px; padding-bottom: 16px; background: color-mix(in srgb, var(--k-error) 9%, var(--k-cell)); }
+  .row.err .lead { align-self: flex-start; height: 22px; }
+  .row.err .title { white-space: normal; }
+  .row.err .why { font: 400 13px/1.4 var(--font-mono); color: var(--ctp-subtext1); letter-spacing: 0; }
+  .row.err .acts { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
+  .row.err .acts small { font: 500 13px/1.3 var(--font-ui); color: var(--k-label-2); }
+  .row.err .btn { min-height: 44px; }
+  .row.stale .title, .row.stale .line, .row.stale .lead { opacity: .55; }
+  .row.stale .glyph::before { animation: none; } /* last known: nothing is turning */
+  .row .asof { font: 500 12.5px/1.2 var(--font-ui); color: var(--k-label-2); }
+
+  /* A pending stage: an empty ring (not yet started). */
+  .glyph.pending::before { content: ""; position: absolute; inset: 0; border-radius: 50%; box-sizing: border-box; border: 2px solid var(--k-label-3); }
+
+  /* ---- (A) first run ---- */
+  .first { position: absolute; left: 0; right: 0; top: 59px; bottom: 120px; display: flex; flex-direction: column; padding: 34px 24px 0; }
+  .first h1 { margin: 0 0 10px; font: 750 30px/1.15 var(--font-ui); letter-spacing: -.025em; }
+  .first .say { margin: 0 0 22px; font-size: 16.5px; line-height: 1.45; color: var(--ctp-subtext1); }
+  .first .say b { color: var(--k-label); font-weight: 600; }
+  .tree { border-radius: 26px; background: var(--k-cell); padding: 10px 0; }
+  .tree .n { position: relative; display: flex; align-items: center; gap: 12px; min-height: 46px; padding: 0 16px; }
+  .tree .n .tile { width: 30px; height: 30px; font-size: 16px; }
+  .tree .n b { font: 650 16px/1.2 var(--font-ui); }
+  .tree .n small { display: block; font: 500 12.5px/1.25 var(--font-ui); color: var(--k-label-2); }
+  .tree .n .tag { margin-left: auto; font: 500 12px/1 var(--font-ui); color: var(--k-label-3); text-transform: uppercase; letter-spacing: .06em; }
+  .tree .n.l1 { padding-left: 46px; }
+  .tree .n.l2 { padding-left: 76px; min-height: 40px; }
+  .tree .n.l1::before, .tree .n.l2::before { content: ""; position: absolute; top: -8px; height: calc(50% + 8px); width: 12px;
+    border-left: 1.5px solid var(--k-sep); border-bottom: 1.5px solid var(--k-sep); border-bottom-left-radius: 8px; }
+  .tree .n.l1::before { left: 31px; }
+  .tree .n.l2::before { left: 61px; }
+  .tree .proj .tile { color: var(--k-tint); background: color-mix(in srgb, var(--k-tint) 16%, transparent); }
+  .tree .l2 .tile { width: 26px; height: 26px; border-radius: 8px; font-size: 14px; }
+  .first-cta { position: absolute; z-index: 30; left: 24px; right: 24px; bottom: 114px; display: flex; flex-direction: column; align-items: center; gap: 10px; }
+  .first-cta .btn.primary { width: 100%; }
+  .first-cta a.plain { font: 600 15px/1 var(--font-ui); color: var(--k-tint); text-decoration: none; min-height: 44px; display: grid; place-items: center; }
+
+  /* ---- (B) connecting: staged progress ---- */
+  .stages { position: absolute; z-index: 20; left: 20px; right: 20px; top: 214px; border-radius: 28px; background: var(--k-cell); padding: 20px 20px 8px; }
+  .stages h2 { margin: 0 0 4px; font: 700 20px/1.25 var(--font-ui); letter-spacing: -.02em; }
+  .stages .sub { margin: 0 0 14px; font-size: 14.5px; color: var(--k-label-2); }
+  .stage-row { position: relative; display: flex; gap: 14px; padding: 10px 0 14px; }
+  .stage-row .lead { flex: none; width: 22px; display: grid; justify-items: center; padding-top: 1px; }
+  .stage-row + .stage-row::after { content: ""; position: absolute; left: 10.5px; top: -12px; height: 18px; width: 1.5px; background: var(--k-sep); }
+  .stage-row b { display: block; font: 650 16px/1.3 var(--font-ui); }
+  .stage-row small { display: block; margin-top: 2px; font: 500 13px/1.35 var(--font-ui); color: var(--k-label-2); }
+  .stage-row small .mono { font-size: 12.5px; }
+  .stage-row.pending b { color: var(--k-label-2); font-weight: 600; }
+  .stage-row .t { margin-left: auto; flex: none; white-space: nowrap; font: 500 13px/1.3 var(--font-mono); color: var(--k-label-2); padding-top: 2px; }
+  .skel { position: absolute; z-index: 1; left: 12px; right: 12px; bottom: 100px; display: flex; flex-direction: column; gap: 9px; opacity: .5; }
+  .skel i { height: 10px; border-radius: 5px; background: var(--k-fill); }
+  .cancel-bar { position: absolute; z-index: 30; left: 21px; right: 21px; bottom: 25px; display: flex; justify-content: center; }
+  .cancel-bar .btn { min-width: 180px; }
+
+  /* ---- (C) dropped mid-use ---- */
+  .tty.dimmed { opacity: .6; filter: saturate(.4); }
+  .banner { position: absolute; z-index: 31; left: 12px; right: 12px; top: 119px; border-radius: 26px; padding: 12px 8px 12px 16px;
+    display: flex; align-items: center; gap: 12px; color: var(--k-label); }
+  .banner .glyph { flex: none; }
+  .banner .body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .banner .body b { font: 650 15.5px/1.25 var(--font-ui); }
+  .banner .body span { font: 500 13px/1.35 var(--font-ui); color: var(--k-label-2); }
+  .banner .btn { flex: none; min-height: 44px; }
+
+  /* ---- (E) offline ---- */
+  .offline { margin: 0 16px 24px; padding: 16px; border-radius: 26px; background: var(--k-cell); display: flex; gap: 14px; }
+  .offline .ic { position: relative; flex: none; width: 44px; height: 44px; border-radius: 14px; display: grid; place-items: center; font-size: 24px; color: var(--k-label-2); background: var(--k-fill); }
+  .offline .ic::after { content: ""; position: absolute; left: 50%; top: 50%; width: 30px; height: 2.5px; margin: -1.25px 0 0 -15px; border-radius: 2px;
+    background: currentColor; transform: rotate(-45deg); box-shadow: 0 0 0 2px var(--k-cell); }
+  .offline h2 { margin: 0 0 4px; font: 700 18px/1.25 var(--font-ui); letter-spacing: -.015em; }
+  .offline p { margin: 0 0 12px; font-size: 14.5px; line-height: 1.42; color: var(--k-label-2); }
+  .offline .btn { min-height: 44px; }
+  .status .sys .dimbar { opacity: .3; }
+  .status .sys .nosvc { font: 600 13px/1 var(--font-ui); background: none; width: auto; height: auto; -webkit-mask: none; mask: none; }
+
+  /* ---- (F) an ended session ---- */
+  .end-rule { color: var(--ctp-overlay1); }
+  .endbar { position: absolute; z-index: 30; left: 12px; right: 12px; bottom: 25px; border-radius: 30px; padding: 14px 10px 10px; display: flex; flex-direction: column; gap: 12px; }
+  .endbar .why { display: flex; align-items: center; gap: 10px; padding: 0 8px; font: 500 14px/1.35 var(--font-ui); color: var(--k-label-2); }
+  .endbar .why .i { font-size: 17px; flex: none; }
+  .endbar .acts { display: flex; gap: 10px; }
+  .endbar .btn.primary { flex: 1; }
+  .endbar .round { flex: none; width: 50px; height: 50px; border-radius: 50%; display: grid; place-items: center; font-size: 21px; background: var(--k-fill); color: var(--k-label); }
+</style>
+</head>
+<body class="kit">
+<main class="page">
+  <header class="page-head">
+    <span class="eyebrow"><a href="./">term.hut for iPhone</a> · States</span>
+    <h1>States: empty, loading and error</h1>
+    <p class="lede">The moments between the happy paths, each drawn as a screen of its own. Every one says what is happening in plain words, keeps whatever it can still show you, and offers one next step, big and in the thumb zone. Six screens: the first run, connecting, a session that drops while you're in it, a server that can't be reached, no network at all (in light), and an agent that has finished.</p>
+    <p class="lede">The empty Now (nothing needs you) is on <a href="now.html">Now</a> (C), and a server down in the place view is on <a href="projects.html">Projects</a> (B). The stages here are <code>connectStages.js</code>'s, folded into the three a person can tell apart.</p>
+  </header>
+
+  <div class="stage">
+    <!-- (A) first run -->
+    <figure class="shot">
+      <p class="shot-title"><b>A</b> · First run: no servers yet</p>
+      <div class="phone">
+        <div class="screen">
+          <div class="first">
+            <h1>Your projects, on your own servers</h1>
+            <p class="say">Add a server you can SSH to. <b>Each project there is a folder anchored to its branch, with its own agents and terminals, and they keep running when you put the phone down.</b></p>
+            <div class="tree" aria-label="For example: the server studio has the project term.hut on branch main, with a claude session and a zsh terminal">
+              <div class="n"><span class="tile"><i class="i i-server"></i></span><span><b>studio</b><small>a server · your Mac, a VM, a Pi</small></span></div>
+              <div class="n l1 proj"><span class="tile"><i class="i i-projects"></i></span><span><b>term.hut</b><small><span class="branch">⎇ main</span> · a project</small></span></div>
+              <div class="n l2"><span class="tile"><i class="i i-sparkle"></i></span><span><b>claude</b><small>an agent</small></span></div>
+              <div class="n l2"><span class="tile"><i class="i i-terminal"></i></span><span><b>zsh</b><small>a terminal</small></span></div>
+            </div>
+          </div>
+          <div class="first-cta">
+            <a class="btn primary"><i class="i i-plus"></i>Add server</a>
+            <a class="plain">How term.hut connects</a>
+          </div>
+          <div class="tabbar">
+            <nav class="tabs glass">
+              <a class="tab on"><i class="i i-now"></i><span>Now</span></a>
+              <a class="tab"><i class="i i-projects"></i><span>Projects</span></a>
+              <a class="tab"><i class="i i-settings"></i><span>Settings</span></a>
+            </nav>
+            <a class="tab-search glass" aria-label="Search"><i class="i i-search"></i></a>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:180px;left:376px"></span>
+        <span class="mark" data-n="2" style="top:330px;left:376px"></span>
+        <span class="mark" data-n="3" style="top:662px;left:376px"></span>
+        <span class="mark" data-n="4" style="top:790px;left:12px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>The model in one sentence.</b> No carousel and no account: the screen says what a project is (a folder anchored to its branch, with its agents and terminals) and that they outlive the app, the two things a first-time user can't guess. <span class="cite">HIG · Onboarding · PRODUCT.md · anchors</span></li>
+          <li><b>Show, don't define.</b> A worked example of the hierarchy you'll see once you've added one: server › project › sessions. It's a picture, so VoiceOver reads it as one sentence. <span class="cite">M3 · Empty states · illustrate</span></li>
+          <li><b>One next step:</b> Add server, 50pt, in the thumb zone. It opens the Add server sheet (host, then this phone's key). The quiet link under it is help, not a second path. <span class="cite">M3 · one primary action · thumb zone</span></li>
+          <li><b>The real app, not a gate.</b> The tab bar is already there, so Settings and Search are a tap away and nothing has to be dismissed first. Now becomes the list the moment a server answers. <span class="cite">HIG · Onboarding · get to the app fast</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (B) connecting -->
+    <figure class="shot">
+      <p class="shot-title"><b>B</b> · Connecting: SSH, hut-server, attach</p>
+      <div class="phone">
+        <div class="screen term-bg">
+          <div class="skel" aria-hidden="true"><i style="width:72%"></i><i style="width:48%"></i><i style="width:86%"></i><i style="width:60%"></i><i style="width:34%"></i></div>
+          <div class="s-nav">
+            <span class="btn-icon glass" aria-label="Back to Now"><i class="i i-chevron-left"></i></span>
+            <span class="s-title glass" role="heading" aria-label="claude in hut-server, connecting">
+              <b>claude <span class="lo">· hut-server</span></b>
+              <span class="state working"><i class="glyph"></i>Connecting</span>
+            </span>
+            <span class="btn-icon glass" aria-label="Session menu"><i class="i i-ellipsis"></i></span>
+          </div>
+          <div class="stages" role="status" aria-live="polite">
+            <h2>Opening claude on box</h2>
+            <p class="sub">Step 2 of 3 · usually a couple of seconds</p>
+            <div class="stage-row">
+              <span class="lead"><i class="glyph lg done"></i></span>
+              <span><b>Connected over SSH</b><small><span class="mono">box.tail3c1e.ts.net</span> · this phone's key</small></span>
+              <span class="t">0.6 s</span>
+            </div>
+            <div class="stage-row">
+              <span class="lead"><i class="glyph lg working"></i></span>
+              <span><b>Starting hut-server</b><small>Already installed (0.14.2) · handshaking</small></span>
+            </div>
+            <div class="stage-row pending">
+              <span class="lead"><i class="glyph lg pending"></i></span>
+              <span><b>Attach to the session</b><small>Restore the scrollback, then go live</small></span>
+            </div>
+          </div>
+          <div class="cancel-bar"><a class="btn glass">Cancel</a></div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:70px;left:300px"></span>
+        <span class="mark" data-n="2" style="top:250px;left:376px"></span>
+        <span class="mark" data-n="3" style="top:400px;left:16px"></span>
+        <span class="mark" data-n="4" style="top:640px;left:16px"></span>
+        <span class="mark" data-n="5" style="top:793px;left:110px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>You're already where you asked to go.</b> The session screen opens at once, with its title, so the wait happens in place and back still works. The title's state reads Connecting (the working ring and the word). <span class="cite">HIG · Loading · show content's place</span></li>
+          <li><b>Three stages a person can tell apart.</b> <code>connectStages.js</code>'s eight (connecting, authenticating, probing, download/upload/install, proxy, handshake) fold into SSH, hut-server and attach, with the live sub-step in small type under the current one. A skipped install says "Already installed", never a stage that isn't coming. <span class="cite">M3 · Progress indicators · determinate</span></li>
+          <li><b>Shape + word + time</b> for each stage: a check and its duration, the ring, an empty ring for what's next. VoiceOver announces each stage as it changes (a polite live region), not the spinner. <span class="cite">HIG · Accessibility · VoiceOver</span></li>
+          <li><b>A quiet skeleton</b> where the terminal will be, still under Reduce Motion. If a stage fails, its ring becomes a triangle with the cause in words and Retry takes Cancel's place: same card, same spot. <span class="cite">HIG · Loading · M3 · Error states</span></li>
+          <li><b>One step out:</b> Cancel, in the thumb zone. Nothing else is asked of you while it connects. <span class="cite">M3 · thumb zone</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (C) dropped mid-use -->
+    <figure class="shot">
+      <p class="shot-title"><b>C</b> · The session drops while you're in it</p>
+      <div class="phone">
+        <div class="screen term-bg">
+          <div class="tty term dimmed" data-tty="claude-work" style="padding-bottom: 92px" aria-label="Scrollback, kept while reconnecting"></div>
+          <div class="s-edge"></div>
+          <div class="s-edge bottom"></div>
+          <div class="s-nav">
+            <span class="btn-icon glass" aria-label="Back to Now"><i class="i i-chevron-left"></i></span>
+            <span class="s-title glass" role="heading" aria-label="claude in term.hut, disconnected, reconnecting">
+              <b>claude <span class="lo">· term.hut</span></b>
+              <span class="state error"><i class="glyph"></i>Disconnected</span>
+            </span>
+            <span class="btn-icon glass" aria-label="Session menu"><i class="i i-ellipsis"></i></span>
+          </div>
+          <div class="banner glass" role="status">
+            <i class="glyph lg working"></i>
+            <span class="body"><b>Reconnecting to studio…</b><span>Lost 12 s ago. Your scrollback is kept, and claude keeps working on studio.</span></span>
+            <a class="btn small tinted">Retry now</a>
+          </div>
+          <div class="s-bar">
+            <div class="s-pages glass" aria-label="Session 1 of 3: claude">
+              <span class="dots"><i class="on"></i><i></i><i></i></span>
+              <span class="now">claude<small>ios-now · studio</small></span>
+            </div>
+            <span class="btn-icon glass" aria-disabled="true" aria-label="Show keyboard, unavailable until reconnected"><i class="i i-keyboard"></i></span>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:52</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:100px;left:250px"></span>
+        <span class="mark" data-n="2" style="top:150px;left:376px"></span>
+        <span class="mark" data-n="3" style="top:420px;left:16px"></span>
+        <span class="mark" data-n="4" style="top:770px;left:376px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>The title changes first.</b> Waiting or Working gives way to a triangle and "Disconnected", the brief's error state, so the state is right even if you miss the banner. <span class="cite">HIG · Color · never color alone</span></li>
+          <li><b>A banner, not an alert.</b> It floats under the title (glass, over content), says it's already reconnecting and what's safe: the scrollback here, and the agent on the server. Retry now skips the back-off wait; it's the one step, and you rarely need it. <span class="cite">M3 · Banners · HIG · Alerts sparingly</span></li>
+          <li><b>The terminal dims, it doesn't vanish.</b> At 60% it still reads at 5.4:1, so you can scroll, select and copy what's there. It comes back to full strength, and redraws, the moment the attach lands. <span class="cite">HIG · Feedback · WCAG 1.4.3</span></li>
+          <li><b>Typing waits.</b> The keyboard button is dimmed (and says why to VoiceOver), so nothing you type is lost into a dead socket. Foreground = wake: coming back to the app runs the same reconnect. <span class="cite">docs/mobile.md · foreground = wake</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (D) a server unreachable from Now -->
+    <figure class="shot">
+      <p class="shot-title"><b>D</b> · Now, with pi unreachable</p>
+      <div class="phone">
+        <div class="screen">
+          <div class="scroll"><div class="inner">
+            <div class="nav-row" style="padding:0 16px"><span class="spacer"></span><span class="btn-icon glass" aria-label="Filter by server"><i class="i i-filter"></i></span></div>
+            <h1 class="large-title">Now</h1>
+            <div class="servers" aria-label="Servers">
+              <span class="chip"><i class="ok"></i>studio</span>
+              <span class="chip"><i class="ok"></i>box</span>
+              <span class="chip error"><i class="glyph error"></i>pi · Disconnected</span>
+            </div>
+
+            <section class="section">
+              <div class="section-head"><h2>Waiting on you</h2><span class="count">1</span></div>
+              <div class="list">
+                <a class="row tall">
+                  <span class="lead"><i class="glyph lg waiting"></i></span>
+                  <span class="body">
+                    <span class="title">term.hut</span>
+                    <span class="line quote">Allow edit to src/lib.rs?</span>
+                    <span class="meta">claude <span class="sep">·</span> <span class="branch">main</span> <span class="sep">·</span> studio</span>
+                  </span>
+                  <span class="trail"><time>2m</time></span>
+                </a>
+              </div>
+            </section>
+
+            <section class="section">
+              <div class="section-head"><h2>On pi</h2><span class="count">last seen 9:12</span></div>
+              <div class="list">
+                <div class="row err" role="alert">
+                  <span class="lead"><i class="glyph lg error"></i></span>
+                  <span class="body">
+                    <span class="title">Can't reach pi</span>
+                    <span class="why">pi.tail3c1e.ts.net:22 timed out after 10 s</span>
+                    <span class="acts"><a class="btn small tinted"><i class="i i-refresh"></i>Reconnect</a><small>Is Tailscale on?</small></span>
+                  </span>
+                </div>
+                <a class="row tall stale" aria-label="sensors, on pi, last known waiting on you at 9:12. Not connected">
+                  <span class="lead"><i class="glyph lg waiting"></i></span>
+                  <span class="body">
+                    <span class="title">sensors</span>
+                    <span class="line quote">Retry MQTT with backoff? (y/n)</span>
+                    <span class="meta">claude <span class="sep">·</span> <span class="branch">mqtt-retry</span> <span class="sep">·</span> <span class="asof">last known, 9:12</span></span>
+                  </span>
+                </a>
+              </div>
+            </section>
+
+            <section class="section">
+              <div class="section-head"><h2>Working</h2><span class="count">1</span></div>
+              <div class="list">
+                <a class="row tall">
+                  <span class="lead"><i class="glyph lg working"></i></span>
+                  <span class="body">
+                    <span class="title">vtparse</span>
+                    <span class="line">Rewriting Parser::advance as a table-driven state machine</span>
+                    <span class="meta">codex <span class="sep">·</span> <span class="branch">perf/table</span> <span class="sep">·</span> box</span>
+                  </span>
+                  <span class="trail"><time>12m</time></span>
+                </a>
+              </div>
+            </section>
+          </div></div>
+
+          <div class="scroll-edge bottom"></div>
+          <div class="tabbar">
+            <nav class="tabs glass">
+              <a class="tab on"><i class="i i-now"></i><span>Now</span><b class="badge">1</b></a>
+              <a class="tab"><i class="i i-projects"></i><span>Projects</span></a>
+              <a class="tab"><i class="i i-settings"></i><span>Settings</span></a>
+            </nav>
+            <a class="tab-search glass" aria-label="Search"><i class="i i-search"></i></a>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:185px;left:290px"></span>
+        <span class="mark" data-n="2" style="top:378px;left:376px"></span>
+        <span class="mark" data-n="3" style="top:470px;left:12px"></span>
+        <span class="mark" data-n="4" style="top:552px;left:12px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>The chip says it, in words.</b> pi's chip carries the triangle and "Disconnected" and a red rim, so it reads in grayscale; tapping it scrolls to pi's section. <span class="cite">HIG · Color · WCAG 1.4.1</span></li>
+          <li><b>What can't be known gets its own section,</b> below what still needs you. A dead server never pushes a live waiting agent down the list; it gets a heading that says when it was last seen. <span class="cite">M3 · hierarchy · HIG · Lists</span></li>
+          <li><b>The cause and one next step,</b> inline: the host and timeout in the code face, Reconnect (44pt, the same probe as today's Connect), and the likeliest fix as a hint, not a second button. <span class="cite">M3 · Error states · HIG · Writing</span></li>
+          <li><b>Last known, not live.</b> pi's sessions stay, dimmed, with "last known, 9:12" in words: the agent may well have moved on, so the row doesn't claim it's waiting now and isn't counted in the badge. <span class="cite">HIG · Feedback · honesty</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (E) offline, light -->
+    <figure class="shot">
+      <p class="shot-title"><b>E</b> · Offline (light)</p>
+      <div class="phone light">
+        <div class="screen">
+          <div class="scroll"><div class="inner">
+            <div class="nav-row" style="padding:0 16px"><span class="spacer"></span><span class="btn-icon glass" aria-label="Filter by server"><i class="i i-filter"></i></span></div>
+            <h1 class="large-title">Now</h1>
+            <div class="offline" role="status">
+              <span class="ic"><i class="i i-globe"></i></span>
+              <div>
+                <h2>You're offline</h2>
+                <p>term.hut reaches your servers over the network. This is the list as of 9:38; it refreshes by itself when you're back.</p>
+                <a class="btn small tinted"><i class="i i-refresh"></i>Try again</a>
+              </div>
+            </div>
+            <div class="servers stale" aria-label="Servers, all unknown while offline">
+              <span class="chip"><i class="off"></i>studio</span>
+              <span class="chip"><i class="off"></i>box</span>
+              <span class="chip"><i class="off"></i>pi</span>
+            </div>
+            <section class="section">
+              <div class="section-head"><h2>As of 9:38</h2><span class="count">3</span></div>
+              <div class="list">
+                <a class="row tall stale" aria-label="term.hut, last known waiting on you: Allow edit to src/lib.rs? at 9:38. Opens the kept scrollback">
+                  <span class="lead"><i class="glyph lg waiting"></i></span>
+                  <span class="body">
+                    <span class="title">term.hut</span>
+                    <span class="line quote">Allow edit to src/lib.rs?</span>
+                    <span class="meta">claude <span class="sep">·</span> <span class="branch">main</span> <span class="sep">·</span> studio</span>
+                  </span>
+                  <span class="trail"><time>9:38</time></span>
+                </a>
+                <a class="row tall stale">
+                  <span class="lead"><i class="glyph lg working"></i></span>
+                  <span class="body">
+                    <span class="title">vtparse</span>
+                    <span class="line">Rewriting Parser::advance as a table-driven state machine</span>
+                    <span class="meta">codex <span class="sep">·</span> <span class="branch">perf/table</span> <span class="sep">·</span> box</span>
+                  </span>
+                  <span class="trail"><time>9:38</time></span>
+                </a>
+                <a class="row tall stale">
+                  <span class="lead"><i class="glyph lg done"></i></span>
+                  <span class="body">
+                    <span class="title">hut-server</span>
+                    <span class="line">Opened PR #212: wake holders on SSH reconnect</span>
+                    <span class="meta">claude <span class="sep">·</span> <span class="branch">wake-reconnect</span> <span class="sep">·</span> box</span>
+                  </span>
+                  <span class="trail"><time>9:16</time></span>
+                </a>
+              </div>
+            </section>
+          </div></div>
+          <div class="scroll-edge bottom"></div>
+          <div class="tabbar">
+            <nav class="tabs glass">
+              <a class="tab on"><i class="i i-now"></i><span>Now</span></a>
+              <a class="tab"><i class="i i-projects"></i><span>Projects</span></a>
+              <a class="tab"><i class="i i-settings"></i><span>Settings</span></a>
+            </nav>
+            <a class="tab-search glass" aria-label="Search"><i class="i i-search"></i></a>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><span class="nosvc">No Service</span><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:200px;left:376px"></span>
+        <span class="mark" data-n="2" style="top:330px;left:290px"></span>
+        <span class="mark" data-n="3" style="top:380px;left:376px"></span>
+        <span class="mark" data-n="4" style="top:778px;left:30px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>One message for one cause.</b> No network means every server is out at once, so there's a single card at the top, not three server errors. It's not your servers' fault, and it doesn't say so. <span class="cite">HIG · Writing · M3 · Error states</span></li>
+          <li><b>Try again,</b> the one step; it also retries by itself on the network's return (NWPathMonitor), so you can just wait. Servers turn to empty rings: unknown, not down. <span class="cite">HIG · Networking · M3 · one action</span></li>
+          <li><b>The last list, dated.</b> The section is renamed "As of 9:38" and every row is dimmed with its time, so stale can't pass for live. A row still opens: the scrollback the phone kept, read-only, as in F. <span class="cite">HIG · Feedback · offline content</span></li>
+          <li><b>No accessory and no badge</b> while offline: there's nothing live to go back to, and no count is current. <span class="cite">HIG · Tab bars · accessory</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (F) an agent session that has ended -->
+    <figure class="shot">
+      <p class="shot-title"><b>F</b> · An agent session that has ended</p>
+      <div class="phone">
+        <div class="screen term-bg">
+          <div class="tty term" data-tty="claude-ended" style="padding-bottom: 168px" aria-label="Scrollback, read-only"></div>
+          <div class="s-edge"></div>
+          <div class="s-edge bottom" style="height: 190px"></div>
+          <div class="s-nav">
+            <span class="btn-icon glass" aria-label="Back to Now"><i class="i i-chevron-left"></i></span>
+            <span class="s-title glass" role="heading" aria-label="claude in hut-server, ended at 9:27">
+              <b>claude <span class="lo">· hut-server</span></b>
+              <span class="state done"><i class="glyph"></i>Ended · 9:27</span>
+            </span>
+            <span class="btn-icon glass" aria-label="Session menu: copy all, share, close"><i class="i i-ellipsis"></i></span>
+          </div>
+          <div class="endbar glass">
+            <div class="why"><i class="i i-lock"></i>claude exited. This scrollback is read-only.</div>
+            <div class="acts">
+              <a class="btn primary"><i class="i i-sparkle"></i>New claude session</a>
+              <a class="round" aria-label="Review what it changed: 4 files"><i class="i i-diff"></i></a>
+            </div>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:100px;left:250px"></span>
+        <span class="mark" data-n="2" style="top:560px;left:376px"></span>
+        <span class="mark" data-n="3" style="top:712px;left:16px"></span>
+        <span class="mark" data-n="4" style="top:760px;left:376px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>Ended is a state, with a time.</b> The check and "Ended · 9:27" replace Working; the row on Now moves to Done recently. <span class="cite">brief · state vocabulary</span></li>
+          <li><b>The transcript stays,</b> full strength and scrollable, with a rule where it ended. You can select and copy, but there's no keyboard and no key row: nothing is listening. <span class="cite">HIG · Feedback · M3 · read-only</span></li>
+          <li><b>One next step:</b> New claude session, in the same project and branch, 50pt in the thumb zone. The lock and the sentence above it say why there's no keyboard. <span class="cite">M3 · one primary action · 48dp</span></li>
+          <li><b>Review sits beside it, smaller:</b> what this agent changed, one tap (<a href="review.html">Review</a>). Close is in ⋯; there's still no stop or delete-agent button. <span class="cite">docs/mobile.md · job 3 · non-goals</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+  </div>
+</main>
+
+<!-- The transcripts, at 46 columns. -->
+<template id="claude-work">
+<div class="tl"><span class="you">&gt; the attach resize race: when the phone and</span></div>
+<div class="tl"><span class="you">  the mac attach at once, the holder ends up</span></div>
+<div class="tl"><span class="you">  at the wrong size. fix it in hut-server</span></div>
+<div class="tl"> </div>
+<div class="tl">⏺ I'll look at how attach applies the size</div>
+<div class="tl">  claim.</div>
+<div class="tl"> </div>
+<div class="tl"><span class="ok">⏺</span> <span class="bold">Read</span>(crates/hut-server/src/attach.rs)</div>
+<div class="tl"><span class="d">  ⎿  Read 214 lines</span></div>
+<div class="tl"> </div>
+<div class="tl"><span class="ok">⏺</span> <span class="bold">Search</span>(pattern: "fn resize", path: "crates")</div>
+<div class="tl"><span class="d">  ⎿  Found 3 files</span></div>
+<div class="tl"> </div>
+<div class="tl">⏺ The holder resizes before it records the</div>
+<div class="tl">  claim, so a second client's claim can land</div>
+<div class="tl">  between the two and win. I'll record the</div>
+<div class="tl">  claim first and resize only if it's still</div>
+<div class="tl">  the latest.</div>
+<div class="tl"> </div>
+<div class="tl"><span class="ok">⏺</span> <span class="bold">Update</span>(crates/hut-server/src/attach.rs)</div>
+<div class="tl"><span class="d">  ⎿  Updated attach.rs with 4 additions and 1</span></div>
+<div class="tl"><span class="d">     removal</span></div>
+<div class="tl"> </div>
+<div class="tl"><span class="ok">⏺</span> <span class="bold">Bash</span>(cargo test -p hut-server attach)</div>
+<div class="tl"><span class="d">  ⎿  Running…</span></div>
+<div class="tl"> </div>
+<div class="tl"><span class="spin">✻</span> Testing… <span class="d">(34s · ↓ 1.2k tokens · esc to</span></div>
+<div class="tl"><span class="d">  interrupt)</span></div>
+<div class="tl"> </div>
+<div class="tl"><span class="d">──────────────────────────────────────────────────────────────</span></div>
+<div class="tl">&gt; </div>
+<div class="tl"><span class="d">──────────────────────────────────────────────────────────────</span></div>
+</template>
+
+<template id="claude-ended">
+<div class="tl"><span class="ok">⏺</span> <span class="bold">Bash</span>(cargo test -p hut-server)</div>
+<div class="tl"><span class="d">  ⎿  test result: ok. 41 passed; 0 failed</span></div>
+<div class="tl"> </div>
+<div class="tl"><span class="ok">⏺</span> <span class="bold">Bash</span>(gh pr create --fill)</div>
+<div class="tl"><span class="d">  ⎿  Created pull request #212</span></div>
+<div class="tl"> </div>
+<div class="tl">⏺ Done. The holder now records each size</div>
+<div class="tl">  claim before resizing and drops stale ones,</div>
+<div class="tl">  so the last device to type wins, as the</div>
+<div class="tl">  size policy says. Three new tests cover the</div>
+<div class="tl">  race. PR #212 is open for review.</div>
+<div class="tl"> </div>
+<div class="tl"><span class="d">──────────────────────────────────────────────────────────────</span></div>
+<div class="tl">&gt; /exit</div>
+<div class="tl"><span class="d">──────────────────────────────────────────────────────────────</span></div>
+<div class="tl"> </div>
+<div class="tl"><span class="d">Total cost:            $1.84</span></div>
+<div class="tl"><span class="d">Total duration (API):  6m 12s</span></div>
+<div class="tl"><span class="d">Total code changes:    +61 −9 lines</span></div>
+<div class="tl"> </div>
+<div class="tl end-rule">──────────── ended 9:27 · exit 0 ────────────</div>
+</template>
+
+<script>
+  // Fill each terminal from its transcript.
+  for (const t of document.querySelectorAll("[data-tty]")) {
+    t.innerHTML = document.getElementById(t.dataset.tty).innerHTML;
+  }
+</script>
+</body>
+</html>
