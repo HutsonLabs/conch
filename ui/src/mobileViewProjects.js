@@ -1,10 +1,11 @@
-// The projects view (design/plans/iphone-redesign.md §3 "Navigation"), registered
-// with the router at import (mobileRouter.js registerView; mobileUi.js
-// imports this module). N2's stub: today's servers' Projects lists, one section per server.
-// The screen's slice replaces this file's body with its own view; nothing
-// else (mobileUi.js included) changes for it.
+// The projects view (design/iphone/projects.html A, B, C), registered with
+// the router at import (mobileRouter.js registerView; mobileUi.js imports
+// this module). The screen is mobileProjects.js over mobileProjectsModel.js.
 import { registerView } from "./mobileRouter.js";
+import { renderProjects, projectsActions } from "./mobileProjects.js";
 
 registerView("projects", {
-  render: (screen, route, ctx) => ctx.legacy.projects(),
+  render: (screen, route, ctx) => renderProjects(screen, route, ctx),
+  title: () => "Projects",
+  actions: () => projectsActions(),
 });

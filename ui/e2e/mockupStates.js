@@ -74,12 +74,24 @@ async function sessionA({ ui, page, sleep }) {
   await page.evaluate(() => document.activeElement?.blur());
 }
 
+/// Projects: term.hut is the watched project, so the status service's
+/// snapshot (its ↑/↓) is in; the agents' first read is in.
+async function projectsSteps({ ui, page, sleep }) {
+  const p = ui.world.projects.find((x) => x.id === "termhut");
+  ui.backend.emit("git://status", { root: p.path, snapshot: ui.world.snapshot(p) });
+  await page.waitForSelector(".m-psec", { timeout: 8000 }).catch(() => {});
+  await sleep(600);
+}
+
 export const MOCKUP_STATES = {
   now: {
     _: { nav: { tab: "now" } },
   },
   projects: {
-    _: { nav: { tab: "projects" } },
+    _: { nav: { tab: "projects" }, steps: projectsSteps },
+    A: { worldOpts: { states: { pi: "connected" } } },
+    // C: box's session resuming after a wake; pi is back.
+    C: { worldOpts: { states: { pi: "connected", box: "reconnecting" } } },
   },
   project: {
     _: { nav: PROJECT() },

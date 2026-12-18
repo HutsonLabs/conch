@@ -342,9 +342,11 @@ describe.skipIf(!ready)("the shell, on the mockups' world", () => {
       // Off Search by its folded circle: back to the tab you were on.
       await ui.page.click(".m-tfold");
       expect(await view(ui)).toEqual({ tab: "settings", view: "settings" });
-      // Projects: every server's projects, under its name and state.
+      // Projects: every server's projects, under its name and its health
+      // (the screen itself is pinned in mobileProjects.test.js).
       await ui.page.click("#m-tab-projects");
-      expect(await texts(ui, ".m-sh[data-server]")).toEqual(["studio · connected", "box · connected", "pi · disconnected"]);
+      expect(await texts(ui, ".m-psec[data-server] h2")).toEqual(["studio", "box", "pi"]);
+      expect(await texts(ui, ".m-psec[data-server] .m-health")).toEqual(["Connected", "Connected", "Disconnected"]);
       // Its own stack: a server's page pushed on Settings is still there
       // after a trip to Now; tapping the tab you're on pops it to its root.
       await ui.page.click("#m-tab-settings");
@@ -365,7 +367,7 @@ describe.skipIf(!ready)("the shell, on the mockups' world", () => {
     const ui = await bootPhone(pw, { world: "iphone" });
     try {
       await ui.page.click("#m-tab-projects");
-      await ui.page.click('.m-cell[data-project="termhut"]');
+      await ui.page.click('.m-prow[data-project="termhut"]');
       await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
       expect(await ui.page.isVisible(".m-tabbar")).toBe(false);
       expect(await ui.page.isVisible(".m-tacc")).toBe(false);
@@ -398,7 +400,7 @@ describe.skipIf(!ready)("the shell, on the mockups' world", () => {
     const ui = await bootPhone(pw, { world: "iphone" });
     try {
       await ui.page.click("#m-tab-projects");
-      await ui.page.click('.m-cell[data-project="termhut"]');
+      await ui.page.click('.m-prow[data-project="termhut"]');
       await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
       await ui.page.click(".m-nav .m-back");
       await ui.page.waitForSelector(".m-tacc", { state: "visible" });
@@ -468,7 +470,7 @@ describe.skipIf(!ready)("the shell, on the mockups' world", () => {
     const ui = await bootPhone(pw, { world: "iphone" });
     try {
       await ui.page.click("#m-tab-projects");
-      await ui.page.click('.m-cell[data-project="termhut"]');
+      await ui.page.click('.m-prow[data-project="termhut"]');
       await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
       await ui.page.click(".m-nav .m-back");
       await ui.page.waitForSelector(".m-tacc", { state: "visible" });

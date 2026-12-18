@@ -1,1 +1,89 @@
 /* The iPhone redesign: projects. Every selector starts with html.mobile (ui/test/mobileCssScope.test.js). */
+
+/* The Projects tab (design/iphone/projects.html A, B, C; mobileProjects.js):
+   a section per server — its name, its health as shape + word, its ⋯ —
+   over an inset grouped list of its projects. Sizes are the mockup's
+   (kit.css .section, .row, .tile, .state), text scaled by --m-type so it
+   follows Larger Text (a11y.css). */
+
+/* ---- a server's section ---- */
+html.mobile .m-psec { margin: 0 0 26px; }
+html.mobile .m-psec-head { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 0 8px 4px; }
+html.mobile .m-psec-head h2 { margin: 0; flex: none; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: 700 calc(20px * var(--m-type))/1.2 var(--font-ui); letter-spacing: -0.02em; color: var(--m-label); }
+html.mobile .m-health { display: inline-flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap;
+  font: 600 calc(13.5px * var(--m-type))/1 var(--font-ui); color: var(--m-label-2); }
+html.mobile .m-health .m-glyph.ok { width: 8px; height: 8px; }
+html.mobile .m-health .m-glyph.ok::before { inset: 0; }
+html.mobile .m-health.error { color: var(--m-error); }
+html.mobile .m-health.working { color: var(--m-working); }
+html.mobile .m-projects .m-psec-more { margin-left: auto; flex: none; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%;
+  display: grid; place-items: center; background: none; color: var(--m-label-2); }
+html.mobile .m-psec-more .mi { width: 20px; height: 20px; }
+html.mobile .m-projects .m-psec-more:active, html.mobile .m-projects .m-psec-more.m-menu-open { background: var(--m-fill); }
+html.mobile .m-psec-foot { margin: 0; padding: 8px 4px 0; font: 400 calc(13px * var(--m-type))/1.35 var(--font-ui); color: var(--m-label-2); }
+
+/* ---- the list and its rows ---- */
+html.mobile .m-plist { background: var(--m-cell); border-radius: 26px; overflow: hidden; }
+html.mobile .m-projects .m-prow { position: relative; display: flex; align-items: center; gap: 12px; width: 100%; min-height: 60px;
+  padding: 10px 16px; box-sizing: border-box; border: 0; margin: 0; background: none; text-align: left;
+  color: var(--m-label); font: inherit; cursor: default; }
+html.mobile .m-projects .m-prow:active { background: var(--m-cell-press); }
+html.mobile :is(.m-prow, .m-perr) + .m-prow::before { content: ""; position: absolute; top: 0; right: 0; left: 60px;
+  height: 0.5px; background: var(--m-sep); }
+html.mobile .m-prow-lead { flex: none; width: 32px; display: grid; place-items: center; align-self: stretch; }
+html.mobile .m-ptile { width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center;
+  color: var(--m-tint); background: color-mix(in srgb, var(--m-tint) 16%, transparent); }
+html.mobile .m-ptile .mi { width: 17px; height: 17px; }
+html.mobile .m-prow-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+html.mobile .m-prow-title { font: 650 calc(17px * var(--m-type))/1.25 var(--font-ui); letter-spacing: -0.015em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html.mobile .m-prow-meta { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; overflow: hidden;
+  font: 500 calc(13.5px * var(--m-type))/1.3 var(--font-ui); color: var(--m-label-2); }
+html.mobile .m-prow-meta .m-pi .mi { width: calc(13px * var(--m-type)); height: calc(13px * var(--m-type)); }
+html.mobile .m-prow-meta :is(.m-branch, .m-ahead) { font: 500 calc(12.5px * var(--m-type))/1 var(--font-mono); letter-spacing: 0;
+  color: var(--m-label-2); }
+html.mobile .m-prow-meta .m-branch { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+html.mobile .m-prow-trail { flex: none; display: flex; align-items: center; gap: 6px; color: var(--m-label-3); }
+html.mobile .m-prow-trail .m-chev .mi { width: 13px; height: 13px; }
+html.mobile .m-counts { display: flex; align-items: center; gap: 8px; }
+html.mobile .m-counts .m-state { font-size: calc(14px * var(--m-type)); gap: 5px; }
+html.mobile .m-counts .m-state.pill { padding: 5px 9px 5px 7px; }
+
+/* ---- the inline error row: what happened, in words, and the one next step ---- */
+html.mobile .m-perr { position: relative; display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px 16px;
+  background: color-mix(in srgb, var(--m-error) 9%, var(--m-cell)); }
+html.mobile .m-perr-lead { flex: none; width: 32px; height: 22px; display: grid; place-items: center; }
+html.mobile .m-perr-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+html.mobile .m-perr-title { font: 650 calc(17px * var(--m-type))/1.25 var(--font-ui); letter-spacing: -0.015em; color: var(--m-label); }
+html.mobile .m-perr-why { font: 400 calc(13px * var(--m-type))/1.4 var(--font-mono); color: var(--ctp-subtext1); overflow-wrap: anywhere; }
+html.mobile .m-perr-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 10px; }
+html.mobile .m-perr-acts small { font: 500 calc(13px * var(--m-type))/1.3 var(--font-ui); color: var(--m-label-2); }
+html.mobile .m-projects .m-perr-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px;
+  padding: 0 16px; border: 0; border-radius: 22px; font: 650 calc(15px * var(--m-type))/1 var(--font-ui); letter-spacing: -0.01em;
+  color: color-mix(in oklab, var(--m-tint) 72%, var(--m-label)); background: color-mix(in srgb, var(--m-tint) 18%, transparent); }
+/* (the tint, a step toward the text: kit.css .btn.tinted's tint alone is
+   under 4.5:1 on its own wash over the error row) */
+html.mobile .m-perr-btn .mi { width: 20px; height: 20px; }
+html.mobile .m-perr-btn:active { filter: brightness(1.15); }
+
+/* ---- Install key's password sheet ---- */
+html.mobile .m-pkey { display: flex; align-items: center; gap: 12px; min-height: 50px; padding: 0 16px; border-radius: 14px;
+  background: var(--m-cell); font: 500 calc(16px * var(--m-type))/1.2 var(--font-ui); color: var(--m-label); }
+html.mobile .m-pkey-in { flex: 1; min-width: 0; min-height: 44px; border: 0; background: none; color: var(--m-label);
+  font: 400 calc(16px * var(--m-type))/1.2 var(--font-ui); outline: none; }
+html.mobile .m-pkey-hint { margin: 10px 4px 0; font: 400 calc(13px * var(--m-type))/1.35 var(--font-ui); color: var(--m-label-2); }
+
+/* ---- the accessibility sizes: the row's text wraps instead of truncating ---- */
+html.mobile[data-ax] .m-projects .m-prow { align-items: flex-start; padding-top: 14px; padding-bottom: 16px; }
+html.mobile[data-ax] :is(.m-prow-title, .m-psec-head h2) { white-space: normal; overflow-wrap: anywhere; }
+html.mobile[data-ax] .m-prow-meta { flex-wrap: wrap; white-space: normal; }
+html.mobile[data-ax] .m-psec-head { flex-wrap: wrap; }
+
+/* Light: the head's state words sit on the grey floor, not a white cell,
+   where --state-*-text is measured; a step toward the text keeps 4.5:1. */
+html.mobile[data-appearance="light"] .m-health.error { color: color-mix(in oklab, var(--m-error) 78%, var(--m-label)); }
+html.mobile[data-appearance="light"] .m-health.working { color: color-mix(in oklab, var(--m-working) 78%, var(--m-label)); }
+
+/* The large title sits 10pt over the first section (kit.css .large-title). */
+html.mobile body[data-mview="projects"] .m-ltitle { margin-bottom: 10px; }
