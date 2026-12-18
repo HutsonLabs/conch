@@ -213,7 +213,7 @@
             <p class="sub">Step 2 of 3 · usually a couple of seconds</p>
             <div class="stage-row">
               <span class="lead"><i class="glyph lg done"></i></span>
-              <span><b>Connected over SSH</b><small><span class="mono">box.tail3c1e.ts.net</span> · this phone's key</small></span>
+              <span><b>Signed in over SSH</b><small><span class="mono">box.tail3c1e.ts.net</span> · this phone's key</small></span>
               <span class="t">0.6 s</span>
             </div>
             <div class="stage-row">
@@ -238,7 +238,7 @@
       <figcaption class="notes">
         <ol>
           <li><b>You're already where you asked to go.</b> The session screen opens at once, with its title, so the wait happens in place and back still works. The title's state reads Connecting (the working ring and the word). <span class="cite">HIG · Loading · show content's place</span></li>
-          <li><b>Three stages a person can tell apart.</b> <code>connectStages.js</code>'s eight (connecting, authenticating, probing, download/upload/install, proxy, handshake) fold into SSH, hut-server and attach, with the live sub-step in small type under the current one. A skipped install says "Already installed", never a stage that isn't coming. <span class="cite">M3 · Progress indicators · determinate</span></li>
+          <li><b>Three stages a person can tell apart.</b> <code>connectStages.js</code>'s eight (connecting, authenticating, probing, download/upload/install, proxy, handshake) fold into three, always three: SSH, start hut-server and attach, with the live sub-step in small type under the current one. Only the first names SSH (Connecting over SSH, then Signed in over SSH); after that the connection is hut-server's (Starting hut-server, Started hut-server, then Attached), and a connected server reads Connected, never "over SSH". An install rides in Start's small type; a skipped one says "Already installed", never a stage that isn't coming. <span class="cite">M3 · Progress indicators · determinate</span></li>
           <li><b>Shape + word + time</b> for each stage: a check and its duration, the ring, an empty ring for what's next. VoiceOver announces each stage as it changes (a polite live region), not the spinner. <span class="cite">HIG · Accessibility · VoiceOver</span></li>
           <li><b>A quiet skeleton</b> where the terminal will be, still under Reduce Motion. If a stage fails, its ring becomes a triangle with the cause in words and Retry takes Cancel's place: same card, same spot. <span class="cite">HIG · Loading · M3 · Error states</span></li>
           <li><b>One step out:</b> Cancel, in the thumb zone. Nothing else is asked of you while it connects. <span class="cite">M3 · thumb zone</span></li>
