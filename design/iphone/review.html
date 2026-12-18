@@ -1,0 +1,635 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>term.hut — iPhone · Review</title>
+<!--
+  Review (job 3: read what an agent changed), four ways: the summary of one
+  agent session (what it said, the files with +/− counts, the commits), one
+  file's diff (unified, wrapped, Maple Mono, collapsible hunks, a pager in
+  the thumb zone), the same diff at an accessibility text size, and light
+  mode with a line's context menu. Read-only: there is no Keep, Undo, Stage
+  or Approve here (desktop's agentReviewUi.js has those); you answer in the
+  session. Built on kit.css; the diff styles below are this page's own.
+-->
+<link rel="stylesheet" href="kit.css">
+<style>
+  /* ---- the pushed screens' content starts under the 52pt nav row ---- */
+  .rv .scroll > .inner { padding-top: 56px; }
+  .plus { color: var(--ansi-2); } .minus { color: var(--ansi-1); }
+  .num { font: 600 13.5px/1 var(--font-mono); letter-spacing: 0; }
+
+  /* ---- (a) the summary ---- */
+  .sum { margin: 0 16px 26px; padding: 16px 18px 18px; border-radius: 26px; background: var(--k-cell); }
+  .sum .top { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+  .sum .top time { margin-left: auto; font: 500 14px/1 var(--font-ui); color: var(--k-label-2); }
+  .sum h2 { margin: 0 0 8px; font: 700 20px/1.25 var(--font-ui); letter-spacing: -.02em; }
+  .sum .said { margin: 0 0 12px; font: 400 15px/1.45 var(--font-ui); color: var(--ctp-subtext1); }
+  .sum .said b { font-weight: 600; color: var(--k-label); }
+  .sum .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font: 500 13.5px/1.3 var(--font-ui); color: var(--k-label-2); }
+  .sum .meta .sep { color: var(--k-label-3); }
+  .sum .totals { display: flex; align-items: center; gap: 10px; margin-top: 14px; padding-top: 14px; border-top: .5px solid var(--k-sep); font: 600 15px/1 var(--font-ui); }
+  .sum .totals .num { font-size: 14.5px; }
+  .stat { margin-left: auto; display: flex; gap: 2px; }
+  .stat i { width: 9px; height: 9px; border-radius: 2.5px; background: var(--k-fill-2); }
+  .stat i.a { background: var(--ansi-2); } .stat i.d { background: var(--ansi-1); }
+  /* A file's change kind as a letter in a tile: M modified, A added, D deleted. */
+  .ftag { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; flex: none;
+    font: 700 13px/1 var(--font-mono); background: var(--k-fill-2); color: var(--k-label-2); }
+  .ftag.a { color: var(--ansi-2); background: color-mix(in srgb, var(--ansi-2) 16%, transparent); }
+  .row .trail .num { font-size: 13px; }
+  .row .meta .mono { font-size: 12.5px; }
+  .list.files .row { --sep-left: 60px; }
+  .row .title.commit { font-size: 15.5px; line-height: 1.3; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+
+  /* ---- the review toolbars: a glass row in the thumb zone (no tab bar on a pushed reader) ---- */
+  .rtool { position: absolute; z-index: 40; left: 21px; right: 21px; bottom: 25px; height: 56px; display: flex; gap: 10px; }
+  .rtool .btn.primary { flex: 1; min-height: 56px; border-radius: 28px; box-shadow: var(--glass-shadow); }
+  .rtool .round { flex: none; width: 56px; height: 56px; border-radius: 50%; display: grid; place-items: center; font-size: 23px; color: var(--k-label); }
+  .rtool .round.tint { color: var(--k-tint); }
+  .pager { flex: 1; display: flex; align-items: center; border-radius: 28px; padding: 0 4px; min-width: 0; }
+  .pager .btn-icon { width: 48px; height: 48px; background: none; font-size: 21px; }
+  .pager .btn-icon[aria-disabled="true"] { color: var(--k-label-3); opacity: .55; }
+  .pager .mid { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; text-align: center; }
+  .pager .mid b { font: 650 15px/1.15 var(--font-ui); max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pager .mid span { font: 500 12px/1.2 var(--font-ui); color: var(--k-label-2); display: inline-flex; align-items: center; gap: 3px; }
+  .pager .mid span .i { font-size: 10px; }
+
+  /* ---- (b) the diff: unified, wrapped, Maple Mono ----
+     A file head, then hunks. A hunk head is a 44pt button that folds it.
+     A line is a 3-column grid: the line number (the file as it is now; a
+     removed line has none), the sign (+ / −, the cue that isn't colour), the
+     text, wrapped with its continuation hung under the text column. */
+  .fhead { display: flex; gap: 12px; align-items: flex-start; padding: 6px 16px 14px; }
+  .fhead .ftag { margin-top: 1px; }
+  .fpath { font: 500 15px/1.35 var(--font-mono); color: var(--k-label-2); letter-spacing: 0; overflow-wrap: anywhere; }
+  .fpath b { color: var(--k-label); font-weight: 650; }
+  .fmeta { margin-top: 4px; font: 500 13.5px/1.35 var(--font-ui); color: var(--k-label-2); display: flex; flex-wrap: wrap; gap: 2px 6px; align-items: center; }
+  .fmeta .sep { color: var(--k-label-3); }
+  .fmeta .chip { padding: 2px 7px; }
+  .diff { background: var(--bg); border-top: .5px solid var(--k-sep); font: 400 13px/19px var(--font-mono); letter-spacing: 0; color: var(--text);
+    font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; } /* a review shows the characters as typed: no === or => ligatures */
+  .light .diff { background: var(--k-cell); }
+  .hh { all: unset; box-sizing: border-box; width: 100%; min-height: 44px; display: flex; align-items: center; gap: 8px; padding: 6px 14px 6px 12px;
+    background: var(--k-cell); border-bottom: .5px solid var(--k-sep); color: var(--k-label-2); }
+  .light .hh { background: var(--ctp-mantle); }
+  .hh .i { font-size: 13px; color: var(--k-label-3); flex: none; }
+  .hh .at { font: 500 12px/1.3 var(--font-mono); color: var(--k-label-3); flex: none; }
+  .hh .fn { flex: 1; min-width: 0; font: 600 14px/1.3 var(--font-mono); color: var(--k-label); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hh .hs { flex: none; display: flex; gap: 6px; font: 600 12.5px/1 var(--font-mono); }
+  .hh .at, .hh .fn, .hh .hs, .fpath { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; } /* the font shorthand resets them */
+  .hh[aria-expanded="false"] { border-bottom-color: var(--k-sep); }
+  .hh[aria-expanded="false"] .fn { color: var(--k-label-2); }
+  .hh + .hh, .dl + .hh { border-top: .5px solid var(--k-sep); }
+  .fold { padding: 8px 14px 8px 46px; font: 500 12.5px/1.3 var(--font-ui); color: var(--k-label-3); border-bottom: .5px solid var(--k-sep); }
+  .dl { display: grid; grid-template-columns: 34px 18px 1fr; padding: 1px 12px 1px 0; }
+  .dl .ln { text-align: right; padding-right: 4px; color: var(--k-label-3); font-size: 11px; user-select: none; }
+  .dl .sg { text-align: center; font-weight: 700; color: var(--k-label-3); user-select: none; }
+  .dl .tx { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; padding-left: 4ch; text-indent: -4ch; } /* a wrapped line's continuation hangs 4ch in */
+  .dl.add { background: color-mix(in srgb, var(--ansi-2) 13%, var(--bg)); box-shadow: inset 3px 0 var(--ansi-2); }
+  .dl.del { background: color-mix(in srgb, var(--ansi-1) 13%, var(--bg)); box-shadow: inset 3px 0 var(--ansi-1); }
+  .light .dl.add { background: color-mix(in srgb, var(--ansi-2) 11%, var(--k-cell)); }
+  .light .dl.del { background: color-mix(in srgb, var(--ansi-1) 10%, var(--k-cell)); }
+  .dl.add .sg { color: var(--ansi-2); } .dl.del .sg { color: var(--ansi-1); }
+  .dl.del .tx { color: color-mix(in srgb, var(--text) 82%, var(--ansi-1)); }
+  .dl .w { border-radius: 3px; padding: 0 1px; margin: 0 -1px; }
+  .dl.add .w { background: color-mix(in srgb, var(--ansi-2) 38%, transparent); }
+  .dl.del .w { background: color-mix(in srgb, var(--ansi-1) 36%, transparent); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--ansi-1) 70%, transparent); }
+    .dl .c { color: var(--ctp-overlay2); } /* no italic: Maple Mono's cursive l reads as & at this size */
+  .dl .k { color: var(--ctp-mauve); } .dl .s { color: var(--ctp-peach); } .dl .f { color: var(--ctp-blue); }
+  .dl.pressed { outline: 2px solid var(--k-tint); outline-offset: -2px; border-radius: 4px; }
+
+  /* ---- (c) an accessibility text size (AX1: body 17 → 28pt, code 13 → 20pt) ----
+     The diff reflows instead of scrolling sideways: line numbers give their
+     column to the text, the hunk head wraps to two lines, the pager keeps
+     its arrows and drops the file name. */
+  .ax .diff { font-size: 20px; line-height: 28px; }
+  .ax .dl { grid-template-columns: 0 26px 1fr; padding-right: 14px; }
+  .ax .dl .ln { visibility: hidden; }
+  .ax .hh { flex-wrap: wrap; row-gap: 2px; padding: 10px 14px; }
+  .ax .hh .i { font-size: 18px; }
+  .ax .hh .at { font-size: 17px; }
+  .ax .hh .fn { flex-basis: 100%; order: 3; font-size: 20px; white-space: normal; padding-left: 26px; }
+  .ax .hh .hs { margin-left: auto; font-size: 17px; }
+  .ax .fpath { font-size: 22px; }
+  .ax .fmeta { font-size: 19px; }
+  .ax .fhead .ftag { width: 36px; height: 36px; font-size: 17px; border-radius: 10px; }
+  .ax .pager .mid b { font-size: 22px; }
+  .ax .pager .btn-icon { font-size: 25px; }
+  .ax .nav-title { font-size: 19px; }
+  .ax .rtool .round { font-size: 27px; }
+  .ax .fmeta .num { font-size: 18px; }
+
+  /* ---- (d) a line's context menu (a long press) ---- */
+  .cmenu { position: absolute; z-index: 45; left: 64px; width: 262px; border-radius: 22px; overflow: hidden; padding: 6px 0; }
+  .cmenu a { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 0 18px; font: 500 16px/1.2 var(--font-ui); color: var(--k-label); text-decoration: none; }
+  .cmenu a .i { font-size: 19px; margin-left: auto; color: var(--k-label-2); }
+  .cmenu a.first { font-weight: 650; }
+  .cmenu a.first .i { color: var(--k-tint); }
+  .cmenu hr { border: 0; height: .5px; background: var(--k-sep); margin: 0 0 0 18px; }
+  .cmenu .cap { padding: 6px 18px 8px; font: 500 12.5px/1.35 var(--font-mono); color: var(--k-label-2); }
+  .screen .veil { position: absolute; inset: 0; z-index: 44; background: color-mix(in srgb, var(--k-screen) 55%, transparent); }
+  .screen .lifted { position: absolute; z-index: 45; left: 8px; right: 8px; border-radius: 14px; overflow: hidden; box-shadow: 0 12px 40px hsl(0 0% 0% / .25); }
+</style>
+</head>
+<body class="kit">
+<main class="page">
+  <header class="page-head">
+    <span class="eyebrow"><a href="./">term.hut for iPhone</a> · Review</span>
+    <h1>Review: read what an agent changed</h1>
+    <p class="lede">Job 3. You get here by pushing from a Session's ⋯ (Review changes) or from a project's Changes. First the session in one screen: what the agent said it did, every file it touched with its +/− counts, and its commits. Then each file's diff, unified and wrapped so it reads on a phone at any text size, with the next file under your thumb. It is read-only: to ask for a change you say so in the session, where the agent is.</p>
+  </header>
+
+  <div class="stage">
+    <!-- (a) the summary -->
+    <figure class="shot">
+      <p class="shot-title"><b>A</b> · One session's changes, at a glance</p>
+      <div class="phone rv">
+        <div class="screen">
+          <div class="scroll"><div class="inner">
+            <section class="sum" aria-label="Summary">
+              <div class="top"><span class="state pill done"><i class="glyph"></i>Done</span><time>18m ago</time></div>
+              <h2>The key row holds its place when the keyboard docks</h2>
+              <p class="said">iOS docks the keyboard in two steps, so the row now waits for the visual viewport's scroll before it moves. <b>Added 6 tests; all 214 pass.</b></p>
+              <div class="meta">claude <span class="sep">·</span> <span class="branch">keyrow-dock</span> <span class="sep">·</span> studio <span class="sep">·</span> 3 turns</div>
+              <div class="totals">5 files <span class="num plus">+89</span><span class="num minus">−8</span>
+                <span class="stat" aria-hidden="true"><i class="a"></i><i class="a"></i><i class="a"></i><i class="a"></i><i class="d"></i></span></div>
+            </section>
+
+            <section class="section">
+              <div class="section-head"><h2>Files</h2><span class="count">5</span></div>
+              <div class="list files">
+                <a class="row" aria-label="mobileTyping.js in ui/src, modified, 17 lines added, 3 removed">
+                  <span class="ftag" aria-hidden="true">M</span>
+                  <span class="body"><span class="title">mobileTyping.js</span><span class="meta"><span class="mono">ui/src</span> <span class="sep">·</span> turn 2</span></span>
+                  <span class="trail"><span class="num plus">+17</span><span class="num minus">−3</span><i class="i i-chevron-right"></i></span>
+                </a>
+                <a class="row">
+                  <span class="ftag" aria-hidden="true">M</span>
+                  <span class="body"><span class="title">mobile.css</span><span class="meta"><span class="mono">ui</span> <span class="sep">·</span> turn 2</span></span>
+                  <span class="trail"><span class="num plus">+7</span><span class="num minus">−2</span><i class="i i-chevron-right"></i></span>
+                </a>
+                <a class="row">
+                  <span class="ftag" aria-hidden="true">M</span>
+                  <span class="body"><span class="title">mobileUi.js</span><span class="meta"><span class="mono">ui/src</span> <span class="sep">·</span> turn 1</span></span>
+                  <span class="trail"><span class="num plus">+4</span><span class="num minus">−2</span><i class="i i-chevron-right"></i></span>
+                </a>
+                <a class="row" aria-label="mobileTyping.test.js in ui/test, new file, 58 lines added">
+                  <span class="ftag a" aria-hidden="true">A</span>
+                  <span class="body"><span class="title">mobileTyping.test.js</span><span class="meta"><span class="mono">ui/test</span> <span class="sep">·</span> new file <span class="sep">·</span> turn 3</span></span>
+                  <span class="trail"><span class="num plus">+58</span><i class="i i-chevron-right"></i></span>
+                </a>
+                <a class="row">
+                  <span class="ftag" aria-hidden="true">M</span>
+                  <span class="body"><span class="title">mobile.md</span><span class="meta"><span class="mono">docs</span> <span class="sep">·</span> turn 3</span></span>
+                  <span class="trail"><span class="num plus">+3</span><span class="num minus">−1</span><i class="i i-chevron-right"></i></span>
+                </a>
+              </div>
+            </section>
+
+            <section class="section">
+              <div class="section-head"><h2>Commits</h2><span class="count">3</span></div>
+              <div class="list">
+                <a class="row">
+                  <span class="lead"><i class="i i-commit" style="font-size:20px;color:var(--k-label-2)"></i></span>
+                  <span class="body"><span class="title commit">fix(mobile): key row holds its place when the keyboard docks</span><span class="meta"><span class="mono">a1f3c9e</span> <span class="sep">·</span> 3 files <span class="sep">·</span> 22m</span></span>
+                </a>
+                <a class="row">
+                  <span class="lead"><i class="i i-commit" style="font-size:20px;color:var(--k-label-2)"></i></span>
+                  <span class="body"><span class="title commit">test(mobile): dock and undock in two steps</span><span class="meta"><span class="mono">7be20d4</span> <span class="sep">·</span> 1 file <span class="sep">·</span> 19m</span></span>
+                </a>
+              </div>
+            </section>
+          </div></div>
+
+          <div class="scroll-edge"></div>
+          <div class="scroll-edge bottom"></div>
+          <div class="nav">
+            <div class="nav-row">
+              <a class="btn-icon glass" aria-label="Back to the session"><i class="i i-chevron-left"></i></a>
+              <span class="spacer"></span>
+              <a class="btn-icon glass" aria-label="More: refresh, copy summary"><i class="i i-ellipsis"></i></a>
+            </div>
+            <div class="nav-title">Review<small>claude · term.hut</small></div>
+          </div>
+          <div class="rtool">
+            <a class="btn primary"><i class="i i-diff"></i>Read the changes</a>
+            <a class="round glass" aria-label="Open the session"><i class="i i-terminal"></i></a>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:70px;left:60px"></span>
+        <span class="mark" data-n="2" style="top:126px;left:104px"></span>
+        <span class="mark" data-n="3" style="top:466px;left:22px"></span>
+        <span class="mark" data-n="4" style="top:466px;left:340px"></span>
+        <span class="mark" data-n="5" style="top:767px;left:40px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>A pushed screen with the standard back.</b> It opens from the Session's ⋯ (Review changes) or a file row in the project's Changes, and goes back the way it came, also by an edge swipe. <span class="cite">HIG · Navigation · push</span></li>
+          <li><b>The summary first.</b> The state as shape and word, then what the agent said it did, in its own words, then the totals. Detail is one tap down. <span class="cite">M3 · progressive disclosure</span></li>
+          <li><b>Each file says what kind of change it is</b> with a letter (M, A, D), not only a colour, and which turn of the agent made it, as desktop's review does. VoiceOver reads the row as one sentence: "mobileTyping.js in ui/src, modified, 17 added, 3 removed". <span class="cite">WCAG 1.4.1 · VoiceOver</span></li>
+          <li><b>+/− carry their signs.</b> Green and red are the second cue, never the only one; the small bar beside the totals is decoration and hidden from VoiceOver. <span class="cite">HIG · Color</span></li>
+          <li><b>One primary action, in the thumb zone:</b> read the changes from the first file. Beside it, back into the session to say what to change. No Keep, Undo or Approve: you answer in the TUI. No tab bar on a pushed reader, so the toolbar has the bottom. <span class="cite">M3 · one primary action · brief · non-goals</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (a, scrolled) the commits and what wasn't the agent's -->
+    <figure class="shot">
+      <p class="shot-title"><b>A′</b> · Scrolled: the commits, and what wasn't the agent's</p>
+      <div class="phone rv">
+        <div class="screen">
+          <div class="scroll" style="--scrolled: 560px"><div class="inner">
+            <section class="sum" aria-label="Summary">
+              <div class="top"><span class="state pill done"><i class="glyph"></i>Done</span><time>18m ago</time></div>
+              <h2>The key row holds its place when the keyboard docks</h2>
+              <p class="said">iOS docks the keyboard in two steps, so the row now waits for the visual viewport's scroll before it moves. <b>Added 6 tests; all 214 pass.</b></p>
+              <div class="meta">claude <span class="sep">·</span> <span class="branch">keyrow-dock</span> <span class="sep">·</span> studio <span class="sep">·</span> 3 turns</div>
+              <div class="totals">5 files <span class="num plus">+89</span><span class="num minus">−8</span>
+                <span class="stat" aria-hidden="true"><i class="a"></i><i class="a"></i><i class="a"></i><i class="a"></i><i class="d"></i></span></div>
+            </section>
+
+            <section class="section">
+              <div class="section-head"><h2>Files</h2><span class="count">5</span></div>
+              <div class="list files">
+                <a class="row" aria-label="mobileTyping.js in ui/src, modified, 17 lines added, 3 removed">
+                  <span class="ftag" aria-hidden="true">M</span>
+                  <span class="body"><span class="title">mobileTyping.js</span><span class="meta"><span class="mono">ui/src</span> <span class="sep">·</span> turn 2</span></span>
+                  <span class="trail"><span class="num plus">+17</span><span class="num minus">−3</span><i class="i i-chevron-right"></i></span>
+                </a>
+                <a class="row">
+                  <span class="ftag" aria-hidden="true">M</span>
+                  <span class="body"><span class="title">mobile.css</span><span class="meta"><span class="mono">ui</span> <span class="sep">·</span> turn 2</span></span>
+                  <span class="trail"><span class="num plus">+7</span><span class="num minus">−2</span><i class="i i-chevron-right"></i></span>
+                </a>
+                <a class="row">
+                  <span class="ftag" aria-hidden="true">M</span>
+                  <span class="body"><span class="title">mobileUi.js</span><span class="meta"><span class="mono">ui/src</span> <span class="sep">·</span> turn 1</span></span>
+                  <span class="trail"><span class="num plus">+4</span><span class="num minus">−2</span><i class="i i-chevron-right"></i></span>
+                </a>
+                <a class="row" aria-label="mobileTyping.test.js in ui/test, new file, 58 lines added">
+                  <span class="ftag a" aria-hidden="true">A</span>
+                  <span class="body"><span class="title">mobileTyping.test.js</span><span class="meta"><span class="mono">ui/test</span> <span class="sep">·</span> new file <span class="sep">·</span> turn 3</span></span>
+                  <span class="trail"><span class="num plus">+58</span><i class="i i-chevron-right"></i></span>
+                </a>
+                <a class="row">
+                  <span class="ftag" aria-hidden="true">M</span>
+                  <span class="body"><span class="title">mobile.md</span><span class="meta"><span class="mono">docs</span> <span class="sep">·</span> turn 3</span></span>
+                  <span class="trail"><span class="num plus">+3</span><span class="num minus">−1</span><i class="i i-chevron-right"></i></span>
+                </a>
+              </div>
+            </section>
+
+            <section class="section">
+              <div class="section-head"><h2>Commits</h2><span class="count">3</span></div>
+              <div class="list">
+                <a class="row">
+                  <span class="lead"><i class="i i-commit" style="font-size:20px;color:var(--k-label-2)"></i></span>
+                  <span class="body"><span class="title commit">fix(mobile): key row holds its place when the keyboard docks</span><span class="meta"><span class="mono">a1f3c9e</span> <span class="sep">·</span> 3 files <span class="sep">·</span> 22m</span></span>
+                </a>
+                <a class="row">
+                  <span class="lead"><i class="i i-commit" style="font-size:20px;color:var(--k-label-2)"></i></span>
+                  <span class="body"><span class="title commit">test(mobile): dock and undock in two steps</span><span class="meta"><span class="mono">7be20d4</span> <span class="sep">·</span> 1 file <span class="sep">·</span> 19m</span></span>
+                </a>
+                <a class="row">
+                  <span class="lead"><i class="i i-commit" style="font-size:20px;color:var(--k-label-2)"></i></span>
+                  <span class="body"><span class="title commit">docs(mobile): note the two-step dock</span><span class="meta"><span class="mono">0c91e5a</span> <span class="sep">·</span> 1 file <span class="sep">·</span> 18m</span></span>
+                </a>
+              </div>
+              <div class="section-foot">On <span class="branch">keyrow-dock</span>, 3 ahead of main. Nothing uncommitted.</div>
+            </section>
+
+            <section class="section">
+              <div class="section-head"><h2>Not this agent's</h2><span class="count">1</span></div>
+              <div class="list files">
+                <a class="row" aria-label="keyRow.js in ui/src, changed by you in the editor, not by claude. 2 added, 2 removed">
+                  <span class="ftag" aria-hidden="true">M</span>
+                  <span class="body"><span class="title">keyRow.js</span><span class="meta"><span class="mono">ui/src</span> <span class="sep">·</span> you, in the editor <span class="sep">·</span> 09:40</span></span>
+                  <span class="trail"><span class="num plus">+2</span><span class="num minus">−2</span><i class="i i-chevron-right"></i></span>
+                </a>
+              </div>
+              <div class="section-foot">Changed in this tree while claude ran, but not by it. Listed so nothing is hidden; it isn't counted above.</div>
+            </section>
+</div></div>
+
+          <div class="scroll-edge"></div>
+          <div class="scroll-edge bottom"></div>
+          <div class="nav">
+            <div class="nav-row">
+              <a class="btn-icon glass" aria-label="Back to the session"><i class="i i-chevron-left"></i></a>
+              <span class="spacer"></span>
+              <a class="btn-icon glass" aria-label="More: refresh, copy summary"><i class="i i-ellipsis"></i></a>
+            </div>
+            <div class="nav-title">Review<small>claude · term.hut</small></div>
+          </div>
+          <div class="rtool">
+            <a class="btn primary"><i class="i i-diff"></i>Read the changes</a>
+            <a class="round glass" aria-label="Open the session"><i class="i i-terminal"></i></a>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:286px;left:22px"></span>
+        <span class="mark" data-n="2" style="top:582px;left:22px"></span>
+        <span class="mark" data-n="3" style="top:767px;left:40px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>The commits,</b> newest first, each with its short hash and how many files it touched. A tap narrows the file list above to that commit; uncommitted work, if any, is its own row at the top. <span class="cite">HIG · Lists · M3 · progressive disclosure</span></li>
+          <li><b>What wasn't the agent's</b> is listed apart, read-only, as desktop's review does: an edit you made in the editor while it ran is never credited to it or counted in its totals. <span class="cite">agentReview.js · attribution</span></li>
+          <li><b>The toolbar stays</b> while you scroll (there's no tab bar to minimize here), so "Read the changes" is always under your thumb. <span class="cite">HIG · Toolbars</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (b) one file's diff -->
+    <figure class="shot">
+      <p class="shot-title"><b>B</b> · A file's diff: unified, wrapped, signed</p>
+      <div class="phone rv">
+        <div class="screen">
+          <div class="scroll"><div class="inner">
+            <div class="fhead">
+              <span class="ftag" aria-hidden="true">M</span>
+              <div>
+                <div class="fpath">ui/src/<b>mobileTyping.js</b></div>
+                <div class="fmeta"><span class="num plus">+17</span><span class="num minus">−3</span><span class="sep">·</span>3 changes<span class="sep">·</span>turn 2<span class="sep">·</span><span class="mono">a1f3c9e</span></div>
+              </div>
+            </div>
+            <div class="diff">
+              <button class="hh" aria-expanded="false"><i class="i i-chevron-right"></i><span class="at">−12 +12</span><span class="fn">imports</span><span class="hs"><span class="plus">+7</span></span></button>
+              <div class="fold">7 lines folded · tap to show</div>
+
+              <button class="hh" aria-expanded="true"><i class="i i-chevron-down"></i><span class="at">−84 +91</span><span class="fn">placeRow(kb)</span><span class="hs"><span class="plus">+8</span><span class="minus">−2</span></span></button>
+              <div class="dl ctx"><span class="ln">91</span><span class="sg"> </span><span class="tx"><span class="k">function</span> <span class="f">placeRow</span>(kb) {</span></div>
+              <div class="dl del"><span class="ln"></span><span class="sg">−</span><span class="tx">  <span class="k">const</span> h = window.innerHeight - kb.height;</span></div>
+              <div class="dl del"><span class="ln"></span><span class="sg">−</span><span class="tx">  row.style.bottom = <span class="s">`${h}px`</span>;</span></div>
+              <div class="dl add"><span class="ln">92</span><span class="sg">+</span><span class="tx">  <span class="c">// iOS docks the keyboard in two steps: the visual viewport resizes, then scrolls. Read both, so the row lands once.</span></span></div>
+              <div class="dl add"><span class="ln">93</span><span class="sg">+</span><span class="tx">  <span class="k">const</span> vv = window.visualViewport;</span></div>
+              <div class="dl add"><span class="ln">94</span><span class="sg">+</span><span class="tx">  <span class="k">const</span> bottom = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);</span></div>
+              <div class="dl add"><span class="ln">95</span><span class="sg">+</span><span class="tx">  <span class="k">if</span> (bottom === lastBottom) <span class="k">return</span>;</span></div>
+              <div class="dl add"><span class="ln">96</span><span class="sg">+</span><span class="tx">  lastBottom = bottom;</span></div>
+              <div class="dl add"><span class="ln">97</span><span class="sg">+</span><span class="tx">  root.style.setProperty(<span class="s">"--m-kb"</span>, <span class="s">`${bottom}px`</span>);</span></div>
+              <div class="dl ctx"><span class="ln">98</span><span class="sg"> </span><span class="tx">  row.hidden = <span class="k">false</span>;</span></div>
+              <div class="dl ctx"><span class="ln">99</span><span class="sg"> </span><span class="tx">}</span></div>
+
+              <button class="hh" aria-expanded="true"><i class="i i-chevron-down"></i><span class="at">−140 +154</span><span class="fn">mountTyping(host)</span><span class="hs"><span class="plus">+2</span><span class="minus">−1</span></span></button>
+              <div class="dl ctx"><span class="ln">154</span><span class="sg"> </span><span class="tx">  <span class="k">const</span> place = () =&gt; placeRow(kb);</span></div>
+              <div class="dl del"><span class="ln"></span><span class="sg">−</span><span class="tx">  window.addEventListener(<span class="s">"resize"</span>, <span class="w">place</span>);</span></div>
+              <div class="dl add"><span class="ln">155</span><span class="sg">+</span><span class="tx">  window<span class="w">.visualViewport</span>.addEventListener(<span class="s">"resize"</span>, <span class="w">queue(place)</span>);</span></div>
+              <div class="dl add"><span class="ln">156</span><span class="sg">+</span><span class="tx">  window.visualViewport.addEventListener(<span class="s">"scroll"</span>, queue(place));</span></div>
+              <div class="dl ctx"><span class="ln">157</span><span class="sg"> </span><span class="tx">  <span class="k">return</span> () =&gt; {</span></div>
+            </div>
+          </div></div>
+
+          <div class="scroll-edge"></div>
+          <div class="scroll-edge bottom"></div>
+          <div class="nav">
+            <div class="nav-row">
+              <a class="btn-icon glass" aria-label="Back to Review"><i class="i i-chevron-left"></i></a>
+              <span class="spacer"></span>
+              <a class="btn-icon glass" aria-label="More: open the file, copy path, fold all"><i class="i i-ellipsis"></i></a>
+            </div>
+            <div class="nav-title">mobileTyping.js<small>turn 2 · 3 changes</small></div>
+          </div>
+          <div class="rtool">
+            <nav class="pager glass" aria-label="Files">
+              <a class="btn-icon" aria-disabled="true" aria-label="Previous file"><i class="i i-chevron-left"></i></a>
+              <a class="mid" aria-label="File 1 of 5. Show all files"><b>1 of 5</b><span>mobile.css next <i class="i i-chevron-up"></i></span></a>
+              <a class="btn-icon" aria-label="Next file: mobile.css"><i class="i i-chevron-right"></i></a>
+            </nav>
+            <a class="round glass tint" aria-label="Say something about this file in the session"><i class="i i-bubble"></i></a>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:118px;left:300px"></span>
+        <span class="mark" data-n="2" style="top:168px;left:376px"></span>
+        <span class="mark" data-n="3" style="top:300px;left:24px"></span>
+        <span class="mark" data-n="4" style="top:330px;left:376px"></span>
+        <span class="mark" data-n="5" style="top:760px;left:30px"></span>
+        <span class="mark" data-n="6" style="top:760px;left:360px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>The file, then its changes.</b> The path in Maple Mono, the counts, which turn and commit. The nav title keeps the file name once this scrolls away. <span class="cite">HIG · Navigation bars</span></li>
+          <li><b>Hunk heads fold.</b> Each is a full-width 44pt button: where it starts (old and new line), the function it's in, its +/− counts, a chevron that turns. The raw <code>@@</code> line is in its VoiceOver hint and the ⋯ menu's Copy as patch. A folded hunk says how much it hides. Fold state is kept per hunk, so a file you come back to opens where you left it. <span class="cite">HIG · Disclosure controls · 44pt</span></li>
+          <li><b>Never colour alone.</b> Every changed line has a sign in its own column (+ / −), a stripe on its edge and a tint; within a changed line the words that changed are boxed, and removed words are struck through. VoiceOver reads "Added" or "Removed" before the line. <span class="cite">WCAG 1.4.1 · HIG · Color</span></li>
+          <li><b>Wrapped, not scrolled sideways.</b> Long lines wrap with their continuation hung under the code, so the sign and number column stays clear. Line numbers are the file as it is now; a removed line has none. <span class="cite">HIG · Typography · readability</span></li>
+          <li><b>Next and previous file in the thumb zone,</b> 48pt each, with what's next named under the count. The middle opens all files as a sheet. Previous is dimmed, not hidden, on the first file. <span class="cite">M3 · thumb zone · 48dp</span></li>
+          <li><b>Comments go to the TUI.</b> This opens the session with the compose line started for you ("In ui/src/mobileTyping.js: "), and you say what to change. Nothing is approved or undone from here. <span class="cite">docs/mobile.md · non-goals</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (c) accessibility text size -->
+    <figure class="shot">
+      <p class="shot-title"><b>C</b> · The same diff at Dynamic Type AX1</p>
+      <div class="phone rv ax">
+        <div class="screen">
+          <div class="scroll"><div class="inner">
+            <div class="fhead">
+              <span class="ftag" aria-hidden="true">M</span>
+              <div>
+                <div class="fpath">ui/src/<b>mobileTyping.js</b></div>
+                <div class="fmeta"><span class="num plus">+17</span><span class="num minus">−3</span><span class="sep">·</span>turn 2</div>
+              </div>
+            </div>
+            <div class="diff">
+              <button class="hh" aria-expanded="true"><i class="i i-chevron-down"></i><span class="at">−84 +91</span><span class="hs"><span class="plus">+8</span><span class="minus">−2</span></span><span class="fn">placeRow(kb)</span></button>
+              <div class="dl ctx"><span class="ln">91</span><span class="sg"> </span><span class="tx"><span class="k">function</span> <span class="f">placeRow</span>(kb) {</span></div>
+              <div class="dl del"><span class="ln"></span><span class="sg">−</span><span class="tx">  <span class="k">const</span> h = window.innerHeight - kb.height;</span></div>
+              <div class="dl del"><span class="ln"></span><span class="sg">−</span><span class="tx">  row.style.bottom = <span class="s">`${h}px`</span>;</span></div>
+              <div class="dl add"><span class="ln">92</span><span class="sg">+</span><span class="tx">  <span class="c">// iOS docks the keyboard in two steps: the visual viewport resizes, then scrolls. Read both, so the row lands once.</span></span></div>
+              <div class="dl add"><span class="ln">93</span><span class="sg">+</span><span class="tx">  <span class="k">const</span> vv = window.visualViewport;</span></div>
+              <div class="dl add"><span class="ln">94</span><span class="sg">+</span><span class="tx">  <span class="k">const</span> bottom = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);</span></div>
+              <div class="dl add"><span class="ln">95</span><span class="sg">+</span><span class="tx">  <span class="k">if</span> (bottom === lastBottom) <span class="k">return</span>;</span></div>
+              <div class="dl add"><span class="ln">96</span><span class="sg">+</span><span class="tx">  lastBottom = bottom;</span></div>
+            </div>
+          </div></div>
+
+          <div class="scroll-edge"></div>
+          <div class="scroll-edge bottom"></div>
+          <div class="nav">
+            <div class="nav-row">
+              <a class="btn-icon glass" aria-label="Back to Review"><i class="i i-chevron-left"></i></a>
+              <span class="spacer"></span>
+              <a class="btn-icon glass" aria-label="More"><i class="i i-ellipsis"></i></a>
+            </div>
+            <div class="nav-title">mobileTyping.js</div>
+          </div>
+          <div class="rtool">
+            <nav class="pager glass" aria-label="Files">
+              <a class="btn-icon" aria-disabled="true" aria-label="Previous file"><i class="i i-chevron-left"></i></a>
+              <a class="mid" aria-label="File 1 of 5. Show all files"><b>1 of 5</b></a>
+              <a class="btn-icon" aria-label="Next file: mobile.css"><i class="i i-chevron-right"></i></a>
+            </nav>
+            <a class="round glass tint" aria-label="Say something about this file in the session"><i class="i i-bubble"></i></a>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:252px;left:376px"></span>
+        <span class="mark" data-n="2" style="top:330px;left:14px"></span>
+        <span class="mark" data-n="3" style="top:540px;left:14px"></span>
+        <span class="mark" data-n="4" style="top:770px;left:44px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>The hunk head wraps</b> to two lines (range and counts, then the function) rather than truncating the function's name. It stays one 44pt+ button. <span class="cite">HIG · Dynamic Type · accessibility sizes</span></li>
+          <li><b>The gutter gives way.</b> At AX sizes line numbers leave, and their width goes to the code; the sign column stays, because it carries the meaning. The number is still read out, and shown in the line's context menu. <span class="cite">HIG · Typography · reflow</span></li>
+          <li><b>Code reflows at 20pt</b> (Maple Mono, from 13pt), still wrapped, still never sideways. Fewer lines fit; the hunk folds matter more here. <span class="cite">HIG · Dynamic Type · WCAG 1.4.10 reflow</span></li>
+          <li><b>The pager keeps its targets</b> and drops the "next" name to keep the count legible. Bars don't grow past their size; a long press shows the large content viewer. <span class="cite">HIG · Large content viewer</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (d) light mode -->
+    <figure class="shot">
+      <p class="shot-title"><b>D</b> · Light</p>
+      <div class="phone rv light">
+        <div class="screen">
+          <div class="scroll"><div class="inner">
+            <div class="fhead">
+              <span class="ftag" aria-hidden="true">M</span>
+              <div>
+                <div class="fpath">ui/<b>mobile.css</b></div>
+                <div class="fmeta"><span class="num plus">+7</span><span class="num minus">−2</span><span class="sep">·</span>2 changes<span class="sep">·</span>turn 2<span class="sep">·</span><span class="mono">a1f3c9e</span></div>
+              </div>
+            </div>
+            <div class="diff">
+              <button class="hh" aria-expanded="true"><i class="i i-chevron-down"></i><span class="at">−515 +515</span><span class="fn">.m-kacc</span><span class="hs"><span class="plus">+6</span><span class="minus">−1</span></span></button>
+              <div class="dl ctx"><span class="ln">515</span><span class="sg"> </span><span class="tx">html.mobile body[data-mtyping][data-mshort] .m-kacc {</span></div>
+              <div class="dl del"><span class="ln"></span><span class="sg">−</span><span class="tx">  bottom: calc(var(--m-kb) + 4px); gap: 4px; <span class="w">}</span></span></div>
+              <div class="dl add"><span class="ln">516</span><span class="sg">+</span><span class="tx">  bottom: calc(var(--m-kb<span class="w">, 0px</span>) + 4px); gap: 4px;</span></div>
+              <div class="dl add"><span class="ln">517</span><span class="sg">+</span><span class="tx">  transition: bottom .25s cubic-bezier(.2, .8, .2, 1);</span></div>
+              <div class="dl add"><span class="ln">518</span><span class="sg">+</span><span class="tx">}</span></div>
+              <div class="dl add"><span class="ln">519</span><span class="sg">+</span><span class="tx"><span class="k">@media</span> (prefers-reduced-motion: reduce) {</span></div>
+              <div class="dl add"><span class="ln">520</span><span class="sg">+</span><span class="tx">  html.mobile .m-kacc { transition: none; }</span></div>
+              <div class="dl add"><span class="ln">521</span><span class="sg">+</span><span class="tx">}</span></div>
+              <div class="dl ctx"><span class="ln">522</span><span class="sg"> </span><span class="tx">:is(html.mobile, html.ipad) .m-compose {</span></div>
+
+              <button class="hh" aria-expanded="true"><i class="i i-chevron-down"></i><span class="at">−523 +529</span><span class="fn">.m-keyrow</span><span class="hs"><span class="plus">+1</span><span class="minus">−1</span></span></button>
+              <div class="dl ctx"><span class="ln">529</span><span class="sg"> </span><span class="tx">:is(html.mobile, html.ipad) .m-compose[hidden] { display: none; }</span></div>
+              <div class="dl del"><span class="ln"></span><span class="sg">−</span><span class="tx">:is(html.mobile, html.ipad) .m-keyrow { display: flex; gap: 8px; height: 48px; }</span></div>
+              <div class="dl add"><span class="ln">530</span><span class="sg">+</span><span class="tx">:is(html.mobile, html.ipad) .m-keyrow { display: flex; gap: 8px; height: 48px; <span class="w">contain: layout; </span>}</span></div>
+              <div class="dl ctx"><span class="ln">531</span><span class="sg"> </span><span class="tx">:is(html.mobile, html.ipad) .m-keys {</span></div>
+            </div>
+          </div></div>
+
+          <div class="scroll-edge"></div>
+          <div class="scroll-edge bottom"></div>
+          <div class="nav">
+            <div class="nav-row">
+              <a class="btn-icon glass" aria-label="Back to Review"><i class="i i-chevron-left"></i></a>
+              <span class="spacer"></span>
+              <a class="btn-icon glass" aria-label="More"><i class="i i-ellipsis"></i></a>
+            </div>
+            <div class="nav-title">mobile.css<small>turn 2 · 2 changes</small></div>
+          </div>
+          <div class="rtool">
+            <nav class="pager glass" aria-label="Files">
+              <a class="btn-icon" aria-label="Previous file: mobileTyping.js"><i class="i i-chevron-left"></i></a>
+              <a class="mid" aria-label="File 2 of 5. Show all files"><b>2 of 5</b><span>mobileUi.js next <i class="i i-chevron-up"></i></span></a>
+              <a class="btn-icon" aria-label="Next file: mobileUi.js"><i class="i i-chevron-right"></i></a>
+            </nav>
+            <a class="round glass tint" aria-label="Say something about this file in the session"><i class="i i-bubble"></i></a>
+          </div>
+
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:152px;left:376px"></span>
+        <span class="mark" data-n="2" style="top:680px;left:376px"></span>
+        <span class="mark" data-n="3" style="top:770px;left:44px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>Light keeps every cue.</b> term.hut's light palette darkens the green and red so the + and − signs and the counts still read at 4.5:1 on white, and lightens the line tints so the code on them does too. <span class="cite">HIG · Dark Mode · WCAG 1.4.3</span></li>
+          <li><b>The words that changed</b> are boxed inside the changed line, struck through on the removed side, so a one-word edit in a long CSS line is found at a glance, without telling green from red. <span class="cite">WCAG 1.4.1 · agentReview.js · word diff</span></li>
+          <li><b>Only the bars are glass.</b> The diff is a solid page; the nav buttons and the pager float over it, lighter glass in light mode, and go solid under Reduce Transparency. <span class="cite">HIG · Materials · Liquid Glass</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (e) a long press on a line: comments go to the session -->
+    <figure class="shot">
+      <p class="shot-title"><b>E</b> · A long press on a line: say it in the session</p>
+      <div class="phone rv">
+        <div class="screen">
+          <div class="scroll"><div class="inner">
+            <div class="fhead">
+              <span class="ftag" aria-hidden="true">M</span>
+              <div>
+                <div class="fpath">ui/<b>mobile.css</b></div>
+                <div class="fmeta"><span class="num plus">+7</span><span class="num minus">−2</span><span class="sep">·</span>2 changes<span class="sep">·</span>turn 2<span class="sep">·</span><span class="mono">a1f3c9e</span></div>
+              </div>
+            </div>
+            <div class="diff">
+              <button class="hh" aria-expanded="true"><i class="i i-chevron-down"></i><span class="at">−515 +515</span><span class="fn">.m-kacc</span><span class="hs"><span class="plus">+6</span><span class="minus">−1</span></span></button>
+              <div class="dl ctx"><span class="ln">515</span><span class="sg"> </span><span class="tx">html.mobile body[data-mtyping][data-mshort] .m-kacc {</span></div>
+              <div class="dl del"><span class="ln"></span><span class="sg">−</span><span class="tx">  bottom: calc(var(--m-kb) + 4px); gap: 4px; <span class="w">}</span></span></div>
+              <div class="dl add"><span class="ln">516</span><span class="sg">+</span><span class="tx">  bottom: calc(var(--m-kb<span class="w">, 0px</span>) + 4px); gap: 4px;</span></div>
+              <div class="dl add pressed"><span class="ln">517</span><span class="sg">+</span><span class="tx">  transition: bottom .25s cubic-bezier(.2, .8, .2, 1);</span></div>
+              <div class="dl add"><span class="ln">518</span><span class="sg">+</span><span class="tx">}</span></div>
+              <div class="dl add"><span class="ln">519</span><span class="sg">+</span><span class="tx"><span class="k">@media</span> (prefers-reduced-motion: reduce) {</span></div>
+              <div class="dl add"><span class="ln">520</span><span class="sg">+</span><span class="tx">  html.mobile .m-kacc { transition: none; }</span></div>
+              <div class="dl add"><span class="ln">521</span><span class="sg">+</span><span class="tx">}</span></div>
+              <div class="dl ctx"><span class="ln">522</span><span class="sg"> </span><span class="tx">:is(html.mobile, html.ipad) .m-compose {</span></div>
+
+              <button class="hh" aria-expanded="true"><i class="i i-chevron-down"></i><span class="at">−523 +529</span><span class="fn">.m-keyrow</span><span class="hs"><span class="plus">+1</span><span class="minus">−1</span></span></button>
+              <div class="dl ctx"><span class="ln">529</span><span class="sg"> </span><span class="tx">:is(html.mobile, html.ipad) .m-compose[hidden] { display: none; }</span></div>
+              <div class="dl del"><span class="ln"></span><span class="sg">−</span><span class="tx">:is(html.mobile, html.ipad) .m-keyrow { display: flex; gap: 8px; height: 48px; }</span></div>
+              <div class="dl add"><span class="ln">530</span><span class="sg">+</span><span class="tx">:is(html.mobile, html.ipad) .m-keyrow { display: flex; gap: 8px; height: 48px; <span class="w">contain: layout; </span>}</span></div>
+              <div class="dl ctx"><span class="ln">531</span><span class="sg"> </span><span class="tx">:is(html.mobile, html.ipad) .m-keys {</span></div>
+            </div>
+          </div></div>
+
+          <div class="scroll-edge"></div>
+          <div class="scroll-edge bottom"></div>
+          <div class="nav">
+            <div class="nav-row">
+              <a class="btn-icon glass" aria-label="Back to Review"><i class="i i-chevron-left"></i></a>
+              <span class="spacer"></span>
+              <a class="btn-icon glass" aria-label="More"><i class="i i-ellipsis"></i></a>
+            </div>
+            <div class="nav-title">mobile.css<small>turn 2 · 2 changes</small></div>
+          </div>
+          <div class="rtool">
+            <nav class="pager glass" aria-label="Files">
+              <a class="btn-icon" aria-label="Previous file: mobileTyping.js"><i class="i i-chevron-left"></i></a>
+              <a class="mid" aria-label="File 2 of 5. Show all files"><b>2 of 5</b><span>mobileUi.js next <i class="i i-chevron-up"></i></span></a>
+              <a class="btn-icon" aria-label="Next file: mobileUi.js"><i class="i i-chevron-right"></i></a>
+            </nav>
+            <a class="round glass tint" aria-label="Say something about this file in the session"><i class="i i-bubble"></i></a>
+          </div>
+
+          <div class="veil"></div>
+          <div class="lifted diff" style="top:300px"><div class="dl add"><span class="ln">517</span><span class="sg">+</span><span class="tx">  transition: bottom .25s cubic-bezier(.2, .8, .2, 1);</span></div></div>
+          <div class="cmenu glass" style="top:340px">
+            <div class="cap">mobile.css · line 517 · added</div>
+            <a class="first">Quote in session<i class="i i-bubble"></i></a><hr>
+            <a>Copy line<i class="i i-doc"></i></a><hr>
+            <a>Open the file here<i class="i i-chevron-right"></i></a>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:300px;left:18px"></span>
+        <span class="mark" data-n="2" style="top:378px;left:44px"></span>
+        <span class="mark" data-n="3" style="top:466px;left:44px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>A long press on a line lifts it</b> and opens its menu, so you can point at exactly the line you mean. The rest of the diff dims behind it. <span class="cite">HIG · Context menus</span></li>
+          <li><b>Quote in session</b> comes first: it opens the session with "ui/mobile.css:517 " started in the compose line, for you to finish and send to the agent. That is how review comments work on the phone: you tell the agent, in the TUI. <span class="cite">brief · comments go to the TUI</span></li>
+          <li><b>Copy, and Open the file</b> (the editor, job 5) are the rest. Nothing here approves, keeps or undoes. <span class="cite">docs/mobile.md · non-goals</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+  </div>
+</main>
+</body>
+</html>
