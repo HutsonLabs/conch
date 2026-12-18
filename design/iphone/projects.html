@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>term.hut — iPhone · Projects</title>
+<!--
+  The Projects tab: the place-based view, for when you know where you're
+  going. Projects grouped by server, each server's health inline as shape +
+  word, each project with its branch and what its sessions are doing.
+  Three screens: the usual state, one server down, and light mode (one
+  server reconnecting after the app comes back to the foreground).
+  Built on kit.css; the few page-only pieces are below.
+-->
+<link rel="stylesheet" href="kit.css">
+<style>
+  /* A server's section head: its name, its health (shape + word), its menu. */
+  .srv { align-items: center; padding: 0 0 8px 4px; min-height: 44px; }
+  .srv h2 { flex: none; }
+  .health { display: inline-flex; align-items: center; gap: 6px; font: 600 13.5px/1 var(--font-ui); letter-spacing: 0; color: var(--k-label-2); }
+  .health .ok { width: 8px; height: 8px; border-radius: 50%; background: var(--k-done); }
+  .health.error { color: var(--k-error); }
+  .health.working { color: var(--k-working); }
+  .srv .btn-icon { margin-left: auto; width: 44px; height: 44px; background: none; color: var(--k-label-2); font-size: 20px; }
+
+  /* A project row's trailing counts: shape + number, the word in its label. */
+  .counts { display: flex; align-items: center; gap: 8px; }
+  .counts .state { font-size: 14px; gap: 5px; }
+  .counts .state.pill { padding: 5px 9px 5px 7px; }
+  .row .meta .branch { color: var(--k-label-2); }
+  .row .meta .ahead { font: 500 12.5px/1 var(--font-mono); color: var(--k-label-2); }
+  .row .trail .chev { font-size: 13px; color: var(--k-label-3); }
+  .proj .tile { font-size: 17px; color: var(--k-tint); background: color-mix(in srgb, var(--k-tint) 16%, transparent); }
+
+  /* A server that can't be reached: its last-known projects, dimmed. */
+  .row.stale { opacity: .5; }
+  .row.stale .tile { color: var(--k-label-2); background: var(--k-fill-2); }
+
+  /* The inline error row: what happened, in words, and the one next step. */
+  .row.err { align-items: flex-start; padding-top: 14px; padding-bottom: 16px; background: color-mix(in srgb, var(--k-error) 9%, var(--k-cell)); }
+  .row.err .lead { align-self: flex-start; height: 22px; }
+  .row.err .title { color: var(--k-label); white-space: normal; }
+  .row.err .why { font: 400 13px/1.4 var(--font-mono); color: var(--ctp-subtext1); letter-spacing: 0; }
+  .row.err .acts { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
+  .row.err .acts small { font: 500 13px/1.3 var(--font-ui); color: var(--k-label-2); }
+  .row.err .btn { min-height: 44px; }
+</style>
+</head>
+<body class="kit">
+<main class="page">
+  <header class="page-head">
+    <span class="eyebrow"><a href="./">term.hut for iPhone</a> · Projects</span>
+    <h1>Projects: where things live</h1>
+    <p class="lede">The second tab, for when you know where you're going. Projects grouped by server, with each server's health inline as a shape and a word. Each project shows its branch and how many of its sessions are waiting on you or working. Adding a server is the + in the toolbar, which opens a sheet (<a href="add-server.html">Add server</a>). Three screens: the usual state, one server down, and light mode with a server reconnecting.</p>
+  </header>
+
+  <div class="stage">
+    <!-- (a) normal -->
+    <figure class="shot">
+      <p class="shot-title"><b>A</b> · Three servers, all connected</p>
+      <div class="phone">
+        <div class="screen">
+          <div class="scroll"><div class="inner">
+            <div class="nav-row" style="padding:0 16px"><span class="spacer"></span><span class="btn-icon glass" aria-label="Add server"><i class="i i-plus"></i></span></div>
+            <h1 class="large-title">Projects</h1>
+
+            <section class="section">
+              <div class="section-head srv"><h2>studio</h2><span class="health"><i class="ok"></i>Connected</span><span class="btn-icon" aria-label="studio: server actions"><i class="i i-ellipsis"></i></span></div>
+              <div class="list">
+                <a class="row proj" aria-label="term.hut, branch ios-now, 1 waiting on you, 1 working">
+                  <span class="lead"><span class="tile"><i class="i i-projects"></i></span></span>
+                  <span class="body">
+                    <span class="title">term.hut</span>
+                    <span class="meta"><i class="i i-branch"></i><span class="branch">ios-now</span><span class="ahead">↑2</span></span>
+                  </span>
+                  <span class="trail"><span class="counts"><span class="state waiting pill"><i class="glyph"></i>1</span><span class="state working"><i class="glyph"></i>1</span></span><i class="i i-chevron-right chev"></i></span>
+                </a>
+                <a class="row proj" aria-label="hut-docs, branch main, nothing running">
+                  <span class="lead"><span class="tile"><i class="i i-projects"></i></span></span>
+                  <span class="body">
+                    <span class="title">hut-docs</span>
+                    <span class="meta"><i class="i i-branch"></i><span class="branch">main</span></span>
+                  </span>
+                  <span class="trail"><i class="i i-chevron-right chev"></i></span>
+                </a>
+                <a class="row proj">
+                  <span class="lead"><span class="tile"><i class="i i-projects"></i></span></span>
+                  <span class="body">
+                    <span class="title">dotfiles</span>
+                    <span class="meta"><i class="i i-branch"></i><span class="branch">main</span></span>
+                  </span>
+                  <span class="trail"><i class="i i-chevron-right chev"></i></span>
+                </a>
+              </div>
+            </section>
+
+            <section class="section">
+              <div class="section-head srv"><h2>box</h2><span class="health"><i class="ok"></i>Connected</span><span class="btn-icon" aria-label="box: server actions"><i class="i i-ellipsis"></i></span></div>
+              <div class="list">
+                <a class="row proj" aria-label="hut-server, branch fix/attach-resize, 1 waiting on you">
+                  <span class="lead"><span class="tile"><i class="i i-projects"></i></span></span>
+                  <span class="body">
+                    <span class="title">hut-server</span>
+                    <span class="meta"><i class="i i-branch"></i><span class="branch">fix/attach-resize</span></span>
+                  </span>
+                  <span class="trail"><span class="counts"><span class="state waiting pill"><i class="glyph"></i>1</span></span><i class="i i-chevron-right chev"></i></span>
+                </a>
+                <a class="row proj" aria-label="vtparse, branch perf/table, 1 working">
+                  <span class="lead"><span class="tile"><i class="i i-projects"></i></span></span>
+                  <span class="body">
+                    <span class="title">vtparse</span>
+                    <span class="meta"><i class="i i-branch"></i><span class="branch">perf/table</span></span>
+                  </span>
+                  <span class="trail"><span class="counts"><span class="state working"><i class="glyph"></i>1</span></span><i class="i i-chevron-right chev"></i></span>
+                </a>
+              </div>
+            </section>
+
+            <section class="section">
+              <div class="section-head srv"><h2>pi</h2><span class="health"><i class="ok"></i>Connected</span><span class="btn-icon" aria-label="pi: server actions"><i class="i i-ellipsis"></i></span></div>
+              <div class="list">
+                <a class="row proj">
+                  <span class="lead"><span class="tile"><i class="i i-projects"></i></span></span>
+                  <span class="body">
+                    <span class="title">homelab</span>
+                    <span class="meta"><i class="i i-branch"></i><span class="branch">main</span></span>
+                  </span>
+                  <span class="trail"><i class="i i-chevron-right chev"></i></span>
+                </a>
+              </div>
+            </section>
+          </div></div>
+
+          <div class="scroll-edge bottom"></div>
+          <a class="accessory glass" aria-label="Back to claude in term.hut, waiting on you">
+            <i class="glyph waiting"></i>
+            <span class="body"><b>claude · term.hut</b><span>Waiting on you · 2m</span></span>
+            <span class="btn-icon"><i class="i i-chevron-right"></i></span>
+          </a>
+          <div class="tabbar">
+            <nav class="tabs glass">
+              <a class="tab"><i class="i i-now"></i><span>Now</span><b class="badge" aria-label="2 waiting">2</b></a>
+              <a class="tab on"><i class="i i-projects"></i><span>Projects</span></a>
+              <a class="tab"><i class="i i-settings"></i><span>Settings</span></a>
+            </nav>
+            <a class="tab-search glass" aria-label="Search"><i class="i i-search"></i></a>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:85px;left:312px"></span>
+        <span class="mark" data-n="2" style="top:188px;left:178px"></span>
+        <span class="mark" data-n="3" style="top:246px;left:12px"></span>
+        <span class="mark" data-n="4" style="top:228px;left:260px"></span>
+        <span class="mark" data-n="5" style="top:172px;left:332px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>Add server is a toolbar +.</b> It's rare, so it sits in the navigation bar rather than taking a row or the thumb zone, and opens a sheet over this list. <span class="cite">HIG · Toolbars · Sheets</span></li>
+          <li><b>Health inline, as shape + word.</b> Each server's section head says Connected, Connecting… or Disconnected next to a dot, a ring or a triangle, so it reads without color and without opening the server. <span class="cite">HIG · Color · WCAG 1.4.1</span></li>
+          <li><b>The branch, in the code face.</b> Each project shows the branch it's on, with ↑ / ↓ when it's ahead of or behind its upstream. A tap pushes the project. <span class="cite">HIG · Lists · progressive disclosure</span></li>
+          <li><b>What its sessions are doing.</b> Waiting gets a tinted capsule (it's the one that needs you); working is a ring and a number. VoiceOver reads the row as one element: "term.hut, branch ios-now, 1 waiting on you, 1 working". Quiet projects show nothing. <span class="cite">M3 · hierarchy · VoiceOver</span></li>
+          <li><b>Server actions, out of the way.</b> The ⋯ (44pt) holds Add project, Edit server, Install key and Forget, the rows today's server screen shows. <span class="cite">HIG · Menus · Pull-down buttons</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (b) one server disconnected -->
+    <figure class="shot">
+      <p class="shot-title"><b>B</b> · pi can't be reached</p>
+      <div class="phone">
+        <div class="screen">
+          <div class="scroll"><div class="inner">
+            <div class="nav-row" style="padding:0 16px"><span class="spacer"></span><span class="btn-icon glass" aria-label="Add server"><i class="i i-plus"></i></span></div>
+            <h1 class="large-title">Projects</h1>
+
+            <section class="section">
+              <div class="section-head srv"><h2>studio</h2><span class="health"><i class="ok"></i>Connected</span><span class="btn-icon"><i class="i i-ellipsis"></i></span></div>
+              <div class="list">
+                <a class="row proj">
+                  <span class="lead"><span class="tile"><i class="i i-projects"></i></span></span>
+                  <span class="body">
+                    <span class="title">term.hut</span>
+                    <span class="meta"><i class="i i-branch"></i><span class="branch">ios-now</span><span class="ahead">↑2</span></span>
+                  </span>
+                  <span class="trail"><span class="counts"><span class="state waiting pill"><i class="glyph"></i>1</span><span class="state working"><i class="glyph"></i>1</span></span><i class="i i-chevron-right chev"></i></span>
+                </a>
+                <a class="row proj">
+                  <span class="lead"><span class="tile"><i class="i i-projects"></i></span></span>
+                  <span class="body">
+                    <span class="title">hut-docs</span>
+                    <span class="meta"><i class="i i-branch"></i><span class="branch">main</span></span>
+                  </span>
+                  <span class="trail"><i class="i i-chevron-right chev"></i></span>
+                </a>
+              </div>
+            </section>
+
+            <section class="section">
+              <div class="section-head srv"><h2>pi</h2><span class="health error"><i class="glyph error"></i>Disconnected</span><span class="btn-icon"><i class="i i-ellipsis"></i></span></div>
+              <div class="list">
+                <div class="row err" role="alert">
+                  <span class="lead"><i class="glyph lg error"></i></span>
+                  <span class="body">
+                    <span class="title">Can't reach pi</span>
+                    <span class="why">pi.tail3c1e.ts.net:22 timed out after 10 s</span>
+                    <span class="acts"><a class="btn small tinted"><i class="i i-refresh"></i>Reconnect</a><small>Is Tailscale on?</small></span>
+                  </span>
+                </div>
+                <a class="row proj stale" aria-label="homelab, on pi, not connected. Last seen 9:12">
+                  <span class="lead"><span class="tile"><i class="i i-projects"></i></span></span>
+                  <span class="body">
+                    <span class="title">homelab</span>
+                    <span class="meta"><i class="i i-branch"></i><span class="branch">main</span><span class="sep">·</span>last seen 9:12</span>
+                  </span>
+                </a>
+                <a class="row proj stale">
+                  <span class="lead"><span class="tile"><i class="i i-projects"></i></span></span>
+                  <span class="body">
+                    <span class="title">sensors</span>
+                    <span class="meta"><i class="i i-branch"></i><span class="branch">mqtt-retry</span><span class="sep">·</span>last seen 9:12</span>
+                  </span>
+                </a>
+              </div>
+            </section>
+
+            <section class="section">
+              <div class="section-head srv"><h2>box</h2><span class="health"><i class="ok"></i>Connected</span><span class="btn-icon"><i class="i i-ellipsis"></i></span></div>
+              <div class="list">
+                <a class="row proj">
+                  <span class="lead"><span class="tile"><i class="i i-projects"></i></span></span>
+                  <span class="body">
+                    <span class="title">hut-server</span>
+                    <span class="meta"><i class="i i-branch"></i><span class="branch">fix/attach-resize</span></span>
+                  </span>
+                  <span class="trail"><span class="counts"><span class="state waiting pill"><i class="glyph"></i>1</span></span><i class="i i-chevron-right chev"></i></span>
+                </a>
+              </div>
+            </section>
+          </div></div>
+
+          <div class="scroll-edge bottom"></div>
+          <a class="accessory glass">
+            <i class="glyph waiting"></i>
+            <span class="body"><b>claude · term.hut</b><span>Waiting on you · 2m</span></span>
+            <span class="btn-icon"><i class="i i-chevron-right"></i></span>
+          </a>
+          <div class="tabbar">
+            <nav class="tabs glass">
+              <a class="tab"><i class="i i-now"></i><span>Now</span><b class="badge">2</b></a>
+              <a class="tab on"><i class="i i-projects"></i><span>Projects</span></a>
+              <a class="tab"><i class="i i-settings"></i><span>Settings</span></a>
+            </nav>
+            <a class="tab-search glass" aria-label="Search"><i class="i i-search"></i></a>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:386px;left:160px"></span>
+        <span class="mark" data-n="2" style="top:440px;left:12px"></span>
+        <span class="mark" data-n="3" style="top:506px;left:208px"></span>
+        <span class="mark" data-n="4" style="top:625px;left:12px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>The head says it first.</b> A triangle and "Disconnected" in the section head, where Connected was: a different shape as well as a different color. <span class="cite">HIG · Color · Accessibility</span></li>
+          <li><b>An error row, inline,</b> at the top of that server's list, not an alert over the whole tab: the other servers keep working. It names the server and the cause in plain words, with the host and the timeout in the code face for anyone who needs them. <span class="cite">M3 · Error states · HIG · Writing</span></li>
+          <li><b>One next step.</b> Reconnect, a 44pt tinted button in the row, runs the same probe as today's Connect. The hint beside it is the likeliest fix, not a second button. <span class="cite">M3 · one primary action · 48dp</span></li>
+          <li><b>Last-known projects stay,</b> dimmed, with when they were last seen, so you can tell what's on pi; they don't push until pi is back. The section stays where you put it, so the list doesn't jump. <span class="cite">HIG · Lists · predictability</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (c) light mode, one server reconnecting -->
+    <figure class="shot">
+      <p class="shot-title"><b>C</b> · Light: box reconnecting after a wake</p>
+      <div class="phone light">
+        <div class="screen">
+          <div class="scroll"><div class="inner">
+            <div class="nav-row" style="padding:0 16px"><span class="spacer"></span><span class="btn-icon glass" aria-label="Add server"><i class="i i-plus"></i></span></div>
+            <h1 class="large-title">Projects</h1>
+
+            <section class="section">
+              <div class="section-head srv"><h2>studio</h2><span class="health"><i class="ok"></i>Connected</span><span class="btn-icon"><i class="i i-ellipsis"></i></span></div>
+              <div class="list">
+                <a class="row proj">
+                  <span class="lead"><span class="tile"><i class="i i-projects"></i></span></span>
+                  <span class="body">
+                    <span class="title">term.hut</span>
+                    <span class="meta"><i class="i i-branch"></i><span class="branch">ios-now</span><span class="ahead">↑2</span></span>
+                  </span>
+                  <span class="trail"><span class="counts"><span class="state waiting pill"><i class="glyph"></i>1</span><span class="state working"><i class="glyph"></i>1</span></span><i class="i i-chevron-right chev"></i></span>
+                </a>
+                <a class="row proj">
+                  <span class="lead"><span class="tile"><i class="i i-projects"></i></span></span>
+                  <span class="body">
+                    <span class="title">hut-docs</span>
+                    <span class="meta"><i class="i i-branch"></i><span class="branch">main</span></span>
+                  </span>
+                  <span class="trail"><i class="i i-chevron-right chev"></i></span>
+                </a>
+                <a class="row proj">
+                  <span class="lead"><span class="tile"><i class="i i-projects"></i></span></span>
+                  <span class="body">
+                    <span class="title">dotfiles</span>
+                    <span class="meta"><i class="i i-branch"></i><span class="branch">main</span></span>
+                  </span>
+                  <span class="trail"><i class="i i-chevron-right chev"></i></span>
+                </a>
+              </div>
+            </section>
+
+            <section class="section">
+              <div class="section-head srv"><h2>box</h2><span class="health working" role="status"><i class="glyph working"></i>Connecting…</span><span class="btn-icon"><i class="i i-ellipsis"></i></span></div>
+              <div class="list">
+                <a class="row proj" aria-label="hut-server, branch fix/attach-resize, 1 waiting on you, updating">
+                  <span class="lead"><span class="tile"><i class="i i-projects"></i></span></span>
+                  <span class="body">
+                    <span class="title">hut-server</span>
+                    <span class="meta"><i class="i i-branch"></i><span class="branch">fix/attach-resize</span></span>
+                  </span>
+                  <span class="trail"><span class="counts"><span class="state waiting pill"><i class="glyph"></i>1</span></span><i class="i i-chevron-right chev"></i></span>
+                </a>
+                <a class="row proj">
+                  <span class="lead"><span class="tile"><i class="i i-projects"></i></span></span>
+                  <span class="body">
+                    <span class="title">vtparse</span>
+                    <span class="meta"><i class="i i-branch"></i><span class="branch">perf/table</span></span>
+                  </span>
+                  <span class="trail"><span class="counts"><span class="state working"><i class="glyph"></i>1</span></span><i class="i i-chevron-right chev"></i></span>
+                </a>
+              </div>
+              <p class="section-foot">Back from the background: box is picking up where it left off.</p>
+            </section>
+
+            <section class="section">
+              <div class="section-head srv"><h2>pi</h2><span class="health"><i class="ok"></i>Connected</span><span class="btn-icon"><i class="i i-ellipsis"></i></span></div>
+              <div class="list">
+                <a class="row proj">
+                  <span class="lead"><span class="tile"><i class="i i-projects"></i></span></span>
+                  <span class="body">
+                    <span class="title">homelab</span>
+                    <span class="meta"><i class="i i-branch"></i><span class="branch">main</span></span>
+                  </span>
+                  <span class="trail"><i class="i i-chevron-right chev"></i></span>
+                </a>
+              </div>
+            </section>
+          </div></div>
+
+          <div class="scroll-edge bottom"></div>
+          <a class="accessory glass">
+            <i class="glyph waiting"></i>
+            <span class="body"><b>claude · term.hut</b><span>Waiting on you · 2m</span></span>
+            <span class="btn-icon"><i class="i i-chevron-right"></i></span>
+          </a>
+          <div class="tabbar">
+            <nav class="tabs glass">
+              <a class="tab"><i class="i i-now"></i><span>Now</span><b class="badge">2</b></a>
+              <a class="tab on"><i class="i i-projects"></i><span>Projects</span></a>
+              <a class="tab"><i class="i i-settings"></i><span>Settings</span></a>
+            </nav>
+            <a class="tab-search glass" aria-label="Search"><i class="i i-search"></i></a>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:446px;left:174px"></span>
+        <span class="mark" data-n="2" style="top:621px;left:378px"></span>
+        <span class="mark" data-n="3" style="top:228px;left:260px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>Connecting is a turning ring</b> and the word, in the working color; under Reduce Motion the ring stands still and the word still says it. No button: there's nothing to do yet. <span class="cite">HIG · Progress indicators · Reduce Motion</span></li>
+          <li><b>Stale, but usable.</b> Coming back from the background wakes each server (docs/mobile.md: foreground = wake). Its projects keep their last counts and still open, and the footnote says why the ring is there. If it fails, the row from B takes over. <span class="cite">M3 · Loading states</span></li>
+          <li><b>The same screen in light.</b> Default's palette as a light source: white cells on a light grey floor, the state hues darkened to keep 4.5:1 on white. The waiting capsule and the tint still lead. <span class="cite">HIG · Dark Mode · WCAG 1.4.3</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+  </div>
+</main>
+</body>
+</html>
