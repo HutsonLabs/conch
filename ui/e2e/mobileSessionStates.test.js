@@ -229,11 +229,19 @@ describe.skipIf(!ready)("the session's states (states B, C, F)", () => {
     try {
       const p = ui.page;
       expect(await phase(ui)).toBe("ended");
-      // The title: Done's check and "Ended" (no end time on record here).
+      // The title: Done's check and "Ended" (no end time on record here),
+      // the capsule's own state line, read from the session's agent card.
       await p.waitForFunction(() => document.querySelector(".m-ses-title")?.getAttribute("aria-label") === "claude in hut-server, ended");
-      expect(await p.textContent(".m-sst-word")).toBe("Ended");
-      expect(await p.locator(".m-sst-word .m-glyph.done").count()).toBe(1);
-      expect(await p.isVisible(".m-ses-state")).toBe(false);
+      expect(await p.textContent(".m-ses-name")).toBe("claude · hut-server");
+      expect(await p.isVisible(".m-ses-state")).toBe(true);
+      expect(await p.textContent(".m-ses-state")).toBe("Ended");
+      expect(await p.locator(".m-ses-state .m-glyph.done").count()).toBe(1);
+      expect(await p.locator(".m-ses-title .m-state").count()).toBe(1); // one state, not two
+      expect(await p.locator(".m-sst-word").count()).toBe(0);
+      // It stays so: nothing redraws the label away from the state.
+      await sleep(1500);
+      expect(await p.getAttribute(".m-ses-title", "aria-label")).toBe("claude in hut-server, ended");
+      expect(await p.textContent(".m-ses-state")).toBe("Ended");
       // The transcript stays at full strength; no keyboard, no session bar.
       expect(await p.evaluate(() => getComputedStyle(document.getElementById("terminal-pane")).opacity)).toBe("1");
       expect(await p.isVisible(".m-ses-bar")).toBe(false);

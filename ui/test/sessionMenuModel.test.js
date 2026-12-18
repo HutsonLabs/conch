@@ -7,7 +7,7 @@
 // view). Nothing here approves, stops or deletes an agent.
 import { test, expect } from "bun:test";
 import {
-  FONT, fontSize, stepFont, sessionKind, cardFor, closeEntry, closePrompt, menuEntries, visibleText,
+  FONT, fontSize, stepFont, sessionKind, cardFor, closeEntry, closePrompt, menuEntries, visibleText, canDetach,
 } from "../src/sessionMenuModel.js";
 
 test("the text size: 13pt to start (Q18), the settings' 8–32 bounds, what the palette and VoiceOver say", () => {
@@ -146,4 +146,26 @@ test("Copy screen copies what's on screen: the rows in view, wrapped rows joined
   // A view that starts mid-line starts at the line.
   expect(visibleText(buffer, 2, 2)).toBe("$ echo a very long command\ndone");
   expect(visibleText(buffer, 0, 1)).toBe("old line");
+});
+
+test("Close tab: another device's session attached here closes its tab on this phone only, and never ends it", () => {
+  // Only another device's session that this phone attached (a watched tab).
+  expect(canDetach({ kind: "other", watch: "rw" })).toBe(true);
+  expect(canDetach({ kind: "other", watch: "ro" })).toBe(true);
+  // Shown here some other way (a host layout's pane): not this phone's tab to drop.
+  expect(canDetach({ kind: "other", watch: null })).toBe(false);
+  // This phone's own: Close session is the way.
+  expect(canDetach({ kind: "own", watch: null })).toBe(false);
+  expect(canDetach({ kind: "plain", watch: null })).toBe(false);
+  const entries = menuEntries({
+    font: fontSize(13), dpad: false, review: true, detach: true,
+    close: closeEntry({ kind: "other", agent: "claude", tabCount: 2, busy: true }),
+  });
+  expect(ids(entries)).toEqual(["font", "-", "rename", "copy", "select", "-", "keys", "dpad", "-", "review", "-", "detach", "close"]);
+  const by = Object.fromEntries(entries.filter((e) => e !== "-").map((e) => [e.id, e]));
+  // Not destructive, not greyed: it says the session goes on.
+  expect(by.detach).toEqual({ id: "detach", label: "Close tab", sub: "The session keeps running", icon: "xmark" });
+  expect(by.close).toMatchObject({ disabled: true, sub: "Started on another device", role: "destructive" });
+  // Without it, no Close tab.
+  expect(ids(menuEntries({ font: fontSize(13), close: closeEntry({ kind: "own", tabCount: 2 }) }))).not.toContain("detach");
 });

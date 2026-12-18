@@ -11,10 +11,14 @@
 //   Customize keys    the key row editor on the terminal row (mobileKeyEditor.js)
 //   D-pad             checkable (mobileDpad.js setDpadOn)
 //   Review changes    an agent's: the review route for its card (ctx.openReview)
+//   Close tab         another device's session attached here: its tab closes
+//                     on this phone (detached, terminals.js closeTabQuietly
+//                     keeping its session) and the screen pops; it runs on
 //   Close session     last and red; this phone's own session only, behind one
 //                     confirmation: its holder ends through
 //                     shellPersist.stopSessions, as the desktop's Sessions
-//                     view ends one (Q8), the tab closes, and the screen pops
+//                     view ends one (Q8), the tab closes without asking
+//                     again (terminals.js closeTabQuietly), and the screen pops
 //
 // Close session is not an agent control: nothing here approves, stops or
 // deletes an agent, and no removed agent command is called
@@ -29,20 +33,15 @@ import { anchorsSnapshot, connKey } from "./anchors.js";
 import { agentCards } from "./agentStore.js";
 import { reviewTarget } from "./agentModel.js";
 import { getSetting, setSettings } from "./settings.js";
-import { activeTerm, activeTermId, tabStates, persistentPanes, scheduleFit, claimFront } from "./terminals.js";
+import { activeTerm, activeTermId, tabStates, persistentPanes, scheduleFit, claimFront, closeTabQuietly } from "./terminals.js";
 import { sessionFor, stopSessions } from "./shellPersist.js";
 import { openKeyEditor } from "./mobileKeyEditor.js";
 import { dpadOn, setDpadOn } from "./mobileDpad.js";
 import { copyText } from "./clipboard.js";
 import { toast, confirmDialog, promptDialog } from "./toast.js";
 import {
-  fontSize, stepFont, sessionKind, cardFor, closeEntry, closePrompt, menuEntries, visibleText,
+  fontSize, stepFont, sessionKind, cardFor, closeEntry, closePrompt, menuEntries, visibleText, canDetach,
 } from "./sessionMenuModel.js";
-
-// After its holder is stopped, how long a tab may take to stop looking busy
-// (terminals.js pollCommands reads a remote host every other 3s pass) before
-// it is closed: closing a busy tab asks again, and one question is enough.
-const SETTLE_MS = 8_000;
 
 // The terminal's strip as last rendered: the tab's stable key (renames),
 // whether it watches another device's shell, how many tabs there are.
@@ -59,7 +58,6 @@ attachSession(({ ctx: c }) => {
 });
 
 const baseName = (p) => String(p ?? "").replace(/\/+$/, "").split("/").pop() || p;
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /// What the menu needs to know about the session in front.
 function facts(session) {
@@ -77,8 +75,9 @@ function facts(session) {
   const agent = session?.agent ?? card?.agent ?? st?.agent ?? null;
   const kind = sessionKind({ watch: item?.watch ?? null, own, card });
   const close = closeEntry({ kind, agent, tabCount: term.list.length, busy: !!(st?.running || st?.agent) });
+  const detach = canDetach({ kind, watch: item?.watch ?? null });
   return {
-    item, anchor, conn, own, card, agent, kind, close,
+    item, anchor, conn, own, card, agent, kind, close, detach,
     title: session?.title ?? item?.title ?? "Session",
     project: anchor ? baseName(anchor.path) : "",
     review: card && reviewTarget(card) ? card.id : null,
@@ -89,7 +88,7 @@ function facts(session) {
 export function openSessionMenu(button, session) {
   const f = facts(session);
   const font = fontSize(getSetting("termFontSize"));
-  const entries = menuEntries({ font, dpad: dpadOn(), review: !!f.review, close: f.close });
+  const entries = menuEntries({ font, dpad: dpadOn(), review: !!f.review, detach: f.detach, close: f.close });
   let handle = null;
 
   /// Step the text size; the palette's value, its name and the halves follow.
@@ -115,7 +114,6 @@ export function openSessionMenu(button, session) {
       b.disabled = !on;
       if (on) b.removeAttribute("aria-disabled");
       else b.setAttribute("aria-disabled", "true");
-      b.style.opacity = on ? "" : "0.35";
     }
   };
 
@@ -126,6 +124,7 @@ export function openSessionMenu(button, session) {
     keys: () => openKeyEditor("terminal"),
     dpad: () => setDpadOn(!dpadOn()),
     review: () => f.review && ctx?.openReview(f.review),
+    detach: () => closeTab(f),
     close: () => closeSession(f),
   };
   const shaped = entries.map((e) => {
@@ -189,23 +188,23 @@ async function closeSession(f) {
       return;
     }
     ctx?.pop();
-    // The tab sees its shell exit; once it no longer looks busy, it goes
-    // without asking a second time (else it stays, saying it exited).
-    const until = Date.now() + SETTLE_MS;
-    for (;;) {
-      const st = tabStates().get(tid);
-      if (!st) return; // already gone
-      if (!st.running && !st.agent) break;
-      if (Date.now() > until) return;
-      await sleep(250);
-    }
-    await strip?.onClose?.(tid);
+    // Asked once already: the tab goes without its own busy question.
+    closeTabQuietly(tid);
     return;
   }
   // A plain shell: closing its tab ends it (terminals.js closeTab, which
   // asks itself when the shell is busy — then that is the one question).
   await strip?.onClose?.(tid);
   if (!term.list.some((t) => t.id === tid)) ctx?.pop();
+}
+
+/// Close tab: another device's session, detached here. Its tab closes on
+/// this phone with its session kept (nothing stopped or killed: it runs on
+/// where it started), and the screen goes back.
+function closeTab(f) {
+  if (!f.detach || !f.item) return;
+  ctx?.pop();
+  closeTabQuietly(f.item.id, { keepSession: true });
 }
 
 setSessionMenu(openSessionMenu);

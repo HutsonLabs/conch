@@ -126,3 +126,25 @@ test("the dots: one per session, the current one long; past seven, a window arou
   expect(dots(barModel({ sessions: many, current: "term:tab7" }))).toEqual([false, false, false, true, false, false, false]);
   expect(dots(barModel({ sessions: many, current: "term:tab12" }))).toEqual([false, false, false, false, false, false, true]);
 });
+
+test("the session's agent card, when known, says the state: waiting with the time since it began, ended with when", () => {
+  const local = (h, m) => new Date(2026, 11, 18, h, m).getTime();
+  const card = (extra) => ({ id: "c1", agent: "claude", status: "waiting", activity: (NOW - 2 * 60_000) / 1000, ...extra });
+  // Waiting, by the card (its tab's dot says nothing yet): the time since it began.
+  const waiting = barModel({ sessions: [S("term:tab1", "claude", { agent: "claude", card: card() })], current: "term:tab1", project: "term.hut", now: NOW });
+  expect(waiting.current.state).toMatchObject({ kind: "waiting", word: "Waiting on you", glyph: "waiting" });
+  expect(stateLine(waiting.current)).toBe("Waiting on you · 2m");
+  expect(valueText(waiting)).toBe("1 of 1, claude · term.hut, waiting on you");
+  // The card wins over the tab's dot.
+  const byDot = barModel({ sessions: [S("term:tab1", "claude", { agent: "claude", dot: "run", card: card() })], current: "term:tab1", now: NOW });
+  expect(byDot.current.state.kind).toBe("waiting");
+  // Ended: Done's check, "Ended · 21:27" when its end is on record, else "Ended".
+  const ended = barModel({ sessions: [S("term:tab1", "claude", { agent: "claude", card: card({ status: "done", ended: true, endedAt: local(21, 27) }) })], current: "term:tab1", now: NOW });
+  expect(ended.current.state).toMatchObject({ kind: "ended", glyph: "done", word: "Ended · 21:27", label: "ended at 21:27" });
+  expect(stateLine(ended.current)).toBe("Ended · 21:27");
+  const noTime = barModel({ sessions: [S("term:tab1", "claude", { agent: "claude", card: card({ status: "ended", activity: null }) })], current: "term:tab1", now: NOW });
+  expect(stateLine(noTime.current)).toBe("Ended");
+  // Working by its card: no time beside it.
+  const working = barModel({ sessions: [S("term:tab1", "claude", { agent: "claude", card: card({ status: "working" }) })], current: "term:tab1", now: NOW });
+  expect(stateLine(working.current)).toBe("Working");
+});

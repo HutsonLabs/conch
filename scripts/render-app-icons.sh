@@ -75,8 +75,13 @@ cp "$TMP/flat.png" "$MASTERS/midnight-1024.png"
 cp "$TMP/ground.png" "$MASTERS/midnight-ground-1024.png"
 cp "$TMP/glyph.png" "$MASTERS/midnight-glyph-1024.png"
 # ictool draws the iOS tile with its corners clear; laid on the ground it's
-# opaque, as App Store Connect wants (iOS masks the corners anyway).
-magick "$TMP/ground.png" "$TMP/ios.png" -composite -alpha off "$MASTERS/midnight-ios-1024.png"
+# opaque, as App Store Connect wants (iOS masks the corners anyway). Written
+# as PNG32 (RGBA, every pixel opaque): Tauri's iOS icon step refuses RGB.
+magick "$TMP/ground.png" "$TMP/ios.png" -composite -alpha off PNG32:"$MASTERS/midnight-ios-1024.png"
+case "$(magick identify -format '%[channels] %[opaque]' "$MASTERS/midnight-ios-1024.png")" in
+  "srgba "*" True") ;;
+  *) echo "render-app-icons: $MASTERS/midnight-ios-1024.png must be opaque RGBA" >&2; exit 1 ;;
+esac
 
 # Linux, Windows, Android: `cargo tauri icon`. It also writes iOS PNGs
 # (icons/ios, gen/apple's AppIcon.appiconset), which the iOS app doesn't use:

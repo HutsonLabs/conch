@@ -14,8 +14,12 @@
 //
 // The iPad (html.ipad) keeps the drawer it had (IpadServerSheet, below).
 //
-// Resolves, once the sheet closes, to the descriptor to show (Open <name>, a
-// project tapped, or an edited server however it closes), else null.
+// On D, a project tapped opens that project (its Sessions, pushed through
+// the router), and Open <name> its projects (the Projects tab, where they're
+// filed under the server); then it resolves null, since there is nothing left
+// for the caller to show. Without the router (setServerSheetNav: the phone's
+// shell sets it), or for an edited server however it closes, it resolves to
+// the descriptor to show; else null.
 import { invoke } from "./tauri.js";
 import { isPhone } from "./platform.js";
 import { asDialog } from "./a11y.js";
@@ -36,6 +40,14 @@ import { ICONS } from "./mobileIcons.js";
 import { NOT_CONNECTED } from "./mobileStates.js";
 import { discoveryPlan, DISCOVERY_CAP } from "./servers.js";
 import { formView, defaultName, stageView, hostKeyView, readyView, projectRows } from "./addServerModel.js";
+import { switchTab, popTo } from "./mobileNav.js";
+
+// The router's ctx (mobileUi.js), for Ready's project rows and Open <name>.
+let navCtx = null;
+/// Give the sheet the router: `ctx` with `nav`, `setNav` and `push`.
+export function setServerSheetNav(ctx) {
+  navCtx = ctx ?? null;
+}
 
 const BOLT =
   '<svg class="mi" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M13.2 2.4 4.6 13.1c-.4.5 0 1.2.6 1.2h5.6l-1.4 7.1c-.1.7.7 1.1 1.2.5l8.6-10.7c.4-.5 0-1.2-.6-1.2H13l1.4-7.1c.1-.7-.8-1.1-1.2-.5Z"/></svg>';
@@ -732,19 +744,27 @@ class ServerSheet {
       }
       s2.append(list);
     }
+    // Open <name>: its projects, on the Projects tab (add-server D note 4).
     const openBtn = mkBtn(v.open, "m-as-btn primary", () => {
-      this.value = this.conn;
+      if (!navCtx) {
+        this.value = this.conn;
+        return this.close();
+      }
+      this.value = null;
       this.close();
+      navCtx.setNav(popTo(switchTab(navCtx.nav, "projects"), 0));
     });
     openBtn.type = "button";
     this.paint("ready", v.title, [hero, s1, s2], [openBtn]);
     this.say(v.title);
   }
 
+  /// A project found: it opens, its Sessions pushed through the router.
   async openProject(p) {
-    this.value = this.conn;
-    await anchorRemote(this.conn, p.path);
+    const id = await anchorRemote(this.conn, p.path);
+    this.value = navCtx && id ? null : this.conn;
     this.close();
+    if (navCtx && id) navCtx.push({ view: "project", id, seg: "sessions" });
   }
 
   // --- closing -------------------------------------------------------------------

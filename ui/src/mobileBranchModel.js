@@ -10,8 +10,10 @@
 // (agentSessions.js claudeWhere).
 //
 //   - Worktrees first: the current checkout (checked, with its path and
-//     ↑ ↓), then each other worktree; one an agent works in says so, which
-//     is why you'd think twice about switching to it.
+//     ↑ ↓), then each other worktree; one an agent works in says so. One
+//     the app follows as a project opens it; one it doesn't opens the
+//     session of the agent working there, or is greyed with the reason —
+//     git refuses to check out a branch another worktree holds.
 //   - Then the branches no worktree holds, each with its upstream (or
 //     "local only") and ↑ ↓ when known; then the remote branches no local
 //     one tracks (switching to one makes a local tracking branch), capped as
@@ -48,6 +50,10 @@ const abWords = (ahead, behind) => [ahead > 0 ? `${ahead} ahead` : "", behind > 
 // The state that says most, for a worktree with more than one agent in it.
 const RANK = { waiting: 0, working: 1, error: 2, done: 3, ended: 4, unknown: 5 };
 
+/// Why a worktree the app doesn't follow, with no agent session to open,
+/// can't be picked: git refuses a branch another worktree has checked out.
+export const NOT_HERE = "Checked out in its own worktree";
+
 /// The Worktrees group: the checkout at `root` on `branch` (↑ `ahead`
 /// ↓ `behind`), then the other worktrees, from `children` (`{ id, path,
 /// branch }`, the projects the app follows under this one) and `cards` (the
@@ -58,7 +64,7 @@ export function worktreeRows({ root, branch = null, ahead = 0, behind = 0, child
   if (branch) {
     const ab = abText(ahead, behind);
     rows.push({
-      kind: "worktree", name: branch, current: true, path: here, anchorId: null, state: null,
+      kind: "worktree", name: branch, current: true, path: here, anchorId: null, state: null, open: null, disabled: null,
       meta: [shortPath(here, ""), ...(ab ? [ab] : [])],
       label: [branch, "current", ...abWords(ahead, behind)].join(", "),
     });
@@ -67,7 +73,7 @@ export function worktreeRows({ root, branch = null, ahead = 0, behind = 0, child
   const at = (path) => {
     const p = trim(path);
     if (!p || p === here) return null;
-    if (!others.has(p)) others.set(p, { path: p, branch: null, anchorId: null, state: null, agent: null });
+    if (!others.has(p)) others.set(p, { path: p, branch: null, anchorId: null, state: null, agent: null, open: null, openRank: 9 });
     return others.get(p);
   };
   for (const c of children ?? []) {
@@ -81,9 +87,16 @@ export function worktreeRows({ root, branch = null, ahead = 0, behind = 0, child
     if (!w) continue;
     w.branch = w.branch ?? card.where.branch ?? null;
     const st = stateOf(card);
-    if (!w.state || (RANK[st.kind] ?? 9) < (RANK[w.state.kind] ?? 9)) {
+    const rank = RANK[st.kind] ?? 9;
+    if (!w.state || rank < (RANK[w.state.kind] ?? 9)) {
       w.state = st;
       w.agent = card.agent ?? "agent";
+    }
+    // The session to open there: the one that says most, of those the
+    // phone can open (a card with a ref).
+    if (card.ref && (!w.open || rank < w.openRank)) {
+      w.open = card.ref;
+      w.openRank = rank;
     }
   }
   for (const w of others.values()) {
@@ -92,10 +105,14 @@ export function worktreeRows({ root, branch = null, ahead = 0, behind = 0, child
     const state = w.state && w.state.word
       ? { kind: w.state.kind, glyph: w.state.glyph, tone: w.state.tone, word: `${w.agent} ${w.state.word.toLowerCase()}` }
       : null;
+    // Not followed as a project: git won't check its branch out here, so
+    // the row opens the agent's session there, or says why it can't.
+    const open = w.anchorId ? null : w.open;
+    const disabled = w.anchorId || open ? null : NOT_HERE;
     rows.push({
-      kind: "worktree", name, branch: w.branch, current: false, path: w.path, anchorId: w.anchorId, state,
-      meta: [rel],
-      label: [name, ...(state ? [state.word] : []), `in ${rel}`].join(", "),
+      kind: "worktree", name, branch: w.branch, current: false, path: w.path, anchorId: w.anchorId, state, open, disabled,
+      meta: disabled ? [rel, disabled] : [rel],
+      label: [name, ...(state ? [state.word] : []), `in ${rel}`, ...(disabled ? [`unavailable: ${disabled.toLowerCase()}`] : [])].join(", "),
     });
   }
   return rows;

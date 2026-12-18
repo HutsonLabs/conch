@@ -36,7 +36,7 @@ test("a path reads from the project's root when it's under it, else from home", 
 });
 
 test("worktrees: the current checkout first, checked, with its path and ↑ ↓; one an agent works in says so", () => {
-  const rows = worktreeRows({ root: ROOT, branch: "ios-now", ahead: 2, behind: 1, cards: [WORKING] });
+  const rows = worktreeRows({ root: ROOT, branch: "ios-now", ahead: 2, behind: 1, cards: [{ ...WORKING, ref: "hutson@studio:0/termhut/holder:hut_sh_termhutwork" }] });
   expect(rows.map((r) => [r.name, r.current, r.meta])).toEqual([
     ["ios-now", true, ["~/code/term.hut", "↑2 ↓1"]],
     ["ios-projects", false, [".worktrees/ios-projects"]],
@@ -123,4 +123,30 @@ test("a switch git refuses for local changes offers stash & switch, as the deskt
   expect(createdToast("feat", "jj")).toBe("Created bookmark feat");
   expect(newBranchTitle("git")).toBe("New branch");
   expect(newBranchTitle("jj")).toBe("New bookmark");
+});
+
+test("worktrees the app doesn't follow: an agent's opens its session; one with none to open is greyed and says why — never a switch git refuses", () => {
+  const REF = "hutson@studio:0/termhut/holder:hut_sh_termhutwork";
+  // The agent working there: the row opens its session (its card's ref).
+  const withAgent = worktreeRows({ root: ROOT, branch: "ios-now", cards: [{ ...WORKING, ref: REF }] });
+  expect(withAgent[1]).toMatchObject({ name: "ios-projects", anchorId: null, open: REF, disabled: null });
+  expect(withAgent[1].label).toBe("ios-projects, claude working, in .worktrees/ios-projects");
+  // The one that says the state is the one opened: waiting outranks working.
+  const two = worktreeRows({ root: ROOT, branch: "ios-now", cards: [{ ...WORKING, ref: "a" }, { ...WORKING, status: "waiting", ref: "b" }] });
+  expect(two[1].open).toBe("b");
+  // A card the phone can't open (no ref): another with one still opens.
+  expect(worktreeRows({ root: ROOT, branch: "ios-now", cards: [{ ...WORKING, status: "waiting" }, { ...WORKING, ref: "a" }] })[1].open).toBe("a");
+  // Nothing to open there: greyed, with the reason in the row and in its sentence.
+  const none = worktreeRows({ root: ROOT, branch: "ios-now", cards: [WORKING] });
+  expect(none[1]).toMatchObject({ open: null, disabled: "Checked out in its own worktree" });
+  expect(none[1].meta).toEqual([".worktrees/ios-projects", "Checked out in its own worktree"]);
+  expect(none[1].label).toBe("ios-projects, claude working, in .worktrees/ios-projects, unavailable: checked out in its own worktree");
+  // A worktree the app follows opens as a project, whatever works there.
+  const followed = worktreeRows({
+    root: ROOT, branch: "ios-now", cards: [WORKING],
+    children: [{ id: "wt1", path: `${ROOT}/.worktrees/ios-projects`, branch: "ios-projects" }],
+  });
+  expect(followed[1]).toMatchObject({ anchorId: "wt1", open: null, disabled: null });
+  // The current checkout is neither.
+  expect(none[0]).toMatchObject({ open: null, disabled: null });
 });

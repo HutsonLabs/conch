@@ -57,8 +57,14 @@ export function stateLine(s) {
   return s.ago && s.state.kind === "waiting" ? `${s.state.word} · ${s.ago}` : s.state.word;
 }
 
+/// When the card's state began, in ms, as far as the cards know: its last
+/// activity (seconds, as the cards carry it). Null without one.
+const cardSince = (card) => (typeof card?.activity === "number" ? card.activity * 1000 : null);
+
 /// The bar's model. `sessions`: the project's sessions in order, each
-/// `{ ref, title, agent, dot, branch?, server?, activity?, serverState?, card? }`;
+/// `{ ref, title, agent, dot, branch?, server?, activity?, serverState?, card? }`
+/// (`card` the session's agent card: its state wins over the dot, "Ended ·
+/// 21:27" included, and its activity is the time beside "Waiting on you");
 /// `current`: the ref on screen; `project`: its name. Returns
 /// `{ sessions, count, index, current, prev, next, peek, project }`, every
 /// session dressed with its `state`, `sub` ("main · studio"), `heading` and
@@ -72,7 +78,7 @@ export function barModel({ sessions = [], current = null, project = "", now = Da
       agent: s.agent ?? null,
       project,
       state,
-      ago: ago(s.activity ?? null, now),
+      ago: ago(s.activity ?? cardSince(s.card), now),
       sub: [s.branch, s.server].filter(Boolean).join(" · "),
       heading: project ? `${s.title} · ${project}` : s.title ?? "",
     };

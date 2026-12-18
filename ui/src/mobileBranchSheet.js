@@ -9,7 +9,10 @@
 // buildBranchMenu), with its data (git_branches) and its rules:
 //   - a row switches to its branch (git_checkout; a remote one makes a local
 //     tracking branch), closes the sheet and says so; the current one just
-//     closes it. A worktree the app follows as a project opens that project.
+//     closes it. A worktree the app follows as a project opens that project;
+//     one it doesn't opens the session of the agent working there
+//     (ctx.openSession), or is greyed with the reason — never a git_checkout
+//     git refuses for a branch another worktree holds.
 //   - git refusing for local changes offers Stash & switch (git_stash_push,
 //     untracked included, then the switch again), as the desktop's dialog
 //     does; under jj, which has no stash, the refusal is just shown.
@@ -117,7 +120,7 @@ export function openBranchSheet(button, env) {
     if (e.key !== "Enter") return;
     // The top match, as the desktop's Enter: type, Return, done.
     e.preventDefault();
-    lists.querySelector(".m-br-row:not([aria-current])")?.click();
+    lists.querySelector(".m-br-row:not([aria-current]):not([aria-disabled])")?.click();
   });
 
   let sig = "";
@@ -156,6 +159,7 @@ export function openBranchSheet(button, env) {
     b.dataset.kind = r.kind;
     b.setAttribute("aria-label", r.label);
     if (r.current) b.setAttribute("aria-current", "true");
+    if (r.disabled) b.setAttribute("aria-disabled", "true");
     if (busy === r.name) b.setAttribute("aria-busy", "true");
     const lead = el("span", "m-br-lead");
     lead.append(icon("branch"));
@@ -235,11 +239,19 @@ export function openBranchSheet(button, env) {
   async function pick(r) {
     if (busy) return;
     if (r.current) return h.close();
+    // Not followed, nothing to open there: git would refuse; the row says why.
+    if (r.disabled) return;
     // A worktree the app follows is a project of its own: open it.
     if (r.anchorId) {
       h.close();
       return ctx.setNav(replaceTop(ctx.nav, { id: r.anchorId, seg: undefined }));
     }
+    // One it doesn't follow, with an agent at work in it: that agent's session.
+    if (r.kind === "worktree" && r.open) {
+      h.close();
+      return ctx.openSession(r.open);
+    }
+    if (r.kind === "worktree") return;
     busy = r.name;
     paint();
     const ok = await attempt(r.name, () => invoke("git_checkout", { path, branch: r.name, conn }), switchedToast(r.name, vcs()));

@@ -125,8 +125,11 @@ html.mobile .m-menu-row .ic { flex: none; display: grid; }
 html.mobile .m-menu-row .ic .mi { width: 20px; height: 20px; }
 html.mobile .m-menu-row.destructive { color: var(--m-error); }
 html.mobile .m-menu-row.destructive small { color: inherit; opacity: .8; }
-html.mobile .m-menu-row:disabled { color: var(--m-label-3); }
-html.mobile .m-menu-row:disabled small { color: inherit; }
+/* A row or a palette half that does nothing now (Close session on another
+   device's session; A− or A+ at the text size's bounds): greyed, still read. */
+html.mobile :is(.m-menu-row, .m-menu-pal):is(:disabled, [aria-disabled="true"]) { color: var(--m-label-3); }
+html.mobile .m-menu-row:is(:disabled, [aria-disabled="true"]) small { color: inherit; }
+html.mobile .m-menu-pal:is(:disabled, [aria-disabled="true"]):active { background: var(--m-fill); }
 html.mobile .m-menu-row.chk { padding-left: 12px; gap: 8px; }
 html.mobile .m-menu-row .ck { flex: none; width: 15px; display: grid; }
 html.mobile .m-menu-row .ck .mi { width: 15px; height: 15px; }
@@ -299,3 +302,8 @@ html.mobile[data-glass="solid"] .m-menu { --m-menu-bg: var(--bg-alt); --m-menu-f
 @keyframes m-sheet-dim-in { from { opacity: 0; } }
 @keyframes m-sheet-dim-out { to { opacity: 0; } }
 @keyframes m-menu-in { from { opacity: 0; transform: scale(.4); } }
+
+/* The branch sheet's worktree row with nothing to open here (mobileBranchSheet.js):
+   greyed, its reason in the row. */
+html.mobile .m-br .m-br-row[aria-disabled="true"] .m-br-title { color: var(--m-label-2); }
+html.mobile .m-br .m-br-row[aria-disabled="true"]:active { background: none; }

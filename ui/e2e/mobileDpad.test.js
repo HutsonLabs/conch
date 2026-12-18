@@ -124,11 +124,12 @@ describe.skipIf(!ready)("the D-pad (session F–J)", () => {
       expect(await p.isVisible(".m-dpad")).toBe(false);
       expect(await p.isVisible(".m-ses-top")).toBe(true);
       expect(await p.isVisible(".m-ses-bar")).toBe(true);
-      // The capsule's tap, with it on: the top and bar back, the pad 14 over
-      // the bar (session L); the next press folds them away again.
+      // On again: the top and bar stay up, the pad 14 over the bar (session
+      // L), until the first press on the pad folds them away.
       await p.evaluate(async () => (await import("/src/mobileDpad.js")).setDpadOn(true));
-      await p.click(".m-ses-mini");
       await sleep(500); // its spring
+      expect(await p.isVisible(".m-ses-top")).toBe(true);
+      expect(await p.isVisible(".m-ses-mini")).toBe(false);
       expect(await p.isVisible(".m-ses-bar")).toBe(true);
       const bar = await box(ui, ".m-ses-pages");
       const pad2 = await box(ui, ".m-dpad-face");
@@ -611,15 +612,15 @@ describe.skipIf(!ready)("the D-pad on its side, its switches, and Settings › K
       expect(await p.getAttribute(sw, "role")).toBe("switch");
       expect(await p.getAttribute(sw, "aria-checked")).toBe("false");
       expect(await p.isVisible(".m-dpad")).toBe(false);
-      // On from the bar: the pad in the thumb zone, the top folded.
+      // On from the bar: the pad shows, and the top and the bar stay up
+      // (session L) — the switch stays under your finger — the pad 14 over the bar.
       await p.click(sw);
       await sleep(500);
       expect(await setting(ui, "mobile.dpad")).toBe(true);
       expect(await p.isVisible(".m-dpad")).toBe(true);
-      expect(await p.isVisible(".m-ses-bar")).toBe(false);
-      // The capsule: the top and bar back, the switch on, the pad 14 over the bar.
-      await p.click(".m-ses-mini");
-      await sleep(500);
+      expect(await p.isVisible(".m-ses-bar")).toBe(true);
+      expect(await p.isVisible(".m-ses-top")).toBe(true);
+      expect(await p.isVisible(".m-ses-mini")).toBe(false);
       expect(await p.getAttribute(sw, "aria-checked")).toBe("true");
       const bar = await box(ui, ".m-ses-pages");
       const pad = await box(ui, ".m-dpad-face");
@@ -635,15 +636,14 @@ describe.skipIf(!ready)("the D-pad on its side, its switches, and Settings › K
       expect(await setting(ui, "mobile.dpad")).toBe(false);
       expect(await p.getAttribute(sw, "aria-checked")).toBe("false");
       expect(await p.isVisible(".m-dpad")).toBe(false);
-      // On from ⋯, the capsule, then a press: the top and bar fold again.
+      // On from ⋯: the top and bar stay up until the first press, then fold.
       await p.click(".m-ses-more");
       await p.waitForSelector('.m-menu[role="menu"]');
       await p.click('.m-menu [role="menuitemcheckbox"]');
-      await sleep(400);
-      await p.click(".m-ses-mini");
       await sleep(500);
       expect(await p.getAttribute(sw, "aria-checked")).toBe("true");
       expect(await p.isVisible(".m-ses-bar")).toBe(true);
+      expect(await p.isVisible(".m-ses-top")).toBe(true);
       const before = writes(ui).length;
       await tap(ui, await padPoint(ui, ...KEY_AT.down));
       await sleep(500);
@@ -691,12 +691,12 @@ describe.skipIf(!ready)("the D-pad on its side, its switches, and Settings › K
       const prev = await box(ui, ".m-kprev-pad");
       const prevBox = await box(ui, ".m-kprev");
       expect([prev.width, Math.round(prevBox.x + prevBox.width - prev.x - prev.width)]).toEqual([112, 14]);
-      // Customize keys: SET2's sheet, today the key row editor on the terminal row.
+      // Customize keys: the key row's sheet (mobileKeyEditor.js), on the terminal row.
       await p.click('[data-row="keys"]');
-      await p.waitForSelector(".m-keyed");
-      expect(await p.getAttribute('.m-seg [data-kind="terminal"]', "aria-selected")).toBe("true");
-      await p.click('.m-keyed [aria-label="Cancel"]');
-      await p.waitForSelector(".m-keyed", { state: "detached" });
+      await p.waitForSelector(".m-sheet.m-keysheet");
+      expect(await p.getAttribute('.m-ke-segb[data-kind="terminal"]', "aria-pressed")).toBe("true");
+      await p.click('.m-keysheet [aria-label="Cancel"]');
+      await p.waitForSelector(".m-sheet.m-keysheet", { state: "detached" });
       // The switch, the hand, the size, the fade, the repeat.
       const sw = '[data-row="dpad"]';
       expect([await p.getAttribute(sw, "role"), await p.getAttribute(sw, "aria-checked")]).toEqual(["switch", "false"]);

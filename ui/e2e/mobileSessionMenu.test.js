@@ -11,7 +11,7 @@
 // Transparency, contrast in dark and light.
 import { test, expect, describe } from "bun:test";
 import { browserPath, playwright } from "./harness.js";
-import { bootPhone, phoneInsets } from "./mobileFixture.js";
+import { bootPhone, phoneInsets, OSC } from "./mobileFixture.js";
 import { SCREENS } from "./iphoneWorld.js";
 import {
   assertTargets, assertNames, assertReducedMotion, assertReducedTransparency, assertContrast,
@@ -150,6 +150,21 @@ describe.skipIf(!ready)("the session's ⋯ menu (session C)", () => {
       expect(await p.getAttribute('.m-menu-pal[aria-label="Larger text"]', "aria-disabled")).toBe("true");
       await p.locator('.m-menu-pal[aria-label="Larger text"]').click({ force: true });
       expect(await sizeNow()).toBe(32);
+      // Greyed by the menu's stylesheet (sheet.css), as a disabled row is:
+      // no inline style; A+ drawn in the row's disabled colour, A− not.
+      const look = (label) => p.$eval(`.m-menu-pal[aria-label="${label}"]`, (b) => {
+        const row = document.createElement("button");
+        row.className = "m-menu-row";
+        row.disabled = true;
+        b.closest(".m-menu").append(row);
+        const out = { inline: b.getAttribute("style"), color: getComputedStyle(b).color, greyed: getComputedStyle(row).color };
+        row.remove();
+        return out;
+      });
+      const [larger, smaller] = [await look("Larger text"), await look("Smaller text")];
+      expect([larger.inline, smaller.inline]).toEqual([null, null]);
+      expect(larger.color).toBe(larger.greyed);
+      expect(smaller.color).not.toBe(smaller.greyed);
       await closeMenu(ui);
       expect(ui.errors).toEqual([]);
     } finally {
@@ -197,11 +212,12 @@ describe.skipIf(!ready)("the session's ⋯ menu (session C)", () => {
       await openMenu(ui);
       await row(p, "D-pad").click();
       await p.waitForFunction(async () => (await import("/src/settings.js")).getSetting("mobile.dpad") === true);
-      // The pad on folds the top into its capsule (DP2); a tap brings ⋯ back.
-      await p.waitForSelector(".dpad, .m-dpad", { state: "attached" }).catch(() => {});
-      await p.waitForFunction(() => document.body.hasAttribute("data-mses-mini"));
-      await p.click(".m-ses-mini");
-      await p.waitForFunction(() => !document.body.hasAttribute("data-mses-mini"));
+      // The pad shows, and the top stays up — ⋯ right where it was — until
+      // the first press on the pad (session L).
+      await p.waitForSelector(".m-dpad", { state: "visible" });
+      await sleep(400);
+      expect(await p.evaluate(() => document.body.hasAttribute("data-mses-mini"))).toBe(false);
+      expect(await p.isVisible(".m-ses-more")).toBe(true);
       await openMenu(ui);
       expect(await p.getAttribute('.m-menu [role="menuitemcheckbox"]', "aria-checked")).toBe("true");
       await row(p, "D-pad").click();
@@ -218,14 +234,17 @@ describe.skipIf(!ready)("the session's ⋯ menu (session C)", () => {
     try {
       const p = ui.page;
       await phoneInsets(p);
-      // Now's first waiting row: studio's own desktop's claude, attached here.
-      await p.waitForFunction(() => document.querySelectorAll(".m-now-row").length >= 5, null, { timeout: 15000 });
+      // Now's first waiting row: studio's own desktop's claude, attached here
+      // (once the agents' first read is in: the waiting, the working, and
+      // Done recently's last ten minutes).
+      await p.waitForFunction(() => document.querySelectorAll(".m-now-row").length >= 4, null, { timeout: 15000 });
+      expect(await p.textContent('.m-now-sec[data-group="waiting"] .m-now-row:nth-child(1) .m-now-title')).toBe("term.hut");
       await p.click('.m-now-sec[data-group="waiting"] .m-now-row:nth-child(1)');
       await p.waitForFunction(() => document.body.dataset.mview === "session");
       await p.waitForSelector(".m-ses-title");
       await openMenu(ui);
       expect(await rows(p)).toEqual([
-        "Smaller text", "Larger text", "Rename", "Copy screen", "Select text", "Customize keys", "D-pad", "Review changes", "Close session",
+        "Smaller text", "Larger text", "Rename", "Copy screen", "Select text", "Customize keys", "D-pad", "Review changes", "Close tab", "Close session",
       ]);
       const close = row(p, "Close session");
       expect(await close.isDisabled()).toBe(true);
@@ -243,13 +262,50 @@ describe.skipIf(!ready)("the session's ⋯ menu (session C)", () => {
     }
   }, T);
 
+  test("Close tab on another device's session attached here: the tab closes on this phone, the screen goes back, and the session goes on — nothing stops or kills it", async () => {
+    const ui = await bootPhone(pw, { world: "iphone" });
+    try {
+      const p = ui.page;
+      await phoneInsets(p);
+      await p.waitForFunction(() => document.querySelectorAll(".m-now-row").length >= 4, null, { timeout: 15000 });
+      await p.click('.m-now-sec[data-group="waiting"] .m-now-row:nth-child(1)');
+      await p.waitForFunction(() => document.body.dataset.mview === "session");
+      await p.waitForSelector(".m-ses-title");
+      const tabs = await p.evaluate(async () => (await import("/src/terminals.js")).tabStates().size);
+      await openMenu(ui);
+      const detach = row(p, "Close tab");
+      expect(await detach.isDisabled()).toBe(false);
+      expect(await detach.locator("small").textContent()).toBe("The session keeps running");
+      // Not red: it ends nothing.
+      expect(await detach.getAttribute("class")).not.toContain("destructive");
+      await detach.click();
+      await p.waitForFunction(() => document.body.dataset.mview !== "session");
+      // No question: nothing goes but this phone's view of it.
+      expect(await p.$(".confirm-modal")).toBe(null);
+      expect((await navNow(ui)).route.view).toBe("project");
+      await p.waitForFunction((n) => import("/src/terminals.js").then((t) => t.tabStates().size === n - 1), tabs);
+      await sleep(500);
+      for (const cmd of ["pane_kill_remote", "pane_kill", "agent_stop", "claude_stop"]) expect(ui.backend.callsOf(cmd)).toEqual([]);
+      expect(await p.$(".confirm-modal")).toBe(null);
+      // Its agent is still there, waiting.
+      expect(await p.evaluate(async () => (await import("/src/agentStore.js")).agentCards()
+        .filter((c) => c.session === "hut_sh_termhutwait").map((c) => c.status))).toEqual(["waiting"]);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("Close session on this phone's own session asks first: Cancel does nothing; Close ends its holder through stopSessions, closes the tab and goes back", async () => {
     const ui = await openSession({ holders: true });
     try {
       const p = ui.page;
-      await threeSessions(ui);
+      const [a] = await threeSessions(ui);
       const holder = ui.backend.callsOf("pty_spawn")[0].session;
       expect(holder).toMatch(/^hut_[a-z0-9]+_sh_/);
+      // A command running in it: the tab looks busy until its shell is gone.
+      ui.out(a, `${OSC("A")}$ ${OSC("B")}make watch\r\n${OSC("C")}`);
+      await p.waitForFunction(() => import("/src/terminals.js").then((t) => [...t.tabStates().values()][0]?.running === true));
       await openMenu(ui);
       expect(await row(p, "Close session").locator("small").textContent()).toBe("Ends the shell claude runs in");
       // Cancel: nothing ends, nothing closes.
@@ -276,7 +332,10 @@ describe.skipIf(!ready)("the session's ⋯ menu (session C)", () => {
       expect((await navNow(ui)).route.view).toBe("project");
       const kills = ui.backend.callsOf("pane_kill_remote");
       expect(kills[0]).toMatchObject({ conn: { host: "studio" }, sessions: [holder] });
-      await p.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 2, null, { timeout: 10000 });
+      // The tab goes at once, without its own busy question (claude was
+      // asking in it): the menu asked, and one question is enough.
+      await p.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 2, null, { timeout: 1500 });
+      expect(await p.$(".confirm-modal")).toBe(null);
       // Only that one: the others' holders are untouched.
       const others = ui.backend.callsOf("pty_spawn").slice(1).map((s) => s.session);
       expect(kills.flatMap((k) => k.sessions).some((n) => others.includes(n))).toBe(false);

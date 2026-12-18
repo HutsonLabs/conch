@@ -96,9 +96,6 @@ html.mobile body[data-mview="session"][data-msst] .m-ses .m-ses-kbd[aria-disable
 html.mobile body[data-mview="session"][data-msst] :is(.m-dpad, .m-dpad-tab) { display: none !important; }
 
 /* --- (F) ended: the transcript, read-only, and the next step -------------------- */
-html.mobile .m-ses .m-ses-title .m-sst-word { font-size: calc(11.5px * var(--m-type)); gap: 5px; max-width: 100%; overflow: hidden; }
-html.mobile .m-ses .m-ses-title .m-sst-word .m-glyph { width: 9px; height: 9px; }
-html.mobile body[data-msst="ended"] .m-ses .m-ses-title .m-ses-state { display: none; }
 html.mobile body[data-mview="session"][data-msst="ended"] #terminal-stack {
   margin-bottom: calc(var(--m-ses-bar-bottom) + 130px);
 }

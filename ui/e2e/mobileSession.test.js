@@ -127,6 +127,27 @@ describe.skipIf(!ready)("the session screen (session A)", () => {
     }
   }, T);
 
+  test("an agent's session titles itself from its agent card: the agent · the project, its state and how long it's been waiting", async () => {
+    const ui = await bootPhone(pw, { world: "iphone" });
+    try {
+      const p = ui.page;
+      await phoneInsets(p);
+      // Now's first waiting row: studio's claude in term.hut, waiting 2m
+      // (another device's pane, attached here: its tab calls itself a shared shell).
+      await p.waitForFunction(() => document.querySelectorAll(".m-now-row").length >= 4, null, { timeout: 15000 });
+      await p.click('.m-now-sec[data-group="waiting"] .m-now-row:nth-child(1)');
+      await p.waitForFunction(() => document.body.dataset.mview === "session");
+      await p.waitForFunction(() => document.querySelector(".m-ses-state")?.textContent === "Waiting on you · 2m", null, { timeout: 8000 });
+      expect(await p.textContent(".m-ses-name")).toBe("claude · term.hut");
+      expect(await p.locator(".m-ses-state .m-glyph.waiting").count()).toBe(1);
+      expect(await p.getAttribute(".m-ses-title", "aria-label")).toBe("claude in term.hut, waiting on you");
+      expect(await typing(ui)).toBe(false);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
   test("the bar: the sessions in order, the current one long and the next peeking in; a swipe moves between them and the pty claims its size", async () => {
     const ui = await openSession();
     try {

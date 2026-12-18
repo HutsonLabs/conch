@@ -249,12 +249,30 @@ describe.skipIf(!ready)("the branch sheet (project D)", () => {
       expect(ui.backend.callsOf("git_checkout").length).toBe(3);
       await p.waitForFunction(() => document.querySelector(".m-pj-bname")?.textContent === "main");
       expect(await texts(ui, ".toast.ok .toast-text")).toContain("Stashed changes and switched to main");
-      // Any other refusal is just said: a branch checked out in another worktree.
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a worktree the app doesn't follow, with claude at work in it: the row opens claude's session there — no switch git would refuse", async () => {
+    const { ui } = await openBranches();
+    try {
+      const p = ui.page;
       await tapCapsule(ui);
-      await p.click('.m-br-row[data-name="ios-projects"]');
-      await p.waitForSelector(".toast.err");
-      expect(await p.textContent(".toast.err .toast-text")).toContain("is already used by worktree");
-      expect(await p.$(".m-br-confirm")).toBe(null);
+      const wt = '.m-br-row[data-name="ios-projects"][data-kind="worktree"]';
+      expect(await p.getAttribute(wt, "aria-disabled")).toBe(null);
+      await p.click(wt);
+      await p.waitForSelector(".m-br-sheet", { state: "detached" });
+      await p.waitForFunction(() => JSON.parse(localStorage.getItem("hut.mobile.nav")).route?.view === "session", null, { timeout: 8000 });
+      const route = JSON.parse(await p.evaluate(() => localStorage.getItem("hut.mobile.nav"))).route;
+      expect(route.ref.startsWith("hutson@studio:0/termhut/term:")).toBe(true);
+      // claude's own pane, the one working in .worktrees/ios-projects.
+      await p.waitForFunction(() => document.querySelector(".m-ses-name")?.textContent === "claude · term.hut", null, { timeout: 8000 });
+      await p.waitForFunction(() => document.querySelector(".m-ses-state")?.textContent.startsWith("Working"), null, { timeout: 8000 });
+      expect(ui.backend.callsOf("git_checkout")).toEqual([]);
+      // (pi is down in this world: that toast is not this sheet's.)
+      expect(await p.evaluate(() => [...document.querySelectorAll(".toast.err")].map((t) => t.textContent).filter((t) => /worktree|checkout|switch/i.test(t)))).toEqual([]);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

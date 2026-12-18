@@ -31,10 +31,11 @@
 // (body[data-mdpad="column"], dpad.css), so its columns change and the
 // phone's size claim follows (terminals.js scheduleFit, claimFront).
 //
-// On (the bar's switch, ⋯'s item, Settings › Keyboard), the top folds and
-// the bar steps aside; the capsule's tap brings them back with the pad
-// standing 14pt over the bar (session L), and the next press on the pad
-// folds them away again, the pad sliding down into the thumb zone.
+// Turned on from the session (the bar's switch, ⋯'s item), the top and the
+// bar stay up with the pad standing 14pt over the bar (session L) until the
+// first press on the pad folds them away, the pad sliding down into the
+// thumb zone; a session that opens with the pad on (Settings › Keyboard)
+// opens folded. The capsule's tap brings them back, until the next press.
 //
 // Hooks:
 //   dpadOn() / setDpadOn(on)   the `mobile.dpad` setting
@@ -648,7 +649,10 @@ function mount(layer, session, ctx) {
       release();
       repeat = createRepeat({ enabled: getSetting("mobile.dpad.repeat") !== false });
     }
-    if ("mobile.dpad" in patch) chromeOpen = false;
+    // Turned on here (the bar's switch, ⋯'s item): the top and the bar stay
+    // up — the switch stays under the finger — until the first press on the
+    // pad folds them (session L). Off: nothing to fold for.
+    if ("mobile.dpad" in patch) chromeOpen = !!patch["mobile.dpad"];
     layout();
   });
   // The folded capsule's tap brings the top and the bar back (session F

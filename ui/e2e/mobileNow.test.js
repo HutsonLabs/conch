@@ -19,6 +19,7 @@
 // (slice D1b), so rows are asserted by project, state and order, and the
 // lines only where the world already says the mockup's words.
 import { test, expect, describe } from "bun:test";
+import { nowModel } from "../src/mobileNowModel.js";
 import { browserPath, playwright } from "./harness.js";
 import { bootPhone } from "./mobileFixture.js";
 import {
@@ -415,7 +416,10 @@ describe.skipIf(!ready)("Now's states", () => {
       await goOffline(ui.page);
       await ui.page.waitForSelector(".m-now-offline");
       expect(await ui.page.textContent(".m-now-offline h2")).toBe("You're offline");
-      expect(await ui.page.textContent(".m-now-offline p")).toBe("term.hut reaches your servers over the network. Now fills in again by itself when you're back.");
+      // In the app's own words (mobileNowModel.js), its name and all.
+      const words = nowModel({ servers: [{ key: "k", name: "studio", conn: null, entry: null }], offline: true }).offline;
+      expect(words.text).toMatch(/^\S+ reaches your servers over the network\. Now fills in again by itself when you're back\.$/);
+      expect(await ui.page.textContent(".m-now-offline p")).toBe(words.text);
       expect(await ui.page.getAttribute(".m-now-offline", "role")).toBe("status");
       // The card above the strip; the chips unknown, not down.
       const card = await ui.page.locator(".m-now-offline").boundingBox();

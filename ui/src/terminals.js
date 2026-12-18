@@ -2792,6 +2792,15 @@ export async function closeTab(tid) {
   closeTabNow(tid);
 }
 
+/// Close a tab without its own busy question, for a caller that already
+/// asked or that ends nothing: the phone's Close session (its holder already
+/// stopped, after the menu's one question) and Close tab (another device's
+/// session, detached: `keepSession` keeps every pane's session running).
+/// The last tab follows closeTab's rule. Desktop closes go through closeTab.
+export function closeTabQuietly(tid, { keepSession = false } = {}) {
+  closeTabNow(tid, { keepSession });
+}
+
 /// The facts tabClosePrompt and lastTabEnds read off a tab's panes.
 const closeFacts = (tab) =>
   [...tab.panes.values()].map((p) => {
@@ -2799,7 +2808,7 @@ const closeFacts = (tab) =>
     return { watch: !!p.watch, running: !!run, command: run?.command ?? null, agent: p.agent ?? null };
   });
 
-function closeTabNow(tid) {
+function closeTabNow(tid, { keepSession = false } = {}) {
   // Looked up again: a confirm may have stood between the ask and now.
   const i = tabs.findIndex((t) => t.tid === tid);
   if (i < 0) return;
@@ -2807,7 +2816,7 @@ function closeTabNow(tid) {
     const tab = tabs[i];
     // The phone never hides its terminal, so there the tab stays.
     if (panelsEnabled() && lastTabEnds(settings().termCloseLastTab, tab)) {
-      destroyTab(tab);
+      destroyTab(tab, { keepSession });
       tabs = [];
       active = null;
       renderStrip();
@@ -2818,7 +2827,7 @@ function closeTabNow(tid) {
     return;
   }
   const tab = tabs[i];
-  destroyTab(tab);
+  destroyTab(tab, { keepSession });
   tabs.splice(i, 1);
   layoutSend(tab, { op: "close", leaf: holderOf(tab) });
   if (active === tab) {

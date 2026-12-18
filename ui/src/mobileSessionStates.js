@@ -15,8 +15,9 @@
 //            stays (scroll, select, copy), and typing waits — the keyboard
 //            button is dimmed and says why.
 //   ended    (F) the agent exited: the transcript stays, full strength and
-//            read-only; the title reads "Ended · 9:27" (or "Ended" with no
-//            time on record); New claude session (a new agent in the same
+//            read-only; the title capsule reads "Ended · 9:27" (or "Ended"
+//            with no time on record) from the session's agent card
+//            (mobileSession.js); New claude session (a new agent in the same
 //            project, as Project's New agent starts one) and Review (what it
 //            changed, ctx.openReview with its card's id).
 //
@@ -199,15 +200,15 @@ export function endedModel({ card = null, name = "", project = "" } = {}) {
 
 // (A test's stand-in `document` isn't a page: a real one has HTMLElement.)
 if (typeof document !== "undefined" && typeof HTMLElement !== "undefined" && typeof getComputedStyle === "function") {
-  const [ses, dom, rui, sui, store, terms, router, tabs, icons, anchors, strips] = await Promise.all([
+  const [ses, dom, rui, sui, store, router, tabs, icons, anchors, strips] = await Promise.all([
     import("./mobileSession.js"), import("./dom.js"), import("./remoteUi.js"), import("./serverUi.js"),
-    import("./agentStore.js"), import("./terminals.js"), import("./mobileRouter.js"), import("./mobileTabs.js"),
+    import("./agentStore.js"), import("./mobileRouter.js"), import("./mobileTabs.js"),
     import("./mobileIcons.js"), import("./anchors.js"), import("./tabstrip.js"),
   ]);
-  wire({ ses, dom, rui, sui, store, terms, router, tabs, icons, anchors, strips });
+  wire({ ses, dom, rui, sui, store, router, tabs, icons, anchors, strips });
 }
 
-function wire({ ses, dom, rui, sui, store, terms, router, tabs, icons, anchors, strips }) {
+function wire({ ses, dom, rui, sui, store, router, tabs, icons, anchors, strips }) {
   const { el, mkBtn } = dom;
   const { remoteStatus, hostName, connFromKey, connectProgress } = rui;
   const log = createStageLog();
@@ -272,27 +273,12 @@ function wire({ ses, dom, rui, sui, store, terms, router, tabs, icons, anchors, 
     const conn = connFromKey(key);
     const root = el("div", "m-sst");
     layer.append(root);
-    const titleEl = document.querySelector(".m-ses .m-ses-title");
     const kbd = document.querySelector(".m-ses .m-ses-kbd");
-    let word = null; // the ended title's own state, drawn in the capsule
-    let titleLabel = null;
-    const titleWatch = titleEl && new MutationObserver(() => {
-      if (titleLabel && titleEl.getAttribute("aria-label") !== titleLabel) titleEl.setAttribute("aria-label", titleLabel);
-    });
-    titleWatch?.observe(titleEl, { attributes: true, attributeFilter: ["aria-label"] });
 
-    /// This session's agent card: the pane in front, or the holder the
-    /// route was opened by.
-    const cardNow = () => {
-      const pane = terms.activeTermId();
-      const target = router.tabTarget(s.tab);
-      // The pane's card by the holder it shows (a card read before the tab
-      // opened has no tab of its own yet).
-      let held = null;
-      if (pane != null) for (const [id, p] of terms.persistentPanes()) if (p.termId === pane) held = id;
-      return store.agentCards().find((c) => (pane != null && (c.tab?.termId === pane || c.id === held))
-        || (target?.kind === "holder" && c.session === target.id && c.hostKey === key)) ?? null;
-    };
+    /// This session's agent card, as the title capsule reads it
+    /// (mobileSession.js cardOf): the ended title, "Ended · 9:27", is the
+    /// capsule's own state line.
+    const cardNow = () => ses.cardOf(s);
 
     const act = (id, card) => {
       if (id === "cancel") return ctx.pop();
@@ -348,18 +334,6 @@ function wire({ ses, dom, rui, sui, store, terms, router, tabs, icons, anchors, 
       }
       if (blocked && document.activeElement?.matches?.("#terminal-pane .xterm-helper-textarea")) document.activeElement.blur();
 
-      // The ended title: "Ended · 9:27" in place of the session's own word.
-      word?.remove();
-      word = null;
-      titleLabel = null;
-      if (phase === "ended" && titleEl) {
-        word = el("span", `m-state m-sst-word ${m.state.tone}`);
-        word.append(glyph(m.state.glyph, false), m.state.word);
-        titleEl.append(word);
-        titleLabel = m.titleLabel;
-        titleEl.setAttribute("aria-label", titleLabel);
-      }
-
       // A view is built when its state begins and updated in place after,
       // so its live region keeps announcing changes (not a new region each
       // second).
@@ -382,8 +356,6 @@ function wire({ ses, dom, rui, sui, store, terms, router, tabs, icons, anchors, 
       off?.();
       offCards?.();
       clearInterval(timer);
-      titleWatch?.disconnect();
-      word?.remove();
       root.remove();
       blocked = false;
       delete document.body.dataset.msst;

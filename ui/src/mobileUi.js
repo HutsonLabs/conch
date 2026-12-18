@@ -70,7 +70,7 @@ import { tabLook } from "./panels.js";
 import { fileIcon } from "./icons.js";
 import { ensureDeviceKey, parsePubkey, fingerprint, shortFingerprint } from "./deviceKey.js";
 import { serverAddress } from "./hostForm.js";
-import { openServerSheet, shareKey } from "./mobileServerSheet.js";
+import { openServerSheet, shareKey, setServerSheetNav } from "./mobileServerSheet.js";
 import { loadNav, storeNav, deviceName, tabNames, setTabName } from "./mobileStore.js";
 import { initTyping, compose as composeLine } from "./mobileTyping.js";
 import { openKeyEditor } from "./mobileKeyEditor.js";
@@ -117,6 +117,8 @@ let relist = false; // the screen is one of today's lists, redrawn as live state
 export function initMobile(hooks) {
   opts = hooks;
   nav = restoreNav(loadNav());
+  // Add server's Ready opens what it found through the router.
+  setServerSheetNav(ctx);
   build();
   watchStrips((strip, list, active) => {
     const owner = strip.paneId === "terminal-pane" ? "term" : strip.paneId === "editor-pane" ? "editor" : null;

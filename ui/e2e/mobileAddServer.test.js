@@ -338,7 +338,7 @@ describe.skipIf(!ready)("iPhone Add server", () => {
     }
   }, T);
 
-  test("an install that wasn't needed stays a row: Already installed; Open <name> closes the sheet", async () => {
+  test("an install that wasn't needed stays a row: Already installed; Open <name> closes the sheet onto its projects", async () => {
     const ui = await openSheet();
     try {
       await fillLab(ui);
@@ -352,6 +352,34 @@ describe.skipIf(!ready)("iPhone Add server", () => {
       expect(await ui.page.textContent(`${sheetSel} .m-as-hero p`)).toMatch(/^Connected with iPhone's key in \d+ s\.$/);
       await ui.page.click(`${sheetSel} .m-as-foot button:has-text("Open lab")`);
       await ui.page.waitForFunction(() => !document.querySelector(".m-add-server"));
+      // Its projects: the Projects tab at its root (no route pushed), not the server's page.
+      await sleep(300);
+      const nav = await ui.page.evaluate(() => JSON.parse(localStorage.getItem("hut.mobile.nav")));
+      expect([nav.tab, nav.route]).toEqual(["projects", null]);
+      expect(await ui.page.evaluate(() => [document.body.dataset.mtab, document.body.dataset.mview])).toEqual(["projects", "projects"]);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("Ready: a project found opens that project — its Sessions pushed, the sheet closed — not the server's page", async () => {
+    const ui = await openSheet();
+    try {
+      await fillLab(ui);
+      await connectThrough(ui, ["connecting", "authenticating", "probing", "starting_proxy"]);
+      await state(ui, LAB, "connected");
+      await waitView(ui, "ready");
+      await ui.page.waitForSelector(`${sheetSel} .m-as-project`);
+      await ui.page.click(`${sheetSel} .m-as-project:has-text("vtparse")`);
+      await ui.page.waitForFunction(() => !document.querySelector(".m-add-server"));
+      await ui.page.waitForFunction(() => JSON.parse(localStorage.getItem("hut.mobile.nav")).route?.view === "project");
+      const route = (await ui.page.evaluate(() => JSON.parse(localStorage.getItem("hut.mobile.nav")))).route;
+      const id = await ui.page.evaluate(async ([host, path]) => (await import("/src/anchors.js")).allAnchors()
+        .find((a) => a.connection?.host === host && a.path === path)?.id ?? null, [LAB.host, `${HOME}/code/vtparse`]);
+      expect(id).not.toBe(null);
+      expect(route).toMatchObject({ view: "project", id, seg: "sessions" });
+      expect(await ui.page.evaluate(() => document.body.dataset.mview)).not.toBe("settingsServer");
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

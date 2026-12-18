@@ -36,14 +36,14 @@ import { el, mkBtn } from "./dom.js";
 import { showMenu } from "./menu.js";
 import { anchorsSnapshot, gitReadout, connKey } from "./anchors.js";
 import { remoteStatus, hostName } from "./remoteUi.js";
-import { tabStates, scheduleFit, claimFront, newTab, runInNewTab, activeTermId } from "./terminals.js";
+import { tabStates, scheduleFit, claimFront, newTab, runInNewTab, activeTermId, persistentPanes } from "./terminals.js";
 import { showKeyboard, keepFocus } from "./mobileTyping.js";
 import { watchStrips } from "./tabstrip.js";
 import { tabLook } from "./panels.js";
 import { mergeTabs, tabDot, refOf } from "./mobileTabs.js";
 import { tabNames } from "./mobileStore.js";
 import { replaceTop, stackOf, edgeStart } from "./mobileNav.js";
-import { sessionOf, sessionRef, sessionRoute } from "./mobileRouter.js";
+import { sessionOf, sessionRef, sessionRoute, tabTarget } from "./mobileRouter.js";
 import { agentCards, onAgentCards } from "./agentStore.js";
 import { ICONS, KIT_ICONS } from "./mobileIcons.js";
 import { barModel, swipe, step, increment, decrement, valueText, stateLine, dots } from "./sessionBar.js";
@@ -130,27 +130,41 @@ function modelFor(ref) {
   const serverState = conn ? remoteStatus.get(conn) ?? null : null;
   const branch = gitReadout(a.id)?.branch ?? "";
   const server = conn ? hostName(conn) : "";
-  // The current one's agent card, when the shared read knows it: how long
-  // it has been waiting.
-  const pane = activeTermId();
-  const card = pane != null ? agentCards().find((c) => c.tab?.termId === pane) ?? null : null;
+  // The current one's agent card, when the shared read knows it: its state
+  // ("Ended · 21:27"), how long it has been waiting, and the agent's name.
+  const card = cardOf(s);
   const sessions = merged.tabs.map((t) => {
     const st = states.get(t.id) ?? null;
-    const own = card && term.active === t.id && t.ref === s.tab;
-    const agent = t.agent ?? st?.agent ?? null;
+    const mine = card && term.active === t.id && t.ref === s.tab ? card : null;
+    const agent = mine?.agent ?? t.agent ?? st?.agent ?? null;
     return {
       ref: t.ref,
-      title: agentName(t.title, agent),
+      // A rename stays; else the card's agent ("claude", not the tab's
+      // "Shared · Shell 2"), else the tab's own title.
+      title: t.renamed ? t.title : mine?.agent || agentName(t.title, agent),
       agent,
       dot: tabDot(t, st),
       branch,
       server,
       serverState,
-      activity: own && typeof card.activity === "number" ? card.activity * 1000 : null,
+      card: mine,
     };
   });
   const model = barModel({ sessions, current: s.tab, project: baseName(a.path) });
   return { ...model, anchor: a, conn, full: (tab) => sessionRef(s.conn, a.id, tab) };
+}
+
+/// The agent card behind the session in front: the card whose tab is the
+/// pane, or whose holder the pane shows (a card read before the tab opened
+/// has no tab of its own yet), or the holder the route was opened by.
+export function cardOf(s) {
+  if (!s) return null;
+  const pane = activeTermId();
+  let held = null;
+  if (pane != null) for (const [id, p] of persistentPanes()) if (p.termId === pane) held = id;
+  const target = tabTarget(s.tab);
+  return agentCards().find((c) => (pane != null && (c.tab?.termId === pane || (held != null && c.id === held)))
+    || (target?.kind === "holder" && c.session === target.id && c.hostKey === s.conn)) ?? null;
 }
 
 // --- the view -------------------------------------------------------------------

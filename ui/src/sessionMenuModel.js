@@ -66,6 +66,11 @@ export function closeEntry({ kind, agent = null, tabCount = 1, busy = false }) {
   return { disabled: false, sub, confirm: busy ? "tab" : "menu", stop: false };
 }
 
+/// Close tab: another device's session this phone attached (a watched tab)
+/// closes its tab here and nothing else — the session runs on where it
+/// started. Not for a pane shown here any other way.
+export const canDetach = ({ kind, watch = null } = {}) => kind === "other" && !!watch;
+
 const DOING = { waiting: "waiting on you", working: "working" };
 
 /// The confirmation before Close session (always asked, as the desktop's
@@ -80,8 +85,9 @@ export function closePrompt({ title, agent = null, project = "", status = null }
 }
 
 /// The menu's rows, in session C's order (with L's D-pad beside Customize
-/// keys, and Review changes for an agent): `"-"` between groups.
-export function menuEntries({ font, dpad = false, review = false, close }) {
+/// keys, Review changes for an agent, and Close tab before Close session
+/// for another device's session attached here): `"-"` between groups.
+export function menuEntries({ font, dpad = false, review = false, detach = false, close }) {
   const out = [
     {
       id: "font",
@@ -99,7 +105,9 @@ export function menuEntries({ font, dpad = false, review = false, close }) {
     { id: "dpad", label: "D-pad", sub: "When the keyboard is closed", icon: "dpad", checked: !!dpad },
   ];
   if (review) out.push("-", { id: "review", label: "Review changes", icon: "diff" });
-  out.push("-", {
+  out.push("-");
+  if (detach) out.push({ id: "detach", label: "Close tab", sub: "The session keeps running", icon: "xmark" });
+  out.push({
     id: "close", label: "Close session", sub: close.sub, icon: "xmark-circle", role: "destructive", disabled: !!close.disabled,
   });
   return out;
