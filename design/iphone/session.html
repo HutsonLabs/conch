@@ -13,7 +13,9 @@
   parts). The terminal's text is filled in from the <template>s at the end,
   so A and C share one transcript.
   Then the D-pad for reading mode (keyboard down): F reading with it, G a
-  press, built on kit.css's .dpad; data-sel on a .tty moves Claude's ❯.
+  press, H moving it, I idle, J tucked away, K landscape (Reduce
+  Transparency), L the toggle and ⋯, M Settings › Keyboard (light). Built on
+  kit.css's .dpad; data-sel on a .tty moves Claude's ❯.
 -->
 <link rel="stylesheet" href="kit.css">
 <style>
@@ -119,6 +121,36 @@
   .rep i { position: absolute; top: 7px; width: 3px; height: 16px; margin-left: -1.5px; border-radius: 2px; background: var(--accent); }
   .rep i.first { height: 20px; top: 5px; background: var(--ctp-text); }
   .rep span { position: absolute; top: 31px; white-space: nowrap; }
+  /* K: the landscape column (title, tools) beside the pad. */
+  .k-title { position: absolute; z-index: 30; top: 16px; right: 67px; width: 144px; height: 48px; box-sizing: border-box; border-radius: 24px;
+    display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 3px; }
+  .k-title b { font: 650 14px/1.1 var(--font-ui); white-space: nowrap; }
+  .k-title b .lo { color: var(--k-label-2); font-weight: 500; }
+  .k-title .state { font-size: 11px; gap: 5px; } .k-title .state .glyph { width: 9px; height: 9px; }
+  .k-tools { position: absolute; z-index: 30; top: 74px; right: 67px; width: 144px; justify-content: space-between; border-radius: 24px; padding: 0 2px; box-sizing: border-box; }
+  .k-tools .btn-icon { width: 46px; height: 46px; }
+  /* L: a checkable menu item. */
+  .menu-row.chk { padding-left: 12px; gap: 8px; }
+  .menu-row .ck { font-size: 15px; }
+  /* M: Settings › Keyboard. */
+  .kb .section { margin-bottom: 22px; }
+  .kb .section-head { font: 600 14px/1.2 var(--font-ui); letter-spacing: 0; color: var(--k-label-2); padding: 0 16px 7px; }
+  .kb .section-foot { padding: 7px 16px 0; line-height: 1.4; }
+  .kb .row { min-height: 52px; padding-top: 7px; padding-bottom: 7px; --sep-left: 16px; }
+  .kb .row:has(.lead) { --sep-left: 60px; }
+  .kb .row .title { font-weight: 500; }
+  .kb .row .title.wrap { white-space: normal; line-height: 1.25; }
+  .kb .row .meta { font-size: 13px; }
+  .kb .row .val { color: var(--k-label-2); font: 400 16px/1 var(--font-ui); }
+  .kb .row .trail .i-chevron-right { color: var(--k-label-3); }
+  .kb .tile.c { width: 30px; height: 30px; border-radius: 8px; background: var(--c); color: var(--k-on-tint); }
+  .seg.mini { height: 34px; padding: 2px; border-radius: 17px; }
+  .seg.mini button { min-width: 44px; padding: 0 10px; border-radius: 15px; font-size: 13.5px; }
+  .kb-prev { position: relative; height: 136px; margin: 12px 12px 6px; border-radius: 16px; overflow: hidden; }
+  .kb-prev .term { position: absolute; inset: 0; padding: 10px 12px; font-size: 11.5px; line-height: 1.5; }
+  .kb-prev .term .sel { color: var(--ansi-4); font-weight: 700; }
+  .kb-prev .dpad .i { font-size: 17px; }
+  .kb-prev .dp-ok { font-size: 20px; }
   .bytes { font: 500 12px/1 var(--font-mono); color: var(--ctp-text); background: hsl(0 0% 100% / .07); padding: 2px 6px; border-radius: 5px; white-space: nowrap; }
 </style>
 </head>
@@ -488,6 +520,282 @@
       </figcaption>
     </figure>
   </div>
+
+  <h2>Out of the way</h2>
+  <div class="stage" style="margin-top: 18px">
+    <!-- (H) dragging to the left -->
+    <figure class="shot">
+      <p class="shot-title"><b>H</b> · Moving it: dragged toward the left, for a left hand</p>
+      <div class="phone">
+        <div class="screen term-bg">
+          <div class="tty term" data-tty="claude-plan" data-sel="1" style="padding-bottom: 40px"></div>
+          <div class="s-edge short"></div>
+          <div class="s-mini glass" role="button" aria-label="claude in term.hut, waiting on you. Double-tap for the toolbar">
+            <i class="glyph waiting"></i>claude <span class="lo">· term.hut</span>
+          </div>
+          <span class="dpad-slot" style="left: 16px; bottom: 34px"></span>
+          <span class="dpad-slot" style="right: 16px; bottom: 34px"></span>
+          <span class="dpad-slot" style="left: 16px; bottom: 318px"></span>
+          <span class="dpad-slot" style="right: 16px; bottom: 318px"></span>
+          <div class="dpad glass lift" role="group" aria-label="Arrow keys" style="left: 36px; bottom: 64px">
+            <span class="dp-w up" role="button" aria-label="Up arrow"><i class="i i-chevron-right"></i></span>
+            <span class="dp-w left" role="button" aria-label="Left arrow"><i class="i i-chevron-right"></i></span>
+            <span class="dp-w right" role="button" aria-label="Right arrow"><i class="i i-chevron-right"></i></span>
+            <span class="dp-w down" role="button" aria-label="Down arrow"><i class="i i-chevron-right"></i></span>
+            <span class="dp-ok" role="button" aria-label="Enter"><i class="i i-return"></i></span>
+          </div>
+          <span class="dpad-handle glass" role="button" aria-label="Move D-pad" aria-roledescription="grabber" style="left: 108px; top: 607px"></span>
+          <span class="touch" style="top: 615px; left: 108px"></span>
+        </div>
+        <div class="status"><span class="time">9:52</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:612px;left:172px"></span>
+        <span class="mark" data-n="2" style="top:452px;left:302px"></span>
+        <span class="mark" data-n="3" style="top:690px;left:28px"></span>
+        <span class="mark" data-n="4" style="top:740px;left:384px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>Drag it by its grabber,</b> the short bar over the pad, as you'd drag a sheet. The pad lifts (it grows a little and its shadow deepens) and its keys stop listening until you let go. An arrow is never a drag handle, so a press is never mistaken for a move. VoiceOver reads it "Move D-pad", with actions for each spot. <span class="cite">HIG · Drag and drop · lift</span></li>
+          <li><b>Four places to land.</b> Dashed spots show while you drag: low left and low right in the thumb zone, and a higher pair for a lower grip. Let go and it springs to the nearest one (it cross-fades under Reduce Motion). It never stops half-way over the text you're reading. <span class="cite">HIG · Motion · M3 · motion explains</span></li>
+          <li><b>Left-handed.</b> The spot you leave it in is remembered, per orientation. Hand in Settings › Keyboard (M) picks the side it starts on and the side of its landscape column. <span class="cite">HIG · Accessibility · handedness</span></li>
+          <li><b>Flick it at the edge</b> to tuck it away (J), the way Picture in Picture stashes a video on the side of the screen. <span class="cite">iOS · Picture in Picture · stash</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (I) idle, faded -->
+    <figure class="shot">
+      <p class="shot-title"><b>I</b> · Left, and idle: faded to 35%</p>
+      <div class="phone">
+        <div class="screen term-bg">
+          <div class="tty term" data-tty="claude-plan" data-sel="1" style="padding-bottom: 40px"></div>
+          <div class="s-edge short"></div>
+          <div class="s-mini glass" role="button" aria-label="claude in term.hut, waiting on you. Double-tap for the toolbar">
+            <i class="glyph waiting"></i>claude <span class="lo">· term.hut</span>
+          </div>
+          <div class="dpad glass idle" role="group" aria-label="Arrow keys" style="left: 16px; bottom: 34px">
+            <span class="dp-w up" role="button" aria-label="Up arrow"><i class="i i-chevron-right"></i></span>
+            <span class="dp-w left" role="button" aria-label="Left arrow"><i class="i i-chevron-right"></i></span>
+            <span class="dp-w right" role="button" aria-label="Right arrow"><i class="i i-chevron-right"></i></span>
+            <span class="dp-w down" role="button" aria-label="Down arrow"><i class="i i-chevron-right"></i></span>
+            <span class="dp-ok" role="button" aria-label="Enter"><i class="i i-return"></i></span>
+          </div>
+          <span class="dpad-handle glass" role="button" aria-label="Move D-pad" aria-roledescription="grabber" style="left: 88px; top: 644px; opacity: .35"></span>
+        </div>
+        <div class="status"><span class="time">9:52</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:672px;left:170px"></span>
+        <span class="mark" data-n="2" style="top:748px;left:4px"></span>
+        <span class="mark" data-n="3" style="top:812px;left:170px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>It fades when you're not using it.</b> After 4 seconds untouched, the pad and its grabber ease to 35%, so the rows under it read almost as if it weren't there. A touch brings it back at once, and that first touch still sends its key: a faded pad isn't a disabled one. <span class="cite">HIG · Materials · defer to content</span></li>
+          <li><b>Why the fade matters on the left.</b> On this side the pad sits over Claude's ❯ column. Faded, you can still see which choice is selected, here "1. Yes, and auto-accept edits", before you press. <span class="cite">HIG · Layout · don't hide content</span></li>
+          <li><b>It doesn't fade with VoiceOver, Increase Contrast or Reduce Transparency on,</b> because a faint control is hard to find for exactly the people those are for. The fade is a cross-fade, which Reduce Motion leaves alone. Turn it off in Settings › Keyboard (M). <span class="cite">HIG · Accessibility · Increase Contrast</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (J) tucked away -->
+    <figure class="shot">
+      <p class="shot-title"><b>J</b> · Tucked away: the terminal gets every column</p>
+      <div class="phone">
+        <div class="screen term-bg">
+          <div class="tty term" data-tty="claude-plan" data-sel="1" style="padding-bottom: 40px"></div>
+          <div class="s-edge short"></div>
+          <div class="s-mini glass" role="button" aria-label="claude in term.hut, waiting on you. Double-tap for the toolbar">
+            <i class="glyph waiting"></i>claude <span class="lo">· term.hut</span>
+          </div>
+          <span class="dpad-puck glass" role="button" aria-label="Show D-pad" style="top: 640px"><i class="i i-dpad"></i></span>
+        </div>
+        <div class="status"><span class="time">9:53</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:630px;left:352px"></span>
+        <span class="mark" data-n="2" style="top:500px;left:376px"></span>
+        <span class="mark" data-n="3" style="top:766px;left:300px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>A tab on the edge.</b> Tucked away, the pad is a 26pt half capsule with the D-pad glyph. Its hit area reaches 44pt in from the edge and is 64pt tall. Tap it and the pad springs back to where it was; drag it out to put it somewhere new. It fades when idle, like the pad. VoiceOver: "Show D-pad". <span class="cite">iOS · Picture in Picture · stash · HIG · 44pt</span></li>
+          <li><b>Every column is the terminal's.</b> All 46 columns and the whole plan box read edge to edge; the tab covers the last column of three rows, and you can drag it up or down the edge. <span class="cite">HIG · Layout · content first</span></li>
+          <li><b>Still one press away.</b> The choice is still Claude's ❯ on 1. Tap the tab, press ↓ and the middle, and you've answered. Tucked stays tucked, in every session, until you tap the tab. <span class="cite">M3 · progressive disclosure</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+  </div>
+
+  <h2>On its side, and turning it on</h2>
+  <div class="stage" style="margin-top: 18px">
+    <!-- (K) landscape, Reduce Transparency -->
+    <figure class="shot land">
+      <p class="shot-title"><b>K</b> · Landscape, keyboard down: the pad's own column (Reduce Transparency on)</p>
+      <div class="phone land rt">
+        <div class="screen term-bg">
+          <div class="tty term" data-tty="claude-plan-wide" data-sel="1" style="padding: 6px 226px 21px 66px"></div>
+          <div class="k-title glass" role="heading" aria-label="claude in term.hut, waiting on you">
+            <b>claude <span class="lo">· term.hut</span></b>
+            <span class="state waiting"><i class="glyph"></i>Waiting on you</span>
+          </div>
+          <div class="nav-group glass k-tools">
+            <span class="btn-icon" aria-label="Show keyboard"><i class="i i-keyboard"></i></span>
+            <span class="btn-icon on" role="switch" aria-checked="true" aria-label="D-pad"><i class="i i-dpad"></i></span>
+            <span class="btn-icon" aria-label="Session menu"><i class="i i-ellipsis"></i></span>
+          </div>
+          <div class="dpad glass" role="group" aria-label="Arrow keys" style="right: 67px; bottom: 30px">
+            <span class="dp-w up" role="button" aria-label="Up arrow"><i class="i i-chevron-right"></i></span>
+            <span class="dp-w left" role="button" aria-label="Left arrow"><i class="i i-chevron-right"></i></span>
+            <span class="dp-w right" role="button" aria-label="Right arrow"><i class="i i-chevron-right"></i></span>
+            <span class="dp-w down" role="button" aria-label="Down arrow"><i class="i i-chevron-right"></i></span>
+            <span class="dp-ok" role="button" aria-label="Enter"><i class="i i-return"></i></span>
+          </div>
+        </div>
+        <span class="island-l"></span>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:180px;left:612px"></span>
+        <span class="mark" data-n="2" style="top:40px;left:792px"></span>
+        <span class="mark" data-n="3" style="top:92px;left:612px"></span>
+        <span class="mark" data-n="4" style="top:300px;left:792px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>The pad gets a column; the terminal gets the rest.</b> On its side there's width to spare, so the pad stops floating over text. It takes a 160pt column on the side your hand is on, and the terminal claims the other 69 columns, with nothing under the pad. The phone's size claim follows, as it does for the keyboard. <span class="cite">docs/mobile.md · size policy · HIG · Layout</span></li>
+          <li><b>Inside the safe areas.</b> The column sits inside the right ear's 59pt inset, and the pad clears the home indicator. The island's ear stays empty. <span class="cite">HIG · Layout · safe areas</span></li>
+          <li><b>The chrome moves into the column</b>: the title with its state, then the keyboard, the D-pad toggle and ⋯ in one group. Back is the edge swipe, or the title. <span class="cite">HIG · Toolbars · grouped items</span></li>
+          <li><b>Reduce Transparency, on in this one.</b> The pad, the title and the group go solid with a border, like every glass control, and the wedges keep their hairlines and chevrons, so nothing depends on seeing through. The tinted Enter still stands out. <span class="cite">HIG · Accessibility · Reduce Transparency</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+  </div>
+
+  <div class="stage" style="margin-top: 48px">
+    <!-- (L) the toggle and the menu -->
+    <figure class="shot">
+      <p class="shot-title"><b>L</b> · Turning it on: the bar's toggle, and ⋯</p>
+      <div class="phone">
+        <div class="screen term-bg">
+          <div class="tty term" data-tty="claude-ask" data-sel="1" style="padding-bottom: 92px"></div>
+          <div class="s-edge"></div>
+          <div class="s-edge bottom"></div>
+          <div class="s-nav">
+            <span class="btn-icon glass" aria-label="Back to Now"><i class="i i-chevron-left"></i></span>
+            <span class="s-title glass" role="heading" aria-label="claude in term.hut, waiting on you">
+              <b>claude <span class="lo">· term.hut</span></b>
+              <span class="state waiting"><i class="glyph"></i>Waiting on you · 2m</span>
+            </span>
+            <span class="btn-icon glass on" aria-label="Session menu" aria-expanded="true"><i class="i i-ellipsis"></i></span>
+          </div>
+          <div class="menu glass" role="menu" aria-label="Session" style="top: 118px; right: 14px">
+            <div class="menu-palette" role="group" aria-label="Font size, 13 points">
+              <span aria-label="Smaller text"><span style="font-size:13px">A</span></span>
+              <span class="val">Font size<b>13 pt</b></span>
+              <span aria-label="Larger text"><span style="font-size:19px">A</span></span>
+            </div>
+            <div class="menu-sep"></div>
+            <div class="menu-row" role="menuitem"><span class="txt">Copy screen</span><i class="i i-copy"></i></div>
+            <div class="menu-row" role="menuitem"><span class="txt">Select text</span><i class="i i-text-cursor"></i></div>
+            <div class="menu-sep"></div>
+            <div class="menu-row" role="menuitem"><span class="txt">Customize keys<small>Terminal key row</small></span><i class="i i-sliders"></i></div>
+            <div class="menu-row chk" role="menuitemcheckbox" aria-checked="true"><i class="i i-check ck"></i><span class="txt">D-pad<small>When the keyboard is closed</small></span><i class="i i-dpad"></i></div>
+          </div>
+          <div class="dpad glass" role="group" aria-label="Arrow keys" style="right: 16px; bottom: 91px">
+            <span class="dp-w up" role="button" aria-label="Up arrow"><i class="i i-chevron-right"></i></span>
+            <span class="dp-w left" role="button" aria-label="Left arrow"><i class="i i-chevron-right"></i></span>
+            <span class="dp-w right" role="button" aria-label="Right arrow"><i class="i i-chevron-right"></i></span>
+            <span class="dp-w down" role="button" aria-label="Down arrow"><i class="i i-chevron-right"></i></span>
+            <span class="dp-ok" role="button" aria-label="Enter"><i class="i i-return"></i></span>
+          </div>
+          <span class="dpad-handle glass" role="button" aria-label="Move D-pad" aria-roledescription="grabber" style="left: 302px; top: 587px"></span>
+          <div class="s-bar">
+            <div class="s-pages glass" role="adjustable" aria-label="Session 1 of 3: claude. Swipe for zsh">
+              <span class="dots"><i class="on"></i><i></i><i></i></span>
+              <span class="now">claude<small>main · studio</small></span>
+              <span class="next">zsh<i class="i i-chevron-right"></i></span>
+            </div>
+            <div class="nav-group glass" style="border-radius: 25px">
+              <span class="btn-icon on" role="switch" aria-checked="true" aria-label="D-pad"><i class="i i-dpad"></i></span>
+              <span class="btn-icon" aria-label="Show keyboard"><i class="i i-keyboard"></i></span>
+            </div>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:770px;left:268px"></span>
+        <span class="mark" data-n="2" style="top:640px;left:220px"></span>
+        <span class="mark" data-n="3" style="top:392px;left:124px"></span>
+        <span class="mark" data-n="4" style="top:770px;left:384px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>A toggle beside the keyboard button.</b> The two ways to send keys share one glass group on the session bar: the D-pad, then the keyboard. On, the toggle is filled, so its state is a shape as well as a tint, and VoiceOver reads "D-pad, on, switch". It's the fast way on and off; nothing else needs a trip to Settings. <span class="cite">HIG · Toolbars · grouped items · Toggles</span></li>
+          <li><b>Above the bar, never over it.</b> With the full bar showing, the pad stands 14pt above it. When the bar folds into the capsule (F), the pad slides down into the thumb zone. <span class="cite">HIG · Layout · M3 · thumb zone</span></li>
+          <li><b>Also in ⋯,</b> as a checkable item beside Customize keys, for when the bar is minimized: a checkmark shows it's on. <span class="cite">HIG · Menus · toggled items</span></li>
+          <li><b>The keyboard hides the pad.</b> Tap ⌨ (or the terminal) and the pad goes, because the key row has the arrows and return (B): one set of arrows at a time. Hide the keyboard and the pad comes back where you left it. <span class="cite">mobileTyping.js · keyRow.js · M3 · one clear action</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (M) Settings › Keyboard, light -->
+    <figure class="shot">
+      <p class="shot-title"><b>M</b> · Settings › Keyboard (light)</p>
+      <div class="phone light">
+        <div class="screen">
+          <div class="scroll kb"><div class="inner">
+            <h1 class="large-title" style="padding-top: 58px">Keyboard</h1>
+            <section class="section">
+              <div class="section-head"><h2>Key row</h2></div>
+              <div class="list">
+                <a class="row"><span class="lead"><span class="tile c" style="--c: var(--ctp-teal)"><i class="i i-keyboard"></i></span></span><span class="body"><span class="title">Customize keys</span></span><span class="trail"><span class="val">15 keys</span><i class="i i-chevron-right"></i></span></a>
+              </div>
+            </section>
+            <section class="section">
+              <div class="section-head"><h2>D-pad</h2></div>
+              <div class="list">
+                <div class="kb-prev" aria-hidden="true">
+                  <div class="term"><span class="d">claude</span>  Do you want to make this edit?
+ <span class="sel">❯ 1. Yes</span>
+   2. Yes, allow all edits
+   3. No, and tell Claude what to do</div>
+                  <div class="dpad glass" style="right: 14px; bottom: 12px; --dp: 112px; --dp-ok: 46px">
+                    <span class="dp-w up"><i class="i i-chevron-right"></i></span><span class="dp-w left"><i class="i i-chevron-right"></i></span>
+                    <span class="dp-w right"><i class="i i-chevron-right"></i></span><span class="dp-w down"><i class="i i-chevron-right"></i></span>
+                    <span class="dp-ok"><i class="i i-return"></i></span>
+                  </div>
+                </div>
+                <div class="row"><span class="lead"><span class="tile c" style="--c: var(--ctp-mauve)"><i class="i i-dpad"></i></span></span><span class="body"><span class="title wrap">Show D-pad when the keyboard is closed</span></span><span class="trail"><span class="switch on" role="switch" aria-checked="true"></span></span></div>
+                <div class="row"><span class="body"><span class="title">Hand</span></span><span class="trail"><span class="seg mini" role="radiogroup" aria-label="Hand"><button>Left</button><button aria-pressed="true">Right</button></span></span></div>
+                <div class="row"><span class="body"><span class="title">Size</span><span class="meta">144 pt</span></span><span class="trail"><span class="seg mini" role="radiogroup" aria-label="Size"><button aria-label="Small, 132 points">S</button><button aria-pressed="true" aria-label="Medium, 144 points">M</button><button aria-label="Large, 156 points">L</button></span></span></div>
+                <div class="row"><span class="body"><span class="title">Fade when idle</span><span class="meta">To 35% after 4 seconds</span></span><span class="trail"><span class="switch on" role="switch" aria-checked="true"></span></span></div>
+                <div class="row"><span class="body"><span class="title">Repeat when held</span><span class="meta">After 0.4 s, 12 a second</span></span><span class="trail"><span class="switch on" role="switch" aria-checked="true"></span></span></div>
+              </div>
+              <div class="section-foot">The pad hides while the keyboard is open, since the key row has the arrows. Haptics follow System Haptics in iOS Settings.</div>
+            </section>
+          </div></div>
+          <div class="scroll-edge" style="height: 118px"></div>
+          <div class="nav"><div class="nav-row">
+            <span class="btn-icon glass" aria-label="Back to Settings"><i class="i i-chevron-left"></i></span>
+          </div></div>
+        </div>
+        <div class="status"><span class="time">9:44</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:84px;left:72px"></span>
+        <span class="mark" data-n="2" style="top:430px;left:376px"></span>
+        <span class="mark" data-n="3" style="top:538px;left:14px"></span>
+        <span class="mark" data-n="4" style="top:645px;left:14px"></span>
+        <span class="mark" data-n="5" style="top:752px;left:14px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>Keyboard, pushed from Settings.</b> Settings' "Customize keys" row becomes "Keyboard", which holds the key rows and the D-pad, so everything about sending keys is in one place. The standard back and the edge swipe return. <span class="cite">HIG · Settings · Navigation</span></li>
+          <li><b>One switch for the feature,</b> worded as what it does: "Show D-pad when the keyboard is closed". Over it, a live preview of the pad's side and size on the terminal's own background. <span class="cite">HIG · Toggles · M3 · show the result</span></li>
+          <li><b>Hand and size.</b> Left or Right picks the side it starts on and the side of its landscape column (K). Small, Medium and Large are 132, 144 and 156pt; even Small keeps a 56pt Enter and 44pt arrows. At the accessibility text sizes it starts at Large. <span class="cite">HIG · Accessibility · 44pt · Dynamic Type</span></li>
+          <li><b>Fade and repeat can be turned off,</b> each with its timing in words, for people who find a fading control or a repeating key hard to manage. <span class="cite">HIG · Accessibility · Motor</span></li>
+          <li><b>The footer says when it hides</b> (while the keyboard is open) and where haptics are set (iOS). Light mode uses the same tokens; the pad's glass follows it. <span class="cite">HIG · Dark Mode · Haptics</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+  </div>
 </main>
 
 <!-- The transcripts. Claude Code at 46 columns (the phone's claim on the
@@ -560,6 +868,72 @@
 <div class="tl"> </div>
 <div class="tl"><span class="p">hutson@studio</span> <span class="b">~/code/term.hut</span> <span class="acc">main</span> <span class="d">2.1s</span></div>
 <div class="tl"><span class="p">❯</span> git commit -am "hut-server: record the size claim before resizing"<span class="cursor"></span></div>
+</template>
+
+<template id="claude-plan">
+<div class="tl"><span class="you">&gt; add a d-pad to the phone for when the</span></div>
+<div class="tl"><span class="you">  keyboard is closed. same bytes as the key</span></div>
+<div class="tl"><span class="you">  row. plan it first</span></div>
+<div class="tl"> </div>
+<div class="tl">⏺ I'll read how the key row builds its bytes</div>
+<div class="tl">  and where the phone's settings live.</div>
+<div class="tl"> </div>
+<div class="tl"><span class="ok">⏺</span> <span class="bold">Read</span>(ui/src/keyRow.js)</div>
+<div class="tl"><span class="d">  ⎿  Read 412 lines</span></div>
+<div class="tl"><span class="ok">⏺</span> <span class="bold">Read</span>(ui/src/mobileTyping.js)</div>
+<div class="tl"><span class="d">  ⎿  Read 268 lines</span></div>
+<div class="tl"><span class="ok">⏺</span> <span class="bold">Search</span>(pattern: "mobileKeys", path: "ui/src")</div>
+<div class="tl"><span class="d">  ⎿  Found 4 files</span></div>
+<div class="tl"> </div>
+<div class="tl">⏺ Here's the plan. Nothing is written yet.</div>
+<div class="tl"> </div>
+<div class="tl"><span class="perm">╭────────────────────────────────────────────╮</span></div>
+<div class="tl"><span class="perm">│</span> <span class="bold">Plan: a D-pad for reading mode             </span><span class="perm">│</span></div>
+<div class="tl"><span class="perm">│</span>                                            <span class="perm">│</span></div>
+<div class="tl"><span class="perm">│</span> 1. ui/src/dpad.js: a pad that calls        <span class="perm">│</span></div>
+<div class="tl"><span class="perm">│</span>    keyBytes(id, { appCursor }) on          <span class="perm">│</span></div>
+<div class="tl"><span class="perm">│</span>    pointerdown, repeats after 400ms at     <span class="perm">│</span></div>
+<div class="tl"><span class="perm">│</span>    12/s, and stops on pointerup or cancel. <span class="perm">│</span></div>
+<div class="tl"><span class="perm">│</span> 2. mobileTyping.js: hide the pad while the <span class="perm">│</span></div>
+<div class="tl"><span class="perm">│</span>    keyboard is open; show it after.        <span class="perm">│</span></div>
+<div class="tl"><span class="perm">│</span> 3. settings.js: mobileDpad (on/off), hand  <span class="perm">│</span></div>
+<div class="tl"><span class="perm">│</span>    (left/right), size (132/144/156).       <span class="perm">│</span></div>
+<div class="tl"><span class="perm">│</span> 4. Haptics through the native bridge: a    <span class="perm">│</span></div>
+<div class="tl"><span class="perm">│</span>    light impact on each press.             <span class="perm">│</span></div>
+<div class="tl"><span class="perm">│</span> 5. e2e: ↓ ↓ ⏎ answers a three-way prompt.  <span class="perm">│</span></div>
+<div class="tl"><span class="perm">╰────────────────────────────────────────────╯</span></div>
+<div class="tl"> </div>
+<div class="tl"> Would you like to proceed?</div>
+<div class="tl"> </div>
+<div class="tl" data-opt> <span class="sel">❯ 1. Yes, and auto-accept edits</span></div>
+<div class="tl" data-opt>   2. Yes, and manually approve edits</div>
+<div class="tl" data-opt>   3. No, keep planning</div>
+</template>
+
+<template id="claude-plan-wide">
+<div class="tl"><span class="ok">⏺</span> <span class="bold">Read</span>(ui/src/mobileTyping.js)</div>
+<div class="tl"><span class="d">  ⎿  Read 268 lines</span></div>
+<div class="tl"><span class="ok">⏺</span> <span class="bold">Search</span>(pattern: "mobileKeys", path: "ui/src")</div>
+<div class="tl"><span class="d">  ⎿  Found 4 files</span></div>
+<div class="tl"> </div>
+<div class="tl">⏺ Here's the plan. Nothing is written yet.</div>
+<div class="tl"> </div>
+<div class="tl"><span class="perm">╭───────────────────────────────────────────────────────────────────╮</span></div>
+<div class="tl"><span class="perm">│</span> <span class="bold">Plan: a D-pad for reading mode                                    </span><span class="perm">│</span></div>
+<div class="tl"><span class="perm">│</span>                                                                   <span class="perm">│</span></div>
+<div class="tl"><span class="perm">│</span> 1. ui/src/dpad.js: keyBytes(id, { appCursor }) on pointerdown;    <span class="perm">│</span></div>
+<div class="tl"><span class="perm">│</span>    repeats after 400ms at 12/s, stops on pointerup or cancel.     <span class="perm">│</span></div>
+<div class="tl"><span class="perm">│</span> 2. mobileTyping.js: hide the pad while the keyboard is open.      <span class="perm">│</span></div>
+<div class="tl"><span class="perm">│</span> 3. settings.js: mobileDpad, hand (left/right), size (132–156).    <span class="perm">│</span></div>
+<div class="tl"><span class="perm">│</span> 4. Haptics through the native bridge: a light impact per press.   <span class="perm">│</span></div>
+<div class="tl"><span class="perm">│</span> 5. e2e: ↓ ↓ ⏎ answers a three-way prompt.                         <span class="perm">│</span></div>
+<div class="tl"><span class="perm">╰───────────────────────────────────────────────────────────────────╯</span></div>
+<div class="tl"> </div>
+<div class="tl"> Would you like to proceed?</div>
+<div class="tl"> </div>
+<div class="tl" data-opt> <span class="sel">❯ 1. Yes, and auto-accept edits</span></div>
+<div class="tl" data-opt>   2. Yes, and manually approve edits</div>
+<div class="tl" data-opt>   3. No, keep planning</div>
 </template>
 
 <script>
