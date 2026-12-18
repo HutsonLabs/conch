@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>term.hut — iPhone · Now</title>
+<!--
+  The Now tab (job 1: see what's waiting on you), three ways: the normal
+  state across three servers, the same list scrolled (the tab bar minimized,
+  the large title collapsed inline) and the empty state. Built on kit.css.
+-->
+<link rel="stylesheet" href="kit.css">
+<style>
+  /* Now's server strip: one chip per server, its health as shape + word. */
+  .servers { display: flex; gap: 8px; padding: 0 20px 18px; flex-wrap: wrap; }
+  .servers .chip { height: 30px; padding: 0 11px 0 9px; border-radius: 15px; font-size: 13px; color: var(--k-label); background: var(--k-cell); }
+  .servers .chip .glyph { width: 10px; height: 10px; }
+  .servers .chip.error { color: var(--k-error); }
+  .servers .chip .ok { width: 8px; height: 8px; border-radius: 50%; background: var(--k-done); }
+  /* The empty state: centred in what's left between the title and the bars. */
+  .empty { position: absolute; left: 0; right: 0; top: 190px; bottom: 120px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 0 40px; }
+  .empty .mark-big { width: 76px; height: 76px; border-radius: 50%; display: grid; place-items: center; margin-bottom: 22px;
+    color: var(--k-done); background: color-mix(in srgb, var(--k-done) 14%, transparent); }
+  .empty .mark-big .glyph { width: 34px; height: 34px; }
+  .empty h2 { margin: 0 0 8px; font: 750 24px/1.2 var(--font-ui); letter-spacing: -.02em; }
+  .empty p { margin: 0 0 26px; color: var(--k-label-2); font-size: 16px; line-height: 1.45; }
+  .empty .btn { min-width: 220px; }
+  .empty .after { margin-top: 18px; font-size: 14px; color: var(--k-label-2); }
+  .empty .after a { color: var(--k-tint); text-decoration: none; font-weight: 600; }
+</style>
+</head>
+<body class="kit">
+<main class="page">
+  <header class="page-head">
+    <span class="eyebrow"><a href="./">term.hut for iPhone</a> · Now</span>
+    <h1>Now: what's waiting on you</h1>
+    <p class="lede">The home tab and job 1. Every agent session on every server in one list, in the order you need them: waiting on you, working, done recently. One tap opens that session's live TUI, where you answer (no approve buttons). Three screens: the usual morning, the same list scrolled, and nothing to do.</p>
+  </header>
+
+  <div class="stage">
+    <!-- (a) the normal state -->
+    <figure class="shot">
+      <p class="shot-title"><b>A</b> · Three servers, two agents waiting</p>
+      <div class="phone">
+        <div class="screen">
+          <div class="scroll"><div class="inner">
+            <div class="nav-row" style="padding:0 16px"><span class="spacer"></span><span class="btn-icon glass" aria-label="Filter by server"><i class="i i-filter"></i></span></div>
+            <h1 class="large-title">Now</h1>
+            <div class="servers" aria-label="Servers">
+              <span class="chip"><i class="ok"></i>studio</span>
+              <span class="chip"><i class="ok"></i>box</span>
+              <span class="chip error"><i class="glyph error"></i>pi · Disconnected</span>
+            </div>
+
+            <section class="section">
+              <div class="section-head"><h2>Waiting on you</h2><span class="count">2</span></div>
+              <div class="list">
+                <a class="row tall" aria-label="term.hut, Waiting on you: Allow edit to src/lib.rs? claude on main, studio, 2 minutes ago">
+                  <span class="lead"><i class="glyph lg waiting"></i></span>
+                  <span class="body">
+                    <span class="title">term.hut</span>
+                    <span class="line quote">Allow edit to src/lib.rs?</span>
+                    <span class="meta">claude <span class="sep">·</span> <span class="branch">main</span> <span class="sep">·</span> studio</span>
+                  </span>
+                  <span class="trail"><time>2m</time></span>
+                </a>
+                <a class="row tall">
+                  <span class="lead"><i class="glyph lg waiting"></i></span>
+                  <span class="body">
+                    <span class="title">hut-server</span>
+                    <span class="line quote">Run cargo test -p hut-proto? (y/n)</span>
+                    <span class="meta">claude <span class="sep">·</span> <span class="branch">fix/attach-resize</span> <span class="sep">·</span> box</span>
+                  </span>
+                  <span class="trail"><time>6m</time></span>
+                </a>
+              </div>
+            </section>
+
+            <section class="section">
+              <div class="section-head"><h2>Working</h2><span class="count">2</span></div>
+              <div class="list">
+                <a class="row tall">
+                  <span class="lead"><i class="glyph lg working"></i></span>
+                  <span class="body">
+                    <span class="title">vtparse</span>
+                    <span class="line">Rewriting Parser::advance as a table-driven state machine</span>
+                    <span class="meta">codex <span class="sep">·</span> <span class="branch">perf/table</span> <span class="sep">·</span> box</span>
+                  </span>
+                  <span class="trail"><time>12m</time></span>
+                </a>
+                <a class="row tall">
+                  <span class="lead"><i class="glyph lg working"></i></span>
+                  <span class="body">
+                    <span class="title">term.hut</span>
+                    <span class="line">Reading ui/src/mobileNav.js</span>
+                    <span class="meta">claude <span class="sep">·</span> <span class="branch">ios-now</span> <span class="sep">·</span> studio</span>
+                  </span>
+                  <span class="trail"><time>now</time></span>
+                </a>
+              </div>
+            </section>
+
+            <section class="section">
+              <div class="section-head"><h2>Done recently</h2><span class="count">3</span></div>
+              <div class="list">
+                <a class="row tall">
+                  <span class="lead"><i class="glyph lg done"></i></span>
+                  <span class="body">
+                    <span class="title">hut-server</span>
+                    <span class="line">Opened PR #212: wake holders on SSH reconnect</span>
+                    <span class="meta">claude <span class="sep">·</span> <span class="branch">wake-reconnect</span> <span class="sep">·</span> box</span>
+                  </span>
+                  <span class="trail"><time>25m</time></span>
+                </a>
+              </div>
+            </section>
+          </div></div>
+
+          <div class="scroll-edge bottom"></div>
+          <a class="accessory glass" aria-label="Back to claude in term.hut, waiting on you">
+            <i class="glyph waiting"></i>
+            <span class="body"><b>claude · term.hut</b><span>Waiting on you · 2m</span></span>
+            <span class="btn-icon"><i class="i i-chevron-right"></i></span>
+          </a>
+          <div class="tabbar">
+            <nav class="tabs glass">
+              <a class="tab on"><i class="i i-now"></i><span>Now</span><b class="badge" aria-label="2 waiting">2</b></a>
+              <a class="tab"><i class="i i-projects"></i><span>Projects</span></a>
+              <a class="tab"><i class="i i-settings"></i><span>Settings</span></a>
+            </nav>
+            <a class="tab-search glass" aria-label="Search"><i class="i i-search"></i></a>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:185px;left:12px"></span>
+        <span class="mark" data-n="2" style="top:232px;left:12px"></span>
+        <span class="mark" data-n="3" style="top:300px;left:376px"></span>
+        <span class="mark" data-n="4" style="top:723px;left:380px"></span>
+        <span class="mark" data-n="5" style="top:790px;left:12px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>Servers at a glance.</b> Health is a chip per server, the offline one with a triangle and the word, not only a red dot. Its sessions can't be listed, and the chip says why. <span class="cite">HIG · Color · WCAG 1.4.1</span></li>
+          <li><b>Grouped by what you do next.</b> Waiting, working, done. The section head carries the word, so the row's lead shows only the shape. VoiceOver reads each row as one element, state first. <span class="cite">HIG · Lists · VoiceOver</span></li>
+          <li><b>The agent's own words.</b> A waiting row quotes the question it's asking. The row is the whole target (≥ 60pt), and opens the live TUI to answer it. No approve button: you answer in the terminal. <span class="cite">docs/mobile.md · non-goals</span></li>
+          <li><b>The bottom accessory</b> holds the last live session, one tap back into it from any tab. <span class="cite">HIG · Tab bars · accessory</span></li>
+          <li><b>Glass only on the floating controls.</b> The tab bar and accessory are glass; the list under them stays solid, and is still readable as it passes beneath. Search is the separate circle at the trailing end. <span class="cite">HIG · Materials · Liquid Glass</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (b) scrolled: the bar minimized, the title inline -->
+    <figure class="shot">
+      <p class="shot-title"><b>B</b> · Scrolled: the chrome steps back</p>
+      <div class="phone">
+        <div class="screen">
+          <div class="scroll" style="--scrolled: 352px"><div class="inner">
+            <div class="nav-row" style="padding:0 16px"><span class="spacer"></span><span class="btn-icon glass"><i class="i i-filter"></i></span></div>
+            <h1 class="large-title">Now</h1>
+            <div class="servers">
+              <span class="chip"><i class="ok"></i>studio</span>
+              <span class="chip"><i class="ok"></i>box</span>
+              <span class="chip error"><i class="glyph error"></i>pi · Disconnected</span>
+            </div>
+            <section class="section">
+              <div class="section-head"><h2>Waiting on you</h2><span class="count">2</span></div>
+              <div class="list">
+                <a class="row tall">
+                  <span class="lead"><i class="glyph lg waiting"></i></span>
+                  <span class="body">
+                    <span class="title">term.hut</span>
+                    <span class="line quote">Allow edit to src/lib.rs?</span>
+                    <span class="meta">claude <span class="sep">·</span> <span class="branch">main</span> <span class="sep">·</span> studio</span>
+                  </span>
+                  <span class="trail"><time>2m</time></span>
+                </a>
+                <a class="row tall">
+                  <span class="lead"><i class="glyph lg waiting"></i></span>
+                  <span class="body">
+                    <span class="title">hut-server</span>
+                    <span class="line quote">Run cargo test -p hut-proto? (y/n)</span>
+                    <span class="meta">claude <span class="sep">·</span> <span class="branch">fix/attach-resize</span> <span class="sep">·</span> box</span>
+                  </span>
+                  <span class="trail"><time>6m</time></span>
+                </a>
+              </div>
+            </section>
+            <section class="section">
+              <div class="section-head"><h2>Working</h2><span class="count">2</span></div>
+              <div class="list">
+                <a class="row tall">
+                  <span class="lead"><i class="glyph lg working"></i></span>
+                  <span class="body">
+                    <span class="title">vtparse</span>
+                    <span class="line">Rewriting Parser::advance as a table-driven state machine</span>
+                    <span class="meta">codex <span class="sep">·</span> <span class="branch">perf/table</span> <span class="sep">·</span> box</span>
+                  </span>
+                  <span class="trail"><time>12m</time></span>
+                </a>
+                <a class="row tall">
+                  <span class="lead"><i class="glyph lg working"></i></span>
+                  <span class="body">
+                    <span class="title">term.hut</span>
+                    <span class="line">Reading ui/src/mobileNav.js</span>
+                    <span class="meta">claude <span class="sep">·</span> <span class="branch">ios-now</span> <span class="sep">·</span> studio</span>
+                  </span>
+                  <span class="trail"><time>now</time></span>
+                </a>
+              </div>
+            </section>
+            <section class="section">
+              <div class="section-head"><h2>Done recently</h2><span class="count">3</span></div>
+              <div class="list">
+                <a class="row tall">
+                  <span class="lead"><i class="glyph lg done"></i></span>
+                  <span class="body">
+                    <span class="title">hut-server</span>
+                    <span class="line">Opened PR #212: wake holders on SSH reconnect</span>
+                    <span class="meta">claude <span class="sep">·</span> <span class="branch">wake-reconnect</span> <span class="sep">·</span> box</span>
+                  </span>
+                  <span class="trail"><time>25m</time></span>
+                </a>
+                <a class="row tall">
+                  <span class="lead"><i class="glyph lg done"></i></span>
+                  <span class="body">
+                    <span class="title">vtparse</span>
+                    <span class="line">All 48 tests pass. Benchmarks in BENCH.md: 2.3× faster on the vttest corpus</span>
+                    <span class="meta">claude <span class="sep">·</span> <span class="branch">main</span> <span class="sep">·</span> box</span>
+                  </span>
+                  <span class="trail"><time>1h</time></span>
+                </a>
+                <a class="row tall">
+                  <span class="lead"><i class="glyph lg done"></i></span>
+                  <span class="body">
+                    <span class="title">term.hut</span>
+                    <span class="line">Fixed: the key row no longer jumps when the keyboard docks</span>
+                    <span class="meta">claude <span class="sep">·</span> <span class="branch">keyrow-dock</span> <span class="sep">·</span> studio</span>
+                  </span>
+                  <span class="trail"><time>2h</time></span>
+                </a>
+              </div>
+            </section>
+          </div></div>
+
+          <div class="scroll-edge"></div>
+          <div class="scroll-edge bottom"></div>
+          <div class="nav inline">
+            <div class="nav-row">
+              <span class="spacer"></span>
+              <span class="btn-icon glass"><i class="i i-filter"></i></span>
+            </div>
+            <div class="nav-title">Now<small>2 waiting · 2 working</small></div>
+          </div>
+          <div class="tabbar min">
+            <nav class="tabs glass"><a class="tab on" aria-label="Now, 2 waiting"><i class="i i-now"></i><span>Now</span></a></nav>
+            <a class="accessory glass">
+              <i class="glyph waiting"></i>
+              <span class="body"><b>claude · term.hut</b><span>Waiting on you · 2m</span></span>
+            </a>
+            <a class="tab-search glass" aria-label="Search"><i class="i i-search"></i></a>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:85px;left:126px"></span>
+        <span class="mark" data-n="2" style="top:120px;left:20px"></span>
+        <span class="mark" data-n="3" style="top:770px;left:196px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>The large title collapses inline.</b> Scrolling past it moves "Now" into the bar, with a summary under it so the counts stay in view. <span class="cite">HIG · Navigation bars</span></li>
+          <li><b>A scroll edge, not a bar.</b> Content fades and blurs as it passes under the status bar and the title; no opaque strip comes back. <span class="cite">HIG · Scroll edge effect</span></li>
+          <li><b>The tab bar minimizes</b> to the current tab's circle, and the accessory moves inline between it and Search, so the session you were in is still one tap away. Scrolling up, or a tap on the circle, brings the full bar back. <span class="cite">HIG · Tab bars · minimize on scroll</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (c) empty -->
+    <figure class="shot">
+      <p class="shot-title"><b>C</b> · Empty: nothing needs you</p>
+      <div class="phone">
+        <div class="screen">
+          <div class="scroll"><div class="inner">
+            <div class="nav-row" style="padding:0 16px"><span class="spacer"></span><span class="btn-icon glass"><i class="i i-filter"></i></span></div>
+            <h1 class="large-title">Now</h1>
+            <div class="servers">
+              <span class="chip"><i class="ok"></i>studio</span>
+              <span class="chip"><i class="ok"></i>box</span>
+              <span class="chip"><i class="ok"></i>pi</span>
+            </div>
+          </div></div>
+          <div class="empty">
+            <span class="mark-big"><i class="glyph done"></i></span>
+            <h2>Nothing needs you</h2>
+            <p>No agent on studio, box or pi is waiting or working. 4 finished in the last day.</p>
+            <a class="btn primary"><i class="i i-sparkle"></i>Start an agent</a>
+            <div class="after"><a>Show what finished</a></div>
+          </div>
+          <div class="tabbar">
+            <nav class="tabs glass">
+              <a class="tab on"><i class="i i-now"></i><span>Now</span></a>
+              <a class="tab"><i class="i i-projects"></i><span>Projects</span></a>
+              <a class="tab"><i class="i i-settings"></i><span>Settings</span></a>
+            </nav>
+            <a class="tab-search glass" aria-label="Search"><i class="i i-search"></i></a>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:362px;left:258px"></span>
+        <span class="mark" data-n="2" style="top:556px;left:330px"></span>
+        <span class="mark" data-n="3" style="top:740px;left:30px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>A designed state, not a blank list.</b> It says plainly that nothing is waiting, and across which servers, so "empty" can't be mistaken for "didn't load". <span class="cite">M3 · Empty states · HIG · Writing</span></li>
+          <li><b>One next step,</b> big and in the thumb zone: Start an agent (it asks which project, as a sheet). The quiet link under it is the only other way out. <span class="cite">M3 · one primary action · 48dp</span></li>
+          <li><b>No accessory</b> when no session is live: it only appears when there is somewhere to go back to. <span class="cite">HIG · Tab bars · accessory</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+  </div>
+</main>
+</body>
+</html>

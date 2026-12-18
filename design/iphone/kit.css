@@ -320,12 +320,12 @@ body.kit {
 }
 .large-title + .subtitle { margin: -8px 20px 12px; color: var(--k-label-2); font-size: 15px; }
 .scroll-edge {
-  position: absolute; z-index: 25; left: 0; right: 0; top: 0; height: 128px; pointer-events: none;
-  background: linear-gradient(180deg, var(--k-screen) 0, color-mix(in srgb, var(--k-screen) 82%, transparent) 55%, transparent);
-  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
-  -webkit-mask: linear-gradient(180deg, #000 55%, transparent); mask: linear-gradient(180deg, #000 55%, transparent);
+  position: absolute; z-index: 25; left: 0; right: 0; top: 0; height: 136px; pointer-events: none;
+  background: linear-gradient(180deg, var(--k-screen) 0, var(--k-screen) 62%, color-mix(in srgb, var(--k-screen) 75%, transparent) 80%, transparent);
+  -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+  -webkit-mask: linear-gradient(180deg, #000 70%, transparent); mask: linear-gradient(180deg, #000 70%, transparent);
 }
-.scroll-edge.bottom { top: auto; bottom: 0; height: 150px; transform: scaleY(-1); }
+.scroll-edge.bottom { top: auto; bottom: 0; height: 60px; transform: scaleY(-1); }
 /* Toolbar items that belong together share one glass capsule. */
 .nav-group { display: flex; border-radius: 22px; }
 .nav-group .btn-icon { box-shadow: none; background: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
@@ -388,7 +388,7 @@ body.kit {
 .tabbar.min { height: 48px; bottom: 25px; }
 .tabbar.min .tabs { flex: none; width: 48px; padding: 0; border-radius: 50%; }
 .tabbar.min .tab { display: none; border-radius: 50%; }
-.tabbar.min .tab.on { display: flex; background: none; }
+.tabbar.min .tab.on { display: flex; background: none; color: var(--k-tint); }
 .tabbar.min .tab span { display: none; }
 .tabbar.min .tab .i { font-size: 22px; }
 .tabbar.min .tab-search { width: 48px; font-size: 21px; }
@@ -495,6 +495,7 @@ body.kit {
   animation: k-spin 1.1s linear infinite;
 }
 .glyph.lg.working::before { border-width: 3px; }
+.glyph.lg.waiting::before { inset: 3px; box-shadow: 0 0 0 3.5px color-mix(in srgb, currentColor 24%, transparent); }
 .state.done > .glyph::before, .glyph.done::before {
   content: ""; position: absolute; inset: -1px; background: currentColor;
   -webkit-mask: var(--i-check) center / contain no-repeat; mask: var(--i-check) center / contain no-repeat;
