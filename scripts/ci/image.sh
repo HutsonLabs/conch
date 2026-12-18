@@ -24,7 +24,7 @@
 #                                      which is how release-check finds it
 #
 # Env: VERSION (the release ID; its tag v<ID> must be released: the Dockerfile
-# downloads term.hut_<ID>_<arch>.deb from hutsonlabs.com/termhut);
+# downloads term.hut_<ID>_<arch>.deb from hutsonlabs.com/conch);
 # REGISTRY_TOKEN, a Repos token that can write packages (REGISTRY_USER, its
 # login, default the run's actor); GHCR_TOKEN, a GitHub classic token with
 # write:packages (GHCR_USER, default hutsonphd, as Tesser's).
@@ -117,7 +117,7 @@ case "${1:-}" in
         --annotation "index:org.opencontainers.image.description=$DESCRIPTION" \
         --annotation "index:org.opencontainers.image.version=$VERSION" \
         --annotation "index:org.opencontainers.image.source=https://github.com/HutsonLabs/term.hut" \
-        --annotation "index:org.opencontainers.image.url=https://hutsonlabs.com/termhut" \
+        --annotation "index:org.opencontainers.image.url=https://hutsonlabs.com/conch" \
         --annotation "index:org.opencontainers.image.licenses=PolyForm-Noncommercial-1.0.0" \
         -t "$img:$VERSION" -t "$img:latest" "${srcs[@]}"
       want="$(digest "$img:$VERSION")"

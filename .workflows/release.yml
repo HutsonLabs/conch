@@ -34,7 +34,7 @@
 # After the publish, the `brew` job (macos) updates the Homebrew cask
 # hl-termhut in the HutsonLabs tap (hutsonlabs/tap) to the release with
 # devkit's `kit brew sync` (scripts/ci/brew-cask.sh): it waits for
-# https://hutsonlabs.com/termhut/download to serve the version, checks the dmg is
+# https://hutsonlabs.com/conch/download to serve the version, checks the dmg is
 # notarized and signed by team M9Z3N2R97A, and pushes the tap (cloned from
 # Spaces into .scratch/, pushed back to Spaces; no checkout on the mini). It
 # skips (a warning) only if the GitHub mirror of the tap isn't public or the
@@ -382,7 +382,7 @@ jobs:
         run: scripts/publish-release.sh "$VERSION"
 
   # The container image, once the publish is live (the Dockerfile installs
-  # the debs from hutsonlabs.com/termhut): image.yml, dispatched on the tag so
+  # the debs from hutsonlabs.com/conch): image.yml, dispatched on the tag so
   # its run is the one kit spaces release-check finds there. Not waited on
   # here (release-check waits for it), so it doesn't hold the mac runner
   # from brew and testflight; a failed dispatch fails this job.
@@ -404,7 +404,7 @@ jobs:
 
   # The Homebrew cask hl-termhut (hutsonlabs/tap), once the publish is live:
   # scripts/ci/brew-cask.sh runs devkit's `kit brew sync`, which waits for
-  # https://hutsonlabs.com/termhut/download to serve the version, checks the dmg's
+  # https://hutsonlabs.com/conch/download to serve the version, checks the dmg's
   # notarization and team, and pushes the tap. Its own job, so the publish
   # job's git auth (the Spaces job token) never reaches the GitHub tap.
   brew:

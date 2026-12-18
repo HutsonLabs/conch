@@ -360,7 +360,7 @@ hut-kit` once, or point `TERM_HUT_KIT` at another.
 ### Linux
 
 ```sh
-curl -fsSL https://hutsonlabs.com/termhut/releases/latest/download/termhut-install.sh | sh
+curl -fsSL https://hutsonlabs.com/conch/releases/latest/download/termhut-install.sh | sh
 ```
 
 [`termhut-install.sh`](scripts/termhut-install.sh) installs the release's
@@ -404,7 +404,7 @@ at sign-in and restart if it dies (`-RemoveDaemon` undoes that). Without a
 checkout:
 
 ```powershell
-& ([scriptblock]::Create((irm https://hutsonlabs.com/termhut/releases/latest/download/termhut-wsl.ps1)))
+& ([scriptblock]::Create((irm https://hutsonlabs.com/conch/releases/latest/download/termhut-wsl.ps1)))
 ```
 
 The script is not Authenticode-signed, so a *downloaded* `termhut-wsl.ps1` is

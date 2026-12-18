@@ -177,14 +177,14 @@ PolyForm Noncommercial; commercial use needs a separate license).
 - Source: private repo `HutsonLabs/term.hut` on Spaces (repos.hutson.cloud).
   Release assets: the releases of the private `github.com/HutsonLabs/term.hut`
   (releases only, no source), served to the public through
-  `hutsonlabs.com/termhut`.
+  `hutsonlabs.com/conch`.
 - Shipped artifacts per release: a signed and notarized aarch64 dmg
   (`releases/term.hut_<version>.dmg`, minimum macOS 11.0) and its updater
   bundle; Linux deb, rpm and Flatpak bundle, plus the AUR package
   `term-hut-bin` built from the debs (`packaging/aur/`); hut-server binaries
   for each supported host; the container image; the iOS/iPadOS build on
   TestFlight (`scripts/testflight.sh`).
-- Distribution that exists: the download page at `hutsonlabs.com/termhut`,
+- Distribution that exists: the download page at `hutsonlabs.com/conch`,
   the releases-only GitHub repo, and a Homebrew cask, `hl-termhut` in the
   `hutsonlabs/tap` tap (`scripts/ci/brew-cask.sh`, run after each release).
 - Design specs written before the code, now implemented, are in history

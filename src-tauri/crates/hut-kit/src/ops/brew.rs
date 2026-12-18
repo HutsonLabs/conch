@@ -990,7 +990,7 @@ mod tests {
 
     fn termhut() -> String {
         format!(
-            "cask \"hl-termhut\" do\n  version \"26.12.10\"\n  sha256 \"{}\"\n\n  url \"https://termhut.hutsonlabs.com/releases/download/v#{{version}}/term.hut_#{{version}}.dmg\"\n\n  livecheck do\n    url \"https://termhut.hutsonlabs.com/download\"\n    strategy :header_match\n    regex(/term\\.hut_(\\d+(?:\\.\\d+)+)\\.dmg/i)\n  end\nend\n",
+            "cask \"hl-termhut\" do\n  version \"26.12.10\"\n  sha256 \"{}\"\n\n  url \"https://hutsonlabs.com/conch/releases/download/v#{{version}}/term.hut_#{{version}}.dmg\"\n\n  livecheck do\n    url \"https://hutsonlabs.com/conch/download\"\n    strategy :header_match\n    regex(/term\\.hut_(\\d+(?:\\.\\d+)+)\\.dmg/i)\n  end\nend\n",
             "2".repeat(64)
         )
     }
@@ -1012,7 +1012,7 @@ mod tests {
         assert_eq!(extract_version("https://bear.hutsonlabs.com/", &c.regex), None);
         let t = parse_cask(&termhut()).unwrap();
         assert_eq!(
-            extract_version("https://termhut.hutsonlabs.com/releases/download/v26.12.11/term.hut_26.12.11.dmg", &t.regex).as_deref(),
+            extract_version("https://hutsonlabs.com/conch/releases/download/v26.12.11/term.hut_26.12.11.dmg", &t.regex).as_deref(),
             Some("26.12.11")
         );
         let r = ruby_regex(r"regex(%r{/Editor_(\d+(?:\.\d+)+)_aarch64\.dmg}i)").unwrap();
@@ -1112,8 +1112,8 @@ mod tests {
         let mut live = HashMap::new();
         live.insert("https://bear.hutsonlabs.com/download".to_string(), Ok(loc(NEW)));
         live.insert(
-            "https://termhut.hutsonlabs.com/download".to_string(),
-            Ok("https://termhut.hutsonlabs.com/releases/download/v26.12.10/term.hut_26.12.10.dmg".to_string()),
+            "https://hutsonlabs.com/conch/download".to_string(),
+            Ok("https://hutsonlabs.com/conch/releases/download/v26.12.10/term.hut_26.12.10.dmg".to_string()),
         );
         Rc::new(World {
             root,
@@ -1191,7 +1191,7 @@ mod tests {
         assert!(lines.contains(&"hl-termhut  spaces 26.12.10  live 26.12.10  current".to_string()));
         let rc = with_deps(&w, None, None, None, None, None, None, |d| status(&w.tap, &names(&["hl-termhut"]), d)).unwrap();
         assert_eq!(rc, 0);
-        w.live.borrow_mut().insert("https://termhut.hutsonlabs.com/download".into(), fail("timed out"));
+        w.live.borrow_mut().insert("https://hutsonlabs.com/conch/download".into(), fail("timed out"));
         let rc = with_deps(&w, None, None, None, None, None, None, |d| status(&w.tap, &names(&["hl-termhut"]), d)).unwrap();
         assert_eq!(rc, 1);
         assert_eq!(w.lines.borrow().last().unwrap(), "hl-termhut  spaces 26.12.10  live -  unreachable  (timed out)");

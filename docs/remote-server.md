@@ -32,7 +32,7 @@ server needs from a host, and what to do when it can't start.
   the GitHub release asset):
 
   ```
-  https://hutsonlabs.com/termhut/releases/download/v<version>/hut-server-stable-<version>-<target>.gz
+  https://hutsonlabs.com/conch/releases/download/v<version>/hut-server-stable-<version>-<target>.gz
   ```
 
   If the host can't reach it, Conch downloads the asset on your machine

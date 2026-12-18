@@ -14,7 +14,7 @@
 # After the publish, the brew job updates the Homebrew cask hl-termhut in the
 # HutsonLabs tap (hutsonlabs/tap) as release.yml's does: devkit's
 # `kit brew sync` (scripts/ci/brew-cask.sh, from main) waits for
-# https://hutsonlabs.com/termhut/download to serve the version, checks the dmg is
+# https://hutsonlabs.com/conch/download to serve the version, checks the dmg is
 # notarized and signed by team M9Z3N2R97A, and pushes the tap (cloned from
 # Spaces into .scratch/, pushed back to Spaces; no checkout on the mini). It
 # skips (a warning) only if the GitHub mirror of the tap isn't public or the

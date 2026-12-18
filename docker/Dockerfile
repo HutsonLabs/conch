@@ -1,6 +1,6 @@
 # Conch (formerly term.hut) in web mode (`th web`) in a container. The image
 # installs the released Linux deb from the release site
-# (hutsonlabs.com/termhut) rather than building from source — the deb is the
+# (hutsonlabs.com/conch) rather than building from source — the deb is the
 # shipped artifact, and a source build here would duplicate the release's
 # linux job (.workflows/release.yml, scripts/build-linux.sh) for 25 minutes of
 # cargo. The deb keeps its term.hut_<ID>_<arch>.deb name.
@@ -23,7 +23,7 @@ FROM debian:bookworm-slim
 LABEL org.opencontainers.image.title="Conch" \
       org.opencontainers.image.description="Conch (formerly term.hut) in web mode: a local, agent-aware terminal served to the browser" \
       org.opencontainers.image.source="https://github.com/HutsonLabs/term.hut" \
-      org.opencontainers.image.url="https://hutsonlabs.com/termhut" \
+      org.opencontainers.image.url="https://hutsonlabs.com/conch" \
       org.opencontainers.image.vendor="Hutson Labs" \
       org.opencontainers.image.licenses="PolyForm-Noncommercial-1.0.0"
 
@@ -41,7 +41,7 @@ ARG DELTA_VERSION=0.19.2
 # glibc, so this costs nothing and needs no `locales` package.
 ENV LANG=C.UTF-8 LC_ALL=C.UTF-8
 
-ADD https://hutsonlabs.com/termhut/releases/download/v${VERSION}/term.hut_${VERSION}_${TARGETARCH}.deb /tmp/term.hut.deb
+ADD https://hutsonlabs.com/conch/releases/download/v${VERSION}/term.hut_${VERSION}_${TARGETARCH}.deb /tmp/term.hut.deb
 RUN apt-get update -qq \
     && apt-get install -y -qq --no-install-recommends \
         /tmp/term.hut.deb xvfb ca-certificates zsh curl unzip git \

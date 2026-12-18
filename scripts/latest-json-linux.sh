@@ -26,7 +26,7 @@ set -euo pipefail
 VERSION="${1:?usage: scripts/latest-json-linux.sh <version> <latest.json>}"
 LATEST="${2:?usage: scripts/latest-json-linux.sh <version> <latest.json> [sig-dir]}"
 SIG_DIR="${3:-}"
-DOWNLOADS="https://hutsonlabs.com/termhut/releases/download/v$VERSION"
+DOWNLOADS="https://hutsonlabs.com/conch/releases/download/v$VERSION"
 
 have="$(jq -r .version "$LATEST")"
 [[ "$have" == "$VERSION" ]] || { echo "$LATEST is for $have, not $VERSION" >&2; exit 1; }

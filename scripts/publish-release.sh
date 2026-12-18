@@ -18,11 +18,10 @@
 #
 # The release repo is private and releases-only (a single README commit on
 # main; nothing mirrors into it), so GitHub 404s its assets for the public.
-# Every URL clients use is on https://hutsonlabs.com/termhut instead, whose
+# Every URL clients use is on https://hutsonlabs.com/conch instead, whose
 # Worker (in the com.hutsonlabs repo) reads this repo's releases and redirects
 # each download to GitHub's signed asset URL; its paths mirror
-# github.com/<repo>/releases/... . termhut.hutsonlabs.com 301s there, for
-# copies installed before the move.
+# github.com/<repo>/releases/... . That is the product's only web address.
 #
 # Auth:
 #   GITHUB_TOKEN  Contents: read & write on HutsonLabs/term.hut; falls back to
@@ -147,10 +146,10 @@ fi
 git -C "$ROOT" ls-remote --exit-code --tags origin "$TAG" >/dev/null \
   || { echo "tag $TAG not on origin — push before publishing" >&2; exit 1; }
 
-# The app's updater endpoint (https://hutsonlabs.com/termhut/latest.json,
+# The app's updater endpoint (https://hutsonlabs.com/conch/latest.json,
 # served by the site's Worker from this repo's latest release) points here.
 GH_REPO="HutsonLabs/term.hut"
-SITE="https://hutsonlabs.com/termhut"
+SITE="https://hutsonlabs.com/conch"
 DOWNLOADS="$SITE/releases/download/$TAG"
 SPACES="${SPACES_URL:-https://repos.hutson.cloud}"
 SPACES_REPO="HutsonLabs/term.hut"

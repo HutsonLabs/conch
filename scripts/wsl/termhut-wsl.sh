@@ -32,7 +32,7 @@
 set -euo pipefail
 
 APP_ID=com.hutsonlabs.termhut
-SITE=https://hutsonlabs.com/termhut
+SITE=https://hutsonlabs.com/conch
 WEB_DIR="$HOME/.hutsonlabs/term.hut/web"
 STATE_FILE="$WEB_DIR/state.json"
 TOKEN_FILE="$WEB_DIR/token"

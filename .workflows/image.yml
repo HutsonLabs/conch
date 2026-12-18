@@ -8,7 +8,7 @@
 #
 # release.yml's `image` job dispatches this on the release's tag once the
 # publish is live (the Dockerfile downloads the debs from
-# hutsonlabs.com/termhut), so the run's ref is v<ID>: kit release's
+# hutsonlabs.com/conch), so the run's ref is v<ID>: kit release's
 # release-check looks for a green run on the tag, and this is that run.
 # Rebuild an already released ID (a base-image bump, a failed push), which
 # also moves :latest to it:

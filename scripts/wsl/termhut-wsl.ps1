@@ -59,7 +59,7 @@ termhut-wsl.cmd -Distro AlmaLinux-9
 
 .EXAMPLE
 # Without a local copy (termhut-wsl.sh is fetched from the same release):
-& ([scriptblock]::Create((irm https://hutsonlabs.com/termhut/releases/latest/download/termhut-wsl.ps1)))
+& ([scriptblock]::Create((irm https://hutsonlabs.com/conch/releases/latest/download/termhut-wsl.ps1)))
 #>
 [CmdletBinding()]
 param(
@@ -76,7 +76,7 @@ param(
 # Not 'Stop': 5.1 turns a native command's stderr into terminating errors.
 # Every wsl.exe call checks $LASTEXITCODE instead.
 $ErrorActionPreference = 'Continue'
-$Site = 'https://hutsonlabs.com/termhut'
+$Site = 'https://hutsonlabs.com/conch'
 # Otherwise wsl.exe's own messages (-l, errors) come back as UTF-16.
 $env:WSL_UTF8 = '1'
 

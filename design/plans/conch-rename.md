@@ -47,8 +47,8 @@ Site: ≈88 files, almost all under `site/termhut/`, `design/termhut/`, `worker/
 | D5 | Rust crates `hut-proto/core/client/server/kit` | Keep crate names; rename only the **binary** `hut-server` → `conch-server` (and the package `term-hut` → `conch`, which renames the Linux binary). | ~1,000 `use hut_*` lines of churn for zero user value. Optional later. |
 | D6 | GitHub repo `HutsonLabs/term.hut` | Rename to `HutsonLabs/conch` in the last slice. GitHub redirects the old name (API + git). | Release mirror, worker `repo:`, LICENSE notice, Spaces. |
 | D7 | `.app` name `term.hut.app` → `Conch.app` | Change `productName`; ship a one-time relaunch-from-new-path step (§6.3). | The Tauri updater replaces the bundle in place, so an upgraded install would stay `term.hut.app` without it. **Needs a spike.** |
-| D8 | Site path | `/conch/` canonical; `/termhut/*` stays live for downloads (same handler, no redirect hop for the updater) and 301s for pages. | Updater and install scripts must not depend on redirects. |
-| D9 | Site paths | Canonical `https://hutsonlabs.com/conch/*`. **No `conch.hutsonlabs.com`.** `termhut.hutsonlabs.com/<path>` 301s to `hutsonlabs.com/conch/<path>` in one hop. | Since 2026-12-13 the site is one Worker (`hutsonlabs-com`) serving `hutsonlabs.com/<p>/`; the old product subdomains exist only as 301s on `hutsonlabs-redirects`. |
+| D8 | Site path | **`https://hutsonlabs.com/conch` is the product's only web address** (owner decision, 2026-12-18). The `/termhut` pages go away. `/termhut/{latest.json,release.json,download,releases/*}` keep answering on the same handler (no redirect hop), **unlisted**, only for apps already installed (≤ 26.12.15) and their install one-liners; nothing in the new app, its scripts or its docs uses or mentions them. | Installed updaters and old install scripts must not depend on redirects; new builds must not depend on a path we want gone. |
+| D9 | Site paths | Canonical `https://hutsonlabs.com/conch/*`. **No `conch.hutsonlabs.com`.** `termhut.hutsonlabs.com` is **retired, with no redirect** (owner decision, 2026-12-18). | Since 2026-12-13 the site is one Worker (`hutsonlabs-com`) serving `hutsonlabs.com/<p>/`; the old product subdomains exist only as 301s on `hutsonlabs-redirects`. |
 | D10 | Package names | deb/rpm `conch` (Replaces/Conflicts/Provides `term.hut`), AUR `conch-bin` (provides/conflicts `term-hut`), cask `hl-conch` (`hl-termhut` via tap migration). | Avoid side-by-side installs. |
 | D11 | Docker image + volume | Publish `ghcr.io/hutsonlabs/conch` **and** keep pushing `…/term.hut`; compose service `conch`; **volume name stays `termhut-home`**. | Renaming the volume loses users' data. |
 | D12 | Sunset for compat aliases (old env vars, `termhut://` generation, `release.sh` step alias) | ≥ 2 minor releases and ≥ 6 months. The `th` alias, `/termhut/latest.json` and old release assets: forever. | |
@@ -258,25 +258,30 @@ installs; fresh installs get `Conch.app`.
   `conch_<v>_{amd64,arm64}.deb`, `conch-<v>-1.<arch>.rpm`, `conch-bin-<v>-1-<arch>.pkg.tar.zst`,
   `conch-install.sh`, `conch-wsl.{cmd,ps1,sh}`. **Also publish `termhut-install.sh` and
   `termhut-wsl.*` as thin forwarders in every release** (old one-liners use `/releases/latest/download/`).
-- **Updater:** endpoint `/conch/latest.json` first, `/termhut/latest.json` second; the worker serves
-  the same manifest on both, forever. Pubkey unchanged. The Linux `latest.json` points old
+- **Updater:** the one endpoint `https://hutsonlabs.com/conch/latest.json` (done for 27.1;
+  `release_readiness.rs` `the_updater_polls_only_the_conch_site` pins it). The worker serves the
+  same manifest on the unlisted `/termhut/latest.json` forever, for installed apps only. Pubkey unchanged. The Linux `latest.json` points old
   `term.hut` installs at the `conch` package.
 - **Homebrew:** cask `hl-conch` (`scripts/ci/brew-cask.sh:41`, `.workflows/release.yml:335`) +
   `tap_migrations.json` for `hl-termhut`. Its `url` is
   `https://hutsonlabs.com/conch/releases/download/v#{version}/Conch_#{version}.dmg` and its livecheck
   `https://hutsonlabs.com/conch/download`, never a subdomain. The live `hl-termhut` cask in
-  `hutsonlabs/tap` still uses `termhut.hutsonlabs.com` (works only through the 301); the `kit brew`
-  fixtures copy it (`src-tauri/crates/hut-kit/src/ops/brew.rs:993,1015,1115-1116,1194`) — move them
-  to `hutsonlabs.com/conch/...` with the cask.
-- **Every site URL in this repo moves to `https://hutsonlabs.com/conch`** (the `/termhut` paths keep
-  answering for shipped builds, §9): `src-tauri/tauri.conf.json:49` (updater, both endpoints),
+  `hutsonlabs/tap` still uses `termhut.hutsonlabs.com`, which stops answering when the subdomain is
+  retired (D9): its `url` and livecheck `url` must move to `hutsonlabs.com/conch/...` (same asset
+  names) **before** the subdomain goes (user action in the tap). The `kit brew` fixtures
+  (`src-tauri/crates/hut-kit/src/ops/brew.rs`) already use `hutsonlabs.com/conch/...` (27.1).
+- **Every site URL in this repo moves to `https://hutsonlabs.com/conch`** — done for 27.1, asset file
+  names unchanged (the `/termhut` machine endpoints keep answering, unlisted, for shipped builds, §9):
+  `src-tauri/tauri.conf.json:49` (updater, only `/conch/latest.json`),
   `hut-proto/src/install.rs:35` `RELEASES` and its tests (`tests/install_plan.rs:24`,
   `tests/recovery.rs:47`), `scripts/publish-release.sh:21-24,139-142`, `latest-json-linux.sh:24`,
   `build-flatpak.sh:21,27`, `termhut-install.sh:4,25`, `wsl/termhut-wsl.{sh:35,cmd:18,ps1:62,79}`,
   `ci/brew-cask.sh:6`, `.workflows/release.yml:37,337`, `finish-release.yml:17`,
   `packaging/aur/PKGBUILD:14,25`, `docker/Dockerfile:2,21,37`, `docs/remote-server.md:35`,
-  `README.md:359,403`, `PRODUCT.md:180,187`. Check after: `rg 'hutsonlabs\.com/termhut|termhut\.hutsonlabs'`
-  returns only the compatibility code and its tests.
+  `README.md:359,403`, `PRODUCT.md:180,187`, plus `src-tauri/src/update_linux.rs`,
+  `src-tauri/src/remote/install.rs`, `scripts/ci/image.sh` and the Flatpak metainfo homepage. Check:
+  `rg 'hutsonlabs\.com/termhut|termhut\.hutsonlabs'` returns nothing outside `design/` and the
+  dated review notes in `responses/`.
 - **AUR:** `conch-bin` (`packaging/aur/PKGBUILD:9,21`) with provides/conflicts/replaces `term-hut-bin`.
 - **Flatpak:** file names stay (D3).
 - **Docker:** `docker/Dockerfile:7`, `docker-compose.yml:14` — push both image names; service `conch`;
@@ -294,21 +299,21 @@ installs; fresh installs get `Conch.app`.
 
 ### 8.1 Routes and redirects
 - Move `site/termhut/` → `site/conch/`.
-- `site/_redirects`: `/termhut`, `/termhut/` → `/conch/` 301; `/termhut/privacy(.html)` → `/conch/privacy` 301.
+- `/termhut`, `/termhut/` and `/termhut/privacy(.html)` go away (D8); no page links to `/termhut`.
 - `wrangler.jsonc:58-63` `run_worker_first`: add the six `/conch/...` patterns; **keep** the six
   `/termhut/...` patterns on the same handler (no redirect for `latest.json`, `release.json`,
-  `releases/*`, `download`).
+  `releases/*`, `download`): unlisted compatibility endpoints for installed apps (D8).
 - `worker/index.js:16,22`: `termhut.js` → `conch.js`; rows for bases `/conch` and `/termhut`;
   repo `HutsonLabs/conch` after D6.
 - `worker/conch.js`: `pointHere()` regex (`:202`) adds `HutsonLabs/conch`; title `` `Conch ${tag}` ``
   (`:120`); UA `conch-website` (`:176`); comments.
-- `redirects/index.js:14`: `SUBDOMAINS` becomes a map `{ bear: "/bear", …, termhut: "/conch" }` so
-  `termhut.hutsonlabs.com/<path>` lands on `/conch/<path>` in one hop (not via `/termhut/`).
-  **No new custom domain** (D9). `redirects/index.test.js:6,14-15,20` updated. The redirects Worker is
-  deployed by hand: `npx wrangler deploy -c redirects/wrangler.jsonc`.
-- `README.md:111` keeps `termhut.hutsonlabs.com` in the old-subdomains list (shipped apps still use it).
-- `.workflows/release.yml:81`: smoke `/conch/`; also assert `/termhut/` 301s and
-  `/termhut/latest.json` returns 200 JSON.
+- `redirects/index.js:14`: drop `termhut` from `SUBDOMAINS`; `termhut.hutsonlabs.com` is retired
+  with no redirect (D9) once the `hl-termhut` cask no longer uses it (§7). **No new custom domain**.
+  `redirects/index.test.js` updated. The redirects Worker is deployed by hand:
+  `npx wrangler deploy -c redirects/wrangler.jsonc`.
+- `README.md:111` drops `termhut.hutsonlabs.com` from the old-subdomains list.
+- `.workflows/release.yml:81`: smoke `/conch/`; also assert `/termhut/latest.json` still returns
+  200 JSON (installed apps).
 
 ### 8.2 Copy (`site/conch/index.html` 26 hits; `privacy.html` 9)
 - Title, description, `og:title`, `og:url` (`:7,8,15,17`); wordmark and copy
@@ -376,7 +381,8 @@ Swept every checkout in `~/code` (2026-12-18). Only Spaces needs real work.
   README. Local checkout `~/code/term.hut` → `~/code/conch` (devkit config, runners).
 - After the D12 sunset remove: `TERM_HUT_*`/`HUT_SERVER_*` fallbacks, the `release.sh` step alias,
   `termhut://` generation (parsing stays).
-- **Never remove:** `/termhut/latest.json`, `/termhut/releases/*`, the `th` link, old release assets,
+- **Never remove:** the unlisted `/termhut/{latest.json,release.json,download,releases/*}` endpoints
+  (installed apps ≤ 26.12.15; never linked or mentioned anywhere new), the `th` link, old release assets,
   `th agent run` acceptance, `*.term.hut.workspace` reading, the old ghcr tag, the `termhut-*`
   install forwarders.
 
@@ -409,5 +415,6 @@ paired phone, remote shells, `th` and `conch`, a crontab agent, a deep link, a w
 
 User actions (not doable from code): App Store Connect name and screenshots; forge secret rename;
 Homebrew tap; AUR package; GitHub and Spaces repo rename; hand-deploy of `hutsonlabs-redirects`
-(`npx wrangler deploy -c redirects/wrangler.jsonc`) after its `termhut → /conch` change. No DNS work:
-Conch has no subdomain.
+(`npx wrangler deploy -c redirects/wrangler.jsonc`) after dropping `termhut`; moving the
+`hl-termhut` cask off `termhut.hutsonlabs.com` before that. No new DNS: Conch has no subdomain, and
+`termhut.hutsonlabs.com` is retired.

@@ -768,6 +768,21 @@ fn product_name(rel: &str) -> String {
 /// assets is 27.2's).
 const ASSET_PREFIX: &str = "term.hut";
 
+/// The product's only web address is https://hutsonlabs.com/conch: the
+/// updater polls exactly its latest.json. The old termhut subdomain is retired,
+/// and the site's /termhut/* machine endpoints answer only for apps installed
+/// before the move; nothing new may use them.
+#[test]
+fn the_updater_polls_only_the_conch_site() {
+    let conf: serde_json::Value = serde_json::from_str(&read_doc("src-tauri/tauri.conf.json")).unwrap();
+    let endpoints = &conf["plugins"]["updater"]["endpoints"];
+    assert_eq!(
+        endpoints,
+        &serde_json::json!(["https://hutsonlabs.com/conch/latest.json"]),
+        "tauri.conf.json's updater endpoints"
+    );
+}
+
 #[test]
 fn stage_keeps_the_release_asset_names_whatever_the_bundles_are_called() {
     let f = ReleaseFixture::new("release-stage", true);

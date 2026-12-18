@@ -72,7 +72,7 @@ use sha2::{Digest, Sha256};
 use crate::ssh::{quote_arg as q, Diagnosis, DialFailure, SshConn, SshManager};
 
 /// Overrides the release download base
-/// (`https://hutsonlabs.com/termhut/releases/download`)
+/// (`https://hutsonlabs.com/conch/releases/download`)
 /// for the tests' release-asset fixture. The host downloads
 /// `{base}/v{version}/{asset}`.
 pub const RELEASE_BASE_ENV: &str = "HUT_SERVER_RELEASE_BASE";
