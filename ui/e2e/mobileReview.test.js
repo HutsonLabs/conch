@@ -1,5 +1,5 @@
 // The iPhone's Review (ui/src/mobileReview.js over mobileReviewModel.js;
-// design/iphone/review.html A, A′), on the fake backend with the iPhone
+// design/iphone/review.html A, A′, B, C, D; accessibility D), on the fake backend with the iPhone
 // world at 390×844 and the review's host scripted (mockupStates.js
 // scriptReview: the done term.hut agent's three commits, its turns, and a
 // file you saved in the editor while it ran). Pinned: the summary; the files
@@ -7,7 +7,11 @@
 // commits as a filter; "Not this agent's" apart and not counted; a row and
 // Read the changes push the file's route; the tab bar hidden; nothing that
 // approves, keeps, undoes or stages; 44pt targets, names, Reduce Motion,
-// Reduce Transparency and contrast, dark and light.
+// Reduce Transparency and contrast, dark and light. A file's diff: its head,
+// hunk heads as "−84 +91 · fn" (Q3, the raw @@ in the VoiceOver hint and ⋯ ›
+// Copy as patch), signed and numbered lines with the changed words boxed,
+// folds kept per hunk on this device that touch no review state (Q4), the
+// pager, the AX gutter rule and Increase Contrast's diff.
 //
 // No screen offers Review yet (the session's ⋯ and states F's ended
 // transcript are SES slices'), so the route is opened as it's saved.
@@ -18,8 +22,9 @@ import { browserPath, playwright } from "./harness.js";
 import { bootPhone } from "./mobileFixture.js";
 import { scriptReview, REVIEW_TARGET } from "./mockupStates.js";
 import {
-  assertTargets, assertNames, assertReducedMotion, assertReducedTransparency, assertContrast,
+  assertTargets, assertNames, assertReducedMotion, assertReducedTransparency, assertContrast, withIncreaseContrast,
 } from "./a11yChecks.js";
+import { gutter } from "../src/mobileReviewModel.js";
 
 const pw = await playwright();
 const ready = !!pw && !!browserPath();
@@ -113,21 +118,22 @@ describe.skipIf(!ready)("the iPhone's Review", () => {
     try {
       const commits = ".m-rv-sec.commits .m-rv-row";
       expect(await texts(ui, ".m-rv-sec.commits .m-rv-head > *")).toEqual(["Commits", "3"]);
+      // Newest first (the mockup's note).
       expect(await texts(ui, `${commits} .m-rv-title`)).toEqual([
-        "fix(mobile): key row holds its place when the keyboard docks",
-        "test(mobile): dock and undock in two steps",
         "docs(mobile): note the two-step dock",
+        "test(mobile): dock and undock in two steps",
+        "fix(mobile): key row holds its place when the keyboard docks",
       ]);
-      expect(await lines(ui, `${commits} .m-rv-meta`)).toEqual(["a1f3c9e · 3 files · 22m", "7be20d4 · 1 file · 19m", "0c91e5a · 1 file · 18m"]);
-      expect(await ui.page.getAttribute(`${commits} >> nth=0`, "aria-label")).toBe(
+      expect(await lines(ui, `${commits} .m-rv-meta`)).toEqual(["0c91e5a · 1 file · 18m", "7be20d4 · 1 file · 19m", "a1f3c9e · 3 files · 22m"]);
+      expect(await ui.page.getAttribute(`${commits} >> nth=2`, "aria-label")).toBe(
         "fix(mobile): key row holds its place when the keyboard docks, commit a1f3c9e, 3 files, 22 minutes ago",
       );
       expect(await ui.page.$$eval(commits, (els) => els.map((e) => e.getAttribute("aria-pressed")))).toEqual(["false", "false", "false"]);
       expect(await ui.page.textContent(".m-rv-sec.commits .m-rv-foot")).toBe("On keyrow-dock, 3 ahead of main. Nothing uncommitted.");
 
-      await ui.page.click(`${commits} >> nth=0`);
+      await ui.page.click(`${commits} >> nth=2`);
       expect(await texts(ui, ".m-rv-sec.files .m-rv-row .m-rv-title")).toEqual(["mobileTyping.js", "mobile.css", "mobileUi.js"]);
-      expect(await ui.page.getAttribute(`${commits} >> nth=0`, "aria-pressed")).toBe("true");
+      expect(await ui.page.getAttribute(`${commits} >> nth=2`, "aria-pressed")).toBe("true");
       expect(await ui.page.textContent(".m-rv-filter")).toBe("In a1f3c9e");
       // The summary still counts all of it.
       expect(await texts(ui, ".m-rv-tlabel > span")).toEqual(["5 files", "+89", "−8"]);
@@ -172,10 +178,10 @@ describe.skipIf(!ready)("the iPhone's Review", () => {
       await ui.page.waitForSelector(".m-rv.file .m-rv-fpath");
       expect((await navNow(ui)).route).toEqual({ view: "review", target: TARGET, file: "ui/mobile.css" });
       expect(await ui.page.isVisible(".m-tabbar")).toBe(false);
-      expect(await texts(ui, ".m-rv-ntitle > *")).toEqual(["mobile.css", "ui"]);
+      expect(await texts(ui, ".m-rv-ntitle > *")).toEqual(["mobile.css", "turn 2 · 2 changes"]);
       expect(await ui.page.getAttribute(".m-nav .m-back", "aria-label")).toBe("Back to Review");
-      expect(await ui.page.textContent(".m-rv-fmeta")).toBe("+7−2");
-      await ui.page.waitForFunction(() => /\+\+\+ b\/ui\/mobile\.css/.test(document.querySelector(".m-rv-diff")?.textContent ?? ""));
+      await ui.page.waitForSelector(".m-df-hh");
+      expect(await texts(ui, ".m-rv-fmeta > *")).toEqual(["+7", "−2", "·2 changes", "·turn 2", "·a1f3c9e"]);
       await ui.page.click(".m-nav .m-back");
       await ui.page.waitForSelector(".m-rv-row.file");
       expect((await navNow(ui)).route).toEqual({ view: "review", target: TARGET });
@@ -188,7 +194,7 @@ describe.skipIf(!ready)("the iPhone's Review", () => {
     }
   }, T);
 
-  test("Open the session goes to the agent's project; ⋯ offers only Refresh and Copy summary", async () => {
+  test("Open the session opens it by the agent card's ref; ⋯ offers only Refresh and Copy summary", async () => {
     const ui = await openReview();
     try {
       await ui.page.click(".m-rv-more");
@@ -197,21 +203,34 @@ describe.skipIf(!ready)("the iPhone's Review", () => {
       await ui.page.keyboard.press("Escape");
       await ui.page.click("body", { position: { x: 5, y: 400 } }).catch(() => {});
       await ui.page.locator('[role="menuitem"]:visible').first().waitFor({ state: "detached" }).catch(() => {});
+      const before = ui.backend.calls.length;
       await ui.page.click(".m-rv-open");
-      await ui.page.waitForFunction(() => document.body.dataset.mview !== "review");
-      expect((await navNow(ui)).route).toMatchObject({ view: "project", id: "termhut" });
+      await ui.page.waitForFunction(() => document.body.dataset.mview === "session", null, { timeout: 8000 });
+      // The card's ref (agentStore.js: …/holder:hut_sh_termhutdone), not the
+      // project's Sessions list: its pane on studio is what opens.
+      expect((await navNow(ui)).route).toMatchObject({ view: "session" });
+      const after = ui.backend.calls.slice(before).filter((c) => JSON.stringify(c.args ?? {}).includes("hut_sh_termhutdone"));
+      expect(after.length).toBeGreaterThan(0);
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
     }
   }, T);
 
-  test("read-only: no control approves, keeps, undoes, stages, stops or deletes", async () => {
+  test("read-only: no control approves, keeps, undoes, stages, stops or deletes — the summary, a file and its ⋯", async () => {
     const ui = await openReview();
     try {
-      const names = await ui.page.$$eval(".m-rv button, .m-rv-chrome button, .m-nav button", (els) =>
+      const names = () => ui.page.$$eval(".m-rv button, .m-rv-chrome button, .m-nav button, .m-menu [role=menuitem]", (els) =>
         els.map((e) => `${e.getAttribute("aria-label") ?? ""} ${e.textContent}`.trim()));
-      for (const n of names) expect(n).not.toMatch(/\b(approve|accept|reject|keep|undo|stage|stop|delete|discard)\b/i);
+      const bad = /\b(approve|accept|reject|keep|undo|stage|stop|delete|discard)\b/i;
+      for (const n of await names()) expect(n).not.toMatch(bad);
+      await ui.page.click(".m-rv-read");
+      await ui.page.waitForSelector(".m-df-hh");
+      await ui.page.click(".m-rv-more");
+      await ui.page.waitForSelector(".m-menu [role=menuitem]");
+      const onFile = await names();
+      expect(onFile.length).toBeGreaterThan(8);
+      for (const n of onFile) expect(n).not.toMatch(bad);
       expect(ui.backend.callsOf("git_stage_hunk")).toEqual([]);
       expect(ui.backend.callsOf("fs_write_text")).toEqual([]);
       expect(ui.backend.callsOf("fs_trash")).toEqual([]);
@@ -240,6 +259,306 @@ describe.skipIf(!ready)("the iPhone's Review", () => {
         ".m-rv-sum .m-state", ".m-rv-sum time", ".m-rv-sum h2", ".m-rv-said", ".m-rv-smeta", ".m-rv-tlabel .plus", ".m-rv-tlabel .minus",
         ".m-rv-head h2", ".m-rv-count", ".m-rv-title", ".m-rv-meta", ".m-rv-trail .plus", ".m-rv-trail .minus", ".m-rv-ftag",
         ".m-rv-foot", ".m-rv-read span", ".m-rv-ntitle small", ".m-rv-filter span",
+      ]);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  // --- a file's diff (review B, C, D; accessibility D) -----------------------
+
+  const TYPING = "ui/src/mobileTyping.js";
+  const TYPING_PATH = TYPING;
+  /// The summary, then Read the changes: the first file, mobileTyping.js.
+  const openFile = async () => {
+    const ui = await openReview();
+    await ui.page.click(".m-rv-read");
+    await ui.page.waitForSelector(".m-df-hh", { timeout: 20_000 });
+    return ui;
+  };
+  const hunk = (n) => `.m-df-hunk:nth-child(${n + 1})`;
+
+  test("review B: the file, then its changes — the head; hunk heads −84 +91 · fn with their counts; the raw @@ is the VoiceOver hint", async () => {
+    const ui = await openFile();
+    try {
+      expect(await texts(ui, ".m-rv-ntitle > *")).toEqual(["mobileTyping.js", "turn 2 · 3 changes"]);
+      expect(await ui.page.getAttribute(".m-nav .m-back", "aria-label")).toBe("Back to Review");
+      expect(await ui.page.textContent(".m-rv-fpath")).toBe("ui/src/mobileTyping.js");
+      expect(await ui.page.textContent(".m-rv-fpath b")).toBe("mobileTyping.js");
+      expect(await texts(ui, ".m-rv-fmeta > *")).toEqual(["+17", "−3", "·3 changes", "·turn 2", "·a1f3c9e"]);
+      expect(await ui.page.getAttribute(".m-rv-fhead", "aria-label")).toBe(
+        "mobileTyping.js in ui/src, modified, 17 lines added, 3 removed, 3 changes, turn 2, commit a1f3c9e",
+      );
+      // Q3: where it starts and the function, never the raw @@ on screen.
+      const heads = await ui.page.$$eval(".m-df-hh", (els) => els.map((e) => [...e.querySelectorAll(".at, .fn, .hs")].map((x) => x.textContent)));
+      expect(heads).toEqual([["−84 +91", "placeRow(kb)", "+6−2"], ["−140 +154", "mountTyping(host)", "+2−1"], ["−900 +900", "+9"]]);
+      expect(await ui.page.$$eval(".m-df", (els) => els.map((e) => e.textContent.includes("@@")))).toEqual([false]);
+      const h0 = ui.page.locator(".m-df-hh").first();
+      expect(await h0.getAttribute("aria-label")).toBe("Change 1 of 3, placeRow(kb), at line 91, 6 added, 2 removed");
+      expect(await h0.getAttribute("aria-description")).toBe("@@ -84,5 +91,9 @@ placeRow(kb)");
+      expect(await h0.getAttribute("aria-expanded")).toBe("true");
+      // Hunk heads are headings, so VoiceOver's rotor steps change to change.
+      expect(await ui.page.$$eval(".m-df-hh", (els) => els.map((e) => e.parentElement.tagName))).toEqual(["H3", "H3", "H3"]);
+      const box = await h0.boundingBox();
+      expect(box.height).toBeGreaterThanOrEqual(44);
+      expect(box.width).toBeGreaterThanOrEqual(388);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("review B: lines signed and numbered (a removed line has none), read as Added / Removed first, the changed words boxed and struck", async () => {
+    const ui = await openFile();
+    try {
+      const rows = await ui.page.$$eval(".m-df-hunk:first-child .m-df-l", (els) => els.map((e) => [
+        e.className.replace("m-df-l ", ""), e.querySelector(".ln").textContent, e.querySelector(".sg").textContent,
+      ]));
+      expect(rows).toEqual([
+        ["ctx", "91", " "], ["del", "", "−"], ["del", "", "−"],
+        ["add", "92", "+"], ["add", "93", "+"], ["add", "94", "+"], ["add", "95", "+"], ["add", "96", "+"], ["add", "97", "+"],
+        ["ctx", "98", " "], ["ctx", "99", " "],
+      ]);
+      // The gutter is decoration; the words VoiceOver reads come first in the text.
+      expect(await ui.page.getAttribute(".m-df-l .ln >> nth=0", "aria-hidden")).toBe("true");
+      expect(await ui.page.getAttribute(".m-df-l .sg >> nth=0", "aria-hidden")).toBe("true");
+      expect(await texts(ui, ".m-df-hunk:first-child .m-df-l .m-df-vh")).toEqual([
+        "Line 91:", "Removed, was line 85:", "Removed, was line 86:", "Added, line 92:", "Added, line 93:", "Added, line 94:",
+        "Added, line 95:", "Added, line 96:", "Added, line 97:", "Line 98:", "Line 99:",
+      ]);
+      const vh = await ui.page.$eval(".m-df-vh", (e) => e.getBoundingClientRect().width);
+      expect(vh).toBeLessThanOrEqual(1);
+      // mountTyping's removed line and the added one it pairs with: the
+      // words that changed boxed; struck through on the removed side.
+      const second = hunk(1);
+      const del = await ui.page.locator(`${second} .m-df-l.del .w`).allTextContents();
+      const add = await ui.page.locator(`${second} .m-df-l.add .w`).allTextContents();
+      expect(del.length).toBeGreaterThan(0);
+      expect(add.join("")).toContain("visualViewport");
+      expect(await ui.page.$eval(".m-df-l.del .w", (e) => getComputedStyle(e).textDecorationLine)).toBe("line-through");
+      // The text keeps the characters as typed: no ligatures, wrapped not scrolled.
+      const st = await ui.page.$eval(".m-df-l .tx", (e) => [getComputedStyle(e).whiteSpace, getComputedStyle(e).fontVariantLigatures]);
+      expect(st).toEqual(["pre-wrap", "none"]);
+      expect(await ui.page.evaluate(() => document.querySelector(".m-screen").scrollWidth <= document.querySelector(".m-screen").clientWidth)).toBe(true);
+      // Syntax colour, as the editor's grammar reads it.
+      expect(await ui.page.locator(".m-df-hunk:first-child .m-df-l .k").first().textContent()).toBe("function");
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("Q4: a hunk head folds it and says how much it hides; the fold is kept per hunk on this device and touches no review state", async () => {
+    const ui = await openFile();
+    try {
+      const storage = () => ui.page.evaluate(() => Object.fromEntries(Object.keys(localStorage).filter((k) => k !== "hut.mobile.nav").map((k) => [k, localStorage.getItem(k)])));
+      const was = await storage();
+      const calls = ui.backend.calls.length;
+      await ui.page.click(".m-df-hh >> nth=0");
+      expect(await ui.page.getAttribute(".m-df-hh >> nth=0", "aria-expanded")).toBe("false");
+      expect(await ui.page.textContent(`${hunk(0)} .m-df-fold`)).toBe("11 lines folded · tap to show");
+      expect(await ui.page.locator(`${hunk(0)} .m-df-l`).count()).toBe(0);
+      expect(await ui.page.getAttribute(".m-df-hh >> nth=1", "aria-expanded")).toBe("true");
+      // Focus stays on the head you tapped.
+      expect(await ui.page.evaluate(() => document.activeElement?.classList.contains("m-df-hh"))).toBe(true);
+      // Only reviewFolds changed, and only this device: no host call, no
+      // review verdict (agentReviewUi.js hut.agentReview.*).
+      const now = await storage();
+      const folds = JSON.parse(now["hut.mobile.reviewFolds"]);
+      expect(Object.keys(folds)).toHaveLength(1);
+      expect(Object.keys(folds)[0]).toMatch(/^ui\/src\/mobileTyping\.js#[0-9a-f]{8}$/);
+      delete now["hut.mobile.reviewFolds"];
+      expect(now).toEqual(was);
+      expect(Object.keys(now).some((k) => k.startsWith("hut.agentReview"))).toBe(false);
+      expect(ui.backend.calls.slice(calls).map((c) => c.cmd).filter((c) => /write|stage|trash|review|history_write|commit/.test(c))).toEqual([]);
+
+      // Another file and back: it opens as you left it.
+      await ui.page.click(".m-rv-pg.next");
+      await ui.page.waitForFunction(() => document.querySelector(".m-rv-fpath b")?.textContent === "mobile.css");
+      await ui.page.waitForSelector(".m-df-hh");
+      expect(await ui.page.$$eval(".m-df-hh", (els) => els.map((e) => e.getAttribute("aria-expanded")))).toEqual(["true", "true"]);
+      await ui.page.click(".m-rv-pg.prev");
+      await ui.page.waitForFunction(() => document.querySelector(".m-rv-fpath b")?.textContent === "mobileTyping.js");
+      await ui.page.waitForSelector(".m-df-hh");
+      expect(await ui.page.$$eval(".m-df-hh", (els) => els.map((e) => e.getAttribute("aria-expanded")))).toEqual(["false", "true", "true"]);
+      // The fold line unfolds it too.
+      await ui.page.click(`${hunk(0)} .m-df-fold`);
+      expect(await ui.page.getAttribute(".m-df-hh >> nth=0", "aria-expanded")).toBe("true");
+      expect(await ui.page.evaluate(() => localStorage.getItem("hut.mobile.reviewFolds"))).toBe("{}");
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("the pager: previous dimmed on the first file, the count and what's next, next pages in place (Back still goes to Review); the middle lists every file", async () => {
+    const ui = await openFile();
+    try {
+      expect(await ui.page.getAttribute(".m-rv-pager", "aria-label")).toBe("Files");
+      expect(await ui.page.getAttribute(".m-rv-pg.prev", "aria-label")).toBe("Previous file");
+      expect(await ui.page.getAttribute(".m-rv-pg.prev", "aria-disabled")).toBe("true");
+      expect(await ui.page.getAttribute(".m-rv-pg.next", "aria-label")).toBe("Next file: mobile.css");
+      expect(await ui.page.getAttribute(".m-rv-pmid", "aria-label")).toBe("File 1 of 5. Show all files");
+      expect(await texts(ui, ".m-rv-pmid > *")).toEqual(["1 of 5", "mobile.css next"]);
+      // Previous on the first file goes nowhere.
+      await ui.page.click(".m-rv-pg.prev", { force: true });
+      expect((await navNow(ui)).route.file).toBe(TYPING);
+      for (const sel of [".m-rv-pg.prev", ".m-rv-pg.next", ".m-rv-pmid", ".m-rv-say"]) {
+        const b = await ui.page.locator(sel).boundingBox();
+        expect(Math.min(b.width, b.height)).toBeGreaterThanOrEqual(48);
+      }
+
+      await ui.page.click(".m-rv-pg.next");
+      await ui.page.waitForFunction(() => document.querySelector(".m-rv-pmid b")?.textContent === "2 of 5");
+      expect((await navNow(ui)).route).toEqual({ view: "review", target: TARGET, file: "ui/mobile.css" });
+      expect(await ui.page.getAttribute(".m-rv-pg.prev", "aria-label")).toBe("Previous file: mobileTyping.js");
+      expect(await ui.page.getAttribute(".m-rv-pg.prev", "aria-disabled")).toBeNull();
+      expect(await ui.page.getAttribute(".m-rv-pg.next", "aria-label")).toBe("Next file: mobileUi.js");
+      expect(await texts(ui, ".m-rv-pmid > *")).toEqual(["2 of 5", "mobileUi.js next"]);
+
+      await ui.page.click(".m-rv-pmid");
+      const files = ui.page.locator(".m-menu[aria-label=Files] [role^=menuitem]");
+      await files.first().waitFor();
+      expect(await files.locator(".txt").evaluateAll((els) => els.map((e) => e.firstChild.textContent))).toEqual([
+        "mobileTyping.js", "mobile.css", "mobileUi.js", "mobileTyping.test.js", "mobile.md",
+      ]);
+      expect(await files.evaluateAll((els) => els.map((e) => e.getAttribute("aria-checked")))).toEqual(["false", "true", "false", "false", "false"]);
+      await files.nth(4).click();
+      await ui.page.waitForFunction(() => document.querySelector(".m-rv-pmid b")?.textContent === "5 of 5");
+      expect(await ui.page.getAttribute(".m-rv-pg.next", "aria-disabled")).toBe("true");
+      expect(await texts(ui, ".m-rv-pmid > *")).toEqual(["5 of 5"]);
+
+      await ui.page.click(".m-nav .m-back");
+      await ui.page.waitForSelector(".m-rv-row.file");
+      expect((await navNow(ui)).route).toEqual({ view: "review", target: TARGET });
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("⋯ on a file: Copy as patch (git's diff, raw @@ and all), Copy path, Fold all / Unfold all; the bubble opens the session by the card's ref", async () => {
+    const ui = await openFile();
+    try {
+      await ui.page.evaluate(() => {
+        window.__copied = [];
+        Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t) => void window.__copied.push(t) } });
+      });
+      expect(await ui.page.getAttribute(".m-rv-more", "aria-label")).toBe("More: copy as patch, copy path, fold all");
+      const menu = async () => {
+        await ui.page.click(".m-rv-more");
+        await ui.page.waitForSelector(".m-menu [role=menuitem]");
+        return ui.page.locator(".m-menu [role=menuitem]");
+      };
+      const first = await menu();
+      expect((await first.allTextContents()).map((t) => t.trim())).toEqual(["Copy as patch", "Copy path", "Fold all", "Refresh"]);
+      await first.filter({ hasText: "Copy as patch" }).click();
+      await ui.page.waitForFunction(() => window.__copied.length === 1);
+      const patch = await ui.page.evaluate(() => window.__copied[0]);
+      expect(patch).toContain("diff --git a/ui/src/mobileTyping.js b/ui/src/mobileTyping.js");
+      expect(patch).toContain("@@ -84,5 +91,9 @@ placeRow(kb)");
+      expect(patch).toContain("+  const vv = window.visualViewport;");
+
+      await ui.page.locator(".m-menu").waitFor({ state: "detached" }).catch(() => {});
+      await (await menu()).filter({ hasText: "Copy path" }).click();
+      await ui.page.waitForFunction(() => window.__copied.length === 2);
+      expect(await ui.page.evaluate(() => window.__copied[1])).toBe(TYPING_PATH);
+
+      await ui.page.locator(".m-menu").waitFor({ state: "detached" }).catch(() => {});
+      await (await menu()).filter({ hasText: "Fold all" }).click();
+      await ui.page.waitForFunction(() => [...document.querySelectorAll(".m-df-hh")].every((e) => e.getAttribute("aria-expanded") === "false"));
+      await ui.page.locator(".m-menu").waitFor({ state: "detached" }).catch(() => {});
+      const again = await menu();
+      expect((await again.allTextContents()).map((t) => t.trim())).toContain("Unfold all");
+      await again.filter({ hasText: "Unfold all" }).click();
+      await ui.page.waitForFunction(() => [...document.querySelectorAll(".m-df-hh")].every((e) => e.getAttribute("aria-expanded") === "true"));
+
+      const before = ui.backend.calls.length;
+      expect(await ui.page.getAttribute(".m-rv-say", "aria-label")).toBe("Say something about this file in the session");
+      await ui.page.click(".m-rv-say");
+      await ui.page.waitForFunction(() => document.body.dataset.mview === "session", null, { timeout: 8000 });
+      expect(ui.backend.calls.slice(before).some((c) => JSON.stringify(c.args ?? {}).includes("hut_sh_termhutdone"))).toBe(true);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("accessibility C, D: at an AX size the line numbers give their column to the code (still read out), the hunk head wraps, the pager drops the next name", async () => {
+    const ui = await openFile();
+    try {
+      const cols = () => ui.page.$eval(".m-df-l", (e) => getComputedStyle(e).gridTemplateColumns.split(" ").slice(0, 2).join(" "));
+      const g = gutter(null).columns.split(" ").slice(0, 2).join(" ");
+      expect(await cols()).toBe(g);
+      expect(await ui.page.$eval(".m-df-l .ln", (e) => getComputedStyle(e).visibility)).toBe("visible");
+      await ui.page.evaluate(() => (document.documentElement.dataset.ax = "AX1"));
+      const ax = gutter("AX1");
+      expect(ax.numbers).toBe(false);
+      expect(await cols()).toBe(ax.columns.split(" ").slice(0, 2).map((c) => (c === "0" ? "0px" : c)).join(" "));
+      expect(await ui.page.$eval(".m-df-l .ln", (e) => getComputedStyle(e).visibility)).toBe("hidden");
+      expect(await ui.page.$eval(".m-df-l .sg", (e) => getComputedStyle(e).visibility)).toBe("visible");
+      expect(await ui.page.textContent(".m-df-l.add .m-df-vh")).toBe("Added, line 92: ");
+      expect(await ui.page.$eval(".m-df-hh .fn", (e) => getComputedStyle(e).flexBasis)).toBe("100%");
+      expect(await ui.page.$eval(".m-df-hh", (e) => getComputedStyle(e).flexWrap)).toBe("wrap");
+      expect(await ui.page.isVisible(".m-rv-pmid .next")).toBe(false);
+      expect(await texts(ui, ".m-rv-fmeta > :not(.m-rv-num):is(:not([style*=none]))")).toContain("·turn 2");
+      expect(await ui.page.isVisible(".m-rv-fm.changes")).toBe(false);
+      await assertTargets(ui.page, ".m-rv.file");
+      await assertTargets(ui.page, ".m-rv-chrome");
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("accessibility D: Increase Contrast strengthens what isn't colour — a 5pt stripe, bolder signs, changed words outlined, removed lines at full strength", async () => {
+    const ui = await openFile();
+    try {
+      const look = () => ui.page.evaluate(() => {
+        const cs = (s) => getComputedStyle(document.querySelector(s));
+        return {
+          stripe: cs(".m-df-l.add").boxShadow, sign: cs(".m-df-l.add .sg").fontWeight,
+          word: cs(".m-df-l.add .w").boxShadow, del: cs(".m-df-l.del .tx").color, text: cs(".m-df").color,
+          line: cs(".m-df-hh").borderBottomWidth,
+        };
+      });
+      const plain = await look();
+      expect(plain.stripe).toContain("3px 0px 0px 0px");
+      expect(plain.word).toBe("none");
+      expect(plain.del).not.toBe(plain.text);
+      await withIncreaseContrast(ui.page, async () => {
+        const more = await look();
+        expect(more.stripe).toContain("5px 0px 0px 0px");
+        expect(Number(more.sign)).toBeGreaterThanOrEqual(800);
+        expect(more.word).toContain("0px 0px 0px 1px");
+        expect(more.del).toBe(more.text);
+        expect(more.line).toBe("1px");
+        await assertContrast(ui.page, [".m-df-l.add .sg", ".m-df-l.del .sg", ".m-df-hh .at", ".m-df-l .ln", ".m-rv-fmeta"]);
+      });
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("a file: 44×44 targets and names; Reduce Motion; Reduce Transparency; contrast, dark and light", async () => {
+    const ui = await openFile();
+    try {
+      await ui.page.click(".m-df-hh >> nth=2"); // one folded, so its line is measured too
+      for (const scope of [".m-rv.file", ".m-rv-chrome"]) {
+        await assertTargets(ui.page, scope);
+        await assertNames(ui.page.locator(scope));
+      }
+      await assertReducedTransparency(ui.page, [".m-rv-pager", ".m-rv-say"]);
+      await ui.page.evaluate(() => delete document.documentElement.dataset.glass);
+      await ui.page.waitForTimeout(300);
+      await assertReducedMotion(ui.page, [".m-df-hh", ".m-rv-pager", ".m-rv-say"]);
+      await assertContrast(ui.page, [
+        ".m-rv-fpath", ".m-rv-fpath b", ".m-rv-fmeta", ".m-rv-fmeta .plus", ".m-rv-fmeta .minus",
+        ".m-df-hh .at", ".m-df-hh .fn", ".m-df-hh .plus", ".m-df-hh .minus", ".m-df-fold",
+        ".m-df-l.ctx .tx", ".m-df-l.add .tx", ".m-df-l.del .tx", ".m-df-l .ln", ".m-df-l.add .sg", ".m-df-l.del .sg",
+        ".m-rv-pmid b", ".m-rv-pmid .next span", ".m-rv-ntitle small",
       ]);
       expect(ui.errors).toEqual([]);
     } finally {

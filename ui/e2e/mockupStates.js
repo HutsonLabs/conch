@@ -123,6 +123,45 @@ const reviewSteps = (scroll = 0) => async ({ ui, page, sleep }) => {
   await sleep(200);
 };
 
+/// Review B, C, D; accessibility D: a file's diff, reached as a person
+/// does — the summary, Read the changes (mobileTyping.js), and `next` taps
+/// of the pager's next. `imports`: mobileTyping.js gets the imports hunk the
+/// mockup draws first, folded (the world's file has no lines for it).
+const reviewFileSteps = ({ imports = false, next = 0 } = {}) => async ({ ui, page, sleep }) => {
+  scriptReview(ui.backend);
+  if (imports) {
+    const { REVIEW: R, reviewPath, unifiedDiff } = world;
+    const f = R.files.find((x) => x.name === "mobileTyping.js");
+    const hunk = "@@ -12,0 +12,7 @@ imports\n" +
+      ["queue", "placeRow", "keyRow", "dock", "vv", "kb", "lastBottom"].map((n) => `+import { ${n} } from "./${n}.js";`).join("\n") + "\n";
+    const drawn = unifiedDiff(f);
+    const at = drawn.indexOf("@@");
+    const typing = drawn.slice(0, at) + hunk + drawn.slice(at);
+    const script = new Map();
+    scriptReview({ on: (cmd, fn) => script.set(cmd, fn) });
+    const base = script.get("git_show");
+    ui.backend.on("git_show", (args) => (args.file === reviewPath(f)
+      ? { meta: { hash: args.hash, shortHash: f.commit, subject: "" }, body: "", diff: typing }
+      : base(args)));
+    // The folded hunk is folded on this device (Q4), as you'd left it.
+    const { hunkKey } = await import("../src/agentReview.js");
+    const { parseUnifiedDiff } = await import("../src/gitHunks.js");
+    const h = parseUnifiedDiff(typing)[0].hunks[0];
+    await page.evaluate((k) => localStorage.setItem("hut.mobile.reviewFolds", JSON.stringify({ [k]: true })), hunkKey(reviewPath(f), h));
+  }
+  await page.evaluate(() => import("/src/mobileReview.js").then((m) => m.refreshReview()));
+  await page.waitForSelector(".m-rv-read:not([disabled])", { timeout: 8000 }).catch(() => {});
+  await page.click(".m-rv-read").catch(() => {});
+  await page.waitForSelector(".m-df-hh", { timeout: 8000 }).catch(() => {});
+  for (let i = 0; i < next; i++) {
+    const at = await page.textContent(".m-rv-pmid b").catch(() => "");
+    await page.click(".m-rv-pg.next").catch(() => {});
+    await page.waitForFunction((was) => document.querySelector(".m-rv-pmid b")?.textContent !== was, at, { timeout: 8000 }).catch(() => {});
+    await page.waitForSelector(".m-df-hh", { timeout: 8000 }).catch(() => {});
+  }
+  await sleep(200);
+};
+
 const enc = (str) => [...new TextEncoder().encode(str)];
 
 /// Session A: three sessions in term.hut — claude asking (the transcript of
@@ -518,6 +557,12 @@ export const MOCKUP_STATES = {
     _: { nav: REVIEW },
     A: { steps: reviewSteps() },
     "A′": { steps: reviewSteps(560) },
+    // mobileTyping.js's diff, its imports hunk folded (Q4).
+    B: { steps: reviewFileSteps({ imports: true }) },
+    // The same at AX1 (the .ax the mockup draws): no numbers, wrapped heads.
+    C: { steps: reviewFileSteps() },
+    // mobile.css, the second file, in light.
+    D: { steps: reviewFileSteps({ next: 1 }) },
   },
   search: {
     _: { nav: { tab: "search" } },
@@ -579,7 +624,8 @@ export const MOCKUP_STATES = {
     // Now in light (the .light the mockup draws).
     G: { steps: nowSteps() },
     C: { nav: SESSION() },
-    D: { nav: REVIEW },
+    // Review B under Increase Contrast (the .ic the mockup draws).
+    D: { nav: REVIEW, steps: reviewFileSteps({ imports: true }) },
     // Session B under Reduce Transparency (the .rt the mockup draws).
     E: { nav: SESSION(), steps: sessionB },
   },

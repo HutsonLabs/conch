@@ -13,9 +13,20 @@
 // does) and paints this. Whose a file is comes from agentReview.js
 // (planChain, attribution): the same rules as the desktop's review.
 //
+// One file's diff (review B, C, D; accessibility C, D): its head (the
+// letter, the path, +/−, how many changes, the turn, the commit), its hunks
+// each under a head that says where it starts and the function it's in
+// ("−84 +91 · placeRow(kb)", Q3; git's raw @@ is the VoiceOver hint and what
+// Copy as patch copies), its lines with their sign, the file's line number
+// (a removed line has none; at the accessibility sizes the numbers give
+// their column to the code, and are still read out) and the words that
+// changed; whether each hunk is folded (view state on this device, keyed by
+// hunk, Q4: folding marks nothing reviewed); and the pager over the files.
+//
 // Read-only. Nothing here keeps, undoes, stages or approves anything; you
 // answer the agent in its session.
-import { planChain, attribution } from "./agentReview.js";
+import { planChain, attribution, hunkKey } from "./agentReview.js";
+import { parseUnifiedDiff, pairChanges, wordDiffParts } from "./gitHunks.js";
 import { clock } from "./localHistory.js";
 import { stateOf } from "./mobileStates.js";
 
@@ -221,9 +232,10 @@ export function filterFiles(files, filter) {
 }
 
 /// The files in the order the work was done: by the first commit that has
-/// them (oldest first), the uncommitted after, the bigger change first.
+/// them (the oldest; `commits` is newest first), the uncommitted after, the
+/// bigger change first.
 function ordered(files, commits) {
-  const at = new Map(commits.map((c, i) => [c.hash, i]));
+  const at = new Map(commits.map((c, i) => [c.hash, commits.length - 1 - i]));
   const rank = (f) => Math.min(...(f.commits ?? []).map((h) => at.get(h) ?? Infinity), Infinity);
   return [...files].sort((a, b) => rank(a) - rank(b) || (b.added + b.deleted) - (a.added + a.deleted) || a.path.localeCompare(b.path));
 }
@@ -241,7 +253,8 @@ export function routeTitle(route) {
 ///   said     what it said it did (its latest turn's summary)
 ///   files    [{ path, status, added, deleted, turn, commits: [hash],
 ///            uncommitted, mine, who, at }]
-///   commits  [{ hash, shortHash, subject, dateMs, files: [path] }], oldest first
+///   commits  [{ hash, shortHash, subject, dateMs, files: [path] }], newest
+///            first (as git log lists them, and the mockup's note says)
 ///   ahead    { n, of } — how far the branch is ahead, and of what; or null
 ///   filter   a commit's hash, "uncommitted", or null
 export function reviewModel({ agent = {}, said = "", files = [], commits = [], ahead = null, filter = null, nowMs = Date.now() }) {
@@ -321,5 +334,195 @@ export function reviewModel({ agent = {}, said = "", files = [], commits = [], a
       : null,
     first: shown[0]?.path ?? null,
     empty: mine.length ? null : `${runtime} hasn't changed any files here`,
+  };
+}
+
+// --- one file's diff (review B, C, D) -------------------------------------------
+
+const HUNK_HEAD = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$/;
+
+/// A hunk's head from git's `@@ -84,6 +91,12 @@ placeRow(kb)` (Q3): where it
+/// starts, old and new, as "−84 +91", and the function git names (or "").
+/// `raw` is the line as git wrote it, for VoiceOver's hint. Null when it
+/// isn't a hunk header.
+export function hunkHead(header) {
+  const m = HUNK_HEAD.exec(String(header ?? ""));
+  if (!m) return null;
+  const oldStart = +m[1], newStart = +m[3];
+  return {
+    oldStart, oldLen: m[2] == null ? 1 : +m[2], newStart, newLen: m[4] == null ? 1 : +m[4],
+    at: `${MINUS}${oldStart} +${newStart}`, fn: m[5].trim(), raw: header,
+  };
+}
+
+const SIGN = { add: "+", del: MINUS, ctx: " " };
+
+/// How much of a changed line must stay for its words to be boxed: a line
+/// rewritten (most of it new) is changed whole, and boxes all over it would
+/// say nothing (review B's placeRow draws none; D's one-word edits do).
+export const WORD_KEEP = 0.5;
+const kept = (parts) => parts.filter((p) => !p.changed).reduce((n, p) => n + p.text.trim().length, 0);
+
+/// A hunk's lines (gitHunks.js parseUnifiedDiff's `{ header, lines }`) as
+/// rows: `{ kind: "add"|"del"|"ctx", sign, ln, old, text, parts, spoken }`.
+/// `ln` is the line in the file as it is now (null on a removed line), `old`
+/// the line it was; `parts` the text as `[{ text, changed }]`, the changed
+/// words marked on a removed line and the added line it pairs with;
+/// `spoken` what VoiceOver reads before the text ("Added, line 92: ").
+export function diffRows(hunk) {
+  const h = hunkHead(hunk.header) ?? { oldStart: 1, newStart: 1 };
+  const lines = (hunk.lines ?? []).filter((l) => !l.startsWith("\\"));
+  let o = h.oldStart, n = h.newStart;
+  const rows = lines.map((l) => {
+    const kind = l[0] === "+" ? "add" : l[0] === "-" ? "del" : "ctx";
+    const text = l.slice(1);
+    const r = { kind, sign: SIGN[kind], ln: kind === "del" ? null : n, old: kind === "add" ? null : o, text, parts: [{ text, changed: false }] };
+    if (kind !== "add") o++;
+    if (kind !== "del") n++;
+    r.spoken = kind === "add" ? `Added, line ${r.ln}: ` : kind === "del" ? `Removed, was line ${r.old}: ` : `Line ${r.ln}: `;
+    return r;
+  });
+  for (const [d, a] of pairChanges(lines)) {
+    const wd = wordDiffParts(rows[d].text, rows[a].text);
+    if (!wd || kept(wd.add) < WORD_KEEP * Math.max(rows[d].text.trim().length, rows[a].text.trim().length)) continue;
+    rows[d].parts = wd.del;
+    rows[a].parts = wd.add;
+  }
+  return rows;
+}
+
+/// One hunk: `{ key, at, fn, added, deleted, folded, hidden, label, hint,
+/// source, turn, lines }`. `key` is its fold key (path and content, so a hunk
+/// that changes opens again); `hidden` what a folded one says it hides;
+/// `label` the head as VoiceOver reads it, `hint` git's raw @@ line.
+export function hunkModel(path, hunk, { index = 0, total = 1, folds = {}, source = null, turn = 0 } = {}) {
+  const h = hunkHead(hunk.header) ?? { at: "", fn: "", newStart: 0, raw: hunk.header ?? "" };
+  const lines = diffRows(hunk);
+  const added = lines.filter((r) => r.kind === "add").length;
+  const deleted = lines.filter((r) => r.kind === "del").length;
+  const key = hunkKey(path, hunk);
+  const folded = !!folds?.[key];
+  const label = [
+    `Change ${index + 1} of ${total}`,
+    h.fn || null,
+    `at line ${h.newStart}`,
+    added ? `${added} added` : null,
+    deleted ? `${deleted} removed` : null,
+  ].filter(Boolean).join(", ");
+  return {
+    key, at: h.at, fn: h.fn,
+    added: added ? `+${added}` : null, deleted: deleted ? `${MINUS}${deleted}` : null,
+    folded, hidden: folded ? `${plural(lines.length, "line")} folded · tap to show` : null,
+    label, hint: h.raw, source: source?.short ?? null, turn, lines,
+  };
+}
+
+/// Fold (or unfold) one hunk: a new fold map. The newest MAX_FOLDS are kept.
+export const MAX_FOLDS = 500;
+export function toggleFold(folds, key) {
+  const next = { ...(folds ?? {}) };
+  if (next[key]) delete next[key];
+  else next[key] = true;
+  const keys = Object.keys(next);
+  for (const k of keys.slice(0, Math.max(0, keys.length - MAX_FOLDS))) delete next[k];
+  return next;
+}
+
+/// Fold (`on`) or unfold every one of `keys`.
+export function foldAll(folds, keys, on) {
+  let next = { ...(folds ?? {}) };
+  for (const k of keys) delete next[k];
+  if (on) for (const k of keys) next = toggleFold(next, k);
+  return next;
+}
+
+/// The pager over `paths` (the files as the list shows them) at `path`.
+export function pagerModel(paths, path) {
+  const index = (paths ?? []).indexOf(path);
+  const at = (i) => (i >= 0 && i < paths.length ? { path: paths[i], name: splitPath(paths[i]).name } : null);
+  const prev = index > 0 ? at(index - 1) : null;
+  const next = index >= 0 ? at(index + 1) : null;
+  const count = index >= 0 ? `${index + 1} of ${paths.length}` : "";
+  return {
+    index, total: paths?.length ?? 0, count,
+    label: count ? `File ${count}. Show all files` : "Show all files",
+    prev, prevLabel: prev ? `Previous file: ${prev.name}` : "Previous file",
+    next, nextLabel: next ? `Next file: ${next.name}` : "Next file", nextText: next ? `${next.name} next` : "",
+  };
+}
+
+/// The diff's gutter (accessibility C, D): at an accessibility text size the
+/// line numbers leave and their width goes to the code; the sign stays, as
+/// it carries the meaning. review.css draws the same columns.
+export function gutter(ax) {
+  return /^AX\d$/.test(String(ax ?? "")) ? { numbers: false, columns: "0 26px 1fr" } : { numbers: true, columns: "34px 18px 1fr" };
+}
+
+/// Syntax colour (`ranges`: `[{ from, to, cls }]` over the whole line) laid
+/// into word parts: each part gets `tokens` `[{ text, cls }]`, cut at its
+/// edges, so a changed word stays one box.
+export function withTokens(parts, ranges = []) {
+  let at = 0;
+  return parts.map((p) => {
+    const from = at, to = at + p.text.length;
+    at = to;
+    const cuts = [];
+    let pos = from;
+    for (const r of ranges) {
+      const a = Math.max(r.from, from), b = Math.min(r.to, to);
+      if (a >= b) continue;
+      if (a > pos) cuts.push({ text: p.text.slice(pos - from, a - from), cls: null });
+      cuts.push({ text: p.text.slice(a - from, b - from), cls: r.cls });
+      pos = b;
+    }
+    if (pos < to || !cuts.length) cuts.push({ text: p.text.slice(pos - from), cls: null });
+    return { ...p, tokens: cuts };
+  });
+}
+
+/// One file's diff screen: `{ title, subtitle, head, hunks, allFolded,
+/// patch, pager, empty }`.
+///
+///   path    the file
+///   parts   [{ text, source: { id, short } }]: its diffs as git wrote them,
+///           the commits' (oldest first), then the work tree's
+///   file    its entry in the review (reviewModel's `files`)
+///   agent   reviewModel's `agent`
+///   folds   mobileStore reviewFolds
+///   paths   the files as the list shows them, for the pager
+export function fileDiffModel({ path, parts = [], file = null, agent = {}, folds = {}, paths = [] }) {
+  const f = file ?? { path, status: "modified", added: 0, deleted: 0, turn: 0 };
+  const { dir, name } = splitPath(path);
+  const row = fileRow(f, agent);
+  const raw = [];
+  for (const p of parts) for (const d of parseUnifiedDiff(p.text)) for (const h of d.hunks) raw.push({ h, source: p.source });
+  const hunks = raw.map(({ h, source }, i) => hunkModel(path, h, { index: i, total: raw.length, folds, source, turn: f.turn ?? 0 }));
+
+  const changes = hunks.length ? plural(hunks.length, "change") : null;
+  const meta = [];
+  if (f.mine === false) {
+    if (f.who) meta.push({ text: f.who, kind: "who" });
+    if (f.at) meta.push({ text: f.at, kind: "at" });
+  } else {
+    if (changes) meta.push({ text: changes, kind: "changes" });
+    if (f.turn > 0) meta.push({ text: `turn ${f.turn}`, kind: "turn" });
+    const commits = parts.filter((p) => p.source?.id && p.source.id !== "uncommitted");
+    if (commits.length === 1) meta.push({ text: commits[0].source.short, kind: "commit", mono: true });
+    else if (commits.length > 1) meta.push({ text: plural(commits.length, "commit"), kind: "commit" });
+    if (parts.some((p) => p.source?.id === "uncommitted")) meta.push({ text: "uncommitted", kind: "commit" });
+  }
+  const said = meta.map((x) => (x.kind === "commit" && x.mono ? `commit ${x.text}` : x.text.replace(/,/g, "")));
+  const subtitle = f.mine === false
+    ? (f.who ?? "")
+    : [f.turn > 0 ? `turn ${f.turn}` : null, changes].filter(Boolean).join(" · ");
+  return {
+    title: name,
+    subtitle,
+    head: { letter: row.letter, kind: row.kind, dir, name, added: row.added, deleted: row.deleted, meta, label: [row.label, ...said].join(", ") },
+    hunks,
+    allFolded: hunks.length > 0 && hunks.every((h) => h.folded),
+    patch: parts.map((p) => p.text).join("\n"),
+    pager: pagerModel(paths, path),
+    empty: hunks.length ? null : "No changes to show",
   };
 }

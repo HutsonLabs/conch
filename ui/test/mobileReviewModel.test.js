@@ -8,13 +8,15 @@ import { test, expect, describe } from "bun:test";
 import {
   STAT_BLOCKS, statBlocks, letterOf, splitPath, compactAgo, agoText, saidParts, parseDiffStat,
   ownerOf, startOf, fileRow, fileLabel, commitRow, reviewModel, filterFiles, routeTitle,
+  hunkHead, diffRows, hunkModel, fileDiffModel, pagerModel, toggleFold, foldAll, MAX_FOLDS, gutter, withTokens,
 } from "../src/mobileReviewModel.js";
 
 const MIN = 60_000;
 const NOW = Date.UTC(2026, 11, 18, 9, 41);
 
-// Review A's files, as the loader hands them over (mockup order is the
-// commits' order, oldest first; then size).
+// Review A's files, as the loader hands them over (the files read in the
+// order the work was done: the oldest commit's first, then size). The
+// commits are newest first (the mockup's note; git log's order).
 const FILES = [
   { path: "docs/mobile.md", status: "modified", added: 3, deleted: 1, turn: 3, commits: ["0c91e5a"], mine: true },
   { path: "ui/test/mobileTyping.test.js", status: "added", added: 58, deleted: 0, turn: 3, commits: ["7be20d4"], mine: true },
@@ -25,14 +27,13 @@ const FILES = [
     who: "you, in the editor", at: "09:40" },
 ];
 const COMMITS = [
-  { hash: "a1f3c9e00", shortHash: "a1f3c9e", subject: "fix(mobile): key row holds its place when the keyboard docks", dateMs: NOW - 22 * MIN,
-    files: ["ui/src/mobileTyping.js", "ui/mobile.css", "ui/src/mobileUi.js"] },
-  { hash: "7be20d400", shortHash: "7be20d4", subject: "test(mobile): dock and undock in two steps", dateMs: NOW - 19 * MIN,
-    files: ["ui/test/mobileTyping.test.js"] },
   { hash: "0c91e5a00", shortHash: "0c91e5a", subject: "docs(mobile): note the two-step dock", dateMs: NOW - 18 * MIN,
     files: ["docs/mobile.md"] },
-];
-for (const f of FILES) f.commits = f.commits.map((s) => COMMITS.find((c) => c.shortHash === s).hash);
+  { hash: "7be20d400", shortHash: "7be20d4", subject: "test(mobile): dock and undock in two steps", dateMs: NOW - 19 * MIN,
+    files: ["ui/test/mobileTyping.test.js"] },
+  { hash: "a1f3c9e00", shortHash: "a1f3c9e", subject: "fix(mobile): key row holds its place when the keyboard docks", dateMs: NOW - 22 * MIN,
+    files: ["ui/src/mobileTyping.js", "ui/mobile.css", "ui/src/mobileUi.js"] },
+];for (const f of FILES) f.commits = f.commits.map((s) => COMMITS.find((c) => c.shortHash === s).hash);
 
 const INPUT = {
   agent: {
@@ -83,7 +84,7 @@ describe("the summary", () => {
 describe("the file rows", () => {
   const m = reviewModel(INPUT);
 
-  test("in the commits' order (oldest first), then by size; the other's file is not among them", () => {
+  test("in the order the work was done (the oldest commit's first), then by size; the other's file is not among them", () => {
     expect(m.files.rows.map((r) => r.name)).toEqual([
       "mobileTyping.js", "mobile.css", "mobileUi.js", "mobileTyping.test.js", "mobile.md",
     ]);
@@ -136,15 +137,15 @@ describe("fileRow and fileLabel", () => {
 describe("the commits and their filter", () => {
   const m = reviewModel(INPUT);
 
-  test("each with its short hash, its files and when; the foot says where the branch stands", () => {
+  test("newest first, each with its short hash, its files and when; the foot says where the branch stands", () => {
     expect(m.commits.title).toBe("Commits");
     expect(m.commits.count).toBe(3);
     expect(m.commits.rows.map((r) => [r.subject, r.meta])).toEqual([
-      ["fix(mobile): key row holds its place when the keyboard docks", ["a1f3c9e", "3 files", "22m"]],
-      ["test(mobile): dock and undock in two steps", ["7be20d4", "1 file", "19m"]],
       ["docs(mobile): note the two-step dock", ["0c91e5a", "1 file", "18m"]],
+      ["test(mobile): dock and undock in two steps", ["7be20d4", "1 file", "19m"]],
+      ["fix(mobile): key row holds its place when the keyboard docks", ["a1f3c9e", "3 files", "22m"]],
     ]);
-    expect(m.commits.rows[0].label).toBe(
+    expect(m.commits.rows[2].label).toBe(
       "fix(mobile): key row holds its place when the keyboard docks, commit a1f3c9e, 3 files, 22 minutes ago",
     );
     expect(m.commits.rows.every((r) => r.pressed === false)).toBe(true);
@@ -152,11 +153,11 @@ describe("the commits and their filter", () => {
   });
 
   test("a commit narrows the files to its own; the totals stay the agent's", () => {
-    const f = reviewModel({ ...INPUT, filter: COMMITS[0].hash });
+    const f = reviewModel({ ...INPUT, filter: COMMITS[2].hash });
     expect(f.files.rows.map((r) => r.name)).toEqual(["mobileTyping.js", "mobile.css", "mobileUi.js"]);
     expect(f.files.count).toBe(3);
-    expect(f.files.filter).toEqual({ id: COMMITS[0].hash, text: "In a1f3c9e" });
-    expect(f.commits.rows.map((r) => r.pressed)).toEqual([true, false, false]);
+    expect(f.files.filter).toEqual({ id: COMMITS[2].hash, text: "In a1f3c9e" });
+    expect(f.commits.rows.map((r) => r.pressed)).toEqual([false, false, true]);
     expect(f.summary.totals.files).toBe("5 files");
     expect(f.first).toBe("ui/src/mobileTyping.js");
   });
@@ -312,5 +313,294 @@ describe("helpers", () => {
 
   test("commitRow", () => {
     expect(commitRow(COMMITS[1], { nowMs: NOW })).toMatchObject({ id: COMMITS[1].hash, meta: ["7be20d4", "1 file", "19m"] });
+  });
+});
+
+// --- the diff (review B, C, D; accessibility C, D) ---------------------------
+
+// mobileTyping.js as git show prints it for a1f3c9e: three hunks, the first
+// (imports) the one the mockup draws folded.
+const TYPING = [
+  "diff --git a/ui/src/mobileTyping.js b/ui/src/mobileTyping.js",
+  "index 1111111..2222222 100644",
+  "--- a/ui/src/mobileTyping.js",
+  "+++ b/ui/src/mobileTyping.js",
+  "@@ -12,0 +12,7 @@ imports",
+  ...Array.from({ length: 7 }, (_, i) => `+import { x${i} } from "./x${i}.js";`),
+  "@@ -84,6 +91,12 @@ placeRow(kb)",
+  " function placeRow(kb) {",
+  "-  const h = window.innerHeight - kb.height;",
+  "-  row.style.bottom = `${h}px`;",
+  "+  // iOS docks the keyboard in two steps: the visual viewport resizes, then scrolls. Read both, so the row lands once.",
+  "+  const vv = window.visualViewport;",
+  "+  const bottom = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);",
+  "+  if (bottom === lastBottom) return;",
+  "+  lastBottom = bottom;",
+  '+  root.style.setProperty("--m-kb", `${bottom}px`);',
+  "   row.hidden = false;",
+  " }",
+  "@@ -140,3 +154,4 @@ mountTyping(host)",
+  "   const place = () => placeRow(kb);",
+  '-  window.addEventListener("resize", place);',
+  '+  window.visualViewport.addEventListener("resize", queue(place));',
+  '+  window.visualViewport.addEventListener("scroll", queue(place));',
+  "   return () => {",
+  "",
+].join("\n");
+const TYPING_FILE = FILES.find((f) => f.path === "ui/src/mobileTyping.js");
+const PATHS = ["ui/src/mobileTyping.js", "ui/mobile.css", "ui/src/mobileUi.js", "ui/test/mobileTyping.test.js", "docs/mobile.md"];
+const diffOf = (folds = {}, more = {}) => fileDiffModel({
+  path: "ui/src/mobileTyping.js",
+  parts: [{ text: TYPING, source: { id: "a1f3c9e00", short: "a1f3c9e" } }],
+  file: TYPING_FILE,
+  agent: INPUT.agent,
+  folds,
+  paths: PATHS,
+  ...more,
+});
+
+describe("hunk heads (Q3): −84 +91 · fn, the raw @@ kept for VoiceOver and Copy as patch", () => {
+  test("old and new start with real minus signs, and the function git names", () => {
+    expect(hunkHead("@@ -84,6 +91,12 @@ placeRow(kb)")).toEqual({
+      oldStart: 84, oldLen: 6, newStart: 91, newLen: 12, at: "−84 +91", fn: "placeRow(kb)", raw: "@@ -84,6 +91,12 @@ placeRow(kb)",
+    });
+  });
+
+  test("a one-line side has no length; no function is an empty name", () => {
+    expect(hunkHead("@@ -3 +3 @@")).toMatchObject({ oldStart: 3, oldLen: 1, newStart: 3, newLen: 1, at: "−3 +3", fn: "" });
+  });
+
+  test("not a hunk header: null", () => {
+    expect(hunkHead("diff --git a/x b/x")).toBeNull();
+  });
+});
+
+describe("a hunk's lines", () => {
+  const h = { header: "@@ -84,6 +91,12 @@ placeRow(kb)", lines: TYPING.split("\n").slice(13, 24) };
+
+  test("each line: its kind, its sign, the new file's number (a removed line has none), what VoiceOver reads first", () => {
+    const rows = diffRows(h);
+    expect(rows.map((r) => [r.kind, r.sign, r.ln])).toEqual([
+      ["ctx", " ", 91], ["del", "−", null], ["del", "−", null],
+      ["add", "+", 92], ["add", "+", 93], ["add", "+", 94], ["add", "+", 95], ["add", "+", 96], ["add", "+", 97],
+      ["ctx", " ", 98], ["ctx", " ", 99],
+    ]);
+    // The number is read even where the gutter is hidden (AX sizes); a
+    // removed line is read with the line it was.
+    expect(rows[0].spoken).toBe("Line 91: ");
+    expect(rows[1].spoken).toBe("Removed, was line 85: ");
+    expect(rows[3].spoken).toBe("Added, line 92: ");
+  });
+
+  test("the text without its sign; a line with no pair is one unchanged part", () => {
+    const rows = diffRows(h);
+    expect(rows[0].text).toBe("function placeRow(kb) {");
+    expect(rows[6].parts).toEqual([{ text: "  if (bottom === lastBottom) return;", changed: false }]);
+  });
+
+  test("word-level parts on a removed line and the added line it pairs with", () => {
+    const w = { header: "@@ -515,2 +515,2 @@ .m-kacc", lines: [
+      "-  bottom: calc(var(--m-kb) + 4px); gap: 4px; }",
+      "+  bottom: calc(var(--m-kb, 0px) + 4px); gap: 4px;",
+    ] };
+    const [del, add] = diffRows(w);
+    expect(del.parts.filter((p) => p.changed).map((p) => p.text.trim())).toEqual(["}"]);
+    expect(add.parts.filter((p) => p.changed).map((p) => p.text)).toEqual([", 0px"]);
+    expect(add.parts.map((p) => p.text).join("")).toBe("  bottom: calc(var(--m-kb, 0px) + 4px); gap: 4px;");
+  });
+
+  test("a line rewritten, most of it new, is changed whole: no boxes (review B's placeRow)", () => {
+    const rows = diffRows(h);
+    expect(rows.every((r) => r.parts.length === 1 && !r.parts[0].changed)).toBe(true);
+  });
+
+  test("git's \\ No newline marker isn't a line", () => {
+    const rows = diffRows({ header: "@@ -1 +1 @@", lines: ["-a", "+b", "\\ No newline at end of file"] });
+    expect(rows.map((r) => r.kind)).toEqual(["del", "add"]);
+  });
+});
+
+describe("a hunk (Q3, Q4)", () => {
+  const h = { header: "@@ -84,6 +91,12 @@ placeRow(kb)", lines: TYPING.split("\n").slice(13, 24) };
+
+  test("its head: range, function, counts; its label and the raw @@ as the hint", () => {
+    const m = hunkModel("ui/src/mobileTyping.js", h, { index: 1, total: 3, source: { id: "a1f3c9e00", short: "a1f3c9e" }, turn: 2 });
+    expect(m).toMatchObject({ at: "−84 +91", fn: "placeRow(kb)", added: "+6", deleted: "−2", folded: false, hidden: null, source: "a1f3c9e", turn: 2 });
+    expect(m.label).toBe("Change 2 of 3, placeRow(kb), at line 91, 6 added, 2 removed");
+    expect(m.hint).toBe("@@ -84,6 +91,12 @@ placeRow(kb)");
+    expect(m.key).toMatch(/^ui\/src\/mobileTyping\.js#[0-9a-f]{8}$/);
+    expect(m.lines).toHaveLength(11);
+  });
+
+  test("folded: it says how much it hides, and its lines are still there to unfold", () => {
+    const key = hunkModel("p", h, { index: 0, total: 1 }).key;
+    const m = hunkModel("p", h, { index: 0, total: 1, folds: { [key]: true } });
+    expect(m.folded).toBe(true);
+    expect(m.hidden).toBe("11 lines folded · tap to show");
+    const one = { header: "@@ -1 +1 @@", lines: ["+a"] };
+    const k1 = hunkModel("p", one, { index: 0, total: 1 }).key;
+    expect(hunkModel("p", one, { index: 0, total: 1, folds: { [k1]: true } }).hidden).toBe("1 line folded · tap to show");
+  });
+
+  test("no function: the label leaves it out; an add-only hunk has no − count", () => {
+    const m = hunkModel("p", { header: "@@ -3,0 +4,2 @@", lines: ["+a", "+b"] }, { index: 0, total: 1 });
+    expect(m).toMatchObject({ fn: "", added: "+2", deleted: null });
+    expect(m.label).toBe("Change 1 of 1, at line 4, 2 added");
+  });
+});
+
+describe("fold state (Q4): view state on this device, per hunk", () => {
+  test("toggleFold folds and unfolds one hunk, a new object each time", () => {
+    const a = {};
+    const b = toggleFold(a, "p#1");
+    expect(a).toEqual({});
+    expect(b).toEqual({ "p#1": true });
+    expect(toggleFold(b, "p#1")).toEqual({});
+  });
+
+  test("folding keeps the newest MAX_FOLDS, dropping the oldest", () => {
+    let f = {};
+    for (let i = 0; i < MAX_FOLDS + 3; i++) f = toggleFold(f, `k${i}`);
+    expect(Object.keys(f)).toHaveLength(MAX_FOLDS);
+    expect(f.k0).toBeUndefined();
+    expect(f[`k${MAX_FOLDS + 2}`]).toBe(true);
+  });
+
+  test("foldAll folds every hunk of a file; again, unfolds them", () => {
+    const m = diffOf();
+    const keys = m.hunks.map((h) => h.key);
+    const all = foldAll({}, keys, true);
+    expect(diffOf(all).hunks.every((h) => h.folded)).toBe(true);
+    expect(foldAll(all, keys, false)).toEqual({});
+    expect(m.allFolded).toBe(false);
+    expect(diffOf(all).allFolded).toBe(true);
+  });
+
+  test("a file you come back to opens as you left it", () => {
+    const first = diffOf().hunks[0].key;
+    const m = diffOf({ [first]: true });
+    expect(m.hunks.map((h) => h.folded)).toEqual([true, false, false]);
+    expect(m.hunks[0].hidden).toBe("7 lines folded · tap to show");
+  });
+});
+
+describe("a file's diff (review B)", () => {
+  const m = diffOf();
+
+  test("the nav title: its name, and turn · changes under it", () => {
+    expect(m.title).toBe("mobileTyping.js");
+    expect(m.subtitle).toBe("turn 2 · 3 changes");
+  });
+
+  test("its head: the letter, the path, +/−, then changes · turn · the commit", () => {
+    expect(m.head).toMatchObject({ letter: "M", dir: "ui/src", name: "mobileTyping.js", added: "+17", deleted: "−3" });
+    expect(m.head.meta).toEqual([
+      { text: "3 changes", kind: "changes" }, { text: "turn 2", kind: "turn" }, { text: "a1f3c9e", kind: "commit", mono: true },
+    ]);
+    expect(m.head.label).toBe("mobileTyping.js in ui/src, modified, 17 lines added, 3 removed, 3 changes, turn 2, commit a1f3c9e");
+  });
+
+  test("its hunks in order, each its head", () => {
+    expect(m.hunks.map((h) => [h.at, h.fn, h.added, h.deleted])).toEqual([
+      ["−12 +12", "imports", "+7", null], ["−84 +91", "placeRow(kb)", "+6", "−2"], ["−140 +154", "mountTyping(host)", "+2", "−1"],
+    ]);
+    expect(m.hunks.map((h) => h.source)).toEqual(["a1f3c9e", "a1f3c9e", "a1f3c9e"]);
+  });
+
+  test("Copy as patch: the diff as git wrote it, raw @@ and all", () => {
+    expect(m.patch).toBe(TYPING);
+    expect(m.patch).toContain("@@ -84,6 +91,12 @@ placeRow(kb)");
+  });
+
+  test("commits then the work tree: each hunk says where it came from; the head says both", () => {
+    const wt = "diff --git a/ui/src/mobileTyping.js b/ui/src/mobileTyping.js\n--- a/ui/src/mobileTyping.js\n+++ b/ui/src/mobileTyping.js\n@@ -1 +1 @@\n-a\n+b\n";
+    const both = diffOf({}, {
+      parts: [{ text: TYPING, source: { id: "a1f3c9e00", short: "a1f3c9e" } }, { text: wt, source: { id: "uncommitted", short: "uncommitted" } }],
+      file: { ...TYPING_FILE, uncommitted: true },
+    });
+    expect(both.hunks.map((h) => h.source)).toEqual(["a1f3c9e", "a1f3c9e", "a1f3c9e", "uncommitted"]);
+    expect(both.head.meta.map((x) => x.text)).toEqual(["4 changes", "turn 2", "a1f3c9e", "uncommitted"]);
+    expect(both.patch).toBe(`${TYPING}\n${wt}`);
+  });
+
+  test("two commits: counted, not listed", () => {
+    const two = diffOf({}, { parts: [
+      { text: TYPING, source: { id: "a", short: "aaaaaaa" } }, { text: TYPING, source: { id: "b", short: "bbbbbbb" } },
+    ] });
+    expect(two.head.meta.map((x) => x.text)).toEqual(["6 changes", "turn 2", "2 commits"]);
+  });
+
+  test("someone else's file: who and when instead of the turn", () => {
+    const f = FILES.at(-1);
+    const o = fileDiffModel({ path: f.path, parts: [], file: f, agent: INPUT.agent, paths: PATHS });
+    expect(o.head.meta.map((x) => x.text)).toEqual(["you, in the editor", "09:40"]);
+    expect(o.subtitle).toBe("you, in the editor");
+    expect(o.empty).toBe("No changes to show");
+  });
+
+  test("nothing to show: the empty line, no hunks", () => {
+    const e = diffOf({}, { parts: [] });
+    expect(e.hunks).toEqual([]);
+    expect(e.empty).toBe("No changes to show");
+    expect(e.subtitle).toBe("turn 2");
+  });
+});
+
+describe("the pager: previous and next file in the thumb zone", () => {
+  test("the first file: Previous dimmed and unnamed, the count, what's next", () => {
+    expect(pagerModel(PATHS, PATHS[0])).toEqual({
+      index: 0, total: 5, count: "1 of 5", label: "File 1 of 5. Show all files",
+      prev: null, prevLabel: "Previous file",
+      next: { path: "ui/mobile.css", name: "mobile.css" }, nextLabel: "Next file: mobile.css", nextText: "mobile.css next",
+    });
+  });
+
+  test("the second: both named (review D)", () => {
+    const p = pagerModel(PATHS, PATHS[1]);
+    expect(p).toMatchObject({ count: "2 of 5", prevLabel: "Previous file: mobileTyping.js", nextLabel: "Next file: mobileUi.js", nextText: "mobileUi.js next" });
+  });
+
+  test("the last: Next dimmed, nothing named under the count", () => {
+    const p = pagerModel(PATHS, PATHS[4]);
+    expect(p).toMatchObject({ count: "5 of 5", next: null, nextLabel: "Next file", nextText: "" });
+  });
+
+  test("a file not in the list (someone else's): no count, nowhere to page", () => {
+    expect(pagerModel(PATHS, "ui/src/keyRow.js")).toMatchObject({ index: -1, count: "", label: "Show all files", prev: null, next: null });
+  });
+
+  test("the diff's pager is over the files as the list shows them", () => {
+    expect(diffOf().pager.next.path).toBe("ui/mobile.css");
+  });
+});
+
+describe("the AX gutter rule (accessibility C, D)", () => {
+  test("at default sizes: the line number, the sign, the text", () => {
+    expect(gutter(null)).toEqual({ numbers: true, columns: "34px 18px 1fr" });
+    expect(gutter("XXXL")).toEqual({ numbers: true, columns: "34px 18px 1fr" });
+  });
+
+  test("at an accessibility size the numbers give their width to the code; the sign stays", () => {
+    for (const ax of ["AX1", "AX3", "AX5"]) expect(gutter(ax)).toEqual({ numbers: false, columns: "0 26px 1fr" });
+  });
+});
+
+describe("syntax colour inside word parts", () => {
+  test("token ranges split across the changed parts, the parts kept whole", () => {
+    const parts = [{ text: "const a = ", changed: false }, { text: "foo", changed: true }, { text: ";", changed: false }];
+    const out = withTokens(parts, [{ from: 0, to: 5, cls: "hl-kw" }, { from: 10, to: 13, cls: "hl-fn" }]);
+    expect(out).toEqual([
+      { text: "const a = ", changed: false, tokens: [{ text: "const", cls: "hl-kw" }, { text: " a = ", cls: null }] },
+      { text: "foo", changed: true, tokens: [{ text: "foo", cls: "hl-fn" }] },
+      { text: ";", changed: false, tokens: [{ text: ";", cls: null }] },
+    ]);
+  });
+
+  test("a range across a part's edge is cut there", () => {
+    const out = withTokens([{ text: "ab", changed: false }, { text: "cd", changed: true }], [{ from: 1, to: 3, cls: "hl-str" }]);
+    expect(out.map((p) => p.tokens)).toEqual([
+      [{ text: "a", cls: null }, { text: "b", cls: "hl-str" }],
+      [{ text: "c", cls: "hl-str" }, { text: "d", cls: null }],
+    ]);
   });
 });

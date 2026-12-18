@@ -101,15 +101,120 @@ html.mobile[data-glass="solid"] .m-rv-chrome .m-rv-open {
   box-shadow: inset 0 0 0 1px var(--border), 0 4px 14px color-mix(in srgb, var(--glass-shade) 25%, transparent); }
 html.mobile[data-glass="solid"] .m-rv-chrome .m-rv-open::before { display: none; }
 
-/* ---- a file (REV2's diff replaces this) ---- */
+/* ---- a file's diff (review B, C, D): the head, then the hunks ----
+   A hunk head is a full-width 44pt button that folds it: a chevron that
+   turns, where it starts ("−84 +91", Q3), the function it's in, its +/−.
+   A line is a grid: the line number (the file as it is now; a removed line
+   has none), the sign (+ / −: the cue that isn't colour), the text, wrapped
+   with its continuation hung under the text. Changed words are boxed;
+   removed ones struck through. Maple Mono with no ligatures: a review shows
+   the characters as typed. */
+html.mobile body[data-mview="review"] .m-rv.file { padding-bottom: 8px; }
 html.mobile .m-rv-fhead { display: flex; gap: 12px; align-items: flex-start; padding: 6px 0 14px; }
 html.mobile .m-rv-fhead .m-rv-ftag { margin-top: 1px; }
-html.mobile .m-rv-fpath { font: 500 calc(15px * var(--m-type))/1.35 var(--font-mono); color: var(--m-label-2); overflow-wrap: anywhere; }
+html.mobile .m-rv-fpath { font: 500 calc(15px * var(--m-type))/1.35 var(--font-mono); letter-spacing: 0; color: var(--m-label-2); overflow-wrap: anywhere;
+  font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
 html.mobile .m-rv-fpath b { color: var(--m-label); font-weight: 650; }
-html.mobile .m-rv-fmeta { margin-top: 4px; display: flex; gap: 6px; }
-html.mobile .m-rv-diff { margin: 0 -16px; padding: 10px 12px; border-top: 0.5px solid var(--m-sep); background: var(--bg);
-  font: 400 calc(13px * var(--m-type))/1.45 var(--font-mono); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere;
-  font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; -webkit-user-select: text; user-select: text; }
+html.mobile .m-rv-fmeta { margin-top: 4px; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px;
+  font: 500 calc(13.5px * var(--m-type))/1.35 var(--font-ui); color: var(--m-label-2); }
+html.mobile .m-rv-fmeta .m-rv-num { font-size: calc(13.5px * var(--m-type)); }
+html.mobile .m-rv-fm { display: inline-flex; align-items: center; gap: 6px; }
+
+html.mobile .m-df { margin: 0 -16px; border-top: 0.5px solid var(--m-sep); background: var(--bg);
+  font: 400 calc(13px * var(--m-type))/1.46 var(--font-mono); letter-spacing: 0; color: var(--text);
+  font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+html.mobile[data-appearance="light"] .m-df { background: var(--m-cell); }
+html.mobile .m-df > .m-rv-note { margin: 0; padding: 14px 16px; font-family: var(--font-ui); }
+html.mobile .m-df-h { margin: 0; font: inherit; }
+html.mobile .m-df-hunk + .m-df-hunk .m-df-hh { border-top: 0.5px solid var(--m-sep); }
+html.mobile .m-rv .m-df-hh { box-sizing: border-box; width: 100%; min-height: 44px; display: flex; align-items: center; gap: 8px;
+  padding: 6px 14px 6px 12px; text-align: left; background: var(--m-cell); border-bottom: 0.5px solid var(--m-sep); color: var(--m-label-2);
+  font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+html.mobile[data-appearance="light"] .m-rv .m-df-hh { background: var(--ctp-mantle); }
+html.mobile .m-rv .m-df-hh:active { background: var(--m-cell-press); }
+html.mobile .m-df-hh .chev { font-size: calc(13px * var(--m-type)); color: var(--m-label-3); }
+html.mobile .m-df-hh .at { flex: none; font: 500 calc(12px * var(--m-type))/1.3 var(--font-mono); color: var(--m-label-2); }
+html.mobile .m-df-hh .fn { flex: 1; min-width: 0; font: 600 calc(14px * var(--m-type))/1.3 var(--font-mono); color: var(--m-label);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html.mobile .m-df-hh .hs { flex: none; display: flex; gap: 6px; margin-left: auto; }
+html.mobile .m-df-hh .hs .m-rv-num { font-size: calc(12.5px * var(--m-type)); }
+html.mobile .m-df-hh[aria-expanded="false"] .fn { color: var(--m-label-2); }
+html.mobile .m-df-fold { padding: 8px 14px 8px 46px; font: 500 calc(12.5px * var(--m-type))/1.3 var(--font-ui); color: var(--m-label-2);
+  border-bottom: 0.5px solid var(--m-sep); }
+html.mobile .m-df-l { display: grid; grid-template-columns: 34px 18px 1fr; padding: 1px 12px 1px 0; }
+html.mobile .m-df-l .ln { text-align: right; padding-right: 4px; color: var(--m-label-2); /* label-3 is under 4.5:1 on a tint */ font-size: calc(11px * var(--m-type)); -webkit-user-select: none; user-select: none; }
+html.mobile .m-df-l .sg { text-align: center; font-weight: 700; color: var(--m-label-3); -webkit-user-select: none; user-select: none; }
+html.mobile .m-df-l .tx { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; padding-left: 4ch; text-indent: -4ch; } /* a wrapped line hangs 4ch in */
+/* What VoiceOver reads first ("Added, line 92: "): there, but not drawn. */
+html.mobile .m-df-vh { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+html.mobile .m-df-l.add { background: color-mix(in srgb, var(--m-done) 13%, var(--bg)); box-shadow: inset 3px 0 var(--m-done); }
+html.mobile .m-df-l.del { background: color-mix(in srgb, var(--m-error) 13%, var(--bg)); box-shadow: inset 3px 0 var(--m-error); }
+html.mobile[data-appearance="light"] .m-df-l.add { background: color-mix(in srgb, var(--m-done) 11%, var(--m-cell)); }
+html.mobile[data-appearance="light"] .m-df-l.del { background: color-mix(in srgb, var(--m-error) 10%, var(--m-cell)); }
+html.mobile .m-df-l.add .sg { color: var(--m-done); }
+html.mobile .m-df-l.del .sg { color: var(--m-error); }
+html.mobile .m-df-l.del .tx { color: color-mix(in srgb, var(--text) 82%, var(--m-error)); }
+html.mobile .m-df-l .w { border-radius: 3px; padding: 0 1px; margin: 0 -1px; }
+html.mobile .m-df-l.add .w { background: color-mix(in srgb, var(--m-done) 38%, transparent); }
+html.mobile .m-df-l.del .w { background: color-mix(in srgb, var(--m-error) 36%, transparent);
+  text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--m-error) 70%, transparent); }
+/* Syntax colour, the editor's roles; no italic (Maple Mono's cursive l reads as & here). */
+html.mobile .m-df-l .c { color: var(--ctp-overlay2); }
+html.mobile .m-df-l .k { color: var(--ctp-mauve); }
+html.mobile .m-df-l .s { color: var(--ctp-peach); }
+html.mobile .m-df-l .f { color: var(--ctp-blue); }
+
+/* ---- the pager in the thumb zone: previous file, the count, next file; the bubble ---- */
+html.mobile .m-rv-chrome .m-rv-pager { flex: 1; min-width: 0; display: flex; align-items: center; padding: 0 4px; border-radius: 28px; }
+html.mobile .m-rv-chrome .m-rv-pg { flex: none; width: 48px; height: 48px; border-radius: 24px; display: grid; place-items: center;
+  font-size: 21px; color: var(--m-label); }
+html.mobile .m-rv-chrome .m-rv-pg[aria-disabled="true"] { color: var(--m-label-3); opacity: 0.55; }
+html.mobile .m-rv-chrome .m-rv-pmid { flex: 1; min-width: 0; min-height: 48px; display: flex; flex-direction: column; align-items: center;
+  justify-content: center; gap: 2px; text-align: center; color: var(--m-label); }
+html.mobile .m-rv-pmid b { max-width: 100%; font: 650 calc(15px * var(--m-chrome-type, 1))/1.15 var(--font-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html.mobile .m-rv-pmid .next { max-width: 100%; display: inline-flex; align-items: center; gap: 3px;
+  font: 500 calc(12px * var(--m-chrome-type, 1))/1.2 var(--font-ui); color: var(--m-label-2); }
+html.mobile .m-rv-pmid .next > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html.mobile .m-rv-pmid .next .m-rv-i { font-size: 10px; }
+html.mobile .m-rv-chrome .m-rv-say { color: var(--m-tint); }
+html.mobile .m-rv-chrome :is(.m-rv-pg, .m-rv-pmid):active { background: var(--m-glass-on); }
+html.mobile[data-glass="solid"] .m-rv-chrome .m-rv-pager {
+  -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--bg-alt);
+  box-shadow: inset 0 0 0 1px var(--border), 0 4px 14px color-mix(in srgb, var(--glass-shade) 25%, transparent); }
+html.mobile[data-glass="solid"] .m-rv-chrome .m-rv-pager::before { display: none; }
+
+/* ---- an accessibility text size (review C; accessibility C): the diff reflows ----
+   The gutter gives way: the line numbers leave (they're still read out) and
+   their width goes to the code; the sign column stays (mobileReviewModel.js
+   gutter). The hunk head wraps to two lines, range and counts then the
+   function. The head drops the changes and commit, the nav its subtitle,
+   the pager the next file's name. */
+html.mobile[data-ax] .m-df-l { grid-template-columns: 0 26px 1fr; padding-right: 14px; }
+html.mobile[data-ax] .m-df-l .ln { visibility: hidden; padding: 0; }
+html.mobile[data-ax] .m-rv .m-df-hh { flex-wrap: wrap; row-gap: 2px; padding: 10px 14px; }
+html.mobile[data-ax] .m-df-hh .fn { flex-basis: 100%; order: 3; white-space: normal; overflow-wrap: anywhere; padding-left: calc(13px * var(--m-type) + 8px); }
+html.mobile[data-ax] .m-rv-fm:is(.changes, .commit) { display: none; }
+html.mobile[data-ax] .m-rv-fhead .m-rv-ftag { width: 36px; height: 36px; border-radius: 10px; }
+html.mobile[data-ax] body[data-mview="review"] .m-rv-ntitle small { display: none; }
+html.mobile[data-ax] .m-rv-pmid .next { display: none; }
+html.mobile[data-ax] .m-rv-chrome .m-rv-pg { font-size: 25px; }
+
+/* ---- Increase Contrast (accessibility D): what isn't colour gets stronger ----
+   A 5pt stripe instead of 3, bolder signs, changed words outlined as well as
+   tinted, removed lines at full strength, real lines for hairlines. The
+   tints stay put: deeper ones would lower the code's contrast. */
+html.mobile[data-contrast="more"] :is(.m-df, .m-df-fold) { border-width: 1px; border-color: var(--m-sep); }
+html.mobile[data-contrast="more"] .m-rv .m-df-hh { border-bottom-width: 1px; }
+html.mobile[data-contrast="more"] .m-df-hunk + .m-df-hunk .m-df-hh { border-top-width: 1px; }
+html.mobile[data-contrast="more"] .m-df-l.add { box-shadow: inset 5px 0 var(--m-done); }
+html.mobile[data-contrast="more"] .m-df-l.del { box-shadow: inset 5px 0 var(--m-error); }
+html.mobile[data-contrast="more"] .m-df-l :is(.sg, .ln) { font-weight: 800; }
+html.mobile[data-contrast="more"] .m-df-l.add .sg { color: color-mix(in oklab, var(--m-done) 70%, var(--text)); }
+html.mobile[data-contrast="more"] .m-df-l.del .sg { color: color-mix(in oklab, var(--m-error) 70%, var(--text)); }
+html.mobile[data-contrast="more"] .m-df-l .ln { font-weight: 400; color: var(--m-label-2); }
+html.mobile[data-contrast="more"] .m-df-l.del .tx { color: var(--text); }
+html.mobile[data-contrast="more"] .m-df-l .c { color: var(--ctp-subtext1); }
+html.mobile[data-contrast="more"] .m-df-l .w { box-shadow: 0 0 0 1px currentColor; }
 
 /* ---- the accessibility sizes: rows wrap instead of truncating ---- */
 html.mobile[data-ax] .m-rv .m-rv-row { align-items: flex-start; padding-top: 14px; padding-bottom: 16px; }

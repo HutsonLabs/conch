@@ -17,10 +17,17 @@
 // Read-only: no Keep, Undo, Stage or Approve here (that's the desktop's
 // review). To ask for a change you open the session and say so.
 //
-// REV2's seam: a file route renders `renderFile` — the file's head and its
-// diff as text, a placeholder the diff screen replaces; `fileDiff(target,
-// path)` reads that diff (from the commits that touched the file, then the
-// work tree).
+// A file route renders `renderFile` (review B, C, D): the file's head, its
+// hunks under heads that fold (fold state is this device's view state,
+// mobileStore reviewFolds, Q4: it marks nothing reviewed), each line signed
+// and numbered with the words that changed boxed, and the pager over the
+// files in the thumb zone. `fileParts(target, path)` reads the file's diffs
+// (the commits that touched it, oldest first, then the work tree).
+//
+// REV3's seam: a line's long press (review E) hangs off `lineEl` (each line
+// carries data-ln / data-old), and the bubble beside the pager
+// (`sayInSession`) opens the agent's session; Quote in session adds
+// `ctx.compose("path:line ")` there once SES3 wires compose.
 import { invoke } from "./tauri.js";
 import { el } from "./dom.js";
 import { toast } from "./toast.js";
@@ -28,11 +35,16 @@ import { agentCards, agentCardsLoaded, onAgentCards, refreshAgentCards } from ".
 import { reviewTarget, anchorOfCard, detachedStatus } from "./agentModel.js";
 import { turnsOf } from "./agentReview.js";
 import { anchorsSnapshot, connKey, activeAnchor, setActiveAnchor } from "./anchors.js";
+import { replaceTop } from "./mobileNav.js";
+import { storeGet, storeSet, STORE_KEYS } from "./mobileStore.js";
+import { copyText } from "./clipboard.js";
+import { languageForFilename, highlightTree, tags as t } from "../vendor/codemirror/codemirror.js";
 import { hostName } from "./remoteUi.js";
 import { menu as sheetMenu } from "./mobileSheet.js";
 import { ICONS, kitIcon } from "./mobileIcons.js";
 import {
-  reviewModel, ownerOf, startOf, parseDiffStat, splitPath, letterOf, fileRow, routeTitle,
+  reviewModel, ownerOf, startOf, parseDiffStat, splitPath, routeTitle,
+  fileDiffModel, toggleFold, foldAll, withTokens,
 } from "./mobileReviewModel.js";
 
 const BATCH = 6; // host reads at once (an SSH host is the slow case)
@@ -101,15 +113,15 @@ async function resolve(target) {
 
 // --- reading the host ---------------------------------------------------------------
 
-/// The branch's commits, oldest first: ahead of main (on a branch), else
-/// ahead of its upstream. `{ log, of }`.
+/// The branch's commits, newest first (git log's order): ahead of main (on
+/// a branch), else ahead of its upstream. `{ log, of }`.
 async function branchCommits(cwd, conn, branch, startedSec) {
   const tries = branch && !["main", "master"].includes(branch) ? [["main..HEAD", "main"], ["@{u}..HEAD", null]] : [["@{u}..HEAD", null]];
   for (const [rev, of] of tries) {
     const log = await invoke("git_log", { path: cwd, limit: MAX_COMMITS, rev, conn }).catch(() => null);
     if (!Array.isArray(log)) continue;
     const mine = startedSec ? log.filter((c) => (c.date ?? 0) >= startedSec - 60) : log;
-    return { log: mine.reverse(), of, n: log.length };
+    return { log: mine, of, n: log.length };
   }
   return { log: [], of: null, n: 0 };
 }
@@ -138,9 +150,9 @@ async function readReview(target) {
     const s = await invoke("git_show", { path: cwd, hash: c.hash, conn }).catch(() => null);
     shown.set(c.hash, parseDiffStat(s?.diff ?? ""));
   });
-  for (const c of log) {
+  for (const c of [...log].reverse()) { // oldest first, so a file's status and commits read in order
     const stat = shown.get(c.hash) ?? [];
-    commits.push({ hash: c.hash, shortHash: c.shortHash ?? c.hash.slice(0, 7), subject: c.subject ?? "", dateMs: (c.date ?? 0) * 1000, files: stat.map((f) => f.path) });
+    commits.unshift({ hash: c.hash, shortHash: c.shortHash ?? c.hash.slice(0, 7), subject: c.subject ?? "", dateMs: (c.date ?? 0) * 1000, files: stat.map((f) => f.path) });
     for (const f of stat) {
       const e = fileOf(f.path, f.status);
       e.added += f.added;
@@ -233,9 +245,11 @@ function load(target, { fresh = false } = {}) {
 }
 
 let repaint = null; // the review on screen's repaint, null when it's away
+let fileView = null; // the file on screen: { target, file, model(), fold(), reload() }
 
 /// Read the review on screen again (its ⋯ › Refresh; the mockup shots).
 export async function refreshReview() {
+  if (fileView) return fileView.reload();
   const target = repaint?.target;
   if (!target) return;
   repaint.paint();
@@ -244,23 +258,30 @@ export async function refreshReview() {
   repaint?.paint();
 }
 
-/// A file's diff as text (REV2's seam): what the commits that touched it
-/// changed, then what the work tree still changes.
-export async function fileDiff(target, path) {
+/// A file's diffs as git wrote them: `[{ text, source: { id, short } }]`,
+/// the commits that touched it (oldest first), then what the work tree
+/// still changes.
+export async function fileParts(target, path) {
   const r = await load(target);
   const d = r.data;
   const f = d?.files.find((x) => x.path === path);
-  if (!f) return "";
+  if (!f) return [];
   const parts = [];
   for (const hash of f.commits) {
     const s = await invoke("git_show", { path: d.cwd, hash, file: path, conn: d.conn }).catch(() => null);
-    if (s?.diff) parts.push(s.diff);
+    const c = d.commits.find((x) => x.hash === hash);
+    if (s?.diff) parts.push({ text: s.diff, source: { id: hash, short: c?.shortHash ?? hash.slice(0, 7) } });
   }
   if (f.uncommitted) {
     const t = await invoke("git_file_diff", { path: d.cwd, file: path, staged: false, conn: d.conn }).catch(() => "");
-    if (t) parts.push(t);
+    if (t) parts.push({ text: t, source: { id: "uncommitted", short: "uncommitted" } });
   }
-  return parts.join("\n");
+  return parts;
+}
+
+/// A file's diff as one text (Copy as patch).
+export async function fileDiff(target, path) {
+  return (await fileParts(target, path)).map((p) => p.text).join("\n");
 }
 
 // --- drawing ----------------------------------------------------------------------------
@@ -431,9 +452,12 @@ function titleEl(title, sub) {
   return t;
 }
 
-/// Open the agent's session: its project's Sessions (the session list is
-/// where you answer it).
-function openSession(ctx, d) {
+/// Open the agent's session by its card's ref (agentStore.js: every card
+/// carries the ref the phone opens it by); a card without one (aged out, or
+/// not in a project of yours here) falls back to its project's Sessions.
+function openSession(ctx, d, target) {
+  const ref = agentCards().find((c) => c.id === target)?.ref ?? d?.card?.ref ?? null;
+  if (ref) return ctx.openSession(ref);
   const a = d?.anchor;
   if (!a) return toast("That agent's project isn't one of yours on this phone", "info");
   if (activeAnchor()?.id !== a.id) setActiveAnchor(a.id);
@@ -451,8 +475,8 @@ function toolbarEl(ctx, route, m, d) {
   open.type = "button";
   open.setAttribute("aria-label", "Open the session");
   open.append(icon("terminal"));
-  open.disabled = !d?.anchor;
-  open.addEventListener("click", () => openSession(ctx, d));
+  open.disabled = !d?.anchor && !d?.card?.ref;
+  open.addEventListener("click", () => openSession(ctx, d, route.target));
   bar.append(read, open);
   return bar;
 }
@@ -519,61 +543,309 @@ function chromeEl() {
   return { chrome, nav, tool };
 }
 
-/// A file of the review (REV2 replaces this with the diff screen): its
-/// head — the letter, the path, its counts — and its diff as text.
+// --- a file's diff (review B, C, D) ---------------------------------------------------
+
+// Syntax colour, as codeBlocks.js does it (the editor's Lezer grammars by the
+// file's name), for the few classes review.css colours.
+const TAG_CLASS = new Map([
+  [t.keyword, "k"], [t.string, "s"], [t.regexp, "s"], [t.attributeValue, "s"], [t.comment, "c"],
+  [t.function(t.variableName), "f"], [t.function(t.propertyName), "f"],
+]);
+const HIGHLIGHTER = {
+  style(tags) {
+    for (const tag of tags) for (const sub of tag.set) if (TAG_CLASS.has(sub)) return TAG_CLASS.get(sub);
+    return null;
+  },
+};
+
+/// The parser for `path`'s language, or null for plain text.
+function parserFor(path) {
+  try {
+    const support = languageForFilename(splitPath(path).name);
+    const lang = support?.language ?? support;
+    return lang?.parser ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/// `text`'s syntax ranges ([{ from, to, cls }]); none when it can't parse.
+function rangesOf(parser, text) {
+  if (!parser || !text) return [];
+  const out = [];
+  try {
+    highlightTree(parser.parse(text), HIGHLIGHTER, (from, to, cls) => out.push({ from, to, cls }));
+  } catch {
+    return []; // a parser crash must never lose the text
+  }
+  return out;
+}
+
+/// One line of the diff: the number (the file as it is now; hidden at the
+/// AX sizes), the sign, the text with the changed words boxed. VoiceOver
+/// reads "Added, line 92: " first (the gutter is decoration).
+function lineEl(r, parser) {
+  const d = el("div", `m-df-l ${r.kind}`);
+  if (r.ln != null) d.dataset.ln = String(r.ln);
+  if (r.old != null) d.dataset.old = String(r.old);
+  const ln = el("span", "ln", r.ln == null ? "" : String(r.ln));
+  const sg = el("span", "sg", r.sign);
+  ln.setAttribute("aria-hidden", "true");
+  sg.setAttribute("aria-hidden", "true");
+  const tx = el("span", "tx");
+  tx.append(el("span", "m-df-vh", r.spoken));
+  for (const part of withTokens(r.parts, rangesOf(parser, r.text))) {
+    const box = part.changed ? el("span", "w") : tx;
+    for (const tok of part.tokens) box.append(tok.cls ? el("span", tok.cls, tok.text) : document.createTextNode(tok.text));
+    if (part.changed) tx.append(box);
+  }
+  d.append(ln, sg, tx);
+  return d;
+}
+
+/// One hunk: its head (a 44pt button that folds it, inside a heading so
+/// VoiceOver's headings rotor steps hunk to hunk), what a fold hides, its
+/// lines.
+function hunkEl(h, parser, onFold) {
+  const sec = el("section", `m-df-hunk${h.folded ? " folded" : ""}`);
+  const hd = el("h3", "m-df-h");
+  const b = el("button", "m-df-hh");
+  b.type = "button";
+  b.dataset.key = h.key;
+  b.setAttribute("aria-label", h.label);
+  b.setAttribute("aria-description", h.hint); // git's raw @@ (Q3)
+  b.setAttribute("aria-expanded", String(!h.folded));
+  const chev = icon(h.folded ? "chevron-right" : "chevron-down", "chev");
+  const hs = el("span", "hs");
+  hs.append(...nums(h.added, h.deleted));
+  b.append(chev, el("span", "at", h.at));
+  if (h.fn) b.append(el("span", "fn", h.fn));
+  b.append(hs);
+  b.addEventListener("click", () => onFold(h.key));
+  hd.append(b);
+  sec.append(hd);
+  if (h.folded) {
+    const f = el("div", "m-df-fold", h.hidden);
+    f.setAttribute("aria-hidden", "true"); // the head says it's collapsed
+    f.addEventListener("click", () => onFold(h.key));
+    sec.append(f);
+  } else {
+    const body = el("div", "m-df-lines");
+    for (const r of h.lines) body.append(lineEl(r, parser));
+    sec.append(body);
+  }
+  return sec;
+}
+
+/// The files as the list shows them (the pager's order): the agent's, under
+/// the commit filter the list has.
+function listedPaths(r) {
+  if (!r.data) return [];
+  return reviewModel({ ...r.data, filter: r.filter, nowMs: Date.now() }).files.rows.map((x) => x.path);
+}
+
+/// Go to another file of the review, in place (the pager pages; Back still
+/// goes to the list).
+function pageTo(ctx, path) {
+  ctx.setNav(replaceTop(ctx.nav, { file: path }));
+}
+
+/// The pager (previous file, the count, next file) and the bubble that
+/// takes you to the session to say something about this file.
+function pagerEl(ctx, route, m, d) {
+  const bar = el("div", "m-rv-tool");
+  const pager = el("nav", "m-rv-pager m-glass");
+  pager.setAttribute("aria-label", "Files");
+  const p = m?.pager;
+  const arrow = (dir, to, label) => {
+    const b = el("button", `m-rv-pg ${dir}`);
+    b.type = "button";
+    b.setAttribute("aria-label", label);
+    b.append(icon(dir === "prev" ? "chevron-left" : "chevron-right"));
+    // Dimmed, not hidden (review B note 5): still found, says it's the end.
+    if (!to) b.setAttribute("aria-disabled", "true");
+    b.addEventListener("click", () => to && pageTo(ctx, to.path));
+    return b;
+  };
+  const mid = el("button", "m-rv-pmid");
+  mid.type = "button";
+  mid.setAttribute("aria-label", p?.label ?? "Show all files");
+  mid.append(el("b", null, p?.count || "Files"));
+  if (p?.nextText) {
+    const n = el("span", "next");
+    n.append(el("span", null, p.nextText), icon("chevron-up"));
+    mid.append(n);
+  }
+  mid.addEventListener("click", () => {
+    const paths = listedPaths(entry(route.target));
+    const entries = paths.map((path) => ({
+      label: splitPath(path).name, sub: splitPath(path).dir || null, checked: path === route.file,
+      onSelect: () => path !== route.file && pageTo(ctx, path),
+    }));
+    if (!entries.length) return ctx.pop();
+    try {
+      ctx.menu(mid, entries, { label: "Files" });
+    } catch {
+      sheetMenu(mid, entries, { label: "Files" });
+    }
+  });
+  pager.append(arrow("prev", p?.prev, p?.prevLabel ?? "Previous file"), mid, arrow("next", p?.next, p?.nextLabel ?? "Next file"));
+  const say = el("button", "m-rv-open m-rv-say m-glass");
+  say.type = "button";
+  say.setAttribute("aria-label", "Say something about this file in the session");
+  say.append(icon("bubble"));
+  say.disabled = !d?.anchor && !d?.card?.ref && !agentCards().some((c) => c.id === route.target && c.ref);
+  say.addEventListener("click", () => sayInSession(ctx, d, route));
+  bar.append(pager, say);
+  return bar;
+}
+
+/// The bubble: open the agent's session to say what to change (REV3 starts
+/// the compose line there, "In <path>: ", once SES3 wires ctx.compose).
+function sayInSession(ctx, d, route) {
+  openSession(ctx, d, route.target);
+}
+
+/// A file of the review (review B, C, D): its head, its hunks, the pager.
 export function renderFile(screen, route, ctx) {
   const root = el("div", "m-rv file");
   const { dir, name } = splitPath(route.file);
-  const { chrome, nav } = chromeEl();
+  const { chrome, nav, tool } = chromeEl();
   nav.append(titleEl(name, dir));
   const headEl = el("div", "m-rv-fhead");
-  const pre = el("pre", "m-rv-diff");
-  pre.setAttribute("aria-label", `The changes to ${name}`);
-  root.append(headEl, pre);
+  const diff = el("div", "m-df");
+  diff.setAttribute("aria-label", `The changes to ${name}`);
+  diff.setAttribute("role", "region");
+  root.append(headEl, diff);
   screen.append(root);
-  let alive = true;
   const r = entry(route.target);
-  load(route.target).then(async () => {
-    if (!alive) return;
-    const f = r.data?.files.find((x) => x.path === route.file);
-    const row = f ? fileRow(f, r.data.agent) : { letter: letterOf("modified"), meta: [], added: null, deleted: null, label: name };
+  const parser = parserFor(route.file);
+  let parts = null;
+  let folds = storeGet(STORE_KEYS.reviewFolds) ?? {};
+  let alive = true;
+
+  const model = () => {
+    const d = r.data;
+    const f = d?.files.find((x) => x.path === route.file) ?? null;
+    return fileDiffModel({ path: route.file, parts: parts ?? [], file: f, agent: d?.agent ?? {}, folds, paths: listedPaths(r) });
+  };
+
+  function paintHead(m) {
+    nav.replaceChildren(titleEl(m.title, m.subtitle || dir));
     const path = el("div", "m-rv-fpath");
     path.append(document.createTextNode(dir ? `${dir}/` : ""), el("b", null, name));
     const meta = el("div", "m-rv-fmeta");
-    meta.append(...nums(row.added, row.deleted));
+    meta.append(...nums(m.head.added, m.head.deleted));
+    // Each part with its separator, so the AX sizes can drop the changes
+    // and the commit (accessibility C) and their "·" with them.
+    for (const x of m.head.meta) {
+      const part = el("span", `m-rv-fm ${x.kind}`);
+      part.append(sep(), el("span", x.mono ? "m-rv-mono" : null, x.text));
+      meta.append(part);
+    }
     const box = el("div", "m-rv-fbody");
     box.append(path, meta);
-    headEl.setAttribute("aria-label", row.label);
+    headEl.setAttribute("aria-label", m.head.label);
     headEl.setAttribute("role", "group");
-    headEl.replaceChildren(ftag(row.letter), box);
-    const text = await fileDiff(route.target, route.file);
-    if (alive) pre.textContent = text || "No changes to show";
-  });
+    headEl.replaceChildren(ftag(m.head.letter), box);
+  }
+
+  function paint() {
+    if (!alive) return;
+    const m = model();
+    paintHead(m);
+    tool.replaceChildren(pagerEl(ctx, route, m, r.data));
+    if (!parts) {
+      const p = el("p", "m-rv-note", "Reading the changes…");
+      p.setAttribute("role", "status");
+      diff.replaceChildren(p);
+      return;
+    }
+    if (m.empty) return diff.replaceChildren(el("p", "m-rv-note", m.empty));
+    diff.replaceChildren(...m.hunks.map((h) => hunkEl(h, parser, fold)));
+  }
+
+  /// Fold or unfold one hunk (`key`), or every hunk (`all`: true / false).
+  /// View state on this device only (Q4): nothing is marked reviewed.
+  function fold(key, all = null) {
+    folds = storeGet(STORE_KEYS.reviewFolds) ?? {};
+    folds = all == null ? toggleFold(folds, key) : foldAll(folds, model().hunks.map((h) => h.key), all);
+    storeSet(STORE_KEYS.reviewFolds, folds);
+    paint();
+    if (key) diff.querySelector(`.m-df-hh[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+  }
+
+  async function reread(fresh = false) {
+    if (fresh) {
+      await r.loading;
+      await load(route.target, { fresh: true });
+    } else await load(route.target);
+    if (!alive) return;
+    paint();
+    const got = await fileParts(route.target, route.file);
+    if (!alive) return;
+    parts = got;
+    paint();
+  }
+
+  const me = { target: route.target, file: route.file, model, fold, paint, reload: () => reread(true) };
+  fileView = me;
+  paint();
+  reread();
   return () => {
     alive = false;
+    if (fileView === me) fileView = null;
     chrome.remove();
   };
 }
 
-/// The top bar's trailing button: ⋯ (Refresh, Copy summary).
+/// The top bar's trailing button: ⋯. On the summary: Refresh, Copy summary.
+/// On a file: Copy as patch (git's diff, raw @@ and all, Q3), Copy path,
+/// Fold all / Unfold all, Refresh.
 export function reviewActions(route, ctx) {
   const b = el("button", "m-gc m-glass m-rv-more");
   b.type = "button";
-  b.setAttribute("aria-label", "More: refresh, copy summary");
+  b.setAttribute("aria-label", route.file ? "More: copy as patch, copy path, fold all" : "More: refresh, copy summary");
   b.innerHTML = ICONS.more;
   b.addEventListener("click", (e) => {
     e.stopPropagation();
-    const entries = [
-      { label: "Refresh", onSelect: () => refreshReview() },
-      { label: "Copy summary", icon: "copy", onSelect: () => copySummary(route.target) },
-    ];
+    let entries;
+    if (route.file) {
+      const v = fileView?.file === route.file && fileView?.target === route.target ? fileView : null;
+      const all = v?.model().allFolded ?? false;
+      entries = [
+        { label: "Copy as patch", icon: "copy", onSelect: () => copyPatch(route) },
+        { label: "Copy path", onSelect: () => copied(route.file, "Path copied") },
+        { label: all ? "Unfold all" : "Fold all", onSelect: () => v?.fold(null, !all) },
+        { label: "Refresh", onSelect: () => refreshReview() },
+      ];
+    } else {
+      entries = [
+        { label: "Refresh", onSelect: () => refreshReview() },
+        { label: "Copy summary", icon: "copy", onSelect: () => copySummary(route.target) },
+      ];
+    }
     try {
-      ctx.menu(b, entries, { label: "Review" });
+      ctx.menu(b, entries, { label: route.file ? splitPath(route.file).name : "Review" });
     } catch {
       sheetMenu(b, entries, { label: "Review" });
     }
   });
   return [b];
+}
+
+async function copied(text, done) {
+  if (await copyText(text)) toast(done, "ok");
+  else toast("Couldn't copy", "err");
+}
+
+/// The file's diff as git wrote it: what you paste into a session or a
+/// terminal to say "this".
+async function copyPatch(route) {
+  const m = fileView?.file === route.file ? fileView.model() : null;
+  const text = m?.patch || (await fileDiff(route.target, route.file));
+  if (!text) return toast("No changes to copy", "info");
+  await copied(text, "Patch copied");
 }
 
 /// The summary as text: the headline, what it said, the files.
