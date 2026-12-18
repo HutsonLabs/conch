@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>term.hut — iPhone · Search</title>
+<!--
+  The Search tab: one field at the bottom, in the thumb zone, that finds
+  sessions, projects, files and commands. Three screens: the tab opened
+  (recents), typing (grouped, scoped results over the keyboard) and no
+  results (light). Built on kit.css.
+-->
+<link rel="stylesheet" href="kit.css">
+<style>
+  /* The bottom bar in search mode: the other tabs fold into one circle on the
+     leading side, and the field takes the rest (iOS 26's search tab). */
+  .sbar { position: absolute; z-index: 40; left: 21px; right: 21px; bottom: 25px; height: 50px; display: flex; gap: 10px; }
+  .sbar.up { bottom: 308px; }   /* standing on the keyboard */
+  .sbar .fold { flex: none; width: 50px; border-radius: 50%; display: grid; place-items: center; font-size: 22px; color: var(--k-label); }
+  .sfield {
+    flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 16px; border-radius: 25px;
+    color: var(--k-label-3); font: 400 17px/1 var(--font-ui);
+  }
+  .sfield .i { font-size: 18px; flex: none; }
+  .sfield .ph { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sfield .val { flex: 1; color: var(--k-label); white-space: nowrap; }
+  .sfield .caret { display: inline-block; width: 2px; height: 21px; margin-left: 1px; vertical-align: -4px; background: var(--k-tint); border-radius: 1px; }
+  .sfield .end { width: 34px; height: 34px; display: grid; place-items: center; color: var(--k-label-3); }
+  .sfield .end .i { font-size: 19px; }
+  .sbar .close { flex: none; width: 50px; border-radius: 50%; display: grid; place-items: center; font-size: 19px; color: var(--k-label); }
+
+  /* Scopes: one row of chips under the title, the count of hits in each. */
+  .scopes { display: flex; gap: 8px; padding: 2px 16px 18px; overflow: hidden; }
+  .scopes span {
+    flex: none; height: 34px; padding: 0 14px; border-radius: 17px; display: inline-flex; align-items: center; gap: 6px;
+    font: 600 14.5px/1 var(--font-ui); color: var(--k-label); background: var(--k-fill);
+  }
+  .scopes span.on { background: var(--k-label); color: var(--k-screen); }
+  .scopes span small { font: 600 12.5px/1 var(--font-ui); color: var(--k-label-2); }
+  .scopes span.on small { color: color-mix(in srgb, var(--k-screen) 70%, transparent); }
+  .scopes span.none { color: var(--k-label-3); }
+
+  /* Results: a compact head per kind, kit rows under it. */
+  .section.tight { margin-bottom: 18px; }
+  .section.tight .section-head { font: 650 15px/1.2 var(--font-ui); letter-spacing: -.01em; color: var(--k-label-2); padding-bottom: 7px; }
+  .section.tight .section-head .more { font-size: 14px; }
+  .row.compact { min-height: 52px; padding-top: 8px; padding-bottom: 8px; }
+  .row .lead .tile { width: 30px; height: 30px; font-size: 17px; border-radius: 8px; }
+  .row .meta .glyph { width: 10px; height: 10px; }
+  .row .meta .kind { color: var(--k-label-2); }
+  .row .meta .q { font-family: var(--font-mono); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; color: var(--ctp-subtext1); }
+  mark { background: color-mix(in srgb, var(--k-tint) 26%, transparent); color: inherit; border-radius: 3px; padding: 0 1px; }
+  .light mark { background: color-mix(in srgb, var(--k-tint) 20%, transparent); }
+  .tile.t-session { color: var(--k-waiting); }
+  .tile.t-cmd { color: var(--k-tint); }
+
+  /* No results: centred in the space the field leaves. */
+  .empty { position: absolute; left: 0; right: 0; top: 170px; bottom: 120px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 0 34px; }
+  .empty .mark-big { width: 72px; height: 72px; border-radius: 50%; display: grid; place-items: center; margin-bottom: 20px; font-size: 32px; color: var(--k-label-2); background: var(--k-fill); }
+  .empty h2 { margin: 0 0 8px; font: 750 22px/1.25 var(--font-ui); letter-spacing: -.02em; }
+  .empty h2 q { quotes: "\201C" "\201D"; }
+  .empty p { margin: 0 0 10px; color: var(--k-label-2); font-size: 15.5px; line-height: 1.45; }
+  .empty .why { display: flex; gap: 8px; align-items: flex-start; text-align: left; margin: 6px 0 24px; padding: 12px 14px; border-radius: 16px; background: var(--k-cell); font-size: 14.5px; line-height: 1.4; color: var(--k-label); }
+  .empty .why .glyph { margin-top: 3px; }
+  .empty .btn { min-width: 220px; }
+  .empty .after { margin-top: 16px; font-size: 15px; }
+  .empty .after a { color: var(--k-tint); text-decoration: none; font-weight: 600; }
+</style>
+</head>
+<body class="kit">
+<main class="page">
+  <header class="page-head">
+    <span class="eyebrow"><a href="./">term.hut for iPhone</a> · Search</span>
+    <h1>Search: one field, at your thumb</h1>
+    <p class="lede">The trailing tab. One field finds sessions, projects, files and commands across every connected server. It sits at the bottom of the screen, where the tab bar was, and stands on the keyboard while you type. Results come grouped by kind, with scopes to narrow them. Three screens: the tab opened, typing, and nothing found.</p>
+  </header>
+
+  <div class="stage">
+    <!-- (a) opened: recents -->
+    <figure class="shot">
+      <p class="shot-title"><b>A</b> · Opened: recents, before you type</p>
+      <div class="phone">
+        <div class="screen">
+          <div class="scroll"><div class="inner">
+            <h1 class="large-title" style="padding-top:14px">Search</h1>
+            <div class="scopes" aria-label="Scope">
+              <span class="on">All</span><span>Sessions</span><span>Projects</span><span>Files</span><span>Commands</span>
+            </div>
+
+            <section class="section tight">
+              <div class="section-head"><h2>Recent searches</h2><a class="more">Clear</a></div>
+              <div class="list flush">
+                <a class="row compact"><span class="lead"><i class="i i-clock" style="font-size:19px;color:var(--k-label-3)"></i></span><span class="body"><span class="title" style="font-weight:500">hostkey</span></span><span class="trail"><i class="i i-chevron-right"></i></span></a>
+                <a class="row compact"><span class="lead"><i class="i i-clock" style="font-size:19px;color:var(--k-label-3)"></i></span><span class="body"><span class="title" style="font-weight:500">mobileNav</span></span><span class="trail"><i class="i i-chevron-right"></i></span></a>
+                <a class="row compact"><span class="lead"><i class="i i-clock" style="font-size:19px;color:var(--k-label-3)"></i></span><span class="body"><span class="title" style="font-weight:500">cargo test</span></span><span class="trail"><i class="i i-chevron-right"></i></span></a>
+              </div>
+            </section>
+
+            <section class="section tight">
+              <div class="section-head"><h2>Recently opened</h2></div>
+              <div class="list">
+                <a class="row compact" aria-label="Session: claude in term.hut, waiting on you, studio">
+                  <span class="lead"><span class="tile t-session"><i class="i i-terminal"></i></span></span>
+                  <span class="body"><span class="title">term.hut <span class="muted" style="font-weight:500">· claude</span></span>
+                    <span class="meta"><span class="state waiting"><i class="glyph"></i>Waiting on you</span><span class="sep">·</span>studio</span></span>
+                  <span class="trail"><time>2m</time></span>
+                </a>
+                <a class="row compact">
+                  <span class="lead"><span class="tile"><i class="i i-doc"></i></span></span>
+                  <span class="body"><span class="title">keyRow.js</span>
+                    <span class="meta"><span class="kind">File</span><span class="sep">·</span><span class="branch">ui/src</span><span class="sep">·</span>term.hut</span></span>
+                  <span class="trail"><time>1h</time></span>
+                </a>
+                <a class="row compact">
+                  <span class="lead"><span class="tile"><i class="i i-projects"></i></span></span>
+                  <span class="body"><span class="title">vtparse</span>
+                    <span class="meta"><span class="kind">Project</span><span class="sep">·</span>box<span class="sep">·</span><span class="branch">perf/table</span></span></span>
+                  <span class="trail"><time>3h</time></span>
+                </a>
+                <a class="row compact">
+                  <span class="lead"><span class="tile t-cmd"><i class="i i-bolt"></i></span></span>
+                  <span class="body"><span class="title">Reconnect the project</span>
+                    <span class="meta"><span class="kind">Command</span><span class="sep">·</span>hut-server</span></span>
+                  <span class="trail"><time>Yesterday</time></span>
+                </a>
+              </div>
+            </section>
+          </div></div>
+
+          <div class="scroll-edge bottom"></div>
+          <div class="sbar">
+            <a class="fold glass" aria-label="Tabs: Now, Projects, Settings"><i class="i i-now"></i></a>
+            <div class="sfield glass" role="search">
+              <i class="i i-search"></i><span class="ph">Search all servers</span>
+              <span class="end" aria-label="Dictate"><i class="i i-mic"></i></span>
+            </div>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:770px;left:250px"></span>
+        <span class="mark" data-n="2" style="top:155px;left:376px"></span>
+        <span class="mark" data-n="3" style="top:210px;left:376px"></span>
+        <span class="mark" data-n="4" style="top:460px;left:12px"></span>
+        <span class="mark" data-n="5" style="top:793px;left:24px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>The field is at the bottom,</b> where the tab bar was: the bottom third is where a thumb rests, and reaching to the top of a 6.1" screen is a regrip. Tapping the Search tab turns the bar into this field. <span class="cite">HIG · Search fields · iOS 26</span> <span class="cite">M3 · thumb zone</span></li>
+          <li><b>Scopes up front.</b> All, or one kind. They only narrow, they never change what the words mean, and they stay put while you type. <span class="cite">HIG · Scope bars</span></li>
+          <li><b>Recent searches</b> run again with one tap; Clear forgets them. Nothing leaves the phone. <span class="cite">HIG · Search · suggestions</span></li>
+          <li><b>Recently opened, mixed kinds.</b> Each row names its kind in words (Session, File, Project, Command) next to the icon, and a session carries its live state, shape and word. <span class="cite">WCAG 1.4.1 · HIG · Color</span></li>
+          <li><b>The other tabs fold</b> into one glass circle on the leading side, so Now is one tap back. No accessory here: the field is the one thing in the bar. <span class="cite">HIG · Tab bars · search tab</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (b) typing: grouped results -->
+    <figure class="shot">
+      <p class="shot-title"><b>B</b> · Typing: grouped, scoped results</p>
+      <div class="phone">
+        <div class="screen">
+          <div class="scroll" style="padding-top:67px"><div class="inner">
+            <div class="scopes" aria-label="Scope">
+              <span class="on">All <small>18</small></span><span>Sessions <small>2</small></span><span>Commands <small>2</small></span><span>Files <small>14</small></span><span class="none">Projects</span>
+            </div>
+
+            <section class="section tight">
+              <div class="section-head"><h2>Sessions</h2></div>
+              <div class="list">
+                <a class="row compact" aria-label="Session: claude in term.hut, waiting on you: Allow edit to ui/src/keyRow.js?">
+                  <span class="lead"><span class="tile t-session"><i class="i i-terminal"></i></span></span>
+                  <span class="body"><span class="title">term.hut <span class="muted" style="font-weight:500">· claude · studio</span></span>
+                    <span class="meta"><span class="state waiting"><i class="glyph"></i>Waiting</span><span class="q">Allow edit to <mark>key</mark>Row.js?</span></span></span>
+                  <span class="trail"><time>2m</time></span>
+                </a>
+                <a class="row compact">
+                  <span class="lead"><span class="tile" style="color:var(--k-done)"><i class="i i-terminal"></i></span></span>
+                  <span class="body"><span class="title">term.hut <span class="muted" style="font-weight:500">· claude · studio</span></span>
+                    <span class="meta"><span class="state done"><i class="glyph"></i>Done</span><span class="q">Fixed: the <mark>key</mark> row no longer jumps</span></span></span>
+                  <span class="trail"><time>2h</time></span>
+                </a>
+              </div>
+            </section>
+
+            <section class="section tight">
+              <div class="section-head"><h2>Commands</h2></div>
+              <div class="list">
+                <a class="row compact">
+                  <span class="lead"><span class="tile t-cmd"><i class="i i-bolt"></i></span></span>
+                  <span class="body"><span class="title">Customize <mark>key</mark> rows</span>
+                    <span class="meta"><span class="kind">Settings</span></span></span>
+                  <span class="trail"><i class="i i-chevron-right"></i></span>
+                </a>
+                <a class="row compact">
+                  <span class="lead"><span class="tile t-cmd"><i class="i i-bolt"></i></span></span>
+                  <span class="body"><span class="title">Copy this iPhone's <mark>key</mark></span>
+                    <span class="meta"><span class="kind">Settings</span><span class="sep">·</span>to paste into authorized_keys</span></span>
+                  <span class="trail"><i class="i i-chevron-right"></i></span>
+                </a>
+              </div>
+            </section>
+
+            <section class="section tight">
+              <div class="section-head"><h2>Files</h2><span class="count">14</span><a class="more">Show all</a></div>
+              <div class="list">
+                <a class="row compact">
+                  <span class="lead"><span class="tile"><i class="i i-doc"></i></span></span>
+                  <span class="body"><span class="title"><mark>key</mark>Row.js</span>
+                    <span class="meta"><span class="branch">ui/src</span><span class="sep">·</span>term.hut</span></span>
+                  <span class="trail"><i class="i i-chevron-right"></i></span>
+                </a>
+                <a class="row compact">
+                  <span class="lead"><span class="tile"><i class="i i-doc"></i></span></span>
+                  <span class="body"><span class="title">host<mark>key</mark>.rs</span>
+                    <span class="meta"><span class="branch">src/ssh</span><span class="sep">·</span>hut-server</span></span>
+                  <span class="trail"><i class="i i-chevron-right"></i></span>
+                </a>
+              </div>
+            </section>
+          </div></div>
+
+          <div class="scroll-edge" style="height:96px"></div>
+          <div class="scroll-edge bottom" style="bottom:300px;height:110px"></div>
+          <div class="sbar up">
+            <div class="sfield glass" role="search" aria-label="Search, key">
+              <i class="i i-search" style="color:var(--k-label-2)"></i><span class="val">key<i class="caret"></i></span>
+              <span class="end" aria-label="Clear"><i class="i i-clear"></i></span>
+            </div>
+            <a class="close glass" aria-label="Close search"><i class="i i-xmark"></i></a>
+          </div>
+          <div class="kbd" aria-hidden="true">
+            <div class="kbd-row"><span class="key">q</span><span class="key">w</span><span class="key">e</span><span class="key">r</span><span class="key">t</span><span class="key">y</span><span class="key">u</span><span class="key">i</span><span class="key">o</span><span class="key">p</span></div>
+            <div class="kbd-row r2"><span class="key">a</span><span class="key">s</span><span class="key">d</span><span class="key">f</span><span class="key">g</span><span class="key">h</span><span class="key">j</span><span class="key">k</span><span class="key">l</span></div>
+            <div class="kbd-row r3"><span class="key fn"><i class="i i-shift"></i></span><span class="key">z</span><span class="key">x</span><span class="key">c</span><span class="key">v</span><span class="key">b</span><span class="key">n</span><span class="key">m</span><span class="key fn"><i class="i i-delete-left"></i></span></div>
+            <div class="kbd-row r4"><span class="key fn">123</span><span class="key space">space</span><span class="key fn ret">search</span></div>
+            <div class="kbd-foot"><i class="i i-smile"></i><i class="i i-mic"></i></div>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:84px;left:376px"></span>
+        <span class="mark" data-n="2" style="top:122px;left:376px"></span>
+        <span class="mark" data-n="3" style="top:166px;left:180px"></span>
+        <span class="mark" data-n="4" style="top:353px;left:376px"></span>
+        <span class="mark" data-n="5" style="top:488px;left:150px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>Scopes with counts.</b> Each chip says how many hits it holds, so you can see where they are before you narrow. A kind with none stays, dimmed, rather than the row reshuffling as you type. <span class="cite">HIG · Scope bars</span></li>
+          <li><b>Grouped by kind, sessions first,</b> because job 1 is what's waiting on you. Then commands (things to do), then files. Each group shows a few; Show all pushes the full list. <span class="cite">docs/mobile.md · jobs</span> <span class="cite">M3 · progressive disclosure</span></li>
+          <li><b>The match is marked</b> with a wash, not only a color shift, and every row says where it lives (server, project, folder) so two keyRow.js files can't be confused. <span class="cite">WCAG 1.4.1</span></li>
+          <li><b>Commands run from here.</b> The phone's own (key rows, the device key) and the project's (Reconnect, New agent). It's the phone's command palette: what you'd ⌘⇧P for on the Mac. <span class="cite">HIG · Search · actions</span></li>
+          <li><b>The field stands on the keyboard,</b> glass over the results, with Clear inside and Close beside it. Return reads "search" and opens the top hit. Results scroll under it; the scroll edge keeps the top readable. <span class="cite">HIG · Keyboards · Liquid Glass</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (c) no results, light -->
+    <figure class="shot">
+      <p class="shot-title"><b>C</b> · No results, with the reason (light)</p>
+      <div class="phone light">
+        <div class="screen">
+          <div class="scroll"><div class="inner">
+            <h1 class="large-title" style="padding-top:14px">Search</h1>
+            <div class="scopes" aria-label="Scope">
+              <span class="on">All <small>0</small></span><span class="none">Sessions</span><span class="none">Projects</span><span class="none">Files</span><span class="none">Commands</span>
+            </div>
+          </div></div>
+          <div class="empty">
+            <span class="mark-big"><i class="i i-search"></i></span>
+            <h2>No results for <q>deploy-staging</q></h2>
+            <p>Searched sessions, projects and commands on studio and box, and file names in 9 projects.</p>
+            <div class="why error"><i class="glyph error"></i><span><b>pi is disconnected,</b> so its 3 projects weren't searched.</span></div>
+            <a class="btn primary"><i class="i i-refresh"></i>Reconnect pi</a>
+            <div class="after"><a>Search inside files instead</a></div>
+          </div>
+          <div class="sbar">
+            <a class="fold glass" aria-label="Tabs: Now, Projects, Settings"><i class="i i-now"></i></a>
+            <div class="sfield glass" role="search">
+              <i class="i i-search" style="color:var(--k-label-2)"></i><span class="val">deploy-staging</span>
+              <span class="end" aria-label="Clear"><i class="i i-clear"></i></span>
+            </div>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:410px;left:28px"></span>
+        <span class="mark" data-n="2" style="top:487px;left:28px"></span>
+        <span class="mark" data-n="3" style="top:556px;left:300px"></span>
+        <span class="mark" data-n="4" style="top:612px;left:290px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>Say what was searched.</b> "No results" alone can't be told apart from "didn't look": the line names the servers, the kinds and how many projects' files. <span class="cite">M3 · Empty states</span> <span class="cite">HIG · Writing</span></li>
+          <li><b>The likely reason, named.</b> A server that was offline is the one cause the phone knows for sure, so it says so, with the triangle and the word. <span class="cite">brief · state vocabulary</span></li>
+          <li><b>One next step,</b> and it fixes the cause: Reconnect pi runs the search again when it's back. Big, filled, in the thumb zone. <span class="cite">M3 · one primary action · 48dp</span></li>
+          <li><b>The other way,</b> quiet: names didn't match, so look inside files (the project's text search). The keyboard went down on Search, so the whole state is visible. <span class="cite">HIG · Search</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+  </div>
+</main>
+</body>
+</html>
