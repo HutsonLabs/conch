@@ -1,0 +1,810 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>term.hut — iPhone · Accessibility</title>
+<!--
+  The key screens (Now, a Session, Review) under the system's accessibility
+  settings: Dynamic Type AX3 (with the large content viewer on the tab bar),
+  Increase Contrast, Reduce Transparency, Reduce Motion, light mode, and a
+  VoiceOver screen with the focus order and spoken labels. Ends with the
+  checklist of HIG / Material criteria and the contrast ratios, computed
+  from kit.css's tokens (WCAG 2 relative luminance).
+
+  Built on kit.css. Now's screen is one <template> filled into each Now
+  phone, so the variants differ only by the setting. The session chrome and
+  the diff styles are copied from session.html and review.html.
+-->
+<link rel="stylesheet" href="kit.css">
+<style>
+  /* ---- from now.html: the server strip; the AX-only time is hidden at default sizes ---- */
+  .servers { display: flex; gap: 8px; padding: 0 20px 18px; flex-wrap: wrap; }
+  .servers .chip { height: 30px; padding: 0 11px 0 9px; border-radius: 15px; font-size: 13px; color: var(--k-label); background: var(--k-cell); }
+  .servers .chip .glyph { width: 10px; height: 10px; }
+  .servers .chip.error { color: var(--k-error); }
+  .servers .chip .ok { width: 8px; height: 8px; border-radius: 50%; background: var(--k-done); }
+  .row .lead time.ax { display: none; }
+
+  /* ---- Dynamic Type AX3 (body 17 → 40pt, headline 40, footnote 13 → 33, title2 22 → 46, large title 34 → 52) ----
+     Rows stack: the state glyph and the time on their own line, then the
+     title, the agent's words in full (no line clamp), and the meta wrapping.
+     The bars (tab bar, nav title, accessory) don't grow: the large content
+     viewer shows them on a long press, as iOS's own bars do. */
+  .ax3 .large-title { font-size: 52px; line-height: 60px; }
+  .ax3 .section-head { font-size: 40px; line-height: 1.15; padding-bottom: 12px; flex-wrap: wrap; }
+  .ax3 .section-head .count { font-size: 32px; }
+  .ax3 .servers { gap: 10px; }
+  .ax3 .servers .chip { height: 52px; padding: 0 18px 0 14px; border-radius: 26px; font-size: 28px; gap: 10px; }
+  .ax3 .servers .chip .ok { width: 14px; height: 14px; }
+  .ax3 .servers .chip .glyph { width: 18px; height: 18px; }
+  .ax3 .row.tall { flex-direction: column; align-items: stretch; gap: 10px; padding: 18px 18px 22px; }
+  .ax3 .row + .row::before { left: 18px; }
+  .ax3 .row .lead { width: auto; height: auto; display: flex; align-items: center; justify-content: flex-start; gap: 12px; align-self: auto; }
+  .ax3 .row .lead .glyph.lg { width: 28px; height: 28px; }
+  .ax3 .row .lead time.ax { display: inline; font: 600 30px/1.2 var(--font-ui); color: var(--k-label-2); }
+  .ax3 .row .trail { display: none; }
+  .ax3 .row .title { font-size: 40px; line-height: 1.15; white-space: normal; }
+  .ax3 .row .line { font-size: 28px; line-height: 1.38; -webkit-line-clamp: unset; display: block; }
+  .ax3 .row .line.quote { padding: 8px 14px; border-radius: 14px; }
+  .ax3 .row .meta { font-size: 30px; line-height: 1.3; flex-wrap: wrap; white-space: normal; gap: 2px 10px; }
+  .ax3 .row .meta .branch { font-size: 27px; }
+  .ax3 .nav-title { font-size: 19px; } /* bars scale to a cap, not to AX sizes */
+  .ax3 .accessory .body b { font-size: 16px; }
+
+  /* The large content viewer: a long press on a bar item that can't grow
+     shows it, large, in the middle of the screen; lift to select. */
+  .lcv { position: absolute; z-index: 80; left: 50%; top: 46%; width: 196px; height: 196px; margin: -98px 0 0 -98px; border-radius: 34px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; color: var(--k-label);
+    background: color-mix(in srgb, var(--ctp-surface0) 86%, transparent); -webkit-backdrop-filter: blur(30px); backdrop-filter: blur(30px);
+    box-shadow: inset 0 0 0 .5px var(--glass-rim), 0 20px 60px hsl(0 0% 0% / .5); }
+  .lcv .i { font-size: 84px; }
+  .lcv b { font: 650 30px/1 var(--font-ui); letter-spacing: -.02em; }
+  .tab.press { background: var(--k-glass-on); }
+  .touch { position: absolute; z-index: 81; width: 46px; height: 46px; margin: -23px 0 0 -23px; border-radius: 50%;
+    background: hsl(0 0% 100% / .22); box-shadow: 0 0 0 2px hsl(0 0% 100% / .5); pointer-events: none; }
+
+  /* ---- from session.html: the full-bleed terminal and its chrome ---- */
+  .tty { position: absolute; inset: 0; z-index: 1; display: flex; flex-direction: column; justify-content: flex-end;
+    padding: 0 10px 0 12px; box-sizing: border-box; white-space: pre; line-height: 19px; }
+  .tty .tl { height: 19px; overflow: hidden; }
+  .tty .bold { font-weight: 700; }
+  .tty .dim2 { color: var(--ctp-overlay1); }
+  .tty .del { background: color-mix(in srgb, var(--ansi-1) 22%, transparent); color: color-mix(in srgb, var(--ansi-1) 70%, var(--ctp-text)); }
+  .tty .add { background: color-mix(in srgb, var(--ansi-2) 20%, transparent); color: color-mix(in srgb, var(--ansi-2) 70%, var(--ctp-text)); }
+  .tty .perm { color: var(--ansi-4); }
+  .tty .sel { color: var(--ansi-4); font-weight: 700; }
+  .tty .you { color: var(--ctp-subtext0); }
+  .tty .cursor { width: 8px; height: 17px; vertical-align: -4px; }
+  .s-nav { position: absolute; z-index: 30; top: 59px; left: 16px; right: 16px; height: 52px; display: flex; align-items: center; gap: 10px; }
+  .s-title { flex: 1; min-width: 0; height: 44px; border-radius: 22px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 0 16px; }
+  .s-title b { font: 650 15.5px/1.1 var(--font-ui); letter-spacing: -.015em; white-space: nowrap; }
+  .s-title b .lo { color: var(--k-label-2); font-weight: 500; }
+  .s-title .state { font-size: 11.5px; gap: 5px; }
+  .s-title .state .glyph { width: 9px; height: 9px; }
+  .s-bar { position: absolute; z-index: 30; left: 21px; right: 21px; bottom: 25px; height: 50px; display: flex; gap: 10px; }
+  .s-pages { flex: 1; border-radius: 25px; display: flex; align-items: center; padding: 0 16px 0 18px; gap: 10px; color: var(--k-label); }
+  .s-pages .dots { display: flex; gap: 6px; align-items: center; }
+  .s-pages .dots i { width: 7px; height: 7px; border-radius: 4px; background: var(--k-label-3); }
+  .s-pages .dots i.on { width: 20px; background: var(--k-label); }
+  .s-pages .now { font: 650 14px/1.1 var(--font-ui); }
+  .s-pages .now small { display: block; font: 500 11.5px/1.2 var(--font-ui); color: var(--k-label-2); }
+  .s-pages .next { margin-left: auto; display: flex; align-items: center; gap: 4px; font: 500 13px/1 var(--font-ui); color: var(--k-label-2); }
+  .s-pages .next .i { font-size: 12px; }
+  .s-bar .btn-icon { width: 50px; height: 50px; font-size: 22px; }
+  .s-mini { position: absolute; z-index: 30; top: 59px; left: 50%; transform: translateX(-50%); height: 30px; border-radius: 15px;
+    display: flex; align-items: center; gap: 7px; padding: 0 13px 0 11px; font: 600 13px/1 var(--font-ui); white-space: nowrap; }
+  .s-mini .glyph { width: 9px; height: 9px; }
+  .s-mini .lo { color: var(--k-label-2); font-weight: 500; }
+  .s-edge { position: absolute; z-index: 25; left: 0; right: 0; top: 0; height: 150px; pointer-events: none;
+    background: linear-gradient(180deg, var(--bg) 0, var(--bg) 62%, color-mix(in srgb, var(--bg) 70%, transparent) 80%, transparent);
+    -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+    -webkit-mask: linear-gradient(180deg, #000 66%, transparent); mask: linear-gradient(180deg, #000 66%, transparent); }
+  .s-edge.bottom { top: auto; bottom: 0; height: 104px; transform: scaleY(-1); }
+  .s-edge.short { height: 98px; }
+  .phone .screen.term-bg { background: var(--bg); }
+
+  /* Session at AX3: the chrome grows to its cap (the title capsule to two
+     larger lines); the terminal starts at 19pt instead of 13 (32 columns,
+     and the TUI redraws to them), and stays the user's to change in ⋯. */
+  .ax3 .tty { line-height: 27px; font-size: 19px; padding: 0 9px 0 11px; }
+  .ax3 .tty .tl { height: 27px; }
+  .ax3 .tty .cursor { width: 11px; height: 24px; }
+  .ax3 .s-nav { height: 64px; }
+  .ax3 .s-title { height: 58px; border-radius: 29px; }
+  .ax3 .s-title b { font-size: 19px; }
+  .ax3 .s-title .state { font-size: 15px; }
+  .ax3 .s-title .state .glyph { width: 12px; height: 12px; }
+  .ax3 .s-nav .btn-icon { width: 52px; height: 52px; font-size: 24px; }
+  .ax3 .s-bar { height: 58px; }
+  .ax3 .s-pages { border-radius: 29px; }
+  .ax3 .s-pages .now { font-size: 18px; }
+  .ax3 .s-pages .now small { font-size: 14px; }
+  .ax3 .s-bar .btn-icon { width: 58px; height: 58px; font-size: 25px; }
+
+  /* ---- from review.html: the file head, the diff and the pager ---- */
+  .rv .scroll > .inner { padding-top: 56px; }
+  .plus { color: var(--ansi-2); } .minus { color: var(--ansi-1); }
+  .num { font: 600 13.5px/1 var(--font-mono); letter-spacing: 0; }
+  .ftag { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; flex: none;
+    font: 700 13px/1 var(--font-mono); background: var(--k-fill-2); color: var(--k-label-2); }
+  .rtool { position: absolute; z-index: 40; left: 21px; right: 21px; bottom: 25px; height: 56px; display: flex; gap: 10px; }
+  .rtool .round { flex: none; width: 56px; height: 56px; border-radius: 50%; display: grid; place-items: center; font-size: 23px; color: var(--k-label); }
+  .rtool .round.tint { color: var(--k-tint); }
+  .pager { flex: 1; display: flex; align-items: center; border-radius: 28px; padding: 0 4px; min-width: 0; }
+  .pager .btn-icon { width: 48px; height: 48px; background: none; font-size: 21px; }
+  .pager .btn-icon[aria-disabled="true"] { color: var(--k-label-3); opacity: .55; }
+  .pager .mid { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; text-align: center; }
+  .pager .mid b { font: 650 15px/1.15 var(--font-ui); max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pager .mid span { font: 500 12px/1.2 var(--font-ui); color: var(--k-label-2); display: inline-flex; align-items: center; gap: 3px; }
+  .pager .mid span .i { font-size: 10px; }
+  .fhead { display: flex; gap: 12px; align-items: flex-start; padding: 6px 16px 14px; }
+  .fhead .ftag { margin-top: 1px; }
+  .fpath { font: 500 15px/1.35 var(--font-mono); color: var(--k-label-2); letter-spacing: 0; overflow-wrap: anywhere; }
+  .fpath b { color: var(--k-label); font-weight: 650; }
+  .fmeta { margin-top: 4px; font: 500 13.5px/1.35 var(--font-ui); color: var(--k-label-2); display: flex; flex-wrap: wrap; gap: 2px 6px; align-items: center; }
+  .fmeta .sep { color: var(--k-label-3); }
+  .diff { background: var(--bg); border-top: .5px solid var(--k-sep); font: 400 13px/19px var(--font-mono); letter-spacing: 0; color: var(--text);
+    font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+  .hh { all: unset; box-sizing: border-box; width: 100%; min-height: 44px; display: flex; align-items: center; gap: 8px; padding: 6px 14px 6px 12px;
+    background: var(--k-cell); border-bottom: .5px solid var(--k-sep); color: var(--k-label-2); }
+  .hh .i { font-size: 13px; color: var(--k-label-3); flex: none; }
+  .hh .at { font: 500 12px/1.3 var(--font-mono); color: var(--k-label-3); flex: none; }
+  .hh .fn { flex: 1; min-width: 0; font: 600 14px/1.3 var(--font-mono); color: var(--k-label); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hh .hs { flex: none; display: flex; gap: 6px; font: 600 12.5px/1 var(--font-mono); }
+  .hh[aria-expanded="false"] .fn { color: var(--k-label-2); }
+  .hh + .hh, .dl + .hh { border-top: .5px solid var(--k-sep); }
+  .fold { padding: 8px 14px 8px 46px; font: 500 12.5px/1.3 var(--font-ui); color: var(--k-label-3); border-bottom: .5px solid var(--k-sep); }
+  .dl { display: grid; grid-template-columns: 34px 18px 1fr; padding: 1px 12px 1px 0; }
+  .dl .ln { text-align: right; padding-right: 4px; color: var(--k-label-3); font-size: 11px; }
+  .dl .sg { text-align: center; font-weight: 700; color: var(--k-label-3); }
+  .dl .tx { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; padding-left: 4ch; text-indent: -4ch; }
+  .dl.add { background: color-mix(in srgb, var(--ansi-2) 13%, var(--bg)); box-shadow: inset 3px 0 var(--ansi-2); }
+  .dl.del { background: color-mix(in srgb, var(--ansi-1) 13%, var(--bg)); box-shadow: inset 3px 0 var(--ansi-1); }
+  .dl.add .sg { color: var(--ansi-2); } .dl.del .sg { color: var(--ansi-1); }
+  .dl.del .tx { color: color-mix(in srgb, var(--text) 82%, var(--ansi-1)); }
+  .dl .w { border-radius: 3px; padding: 0 1px; margin: 0 -1px; }
+  .dl.add .w { background: color-mix(in srgb, var(--ansi-2) 38%, transparent); }
+  .dl.del .w { background: color-mix(in srgb, var(--ansi-1) 36%, transparent); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--ansi-1) 70%, transparent); }
+  .dl .c { color: var(--ctp-overlay2); }
+  .dl .k { color: var(--ctp-mauve); } .dl .s { color: var(--ctp-peach); } .dl .f { color: var(--ctp-blue); }
+
+  /* ---- Increase Contrast ----
+     Secondary and tertiary labels move up a step, hairlines become real
+     lines, glass gets denser with a visible edge, the tint lightens. The
+     diff keeps its tints (more tint would lower the text's contrast, 9.7 →
+     7.9:1) and strengthens the cues that aren't color: a 5pt stripe, bolder
+     brighter signs, outlined word boxes, full-strength removed text. */
+  .ic {
+    --k-label-2: var(--ctp-subtext1);
+    --k-label-3: var(--ctp-subtext0);
+    --k-sep: var(--ctp-overlay1);
+    --k-tint: hsl(265, 60%, 82%);
+    --k-waiting: hsl(21, 70%, 76%);
+    --k-error: hsl(0, 70%, 76%);
+    --k-glass-bg: hsla(0, 0%, 11%, .8);
+    --k-glass-shadow: inset 0 0 0 1px var(--ctp-overlay1), var(--glass-shadow);
+    --k-fill: color-mix(in srgb, var(--text) 16%, transparent);
+  }
+  .ic .diff, .ic .hh, .ic .fold, .ic .hh + .hh, .ic .dl + .hh { border-color: var(--ctp-overlay1); border-width: 1px; }
+  .ic .dl.add { box-shadow: inset 5px 0 var(--ansi-2); }
+  .ic .dl.del { box-shadow: inset 5px 0 var(--ansi-1); }
+  .ic .dl.add .sg { color: #a8dca8; font-weight: 800; } .ic .dl.del .sg { color: #f0a0a0; font-weight: 800; }
+  .ic .dl.del .tx { color: var(--text); }
+  .ic .dl .c { color: var(--ctp-subtext1); }
+  .ic .dl .w { box-shadow: 0 0 0 1px currentColor; }
+  .ic .dl .ln { color: var(--ctp-subtext0); }
+  .ic .plus { color: #a8dca8; } .ic .minus { color: #f0a0a0; }
+
+  /* ---- Reduce Transparency: the system keyboard goes opaque too ---- */
+  .rt .kbd { background: hsl(0 0% 16%); -webkit-backdrop-filter: none; backdrop-filter: none; }
+
+  /* ---- Reduce Motion: the ring, four frames vs one ---- */
+  .frames { display: flex; align-items: center; gap: 14px; margin: 4px 0 2px 32px; padding: 12px 16px; border-radius: 14px; background: hsl(0 0% 100% / .04); }
+  .frames .f { display: inline-grid; place-items: center; width: 26px; height: 26px; }
+  .frames .f .glyph { --k-state: var(--k-working); }
+  .frames .f .glyph::before { animation: none !important; }
+  .frames small { font: 500 12px/1.3 var(--font-ui); color: var(--ctp-subtext0); }
+  .frames .arrow { color: var(--ctp-overlay1); }
+  .frames .rm-word { display: inline-flex; align-items: center; gap: 6px; font: 650 13px/1 var(--font-ui); color: var(--k-working); }
+
+  /* ---- VoiceOver ----
+     .vo-ring is the VoiceOver cursor (a heavy black and white outline).
+     .vo-n: the focus order, white discs (purple discs are the page's notes).
+     The caption panel is iOS's (Accessibility › VoiceOver › Caption Panel). */
+  .vo-ring { position: absolute; z-index: 62; border-radius: 28px; pointer-events: none;
+    box-shadow: 0 0 0 3px #000, 0 0 0 6px #fff, 0 0 0 8px #000; }
+  .vo-n { position: absolute; z-index: 63; min-width: 22px; height: 22px; padding: 0 5px; box-sizing: border-box; border-radius: 11px;
+    display: grid; place-items: center; font: 750 12px/1 var(--font-ui); color: #000; background: #fff; box-shadow: 0 0 0 2px #000; pointer-events: none; }
+  .vo-n.on { background: #000; color: #fff; box-shadow: 0 0 0 2px #fff; }
+  .caption { position: absolute; z-index: 61; left: 0; right: 0; bottom: 0; padding: 12px 18px 30px; background: hsl(0 0% 0% / .86);
+    color: #fff; font: 500 14.5px/1.35 -apple-system, var(--font-ui); text-align: center; }
+  .vo-table { width: 100%; border-collapse: collapse; font-size: 13px; line-height: 1.42; }
+  .vo-table th { text-align: left; font: 600 11.5px/1.2 var(--font-ui); color: var(--ctp-subtext0); text-transform: uppercase; letter-spacing: .05em; padding: 0 8px 8px 0; }
+  .vo-table td { vertical-align: top; padding: 7px 8px 7px 0; border-top: 1px solid hsl(0 0% 100% / .07); color: var(--ctp-subtext1); }
+  .vo-table td:first-child { width: 26px; }
+  .vo-table td .vo-num { display: inline-grid; place-items: center; min-width: 20px; height: 20px; border-radius: 10px; font: 750 11px/1 var(--font-ui); background: #fff; color: #000; }
+  .vo-table tr.on td .vo-num { background: #000; color: #fff; box-shadow: 0 0 0 1.5px #fff; }
+  .vo-table tr.on td { color: var(--ctp-text); }
+  .vo-table q { quotes: "“" "”"; color: var(--ctp-text); }
+  .vo-table .tr { font: 500 11.5px/1.3 var(--font-mono); color: var(--ctp-subtext0); white-space: nowrap; }
+  .shot.vo .notes { width: 560px; }
+
+  /* ---- the checklist ---- */
+  .check { width: 100%; max-width: 1180px; border-collapse: collapse; font-size: 14px; line-height: 1.45; margin-top: 14px; }
+  .check th { text-align: left; font: 600 11.5px/1.2 var(--font-ui); color: var(--ctp-subtext0); text-transform: uppercase; letter-spacing: .05em; padding: 0 14px 10px 0; }
+  .check td { vertical-align: top; padding: 10px 14px 10px 0; border-top: 1px solid hsl(0 0% 100% / .08); color: var(--ctp-subtext1); }
+  .check td:first-child { width: 28px; padding-right: 6px; }
+  .check td b { color: var(--ctp-text); font-weight: 650; }
+  .check .ok, .check .fix { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; font: 800 12px/1 var(--font-ui); }
+  .check .ok { background: hsl(120 35% 65% / .18); color: var(--ctp-green); }
+  .check .fix { background: hsl(21 63% 68% / .18); color: var(--ctp-peach); }
+  .check .src { font: 500 11.5px/1.5 var(--font-mono); color: var(--ctp-subtext0); white-space: nowrap; }
+  .check .r { font: 600 13px/1.4 var(--font-mono); color: var(--ctp-text); white-space: nowrap; text-align: right; }
+  .check .sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -1px; margin-right: 6px; box-shadow: inset 0 0 0 1px hsl(0 0% 100% / .18); }
+  .check-wrap { display: grid; grid-template-columns: 1fr 1fr; gap: 0 48px; }
+  @media (max-width: 1100px) { .check-wrap { grid-template-columns: 1fr; } }
+  .check-wrap h3 { font-size: 15px; margin: 22px 0 0; color: var(--ctp-text); }
+  .method { color: var(--ctp-subtext0); font-size: 13.5px; max-width: 90ch; }
+</style>
+</head>
+<body class="kit">
+<main class="page">
+  <header class="page-head">
+    <span class="eyebrow"><a href="./">term.hut for iPhone</a> · Accessibility</span>
+    <h1>Accessibility: the same screens, your settings</h1>
+    <p class="lede">The key screens (Now, a session, a review) under the settings people actually turn on: Dynamic Type at an accessibility size, Increase Contrast, Reduce Transparency, Reduce Motion, light mode, and VoiceOver. Nothing here is a separate mode of the app; each is the same screen following the system's setting, the way a current iOS app does.</p>
+    <p class="lede">It ends with the checklist: the HIG and Material criteria the redesign meets, the hit target sizes, and the contrast ratios, computed from the kit's tokens. Two light-mode pairs fall short and have a proposed fix.</p>
+  </header>
+
+  <h2>Dynamic Type at AX3</h2>
+  <div class="stage" style="margin-top: 18px">
+    <!-- (A) Now at AX3 -->
+    <figure class="shot">
+      <p class="shot-title"><b>A</b> · Now at AX3: rows reflow</p>
+      <div class="phone ax3">
+        <div class="screen" data-fill="now" data-scrolled="196px">
+          <div class="scroll-edge"></div>
+          <div class="nav inline">
+            <div class="nav-row"><span class="spacer"></span><span class="btn-icon glass" aria-label="Filter by server"><i class="i i-filter"></i></span></div>
+            <div class="nav-title">Now</div>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:180px;left:376px"></span>
+        <span class="mark" data-n="2" style="top:290px;left:376px"></span>
+        <span class="mark" data-n="3" style="top:420px;left:376px"></span>
+        <span class="mark" data-n="4" style="top:725px;left:380px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>The row stacks instead of truncating.</b> At accessibility sizes the leading glyph and the time move onto their own line above the title, and the text gets the full width. "2m" becomes "2 min ago", since the abbreviation was only there to save space. <span class="cite">HIG · Typography · Dynamic Type</span></li>
+          <li><b>The agent's words in full.</b> The two-line clamp lifts: the question you have to answer is never cut, however many lines it takes. A row is as tall as it needs to be. <span class="cite">HIG · "nothing truncates its meaning"</span></li>
+          <li><b>Metadata wraps, it isn't dropped.</b> claude · branch · server flow onto as many lines as they need, in the same order. <span class="cite">M3 · Accessibility · text resizing</span></li>
+          <li><b>The bars hold their size.</b> The tab bar, the nav title and the accessory scale only to a cap, as iOS's own bars do, so they still fit; a long press shows any of them large (B). <span class="cite">HIG · Large content viewer</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (B) the large content viewer -->
+    <figure class="shot">
+      <p class="shot-title"><b>B</b> · A long press on the tab bar: the large content viewer</p>
+      <div class="phone ax3">
+        <div class="screen" data-fill="now" data-scrolled="196px" data-press="1">
+          <div class="scroll-edge"></div>
+          <div class="nav inline">
+            <div class="nav-row"><span class="spacer"></span><span class="btn-icon glass" aria-label="Filter by server"><i class="i i-filter"></i></span></div>
+            <div class="nav-title">Now</div>
+          </div>
+          <div class="lcv" aria-hidden="true"><i class="i i-projects"></i><b>Projects</b></div>
+          <span class="touch" style="top:788px;left:150px"></span>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:300px;left:300px"></span>
+        <span class="mark" data-n="2" style="top:760px;left:180px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>The large content viewer.</b> Press and hold a tab and it appears in the middle of the screen: the icon and the label at a size you can read. Slide along the bar and it follows the item under your finger; lift to select it. Every tab, the Search circle, the accessory and the session's bar buttons support it. <span class="cite">HIG · Accessibility · Large content viewer</span></li>
+          <li><b>Why not grow the bar.</b> A tab bar with AX3 labels wouldn't fit four items, and would cover a third of the screen. iOS keeps bars at their size and offers this instead; it only appears when the text size is an accessibility size. <span class="cite">HIG · Tab bars · UILargeContentViewerInteraction</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (C) a session at AX3 -->
+    <figure class="shot">
+      <p class="shot-title"><b>C</b> · A session at AX3: 32 columns</p>
+      <div class="phone ax3">
+        <div class="screen term-bg">
+          <div class="tty term" data-tty="claude-ask-32" style="padding-bottom: 100px"></div>
+          <div class="s-edge" style="height: 170px"></div>
+          <div class="s-edge bottom"></div>
+          <div class="s-nav">
+            <span class="btn-icon glass" aria-label="Back to Now"><i class="i i-chevron-left"></i></span>
+            <span class="s-title glass" role="heading" aria-label="claude in term.hut, waiting on you">
+              <b>claude <span class="lo">· term.hut</span></b>
+              <span class="state waiting"><i class="glyph"></i>Waiting on you</span>
+            </span>
+            <span class="btn-icon glass" aria-label="Session menu"><i class="i i-ellipsis"></i></span>
+          </div>
+          <div class="s-bar">
+            <div class="s-pages glass" role="adjustable" aria-label="Session 1 of 3: claude">
+              <span class="dots"><i class="on"></i><i></i><i></i></span>
+              <span class="now">claude<small>main · studio</small></span>
+            </div>
+            <span class="btn-icon glass" aria-label="Show keyboard"><i class="i i-keyboard"></i></span>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:90px;left:300px"></span>
+        <span class="mark" data-n="2" style="top:400px;left:376px"></span>
+        <span class="mark" data-n="3" style="top:770px;left:376px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>The chrome grows to its cap.</b> The title capsule takes two larger lines (58pt), the back and ⋯ circles 52pt. Past the cap, a long press shows them in the large content viewer, as on the tab bar. <span class="cite">HIG · Navigation bars · Dynamic Type</span></li>
+          <li><b>The terminal starts bigger, and reflows.</b> The terminal's size is its own setting (⋯ › A− A+), because columns are the scarce thing. At an accessibility size it starts at 19pt instead of 13: 32 columns. The phone claims the pane's size, so Claude Code redraws its prompt at 32 columns rather than being cut or scrolled sideways. <span class="cite">docs/mobile.md · size policy · HIG · Typography</span></li>
+          <li><b>Targets grow with the type:</b> the session bar and the keyboard button are 58pt. <span class="cite">HIG · 44pt minimum · M3 · 48dp</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+  </div>
+
+  <h2>Increase Contrast, Reduce Transparency, Reduce Motion</h2>
+  <div class="stage" style="margin-top: 18px">
+    <!-- (D) Review, Increase Contrast -->
+    <figure class="shot">
+      <p class="shot-title"><b>D</b> · Review with Increase Contrast</p>
+      <div class="phone rv ic">
+        <div class="screen">
+          <div class="scroll"><div class="inner">
+            <div class="fhead">
+              <span class="ftag" aria-hidden="true">M</span>
+              <div>
+                <div class="fpath">ui/src/<b>mobileTyping.js</b></div>
+                <div class="fmeta"><span class="num plus">+17</span><span class="num minus">−3</span><span class="sep">·</span>3 changes<span class="sep">·</span>turn 2<span class="sep">·</span><span class="mono">a1f3c9e</span></div>
+              </div>
+            </div>
+            <div class="diff">
+              <button class="hh" aria-expanded="false"><i class="i i-chevron-right"></i><span class="at">−12 +12</span><span class="fn">imports</span><span class="hs"><span class="plus">+7</span></span></button>
+              <div class="fold">7 lines folded · tap to show</div>
+              <button class="hh" aria-expanded="true"><i class="i i-chevron-down"></i><span class="at">−84 +91</span><span class="fn">placeRow(kb)</span><span class="hs"><span class="plus">+8</span><span class="minus">−2</span></span></button>
+              <div class="dl ctx"><span class="ln">91</span><span class="sg"> </span><span class="tx"><span class="k">function</span> <span class="f">placeRow</span>(kb) {</span></div>
+              <div class="dl del"><span class="ln"></span><span class="sg">−</span><span class="tx">  <span class="k">const</span> h = window.innerHeight - kb.height;</span></div>
+              <div class="dl del"><span class="ln"></span><span class="sg">−</span><span class="tx">  row.style.bottom = <span class="s">`${h}px`</span>;</span></div>
+              <div class="dl add"><span class="ln">92</span><span class="sg">+</span><span class="tx">  <span class="c">// iOS docks the keyboard in two steps: the visual viewport resizes, then scrolls. Read both, so the row lands once.</span></span></div>
+              <div class="dl add"><span class="ln">93</span><span class="sg">+</span><span class="tx">  <span class="k">const</span> vv = window.visualViewport;</span></div>
+              <div class="dl add"><span class="ln">94</span><span class="sg">+</span><span class="tx">  <span class="k">const</span> bottom = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);</span></div>
+              <div class="dl add"><span class="ln">95</span><span class="sg">+</span><span class="tx">  <span class="k">if</span> (bottom === lastBottom) <span class="k">return</span>;</span></div>
+              <div class="dl add"><span class="ln">96</span><span class="sg">+</span><span class="tx">  lastBottom = bottom;</span></div>
+              <div class="dl add"><span class="ln">97</span><span class="sg">+</span><span class="tx">  root.style.setProperty(<span class="s">"--m-kb"</span>, <span class="s">`${bottom}px`</span>);</span></div>
+              <div class="dl ctx"><span class="ln">98</span><span class="sg"> </span><span class="tx">  row.hidden = <span class="k">false</span>;</span></div>
+              <div class="dl ctx"><span class="ln">99</span><span class="sg"> </span><span class="tx">}</span></div>
+              <button class="hh" aria-expanded="true"><i class="i i-chevron-down"></i><span class="at">−140 +154</span><span class="fn">mountTyping(host)</span><span class="hs"><span class="plus">+2</span><span class="minus">−1</span></span></button>
+              <div class="dl ctx"><span class="ln">154</span><span class="sg"> </span><span class="tx">  <span class="k">const</span> place = () =&gt; placeRow(kb);</span></div>
+              <div class="dl del"><span class="ln"></span><span class="sg">−</span><span class="tx">  window.addEventListener(<span class="s">"resize"</span>, <span class="w">place</span>);</span></div>
+              <div class="dl add"><span class="ln">155</span><span class="sg">+</span><span class="tx">  window<span class="w">.visualViewport</span>.addEventListener(<span class="s">"resize"</span>, <span class="w">queue(place)</span>);</span></div>
+            </div>
+          </div></div>
+          <div class="scroll-edge"></div>
+          <div class="scroll-edge bottom"></div>
+          <div class="nav">
+            <div class="nav-row">
+              <a class="btn-icon glass" aria-label="Back to Review"><i class="i i-chevron-left"></i></a>
+              <span class="spacer"></span>
+              <a class="btn-icon glass" aria-label="More"><i class="i i-ellipsis"></i></a>
+            </div>
+            <div class="nav-title">mobileTyping.js<small>turn 2 · 3 changes</small></div>
+          </div>
+          <div class="rtool">
+            <nav class="pager glass" aria-label="Files">
+              <a class="btn-icon" aria-disabled="true" aria-label="Previous file"><i class="i i-chevron-left"></i></a>
+              <a class="mid" aria-label="File 1 of 5. Show all files"><b>1 of 5</b><span>mobile.css next <i class="i i-chevron-up"></i></span></a>
+              <a class="btn-icon" aria-label="Next file: mobile.css"><i class="i i-chevron-right"></i></a>
+            </nav>
+            <a class="round glass tint" aria-label="Say something about this file in the session"><i class="i i-bubble"></i></a>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:160px;left:376px"></span>
+        <span class="mark" data-n="2" style="top:330px;left:14px"></span>
+        <span class="mark" data-n="3" style="top:720px;left:250px"></span>
+        <span class="mark" data-n="4" style="top:778px;left:30px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>Secondary text steps up.</b> The second and third label colors move one step toward the label (6.3 → 8.1:1 and 3.6 → 6.3:1 on a cell), and hairlines become 1pt lines you can see. <span class="cite">HIG · Accessibility · Increase Contrast</span></li>
+          <li><b>The diff strengthens what isn't color.</b> A 5pt stripe instead of 3, bolder and brighter + and − signs, changed words outlined as well as tinted, removed lines at full strength. The tints stay put: deepening them would lower the code's contrast (9.7 → 7.9:1). <span class="cite">WCAG 1.4.1 · 1.4.11</span></li>
+          <li><b>Glass gets an edge.</b> The pager and the bubble keep their glass, but denser (80% tint) and with a 1pt rim, so they separate from the code moving under them. <span class="cite">HIG · Materials · Increase Contrast</span></li>
+          <li><b>The tint lightens</b> (#b297d8 → a lighter mauve, 6.0 → 8.4:1 on a cell), so the bubble and links pass by a wide margin. <span class="cite">HIG · Color · accessible variants</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (E) a session, Reduce Transparency -->
+    <figure class="shot">
+      <p class="shot-title"><b>E</b> · Typing with Reduce Transparency</p>
+      <div class="phone rt">
+        <div class="screen term-bg">
+          <div class="tty term" data-tty="claude-reply" style="padding-bottom: 418px"></div>
+          <div class="s-edge short"></div>
+          <div class="s-mini glass" aria-label="claude in term.hut, waiting on you">
+            <i class="glyph waiting"></i>claude <span class="lo">· term.hut</span>
+          </div>
+          <div class="compose glass" style="bottom: 362px" aria-label="Reply to claude">
+            <span class="line">drop stale claims in claim()<span class="caret"></span></span>
+            <span class="send" aria-label="Send"><i class="i i-return"></i></span>
+          </div>
+          <div class="keyrow" style="bottom: 306px">
+            <div class="keys glass" role="toolbar" aria-label="Terminal keys">
+              <div class="ks">
+                <span class="kr">esc</span><span class="kbar"></span>
+                <span class="kr">ctrl</span><span class="kr">alt</span><span class="kr">tab</span><span class="kbar"></span>
+                <span class="kr">←</span><span class="kr">↑</span><span class="kr">↓</span><span class="kr">→</span><span class="kbar"></span>
+                <span class="kr">/</span><span class="kr">!</span><span class="kr">|</span><span class="kr">~</span><span class="kr">-</span><span class="kr">:</span><span class="kbar"></span>
+                <span class="kr combo">^C</span><span class="kr combo">^D</span>
+              </div>
+            </div>
+            <span class="btn-icon glass" aria-label="Hide keyboard"><i class="i i-kbd-down"></i></span>
+          </div>
+          <div class="kbd" aria-hidden="true">
+            <div class="kbd-row"><span class="key">q</span><span class="key">w</span><span class="key">e</span><span class="key">r</span><span class="key">t</span><span class="key">y</span><span class="key">u</span><span class="key">i</span><span class="key">o</span><span class="key">p</span></div>
+            <div class="kbd-row r2"><span class="key">a</span><span class="key">s</span><span class="key">d</span><span class="key">f</span><span class="key">g</span><span class="key">h</span><span class="key">j</span><span class="key">k</span><span class="key">l</span></div>
+            <div class="kbd-row r3"><span class="key fn"><i class="i i-shift"></i></span><span class="key">z</span><span class="key">x</span><span class="key">c</span><span class="key">v</span><span class="key">b</span><span class="key">n</span><span class="key">m</span><span class="key fn"><i class="i i-delete-left"></i></span></div>
+            <div class="kbd-row r4"><span class="key fn">123</span><span class="key space">space</span><span class="key fn ret">send</span></div>
+            <div class="kbd-foot"><i class="i i-smile"></i><i class="i i-mic"></i></div>
+          </div>
+        </div>
+        <div class="status"><span class="time">9:43</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:74px;left:290px"></span>
+        <span class="mark" data-n="2" style="top:458px;left:14px"></span>
+        <span class="mark" data-n="3" style="top:512px;left:14px"></span>
+        <span class="mark" data-n="4" style="top:560px;left:376px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>Where it matters most:</b> chrome over a terminal whose text keeps moving. With Reduce Transparency on, every glass control becomes a solid surface (the mantle color, 13.3:1 for its label) with a 1pt border. Nothing behind it shows through. <span class="cite">HIG · Materials · Reduce Transparency</span></li>
+          <li><b>The compose line,</b> solid: what you're typing never sits over Claude's output. <span class="cite">HIG · Text fields</span></li>
+          <li><b>The key row and Hide keyboard,</b> two solid capsules with the same shapes and sizes, so nothing moves when the setting changes. Only the material does. <span class="cite">kit.css · .rt</span></li>
+          <li><b>The system keyboard goes opaque too:</b> iOS draws it, and follows the same setting, so the screen is consistent from top to bottom. <span class="cite">HIG · Keyboards</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (F) Now, Reduce Motion -->
+    <figure class="shot">
+      <p class="shot-title"><b>F</b> · Now with Reduce Motion</p>
+      <div class="phone rm">
+        <div class="screen" data-fill="now" data-scrolled="0px"></div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:520px;left:12px"></span>
+        <span class="mark" data-n="2" style="top:500px;left:376px"></span>
+        <span class="mark" data-n="3" style="top:723px;left:380px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>The working ring stands still.</b> It keeps its shape (an open three-quarter ring, unlike the waiting dot and the done check), and the section head says "Working", so nothing depends on the movement.
+            <div class="frames" aria-hidden="true">
+              <span class="f"><i class="glyph lg working"></i></span>
+              <span class="f" style="transform: rotate(90deg)"><i class="glyph lg working"></i></span>
+              <span class="f" style="transform: rotate(180deg)"><i class="glyph lg working"></i></span>
+              <span class="f" style="transform: rotate(270deg)"><i class="glyph lg working"></i></span>
+              <small>default:<br>one turn / 1.1 s</small>
+              <span class="arrow">→</span>
+              <span class="f"><i class="glyph lg working"></i></span>
+              <small>Reduce<br>Motion</small>
+            </div>
+            <span class="cite">HIG · Motion · Reduce Motion</span></li>
+          <li><b>Times don't tick.</b> "12m" updates once a minute either way; nothing counts seconds on screen. <span class="cite">WCAG 2.2.2 · pause, stop, hide</span></li>
+          <li><b>Transitions dissolve.</b> Opening a row cross-fades into the session instead of sliding and zooming; the tab bar minimizes without scaling; sheets fade up. The meaning (where you went) stays; the movement goes. <span class="cite">HIG · Motion · M3 · Motion and accessibility</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <!-- (G) Now, light -->
+    <figure class="shot">
+      <p class="shot-title"><b>G</b> · Now in light mode</p>
+      <div class="phone light">
+        <div class="screen" data-fill="now" data-scrolled="0px"></div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+        <span class="mark" data-n="1" style="top:232px;left:12px"></span>
+        <span class="mark" data-n="2" style="top:242px;left:376px"></span>
+        <span class="mark" data-n="3" style="top:790px;left:12px"></span>
+      </div>
+      <figcaption class="notes">
+        <ol>
+          <li><b>The same hues, darkened to read on white.</b> Default's palette as a light source (src/themes.js): peach, blue, green and red keep their meaning; cells are white on a light grey floor, so grouping reads without borders. <span class="cite">HIG · Dark Mode · Color</span></li>
+          <li><b>One pair to fix.</b> "Waiting on you" peach on white is 4.4:1, just under 4.5 for text at this size, and the badge's dark number on peach is 3.4:1. The proposal: peach at 42% lightness in light (5.1:1) with a white badge number (5.1:1). See the checklist. <span class="cite">WCAG 1.4.3 · HIG · Color contrast</span></li>
+          <li><b>Glass in light</b> is a bright frost with a soft shadow; the selected tab's tint on it is 5.2:1. <span class="cite">HIG · Materials · Liquid Glass</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+  </div>
+
+  <h2>VoiceOver</h2>
+  <div class="stage" style="margin-top: 18px">
+    <!-- (H) VoiceOver on Now -->
+    <figure class="shot wide vo">
+      <div style="display:flex;flex-direction:column;gap:20px">
+      <p class="shot-title"><b>H</b> · VoiceOver on Now: focus order and spoken labels</p>
+      <div class="phone" id="vo-phone">
+        <div class="screen" data-fill="now" data-scrolled="0px" data-vo="1">
+          <div class="caption" aria-hidden="true">claude, term.hut, Waiting on you: Allow edit to src/lib.rs? 2 minutes ago. Button. Opens the session.</div>
+        </div>
+        <div class="status"><span class="time">9:41</span><span class="island"></span><span class="sys"><i class="sb-signal"></i><i class="sb-wifi"></i><i class="sb-battery"></i></span></div>
+        <div class="home"></div>
+      </div>
+      </div>
+      <figcaption class="notes">
+        <table class="vo-table">
+          <thead><tr><th></th><th>Element</th><th>Spoken</th></tr></thead>
+          <tbody>
+            <tr><td><span class="vo-num">1</span></td><td>Filter</td><td><q>Filter by server. Button.</q></td></tr>
+            <tr><td><span class="vo-num">2</span></td><td>Large title</td><td><q>Now. Heading.</q></td></tr>
+            <tr><td><span class="vo-num">3</span></td><td>Server strip</td><td><q>Servers: studio, connected. Adjustable. Swipe up or down to choose a server, double-tap to filter.</q> Swiping up reaches <q>pi, disconnected.</q> <span class="tr">one stop, adjustable</span></td></tr>
+            <tr><td><span class="vo-num">4</span></td><td>Section</td><td><q>Waiting on you, 2. Heading.</q> <span class="tr">rotor: Headings</span></td></tr>
+            <tr class="on"><td><span class="vo-num">5</span></td><td>Row (focused)</td><td><q>claude, term.hut, Waiting on you: Allow edit to src/lib.rs? 2 minutes ago. Button. Opens the session.</q><br>More content (rotor): <q>Branch main. Server studio.</q><br>Actions: <q>Review changes.</q></td></tr>
+            <tr><td><span class="vo-num">6</span></td><td>Row</td><td><q>claude, hut-server, Waiting on you: Run cargo test -p hut-proto? y or n. 6 minutes ago. Button.</q></td></tr>
+            <tr><td><span class="vo-num">7</span></td><td>Section</td><td><q>Working, 2. Heading.</q></td></tr>
+            <tr><td><span class="vo-num">8</span></td><td>Row</td><td><q>codex, vtparse, Working: Rewriting Parser advance as a table-driven state machine. 12 minutes ago. Button.</q></td></tr>
+            <tr><td>9–11</td><td>Working, Done recently</td><td>the same pattern, state first after the names</td></tr>
+            <tr><td><span class="vo-num">12</span></td><td>Accessory</td><td><q>Back to claude in term.hut, waiting on you. Button.</q></td></tr>
+            <tr><td><span class="vo-num">13</span></td><td>Tab bar</td><td><q>Now, tab, 1 of 4, selected, 2 waiting.</q> · <q>Projects, tab, 2 of 4.</q> · <q>Settings, tab, 3 of 4.</q> · <q>Search, tab, 4 of 4.</q></td></tr>
+          </tbody>
+        </table>
+        <ol style="margin-top: 18px">
+          <li><b>One stop per row.</b> Each row is a single element, read in a fixed order: who (agent, project), the state in words, what it's asking, when. The glyph, the quote box and the separators are never spoken on their own. <span class="cite">HIG · VoiceOver · accessibilityElement</span></li>
+          <li><b>Short label, more on demand.</b> Branch and server move to the More Content rotor, so the label stays short enough to hear at a glance and the detail is there when you want it. <span class="cite">HIG · AXCustomContent</span></li>
+          <li><b>The hint says what happens</b> (opens the session), and the only custom action is Review changes. There's no approve, deny or stop action: you answer in the TUI, where VoiceOver reads the prompt. <span class="cite">docs/mobile.md · non-goals</span></li>
+          <li><b>Order follows the screen, then the bars.</b> Top to bottom, section headings on the rotor; the accessory and the tab bar come last, as on any iOS screen. The scroll edge and the status strip aren't elements. <span class="cite">HIG · VoiceOver · reading order</span></li>
+          <li><b>Changes are announced.</b> When a row moves to Waiting, VoiceOver says "term.hut is waiting on you" once (a polite announcement), without moving your focus. <span class="cite">UIAccessibility · announcement</span></li>
+        </ol>
+      </figcaption>
+    </figure>
+  </div>
+
+  <h2>Checklist</h2>
+  <p class="method">What the redesign meets, and how it was measured. Contrast is the WCAG 2 ratio of relative luminances, computed from kit.css's tokens (the Default theme, dark and light), with translucent colors composited over what they sit on; a cell is <code>--k-cell</code>, the screen <code>--k-screen</code>, glass is <code>--glass-tint</code> over the screen. Targets are in points, at the default text size.</p>
+  <div class="check-wrap">
+    <div>
+      <h3>Criteria</h3>
+      <table class="check">
+        <thead><tr><th></th><th>Criterion</th><th>Where it's met</th></tr></thead>
+        <tbody>
+          <tr><td><span class="ok">✓</span></td><td><b>Hit targets ≥ 44 × 44pt</b><br><span class="src">HIG · Layout · M3 48dp</span></td><td>Toolbar buttons 44; primary buttons 50; tab bar 62 tall; Search 62; accessory 52; list rows ≥ 60; pager arrows 48; hunk heads 44; menu rows 46; key row keys 38 to the eye, 48 to the finger (the row's height). Two are drawn smaller than they hit: Now's server chips (30pt drawn, 44pt hit, from the strip's padding) and the segmented control (40 drawn, 44 hit).</td></tr>
+          <tr><td><span class="ok">✓</span></td><td><b>Primary action in the thumb zone</b><br><span class="src">M3 · Expressive</span></td><td>New shell / New agent, Add server, New claude session, Cancel, Reconnect, the review pager: all in the bottom third, one per screen.</td></tr>
+          <tr><td><span class="ok">✓</span></td><td><b>Never color alone</b><br><span class="src">WCAG 1.4.1 · HIG · Color</span></td><td>States are shape + word + color (dot, ring, check, triangle); diff lines have a sign column and a stripe; a dead server's chip has a triangle and "Disconnected".</td></tr>
+          <tr><td><span class="ok">✓</span></td><td><b>Dynamic Type to AX5</b><br><span class="src">HIG · Typography</span></td><td>Rows stack at accessibility sizes, text wraps instead of truncating, the agent's question is never clamped; bars cap and use the large content viewer (A–C). Review reflows its diff (<a href="review.html">Review C</a>).</td></tr>
+          <tr><td><span class="ok">✓</span></td><td><b>Large content viewer on bar items</b><br><span class="src">HIG · Accessibility</span></td><td>Tabs, Search, the accessory, the session's back, title, ⋯ and keyboard buttons (B).</td></tr>
+          <tr><td><span class="ok">✓</span></td><td><b>Increase Contrast</b><br><span class="src">HIG · Accessibility</span></td><td>label-2 and label-3 step up, separators become 1pt overlay lines, glass is denser with a rim, tint and state colors lighten (D).</td></tr>
+          <tr><td><span class="ok">✓</span></td><td><b>Reduce Transparency</b><br><span class="src">HIG · Materials</span></td><td>Every .glass control becomes solid with a border (<code>.rt</code> and <code>prefers-reduced-transparency</code>), same shape and size (E).</td></tr>
+          <tr><td><span class="ok">✓</span></td><td><b>Reduce Motion</b><br><span class="src">HIG · Motion · WCAG 2.3.3</span></td><td>The ring stops but keeps its shape; pushes dissolve; nothing auto-animates; no parallax (F).</td></tr>
+          <tr><td><span class="ok">✓</span></td><td><b>VoiceOver labels, order, actions</b><br><span class="src">HIG · VoiceOver</span></td><td>One element per row with a fixed label order, headings on the rotor, More Content for detail, live regions for connect stages and state changes (H, <a href="states.html">States B</a>).</td></tr>
+          <tr><td><span class="ok">✓</span></td><td><b>Glass only on the controls layer</b><br><span class="src">HIG · Liquid Glass</span></td><td>Content (lists, terminal, diff) is solid; glass never sits on glass.</td></tr>
+          <tr><td><span class="ok">✓</span></td><td><b>Designed empty, loading and error states</b><br><span class="src">M3 · HIG · Writing</span></td><td>Each with one next step (<a href="states.html">States</a>).</td></tr>
+          <tr><td><span class="ok">✓</span></td><td><b>Dark and light</b><br><span class="src">HIG · Dark Mode</span></td><td>Every component in kit.css has both; the system keyboard follows the phone (G).</td></tr>
+          <tr><td><span class="fix">!</span></td><td><b>Light: Waiting text and badge</b><br><span class="src">WCAG 1.4.3</span></td><td>Peach text on white is 4.38:1 and the badge's number on peach 3.41:1. Proposed: light <code>--ctp-peach</code> hsl(20, 62%, 42%) (5.10:1) and a white badge number in light (5.10:1).</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div>
+      <h3>Contrast, from the tokens</h3>
+      <table class="check">
+        <thead><tr><th></th><th>Pair</th><th style="text-align:right">Dark</th><th style="text-align:right">Light</th></tr></thead>
+        <tbody>
+          <tr><td><span class="ok">✓</span></td><td><span class="sw" style="background:hsl(0,0%,88%)"></span>Label on the screen</td><td class="r">13.96</td><td class="r">14.16</td></tr>
+          <tr><td><span class="ok">✓</span></td><td><span class="sw" style="background:hsl(0,0%,88%)"></span>Label on a cell</td><td class="r">11.60</td><td class="r">16.56</td></tr>
+          <tr><td><span class="ok">✓</span></td><td><span class="sw" style="background:hsl(0,0%,65%)"></span>Secondary label (label-2) on a cell</td><td class="r">6.25</td><td class="r">6.71</td></tr>
+          <tr><td><span class="ok">✓</span></td><td><span class="sw" style="background:hsl(0,0%,48%)"></span>Tertiary (label-3: chevrons, placeholders) on a cell <span class="src">non-text ≥ 3</span></td><td class="r">3.57</td><td class="r">3.84</td></tr>
+          <tr><td><span class="ok">✓</span></td><td><span class="sw" style="background:#b297d8"></span>Tint (links, selected tab) on a cell</td><td class="r">6.04</td><td class="r">5.54</td></tr>
+          <tr><td><span class="ok">✓</span></td><td><span class="sw" style="background:#b297d8"></span>Primary button label on the tint</td><td class="r">7.27</td><td class="r">5.54</td></tr>
+          <tr><td><span class="fix">!</span></td><td><span class="sw" style="background:hsl(21,63%,68%)"></span>Waiting (peach) on a cell</td><td class="r">6.80</td><td class="r">4.38</td></tr>
+          <tr><td><span class="ok">✓</span></td><td><span class="sw" style="background:hsl(215,65%,70%)"></span>Working (blue) on a cell</td><td class="r">6.41</td><td class="r">5.86</td></tr>
+          <tr><td><span class="ok">✓</span></td><td><span class="sw" style="background:hsl(120,35%,65%)"></span>Done (green) on a cell</td><td class="r">7.52</td><td class="r">4.89</td></tr>
+          <tr><td><span class="ok">✓</span></td><td><span class="sw" style="background:hsl(0,60%,68%)"></span>Error (red) on a cell</td><td class="r">5.31</td><td class="r">4.99</td></tr>
+          <tr><td><span class="fix">!</span></td><td><span class="sw" style="background:hsl(21,63%,68%)"></span>Badge number on peach</td><td class="r">8.19</td><td class="r">3.41</td></tr>
+          <tr><td><span class="ok">✓</span></td><td><span class="sw" style="background:hsla(0,0%,11%,.48)"></span>Label on glass (over the screen)</td><td class="r">13.49</td><td class="r">15.52</td></tr>
+          <tr><td><span class="ok">✓</span></td><td><span class="sw" style="background:#b297d8"></span>Selected tab (tint) on glass</td><td class="r">7.02</td><td class="r">5.19</td></tr>
+          <tr><td><span class="ok">✓</span></td><td><span class="sw" style="background:hsl(0,0%,12%)"></span>Terminal text on the terminal</td><td class="r">12.59</td><td class="r">15.16</td></tr>
+          <tr><td><span class="ok">✓</span></td><td><span class="sw" style="background:hsl(0,0%,56%)"></span>Terminal dim text (overlay2)</td><td class="r">5.11</td><td class="r">4.87</td></tr>
+          <tr><td><span class="ok">✓</span></td><td><span class="sw" style="background:#87c587"></span>Diff: code on an added line</td><td class="r">9.74</td><td class="r">—</td></tr>
+          <tr><td><span class="ok">✓</span></td><td><span class="sw" style="background:#de7c7c"></span>Diff: − sign on a removed line</td><td class="r">4.72</td><td class="r">—</td></tr>
+          <tr><td><span class="ok">✓</span></td><td><span class="sw" style="background:hsl(0,0%,88%)"></span>Dimmed terminal while reconnecting (60%)</td><td class="r">5.38</td><td class="r">—</td></tr>
+          <tr><td><span class="ok">✓</span></td><td><span class="sw" style="background:hsl(0,0%,10%)"></span>Label on solid controls (Reduce Transparency)</td><td class="r">13.30</td><td class="r">14.16</td></tr>
+          <tr><td><span class="ok">✓</span></td><td><span class="sw" style="background:hsl(0,0%,74%)"></span>Increase Contrast: label-2 / label-3 on a cell</td><td class="r">8.09 / 6.25</td><td class="r">10.41 / 6.71</td></tr>
+          <tr><td><span class="ok">✓</span></td><td><span class="sw" style="background:hsl(265,60%,82%)"></span>Increase Contrast: tint on a cell</td><td class="r">8.36</td><td class="r">7.98</td></tr>
+          <tr><td><span class="ok">✓</span></td><td><span class="sw" style="background:hsl(20,62%,42%)"></span>Proposed light peach on white / white on it</td><td class="r">—</td><td class="r">5.10</td></tr>
+        </tbody>
+      </table>
+      <p class="method">Body text needs 4.5:1 (WCAG AA 1.4.3); icons, chevrons and control edges 3:1 (1.4.11). Light diff rows use the light ANSI colors and follow the same rule. The light Increase Contrast values assume label-2 → subtext1, label-3 → subtext0 and the tint at hsl(265, 45%, 42%).</p>
+    </div>
+  </div>
+</main>
+
+<!-- Now's screen, shared by A, B, F, G and H. Each phone adds its own
+     overlays; data-scrolled moves the list, data-press presses a tab,
+     data-vo draws the VoiceOver order. -->
+<template id="now">
+  <div class="scroll"><div class="inner">
+    <div class="nav-row" style="padding:0 16px"><span class="spacer"></span><span class="btn-icon glass" aria-label="Filter by server" data-vo="1"><i class="i i-filter"></i></span></div>
+    <h1 class="large-title" data-vo="2">Now</h1>
+    <div class="servers" aria-label="Servers" data-vo="3">
+      <span class="chip"><i class="ok"></i>studio</span>
+      <span class="chip"><i class="ok"></i>box</span>
+      <span class="chip error"><i class="glyph error"></i>pi · Disconnected</span>
+    </div>
+    <section class="section">
+      <div class="section-head" data-vo="4"><h2>Waiting on you</h2><span class="count">2</span></div>
+      <div class="list">
+        <a class="row tall" data-vo="5" data-vo-focus aria-label="claude, term.hut, Waiting on you: Allow edit to src/lib.rs? 2 minutes ago" aria-roledescription="button" title="Opens the session">
+          <span class="lead"><i class="glyph lg waiting"></i><time class="ax">2 min ago</time></span>
+          <span class="body">
+            <span class="title">term.hut</span>
+            <span class="line quote">Allow edit to src/lib.rs?</span>
+            <span class="meta">claude <span class="sep">·</span> <span class="branch">main</span> <span class="sep">·</span> studio</span>
+          </span>
+          <span class="trail"><time>2m</time></span>
+        </a>
+        <a class="row tall" data-vo="6" aria-label="claude, hut-server, Waiting on you: Run cargo test -p hut-proto? y or n. 6 minutes ago">
+          <span class="lead"><i class="glyph lg waiting"></i><time class="ax">6 min ago</time></span>
+          <span class="body">
+            <span class="title">hut-server</span>
+            <span class="line quote">Run cargo test -p hut-proto? (y/n)</span>
+            <span class="meta">claude <span class="sep">·</span> <span class="branch">fix/attach-resize</span> <span class="sep">·</span> box</span>
+          </span>
+          <span class="trail"><time>6m</time></span>
+        </a>
+      </div>
+    </section>
+    <section class="section">
+      <div class="section-head" data-vo="7"><h2>Working</h2><span class="count">2</span></div>
+      <div class="list">
+        <a class="row tall" data-vo="8">
+          <span class="lead"><i class="glyph lg working"></i><time class="ax">12 min ago</time></span>
+          <span class="body">
+            <span class="title">vtparse</span>
+            <span class="line">Rewriting Parser::advance as a table-driven state machine</span>
+            <span class="meta">codex <span class="sep">·</span> <span class="branch">perf/table</span> <span class="sep">·</span> box</span>
+          </span>
+          <span class="trail"><time>12m</time></span>
+        </a>
+        <a class="row tall" data-vo="9">
+          <span class="lead"><i class="glyph lg working"></i><time class="ax">just now</time></span>
+          <span class="body">
+            <span class="title">term.hut</span>
+            <span class="line">Reading ui/src/mobileNav.js</span>
+            <span class="meta">claude <span class="sep">·</span> <span class="branch">ios-now</span> <span class="sep">·</span> studio</span>
+          </span>
+          <span class="trail"><time>now</time></span>
+        </a>
+      </div>
+    </section>
+    <section class="section">
+      <div class="section-head"><h2>Done recently</h2><span class="count">1</span></div>
+      <div class="list">
+        <a class="row tall">
+          <span class="lead"><i class="glyph lg done"></i><time class="ax">25 min ago</time></span>
+          <span class="body">
+            <span class="title">hut-server</span>
+            <span class="line">Opened PR #212: wake holders on SSH reconnect</span>
+            <span class="meta">claude <span class="sep">·</span> <span class="branch">wake-reconnect</span> <span class="sep">·</span> box</span>
+          </span>
+          <span class="trail"><time>25m</time></span>
+        </a>
+      </div>
+    </section>
+  </div></div>
+  <div class="scroll-edge bottom"></div>
+  <a class="accessory glass" data-vo="12" aria-label="Back to claude in term.hut, waiting on you">
+    <i class="glyph waiting"></i>
+    <span class="body"><b>claude · term.hut</b><span>Waiting on you · 2m</span></span>
+    <span class="btn-icon"><i class="i i-chevron-right"></i></span>
+  </a>
+  <div class="tabbar" data-vo="13">
+    <nav class="tabs glass">
+      <a class="tab on"><i class="i i-now"></i><span>Now</span><b class="badge" aria-label="2 waiting">2</b></a>
+      <a class="tab"><i class="i i-projects"></i><span>Projects</span></a>
+      <a class="tab"><i class="i i-settings"></i><span>Settings</span></a>
+    </nav>
+    <a class="tab-search glass" aria-label="Search"><i class="i i-search"></i></a>
+  </div>
+</template>
+
+<!-- Claude Code's permission prompt at 32 columns (19pt). -->
+<template id="claude-ask-32">
+<div class="tl">⏺ The holder resizes before it</div>
+<div class="tl">  records the claim, so a second</div>
+<div class="tl">  client's claim can land in</div>
+<div class="tl">  between and win.</div>
+<div class="tl"> </div>
+<div class="tl"><span class="perm">────────────────────────────────────────────</span></div>
+<div class="tl"> <span class="bold">Edit file</span></div>
+<div class="tl"> <span class="d">crates/hut-server/src/attach.rs</span></div>
+<div class="tl"><span class="dim2">╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌</span></div>
+<div class="tl"><span class="d"> 88</span>   let size = req.size;</div>
+<div class="tl del"> 89 - holder.resize(size)?;          </div>
+<div class="tl add"> 89 + let seq =                      </div>
+<div class="tl add">    holder.claim(client, size);</div>
+<div class="tl add"> 90 + if holder.latest_claim()      </div>
+<div class="tl add">          == seq {                 </div>
+<div class="tl add"> 91 +     holder.resize(size)?;    </div>
+<div class="tl add"> 92 + }                            </div>
+<div class="tl"><span class="dim2">╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌</span></div>
+<div class="tl"> Do you want to make this edit</div>
+<div class="tl"> to attach.rs?</div>
+<div class="tl"> <span class="sel">❯ 1. Yes</span></div>
+<div class="tl">   2. Yes, allow all edits this</div>
+<div class="tl">      session <span class="d">(shift+tab)</span></div>
+<div class="tl">   3. No, and tell Claude what</div>
+<div class="tl">      to do differently <span class="d">(esc)</span></div>
+</template>
+
+<!-- From session.html (B): Claude after the rejected edit, at 46 columns. -->
+<template id="claude-reply">
+<div class="tl">  between the two and win. I'll record the</div>
+<div class="tl">  claim first and resize only if it's still</div>
+<div class="tl">  the latest.</div>
+<div class="tl"> </div>
+<div class="tl"><span class="ok">⏺</span> <span class="bold">Update</span>(crates/hut-server/src/attach.rs)</div>
+<div class="tl"><span class="d">  ⎿  User rejected update to attach.rs</span></div>
+<div class="tl"><span class="d">      88    let size = req.size;</span></div>
+<div class="tl"><span class="d">      89 -  holder.resize(size)?;</span></div>
+<div class="tl"><span class="d">      89 +  let seq = holder.claim(client, size);</span></div>
+<div class="tl"><span class="d">      90 +  if holder.latest_claim() == seq {</span></div>
+<div class="tl"><span class="d">     …</span></div>
+<div class="tl"> </div>
+<div class="tl"><span class="d">──────────────────────────────────────────────────────────────</span></div>
+<div class="tl">&gt; <span class="cursor"></span></div>
+<div class="tl"><span class="d">──────────────────────────────────────────────────────────────</span></div>
+<div class="tl"><span class="d">  ? for shortcuts</span></div>
+</template>
+
+<script>
+  // Fill each terminal from its transcript.
+  for (const t of document.querySelectorAll("[data-tty]")) {
+    t.innerHTML = document.getElementById(t.dataset.tty).innerHTML;
+  }
+  // Fill each Now phone, then apply its variant.
+  for (const s of document.querySelectorAll('[data-fill="now"]')) {
+    s.insertAdjacentHTML("afterbegin", document.getElementById("now").innerHTML);
+    s.querySelector(".scroll").style.setProperty("--scrolled", s.dataset.scrolled || "0px");
+    if (s.dataset.press) s.querySelectorAll(".tab")[+s.dataset.press].classList.add("press");
+  }
+  // VoiceOver: number the elements in focus order and ring the focused one.
+  // Positions are measured, so they follow the layout.
+  for (const s of document.querySelectorAll('[data-vo="1"].screen')) {
+    const phone = s.closest(".phone"), box = phone.getBoundingClientRect();
+    const place = (el, cls) => {
+      // In the left gutter, level with the element's first line, so the
+      // numbers never cover what they number.
+      const r = el.getBoundingClientRect(), rg = document.createRange();
+      rg.selectNodeContents(el);
+      const c = rg.getBoundingClientRect(), n = document.createElement("span");
+      const left = Math.min(r.left, c.width ? c.left : r.left) - box.left;
+      n.className = cls; n.textContent = el.dataset.vo;
+      n.style.left = Math.max(-8, left - 28) + "px";
+      n.style.top = r.top - box.top + Math.min(r.height / 2, 22) - 11 + "px";
+      phone.append(n); return r;
+    };
+    for (const el of s.querySelectorAll("[data-vo]")) {
+      if (el === s) continue;
+      const focus = el.hasAttribute("data-vo-focus");
+      const r = place(el, "vo-n" + (focus ? " on" : ""));
+      if (focus) {
+        const ring = document.createElement("span");
+        ring.className = "vo-ring";
+        Object.assign(ring.style, { left: r.left - box.left + 2 + "px", top: r.top - box.top + 2 + "px", width: r.width - 4 + "px", height: r.height - 4 + "px", borderRadius: "16px" });
+        phone.append(ring);
+      }
+    }
+  }
+</script>
+</body>
+</html>
