@@ -15,6 +15,11 @@
 #
 # Reads only public download URLs — no credential.
 #
+# Every other field is kept as it is: "version" (the release ID) and, when
+# publish-release.sh had a MARKETING, "marketing" (27.1). Given MARKETING
+# itself, it also sets "marketing" (for a latest.json written before the field
+# existed).
+#
 # Usage: scripts/latest-json-linux.sh <version> <latest.json> [sig-dir]
 set -euo pipefail
 
@@ -25,6 +30,11 @@ DOWNLOADS="https://hutsonlabs.com/termhut/releases/download/v$VERSION"
 
 have="$(jq -r .version "$LATEST")"
 [[ "$have" == "$VERSION" ]] || { echo "$LATEST is for $have, not $VERSION" >&2; exit 1; }
+if [[ -n "${MARKETING:-}" ]]; then
+  [[ "$MARKETING" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || { echo "MARKETING '$MARKETING' must be 1-3 period-separated integers" >&2; exit 1; }
+  jq --arg m "$MARKETING" '.marketing = $m' "$LATEST" > "$LATEST.tmp"
+  mv "$LATEST.tmp" "$LATEST"
+fi
 
 # deb arch -> the updater's arch (std::env::consts::ARCH), which is also the
 # rpm's

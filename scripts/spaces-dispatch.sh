@@ -5,12 +5,14 @@
 #   scripts/spaces-dispatch.sh release.yml dry_run=false --wait   # cut a release
 #   scripts/spaces-dispatch.sh ui.yml --wait
 #   SPACES_REF=my-branch scripts/spaces-dispatch.sh ui.yml --wait   # another ref (default main)
+#   SPACES_REF=refs/tags/v<ID> scripts/spaces-dispatch.sh image.yml version=<ID>   # on a tag
 #
 # The new run is the newest run of that workflow created after the dispatch.
 # Auth as scripts/spaces-release.sh: SPACES_TOKEN, else ~/code/.spaces-tok.
 set -euo pipefail
 
-SPACES="${SPACES_URL:-https://spaces.hutson.cloud}"
+# Repos' own name: spaces.hutson.cloud, its old one, no longer answers HTTPS.
+SPACES="${SPACES_URL:-https://repos.hutson.cloud}"
 SPACES_REPO="${SPACES_REPO:-HutsonLabs/term.hut}"
 API="$SPACES/api/v1/repos/$SPACES_REPO"
 if [[ -z "${SPACES_TOKEN:-}" && -r "$HOME/code/.spaces-tok" ]]; then

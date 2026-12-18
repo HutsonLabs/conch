@@ -44,6 +44,13 @@
 #
 # Outside CI ($GITHUB_ACTIONS / $CI unset) a publish ends by updating the
 # Homebrew cask (scripts/ci/brew-cask.sh); in CI the workflows' brew job does.
+#
+# MARKETING (e.g. 27.1; release.yml's release job asks it once,
+# scripts/ci/marketing.sh) is the marketing version TestFlight and the website
+# show for this release. Set, latest.json gets "marketing": "27.1" beside
+# "version" (the release ID, which the updater compares) and the releases are
+# titled "Conch 27.1 (build <ID>)"; unset, both are as before (no field, the
+# title v<ID>). The tag and every asset name keep the ID.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -65,6 +72,10 @@ while [[ $# -gt 0 ]]; do
 done
 [[ -n "$VERSION" ]] || { echo "$USAGE" >&2; exit 1; }
 TAG="v$VERSION"
+MARKETING="${MARKETING:-}"
+[[ -z "$MARKETING" || "$MARKETING" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] \
+  || { echo "MARKETING '$MARKETING' must be 1-3 period-separated integers" >&2; exit 1; }
+if [[ -n "$MARKETING" ]]; then TITLE="Conch $MARKETING (build $VERSION)"; else TITLE="$TAG"; fi
 # The dmg and the linux debs and rpms (both arches, with their updater .sigs)
 # must be staged: release.sh builds them all, and the release workflow's publish job
 # downloads them from the Spaces release its mac and linux jobs filled.
@@ -141,14 +152,14 @@ git -C "$ROOT" ls-remote --exit-code --tags origin "$TAG" >/dev/null \
 GH_REPO="HutsonLabs/term.hut"
 SITE="https://hutsonlabs.com/termhut"
 DOWNLOADS="$SITE/releases/download/$TAG"
-SPACES="${SPACES_URL:-https://spaces.hutson.cloud}"
+SPACES="${SPACES_URL:-https://repos.hutson.cloud}"
 SPACES_REPO="HutsonLabs/term.hut"
 
 # --- dry run: what a publish would upload -----------------------------------
 # The installer URLs are built as hut_proto::install::download_url builds
 # them, so this is the list to check a published release against.
 if [[ -n "$DRY_RUN" ]]; then
-  echo "==> dry run: $TAG passes every check; a publish would upload to $GH_REPO and $SPACES/$SPACES_REPO:"
+  echo "==> dry run: $TAG passes every check; a publish would title it \"$TITLE\" and upload to $GH_REPO and $SPACES/$SPACES_REPO:"
   for f in "${ASSETS[@]}"; do echo "    $(basename "$f")"; done
   echo "    latest.json (generated at publish time)"
   echo "==> hut-server installers download:"
@@ -162,13 +173,17 @@ GH_AUTH=(-H "Authorization: token $GH_TOKEN")
 GH_API="https://api.github.com/repos/$GH_REPO"
 
 LATEST="$ROOT/releases/latest.json"
+# "marketing" only with MARKETING: the updater reads version, pub_date and
+# platforms and ignores the rest; the site shows marketing (27.1) as the
+# version and version (the ID) as the build.
 jq -n \
   --arg version "$VERSION" \
+  --arg marketing "$MARKETING" \
   --arg pub_date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   --arg sig "$(cat "$UPDATER.sig")" \
   --arg url "$DOWNLOADS/$(basename "$UPDATER")" \
-  '{version: $version, pub_date: $pub_date,
-    platforms: {"darwin-aarch64": {signature: $sig, url: $url}}}' > "$LATEST"
+  '{version: $version} + (if $marketing == "" then {} else {marketing: $marketing} end)
+   + {pub_date: $pub_date, platforms: {"darwin-aarch64": {signature: $sig, url: $url}}}' > "$LATEST"
 # The packages' entries, from the .sigs staged next to them (or, for a
 # HUT_SKIP_LINUX publish, any already on the release).
 "$ROOT/scripts/latest-json-linux.sh" "$VERSION" "$LATEST" "$ROOT/releases"
@@ -211,7 +226,7 @@ GH_REL_ID="$(curl -sf "${GH_AUTH[@]}" "$GH_API/releases?per_page=100" \
   | jq -r --arg t "$TAG" '[.[] | select(.tag_name == $t)] | sort_by(.created_at) | last | .id // empty')"
 if [[ -z "$GH_REL_ID" ]]; then
   GH_REL_ID="$(curl -sf "${GH_AUTH[@]}" -H 'Content-Type: application/json' \
-    -d "$(jq -n --arg t "$TAG" '{tag_name: $t, name: $t, draft: false}')" \
+    -d "$(jq -n --arg t "$TAG" --arg n "$TITLE" '{tag_name: $t, name: $n, draft: false}')" \
     "$GH_API/releases" | jq -r '.id // empty')"
   [[ -n "$GH_REL_ID" ]] || { echo "creating release $TAG on $GH_REPO failed" >&2; exit 1; }
   echo "==> created release $TAG (id $GH_REL_ID)"
@@ -224,7 +239,9 @@ fi
 # A plain quoted string, not a heredoc: /bin/bash on macOS is 3.2, whose
 # command-substitution parser mis-reads a heredoc inside $( ) and chokes on the
 # first apostrophe.
-GH_BODY="### Downloads
+GH_BODY="${MARKETING:+**Conch $MARKETING** (build $VERSION).
+
+}### Downloads
 
 - **macOS** (Apple silicon) — \`term.hut_${VERSION}.dmg\`
 - **Linux, any of the below** — \`curl -fsSL $SITE/releases/latest/download/termhut-install.sh | sh\`
@@ -239,12 +256,12 @@ GH_BODY="### Downloads
 The in-place updater fetches \`latest.json\`, the signed \`.app.tar.gz\` and the debs' and rpms'
 \`.sig\` files from this release; none of those is meant to be downloaded by hand.
 
-Licensed under the [PolyForm Noncommercial License 1.0.0](https://spaces.hutson.cloud/HutsonLabs/term.hut/src/branch/main/LICENSE) —
+Licensed under the [PolyForm Noncommercial License 1.0.0](https://repos.hutson.cloud/HutsonLabs/term.hut/src/branch/main/LICENSE) —
 free for personal, research, educational, and nonprofit use; commercial use needs a license from Hutson Labs."
 curl -sf "${GH_AUTH[@]}" -X PATCH -H 'Content-Type: application/json' \
-  -d "$(jq -n --arg body "$GH_BODY" '{body: $body}')" \
+  -d "$(jq -n --arg body "$GH_BODY" --arg n "$TITLE" '{name: $n, body: $body}')" \
   "$GH_API/releases/$GH_REL_ID" >/dev/null \
-  && echo "==> release notes written"
+  && echo "==> release \"$TITLE\": notes written"
 
 GH_ASSETS="$(curl -s "${GH_AUTH[@]}" "$GH_API/releases/$GH_REL_ID/assets")"
 for f in "${ASSETS[@]}" "$LATEST"; do
@@ -285,7 +302,7 @@ echo "==> published $GH_URL"
 if [[ -n "${SPACES_TOKEN:-}" || -r "$HOME/code/.spaces-tok" ]]; then
   BODY_FILE="$(mktemp)"
   printf '%s\n' "$GH_BODY" > "$BODY_FILE"
-  "$ROOT/scripts/spaces-release.sh" upload --body-file "$BODY_FILE" "$TAG" "${ASSETS[@]}" "$LATEST"
+  "$ROOT/scripts/spaces-release.sh" upload --body-file "$BODY_FILE" --name "$TITLE" "$TAG" "${ASSETS[@]}" "$LATEST"
   rm -f "$BODY_FILE"
 else
   echo "warning: SPACES_TOKEN not set and no ~/code/.spaces-tok — skipping the Spaces release" >&2

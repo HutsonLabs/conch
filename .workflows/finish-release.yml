@@ -24,6 +24,14 @@
 #   scripts/spaces-dispatch.sh finish-release.yml version=26.11.11 --wait
 #
 # The tag's dmg, debs and rpms must already be on its Spaces release.
+#
+# The marketing version (27.1) is asked once in the publish job, as
+# release.yml's release job asks it (scripts/ci/marketing.sh: the `marketing`
+# input, else App Store Connect's next), and goes into latest.json and the
+# release title (a tag whose publish-release.sh predates the field ignores
+# it) and to testflight.sh as $MARKETING. After the publish, the `image` job
+# dispatches image.yml on the tag, as release.yml's does: the container
+# image, and the run `kit spaces release-check` waits for.
 name: finish-release
 on:
   workflow_dispatch:
@@ -32,6 +40,10 @@ on:
         description: 'The tagged version to finish (e.g. 26.11.11)'
         type: string
         required: true
+      marketing:
+        description: 'Marketing version for TestFlight and the website (e.g. 27.1); empty: App Store Connect''s next'
+        type: string
+        default: ''
 
 # Shared with release.yml.
 concurrency:
@@ -85,6 +97,8 @@ jobs:
   publish:
     needs: arch
     runs-on: macos
+    outputs:
+      marketing: ${{ steps.marketing.outputs.marketing }}
     steps:
       - name: checkout main
         uses: actions/checkout@v4
@@ -112,12 +126,36 @@ jobs:
           SPACES_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
         run: scripts/spaces-release.sh download "v$VERSION" releases
+      - name: marketing version
+        id: marketing
+        env:
+          MARKETING: ${{ inputs.marketing }}
+          RELEASE_ENV: ${{ secrets.TERMHUT_RELEASE_ENV }}
+        run: scripts/ci/marketing.sh
       - name: publish
         env:
           GITHUB_TOKEN: ${{ secrets.RELEASES_TOKEN }}
           SPACES_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
+          MARKETING: ${{ steps.marketing.outputs.marketing }}
         run: scripts/publish-release.sh "$VERSION"
+
+  # The container image (image.yml on the tag), as release.yml's image job.
+  image:
+    needs: publish
+    runs-on: macos
+    steps:
+      - name: checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: start image.yml on the tag
+        env:
+          SPACES_URL: ${{ github.server_url }}
+          SPACES_TOKEN: ${{ secrets.SPACES_TOKEN || github.token }}
+          SPACES_REF: refs/tags/v${{ inputs.version }}
+          VERSION: ${{ inputs.version }}
+        run: scripts/spaces-dispatch.sh image.yml "version=$VERSION"
 
   # main's scripts/ci/brew-cask.sh: it reads nothing from the tag's tree.
   brew:
@@ -136,6 +174,8 @@ jobs:
   testflight:
     needs: publish
     runs-on: macos
+    env:
+      MARKETING: ${{ needs.publish.outputs.marketing }}
     steps:
       - name: checkout main
         uses: actions/checkout@v4

@@ -1,10 +1,15 @@
-# Web-mode term.hut (`th web`) in a container. The image installs the
-# released Linux deb from the release site (hutsonlabs.com/termhut) rather
-# than building from source — the deb is the shipped artifact, and a source
-# build here would duplicate the release's linux job (.workflows/release.yml,
-# scripts/build-linux.sh) for 25 minutes of cargo.
+# Conch (formerly term.hut) in web mode (`th web`) in a container. The image
+# installs the released Linux deb from the release site
+# (hutsonlabs.com/termhut) rather than building from source — the deb is the
+# shipped artifact, and a source build here would duplicate the release's
+# linux job (.workflows/release.yml, scripts/build-linux.sh) for 25 minutes of
+# cargo. The deb keeps its term.hut_<ID>_<arch>.deb name.
 #
-#   docker build --build-arg VERSION=26.8.19 -t ghcr.io/hutsonlabs/term.hut .
+#   docker build --build-arg VERSION=261218.1530.42 -t ghcr.io/hutsonlabs/conch .
+#
+# Every release publishes it for linux/amd64 and linux/arm64 (each arch's own
+# deb, TARGETARCH) as ghcr.io/hutsonlabs/conch and ghcr.io/hutsonlabs/term.hut,
+# tagged <ID> and latest (.workflows/image.yml, scripts/ci/image.sh).
 #
 # `th web` runs the full Tauri app headless; on Linux GTK still insists on a
 # display, so the entrypoint boots an Xvfb and points DISPLAY at it. No window
@@ -15,16 +20,18 @@ FROM debian:bookworm-slim
 # package page to the public source repo (README, LICENSE), `licenses` is the
 # SPDX id of the PolyForm Noncommercial terms the image ships under. Version
 # is stamped by the workflow (--label org.opencontainers.image.version).
-LABEL org.opencontainers.image.title="term.hut" \
-      org.opencontainers.image.description="term.hut in web mode (th web): a local, agent-aware terminal served to the browser" \
+LABEL org.opencontainers.image.title="Conch" \
+      org.opencontainers.image.description="Conch (formerly term.hut) in web mode: a local, agent-aware terminal served to the browser" \
       org.opencontainers.image.source="https://github.com/HutsonLabs/term.hut" \
       org.opencontainers.image.url="https://hutsonlabs.com/termhut" \
       org.opencontainers.image.vendor="Hutson Labs" \
       org.opencontainers.image.licenses="PolyForm-Noncommercial-1.0.0"
 
-# Version of the release to install, e.g. 26.8.19 (no leading v).
+# The release ID to install, e.g. 261218.1530.42 (no leading v).
 ARG VERSION
-RUN test -n "$VERSION" || { echo "--build-arg VERSION=<x.y.z> is required" >&2; exit 1; }
+RUN test -n "$VERSION" || { echo "--build-arg VERSION=<release ID> is required" >&2; exit 1; }
+# The platform's arch, set by buildx (amd64 or arm64): the deb names' arch too.
+ARG TARGETARCH=amd64
 
 # Pinned so a rebuild of an old VERSION reproduces; bump deliberately.
 ARG MAPLE_VERSION=v7.9
@@ -34,7 +41,7 @@ ARG DELTA_VERSION=0.19.2
 # glibc, so this costs nothing and needs no `locales` package.
 ENV LANG=C.UTF-8 LC_ALL=C.UTF-8
 
-ADD https://hutsonlabs.com/termhut/releases/download/v${VERSION}/term.hut_${VERSION}_amd64.deb /tmp/term.hut.deb
+ADD https://hutsonlabs.com/termhut/releases/download/v${VERSION}/term.hut_${VERSION}_${TARGETARCH}.deb /tmp/term.hut.deb
 RUN apt-get update -qq \
     && apt-get install -y -qq --no-install-recommends \
         /tmp/term.hut.deb xvfb ca-certificates zsh curl unzip git \
@@ -57,7 +64,7 @@ RUN apt-get update -qq \
 # delta (the git pager) ships in trixie as `git-delta`, not bookworm — and
 # bookworm's `delta` is an unrelated binary-diff tool, so the name is a trap.
 # Upstream publishes its own deb; take that.
-ADD https://github.com/dandavison/delta/releases/download/${DELTA_VERSION}/git-delta_${DELTA_VERSION}_amd64.deb /tmp/git-delta.deb
+ADD https://github.com/dandavison/delta/releases/download/${DELTA_VERSION}/git-delta_${DELTA_VERSION}_${TARGETARCH}.deb /tmp/git-delta.deb
 RUN apt-get update -qq \
     && apt-get install -y -qq --no-install-recommends /tmp/git-delta.deb \
     && rm -rf /var/lib/apt/lists/* /tmp/git-delta.deb \

@@ -1,0 +1,118 @@
+# The container image of a release (docker/Dockerfile: Conch's web mode, `th
+# web`, installed from the release's own deb), for linux/amd64 and
+# linux/arm64, each built natively on its runner (no QEMU), joined into one
+# multi-arch image and pushed as <ID> and latest to this instance's registry
+# (<host>/hutsonlabs/term.hut, the package `kit spaces release-check` waits
+# on: registry :latest == <ID>) and to ghcr.io/hutsonlabs/term.hut and
+# ghcr.io/hutsonlabs/conch. All of it is scripts/ci/image.sh.
+#
+# release.yml's `image` job dispatches this on the release's tag once the
+# publish is live (the Dockerfile downloads the debs from
+# hutsonlabs.com/termhut), so the run's ref is v<ID>: kit release's
+# release-check looks for a green run on the tag, and this is that run.
+# Rebuild an already released ID (a base-image bump, a failed push), which
+# also moves :latest to it:
+#
+#   SPACES_REF=refs/tags/v<ID> scripts/spaces-dispatch.sh image.yml version=<ID> --wait
+#
+# Secrets (Spaces, repo or org level):
+#   REGISTRY_TOKEN  a Repos access token with package write access (its
+#                   login in the REGISTRY_USER variable, else the run's
+#                   actor). Required.
+#   GHCR_TOKEN      a GitHub classic token with write:packages for the
+#                   GHCR_USER variable's login (default hutsonphd): the kit
+#                   secret `ghcr`. Unset: the ghcr.io images are skipped
+#                   with a warning. A new ghcr.io package starts private;
+#                   make it public once (GitHub, package settings).
+name: image
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'The released ID to build (e.g. 261218.1530.42); dispatch on its tag, refs/tags/v<ID>'
+        type: string
+        required: true
+
+# One image run at a time, never cancelled, so :latest ends up the last one
+# started. Not release.yml's group: release.yml starts this while it runs.
+concurrency:
+  group: image
+  cancel-in-progress: false
+
+env:
+  VERSION: ${{ inputs.version }}
+  REGISTRY_USER: ${{ vars.REGISTRY_USER || github.actor }}
+  GHCR_USER: ${{ vars.GHCR_USER || 'hutsonphd' }}
+  GHCR_IMAGES: ${{ vars.GHCR_IMAGES || 'ghcr.io/hutsonlabs/term.hut ghcr.io/hutsonlabs/conch' }}
+
+jobs:
+  amd64:
+    runs-on: linux-amd64
+    timeout-minutes: 45
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - name: checkout the tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v${{ inputs.version }}
+      # The spacer image is docker:27-dind (Alpine) plus bash, git and curl.
+      - name: install tools
+        run: command -v jq >/dev/null || apk add --no-cache jq
+      - name: registry credentials
+        env:
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+        run: scripts/ci/image.sh login
+      - name: build and push linux/amd64
+        id: build
+        run: scripts/ci/image.sh build amd64
+
+  arm64:
+    runs-on: linux-arm64
+    timeout-minutes: 45
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - name: checkout the tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v${{ inputs.version }}
+      - name: install tools
+        run: command -v jq >/dev/null || apk add --no-cache jq
+      - name: registry credentials
+        env:
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+        run: scripts/ci/image.sh login
+      - name: build and push linux/arm64
+        id: build
+        run: scripts/ci/image.sh build arm64
+
+  # Both arches as one image, tagged <ID> and latest everywhere; checks each
+  # :latest is this release, and links the Repos package to this repo.
+  publish:
+    needs: [amd64, arm64]
+    runs-on: linux-amd64
+    timeout-minutes: 15
+    steps:
+      - name: checkout the tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v${{ inputs.version }}
+      - name: install tools
+        run: command -v jq >/dev/null || apk add --no-cache jq
+      - name: registry credentials
+        env:
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+        run: scripts/ci/image.sh login
+      - name: tag <ID> and latest (multi-arch)
+        env:
+          AMD64: ${{ needs.amd64.outputs.digest }}
+          ARM64: ${{ needs.arm64.outputs.digest }}
+        run: scripts/ci/image.sh merge "$AMD64" "$ARM64"
+      - name: link the package to this repo
+        env:
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: scripts/ci/image.sh link

@@ -33,6 +33,26 @@ pins = [
   { file = "scripts/wsl/termhut-wsl.sh", pattern = 'WSL_DIR="\$HOME/([^"]+)/wsl"' },
 ]
 
+[release]
+# `kit release` from the main checkout cuts a full release on Spaces CI: after
+# `kit push`, run dispatches .workflows/release.yml with dry_run=false and
+# waits for it (version bump, dmg, Linux packages, publish, Homebrew,
+# TestFlight; it dispatches image.yml on the tag for the container image).
+# CI releases main's tip M as M's ID (YYMMDD.HHMM.N, scripts/version.sh) and
+# pushes M's child `release <ID>` tagged v<ID>; version reads that tag back
+# from origin (scripts/ci/released-version.sh), so it is what CI tagged, not a
+# recomputation. Then `kit spaces release-check <ID>` waits for the run on
+# v<ID> (image.yml's) to be green, the Spaces release, and registry
+# hutsonlabs/term.hut:latest == <ID>, and `kit spaces latest <ID>` marks it.
+# The marketing version (27.1) is App Store Connect's next unless MARKETING is
+# set: `MARKETING=27.1 kit release` passes it as release.yml's marketing input.
+# No devices: TestFlight runs in the release workflow.
+run = "scripts/spaces-dispatch.sh release.yml dry_run=false \"marketing=${MARKETING:-}\" --wait"
+version = "sh:scripts/ci/released-version.sh"
+tag = "v{version}"
+spaces = true
+wait = 3600
+
 [trace]
 # The design site (kit trace): design/ and its mockups, and the clickable app
 # at /app/ (ui/ on the demo backend; design/routes.ts answers its pages, fonts

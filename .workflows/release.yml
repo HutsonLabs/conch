@@ -49,6 +49,28 @@
 # next (27.1 all December 2026; scripts/testflight.sh).
 # No delta on main -> the whole run skips.
 #
+# The marketing version (27.1) is asked once, in the release job
+# (scripts/ci/marketing.sh: the `marketing` input, else App Store Connect's
+# next, the same asc_beta.py --next-marketing testflight.sh asks), and handed
+# on as the job's `marketing` output: publish-release.sh writes it into
+# latest.json ("marketing", next to "version", the ID) and the release title
+# ("Conch 27.1 (build <ID>)"), and the testflight job passes it to
+# testflight.sh as $MARKETING. Empty (App Store Connect didn't answer) leaves
+# the field out and testflight.sh asks again.
+#
+# The container image: after the publish, the `image` job dispatches
+# image.yml on the tag (scripts/ci/image.sh: linux/amd64 + linux/arm64 from
+# the release's debs, <ID> and latest on this instance's registry and on
+# ghcr.io/hutsonlabs/term.hut and ghcr.io/hutsonlabs/conch). It runs on its
+# own, on the tag v<ID>, which is the run `kit release`'s
+# `kit spaces release-check` waits for, together with the Spaces release and
+# registry :latest == <ID>.
+#
+# Cut a release with `kit release` from the main checkout (.devkit.toml
+# [release]): it pushes main, dispatches this with dry_run=false and waits,
+# reads back the ID CI tagged (scripts/ci/released-version.sh), then waits on
+# release-check and marks the release latest.
+#
 # Secrets (Spaces, repo or org level):
 #   TAURI_SIGNING_PRIVATE_KEY  the updater key (the mac keychain's
 #                        term.hut-updater-key), for the linux runners to sign
@@ -65,6 +87,9 @@
 #                        release repo HutsonLabs/term.hut. Unset:
 #                        publish-release.sh uses the mini's git credential
 #                        store (with a warning).
+#   SPACES_TOKEN         a Repos token the `image` job dispatches image.yml
+#                        with; unset, the job token tries.
+#   REGISTRY_TOKEN, GHCR_TOKEN   image.yml's (see there).
 # Spaces itself needs none: the job token writes this repo's commits, tags
 # and releases.
 #
@@ -81,6 +106,10 @@ on:
         description: 'Check prerequisites only; build and publish nothing'
         type: boolean
         default: true
+      marketing:
+        description: 'Marketing version for TestFlight and the website (e.g. 27.1); empty: App Store Connect''s next'
+        type: string
+        default: ''
 
 # Shared with finish-release.yml: one release at a time, and the cargo cache
 # (scripts/ci/cargo-cache.sh) has one user.
@@ -143,6 +172,18 @@ jobs:
         env:
           RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
         run: scripts/ci/preflight.sh mirror
+      - name: marketing version
+        env:
+          MARKETING: ${{ inputs.marketing }}
+          RELEASE_ENV: ${{ secrets.TERMHUT_RELEASE_ENV }}
+        run: scripts/ci/marketing.sh --check
+      - name: container registry tokens
+        env:
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+          REGISTRY_USER: ${{ vars.REGISTRY_USER || github.actor }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+          GHCR_USER: ${{ vars.GHCR_USER || 'hutsonphd' }}
+        run: scripts/ci/preflight.sh registry
 
   # Version bump, hut-server, signed/notarized dmg + updater tarball, release
   # commit, tag, push, and the mac half of the publish (GitHub release repo and the
@@ -154,6 +195,7 @@ jobs:
     runs-on: macos
     outputs:
       version: ${{ steps.version.outputs.version }}
+      marketing: ${{ steps.marketing.outputs.marketing }}
     steps:
       - name: checkout main
         uses: actions/checkout@v4
@@ -172,6 +214,11 @@ jobs:
         run: scripts/ci/git-auth.sh
       - name: Finder Apple events probe
         run: scripts/ci/finder-probe.sh
+      - name: marketing version
+        id: marketing
+        env:
+          MARKETING: ${{ inputs.marketing }}
+        run: scripts/ci/marketing.sh
       - name: bump version
         id: version
         run: scripts/ci/release-version.sh
@@ -209,6 +256,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.RELEASES_TOKEN }}
           SPACES_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
+          MARKETING: ${{ steps.marketing.outputs.marketing }}
         run: |
           [ -n "$GITHUB_TOKEN" ] || echo "::warning::RELEASES_TOKEN secret not set; publish-release.sh uses the runner user's git credentials"
           scripts/publish-release.sh "$VERSION"
@@ -330,7 +378,29 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.RELEASES_TOKEN }}
           SPACES_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.release.outputs.version }}
+          MARKETING: ${{ needs.release.outputs.marketing }}
         run: scripts/publish-release.sh "$VERSION"
+
+  # The container image, once the publish is live (the Dockerfile installs
+  # the debs from hutsonlabs.com/termhut): image.yml, dispatched on the tag so
+  # its run is the one kit spaces release-check finds there. Not waited on
+  # here (release-check waits for it), so it doesn't hold the mac runner
+  # from brew and testflight; a failed dispatch fails this job.
+  image:
+    needs: [release, publish]
+    runs-on: macos
+    steps:
+      - name: checkout the tag
+        uses: actions/checkout@v4
+        with:
+          ref: v${{ needs.release.outputs.version }}
+      - name: start image.yml on the tag
+        env:
+          SPACES_URL: ${{ github.server_url }}
+          SPACES_TOKEN: ${{ secrets.SPACES_TOKEN || github.token }}
+          SPACES_REF: refs/tags/v${{ needs.release.outputs.version }}
+          VERSION: ${{ needs.release.outputs.version }}
+        run: scripts/spaces-dispatch.sh image.yml "version=$VERSION"
 
   # The Homebrew cask hl-termhut (hutsonlabs/tap), once the publish is live:
   # scripts/ci/brew-cask.sh runs devkit's `kit brew sync`, which waits for
@@ -363,6 +433,10 @@ jobs:
   testflight:
     needs: [release, publish]
     runs-on: macos
+    # The release job's marketing version (empty: testflight.sh asks App
+    # Store Connect itself), so TestFlight shows what the site shows.
+    env:
+      MARKETING: ${{ needs.release.outputs.marketing }}
     steps:
       - name: checkout the tag
         uses: actions/checkout@v4

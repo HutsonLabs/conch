@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# The Spaces release of record (spaces.hutson.cloud/HutsonLabs/term.hut):
+# The Spaces release of record (repos.hutson.cloud/HutsonLabs/term.hut):
 # upload files to a tag's release, or download all of its assets.
 #
-#   scripts/spaces-release.sh upload [--body-file F] <tag> <file>...
+#   scripts/spaces-release.sh upload [--body-file F] [--name N] <tag> <file>...
 #   scripts/spaces-release.sh download <tag> <dir>
 #
-# upload gets-or-creates the release for <tag> (named <tag>; --body-file sets
-# its notes, on create and on every run). A same-named asset of the same size
+# upload gets-or-creates the release for <tag> (named <tag>, or --name N, which
+# like --body-file's notes is set on create and on every run). A same-named asset of the same size
 # is skipped, one of a different size replaced; latest.json is always
 # replaced, since a re-run rewrites its pub_date.
 #
@@ -19,10 +19,11 @@
 # releases), else ~/code/.spaces-tok (on the M5 Max and the M4 mini).
 set -euo pipefail
 
-SPACES="${SPACES_URL:-https://spaces.hutson.cloud}"
+# Repos' own name: spaces.hutson.cloud, its old one, no longer answers HTTPS.
+SPACES="${SPACES_URL:-https://repos.hutson.cloud}"
 SPACES_REPO="${SPACES_REPO:-HutsonLabs/term.hut}"
 API="$SPACES/api/v1/repos/$SPACES_REPO"
-USAGE="usage: scripts/spaces-release.sh upload [--body-file F] <tag> <file>... | download <tag> <dir>"
+USAGE="usage: scripts/spaces-release.sh upload [--body-file F] [--name N] <tag> <file>... | download <tag> <dir>"
 
 if [[ -z "${SPACES_TOKEN:-}" && -r "$HOME/code/.spaces-tok" ]]; then
   SPACES_TOKEN="$(tr -d '[:space:]' < "$HOME/code/.spaces-tok")"
@@ -35,20 +36,29 @@ release_id() { curl -s "${AUTH[@]}" "$API/releases/tags/$1" | jq -r '.id // empt
 cmd="${1:-}"; shift || true
 case "$cmd" in
   upload)
-    BODY_FILE=""
-    if [[ "${1:-}" == --body-file ]]; then BODY_FILE="$2"; shift 2; fi
+    BODY_FILE="" NAME_ARG=""
+    while [[ "${1:-}" == --body-file || "${1:-}" == --name ]]; do
+      case "$1" in
+        --body-file) BODY_FILE="${2:?$USAGE}" ;;
+        --name) NAME_ARG="${2:?$USAGE}" ;;
+      esac
+      shift 2
+    done
     TAG="${1:?$USAGE}"; shift
     [[ $# -gt 0 ]] || { echo "$USAGE" >&2; exit 1; }
     ID="$(release_id "$TAG")"
     if [[ -z "$ID" ]]; then
-      DATA="$(jq -n --arg t "$TAG" '{tag_name: $t, name: $t}')"
+      DATA="$(jq -n --arg t "$TAG" --arg n "${NAME_ARG:-$TAG}" '{tag_name: $t, name: $n}')"
       [[ -z "$BODY_FILE" ]] || DATA="$(jq --rawfile b "$BODY_FILE" '. + {body: $b}' <<<"$DATA")"
       ID="$(curl -sf "${AUTH[@]}" -H 'Content-Type: application/json' -d "$DATA" "$API/releases" | jq -r .id)"
       echo "==> spaces: created release $TAG (id $ID)"
-    elif [[ -n "$BODY_FILE" ]]; then
+    elif [[ -n "$BODY_FILE" || -n "$NAME_ARG" ]]; then
+      PATCH='{}'
+      [[ -z "$BODY_FILE" ]] || PATCH="$(jq --rawfile b "$BODY_FILE" '. + {body: $b}' <<<"$PATCH")"
+      [[ -z "$NAME_ARG" ]] || PATCH="$(jq --arg n "$NAME_ARG" '. + {name: $n}' <<<"$PATCH")"
       curl -sf "${AUTH[@]}" -X PATCH -H 'Content-Type: application/json' \
-        -d "$(jq -n --rawfile b "$BODY_FILE" '{body: $b}')" "$API/releases/$ID" >/dev/null
-      echo "==> spaces: release $TAG exists (id $ID); notes written"
+        -d "$PATCH" "$API/releases/$ID" >/dev/null
+      echo "==> spaces: release $TAG exists (id $ID); $(jq -r 'keys | join(" and ")' <<<"$PATCH") written"
     fi
     HAVE="$(curl -sf "${AUTH[@]}" "$API/releases/$ID/assets")"
     for f in "$@"; do
