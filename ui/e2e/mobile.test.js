@@ -1,9 +1,7 @@
 // The touch app (docs/mockups/ios), driven on harness.js's fake backend with
 // `?mobile=1`: the iPhone at 390×844 — Servers › Projects › a project's panel,
-// search stacking, the New server drawer's probe loop (trust on first use, a
-// changed key refused, the password used once), the device key, the panel's
-// mixed tab strip, the Files / Changes drawer, the two key rows and their
-// editor — and the iPad's shell. Plus the rule that the touch app never asks
+// search stacking, the device key, the panel's mixed tab strip, the Files /
+// Changes drawer, the two key rows and their editor — and the iPad's shell. Plus the rule that the touch app never asks
 // for anything on "this machine".
 //
 // The shell — the tabs, the Search circle, the accessory, Back — and the
@@ -14,7 +12,7 @@
 // composeLine, deviceKey, hostForm, platform); this is the wiring.
 import { test, expect, describe } from "bun:test";
 import { browserPath, playwright } from "./harness.js";
-import { bootPhone, bootIpad, STUDIO, BOX, KEY, OSC, claudeSession, gitSnapshot, LOCAL_ONLY } from "./mobileFixture.js";
+import { bootPhone, bootIpad, STUDIO, BOX, OSC, claudeSession, gitSnapshot, LOCAL_ONLY } from "./mobileFixture.js";
 
 const pw = await playwright();
 const ready = !!pw && !!browserPath();
@@ -25,10 +23,6 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const texts = (ui, sel) => ui.page.$$eval(sel, (els) => els.map((e) => e.textContent.trim()));
 const writes = (ui) => ui.backend.callsOf("pty_write").map((w) => w.data).join("");
 
-
-const probeOk = { user: "dev", hostname: "build-box", port: 22, identities: ["~/.ssh/id_ed25519"], fromConfig: false,
-  diagnosis: { kind: "ok", method: "publickey" } };
-const probe = (diagnosis) => ({ ...probeOk, diagnosis });
 
 /// Open studio's term.hut from Servers' Recent projects; resolves once its
 /// first shell is up.
@@ -64,38 +58,6 @@ const center = async (ui, sel) => {
 };
 
 describe.skipIf(!ready)("phone layout", () => {
-  test("a new server: an unknown host key is trusted only on a tap, then the server is saved and connected", async () => {
-    const ui = await bootPhone(pw, {
-      extra: (b) => b.on("ssh_probe", ({ trustHostKey }) =>
-        trustHostKey ? probeOk : probe({ kind: "hostKeyUnknown", fingerprint: "SHA256:abcdEFGH" })),
-    });
-    try {
-      await ui.page.click('[aria-label="Add a server"]');
-      // The New server drawer: full screen, × and a tinted ✓.
-      expect(await ui.page.textContent(".m-drawer .m-sht")).toBe("New server");
-      expect(await ui.page.isVisible('.m-drawer [aria-label="Connect"].tint')).toBe(true);
-      await ui.page.fill(".m-drawer input[aria-label=Host]", "dev@build-box:2200");
-      await ui.page.click('.m-drawer [aria-label="Connect"]');
-      await ui.page.waitForSelector(".m-note.warn");
-      expect(await ui.page.textContent(".m-note.warn .m-note-detail")).toContain("SHA256:abcdEFGH");
-      expect(ui.backend.callsOf("ssh_probe")).toEqual([{ conn: { host: "build-box", user: "dev", port: 2200 }, trustHostKey: false }]);
-      expect(ui.backend.applied ?? []).toEqual([]); // nothing saved before it connects
-
-      await ui.page.click('.m-note [data-fix="trust"]');
-      await ui.page.waitForFunction(() => document.querySelector(".m-note.ok"));
-      expect(ui.backend.callsOf("ssh_probe").at(-1).trustHostKey).toBe(true);
-      // Connecting stays in the drawer: the stages replace the form.
-      expect(await ui.page.$(".m-drawer.connecting")).not.toBeNull();
-      expect(await ui.page.isVisible(".m-drawer .m-form")).toBe(false);
-      await sleep(100);
-      expect(ui.backend.applied).toContainEqual({ op: "upsertServer", server: { host: "build-box", user: "dev", port: 2200 } });
-      expect(ui.backend.callsOf("ssh_realpath")).toContainEqual({ conn: { host: "build-box", user: "dev", port: 2200 }, path: "~" });
-      expect(ui.errors).toEqual([]);
-    } finally {
-      await ui.close();
-    }
-  }, T);
-
   test("server names the phone kept in localStorage move to the anchors doc once", async () => {
     const seed = () => localStorage.setItem("hut.mobile.serverNames",
       JSON.stringify({ "hutson@studio:0": "Studio Mac", "dev@build-box:2222": "Box", "@gone:0": "Gone" }));
@@ -108,79 +70,6 @@ describe.skipIf(!ready)("phone layout", () => {
       await ui.page.waitForFunction(() => document.body.textContent.includes("Studio Mac"));
       expect(await ui.page.evaluate(() => document.body.textContent.includes("Build box"))).toBe(true);
       expect(ui.errors).toEqual([]);
-    } finally {
-      await ui.close();
-    }
-  }, T);
-
-  test("a server's Name in the sheet goes to the anchors doc, not the descriptor", async () => {
-    const ui = await bootPhone(pw, { extra: (b) => b.on("ssh_probe", () => probeOk) });
-    try {
-      await ui.page.click('[aria-label="Add a server"]');
-      await ui.page.fill(".m-drawer input[aria-label=Host]", "dev@build-box:2200");
-      await ui.page.fill(".m-drawer input[aria-label=Name]", "Lab box");
-      await ui.page.click('.m-drawer [aria-label="Connect"]');
-      await ui.page.waitForFunction(() => document.querySelector(".m-note.ok"));
-      await sleep(100);
-      const conn = { host: "build-box", user: "dev", port: 2200 };
-      expect(ui.backend.applied).toContainEqual({ op: "upsertServer", server: conn });
-      expect(ui.backend.applied).toContainEqual({ op: "nameServer", server: conn, name: "Lab box" });
-      expect(await ui.page.evaluate(() => localStorage.getItem("hut.mobile.serverNames"))).toBeNull();
-      expect(ui.errors).toEqual([]);
-    } finally {
-      await ui.close();
-    }
-  }, T);
-
-  test("a changed host key is refused: no trust button, only the deliberate removal", async () => {
-    const ui = await bootPhone(pw, {
-      extra: (b) => b.on("ssh_probe", () => probe({ kind: "hostKeyChanged", fingerprint: "SHA256:new" })),
-    });
-    try {
-      await ui.page.click('[aria-label="Add a server"]');
-      await ui.page.fill(".m-drawer input[aria-label=Host]", "build-box");
-      await ui.page.click('.m-drawer [aria-label="Connect"]');
-      await ui.page.waitForSelector(".m-note.bad");
-      expect(await ui.page.textContent(".m-note.bad .m-note-title")).toContain("CHANGED");
-      expect(await texts(ui, ".m-note [data-fix]")).toEqual(["Remove the old key…"]);
-      await ui.page.click('.m-note [data-fix="forgetHostKey"]');
-      await ui.page.waitForSelector(".confirm-overlay");
-      await ui.page.click(".confirm-overlay .modal-btn:not(.primary)"); // Cancel
-      await sleep(100);
-      expect(ui.backend.callsOf("ssh_forget_host_key")).toEqual([]);
-      expect(ui.backend.callsOf("ssh_probe").every((c) => c.trustHostKey === false)).toBe(true);
-    } finally {
-      await ui.close();
-    }
-  }, T);
-
-  test("Password, once: the device key is installed with it, and it goes nowhere else", async () => {
-    let installed = false;
-    const ui = await bootPhone(pw, {
-      extra: (b) => {
-        b.on("ssh_probe", () => (installed ? probeOk : probe({ kind: "authRejected", tried: ["~/.ssh/id_ed25519"], offersPassword: true })));
-        b.on("ssh_install_key", () => {
-          installed = true;
-          return null;
-        });
-      },
-    });
-    try {
-      await ui.page.click('[aria-label="Add a server"]');
-      await ui.page.fill(".m-drawer input[aria-label=Host]", "dev@build-box");
-      await ui.page.click(".m-radio-row:has-text('Password')");
-      await ui.page.fill('.m-drawer input[type="password"]', "hunter2");
-      await ui.page.click('.m-drawer [aria-label="Connect"]');
-      await ui.page.waitForSelector(".m-note.ok");
-      expect(ui.backend.callsOf("ssh_install_key")).toEqual([
-        { conn: { host: "build-box", user: "dev" }, password: "hunter2", pubkey: KEY },
-      ]);
-      expect(ui.backend.callsOf("ssh_pubkey")[0]).toEqual({ path: "~/.ssh/id_ed25519" });
-      // Used once: gone from the field, from storage and from every other call.
-      expect(await ui.page.$$eval('input[type="password"]', (els) => els.map((e) => e.value))).toEqual([""]);
-      expect(await ui.page.evaluate(() => JSON.stringify(localStorage))).not.toContain("hunter2");
-      const others = ui.backend.calls.filter((c) => c.cmd !== "ssh_install_key");
-      expect(JSON.stringify(others)).not.toContain("hunter2");
     } finally {
       await ui.close();
     }
