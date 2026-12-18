@@ -60,6 +60,66 @@ html.mobile[data-glass="solid"], html.ipad[data-glass="solid"] {
   --m-glass-shadow: inset 0 0 0 1px var(--border), 0 4px 14px color-mix(in srgb, var(--glass-shade) 25%, transparent);
   --m-glass-shine: none;
 }
+
+/* The iPhone redesign's colour roles (design/iphone/kit.css's --k-*, as
+   --m-*): built from the theme's tokens, so every theme paints them. The
+   state colours read themes.js's --state-*-text, which a light theme darkens
+   until they read on white (a cell), so the waiting word stays legible. */
+html.mobile {
+  --m-screen: var(--ctp-crust);                                          /* the screen's floor */
+  --m-cell: color-mix(in oklab, var(--ctp-base), var(--ctp-surface0) 45%); /* grouped rows, cards */
+  --m-cell-press: color-mix(in srgb, var(--text) 10%, var(--m-cell));
+  --m-sep: color-mix(in srgb, var(--text) 11%, transparent);             /* row hairlines */
+  --m-label: var(--text);
+  --m-label-2: var(--ctp-subtext0);   /* secondary: metadata, captions */
+  --m-label-3: var(--ctp-overlay1);   /* tertiary: chevrons, placeholders */
+  --m-tint: var(--accent);            /* the selected tab, links */
+  --m-on-tint: var(--ctp-crust);
+  --m-fill: color-mix(in srgb, var(--text) 9%, transparent);   /* a quiet control fill */
+  --m-fill-2: color-mix(in srgb, var(--text) 15%, transparent);
+  --m-glass-on: color-mix(in srgb, var(--text) 14%, transparent); /* a selected item inside glass */
+  --m-waiting: var(--state-waiting-text);
+  --m-working: var(--state-working-text);
+  --m-done: var(--state-done-text);
+  --m-error: var(--state-error-text);
+  --m-on-waiting: var(--ctp-crust);   /* the tab badge's number on peach */
+  /* The D-pad's glass: thinner than the bars', so the terminal shows through. */
+  --m-glass-thin: color-mix(in srgb, var(--glass-tint) 62%, transparent);
+  --m-glass-thin-filter: blur(1.5px) saturate(140%);
+}
+/* Light: cells are white on a light grey floor. White is no palette colour:
+   it is what --state-*-text is measured against (themes.js), and the badge's
+   number on the darkened peach is white too (accessibility G). */
+html.mobile[data-appearance="light"] {
+  --m-screen: var(--ctp-mantle);
+  --m-cell: #fff;
+  --m-on-tint: #fff;
+  --m-on-waiting: #fff;
+  --m-glass-on: color-mix(in srgb, var(--text) 9%, transparent);
+}
+/* Increase Contrast (accessibility D): the secondary labels a step up, the
+   hairlines real lines, the glass denser (80%) with a 1pt rim, the tint and
+   the waiting and error colours moved toward the text (lighter in dark,
+   darker in light). */
+html.mobile[data-contrast="more"] {
+  --m-label-2: var(--ctp-subtext1);
+  --m-label-3: var(--ctp-subtext0);
+  --m-sep: var(--ctp-overlay1);
+  --m-tint: color-mix(in oklab, var(--accent) 65%, var(--text));
+  --m-waiting: color-mix(in oklab, var(--state-waiting-text) 70%, var(--text));
+  --m-error: color-mix(in oklab, var(--state-error-text) 70%, var(--text));
+  --m-fill: color-mix(in srgb, var(--text) 16%, transparent);
+  --m-glass-bg: color-mix(in srgb, var(--glass-tint), var(--bg) 60%);
+  --m-glass-shadow: inset 0 0 0 1px var(--ctp-overlay1), var(--glass-shadow);
+}
+html.mobile[data-glass="solid"] {
+  --m-glass-thin: var(--bg-alt);
+  --m-glass-thin-filter: none;
+}
+html.mobile[data-glass="solid"][data-contrast="more"] {
+  --m-glass-bg: var(--bg-alt);
+  --m-glass-shadow: inset 0 0 0 1px var(--ctp-overlay1), 0 4px 14px color-mix(in srgb, var(--glass-shade) 25%, transparent);
+}
 html.mobile body { overscroll-behavior: none; touch-action: manipulation; background: var(--bg-alt-2); }
 
 /* Chrome is not text: no selection, no callout on a long press. */

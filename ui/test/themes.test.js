@@ -6,7 +6,7 @@
 // file has the shape scripts/sync-gogh.mjs writes; and every stored id —
 // including the retired ones — resolves to something.
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import {
   BUILTIN_THEMES,
   TOKENS,
@@ -28,6 +28,7 @@ import {
   slug,
   hexToRgb,
   rgbToHsl,
+  makeTheme,
   mix,
   mixOklab,
   luminance,
@@ -277,5 +278,208 @@ describe("color math", () => {
   test("luminance calls light and dark right", () => {
     expect(luminance({ r: 30, g: 30, b: 46 })).toBeLessThan(0.5);
     expect(luminance({ r: 239, g: 241, b: 245 })).toBeGreaterThan(0.5);
+  });
+});
+
+// The state colours as text (design/plans/iphone-redesign.md, Q16 and Q30):
+// the iPhone's --m-waiting/-working/-done/-error read these. A light theme's
+// state hue darkens (same hue and saturation) until it reads on white; a dark
+// theme's is the palette slot as it is. There is no built-in light theme, so
+// the light source is the one design/iphone/kit.css's .light describes:
+// Default's palette run as a light source, its --ctp-* parsed from the kit.
+describe("state text tokens", () => {
+  const STATES = { waiting: "peach", working: "blue", done: "green", error: "red" };
+  const KIT = readFileSync(new URL("../../design/iphone/kit.css", import.meta.url), "utf8");
+  const kitLight = KIT.slice(KIT.indexOf("\n.light {"), KIT.indexOf("}", KIT.indexOf("\n.light {")));
+  const palette = Object.fromEntries(
+    [...kitLight.matchAll(/--ctp-([a-z0-9]+):\s*hsl\(([\d.]+), ([\d.]+)%, ([\d.]+)%\)/g)]
+      .map(([, k, h, s, l]) => [k, [Number(h), Number(s), Number(l)]]),
+  );
+  const defLight = makeTheme({ id: "default-light", name: "Default (light)", appearance: "light", palette });
+  const WHITE = "#ffffff";
+  const hsl3 = (v) => v.match(/[\d.]+/g).slice(0, 3).map(Number);
+  const lightRows = CATALOG.filter((r) => r[1] === "l");
+  const SAMPLE = ["Catppuccin Latte", "Builtin Solarized Light", "Atom One Light", "Ayu Light", "Adwaita Light", "Dayfox"];
+
+  test("the kit's light source is Default's palette, every slot", () => {
+    expect(Object.keys(palette).sort()).toEqual([...PALETTE_KEYS].sort());
+    expect(palette.peach).toEqual([20, 62, 46]); // 4.38:1 on white: the pair accessibility G flags
+  });
+
+  test("every theme defines them, as hsl()", () => {
+    for (const t of [def, defLight]) {
+      for (const s of Object.keys(STATES)) expect(t.tokens[`--state-${s}-text`]).toMatch(HSL);
+    }
+    for (const s of Object.keys(STATES)) expect(TOKENS).toContain(`--state-${s}-text`);
+  });
+
+  test("Default as a light source: waiting is hsl(20, 62%, 42%), 5.1:1 on white (Q16)", () => {
+    const [h, s, l] = hsl3(defLight.tokens["--state-waiting-text"]);
+    expect([h, s]).toEqual([20, 62]);
+    expect(Math.abs(l - 42)).toBeLessThanOrEqual(1);
+    expect(contrast(hexOf(defLight, "--state-waiting-text"), WHITE)).toBeCloseTo(5.1, 1);
+  });
+
+  test("in a light theme each state keeps its hue and saturation and reads on white", () => {
+    for (const t of [defLight, ...lightRows.map((r) => fromSource(fromGogh(r)))]) {
+      for (const [s, slot] of Object.entries(STATES)) {
+        const token = `--state-${s}-text`;
+        const [h, sat, l] = hsl3(t.tokens[token]);
+        const [ph, ps, pl] = hsl3(t.tokens[`--ctp-${slot}`]);
+        expect([t.name, token, h, sat]).toEqual([t.name, token, ph, ps]);
+        expect(l).toBeLessThanOrEqual(pl); // only ever darker
+        expect([t.name, token, contrast(hexOf(t, token), WHITE) >= 4.5]).toEqual([t.name, token, true]);
+      }
+    }
+  });
+
+  test("a light state that already reads on white is left as it is", () => {
+    for (const t of [defLight, ...lightRows.map((r) => fromSource(fromGogh(r)))]) {
+      for (const [s, slot] of Object.entries(STATES)) {
+        if (contrast(hexOf(t, `--ctp-${slot}`), WHITE) >= 4.5) {
+          expect([t.name, s, t.tokens[`--state-${s}-text`]]).toEqual([t.name, s, t.tokens[`--ctp-${slot}`]]);
+        }
+      }
+    }
+  });
+
+  test("a sample of Gogh light themes, by name", () => {
+    for (const name of SAMPLE) {
+      const row = CATALOG.find((r) => r[0] === name);
+      expect([name, row?.[1]]).toEqual([name, "l"]);
+      const t = fromSource(fromGogh(row));
+      for (const s of Object.keys(STATES)) {
+        expect([name, s, contrast(hexOf(t, `--state-${s}-text`), WHITE) >= 4.5]).toEqual([name, s, true]);
+      }
+    }
+  });
+
+  test("a dark theme keeps the palette's hue as it is", () => {
+    for (const t of [def, ...CATALOG.filter((r) => r[1] === "d").map((r) => fromSource(fromGogh(r)))]) {
+      for (const [s, slot] of Object.entries(STATES)) {
+        expect([t.name, s, t.tokens[`--state-${s}-text`]]).toEqual([t.name, s, t.tokens[`--ctp-${slot}`]]);
+      }
+    }
+  });
+
+  // The desktop paints none of them: only the phone's sheets may read them.
+  test("nothing outside ui/mobile.css and ui/mobile/ reads --state-*-text", () => {
+    const UI = new URL("../", import.meta.url).pathname;
+    const files = [
+      ...readdirSync(UI + "src", { recursive: true }).filter((f) => /\.(js|css|html)$/.test(f)).map((f) => "src/" + f),
+      ...readdirSync(UI).filter((f) => f.endsWith(".css") && f !== "mobile.css"),
+      "index.html",
+    ];
+    const READ = /var\(\s*--state-[a-z]+-text\b/;
+    const readers = files.filter((f) => READ.test(readFileSync(UI + f, "utf8")));
+    expect(readers).toEqual([]);
+    expect(READ.test(readFileSync(UI + "mobile.css", "utf8"))).toBe(true);
+  });
+});
+
+// The iPhone's colour roles (ui/mobile.css, the html.mobile blocks): kit.css's
+// --k-* as --m-*, resolved here against a theme's tokens the way the browser
+// would, so the waiting word's contrast on a cell is measured, dark and light.
+describe("the iPhone's colour roles (ui/mobile.css)", () => {
+  const CSS = readFileSync(new URL("../mobile.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, " ");
+  const HTML = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  /// The declarations of every top-level block whose selector is exactly `sel`.
+  const block = (sel) => {
+    const out = {};
+    const re = /([^{}]+)\{([^{}]*)\}/g;
+    for (const [, pre, body] of CSS.matchAll(re)) {
+      if (pre.trim().replace(/\s+/g, " ") !== sel) continue;
+      for (const [, k, v] of body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) out[k] = v.trim();
+    }
+    return out;
+  };
+  // index.html's chrome aliases (--text: var(--ctp-text) …).
+  const aliases = Object.fromEntries([...HTML.matchAll(/(--[\w-]+):\s*(var\(--ctp-[\w-]+\));/g)].map(([, k, v]) => [k, v]));
+  const DARK = block("html.mobile");
+  const LIGHT = { ...DARK, ...block('html.mobile[data-appearance="light"]') };
+  const CONTRAST = block('html.mobile[data-contrast="more"]');
+  const kitLight = (() => {
+    const KIT = readFileSync(new URL("../../design/iphone/kit.css", import.meta.url), "utf8");
+    const at = KIT.indexOf("\n.light {");
+    const body = KIT.slice(at, KIT.indexOf("}", at));
+    const palette = Object.fromEntries([...body.matchAll(/--ctp-([a-z0-9]+):\s*hsl\(([\d.]+), ([\d.]+)%, ([\d.]+)%\)/g)]
+      .map(([, k, h, s, l]) => [k, [Number(h), Number(s), Number(l)]]));
+    return makeTheme({ id: "default-light", name: "Default (light)", appearance: "light", palette });
+  })();
+
+  /// A colour expression → hex, for what the roles use: var(), hex, hsl()
+  /// and color-mix(in oklab, a [p%], b [q%]) of opaque colours.
+  function resolve(expr, theme, roles) {
+    expr = expr.trim();
+    let m;
+    if ((m = expr.match(/^var\((--[\w-]+)\)$/))) {
+      const name = m[1];
+      const v = roles[name] ?? theme.tokens[name] ?? aliases[name];
+      if (v == null) throw new Error(`unresolved ${name}`);
+      return resolve(v, theme, roles);
+    }
+    if (/^#[0-9a-f]{3}([0-9a-f]{3})?$/i.test(expr)) {
+      const { r, g, b } = hexToRgb(expr);
+      return "#" + [r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("");
+    }
+    if (/^hsl\(/.test(expr)) return hslToHex(expr);
+    if ((m = expr.match(/^color-mix\(in oklab,\s*(.+)\)$/))) {
+      const [a, b] = splitTop(m[1]);
+      const pa = a.match(/\s([\d.]+)%$/), pb = b.match(/\s([\d.]+)%$/);
+      const ca = pa ? a.slice(0, pa.index) : a, cb = pb ? b.slice(0, pb.index) : b;
+      const t = pb ? Number(pb[1]) / 100 : pa ? 1 - Number(pa[1]) / 100 : 0.5;
+      return mixOklab(resolve(ca, theme, roles), resolve(cb, theme, roles), t);
+    }
+    throw new Error(`can't resolve ${expr}`);
+  }
+  function splitTop(s) {
+    let depth = 0;
+    for (let i = 0; i < s.length; i++) {
+      if (s[i] === "(") depth++;
+      else if (s[i] === ")") depth--;
+      else if (s[i] === "," && depth === 0) return [s.slice(0, i).trim(), s.slice(i + 1).trim()];
+    }
+    throw new Error(`no comma in ${s}`);
+  }
+
+  test("kit.css's roles are all there, as --m-*", () => {
+    for (const r of ["screen", "cell", "cell-press", "sep", "label", "label-2", "label-3", "tint", "on-tint",
+      "fill", "fill-2", "waiting", "working", "done", "error", "glass-thin"]) {
+      expect([r, DARK[`--m-${r}`]]).toEqual([r, expect.any(String)]);
+    }
+    for (const s of ["waiting", "working", "done", "error"]) expect(DARK[`--m-${s}`]).toBe(`var(--state-${s}-text)`);
+    // The existing glass recipe stays.
+    for (const g of ["bg", "filter", "shadow", "shine"]) expect(block("html.mobile, html.ipad")[`--m-glass-${g}`]).toBeTruthy();
+  });
+
+  test("the roles carry no palette literal: colours come from the theme", () => {
+    for (const [k, v] of Object.entries({ ...DARK, ...CONTRAST })) {
+      expect([k, /hsla?\(|rgba?\(/.test(v)]).toEqual([k, false]);
+    }
+  });
+
+  test("Increase Contrast steps the labels up, hardens the hairline, densifies the glass and moves the tint", () => {
+    expect(CONTRAST["--m-label-2"]).toBe("var(--ctp-subtext1)");
+    expect(CONTRAST["--m-label-3"]).toBe("var(--ctp-subtext0)");
+    expect(CONTRAST["--m-sep"]).toBe("var(--ctp-overlay1)");
+    expect(CONTRAST["--m-glass-bg"]).toMatch(/80%|60%/);
+    expect(CONTRAST["--m-glass-shadow"]).toContain("inset 0 0 0 1px");
+    expect(CONTRAST["--m-tint"]).toContain("var(--accent)");
+  });
+
+  test("the badge's number on peach is white in light", () => {
+    expect(resolve(LIGHT["--m-on-waiting"], kitLight, LIGHT)).toBe("#ffffff");
+    expect(contrast(resolve("var(--m-waiting)", kitLight, LIGHT), "#ffffff")).toBeGreaterThanOrEqual(4.5);
+  });
+
+  test("waiting text on a cell reads at 4.5:1 or better, dark and light", () => {
+    const pairs = [[def, DARK], [kitLight, LIGHT], [def, { ...DARK, ...CONTRAST }], [kitLight, { ...LIGHT, ...CONTRAST }],
+      ...CATALOG.filter((r) => r[1] === "l").map((r) => [fromSource(fromGogh(r)), LIGHT])];
+    for (const [theme, roles] of pairs) {
+      for (const s of ["waiting", "error"]) {
+        const c = contrast(resolve(`var(--m-${s})`, theme, roles), resolve("var(--m-cell)", theme, roles));
+        expect([theme.name, s, c >= 4.5]).toEqual([theme.name, s, true]);
+      }
+    }
   });
 });

@@ -52,6 +52,10 @@ export const SEMANTIC_KEYS = [
   // glows of the wall the glass frosts on Linux and in the browser.
   "glass-tint", "glass-rim", "glass-edge", "glass-shade",
   "wall-a", "wall-b", "wall-c",
+  // The state colours as text (stateTextTokens): waiting (peach), working
+  // (blue), done (green), error (red). Only the iPhone layout reads them
+  // (ui/mobile.css --m-waiting …); the desktop paints the palette slots.
+  "state-waiting-text", "state-working-text", "state-done-text", "state-error-text",
 ];
 
 // The accent and the editor's keyword color, split so picking a theme's accent
@@ -102,7 +106,33 @@ export function makeTheme({ id, name, appearance, palette }) {
   tokens["--dot-success"] = light ? hsl([gh, gs, Math.min(gl, 38)]) : hsl([gh, gs, Math.max(gl - 14, 40)]);
   tokens["--dot-failure"] = light ? hsl([rh, rs, Math.min(rl, 42)]) : hsl([rh, rs, 50]);
   Object.assign(tokens, glassTokens(palette, light));
+  Object.assign(tokens, stateTextTokens(palette, light));
   return { id, name, appearance, tokens };
+}
+
+// Which palette slot draws each state (the agent states' colours).
+const STATE_SLOTS = { waiting: "peach", working: "blue", done: "green", error: "red" };
+// WCAG AA for body text, and the contrast a state darkened to meet it lands
+// on: half a point over, so integer-hsl rounding can't take it back under and
+// a white number on it (the iPhone's badge) clears the floor too. Default's
+// peach as a light source (design/iphone/kit.css .light, hsl(20, 62%, 46%),
+// 4.38:1) lands on hsl(20, 62%, 42%), 5.1:1: accessibility G's proposal (Q16).
+const TEXT_FLOOR = 4.5, TEXT_TARGET = 5;
+
+/// The state colours as text: a dark theme's slots as they are; a light
+/// theme's darkened, same hue and saturation, until they read on white — a
+/// slot that already reads is left as it is.
+export function stateTextTokens(palette, light) {
+  const out = {};
+  for (const [state, slot] of Object.entries(STATE_SLOTS)) {
+    const [h, s, l0] = palette[slot];
+    let l = l0;
+    if (light && contrast(hslHex(h, s, l), "#ffffff") < TEXT_FLOOR) {
+      while (l > 0 && contrast(hslHex(h, s, l), "#ffffff") < TEXT_TARGET) l--;
+    }
+    out[`--state-${state}-text`] = hsl([h, s, l]);
+  }
+  return out;
 }
 
 /// The glass tokens for a palette (the recipe docs/mockups/sidebar authored
