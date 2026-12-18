@@ -18,6 +18,9 @@ mod agent_context;
 mod agents;
 mod anchors;
 mod applog;
+// Settings › Appearance › App icon: the chosen Conch icon on the Dock.
+#[cfg(any(target_os = "macos", test))]
+mod app_icon;
 mod assets;
 mod claude;
 mod cli;
@@ -2959,6 +2962,9 @@ pub fn run() {
             // The page's glass goes solid when AppKit's Reduce transparency is on.
             #[cfg(target_os = "macos")]
             reduce_transparency::observe(app.handle());
+            // The chosen app icon on the Dock, before any page has loaded.
+            #[cfg(target_os = "macos")]
+            app_icon::setup(app.handle());
             // So the manager can announce connect/disconnect on `ssh://state`.
             app.state::<ssh::SshManager>().set_app(app.handle().clone());
             app.manage(TreeWatch::default());
@@ -3072,6 +3078,8 @@ pub fn run() {
             reduce_transparency::os_reduce_transparency,
             #[cfg(target_os = "macos")]
             reduce_transparency::os_voiceover,
+            #[cfg(target_os = "macos")]
+            app_icon::app_icon_set,
             #[cfg(target_os = "macos")]
             window_buttons::window_buttons,
             #[cfg(target_os = "ios")]

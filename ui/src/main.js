@@ -95,6 +95,7 @@ import { initRemoteUi } from "./remoteUi.js";
 import { syncShellIntegration } from "./shellIntegration.js";
 import { initQuickTerminal } from "./quickSync.js";
 import { initNotch } from "./notchSync.js";
+import { initAppIcon } from "./appIconSync.js";
 import { applyTheme, resolveTheme, loadCatalog } from "./themes.js";
 import { initOmarchyTheme } from "./omarchyTheme.js";
 import { terminalTheme } from "./theme.js";
@@ -650,6 +651,7 @@ async function bootstrap() {
     initUpdate(); // update pill left of ⌘P; a no-op in the browser
     initQuickTerminal(); // hands the quick terminal's hotkey to Rust; a no-op in the browser
     initNotch(); // the notch overlay's feed (notchSync.js); a no-op in the browser
+    initAppIcon(); // the chosen Dock icon (appIconSync.js); the macOS app only
   }
   initTree(); // registers its onAnchorChange listener synchronously
   // Agents coming to wait on you or finishing, said to a screen reader; and

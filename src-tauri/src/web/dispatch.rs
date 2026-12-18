@@ -1080,6 +1080,7 @@ mod tests {
             "window_buttons",
             "THIS Mac's traffic lights on a native window (window_buttons.rs); topbar.js only asks when native, and a browser tab has none",
         ),
+        ("app_icon_set", "THIS Mac's Dock icon; appIconSync.js only runs in the macOS app (html.mac + __TAURI__)"),
         ("quick_terminal_configure", "a global hotkey on THIS machine, for the native quick terminal window"),
         ("quick_terminal_hide", "hides the native quick terminal window (quick.rs)"),
         ("notch_window_configure", "builds or destroys THIS machine's native notch overlay window (notch.rs)"),

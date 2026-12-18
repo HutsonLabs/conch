@@ -47,6 +47,10 @@ import { serverDirSetting } from "./remoteIncident.js";
 import { accelFromEvent, accelLabel } from "./quickTerm.js";
 import { quickHotkeyProblem } from "./quickSync.js";
 import { notchProblem } from "./notchSync.js";
+import {
+  APP_ICON_IDS, DEFAULT_APP_ICON, appIconArt, appIconChoosable, appIconName, appIconShown, appIconValue, restyles,
+} from "./appIcons.js";
+import { appIconStyle } from "./appIconSync.js";
 import { lockedKey } from "./sidebarTabs.js";
 import { FETCH_MINUTES } from "./autoFetch.js";
 import { enabledAfter, installConfirm, kitToggleIntent, kitToggleView, versionLine } from "./kit.js";
@@ -254,6 +258,12 @@ export const SECTIONS = [
         { key: "termFontSize", type: "number", label: "Terminal text", min: 8, max: 32, unit: "px" },
         { key: "editorFontSize", type: "number", label: "Editor text", min: 8, max: 32, unit: "px" },
       ] },
+      // The Dock's icon: the macOS app only (appIconSync.js); `th web`, the
+      // phone, the iPad and Linux have none to choose.
+      { title: "App icon", fields: appIconChoosable()
+        ? [{ key: "appIcon", type: "appIcons", label: "App icon", desktop: true,
+          hint: "The icon term.hut shows in the Dock. Midnight is the one it ships with." }]
+        : [] },
       // Last on the pane: the grid scrolls in place, so it sits at the
       // bottom, below every other row.
       { title: "Theme", fields: [
@@ -941,6 +951,7 @@ class SettingsModal {
       : f.type === "kitVersion" ? this.kitVersionRow(f)
       : f.type === "themes" ? this.themesRow(f, query)
       : f.type === "toggles" ? this.togglesRow(f)
+      : f.type === "appIcons" ? this.appIconsRow(f)
       : this.row(f);
   }
 
@@ -1146,6 +1157,73 @@ class SettingsModal {
       stack.append(line);
     }
     row.append(stack);
+    return row;
+  }
+
+  /// App icon: a tile per Conch icon, the chosen one ringed, Midnight marked
+  /// as the default; under the Mac's Clear or Tinted icon style, a line
+  /// saying the Dock shows the app's own icon in that style.
+  appIconsRow(f) {
+    const { row, text, label } = this.frame(f);
+    label.id = `set-${f.key}-label`;
+    row.classList.add("settings-row-appicons");
+    const note = div("settings-hint settings-appicons-note");
+    text.append(note);
+    const grid = div("settings-appicons");
+    grid.setAttribute("role", "radiogroup");
+    grid.setAttribute("aria-labelledby", label.id);
+    const tiles = APP_ICON_IDS.map((id) => {
+      const tile = el("button", "settings-appicon");
+      tile.type = "button";
+      tile.dataset.icon = id;
+      tile.setAttribute("role", "radio");
+      tile.title = appIconName(id);
+      const img = el("img");
+      img.src = appIconArt(id);
+      img.alt = "";
+      img.width = 64;
+      img.height = 64;
+      img.draggable = false;
+      const name = div("settings-appicon-name", appIconName(id));
+      tile.append(img, name);
+      if (id === DEFAULT_APP_ICON) tile.append(el("small", "settings-appicon-default", "Default"));
+      tile.addEventListener("click", () => {
+        setSettings({ [f.key]: appIconValue(id) });
+        paint();
+      });
+      grid.append(tile);
+      return tile;
+    });
+    const paint = () => {
+      const on = appIconShown(settings()[f.key]);
+      for (const t of tiles) {
+        const checked = t.dataset.icon === on;
+        t.setAttribute("aria-checked", String(checked));
+        t.tabIndex = checked ? 0 : -1;
+      }
+      const style = appIconStyle();
+      note.hidden = !restyles(style);
+      note.textContent = note.hidden ? "" :
+        `Your Mac shows app icons ${style === "clear" ? "Clear" : "Tinted"}, so the Dock has term.hut's own icon in that style.`;
+      row.classList.toggle("settings-changed", fieldChanged(f));
+    };
+    // Arrows walk the tiles (a radio group's one tab stop).
+    grid.addEventListener("keydown", (e) => {
+      const i = tiles.indexOf(e.target?.closest?.(".settings-appicon"));
+      const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+      if (i < 0 || !step) return;
+      e.preventDefault();
+      const next = tiles[(i + step + tiles.length) % tiles.length];
+      next.focus();
+      next.click();
+    });
+    paint();
+    this.painting.painters.push(paint); // a Reset, another window
+    // The style arrives after the row is built, and changes while the app
+    // is in back; a row thrown away (a Reset, a closed search) stops asking.
+    const onStyle = () => (row.isConnected ? paint() : window.removeEventListener("app-icon-style", onStyle));
+    window.addEventListener?.("app-icon-style", onStyle);
+    row.append(grid);
     return row;
   }
 

@@ -52,6 +52,9 @@ export const DEFAULTS = {
   // the wall the page paints in place of a desktop (docs/mockups/ipad-parity).
   transparency: VIBRANT || isMobile ? 100 : 0,
   termFontSize: isMobile ? 12 : 13, // a phone wants the columns
+  // The Dock's icon in the macOS app (appIconSync.js, app_icon.rs): "" for
+  // the app's own (Midnight), else one of the other Conch icons' ids.
+  appIcon: "",
   editorFontSize: 13,
   // Layout (Settings ▸ Appearance ▸ Layout; topbar.js, tree.js, panels.js).
   // A first start is the minimal one: no top bar until the pointer reaches

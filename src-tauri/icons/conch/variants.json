@@ -1,0 +1,50 @@
+[
+  {
+    "id": "ink",
+    "name": "Ink"
+  },
+  {
+    "id": "midnight",
+    "name": "Midnight"
+  },
+  {
+    "id": "lagoon",
+    "name": "Lagoon"
+  },
+  {
+    "id": "sunset",
+    "name": "Sunset"
+  },
+  {
+    "id": "shallows",
+    "name": "Shallows"
+  },
+  {
+    "id": "abyss",
+    "name": "Abyss"
+  },
+  {
+    "id": "pearl",
+    "name": "Pearl"
+  },
+  {
+    "id": "coral",
+    "name": "Coral"
+  },
+  {
+    "id": "kelp",
+    "name": "Kelp"
+  },
+  {
+    "id": "terminal",
+    "name": "Terminal"
+  },
+  {
+    "id": "driftwood",
+    "name": "Driftwood"
+  },
+  {
+    "id": "mist",
+    "name": "Mist"
+  }
+]

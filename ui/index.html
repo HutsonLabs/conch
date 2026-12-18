@@ -1900,6 +1900,25 @@
       @media (prefers-reduced-motion: reduce) {
         .settings-switch, .settings-switch::after { transition: none; }
       }
+      /* App icon (the macOS app): the label over a grid of the Conch icons,
+         each a 64px picture and its name; the chosen one ringed in the accent. */
+      .settings-row-appicons { flex-wrap: wrap; }
+      .settings-row-appicons .settings-text { flex-basis: 100%; }
+      .settings-appicons-note { white-space: normal; }
+      .settings-appicons-note[hidden] { display: none; }
+      .settings-appicons { flex: 1 0 100%; display: grid; grid-template-columns: repeat(auto-fill, minmax(5.25rem, 1fr));
+        gap: 0.5rem; padding: 0.25rem 0 0.375rem; }
+      .settings-appicon { display: flex; flex-direction: column; align-items: center; gap: 0.25rem;
+        padding: 0.5rem 0.25rem 0.375rem; border: 2px solid transparent; border-radius: 0.75rem;
+        background: color-mix(in srgb, var(--text) 4%, transparent); color: var(--text-alt); cursor: pointer; }
+      .settings-appicon:hover { border-color: var(--border-strong); }
+      .settings-appicon[aria-checked="true"] { border-color: var(--accent);
+        background: color-mix(in srgb, var(--accent) 8%, transparent); color: var(--text); }
+      .settings-appicon:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      .settings-appicon img { width: 4rem; height: 4rem; display: block; pointer-events: none; }
+      .settings-appicon-name { font: 600 0.6875rem var(--font-ui); white-space: nowrap; }
+      .settings-appicon-default { margin-top: -0.25rem; font: 600 0.5rem var(--font-ui);
+        text-transform: uppercase; letter-spacing: 0.04em; color: var(--subtext); }
       /* Theme cards: Default, then all of Gogh A–Z. The grid keeps its three
          columns and scrolls in place, about three rows at a time, at the
          bottom of Settings › Appearance. */
