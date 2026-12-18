@@ -10,6 +10,8 @@ import { div, el, mkBtn } from "./dom.js";
 import { asDialog } from "./a11y.js";
 import { invoke } from "./tauri.js";
 import { copyText } from "./clipboard.js";
+import { settings } from "./settings.js";
+import { appIconArt, appIconShown } from "./appIcons.js";
 
 const REPO = "https://github.com/HutsonLabs/term.hut";
 const GOGH = "https://github.com/Gogh-Co/Gogh";
@@ -32,7 +34,8 @@ export async function openAbout() {
   panel.tabIndex = -1;
 
   const icon = el("img", "about-icon");
-  icon.src = "icons/icon-192.png";
+  // The app's icon as you chose it (Settings › Appearance › App icon), Midnight by default.
+  icon.src = appIconArt(appIconShown(settings().appIcon ?? ""));
   icon.alt = "";
   const ver = el("div", "about-version", "Version …");
   const link = el("a", "about-link", "github.com/HutsonLabs/term.hut");

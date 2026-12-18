@@ -6,8 +6,9 @@
 // (Q29)), then the rest (Terminal, Editor, Git, Notifications, About) opening
 // today's settings sections; a server, the device key, Appearance and
 // Keyboard pushed; the stepper writing termFontSize; Appearance's grid
-// filtered Dark / Light and a pick applying the theme; UI scale gone from the
-// phone (Q21); 44pt targets, names, Reduce Motion, Reduce Transparency and
+// filtered Dark / Light and a pick applying the theme; the iOS app's App icon
+// tiles (none in a browser) and a pick reaching app_icon_set; UI scale gone
+// from the phone (Q21); 44pt targets, names, Reduce Motion, Reduce Transparency and
 // contrast, dark and light.
 //
 // The pure parts are pinned in ui/test/mobileSettingsModel.test.js.
@@ -29,8 +30,8 @@ const view = (ui) => ui.page.evaluate(() => ({ tab: document.body.dataset.mtab, 
 const setting = (ui, key) => ui.page.evaluate(async (k) => (await import("/src/settings.js")).getSetting(k), key);
 const GROUP = (id) => `.m-sset[data-group="${id}"]`;
 
-async function openSettingsTab() {
-  const ui = await bootPhone(pw, { world: "iphone" });
+async function openSettingsTab(opts = {}) {
+  const ui = await bootPhone(pw, { world: "iphone", ...opts });
   await ui.page.addStyleTag({ content: "html.mobile { --m-sat: 59px; --m-sab: 34px; }" });
   await ui.page.click("#m-tab-settings");
   await ui.page.waitForSelector(".m-settings .m-srow[data-server]");
@@ -181,6 +182,40 @@ describe.skipIf(!ready)("the iPhone's Settings tab", () => {
       // Fonts: the mono and UI faces, no UI scale (Q21).
       expect(await texts(ui, `${GROUP("fonts")} .m-srow-title`)).toEqual(["Terminal and code", "Interface"]);
       expect(await ui.page.locator(".m-appearance :text('UI scale')").count()).toBe(0);
+      // A browser can't choose the app's icon: no App icon section.
+      expect(await ui.page.locator(`${GROUP("appIcon")}`).count()).toBe(0);
+      expect(ui.errors).toEqual([]);
+    } finally {
+      await ui.close();
+    }
+  }, T);
+
+  test("settings B in the iOS app: twelve App icon tiles, Midnight chosen; a tap chooses another and tells iOS", async () => {
+    // The iOS shell's mark (lib.rs sets it before any page script runs).
+    const ui = await openSettingsTab({ init: [() => { window.__HUT_MOBILE__ = "ios"; }] });
+    try {
+      await openAppearance(ui);
+      expect(await ui.page.$$eval(".m-sset", (els) => els.map((e) => e.dataset.group))).toEqual(["theme", "appIcon", "termText", "fonts"]);
+      expect(await ui.page.textContent(`${GROUP("appIcon")} .m-sset-head`)).toBe("App icon");
+      expect(await texts(ui, ".m-appicon-name")).toEqual([
+        "Midnight", "Ink", "Lagoon", "Sunset", "Shallows", "Abyss", "Pearl", "Coral", "Kelp", "Terminal", "Driftwood", "Mist",
+      ]);
+      // Every tile's picture loads.
+      await ui.page.waitForFunction(() => [...document.querySelectorAll(".m-appicon img")].every((i) => i.complete && i.naturalWidth > 0));
+      expect(await ui.page.getAttribute('.m-appicon[data-app-icon="midnight"]', "aria-pressed")).toBe("true");
+      expect(await ui.page.locator('.m-appicon[aria-pressed="true"]').count()).toBe(1);
+      // The page told iOS at boot: the app's own icon.
+      expect(ui.backend.callsOf("app_icon_set")[0]).toEqual({ id: "" });
+      await ui.page.click('.m-appicon[data-app-icon="coral"]');
+      await ui.page.waitForFunction(() => document.querySelector('.m-appicon[data-app-icon="coral"]')?.getAttribute("aria-pressed") === "true");
+      expect(await setting(ui, "appIcon")).toBe("coral");
+      expect(await ui.page.getAttribute('.m-appicon[data-app-icon="midnight"]', "aria-pressed")).toBe("false");
+      expect(ui.backend.callsOf("app_icon_set").at(-1)).toEqual({ id: "coral" });
+      // Back to Midnight is stored as "", the app's own icon.
+      await ui.page.click('.m-appicon[data-app-icon="midnight"]');
+      await ui.page.waitForFunction(async () => (await import("/src/settings.js")).getSetting("appIcon") === "");
+      expect(ui.backend.callsOf("app_icon_set").at(-1)).toEqual({ id: "" });
+      await assertTargets(ui.page, ".m-appicon");
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();

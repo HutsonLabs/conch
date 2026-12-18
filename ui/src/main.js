@@ -651,8 +651,8 @@ async function bootstrap() {
     initUpdate(); // update pill left of ⌘P; a no-op in the browser
     initQuickTerminal(); // hands the quick terminal's hotkey to Rust; a no-op in the browser
     initNotch(); // the notch overlay's feed (notchSync.js); a no-op in the browser
-    initAppIcon(); // the chosen Dock icon (appIconSync.js); the macOS app only
   }
+  initAppIcon(); // the chosen Dock or home-screen icon (appIconSync.js); the macOS and iOS apps only
   initTree(); // registers its onAnchorChange listener synchronously
   // Agents coming to wait on you or finishing, said to a screen reader; and
   // the one-time line pointing at the Sessions view (placeHintsUi.js).

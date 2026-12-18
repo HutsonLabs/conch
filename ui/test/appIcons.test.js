@@ -6,7 +6,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULTS } from "../src/settings.js";
 import {
-  APP_ICON_IDS, DEFAULT_APP_ICON, appIconArt, appIconChoosable, appIconName, appIconShown, appIconValue, restyles,
+  APP_ICON_IDS, DEFAULT_APP_ICON, appIconArt, appIconChoosable, appIconPlatform, appIconName, appIconShown, appIconValue, restyles,
 } from "../src/appIcons.js";
 
 const UI = join(import.meta.dir, "..");
@@ -19,8 +19,38 @@ test("the twelve icons, Midnight first, the same list as app_icon.rs", () => {
   expect([...list.matchAll(/"([a-z]+)"/g)].map((m) => m[1])).toEqual(APP_ICON_IDS);
 });
 
-test("no picker outside the macOS app (`th web` here)", () => {
+test("no picker outside the macOS and iOS apps (`th web` here)", () => {
   expect(appIconChoosable()).toBe(false);
+});
+
+test("the picker per platform: the Mac's Dock, the iPhone's and iPad's home screen, nowhere else", () => {
+  const cl = (...names) => ({ contains: (c) => names.includes(c) });
+  const tauri = { __TAURI__: {} };
+  const ios = { __TAURI__: {}, __HUT_MOBILE__: "ios" };
+  expect(appIconPlatform(tauri, cl("mac"))).toBe("mac");
+  expect(appIconPlatform(ios, cl("mobile"))).toBe("ios");
+  expect(appIconPlatform(ios, cl("ipad"))).toBe("ios");
+  // Linux's app, `th web` (a Mac's browser too), a browser preview of the phone, Android.
+  expect(appIconPlatform(tauri, cl("linux"))).toBe(null);
+  expect(appIconPlatform({}, cl("mac"))).toBe(null);
+  expect(appIconPlatform({}, cl("mobile"))).toBe(null);
+  expect(appIconPlatform({ __TAURI__: {}, __HUT_MOBILE__: "android" }, cl("mobile"))).toBe(null);
+  expect(appIconChoosable(ios, cl("mobile"))).toBe(true);
+  expect(appIconChoosable(tauri, cl("linux"))).toBe(false);
+});
+
+test("the iOS app's icon config points at the full-bleed master", () => {
+  const conf = JSON.parse(readFileSync(join(UI, "../src-tauri/tauri.ios.conf.json"), "utf8"));
+  for (const p of conf.bundle.icon) expect(existsSync(join(UI, "../src-tauri", p))).toBe(true);
+  expect(conf.bundle.icon).toEqual(["icons/conch/masters/midnight-ios-1024.png"]);
+});
+
+test("no icon left with the old `>_` artwork: the favicon and the maskable icon are the conch", () => {
+  for (const f of ["favicon.svg", "icons/icon-full.svg"]) {
+    const svg = readFileSync(join(UI, f), "utf8");
+    expect(svg).not.toContain("polyline");
+    expect(svg).toContain("#1e3a8a"); // Midnight's ground
+  }
 });
 
 test("every tile has its picture", () => {

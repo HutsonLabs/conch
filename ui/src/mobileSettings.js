@@ -4,7 +4,8 @@
 // key, Display (Appearance, the terminal text stepper inline, Keyboard), then
 // the rest of today's settings one push away (settingsModal.js's sections,
 // About). Appearance is pushed: the theme grid filtered Dark / Light, the
-// terminal text with a live preview, the fonts. Styles: ui/mobile/settings.css.
+// app icon (the iOS app: the Conch icons as tiles, appIcons.js), the terminal
+// text with a live preview, the fonts. Styles: ui/mobile/settings.css.
 //
 // The data is the app's own: the servers anchors.js's (serverGroups), their
 // state remoteStatus's, the key deviceKey.js's, every value settings.js's
@@ -27,6 +28,9 @@ import { openAbout } from "./about.js";
 import { openServerSheet } from "./mobileServerSheet.js";
 import { deviceName } from "./mobileStore.js";
 import { kitIcon } from "./mobileIcons.js";
+import {
+  APP_ICON_IDS, appIconArt, appIconChoosable, appIconName, appIconShown, appIconValue,
+} from "./appIcons.js";
 import {
   settingsRoot, serverRow, termText, stepTermText, clampTermText, themeGrid, appearanceOf, TERM_TEXT,
 } from "./mobileSettingsModel.js";
@@ -312,6 +316,36 @@ function themeSection(sources) {
   return section({ id: "theme", title: "Theme", foot: FOOT }, seg, grid, all);
 }
 
+/// The home screen's icon: the twelve Conch icons as tiles, styled as the
+/// theme grid is (a ring, a check and a bold name on the chosen one). The
+/// choice is the setting `appIcon`; appIconSync.js hands it to iOS. Only in
+/// the iOS app (appIcons.js appIconPlatform).
+function appIconSection() {
+  if (!appIconChoosable()) return null;
+  const on = appIconShown(getSetting("appIcon"));
+  const grid = el("div", "m-appicons");
+  for (const id of APP_ICON_IDS) {
+    const b = el("button", "m-appicon" + (id === on ? " on" : ""));
+    b.type = "button";
+    b.dataset.appIcon = id;
+    b.setAttribute("aria-label", appIconName(id));
+    b.setAttribute("aria-pressed", String(id === on));
+    const art = el("span", "m-appicon-art");
+    art.setAttribute("aria-hidden", "true");
+    const img = el("img");
+    img.src = appIconArt(id);
+    img.alt = "";
+    img.draggable = false;
+    art.append(img);
+    const name = el("span", "m-appicon-name", appIconName(id));
+    name.setAttribute("aria-hidden", "true");
+    b.append(art, name);
+    b.addEventListener("click", () => setSettings({ appIcon: appIconValue(id) }));
+    grid.append(b);
+  }
+  return section({ id: "appIcon", title: "App icon", foot: "iOS draws the chosen icon dark, clear or tinted with the rest of your Home Screen." }, grid);
+}
+
 function termTextSection() {
   const tt = termText(getSetting("termFontSize"));
   const preview = el("div", "m-tprev");
@@ -377,8 +411,9 @@ export function renderAppearance(screen, route, ctx) {
     if (!live) return;
     const f = document.activeElement;
     const keep = root.contains(f) ? (f.dataset.theme ? `[data-theme="${CSS.escape(f.dataset.theme)}"]`
+      : f.dataset.appIcon ? `[data-app-icon="${f.dataset.appIcon}"]`
       : f.dataset.appearance ? `[data-appearance="${f.dataset.appearance}"]` : f.classList.contains("m-srange") ? ".m-srange" : null) : null;
-    root.replaceChildren(themeSection([DEFAULT_SOURCE, ...(catalogNow() ?? [])]), termTextSection(), fontsSection());
+    root.replaceChildren(...[themeSection([DEFAULT_SOURCE, ...(catalogNow() ?? [])]), appIconSection(), termTextSection(), fontsSection()].filter(Boolean));
     if (keep) root.querySelector(keep)?.focus({ preventScroll: true });
   };
   paint();

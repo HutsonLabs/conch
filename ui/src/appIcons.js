@@ -1,6 +1,6 @@
-// The Conch app icons the macOS app offers for its Dock icon, and what a
-// stored `appIcon` means (Settings › Appearance › App icon). Pure: the push
-// to Rust is appIconSync.js.
+// The Conch app icons the macOS app offers for its Dock icon and the iOS app
+// for its home-screen icon, and what a stored `appIcon` means (Settings ›
+// Appearance › App icon). Pure: the push to Rust is appIconSync.js.
 
 /// The icons, the default first (app_icon.rs ICONS). Each tile's picture is
 /// ui/icons/app-icons/<id>.png (scripts/render-app-icons.sh).
@@ -23,6 +23,16 @@ export const appIconValue = (id) => (id === DEFAULT_APP_ICON ? "" : id);
 /// Whether the Mac's icon style draws the Dock icon itself (Clear, Tinted).
 export const restyles = (style) => style === "clear" || style === "tinted";
 
-/// Whether this page can choose: the macOS desktop app.
-export const appIconChoosable = () =>
-  !!globalThis.window?.__TAURI__ && !!globalThis.document?.documentElement?.classList?.contains("mac");
+/// Which app this page can choose an icon for: "mac" (the Dock, the macOS
+/// app: __TAURI__ and html.mac), "ios" (the home screen, the iPhone or iPad
+/// app: its shell's __HUT_MOBILE__ and html.mobile / html.ipad), or null
+/// (`th web`, Linux, a browser preview of the phone layout).
+export function appIconPlatform(win = globalThis.window, cl = globalThis.document?.documentElement?.classList) {
+  if (!win || !cl) return null;
+  if (win.__TAURI__ && cl.contains("mac")) return "mac";
+  if (win.__HUT_MOBILE__ === "ios" && (cl.contains("mobile") || cl.contains("ipad"))) return "ios";
+  return null;
+}
+
+/// Whether this page can choose an icon at all.
+export const appIconChoosable = (win, cl) => appIconPlatform(win, cl) !== null;

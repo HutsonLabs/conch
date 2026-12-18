@@ -20,6 +20,13 @@
 // A picture on the Dock is drawn as it is: the Mac's Clear and Tinted icon
 // styles can't restyle it. With either one on, the Dock gets the bundle's own
 // icon back (nil), which follows the style, and the settings row says so.
+//
+// iOS has the API macOS lacks. The app is built with every .icon document
+// (gen/apple/project.yml): Midnight as the primary icon, the other eleven as
+// alternate icons, so each keeps its real Dark, Clear and Tinted appearances.
+// Choosing one is UIApplication.setAlternateIconName (nil for Midnight); iOS
+// keeps the choice and restyles it itself, so there is nothing to save or
+// apply again here.
 
 /// The icons offered, the default first. Display names are the ids
 /// capitalized (ui/src/appIcons.js keeps the same list).
@@ -265,6 +272,78 @@ mod mac {
     }
 }
 
+#[cfg(target_os = "ios")]
+pub use ios::*;
+
+#[cfg(target_os = "ios")]
+mod ios {
+    use super::*;
+    use std::ffi::{CStr, CString};
+
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+
+    /// The settled choice, and iOS's icon style: iOS draws every appearance
+    /// of every icon itself, so the page has nothing to explain.
+    #[derive(serde::Serialize)]
+    pub struct AppIconState {
+        id: String,
+        style: IconStyle,
+    }
+
+    /// Choose the home screen's icon ("" for the app's own, Midnight).
+    #[tauri::command]
+    pub fn app_icon_set(app: tauri::AppHandle, id: String) -> AppIconState {
+        let id = settle(&id);
+        let name = id.clone();
+        let _ = app.run_on_main_thread(move || apply(&name));
+        AppIconState {
+            id,
+            style: IconStyle::Regular,
+        }
+    }
+
+    /// The alternate icon iOS shows now ("" for the primary). Main thread.
+    unsafe fn current(ui: *mut AnyObject) -> String {
+        let name: *mut AnyObject = msg_send![ui, alternateIconName];
+        if name.is_null() {
+            return String::new();
+        }
+        let utf8: *const std::ffi::c_char = msg_send![name, UTF8String];
+        if utf8.is_null() {
+            return String::new();
+        }
+        CStr::from_ptr(utf8).to_string_lossy().into_owned()
+    }
+
+    /// Put a settled id on the home screen. Main thread. iOS tells the user
+    /// with an alert each time the icon changes, so the same icon again (the
+    /// page sends the choice at every launch) is left alone.
+    fn apply(id: &str) {
+        // SAFETY: UIApplication's shared instance, on the main thread, where
+        // its icon API must be called; the name is a live NSString or nil;
+        // the completion handler is nullable.
+        unsafe {
+            let ui: *mut AnyObject = msg_send![class!(UIApplication), sharedApplication];
+            if ui.is_null() {
+                return;
+            }
+            let supported: bool = msg_send![ui, supportsAlternateIcons];
+            if !supported || current(ui) == id {
+                return;
+            }
+            let name: *mut AnyObject = if id.is_empty() {
+                std::ptr::null_mut()
+            } else {
+                let Ok(c) = CString::new(id) else { return };
+                msg_send![class!(NSString), stringWithUTF8String: c.as_ptr()]
+            };
+            let done: *const block2::Block<dyn Fn(*mut AnyObject)> = std::ptr::null();
+            let _: () = msg_send![ui, setAlternateIconName: name, completionHandler: done];
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,5 +410,26 @@ mod tests {
                 "{id}.icon"
             );
         }
+    }
+
+    /// The iOS app is built with every icon: Midnight as its own, the others
+    /// as the alternate icons app_icon_set chooses between, in the Xcode
+    /// project and the spec it is kept beside.
+    #[test]
+    fn the_ios_app_carries_every_icon() {
+        let apple = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("gen/apple");
+        let alternates = ICONS[1..].join(" ");
+        let pbx = std::fs::read_to_string(apple.join("term-hut.xcodeproj/project.pbxproj")).unwrap();
+        let yml = std::fs::read_to_string(apple.join("project.yml")).unwrap();
+        for text in [&pbx, &yml] {
+            assert!(text.contains(&format!("ASSETCATALOG_COMPILER_APPICON_NAME: {DEFAULT_ID}"))
+                || text.contains(&format!("ASSETCATALOG_COMPILER_APPICON_NAME = {DEFAULT_ID};")));
+            assert!(text.contains(&format!("\"{alternates}\"")), "alternate icons: {alternates}");
+            assert!(text.contains("ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS"));
+        }
+        for id in ICONS {
+            assert!(pbx.contains(&format!("/* {id}.icon in Resources */")), "{id}.icon in the iOS target");
+        }
+        assert!(!pbx.contains("ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;"));
     }
 }

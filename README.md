@@ -414,7 +414,8 @@ on its own (`install`, `start`, `stop`, `url`, `open`).
 
 ## Build a .app / .dmg
 
-Generate icons once (`cargo tauri icon path/to/icon.png`), then:
+The icons are committed (`scripts/render-app-icons.sh` redraws them from the
+Conch `.icon` documents in `src-tauri/icons/conch`), so:
 
 ```sh
 cd src-tauri && cargo tauri build

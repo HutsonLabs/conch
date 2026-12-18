@@ -1,50 +1,118 @@
 [
   {
     "id": "ink",
-    "name": "Ink"
+    "name": "Ink",
+    "ground": [
+      "#2b2b30",
+      "#0c0c0e"
+    ],
+    "ink": "#f4f4f5"
   },
   {
     "id": "midnight",
-    "name": "Midnight"
+    "name": "Midnight",
+    "ground": [
+      "#1e3a8a",
+      "#0b1530"
+    ],
+    "ink": "#ffb4a2"
   },
   {
     "id": "lagoon",
-    "name": "Lagoon"
+    "name": "Lagoon",
+    "ground": [
+      "#14958a",
+      "#053b3b"
+    ],
+    "ink": "#f6e2bd"
   },
   {
     "id": "sunset",
-    "name": "Sunset"
+    "name": "Sunset",
+    "ground": [
+      "#ff9a62",
+      "#c2346b"
+    ],
+    "ink": "#ffffff"
   },
   {
     "id": "shallows",
-    "name": "Shallows"
+    "name": "Shallows",
+    "ground": [
+      "#7fe3f2",
+      "#1f8fc4"
+    ],
+    "ink": "#ffffff"
   },
   {
     "id": "abyss",
-    "name": "Abyss"
+    "name": "Abyss",
+    "ground": [
+      "#3b1d5e",
+      "#14061f"
+    ],
+    "ink": [
+      "#ff9ec7",
+      "#ffcf8a",
+      "#9df3e1"
+    ]
   },
   {
     "id": "pearl",
-    "name": "Pearl"
+    "name": "Pearl",
+    "ground": [
+      "#fffaf0",
+      "#efe0c4"
+    ],
+    "ink": "#8b0909"
   },
   {
     "id": "coral",
-    "name": "Coral"
+    "name": "Coral",
+    "ground": [
+      "#ffb19a",
+      "#ff6f8a"
+    ],
+    "ink": "#1b1f4a"
   },
   {
     "id": "kelp",
-    "name": "Kelp"
+    "name": "Kelp",
+    "ground": [
+      "#c9f0a0",
+      "#5fbf8f"
+    ],
+    "ink": "#0f3b2b"
   },
   {
     "id": "terminal",
-    "name": "Terminal"
+    "name": "Terminal",
+    "ground": [
+      "#1f2522",
+      "#080a09"
+    ],
+    "ink": "#3cff8f"
   },
   {
     "id": "driftwood",
-    "name": "Driftwood"
+    "name": "Driftwood",
+    "ground": [
+      "#5a3a22",
+      "#24160d"
+    ],
+    "ink": "#ffbf5e"
   },
   {
     "id": "mist",
-    "name": "Mist"
+    "name": "Mist",
+    "ground": [
+      "#eef3ff",
+      "#cfdcf3"
+    ],
+    "ink": [
+      "#6b5bd6",
+      "#c0548f",
+      "#e0794d"
+    ]
   }
 ]

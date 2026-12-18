@@ -1,0 +1,6 @@
+{
+  "default": "midnight-1024.png",
+  "bg_color": "#0b1530",
+  "android_bg": "midnight-ground-1024.png",
+  "android_fg": "midnight-glyph-1024.png"
+}

@@ -5,6 +5,13 @@ baked in, centred on a 1024pt canvas. Each variant: a gradient background, the
 glyph as a glass layer (Icon Composer lifts it: specular, shadow), and a Dark
 appearance with a near-black ground and the glyph in the variant's colour.
   python3 -I scripts/conch-icons.py   # writes src-tauri/icons/conch
+
+Also the flat drawings of the default (Midnight) for everywhere Icon Composer
+doesn't reach, in src-tauri/icons/conch/masters/ (scripts/render-app-icons.sh
+turns them into PNGs): the tile on Apple's grid (Linux, Windows), the ground
+alone and the glyph alone (Android's adaptive layers), and the full-bleed
+square (maskable web icons); and the web UI's ui/favicon.svg and
+ui/icons/icon-full.svg.
 """
 import json, re, sys, os, shutil
 
@@ -97,6 +104,28 @@ VARIANTS = [
     ("mist", "Mist", ["#eef3ff", "#cfdcf3"], ["#6b5bd6", "#c0548f", "#e0794d"], ["#a99cff", "#f08cc0", "#ffb08a"]),
 ]
 
+DEFAULT = "midnight"
+TILE, TILE_AT, TILE_R = 824, 100, 185   # Apple's grid: the tile, its inset, its corner
+
+def flat_svg(bg, ink, *, tile=True, ground=True, glyph=True, glyph_scale=1.0, size=1024, inset=TILE_AT, radius=TILE_R):
+    """A flat drawing on a 1024 canvas: the variant's gradient ground (as its
+    .icon has it: top to 85% down) and its glyph, without Icon Composer's
+    glass. tile: a rounded tile inset on the canvas; else full-bleed."""
+    side = size - 2 * inset if tile else size
+    at = inset if tile else 0
+    stops = "".join(f'<stop offset="{k/(len(bg)-1):.3f}" stop-color="{c}"/>' for k, c in enumerate(bg))
+    defs = f'<linearGradient id="bg" gradientUnits="userSpaceOnUse" x1="0" y1="{at}" x2="0" y2="{f(at + side*0.85)}">{stops}</linearGradient>'
+    body = ""
+    if ground:
+        r = f' rx="{f(radius * side / TILE)}"' if tile else ""
+        body += f'<rect x="{at}" y="{at}" width="{side}" height="{side}"{r} fill="url(#bg)"/>'
+    if glyph:
+        inner = re.search(r"<svg[^>]*>(.*)</svg>", glyph_svg(ink), re.S).group(1).replace('id="g"', 'id="ink"').replace("url(#g)", "url(#ink)")
+        k = side / CANVAS * glyph_scale
+        off = at + (side - CANVAS * k) / 2
+        body += f'<g transform="translate({f(off)} {f(off)}) scale({f(k)})">{inner}</g>'
+    return f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 {size} {size}"><defs>{defs}</defs>{body}</svg>\n'
+
 POS = {"scale": 1, "translation-in-points": [0, 0]}
 def layer(name, image, light):
     """light=True: the Default glyph, hidden in Dark and Tinted; else the Dark
@@ -133,6 +162,25 @@ if __name__ == "__main__":
         with open(os.path.join(doc, "Assets", "glyph.svg"), "w") as fh: fh.write(glyph_svg(ink))
         with open(os.path.join(doc, "Assets", "glyph-dark.svg"), "w") as fh: fh.write(glyph_svg(dark))
         with open(os.path.join(doc, "icon.json"), "w") as fh: json.dump(document(bg, ink, dark), fh, indent=2)
-        meta.append({"id": vid, "name": name})
+        meta.append({"id": vid, "name": name, "ground": bg, "ink": ink})
     with open(os.path.join(out, "variants.json"), "w") as fh: json.dump(meta, fh, indent=2)
+    # The default's flat drawings (see the docstring).
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+    _, _, bg, ink, _ = next(v for v in VARIANTS if v[0] == DEFAULT)
+    masters = os.path.join(out, "masters")
+    os.makedirs(masters, exist_ok=True)
+    flats = {
+        os.path.join(masters, f"{DEFAULT}-flat.svg"): flat_svg(bg, ink),
+        os.path.join(masters, f"{DEFAULT}-ground.svg"): flat_svg(bg, ink, tile=False, glyph=False),
+        # Android's foreground layer: the glyph inside the adaptive icon's
+        # safe circle (66 of 108).
+        os.path.join(masters, f"{DEFAULT}-glyph.svg"): flat_svg(bg, ink, tile=False, ground=False, glyph_scale=0.8),
+        # Maskable: full-bleed, the glyph inside the safe circle (80%).
+        os.path.join(root, "ui", "icons", "icon-full.svg"): flat_svg(bg, ink, tile=False, glyph_scale=0.8, size=512),
+        # The browser tab's icon: the tile nearly to the edge, so it reads at 16px.
+        os.path.join(root, "ui", "favicon.svg"): flat_svg(bg, ink, size=64, inset=2, radius=TILE_R * 1.1),
+    }
+    for path, svg in flats.items():
+        if os.path.isdir(os.path.dirname(path)):
+            with open(path, "w") as fh: fh.write(svg)
     print(f"bbox {x0:.3f},{y0:.3f} {x1-x0:.3f}x{y1-y0:.3f}; {len(VARIANTS)} documents in {out}")

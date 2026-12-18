@@ -18,8 +18,10 @@ mod agent_context;
 mod agents;
 mod anchors;
 mod applog;
-// Settings › Appearance › App icon: the chosen Conch icon on the Dock.
-#[cfg(any(target_os = "macos", test))]
+// Settings › Appearance › App icon: the chosen Conch icon on the Dock, or
+// the iPhone's and iPad's home screen.
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
+#[cfg_attr(target_os = "ios", allow(dead_code))] // the Dock's half
 mod app_icon;
 mod assets;
 mod claude;
@@ -3078,7 +3080,7 @@ pub fn run() {
             reduce_transparency::os_reduce_transparency,
             #[cfg(target_os = "macos")]
             reduce_transparency::os_voiceover,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
             app_icon::app_icon_set,
             #[cfg(target_os = "macos")]
             window_buttons::window_buttons,

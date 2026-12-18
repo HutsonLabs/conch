@@ -3,7 +3,7 @@
   "identifier": "com.hutsonlabs.termhut",
   "bundle": {
     "createUpdaterArtifacts": false,
-    "icon": ["icons/icon.png"],
+    "icon": ["icons/conch/masters/midnight-ios-1024.png"],
     "iOS": {
       "minimumSystemVersion": "17.0"
     }
