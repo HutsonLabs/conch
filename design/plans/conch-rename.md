@@ -48,7 +48,7 @@ Site: ≈88 files, almost all under `site/termhut/`, `design/termhut/`, `worker/
 | D6 | GitHub repo `HutsonLabs/term.hut` | Rename to `HutsonLabs/conch` in the last slice. GitHub redirects the old name (API + git). | Release mirror, worker `repo:`, LICENSE notice, Spaces. |
 | D7 | `.app` name `term.hut.app` → `Conch.app` | Change `productName`; ship a one-time relaunch-from-new-path step (§6.3). | The Tauri updater replaces the bundle in place, so an upgraded install would stay `term.hut.app` without it. **Needs a spike.** |
 | D8 | Site path | `/conch/` canonical; `/termhut/*` stays live for downloads (same handler, no redirect hop for the updater) and 301s for pages. | Updater and install scripts must not depend on redirects. |
-| D9 | Subdomain | Add `conch.hutsonlabs.com`; `termhut.hutsonlabs.com` → `/conch/` in one hop. | Matches the existing subdomain scheme. |
+| D9 | Site paths | Canonical `https://hutsonlabs.com/conch/*`. **No `conch.hutsonlabs.com`.** `termhut.hutsonlabs.com/<path>` 301s to `hutsonlabs.com/conch/<path>` in one hop. | Since 2026-12-13 the site is one Worker (`hutsonlabs-com`) serving `hutsonlabs.com/<p>/`; the old product subdomains exist only as 301s on `hutsonlabs-redirects`. |
 | D10 | Package names | deb/rpm `conch` (Replaces/Conflicts/Provides `term.hut`), AUR `conch-bin` (provides/conflicts `term-hut`), cask `hl-conch` (`hl-termhut` via tap migration). | Avoid side-by-side installs. |
 | D11 | Docker image + volume | Publish `ghcr.io/hutsonlabs/conch` **and** keep pushing `…/term.hut`; compose service `conch`; **volume name stays `termhut-home`**. | Renaming the volume loses users' data. |
 | D12 | Sunset for compat aliases (old env vars, `termhut://` generation, `release.sh` step alias) | ≥ 2 minor releases and ≥ 6 months. The `th` alias, `/termhut/latest.json` and old release assets: forever. | |
@@ -262,7 +262,21 @@ installs; fresh installs get `Conch.app`.
   the same manifest on both, forever. Pubkey unchanged. The Linux `latest.json` points old
   `term.hut` installs at the `conch` package.
 - **Homebrew:** cask `hl-conch` (`scripts/ci/brew-cask.sh:41`, `.workflows/release.yml:335`) +
-  `tap_migrations.json` for `hl-termhut`; fix the `termhut.hutsonlabs.com` URL in `brew.rs`/cask template.
+  `tap_migrations.json` for `hl-termhut`. Its `url` is
+  `https://hutsonlabs.com/conch/releases/download/v#{version}/Conch_#{version}.dmg` and its livecheck
+  `https://hutsonlabs.com/conch/download`, never a subdomain. The live `hl-termhut` cask in
+  `hutsonlabs/tap` still uses `termhut.hutsonlabs.com` (works only through the 301); the `kit brew`
+  fixtures copy it (`src-tauri/crates/hut-kit/src/ops/brew.rs:993,1015,1115-1116,1194`) — move them
+  to `hutsonlabs.com/conch/...` with the cask.
+- **Every site URL in this repo moves to `https://hutsonlabs.com/conch`** (the `/termhut` paths keep
+  answering for shipped builds, §9): `src-tauri/tauri.conf.json:49` (updater, both endpoints),
+  `hut-proto/src/install.rs:35` `RELEASES` and its tests (`tests/install_plan.rs:24`,
+  `tests/recovery.rs:47`), `scripts/publish-release.sh:21-24,139-142`, `latest-json-linux.sh:24`,
+  `build-flatpak.sh:21,27`, `termhut-install.sh:4,25`, `wsl/termhut-wsl.{sh:35,cmd:18,ps1:62,79}`,
+  `ci/brew-cask.sh:6`, `.workflows/release.yml:37,337`, `finish-release.yml:17`,
+  `packaging/aur/PKGBUILD:14,25`, `docker/Dockerfile:2,21,37`, `docs/remote-server.md:35`,
+  `README.md:359,403`, `PRODUCT.md:180,187`. Check after: `rg 'hutsonlabs\.com/termhut|termhut\.hutsonlabs'`
+  returns only the compatibility code and its tests.
 - **AUR:** `conch-bin` (`packaging/aur/PKGBUILD:9,21`) with provides/conflicts/replaces `term-hut-bin`.
 - **Flatpak:** file names stay (D3).
 - **Docker:** `docker/Dockerfile:7`, `docker-compose.yml:14` — push both image names; service `conch`;
@@ -288,9 +302,11 @@ installs; fresh installs get `Conch.app`.
   repo `HutsonLabs/conch` after D6.
 - `worker/conch.js`: `pointHere()` regex (`:202`) adds `HutsonLabs/conch`; title `` `Conch ${tag}` ``
   (`:120`); UA `conch-website` (`:176`); comments.
-- `redirects/index.js:14`: `SUBDOMAINS` becomes a map `{ termhut: "/conch", conch: "/conch" }`;
-  `redirects/wrangler.jsonc:23` adds `conch.hutsonlabs.com`; `redirects/index.test.js:6,14-15,20`
-  updated plus a `conch` case.
+- `redirects/index.js:14`: `SUBDOMAINS` becomes a map `{ bear: "/bear", …, termhut: "/conch" }` so
+  `termhut.hutsonlabs.com/<path>` lands on `/conch/<path>` in one hop (not via `/termhut/`).
+  **No new custom domain** (D9). `redirects/index.test.js:6,14-15,20` updated. The redirects Worker is
+  deployed by hand: `npx wrangler deploy -c redirects/wrangler.jsonc`.
+- `README.md:111` keeps `termhut.hutsonlabs.com` in the old-subdomains list (shipped apps still use it).
 - `.workflows/release.yml:81`: smoke `/conch/`; also assert `/termhut/` 301s and
   `/termhut/latest.json` returns 200 JSON.
 
@@ -336,6 +352,23 @@ installs; fresh installs get `Conch.app`.
 - Not the CLI, leave: HTML `<th>` (`Docs.jsx`, `content.card.html`, Provenance pages),
   `.thut-prose th`, the `th-sess`/`th-file`/… SVG classes in `site/index.html:87-102`.
 
+### 8.6 Other repos
+
+Swept every checkout in `~/code` (2026-12-18). Only Spaces needs real work.
+
+| Repo | What | Change |
+|---|---|---|
+| **Spaces** (`~/code/repos`, `HutsonLabs/spaces`) — "Open in term.hut" | Launch link `termhut://clone?…` (`crates/core/src/platform.rs:22-24`, tests `:54`, `api-space/tests/termhut_local.rs:218`) | Keep emitting `termhut://` until the oldest supported app registers `conch://` (D12), then switch. The app parses both (§6). |
+| | API `/api/space/v1/termhut/*` (`api-v1/src/handlers/termhut.rs`, `context.rs:560,606-608`, `api-space/src/lib.rs:376`); the app calls `api/space/v1/termhut/redeem` (`src-tauri/src/spaces_link.rs:337`) | Add `/api/space/v1/conch/*` aliases on the same handlers; the app calls `conch/` first and falls back to `termhut/` (older forges); keep the old routes forever (older apps). |
+| | Visible strings: errors `termhut.rs:149,186`; new SSH key title `term.hut (<device>)` (`termhut.rs:252-257`, test `termhut_local.rs:245`) | "Conch is not enabled…"; `Conch (<device>)`. Existing keys keep their titles. |
+| | Config `[space.termhut]`, `space.termhut.*` (`platform_config.rs:3,21-23,143,387-391`), JSON `instance.termhut` | Read `space.conch.*` first, old keys still honored; return `instance.conch` and `instance.termhut` both. |
+| | Contract doc `docs/termhut-local.md` (+ this repo's copy `docs/plans/spaces-open.md`) | Rename to `conch-local.md`; "Open in Conch" / "Edit in Conch"; the "didn't open" toast links `https://hutsonlabs.com/conch/`. The SPA button isn't built yet, so it's born with the new name. |
+| | Leave | Table `space_termhut_ticket`, `theme-termhut.css` and `--termhut-*` tokens, `web/assets/pocket/sample.js` demo data, design notes. |
+| **hutsonlabs/tap** (Spaces, not checked out) | `Casks/hl-termhut.rb` on `termhut.hutsonlabs.com` | `Casks/hl-conch.rb` on `hutsonlabs.com/conch/...` + `tap_migrations.json` (§7). |
+| **devkit** (`~/code/devkit`, frozen) | Stub README/`install.sh:2-6` point at `~/code/term.hut/kit`; frozen test fixtures | Update the stub only at the repo rename (§9) to `~/code/conch/kit`. Leave the fixtures. |
+| editor, iceberg, hearth | Prose/comments only ("term.hut's …"): editor `desktop/src/{windows,menu,document}.rs`, `desktop/scripts/build.sh:53,152`, `web/shell/src/**`, `docs/*.md`; iceberg `docs/proposals/tauri-direction/`; hearth `design/topshelf.html:6` | Optional comment rename at §9. Leave editor's vendored `excali_editor.js` and historical proposals. No URLs. |
+| bear, kodiak, tesser, veil, family-calendar, qaction-tui | — | Nothing. |
+
 ## 9. Slice 8 — Repo rename and cleanup
 
 - Rename `HutsonLabs/term.hut` → `HutsonLabs/conch` (and the Spaces mirror); update
@@ -366,6 +399,7 @@ localStorage `hut.mobile.*`, `hut.spaces.*`; Xcode target names; CSS prefix `thu
 | 5 Paths/env/scheme | term.hut | **high** (live holders, tokens) | +2 |
 | 6 Packaging/release | term.hut + forge + tap + AUR | medium | with 4–5 |
 | 7b Site: install commands, artifact names | com.hutsonlabs | medium | same day as 6 |
+| Spaces: `/conch/` API aliases, strings, config | repos | low | before 5 (the app's `conch/` call needs it, or falls back) |
 | 8 Repo rename, cleanup | both | low | after sunset |
 
 Every slice: unit suites, `ui` e2e (desktop + `/view/phone`), `release_readiness.rs`, docker sshd
@@ -374,4 +408,6 @@ Bear Beta test Mac (m1pro64): install old → update through the updater → che
 paired phone, remote shells, `th` and `conch`, a crontab agent, a deep link, a workspace file.
 
 User actions (not doable from code): App Store Connect name and screenshots; forge secret rename;
-Homebrew tap; AUR package; GitHub and Spaces repo rename; DNS/route for `conch.hutsonlabs.com`.
+Homebrew tap; AUR package; GitHub and Spaces repo rename; hand-deploy of `hutsonlabs-redirects`
+(`npx wrangler deploy -c redirects/wrangler.jsonc`) after its `termhut → /conch` change. No DNS work:
+Conch has no subdomain.
