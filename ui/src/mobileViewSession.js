@@ -1,10 +1,12 @@
-// The session view (design/plans/iphone-redesign.md §3 "Navigation"), registered
-// with the router at import (mobileRouter.js registerView; mobileUi.js
-// imports this module). N2's stub: today's project panel with the session's terminal in front.
-// The screen's slice replaces this file's body with its own view; nothing
-// else (mobileUi.js included) changes for it.
+// The session view (design/plans/iphone-redesign.md §3 "Navigation"),
+// registered with the router at import (mobileRouter.js registerView;
+// mobileUi.js imports this module): the session screen (mobileSession.js,
+// session A). Pushed, so no tab bar and no accessory (Q2, Q10); its own glass
+// top stands in for the router's bar, so it has no actions there.
 import { registerView } from "./mobileRouter.js";
+import { renderSession } from "./mobileSession.js";
 
 registerView("session", {
-  render: (screen, route, ctx) => ctx.legacy.panel(route),
+  render: (screen, route, ctx) => renderSession(screen, route, ctx),
+  actions: () => [],
 });

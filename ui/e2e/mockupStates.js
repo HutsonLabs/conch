@@ -38,8 +38,41 @@ export const PAGES = ["now", "projects", "project", "session", "review", "search
 // tabOf). The ids follow iphoneWorld.js; a slice corrects them to what its
 // screen keys on.
 const PROJECT = (seg = "sessions") => ({ tab: "projects", route: { view: "project", id: "termhut", seg } });
-const SESSION = (id = "termhut-wait") => ({ tab: "projects", route: { view: "session", id, ref: `term:${id}` } });
+// A session's route is its ref, `<server key>/<project id>/term:<tab id>`
+// (mobileRouter.js sessionRef): a project's first shell is term:tab1.
+const SESSION = (project = "termhut", conn = "hutson@studio:0", tab = "term:tab1") => ({
+  tab: "projects",
+  route: { view: "session", id: `${project}/${tab}`, ref: `${conn}/${project}/${tab}` },
+});
 const REVIEW = { tab: "projects", route: { view: "review", target: "termhut-done" } };
+
+const enc = (str) => [...new TextEncoder().encode(str)];
+
+/// Session A: three sessions in term.hut — claude asking (the transcript of
+/// iphoneWorld.js SCREENS), zsh, claude working — with the first in front.
+async function sessionA({ ui, page, sleep }) {
+  const { SCREENS } = await import("./iphoneWorld.js");
+  await page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length >= 1);
+  await page.evaluate(async () => {
+    const t = await import("/src/terminals.js");
+    await t.newTab();
+    await t.newTab();
+  });
+  await page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length >= 3);
+  const ids = [...new Set(ui.backend.callsOf("pty_spawn").map((a) => a.termId))];
+  const out = (id, s) => ui.backend.emit(`pty://output/${id}`, { gen: 1, bytes: enc(s) });
+  out(ids[0], `\x1b]0;✳ Claude Code\x07${SCREENS.hut_studio_termhut_wait.replace(/\n/g, "\r\n")}`);
+  out(ids[1], "\x1b]0;zsh\x07");
+  out(ids[2], "\x1b]0;⠂ Claude Code\x07⏺ Writing project.html\r\n");
+  await sleep(300);
+  // Back to the first by the bar, as VoiceOver's adjustable would.
+  await page.focus(".m-ses-pages");
+  await page.keyboard.press("ArrowLeft");
+  await sleep(200);
+  await page.focus(".m-ses-pages");
+  await page.keyboard.press("ArrowLeft");
+  await page.evaluate(() => document.activeElement?.blur());
+}
 
 export const MOCKUP_STATES = {
   now: {
@@ -56,6 +89,9 @@ export const MOCKUP_STATES = {
   },
   session: {
     _: { nav: SESSION() },
+    // Reading: claude waiting on you in term.hut's first shell, a shell and
+    // a second claude after it; the bar on the first.
+    A: { steps: sessionA },
     M: { nav: { tab: "settings", route: { view: "settingsKeyboard" } } },
   },
   review: {
@@ -76,7 +112,7 @@ export const MOCKUP_STATES = {
     _: { nav: { tab: "now" } },
     A: { doc: { anchors: [], servers: [] } },
     C: { nav: SESSION() },
-    F: { nav: SESSION("hutserver-ended") },
+    F: { nav: SESSION("hutserver", "dev@box.tail3c1e.ts.net:0") },
   },
   accessibility: {
     _: { nav: { tab: "now" } },

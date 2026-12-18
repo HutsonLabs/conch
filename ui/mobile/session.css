@@ -1,1 +1,136 @@
 /* The iPhone redesign: session. Every selector starts with html.mobile (ui/test/mobileCssScope.test.js). */
+/* The session screen (design/iphone/session.html A; mobileSession.js): the
+   terminal full bleed, solid (it's the content), and over it the glass
+   controls only — Back, the title capsule and ⋯ on top (52pt row, 16pt in),
+   the session bar at the bottom (50pt, 21pt in) with the keyboard circle.
+   Typing or with the D-pad on, the top folds into a 30pt capsule
+   (body[data-mses-mini], mobileSession.js collapseTop). Every target is at
+   least 44pt. The glass is mobile.css's --m-glass-*, so Reduce Transparency
+   (html[data-glass="solid"]) makes it solid with a 1px edge.
+
+   §9, glass over a live terminal: the bars blur what scrolls under them,
+   which repaints with the terminal; the terminal's rows end above the bar,
+   so only the fades sit over live rows. Check the frame cost on a device. */
+
+/* The router's own chrome and the old panel's steps aside. */
+html.mobile body[data-mview="session"] :is(.m-nav, .m-edge-t, .m-edge-b, .m-ptabs, .m-newtab) { display: none !important; }
+
+/* The screen holds only the floating chrome: the terminal (#main) shows
+   through it and takes every touch the chrome doesn't. */
+html.mobile body[data-mview="session"] .m-screen {
+  padding: 0; overflow: hidden; background: transparent; pointer-events: none; z-index: 5;
+}
+html.mobile .m-ses { position: absolute; inset: 0; pointer-events: none; color: var(--m-label); font-family: var(--font-ui); }
+html.mobile .m-ses > * { pointer-events: auto; }
+html.mobile .m-ses .m-ses-layer { position: absolute; inset: 0; pointer-events: none; z-index: 1; }
+html.mobile .m-ses .m-ses-layer > * { pointer-events: auto; }
+
+/* The terminal, full bleed: no inset panel, no corners; its rows start
+   under the top row and end above the bar. */
+html.mobile body[data-mview="session"] #main {
+  visibility: visible; top: 0; left: 0; right: 0; bottom: 0; border-radius: 0; box-shadow: none; background: var(--bg);
+}
+html.mobile body[data-mview="session"] #terminal-stack {
+  margin: calc(var(--m-sat) + 60px) calc(10px + var(--m-sar)) calc(var(--m-ses-bar-bottom) + 50px + 17px) calc(12px + var(--m-sal));
+}
+html.mobile body[data-mview="session"] {
+  --m-ses-bar-bottom: max(12px, calc(var(--m-sab) - 9px));
+}
+/* Typing: the bar is under the keyboard, the key row takes its place
+   (mobileTyping.js), and the terminal ends on it. */
+html.mobile body[data-mview="session"][data-mtyping] #main { border-radius: 0; }
+html.mobile body[data-mview="session"][data-mtyping] #terminal-stack { margin-bottom: 10px; }
+html.mobile body[data-mtyping][data-mview="session"] .m-kacc { display: flex; }
+html.mobile body[data-mview="session"][data-mtyping] .m-ses-bar { display: none; }
+
+/* The scroll edges: the terminal fades under the floating chrome. No blur
+   behind text you read (note 2): a fade only. */
+html.mobile .m-ses .m-ses-edge {
+  position: absolute; left: 0; right: 0; top: 0; height: calc(var(--m-sat) + 70px); z-index: 2; pointer-events: none;
+  background: linear-gradient(180deg, var(--bg) 0, var(--bg) 55%, color-mix(in srgb, var(--bg) 70%, transparent) 78%, transparent);
+}
+html.mobile .m-ses .m-ses-edge.bottom {
+  top: auto; bottom: 0; height: calc(var(--m-ses-bar-bottom) + 50px + 22px);
+  background: linear-gradient(0deg, var(--bg) 0, var(--bg) 50%, color-mix(in srgb, var(--bg) 70%, transparent) 75%, transparent);
+}
+html.mobile body[data-mtyping] .m-ses .m-ses-edge.bottom { display: none; }
+
+/* The glass (the frame's button reset would take it off a button). */
+html.mobile .m-ses .m-glass { background: var(--m-glass-bg); }
+/* Reduce Transparency: solid, no blur, a 1px edge (the glass recipe is also
+   painted inline by settings.js, so it's undone here by name). */
+html.mobile[data-glass="solid"] .m-ses .m-glass {
+  -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--bg-alt);
+  box-shadow: inset 0 0 0 1px var(--border), 0 4px 14px color-mix(in srgb, var(--glass-shade) 25%, transparent);
+}
+html.mobile[data-glass="solid"] .m-ses .m-glass::before { display: none; }
+
+/* --- the top: Back, the title capsule, ⋯ --------------------------------- */
+html.mobile .m-ses .m-ses-top {
+  position: absolute; z-index: 3; top: var(--m-sat); left: calc(16px + var(--m-sal)); right: calc(16px + var(--m-sar));
+  height: 52px; display: flex; align-items: center; gap: 10px;
+}
+html.mobile .m-ses .m-ses-top .m-gc { width: 44px; height: 44px; }
+html.mobile .m-ses .m-gc .mi { width: 22px; height: 22px; }
+html.mobile .m-ses .m-ses-title {
+  flex: 1; min-width: 0; height: 44px; border-radius: 22px; box-sizing: border-box; padding: 0 16px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+}
+html.mobile .m-ses .m-ses-name {
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: 650 15.5px/1.1 var(--font-ui); letter-spacing: -0.015em; color: var(--m-label);
+}
+html.mobile .m-ses .lo { color: var(--m-label-2); font-weight: 500; }
+html.mobile .m-ses .m-ses-state { font-size: 11.5px; gap: 5px; max-width: 100%; overflow: hidden; }
+html.mobile .m-ses .m-ses-state[hidden] { display: none; }
+html.mobile .m-ses :is(.m-ses-state, .m-ses-mini) .m-glyph { width: 9px; height: 9px; }
+
+/* Folded: one 30pt capsule under the island. */
+html.mobile .m-ses .m-ses-mini {
+  position: absolute; z-index: 3; top: var(--m-sat); left: 50%; transform: translateX(-50%);
+  height: 30px; border-radius: 15px; box-sizing: border-box; padding: 0 13px 0 11px; max-width: calc(100% - 32px);
+  display: none; align-items: center; gap: 7px; white-space: nowrap; overflow: hidden;
+  font: 600 13px/1 var(--font-ui); color: var(--m-label);
+}
+html.mobile body[data-mses-mini] .m-ses .m-ses-mini { display: flex; }
+html.mobile body[data-mses-mini] .m-ses .m-ses-top { display: none; }
+
+/* --- the session bar ------------------------------------------------------ */
+html.mobile .m-ses .m-ses-bar {
+  position: absolute; z-index: 3; left: calc(21px + var(--m-sal)); right: calc(21px + var(--m-sar));
+  bottom: var(--m-ses-bar-bottom); height: 50px; display: flex; gap: 10px;
+}
+html.mobile .m-ses .m-ses-pages {
+  flex: 1; min-width: 0; border-radius: 25px; overflow: hidden; outline: none;
+  display: flex; align-items: center; touch-action: pan-y; -webkit-user-select: none; user-select: none;
+}
+html.mobile .m-ses .m-ses-pages:focus-visible { box-shadow: var(--m-glass-shadow), 0 0 0 2px var(--m-tint); }
+html.mobile .m-ses .m-ses-track {
+  flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 10px; padding: 0 16px 0 18px;
+  transition: transform 0.25s cubic-bezier(0.32, 0.72, 0, 1);
+}
+html.mobile .m-ses .m-ses-dots { display: flex; gap: 6px; align-items: center; flex: none; }
+html.mobile .m-ses .m-ses-dots i { width: 7px; height: 7px; border-radius: 4px; background: var(--m-label-3); }
+html.mobile .m-ses .m-ses-dots i.on { width: 20px; background: var(--m-label); }
+html.mobile .m-ses .m-ses-now { min-width: 0; display: flex; flex-direction: column; }
+html.mobile .m-ses .m-ses-now b {
+  font: 650 14px/1.1 var(--font-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--m-label);
+}
+html.mobile .m-ses .m-ses-now small {
+  display: block; font: 500 11.5px/1.2 var(--font-ui); color: var(--m-label-2);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+html.mobile .m-ses .m-ses-now small:empty { display: none; }
+html.mobile .m-ses .m-ses-peek {
+  margin-left: auto; flex: none; max-width: 40%; display: flex; align-items: center; gap: 4px;
+  font: 500 13px/1 var(--font-ui); color: var(--m-label-2); white-space: nowrap; overflow: hidden;
+}
+html.mobile .m-ses .m-ses-peek[hidden] { display: none; }
+html.mobile .m-ses .m-ses-chev { display: grid; place-items: center; flex: none; }
+html.mobile .m-ses .m-ses-chev .mi { width: 12px; height: 12px; }
+html.mobile .m-ses .m-ses-bar .m-ses-kbd { width: 50px; height: 50px; flex: none; }
+
+/* Reduce Motion: the bar's label doesn't slide after the finger. */
+@media (prefers-reduced-motion: reduce) {
+  html.mobile .m-ses .m-ses-track { transition: none; }
+}

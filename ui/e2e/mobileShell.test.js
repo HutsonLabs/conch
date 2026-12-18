@@ -204,11 +204,11 @@ describe.skipIf(!ready)("the shell, on today's screens (moved from mobile.test.j
       expect(await ui.page.isVisible(".m-tacc")).toBe(true);
       await ui.page.click(".m-tacc");
       await ui.page.waitForSelector("#terminal-pane", { state: "visible" });
-      expect(await view(ui)).toEqual({ tab: "projects", view: "project" }); // the session, on today's panel
+      expect(await view(ui)).toEqual({ tab: "projects", view: "session" }); // the session screen (mobileSession.test.js)
       expect(await ui.page.evaluate(() => JSON.parse(localStorage.getItem("hut.mobile.nav")).route.view)).toBe("session");
       expect(await ui.page.isVisible(".m-tabbar")).toBe(false);
-      expect(await ui.page.getAttribute(".m-nav .m-back", "aria-label")).toBe("Back to term.hut");
-      await ui.page.click(".m-nav .m-back");
+      expect(await ui.page.getAttribute(".m-ses-back", "aria-label")).toBe("Back to term.hut");
+      await ui.page.click(".m-ses-back");
       await ui.page.click(".m-nav .m-back");
       expect(await ui.page.textContent(".m-ltitle")).toBe("Projects");
       expect(ui.errors).toEqual([]);
@@ -387,7 +387,7 @@ describe.skipIf(!ready)("the shell, on the mockups' world", () => {
       const after = await ui.page.evaluate(() => JSON.parse(localStorage.getItem("hut.mobile.nav")));
       expect(after.route).toEqual(nav.last);
       expect(await ui.page.isVisible(".m-tabbar")).toBe(false);
-      expect(await ui.page.getAttribute(".m-nav .m-back", "aria-label")).toBe("Back to term.hut");
+      expect(await ui.page.getAttribute(".m-ses-back", "aria-label")).toBe("Back to term.hut");
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
