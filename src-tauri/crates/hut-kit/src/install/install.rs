@@ -8,8 +8,10 @@
 //! ~/.claude/settings.json; ~/.local/bin/kit; the skills; jj's conf.d file; kit's merge drivers;
 //! .worktrees/ in the global git ignore; unless KIT_NO_SCHEDULE, `kit reap` every 10 minutes.
 //! ops (implies generic): the CLAUDE.md rules block, the settings baseline (no attribution, deny
-//! list), the workflows, repo-standard/spaces-migrate/spacer-runner on PATH, spaces.hutson.cloud
-//! over SSH (git insteadOf, cargo git-fetch-with-cli) and fetch.prune.
+//! list), the workflows, repo-standard/spaces-migrate/spacer-runner on PATH, Spaces
+//! (repos.hutson.cloud) over SSH (git insteadOf, cargo git-fetch-with-cli) and fetch.prune. The
+//! rewrite an earlier install set for Spaces' old name (spaces.hutson.cloud) is taken back, as
+//! uninstall would, if it is still kit's.
 //!
 //! Everything runs this binary: it is copied to ~/.local/libexec/kit/kit (atomically, so a
 //! running hook never sees half a file) with a `kit-dir` link beside it naming the checkout's
@@ -34,7 +36,9 @@ use crate::{pyobj, Outcome};
 pub const PROFILES: [&str; 2] = ["generic", "ops"]; // ops implies generic
 pub const INSTALLED_VERSION: i64 = 1;
 pub const WRAPPER_MARK: &str = "# written by devkit install.sh; rerun it to change";
-pub const SPACES_INSTEADOF: (&str, &str) = ("url.ssh://git@spaces.hutson.cloud:2222/.insteadOf", "https://spaces.hutson.cloud/");
+pub const SPACES_INSTEADOF: (&str, &str) = ("url.ssh://git@repos.hutson.cloud:2222/.insteadOf", "https://repos.hutson.cloud/");
+/// The rewrite earlier installs set, for Spaces' old name, which no longer answers HTTPS.
+pub const OLD_SPACES_INSTEADOF: (&str, &str) = ("url.ssh://git@spaces.hutson.cloud:2222/.insteadOf", "https://spaces.hutson.cloud/");
 
 /// What one profile installed (blank_record's keys); installed.json keeps one under
 /// items.<profile>.
@@ -269,6 +273,7 @@ pub fn install(home: &Path, profile: &str, schedule: bool, system: &str) -> Resu
     let mut g = Record::blank();
     let mut o = Record::blank();
     let mut notes: Vec<String> = Vec::new();
+    let mut retired_old_rewrite = false;
     let kit = kit_root()?;
     let devkit = s(&kit);
     let bin = place_binary(home, &kit, &mut g)?;
@@ -407,9 +412,10 @@ pub fn install(home: &Path, profile: &str, schedule: bool, system: &str) -> Resu
             let dest = bindir.join(tool);
             io(link(&mut o, &dest, &kit.join("bin").join(tool), true), &dest)?;
         }
-        // spaces.hutson.cloud over SSH, never HTTPS; cargo uses the system git so the rewrite
-        // covers git dependencies too.
+        // Spaces (repos.hutson.cloud) over SSH, never HTTPS; cargo uses the system git so the
+        // rewrite covers git dependencies too.
         set_git_global(home, &mut o, SPACES_INSTEADOF.0, SPACES_INSTEADOF.1)?;
+        retired_old_rewrite = retire_old_spaces_rewrite(home, &mut notes);
         set_git_global(home, &mut o, "fetch.prune", "true")?; // deleted remote branches drop out of every fetch
         cargo_config(home, &kit, &mut o, &mut notes);
     }
@@ -433,13 +439,47 @@ pub fn install(home: &Path, profile: &str, schedule: bool, system: &str) -> Resu
         recs.push(("ops", o));
     }
     for (p, rec) in recs {
-        let merged = merge_record(items.get(p), &rec.0);
+        let mut merged = merge_record(items.get(p), &rec.0);
+        if p == "ops" && retired_old_rewrite {
+            if let Some(Py::List(l)) = merged.get_mut("git_config") {
+                l.retain(|c| c.get("key").and_then(Py::as_str) != Some(OLD_SPACES_INSTEADOF.0));
+            }
+        }
         items.set(p, merged);
     }
     data.set("items", items);
     let f = installed_file(home);
     io(write_installed(home, &mut data), &f)?;
     Ok(Installed { settings, wrapper, bin, notes })
+}
+
+/// Takes back the rewrite an earlier ops install recorded for Spaces' old name, as uninstall
+/// would (restoring what it replaced, else unsetting it), when its value is still the one kit
+/// set; true when the record's entry should go. A rewrite kit didn't record, or one changed
+/// since, is left alone.
+fn retire_old_spaces_rewrite(home: &Path, notes: &mut Vec<String>) -> bool {
+    let (key, value) = OLD_SPACES_INSTEADOF;
+    let data = read_installed(home);
+    let Some(entry) = list(data.get("items").and_then(|i| i.get("ops")).and_then(|o| o.get("git_config")))
+        .into_iter()
+        .find(|c| c.get("key").and_then(Py::as_str) == Some(key))
+    else {
+        return false;
+    };
+    let cur = git_global(home, &["--get", key]);
+    let set = entry.get("value").and_then(Py::as_str).unwrap_or(value);
+    if cur.is_some() && cur.as_deref() != Some(set) {
+        notes.push(format!("git config {key}: changed since install, kept"));
+        return false;
+    }
+    if cur.is_some() {
+        match entry.get("previous").and_then(Py::as_str) {
+            None => git_global(home, &["--unset", key]),
+            Some(p) => git_global(home, &[key, p]),
+        };
+        notes.push(format!("git config {key}: Spaces' old name, taken back"));
+    }
+    true
 }
 
 /// bin/rust-tools.sh --cargo-config ([net] git-fetch-with-cli on), recording what it appended.

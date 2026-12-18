@@ -22,7 +22,7 @@ use crate::core::pyjson::Py;
 use crate::help::ArgError;
 
 const HELP: &str = include_str!("help/brew.txt");
-const SPACES_REMOTE: &str = "ssh://git@spaces.hutson.cloud:2222/HutsonLabs/homebrew-tap.git";
+const SPACES_REMOTE: &str = "ssh://git@repos.hutson.cloud:2222/HutsonLabs/homebrew-tap.git";
 const GITHUB_REPO: &str = "github.com/HutsonLabs/homebrew-tap";
 const GITHUB_URL: &str = "https://github.com/HutsonLabs/homebrew-tap.git";
 const GITHUB_API: &str = "https://api.github.com/repos/HutsonLabs/homebrew-tap";

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Publish the staged artifacts (macOS dmg, hut-server assets, linux deb) as
 # release assets on the GitHub release repo, HutsonLabs/term.hut, and on Spaces
-# (spaces.hutson.cloud/HutsonLabs/term.hut), the release of record.
+# (repos.hutson.cloud/HutsonLabs/term.hut), the release of record.
 # Run after the release commit is tagged and pushed (see scripts/release.sh):
 # the release attaches to tag v<version>, which must already exist on origin.
 # On GitHub the script makes the tag itself (at the release repo's

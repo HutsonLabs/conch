@@ -34,7 +34,7 @@ no-op when the tool is absent (`[ -x "$tool" ] || exit 0`).
 | Setup | `scripts/bootstrap.sh`: identity from `GIT_NAME`/`GIT_EMAIL` or global (never a hardcoded email), hooksPath, toolchain check | excali-rust `scripts/bootstrap.sh` |
 | Attribution gate | `scripts/gates/attribution.py` + `attribution-allow.txt` | excali-rust `scripts/gates/attribution.py` |
 | Secrets | `scripts/gates/secrets.sh` (gitleaks; required in CI) | — (none existed) |
-| Forge | Spaces (`ssh://git@spaces.hutson.cloud:2222/HutsonLabs/<repo>.git`) is `origin`; GitHub, if kept, is remote `github` and a push mirror | spaces, drift |
+| Forge | Spaces (`ssh://git@repos.hutson.cloud:2222/HutsonLabs/<repo>.git`) is `origin`; GitHub, if kept, is remote `github` and a push mirror | spaces, drift |
 | CI | `.workflows/check.yml` on Spaces: `actions/checkout` + `scripts/check.sh`, `runs-on: macos` (spacer host runner), **no other `uses:`** (spacer can't run them); `${{ }}` only via `env:` | spaces `.workflows/release.yml` |
 | Dependencies | `cargo deny` / lockfile checks in `check.sh` (Dependabot is GitHub-only; only for repos still on GitHub) | drift `deny.toml` |
 | `.gitignore` | in-repo (not just global): `.env`, `.env.*`, `!.env.example`, `.worktrees/`, `.claude/worktrees/`, `.claude/settings.local.json`, `.DS_Store`, build output | |

@@ -26,7 +26,7 @@ pub const SERVICE: &str = "devkit";
 pub const SECURITY: &str = "/usr/bin/security";
 /// name: (path under HOME, note), in secret.py's order.
 pub const KNOWN: &[(&str, &str, &str)] = &[
-    ("spaces", "code/.spaces-tok", "Spaces (spaces.hutson.cloud) API token"),
+    ("spaces", "code/.spaces-tok", "Spaces (repos.hutson.cloud) API token"),
     ("site", "code/.site-tok", "site deploy token"),
     ("hearth-admin", "code/hearth/admin-key", "Hearth admin login"),
     ("hardcover", "code/hearth/hardcover-api-key", "Hardcover API key"),

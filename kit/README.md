@@ -32,7 +32,7 @@ size-tuned profile; without cargo it says how to get Rust and exits 1), installs
   `~/.config/jj/conf.d/devkit.toml` (and jj's user.name/email from git when jj has none), kit's
   global git merge drivers, `.worktrees/` in the global git ignore, and `kit reap` scheduled
   (launchd or cron; not with `KIT_NO_SCHEDULE` set).
-- **ops**, HutsonLabs: `spaces.hutson.cloud` over SSH everywhere (a global git `insteadOf` rewrite,
+- **ops**, HutsonLabs: Spaces (`repos.hutson.cloud`) over SSH everywhere (a global git `insteadOf` rewrite,
   and cargo set to fetch with the system git so git dependencies follow it; manifests keep https
   URLs, so container builds without SSH keys still work), `fetch.prune`, `repo-standard`,
   `spaces-migrate` (two-line wrappers for `kit repo-standard` / `kit spaces-migrate`) and `spacer-runner`
@@ -66,7 +66,7 @@ value from before kit's first install is kept):
           "deny": ["Bash(git push --force *)", …],
           "blocks": [{"path": "~/.claude/CLAUDE.md", "begin": "<!-- devkit:begin -->", "end": "<!-- devkit:end -->"}],
           "links": [{"path": "~/.local/bin/spacer-runner", "target": "…", "aside": null}, …],
-          "git_config": [{"key": "url.ssh://git@spaces.hutson.cloud:2222/.insteadOf", "value": "https://spaces.hutson.cloud/", "previous": null},
+          "git_config": [{"key": "url.ssh://git@repos.hutson.cloud:2222/.insteadOf", "value": "https://repos.hutson.cloud/", "previous": null},
                          {"key": "fetch.prune", "value": "true", "previous": "false"}],
           "appends": [{"path": "~/.cargo/config.toml", "text": "[net]\ngit-fetch-with-cli = true\n", "created": true}], …}}}
 ```
@@ -82,7 +82,7 @@ is set.
 
 On another machine, clone from origin and install:
 
-    git clone ssh://git@spaces.hutson.cloud:2222/HutsonLabs/term.hut.git ~/code/term.hut && ~/code/term.hut/kit/install.sh
+    git clone ssh://git@repos.hutson.cloud:2222/HutsonLabs/term.hut.git ~/code/term.hut && ~/code/term.hut/kit/install.sh
 
 Every hook is a `kit hook <name>` subcommand of the binary (`src-tauri/crates/hut-kit/src/hooks/`).
 
@@ -341,7 +341,7 @@ any repo (`.devkit.toml`), and on Spaces (Conch's `.workflows/kit.yml`): macOS, 
 
 Keeps the casks of the `hutsonlabs/tap` tap (hl-bear, hl-termhut, hl-editor) at each app's live
 release. Its source of record is the Spaces repo HutsonLabs/homebrew-tap
-(`ssh://git@spaces.hutson.cloud:2222/HutsonLabs/homebrew-tap.git`, or `$KIT_BREW_REMOTE`); Spaces
+(`ssh://git@repos.hutson.cloud:2222/HutsonLabs/homebrew-tap.git`, or `$KIT_BREW_REMOTE`); Spaces
 push-mirrors every commit to github.com/HutsonLabs/homebrew-tap, which is private until it is
 published by making it public. Nothing bypasses Spaces, and there is no standing local checkout:
 each run clones the Spaces repo into a fresh temp dir under the current git repo's `.scratch/` (a
@@ -636,7 +636,7 @@ Rust narrows to changed crates and their reverse deps), an AGENTS.md with the
 `<!-- gen:run:begin -->`/`<!-- gen:run:end -->` command block, a `.devkit.toml` whose `[[check]]` runs it on main, git hooks (fast
 gates only), CI and agent docs from [`standard/templates/`](standard/templates/).
 
-CI runs on [Spaces](https://spaces.hutson.cloud) (`.workflows/`), whose runner runs only `run:`
+CI runs on [Spaces](https://repos.hutson.cloud) (`.workflows/`), whose runner runs only `run:`
 steps and `actions/checkout`:
 
     spacer-runner install --token <org registration token>   # this Mac becomes a `runs-on: macos` runner

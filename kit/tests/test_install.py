@@ -12,7 +12,7 @@ from pathlib import Path
 
 from kittest import REPO, KitCase
 
-INSTEADOF = "url.ssh://git@spaces.hutson.cloud:2222/.insteadOf"
+INSTEADOF = "url.ssh://git@repos.hutson.cloud:2222/.insteadOf"
 HOOKS = {"PreToolUse", "WorktreeCreate", "WorktreeRemove", "Stop", "SubagentStop", "PostToolUse", "SessionStart",
          "UserPromptSubmit", "SessionEnd"}
 TOOLS = ("repo-standard", "spaces-migrate", "spacer-runner")
@@ -99,7 +99,7 @@ class ProfileTest(InstallCase):
         self.assertIn("<!-- devkit:begin -->", (self.home / ".claude/CLAUDE.md").read_text())
         for tool in TOOLS:
             self.assertEqual((self.home / ".local/bin" / tool).resolve(), REPO / "bin" / tool)
-        self.assertEqual(self.gcfg(INSTEADOF), "https://spaces.hutson.cloud/")
+        self.assertEqual(self.gcfg(INSTEADOF), "https://repos.hutson.cloud/")
         self.assertEqual(self.gcfg("fetch.prune"), "true")
         self.assertIn("git-fetch-with-cli = true", (self.home / ".cargo/config.toml").read_text())
         rec = self.record()

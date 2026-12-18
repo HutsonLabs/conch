@@ -174,7 +174,7 @@ PolyForm Noncommercial; commercial use needs a separate license).
 
 ## Evidence on Hand
 
-- Source: private repo `HutsonLabs/term.hut` on Spaces (spaces.hutson.cloud).
+- Source: private repo `HutsonLabs/term.hut` on Spaces (repos.hutson.cloud).
   Release assets: the releases of the private `github.com/HutsonLabs/term.hut`
   (releases only, no source), served to the public through
   `hutsonlabs.com/termhut`.

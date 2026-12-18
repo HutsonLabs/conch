@@ -12,7 +12,7 @@ import json
 import subprocess
 import sys
 
-MILESTONE = "Direct · conch-server post-quantum link"
+MILESTONE = "M13 · Direct post-quantum link"
 PLAN = "design/plans/conch-direct.html"
 CARGO = "cargo test --manifest-path src-tauri/Cargo.toml"
 

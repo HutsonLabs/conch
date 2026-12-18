@@ -8,7 +8,8 @@ use std::process::{Command, Output};
 
 use serde_json::Value;
 
-const INSTEADOF: &str = "url.ssh://git@spaces.hutson.cloud:2222/.insteadOf";
+const INSTEADOF: &str = "url.ssh://git@repos.hutson.cloud:2222/.insteadOf";
+const OLD_INSTEADOF: &str = "url.ssh://git@spaces.hutson.cloud:2222/.insteadOf";
 
 struct Home {
     dir: PathBuf,
@@ -168,7 +169,7 @@ fn ops_adds_its_set_reinstall_keeps_the_value_from_before_kit_and_uninstall_rest
     for tool in ["repo-standard", "spaces-migrate", "spacer-runner"] {
         assert!(h.home.join(".local/bin").join(tool).is_symlink());
     }
-    assert_eq!(h.gcfg(INSTEADOF).as_deref(), Some("https://spaces.hutson.cloud/"));
+    assert_eq!(h.gcfg(INSTEADOF).as_deref(), Some("https://repos.hutson.cloud/"));
     assert_eq!(h.gcfg("fetch.prune").as_deref(), Some("true"));
     assert!(std::fs::read_to_string(h.home.join(".cargo/config.toml")).unwrap().contains("git-fetch-with-cli = true"));
     let rec = h.record().unwrap();
@@ -521,4 +522,34 @@ fn jj_identity_set_by_kit_is_unset_by_uninstall() {
     let name = h.cmd(jj).args(["config", "get", "user.name"]).output().unwrap();
     assert_ne!(String::from_utf8_lossy(&name.stdout).trim(), "kit test");
     assert!(!conf.exists());
+}
+
+#[test]
+fn ops_reinstall_takes_back_the_rewrite_for_spaces_old_name_only_while_it_is_kits() {
+    let h = Home::new("old-spaces");
+    h.kit_ok(&["install", "--profile", "ops"]);
+    // an install from before the move: the old rewrite set and recorded, with nothing before it
+    let f = h.home.join(".config/devkit/installed.json");
+    let mut rec = h.record().unwrap();
+    rec["items"]["ops"]["git_config"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, serde_json::json!({"key": OLD_INSTEADOF, "value": "https://spaces.hutson.cloud/", "previous": null}));
+    std::fs::write(&f, serde_json::to_string(&rec).unwrap()).unwrap();
+    h.set_gcfg(OLD_INSTEADOF, "https://spaces.hutson.cloud/");
+    let out = h.kit_ok(&["install", "--profile", "ops"]);
+    assert!(out.contains("Spaces' old name, taken back"), "{out}");
+    assert_eq!(h.gcfg(OLD_INSTEADOF), None);
+    assert_eq!(h.gcfg(INSTEADOF).as_deref(), Some("https://repos.hutson.cloud/"));
+    let keys: Vec<String> = h.record().unwrap()["items"]["ops"]["git_config"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["key"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(keys, vec![INSTEADOF.to_string(), "fetch.prune".to_string()]);
+    // one kit didn't record (set by hand) is left alone
+    h.set_gcfg(OLD_INSTEADOF, "https://spaces.hutson.cloud/");
+    h.kit_ok(&["install", "--profile", "ops"]);
+    assert_eq!(h.gcfg(OLD_INSTEADOF).as_deref(), Some("https://spaces.hutson.cloud/"));
 }

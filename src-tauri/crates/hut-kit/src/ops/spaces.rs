@@ -667,10 +667,17 @@ fn token() -> R<String> {
     })
 }
 
+/// Spaces, HutsonLabs' Forgejo.
+pub const HOST: &str = "repos.hutson.cloud";
+/// Spaces' old name: origins may still carry it.
+pub const OLD_HOST: &str = "spaces.hutson.cloud";
+
 /// The client for the cwd's checkout (`client(a)`): --repo/--host, else
-/// $SPACES_REPO/$SPACES_HOST, else origin; the host defaults to spaces.hutson.cloud.
+/// $SPACES_REPO/$SPACES_HOST, else origin; the host defaults to repos.hutson.cloud. An origin
+/// still on Spaces' old name (spaces.hutson.cloud, which no longer answers HTTPS) means Spaces.
 pub fn client(repo: Option<&str>, host: Option<&str>) -> R<Spaces> {
     let (rhost, rrepo) = origin().map(|o| parse_remote(&o)).unwrap_or((None, None));
+    let rhost = rhost.map(|h| if h == OLD_HOST { HOST.to_string() } else { h });
     let repo = repo
         .filter(|r| !r.is_empty())
         .map(str::to_string)
@@ -687,7 +694,7 @@ pub fn client(repo: Option<&str>, host: Option<&str>) -> R<Spaces> {
                 .into(),
         ));
     };
-    let host = host.unwrap_or_else(|| "spaces.hutson.cloud".into());
+    let host = host.unwrap_or_else(|| HOST.into());
     let base = if host.contains("://") {
         host
     } else {
@@ -1653,6 +1660,26 @@ mod tests {
         assert_eq!(
             p("git@spaces.hutson.cloud:HutsonLabs/Hearth.git"),
             want("spaces.hutson.cloud", "HutsonLabs/Hearth")
+        );
+        assert_eq!(
+            p("ssh://git@repos.hutson.cloud:2222/HutsonLabs/devkit.git"),
+            want("repos.hutson.cloud", "HutsonLabs/devkit")
+        );
+        assert_eq!(
+            p("ssh://repos.hutson.cloud:2222/HutsonLabs/mediamoose.git"),
+            want("repos.hutson.cloud", "HutsonLabs/mediamoose")
+        );
+        assert_eq!(
+            p("https://repos.hutson.cloud/HutsonLabs/mediamoose.git"),
+            want("repos.hutson.cloud", "HutsonLabs/mediamoose")
+        );
+        assert_eq!(
+            p("https://repos.hutson.cloud/HutsonLabs/term.hut"),
+            want("repos.hutson.cloud", "HutsonLabs/term.hut")
+        );
+        assert_eq!(
+            p("git@repos.hutson.cloud:HutsonLabs/Hearth.git"),
+            want("repos.hutson.cloud", "HutsonLabs/Hearth")
         );
         assert_eq!(p("git@host:2222/x"), (None, None));
         assert_eq!(

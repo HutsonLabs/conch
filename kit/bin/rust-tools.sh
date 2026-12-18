@@ -53,14 +53,14 @@ if [ "$mode" = list ]; then
   exit 0
 fi
 
-# cargo uses the system git, so ~/.gitconfig url rewrites (spaces.hutson.cloud over SSH) cover git
+# cargo uses the system git, so ~/.gitconfig url rewrites (Spaces, repos.hutson.cloud, over SSH) cover git
 # dependencies too. Never edits an existing [net] table; says what to add instead.
 cargo_config() {
   local cfg=$cargo_home/config.toml
   mkdir -p "$cargo_home"
   if grep -q '^git-fetch-with-cli' "$cfg" 2>/dev/null; then :
   elif grep -q '^\[net\]' "$cfg" 2>/dev/null; then echo "note: add git-fetch-with-cli = true under [net] in $cfg"
-  else printf '\n[net]\n# Use the system git, so ~/.gitconfig url rewrites apply (spaces.hutson.cloud over SSH).\ngit-fetch-with-cli = true\n' >>"$cfg"
+  else printf '\n[net]\n# Use the system git, so ~/.gitconfig url rewrites apply (repos.hutson.cloud over SSH).\ngit-fetch-with-cli = true\n' >>"$cfg"
   fi
 }
 if [ "$mode" = config ]; then cargo_config; exit 0; fi

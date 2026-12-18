@@ -5,7 +5,7 @@
 # size-tuned), installs it as ~/.local/libexec/kit/kit with ~/.local/bin/kit linked to it, then runs
 # `kit install --profile ops`, which wires kit's hooks into ~/.claude/settings.json (user level, so no
 # repo carries a copy), writes ~/.local/bin/kit, links the skills and tools, ignores .worktrees/
-# globally, sends spaces.hutson.cloud over SSH (git insteadOf; cargo's [net] git-fetch-with-cli via
+# globally, sends Spaces (repos.hutson.cloud) over SSH (git insteadOf; cargo's [net] git-fetch-with-cli via
 # rust-tools.sh --cargo-config), notes missing Rust dev tools (rust-tools.sh --check) and schedules kit
 # reap, recording all of it in ~/.config/devkit/installed.json for `kit uninstall`. Idempotent: rerun
 # after changing devkit; earlier kit entries (from any checkout, the retired Python kit's included)

@@ -5,8 +5,9 @@ Audit repos against the devkit repo standard, and scaffold what's missing.
   repo-standard adopt <repo> --only check.sh,dependabot
   repo-standard adopt <repo> --forge github   CI for GitHub instead of Spaces
 
-The forge is taken from the origin URL (spaces.hutson.cloud -> Spaces, github.com ->
-GitHub); repos with neither get Spaces, the default forge. Spaces CI goes in
+The forge is taken from the origin URL (repos.hutson.cloud, or its old name
+spaces.hutson.cloud -> Spaces; github.com -> GitHub); repos with neither get Spaces,
+the default forge. Spaces CI goes in
 .workflows/check.yml and runs on a spacer host runner (label STANDARD_RUNNER, default
 "macos"), using only `run:` steps; GitHub CI goes in .github/workflows/check.yml.
 

@@ -94,7 +94,7 @@ printf 'ENV\0'; env -0"#,
     }
 
     fn host(&self) -> String {
-        self.var("SPACES_HOST", "spaces.hutson.cloud")
+        self.var("SPACES_HOST", "repos.hutson.cloud")
     }
     fn org(&self) -> String {
         self.var("SPACES_ORG", "HutsonLabs")

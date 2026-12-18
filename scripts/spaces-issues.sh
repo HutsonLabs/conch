@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Milestones and issues on Spaces (spaces.hutson.cloud/HutsonLabs/term.hut).
+# Milestones and issues on Spaces (repos.hutson.cloud/HutsonLabs/term.hut).
 # Every create is get-or-create by title, so a rerun prints the same numbers.
 #
 #   scripts/spaces-issues.sh milestone <title> [description]          # prints its id
@@ -14,7 +14,7 @@
 # Auth as scripts/spaces-release.sh: SPACES_TOKEN, else ~/code/.spaces-tok.
 set -euo pipefail
 
-SPACES="${SPACES_URL:-https://spaces.hutson.cloud}"
+SPACES="${SPACES_URL:-https://repos.hutson.cloud}"
 SPACES_REPO="${SPACES_REPO:-HutsonLabs/term.hut}"
 API="$SPACES/api/v1/repos/$SPACES_REPO"
 if [[ -z "${SPACES_TOKEN:-}" && -r "$HOME/code/.spaces-tok" ]]; then
