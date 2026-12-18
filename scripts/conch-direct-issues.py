@@ -141,9 +141,9 @@ def main():
     for pid, phase, title, text, deps, accept in ISSUES:
         b = body(pid, phase, text, deps, accept, numbers)
         if dry:
-            print(f"=== [{pid}] {title}\n{b}")
+            print(f"=== [CD{pid}] {title}\n{b}")
             continue
-        out = kit("issue", "create", title, "-", "--milestone", MILESTONE, "--json", stdin=b)
+        out = kit("issue", "create", f"[CD{pid}] {title}", "-", "--milestone", MILESTONE, "--json", stdin=b)
         try:
             numbers[pid] = json.loads(out)["number"]
         except (ValueError, KeyError):
