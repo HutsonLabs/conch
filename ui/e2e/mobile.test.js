@@ -24,12 +24,29 @@ const texts = (ui, sel) => ui.page.$$eval(sel, (els) => els.map((e) => e.textCon
 const writes = (ui) => ui.backend.callsOf("pty_write").map((w) => w.data).join("");
 
 
-/// Open studio's term.hut from Servers' Recent projects; resolves once its
-/// first shell is up.
+/// Open studio's term.hut from Now's Recent projects — the project screen
+/// (mobileProject.test.js) — and its first shell's row: the session screen,
+/// on its terminal. Resolves once the shell is up.
 async function openProject(ui) {
   ui.connect(STUDIO);
   await ui.page.click('.m-cell[data-project="p1"]');
   await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
+  await ui.page.click('.m-pj-row[data-kind="shell"]');
+  await ui.page.waitForFunction(() => document.body.dataset.mview === "session");
+}
+
+/// The old project panel — one panel of mixed tabs, the Files / Changes
+/// drawer behind the name — which still draws a project's route marked
+/// `legacy` (mobileProject.js) until Files and Changes land (PJ2, PJ3):
+/// bootPhone's `init` to reopen there, and the wait for its first shell.
+const PANEL = [
+  (nav) => localStorage.setItem("hut.mobile.nav", JSON.stringify(nav)),
+  { v: 2, tab: "projects", route: { view: "project", id: "p1", seg: "sessions", legacy: true }, last: null },
+];
+async function openPanel(ui) {
+  ui.connect(STUDIO);
+  await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
+  await ui.page.waitForSelector(".m-pt");
 }
 
 /// Chromium has no soft keyboard: put one up the way mobileTyping.js reads
@@ -75,31 +92,29 @@ describe.skipIf(!ready)("phone layout", () => {
     }
   }, T);
 
-  test("a project opens on its terminal; the key row docks on the keyboard and the strip steps aside", async () => {
+  test("a shell's row opens its terminal; the key row docks on the keyboard and the session bar steps aside", async () => {
     const ui = await bootPhone(pw);
     try {
       await openProject(ui);
       expect(ui.backend.applied).toContainEqual({ op: "setActive", id: "p1" });
       const [spawn] = ui.backend.callsOf("pty_spawn");
       expect(spawn.conn).toEqual(STUDIO);
-      expect((await ui.page.textContent("#status-path")).trim()).toBe("term.hut");
-      await ui.page.waitForSelector(".m-pt");
-      expect(await texts(ui, ".m-pt")).toEqual(["Shell 1"]);
-      expect(await ui.page.isVisible(".m-ptabs")).toBe(true);
-      expect(await ui.page.isVisible(".m-newtab")).toBe(true);
+      await ui.page.waitForFunction(() => document.querySelector(".m-ses-name")?.textContent === "Shell 1 · term.hut");
+      expect(await ui.page.isVisible(".m-ses-bar")).toBe(true);
+      expect(await ui.page.isVisible(".m-ptabs")).toBe(false);
       expect(await ui.page.isVisible("#editor-pane")).toBe(false);
       expect(await ui.page.isVisible(".m-kacc")).toBe(false); // the keyboard isn't up until asked for
-      // The tab strip: a thin glass strip, 50 tall, 21 in; + beside it.
-      const strip = await ui.page.locator(".m-ptabs").boundingBox();
-      expect([Math.round(strip.x), Math.round(strip.height), Math.round(844 - strip.y - strip.height)]).toEqual([21, 50, 21]);
-      // The terminal's rows end above the strip: glass never over live rows.
+      // The session bar: 50 tall, 21 in (mobileSession.test.js pins the rest).
+      const strip = await ui.page.locator(".m-ses-pages").boundingBox();
+      expect([Math.round(strip.x), Math.round(strip.height)]).toEqual([21, 50]);
+      // The terminal's rows end above the bar: glass never over live rows.
       const term = await ui.page.locator("#terminal-stack").boundingBox();
       expect(term.y + term.height).toBeLessThanOrEqual(strip.y);
 
-      // A tap in the terminal raises the keyboard: the row replaces the strip.
+      // A tap in the terminal raises the keyboard: the row replaces the bar.
       await ui.page.click(".term-shell .xterm-screen >> visible=true");
       await ui.page.waitForSelector(".m-kacc .m-keyrow", { state: "visible" });
-      expect(await ui.page.isVisible(".m-ptabs")).toBe(false);
+      expect(await ui.page.isVisible(".m-ses-bar")).toBe(false);
       const labels = await ui.page.$$eval(".m-ks .m-key", (els) => els.map((e) => e.dataset.key));
       expect(labels).toEqual(["esc", "ctrl", "alt", "tab", "left", "up", "down", "right", "slash", "bang", "pipe",
         "tilde", "dash", "colon", "ctrl-c", "ctrl-d", "ctrl-z", "ctrl-r", "customize"]);
@@ -126,9 +141,9 @@ describe.skipIf(!ready)("phone layout", () => {
       await sleep(150);
       expect(writes(ui)).toContain("git status");
       expect(writes(ui).endsWith("\r")).toBe(true);
-      // The hide circle drops the keyboard and the strip comes back.
+      // The hide circle drops the keyboard and the bar comes back.
       await ui.page.click('.m-kacc [aria-label="Hide keyboard"]');
-      await ui.page.waitForSelector(".m-ptabs", { state: "visible" });
+      await ui.page.waitForSelector(".m-ses-bar", { state: "visible" });
       expect(ui.errors).toEqual([]);
     } finally {
       await ui.close();
@@ -136,9 +151,9 @@ describe.skipIf(!ready)("phone layout", () => {
   }, T);
 
   test("one panel of mixed tabs: terminals, Claude sessions and files, with their dots; the strip scrolls to the tab in front", async () => {
-    const ui = await bootPhone(pw);
+    const ui = await bootPhone(pw, { init: PANEL });
     try {
-      await openProject(ui);
+      await openPanel(ui);
       const [first] = ui.ids();
       ui.out(first, claudeSession);
       // + : New terminal, New Claude session, Open file….
@@ -191,9 +206,9 @@ describe.skipIf(!ready)("phone layout", () => {
   }, T);
 
   test("press and hold a tab: rename, reorder, close; ⋯ follows the tab in front", async () => {
-    const ui = await bootPhone(pw);
+    const ui = await bootPhone(pw, { init: PANEL });
     try {
-      await openProject(ui);
+      await openPanel(ui);
       await ui.page.click('[aria-label="New tab"]');
       await ui.page.click(".tree-menu button:text-is('New terminal')");
       await ui.page.waitForFunction(() => document.querySelectorAll(".m-pt").length === 2);
@@ -242,9 +257,9 @@ describe.skipIf(!ready)("phone layout", () => {
   }, T);
 
   test("the name opens Files / Changes as a full-screen solid drawer: branch capsule, commit row, swipe to stage, swipe down to close", async () => {
-    const ui = await bootPhone(pw);
+    const ui = await bootPhone(pw, { init: PANEL });
     try {
-      await openProject(ui);
+      await openPanel(ui);
       gitSnapshot(ui);
       await ui.page.click("#status-path");
       await ui.page.waitForSelector("body[data-mdrawer] #sidebar");
@@ -357,9 +372,9 @@ describe.skipIf(!ready)("phone layout", () => {
   }, T);
 
   test("typing in a file gets the editor's row: indent, arrows, undo, brackets — and it types into the editor", async () => {
-    const ui = await bootPhone(pw);
+    const ui = await bootPhone(pw, { init: PANEL });
     try {
-      await openProject(ui);
+      await openPanel(ui);
       await ui.page.click("#status-path");
       await ui.page.click("#tree-root :text('README.md')");
       await ui.page.waitForSelector("#editor-pane .cm-content", { state: "visible" });
@@ -390,9 +405,9 @@ describe.skipIf(!ready)("phone layout", () => {
   }, T);
 
   test("going to the background saves an edit still in its autosave debounce", async () => {
-    const ui = await bootPhone(pw);
+    const ui = await bootPhone(pw, { init: PANEL });
     try {
-      await openProject(ui);
+      await openPanel(ui);
       await ui.page.click("#status-path");
       await ui.page.click("#tree-root :text('README.md')");
       await ui.page.waitForSelector("#editor-pane .cm-content", { state: "visible" });
@@ -419,9 +434,9 @@ describe.skipIf(!ready)("phone layout", () => {
   }, T);
 
   test("glass controls over solid work; Reduce transparency swaps the glass for solid", async () => {
-    const ui = await bootPhone(pw);
+    const ui = await bootPhone(pw, { init: PANEL });
     try {
-      await openProject(ui);
+      await openPanel(ui);
       const filter = (sel) => ui.page.$eval(sel, (e) => getComputedStyle(e).backdropFilter);
       expect(await ui.page.evaluate(() => document.documentElement.dataset.glass)).toBe("frost");
       expect(await filter(".m-ptabs")).toContain("blur");
@@ -634,10 +649,10 @@ describe.skipIf(!ready)("phone layout", () => {
   }, T);
 
   test("on its side with the keyboard up, the top bar steps aside and the terminal gets the height", async () => {
-    const ui = await bootPhone(pw);
+    const ui = await bootPhone(pw, { init: PANEL });
     try {
       await ui.page.setViewportSize({ width: 844, height: 390 });
-      await openProject(ui);
+      await openPanel(ui);
       await ui.page.click(".term-shell .xterm-screen >> visible=true");
       await ui.page.waitForFunction(() => document.body.dataset.mtyping === "terminal");
       await keyboard(ui, 170);

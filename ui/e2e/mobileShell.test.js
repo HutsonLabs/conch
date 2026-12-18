@@ -33,6 +33,15 @@ async function openProject(ui, id = "p1") {
   await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
 }
 
+/// From a project's screen (mobileProject.js), open its first shell's
+/// session and come back: the session is the accessory's last one now.
+async function visitSession(ui) {
+  await ui.page.click('.m-pj-row[data-kind="shell"]');
+  await ui.page.waitForFunction(() => document.body.dataset.mview === "session");
+  await ui.page.click(".m-ses-back");
+  await ui.page.waitForSelector(".m-pj-title");
+}
+
 /// Chromium has no soft keyboard: put one up the way mobileTyping.js reads
 /// it (data-mkb and its height in --m-kb).
 const keyboard = (ui, kb) => ui.page.evaluate((kb) => {
@@ -124,13 +133,11 @@ describe.skipIf(!ready)("the shell, on today's screens (moved from mobile.test.j
       await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
       expect(await ui.page.getAttribute(".m-nav .m-back", "aria-label")).toBe("Back to studio");
       expect(await ui.page.isVisible(".m-tabbar")).toBe(false); // pushed (Q2)
-      // The top bar: ‹, the name capsule (#status-path), ⋯.
-      expect((await ui.page.textContent("#status-path")).trim()).toBe("term.hut");
-      expect(await ui.page.isVisible('.m-nav [aria-label="Tab options"]')).toBe(true);
-      // The panel: inset 8, its bottom corners concentric with the screen.
-      const panel = await box(ui, "#main");
-      expect([Math.round(panel.x), Math.round(390 - panel.x - panel.width), Math.round(844 - panel.y - panel.height)]).toEqual([8, 8, 8]);
-      expect(await ui.page.$eval("#main", (e) => getComputedStyle(e).borderBottomLeftRadius)).toBe("42px");
+      // The project screen (mobileProject.test.js): ‹, the name as the large
+      // title, ⋯.
+      expect(await ui.page.textContent(".m-pj-title")).toBe("term.hut");
+      expect(await ui.page.isVisible(".m-pj-more")).toBe(true);
+      expect(await ui.page.isVisible("#main")).toBe(false);
       // An edge swipe goes back to the server.
       await touchDrag(ui, { x: 6, y: 420 }, { x: 260, y: 424 });
       await ui.page.waitForFunction(() => document.body.dataset.mview === "settingsServer");
@@ -186,8 +193,10 @@ describe.skipIf(!ready)("the shell, on today's screens (moved from mobile.test.j
       await openProject(ui);
       // A recent project opens on Projects, over its root.
       expect(await view(ui)).toEqual({ tab: "projects", view: "project" });
+      await visitSession(ui);
       // A file in front isn't a session: the shell before it stays the one.
-      await ui.page.click("#status-path");
+      await ui.page.click('.m-pj-seg [data-seg="files"]');
+      await ui.page.click(".m-pj-phbtn");
       await ui.page.click("#tree-root :text('README.md')");
       await ui.page.waitForSelector("#editor-pane", { state: "visible" });
       await ui.page.click(".m-nav .m-back");
@@ -221,6 +230,7 @@ describe.skipIf(!ready)("the shell, on today's screens (moved from mobile.test.j
     const ui = await bootPhone(pw);
     try {
       await openProject(ui);
+      await visitSession(ui);
       await ui.page.click(".m-nav .m-back");
       await ui.page.waitForSelector(".m-tacc", { state: "visible" });
       await ui.page.click(".m-tsearch");
@@ -369,6 +379,7 @@ describe.skipIf(!ready)("the shell, on the mockups' world", () => {
       await ui.page.click("#m-tab-projects");
       await ui.page.click('.m-prow[data-project="termhut"]');
       await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
+      await visitSession(ui);
       expect(await ui.page.isVisible(".m-tabbar")).toBe(false);
       expect(await ui.page.isVisible(".m-tacc")).toBe(false);
       expect(await ui.page.evaluate(() => document.body.hasAttribute("data-macc"))).toBe(false);
@@ -402,6 +413,7 @@ describe.skipIf(!ready)("the shell, on the mockups' world", () => {
       await ui.page.click("#m-tab-projects");
       await ui.page.click('.m-prow[data-project="termhut"]');
       await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
+      await visitSession(ui);
       await ui.page.click(".m-nav .m-back");
       await ui.page.waitForSelector(".m-tacc", { state: "visible" });
       await tallList(ui);
@@ -472,6 +484,7 @@ describe.skipIf(!ready)("the shell, on the mockups' world", () => {
       await ui.page.click("#m-tab-projects");
       await ui.page.click('.m-prow[data-project="termhut"]');
       await ui.page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length === 1);
+      await visitSession(ui);
       await ui.page.click(".m-nav .m-back");
       await ui.page.waitForSelector(".m-tacc", { state: "visible" });
       const check = async () => {

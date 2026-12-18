@@ -1,1 +1,187 @@
 /* The iPhone redesign: project. Every selector starts with html.mobile (ui/test/mobileCssScope.test.js). */
+/* The project screen (design/iphone/project.html A; mobileProject.js): the
+   name as the large title, the branch capsule and the server under it, the
+   segmented control (40pt drawn, 44pt to the finger: .m-slop, Q17), the
+   rows in inset grouped lists, and the bottom actions — New shell on glass,
+   New agent filled — 54pt, in the thumb zone. body[data-mpj] (the segment
+   on screen) is set while this screen is up; the old panel's rules
+   (mobile.css, keyed on body[data-mview="project"]) step aside for it.
+   Text sizes follow Larger Text (calc(N * var(--m-type)), a11y.css). */
+
+/* The old panel steps aside: the list screen shows, the panel and its tab
+   strip don't, nor the name capsule or the router's ⋯ (the screen has its
+   own). The scroll edges come back. */
+html.mobile body[data-mview="project"][data-mpj] .m-screen {
+  display: block; background: var(--m-screen);
+  padding-bottom: calc(var(--m-pj-act-bottom) + 54px + 40px);
+}
+html.mobile body[data-mview="project"][data-mpj] #main { visibility: hidden; }
+html.mobile body[data-mview="project"][data-mpj] :is(.m-ptabs, .m-newtab, .m-nav #status-path, .m-nav .m-nav-right) { display: none !important; }
+html.mobile body[data-mview="project"][data-mpj] :is(.m-edge-t, .m-edge-b) { display: block; }
+html.mobile body[data-mview="project"][data-mpj] .m-edge-t { background: linear-gradient(var(--m-screen) 55%, transparent); }
+html.mobile body[data-mview="project"][data-mpj] .m-edge-b {
+  height: calc(var(--m-pj-act-bottom) + 54px + 30px);
+  background: linear-gradient(transparent, color-mix(in srgb, var(--m-screen) 85%, transparent) 60%);
+}
+html.mobile body[data-mpj] { --m-pj-act-bottom: max(16px, calc(var(--m-sab) - 9px)); }
+
+html.mobile .m-pj { color: var(--m-label); font-family: var(--font-ui); }
+
+/* ⋯, where the router's bar has its trailing button. */
+html.mobile .m-pj-more {
+  position: fixed; z-index: 21; top: calc(var(--m-nav-top) + 2px); right: calc(16px + var(--m-sar));
+}
+
+/* The large title: 34pt bold, 20 in. */
+html.mobile .m-pj .m-pj-title {
+  margin: -6px 4px 0; padding: 4px 0 10px; font: 750 calc(34px * var(--m-type))/1.2 var(--font-ui); letter-spacing: -0.025em;
+  overflow-wrap: anywhere;
+}
+
+/* The header: the branch capsule (code face, ↑ ↓), then the server. */
+html.mobile .m-pj .m-pj-head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 0 4px 16px; min-width: 0; }
+html.mobile .m-pj .m-pj-branch {
+  display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 10px 0 11px; max-width: 100%;
+  border-radius: 18px; background: var(--m-fill); color: var(--m-label);
+  font: 500 calc(14px * var(--m-type))/1 var(--font-mono); letter-spacing: 0; white-space: nowrap;
+}
+html.mobile .m-pj .m-pj-branch[hidden] { display: none; }
+html.mobile .m-pj .m-pj-bname { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+html.mobile .m-pj .m-pj-branch :is(.m-pj-bic, .m-pj-chev) { display: grid; place-items: center; flex: none; }
+html.mobile .m-pj .m-pj-bic svg { width: 15px; height: 15px; }
+html.mobile .m-pj .m-pj-ab { color: var(--m-label-2); font-size: calc(13px * var(--m-type)); }
+html.mobile .m-pj .m-pj-chev { color: var(--m-label-2); }
+html.mobile .m-pj .m-pj-chev svg { width: 11px; height: 11px; }
+html.mobile .m-pj .m-pj-server {
+  display: inline-flex; align-items: center; gap: 6px; min-width: 0;
+  font: 500 calc(15px * var(--m-type))/1 var(--font-ui); color: var(--m-label-2);
+}
+html.mobile .m-pj .m-pj-server[hidden] { display: none; }
+html.mobile .m-pj .m-pj-server .m-glyph.ok { width: 8px; height: 8px; }
+html.mobile .m-pj .m-pj-server .m-glyph.ok::before { inset: 0; }
+html.mobile .m-pj .m-pj-sword { font-size: calc(13px * var(--m-type)); }
+
+/* The segmented control: a 40pt track, the selected segment a raised thumb;
+   content, so solid. Each segment hits at 44pt (.m-slop). */
+html.mobile .m-pj .m-pj-segs { padding: 0 0 20px; }
+html.mobile .m-pj .m-pj-seg {
+  display: flex; padding: 3px; height: 40px; box-sizing: border-box; border-radius: 20px; background: var(--m-fill);
+}
+html.mobile .m-pj .m-pj-seg > button {
+  flex: 1; min-width: 0; border-radius: 17px; color: var(--m-label);
+  font: 600 calc(14.5px * var(--m-type))/1 var(--font-ui); letter-spacing: -0.01em;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap;
+}
+html.mobile .m-pj .m-pj-seg > button[aria-selected="true"] {
+  background: var(--ctp-surface1); box-shadow: 0 1px 3px hsl(0 0% 0% / 0.25);
+}
+html.mobile[data-appearance="light"] .m-pj .m-pj-seg > button[aria-selected="true"] { background: #fff; box-shadow: 0 1px 4px hsl(0 0% 0% / 0.12); }
+html.mobile .m-pj .m-pj-badge {
+  display: inline-grid; place-items: center; height: 16px; min-width: 16px; padding: 0 5px; box-sizing: border-box;
+  border-radius: 8px; font: 700 10.5px/1 var(--font-ui); color: var(--m-on-waiting); background: var(--m-waiting);
+}
+html.mobile .m-pj .m-pj-n { font: 600 calc(12.5px * var(--m-type))/1 var(--font-ui); color: var(--m-label-2); }
+
+/* Sections: a heading and its count, then an inset grouped list. */
+html.mobile .m-pj .m-pj-sec { margin: 0 0 26px; }
+html.mobile .m-pj .m-pj-sec[hidden] { display: none; }
+html.mobile .m-pj .m-pj-sh {
+  display: flex; align-items: baseline; gap: 8px; margin: 0; padding: 0 4px 8px;
+  font: 700 calc(20px * var(--m-type))/1.2 var(--font-ui); letter-spacing: -0.02em;
+}
+html.mobile .m-pj .m-pj-count { font: 600 calc(15px * var(--m-type))/1 var(--font-ui); color: var(--m-label-2); letter-spacing: 0; }
+html.mobile .m-pj .m-pj-list { background: var(--m-cell); border-radius: 26px; overflow: hidden; }
+
+/* A row: one button. The lead (the state's shape), the body (title; the
+   word and the branch; the last line), the time. */
+html.mobile .m-pj .m-pj-row {
+  position: relative; display: flex; align-items: center; gap: 12px; width: 100%; min-height: 60px;
+  padding: 10px 16px; box-sizing: border-box; text-align: left; color: var(--m-label);
+}
+html.mobile .m-pj .m-pj-row.tall { align-items: flex-start; padding-top: 13px; padding-bottom: 13px; }
+html.mobile .m-pj .m-pj-row:active { background: var(--m-cell-press); }
+html.mobile .m-pj .m-pj-row + .m-pj-row::before {
+  content: ""; position: absolute; top: 0; right: 0; left: 60px; height: 0.5px; background: var(--m-sep);
+}
+html.mobile .m-pj .m-pj-lead { flex: none; width: 32px; display: grid; place-items: center; align-self: stretch; }
+html.mobile .m-pj .m-pj-row.tall .m-pj-lead { align-self: flex-start; height: 22px; }
+html.mobile .m-pj .m-pj-lead .m-pj-ic { display: grid; place-items: center; color: var(--m-label-2); }
+html.mobile .m-pj .m-pj-lead .m-pj-ic svg { width: 20px; height: 20px; }
+html.mobile .m-pj .m-pj-rb { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+html.mobile .m-pj .m-pj-rt {
+  font: 650 calc(17px * var(--m-type))/1.25 var(--font-ui); letter-spacing: -0.015em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+html.mobile .m-pj .m-pj-cwd { font: 500 calc(14px * var(--m-type))/1 var(--font-mono); letter-spacing: 0; }
+html.mobile .m-pj .m-pj-meta {
+  display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; overflow: hidden;
+  font: 500 calc(13.5px * var(--m-type))/1.3 var(--font-ui); color: var(--m-label-2);
+}
+html.mobile .m-pj .m-pj-meta .m-state { font-size: calc(13px * var(--m-type)); }
+html.mobile .m-pj .m-pj-sep { color: var(--m-label-3); }
+html.mobile .m-pj .m-pj-br { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+html.mobile .m-pj .m-pj-bn {
+  font: 500 calc(12.5px * var(--m-type))/1 var(--font-mono); color: var(--m-label-2); letter-spacing: 0;
+  overflow: hidden; text-overflow: ellipsis;
+}
+html.mobile .m-pj .m-pj-wt { display: grid; place-items: center; }
+html.mobile .m-pj .m-pj-wt svg { width: 13px; height: 13px; }
+html.mobile .m-pj .m-pj-line {
+  font: 400 calc(13.5px * var(--m-type))/1.42 var(--font-mono); color: var(--ctp-subtext1); letter-spacing: 0;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere;
+}
+html.mobile .m-pj .m-pj-line.quote {
+  align-self: flex-start; max-width: 100%; box-sizing: border-box; padding: 6px 10px; margin-top: 3px; border-radius: 10px; background: var(--m-fill); color: var(--m-label);
+}
+html.mobile .m-pj .m-pj-trail {
+  flex: none; display: flex; align-items: center; align-self: flex-start; padding-top: 3px;
+  font: 500 calc(14px * var(--m-type))/1 var(--font-ui); color: var(--m-label-2);
+}
+/* At the accessibility sizes the question is never clamped. */
+html.mobile[data-ax] .m-pj .m-pj-line.quote { -webkit-line-clamp: unset; display: block; }
+html.mobile[data-ax] .m-pj :is(.m-pj-rt, .m-pj-meta) { white-space: normal; }
+html.mobile[data-ax] .m-pj .m-pj-meta { flex-wrap: wrap; }
+
+/* No sessions: one quiet line, pointing at the actions. */
+html.mobile .m-pj .m-pj-none { display: none; margin: 8px 4px; font: 500 calc(15px * var(--m-type))/1.35 var(--font-ui); color: var(--m-label-2); }
+html.mobile .m-pj .m-pj-body.empty .m-pj-none { display: block; }
+
+/* A segment whose slice hasn't landed: what it will hold, and the way to it today. */
+html.mobile .m-pj .m-pj-ph {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 12px; padding: 16px;
+  border-radius: 26px; background: var(--m-cell); color: var(--m-label-2);
+  font: 500 calc(15px * var(--m-type))/1.35 var(--font-ui);
+}
+html.mobile .m-pj .m-pj-ph p { margin: 0; }
+html.mobile .m-pj .m-pj-phbtn {
+  min-height: 44px; padding: 0 16px; border-radius: 22px; background: var(--m-fill); color: var(--m-tint);
+  font: 650 calc(15px * var(--m-type))/1 var(--font-ui);
+}
+
+/* The bottom actions: 54pt capsules side by side, 16 in, in the thumb zone. */
+html.mobile .m-pj-actions {
+  position: fixed; z-index: 21; display: flex; gap: 10px;
+  left: calc(16px + var(--m-sal)); right: calc(16px + var(--m-sar)); bottom: var(--m-pj-act-bottom);
+}
+html.mobile .m-pj-actions .m-pj-act {
+  flex: 1; min-width: 0; min-height: 54px; border-radius: 27px; padding: 0 16px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap;
+  font: 650 calc(16.5px * var(--m-chrome-type, 1))/1 var(--font-ui); letter-spacing: -0.01em; color: var(--m-label);
+}
+html.mobile .m-pj-actions .m-pj-act.primary { background: var(--m-tint); color: var(--m-on-tint); }
+html.mobile .m-pj-actions .m-pj-act.m-glass { background: var(--m-glass-bg); }
+html.mobile .m-pj-actions .m-pj-act:active { filter: brightness(1.12); }
+html.mobile .m-pj-actions .m-pj-ic { display: grid; place-items: center; }
+html.mobile .m-pj-actions .m-pj-ic svg { width: 20px; height: 20px; }
+/* Reduce Transparency: the glass is solid with a 1px edge (mobile.css's
+   recipe); no blur behind the actions. */
+html.mobile[data-glass="solid"] .m-pj-actions .m-pj-act.m-glass { -webkit-backdrop-filter: none; backdrop-filter: none; }
+
+/* Reduce Motion: nothing here moves but the working ring, which states.css
+   stills. A press doesn't animate. */
+@media (prefers-reduced-motion: reduce) {
+  html.mobile .m-pj :is(.m-pj-row, .m-pj-seg > button) { transition: none; }
+}
+
+/* ⋯ is glass (the frame's button reset would take it off a button). */
+html.mobile .m-pj-more.m-glass { background: var(--m-glass-bg); }

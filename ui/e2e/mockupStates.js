@@ -216,6 +216,27 @@ async function sessionD({ ui, page, sleep }) {
   await page.click('.m-key[data-key="ctrl"]');
 }
 
+/// Project A: term.hut's Sessions — the world's agents there (the server's
+/// own desktop's panes: claude asking, claude working, claude done), then a
+/// shell running cargo watch and one at its prompt; the branch against its
+/// upstream and the changes from the world's status (iphoneWorld.js
+/// CHANGES: ↑2 ↓1, six files).
+async function projectA({ ui, page, sleep }) {
+  const { iphoneWorld, PROJECTS } = await import("./iphoneWorld.js");
+  await page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length >= 1);
+  await page.evaluate(async () => (await import("/src/terminals.js")).newTab());
+  await page.waitForFunction(() => document.querySelectorAll(".term-shell .xterm").length >= 2);
+  const ids = [...new Set(ui.backend.callsOf("pty_spawn").map((a) => a.termId))];
+  const out = (id, s) => ui.backend.emit(`pty://output/${id}`, { gen: 1, bytes: enc(s) });
+  const osc = (s) => `\x1b]133;${s}\x07`;
+  out(ids[0], `\x1b]0;cargo watch -x test\x07${osc("A")}$ ${osc("B")}cargo watch -x test\r\n${osc("C")}`);
+  out(ids[1], `\x1b]0;zsh\x07${osc("A")}$ ${osc("B")}`);
+  const p = PROJECTS.find((x) => x.id === "termhut");
+  ui.backend.emit("git://status", { root: p.path, snapshot: iphoneWorld().snapshot(p) });
+  await page.waitForSelector('.m-pj-row[data-state="waiting"]', { timeout: 8000 }).catch(() => {});
+  await sleep(1200);
+}
+
 export const MOCKUP_STATES = {
   now: {
     _: { nav: { tab: "now" } },
@@ -228,6 +249,7 @@ export const MOCKUP_STATES = {
   },
   project: {
     _: { nav: PROJECT() },
+    A: { steps: projectA },
     B: { nav: PROJECT("files") },
     C: { nav: PROJECT("changes") },
     D: { nav: PROJECT("changes") },
