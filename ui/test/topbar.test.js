@@ -91,25 +91,25 @@ test("in native fullscreen the page leaves the traffic lights alone, whatever th
   expect(lightsFor({ scale: 100, barShown: true, sidebarOpen: false, fullscreen: false })).toEqual({ visible: true, yCenter: 26 });
 });
 
-test("kept controls with both bars hidden: the corner panels' tab rows clear them, forced in if hidden", () => {
+test("kept controls with both bars hidden: the corner panels' tab rows clear them, their content below them if hidden", () => {
   // macOS: the lights from x = 20, the closed toggle's spot at 20 + 63 = 83; a
   // lone panel (flush, off 0) whose row would start at 12.
   const mac = { x: 20, clearL: 83, clearR: 0, off: 0, atL: 12, atR: 20 };
-  expect(cornerClear({ ...mac, top: true, left: true, right: true })).toEqual({ l: 83, r: 20, force: true });
+  expect(cornerClear({ ...mac, top: true, left: true, right: true })).toEqual({ l: 83, r: 20, below: true });
   // Several panels, the pane area 8px in: measured from the frame.
-  expect(cornerClear({ ...mac, off: 8, atL: 12, top: true, left: true, right: false })).toEqual({ l: 75, r: 20, force: true });
+  expect(cornerClear({ ...mac, off: 8, atL: 12, top: true, left: true, right: false })).toEqual({ l: 75, r: 20, below: true });
   // The top bar showing (pinned or brought in), or the sidebar open: nothing to clear.
-  expect(cornerClear({ ...mac, top: false, left: true, right: true })).toEqual({ l: 12, r: 20, force: false });
-  expect(cornerClear({ ...mac, top: true, left: false, right: true })).toEqual({ l: 12, r: 20, force: false });
+  expect(cornerClear({ ...mac, top: false, left: true, right: true })).toEqual({ l: 12, r: 20, below: false });
+  expect(cornerClear({ ...mac, top: true, left: false, right: true })).toEqual({ l: 12, r: 20, below: false });
   // Switched off (or fullscreen, a browser): no kept controls, today's layout.
-  expect(cornerClear({ ...mac, clearL: 0, top: true, left: true, right: true })).toEqual({ l: 12, r: 20, force: false });
+  expect(cornerClear({ ...mac, clearL: 0, top: true, left: true, right: true })).toEqual({ l: 12, r: 20, below: false });
   // Linux: left controls 60px wide (+4) after the 8px edge; the right ones
   // 84px (+4) in from 8px — both corners clear them.
   const gnome = { x: 8, clearL: 8 + 64, clearR: 8 + 88, off: 8, atL: 8, atR: 8 };
-  expect(cornerClear({ ...gnome, top: true, left: true, right: false })).toEqual({ l: 64, r: 8, force: true });
-  expect(cornerClear({ ...gnome, top: true, left: false, right: true })).toEqual({ l: 8, r: 88, force: true });
+  expect(cornerClear({ ...gnome, top: true, left: true, right: false })).toEqual({ l: 64, r: 8, below: true });
+  expect(cornerClear({ ...gnome, top: true, left: false, right: true })).toEqual({ l: 8, r: 88, below: true });
   // No controls on a side (the edge alone): nothing to clear there.
-  expect(cornerClear({ ...gnome, clearL: 8, clearR: 8, top: true, left: true, right: true })).toEqual({ l: 8, r: 8, force: false });
+  expect(cornerClear({ ...gnome, clearL: 8, clearR: 8, top: true, left: true, right: true })).toEqual({ l: 8, r: 8, below: false });
   // A side not at the window's edge keeps its own inset (null: the CSS default).
-  expect(cornerClear({ ...gnome, atL: null, top: true, left: false, right: true })).toEqual({ l: null, r: 88, force: true });
+  expect(cornerClear({ ...gnome, atL: null, top: true, left: false, right: true })).toEqual({ l: null, r: 88, below: true });
 });

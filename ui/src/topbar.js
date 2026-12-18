@@ -79,19 +79,21 @@ export function lightsFor({ scale = 100, barShown, sidebarOpen, keep = false, fu
 /// toggle's spot on macOS, past GNOME's controls off it; 0 with none kept);
 /// `x` where they start (--chrome-x), so a side whose clear point doesn't
 /// pass it has nothing there. `off`: how far the frame sits in from the
-/// window; `atL` / `atR`: the row's insets otherwise. `force`: the row has
-/// to show even where it would hide (one tab open), so the content under it
-/// starts below the controls rather than beside them. Pure, for tests.
+/// window; `atL` / `atR`: the row's insets otherwise. `below`: the panel
+/// has controls in its corner, so where its tab row is hidden (one tab open,
+/// Settings ▸ Layout) its content starts below them rather than beside or
+/// under them; the setting still holds — the row doesn't come back for
+/// them. Pure, for tests.
 export function cornerClear({ top, left, right, clearL = 0, clearR = 0, x, off = 0, atL = null, atR = null }) {
-  const out = { l: atL, r: atR, force: false };
+  const out = { l: atL, r: atR, below: false };
   if (!top) return out;
   if (left && clearL > x) {
     out.l = Math.max(atL ?? 0, clearL - off);
-    out.force = true;
+    out.below = true;
   }
   if (right && clearR > x) {
     out.r = Math.max(atR ?? 0, clearR - off);
-    out.force = true;
+    out.below = true;
   }
   return out;
 }

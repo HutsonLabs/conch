@@ -383,17 +383,15 @@ describe.skipIf(!ready)("layout", () => {
       await p.waitForFunction(() => +document.getElementById("terminal-stack").dataset.cellH > 0);
       await settle();
 
-      // Both hidden (a new install), one tab. Kept, the lights stay on
-      // their row, so the tab row is forced in beside them — centred on that
-      // row, from the closed toggle's spot — and the text starts below them,
-      // from their left edge. Off, they go out with the bar, nothing sits
-      // over the text: the first row on the lights' row. Either way the
-      // right margin mirrors the left.
+      // Both hidden (a new install), one tab. The tab row stays hidden as
+      // Settings says (Hide tabs with one tab open) — the kept lights don't
+      // bring it back. Kept, the lights stay on their row and the text
+      // starts below them, from their left edge. Off, they go out with the
+      // bar, nothing sits over the text: the first row on the lights' row.
+      // Either way the right margin mirrors the left.
       const corner = (one) => {
         if (keep) {
-          expect(one.head).toBeDefined();
-          expectNear(one.head.mid, ROW);
-          expectNear(one.head.left, CLEAR);
+          expect(one.head).toBeUndefined();
           expect(one.term.mid - one.term.cell / 2).toBeGreaterThanOrEqual(LIGHTS_BOTTOM);
         } else {
           expect(one.head).toBeUndefined();
@@ -468,9 +466,8 @@ describe.skipIf(!ready)("layout", () => {
       await settle();
       [one] = await lines(ui);
       if (keep) {
-        // The editor's tab row forced in beside the lights, its header below.
-        expectNear(one.head.mid, ROW);
-        expectNear(one.head.left, CLEAR);
+        // The editor's tab row hidden still, its header below the lights.
+        expect(one.head).toBeUndefined();
         expect(one.ed.mid).toBeGreaterThan(LIGHTS_BOTTOM);
       } else {
         expect(one.head).toBeUndefined();
@@ -600,8 +597,8 @@ describe.skipIf(!ready)("layout", () => {
         expectNear(one.term.mid, ROW);
 
         // Nothing else at the top-left. Kept, they stay on the row, the
-        // panel's tab row beside them (on it, past the closed toggle's spot)
-        // and its text below; off, they go and the text takes the row…
+        // panel's single tab hidden as Settings says and its text below
+        // them; off, they go and the text takes the row…
         await ui.setting({ sidebarPinned: false });
         await settle();
         const alone = keep ? "on" : "off";
@@ -612,8 +609,7 @@ describe.skipIf(!ready)("layout", () => {
         if (keep) {
           expectNear(li.mid, ROW, 0.5);
           expectNear(li.left, 20, 0.5);
-          expectNear(solo.head.mid, ROW);
-          expectNear(solo.head.left, 20 + 63);
+          expect(solo.head).toBeUndefined();
           expect(solo.term.mid - solo.term.cell / 2).toBeGreaterThanOrEqual(ROW + 6);
         } else {
           expect(solo.head).toBeUndefined();

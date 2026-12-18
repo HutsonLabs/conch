@@ -1043,9 +1043,11 @@ export const relayoutPanels = () => enabled && placeEngines();
 // toggle group fades; the window's controls stay (windowControlsKeep, the
 // default), so the corner panels' tab rows clear them — the top-left's starts
 // where the closed toggle would, the top-right's ends before GNOME's right
-// controls — forced in where one tab would hide the row (topbar.js
-// cornerClear). Switched off, the controls go with the bar and nothing in
-// the corner needs clearing.
+// controls. Where one tab hides the row (Hide tabs with one tab open) it
+// stays hidden — the controls don't override the setting — and the content
+// starts below them, where it would under the row (topbar.js cornerClear).
+// Switched off, the controls go with the bar and nothing in the corner
+// needs clearing.
 
 /// The chrome's metrics, in px, as index.html resolves them (a hidden probe
 /// carries the variables, so UI scale and the platform classes apply).
@@ -1112,11 +1114,10 @@ function edgeLayout(fr, base, m, state) {
   const atX = Math.max(m.inset, m.x - off);
   const atL = state.lone ? Math.max(m.gap + m.inset / 2, m.inset, m.x) : atX;
   const row = m.row - off; // the chrome row's centre, from the frame's top
-  // Window controls kept in the corner: the tab row goes beside them, shown
-  // even with one tab — before the body is measured, which it moves.
+  // Window controls kept in the corner: the tab row goes beside them; with
+  // the row hidden (one tab), the content goes below them.
   const corner = cornerClear({ top: toWindowT, left: toWindowL, right: outer.r, clearL: m.clearL, clearR: m.clearR,
     x: m.x, off, atL: toWindowL ? atL : null, atR: outer.r ? atX : null });
-  fr.el.toggleAttribute("data-head-force", corner.force);
   const b = fr.body.getBoundingClientRect();
   const body = { l: b.left - f.left, t: b.top - f.top, r: f.right - b.right, b: f.bottom - b.bottom };
   const headHidden = fr.head.offsetHeight === 0;
@@ -1146,8 +1147,15 @@ function edgeLayout(fr, base, m, state) {
   if (toWindowT) {
     head.row = row;
     // With no tab row the body is the panel's top: its first line goes on
-    // the chrome row's centre.
-    if (headHidden) {
+    // the chrome row's centre — or, with controls kept in its corner, where
+    // it would start under the row (the row's 1.625rem centred on the
+    // chrome row, and the body's 0.5rem below it, index.html), clear of them.
+    if (headHidden && corner.below) {
+      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      const top = Math.max(0, row + rem * (0.8125 + 0.5) - body.t);
+      term.t = top;
+      edPad.t = top;
+    } else if (headHidden) {
       const ch = stackData("cellH");
       if (ch) term.t = Math.max(-body.t, row - ch / 2 - body.t);
       const half = editorLineHalf();
@@ -1191,7 +1199,6 @@ function placeEngines() {
   for (const p of allPanels())
     if (p.frame && !visible.includes(p)) {
       p.frame.el.removeAttribute("data-edge-t");
-      p.frame.el.removeAttribute("data-head-force");
     }
   // Shells sit inset from the well's edges, as they did in their own pane;
   // the editor runs edge to edge (its gutters are its margin). Both keep
